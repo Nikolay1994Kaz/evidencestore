@@ -433,7 +433,7 @@
   {
    "name": "C75 маска с подстановкой в каталоге принимается",
    "file": "internal/collector/collector.go",
-   "old": "\t\t} else if strings.ContainsAny(filepath.Dir(c.Glob), `*?[\\`) {",
+   "old": "\t\t} else if strings.ContainsAny(filepath.Dir(c.Glob), globMeta()) {",
    "new": "\t\t} else if false {"
   },
   {

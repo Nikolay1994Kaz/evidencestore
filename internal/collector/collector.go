@@ -299,7 +299,7 @@ func (c *Config) validate() error {
 		// и в нём же ищет ротированный файл по inode.
 		if _, err := filepath.Match(c.Glob, ""); err != nil {
 			errs = append(errs, fmt.Errorf("glob %q: %w", c.Glob, err))
-		} else if strings.ContainsAny(filepath.Dir(c.Glob), `*?[\`) {
+		} else if strings.ContainsAny(filepath.Dir(c.Glob), globMeta()) {
 			errs = append(errs, fmt.Errorf("glob %q: wildcards are allowed in the file name only", c.Glob))
 		}
 	}
@@ -1037,6 +1037,16 @@ var rotateQuiet = 10 * time.Second
 // дескриптор закрывается (если под маской есть файл новее): тысячи
 // дописанных шардов не держат тысячи дескрипторов.
 const idleQuiets = 6
+
+// globMeta — знаки, которые в маске что-то значат. «\» экранирует знак
+// только там, где это не разделитель пути: на Windows filepath.Match
+// экранирования не знает, и «\» в каталоге маски — обычный разделитель.
+func globMeta() string {
+	if filepath.Separator == '\\' {
+		return `*?[`
+	}
+	return `*?[\`
+}
 
 // list — файлы на пути журнала или под маской.
 func (c *Collector) list() ([]globFile, error) {

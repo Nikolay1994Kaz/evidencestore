@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -447,6 +448,11 @@ func writeAtomic(dst string, data []byte) error {
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		// Каталог на Windows на диск не сбрасывается (FlushFileBuffers на
+		// каталоге — отказ в доступе); запись о файле держит журнал NTFS.
+		return nil
 	}
 	d, err := os.Open(dir)
 	if err != nil {

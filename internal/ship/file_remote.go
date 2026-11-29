@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -118,6 +119,11 @@ func syncFile(path string) error {
 }
 
 func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		// Каталог на Windows на диск не сбрасывается (FlushFileBuffers на
+		// каталоге — отказ в доступе); запись о файле держит журнал NTFS.
+		return nil
+	}
 	fd, err := os.Open(dir)
 	if err != nil {
 		return err

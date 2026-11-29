@@ -46,6 +46,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -812,6 +813,11 @@ func listSegments(dir string) ([]uint64, error) {
 }
 
 func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		// Каталог на Windows на диск не сбрасывается (FlushFileBuffers на
+		// каталоге — отказ в доступе); запись о файле держит журнал NTFS.
+		return nil
+	}
 	d, err := os.Open(dir)
 	if err != nil {
 		return fmt.Errorf("evlog: %w", err)
