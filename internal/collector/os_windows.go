@@ -10,8 +10,9 @@ package collector
 //   - файл, открытый обычным os.Open, приложение не может ни переименовать,
 //     ни удалить: ротация журнала встала бы. Поэтому журнал открывается с
 //     разрешением на удаление (FILE_SHARE_DELETE);
-//   - сбросить на диск каталог нельзя; вместо этого переименование делается
-//     со сквозной записью (MOVEFILE_WRITE_THROUGH);
+//   - каталог на диск сбрасывается, только если открыть его на запись (os.Open
+//     открывает на чтение, и Sync на таком — отказ в доступе). Переименование
+//     вдобавок делается со сквозной записью (MOVEFILE_WRITE_THROUGH);
 //   - FlushFileBuffers требует дескриптор, открытый на запись;
 //   - дескриптор дозаписи (O_APPEND) открыт без права менять размер файла:
 //     отрезать оборванную запись через него нельзя, только по пути.
@@ -110,8 +111,8 @@ func syncPath(path string) error {
 	return errors.Join(f.Sync(), f.Close())
 }
 
-// replaceFile ставит tmp на место path; сквозная запись — вместо fsync
-// каталога, которого на Windows нет.
+// replaceFile ставит tmp на место path со сквозной записью: MoveFileEx не
+// возвращается, пока переименование не легло на диск.
 func replaceFile(tmp, path string) error {
 	from, err := windows.UTF16PtrFromString(tmp)
 	if err != nil {
@@ -127,6 +128,28 @@ func replaceFile(tmp, path string) error {
 	return nil
 }
 
-// syncDir — на Windows каталог на диск не сбрасывается: надёжность замены
-// даёт replaceFile.
-func syncDir(string) error { return nil }
+// syncDir сбрасывает каталог на диск: запись о новом, переименованном или
+// удалённом файле. Каталог для этого открывается на запись. Файловая система,
+// которая каталоги не сбрасывает, — не ошибка: переименование и без того идёт
+// со сквозной записью (replaceFile).
+func syncDir(dir string) error {
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return &os.PathError{Op: "open", Path: dir, Err: err}
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return &os.PathError{Op: "open", Path: dir, Err: err}
+	}
+	defer windows.CloseHandle(h)
+	err = windows.FlushFileBuffers(h)
+	if errors.Is(err, windows.ERROR_INVALID_FUNCTION) || errors.Is(err, windows.ERROR_NOT_SUPPORTED) {
+		return nil // файловая система каталоги не сбрасывает
+	}
+	if err != nil {
+		return &os.PathError{Op: "sync", Path: dir, Err: err}
+	}
+	return nil
+}

@@ -269,8 +269,7 @@ func TestWindowsCutAppended(t *testing.T) {
 
 // Файл состояния пишется и читается обратно; сброс файла на диск проходит.
 func TestWindowsStateFileRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, "state.json")
+	p := filepath.Join(t.TempDir(), "state.json")
 	for _, acked := range []uint64{7, 8} { // второй раз — замена существующего
 		if err := writeJSON(p, state{Acked: acked}); err != nil {
 			t.Fatal(err)
@@ -283,26 +282,32 @@ func TestWindowsStateFileRoundTrip(t *testing.T) {
 	if err := syncPath(p); err != nil {
 		t.Fatalf("сброс файла на диск: %v", err)
 	}
+}
+
+// Каталог сбрасывается на диск (для этого он открывается на запись); каталог,
+// которого нет, — ошибка, а не молчание.
+func TestWindowsSyncDir(t *testing.T) {
+	dir := t.TempDir()
+	putFile(t, filepath.Join(dir, "new.json"), "{}")
 	if err := syncDir(dir); err != nil {
-		t.Fatalf("syncDir: %v", err)
+		t.Fatalf("сброс каталога на диск: %v", err)
+	}
+	if err := syncDir(filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("сброс каталога, которого нет, прошёл молча")
 	}
 }
 
-// Справка, не проверка: сбрасывается ли на диск каталог, если открыть его на
-// запись. Сборщик на это не опирается (os_windows.go).
-func TestWindowsDirFlushProbe(t *testing.T) {
-	dir := t.TempDir()
-	p, err := windows.UTF16PtrFromString(dir)
+// Зачем syncDir открывает каталог на запись: открытый обычным os.Open на диск
+// не сбрасывается. Если этот тест упал — Go стал открывать каталоги иначе.
+func TestWindowsPlainOpenDoesNotFlushADirectory(t *testing.T) {
+	d, err := os.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := windows.CreateFile(p, windows.GENERIC_WRITE, shareAll, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-	if err != nil {
-		t.Logf("каталог на запись не открылся: %v", err)
-		return
+	defer d.Close()
+	if err := d.Sync(); err == nil {
+		t.Fatal("каталог, открытый обычным os.Open, сбросился на диск")
 	}
-	defer windows.CloseHandle(h)
-	t.Logf("FlushFileBuffers на каталоге, открытом на запись: %v", windows.FlushFileBuffers(h))
 }
 
 // Маска с каталогом: «\» в пути — разделитель, а не подстановочный знак;

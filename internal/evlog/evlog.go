@@ -46,7 +46,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -810,23 +809,4 @@ func listSegments(dir string) ([]uint64, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out, nil
-}
-
-func syncDir(dir string) error {
-	if runtime.GOOS == "windows" {
-		// Каталог на Windows на диск не сбрасывается (FlushFileBuffers на
-		// каталоге — отказ в доступе). Вместо этого переименование там идёт
-		// со сквозной записью (rename_windows.go), а новый файл ложится на
-		// диск со своим сбросом.
-		return nil
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return fmt.Errorf("evlog: %w", err)
-	}
-	defer d.Close()
-	if err := d.Sync(); err != nil {
-		return fmt.Errorf("evlog: dir fsync: %w", err)
-	}
-	return nil
 }
