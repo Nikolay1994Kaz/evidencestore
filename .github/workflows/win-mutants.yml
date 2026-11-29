@@ -1,0 +1,41 @@
+# Мутации системного слоя сборщика под Windows (scripts/mutations/winlayer.json).
+# Мутанты этого набора собираются и ловятся только под Windows, поэтому он
+# гоняется здесь, а не на машине разработчика: когда меняется сам слой, его
+# тесты или набор — и вручную (gh workflow run win-mutants.yml).
+name: win-mutants
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - internal/collector/os_windows.go
+      - internal/collector/os_windows_test.go
+      - internal/collector/layer_windows_test.go
+      - internal/collector/postgres_other.go
+      - scripts/mutations/winlayer.json
+      - scripts/mutate.py
+      - .github/workflows/win-mutants.yml
+
+permissions:
+  contents: read
+
+jobs:
+  mutants:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Детектору гонок нужен компилятор C; вывод скрипта — по-русски.
+      MUTATE_NO_RACE: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: python scripts/mutate.py winlayer

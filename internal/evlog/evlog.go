@@ -610,7 +610,7 @@ func (l *Log) newSegment(first uint64) error {
 		os.Remove(tmp)
 		return fmt.Errorf("evlog: new segment: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		return fmt.Errorf("evlog: new segment: %w", err)
 	}
@@ -752,7 +752,7 @@ func writeFloor(dir string, floor uint64) error {
 	tmp := filepath.Join(dir, floorFile+".tmp")
 	err := writeSynced(tmp, []byte(strconv.FormatUint(floor, 10)+"\n"))
 	if err == nil {
-		err = os.Rename(tmp, filepath.Join(dir, floorFile))
+		err = rename(tmp, filepath.Join(dir, floorFile))
 	}
 	if err != nil {
 		return fmt.Errorf("evlog: floor: %w", err)
@@ -815,7 +815,9 @@ func listSegments(dir string) ([]uint64, error) {
 func syncDir(dir string) error {
 	if runtime.GOOS == "windows" {
 		// Каталог на Windows на диск не сбрасывается (FlushFileBuffers на
-		// каталоге — отказ в доступе); запись о файле держит журнал NTFS.
+		// каталоге — отказ в доступе). Вместо этого переименование там идёт
+		// со сквозной записью (rename_windows.go), а новый файл ложится на
+		// диск со своим сбросом.
 		return nil
 	}
 	d, err := os.Open(dir)

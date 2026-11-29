@@ -13,10 +13,13 @@
 Компиляционная ошибка мутанта засчитывается как «не собрался», а не как
 «пойман»: такой мутант ничего не говорит о тестах.
 """
-import json, pathlib, signal, subprocess, sys
+import json, os, pathlib, signal, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SETS = ROOT / "scripts" / "mutations"
+# Детектору гонок нужен cgo и компилятор C: на Windows в CI набор гоняют без
+# него (MUTATE_NO_RACE=1).
+RACE = [] if os.environ.get("MUTATE_NO_RACE") == "1" else ["-race"]
 
 def leftovers():
     """Мутанты, оставшиеся в дереве после убитого прогона."""
@@ -39,7 +42,7 @@ def run(pkg, only):
     only_tests = ["-run", spec["run"]] if spec.get("run") else []
     # Без мутантов тесты обязаны быть зелёными: красный тест «ловит» любого
     # мутанта, и прогон врёт (так было 11.10 со снимком дерева посреди правки).
-    base = subprocess.run(["go", "test", "-race", "-count=1"] + only_tests + spec["packages"],
+    base = subprocess.run(["go", "test"] + RACE + ["-count=1"] + only_tests + spec["packages"],
                           cwd=ROOT, capture_output=True, text=True, timeout=600)
     if base.returncode != 0:
         fails = [l.strip() for l in (base.stdout + base.stderr).splitlines() if l.startswith("--- FAIL")]
@@ -69,7 +72,7 @@ def run(pkg, only):
                 print(f"НЕ СОБРАЛСЯ {name}")
                 continue
             try:
-                r = subprocess.run(["go", "test", "-race", "-count=1"] + only_tests + spec["packages"],
+                r = subprocess.run(["go", "test"] + RACE + ["-count=1"] + only_tests + spec["packages"],
                                    cwd=ROOT, capture_output=True, text=True, timeout=600)
             except subprocess.TimeoutExpired:
                 # Тесты не уложились в 10 минут: мутант их подвесил или

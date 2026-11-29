@@ -67,7 +67,13 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go build ./cmd/escollect ./cmd/esverify
+      # Сначала быстрое и с подробным выводом: системный слой под Windows
+      # напрямую и случаи, которых на Unix нет (layer_windows_test.go).
+      - if: runner.os == 'Windows'
+        run: go test -count=1 -v -run '^TestWindows' ./internal/collector/
       - run: go test -count=1 -timeout 30m ./internal/collector/
+      # Буфер сборщика — evlog: под Windows он переименовывает по-своему.
+      - run: go test -count=1 ./internal/evlog/
 
   # Хранилище и сборщик в Docker по шагам docs/install.md: образ из исходников.
   docker:

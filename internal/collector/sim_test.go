@@ -186,10 +186,11 @@ func newProfile(rng *mrand.Rand) simProfile {
 			*f = want == "all" || slices.Contains(strings.Split(want, ","), simFaultNames[i])
 		}
 	}
-	if !chmodDenies {
-		// Помехи perm-* отнимают доступ правами Unix; там, где chmod доступа
-		// не отнимает (Windows), они ничего бы не делали.
-		p.permNew, p.permFile, p.permDir, p.permSpool = false, false, false, false
+	if !dirDenies {
+		// Листинг каталога правами отнимается только на Unix. Остальные
+		// помехи perm-* на Windows есть, но другим способом: файл держат
+		// открытым, не разрешая читать или заменять (os_windows_test.go).
+		p.permDir = false
 	}
 	return p
 }
@@ -945,11 +946,8 @@ func (s *sim) rotate(wr *simWriter) {
 	// что приложению писать можно, а сборщику не прочитать, — пока
 	// администратор не исправит.
 	if s.rng.IntN(4) > 0 {
-		mode, locked := os.FileMode(0o600), s.prof.permNew && s.rng.IntN(2) == 0
-		if locked {
-			mode = 0o200
-		}
-		f, err := createLog(wr.path, mode)
+		locked := s.prof.permNew && s.rng.IntN(2) == 0
+		f, unlock, err := createLog(wr.path, locked)
 		if err != nil {
 			s.t.Fatal(err)
 		}
@@ -959,7 +957,7 @@ func (s *sim) rotate(wr *simWriter) {
 			d := fixes[s.rng.IntN(len(fixes))]
 			nf.locked = true
 			s.note("%s: новый журнал (inode %d) создан с правами 0200, исправят через %s", wr.name, s.inodeOf(f), d)
-			s.fixLater(d, wr.name+": права нового журнала исправлены", func() { f.Chmod(0o600); f.Close(); nf.locked = false })
+			s.fixLater(d, wr.name+": права нового журнала исправлены", func() { unlock(); f.Close(); nf.locked = false })
 		} else {
 			f.Close()
 		}
@@ -1117,22 +1115,22 @@ func (s *sim) lockFile() {
 		return
 	}
 	p := filepath.Join(s.dir, names[s.rng.IntN(len(names))])
-	f, err := os.OpenFile(p, os.O_WRONLY, 0)
+	fi, err := os.Stat(p)
 	if err != nil {
 		return
 	}
-	if err := f.Chmod(0o200); err != nil {
-		f.Close()
+	ino := fileID(p, fi)
+	allow, ok := denyRead(p)
+	if !ok {
 		return
 	}
-	d, sf := s.faultFor(), s.byIno[s.inodeOf(f)]
+	d, sf := s.faultFor(), s.byIno[ino]
 	if sf != nil {
 		sf.locked = true
 	}
-	s.note("права на %s (inode %d) отняты на %s", filepath.Base(p), s.inodeOf(f), d)
+	s.note("права на %s (inode %d) отняты на %s", filepath.Base(p), ino, d)
 	s.fixLater(d, "права на "+filepath.Base(p)+" возвращены", func() {
-		f.Chmod(0o600)
-		f.Close()
+		allow()
 		if sf != nil {
 			sf.locked = false
 		}
@@ -1163,17 +1161,12 @@ func (s *sim) lockSpool() {
 	if s.spoolLocked {
 		return
 	}
-	dirs := []string{s.cfg.SpoolDir, filepath.Join(s.cfg.SpoolDir, "spool")}
-	for _, d := range dirs {
-		os.Chmod(d, 0o500)
-	}
+	allow := denySpool(s.cfg.SpoolDir)
 	s.spoolLocked = true
 	d := s.faultFor()
 	s.note("spool_dir не пишется %s", d)
 	s.fixLater(d, "spool_dir пишется снова", func() {
-		for _, d := range dirs {
-			os.Chmod(d, 0o700)
-		}
+		allow()
 		s.spoolLocked = false
 	})
 }
