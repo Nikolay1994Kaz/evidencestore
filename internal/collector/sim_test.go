@@ -772,7 +772,7 @@ func (s *sim) inodeOf(f *os.File) uint64 {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	return inode(fi)
+	return fileIDOf(f, fi)
 }
 
 func (s *sim) write(wr *simWriter, text string) {
@@ -844,7 +844,7 @@ func (s *sim) look() {
 	}
 	for _, p := range paths {
 		if fi, err := os.Stat(p); err == nil {
-			if f := s.byIno[inode(fi)]; f != nil {
+			if f := s.byIno[fileID(p, fi)]; f != nil {
 				s.seen[f] = true
 			}
 		}
@@ -978,7 +978,7 @@ func (s *sim) moveOut() {
 	if err != nil {
 		return
 	}
-	ino := inode(fi)
+	ino := fileID(p, fi)
 	for _, wr := range s.writers {
 		if wr.ino == ino && wr.hupAt.IsZero() {
 			return // в него ещё пишут как в текущий
@@ -1020,7 +1020,7 @@ func (s *sim) destroy() {
 		if err != nil {
 			return
 		}
-		ino := inode(fi)
+		ino := fileID(p, fi)
 		for _, wr := range s.writers {
 			if wr.ino == ino {
 				return // в него ещё пишут
@@ -1063,7 +1063,7 @@ func (s *sim) create(path string, data []byte) {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	s.born(inode(fi))
+	s.born(fileID(path, fi))
 }
 
 // --- права ---

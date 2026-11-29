@@ -541,7 +541,7 @@ func TestGlobForgetsFileWithReusedInode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ino := inode(fi)
+	ino := fileID(p, fi)
 	listing := []globFile{{path: p, ino: ino, size: fi.Size(), mtime: fi.ModTime().UnixNano()}}
 	// Реестр помнит прежний файл с этим inode (закрыт за простоем): прочитан
 	// до 8, первая строка другая.
@@ -575,7 +575,7 @@ func TestRegistryKnowsFileByBirth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ino := inode(fi)
+	ino := fileID(p, fi)
 	f, _ := os.Open(p)
 	birth := birthOf(f)
 	f.Close()
@@ -735,7 +735,7 @@ func TestRegistryKnowsUnreadableFileByBirth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ino := inode(fi)
+	ino := fileID(p, fi)
 	birth := birthAt(p, ino)
 	if birth == 0 {
 		t.Skip("файловая система не знает времени рождения")
@@ -1990,7 +1990,7 @@ func TestPositionSwitchSurvivesCrash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := c.files[inode(fi)]
+	tr := c.files[fileID(r.cfg.File, fi)]
 	c.nextSeq++
 	tr.off, tr.head = 0, ""
 	if err := c.mark(tr); err != nil {
@@ -2134,7 +2134,7 @@ func TestReleasedRecordsKeptInRegistrySnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spoolInodes(t, r.cfg.SpoolDir)[inode(fi)] {
+	if spoolInodes(t, r.cfg.SpoolDir)[fileID(a, fi)] {
 		t.Fatal("о файле a в буфере ещё есть записи: сценарий не воспроизведён")
 	}
 	c.Close()

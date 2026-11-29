@@ -309,9 +309,9 @@
   },
   {
    "name": "S34 второй процесс над data_dir не отсекается",
-   "file": "internal/store/store.go",
-   "old": "\tif err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {",
-   "new": "\tif err := error(nil); err != nil {"
+   "file": "internal/store/lock_unix.go",
+   "old": "\terr = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)\n",
+   "new": "\terr = nil\n"
   },
   {
    "name": "S35 журнал улик открывается с правом Release",

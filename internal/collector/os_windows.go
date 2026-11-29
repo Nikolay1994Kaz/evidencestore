@@ -1,0 +1,122 @@
+package collector
+
+// Системный слой сборщика для Windows: тот же набор функций, что в
+// os_unix.go.
+//
+// Чем Windows отличается для сборщика:
+//   - номера файла в os.FileInfo нет: его даёт только открытый дескриптор
+//     (индекс файла NTFS; у каталога журнала один том, серийный номер тома в
+//     номер не входит). На ReFS индекс в 64 бита не помещается — не проверено;
+//   - файл, открытый обычным os.Open, приложение не может ни переименовать,
+//     ни удалить: ротация журнала встала бы. Поэтому журнал открывается с
+//     разрешением на удаление (FILE_SHARE_DELETE);
+//   - сбросить на диск каталог нельзя; вместо этого переименование делается
+//     со сквозной записью (MOVEFILE_WRITE_THROUGH);
+//   - FlushFileBuffers требует дескриптор, открытый на запись.
+
+import (
+	"errors"
+	"os"
+
+	"golang.org/x/sys/windows"
+)
+
+// stat — номер и время рождения файла по дескриптору.
+func stat(h windows.Handle) (id uint64, birth int64, ok bool) {
+	var d windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &d); err != nil {
+		return 0, 0, false
+	}
+	return uint64(d.FileIndexHigh)<<32 | uint64(d.FileIndexLow), d.CreationTime.Nanoseconds(), true
+}
+
+// statAt — то же по пути. Файл открывается без прав на чтение и без запретов
+// другим: так его видно, даже когда приложение держит его у себя.
+func statAt(path string) (id uint64, birth int64, ok bool) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, 0, false
+	}
+	h, err := windows.CreateFile(p, 0,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer windows.CloseHandle(h)
+	return stat(h)
+}
+
+// fileID — номер файла по пути; 0 — номер не узнать (файл исчез).
+func fileID(path string, _ os.FileInfo) uint64 {
+	id, _, _ := statAt(path)
+	return id
+}
+
+// fileIDOf — номер открытого файла.
+func fileIDOf(f *os.File, _ os.FileInfo) uint64 {
+	id, _, _ := stat(windows.Handle(f.Fd()))
+	return id
+}
+
+// birthOf — время рождения открытого файла, unix-нс; 0 — не узнать.
+func birthOf(f *os.File) int64 {
+	_, birth, _ := stat(windows.Handle(f.Fd()))
+	return birth
+}
+
+// birthAt — время рождения файла по пути, если там файл с этим номером; 0 —
+// не знаем.
+func birthAt(path string, ino uint64) int64 {
+	id, birth, ok := statAt(path)
+	if !ok || id != ino {
+		return 0
+	}
+	return birth
+}
+
+// openLog открывает журнал на чтение так, чтобы приложение могло его
+// переименовать и удалить, пока сборщик его читает.
+func openLog(path string) (*os.File, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+// syncPath — сброс файла на диск по пути.
+func syncPath(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
+// replaceFile ставит tmp на место path; сквозная запись — вместо fsync
+// каталога, которого на Windows нет.
+func replaceFile(tmp, path string) error {
+	from, err := windows.UTF16PtrFromString(tmp)
+	if err != nil {
+		return &os.LinkError{Op: "rename", Old: tmp, New: path, Err: err}
+	}
+	to, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return &os.LinkError{Op: "rename", Old: tmp, New: path, Err: err}
+	}
+	if err := windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {
+		return &os.LinkError{Op: "rename", Old: tmp, New: path, Err: err}
+	}
+	return nil
+}
+
+// syncDir — на Windows каталог на диск не сбрасывается: надёжность замены
+// даёт replaceFile.
+func syncDir(string) error { return nil }
