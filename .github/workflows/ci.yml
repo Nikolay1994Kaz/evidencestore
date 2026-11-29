@@ -42,10 +42,10 @@ jobs:
           GOOS=windows GOARCH=amd64 go vet ./internal/collector/ ./cmd/escollect/ &&
           GOOS=darwin GOARCH=arm64 go vet ./internal/collector/ ./cmd/escollect/
 
-  # Тесты сборщика на Windows и macOS. Пока замер, а не гейт
-  # (continue-on-error): слой под Windows написан без машины с Windows, и
-  # прогон показывает, сколько тестов и симуляций там не проходит. Гейтом
-  # задание становится, когда они пройдут.
+  # Тесты сборщика на Windows и macOS. Пока не гейт (continue-on-error):
+  # под Windows они впервые прошли 29.11 (PR #8), и зелёных прогонов мало,
+  # чтобы судить об устойчивости задания. Гейтом оно становится перед первым
+  # выпуском с бинарниками сборщика не под Linux.
   collector-os:
     strategy:
       fail-fast: false
