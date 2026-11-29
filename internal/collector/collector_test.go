@@ -727,6 +727,7 @@ func TestPromiseLongDeadline(t *testing.T) {
 // реестре под чужим местом, а ротированный — «пропадал» с пропуском, и его
 // строки терялись (симуляция с правами).
 func TestRegistryKnowsUnreadableFileByBirth(t *testing.T) {
+	needChmod(t)
 	r := globRig(t)
 	c := r.collector(t)
 	p := filepath.Join(r.logDir, "evidence-b-0.jsonl")
@@ -1631,6 +1632,7 @@ func TestGlobQueuedFileKeepsItsOffset(t *testing.T) {
 // ошибка открытия нового файла обрывала проход раньше дочитывания, и
 // поздние строки ждали, пока починят права.
 func TestUnopenableNewFileDoesNotBlockDrain(t *testing.T) {
+	needChmod(t)
 	r := newRig(t)
 	rotateQuiet = 300 * time.Millisecond
 	c := r.collector(t)
@@ -1958,6 +1960,7 @@ func TestHeadSurvivesCrashAfterFirstLines(t *testing.T) {
 // чтения всего файла заново. Первая строка читается через открытый
 // дескриптор.
 func TestUnreadableHeadIsNotReplacement(t *testing.T) {
+	needChmod(t)
 	r := newRig(t)
 	c := r.collector(t)
 	appendLines(t, r.cfg.File, "a\n", "b\n")
@@ -2173,6 +2176,7 @@ func TestDoneFileGoneAfterRestartIsNoGap(t *testing.T) {
 // ждёт в реестре, а остальные файлы читаются. Раньше проход прерывался
 // ошибкой, и сборщик стоял, пока права не вернут.
 func TestUnreadableRotatedFileDoesNotBlockReading(t *testing.T) {
+	needChmod(t)
 	r := newRig(t)
 	c := r.collector(t)
 	f := r.cfg.File
@@ -2200,6 +2204,7 @@ func TestUnreadableRotatedFileDoesNotBlockReading(t *testing.T) {
 // исправили, — дочитывается по inode под новым именем. Раньше он не
 // попадал в реестр, и его строки пропадали молча.
 func TestUnreadableNewFileIsFollowed(t *testing.T) {
+	needChmod(t)
 	r := newRig(t)
 	c := r.collector(t)
 	f := r.cfg.File
@@ -2226,6 +2231,7 @@ func TestUnreadableNewFileIsFollowed(t *testing.T) {
 // Z-02: неоткрытый файл пропал раньше, чем его прочитали, — пропуск номера,
 // а не тихая потеря.
 func TestUnreadableNewFileGoneIsGap(t *testing.T) {
+	needChmod(t)
 	r := newRig(t)
 	c := r.collector(t)
 	f := r.cfg.File
@@ -2252,6 +2258,7 @@ func TestUnreadableNewFileGoneIsGap(t *testing.T) {
 // снова читался — вносились как новые и читались с начала: повторы под
 // новыми номерами.
 func TestUnreadableLogDirIsNotEmpty(t *testing.T) {
+	needChmod(t)
 	r := globRig(t)
 	c := r.collector(t)
 	a := filepath.Join(r.logDir, "evidence-a-1.jsonl")
@@ -2277,6 +2284,7 @@ func TestUnreadableLogDirIsNotEmpty(t *testing.T) {
 // каталоге; каталог не прочитать — файл не «пропал». Раньше он забывался с
 // пропуском номера, и непрочитанный хвост терялся, хотя лежал на месте.
 func TestUnreadableDirKeepsRotatedFile(t *testing.T) {
+	needChmod(t)
 	r := newRig(t)
 	c := r.collector(t)
 	f := r.cfg.File

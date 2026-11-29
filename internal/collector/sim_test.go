@@ -186,6 +186,11 @@ func newProfile(rng *mrand.Rand) simProfile {
 			*f = want == "all" || slices.Contains(strings.Split(want, ","), simFaultNames[i])
 		}
 	}
+	if !chmodDenies {
+		// Помехи perm-* отнимают доступ правами Unix; там, где chmod доступа
+		// не отнимает (Windows), они ничего бы не делали.
+		p.permNew, p.permFile, p.permDir, p.permSpool = false, false, false, false
+	}
 	return p
 }
 
@@ -750,7 +755,7 @@ func (s *sim) open(wr *simWriter) {
 		wr.path = filepath.Join(s.dir, fmt.Sprintf("%s-%d.log", wr.name, wr.gen))
 	}
 	_, statErr := os.Stat(wr.path)
-	f, err := os.OpenFile(wr.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := openAppend(wr.path)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -944,7 +949,7 @@ func (s *sim) rotate(wr *simWriter) {
 		if locked {
 			mode = 0o200
 		}
-		f, err := os.OpenFile(wr.path, os.O_CREATE|os.O_WRONLY, mode)
+		f, err := createLog(wr.path, mode)
 		if err != nil {
 			s.t.Fatal(err)
 		}

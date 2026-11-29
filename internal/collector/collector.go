@@ -1939,7 +1939,7 @@ func (c *Collector) keepPromise(p *proof.Promise, position uint64, r spoolRecord
 		return err
 	}
 	if _, err := c.promises.Write(line); err != nil {
-		return errors.Join(err, c.promises.Truncate(fi.Size()))
+		return errors.Join(err, cutAppended(c.promises, c.promisesPath(), fi.Size()))
 	}
 	var keep error
 	if recv := time.Unix(0, p.ReceivedAt); recv.After(answered.Add(receiveAhead)) {

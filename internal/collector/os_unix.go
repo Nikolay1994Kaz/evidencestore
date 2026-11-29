@@ -12,6 +12,7 @@ package collector
 //	openLog           — открыть журнал на чтение, не мешая приложению его ротировать
 //	syncPath, replaceFile, syncDir — замена файла состояния, которая переживает
 //	                    отключение питания
+//	cutAppended       — отрезать оборванную дозапись
 //
 // Новая система — новый файл os_<система>.go, а не правка логики.
 
@@ -38,6 +39,13 @@ func inode(fi os.FileInfo) uint64 {
 // openLog открывает журнал на чтение. На Unix открытый файл не мешает его
 // переименовать или удалить.
 func openLog(path string) (*os.File, error) { return os.Open(path) }
+
+// cutAppended возвращает файлу, открытому на дозапись, прежний размер:
+// запись оборвалась посередине, и к обрывку приклеилась бы следующая строка.
+// На Unix размер меняется через тот же дескриптор.
+func cutAppended(f interface{ Truncate(int64) error }, _ string, size int64) error {
+	return f.Truncate(size)
+}
 
 // syncPath — fsync файла по пути.
 func syncPath(path string) error {

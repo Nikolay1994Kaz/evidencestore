@@ -300,7 +300,7 @@ func appendHeadLine(path string, line []byte) error {
 		return errors.Join(err, f.Close())
 	}
 	if _, err := f.Write(append(line, '\n')); err != nil {
-		return errors.Join(err, f.Truncate(fi.Size()), f.Close())
+		return errors.Join(err, cutAppended(f, path, fi.Size()), f.Close())
 	}
 	return errors.Join(f.Sync(), f.Close())
 }

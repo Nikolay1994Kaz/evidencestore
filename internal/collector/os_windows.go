@@ -12,7 +12,9 @@ package collector
 //     разрешением на удаление (FILE_SHARE_DELETE);
 //   - сбросить на диск каталог нельзя; вместо этого переименование делается
 //     со сквозной записью (MOVEFILE_WRITE_THROUGH);
-//   - FlushFileBuffers требует дескриптор, открытый на запись.
+//   - FlushFileBuffers требует дескриптор, открытый на запись;
+//   - дескриптор дозаписи (O_APPEND) открыт без права менять размер файла:
+//     отрезать оборванную запись через него нельзя, только по пути.
 
 import (
 	"errors"
@@ -89,6 +91,14 @@ func openLog(path string) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	return os.NewFile(uintptr(h), path), nil
+}
+
+// cutAppended возвращает файлу, открытому на дозапись, прежний размер.
+// Через сам дескриптор нельзя: Go открывает O_APPEND с правом FILE_APPEND_DATA
+// без FILE_WRITE_DATA, а без него SetEndOfFile — отказ в доступе. Второй
+// дескриптор по пути открывается: первый делит файл на запись.
+func cutAppended(_ interface{ Truncate(int64) error }, path string, size int64) error {
+	return os.Truncate(path, size)
 }
 
 // syncPath — сброс файла на диск по пути.
