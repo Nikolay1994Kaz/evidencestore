@@ -517,14 +517,14 @@
   {
    "name": "C83 пропавший хвост принимается за усечение: уцелевшее читается заново (P-399)",
    "file": "internal/collector/collector.go",
-   "old": "\t\tlost := shrunk && !replaced && t.tailLost(fi.Size())\n",
-   "new": "\t\tlost := false\n"
+   "old": "\t\t\tresume, lost = t.lastMatching(fi.Size())\n",
+   "new": "\t\t\tresume, lost = anchor{}, false\n"
   },
   {
-   "name": "C84 отпечаток не сверяется: любой файл короче прочитанного — «пропал хвост»",
+   "name": "C84 отпечаток не сверяется: продолжаем с ближайшего к новому концу",
    "file": "internal/collector/anchors.go",
-   "old": "\treturn blockSum(t.f, near.Off) == near.Sum\n",
-   "new": "\treturn blockSum(t.f, near.Off) == near.Sum || true\n"
+   "old": "\t\tif blockSum(t.f, a[i].Off) == a[i].Sum {\n\t\t\treturn a[i], true\n",
+   "new": "\t\tif blockSum(t.f, a[i].Off) == a[i].Sum || true {\n\t\t\treturn a[i], true\n"
   },
   {
    "name": "C85 отпечатки берутся и у самого начала файла: совпал заголовок — «тот же файл»",
@@ -545,10 +545,22 @@
    "new": "\t\t\tt.off, t.head = 0, \"\"\n"
   },
   {
-   "name": "C88 после пропавшего хвоста чтение идёт с прежнего места, а не с нового конца",
+   "name": "C88 после пропавшего хвоста чтение идёт с нового конца файла: дописанное после обрыва пропущено",
    "file": "internal/collector/collector.go",
-   "old": "\t\t\tt.off, t.anchors = fi.Size(), anchorsUpTo(t.anchors, fi.Size())\n",
-   "new": "\t\t\tt.anchors = anchorsUpTo(t.anchors, fi.Size())\n"
+   "old": "\t\t\tt.off, t.anchors = resume.Off, anchorsUpTo(t.anchors, resume.Off)\n",
+   "new": "\t\t\tt.off, t.anchors = fi.Size(), anchorsUpTo(t.anchors, resume.Off)\n"
+  },
+  {
+   "name": "C89 при открытии файла содержимое перед местом чтения не сверяется",
+   "file": "internal/collector/collector.go",
+   "old": "\tregrown := !shrunk && !replaced && t.verify && !t.sameBefore()\n",
+   "new": "\tregrown := false\n"
+  },
+  {
+   "name": "C90 у места чтения не сверяется последняя запись буфера",
+   "file": "internal/collector/anchors.go",
+   "old": "\t\tif !line && !piece {\n\t\t\treturn false\n",
+   "new": "\t\tif !line && !piece && false {\n\t\t\treturn false\n"
   }
  ],
  "note": "V3 (имя из сертификата не сверяется с реестром на входе) снят как равносильный: store.Ingest и store.LastSeq сами отказывают неизвестному источнику (ErrUnknownSource → 403)."

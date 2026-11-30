@@ -593,7 +593,11 @@ type simLine struct {
 	idx     int  // порядковый номер записи (строки или куска) в своём файле
 	mayLose bool // файл разрушен: потеря допустима, но должна быть видна
 	unseen  bool // разрушена раньше, чем сборщик мог её увидеть: потеря может быть и тихой
-	wseq    int  // порядок записи (по всему миру)
+	// mayRepeat — лежит между первым отпечатком файла и местом, где у него
+	// пропал хвост: после пропажи питания сборщик читает заново от последнего
+	// сошедшегося отпечатка, и запись может уйти в хранилище второй раз.
+	mayRepeat bool
+	wseq      int // порядок записи (по всему миру)
 }
 
 // simFile — файл мира. inode — лишь адрес: удалённого файла ядро отдаёт
@@ -1014,7 +1018,10 @@ func (s *sim) moveOut() {
 //
 // Хвост пропадает не глубже первого отпечатка в снимке реестра: файл, который
 // стал короче этого, сборщик по замыслу читает с начала (с повторами), как и
-// файл, чей снимок отпечатков ещё не несёт.
+// файл, чей снимок отпечатков ещё не несёт. Что лежит между первым отпечатком
+// и обрывом, может уйти в хранилище второй раз (mayRepeat): сборщик читает
+// заново от последнего сошедшегося отпечатка — от какого именно, эталону
+// знать неоткуда.
 func (s *sim) powerLoss() {
 	if s.c != nil {
 		s.c.Close()
@@ -1056,6 +1063,22 @@ func (s *sim) powerLoss() {
 			continue
 		}
 		cut := cuts[s.rng.IntN(len(cuts))]
+		// Записи (строки и куски длинных строк), кончающиеся между первым
+		// отпечатком и обрывом.
+		for start := 0; start < cut; {
+			end := start + strings.IndexByte(string(data[start:cut]), '\n') + 1
+			text := string(data[start : end-1])
+			for i := 0; i < len(text); i += simPiece {
+				recEnd := min(start+i+simPiece, end-1)
+				if i+simPiece >= len(text) {
+					recEnd = end // последний кусок — вместе с переводом строки
+				}
+				if l := s.lines[text[i:min(i+simPiece, len(text))]]; l != nil && int64(recEnd) > first {
+					l.mayRepeat = true
+				}
+			}
+			start = end
+		}
 		lost := 0
 		for _, text := range strings.Split(strings.TrimSuffix(string(data[cut:]), "\n"), "\n") {
 			// Запись эталона — строка или кусок длинной строки (pieceLen).
@@ -1558,7 +1581,7 @@ func (s *sim) check() {
 			}
 			unknown = append(unknown, fmt.Sprintf("%q (номер %d; рядом %s)", b, qs[0], strings.Join(near, " ")))
 		}
-		if len(qs) > 1 {
+		if l := s.lines[b]; len(qs) > 1 && (l == nil || !l.mayRepeat) {
 			dups = append(dups, fmt.Sprintf("%q номера %v", b, qs))
 		}
 	}

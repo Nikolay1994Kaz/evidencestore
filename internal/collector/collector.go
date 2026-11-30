@@ -414,9 +414,16 @@ type tracked struct {
 	// откроется снова; пропадёт — без пропуска номера.
 	idle bool
 	// anchors — отпечатки прочитанного, по возрастанию места (anchors.go): по
-	// ним файл, ставший короче прочитанного, отличается от усечённого и
-	// начатого заново.
+	// ним видно, докуда файл тот же, что сборщик читал, когда перед местом
+	// чтения уже не то (пропал хвост).
 	anchors []anchor
+	// tailEnd, tailBody — последняя запись этого файла в буфере на момент
+	// запуска и место за ней: чем сверить содержимое у самого места чтения,
+	// когда оно дальше последнего отпечатка. verify — файл открыт, а
+	// содержимое перед местом чтения ещё не сверено.
+	tailEnd  int64
+	tailBody []byte
+	verify   bool
 
 	f      *os.File  // открыт: ушедший с пути файл дочитывается через него
 	size   int64     // размер при последнем взгляде через f; -1 — ещё не смотрели
@@ -622,6 +629,7 @@ func (c *Collector) load() error {
 					t := c.track(r.pos.Inode)
 					parts := strings.SplitN(string(r.body), "\n", 3)
 					t.off, t.head, t.idle = r.pos.Offset, parts[0], false
+					t.tailBody = nil
 					if r.seq > snapSeq {
 						// Метка новее снимка двигает место назад только с
 						// пропуском (усечение, пропавший хвост): отпечатки
@@ -639,6 +647,7 @@ func (c *Collector) load() error {
 			case kindLine:
 				t := c.track(r.pos.Inode)
 				t.off, t.idle = r.pos.Offset, false
+				t.tailEnd, t.tailBody = r.pos.Offset, bytes.Clone(r.body)
 			case kindDone:
 				delete(c.files, r.pos.Inode)
 			}
@@ -1304,30 +1313,41 @@ func (c *Collector) readFile(t *tracked) (int, error) {
 		if f == nil {
 			return 0, nil // переименован после листинга: найдётся в следующий раз
 		}
-		t.f, t.size, t.idle = f, -1, false
+		t.f, t.size, t.idle, t.verify = f, -1, false, true
 	}
 	fi, err := t.f.Stat()
 	if err != nil {
 		return 0, err
 	}
-	if shrunk, replaced := fi.Size() < t.off, c.replaced(t); shrunk || replaced {
-		// Файл короче прочитанного, первая строка та же, и перед новым концом
-		// — то, что читали: у файла пропал хвост (система упала раньше, чем он
-		// лёг на диск), а не «усечён и пишется заново». Читать его с начала —
-		// доставить уцелевшее второй раз (P-399), поэтому чтение идёт дальше
-		// с нового конца. Пропуск остаётся: вместе с прочитанным хвостом могло
-		// пропасть и то, что сборщик прочитать не успел.
-		lost := shrunk && !replaced && t.tailLost(fi.Size())
+	shrunk, replaced := fi.Size() < t.off, c.replaced(t)
+	// Файл не короче, но открыт только что (после запуска): перед местом
+	// чтения может быть уже не то, что читали, — хвост пропал, а приложение
+	// дописало на его место новое.
+	regrown := !shrunk && !replaced && t.verify && !t.sameBefore()
+	t.verify = false
+	if shrunk || replaced || regrown {
+		// Перед местом чтения не то, что читали, а первая строка та же: у
+		// файла пропал хвост (система упала раньше, чем он лёг на диск), а не
+		// «усечён и пишется заново». Читать его с начала — доставить уцелевшее
+		// второй раз (P-399): чтение идёт дальше с последнего места, отпечаток
+		// которого сходится. Не с нового конца: приложение могло дописать
+		// новое раньше, чем сборщик вернулся. Пропуск остаётся: вместе с
+		// прочитанным хвостом могло пропасть и то, что прочитать не успели.
+		var resume anchor
+		lost := false
+		if !replaced {
+			resume, lost = t.lastMatching(fi.Size())
+		}
 		if lost {
-			c.log.Error("log file is shorter than what was read from it and still begins the same: its tail was lost (the system went down before the tail reached the disk); reading goes on from its new end; leaving a gap in numbering",
-				"file", t.path, "inode", t.ino, "read_to", t.off, "size", fi.Size())
+			c.log.Error("what the log file holds before the read position is no longer what was read from it, and it still begins the same: its tail was lost (the system went down before the tail reached the disk); reading goes on from the last place where the file still matches; leaving a gap in numbering",
+				"file", t.path, "inode", t.ino, "read_to", t.off, "size", fi.Size(), "resume", resume.Off)
 		} else {
 			c.log.Error("log file truncated or replaced in place, unread lines are lost; leaving a gap in numbering", "file", t.path, "inode", t.ino)
 		}
 		off, head, anchors := t.off, t.head, t.anchors
 		c.nextSeq++
 		if lost {
-			t.off, t.anchors = fi.Size(), anchorsUpTo(t.anchors, fi.Size())
+			t.off, t.anchors = resume.Off, anchorsUpTo(t.anchors, resume.Off)
 		} else {
 			t.off, t.head, t.anchors = 0, "", nil
 		}
