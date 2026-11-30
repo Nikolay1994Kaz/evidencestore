@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -183,6 +184,61 @@ func TestLostTailRegrownIsNoticedByTheSpool(t *testing.T) {
 	want = append(append(want, want[20:24]...), fresh...)
 	got, gaps := delivered(t, r)
 	sameLines(t, got, want, "место чтения дальше последнего отпечатка")
+	if gaps != 1 {
+		t.Fatalf("пропусков в нумерации %d, ждали один", gaps)
+	}
+}
+
+// То же под маской. Файл, известный по снимку реестра, сборщик открывает не
+// там же, где файл на пути журнала, — при сверке реестра с листингом; сверка
+// содержимого перед местом чтения от этого не зависит. (Первая версия сверяла
+// только на одном из путей открытия — это нашла симуляция под Windows.)
+func TestLostTailRegrownIsNoticedUnderAGlob(t *testing.T) {
+	r := globRig(t)
+	c := r.collector(t)
+	f := filepath.Join(r.logDir, "evidence-a-1.jsonl")
+	want := writeTail(t, f, 1, 12)
+	cycle(t, c)
+	want = append(want, writeTail(t, f, 13, 20)...)
+	cycle(t, c)
+	want = append(want, writeTail(t, f, 21, 30)...)
+	cycle(t, c)
+	c.Close()
+	if err := os.Truncate(f, 24*64); err != nil {
+		t.Fatal(err)
+	}
+	fresh := writeTail(t, f, 31, 45)
+	c = r.collector(t)
+	cycle(t, c)
+	want = append(append(want, want[20:24]...), fresh...)
+	got, gaps := delivered(t, r)
+	sameLines(t, got, want, "файл под маской дорос заново дальше места чтения")
+	if gaps != 1 {
+		t.Fatalf("пропусков в нумерации %d, ждали один", gaps)
+	}
+}
+
+// То же, когда приложение ещё и ротировало журнал до возвращения сборщика:
+// файл из снимка реестра сборщик находит под другим именем и открывает его
+// не там, где файл на пути журнала. Сверка содержимого перед местом чтения
+// от пути открытия не зависит. (Первая версия сверяла только на одном из
+// путей — это нашла симуляция под Windows.)
+func TestLostTailRegrownIsNoticedInARotatedFile(t *testing.T) {
+	r, c, want := lostTailRig(t)
+	f := r.cfg.File
+	c.Close()
+	if err := os.Truncate(f, 24*64); err != nil {
+		t.Fatal(err)
+	}
+	fresh := writeTail(t, f, 31, 45)
+	if err := os.Rename(f, f+".1"); err != nil {
+		t.Fatal(err)
+	}
+	c = r.collector(t)
+	cycle(t, c)
+	want = append(append(want, want[20:24]...), fresh...)
+	got, gaps := delivered(t, r)
+	sameLines(t, got, want, "ротированный файл дорос заново дальше места чтения")
 	if gaps != 1 {
 		t.Fatalf("пропусков в нумерации %d, ждали один", gaps)
 	}

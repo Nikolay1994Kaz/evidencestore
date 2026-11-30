@@ -553,7 +553,7 @@
   {
    "name": "C89 при открытии файла содержимое перед местом чтения не сверяется",
    "file": "internal/collector/collector.go",
-   "old": "\tregrown := !shrunk && !replaced && t.verify && !t.sameBefore()\n",
+   "old": "\tregrown := !shrunk && !replaced && !t.checked && !t.sameBefore()\n",
    "new": "\tregrown := false\n"
   },
   {
