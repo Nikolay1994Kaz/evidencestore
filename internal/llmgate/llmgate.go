@@ -477,7 +477,9 @@ func (g *Gateway) outcome(ex *exchange, at time.Time, rb responseBody) {
 	case written:
 		g.log.Error("the response receipt was written, but not saved in full", "user", ex.user, "req", ex.req, "err", err)
 	case g.owedBytes+len(raw) <= maxOwed:
-		g.owed = append(g.owed, owedOutcome{user: ex.user, req: ex.req, at: at, body: raw})
+		// Своя копия: raw делит память с буфером кодировщика, а он вдвое
+		// больше; счёт owedBytes — по тому, что держится на деле.
+		g.owed = append(g.owed, owedOutcome{user: ex.user, req: ex.req, at: at, body: bytes.Clone(raw)})
 		g.owedBytes += len(raw)
 		g.log.Error("the response receipt was not written: the gateway keeps it and writes it before its next receipt", "user", ex.user, "req", ex.req, "err", err)
 	default:
@@ -527,6 +529,9 @@ func encodeBody(body any) ([]byte, error) {
 
 // appended — в журнал шлюза то, что Append сказал о файле квитанций.
 func (g *Gateway) appended(a gateway.Appended) {
+	if a.TornOwn {
+		g.log.Warn("the last receipt of the file had lost its newline (a write cut short): it is closed, and the chain goes on from it", "file", g.cfg.ReceiptsPath)
+	}
 	if a.Torn {
 		g.log.Warn("the last line of the receipts file was torn (a writer died in the middle of it): it is closed and stays as a broken line", "file", g.cfg.ReceiptsPath)
 	}

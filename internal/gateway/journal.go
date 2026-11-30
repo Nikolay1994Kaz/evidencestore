@@ -33,10 +33,12 @@ import (
 // файле после прежней квитанции шлюза: Skipped — строк, которые не его
 // квитанции; из них Claimed — от его имени с чужой подписью, Stale — его же
 // квитанции не новее последней (копии прежних строк или вторая ветвь
-// цепочки); Torn — последняя строка была порвана; Glued — квитанцию
-// склеили с байтами, дописанными без flock, и она записана ещё раз;
-// KeyChanged — голову цепочки вёл прежний ключ шлюза, и квитанция — первая
-// под новым.
+// цепочки); Torn — последняя строка была порвана и осталась поломанной;
+// TornOwn — порванная последняя строка была своей целой квитанцией, которой
+// не хватило перевода строки: она закрыта и осталась звеном; Glued —
+// квитанцию склеили с байтами, дописанными без flock, и она записана ещё
+// раз; KeyChanged — голову цепочки вёл прежний ключ шлюза, и квитанция —
+// первая под новым.
 type Appended struct {
 	Line       []byte
 	Receipt    Receipt
@@ -44,6 +46,7 @@ type Appended struct {
 	Claimed    int
 	Stale      int
 	Torn       bool
+	TornOwn    bool
 	Glued      bool
 	KeyChanged bool
 }
@@ -161,6 +164,16 @@ func AppendHead(path, head string, key ed25519.PrivateKey, name string, d Draft)
 	} else if err := c.fallbackHead(f, size); err != nil {
 		return Appended{}, err
 	}
+	// Порванная последняя строка — своя целая квитанция, сцепленная с
+	// цепочкой (прошлой записи не хватило перевода строки, а отрезать её не
+	// вышло): она — звено, и эта квитанция идёт после неё, а не повторяет
+	// её seq.
+	tornOwn := false
+	if torn {
+		if tornOwn, err = c.tornOwn(f, size); err != nil {
+			return Appended{}, err
+		}
+	}
 	if c.cur != nil {
 		if c.cur.seq >= MaxSeq {
 			return Appended{}, fmt.Errorf("gateway: the chain has reached seq %d", c.cur.seq)
@@ -178,8 +191,24 @@ func AppendHead(path, head string, key ed25519.PrivateKey, name string, d Draft)
 	if beforeWrite != nil {
 		beforeWrite(path)
 	}
-	if _, err := f.Write(out); err != nil {
-		return Appended{}, err
+	if n, err := writeFile(f, out); err != nil {
+		// Запись оборвалась: диск полон, предел размера файла, отказ диска.
+		// Дописанное отрезается — под замком писателей больше никто не
+		// писал, и файл становится тем, каким был. Иначе обрывок оставался
+		// поломанной строкой, а строка, которой не хватило одного перевода
+		// строки, — целой квитанцией, которой Append не видел: следующая
+		// повторяла её seq, и цепочка раздваивалась (проверка ветки, третий
+		// заход 30.11).
+		if n == 0 || undoWrite(f, path, size, int64(n)) == nil {
+			return Appended{}, err
+		}
+		if n < len(out)-1 {
+			return Appended{}, fmt.Errorf("gateway: the receipt was cut short in %s, and the start of it could not be cut off: %w", path, err)
+		}
+		// Отрезать не вышло, а строка легла вся, кроме перевода строки: она
+		// могла лечь, и следующий Append примет её звеном (tornOwn).
+		r, _ := ParseReceipt(line)
+		return Appended{Line: line, Receipt: r, Torn: torn}, fmt.Errorf("gateway: the receipt was written to %s without its newline, and could not be cut off: %w", path, err)
 	}
 	// Строка в файле: читатели её уже видят (кэш страниц), следующая
 	// квитанция сцепится с ней. Что бы ни отказало дальше — проверка
@@ -191,8 +220,8 @@ func AppendHead(path, head string, key ed25519.PrivateKey, name string, d Draft)
 	r, _ := ParseReceipt(line)
 	// Первая квитанция под новым ключом — та, что сцеплена с головой прежнего:
 	// после падения между квитанцией и головой следующая — уже вторая.
-	a := Appended{Line: line, Receipt: r, Skipped: c.skipped, Claimed: c.claimed, Stale: c.stale, Torn: torn,
-		KeyChanged: keyChanged && r.Seq == h.Seq+1}
+	a := Appended{Line: line, Receipt: r, Skipped: c.skipped, Claimed: c.claimed, Stale: c.stale, Torn: torn && !tornOwn,
+		TornOwn: tornOwn, KeyChanged: keyChanged && r.Seq == h.Seq+1}
 	if !torn {
 		// flock рекомендательный: кто пишет без него, мог дописать байты без
 		// перевода строки между проверкой хвоста и записью — и квитанция
@@ -502,6 +531,26 @@ func (c *chainScan) own(line []byte) (r Receipt, own, claimed bool) {
 }
 
 // take — своя квитанция r стала последней; счёт строк после неё — заново.
+// tornOwn — порванная последняя строка файла размера size — своя целая
+// квитанция, сцепленная с цепочкой: тогда цепочка идёт от неё.
+func (c *chainScan) tornOwn(f *os.File, size int64) (bool, error) {
+	from := max(0, size-int64(MaxReceiptLen)-1)
+	tail := make([]byte, size-from)
+	if _, err := f.ReadAt(tail, from); err != nil {
+		return false, err
+	}
+	i := bytes.LastIndexByte(tail, '\n')
+	if i < 0 && from > 0 {
+		return false, nil // длиннее любой квитанции
+	}
+	r, own, _ := c.own(tail[i+1:])
+	if !own || c.cur != nil && (r.Seq != c.cur.seq+1 || r.Prev != c.cur.hash) {
+		return false, nil
+	}
+	c.take(r)
+	return true, nil
+}
+
 func (c *chainScan) take(r Receipt) {
 	c.cur = &receiptLink{hash: r.Hash, seq: r.Seq}
 	c.skipped, c.claimed, c.stale = 0, 0, 0
@@ -570,8 +619,26 @@ func ReadLines(f *os.File, from, size int64, each func(line []byte, end int64, l
 // где писатель без flock вклинивается (T-5).
 var beforeWrite func(path string)
 
-// syncFile — сброс файла квитанций на диск; тесты подменяют его отказом.
-var syncFile = (*os.File).Sync
+// syncFile — сброс файла квитанций на диск, writeFile — запись в него,
+// truncateFile — обрезка; тесты подменяют их отказами.
+var (
+	syncFile     = (*os.File).Sync
+	writeFile    = (*os.File).Write
+	truncateFile = truncateTo
+)
+
+// undoWrite отрезает n байт, которые запись дописала к файлу размера size, —
+// если после неё в файл никто не писал.
+func undoWrite(f *os.File, path string, size, n int64) error {
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Size() != size+n {
+		return fmt.Errorf("gateway: %s holds %d bytes, not %d: someone else wrote to it", path, st.Size(), size+n)
+	}
+	return truncateFile(f, path, size)
+}
 
 // gluedBefore — перед только что дописанными n байтами (запись кончается на
 // writeEnd) стоит не перевод строки: строка склеилась с чужими байтами.

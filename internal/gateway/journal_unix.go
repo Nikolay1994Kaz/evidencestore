@@ -48,3 +48,7 @@ func NextData(f *os.File, off, size int64) (int64, bool) {
 	}
 	return at, true
 }
+
+// truncateTo обрезает файл квитанций до size: дескриптор открыт на чтение и
+// запись, O_APPEND обрезке не мешает.
+func truncateTo(f *os.File, _ string, size int64) error { return f.Truncate(size) }

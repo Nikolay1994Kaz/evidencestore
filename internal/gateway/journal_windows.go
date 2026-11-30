@@ -152,3 +152,16 @@ func NextData(f *os.File, off, size int64) (int64, bool) {
 	}
 	return at, true
 }
+
+// truncateTo обрезает файл квитанций до size. У дескриптора писателя право
+// только дописывать (FILE_APPEND_DATA, без FILE_WRITE_DATA), поэтому —
+// вторым дескриптором с правом записи; замок писателей лежит на байте далеко
+// за концом файла (lockOffset), и обрезка его не касается.
+func truncateTo(_ *os.File, path string, size int64) error {
+	w, err := openFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+	return w.Truncate(size)
+}

@@ -530,9 +530,17 @@ func allocated(f func()) uint64 {
 // Испорченный байт после раскодирования — три байта (U+FFFD), и текст,
 // модель, роль или вид куска из таких байтов раздували разбор до 11 тел
 // сверх тела (проверка ветки, второй заход 30.11); теперь — не больше трёх
-// копий тела, как у текста из «a».
+// копий тела, как у текста из «a». Байты продолжения (0x80–0xBF) уводили
+// срез начала к концу строки, и она снова раскодировалась целиком (третий
+// заход 30.11).
 func TestParseDecodesOnlyWhatItKeeps(t *testing.T) {
-	bad := strings.Repeat("\xff", 8<<20)
+	for _, fill := range []string{"\xff", "\x80", "\xbf"} {
+		parseDecodesOnlyWhatItKeeps(t, fill)
+	}
+}
+
+func parseDecodesOnlyWhatItKeeps(t *testing.T, fill string) {
+	bad := strings.Repeat(fill, 8<<20)
 	for _, c := range []struct {
 		name string
 		k    kind
@@ -553,14 +561,14 @@ func TestParseDecodesOnlyWhatItKeeps(t *testing.T) {
 		var p parsedRequest
 		got := allocated(func() { p = parseRequest(c.k, body, 64<<10) })
 		if !p.OK || c.text && (!p.TextCut || len(p.Text) < 64<<10-3 || !strings.HasPrefix(p.Text, "\uFFFD\uFFFD")) {
-			t.Errorf("%s: ok %v, text %d bytes, cut %v", c.name, p.OK, len(p.Text), p.TextCut)
+			t.Errorf("fill %q, %s: ok %v, text %d bytes, cut %v", fill, c.name, p.OK, len(p.Text), p.TextCut)
 		}
 		if limit := 4 * uint64(len(body)); got > limit {
-			t.Errorf("%s: parsing %d MiB allocated %d MiB, want at most %d", c.name, len(body)>>20, got>>20, limit>>20)
+			t.Errorf("fill %q, %s: parsing %d MiB allocated %d MiB, want at most %d", fill, c.name, len(body)>>20, got>>20, limit>>20)
 		}
 	}
 	if p := parseRequest(kindMessages, []byte(`{"model":"`+bad+`","messages":[]}`), 64<<10); len(p.Model) > 256 {
-		t.Errorf("the model in the receipt: %d bytes", len(p.Model))
+		t.Errorf("fill %q: the model in the receipt: %d bytes", fill, len(p.Model))
 	}
 }
 
@@ -573,6 +581,7 @@ func FuzzTextOf(f *testing.F) {
 		`""`, `"abc"`, `"\u00e9\ud83d\ude00\\\"x"`, "\"\xff\xfe\xe2\x82\xac\"", `null`, `5`,
 		`"` + strings.Repeat(`\u0041`, 60) + `"`, `"` + strings.Repeat(`\ud83d\ude00`, 40) + `"`,
 		`"` + strings.Repeat("\xe2\x82\xac", 120) + `"`, `"` + strings.Repeat(`a\\`, 150) + `"`,
+		`"` + strings.Repeat("\x80", 400) + `"`, `"` + strings.Repeat("a\xf0\x9f\x98", 100) + `"`,
 	} {
 		f.Add([]byte(s), uint8(3))
 	}
