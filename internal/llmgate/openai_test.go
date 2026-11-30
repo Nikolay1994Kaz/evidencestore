@@ -7,10 +7,12 @@ package llmgate
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -460,4 +462,101 @@ func TestParseOpenAIRequests(t *testing.T) {
 	if got := parseRequest(kindChat, []byte(`{"messages":[{"role":"user","content":"вопрос"},{"role":"user","content":"ещё"}]}`), 12); got.Text != "вопрос" || !got.TextCut {
 		t.Errorf("the limit: %+v", got)
 	}
+}
+
+// Тело из множества элементов. Разбор не раздувает память: тело из
+// миллионов {} съедало сотни мегабайт, в 50–280 раз больше тела (проверка
+// ветки, 30.11). Сверх maxItems элементов тело не разбирается и уходит с
+// отпечатком, как сжатое. Один большой элемент — не больше нескольких копий
+// тела: json.Decoder на этом месте раздувал его в 11 раз.
+func TestParseManyItems(t *testing.T) {
+	flat := func(field string, n int) []byte {
+		var b bytes.Buffer
+		b.WriteString(`{"model":"m","` + field + `":[`)
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(`{}`)
+		}
+		b.WriteString(`]}`)
+		return b.Bytes()
+	}
+	allocated := func(f func()) uint64 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		f()
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	big := strings.Repeat("a", 8<<20)
+	for _, c := range []struct {
+		name, field, one string
+		k                kind
+	}{
+		{"anthropic", "messages", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"` + big + `"}]}]}`, kindMessages},
+		{"chat", "messages", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"` + big + `"}]}]}`, kindChat},
+		{"responses", "input", `{"model":"m","input":[{"role":"user","content":[{"type":"input_text","text":"` + big + `"}]}]}`, kindResponses},
+	} {
+		if p := parseRequest(c.k, flat(c.field, maxItems), 1<<10); !p.OK || p.Messages != maxItems {
+			t.Errorf("%s: %d items: ok %v, %d messages", c.name, maxItems, p.OK, p.Messages)
+		}
+		if p := parseRequest(c.k, flat(c.field, maxItems+1), 1<<10); p.OK {
+			t.Errorf("%s: %d items were read", c.name, maxItems+1)
+		}
+		body := flat(c.field, 3<<20)
+		var p parsedRequest
+		got := allocated(func() { p = parseRequest(c.k, body, 64<<10) })
+		if p.OK {
+			t.Errorf("%s: %d items were read", c.name, 3<<20)
+		}
+		if limit := 2*uint64(len(body)) + 64<<20; got > limit {
+			t.Errorf("%s: parsing %d MiB of {} allocated %d MiB, want at most %d", c.name, len(body)>>20, got>>20, limit>>20)
+		}
+		one := []byte(c.one)
+		got = allocated(func() { p = parseRequest(c.k, one, 64<<10) })
+		if !p.OK || len(p.Text) != 64<<10 || !p.TextCut {
+			t.Errorf("%s: one big message: ok %v, text %d, cut %v", c.name, p.OK, len(p.Text), p.TextCut)
+		}
+		if limit := 4 * uint64(len(one)); got > limit {
+			t.Errorf("%s: parsing one %d MiB message allocated %d MiB, want at most %d", c.name, len(one)>>20, got>>20, limit>>20)
+		}
+	}
+}
+
+// items режет массив на элементы так же, как encoding/json, а на
+// испорченном JSON не падает.
+func FuzzItems(f *testing.F) {
+	for _, s := range []string{
+		`[]`, `null`, ` [ 1 , "a\"]" , {"b":[1,{"c":"]}"}]} , true,null,-1.5e3 ] `,
+		`[[],[[]],{}]`, `"x"`, `{"a":1}`, `[1,]`, `[`, `["\\"]`, `[ "\u005d" ]`, `[{"a":"}"},"[",[]]`,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var wk walker
+		var got []json.RawMessage
+		n, err := wk.items(data, func(el json.RawMessage) { got = append(got, el) })
+		if n != len(got) {
+			t.Fatalf("%q: n %d, %d elements", data, n, len(got))
+		}
+		if !json.Valid(data) {
+			return
+		}
+		var want []json.RawMessage
+		if json.Unmarshal(data, &want) != nil {
+			if err == nil {
+				t.Fatalf("%q is not an array, but items read it", data)
+			}
+			return
+		}
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("%q: %d elements, err %v; want %d", data, len(got), err, len(want))
+		}
+		for i := range want {
+			if !bytes.Equal(got[i], want[i]) {
+				t.Fatalf("%q: element %d is %q, want %q", data, i, got[i], want[i])
+			}
+		}
+	})
 }

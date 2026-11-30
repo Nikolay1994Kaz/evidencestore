@@ -1,6 +1,7 @@
 package llmgate
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/ed25519"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -408,6 +410,104 @@ func TestNoReceiptNoForwarding(t *testing.T) {
 	if b.hits.Load() != 0 {
 		t.Fatal("forwarded without a receipt")
 	}
+}
+
+// Строка квитанции запроса легла, а голова цепочки — нет (каталог головы
+// пропал; на деле — диск ключа полон или только для чтения, на Windows
+// переименование поверх файла, который держит антивирус). Запрос не уходит,
+// и у его квитанции есть исход not-forwarded: одна квитанция запроса читалась
+// бы как запрос, который ушёл, а шлюз упал до ответа (проверка ветки, 30.11).
+func TestHeadFailureIsRecordedAsNotForwarded(t *testing.T) {
+	var headDir string
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) { t.Error("the request reached the model API") },
+		func(c *Config) {
+			headDir = filepath.Join(filepath.Dir(filepath.Dir(c.ReceiptsPath)), "head")
+			if err := os.Mkdir(headDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			c.HeadPath = filepath.Join(headDir, "gate.head")
+		})
+	if err := os.RemoveAll(headDir); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := b.post(msgPath, askBody, askHeaders)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("got %d %s", resp.StatusCode, body)
+	}
+	recs := b.chain()
+	if len(recs) != 2 || recs[0].Step != StepRequest || recs[1].Step != StepResponse {
+		t.Fatalf("want the request receipt and its outcome, got %d receipts", len(recs))
+	}
+	if out := recs[1].Response; out.Req != recs[0].Request.Req || out.Error != "not-forwarded" || out.Status != 0 || out.Complete {
+		t.Fatalf("outcome %+v, want not-forwarded for request %s", out, recs[0].Request.Req)
+	}
+	if b.hits.Load() != 0 {
+		t.Fatal("forwarded")
+	}
+}
+
+// Остановка ждёт и запрос, который ещё читает тело: его квитанции лягут до
+// выхода. Счёт запросов начинался после тела и квитанции запроса, и Wait
+// отпускал остановку раньше (проверка ветки, 30.11).
+func TestWaitCoversARequestStillReadingItsBody(t *testing.T) {
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+	})
+	// Первое чтение тела — знак, что обработчик шлюза уже читает тело.
+	reading := make(chan struct{})
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = &readSignal{ReadCloser: r.Body, ch: reading}
+		b.g.ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	conn, err := net.Dial("tcp", front.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Заголовки и начало тела: обработчик встаёт в чтение тела.
+	fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nX-Es-User: ivanov\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+		msgPath, len(askBody), askBody[:10])
+	select {
+	case <-reading:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the gateway did not start reading the body")
+	}
+	waited := make(chan struct{})
+	go func() { b.g.Wait(); close(waited) }()
+	select {
+	case <-waited:
+		t.Fatal("Wait returned while a request was still reading its body")
+	case <-time.After(200 * time.Millisecond):
+	}
+	io.WriteString(conn, askBody[10:])
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Wait did not return after the request had finished")
+	}
+	if recs := b.chain(); len(recs) != 2 || recs[1].Response.Status != http.StatusOK {
+		t.Fatalf("got %d receipts", len(recs))
+	}
+}
+
+// readSignal закрывает ch при первом чтении тела.
+type readSignal struct {
+	io.ReadCloser
+	once sync.Once
+	ch   chan struct{}
+}
+
+func (r *readSignal) Read(p []byte) (int, error) {
+	r.once.Do(func() { close(r.ch) })
+	return r.ReadCloser.Read(p)
 }
 
 func TestRefusals(t *testing.T) {

@@ -228,6 +228,12 @@ type (
 
 // ServeHTTP — один запрос клиента.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Остановка (Wait) ждёт и запрос, который ещё читает тело или пишет
+	// квитанцию запроса: счёт — с первой строки. Add после того, как Wait
+	// начал ждать нуля, остановка не видела, и квитанция ответа такого
+	// запроса могла не лечь до выхода.
+	g.inflight.Add(1)
+	defer g.inflight.Done()
 	t, status, msg := g.match(r.URL.Path, r.Method)
 	switch status {
 	case 0:
@@ -300,8 +306,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ex.model = parsed.Model
 
 	// Квитанция запроса — до того, как он уйдёт: не легла — не уходит.
-	if err := g.receipt(user, StepRequest, ex.start, rb); err != nil {
-		g.log.Error("the request receipt was not written: the request is refused", "user", user, "err", err)
+	if written, err := g.receipt(user, StepRequest, ex.start, rb); err != nil {
+		if written {
+			// Строка квитанции легла, не записалась голова цепочки (каталог
+			// ключа только для чтения, кончилось место). Без головы шлюз не
+			// передаёт, как и esmcp, — но у квитанции запроса теперь есть
+			// исход «не передан»: одна она читалась бы как запрос, который
+			// ушёл, а шлюз упал до ответа.
+			g.log.Error("the request receipt is in the file, but the head of the chain could not be saved: the request is refused", "user", user, "req", ex.req, "err", err)
+			ex.failure = "not-forwarded"
+			ex.finish()
+		} else {
+			g.log.Error("the request receipt was not written: the request is refused", "user", user, "err", err)
+		}
 		refuse(w, http.StatusServiceUnavailable, "api_error", "the gateway could not record the request and did not forward it; try again, and tell your administrator if it repeats")
 		return
 	}
@@ -316,8 +333,6 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out.TransferEncoding = nil
 	// Исход ложится и тогда, когда передача оборвалась паникой (ReverseProxy
 	// так обрывает соединение клиента, если поток ответа порвался).
-	g.inflight.Add(1)
-	defer g.inflight.Done()
 	defer ex.finish()
 	g.proxy.ServeHTTP(w, out)
 }
@@ -398,13 +413,15 @@ func (g *Gateway) upstreamFailed(w http.ResponseWriter, r *http.Request, err err
 }
 
 // receipt подписывает шаг и кладёт его в файл квитанций (fsync). action —
-// имя отправителя.
-func (g *Gateway) receipt(action, step string, at time.Time, body any) error {
+// имя отправителя. written — строка квитанции в файле и на диске: AppendHead
+// отвечает ошибкой и тогда, когда строка легла, а не записалась голова
+// цепочки (тогда Appended.Line не пуст).
+func (g *Gateway) receipt(action, step string, at time.Time, body any) (written bool, err error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false) // текст людей читается как написан
 	if err := enc.Encode(body); err != nil {
-		return err
+		return false, err
 	}
 	raw := bytes.TrimRight(buf.Bytes(), "\n")
 	g.mu.Lock()
@@ -412,7 +429,7 @@ func (g *Gateway) receipt(action, step string, at time.Time, body any) error {
 	a, err := gateway.AppendHead(g.cfg.ReceiptsPath, g.cfg.HeadPath, g.cfg.Key, g.cfg.Gateway,
 		gateway.Draft{Time: at, Action: action, Step: step, Body: raw})
 	g.appended(a)
-	return err
+	return a.Line != nil, err
 }
 
 // appended — в журнал шлюза то, что Append сказал о файле квитанций.
@@ -472,10 +489,14 @@ func (ex *exchange) finish() {
 				rb.Error = w.errType
 			}
 		}
-		if err := g.receipt(ex.user, StepResponse, now, rb); err != nil {
+		if written, err := g.receipt(ex.user, StepResponse, now, rb); err != nil {
 			// Ответ клиенту уже ушёл: остаётся сказать в журнал. Квитанция
 			// запроса лежит, и пропажу исхода видно по ней.
-			g.log.Error("the response receipt was not written", "user", ex.user, "req", ex.req, "err", err)
+			if written {
+				g.log.Error("the response receipt is in the file, but the head of the chain could not be saved", "user", ex.user, "req", ex.req, "err", err)
+			} else {
+				g.log.Error("the response receipt was not written", "user", ex.user, "req", ex.req, "err", err)
+			}
 		}
 		g.log.Info("request", "user", ex.user, "route", ex.route, "path", ex.path, "model", ex.model, "status", ex.status,
 			"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "req", ex.req)
@@ -532,7 +553,7 @@ type requestBody struct {
 type responseBody struct {
 	Req       string    `json:"req"`
 	Status    int       `json:"status"`
-	Error     string    `json:"error,omitempty"` // тип ошибки модели или причина, по которой ответа не было
+	Error     string    `json:"error,omitempty"` // тип ошибки модели или причина, по которой ответа не было (upstream-unreachable, client-gone, not-forwarded)
 	Answer    string    `json:"answer,omitempty"`
 	AnswerCut bool      `json:"answer_cut,omitempty"`
 	ToolUses  []string  `json:"tool_uses,omitempty"` // какие инструменты модель попросила вызвать

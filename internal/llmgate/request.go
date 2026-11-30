@@ -7,7 +7,9 @@ package llmgate
 // Messages и общее; форматы OpenAI — в openai.go.
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"unicode/utf8"
 )
 
@@ -38,6 +40,130 @@ func parseRequest(k kind, body []byte, maxText int) parsedRequest {
 	return parseMessages(body, maxText)
 }
 
+// maxItems — больше элементов во всех массивах одного тела (сообщения,
+// элементы разговора, куски содержимого) шлюз не разбирает: столько не
+// бывает и в самом долгом сеансе. Массив разбирается по одному элементу и
+// в память целиком не разворачивается: тело из миллионов пустых {}
+// раздувало память шлюза в сотни раз против тела — до гигабайт на один
+// запрос (проверка ветки, 30.11).
+const maxItems = 100_000
+
+var (
+	errTooMany  = errors.New("llmgate: too many items to read")
+	errNotArray = errors.New("llmgate: not an array")
+	errBadJSON  = errors.New("llmgate: broken JSON")
+)
+
+// walker — разбор одного тела: общий счёт элементов всех его массивов.
+type walker struct{ seen int }
+
+// items отдаёт each элементы массива JSON raw — куски самого raw, без копий:
+// ни массива кусков, ни буфера под элемент. json.Decoder так не может: он
+// копирует элемент в свой буфер и ещё раз в RawMessage, и одно большое
+// сообщение на пробе раздувалось в 11 раз против тела. raw — проверенный
+// JSON: его вырезал json.Unmarshal, а тот сначала проверяет всё тело; на
+// испорченном items не падает, а отвечает errBadJSON. n — сколько элементов
+// отдано; null или пусто — ни одного. err — errTooMany (элементов тела
+// больше maxItems), errNotArray или errBadJSON.
+func (wk *walker) items(raw json.RawMessage, each func(el json.RawMessage)) (n int, err error) {
+	i := skipSpace(raw, 0)
+	switch {
+	case i == len(raw):
+		return 0, nil
+	case raw[i] != '[':
+		if string(bytes.TrimSpace(raw)) == "null" {
+			return 0, nil
+		}
+		return 0, errNotArray
+	}
+	if i = skipSpace(raw, i+1); i < len(raw) && raw[i] == ']' {
+		return 0, nil
+	}
+	for {
+		end, ok := valueEnd(raw, i)
+		if !ok {
+			return n, errBadJSON
+		}
+		if wk.seen >= maxItems {
+			return n, errTooMany
+		}
+		wk.seen++
+		n++
+		each(raw[i:end])
+		if i = skipSpace(raw, end); i == len(raw) {
+			return n, errBadJSON
+		}
+		switch raw[i] {
+		case ',':
+			i = skipSpace(raw, i+1)
+		case ']':
+			return n, nil
+		default:
+			return n, errBadJSON
+		}
+	}
+}
+
+func skipSpace(b []byte, i int) int {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+// valueEnd — где кончается значение JSON, начатое в b[i]: строка, объект или
+// массив (вложенные и строки в них учтены) или число, true, false, null.
+// ok == false — в b значение не кончается.
+func valueEnd(b []byte, i int) (end int, ok bool) {
+	if i >= len(b) {
+		return 0, false
+	}
+	switch b[i] {
+	case '"':
+		return stringEnd(b, i)
+	case '{', '[':
+		depth := 0
+		for i < len(b) {
+			switch b[i] {
+			case '"':
+				if i, ok = stringEnd(b, i); !ok {
+					return 0, false
+				}
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				if depth--; depth == 0 {
+					return i + 1, true
+				}
+			}
+			i++
+		}
+		return 0, false
+	}
+	start := i
+	for ; i < len(b); i++ {
+		switch b[i] {
+		case ',', ']', '}', ' ', '\t', '\n', '\r':
+			return i, i > start
+		}
+	}
+	return i, i > start
+}
+
+// stringEnd — где кончается строка JSON, начатая кавычкой в b[i].
+func stringEnd(b []byte, i int) (end int, ok bool) {
+	for i++; i < len(b); i++ {
+		switch b[i] {
+		case '\\':
+			i++ // экранированный знак — любой, и кавычка
+		case '"':
+			return i + 1, true
+		}
+	}
+	return 0, false
+}
+
 // lookBack — в скольких последних сообщениях искать сообщение отправителя:
 // за ним могут стоять служебные (role "system" посреди разговора).
 const lookBack = 8
@@ -46,20 +172,29 @@ const lookBack = 8
 // последнее сообщение (текстовые блоки и результаты инструментов в нём).
 func parseMessages(body []byte, maxText int) parsedRequest {
 	var top struct {
-		Model    string            `json:"model"`
-		Stream   bool              `json:"stream"`
-		Messages []json.RawMessage `json:"messages"`
+		Model    string          `json:"model"`
+		Stream   bool            `json:"stream"`
+		Messages json.RawMessage `json:"messages"`
 	}
 	if err := json.Unmarshal(body, &top); err != nil {
 		return parsedRequest{}
 	}
-	p := parsedRequest{OK: true, Model: clipUTF8(top.Model, 256), Stream: top.Stream, Messages: len(top.Messages)}
-	for i := len(top.Messages) - 1; i >= 0 && i >= len(top.Messages)-lookBack; i-- {
+	// Последние lookBack сообщений — по кругу: весь разговор в память не
+	// разворачивается.
+	var wk walker
+	var last [lookBack]json.RawMessage
+	k := 0
+	n, err := wk.items(top.Messages, func(el json.RawMessage) { last[k%lookBack] = el; k++ })
+	if err != nil {
+		return parsedRequest{}
+	}
+	p := parsedRequest{OK: true, Model: clipUTF8(top.Model, 256), Stream: top.Stream, Messages: n}
+	for i := n - 1; i >= 0 && i >= n-lookBack; i-- {
 		var m struct {
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
 		}
-		if json.Unmarshal(top.Messages[i], &m) != nil || m.Role != "user" {
+		if json.Unmarshal(last[i%lookBack], &m) != nil || m.Role != "user" {
 			continue
 		}
 		text := limited{max: maxText}
@@ -67,15 +202,15 @@ func parseMessages(body []byte, maxText int) parsedRequest {
 		if json.Unmarshal(m.Content, &s) == nil {
 			text.add(s)
 		} else {
-			var blocks []struct {
-				Type    string          `json:"type"`
-				Text    string          `json:"text"`
-				Content json.RawMessage `json:"content"`
-			}
-			if json.Unmarshal(m.Content, &blocks) != nil {
-				break
-			}
-			for _, b := range blocks {
+			_, err := wk.items(m.Content, func(el json.RawMessage) {
+				var b struct {
+					Type    string          `json:"type"`
+					Text    string          `json:"text"`
+					Content json.RawMessage `json:"content"`
+				}
+				if json.Unmarshal(el, &b) != nil {
+					return
+				}
 				switch b.Type {
 				case "text":
 					if len(text.b) > 0 {
@@ -86,7 +221,11 @@ func parseMessages(body []byte, maxText int) parsedRequest {
 					p.ToolResults++
 					p.ToolResultBytes += int64(len(b.Content))
 				}
+			})
+			if errors.Is(err, errTooMany) {
+				return parsedRequest{}
 			}
+			// Содержимое другого вида — не текст.
 		}
 		p.Text, p.TextCut = text.String(), text.cut
 		break

@@ -20,47 +20,62 @@ package llmgate
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 )
+
+// news — новое от отправителя: текст и результаты инструментов после
+// последнего, что написала модель. Разговор читается по порядку, и каждое
+// сообщение модели начинает новое заново: в памяти — только оно.
+type news struct {
+	text  limited
+	tools int
+	bytes int64
+}
+
+func freshNews(maxText int) news { return news{text: limited{max: maxText}} }
+
+func (nw *news) to(p *parsedRequest) {
+	p.Text, p.TextCut = nw.text.String(), nw.text.cut
+	p.ToolResults, p.ToolResultBytes = nw.tools, nw.bytes
+}
 
 // parseChat — запрос Chat Completions.
 func parseChat(body []byte, maxText int) parsedRequest {
 	var top struct {
-		Model    string            `json:"model"`
-		Stream   bool              `json:"stream"`
-		Messages []json.RawMessage `json:"messages"`
+		Model    string          `json:"model"`
+		Stream   bool            `json:"stream"`
+		Messages json.RawMessage `json:"messages"`
 	}
 	if json.Unmarshal(body, &top) != nil {
 		return parsedRequest{}
 	}
-	p := parsedRequest{OK: true, Model: clipUTF8(top.Model, 256), Stream: top.Stream, Messages: len(top.Messages)}
-	type message struct {
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
-	}
-	// Хвост разговора после последнего ответа модели, от конца к началу.
-	var tail []message
-	for i := len(top.Messages) - 1; i >= 0; i-- {
-		var m message
-		if json.Unmarshal(top.Messages[i], &m) != nil {
-			continue
+	var wk walker
+	nw := freshNews(maxText)
+	var bad error
+	n, err := wk.items(top.Messages, func(el json.RawMessage) {
+		var m struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
 		}
-		if m.Role == "assistant" {
-			break
+		if bad != nil || json.Unmarshal(el, &m) != nil {
+			return
 		}
-		tail = append(tail, m)
-	}
-	text := limited{max: maxText}
-	for i := len(tail) - 1; i >= 0; i-- {
-		switch m := tail[i]; m.Role {
+		switch m.Role {
+		case "assistant":
+			nw = freshNews(maxText)
 		case "user":
-			addText(&text, m.Content, "text")
+			bad = addText(&wk, &nw.text, m.Content, "text")
 		case "tool", "function":
-			p.ToolResults++
-			p.ToolResultBytes += int64(len(m.Content))
+			nw.tools++
+			nw.bytes += int64(len(m.Content))
 		}
+	})
+	if err != nil || bad != nil {
+		return parsedRequest{}
 	}
-	p.Text, p.TextCut = text.String(), text.cut
+	p := parsedRequest{OK: true, Model: clipUTF8(top.Model, 256), Stream: top.Stream, Messages: n}
+	nw.to(&p)
 	return p
 }
 
@@ -75,9 +90,9 @@ func parseResponses(body []byte, maxText int) parsedRequest {
 		return parsedRequest{}
 	}
 	p := parsedRequest{OK: true, Model: clipUTF8(top.Model, 256), Stream: top.Stream}
-	text := limited{max: maxText}
 	var s string
 	if json.Unmarshal(top.Input, &s) == nil {
+		text := limited{max: maxText}
 		if s != "" {
 			p.Messages = 1
 		}
@@ -85,38 +100,34 @@ func parseResponses(body []byte, maxText int) parsedRequest {
 		p.Text, p.TextCut = text.String(), text.cut
 		return p
 	}
-	var items []json.RawMessage
-	if len(top.Input) > 0 && json.Unmarshal(top.Input, &items) != nil {
+	var wk walker
+	nw := freshNews(maxText)
+	var bad error
+	n, err := wk.items(top.Input, func(el json.RawMessage) {
+		var it struct {
+			Type    string          `json:"type"`
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+			Output  json.RawMessage `json:"output"`
+		}
+		if bad != nil || json.Unmarshal(el, &it) != nil {
+			return
+		}
+		switch {
+		case fromModel(it.Type, it.Role):
+			nw = freshNews(maxText)
+		case strings.HasSuffix(it.Type, "_output"): // function_call_output, custom_tool_call_output…
+			nw.tools++
+			nw.bytes += int64(len(it.Output))
+		case (it.Type == "" || it.Type == "message") && it.Role == "user":
+			bad = addText(&wk, &nw.text, it.Content, "input_text", "text")
+		}
+	})
+	if err != nil || bad != nil {
 		return parsedRequest{}
 	}
-	p.Messages = len(items)
-	type item struct {
-		Type    string          `json:"type"`
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
-		Output  json.RawMessage `json:"output"`
-	}
-	var tail []item
-	for i := len(items) - 1; i >= 0; i-- {
-		var it item
-		if json.Unmarshal(items[i], &it) != nil {
-			continue
-		}
-		if fromModel(it.Type, it.Role) {
-			break
-		}
-		tail = append(tail, it)
-	}
-	for i := len(tail) - 1; i >= 0; i-- {
-		switch it := tail[i]; {
-		case strings.HasSuffix(it.Type, "_output"): // function_call_output, custom_tool_call_output…
-			p.ToolResults++
-			p.ToolResultBytes += int64(len(it.Output))
-		case (it.Type == "" || it.Type == "message") && it.Role == "user":
-			addText(&text, it.Content, "input_text", "text")
-		}
-	}
-	p.Text, p.TextCut = text.String(), text.cut
+	p.Messages = n
+	nw.to(&p)
 	return p
 }
 
@@ -134,8 +145,9 @@ func fromModel(typ, role string) bool {
 
 // addText — текст содержимого сообщения OpenAI: строка или куски, из которых
 // текст — куски видов types; прочие (картинки, файлы, звук) — не текст.
-// Сообщения и куски разделяются переводом строки.
-func addText(l *limited, raw json.RawMessage, types ...string) {
+// Сообщения и куски разделяются переводом строки. Ошибка — только
+// errTooMany: в теле больше элементов, чем шлюз разбирает.
+func addText(wk *walker, l *limited, raw json.RawMessage, types ...string) error {
 	add := func(s string) {
 		if s == "" {
 			return
@@ -148,23 +160,27 @@ func addText(l *limited, raw json.RawMessage, types ...string) {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
 		add(s)
-		return
+		return nil
 	}
-	var parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(raw, &parts) != nil {
-		return
-	}
-	for _, pt := range parts {
+	_, err := wk.items(raw, func(el json.RawMessage) {
+		var pt struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(el, &pt) != nil {
+			return
+		}
 		for _, t := range types {
 			if pt.Type == t {
 				add(pt.Text)
 				break
 			}
 		}
+	})
+	if errors.Is(err, errTooMany) {
+		return err
 	}
+	return nil // не строка и не массив — не текст
 }
 
 // openaiUsage — расход токенов OpenAI: у Chat Completions поля prompt_ и
@@ -308,7 +324,7 @@ func (w *watcher) chatJSON(body []byte) bool {
 			continue
 		}
 		if msg := c.Message; msg != nil {
-			addText(&w.text, msg.Content, "text")
+			addText(&walker{}, &w.text, msg.Content, "text")
 			if msg.Refusal != nil && *msg.Refusal != "" {
 				w.textBreak()
 				w.text.add(*msg.Refusal)
