@@ -1,0 +1,782 @@
+//go:build unix
+
+package llmgate
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+)
+
+// bench — шлюз между тестом и поддельным API модели.
+type bench struct {
+	t        *testing.T
+	g        *Gateway
+	front    *httptest.Server
+	up       *httptest.Server
+	pub      ed25519.PublicKey
+	receipts string
+	hits     atomic.Int64
+}
+
+func newBench(t *testing.T, upstream http.HandlerFunc, opts ...func(*Config)) *bench {
+	t.Helper()
+	b := &bench{t: t}
+	b.up = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b.hits.Add(1)
+		upstream(w, r)
+	}))
+	t.Cleanup(b.up.Close)
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "state", "gate.key")
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := gateway.GenerateKey(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := gateway.LoadKey(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.pub = pub
+	b.receipts = filepath.Join(dir, "receipts", "gate.jsonl")
+	if err := os.MkdirAll(filepath.Dir(b.receipts), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(b.up.URL)
+	cfg := Config{
+		Upstream: u, UserHeader: "x-es-user",
+		ReceiptsPath: b.receipts, HeadPath: gateway.DefaultHead(keyPath, b.receipts, "gate-test"),
+		Key: key, Gateway: "gate-test",
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	b.g, err = New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.front = httptest.NewServer(b.g)
+	t.Cleanup(b.front.Close)
+	return b
+}
+
+// post — запрос клиента через шлюз; ответ прочитан целиком.
+func (b *bench) post(path, body string, hdr map[string]string) (*http.Response, []byte) {
+	b.t.Helper()
+	req, err := http.NewRequest(http.MethodPost, b.front.URL+path, strings.NewReader(body))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	return resp, got
+}
+
+type rec struct {
+	gateway.Receipt
+	Request  requestBody
+	Response responseBody
+}
+
+// chain ждёт, пока идущие запросы кончатся, и читает файл квитанций:
+// каждая строка — квитанция шлюза с его подписью, цепочка без разрывов.
+func (b *bench) chain() []rec {
+	b.t.Helper()
+	b.g.Wait()
+	data, err := os.ReadFile(b.receipts)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	tracker := gateway.NewReceiptTracker(gateway.OneKey(b.pub))
+	var out []rec
+	for i, line := range bytes.Split(bytes.TrimRight(data, "\n"), []byte("\n")) {
+		v := tracker.Check(line, time.Now())
+		want := "linked"
+		if i == 0 {
+			want = "genesis"
+		}
+		if v.Signature != "valid" || v.Link != want || v.Problem != "" {
+			b.t.Fatalf("receipt %d: signature %q, link %q (want %q), problem %q\n%s", i+1, v.Signature, v.Link, want, v.Problem, line)
+		}
+		r, err := gateway.ParseReceipt(line)
+		if err != nil {
+			b.t.Fatalf("receipt %d: %v", i+1, err)
+		}
+		e := rec{Receipt: r}
+		switch r.Step {
+		case StepRequest:
+			err = strictJSON(r.Body, &e.Request)
+		case StepResponse:
+			err = strictJSON(r.Body, &e.Response)
+		default:
+			b.t.Fatalf("receipt %d: step %q", i+1, r.Step)
+		}
+		if err != nil {
+			b.t.Fatalf("receipt %d body: %v\n%s", i+1, err, r.Body)
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func strictJSON(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
+func sum(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+// events — поток событий, как его пишет API: "event:", "data:", пустая строка.
+func events(ev ...string) string {
+	var sb strings.Builder
+	for _, e := range ev {
+		var t struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(e), &t); err != nil {
+			panic(err)
+		}
+		fmt.Fprintf(&sb, "event: %s\ndata: %s\n\n", t.Type, e)
+	}
+	return sb.String()
+}
+
+var answerStream = events(
+	`{"type":"message_start","message":{"id":"msg_1","model":"claude-test","usage":{"input_tokens":25,"cache_read_input_tokens":100,"output_tokens":1}}}`,
+	`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+	`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"секретные размышления"}}`,
+	`{"type":"content_block_stop","index":0}`,
+	`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+	`{"type":"ping"}`,
+	`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Привет"}}`,
+	`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":", мир"}}`,
+	`{"type":"content_block_stop","index":1}`,
+	`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}}}`,
+	`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"rm -rf /tmp/x\"}"}}`,
+	`{"type":"content_block_stop","index":2}`,
+	`{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":17}}`,
+	`{"type":"message_stop"}`,
+)
+
+const askBody = `{"model":"claude-test","max_tokens":1024,"stream":true,"system":[{"type":"text","text":"x-billing-header","cache_control":{"type":"ephemeral"}}],` +
+	`"messages":[{"role":"user","content":"первый вопрос"},{"role":"assistant","content":[{"type":"text","text":"первый ответ"}]},` +
+	`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_0","content":"СОДЕРЖИМОЕ-ФАЙЛА-С-ПАРОЛЕМ"},{"type":"text","text":"удали заказ 15"}]}]}`
+
+var askHeaders = map[string]string{
+	"x-es-user":                   "ivanov",
+	"Authorization":               "Bearer sk-ant-oat01-secret",
+	"Anthropic-Version":           "2023-06-01",
+	"Anthropic-Beta":              "oauth-2025-04-20,context-management-2025-06-27",
+	"X-Claude-Code-Session-Id":    "5f0c2a1e-1111-2222-3333-444455556666",
+	"X-Claude-Code-Request-Class": "main",
+	"X-Claude-Code-Prompt-Id":     "0b9e7c52-aaaa-bbbb-cccc-ddddeeeeffff",
+	"X-Forwarded-For":             "10.1.2.3",
+}
+
+func TestStreamPassesThroughAndIsRecorded(t *testing.T) {
+	var gotBody []byte
+	var gotHeader http.Header
+	var gotQuery string
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		gotBody, _ = io.ReadAll(r.Body)
+		gotHeader, gotQuery = r.Header.Clone(), r.URL.RawQuery
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Anthropic-Ratelimit-Unified-Status", "allowed")
+		w.Header().Set("Request-Id", "req_abc")
+		io.WriteString(w, answerStream)
+	})
+	resp, got := b.post(PathMessages+"?beta=true", askBody, askHeaders)
+
+	// Клиент получил ответ модели как есть.
+	if resp.StatusCode != 200 || string(got) != answerStream {
+		t.Fatalf("client got %d and %d bytes, want the upstream stream of %d bytes", resp.StatusCode, len(got), len(answerStream))
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Errorf("Content-Type %q", ct)
+	}
+	if resp.Header.Get("Anthropic-Ratelimit-Unified-Status") != "allowed" || resp.Header.Get("Request-Id") != "req_abc" {
+		t.Errorf("response headers of the model API are lost: %v", resp.Header)
+	}
+
+	// Модель получила запрос клиента как есть, без имени отправителя.
+	if string(gotBody) != askBody {
+		t.Errorf("the body was changed on the way:\n%s", gotBody)
+	}
+	if gotQuery != "beta=true" {
+		t.Errorf("query %q", gotQuery)
+	}
+	for k, want := range map[string]string{
+		"Authorization": askHeaders["Authorization"], "Anthropic-Version": "2023-06-01", "Anthropic-Beta": askHeaders["Anthropic-Beta"],
+		"X-Claude-Code-Session-Id": askHeaders["X-Claude-Code-Session-Id"], "Content-Type": "application/json",
+	} {
+		if gotHeader.Get(k) != want {
+			t.Errorf("upstream header %s = %q, want %q", k, gotHeader.Get(k), want)
+		}
+	}
+	for _, k := range []string{"X-Es-User", "Accept-Encoding", "X-Forwarded-For", "Forwarded"} {
+		if v, ok := gotHeader[k]; ok {
+			t.Errorf("upstream got %s: %q", k, v)
+		}
+	}
+
+	recs := b.chain()
+	if len(recs) != 2 || recs[0].Step != StepRequest || recs[1].Step != StepResponse {
+		t.Fatalf("want a request and a response receipt, got %d", len(recs))
+	}
+	for _, r := range recs {
+		if r.Action != askHeaders["X-Claude-Code-Session-Id"] || r.Gateway != "gate-test" {
+			t.Errorf("receipt %d: action %q, gateway %q", r.Seq, r.Action, r.Gateway)
+		}
+	}
+	q, a := recs[0].Request, recs[1].Response
+	wantQ := requestBody{
+		Req: q.Req, User: "ivanov", Path: PathMessages, Model: "claude-test", Stream: true,
+		Class: "main", PromptID: askHeaders["X-Claude-Code-Prompt-Id"],
+		Prompt: "удали заказ 15", ToolResults: &sizeCount{N: 1, Bytes: int64(len(`"СОДЕРЖИМОЕ-ФАЙЛА-С-ПАРОЛЕМ"`))},
+		Messages: 3, Bytes: int64(len(askBody)), SHA256: sum([]byte(askBody)),
+	}
+	if q.ToolResults == nil || *q.ToolResults != *wantQ.ToolResults {
+		t.Errorf("tool results in the request receipt: %+v, want %+v", q.ToolResults, wantQ.ToolResults)
+	}
+	q.ToolResults, wantQ.ToolResults = nil, nil
+	if len(q.Req) != 16 || q != wantQ {
+		t.Errorf("request receipt:\n got %+v\nwant %+v", q, wantQ)
+	}
+	if a.Req != q.Req || a.User != "ivanov" || a.Status != 200 || a.Answer != "Привет, мир" || a.Stop != "tool_use" ||
+		fmt.Sprint(a.ToolUses) != "[Bash]" || !a.Complete || a.Unparsed || a.Error != "" ||
+		a.Bytes != int64(len(answerStream)) || a.SHA256 != sum([]byte(answerStream)) {
+		t.Errorf("response receipt: %+v", a)
+	}
+	if a.Usage == nil || *a.Usage != (usageOut{In: 25, Out: 17, CacheRead: 100}) {
+		t.Errorf("usage: %+v", a.Usage)
+	}
+
+	// В файл квитанций не попало то, что ему не положено: токен входа,
+	// содержимое результатов инструментов, размышления и аргументы вызова.
+	file, _ := os.ReadFile(b.receipts)
+	for _, secret := range []string{"sk-ant-oat01-secret", "СОДЕРЖИМОЕ-ФАЙЛА", "секретные размышления", "rm -rf", "первый вопрос"} {
+		if bytes.Contains(file, []byte(secret)) {
+			t.Errorf("the receipts file holds %q", secret)
+		}
+	}
+}
+
+// Ответ идёт клиенту по событию, а не когда кончится: иначе клиент ждёт
+// молча и обрывает поток.
+func TestStreamIsNotBuffered(t *testing.T) {
+	first := events(`{"type":"message_start","message":{"usage":{"input_tokens":1}}}`)
+	rest := events(`{"type":"message_stop"}`)
+	release := make(chan struct{})
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, first)
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		io.WriteString(w, rest)
+	})
+	req, _ := http.NewRequest(http.MethodPost, b.front.URL+PathMessages, strings.NewReader(`{"messages":[]}`))
+	req.Header.Set("x-es-user", "ivanov")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got := make(chan error, 1)
+	go func() {
+		buf := make([]byte, len(first))
+		_, err := io.ReadFull(resp.Body, buf)
+		if err == nil && string(buf) != first {
+			err = fmt.Errorf("got %q", buf)
+		}
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first event did not reach the client while the upstream was still answering: the gateway buffers the stream")
+	}
+	close(release)
+	tail, _ := io.ReadAll(resp.Body)
+	if string(tail) != rest {
+		t.Fatalf("tail %q", tail)
+	}
+	if recs := b.chain(); len(recs) != 2 || !recs[1].Response.Complete {
+		t.Fatalf("receipts: %+v", recs)
+	}
+}
+
+// Квитанция запроса лежит на диске до того, как запрос ушёл наружу.
+func TestRequestReceiptIsWrittenBeforeForwarding(t *testing.T) {
+	var atUpstream []byte
+	var b *bench
+	b = newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		atUpstream, _ = os.ReadFile(b.receipts)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"content":[],"usage":{"input_tokens":1,"output_tokens":0}}`)
+	})
+	b.post(PathMessages, askBody, askHeaders)
+	lines := bytes.Split(bytes.TrimRight(atUpstream, "\n"), []byte("\n"))
+	if len(lines) != 1 {
+		t.Fatalf("when the request reached the model API the receipts file held %d lines, want the request receipt alone", len(lines))
+	}
+	r, err := gateway.ParseReceipt(lines[0])
+	if err != nil || r.Step != StepRequest || r.Verify(b.pub) != nil {
+		t.Fatalf("the line is not a signed request receipt: %v, step %q", err, r.Step)
+	}
+}
+
+// Квитанция запроса не легла — запрос наружу не уходит.
+func TestNoReceiptNoForwarding(t *testing.T) {
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) { t.Error("the request reached the model API") },
+		func(c *Config) {
+			// Файл квитанций — каталог: записать в него нельзя.
+			c.ReceiptsPath = filepath.Join(filepath.Dir(c.ReceiptsPath), "dir")
+			if err := os.Mkdir(c.ReceiptsPath, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		})
+	resp, body := b.post(PathMessages, askBody, askHeaders)
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), `"api_error"`) {
+		t.Fatalf("got %d %s", resp.StatusCode, body)
+	}
+	if resp.Header.Get("X-Should-Retry") != "" {
+		t.Errorf("a refusal for a failed journal must leave the retry to the client")
+	}
+	b.g.Wait()
+	if b.hits.Load() != 0 {
+		t.Fatal("forwarded without a receipt")
+	}
+}
+
+func TestRefusals(t *testing.T) {
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) { t.Error("the request reached the model API") },
+		func(c *Config) { c.MaxBody = 64 })
+	do := func(method, path, body string, hdr map[string]string) (*http.Response, string) {
+		req, _ := http.NewRequest(method, b.front.URL+path, strings.NewReader(body))
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		got, _ := io.ReadAll(resp.Body)
+		return resp, string(got)
+	}
+	user := map[string]string{"x-es-user": "ivanov"}
+	for _, c := range []struct {
+		name, method, path, body string
+		hdr                      map[string]string
+		status                   int
+		typ                      string
+	}{
+		{"no sender", "POST", PathMessages, `{}`, nil, 403, "permission_error"},
+		{"sender with a space", "POST", PathMessages, `{}`, map[string]string{"x-es-user": "ivan ov"}, 403, "permission_error"},
+		{"sender too long", "POST", PathMessages, `{}`, map[string]string{"x-es-user": strings.Repeat("a", 129)}, 403, "permission_error"},
+		{"model list", "GET", "/v1/models", ``, user, 404, "not_found_error"},
+		{"another API path", "POST", "/v1/files", `{}`, user, 404, "not_found_error"},
+		{"path prefix", "POST", "/v1/messages/batches", `{}`, user, 404, "not_found_error"},
+		{"wrong method", "PUT", PathMessages, `{}`, user, 405, "invalid_request_error"},
+		{"body too large", "POST", PathMessages, `{"messages":[` + strings.Repeat(" ", 64) + `]}`, user, 413, "request_too_large"},
+	} {
+		resp, body := do(c.method, c.path, c.body, c.hdr)
+		if resp.StatusCode != c.status || !strings.Contains(body, `"`+c.typ+`"`) || !strings.Contains(body, `"type":"error"`) {
+			t.Errorf("%s: got %d %s, want %d %s", c.name, resp.StatusCode, body, c.status, c.typ)
+		}
+		if resp.Header.Get("X-Should-Retry") != "false" {
+			t.Errorf("%s: the client is not told not to retry", c.name)
+		}
+	}
+	// Проба связи клиента: отказ без тела.
+	if resp, _ := do("HEAD", "/api/hello", ``, nil); resp.StatusCode != 404 {
+		t.Errorf("HEAD /api/hello: %d", resp.StatusCode)
+	}
+	if recs := b.chain(); len(recs) != 0 {
+		t.Errorf("refusals before forwarding wrote %d receipts", len(recs))
+	}
+}
+
+func TestJSONAnswerAndTokenCount(t *testing.T) {
+	const answer = `{"id":"msg_2","type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"раз"},{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"/etc/passwd"}},{"type":"text","text":"два"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2,"cache_creation_input_tokens":7}}`
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == PathCountTokens {
+			io.WriteString(w, `{"input_tokens":42}`)
+			return
+		}
+		io.WriteString(w, answer)
+	})
+	if _, got := b.post(PathMessages, `{"model":"claude-test","messages":[{"role":"user","content":"привет"}]}`, map[string]string{"x-es-user": "petrov"}); string(got) != answer {
+		t.Fatalf("client got %s", got)
+	}
+	if _, got := b.post(PathCountTokens, `{"model":"claude-test","messages":[{"role":"user","content":"привет"}]}`, map[string]string{"x-es-user": "petrov"}); string(got) != `{"input_tokens":42}` {
+		t.Fatalf("client got %s", got)
+	}
+	recs := b.chain()
+	if len(recs) != 4 {
+		t.Fatalf("want 4 receipts, got %d", len(recs))
+	}
+	if q := recs[0].Request; q.Prompt != "привет" || q.Stream || q.Messages != 1 || recs[0].Action != NoSession {
+		t.Errorf("request receipt: %+v, action %q", q, recs[0].Action)
+	}
+	if a := recs[1].Response; a.Answer != "раз\nдва" || fmt.Sprint(a.ToolUses) != "[Read]" || a.Stop != "end_turn" || !a.Complete ||
+		a.Usage == nil || *a.Usage != (usageOut{In: 3, Out: 2, CacheWrite: 7}) || a.SHA256 != sum([]byte(answer)) {
+		t.Errorf("response receipt: %+v %+v", a, a.Usage)
+	}
+	if q := recs[2].Request; q.Path != PathCountTokens {
+		t.Errorf("token count request: %+v", q)
+	}
+	if a := recs[3].Response; a.Usage == nil || a.Usage.In != 42 || !a.Complete || a.Answer != "" {
+		t.Errorf("token count response: %+v %+v", a, a.Usage)
+	}
+}
+
+// Ошибка модели идёт клиенту как есть: по её телу и заголовкам он решает,
+// повторять ли запрос.
+func TestUpstreamErrorIsForwardedUnchanged(t *testing.T) {
+	const body = `{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your plan's limit"},"request_id":"req_1"}`
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "7")
+		w.Header().Set("X-Should-Retry", "true")
+		w.Header().Set("Anthropic-Ratelimit-Unified-Reset", "1764500000")
+		w.WriteHeader(http.StatusTooManyRequests)
+		io.WriteString(w, body)
+	})
+	resp, got := b.post(PathMessages, askBody, askHeaders)
+	if resp.StatusCode != 429 || string(got) != body || resp.Header.Get("Retry-After") != "7" ||
+		resp.Header.Get("X-Should-Retry") != "true" || resp.Header.Get("Anthropic-Ratelimit-Unified-Reset") != "1764500000" {
+		t.Fatalf("got %d %s %v", resp.StatusCode, got, resp.Header)
+	}
+	recs := b.chain()
+	if len(recs) != 2 {
+		t.Fatalf("receipts: %d", len(recs))
+	}
+	if a := recs[1].Response; a.Status != 429 || a.Error != "rate_limit_error" || !a.Complete || a.Answer != "" {
+		t.Errorf("response receipt: %+v", a)
+	}
+}
+
+func TestUpstreamUnreachable(t *testing.T) {
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {})
+	b.up.Close()
+	resp, body := b.post(PathMessages, askBody, askHeaders)
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), `"api_error"`) {
+		t.Fatalf("got %d %s", resp.StatusCode, body)
+	}
+	if strings.Contains(string(body), "127.0.0.1") {
+		t.Errorf("the refusal names the upstream address: %s", body)
+	}
+	recs := b.chain()
+	if len(recs) != 2 {
+		t.Fatalf("receipts: %d", len(recs))
+	}
+	if a := recs[1].Response; a.Status != 0 || a.Error != "upstream-unreachable" || a.Complete || a.Req != recs[0].Request.Req {
+		t.Errorf("response receipt: %+v", a)
+	}
+}
+
+// Поток оборвался посреди ответа: квитанция ответа ложится всё равно и
+// говорит, что ответ не дошёл до конца.
+func TestBrokenStreamIsRecordedAsIncomplete(t *testing.T) {
+	head := events(
+		`{"type":"message_start","message":{"usage":{"input_tokens":5}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"начало отв"}}`,
+	)
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, head)
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler) // соединение рвётся без конца потока
+	})
+	req, _ := http.NewRequest(http.MethodPost, b.front.URL+PathMessages, strings.NewReader(askBody))
+	req.Header.Set("x-es-user", "ivanov")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err == nil {
+		t.Errorf("the client read the broken stream to a clean end: %q", got)
+	}
+	recs := b.chain()
+	if len(recs) != 2 {
+		t.Fatalf("receipts: %d", len(recs))
+	}
+	if a := recs[1].Response; a.Status != 200 || a.Complete || a.Answer != "начало отв" || a.Usage == nil || a.Usage.In != 5 {
+		t.Errorf("response receipt: %+v %+v", a, a.Usage)
+	}
+}
+
+// Тело, которое шлюз не понял, уходит как есть: шлюз не решает за модель,
+// что годится, а в квитанции остаются размер и хэш.
+func TestUnparsedBodyIsForwarded(t *testing.T) {
+	const raw = " это не JSON \n" // и пробелы по краям — тоже как есть
+	var gotBody string
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		d, _ := io.ReadAll(r.Body)
+		gotBody = string(d)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(400)
+		io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}`)
+	})
+	resp, _ := b.post(PathMessages, raw, map[string]string{"x-es-user": "ivanov"})
+	if resp.StatusCode != 400 || gotBody != raw {
+		t.Fatalf("got %d, upstream body %q", resp.StatusCode, gotBody)
+	}
+	recs := b.chain()
+	if q := recs[0].Request; !q.Unparsed || q.SHA256 != sum([]byte(raw)) || q.Bytes != int64(len(raw)) || q.Prompt != "" {
+		t.Errorf("request receipt: %+v", q)
+	}
+	if a := recs[1].Response; a.Status != 400 || a.Error != "invalid_request_error" {
+		t.Errorf("response receipt: %+v", a)
+	}
+}
+
+// Длинный текст режется по границе знака, и квитанция остаётся квитанцией.
+func TestLongTextIsCut(t *testing.T) {
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, events(
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ответ длиннее"}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" предела"}}`,
+			`{"type":"message_stop"}`))
+	}, func(c *Config) { c.MaxText = 11 })
+	b.post(PathMessages, `{"messages":[{"role":"user","content":"вопрос длиннее предела"}]}`, map[string]string{"x-es-user": "ivanov"})
+	recs := b.chain()
+	// 11 байт — пять с половиной русских букв: половина не остаётся.
+	if q := recs[0].Request; q.Prompt != "вопро" || !q.PromptCut {
+		t.Errorf("request receipt: %q cut=%v", q.Prompt, q.PromptCut)
+	}
+	if a := recs[1].Response; a.Answer != "ответ " || !a.AnswerCut || !a.Complete {
+		t.Errorf("response receipt: %q cut=%v", a.Answer, a.AnswerCut)
+	}
+}
+
+// Сжатый ответ (шлюз его не просил) идёт клиенту как есть, в квитанции —
+// размер и хэш.
+func TestCompressedAnswerIsHashedOnly(t *testing.T) {
+	var zipped bytes.Buffer
+	zw := gzip.NewWriter(&zipped)
+	io.WriteString(zw, answerStream)
+	zw.Close()
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Write(zipped.Bytes())
+	})
+	req, _ := http.NewRequest(http.MethodPost, b.front.URL+PathMessages, strings.NewReader(askBody))
+	req.Header.Set("x-es-user", "ivanov")
+	req.Header.Set("Accept-Encoding", "gzip") // клиент читает сжатое сам
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !bytes.Equal(got, zipped.Bytes()) || resp.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("the compressed answer was changed on the way")
+	}
+	recs := b.chain()
+	if a := recs[1].Response; !a.Unparsed || a.Answer != "" || a.SHA256 != sum(zipped.Bytes()) || !a.Complete {
+		t.Errorf("response receipt: %+v", a)
+	}
+}
+
+// Что клиент пишет в свои заголовки, в квитанцию как попало не идёт.
+func TestClientHeadersAreNotTrusted(t *testing.T) {
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{}`)
+	})
+	b.post(PathMessages, `{"messages":[]}`, map[string]string{
+		"x-es-user":                   "ivanov",
+		"X-Claude-Code-Session-Id":    "сеанс с пробелами",
+		"X-Claude-Code-Request-Class": `main","user":"admin`,
+		"X-Claude-Code-Agent-Id":      strings.Repeat("a", 200),
+	})
+	recs := b.chain()
+	if recs[0].Action != NoSession || recs[1].Action != NoSession {
+		t.Errorf("action %q", recs[0].Action)
+	}
+	if q := recs[0].Request; q.Class != "" || q.AgentID != "" || q.User != "ivanov" {
+		t.Errorf("request receipt: %+v", q)
+	}
+}
+
+// Запросы идут разом — цепочка квитанций одна и без разрывов, у каждого
+// запроса своя пара.
+func TestParallelRequestsKeepOneChain(t *testing.T) {
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, answerStream)
+	})
+	const workers, each = 8, 5
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range each {
+				resp, got := b.post(PathMessages, askBody, map[string]string{"x-es-user": fmt.Sprintf("user%d", i)})
+				if resp.StatusCode != 200 || string(got) != answerStream {
+					t.Errorf("user%d: %d, %d bytes", i, resp.StatusCode, len(got))
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	recs := b.chain() // подпись и сцепку каждой строки проверяет chain
+	if len(recs) != 2*workers*each {
+		t.Fatalf("want %d receipts, got %d", 2*workers*each, len(recs))
+	}
+	asked, answered := map[string]string{}, map[string]bool{}
+	for _, r := range recs {
+		switch r.Step {
+		case StepRequest:
+			asked[r.Request.Req] = r.Request.User
+		case StepResponse:
+			if asked[r.Response.Req] != r.Response.User || answered[r.Response.Req] {
+				t.Errorf("response %s of %s: no request before it, or a second response", r.Response.Req, r.Response.User)
+			}
+			answered[r.Response.Req] = true
+		}
+	}
+	if len(asked) != workers*each || len(answered) != workers*each {
+		t.Errorf("%d requests, %d responses", len(asked), len(answered))
+	}
+}
+
+// Адрес модели с путём: путь ставится перед путём запроса.
+func TestUpstreamPathPrefix(t *testing.T) {
+	var gotPath string
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{}`)
+	}, func(c *Config) {
+		u := *c.Upstream
+		u.Path = "/anthropic"
+		c.Upstream = &u
+	})
+	resp, body := b.post(PathMessages, `{}`, map[string]string{"x-es-user": "ivanov"})
+	if gotPath != "/anthropic/v1/messages" {
+		t.Errorf("upstream path %q (the client got %d %s)", gotPath, resp.StatusCode, body)
+	}
+}
+
+func TestNewRefusesBadSettings(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := gateway.GenerateKey(filepath.Join(dir, "k")); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := gateway.LoadKey(filepath.Join(dir, "k"))
+	good := func() Config {
+		u, _ := url.Parse("https://api.example.com")
+		return Config{Upstream: u, UserHeader: "x-es-user", ReceiptsPath: filepath.Join(dir, "r.jsonl"), Key: key, Gateway: "g"}
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if _, err := New(good(), log); err != nil {
+		t.Fatalf("good settings: %v", err)
+	}
+	for name, spoil := range map[string]func(*Config){
+		"no upstream":            func(c *Config) { c.Upstream = nil },
+		"upstream scheme":        func(c *Config) { c.Upstream, _ = url.Parse("ftp://api.example.com") },
+		"upstream query":         func(c *Config) { c.Upstream, _ = url.Parse("https://api.example.com/?key=1") },
+		"upstream credentials":   func(c *Config) { c.Upstream, _ = url.Parse("https://u:p@api.example.com") },
+		"upstream relative path": func(c *Config) { c.Upstream = c.Upstream.JoinPath("anthropic") },
+		"header with a space":    func(c *Config) { c.UserHeader = "x es user" },
+		"header authorization":   func(c *Config) { c.UserHeader = "Authorization" },
+		"header x-api-key":       func(c *Config) { c.UserHeader = "x-api-key" },
+		"header anthropic-beta":  func(c *Config) { c.UserHeader = "anthropic-beta" },
+		"header of claude code":  func(c *Config) { c.UserHeader = "x-claude-code-session-id" },
+		"no receipts":            func(c *Config) { c.ReceiptsPath = "" },
+		"no key":                 func(c *Config) { c.Key = nil },
+		"gateway name":           func(c *Config) { c.Gateway = "шлюз" },
+		"max text over a record": func(c *Config) { c.MaxText = maxMaxText + 1 },
+		"negative max text":      func(c *Config) { c.MaxText = -1 },
+		"negative max body":      func(c *Config) { c.MaxBody = -1 },
+	} {
+		c := good()
+		spoil(&c)
+		if _, err := New(c, log); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// Квитанция с текстами предельной длины влезает в запись хранилища при любом
+// содержимом: управляющие знаки JSON пишет шестью байтами каждый.
+func TestLargestReceiptFitsARecord(t *testing.T) {
+	worst := strings.Repeat("\x01", maxMaxText)
+	for _, body := range []any{
+		requestBody{Req: strings.Repeat("f", 16), User: strings.Repeat("u", 128), Path: PathCountTokens, Model: strings.Repeat("m", 256),
+			Class: strings.Repeat("c", 128), PromptID: strings.Repeat("p", 128), AgentID: strings.Repeat("a", 128),
+			Prompt: worst, PromptCut: true, ToolResults: &sizeCount{N: 1 << 30, Bytes: 1 << 40}, Messages: 1 << 30, Bytes: 1 << 40, SHA256: strings.Repeat("0", 64)},
+		responseBody{Req: strings.Repeat("f", 16), User: strings.Repeat("u", 128), Status: 599, Error: strings.Repeat("e", 64),
+			Answer: worst, AnswerCut: true, ToolUses: slicesRepeat(strings.Repeat("\x01", 128), maxTools), Stop: strings.Repeat("s", 64),
+			Usage: &usageOut{1 << 50, 1 << 50, 1 << 50, 1 << 50}, Bytes: 1 << 40, SHA256: strings.Repeat("0", 64), Millis: 1 << 40, Complete: true, Unparsed: true},
+	} {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Запас — на оболочку квитанции: имя шлюза, действие, подпись.
+		if room := gateway.MaxReceiptLen - len(raw); room < 4096 {
+			t.Errorf("%T: the largest body is %d bytes, %d short of a record", body, len(raw), room)
+		}
+	}
+}
+
+func slicesRepeat(s string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = s
+	}
+	return out
+}

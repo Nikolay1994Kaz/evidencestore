@@ -1,0 +1,10 @@
+{
+  "listen": "0.0.0.0:8443",
+  "tls_cert": "/etc/esgate/tls.crt",
+  "tls_key": "/etc/esgate/tls.key",
+  "upstream": "https://api.anthropic.com",
+  "user_header": "x-es-user",
+  "receipts": "/var/lib/esgate/receipts/esgate.jsonl",
+  "key": "/etc/esgate/esgate.key",
+  "gateway": "esgate"
+}

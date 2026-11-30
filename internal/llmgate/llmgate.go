@@ -1,0 +1,603 @@
+//go:build unix
+
+// Package llmgate — шлюз между клиентом ИИ и API модели: всё, что сотрудник
+// или агент шлёт модели, идёт через него, и каждый запрос ложится квитанцией
+// шлюза (receipt/v2) в файл, который читает escollect.
+//
+// ЭТА ВЕРСИЯ ТОЛЬКО ПРОПУСКАЕТ И ЗАПИСЫВАЕТ (DECISIONS, п. 53). Клиент — Claude
+// Code с ANTHROPIC_BASE_URL на шлюз: формат Anthropic Messages, два пути —
+// /v1/messages и /v1/messages/count_tokens. Правил, отказов по содержимому и
+// выбора модели здесь нет: их место — между опознанием отправителя и
+// передачей дальше (ServeHTTP).
+//
+// ЧТО ШЛЮЗ НЕ ТРОГАЕТ. Тело запроса уходит дальше теми же байтами: клиент
+// подписывает блоки размышлений и ставит метки кэша по содержимому, и любая
+// правка тела ломает их на стороне модели. Заголовки authorization, x-api-key
+// и все anthropic-* идут как пришли: при входе по подписке в anthropic-beta
+// лежит признак OAuth, без него модель отвечает 401. Ответ идёт потоком, без
+// накопления: клиент читает его по событию и обрывает молчащий поток.
+// Заголовки ответа (retry-after, x-should-retry, anthropic-ratelimit-*) и тела
+// ошибок — как пришли: клиент решает по ним, повторять ли запрос.
+//
+// ЧТО ШЛЮЗ МЕНЯЕТ. Снимает свой заголовок с именем отправителя (модели он ни к
+// чему) и Accept-Encoding: ответ нужен несжатым, иначе его не прочесть на
+// лету. Заголовки Forwarded и X-Forwarded-* наружу не идут: адреса машин
+// офиса модели знать незачем.
+//
+// ДВЕ КВИТАНЦИИ НА ЗАПРОС. «request» ложится на диск (fsync) до того, как
+// запрос уйдёт наружу: кто, какая модель, новый текст отправителя, размер и
+// SHA-256 всего тела. Не легла — запрос не уходит (503): наружу без записи
+// ничего. «response» — когда ответ кончился: статус, текст ответа, расход
+// токенов, SHA-256 ответа, дошёл ли поток до конца. Упал шлюз между ними —
+// исхода нет, а что ушло и от кого, уже записано (то же правило, что у
+// намерения и исхода в esmcp, п. 42). Обе квитанции — одного действия:
+// action — номер сеанса клиента (x-claude-code-session-id), пару связывает
+// req в теле.
+//
+// В квитанции — не весь запрос: клиент каждый раз шлёт всю историю разговора,
+// мегабайты, а квитанция — одна запись хранилища. Берётся текст последнего
+// сообщения отправителя и текст ответа, каждый не длиннее MaxText; от
+// остального — счёт и SHA-256. Результаты инструментов (содержимое файлов,
+// которые читал агент) в квитанцию не идут: только их число и размер.
+//
+// ОТПРАВИТЕЛЬ — СО СЛОВ КЛИЕНТА. Имя берётся из заголовка, который клиенту
+// задают управляемые настройки (ANTHROPIC_CUSTOM_HEADERS); шлюз его не
+// проверяет. Для показа этого хватает, для спора — нет: подтверждать имя
+// должен сертификат машины (не сделано).
+package llmgate
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"sync"
+	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+)
+
+// Пути формата Anthropic Messages, которые шлюз пропускает. Остальное —
+// 404: проба связи клиента (HEAD /api/hello) и список моделей без них
+// обходятся, а неучтённого пути наружу у шлюза быть не должно.
+const (
+	PathMessages    = "/v1/messages"
+	PathCountTokens = "/v1/messages/count_tokens"
+)
+
+// Шаги квитанций.
+const (
+	StepRequest  = "request"
+	StepResponse = "response"
+)
+
+// Заголовки клиента, которые шлюз читает (все — со слов клиента).
+const (
+	headerSession  = "X-Claude-Code-Session-Id"
+	headerClass    = "X-Claude-Code-Request-Class"
+	headerPromptID = "X-Claude-Code-Prompt-Id"
+	headerAgentID  = "X-Claude-Code-Agent-Id"
+)
+
+// NoSession — действие квитанций запроса, у которого нет номера сеанса (или
+// он не из допустимых знаков): клиент не Claude Code или старой версии.
+const NoSession = "no-session"
+
+const (
+	defaultMaxText     = 64 << 10
+	maxMaxText         = 128 << 10 // в квитанцию влезают оба текста и после экранирования JSON
+	defaultMaxBody     = 40 << 20  // предел API модели — 32 МБ: больший запрос она не примет и сама
+	defaultBodyTimeout = 2 * time.Minute
+)
+
+// Config — настройки шлюза.
+type Config struct {
+	// Upstream — куда уходят запросы: https://api.anthropic.com. Путь адреса
+	// ставится перед путём запроса.
+	Upstream *url.URL
+	// UserHeader — заголовок с именем отправителя.
+	UserHeader string
+	// ReceiptsPath, HeadPath, Key, Gateway — файл квитанций, голова цепочки,
+	// ключ и имя шлюза (gateway.AppendHead).
+	ReceiptsPath string
+	HeadPath     string
+	Key          ed25519.PrivateKey
+	Gateway      string
+	// MaxText — сколько байт текста отправителя и текста ответа класть в
+	// квитанцию; 0 — 64 КиБ, не больше 128 КиБ.
+	MaxText int
+	// MaxBody — предел тела запроса; 0 — 40 МиБ.
+	MaxBody int64
+	// BodyTimeout — сколько ждать тело запроса от клиента; 0 — 2 минуты.
+	BodyTimeout time.Duration
+	// Transport — чем ходить наружу; nil — свой (без сжатия, прокси из
+	// окружения).
+	Transport http.RoundTripper
+	// Now — часы; nil — time.Now.
+	Now func() time.Time
+}
+
+// Gateway — обработчик HTTP шлюза.
+type Gateway struct {
+	cfg   Config
+	log   *slog.Logger
+	proxy *httputil.ReverseProxy
+
+	// Квитанции пишутся по одной: AppendHead держит замок файла, но голову
+	// цепочки двум записям одного процесса вести незачем.
+	mu sync.Mutex
+	// Идущие запросы: остановка ждёт их квитанций ответа (Wait).
+	inflight sync.WaitGroup
+}
+
+// Wait ждёт, пока идущие запросы кончатся и их квитанции ответа лягут на
+// диск. Зовётся после остановки сервера: новых запросов уже нет.
+func (g *Gateway) Wait() { g.inflight.Wait() }
+
+// New проверяет настройки и собирает шлюз.
+func New(cfg Config, log *slog.Logger) (*Gateway, error) {
+	if cfg.Upstream == nil || cfg.Upstream.Host == "" || (cfg.Upstream.Scheme != "https" && cfg.Upstream.Scheme != "http") {
+		return nil, errors.New("llmgate: upstream must be an http(s) URL with a host")
+	}
+	if cfg.Upstream.RawQuery != "" || cfg.Upstream.Fragment != "" || cfg.Upstream.User != nil {
+		return nil, errors.New("llmgate: upstream must not carry a query, a fragment or credentials")
+	}
+	// Путь без косой черты в начале (так его собирает url.URL.JoinPath от
+	// пустого пути) дал бы строку запроса, которую сервер не примет.
+	if p := cfg.Upstream.Path; p != "" && p[0] != '/' {
+		return nil, fmt.Errorf("llmgate: the path of upstream %q must start with a slash", p)
+	}
+	if !validHeaderName(cfg.UserHeader) {
+		return nil, fmt.Errorf("llmgate: user header %q is not a header name", cfg.UserHeader)
+	}
+	if reservedHeader(cfg.UserHeader) {
+		return nil, fmt.Errorf("llmgate: user header %q is a header the model API or the client owns: the gateway removes its own header before forwarding", cfg.UserHeader)
+	}
+	if cfg.ReceiptsPath == "" || len(cfg.Key) != ed25519.PrivateKeySize {
+		return nil, errors.New("llmgate: a receipts file and a gateway key are required")
+	}
+	if !gateway.ValidName(cfg.Gateway) {
+		return nil, fmt.Errorf("llmgate: gateway %q: 1 to %d letters, digits and . _ : -", cfg.Gateway, gateway.MaxGatewayName)
+	}
+	switch {
+	case cfg.MaxText == 0:
+		cfg.MaxText = defaultMaxText
+	case cfg.MaxText < 0 || cfg.MaxText > maxMaxText:
+		return nil, fmt.Errorf("llmgate: max text %d: from 1 to %d bytes", cfg.MaxText, maxMaxText)
+	}
+	switch {
+	case cfg.MaxBody == 0:
+		cfg.MaxBody = defaultMaxBody
+	case cfg.MaxBody < 0:
+		return nil, errors.New("llmgate: max body is negative")
+	}
+	if cfg.BodyTimeout == 0 {
+		cfg.BodyTimeout = defaultBodyTimeout
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	if cfg.Transport == nil {
+		cfg.Transport = NewTransport()
+	}
+	g := &Gateway{cfg: cfg, log: log}
+	g.proxy = &httputil.ReverseProxy{
+		Rewrite:        g.rewrite,
+		Transport:      cfg.Transport,
+		FlushInterval:  -1, // каждый кусок ответа — клиенту сразу
+		ModifyResponse: g.observe,
+		ErrorHandler:   g.upstreamFailed,
+		ErrorLog:       slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+	return g, nil
+}
+
+// NewTransport — транспорт шлюза к API модели. Сжатие выключено: шлюз читает
+// ответ на лету. Прокси — из окружения (HTTPS_PROXY), как у клиента.
+func NewTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   64,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+		DisableCompression:    true,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+	}
+}
+
+type exchangeKey struct{}
+
+// ServeHTTP — один запрос клиента.
+func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != PathMessages && r.URL.Path != PathCountTokens {
+		refuse(w, http.StatusNotFound, "not_found_error", "this gateway serves "+PathMessages+" and "+PathCountTokens+" only")
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		refuse(w, http.StatusMethodNotAllowed, "invalid_request_error", "use POST")
+		return
+	}
+	user := r.Header.Get(g.cfg.UserHeader)
+	if !validUser(user) {
+		// Без квитанции: запрос наружу не ушёл, а писать на диск по слову
+		// любого, кто дотянулся до порта, — дать ему заполнить журнал.
+		g.log.Warn("a request without a sender name is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
+		refuse(w, http.StatusForbidden, "permission_error",
+			"this gateway needs the sender's name in the "+g.cfg.UserHeader+" header (1 to 128 letters, digits and . _ @ -): ask your administrator for the managed settings of Claude Code")
+		return
+	}
+
+	body, status, msg := g.readBody(w, r)
+	if status != 0 {
+		g.log.Warn("the request body was not taken", "user", user, "remote", r.RemoteAddr, "status", status, "why", msg)
+		typ := "invalid_request_error"
+		if status == http.StatusRequestEntityTooLarge {
+			typ = "request_too_large"
+		}
+		refuse(w, status, typ, msg)
+		return
+	}
+
+	ex := &exchange{
+		g:      g,
+		req:    newRequestID(),
+		user:   user,
+		action: sessionOf(r.Header),
+		path:   r.URL.Path,
+		start:  g.cfg.Now(),
+	}
+	sum := sha256.Sum256(body)
+	parsed := parseRequest(body, g.cfg.MaxText)
+	rb := requestBody{
+		Req: ex.req, User: user, Path: ex.path,
+		Model: parsed.Model, Stream: parsed.Stream,
+		Class:    token(r.Header.Get(headerClass)),
+		PromptID: token(r.Header.Get(headerPromptID)),
+		AgentID:  token(r.Header.Get(headerAgentID)),
+		Prompt:   parsed.Text, PromptCut: parsed.TextCut,
+		Messages: parsed.Messages,
+		Bytes:    int64(len(body)), SHA256: hex.EncodeToString(sum[:]),
+		Unparsed: !parsed.OK,
+	}
+	if parsed.ToolResults > 0 {
+		rb.ToolResults = &sizeCount{N: parsed.ToolResults, Bytes: parsed.ToolResultBytes}
+	}
+	ex.model = parsed.Model
+
+	// Квитанция запроса — до того, как он уйдёт: не легла — не уходит.
+	if err := g.receipt(ex.action, StepRequest, ex.start, rb); err != nil {
+		g.log.Error("the request receipt was not written: the request is refused", "user", user, "err", err)
+		refuse(w, http.StatusServiceUnavailable, "api_error", "the gateway could not record the request and did not forward it; try again, and tell your administrator if it repeats")
+		return
+	}
+
+	// Место правил: отказ или другой адресат — здесь, после квитанции запроса
+	// и до передачи (их исход — в квитанции ответа).
+
+	out := r.Clone(context.WithValue(r.Context(), exchangeKey{}, ex))
+	out.Body = io.NopCloser(bytes.NewReader(body))
+	out.ContentLength = int64(len(body))
+	out.TransferEncoding = nil
+	// Исход ложится и тогда, когда передача оборвалась паникой (ReverseProxy
+	// так обрывает соединение клиента, если поток ответа порвался).
+	g.inflight.Add(1)
+	defer g.inflight.Done()
+	defer ex.finish()
+	g.proxy.ServeHTTP(w, out)
+}
+
+// readBody читает тело запроса целиком: его SHA-256 и текст нужны до
+// передачи. status 0 — прочитано.
+func (g *Gateway) readBody(w http.ResponseWriter, r *http.Request) (body []byte, status int, msg string) {
+	rc := http.NewResponseController(w)
+	// Клиент, который тянет с телом, держит соединение не дольше BodyTimeout.
+	// Нет у писателя такого срока (тесты) — читаем без него.
+	deadline := rc.SetReadDeadline(time.Now().Add(g.cfg.BodyTimeout)) == nil
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, g.cfg.MaxBody))
+	if deadline {
+		_ = rc.SetReadDeadline(time.Time{})
+	}
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		return nil, http.StatusRequestEntityTooLarge, fmt.Sprintf("the request body is larger than %d bytes, the limit of this gateway", g.cfg.MaxBody)
+	case err != nil:
+		return nil, http.StatusBadRequest, "the request body could not be read"
+	}
+	return body, 0, ""
+}
+
+// rewrite — запрос наружу: адрес модели, без своего заголовка и без сжатия.
+// Тело и остальные заголовки — как у клиента; Forwarded и X-Forwarded-*
+// ReverseProxy уже снял.
+func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
+	pr.SetURL(g.cfg.Upstream)
+	pr.Out.Header.Del(g.cfg.UserHeader)
+	pr.Out.Header.Del("Accept-Encoding")
+}
+
+// observe — ответ модели пошёл: шлюз читает его мимоходом, ничего не меняя.
+func (g *Gateway) observe(resp *http.Response) error {
+	ex, _ := resp.Request.Context().Value(exchangeKey{}).(*exchange)
+	if ex == nil || resp.StatusCode == http.StatusSwitchingProtocols {
+		return nil
+	}
+	ex.status = resp.StatusCode
+	ex.watch = newWatcher(resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding"), g.cfg.MaxText)
+	resp.Body = &watched{rc: resp.Body, ex: ex}
+	return nil
+}
+
+// upstreamFailed — до модели не дошли или она не ответила заголовками.
+func (g *Gateway) upstreamFailed(w http.ResponseWriter, r *http.Request, err error) {
+	ex, _ := r.Context().Value(exchangeKey{}).(*exchange)
+	kind := "upstream-unreachable"
+	if r.Context().Err() != nil {
+		kind = "client-gone" // клиент ушёл, не дождавшись заголовков ответа
+	}
+	if ex != nil {
+		ex.failure = kind
+	}
+	g.log.Warn("the request did not get an answer from the model API", "why", kind, "err", err)
+	refuse(w, http.StatusBadGateway, "api_error", "the gateway could not reach the model API")
+}
+
+// receipt подписывает шаг и кладёт его в файл квитанций (fsync).
+func (g *Gateway) receipt(action, step string, at time.Time, body any) error {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // текст людей читается как написан
+	if err := enc.Encode(body); err != nil {
+		return err
+	}
+	raw := bytes.TrimRight(buf.Bytes(), "\n")
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	a, err := gateway.AppendHead(g.cfg.ReceiptsPath, g.cfg.HeadPath, g.cfg.Key, g.cfg.Gateway,
+		gateway.Draft{Time: at, Action: action, Step: step, Body: raw})
+	g.appended(a)
+	return err
+}
+
+// appended — в журнал шлюза то, что Append сказал о файле квитанций.
+func (g *Gateway) appended(a gateway.Appended) {
+	if a.Torn {
+		g.log.Warn("the last line of the receipts file was torn (a writer died in the middle of it): it is closed and stays as a broken line", "file", g.cfg.ReceiptsPath)
+	}
+	switch {
+	case a.Claimed > 0 && a.Receipt.Seq == 1:
+		g.log.Warn("lines of the receipts file claim this gateway, and none is signed with its key: a wrong key, or lines written without it; a new chain is started", "file", g.cfg.ReceiptsPath, "lines", a.Claimed)
+	case a.Skipped > 0:
+		g.log.Warn("lines of the receipts file are not this gateway's receipts signed with its key: the chain goes on past them", "file", g.cfg.ReceiptsPath, "lines", a.Skipped)
+	}
+	if a.KeyChanged {
+		g.log.Warn("the gateway's chain goes on under a new key", "file", g.cfg.ReceiptsPath)
+	}
+}
+
+// exchange — один запрос от квитанции запроса до квитанции ответа.
+type exchange struct {
+	g      *Gateway
+	req    string
+	user   string
+	action string
+	path   string
+	model  string
+	start  time.Time
+
+	status  int      // статус ответа модели; 0 — ответа не было
+	failure string   // почему ответа не было
+	watch   *watcher // что прочитано из ответа
+	once    sync.Once
+}
+
+// finish кладёт квитанцию ответа: один раз, когда ответ кончился, оборвался
+// или его не было.
+func (ex *exchange) finish() {
+	ex.once.Do(func() {
+		g := ex.g
+		now := g.cfg.Now()
+		rb := responseBody{Req: ex.req, User: ex.user, Status: ex.status, Error: ex.failure, Millis: now.Sub(ex.start).Milliseconds()}
+		if ex.status == 0 && rb.Error == "" {
+			rb.Error = "no-response"
+		}
+		if w := ex.watch; w != nil {
+			w.close()
+			rb.Answer, rb.AnswerCut = w.text.String(), w.text.cut
+			rb.ToolUses = w.tools
+			rb.Stop = w.stop
+			rb.Usage = w.usage.report()
+			rb.Bytes = w.n
+			rb.SHA256 = hex.EncodeToString(w.sum.Sum(nil))
+			rb.Complete = w.complete
+			rb.Unparsed = w.unparsed
+			if rb.Error == "" {
+				rb.Error = w.errType
+			}
+		}
+		if err := g.receipt(ex.action, StepResponse, now, rb); err != nil {
+			// Ответ клиенту уже ушёл: остаётся сказать в журнал. Квитанция
+			// запроса лежит, и пропажу исхода видно по ней.
+			g.log.Error("the response receipt was not written", "user", ex.user, "req", ex.req, "err", err)
+		}
+		g.log.Info("request", "user", ex.user, "path", ex.path, "model", ex.model, "status", ex.status,
+			"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "req", ex.req)
+	})
+}
+
+// watched — тело ответа модели: клиент получает его как есть, а шлюз видит
+// каждый прочитанный кусок.
+type watched struct {
+	rc io.ReadCloser
+	ex *exchange
+}
+
+func (b *watched) Read(p []byte) (int, error) {
+	n, err := b.rc.Read(p)
+	if n > 0 {
+		b.ex.watch.write(p[:n])
+	}
+	if err == io.EOF {
+		b.ex.watch.eof = true
+	}
+	return n, err
+}
+
+func (b *watched) Close() error {
+	err := b.rc.Close()
+	b.ex.finish()
+	return err
+}
+
+// requestBody — тело квитанции запроса.
+type requestBody struct {
+	Req         string     `json:"req"`
+	User        string     `json:"user"`
+	Path        string     `json:"path"`
+	Model       string     `json:"model,omitempty"`
+	Stream      bool       `json:"stream,omitempty"`
+	Class       string     `json:"class,omitempty"`     // main, subagent, compaction, auxiliary… — со слов клиента
+	PromptID    string     `json:"prompt_id,omitempty"` // запросы одного вопроса человека
+	AgentID     string     `json:"agent_id,omitempty"`
+	Prompt      string     `json:"prompt,omitempty"` // текст последнего сообщения отправителя
+	PromptCut   bool       `json:"prompt_cut,omitempty"`
+	ToolResults *sizeCount `json:"tool_results,omitempty"` // результаты инструментов в нём: число и размер, без содержимого
+	Messages    int        `json:"messages,omitempty"`
+	Bytes       int64      `json:"bytes"`
+	SHA256      string     `json:"sha256"`
+	Unparsed    bool       `json:"unparsed,omitempty"` // тело не разобрано: ушло как есть, в квитанции только размер и хэш
+}
+
+// responseBody — тело квитанции ответа.
+type responseBody struct {
+	Req       string    `json:"req"`
+	User      string    `json:"user"`
+	Status    int       `json:"status"`
+	Error     string    `json:"error,omitempty"` // тип ошибки модели или причина, по которой ответа не было
+	Answer    string    `json:"answer,omitempty"`
+	AnswerCut bool      `json:"answer_cut,omitempty"`
+	ToolUses  []string  `json:"tool_uses,omitempty"` // какие инструменты модель попросила вызвать
+	Stop      string    `json:"stop,omitempty"`
+	Usage     *usageOut `json:"usage,omitempty"`
+	Bytes     int64     `json:"bytes"`
+	SHA256    string    `json:"sha256,omitempty"`
+	Millis    int64     `json:"ms"`
+	Complete  bool      `json:"complete"`           // ответ дошёл до конца
+	Unparsed  bool      `json:"unparsed,omitempty"` // ответ не разобран: в квитанции только размер и хэш
+}
+
+type sizeCount struct {
+	N     int   `json:"n"`
+	Bytes int64 `json:"bytes"`
+}
+
+// refuse — отказ самого шлюза, в форме ошибки API модели: клиент покажет
+// текст человеку. Повторять такой запрос клиенту незачем, кроме 503.
+func refuse(w http.ResponseWriter, status int, typ, msg string) {
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	if status != http.StatusServiceUnavailable && status != http.StatusBadGateway {
+		h.Set("X-Should-Retry", "false")
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"type":  "error",
+		"error": map[string]string{"type": typ, "message": msg},
+	})
+}
+
+func newRequestID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err) // crypto/rand не отказывает
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// sessionOf — действие квитанций: номер сеанса клиента.
+func sessionOf(h http.Header) string {
+	if s := token(h.Get(headerSession)); s != "" {
+		return s
+	}
+	return NoSession
+}
+
+// token — значение заголовка клиента, если оно из знаков имени (латиница,
+// цифры, . _ : -) и не длиннее 128; иначе пусто. Что клиент пишет в
+// заголовки, шлюз в квитанцию как попало не кладёт.
+func token(s string) string {
+	if len(s) == 0 || len(s) > 128 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == ':' || c == '-') {
+			return ""
+		}
+	}
+	return s
+}
+
+// validUser — имя отправителя: 1–128 знаков из латиницы, цифр и . _ @ -.
+func validUser(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '@' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// validHeaderName — имя заголовка HTTP (RFC 9110, token).
+func validHeaderName(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// reservedHeader — заголовок, который нельзя отдать под имя отправителя:
+// шлюз снимает свой заголовок перед передачей, а эти нужны модели или клиенту.
+func reservedHeader(name string) bool {
+	n := http.CanonicalHeaderKey(name)
+	switch n {
+	case "Authorization", "X-Api-Key", "Content-Type", "Content-Length", "Host", "User-Agent", "Accept", "Accept-Encoding", "Connection":
+		return true
+	}
+	for _, p := range []string{"Anthropic-", "X-Claude-Code-", "X-Stainless-"} {
+		if len(n) >= len(p) && n[:len(p)] == p {
+			return true
+		}
+	}
+	return false
+}
