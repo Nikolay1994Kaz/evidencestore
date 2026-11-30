@@ -109,7 +109,9 @@ func Append(path string, key ed25519.PrivateKey, name string, d Draft) (Appended
 // пишут под flock) закрывается переводом строки и остаётся в файле
 // поломанной строкой. Квитанция ложится на диск до того, как Append
 // вернётся; голова — тоже, и не записалась она — ошибка: без неё шлюз снова
-// беззащитен перед обрезкой файла.
+// беззащитен перед обрезкой файла. При ошибке Appended.Line не пуст, если
+// строка могла лечь в файл: записана, а проверка склейки, сброс на диск или
+// голова не удались.
 func AppendHead(path, head string, key ed25519.PrivateKey, name string, d Draft) (Appended, error) {
 	s, err := NewSigner(key, name, nil)
 	if err != nil {
@@ -179,30 +181,36 @@ func AppendHead(path, head string, key ed25519.PrivateKey, name string, d Draft)
 	if _, err := f.Write(out); err != nil {
 		return Appended{}, err
 	}
-	glued := false
+	// Строка в файле: читатели её уже видят (кэш страниц), следующая
+	// квитанция сцепится с ней. Что бы ни отказало дальше — проверка
+	// склейки, сброс на диск, голова, — Appended несёт строку вместе с
+	// ошибкой: вызывающий должен знать, что она могла лечь. Отказ fsync
+	// давал пустой Appended, и шлюз моделей оставлял отказанному запросу
+	// квитанцию без исхода, а в журнале — «не записана» (проверка ветки,
+	// второй заход 30.11).
+	r, _ := ParseReceipt(line)
+	// Первая квитанция под новым ключом — та, что сцеплена с головой прежнего:
+	// после падения между квитанцией и головой следующая — уже вторая.
+	a := Appended{Line: line, Receipt: r, Skipped: c.skipped, Claimed: c.claimed, Stale: c.stale, Torn: torn,
+		KeyChanged: keyChanged && r.Seq == h.Seq+1}
 	if !torn {
 		// flock рекомендательный: кто пишет без него, мог дописать байты без
 		// перевода строки между проверкой хвоста и записью — и квитанция
 		// склеилась с ними, а намерение пропало (T-5). Тогда та же строка
 		// ещё раз, с переводом строки впереди: одну запись с O_APPEND уже не
 		// разорвать.
-		if glued, err = gluedBefore(f, int64(len(out))); err != nil {
-			return Appended{}, err
+		if a.Glued, err = gluedBefore(f, int64(len(out))); err != nil {
+			return a, fmt.Errorf("gateway: the receipt was written to %s, but whether it was glued to bytes written there without the lock is unknown: %w", path, err)
 		}
-		if glued {
+		if a.Glued {
 			if _, err := f.Write(append([]byte{'\n'}, out...)); err != nil {
-				return Appended{}, err
+				return a, fmt.Errorf("gateway: the receipt was glued to bytes written into %s without the lock, and could not be written again: %w", path, err)
 			}
 		}
 	}
-	if err := f.Sync(); err != nil {
-		return Appended{}, err
+	if err := syncFile(f); err != nil {
+		return a, fmt.Errorf("gateway: the receipt was written to %s, but could not be flushed to disk: %w", path, err)
 	}
-	r, _ := ParseReceipt(line)
-	// Первая квитанция под новым ключом — та, что сцеплена с головой прежнего:
-	// после падения между квитанцией и головой следующая — уже вторая.
-	a := Appended{Line: line, Receipt: r, Skipped: c.skipped, Claimed: c.claimed, Stale: c.stale, Torn: torn, Glued: glued,
-		KeyChanged: keyChanged && r.Seq == h.Seq+1}
 	if head != "" {
 		// Место сразу за строкой: с O_APPEND запись легла в конец, каким он
 		// был в тот миг, — после чужих байтов, если их дописали без flock.
@@ -561,6 +569,9 @@ func ReadLines(f *os.File, from, size int64, each func(line []byte, end int64, l
 // beforeWrite — для тестов: зовётся между проверкой хвоста и записью, там,
 // где писатель без flock вклинивается (T-5).
 var beforeWrite func(path string)
+
+// syncFile — сброс файла квитанций на диск; тесты подменяют его отказом.
+var syncFile = (*os.File).Sync
 
 // gluedBefore — перед только что дописанными n байтами (запись кончается на
 // writeEnd) стоит не перевод строки: строка склеилась с чужими байтами.

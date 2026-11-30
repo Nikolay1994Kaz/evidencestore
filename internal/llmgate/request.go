@@ -164,6 +164,108 @@ func stringEnd(b []byte, i int) (end int, ok bool) {
 	return 0, false
 }
 
+// Строки тела раскодируются только настолько, насколько они идут в
+// квитанцию. encoding/json раскодирует строку целиком, и испорченный байт
+// становится тремя (U+FFFD), а буфер растёт удвоением: текст в 40 МиБ из
+// таких байтов раздувал разбор до 11 тел сверх тела, а модель в 20 МиБ
+// держала 60 МиБ до конца ответа (проверка ветки, второй заход 30.11).
+// Поэтому текст и модель — rawText (строка как есть) и textOf (раскодировано
+// начало), роли и виды кусков — word (короткая строка).
+
+var errNotString = errors.New("llmgate: not a string")
+
+// rawText — строка JSON как есть, без раскодирования; не строка и не null —
+// ошибка, как у поля string.
+type rawText []byte
+
+func (t *rawText) UnmarshalJSON(b []byte) error {
+	switch {
+	case string(b) == "null":
+		*t = nil
+	case len(b) == 0 || b[0] != '"':
+		return errNotString
+	default:
+		*t = append((*t)[:0], b...)
+	}
+	return nil
+}
+
+// word — короткая строка JSON: роль, вид куска или элемента. Длиннее maxWord
+// байт — longWord, не равный ни одному слову API; не строка и не null —
+// ошибка, как у поля string.
+type word string
+
+const (
+	maxWord  = 64
+	longWord = word("\x00long")
+)
+
+func (w *word) UnmarshalJSON(b []byte) error {
+	switch {
+	case string(b) == "null":
+		*w = ""
+	case len(b) == 0 || b[0] != '"':
+		return errNotString
+	case len(b) > maxWord:
+		*w = longWord
+	default:
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*w = word(s)
+	}
+	return nil
+}
+
+// textOf — строка JSON raw как текст: раскодировано только начало, которого
+// хватит на max байт текста и на признак обрезки (дальше лишнее отрежет
+// limited или clipUTF8). null — пустой текст; ok == false — raw не строка и
+// не null. raw — проверенный JSON (его вырезал json.Unmarshal из тела, а тот
+// сначала проверяет всё тело); на испорченном textOf не падает.
+func textOf(raw []byte, max int) (s string, ok bool) {
+	raw = bytes.TrimSpace(raw)
+	if string(raw) == "null" {
+		return "", true
+	}
+	if len(raw) < 2 || raw[0] != '"' {
+		return "", false
+	}
+	// Байт текста стоит не больше шести байтов JSON (\u0041), а срез портит
+	// лишь последний знак (суррогатная пара, разрезанная пополам): начала в
+	// 6·max+64 байта хватает на max байт текста с запасом.
+	if limit := 6*max + 64; len(raw) > limit {
+		i := 1
+		for i < limit && i < len(raw)-1 {
+			switch {
+			case raw[i] != '\\':
+				i++
+			case i+1 < len(raw) && raw[i+1] == 'u':
+				i += 6
+			default:
+				i += 2
+			}
+		}
+		// Посреди знака UTF-8 не резать.
+		for i < len(raw)-1 && raw[i]&0xC0 == 0x80 {
+			i++
+		}
+		if i < len(raw)-1 {
+			raw = append(raw[:i:i], '"')
+		}
+	}
+	if json.Unmarshal(raw, &s) != nil {
+		return "", false
+	}
+	return s, true
+}
+
+// modelOf — имя модели для квитанции: не длиннее 256 байт.
+func modelOf(raw rawText) string {
+	s, _ := textOf(raw, 256)
+	return clipUTF8(s, 256)
+}
+
 // lookBack — в скольких последних сообщениях искать сообщение отправителя:
 // за ним могут стоять служебные (role "system" посреди разговора).
 const lookBack = 8
@@ -172,7 +274,7 @@ const lookBack = 8
 // последнее сообщение (текстовые блоки и результаты инструментов в нём).
 func parseMessages(body []byte, maxText int) parsedRequest {
 	var top struct {
-		Model    string          `json:"model"`
+		Model    rawText         `json:"model"`
 		Stream   bool            `json:"stream"`
 		Messages json.RawMessage `json:"messages"`
 	}
@@ -188,24 +290,23 @@ func parseMessages(body []byte, maxText int) parsedRequest {
 	if err != nil {
 		return parsedRequest{}
 	}
-	p := parsedRequest{OK: true, Model: clipUTF8(top.Model, 256), Stream: top.Stream, Messages: n}
+	p := parsedRequest{OK: true, Model: modelOf(top.Model), Stream: top.Stream, Messages: n}
 	for i := n - 1; i >= 0 && i >= n-lookBack; i-- {
 		var m struct {
-			Role    string          `json:"role"`
+			Role    word            `json:"role"`
 			Content json.RawMessage `json:"content"`
 		}
 		if json.Unmarshal(last[i%lookBack], &m) != nil || m.Role != "user" {
 			continue
 		}
 		text := limited{max: maxText}
-		var s string
-		if json.Unmarshal(m.Content, &s) == nil {
+		if s, ok := textOf(m.Content, maxText); ok {
 			text.add(s)
 		} else {
 			_, err := wk.items(m.Content, func(el json.RawMessage) {
 				var b struct {
-					Type    string          `json:"type"`
-					Text    string          `json:"text"`
+					Type    word            `json:"type"`
+					Text    rawText         `json:"text"`
 					Content json.RawMessage `json:"content"`
 				}
 				if json.Unmarshal(el, &b) != nil {
@@ -216,7 +317,8 @@ func parseMessages(body []byte, maxText int) parsedRequest {
 					if len(text.b) > 0 {
 						text.add("\n")
 					}
-					text.add(b.Text)
+					s, _ := textOf(b.Text, maxText)
+					text.add(s)
 				case "tool_result":
 					p.ToolResults++
 					p.ToolResultBytes += int64(len(b.Content))

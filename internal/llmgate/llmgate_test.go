@@ -446,6 +446,120 @@ func TestHeadFailureIsRecordedAsNotForwarded(t *testing.T) {
 	}
 }
 
+// swapReceipts ставит на место файла квитанций каталог: ни одна квитанция не
+// ляжет, пока back не вернёт файл.
+func swapReceipts(t *testing.T, path string) (back func()) {
+	t.Helper()
+	if err := os.Rename(path, path+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".away", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Квитанция ответа не легла (диск полон или отказал): шлюз держит её и
+// кладёт первой при следующей квитанции, а не теряет — иначе квитанция
+// запроса остаётся одна (проверка ветки, второй заход 30.11).
+func TestUnwrittenOutcomeIsWrittenBeforeTheNextReceipt(t *testing.T) {
+	var b *bench
+	var back func()
+	b = newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		if body, _ := io.ReadAll(r.Body); strings.Contains(string(body), "первый") {
+			back = swapReceipts(t, b.receipts) // квитанция запроса уже легла
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+	})
+	hdr := map[string]string{"x-es-user": "ivanov"}
+	if resp, body := b.post(msgPath, `{"messages":[{"role":"user","content":"первый"}]}`, hdr); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first: %d %s", resp.StatusCode, body)
+	}
+	b.g.Wait() // исход первого не лёг: файла нет
+	back()
+	if resp, body := b.post(msgPath, `{"messages":[{"role":"user","content":"второй"}]}`, hdr); resp.StatusCode != http.StatusOK {
+		t.Fatalf("second: %d %s", resp.StatusCode, body)
+	}
+	recs := b.chain()
+	if len(recs) != 4 {
+		t.Fatalf("%d receipts, want 4", len(recs))
+	}
+	first, second := recs[0].Request.Req, recs[2].Request.Req
+	if recs[0].Request.Prompt != "первый" || recs[1].Step != StepResponse || recs[1].Response.Req != first || recs[1].Response.Status != http.StatusOK {
+		t.Fatalf("the first request's outcome is not right after its request: %+v", recs[1].Response)
+	}
+	if recs[2].Request.Prompt != "второй" || recs[3].Response.Req != second {
+		t.Fatalf("the second request: %+v, %+v", recs[2].Request, recs[3].Response)
+	}
+}
+
+// Отказанный запрос: строка квитанции запроса легла, голова цепочки — нет, и
+// исход not-forwarded тоже не лёг (диск, общий у головы и квитанций, полон).
+// Исход ложится, как только файл снова принимает строки, — до квитанции
+// следующего запроса (проверка ветки, второй заход 30.11).
+func TestNotForwardedOutcomeWaitsForTheDisk(t *testing.T) {
+	var headDir string
+	var b *bench
+	var back func()
+	var calls atomic.Int32
+	var sabotage atomic.Bool
+	b = newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+	}, func(c *Config) {
+		headDir = filepath.Join(filepath.Dir(filepath.Dir(c.ReceiptsPath)), "head")
+		if err := os.Mkdir(headDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		c.HeadPath = filepath.Join(headDir, "gate.head")
+		// Второй зов часов — за исходом, после квитанции запроса.
+		c.Now = func() time.Time {
+			if sabotage.Load() && calls.Add(1) == 2 {
+				back = swapReceipts(t, b.receipts)
+			}
+			return time.Now()
+		}
+	})
+	if err := os.RemoveAll(headDir); err != nil {
+		t.Fatal(err)
+	}
+	sabotage.Store(true)
+	hdr := map[string]string{"x-es-user": "ivanov"}
+	if resp, body := b.post(msgPath, `{"messages":[{"role":"user","content":"первый"}]}`, hdr); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("first: %d %s", resp.StatusCode, body)
+	}
+	sabotage.Store(false)
+	back()
+	if err := os.Mkdir(headDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := b.post(msgPath, `{"messages":[{"role":"user","content":"второй"}]}`, hdr); resp.StatusCode != http.StatusOK {
+		t.Fatalf("second: %d %s", resp.StatusCode, body)
+	}
+	recs := b.chain()
+	if len(recs) != 4 {
+		t.Fatalf("%d receipts, want 4", len(recs))
+	}
+	if out := recs[1].Response; recs[1].Step != StepResponse || out.Req != recs[0].Request.Req || out.Error != "not-forwarded" {
+		t.Fatalf("the refused request's outcome: %+v", out)
+	}
+	if recs[2].Request.Prompt != "второй" || recs[3].Response.Status != http.StatusOK {
+		t.Fatalf("the second request: %+v, %+v", recs[2].Request, recs[3].Response)
+	}
+	if b.hits.Load() != 1 {
+		t.Fatalf("the model API got %d requests, want the second only", b.hits.Load())
+	}
+}
+
 // Остановка ждёт и запрос, который ещё читает тело: его квитанции лягут до
 // выхода. Счёт запросов начинался после тела и квитанции запроса, и Wait
 // отпускал остановку раньше (проверка ветки, 30.11).

@@ -134,13 +134,40 @@ type Gateway struct {
 	// Квитанции пишутся по одной: AppendHead держит замок файла, но голову
 	// цепочки двум записям одного процесса вести незачем.
 	mu sync.Mutex
+	// owed — квитанции ответа, которые не легли (диск полон или отказал):
+	// они ложатся первыми при следующей квитанции и при остановке (Wait).
+	// owedBytes — их размер. Под mu.
+	owed      []owedOutcome
+	owedBytes int
 	// Идущие запросы: остановка ждёт их квитанций ответа (Wait).
 	inflight sync.WaitGroup
 }
 
+// owedOutcome — квитанция ответа, которая не легла в файл.
+type owedOutcome struct {
+	user, req string
+	at        time.Time
+	body      []byte
+}
+
+// maxOwed — сколько байт квитанций ответа шлюз держит, пока файл их не
+// примет. Пока файл квитанций не принимает строк, новые запросы получают
+// отказ, и копят долг только запросы, которые уже шли.
+const maxOwed = 64 << 20
+
 // Wait ждёт, пока идущие запросы кончатся и их квитанции ответа лягут на
-// диск. Зовётся после остановки сервера: новых запросов уже нет.
-func (g *Gateway) Wait() { g.inflight.Wait() }
+// диск, и кладёт квитанции ответа, которые не легли раньше; не легли и
+// теперь — называет их в журнале: их квитанции запроса остаются одни.
+// Зовётся после остановки сервера: новых запросов уже нет.
+func (g *Gateway) Wait() {
+	g.inflight.Wait()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.payOwed()
+	for _, o := range g.owed {
+		g.log.Error("a response receipt could not be written before the gateway stopped: its request receipt stands alone", "user", o.user, "req", o.req)
+	}
+}
 
 // New проверяет настройки и собирает шлюз.
 func New(cfg Config, log *slog.Logger) (*Gateway, error) {
@@ -308,12 +335,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Квитанция запроса — до того, как он уйдёт: не легла — не уходит.
 	if written, err := g.receipt(user, StepRequest, ex.start, rb); err != nil {
 		if written {
-			// Строка квитанции легла, не записалась голова цепочки (каталог
-			// ключа только для чтения, кончилось место). Без головы шлюз не
-			// передаёт, как и esmcp, — но у квитанции запроса теперь есть
-			// исход «не передан»: одна она читалась бы как запрос, который
-			// ушёл, а шлюз упал до ответа.
-			g.log.Error("the request receipt is in the file, but the head of the chain could not be saved: the request is refused", "user", user, "req", ex.req, "err", err)
+			// Строка квитанции записана, а дальше отказ: не сбросилась на
+			// диск или не записалась голова цепочки (каталог ключа только
+			// для чтения, кончилось место). Такой запрос шлюз не передаёт, как
+			// и esmcp, — но строка могла лечь, и у неё есть исход «не
+			// передан»: одна она читалась бы как запрос, который ушёл, а шлюз
+			// упал до ответа.
+			g.log.Error("the request receipt was written, but not saved in full: the request is refused and recorded as not forwarded", "user", user, "req", ex.req, "err", err)
 			ex.failure = "not-forwarded"
 			ex.finish()
 		} else {
@@ -412,24 +440,89 @@ func (g *Gateway) upstreamFailed(w http.ResponseWriter, r *http.Request, err err
 	refuse(w, http.StatusBadGateway, "api_error", "the gateway could not reach the model API")
 }
 
-// receipt подписывает шаг и кладёт его в файл квитанций (fsync). action —
-// имя отправителя. written — строка квитанции в файле и на диске: AppendHead
-// отвечает ошибкой и тогда, когда строка легла, а не записалась голова
-// цепочки (тогда Appended.Line не пуст).
+// receipt подписывает шаг и кладёт его в файл квитанций (fsync); квитанции
+// ответа, которые не легли раньше, ложатся перед ним. action — имя
+// отправителя. written — строка квитанции записана в файл и могла лечь:
+// AppendHead отвечает ошибкой и тогда, когда строка записана, а сброс на
+// диск или голова цепочки не удались (тогда Appended.Line не пуст).
 func (g *Gateway) receipt(action, step string, at time.Time, body any) (written bool, err error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false) // текст людей читается как написан
-	if err := enc.Encode(body); err != nil {
+	raw, err := encodeBody(body)
+	if err != nil {
 		return false, err
 	}
-	raw := bytes.TrimRight(buf.Bytes(), "\n")
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.payOwed()
+	return g.appendLocked(action, step, at, raw)
+}
+
+// outcome кладёт квитанцию ответа. Не легла (диск полон или отказал) —
+// шлюз держит её и кладёт первой при следующей квитанции или при остановке:
+// иначе квитанция запроса оставалась одна и читалась как запрос, который
+// ушёл, а шлюз упал до ответа, — и тогда, когда запрос не передан
+// (проверка ветки, второй заход 30.11: диск, общий у головы и квитанций,
+// полон).
+func (g *Gateway) outcome(ex *exchange, at time.Time, rb responseBody) {
+	raw, err := encodeBody(rb)
+	if err != nil {
+		g.log.Error("the response receipt was not written", "user", ex.user, "req", ex.req, "err", err)
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.payOwed()
+	written, err := g.appendLocked(ex.user, StepResponse, at, raw)
+	switch {
+	case err == nil:
+	case written:
+		g.log.Error("the response receipt was written, but not saved in full", "user", ex.user, "req", ex.req, "err", err)
+	case g.owedBytes+len(raw) <= maxOwed:
+		g.owed = append(g.owed, owedOutcome{user: ex.user, req: ex.req, at: at, body: raw})
+		g.owedBytes += len(raw)
+		g.log.Error("the response receipt was not written: the gateway keeps it and writes it before its next receipt", "user", ex.user, "req", ex.req, "err", err)
+	default:
+		g.log.Error("the response receipt was not written, and the gateway keeps no more of them: its request receipt stands alone", "user", ex.user, "req", ex.req, "err", err)
+	}
+}
+
+// payOwed кладёт квитанции ответа, которые не легли раньше, по порядку; не
+// легла первая — остальные ждут следующей квитанции. Под g.mu.
+func (g *Gateway) payOwed() {
+	for len(g.owed) > 0 {
+		o := g.owed[0]
+		written, err := g.appendLocked(o.user, StepResponse, o.at, o.body)
+		if !written {
+			return
+		}
+		if err != nil {
+			g.log.Error("an earlier response receipt was written, but not saved in full", "user", o.user, "req", o.req, "err", err)
+		} else {
+			g.log.Info("an earlier response receipt that could not be written is written now", "user", o.user, "req", o.req)
+		}
+		g.owedBytes -= len(o.body)
+		g.owed[0] = owedOutcome{}
+		g.owed = g.owed[1:]
+	}
+}
+
+// appendLocked — одна квитанция в файл. Под g.mu.
+func (g *Gateway) appendLocked(action, step string, at time.Time, raw []byte) (written bool, err error) {
 	a, err := gateway.AppendHead(g.cfg.ReceiptsPath, g.cfg.HeadPath, g.cfg.Key, g.cfg.Gateway,
 		gateway.Draft{Time: at, Action: action, Step: step, Body: raw})
 	g.appended(a)
 	return a.Line != nil, err
+}
+
+// encodeBody — тело квитанции: JSON без экранирования HTML (текст людей
+// читается как написан).
+func encodeBody(body any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(body); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
 // appended — в журнал шлюза то, что Append сказал о файле квитанций.
@@ -489,15 +582,7 @@ func (ex *exchange) finish() {
 				rb.Error = w.errType
 			}
 		}
-		if written, err := g.receipt(ex.user, StepResponse, now, rb); err != nil {
-			// Ответ клиенту уже ушёл: остаётся сказать в журнал. Квитанция
-			// запроса лежит, и пропажу исхода видно по ней.
-			if written {
-				g.log.Error("the response receipt is in the file, but the head of the chain could not be saved", "user", ex.user, "req", ex.req, "err", err)
-			} else {
-				g.log.Error("the response receipt was not written", "user", ex.user, "req", ex.req, "err", err)
-			}
-		}
+		g.outcome(ex, now, rb)
 		g.log.Info("request", "user", ex.user, "route", ex.route, "path", ex.path, "model", ex.model, "status", ex.status,
 			"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "req", ex.req)
 	})

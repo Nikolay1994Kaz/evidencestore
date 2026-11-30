@@ -482,13 +482,6 @@ func TestParseManyItems(t *testing.T) {
 		b.WriteString(`]}`)
 		return b.Bytes()
 	}
-	allocated := func(f func()) uint64 {
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		f()
-		runtime.ReadMemStats(&after)
-		return after.TotalAlloc - before.TotalAlloc
-	}
 	big := strings.Repeat("a", 8<<20)
 	for _, c := range []struct {
 		name, field, one string
@@ -522,6 +515,87 @@ func TestParseManyItems(t *testing.T) {
 			t.Errorf("%s: parsing one %d MiB message allocated %d MiB, want at most %d", c.name, len(one)>>20, got>>20, limit>>20)
 		}
 	}
+}
+
+// allocated — сколько f выделила всего.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// Строки тела раскодируются только настолько, насколько идут в квитанцию.
+// Испорченный байт после раскодирования — три байта (U+FFFD), и текст,
+// модель, роль или вид куска из таких байтов раздували разбор до 11 тел
+// сверх тела (проверка ветки, второй заход 30.11); теперь — не больше трёх
+// копий тела, как у текста из «a».
+func TestParseDecodesOnlyWhatItKeeps(t *testing.T) {
+	bad := strings.Repeat("\xff", 8<<20)
+	for _, c := range []struct {
+		name string
+		k    kind
+		body string
+		text bool
+	}{
+		{"anthropic content", kindMessages, `{"model":"m","messages":[{"role":"user","content":"` + bad + `"}]}`, true},
+		{"anthropic block", kindMessages, `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"` + bad + `"}]}]}`, true},
+		{"chat content", kindChat, `{"model":"m","messages":[{"role":"user","content":"` + bad + `"}]}`, true},
+		{"chat part", kindChat, `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"` + bad + `"}]}]}`, true},
+		{"responses input", kindResponses, `{"model":"m","input":"` + bad + `"}`, true},
+		{"responses part", kindResponses, `{"model":"m","input":[{"role":"user","content":[{"type":"input_text","text":"` + bad + `"}]}]}`, true},
+		{"model", kindMessages, `{"model":"` + bad + `","messages":[]}`, false},
+		{"role", kindChat, `{"model":"m","messages":[{"role":"` + bad + `","content":"x"}]}`, false},
+		{"type", kindResponses, `{"model":"m","input":[{"type":"` + bad + `","role":"user","content":"x"}]}`, false},
+	} {
+		body := []byte(c.body)
+		var p parsedRequest
+		got := allocated(func() { p = parseRequest(c.k, body, 64<<10) })
+		if !p.OK || c.text && (!p.TextCut || len(p.Text) < 64<<10-3 || !strings.HasPrefix(p.Text, "\uFFFD\uFFFD")) {
+			t.Errorf("%s: ok %v, text %d bytes, cut %v", c.name, p.OK, len(p.Text), p.TextCut)
+		}
+		if limit := 4 * uint64(len(body)); got > limit {
+			t.Errorf("%s: parsing %d MiB allocated %d MiB, want at most %d", c.name, len(body)>>20, got>>20, limit>>20)
+		}
+	}
+	if p := parseRequest(kindMessages, []byte(`{"model":"`+bad+`","messages":[]}`), 64<<10); len(p.Model) > 256 {
+		t.Errorf("the model in the receipt: %d bytes", len(p.Model))
+	}
+}
+
+// textOf раскодирует начало строки так, что текст до max байт и признак
+// обрезки — те же, что у строки, раскодированной целиком. Испорченный JSON
+// разбор ему не даёт (тело проверено json.Unmarshal): на нём — лишь бы не
+// упал.
+func FuzzTextOf(f *testing.F) {
+	for _, s := range []string{
+		`""`, `"abc"`, `"\u00e9\ud83d\ude00\\\"x"`, "\"\xff\xfe\xe2\x82\xac\"", `null`, `5`,
+		`"` + strings.Repeat(`\u0041`, 60) + `"`, `"` + strings.Repeat(`\ud83d\ude00`, 40) + `"`,
+		`"` + strings.Repeat("\xe2\x82\xac", 120) + `"`, `"` + strings.Repeat(`a\\`, 150) + `"`,
+	} {
+		f.Add([]byte(s), uint8(3))
+	}
+	f.Fuzz(func(t *testing.T, raw []byte, m uint8) {
+		max := int(m)%32 + 1
+		s, ok := textOf(raw, max)
+		if !json.Valid(raw) {
+			return
+		}
+		var full string
+		if json.Unmarshal(raw, &full) != nil {
+			if ok {
+				t.Fatalf("%q is not a string, but textOf read %q", raw, s)
+			}
+			return
+		}
+		if !ok {
+			t.Fatalf("%q: not read", raw)
+		}
+		if clipUTF8(s, max) != clipUTF8(full, max) || (len(s) > max) != (len(full) > max) {
+			t.Fatalf("%q, max %d: %q, want the start of %q", raw, max, s, full)
+		}
+	})
 }
 
 // items режет массив на элементы так же, как encoding/json, а на

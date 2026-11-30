@@ -43,7 +43,7 @@ func (nw *news) to(p *parsedRequest) {
 // parseChat — запрос Chat Completions.
 func parseChat(body []byte, maxText int) parsedRequest {
 	var top struct {
-		Model    string          `json:"model"`
+		Model    rawText         `json:"model"`
 		Stream   bool            `json:"stream"`
 		Messages json.RawMessage `json:"messages"`
 	}
@@ -55,7 +55,7 @@ func parseChat(body []byte, maxText int) parsedRequest {
 	var bad error
 	n, err := wk.items(top.Messages, func(el json.RawMessage) {
 		var m struct {
-			Role    string          `json:"role"`
+			Role    word            `json:"role"`
 			Content json.RawMessage `json:"content"`
 		}
 		if bad != nil || json.Unmarshal(el, &m) != nil {
@@ -74,7 +74,7 @@ func parseChat(body []byte, maxText int) parsedRequest {
 	if err != nil || bad != nil {
 		return parsedRequest{}
 	}
-	p := parsedRequest{OK: true, Model: clipUTF8(top.Model, 256), Stream: top.Stream, Messages: n}
+	p := parsedRequest{OK: true, Model: modelOf(top.Model), Stream: top.Stream, Messages: n}
 	nw.to(&p)
 	return p
 }
@@ -82,16 +82,15 @@ func parseChat(body []byte, maxText int) parsedRequest {
 // parseResponses — запрос Responses: input — строка или список элементов.
 func parseResponses(body []byte, maxText int) parsedRequest {
 	var top struct {
-		Model  string          `json:"model"`
+		Model  rawText         `json:"model"`
 		Stream bool            `json:"stream"`
 		Input  json.RawMessage `json:"input"`
 	}
 	if json.Unmarshal(body, &top) != nil {
 		return parsedRequest{}
 	}
-	p := parsedRequest{OK: true, Model: clipUTF8(top.Model, 256), Stream: top.Stream}
-	var s string
-	if json.Unmarshal(top.Input, &s) == nil {
+	p := parsedRequest{OK: true, Model: modelOf(top.Model), Stream: top.Stream}
+	if s, ok := textOf(top.Input, maxText); ok {
 		text := limited{max: maxText}
 		if s != "" {
 			p.Messages = 1
@@ -105,8 +104,8 @@ func parseResponses(body []byte, maxText int) parsedRequest {
 	var bad error
 	n, err := wk.items(top.Input, func(el json.RawMessage) {
 		var it struct {
-			Type    string          `json:"type"`
-			Role    string          `json:"role"`
+			Type    word            `json:"type"`
+			Role    word            `json:"role"`
 			Content json.RawMessage `json:"content"`
 			Output  json.RawMessage `json:"output"`
 		}
@@ -114,9 +113,9 @@ func parseResponses(body []byte, maxText int) parsedRequest {
 			return
 		}
 		switch {
-		case fromModel(it.Type, it.Role):
+		case fromModel(string(it.Type), string(it.Role)):
 			nw = freshNews(maxText)
-		case strings.HasSuffix(it.Type, "_output"): // function_call_output, custom_tool_call_output…
+		case strings.HasSuffix(string(it.Type), "_output"): // function_call_output, custom_tool_call_output…
 			nw.tools++
 			nw.bytes += int64(len(it.Output))
 		case (it.Type == "" || it.Type == "message") && it.Role == "user":
@@ -157,22 +156,22 @@ func addText(wk *walker, l *limited, raw json.RawMessage, types ...string) error
 		}
 		l.add(s)
 	}
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
+	if s, ok := textOf(raw, l.max); ok {
 		add(s)
 		return nil
 	}
 	_, err := wk.items(raw, func(el json.RawMessage) {
 		var pt struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type word    `json:"type"`
+			Text rawText `json:"text"`
 		}
 		if json.Unmarshal(el, &pt) != nil {
 			return
 		}
 		for _, t := range types {
-			if pt.Type == t {
-				add(pt.Text)
+			if string(pt.Type) == t {
+				s, _ := textOf(pt.Text, l.max)
+				add(s)
 				break
 			}
 		}

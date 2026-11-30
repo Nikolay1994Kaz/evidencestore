@@ -272,6 +272,34 @@ func TestAppendReadsAForgedTailOnce(t *testing.T) {
 	t.Logf("the Append after the forged tail: %v", time.Since(start))
 }
 
+// Строка квитанции записана, а сброс на диск отказал: Appended несёт строку
+// вместе с ошибкой — она могла лечь (читатели уже видят её, следующая
+// квитанция сцепится с ней), и вызывающий должен это знать: шлюз моделей
+// пишет отказанному запросу исход not-forwarded. Отказ fsync давал пустой
+// Appended, и запрос оставался квитанцией без исхода (проверка ветки,
+// второй заход 30.11).
+func TestAppendReportsTheLineWhenSyncFails(t *testing.T) {
+	key := receiptKey(t, 51)
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	head := headOf(t, path)
+	mustAppendHead(t, path, head, key, "a-1")
+	syncFile = func(*os.File) error { return syscall.EIO }
+	a, err := AppendHead(path, head, key, "esmcp", Draft{Time: at, Action: "a-2", Step: "intent"})
+	syncFile = (*os.File).Sync
+	if err == nil || a.Line == nil || a.Receipt.Seq != 2 {
+		t.Fatalf("err %v, line %q, seq %d: want the written line with the error", err, a.Line, a.Receipt.Seq)
+	}
+	if lines := receiptLines(t, path); len(lines) != 2 || !bytes.Equal(lines[1], a.Line) {
+		t.Fatalf("the file: %q", lines)
+	}
+	if next := mustAppendHead(t, path, head, key, "a-3"); next.Receipt.Seq != 3 {
+		t.Fatalf("the next receipt: seq %d", next.Receipt.Seq)
+	}
+	if c := chainOf(t, path, pubOf(key)); c[1] != 1 || c[2] != 1 || c[3] != 1 {
+		t.Fatalf("clean receipts: %v", c)
+	}
+}
+
 // Писатель без flock видит, что замок у шлюза, и дописывает байт без
 // перевода строки между проверкой хвоста и записью: квитанция склеивалась с
 // ним («x{…}»), намерение не читалось, и действие агента шло отпечатком
