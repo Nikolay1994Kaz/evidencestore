@@ -53,6 +53,30 @@ jobs:
           persist-credentials: false
       - run: scripts/docker-check-pg.sh
 
+  # Шлюз перед API модели (esgate) — для Linux и Windows (DECISIONS, п. 54):
+  # его тесты и тесты файла квитанций под Windows (journal_windows.go —
+  # замок писателей, открытие без ссылки, дыры). Пока не гейт
+  # (continue-on-error), как и задание сборщика: под Windows эти тесты новые.
+  esgate-windows:
+    runs-on: windows-2025
+    continue-on-error: true
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Без подмены переводов строк при выгрузке: тесты сверяют байты.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: go build ./cmd/esgate ./cmd/esreceipt ./cmd/esverify
+      - run: go test -count=1 -v -run '^TestWindows' ./internal/gateway/
+      - run: go test -count=1 ./internal/gateway/ ./internal/llmgate/ ./cmd/esgate/
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [test, docker, docker-pg]
