@@ -1,8 +1,9 @@
-//go:build unix
+//go:build unix || windows
 
-// Файл квитанций пишется под flock и открывается с O_NOFOLLOW: этого нет на
-// Windows. esverify для Windows квитанции только проверяет — этот файл ему не
-// нужен (сборка выпуска падала на нём, найдено при выпуске v0.6.0).
+// Файл квитанций пишется под замком писателей и открывается без перехода по
+// ссылке на месте пути. Как это сделать, у каждой системы своё:
+// journal_unix.go (flock, O_NOFOLLOW) и journal_windows.go (шлюз esgate
+// работает и под Windows, DECISIONS, п. 54). Здесь — общее.
 
 package gateway
 
@@ -26,8 +27,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-
-	"golang.org/x/sys/unix"
 )
 
 // Appended — что сделал Append: строка квитанции и что Append встретил в
@@ -125,7 +124,7 @@ func AppendHead(path, head string, key ed25519.PrivateKey, name string, d Draft)
 		return Appended{}, err
 	}
 	defer f.Close()
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+	if err := lockFile(f); err != nil {
 		return Appended{}, fmt.Errorf("gateway: lock %s: %w", path, err)
 	}
 	st, err := f.Stat()
@@ -207,7 +206,7 @@ func AppendHead(path, head string, key ed25519.PrivateKey, name string, d Draft)
 	if head != "" {
 		// Место сразу за строкой: с O_APPEND запись легла в конец, каким он
 		// был в тот миг, — после чужих байтов, если их дописали без flock.
-		end, err := f.Seek(0, io.SeekCurrent)
+		end, err := writeEnd(f)
 		if err == nil {
 			err = writeHead(head, Head{Receipts: abs, Gateway: name, Key: hex.EncodeToString(pub), Seq: r.Seq, Hash: r.Hash, End: end})
 		}
@@ -237,7 +236,7 @@ const maxHead = 4 << 10
 // readHead читает голову цепочки; ok == false — головы нет. Не обычный файл
 // (ссылка, FIFO) или файл больше головы — ошибка: голову пишет только шлюз.
 func readHead(path string) (h Head, ok bool, err error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	f, err := openFile(path, os.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return h, false, nil
 	}
@@ -269,8 +268,8 @@ func readHead(path string) (h Head, ok bool, err error) {
 // агента шёл без намерения, которое увидит сборщик (R1-4 третьего захода).
 // Читатели файла (счёт пределов, сборщик) открывают его так же.
 func OpenReceipts(path string, flag int, perm os.FileMode) (*os.File, error) {
-	f, err := os.OpenFile(path, flag|unix.O_NOFOLLOW|unix.O_NONBLOCK, perm)
-	if errors.Is(err, unix.ELOOP) {
+	f, err := openFile(path, flag, perm)
+	if isLink(err) {
 		return nil, fmt.Errorf("the receipts file %s is a symbolic link: give the path of the file itself", path)
 	}
 	if err != nil {
@@ -559,30 +558,14 @@ func ReadLines(f *os.File, from, size int64, each func(line []byte, end int64, l
 	return done, nil
 }
 
-// NextData — первое место с данными в f не раньше off (lseek SEEK_DATA); ok
-// = false — дальше до size одна дыра. Файловая система без SEEK_DATA дыр не
-// называет: тогда — off.
-func NextData(f *os.File, off, size int64) (int64, bool) {
-	at, err := unix.Seek(int(f.Fd()), off, unix.SEEK_DATA)
-	switch {
-	case errors.Is(err, unix.ENXIO):
-		return size, false
-	case err != nil || at < off:
-		return off, true
-	case at >= size:
-		return size, false
-	}
-	return at, true
-}
-
 // beforeWrite — для тестов: зовётся между проверкой хвоста и записью, там,
 // где писатель без flock вклинивается (T-5).
 var beforeWrite func(path string)
 
 // gluedBefore — перед только что дописанными n байтами (запись кончается на
-// текущем месте f) стоит не перевод строки: строка склеилась с чужими байтами.
+// writeEnd) стоит не перевод строки: строка склеилась с чужими байтами.
 func gluedBefore(f *os.File, n int64) (bool, error) {
-	end, err := f.Seek(0, io.SeekCurrent)
+	end, err := writeEnd(f)
 	if err != nil {
 		return false, err
 	}

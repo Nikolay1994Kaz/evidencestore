@@ -1,0 +1,50 @@
+//go:build unix
+
+package gateway
+
+// Системный слой файла квитанций для Unix: замок писателей — flock, открытие
+// без перехода по ссылке — O_NOFOLLOW, дыры разреженного файла — SEEK_DATA.
+// Тела функций перенесены из journal.go без изменений.
+
+import (
+	"errors"
+	"io"
+	"os"
+
+	"golang.org/x/sys/unix"
+)
+
+// lockFile берёт замок писателей файла квитанций и ждёт, пока его отпустят.
+// flock рекомендательный: читателям (сборщику) он не мешает. Отпускает его
+// Close.
+func lockFile(f *os.File) error { return unix.Flock(int(f.Fd()), unix.LOCK_EX) }
+
+// openFile открывает сам файл по пути, а не ссылку на его месте (O_NOFOLLOW:
+// ссылка — ошибка, её узнаёт isLink). O_NONBLOCK — чтобы FIFO на месте файла
+// не повесил открытие; что открылся обычный файл, проверяет звавший.
+func openFile(path string, flag int, perm os.FileMode) (*os.File, error) {
+	return os.OpenFile(path, flag|unix.O_NOFOLLOW|unix.O_NONBLOCK, perm)
+}
+
+// isLink — openFile отказал потому, что на месте пути ссылка.
+func isLink(err error) bool { return errors.Is(err, unix.ELOOP) }
+
+// writeEnd — место сразу за последней записью в f: с O_APPEND запись легла в
+// конец файла, каким он был в тот миг, и указатель файла стоит за ней.
+func writeEnd(f *os.File) (int64, error) { return f.Seek(0, io.SeekCurrent) }
+
+// NextData — первое место с данными в f не раньше off (lseek SEEK_DATA); ok
+// = false — дальше до size одна дыра. Файловая система без SEEK_DATA дыр не
+// называет: тогда — off.
+func NextData(f *os.File, off, size int64) (int64, bool) {
+	at, err := unix.Seek(int(f.Fd()), off, unix.SEEK_DATA)
+	switch {
+	case errors.Is(err, unix.ENXIO):
+		return size, false
+	case err != nil || at < off:
+		return off, true
+	case at >= size:
+		return size, false
+	}
+	return at, true
+}
