@@ -167,6 +167,11 @@ type simProfile struct {
 	permDir   bool // каталог журнала не читается на время
 	permSpool bool // spool_dir не пишется на время (права, место)
 	dateext   bool // имена logrotate dateext
+	// power — питание пропадает: сборщик и приложения гибнут, а у журнала
+	// пропадает хвост, не успевший лечь на диск (P-399). Только в мирах с
+	// разрушениями и не из общего потока случайных чисел: прежние сценарии
+	// остаются теми же.
+	power bool
 }
 
 var simFaultNames = []string{"long", "after", "torn", "flaky", "perm-new", "perm-file", "perm-dir", "perm-spool", "dateext"}
@@ -201,6 +206,9 @@ func (p simProfile) String() string {
 		if *f {
 			on = append(on, simFaultNames[i])
 		}
+	}
+	if p.power {
+		on = append(on, "power")
 	}
 	if len(on) == 0 {
 		return "нет"
@@ -647,6 +655,10 @@ func runSim(t *testing.T, w simWorld, seed uint64, steps int, certs simCertsDir)
 		now: time.Date(2026, 10, 11, 10, 0, 0, 0, time.UTC), lines: map[string]*simLine{},
 		byIno: map[uint64]*simFile{}, crashAt: -1, seen: map[*simFile]bool{}, readAt: map[*simFile]int{},
 	}
+	s.prof.power = w.destructive && seed%2 == 1
+	if want, set := os.LookupEnv("SIM_FAULTS"); set {
+		s.prof.power = w.destructive && (want == "all" || slices.Contains(strings.Split(want, ","), "power"))
+	}
 	s.logger = slog.New(simLog{slog.NewTextHandler(s.logBuf, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
@@ -994,8 +1006,83 @@ func (s *sim) moveOut() {
 	s.note("из-под маски: %s (inode %d)", filepath.Base(p), ino)
 }
 
+// powerLoss — питание пропало. Сборщик и приложения погибли разом; у журнала,
+// в который писали, пропал хвост, не успевший лечь на диск: приложение пишет
+// без сброса. Что сборщик успел из этого хвоста прочитать, уже в буфере и
+// дойдёт; чего не успел — того больше нет нигде, и узнать о потере ему нечем.
+// Уцелевшее повторно читаться не должно (P-399).
+//
+// Хвост пропадает не глубже первого отпечатка в снимке реестра: файл, который
+// стал короче этого, сборщик по замыслу читает с начала (с повторами), как и
+// файл, чей снимок отпечатков ещё не несёт.
+func (s *sim) powerLoss() {
+	if s.c != nil {
+		s.c.Close()
+		s.c, s.crashAt = nil, -1
+		if s.tear != nil {
+			s.tear()
+			s.tear = nil
+		}
+	}
+	s.note("питание пропало: сборщик и приложения погибли")
+	var saved []fileState
+	readJSON(filepath.Join(s.cfg.SpoolDir, "files.json"), &saved)
+	for _, wr := range s.writers {
+		fl := s.byIno[wr.ino]
+		if !wr.hupAt.IsZero() || wr.f == nil || fl == nil || fl.broken {
+			continue
+		}
+		data, err := os.ReadFile(wr.path)
+		if err != nil || len(data) == 0 || data[len(data)-1] != '\n' {
+			continue // не прочитать (права) или последняя строка не дописана
+		}
+		head, _, _ := strings.Cut(string(data[:min(len(data), 64)]), "\n")
+		first := int64(-1) // место первого отпечатка этого файла в снимке
+		for _, f := range saved {
+			if f.Inode == wr.ino && f.Head == head && len(f.Anchors) > 0 {
+				first = f.Anchors[0].Off
+			}
+		}
+		if first < 0 {
+			continue
+		}
+		var cuts []int // границы строк, по которым может лечь обрыв
+		for i, b := range data[:len(data)-1] {
+			if b == '\n' && int64(i+1) >= first {
+				cuts = append(cuts, i+1)
+			}
+		}
+		if len(cuts) == 0 {
+			continue
+		}
+		cut := cuts[s.rng.IntN(len(cuts))]
+		lost := 0
+		for _, text := range strings.Split(strings.TrimSuffix(string(data[cut:]), "\n"), "\n") {
+			// Запись эталона — строка или кусок длинной строки (pieceLen).
+			for ; len(text) > 0; text = text[min(len(text), simPiece):] {
+				if l := s.lines[text[:min(len(text), simPiece)]]; l != nil {
+					l.mayLose, l.unseen = true, true
+					lost++
+				}
+			}
+		}
+		if err := os.Truncate(wr.path, int64(cut)); err != nil {
+			s.t.Fatal(err)
+		}
+		s.note("%s (inode %d): пропал хвост, %d записей с места %d", filepath.Base(wr.path), wr.ino, lost, cut)
+	}
+	// Службу сборщика поднимает система: сразу или погодя.
+	if s.quieting || s.rng.IntN(2) == 0 {
+		s.start()
+	}
+}
+
 // destroy — удаление, сжатие или copytruncate (мир с разрушениями).
 func (s *sim) destroy() {
+	if s.prof.power && s.rng.IntN(4) == 0 {
+		s.powerLoss()
+		return
+	}
 	var victims []string
 	for _, pat := range []string{"*.log.*", "*-*.log", "*.log-*"} {
 		m, _ := filepath.Glob(filepath.Join(s.dir, pat))
