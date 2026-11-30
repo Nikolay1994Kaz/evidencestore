@@ -22,13 +22,22 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// winLines — непустые строки файла, как receiptLines в journal_test.go:
+// склейка пишет квитанцию ещё раз с переводом строки впереди, и пустая строка
+// после склеенной — не строка.
 func winLines(t *testing.T, path string) [][]byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return bytes.Split(bytes.TrimRight(data, "\n"), []byte("\n"))
+	var out [][]byte
+	for _, l := range bytes.Split(data, []byte("\n")) {
+		if len(l) > 0 {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // Писатели ждут друг друга: квитанции из многих потоков (у каждого свой
