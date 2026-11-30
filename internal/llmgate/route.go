@@ -1,0 +1,188 @@
+package llmgate
+
+// Маршруты шлюза: какой адрес шлюза ведёт к какому API модели (DECISIONS,
+// п. 54).
+//
+// Клиенту адрес API задают одной строкой — базовым адресом
+// (ANTHROPIC_BASE_URL у Claude Code, base_url у Codex, OPENAI_BASE_URL у
+// прочих), и к нему он приписывает пути запросов. Маршрут — то же самое на
+// стороне шлюза: первый отрезок пути (/anthropic, /openai, /chatgpt) называет
+// маршрут, остаток — путь запроса у API, базовый адрес которого знает
+// маршрут. Клиенту базовым адресом ставится адрес шлюза с отрезком маршрута, и
+// больше он про шлюз ничего не знает:
+//
+//	https://gate:8443/openai/chat/completions  →  https://api.openai.com/v1/chat/completions
+//
+// Наружу уходит не путь, который прислал клиент, а путь из таблицы ниже:
+// неучтённого пути наружу у шлюза нет.
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+// API — формат запросов и ответов маршрута.
+type API string
+
+const (
+	// APIAnthropic — Anthropic Messages: Claude Code.
+	APIAnthropic API = "anthropic"
+	// APIOpenAI — OpenAI: Chat Completions и Responses. Им говорят клиенты с
+	// ключом API OpenAI и Codex — и с ключом, и по подписке ChatGPT (у
+	// подписки другой адрес API, тот же формат).
+	APIOpenAI API = "openai"
+)
+
+// Route — маршрут шлюза.
+type Route struct {
+	// Path — отрезок пути шлюза: "/openai".
+	Path string
+	API  API
+	// Upstream — базовый адрес API: путь запроса приписывается к нему
+	// (https://api.openai.com/v1 + /chat/completions).
+	Upstream *url.URL
+}
+
+// DefaultRoutes — маршруты, когда настройки их не называют: Claude Code,
+// клиенты API OpenAI и Codex по подписке ChatGPT.
+func DefaultRoutes() []Route {
+	must := func(s string) *url.URL {
+		u, err := url.Parse(s)
+		if err != nil {
+			panic(err)
+		}
+		return u
+	}
+	return []Route{
+		{Path: "/anthropic", API: APIAnthropic, Upstream: must("https://api.anthropic.com")},
+		{Path: "/openai", API: APIOpenAI, Upstream: must("https://api.openai.com/v1")},
+		// Codex по подписке ChatGPT ходит не в API OpenAI, а сюда; ключ API
+		// здесь не принимают, токен подписки — не принимает API.
+		{Path: "/chatgpt", API: APIOpenAI, Upstream: must("https://chatgpt.com/backend-api/codex")},
+	}
+}
+
+// kind — что за запрос и как читать его тело и ответ.
+type kind int
+
+const (
+	kindMessages  kind = iota + 1 // Anthropic Messages и подсчёт токенов
+	kindChat                      // OpenAI Chat Completions
+	kindResponses                 // OpenAI Responses и сжатие разговора (compact)
+	kindModels                    // список моделей: без тела, без квитанций
+)
+
+type endpoint struct {
+	path   string
+	method string
+	kind   kind
+}
+
+// endpoints — что шлюз пропускает у API каждого формата; путь — от базового
+// адреса API. Остальное — 404.
+//
+// Список моделей идёт без квитанций: в нём ничего от отправителя нет, а без
+// него не работают Codex (OpenAI требует его от шлюзов) и клиенты вроде Open
+// WebUI. Подсчёт токенов несёт содержимое наружу — он с квитанциями.
+var endpoints = map[API][]endpoint{
+	APIAnthropic: {
+		{"/v1/messages", http.MethodPost, kindMessages},
+		{"/v1/messages/count_tokens", http.MethodPost, kindMessages},
+		{"/v1/models", http.MethodGet, kindModels},
+	},
+	APIOpenAI: {
+		{"/chat/completions", http.MethodPost, kindChat},
+		{"/responses", http.MethodPost, kindResponses},
+		{"/responses/compact", http.MethodPost, kindResponses},
+		{"/models", http.MethodGet, kindModels},
+	},
+}
+
+// CheckRoutes проверяет маршруты и отдаёт их с базовыми адресами без косой
+// черты в конце. Её зовёт New; esgate — ещё при чтении настроек, чтобы
+// ошибка называла файл настроек.
+func CheckRoutes(routes []Route) ([]Route, error) {
+	if len(routes) == 0 {
+		return nil, errors.New("llmgate: no routes")
+	}
+	out := make([]Route, len(routes))
+	seen := map[string]bool{}
+	for i, r := range routes {
+		if !validRoutePath(r.Path) {
+			return nil, fmt.Errorf("llmgate: route %q: a slash and 1 to 64 lowercase letters, digits and . _ -", r.Path)
+		}
+		if seen[r.Path] {
+			return nil, fmt.Errorf("llmgate: route %s is named twice", r.Path)
+		}
+		seen[r.Path] = true
+		if _, ok := endpoints[r.API]; !ok {
+			return nil, fmt.Errorf("llmgate: route %s: api %q: %q or %q", r.Path, r.API, APIAnthropic, APIOpenAI)
+		}
+		u := r.Upstream
+		if u == nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return nil, fmt.Errorf("llmgate: route %s: the upstream must be an http(s) URL with a host", r.Path)
+		}
+		if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.User != nil || u.Opaque != "" {
+			return nil, fmt.Errorf("llmgate: route %s: the upstream must not carry a query, a fragment or credentials", r.Path)
+		}
+		// Путь без косой черты в начале (так его собирает url.URL.JoinPath от
+		// пустого пути) дал бы строку запроса, которую сервер не примет.
+		if p := u.Path; p != "" && p[0] != '/' {
+			return nil, fmt.Errorf("llmgate: route %s: the path of the upstream %q must start with a slash", r.Path, p)
+		}
+		c := *u
+		c.Path, c.RawPath = strings.TrimRight(c.Path, "/"), ""
+		r.Upstream = &c
+		out[i] = r
+	}
+	return out, nil
+}
+
+// validRoutePath — "/" и от 1 до 64 знаков из строчной латиницы, цифр и . _ -.
+func validRoutePath(s string) bool {
+	if len(s) < 2 || len(s) > 65 || s[0] != '/' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return s != "/." && s != "/.."
+}
+
+// target — куда идёт запрос: маршрут и путь у его API.
+type target struct {
+	route *Route
+	ep    endpoint
+}
+
+// match ищет маршрут и путь запроса. Не нашлось — status и текст отказа.
+func (g *Gateway) match(path, method string) (t target, status int, msg string) {
+	prefix, rest := path, ""
+	if i := strings.IndexByte(path[min(1, len(path)):], '/'); i >= 0 {
+		prefix, rest = path[:i+1], path[i+1:]
+	}
+	r, ok := g.routes[prefix]
+	if !ok {
+		return t, http.StatusNotFound, fmt.Sprintf("this gateway has no route %q; its routes are %s", prefix, g.routeList)
+	}
+	for _, ep := range endpoints[r.API] {
+		if ep.path != rest {
+			continue
+		}
+		if ep.method != method {
+			return target{route: r, ep: ep}, http.StatusMethodNotAllowed, "use " + ep.method
+		}
+		return target{route: r, ep: ep}, 0, ""
+	}
+	var paths []string
+	for _, ep := range endpoints[r.API] {
+		paths = append(paths, r.Path+ep.path)
+	}
+	return t, http.StatusNotFound, fmt.Sprintf("route %s serves %s only", r.Path, strings.Join(paths, ", "))
+}

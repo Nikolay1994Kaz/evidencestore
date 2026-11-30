@@ -1,5 +1,3 @@
-//go:build unix
-
 package llmgate
 
 import (
@@ -26,7 +24,14 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 )
 
-// bench — шлюз между тестом и поддельным API модели.
+// Пути шлюза у маршрута Anthropic.
+const (
+	msgPath   = "/anthropic/v1/messages"
+	countPath = "/anthropic/v1/messages/count_tokens"
+)
+
+// bench — шлюз между тестом и поддельным API модели. Все маршруты ведут к
+// нему, каждый со своим путём базового адреса, как у настоящих API.
 type bench struct {
 	t        *testing.T
 	g        *Gateway
@@ -63,9 +68,17 @@ func newBench(t *testing.T, upstream http.HandlerFunc, opts ...func(*Config)) *b
 	if err := os.MkdirAll(filepath.Dir(b.receipts), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	u, _ := url.Parse(b.up.URL)
+	at := func(path string) *url.URL {
+		u, _ := url.Parse(b.up.URL + path)
+		return u
+	}
 	cfg := Config{
-		Upstream: u, UserHeader: "x-es-user",
+		Routes: []Route{
+			{Path: "/anthropic", API: APIAnthropic, Upstream: at("")},
+			{Path: "/openai", API: APIOpenAI, Upstream: at("/v1")},
+			{Path: "/chatgpt", API: APIOpenAI, Upstream: at("/backend-api/codex")},
+		},
+		UserHeader:   "x-es-user",
 		ReceiptsPath: b.receipts, HeadPath: gateway.DefaultHead(keyPath, b.receipts, "gate-test"),
 		Key: key, Gateway: "gate-test",
 	}
@@ -79,6 +92,12 @@ func newBench(t *testing.T, upstream http.HandlerFunc, opts ...func(*Config)) *b
 	b.front = httptest.NewServer(b.g)
 	t.Cleanup(b.front.Close)
 	return b
+}
+
+// upHost — хост поддельного API, как его пишет квитанция.
+func (b *bench) upHost() string {
+	u, _ := url.Parse(b.up.URL)
+	return u.Host
 }
 
 // post — запрос клиента через шлюз; ответ прочитан целиком.
@@ -212,16 +231,16 @@ var askHeaders = map[string]string{
 func TestStreamPassesThroughAndIsRecorded(t *testing.T) {
 	var gotBody []byte
 	var gotHeader http.Header
-	var gotQuery string
+	var gotPath, gotQuery string
 	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
 		gotBody, _ = io.ReadAll(r.Body)
-		gotHeader, gotQuery = r.Header.Clone(), r.URL.RawQuery
+		gotHeader, gotPath, gotQuery = r.Header.Clone(), r.URL.Path, r.URL.RawQuery
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Anthropic-Ratelimit-Unified-Status", "allowed")
 		w.Header().Set("Request-Id", "req_abc")
 		io.WriteString(w, answerStream)
 	})
-	resp, got := b.post(PathMessages+"?beta=true", askBody, askHeaders)
+	resp, got := b.post(msgPath+"?beta=true", askBody, askHeaders)
 
 	// Клиент получил ответ модели как есть.
 	if resp.StatusCode != 200 || string(got) != answerStream {
@@ -238,8 +257,8 @@ func TestStreamPassesThroughAndIsRecorded(t *testing.T) {
 	if string(gotBody) != askBody {
 		t.Errorf("the body was changed on the way:\n%s", gotBody)
 	}
-	if gotQuery != "beta=true" {
-		t.Errorf("query %q", gotQuery)
+	if gotPath != "/v1/messages" || gotQuery != "beta=true" {
+		t.Errorf("upstream path %q, query %q", gotPath, gotQuery)
 	}
 	for k, want := range map[string]string{
 		"Authorization": askHeaders["Authorization"], "Anthropic-Version": "2023-06-01", "Anthropic-Beta": askHeaders["Anthropic-Beta"],
@@ -259,15 +278,16 @@ func TestStreamPassesThroughAndIsRecorded(t *testing.T) {
 	if len(recs) != 2 || recs[0].Step != StepRequest || recs[1].Step != StepResponse {
 		t.Fatalf("want a request and a response receipt, got %d", len(recs))
 	}
+	// Действие — сотрудник: пакет по субъекту «ivanov» откроет обе.
 	for _, r := range recs {
-		if r.Action != askHeaders["X-Claude-Code-Session-Id"] || r.Gateway != "gate-test" {
+		if r.Action != "ivanov" || r.Gateway != "gate-test" {
 			t.Errorf("receipt %d: action %q, gateway %q", r.Seq, r.Action, r.Gateway)
 		}
 	}
 	q, a := recs[0].Request, recs[1].Response
 	wantQ := requestBody{
-		Req: q.Req, User: "ivanov", Path: PathMessages, Model: "claude-test", Stream: true,
-		Class: "main", PromptID: askHeaders["X-Claude-Code-Prompt-Id"],
+		Req: q.Req, API: APIAnthropic, Upstream: b.upHost(), Path: "/v1/messages", Model: "claude-test", Stream: true,
+		Session: askHeaders["X-Claude-Code-Session-Id"], Class: "main", PromptID: askHeaders["X-Claude-Code-Prompt-Id"],
 		Prompt: "удали заказ 15", ToolResults: &sizeCount{N: 1, Bytes: int64(len(`"СОДЕРЖИМОЕ-ФАЙЛА-С-ПАРОЛЕМ"`))},
 		Messages: 3, Bytes: int64(len(askBody)), SHA256: sum([]byte(askBody)),
 	}
@@ -278,7 +298,7 @@ func TestStreamPassesThroughAndIsRecorded(t *testing.T) {
 	if len(q.Req) != 16 || q != wantQ {
 		t.Errorf("request receipt:\n got %+v\nwant %+v", q, wantQ)
 	}
-	if a.Req != q.Req || a.User != "ivanov" || a.Status != 200 || a.Answer != "Привет, мир" || a.Stop != "tool_use" ||
+	if a.Req != q.Req || a.Status != 200 || a.Answer != "Привет, мир" || a.Stop != "tool_use" ||
 		fmt.Sprint(a.ToolUses) != "[Bash]" || !a.Complete || a.Unparsed || a.Error != "" ||
 		a.Bytes != int64(len(answerStream)) || a.SHA256 != sum([]byte(answerStream)) {
 		t.Errorf("response receipt: %+v", a)
@@ -313,7 +333,7 @@ func TestStreamIsNotBuffered(t *testing.T) {
 		}
 		io.WriteString(w, rest)
 	})
-	req, _ := http.NewRequest(http.MethodPost, b.front.URL+PathMessages, strings.NewReader(`{"messages":[]}`))
+	req, _ := http.NewRequest(http.MethodPost, b.front.URL+msgPath, strings.NewReader(`{"messages":[]}`))
 	req.Header.Set("x-es-user", "ivanov")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -356,7 +376,7 @@ func TestRequestReceiptIsWrittenBeforeForwarding(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"content":[],"usage":{"input_tokens":1,"output_tokens":0}}`)
 	})
-	b.post(PathMessages, askBody, askHeaders)
+	b.post(msgPath, askBody, askHeaders)
 	lines := bytes.Split(bytes.TrimRight(atUpstream, "\n"), []byte("\n"))
 	if len(lines) != 1 {
 		t.Fatalf("when the request reached the model API the receipts file held %d lines, want the request receipt alone", len(lines))
@@ -377,7 +397,7 @@ func TestNoReceiptNoForwarding(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-	resp, body := b.post(PathMessages, askBody, askHeaders)
+	resp, body := b.post(msgPath, askBody, askHeaders)
 	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), `"api_error"`) {
 		t.Fatalf("got %d %s", resp.StatusCode, body)
 	}
@@ -413,14 +433,22 @@ func TestRefusals(t *testing.T) {
 		status                   int
 		typ                      string
 	}{
-		{"no sender", "POST", PathMessages, `{}`, nil, 403, "permission_error"},
-		{"sender with a space", "POST", PathMessages, `{}`, map[string]string{"x-es-user": "ivan ov"}, 403, "permission_error"},
-		{"sender too long", "POST", PathMessages, `{}`, map[string]string{"x-es-user": strings.Repeat("a", 129)}, 403, "permission_error"},
-		{"model list", "GET", "/v1/models", ``, user, 404, "not_found_error"},
-		{"another API path", "POST", "/v1/files", `{}`, user, 404, "not_found_error"},
-		{"path prefix", "POST", "/v1/messages/batches", `{}`, user, 404, "not_found_error"},
-		{"wrong method", "PUT", PathMessages, `{}`, user, 405, "invalid_request_error"},
-		{"body too large", "POST", PathMessages, `{"messages":[` + strings.Repeat(" ", 64) + `]}`, user, 413, "request_too_large"},
+		{"no sender", "POST", msgPath, `{}`, nil, 403, "permission_error"},
+		{"sender with a space", "POST", msgPath, `{}`, map[string]string{"x-es-user": "ivan ov"}, 403, "permission_error"},
+		{"sender too long", "POST", msgPath, `{}`, map[string]string{"x-es-user": strings.Repeat("a", 129)}, 403, "permission_error"},
+		{"no sender to Codex", "POST", "/chatgpt/responses", `{}`, nil, 403, "permission_error"},
+		{"a path without a route", "POST", "/v1/messages", `{}`, user, 404, "not_found_error"},
+		{"an unknown route", "POST", "/gemini/v1/messages", `{}`, user, 404, "not_found_error"},
+		{"the route alone", "POST", "/openai", `{}`, user, 404, "not_found_error"},
+		{"another API path", "POST", "/anthropic/v1/files", `{}`, user, 404, "not_found_error"},
+		{"path prefix", "POST", "/anthropic/v1/messages/batches", `{}`, user, 404, "not_found_error"},
+		{"a path of the other format", "POST", "/openai/v1/messages", `{}`, user, 404, "not_found_error"},
+		{"chat completions under /v1 twice", "POST", "/openai/v1/chat/completions", `{}`, user, 404, "not_found_error"},
+		{"a response by id", "GET", "/openai/responses/resp_1", ``, user, 404, "not_found_error"},
+		{"wrong method", "PUT", msgPath, `{}`, user, 405, "invalid_request_error"},
+		{"a model list by POST", "POST", "/openai/models", `{}`, user, 405, "invalid_request_error"},
+		{"a model list with a body", "GET", "/openai/models", `{"x":1}`, user, 400, "invalid_request_error"},
+		{"body too large", "POST", msgPath, `{"messages":[` + strings.Repeat(" ", 64) + `]}`, user, 413, "request_too_large"},
 	} {
 		resp, body := do(c.method, c.path, c.body, c.hdr)
 		if resp.StatusCode != c.status || !strings.Contains(body, `"`+c.typ+`"`) || !strings.Contains(body, `"type":"error"`) {
@@ -443,30 +471,30 @@ func TestJSONAnswerAndTokenCount(t *testing.T) {
 	const answer = `{"id":"msg_2","type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"раз"},{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"/etc/passwd"}},{"type":"text","text":"два"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2,"cache_creation_input_tokens":7}}`
 	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == PathCountTokens {
+		if r.URL.Path == "/v1/messages/count_tokens" {
 			io.WriteString(w, `{"input_tokens":42}`)
 			return
 		}
 		io.WriteString(w, answer)
 	})
-	if _, got := b.post(PathMessages, `{"model":"claude-test","messages":[{"role":"user","content":"привет"}]}`, map[string]string{"x-es-user": "petrov"}); string(got) != answer {
+	if _, got := b.post(msgPath, `{"model":"claude-test","messages":[{"role":"user","content":"привет"}]}`, map[string]string{"x-es-user": "petrov"}); string(got) != answer {
 		t.Fatalf("client got %s", got)
 	}
-	if _, got := b.post(PathCountTokens, `{"model":"claude-test","messages":[{"role":"user","content":"привет"}]}`, map[string]string{"x-es-user": "petrov"}); string(got) != `{"input_tokens":42}` {
+	if _, got := b.post(countPath, `{"model":"claude-test","messages":[{"role":"user","content":"привет"}]}`, map[string]string{"x-es-user": "petrov"}); string(got) != `{"input_tokens":42}` {
 		t.Fatalf("client got %s", got)
 	}
 	recs := b.chain()
 	if len(recs) != 4 {
 		t.Fatalf("want 4 receipts, got %d", len(recs))
 	}
-	if q := recs[0].Request; q.Prompt != "привет" || q.Stream || q.Messages != 1 || recs[0].Action != NoSession {
+	if q := recs[0].Request; q.Prompt != "привет" || q.Stream || q.Messages != 1 || q.Session != "" || recs[0].Action != "petrov" {
 		t.Errorf("request receipt: %+v, action %q", q, recs[0].Action)
 	}
 	if a := recs[1].Response; a.Answer != "раз\nдва" || fmt.Sprint(a.ToolUses) != "[Read]" || a.Stop != "end_turn" || !a.Complete ||
 		a.Usage == nil || *a.Usage != (usageOut{In: 3, Out: 2, CacheWrite: 7}) || a.SHA256 != sum([]byte(answer)) {
 		t.Errorf("response receipt: %+v %+v", a, a.Usage)
 	}
-	if q := recs[2].Request; q.Path != PathCountTokens {
+	if q := recs[2].Request; q.Path != "/v1/messages/count_tokens" {
 		t.Errorf("token count request: %+v", q)
 	}
 	if a := recs[3].Response; a.Usage == nil || a.Usage.In != 42 || !a.Complete || a.Answer != "" {
@@ -486,7 +514,7 @@ func TestUpstreamErrorIsForwardedUnchanged(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		io.WriteString(w, body)
 	})
-	resp, got := b.post(PathMessages, askBody, askHeaders)
+	resp, got := b.post(msgPath, askBody, askHeaders)
 	if resp.StatusCode != 429 || string(got) != body || resp.Header.Get("Retry-After") != "7" ||
 		resp.Header.Get("X-Should-Retry") != "true" || resp.Header.Get("Anthropic-Ratelimit-Unified-Reset") != "1764500000" {
 		t.Fatalf("got %d %s %v", resp.StatusCode, got, resp.Header)
@@ -503,7 +531,7 @@ func TestUpstreamErrorIsForwardedUnchanged(t *testing.T) {
 func TestUpstreamUnreachable(t *testing.T) {
 	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {})
 	b.up.Close()
-	resp, body := b.post(PathMessages, askBody, askHeaders)
+	resp, body := b.post(msgPath, askBody, askHeaders)
 	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), `"api_error"`) {
 		t.Fatalf("got %d %s", resp.StatusCode, body)
 	}
@@ -533,7 +561,7 @@ func TestBrokenStreamIsRecordedAsIncomplete(t *testing.T) {
 		w.(http.Flusher).Flush()
 		panic(http.ErrAbortHandler) // соединение рвётся без конца потока
 	})
-	req, _ := http.NewRequest(http.MethodPost, b.front.URL+PathMessages, strings.NewReader(askBody))
+	req, _ := http.NewRequest(http.MethodPost, b.front.URL+msgPath, strings.NewReader(askBody))
 	req.Header.Set("x-es-user", "ivanov")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -565,7 +593,7 @@ func TestUnparsedBodyIsForwarded(t *testing.T) {
 		w.WriteHeader(400)
 		io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}`)
 	})
-	resp, _ := b.post(PathMessages, raw, map[string]string{"x-es-user": "ivanov"})
+	resp, _ := b.post(msgPath, raw, map[string]string{"x-es-user": "ivanov"})
 	if resp.StatusCode != 400 || gotBody != raw {
 		t.Fatalf("got %d, upstream body %q", resp.StatusCode, gotBody)
 	}
@@ -587,7 +615,7 @@ func TestLongTextIsCut(t *testing.T) {
 			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" предела"}}`,
 			`{"type":"message_stop"}`))
 	}, func(c *Config) { c.MaxText = 11 })
-	b.post(PathMessages, `{"messages":[{"role":"user","content":"вопрос длиннее предела"}]}`, map[string]string{"x-es-user": "ivanov"})
+	b.post(msgPath, `{"messages":[{"role":"user","content":"вопрос длиннее предела"}]}`, map[string]string{"x-es-user": "ivanov"})
 	recs := b.chain()
 	// 11 байт — пять с половиной русских букв: половина не остаётся.
 	if q := recs[0].Request; q.Prompt != "вопро" || !q.PromptCut {
@@ -610,7 +638,7 @@ func TestCompressedAnswerIsHashedOnly(t *testing.T) {
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Write(zipped.Bytes())
 	})
-	req, _ := http.NewRequest(http.MethodPost, b.front.URL+PathMessages, strings.NewReader(askBody))
+	req, _ := http.NewRequest(http.MethodPost, b.front.URL+msgPath, strings.NewReader(askBody))
 	req.Header.Set("x-es-user", "ivanov")
 	req.Header.Set("Accept-Encoding", "gzip") // клиент читает сжатое сам
 	resp, err := http.DefaultClient.Do(req)
@@ -634,17 +662,17 @@ func TestClientHeadersAreNotTrusted(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{}`)
 	})
-	b.post(PathMessages, `{"messages":[]}`, map[string]string{
+	b.post(msgPath, `{"messages":[]}`, map[string]string{
 		"x-es-user":                   "ivanov",
 		"X-Claude-Code-Session-Id":    "сеанс с пробелами",
 		"X-Claude-Code-Request-Class": `main","user":"admin`,
 		"X-Claude-Code-Agent-Id":      strings.Repeat("a", 200),
 	})
 	recs := b.chain()
-	if recs[0].Action != NoSession || recs[1].Action != NoSession {
+	if recs[0].Action != "ivanov" || recs[1].Action != "ivanov" {
 		t.Errorf("action %q", recs[0].Action)
 	}
-	if q := recs[0].Request; q.Class != "" || q.AgentID != "" || q.User != "ivanov" {
+	if q := recs[0].Request; q.Session != "" || q.Class != "" || q.AgentID != "" {
 		t.Errorf("request receipt: %+v", q)
 	}
 }
@@ -663,7 +691,7 @@ func TestParallelRequestsKeepOneChain(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range each {
-				resp, got := b.post(PathMessages, askBody, map[string]string{"x-es-user": fmt.Sprintf("user%d", i)})
+				resp, got := b.post(msgPath, askBody, map[string]string{"x-es-user": fmt.Sprintf("user%d", i)})
 				if resp.StatusCode != 200 || string(got) != answerStream {
 					t.Errorf("user%d: %d, %d bytes", i, resp.StatusCode, len(got))
 				}
@@ -679,10 +707,10 @@ func TestParallelRequestsKeepOneChain(t *testing.T) {
 	for _, r := range recs {
 		switch r.Step {
 		case StepRequest:
-			asked[r.Request.Req] = r.Request.User
+			asked[r.Request.Req] = r.Action
 		case StepResponse:
-			if asked[r.Response.Req] != r.Response.User || answered[r.Response.Req] {
-				t.Errorf("response %s of %s: no request before it, or a second response", r.Response.Req, r.Response.User)
+			if asked[r.Response.Req] != r.Action || answered[r.Response.Req] {
+				t.Errorf("response %s of %s: no request before it, or a second response", r.Response.Req, r.Action)
 			}
 			answered[r.Response.Req] = true
 		}
@@ -692,7 +720,8 @@ func TestParallelRequestsKeepOneChain(t *testing.T) {
 	}
 }
 
-// Адрес модели с путём: путь ставится перед путём запроса.
+// Базовый адрес API с путём (переводчик вроде LiteLLM, свой сервер модели):
+// путь запроса ставится после него; косая черта в конце адреса не удваивается.
 func TestUpstreamPathPrefix(t *testing.T) {
 	var gotPath string
 	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
@@ -700,12 +729,12 @@ func TestUpstreamPathPrefix(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{}`)
 	}, func(c *Config) {
-		u := *c.Upstream
-		u.Path = "/anthropic"
-		c.Upstream = &u
+		u := *c.Routes[0].Upstream
+		u.Path = "/proxy/anthropic/"
+		c.Routes[0].Upstream = &u
 	})
-	resp, body := b.post(PathMessages, `{}`, map[string]string{"x-es-user": "ivanov"})
-	if gotPath != "/anthropic/v1/messages" {
+	resp, body := b.post(msgPath, `{}`, map[string]string{"x-es-user": "ivanov"})
+	if gotPath != "/proxy/anthropic/v1/messages" {
 		t.Errorf("upstream path %q (the client got %d %s)", gotPath, resp.StatusCode, body)
 	}
 }
@@ -717,24 +746,41 @@ func TestNewRefusesBadSettings(t *testing.T) {
 	}
 	key, _ := gateway.LoadKey(filepath.Join(dir, "k"))
 	good := func() Config {
-		u, _ := url.Parse("https://api.example.com")
-		return Config{Upstream: u, UserHeader: "x-es-user", ReceiptsPath: filepath.Join(dir, "r.jsonl"), Key: key, Gateway: "g"}
+		return Config{Routes: DefaultRoutes(), UserHeader: "x-es-user", ReceiptsPath: filepath.Join(dir, "r.jsonl"), Key: key, Gateway: "g"}
+	}
+	upstream := func(s string) func(*Config) {
+		return func(c *Config) { c.Routes[1].Upstream, _ = url.Parse(s) }
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if _, err := New(good(), log); err != nil {
 		t.Fatalf("good settings: %v", err)
 	}
 	for name, spoil := range map[string]func(*Config){
-		"no upstream":            func(c *Config) { c.Upstream = nil },
-		"upstream scheme":        func(c *Config) { c.Upstream, _ = url.Parse("ftp://api.example.com") },
-		"upstream query":         func(c *Config) { c.Upstream, _ = url.Parse("https://api.example.com/?key=1") },
-		"upstream credentials":   func(c *Config) { c.Upstream, _ = url.Parse("https://u:p@api.example.com") },
-		"upstream relative path": func(c *Config) { c.Upstream = c.Upstream.JoinPath("anthropic") },
+		"no routes":              func(c *Config) { c.Routes = nil },
+		"route without a slash":  func(c *Config) { c.Routes[0].Path = "anthropic" },
+		"route of two segments":  func(c *Config) { c.Routes[0].Path = "/a/b" },
+		"route in capitals":      func(c *Config) { c.Routes[0].Path = "/OpenAI" },
+		"route of a slash":       func(c *Config) { c.Routes[0].Path = "/" },
+		"route of dots":          func(c *Config) { c.Routes[0].Path = "/.." },
+		"route named twice":      func(c *Config) { c.Routes[2].Path = c.Routes[1].Path },
+		"unknown api":            func(c *Config) { c.Routes[0].API = "gemini" },
+		"no upstream":            func(c *Config) { c.Routes[0].Upstream = nil },
+		"upstream scheme":        upstream("ftp://api.example.com"),
+		"upstream query":         upstream("https://api.example.com/?key=1"),
+		"upstream empty query":   upstream("https://api.example.com/v1?"),
+		"upstream fragment":      upstream("https://api.example.com/v1#x"),
+		"upstream credentials":   upstream("https://u:p@api.example.com"),
+		"upstream without host":  upstream("https:///v1"),
+		"upstream relative path": func(c *Config) { u, _ := url.Parse("https://api.example.com"); c.Routes[0].Upstream = u.JoinPath("v1") },
 		"header with a space":    func(c *Config) { c.UserHeader = "x es user" },
 		"header authorization":   func(c *Config) { c.UserHeader = "Authorization" },
 		"header x-api-key":       func(c *Config) { c.UserHeader = "x-api-key" },
 		"header anthropic-beta":  func(c *Config) { c.UserHeader = "anthropic-beta" },
 		"header of claude code":  func(c *Config) { c.UserHeader = "x-claude-code-session-id" },
+		"header of the account":  func(c *Config) { c.UserHeader = "ChatGPT-Account-Id" },
+		"header openai-beta":     func(c *Config) { c.UserHeader = "openai-beta" },
+		"header of codex":        func(c *Config) { c.UserHeader = "session_id" },
+		"header originator":      func(c *Config) { c.UserHeader = "originator" },
 		"no receipts":            func(c *Config) { c.ReceiptsPath = "" },
 		"no key":                 func(c *Config) { c.Key = nil },
 		"gateway name":           func(c *Config) { c.Gateway = "шлюз" },
@@ -755,10 +801,12 @@ func TestNewRefusesBadSettings(t *testing.T) {
 func TestLargestReceiptFitsARecord(t *testing.T) {
 	worst := strings.Repeat("\x01", maxMaxText)
 	for _, body := range []any{
-		requestBody{Req: strings.Repeat("f", 16), User: strings.Repeat("u", 128), Path: PathCountTokens, Model: strings.Repeat("m", 256),
+		requestBody{Req: strings.Repeat("f", 16), API: APIAnthropic, Upstream: strings.Repeat("h", 260), Path: "/v1/messages/count_tokens",
+			Model: strings.Repeat("m", 256), Session: strings.Repeat("s", 128),
 			Class: strings.Repeat("c", 128), PromptID: strings.Repeat("p", 128), AgentID: strings.Repeat("a", 128),
-			Prompt: worst, PromptCut: true, ToolResults: &sizeCount{N: 1 << 30, Bytes: 1 << 40}, Messages: 1 << 30, Bytes: 1 << 40, SHA256: strings.Repeat("0", 64)},
-		responseBody{Req: strings.Repeat("f", 16), User: strings.Repeat("u", 128), Status: 599, Error: strings.Repeat("e", 64),
+			Prompt: worst, PromptCut: true, ToolResults: &sizeCount{N: 1 << 30, Bytes: 1 << 40}, Messages: 1 << 30,
+			Encoding: strings.Repeat("e", 128), Bytes: 1 << 40, SHA256: strings.Repeat("0", 64)},
+		responseBody{Req: strings.Repeat("f", 16), Status: 599, Error: strings.Repeat("e", 64),
 			Answer: worst, AnswerCut: true, ToolUses: slicesRepeat(strings.Repeat("\x01", 128), maxTools), Stop: strings.Repeat("s", 64),
 			Usage: &usageOut{1 << 50, 1 << 50, 1 << 50, 1 << 50}, Bytes: 1 << 40, SHA256: strings.Repeat("0", 64), Millis: 1 << 40, Complete: true, Unparsed: true},
 	} {

@@ -1,17 +1,19 @@
-//go:build unix
-
-// esgate — шлюз между клиентом ИИ (Claude Code) и API модели
-// (internal/llmgate): пропускает запросы как есть и на каждый пишет две
-// квитанции шлюза (receipt/v2) — запрос до передачи и ответ после. Файл
-// квитанций читает escollect и отдаёт хранилищу, как у esmcp.
+// esgate — шлюз между клиентами ИИ и API моделей (internal/llmgate):
+// пропускает запросы как есть и на каждый пишет две квитанции шлюза
+// (receipt/v2) — запрос до передачи и ответ после. Файл квитанций читает
+// escollect и отдаёт хранилищу, как у esmcp.
 //
 //	esgate -config gate.json
 //	esgate -config gate.json -pubkey   # открытый ключ шлюза: в gateway_key источника хранилища
 //
-// Клиенту адрес шлюза и имя отправителя задают управляемые настройки Claude
-// Code: ANTHROPIC_BASE_URL и ANTHROPIC_CUSTOM_HEADERS (docs/llm-gateway.md).
-// В каждом запросе клиента — его ключ или токен входа: шлюз слушает по TLS, а
-// без TLS — только на адресе этой же машины (проба).
+// Маршруты (DECISIONS, п. 54): /anthropic — Claude Code, /openai — клиенты
+// API OpenAI, /chatgpt — Codex по подписке ChatGPT. Адрес шлюза и имя
+// отправителя клиентам задают их настройки (docs/llm-gateway.md). В каждом
+// запросе клиента — его ключ или токен входа: шлюз слушает по TLS, а без TLS —
+// только на адресе этой же машины (проба).
+//
+// Работает на Linux и на Windows; на Windows — и службой: её запускает и
+// останавливает диспетчер служб (service_windows.go).
 //
 // Правил и отказов по содержимому в этой версии нет (DECISIONS, п. 53).
 package main
@@ -50,9 +52,10 @@ type Config struct {
 	// слушает только адрес своей машины.
 	TLSCert string `json:"tls_cert"`
 	TLSKey  string `json:"tls_key"`
-	// Upstream — API модели; по умолчанию https://api.anthropic.com. По http —
-	// только к адресу своей машины.
-	Upstream string `json:"upstream"`
+	// Routes — маршруты: отрезок пути шлюза, формат API и его базовый адрес.
+	// Нет — три обычных (llmgate.DefaultRoutes): /anthropic, /openai,
+	// /chatgpt. Базовый адрес по http — только к адресу своей машины.
+	Routes []RouteConfig `json:"routes"`
 	// UserHeader — заголовок с именем отправителя; по умолчанию x-es-user.
 	UserHeader string `json:"user_header"`
 	// Receipts — файл квитанций шлюза (receipt/v2); его читает escollect.
@@ -67,14 +70,28 @@ type Config struct {
 	// MaxText — сколько байт текста отправителя и текста ответа класть в
 	// квитанцию; по умолчанию 65536, не больше 131072.
 	MaxText int `json:"max_text"`
+	// Log — файл журнала шлюза (дописывается). Пусто — stderr, а у службы
+	// Windows — esgate.log рядом с файлом настроек: stderr службы не видит
+	// никто.
+	Log string `json:"log"`
 
-	upstream *url.URL
+	routes []llmgate.Route
+}
+
+// RouteConfig — маршрут в настройках.
+type RouteConfig struct {
+	// Path — отрезок пути шлюза: "/openai".
+	Path string `json:"path"`
+	// API — формат: "anthropic" или "openai".
+	API string `json:"api"`
+	// Upstream — базовый адрес API: "https://api.openai.com/v1".
+	Upstream string `json:"upstream"`
 }
 
 const (
-	defaultUpstream   = "https://api.anthropic.com"
 	defaultUserHeader = "x-es-user"
 	defaultGateway    = "esgate"
+	defaultLog        = "esgate.log"
 )
 
 func loadConfig(path string) (*Config, error) {
@@ -108,19 +125,10 @@ func loadConfig(path string) (*Config, error) {
 	case c.TLSCert == "" && c.Listen != "" && !loopbackAddr(c.Listen):
 		errs = append(errs, fmt.Errorf("listen %q without tls_cert and tls_key: every request carries the client's API key or login token, so the gateway serves plain HTTP on a loopback address only", c.Listen))
 	}
-	if c.Upstream == "" {
-		c.Upstream = defaultUpstream
-	}
-	if u, err := url.Parse(c.Upstream); err != nil {
-		errs = append(errs, fmt.Errorf("upstream %q: %w", c.Upstream, err))
+	if routes, err := parseRoutes(c.Routes); err != nil {
+		errs = append(errs, err)
 	} else {
-		switch {
-		case u.Host == "" || (u.Scheme != "https" && u.Scheme != "http"):
-			errs = append(errs, fmt.Errorf("upstream %q: an https:// address of the model API", c.Upstream))
-		case u.Scheme == "http" && !loopbackHost(u.Hostname()):
-			errs = append(errs, fmt.Errorf("upstream %q: plain HTTP only to a loopback address; requests carry prompts and the client's credentials", c.Upstream))
-		}
-		c.upstream = u
+		c.routes = routes
 	}
 	if c.UserHeader == "" {
 		c.UserHeader = defaultUserHeader
@@ -146,10 +154,52 @@ func loadConfig(path string) (*Config, error) {
 	if c.MaxText < 0 {
 		errs = append(errs, errors.New("max_text is negative"))
 	}
+	rel(&c.Log)
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &c, nil
+}
+
+// parseRoutes — маршруты из настроек; нет их — обычные.
+func parseRoutes(rc []RouteConfig) ([]llmgate.Route, error) {
+	if rc == nil {
+		return llmgate.DefaultRoutes(), nil
+	}
+	var errs []error
+	var routes []llmgate.Route
+	for i, r := range rc {
+		name := fmt.Sprintf("routes[%d] %s", i, r.Path)
+		if r.Path == "" || r.API == "" || r.Upstream == "" {
+			errs = append(errs, fmt.Errorf("%s: a route names its path, api and upstream, such as {\"path\": \"/openai\", \"api\": \"openai\", \"upstream\": \"https://api.openai.com/v1\"}", name))
+			continue
+		}
+		if r.Path == "/healthz" {
+			errs = append(errs, fmt.Errorf("%s: the path of the liveness check", name))
+			continue
+		}
+		u, err := url.Parse(r.Upstream)
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%s: upstream %q: %w", name, r.Upstream, err))
+			continue
+		case u.Host == "" || (u.Scheme != "https" && u.Scheme != "http"):
+			errs = append(errs, fmt.Errorf("%s: upstream %q: an https:// address of the model API", name, r.Upstream))
+			continue
+		case u.Scheme == "http" && !loopbackHost(u.Hostname()):
+			errs = append(errs, fmt.Errorf("%s: upstream %q: plain HTTP only to a loopback address; requests carry prompts and the client's credentials", name, r.Upstream))
+			continue
+		}
+		routes = append(routes, llmgate.Route{Path: r.Path, API: llmgate.API(r.API), Upstream: u})
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	routes, err := llmgate.CheckRoutes(routes)
+	if err != nil {
+		return nil, fmt.Errorf("routes: %w", err)
+	}
+	return routes, nil
 }
 
 // loopbackAddr — адрес "хост:порт" этой же машины.
@@ -175,25 +225,47 @@ func main() {
 		fmt.Println(version.String("esgate"))
 		return
 	}
-	cfg, err := loadConfig(*path)
+	service, err := isService()
 	fail(err)
-	key, err := gateway.LoadKey(cfg.Key)
+	cfg, err := loadConfig(*path)
+	if err != nil && service {
+		// Служба без настроек пишет отказ в журнал по умолчанию: её stderr
+		// не видит никто.
+		openLog(serviceLog(service, "", *path))
+	}
 	fail(err)
 	if *showPub {
+		key, err := gateway.LoadKey(cfg.Key)
+		fail(err)
 		fmt.Println(hex.EncodeToString(key.Public().(ed25519.PublicKey)))
 		return
 	}
+	log, err := openLog(serviceLog(service, cfg.Log, *path))
+	fail(err)
+	key, err := gateway.LoadKey(cfg.Key)
+	fail(err)
 	fail(os.MkdirAll(filepath.Dir(cfg.Receipts), 0o700))
 	fail(gateway.CheckHead(cfg.Head, cfg.Receipts))
 
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	g, err := llmgate.New(llmgate.Config{
-		Upstream: cfg.upstream, UserHeader: cfg.UserHeader,
+		Routes: cfg.routes, UserHeader: cfg.UserHeader,
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
 		MaxText: cfg.MaxText,
 	}, log)
 	fail(err)
+	run := func(ctx context.Context) error { return serve(ctx, cfg, g, log) }
+	if service {
+		fail(runService(run))
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fail(run(ctx))
+}
 
+// serve слушает клиентов, пока ctx не отменят, и останавливается так, чтобы
+// квитанции ответа идущих запросов легли.
+func serve(ctx context.Context, cfg *Config, g *llmgate.Gateway, log *slog.Logger) error {
 	mux := http.NewServeMux()
 	mux.Handle("/", g)
 	// Проба живости для мониторинга: ничего не говорит и ничего не пишет.
@@ -208,7 +280,6 @@ func main() {
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
-
 	errc := make(chan error, 1)
 	go func() {
 		if cfg.TLSCert != "" {
@@ -217,38 +288,77 @@ func main() {
 			errc <- srv.ListenAndServe()
 		}
 	}()
-	log.Info("esgate is listening", "addr", cfg.Listen, "tls", cfg.TLSCert != "", "upstream", cfg.upstream.String(),
+	var routes []string
+	for _, r := range cfg.routes {
+		routes = append(routes, r.Path+" → "+r.Upstream.String())
+	}
+	log.Info("esgate is listening", "addr", cfg.Listen, "tls", cfg.TLSCert != "", "routes", strings.Join(routes, ", "),
 		"gateway", cfg.Gateway, "receipts", cfg.Receipts, "version", version.String("esgate"))
 
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	select {
 	case err := <-errc:
-		fail(err)
-	case sig := <-stop:
-		// Идущим ответам — полминуты дойти: их квитанции ответа лягут и при
-		// обрыве, с пометкой, что ответ не дошёл до конца.
-		log.Info("stopping", "signal", sig.String())
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(ctx); err != nil {
-			_ = srv.Close()
-		}
-		// Соединения закрыты, а квитанции ответа оборванных запросов ещё
-		// пишутся: дождаться их, но не дольше нескольких секунд.
-		done := make(chan struct{})
-		go func() { g.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			log.Warn("some requests were still in flight at exit: their response receipts may be missing")
-		}
+		return err
+	case <-ctx.Done():
 	}
+	// Идущим ответам — полминуты дойти: их квитанции ответа лягут и при
+	// обрыве, с пометкой, что ответ не дошёл до конца.
+	log.Info("stopping")
+	sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(sctx); err != nil {
+		_ = srv.Close()
+	}
+	// Соединения закрыты, а квитанции ответа оборванных запросов ещё
+	// пишутся: дождаться их, но не дольше нескольких секунд.
+	done := make(chan struct{})
+	go func() { g.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		log.Warn("some requests were still in flight at exit: their response receipts may be missing")
+	}
+	return nil
 }
 
-func fail(err error) {
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+// serviceLog — куда писать журнал: настройка log, а у службы без неё —
+// esgate.log рядом с файлом настроек.
+func serviceLog(service bool, configured, configPath string) string {
+	if configured != "" || !service {
+		return configured
 	}
+	return filepath.Join(filepath.Dir(configPath), defaultLog)
+}
+
+// fileLog — журнал шлюза, когда он в файле: туда же — отказ, с которым шлюз
+// останавливается (fail).
+var fileLog *slog.Logger
+
+// openLog — журнал шлюза: в файл path (дописывается) или, без него, в
+// stderr.
+func openLog(path string) (*slog.Logger, error) {
+	if path == "" {
+		return slog.New(slog.NewTextHandler(os.Stderr, nil)), nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
+	if err != nil {
+		return nil, err
+	}
+	fileLog = slog.New(slog.NewTextHandler(f, nil))
+	return fileLog, nil
+}
+
+// fail — ошибка, с которой шлюз работать не может: в stderr и в журнал, если
+// он в файле, и выход.
+func fail(err error) {
+	if err == nil {
+		return
+	}
+	if fileLog != nil {
+		fileLog.Error("esgate stops", "err", err)
+	}
+	fmt.Fprintln(os.Stderr, "error:", err)
+	os.Exit(1)
 }

@@ -1,5 +1,3 @@
-//go:build unix
-
 package llmgate
 
 // Чтение ответа модели на лету. Клиент получает каждый кусок сразу и без
@@ -11,6 +9,10 @@ package llmgate
 // JSON (запрос без stream, подсчёт токенов, ошибка). Другое тело — только
 // размер и хэш. Что бы ни пришло, разбор передаче не мешает: слишком длинная
 // строка или негодный JSON — пометка unparsed в квитанции, не ошибка.
+//
+// Поток событий режется на события одинаково у всех API; что значит
+// событие, читает разбор формата: здесь — Anthropic Messages, форматы
+// OpenAI — в openai.go.
 
 import (
 	"bytes"
@@ -34,6 +36,7 @@ const (
 )
 
 type watcher struct {
+	kind kind // формат ответа: как читать событие и JSON
 	mode int
 	sum  hash.Hash
 	n    int64
@@ -57,8 +60,8 @@ type watcher struct {
 	usage   usage
 }
 
-func newWatcher(contentType, contentEncoding string, maxText int) *watcher {
-	w := &watcher{sum: sha256.New(), text: limited{max: maxText}}
+func newWatcher(k kind, contentType, contentEncoding string, maxText int) *watcher {
+	w := &watcher{kind: k, sum: sha256.New(), text: limited{max: maxText}}
 	// Шлюз просит ответ несжатым; сжатый всё же — читать его на лету нечем.
 	if e := strings.ToLower(strings.TrimSpace(contentEncoding)); e != "" && e != "identity" {
 		return w
@@ -201,8 +204,31 @@ func (u *usage) report() *usageOut {
 	return &usageOut{In: u.input, Out: u.output, CacheRead: u.cacheRead, CacheWrite: u.cacheWrite}
 }
 
-// event — одно событие потока.
+// event — одно событие потока, по формату ответа.
 func (w *watcher) event(data []byte) {
+	switch w.kind {
+	case kindChat:
+		w.chatEvent(data)
+	case kindResponses:
+		w.responsesEvent(data)
+	default:
+		w.messagesEvent(data)
+	}
+}
+
+// json — ответ одним JSON, по формату ответа. true — тело дошло целиком.
+func (w *watcher) json(body []byte) bool {
+	switch w.kind {
+	case kindChat:
+		return w.chatJSON(body)
+	case kindResponses:
+		return w.responsesJSON(body)
+	}
+	return w.messagesJSON(body)
+}
+
+// messagesEvent — событие потока Anthropic Messages.
+func (w *watcher) messagesEvent(data []byte) {
 	var ev struct {
 		Type    string `json:"type"`
 		Message *struct {
@@ -255,22 +281,35 @@ func (w *watcher) event(data []byte) {
 	}
 }
 
-// block — начался блок ответа: текстовые блоки разделяются переводом строки,
-// вызов инструмента называется по имени.
+// block — начался блок ответа Anthropic: текстовые блоки разделяются
+// переводом строки, вызов инструмента называется по имени.
 func (w *watcher) block(typ, name string) {
 	switch {
 	case typ == "text":
-		if len(w.text.b) > 0 {
-			w.text.add("\n")
-		}
-	case strings.HasSuffix(typ, "tool_use") && name != "" && len(w.tools) < maxTools:
+		w.textBreak()
+	case strings.HasSuffix(typ, "tool_use"):
+		w.tool(name)
+	}
+}
+
+// textBreak — начался новый кусок текста ответа: куски разделяются переводом
+// строки.
+func (w *watcher) textBreak() {
+	if len(w.text.b) > 0 {
+		w.text.add("\n")
+	}
+}
+
+// tool — модель попросила вызвать инструмент name.
+func (w *watcher) tool(name string) {
+	if name != "" && len(w.tools) < maxTools {
 		w.tools = append(w.tools, clipUTF8(name, 128))
 	}
 }
 
-// json — ответ одним JSON: сообщение, ошибка или подсчёт токенов. true —
-// разобран.
-func (w *watcher) json(body []byte) bool {
+// messagesJSON — ответ Anthropic одним JSON: сообщение, ошибка или подсчёт
+// токенов. true — тело дошло целиком.
+func (w *watcher) messagesJSON(body []byte) bool {
 	var m struct {
 		Content []struct {
 			Type string `json:"type"`

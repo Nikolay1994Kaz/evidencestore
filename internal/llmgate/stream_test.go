@@ -1,5 +1,3 @@
-//go:build unix
-
 package llmgate
 
 import (
@@ -16,7 +14,11 @@ func summary(w *watcher) string {
 }
 
 func watch(contentType string, chunks ...string) *watcher {
-	w := newWatcher(contentType, "", 1<<10)
+	return watchKind(kindMessages, contentType, chunks...)
+}
+
+func watchKind(k kind, contentType string, chunks ...string) *watcher {
+	w := newWatcher(k, contentType, "", 1<<10)
 	for _, c := range chunks {
 		w.write([]byte(c))
 	}
@@ -95,7 +97,7 @@ func TestStreamOddities(t *testing.T) {
 // события после неё читаются.
 func TestStreamOverlongLine(t *testing.T) {
 	long := `data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"` + strings.Repeat("a", maxSSELine) + `"}}` + "\n\n"
-	w := newWatcher("text/event-stream", "", 1<<10)
+	w := newWatcher(kindMessages, "text/event-stream", "", 1<<10)
 	for i := 0; i < len(long); i += 64 << 10 {
 		w.write([]byte(long[i:min(i+64<<10, len(long))]))
 		if cap(w.line) > maxSSELine+(64<<10) || cap(w.data) > maxSSELine+(64<<10) {
@@ -131,7 +133,7 @@ func TestJSONBodies(t *testing.T) {
 		}
 	}
 	// Ответ одним JSON длиннее предела: копить его шлюз перестаёт.
-	w := newWatcher("application/json", "", 1<<10)
+	w := newWatcher(kindMessages, "application/json", "", 1<<10)
 	chunk := []byte(strings.Repeat("x", 1<<20))
 	for range maxJSONBody>>20 + 1 {
 		w.write(chunk)
@@ -162,13 +164,13 @@ func TestParseRequest(t *testing.T) {
 		{"not JSON", `nope`, parsedRequest{}},
 		{"messages of another type", `{"messages":"all"}`, parsedRequest{}},
 	} {
-		if got := parseRequest([]byte(c.body), 1<<10); got != c.want {
+		if got := parseRequest(kindMessages, []byte(c.body), 1<<10); got != c.want {
 			t.Errorf("%s:\n got %+v\nwant %+v", c.name, got, c.want)
 		}
 	}
 	// Сообщение отправителя ищется только у конца разговора.
 	old := `{"messages":[{"role":"user","content":"давно"}` + strings.Repeat(`,{"role":"assistant","content":"…"}`, lookBack) + `]}`
-	if got := parseRequest([]byte(old), 1<<10); got.Text != "" || got.Messages != lookBack+1 {
+	if got := parseRequest(kindMessages, []byte(old), 1<<10); got.Text != "" || got.Messages != lookBack+1 {
 		t.Errorf("a message %d back was taken: %+v", lookBack+1, got)
 	}
 }
