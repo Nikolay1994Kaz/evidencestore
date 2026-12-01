@@ -14,3 +14,6 @@ func isService() (bool, error) { return false, nil }
 func runService(func(context.Context) error) error {
 	return errors.New("esview runs as a service on Windows only")
 }
+
+// eventLogError — только у службы Windows.
+func eventLogError(error) {}

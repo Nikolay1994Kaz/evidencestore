@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -35,7 +36,9 @@ func newKey(t *testing.T, dir, name string) (string, string) {
 func TestSignAndVerify(t *testing.T) {
 	dir := t.TempDir()
 	key, pub := newKey(t, t.TempDir(), "gw.key") // ключ и голова — не в каталоге квитанций
-	if st, err := os.Stat(key); err != nil || st.Mode().Perm() != 0o600 {
+	// Под Windows режим файла ничего не значит: ключ закрыт списком доступа,
+	// это проверяют TestWindowsKey* в internal/gateway (P-426).
+	if st, err := os.Stat(key); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Fatalf("key file mode %v, %v", st.Mode(), err)
 	}
 	if _, err := gateway.ParseKey(pub); err != nil {

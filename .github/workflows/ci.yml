@@ -122,8 +122,8 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go build ./cmd/esgate ./cmd/esreceipt ./cmd/esverify ./cmd/esview
-      - run: go test -count=1 -v -run '^TestWindows' ./internal/gateway/
-      - run: go test -count=1 ./internal/gateway/ ./internal/llmgate/ ./cmd/esgate/ ./internal/view/ ./cmd/esview/
+      - run: go test -count=1 -v -run '^TestWindows' ./internal/gateway/ ./internal/winacl/ ./cmd/esgate/ ./cmd/esview/
+      - run: go test -count=1 ./internal/winacl/ ./internal/gateway/ ./internal/llmgate/ ./cmd/esgate/ ./cmd/esreceipt/ ./internal/view/ ./cmd/esview/
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
