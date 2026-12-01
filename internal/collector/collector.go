@@ -413,6 +413,18 @@ type tracked struct {
 	// idle — дочитан и закрыт за простоем (под маской есть новее): дорастёт —
 	// откроется снова; пропадёт — без пропуска номера.
 	idle bool
+	// anchors — отпечатки прочитанного, по возрастанию места (anchors.go): по
+	// ним видно, докуда файл тот же, что сборщик читал, когда перед местом
+	// чтения уже не то (пропал хвост).
+	anchors []anchor
+	// tailEnd, tailBody — последняя запись этого файла в буфере на момент
+	// запуска и место за ней: чем сверить содержимое у самого места чтения,
+	// когда оно дальше последнего отпечатка. checked — содержимое перед
+	// местом чтения сверено (раз после запуска, при первом чтении — каким бы
+	// путём файл ни был открыт).
+	tailEnd  int64
+	tailBody []byte
+	checked  bool
 
 	f      *os.File  // открыт: ушедший с пути файл дочитывается через него
 	size   int64     // размер при последнем взгляде через f; -1 — ещё не смотрели
@@ -436,6 +448,12 @@ type fileState struct {
 	Path   string `json:"path,omitempty"`  // где видели последний раз
 	Birth  int64  `json:"birth,omitempty"` // время рождения, unix-нс
 	Idle   bool   `json:"idle,omitempty"`  // дочитан и закрыт за простоем
+	// Anchors — отпечатки прочитанного (anchors.go); у снимка прежних версий
+	// их нет. Seq — последний выданный номер на момент снимка: по нему при
+	// запуске видно, какая метка в буфере новее снимка и отменяет его
+	// отпечатки, а какая старше (буфер хранит и записи до снимка).
+	Anchors []anchor `json:"anchors,omitempty"`
+	Seq     uint64   `json:"seq,omitempty"`
 }
 
 // state — state.json.
@@ -576,8 +594,10 @@ func (c *Collector) load() error {
 		c.cursor = in.Cursor
 	}
 	c.acked = st.Acked
+	var snapSeq uint64 // последний выданный номер на момент снимка реестра
 	for _, f := range files {
-		c.files[f.Inode] = &tracked{ino: f.Inode, off: f.Offset, mtime: f.MTime, head: f.Head, path: f.Path, birth: f.Birth, idle: f.Idle, size: -1}
+		snapSeq = max(snapSeq, f.Seq)
+		c.files[f.Inode] = &tracked{ino: f.Inode, off: f.Offset, mtime: f.MTime, head: f.Head, path: f.Path, birth: f.Birth, idle: f.Idle, anchors: f.Anchors, size: -1}
 	}
 
 	var last spoolRecord
@@ -610,6 +630,14 @@ func (c *Collector) load() error {
 					t := c.track(r.pos.Inode)
 					parts := strings.SplitN(string(r.body), "\n", 3)
 					t.off, t.head, t.idle = r.pos.Offset, parts[0], false
+					t.tailBody = nil
+					if r.seq > snapSeq {
+						// Метка новее снимка двигает место назад только с
+						// пропуском (усечение, пропавший хвост): отпечатки
+						// снимка дальше нового места — уже не про этот файл.
+						// Метка старше снимка — история, которую снимок учёл.
+						t.anchors = anchorsUpTo(t.anchors, t.off)
+					}
 					if len(parts) > 1 && parts[1] != "" {
 						t.path = parts[1]
 					}
@@ -620,6 +648,7 @@ func (c *Collector) load() error {
 			case kindLine:
 				t := c.track(r.pos.Inode)
 				t.off, t.idle = r.pos.Offset, false
+				t.tailEnd, t.tailBody = r.pos.Offset, bytes.Clone(r.body)
 			case kindDone:
 				delete(c.files, r.pos.Inode)
 			}
@@ -1291,16 +1320,43 @@ func (c *Collector) readFile(t *tracked) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if fi.Size() < t.off || c.replaced(t) {
-		c.log.Error("log file truncated or replaced in place, unread lines are lost; leaving a gap in numbering", "file", t.path, "inode", t.ino)
-		off, head := t.off, t.head
+	shrunk, replaced := fi.Size() < t.off, c.replaced(t)
+	// Файл не короче, но читается впервые после запуска: перед местом чтения
+	// может быть уже не то, что читали, — хвост пропал, а приложение дописало
+	// на его место новое.
+	regrown := !shrunk && !replaced && !t.checked && !t.sameBefore()
+	t.checked = true
+	if shrunk || replaced || regrown {
+		// Перед местом чтения не то, что читали, а первая строка та же: у
+		// файла пропал хвост (система упала раньше, чем он лёг на диск), а не
+		// «усечён и пишется заново». Читать его с начала — доставить уцелевшее
+		// второй раз (P-399): чтение идёт дальше с последнего места, отпечаток
+		// которого сходится. Не с нового конца: приложение могло дописать
+		// новое раньше, чем сборщик вернулся. Пропуск остаётся: вместе с
+		// прочитанным хвостом могло пропасть и то, что прочитать не успели.
+		var resume anchor
+		lost := false
+		if !replaced {
+			resume, lost = t.lastMatching(fi.Size())
+		}
+		if lost {
+			c.log.Error("what the log file holds before the read position is no longer what was read from it, and it still begins the same: its tail was lost (the system went down before the tail reached the disk); reading goes on from the last place where the file still matches; leaving a gap in numbering",
+				"file", t.path, "inode", t.ino, "read_to", t.off, "size", fi.Size(), "resume", resume.Off)
+		} else {
+			c.log.Error("log file truncated or replaced in place, unread lines are lost; leaving a gap in numbering", "file", t.path, "inode", t.ino)
+		}
+		off, head, anchors := t.off, t.head, t.anchors
 		c.nextSeq++
-		t.off, t.head = 0, ""
+		if lost {
+			t.off, t.anchors = resume.Off, anchorsUpTo(t.anchors, resume.Off)
+		} else {
+			t.off, t.head, t.anchors = 0, "", nil
+		}
 		if err := c.mark(t); err != nil { // пропуск — в той же записи
 			// Записи нет — нет и пропуска: номер и место назад, как в forget,
 			// иначе пульс сообщил бы хранилищу номер, которого нет в буфере.
 			c.nextSeq--
-			t.off, t.head = off, head
+			t.off, t.head, t.anchors = off, head, anchors
 			return 0, err
 		}
 	}
@@ -1361,6 +1417,7 @@ func (c *Collector) retire() error {
 		case c.cfg.Glob != "" && c.now().Sub(t.growth) >= idleQuiets*c.quietFor && c.newerListed(t):
 			t.f.Close()
 			t.f, t.idle, changed = nil, true, true
+			t.anchors = nil // дочитан и давно молчит: хвост у него уже не пропадёт
 		}
 	}
 	if changed {
@@ -1454,7 +1511,7 @@ func headMatches(f *os.File, head string) bool {
 func (c *Collector) fileList() []fileState {
 	out := make([]fileState, 0, len(c.files))
 	for _, t := range c.files {
-		out = append(out, fileState{Inode: t.ino, Offset: t.off, MTime: t.mtime, Head: t.head, Path: t.path, Birth: t.birth, Idle: t.idle})
+		out = append(out, fileState{Inode: t.ino, Offset: t.off, MTime: t.mtime, Head: t.head, Path: t.path, Birth: t.birth, Idle: t.idle, Anchors: t.anchors, Seq: c.nextSeq - min(c.nextSeq, 1)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Inode < out[j].Inode })
 	return out
@@ -1975,6 +2032,9 @@ func (c *Collector) saveState() error {
 }
 
 func (c *Collector) saveFiles() error {
+	for _, t := range c.files {
+		t.noteAnchor()
+	}
 	return c.persist("files", func() error { return writeJSON(c.filesPath(), c.fileList()) })
 }
 
