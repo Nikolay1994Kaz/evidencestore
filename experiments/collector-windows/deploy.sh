@@ -57,6 +57,10 @@ cat >collector.json <<EOF
 EOF
 
 "$HERE/win" 'taskkill /im escollect.exe /f >nul 2>&1 & mkdir C:\es 2>nul & rmdir /s /q C:\logs 2>nul & rmdir /s /q C:\es\spool 2>nul & del /q C:\es\collector.log 2>nul & echo ok' >/dev/null
+# C:\es закрыт от других пользователей машины (P-427): каталог в корне C:\
+# наследует права, по которым любой пользователь читает ключ сборщика и
+# создаёт файлы в буфере, — сборщик с таким ключом не запускается.
+"$HERE/win" 'icacls C:\es /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F %USERNAME%:(OI)(CI)F' >/dev/null
 "${SCP[@]}" win/escollect.exe win/esverify.exe collector.json "$HERE/writer.ps1" pki/ca.crt pki/win-app.crt pki/win-app.key es@127.0.0.1:C:/es/
 # Сбросить диск: файл, скопированный и не сброшенный, после внезапного
 # выключения Windows возвращает заполненным нулями (так пропали настройки

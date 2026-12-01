@@ -2,7 +2,7 @@
 
 [← README](../README.md)
 
-The store, the collector and the witness run on Linux (amd64, arm64) as systemd services. Where to get the binaries and how to check them: [README, Install](../README.md#install). A first try on one machine, without any of this: [README, Run it yourself](../README.md#run-it-yourself).
+The store, the collector and the witness run on Linux (amd64, arm64) as systemd services; the collector runs on Windows too ([below](#a-collector-host-on-windows)). Where to get the binaries and how to check them: [README, Install](../README.md#install). A first try on one machine, without any of this: [README, Run it yourself](../README.md#run-it-yourself).
 
 ## A store host
 
@@ -17,6 +17,29 @@ With the unit file from [`configs/systemd/`](../configs/systemd):
 ## A collector host
 
 One service per source, or one for several with a `sources` list ([Configuration](configuration.md#collector)). Create the user (`useradd --system --no-create-home --shell /usr/sbin/nologin escollect`); the unit adds it to group `adm`, which reads `/var/log` on Debian and Ubuntu. For each source put its certificate and `/etc/escollect/<source>.json` (from [`configs/collector.example.json`](../configs/collector.example.json), with `spool_dir` set to `/var/lib/escollect/<source>`), then `cp configs/systemd/escollect@.service /etc/systemd/system/ && systemctl enable --now escollect@<source>`.
+
+## A collector host on Windows
+
+The collector also reads logs on Windows; the store and the witness run on Linux only. It is not in the releases yet: build it with `GOOS=windows GOARCH=amd64 go build ./cmd/escollect`. It does not run as a Windows service yet: Task Scheduler starts it at boot as SYSTEM, which reads any log on the machine. In PowerShell as administrator, with the bundle from `add-collector` ([In Docker](#in-docker)) unpacked in the current directory (`tar -xzf web1.tgz`):
+
+```powershell
+$src = "web1"                       # the source's name, as in the bundle
+$d = "C:\ProgramData\escollect"; $p = "C:\Program Files\escollect"
+New-Item -ItemType Directory -Force $p, $d | Out-Null
+icacls $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+Copy-Item escollect.exe $p
+Copy-Item $src\*.crt, $src\$src.key, $src\collector.json $d
+Rename-Item "$d\collector.json" "$src.json"
+# in $d\$src.json: "spool_dir": "C:\\ProgramData\\escollect\\spool-web1", "file": the log to read
+$a = New-ScheduledTaskAction -Execute cmd.exe -Argument "/c `"`"$p\escollect.exe`" -config $d\$src.json >> $d\$src.log 2>&1`""
+$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName "escollect $src" -Action $a -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $s -User SYSTEM | Out-Null
+Start-ScheduledTask -TaskName "escollect $src"
+```
+
+The program goes to `C:\Program Files`, where the users of the machine cannot add files next to it. Everything in `C:\ProgramData` is readable by every user of the machine unless its access list says otherwise, and in its folders every user can add files. The first `icacls` leaves `$d` to SYSTEM and the administrators, and what is copied in afterwards takes that. The collector refuses to start when its settings or their folder, its key or its `spool_dir` is open to Everyone, Users, Authenticated Users, Guests, INTERACTIVE, NETWORK, Domain Users or Domain Guests: whoever reads the key sends records to the store as this source, and whoever can add a file to the spool has it sent as one. The refusal goes to `$d\$src.log` with the two `icacls` commands that close it. A `spool_dir` the collector creates itself is closed.
+
+Task Scheduler does not restart a collector that stopped on an error: watch `$d\$src.log`. `-ExecutionTimeLimit` keeps it from stopping the collector after three days, its default for a task.
 
 ## A witness host
 

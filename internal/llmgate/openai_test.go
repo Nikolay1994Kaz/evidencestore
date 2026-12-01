@@ -273,7 +273,7 @@ func TestCodexErrorIsForwardedUnchanged(t *testing.T) {
 	}
 }
 
-// P-429: настоящий API Codex по подписке ChatGPT отдаёт поток событий вовсе
+// P-438: настоящий API Codex по подписке ChatGPT отдаёт поток событий вовсе
 // без Content-Type. Запрос просил поток — ответ читается как поток: текст,
 // чем кончился, дошёл ли до конца. Не просил — тело без Content-Type
 // по-прежнему только размер и хэш.
@@ -309,7 +309,7 @@ func TestStreamWithoutContentType(t *testing.T) {
 	}
 }
 
-// P-431: Antigravity в режиме шлюза (wireProtocol "openai") шлёт
+// P-440: Antigravity в режиме шлюза (wireProtocol "openai") шлёт
 // {адрес}/v1/chat/completions. У маршрута OpenAI это тот же запрос, что
 // /chat/completions: к API — тем же путём, в квитанции — тот же путь. У
 // маршрута Anthropic такого пути нет.

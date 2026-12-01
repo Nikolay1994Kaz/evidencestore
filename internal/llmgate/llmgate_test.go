@@ -657,7 +657,7 @@ func TestRefusals(t *testing.T) {
 		{"another API path", "POST", "/anthropic/v1/files", `{}`, user, 404, "not_found_error"},
 		{"path prefix", "POST", "/anthropic/v1/messages/batches", `{}`, user, 404, "not_found_error"},
 		{"a path of the other format", "POST", "/openai/v1/messages", `{}`, user, 404, "not_found_error"},
-		// /v1/chat/completions — путь Antigravity, у маршрута OpenAI он принят (P-431);
+		// /v1/chat/completions — путь Antigravity, у маршрута OpenAI он принят (P-440);
 		// у Responses такого псевдонима нет.
 		{"responses under /v1 twice", "POST", "/openai/v1/responses", `{}`, user, 404, "not_found_error"},
 		{"a response by id", "GET", "/openai/responses/resp_1", ``, user, 404, "not_found_error"},

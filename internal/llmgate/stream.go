@@ -62,7 +62,7 @@ type watcher struct {
 
 // newWatcher — как читать ответ, решают его заголовки. stream — запрос просил
 // поток ("stream": true): так читается ответ без Content-Type. API Codex по
-// подписке ChatGPT отдаёт поток событий без Content-Type вовсе (P-429), а
+// подписке ChatGPT отдаёт поток событий без Content-Type вовсе (P-438), а
 // клиент его читает, не глядя на заголовок.
 func newWatcher(k kind, contentType, contentEncoding string, stream bool, maxText int) *watcher {
 	w := &watcher{kind: k, sum: sha256.New(), text: limited{max: maxText}}

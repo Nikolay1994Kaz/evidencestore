@@ -610,7 +610,7 @@ type exchange struct {
 	model string
 	start time.Time
 	// stream — запрос просил поток: так читается ответ без Content-Type
-	// (P-429).
+	// (P-438).
 	stream bool
 	// private — запрос ушёл к локальной модели, и почему; nil — в облако.
 	private *PrivateNote

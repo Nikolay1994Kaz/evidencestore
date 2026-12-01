@@ -70,7 +70,7 @@ type Entry struct {
 	Encoding    string    `json:"encoding,omitempty"`
 	// Upstream — куда шлюз отправил запрос (хост); Local — запрос ушёл к
 	// локальной модели, и почему: виды находок через запятую или sticky
-	// (п. 59). Только в списке в памяти: в Postgres их пока нет.
+	// (п. 60). Только в списке в памяти: в Postgres их пока нет.
 	Upstream string `json:"upstream,omitempty"`
 	Local    string `json:"local,omitempty"`
 
