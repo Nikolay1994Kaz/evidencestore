@@ -27,6 +27,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
 
 // Appended — что сделал Append: строка квитанции и что Append встретил в
@@ -712,7 +714,12 @@ func (b *backLines) next() ([]byte, bool, error) {
 	}
 }
 
-// GenerateKey пишет новый ключ шлюза в path (PKCS#8 PEM, права 0600) и
+// ErrKeyExposed — ключ шлюза открыт кому угодно на машине (P-425;
+// проверяется под Windows, internal/winacl).
+var ErrKeyExposed = winacl.ErrOpen
+
+// GenerateKey пишет новый ключ шлюза в path (PKCS#8 PEM; права 0600, под
+// Windows — свой список доступа: создатель, SYSTEM, администраторы) и
 // отдаёт открытый. Файл, который уже есть, не трогается: чужой ключ,
 // перезаписанный по ошибке, — потерянная цепочка.
 func GenerateKey(path string) (ed25519.PublicKey, error) {
@@ -724,7 +731,7 @@ func GenerateKey(path string) (ed25519.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := winacl.CreateExcl(path)
 	if err != nil {
 		return nil, err
 	}
@@ -739,8 +746,13 @@ func GenerateKey(path string) (ed25519.PublicKey, error) {
 	return pub, f.Close()
 }
 
-// LoadKey читает ключ шлюза (PKCS#8 PEM, Ed25519).
+// LoadKey читает ключ шлюза (PKCS#8 PEM, Ed25519). Под Windows ключ,
+// открытый всем пользователям машины или домена, не читается: ошибка
+// ErrKeyExposed (P-425).
 func LoadKey(path string) (ed25519.PrivateKey, error) {
+	if err := winacl.Check(path, "whoever reads it signs receipts as this gateway"); err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err

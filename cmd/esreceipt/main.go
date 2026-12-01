@@ -44,7 +44,7 @@ const (
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 
 const usage = `usage:
-  esreceipt keygen -key FILE                              new gateway key (PKCS#8 PEM, mode 0600); prints its public key for gateway_key
+  esreceipt keygen -key FILE                              new gateway key (PKCS#8 PEM, mode 0600; on Windows open to its creator, SYSTEM and administrators only); prints its public key for gateway_key
   esreceipt pubkey -key FILE [-jwk]                       prints the public key (64 hex), or with -jwk as a JSON Web Key with its kid
   esreceipt sign -key FILE -gateway NAME -file RECEIPTS   signs the steps on stdin and appends them to RECEIPTS
   esreceipt verify -gateway-key KEY -file RECEIPTS        checks every receipt in RECEIPTS: format, signature, chain; repeat -gateway-key for more keys

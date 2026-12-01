@@ -29,6 +29,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/collector"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
 
 func main() {
@@ -74,6 +75,9 @@ func main() {
 		}
 		return
 	}
+	// Под Windows настройки и каталог с ними, открытые всем, — отказ (P-430):
+	// сборщик работает от SYSTEM.
+	fail(winacl.CheckConfig(*path))
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	var cs []*collector.Collector
 	closeAll := func() {

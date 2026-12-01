@@ -98,11 +98,11 @@ Every request adds two lines to `receipts/gate.jsonl`. `esreceipt verify -gatewa
 | `routes` | the routes: `path` (`/` and 1 to 64 lowercase letters, digits and `. _ -`), `api` (`anthropic` or `openai`) and `upstream`, the API's base URL. Without `routes`, the three above. Plain `http` upstream only to a loopback address |
 | `user_header` | the header that names the sender, `x-es-user` by default |
 | `receipts` | the receipts file; the collector reads it |
-| `key` | the gateway key (`esreceipt keygen`), readable by the gateway's user only |
+| `key` | the gateway key (`esreceipt keygen`), readable by the gateway's user only; on Windows the gateway refuses a key, a receipts or log directory and a `tls_key` that all users can reach |
 | `gateway` | the name of the receipts chain, `esgate` by default |
 | `head` | where the gateway keeps the head of its chain; by default next to the key, never in the directory of the receipts file ([Writing receipts](receipts.md#writing-receipts-esreceipt)) |
 | `max_text` | how many bytes of the sender's text and of the answer's text go into a receipt: 65536 by default, at most 131072 |
-| `log` | the gateway's log file, appended to. Without it the log goes to stderr, and a Windows service writes `esgate.log` next to the settings file |
+| `log` | the gateway's log file, appended to. Without it the log goes to stderr, and a Windows service writes `esgate.log` next to the settings file. A service that stops writes why to its log, as a line that can be copied as it is; when it cannot open the log, to the Windows event log (Application, source `esgate`) |
 
 Relative paths are taken from the directory of the settings file; on Windows, write paths with forward slashes (`C:/ProgramData/esgate/keys/gate.key`) or doubled backslashes. `GET /healthz` answers `ok` for a liveness check.
 
@@ -169,21 +169,27 @@ GOOS=windows GOARCH=amd64 go build -o dist/ ./cmd/esgate ./cmd/esreceipt ./cmd/e
 and install them as a service, in PowerShell as administrator. The service runs under its own virtual account `NT SERVICE\esgate`, which alone with the administrators reaches the key:
 
 ```powershell
-$d = "C:\ProgramData\esgate"
-New-Item -ItemType Directory -Force C:\esgate, "$d\keys", "$d\receipts", "$d\log" | Out-Null
-Copy-Item esgate.exe, esreceipt.exe C:\esgate
-C:\esgate\esreceipt.exe keygen -key "$d\keys\gate.key"
-# gate.json in $d, with "receipts": "receipts/gate.jsonl", "key": "keys/gate.key", "log": "log/esgate.log",
-# and tls_cert and tls_key in $d\keys
-sc.exe create esgate binPath= "C:\esgate\esgate.exe -config C:\ProgramData\esgate\gate.json" start= auto obj= "NT SERVICE\esgate"
-icacls "$d\keys" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "NT SERVICE\esgate:(OI)(CI)M"
+$d = "C:\ProgramData\esgate"; $p = "C:\Program Files\esgate"
+New-Item -ItemType Directory -Force $p, $d | Out-Null
+icacls $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+New-Item -ItemType Directory -Force "$d\keys", "$d\receipts", "$d\log" | Out-Null
+Copy-Item esgate.exe, esreceipt.exe $p
+New-Service esgate -BinaryPathName "`"$p\esgate.exe`" -config $d\gate.json" -StartupType Automatic | Out-Null
+sc.exe config esgate obj= "NT SERVICE\esgate"
+icacls "$d\keys" /grant "NT SERVICE\esgate:(OI)(CI)M"
 icacls "$d\receipts" /grant "NT SERVICE\esgate:(OI)(CI)M"
 icacls "$d\log" /grant "NT SERVICE\esgate:(OI)(CI)M"
+& "$p\esreceipt.exe" keygen -key "$d\keys\gate.key"
+icacls "$d\keys\gate.key" /grant "NT SERVICE\esgate:R"
+# gate.json in $d, with "receipts": "receipts/gate.jsonl", "key": "keys/gate.key", "log": "log/esgate.log",
+# and tls_cert and tls_key in $d\keys
+icacls "$d\gate.json" /grant "NT SERVICE\esgate:R"
+icacls $d /grant "NT SERVICE\esgate:RX"
 New-NetFirewallRule -DisplayName esgate -Direction Inbound -Protocol TCP -LocalPort 8443 -RemoteAddress 10.0.0.0/8 -Action Allow
 sc.exe start esgate
 ```
 
-`*S-1-5-18` and `*S-1-5-32-544` are SYSTEM and the Administrators group by their ids, which do not depend on the language of Windows. The gateway writes the head of its chain next to the key, so it needs to change files there. Narrow `-RemoteAddress` to the office's machines. On a stop the service gives answers in flight half a minute to end, as `SIGTERM` does on Linux. The collector that reads the receipts file needs read access to `$d\receipts`.
+`*S-1-5-18` and `*S-1-5-32-544` are SYSTEM and the Administrators group by their ids, which do not depend on the language of Windows. The programs go to `C:\Program Files`, where the users of the machine cannot add files next to them, and the service's path is quoted. Everything in `C:\ProgramData` is readable by every user of the machine, and in its folders every user can add files, unless the access list says otherwise: so `$d` is closed first, and all in it — settings, keys, receipts with every employee's requests and the models' answers, logs — is SYSTEM's and the administrators', with the service granted what it needs by name, and `RX` on `$d` itself (without inheritance) to check who else can reach it. `esreceipt keygen` does not take the key's access from its folder: the file is open only to whoever ran it, SYSTEM and the administrators. `esgate` and `esreceipt` refuse a key that Everyone, Users, Authenticated Users, Guests, INTERACTIVE, NETWORK, Domain Users or Domain Guests can read or change, and `esgate` refuses the same of its settings and their folder, the receipts and log folders and `tls_key`; the message names the groups and the two `icacls` commands that close it. The gateway writes the head of its chain next to the key, so it needs to change files there. Narrow `-RemoteAddress` to the office's machines. On a stop the service gives answers in flight half a minute to end, as `SIGTERM` does on Linux. The collector that reads the receipts file needs read access to `$d\receipts`: as SYSTEM ([A collector host on Windows](install.md#a-collector-host-on-windows)) it has it already; under another account, grant it by name (`icacls "$d\receipts" /grant "<account>:(OI)(CI)RX"`), never to a group of all users.
 
 ## To the store
 
@@ -220,16 +226,20 @@ One session of that employee is the receipts with its `session` in the body.
 - It runs where it can read the gateway's files, by hand or as a Windows service next to `esgate`, under its own virtual account with read access to the receipts. Relative paths are from the config's folder. `receipts` takes masks, for the current file and the rotated ones: a renamed file is recognized and not read twice.
 
   ```powershell
-  $d = "C:\ProgramData\esgate"
-  Copy-Item esview.exe C:\esgate
-  C:\esgate\esview.exe -new-token   # the token goes to the manager, token_sha256 into view.json
+  $d = "C:\ProgramData\esgate"; $p = "C:\Program Files\esgate"
+  Copy-Item esview.exe $p
+  & "$p\esview.exe" -new-token   # the token goes to the manager, token_sha256 into view.json
   # view.json in $d, with "receipts": ["receipts/gate.jsonl*"], "log": "log/esview.log"
-  sc.exe create esview binPath= "C:\esgate\esview.exe -config C:\ProgramData\esgate\view.json" start= auto obj= "NT SERVICE\esview"
+  New-Service esview -BinaryPathName "`"$p\esview.exe`" -config $d\view.json" -StartupType Automatic | Out-Null
+  sc.exe config esview obj= "NT SERVICE\esview"
   icacls "$d\receipts" /grant "NT SERVICE\esview:(OI)(CI)R"
   icacls "$d\log" /grant "NT SERVICE\esview:(OI)(CI)M"
   icacls "$d\view.json" /grant "NT SERVICE\esview:R"
+  icacls $d /grant "NT SERVICE\esview:RX"
   sc.exe start esview
   ```
+
+  Like `esgate`, it refuses settings, their folder, a log folder and a `tls_key` open to all users of the machine, and as a service writes why it stopped to its log or, when it cannot open the log, to the Windows event log (Application, source `esview`).
 - The page: the employees with their requests, tokens and last activity; the requests, newest first, filtered by employee, by dates and by words of the question or the answer; for each one the question as the person typed it, the answer, the tools the model asked for, tokens and time. The blocks Claude Code and Codex add to the person's text are hidden; the whole text the gateway recorded is one click away. A receipt that is not intact is marked.
 - The API, with `Authorization: Bearer <token>`: `GET /api/status`, `/api/users`, `/api/requests?user=&from=&to=&q=&before=&limit=`, `/api/requests/{req}`.
 
@@ -301,7 +311,7 @@ A receipt is not the conversation. Claude Code and Codex send the whole history 
 - **The request is held in memory** while it is forwarded: up to 40 MiB each. Reading it for the receipt takes up to about three times the body on top of that at the peak, whatever its text (text that is not UTF-8 included), measured on bodies of 40 MiB: arrays are read one item at a time, strings are decoded only as far as the receipt needs them, and a body of more items than any conversation holds is not read. The receipts are written one at a time, each with an fsync.
 - **A bundle for one employee grows with the whole office.** Like every bundle over a window ([Gateway receipts](receipts.md)), it carries every record the gateway wrote in its window, the others' closed as encrypted evidence: about 3.5 KB a record. Measured: a window of 48,000 records (300 clients for three minutes) — a bundle of 167 MB, which `esverify` checked in 4 s with 600 MB of memory. At ten requests a second an hour is 72,000 records, about 250 MB: keep the windows short.
 - **The response receipt can be missing.** If the gateway dies between the two receipts, the request receipt stands alone: what left and from whom is recorded, what came back is not. A response receipt the gateway could not write (a full or failing disk) is kept in memory and written before its next receipt, or when it stops; if it stops before the disk takes it, its log names the request by `req`, and that request receipt stands alone too — the request may have been refused (`not-forwarded`).
-- **Windows.** `esgate` and `esreceipt` build for Windows and `esgate` runs as a service; their tests run on Windows in CI, not yet on an office server. The collector that sends the receipts to the store is a separate change for Windows ([DECISIONS](dev/DECISIONS.md), item 51): until it is in, a collector on Windows is not available.
+- **Windows.** `esgate`, `esreceipt` and `esview` build for Windows and `esgate` runs as a service; their tests run on Windows in CI and passed on a live Windows Server 2025, not yet on an office server. The collector that sends the receipts to the store runs on Windows too ([A collector host on Windows](install.md#a-collector-host-on-windows)), from Task Scheduler: not yet as a service. The store itself runs on Linux only.
 - **Not in the releases.** `scripts/release.sh` does not build `esgate` and `esview`; the Docker image holds them.
 
 Everything in [Gateway receipts](receipts.md#what-a-bundle-proves) applies: a receipt proves who wrote it, not that it is true, and a request the gateway never saw leaves nothing to find.

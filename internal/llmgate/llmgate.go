@@ -563,7 +563,7 @@ type exchange struct {
 	model string
 	start time.Time
 	// stream — запрос просил поток: так читается ответ без Content-Type
-	// (P-429).
+	// (P-438).
 	stream bool
 
 	status  int      // статус ответа модели; 0 — ответа не было

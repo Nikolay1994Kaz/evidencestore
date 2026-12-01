@@ -30,6 +30,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/view"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
 
 const defaultLog = "esview.log"
@@ -88,8 +89,14 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
+	asService = service
 	cfg, keys, err := loadConfig(*configPath)
 	if err != nil {
+		if service {
+			// Служба без настроек пишет отказ в журнал по умолчанию: её
+			// stderr не видит никто (P-429).
+			openLog(filepath.Join(filepath.Dir(*configPath), defaultLog))
+		}
 		fail(err)
 	}
 	logPath := cfg.Log
@@ -100,6 +107,7 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
+	fail(checkFiles(*configPath, cfg))
 	var list lister
 	if cfg.Postgres != "" {
 		pg, err := view.NewPG(view.PGConfig{Files: cfg.Receipts, Keys: keys, DB: cfg.db, KeepDays: cfg.KeepDays, Log: log})
@@ -128,9 +136,24 @@ func main() {
 		err = run(ctx)
 	}
 	if err != nil {
-		log.Error("esview stopped", "err", err)
+		if fileLog == nil {
+			log.Error("esview stopped", "err", err)
+		}
 		fail(err)
 	}
+}
+
+// checkFiles — настройки, каталог с ними и ключ TLS закрыты от других
+// пользователей машины (P-430, P-432). Под Windows режимы ничего не
+// закрывают: открытое всем — отказ (internal/winacl); под Unix — ничего.
+func checkFiles(configPath string, cfg *Config) error {
+	if err := winacl.CheckConfig(configPath); err != nil {
+		return err
+	}
+	if cfg.TLSKey != "" {
+		return winacl.Check(cfg.TLSKey, "whoever reads it can pose as this page to the manager's browser and take the access token")
+	}
+	return nil
 }
 
 // lister — список запросов: в памяти (view.Index) или в базе (view.PG).
@@ -288,22 +311,51 @@ func loopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// fileLog — журнал, когда он в файле: туда же — отказ, с которым esview
+// останавливается (fail), иначе у службы его не увидит никто (P-429).
+var fileLog *slog.Logger
+
+// logFile — файл этого журнала (тестам — закрыть его).
+var logFile *os.File
+
+// asService — esview запустил диспетчер служб Windows.
+var asService bool
+
 // openLog — журнал: в файл path (дописывается) или, без него, в stderr.
+// Под Windows новый каталог журнала — со своим списком доступа, открытый
+// всем — отказ (P-432), записанный в тот же журнал.
 func openLog(path string) (*slog.Logger, error) {
 	if path == "" {
 		return slog.New(slog.NewTextHandler(os.Stderr, nil)), nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	if err := winacl.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, err
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
 	if err != nil {
 		return nil, err
 	}
-	return slog.New(slog.NewTextHandler(f, nil)), nil
+	fileLog, logFile = slog.New(slog.NewTextHandler(f, nil)), f
+	if err := winacl.Check(filepath.Dir(path), "whoever reads it sees who asked the models and when"); err != nil {
+		return nil, err
+	}
+	return fileLog, nil
 }
 
 func fail(err error) {
+	if err == nil {
+		return
+	}
+	if fileLog != nil {
+		fileLog.Error("esview stops", "err", err)
+		// И строкой как есть: в записи выше кавычки и \ экранированы, а
+		// команду из отказа (icacls) человек копирует отсюда.
+		if logFile != nil {
+			fmt.Fprintln(logFile, "error:", err)
+		}
+	} else if asService {
+		eventLogError(err)
+	}
 	fmt.Fprintln(os.Stderr, "esview:", err)
 	os.Exit(1)
 }

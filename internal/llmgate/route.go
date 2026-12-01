@@ -164,7 +164,7 @@ type target struct {
 // aliases — другое имя пути у клиента: запрос идёт к API, в квитанции и в
 // журнал под путём из endpoints. Antigravity в режиме шлюза (wireProtocol
 // "openai") приписывает к адресу шлюза /v1/chat/completions, а базовый адрес
-// маршрута OpenAI уже кончается версией API (…/v1, …/v1beta/openai) — P-431.
+// маршрута OpenAI уже кончается версией API (…/v1, …/v1beta/openai) — P-440.
 var aliases = map[API]map[string]string{
 	APIOpenAI: {"/v1/chat/completions": "/chat/completions"},
 }
