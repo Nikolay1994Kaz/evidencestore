@@ -1,0 +1,152 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
+)
+
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "gate.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// routesOf — маршруты строкой: "/путь api адрес" через запятую.
+func routesOf(rs []llmgate.Route) string {
+	var out []string
+	for _, r := range rs {
+		out = append(out, r.Path+" "+string(r.API)+" "+r.Upstream.String())
+	}
+	return strings.Join(out, ", ")
+}
+
+func TestConfigDefaults(t *testing.T) {
+	path := writeConfig(t, `{"listen": "127.0.0.1:8787", "receipts": "receipts/gate.jsonl", "key": "keys/gate.key", "log": "log/esgate.log"}`)
+	c, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(path)
+	if c.UserHeader != defaultUserHeader || c.Gateway != defaultGateway {
+		t.Errorf("defaults: header %s, gateway %s", c.UserHeader, c.Gateway)
+	}
+	// Без маршрутов в настройках — три обычных: Claude Code, API OpenAI,
+	// Codex по подписке ChatGPT.
+	const want = "/anthropic anthropic https://api.anthropic.com, /openai openai https://api.openai.com/v1, " +
+		"/chatgpt openai https://chatgpt.com/backend-api/codex"
+	if got := routesOf(c.routes); got != want {
+		t.Errorf("routes:\n got %s\nwant %s", got, want)
+	}
+	// Пути — от каталога файла настроек; голова цепочки — рядом с ключом, не
+	// с квитанциями.
+	if c.Receipts != filepath.Join(dir, "receipts/gate.jsonl") || c.Key != filepath.Join(dir, "keys/gate.key") || c.Log != filepath.Join(dir, "log/esgate.log") {
+		t.Errorf("paths: %s, %s, %s", c.Receipts, c.Key, c.Log)
+	}
+	if c.Head != gateway.DefaultHead(c.Key, c.Receipts, c.Gateway) || filepath.Dir(c.Head) != filepath.Dir(c.Key) {
+		t.Errorf("head %s", c.Head)
+	}
+}
+
+func TestConfigExample(t *testing.T) {
+	c, err := loadConfig("../../configs/esgate.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TLSCert == "" || len(c.routes) != 3 || c.routes[2].Upstream.Host != "chatgpt.com" {
+		t.Errorf("example: %+v", c)
+	}
+}
+
+func TestConfigRoutes(t *testing.T) {
+	const paths = `"listen": "127.0.0.1:8787", "receipts": "/var/lib/esgate/r.jsonl", "key": "/etc/esgate/k"`
+	// Свой список маршрутов: только Claude Code и своя модель на этой же
+	// машине (сервер с API в формате OpenAI); косая черта в конце адреса
+	// снимается.
+	c, err := loadConfig(writeConfig(t, `{`+paths+`, "routes": [`+
+		`{"path": "/anthropic", "api": "anthropic", "upstream": "https://api.anthropic.com"},`+
+		`{"path": "/local", "api": "openai", "upstream": "http://127.0.0.1:8000/v1/"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := routesOf(c.routes); got != "/anthropic anthropic https://api.anthropic.com, /local openai http://127.0.0.1:8000/v1" {
+		t.Errorf("routes: %s", got)
+	}
+	for _, r := range []struct{ name, routes, want string }{
+		{"no upstream", `[{"path": "/openai", "api": "openai"}]`, "names its path, api and upstream"},
+		{"no path", `[{"api": "openai", "upstream": "https://api.openai.com/v1"}]`, "names its path, api and upstream"},
+		{"unknown api", `[{"path": "/g", "api": "gemini", "upstream": "https://g.example"}]`, "api"},
+		{"a path of two segments", `[{"path": "/a/b", "api": "openai", "upstream": "https://api.openai.com/v1"}]`, "/a/b"},
+		{"a path twice", `[{"path": "/a", "api": "openai", "upstream": "https://x.example"}, {"path": "/a", "api": "openai", "upstream": "https://y.example"}]`, "twice"},
+		{"the liveness check", `[{"path": "/healthz", "api": "openai", "upstream": "https://x.example"}]`, "liveness"},
+		// В каждом запросе — текст сотрудника и его токен: открытым текстом
+		// по сети они не идут.
+		{"plain HTTP to another machine", `[{"path": "/local", "api": "openai", "upstream": "http://10.0.0.7:8000/v1"}]`, "loopback"},
+		{"upstream without a scheme", `[{"path": "/openai", "api": "openai", "upstream": "api.openai.com/v1"}]`, "upstream"},
+		{"upstream with a query", `[{"path": "/openai", "api": "openai", "upstream": "https://api.openai.com/v1?key=1"}]`, "query"},
+		{"no routes at all", `[]`, "no routes"},
+	} {
+		_, err := loadConfig(writeConfig(t, `{`+paths+`, "routes": `+r.routes+`}`))
+		if err == nil || !strings.Contains(err.Error(), r.want) {
+			t.Errorf("%s: %v, want an error naming %q", r.name, err, r.want)
+		}
+	}
+}
+
+func TestConfigRefusals(t *testing.T) {
+	const paths = `"receipts": "/var/lib/esgate/r.jsonl", "key": "/etc/esgate/k"`
+	for _, c := range []struct{ name, body, want string }{
+		{"no listen", `{` + paths + `}`, "listen"},
+		{"listen without a port", `{"listen": "localhost", ` + paths + `}`, "listen"},
+		// В каждом запросе — токен входа клиента: открытым текстом он по сети
+		// офиса не идёт.
+		{"plain HTTP on every interface", `{"listen": ":8080", ` + paths + `}`, "loopback"},
+		{"plain HTTP on an office address", `{"listen": "10.0.0.5:8080", ` + paths + `}`, "loopback"},
+		{"a certificate without its key", `{"listen": ":8443", "tls_cert": "c.pem", ` + paths + `}`, "go together"},
+		{"no receipts", `{"listen": "127.0.0.1:1", "key": "/k"}`, "receipts"},
+		{"no key", `{"listen": "127.0.0.1:1", "receipts": "/r"}`, "key"},
+		{"gateway name", `{"listen": "127.0.0.1:1", "gateway": "my gate", ` + paths + `}`, "gateway"},
+		{"negative max_text", `{"listen": "127.0.0.1:1", "max_text": -1, ` + paths + `}`, "max_text"},
+		{"an unknown key", `{"listen": "127.0.0.1:1", "rules": [], ` + paths + `}`, "unknown field"},
+		// Один адрес модели на весь шлюз был до маршрутов.
+		{"the upstream of the first version", `{"listen": "127.0.0.1:1", "upstream": "https://api.anthropic.com", ` + paths + `}`, "unknown field"},
+	} {
+		_, err := loadConfig(writeConfig(t, c.body))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want an error naming %q", c.name, err, c.want)
+		}
+	}
+	// На своей машине — можно и без TLS (проба).
+	for _, body := range []string{
+		`{"listen": "127.0.0.1:8787", ` + paths + `}`,
+		`{"listen": "[::1]:8787", ` + paths + `}`,
+		`{"listen": "localhost:8787", ` + paths + `}`,
+		`{"listen": "0.0.0.0:8443", "tls_cert": "c.pem", "tls_key": "k.pem", ` + paths + `}`,
+	} {
+		if _, err := loadConfig(writeConfig(t, body)); err != nil {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
+// Служба Windows пишет журнал рядом с настройками, если log не назван; не
+// служба — в stderr.
+func TestServiceLog(t *testing.T) {
+	cfg := filepath.Join("C:", "ProgramData", "esgate", "gate.json")
+	if got := serviceLog(true, "", cfg); got != filepath.Join(filepath.Dir(cfg), "esgate.log") {
+		t.Errorf("a service without log: %s", got)
+	}
+	if got := serviceLog(true, "/var/log/esgate.log", cfg); got != "/var/log/esgate.log" {
+		t.Errorf("a service with log: %s", got)
+	}
+	if got := serviceLog(false, "", cfg); got != "" {
+		t.Errorf("not a service: %s", got)
+	}
+}

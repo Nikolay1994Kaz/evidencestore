@@ -1,0 +1,61 @@
+//go:build windows
+
+package main
+
+// esview как служба Windows. Службу запускает и останавливает диспетчер
+// служб, а не сигнал: svc.Run говорит ему, что служба работает, и передаёт
+// его команды. Остановка — та же, что по сигналу (serve).
+
+import (
+	"context"
+
+	"golang.org/x/sys/windows/svc"
+)
+
+// isService — esview запустил диспетчер служб.
+func isService() (bool, error) { return svc.IsWindowsService() }
+
+// runService работает службой, пока диспетчер её не остановит или run не
+// кончится сам (порт занят, сертификат не читается).
+func runService(run func(context.Context) error) error {
+	s := &service{run: run}
+	if err := svc.Run("esview", s); err != nil {
+		return err
+	}
+	return s.err
+}
+
+type service struct {
+	run func(context.Context) error
+	err error
+}
+
+func (s *service) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
+	status <- svc.Status{State: svc.StartPending}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.run(ctx) }()
+	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	for {
+		select {
+		case err := <-done:
+			s.err = err
+			status <- svc.Status{State: svc.StopPending}
+			if err != nil {
+				return true, 1 // код службы: диспетчер покажет, что она упала
+			}
+			return false, 0
+		case c := <-req:
+			switch c.Cmd {
+			case svc.Interrogate:
+				status <- c.CurrentStatus
+			case svc.Stop, svc.Shutdown:
+				status <- svc.Status{State: svc.StopPending, WaitHint: 40_000}
+				cancel()
+				s.err = <-done
+				return false, 0
+			}
+		}
+	}
+}

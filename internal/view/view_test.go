@@ -1,0 +1,337 @@
+package view
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+)
+
+// gate — файл квитанций, который пишет шлюз (как esgate: request, потом
+// response), и индекс над ним.
+type gate struct {
+	t      *testing.T
+	dir    string
+	path   string
+	head   string
+	key    ed25519.PrivateKey
+	at     time.Time
+	n      int
+	prefix string
+}
+
+func newGate(t *testing.T) *gate {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gate.jsonl")
+	return &gate{t: t, dir: dir, path: path, head: gateway.DefaultHead(filepath.Join(dir, "gate.key"), path, "gate-test"),
+		key: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize)), at: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
+}
+
+func (g *gate) keys() *gateway.KeySet { return gateway.OneKey(g.key.Public().(ed25519.PublicKey)) }
+
+func (g *gate) write(action, step string, body any) {
+	g.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.at = g.at.Add(time.Second)
+	if _, err := gateway.AppendHead(g.path, g.head, g.key, "gate-test", gateway.Draft{Time: g.at, Action: action, Step: step, Body: raw}); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// ask — запрос сотрудника и ответ модели; возвращает req.
+func (g *gate) ask(user, text, answer string) string {
+	g.t.Helper()
+	g.n++
+	req := fmt.Sprintf("%sreq%04d", g.prefix, g.n)
+	g.write(user, stepRequest, map[string]any{"req": req, "api": "anthropic", "path": "/v1/messages", "model": "claude-test",
+		"prompt": "<system-reminder>\nслужебное напоминание клиента\n</system-reminder>\n\n" + text, "messages": 3, "bytes": 100, "sha256": strings.Repeat("0", 64)})
+	g.write(user, stepResponse, map[string]any{"req": req, "status": 200, "answer": answer, "usage": map[string]int{"in": 10, "out": 5},
+		"ms": 120, "complete": true, "bytes": 50})
+	return req
+}
+
+func (g *gate) index(files ...string) *Index {
+	g.t.Helper()
+	if len(files) == 0 {
+		files = []string{g.path}
+	}
+	ix, err := New(Config{Files: files, Keys: g.keys()})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if err := ix.Poll(); err != nil {
+		g.t.Fatal(err)
+	}
+	return ix
+}
+
+// Запрос и его ответ — одна строка списка; текст человека — без служебных
+// блоков клиента; счёт по сотрудникам.
+func TestIndexPairsRequestsWithAnswers(t *testing.T) {
+	g := newGate(t)
+	g.ask("ivanov", "удали заказ 15", "Заказ 15 удалён")
+	g.ask("petrov", "отчёт за ноябрь", "Отчёт готов")
+	g.ask("ivanov", "а заказ 16?", "Тоже удалён")
+	ix := g.index()
+	rows := ix.Requests(Query{})
+	if len(rows) != 3 || rows[0].Text != "а заказ 16?" || rows[2].Text != "удали заказ 15" {
+		t.Fatalf("rows: %+v", rows)
+	}
+	e := rows[2]
+	if e.User != "ivanov" || !e.Answered || e.Answer != "Заказ 15 удалён" || e.Status != 200 || e.TokensIn != 10 || e.TokensOut != 5 ||
+		e.Model != "claude-test" || !e.Intact || !e.Complete {
+		t.Fatalf("entry: %+v", e)
+	}
+	if got := ix.Requests(Query{User: "ivanov"}); len(got) != 2 {
+		t.Fatalf("ivanov: %d requests", len(got))
+	}
+	if got := ix.Requests(Query{Text: "НОЯБРЬ"}); len(got) != 1 || got[0].User != "petrov" {
+		t.Fatalf("text search: %+v", got)
+	}
+	if got := ix.Requests(Query{Text: "удалён"}); len(got) != 2 {
+		t.Fatalf("search in answers: %d", len(got))
+	}
+	if got := ix.Requests(Query{Before: rows[0].Req}); len(got) != 2 || got[0].Req != rows[1].Req {
+		t.Fatalf("the next page: %+v", got)
+	}
+	users := ix.Users()
+	if len(users) != 2 || users[0].User != "ivanov" || users[0].Requests != 2 || users[0].TokensIn != 20 || users[0].Models["claude-test"] != 2 {
+		t.Fatalf("users: %+v", users)
+	}
+	if st := ix.Status(); st.Receipts != 6 || st.Requests != 3 || st.NotIntact != 0 {
+		t.Fatalf("status: %+v", st)
+	}
+}
+
+// Новое в файле читается при следующем Poll, прочитанное второй раз — нет.
+func TestIndexFollowsTheFile(t *testing.T) {
+	g := newGate(t)
+	g.ask("ivanov", "первый", "1")
+	ix := g.index()
+	g.ask("ivanov", "второй", "2")
+	for i := 0; i < 2; i++ {
+		if err := ix.Poll(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rows := ix.Requests(Query{}); len(rows) != 2 || rows[0].Text != "второй" {
+		t.Fatalf("rows: %+v", rows)
+	}
+	if st := ix.Status(); st.Receipts != 4 || st.NotIntact != 0 {
+		t.Fatalf("status: %+v", st)
+	}
+}
+
+// Изменённая квитанция видна и без хранилища: подпись шлюза не сходится.
+func TestIndexSeesAChangedReceipt(t *testing.T) {
+	g := newGate(t)
+	g.ask("ivanov", "удали заказ 15", "Удалён")
+	g.ask("ivanov", "удали заказ 17", "Удалён")
+	data, err := os.ReadFile(g.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(g.path, bytes.Replace(data, []byte("заказ 15"), []byte("заказ 16"), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ix := g.index()
+	rows := ix.Requests(Query{})
+	if len(rows) != 2 || rows[1].Intact || rows[1].Problem == "" || !rows[0].Intact {
+		t.Fatalf("rows: %+v", rows)
+	}
+	if st := ix.Status(); st.NotIntact != 1 || len(st.Problems) == 0 {
+		t.Fatalf("status: %+v", st)
+	}
+}
+
+// Поворот файла (переименование): прочитанный файл узнаётся под новым
+// именем, второй раз не читается, цепочка идёт дальше в новом файле.
+func TestIndexAfterRotation(t *testing.T) {
+	g := newGate(t)
+	g.ask("ivanov", "до поворота", "1")
+	ix := g.index(g.path + "*")
+	if err := os.Rename(g.path, g.path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	g.ask("petrov", "после поворота", "2")
+	if err := ix.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	rows := ix.Requests(Query{})
+	if len(rows) != 2 || rows[0].Text != "после поворота" || !rows[0].Intact || !rows[1].Intact {
+		t.Fatalf("rows: %+v", rows)
+	}
+	if st := ix.Status(); st.Receipts != 4 || st.NotIntact != 0 || len(st.Files) != 2 {
+		t.Fatalf("status: %+v", st)
+	}
+}
+
+// В памяти — начало текста; целиком его читает Detail из файла.
+func TestDetailReadsTheWholeText(t *testing.T) {
+	g := newGate(t)
+	long := strings.Repeat("длинный вопрос ", 400)
+	req := g.ask("ivanov", long, strings.Repeat("ответ ", 400))
+	ix := g.index()
+	e := ix.Requests(Query{})[0]
+	if len(e.Text) > previewLen || e.TextLen != len(strings.TrimSpace(long)) {
+		t.Fatalf("the preview: %d bytes of %d", len(e.Text), e.TextLen)
+	}
+	d, ok := ix.Detail(req)
+	if !ok || !strings.HasSuffix(d.Prompt, long) || !strings.HasPrefix(d.Prompt, "<system-reminder>") || d.Full != strings.Repeat("ответ ", 400) || d.Note != "" {
+		t.Fatalf("detail: prompt %d bytes, answer %d, note %q", len(d.Prompt), len(d.Full), d.Note)
+	}
+	if _, ok := ix.Detail("nothing"); ok {
+		t.Fatal("a request that is not there")
+	}
+}
+
+func TestPersonText(t *testing.T) {
+	for in, want := range map[string]string{
+		"<system-reminder>\nx\n</system-reminder>\n\nвопрос":                                               "вопрос",
+		"<environment_context>cwd</environment_context>\n<user_instructions>u</user_instructions>\nсделай": "сделай",
+		"просто вопрос": "просто вопрос",
+	} {
+		if got := personText(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Данные — только с токеном; страница — без него.
+func TestServerNeedsTheToken(t *testing.T) {
+	g := newGate(t)
+	req := g.ask("ivanov", "вопрос", "ответ")
+	tok, sum, err := NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(g.index(), sum, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	get := func(path, token string) (int, string) {
+		r, _ := http.NewRequest("GET", ts.URL+path, nil)
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	for _, tk := range []string{"", "wrong"} {
+		if code, _ := get("/api/requests", tk); code != http.StatusUnauthorized {
+			t.Errorf("token %q: %d", tk, code)
+		}
+	}
+	if code, body := get("/api/requests", tok); code != 200 || !strings.Contains(body, `"text":"вопрос"`) {
+		t.Errorf("requests: %d %s", code, body)
+	}
+	if code, body := get("/api/requests?user=nobody", tok); code != 200 || strings.TrimSpace(body) != "[]" {
+		t.Errorf("no requests: %d %s", code, body)
+	}
+	if code, body := get("/api/requests/"+req, tok); code != 200 || !strings.Contains(body, `"answer_full":"ответ"`) {
+		t.Errorf("detail: %d %s", code, body)
+	}
+	if code, _ := get("/api/requests/nothing", tok); code != http.StatusNotFound {
+		t.Errorf("no such request: %d", code)
+	}
+	if code, _ := get("/api/requests?from=yesterday", tok); code != http.StatusBadRequest {
+		t.Errorf("a bad date: %d", code)
+	}
+	if code, body := get("/", ""); code != 200 || !strings.Contains(body, "<!doctype html>") {
+		t.Errorf("the page: %d", code)
+	}
+	if _, err := NewServer(g.index(), "not a hash", slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+		t.Error("a token hash that is not 64 hex")
+	}
+}
+
+// Страница прячет вход и подробности атрибутом hidden, а у этих блоков в
+// стилях свой display: без правила [hidden] с !important браузер их
+// показывает (01.12: пустая панель подробностей поверх списка с первой
+// загрузки; jsdom раскладку не считает и этого не видел).
+func TestPageHidesWhatIsHidden(t *testing.T) {
+	css, err := ui.ReadFile("ui/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), "[hidden] { display:none !important; }") {
+		t.Fatal("app.css: no [hidden] rule that outweighs the blocks' own display")
+	}
+	html, err := ui.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{`id="login" hidden`, `id="app" hidden`, `id="detail" class="detail" hidden`} {
+		if !strings.Contains(string(html), id) {
+			t.Errorf("index.html: %s is not hidden at first", id)
+		}
+	}
+}
+
+// Файл узнаётся по номеру в системе и по началу: номер удалённого файла,
+// доставшийся новому, — новый файл, он читается с начала.
+func TestMatchKnowsAFileByIDAndStart(t *testing.T) {
+	files := []*fileState{{ID: "u1-2", Head: "aa", Path: "gate.jsonl.1", Off: 500}, {ID: "u1-3", Head: "", Path: "gate.jsonl", Off: 0}}
+	if s := match(files, "u1-2", "aa"); s != files[0] || s.Off != 500 {
+		t.Fatalf("the same file: %+v", s)
+	}
+	if s := match(files, "u1-3", "bb"); s != files[1] || s.Head != "bb" || s.Off != 0 {
+		t.Fatalf("the first line has come: %+v", s)
+	}
+	if s := match(files, "u1-2", "cc"); s != files[0] || s.Off != 0 || s.Head != "cc" {
+		t.Fatalf("the number of a removed file given to a new one: %+v", s)
+	}
+	if s := match(files, "u1-9", "aa"); s != nil {
+		t.Fatalf("a new file: %+v", s)
+	}
+}
+
+// Копия файла квитанций рядом: её строки — повторы, они не целы, но в список
+// и в счёт второй раз не идут.
+func TestIndexCopyOfTheFileIsNotCountedTwice(t *testing.T) {
+	g := newGate(t)
+	g.ask("ivanov", "первый", "1")
+	g.ask("ivanov", "второй", "2")
+	ix := g.index(g.path + "*")
+	data, err := os.ReadFile(g.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(g.path+".copy", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ix.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if st := ix.Status(); st.Receipts != 8 || st.Requests != 2 || st.NotIntact != 4 {
+		t.Fatalf("status: %+v", st)
+	}
+	if u := ix.Users(); len(u) != 1 || u[0].Requests != 2 || u[0].TokensIn != 20 {
+		t.Fatalf("users: %+v", u)
+	}
+	if rows := ix.Requests(Query{}); len(rows) != 2 || !rows[0].Intact || !rows[1].Intact {
+		t.Fatalf("rows: %+v", rows)
+	}
+}

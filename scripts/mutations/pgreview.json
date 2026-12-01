@@ -68,8 +68,8 @@
   {
    "name": "V10 склеенная квитанция не пишется ещё раз",
    "file": "internal/gateway/journal.go",
-   "old": "\t\tif glued {\n\t\t\tif _, err := f.Write(append([]byte{'\\n'}, out...)); err != nil {",
-   "new": "\t\tif glued && false {\n\t\t\tif _, err := f.Write(append([]byte{'\\n'}, out...)); err != nil {"
+   "old": "\t\tif a.Glued {\n\t\t\tif _, err := f.Write(append([]byte{'\\n'}, out...)); err != nil {",
+   "new": "\t\tif a.Glued && false {\n\t\t\tif _, err := f.Write(append([]byte{'\\n'}, out...)); err != nil {"
   },
   {
    "name": "V11 после ротации — новая цепочка",

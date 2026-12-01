@@ -40,9 +40,9 @@
   },
   {
    "name": "X6 файл квитанций по ссылке",
-   "file": "internal/gateway/journal.go",
-   "old": "\tf, err := os.OpenFile(path, flag|unix.O_NOFOLLOW|unix.O_NONBLOCK, perm)",
-   "new": "\tf, err := os.OpenFile(path, flag|unix.O_NONBLOCK, perm)"
+   "file": "internal/gateway/journal_unix.go",
+   "old": "\treturn os.OpenFile(path, flag|unix.O_NOFOLLOW|unix.O_NONBLOCK, perm)",
+   "new": "\treturn os.OpenFile(path, flag|unix.O_NONBLOCK, perm)"
   },
   {
    "name": "X7 дыры разреженного файла читаются",
