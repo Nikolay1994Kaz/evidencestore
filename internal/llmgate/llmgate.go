@@ -317,6 +317,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if enc == "" {
 		parsed = parseRequest(t.ep.kind, body, g.cfg.MaxText)
 	}
+	ex.stream = parsed.Stream
 	rb := requestBody{
 		Req: ex.req, API: t.route.API, Upstream: t.route.Upstream.Host, Path: t.ep.path,
 		Model: parsed.Model, Stream: parsed.Stream,
@@ -424,7 +425,9 @@ func (g *Gateway) observe(resp *http.Response) error {
 		return nil
 	}
 	ex.status = resp.StatusCode
-	ex.watch = newWatcher(ex.kind, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding"), g.cfg.MaxText)
+	ex.contentType = clipUTF8(resp.Header.Get("Content-Type"), 128)
+	ex.contentEncoding = clipUTF8(resp.Header.Get("Content-Encoding"), 64)
+	ex.watch = newWatcher(ex.kind, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding"), ex.stream, g.cfg.MaxText)
 	resp.Body = &watched{rc: resp.Body, ex: ex}
 	return nil
 }
@@ -559,11 +562,19 @@ type exchange struct {
 	kind  kind
 	model string
 	start time.Time
+	// stream — запрос просил поток: так читается ответ без Content-Type
+	// (P-429).
+	stream bool
 
 	status  int      // статус ответа модели; 0 — ответа не было
 	failure string   // почему ответа не было
 	watch   *watcher // что прочитано из ответа
 	once    sync.Once
+
+	// Заголовки ответа, по которым watcher выбрал, как читать тело: в журнал
+	// шлюза, чтобы unparsed у настоящего API было видно, отчего.
+	contentType     string
+	contentEncoding string
 }
 
 // finish кладёт квитанцию ответа: один раз, когда ответ кончился, оборвался
@@ -592,7 +603,8 @@ func (ex *exchange) finish() {
 		}
 		g.outcome(ex, now, rb)
 		g.log.Info("request", "user", ex.user, "route", ex.route, "path", ex.path, "model", ex.model, "status", ex.status,
-			"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "req", ex.req)
+			"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed,
+			"content_type", ex.contentType, "content_encoding", ex.contentEncoding, "req", ex.req)
 	})
 }
 

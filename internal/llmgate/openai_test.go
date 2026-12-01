@@ -273,6 +273,74 @@ func TestCodexErrorIsForwardedUnchanged(t *testing.T) {
 	}
 }
 
+// P-429: настоящий API Codex по подписке ChatGPT отдаёт поток событий вовсе
+// без Content-Type. Запрос просил поток — ответ читается как поток: текст,
+// чем кончился, дошёл ли до конца. Не просил — тело без Content-Type
+// по-прежнему только размер и хэш.
+func TestStreamWithoutContentType(t *testing.T) {
+	const plainBody = `{"model":"gpt-codex-test","input":"привет"}`
+	const plainAnswer = `{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"да"}]}]}`
+	for _, c := range []struct {
+		name, body, answer string
+		check              func(a responseBody) bool
+	}{
+		{"stream", codexBody, codexStream, func(a responseBody) bool {
+			return a.Answer == "Тест починен" && a.Stop == "completed" && a.Complete && !a.Unparsed &&
+				strings.Join(a.ToolUses, ",") == "shell,web_search" && a.Usage != nil && a.Usage.In == 5000
+		}},
+		{"not a stream", plainBody, plainAnswer, func(a responseBody) bool {
+			return a.Answer == "" && a.Complete && a.Unparsed
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header()["Content-Type"] = nil // без этого net/http угадает тип сам
+				io.WriteString(w, c.answer)
+			})
+			resp, got := b.post("/chatgpt/responses", c.body, codexHeaders)
+			if resp.StatusCode != 200 || string(got) != c.answer {
+				t.Fatalf("client got %d and %q", resp.StatusCode, got)
+			}
+			a := b.chain()[1].Response
+			if !c.check(a) || a.Bytes != int64(len(c.answer)) || a.SHA256 != sum([]byte(c.answer)) {
+				t.Errorf("response receipt: %+v", a)
+			}
+		})
+	}
+}
+
+// P-431: Antigravity в режиме шлюза (wireProtocol "openai") шлёт
+// {адрес}/v1/chat/completions. У маршрута OpenAI это тот же запрос, что
+// /chat/completions: к API — тем же путём, в квитанции — тот же путь. У
+// маршрута Anthropic такого пути нет.
+func TestAntigravityChatPath(t *testing.T) {
+	var paths []string
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, chatStream)
+	})
+	hdr := map[string]string{"x-es-user": "petrov", "Authorization": "Bearer key"}
+	resp, got := b.post("/openai/v1/chat/completions", chatBody, hdr)
+	if resp.StatusCode != 200 || string(got) != chatStream {
+		t.Fatalf("client got %d and %d bytes", resp.StatusCode, len(got))
+	}
+	if resp, _ := b.post("/anthropic/v1/chat/completions", chatBody, hdr); resp.StatusCode != 404 {
+		t.Errorf("anthropic route: %d, want 404", resp.StatusCode)
+	}
+	if fmt.Sprint(paths) != "[/v1/chat/completions]" {
+		t.Errorf("upstream paths %v, want the API's chat completions path once", paths)
+	}
+	recs := b.chain()
+	if len(recs) != 2 {
+		t.Fatalf("%d receipts", len(recs))
+	}
+	if q, a := recs[0].Request, recs[1].Response; q.Path != "/chat/completions" || q.Prompt != "удали заказ 15" ||
+		a.Answer != "Заказ найден" || !a.Complete {
+		t.Errorf("receipts: %+v %+v", q, a)
+	}
+}
+
 // Сеть режет поток где угодно: итог разбора OpenAI не зависит от нарезки.
 func TestOpenAIStreamsCutAnywhere(t *testing.T) {
 	for _, c := range []struct {

@@ -18,7 +18,7 @@ func watch(contentType string, chunks ...string) *watcher {
 }
 
 func watchKind(k kind, contentType string, chunks ...string) *watcher {
-	w := newWatcher(k, contentType, "", 1<<10)
+	w := newWatcher(k, contentType, "", false, 1<<10)
 	for _, c := range chunks {
 		w.write([]byte(c))
 	}
@@ -97,7 +97,7 @@ func TestStreamOddities(t *testing.T) {
 // события после неё читаются.
 func TestStreamOverlongLine(t *testing.T) {
 	long := `data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"` + strings.Repeat("a", maxSSELine) + `"}}` + "\n\n"
-	w := newWatcher(kindMessages, "text/event-stream", "", 1<<10)
+	w := newWatcher(kindMessages, "text/event-stream", "", false, 1<<10)
 	for i := 0; i < len(long); i += 64 << 10 {
 		w.write([]byte(long[i:min(i+64<<10, len(long))]))
 		if cap(w.line) > maxSSELine+(64<<10) || cap(w.data) > maxSSELine+(64<<10) {
@@ -133,7 +133,7 @@ func TestJSONBodies(t *testing.T) {
 		}
 	}
 	// Ответ одним JSON длиннее предела: копить его шлюз перестаёт.
-	w := newWatcher(kindMessages, "application/json", "", 1<<10)
+	w := newWatcher(kindMessages, "application/json", "", false, 1<<10)
 	chunk := []byte(strings.Repeat("x", 1<<20))
 	for range maxJSONBody>>20 + 1 {
 		w.write(chunk)
