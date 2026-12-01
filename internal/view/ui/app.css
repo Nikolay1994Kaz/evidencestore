@@ -1,0 +1,55 @@
+:root { --bg:#f6f7f9; --card:#fff; --text:#1d2330; --muted:#6b7385; --line:#e3e6ec; --ok:#1f8a4c; --bad:#c0392b; --accent:#2b5fd9; }
+* { box-sizing: border-box; }
+body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--text); background:var(--bg); }
+header { display:flex; flex-wrap:wrap; gap:8px 24px; align-items:baseline; justify-content:space-between; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); }
+h1 { font-size:18px; margin:0; }
+h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 8px; }
+.status { color:var(--muted); font-size:13px; }
+.status .bad { color:var(--bad); font-weight:600; }
+.status .ok { color:var(--ok); font-weight:600; }
+main { display:grid; grid-template-columns:260px 1fr; gap:16px; padding:16px 20px; }
+aside { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; align-self:start; max-height:calc(100vh - 100px); overflow:auto; }
+aside ul { list-style:none; margin:0; padding:0; }
+aside li { padding:6px 8px; border-radius:6px; cursor:pointer; }
+aside li:hover { background:var(--bg); }
+aside li.on { background:#e8eefc; }
+aside .name { font-weight:600; }
+aside .meta { color:var(--muted); font-size:12px; }
+.list { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; }
+.filters { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin-bottom:8px; }
+.filters input[type=search] { flex:1 1 220px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; }
+.filters input[type=date] { padding:4px 6px; border:1px solid var(--line); border-radius:6px; }
+.who { color:var(--muted); font-size:13px; margin-bottom:6px; }
+table { width:100%; border-collapse:collapse; table-layout:fixed; }
+th { text-align:left; font-weight:600; color:var(--muted); font-size:12px; border-bottom:1px solid var(--line); padding:6px; }
+th:nth-child(1) { width:120px; } th:nth-child(2) { width:110px; } th:nth-child(3) { width:130px; } th:nth-child(6) { width:90px; }
+td { border-bottom:1px solid var(--line); padding:6px; vertical-align:top; overflow:hidden; }
+tr { cursor:pointer; } tbody tr:hover { background:var(--bg); }
+td .clip { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; white-space:pre-wrap; word-break:break-word; }
+.tag { display:inline-block; padding:0 6px; border-radius:10px; font-size:12px; background:var(--bg); color:var(--muted); }
+.okmark { color:var(--ok); } .badmark { color:var(--bad); font-weight:600; }
+button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; background:var(--card); cursor:pointer; }
+#more { margin:12px auto 0; display:block; }
+#login { display:flex; justify-content:center; padding:60px 20px; }
+#login form { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:20px; width:min(420px,100%); display:grid; gap:10px; }
+#login input { padding:8px; border:1px solid var(--line); border-radius:6px; }
+.hint { color:var(--muted); font-size:12px; margin:0; }
+.error { color:var(--bad); margin:0; }
+.detail { position:fixed; inset:0; background:rgba(20,24,33,.45); display:flex; justify-content:flex-end; }
+.detail .card { background:var(--card); width:min(760px,100%); height:100%; overflow:auto; padding:20px 24px; position:relative; }
+.close { position:absolute; top:10px; right:12px; font-size:20px; border:none; }
+.detail h3 { margin:16px 0 6px; font-size:14px; }
+.detail pre { white-space:pre-wrap; word-break:break-word; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:10px; margin:0; font:13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; max-height:50vh; overflow:auto; }
+.detail dl { display:grid; grid-template-columns:150px 1fr; gap:4px 12px; margin:0; font-size:13px; }
+.detail dt { color:var(--muted); } .detail dd { margin:0; word-break:break-all; }
+.problem { color:var(--bad); font-weight:600; }
+@media (max-width: 760px) {
+  main { grid-template-columns:1fr; padding:10px; }
+  aside { max-height:none; }
+  aside ul { display:flex; gap:6px; overflow-x:auto; }
+  aside li { flex:0 0 auto; border:1px solid var(--line); }
+  thead { display:none; }
+  table, tbody, tr, td { display:block; width:100%; }
+  tr { border-bottom:1px solid var(--line); padding:6px 0; }
+  td { border:none; padding:2px 0; }
+}

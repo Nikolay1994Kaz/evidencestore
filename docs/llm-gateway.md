@@ -163,7 +163,7 @@ Give the client `https://gate.office.example:8443/openai` where it had `https://
 Build the programs (they are not in the releases yet) on any machine with Go:
 
 ```sh
-GOOS=windows GOARCH=amd64 go build -o dist/ ./cmd/esgate ./cmd/esreceipt
+GOOS=windows GOARCH=amd64 go build -o dist/ ./cmd/esgate ./cmd/esreceipt ./cmd/esview
 ```
 
 and install them as a service, in PowerShell as administrator. The service runs under its own virtual account `NT SERVICE\esgate`, which alone with the administrators reaches the key:
@@ -202,6 +202,39 @@ esverify -proof ivanov.json -store-key KEY -tsa-trust ROOT -gateway-key <64 hex>
 
 One session of that employee is the receipts with its `session` in the body.
 
+## For a manager
+
+`esview` shows who asked the models what and what came back: a web page and a JSON API over the gateway's receipts files. It needs neither the store nor its keys nor the gateway's private key. It reads the files the gateway writes, as the collector does, and checks the signature and the chain of every receipt with the gateway's public key.
+
+```json
+{
+  "listen": "127.0.0.1:8096",
+  "receipts": ["C:\\ProgramData\\esgate\\receipts\\gate.jsonl*"],
+  "gateway_key": "<esgate -pubkey>",
+  "token_sha256": "<esview -new-token>"
+}
+```
+
+- `esview -new-token` prints a token for whoever opens the page, and its SHA-256 for `token_sha256`: the config holds only the hash. The page asks for the token once and keeps it in that browser tab.
+- Outside a loopback address `esview` requires `tls_cert` and `tls_key`: the page shows what employees typed.
+- It runs where it can read the gateway's files, by hand or as a Windows service next to `esgate`, under its own virtual account with read access to the receipts. Relative paths are from the config's folder. `receipts` takes masks, for the current file and the rotated ones: a renamed file is recognized and not read twice.
+
+  ```powershell
+  $d = "C:\ProgramData\esgate"
+  Copy-Item esview.exe C:\esgate
+  C:\esgate\esview.exe -new-token   # the token goes to the manager, token_sha256 into view.json
+  # view.json in $d, with "receipts": ["receipts/gate.jsonl*"], "log": "log/esview.log"
+  sc.exe create esview binPath= "C:\esgate\esview.exe -config C:\ProgramData\esgate\view.json" start= auto obj= "NT SERVICE\esview"
+  icacls "$d\receipts" /grant "NT SERVICE\esview:(OI)(CI)R"
+  icacls "$d\log" /grant "NT SERVICE\esview:(OI)(CI)M"
+  icacls "$d\view.json" /grant "NT SERVICE\esview:R"
+  sc.exe start esview
+  ```
+- The page: the employees with their requests, tokens and last activity; the requests, newest first, filtered by employee, by dates and by words of the question or the answer; for each one the question as the person typed it, the answer, the tools the model asked for, tokens and time. The blocks Claude Code and Codex add to the person's text are hidden; the whole text the gateway recorded is one click away. A receipt that is not intact is marked.
+- The API, with `Authorization: Bearer <token>`: `GET /api/status`, `/api/users`, `/api/requests?user=&from=&to=&q=&before=&limit=`, `/api/requests/{req}`.
+
+What it shows and what it does not. A receipt changed in the file, or taken out of the middle of the chain, is marked: its signature or its link fails against the gateway's key. A file cut at its end, or rewritten by someone who holds the gateway's private key, does not show here: that is what the store and its time-stamps are for. Key periods (`not_after`) are not checked here; the store checks them. The list keeps the latest 200,000 requests (`max_entries`) and the first 1 KB of each text in memory; the whole text is read from the file when a request is opened. Measured: 52,000 receipts read in 9 s, 74 MB of memory.
+
 ## The receipts
 
 Two per request, both under the action that is the sender's name, tied by `req` in the body:
@@ -238,7 +271,7 @@ A receipt is not the conversation. Claude Code and Codex send the whole history 
 - **A bundle for one employee grows with the whole office.** Like every bundle over a window ([Gateway receipts](receipts.md)), it carries every record the gateway wrote in its window, the others' closed as encrypted evidence: about 3.5 KB a record. Measured: a window of 48,000 records (300 clients for three minutes) — a bundle of 167 MB, which `esverify` checked in 4 s with 600 MB of memory. At ten requests a second an hour is 72,000 records, about 250 MB: keep the windows short.
 - **The response receipt can be missing.** If the gateway dies between the two receipts, the request receipt stands alone: what left and from whom is recorded, what came back is not. A response receipt the gateway could not write (a full or failing disk) is kept in memory and written before its next receipt, or when it stops; if it stops before the disk takes it, its log names the request by `req`, and that request receipt stands alone too — the request may have been refused (`not-forwarded`).
 - **Windows.** `esgate` and `esreceipt` build for Windows and `esgate` runs as a service; their tests run on Windows in CI, not yet on an office server. The collector that sends the receipts to the store is a separate change for Windows ([DECISIONS](dev/DECISIONS.md), item 51): until it is in, a collector on Windows is not available.
-- **Not in the releases.** `scripts/release.sh` does not build it; the Docker image holds it.
+- **Not in the releases.** `scripts/release.sh` does not build `esgate` and `esview`; the Docker image holds them.
 
 Everything in [Gateway receipts](receipts.md#what-a-bundle-proves) applies: a receipt proves who wrote it, not that it is true, and a request the gateway never saw leaves nothing to find.
 
