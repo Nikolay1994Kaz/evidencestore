@@ -84,8 +84,11 @@ const (
 	headerClass    = "X-Claude-Code-Request-Class"
 	headerPromptID = "X-Claude-Code-Prompt-Id"
 	headerAgentID  = "X-Claude-Code-Agent-Id"
-	// Codex шлёт номер разговора в session_id.
-	headerCodexSession = "Session_id"
+	// Codex шлёт номер разговора в Session-Id (0.172), прежние версии — в
+	// session_id: настоящий Codex 0.172 через шлюз оставлял квитанцию без
+	// сеанса (проверка клиентами, 01.12).
+	headerCodexSession    = "Session-Id"
+	headerCodexSessionOld = "Session_id"
 )
 
 const (
@@ -689,10 +692,12 @@ func newRequestID() string {
 // sessionOf — сеанс клиента: у Claude Code — x-claude-code-session-id, у
 // Codex — session_id; пусто — клиент его не называет.
 func sessionOf(h http.Header) string {
-	if s := token(h.Get(headerSession)); s != "" {
-		return s
+	for _, k := range []string{headerSession, headerCodexSession, headerCodexSessionOld} {
+		if s := token(h.Get(k)); s != "" {
+			return s
+		}
 	}
-	return token(h.Get(headerCodexSession))
+	return ""
 }
 
 // encodingOf — чем сжато тело запроса (Content-Encoding); пусто — не сжато.
@@ -758,7 +763,8 @@ func reservedHeader(name string) bool {
 	n := http.CanonicalHeaderKey(name)
 	switch n {
 	case "Authorization", "X-Api-Key", "Content-Type", "Content-Length", "Content-Encoding", "Host", "User-Agent",
-		"Accept", "Accept-Encoding", "Connection", "Cookie", "Originator", "Version", "Session_id", "Conversation_id":
+		"Accept", "Accept-Encoding", "Connection", "Cookie", "Originator", "Version", "Session_id", "Conversation_id",
+		"Session-Id", "Thread-Id", "X-Client-Request-Id":
 		return true
 	}
 	for _, p := range []string{"Anthropic-", "X-Claude-Code-", "X-Stainless-", "Openai-", "Chatgpt-", "X-Codex-", "X-Openai-"} {

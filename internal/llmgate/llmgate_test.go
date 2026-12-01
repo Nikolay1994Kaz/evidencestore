@@ -994,6 +994,7 @@ func TestNewRefusesBadSettings(t *testing.T) {
 		"header of the account":  func(c *Config) { c.UserHeader = "ChatGPT-Account-Id" },
 		"header openai-beta":     func(c *Config) { c.UserHeader = "openai-beta" },
 		"header of codex":        func(c *Config) { c.UserHeader = "session_id" },
+		"header of codex 0.172":  func(c *Config) { c.UserHeader = "Session-Id" },
 		"header originator":      func(c *Config) { c.UserHeader = "originator" },
 		"no receipts":            func(c *Config) { c.ReceiptsPath = "" },
 		"no key":                 func(c *Config) { c.Key = nil },

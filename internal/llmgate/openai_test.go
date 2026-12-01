@@ -464,6 +464,28 @@ func TestParseOpenAIRequests(t *testing.T) {
 	}
 }
 
+// Codex 0.172 шлёт номер разговора заголовком Session-Id, прежние версии —
+// session_id: квитанция берёт оба. Настоящий Codex 0.172 через шлюз оставлял
+// квитанцию без сеанса (проверка клиентами, 01.12).
+func TestCodexSessionHeaders(t *testing.T) {
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, codexStream)
+	})
+	for i, h := range []string{"session_id", "Session-Id"} {
+		hdr := map[string]string{"x-es-user": "sidorov", "Authorization": "Bearer k", h: fmt.Sprintf("019a0c2e-0000-7000-8000-00000000000%d", i)}
+		if resp, body := b.post("/chatgpt/responses", codexBody, hdr); resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %d %s", h, resp.StatusCode, body)
+		}
+	}
+	recs := b.chain()
+	for i, h := range []string{"session_id", "Session-Id"} {
+		if got, want := recs[2*i].Request.Session, fmt.Sprintf("019a0c2e-0000-7000-8000-00000000000%d", i); got != want {
+			t.Errorf("%s: session %q, want %q", h, got, want)
+		}
+	}
+}
+
 // Тело из множества элементов. Разбор не раздувает память: тело из
 // миллионов {} съедало сотни мегабайт, в 50–280 раз больше тела (проверка
 // ветки, 30.11). Сверх maxItems элементов тело не разбирается и уходит с
