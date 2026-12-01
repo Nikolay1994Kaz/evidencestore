@@ -106,6 +106,33 @@ Every request adds two lines to `receipts/gate.jsonl`. `esreceipt verify -gatewa
 
 Relative paths are taken from the directory of the settings file; on Windows, write paths with forward slashes (`C:/ProgramData/esgate/keys/gate.key`) or doubled backslashes. `GET /healthz` answers `ok` for a liveness check.
 
+## Private requests to a local model
+
+A prototype, run on one machine only: see [What was checked](#what-was-checked). A route with a `private` address checks every request before forwarding it. When the request holds something private, it goes to a local model instead of the cloud, and the employee still gets an answer.
+
+```json
+"routes": [
+  {"path": "/anthropic", "api": "anthropic", "upstream": "https://api.anthropic.com", "private": "http://127.0.0.1:4000"},
+  {"path": "/chatgpt", "api": "openai", "upstream": "https://chatgpt.com/backend-api/codex", "private": "http://127.0.0.1:4000/v1"}
+],
+"private": {"key": "litellm.key", "terms": ["Romashka LLP"], "sticky_hours": 24}
+```
+
+`private` of a route is the base URL of a local model that speaks the route's format; [LiteLLM](https://docs.litellm.ai) in front of Ollama speaks all three (Anthropic Messages, Chat Completions, Responses). Set LiteLLM to send every model name to the local model (`model_name: "*"`), so the gateway forwards the body unchanged.
+
+What counts as private, without a model of its own and with checksums where there are any:
+
+- keys and tokens: private keys, AWS, GitHub, GitLab, Google, Anthropic, OpenAI, Slack and Stripe keys, JWTs, a password in a connection string or in quotes;
+- Kazakhstan's IIN and BIN (the date and the check digit), card numbers (Luhn), KZ IBANs (mod 97), mobile numbers starting with +7, passport numbers;
+- document markings such as "конфиденциально" and "коммерческая тайна", and the company's own words from `terms`;
+- e-mail addresses only when `finds` names `email`: there is one in every client's system prompt.
+
+`finds` narrows the list (`secret`, `iin`, `card`, `iban`, `phone`, `doc`, `email`, `marker`, `term`), and `markers` adds markings. The whole body is checked, history and tool results included. A session that went to the local model keeps going there for `sticky_hours`, 24 by default. A compressed or unreadable body goes there too, since the gateway cannot read it.
+
+The local model gets no client credentials: the gateway removes `Authorization`, `X-Api-Key`, cookies and the workspace id, and sends the key from the `key` file instead. The request receipt names where the request went (`upstream`) and why (`private.found`: kinds and counts, never the values). In the texts of the question and of the local model's answer, what was found is replaced by its kind, such as `[iin]`. The manager's page shows the request as "локально: iin".
+
+To see what the check would find in a real request body, run `esgate -config gate.json -scan body.json`. It exits with 1 when the request would go to the local model.
+
 ## On the developers' machines
 
 The machines must trust the gateway's certificate. The sender's name is 1 to 128 Latin letters, digits and `. _ @ -`; a request without it is refused with `403` and a message saying which header is missing.
