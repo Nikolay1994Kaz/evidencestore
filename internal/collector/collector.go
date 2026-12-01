@@ -83,6 +83,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/input"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/proof"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
 
 // Config — настройки сборщика.
@@ -473,6 +474,11 @@ func New(cfg *Config, log *slog.Logger) (_ *Collector, err error) {
 	if c.input, err = newInput(cfg, log); err != nil {
 		return nil, fmt.Errorf("collector: %w", err)
 	}
+	// Под Windows режим файла ключ не закрывает (P-427): открытый всем ключ —
+	// отказ, а не запуск.
+	if err := winacl.Check(cfg.Key, "whoever reads it sends records to the store as this collector's source"); err != nil {
+		return nil, fmt.Errorf("collector key: %w", err)
+	}
 	cert, err := tls.LoadX509KeyPair(cfg.Cert, cfg.Key)
 	if err != nil {
 		return nil, fmt.Errorf("collector certificate: %w", err)
@@ -502,8 +508,15 @@ func New(cfg *Config, log *slog.Logger) (_ *Collector, err error) {
 			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{cert}},
 		},
 	}
-	if err := os.MkdirAll(cfg.SpoolDir, 0o700); err != nil {
+	// Под Windows 0700 не значит ничего (P-427): новый каталог буфера
+	// получает свой список доступа, а прежний, открытый всем, — отказ: в
+	// нём неотправленные улики, а сегмент, подложенный туда, ушёл бы в
+	// хранилище от имени источника.
+	if err := winacl.MkdirAll(cfg.SpoolDir, 0o700); err != nil {
 		return nil, err
+	}
+	if err := winacl.Check(cfg.SpoolDir, "whoever reads it reads the evidence not yet sent, and a file added there is sent as this source"); err != nil {
+		return nil, fmt.Errorf("collector spool_dir: %w", err)
 	}
 	defer func() {
 		if err != nil {

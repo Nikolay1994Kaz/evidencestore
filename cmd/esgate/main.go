@@ -41,6 +41,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
 
 // Config — настройки шлюза.
@@ -244,7 +245,7 @@ func main() {
 	fail(err)
 	key, err := gateway.LoadKey(cfg.Key)
 	fail(err)
-	fail(os.MkdirAll(filepath.Dir(cfg.Receipts), 0o700))
+	fail(prepareFiles(cfg))
 	fail(gateway.CheckHead(cfg.Head, cfg.Receipts))
 
 	g, err := llmgate.New(llmgate.Config{
@@ -333,20 +334,46 @@ func serviceLog(service bool, configured, configPath string) string {
 // останавливается (fail).
 var fileLog *slog.Logger
 
+// logFile — файл этого журнала (тестам — закрыть его).
+var logFile *os.File
+
+// prepareFiles создаёт каталог квитанций и проверяет, что каталог и ключ TLS
+// закрыты от других пользователей машины. Под Windows режимы ничего не
+// закрывают (P-428): новый каталог получает свой список доступа, открытый
+// всем — отказ (internal/winacl); под Unix — прежний каталог 0700.
+func prepareFiles(cfg *Config) error {
+	dir := filepath.Dir(cfg.Receipts)
+	if err := winacl.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := winacl.Check(dir, "whoever reads it reads every request to the models and every answer, and a file changed there breaks the gateway's chain"); err != nil {
+		return err
+	}
+	if cfg.TLSKey != "" {
+		return winacl.Check(cfg.TLSKey, "whoever reads it can pose as this gateway to the office's machines and take their API keys and login tokens")
+	}
+	return nil
+}
+
 // openLog — журнал шлюза: в файл path (дописывается) или, без него, в
 // stderr.
 func openLog(path string) (*slog.Logger, error) {
 	if path == "" {
 		return slog.New(slog.NewTextHandler(os.Stderr, nil)), nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	if err := winacl.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, err
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
 	if err != nil {
 		return nil, err
 	}
-	fileLog = slog.New(slog.NewTextHandler(f, nil))
+	fileLog, logFile = slog.New(slog.NewTextHandler(f, nil)), f
+	// Каталог журнала, открытый всем (P-428), — отказ; запись о нём идёт в
+	// тот же журнал: у службы stderr не видит никто.
+	if err := winacl.Check(filepath.Dir(path), "whoever reads it sees who sent requests through the gateway and when"); err != nil {
+		return nil, err
+	}
 	return fileLog, nil
 }
 

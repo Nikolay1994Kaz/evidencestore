@@ -11,6 +11,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 	"golang.org/x/sys/windows"
 )
 
@@ -58,7 +59,7 @@ func TestWindowsKeyIsClosedToOthers(t *testing.T) {
 	if err := os.WriteFile(other, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkKeyAccess(other); !errors.Is(err, ErrKeyExposed) {
+	if err := winacl.Check(other, ""); !errors.Is(err, ErrKeyExposed) {
 		t.Fatalf("file made with os.WriteFile in a Users-readable directory: %v, want ErrKeyExposed", err)
 	}
 

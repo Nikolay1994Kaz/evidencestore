@@ -98,7 +98,7 @@ Every request adds two lines to `receipts/gate.jsonl`. `esreceipt verify -gatewa
 | `routes` | the routes: `path` (`/` and 1 to 64 lowercase letters, digits and `. _ -`), `api` (`anthropic` or `openai`) and `upstream`, the API's base URL. Without `routes`, the three above. Plain `http` upstream only to a loopback address |
 | `user_header` | the header that names the sender, `x-es-user` by default |
 | `receipts` | the receipts file; the collector reads it |
-| `key` | the gateway key (`esreceipt keygen`), readable by the gateway's user only; on Windows the gateway refuses a key that all users can read |
+| `key` | the gateway key (`esreceipt keygen`), readable by the gateway's user only; on Windows the gateway refuses a key, a receipts or log directory and a `tls_key` that all users can reach |
 | `gateway` | the name of the receipts chain, `esgate` by default |
 | `head` | where the gateway keeps the head of its chain; by default next to the key, never in the directory of the receipts file ([Writing receipts](receipts.md#writing-receipts-esreceipt)) |
 | `max_text` | how many bytes of the sender's text and of the answer's text go into a receipt: 65536 by default, at most 131072 |
@@ -174,8 +174,8 @@ New-Item -ItemType Directory -Force C:\esgate, "$d\keys", "$d\receipts", "$d\log
 Copy-Item esgate.exe, esreceipt.exe C:\esgate
 sc.exe create esgate binPath= "C:\esgate\esgate.exe -config C:\ProgramData\esgate\gate.json" start= auto obj= "NT SERVICE\esgate"
 icacls "$d\keys" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "NT SERVICE\esgate:(OI)(CI)M"
-icacls "$d\receipts" /grant "NT SERVICE\esgate:(OI)(CI)M"
-icacls "$d\log" /grant "NT SERVICE\esgate:(OI)(CI)M"
+icacls "$d\receipts" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "NT SERVICE\esgate:(OI)(CI)M"
+icacls "$d\log" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "NT SERVICE\esgate:(OI)(CI)M"
 C:\esgate\esreceipt.exe keygen -key "$d\keys\gate.key"
 icacls "$d\keys\gate.key" /grant "NT SERVICE\esgate:R"
 # gate.json in $d, with "receipts": "receipts/gate.jsonl", "key": "keys/gate.key", "log": "log/esgate.log",
@@ -184,7 +184,7 @@ New-NetFirewallRule -DisplayName esgate -Direction Inbound -Protocol TCP -LocalP
 sc.exe start esgate
 ```
 
-`*S-1-5-18` and `*S-1-5-32-544` are SYSTEM and the Administrators group by their ids, which do not depend on the language of Windows. Everything in `C:\ProgramData` is readable by every user of the machine unless its access list says otherwise. `esreceipt keygen` does not take the key's access from its directory: the file is open only to whoever ran it, SYSTEM and the administrators, so the service gets read access to it by name. `esgate` and `esreceipt` refuse a key that Everyone, Users, Authenticated Users, Guests, INTERACTIVE, NETWORK, Domain Users or Domain Guests can read, and say how to close it. The gateway writes the head of its chain next to the key, so it needs to change files there. Narrow `-RemoteAddress` to the office's machines. On a stop the service gives answers in flight half a minute to end, as `SIGTERM` does on Linux. The collector that reads the receipts file needs read access to `$d\receipts`.
+`*S-1-5-18` and `*S-1-5-32-544` are SYSTEM and the Administrators group by their ids, which do not depend on the language of Windows. Everything in `C:\ProgramData` is readable by every user of the machine unless its access list says otherwise. `esreceipt keygen` does not take the key's access from its directory: the file is open only to whoever ran it, SYSTEM and the administrators, so the service gets read access to it by name. The receipts hold every employee's requests and the models' answers, so `receipts` and `log` are closed the same way. `esgate` and `esreceipt` refuse a key that Everyone, Users, Authenticated Users, Guests, INTERACTIVE, NETWORK, Domain Users or Domain Guests can read or change, and `esgate` refuses the same of the receipts and log directories and of `tls_key`; the message names the groups and the two `icacls` commands that close it. The gateway writes the head of its chain next to the key, so it needs to change files there. Narrow `-RemoteAddress` to the office's machines. On a stop the service gives answers in flight half a minute to end, as `SIGTERM` does on Linux. The collector that reads the receipts file needs read access to `$d\receipts`: as SYSTEM ([A collector host on Windows](install.md#a-collector-host-on-windows)) it has it already; under another account, grant it by name (`icacls "$d\receipts" /grant "<account>:(OI)(CI)RX"`), never to a group of all users.
 
 ## To the store
 
@@ -302,7 +302,7 @@ A receipt is not the conversation. Claude Code and Codex send the whole history 
 - **The request is held in memory** while it is forwarded: up to 40 MiB each. Reading it for the receipt takes up to about three times the body on top of that at the peak, whatever its text (text that is not UTF-8 included), measured on bodies of 40 MiB: arrays are read one item at a time, strings are decoded only as far as the receipt needs them, and a body of more items than any conversation holds is not read. The receipts are written one at a time, each with an fsync.
 - **A bundle for one employee grows with the whole office.** Like every bundle over a window ([Gateway receipts](receipts.md)), it carries every record the gateway wrote in its window, the others' closed as encrypted evidence: about 3.5 KB a record. Measured: a window of 48,000 records (300 clients for three minutes) — a bundle of 167 MB, which `esverify` checked in 4 s with 600 MB of memory. At ten requests a second an hour is 72,000 records, about 250 MB: keep the windows short.
 - **The response receipt can be missing.** If the gateway dies between the two receipts, the request receipt stands alone: what left and from whom is recorded, what came back is not. A response receipt the gateway could not write (a full or failing disk) is kept in memory and written before its next receipt, or when it stops; if it stops before the disk takes it, its log names the request by `req`, and that request receipt stands alone too — the request may have been refused (`not-forwarded`).
-- **Windows.** `esgate`, `esreceipt` and `esview` build for Windows and `esgate` runs as a service; their tests run on Windows in CI and passed on a live Windows Server 2025, not yet on an office server. The collector that sends the receipts to the store runs on Windows too ([DECISIONS](dev/DECISIONS.md), item 51), started by hand: not yet as a service. The store itself runs on Linux only.
+- **Windows.** `esgate`, `esreceipt` and `esview` build for Windows and `esgate` runs as a service; their tests run on Windows in CI and passed on a live Windows Server 2025, not yet on an office server. The collector that sends the receipts to the store runs on Windows too ([A collector host on Windows](install.md#a-collector-host-on-windows)), from Task Scheduler: not yet as a service. The store itself runs on Linux only.
 - **Not in the releases.** `scripts/release.sh` does not build `esgate` and `esview`; the Docker image holds them.
 
 Everything in [Gateway receipts](receipts.md#what-a-bundle-proves) applies: a receipt proves who wrote it, not that it is true, and a request the gateway never saw leaves nothing to find.
