@@ -325,4 +325,4 @@ On 30 November 2026, against a stand-in for the model APIs:
   - a bundle for one employee over the window: `VERIFIED`, 128 of 39,730 records open, exactly that employee's receipts;
   - memory: `esview` with Postgres 20 MB, in memory 123 MB; the database 127 MB for 46,000 requests.
 
-Not checked: a real Claude Code or Codex against it, with a subscription or with an API key; the real APIs behind it; Codex signed in with ChatGPT through a gateway (OpenAI documents it; it has not been run here); long sessions and compaction; the load of an office; a Windows server and the service under the service manager.
+Not checked: the real APIs behind it, for Claude Code or Codex with a subscription or with an API key; Codex signed in with ChatGPT through a gateway (OpenAI documents it; it has not been run here); long sessions and compaction; the load of an office; a Windows server and the service under the service manager.
