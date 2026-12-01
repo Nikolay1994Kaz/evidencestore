@@ -186,6 +186,12 @@ func newProfile(rng *mrand.Rand) simProfile {
 			*f = want == "all" || slices.Contains(strings.Split(want, ","), simFaultNames[i])
 		}
 	}
+	if !dirDenies {
+		// Листинг каталога правами отнимается только на Unix. Остальные
+		// помехи perm-* на Windows есть, но другим способом: файл держат
+		// открытым, не разрешая читать или заменять (os_windows_test.go).
+		p.permDir = false
+	}
 	return p
 }
 
@@ -750,7 +756,7 @@ func (s *sim) open(wr *simWriter) {
 		wr.path = filepath.Join(s.dir, fmt.Sprintf("%s-%d.log", wr.name, wr.gen))
 	}
 	_, statErr := os.Stat(wr.path)
-	f, err := os.OpenFile(wr.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := openAppend(wr.path)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -772,7 +778,7 @@ func (s *sim) inodeOf(f *os.File) uint64 {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	return inode(fi)
+	return fileIDOf(f, fi)
 }
 
 func (s *sim) write(wr *simWriter, text string) {
@@ -844,7 +850,7 @@ func (s *sim) look() {
 	}
 	for _, p := range paths {
 		if fi, err := os.Stat(p); err == nil {
-			if f := s.byIno[inode(fi)]; f != nil {
+			if f := s.byIno[fileID(p, fi)]; f != nil {
 				s.seen[f] = true
 			}
 		}
@@ -940,11 +946,8 @@ func (s *sim) rotate(wr *simWriter) {
 	// что приложению писать можно, а сборщику не прочитать, — пока
 	// администратор не исправит.
 	if s.rng.IntN(4) > 0 {
-		mode, locked := os.FileMode(0o600), s.prof.permNew && s.rng.IntN(2) == 0
-		if locked {
-			mode = 0o200
-		}
-		f, err := os.OpenFile(wr.path, os.O_CREATE|os.O_WRONLY, mode)
+		locked := s.prof.permNew && s.rng.IntN(2) == 0
+		f, unlock, err := createLog(wr.path, locked)
 		if err != nil {
 			s.t.Fatal(err)
 		}
@@ -954,7 +957,7 @@ func (s *sim) rotate(wr *simWriter) {
 			d := fixes[s.rng.IntN(len(fixes))]
 			nf.locked = true
 			s.note("%s: новый журнал (inode %d) создан с правами 0200, исправят через %s", wr.name, s.inodeOf(f), d)
-			s.fixLater(d, wr.name+": права нового журнала исправлены", func() { f.Chmod(0o600); f.Close(); nf.locked = false })
+			s.fixLater(d, wr.name+": права нового журнала исправлены", func() { unlock(); f.Close(); nf.locked = false })
 		} else {
 			f.Close()
 		}
@@ -978,7 +981,7 @@ func (s *sim) moveOut() {
 	if err != nil {
 		return
 	}
-	ino := inode(fi)
+	ino := fileID(p, fi)
 	for _, wr := range s.writers {
 		if wr.ino == ino && wr.hupAt.IsZero() {
 			return // в него ещё пишут как в текущий
@@ -1020,7 +1023,7 @@ func (s *sim) destroy() {
 		if err != nil {
 			return
 		}
-		ino := inode(fi)
+		ino := fileID(p, fi)
 		for _, wr := range s.writers {
 			if wr.ino == ino {
 				return // в него ещё пишут
@@ -1063,7 +1066,7 @@ func (s *sim) create(path string, data []byte) {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	s.born(inode(fi))
+	s.born(fileID(path, fi))
 }
 
 // --- права ---
@@ -1112,22 +1115,22 @@ func (s *sim) lockFile() {
 		return
 	}
 	p := filepath.Join(s.dir, names[s.rng.IntN(len(names))])
-	f, err := os.OpenFile(p, os.O_WRONLY, 0)
+	fi, err := os.Stat(p)
 	if err != nil {
 		return
 	}
-	if err := f.Chmod(0o200); err != nil {
-		f.Close()
+	ino := fileID(p, fi)
+	allow, ok := denyRead(p)
+	if !ok {
 		return
 	}
-	d, sf := s.faultFor(), s.byIno[s.inodeOf(f)]
+	d, sf := s.faultFor(), s.byIno[ino]
 	if sf != nil {
 		sf.locked = true
 	}
-	s.note("права на %s (inode %d) отняты на %s", filepath.Base(p), s.inodeOf(f), d)
+	s.note("права на %s (inode %d) отняты на %s", filepath.Base(p), ino, d)
 	s.fixLater(d, "права на "+filepath.Base(p)+" возвращены", func() {
-		f.Chmod(0o600)
-		f.Close()
+		allow()
 		if sf != nil {
 			sf.locked = false
 		}
@@ -1158,17 +1161,12 @@ func (s *sim) lockSpool() {
 	if s.spoolLocked {
 		return
 	}
-	dirs := []string{s.cfg.SpoolDir, filepath.Join(s.cfg.SpoolDir, "spool")}
-	for _, d := range dirs {
-		os.Chmod(d, 0o500)
-	}
+	allow := denySpool(s.cfg.SpoolDir)
 	s.spoolLocked = true
 	d := s.faultFor()
 	s.note("spool_dir не пишется %s", d)
 	s.fixLater(d, "spool_dir пишется снова", func() {
-		for _, d := range dirs {
-			os.Chmod(d, 0o700)
-		}
+		allow()
 		s.spoolLocked = false
 	})
 }

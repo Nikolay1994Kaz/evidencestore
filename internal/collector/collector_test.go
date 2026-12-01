@@ -122,6 +122,25 @@ func appendLines(t *testing.T, path string, lines ...string) {
 	}
 }
 
+// unreadable делает файл недоступным для чтения тем, кто откроет его после
+// этого (пустой файл заводит сам): писать, переименовать и удалить его можно.
+// Возвращает, как вернуть доступ; в конце теста доступ возвращается сам. Как
+// доступ отнимается — у каждой системы своё (denyRead).
+func unreadable(t *testing.T, path string) (allow func()) {
+	t.Helper()
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	allow, ok := denyRead(path)
+	if !ok {
+		t.Fatalf("у файла %s не отнять доступ на чтение", path)
+	}
+	t.Cleanup(allow)
+	return allow
+}
+
 func cycle(t *testing.T, c *Collector) {
 	t.Helper()
 	if _, err := c.ReadOnce(); err != nil {
@@ -541,7 +560,7 @@ func TestGlobForgetsFileWithReusedInode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ino := inode(fi)
+	ino := fileID(p, fi)
 	listing := []globFile{{path: p, ino: ino, size: fi.Size(), mtime: fi.ModTime().UnixNano()}}
 	// Реестр помнит прежний файл с этим inode (закрыт за простоем): прочитан
 	// до 8, первая строка другая.
@@ -575,7 +594,7 @@ func TestRegistryKnowsFileByBirth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ino := inode(fi)
+	ino := fileID(p, fi)
 	f, _ := os.Open(p)
 	birth := birthOf(f)
 	f.Close()
@@ -735,12 +754,12 @@ func TestRegistryKnowsUnreadableFileByBirth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ino := inode(fi)
+	ino := fileID(p, fi)
 	birth := birthAt(p, ino)
 	if birth == 0 {
 		t.Skip("файловая система не знает времени рождения")
 	}
-	os.Chmod(p, 0o200)
+	unreadable(t, p)
 	listing := []globFile{{path: p, ino: ino, size: fi.Size(), mtime: fi.ModTime().UnixNano()}}
 	c.files[ino] = &tracked{ino: ino, off: 7, mtime: 1, head: "header", birth: birth + 1, idle: true, size: -1}
 	if err := c.reconcile(listing); err != nil {
@@ -1638,9 +1657,7 @@ func TestUnopenableNewFileDoesNotBlockDrain(t *testing.T) {
 	appendLines(t, f, "a1\n")
 	cycle(t, c)
 	os.Rename(f, f+".1")
-	if err := os.WriteFile(f, nil, 0); err != nil {
-		t.Fatal(err)
-	}
+	allow := unreadable(t, f)
 	appendLines(t, f+".1", "a2\n")
 	pass := func() {
 		c.ReadOnce() // ошибка нового файла ожидаема
@@ -1656,7 +1673,7 @@ func TestUnopenableNewFileDoesNotBlockDrain(t *testing.T) {
 	if got := strings.Join(r.bodies(t), "|"); got != "a1|a2" {
 		t.Fatalf("ротированный не дочитан, пока новый не открыть: %q", got)
 	}
-	os.Chmod(f, 0o600)
+	allow()
 	appendLines(t, f, "b1\n")
 	pass()
 	pass()
@@ -1958,6 +1975,7 @@ func TestHeadSurvivesCrashAfterFirstLines(t *testing.T) {
 // чтения всего файла заново. Первая строка читается через открытый
 // дескриптор.
 func TestUnreadableHeadIsNotReplacement(t *testing.T) {
+	needChmod(t)
 	r := newRig(t)
 	c := r.collector(t)
 	appendLines(t, r.cfg.File, "a\n", "b\n")
@@ -1990,7 +2008,7 @@ func TestPositionSwitchSurvivesCrash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := c.files[inode(fi)]
+	tr := c.files[fileID(r.cfg.File, fi)]
 	c.nextSeq++
 	tr.off, tr.head = 0, ""
 	if err := c.mark(tr); err != nil {
@@ -2134,7 +2152,7 @@ func TestReleasedRecordsKeptInRegistrySnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spoolInodes(t, r.cfg.SpoolDir)[inode(fi)] {
+	if spoolInodes(t, r.cfg.SpoolDir)[fileID(a, fi)] {
 		t.Fatal("о файле a в буфере ещё есть записи: сценарий не воспроизведён")
 	}
 	c.Close()
@@ -2181,14 +2199,14 @@ func TestUnreadableRotatedFileDoesNotBlockReading(t *testing.T) {
 	c.Close()
 	appendLines(t, f, "a2\n")
 	os.Rename(f, f+".1")
-	os.Chmod(f+".1", 0o200)
+	allow := unreadable(t, f+".1")
 	appendLines(t, f, "b1\n")
 	c = r.collector(t)
 	cycle(t, c)
 	if got := strings.Join(r.bodies(t), "|"); got != "a1|b1" {
 		t.Fatalf("пока ротированный не открыть: %q", got)
 	}
-	os.Chmod(f+".1", 0o600)
+	allow()
 	cycle(t, c)
 	if got := strings.Join(r.bodies(t), "|"); got != "a1|b1|a2" {
 		t.Fatalf("после починки прав: %q", got)
@@ -2206,9 +2224,7 @@ func TestUnreadableNewFileIsFollowed(t *testing.T) {
 	appendLines(t, f, "a1\n")
 	cycle(t, c)
 	os.Rename(f, f+".1")
-	if err := os.WriteFile(f, nil, 0o200); err != nil { // приложению писать, сборщику не прочитать
-		t.Fatal(err)
-	}
+	allow := unreadable(t, f) // приложению писать, сборщику не прочитать
 	cycle(t, c)
 	appendLines(t, f, "b1\n")
 	cycle(t, c)
@@ -2216,7 +2232,7 @@ func TestUnreadableNewFileIsFollowed(t *testing.T) {
 	os.Rename(f, f+".1") // ротирован, права всё ещё не те
 	appendLines(t, f, "c1\n")
 	cycle(t, c)
-	os.Chmod(f+".1", 0o600)
+	allow()
 	cycle(t, c)
 	if got := strings.Join(r.bodies(t), "|"); got != "a1|c1|b1" {
 		t.Fatalf("принято %q", got)
@@ -2232,9 +2248,7 @@ func TestUnreadableNewFileGoneIsGap(t *testing.T) {
 	appendLines(t, f, "a1\n")
 	cycle(t, c)
 	os.Rename(f, f+".1")
-	if err := os.WriteFile(f, nil, 0o200); err != nil {
-		t.Fatal(err)
-	}
+	unreadable(t, f)
 	cycle(t, c)
 	appendLines(t, f, "b1\n")
 	os.Remove(f) // удалён, не будучи прочитан
@@ -2252,6 +2266,7 @@ func TestUnreadableNewFileGoneIsGap(t *testing.T) {
 // снова читался — вносились как новые и читались с начала: повторы под
 // новыми номерами.
 func TestUnreadableLogDirIsNotEmpty(t *testing.T) {
+	needChmod(t)
 	r := globRig(t)
 	c := r.collector(t)
 	a := filepath.Join(r.logDir, "evidence-a-1.jsonl")
@@ -2277,6 +2292,7 @@ func TestUnreadableLogDirIsNotEmpty(t *testing.T) {
 // каталоге; каталог не прочитать — файл не «пропал». Раньше он забывался с
 // пропуском номера, и непрочитанный хвост терялся, хотя лежал на месте.
 func TestUnreadableDirKeepsRotatedFile(t *testing.T) {
+	needChmod(t)
 	r := newRig(t)
 	c := r.collector(t)
 	f := r.cfg.File

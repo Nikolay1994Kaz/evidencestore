@@ -33,6 +33,47 @@ jobs:
           GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/esverify &&
           GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/esverify &&
           GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/esreceipt
+      # Сборщик — одна программа для Linux, Windows и macOS (DECISIONS п. 51):
+      # и он, и его тесты должны собираться под каждую систему. vet под
+      # чужую систему собирает и тесты.
+      - run: >-
+          GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/escollect &&
+          GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/escollect &&
+          GOOS=windows GOARCH=amd64 go vet ./internal/collector/ ./cmd/escollect/ &&
+          GOOS=darwin GOARCH=arm64 go vet ./internal/collector/ ./cmd/escollect/
+
+  # Тесты сборщика на Windows и macOS. Пока не гейт (continue-on-error):
+  # под Windows они впервые прошли 29.11 (PR #8), и зелёных прогонов мало,
+  # чтобы судить об устойчивости задания. Гейтом оно становится перед первым
+  # выпуском с бинарниками сборщика не под Linux.
+  collector-os:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Без подмены переводов строк при выгрузке: тесты сверяют файлы побайтно.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: go build ./cmd/escollect ./cmd/esverify
+      # Сначала быстрое и с подробным выводом: системный слой под Windows
+      # напрямую и случаи, которых на Unix нет (layer_windows_test.go).
+      - if: runner.os == 'Windows'
+        run: go test -count=1 -v -run '^TestWindows' ./internal/collector/
+      - run: go test -count=1 -timeout 30m ./internal/collector/
+      # Буфер сборщика — evlog: под Windows он переименовывает по-своему.
+      - run: go test -count=1 ./internal/evlog/
 
   # Хранилище и сборщик в Docker по шагам docs/install.md: образ из исходников.
   docker:

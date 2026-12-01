@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/collector"
-	"github.com/Nikolay1994Kaz/evidencestore/internal/pginput"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 )
 
@@ -50,7 +49,7 @@ func main() {
 		found := false
 		for _, cfg := range cfgs {
 			if cfg.Postgres != nil {
-				sql, err := pginput.SetupSQL(cfg.Postgres)
+				sql, err := collector.PostgresSetupSQL(cfg.Postgres)
 				fail(err)
 				fmt.Print(sql)
 				found = true

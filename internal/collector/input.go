@@ -18,7 +18,6 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/evidence"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/input"
-	"github.com/Nikolay1994Kaz/evidencestore/internal/pginput"
 )
 
 // newInput заводит вход по настройкам; nil — читаются файлы. Новый вид
@@ -28,7 +27,7 @@ func newInput(cfg *Config, log *slog.Logger) (input.Input, error) {
 	case cfg.in != nil:
 		return cfg.in, nil
 	case cfg.Postgres != nil:
-		return pginput.New(*cfg.Postgres, log)
+		return newPostgres(cfg, log)
 	}
 	return nil, nil
 }
