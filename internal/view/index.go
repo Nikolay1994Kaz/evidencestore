@@ -7,11 +7,11 @@
 package view
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -69,17 +69,18 @@ type Entry struct {
 	Unparsed    bool      `json:"unparsed,omitempty"`
 	Encoding    string    `json:"encoding,omitempty"`
 
-	Answered  bool     `json:"answered"` // квитанция ответа есть
-	Status    int      `json:"status,omitempty"`
-	Error     string   `json:"error,omitempty"`
-	Answer    string   `json:"answer"`
-	AnswerLen int      `json:"answer_len"`
-	ToolUses  []string `json:"tool_uses,omitempty"`
-	Stop      string   `json:"stop,omitempty"`
-	TokensIn  int64    `json:"tokens_in,omitempty"`
-	TokensOut int64    `json:"tokens_out,omitempty"`
-	Millis    int64    `json:"ms,omitempty"`
-	Complete  bool     `json:"complete,omitempty"`
+	Answered   bool      `json:"answered"` // квитанция ответа есть
+	AnswerTime time.Time `json:"answer_time,omitzero"`
+	Status     int       `json:"status,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	Answer     string    `json:"answer"`
+	AnswerLen  int       `json:"answer_len"`
+	ToolUses   []string  `json:"tool_uses,omitempty"`
+	Stop       string    `json:"stop,omitempty"`
+	TokensIn   int64     `json:"tokens_in,omitempty"`
+	TokensOut  int64     `json:"tokens_out,omitempty"`
+	Millis     int64     `json:"ms,omitempty"`
+	Complete   bool      `json:"complete,omitempty"`
 
 	// Intact — подписи и сцепка обеих квитанций целы.
 	Intact  bool   `json:"intact"`
@@ -129,9 +130,10 @@ type Problem struct {
 // Status — сводка: сколько прочитано и цело ли.
 type Status struct {
 	Files     []string  `json:"files"`
-	Receipts  int       `json:"receipts"`
-	Requests  int       `json:"requests"`
-	NotIntact int       `json:"not_intact"`
+	Receipts  int       `json:"receipts"`   // строк в файлах квитанций
+	Requests  int       `json:"requests"`   // строк списка
+	NotIntact int       `json:"not_intact"` // строк, которые не целы
+	Store     string    `json:"store"`      // где список: memory или postgres
 	Last      time.Time `json:"last,omitempty"`
 	Read      time.Time `json:"read"`
 	Problems  []Problem `json:"problems,omitempty"`
@@ -154,12 +156,6 @@ type Index struct {
 	read      time.Time
 }
 
-type fileState struct {
-	path string
-	info os.FileInfo
-	off  int64
-}
-
 // New — пустой индекс; первое Poll читает файлы с начала.
 func New(cfg Config) (*Index, error) {
 	if len(cfg.Files) == 0 {
@@ -180,7 +176,7 @@ func New(cfg Config) (*Index, error) {
 // Poll дочитывает файлы: новые строки, новые файлы. Файлы читаются от
 // старых к новым, чтобы цепочка шла по порядку.
 func (ix *Index) Poll() error {
-	paths, err := ix.list()
+	paths, err := listFiles(ix.cfg.Files)
 	if err != nil {
 		return err
 	}
@@ -196,86 +192,45 @@ func (ix *Index) Poll() error {
 	return errors.Join(errs...)
 }
 
-// list — файлы по маскам, от старых к новым (по времени изменения).
-func (ix *Index) list() ([]string, error) {
-	seen := map[string]bool{}
-	type fi struct {
-		path string
-		mod  time.Time
-	}
-	var all []fi
-	for _, pat := range ix.cfg.Files {
-		matches, err := filepath.Glob(pat)
-		if err != nil {
-			return nil, fmt.Errorf("view: %s: %w", pat, err)
-		}
-		for _, m := range matches {
-			if seen[m] {
-				continue
-			}
-			seen[m] = true
-			st, err := os.Stat(m)
-			if err != nil || !st.Mode().IsRegular() {
-				continue
-			}
-			all = append(all, fi{m, st.ModTime()})
-		}
-	}
-	sort.SliceStable(all, func(i, j int) bool { return all[i].mod.Before(all[j].mod) })
-	out := make([]string, len(all))
-	for i, f := range all {
-		out[i] = f.path
-	}
-	return out, nil
-}
-
 // pollFile дочитывает один файл. Файл узнаётся по самому файлу, а не по
-// имени: повёрнутый (переименованный) файл второй раз не читается, а
+// имени (match): повёрнутый (переименованный) файл второй раз не читается, а
 // новый файл под прежним именем читается с начала.
 func (ix *Index) pollFile(path string) error {
-	f, err := os.Open(path)
+	f, id, head, size, err := openReceipts(path)
 	if err != nil {
 		return fmt.Errorf("view: %w", err)
 	}
 	// Файл не держится открытым: на Windows открытый файл не дал бы шлюзу
 	// или администратору его переименовать.
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
 	ix.mu.Lock()
-	var fs *fileState
-	for _, s := range ix.files {
-		if os.SameFile(s.info, st) {
-			fs = s
-			break
-		}
-	}
+	fs := match(ix.files, id, head)
 	if fs == nil {
-		fs = &fileState{path: path}
+		fs = &fileState{ID: id, Head: head}
 		ix.files = append(ix.files, fs)
 	}
-	fs.path, fs.info = path, st
-	if st.Size() < fs.off { // файл обрезан: дальше — с начала
-		fs.off = 0
+	fs.Path = path
+	if size < fs.Off { // файл обрезан: дальше — с начала
+		fs.Off = 0
 	}
-	from := fs.off
+	from := fs.Off
 	ix.mu.Unlock()
 
 	// Строки идут в индекс по одной, под замком на строку: начальное чтение
 	// большого файла не держит API и не копит строки в памяти.
-	done, err := gateway.ReadLines(f, from, st.Size(), func(line []byte, end int64, long bool) {
+	done, err := gateway.ReadLines(f, from, size, func(line []byte, end int64, long bool) {
 		ix.mu.Lock()
 		defer ix.mu.Unlock()
 		if long {
-			ix.problem(Problem{File: path, Seen: ix.cfg.Now(), What: "a line longer than any receipt: not a receipt of the gateway"})
+			ix.receipts++
+			ix.notIntact++
+			ix.problem(Problem{File: path, Seen: ix.cfg.Now(), What: longLine})
 			return
 		}
 		ix.take(line, place{path: path, off: end - int64(len(line)) - 1, n: len(line)})
 	})
 	ix.mu.Lock()
-	fs.off = done
+	fs.Off = done
 	ix.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("view: %s: %w", path, err)
@@ -283,89 +238,78 @@ func (ix *Index) pollFile(path string) error {
 	return nil
 }
 
-// take — одна строка: сверка, разбор, запись в индекс. Под ix.mu.
+// longLine — строка длиннее любой квитанции.
+const longLine = "a line longer than any receipt: not a receipt of the gateway"
+
+// take — одна строка: сверка, разбор, запись в индекс. Под ix.mu. Копия
+// уже прочитанной квитанции (тот же хэш) в список и в счёт второй раз не
+// идёт: она только не цела (повтор, LinkStale).
 func (ix *Index) take(line []byte, at place) {
-	if len(strings.TrimSpace(string(line))) == 0 {
+	if len(bytes.TrimSpace(line)) == 0 {
 		return
 	}
-	now := ix.cfg.Now()
-	v := ix.tracker.Check(line, time.Time{})
-	r, err := gateway.ParseReceipt(line)
+	c := check(ix.tracker, line)
 	ix.receipts++
-	intact := v.Clean() && v.Signature == gateway.SigValid && err == nil
-	problem := ""
-	if !intact {
-		problem = describe(v, err)
-		ix.problem(Problem{File: at.path, Seq: v.Seq, Gateway: v.Writer, Seen: now, What: problem})
+	if !c.intact {
+		ix.notIntact++
+		ix.problem(Problem{File: at.path, Seq: c.v.Seq, Gateway: c.v.Writer, Seen: ix.cfg.Now(), What: c.problem})
 	}
-	if err != nil {
+	if !c.parsed {
 		return
 	}
+	r := c.r
 	at.hash = r.Hash
 	if r.Time.After(ix.last) {
 		ix.last = r.Time
 	}
-	switch r.Step {
-	case stepRequest:
-		var b requestBody
-		if json.Unmarshal(r.Body, &b) != nil || b.Req == "" {
+	if b, ok := requestOf(r); ok {
+		e := ix.byReq[b.Req]
+		if e != nil && e.reqAt.hash == r.Hash {
 			return
 		}
-		e := ix.byReq[b.Req]
 		if e == nil {
 			e = &Entry{Req: b.Req, Intact: true}
 			ix.byReq[b.Req] = e
 			ix.entries = append(ix.entries, e)
 			ix.trim()
 		}
-		text := personText(b.Prompt)
-		e.User, e.Gateway, e.Time = r.Action, r.Gateway, r.Time
-		e.API, e.Path, e.Model, e.Session, e.Class = b.API, b.Path, b.Model, b.Session, b.Class
-		e.Text, e.TextLen, e.PromptCut = clip(text, previewLen), len(text), b.PromptCut
-		e.Messages, e.Unparsed, e.Encoding = b.Messages, b.Unparsed, b.Encoding
-		if b.ToolResults != nil {
-			e.ToolResults = b.ToolResults.N
-		}
+		e.setRequest(r, b)
+		e.Text = clip(e.Text, previewLen)
 		e.reqAt = at
-		ix.mark(e, intact, problem)
+		mark(e, c)
 		u := ix.user(r.Action, r.Time)
 		u.Requests++
 		if e.Model != "" {
 			u.Models[e.Model]++
 		}
-	case stepResponse:
-		var b responseBody
-		if json.Unmarshal(r.Body, &b) != nil || b.Req == "" {
-			return
-		}
+		return
+	}
+	if b, ok := responseOf(r); ok {
 		e := ix.byReq[b.Req]
 		if e == nil { // запрос раньше окна чтения или выпал из списка
 			ix.user(r.Action, r.Time)
 			return
 		}
-		e.Answered, e.Status, e.Error = true, b.Status, b.Error
-		e.Answer, e.AnswerLen = clip(b.Answer, previewLen), len(b.Answer)
-		e.ToolUses, e.Stop, e.Millis, e.Complete = b.ToolUses, b.Stop, b.Millis, b.Complete
-		if b.Usage != nil {
-			e.TokensIn, e.TokensOut = b.Usage.In, b.Usage.Out
+		if e.respAt.hash == r.Hash {
+			return
 		}
+		e.setResponse(r, b)
+		e.Answer = clip(e.Answer, previewLen)
 		e.respAt = at
-		ix.mark(e, intact, problem)
+		mark(e, c)
 		u := ix.user(r.Action, r.Time)
 		u.TokensIn += e.TokensIn
 		u.TokensOut += e.TokensOut
-		if b.Error != "" || b.Status >= 400 {
+		if failed(b) {
 			u.Errors++
 		}
 	}
 }
 
-func (ix *Index) mark(e *Entry, intact bool, problem string) {
-	if !intact {
-		if e.Intact {
-			ix.notIntact++
-		}
-		e.Intact, e.Problem = false, problem
+// mark — квитанция запроса не цела: и строка списка не цела.
+func mark(e *Entry, c checked) {
+	if !c.intact {
+		e.Intact, e.Problem = false, c.problem
 	}
 }
 
@@ -417,10 +361,12 @@ func describe(v gateway.Verdict, err error) string {
 
 // Query — отбор запросов.
 type Query struct {
-	User   string
-	From   time.Time
-	To     time.Time
-	Text   string // подстрока текста человека или ответа, без учёта регистра
+	User string
+	From time.Time
+	To   time.Time
+	// Text — в памяти: подстрока текста человека или ответа без учёта
+	// регистра; в Postgres — слова с русской морфологией (PG.ListRequests).
+	Text   string
 	Before string // req: запросы раньше этого (страницы)
 	Limit  int
 }
@@ -476,9 +422,9 @@ func (ix *Index) Status() Status {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	s := Status{Receipts: ix.receipts, Requests: len(ix.entries), NotIntact: ix.notIntact, Last: ix.last, Read: ix.read,
-		Problems: append([]Problem(nil), ix.problems...)}
+		Problems: append([]Problem(nil), ix.problems...), Store: "memory"}
 	for _, f := range ix.files {
-		s.Files = append(s.Files, f.path)
+		s.Files = append(s.Files, f.Path)
 	}
 	return s
 }
@@ -504,6 +450,7 @@ func (ix *Index) Detail(req string) (Detail, bool) {
 		var b requestBody
 		_ = json.Unmarshal(r.Body, &b)
 		d.Prompt = b.Prompt
+		d.Text = personText(b.Prompt)
 	}
 	if d.Answered {
 		if r, err := readAt(d.respAt); err != nil {
@@ -593,4 +540,21 @@ func clip(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// Source — откуда страница берёт запросы: из памяти (Index) или из
+// Postgres (PG). Ошибка — только у базы: память не отказывает.
+type Source interface {
+	ListRequests(q Query) ([]Entry, error)
+	ListUsers() ([]UserStats, error)
+	Summary() (Status, error)
+	Open(req string) (Detail, bool, error)
+}
+
+func (ix *Index) ListRequests(q Query) ([]Entry, error) { return ix.Requests(q), nil }
+func (ix *Index) ListUsers() ([]UserStats, error)       { return ix.Users(), nil }
+func (ix *Index) Summary() (Status, error)              { return ix.Status(), nil }
+func (ix *Index) Open(req string) (Detail, bool, error) {
+	d, ok := ix.Detail(req)
+	return d, ok, nil
 }

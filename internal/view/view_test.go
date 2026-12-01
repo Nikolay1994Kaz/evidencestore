@@ -289,3 +289,49 @@ func TestPageHidesWhatIsHidden(t *testing.T) {
 		}
 	}
 }
+
+// Файл узнаётся по номеру в системе и по началу: номер удалённого файла,
+// доставшийся новому, — новый файл, он читается с начала.
+func TestMatchKnowsAFileByIDAndStart(t *testing.T) {
+	files := []*fileState{{ID: "u1-2", Head: "aa", Path: "gate.jsonl.1", Off: 500}, {ID: "u1-3", Head: "", Path: "gate.jsonl", Off: 0}}
+	if s := match(files, "u1-2", "aa"); s != files[0] || s.Off != 500 {
+		t.Fatalf("the same file: %+v", s)
+	}
+	if s := match(files, "u1-3", "bb"); s != files[1] || s.Head != "bb" || s.Off != 0 {
+		t.Fatalf("the first line has come: %+v", s)
+	}
+	if s := match(files, "u1-2", "cc"); s != files[0] || s.Off != 0 || s.Head != "cc" {
+		t.Fatalf("the number of a removed file given to a new one: %+v", s)
+	}
+	if s := match(files, "u1-9", "aa"); s != nil {
+		t.Fatalf("a new file: %+v", s)
+	}
+}
+
+// Копия файла квитанций рядом: её строки — повторы, они не целы, но в список
+// и в счёт второй раз не идут.
+func TestIndexCopyOfTheFileIsNotCountedTwice(t *testing.T) {
+	g := newGate(t)
+	g.ask("ivanov", "первый", "1")
+	g.ask("ivanov", "второй", "2")
+	ix := g.index(g.path + "*")
+	data, err := os.ReadFile(g.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(g.path+".copy", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ix.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if st := ix.Status(); st.Receipts != 8 || st.Requests != 2 || st.NotIntact != 4 {
+		t.Fatalf("status: %+v", st)
+	}
+	if u := ix.Users(); len(u) != 1 || u[0].Requests != 2 || u[0].TokensIn != 20 {
+		t.Fatalf("users: %+v", u)
+	}
+	if rows := ix.Requests(Query{}); len(rows) != 2 || !rows[0].Intact || !rows[1].Intact {
+		t.Fatalf("rows: %+v", rows)
+	}
+}

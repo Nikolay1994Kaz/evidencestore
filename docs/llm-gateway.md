@@ -233,7 +233,38 @@ One session of that employee is the receipts with its `session` in the body.
 - The page: the employees with their requests, tokens and last activity; the requests, newest first, filtered by employee, by dates and by words of the question or the answer; for each one the question as the person typed it, the answer, the tools the model asked for, tokens and time. The blocks Claude Code and Codex add to the person's text are hidden; the whole text the gateway recorded is one click away. A receipt that is not intact is marked.
 - The API, with `Authorization: Bearer <token>`: `GET /api/status`, `/api/users`, `/api/requests?user=&from=&to=&q=&before=&limit=`, `/api/requests/{req}`.
 
-What it shows and what it does not. A receipt changed in the file, or taken out of the middle of the chain, is marked: its signature or its link fails against the gateway's key. A file cut at its end, or rewritten by someone who holds the gateway's private key, does not show here: that is what the store and its time-stamps are for. Key periods (`not_after`) are not checked here; the store checks them. The list keeps the latest 200,000 requests (`max_entries`) and the first 1 KB of each text in memory; the whole text is read from the file when a request is opened. Measured: 52,000 receipts read in 9 s, 74 MB of memory.
+What it shows and what it does not. A receipt changed in the file, or taken out of the middle of the chain, is marked: its signature or its link fails against the gateway's key. A file cut at its end, or rewritten by someone who holds the gateway's private key, does not show here: that is what the store and its time-stamps are for. Key periods (`not_after`) are not checked here; the store checks them. In memory, the list keeps the latest 200,000 requests (`max_entries`) and the first 1 KB of each text; the whole text is read from the file when a request is opened. Measured: 52,000 receipts read in 9 s, 74 MB of memory.
+
+### The list in Postgres
+
+Without `postgres` the list is in memory. With it, the list is in the database: months of history instead of the latest 200,000 requests, search by the words of the whole question and answer with Russian morphology («договор» finds «договора»; a phrase in quotes, `-word` to leave out), reports in SQL, and a restart goes on from where it stopped instead of reading every file again.
+
+```json
+"postgres": "host=db01 port=5432 user=esview dbname=esview sslmode=verify-full sslrootcert=ca.pem",
+"keep_days": 365
+```
+
+- The password goes in the string (`password=`) or in `PGPASSWORD`. Outside a loopback address and a unix socket, only with `sslmode=verify-full` (or `require`): what employees asked goes to the database.
+- On first start `esview` creates its tables in schema `esview`: its role needs CREATE on the database, or the schema made for it (`CREATE SCHEMA esview AUTHORIZATION esview`).
+- `keep_days`: requests older than that leave the database, once an hour; 0 keeps everything. The totals per employee are for all time.
+- The database is a copy for reading, not evidence. It holds the gateway's signed receipts themselves. What the page shows is rebuilt from them after checking the signature with the gateway's key, and the columns for search and reports are checked against them: a row or a receipt changed in the database is marked, and the page shows what the receipt says. A row deleted from the database does not show here; completeness is the store's.
+- A piece of a file, the place in it, the totals and the chains' state go in one transaction: after a restart or a dropped connection nothing is lost and nothing is counted twice. While the database is down, the page answers 503 and the receipts wait in the gateway's files.
+- Reports: `esview.requests` has a row per request (`user_name`, `asked_at`, `model`, `question`, `answer`, `status`, `error`, `tokens_in`, `tokens_out`, `ms`, `tool_uses`…), and `esview.users` and `esview.user_models` hold the totals per employee. The columns `request` and `response` are the signed receipts, which check against the gateway's key without `esview`. For a BI tool, a role that only reads:
+
+  ```sql
+  CREATE ROLE reports LOGIN PASSWORD '…';
+  GRANT USAGE ON SCHEMA esview TO reports;
+  GRANT SELECT ON esview.requests, esview.users, esview.user_models TO reports;
+  ```
+- This is one more copy of everything employees asked: a separate role, TLS and `keep_days` are a must, not an option.
+- Measured on the same 52,000 receipts (PostgreSQL 16 on the same machine):
+  - first read into the database: 16 s;
+  - `esview` memory: 16 MB;
+  - database size: 96 MB (the texts in that run are short);
+  - a page of 100 requests: 40 ms, with the 200 signatures checked;
+  - search: 50–110 ms;
+  - totals per employee: 5 ms;
+  - restart: 10 ms, nothing read again.
 
 ## The receipts
 

@@ -26,7 +26,14 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      # Postgres для живых тестов списка esview (ESVIEW_TEST_DSN): он есть на
+      # образе ubuntu-24.04, служба выключена.
+      - run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE esview LOGIN PASSWORD 'esview'" -c "CREATE DATABASE esview OWNER esview"
       - run: go build ./... && go vet ./... && go test -race ./...
+        env:
+          ESVIEW_TEST_DSN: host=127.0.0.1 port=5432 user=esview password=esview dbname=esview
       # esverify и esreceipt выпускаются и не для Linux: сборка выпуска не
       # должна впервые упасть на теге (так было перед v0.6.0).
       - run: >-

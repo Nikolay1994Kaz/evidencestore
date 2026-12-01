@@ -2,6 +2,8 @@
 // у моделей и что получил, по квитанциям шлюза esgate. Читает файлы
 // квитанций шлюза по мере записи и сверяет их подписи и цепочку открытым
 // ключом шлюза: ни хранилище, ни его ключи, ни закрытый ключ шлюза не нужны.
+// Список — в памяти или, с "postgres" в настройках, в базе: история без
+// предела памяти, поиск по всему тексту, отчёты SQL-ом (DECISIONS, п. 56).
 //
 //	esview -config view.json
 //	esview -new-token     новый токен доступа и его хэш для настроек
@@ -25,6 +27,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/view"
 )
@@ -50,8 +53,18 @@ type Config struct {
 	// Log — журнал esview; пусто — stderr (у службы Windows — esview.log
 	// рядом с настройками).
 	Log string `json:"log"`
-	// MaxEntries — сколько последних запросов держать в списке.
+	// MaxEntries — сколько последних запросов держать в списке в памяти.
 	MaxEntries int `json:"max_entries"`
+	// Postgres — строка подключения к базе (как у escollect: host, port,
+	// user, password, dbname, sslmode, sslrootcert): список — в ней, а не в
+	// памяти. Пароля в строке нет — берётся PGPASSWORD. Не на петле и не
+	// через сокет — только с sslmode require или verify-full: в базу идут
+	// тексты сотрудников.
+	Postgres string `json:"postgres"`
+	// KeepDays — сколько дней база держит запросы; 0 — всегда.
+	KeepDays int `json:"keep_days"`
+
+	db pgwire.Config
 }
 
 func main() {
@@ -87,15 +100,26 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	ix, err := view.New(view.Config{Files: cfg.Receipts, Keys: keys, MaxEntries: cfg.MaxEntries})
+	var list lister
+	if cfg.Postgres != "" {
+		pg, err := view.NewPG(view.PGConfig{Files: cfg.Receipts, Keys: keys, DB: cfg.db, KeepDays: cfg.KeepDays, Log: log})
+		if err != nil {
+			fail(err)
+		}
+		defer pg.Close()
+		list = pg
+	} else {
+		ix, err := view.New(view.Config{Files: cfg.Receipts, Keys: keys, MaxEntries: cfg.MaxEntries})
+		if err != nil {
+			fail(err)
+		}
+		list = ix
+	}
+	srv, err := view.NewServer(list, cfg.TokenSHA256, log)
 	if err != nil {
 		fail(err)
 	}
-	srv, err := view.NewServer(ix, cfg.TokenSHA256, log)
-	if err != nil {
-		fail(err)
-	}
-	run := func(ctx context.Context) error { return serve(ctx, cfg, ix, srv, log) }
+	run := func(ctx context.Context) error { return serve(ctx, cfg, list, srv, log) }
 	if service {
 		err = runService(run)
 	} else {
@@ -109,17 +133,36 @@ func main() {
 	}
 }
 
+// lister — список запросов: в памяти (view.Index) или в базе (view.PG).
+type lister interface {
+	view.Source
+	Poll() error
+}
+
 // serve отдаёт страницу и API, пока ctx жив, и читает квитанции: сразу всё
 // (страница открывается и до конца первого чтения, сводка показывает, сколько
-// прочитано), потом раз в 2 с новое.
-func serve(ctx context.Context, cfg *Config, ix *view.Index, h http.Handler, log *slog.Logger) error {
+// прочитано), потом раз в 2 с новое. Ошибка чтения — в журнал, когда она
+// новая (база недоступна час — одна строка, а не тысяча), и строка о том,
+// что чтение пошло снова.
+func serve(ctx context.Context, cfg *Config, list lister, h http.Handler, log *slog.Logger) error {
 	go func() {
-		start := time.Now()
-		if err := ix.Poll(); err != nil {
-			log.Warn("reading the receipts", "err", err)
+		var last string
+		poll := func() {
+			err := list.Poll()
+			switch {
+			case err != nil && err.Error() != last:
+				log.Warn("reading the receipts", "err", err)
+				last = err.Error()
+			case err == nil && last != "":
+				log.Info("the receipts are read again")
+				last = ""
+			}
 		}
-		st := ix.Status()
-		log.Info("receipts read", "files", len(st.Files), "receipts", st.Receipts, "requests", st.Requests, "not_intact", st.NotIntact, "took", time.Since(start).Round(time.Millisecond))
+		start := time.Now()
+		poll()
+		if st, err := list.Summary(); err == nil {
+			log.Info("receipts read", "store", st.Store, "files", len(st.Files), "receipts", st.Receipts, "requests", st.Requests, "not_intact", st.NotIntact, "took", time.Since(start).Round(time.Millisecond))
+		}
 		t := time.NewTicker(2 * time.Second)
 		defer t.Stop()
 		for {
@@ -127,9 +170,7 @@ func serve(ctx context.Context, cfg *Config, ix *view.Index, h http.Handler, log
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if err := ix.Poll(); err != nil {
-					log.Warn("reading the receipts", "err", err)
-				}
+				poll()
 			}
 		}
 	}()
@@ -211,6 +252,27 @@ func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 		if keys, err = gateway.ParseKeySet(entries); err != nil {
 			errs = append(errs, fmt.Errorf("gateway keys: %w", err))
 		}
+	}
+	switch {
+	case c.Postgres == "" && c.KeepDays != 0:
+		errs = append(errs, errors.New("keep_days is for the list in postgres; in memory the list keeps max_entries"))
+	case c.Postgres == "":
+	case c.MaxEntries != 0:
+		errs = append(errs, errors.New("max_entries is for the list in memory; in postgres the list keeps keep_days"))
+	case c.KeepDays < 0:
+		errs = append(errs, errors.New("keep_days: 0 (keep everything) or more"))
+	default:
+		db, err := pgwire.ParseDSN(c.Postgres)
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("postgres: %w", err))
+		case db.Network != "unix" && !loopback(db.Host) && db.SSLMode == "disable":
+			errs = append(errs, fmt.Errorf("postgres: %s is not a loopback address: what employees asked goes to the database, so it needs sslmode=verify-full (or require)", db.Host))
+		}
+		if db.SSLRootCert != "" && !filepath.IsAbs(db.SSLRootCert) {
+			db.SSLRootCert = filepath.Join(dir, db.SSLRootCert)
+		}
+		c.db = db
 	}
 	if len(errs) > 0 {
 		return nil, nil, fmt.Errorf("%s: %w", path, errors.Join(errs...))

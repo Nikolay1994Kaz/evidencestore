@@ -1,0 +1,188 @@
+package view
+
+// Общее для списка в памяти (Index) и в Postgres (PG): как узнать файл
+// квитанций, как сверить строку и как собрать из квитанций строку списка.
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+)
+
+// headLen — сколько байт начала файла узнают его вместе с номером файла в
+// системе: первая строка квитанции (до перевода строки, но не длиннее).
+// В первых килобайтах строки — шлюз, seq, prev и время: у другого файла
+// они другие.
+const headLen = 4 << 10
+
+// fileState — файл квитанций и сколько из него прочитано. Файл узнаётся по
+// номеру в системе (ID: inode или номер файла NTFS), поэтому переименованный
+// при повороте файл второй раз не читается; и по началу (Head): номер
+// удалённого файла система отдаёт новому, а начало у нового другое.
+type fileState struct {
+	ID   string
+	Head string // SHA-256 начала первой строки; "" — целой строки ещё нет
+	Path string
+	Off  int64
+}
+
+// openReceipts открывает файл квитанций и узнаёт его.
+func openReceipts(path string) (f *os.File, id, head string, size int64, err error) {
+	f, err = os.Open(path)
+	if err != nil {
+		return nil, "", "", 0, err
+	}
+	st, err := f.Stat()
+	if err == nil {
+		id, err = fileID(f, st)
+	}
+	if err == nil {
+		head, err = headOf(f, st.Size())
+	}
+	if err != nil {
+		f.Close()
+		return nil, "", "", 0, fmt.Errorf("%s: %w", path, err)
+	}
+	return f, id, head, st.Size(), nil
+}
+
+// headOf — SHA-256 первой строки файла, но не больше headLen байт; "" —
+// строка короче headLen и ещё без перевода строки.
+func headOf(f *os.File, size int64) (string, error) {
+	buf := make([]byte, min(size, headLen))
+	n, err := f.ReadAt(buf, 0)
+	if n < len(buf) {
+		return "", fmt.Errorf("reading the start of the file: %w", err)
+	}
+	if i := bytes.IndexByte(buf, '\n'); i >= 0 {
+		buf = buf[:i]
+	} else if len(buf) < headLen {
+		return "", nil
+	}
+	h := sha256.Sum256(buf)
+	return hex.EncodeToString(h[:]), nil
+}
+
+// match — известный файл с номером id; nil — файл новый. Начало другое —
+// номер достался новому файлу: читать его с начала.
+func match(files []*fileState, id, head string) *fileState {
+	for _, s := range files {
+		if s.ID != id {
+			continue
+		}
+		if s.Head != head {
+			if s.Head != "" && head != "" {
+				s.Off = 0
+			}
+			s.Head = head
+		}
+		return s
+	}
+	return nil
+}
+
+// listFiles — файлы по маскам, от старых к новым (по времени изменения),
+// чтобы цепочка шла по порядку.
+func listFiles(patterns []string) ([]string, error) {
+	seen := map[string]bool{}
+	type fi struct {
+		path string
+		mod  time.Time
+	}
+	var all []fi
+	for _, pat := range patterns {
+		matches, err := filepath.Glob(pat)
+		if err != nil {
+			return nil, fmt.Errorf("view: %s: %w", pat, err)
+		}
+		for _, m := range matches {
+			if seen[m] {
+				continue
+			}
+			seen[m] = true
+			st, err := os.Stat(m)
+			if err != nil || !st.Mode().IsRegular() {
+				continue
+			}
+			all = append(all, fi{m, st.ModTime()})
+		}
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].mod.Before(all[j].mod) })
+	out := make([]string, len(all))
+	for i, f := range all {
+		out[i] = f.path
+	}
+	return out, nil
+}
+
+// checked — строка квитанции после сверки подписи и цепочки.
+type checked struct {
+	r       gateway.Receipt
+	v       gateway.Verdict
+	parsed  bool // строка — квитанция шлюза
+	intact  bool
+	problem string
+}
+
+func check(t *gateway.ReceiptTracker, line []byte) checked {
+	v := t.Check(line, time.Time{})
+	r, err := gateway.ParseReceipt(line)
+	c := checked{r: r, v: v, parsed: err == nil}
+	c.intact = v.Clean() && v.Signature == gateway.SigValid && err == nil
+	if !c.intact {
+		c.problem = describe(v, err)
+	}
+	return c
+}
+
+// requestOf, responseOf — тело квитанции запроса или ответа.
+func requestOf(r gateway.Receipt) (requestBody, bool) {
+	var b requestBody
+	if r.Step != stepRequest || json.Unmarshal(r.Body, &b) != nil || b.Req == "" {
+		return requestBody{}, false
+	}
+	return b, true
+}
+
+func responseOf(r gateway.Receipt) (responseBody, bool) {
+	var b responseBody
+	if r.Step != stepResponse || json.Unmarshal(r.Body, &b) != nil || b.Req == "" {
+		return responseBody{}, false
+	}
+	return b, true
+}
+
+// setRequest — поля запроса из его квитанции, тексты целиком.
+func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
+	text := personText(b.Prompt)
+	e.Req, e.User, e.Gateway, e.Time = b.Req, r.Action, r.Gateway, r.Time
+	e.API, e.Path, e.Model, e.Session, e.Class = b.API, b.Path, b.Model, b.Session, b.Class
+	e.Text, e.TextLen, e.PromptCut = text, len(text), b.PromptCut
+	e.Messages, e.Unparsed, e.Encoding = b.Messages, b.Unparsed, b.Encoding
+	e.ToolResults = 0
+	if b.ToolResults != nil {
+		e.ToolResults = b.ToolResults.N
+	}
+}
+
+// setResponse — поля ответа из его квитанции, текст целиком.
+func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {
+	e.Answered, e.AnswerTime, e.Status, e.Error = true, r.Time, b.Status, b.Error
+	e.Answer, e.AnswerLen = b.Answer, len(b.Answer)
+	e.ToolUses, e.Stop, e.Millis, e.Complete = b.ToolUses, b.Stop, b.Millis, b.Complete
+	e.TokensIn, e.TokensOut = 0, 0
+	if b.Usage != nil {
+		e.TokensIn, e.TokensOut = b.Usage.In, b.Usage.Out
+	}
+}
+
+// failed — запрос кончился ошибкой: так считает сводка по сотрудникам.
+func failed(b responseBody) bool { return b.Error != "" || b.Status >= 400 }

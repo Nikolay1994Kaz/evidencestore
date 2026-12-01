@@ -1,6 +1,6 @@
 package view
 
-// HTTP руководителя: страница и API над индексом. Данные — только тому,
+// HTTP руководителя: страница и API над списком (Source). Данные — только тому,
 // у кого токен доступа (заголовок Authorization: Bearer); сама страница —
 // без токена: она его спрашивает и держит в sessionStorage вкладки.
 
@@ -26,7 +26,7 @@ var ui embed.FS
 
 // Server — страница и API.
 type Server struct {
-	ix    *Index
+	src   Source
 	token [sha256.Size]byte
 	log   *slog.Logger
 	mux   *http.ServeMux
@@ -44,21 +44,27 @@ func NewToken() (token, sum string, err error) {
 	return token, hex.EncodeToString(h[:]), nil
 }
 
-// NewServer — сервер над индексом; tokenSHA256 — SHA-256 токена (hex).
-func NewServer(ix *Index, tokenSHA256 string, log *slog.Logger) (*Server, error) {
+// NewServer — сервер над списком src; tokenSHA256 — SHA-256 токена (hex).
+func NewServer(src Source, tokenSHA256 string, log *slog.Logger) (*Server, error) {
 	h, err := hex.DecodeString(strings.TrimSpace(tokenSHA256))
 	if err != nil || len(h) != sha256.Size {
 		return nil, errors.New("view: token_sha256 must be 64 hex characters (esview -new-token prints one)")
 	}
-	s := &Server{ix: ix, log: log, mux: http.NewServeMux()}
+	s := &Server{src: src, log: log, mux: http.NewServeMux()}
 	copy(s.token[:], h)
 	static, err := fs.Sub(ui, "ui")
 	if err != nil {
 		return nil, err
 	}
 	s.mux.Handle("GET /", http.FileServerFS(static))
-	s.mux.HandleFunc("GET /api/status", s.auth(func(w http.ResponseWriter, r *http.Request) { s.json(w, s.ix.Status()) }))
-	s.mux.HandleFunc("GET /api/users", s.auth(func(w http.ResponseWriter, r *http.Request) { s.json(w, s.ix.Users()) }))
+	s.mux.HandleFunc("GET /api/status", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		st, err := s.src.Summary()
+		s.answer(w, st, err)
+	}))
+	s.mux.HandleFunc("GET /api/users", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		users, err := s.src.ListUsers()
+		s.answer(w, users, err)
+	}))
 	s.mux.HandleFunc("GET /api/requests", s.auth(s.requests))
 	s.mux.HandleFunc("GET /api/requests/{req}", s.auth(s.detail))
 	return s, nil
@@ -106,11 +112,16 @@ func (s *Server) requests(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.json(w, s.ix.Requests(q))
+	rows, err := s.src.ListRequests(q)
+	s.answer(w, rows, err)
 }
 
 func (s *Server) detail(w http.ResponseWriter, r *http.Request) {
-	d, ok := s.ix.Detail(r.PathValue("req"))
+	d, ok, err := s.src.Open(r.PathValue("req"))
+	if err != nil {
+		s.answer(w, nil, err)
+		return
+	}
 	if !ok {
 		s.fail(w, http.StatusNotFound, "no such request among those read")
 		return
@@ -135,6 +146,17 @@ func parseTime(s string, end bool) (time.Time, error) {
 		t = t.Add(24 * time.Hour)
 	}
 	return t, nil
+}
+
+// answer — v или, если список не ответил (база недоступна), 503: причина —
+// в журнал esview, наружу — без подробностей.
+func (s *Server) answer(w http.ResponseWriter, v any, err error) {
+	if err != nil {
+		s.log.Error("the list did not answer", "err", err)
+		s.fail(w, http.StatusServiceUnavailable, "the database is not available; the reason is in esview's log")
+		return
+	}
+	s.json(w, v)
 }
 
 func (s *Server) json(w http.ResponseWriter, v any) {

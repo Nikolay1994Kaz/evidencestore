@@ -41,3 +41,34 @@ func TestConfigChecks(t *testing.T) {
 		t.Fatalf("a good config: %v, %+v", err, cfg)
 	}
 }
+
+// Список в Postgres: в базу идут тексты сотрудников — не на петле и не через
+// сокет только с TLS; keep_days — только у базы, max_entries — только у
+// памяти; относительный sslrootcert — от каталога настроек.
+func TestConfigPostgres(t *testing.T) {
+	tok := strings.Repeat("a", 64)
+	base := `"listen":"127.0.0.1:8096","receipts":["r/gate.jsonl"],"gateway_key":"` + testKey + `","token_sha256":"` + tok + `"`
+	for name, c := range map[string]struct {
+		body, err string
+	}{
+		"plain connection to another host": {`{` + base + `,"postgres":"host=db01 user=esview dbname=esview"}`, "sslmode=verify-full"},
+		"keep_days without postgres":       {`{` + base + `,"keep_days":30}`, "keep_days is for the list in postgres"},
+		"max_entries with postgres":        {`{` + base + `,"postgres":"host=127.0.0.1 user=esview","max_entries":10}`, "max_entries is for the list in memory"},
+		"keep_days below zero":             {`{` + base + `,"postgres":"host=127.0.0.1 user=esview","keep_days":-1}`, "keep_days"},
+		"a bad connection string":          {`{` + base + `,"postgres":"host=127.0.0.1 user=esview colour=red"}`, "unknown connection parameter"},
+	} {
+		if _, _, err := loadConfig(writeConfig(t, c.body)); err == nil || !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s: %v, want an error naming %q", name, err, c.err)
+		}
+	}
+	for _, dsn := range []string{"host=127.0.0.1 user=esview", "host=/var/run/postgresql user=esview", "host=db01 user=esview sslmode=verify-full sslrootcert=ca.pem"} {
+		p := writeConfig(t, `{`+base+`,"postgres":"`+dsn+`","keep_days":365}`)
+		cfg, _, err := loadConfig(p)
+		if err != nil || cfg.KeepDays != 365 {
+			t.Fatalf("%s: %v", dsn, err)
+		}
+		if strings.Contains(dsn, "ca.pem") && cfg.db.SSLRootCert != filepath.Join(filepath.Dir(p), "ca.pem") {
+			t.Errorf("sslrootcert: %q", cfg.db.SSLRootCert)
+		}
+	}
+}

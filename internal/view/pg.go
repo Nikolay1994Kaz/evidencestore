@@ -1,0 +1,929 @@
+package view
+
+// Список в Postgres (DECISIONS, п. 56): история без предела памяти, поиск по
+// всему тексту с русской морфологией, перезапуск с места чтения, отчёты
+// SQL-ом. База — копия для чтения, а не доказательство. В ней лежат сами
+// подписанные строки квитанций, и то, что видит руководитель, собирается из
+// них после проверки подписи открытым ключом шлюза; столбцы для отбора и
+// отчётов сверяются с квитанциями. Строку, поправленную в базе, видно
+// (Problem). Чего база не покажет — строки, которую из неё удалили: полноту
+// доказывает хранилище.
+//
+// Пишет один поток (Poll): квитанции куском файла, место в файле, счётчики и
+// состояние цепочек — одной транзакцией, поэтому после перезапуска чтение
+// идёт с места, и ничего не считается дважды. Читают API несколько соединений.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
+)
+
+const (
+	// pgSchemaVersion — версия таблиц esview в базе.
+	pgSchemaVersion = 1
+	// pgChunk — сколько байт файла квитанций пишется одной транзакцией.
+	pgChunk = 4 << 20
+	// pgReaders — соединений для API.
+	pgReaders = 4
+	// pgKeepProblems — сколько последних сбоев целости держать в базе.
+	pgKeepProblems = 1000
+	// searchChars — сколько знаков вопроса и ответа идёт в поиск: tsvector не
+	// больше 1 МиБ.
+	searchChars = 256 << 10
+)
+
+// PGConfig — что читать, чем сверять и куда писать.
+type PGConfig struct {
+	Files []string
+	Keys  *gateway.KeySet
+	DB    pgwire.Config
+	// Schema — схема таблиц esview; "" — esview.
+	Schema string
+	// KeepDays — сколько дней держать запросы; 0 — всегда. Сводка по
+	// сотрудникам — за всё время.
+	KeepDays int
+	Now      func() time.Time
+	Log      *slog.Logger
+}
+
+// PG — список запросов в Postgres. Poll дочитывает файлы и пишет в базу.
+type PG struct {
+	cfg PGConfig
+	s   string // схема, в кавычках
+
+	pollMu  sync.Mutex // Poll — по одному
+	w       *pgwire.Conn
+	tracker *gateway.ReceiptTracker
+	files   []*fileState
+	pruned  time.Time
+
+	mu    sync.Mutex // то, что Summary берёт не из базы
+	read  time.Time
+	paths []string
+
+	idle  chan *pgwire.Conn
+	slots chan struct{}
+}
+
+// dbError — отказ базы: после него состояние чтения берётся из базы заново.
+type dbError struct{ err error }
+
+func (e dbError) Error() string { return "view: the database: " + e.err.Error() }
+func (e dbError) Unwrap() error { return e.err }
+
+// NewPG — список в базе. Соединяется при первом Poll: база может подняться
+// позже esview.
+func NewPG(cfg PGConfig) (*PG, error) {
+	if len(cfg.Files) == 0 {
+		return nil, errors.New("view: no receipts files")
+	}
+	if cfg.Keys == nil {
+		return nil, errors.New("view: no gateway key: without it the receipts' signatures are not checked")
+	}
+	if cfg.Schema == "" {
+		cfg.Schema = "esview"
+	}
+	if cfg.KeepDays < 0 {
+		return nil, errors.New("view: keep_days below zero")
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Log == nil {
+		cfg.Log = slog.New(slog.DiscardHandler)
+	}
+	return &PG{cfg: cfg, s: pgwire.Ident(cfg.Schema), idle: make(chan *pgwire.Conn, pgReaders), slots: make(chan struct{}, pgReaders)}, nil
+}
+
+// Close закрывает соединения.
+func (p *PG) Close() {
+	p.pollMu.Lock()
+	p.drop()
+	p.pollMu.Unlock()
+	for {
+		select {
+		case c := <-p.idle:
+			c.Close()
+			<-p.slots
+		default:
+			return
+		}
+	}
+}
+
+// dial — соединение с базой: свой путь поиска (только системный), предел
+// времени на команду.
+func (p *PG) dial(timeout string) (*pgwire.Conn, error) {
+	c := p.cfg.DB
+	c.Params = map[string]string{"search_path": "pg_catalog, pg_temp", "statement_timeout": timeout}
+	if c.AppName == "" {
+		c.AppName = "esview"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return pgwire.Dial(ctx, c)
+}
+
+// Poll дочитывает файлы квитанций в базу.
+func (p *PG) Poll() error {
+	p.pollMu.Lock()
+	defer p.pollMu.Unlock()
+	err := p.poll()
+	if errors.As(err, new(dbError)) {
+		p.drop()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.files != nil {
+		p.paths = p.paths[:0]
+		for _, f := range p.files {
+			p.paths = append(p.paths, f.Path)
+		}
+	}
+	if err == nil {
+		p.read = p.cfg.Now()
+	}
+	return err
+}
+
+func (p *PG) poll() error {
+	if err := p.open(); err != nil {
+		return err
+	}
+	paths, err := listFiles(p.cfg.Files)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, path := range paths {
+		err := p.pollFile(path)
+		if errors.As(err, new(dbError)) {
+			return err
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := p.prune(); err != nil {
+		return err
+	}
+	return errors.Join(errs...)
+}
+
+// open — соединение для записи, таблицы и состояние чтения из базы: место в
+// каждом файле и последняя квитанция каждой цепочки.
+func (p *PG) open() error {
+	if p.w != nil {
+		return nil
+	}
+	c, err := p.dial("300s")
+	if err != nil {
+		return dbError{err}
+	}
+	files, chains, err := p.setup(c)
+	if err != nil {
+		c.Close()
+		return dbError{err}
+	}
+	p.w, p.files = c, files
+	p.tracker = gateway.NewReceiptTracker(p.cfg.Keys)
+	for _, v := range chains {
+		p.tracker.Resume(v)
+	}
+	return nil
+}
+
+// drop — после отказа базы: в памяти не остаётся ничего, что база могла не
+// принять.
+func (p *PG) drop() {
+	if p.w != nil {
+		p.w.Close()
+	}
+	p.w, p.files, p.tracker = nil, nil, nil
+}
+
+func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
+	res, err := c.Query(fmt.Sprintf(schemaSQL, p.s, pgSchemaVersion, searchChars))
+	if err != nil {
+		return nil, nil, fmt.Errorf("creating the tables: %w", err)
+	}
+	last := res[len(res)-1]
+	if len(last.Rows) != 1 || last.Rows[0][0] == nil || *last.Rows[0][0] != strconv.Itoa(pgSchemaVersion) {
+		return nil, nil, fmt.Errorf("the tables in schema %s are not of version %d", p.cfg.Schema, pgSchemaVersion)
+	}
+	res, err = c.Query(fmt.Sprintf(`SELECT id, head, path, read_to FROM %[1]s.files; SELECT verdict::text FROM %[1]s.chains`, p.s))
+	if err != nil {
+		return nil, nil, err
+	}
+	var files []*fileState
+	for _, r := range res[0].Rows {
+		files = append(files, &fileState{ID: str(r[0]), Head: str(r[1]), Path: str(r[2]), Off: num(r[3])})
+	}
+	var chains []gateway.Verdict
+	for _, r := range res[1].Rows {
+		var v gateway.Verdict
+		if err := json.Unmarshal([]byte(str(r[0])), &v); err != nil {
+			return nil, nil, fmt.Errorf("a chain in %s.chains: %w", p.cfg.Schema, err)
+		}
+		chains = append(chains, v)
+	}
+	return files, chains, nil
+}
+
+// schemaSQL — таблицы esview. %[1]s — схема, %[2]d — версия, %[3]d —
+// сколько знаков вопроса и ответа идёт в поиск.
+const schemaSQL = `CREATE SCHEMA IF NOT EXISTS %[1]s;
+CREATE TABLE IF NOT EXISTS %[1]s.state (
+	one boolean PRIMARY KEY DEFAULT true CHECK (one),
+	version integer NOT NULL,
+	receipts bigint NOT NULL DEFAULT 0,
+	requests bigint NOT NULL DEFAULT 0,
+	not_intact bigint NOT NULL DEFAULT 0,
+	last_at timestamptz
+);
+INSERT INTO %[1]s.state (version) VALUES (%[2]d) ON CONFLICT (one) DO NOTHING;
+CREATE TABLE IF NOT EXISTS %[1]s.requests (
+	req text PRIMARY KEY,
+	user_name text NOT NULL,
+	asked_at timestamptz NOT NULL,
+	gateway text NOT NULL DEFAULT '',
+	api text NOT NULL DEFAULT '',
+	path text NOT NULL DEFAULT '',
+	model text NOT NULL DEFAULT '',
+	session text NOT NULL DEFAULT '',
+	class text NOT NULL DEFAULT '',
+	question text NOT NULL DEFAULT '',
+	question_len integer NOT NULL DEFAULT 0,
+	prompt_cut boolean NOT NULL DEFAULT false,
+	tool_results integer NOT NULL DEFAULT 0,
+	messages integer NOT NULL DEFAULT 0,
+	unparsed boolean NOT NULL DEFAULT false,
+	encoding text NOT NULL DEFAULT '',
+	answered boolean NOT NULL DEFAULT false,
+	answered_at timestamptz,
+	status integer NOT NULL DEFAULT 0,
+	error text NOT NULL DEFAULT '',
+	answer text NOT NULL DEFAULT '',
+	answer_len integer NOT NULL DEFAULT 0,
+	tool_uses text[] NOT NULL DEFAULT '{}',
+	stop text NOT NULL DEFAULT '',
+	tokens_in bigint NOT NULL DEFAULT 0,
+	tokens_out bigint NOT NULL DEFAULT 0,
+	ms bigint NOT NULL DEFAULT 0,
+	complete boolean NOT NULL DEFAULT false,
+	request text,
+	request_hash text,
+	request_problem text NOT NULL DEFAULT '',
+	response text,
+	response_hash text,
+	response_problem text NOT NULL DEFAULT '',
+	search tsvector GENERATED ALWAYS AS (to_tsvector('pg_catalog.russian'::regconfig, left(question, %[3]d) || ' ' || left(answer, %[3]d))) STORED
+);
+CREATE INDEX IF NOT EXISTS requests_asked ON %[1]s.requests (asked_at DESC, req DESC);
+CREATE INDEX IF NOT EXISTS requests_user ON %[1]s.requests (user_name, asked_at DESC, req DESC);
+CREATE INDEX IF NOT EXISTS requests_search ON %[1]s.requests USING gin (search);
+CREATE TABLE IF NOT EXISTS %[1]s.users (
+	user_name text PRIMARY KEY,
+	requests bigint NOT NULL DEFAULT 0,
+	errors bigint NOT NULL DEFAULT 0,
+	tokens_in bigint NOT NULL DEFAULT 0,
+	tokens_out bigint NOT NULL DEFAULT 0,
+	first_at timestamptz,
+	last_at timestamptz
+);
+CREATE TABLE IF NOT EXISTS %[1]s.user_models (
+	user_name text NOT NULL,
+	model text NOT NULL,
+	n bigint NOT NULL DEFAULT 0,
+	PRIMARY KEY (user_name, model)
+);
+CREATE TABLE IF NOT EXISTS %[1]s.files (
+	id text PRIMARY KEY,
+	head text NOT NULL DEFAULT '',
+	path text NOT NULL,
+	read_to bigint NOT NULL,
+	seen timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS %[1]s.chains (
+	gateway text PRIMARY KEY,
+	verdict jsonb NOT NULL
+);
+CREATE TABLE IF NOT EXISTS %[1]s.problems (
+	id bigserial PRIMARY KEY,
+	file text NOT NULL DEFAULT '',
+	seq bigint NOT NULL DEFAULT 0,
+	gateway text NOT NULL DEFAULT '',
+	seen timestamptz NOT NULL,
+	what text NOT NULL
+);
+SELECT version FROM %[1]s.state`
+
+// pollFile дочитывает один файл кусками по pgChunk: кусок — одна транзакция.
+func (p *PG) pollFile(path string) error {
+	f, id, head, size, err := openReceipts(path)
+	if err != nil {
+		return fmt.Errorf("view: %w", err)
+	}
+	defer f.Close()
+	st := match(p.files, id, head)
+	if st == nil {
+		st = &fileState{ID: id, Head: head}
+		p.files = append(p.files, st)
+	}
+	st.Path = path
+	if size < st.Off { // файл обрезан: дальше — с начала
+		st.Off = 0
+	}
+	for st.Off < size {
+		b := p.batch(path)
+		done, err := gateway.ReadLines(f, st.Off, min(size, st.Off+pgChunk), b.add)
+		if err == nil && done == st.Off && st.Off+pgChunk < size {
+			// Строка длиннее куска: до конца файла.
+			done, err = gateway.ReadLines(f, st.Off, size, b.add)
+		}
+		if err != nil {
+			return fmt.Errorf("view: %s: %w", path, err)
+		}
+		if done == st.Off {
+			return nil // дальше — строка без перевода строки: её дописывают
+		}
+		if err := p.flush(b, st, done); err != nil {
+			return err
+		}
+		st.Off = done
+	}
+	return nil
+}
+
+// pgRow — квитанция запроса или ответа для записи.
+type pgRow struct {
+	e       Entry
+	line    string
+	hash    string
+	problem string
+}
+
+// pgBatch — кусок файла для одной транзакции.
+type pgBatch struct {
+	p         *PG
+	path      string
+	reqs      []pgRow
+	resps     []pgRow
+	reqAt     map[string]int
+	respAt    map[string]int
+	receipts  int
+	notIntact int
+	problems  []Problem
+	chains    map[string]gateway.Verdict
+	last      time.Time
+}
+
+func (p *PG) batch(path string) *pgBatch {
+	return &pgBatch{p: p, path: path, reqAt: map[string]int{}, respAt: map[string]int{}, chains: map[string]gateway.Verdict{}}
+}
+
+// add — строка файла: сверка и запись в кусок. Цепочка сверяется здесь же,
+// по порядку строк, поэтому кусок, который база не приняла, читается заново
+// с новым состоянием цепочек из базы (drop).
+func (b *pgBatch) add(line []byte, _ int64, long bool) {
+	now := b.p.cfg.Now()
+	if long {
+		b.receipts++
+		b.notIntact++
+		b.problems = append(b.problems, Problem{File: b.path, Seen: now, What: longLine})
+		return
+	}
+	if len(bytes.TrimSpace(line)) == 0 {
+		return
+	}
+	c := check(b.p.tracker, line)
+	b.receipts++
+	if !c.intact {
+		b.notIntact++
+		b.problems = append(b.problems, Problem{File: b.path, Seq: c.v.Seq, Gateway: c.v.Writer, Seen: now, What: c.problem})
+	}
+	if gateway.MovesChain(c.v) {
+		b.chains[c.v.Writer] = c.v
+	}
+	if !c.parsed {
+		return
+	}
+	if c.r.Time.After(b.last) {
+		b.last = c.r.Time
+	}
+	row := pgRow{line: string(line), hash: c.r.Hash, problem: c.problem}
+	if rb, ok := requestOf(c.r); ok {
+		row.e.setRequest(c.r, rb)
+		put(&b.reqs, b.reqAt, row)
+	} else if sb, ok := responseOf(c.r); ok {
+		row.e.Req, row.e.User, row.e.Gateway, row.e.Time = sb.Req, c.r.Action, c.r.Gateway, c.r.Time
+		row.e.setResponse(c.r, sb)
+		put(&b.resps, b.respAt, row)
+	}
+}
+
+// put — в кусок одна квитанция на запрос: одна команда INSERT … ON CONFLICT
+// не трогает строку дважды. Копия той же квитанции не нужна вовсе.
+func put(rows *[]pgRow, at map[string]int, row pgRow) {
+	if i, ok := at[row.e.Req]; ok {
+		if (*rows)[i].hash != row.hash {
+			(*rows)[i] = row
+		}
+		return
+	}
+	at[row.e.Req] = len(*rows)
+	*rows = append(*rows, row)
+}
+
+// flush пишет кусок одной транзакцией, одним обращением к базе: квитанции,
+// сводку по сотрудникам, счётчики, сбои, состояние цепочек и место в файле.
+// Квитанция, которая уже лежит в строке (тот же хэш), не пишется и не
+// считается второй раз.
+func (p *PG) flush(b *pgBatch, st *fileState, done int64) error {
+	var q strings.Builder
+	q.WriteString("BEGIN;\n")
+	if len(b.reqs) > 0 {
+		p.requestsSQL(&q, b.reqs)
+	}
+	if len(b.resps) > 0 {
+		p.responsesSQL(&q, b.resps)
+	}
+	fmt.Fprintf(&q, "UPDATE %s.state SET receipts = receipts + %d, not_intact = not_intact + %d, last_at = GREATEST(last_at, %s);\n",
+		p.s, b.receipts, b.notIntact, ts(b.last))
+	if len(b.problems) > 0 {
+		fmt.Fprintf(&q, "INSERT INTO %s.problems (file, seq, gateway, seen, what) VALUES ", p.s)
+		for i, pr := range b.problems {
+			if i > 0 {
+				q.WriteString(",\n")
+			}
+			fmt.Fprintf(&q, "(%s, %d, %s, %s, %s)", lit(pr.File), pr.Seq, lit(pr.Gateway), ts(pr.Seen), lit(pr.What))
+		}
+		fmt.Fprintf(&q, ";\nDELETE FROM %[1]s.problems WHERE id <= (SELECT max(id) FROM %[1]s.problems) - %[2]d;\n", p.s, pgKeepProblems)
+	}
+	if len(b.chains) > 0 {
+		fmt.Fprintf(&q, "INSERT INTO %s.chains (gateway, verdict) VALUES ", p.s)
+		i := 0
+		for gw, v := range b.chains {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				return err
+			}
+			if i > 0 {
+				q.WriteString(", ")
+			}
+			fmt.Fprintf(&q, "(%s, %s::jsonb)", lit(gw), lit(string(raw)))
+			i++
+		}
+		q.WriteString(" ON CONFLICT (gateway) DO UPDATE SET verdict = EXCLUDED.verdict;\n")
+	}
+	fmt.Fprintf(&q, `INSERT INTO %s.files (id, head, path, read_to, seen) VALUES (%s, %s, %s, %d, %s)
+ON CONFLICT (id) DO UPDATE SET head = EXCLUDED.head, path = EXCLUDED.path, read_to = EXCLUDED.read_to, seen = EXCLUDED.seen;
+COMMIT;`, p.s, lit(st.ID), lit(st.Head), lit(st.Path), done, ts(p.cfg.Now()))
+	if _, err := p.w.Query(q.String()); err != nil {
+		if p.w.TxStatus() != 'I' {
+			_, _ = p.w.Query("ROLLBACK")
+		}
+		return dbError{err}
+	}
+	return nil
+}
+
+// requestsSQL — квитанции запросов, сводка по сотрудникам и моделям.
+func (p *PG) requestsSQL(q *strings.Builder, rows []pgRow) {
+	fmt.Fprintf(q, `WITH up AS (
+INSERT INTO %s.requests AS t (req, user_name, asked_at, gateway, api, path, model, session, class, question, question_len, prompt_cut,
+	tool_results, messages, unparsed, encoding, request, request_hash, request_problem)
+VALUES `, p.s)
+	for i, r := range rows {
+		if i > 0 {
+			q.WriteString(",\n")
+		}
+		e := r.e
+		fmt.Fprintf(q, "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %t, %d, %d, %t, %s, %s, %s, %s)",
+			lit(e.Req), lit(e.User), ts(e.Time), lit(e.Gateway), lit(e.API), lit(e.Path), lit(e.Model), lit(e.Session), lit(e.Class),
+			lit(e.Text), e.TextLen, e.PromptCut, e.ToolResults, e.Messages, e.Unparsed, lit(e.Encoding), lit(r.line), lit(r.hash), lit(r.problem))
+	}
+	fmt.Fprintf(q, `
+ON CONFLICT (req) DO UPDATE SET user_name = EXCLUDED.user_name, asked_at = EXCLUDED.asked_at, gateway = EXCLUDED.gateway,
+	api = EXCLUDED.api, path = EXCLUDED.path, model = EXCLUDED.model, session = EXCLUDED.session, class = EXCLUDED.class,
+	question = EXCLUDED.question, question_len = EXCLUDED.question_len, prompt_cut = EXCLUDED.prompt_cut,
+	tool_results = EXCLUDED.tool_results, messages = EXCLUDED.messages, unparsed = EXCLUDED.unparsed, encoding = EXCLUDED.encoding,
+	request = EXCLUDED.request, request_hash = EXCLUDED.request_hash, request_problem = EXCLUDED.request_problem
+WHERE t.request_hash IS DISTINCT FROM EXCLUDED.request_hash
+RETURNING t.user_name, t.asked_at, t.model, (t.xmax = 0) AS inserted
+), us AS (
+INSERT INTO %[1]s.users AS u (user_name, requests, first_at, last_at)
+SELECT user_name, count(*), min(asked_at), max(asked_at) FROM up GROUP BY user_name
+ON CONFLICT (user_name) DO UPDATE SET requests = u.requests + EXCLUDED.requests,
+	first_at = LEAST(u.first_at, EXCLUDED.first_at), last_at = GREATEST(u.last_at, EXCLUDED.last_at)
+), um AS (
+INSERT INTO %[1]s.user_models AS m (user_name, model, n)
+SELECT user_name, model, count(*) FROM up WHERE model <> '' GROUP BY user_name, model
+ON CONFLICT (user_name, model) DO UPDATE SET n = m.n + EXCLUDED.n
+)
+UPDATE %[1]s.state SET requests = requests + (SELECT count(*) FROM up WHERE inserted);
+`, p.s)
+}
+
+// responsesSQL — квитанции ответов. Ответ без прочитанного запроса — своя
+// строка: сотрудник и время — из квитанции ответа.
+func (p *PG) responsesSQL(q *strings.Builder, rows []pgRow) {
+	fmt.Fprintf(q, `WITH up AS (
+INSERT INTO %s.requests AS t (req, user_name, asked_at, gateway, answered, answered_at, status, error, answer, answer_len, tool_uses,
+	stop, tokens_in, tokens_out, ms, complete, response, response_hash, response_problem)
+VALUES `, p.s)
+	for i, r := range rows {
+		if i > 0 {
+			q.WriteString(",\n")
+		}
+		e := r.e
+		fmt.Fprintf(q, "(%s, %s, %s, %s, true, %s, %d, %s, %s, %d, %s, %s, %d, %d, %d, %t, %s, %s, %s)",
+			lit(e.Req), lit(e.User), ts(e.Time), lit(e.Gateway), ts(e.AnswerTime), e.Status, lit(e.Error), lit(e.Answer), e.AnswerLen,
+			textArray(e.ToolUses), lit(e.Stop), e.TokensIn, e.TokensOut, e.Millis, e.Complete, lit(r.line), lit(r.hash), lit(r.problem))
+	}
+	fmt.Fprintf(q, `
+ON CONFLICT (req) DO UPDATE SET answered = true, answered_at = EXCLUDED.answered_at, status = EXCLUDED.status, error = EXCLUDED.error,
+	answer = EXCLUDED.answer, answer_len = EXCLUDED.answer_len, tool_uses = EXCLUDED.tool_uses, stop = EXCLUDED.stop,
+	tokens_in = EXCLUDED.tokens_in, tokens_out = EXCLUDED.tokens_out, ms = EXCLUDED.ms, complete = EXCLUDED.complete,
+	response = EXCLUDED.response, response_hash = EXCLUDED.response_hash, response_problem = EXCLUDED.response_problem
+WHERE t.response_hash IS DISTINCT FROM EXCLUDED.response_hash
+RETURNING t.user_name, t.answered_at, t.tokens_in, t.tokens_out, (t.error <> '' OR t.status >= 400) AS failed, (t.xmax = 0) AS inserted
+), us AS (
+INSERT INTO %[1]s.users AS u (user_name, errors, tokens_in, tokens_out, first_at, last_at)
+SELECT user_name, count(*) FILTER (WHERE failed), sum(tokens_in), sum(tokens_out), min(answered_at), max(answered_at) FROM up GROUP BY user_name
+ON CONFLICT (user_name) DO UPDATE SET errors = u.errors + EXCLUDED.errors, tokens_in = u.tokens_in + EXCLUDED.tokens_in,
+	tokens_out = u.tokens_out + EXCLUDED.tokens_out, first_at = LEAST(u.first_at, EXCLUDED.first_at), last_at = GREATEST(u.last_at, EXCLUDED.last_at)
+)
+UPDATE %[1]s.state SET requests = requests + (SELECT count(*) FROM up WHERE inserted);
+`, p.s)
+}
+
+// prune — запросы старше keep_days уходят из базы, раз в час, по 5000 за
+// команду.
+func (p *PG) prune() error {
+	now := p.cfg.Now()
+	if p.cfg.KeepDays == 0 || now.Sub(p.pruned) < time.Hour {
+		return nil
+	}
+	cut := ts(now.Add(-time.Duration(p.cfg.KeepDays) * 24 * time.Hour))
+	for {
+		res, err := p.w.Query(fmt.Sprintf(`WITH d AS (
+DELETE FROM %[1]s.requests WHERE req IN (SELECT req FROM %[1]s.requests WHERE asked_at < %[2]s ORDER BY asked_at LIMIT 5000) RETURNING 1)
+UPDATE %[1]s.state SET requests = requests - (SELECT count(*) FROM d) RETURNING (SELECT count(*) FROM d)`, p.s, cut))
+		if err != nil {
+			return dbError{err}
+		}
+		if len(res) != 1 || len(res[0].Rows) != 1 || num(res[0].Rows[0][0]) == 0 {
+			break
+		}
+	}
+	if _, err := p.w.Query(fmt.Sprintf("DELETE FROM %s.problems WHERE seen < %s", p.s, cut)); err != nil {
+		return dbError{err}
+	}
+	p.pruned = now
+	return nil
+}
+
+// Чтение для API: соединения из запаса, не больше pgReaders.
+
+// reader — соединение из запаса (pooled) или новое.
+func (p *PG) reader() (c *pgwire.Conn, pooled bool, err error) {
+	select {
+	case c := <-p.idle:
+		return c, true, nil
+	default:
+	}
+	select {
+	case c := <-p.idle:
+		return c, true, nil
+	case p.slots <- struct{}{}:
+		c, err := p.dial("15s")
+		if err != nil {
+			<-p.slots
+			return nil, false, err
+		}
+		return c, false, nil
+	case <-time.After(30 * time.Second):
+		return nil, false, errors.New("view: all database connections are busy")
+	}
+}
+
+// query — команды на соединении из запаса. Соединение после ошибки базы
+// (синтаксис, предел времени) возвращается в запас, после обрыва —
+// закрывается; обрыв соединения из запаса (база перезапускалась, пока оно
+// ждало) — ещё одна попытка с новым.
+func (p *PG) query(sql string) ([]pgwire.Result, error) {
+	for try := 0; ; try++ {
+		c, pooled, err := p.reader()
+		if err != nil {
+			return nil, err
+		}
+		res, err := c.Query(sql)
+		var pe *pgwire.PgError
+		if (err == nil || errors.As(err, &pe)) && c.TxStatus() == 'I' {
+			select {
+			case p.idle <- c:
+				return res, err
+			default:
+			}
+			c.Close()
+			<-p.slots
+			return res, err
+		}
+		c.Close()
+		<-p.slots
+		if err == nil || !pooled || try > 0 {
+			return res, err
+		}
+	}
+}
+
+// rowCols — столбцы строки списка; порядок — как в rebuild.
+const rowCols = `req, user_name, (extract(epoch from asked_at)*1000000)::bigint, gateway, api, path, model, session, class,
+	question, question_len, prompt_cut, tool_results, messages, unparsed, encoding,
+	answered, (extract(epoch from answered_at)*1000000)::bigint, status, error, answer, answer_len, array_to_json(tool_uses)::text,
+	stop, tokens_in, tokens_out, ms, complete, request, response, request_problem, response_problem`
+
+// ListRequests — запросы по отбору, новые первыми. Text — слова вопроса или
+// ответа с русской морфологией (websearch_to_tsquery: «договор» найдёт и
+// «договора», "в кавычках" — фраза, -слово — без него).
+func (p *PG) ListRequests(q Query) ([]Entry, error) {
+	if q.Limit <= 0 || q.Limit > 500 {
+		q.Limit = 100
+	}
+	var where []string
+	if q.User != "" {
+		where = append(where, "user_name = "+lit(q.User))
+	}
+	if !q.From.IsZero() {
+		where = append(where, "asked_at >= "+ts(q.From))
+	}
+	if !q.To.IsZero() {
+		where = append(where, "asked_at < "+ts(q.To))
+	}
+	if strings.TrimSpace(q.Text) != "" {
+		where = append(where, "search @@ websearch_to_tsquery('pg_catalog.russian'::regconfig, "+lit(q.Text)+")")
+	}
+	if q.Before != "" {
+		where = append(where, fmt.Sprintf("(asked_at, req) < (SELECT asked_at, req FROM %s.requests WHERE req = %s)", p.s, lit(q.Before)))
+	}
+	sql := "SELECT " + rowCols + " FROM " + p.s + ".requests"
+	if len(where) > 0 {
+		sql += " WHERE " + strings.Join(where, " AND ")
+	}
+	sql += " ORDER BY asked_at DESC, req DESC LIMIT " + strconv.Itoa(q.Limit)
+	res, err := p.query(sql)
+	if err != nil {
+		return nil, dbError{err}
+	}
+	out := []Entry{}
+	for _, row := range res[0].Rows {
+		e, _ := p.rebuild(row)
+		e.Text, e.Answer = clip(e.Text, previewLen), clip(e.Answer, previewLen)
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// Open — запрос с целыми текстами.
+func (p *PG) Open(req string) (Detail, bool, error) {
+	res, err := p.query("SELECT " + rowCols + " FROM " + p.s + ".requests WHERE req = " + lit(req))
+	if err != nil {
+		return Detail{}, false, dbError{err}
+	}
+	if len(res[0].Rows) == 0 {
+		return Detail{}, false, nil
+	}
+	e, prompt := p.rebuild(res[0].Rows[0])
+	d := Detail{Entry: e, Prompt: prompt, Full: e.Answer}
+	if str(res[0].Rows[0][28]) == "" {
+		d.Note = "the request's receipt was not read: only its answer is known"
+	}
+	return d, true, nil
+}
+
+// rebuild — строка списка из подписанных квитанций строки базы. Подпись
+// каждой проверяется ключом шлюза; столбцы, по которым ищут и считают,
+// сверяются с тем, что в квитанциях. Не сошлось — строка не цела. prompt —
+// весь текст запроса, как его записал шлюз.
+func (p *PG) rebuild(row []*string) (e Entry, prompt string) {
+	cols := columns(row)
+	var problems []string
+	for _, s := range []string{str(row[30]), str(row[31])} {
+		if s != "" {
+			problems = append(problems, s)
+		}
+	}
+	reqLine, respLine := str(row[28]), str(row[29])
+	if reqLine != "" {
+		r, err := gateway.ParseReceipt([]byte(reqLine))
+		b, ok := requestOf(r)
+		switch {
+		case err != nil || !ok:
+			problems = append(problems, "the request's receipt in the database is not a receipt of the gateway")
+		default:
+			if err := p.cfg.Keys.Verify(r, time.Time{}); err != nil {
+				problems = append(problems, "the request's receipt in the database fails the gateway's signature: it was changed in the database")
+			}
+			e.setRequest(r, b)
+			prompt = b.Prompt
+		}
+	}
+	if respLine != "" {
+		r, err := gateway.ParseReceipt([]byte(respLine))
+		b, ok := responseOf(r)
+		switch {
+		case err != nil || !ok:
+			problems = append(problems, "the answer's receipt in the database is not a receipt of the gateway")
+		default:
+			if err := p.cfg.Keys.Verify(r, time.Time{}); err != nil {
+				problems = append(problems, "the answer's receipt in the database fails the gateway's signature: it was changed in the database")
+			}
+			if reqLine == "" {
+				e.Req, e.User, e.Gateway, e.Time = b.Req, r.Action, r.Gateway, r.Time
+			}
+			e.setResponse(r, b)
+		}
+	}
+	if e.Req == "" { // квитанций нет или ни одна не разобрана: что есть в столбцах
+		e = cols
+	} else if d := differs(cols, e); d != "" {
+		problems = append(problems, "the row in the database differs from the gateway's receipts ("+d+"): it was changed in the database")
+	}
+	e.Intact = len(problems) == 0
+	if !e.Intact {
+		e.Problem = strings.Join(problems, "; ")
+	}
+	return e, prompt
+}
+
+// columns — строка списка из столбцов базы (rowCols).
+func columns(row []*string) Entry {
+	e := Entry{Req: str(row[0]), User: str(row[1]), Time: micros(row[2]), Gateway: str(row[3]), API: str(row[4]), Path: str(row[5]),
+		Model: str(row[6]), Session: str(row[7]), Class: str(row[8]), Text: str(row[9]), TextLen: int(num(row[10])),
+		PromptCut: flag(row[11]), ToolResults: int(num(row[12])), Messages: int(num(row[13])), Unparsed: flag(row[14]),
+		Encoding: str(row[15]), Answered: flag(row[16]), AnswerTime: micros(row[17]), Status: int(num(row[18])), Error: str(row[19]),
+		Answer: str(row[20]), AnswerLen: int(num(row[21])), Stop: str(row[23]), TokensIn: num(row[24]), TokensOut: num(row[25]),
+		Millis: num(row[26]), Complete: flag(row[27])}
+	_ = json.Unmarshal([]byte(str(row[22])), &e.ToolUses)
+	return e
+}
+
+// differs — первый столбец, в котором база расходится с квитанциями; "" —
+// сходится. Время — до микросекунды (так хранит база), строки — без нулевых
+// знаков (их база не хранит).
+func differs(cols, e Entry) string {
+	same := func(a, b time.Time) bool {
+		return a.IsZero() && b.IsZero() || a.Equal(b.Truncate(time.Microsecond))
+	}
+	for _, c := range []struct {
+		name string
+		ok   bool
+	}{
+		{"req", cols.Req == pgText(e.Req)},
+		{"user_name", cols.User == pgText(e.User)},
+		{"asked_at", same(cols.Time, e.Time)},
+		{"gateway", cols.Gateway == pgText(e.Gateway)},
+		{"api", cols.API == pgText(e.API)},
+		{"path", cols.Path == pgText(e.Path)},
+		{"model", cols.Model == pgText(e.Model)},
+		{"session", cols.Session == pgText(e.Session)},
+		{"class", cols.Class == pgText(e.Class)},
+		{"question", cols.Text == pgText(e.Text)},
+		{"question_len", cols.TextLen == e.TextLen},
+		{"prompt_cut", cols.PromptCut == e.PromptCut},
+		{"tool_results", cols.ToolResults == e.ToolResults},
+		{"messages", cols.Messages == e.Messages},
+		{"unparsed", cols.Unparsed == e.Unparsed},
+		{"encoding", cols.Encoding == pgText(e.Encoding)},
+		{"answered", cols.Answered == e.Answered},
+		{"answered_at", same(cols.AnswerTime, e.AnswerTime)},
+		{"status", cols.Status == e.Status},
+		{"error", cols.Error == pgText(e.Error)},
+		{"answer", cols.Answer == pgText(e.Answer)},
+		{"answer_len", cols.AnswerLen == e.AnswerLen},
+		{"tool_uses", sameStrings(cols.ToolUses, e.ToolUses)},
+		{"stop", cols.Stop == pgText(e.Stop)},
+		{"tokens_in", cols.TokensIn == e.TokensIn},
+		{"tokens_out", cols.TokensOut == e.TokensOut},
+		{"ms", cols.Millis == e.Millis},
+		{"complete", cols.Complete == e.Complete},
+	} {
+		if !c.ok {
+			return c.name
+		}
+	}
+	return ""
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != pgText(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// ListUsers — сводка по сотрудникам, последние по времени первыми.
+func (p *PG) ListUsers() ([]UserStats, error) {
+	res, err := p.query(fmt.Sprintf(`SELECT u.user_name, u.requests, u.errors, u.tokens_in, u.tokens_out,
+	(extract(epoch from u.first_at)*1000000)::bigint, (extract(epoch from u.last_at)*1000000)::bigint,
+	coalesce((SELECT json_object_agg(m.model, m.n) FROM %[1]s.user_models m WHERE m.user_name = u.user_name)::text, '{}')
+FROM %[1]s.users u ORDER BY u.last_at DESC NULLS LAST, u.user_name`, p.s))
+	if err != nil {
+		return nil, dbError{err}
+	}
+	out := make([]UserStats, 0, len(res[0].Rows))
+	for _, r := range res[0].Rows {
+		u := UserStats{User: str(r[0]), Requests: int(num(r[1])), Errors: int(num(r[2])), TokensIn: num(r[3]), TokensOut: num(r[4]),
+			First: micros(r[5]), Last: micros(r[6]), Models: map[string]int{}}
+		_ = json.Unmarshal([]byte(str(r[7])), &u.Models)
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+// Summary — сводка из базы: сколько прочитано, сколько не цело, последние
+// сбои.
+func (p *PG) Summary() (Status, error) {
+	res, err := p.query(fmt.Sprintf(`SELECT receipts, requests, not_intact, (extract(epoch from last_at)*1000000)::bigint FROM %[1]s.state;
+SELECT file, seq, gateway, (extract(epoch from seen)*1000000)::bigint, what
+FROM (SELECT * FROM %[1]s.problems ORDER BY id DESC LIMIT %[2]d) x ORDER BY id`, p.s, maxProblems))
+	if err != nil {
+		return Status{}, dbError{err}
+	}
+	if len(res) != 2 || len(res[0].Rows) != 1 {
+		return Status{}, dbError{errors.New("no state row: esview has not written to this database yet")}
+	}
+	r := res[0].Rows[0]
+	s := Status{Receipts: int(num(r[0])), Requests: int(num(r[1])), NotIntact: int(num(r[2])), Last: micros(r[3]), Store: "postgres"}
+	for _, r := range res[1].Rows {
+		s.Problems = append(s.Problems, Problem{File: str(r[0]), Seq: uint64(num(r[1])), Gateway: str(r[2]), Seen: micros(r[3]), What: str(r[4])})
+	}
+	p.mu.Lock()
+	s.Files, s.Read = append([]string(nil), p.paths...), p.read
+	p.mu.Unlock()
+	return s, nil
+}
+
+// Значения в тексте SQL и обратно.
+
+// pgText — строка, как её хранит база: нулевой знак текст Postgres не держит.
+func pgText(s string) string { return strings.ReplaceAll(s, "\x00", "�") }
+
+func lit(s string) string { return pgwire.Literal(pgText(s)) }
+
+// ts — время до микросекунды, как его хранит база; нулевое — NULL.
+func ts(t time.Time) string {
+	if t.IsZero() {
+		return "NULL"
+	}
+	return "'" + t.UTC().Format("2006-01-02T15:04:05.000000Z") + "'::timestamptz"
+}
+
+func textArray(a []string) string {
+	if len(a) == 0 {
+		return "'{}'::text[]"
+	}
+	parts := make([]string, len(a))
+	for i, s := range a {
+		parts[i] = lit(s)
+	}
+	return "ARRAY[" + strings.Join(parts, ", ") + "]::text[]"
+}
+
+func str(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return *v
+}
+
+func num(v *string) int64 {
+	n, _ := strconv.ParseInt(str(v), 10, 64)
+	return n
+}
+
+func flag(v *string) bool { return str(v) == "t" }
+
+func micros(v *string) time.Time {
+	if v == nil {
+		return time.Time{}
+	}
+	return time.UnixMicro(num(v)).UTC()
+}
