@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -30,6 +31,10 @@ type Server struct {
 	token [sha256.Size]byte
 	log   *slog.Logger
 	mux   *http.ServeMux
+
+	failMu   sync.Mutex
+	failText string
+	failAt   time.Time
 }
 
 // NewToken — новый токен доступа и его SHA-256 (hex) для настроек: в
@@ -152,11 +157,24 @@ func parseTime(s string, end bool) (time.Time, error) {
 // в журнал esview, наружу — без подробностей.
 func (s *Server) answer(w http.ResponseWriter, v any, err error) {
 	if err != nil {
-		s.log.Error("the list did not answer", "err", err)
+		s.logFailure(err)
 		s.fail(w, http.StatusServiceUnavailable, "the database is not available; the reason is in esview's log")
 		return
 	}
 	s.json(w, v)
+}
+
+// logFailure — отказ списка в журнал: новый — сразу, тот же — не чаще раза в
+// минуту. Страница спрашивает каждые 5 с, а база может лежать час (сквозной
+// прогон 01.12: строка на каждый вопрос страницы).
+func (s *Server) logFailure(err error) {
+	s.failMu.Lock()
+	defer s.failMu.Unlock()
+	now := time.Now()
+	if text := err.Error(); text != s.failText || now.Sub(s.failAt) >= time.Minute {
+		s.log.Error("the list did not answer", "err", err)
+		s.failText, s.failAt = text, now
+	}
 }
 
 func (s *Server) json(w http.ResponseWriter, v any) {

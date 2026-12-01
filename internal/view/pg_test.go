@@ -391,13 +391,14 @@ func TestPGDatabaseUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := NewServer(p, sum, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var logged bytes.Buffer
+	srv, err := NewServer(p, sum, slog.New(slog.NewTextHandler(&logged, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
-	for _, path := range []string{"/api/status", "/api/users", "/api/requests", "/api/requests/x"} {
+	for _, path := range []string{"/api/status", "/api/users", "/api/requests", "/api/requests/x", "/api/status", "/api/status"} {
 		r, _ := http.NewRequest("GET", ts.URL+path, nil)
 		r.Header.Set("Authorization", "Bearer "+tok)
 		resp, err := http.DefaultClient.Do(r)
@@ -409,5 +410,9 @@ func TestPGDatabaseUnavailable(t *testing.T) {
 		if resp.StatusCode != http.StatusServiceUnavailable || strings.Contains(string(b), "127.0.0.1") {
 			t.Errorf("%s: %d %s", path, resp.StatusCode, b)
 		}
+	}
+	// Тот же отказ — одна строка журнала, а не строка на каждый вопрос страницы.
+	if n := strings.Count(logged.String(), "the list did not answer"); n != 1 {
+		t.Errorf("%d log lines for one failure:\n%s", n, logged.String())
 	}
 }
