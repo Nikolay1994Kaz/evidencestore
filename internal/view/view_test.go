@@ -266,3 +266,26 @@ func TestServerNeedsTheToken(t *testing.T) {
 		t.Error("a token hash that is not 64 hex")
 	}
 }
+
+// Страница прячет вход и подробности атрибутом hidden, а у этих блоков в
+// стилях свой display: без правила [hidden] с !important браузер их
+// показывает (01.12: пустая панель подробностей поверх списка с первой
+// загрузки; jsdom раскладку не считает и этого не видел).
+func TestPageHidesWhatIsHidden(t *testing.T) {
+	css, err := ui.ReadFile("ui/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), "[hidden] { display:none !important; }") {
+		t.Fatal("app.css: no [hidden] rule that outweighs the blocks' own display")
+	}
+	html, err := ui.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{`id="login" hidden`, `id="app" hidden`, `id="detail" class="detail" hidden`} {
+		if !strings.Contains(string(html), id) {
+			t.Errorf("index.html: %s is not hidden at first", id)
+		}
+	}
+}
