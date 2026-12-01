@@ -150,3 +150,35 @@ func TestServiceLog(t *testing.T) {
 		t.Errorf("not a service: %s", got)
 	}
 }
+
+// Личное — к локальной модели (п. 59): адрес у маршрута, ключ — файлом рядом
+// с настройками; по HTTP — только к своей машине; без файла ключа — отказ.
+func TestConfigPrivate(t *testing.T) {
+	const paths = `"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k"`
+	path := writeConfig(t, `{`+paths+`, "routes": [`+
+		`{"path": "/anthropic", "api": "anthropic", "upstream": "https://api.anthropic.com", "private": "http://127.0.0.1:4000"},`+
+		`{"path": "/openai", "api": "openai", "upstream": "https://api.openai.com/v1"}],`+
+		`"private": {"key": "litellm.key", "terms": ["Ромашка"], "sticky_hours": 2}}`)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "litellm.key"), []byte("sk-local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.routes[0].Private == nil || c.routes[0].Private.String() != "http://127.0.0.1:4000" || c.routes[1].Private != nil {
+		t.Errorf("routes: %+v %+v", c.routes[0], c.routes[1])
+	}
+	if p := c.private; p == nil || p.Key != "sk-local" || len(p.Terms) != 1 || p.Sticky.Hours() != 2 {
+		t.Errorf("private: %+v", p)
+	}
+	for name, body := range map[string]string{
+		"plain HTTP away": `{` + paths + `, "routes": [{"path": "/a", "api": "anthropic", "upstream": "https://api.anthropic.com", "private": "http://10.0.0.5:4000"}]}`,
+		"no key file":     `{` + paths + `, "private": {"key": "nope.key"}}`,
+		"unknown field":   `{` + paths + `, "private": {"keys": "x"}}`,
+	} {
+		if _, err := loadConfig(writeConfig(t, body)); err == nil {
+			t.Errorf("%s: taken", name)
+		}
+	}
+}

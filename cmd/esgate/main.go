@@ -74,8 +74,29 @@ type Config struct {
 	// Windows — esgate.log рядом с файлом настроек: stderr службы не видит
 	// никто.
 	Log string `json:"log"`
+	// Private — проверка личного у маршрутов с адресом локальной модели
+	// ("private" маршрута): что ищется и ключ локальной модели.
+	Private *PrivateConfig `json:"private"`
 
-	routes []llmgate.Route
+	routes  []llmgate.Route
+	private *llmgate.Private
+}
+
+// PrivateConfig — проверка личного в настройках (DECISIONS, п. 59).
+type PrivateConfig struct {
+	// Key — файл с ключом локальной модели (LITELLM_MASTER_KEY): уходит ей
+	// вместо учётных данных клиента. Пусто — без ключа.
+	Key string `json:"key"`
+	// Finds — что искать: secret, iin, card, iban, phone, doc, email, marker,
+	// term; пусто — всё, кроме email.
+	Finds []string `json:"finds"`
+	// Terms — слова компании: имена клиентов, кодовые названия.
+	Terms []string `json:"terms"`
+	// Markers — пометки документа сверх обычных («конфиденциально»…).
+	Markers []string `json:"markers"`
+	// StickyHours — сколько часов разговор, ушедший к локальной модели, туда
+	// и ходит; 0 — 24.
+	StickyHours float64 `json:"sticky_hours"`
 }
 
 // RouteConfig — маршрут в настройках.
@@ -86,6 +107,10 @@ type RouteConfig struct {
 	API string `json:"api"`
 	// Upstream — базовый адрес API: "https://api.openai.com/v1".
 	Upstream string `json:"upstream"`
+	// Private — базовый адрес локальной модели того же формата (LiteLLM):
+	// "http://127.0.0.1:4000" у anthropic, "http://127.0.0.1:4000/v1" у
+	// openai. Есть — маршрут проверяет личное и с ним идёт туда.
+	Private string `json:"private"`
 }
 
 const (
@@ -155,6 +180,23 @@ func loadConfig(path string) (*Config, error) {
 		errs = append(errs, errors.New("max_text is negative"))
 	}
 	rel(&c.Log)
+	if c.Private != nil {
+		pc := c.Private
+		p := &llmgate.Private{Finds: pc.Finds, Terms: pc.Terms, Markers: pc.Markers}
+		if pc.StickyHours < 0 {
+			errs = append(errs, errors.New("private: sticky_hours is negative"))
+		}
+		p.Sticky = time.Duration(pc.StickyHours * float64(time.Hour))
+		rel(&pc.Key)
+		if pc.Key != "" {
+			if b, err := os.ReadFile(pc.Key); err != nil {
+				errs = append(errs, fmt.Errorf("private: key: %w", err))
+			} else if p.Key = strings.TrimSpace(string(b)); p.Key == "" || strings.ContainsAny(p.Key, "\r\n") {
+				errs = append(errs, fmt.Errorf("private: key %s: one line with the local model's key", pc.Key))
+			}
+		}
+		c.private = p
+	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -190,7 +232,23 @@ func parseRoutes(rc []RouteConfig) ([]llmgate.Route, error) {
 			errs = append(errs, fmt.Errorf("%s: upstream %q: plain HTTP only to a loopback address; requests carry prompts and the client's credentials", name, r.Upstream))
 			continue
 		}
-		routes = append(routes, llmgate.Route{Path: r.Path, API: llmgate.API(r.API), Upstream: u})
+		route := llmgate.Route{Path: r.Path, API: llmgate.API(r.API), Upstream: u}
+		if r.Private != "" {
+			pu, err := url.Parse(r.Private)
+			switch {
+			case err != nil:
+				errs = append(errs, fmt.Errorf("%s: private %q: %w", name, r.Private, err))
+				continue
+			case pu.Host == "" || (pu.Scheme != "https" && pu.Scheme != "http"):
+				errs = append(errs, fmt.Errorf("%s: private %q: an http(s) address of the local model", name, r.Private))
+				continue
+			case pu.Scheme == "http" && !loopbackHost(pu.Hostname()):
+				errs = append(errs, fmt.Errorf("%s: private %q: plain HTTP only to a loopback address", name, r.Private))
+				continue
+			}
+			route.Private = pu
+		}
+		routes = append(routes, route)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -220,6 +278,7 @@ func main() {
 	path := flag.String("config", "gate.json", "gateway config")
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
 	showPub := flag.Bool("pubkey", false, "print the gateway's public key (64 hex) and exit: it goes to gateway_key of the store's source")
+	scan := flag.String("scan", "", "print what the private check of the config finds in a request body (a JSON file) and exit: 1 if it would go to the local model")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.String("esgate"))
@@ -234,6 +293,27 @@ func main() {
 		openLog(serviceLog(service, "", *path))
 	}
 	fail(err)
+	if *scan != "" {
+		body, err := os.ReadFile(*scan)
+		fail(err)
+		var p llmgate.Private
+		if cfg.private != nil {
+			p = *cfg.private
+		}
+		found, ok, err := llmgate.ScanFindings(p, body)
+		fail(err)
+		if !ok {
+			fmt.Println("unreadable: the body is not JSON")
+		}
+		for _, f := range found {
+			fmt.Printf("%s %d\n", f.Kind, f.N)
+		}
+		if !ok || len(found) > 0 {
+			os.Exit(1)
+		}
+		fmt.Println("nothing private")
+		return
+	}
 	if *showPub {
 		key, err := gateway.LoadKey(cfg.Key)
 		fail(err)
@@ -250,7 +330,7 @@ func main() {
 	g, err := llmgate.New(llmgate.Config{
 		Routes: cfg.routes, UserHeader: cfg.UserHeader,
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
-		MaxText: cfg.MaxText,
+		MaxText: cfg.MaxText, Private: cfg.private,
 	}, log)
 	fail(err)
 	run := func(ctx context.Context) error { return serve(ctx, cfg, g, log) }

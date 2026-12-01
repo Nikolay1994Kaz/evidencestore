@@ -42,6 +42,7 @@ function ago(s) {
 function num(n) { return (n || 0).toLocaleString("ru-RU"); }
 
 function outcome(e) {
+  if (e.local) return el("span", { class: "tag", text: "локально: " + e.local });
   if (!e.answered) return el("span", { class: "tag", text: "нет ответа" });
   if (e.error) return el("span", { class: "badmark", text: e.error });
   if (e.status >= 400) return el("span", { class: "badmark", text: String(e.status) });
@@ -130,6 +131,7 @@ async function showDetail(req) {
   body.append(el("h3", { text: "Ответ модели" }), el("pre", { text: d.answer_full || d.answer || (d.answered ? "—" : "ответа нет") }));
   const dl = el("dl");
   const row = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
+  row("Куда ушёл", d.local ? "локальная модель " + (d.upstream || "") + " — " + d.local : (d.upstream || ""));
   row("Модель", d.model); row("Путь", (d.api || "") + " " + (d.path || "")); row("Сеанс", d.session); row("Класс", d.class);
   row("Инструменты (просила модель)", (d.tool_uses || []).join(", ")); row("Результатов инструментов", d.tool_results);
   row("Сообщений в разговоре", d.messages); row("Токенов вход / выход", d.tokens_in || d.tokens_out ? num(d.tokens_in) + " / " + num(d.tokens_out) : "");

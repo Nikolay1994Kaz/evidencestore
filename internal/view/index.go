@@ -68,6 +68,11 @@ type Entry struct {
 	Messages    int       `json:"messages,omitempty"`
 	Unparsed    bool      `json:"unparsed,omitempty"`
 	Encoding    string    `json:"encoding,omitempty"`
+	// Upstream — куда шлюз отправил запрос (хост); Local — запрос ушёл к
+	// локальной модели, и почему: виды находок через запятую или sticky
+	// (п. 59). Только в списке в памяти: в Postgres их пока нет.
+	Upstream string `json:"upstream,omitempty"`
+	Local    string `json:"local,omitempty"`
 
 	Answered   bool      `json:"answered"` // квитанция ответа есть
 	AnswerTime time.Time `json:"answer_time,omitzero"`
@@ -504,6 +509,13 @@ type requestBody struct {
 	Messages int    `json:"messages"`
 	Encoding string `json:"encoding"`
 	Unparsed bool   `json:"unparsed"`
+	Upstream string `json:"upstream"`
+	Private  *struct {
+		Found []struct {
+			Kind string `json:"kind"`
+		} `json:"found"`
+		Sticky bool `json:"sticky"`
+	} `json:"private"`
 }
 
 type responseBody struct {

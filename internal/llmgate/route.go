@@ -44,6 +44,11 @@ type Route struct {
 	// Upstream — базовый адрес API: путь запроса приписывается к нему
 	// (https://api.openai.com/v1 + /chat/completions).
 	Upstream *url.URL
+	// Private — базовый адрес локальной модели того же формата (LiteLLM:
+	// http://127.0.0.1:4000 у Anthropic, http://127.0.0.1:4000/v1 у OpenAI):
+	// туда уходит запрос, в котором нашлось личное (private.go). nil —
+	// маршрут личного не проверяет.
+	Private *url.URL
 }
 
 // DefaultRoutes — маршруты, когда настройки их не называют: Claude Code,
@@ -121,24 +126,37 @@ func CheckRoutes(routes []Route) ([]Route, error) {
 		if _, ok := endpoints[r.API]; !ok {
 			return nil, fmt.Errorf("llmgate: route %s: api %q: %q or %q", r.Path, r.API, APIAnthropic, APIOpenAI)
 		}
-		u := r.Upstream
-		if u == nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-			return nil, fmt.Errorf("llmgate: route %s: the upstream must be an http(s) URL with a host", r.Path)
+		u, err := checkUpstream(r.Path, "upstream", r.Upstream)
+		if err != nil {
+			return nil, err
 		}
-		if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.User != nil || u.Opaque != "" {
-			return nil, fmt.Errorf("llmgate: route %s: the upstream must not carry a query, a fragment or credentials", r.Path)
+		r.Upstream = u
+		if r.Private != nil {
+			if r.Private, err = checkUpstream(r.Path, "private upstream", r.Private); err != nil {
+				return nil, err
+			}
 		}
-		// Путь без косой черты в начале (так его собирает url.URL.JoinPath от
-		// пустого пути) дал бы строку запроса, которую сервер не примет.
-		if p := u.Path; p != "" && p[0] != '/' {
-			return nil, fmt.Errorf("llmgate: route %s: the path of the upstream %q must start with a slash", r.Path, p)
-		}
-		c := *u
-		c.Path, c.RawPath = strings.TrimRight(c.Path, "/"), ""
-		r.Upstream = &c
 		out[i] = r
 	}
 	return out, nil
+}
+
+// checkUpstream — базовый адрес без косой черты в конце.
+func checkUpstream(route, what string, u *url.URL) (*url.URL, error) {
+	if u == nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, fmt.Errorf("llmgate: route %s: the %s must be an http(s) URL with a host", route, what)
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.User != nil || u.Opaque != "" {
+		return nil, fmt.Errorf("llmgate: route %s: the %s must not carry a query, a fragment or credentials", route, what)
+	}
+	// Путь без косой черты в начале (так его собирает url.URL.JoinPath от
+	// пустого пути) дал бы строку запроса, которую сервер не примет.
+	if p := u.Path; p != "" && p[0] != '/' {
+		return nil, fmt.Errorf("llmgate: route %s: the path of the %s %q must start with a slash", route, what, p)
+	}
+	c := *u
+	c.Path, c.RawPath = strings.TrimRight(c.Path, "/"), ""
+	return &c, nil
 }
 
 // validRoutePath — "/" и от 1 до 64 знаков из строчной латиницы, цифр и . _ -.
