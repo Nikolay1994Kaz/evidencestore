@@ -161,6 +161,14 @@ type target struct {
 	ep    endpoint
 }
 
+// aliases — другое имя пути у клиента: запрос идёт к API, в квитанции и в
+// журнал под путём из endpoints. Antigravity в режиме шлюза (wireProtocol
+// "openai") приписывает к адресу шлюза /v1/chat/completions, а базовый адрес
+// маршрута OpenAI уже кончается версией API (…/v1, …/v1beta/openai) — P-440.
+var aliases = map[API]map[string]string{
+	APIOpenAI: {"/v1/chat/completions": "/chat/completions"},
+}
+
 // match ищет маршрут и путь запроса. Не нашлось — status и текст отказа.
 func (g *Gateway) match(path, method string) (t target, status int, msg string) {
 	prefix, rest := path, ""
@@ -170,6 +178,9 @@ func (g *Gateway) match(path, method string) (t target, status int, msg string) 
 	r, ok := g.routes[prefix]
 	if !ok {
 		return t, http.StatusNotFound, fmt.Sprintf("this gateway has no route %q; its routes are %s", prefix, g.routeList)
+	}
+	if to, ok := aliases[r.API][rest]; ok {
+		rest = to
 	}
 	for _, ep := range endpoints[r.API] {
 		if ep.path != rest {

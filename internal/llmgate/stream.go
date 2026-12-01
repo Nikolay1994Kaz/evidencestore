@@ -60,10 +60,20 @@ type watcher struct {
 	usage   usage
 }
 
-func newWatcher(k kind, contentType, contentEncoding string, maxText int) *watcher {
+// newWatcher — как читать ответ, решают его заголовки. stream — запрос просил
+// поток ("stream": true): так читается ответ без Content-Type. API Codex по
+// подписке ChatGPT отдаёт поток событий без Content-Type вовсе (P-438), а
+// клиент его читает, не глядя на заголовок.
+func newWatcher(k kind, contentType, contentEncoding string, stream bool, maxText int) *watcher {
 	w := &watcher{kind: k, sum: sha256.New(), text: limited{max: maxText}}
 	// Шлюз просит ответ несжатым; сжатый всё же — читать его на лету нечем.
 	if e := strings.ToLower(strings.TrimSpace(contentEncoding)); e != "" && e != "identity" {
+		return w
+	}
+	if strings.TrimSpace(contentType) == "" {
+		if stream {
+			w.mode = modeSSE
+		}
 		return w
 	}
 	switch mt, _, _ := mime.ParseMediaType(contentType); mt {
