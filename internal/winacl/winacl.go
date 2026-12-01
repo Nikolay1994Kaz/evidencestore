@@ -14,8 +14,26 @@
 // прежние установки отказом не ломаются.
 package winacl
 
-import "errors"
+import (
+	"errors"
+	"path/filepath"
+)
 
 // ErrOpen — файл или каталог открыт тем, в кого входит кто угодно на машине
 // или в домене.
 var ErrOpen = errors.New("open to other users of this machine")
+
+// CheckConfig проверяет файл настроек и каталог, где он лежит (P-430): кто
+// может их менять или класть файлы рядом, тот решает, что делает программа,
+// а файл, созданный им заранее (журнал по умолчанию рядом с настройками),
+// остаётся его. Под Unix ничего не проверяет, как Check.
+func CheckConfig(path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	if err := Check(abs, "whoever can change it decides what this program does"); err != nil {
+		return err
+	}
+	return Check(filepath.Dir(abs), "whoever can add or replace files there feeds this program its settings and owns the files it creates there")
+}

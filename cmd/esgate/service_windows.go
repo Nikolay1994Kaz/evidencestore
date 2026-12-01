@@ -11,6 +11,7 @@ import (
 	"context"
 
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 )
 
 // isService — esgate запустил диспетчер служб.
@@ -59,4 +60,16 @@ func (s *service) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 			}
 		}
 	}
+}
+
+// eventLogError пишет отказ службы в журнал событий Windows (Application):
+// когда свой журнал открыть не удалось — нет настроек, каталог закрыт и от
+// неё (P-429), — больше его не увидит никто.
+func eventLogError(err error) {
+	l, e := eventlog.Open("esgate")
+	if e != nil {
+		return
+	}
+	defer l.Close()
+	l.Error(1, "esgate stops: "+err.Error())
 }

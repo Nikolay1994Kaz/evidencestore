@@ -228,6 +228,7 @@ func main() {
 	}
 	service, err := isService()
 	fail(err)
+	asService = service
 	cfg, err := loadConfig(*path)
 	if err != nil && service {
 		// Служба без настроек пишет отказ в журнал по умолчанию: её stderr
@@ -243,6 +244,9 @@ func main() {
 	}
 	log, err := openLog(serviceLog(service, cfg.Log, *path))
 	fail(err)
+	// Настройки и каталог с ними, открытые всем, — отказ (P-430); после
+	// журнала — чтобы отказ службы было где прочесть.
+	fail(winacl.CheckConfig(*path))
 	key, err := gateway.LoadKey(cfg.Key)
 	fail(err)
 	fail(prepareFiles(cfg))
@@ -337,6 +341,9 @@ var fileLog *slog.Logger
 // logFile — файл этого журнала (тестам — закрыть его).
 var logFile *os.File
 
+// asService — esgate запустил диспетчер служб Windows.
+var asService bool
+
 // prepareFiles создаёт каталог квитанций и проверяет, что каталог и ключ TLS
 // закрыты от других пользователей машины. Под Windows режимы ничего не
 // закрывают (P-428): новый каталог получает свой список доступа, открытый
@@ -385,6 +392,13 @@ func fail(err error) {
 	}
 	if fileLog != nil {
 		fileLog.Error("esgate stops", "err", err)
+		// И строкой как есть: в записи выше кавычки и \ экранированы, а
+		// команду из отказа (icacls) человек копирует отсюда.
+		if logFile != nil {
+			fmt.Fprintln(logFile, "error:", err)
+		}
+	} else if asService {
+		eventLogError(err)
 	}
 	fmt.Fprintln(os.Stderr, "error:", err)
 	os.Exit(1)

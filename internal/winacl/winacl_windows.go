@@ -115,6 +115,17 @@ func Check(path, why string) error {
 		return err
 	}
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		// Каталог закрыт и от самой программы (служба с правами только на
+		// свои файлы): кому он открыт, не проверить — пусть ей дадут его
+		// прочесть, только его самого, без наследования.
+		who := "<the account this program runs as>"
+		if u, uerr := windows.GetCurrentProcessToken().GetTokenUser(); uerr == nil {
+			who = accountName(u.User.Sid)
+		}
+		return fmt.Errorf("%s: %s may not read its access list, so it cannot check who else can reach it; let it: icacls \"%s\" /grant \"%s:RX\"",
+			path, who, path, who)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: reading its access list: %w", path, err)
 	}

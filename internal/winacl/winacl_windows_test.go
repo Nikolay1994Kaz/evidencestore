@@ -183,3 +183,30 @@ func TestWindowsCheckCommandsCloseIt(t *testing.T) {
 		t.Fatalf("the creator lost its file: %q %v", b, err)
 	}
 }
+
+// P-430: настройки проверяются вместе с каталогом, где лежат.
+func TestWindowsCheckConfig(t *testing.T) {
+	open := likeProgramData(t)
+	closed := filepath.Join(open, "closed")
+	if err := MkdirAll(closed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	inClosed := filepath.Join(closed, "gate.json")
+	inOpen := filepath.Join(open, "gate.json")
+	for _, p := range []string{inClosed, inOpen} {
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := CheckConfig(inClosed); err != nil {
+		t.Fatalf("config in a closed directory: %v", err)
+	}
+	if err := CheckConfig(inOpen); !errors.Is(err, ErrOpen) {
+		t.Fatalf("config in an open directory: %v, want ErrOpen", err)
+	}
+	// Закрытый файл в открытом каталоге — всё равно отказ: рядом с ним кладут файлы.
+	setDACL(t, inOpen, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;"+me(t)+")")
+	if err := CheckConfig(inOpen); !errors.Is(err, ErrOpen) || !strings.Contains(err.Error(), filepath.Dir(inOpen)) {
+		t.Fatalf("closed config in an open directory: %v, want ErrOpen about the directory", err)
+	}
+}

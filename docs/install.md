@@ -24,20 +24,20 @@ The collector also reads logs on Windows; the store and the witness run on Linux
 
 ```powershell
 $src = "web1"                       # the source's name, as in the bundle
-$d = "C:\ProgramData\escollect"
-New-Item -ItemType Directory -Force C:\escollect, $d | Out-Null
+$d = "C:\ProgramData\escollect"; $p = "C:\Program Files\escollect"
+New-Item -ItemType Directory -Force $p, $d | Out-Null
 icacls $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
-Copy-Item escollect.exe C:\escollect
+Copy-Item escollect.exe $p
 Copy-Item $src\*.crt, $src\$src.key, $src\collector.json $d
 Rename-Item "$d\collector.json" "$src.json"
 # in $d\$src.json: "spool_dir": "C:\\ProgramData\\escollect\\spool-web1", "file": the log to read
-$a = New-ScheduledTaskAction -Execute cmd.exe -Argument "/c C:\escollect\escollect.exe -config $d\$src.json >> $d\$src.log 2>&1"
+$a = New-ScheduledTaskAction -Execute cmd.exe -Argument "/c `"`"$p\escollect.exe`" -config $d\$src.json >> $d\$src.log 2>&1`""
 $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName "escollect $src" -Action $a -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $s -User SYSTEM | Out-Null
 Start-ScheduledTask -TaskName "escollect $src"
 ```
 
-Everything in `C:\ProgramData` is readable by every user of the machine unless its access list says otherwise, and in its subdirectories every user can add files. The first `icacls` leaves `$d` to SYSTEM and the administrators, and what is copied in afterwards takes that. The collector refuses to start when its key or its `spool_dir` is open to Everyone, Users, Authenticated Users, Guests, INTERACTIVE, NETWORK, Domain Users or Domain Guests: whoever reads the key sends records to the store as this source, and whoever can add a file to the spool has it sent as one. The refusal goes to `$d\$src.log` with the two `icacls` commands that close it. A `spool_dir` the collector creates itself is closed.
+The program goes to `C:\Program Files`, where the users of the machine cannot add files next to it. Everything in `C:\ProgramData` is readable by every user of the machine unless its access list says otherwise, and in its folders every user can add files. The first `icacls` leaves `$d` to SYSTEM and the administrators, and what is copied in afterwards takes that. The collector refuses to start when its settings or their folder, its key or its `spool_dir` is open to Everyone, Users, Authenticated Users, Guests, INTERACTIVE, NETWORK, Domain Users or Domain Guests: whoever reads the key sends records to the store as this source, and whoever can add a file to the spool has it sent as one. The refusal goes to `$d\$src.log` with the two `icacls` commands that close it. A `spool_dir` the collector creates itself is closed.
 
 Task Scheduler does not restart a collector that stopped on an error: watch `$d\$src.log`. `-ExecutionTimeLimit` keeps it from stopping the collector after three days, its default for a task.
 
