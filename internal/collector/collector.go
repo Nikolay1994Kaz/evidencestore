@@ -75,7 +75,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/config"
@@ -83,10 +82,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/evlog"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/input"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
-	"github.com/Nikolay1994Kaz/evidencestore/internal/pginput"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/proof"
-
-	"golang.org/x/sys/unix"
 )
 
 // Config — настройки сборщика.
@@ -106,7 +102,7 @@ type Config struct {
 	Glob string `json:"glob"`
 	// Postgres — вместо file и glob: до-образы строк из журнала PostgreSQL
 	// (internal/pginput). Ровно один из трёх входов.
-	Postgres *pginput.Config `json:"postgres"`
+	Postgres *PostgresConfig `json:"postgres"`
 	// FromStart — читать файл с начала (иначе — только новые строки).
 	FromStart  bool            `json:"from_start"`
 	Batch      int             `json:"batch"`       // записей в пачке, 1–512; 0 — 256
@@ -155,14 +151,7 @@ func LoadConfig(path string) (*Config, error) {
 // resolve делает относительные пути настроек путями от base.
 func (c *Config) resolve(base string) {
 	paths := []*string{&c.CA, &c.Cert, &c.Key, &c.SpoolDir, &c.File, &c.Glob}
-	if c.Postgres != nil {
-		paths = append(paths, &c.Postgres.Dir)
-		if r := c.Postgres.Receipts; r != nil {
-			for i := range r.Files {
-				paths = append(paths, &r.Files[i])
-			}
-		}
-	}
+	paths = append(paths, c.postgresPaths()...)
 	for _, p := range paths {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(base, *p)
@@ -293,10 +282,7 @@ func (c *Config) validate() error {
 		errs = append(errs, errors.New("exactly one of file, glob and postgres is required"))
 	}
 	if c.Postgres != nil {
-		if c.Postgres.Dir == "" {
-			c.Postgres.Dir = c.SpoolDir // справочник — рядом с буфером
-		}
-		if err := c.Postgres.Validate(); err != nil {
+		if err := c.postgresValidate(); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -313,7 +299,7 @@ func (c *Config) validate() error {
 		// и в нём же ищет ротированный файл по inode.
 		if _, err := filepath.Match(c.Glob, ""); err != nil {
 			errs = append(errs, fmt.Errorf("glob %q: %w", c.Glob, err))
-		} else if strings.ContainsAny(filepath.Dir(c.Glob), `*?[\`) {
+		} else if strings.ContainsAny(filepath.Dir(c.Glob), globMeta()) {
 			errs = append(errs, fmt.Errorf("glob %q: wildcards are allowed in the file name only", c.Glob))
 		}
 	}
@@ -427,6 +413,18 @@ type tracked struct {
 	// idle — дочитан и закрыт за простоем (под маской есть новее): дорастёт —
 	// откроется снова; пропадёт — без пропуска номера.
 	idle bool
+	// anchors — отпечатки прочитанного, по возрастанию места (anchors.go): по
+	// ним видно, докуда файл тот же, что сборщик читал, когда перед местом
+	// чтения уже не то (пропал хвост).
+	anchors []anchor
+	// tailEnd, tailBody — последняя запись этого файла в буфере на момент
+	// запуска и место за ней: чем сверить содержимое у самого места чтения,
+	// когда оно дальше последнего отпечатка. checked — содержимое перед
+	// местом чтения сверено (раз после запуска, при первом чтении — каким бы
+	// путём файл ни был открыт).
+	tailEnd  int64
+	tailBody []byte
+	checked  bool
 
 	f      *os.File  // открыт: ушедший с пути файл дочитывается через него
 	size   int64     // размер при последнем взгляде через f; -1 — ещё не смотрели
@@ -450,6 +448,12 @@ type fileState struct {
 	Path   string `json:"path,omitempty"`  // где видели последний раз
 	Birth  int64  `json:"birth,omitempty"` // время рождения, unix-нс
 	Idle   bool   `json:"idle,omitempty"`  // дочитан и закрыт за простоем
+	// Anchors — отпечатки прочитанного (anchors.go); у снимка прежних версий
+	// их нет. Seq — последний выданный номер на момент снимка: по нему при
+	// запуске видно, какая метка в буфере новее снимка и отменяет его
+	// отпечатки, а какая старше (буфер хранит и записи до снимка).
+	Anchors []anchor `json:"anchors,omitempty"`
+	Seq     uint64   `json:"seq,omitempty"`
 }
 
 // state — state.json.
@@ -590,8 +594,10 @@ func (c *Collector) load() error {
 		c.cursor = in.Cursor
 	}
 	c.acked = st.Acked
+	var snapSeq uint64 // последний выданный номер на момент снимка реестра
 	for _, f := range files {
-		c.files[f.Inode] = &tracked{ino: f.Inode, off: f.Offset, mtime: f.MTime, head: f.Head, path: f.Path, birth: f.Birth, idle: f.Idle, size: -1}
+		snapSeq = max(snapSeq, f.Seq)
+		c.files[f.Inode] = &tracked{ino: f.Inode, off: f.Offset, mtime: f.MTime, head: f.Head, path: f.Path, birth: f.Birth, idle: f.Idle, anchors: f.Anchors, size: -1}
 	}
 
 	var last spoolRecord
@@ -624,6 +630,14 @@ func (c *Collector) load() error {
 					t := c.track(r.pos.Inode)
 					parts := strings.SplitN(string(r.body), "\n", 3)
 					t.off, t.head, t.idle = r.pos.Offset, parts[0], false
+					t.tailBody = nil
+					if r.seq > snapSeq {
+						// Метка новее снимка двигает место назад только с
+						// пропуском (усечение, пропавший хвост): отпечатки
+						// снимка дальше нового места — уже не про этот файл.
+						// Метка старше снимка — история, которую снимок учёл.
+						t.anchors = anchorsUpTo(t.anchors, t.off)
+					}
 					if len(parts) > 1 && parts[1] != "" {
 						t.path = parts[1]
 					}
@@ -634,6 +648,7 @@ func (c *Collector) load() error {
 			case kindLine:
 				t := c.track(r.pos.Inode)
 				t.off, t.idle = r.pos.Offset, false
+				t.tailEnd, t.tailBody = r.pos.Offset, bytes.Clone(r.body)
 			case kindDone:
 				delete(c.files, r.pos.Inode)
 			}
@@ -1052,6 +1067,16 @@ var rotateQuiet = 10 * time.Second
 // дописанных шардов не держат тысячи дескрипторов.
 const idleQuiets = 6
 
+// globMeta — знаки, которые в маске что-то значат. «\» экранирует знак
+// только там, где это не разделитель пути: на Windows filepath.Match
+// экранирования не знает, и «\» в каталоге маски — обычный разделитель.
+func globMeta() string {
+	if filepath.Separator == '\\' {
+		return `*?[`
+	}
+	return `*?[\`
+}
+
 // list — файлы на пути журнала или под маской.
 func (c *Collector) list() ([]globFile, error) {
 	if c.cfg.Glob != "" {
@@ -1071,7 +1096,11 @@ func (c *Collector) list() ([]globFile, error) {
 	case !fi.Mode().IsRegular():
 		return nil, fmt.Errorf("collector: %s is not a regular file", c.cfg.File)
 	}
-	return []globFile{{path: c.cfg.File, ino: inode(fi), size: fi.Size(), mtime: fi.ModTime().UnixNano()}}, nil
+	ino := fileID(c.cfg.File, fi)
+	if ino == 0 {
+		return nil, nil // исчез между взглядом и вопросом о номере (не Unix: там номер уже в fi)
+	}
+	return []globFile{{path: c.cfg.File, ino: ino, size: fi.Size(), mtime: fi.ModTime().UnixNano()}}, nil
 }
 
 // track — запись реестра для inode (новая — пустая).
@@ -1230,27 +1259,6 @@ func sameFile(t *tracked, f *os.File) bool {
 	return t.off == 0 || headMatches(f, t.head)
 }
 
-// birthOf — время рождения открытого файла (statx btime), unix-нс; 0 —
-// файловая система не знает.
-func birthOf(f *os.File) int64 {
-	var st unix.Statx_t
-	if err := unix.Statx(int(f.Fd()), "", unix.AT_EMPTY_PATH, unix.STATX_BTIME, &st); err != nil || st.Mask&unix.STATX_BTIME == 0 {
-		return 0
-	}
-	return st.Btime.Sec*1e9 + int64(st.Btime.Nsec)
-}
-
-// birthAt — время рождения файла по пути, если там файл с этим inode; 0 —
-// не знаем. Файл не открывается: прав на чтение не нужно.
-func birthAt(path string, ino uint64) int64 {
-	var st unix.Statx_t
-	if err := unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_BTIME|unix.STATX_INO, &st); err != nil ||
-		st.Ino != ino || st.Mask&unix.STATX_BTIME == 0 {
-		return 0
-	}
-	return st.Btime.Sec*1e9 + int64(st.Btime.Nsec)
-}
-
 // forget убирает файл из реестра записью 'D'; gap — непрочитанное могло
 // пропасть: номер пропускается (в той же записи), хранилище запишет пропуск.
 func (c *Collector) forget(t *tracked, gap bool, why string) error {
@@ -1312,16 +1320,43 @@ func (c *Collector) readFile(t *tracked) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if fi.Size() < t.off || c.replaced(t) {
-		c.log.Error("log file truncated or replaced in place, unread lines are lost; leaving a gap in numbering", "file", t.path, "inode", t.ino)
-		off, head := t.off, t.head
+	shrunk, replaced := fi.Size() < t.off, c.replaced(t)
+	// Файл не короче, но читается впервые после запуска: перед местом чтения
+	// может быть уже не то, что читали, — хвост пропал, а приложение дописало
+	// на его место новое.
+	regrown := !shrunk && !replaced && !t.checked && !t.sameBefore()
+	t.checked = true
+	if shrunk || replaced || regrown {
+		// Перед местом чтения не то, что читали, а первая строка та же: у
+		// файла пропал хвост (система упала раньше, чем он лёг на диск), а не
+		// «усечён и пишется заново». Читать его с начала — доставить уцелевшее
+		// второй раз (P-399): чтение идёт дальше с последнего места, отпечаток
+		// которого сходится. Не с нового конца: приложение могло дописать
+		// новое раньше, чем сборщик вернулся. Пропуск остаётся: вместе с
+		// прочитанным хвостом могло пропасть и то, что прочитать не успели.
+		var resume anchor
+		lost := false
+		if !replaced {
+			resume, lost = t.lastMatching(fi.Size())
+		}
+		if lost {
+			c.log.Error("what the log file holds before the read position is no longer what was read from it, and it still begins the same: its tail was lost (the system went down before the tail reached the disk); reading goes on from the last place where the file still matches; leaving a gap in numbering",
+				"file", t.path, "inode", t.ino, "read_to", t.off, "size", fi.Size(), "resume", resume.Off)
+		} else {
+			c.log.Error("log file truncated or replaced in place, unread lines are lost; leaving a gap in numbering", "file", t.path, "inode", t.ino)
+		}
+		off, head, anchors := t.off, t.head, t.anchors
 		c.nextSeq++
-		t.off, t.head = 0, ""
+		if lost {
+			t.off, t.anchors = resume.Off, anchorsUpTo(t.anchors, resume.Off)
+		} else {
+			t.off, t.head, t.anchors = 0, "", nil
+		}
 		if err := c.mark(t); err != nil { // пропуск — в той же записи
 			// Записи нет — нет и пропуска: номер и место назад, как в forget,
 			// иначе пульс сообщил бы хранилищу номер, которого нет в буфере.
 			c.nextSeq--
-			t.off, t.head = off, head
+			t.off, t.head, t.anchors = off, head, anchors
 			return 0, err
 		}
 	}
@@ -1382,6 +1417,7 @@ func (c *Collector) retire() error {
 		case c.cfg.Glob != "" && c.now().Sub(t.growth) >= idleQuiets*c.quietFor && c.newerListed(t):
 			t.f.Close()
 			t.f, t.idle, changed = nil, true, true
+			t.anchors = nil // дочитан и давно молчит: хвост у него уже не пропадёт
 		}
 	}
 	if changed {
@@ -1392,7 +1428,7 @@ func (c *Collector) retire() error {
 
 // openInode открывает path, если это файл с этим inode; иначе nil.
 func openInode(path string, ino uint64) (*os.File, error) {
-	f, err := os.Open(path)
+	f, err := openLog(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -1400,7 +1436,7 @@ func openInode(path string, ino uint64) (*os.File, error) {
 		return nil, err
 	}
 	fi, err := f.Stat()
-	if err != nil || inode(fi) != ino {
+	if err != nil || fileIDOf(f, fi) != ino {
 		f.Close()
 		return nil, err
 	}
@@ -1451,7 +1487,11 @@ func (c *Collector) globFiles() ([]globFile, error) {
 		case !fi.Mode().IsRegular():
 			continue
 		}
-		out = append(out, globFile{path: p, ino: inode(fi), size: fi.Size(), mtime: fi.ModTime().UnixNano()})
+		ino := fileID(p, fi)
+		if ino == 0 {
+			continue // исчез между взглядом и вопросом о номере (не Unix: там номер уже в fi)
+		}
+		out = append(out, globFile{path: p, ino: ino, size: fi.Size(), mtime: fi.ModTime().UnixNano()})
 	}
 	return out, nil
 }
@@ -1471,7 +1511,7 @@ func headMatches(f *os.File, head string) bool {
 func (c *Collector) fileList() []fileState {
 	out := make([]fileState, 0, len(c.files))
 	for _, t := range c.files {
-		out = append(out, fileState{Inode: t.ino, Offset: t.off, MTime: t.mtime, Head: t.head, Path: t.path, Birth: t.birth, Idle: t.idle})
+		out = append(out, fileState{Inode: t.ino, Offset: t.off, MTime: t.mtime, Head: t.head, Path: t.path, Birth: t.birth, Idle: t.idle, Anchors: t.anchors, Seq: c.nextSeq - min(c.nextSeq, 1)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Inode < out[j].Inode })
 	return out
@@ -1494,7 +1534,7 @@ func headOf(f *os.File) (string, error) {
 
 // fileHead — headOf по пути; "" — не прочитать или не дописана.
 func fileHead(path string) string {
-	f, err := os.Open(path)
+	f, err := openLog(path)
 	if err != nil {
 		return ""
 	}
@@ -1506,7 +1546,7 @@ func fileHead(path string) string {
 // lastLineEnd — где кончается последняя целая строка файла: первый запуск
 // без from_start встаёт туда, а не в середину недописанной строки.
 func lastLineEnd(path string, size int64) int64 {
-	f, err := os.Open(path)
+	f, err := openLog(path)
 	if err != nil {
 		return size
 	}
@@ -1575,8 +1615,9 @@ func (c *Collector) findInode(t *tracked) (string, error) {
 		return "", err
 	}
 	for _, e := range entries {
-		if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() && inode(fi) == t.ino {
-			return filepath.Join(dir, e.Name()), nil
+		p := filepath.Join(dir, e.Name())
+		if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() && fileID(p, fi) == t.ino {
+			return p, nil
 		}
 	}
 	return "", nil
@@ -1955,7 +1996,7 @@ func (c *Collector) keepPromise(p *proof.Promise, position uint64, r spoolRecord
 		return err
 	}
 	if _, err := c.promises.Write(line); err != nil {
-		return errors.Join(err, c.promises.Truncate(fi.Size()))
+		return errors.Join(err, cutAppended(c.promises, c.promisesPath(), fi.Size()))
 	}
 	var keep error
 	if recv := time.Unix(0, p.ReceivedAt); recv.After(answered.Add(receiveAhead)) {
@@ -1991,6 +2032,9 @@ func (c *Collector) saveState() error {
 }
 
 func (c *Collector) saveFiles() error {
+	for _, t := range c.files {
+		t.noteAnchor()
+	}
 	return c.persist("files", func() error { return writeJSON(c.filesPath(), c.fileList()) })
 }
 
@@ -2028,7 +2072,7 @@ func readJSON(path string, v any) (bool, error) {
 
 // writeJSON заменяет файл состояния целиком: временный файл, fsync,
 // переименование и fsync каталога — без него замена может откатиться при
-// отключении питания.
+// отключении питания. Как это делается на каждой системе — os_*.go.
 func writeJSON(path string, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -2038,25 +2082,14 @@ func writeJSON(path string, v any) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	f, err := os.Open(tmp)
+	err = syncPath(tmp)
 	if err == nil {
-		err = errors.Join(f.Sync(), f.Close())
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
+		err = replaceFile(tmp, path)
 	}
 	if err == nil {
 		err = syncDir(filepath.Dir(path))
 	}
 	return err
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	return errors.Join(d.Sync(), d.Close())
 }
 
 // --- буфер ---
@@ -2119,13 +2152,6 @@ func (c *Collector) appendSpool(recs []spoolRecord) error {
 		_, err := c.spool.Append(data)
 		return err
 	})
-}
-
-func inode(fi os.FileInfo) uint64 {
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return st.Ino
-	}
-	return 0
 }
 
 // Promises читает сохранённые обещания (для проверки и отчётов). bad —

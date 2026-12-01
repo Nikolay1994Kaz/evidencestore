@@ -433,7 +433,7 @@
   {
    "name": "C75 маска с подстановкой в каталоге принимается",
    "file": "internal/collector/collector.go",
-   "old": "\t\t} else if strings.ContainsAny(filepath.Dir(c.Glob), `*?[\\`) {",
+   "old": "\t\t} else if strings.ContainsAny(filepath.Dir(c.Glob), globMeta()) {",
    "new": "\t\t} else if false {"
   },
   {
@@ -513,6 +513,54 @@
    "file": "internal/collector/collector.go",
    "old": "\tif mmd := time.Duration(p.Deadline - p.ReceivedAt); mmd > proof.MaxPromiseMMD {",
    "new": "\tif mmd := time.Duration(p.Deadline - p.ReceivedAt); false && mmd > proof.MaxPromiseMMD {"
+  },
+  {
+   "name": "C83 пропавший хвост принимается за усечение: уцелевшее читается заново (P-399)",
+   "file": "internal/collector/collector.go",
+   "old": "\t\t\tresume, lost = t.lastMatching(fi.Size())\n",
+   "new": "\t\t\tresume, lost = anchor{}, false\n"
+  },
+  {
+   "name": "C84 отпечаток не сверяется: продолжаем с ближайшего к новому концу",
+   "file": "internal/collector/anchors.go",
+   "old": "\t\tif blockSum(t.f, a[i].Off) == a[i].Sum {\n\t\t\treturn a[i], true\n",
+   "new": "\t\tif blockSum(t.f, a[i].Off) == a[i].Sum || true {\n\t\t\treturn a[i], true\n"
+  },
+  {
+   "name": "C85 отпечатки берутся и у самого начала файла: совпал заголовок — «тот же файл»",
+   "file": "internal/collector/anchors.go",
+   "old": "\tif t.f == nil || t.off < anchorMin {\n",
+   "new": "\tif t.f == nil {\n"
+  },
+  {
+   "name": "C86 метка буфера старше снимка стирает его отпечатки",
+   "file": "internal/collector/collector.go",
+   "old": "\t\t\t\t\tif r.seq > snapSeq {\n",
+   "new": "\t\t\t\t\tif true {\n"
+  },
+  {
+   "name": "C87 при усечении отпечатки прежнего содержимого остаются",
+   "file": "internal/collector/collector.go",
+   "old": "\t\t\tt.off, t.head, t.anchors = 0, \"\", nil\n",
+   "new": "\t\t\tt.off, t.head = 0, \"\"\n"
+  },
+  {
+   "name": "C88 после пропавшего хвоста чтение идёт с нового конца файла: дописанное после обрыва пропущено",
+   "file": "internal/collector/collector.go",
+   "old": "\t\t\tt.off, t.anchors = resume.Off, anchorsUpTo(t.anchors, resume.Off)\n",
+   "new": "\t\t\tt.off, t.anchors = fi.Size(), anchorsUpTo(t.anchors, resume.Off)\n"
+  },
+  {
+   "name": "C89 при открытии файла содержимое перед местом чтения не сверяется",
+   "file": "internal/collector/collector.go",
+   "old": "\tregrown := !shrunk && !replaced && !t.checked && !t.sameBefore()\n",
+   "new": "\tregrown := false\n"
+  },
+  {
+   "name": "C90 у места чтения не сверяется последняя запись буфера",
+   "file": "internal/collector/anchors.go",
+   "old": "\t\tif !line && !piece {\n\t\t\treturn false\n",
+   "new": "\t\tif !line && !piece && false {\n\t\t\treturn false\n"
   }
  ],
  "note": "V3 (имя из сертификата не сверяется с реестром на входе) снят как равносильный: store.Ingest и store.LastSeq сами отказывают неизвестному источнику (ErrUnknownSource → 403)."

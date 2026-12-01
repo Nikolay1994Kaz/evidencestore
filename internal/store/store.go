@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,8 +49,6 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/proof"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/ship"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tsa"
-
-	"golang.org/x/sys/unix"
 )
 
 var (
@@ -450,6 +449,11 @@ func writeAtomic(dst string, data []byte) error {
 	if err := os.Rename(tmp, dst); err != nil {
 		return err
 	}
+	if runtime.GOOS == "windows" {
+		// Каталог на Windows на диск не сбрасывается (FlushFileBuffers на
+		// каталоге — отказ в доступе); запись о файле держит журнал NTFS.
+		return nil
+	}
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
@@ -458,7 +462,8 @@ func writeAtomic(dst string, data []byte) error {
 	return d.Sync()
 }
 
-// lockDataDir берёт исключительный замок на data_dir (flock на файле LOCK).
+// lockDataDir берёт исключительный замок на data_dir (на файле LOCK; как
+// именно — lock_*.go, на Unix это flock).
 // Замок держится до Close; упавший процесс снимает его вместе с собой.
 func lockDataDir(dir string) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -468,9 +473,9 @@ func lockDataDir(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if busy, err := tryLock(f); err != nil {
 		f.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) {
+		if busy {
 			return nil, fmt.Errorf("%w: %s", ErrLocked, dir)
 		}
 		return nil, fmt.Errorf("lock %s: %w", dir, err)

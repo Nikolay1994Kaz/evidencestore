@@ -1,0 +1,75 @@
+{
+ "packages": [
+  "./internal/collector/"
+ ],
+ "run": "^(TestWindows|TestRegistryKnowsUnreadableFileByBirth|TestTornPromiseWriteIsCut|TestUnreadableNewFileIsFollowed|TestRotation$|TestGlobConfig)",
+ "note": "Системный слой сборщика под Windows (os_windows.go) и то, что есть только там. Мутанты собираются и ловятся только под Windows: набор гоняет задание win-mutants в CI (MUTATE_NO_RACE=1), под Linux он не запускается. Не покрыто мутациями: сквозная запись при переименовании и сам сброс на диск (файла, каталога) — тестом без отключения питания их не поймать; W11 стережёт только то, что каталог вообще открывается.",
+ "mutations": [
+  {
+   "name": "W1 журнал открыт без разрешения на удаление: приложению его не ротировать",
+   "file": "internal/collector/os_windows.go",
+   "old": "\th, err := windows.CreateFile(p, windows.GENERIC_READ,\n\t\twindows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,",
+   "new": "\th, err := windows.CreateFile(p, windows.GENERIC_READ,\n\t\twindows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,"
+  },
+  {
+   "name": "W2 журнал открыт без разрешения на запись: приложению в него не писать",
+   "file": "internal/collector/os_windows.go",
+   "old": "\th, err := windows.CreateFile(p, windows.GENERIC_READ,\n\t\twindows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,",
+   "new": "\th, err := windows.CreateFile(p, windows.GENERIC_READ,\n\t\twindows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE,"
+  },
+  {
+   "name": "W3 номер файла по пути — один на всех",
+   "file": "internal/collector/os_windows.go",
+   "old": "func fileID(path string, _ os.FileInfo) uint64 {\n\tid, _, _ := statAt(path)\n\treturn id\n}",
+   "new": "func fileID(path string, _ os.FileInfo) uint64 {\n\tid, _, _ := statAt(path)\n\treturn min(id, 1)\n}"
+  },
+  {
+   "name": "W4 номер файла без поколения записи: у нового файла под прежним именем — номер удалённого",
+   "file": "internal/collector/os_windows.go",
+   "old": "\treturn uint64(d.FileIndexHigh)<<32 | uint64(d.FileIndexLow), d.CreationTime.Nanoseconds(), true",
+   "new": "\treturn uint64(d.FileIndexHigh&0xFFFF)<<32 | uint64(d.FileIndexLow), d.CreationTime.Nanoseconds(), true"
+  },
+  {
+   "name": "W5 время рождения по пути отдаётся файлу с другим номером",
+   "file": "internal/collector/os_windows.go",
+   "old": "\tif !ok || id != ino {\n",
+   "new": "\tif !ok || id == 0 {\n"
+  },
+  {
+   "name": "W6 номер и рождение по пути требуют права читать файл",
+   "file": "internal/collector/os_windows.go",
+   "old": "\th, err := windows.CreateFile(p, 0,\n",
+   "new": "\th, err := windows.CreateFile(p, windows.GENERIC_READ,\n"
+  },
+  {
+   "name": "W7 замена файла состояния не заменяет существующий",
+   "file": "internal/collector/os_windows.go",
+   "old": "windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {",
+   "new": "windows.MOVEFILE_WRITE_THROUGH); err != nil {"
+  },
+  {
+   "name": "W8 оборванная дозапись не отрезается",
+   "file": "internal/collector/os_windows.go",
+   "old": "\treturn os.Truncate(path, size)\n",
+   "new": "\treturn nil\n"
+  },
+  {
+   "name": "W9 вход postgres под Windows принимается молча",
+   "file": "internal/collector/postgres_other.go",
+   "old": "func (c *Config) postgresValidate() error { return errNoPostgres }",
+   "new": "func (c *Config) postgresValidate() error { return nil }"
+  },
+  {
+   "name": "W10 «\\» в каталоге маски — подстановочный знак и на Windows",
+   "file": "internal/collector/collector.go",
+   "old": "\tif filepath.Separator == '\\\\' {\n\t\treturn `*?[`\n",
+   "new": "\tif false {\n\t\treturn `*?[`\n"
+  },
+  {
+   "name": "W11 сброс каталога под Windows ничего не делает",
+   "file": "internal/collector/os_windows.go",
+   "old": "func syncDir(dir string) error {\n\tp, err := windows.UTF16PtrFromString(dir)\n",
+   "new": "func syncDir(dir string) error {\n\treturn nil\n\tp, err := windows.UTF16PtrFromString(dir)\n"
+  }
+ ]
+}

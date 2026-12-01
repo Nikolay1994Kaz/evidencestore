@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -1062,6 +1063,11 @@ func leafSegments(dir string) ([]uint64, error) {
 // syncDir сбрасывает каталог: без этого созданный файл может не пережить
 // отказ питания, даже если его содержимое сброшено.
 func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		// Каталог на Windows на диск не сбрасывается (FlushFileBuffers на
+		// каталоге — отказ в доступе); запись о файле держит журнал NTFS.
+		return nil
+	}
 	d, err := os.Open(dir)
 	if err != nil {
 		return err

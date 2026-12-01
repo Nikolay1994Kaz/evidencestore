@@ -167,6 +167,11 @@ type simProfile struct {
 	permDir   bool // каталог журнала не читается на время
 	permSpool bool // spool_dir не пишется на время (права, место)
 	dateext   bool // имена logrotate dateext
+	// power — питание пропадает: сборщик и приложения гибнут, а у журнала
+	// пропадает хвост, не успевший лечь на диск (P-399). Только в мирах с
+	// разрушениями и не из общего потока случайных чисел: прежние сценарии
+	// остаются теми же.
+	power bool
 }
 
 var simFaultNames = []string{"long", "after", "torn", "flaky", "perm-new", "perm-file", "perm-dir", "perm-spool", "dateext"}
@@ -186,6 +191,12 @@ func newProfile(rng *mrand.Rand) simProfile {
 			*f = want == "all" || slices.Contains(strings.Split(want, ","), simFaultNames[i])
 		}
 	}
+	if !dirDenies {
+		// Листинг каталога правами отнимается только на Unix. Остальные
+		// помехи perm-* на Windows есть, но другим способом: файл держат
+		// открытым, не разрешая читать или заменять (os_windows_test.go).
+		p.permDir = false
+	}
 	return p
 }
 
@@ -195,6 +206,9 @@ func (p simProfile) String() string {
 		if *f {
 			on = append(on, simFaultNames[i])
 		}
+	}
+	if p.power {
+		on = append(on, "power")
 	}
 	if len(on) == 0 {
 		return "нет"
@@ -579,7 +593,11 @@ type simLine struct {
 	idx     int  // порядковый номер записи (строки или куска) в своём файле
 	mayLose bool // файл разрушен: потеря допустима, но должна быть видна
 	unseen  bool // разрушена раньше, чем сборщик мог её увидеть: потеря может быть и тихой
-	wseq    int  // порядок записи (по всему миру)
+	// mayRepeat — лежит между первым отпечатком файла и местом, где у него
+	// пропал хвост: после пропажи питания сборщик читает заново от последнего
+	// сошедшегося отпечатка, и запись может уйти в хранилище второй раз.
+	mayRepeat bool
+	wseq      int // порядок записи (по всему миру)
 }
 
 // simFile — файл мира. inode — лишь адрес: удалённого файла ядро отдаёт
@@ -640,6 +658,10 @@ func runSim(t *testing.T, w simWorld, seed uint64, steps int, certs simCertsDir)
 		t: t, w: w, rng: rng, prof: newProfile(rng), dir: t.TempDir(), logBuf: &bytes.Buffer{},
 		now: time.Date(2026, 10, 11, 10, 0, 0, 0, time.UTC), lines: map[string]*simLine{},
 		byIno: map[uint64]*simFile{}, crashAt: -1, seen: map[*simFile]bool{}, readAt: map[*simFile]int{},
+	}
+	s.prof.power = w.destructive && seed%2 == 1
+	if want, set := os.LookupEnv("SIM_FAULTS"); set {
+		s.prof.power = w.destructive && (want == "all" || slices.Contains(strings.Split(want, ","), "power"))
 	}
 	s.logger = slog.New(simLog{slog.NewTextHandler(s.logBuf, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
@@ -750,7 +772,7 @@ func (s *sim) open(wr *simWriter) {
 		wr.path = filepath.Join(s.dir, fmt.Sprintf("%s-%d.log", wr.name, wr.gen))
 	}
 	_, statErr := os.Stat(wr.path)
-	f, err := os.OpenFile(wr.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := openAppend(wr.path)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -772,7 +794,7 @@ func (s *sim) inodeOf(f *os.File) uint64 {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	return inode(fi)
+	return fileIDOf(f, fi)
 }
 
 func (s *sim) write(wr *simWriter, text string) {
@@ -844,7 +866,7 @@ func (s *sim) look() {
 	}
 	for _, p := range paths {
 		if fi, err := os.Stat(p); err == nil {
-			if f := s.byIno[inode(fi)]; f != nil {
+			if f := s.byIno[fileID(p, fi)]; f != nil {
 				s.seen[f] = true
 			}
 		}
@@ -940,11 +962,8 @@ func (s *sim) rotate(wr *simWriter) {
 	// что приложению писать можно, а сборщику не прочитать, — пока
 	// администратор не исправит.
 	if s.rng.IntN(4) > 0 {
-		mode, locked := os.FileMode(0o600), s.prof.permNew && s.rng.IntN(2) == 0
-		if locked {
-			mode = 0o200
-		}
-		f, err := os.OpenFile(wr.path, os.O_CREATE|os.O_WRONLY, mode)
+		locked := s.prof.permNew && s.rng.IntN(2) == 0
+		f, unlock, err := createLog(wr.path, locked)
 		if err != nil {
 			s.t.Fatal(err)
 		}
@@ -954,7 +973,7 @@ func (s *sim) rotate(wr *simWriter) {
 			d := fixes[s.rng.IntN(len(fixes))]
 			nf.locked = true
 			s.note("%s: новый журнал (inode %d) создан с правами 0200, исправят через %s", wr.name, s.inodeOf(f), d)
-			s.fixLater(d, wr.name+": права нового журнала исправлены", func() { f.Chmod(0o600); f.Close(); nf.locked = false })
+			s.fixLater(d, wr.name+": права нового журнала исправлены", func() { unlock(); f.Close(); nf.locked = false })
 		} else {
 			f.Close()
 		}
@@ -978,7 +997,7 @@ func (s *sim) moveOut() {
 	if err != nil {
 		return
 	}
-	ino := inode(fi)
+	ino := fileID(p, fi)
 	for _, wr := range s.writers {
 		if wr.ino == ino && wr.hupAt.IsZero() {
 			return // в него ещё пишут как в текущий
@@ -991,8 +1010,102 @@ func (s *sim) moveOut() {
 	s.note("из-под маски: %s (inode %d)", filepath.Base(p), ino)
 }
 
+// powerLoss — питание пропало. Сборщик и приложения погибли разом; у журнала,
+// в который писали, пропал хвост, не успевший лечь на диск: приложение пишет
+// без сброса. Что сборщик успел из этого хвоста прочитать, уже в буфере и
+// дойдёт; чего не успел — того больше нет нигде, и узнать о потере ему нечем.
+// Уцелевшее повторно читаться не должно (P-399).
+//
+// Хвост пропадает не глубже первого отпечатка в снимке реестра: файл, который
+// стал короче этого, сборщик по замыслу читает с начала (с повторами), как и
+// файл, чей снимок отпечатков ещё не несёт. Что лежит между первым отпечатком
+// и обрывом, может уйти в хранилище второй раз (mayRepeat): сборщик читает
+// заново от последнего сошедшегося отпечатка — от какого именно, эталону
+// знать неоткуда.
+func (s *sim) powerLoss() {
+	if s.c != nil {
+		s.c.Close()
+		s.c, s.crashAt = nil, -1
+		if s.tear != nil {
+			s.tear()
+			s.tear = nil
+		}
+	}
+	s.note("питание пропало: сборщик и приложения погибли")
+	var saved []fileState
+	readJSON(filepath.Join(s.cfg.SpoolDir, "files.json"), &saved)
+	for _, wr := range s.writers {
+		fl := s.byIno[wr.ino]
+		if !wr.hupAt.IsZero() || wr.f == nil || fl == nil || fl.broken {
+			continue
+		}
+		data, err := os.ReadFile(wr.path)
+		if err != nil || len(data) == 0 || data[len(data)-1] != '\n' {
+			continue // не прочитать (права) или последняя строка не дописана
+		}
+		head, _, _ := strings.Cut(string(data[:min(len(data), 64)]), "\n")
+		first := int64(-1) // место первого отпечатка этого файла в снимке
+		for _, f := range saved {
+			if f.Inode == wr.ino && f.Head == head && len(f.Anchors) > 0 {
+				first = f.Anchors[0].Off
+			}
+		}
+		if first < 0 {
+			continue
+		}
+		var cuts []int // границы строк, по которым может лечь обрыв
+		for i, b := range data[:len(data)-1] {
+			if b == '\n' && int64(i+1) >= first {
+				cuts = append(cuts, i+1)
+			}
+		}
+		if len(cuts) == 0 {
+			continue
+		}
+		cut := cuts[s.rng.IntN(len(cuts))]
+		// Записи (строки и куски длинных строк), кончающиеся между первым
+		// отпечатком и обрывом.
+		for start := 0; start < cut; {
+			end := start + strings.IndexByte(string(data[start:cut]), '\n') + 1
+			text := string(data[start : end-1])
+			for i := 0; i < len(text); i += simPiece {
+				recEnd := min(start+i+simPiece, end-1)
+				if i+simPiece >= len(text) {
+					recEnd = end // последний кусок — вместе с переводом строки
+				}
+				if l := s.lines[text[i:min(i+simPiece, len(text))]]; l != nil && int64(recEnd) > first {
+					l.mayRepeat = true
+				}
+			}
+			start = end
+		}
+		lost := 0
+		for _, text := range strings.Split(strings.TrimSuffix(string(data[cut:]), "\n"), "\n") {
+			// Запись эталона — строка или кусок длинной строки (pieceLen).
+			for ; len(text) > 0; text = text[min(len(text), simPiece):] {
+				if l := s.lines[text[:min(len(text), simPiece)]]; l != nil {
+					l.mayLose, l.unseen = true, true
+					lost++
+				}
+			}
+		}
+		if err := os.Truncate(wr.path, int64(cut)); err != nil {
+			s.t.Fatal(err)
+		}
+		s.note("%s (inode %d): пропал хвост, %d записей с места %d", filepath.Base(wr.path), wr.ino, lost, cut)
+	}
+	// Службу сборщика поднимает система: сразу или погодя.
+	if s.quieting || s.rng.IntN(2) == 0 {
+		s.start()
+	}
+}
+
 // destroy — удаление, сжатие или copytruncate (мир с разрушениями).
 func (s *sim) destroy() {
+	if s.prof.power && s.rng.IntN(4) == 0 {
+		s.powerLoss()
+		return
+	}
 	var victims []string
 	for _, pat := range []string{"*.log.*", "*-*.log", "*.log-*"} {
 		m, _ := filepath.Glob(filepath.Join(s.dir, pat))
@@ -1020,7 +1133,7 @@ func (s *sim) destroy() {
 		if err != nil {
 			return
 		}
-		ino := inode(fi)
+		ino := fileID(p, fi)
 		for _, wr := range s.writers {
 			if wr.ino == ino {
 				return // в него ещё пишут
@@ -1063,7 +1176,7 @@ func (s *sim) create(path string, data []byte) {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	s.born(inode(fi))
+	s.born(fileID(path, fi))
 }
 
 // --- права ---
@@ -1112,22 +1225,22 @@ func (s *sim) lockFile() {
 		return
 	}
 	p := filepath.Join(s.dir, names[s.rng.IntN(len(names))])
-	f, err := os.OpenFile(p, os.O_WRONLY, 0)
+	fi, err := os.Stat(p)
 	if err != nil {
 		return
 	}
-	if err := f.Chmod(0o200); err != nil {
-		f.Close()
+	ino := fileID(p, fi)
+	allow, ok := denyRead(p)
+	if !ok {
 		return
 	}
-	d, sf := s.faultFor(), s.byIno[s.inodeOf(f)]
+	d, sf := s.faultFor(), s.byIno[ino]
 	if sf != nil {
 		sf.locked = true
 	}
-	s.note("права на %s (inode %d) отняты на %s", filepath.Base(p), s.inodeOf(f), d)
+	s.note("права на %s (inode %d) отняты на %s", filepath.Base(p), ino, d)
 	s.fixLater(d, "права на "+filepath.Base(p)+" возвращены", func() {
-		f.Chmod(0o600)
-		f.Close()
+		allow()
 		if sf != nil {
 			sf.locked = false
 		}
@@ -1158,17 +1271,12 @@ func (s *sim) lockSpool() {
 	if s.spoolLocked {
 		return
 	}
-	dirs := []string{s.cfg.SpoolDir, filepath.Join(s.cfg.SpoolDir, "spool")}
-	for _, d := range dirs {
-		os.Chmod(d, 0o500)
-	}
+	allow := denySpool(s.cfg.SpoolDir)
 	s.spoolLocked = true
 	d := s.faultFor()
 	s.note("spool_dir не пишется %s", d)
 	s.fixLater(d, "spool_dir пишется снова", func() {
-		for _, d := range dirs {
-			os.Chmod(d, 0o700)
-		}
+		allow()
 		s.spoolLocked = false
 	})
 }
@@ -1473,7 +1581,7 @@ func (s *sim) check() {
 			}
 			unknown = append(unknown, fmt.Sprintf("%q (номер %d; рядом %s)", b, qs[0], strings.Join(near, " ")))
 		}
-		if len(qs) > 1 {
+		if l := s.lines[b]; len(qs) > 1 && (l == nil || !l.mayRepeat) {
 			dups = append(dups, fmt.Sprintf("%q номера %v", b, qs))
 		}
 	}

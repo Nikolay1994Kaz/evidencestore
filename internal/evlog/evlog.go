@@ -609,7 +609,7 @@ func (l *Log) newSegment(first uint64) error {
 		os.Remove(tmp)
 		return fmt.Errorf("evlog: new segment: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		return fmt.Errorf("evlog: new segment: %w", err)
 	}
@@ -751,7 +751,7 @@ func writeFloor(dir string, floor uint64) error {
 	tmp := filepath.Join(dir, floorFile+".tmp")
 	err := writeSynced(tmp, []byte(strconv.FormatUint(floor, 10)+"\n"))
 	if err == nil {
-		err = os.Rename(tmp, filepath.Join(dir, floorFile))
+		err = rename(tmp, filepath.Join(dir, floorFile))
 	}
 	if err != nil {
 		return fmt.Errorf("evlog: floor: %w", err)
@@ -809,16 +809,4 @@ func listSegments(dir string) ([]uint64, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out, nil
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return fmt.Errorf("evlog: %w", err)
-	}
-	defer d.Close()
-	if err := d.Sync(); err != nil {
-		return fmt.Errorf("evlog: dir fsync: %w", err)
-	}
-	return nil
 }

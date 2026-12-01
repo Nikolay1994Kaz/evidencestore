@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# win КОМАНДА… — выполнить команду в виртуальной машине Windows (cmd.exe) по SSH.
+W="${WINVM:-$HOME/win-vm}"
+exec ssh -p 2222 -i "$W/ssh/id_ed25519" -o StrictHostKeyChecking=no -o UserKnownHostsFile="$W/ssh/known_hosts" \
+  -o ConnectTimeout=10 -o BatchMode=yes -o LogLevel=ERROR es@127.0.0.1 "$@"
