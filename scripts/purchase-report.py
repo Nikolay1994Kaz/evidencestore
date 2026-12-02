@@ -259,8 +259,16 @@ def main():
 
     withheld = subj.get("withheld") or 0
     incomplete = []
-    if (subj.get("records") or 0) - withheld != subj.get("opened"):
-        incomplete.append(f"{(subj.get('records') or 0) - withheld - (subj.get('opened') or 0)} line(s) of this purchase did not open: their keys are not in the bundle")
+    # Без ключа записи (keyless) тело не открыть — об этом и предупреждение.
+    # Поломанная при приёме строка (withheld) не открыта нарочно и названа
+    # ниже; строка с чужой подписью под меткой в records не входит, поэтому
+    # прежнее records − withheld − opened уходило в минус («-1 line(s)»).
+    keyless = subj.get("keyless") or 0
+    if keyless:
+        incomplete.append(f"{keyless} line(s) of this purchase did not open: their keys are not in the bundle")
+    other = (subj.get("records") or 0) - (subj.get("opened") or 0) - keyless
+    if other > 0:
+        incomplete.append(f"{other} line(s) of this purchase did not open")
     for key, what in (("no_label_months", "the bundle names no label"), ("unbound_months", "no body of this purchase opens"),
                       ("unconfirmed_months", "the label is not confirmed by an open body"), ("leaf_only_months", "records come without evidence")):
         if rep.get(key) or subj.get(key):

@@ -416,3 +416,31 @@ func TestPGDatabaseUnavailable(t *testing.T) {
 		t.Errorf("%d log lines for one failure:\n%s", n, logged.String())
 	}
 }
+
+// Схему для роли esview сделал администратор (CREATE SCHEMA … AUTHORIZATION),
+// права CREATE в базе у роли нет: esview запускается и работает
+// (docs/llm-gateway.md «The list in Postgres»). CREATE SCHEMA IF NOT EXISTS
+// такая роль выполнить не может: Postgres проверяет право раньше, чем есть ли
+// схема.
+func TestPGSchemaMadeForTheRole(t *testing.T) {
+	l := newLiveDB(t)
+	role := l.schema + "_role"
+	l.exec(fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD 'x'; CREATE SCHEMA %s AUTHORIZATION %s",
+		pgwire.Ident(role), pgwire.Ident(l.schema), pgwire.Ident(role)))
+	t.Cleanup(func() {
+		l.exec(fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE; DROP ROLE IF EXISTS %s", pgwire.Ident(l.schema), pgwire.Ident(role)))
+	})
+	g := newGate(t)
+	g.ask("ivanov", "вопрос", "ответ")
+	db := l.db
+	db.User, db.Password = role, "x"
+	p, err := NewPG(PGConfig{Files: []string{g.path}, Keys: g.keys(), DB: db, Schema: l.schema})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	poll(t, p)
+	if rows := list(t, p, Query{}); len(rows) != 1 || rows[0].Text != "вопрос" || !rows[0].Intact {
+		t.Fatalf("rows: %+v", rows)
+	}
+}

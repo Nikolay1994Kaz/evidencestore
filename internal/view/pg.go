@@ -214,7 +214,19 @@ func (p *PG) drop() {
 }
 
 func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
-	res, err := c.Query(fmt.Sprintf(schemaSQL, p.s, pgSchemaVersion, searchChars))
+	// CREATE SCHEMA IF NOT EXISTS Postgres проверяет на право CREATE в базе
+	// раньше, чем смотрит, есть ли схема: роль, которой администратор сделал
+	// схему (CREATE SCHEMA esview AUTHORIZATION esview), без этого права
+	// получала «permission denied for database». Есть схема — её не создаём.
+	have, err := c.Query("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = " + lit(p.cfg.Schema))
+	if err != nil {
+		return nil, nil, fmt.Errorf("looking for schema %s: %w", p.cfg.Schema, err)
+	}
+	create := ""
+	if len(have) == 0 || len(have[0].Rows) == 0 {
+		create = "CREATE SCHEMA " + p.s + ";\n"
+	}
+	res, err := c.Query(create + fmt.Sprintf(schemaSQL, p.s, pgSchemaVersion, searchChars))
 	if err != nil {
 		return nil, nil, fmt.Errorf("creating the tables: %w", err)
 	}
@@ -241,10 +253,9 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	return files, chains, nil
 }
 
-// schemaSQL — таблицы esview. %[1]s — схема, %[2]d — версия, %[3]d —
+// schemaSQL — таблицы esview (схему создаёт setup, если её нет). %[1]s — схема, %[2]d — версия, %[3]d —
 // сколько знаков вопроса и ответа идёт в поиск.
-const schemaSQL = `CREATE SCHEMA IF NOT EXISTS %[1]s;
-CREATE TABLE IF NOT EXISTS %[1]s.state (
+const schemaSQL = `CREATE TABLE IF NOT EXISTS %[1]s.state (
 	one boolean PRIMARY KEY DEFAULT true CHECK (one),
 	version integer NOT NULL,
 	receipts bigint NOT NULL DEFAULT 0,
