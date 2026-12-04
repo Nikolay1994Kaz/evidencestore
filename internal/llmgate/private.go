@@ -239,6 +239,17 @@ func (s *scanner) spans(str string) []span {
 				}
 			}
 		}
+		// Текст UTF-8, прочитанный как Windows-1251 («РўРћРћ» вместо «ТОО»):
+		// так его отдают программы Windows, и из него он восстанавливается.
+		// Слово, найденное в восстановленном, закрывает всю строку.
+		if fixed, ok := unMojibake(str); ok {
+			fixed = strings.ToLower(fixed)
+			for _, w := range s.words {
+				if strings.Contains(fixed, w.lower) {
+					out = append(out, span{w.kind, 0, len(str)})
+				}
+			}
+		}
 	}
 	// Одно место, найденное двумя правилами (sk-ant-… подходит и под sk-…),
 	// — одна находка: остаётся первое по началу.
@@ -548,4 +559,64 @@ func ScanFindings(p Private, body []byte) (found []FindCount, ok bool, err error
 		found = append(found, FindCount{k, counts[k]})
 	}
 	return found, ok, nil
+}
+
+// cp1251 — знаки Windows-1251 для байтов 0x80–0xFF. Байт 0x98 в ней не
+// занят: Windows отдаёт за него U+0098 (а в UTF-8 он — второй байт «И»).
+var cp1251 = [128]rune{
+	0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021,
+	0x20AC, 0x2030, 0x0409, 0x2039, 0x040A, 0x040C, 0x040B, 0x040F,
+	0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+	0x0098, 0x2122, 0x0459, 0x203A, 0x045A, 0x045C, 0x045B, 0x045F,
+	0x00A0, 0x040E, 0x045E, 0x0408, 0x00A4, 0x0490, 0x00A6, 0x00A7,
+	0x0401, 0x00A9, 0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407,
+	0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7,
+	0x0451, 0x2116, 0x0454, 0x00BB, 0x0458, 0x0405, 0x0455, 0x0457,
+	0x0410, 0x0411, 0x0412, 0x0413, 0x0414, 0x0415, 0x0416, 0x0417,
+	0x0418, 0x0419, 0x041A, 0x041B, 0x041C, 0x041D, 0x041E, 0x041F,
+	0x0420, 0x0421, 0x0422, 0x0423, 0x0424, 0x0425, 0x0426, 0x0427,
+	0x0428, 0x0429, 0x042A, 0x042B, 0x042C, 0x042D, 0x042E, 0x042F,
+	0x0430, 0x0431, 0x0432, 0x0433, 0x0434, 0x0435, 0x0436, 0x0437,
+	0x0438, 0x0439, 0x043A, 0x043B, 0x043C, 0x043D, 0x043E, 0x043F,
+	0x0440, 0x0441, 0x0442, 0x0443, 0x0444, 0x0445, 0x0446, 0x0447,
+	0x0448, 0x0449, 0x044A, 0x044B, 0x044C, 0x044D, 0x044E, 0x044F,
+}
+
+// fromCP1251 — байт Windows-1251 по знаку (кроме ASCII).
+var fromCP1251 = func() map[rune]byte {
+	m := make(map[rune]byte, len(cp1251))
+	for i, r := range cp1251 {
+		m[r] = byte(0x80 + i)
+	}
+	return m
+}()
+
+// unMojibake — текст UTF-8, который прочитали как Windows-1251, обратно:
+// каждый знак — назад в свой байт, и байты читаются как UTF-8. Знаки вне
+// Windows-1251 остаются как есть, а байты, не сложившиеся в UTF-8 (так
+// выходит и настоящая кириллица), отбрасываются. ok false — восстановить
+// нечего: ни одной кириллической буквы не сложилось.
+func unMojibake(s string) (string, bool) {
+	var b []byte
+	changed := false
+	for _, r := range s {
+		if r < 0x80 {
+			b = append(b, byte(r))
+		} else if c, ok := fromCP1251[r]; ok {
+			b = append(b, c)
+			changed = true
+		} else {
+			b = utf8.AppendRune(b, r)
+		}
+	}
+	if !changed {
+		return "", false
+	}
+	fixed := strings.ToValidUTF8(string(b), "")
+	for _, r := range fixed {
+		if r >= 0x400 && r <= 0x4FF {
+			return fixed, true
+		}
+	}
+	return "", false
 }

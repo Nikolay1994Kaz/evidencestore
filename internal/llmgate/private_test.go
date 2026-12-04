@@ -17,6 +17,43 @@ import (
 	"time"
 )
 
+// TestPrivateMojibake — P-451: UTF-8, прочитанный как Windows-1251 (так
+// отдают текст программы Windows), слова и пометки не прячет. Строки получены
+// Python'ом: bytes.decode("cp1251"), 0x98 → U+0098, как у Windows.
+func TestPrivateMojibake(t *testing.T) {
+	p := Private{Terms: []string{"Ромашка"}}
+	cases := []struct{ name, text, want string }{
+		// «Договор с ТОО «Ромашка».»
+		{"term", "Р”РѕРіРѕРІРѕСЂ СЃ РўРћРћ В«Р РѕРјР°С€РєР°В».", "term"},
+		// «КОНФИДЕНЦИАЛЬНО»: «И» — D0 98, а байт 0x98 в Windows-1251 не занят
+		{"marker with И", "РљРћРќР¤Р\u0098Р”Р•РќР¦Р\u0098РђР›Р¬РќРћ", "marker"},
+		// «Коммерческая тайна» посреди вывода команды
+		{"marker in output", "Output:\r\nРљРѕРјРјРµСЂС‡РµСЃРєР°СЏ С‚Р°Р№РЅР°\r\n", "marker"},
+		// обычный русский текст: восстанавливать нечего, ложных находок нет
+		{"plain russian", "Сводка по продажам за месяц, Сергей Ёлкин", ""},
+		// уже испорченное (знаки замены, как у Codex на Windows) — слов в нём нет
+		{"replacement chars", "�?���?: ��", ""},
+	}
+	for _, c := range cases {
+		if got := findKinds(t, p, c.text); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+	sc, err := newScanner(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// В квитанции такой строки нет: она закрыта целиком.
+	if got := sc.redact("РўРћРћ В«Р РѕРјР°С€РєР°В»"); got != "[term]" {
+		t.Errorf("redact: got %q", got)
+	}
+	// Тело, где «кракозябры» — вывод инструмента.
+	body := []byte(`{"input":[{"type":"function_call_output","output":"РљРѕРјРјРµСЂС‡РµСЃРєР°СЏ С‚Р°Р№РЅР°"}]}`)
+	if counts, ok := sc.scanBody(body); !ok || counts[FindMarker] != 1 {
+		t.Errorf("scanBody: %v %v", counts, ok)
+	}
+}
+
 func findKinds(t *testing.T, p Private, s string) string {
 	t.Helper()
 	sc, err := newScanner(p)
