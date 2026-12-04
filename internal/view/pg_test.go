@@ -425,8 +425,11 @@ func TestPGDatabaseUnavailable(t *testing.T) {
 func TestPGSchemaMadeForTheRole(t *testing.T) {
 	l := newLiveDB(t)
 	role := l.schema + "_role"
-	l.exec(fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD 'x'; CREATE SCHEMA %s AUTHORIZATION %s",
-		pgwire.Ident(role), pgwire.Ident(l.schema), pgwire.Ident(role)))
+	// Тестовой роли (в CI — владелец базы с CREATEROLE, не суперпользователь)
+	// схему от имени другой роли можно сделать, только став её членом: с
+	// Postgres 16 создатель роли получает её лишь с ADMIN OPTION.
+	l.exec(fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD 'x'; GRANT %s TO CURRENT_USER; CREATE SCHEMA %s AUTHORIZATION %s",
+		pgwire.Ident(role), pgwire.Ident(role), pgwire.Ident(l.schema), pgwire.Ident(role)))
 	t.Cleanup(func() {
 		l.exec(fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE; DROP ROLE IF EXISTS %s", pgwire.Ident(l.schema), pgwire.Ident(role)))
 	})
