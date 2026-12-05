@@ -335,3 +335,90 @@ func TestIndexCopyOfTheFileIsNotCountedTwice(t *testing.T) {
 		t.Fatalf("rows: %+v", rows)
 	}
 }
+
+// Список на пределе: остаются последние MaxEntries запросов, ушедшие не
+// находятся ни в списке, ни по имени, а сводка по сотрудникам их помнит.
+func TestIndexKeepsTheLastRequests(t *testing.T) {
+	g := newGate(t)
+	for i := 0; i < 25; i++ {
+		g.ask("ivanov", fmt.Sprintf("вопрос %d", i), "ответ")
+	}
+	ix, err := New(Config{Files: []string{g.path}, Keys: g.keys(), MaxEntries: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ix.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	g.ask("ivanov", "вопрос 25", "ответ")
+	if err := ix.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	rows := ix.Requests(Query{})
+	if len(rows) != 10 || rows[0].Text != "вопрос 25" || rows[9].Text != "вопрос 16" {
+		t.Fatalf("rows: %d, %q … %q", len(rows), rows[0].Text, rows[len(rows)-1].Text)
+	}
+	for _, e := range rows {
+		if !e.Answered || !e.Intact {
+			t.Fatalf("entry: %+v", e)
+		}
+	}
+	if _, ok := ix.Detail("req0016"); ok {
+		t.Error("a request that left the list is still found by its name")
+	}
+	if d, ok := ix.Detail("req0017"); !ok || d.Prompt == "" {
+		t.Errorf("the oldest request of the list is not found: %+v", d)
+	}
+	if st := ix.Status(); st.Requests != 10 || st.Receipts != 52 || st.NotIntact != 0 {
+		t.Fatalf("status: %+v", st)
+	}
+	if u := ix.Users(); len(u) != 1 || u[0].Requests != 26 || u[0].TokensIn != 260 {
+		t.Fatalf("users: %+v", u)
+	}
+	if len(ix.byReq) != 10 {
+		t.Errorf("%d requests by name, 10 in the list", len(ix.byReq))
+	}
+}
+
+// На пределе новый запрос не копирует весь список (P-463), а ушедшая запись
+// не остаётся в массиве под срезом.
+func TestIndexTrimDoesNotCopyTheList(t *testing.T) {
+	const limit = 4096
+	ix := &Index{cfg: Config{MaxEntries: limit}, byReq: map[string]*Entry{}}
+	next := make([]*Entry, 3*limit)
+	for i := range next {
+		next[i] = &Entry{Req: fmt.Sprintf("r%d", i)}
+	}
+	n := 0
+	add := func() {
+		e := next[n]
+		n++
+		ix.byReq[e.Req] = e
+		ix.entries = append(ix.entries, e)
+		ix.trim()
+	}
+	for n < limit {
+		add()
+	}
+	// Массив с запасом: append в этом шаге его не заменит, и видно, что
+	// место ушедшей записи стёрто.
+	ix.entries = append(make([]*Entry, 0, 2*limit), ix.entries...)
+	before := ix.entries
+	add()
+	if before[0] != nil {
+		t.Error("the entry that left the list is still held by the array under it")
+	}
+	if len(ix.entries) != limit || ix.entries[0] != next[1] || ix.entries[limit-1] != next[limit] || len(ix.byReq) != limit {
+		t.Fatalf("after one more: %d entries, %d by name", len(ix.entries), len(ix.byReq))
+	}
+	if _, ok := ix.byReq["r0"]; ok {
+		t.Error("the entry that left the list is still found by its name")
+	}
+	// Массив заменяется раз в четверть списка, а не на каждом запросе.
+	if allocs := testing.AllocsPerRun(limit, add); allocs != 0 {
+		t.Errorf("%v allocations for a request at the limit: the list is copied", allocs)
+	}
+	if len(ix.entries) != limit || ix.entries[limit-1] != next[n-1] || len(ix.byReq) != limit || cap(ix.entries) > 2*limit {
+		t.Fatalf("at the end: %d entries (room for %d), %d by name", len(ix.entries), cap(ix.entries), len(ix.byReq))
+	}
+}

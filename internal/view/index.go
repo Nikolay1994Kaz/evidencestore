@@ -330,13 +330,19 @@ func (ix *Index) user(name string, at time.Time) *UserStats {
 	return u
 }
 
-// trim держит в списке не больше MaxEntries запросов. Под ix.mu.
+// trim держит в списке не больше MaxEntries запросов. Под ix.mu. Срез
+// сдвигается, а не копируется: на пределе каждый новый запрос копировал весь
+// список — 200 000 указателей под замком (P-463). Ушедшие записи из массива
+// под срезом стираются, иначе он держал бы их в памяти до своей замены; сам
+// массив append заменяет, когда место в нём кончается, и больше списка на
+// четверть он не вырастает.
 func (ix *Index) trim() {
 	if extra := len(ix.entries) - ix.cfg.MaxEntries; extra > 0 {
 		for _, e := range ix.entries[:extra] {
 			delete(ix.byReq, e.Req)
 		}
-		ix.entries = append([]*Entry(nil), ix.entries[extra:]...)
+		clear(ix.entries[:extra])
+		ix.entries = ix.entries[extra:]
 	}
 }
 

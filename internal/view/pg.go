@@ -20,6 +20,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +43,12 @@ const (
 	// searchChars — сколько знаков вопроса и ответа идёт в поиск: tsvector не
 	// больше 1 МиБ.
 	searchChars = 256 << 10
+	// pgKey — имя запроса или модели длиннее в базу не идёт: они лежат в
+	// индексах, а строка индекса btree — не больше 2704 байт (в одном индексе
+	// — сотрудник, время и запрос разом). Шлюз пишет имена короче (модель —
+	// до 256 байт); имя сотрудника длиннее 256 байт — уже не квитанция
+	// (gateway.ParseReceipt).
+	pgKey = 1024
 )
 
 // PGConfig — что читать, чем сверять и куда писать.
@@ -242,15 +250,42 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	for _, r := range res[0].Rows {
 		files = append(files, &fileState{ID: str(r[0]), Head: str(r[1]), Path: str(r[2]), Off: num(r[3])})
 	}
+	chains, err := p.verdicts(res[1].Rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	return files, chains, nil
+}
+
+// verdicts — последние квитанции цепочек из строк таблицы chains.
+func (p *PG) verdicts(rows [][]*string) ([]gateway.Verdict, error) {
 	var chains []gateway.Verdict
-	for _, r := range res[1].Rows {
+	for _, r := range rows {
 		var v gateway.Verdict
 		if err := json.Unmarshal([]byte(str(r[0])), &v); err != nil {
-			return nil, nil, fmt.Errorf("a chain in %s.chains: %w", p.cfg.Schema, err)
+			return nil, fmt.Errorf("a chain in %s.chains: %w", p.cfg.Schema, err)
 		}
 		chains = append(chains, v)
 	}
-	return files, chains, nil
+	return chains, nil
+}
+
+// rechain — состояние цепочек снова из базы: сверка куска подвинула их в
+// памяти, а база кусок не приняла.
+func (p *PG) rechain() error {
+	res, err := p.w.Query(fmt.Sprintf("SELECT verdict::text FROM %s.chains", p.s))
+	if err != nil {
+		return dbError{err}
+	}
+	chains, err := p.verdicts(res[0].Rows)
+	if err != nil {
+		return dbError{err}
+	}
+	p.tracker = gateway.NewReceiptTracker(p.cfg.Keys)
+	for _, v := range chains {
+		p.tracker.Resume(v)
+	}
+	return nil
 }
 
 // schemaSQL — таблицы esview (схему создаёт setup, если её нет). %[1]s — схема, %[2]d — версия, %[3]d —
@@ -357,22 +392,93 @@ func (p *PG) pollFile(path string) error {
 		st.Off = 0
 	}
 	for st.Off < size {
-		b := p.batch(path)
-		done, err := gateway.ReadLines(f, st.Off, min(size, st.Off+pgChunk), b.add)
-		if err == nil && done == st.Off && st.Off+pgChunk < size {
-			// Строка длиннее куска: до конца файла.
-			done, err = gateway.ReadLines(f, st.Off, size, b.add)
-		}
+		b, done, err := p.chunk(f, path, st.Off, size)
 		if err != nil {
 			return fmt.Errorf("view: %s: %w", path, err)
 		}
 		if done == st.Off {
 			return nil // дальше — строка без перевода строки: её дописывают
 		}
-		if err := p.flush(b, st, done); err != nil {
+		err = p.flush(b, st, done)
+		if refused(err) {
+			err = p.slowly(f, path, st, done)
+		}
+		if err != nil {
 			return err
 		}
 		st.Off = done
+	}
+	return nil
+}
+
+// chunk — следующий кусок файла от off: целые строки, не больше pgChunk байт;
+// done — место за последней из них. Строка длиннее куска идёт одна: окно
+// растёт вдвое, пока она не кончится, и из окна берётся только она, а что за
+// ней — прочтут следующие куски. Раньше за такой строкой весь остаток файла,
+// сколько бы его ни было, читался в память и шёл одной транзакцией (P-472).
+func (p *PG) chunk(f *os.File, path string, off, size int64) (b *pgBatch, done int64, err error) {
+	b = p.batch(path)
+	done, err = gateway.ReadLines(f, off, min(size, off+pgChunk), b.add)
+	for span := int64(2 * pgChunk); err == nil && done == off && span/2 < size-off; span *= 2 {
+		first := off
+		_, err = gateway.ReadLines(f, off, off+min(size-off, span), func(line []byte, end int64, long bool) {
+			if first == off {
+				first = end
+				b.add(line, end, long)
+			}
+		})
+		done = first
+	}
+	return b, done, err
+}
+
+// refused — база отказала из-за самих данных: значение не влезло в столбец
+// или в индекс, нарушено ограничение (классы SQLSTATE 22, 23 и 54). Отказ
+// по другой причине — место, права, связь, предел времени — к строкам файла
+// отношения не имеет: кусок читается заново при следующем опросе.
+func refused(err error) bool {
+	var pe *pgwire.PgError
+	if !errors.As(err, &pe) || len(pe.Code) != 5 {
+		return false
+	}
+	switch pe.Code[:2] {
+	case "22", "23", "54":
+		return true
+	}
+	return false
+}
+
+// slowly пишет строки файла от st.Off до to по одной транзакции на строку:
+// так читается кусок, который база не приняла из-за данных. Строка, которую
+// база не берёт и одну, в список не идёт: вместо неё — сбой целости с ответом
+// базы, а место в файле и цепочка идут дальше. Раньше такой кусок читался
+// заново при каждом опросе, и чтение файла на нём останавливалось навсегда
+// (P-454).
+func (p *PG) slowly(f *os.File, path string, st *fileState, to int64) error {
+	if err := p.rechain(); err != nil {
+		return err
+	}
+	var failed error
+	_, err := gateway.ReadLines(f, st.Off, to, func(line []byte, end int64, long bool) {
+		if failed != nil {
+			return
+		}
+		b := p.batch(path)
+		b.add(line, end, long)
+		err := p.flush(b, st, end)
+		if refused(err) {
+			p.cfg.Log.Warn("the database does not take a receipt: it is left out of the list", "file", path, "end", end, "err", err)
+			err = p.flush(b.skipped(err), st, end)
+		}
+		if err != nil {
+			failed = err
+		}
+	})
+	if failed != nil {
+		return failed
+	}
+	if err != nil {
+		return fmt.Errorf("view: %s: %w", path, err)
 	}
 	return nil
 }
@@ -398,6 +504,7 @@ type pgBatch struct {
 	problems  []Problem
 	chains    map[string]gateway.Verdict
 	last      time.Time
+	v         gateway.Verdict // вердикт последней строки куска (skipped)
 }
 
 func (p *PG) batch(path string) *pgBatch {
@@ -420,6 +527,7 @@ func (b *pgBatch) add(line []byte, _ int64, long bool) {
 	}
 	c := check(b.p.tracker, line)
 	b.receipts++
+	b.v = c.v
 	if !c.intact {
 		b.notIntact++
 		b.problems = append(b.problems, Problem{File: b.path, Seq: c.v.Seq, Gateway: c.v.Writer, Seen: now, What: c.problem})
@@ -436,12 +544,77 @@ func (b *pgBatch) add(line []byte, _ int64, long bool) {
 	row := pgRow{line: string(line), hash: c.r.Hash, problem: c.problem}
 	if rb, ok := requestOf(c.r); ok {
 		row.e.setRequest(c.r, rb)
-		put(&b.reqs, b.reqAt, row)
+		if b.fits(c, row.e, now) {
+			put(&b.reqs, b.reqAt, row)
+		}
 	} else if sb, ok := responseOf(c.r); ok {
 		row.e.Req, row.e.User, row.e.Gateway, row.e.Time = sb.Req, c.r.Action, c.r.Gateway, c.r.Time
 		row.e.setResponse(c.r, sb)
-		put(&b.resps, b.respAt, row)
+		if b.fits(c, row.e, now) {
+			put(&b.resps, b.respAt, row)
+		}
 	}
+}
+
+// fits — база возьмёт эту квитанцию. Нет — в список она не идёт: вместо неё
+// сбой целости, а кусок с остальными строками база примет (P-454).
+func (b *pgBatch) fits(c checked, e Entry, now time.Time) bool {
+	why := unfit(e)
+	if why == "" {
+		return true
+	}
+	what := "the database cannot hold this receipt (" + why + "): it is not in the list"
+	if c.intact {
+		b.notIntact++
+		b.problems = append(b.problems, Problem{File: b.path, Seq: c.v.Seq, Gateway: c.v.Writer, Seen: now, What: what})
+	} else { // сбой этой строки add уже записал
+		b.problems[len(b.problems)-1].What += "; " + what
+	}
+	return false
+}
+
+// unfit — почему базе не взять квитанцию; "" — взять. Шлюз таких не пишет:
+// это строка, дописанная в файл мимо него, и её одной хватало, чтобы база
+// отказала всему куску.
+func unfit(e Entry) string {
+	switch {
+	case len(e.Req) > pgKey:
+		return fmt.Sprintf("the request's name is longer than %d bytes", pgKey)
+	case len(e.Model) > pgKey:
+		return fmt.Sprintf("the model's name is longer than %d bytes", pgKey)
+	case !pgTime(e.Time): // у квитанции ответа время ответа — оно же
+		return "it has no time, or a time before year 1"
+	}
+	// Длины текстов считает esview, и они не больше строки файла.
+	for _, n := range []int{e.ToolResults, e.Messages, e.Status} {
+		if n < math.MinInt32 || n > math.MaxInt32 {
+			return "a number in it does not fit a 32-bit column"
+		}
+	}
+	return ""
+}
+
+// pgTime — время, которое база хранит: нулевое идёт в неё как NULL, а
+// столбец времени запроса NULL не держит; года 0 у неё нет. Года после 9999
+// нет в квитанции (RFC 3339).
+func pgTime(t time.Time) bool {
+	return !t.IsZero() && t.UTC().Year() >= 1
+}
+
+// skipped — кусок из одной строки без самой квитанции: одну её база не
+// взяла (err). Остаются счёт, сбой целости с ответом базы, цепочка и место в
+// файле. Из строки в сбой идёт только её номер: её тексты — то, от чего
+// база могла отказаться.
+func (b *pgBatch) skipped(err error) *pgBatch {
+	what := "the database does not take this receipt: it is not in the list"
+	var pe *pgwire.PgError
+	if errors.As(err, &pe) {
+		what = fmt.Sprintf("the database does not take this receipt (%s, SQLSTATE %s): it is not in the list", clip(pe.Message, 300), pe.Code)
+	}
+	s := b.p.batch(b.path)
+	s.receipts, s.notIntact, s.chains = b.receipts, b.receipts, b.chains
+	s.problems = []Problem{{File: b.path, Seq: b.v.Seq, Seen: b.p.cfg.Now(), What: what}}
+	return s
 }
 
 // put — в кусок одна квитанция на запрос: одна команда INSERT … ON CONFLICT
@@ -894,8 +1067,11 @@ FROM (SELECT * FROM %[1]s.problems ORDER BY id DESC LIMIT %[2]d) x ORDER BY id`,
 
 // Значения в тексте SQL и обратно.
 
-// pgText — строка, как её хранит база: нулевой знак текст Postgres не держит.
-func pgText(s string) string { return strings.ReplaceAll(s, "\x00", "�") }
+// pgText — строка, как её хранит база: ни нулевого знака, ни байтов не из
+// UTF-8 (имя файла под Unix — любые байты) текст Postgres не держит.
+func pgText(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "�"), "\x00", "�")
+}
 
 func lit(s string) string { return pgwire.Literal(pgText(s)) }
 
