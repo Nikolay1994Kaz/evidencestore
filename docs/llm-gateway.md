@@ -122,7 +122,7 @@ A prototype, run on one machine only: see [What was checked](#what-was-checked).
 
 What counts as private, without a model of its own and with checksums where there are any:
 
-- keys and tokens: private keys, AWS, GitHub, GitLab, Google, Anthropic, OpenAI, Slack and Stripe keys, JWTs, a password in a connection string or in quotes;
+- keys and tokens: private keys (PEM, OpenSSH and an exported GPG private key block), AWS, GitHub, GitLab, Google, Anthropic, OpenAI, Slack and Stripe keys, JWTs, a password in a connection string or in quotes;
 - Kazakhstan's IIN and BIN (the date and the check digit), card numbers (Luhn), KZ IBANs (mod 97), mobile numbers starting with +7, passport numbers;
 - document markings such as "конфиденциально" and "коммерческая тайна", and the company's own words from `terms`;
 - e-mail addresses only when `finds` names `email`: there is one in every client's system prompt;
