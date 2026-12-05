@@ -123,6 +123,10 @@ type Config struct {
 	Transport http.RoundTripper
 	// Now — часы; nil — time.Now.
 	Now func() time.Time
+	// Private — проверка личного у маршрутов с адресом локальной модели
+	// (Route.Private, private.go); nil при таких маршрутах — настройки по
+	// умолчанию.
+	Private *Private
 }
 
 // Gateway — обработчик HTTP шлюза.
@@ -133,6 +137,8 @@ type Gateway struct {
 	// routes — маршруты по отрезку пути; routeList — их список для отказов.
 	routes    map[string]*Route
 	routeList string
+	// privacy — проверка личного; nil — ни один маршрут её не просит.
+	privacy *privacy
 
 	// Квитанции пишутся по одной: AppendHead держит замок файла, но голову
 	// цепочки двум записям одного процесса вести незачем.
@@ -223,6 +229,19 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		names = append(names, r.Path)
 	}
 	g.routeList = strings.Join(names, ", ")
+	for _, r := range cfg.Routes {
+		if r.Private == nil {
+			continue
+		}
+		var p Private
+		if cfg.Private != nil {
+			p = *cfg.Private
+		}
+		if g.privacy, err = newPrivacy(p); err != nil {
+			return nil, err
+		}
+		break
+	}
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite:        g.rewrite,
 		Transport:      cfg.Transport,
@@ -318,10 +337,20 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		parsed = parseRequest(t.ep.kind, body, g.cfg.MaxText)
 	}
 	ex.stream = parsed.Stream
+	session := sessionOf(r.Header)
+	upstream := t.route.Upstream.Host
+	// Личное — к локальной модели: решается до квитанции запроса, она
+	// называет, куда запрос ушёл и почему.
+	if g.privacy != nil && t.route.Private != nil {
+		if ex.private = g.privacy.decide(body, enc, session, ex.start); ex.private != nil {
+			upstream = t.route.Private.Host
+			parsed.Text = g.privacy.sc.redact(parsed.Text)
+		}
+	}
 	rb := requestBody{
-		Req: ex.req, API: t.route.API, Upstream: t.route.Upstream.Host, Path: t.ep.path,
+		Req: ex.req, API: t.route.API, Upstream: upstream, Path: t.ep.path,
 		Model: parsed.Model, Stream: parsed.Stream,
-		Session:  sessionOf(r.Header),
+		Session:  session,
 		Class:    token(r.Header.Get(headerClass)),
 		PromptID: token(r.Header.Get(headerPromptID)),
 		AgentID:  token(r.Header.Get(headerAgentID)),
@@ -330,6 +359,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Encoding: enc,
 		Bytes:    int64(len(body)), SHA256: hex.EncodeToString(sum[:]),
 		Unparsed: !parsed.OK,
+		Private:  ex.private,
 	}
 	if parsed.ToolResults > 0 {
 		rb.ToolResults = &sizeCount{N: parsed.ToolResults, Bytes: parsed.ToolResultBytes}
@@ -413,10 +443,27 @@ func (g *Gateway) readBody(w http.ResponseWriter, r *http.Request) (body []byte,
 func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
 	t := pr.In.Context().Value(targetKey{}).(*target)
 	pr.Out.URL.Path, pr.Out.URL.RawPath = t.ep.path, ""
-	pr.SetURL(t.route.Upstream)
 	pr.Out.Header.Del(g.cfg.UserHeader)
 	pr.Out.Header.Del("Accept-Encoding")
+	if ex, _ := pr.In.Context().Value(exchangeKey{}).(*exchange); ex != nil && ex.private != nil {
+		// К локальной модели — без учётных данных клиента (подписка,
+		// ключ облака, номер рабочего пространства): ей они ни к чему.
+		pr.SetURL(t.route.Private)
+		for _, h := range privateDropHeaders {
+			pr.Out.Header.Del(h)
+		}
+		if g.privacy.key != "" {
+			pr.Out.Header.Set("Authorization", "Bearer "+g.privacy.key)
+		}
+		return
+	}
+	pr.SetURL(t.route.Upstream)
 }
+
+// privateDropHeaders — учётные данные клиента, которые не уходят к локальной
+// модели.
+var privateDropHeaders = []string{"Authorization", "X-Api-Key", "Cookie", "Chatgpt-Account-Id",
+	"Openai-Organization", "Openai-Project", "X-Goog-Api-Key"}
 
 // observe — ответ модели пошёл: шлюз читает его мимоходом, ничего не меняя.
 func (g *Gateway) observe(resp *http.Response) error {
@@ -565,6 +612,8 @@ type exchange struct {
 	// stream — запрос просил поток: так читается ответ без Content-Type
 	// (P-438).
 	stream bool
+	// private — запрос ушёл к локальной модели, и почему; nil — в облако.
+	private *PrivateNote
 
 	status  int      // статус ответа модели; 0 — ответа не было
 	failure string   // почему ответа не было
@@ -590,6 +639,9 @@ func (ex *exchange) finish() {
 		if w := ex.watch; w != nil {
 			w.close()
 			rb.Answer, rb.AnswerCut = w.text.String(), w.text.cut
+			if ex.private != nil { // ответ локальной модели мог повторить личное
+				rb.Answer = g.privacy.sc.redact(rb.Answer)
+			}
 			rb.ToolUses = w.tools
 			rb.Stop = w.stop
 			rb.Usage = w.usage.report()
@@ -603,7 +655,7 @@ func (ex *exchange) finish() {
 		}
 		g.outcome(ex, now, rb)
 		g.log.Info("request", "user", ex.user, "route", ex.route, "path", ex.path, "model", ex.model, "status", ex.status,
-			"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed,
+			"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(),
 			"content_type", ex.contentType, "content_encoding", ex.contentEncoding, "req", ex.req)
 	})
 }
@@ -650,8 +702,11 @@ type requestBody struct {
 	Messages    int        `json:"messages,omitempty"`
 	Encoding    string     `json:"encoding,omitempty"` // тело сжато (Content-Encoding) и не разбиралось
 	Bytes       int64      `json:"bytes"`
-	SHA256      string     `json:"sha256"`
-	Unparsed    bool       `json:"unparsed,omitempty"` // тело не разобрано: ушло как есть, в квитанции только размер и хэш
+	// Private — запрос ушёл к локальной модели: что нашлось (вид и число, не
+	// значение) или что его сеанс уже уходил туда.
+	Private  *PrivateNote `json:"private,omitempty"`
+	SHA256   string       `json:"sha256"`
+	Unparsed bool         `json:"unparsed,omitempty"` // тело не разобрано: ушло как есть, в квитанции только размер и хэш
 }
 
 // responseBody — тело квитанции ответа.

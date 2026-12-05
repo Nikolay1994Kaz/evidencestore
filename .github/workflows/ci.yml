@@ -30,7 +30,7 @@ jobs:
       # образе ubuntu-24.04, служба выключена.
       - run: |
           sudo systemctl start postgresql.service
-          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE esview LOGIN PASSWORD 'esview'" -c "CREATE DATABASE esview OWNER esview"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE esview LOGIN PASSWORD 'esview' CREATEROLE" -c "CREATE DATABASE esview OWNER esview"
       - run: go build ./... && go vet ./... && go test -race ./...
         env:
           ESVIEW_TEST_DSN: host=127.0.0.1 port=5432 user=esview password=esview dbname=esview

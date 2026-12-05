@@ -84,6 +84,18 @@ The server runs the transaction, and nothing is committed before its `COMMIT`. E
 
 In each case the agent is told not to split or retry and to call a person, the receipts keep the outcome and its cause, and the collector raises `refused` from the outcome receipt, so people learn about what did not happen in the database (an alert about the rate at most once a minute). Rows are counted by the database itself, from the statistics of the transaction, so changes made by triggers, cascades and inside `WITH` count. The limits are counted from the receipts file, shared by all of the agent's sessions.
 
+### Codex as the MCP client
+
+```toml
+[mcp_servers.esmcp]
+command = "docker"
+args = ["compose", "-f", "/path/to/evidencestore/compose.yaml", "run", "--rm", "-T", "--no-deps", "esmcp"]
+startup_timeout_sec = 90
+default_tools_approval_mode = "approve"
+```
+
+`codex exec` asks no one, so without `default_tools_approval_mode = "approve"` it refuses every tool call of the server ("MCP tool call requires approval"). Approving the tools of this server is safe to the extent of its limits: what the agent may do to the database is decided by `esmcp`, not by the client. Checked on 2 December 2026 with Codex 0.172.0.
+
 ### Through a connection pooler
 
 With `"pooler": true` the `dsn` may point at PgBouncer, in session or in transaction pooling mode:

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
@@ -170,6 +171,20 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	e.ToolResults = 0
 	if b.ToolResults != nil {
 		e.ToolResults = b.ToolResults.N
+	}
+	e.Upstream, e.Local = b.Upstream, ""
+	if p := b.Private; p != nil {
+		var why []string
+		for _, f := range p.Found {
+			why = append(why, f.Kind)
+		}
+		if p.Sticky {
+			why = append(why, "sticky")
+		}
+		e.Local = strings.Join(why, ",")
+		if e.Local == "" {
+			e.Local = "private"
+		}
 	}
 }
 
