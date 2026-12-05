@@ -76,7 +76,7 @@ Then on each host with a log, with its bundle copied there: `tar -xzf web1.tgz &
 
 - **On hosts with systemd**: [Installing on hosts](docs/install.md).
 - **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64), with `esverify` also for macOS and Windows. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`.
-- **With Go** 1.25.4 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest`.
+- **With Go** 1.26.11 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest`.
 
 ## Run it yourself
 
