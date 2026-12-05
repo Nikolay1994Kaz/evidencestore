@@ -96,6 +96,10 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// newS3Remote — бакет с ключами копии наружу (AWS_*), как его открывает
+// OpenRemote.
+func newS3Remote(u *url.URL) (*s3Remote, error) { return newS3RemoteWith(u, defaultCreds) }
+
 func newS3TestRemote(t *testing.T) (*s3Remote, *fakeS3) {
 	t.Helper()
 	fake := &fakeS3{objects: map[string][]byte{}, t: t}

@@ -867,9 +867,6 @@ func ParseLSN(s string) (LSN, error) {
 // pgEpoch — начало отсчёта времени в протоколе репликации: 2000-01-01 UTC.
 var pgEpoch = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// Time — время протокола (микросекунды от 2000-01-01) как time.Time.
-func Time(micros int64) time.Time { return pgEpoch.Add(time.Duration(micros) * time.Microsecond) }
-
 // StartReplication начинает поток логической репликации из слота. from — с
 // какой позиции: сервер берёт большее из неё и той, что слот подтвердил, и не
 // шлёт транзакции, зафиксированные раньше; 0 — с подтверждённой слотом.

@@ -327,14 +327,6 @@ func Build(xid uint32, lines [][]byte) (*Plan, error) {
 	return p, nil
 }
 
-func raw(v any) (json.RawMessage, bool) {
-	if v == nil {
-		return nil, false
-	}
-	b, err := json.Marshal(v)
-	return b, err == nil
-}
-
 func image(t *Table, name string, v any) ([]*string, error) {
 	list, ok := v.([]any)
 	if !ok || len(list) != len(t.Columns) {
