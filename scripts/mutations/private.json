@@ -67,14 +67,14 @@
   {
    "name": "A11 начало раскодированного с разрезанной буквой — «не текст»",
    "file": "internal/llmgate/private.go",
-   "old": "!textual(b, len(head) < len(v)) {",
-   "new": "!textual(b, false) {"
+   "old": "code := textCode(b, len(head) < len(v))",
+   "new": "code := textCode(b, false)"
   },
   {
    "name": "A12 нулевой байт текстом считается",
    "file": "internal/llmgate/private.go",
-   "old": "\treturn len(b) > 0 && bytes.IndexByte(b, 0) < 0 && utf8.Valid(b)",
-   "new": "\treturn len(b) > 0 && utf8.Valid(b)"
+   "old": "\tcase zeros[0]+zeros[1] > 0:\n\t\treturn codeNone\n",
+   "new": "\tcase false:\n\t\treturn codeNone\n"
   },
   {
    "name": "A13 вложение в виде Anthropic не считается",
@@ -181,20 +181,20 @@
   {
    "name": "A31 находка — одна строка BEGIN, тело ключа остаётся (P-458)",
    "file": "internal/llmgate/private.go",
-   "old": "PRIVATE KEY-----` + keyBody), nil,",
-   "new": "PRIVATE KEY-----`), nil,"
+   "old": "\tif d.re == keyBegin {\n\t\treturn keySpans(str)\n\t}",
+   "new": "\tif d.re == nil {\n\t\treturn keySpans(str)\n\t}"
   },
   {
    "name": "A32 тело ключа без строки END не закрывается",
    "file": "internal/llmgate/private.go",
-   "old": "PRIVATE KEY-----|(?:[A-Za-z0-9+/=\\s]|\\\\[nrt])*)`",
-   "new": "PRIVATE KEY-----|)`"
+   "old": "\t\tstop := body + keyRun(str[body:])",
+   "new": "\t\tstop := body"
   },
   {
    "name": "A33 записанный перевод строки рвёт тело ключа",
    "file": "internal/llmgate/private.go",
-   "old": "(?:[A-Za-z0-9+/=\\s]|\\\\[nrt])*)`",
-   "new": "(?:[A-Za-z0-9+/=\\s])*)`"
+   "old": "\t\tcase c == '\\\\' && i+1 < len(s) && (s[i+1] == 'n' || s[i+1] == 'r' || s[i+1] == 't'):",
+   "new": "\t\tcase false:"
   },
   {
    "name": "A34 вопрос: замена после обрезки (P-460)",
@@ -231,6 +231,72 @@
    "file": "internal/llmgate/private.go",
    "old": "\tif s.on[kind] {\n\t\tcounts[kind]++",
    "new": "\tif true {\n\t\tcounts[kind]++"
+  },
+  {
+   "name": "A40 END ищется от каждого ключа заново: время — квадрат длины (P-481)",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tif endFrom < 0 || end != nil && end[0] < body {",
+   "new": "\t\tif endFrom < 0 || true {"
+  },
+  {
+   "name": "A41 «END дальше нет» не запоминается",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tif endFrom < 0 || end != nil && end[0] < body {",
+   "new": "\t\tif endFrom < 0 || end == nil || end[0] < body {"
+  },
+  {
+   "name": "A42 перевод страницы в теле ключа — не пробел, как у \\s выражения",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tc == ' ', c == '\\t', c == '\\n', c == '\\f', c == '\\r':",
+   "new": "\t\t\tc == ' ', c == '\\t', c == '\\n', c == '\\r':"
+  },
+  {
+   "name": "A43 текст в Windows-1251 и UTF-8 с битым байтом — не текст (P-482)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif utf8.Valid(b) || controls*50 <= len(b) {",
+   "new": "\tif utf8.Valid(b) {"
+  },
+  {
+   "name": "A44 UTF-16LE без метки не узнаётся",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase zeros[1] >= 2 && zeros[1]*8 >= pairs && zeros[0]*16 <= zeros[1]:\n\t\treturn code16LE",
+   "new": "\tcase false:\n\t\treturn code16LE"
+  },
+  {
+   "name": "A45 UTF-16BE без метки не узнаётся",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase zeros[0] >= 2 && zeros[0]*8 >= pairs && zeros[1]*16 <= zeros[0]:\n\t\treturn code16BE",
+   "new": "\tcase false:\n\t\treturn code16BE"
+  },
+  {
+   "name": "A46 метка UTF-16LE не узнаётся",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase len(b) >= 2 && b[0] == 0xFF && b[1] == 0xFE:\n\t\treturn code16LE",
+   "new": "\tcase false:\n\t\treturn code16LE"
+  },
+  {
+   "name": "A47 метка UTF-16BE не узнаётся",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase len(b) >= 2 && b[0] == 0xFE && b[1] == 0xFF:\n\t\treturn code16BE",
+   "new": "\tcase false:\n\t\treturn code16BE"
+  },
+  {
+   "name": "A48 PDF: текст в начале — и весь файл читается текстом",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tif code == code8 && textCode(b, false) != code8 {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "A49 байт не из UTF-8 — знак замены, а не буква Windows-1251",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tr = cp1251[b[0]-0x80]",
+   "new": "\t\t\tr = utf8.RuneError"
+  },
+  {
+   "name": "A50 нули на обеих чётностях — тоже UTF-16",
+   "file": "internal/llmgate/private.go",
+   "old": "zeros[1] >= 2 && zeros[1]*8 >= pairs && zeros[0]*16 <= zeros[1]:",
+   "new": "zeros[1] >= 2 && zeros[1]*8 >= pairs:"
   }
  ]
 }
