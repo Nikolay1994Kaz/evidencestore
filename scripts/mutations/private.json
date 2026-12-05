@@ -301,20 +301,20 @@
   {
    "name": "A51 правило ключа снова одним выражением с ленивым телом (P-490)",
    "file": "internal/llmgate/private.go",
-   "old": "\t{FindSecret, keyBegin, nil, has(\"PRIVATE KEY-----\")},",
-   "new": "\t{FindSecret, regexp.MustCompile(keyBegin.String() + `(?:(?s:.*?)` + keyEnd.String() + `|(?:[A-Za-z0-9+/=\\s]|\\\\[nrt])*)`), nil, has(\"PRIVATE KEY-----\")},"
+   "old": "\t{FindSecret, keyBegin, nil, has(\"PRIVATE KEY\")},",
+   "new": "\t{FindSecret, regexp.MustCompile(keyBegin.String() + `(?:(?s:.*?)` + keyEnd.String() + `|(?:[A-Za-z0-9+/=\\s]|\\\\[nrt])*)`), nil, has(\"PRIVATE KEY\")},"
   },
   {
    "name": "A52 в словах строки BEGIN нет цифр",
    "file": "internal/llmgate/private.go",
-   "old": "keyBegin = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----`)",
-   "new": "keyBegin = regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----`)"
+   "old": "keyBegin = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`)",
+   "new": "keyBegin = regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----`)"
   },
   {
    "name": "A53 в словах строки END нет цифр",
    "file": "internal/llmgate/private.go",
-   "old": "keyEnd   = regexp.MustCompile(`-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----`)",
-   "new": "keyEnd   = regexp.MustCompile(`-----END (?:[A-Z]+ )*PRIVATE KEY-----`)"
+   "old": "keyEnd   = regexp.MustCompile(`-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`)",
+   "new": "keyEnd   = regexp.MustCompile(`-----END (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----`)"
   },
   {
    "name": "A54 PDF без нулевых байтов читается как текст (P-487)",
@@ -351,6 +351,24 @@
    "file": "internal/llmgate/private.go",
    "old": "\t\tif i := bytes.IndexByte(b, '\\n'); i >= 0 {\n\t\t\tline = b[:i+1]\n\t\t}",
    "new": "\t\tif i := bytes.IndexByte(b, '\\n'); i >= len(b) {\n\t\t\tline = b[:i+1]\n\t\t}"
+  },
+  {
+   "name": "A60 склейка продлевает счёт, а не находку: хвост остаётся в квитанции (P-492)",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tkept[n-1].end = max(kept[n-1].end, x.end)",
+   "new": "\t\t\t_ = max(kept[n-1].end, x.end)"
+  },
+  {
+   "name": "A61 блок ключа GPG не находится (P-493)",
+   "file": "internal/llmgate/private.go",
+   "old": "keyBegin = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`)",
+   "new": "keyBegin = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----`)"
+  },
+  {
+   "name": "A62 отсев ключа по «PRIVATE KEY-----»: блок GPG отсеивается",
+   "file": "internal/llmgate/private.go",
+   "old": "\t{FindSecret, keyBegin, nil, has(\"PRIVATE KEY\")},",
+   "new": "\t{FindSecret, keyBegin, nil, has(\"PRIVATE KEY-----\")},"
   }
  ]
 }

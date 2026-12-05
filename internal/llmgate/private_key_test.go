@@ -12,11 +12,11 @@ import (
 	"testing"
 )
 
-// keyRule — правило ключа одним выражением, как до P-481: эталон находок
-// keySpans. На длинном тексте со строками BEGIN без END оно квадратично, на
-// коротких строках сверки это неважно.
-var keyRule = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----` +
-	`(?:(?s:.*?)-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|(?:[A-Za-z0-9+/=\s]|\\[nrt])*)`)
+// keyRule — правило ключа одним выражением, как до P-481 (с блоком GPG,
+// P-493): эталон находок keySpans. На длинном тексте со строками BEGIN без
+// END оно квадратично, на коротких строках сверки это неважно.
+var keyRule = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----` +
+	`(?:(?s:.*?)-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|(?:[A-Za-z0-9+/=\s]|\\[nrt])*)`)
 
 // keyPieces — куски, из которых складываются строки сверки: строки BEGIN и
 // END, их обломки, тело в base64 и знаки, на которых тело кончается.
@@ -25,6 +25,7 @@ var keyPieces = []string{
 	"-----BEGIN OPENSSH PRIVATE KEY-----", "-----END EC PRIVATE KEY-----", "-----BEGIN ", "-----END ", "PRIVATE KEY-----", "RSA ",
 	"-----", "--", "BEGIN", "END", "MIIEow", "b3Bl", "==", "=", "\n", "\r\n", `\n`, `\r`, `\t`, `\x`, `\`, " ", "\t", "\f", "\v",
 	"!", "я", "-", "A", "a1/+", "KEY", "PRIVATE ", "x", "SM2 ", "1 ",
+	"-----BEGIN PGP PRIVATE KEY BLOCK-----", "-----END PGP PRIVATE KEY BLOCK-----", "PRIVATE KEY BLOCK-----", " BLOCK", "PGP ",
 }
 
 func checkKeySpans(t testing.TB, s string) {
@@ -173,5 +174,29 @@ func TestPrivateRulesRepeatNoAnyChar(t *testing.T) {
 	// Сам тест узнаёт прежнее правило ключа.
 	if re, _ := syntax.Parse(keyRule.String(), syntax.Perl); !unbounded(re) {
 		t.Error("the test does not see the lazy body of the old key rule")
+	}
+}
+
+// P-492: находки, найденные двумя правилами внахлёст, — одна, и кончается
+// там, где последняя: хвост более длинной в квитанции не остаётся. P-493:
+// выгрузка закрытого ключа GPG — тоже ключ.
+func TestPrivateKeyOverlapsAndPGP(t *testing.T) {
+	sc, err := newScanner(Private{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgp := "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBGVxY2IBCAC5n3Vh\n=Ab3x\n-----END PGP PRIVATE KEY BLOCK-----"
+	for _, c := range []struct{ name, text, want string }{
+		{"a key right after a GitLab token", "glpat-" + strings.Repeat("Ab1", 7) + testKey + " конец", "[secret] конец"},
+		{"a card right after a cut key", "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n4111-1111-1111-1111 конец", "[secret] конец"},
+		{"a GPG key", "ключ:\n" + pgp + "\nконец", "ключ:\n[secret]\nконец"},
+		{"a GPG key cut before END", "ключ:\n" + pgp[:60], "ключ:\n[secret]"},
+	} {
+		if got := sc.redact(c.text); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+	if got, ok := scanOf(t, Private{}, `{"messages":[{"role":"user","content":`+jsonString("ключ:\n"+pgp)+`}]}`); !ok || got[FindSecret] != 1 || len(got) != 1 {
+		t.Errorf("a GPG key in a request: %v (ok %v)", got, ok)
 	}
 }

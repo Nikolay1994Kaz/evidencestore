@@ -222,6 +222,8 @@ func has(subs ...string) func(*hints) bool {
 // Закрытый ключ — находка целиком: от строки BEGIN до ближайшей строки END за
 // ней, а если её нет (текст обрезан) — пока идут знаки base64, пробелы и
 // переводы строк (и записанные как \n — ключ внутри JSON или кода, keyRun).
+// Ключи PEM и OpenSSH кончаются «PRIVATE KEY-----», выгрузка ключа GPG —
+// «PRIVATE KEY BLOCK-----» (P-493): её правило раньше не находило вовсе.
 // Без тела находкой была одна строка BEGIN, и в квитанции вместо неё стояло
 // [secret], а сам ключ оставался (P-458).
 //
@@ -231,8 +233,8 @@ func has(subs ...string) func(*hints) bool {
 // таких строк проверялись 38 с, мегабайт — 11 минут, до передачи запроса и без
 // срока (P-481).
 var (
-	keyBegin = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
-	keyEnd   = regexp.MustCompile(`-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
+	keyBegin = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`)
+	keyEnd   = regexp.MustCompile(`-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`)
 	// findKeyBegin, findKeyEnd — первая строка BEGIN и END в тексте; тест
 	// считает, сколько текста они просмотрели (TestPrivateKeySpansAreLinear).
 	findKeyBegin = keyBegin.FindStringIndex
@@ -295,7 +297,7 @@ func keyRun(s string) int {
 var detectors = []detector{
 	// Выражение — только строка BEGIN: по нему сверяется отсев; находку,
 	// ключ с телом, даёт keySpans (matches).
-	{FindSecret, keyBegin, nil, has("PRIVATE KEY-----")},
+	{FindSecret, keyBegin, nil, has("PRIVATE KEY")},
 	{FindSecret, regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), nil, has("AKIA", "ASIA")},
 	{FindSecret, regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b`), nil, has("ghp_", "gho_", "ghu_", "ghs_", "ghr_")},
 	{FindSecret, regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{50,}`), nil, has("github_pat_")},
@@ -436,19 +438,18 @@ func (s *scanner) spans(str string) []span {
 		}
 	}
 	// Одно место, найденное двумя правилами (sk-ant-… подходит и под sk-…),
-	// — одна находка: остаётся первое по началу.
+	// — одна находка: остаётся первое по началу, а кончается она там, где
+	// кончается последняя из перекрытых. Раньше она кончалась своим концом, и
+	// хвост более длинной находки оставался в тексте квитанции: тело ключа
+	// за токеном без разделителя, цифры карты за телом ключа (P-492).
 	sort.SliceStable(out, func(i, j int) bool { return out[i].start < out[j].start })
 	kept := out[:0]
-	end := -1
 	for _, x := range out {
-		if x.start < end {
-			if x.end > end {
-				end = x.end
-			}
+		if n := len(kept); n > 0 && x.start < kept[n-1].end {
+			kept[n-1].end = max(kept[n-1].end, x.end)
 			continue
 		}
 		kept = append(kept, x)
-		end = x.end
 	}
 	return kept
 }
