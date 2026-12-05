@@ -89,7 +89,7 @@ type PrivateConfig struct {
 	// вместо учётных данных клиента. Пусто — без ключа.
 	Key string `json:"key"`
 	// Finds — что искать: secret, iin, card, iban, phone, doc, email, marker,
-	// term; пусто — всё, кроме email.
+	// term, attachment; пусто — всё, кроме email и attachment.
 	Finds []string `json:"finds"`
 	// Terms — слова компании: имена клиентов, кодовые названия.
 	Terms []string `json:"terms"`

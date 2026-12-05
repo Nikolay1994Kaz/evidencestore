@@ -227,6 +227,7 @@ func TestPrivateGoesToTheLocalModel(t *testing.T) {
 		}
 		h["X-Claude-Code-Session-Id"] = session
 		h["X-Api-Key"] = "sk-ant-api03-client"
+		h["Api-Key"] = "azure-client-key"
 		return h
 	}
 	withIIN := strings.Replace(askBody, "удали заказ 15", "найди клиента с ИИН "+iin, 1)
@@ -243,7 +244,7 @@ func TestPrivateGoesToTheLocalModel(t *testing.T) {
 		t.Fatalf("cloud %d, local %d; want 2 and 3", cloud, len(local))
 	}
 	for _, l := range local {
-		if l.path != "/v1/messages" || l.h.Get("Authorization") != "Bearer local-key" || l.h.Get("X-Api-Key") != "" ||
+		if l.path != "/v1/messages" || l.h.Get("Authorization") != "Bearer local-key" || l.h.Get("X-Api-Key") != "" || l.h.Get("Api-Key") != "" ||
 			l.h.Get("X-Es-User") != "" || l.h.Get("Anthropic-Version") == "" {
 			t.Errorf("local request: %s %v", l.path, l.h)
 		}

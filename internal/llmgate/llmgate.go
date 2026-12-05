@@ -344,7 +344,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.privacy != nil && t.route.Private != nil {
 		if ex.private = g.privacy.decide(body, enc, session, ex.start); ex.private != nil {
 			upstream = t.route.Private.Host
-			parsed.Text = g.privacy.sc.redact(parsed.Text)
+			text := parsed.Text
+			if parsed.TextCut {
+				// Текст обрезан: найденное на самой границе осталось бы в
+				// квитанции своим началом. Замена идёт по тексту с запасом,
+				// обрезка — после неё (redactMargin).
+				text = parseRequest(t.ep.kind, body, g.cfg.MaxText+redactMargin).Text
+			}
+			parsed.Text, parsed.TextCut = g.privacy.sc.redactClip(text, parsed.TextCut, g.cfg.MaxText)
 		}
 	}
 	rb := requestBody{
@@ -461,8 +468,8 @@ func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
 }
 
 // privateDropHeaders — учётные данные клиента, которые не уходят к локальной
-// модели.
-var privateDropHeaders = []string{"Authorization", "X-Api-Key", "Cookie", "Chatgpt-Account-Id",
+// модели. Api-Key — ключ Azure OpenAI.
+var privateDropHeaders = []string{"Authorization", "X-Api-Key", "Api-Key", "Cookie", "Chatgpt-Account-Id",
 	"Openai-Organization", "Openai-Project", "X-Goog-Api-Key"}
 
 // observe — ответ модели пошёл: шлюз читает его мимоходом, ничего не меняя.
@@ -474,7 +481,13 @@ func (g *Gateway) observe(resp *http.Response) error {
 	ex.status = resp.StatusCode
 	ex.contentType = clipUTF8(resp.Header.Get("Content-Type"), 128)
 	ex.contentEncoding = clipUTF8(resp.Header.Get("Content-Encoding"), 64)
-	ex.watch = newWatcher(ex.kind, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding"), ex.stream, g.cfg.MaxText)
+	maxText := g.cfg.MaxText
+	if ex.private != nil {
+		// Ответ локальной модели: найденное заменяется раньше обрезки
+		// (finish), поэтому текст берётся с запасом.
+		maxText += redactMargin
+	}
+	ex.watch = newWatcher(ex.kind, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding"), ex.stream, maxText)
 	resp.Body = &watched{rc: resp.Body, ex: ex}
 	return nil
 }
@@ -640,7 +653,7 @@ func (ex *exchange) finish() {
 			w.close()
 			rb.Answer, rb.AnswerCut = w.text.String(), w.text.cut
 			if ex.private != nil { // ответ локальной модели мог повторить личное
-				rb.Answer = g.privacy.sc.redact(rb.Answer)
+				rb.Answer, rb.AnswerCut = g.privacy.sc.redactClip(rb.Answer, rb.AnswerCut, g.cfg.MaxText)
 			}
 			rb.ToolUses = w.tools
 			rb.Stop = w.stop
