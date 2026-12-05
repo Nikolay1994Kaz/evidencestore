@@ -94,7 +94,7 @@ Every request adds two lines to `receipts/gate.jsonl`. `esreceipt verify -gatewa
 | Key | Meaning |
 |---|---|
 | `listen` | the address clients connect to |
-| `tls_cert`, `tls_key` | the gateway's certificate and key. Every request carries the client's API key or login token, so without them the gateway listens on a loopback address only. On Windows, `curl.exe` refuses a certificate with no CRL or OCSP address (`CRYPT_E_NO_REVOCATION_CHECK`), so issue it from a CA that publishes one; Codex accepts a certificate its CA is trusted for in Windows. A CA limited by name constraints should constrain DNS names only: Claude Code refuses every certificate under a CA constrained by IP addresses (`UNSUPPORTED_CONSTRAINT_TYPE`) |
+| `tls_cert`, `tls_key` | the gateway's certificate and key. Every request carries the client's API key or login token, so without them the gateway listens on a loopback address only. On Windows, `curl.exe` refuses a certificate with no CRL or OCSP address (`CRYPT_E_NO_REVOCATION_CHECK`), so issue it from a CA that publishes one; Codex accepts a certificate its CA is trusted for in Windows. A CA limited by name constraints should constrain DNS names only: Claude Code refuses every certificate under a CA constrained by IP addresses (`UNSUPPORTED_CONSTRAINT_TYPE`). A renewed certificate needs no restart: at a new connection, at most every 10 seconds, the gateway reads both files again and takes a changed pair on the same terms as at start. A pair it cannot take (a key that does not match the certificate, a file still being written, on Windows a `tls_key` all users can reach) leaves the previous certificate in use, with the reason in the log |
 | `routes` | the routes: `path` (`/` and 1 to 64 lowercase letters, digits and `. _ -`), `api` (`anthropic` or `openai`) and `upstream`, the API's base URL. Without `routes`, the three above. Plain `http` upstream only to a loopback address |
 | `user_header` | the header that names the sender, `x-es-user` by default |
 | `receipts` | the receipts file; the collector reads it |
@@ -250,7 +250,7 @@ One session of that employee is the receipts with its `session` in the body.
 ```
 
 - `esview -new-token` prints a token for whoever opens the page, and its SHA-256 for `token_sha256`: the config holds only the hash. The page asks for the token once and keeps it in that browser tab.
-- Outside a loopback address `esview` requires `tls_cert` and `tls_key`: the page shows what employees typed.
+- Outside a loopback address `esview` requires `tls_cert` and `tls_key`: the page shows what employees typed. Like the gateway, it takes a renewed certificate without a restart.
 - It runs where it can read the gateway's files, by hand or as a Windows service next to `esgate`, under its own virtual account with read access to the receipts. Relative paths are from the config's folder. `receipts` takes masks, for the current file and the rotated ones: a renamed file is recognized and not read twice.
 
   ```powershell
