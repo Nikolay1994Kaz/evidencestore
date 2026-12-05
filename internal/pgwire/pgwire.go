@@ -231,6 +231,22 @@ func Dial(ctx context.Context, cfg Config) (_ *Conn, err error) {
 	return c, nil
 }
 
+// private — пароль с этого соединения не прочесть по пути: оно шифровано
+// (sslmode require и verify-full) или не выходит за пределы машины
+// (unix-сокет, адрес петли).
+func (c *Conn) private() bool {
+	if _, ok := c.nc.(*tls.Conn); ok {
+		return true
+	}
+	switch a := c.nc.RemoteAddr().(type) {
+	case *net.UnixAddr:
+		return true
+	case *net.TCPAddr:
+		return a.IP.IsLoopback()
+	}
+	return false
+}
+
 func startTLS(nc net.Conn, cfg Config) (net.Conn, error) {
 	// SSLRequest: длина 8, код 80877103; ответ — один байт 'S' или 'N'.
 	req := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, 8), 80877103)
@@ -308,6 +324,7 @@ func (c *Conn) startup(cfg Config) error {
 		return err
 	}
 	var scram *scramClient
+	proved := false // сервер доказал SCRAM-подписью, что знает пароль
 	for {
 		typ, msg, err := c.read()
 		if err != nil {
@@ -322,7 +339,19 @@ func (c *Conn) startup(cfg Config) error {
 			}
 			switch code := binary.BigEndian.Uint32(msg); code {
 			case 0: // AuthenticationOk
+				// SCRAM проверяет обе стороны, и «вход принят» посреди обмена, до
+				// подписи сервера, говорит не сервер, знающий пароль, а тот, кто
+				// встал вместо него (P-465).
+				if scram != nil && !proved {
+					return errors.New("pgwire: the server accepted the login in the middle of SCRAM, without proving that it knows the password: this is not the database server")
+				}
 			case 3: // пароль открытым текстом
+				// По нешифрованной сети пароль прочтёт любой на пути, а просит
+				// его в таком виде и тот, кто встал вместо сервера (P-465).
+				if !c.private() {
+					return errors.New("pgwire: the server asks for the password in clear text over an unencrypted connection: refused. " +
+						"Use sslmode=require or verify-full, or scram-sha-256 on the server")
+				}
 				if err := c.send('p', append([]byte(cfg.Password), 0)); err != nil {
 					return err
 				}
@@ -365,6 +394,7 @@ func (c *Conn) startup(cfg Config) error {
 				if err := scram.verify(msg[4:]); err != nil {
 					return err
 				}
+				proved = true
 			default:
 				return fmt.Errorf("pgwire: authentication method %d is not supported", code)
 			}
@@ -451,19 +481,29 @@ func frame(buf []byte, typ byte, body []byte) []byte {
 }
 
 func (c *Conn) read() (byte, []byte, error) {
-	var head [5]byte
-	if _, err := io.ReadFull(c.r, head[:]); err != nil {
+	typ, n, err := c.head()
+	if err != nil {
 		return 0, nil, err
 	}
-	n := binary.BigEndian.Uint32(head[1:])
-	if n < 4 || n > maxMessage {
-		return 0, nil, fmt.Errorf("pgwire: message %q of %d bytes", head[0], n)
-	}
-	body := make([]byte, n-4)
+	body := make([]byte, n)
 	if _, err := io.ReadFull(c.r, body); err != nil {
 		return 0, nil, err
 	}
-	return head[0], body, nil
+	return typ, body, nil
+}
+
+// head — тип следующего сообщения сервера и длина его тела; тело ещё в
+// соединении: его читают (read) или пропускают, не занимая под него память.
+func (c *Conn) head() (typ byte, n int, err error) {
+	var head [5]byte
+	if _, err := io.ReadFull(c.r, head[:]); err != nil {
+		return 0, 0, err
+	}
+	size := binary.BigEndian.Uint32(head[1:])
+	if size < 4 || size > maxMessage {
+		return 0, 0, fmt.Errorf("pgwire: message %q of %d bytes", head[0], size)
+	}
+	return head[0], int(size - 4), nil
 }
 
 func parseError(msg []byte) *PgError {
@@ -505,6 +545,22 @@ type Result struct {
 	Columns []string
 	Rows    [][]*string // nil — NULL
 	Tag     string      // "UPDATE 3", "SELECT 1" …
+	// More — команда вернула строки сверх предела (Pipeline, keep): в Rows
+	// их нет. Сколько строк было всего, говорит Tag.
+	More bool
+}
+
+// Keep — сколько ответа одной команды держать в памяти: не больше Rows
+// строк и не больше Bytes байт в них (по длине сообщений сервера со
+// строками). Меньше нуля — без предела; ноль — ничего.
+type Keep struct{ Rows, Bytes int }
+
+// KeepAll — ответ команды целиком.
+var KeepAll = Keep{Rows: -1, Bytes: -1}
+
+// fits — строка в n байт войдёт в ответ, где уже rows строк и bytes байт.
+func (k Keep) fits(rows, bytes, n int) bool {
+	return (k.Rows < 0 || rows < k.Rows) && (k.Bytes < 0 || bytes+n <= k.Bytes)
 }
 
 // Query исполняет текст простым протоколом. В тексте может быть несколько
@@ -588,7 +644,15 @@ func (c *Conn) Query(sql string) ([]Result, error) {
 // фиксирует, а ошибка оставляет сломанной (TxFailed); вне транзакции пачка —
 // одна неявная транзакция, которую Sync фиксирует или откатывает целиком.
 // Параметров у команд нет: значения — в тексте (Literal).
-func (c *Conn) Pipeline(sqls []string) ([]Result, error) {
+//
+// keep[i] — сколько строк ответа на команду sqls[i] держать в памяти
+// (команде без своего keep, и при keep = nil, — KeepAll). Строки сверх
+// предела читаются из соединения и тут же бросаются, память под них не
+// берётся; у такого ответа More = true. Чужая команда возвращает столько
+// строк, сколько захочет: без предела весь ответ лежал в памяти до того, как
+// вызвавший отрезал от него нужное (P-462). Держится начало ответа: строки
+// по порядку, пока очередная входит в предел.
+func (c *Conn) Pipeline(sqls []string, keep []Keep) ([]Result, error) {
 	if c.stream {
 		return nil, errors.New("pgwire: the connection is streaming replication")
 	}
@@ -611,9 +675,35 @@ func (c *Conn) Pipeline(sqls []string) ([]Result, error) {
 	var out []Result
 	var cur *Result
 	var failed error
+	kept := 0 // байт в строках ответа на нынешнюю команду; с её концом ('C') — снова 0
 	for {
-		typ, msg, err := c.read()
+		typ, n, err := c.head()
 		if err != nil {
+			return out, err
+		}
+		if typ == 'D' {
+			if cur == nil {
+				cur = &Result{}
+			}
+			// Команды отвечают по порядку, каждая — одним 'C' или 'I': ответов
+			// в out столько, сколько команд уже исполнено.
+			k := KeepAll
+			if len(out) < len(keep) {
+				k = keep[len(out)]
+			}
+			// Что держится — начало ответа: после первой строки, которая не
+			// вошла, не берётся ни одна, даже короткая.
+			if cur.More || !k.fits(len(cur.Rows), kept, n) {
+				if _, err := c.r.Discard(n); err != nil {
+					return out, err
+				}
+				cur.More = true
+				continue
+			}
+			kept += n
+		}
+		msg := make([]byte, n)
+		if _, err := io.ReadFull(c.r, msg); err != nil {
 			return out, err
 		}
 		switch typ {
@@ -629,9 +719,6 @@ func (c *Conn) Pipeline(sqls []string) ([]Result, error) {
 			if err != nil {
 				return out, err
 			}
-			if cur == nil {
-				cur = &Result{}
-			}
 			cur.Rows = append(cur.Rows, row)
 		case 'C':
 			if cur == nil {
@@ -639,7 +726,7 @@ func (c *Conn) Pipeline(sqls []string) ([]Result, error) {
 			}
 			cur.Tag = strings.TrimRight(string(msg), "\x00")
 			out = append(out, *cur)
-			cur = nil
+			cur, kept = nil, 0
 		case 'I':
 			out = append(out, Result{})
 			cur = nil

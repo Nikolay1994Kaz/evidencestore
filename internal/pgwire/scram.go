@@ -24,6 +24,12 @@ type scramClient struct {
 	salted      []byte
 }
 
+// scramMaxIterations — больше итераций PBKDF2 клиент считать не станет: их
+// число называет сервер, а счёт идёт на процессоре клиента, и срок на вход
+// его не прерывает. У PostgreSQL их 4096 (scram_iterations); миллиард
+// подвесил бы вход на часы (P-465).
+const scramMaxIterations = 10_000_000
+
 // newScram: nonce задаётся только в тестах (векторы RFC), иначе случаен.
 func newScram(password string, nonce []byte) (*scramClient, error) {
 	if nonce == nil {
@@ -58,6 +64,9 @@ func (s *scramClient) final(serverFirst []byte) ([]byte, error) {
 	salt, err := base64.StdEncoding.DecodeString(salt64)
 	if err != nil || len(salt) == 0 || iter <= 0 || !strings.HasPrefix(nonce, s.nonce) || nonce == s.nonce {
 		return nil, errors.New("pgwire: bad SCRAM server-first message")
+	}
+	if iter > scramMaxIterations {
+		return nil, fmt.Errorf("pgwire: the server asks for %d SCRAM iterations, more than %d: refused", iter, scramMaxIterations)
 	}
 	if s.salted, err = pbkdf2.Key(sha256.New, s.password, salt, iter, sha256.Size); err != nil {
 		return nil, err

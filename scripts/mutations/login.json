@@ -1,0 +1,81 @@
+{
+ "packages": [
+  "./internal/pgwire/"
+ ],
+ "run": "^Test(ClearText|Scram)",
+ "note": "Вход клиента в базу (P-465): пароль открытым текстом только туда, где его не прочесть по пути; SCRAM принят только после подписи сервера; предел итераций. На живой базе вход стережёт TestLive (PGWIRE_TEST_DSN).",
+ "mutations": [
+  {
+   "name": "L1 «вход принят» посреди SCRAM проходит (P-465)",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\t\t\tif scram != nil && !proved {",
+   "new": "\t\t\t\tif scram != nil && !proved && false {"
+  },
+  {
+   "name": "L2 подпись сервера не сверяется",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\t\t\tif err := scram.verify(msg[4:]); err != nil {",
+   "new": "\t\t\t\tif err := scram.verify(msg[4:]); false {"
+  },
+  {
+   "name": "L3 сервер считается доказавшим с самого начала",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\tproved := false // сервер доказал SCRAM-подписью, что знает пароль",
+   "new": "\tproved := true // сервер доказал SCRAM-подписью, что знает пароль"
+  },
+  {
+   "name": "L4 пароль открытым текстом уходит по любой сети (P-465)",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\t\t\tif !c.private() {",
+   "new": "\t\t\t\tif false {"
+  },
+  {
+   "name": "L5 любой адрес TCP — «этот хост»",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\treturn a.IP.IsLoopback()",
+   "new": "\t\treturn a.IP != nil"
+  },
+  {
+   "name": "L6 сокет Unix — открытая сеть",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\tcase *net.UnixAddr:\n\t\treturn true",
+   "new": "\tcase *net.UnixAddr:\n\t\treturn false"
+  },
+  {
+   "name": "L7 соединение по TLS — открытая сеть",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\tif _, ok := c.nc.(*tls.Conn); ok {\n\t\treturn true",
+   "new": "\tif _, ok := c.nc.(*tls.Conn); ok {\n\t\treturn false"
+  },
+  {
+   "name": "L8 незнакомая сеть — «этот хост»",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\treturn a.IP.IsLoopback()\n\t}\n\treturn false",
+   "new": "\t\treturn a.IP.IsLoopback()\n\t}\n\treturn true"
+  },
+  {
+   "name": "L9 итераций SCRAM — сколько скажет сервер (P-465)",
+   "file": "internal/pgwire/scram.go",
+   "old": "\tif iter > scramMaxIterations {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "L10 предел итераций в десять раз выше",
+   "file": "internal/pgwire/scram.go",
+   "old": "const scramMaxIterations = 10_000_000",
+   "new": "const scramMaxIterations = 100_000_000"
+  },
+  {
+   "name": "L11 предел итераций ниже, чем ставят базы",
+   "file": "internal/pgwire/scram.go",
+   "old": "const scramMaxIterations = 10_000_000",
+   "new": "const scramMaxIterations = 10_000"
+  },
+  {
+   "name": "L12 сто тысяч итераций — уже отказ",
+   "file": "internal/pgwire/scram.go",
+   "old": "\tif iter > scramMaxIterations {",
+   "new": "\tif iter >= 100_000 {"
+  }
+ ]
+}

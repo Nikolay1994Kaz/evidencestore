@@ -81,8 +81,9 @@ type DB interface {
 	// агента (в нём можно склеить несколько команд).
 	Query(sql string) ([]pgwire.Result, error)
 	// Pipeline — расширенный протокол, ровно одна команда на текст: для
-	// команд агента (pgwire.Pipeline).
-	Pipeline(sqls []string) ([]pgwire.Result, error)
+	// команд агента (pgwire.Pipeline). keep — сколько строк ответа на каждую
+	// держать в памяти.
+	Pipeline(sqls []string, keep []pgwire.Keep) ([]pgwire.Result, error)
 	// TxStatus — состояние транзакции после последнего ответа базы
 	// (pgwire.TxIdle, TxOpen, TxFailed).
 	TxStatus() byte
@@ -518,9 +519,9 @@ func (s *Server) call(name string, args json.RawMessage) (string, error) {
 		if n <= 0 || n > 50 {
 			n = 10
 		}
-		list := s.history()
-		if len(list) > n {
-			list = list[len(list)-n:]
+		list, err := s.latest(n)
+		if err != nil {
+			return "", err
 		}
 		out, _ := json.Marshal(map[string]any{"actions": list})
 		return string(out), nil
@@ -536,43 +537,102 @@ func (s *Server) call(name string, args json.RawMessage) (string, error) {
 	return "", errUnknownTool(name)
 }
 
-// history — действия этого агента по файлу квитанций (или из памяти, если
-// файла нет): квитанция исхода дополняет намерение того же действия.
-func (s *Server) history() []Receipt {
+// history отдаёт each по порядку квитанции этого агента из файла квитанций:
+// квитанция исхода идёт после намерения того же действия. file = false —
+// файла нет (не задан или ещё не создан): действия — в памяти (s.recent).
+//
+// Файл квитанций может быть общим у нескольких агентов и шлюзов: свои —
+// только квитанции этого шлюза, подписанные его ключом, и этого агента
+// (P-247). Чужое действие агент не видит и не откатывает. Читается кусками:
+// файл дописывает и тот, у кого ключа нет (P-351 у сервера), и звавшие держат
+// в памяти не все квитанции файла, а те, что ищут: квитанция несёт SQL агента,
+// и все разом — память размером с файл на каждый вызов (P-470). Файл, который
+// не прочитался, — ошибка, а не «таких действий нет».
+func (s *Server) history(each func(Receipt)) (file bool, err error) {
 	if s.cfg.ReceiptsPath == "" {
-		return s.recent
+		return false, nil
 	}
 	f, err := gateway.OpenReceipts(s.cfg.ReceiptsPath, os.O_RDONLY, 0)
-	if err != nil {
-		return s.recent
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
 	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return s.recent
+	if err == nil {
+		defer f.Close()
+		var fi os.FileInfo
+		if fi, err = f.Stat(); err == nil {
+			_, err = readLines(f, 0, fi.Size(), func(line []byte, _ int64, long bool) {
+				if long {
+					return
+				}
+				if rc, _, ok := s.own(line); ok && rc.Agent == s.cfg.Agent {
+					each(rc)
+				}
+			})
+		}
 	}
-	// Файл квитанций может быть общим у нескольких агентов и шлюзов: свои —
-	// только квитанции этого шлюза, подписанные его ключом, и этого агента
-	// (P-247). Чужое действие агент не видит и не откатывает. Читается
-	// кусками: файл дописывает и тот, у кого ключа нет (P-351 у сервера).
-	var out []Receipt
-	at := map[string]int{}
-	gateway.ReadLines(f, 0, fi.Size(), func(line []byte, _ int64, long bool) {
-		if long {
+	if err != nil {
+		return true, fmt.Errorf("the receipts of this server could not be read: %w", err)
+	}
+	return true, nil
+}
+
+// readLines — чтение файла квитанций; тесты подменяют его отказом.
+var readLines = gateway.ReadLines
+
+// latest — последние n действий этого агента, по порядку: место действия —
+// по первой его квитанции, вид — по последней.
+func (s *Server) latest(n int) ([]Receipt, error) {
+	var out []Receipt         // последние n действий
+	first := map[string]int{} // действие → каким по счёту оно появилось
+	file, err := s.history(func(rc Receipt) {
+		i, seen := first[rc.ActionID]
+		if !seen {
+			first[rc.ActionID] = len(first)
+			if len(out) == n {
+				copy(out, out[1:])
+				out = out[:n-1]
+			}
+			out = append(out, rc)
 			return
 		}
-		rc, _, ok := s.own(line)
-		if !ok || rc.Agent != s.cfg.Agent {
-			return
+		// out держит действия с номерами от len(first)-len(out); квитанция
+		// действия, которое из последних n уже ушло, списка не меняет.
+		if at := i - (len(first) - len(out)); at >= 0 {
+			out[at] = rc
 		}
-		if i, seen := at[rc.ActionID]; seen {
-			out[i] = rc
-			return
-		}
-		at[rc.ActionID] = len(out)
-		out = append(out, rc)
 	})
-	return out
+	if err != nil {
+		return nil, err
+	}
+	if !file {
+		out = s.recent
+		if len(out) > n {
+			out = out[len(out)-n:]
+		}
+	}
+	return out, nil
+}
+
+// receiptOf — последняя квитанция действия id этого агента; nil — такого
+// действия у сервера нет.
+func (s *Server) receiptOf(id string) (*Receipt, error) {
+	var target *Receipt
+	file, err := s.history(func(rc Receipt) {
+		if rc.ActionID == id {
+			target = &rc
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !file {
+		for _, rc := range s.recent {
+			if rc.ActionID == id {
+				target = &rc
+			}
+		}
+	}
+	return target, nil
 }
 
 // own — квитанция этого шлюза, подписанная его ключом: тело — Receipt, step —
@@ -668,11 +728,9 @@ func (e *undoLimit) Error() string { return e.why.Error() }
 // undo показывает или применяет откат действия. До-образы — только из
 // хранилища (Fetch): локальной копии журнала сервер не верит.
 func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
-	var target *Receipt
-	for _, rc := range s.history() {
-		if rc.ActionID == actionID {
-			target = &rc
-		}
+	target, err := s.receiptOf(actionID)
+	if err != nil {
+		return "", err
 	}
 	switch {
 	case target == nil:
@@ -884,12 +942,13 @@ func (u undoDB) Query(sql string) ([]pgwire.Result, error) {
 }
 
 // pipe исполняет пачку команд расширенным протоколом (pgwire.Pipeline);
-// соединение — как у run.
-func (s *Server) pipe(sqls []string) ([]pgwire.Result, error) {
+// соединение — как у run. keep — сколько строк ответа на каждую команду
+// пачки держать в памяти (batch.keep).
+func (s *Server) pipe(sqls []string, keep []pgwire.Keep) ([]pgwire.Result, error) {
 	if err := s.connect(); err != nil {
 		return nil, err
 	}
-	res, err := s.db.Pipeline(sqls)
+	res, err := s.db.Pipeline(sqls, keep)
 	var pg *pgwire.PgError
 	if err != nil && !errors.As(err, &pg) {
 		s.drop()
@@ -929,6 +988,11 @@ func (s *Server) fresh() error {
 
 // maxStatements — сколько команд может быть в одном действии.
 const maxStatements = 100
+
+// maxResultBytes — сколько байт строк ответа query держится в памяти и
+// отдаётся агенту: строки сверх этого (как и сверх max_rows) не читаются в
+// память, ответ помечен truncated. Строка длиннее предела — ответ без строк.
+const maxResultBytes = 16 << 20
 
 // maxReason — предел длины причины действия или отката, в байтах.
 const maxReason = 2000
@@ -993,7 +1057,10 @@ func (s *Server) query(sql string) (string, error) {
 		return "", err
 	}
 	b := newBatch([]string{sql}, false, s.ownSettings(), s.guards())
-	all, err := s.timed(func() ([]pgwire.Result, error) { return s.pipe(b.sqls) })
+	// Из ответа базы в память идёт не больше, чем уйдёт агенту: раньше он
+	// читался весь, и лишнее отрезалось уже потом (P-462).
+	keep := b.keep(pgwire.Keep{Rows: s.cfg.MaxRows, Bytes: maxResultBytes})
+	all, err := s.timed(func() ([]pgwire.Result, error) { return s.pipe(b.sqls, keep) })
 	res := b.agent(all)
 	if s.db != nil && s.leftReadOnly(res) {
 		// Чтение закрыло свою транзакцию «только для чтения»: всё, что шло
@@ -1021,11 +1088,7 @@ func (s *Server) query(sql string) (string, error) {
 		if rows == nil {
 			rows = [][]*string{}
 		}
-		st := set{Columns: r.Columns, Rows: rows}
-		if len(st.Rows) > s.cfg.MaxRows {
-			st.Rows, st.Truncated = st.Rows[:s.cfg.MaxRows], true
-		}
-		out = append(out, st)
+		out = append(out, set{Columns: r.Columns, Rows: rows, Truncated: r.More})
 	}
 	if len(out) == 0 {
 		return "", errors.New("the statement returned no rows: `query` is for SELECT; use `execute` to change rows")
@@ -1171,7 +1234,10 @@ func (s *Server) transaction(rc *Receipt, stmts []string) error {
 		}
 	}
 	b := newBatch(stmts, true, s.ownSettings(), s.guards())
-	all, err := s.timed(func() ([]pgwire.Result, error) { return s.pipe(b.sqls) })
+	// От ответов на команды действия нужны только теги: строки (RETURNING,
+	// SELECT среди команд) в память не идут (P-462).
+	keep := b.keep(pgwire.Keep{})
+	all, err := s.timed(func() ([]pgwire.Result, error) { return s.pipe(b.sqls, keep) })
 	for _, r := range b.agent(all) {
 		rc.Tags = append(rc.Tags, r.Tag)
 	}

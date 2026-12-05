@@ -1,0 +1,124 @@
+{
+ "packages": [
+  "./internal/pgwire/",
+  "./internal/mcpserver/"
+ ],
+ "run": "^Test(Pipeline|AgentAnswers|QueryRows|QueryIs)",
+ "note": "Предел ответа базы на команду агента (P-462): pgwire.Pipeline с keep и его пределы в esmcp. На живой базе то же стережёт TestLiveMCP (PGINPUT_TEST_DSN).",
+ "mutations": [
+  {
+   "name": "K1 предел не действует: ответ читается в память весь (P-462)",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\t\tif cur.More || !k.fits(len(cur.Rows), kept, n) {",
+   "new": "\t\t\tif k.Rows < -1 {"
+  },
+  {
+   "name": "K2 после строки, которая не вошла, берутся следующие",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\t\tif cur.More || !k.fits(len(cur.Rows), kept, n) {",
+   "new": "\t\t\tif !k.fits(len(cur.Rows), kept, n) {"
+  },
+  {
+   "name": "K3 строка сверх предела читается в память и бросается",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\t\t\tif _, err := c.r.Discard(n); err != nil {",
+   "new": "\t\t\t\tif _, err := io.ReadFull(c.r, make([]byte, n)); err != nil {"
+  },
+  {
+   "name": "K4 ответ с брошенными строками не помечен",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\t\t\tcur.More = true\n\t\t\t\tcontinue",
+   "new": "\t\t\t\tcontinue"
+  },
+  {
+   "name": "K5 строк на одну больше предела",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "(k.Rows < 0 || rows < k.Rows)",
+   "new": "(k.Rows < 0 || rows <= k.Rows)"
+  },
+  {
+   "name": "K6 строка ровно до предела байт не входит",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "(k.Bytes < 0 || bytes+n <= k.Bytes)",
+   "new": "(k.Bytes < 0 || bytes+n < k.Bytes)"
+  },
+  {
+   "name": "K7 предел строк 0 — без предела",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "(k.Rows < 0 || rows < k.Rows)",
+   "new": "(k.Rows <= 0 || rows < k.Rows)"
+  },
+  {
+   "name": "K8 предел байт 0 — без предела",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "(k.Bytes < 0 || bytes+n <= k.Bytes)",
+   "new": "(k.Bytes <= 0 || bytes+n <= k.Bytes)"
+  },
+  {
+   "name": "K9 счёт байт не начинается заново со следующей командой",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\t\tout = append(out, *cur)\n\t\t\tcur, kept = nil, 0",
+   "new": "\t\t\tout = append(out, *cur)\n\t\t\tcur = nil"
+  },
+  {
+   "name": "K10 предел первой команды — для всех",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\t\t\tk = keep[len(out)]",
+   "new": "\t\t\t\tk = keep[0]"
+  },
+  {
+   "name": "K11 команде без своего предела — ничего",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\t\tk := KeepAll\n",
+   "new": "\t\t\tk := Keep{}\n"
+  },
+  {
+   "name": "K12 чтение держит весь ответ базы",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "keep := b.keep(pgwire.Keep{Rows: s.cfg.MaxRows, Bytes: maxResultBytes})",
+   "new": "keep := b.keep(pgwire.KeepAll)"
+  },
+  {
+   "name": "K13 у чтения нет предела байт",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "keep := b.keep(pgwire.Keep{Rows: s.cfg.MaxRows, Bytes: maxResultBytes})",
+   "new": "keep := b.keep(pgwire.Keep{Rows: s.cfg.MaxRows, Bytes: -1})"
+  },
+  {
+   "name": "K14 обрезанный ответ не помечен truncated",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "Truncated: r.More})",
+   "new": "Truncated: false})"
+  },
+  {
+   "name": "K15 действие держит строки ответа",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "keep := b.keep(pgwire.Keep{})",
+   "new": "keep := b.keep(pgwire.KeepAll)"
+  },
+  {
+   "name": "K16 предел — на PREPARE, а не на EXECUTE",
+   "file": "internal/mcpserver/session.go",
+   "old": "\t\tif i >= b.head+b.n && i < b.head+2*b.n {",
+   "new": "\t\tif i >= b.head && i < b.head+b.n {"
+  },
+  {
+   "name": "K17 предел — и на свои команды сервера после команд агента",
+   "file": "internal/mcpserver/session.go",
+   "old": "\t\tif i >= b.head+b.n && i < b.head+2*b.n {",
+   "new": "\t\tif i >= b.head+b.n {"
+  },
+  {
+   "name": "K18 первая команда агента без предела",
+   "file": "internal/mcpserver/session.go",
+   "old": "\t\tif i >= b.head+b.n && i < b.head+2*b.n {",
+   "new": "\t\tif i > b.head+b.n && i < b.head+2*b.n {"
+  },
+  {
+   "name": "K19 последняя команда агента без предела",
+   "file": "internal/mcpserver/session.go",
+   "old": "\t\tif i >= b.head+b.n && i < b.head+2*b.n {",
+   "new": "\t\tif i >= b.head+b.n && i < b.head+2*b.n-1 {"
+  }
+ ]
+}
