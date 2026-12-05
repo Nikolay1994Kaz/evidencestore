@@ -62,9 +62,9 @@ func (d *slowDB) hang() ([]pgwire.Result, error) {
 }
 
 // Pipeline: пачка, где есть медленная команда, висит так же.
-func (d *slowDB) Pipeline(sqls []string) ([]pgwire.Result, error) {
+func (d *slowDB) Pipeline(sqls []string, keep []pgwire.Keep) ([]pgwire.Result, error) {
 	if !slices.ContainsFunc(sqls, func(sql string) bool { return strings.Contains(sql, d.slow) }) {
-		return d.fakeDB.Pipeline(sqls)
+		return d.fakeDB.Pipeline(sqls, keep)
 	}
 	d.log = append(d.log, sqls...)
 	return d.hang()

@@ -34,6 +34,8 @@ type fakeDB struct {
 	noStats bool
 	// roleCheck — свой ответ на проверку роли (checkRole); nil — «роль своя».
 	roleCheck func(sql string) ([]pgwire.Result, error)
+	// keeps — пределы ответа, с которыми сервер исполнял пачки (Pipeline).
+	keeps [][]pgwire.Keep
 }
 
 func (d *fakeDB) Query(sql string) ([]pgwire.Result, error) {
@@ -69,10 +71,12 @@ func (d *fakeDB) track(sql string, err error) {
 
 // Pipeline — пачка, как её исполнила бы база: PREPARE запоминает команду
 // (или отвергает её, если в тексте есть подстрока из fail), EXECUTE отвечает
-// за неё; первая ошибка останавливает пачку.
-func (d *fakeDB) Pipeline(sqls []string) ([]pgwire.Result, error) {
+// за неё; первая ошибка останавливает пачку. Предел ответа (keep) — как у
+// pgwire: строки сверх него не отдаются, ответ помечен More.
+func (d *fakeDB) Pipeline(sqls []string, keep []pgwire.Keep) ([]pgwire.Result, error) {
+	d.keeps = append(d.keeps, keep)
 	var out []pgwire.Result
-	for _, sql := range sqls {
+	for i, sql := range sqls {
 		d.log = append(d.log, sql)
 		res, err := d.step(sql)
 		if err != nil {
@@ -81,9 +85,36 @@ func (d *fakeDB) Pipeline(sqls []string) ([]pgwire.Result, error) {
 			}
 			return out, err
 		}
-		out = append(out, res...)
+		for _, r := range res {
+			if i < len(keep) {
+				r = kept(r, keep[i])
+			}
+			out = append(out, r)
+		}
 	}
 	return out, nil
+}
+
+// kept — ответ r под пределом k, как его отдал бы pgwire.Pipeline: длина
+// строки — как у сообщения базы (2 байта, и по 4 байта и значению на колонку).
+func kept(r pgwire.Result, k pgwire.Keep) pgwire.Result {
+	all, bytes := r.Rows, 0
+	r.Rows = nil
+	for _, row := range all {
+		n := 2
+		for _, v := range row {
+			n += 4
+			if v != nil {
+				n += len(*v)
+			}
+		}
+		if (k.Rows >= 0 && len(r.Rows) >= k.Rows) || (k.Bytes >= 0 && bytes+n > k.Bytes) {
+			r.More = true
+			break
+		}
+		r.Rows, bytes = append(r.Rows, row), bytes+n
+	}
+	return r
 }
 
 func (d *fakeDB) step(sql string) ([]pgwire.Result, error) {
@@ -686,5 +717,53 @@ func TestCheckRoleOnEveryConnection(t *testing.T) {
 	up = true
 	if text, isErr := callText(t, s, "query", `{"sql":"SELECT 1"}`); !isErr || !strings.Contains(text, "agent_bot can become esmcp_bot") || len(db.log) != 0 {
 		t.Fatalf("after the database is back: %v %s; queries %q", isErr, text, db.log)
+	}
+}
+
+// Из ответа базы на команду агента сервер держит в памяти только то, что
+// отдаст (P-462): у чтения — max_rows строк и maxResultBytes байт, у действия
+// — ничего, от него нужны теги. Ответы на свои команды сервера — целиком.
+func TestAgentAnswersAreKeptWithinLimits(t *testing.T) {
+	all := pgwire.KeepAll
+	db := &fakeDB{}
+	s, _ := newServer(t, db)
+	if text, isErr := callText(t, s, "query", `{"sql":"SELECT id, note FROM accounts"}`); isErr {
+		t.Fatal(text)
+	}
+	read := pgwire.Keep{Rows: 1, Bytes: maxResultBytes} // MaxRows у newServer — 1
+	// Путь агента, PREPARE, EXECUTE, свои настройки и пределы времени.
+	if len(db.keeps) != 1 || !slices.Equal(db.keeps[0][:3], []pgwire.Keep{all, all, read}) || len(db.keeps[0]) != len(db.log)-4 ||
+		slices.Contains(db.keeps[0][3:], read) {
+		t.Fatalf("a read: %+v for %q", db.keeps, db.log)
+	}
+	db.keeps = nil
+	if text, isErr := callText(t, s, "execute", `{"statements":["UPDATE accounts SET note = 'a' RETURNING *","SELECT id, note FROM accounts"]}`); isErr {
+		t.Fatal(text)
+	}
+	none := pgwire.Keep{}
+	if len(db.keeps) != 1 || !slices.Equal(db.keeps[0][:5], []pgwire.Keep{all, all, all, none, none}) || slices.Contains(db.keeps[0][5:], none) {
+		t.Fatalf("an action: %+v", db.keeps)
+	}
+	for i, k := range db.keeps[0][5:] {
+		if k != all {
+			t.Fatalf("the server's own statement %d: %+v", i, k)
+		}
+	}
+}
+
+// Строка длиннее предела байт: ответ без строк, но с пометкой.
+func TestQueryRowsPastTheByteLimit(t *testing.T) {
+	long := strings.Repeat("x", maxResultBytes)
+	one := "1"
+	db := &fakeDB{answers: func(sql string) ([]pgwire.Result, bool) {
+		if !strings.HasPrefix(sql, "SELECT id") {
+			return nil, false
+		}
+		return []pgwire.Result{{Columns: []string{"id", "note"}, Rows: [][]*string{{&one, &long}, {&one, &one}}, Tag: "SELECT 2"}}, true
+	}}
+	s, _ := newServer(t, db)
+	s.cfg.MaxRows = 10
+	if text, isErr := callText(t, s, "query", `{"sql":"SELECT id, note FROM accounts"}`); isErr || text != `{"columns":["id","note"],"rows":[],"truncated":true}` {
+		t.Fatalf("%v %.200s", isErr, text)
 	}
 }

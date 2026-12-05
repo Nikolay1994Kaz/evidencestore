@@ -22,9 +22,9 @@ type textDB struct {
 	xid   string // номер открытой транзакции после команд агента
 }
 
-func (d *textDB) Pipeline(sqls []string) ([]pgwire.Result, error) {
+func (d *textDB) Pipeline(sqls []string, keep []pgwire.Keep) ([]pgwire.Result, error) {
 	if !strings.Contains(strings.Join(sqls, "\n"), "docs") {
-		return d.fakeDB.Pipeline(sqls)
+		return d.fakeDB.Pipeline(sqls, keep)
 	}
 	d.log = append(d.log, sqls...)
 	// Голова и подготовка — как всегда; команда агента отвечает заданными

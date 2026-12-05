@@ -1,0 +1,356 @@
+{
+ "packages": [
+  "./internal/llmgate/"
+ ],
+ "run": "^Test(Private|RedactClip|NoPrivateRoute)",
+ "mutations": [
+  {
+   "name": "A1 строка с началом data: не проверяется никакая (P-455)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif head, payload, ok := dataURL(v); ok {\n\t\ts.note(counts, FindAttachment)",
+   "new": "\tif strings.HasPrefix(v, \"data:\") && len(v) < 0 {\n\t\treturn false\n\t}\n\tif strings.HasPrefix(v, \"data:\") {\n\t\treturn false\n\t}\n\tif head, payload, ok := dataURL(v); ok {\n\t\ts.note(counts, FindAttachment)"
+  },
+  {
+   "name": "A2 data URL без метки ;base64 — тоже вложение",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif i < len(mark) || i > 256 || !strings.EqualFold(rest[i-len(mark):i], mark) {",
+   "new": "\tif i < len(mark) || i > 256 {"
+  },
+  {
+   "name": "A3 что до запятой в data URL, не проверяется",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\ts.note(counts, FindAttachment)\n\t\ts.count(counts, head)\n",
+   "new": "\t\ts.note(counts, FindAttachment)\n\t\t_ = head\n"
+  },
+  {
+   "name": "A4 метка ;base64 сколь угодно далеко от начала",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif i < len(mark) || i > 256 || !strings.EqualFold(",
+   "new": "\tif i < len(mark) || !strings.EqualFold("
+  },
+  {
+   "name": "A5 data URL с не-base64 после запятой — вложение, а не текст",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif head, payload = rest[:i], rest[i+1:]; !isBase64(payload) {",
+   "new": "\tif head, payload = rest[:i], rest[i+1:]; false {"
+  },
+  {
+   "name": "A6 числа JSON не проверяются (P-456)",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\ts.count(counts, v.String())\n",
+   "new": ""
+  },
+  {
+   "name": "A7 текст в base64 не раскодируется (P-457)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif t, ok := textIn(v); ok {\n\t\ts.count(counts, t)\n\t}\n\tif len(v) < blobMin {",
+   "new": "\tif len(v) < blobMin {"
+  },
+  {
+   "name": "A8 текст в data URL не раскодируется",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tif t, ok := textIn(payload); ok {\n\t\t\ts.count(counts, t)\n\t\t}\n\t\treturn false // вложение уже в счёте",
+   "new": "\t\t_ = payload\n\t\treturn false // вложение уже в счёте"
+  },
+  {
+   "name": "A9 длинная строка base64 проверяется правилами сама",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif len(v) < blobMin {\n\t\ts.count(counts, v)",
+   "new": "\tif true {\n\t\ts.count(counts, v)"
+  },
+  {
+   "name": "A10 короткая строка из знаков base64 сама не проверяется",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif len(v) < blobMin {\n\t\ts.count(counts, v)",
+   "new": "\tif false {\n\t\ts.count(counts, v)"
+  },
+  {
+   "name": "A11 начало раскодированного с разрезанной буквой — «не текст»",
+   "file": "internal/llmgate/private.go",
+   "old": "code := textCode(b, len(head) < len(v))",
+   "new": "code := textCode(b, false)"
+  },
+  {
+   "name": "A12 нулевой байт текстом считается",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif zeros > 0 { // картинка, архив, звук, шрифт\n\t\treturn codeNone\n\t}",
+   "new": "\tif zeros < 0 { // картинка, архив, звук, шрифт\n\t\treturn codeNone\n\t}"
+  },
+  {
+   "name": "A13 вложение в виде Anthropic не считается",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tif top.object && top.typed && top.data {",
+   "new": "\t\t\tif false && top.typed && top.data {"
+  },
+  {
+   "name": "A14 вложение — любой объект с data в base64",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tif top.object && top.typed && top.data {",
+   "new": "\t\t\tif top.object && top.data {"
+  },
+  {
+   "name": "A15 вложение — любой объект с type base64",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tif top.object && top.typed && top.data {",
+   "new": "\t\t\tif top.object && top.typed {"
+  },
+  {
+   "name": "A16 после значения объект не ждёт ключа",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t// Значение кончилось: объект ждёт следующий ключ.\n\t\tif top != nil && top.object {\n\t\t\ttop.wantKey = true\n\t\t}",
+   "new": "\t\t// Значение кончилось: объект ждёт следующий ключ."
+  },
+  {
+   "name": "A18 data URL вложением не считается",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\ts.note(counts, FindAttachment)\n\t\ts.count(counts, head)\n",
+   "new": "\t\ts.count(counts, head)\n"
+  },
+  {
+   "name": "A19 ключи объектов не проверяются",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\t\ttop.key, top.wantKey = v, false\n\t\t\t\ts.count(counts, v)\n",
+   "new": "\t\t\t\ttop.key, top.wantKey = v, false\n"
+  },
+  {
+   "name": "A20 отсев ИИН строже выражения",
+   "file": "internal/llmgate/private.go",
+   "old": "return h.run >= 12 }",
+   "new": "return h.run >= 13 }"
+  },
+  {
+   "name": "A21 отсев карты строже выражения",
+   "file": "internal/llmgate/private.go",
+   "old": "return h.spaced >= 13 }",
+   "new": "return h.spaced >= 14 }"
+  },
+  {
+   "name": "A22 отсев телефона строже выражения",
+   "file": "internal/llmgate/private.go",
+   "old": "return h.dialed >= 11 }",
+   "new": "return h.dialed >= 12 }"
+  },
+  {
+   "name": "A23 отсев паспорта строже выражения",
+   "file": "internal/llmgate/private.go",
+   "old": "return h.run >= 8 && ",
+   "new": "return h.run >= 9 && "
+  },
+  {
+   "name": "A24 отсев ключей AWS без ASIA",
+   "file": "internal/llmgate/private.go",
+   "old": "has(\"AKIA\", \"ASIA\")",
+   "new": "has(\"AKIA\")"
+  },
+  {
+   "name": "A25 отсев пароля в кавычках без passwd",
+   "file": "internal/llmgate/private.go",
+   "old": "{\"word\", \"wd\", \"ecret\", \"api\", \"acce\", \"auth\"}",
+   "new": "{\"word\", \"ecret\", \"api\", \"acce\", \"auth\"}"
+  },
+  {
+   "name": "A26 отсев пароля в кавычках по слову с буквой s",
+   "file": "internal/llmgate/private.go",
+   "old": "{\"word\", \"wd\", \"ecret\", \"api\", \"acce\", \"auth\"}",
+   "new": "{\"word\", \"wd\", \"secret\", \"api\", \"acce\", \"auth\"}"
+  },
+  {
+   "name": "A27 цепочка цифр карты рвётся на первом пробеле",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tif gapS++; gapS > 1 {",
+   "new": "\t\t\tif gapS++; gapS > 0 {"
+  },
+  {
+   "name": "A28 цепочка цифр телефона рвётся на втором разделителе",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tcase c == ' ' || c == '-':\n\t\t\trun = 0\n\t\t\tif gapS++; gapS > 1 {\n\t\t\t\tspaced = 0\n\t\t\t}\n\t\t\tif gapD++; gapD > 2 {",
+   "new": "\t\tcase c == ' ' || c == '-':\n\t\t\trun = 0\n\t\t\tif gapS++; gapS > 1 {\n\t\t\t\tspaced = 0\n\t\t\t}\n\t\t\tif gapD++; gapD > 1 {"
+  },
+  {
+   "name": "A29 скобка рвёт цепочку цифр телефона",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tcase c == '(' || c == ')':\n\t\t\trun, spaced = 0, 0\n\t\t\tif gapD++; gapD > 2 {",
+   "new": "\t\tcase c == '(' || c == ')':\n\t\t\trun, spaced = 0, 0\n\t\t\tif gapD++; gapD > 0 {"
+  },
+  {
+   "name": "A30 отсев строки подключения без «@» — только по «://»... и наоборот: по почте",
+   "file": "internal/llmgate/private.go",
+   "old": "return strings.Contains(h.s, \"://\") && strings.IndexByte(h.s, '@') >= 0 }},",
+   "new": "return strings.Contains(h.s, \"://\") && strings.IndexByte(h.s, '@') > 0 && strings.Contains(h.s, \"postgres\") }},"
+  },
+  {
+   "name": "A31 находка — одна строка BEGIN, тело ключа остаётся (P-458)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif d.re == keyBegin {\n\t\treturn keySpans(str)\n\t}",
+   "new": "\tif d.re == nil {\n\t\treturn keySpans(str)\n\t}"
+  },
+  {
+   "name": "A32 тело ключа без строки END не закрывается",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tstop := body + keyRun(str[body:])",
+   "new": "\t\tstop := body"
+  },
+  {
+   "name": "A33 записанный перевод строки рвёт тело ключа",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tcase c == '\\\\' && i+1 < len(s) && (s[i+1] == 'n' || s[i+1] == 'r' || s[i+1] == 't'):",
+   "new": "\t\tcase false:"
+  },
+  {
+   "name": "A34 вопрос: замена после обрезки (P-460)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\t\ttext = parseRequest(t.ep.kind, body, g.cfg.MaxText+redactMargin).Text\n",
+   "new": ""
+  },
+  {
+   "name": "A35 ответ: замена после обрезки (P-460)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tmaxText += redactMargin\n",
+   "new": ""
+  },
+  {
+   "name": "A36 текст после замены не обрезается",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif len(text) > max {\n\t\t// Замена бывает",
+   "new": "\tif false {\n\t\t// Замена бывает"
+  },
+  {
+   "name": "A37 обрезанный после замены текст не помечен",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\treturn clipUTF8(text, max), true\n",
+   "new": "\t\treturn clipUTF8(text, max), cut\n"
+  },
+  {
+   "name": "A38 ключ Azure уходит локальной модели (P-461)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\"X-Api-Key\", \"Api-Key\", \"Cookie\"",
+   "new": "\"X-Api-Key\", \"Cookie\""
+  },
+  {
+   "name": "A39 вид attachment включён по умолчанию... то есть считается и выключенный",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif s.on[kind] {\n\t\tcounts[kind]++",
+   "new": "\tif true {\n\t\tcounts[kind]++"
+  },
+  {
+   "name": "A40 END ищется от каждого ключа заново: время — квадрат длины (P-481)",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tif endFrom < 0 || end != nil && end[0] < body {",
+   "new": "\t\tif endFrom < 0 || true {"
+  },
+  {
+   "name": "A41 «END дальше нет» не запоминается",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tif endFrom < 0 || end != nil && end[0] < body {",
+   "new": "\t\tif endFrom < 0 || end == nil || end[0] < body {"
+  },
+  {
+   "name": "A42 перевод страницы в теле ключа — не пробел, как у \\s выражения",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tc == ' ', c == '\\t', c == '\\n', c == '\\f', c == '\\r':",
+   "new": "\t\t\tc == ' ', c == '\\t', c == '\\n', c == '\\r':"
+  },
+  {
+   "name": "A43 текст в Windows-1251 и UTF-8 с битым байтом — не текст (P-482)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif utf8.Valid(b) || controls*50 <= len(b) {",
+   "new": "\tif utf8.Valid(b) {"
+  },
+  {
+   "name": "A44 UTF-16LE без метки не узнаётся",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase utf16Like(b, false):\n\t\treturn code16LE",
+   "new": "\tcase false:\n\t\treturn code16LE"
+  },
+  {
+   "name": "A45 UTF-16BE без метки не узнаётся",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase utf16Like(b, true):\n\t\treturn code16BE",
+   "new": "\tcase false:\n\t\treturn code16BE"
+  },
+  {
+   "name": "A46 метка UTF-16LE не узнаётся",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase len(b) >= 2 && b[0] == 0xFF && b[1] == 0xFE:\n\t\treturn code16LE",
+   "new": "\tcase false:\n\t\treturn code16LE"
+  },
+  {
+   "name": "A47 метка UTF-16BE не узнаётся",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase len(b) >= 2 && b[0] == 0xFE && b[1] == 0xFF:\n\t\treturn code16BE",
+   "new": "\tcase false:\n\t\treturn code16BE"
+  },
+  {
+   "name": "A48 начало — текст, дальше двоичное: весь файл читается текстом",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tif code == code8 && textCode(b, false) != code8 {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "A49 байт не из UTF-8 — знак замены, а не буква Windows-1251",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tr = cp1251[line[0]-0x80]",
+   "new": "\t\t\tr = utf8.RuneError"
+  },
+  {
+   "name": "A50 рамки псевдографики — не знаки текста UTF-16",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tcase 0x01, 0x04, 0x20, 0x21, 0x22, 0x25:",
+   "new": "\t\tcase 0x01, 0x04, 0x20, 0x21, 0x22:"
+  },
+  {
+   "name": "A51 правило ключа снова одним выражением с ленивым телом (P-490)",
+   "file": "internal/llmgate/private.go",
+   "old": "\t{FindSecret, keyBegin, nil, has(\"PRIVATE KEY-----\")},",
+   "new": "\t{FindSecret, regexp.MustCompile(keyBegin.String() + `(?:(?s:.*?)` + keyEnd.String() + `|(?:[A-Za-z0-9+/=\\s]|\\\\[nrt])*)`), nil, has(\"PRIVATE KEY-----\")},"
+  },
+  {
+   "name": "A52 в словах строки BEGIN нет цифр",
+   "file": "internal/llmgate/private.go",
+   "old": "keyBegin = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----`)",
+   "new": "keyBegin = regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----`)"
+  },
+  {
+   "name": "A53 в словах строки END нет цифр",
+   "file": "internal/llmgate/private.go",
+   "old": "keyEnd   = regexp.MustCompile(`-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----`)",
+   "new": "keyEnd   = regexp.MustCompile(`-----END (?:[A-Z]+ )*PRIVATE KEY-----`)"
+  },
+  {
+   "name": "A54 PDF без нулевых байтов читается как текст (P-487)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase bytes.HasPrefix(b, []byte(\"%PDF-\")):",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "A55 латиница UTF-16: управляющий знак — тоже знак текста (P-489)",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tif lo >= 0x20 && lo != 0x7f && (lo < 0x80 || lo >= 0xa0) || lo == '\\t' || lo == '\\n' || lo == '\\r' {",
+   "new": "\t\t\tif true {"
+  },
+  {
+   "name": "A56 казахская латиница (Ş, Ğ, Ū, Ī) — не знаки текста UTF-16",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tcase 0x01, 0x04, 0x20, 0x21, 0x22, 0x25:",
+   "new": "\t\tcase 0x04, 0x20, 0x21, 0x22, 0x25:"
+  },
+  {
+   "name": "A57 UTF-16 — когда знаков текста хоть половина",
+   "file": "internal/llmgate/private.go",
+   "old": "\treturn good*20 >= n*19",
+   "new": "\treturn good*2 >= n"
+  },
+  {
+   "name": "A58 строка Windows-1251 читается как UTF-8 с битыми байтами (P-488)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif bad > multi {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "A59 весь файл — одна строка: строки UTF-8 и Windows-1251 не различаются",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tif i := bytes.IndexByte(b, '\\n'); i >= 0 {\n\t\t\tline = b[:i+1]\n\t\t}",
+   "new": "\t\tif i := bytes.IndexByte(b, '\\n'); i >= len(b) {\n\t\t\tline = b[:i+1]\n\t\t}"
+  }
+ ]
+}

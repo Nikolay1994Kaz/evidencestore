@@ -8,8 +8,11 @@
 В наборе "run" (по желанию) — регулярное выражение go test -run: тогда
 идут только эти тесты пакетов набора.
 
-Мутация — точная замена строки; если строка не нашлась ровно один раз,
-скрипт падает: значит, код поменялся и мутацию надо обновить.
+Мутация — точная замена строки. Строка не нашлась ровно один раз — мутация
+устарела: код поменялся, и её надо обновить. Все устаревшие мутации набора
+называются сразу, до первого прогона; остальные идут своим чередом, а код
+выхода — не ноль. Раньше скрипт останавливался на первой такой, и всё, что
+стояло в наборе после неё, не прогонялось (P-398).
 Компиляционная ошибка мутанта засчитывается как «не собрался», а не как
 «пойман»: такой мутант ничего не говорит о тестах.
 """
@@ -26,10 +29,21 @@ def leftovers():
     found = []
     for spec_path in SETS.glob("*.json"):
         for m in json.loads(spec_path.read_text(encoding="utf-8"))["mutations"]:
-            src = (ROOT / m["file"]).read_text(encoding="utf-8")
+            try:
+                src = (ROOT / m["file"]).read_text(encoding="utf-8")
+            except OSError:
+                continue  # файла нет — мутанта в нём нет; мутацию назовёт её набор
             if m["new"] and m["new"] in src and m["old"] not in src:
                 found.append(f'{spec_path.name}: {m["name"]} в {m["file"]}')
     return found
+
+
+def found(m):
+    """Сколько раз строка мутации есть в её файле; нет файла — ноль."""
+    try:
+        return (ROOT / m["file"]).read_text(encoding="utf-8").count(m["old"])
+    except OSError:
+        return 0
 
 
 def run(pkg, only):
@@ -37,6 +51,12 @@ def run(pkg, only):
     if left:
         sys.exit("в дереве остался мутант — сначала верни код:\n  " + "\n  ".join(left))
     spec = json.loads((SETS / f"{pkg}.json").read_text(encoding="utf-8"))
+    chosen = [m for m in spec["mutations"] if not only or any(m["name"].startswith(o + " ") for o in only)]
+    # Устаревшие — все разом и до прогона: о них узнают сразу, а не через
+    # часы, и одна такая не прячет остальной набор.
+    stale = [m for m in chosen if found(m) != 1]
+    for m in stale:
+        print(f'УСТАРЕЛ    {m["name"]}: строка найдена {found(m)} раз в {m["file"]} — обнови мутацию', flush=True)
     # "run" — только тесты, которые стерегут набор: пакет хранилища целиком
     # идёт минуты, а мутанту квитанций нужны его тесты квитанций.
     only_tests = ["-run", spec["run"]] if spec.get("run") else []
@@ -48,14 +68,12 @@ def run(pkg, only):
         fails = [l.strip() for l in (base.stdout + base.stderr).splitlines() if l.startswith("--- FAIL")]
         sys.exit("тесты красные и без мутантов — прогон не начат: " + ", ".join(dict.fromkeys(fails))[:300])
     caught = survived = broken = 0
-    for m in spec["mutations"]:
-        name = m["name"]
-        if only and not any(name.startswith(o + " ") for o in only):
+    for m in chosen:
+        if m in stale:
             continue
+        name = m["name"]
         path = ROOT / m["file"]
         src = path.read_text(encoding="utf-8")
-        if src.count(m["old"]) != 1:
-            sys.exit(f"{name}: строка найдена {src.count(m['old'])} раз — обнови мутацию")
         path.write_text(src.replace(m["old"], m["new"]), encoding="utf-8")
         # Убьют скрипт сигналом — код вернётся: finally при SIGTERM не сработал бы.
         restore = lambda *_: (path.write_text(src, encoding="utf-8"), sys.exit(130))
@@ -89,8 +107,8 @@ def run(pkg, only):
         else:
             survived += 1
             print(f"ВЫЖИЛ      {name}")
-    print(f"итого: поймано {caught}, выжило {survived}, не собралось {broken}")
-    return survived == 0 and broken == 0
+    print(f"итого: поймано {caught}, выжило {survived}, не собралось {broken}, устарело {len(stale)}")
+    return survived == 0 and broken == 0 and not stale
 
 if __name__ == "__main__":
     ok = run(sys.argv[1], sys.argv[2:])

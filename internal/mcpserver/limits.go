@@ -413,7 +413,7 @@ func (l *ledger) refresh(now time.Time) error {
 		// дочитывается до конца; новый — весь новый.
 		switch {
 		case ino != l.ino:
-			if old := l.rotated(ino); old != nil {
+			if old := l.rotated(); old != nil {
 				if ofi, err := old.Stat(); err == nil {
 					items, _, _, err := l.read(old, l.off, ofi.Size(), now, false)
 					if err == nil {
@@ -538,8 +538,8 @@ func (l *ledger) sameTail(f *os.File) bool {
 }
 
 // rotated — прежний файл (inode l.ino), если он лежит в каталоге файла
-// квитанций под другим именем; ino — файл, что теперь по пути.
-func (l *ledger) rotated(ino uint64) *os.File {
+// квитанций под другим именем.
+func (l *ledger) rotated() *os.File {
 	if l.ino == 0 {
 		return nil
 	}

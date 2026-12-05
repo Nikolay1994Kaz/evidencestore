@@ -202,16 +202,6 @@ func TestParallelSessionsKeepTheRateLimit(t *testing.T) {
 	}
 }
 
-func appendLine(t *testing.T, path string, line []byte) {
-	t.Helper()
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	f.Write(append(line, '\n'))
-}
-
 // Квитанция после обрывка (запись прервалась без перевода строки) — с новой
 // строки: её видят и идущий сеанс, и новый. Раньше она приклеивалась к
 // обрывку, и её строки в окно не шли ни у кого (R1 заход 2: регрессия от

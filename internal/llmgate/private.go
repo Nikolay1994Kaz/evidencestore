@@ -16,11 +16,21 @@ package llmgate
 // разговор, однажды ушедший к локальной модели, туда и ходит (по сеансу
 // клиента): ответ локальной модели мог пересказать личное своими словами.
 //
-// Сомнение — к локальной модели: тело сжато (не прочесть) или не JSON.
-// Ошибка в эту сторону стоит времени, в обратную — утечки.
+// Проверяются все строки тела (и ключи объектов) и все числа: ИИН или номер
+// карты числом в аргументах инструмента — тот же ИИН. Текст, вложенный в
+// запрос в base64 (документ text/plain, файл в data:…;base64,…),
+// раскодируется и проверяется как текст — в UTF-8, UTF-16 и Windows-1251
+// (textCode). Не читается то, что не текст: картинки, PDF, архивы. Кому мало —
+// вид находки attachment (по умолчанию выключен): запрос с любым вложением
+// base64 идёт к локальной модели.
+//
+// Сомнение — к локальной модели: тело сжато (не прочесть), не JSON или
+// вложено глубже 10 000 уровней. Ошибка в эту сторону стоит времени, в обратную —
+// утечки.
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +40,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -44,6 +55,10 @@ const (
 	FindEmail  = "email"  // адрес почты; по умолчанию выключен: он в каждом системном промпте
 	FindMarker = "marker" // пометки документа: «конфиденциально», «коммерческая тайна»…
 	FindTerm   = "term"   // слова компании из настроек
+	// FindAttachment — вложение base64 (картинка, PDF, файл): что в нём,
+	// шлюзу не прочесть. По умолчанию выключен: с ним к локальной модели идёт
+	// каждый запрос с картинкой, а она картинок может и не понимать.
+	FindAttachment = "attachment"
 
 	// Не находки, а причины без проверки содержимого.
 	reasonCompressed = "compressed" // тело сжато: прочесть нечем
@@ -117,35 +132,203 @@ type watchWord struct {
 	kind, lower string
 }
 
-// detector — регулярное выражение вида и проверка найденного (nil — любое).
+// detector — регулярное выражение вида, проверка найденного (valid, nil —
+// любое) и отсев (pre, nil — без него): чего в строке не может не быть, если
+// выражение в ней сходится. Выражение с \b в начале идёт по строке знак за
+// знаком — 18 мс на мегабайт, а правил два десятка, и запрос в мегабайт
+// стоил полсекунды до передачи. Отсев — поиск подстроки или один проход по
+// цифрам — в десятки раз дешевле: выражение не запускается там, где ему
+// заведомо нечего найти. Отсев обязан быть необходимым условием выражения:
+// его сверяет с выражениями TestPrivatePrefiltersLoseNothing.
 type detector struct {
 	kind  string
 	re    *regexp.Regexp
 	valid func(string) bool
+	pre   func(*hints) bool
+}
+
+// matches — находки правила в str: границы и группы, как у
+// FindAllStringSubmatchIndex. Закрытый ключ ищет keySpans (P-481).
+func (d detector) matches(str string) [][]int {
+	if d.re == keyBegin {
+		return keySpans(str)
+	}
+	return d.re.FindAllStringSubmatchIndex(str, -1)
+}
+
+// hints — признаки строки для отсева; считаются по надобности, раз на строку.
+type hints struct {
+	s       string
+	lower   string // strings.ToLower(s)
+	lowered bool
+	// Самые длинные цепочки цифр строки: подряд (run); через один пробел или
+	// дефис, как в номере карты (spaced); через один-два знака из « -()»,
+	// как в номере телефона (dialed).
+	run, spaced, dialed int
+	counted             bool
+}
+
+func (h *hints) low() string {
+	if !h.lowered {
+		h.lower, h.lowered = strings.ToLower(h.s), true
+	}
+	return h.lower
+}
+
+func (h *hints) digits() {
+	if h.counted {
+		return
+	}
+	h.counted = true
+	var run, spaced, dialed int // цифр в цепочке, которая идёт сейчас
+	var gapS, gapD int          // разделителей после её последней цифры
+	for i := 0; i < len(h.s); i++ {
+		switch c := h.s[i]; {
+		case c >= '0' && c <= '9':
+			run, spaced, dialed = run+1, spaced+1, dialed+1
+			gapS, gapD = 0, 0
+			h.run, h.spaced, h.dialed = max(h.run, run), max(h.spaced, spaced), max(h.dialed, dialed)
+		case c == ' ' || c == '-':
+			run = 0
+			if gapS++; gapS > 1 {
+				spaced = 0
+			}
+			if gapD++; gapD > 2 {
+				dialed = 0
+			}
+		case c == '(' || c == ')':
+			run, spaced = 0, 0
+			if gapD++; gapD > 2 {
+				dialed = 0
+			}
+		default:
+			run, spaced, dialed = 0, 0, 0
+		}
+	}
+}
+
+// has — отсев: в строке есть хоть одна из подстрок.
+func has(subs ...string) func(*hints) bool {
+	return func(h *hints) bool {
+		for _, sub := range subs {
+			if strings.Contains(h.s, sub) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// Закрытый ключ — находка целиком: от строки BEGIN до ближайшей строки END за
+// ней, а если её нет (текст обрезан) — пока идут знаки base64, пробелы и
+// переводы строк (и записанные как \n — ключ внутри JSON или кода, keyRun).
+// Без тела находкой была одна строка BEGIN, и в квитанции вместо неё стояло
+// [secret], а сам ключ оставался (P-458).
+//
+// Тело ищет код (keySpans), а выражение — только строки BEGIN и END. Тело в
+// самом выражении было ленивым (?s:.*?) до END: на каждой строке BEGIN без END
+// движок досматривал текст до конца, и время росло с квадратом длины — 256 КиБ
+// таких строк проверялись 38 с, мегабайт — 11 минут, до передачи запроса и без
+// срока (P-481).
+var (
+	keyBegin = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
+	keyEnd   = regexp.MustCompile(`-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
+	// findKeyBegin, findKeyEnd — первая строка BEGIN и END в тексте; тест
+	// считает, сколько текста они просмотрели (TestPrivateKeySpansAreLinear).
+	findKeyBegin = keyBegin.FindStringIndex
+	findKeyEnd   = keyEnd.FindStringIndex
+)
+
+// keySpans — закрытые ключи в str, границы как у FindAllStringIndex. Находки
+// те же, что у выражения BEGIN(?:(?s:.*?)END|тело) до P-481 (сверяет
+// TestPrivateKeySpansMatchTheExpression), но каждый байт просматривается не
+// больше двух раз: строки BEGIN ищутся подряд, а найденная END запоминается и
+// ищется заново, только когда очередной ключ начался за ней. Строки END дальше
+// нет — её не ищут больше вовсе.
+func keySpans(str string) [][]int {
+	var out [][]int
+	endFrom := -1 // откуда искали END последний раз; -1 — не искали
+	var end []int // первая END не раньше endFrom; nil — дальше endFrom их нет
+	for at := 0; at < len(str); {
+		b := findKeyBegin(str[at:])
+		if b == nil {
+			break
+		}
+		start, body := at+b[0], at+b[1]
+		// Ключ, начавшийся за прежней END, ищет свою. «Дальше нет» верно и для
+		// него: тело каждого следующего ключа дальше, чем у прежнего.
+		if endFrom < 0 || end != nil && end[0] < body {
+			endFrom, end = body, nil
+			if e := findKeyEnd(str[body:]); e != nil {
+				end = []int{body + e[0], body + e[1]}
+			}
+		}
+		stop := body + keyRun(str[body:])
+		if end != nil {
+			stop = end[1]
+		}
+		out = append(out, []int{start, stop})
+		at = stop
+	}
+	return out
+}
+
+// keyRun — сколько байт с начала s занимает тело ключа без строки END: знаки
+// base64, пробелы и переводы строк (\s выражений: \t \n \f \r и пробел) и
+// записанные как \n, \r, \t.
+func keyRun(s string) int {
+	i := 0
+	for i < len(s) {
+		switch c := s[i]; {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '+', c == '/', c == '=',
+			c == ' ', c == '\t', c == '\n', c == '\f', c == '\r':
+			i++
+		case c == '\\' && i+1 < len(s) && (s[i+1] == 'n' || s[i+1] == 'r' || s[i+1] == 't'):
+			i += 2
+		default:
+			return i
+		}
+	}
+	return i
 }
 
 var detectors = []detector{
-	{FindSecret, regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----`), nil},
-	{FindSecret, regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), nil},
-	{FindSecret, regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b`), nil},
-	{FindSecret, regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{50,}`), nil},
-	{FindSecret, regexp.MustCompile(`\bglpat-[A-Za-z0-9_\-]{20,}`), nil},
-	{FindSecret, regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`), nil},
-	{FindSecret, regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_\-]{20,}`), nil},
-	{FindSecret, regexp.MustCompile(`\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{32,}`), hasDigitAndLetter},
-	{FindSecret, regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9\-]{10,}`), nil},
-	{FindSecret, regexp.MustCompile(`\b[rs]k_live_[A-Za-z0-9]{20,}`), nil},
-	{FindSecret, regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}`), nil},
+	// Выражение — только строка BEGIN: по нему сверяется отсев; находку,
+	// ключ с телом, даёт keySpans (matches).
+	{FindSecret, keyBegin, nil, has("PRIVATE KEY-----")},
+	{FindSecret, regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), nil, has("AKIA", "ASIA")},
+	{FindSecret, regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b`), nil, has("ghp_", "gho_", "ghu_", "ghs_", "ghr_")},
+	{FindSecret, regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{50,}`), nil, has("github_pat_")},
+	{FindSecret, regexp.MustCompile(`\bglpat-[A-Za-z0-9_\-]{20,}`), nil, has("glpat-")},
+	{FindSecret, regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`), nil, has("AIza")},
+	{FindSecret, regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_\-]{20,}`), nil, has("sk-ant-")},
+	{FindSecret, regexp.MustCompile(`\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{32,}`), hasDigitAndLetter, has("sk-")},
+	{FindSecret, regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9\-]{10,}`), nil, has("xox")},
+	{FindSecret, regexp.MustCompile(`\b[rs]k_live_[A-Za-z0-9]{20,}`), nil, has("k_live_")},
+	{FindSecret, regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}`), nil, has("eyJ")},
 	// Пароль в строке подключения: схема://пользователь:пароль@хост.
-	{FindSecret, regexp.MustCompile(`\b[a-z][a-z0-9+.\-]{1,20}://[^\s:/@"'<>]{1,64}:([^\s/@"'<>]{4,128})@[A-Za-z0-9.\-\[]`), notPlaceholder},
+	{FindSecret, regexp.MustCompile(`\b[a-z][a-z0-9+.\-]{1,20}://[^\s:/@"'<>]{1,64}:([^\s/@"'<>]{4,128})@[A-Za-z0-9.\-\[]`), notPlaceholder,
+		func(h *hints) bool { return strings.Contains(h.s, "://") && strings.IndexByte(h.s, '@') >= 0 }},
 	// Пароль или ключ строкой в кавычках: password = "…" (значение с буквами и цифрами).
-	{FindSecret, regexp.MustCompile(`(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)["']?\s*[:=]\s*["']([A-Za-z0-9_\-+/=.!@#$%^&*]{12,128})["']`), quotedSecret},
-	{FindIIN, regexp.MustCompile(`\b\d{12}\b`), validIIN},
-	{FindCard, regexp.MustCompile(`\b\d(?:[ \-]?\d){12,18}\b`), validCard},
-	{FindIBAN, regexp.MustCompile(`\bKZ\d{2}[0-9A-Z]{16}\b`), validIBAN},
-	{FindPhone, regexp.MustCompile(`(?:\+7|\b8)[ \-]?\(?[79]\d{2}\)?[ \-]?\d{3}[ \-]?\d{2}[ \-]?\d{2}\b`), nil},
-	{FindDoc, regexp.MustCompile(`\bN\d{8}\b`), nil},
-	{FindEmail, regexp.MustCompile(`\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,253}\.[A-Za-z]{2,24}\b`), nil},
+	// Отсев — по кускам слов без букв s и k: выражение не различает регистр, а
+	// у этих двух в Юникоде есть пары вне латиницы (ſ, K), которых ToLower в
+	// латинские не переводит.
+	{FindSecret, regexp.MustCompile(`(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)["']?\s*[:=]\s*["']([A-Za-z0-9_\-+/=.!@#$%^&*]{12,128})["']`), quotedSecret,
+		func(h *hints) bool {
+			low := h.low()
+			for _, sub := range [...]string{"word", "wd", "ecret", "api", "acce", "auth"} {
+				if strings.Contains(low, sub) {
+					return true
+				}
+			}
+			return false
+		}},
+	{FindIIN, regexp.MustCompile(`\b\d{12}\b`), validIIN, func(h *hints) bool { h.digits(); return h.run >= 12 }},
+	{FindCard, regexp.MustCompile(`\b\d(?:[ \-]?\d){12,18}\b`), validCard, func(h *hints) bool { h.digits(); return h.spaced >= 13 }},
+	{FindIBAN, regexp.MustCompile(`\bKZ\d{2}[0-9A-Z]{16}\b`), validIBAN, has("KZ")},
+	{FindPhone, regexp.MustCompile(`(?:\+7|\b8)[ \-]?\(?[79]\d{2}\)?[ \-]?\d{3}[ \-]?\d{2}[ \-]?\d{2}\b`), nil, func(h *hints) bool { h.digits(); return h.dialed >= 11 }},
+	{FindDoc, regexp.MustCompile(`\bN\d{8}\b`), nil, func(h *hints) bool { h.digits(); return h.run >= 8 && strings.IndexByte(h.s, 'N') >= 0 }},
+	{FindEmail, regexp.MustCompile(`\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,253}\.[A-Za-z]{2,24}\b`), nil, has("@")},
 }
 
 func newScanner(p Private) (*scanner, error) {
@@ -155,7 +338,7 @@ func newScanner(p Private) (*scanner, error) {
 	}
 	s := &scanner{on: map[string]bool{}}
 	known := map[string]bool{FindSecret: true, FindIIN: true, FindCard: true, FindIBAN: true, FindPhone: true,
-		FindDoc: true, FindEmail: true, FindMarker: true, FindTerm: true}
+		FindDoc: true, FindEmail: true, FindMarker: true, FindTerm: true, FindAttachment: true}
 	for _, f := range finds {
 		if !known[f] {
 			return nil, fmt.Errorf("llmgate: private: unknown find %q; known: %s", f, strings.Join(sortedKeys(known), ", "))
@@ -203,11 +386,12 @@ type span struct {
 // spans — всё личное в строке.
 func (s *scanner) spans(str string) []span {
 	var out []span
+	h := hints{s: str}
 	for _, d := range detectors {
-		if !s.on[d.kind] {
+		if !s.on[d.kind] || d.pre != nil && !d.pre(&h) {
 			continue
 		}
-		for _, m := range d.re.FindAllStringSubmatchIndex(str, -1) {
+		for _, m := range d.matches(str) {
 			whole := str[m[0]:m[1]]
 			check := whole
 			if len(m) >= 4 && m[2] >= 0 {
@@ -220,7 +404,7 @@ func (s *scanner) spans(str string) []span {
 		}
 	}
 	if len(s.words) > 0 {
-		lower := strings.ToLower(str)
+		lower := h.low()
 		sameLen := len(lower) == len(str)
 		for _, w := range s.words {
 			for i := 0; ; {
@@ -293,38 +477,430 @@ func (s *scanner) redact(str string) string {
 	return b.String()
 }
 
-// scanBody — личное во всех строках JSON-тела (ключи объектов тоже).
-// ok false — тело не JSON.
+// redactMargin — на столько текст для квитанции берётся длиннее предела,
+// когда запрос идёт к локальной модели: найденное заменяется видом раньше,
+// чем текст обрезается. Иначе значение, которое обрезка разрезала пополам,
+// выражению уже не находка, и в квитанции оставалось его начало — первые
+// цифры ИИН, начало ключа. Запас длиннее любого ключа из правил; значение
+// длиннее запаса (ключ в PEM) закрывается до конца взятого текста.
+const redactMargin = 4096
+
+// redactClip — текст квитанции: найденное заменено видом, и только потом
+// текст обрезан до max байт. cut — текст и до того был не весь.
+func (s *scanner) redactClip(text string, cut bool, max int) (string, bool) {
+	text = s.redact(text)
+	if len(text) > max {
+		// Замена бывает и длиннее найденного («[term]» вместо слова в три
+		// буквы): текст квитанции всё равно не длиннее предела.
+		return clipUTF8(text, max), true
+	}
+	return text, cut
+}
+
+// maxNesting — глубже тело не разбирается: стек открытых объектов растёт с
+// глубиной, и тело из одних скобок заняло бы память. Предел свой, а не
+// библиотеки: у Token в encoding/json он есть с Go 1.27 (те же 10 000), а в
+// Go 1.26, которым собирается выпуск, его нет — полный прогон на 1.26.11 это
+// показал, когда свой предел был убран как лишний.
+const maxNesting = 10000
+
+// scanBody — личное во всех строках и числах JSON-тела (ключи объектов тоже).
+// ok false — тело не JSON или вложено глубже maxNesting.
 func (s *scanner) scanBody(body []byte) (counts map[string]int, ok bool) {
 	counts = map[string]int{}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
-	depth, tokens := 0, 0
+	// frame — открытый объект или массив. У объекта — чей ключ идёт сейчас и
+	// не вложение ли он в виде Anthropic: {"type": "base64", "data": "…"}.
+	type frame struct {
+		object  bool
+		wantKey bool   // объект ждёт ключ, а не значение
+		key     string // ключ, чьё значение идёт
+		typed   bool   // "type": "base64"
+		data    bool   // "data": строка base64
+	}
+	var stack []frame
+	tokens := 0
 	for {
 		tok, err := dec.Token()
 		if errors.Is(err, io.EOF) {
 			// Token отдаёт EOF и посреди тела, на границе токена: тело,
 			// оборванное внутри объекта, — не JSON.
-			return counts, tokens > 0 && depth == 0
+			return counts, tokens > 0 && len(stack) == 0
 		}
 		if err != nil {
 			return counts, false
 		}
 		tokens++
-		switch tok {
-		case json.Delim('{'), json.Delim('['):
-			depth++
-		case json.Delim('}'), json.Delim(']'):
-			depth--
+		var top *frame
+		if n := len(stack); n > 0 {
+			top = &stack[n-1]
 		}
-		str, isStr := tok.(string)
-		if !isStr || strings.HasPrefix(str, "data:") { // картинки и файлы base64
-			continue
+		switch v := tok.(type) {
+		case json.Delim:
+			if v == '{' || v == '[' {
+				if len(stack) >= maxNesting {
+					return counts, false
+				}
+				stack = append(stack, frame{object: v == '{', wantKey: v == '{'})
+				continue
+			}
+			if top == nil {
+				return counts, false
+			}
+			if top.object && top.typed && top.data {
+				s.note(counts, FindAttachment)
+			}
+			stack, top = stack[:len(stack)-1], nil
+			if n := len(stack); n > 0 {
+				top = &stack[n-1]
+			}
+		case string:
+			if top != nil && top.object && top.wantKey {
+				top.key, top.wantKey = v, false
+				s.count(counts, v)
+				continue
+			}
+			b64 := s.text(counts, v)
+			if top != nil && top.object {
+				switch top.key {
+				case "type":
+					top.typed = top.typed || v == "base64"
+				case "data":
+					top.data = top.data || b64
+				}
+			}
+		case json.Number:
+			// ИИН или номер карты числом — в аргументах инструмента.
+			s.count(counts, v.String())
 		}
-		for _, x := range s.spans(str) {
-			counts[x.kind]++
+		// Значение кончилось: объект ждёт следующий ключ.
+		if top != nil && top.object {
+			top.wantKey = true
 		}
 	}
+}
+
+func (s *scanner) note(counts map[string]int, kind string) {
+	if s.on[kind] {
+		counts[kind]++
+	}
+}
+
+// count — находки строки в счёт.
+func (s *scanner) count(counts map[string]int, str string) {
+	for _, x := range s.spans(str) {
+		counts[x.kind]++
+	}
+}
+
+const (
+	// b64Min — короче строка за base64 не считается: так выглядит и любое
+	// слово из латиницы и цифр.
+	b64Min = 16
+	// blobMin — от этой длины строка из одних знаков base64 — вложение или
+	// зашифрованное поле (подпись размышлений модели, encrypted_content), а не
+	// текст: сама она по правилам не проверяется. В мегабайтах base64 правила
+	// находили бы только случайные совпадения (слово компании в три латинские
+	// буквы — в каждой картинке), а стоили бы секунды.
+	blobMin = 4096
+)
+
+// text считает личное в строке-значении. b64 — строка целиком base64, не
+// короче b64Min.
+//
+// Строка data:<тип>;base64,<base64> — картинка или файл в запросе OpenAI:
+// проверяется, что до запятой, и текст, если base64 кодирует текст. Строка,
+// которая только начинается с «data:», — обычный текст (вывод команды, YAML
+// с ключом data) и проверяется как текст: раньше не проверялась никакая.
+func (s *scanner) text(counts map[string]int, v string) (b64 bool) {
+	if head, payload, ok := dataURL(v); ok {
+		s.note(counts, FindAttachment)
+		s.count(counts, head)
+		if t, ok := textIn(payload); ok {
+			s.count(counts, t)
+		}
+		return false // вложение уже в счёте
+	}
+	if len(v) < b64Min || !isBase64(v) {
+		s.count(counts, v)
+		return false
+	}
+	if t, ok := textIn(v); ok {
+		s.count(counts, t)
+	}
+	if len(v) < blobMin {
+		s.count(counts, v)
+	}
+	return true
+}
+
+// dataURL разбирает data:<тип>;base64,<base64> (RFC 2397): head — что между
+// «data:» и запятой, payload — base64. ok false — строка не такая.
+func dataURL(v string) (head, payload string, ok bool) {
+	rest, found := strings.CutPrefix(v, "data:")
+	if !found {
+		return "", "", false
+	}
+	const mark = ";base64"
+	i := strings.IndexByte(rest, ',')
+	if i < len(mark) || i > 256 || !strings.EqualFold(rest[i-len(mark):i], mark) {
+		return "", "", false
+	}
+	if head, payload = rest[:i], rest[i+1:]; !isBase64(payload) {
+		return "", "", false
+	}
+	return head, payload, true
+}
+
+// isBase64 — строка целиком из знаков стандартного base64, с «=» только в
+// конце и длиной, какая у base64 бывает. Пробелов и переводов строк в ней
+// нет: столбец чисел по одному в строке — тоже «одни знаки base64».
+func isBase64(v string) bool {
+	n := len(v)
+	pad := 0
+	for pad < 2 && n > 0 && v[n-1] == '=' {
+		n, pad = n-1, pad+1
+	}
+	if n == 0 || n%4 == 1 || pad > 0 && (n+pad)%4 != 0 {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		c := v[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/') {
+			return false
+		}
+	}
+	return true
+}
+
+// textIn — текст, который кодирует base64 v (v прошла isBase64): документ,
+// вложенный в запрос, в UTF-8, UTF-16 или Windows-1251 (textCode). ok false —
+// там не текст (картинка, PDF, архив, шифр): прочесть его нечем.
+func textIn(v string) (string, bool) {
+	v = strings.TrimRight(v, "=")
+	// Сначала начало: у картинки и PDF не-текст в первых же байтах, и
+	// вложение в мегабайты раскодировать целиком незачем.
+	const sniff = 4096 // кратно четырём: начало раскодируется само по себе
+	head := v[:min(len(v), sniff)]
+	b, err := base64.RawStdEncoding.DecodeString(head)
+	if err != nil {
+		return "", false
+	}
+	code := textCode(b, len(head) < len(v))
+	if code == codeNone {
+		return "", false
+	}
+	if len(head) < len(v) {
+		if b, err = base64.RawStdEncoding.DecodeString(v); err != nil {
+			return "", false
+		}
+		// Однобайтовый текст сверяется и целиком: PDF начинается текстом, а
+		// дальше в нём сжатые потоки. Начало в UTF-16 говорит за весь файл.
+		if code == code8 && textCode(b, false) != code8 {
+			return "", false
+		}
+	}
+	return decodeText(b, code), true
+}
+
+// Кодировки текста во вложении (textCode).
+const (
+	codeNone = iota // не текст
+	code8           // UTF-8; байт, который в UTF-8 не складывается, — знак Windows-1251
+	code16LE        // UTF-16, младший байт первым: «Юникод» Блокнота, Out-File PowerShell 5.1
+	code16BE        // UTF-16, старший байт первым
+)
+
+// textCode — в какой кодировке байты b читаются как текст; codeNone — не
+// текст. cut — b только начало: последний знак может быть разрезан.
+//
+// Раньше текстом был только UTF-8 без нулевых байтов, а остальное не читалось
+// вовсе: CSV в Windows-1251 (так их сохраняют Excel и 1С на русской Windows),
+// файл в UTF-16 и журнал в UTF-8 с одним битым байтом уходили в облако с ИИН и
+// картой — их цифры одни и те же во всех трёх (P-482). Теперь UTF-16
+// узнаётся по метке порядка байтов или по знакам (utf16Like). Иначе нулевой
+// байт — не текст (картинка, архив, звук). PDF — не текст и без нулей. Без
+// нулей текст — UTF-8, как раньше, или байты почти без управляющих знаков: так
+// выглядят Windows-1251 и UTF-8 с битым байтом, а у сжатых и зашифрованных
+// данных управляющий — каждый десятый байт.
+func textCode(b []byte, cut bool) int {
+	switch {
+	case len(b) == 0:
+		return codeNone
+	case len(b) >= 2 && b[0] == 0xFF && b[1] == 0xFE:
+		return code16LE
+	case len(b) >= 2 && b[0] == 0xFE && b[1] == 0xFF:
+		return code16BE
+	case bytes.HasPrefix(b, []byte("%PDF-")):
+		// PDF бывает и без нулевых байтов (ReportLab со стандартными
+		// шрифтами, несжатые потоки), а дата в нём — /CreationDate
+		// (D:20261205000007…) — 14 цифр, которые проверка карты берёт каждый
+		// десятый раз: обычный запрос с PDF уходил к локальной модели, и сеанс
+		// оставался там на сутки. PDF шлюз не читает (docs/llm-gateway.md).
+		return codeNone
+	case utf16Like(b, false):
+		return code16LE
+	case utf16Like(b, true):
+		return code16BE
+	}
+	zeros, controls := 0, 0
+	for _, c := range b {
+		switch {
+		case c == 0:
+			zeros++
+		case c < 0x20 && c != '\t' && c != '\n' && c != '\v' && c != '\f' && c != '\r' && c != 0x1b, c == 0x7f:
+			controls++
+		}
+	}
+	if zeros > 0 { // картинка, архив, звук, шрифт
+		return codeNone
+	}
+	if cut { // последний знак начала мог быть разрезан
+		for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
+			if utf8.RuneStart(b[i]) {
+				if !utf8.FullRune(b[i:]) {
+					b = b[:i]
+				}
+				break
+			}
+		}
+	}
+	if utf8.Valid(b) || controls*50 <= len(b) {
+		return code8
+	}
+	return codeNone
+}
+
+// utf16Like — b похоже на текст UTF-16 (be — старший байт первым) на русском,
+// казахском или английском: почти у каждого знака старший байт — плоскость,
+// которой эти языки пишут: латиница (0x00, и знак тогда не управляющий; 0x01 —
+// Ş, Ğ, Ū, Ī казахской латиницы), кириллица (0x04), тире, кавычки и «…»
+// (0x20), «№» (0x21), знаки (0x22), рамки псевдографики (0x25). Текст в UTF-8
+// и в Windows-1251 так не выглядит: у него на месте старшего байта буквы.
+//
+// Нули через байт, по которым UTF-16 узнавался прежде, не годятся ни в одну
+// сторону: в сплошном русском тексте пробелов и цифр бывает меньше восьмой
+// части знаков, у рамки «─» нулевой младший байт, и нули встают на обе
+// чётности, — а 16-битный звук и шрифты по нулям сходили за UTF-16 и читались
+// целиком. Текст других письменностей без метки не узнаётся.
+func utf16Like(b []byte, be bool) bool {
+	n := len(b) / 2
+	if n < 4 {
+		return false
+	}
+	good := 0
+	for i := 0; i+1 < len(b); i += 2 {
+		lo, hi := b[i], b[i+1]
+		if be {
+			lo, hi = hi, lo
+		}
+		switch hi {
+		case 0x00:
+			if lo >= 0x20 && lo != 0x7f && (lo < 0x80 || lo >= 0xa0) || lo == '\t' || lo == '\n' || lo == '\r' {
+				good++
+			}
+		case 0x01, 0x04, 0x20, 0x21, 0x22, 0x25:
+			good++
+		}
+	}
+	return good*20 >= n*19
+}
+
+// decodeText — байты b как текст в кодировке code (textCode). Однобайтовый
+// текст читается по строкам (decodeLine): в одном файле бывают строки и в
+// UTF-8, и в Windows-1251.
+func decodeText(b []byte, code int) string {
+	if code == code16LE || code == code16BE {
+		return fromUTF16(b, code == code16BE)
+	}
+	if utf8.Valid(b) {
+		return string(b)
+	}
+	var sb strings.Builder
+	sb.Grow(len(b) + len(b)/2)
+	for len(b) > 0 {
+		line := b
+		if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			line = b[:i+1]
+		}
+		b = b[len(line):]
+		decodeLine(&sb, line)
+	}
+	return sb.String()
+}
+
+// decodeLine — строка байтов как текст. Строка, где байтов не из UTF-8 больше,
+// чем знаков UTF-8 из нескольких байтов, — Windows-1251 целиком: в ней
+// заглавная буква и байт 0x80–0xBF за ней («»», «№», «ё», неразрывный пробел)
+// складываются в чужой знак UTF-8, и «КОНФИДЕНЦИАЛЬНО» в кавычках пропадало.
+// Иначе строка — UTF-8, а битый байт в ней — буква Windows-1251.
+func decodeLine(sb *strings.Builder, line []byte) {
+	if utf8.Valid(line) {
+		sb.Write(line)
+		return
+	}
+	multi, bad := 0, 0
+	for i := 0; i < len(line); {
+		r, n := utf8.DecodeRune(line[i:])
+		switch {
+		case r == utf8.RuneError && n == 1:
+			bad++
+		case n > 1:
+			multi++
+		}
+		i += n
+	}
+	if bad > multi {
+		for _, c := range line {
+			if c < 0x80 {
+				sb.WriteByte(c)
+			} else {
+				sb.WriteRune(cp1251[c-0x80])
+			}
+		}
+		return
+	}
+	for len(line) > 0 {
+		r, n := utf8.DecodeRune(line)
+		if r == utf8.RuneError && n == 1 { // не UTF-8: байт Windows-1251
+			r = cp1251[line[0]-0x80]
+		}
+		sb.WriteRune(r)
+		line = line[n:]
+	}
+}
+
+// fromUTF16 — текст UTF-16; метка порядка байтов, если есть, отбрасывается,
+// половина суррогатной пары без пары — знак замены.
+func fromUTF16(b []byte, be bool) string {
+	unit := func(i int) rune {
+		if be {
+			return rune(b[i])<<8 | rune(b[i+1])
+		}
+		return rune(b[i+1])<<8 | rune(b[i])
+	}
+	var sb strings.Builder
+	sb.Grow(len(b))
+	i := 0
+	if len(b) >= 2 && unit(0) == 0xFEFF {
+		i = 2
+	}
+	for ; i+1 < len(b); i += 2 {
+		r := unit(i)
+		if utf16.IsSurrogate(r) {
+			if i+3 < len(b) {
+				if d := utf16.DecodeRune(r, unit(i+2)); d != utf8.RuneError {
+					sb.WriteRune(d)
+					i += 2
+					continue
+				}
+			}
+			r = utf8.RuneError
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
 }
 
 // Проверки найденного.

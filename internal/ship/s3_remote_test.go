@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -94,6 +95,10 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method", http.StatusMethodNotAllowed)
 	}
 }
+
+// newS3Remote — бакет с ключами копии наружу (AWS_*), как его открывает
+// OpenRemote.
+func newS3Remote(u *url.URL) (*s3Remote, error) { return newS3RemoteWith(u, defaultCreds) }
 
 func newS3TestRemote(t *testing.T) (*s3Remote, *fakeS3) {
 	t.Helper()
@@ -207,6 +212,87 @@ func TestOpenRemote_Schemes(t *testing.T) {
 	}
 	if _, err := OpenRemote("ftp://x"); err == nil {
 		t.Fatal("неизвестная схема должна отклоняться")
+	}
+}
+
+// endless — тело ответа, которому клиент конца не дождётся: 96 МиБ (без
+// предела клиент прочёл бы их все, и тест это увидел бы, не съев память);
+// sent считает, сколько ушло.
+func endless(w http.ResponseWriter, r *http.Request, sent *atomic.Int64) {
+	block := make([]byte, 32<<10)
+	for r.Context().Err() == nil && sent.Load() < 96<<20 {
+		n, err := w.Write(block)
+		sent.Add(int64(n))
+		if err != nil {
+			return
+		}
+	}
+}
+
+// Ответ S3 читается не дальше предела: объект и страница листинга длиннее —
+// ошибка, а не их начало и не память процесса; и дочитывать ответ без конца
+// ради соединения клиент не остаётся (P-469).
+func TestS3Remote_AnswerLimit(t *testing.T) {
+	remote, fake := newS3TestRemote(t)
+	ctx := context.Background()
+	if remote.limit != MaxObject || MaxObject != 64<<20 {
+		t.Fatalf("the limit of an S3 answer is %d bytes, MaxObject is %d", remote.limit, MaxObject)
+	}
+	remote.limit = 1000
+	// Ровно предел — объект как объект.
+	exact := strings.Repeat("a", 1000)
+	fake.objects["test-bucket/kv/prod/exact"] = []byte(exact)
+	if got, err := remote.Get(ctx, "exact"); err != nil || string(got) != exact {
+		t.Fatalf("an object of exactly the limit: %d bytes, %v", len(got), err)
+	}
+	// На байт больше — отказ: начало объекта объектом не считается.
+	fake.objects["test-bucket/kv/prod/over"] = []byte(exact + "b")
+	if got, err := remote.Get(ctx, "over"); err == nil || got != nil || !strings.Contains(err.Error(), "ship: read over: the answer is longer than the limit of 1000 bytes") {
+		t.Fatalf("an object one byte over the limit: %d bytes, %v", len(got), err)
+	}
+	// Листинг длиннее предела — тоже отказ, а не часть ключей.
+	for i := 0; i < 40; i++ {
+		fake.objects[fmt.Sprintf("test-bucket/kv/prod/many/%030d", i)] = nil
+	}
+	if keys, err := remote.List(ctx, "many/"); err == nil || keys != nil || !strings.Contains(err.Error(), "ship: s3 list many/: the answer is longer than the limit of 1000 bytes") {
+		t.Fatalf("a listing over the limit: %d keys, %v", len(keys), err)
+	}
+	remote.limit = MaxObject
+	if keys, err := remote.List(ctx, "many/"); err != nil || len(keys) != 40 {
+		t.Fatalf("the same listing under the limit: %d keys, %v", len(keys), err)
+	}
+
+	// Сервер, который отвечает без конца: объектом, листингом, ошибкой.
+	var sent atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/refused") || strings.HasSuffix(r.URL.Query().Get("prefix"), "/refused") {
+			w.WriteHeader(http.StatusForbidden)
+		}
+		endless(w, r, &sent)
+	}))
+	t.Cleanup(srv.Close)
+	remote.endpoint = srv.URL
+	remote.limit = 1 << 20
+	for name, call := range map[string]func() error{
+		"an object":            func() error { _, err := remote.Get(ctx, "endless"); return err },
+		"a listing":            func() error { _, err := remote.List(ctx, "endless/"); return err },
+		"a refusal of get":     func() error { _, err := remote.Get(ctx, "refused"); return err },
+		"a refusal of put":     func() error { return remote.Put(ctx, "refused", []byte("x")) },
+		"a refusal of listing": func() error { _, err := remote.List(ctx, "refused/"); return err },
+	} {
+		sent.Store(0)
+		err := call()
+		if err == nil {
+			t.Fatalf("%s without an end was taken", name)
+		}
+		if strings.HasPrefix(name, "a refusal") != strings.Contains(err.Error(), "HTTP 403") {
+			t.Fatalf("%s without an end: %v", name, err)
+		}
+		// Предел и дочитывание — мегабайт с небольшим; остальное, что успело
+		// уйти, — буферы соединения.
+		if n := sent.Load(); n > 16<<20 {
+			t.Fatalf("%s without an end: the client took %d MiB of it", name, n>>20)
+		}
 	}
 }
 

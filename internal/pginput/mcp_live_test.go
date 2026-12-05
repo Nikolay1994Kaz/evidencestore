@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -333,6 +334,31 @@ CREATE TRIGGER audit AFTER UPDATE ON pgm.docs FOR EACH ROW WHEN (NEW.id = 5) EXE
 	}
 	if text, isErr := tool("query", `{"sql":"SELECT id FROM pgm.docs WHERE false"}`); isErr || text != `{"columns":["id"],"rows":[]}` {
 		t.Fatalf("%v %s", isErr, text)
+	}
+	// Чтение держит в памяти не больше, чем отдаёт агенту (P-462): из ответа в
+	// 300 000 строк по килобайту — первые 200 с пометкой, а не 300 МБ в
+	// процессе сервера; из ответа в 30 строк по мегабайту — те, что вошли в
+	// 16 МиБ.
+	var wide struct {
+		Rows      [][]*string `json:"rows"`
+		Truncated bool        `json:"truncated"`
+	}
+	var m0, m1 runtime.MemStats
+	runtime.ReadMemStats(&m0)
+	text, isErr = tool("query", `{"sql":"SELECT g, repeat('x', 1000) AS pad FROM generate_series(1, 300000) g"}`)
+	runtime.ReadMemStats(&m1)
+	if isErr || json.Unmarshal([]byte(text), &wide) != nil || len(wide.Rows) != 200 || !wide.Truncated || *wide.Rows[199][0] != "200" || len(*wide.Rows[199][1]) != 1000 {
+		t.Fatalf("a long answer: error %v, %d rows, truncated %v", isErr, len(wide.Rows), wide.Truncated)
+	}
+	if got := m1.TotalAlloc - m0.TotalAlloc; got > 50<<20 {
+		t.Fatalf("%d MiB allocated for an answer of 200 rows", got>>20)
+	}
+	text, isErr = tool("query", `{"sql":"SELECT g, repeat('x', 1048576) AS pad FROM generate_series(1, 30) g"}`)
+	if isErr || json.Unmarshal([]byte(text), &wide) != nil || len(wide.Rows) != 15 || !wide.Truncated || *wide.Rows[14][0] != "15" {
+		t.Fatalf("a wide answer: error %v, %d rows, truncated %v", isErr, len(wide.Rows), wide.Truncated)
+	}
+	if text, isErr := tool("query", `{"sql":"SELECT g FROM generate_series(1, 200) g"}`); isErr || strings.Contains(text, "truncated") {
+		t.Fatalf("an answer of exactly max_rows rows: %v %.100s", isErr, text)
 	}
 
 	// Обычное действие: квитанция называет ту транзакцию, в которой строка.

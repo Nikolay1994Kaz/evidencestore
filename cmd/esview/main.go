@@ -28,6 +28,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/view"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
@@ -49,8 +50,10 @@ type Config struct {
 	GatewayKeys []gateway.KeyEntry `json:"gateway_keys"`
 	// TokenSHA256 — SHA-256 токена доступа (esview -new-token).
 	TokenSHA256 string `json:"token_sha256"`
-	TLSCert     string `json:"tls_cert"`
-	TLSKey      string `json:"tls_key"`
+	// TLSCert, TLSKey — сертификат и ключ страницы (PEM); продлённую пару
+	// esview берёт без перезапуска (internal/tlsreload).
+	TLSCert string `json:"tls_cert"`
+	TLSKey  string `json:"tls_key"`
 	// Log — журнал esview; пусто — stderr (у службы Windows — esview.log
 	// рядом с настройками).
 	Log string `json:"log"`
@@ -108,6 +111,18 @@ func main() {
 		fail(err)
 	}
 	fail(checkFiles(*configPath, cfg))
+	// Сертификат TLS — до базы и до того, как esview начнёт слушать; замену
+	// файлов он берёт на тех же условиях, что при запуске (P-475).
+	var cert *tlsreload.Cert
+	if cfg.TLSCert != "" {
+		cert, err = tlsreload.Load(cfg.TLSCert, cfg.TLSKey, tlsreload.Options{
+			Check: func(*tls.Certificate) error { return winacl.Check(cfg.TLSKey, tlsKeyWhy) },
+			Log:   log,
+		})
+		if err != nil {
+			fail(err)
+		}
+	}
 	var list lister
 	if cfg.Postgres != "" {
 		pg, err := view.NewPG(view.PGConfig{Files: cfg.Receipts, Keys: keys, DB: cfg.db, KeepDays: cfg.KeepDays, Log: log})
@@ -127,7 +142,7 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	run := func(ctx context.Context) error { return serve(ctx, cfg, list, srv, log) }
+	run := func(ctx context.Context) error { return serve(ctx, cfg, cert, list, srv, log) }
 	if service {
 		err = runService(run)
 	} else {
@@ -151,10 +166,14 @@ func checkFiles(configPath string, cfg *Config) error {
 		return err
 	}
 	if cfg.TLSKey != "" {
-		return winacl.Check(cfg.TLSKey, "whoever reads it can pose as this page to the manager's browser and take the access token")
+		return winacl.Check(cfg.TLSKey, tlsKeyWhy)
 	}
 	return nil
 }
+
+// tlsKeyWhy — чем опасен ключ TLS, открытый всем: отказ при запуске и при
+// замене сертификата.
+const tlsKeyWhy = "whoever reads it can pose as this page to the manager's browser and take the access token"
 
 // lister — список запросов: в памяти (view.Index) или в базе (view.PG).
 type lister interface {
@@ -166,8 +185,8 @@ type lister interface {
 // (страница открывается и до конца первого чтения, сводка показывает, сколько
 // прочитано), потом раз в 2 с новое. Ошибка чтения — в журнал, когда она
 // новая (база недоступна час — одна строка, а не тысяча), и строка о том,
-// что чтение пошло снова.
-func serve(ctx context.Context, cfg *Config, list lister, h http.Handler, log *slog.Logger) error {
+// что чтение пошло снова. cert — сертификат TLS; nil — без TLS.
+func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, list lister, h http.Handler, log *slog.Logger) error {
 	go func() {
 		var last string
 		poll := func() {
@@ -197,21 +216,27 @@ func serve(ctx context.Context, cfg *Config, list lister, h http.Handler, log *s
 			}
 		}
 	}()
+	tc := &tls.Config{MinVersion: tls.VersionTLS12}
+	if cert != nil {
+		tc.GetCertificate = cert.GetCertificate
+	}
 	srv := &http.Server{
 		Addr: cfg.Listen, Handler: h,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSConfig: tc,
 		ErrorLog:  slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
 	errc := make(chan error, 1)
 	go func() {
-		if cfg.TLSCert != "" {
-			errc <- srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)
+		if cert != nil {
+			// Пути пусты: сертификат даёт tc.GetCertificate. С путями
+			// net/http прочёл бы файлы один раз (P-475).
+			errc <- srv.ListenAndServeTLS("", "")
 		} else {
 			errc <- srv.ListenAndServe()
 		}
 	}()
-	log.Info("esview is listening", "addr", cfg.Listen, "tls", cfg.TLSCert != "", "version", version.String("esview"))
+	log.Info("esview is listening", "addr", cfg.Listen, "tls", cert != nil, "version", version.String("esview"))
 	select {
 	case err := <-errc:
 		return err

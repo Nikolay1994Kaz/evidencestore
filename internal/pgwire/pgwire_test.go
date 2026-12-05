@@ -1,11 +1,15 @@
 package pgwire
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -316,7 +320,7 @@ func TestPipelineFramesAndAnswers(t *testing.T) {
 	if c.TxStatus() != TxIdle {
 		t.Fatalf("after the start: %c", c.TxStatus())
 	}
-	res, err := c.Pipeline([]string{"SELECT 7 AS a", "SELECT 1; SELECT 2"})
+	res, err := c.Pipeline([]string{"SELECT 7 AS a", "SELECT 1; SELECT 2"}, nil)
 	if types := <-got; types != "PBDEPBDES" {
 		t.Fatalf("the pipeline went as %q", types)
 	}
@@ -327,7 +331,7 @@ func TestPipelineFramesAndAnswers(t *testing.T) {
 	if c.TxStatus() != TxFailed {
 		t.Fatalf("after the error: %c", c.TxStatus())
 	}
-	if _, err := c.Pipeline([]string{"SELECT 1\x00"}); err == nil {
+	if _, err := c.Pipeline([]string{"SELECT 1\x00"}, nil); err == nil {
 		t.Fatal("a zero byte went through")
 	}
 }
@@ -379,5 +383,130 @@ func TestStartupParametersThroughAPooler(t *testing.T) {
 		if !strings.Contains(direct, want) {
 			t.Errorf("a direct connection lacks %q: %q", want, direct)
 		}
+	}
+}
+
+// server — заглушка сервера: принимает вход без пароля, читает одну пачку до
+// Sync и пишет answer.
+func server(t *testing.T, answer func(w io.Writer)) Config {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		var n [4]byte
+		io.ReadFull(c, n[:]) // стартовое сообщение
+		io.CopyN(io.Discard, c, int64(binary.BigEndian.Uint32(n[:]))-4)
+		c.Write(append(msg('R', 0, 0, 0, 0), msg('Z', 'I')...)) // вход без пароля
+		for {
+			var head [5]byte
+			if _, err := io.ReadFull(c, head[:]); err != nil {
+				return
+			}
+			io.CopyN(io.Discard, c, int64(binary.BigEndian.Uint32(head[1:]))-4)
+			if head[0] == 'S' {
+				break
+			}
+		}
+		w := bufio.NewWriterSize(c, 1<<20)
+		answer(w)
+		w.Flush()
+		io.Copy(io.Discard, c)
+	}()
+	cfg, err := ParseDSN(fmt.Sprintf("host=127.0.0.1 port=%d user=u dbname=d", ln.Addr().(*net.TCPAddr).Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// rows пишет ответ команды: одна колонка, n строк со значением value (в
+// первом знаке — номер строки по кругу), тег SELECT n.
+func rows(w io.Writer, n int, value []byte) {
+	w.Write(msg('1'))
+	w.Write(msg('2'))
+	w.Write(msg('T', append([]byte{0, 1, 'a', 0}, make([]byte, 18)...)...))
+	row := []byte{'D', 0, 0, 0, 0, 0, 1, 0, 0, 0, 0}
+	binary.BigEndian.PutUint32(row[1:], uint32(4+2+4+len(value)))
+	binary.BigEndian.PutUint32(row[7:], uint32(len(value)))
+	row = append(row, value...)
+	for i := 0; i < n; i++ {
+		row[11] = byte('0' + i%10)
+		w.Write(row)
+	}
+	w.Write(msg('C', []byte(fmt.Sprintf("SELECT %d\x00", n))...))
+}
+
+// Из ответа команды в память идёт не больше, чем просили: строк и байт
+// (P-462). Строки сверх предела не занимают памяти и на время чтения.
+func TestPipelineKeepsNoMoreThanAsked(t *testing.T) {
+	const big, width = 200_000, 1000 // 200 МБ строк в ответе одной команды
+	wide := bytes.Repeat([]byte("x"), width)
+	line := 2 + 4 + width // длина сообщения со строкой
+	cfg := server(t, func(w io.Writer) {
+		rows(w, 5, []byte("x")) // 0: предел строк меньше ответа
+		rows(w, 5, []byte("x")) // 1: предел строк — ровно ответ
+		rows(w, big, wide)      // 2: ничего не держать
+		rows(w, 5, wide)        // 3: предел байт — ровно две строки
+		rows(w, 5, wide)        // 4: предел байт — на байт меньше двух строк
+		rows(w, 5, wide)        // 5: и строк, и байт: раньше кончаются строки
+		rows(w, 3, []byte("x")) // 6: без предела
+		// 7: за строкой, которая не вошла (15 байт при пределе 14, из них 7
+		// заняты), — короткая, и она бы вошла: не берётся и она.
+		w.Write(msg('1'))
+		w.Write(msg('2'))
+		w.Write(msg('T', append([]byte{0, 1, 'a', 0}, make([]byte, 18)...)...))
+		w.Write(msg('D', 0, 1, 0, 0, 0, 1, '0'))
+		w.Write(msg('D', 0, 1, 0, 0, 0, 9, '1', '2', '3', '4', '5', '6', '7', '8', '9'))
+		w.Write(msg('D', 0, 1, 0, 0, 0, 1, '2'))
+		w.Write(msg('C', []byte("SELECT 3\x00")...))
+		rows(w, 2, []byte("x")) // 8: ни байта, строк — сколько угодно
+		rows(w, 2, []byte("x")) // 9: ни строки, байт — сколько угодно
+		rows(w, 3, []byte("x")) // 10: предела для неё нет в списке
+		w.Write(msg('Z', 'I'))
+	})
+	c, err := Dial(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	keep := []Keep{{Rows: 2, Bytes: -1}, {Rows: 5, Bytes: -1}, {}, {Rows: -1, Bytes: 2 * line}, {Rows: -1, Bytes: 2*line - 1},
+		{Rows: 1, Bytes: 2 * line}, KeepAll, {Rows: -1, Bytes: 14}, {Rows: -1, Bytes: 0}, {Rows: 0, Bytes: -1}}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	res, err := c.Pipeline(make([]string, 11), keep)
+	runtime.ReadMemStats(&after)
+	if err != nil || len(res) != 11 {
+		t.Fatalf("%d results, %v", len(res), err)
+	}
+	want := []struct {
+		rows int
+		more bool
+		tag  string
+	}{{2, true, "SELECT 5"}, {5, false, "SELECT 5"}, {0, true, fmt.Sprintf("SELECT %d", big)}, {2, true, "SELECT 5"}, {1, true, "SELECT 5"},
+		{1, true, "SELECT 5"}, {3, false, "SELECT 3"}, {1, true, "SELECT 3"}, {0, true, "SELECT 2"}, {0, true, "SELECT 2"}, {3, false, "SELECT 3"}}
+	for i, w := range want {
+		r := res[i]
+		if len(r.Rows) != w.rows || r.More != w.more || r.Tag != w.tag || len(r.Columns) != 1 {
+			t.Errorf("statement %d: %d rows, more %v, tag %q; want %d, %v, %q", i, len(r.Rows), r.More, r.Tag, w.rows, w.more, w.tag)
+		}
+		for j, row := range r.Rows { // держатся первые строки, по порядку
+			if len(row) != 1 || row[0] == nil || (*row[0])[0] != byte('0'+j) {
+				t.Errorf("statement %d, row %d: %v", i, j, row)
+			}
+		}
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > 20<<20 {
+		t.Errorf("%d MiB allocated while reading an answer of which nothing is kept", got>>20)
+	}
+	if c.TxStatus() != TxIdle {
+		t.Fatalf("after the pipeline: %c", c.TxStatus())
 	}
 }

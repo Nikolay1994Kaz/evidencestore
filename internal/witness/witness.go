@@ -637,8 +637,3 @@ func (s *Server) Latest(origin string) (uint64, bool) {
 	}
 	return st.Size, true
 }
-
-// String — свидетель для журнала процесса.
-func (s *Server) String() string {
-	return s.signer.Name + " (" + strconv.Itoa(len(s.logs)) + " logs)"
-}

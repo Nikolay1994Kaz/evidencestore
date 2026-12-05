@@ -52,7 +52,7 @@ docker compose exec store esundo apply -config /state/store/undo.json -plan undo
 
 ## The MCP server: esmcp
 
-Tools: `query` (read; at most `max_rows` rows, 200 by default), `execute` (one statement in `sql`, or up to 100 in `statements`, run in order as one transaction), `actions` (the latest actions of this session, with their transaction ids and outcomes), and `undo_preview` and `undo_apply` when the config has an `undo` section.
+Tools: `query` (read; at most `max_rows` rows, 200 by default, and at most 16 MB of them: the rest of the answer is not kept, and the result says `truncated`), `execute` (one statement in `sql`, or up to 100 in `statements`, run in order as one transaction), `actions` (the latest actions of this session, with their transaction ids and outcomes), and `undo_preview` and `undo_apply` when the config has an `undo` section.
 
 The server runs the transaction, and nothing is committed before its `COMMIT`. Each statement goes to the database wrapped in `PREPARE` over the extended protocol, so the database's own parser lets only `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` and `VALUES` through: `BEGIN`, `COMMIT`, `SET`, `DO`, `CALL`, `COPY` and schema changes are refused before anything runs. Every call starts with `DISCARD ALL`.
 
@@ -121,7 +121,7 @@ esundo check -config undo.json -xid 749                         # the command fr
 esundo apply -config undo.json -plan undo-749.json -by alice    # apply it
 ```
 
-`esundo` fetches the records of the transaction from the store and verifies them itself (`stamp`, `proof` and `verify` in `undo.json` are the commands it calls), builds the inverse operations and compares every row with the database. `apply` writes its own signed intent before it changes anything: an undo is an action too, kept whole, and it can be checked and undone. Exit codes: 0 done; 1 a bad call or a database error; 2 the undo cannot be built (a `TRUNCATE`, a table without `REPLICA IDENTITY FULL`, a transaction not whole); 3 a row changed after the check, nothing applied; 4 the connection broke during the undo's `COMMIT`, so it may be committed: look at the transaction first.
+`esundo` fetches the records of the transaction from the store and verifies them itself (`stamp`, `proof` and `verify` in `undo.json` are the commands it calls; one that does not finish in a minute is stopped, and the undo fails naming it), builds the inverse operations and compares every row with the database. `apply` writes its own signed intent before it changes anything: an undo is an action too, kept whole, and it can be checked and undone. Exit codes: 0 done; 1 a bad call or a database error; 2 the undo cannot be built (a `TRUNCATE`, a table without `REPLICA IDENTITY FULL`, a transaction not whole); 3 a row changed after the check, nothing applied; 4 the connection broke during the undo's `COMMIT`, so it may be committed: look at the transaction first.
 
 ```json
 {
@@ -246,6 +246,8 @@ The most important ones; all of them, with their causes, are in [experiments/pg-
 - Through `esmcp` the agent gets only `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` and `VALUES`: an agent that needs to change the schema needs another path.
 - The full rows of the gateway's transactions are personal data in the store. They can be erased by month (the month key), not per person.
 - A server that dies between the intent and the outcome leaves the action `pending`, without an alert.
+- The password does not go in clear text over an open network. When the database asks for it that way (`password` in `pg_hba.conf`) and the connection is neither encrypted nor to the same machine (a loopback address, a unix socket), `esmcp`, `esundo`, the collector and `esview` refuse to log in: use `sslmode=require` or `verify-full`, or `scram-sha-256` on the server. A SCRAM login counts only after the server has proved that it knows the password, and a server that names more than 10 million SCRAM iterations is refused (PostgreSQL uses 4,096).
+- `actions` and the undo tools read the whole receipts file on every call, checking every signature: with hundreds of thousands of receipts in one file a call takes seconds. After a rotation the calls are fast again, but the agent's undo tools no longer find an action left in the rotated file; the operator's `esundo` goes by the transaction id and does not need the file.
 - A `COMMIT` the database does not answer within `reply_timeout` ends as `unknown`, like a broken connection: whether it committed is for people to check. With `reply_timeout` off the call waits until TCP gives up.
 - The index (`index.jsonl`) and the alerts file are not rotated.
 - No ready-made Prometheus rules or dashboards; no mail or other channels than Telegram, Slack-compatible webhooks and your own address.

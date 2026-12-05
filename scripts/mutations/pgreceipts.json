@@ -27,8 +27,8 @@
   {
    "name": "R3 окно намерения не сверяется",
    "file": "internal/pginput/receipts.go",
-   "old": "commit.Sub(at) > intentWindow",
-   "new": "false && commit.Sub(at) > intentWindow"
+   "old": "\treturn err == nil && commit.Sub(t) <= intentWindow",
+   "new": "\treturn err == nil && (commit.Sub(t) <= intentWindow || true)"
   },
   {
    "name": "R4 тревоги по прочитанному поднимаются снова",
@@ -61,10 +61,10 @@
    "new": "case false:"
   },
   {
-   "name": "R9 заменённый файл — со старым местом",
+   "name": "R9 заменённый файл — со старым местом тревог",
    "file": "internal/pginput/receipts.go",
-   "old": "if ino != rf.inode {",
-   "new": "if false {"
+   "old": "\t\trf.inode, rf.alerted = ino, 0\n\tcase fi != nil",
+   "new": "\t\trf.inode = ino\n\tcase fi != nil"
   },
   {
    "name": "R10 место одного файла другому",
@@ -127,16 +127,16 @@
    "new": "false"
   },
   {
-   "name": "M6 намерения идут в счёт пределов",
+   "name": "M6 действие в счёте пределов дважды: намерением и исходом",
    "file": "internal/mcpserver/limits.go",
-   "old": "if !ok || step != alert.StepOutcome {",
-   "new": "if !ok || step == alert.StepOutcome+\"-\" {"
+   "old": "\t\tif !l.settle(items, it) && !l.settle(l.items, it) {\n\t\t\titems = append(items, it)\n\t\t}",
+   "new": "\t\titems = append(items, it)"
   },
   {
    "name": "U1 намерение отката не пишется",
    "file": "internal/pgundo/pgundo.go",
-   "old": "if err := intent(out.XID, xid8); err != nil {",
-   "new": "if _, err := xid8, error(nil); err != nil {"
+   "old": "\tif err := intent(out.XID, xid8, started, timeline); err != nil {",
+   "new": "\tif _, _, _, err := xid8, started, timeline, error(nil); err != nil {"
   },
   {
    "name": "U2 откат без намерения",
