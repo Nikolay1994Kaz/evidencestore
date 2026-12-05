@@ -290,6 +290,46 @@ func TestPageHidesWhatIsHidden(t *testing.T) {
 	}
 }
 
+// Страница держится своей CSP (default-src 'self'): ни атрибута style, ни
+// встроенного скрипта — браузер их не выполнит, а вёрстка молча поедет; текст
+// из квитанций — только как текст, не разметка: в нём то, что набрал
+// сотрудник.
+func TestPageKeepsToItsCSP(t *testing.T) {
+	html, err := ui.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := ui.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(html), "\n") {
+		for _, bad := range []string{" style=", "<script>", "javascript:"} {
+			if strings.Contains(line, bad) {
+				t.Errorf("index.html: %q in %q", bad, strings.TrimSpace(line))
+			}
+		}
+		if onAttr(line) {
+			t.Errorf("index.html: a handler attribute in %q", strings.TrimSpace(line))
+		}
+	}
+	for _, bad := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", `"style"`, "eval(", "new Function"} {
+		if strings.Contains(string(js), bad) {
+			t.Errorf("app.js: %s", bad)
+		}
+	}
+}
+
+// onAttr — в строке разметки есть атрибут-обработчик (onclick=…).
+func onAttr(line string) bool {
+	for _, f := range strings.Fields(line) {
+		if strings.HasPrefix(f, "on") && strings.Contains(f, "=") {
+			return true
+		}
+	}
+	return false
+}
+
 // Файл узнаётся по номеру в системе и по началу: номер удалённого файла,
 // доставшийся новому, — новый файл, он читается с начала.
 func TestMatchKnowsAFileByIDAndStart(t *testing.T) {

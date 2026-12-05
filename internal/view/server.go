@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,6 +72,7 @@ func NewServer(src Source, tokenSHA256 string, log *slog.Logger) (*Server, error
 		s.answer(w, users, err)
 	}))
 	s.mux.HandleFunc("GET /api/requests", s.auth(s.requests))
+	s.mux.HandleFunc("GET /api/routes", s.auth(s.routes))
 	s.mux.HandleFunc("GET /api/requests/{req}", s.auth(s.detail))
 	return s, nil
 }
@@ -100,25 +102,57 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) requests(w http.ResponseWriter, r *http.Request) {
+	q, ok := s.query(w, r)
+	if !ok {
+		return
+	}
+	rows, err := s.src.ListRequests(q)
+	s.answer(w, rows, err)
+}
+
+// routes — куда ушли запросы отбора: в облако, к локальной модели и почему.
+// route и why проверяются, как у списка, но не отбирают: счёт показывает, из
+// чего выбирать (ListRoutes их не смотрит).
+func (s *Server) routes(w http.ResponseWriter, r *http.Request) {
+	q, ok := s.query(w, r)
+	if !ok {
+		return
+	}
+	routes, err := s.src.ListRoutes(q)
+	s.answer(w, routes, err)
+}
+
+// reasonWord — вид находки или причины в отборе why: латинские строчные.
+var reasonWord = regexp.MustCompile(`^[a-z]{1,32}$`)
+
+// query — отбор из параметров адреса; ok false — ответ 400 уже ушёл.
+func (s *Server) query(w http.ResponseWriter, r *http.Request) (q Query, ok bool) {
 	v := r.URL.Query()
-	q := Query{User: v.Get("user"), Text: v.Get("q"), Before: v.Get("before")}
+	q = Query{User: v.Get("user"), Text: v.Get("q"), Before: v.Get("before"), Route: v.Get("route"), Why: v.Get("why")}
 	var err error
 	if q.From, err = parseTime(v.Get("from"), false); err != nil {
 		s.fail(w, http.StatusBadRequest, "from: "+err.Error())
-		return
+		return q, false
 	}
 	if q.To, err = parseTime(v.Get("to"), true); err != nil {
 		s.fail(w, http.StatusBadRequest, "to: "+err.Error())
-		return
+		return q, false
 	}
 	if l := v.Get("limit"); l != "" {
 		if q.Limit, err = strconv.Atoi(l); err != nil {
 			s.fail(w, http.StatusBadRequest, "limit: not a number")
-			return
+			return q, false
 		}
 	}
-	rows, err := s.src.ListRequests(q)
-	s.answer(w, rows, err)
+	if q.Route != "" && q.Route != "local" && q.Route != "cloud" {
+		s.fail(w, http.StatusBadRequest, "route: local or cloud")
+		return q, false
+	}
+	if q.Why != "" && !reasonWord.MatchString(q.Why) {
+		s.fail(w, http.StatusBadRequest, "why: a kind of find, such as iin, or sticky")
+		return q, false
+	}
+	return q, true
 }
 
 func (s *Server) detail(w http.ResponseWriter, r *http.Request) {

@@ -9,6 +9,7 @@
 <body>
 <header>
   <h1>Запросы сотрудников к ИИ</h1>
+  <div id="live" class="live off" hidden><span class="pulse"></span><span id="live-text">подключение…</span></div>
   <div id="status" class="status">…</div>
 </header>
 <section id="login" hidden>
@@ -26,6 +27,16 @@
     <ul id="users"></ul>
   </aside>
   <section class="list">
+    <div id="routes" class="routes">
+      <button type="button" id="r-cloud" class="rcard cloud" aria-pressed="false">
+        <span class="rlabel">В облако</span><span class="rnum" id="n-cloud">0</span><span class="rnote">закрытые модели</span>
+      </button>
+      <button type="button" id="r-local" class="rcard local" aria-pressed="false">
+        <span class="rlabel">К локальной модели</span><span class="rnum" id="n-local">0</span><span class="rnote">в облако не ушли</span>
+      </button>
+      <div class="rbar" aria-hidden="true"><span id="bar-cloud" class="cloud"></span><span id="bar-local" class="local"></span></div>
+      <div class="why"><span class="why-label">Почему к локальной:</span><span id="why-chips" class="why-chips"></span></div>
+    </div>
     <form id="filters" class="filters">
       <input id="q" type="search" placeholder="Поиск по вопросам и ответам">
       <label>с <input id="from" type="date"></label>
@@ -34,7 +45,7 @@
     </form>
     <div id="who" class="who"></div>
     <table>
-      <thead><tr><th>Время</th><th>Сотрудник</th><th>Модель</th><th>Вопрос</th><th>Ответ</th><th>Исход</th></tr></thead>
+      <thead><tr><th>Время</th><th>Сотрудник</th><th>Куда ушёл</th><th>Вопрос</th><th>Ответ</th><th>Исход</th></tr></thead>
       <tbody id="rows"></tbody>
     </table>
     <button id="more" type="button" hidden>Показать ещё</button>
