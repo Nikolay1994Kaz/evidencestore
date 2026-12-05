@@ -19,14 +19,14 @@
   {
    "name": "C1 место в файле не восстанавливается из буфера",
    "file": "internal/collector/collector.go",
-   "old": "\t\t\tt.off, t.idle = r.pos.Offset, false\n\t\tcase kindDone:",
-   "new": "\t\t\tt.idle = false\n\t\tcase kindDone:"
+   "old": "\t\t\t\tt.off, t.idle = r.pos.Offset, false\n",
+   "new": "\t\t\t\tt.idle = false\n"
   },
   {
    "name": "C2 недописанная строка уходит",
    "file": "internal/collector/collector.go",
-   "old": "\t\tif err == io.EOF && (!final || len(line) == 0) {",
-   "new": "\t\tif err == io.EOF && len(line) == 0 {"
+   "old": "\t\tcase err == io.EOF && final && len(body) > 0:",
+   "new": "\t\tcase err == io.EOF && len(body) > 0:"
   },
   {
    "name": "C3 подтверждённое не отмечается",
@@ -67,8 +67,8 @@
   {
    "name": "C9 последняя строка ротированного файла теряется",
    "file": "internal/collector/collector.go",
-   "old": "\t\tif err == io.EOF && (!final || len(line) == 0) {",
-   "new": "\t\tif err == io.EOF && (final || !final) {"
+   "old": "\t\tcase err == io.EOF && final && len(body) > 0:",
+   "new": "\t\tcase err == io.EOF && final && len(body) > 0 && false:"
   },
   {
    "name": "C10 шарды по строке, а не по числу",
@@ -103,8 +103,8 @@
   {
    "name": "C15 позиция куска — начало строки (C)",
    "file": "internal/collector/collector.go",
-   "old": "\t\t\t\tend = start + int64(cut+n) // кусок длинной строки: сразу за ним",
-   "new": "\t\t\t\tend = start // кусок длинной строки: сразу за ним"
+   "old": "\t\t\tif err := emit(body[:pieceLen], pieceLen); err != nil {",
+   "new": "\t\t\tif err := emit(body[:pieceLen], 0); err != nil {"
   },
   {
    "name": "C16 обрывок promises.jsonl не отрезается (E)",
@@ -235,8 +235,8 @@
   {
    "name": "C37 обрезанный файл (copytruncate) не замечается по размеру",
    "file": "internal/collector/collector.go",
-   "old": "\tif fi.Size() < t.off || c.replaced(t) {",
-   "new": "\tif c.replaced(t) {"
+   "old": "\tshrunk, replaced := fi.Size() < t.off, c.replaced(t)",
+   "new": "\tshrunk, replaced := false, c.replaced(t)"
   },
   {
    "name": "C38 первая строка не запоминается (H): нет записи P с первой строкой в пачке со строками",
@@ -307,8 +307,8 @@
   {
    "name": "C49 подменённый на месте читается со старого места (дубль, без пропуска)",
    "file": "internal/collector/collector.go",
-   "old": "\t\tt.off, t.head = 0, \"\"\n\t\tif err := c.mark(t); err != nil { // пропуск — в той же записи",
-   "new": "\t\tt.head = \"\"\n\t\tif err := c.mark(t); err != nil { // пропуск — в той же записи"
+   "old": "\t\t\tt.off, t.head, t.anchors = 0, \"\", nil",
+   "new": "\t\t\tt.head, t.anchors = \"\", nil"
   },
   {
    "name": "C50 причина конфликта от хранилища не доходит (G-05)",

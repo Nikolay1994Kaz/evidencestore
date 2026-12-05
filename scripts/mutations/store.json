@@ -430,14 +430,14 @@
   {
    "name": "P16 улика гейтвея без части gateway проходит",
    "file": "internal/proof/proof.go",
-   "old": "\tcase sealed.ContentType == gateway.ContentType:\n",
-   "new": "\tcase false:\n"
+   "old": "\tcase gateway.Verified(sealed.ContentType):",
+   "new": "\tcase false:"
   },
   {
    "name": "P17 непроверенная подпись точки накрывает запись",
    "file": "internal/proof/gateway.go",
-   "old": "\t\tr.GatewayUnsigned = true",
-   "new": "\t\tr.GatewayCheckpoint = &cv"
+   "old": "\t\tr.GatewayCheckpoint = &cv\n\tdefault:\n\t\tr.GatewayUnsigned = true",
+   "new": "\t\tr.GatewayCheckpoint = &cv\n\tdefault:\n\t\tr.GatewayCheckpoint = &cv"
   },
   {
    "name": "S49 недоступные каталоги корней не видны в статусе",
@@ -1180,8 +1180,8 @@
   {
    "name": "B42 esverify: флаги окна принимаются с пакетом одной улики",
    "file": "cmd/esverify/main.go",
-   "old": "if *windowFrom != \"\" || *windowTo != \"\" || *bodiesDir != \"\" {",
-   "new": "if false {"
+   "old": "\tif *windowFrom != \"\" || *windowTo != \"\" || *bodiesDir != \"\" || len(linked) > 0 {",
+   "new": "\tif false {"
   },
   {
    "name": "B43 esverify: тела пишутся из непрошедшего пакета",
@@ -1606,8 +1606,8 @@
   {
    "name": "Q10 источник: запись гейтвея без вердикта",
    "file": "internal/proof/source.go",
-   "old": "\t\tif rec.Verdict == nil && sealed.ContentType == gateway.ContentType {",
-   "new": "\t\tif false && rec.Verdict == nil && sealed.ContentType == gateway.ContentType {"
+   "old": "\t\tif rec.Verdict == nil && gateway.Verified(sealed.ContentType) {",
+   "new": "\t\tif false && rec.Verdict == nil && gateway.Verified(sealed.ContentType) {"
   },
   {
    "name": "Q11 пакет по источнику: вердикты не прикладываются",
@@ -1708,8 +1708,8 @@
   {
    "name": "V6 пакет по источнику: вид «журнал гейтвея» не требует вердиктов",
    "file": "internal/proof/source.go",
-   "old": "gw := b.Upper.Open != nil && b.Upper.Open.Kind == gateway.ContentType",
-   "new": "gw := false && b.Upper.Open != nil && b.Upper.Open.Kind == gateway.ContentType"
+   "old": "gw := b.Upper.Open != nil && gateway.Verified(b.Upper.Open.Kind)",
+   "new": "gw := false && b.Upper.Open != nil && gateway.Verified(b.Upper.Open.Kind)"
   },
   {
    "name": "V7 хвосты: вид источника не входит в обязательство",
@@ -1768,8 +1768,8 @@
   {
    "name": "V16 хранилище раскрывает хвосты только текущим видом источника",
    "file": "internal/store/source.go",
-   "old": "for _, kind := range []string{s.tailKind(source), \"\", gateway.ContentType} {",
-   "new": "for _, kind := range []string{s.tailKind(source), s.tailKind(source), s.tailKind(source) + gateway.ContentType[:0]} {"
+   "old": "for _, kind := range []string{s.tailKind(source), \"\", gateway.ContentType, gateway.ReceiptContentType} {",
+   "new": "for _, kind := range []string{s.tailKind(source), s.tailKind(source) + gateway.ContentType[:0] + gateway.ReceiptContentType[:0]} {"
   },
   {
    "name": "V17 потеря хода монотонных часов — только больше clockSlack",

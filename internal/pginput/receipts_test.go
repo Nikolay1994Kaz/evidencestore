@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/pgoutput"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgtap"
 )
 
@@ -558,6 +560,79 @@ func TestReceiptsFileRotatedWhileDown(t *testing.T) {
 	}
 }
 
+// Файл заменили другим, пока сборщик стоял (собран рядом и переименован на
+// место; прежнего рядом нет). Место, до которого о строках файла уже
+// поднимались тревоги, — прежнего файла, а не нового: строки без подписи в
+// новом файле — тревога, хотя лежат раньше этого места. Без сброса места
+// сборщик о них молчал (мутант R9 набора pgreceipts выживал).
+func TestReceiptsFileReplacedWhileDownAlertsAnew(t *testing.T) {
+	g := newRig(t, "esmcp.jsonl")
+	now := time.Now()
+	path := g.cfg.Files[0]
+	g.raw("esmcp.jsonl", []byte(strings.Repeat("{\"v\":1}\n", 50)))
+	g.sign("esmcp.jsonl", intent("a-1", now, "751"))
+	if _, ok, _ := g.r.Intent(751, now, 0); !ok || g.count(alert.KindForgedReceipt) != 1 {
+		t.Fatalf("before the replacement: alerts %s", g.kinds())
+	}
+	g.r.close()
+	// Сборщик стоит. В новом файле — строка без подписи, за ней всё прежнее
+	// и новое намерение шлюза.
+	old, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, append([]byte("{\"v\":2}\n"), old...), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateway.Append(tmp, g.keys[path], "esmcp", intent("a-2", now, "752")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	g.open()
+	if in, ok, _ := g.r.Intent(752, now, 0); !ok || in.ID != "a-2" {
+		t.Fatalf("the intent of the new file: %+v %v", in, ok)
+	}
+	if g.count(alert.KindForgedReceipt) != 2 {
+		t.Fatalf("unsigned lines of the new file raised no alert: alerts %s", g.kinds())
+	}
+}
+
+// Файлов шлюзов два, и у каждого в сохранённом состоянии своё место: inode и
+// то, докуда тревоги о строках без подписи уже подняты. После перезапуска
+// сборщика каждый файл берёт своё — тревоги о прежних строках не поднимаются
+// заново, а намерения обоих шлюзов на месте. С местом одного файла у другого
+// (мутант R10 набора pgreceipts выживал, P-480) файл считался заменённым.
+func TestReceiptsFilesKeepTheirOwnPlacesOverARestart(t *testing.T) {
+	g := newRig(t, "esmcp.jsonl", "other.jsonl")
+	now := time.Now()
+	g.raw("esmcp.jsonl", []byte("{\"v\":1}\n"))
+	g.sign("esmcp.jsonl", intent("a-1", now, "751"))
+	g.raw("other.jsonl", []byte(strings.Repeat("{\"v\":1}\n", 30)))
+	g.sign("other.jsonl", intent("b-1", now, "760"))
+	if _, ok, _ := g.r.Intent(751, now, 0); !ok {
+		t.Fatal("the intent of the first gateway is not found")
+	}
+	if _, ok, _ := g.r.Intent(760, now, 0); !ok || g.count(alert.KindForgedReceipt) != 2 {
+		t.Fatalf("before the restart: alerts %s", g.kinds())
+	}
+	g.r.close()
+	g.open()
+	g.sign("esmcp.jsonl", intent("a-2", now, "752"))
+	g.sign("other.jsonl", intent("b-2", now, "761"))
+	if in, ok, _ := g.r.Intent(752, now, 0); !ok || in.ID != "a-2" {
+		t.Fatalf("the first gateway after the restart: %+v %v", in, ok)
+	}
+	if in, ok, _ := g.r.Intent(761, now, 0); !ok || in.ID != "b-2" {
+		t.Fatalf("the second gateway after the restart: %+v %v", in, ok)
+	}
+	if g.count(alert.KindForgedReceipt) != 2 {
+		t.Fatalf("unsigned lines already reported raised alerts again after the restart: alerts %s", g.kinds())
+	}
+}
+
 // Кто пишет в файл без ключа, дописывает мусор: сборщик читал весь прирост
 // одним куском (дважды: буфер и копия) и падал на нехватке памяти, по кругу
 // при каждом перезапуске; на каждую строку мусора — своя тревога с fsync
@@ -930,6 +1005,115 @@ func TestVoidSinceKeepsLaterIntents(t *testing.T) {
 	}
 	if _, ok, _ := g.r.Intent(753, since.Add(4*time.Second), 0x753); !ok {
 		t.Fatal("after a restart the intent written after the void is void")
+	}
+}
+
+// textCatalog — каталог базы для теста без базы: все колонки text, ключ —
+// первая.
+type textCatalog struct{}
+
+func (textCatalog) Describe(rel pgoutput.Relation) (pgtap.RelInfo, error) {
+	types := make([]string, len(rel.Columns))
+	for i := range types {
+		types[i] = "text"
+	}
+	return pgtap.RelInfo{Types: types, PK: []string{rel.Columns[0].Name}}, nil
+}
+
+// Что снять, когда база ушла назад, решает voidSpec — по времени последней
+// прочитанной транзакции прежней истории и запуску базы сейчас. База
+// запущена после этой транзакции — её подняли из копии после: границей
+// становится запуск (since), и её держат шлюзы, прочитанные позже
+// (TestVoidSinceHoldsAGatewayReadLater). Без since намерение прежней истории
+// из такого шлюза решало транзакцию новой (мутант W18 набора pgreview2
+// выживал: ни один тест, и с настоящей базой, поднятой из копии, этого не
+// смотрел).
+func TestVoidSinceComesFromTheDatabaseStart(t *testing.T) {
+	tap, err := pgtap.Open(pgtap.Config{Dir: t.TempDir()}, textCatalog{}, &memSink{}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tap.Close() })
+	const place = 2000
+	last := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	rel := pgoutput.Relation{ID: 7, Namespace: "public", Name: "accounts", Identity: 'f',
+		Columns: []pgoutput.Column{{Key: true, Name: "id"}, {Key: true, Name: "note"}}}
+	text := func(v string) pgoutput.Value { return pgoutput.Value{Kind: pgoutput.Text, Data: []byte(v)} }
+	for _, m := range []any{
+		pgoutput.Begin{FinalLSN: place, CommitTime: last, XID: 10},
+		rel,
+		pgoutput.Insert{RelID: 7, New: []pgoutput.Value{text("1"), text("x")}},
+		pgoutput.Commit{CommitLSN: place, EndLSN: place + 50},
+	} {
+		if _, err := tap.Handle(m); err != nil {
+			t.Fatalf("%T: %v", m, err)
+		}
+	}
+	if at, ok := tap.PlaceTime(place); !ok || !at.Equal(last) {
+		t.Fatalf("the place of the transaction read last: %v %v, want %v", at, ok, last)
+	}
+	s := &Source{tap: tap}
+	after, before := last.Add(time.Minute), last.Add(-time.Minute)
+	for _, c := range []struct {
+		name    string
+		place   uint64
+		started time.Time // ноль — база запуск не назвала
+		again   bool
+		want    voidSpec
+	}{
+		{"started after the last transaction: a copy brought up later", place, after, false,
+			voidSpec{startedBefore: last.UnixMicro(), since: after}},
+		{"started before the last transaction: no boundary by the start", place, before, false,
+			voidSpec{startedBefore: last.UnixMicro()}},
+		{"started exactly at the last transaction", place, last, false,
+			voidSpec{startedBefore: last.UnixMicro()}},
+		{"the start is not known", place, time.Time{}, false,
+			voidSpec{startedBefore: last.UnixMicro()}},
+		{"back at the same place again: all but this start", place, after, true,
+			voidSpec{startedBefore: after.UnixMicro() - 1}},
+		{"the time of the place is not known", place + 1, after, false,
+			voidSpec{startedBefore: after.UnixMicro() - 1}},
+		{"neither the place nor the start is known", place + 1, time.Time{}, false,
+			voidSpec{startedBefore: math.MaxInt64 - 1}},
+	} {
+		started := int64(0)
+		if !c.started.IsZero() {
+			started = c.started.UnixMicro()
+		}
+		got := s.voidSpec(c.place, started, c.again)
+		if got.startedBefore != c.want.startedBefore || !got.since.Equal(c.want.since) || got.timeline != c.want.timeline {
+			t.Errorf("%s: startedBefore %d, since %v, timeline %d; want startedBefore %d, since %v, timeline %d", c.name,
+				got.startedBefore, got.since, got.timeline, c.want.startedBefore, c.want.since, c.want.timeline)
+		}
+	}
+}
+
+// Граница void (запуск поднятой базы) держит и намерения шлюза, которого
+// сборщик до подъёма не читал: его файл появился или стал читаться позже, и
+// своей границы по часам шлюза у него нет. Намерение без отметки базы,
+// писавшееся до запуска поднятой базы, — не в счёт; после — в счёте. Без
+// этой границы оно решало транзакцию новой истории (мутант W8 набора
+// pgreview2 выживал).
+func TestVoidSinceHoldsAGatewayReadLater(t *testing.T) {
+	g := newRig(t, "esmcp.jsonl", "other.jsonl")
+	t0 := time.Now().Add(-time.Minute)
+	g.sign("esmcp.jsonl", intent("a-1", t0, "751"))
+	g.r.poll()
+	since := t0.Add(10 * time.Second)
+	if err := g.r.void(voidSpec{since: since}); err != nil {
+		t.Fatal(err)
+	}
+	g.sign("other.jsonl", intent("b-1", t0.Add(time.Second), "760")) // писалось до подъёма, прочитано после
+	if _, ok, _ := g.r.Intent(760, t0.Add(2*time.Second), 0x760); ok {
+		t.Fatal("an intent of another gateway, written before the database was restored and read after the void, decides a transaction")
+	}
+	g.sign("other.jsonl", intent("b-2", since.Add(time.Second), "761")) // после подъёма
+	if in, ok, _ := g.r.Intent(761, since.Add(2*time.Second), 0x761); !ok || in.ID != "b-2" {
+		t.Fatalf("an intent of another gateway written after the restore is void: %+v %v", in, ok)
+	}
+	g.open() // и после перезапуска
+	if _, ok, _ := g.r.Intent(760, t0.Add(2*time.Second), 0x760); ok {
+		t.Fatal("after a restart the intent written before the restore decides a transaction")
 	}
 }
 
