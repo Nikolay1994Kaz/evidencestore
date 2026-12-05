@@ -38,7 +38,7 @@
   {
    "name": "J6 после отмены ответа не ждут: соединение закрыто сразу",
    "file": "internal/mcpserver/limits.go",
-   "old": "\t\tif ok && c.Cancel() == nil {\n\t\t\tselect {\n\t\t\tcase <-answered:\n\t\t\t\treturn\n",
+   "old": "\t\tif ok && c.Cancel() == nil {\n\t\t\tselect {\n\t\t\tcase <-answered:\n\t\t\t\twhy <- err\n\t\t\t\treturn\n",
    "new": "\t\tif ok && c.Cancel() == nil {\n\t\t\tselect {\n\t\t\tcase <-answered:\n"
   },
   {

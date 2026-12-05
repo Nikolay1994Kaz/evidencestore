@@ -26,8 +26,21 @@ package mcpserver
 // MCP-Protocol-Version, если она есть, сверяет со своими. Ответ — один JSON,
 // без потока SSE: уведомлений по ходу вызова сервер не шлёт. GET и DELETE —
 // 405: потока для сообщений сервера у него нет.
+//
+// Отмена (п. 68). Клиент, которому ответ больше не нужен, — обрывает
+// соединение (ревизия 2026-07-28: только так, и сервер обязан считать обрыв
+// отменой) или шлёт notifications/cancelled с id запроса (прежние ревизии:
+// так делают TypeScript SDK 1.x — клиент MCP в Claude Code — и Python mcp, а
+// соединение держат).
+// Вызов, который ждёт очереди агента, уходит из неё, не начавшись; идущий
+// останавливается до COMMIT (HandleContext). Ответа на отменённый вызов нет:
+// клиенту, который держит соединение, — 202 без тела. Прежние ревизии
+// советуют обрыв отменой не считать — ради возобновления потока, которого у
+// сервера нет: ответ после обрыва до клиента не дойдёт никак, а действие, о
+// котором агент не узнал, он повторит.
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -87,10 +100,22 @@ type HTTP struct {
 
 // agentSession — сервер одного агента и его вызовы по одному.
 type agentSession struct {
-	mu   sync.Mutex
+	// turn — очередь вызовов агента: занят — вызов идёт. Канал, а не мьютекс:
+	// вызов, от которого клиент отказался, пока ждал, уходит из очереди.
+	turn chan struct{}
 	srv  *Server
-	used time.Time // конец последнего вызова (под mu)
+	used time.Time // конец последнего вызова (под turn)
+
+	mu    sync.Mutex
+	calls map[string][]*pendingCall // id запроса (как в JSON) → его ждущие и идущий вызовы
 }
+
+// pendingCall — вызов агента, ждущий или идущий: его отменяет
+// notifications/cancelled.
+type pendingCall struct{ cancel context.CancelCauseFunc }
+
+// errClientGone — клиент оборвал соединение, не дождавшись ответа.
+var errClientGone = errors.New("the client closed the connection")
 
 // NewHTTP собирает обработчик.
 func NewHTTP(cfg HTTPConfig) *HTTP {
@@ -162,7 +187,11 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(msg.ID) == 0 || string(msg.ID) == "null" {
-		// Уведомление (notifications/initialized прежних ревизий): ответа нет.
+		// Уведомление (notifications/initialized, notifications/cancelled
+		// прежних ревизий): ответа нет.
+		if msg.Method == "notifications/cancelled" {
+			h.cancelCall(agent, body)
+		}
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
@@ -171,11 +200,32 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: "the server is shutting down"}))
 		return
 	}
+	// Вызов отменяют обрыв соединения и notifications/cancelled с его id.
+	// Свой контекст, а не r.Context(): у отмены — причина, она идёт в
+	// квитанцию.
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	stop := context.AfterFunc(r.Context(), func() { cancel(errClientGone) })
+	defer stop()
+	defer s.track(msg.ID, cancel)()
 	start := h.now()
-	s.mu.Lock()
-	out := s.srv.Handle(body)
-	s.used = h.now()
-	s.mu.Unlock()
+	var out []byte
+	select {
+	case s.turn <- struct{}{}:
+		out = s.srv.HandleContext(ctx, body)
+		s.used = h.now()
+		<-s.turn
+	case <-ctx.Done():
+		// Отказ, пока вызов ждал очереди: он и не начинался.
+	}
+	if out == nil {
+		h.log.Info("call cancelled", "agent", agent, "method", msg.Method, "tool", msg.Params.Name, "why", context.Cause(ctx),
+			"ms", h.now().Sub(start).Milliseconds(), "peer", r.RemoteAddr)
+		// На отменённый вызов не отвечают; 202 без тела — клиенту, который
+		// прислал notifications/cancelled и ждёт на этом соединении.
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
 	status := statusOf(out, modern)
 	if msg.Method == "tools/call" {
 		h.log.Info("call", "agent", agent, "tool", msg.Params.Name, "status", status, "ms", h.now().Sub(start).Milliseconds(), "peer", r.RemoteAddr)
@@ -214,10 +264,76 @@ func (h *HTTP) session(agent string) *agentSession {
 	}
 	s := h.sessions[agent]
 	if s == nil {
-		s = &agentSession{srv: h.cfg.Server(agent)}
+		s = &agentSession{turn: make(chan struct{}, 1), srv: h.cfg.Server(agent), calls: map[string][]*pendingCall{}}
 		h.sessions[agent] = s
 	}
 	return s
+}
+
+// track записывает вызов агента с этим id — ждущий очереди или идущий, —
+// чтобы его нашёл notifications/cancelled; отдаёт, чем его вычеркнуть.
+func (s *agentSession) track(id json.RawMessage, cancel context.CancelCauseFunc) (untrack func()) {
+	key, c := string(id), &pendingCall{cancel: cancel}
+	s.mu.Lock()
+	s.calls[key] = append(s.calls[key], c)
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if left := slices.DeleteFunc(s.calls[key], func(p *pendingCall) bool { return p == c }); len(left) > 0 {
+			s.calls[key] = left
+		} else {
+			delete(s.calls, key)
+		}
+	}
+}
+
+// cancelCall — notifications/cancelled: клиент отказался от своего запроса
+// requestId. Отменяется вызов этого агента с этим id, ждущий или идущий. Id,
+// которого у агента нет или который у него сейчас не один (два клиента с
+// одним токеном), уведомление не трогает: MCP разрешает его пропустить, а
+// отменить чужой вызов хуже, чем не отменить свой.
+func (h *HTTP) cancelCall(agent string, body []byte) {
+	var n struct {
+		Params struct {
+			RequestID json.RawMessage `json:"requestId"`
+			Reason    string          `json:"reason"`
+		} `json:"params"`
+	}
+	json.Unmarshal(body, &n)
+	id := n.Params.RequestID
+	if len(id) == 0 || string(id) == "null" {
+		return
+	}
+	h.mu.Lock()
+	s := h.sessions[agent]
+	h.mu.Unlock()
+	var c *pendingCall
+	if s != nil {
+		s.mu.Lock()
+		if list := s.calls[string(id)]; len(list) == 1 {
+			c = list[0]
+		}
+		s.mu.Unlock()
+	}
+	if c == nil {
+		h.log.Info("a cancellation for no single call of the agent was ignored", "agent", agent, "request", quote(string(id)))
+		return
+	}
+	why := "the client sent notifications/cancelled"
+	if r := cutText(n.Params.Reason, 200); r != "" {
+		why += " (" + r + ")"
+	}
+	c.cancel(errors.New(why))
+}
+
+// cutText — s не длиннее n байт и без битых знаков UTF-8: причину отмены
+// пишет клиент, а она идёт в журнал и квитанцию.
+func cutText(s string, n int) string {
+	if len(s) > n {
+		s = s[:n]
+	}
+	return strings.ToValidUTF8(s, "")
 }
 
 // CloseIdle закрывает соединения с базой агентов, у которых не было вызовов
@@ -235,13 +351,15 @@ func (h *HTTP) CloseIdle() {
 	h.mu.Unlock()
 	now := h.now()
 	for _, s := range list {
-		if !s.mu.TryLock() {
-			continue
+		select {
+		case s.turn <- struct{}{}:
+		default:
+			continue // вызов идёт
 		}
 		if s.srv.db != nil && now.Sub(s.used) >= h.cfg.IdleClose {
 			s.srv.Close()
 		}
-		s.mu.Unlock()
+		<-s.turn
 	}
 }
 
@@ -256,9 +374,9 @@ func (h *HTTP) Close() {
 	}
 	h.mu.Unlock()
 	for _, s := range list {
-		s.mu.Lock()
+		s.turn <- struct{}{}
 		s.srv.Close()
-		s.mu.Unlock()
+		<-s.turn
 	}
 }
 

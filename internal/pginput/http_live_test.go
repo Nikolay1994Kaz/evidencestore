@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -250,5 +251,97 @@ func TestLiveMCPOverHTTPS(t *testing.T) {
 	// Соединения сервера — по агенту, своим именем программы.
 	if got := one("SELECT string_agg(DISTINCT application_name, ',' ORDER BY application_name) FROM pg_stat_activity WHERE usename = 'pgh_agent'"); got != "esmcp/aigerim-claude,esmcp/dana-codex" {
 		t.Fatalf("connections of the server: %s", got)
+	}
+
+	// Отмена (п. 68). Таймаута у сервера здесь нет: запрос агента в базе
+	// остановить может только отказ клиента.
+	sleeping := func(agent string) bool {
+		// Текст в pg_stat_activity — EXECUTE подготовленной команды, а не
+		// SQL агента: pg_sleep виден по событию ожидания.
+		return one("SELECT count(*)::text FROM pg_stat_activity WHERE application_name = 'esmcp/"+agent+"' AND state = 'active' AND wait_event = 'PgSleep'") != "0"
+	}
+	waitFor := func(what string, done func() bool) time.Duration {
+		t.Helper()
+		start := time.Now()
+		for !done() {
+			if time.Since(start) > 10*time.Second {
+				t.Fatalf("%s: not within 10 s", what)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return time.Since(start)
+	}
+	post := func(c context.Context, token, body string, hdr ...string) (int, string, error) {
+		req, _ := http.NewRequestWithContext(c, http.MethodPost, ts.URL+mcpserver.MCPPath, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+token)
+		for _, h := range hdr {
+			k, v, _ := strings.Cut(h, ": ")
+			req.Header.Set(k, v)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(data), nil
+	}
+	// Клиент ревизии 2026-07-28 оборвал соединение посреди действия: запрос
+	// снят в базе, изменение откатилось, исход — cancelled, тревоги нет.
+	conn, hangUp := context.WithCancel(ctx)
+	gone := make(chan error, 1)
+	go func() {
+		_, _, err := post(conn, "token-of-dana", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute","arguments":`+
+			`{"statements":["UPDATE pgh.docs SET body = 'never' WHERE id = 3","SELECT pg_sleep(60)"],"reason":"slow"},`+
+			`"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`,
+			"MCP-Protocol-Version: 2026-07-28", "Mcp-Method: tools/call", "Mcp-Name: execute")
+		gone <- err
+	}()
+	waitFor("the slow action in the database", func() bool { return sleeping("dana-codex") })
+	hangUp()
+	if err := <-gone; err == nil {
+		t.Fatal("the request was answered before the client hung up")
+	}
+	took := waitFor("the statement cancelled in the database", func() bool { return !sleeping("dana-codex") })
+	if got := one("SELECT body FROM pgh.docs WHERE id = 3"); got != "doc 3" {
+		t.Fatalf("a cancelled action changed the row: %s", got)
+	}
+	outs := gw.outcomes(0)
+	if last := outs[len(outs)-1]; last["agent"] != "dana-codex" || last["outcome"] != "failed" || last["cause"] != "cancelled" ||
+		!strings.Contains(last["error"].(string), "the client closed the connection") {
+		t.Fatalf("the outcome of the cancelled action: %v", last)
+	}
+	t.Logf("the statement was cancelled in the database %v after the client hung up", took)
+	// Клиент прежней ревизии отменяет уведомлением и держит соединение: на
+	// вызов — 202 без тела, запрос снят в базе.
+	answer := make(chan string, 1)
+	go func() {
+		status, body, err := post(ctx, "token-of-aigerim", `{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"query","arguments":{"sql":"SELECT pg_sleep(60)"}}}`)
+		answer <- fmt.Sprint(status, " ", body, err)
+	}()
+	waitFor("the slow query in the database", func() bool { return sleeping("aigerim-claude") })
+	if status, body, err := post(ctx, "token-of-aigerim", `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":77,"reason":"Request timed out"}}`); err != nil || status != http.StatusAccepted {
+		t.Fatalf("the notification: %d %s %v", status, body, err)
+	}
+	select {
+	case got := <-answer:
+		if got != "202 <nil>" {
+			t.Fatalf("the cancelled call: %q", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the call cancelled by the notification was not answered")
+	}
+	waitFor("the query cancelled in the database", func() bool { return !sleeping("aigerim-claude") })
+	// Дальше всё как прежде: следующие вызовы — по новым соединениям.
+	if text, isErr, _ := call("token-of-dana", "query", `{"sql":"SELECT body FROM pgh.docs WHERE id = 3"}`); isErr || !strings.Contains(text, "doc 3") {
+		t.Fatalf("after the cancel: %v %s", isErr, text)
+	}
+	if text, isErr, _ := call("token-of-aigerim", "execute", `{"sql":"UPDATE pgh.docs SET body = 'after' WHERE id = 5"}`); isErr {
+		t.Fatalf("after the cancel: %s", text)
+	}
+	if alerts, _ := os.ReadFile(filepath.Join(cfg.Dir, pgtap.AlertsFile)); strings.Contains(string(alerts), "cancel") {
+		t.Fatalf("a cancelled action raised an alert:\n%s", alerts)
 	}
 }

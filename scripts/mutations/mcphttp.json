@@ -105,14 +105,14 @@
   {
    "name": "H17 один сервер на всех агентов: агенты ждут друг друга, квитанции — на имя первого",
    "file": "internal/mcpserver/http.go",
-   "old": "\ts := h.sessions[agent]\n\tif s == nil {\n\t\ts = &agentSession{srv: h.cfg.Server(agent)}\n\t\th.sessions[agent] = s",
-   "new": "\ts := h.sessions[\"\"]\n\tif s == nil {\n\t\ts = &agentSession{srv: h.cfg.Server(agent)}\n\t\th.sessions[\"\"] = s"
+   "old": "\ts := h.sessions[agent]\n\tif s == nil {\n\t\ts = &agentSession{turn: make(chan struct{}, 1), srv: h.cfg.Server(agent), calls: map[string][]*pendingCall{}}\n\t\th.sessions[agent] = s",
+   "new": "\ts := h.sessions[\"\"]\n\tif s == nil {\n\t\ts = &agentSession{turn: make(chan struct{}, 1), srv: h.cfg.Server(agent), calls: map[string][]*pendingCall{}}\n\t\th.sessions[\"\"] = s"
   },
   {
    "name": "H18 вызовы одного агента — одновременно",
    "file": "internal/mcpserver/http.go",
-   "old": "\ts.mu.Lock()\n\tout := s.srv.Handle(body)\n\ts.used = h.now()\n\ts.mu.Unlock()",
-   "new": "\tout := s.srv.Handle(body)\n\ts.used = h.now()"
+   "old": "\tcase s.turn <- struct{}{}:\n\t\tout = s.srv.HandleContext(ctx, body)\n\t\ts.used = h.now()\n\t\t<-s.turn",
+   "new": "\tdefault:\n\t\tout = s.srv.HandleContext(ctx, body)\n\t\ts.used = h.now()"
   },
   {
    "name": "H19 соединение закрывается, не простояв idle_close",

@@ -5,6 +5,7 @@ package mcpserver
 // соединений.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +57,18 @@ func newTestHTTP(t *testing.T, names ...string) *testHTTP {
 // post шлёт тело на /mcp с заголовками hdr ("Имя: значение").
 func (th *testHTTP) post(body string, hdr ...string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, MCPPath, strings.NewReader(body))
+	for _, h := range hdr {
+		k, v, _ := strings.Cut(h, ": ")
+		r.Header.Add(k, v)
+	}
+	w := httptest.NewRecorder()
+	th.h.ServeHTTP(w, r)
+	return w
+}
+
+// postCtx — post, у которого клиент может оборвать соединение: отмена ctx.
+func (th *testHTTP) postCtx(ctx context.Context, body string, hdr ...string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, MCPPath, strings.NewReader(body)).WithContext(ctx)
 	for _, h := range hdr {
 		k, v, _ := strings.Cut(h, ": ")
 		r.Header.Add(k, v)
@@ -389,9 +403,9 @@ func TestHTTPClosesIdleConnections(t *testing.T) {
 		t.Fatal("a connection idle for less than idle_close was closed")
 	}
 	now = now.Add(time.Minute)
-	b.mu.Lock() // вызов bot-b идёт: его соединение не трогается
+	b.turn <- struct{}{} // вызов bot-b идёт: его соединение не трогается
 	th.h.CloseIdle()
-	b.mu.Unlock()
+	<-b.turn
 	if a.srv.db != nil || b.srv.db == nil {
 		t.Fatalf("after idle_close: bot-a open %v, bot-b (busy) open %v", a.srv.db != nil, b.srv.db != nil)
 	}
@@ -444,5 +458,180 @@ func TestHTTPAgentsShareOneChain(t *testing.T) {
 	}
 	if _, err := os.Stat(th.receipts + ".head"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// legacyCall — вызов инструмента прежней ревизии с этим id.
+func legacyCall(id, tool, args string) string {
+	return `{"jsonrpc":"2.0","id":` + id + `,"method":"tools/call","params":{"name":"` + tool + `","arguments":` + args + `}}`
+}
+
+// cancelled — notifications/cancelled прежней ревизии для запроса id.
+func cancelled(id string) string {
+	return `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":` + id + `,"reason":"User pressed Esc"}}`
+}
+
+// waitPost — ответ на post, пришедший не позже чем через 5 с.
+func waitPost(t *testing.T, done <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	select {
+	case w := <-done:
+		return w
+	case <-time.After(5 * time.Second):
+		t.Fatal("no answer to the call")
+		return nil
+	}
+}
+
+// Клиент оборвал соединение посреди вызова (ревизия 2026-07-28 так и
+// отменяет): запрос агента отменён в базе, действие откатилось, в квитанции —
+// как клиент отказался.
+func TestHTTPCancelOnDisconnect(t *testing.T) {
+	th := newTestHTTP(t, "bot-a")
+	db := newSlowDB("pg_sleep")
+	db.in = make(chan struct{}, 1)
+	th.db = func(string) DB { return db }
+	conn, hangUp := context.WithCancel(context.Background())
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		body, hdr := modernCall("execute", `{"sql":"UPDATE accounts SET note = pg_sleep(3600)::text"}`)
+		done <- th.postCtx(conn, body, append(hdr, "Authorization: Bearer tok-bot-a")...)
+	}()
+	<-db.in
+	hangUp()
+	if w := waitPost(t, done); w.Code != http.StatusAccepted || w.Body.Len() != 0 {
+		t.Fatalf("%d %q", w.Code, w.Body.String())
+	}
+	if cancels, _ := db.counts(); cancels != 1 {
+		t.Fatalf("cancels %d", cancels)
+	}
+	rc := receipts(t, th.receipts)
+	if len(rc) != 1 || rc[0].Agent != "bot-a" || rc[0].Cause != CauseCancelled || !strings.HasSuffix(rc[0].Error, "the client closed the connection") {
+		t.Fatalf("receipt %+v", rc)
+	}
+}
+
+// Клиент прежней ревизии (Claude Code, Codex) отменяет уведомлением, а
+// соединение держит: вызов отменяется, на него — 202 без тела. Уведомление с
+// чужим id или от другого агента вызов не трогает.
+func TestHTTPCancelNotification(t *testing.T) {
+	th := newTestHTTP(t, "bot-a", "bot-b")
+	db := newSlowDB("pg_sleep")
+	db.in = make(chan struct{}, 1)
+	th.db = func(agent string) DB {
+		if agent == "bot-a" {
+			return db
+		}
+		return &fakeDB{}
+	}
+	// Вызов с тем же id, уже законченный, из учёта ушёл: отмена ниже —
+	// не двусмысленная.
+	if w := th.post(legacyCall("41", "query", `{"sql":"SELECT id FROM accounts"}`), "Authorization: Bearer tok-bot-a"); w.Code != http.StatusOK {
+		t.Fatal(w.Code)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- th.post(legacyCall("41", "execute", `{"sql":"UPDATE accounts SET note = pg_sleep(3600)::text"}`), "Authorization: Bearer tok-bot-a")
+	}()
+	<-db.in
+	for _, n := range []struct{ id, agent string }{{"99", "bot-a"}, {`"41"`, "bot-a"}, {"41", "bot-b"}} {
+		if w := th.post(cancelled(n.id), "Authorization: Bearer tok-"+n.agent); w.Code != http.StatusAccepted {
+			t.Fatalf("%v: %d", n, w.Code)
+		}
+	}
+	select {
+	case w := <-done:
+		t.Fatalf("a notification for another call cancelled this one: %d", w.Code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if w := th.post(cancelled("41"), "Authorization: Bearer tok-bot-a"); w.Code != http.StatusAccepted {
+		t.Fatal(w.Code)
+	}
+	if w := waitPost(t, done); w.Code != http.StatusAccepted || w.Body.Len() != 0 {
+		t.Fatalf("%d %q", w.Code, w.Body.String())
+	}
+	rc := receipts(t, th.receipts)
+	if len(rc) != 1 || rc[0].Cause != CauseCancelled || !strings.HasSuffix(rc[0].Error, "the client sent notifications/cancelled (User pressed Esc)") {
+		t.Fatalf("receipt %+v", rc)
+	}
+}
+
+// Вызов, который ждал своей очереди, уходит из неё, не начавшись: от него
+// отказались — в базу он не идёт и квитанции не оставляет.
+func TestHTTPCancelWhileQueued(t *testing.T) {
+	th := newTestHTTP(t, "bot-a")
+	gate := &gateDB{fakeDB: &fakeDB{}, in: make(chan struct{}), out: make(chan struct{})}
+	th.db = func(string) DB { return gate }
+	auth := "Authorization: Bearer tok-bot-a"
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		body, hdr := modernCall("query", `{"sql":"SELECT pg_sleep(10)"}`)
+		first <- th.post(body, append(hdr, auth)...)
+	}()
+	<-gate.in
+	second, byNote := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+	conn, hangUp := context.WithCancel(context.Background())
+	go func() {
+		body, hdr := modernCall("execute", `{"sql":"UPDATE accounts SET note = 'queued' WHERE id = 1"}`)
+		second <- th.postCtx(conn, body, append(hdr, auth)...)
+	}()
+	go func() {
+		byNote <- th.post(legacyCall("8", "execute", `{"sql":"UPDATE accounts SET note = 'noted' WHERE id = 1"}`), auth)
+	}()
+	time.Sleep(100 * time.Millisecond) // оба ждут в очереди
+	hangUp()
+	if w := waitPost(t, second); w.Code != http.StatusAccepted {
+		t.Fatalf("the call cancelled while queued: %d", w.Code)
+	}
+	if w := th.post(cancelled("8"), auth); w.Code != http.StatusAccepted {
+		t.Fatal(w.Code)
+	}
+	if w := waitPost(t, byNote); w.Code != http.StatusAccepted {
+		t.Fatalf("the call cancelled by a notification while queued: %d", w.Code)
+	}
+	gate.out <- struct{}{}
+	if w := waitPost(t, first); w.Code != http.StatusOK {
+		t.Fatalf("the first call: %d", w.Code)
+	}
+	if slices.ContainsFunc(gate.log, func(q string) bool { return strings.Contains(q, "queued") || strings.Contains(q, "noted") }) || len(chain(t, th.receipts)) != 0 {
+		t.Fatalf("a cancelled call reached the database: %q", gate.log)
+	}
+}
+
+// Один id у двух вызовов агента (два клиента с одним токеном): чей —
+// неизвестно, и уведомление не отменяет ни один.
+func TestHTTPCancelOfAnAmbiguousIDIsIgnored(t *testing.T) {
+	th := newTestHTTP(t, "bot-a")
+	gate := &gateDB{fakeDB: &fakeDB{}, in: make(chan struct{}), out: make(chan struct{})}
+	th.db = func(string) DB { return gate }
+	auth := "Authorization: Bearer tok-bot-a"
+	first, second := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+	go func() { first <- th.post(legacyCall("5", "query", `{"sql":"SELECT pg_sleep(10)"}`), auth) }()
+	<-gate.in
+	go func() { second <- th.post(legacyCall("5", "query", `{"sql":"SELECT id FROM accounts"}`), auth) }()
+	time.Sleep(100 * time.Millisecond)
+	if w := th.post(cancelled("5"), auth); w.Code != http.StatusAccepted {
+		t.Fatal(w.Code)
+	}
+	gate.out <- struct{}{}
+	for _, c := range []chan *httptest.ResponseRecorder{first, second} {
+		if w := waitPost(t, c); w.Code != http.StatusOK || w.Body.Len() == 0 {
+			t.Fatalf("%d %q", w.Code, w.Body.String())
+		}
+	}
+}
+
+// Причину отмены пишет клиент, а она идёт в журнал и в квитанцию исхода: не
+// длиннее 200 байт и без битых знаков, иначе квитанция могла бы не уместиться.
+func TestCutText(t *testing.T) {
+	for in, want := range map[string]string{
+		"User pressed Esc":             "User pressed Esc",
+		strings.Repeat("я", 150):       strings.Repeat("я", 100),
+		strings.Repeat("a", 199) + "я": strings.Repeat("a", 199),
+		"abc\xff":                      "abc",
+	} {
+		if got := cutText(in, 200); got != want {
+			t.Fatalf("cutText(%q) = %q", in, got)
+		}
 	}
 }

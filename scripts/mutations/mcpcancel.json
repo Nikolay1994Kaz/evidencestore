@@ -1,0 +1,135 @@
+{
+ "packages": [
+  "./internal/mcpserver/"
+ ],
+ "run": "^Test(Cancel|HTTP|StatementTimeout|CutText)",
+ "note": "Отмена вызова клиентом (п. 68): обрыв соединения и notifications/cancelled, очередь агента, отмена в базе до COMMIT, ни ответа, ни квитанций у вызова, который не начинался.",
+ "mutations": [
+  {
+   "name": "K1 отказа клиента не видно: stopped всегда nil",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\tif s.ctx == nil || s.ctx.Err() == nil {\n\t\treturn nil\n\t}\n\treturn cancelledBy(s.ctx)",
+   "new": "\tif true {\n\t\treturn nil\n\t}\n\treturn cancelledBy(s.ctx)"
+  },
+  {
+   "name": "K2 в квитанции нет того, как клиент отказался",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\t\treturn fmt.Errorf(\"%w: %v\", errCancelled, why)",
+   "new": "\t\treturn errCancelled"
+  },
+  {
+   "name": "K3 SQL агента отказ клиента не прерывает",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\t\tstop = ctx.Done()",
+   "new": "\t\t_ = ctx.Done()"
+  },
+  {
+   "name": "K4 SQL агента уходит в базу, хотя клиент уже отказался",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\tif err := s.stopped(); err != nil {\n\t\t// Клиент отказался раньше, чем SQL агента ушёл в базу: и не слать.",
+   "new": "\tif err := s.stopped(); err != nil && false {\n\t\t// Клиент отказался раньше, чем SQL агента ушёл в базу: и не слать."
+  },
+  {
+   "name": "K5 после отмены соединение не бросается",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\tif cut := <-why; cut != nil {\n\t\ts.drop()\n",
+   "new": "\tif cut := <-why; cut != nil {\n"
+  },
+  {
+   "name": "K6 замок агента ждут, хотя клиент отказался",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\t\t\tif serr := s.stopped(); serr != nil {\n\t\t\t\t// Клиент отказался, пока вызов ждал замка",
+   "new": "\t\t\tif serr := s.stopped(); serr != nil && false {\n\t\t\t\t// Клиент отказался, пока вызов ждал замка"
+  },
+  {
+   "name": "K7 на отменённый вызов — ответ",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tif rerr == noAnswer {\n\t\treturn nil\n\t}",
+   "new": "\tif rerr == noAnswer && false {\n\t\treturn nil\n\t}"
+  },
+  {
+   "name": "K8 отменённый вызов — ошибка инструмента, а не молчание",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\tif errors.Is(err, errCancelled) {\n\t\t\t// Клиент отказался от вызова, и вызов остановлен",
+   "new": "\t\tif errors.Is(err, errCancelled) && false {\n\t\t\t// Клиент отказался от вызова, и вызов остановлен"
+  },
+  {
+   "name": "K9 вызов, от которого отказались до начала, идёт в базу",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tif err := s.stopped(); err != nil {\n\t\treturn \"\", err // клиент отказался, пока вызов ждал очереди",
+   "new": "\tif err := s.stopped(); err != nil && false {\n\t\treturn \"\", err // клиент отказался, пока вызов ждал очереди"
+  },
+  {
+   "name": "K10 после замка отказ не проверяется: квитанции действия, которого не было",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tif err := s.stopped(); err != nil {\n\t\t// Клиент отказался, пока вызов ждал замка: действия не было, и",
+   "new": "\tif err := s.stopped(); err != nil && false {\n\t\t// Клиент отказался, пока вызов ждал замка: действия не было, и"
+  },
+  {
+   "name": "K11 отказ посреди SQL агента — без причины cancelled в квитанции",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tif errors.Is(err, errCancelled) {\n\t\t// Клиент отказался от вызова: соединение закрыто, и транзакция",
+   "new": "\tif errors.Is(err, errCancelled) && false {\n\t\t// Клиент отказался от вызова: соединение закрыто, и транзакция"
+  },
+  {
+   "name": "K12 отказ до COMMIT фиксацию не останавливает",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tif err := s.stopped(); err != nil {\n\t\trc.Cause = CauseCancelled\n\t\treturn fail(err)\n\t}\n\tif _, err := s.run(\"COMMIT\")",
+   "new": "\tif err := s.stopped(); err != nil && false {\n\t\trc.Cause = CauseCancelled\n\t\treturn fail(err)\n\t}\n\tif _, err := s.run(\"COMMIT\")"
+  },
+  {
+   "name": "K13 откат применяется, хотя клиент отказался во время сверки",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tif err := s.stopped(); err != nil {\n\t\treturn \"\", fmt.Errorf(\"the undo of action %s did not run: %w\", actionID, err)\n\t}\n\t// Откат — тоже действие",
+   "new": "\tif err := s.stopped(); err != nil && false {\n\t\treturn \"\", fmt.Errorf(\"the undo of action %s did not run: %w\", actionID, err)\n\t}\n\t// Откат — тоже действие"
+  },
+  {
+   "name": "K14 обрыв соединения вызов не отменяет",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tstop := context.AfterFunc(r.Context(), func() { cancel(errClientGone) })",
+   "new": "\tstop := context.AfterFunc(context.Background(), func() { cancel(errClientGone) })"
+  },
+  {
+   "name": "K15 notifications/cancelled вызов не отменяет",
+   "file": "internal/mcpserver/http.go",
+   "old": "\t\tif msg.Method == \"notifications/cancelled\" {\n\t\t\th.cancelCall(agent, body)",
+   "new": "\t\tif msg.Method == \"notifications/canceled\" {\n\t\t\th.cancelCall(agent, body)"
+  },
+  {
+   "name": "K16 id у двух вызовов: отменяется первый",
+   "file": "internal/mcpserver/http.go",
+   "old": "len(list) == 1 {",
+   "new": "len(list) >= 1 {"
+  },
+  {
+   "name": "K17 законченный вызов остаётся в учёте: его id потом двусмыслен",
+   "file": "internal/mcpserver/http.go",
+   "old": "func(p *pendingCall) bool { return p == c }",
+   "new": "func(p *pendingCall) bool { return false }"
+  },
+  {
+   "name": "K18 строковый id \"41\" отменяет запрос с числовым 41",
+   "file": "internal/mcpserver/http.go",
+   "old": "\t\tif list := s.calls[string(id)]; len(list) == 1 {",
+   "new": "\t\tif list := s.calls[strings.Trim(string(id), `\"`)]; len(list) == 1 {"
+  },
+  {
+   "name": "K19 вызов в очереди ждёт до конца, хотя от него отказались",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tcase <-ctx.Done():\n\t\t// Отказ, пока вызов ждал очереди: он и не начинался.\n\t}",
+   "new": "\t}"
+  },
+  {
+   "name": "K20 на отменённый вызов — 200, а не 202",
+   "file": "internal/mcpserver/http.go",
+   "old": "\t\tw.WriteHeader(http.StatusAccepted)\n\t\treturn\n\t}\n\tstatus := statusOf(out, modern)",
+   "new": "\t\tw.WriteHeader(http.StatusOK)\n\t\treturn\n\t}\n\tstatus := statusOf(out, modern)"
+  },
+  {
+   "name": "K21 причина отмены от клиента — без предела длины",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tif len(s) > n {\n\t\ts = s[:n]\n\t}",
+   "new": "\tif len(s) > n*1000 {\n\t\ts = s[:n]\n\t}"
+  }
+ ]
+}

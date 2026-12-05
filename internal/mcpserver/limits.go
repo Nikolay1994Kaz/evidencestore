@@ -17,6 +17,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -46,6 +47,7 @@ const (
 	CauseTimeout    = "timeout"     // запрос шёл дольше предела и отменён
 	CauseEscaped    = "escaped"     // SQL агента закрыл транзакцию сервера (COMMIT, ROLLBACK в тексте)
 	CauseUnknown    = "unknown"     // связь с базой оборвалась на COMMIT: действие могло зафиксироваться
+	CauseCancelled  = "cancelled"   // клиент отказался от вызова до COMMIT: откачено, тревоги нет
 )
 
 // canceler — соединение, запрос по которому можно прервать с другого потока
@@ -54,6 +56,28 @@ type canceler interface{ Cancel() error }
 
 // errTimeout — запрос агента шёл дольше предела.
 var errTimeout = errors.New("the statement timed out")
+
+// errCancelled — клиент отказался от вызова (HandleContext): оборвал
+// соединение или прислал notifications/cancelled. Вызов остановлен там, где
+// это ещё ничего не фиксирует, и ответа на него нет.
+var errCancelled = errors.New("the call was cancelled")
+
+// stopped — клиент отказался от вызова, который идёт; nil — нет (и у вызова
+// без HandleContext).
+func (s *Server) stopped() error {
+	if s.ctx == nil || s.ctx.Err() == nil {
+		return nil
+	}
+	return cancelledBy(s.ctx)
+}
+
+// cancelledBy — errCancelled и то, как клиент отказался (причина отмены ctx).
+func cancelledBy(ctx context.Context) error {
+	if why := context.Cause(ctx); why != nil && !errors.Is(why, context.Canceled) {
+		return fmt.Errorf("%w: %v", errCancelled, why)
+	}
+	return errCancelled
+}
 
 // errNoReply — база не ответила на свой запрос сервера за ReplyTimeout:
 // соединение закрыто. Это не ответ базы (*pgwire.PgError), а обрыв: что
@@ -269,7 +293,8 @@ func (s *Server) drop() {
 	s.db = nil
 }
 
-// timed выполняет SQL агента (run) не дольше StatementTimeout. Время вышло —
+// timed выполняет SQL агента (run) не дольше StatementTimeout и не дольше, чем
+// он нужен клиенту (stopped). Время вышло или клиент отказался от вызова —
 // запрос отменяется на сервере базы, а соединение закрывается: просьба об
 // отмене не должна догнать следующий запрос, и транзакция должна откатиться,
 // что бы агент в ней ни выставил.
@@ -280,21 +305,46 @@ func (s *Server) drop() {
 // закрывают соединение сами (P-394): иначе вызов висел бы, пока обрыв не
 // заметит TCP.
 func (s *Server) timed(run func() ([]pgwire.Result, error)) ([]pgwire.Result, error) {
-	limit := s.cfg.StatementTimeout
-	if limit <= 0 {
+	if err := s.stopped(); err != nil {
+		// Клиент отказался раньше, чем SQL агента ушёл в базу: и не слать.
+		// Соединение цело — транзакцию закроет тот, кто звал (ROLLBACK).
+		return nil, err
+	}
+	limit, ctx := s.cfg.StatementTimeout, s.ctx
+	var stop <-chan struct{}
+	if ctx != nil {
+		stop = ctx.Done()
+	}
+	if limit <= 0 && stop == nil {
 		return run()
 	}
 	if err := s.connect(); err != nil {
 		return nil, err
 	}
 	db := s.db
-	fired, answered := make(chan struct{}), make(chan struct{})
-	t := time.AfterFunc(limit, func() {
-		defer close(fired)
+	var expired <-chan time.Time
+	if limit > 0 {
+		t := time.NewTimer(limit)
+		defer t.Stop()
+		expired = t.C
+	}
+	answered, why := make(chan struct{}), make(chan error, 1)
+	go func() {
+		var err error
+		select {
+		case <-answered:
+			why <- nil // ответ раньше предела и отказа: отмены не было
+			return
+		case <-expired:
+			err = fmt.Errorf("%w: it ran longer than %s and was cancelled", errTimeout, limit)
+		case <-stop:
+			err = cancelledBy(ctx)
+		}
 		c, ok := db.(canceler)
 		if ok && c.Cancel() == nil {
 			select {
 			case <-answered:
+				why <- err
 				return
 			case <-time.After(s.cancelGrace):
 			}
@@ -304,15 +354,15 @@ func (s *Server) timed(run func() ([]pgwire.Result, error)) ([]pgwire.Result, er
 		if cl, ok := db.(io.Closer); ok {
 			cl.Close()
 		}
-	})
+		why <- err
+	}()
 	res, err := run()
 	close(answered)
-	if t.Stop() {
-		return res, err
+	if cut := <-why; cut != nil {
+		s.drop()
+		return nil, cut
 	}
-	<-fired
-	s.drop()
-	return nil, fmt.Errorf("%w: it ran longer than %s and was cancelled", errTimeout, limit)
+	return res, err
 }
 
 // dbBackstop — на столько таймаут в самой базе длиннее таймера сервера: первым
@@ -794,6 +844,11 @@ func (s *Server) actionLock() (func(), error) {
 			err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 			if err == nil || !errors.Is(err, unix.EWOULDBLOCK) || time.Now().After(deadline) {
 				break
+			}
+			if serr := s.stopped(); serr != nil {
+				// Клиент отказался, пока вызов ждал замка: действия не будет.
+				f.Close()
+				return nil, serr
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
