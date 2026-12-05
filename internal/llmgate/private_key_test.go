@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"reflect"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"testing"
 )
@@ -23,7 +24,7 @@ var keyPieces = []string{
 	"-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----",
 	"-----BEGIN OPENSSH PRIVATE KEY-----", "-----END EC PRIVATE KEY-----", "-----BEGIN ", "-----END ", "PRIVATE KEY-----", "RSA ",
 	"-----", "--", "BEGIN", "END", "MIIEow", "b3Bl", "==", "=", "\n", "\r\n", `\n`, `\r`, `\t`, `\x`, `\`, " ", "\t", "\f", "\v",
-	"!", "я", "-", "A", "a1/+", "KEY", "PRIVATE ", "x",
+	"!", "я", "-", "A", "a1/+", "KEY", "PRIVATE ", "x", "SM2 ", "1 ",
 }
 
 func checkKeySpans(t testing.TB, s string) {
@@ -123,5 +124,54 @@ func TestPrivateKeySpansAreLinear(t *testing.T) {
 		if looked > 2*len(text) {
 			t.Errorf("%s: %d bytes looked through for a text of %d", c.name, looked, len(text))
 		}
+	}
+}
+
+// Выражение правила не повторяет без предела «любой знак» (.*, (?s:.*?),
+// [\s\S]*): тело «что угодно до …» в FindAll просматривает текст от каждой
+// находки до конца, и цена — квадрат длины, как у ключа до P-481. Цену
+// keySpans стережёт TestPrivateKeySpansAreLinear, а это — чтобы такое тело не
+// вернулось в другое правило или в правило ключа мимо keySpans (P-490).
+func TestPrivateRulesRepeatNoAnyChar(t *testing.T) {
+	// anyChar — знак, под который подходит почти всё.
+	anyChar := func(re *syntax.Regexp) bool {
+		switch re.Op {
+		case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+			return true
+		case syntax.OpCharClass:
+			n := 0
+			for i := 0; i+1 < len(re.Rune); i += 2 {
+				n += int(re.Rune[i+1]-re.Rune[i]) + 1
+			}
+			return n > 0x10FFFF/2
+		}
+		return false
+	}
+	var unbounded func(re *syntax.Regexp) bool
+	unbounded = func(re *syntax.Regexp) bool {
+		switch {
+		case (re.Op == syntax.OpStar || re.Op == syntax.OpPlus) && anyChar(re.Sub[0]),
+			re.Op == syntax.OpRepeat && re.Max < 0 && anyChar(re.Sub[0]):
+			return true
+		}
+		for _, sub := range re.Sub {
+			if unbounded(sub) {
+				return true
+			}
+		}
+		return false
+	}
+	for i, d := range detectors {
+		re, err := syntax.Parse(d.re.String(), syntax.Perl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unbounded(re) {
+			t.Errorf("detector %d (%s) repeats any character without a limit", i, d.re)
+		}
+	}
+	// Сам тест узнаёт прежнее правило ключа.
+	if re, _ := syntax.Parse(keyRule.String(), syntax.Perl); !unbounded(re) {
+		t.Error("the test does not see the lazy body of the old key rule")
 	}
 }

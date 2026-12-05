@@ -719,11 +719,11 @@ const (
 // вовсе: CSV в Windows-1251 (так их сохраняют Excel и 1С на русской Windows),
 // файл в UTF-16 и журнал в UTF-8 с одним битым байтом уходили в облако с ИИН и
 // картой — их цифры одни и те же во всех трёх (P-482). Теперь UTF-16
-// узнаётся по метке порядка байтов или по нулям через байт: у латиницы, цифр,
-// знаков и переводов строк старший байт — ноль. Иначе нулевой байт — не текст
-// (картинка, архив, PDF). Без нулей текст — UTF-8, как раньше, или байты почти
-// без управляющих знаков: так выглядят Windows-1251 и UTF-8 с битым байтом, а
-// у сжатых и зашифрованных данных управляющий — каждый десятый байт.
+// узнаётся по метке порядка байтов или по знакам (utf16Like). Иначе нулевой
+// байт — не текст (картинка, архив, звук). PDF — не текст и без нулей. Без
+// нулей текст — UTF-8, как раньше, или байты почти без управляющих знаков: так
+// выглядят Windows-1251 и UTF-8 с битым байтом, а у сжатых и зашифрованных
+// данных управляющий — каждый десятый байт.
 func textCode(b []byte, cut bool) int {
 	switch {
 	case len(b) == 0:
@@ -732,27 +732,28 @@ func textCode(b []byte, cut bool) int {
 		return code16LE
 	case len(b) >= 2 && b[0] == 0xFE && b[1] == 0xFF:
 		return code16BE
+	case bytes.HasPrefix(b, []byte("%PDF-")):
+		// PDF бывает и без нулевых байтов (ReportLab со стандартными
+		// шрифтами, несжатые потоки), а дата в нём — /CreationDate
+		// (D:20261205000007…) — 14 цифр, которые проверка карты берёт каждый
+		// десятый раз: обычный запрос с PDF уходил к локальной модели, и сеанс
+		// оставался там на сутки. PDF шлюз не читает (docs/llm-gateway.md).
+		return codeNone
+	case utf16Like(b, false):
+		return code16LE
+	case utf16Like(b, true):
+		return code16BE
 	}
-	var zeros [2]int // нули на чётных и нечётных местах
-	controls := 0
-	for i, c := range b {
+	zeros, controls := 0, 0
+	for _, c := range b {
 		switch {
 		case c == 0:
-			zeros[i%2]++
+			zeros++
 		case c < 0x20 && c != '\t' && c != '\n' && c != '\v' && c != '\f' && c != '\r' && c != 0x1b, c == 0x7f:
 			controls++
 		}
 	}
-	// UTF-16 без метки: нулей не меньше двух и не меньше, чем на каждый
-	// восьмой знак, и почти все — на одной чётности. У картинки и архива нули
-	// на обеих.
-	pairs := len(b) / 2
-	switch {
-	case zeros[1] >= 2 && zeros[1]*8 >= pairs && zeros[0]*16 <= zeros[1]:
-		return code16LE
-	case zeros[0] >= 2 && zeros[0]*8 >= pairs && zeros[1]*16 <= zeros[0]:
-		return code16BE
-	case zeros[0]+zeros[1] > 0:
+	if zeros > 0 { // картинка, архив, звук, шрифт
 		return codeNone
 	}
 	if cut { // последний знак начала мог быть разрезан
@@ -771,7 +772,44 @@ func textCode(b []byte, cut bool) int {
 	return codeNone
 }
 
-// decodeText — байты b как текст в кодировке code (textCode).
+// utf16Like — b похоже на текст UTF-16 (be — старший байт первым) на русском,
+// казахском или английском: почти у каждого знака старший байт — плоскость,
+// которой эти языки пишут: латиница (0x00, и знак тогда не управляющий; 0x01 —
+// Ş, Ğ, Ū, Ī казахской латиницы), кириллица (0x04), тире, кавычки и «…»
+// (0x20), «№» (0x21), знаки (0x22), рамки псевдографики (0x25). Текст в UTF-8
+// и в Windows-1251 так не выглядит: у него на месте старшего байта буквы.
+//
+// Нули через байт, по которым UTF-16 узнавался прежде, не годятся ни в одну
+// сторону: в сплошном русском тексте пробелов и цифр бывает меньше восьмой
+// части знаков, у рамки «─» нулевой младший байт, и нули встают на обе
+// чётности, — а 16-битный звук и шрифты по нулям сходили за UTF-16 и читались
+// целиком. Текст других письменностей без метки не узнаётся.
+func utf16Like(b []byte, be bool) bool {
+	n := len(b) / 2
+	if n < 4 {
+		return false
+	}
+	good := 0
+	for i := 0; i+1 < len(b); i += 2 {
+		lo, hi := b[i], b[i+1]
+		if be {
+			lo, hi = hi, lo
+		}
+		switch hi {
+		case 0x00:
+			if lo >= 0x20 && lo != 0x7f && (lo < 0x80 || lo >= 0xa0) || lo == '\t' || lo == '\n' || lo == '\r' {
+				good++
+			}
+		case 0x01, 0x04, 0x20, 0x21, 0x22, 0x25:
+			good++
+		}
+	}
+	return good*20 >= n*19
+}
+
+// decodeText — байты b как текст в кодировке code (textCode). Однобайтовый
+// текст читается по строкам (decodeLine): в одном файле бывают строки и в
+// UTF-8, и в Windows-1251.
 func decodeText(b []byte, code int) string {
 	if code == code16LE || code == code16BE {
 		return fromUTF16(b, code == code16BE)
@@ -782,14 +820,55 @@ func decodeText(b []byte, code int) string {
 	var sb strings.Builder
 	sb.Grow(len(b) + len(b)/2)
 	for len(b) > 0 {
-		r, n := utf8.DecodeRune(b)
-		if r == utf8.RuneError && n == 1 { // не UTF-8: байт Windows-1251
-			r = cp1251[b[0]-0x80]
+		line := b
+		if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			line = b[:i+1]
 		}
-		sb.WriteRune(r)
-		b = b[n:]
+		b = b[len(line):]
+		decodeLine(&sb, line)
 	}
 	return sb.String()
+}
+
+// decodeLine — строка байтов как текст. Строка, где байтов не из UTF-8 больше,
+// чем знаков UTF-8 из нескольких байтов, — Windows-1251 целиком: в ней
+// заглавная буква и байт 0x80–0xBF за ней («»», «№», «ё», неразрывный пробел)
+// складываются в чужой знак UTF-8, и «КОНФИДЕНЦИАЛЬНО» в кавычках пропадало.
+// Иначе строка — UTF-8, а битый байт в ней — буква Windows-1251.
+func decodeLine(sb *strings.Builder, line []byte) {
+	if utf8.Valid(line) {
+		sb.Write(line)
+		return
+	}
+	multi, bad := 0, 0
+	for i := 0; i < len(line); {
+		r, n := utf8.DecodeRune(line[i:])
+		switch {
+		case r == utf8.RuneError && n == 1:
+			bad++
+		case n > 1:
+			multi++
+		}
+		i += n
+	}
+	if bad > multi {
+		for _, c := range line {
+			if c < 0x80 {
+				sb.WriteByte(c)
+			} else {
+				sb.WriteRune(cp1251[c-0x80])
+			}
+		}
+		return
+	}
+	for len(line) > 0 {
+		r, n := utf8.DecodeRune(line)
+		if r == utf8.RuneError && n == 1 { // не UTF-8: байт Windows-1251
+			r = cp1251[line[0]-0x80]
+		}
+		sb.WriteRune(r)
+		line = line[n:]
+	}
 }
 
 // fromUTF16 — текст UTF-16; метка порядка байтов, если есть, отбрасывается,

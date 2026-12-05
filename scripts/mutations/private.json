@@ -73,8 +73,8 @@
   {
    "name": "A12 нулевой байт текстом считается",
    "file": "internal/llmgate/private.go",
-   "old": "\tcase zeros[0]+zeros[1] > 0:\n\t\treturn codeNone\n",
-   "new": "\tcase false:\n\t\treturn codeNone\n"
+   "old": "\tif zeros > 0 { // картинка, архив, звук, шрифт\n\t\treturn codeNone\n\t}",
+   "new": "\tif zeros < 0 { // картинка, архив, звук, шрифт\n\t\treturn codeNone\n\t}"
   },
   {
    "name": "A13 вложение в виде Anthropic не считается",
@@ -259,13 +259,13 @@
   {
    "name": "A44 UTF-16LE без метки не узнаётся",
    "file": "internal/llmgate/private.go",
-   "old": "\tcase zeros[1] >= 2 && zeros[1]*8 >= pairs && zeros[0]*16 <= zeros[1]:\n\t\treturn code16LE",
+   "old": "\tcase utf16Like(b, false):\n\t\treturn code16LE",
    "new": "\tcase false:\n\t\treturn code16LE"
   },
   {
    "name": "A45 UTF-16BE без метки не узнаётся",
    "file": "internal/llmgate/private.go",
-   "old": "\tcase zeros[0] >= 2 && zeros[0]*8 >= pairs && zeros[1]*16 <= zeros[0]:\n\t\treturn code16BE",
+   "old": "\tcase utf16Like(b, true):\n\t\treturn code16BE",
    "new": "\tcase false:\n\t\treturn code16BE"
   },
   {
@@ -281,7 +281,7 @@
    "new": "\tcase false:\n\t\treturn code16BE"
   },
   {
-   "name": "A48 PDF: текст в начале — и весь файл читается текстом",
+   "name": "A48 начало — текст, дальше двоичное: весь файл читается текстом",
    "file": "internal/llmgate/private.go",
    "old": "\t\tif code == code8 && textCode(b, false) != code8 {",
    "new": "\t\tif false {"
@@ -289,14 +289,68 @@
   {
    "name": "A49 байт не из UTF-8 — знак замены, а не буква Windows-1251",
    "file": "internal/llmgate/private.go",
-   "old": "\t\t\tr = cp1251[b[0]-0x80]",
+   "old": "\t\t\tr = cp1251[line[0]-0x80]",
    "new": "\t\t\tr = utf8.RuneError"
   },
   {
-   "name": "A50 нули на обеих чётностях — тоже UTF-16",
+   "name": "A50 рамки псевдографики — не знаки текста UTF-16",
    "file": "internal/llmgate/private.go",
-   "old": "zeros[1] >= 2 && zeros[1]*8 >= pairs && zeros[0]*16 <= zeros[1]:",
-   "new": "zeros[1] >= 2 && zeros[1]*8 >= pairs:"
+   "old": "\t\tcase 0x01, 0x04, 0x20, 0x21, 0x22, 0x25:",
+   "new": "\t\tcase 0x01, 0x04, 0x20, 0x21, 0x22:"
+  },
+  {
+   "name": "A51 правило ключа снова одним выражением с ленивым телом (P-490)",
+   "file": "internal/llmgate/private.go",
+   "old": "\t{FindSecret, keyBegin, nil, has(\"PRIVATE KEY-----\")},",
+   "new": "\t{FindSecret, regexp.MustCompile(keyBegin.String() + `(?:(?s:.*?)` + keyEnd.String() + `|(?:[A-Za-z0-9+/=\\s]|\\\\[nrt])*)`), nil, has(\"PRIVATE KEY-----\")},"
+  },
+  {
+   "name": "A52 в словах строки BEGIN нет цифр",
+   "file": "internal/llmgate/private.go",
+   "old": "keyBegin = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----`)",
+   "new": "keyBegin = regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----`)"
+  },
+  {
+   "name": "A53 в словах строки END нет цифр",
+   "file": "internal/llmgate/private.go",
+   "old": "keyEnd   = regexp.MustCompile(`-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----`)",
+   "new": "keyEnd   = regexp.MustCompile(`-----END (?:[A-Z]+ )*PRIVATE KEY-----`)"
+  },
+  {
+   "name": "A54 PDF без нулевых байтов читается как текст (P-487)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase bytes.HasPrefix(b, []byte(\"%PDF-\")):",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "A55 латиница UTF-16: управляющий знак — тоже знак текста (P-489)",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tif lo >= 0x20 && lo != 0x7f && (lo < 0x80 || lo >= 0xa0) || lo == '\\t' || lo == '\\n' || lo == '\\r' {",
+   "new": "\t\t\tif true {"
+  },
+  {
+   "name": "A56 казахская латиница (Ş, Ğ, Ū, Ī) — не знаки текста UTF-16",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tcase 0x01, 0x04, 0x20, 0x21, 0x22, 0x25:",
+   "new": "\t\tcase 0x04, 0x20, 0x21, 0x22, 0x25:"
+  },
+  {
+   "name": "A57 UTF-16 — когда знаков текста хоть половина",
+   "file": "internal/llmgate/private.go",
+   "old": "\treturn good*20 >= n*19",
+   "new": "\treturn good*2 >= n"
+  },
+  {
+   "name": "A58 строка Windows-1251 читается как UTF-8 с битыми байтами (P-488)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif bad > multi {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "A59 весь файл — одна строка: строки UTF-8 и Windows-1251 не различаются",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tif i := bytes.IndexByte(b, '\\n'); i >= 0 {\n\t\t\tline = b[:i+1]\n\t\t}",
+   "new": "\t\tif i := bytes.IndexByte(b, '\\n'); i >= len(b) {\n\t\t\tline = b[:i+1]\n\t\t}"
   }
  ]
 }
