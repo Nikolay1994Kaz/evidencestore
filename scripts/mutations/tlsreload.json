@@ -1,0 +1,101 @@
+{
+ "packages": [
+  "./internal/tlsreload/",
+  "./cmd/esgate/",
+  "./cmd/esview/"
+ ],
+ "run": "^Test(LoadRefuses|RenewedPair|UnchangedFiles|BrokenRenewal|RefusedCheck|AReasonIsLogged|ConnectionsDoNotWait|ServerHandsOut|ConcurrentConnections|ServeTakesARenewed)",
+ "note": "Сертификат TLS без перезапуска (P-475): internal/tlsreload и его место в esgate и esview. Передача проверки ключа (winacl.Check) в Options.Check мутацией не проверяется: под Linux winacl.Check ничего не делает.",
+ "mutations": [
+  {
+   "name": "T1 сверки нет: продлённая пара не берётся",
+   "file": "internal/tlsreload/tlsreload.go",
+   "old": "\tif now.Before(c.next) {",
+   "new": "\tif now.Before(c.next) || true {"
+  },
+  {
+   "name": "T2 сверка на каждом подключении, без срока",
+   "file": "internal/tlsreload/tlsreload.go",
+   "old": "\tif now.Before(c.next) {",
+   "new": "\tif false && now.Before(c.next) {"
+  },
+  {
+   "name": "T3 срок следующей сверки не сдвигается",
+   "file": "internal/tlsreload/tlsreload.go",
+   "old": "\tc.next = now.Add(Every)",
+   "new": "\tc.next = now"
+  },
+  {
+   "name": "T4 подключения ждут чужую сверку",
+   "file": "internal/tlsreload/tlsreload.go",
+   "old": "\tif !c.mu.TryLock() {\n\t\treturn\n\t}",
+   "new": "\tc.mu.Lock()"
+  },
+  {
+   "name": "T5 те же файлы читаются и проверяются заново",
+   "file": "internal/tlsreload/tlsreload.go",
+   "old": "\tif sum == c.sum {",
+   "new": "\tif false && sum == c.sum {"
+  },
+  {
+   "name": "T6 замена без проверки",
+   "file": "internal/tlsreload/tlsreload.go",
+   "old": "\t\tif err := c.opts.Check(); err != nil {",
+   "new": "\t\tif err := c.opts.Check(); err != nil && false {"
+  },
+  {
+   "name": "T7 хэш пары в работе не обновлён: каждая сверка — замена",
+   "file": "internal/tlsreload/tlsreload.go",
+   "old": "\tc.sum = sum\n\treturn true, nil",
+   "new": "\treturn true, nil"
+  },
+  {
+   "name": "T8 хэш пары при запуске не запомнен: первая сверка — замена",
+   "file": "internal/tlsreload/tlsreload.go",
+   "old": "\tc.sum = sums(certPEM, keyPEM)\n",
+   "new": ""
+  },
+  {
+   "name": "T9 причина отказа — в журнал на каждой сверке",
+   "file": "internal/tlsreload/tlsreload.go",
+   "old": "\t\tif err.Error() != c.lastErr {",
+   "new": "\t\tif err.Error() != c.lastErr || true {"
+  },
+  {
+   "name": "T10 после замены прежняя причина не забыта",
+   "file": "internal/tlsreload/tlsreload.go",
+   "old": "\tcase replaced:\n\t\tc.lastErr = \"\"\n",
+   "new": "\tcase replaced:\n"
+  },
+  {
+   "name": "T11 после возврата к тем же файлам прежняя причина не забыта",
+   "file": "internal/tlsreload/tlsreload.go",
+   "old": "\tcase c.lastErr != \"\":\n\t\tc.lastErr = \"\"\n",
+   "new": "\tcase c.lastErr != \"\":\n"
+  },
+  {
+   "name": "G1 esgate: пути к файлам серверу, как до P-475",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\t\terrc <- srv.ListenAndServeTLS(\"\", \"\")",
+   "new": "\t\t\terrc <- srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)"
+  },
+  {
+   "name": "G2 esgate: сертификат не отдан серверу",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\ttc.GetCertificate = cert.GetCertificate",
+   "new": "\t\t_ = cert"
+  },
+  {
+   "name": "V1 esview: пути к файлам серверу, как до P-475",
+   "file": "cmd/esview/main.go",
+   "old": "\t\t\terrc <- srv.ListenAndServeTLS(\"\", \"\")",
+   "new": "\t\t\terrc <- srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)"
+  },
+  {
+   "name": "V2 esview: сертификат не отдан серверу",
+   "file": "cmd/esview/main.go",
+   "old": "\t\ttc.GetCertificate = cert.GetCertificate",
+   "new": "\t\t_ = cert"
+  }
+ ]
+}
