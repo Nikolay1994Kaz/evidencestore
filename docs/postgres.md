@@ -30,7 +30,7 @@ The roles of the database are the second line, not the first: `escollect -setup-
 
 What this page promises holds within these bounds; whatever needs to break them is a limit, not a defect:
 
-- **The gateway's key is out of the agent's reach, even for reading, and only the gateway and the collector write the receipts directory, the gateway's chain head and the collector's state.** They run as a user of their own, not the one the agent has a shell as (so in [`compose.yaml`](../compose.yaml)). Whoever writes the receipts directory without the key cannot forge a receipt, but can take a line out and put it back, rewrite the file, or get around the server's limits before commit; the collector names much of that, not all.
+- **The gateway's key is out of the agent's reach, even for reading, and only the gateway and the collector write the receipts directory, the gateway's chain head and the collector's state.** They run as a user of their own, not the one the agent has a shell as (so in [`compose.yaml`](../compose.yaml)), or on a machine of their own: in the [network mode](#over-the-network) the agent's computer holds only its token. Whoever writes the receipts directory without the key cannot forge a receipt, but can take a line out and put it back, rewrite the file, or get around the server's limits before commit; the collector names much of that, not all.
 - **A restore of the database from a copy is an event people know about.** The collector sees it and drops the earlier intents, but in rare combinations of a restore with a restart of the database, whose a transaction right after the restore was is worth checking.
 
 ## Try it in Docker
@@ -113,6 +113,44 @@ With `"pooler": true` the `dsn` may point at PgBouncer, in session or in transac
 Checked on 28 November 2026 with PgBouncer 1.26.1 and PostgreSQL 17.12, in both pooling modes: [experiments/pg-ha](../experiments/pg-ha/README.md) (in Russian). The undo tools through a pooler were checked the same day with PgBouncer 1.24.1 and PostgreSQL 16.15 in transaction pooling mode (`POOLER=… experiments/pg-undo/run.sh`), not on that stand. Other poolers were not tried.
 
 `key` is an Ed25519 key in PKCS#8 PEM (`esreceipt keygen`); `esmcp -config mcp.json -pubkey` prints its public key, which goes into the collector's `receipts.gateway_keys` and the store's `gateway_key` of the receipts source (to change the key later, see [Keys](receipts.md#keys)). The gateway keeps the head of its chain next to the key (`head`, by default `<key>.head-<8 hex>`): it must be writable, and not in the receipts directory, or the server refuses to start.
+
+### Over the network
+
+By default the MCP client starts `esmcp` itself, on the agent's computer, so the gateway key and the password of the server's role have to be there too, next to an agent that may have a shell. In the network mode `esmcp` is one service on a server next to the database, under a user of its own: the MCP clients on the employees' computers (Windows included: nothing of ours runs there) reach it over HTTPS with a token, and the key, the password and the receipts stay on the server.
+
+```json
+{
+  "dsn": "host=db01 user=esmcp_bot dbname=shop sslmode=verify-full",
+  "listen": "0.0.0.0:8444",
+  "tls_cert": "/etc/esmcp/tls.crt", "tls_key": "/etc/esmcp/tls.key",
+  "agents": [
+    {"name": "aigerim-claude", "token_sha256": "<esmcp -new-token>"},
+    {"name": "dana-codex", "token_sha256": "<esmcp -new-token>"}
+  ],
+  "receipts": "/var/lib/esmcp/receipts/receipts.jsonl", "key": "/etc/esmcp/esmcp.key", …
+}
+```
+
+- `esmcp -new-token` prints a token for the agent's client and its SHA-256 for `agents`: the config holds only the hash. Whose an action is comes from the token, not from what the client says about itself: the name goes into the receipts, the limits and the alerts. Give each agent (each employee's client) a token of its own; a token is revoked by removing its line and restarting the service.
+- Outside a loopback address `listen` needs `tls_cert` and `tls_key`: tokens, SQL and rows of the database go over it. A renewed certificate is taken without a restart. Issue it from the office CA, as for [`esgate`](llm-gateway.md), and keep the service reachable from the office network or a VPN only: the cloud model never calls it, the client on the employee's computer does.
+- The endpoint is `/mcp`; `/healthz` answers `ok` without a token. Both eras of MCP are served, as over stdio: `2026-07-28` (every request carries its version, and `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` must match the body, or the answer is `400` with `-32020`) and `2024-11-05` … `2025-11-25` (with `initialize`; no `Mcp-Session-Id` is issued). Answers are single JSON objects; `GET` and `DELETE` get `405`. A request with an `Origin` header is refused (`403`) unless `allowed_origins` names it: command-line clients send none, and a browser does, so a web page open on an employee's computer is refused.
+- Agents work at once, each with its own connection to the database; the calls of one agent go one at a time, as in one stdio session. A connection idle for `idle_close` (5 minutes by default) is closed, and the next call opens a new one and checks the role again. All agents of the service keep one chain of receipts, with the agent named in every receipt; the limits are counted per agent, as before.
+- The password of the server's role goes in `dsn` (`password=`) or in `PGPASSWORD`; the unit reads it from `/etc/esmcp/esmcp.env`. The collector reads the receipts file, so its `postgres` input runs on the same machine (it reaches the database over the network, as `esmcp` does). [`configs/systemd/esmcp.service`](../configs/systemd/esmcp.service) runs the service; [`configs/esmcp-network.example.json`](../configs/esmcp-network.example.json) is a full config.
+
+Connecting the clients, once per employee:
+
+```sh
+claude mcp add --transport http shop-db https://mcp.office.example:8444/mcp --header "Authorization: Bearer <token>"
+```
+
+```toml
+# Codex, ~/.codex/config.toml; the token in the environment variable ESMCP_TOKEN
+[mcp_servers.shop-db]
+url = "https://mcp.office.example:8444/mcp"
+bearer_token_env_var = "ESMCP_TOKEN"
+```
+
+Checked on 5 December 2026 against PostgreSQL 16 with TLS: the official MCP clients for TypeScript (`@modelcontextprotocol/sdk` 1.32.2 with `initialize`, and `@modelcontextprotocol/client` 2.4.0 in both eras) and for Python (`mcp` 2.3.0) listed the tools and ran `query` and `execute`, an action over the row limit was refused; Claude Code 2.1.337 connected (`claude mcp list`: connected; with a wrong token: `HTTP 401`); Codex 0.174.0 took the config, and a live call needs a model login, which this check did not have. The receipts of all calls verify with `esreceipt verify`, and the live test with the collector (`TestLiveMCPOverHTTPS`) finds each agent's action whole under its own name.
 
 ## Undo: esundo
 
@@ -241,7 +279,8 @@ The collector's `/metrics` (`metrics_listen`) shows every source, the slot, the 
 
 The most important ones; all of them, with their causes, are in [experiments/pg-undo](../experiments/pg-undo/README.md) (in Russian), and those of the store in [Known limitations](limitations.md).
 
-- The limits stop only actions through `esmcp`. The agent's own role only reads; a write right granted to it after `-setup-sql` is a fingerprint and, with `require_gateway`, an alert after commit. The rate lock works on one machine.
+- The limits stop only actions through `esmcp`. The agent's own role only reads; a write right granted to it after `-setup-sql` is a fingerprint and, with `require_gateway`, an alert after commit. The rate lock works on one machine: in the network mode all agents go through one.
+- Over the network a client that gives up on a call does not stop it: the call runs to its end within `statement_timeout`, and an action may commit; `actions` shows its outcome. Set the client's tool timeout longer than `statement_timeout` (Codex: `tool_timeout_sec`).
 - `pgoutput` gives a transaction after commit: an alert about a change made past the MCP server says what has already happened.
 - Through `esmcp` the agent gets only `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` and `VALUES`: an agent that needs to change the schema needs another path.
 - The full rows of the gateway's transactions are personal data in the store. They can be erased by month (the month key), not per person.
