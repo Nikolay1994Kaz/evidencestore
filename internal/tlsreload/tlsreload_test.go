@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -207,7 +208,7 @@ func TestUnchangedFilesAreNotLoadedAgain(t *testing.T) {
 	put(t, keyFile, keyA)
 	clk := newClock()
 	checks := 0
-	c, err := Load(certFile, keyFile, Options{Now: clk.Now, Check: func() error { checks++; return nil }})
+	c, err := Load(certFile, keyFile, Options{Now: clk.Now, Check: func(*tls.Certificate) error { checks++; return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,8 +285,14 @@ func TestRefusedCheckIsRetried(t *testing.T) {
 	clk := newClock()
 	var log bytes.Buffer
 	open := true
+	var checked []int64 // номера пар, которые видела проверка
 	c, err := Load(certFile, keyFile, Options{Now: clk.Now, Log: slog.New(slog.NewTextHandler(&log, nil)),
-		Check: func() error {
+		Check: func(next *tls.Certificate) error {
+			leaf, err := x509.ParseCertificate(next.Certificate[0])
+			if err != nil {
+				return err
+			}
+			checked = append(checked, leaf.SerialNumber.Int64())
 			if open {
 				return errors.New("tls.key is open to everyone on this machine")
 			}
@@ -310,6 +317,9 @@ func TestRefusedCheckIsRetried(t *testing.T) {
 	clk.add(Every)
 	if got := serial(t, c); got != 2 {
 		t.Errorf("after the check passes: serial %d, want 2", got)
+	}
+	if !slices.Equal(checked, []int64{2, 2, 2}) {
+		t.Errorf("the check saw pairs %v, want the new one, 2, at each of the 3 sweeps", checked)
 	}
 }
 
@@ -359,7 +369,7 @@ func TestConnectionsDoNotWaitForASweep(t *testing.T) {
 	put(t, keyFile, keyA)
 	clk := newClock()
 	inCheck, release := make(chan struct{}), make(chan struct{})
-	c, err := Load(certFile, keyFile, Options{Now: clk.Now, Check: func() error {
+	c, err := Load(certFile, keyFile, Options{Now: clk.Now, Check: func(*tls.Certificate) error {
 		close(inCheck)
 		<-release
 		return nil
@@ -444,6 +454,75 @@ func TestServerHandsOutTheRenewedPair(t *testing.T) {
 	clk.add(Every)
 	if bare, named := served(""), served("gate.test"); bare != 2 || named != 2 {
 		t.Errorf("after the renewal: %d without SNI, %d with it, want 2", bare, named)
+	}
+}
+
+// Клиент предъявляет продлённую пару с первого соединения через Every после
+// замены файлов: сервер видит её номер.
+func TestClientPresentsTheRenewedPair(t *testing.T) {
+	certFile, keyFile := paths(t)
+	certA, keyA := pair(t, 1)
+	certB, keyB := pair(t, 2)
+	put(t, certFile, certA)
+	put(t, keyFile, keyA)
+	clk := newClock()
+	c, err := Load(certFile, keyFile, Options{Now: clk.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Сервер со своей парой (номер 100) требует сертификат клиента и отвечает
+	// его номером.
+	srvCert, srvKey := pair(t, 100)
+	sp, err := tls.X509KeyPair(srvCert, srvKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{sp}, ClientAuth: tls.RequireAnyClientCert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				tc := conn.(*tls.Conn)
+				if tc.Handshake() == nil {
+					fmt.Fprintf(tc, "%d\n", tc.ConnectionState().PeerCertificates[0].SerialNumber.Int64())
+				}
+			}()
+		}
+	}()
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(srvCert)
+	presented := func() int64 {
+		t.Helper()
+		conn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{RootCAs: roots, GetClientCertificate: c.GetClientCertificate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		var n int64
+		if _, err := fmt.Fscan(conn, &n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if got := presented(); got != 1 {
+		t.Fatalf("at start: the server saw %d, want 1", got)
+	}
+	put(t, certFile, certB)
+	put(t, keyFile, keyB)
+	if got := presented(); got != 1 {
+		t.Fatalf("before Every: the server saw %d, want the previous 1", got)
+	}
+	clk.add(Every)
+	if got := presented(); got != 2 {
+		t.Errorf("after the renewal: the server saw %d, want 2", got)
 	}
 }
 

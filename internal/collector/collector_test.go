@@ -29,6 +29,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/proof"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/server"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/store"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -38,7 +39,8 @@ type rig struct {
 	srv     *httptest.Server
 	cfg     *Config
 	logDir  string
-	dataDir string // data_dir хранилища
+	dataDir string  // data_dir хранилища
+	ca      *pki.CA // УЦ сертификатов сервера и сборщика
 }
 
 // newRig — настоящие хранилище и сервер приёма; wrap, если задан,
@@ -71,7 +73,7 @@ func newRig(t *testing.T, wrap ...func(http.Handler) http.Handler) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	tlsCfg, err := server.TLSConfig(scfg)
+	tlsCfg, err := server.TLSConfig(scfg, tlsreload.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,8 +82,7 @@ func newRig(t *testing.T, wrap ...func(http.Handler) http.Handler) *rig {
 		h = w(h)
 	}
 	hs := httptest.NewUnstartedServer(h)
-	hs.TLS = tlsCfg
-	hs.StartTLS()
+	startTLS(hs, tlsCfg)
 	t.Cleanup(hs.Close)
 
 	logDir := t.TempDir()
@@ -94,7 +95,7 @@ func newRig(t *testing.T, wrap ...func(http.Handler) http.Handler) *rig {
 	if err := cfg.validate(); err != nil {
 		t.Fatal(err)
 	}
-	return &rig{st: st, srv: hs, cfg: cfg, logDir: logDir, dataDir: scfg.DataDir}
+	return &rig{st: st, srv: hs, cfg: cfg, logDir: logDir, dataDir: scfg.DataDir, ca: ca}
 }
 
 func (r *rig) collector(t *testing.T) *Collector {

@@ -26,6 +26,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pki"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/proof"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/store"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -81,13 +82,12 @@ func setup(t *testing.T) *env {
 	t.Cleanup(func() { st.Close() })
 	s := New(cfg, st, quiet)
 
-	tlsCfg, err := TLSConfig(cfg)
+	tlsCfg, err := TLSConfig(cfg, tlsreload.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	hs := httptest.NewUnstartedServer(s.IntakeHandler())
-	hs.TLS = tlsCfg
-	hs.StartTLS()
+	startTLS(hs, tlsCfg)
 	t.Cleanup(hs.Close)
 
 	ln, err := ListenAdmin(cfg.AdminSocket)

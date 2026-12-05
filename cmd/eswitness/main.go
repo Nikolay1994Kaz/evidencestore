@@ -35,6 +35,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/cosign"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/proof"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/witness"
 )
@@ -260,6 +261,14 @@ func cmdServe(cfg *Config, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Сертификат HTTPS читается до того, как свидетель начнёт слушать;
+	// продлённый свидетель берёт без перезапуска (P-475).
+	var cert *tlsreload.Cert
+	if cfg.TLS != nil {
+		if cert, err = tlsreload.Load(cfg.TLS.Cert, cfg.TLS.Key, tlsreload.Options{Log: log}); err != nil {
+			return err // в ошибке — имена файлов
+		}
+	}
 	lock, err := witness.Lock(cfg.DataDir)
 	if err != nil {
 		return err
@@ -285,14 +294,7 @@ func cmdServe(cfg *Config, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	errc := make(chan error, 1)
-	go func() {
-		if cfg.TLS != nil {
-			srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-			errc <- srv.ServeTLS(ln, cfg.TLS.Cert, cfg.TLS.Key)
-			return
-		}
-		errc <- srv.Serve(ln)
-	}()
+	go func() { errc <- serveOn(srv, ln, cert) }()
 	log.Info("eswitness listening", "name", signer.Name, "addr", ln.Addr().String(), "logs", len(cfg.logs), "vkey", signer.Verifier().String())
 	select {
 	case <-ctx.Done():
@@ -305,4 +307,17 @@ func cmdServe(cfg *Config, stderr io.Writer) error {
 		err = nil
 	}
 	return err
+}
+
+// serveOn принимает головы на ln, пока srv не остановят: по HTTPS, если
+// есть сертификат, иначе по HTTP.
+func serveOn(srv *http.Server, ln net.Listener, cert *tlsreload.Cert) error {
+	if cert == nil {
+		return srv.Serve(ln)
+	}
+	// Пути пусты: сертификат даёт GetCertificate. С путями net/http прочёл бы
+	// файлы сам, один раз, и клиенту без имени сервера (SNI) отдавал бы
+	// прочитанное при запуске (P-475).
+	srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: cert.GetCertificate}
+	return srv.ServeTLS(ln, "", "")
 }

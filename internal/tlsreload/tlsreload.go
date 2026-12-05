@@ -1,12 +1,18 @@
-// Package tlsreload — сертификат TLS сервера из файлов PEM, который
-// подхватывает их замену без перезапуска (P-475).
+// Package tlsreload — сертификат TLS из файлов PEM, сервера или клиента,
+// который подхватывает их замену без перезапуска (P-475).
 //
 // http.Server, получив пути к файлам (ListenAndServeTLS), читает их один
 // раз, при запуске, а сертификат продлевают, часто каждые 60–90 дней: без
 // перезапуска сервер отдавал бы старый, пока тот не истечёт. Здесь сервер
 // берёт сертификат у Cert.GetCertificate, а ListenAndServeTLS зовётся с
 // пустыми путями: с путями net/http прочёл бы файлы сам и клиенту без имени
-// сервера (SNI) отдавал бы прочитанное при запуске.
+// сервера (SNI) отдавал бы прочитанное при запуске. Так же и в
+// tls.Config.Certificates: сертификат оттуда сервер отдаёт клиенту без SNI,
+// не спросив GetCertificate.
+//
+// Клиент берёт сертификат у Cert.GetClientCertificate. Его зовут только при
+// установке соединения: продлённый сертификат идёт с ближайшего нового,
+// а открытые прежним живут, пока их не закроет одна из сторон.
 package tlsreload
 
 import (
@@ -23,24 +29,25 @@ import (
 	"time"
 )
 
-// Every — как часто файлы сверяются с сертификатом в работе: при подключении
-// клиента, если с прошлой сверки прошло не меньше.
+// Every — как часто файлы сверяются с сертификатом в работе: при установке
+// соединения, если с прошлой сверки прошло не меньше.
 const Every = 10 * time.Second
 
 // Options — что Cert делает, кроме чтения файлов.
 type Options struct {
-	// Check — проверка замены, та же, что сервер делает при запуске (у esgate
-	// и esview: ключ не открыт всем пользователям Windows). Новая пара, её не
-	// прошедшая, в работу не идёт. При запуске её делает сам сервер, до Load.
-	// nil — без неё.
-	Check func() error
+	// Check — проверка новой пары, уже разобранной, та же, что программа
+	// делает при запуске: у esgate и esview — ключ не открыт всем
+	// пользователям Windows, у сборщика — ещё и сертификат того же
+	// источника. Пара, её не прошедшая, в работу не идёт. При запуске её
+	// делает сама программа, до Load или после. nil — без неё.
+	Check func(next *tls.Certificate) error
 	// Log — куда писать о замене и о том, почему она не принята; nil — никуда.
 	Log *slog.Logger
 	// Now — часы; nil — time.Now.
 	Now func() time.Time
 }
 
-// Cert — сертификат и ключ сервера из файлов. Подключение получает пару,
+// Cert — сертификат и ключ из файлов. Соединение получает пару,
 // прочитанную последней удачно. Не чаще раза в Every файлы читаются снова;
 // изменились — новая пара проверяется, как при запуске, и идёт в работу.
 // Файл не прочитался, ключ не от сертификата, проверка не пройдена — в работе
@@ -53,13 +60,14 @@ type Cert struct {
 
 	cur atomic.Pointer[tls.Certificate] // пара в работе
 
-	mu      sync.Mutex           // сверка: её ведёт одно подключение
+	mu      sync.Mutex           // сверка: её ведёт одно соединение
 	next    time.Time            // следующая сверка — не раньше
 	sum     [2][sha256.Size]byte // хэши файлов пары в работе
 	lastErr string               // причина последнего отказа, уже записанная; "" — отказа нет
 }
 
-// Load читает пару, как tls.LoadX509KeyPair; ошибка — сервер не запускается.
+// Load читает пару, как tls.LoadX509KeyPair; ошибка — программа не
+// запускается.
 func Load(certFile, keyFile string, opts Options) (*Cert, error) {
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.DiscardHandler)
@@ -82,15 +90,25 @@ func Load(certFile, keyFile string, opts Options) (*Cert, error) {
 	return c, nil
 }
 
-// GetCertificate — для tls.Config.GetCertificate: пара в работе, а если
-// подошёл срок сверки — сначала сверка.
+// GetCertificate — для tls.Config.GetCertificate сервера: пара в работе, а
+// если подошёл срок сверки — сначала сверка.
 func (c *Cert) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	c.sweep()
 	return c.cur.Load(), nil
 }
 
+// GetClientCertificate — для tls.Config.GetClientCertificate клиента: то
+// же, что GetCertificate.
+func (c *Cert) GetClientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+	c.sweep()
+	return c.cur.Load(), nil
+}
+
+// Current — пара в работе, без сверки.
+func (c *Cert) Current() *tls.Certificate { return c.cur.Load() }
+
 // sweep сверяет файлы с парой в работе, если подошёл срок. Сверку ведёт одно
-// подключение; пришедшие в это время её не ждут и получают пару в работе.
+// соединение; пришедшие в это время её не ждут и получают пару в работе.
 func (c *Cert) sweep() {
 	if !c.mu.TryLock() {
 		return
@@ -128,14 +146,14 @@ func (c *Cert) replace() (replaced bool, err error) {
 	if sum == c.sum {
 		return false, nil
 	}
-	if c.opts.Check != nil {
-		if err := c.opts.Check(); err != nil {
-			return false, err
-		}
-	}
 	cert, err := c.parse(certPEM, keyPEM)
 	if err != nil {
 		return false, err
+	}
+	if c.opts.Check != nil {
+		if err := c.opts.Check(cert); err != nil {
+			return false, err
+		}
 	}
 	c.cur.Store(cert)
 	c.sum = sum

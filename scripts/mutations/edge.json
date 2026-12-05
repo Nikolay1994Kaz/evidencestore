@@ -13,8 +13,8 @@
   {
    "name": "V2 клиентский сертификат не обязателен",
    "file": "internal/server/server.go",
-   "old": "\t\tClientAuth:   tls.RequireAndVerifyClientCert,",
-   "new": "\t\tClientAuth:   tls.VerifyClientCertIfGiven,"
+   "old": "\t\tClientAuth:     tls.RequireAndVerifyClientCert,",
+   "new": "\t\tClientAuth:     tls.VerifyClientCertIfGiven,"
   },
   {
    "name": "C1 место в файле не восстанавливается из буфера",

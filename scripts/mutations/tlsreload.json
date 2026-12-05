@@ -2,10 +2,13 @@
  "packages": [
   "./internal/tlsreload/",
   "./cmd/esgate/",
-  "./cmd/esview/"
+  "./cmd/esview/",
+  "./cmd/eswitness/",
+  "./internal/server/",
+  "./internal/collector/"
  ],
- "run": "^Test(LoadRefuses|RenewedPair|UnchangedFiles|BrokenRenewal|RefusedCheck|AReasonIsLogged|ConnectionsDoNotWait|ServerHandsOut|ConcurrentConnections|ServeTakesARenewed)",
- "note": "Сертификат TLS без перезапуска (P-475): internal/tlsreload и его место в esgate и esview. Передача проверки ключа (winacl.Check) в Options.Check мутацией не проверяется: под Linux winacl.Check ничего не делает.",
+ "run": "^Test(LoadRefuses|RenewedPair|UnchangedFiles|BrokenRenewal|RefusedCheck|AReasonIsLogged|ConnectionsDoNotWait|ServerHandsOut|ClientPresents|ConcurrentConnections|ServeTakesARenewed|ServeWithoutTLS|ServeRefusesAnUnreadable|IntakeTakesARenewed|CollectorTakesARenewed)",
+ "note": "Сертификат TLS без перезапуска (P-475): internal/tlsreload и его место в esgate, esview, eswitness, приёме хранилища и сборщике. Передача проверки ключа (winacl.Check) мутацией не проверяется: под Linux winacl.Check ничего не делает.",
  "mutations": [
   {
    "name": "T1 сверки нет: продлённая пара не берётся",
@@ -40,8 +43,8 @@
   {
    "name": "T6 замена без проверки",
    "file": "internal/tlsreload/tlsreload.go",
-   "old": "\t\tif err := c.opts.Check(); err != nil {",
-   "new": "\t\tif err := c.opts.Check(); err != nil && false {"
+   "old": "\t\tif err := c.opts.Check(cert); err != nil {",
+   "new": "\t\tif err := c.opts.Check(cert); err != nil && false {"
   },
   {
    "name": "T7 хэш пары в работе не обновлён: каждая сверка — замена",
@@ -74,6 +77,18 @@
    "new": "\tcase c.lastErr != \"\":\n"
   },
   {
+   "name": "T12 проверка видит пару в работе, а не новую",
+   "file": "internal/tlsreload/tlsreload.go",
+   "old": "\t\tif err := c.opts.Check(cert); err != nil {",
+   "new": "\t\tif err := c.opts.Check(c.cur.Load()); err != nil {"
+  },
+  {
+   "name": "T13 клиенту — пара без сверки",
+   "file": "internal/tlsreload/tlsreload.go",
+   "old": "func (c *Cert) GetClientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {\n\tc.sweep()\n",
+   "new": "func (c *Cert) GetClientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {\n"
+  },
+  {
    "name": "G1 esgate: пути к файлам серверу, как до P-475",
    "file": "cmd/esgate/main.go",
    "old": "\t\t\terrc <- srv.ListenAndServeTLS(\"\", \"\")",
@@ -96,6 +111,54 @@
    "file": "cmd/esview/main.go",
    "old": "\t\ttc.GetCertificate = cert.GetCertificate",
    "new": "\t\t_ = cert"
+  },
+  {
+   "name": "W1 eswitness: пара, прочитанная при запуске, как до P-475",
+   "file": "cmd/eswitness/main.go",
+   "old": "\tsrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: cert.GetCertificate}",
+   "new": "\tsrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{*cert.Current()}}"
+  },
+  {
+   "name": "W2 eswitness: без tls в конфигурации — не HTTP",
+   "file": "cmd/eswitness/main.go",
+   "old": "\tif cert == nil {\n\t\treturn srv.Serve(ln)",
+   "new": "\tif false {\n\t\treturn srv.Serve(ln)"
+  },
+  {
+   "name": "W3 eswitness: сертификат не читается при запуске — приём по HTTP",
+   "file": "cmd/eswitness/main.go",
+   "old": "\tif cfg.TLS != nil {\n\t\tif cert, err = tlsreload.Load(",
+   "new": "\tif false {\n\t\tif cert, err = tlsreload.Load("
+  },
+  {
+   "name": "S1 приём: пара, прочитанная при запуске, как до P-475",
+   "file": "internal/server/server.go",
+   "old": "\t\tGetCertificate: cert.GetCertificate,",
+   "new": "\t\tCertificates:   []tls.Certificate{*cert.Current()},"
+  },
+  {
+   "name": "C1 сборщик: пара, прочитанная при запуске, как до P-475",
+   "file": "internal/collector/collector.go",
+   "old": "GetClientCertificate: cert.GetClientCertificate}",
+   "new": "Certificates: []tls.Certificate{*cert.Current()}}"
+  },
+  {
+   "name": "C2 сборщик: замена без проверки",
+   "file": "internal/collector/collector.go",
+   "old": "\t\tCheck: c.renewed,\n",
+   "new": ""
+  },
+  {
+   "name": "C3 сборщик: сертификат другого источника принят",
+   "file": "internal/collector/collector.go",
+   "old": "\tif name := leaf.Subject.CommonName; name != c.source {",
+   "new": "\tif name := leaf.Subject.CommonName; false && name != c.source {"
+  },
+  {
+   "name": "C4 сборщик: сертификат по часам хоста, а не по своим",
+   "file": "internal/collector/collector.go",
+   "old": "\t\tNow:   func() time.Time { return c.wall() },\n",
+   "new": ""
   }
  ]
 }

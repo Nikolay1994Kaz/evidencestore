@@ -338,7 +338,7 @@ func main() {
 	var cert *tlsreload.Cert
 	if cfg.TLSCert != "" {
 		cert, err = tlsreload.Load(cfg.TLSCert, cfg.TLSKey, tlsreload.Options{
-			Check: func() error { return winacl.Check(cfg.TLSKey, tlsKeyWhy) },
+			Check: func(*tls.Certificate) error { return winacl.Check(cfg.TLSKey, tlsKeyWhy) },
 			Log:   log,
 		})
 		fail(err)
