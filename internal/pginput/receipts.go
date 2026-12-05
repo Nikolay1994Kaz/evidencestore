@@ -1287,9 +1287,12 @@ func (r *receipts) recorded(id, xid string) bool {
 	if err != nil {
 		return false
 	}
-	e, found, err := pgtap.LookupTail(filepath.Join(filepath.Dir(r.state), pgtap.IndexFile), uint32(n), recordedSpan)
+	e, found, err := lookupTail(filepath.Join(filepath.Dir(r.state), pgtap.IndexFile), uint32(n), recordedSpan)
 	return err == nil && found && e.Action != nil && e.Action.ID == id
 }
+
+// lookupTail — поиск в хвосте справочника; тесты считают обращения к нему.
+var lookupTail = pgtap.LookupTail
 
 // recordedSpan — сколько последних байт справочника смотрит recorded: там
 // транзакции последних часов, а действие, чей исход пришёл сейчас, — среди

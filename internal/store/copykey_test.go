@@ -296,3 +296,16 @@ func TestInitRefusesWithCopyKeyInBackup(t *testing.T) {
 		t.Fatalf("init при ключе копии в резерве: %v", err)
 	}
 }
+
+// Самый большой кусок копии вместе с шифрованием — вдвое меньше предела ответа
+// транспорта: подъём не откажется от куска, который хранилище само записало
+// (P-469). Поднимут предел куска — тест напомнит о пределе транспорта.
+func TestLargestCopyChunkFitsTheTransportLimit(t *testing.T) {
+	sealed, err := sealCopy(make([]byte, copyKeyLen), "evidence/seg_00000000000000000001.log/0-16777216", make([]byte, replicaChunk))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if 2*len(sealed) > ship.MaxObject {
+		t.Fatalf("a chunk of the copy is %d bytes, the transport reads answers up to %d", len(sealed), ship.MaxObject)
+	}
+}

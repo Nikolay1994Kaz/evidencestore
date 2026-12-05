@@ -1,0 +1,182 @@
+{
+ "packages": [
+  "./internal/pgundo/",
+  "./internal/gateway/",
+  "./internal/ship/",
+  "./internal/store/",
+  "./internal/mcpserver/",
+  "./internal/pginput/"
+ ],
+ "run": "^Test(Fetch|Again|LockFile|S3Remote_AnswerLimit|LargestCopyChunk|Actions|Unreadable|R1Rev8CopiedOutcome)",
+ "note": "Пределы и ошибки, которых раньше не было (P-464, P-467…P-470): срок команды хранилища у отката, повтор замка после сигнала, предел ответа S3, список действий esmcp без всего файла в памяти и с ошибкой чтения, счёт обращений к справочнику вместо секунд. Мутанты срока команды идут до минуты каждый: тест ждёт настоящую повисшую команду.",
+ "mutations": [
+  {
+   "name": "B1 команда хранилища без срока (P-467)",
+   "file": "internal/pgundo/fetch.go",
+   "old": "\tctx, cancel := context.WithTimeout(context.Background(), limit)",
+   "new": "\tctx, cancel := context.WithTimeout(context.Background(), 1000*limit)"
+  },
+  {
+   "name": "B2 потомка убитой команды ждут, сколько он живёт",
+   "file": "internal/pgundo/fetch.go",
+   "old": "\tcmd.WaitDelay = time.Second",
+   "new": "\tcmd.WaitDelay = 0"
+  },
+  {
+   "name": "B3 успех команды, чей потомок держит вывод, — отказ",
+   "file": "internal/pgundo/fetch.go",
+   "old": "\tif err == nil || errors.Is(err, exec.ErrWaitDelay) {",
+   "new": "\tif err == nil {"
+  },
+  {
+   "name": "B4 повисшую команду зовут снова до конца ожидания",
+   "file": "internal/pgundo/fetch.go",
+   "old": "\t\t\tif errors.Is(err, errHung) || time.Now().After(deadline) {",
+   "new": "\t\t\tif time.Now().After(deadline) {"
+  },
+  {
+   "name": "B5 повисшая команда метки не мешает",
+   "file": "internal/pgundo/fetch.go",
+   "old": "\t\t\t\tif err = f.run(f.Stamp); !errors.Is(err, errHung) {",
+   "new": "\t\t\t\tif err = f.run(f.Stamp); true {"
+  },
+  {
+   "name": "B6 остановленная по сроку команда — обычный отказ",
+   "file": "internal/pgundo/fetch.go",
+   "old": "\tif ctx.Err() != nil {\n\t\treturn fmt.Errorf(\"%s: %w (the limit is %s)\"",
+   "new": "\tif false {\n\t\treturn fmt.Errorf(\"%s: %w (the limit is %s)\""
+  },
+  {
+   "name": "B7 свой срок команды не действует: всегда минута",
+   "file": "internal/pgundo/fetch.go",
+   "old": "\tif limit == 0 {\n\t\tlimit = commandLimit",
+   "new": "\tif true {\n\t\tlimit = commandLimit"
+  },
+  {
+   "name": "B8 прерванный сигналом замок не повторяется (P-468)",
+   "file": "internal/gateway/journal_unix.go",
+   "old": "\t\tif err := call(); err != unix.EINTR {",
+   "new": "\t\tif err := call(); true {"
+  },
+  {
+   "name": "B9 повторяется любой отказ замка",
+   "file": "internal/gateway/journal_unix.go",
+   "old": "\t\tif err := call(); err != unix.EINTR {",
+   "new": "\t\tif err := call(); err == nil {"
+  },
+  {
+   "name": "B10 ответ S3 читается в память весь (P-469)",
+   "file": "internal/ship/remote.go",
+   "old": "\tb, err := io.ReadAll(io.LimitReader(r, limit+1))",
+   "new": "\tb, err := io.ReadAll(r)"
+  },
+  {
+   "name": "B11 ответ длиннее предела — его начало, а не ошибка",
+   "file": "internal/ship/remote.go",
+   "old": "\tif int64(len(b)) > limit {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "B12 ответ длиннее предела молча обрезан до предела",
+   "file": "internal/ship/remote.go",
+   "old": "\tb, err := io.ReadAll(io.LimitReader(r, limit+1))",
+   "new": "\tb, err := io.ReadAll(io.LimitReader(r, limit))"
+  },
+  {
+   "name": "B13 клиент S3 открывается без предела ответа",
+   "file": "internal/ship/s3_remote.go",
+   "old": "\t\tlimit:        MaxObject,",
+   "new": "\t\tlimit:        1 << 62,"
+  },
+  {
+   "name": "B14 ответ без конца дочитывается ради соединения",
+   "file": "internal/ship/s3_remote.go",
+   "old": "\tio.Copy(io.Discard, io.LimitReader(resp.Body, drainMax))",
+   "new": "\tio.Copy(io.Discard, resp.Body)"
+  },
+  {
+   "name": "B15 предел ответа меньше куска копии",
+   "file": "internal/ship/remote.go",
+   "old": "const MaxObject = 64 << 20",
+   "new": "const MaxObject = 16 << 20"
+  },
+  {
+   "name": "B16 объект S3 читается без предела, листинг — с пределом",
+   "file": "internal/ship/s3_remote.go",
+   "old": "\tbody, err := readLimited(resp.Body, s.limit)\n\tif err != nil {\n\t\treturn nil, fmt.Errorf(\"ship: read %s: %w\", key, err)",
+   "new": "\tbody, err := readLimited(resp.Body, 1<<62)\n\tif err != nil {\n\t\treturn nil, fmt.Errorf(\"ship: read %s: %w\", key, err)"
+  },
+  {
+   "name": "B17 листинг S3 читается без предела",
+   "file": "internal/ship/s3_remote.go",
+   "old": "\t\tbody, rerr := readLimited(resp.Body, s.limit)",
+   "new": "\t\tbody, rerr := readLimited(resp.Body, 1<<62)"
+  },
+  {
+   "name": "B18 файл квитанций не открылся — действия молча из памяти (P-470)",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tif errors.Is(err, os.ErrNotExist) {\n\t\treturn false, nil\n\t}\n\tif err == nil {\n\t\tdefer f.Close()",
+   "new": "\tif err != nil {\n\t\treturn false, nil\n\t}\n\tif err == nil {\n\t\tdefer f.Close()"
+  },
+  {
+   "name": "B19 ошибка чтения файла квитанций проглочена (P-470)",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\t\t_, err = readLines(f, 0, fi.Size(), func(line []byte, _ int64, long bool) {",
+   "new": "\t\t\t_, _ = readLines(f, 0, fi.Size(), func(line []byte, _ int64, long bool) {"
+  },
+  {
+   "name": "B20 квитанции другого агента — свои",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\t\t\tif rc, _, ok := s.own(line); ok && rc.Agent == s.cfg.Agent {",
+   "new": "\t\t\t\tif rc, _, ok := s.own(line); ok {"
+  },
+  {
+   "name": "B21 список действий держит все действия файла",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\t\tif len(out) == n {\n\t\t\t\tcopy(out, out[1:])",
+   "new": "\t\t\tif false {\n\t\t\t\tcopy(out, out[1:])"
+  },
+  {
+   "name": "B22 исход самого раннего из последних действий не виден",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\tif at := i - (len(first) - len(out)); at >= 0 {",
+   "new": "\t\tif at := i - (len(first) - len(out)); at > 0 {"
+  },
+  {
+   "name": "B23 исход ложится не на место своего действия",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\tif at := i - (len(first) - len(out)); at >= 0 {",
+   "new": "\t\tif at := i; at >= 0 && at < len(out) {"
+  },
+  {
+   "name": "B24 поздняя квитанция давнего действия ставит его в конец списка",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\ti, seen := first[rc.ActionID]\n\t\tif !seen {",
+   "new": "\t\ti, seen := first[rc.ActionID]\n\t\tif !seen || i < len(first)-len(out) {"
+  },
+  {
+   "name": "B25 для отката берётся первая квитанция действия, а не последняя",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tfile, err := s.history(func(rc Receipt) {\n\t\tif rc.ActionID == id {",
+   "new": "\tfile, err := s.history(func(rc Receipt) {\n\t\tif rc.ActionID == id && target == nil {"
+  },
+  {
+   "name": "B26 без файла квитанций список действий не обрезан до просимого",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\tif len(out) > n {\n\t\t\tout = out[len(out)-n:]",
+   "new": "\t\tif false {\n\t\t\tout = out[len(out)-n:]"
+  },
+  {
+   "name": "B27 без файла квитанций действие для отката не ищется в памяти",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tif !file {\n\t\tfor _, rc := range s.recent {",
+   "new": "\tif !file && false {\n\t\tfor _, rc := range s.recent {"
+  },
+  {
+   "name": "B28 копия строки исхода — каждый раз поиск в справочнике (P-464)",
+   "file": "internal/pginput/receipts.go",
+   "old": "\t\tif r.isHandled(rc) {\n\t\t\tbreak\n\t\t}\n\t\tif end <= rf.migrate {",
+   "new": "\t\tif false {\n\t\t\tbreak\n\t\t}\n\t\tif end <= rf.migrate {"
+  }
+ ]
+}

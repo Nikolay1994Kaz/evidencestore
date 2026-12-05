@@ -90,11 +90,22 @@ func joinKey(parts ...string) string {
 	return b.String()
 }
 
-// readAll — io.ReadAll с оборачиванием ошибки ключом (диагностика оператору).
-func readAll(r io.Reader, key string) ([]byte, error) {
-	b, err := io.ReadAll(r)
+// MaxObject — предел ответа S3 в байтах: объект и страница листинга. Куски
+// копии хранилище пишет до 16 МиБ (store.replicaChunk, с шифрованием — на
+// десятки байт больше), страница листинга — тысяча ключей. Ответ без предела
+// читался в память целиком, сколько бы ни прислал тот, кто отвечает за бакет
+// (P-469).
+const MaxObject = 64 << 20
+
+// readLimited читает ответ целиком, но не больше limit байт: ответ длиннее —
+// ошибка, а не его начало (обрезанный кусок копии — другой кусок).
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("ship: read %s: %w", key, err)
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("the answer is longer than the limit of %d bytes", limit)
 	}
 	return b, nil
 }

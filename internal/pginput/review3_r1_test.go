@@ -150,12 +150,24 @@ func TestR1Rev8CopiedOutcomeScansTheIndexEachTime(t *testing.T) {
 	n := 200
 	f.Write(bytes.Repeat(append(bytes.TrimRight(done, "\n"), '\n'), n))
 	f.Close()
+	// Считаются обращения к справочнику, а не время: предел в секунду на
+	// занятой машине (-race, соседние пакеты) срабатывал и без ошибки в коде
+	// (P-464).
+	scans := 0
+	lookupTail = func(path string, xid uint32, span int64) (pgtap.IndexEntry, bool, error) {
+		scans++
+		return pgtap.LookupTail(path, xid, span)
+	}
+	defer func() { lookupTail = pgtap.LookupTail }()
 	start := time.Now()
 	g.r.poll()
 	took := time.Since(start)
-	t.Logf("%d copies (%d bytes) of one outcome line: poll took %v (index %d MB), alerts %q", n, n*len(done), took, idx.Len()>>20, g.kinds())
-	if took > time.Second {
-		t.Errorf("reading %d copied lines took %v: a full scan of the index per copy, in the stream path", n, took)
+	t.Logf("%d copies (%d bytes) of one outcome line: poll took %v and looked into the index %d times (index %d MB), alerts %q", n, n*len(done), took, scans, idx.Len()>>20, g.kinds())
+	if scans > 1 {
+		t.Errorf("reading %d copied lines looked into the index %d times: a scan of the index per copy, in the stream path", n, scans)
+	}
+	if len(g.alerts) != 0 {
+		t.Errorf("copies of an outcome whose transaction is in the index raised %s", g.kinds())
 	}
 }
 

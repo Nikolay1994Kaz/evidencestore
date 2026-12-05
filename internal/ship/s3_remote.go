@@ -40,6 +40,7 @@ type s3Remote struct {
 	accessKey    string
 	secretKey    string
 	sessionToken string
+	limit        int64 // предел ответа: MaxObject
 }
 
 func newS3Remote(u *url.URL) (*s3Remote, error) { return newS3RemoteWith(u, defaultCreds) }
@@ -86,6 +87,7 @@ func newS3RemoteWith(u *url.URL, creds credsFunc) (*s3Remote, error) {
 		accessKey:    access,
 		secretKey:    secret,
 		sessionToken: token,
+		limit:        MaxObject,
 	}, nil
 }
 
@@ -118,7 +120,12 @@ func (s *s3Remote) Get(ctx context.Context, key string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("ship: s3 get %s: %s", key, httpError(resp))
 	}
-	return readAll(resp.Body, key)
+	// Ошибка чтения называет ключ: это диагностика оператору.
+	body, err := readLimited(resp.Body, s.limit)
+	if err != nil {
+		return nil, fmt.Errorf("ship: read %s: %w", key, err)
+	}
+	return body, nil
 }
 
 // listBucketResult — нужное подмножество ответа ListObjectsV2.
@@ -145,13 +152,15 @@ func (s *s3Remote) List(ctx context.Context, prefix string) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("ship: s3 list %s: %w", prefix, err)
 		}
-		body, rerr := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			msg := httpError(resp)
+			drainClose(resp)
+			return nil, fmt.Errorf("ship: s3 list %s: %s", prefix, msg)
+		}
+		body, rerr := readLimited(resp.Body, s.limit)
 		drainClose(resp)
 		if rerr != nil {
 			return nil, fmt.Errorf("ship: s3 list %s: %w", prefix, rerr)
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("ship: s3 list %s: HTTP %d: %s", prefix, resp.StatusCode, truncate(body))
 		}
 		var result listBucketResult
 		if err := xml.Unmarshal(body, &result); err != nil {
@@ -316,11 +325,15 @@ func hmacSHA256(key []byte, msg string) []byte {
 }
 
 // drainClose дочитывает и закрывает body — обязательное условие переиспользования
-// keep-alive соединения http.Client.
+// keep-alive соединения http.Client. Дочитывает не больше drainMax: за ответом
+// без конца соединение не держат, оно просто закрывается.
 func drainClose(resp *http.Response) {
-	io.Copy(io.Discard, resp.Body)
+	io.Copy(io.Discard, io.LimitReader(resp.Body, drainMax))
 	resp.Body.Close()
 }
+
+// drainMax — сколько непрочитанного ответа дочитывается ради соединения.
+const drainMax = 64 << 10
 
 func httpError(resp *http.Response) string {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
