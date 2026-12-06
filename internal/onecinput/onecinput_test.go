@@ -779,6 +779,9 @@ func restartAnywhere(t *testing.T, seed uint64) {
 	}
 	got := map[string]string{}
 	for _, e := range k.events(t) {
+		if e.Type != TypeEvent {
+			t.Logf("seed %d: %s at %s@%d: %q", seed, e.Type, e.File, e.Offset, e.Raw)
+		}
 		key := e.File + "@" + e.Comment
 		if _, dup := got[key]; dup {
 			t.Fatalf("seed %d: %s came twice", seed, key)
@@ -804,6 +807,11 @@ func restartAnywhere(t *testing.T, seed uint64) {
 		}
 	}
 	if len(got) != len(want)-countOpen(want) {
+		for key, o := range got {
+			if _, ok := want[key]; !ok {
+				t.Logf("seed %d: unexpected %s (%s)", seed, key, o)
+			}
+		}
 		t.Fatalf("seed %d: %d came, %d expected", seed, len(got), len(want)-countOpen(want))
 	}
 }
@@ -905,5 +913,102 @@ func TestRecordAppendedJustBeforeTheSwitch(t *testing.T) {
 	read(t, s)
 	if evs := k.events(t); len(k.gaps) != 0 || len(evs) != 2 || evs[1].Comment != "late" {
 		t.Fatalf("gaps %v, events %+v", k.gaps, evs)
+	}
+}
+
+// Скорость разбора: журнал из 100 000 записей (треть — транзакции по три
+// записи), один проход; и проход до места после перезапуска.
+func BenchmarkRead(b *testing.B) {
+	t := &testing.T{}
+	j := newJournal(t)
+	var sb strings.Builder
+	sb.WriteString(j.read())
+	n := 0
+	for i := 0; n < 100_000; i++ {
+		recs := []string{rec(i%3600, "N", "0", 6, fmt.Sprintf("event %d", i))}
+		if i%3 == 0 {
+			id := fmt.Sprintf("%x", 0x1000+i)
+			recs = []string{rec(i%3600, "C", id, 1, ""), rec(i%3600, "U", id, 2, "change"), rec(i%3600, "C", id, 3, "")}
+		}
+		for _, r := range recs {
+			if n > 0 {
+				sb.WriteString(",\r\n")
+			}
+			sb.WriteString(r)
+			n++
+		}
+	}
+	j.write(j.file, sb.String())
+	b.SetBytes(int64(sb.Len()))
+	b.ResetTimer()
+	for b.Loop() {
+		state := b.TempDir()
+		s, _ := New(Config{Dir: j.dir, Zone: "UTC", FromStart: true, StateDir: state}, nil)
+		k := &sink{}
+		s.Open(0, k)
+		if _, err := s.Read(); err != nil {
+			b.Fatal(err)
+		}
+		if len(k.bodies) != n+1 {
+			b.Fatalf("%d bodies", len(k.bodies))
+		}
+		s2, _ := New(Config{Dir: j.dir, Zone: "UTC", FromStart: true, StateDir: state}, nil)
+		s2.Open(k.last(), &sink{})
+		if _, err := s2.Read(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// Правка, пока сборщик стоял, в последних байтах прочитанного (хвост
+// последней записи) и в тексте, похожем на начало записи, но не в начале
+// строки: отпечаток её видит.
+func TestDigestSeesEveryByte(t *testing.T) {
+	for _, c := range []struct{ name, from, to string }{
+		{"the tail of the last record", "0,0,0,1,0,\r\n{0}\r\n}", "0,0,0,2,0,\r\n{0}\r\n}"},
+		{"a record start inside a comment", "x{20261202120000,U,y", "x{20261202120000,C,y"},
+	} {
+		j := newJournal(t)
+		state := t.TempDir()
+		s, k := newSource(t, j.dir, state, true)
+		open(t, s, k, 0)
+		j.add(rec(1, "N", "0", 6, "x{20261202120000,U,y"), rec(2, "N", "0", 6, "last"))
+		read(t, s)
+		text := j.read()
+		at := strings.LastIndex(text, c.from)
+		j.write(j.file, text[:at]+c.to+text[at+len(c.from):])
+		s2, k2 := newSource(t, j.dir, state, true)
+		open(t, s2, k2, k.last())
+		read(t, s2)
+		if len(k2.gaps) != 1 {
+			t.Fatalf("%s: gaps %v", c.name, k2.gaps)
+		}
+	}
+}
+
+// Открытое вытолкнули (open) из-за записей транзакции, которая потом
+// кончилась; перезапуск: проход до места идёт с начала файла, а не с первой
+// записи открытых — иначе вытолкнутое ушло бы ещё раз.
+func TestRestartAfterSpill(t *testing.T) {
+	saved := maxHeldRecords
+	maxHeldRecords = 3
+	t.Cleanup(func() { maxHeldRecords = saved })
+	j := newJournal(t)
+	state := t.TempDir()
+	s, k := newSource(t, j.dir, state, true)
+	open(t, s, k, 0)
+	j.add(rec(1, "U", "aa", 1, "A1"), rec(2, "U", "bb", 1, "B1"), rec(3, "U", "aa", 2, "A2"), rec(4, "U", "bb", 2, "B2"),
+		rec(5, "C", "aa", 3, "A3"), rec(6, "U", "bb", 2, "B3"))
+	read(t, s)
+	s2, k2 := newSource(t, j.dir, state, true)
+	open(t, s2, k2, k.last())
+	j.add(rec(7, "C", "bb", 3, "B4"))
+	read(t, s2)
+	var got []string
+	for _, e := range k2.events(t) {
+		got = append(got, e.Comment+":"+e.Transaction.Outcome)
+	}
+	if strings.Join(got, ",") != "B4:committed" {
+		t.Fatalf("after the restart: %v", got)
 	}
 }

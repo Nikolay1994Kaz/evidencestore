@@ -24,10 +24,9 @@ const maxDepth = 256
 // errFormat — байты не в формате журнала.
 var errFormat = errors.New("not the 1C event log format")
 
-// value — значение журнала: строка (s; quoted — была в кавычках) или список.
+// value — значение журнала: строка (в кавычках или голый токен) или список.
 type value struct {
 	s      string
-	quoted bool
 	list   []value
 	isList bool
 }
@@ -108,7 +107,9 @@ func parse(b []byte, i, depth int) (value, int, bool, error) {
 	}
 	switch b[i] {
 	case '{':
-		v := value{isList: true}
+		// Запись верхнего уровня — около двадцати полей, вложенные — по
+		// нескольку: место сразу, без перекладывания при росте.
+		v := value{isList: true, list: make([]value, 0, listCap(depth))}
 		i++
 		for {
 			i = skipSpace(b, i)
@@ -137,6 +138,9 @@ func parse(b []byte, i, depth int) (value, int, bool, error) {
 	case '"':
 		var s []byte
 		j := i + 1
+		if k := bytes.IndexByte(b[j:], '"'); k >= 0 && j+k+1 < len(b) && b[j+k+1] != '"' {
+			return value{s: string(b[j : j+k])}, j + k + 1, true, nil
+		}
 		for {
 			k := bytes.IndexByte(b[j:], '"')
 			if k < 0 {
@@ -154,7 +158,7 @@ func parse(b []byte, i, depth int) (value, int, bool, error) {
 				j = k + 2
 				continue
 			}
-			return value{s: string(s), quoted: true}, k + 1, true, nil
+			return value{s: string(s)}, k + 1, true, nil
 		}
 	case '}', ',':
 		return value{}, i, false, fmt.Errorf("%w: %q where a value should be", errFormat, b[i])
@@ -168,6 +172,13 @@ func parse(b []byte, i, depth int) (value, int, bool, error) {
 		}
 		return value{s: string(bytes.TrimSpace(b[i:j]))}, j, true, nil
 	}
+}
+
+func listCap(depth int) int {
+	if depth == 0 {
+		return 20
+	}
+	return 4
 }
 
 func skipSpace(b []byte, i int) int {
@@ -208,16 +219,36 @@ func resync(b []byte, i int) int {
 	}
 }
 
+// hashNormalized пишет в h запись без буквы статуса (как normalize), без
+// копии записи.
+func hashNormalized(h interface{ Write([]byte) (int, error) }, raw []byte) {
+	if k := statusAt(raw); k >= 0 {
+		h.Write(raw[:k])
+		h.Write([]byte{'?'})
+		h.Write(raw[k+1:])
+		return
+	}
+	h.Write(raw)
+}
+
+// statusAt — где в записи буква статуса транзакции; -1 — её нет.
+func statusAt(raw []byte) int {
+	if k := bytes.IndexByte(raw, ','); k >= 0 && k+1 < len(raw) {
+		switch raw[k+1] {
+		case 'N', 'U', 'C', 'R':
+			return k + 1
+		}
+	}
+	return -1
+}
+
 // normalize — запись без буквы статуса транзакции: 1С правит её на месте,
 // когда транзакция кончается (U → C или R), и отпечаток прочитанного от этой
 // правки не меняется. Буква — сразу за первой запятой.
 func normalize(raw []byte) []byte {
 	out := bytes.Clone(raw)
-	if k := bytes.IndexByte(out, ','); k >= 0 && k+1 < len(out) {
-		switch out[k+1] {
-		case 'N', 'U', 'C', 'R':
-			out[k+1] = '?'
-		}
+	if k := statusAt(out); k >= 0 {
+		out[k] = '?'
 	}
 	return out
 }

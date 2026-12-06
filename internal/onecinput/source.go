@@ -35,12 +35,10 @@ package onecinput
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -80,6 +78,10 @@ type Config struct {
 	// WriteJSON пишет файл состояния атомарно и сбрасывает на диск (сборщик
 	// даёт свою, с write-through под Windows); nil — простая запись.
 	WriteJSON func(path string, v any) error `json:"-"`
+	// Open открывает файл журнала на чтение (сборщик даёт свою: под Windows —
+	// с FILE_SHARE_DELETE, чтобы 1С могла сократить журнал, пока его
+	// читают); nil — os.Open.
+	Open func(path string) (*os.File, error) `json:"-"`
 	// Quiet — сколько файл должен молчать, чтобы при более новом файле счесть
 	// его дочитанным. 0 — 10 с.
 	Quiet time.Duration `json:"-"`
@@ -92,6 +94,10 @@ const DefaultActionEvent = "Улики.Действие"
 
 // StateFile — файл состояния входа в StateDir.
 const StateFile = "onec.json"
+
+// stateVersion — версия onec.json: 2 — отпечаток по байтам (digest.go) и
+// откуда начинать проход до места.
+const stateVersion = 2
 
 // Validate проверяет настройки.
 func (c *Config) Validate() error {
@@ -177,6 +183,7 @@ type held struct {
 // tx — открытая транзакция.
 type tx struct {
 	key, id string
+	first   int64     // место первой записи в файле
 	last    time.Time // время журнала её последней записи
 	recs    []held
 	size    int
@@ -191,7 +198,7 @@ type file struct {
 	off    int64 // конец последней разобранной записи (или заголовка)
 	head   bool  // заголовок разобран
 	log    string
-	sum    hash.Hash // отпечаток [0, off)
+	sum    *masker  // отпечаток [0, off) (digest.go)
 	anchor int64     // начало последней разобранной записи; -1 — записей нет
 	asum   [32]byte  // её отпечаток
 	size   int64
@@ -199,10 +206,16 @@ type file struct {
 	mtime  time.Time
 }
 
-// stateEntry — отпечаток прочитанного до места cursor.
+// stateEntry — отпечаток прочитанного до места cursor и откуда автомату
+// начинать проход до этого места после перезапуска.
 type stateEntry struct {
 	Cursor uint64 `json:"cursor"`
 	Digest string `json:"digest"`
+	// From — первая запись транзакций, открытых на месте (место — если
+	// открытых нет): записи до неё на состояние автомата на месте не влияют.
+	// -1 — в файле до места выталкивали открытое (open): автомат — с начала
+	// файла.
+	From int64 `json:"from"`
 }
 
 type state struct {
@@ -220,8 +233,10 @@ type Source struct {
 	dict *dict
 	cur  *file
 	// replay — проход файла до места после перезапуска: отданное не уходит
-	// второй раз.
-	replay  bool
+	// второй раз; noHash — байты прохода уже в отпечатке.
+	replay, noHash bool
+	// spilledFile — в текущем файле открытое выталкивали (open).
+	spilledFile bool
 	txs     []*tx // открытые транзакции по порядку первой записи
 	byKey   map[string]*tx
 	nHeld   int
@@ -265,6 +280,9 @@ func New(cfg Config, log *slog.Logger) (*Source, error) {
 	if cfg.MaxBody == 0 {
 		cfg.MaxBody = evidence.MaxBodyLen
 	}
+	if cfg.Open == nil {
+		cfg.Open = os.Open
+	}
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
@@ -272,7 +290,7 @@ func New(cfg Config, log *slog.Logger) (*Source, error) {
 	if hold == 0 {
 		hold = time.Hour
 	}
-	return &Source{cfg: cfg, log: log, loc: loc, hold: hold, dict: newDict(cfg.Dir),
+	return &Source{cfg: cfg, log: log, loc: loc, hold: hold, dict: newDict(cfg.Dir, cfg.Open),
 		byKey: map[string]*tx{}, warned: map[string]bool{}, now: time.Now}, nil
 }
 
@@ -337,16 +355,22 @@ func (s *Source) resolve(files []file) error {
 	return nil
 }
 
-// resume проходит текущий файл от начала до места off молча и сверяет
-// отпечаток с onec.json.
+// resume встаёт на место off текущего файла: сверяет отпечаток прочитанного
+// с onec.json и восстанавливает открытые транзакции — проходом автомата
+// молча. Есть запись onec.json ровно для этого места — отпечаток считается
+// одним проходом по байтам, а автомат идёт только с первой записи открытых
+// транзакций (stateEntry.From); нет — автомат идёт с начала файла.
 func (s *Source) resume(off int64) error {
+	if e := s.entryFor(s.pending); e != nil && e.From >= 0 && e.From <= off && off > 0 {
+		return s.resumeFrom(off, *e)
+	}
 	want, at := s.digestAt(s.cur.code, off)
 	s.replay = true
 	defer func() { s.replay = false }()
 	var got string
 	check := func(f *file) {
 		if at >= 0 && f.off == at && got == "" {
-			got = hex.EncodeToString(f.sum.Sum(nil))
+			got = hex.EncodeToString(f.sum.Sum())
 		}
 	}
 	if at == 0 {
@@ -362,6 +386,55 @@ func (s *Source) resume(off int64) error {
 		s.log.Warn("no digest of the 1C event log up to the collector's position: whether it was changed while the collector was down cannot be checked", "file", s.cur.name, "offset", off)
 	case got != want:
 		return s.rewritten(fmt.Sprintf("the 1C event log file %s was changed before the position the collector had read up to (%d) while the collector was down", s.cur.name, at))
+	}
+	return nil
+}
+
+// resumeFrom — resume по записи onec.json для этого места.
+func (s *Source) resumeFrom(off int64, e stateEntry) error {
+	f := s.cur
+	fh, err := s.cfg.Open(filepath.Join(s.cfg.Dir, f.name))
+	if err != nil {
+		return err // проход повторится
+	}
+	defer fh.Close()
+	fi, err := fh.Stat()
+	if err != nil {
+		return err
+	}
+	if fi.Size() < off {
+		return s.rewritten(fmt.Sprintf("the 1C event log file %s is shorter (%d bytes) than what the collector had read (%d) when it stopped: it was cut or rewritten", f.name, fi.Size(), off))
+	}
+	m := newMasker()
+	log := ""
+	start := 0
+	buf := make([]byte, min(int64(window), off))
+	for pos := int64(0); pos < off; {
+		n := min(int64(len(buf)), off-pos)
+		if _, err := fh.ReadAt(buf[:n], pos); err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if pos == 0 {
+			var ok bool
+			if log, start, ok, err = parseHeader(buf[:n]); err != nil || !ok {
+				return s.rewritten(fmt.Sprintf("the 1C event log file %s no longer begins with the header the collector read", f.name))
+			}
+		}
+		m.Write(buf[:n])
+		pos += n
+	}
+	if hex.EncodeToString(m.Sum()) != e.Digest {
+		return s.rewritten(fmt.Sprintf("the 1C event log file %s was changed before the position the collector had read up to (%d) while the collector was down", f.name, off))
+	}
+	f.sum, f.log, f.head = m, log, true
+	f.off = max(e.From, int64(start))
+	s.replay, s.noHash = true, true
+	defer func() { s.replay, s.noHash = false, false }()
+	if _, err := s.advance(off, nil); err != nil {
+		return err
+	}
+	if s.cur == f && f.off != off {
+		return s.rewritten(fmt.Sprintf("the 1C event log file %s no longer has a record ending where the collector stopped (%d; it reads up to %d)", f.name, off, f.off))
 	}
 	return nil
 }
@@ -382,9 +455,9 @@ func (s *Source) rewritten(why string) error {
 
 // start делает f текущим файлом: с начала, автомат пустой.
 func (s *Source) start(f file) {
-	f.off, f.head, f.anchor, f.sum = 0, false, -1, sha256.New()
+	f.off, f.head, f.anchor, f.sum = 0, false, -1, newMasker()
 	f.grown = s.now()
-	s.cur, s.lastCode = &f, f.code
+	s.cur, s.lastCode, s.spilledFile = &f, f.code, false
 }
 
 func nameOf(code uint64) string {
@@ -590,7 +663,7 @@ func (s *Source) dropAll() {
 func (s *Source) advance(stop int64, at func(*file)) (progress bool, err error) {
 	f := s.cur
 	path := filepath.Join(s.cfg.Dir, f.name)
-	fh, err := os.Open(path)
+	fh, err := s.cfg.Open(path)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			s.warn("open", "a 1C event log file cannot be opened", "file", path, "err", err)
@@ -669,6 +742,14 @@ func (s *Source) intact(fh *os.File, size int64) (bool, string) {
 func (s *Source) records(buf []byte, stop int64, at func(*file)) (used int, err error) {
 	f := s.cur
 	i := 0
+	// Якорь — последняя разобранная запись: её отпечаток считается один раз,
+	// когда разбор буфера кончился (и на ошибке тоже).
+	last, lastEnd := -1, -1
+	defer func() {
+		if last >= 0 && s.cur == f {
+			f.anchor, f.asum = f.off-int64(lastEnd-last), sha256.Sum256(normalize(buf[last:lastEnd]))
+		}
+	}()
 	if !f.head {
 		log, start, ok, err := parseHeader(buf)
 		if err != nil {
@@ -678,7 +759,9 @@ func (s *Source) records(buf []byte, stop int64, at func(*file)) (used int, err 
 			return 0, nil
 		}
 		f.log, f.head = log, true
-		f.sum.Write(buf[:start])
+		if !s.noHash {
+			f.sum.Write(buf[:start])
+		}
 		f.off += int64(start)
 		i = start
 		if at != nil {
@@ -736,12 +819,10 @@ func (s *Source) records(buf []byte, stop int64, at func(*file)) (used int, err 
 		if err := s.take(off, raw, v); err != nil {
 			return i, err
 		}
-		norm := normalize(raw)
-		var n [8]byte
-		binary.BigEndian.PutUint64(n[:], uint64(off))
-		f.sum.Write(n[:])
-		f.sum.Write(norm)
-		f.anchor, f.asum = off, sha256.Sum256(norm)
+		if !s.noHash {
+			f.sum.Write(buf[i:next])
+		}
+		last, lastEnd = j, next
 		f.off = base + int64(next)
 		i = next
 		if at != nil {
@@ -814,7 +895,7 @@ func (s *Source) take(off int64, raw []byte, v value) error {
 			// прошлом файле).
 			return s.ready(h, &Tx{ID: txID(v.field(fTx)), Outcome: end}, s.actionOf(v))
 		}
-		x = &tx{key: key, id: txID(v.field(fTx))}
+		x = &tx{key: key, id: txID(v.field(fTx)), first: off}
 		s.byKey[key] = x
 		s.txs = append(s.txs, x)
 	}
@@ -847,6 +928,7 @@ func (s *Source) take(off int64, raw []byte, v value) error {
 			s.release(o, OutcomeOpen)
 			o.spilled = true
 		}
+		s.spilledFile = true
 	}
 	return nil
 }
@@ -990,9 +1072,7 @@ func (s *Source) flush(cursor uint64) error {
 	if len(s.out) == 0 {
 		return nil
 	}
-	if s.cur.sum != nil {
-		s.remember(cursor, hex.EncodeToString(s.cur.sum.Sum(nil)))
-	}
+	s.remember(cursor, hex.EncodeToString(s.cur.sum.Sum()), s.from())
 	if _, err := s.sink.Emit(s.out, cursor); err != nil {
 		return err
 	}
@@ -1003,11 +1083,12 @@ func (s *Source) flush(cursor uint64) error {
 
 // remember — отпечаток прочитанного до места cursor (в onec.json при
 // сохранении).
-func (s *Source) remember(cursor uint64, digest string) {
+func (s *Source) remember(cursor uint64, digest string, from int64) {
+	e := stateEntry{Cursor: cursor, Digest: digest, From: from}
 	if n := len(s.st.Entries); n > 0 && s.st.Entries[n-1].Cursor == cursor {
-		s.st.Entries[n-1].Digest = digest
+		s.st.Entries[n-1] = e
 	} else {
-		s.st.Entries = append(s.st.Entries, stateEntry{Cursor: cursor, Digest: digest})
+		s.st.Entries = append(s.st.Entries, e)
 	}
 	if len(s.st.Entries) > keepStates {
 		s.st.Entries = s.st.Entries[len(s.st.Entries)-keepStates:]
@@ -1028,6 +1109,28 @@ func (s *Source) digestAt(code uint64, off int64) (digest string, at int64) {
 	return digest, at
 }
 
+// from — откуда автомату начинать проход до текущего места (stateEntry.From).
+func (s *Source) from() int64 {
+	if s.spilledFile {
+		return -1
+	}
+	from := s.cur.off
+	for _, x := range s.txs {
+		from = min(from, x.first)
+	}
+	return from
+}
+
+// entryFor — запись onec.json ровно для места cursor; nil — нет.
+func (s *Source) entryFor(cursor uint64) *stateEntry {
+	for i := range s.st.Entries {
+		if s.st.Entries[i].Cursor == cursor {
+			return &s.st.Entries[i]
+		}
+	}
+	return nil
+}
+
 func (s *Source) statePath() string { return filepath.Join(s.cfg.StateDir, StateFile) }
 
 func (s *Source) loadState() error {
@@ -1041,6 +1144,9 @@ func (s *Source) loadState() error {
 	if err := json.Unmarshal(data, &s.st); err != nil {
 		return fmt.Errorf("onec: %s: %w", s.statePath(), err)
 	}
+	if s.st.Version != stateVersion {
+		s.st = state{}
+	}
 	return nil
 }
 
@@ -1048,7 +1154,7 @@ func (s *Source) saveState() error {
 	if !s.stateDirty {
 		return nil
 	}
-	s.st.Version = 1
+	s.st.Version = stateVersion
 	write := s.cfg.WriteJSON
 	if write == nil {
 		write = func(path string, v any) error {

@@ -35,20 +35,21 @@ type named struct{ name, id string }
 
 type dict struct {
 	path string
+	open func(string) (*os.File, error)
 	log  string // номер журнала из заголовка
 	off  int64  // прочитано до (конец последней целой строки)
 	size int64
 	m    map[string]map[string]named // вид → номер → имя
 }
 
-func newDict(dir string) *dict {
-	return &dict{path: filepath.Join(dir, DictFile), m: map[string]map[string]named{}}
+func newDict(dir string, open func(string) (*os.File, error)) *dict {
+	return &dict{path: filepath.Join(dir, DictFile), open: open, m: map[string]map[string]named{}}
 }
 
 // refresh дочитывает словарь. Файл стал короче или у него другой номер
 // журнала — журнал завели заново: словарь читается с начала.
 func (d *dict) refresh() error {
-	f, err := os.Open(d.path)
+	f, err := d.open(d.path)
 	if err != nil {
 		return err
 	}

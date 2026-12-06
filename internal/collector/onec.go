@@ -32,6 +32,6 @@ func (c *Config) onecValidate() error {
 
 func newOnec(cfg *Config, log *slog.Logger) (input.Input, error) {
 	oc := *cfg.Onec
-	oc.WriteJSON = writeJSON
+	oc.WriteJSON, oc.Open = writeJSON, openLog
 	return onecinput.New(oc, log)
 }

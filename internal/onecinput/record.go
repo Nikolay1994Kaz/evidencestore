@@ -128,8 +128,30 @@ func localTime(s string, loc *time.Location) (time.Time, bool) {
 	if len(s) != 14 {
 		return time.Time{}, false
 	}
-	t, err := time.ParseInLocation("20060102150405", s, loc)
-	return t, err == nil
+	var d [14]int
+	for i := range 14 {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return time.Time{}, false
+		}
+		d[i] = int(c - '0')
+	}
+	num := func(from, n int) int {
+		v := 0
+		for _, x := range d[from : from+n] {
+			v = v*10 + x
+		}
+		return v
+	}
+	y, mo, day, h, mi, sec := num(0, 4), num(4, 2), num(6, 2), num(8, 2), num(10, 2), num(12, 2)
+	if mo < 1 || mo > 12 || day < 1 || day > 31 || h > 23 || mi > 59 || sec > 59 {
+		return time.Time{}, false
+	}
+	t := time.Date(y, time.Month(mo), day, h, mi, sec, 0, loc)
+	if t.Day() != day { // 31 февраля
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 // level — важность по-английски.
