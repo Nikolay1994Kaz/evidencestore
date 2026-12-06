@@ -164,12 +164,13 @@ type Config struct {
 	Version        string // версия программы для serverInfo
 }
 
-// Receipt — квитанция одного действия.
+// Receipt — квитанция одного действия: общие поля тела (gateway.Action) и
+// поля PostgreSQL рядом с ними, в том же объекте JSON. Свой у PostgreSQL
+// исход (и причина) — escaped: SQL агента сам закрыл транзакцию сервера, и
+// что он изменил после этого, могло зафиксироваться мимо пределов. Исход с
+// причиной role пишет и чтение — query, undo_preview (P-522).
 type Receipt struct {
-	ActionID string `json:"action_id"`
-	Time     string `json:"time"`
-	Agent    string `json:"agent"`
-	Tool     string `json:"tool"`
+	gateway.Action
 	// SQL — команды действия, через ";\n" для чтения; Statements — они же по
 	// одной, когда их больше одной.
 	SQL        string   `json:"sql"`
@@ -177,7 +178,6 @@ type Receipt struct {
 	// SQLSHA256 — у квитанции исхода, в которую текст SQL не поместился:
 	// его SHA-256, а текст — в намерении того же действия (R2-4).
 	SQLSHA256 string `json:"sql_sha256,omitempty"`
-	Reason    string `json:"reason,omitempty"`
 	// XID — номер транзакции, 32 бита, как в журнале базы и хранилище;
 	// FullXID — он же с эпохой (xid8): различает номера, занятые заново.
 	XID     string `json:"xid,omitempty"`
@@ -192,25 +192,8 @@ type Receipt struct {
 	// сборщик отличает по ней намерение новой основной от намерения прежней —
 	// запуск у реплики старый.
 	DBTimeline string `json:"db_timeline,omitempty"`
-	// Outcome — committed, failed, refused (остановлено пределом), escaped
-	// (SQL агента сам закрыл транзакцию сервера: что он изменил после этого,
-	// могло зафиксироваться мимо пределов) или unknown (связь оборвалась на
-	// COMMIT: зафиксировано ли, неизвестно). У намерения — pending: исхода
-	// ещё нет; без квитанции исхода (сервер упал между ними) так и остаётся.
-	Outcome string   `json:"outcome"`
-	Tags    []string `json:"tags,omitempty"`
-	Rows    int      `json:"rows,omitempty"` // изменений строк (считается, когда задан предел)
-	// Cause — почему действие остановлено сервером: row-limit, window-rows,
-	// rate (отказы), timeout (запрос отменён по времени), escaped или unknown
-	// (обрыв на COMMIT), role (роль сервера не своя: вызов не пошёл; такой
-	// исход пишет и чтение — query, undo_preview, P-522).
-	Cause string `json:"cause,omitempty"`
-	// Alerted — об этом отказе за частоту или по роли людям ушла тревога (об
-	// остальных в ту же минуту — нет).
-	Alerted bool            `json:"alerted,omitempty"`
-	Error   string          `json:"error,omitempty"`
-	Undoes  string          `json:"undoes,omitempty"` // у отката: какое действие он возвращает
-	Client  json.RawMessage `json:"client,omitempty"`
+	// Tags — что сделала каждая команда действия (теги ответа базы).
+	Tags []string `json:"tags,omitempty"`
 	// Info — подробности отказа для тревоги людям (предел, окно, таймаут):
 	// в теле квитанции исхода — рядом с полями выше. По ним сборщик поднимает
 	// тревогу (pginput, receipts.go).
@@ -792,8 +775,8 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 			return "", fmt.Errorf("the undo of action %s did not run: %w", actionID, err)
 		}
 		defer unlock()
-		rc = Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "undo_apply",
-			Reason: reason, Undoes: actionID, Client: s.client, Outcome: "failed"}
+		rc = Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "undo_apply",
+			Reason: reason, Undoes: actionID, Client: s.client, Outcome: "failed"}}
 		if err := s.throttle(&rc); err != nil {
 			rc.Error = err.Error()
 			s.keep(rc)
@@ -832,8 +815,8 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 	if err := s.fresh(); err != nil {
 		if errors.Is(err, ErrSharedRole) {
 			if !apply { // сверка — чтение: своей квитанции у неё нет
-				rc = Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "undo_preview",
-					Reason: reason, Undoes: actionID, Client: s.client}
+				rc = Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "undo_preview",
+					Reason: reason, Undoes: actionID, Client: s.client}}
 			}
 			s.keepRefusedRole(rc, err)
 		}
@@ -1099,8 +1082,8 @@ func statements(sql string, list []string) ([]string, error) {
 func (s *Server) query(sql string) (string, error) {
 	if err := s.fresh(); err != nil {
 		if errors.Is(err, ErrSharedRole) {
-			s.keepRefusedRole(Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "query",
-				SQL: sql, Client: s.client}, err)
+			s.keepRefusedRole(Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "query", Client: s.client},
+				SQL: sql}, err)
 		}
 		return "", err
 	}
@@ -1153,8 +1136,8 @@ func (s *Server) query(sql string) (string, error) {
 }
 
 func (s *Server) execute(stmts []string, reason string) (string, error) {
-	rc := Receipt{ActionID: s.newID(), Agent: s.cfg.Agent, Tool: "execute",
-		SQL: strings.Join(stmts, ";\n"), Reason: reason, Client: s.client, Outcome: "failed"}
+	rc := Receipt{Action: gateway.Action{ActionID: s.newID(), Agent: s.cfg.Agent, Tool: "execute", Reason: reason, Client: s.client, Outcome: "failed"},
+		SQL: strings.Join(stmts, ";\n")}
 	if len(stmts) > 1 {
 		rc.Statements = stmts
 	}
@@ -1482,8 +1465,8 @@ func (s *Server) leftReadOnly(res []pgwire.Result) bool {
 // escapedQuery — чтение вышло из своей транзакции: квитанция (это уже не
 // чтение) и тревога, как у действия.
 func (s *Server) escapedQuery(sql string) error {
-	rc := Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "query",
-		SQL: sql, Client: s.client}
+	rc := Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "query", Client: s.client},
+		SQL: sql}
 	err := s.escaped(&rc)
 	rc.Error = err.Error()
 	if werr := s.keep(rc); werr != nil {

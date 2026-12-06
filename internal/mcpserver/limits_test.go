@@ -309,8 +309,8 @@ func TestRoleRefusalIsLoggedAndAlerted(t *testing.T) {
 	}}
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
 	now := time.Now()
-	appendReceipt(t, path, Receipt{ActionID: "a-1", Time: now.Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'b'", XID: "751", Outcome: "committed"})
+	appendReceipt(t, path, Receipt{Action: gateway.Action{ActionID: "a-1", Time: now.Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: "751"})
 	s := serverOn(t, db, path, func(c *Config) { c.ActionsPerMinute = 2 })
 	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
 	n := 0
@@ -407,8 +407,8 @@ func TestCommitOfAnUndoThatIsNeverAnsweredIsUnknown(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
 	s := serverOn(t, db, path, func(c *Config) { c.ReplyTimeout = 40 * time.Millisecond })
 	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
-	appendReceipt(t, path, Receipt{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'b'", XID: "751", Outcome: "committed"})
+	appendReceipt(t, path, Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: "751"})
 	s.newID = func() string { return "u-1" }
 	start := time.Now()
 	out, isErr := callText(t, s, "undo_apply", `{"action_id":"a-1"}`)
@@ -643,8 +643,8 @@ func TestLedgerReadsOnlyWhatTheWindowNeeds(t *testing.T) {
 	var buf bytes.Buffer
 	signer, _ := gateway.NewSigner(testKey, "esmcp", nil)
 	line := func(at time.Time, agent, outcome, cause string, rows int) {
-		buf.Write(signedLine(t, signer, Receipt{ActionID: "x", Time: at.Format(time.RFC3339Nano), Agent: agent, Tool: "execute",
-			SQL: strings.Repeat("update t set v = 1; ", 20), Outcome: outcome, Cause: cause, Rows: rows}))
+		buf.Write(signedLine(t, signer, Receipt{Action: gateway.Action{ActionID: "x", Time: at.Format(time.RFC3339Nano), Agent: agent, Tool: "execute", Outcome: outcome, Cause: cause, Rows: rows},
+			SQL: strings.Repeat("update t set v = 1; ", 20)}))
 	}
 	for i := 0; i < 3000; i++ { // больше мегабайта старых квитанций
 		line(now.Add(-48*time.Hour).Add(time.Duration(i)*time.Second), "support-bot", "committed", "", 1000)
@@ -721,8 +721,8 @@ func TestLedgerCountsAReceiptCaughtMidWrite(t *testing.T) {
 	// Другой сеанс этого агента дописывает квитанцию о действии в 40 строк;
 	// этот читает, когда в файле лишь её начало.
 	signer, _ := gateway.NewSigner(testKey, "esmcp", nil)
-	line := signedLine(t, signer, Receipt{ActionID: "a-x", Time: now.Add(-time.Second).Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'x' WHERE id <= 40", Outcome: "committed", Rows: 40, XID: "900"})
+	line := signedLine(t, signer, Receipt{Action: gateway.Action{ActionID: "a-x", Time: now.Add(-time.Second).Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: 40},
+		SQL: "UPDATE accounts SET note = 'x' WHERE id <= 40", XID: "900"})
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)

@@ -168,7 +168,7 @@ func TestPendingActionCanBeUndone(t *testing.T) {
 	s := serverOn(t, db, path, nil)
 	if _, err := gateway.Append(path, testKey, "esmcp", gateway.Draft{Action: "a-1", Step: alert.StepIntent,
 		Refs: []gateway.Ref{{Source: "postgres", Subject: "751"}},
-		Body: bodyOf(Receipt{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", XID: "751", Outcome: OutcomePending})}); err != nil {
+		Body: bodyOf(Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: OutcomePending}, XID: "751"})}); err != nil {
 		t.Fatal(err)
 	}
 	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
@@ -189,8 +189,8 @@ func TestForeignReceiptsAreNotOwn(t *testing.T) {
 	}
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
 	forger, _ := gateway.NewSigner(other, "esmcp", nil)
-	line := signedLine(t, forger, Receipt{ActionID: "forged-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET balance = 0", XID: "751", Outcome: "committed", Rows: 49})
+	line := signedLine(t, forger, Receipt{Action: gateway.Action{ActionID: "forged-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: 49},
+		SQL: "UPDATE accounts SET balance = 0", XID: "751"})
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -308,7 +308,7 @@ func TestIntentWithoutOutcomeCountsAtWorst(t *testing.T) {
 	s := serverOn(t, &fakeDB{}, path, func(c *Config) {
 		c.RowLimit, c.WindowRows, c.Window, c.ActionsPerMinute = 40, 50, 10*time.Minute, 30
 	})
-	rc := Receipt{ActionID: "a-1", Time: now.UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", XID: "751", Outcome: OutcomePending}
+	rc := Receipt{Action: gateway.Action{ActionID: "a-1", Time: now.UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: OutcomePending}, XID: "751"}
 	if _, err := gateway.Append(path, testKey, "esmcp", gateway.Draft{Time: now, Action: "a-1", Step: alert.StepIntent, Body: bodyOf(rc)}); err != nil {
 		t.Fatal(err)
 	}

@@ -1089,6 +1089,26 @@ func (r *receipts) save() error {
 	return writeFile(r.state, json.RawMessage(data))
 }
 
+// receiptBody — то, что сборщик берёт из тела квитанции шлюза: общие поля
+// (gateway.Action — те же, что пишет сервер MCP), подробности отказа для
+// тревоги и поля PostgreSQL. Раньше — безымянная структура в line со своим
+// описанием общих полей.
+type receiptBody struct {
+	// Общие поля: кто, что, чем кончилось (исход — у step outcome).
+	gateway.Action
+	// Подробности отказа (у сервера MCP — Receipt.Info).
+	Limit      int    `json:"limit"`
+	WindowRows int    `json:"window_rows"`
+	Window     string `json:"window"`
+	Actions    int    `json:"actions"`
+	Timeout    string `json:"timeout"`
+	// Поля PostgreSQL.
+	XID        string `json:"xid"`
+	XID8       string `json:"xid8"`
+	DBStarted  string `json:"db_started"`
+	DBTimeline string `json:"db_timeline"`
+}
+
 // line разбирает одну квитанцию файла rf; end — место файла сразу за ней;
 // строка без подписи ключом шлюза — в bad.
 func (r *receipts) line(rf *receiptFile, line []byte, end int64, bad *unsigned) error {
@@ -1124,27 +1144,7 @@ func (r *receipts) line(rf *receiptFile, line []byte, end int64, bad *unsigned) 
 	if err := r.link(rf, rc, key); err != nil {
 		return err
 	}
-	var body struct {
-		Agent  string `json:"agent"`
-		Tool   string `json:"tool"`
-		Reason string `json:"reason"`
-		Undoes string `json:"undoes"`
-		// Исход (step outcome).
-		Outcome    string `json:"outcome"`
-		Cause      string `json:"cause"`
-		Rows       int    `json:"rows"`
-		Limit      int    `json:"limit"`
-		WindowRows int    `json:"window_rows"`
-		Window     string `json:"window"`
-		Actions    int    `json:"actions"`
-		Timeout    string `json:"timeout"`
-		XID        string `json:"xid"`
-		XID8       string `json:"xid8"`
-		DBStarted  string `json:"db_started"`
-		DBTimeline string `json:"db_timeline"`
-		Alerted    bool   `json:"alerted"`
-		Error      string `json:"error"`
-	}
+	var body receiptBody
 	json.Unmarshal(rc.Body, &body)
 	act := pgtap.Intent{ID: rc.Action, Gateway: rc.Gateway, Seq: rc.Seq, Hash: rc.Hash, Step: rc.Step, Time: rc.Time.UTC().Format(time.RFC3339Nano),
 		Agent: alert.Field(body.Agent), Tool: alert.Field(body.Tool), Reason: cut(body.Reason, maxReason), Undoes: alert.Field(body.Undoes)}

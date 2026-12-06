@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
@@ -68,8 +69,8 @@ func TestUndoTakesOnlyItsOwnActionsAndTheirTransactions(t *testing.T) {
 		t.Fatalf("%v %s", isErr, out)
 	}
 	// Номер с эпохой в квитанции: хранилище знает младшие 32 бита.
-	appendReceipt(t, path, Receipt{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'b'", XID: fmt.Sprint(uint64(1)<<32 + 751), Outcome: "committed"})
+	appendReceipt(t, path, Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: fmt.Sprint(uint64(1)<<32 + 751)})
 	if out, isErr := callText(t, s, "undo_preview", `{"action_id":"a-1"}`); isErr || !strings.Contains(out, `"to_apply":2`) || fetched[len(fetched)-1] != 751 {
 		t.Fatalf("%v %s %v", isErr, out, fetched)
 	}
@@ -101,8 +102,8 @@ func TestUndoIsAnActionUnderTheLimits(t *testing.T) {
 	path = filepath.Join(t.TempDir(), "receipts.jsonl")
 	s = serverOn(t, &fakeDB{answers: undoAnswers}, path, func(c *Config) { c.RowLimit = 1 })
 	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
-	appendReceipt(t, path, Receipt{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'b'", XID: "751", Outcome: "committed"})
+	appendReceipt(t, path, Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: "751"})
 	if out, isErr := callText(t, s, "undo_apply", `{"action_id":"a-1"}`); !isErr || !strings.Contains(out, "it would change 2 rows, and one action may change at most 1") {
 		t.Fatalf("%v %s", isErr, out)
 	}
@@ -219,7 +220,7 @@ func TestTornReceiptDoesNotHideTheNext(t *testing.T) {
 	if _, rows, _, err := s.usage(time.Now(), ""); err != nil || rows != 0 {
 		t.Fatal(rows, err)
 	}
-	torn, _ := json.Marshal(Receipt{ActionID: "a-torn", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: 5})
+	torn, _ := json.Marshal(Receipt{Action: gateway.Action{ActionID: "a-torn", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: 5}})
 	f.Write(torn[:len(torn)/2])
 	if _, _, _, err := s.usage(time.Now(), ""); err != nil {
 		t.Fatal(err)
@@ -306,8 +307,8 @@ func TestLostCommitOfAnUndoIsUnknown(t *testing.T) {
 	db := &fakeDB{answers: undoAnswers}
 	s := serverOn(t, db, path, func(c *Config) { c.WindowRows, c.Window = 3, time.Hour })
 	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
-	appendReceipt(t, path, Receipt{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'b'", XID: "751", Outcome: "committed"})
+	appendReceipt(t, path, Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: "751"})
 	db.fail = map[string]error{"COMMIT": io.ErrUnexpectedEOF}
 	out, isErr := callText(t, s, "undo_apply", `{"action_id":"a-1"}`)
 	if !isErr || !strings.Contains(out, "the undo may have been committed") {
@@ -362,8 +363,8 @@ func TestUndoRowsWithoutStatistics(t *testing.T) {
 	db := &fakeDB{answers: undoAnswers, noStats: true}
 	s := serverOn(t, db, path, func(c *Config) { c.WindowRows, c.Window = 10, time.Hour })
 	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
-	appendReceipt(t, path, Receipt{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'b'", XID: "751", Outcome: "committed"})
+	appendReceipt(t, path, Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: "751"})
 	if out, isErr := callText(t, s, "undo_apply", `{"action_id":"a-1"}`); isErr {
 		t.Fatal(out)
 	}

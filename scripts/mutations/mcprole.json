@@ -51,8 +51,8 @@
   {
    "name": "R8 у отказанного чтения квитанции нет",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "if errors.Is(err, ErrSharedRole) {\n\t\t\ts.keepRefusedRole(Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: \"query\",",
-   "new": "if false {\n\t\t\ts.keepRefusedRole(Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: \"query\","
+   "old": "if errors.Is(err, ErrSharedRole) {\n\t\t\ts.keepRefusedRole(Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: \"query\",",
+   "new": "if false {\n\t\t\ts.keepRefusedRole(Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: \"query\","
   },
   {
    "name": "R9 у отката, не пошедшего по роли, квитанции нет",
@@ -123,8 +123,8 @@
   {
    "name": "C5 сборщик: ошибка из квитанции не читается",
    "file": "internal/pginput/receipts.go",
-   "old": "\t\tError      string `json:\"error\"`",
-   "new": "\t\tError      string `json:\"-\"`"
+   "old": "body.Timeout, body.XID, body.Error, body.Alerted)",
+   "new": "body.Timeout, body.XID, \"\", body.Alerted)"
   }
  ]
 }
