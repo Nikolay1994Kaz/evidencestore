@@ -47,8 +47,8 @@ jobs:
       - run: >-
           GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/escollect &&
           GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/escollect &&
-          GOOS=windows GOARCH=amd64 go vet ./internal/collector/ ./cmd/escollect/ &&
-          GOOS=darwin GOARCH=arm64 go vet ./internal/collector/ ./cmd/escollect/
+          GOOS=windows GOARCH=amd64 go vet ./internal/collector/ ./internal/onecinput/ ./cmd/escollect/ &&
+          GOOS=darwin GOARCH=arm64 go vet ./internal/collector/ ./internal/onecinput/ ./cmd/escollect/
 
   # Известные уязвимости Go и зависимостей, до которых код дотягивается
   # (govulncheck смотрит вызовы, а не список модулей). Go — тот, что назван в
@@ -97,6 +97,8 @@ jobs:
       - if: runner.os == 'Windows'
         run: go test -count=1 -v -run '^TestWindows' ./internal/collector/
       - run: go test -count=1 -timeout 30m ./internal/collector/
+      # Вход «onec»: журнал 1С бывает и на Windows-сервере 1С.
+      - run: go test -count=1 ./internal/onecinput/
       # Буфер сборщика — evlog: под Windows он переименовывает по-своему.
       - run: go test -count=1 ./internal/evlog/
 

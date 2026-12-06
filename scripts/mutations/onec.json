@@ -1,0 +1,266 @@
+{
+ "packages": [
+  "./internal/onecinput/"
+ ],
+ "note": "Вход «onec» — журнал регистрации 1С (DECISIONS п. 74): автомат транзакций, место и проход до места, отпечаток прочитанного (digest.go) и быстрый перезапуск по onec.json, якорь и размер, переход к новому файлу, ожидание словаря, разбор формата, словарь, тело записи. Не вошли, потому что равносильны: «место дочитан без следующего файла» (dropAll в resolve — открытые транзакции файла уже ушли при переходе), пояс машины вместо пояса журнала в take (время там — только для hold_for, сдвиг одинаков у всех записей), недописанный голый токен как целый (он всегда внутри списка, и недописан тогда весь список). Склейка со сборщиком (internal/collector/onec.go) — в его тестах TestOnec*, не здесь: набор гоняет только пакет входа, все его тесты.",
+ "mutations": [
+  {
+   "name": "E1 буква статуса не убирается из якоря",
+   "file": "internal/onecinput/parse.go",
+   "old": "\t\tout[k] = '?'",
+   "new": "\t\t_ = out[k]"
+  },
+  {
+   "name": "E2 проход до места после перезапуска отдаёт записи второй раз",
+   "file": "internal/onecinput/source.go",
+   "old": "\tif s.replay {\n\t\treturn nil\n\t}\n\te := s.event(h, t, action)",
+   "new": "\tif false && s.replay {\n\t\treturn nil\n\t}\n\te := s.event(h, t, action)"
+  },
+  {
+   "name": "E3 при переходе к новому файлу открытые транзакции не уходят (unfinished)",
+   "file": "internal/onecinput/source.go",
+   "old": "\tfor _, x := range s.txs {\n\t\ts.release(x, OutcomeUnfinished)\n\t}\n\ts.dropAll()",
+   "new": "\ts.dropAll()"
+  },
+  {
+   "name": "E4 отпечаток прочитанного не сверяется (проход с начала файла)",
+   "file": "internal/onecinput/source.go",
+   "old": "\tcase got != want:",
+   "new": "\tcase false && got != want:"
+  },
+  {
+   "name": "E5 транзакции без записей дольше hold_for не уходят",
+   "file": "internal/onecinput/source.go",
+   "old": "\ts.expire(t)\n\th := held{",
+   "new": "\th := held{"
+  },
+  {
+   "name": "E6 открытое не выталкивается при пределе",
+   "file": "internal/onecinput/source.go",
+   "old": "\tif s.nHeld > maxHeldRecords || s.szHeld > maxHeldBytes {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "E7 недописанный хвост при переходе — без пропуска",
+   "file": "internal/onecinput/source.go",
+   "old": "err == nil && fi.Size() > s.cur.off {",
+   "new": "err == nil && false {"
+  },
+  {
+   "name": "E8 hold_for на час дольше",
+   "file": "internal/onecinput/source.go",
+   "old": "t.Sub(x.last) > s.hold {",
+   "new": "t.Sub(x.last) > s.hold+time.Hour {"
+  },
+  {
+   "name": "E9 запись не ждёт словаря",
+   "file": "internal/onecinput/source.go",
+   "old": "\t\t\tif wait, err := s.knownEvent(v); err != nil {",
+   "new": "\t\t\tif wait, err := false, error(nil); err != nil {"
+  },
+  {
+   "name": "E10 записи вытолкнутой транзакции снова держатся",
+   "file": "internal/onecinput/source.go",
+   "old": "\tif x.spilled {\n\t\treturn s.ready(h, &Tx{ID: x.id, Outcome: OutcomeOpen}, x.action)\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "E11 без последнего прохода перед переходом",
+   "file": "internal/onecinput/source.go",
+   "old": "\ts.noWait = true\n\t_, err := s.advance(-1, nil)\n",
+   "new": "\ts.noWait = true\n\tvar err error\n"
+  },
+  {
+   "name": "E12 якорь не сверяется",
+   "file": "internal/onecinput/source.go",
+   "old": "\tif sha256.Sum256(normalize(buf)) != f.asum {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "E13 размер файла не сверяется",
+   "file": "internal/onecinput/source.go",
+   "old": "\tif size < f.off {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "E14 первый файл после пустого каталога — не с начала",
+   "file": "internal/onecinput/source.go",
+   "old": "\t\t\t\t\ts.emptyAtStart = true",
+   "new": "\t\t\t\t\t_ = 0"
+  },
+  {
+   "name": "E15 последний проход перед переходом ждёт словаря",
+   "file": "internal/onecinput/source.go",
+   "old": "\ts.noWait = true\n\t_, err := s.advance(-1, nil)\n",
+   "new": "\ts.noWait = wait\n\t_, err := s.advance(-1, nil)\n"
+  },
+  {
+   "name": "E16 escollect -once ждёт словаря",
+   "file": "internal/onecinput/source.go",
+   "old": "\ts.noWait = all\n",
+   "new": "\ts.noWait = false\n"
+  },
+  {
+   "name": "E17 noWait не действует",
+   "file": "internal/onecinput/source.go",
+   "old": "\tif !s.noWait {\n",
+   "new": "\tif true {\n"
+  },
+  {
+   "name": "E18 быстрый перезапуск без прохода с последней записи (нет якоря)",
+   "file": "internal/onecinput/source.go",
+   "old": "\tif s.cur.anchor >= 0 {\n\t\tfrom = s.cur.anchor\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "E19 быстрый перезапуск без прохода автомата",
+   "file": "internal/onecinput/source.go",
+   "old": "\tf.off = max(e.From, int64(start))",
+   "new": "\tf.off = off + int64(start)*0"
+  },
+  {
+   "name": "E20 from без открытых транзакций",
+   "file": "internal/onecinput/source.go",
+   "old": "\t\tfrom = min(from, x.first)",
+   "new": "\t\t_ = x"
+  },
+  {
+   "name": "E21 from после выталкивания — не с начала файла",
+   "file": "internal/onecinput/source.go",
+   "old": "\tif s.spilledFile {\n\t\treturn -1\n\t}\n\tfrom := s.cur.off",
+   "new": "\tfrom := s.cur.off"
+  },
+  {
+   "name": "E22 быстрый перезапуск без сверки отпечатка",
+   "file": "internal/onecinput/source.go",
+   "old": "\tif hex.EncodeToString(m.Sum()) != e.Digest {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "E23 в отпечаток — запись без разделителя перед ней",
+   "file": "internal/onecinput/source.go",
+   "old": "\t\t\tf.sum.Write(buf[i:next])",
+   "new": "\t\t\tf.sum.Write(buf[j:next])"
+  },
+  {
+   "name": "E24 быстрый перезапуск с места 0 (заголовок — как запись)",
+   "file": "internal/onecinput/source.go",
+   "old": "e.From <= off && off > 0 {",
+   "new": "e.From <= off {"
+  },
+  {
+   "name": "E25 место «дочитан» без признака",
+   "file": "internal/onecinput/source.go",
+   "old": "\tif done {\n\t\tc |= doneBit\n\t}",
+   "new": "\t_ = done"
+  },
+  {
+   "name": "E26 транзакция — любая запись, и {0,0}",
+   "file": "internal/onecinput/record.go",
+   "old": "!(v.list[0].s == \"0\" && v.list[1].s == \"0\")",
+   "new": "true"
+  },
+  {
+   "name": "E27 исход — от буквы, а не от записи конца (Rollback как Commit)",
+   "file": "internal/onecinput/source.go",
+   "old": "\tcase eventRollback:\n\t\tend = OutcomeRolledBack",
+   "new": "\tcase eventRollback:\n\t\tend = OutcomeCommitted"
+  },
+  {
+   "name": "E28 метка действия — у одной записи, не у всей транзакции",
+   "file": "internal/onecinput/source.go",
+   "old": "\t\ts.release(x, end)\n\t\tif err := s.ready(h, &Tx{ID: x.id, Outcome: end}, x.action); err != nil {",
+   "new": "\t\tx.action = \"\"\n\t\ts.release(x, end)\n\t\tif err := s.ready(h, &Tx{ID: x.id, Outcome: end}, x.action); err != nil {"
+  },
+  {
+   "name": "E29 ключ транзакции без соединения",
+   "file": "internal/onecinput/source.go",
+   "old": "\tkey := txID(v.field(fTx)) + \"/\" + v.field(fConnection).str()",
+   "new": "\tkey := txID(v.field(fTx))"
+  },
+  {
+   "name": "D1 отпечаток без замены буквы",
+   "file": "internal/onecinput/digest.go",
+   "old": "\t\t\t\tbuf[i+16] = '?'",
+   "new": "\t\t\t\t_ = 0"
+  },
+  {
+   "name": "D2 отпечаток без проверки начала строки",
+   "file": "internal/onecinput/digest.go",
+   "old": "\t\tif prev == '\\n' && recordStart(buf, i)",
+   "new": "\t\tif _ = prev; recordStart(buf, i)"
+  },
+  {
+   "name": "D3 Sum без хвоста",
+   "file": "internal/onecinput/digest.go",
+   "old": "\tc.Write(m.carry)",
+   "new": "\t_ = c"
+  },
+  {
+   "name": "P1 удвоенная кавычка не схлопывается",
+   "file": "internal/onecinput/parse.go",
+   "old": "\t\t\t\ts = append(s, '\"')",
+   "new": "\t\t\t\ts = append(s, '\"', '\"')"
+  },
+  {
+   "name": "P2 быстрый путь строки — и с удвоенной кавычкой",
+   "file": "internal/onecinput/parse.go",
+   "old": "j+k+1 < len(b) && b[j+k+1] != '\"' {",
+   "new": "j+k+1 < len(b) {"
+  },
+  {
+   "name": "P4 resync без проверки времени",
+   "file": "internal/onecinput/parse.go",
+   "old": "\t\tif recordStart(b, i) {\n\t\t\treturn i\n\t\t}",
+   "new": "\t\tif b[i] == '{' {\n\t\t\treturn i\n\t\t}"
+  },
+  {
+   "name": "W1 пустое имя объекта метаданных затирает известное",
+   "file": "internal/onecinput/dict.go",
+   "old": "ok && e.name == \"\" && old.name != \"\" {",
+   "new": "ok && e.name == \"\" && old.name != \"\" && false {"
+  },
+  {
+   "name": "W2 словарь, ставший короче, не читается заново",
+   "file": "internal/onecinput/dict.go",
+   "old": "\tif fi.Size() < d.off {\n\t\td.reset()\n\t}",
+   "new": "\tif fi.Size() < d.off {\n\t}"
+  },
+  {
+   "name": "W3 словарь не дочитывается при неизвестном номере",
+   "file": "internal/onecinput/source.go",
+   "old": "\tif err := s.dict.refresh(); err != nil && !errors.Is(err, fs.ErrNotExist) {\n\t\ts.warn(\"dict\", \"the dictionary of the 1C event log cannot be read\", \"file\", s.dict.path, \"err\", err)\n\t}\n\tif _, ok := s.dict.lookup(kindEvent, n); ok {",
+   "new": "\tif _, ok := s.dict.lookup(kindEvent, n); ok {"
+  },
+  {
+   "name": "R1 время без проверки 31 февраля",
+   "file": "internal/onecinput/record.go",
+   "old": "\tif t.Day() != day { // 31 февраля",
+   "new": "\tif false { // 31 февраля"
+  },
+  {
+   "name": "R2 ссылка: части UUID не переставляются",
+   "file": "internal/onecinput/record.go",
+   "old": "\"ref\": c + \"-\" + b[4:8] + \"-\" + b[0:4] + \"-\" + a[0:4] + \"-\" + a[4:16]}",
+   "new": "\"ref\": a + b + c}"
+  },
+  {
+   "name": "R3 число — без проверки грамматики JSON",
+   "file": "internal/onecinput/record.go",
+   "old": "!arg.isList && number.MatchString(arg.s) {",
+   "new": "!arg.isList {"
+  },
+  {
+   "name": "R4 кусок режется посреди символа UTF-8",
+   "file": "internal/onecinput/record.go",
+   "old": "for n < len(rest) && n > 0 && !utf8.RuneStart(rest[n]) {",
+   "new": "for n < len(rest) && n > 0 && !utf8.RuneStart(rest[n]) && false {"
+  },
+  {
+   "name": "R5 номер действия любой длины",
+   "file": "internal/onecinput/source.go",
+   "old": "len(c.ActionID) > 128",
+   "new": "len(c.ActionID) > 1<<20"
+  }
+ ]
+}
