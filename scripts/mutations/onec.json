@@ -271,7 +271,7 @@
   {
    "name": "L3 метка — при любой фазе",
    "file": "internal/onecinput/source.go",
-   "old": "\tswitch c.Phase {\n\tcase \"start\", \"end\", \"fenced\":\n",
+   "old": "\tswitch c.Phase {\n\tcase \"start\", \"end\", \"fenced\", \"unknown\":\n",
    "new": "\tswitch {\n\tdefault:\n"
   },
   {
@@ -309,6 +309,12 @@
    "file": "internal/onecinput/source.go",
    "old": "\t\ts.carried(key, true)\n\t\ts.release(x, end)",
    "new": "\t\ts.release(x, end)"
+  },
+  {
+   "name": "L10 фаза unknown (транзакцию действия закончил чужой код) — притязание, не метка",
+   "file": "internal/onecinput/source.go",
+   "old": "\tcase \"start\", \"end\", \"fenced\", \"unknown\":",
+   "new": "\tcase \"start\", \"end\", \"fenced\":"
   },
   {
    "name": "T1 оборванная запись в строке не ждёт tornWait",

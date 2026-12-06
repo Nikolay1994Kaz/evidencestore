@@ -1437,7 +1437,8 @@ func (s *Source) eventName(v value) string {
 // labelOf — метка записи — события действия (action_event) с
 // JSON-комментарием {"action_id": …, "phase": …}. Номер даёт метку action,
 // только если событие записал esmcp: пользователь agent_user, приложение —
-// HTTP-сервис, фаза — из тех, что пишет расширение (start, end, fenced).
+// HTTP-сервис, фаза — из тех, что пишет расширение (start, end, fenced;
+// unknown — транзакцию действия закончил чужой код, P-599).
 // Иначе номер — claimed: такое событие может записать любой пользователь 1С
 // (ЗаписьЖурналаРегистрации), и метка агента на его транзакции была бы
 // подделкой; притязание видно в записях и в журнале сборщика.
@@ -1453,7 +1454,7 @@ func (s *Source) labelOf(v value) label {
 		return label{}
 	}
 	switch c.Phase {
-	case "start", "end", "fenced":
+	case "start", "end", "fenced", "unknown":
 		if s.fromAgent(v) {
 			return label{action: c.ActionID}
 		}

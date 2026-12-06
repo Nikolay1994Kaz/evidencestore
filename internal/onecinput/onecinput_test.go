@@ -1658,6 +1658,31 @@ func TestForgedActionIsClaimedNotLabelled(t *testing.T) {
 	}
 }
 
+// Событие действия с фазой unknown расширение пишет само, когда транзакцию
+// действия закончил чужой код (P-599): оно от esmcp — метка, не притязание.
+// То же событие кассира — притязание.
+func TestUnknownPhaseIsTheAgents(t *testing.T) {
+	const id = "20261207T010000Z-0a1b2c3d4e5f"
+	cashier := func(r string) string { return strings.Replace(r, ",1,1,1,7,", ",2,1,1,9,", 1) }
+	j := newJournal(t)
+	s, k := newSource(t, j.dir, t.TempDir(), true)
+	s.cfg.AgentUser = "Агент"
+	open(t, s, k, 0)
+	j.add(agent(rec(1, "C", "c3", 1, "")), agent(rec(2, "U", "c3", 5, `{"action_id":"`+id+`","phase":"unknown","rows":3,"error":"the configuration's code ended the transaction of the action before its end"}`)),
+		agent(rec(3, "U", "c3", 2, "agent")), agent(rec(4, "C", "c3", 3, "")),
+		cashier(rec(5, "C", "d4", 1, "")), cashier(rec(6, "U", "d4", 5, `{"action_id":"`+id+`","phase":"unknown"}`)),
+		cashier(rec(7, "U", "d4", 2, "cashier")), cashier(rec(8, "C", "d4", 3, "")))
+	read(t, s)
+	var got []string
+	for _, e := range k.events(t) {
+		got = append(got, e.Transaction.ID[len(e.Transaction.ID)-2:]+":"+e.Action+"/"+e.ClaimedAction)
+	}
+	want := strings.Repeat("c3:"+id+"/,", 4) + strings.Repeat("d4:/"+id+",", 4)
+	if strings.Join(got, ",")+"," != want {
+		t.Fatalf("got  %s\nwant %s", strings.Join(got, ","), want)
+	}
+}
+
 // Запись оборвана посреди (1С или ОС упали), а 1С пишет дальше в тот же файл:
 // оборванное уходит записью «не разобрано», записи после него — своим
 // чередом, перезапуск их не повторяет.
