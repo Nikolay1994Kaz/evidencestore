@@ -3,8 +3,12 @@ package onecinput
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -202,6 +206,8 @@ func newJournal(t *testing.T) *journal {
 		`{1,75a2608f-b888-4211-8db4-a99a96bb8f1c,"Агент",1}`,
 		`{2,"host",1}`,
 		`{3,"1CV8",1}`,
+		`{3,"HTTPServiceConnection",2}`,
+		`{1,0d8c1e2a-1111-4222-8333-944455566677,"Кассир",2}`,
 		`{4,"_$Transaction$_.Begin",1}`,
 		`{4,"_$Data$_.Update",2}`,
 		`{4,"_$Transaction$_.Commit",3}`,
@@ -254,6 +260,10 @@ func rec(sec int, status, txn string, event int, comment string) string {
 	return fmt.Sprintf("{20261202%06d,%s,\r\n%s,1,1,1,7,%d,I,\"%s\",1,\r\n{\"R\",53:9605baeebf668edf11f1ebcb67f19f5c},\"Хлеб\",0,0,0,1,0,\r\n{0}\r\n}",
 		120000+sec, status, tx, event, strings.ReplaceAll(comment, `"`, `""`))
 }
+
+// agent — запись rec от esmcp: приложение — HTTP-сервис (пользователь тот же,
+// «Агент»).
+func agent(r string) string { return strings.Replace(r, ",1,1,1,7,", ",1,1,2,7,", 1) }
 
 // Транзакция держится до конца и уходит целиком, с исходом; буква статуса
 // у начала правится на месте — это не правка журнала: ни для якоря (последняя
@@ -419,6 +429,105 @@ func TestTruncatedWhileRunning(t *testing.T) {
 	}
 }
 
+// Запись до места, не последняя, правится той же длиной, пока сборщик
+// работает: ни размер, ни якорь этого не видят — видит сверка отпечатка
+// прочитанного при переходе к следующему файлу: пропуск и файл ещё раз.
+// Буква статуса, исправленная 1С на месте, — не правка.
+func TestRewrittenWhileRunningSeenAtTheSwitch(t *testing.T) {
+	j := newJournal(t)
+	s, k := newSource(t, j.dir, t.TempDir(), true)
+	open(t, s, k, 0)
+	j.add(rec(1, "U", "a1", 1, ""), rec(2, "U", "a1", 2, "delete"), rec(3, "U", "a1", 3, ""), rec(4, "N", "0", 6, "four"))
+	read(t, s)
+	text := j.read()
+	text = strings.ReplaceAll(text, ",U,\r\n{24574d99fe940,a1}", ",C,\r\n{24574d99fe940,a1}")
+	j.write(j.file, text)
+	j.add(rec(5, "N", "0", 6, "five"))
+	read(t, s)
+	if len(k.gaps) != 0 {
+		t.Fatalf("a status letter edited in place is not a change: %v", k.gaps)
+	}
+	// Статус — не правка: переход без пропуска.
+	j.file = "20261207000000.lgp"
+	j.write(j.file, "\xef\xbb\xbf"+header+"\r\n"+testLog+"\r\n\r\n")
+	read(t, s)
+	if len(k.gaps) != 0 {
+		t.Fatalf("gaps at the switch: %v", k.gaps)
+	}
+	// Правка той же длины в прочитанном файле — во втором файле.
+	j.add(rec(6, "N", "0", 6, "six"), rec(7, "N", "0", 6, "seven"))
+	read(t, s)
+	text = j.read()
+	j.write(j.file, strings.Replace(text, `"six"`, `"SIX"`, 1))
+	j.add(rec(8, "N", "0", 6, "eight"))
+	read(t, s)
+	if len(k.gaps) != 0 {
+		t.Fatalf("seen before the switch? %v", k.gaps)
+	}
+	before := len(k.events(t))
+	second := j.file
+	j.file = "20261208000000.lgp"
+	j.write(j.file, "\xef\xbb\xbf"+header+"\r\n"+testLog+"\r\n\r\n")
+	j.add(rec(9, "N", "0", 6, "nine"))
+	read(t, s)
+	if len(k.gaps) != 1 || !strings.Contains(k.gaps[0], second) || !strings.Contains(k.gaps[0], "while the collector ran") {
+		t.Fatalf("gaps: %v", k.gaps)
+	}
+	var got []string
+	for _, e := range k.events(t)[before:] {
+		got = append(got, e.Comment)
+	}
+	if strings.Join(got, ",") != "SIX,seven,eight,nine" {
+		t.Fatalf("after the gap: %v", got)
+	}
+}
+
+// Файл, который правят всё время: при переходе прочитанное не сходится —
+// файл читается заново один раз; не сошлось и после — пропуск и следующий
+// файл, а не по кругу (по кругу — весь файл в буфер на каждом круге).
+func TestFileChangedOverAndOverIsReadAgainOnce(t *testing.T) {
+	j := newJournal(t)
+	path := filepath.Join(j.dir, j.file)
+	changing, cur, flips := false, "c00", 0
+	s, err := New(Config{Dir: j.dir, Zone: "UTC", FromStart: true, StateDir: t.TempDir(), Quiet: time.Nanosecond,
+		Open: func(p string) (*os.File, error) {
+			// Каждое открытие первого файла правит в нём уже прочитанное (та
+			// же длина). Не больше 20 раз: без предела круга тест бы не кончился.
+			if changing && p == path && flips < 20 {
+				b, err := os.ReadFile(p)
+				if err != nil {
+					return nil, err
+				}
+				flips++
+				next := fmt.Sprintf("c%02d", flips)
+				if err := os.WriteFile(p, bytes.Replace(b, []byte(`"`+cur+`"`), []byte(`"`+next+`"`), 1), 0o600); err != nil {
+					return nil, err
+				}
+				cur = next
+			}
+			return os.Open(p)
+		}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &sink{}
+	open(t, s, k, 0)
+	j.add(rec(1, "N", "0", 6, "c00"), rec(2, "N", "0", 6, "two"))
+	read(t, s)
+	changing = true
+	j.file = "20261207000000.lgp"
+	j.write(j.file, "\xef\xbb\xbf"+header+"\r\n"+testLog+"\r\n\r\n")
+	j.add(rec(3, "N", "0", 6, "three"))
+	read(t, s)
+	if len(k.gaps) != 2 || !strings.Contains(k.gaps[1], "20261130000000.lgp") {
+		t.Fatalf("gaps (%d edits): %v", flips, k.gaps)
+	}
+	ev := k.events(t)
+	if last := ev[len(ev)-1].Comment; last != "three" {
+		t.Fatalf("the next file was not read: the last event is %q", last)
+	}
+}
+
 // Новый файл периода: открытые транзакции прежнего уходят с исходом
 // unfinished, место — «дочитан»; после перезапуска — следующий файл, без
 // повторов.
@@ -461,10 +570,11 @@ func TestNextFile(t *testing.T) {
 func TestActionLabel(t *testing.T) {
 	j := newJournal(t)
 	s, k := newSource(t, j.dir, t.TempDir(), true)
+	s.cfg.AgentUser = "Агент"
 	open(t, s, k, 0)
-	j.add(rec(1, "C", "c3", 1, ""),
-		rec(2, "U", "c3", 5, `{"action_id":"20261206T230000Z-0a1b2c","agent":"support-bot"}`),
-		rec(3, "U", "c3", 2, ""), rec(4, "C", "c3", 3, ""),
+	j.add(agent(rec(1, "C", "c3", 1, "")),
+		agent(rec(2, "U", "c3", 5, `{"action_id":"20261206T230000Z-0a1b2c","phase":"start","agent":"support-bot"}`)),
+		agent(rec(3, "U", "c3", 2, "")), agent(rec(4, "C", "c3", 3, "")),
 		rec(5, "C", "d4", 1, ""), rec(6, "C", "d4", 3, ""))
 	read(t, s)
 	evs := k.events(t)
@@ -477,6 +587,71 @@ func TestActionLabel(t *testing.T) {
 			t.Fatalf("event %d %s: action %q", i, e.Event, e.Action)
 		}
 	}
+}
+
+// Транзакцию действия агента автомат отпускает раньше конца — переход к
+// новому файлу, срок hold_for: её записи дальше — для него новая
+// транзакция, а метка доходит и до них, в том числе через перезапуск.
+func TestActionLabelOutlivesTheSwitchAndTheHold(t *testing.T) {
+	const id = "20261206T230000Z-0a1b2c"
+	labelled := func(t *testing.T, evs []Event) {
+		t.Helper()
+		for _, e := range evs {
+			want := id
+			if e.Comment == "other" {
+				want = ""
+			}
+			if e.Action != want {
+				t.Errorf("%s %q: action %q", e.Event, e.Comment, e.Action)
+			}
+		}
+	}
+	t.Run("switch", func(t *testing.T) {
+		j := newJournal(t)
+		state := t.TempDir()
+		s, k := newSource(t, j.dir, state, true)
+		s.cfg.AgentUser = "Агент"
+		open(t, s, k, 0)
+		j.add(agent(rec(1, "U", "c3", 1, "begin")), agent(rec(2, "U", "c3", 5, `{"action_id":"`+id+`","phase":"start"}`)))
+		read(t, s)
+		j.file = "20261207000000.lgp"
+		j.write(j.file, "\xef\xbb\xbf"+header+"\r\n"+testLog+"\r\n\r\n")
+		j.add(agent(rec(3, "U", "c3", 2, "delete")), rec(4, "N", "0", 6, "other"))
+		read(t, s)
+		// Перезапуск посреди нового файла: метка — из onec.json.
+		s2, k2 := newSource(t, j.dir, state, true)
+		s2.cfg.AgentUser = "Агент"
+		open(t, s2, k2, k.last())
+		j.add(agent(rec(5, "C", "c3", 3, "commit")))
+		read(t, s2)
+		evs := append(k.events(t), k2.events(t)...)
+		if len(evs) != 5 {
+			t.Fatalf("%d events", len(evs))
+		}
+		labelled(t, evs)
+		var st struct{ Labels map[string]string }
+		if b, err := os.ReadFile(filepath.Join(state, StateFile)); err != nil || json.Unmarshal(b, &st) != nil || len(st.Labels) != 0 {
+			t.Fatalf("the label outlived its transaction: %v %s", err, b)
+		}
+	})
+	t.Run("hold", func(t *testing.T) {
+		j := newJournal(t)
+		s, err := New(Config{Dir: j.dir, Zone: "UTC", FromStart: true, StateDir: t.TempDir(), HoldFor: config.Duration(time.Minute), AgentUser: "Агент"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k := &sink{}
+		open(t, s, k, 0)
+		j.add(agent(rec(1, "U", "c3", 1, "begin")), agent(rec(2, "U", "c3", 5, `{"action_id":"`+id+`","phase":"start"}`)),
+			rec(200, "N", "0", 6, "other"),
+			agent(rec(201, "U", "c3", 2, "late")), agent(rec(202, "C", "c3", 3, "commit")))
+		read(t, s)
+		evs := k.events(t)
+		if len(evs) != 5 || evs[0].Transaction.Outcome != OutcomeUnfinished || evs[4].Transaction.Outcome != OutcomeCommitted {
+			t.Fatalf("%+v", evs)
+		}
+		labelled(t, evs)
+	})
 }
 
 // Запись длиннее предела тела уходит кусками; из кусков собирается та же
@@ -494,6 +669,7 @@ func TestLongRecordInParts(t *testing.T) {
 	read(t, s)
 	var text strings.Builder
 	parts := 0
+	var head Event
 	for _, b := range k.bodies {
 		if len(b) > 4096 {
 			t.Fatalf("a body of %d bytes", len(b))
@@ -501,15 +677,89 @@ func TestLongRecordInParts(t *testing.T) {
 		var p Part
 		if json.Unmarshal(b, &p) == nil && p.Type == TypePart {
 			parts++
-			if p.Part != parts {
-				t.Fatalf("part %d of %d", p.Part, p.Parts)
+			if p.Part != parts || p.Offset != head.Offset {
+				t.Fatalf("part %d of %d at %d", p.Part, p.Parts, p.Offset)
 			}
 			text.WriteString(p.Text)
+		} else if p.Type == TypeEvent {
+			json.Unmarshal(b, &head)
 		}
 	}
-	var e Event
-	if err := json.Unmarshal([]byte(text.String()), &e); err != nil || e.Comment != long || parts < 2 {
-		t.Fatalf("%d parts: %v", parts, err)
+	// Запись — без текста, с числом кусков; текст записи — в кусках, как в файле.
+	if head.Raw != "" || head.Comment != "" || head.RawParts != parts || parts < 2 || head.Event != "_$Session$_.Start" {
+		t.Fatalf("%d parts, the record %+v", parts, head)
+	}
+	if want := rec(1, "N", "0", 6, long); text.String() != want {
+		t.Fatalf("the text in parts is not the record: %d bytes, want %d", text.Len(), len(want))
+	}
+	// Запись не в UTF-8 (мусор в комментарии): в самой записи — ни raw, ни
+	// raw_base64, куски — байты как есть (text_base64), каждое тело — в пределе.
+	j2 := newJournal(t)
+	s2, err := New(Config{Dir: j2.dir, Zone: "UTC", FromStart: true, StateDir: t.TempDir(), MaxBody: 4096}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2 := &sink{}
+	open(t, s2, k2, 0)
+	bad := rec(2, "N", "0", 6, strings.Repeat("я\xff", 3000))
+	j2.add(bad)
+	read(t, s2)
+	var raw []byte
+	var head2 Event
+	for _, b := range k2.bodies {
+		if len(b) > 4096 {
+			t.Fatalf("a body of %d bytes", len(b))
+		}
+		var p Part
+		if json.Unmarshal(b, &p) == nil && p.Type == TypePart {
+			if p.TextBase64 != "" {
+				d, _ := base64.StdEncoding.DecodeString(p.TextBase64)
+				raw = append(raw, d...)
+			} else {
+				raw = append(raw, p.Text...)
+			}
+		} else if p.Type == TypeEvent {
+			json.Unmarshal(b, &head2)
+		}
+	}
+	if head2.Raw != "" || head2.RawBase64 != "" || head2.RawParts < 2 || string(raw) != bad {
+		t.Fatalf("not UTF-8: %d bytes of %d, the record %+v", len(raw), len(bad), head2)
+	}
+}
+
+// Часы переводят назад: 1С пишет местное время без пояса, час повторяется.
+// Транзакция, которая идёт через перевод (по честному времени — секунды),
+// не выходит за hold_for и уходит целиком со своим исходом; транзакция,
+// которая простояла дольше hold_for и по стенным часам, — выходит.
+func TestTransactionAcrossClocksGoingBack(t *testing.T) {
+	if _, err := time.LoadLocation("Europe/Berlin"); err != nil {
+		t.Skip(err)
+	}
+	at := func(r, ts string) string { return strings.Replace(r, r[1:15], ts, 1) }
+	j := newJournal(t)
+	s, err := New(Config{Dir: j.dir, Zone: "Europe/Berlin", FromStart: true, StateDir: t.TempDir()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &sink{}
+	open(t, s, k, 0)
+	// 25.10.2026: в 03:00 летнего времени часы — на 02:00 зимнего.
+	j.add(at(rec(1, "U", "x1", 1, "x1"), "20261025015950"),
+		at(rec(2, "U", "x1", 2, "x1"), "20261025020000"),
+		at(rec(3, "U", "x1", 2, "x1"), "20261025025950"),
+		at(rec(4, "C", "x1", 3, "x1"), "20261025020010"),
+		at(rec(5, "U", "x2", 1, "x2"), "20261025003000"),
+		at(rec(6, "N", "0", 6, ""), "20261025020020"),
+		at(rec(7, "C", "x2", 3, "x2"), "20261025020030"))
+	read(t, s)
+	got := map[string][]string{}
+	for _, e := range k.events(t) {
+		if e.Transaction != nil {
+			got[e.Comment] = append(got[e.Comment], e.Transaction.Outcome)
+		}
+	}
+	if strings.Join(got["x1"], ",") != "committed,committed,committed,committed" || strings.Join(got["x2"], ",") != "unfinished,committed" {
+		t.Fatalf("%v", got)
 	}
 }
 
@@ -617,6 +867,50 @@ func TestCursor(t *testing.T) {
 		if _, ok := fileCode(bad); ok {
 			t.Fatalf("%s taken as a log file", bad)
 		}
+	}
+}
+
+// То, чего вход не возьмёт или что меняет сам журнал, видно: 1Cv8.lgd
+// (формат SQLite) — в журнале сборщика при открытии; события о самом
+// журнале (смена настроек, сокращение) — отметка в записи и строка в
+// журнале сборщика.
+func TestLogItselfIsReported(t *testing.T) {
+	j := newJournal(t)
+	d, _ := os.ReadFile(filepath.Join(j.dir, DictFile))
+	j.write(DictFile, string(d)+",\r\n{4,\"_$InfoBase$_.EventLogReduce\",7}")
+	j.write(SQLiteFile, "SQLite format 3\x00")
+	s, k := newSource(t, j.dir, t.TempDir(), true)
+	var logs bytes.Buffer
+	s.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	open(t, s, k, 0)
+	if !strings.Contains(logs.String(), SQLiteFile) {
+		t.Fatalf("no word of %s: %s", SQLiteFile, logs.String())
+	}
+	j.add(rec(1, "N", "0", 7, ""), rec(2, "N", "0", 6, ""))
+	read(t, s)
+	evs := k.events(t)
+	if len(evs) != 2 || !strings.Contains(evs[0].Note, "reduced") || evs[1].Note != "" || !strings.Contains(logs.String(), "EventLogReduce") {
+		t.Fatalf("%+v\n%s", evs, logs.String())
+	}
+}
+
+// Файл, который вход читал, стёрли, а 1С пишет уже новый: что было
+// дописано в стёртый после последнего прохода, не узнать — пропуск, а не
+// строка в журнале сборщика.
+func TestCurrentFileGoneWhileANewerOneIsWritten(t *testing.T) {
+	j := newJournal(t)
+	s, k := newSource(t, j.dir, t.TempDir(), true)
+	open(t, s, k, 0)
+	j.add(rec(1, "N", "0", 6, "one"))
+	read(t, s)
+	os.Remove(filepath.Join(j.dir, j.file))
+	j.file = "20261207000000.lgp"
+	j.write(j.file, "\xef\xbb\xbf"+header+"\r\n"+testLog+"\r\n\r\n")
+	j.add(rec(2, "N", "0", 6, "two"))
+	read(t, s)
+	evs := k.events(t)
+	if len(k.gaps) != 1 || !strings.Contains(k.gaps[0], "20261130000000.lgp is gone") || len(evs) != 2 || evs[1].Comment != "two" {
+		t.Fatalf("gaps %v, events %+v", k.gaps, evs)
 	}
 }
 
@@ -1028,6 +1322,7 @@ func TestRestartAfterSpill(t *testing.T) {
 func TestProbeJournalActions(t *testing.T) {
 	dir := copyDir(t, "testdata/probe")
 	s, k := newSource(t, dir, t.TempDir(), true)
+	s.cfg.AgentUser = "esmcp"
 	open(t, s, k, 0)
 	read(t, s)
 	evs := k.events(t)
@@ -1196,10 +1491,11 @@ func TestSameTransactionNumberOnTwoConnections(t *testing.T) {
 func TestActionIDTooLongIsNotALabel(t *testing.T) {
 	j := newJournal(t)
 	s, k := newSource(t, j.dir, t.TempDir(), true)
+	s.cfg.AgentUser = "Агент"
 	open(t, s, k, 0)
 	long := strings.Repeat("a", 129)
-	j.add(rec(1, "U", "d1", 1, ""), rec(2, "U", "d1", 5, `{"action_id":"`+long+`"}`), rec(3, "C", "d1", 3, ""),
-		rec(4, "U", "d2", 1, ""), rec(5, "U", "d2", 5, `{"action_id":"`+long[:128]+`"}`), rec(6, "C", "d2", 3, ""))
+	j.add(rec(1, "U", "d1", 1, ""), agent(rec(2, "U", "d1", 5, `{"action_id":"`+long+`","phase":"start"}`)), rec(3, "C", "d1", 3, ""),
+		rec(4, "U", "d2", 1, ""), agent(rec(5, "U", "d2", 5, `{"action_id":"`+long[:128]+`","phase":"start"}`)), rec(6, "C", "d2", 3, ""))
 	read(t, s)
 	evs := k.events(t)
 	if len(evs) != 6 {
@@ -1300,5 +1596,628 @@ func TestDictionary(t *testing.T) {
 	}
 	if _, ok := d.lookup(kindUser, "1"); ok {
 		t.Fatal("a user of the old log is still known")
+	}
+}
+
+// Событие действия может записать любой пользователь 1С
+// (ЗаписьЖурналаРегистрации): метку action дают только события esmcp —
+// пользователь agent_user, приложение HTTP-сервис, фаза расширения. Чужое
+// событие с тем же номером метки не даёт, но видно: claimed_action на всех
+// записях его транзакции. Без agent_user меток нет вовсе.
+func TestForgedActionIsClaimedNotLabelled(t *testing.T) {
+	const id = "20261206T230000Z-0a1b2c3d4e5f"
+	cashier := func(r string) string { return strings.Replace(r, ",1,1,1,7,", ",2,1,1,9,", 1) }
+	cashierHTTP := func(r string) string { return strings.Replace(r, ",1,1,1,7,", ",2,1,2,9,", 1) }
+	write := func(j *journal) {
+		j.add(agent(rec(1, "C", "c3", 1, "")), agent(rec(2, "U", "c3", 5, `{"action_id":"`+id+`","phase":"start"}`)),
+			agent(rec(3, "U", "c3", 2, "agent")), agent(rec(4, "C", "c3", 3, "")),
+			// Кассир из клиента 1С: своя транзакция с событием действия агента.
+			cashier(rec(5, "C", "d4", 1, "")), cashier(rec(6, "U", "d4", 5, `{"action_id":"`+id+`","phase":"start"}`)),
+			cashier(rec(7, "U", "d4", 2, "cashier")), cashier(rec(8, "C", "d4", 3, "")),
+			// Пользователь агента, но из клиента 1С (не HTTP-сервис), и
+			// HTTP-сервис без фазы расширения.
+			rec(9, "C", "e5", 1, ""), rec(10, "U", "e5", 5, `{"action_id":"`+id+`","phase":"start"}`), rec(11, "C", "e5", 3, ""),
+			agent(rec(12, "U", "f6", 5, `{"action_id":"`+id+`"}`)), agent(rec(13, "C", "f6", 3, "")),
+			// Кассир через тот же HTTP-сервис.
+			cashierHTTP(rec(14, "U", "g7", 5, `{"action_id":"`+id+`","phase":"start"}`)), cashierHTTP(rec(15, "C", "g7", 3, "")))
+	}
+	j := newJournal(t)
+	s, k := newSource(t, j.dir, t.TempDir(), true)
+	s.cfg.AgentUser = "Агент"
+	open(t, s, k, 0)
+	write(j)
+	read(t, s)
+	var got []string
+	for _, e := range k.events(t) {
+		got = append(got, e.Transaction.ID[len(e.Transaction.ID)-2:]+":"+e.Action+"/"+e.ClaimedAction)
+	}
+	want := strings.Repeat("c3:"+id+"/,", 4) + strings.Repeat("d4:/"+id+",", 4) + strings.Repeat("e5:/"+id+",", 3) + strings.Repeat("f6:/"+id+",", 2) + strings.Repeat("g7:/"+id+",", 2)
+	if strings.Join(got, ",")+"," != want {
+		t.Fatalf("got  %s\nwant %s", strings.Join(got, ","), want)
+	}
+	// Без agent_user метки нет ни у кого, притязание — у всех.
+	j2 := newJournal(t)
+	s2, k2 := newSource(t, j2.dir, t.TempDir(), true)
+	open(t, s2, k2, 0)
+	write(j2)
+	read(t, s2)
+	for _, e := range k2.events(t) {
+		if e.Action != "" || e.ClaimedAction != id {
+			t.Fatalf("without agent_user: %+v", e)
+		}
+	}
+	// Агент по UUID пользователя.
+	j3 := newJournal(t)
+	s3, k3 := newSource(t, j3.dir, t.TempDir(), true)
+	s3.cfg.AgentUser = "75A2608F-B888-4211-8DB4-A99A96BB8F1C"
+	open(t, s3, k3, 0)
+	write(j3)
+	read(t, s3)
+	if evs := k3.events(t); evs[0].Action != id || evs[4].Action != "" {
+		t.Fatalf("agent by UUID: %+v / %+v", evs[0], evs[4])
+	}
+}
+
+// Запись оборвана посреди (1С или ОС упали), а 1С пишет дальше в тот же файл:
+// оборванное уходит записью «не разобрано», записи после него — своим
+// чередом, перезапуск их не повторяет.
+func TestTornRecordGoesAsUnparsed(t *testing.T) {
+	j := newJournal(t)
+	state := t.TempDir()
+	s, k := newSource(t, j.dir, state, true)
+	open(t, s, k, 0)
+	j.add(rec(1, "N", "0", 6, "before"))
+	read(t, s)
+	full := rec(2, "N", "0", 6, "torn")
+	torn := full[:strings.Index(full, ",1,1,1,7,")+len(",1,1")]
+	j.write(j.file, j.read()+",\r\n"+torn)
+	read(t, s)
+	j.add(rec(3, "N", "0", 6, "after"), rec(4, "U", "a1", 1, "begin"), rec(5, "U", "a1", 2, "delete"), rec(6, "C", "a1", 3, "commit"))
+	read(t, s)
+	var got []string
+	for _, e := range k.events(t) {
+		o := ""
+		if e.Transaction != nil {
+			o = ":" + e.Transaction.Outcome
+		}
+		got = append(got, e.Type+":"+e.Comment+o)
+	}
+	want := "1c-event:before,1c-unparsed:,1c-event:after,1c-event:begin:committed,1c-event:delete:committed,1c-event:commit:committed"
+	if strings.Join(got, ",") != want || len(k.gaps) != 0 {
+		t.Fatalf("gaps %v\ngot  %s\nwant %s", k.gaps, strings.Join(got, ","), want)
+	}
+	if evs := k.events(t); evs[1].Raw != torn {
+		t.Fatalf("unparsed %q, want %q", evs[1].Raw, torn)
+	}
+	s2, k2 := newSource(t, j.dir, state, true)
+	open(t, s2, k2, k.last())
+	read(t, s2)
+	if len(k2.bodies) != 0 || len(k2.gaps) != 0 {
+		t.Fatalf("after a restart: %d records, gaps %v", len(k2.bodies), k2.gaps)
+	}
+}
+
+// Обрыв на каждом месте записи. Вне строк обрыв виден сразу; внутри строки
+// начало следующей записи может быть и текстом комментария записи, которую
+// ещё пишут, — такая ждёт tornWait. Записи после обрыва уходят ровно один
+// раз, перезапуск ничего не повторяет и пропусков нет.
+func TestTornRecordAtEveryCut(t *testing.T) {
+	full := rec(2, "N", "0", 6, `torn "quoted" text`)
+	for cut := 1; cut < len(full); cut++ {
+		j := newJournal(t)
+		state := t.TempDir()
+		s, k := newSource(t, j.dir, state, true)
+		base := time.Now()
+		now := base
+		s.now = func() time.Time { return now }
+		open(t, s, k, 0)
+		j.add(rec(1, "N", "0", 6, "before"))
+		j.write(j.file, j.read()+",\r\n"+full[:cut])
+		j.add(rec(3, "N", "0", 6, "after-1"), rec(4, "N", "0", 6, "after-2"))
+		read(t, s)
+		// Внутри строки обрыв может ждать (значение не кончилось) или уйти
+		// сразу (кавычки дальше разошлись — не формат журнала).
+		inString := quoted([]byte(full[:cut]+",\r\n{"), 0, cut+3)
+		if n := len(k.events(t)); n != 1 && n != 4 || !inString && n != 4 {
+			t.Fatalf("cut %d (in a string %v): %d records at once", cut, inString, n)
+		}
+		now = base.Add(tornWait + time.Second)
+		read(t, s)
+		var got []string
+		for _, e := range k.events(t) {
+			got = append(got, e.Type+":"+e.Comment)
+		}
+		if strings.Join(got, ",") != "1c-event:before,1c-unparsed:,1c-event:after-1,1c-event:after-2" || len(k.gaps) != 0 {
+			t.Fatalf("cut %d: %v, gaps %v", cut, got, k.gaps)
+		}
+		if e := k.events(t)[1]; e.Raw+e.RawBase64 != full[:cut] && e.RawBase64 != base64.StdEncoding.EncodeToString([]byte(full[:cut])) {
+			t.Fatalf("cut %d: unparsed %q %q", cut, e.Raw, e.RawBase64)
+		}
+		s2, k2 := newSource(t, j.dir, state, true)
+		open(t, s2, k2, k.last())
+		read(t, s2)
+		if len(k2.bodies) != 0 || len(k2.gaps) != 0 {
+			t.Fatalf("cut %d, after a restart: %d records, gaps %v", cut, len(k2.bodies), k2.gaps)
+		}
+	}
+}
+
+// Запись, которую 1С ещё пишет, а в её комментарии — строка, похожая на
+// начало записи. Пока она стоит меньше tornWait — это не обрыв: дописанная,
+// она уходит целиком. Обрывом она становится, когда стоит tornWait, когда
+// файл не менялся tornWait (сборщик запустили после сбоя) и в последнем
+// проходе файла (1С пишет уже новый).
+func TestRecordLikeLineInARecordBeingWritten(t *testing.T) {
+	const tail = "TAIL"
+	full := rec(2, "N", "0", 6, "x\r\n"+rec(9, "N", "0", 2, "FORGED")+",\r\n"+tail)
+	partial := full[:strings.Index(full, tail)+len(tail)]
+	got := func(k *sink) string {
+		var out []string
+		for _, e := range k.events(t) {
+			out = append(out, e.Type+":"+strings.SplitN(e.Comment, "\r\n", 2)[0])
+		}
+		return strings.Join(out, ",")
+	}
+	t.Run("written", func(t *testing.T) {
+		j := newJournal(t)
+		s, k := newSource(t, j.dir, t.TempDir(), true)
+		base := time.Now()
+		now := base
+		s.now = func() time.Time { return now }
+		open(t, s, k, 0)
+		j.add(rec(1, "N", "0", 6, "before"))
+		j.write(j.file, j.read()+",\r\n"+partial)
+		read(t, s)
+		now = base.Add(tornWait / 2)
+		read(t, s)
+		if g := got(k); g != "1c-event:before" {
+			t.Fatalf("while the record is written: %s", g)
+		}
+		j.write(j.file, j.read()+full[len(partial):])
+		read(t, s)
+		if g := got(k); g != "1c-event:before,1c-event:x" || k.events(t)[1].Comment != "x\r\n"+rec(9, "N", "0", 2, "FORGED")+",\r\n"+tail {
+			t.Fatalf("written: %s", g)
+		}
+	})
+	t.Run("stands", func(t *testing.T) {
+		j := newJournal(t)
+		s, k := newSource(t, j.dir, t.TempDir(), true)
+		base := time.Now()
+		now := base
+		s.now = func() time.Time { return now }
+		open(t, s, k, 0)
+		j.add(rec(1, "N", "0", 6, "before"))
+		j.write(j.file, j.read()+",\r\n"+partial)
+		read(t, s)
+		now = base.Add(tornWait + time.Second)
+		read(t, s)
+		if g := got(k); g != "1c-event:before,1c-unparsed:" {
+			t.Fatalf("after tornWait: %s", g)
+		}
+		// Остаток (кавычки в нём удвоены — это текст, не запись) уходит «не
+		// разобрано», как только за ним начнётся запись.
+		j.add(rec(3, "N", "0", 6, "after"))
+		read(t, s)
+		if g := got(k); g != "1c-event:before,1c-unparsed:,1c-unparsed:,1c-event:after" || len(k.gaps) != 0 {
+			t.Fatalf("after tornWait: %s, gaps %v", g, k.gaps)
+		}
+	})
+	t.Run("old file", func(t *testing.T) {
+		j := newJournal(t)
+		j.add(rec(1, "N", "0", 6, "before"))
+		j.write(j.file, j.read()+",\r\n"+partial)
+		old := time.Now().Add(-time.Minute)
+		if err := os.Chtimes(filepath.Join(j.dir, j.file), old, old); err != nil {
+			t.Fatal(err)
+		}
+		s, k := newSource(t, j.dir, t.TempDir(), true)
+		open(t, s, k, 0)
+		read(t, s)
+		if g := got(k); g != "1c-event:before,1c-unparsed:" {
+			t.Fatalf("a file that stands: %s", g)
+		}
+	})
+	t.Run("switch", func(t *testing.T) {
+		// 1С пишет уже новый файл: запись в старом не допишется — обрыв, а
+		// хвост после «начала записи» — не целая запись (пропуск).
+		j := newJournal(t)
+		s, k := newSource(t, j.dir, t.TempDir(), true)
+		open(t, s, k, 0)
+		j.add(rec(1, "N", "0", 6, "before"))
+		j.write(j.file, j.read()+",\r\n"+partial)
+		read(t, s)
+		if g := got(k); g != "1c-event:before" {
+			t.Fatalf("before the switch: %s", g)
+		}
+		j.file = "20261207000000.lgp"
+		j.write(j.file, "\xef\xbb\xbf"+header+"\r\n"+testLog+"\r\n\r\n")
+		j.add(rec(4, "N", "0", 6, "next"))
+		read(t, s)
+		if g := got(k); g != "1c-event:before,1c-unparsed:,1c-event:next" || len(k.gaps) != 1 || !strings.Contains(k.gaps[0], "not a whole record") {
+			t.Fatalf("at the switch: %s, gaps %v", g, k.gaps)
+		}
+		if u := k.events(t)[1]; u.Raw != partial[:strings.Index(partial, "\r\n{20261202120009")] {
+			t.Fatalf("unparsed %q", u.Raw)
+		}
+	})
+}
+
+// Значение длиннее maxWindow не разбирается: 1c-skipped с местом, длиной и
+// SHA-256, чтение идёт дальше. Конец значения ищется по кавычкам и скобкам:
+// текст, похожий на запись, внутри комментария записью не становится.
+// Пока значение дописывается — ждать; перезапуск пропуск не повторяет.
+func TestOverlongValueIsSkipped(t *testing.T) {
+	savedW, savedM := window, maxWindow
+	window, maxWindow = 1024, 4096
+	t.Cleanup(func() { window, maxWindow = savedW, savedM })
+	j := newJournal(t)
+	state := t.TempDir()
+	s, k := newSource(t, j.dir, state, true)
+	open(t, s, k, 0)
+	j.add(rec(1, "N", "0", 6, "before"))
+	read(t, s)
+	fake := "\r\n" + rec(9, "N", "0", 2, "FORGED") + ",\r\n"
+	// Скобки в строке — не скобки значения.
+	long := "{{" + strings.Repeat("x", 3000) + fake + strings.Repeat("y", 6000)
+	big := rec(2, "N", "0", 6, long)
+	// Сначала — больше maxWindow, но не вся запись, и начало «записи» в её
+	// комментарии уже есть: она дописывается, ждать.
+	half := j.read() + ",\r\n" + big[:5500]
+	j.write(j.file, half)
+	read(t, s)
+	if n := len(k.events(t)); n != 1 || len(k.gaps) != 0 {
+		t.Fatalf("while the long record is written: %d records, gaps %v", n, k.gaps)
+	}
+	j.write(j.file, half+big[5500:])
+	j.add(rec(3, "N", "0", 2, "AGENT CHANGE"))
+	read(t, s)
+	evs := k.events(t)
+	var got []string
+	for _, e := range evs {
+		got = append(got, e.Type+":"+e.Comment)
+	}
+	if strings.Join(got, ",") != "1c-event:before,1c-skipped:,1c-event:AGENT CHANGE" || len(k.gaps) != 0 {
+		t.Fatalf("%v, gaps %v", got, k.gaps)
+	}
+	text := j.read()
+	at := strings.Index(text, "{20261202120002,")
+	sum := sha256.Sum256([]byte(big))
+	if evs[1].Offset != int64(at) || evs[1].Length != int64(len(big)) || evs[1].SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("skipped %+v, want offset %d, length %d", evs[1], at, len(big))
+	}
+	s2, k2 := newSource(t, j.dir, state, true)
+	open(t, s2, k2, k.last())
+	j.add(rec(4, "N", "0", 6, "next"))
+	read(t, s2)
+	if evs := k2.events(t); len(evs) != 1 || evs[0].Comment != "next" || len(k2.gaps) != 0 {
+		t.Fatalf("after a restart: %+v, gaps %v", evs, k2.gaps)
+	}
+	// Мусор длиннее maxWindow (не значение) — до следующей записи.
+	j2 := newJournal(t)
+	s3, k3 := newSource(t, j2.dir, t.TempDir(), true)
+	open(t, s3, k3, 0)
+	j2.write(j2.file, j2.read()+strings.Repeat("z", 10000)+"\r\n"+rec(5, "N", "0", 6, "after garbage"))
+	read(t, s3)
+	if evs := k3.events(t); len(evs) != 2 || evs[0].Type != TypeSkipped || evs[1].Comment != "after garbage" {
+		t.Fatalf("%+v", evs)
+	}
+	// Разделителей перед мусором больше, чем в одном чтении, и мусор — нули.
+	j3 := newJournal(t)
+	s4, k4 := newSource(t, j3.dir, t.TempDir(), true)
+	open(t, s4, k4, 0)
+	j3.write(j3.file, j3.read()+strings.Repeat(" ,\r\n", 1500)+strings.Repeat("\x00", 10000)+"\r\n"+rec(6, "N", "0", 6, "after zeros"))
+	read(t, s4)
+	if evs := k4.events(t); len(evs) != 2 || evs[0].Type != TypeSkipped || evs[1].Comment != "after zeros" {
+		t.Fatalf("%+v", evs)
+	}
+}
+
+// withoutCommit — словарь журнала без события конца транзакции (Commit, 3):
+// 1С записала запись раньше, чем вход увидел имя.
+func withoutCommit(t *testing.T, j *journal) (restore func()) {
+	t.Helper()
+	dict, err := os.ReadFile(filepath.Join(j.dir, DictFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	without := strings.Replace(string(dict), "{4,\"_$Transaction$_.Commit\",3},\r\n", "", 1)
+	if without == string(dict) {
+		t.Fatal("dictionary fixture changed")
+	}
+	j.write(DictFile, without)
+	return func() { j.write(DictFile, string(dict)) }
+}
+
+// Поиск начала записи после длинного значения идёт кусками: начало записи
+// на стыке кусков находится (иначе запись после стыка ушла бы в пропуск).
+func TestNextRecordAtAcrossTheWindow(t *testing.T) {
+	saved := window
+	window = 64
+	t.Cleanup(func() { window = saved })
+	start := "\r\n{20261202120001,N,"
+	for pad := 30; pad < 100; pad++ {
+		data := strings.Repeat("x", pad) + start + strings.Repeat("y", 10)
+		p := filepath.Join(t.TempDir(), "f.lgp")
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fh, err := os.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := nextRecordAt(fh, 0, int64(len(data)))
+		fh.Close()
+		if err != nil || got != int64(pad+2) {
+			t.Fatalf("the record start after %d bytes: found at %d (%v)", pad, got, err)
+		}
+	}
+}
+
+// escollect -once: запись транзакции с событием, которого нет в словаре, не
+// берётся — запуск встаёт перед ней; следующий запуск со словарём отдаёт
+// транзакцию целиком, с исходом. Ничего не пропадает.
+func TestOnceStopsBeforeAnUnnamedTransactionRecord(t *testing.T) {
+	j := newJournal(t)
+	restore := withoutCommit(t, j)
+	state := t.TempDir()
+	s, k := newSource(t, j.dir, state, true)
+	open(t, s, k, 0)
+	j.add(rec(1, "U", "a9", 1, "begin"), rec(2, "U", "a9", 2, "delete"), rec(3, "C", "a9", 3, "commit"), rec(4, "N", "0", 6, "after"))
+	if _, err := s.ReadAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(k.events(t)); n != 0 || len(k.gaps) != 0 {
+		t.Fatalf("first run: %d records, gaps %v", n, k.gaps)
+	}
+	restore()
+	s2, k2 := newSource(t, j.dir, state, true)
+	open(t, s2, k2, k.last())
+	if _, err := s2.ReadAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range k2.events(t) {
+		o := ""
+		if e.Transaction != nil {
+			o = ":" + e.Transaction.Outcome
+		}
+		got = append(got, e.Comment+o)
+	}
+	if strings.Join(got, ",") != "begin:committed,delete:committed,commit:committed,after" || len(k2.gaps) != 0 {
+		t.Fatalf("second run: %v, gaps %v", got, k2.gaps)
+	}
+	// Словарь так и не догнал, а файл давно не менялся: запуск не встаёт
+	// перед записью навсегда — она без имени (транзакция держится), дальше
+	// всё своим чередом.
+	j3 := newJournal(t)
+	withoutCommit(t, j3)
+	s3, k3 := newSource(t, j3.dir, t.TempDir(), true)
+	open(t, s3, k3, 0)
+	j3.add(rec(1, "U", "a9", 1, "begin"), rec(3, "C", "a9", 3, "commit"), rec(4, "N", "0", 6, "after"))
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(filepath.Join(j3.dir, j3.file), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s3.ReadAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if evs := k3.events(t); len(evs) != 1 || evs[0].Comment != "after" || len(k3.gaps) != 0 {
+		t.Fatalf("an old file: %+v, gaps %v", evs, k3.gaps)
+	}
+}
+
+// Конец транзакции взят без имени (словарь отстал дольше unknownWait):
+// транзакция держится, после перезапуска — тоже (решение в onec.json, хотя
+// имя уже есть), и уходит по hold_for с исходом по записи конца, когда имя
+// стало известно. Каждая запись — один раз.
+func TestUnnamedEndSurvivesARestart(t *testing.T) {
+	j := newJournal(t)
+	restore := withoutCommit(t, j)
+	state := t.TempDir()
+	s, k := newSource(t, j.dir, state, true)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	open(t, s, k, 0)
+	j.add(rec(1, "U", "a9", 1, "begin"), rec(2, "U", "a9", 2, "delete"), rec(3, "C", "a9", 3, "commit"))
+	read(t, s)
+	now = now.Add(unknownWait + time.Second)
+	read(t, s)
+	if n := len(k.events(t)); n != 0 {
+		t.Fatalf("%d records before the end of the transaction", n)
+	}
+	restore()
+	s2, k2 := newSource(t, j.dir, state, true)
+	open(t, s2, k2, k.last())
+	read(t, s2)
+	if n := len(k2.events(t)); n != 0 {
+		t.Fatalf("the pass up to the place ended the transaction: %d records", n)
+	}
+	j.add(rec(10100, "N", "0", 6, "an hour later"))
+	read(t, s2)
+	var got []string
+	for _, e := range k2.events(t) {
+		o := ""
+		if e.Transaction != nil {
+			o = ":" + e.Transaction.Outcome
+		}
+		got = append(got, e.Comment+o)
+	}
+	if strings.Join(got, ",") != "begin:committed,delete:committed,commit:committed,an hour later" || len(k2.gaps) != 0 {
+		t.Fatalf("%v, gaps %v", got, k2.gaps)
+	}
+}
+
+// Записи с номерами событий, которых нет в словаре, лежавшие в файле вместе,
+// ждут словаря вместе — один срок, а не по сроку на каждую; правка номера на
+// месте срок не продлевает.
+func TestUnknownEventsWaitTogether(t *testing.T) {
+	j := newJournal(t)
+	s, k := newSource(t, j.dir, t.TempDir(), true)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	open(t, s, k, 0)
+	var recs []string
+	for i := 0; i < 30; i++ {
+		recs = append(recs, rec(1+i, "N", "0", 1000+i, "junk"))
+	}
+	j.add(append(recs, rec(100, "N", "0", 2, "AGENT CHANGE"))...)
+	read(t, s)
+	for step := 0; step < 3; step++ {
+		// Номер первой записи правят на месте (той же длины) каждые 4 с.
+		text := j.read()
+		at := strings.Index(text, ",1,1,1,7,10")
+		j.write(j.file, text[:at]+fmt.Sprintf(",1,1,1,7,%d", 1100+step)+text[at+len(",1,1,1,7,1000"):])
+		now = now.Add(4 * time.Second)
+		read(t, s)
+	}
+	evs := k.events(t)
+	if len(evs) != 31 || evs[30].Comment != "AGENT CHANGE" {
+		t.Fatalf("after 12 s: %d records", len(evs))
+	}
+}
+
+// Мусор в словаре (дописан в 1Cv8.lgf) и строка, оборванная сбоем посреди
+// записи, не останавливают словарь: имена после них узнаются; строка,
+// которую ещё пишут (за ней ничего), ждёт.
+func TestDictionarySkipsGarbageAndTornEntries(t *testing.T) {
+	j := newJournal(t)
+	dict, _ := os.ReadFile(filepath.Join(j.dir, DictFile))
+	j.write(DictFile, string(dict)+",\r\n}}}\x00\"\"\"garbage{},\r\n{1,0d8c1e2a-1111-4222-8333-944455566600,\"Новый\",7},\r\n{2,\"hos"+
+		",\r\n{4,\"Улики.Действие\",12},\r\n{4,\"Ещё.Пишется")
+	var skipped []int64
+	d := newDict(j.dir, os.Open)
+	d.skipped = func(off int64, n int) { skipped = append(skipped, off) }
+	if err := d.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := d.lookup(kindUser, "7"); u.name != "Новый" {
+		t.Fatalf("a user after garbage: %+v", u)
+	}
+	if e, _ := d.lookup(kindEvent, "12"); e.name != "Улики.Действие" {
+		t.Fatalf("an event after a torn entry: %+v", e)
+	}
+	if len(skipped) != 2 {
+		t.Fatalf("skipped at %v", skipped)
+	}
+	// Последняя строка ещё пишется: дописали — узналась.
+	d2, _ := os.ReadFile(filepath.Join(j.dir, DictFile))
+	j.write(DictFile, string(d2)+"\",13}")
+	if err := d.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := d.lookup(kindEvent, "13"); e.name != "Ещё.Пишется" || len(skipped) != 2 {
+		t.Fatalf("the entry being written: %+v, skipped %v", e, skipped)
+	}
+	// Через вход: записи с событием из-за оборванной строки — с именем и меткой.
+	s, k := newSource(t, j.dir, t.TempDir(), true)
+	s.cfg.AgentUser = "Агент"
+	open(t, s, k, 0)
+	j.add(agent(rec(1, "U", "c9", 1, "begin")), agent(rec(2, "U", "c9", 12, `{"action_id":"A9","phase":"start"}`)), agent(rec(3, "C", "c9", 3, "commit")))
+	read(t, s)
+	for _, e := range k.events(t) {
+		if strings.HasPrefix(e.Event, "#") || e.Action != "A9" {
+			t.Fatalf("%+v", e)
+		}
+	}
+}
+
+// Строка словаря, оборванная перед «}», — за ней строки словаря разбираются
+// как её вложенные значения до конца файла: она оборвана, а не пишется, и
+// имена после неё узнаются. Словарь, который переписали, а не дописали
+// (строка вставлена в середину), читается с начала.
+func TestDictionaryCutEntryAndRewrite(t *testing.T) {
+	j := newJournal(t)
+	dict, _ := os.ReadFile(filepath.Join(j.dir, DictFile))
+	j.write(DictFile, string(dict)+",\r\n{4,\"Улики.ДоИзменения\",7,\r\n{4,\"Улики.После\",12}")
+	var skipped []int64
+	d := newDict(j.dir, os.Open)
+	d.skipped = func(off int64, n int) { skipped = append(skipped, off) }
+	if err := d.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := d.lookup(kindEvent, "12"); e.name != "Улики.После" || len(skipped) != 1 {
+		t.Fatalf("after an entry cut before its brace: %+v, skipped %v", e, skipped)
+	}
+	// Переписан: строка — в середине, ещё одна — в конце.
+	j2 := newJournal(t)
+	d2 := newDict(j2.dir, os.Open)
+	if err := d2.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	first := "{1,75a2608f-b888-4211-8db4-a99a96bb8f1c,\"Агент\",1}"
+	text := strings.Replace(string(dict), first, first+",\r\n{4,\"Вставлено\",20}", 1) + ",\r\n{4,\"В конце\",21}"
+	j2.write(DictFile, text)
+	if err := d2.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := d2.lookup(kindEvent, "20"); a.name != "Вставлено" {
+		t.Fatalf("the entry inserted in the middle: %+v", a)
+	}
+	if b, _ := d2.lookup(kindEvent, "21"); b.name != "В конце" {
+		t.Fatalf("the entry at the end: %+v", b)
+	}
+}
+
+// atEmit — буфер, который помнит onec.json на момент каждой отдачи:
+// сборщик мог упасть сразу после неё, до сохранения в конце прохода.
+type atEmit struct {
+	sink
+	path  string
+	saved []byte
+}
+
+func (k *atEmit) Emit(bodies [][]byte, cursor uint64) (uint64, error) {
+	k.saved, _ = os.ReadFile(k.path)
+	return k.sink.Emit(bodies, cursor)
+}
+
+// Решение «запись транзакции — без имени события» ложится в onec.json раньше
+// отдачи: сборщик упал сразу после неё, а словарь тем временем догнал —
+// проход до места после перезапуска берёт запись так же (без имени), и
+// транзакция не кончается в нём молча.
+func TestUnnamedDecisionIsSavedBeforeTheRecordsGo(t *testing.T) {
+	j := newJournal(t)
+	restore := withoutCommit(t, j)
+	state := t.TempDir()
+	s, err := New(Config{Dir: j.dir, Zone: "UTC", FromStart: true, StateDir: state, Quiet: time.Nanosecond}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &atEmit{path: filepath.Join(state, StateFile)}
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	if err := s.Open(0, k); err != nil {
+		t.Fatal(err)
+	}
+	j.add(rec(1, "U", "a9", 1, "begin"), rec(2, "U", "a9", 2, "delete"), rec(3, "C", "a9", 3, "commit"), rec(4, "N", "0", 6, "other"))
+	if _, err := s.Read(); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(unknownWait + time.Second)
+	if _, err := s.Read(); err != nil {
+		t.Fatal(err)
+	}
+	if evs := k.events(t); len(evs) != 1 || evs[0].Comment != "other" {
+		t.Fatalf("%+v", evs)
+	}
+	// Упал сразу после отдачи «other».
+	if err := os.WriteFile(k.path, k.saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restore()
+	s2, k2 := newSource(t, j.dir, state, true)
+	open(t, s2, k2, k.last())
+	j.add(rec(10100, "N", "0", 6, "an hour later"))
+	read(t, s2)
+	var got []string
+	for _, e := range k2.events(t) {
+		o := ""
+		if e.Transaction != nil {
+			o = ":" + e.Transaction.Outcome
+		}
+		got = append(got, e.Comment+o)
+	}
+	if strings.Join(got, ",") != "begin:committed,delete:committed,commit:committed,an hour later" || len(k2.gaps) != 0 {
+		t.Fatalf("%v, gaps %v", got, k2.gaps)
 	}
 }

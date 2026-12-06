@@ -86,3 +86,33 @@ func TestOnecConfigNeedsOneInput(t *testing.T) {
 		t.Fatalf("onec without dir: %v", err)
 	}
 }
+
+// Два источника «onec» с одним state_dir затирали бы друг другу onec.json:
+// настройки не принимаются. Свой state_dir у каждого (или по умолчанию —
+// каталог буфера) — принимаются.
+func TestOnecSourcesKeepTheirOwnState(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "collector.json")
+	load := func(a, b string) error {
+		body := `{"server": "https://store:8443", "ca": "ca.crt", "store_key": "` + anyKey + `", "cert": "c.crt", "key": "c.key",
+			"sources": [{"spool_dir": "s1", "onec": {"dir": "/log1", "zone": "UTC"` + a + `}},
+			            {"spool_dir": "s2", "onec": {"dir": "/log2", "zone": "UTC"` + b + `}}]}`
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadConfigs(p)
+		return err
+	}
+	if err := load(`, "state_dir": "st"`, `, "state_dir": "./st/"`); err == nil || !strings.Contains(err.Error(), "share the onec state_dir") {
+		t.Fatalf("one state_dir for two: %v", err)
+	}
+	if err := load(``, `, "state_dir": "s1"`); err == nil || !strings.Contains(err.Error(), "share the onec state_dir") {
+		t.Fatalf("the state_dir of one is the spool_dir of the other: %v", err)
+	}
+	if err := load(``, ``); err != nil {
+		t.Fatal(err)
+	}
+	if err := load(`, "state_dir": "st1"`, `, "state_dir": "st2"`); err != nil {
+		t.Fatal(err)
+	}
+}

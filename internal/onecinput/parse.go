@@ -219,16 +219,12 @@ func resync(b []byte, i int) int {
 	}
 }
 
-// hashNormalized пишет в h запись без буквы статуса (как normalize), без
-// копии записи.
-func hashNormalized(h interface{ Write([]byte) (int, error) }, raw []byte) {
-	if k := statusAt(raw); k >= 0 {
-		h.Write(raw[:k])
-		h.Write([]byte{'?'})
-		h.Write(raw[k+1:])
-		return
-	}
-	h.Write(raw)
+// quoted — место k внутри строки в кавычках, если читать значение с j. В
+// формате журнала кавычка бывает только в строке — открывает её, закрывает
+// или удвоена внутри, — так что внутри строки место, до которого кавычек
+// нечётное число.
+func quoted(b []byte, j, k int) bool {
+	return bytes.Count(b[j:k], []byte{'"'})%2 == 1
 }
 
 // statusAt — где в записи буква статуса транзакции; -1 — её нет.
