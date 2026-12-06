@@ -36,6 +36,7 @@ case "$mode" in
               '       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"' \
               "       base=\"/stand\" ib=\"File=/bases/$BASE;\">" \
               '	<standardOdata enable="true" reuseSessions="autouse" sessionMaxAge="20" poolSize="10" poolTimeout="5"/>' \
+              '	<httpServices publishByDefault="true" publishExtensionsByDefault="true"/>' \
               '</point>' >"$STAND/bases/www/$BASE/default.vrd"
             docker run -d --name es1c-web -u "$(id -u)" -e ES1C_BASE="$BASE" -p "127.0.0.1:${WEB_PORT:-18080}:8080" \
               -v "$STAND/opt:/opt/1cv8t:ro" -v "$STAND/bases:/bases" \

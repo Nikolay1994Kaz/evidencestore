@@ -247,8 +247,10 @@
 			<Language>Русский</Language>
 			<CommonModule>Стенд</CommonModule>
 			<Role>ПолныеПрава</Role>
+			<Role>ДанныеАгента</Role>
 			<Catalog>Товары</Catalog>
 			<Document>Заказ</Document>
+			<AccumulationRegister>ОстаткиТоваров</AccumulationRegister>
 		</ChildObjects>
 	</Configuration>
 </MetaDataObject>
