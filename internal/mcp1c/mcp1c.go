@@ -1,0 +1,545 @@
+// Package mcp1c — адаптер 1С:Предприятия для ядра MCP (internal/mcpcore,
+// DECISIONS, п. 72–73): агент читает данные языком запросов 1С и меняет
+// справочники и документы через HTTP-сервис расширения «Улики»
+// (experiments/1c-journal/ext), от имени своего пользователя 1С.
+//
+// Действие (execute) 1С делает одной транзакцией: операции агента, счёт
+// изменённых строк против бюджета (меньшее из предела действия и остатка
+// окна), события «Улики.Действие» и «Улики.ДоИзменения» в журнал регистрации
+// и запись номера действия в регистр Ули_Действия — всё фиксируется вместе
+// или не фиксируется ничего. Намерение шлюза пишется раньше, чем действие
+// уходит в 1С, и ссылается на номер действия в журнале 1С:
+// {"source": <источник журнала 1С>, "subject": <action_id>}.
+//
+// Отличие от PostgreSQL: изменение и фиксация в 1С — один вызов. Отказ
+// клиента останавливает действие, пока оно не послано; посланное 1С доводит
+// до конца, и сервер ждёт её ответа, чтобы записать настоящий исход. Ответ
+// потерян — номер закрывается (fence): действие либо уже зафиксировано, либо
+// не начнётся никогда. Не ответила и на это — исход unknown, людям тревога.
+package mcp1c
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
+)
+
+// Config — настройки адаптера одного агента.
+type Config struct {
+	Agent string // имя агента: в квитанциях, в счёте пределов
+	// URL — корень HTTP-сервиса расширения в публикации базы:
+	// https://host/<публикация>/hs/es. User и Password — пользователь 1С
+	// сервера (Basic): только его, без прав администратора и без входа в
+	// клиент 1С (Check).
+	URL, User, Password string
+	// HTTP — клиент к веб-серверу 1С (TLS, прокси). nil — свой, без общего
+	// пула соединений.
+	HTTP *http.Client
+	// MaxRows — сколько строк query отдавать агенту; 0 — 200.
+	MaxRows int
+	// RowLimit, ActionsPerMinute, WindowRows за Window — пределы агента, как
+	// у PostgreSQL (mcpcore.Limits). Строка в 1С — объект (элемент
+	// справочника, документ) или запись регистра, которую делает проведение.
+	RowLimit, ActionsPerMinute, WindowRows int
+	Window                                 time.Duration
+	// ActionTimeout — сколько ждать ответа 1С на действие (оно идёт целиком в
+	// 1С); ReplyTimeout — на прочие вызовы (self, query, schema, fence).
+	// 0 — 2 минуты и 1 минута.
+	ActionTimeout, ReplyTimeout time.Duration
+	// Свои квитанции шлюза (mcpcore.Receipts).
+	ReceiptsPath, HeadPath string
+	Key                    ed25519.PrivateKey
+	Gateway                string
+	// Source — имя источника журнала регистрации 1С в хранилище: намерение
+	// ссылается на действие как {"source": Source, "subject": action_id}.
+	// Пусто — "1c".
+	Source  string
+	Version string // версия программы для serverInfo
+}
+
+// Значения по умолчанию.
+const (
+	defaultActionTimeout = 2 * time.Minute
+	defaultReplyTimeout  = time.Minute
+	// checkEvery — как часто сверять пользователя 1С (Check) между вызовами:
+	// его права в 1С меняет администратор, а не сервер.
+	checkEvery = time.Minute
+	// maxReason — сколько байт причины действия берётся (как у PostgreSQL).
+	maxReason = 2000
+	// maxOpsInOutcome — операции длиннее не повторяются в квитанции исхода:
+	// там их SHA-256, а сами они — в намерении того же действия.
+	maxOpsInOutcome = 4096
+	// maxChangesInOutcome — сколько изменений перечислять в квитанции исхода;
+	// все они есть в журнале 1С (события действия) и в ответе агенту.
+	maxChangesInOutcome = 100
+)
+
+// ErrSharedUser — пользователь 1С сервера может больше, чем нужно агенту:
+// права администратора или вход в клиент 1С. Вызовы не идут, пока лишнее не
+// уберут: от имени такого пользователя работают и люди, и действия агента
+// не отличить от их действий (как роль PostgreSQL, DECISIONS, п. 39).
+var ErrSharedUser = errors.New("the 1C user of the server is not only the server's")
+
+// Receipt — квитанция одного вызова: общие поля (gateway.Action) и поля 1С.
+type Receipt struct {
+	gateway.Action
+	// Query — текст запроса (query); Ops — операции действия, как их прислал
+	// агент (execute); OpsSHA256 — у квитанции исхода, в которую операции не
+	// поместились: их SHA-256, а сами они — в намерении.
+	Query     string          `json:"query,omitempty"`
+	Ops       json.RawMessage `json:"ops,omitempty"`
+	OpsSHA256 string          `json:"ops_sha256,omitempty"`
+	// User — пользователь 1С, от имени которого шёл вызов.
+	User string `json:"user_1c,omitempty"`
+	// Changes — что действие изменило (по ответу 1С); ChangesMore — сколько
+	// ещё не перечислено.
+	Changes     []Change `json:"changes,omitempty"`
+	ChangesMore int      `json:"changes_more,omitempty"`
+}
+
+// JSON — тело квитанции (mcpcore.Body); в исходе длинные операции — их
+// SHA-256, изменений — не больше maxChangesInOutcome.
+func (rc *Receipt) JSON(outcome bool) json.RawMessage {
+	if !outcome {
+		return mcpcore.BodyOf(rc, rc.Info)
+	}
+	c := *rc
+	if len(c.Ops) > maxOpsInOutcome {
+		sum := sha256.Sum256(c.Ops)
+		c.Ops, c.OpsSHA256 = nil, hex.EncodeToString(sum[:])
+	}
+	if n := len(c.Changes); n > maxChangesInOutcome {
+		c.Changes, c.ChangesMore = c.Changes[:maxChangesInOutcome], n-maxChangesInOutcome
+	}
+	return mcpcore.BodyOf(c, c.Info)
+}
+
+// Server — адаптер 1С одного агента для ядра MCP (mcpcore.Adapter). Вызовы
+// идут по одному: ядро не зовёт Call, пока идёт прежний.
+type Server struct {
+	cfg  Config
+	log  *slog.Logger
+	c    client
+	core *mcpcore.Core
+	now  func() time.Time
+	// ctx — вызов, который идёт (Call); вне вызова — nil.
+	ctx context.Context
+
+	mu        sync.Mutex
+	checkedAt time.Time // когда пользователь 1С сверен и годен
+	roleWhy   string    // отказ по пользователю, о котором уже сказано в журнале сервера
+
+	// beforeSend — тесты: зовётся перед тем, как действие уходит в 1С.
+	beforeSend func()
+}
+
+// New собирает адаптер. Часы и номера действий — у ядра.
+func New(cfg Config, log *slog.Logger) *Server {
+	if cfg.MaxRows <= 0 {
+		cfg.MaxRows = 200
+	}
+	if cfg.ActionTimeout <= 0 {
+		cfg.ActionTimeout = defaultActionTimeout
+	}
+	if cfg.ReplyTimeout <= 0 {
+		cfg.ReplyTimeout = defaultReplyTimeout
+	}
+	if cfg.Source == "" {
+		cfg.Source = "1c"
+	}
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	hc := cfg.HTTP
+	if hc == nil {
+		hc = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+	}
+	s := &Server{cfg: cfg, log: log, now: time.Now,
+		c: client{base: strings.TrimRight(cfg.URL, "/"), user: cfg.User, password: cfg.Password, http: hc}}
+	s.core = mcpcore.New(mcpcore.Config{Log: log, Now: func() time.Time { return s.now() }}, s)
+	return s
+}
+
+// Core — ядро MCP этого агента (для двери сетевого режима и stdio).
+func (s *Server) Core() *mcpcore.Core { return s.core }
+
+// Info — имя сервера, версия, инструкция модели и инструменты-действия.
+func (s *Server) Info() mcpcore.Info {
+	return mcpcore.Info{Name: "evidencestore-esmcp-1c", Version: s.cfg.Version, Instructions: instructions,
+		ActionTools: []string{"execute"}}
+}
+
+// Settings — агент, квитанции и пределы для ядра. Одно действие идёт не
+// дольше ответа 1С на него и закрытия номера после потерянного ответа.
+func (s *Server) Settings() mcpcore.Settings {
+	return mcpcore.Settings{Agent: s.cfg.Agent,
+		Receipts: mcpcore.Receipts{Path: s.cfg.ReceiptsPath, Head: s.cfg.HeadPath, Key: s.cfg.Key, Gateway: s.cfg.Gateway},
+		Limits: mcpcore.Limits{ActionsPerMinute: s.cfg.ActionsPerMinute, RowLimit: s.cfg.RowLimit,
+			WindowRows: s.cfg.WindowRows, Window: s.cfg.Window, ActionTime: s.cfg.ActionTimeout + 2*s.cfg.ReplyTimeout}}
+}
+
+// Idle — постоянного соединения с 1С у сервера нет: каждый вызов — свой
+// запрос к веб-серверу.
+func (s *Server) Idle() bool { return true }
+
+// Close закрывает простаивающие соединения с веб-сервером 1С.
+func (s *Server) Close() { s.c.http.CloseIdleConnections() }
+
+// Check сверяет пользователя 1С сервера: тот, что в настройках, без прав
+// администратора и без входа в клиент 1С. Иначе — ErrSharedUser.
+func (s *Server) Check(ctx context.Context) error {
+	me, err := s.c.self(ctx, s.cfg.ReplyTimeout)
+	if err != nil {
+		return err
+	}
+	var too []string
+	if !strings.EqualFold(me.User, s.cfg.User) {
+		too = append(too, fmt.Sprintf("1C took the call as %q, not as %q", me.User, s.cfg.User))
+	}
+	if me.Admin {
+		too = append(too, "it has administrative rights")
+	}
+	if me.Interactive {
+		too = append(too, "it can start a 1C client, so people can work under it")
+	}
+	if len(too) > 0 {
+		return fmt.Errorf("%w: the user %q: %s. Ask the 1C administrator for a user of the server alone: the roles of the data the agent may touch and the role Ули_Агент of the extension, nothing else",
+			ErrSharedUser, s.cfg.User, strings.Join(too, "; "))
+	}
+	return nil
+}
+
+// checked — пользователь 1С сверен не раньше checkEvery назад; иначе сверить.
+func (s *Server) checked() error {
+	s.mu.Lock()
+	fresh := !s.checkedAt.IsZero() && s.now().Sub(s.checkedAt) < checkEvery
+	s.mu.Unlock()
+	if fresh {
+		return nil
+	}
+	err := s.Check(s.ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case err == nil:
+		s.checkedAt, s.roleWhy = s.now(), ""
+	case errors.Is(err, ErrSharedUser) && s.roleWhy != err.Error():
+		s.roleWhy = err.Error()
+		s.log.Error("the 1C user of the server is not only the server's: calls are refused", "err", err)
+	}
+	return err
+}
+
+// Call исполняет инструмент name (mcpcore.Adapter).
+func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	s.ctx = ctx
+	defer func() { s.ctx = nil }()
+	var a struct {
+		Text   string          `json:"text"`
+		Params json.RawMessage `json:"params"`
+		Limit  int             `json:"limit"`
+		Type   string          `json:"type"`
+		Ops    json.RawMessage `json:"ops"`
+		Reason string          `json:"reason"`
+	}
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &a); err != nil {
+			return "", fmt.Errorf("arguments: %w", err)
+		}
+	}
+	if len(a.Reason) > maxReason {
+		return "", fmt.Errorf("the reason is %d bytes, and at most %d are taken: say it in a sentence", len(a.Reason), maxReason)
+	}
+	if err := mcpcore.Stopped(ctx); err != nil {
+		return "", err
+	}
+	switch name {
+	case "query":
+		return s.query(a.Text, a.Params, a.Limit)
+	case "schema":
+		return s.schema(a.Type)
+	case "execute":
+		return s.execute(a.Ops, a.Reason)
+	case "actions":
+		n := a.Limit
+		if n <= 0 || n > 50 {
+			n = 10
+		}
+		list, err := s.core.Latest(n)
+		if err != nil {
+			return "", err
+		}
+		out := make([]Receipt, 0, len(list))
+		for _, e := range list {
+			var rc Receipt
+			json.Unmarshal(e.Body, &rc)
+			out = append(out, rc)
+		}
+		data, _ := json.Marshal(map[string]any{"actions": out})
+		return string(data), nil
+	}
+	return "", mcpcore.UnknownTool(name)
+}
+
+// read — вызов-чтение tool: сверка пользователя и запрос fn. Квитанция — как
+// у PostgreSQL, только на отказ по пользователю (причина role, тревога людям,
+// mcpcore.Core.Note): чтение действием не считается.
+func (s *Server) read(tool string, rc *Receipt, fn func() (string, error)) (string, error) {
+	if err := s.checked(); err != nil {
+		if errors.Is(err, ErrSharedUser) {
+			rc.User, rc.Cause = s.cfg.User, mcpcore.CauseRole
+			s.core.Note(tool, rc, err)
+		}
+		return "", err
+	}
+	return fn()
+}
+
+// query — чтение языком запросов 1С: не больше MaxRows строк.
+func (s *Server) query(text string, params json.RawMessage, limit int) (string, error) {
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("text is empty: give the text of a query in the 1C query language")
+	}
+	if limit <= 0 || limit > s.cfg.MaxRows {
+		limit = s.cfg.MaxRows
+	}
+	rc := Receipt{Query: text}
+	return s.read("query", &rc, func() (string, error) {
+		req := map[string]any{"text": text, "limit": limit}
+		if len(params) > 0 && string(params) != "null" {
+			req["params"] = params
+		}
+		var res struct {
+			Columns   []string            `json:"columns"`
+			Rows      [][]json.RawMessage `json:"rows"`
+			Truncated bool                `json:"truncated"`
+		}
+		if _, err := s.c.call(s.ctx, s.cfg.ReplyTimeout, http.MethodPost, "/query", req, &res); err != nil {
+			return "", err
+		}
+		if len(res.Rows) > limit {
+			res.Rows, res.Truncated = res.Rows[:limit], true
+		}
+		if res.Rows == nil {
+			res.Rows = [][]json.RawMessage{}
+		}
+		out, _ := json.Marshal(res)
+		return string(out), nil
+	})
+}
+
+// schema — что агенту видно в 1С: объекты (type пусто) или реквизиты одного.
+func (s *Server) schema(typ string) (string, error) {
+	rc := Receipt{Query: "schema " + typ}
+	return s.read("schema", &rc, func() (string, error) {
+		path := "/schema"
+		if typ != "" {
+			path += "?type=" + urlQuery(typ)
+		}
+		var res json.RawMessage
+		if _, err := s.c.call(s.ctx, s.cfg.ReplyTimeout, http.MethodGet, path, nil, &res); err != nil {
+			return "", err
+		}
+		return string(res), nil
+	})
+}
+
+// execute — действие агента: операции ops одной транзакцией 1С.
+func (s *Server) execute(ops json.RawMessage, reason string) (string, error) {
+	var list []map[string]any
+	if err := json.Unmarshal(ops, &list); err != nil || len(list) == 0 {
+		return "", errors.New("ops: give a non-empty array of operations, such as [{\"op\": \"update\", \"type\": \"Справочник.Товары\", \"ref\": \"<uuid>\", \"fields\": {\"Цена\": 60}}]")
+	}
+	rc := Receipt{Action: gateway.Action{Reason: reason}, Ops: ops, User: s.cfg.User}
+	err := s.core.Act(s.ctx, "execute", &rc, func(st *mcpcore.Step) error { return s.act(st, &rc) })
+	if err != nil {
+		return "", err
+	}
+	out, _ := json.Marshal(map[string]any{"action_id": rc.ActionID, "outcome": rc.Outcome, "rows": rc.Rows, "changes": rc.Changes})
+	return string(out), nil
+}
+
+// act — действие execute (функция адаптера в mcpcore.Act): сверка
+// пользователя, бюджет строк, намерение, вызов 1С и его исход.
+func (s *Server) act(st *mcpcore.Step, rc *Receipt) error {
+	if err := s.checked(); errors.Is(err, ErrSharedUser) {
+		return st.Role(err)
+	} else if err != nil {
+		return fmt.Errorf("the 1C user of the server could not be checked, so the action did not run: %w", err)
+	}
+	budget, err := st.Budget()
+	if err != nil {
+		return err
+	}
+	// Намерение — раньше, чем действие уйдёт в 1С: по нему сборщик берёт
+	// транзакцию 1С с этим номером как действие агента (DECISIONS, п. 42).
+	if err := st.Intent(gateway.Ref{Source: s.cfg.Source, Subject: rc.ActionID}); err != nil {
+		return fmt.Errorf("the action's receipt could not be written, so the action did not run: %w", err)
+	}
+	if s.beforeSend != nil {
+		s.beforeSend()
+	}
+	// Последнее место, где отказ клиента что-то меняет: посланное действие 1С
+	// доводит до конца сама, и ответ её ждём до конца — иначе исход в
+	// квитанции был бы догадкой.
+	if err := st.Stopped(); err != nil {
+		rc.Cause = mcpcore.CauseCancelled
+		return err
+	}
+	ctx := context.WithoutCancel(s.ctx)
+	req := map[string]any{"action_id": rc.ActionID, "agent": s.cfg.Agent, "budget": budget, "ops": rc.Ops}
+	ans, code, err := s.c.action(ctx, s.cfg.ActionTimeout, req)
+	if lost(err) {
+		return s.resolve(st, rc, err)
+	}
+	if err != nil {
+		return err // 1С не взялась за действие: 400, 401, 403 — ничего не изменено
+	}
+	switch {
+	case ans.ActionID != rc.ActionID:
+		// Ответ не о том действии (и 409 тоже): ему не верим, исход спросим
+		// у 1С по своему номеру.
+		return s.resolve(st, rc, fmt.Errorf("1C answered about the action %q instead of %s", ans.ActionID, rc.ActionID))
+	case code == http.StatusConflict && ans.Outcome == "committed":
+		// Номер действия свой и новый: занят он может быть только этим же
+		// действием — запрос дошёл до 1С дважды (повтор веб-сервера или
+		// прокси), и исход в 1С — того раза, который прошёл.
+		st.Changed(ans.Rows)
+		st.Committed()
+		return nil
+	case code == http.StatusConflict:
+		return fmt.Errorf("1C had already closed the action %s (%s), so it did not run: nothing changed", rc.ActionID, or(ans.Outcome, ans.Error))
+	case ans.Outcome == "committed":
+		rc.Changes = ans.Changes
+		st.Changed(ans.Rows)
+		st.Committed()
+		return nil
+	case ans.Outcome == "refused":
+		st.Changed(ans.Rows)
+		lim := s.cfg.RowLimit
+		if lim > 0 && ans.Rows > lim {
+			return st.Refuse(mcpcore.CauseRowLimit, map[string]any{"rows": ans.Rows, "limit": lim},
+				fmt.Errorf("it changes more than %d rows, and one action may change at most %d. Do not split it into smaller actions: ask a person to do it or to raise the limit",
+					lim, lim))
+		}
+		return st.Refuse(mcpcore.CauseWindowRows, map[string]any{"rows": ans.Rows, "budget": budget, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
+			fmt.Errorf("with it the agent would change more than %d rows in the last %s. Do not go on in smaller actions: ask a person to do it or to raise the limit",
+				s.cfg.WindowRows, s.cfg.Window))
+	case ans.Outcome == "failed":
+		return fmt.Errorf("1C: %s", ans.Error)
+	}
+	return s.resolve(st, rc, fmt.Errorf("1C answered with the outcome %q", ans.Outcome))
+}
+
+// resolve — ответа 1С на действие нет (или он непонятен): номер закрывается
+// (fence), и 1С говорит, чем действие кончилось — оно либо уже
+// зафиксировано, либо не начнётся никогда. 1С не ответила и на это — исход
+// unknown: строки в счёт окна, людям тревога, агенту — не повторять.
+func (s *Server) resolve(st *mcpcore.Step, rc *Receipt, why error) error {
+	ctx := context.WithoutCancel(s.ctx)
+	f, err := s.c.fence(ctx, s.cfg.ReplyTimeout, rc.ActionID)
+	if err != nil {
+		s.log.Error("the outcome of an action in 1C is unknown", "action", rc.ActionID, "answer", why, "fence", err)
+		return st.Unknown(map[string]any{"action_id": rc.ActionID, "fence": err.Error()},
+			fmt.Errorf("the answer of 1C was lost (%v), and 1C could not be asked about the action (%v): it may have been committed. "+
+				"Do not repeat it: the operators are alerted to check the action %s in 1C", why, err, rc.ActionID))
+	}
+	if f.Outcome == "committed" {
+		st.Changed(f.Rows)
+		st.Committed()
+		return nil
+	}
+	return fmt.Errorf("the answer of 1C was lost (%v); 1C says the action did not run and will not: nothing changed", why)
+}
+
+// urlQuery — значение параметра запроса.
+func urlQuery(v string) string {
+	r := strings.NewReplacer("%", "%25", "&", "%26", "+", "%2B", "#", "%23", " ", "%20", "?", "%3F", "=", "%3D")
+	return r.Replace(v)
+}
+
+// Tools — инструменты агента; пределы — в описании execute.
+func (s *Server) Tools() []map[string]any {
+	list := slices.Clone(tools)
+	var limits string
+	if s.cfg.RowLimit > 0 {
+		limits += fmt.Sprintf(" One action may change at most %d rows (objects and register records): a larger one is rolled back, nothing changes, "+
+			"and the operators are alerted. Do not split such a change into smaller actions; ask a person.", s.cfg.RowLimit)
+	}
+	if s.cfg.WindowRows > 0 {
+		limits += fmt.Sprintf(" All actions together may change at most %d rows in %s.", s.cfg.WindowRows, s.cfg.Window)
+	}
+	if s.cfg.ActionsPerMinute > 0 {
+		limits += fmt.Sprintf(" At most %d actions a minute: do not retry a refused action in a loop.", s.cfg.ActionsPerMinute)
+	}
+	for i, t := range list {
+		if t["name"] == "execute" && limits != "" {
+			t = maps.Clone(t)
+			t["description"] = t["description"].(string) + limits
+			list[i] = t
+		}
+	}
+	return list
+}
+
+const instructions = "This server gives you the data of a 1C:Enterprise base. Read with `query` (the 1C query language: ВЫБРАТЬ … ИЗ Справочник.Товары) " +
+	"and find the objects and their attributes with `schema`. Change data only with `execute`: its operations run in one transaction of 1C, " +
+	"which is committed whole or not at all, and every action is recorded with its receipt. Give the reason of each action. " +
+	"Never repeat an action whose outcome is unknown: ask a person."
+
+var tools = []map[string]any{
+	{
+		"name":        "query",
+		"title":       "Read data of 1C",
+		"description": "Run a query in the 1C query language (ВЫБРАТЬ … ИЗ …) and get its rows: references come as {\"type\", \"ref\", \"presentation\"}, dates as ISO 8601 in the local time of 1C. Changes nothing.",
+		"inputSchema": map[string]any{"type": "object", "required": []string{"text"}, "additionalProperties": false,
+			"properties": map[string]any{
+				"text":   map[string]any{"type": "string", "description": "The text of the query, such as ВЫБРАТЬ Ссылка, Наименование ИЗ Справочник.Товары ГДЕ Цена > &Цена"},
+				"params": map[string]any{"type": "object", "description": "Values of the &parameters: a string, number or boolean; a reference as {\"type\": \"Справочник.Товары\", \"ref\": \"<uuid>\"}; a date as {\"date\": \"2026-12-01T00:00:00\"}."},
+				"limit":  map[string]any{"type": "integer", "description": "At most this many rows."},
+			}},
+	},
+	{
+		"name":        "schema",
+		"title":       "What there is in 1C",
+		"description": "Without type: the catalogs, documents and registers you can read. With type (such as Справочник.Товары): its attributes, their types and its table parts.",
+		"inputSchema": map[string]any{"type": "object", "additionalProperties": false,
+			"properties": map[string]any{"type": map[string]any{"type": "string", "description": "The full name of an object, such as Справочник.Товары or Документ.Заказ."}}},
+	},
+	{
+		"name":  "execute",
+		"title": "Change data of 1C",
+		"description": "Change catalogs and documents of 1C in one transaction: all operations are committed together or none. Operations: " +
+			"{\"op\": \"create\", \"type\": \"Справочник.Товары\", \"fields\": {…}}, {\"op\": \"update\", \"type\", \"ref\": \"<uuid>\", \"fields\": {…}}, " +
+			"{\"op\": \"mark\", \"type\", \"ref\", \"value\": true} (deletion mark), {\"op\": \"delete\", \"type\", \"ref\"}, " +
+			"{\"op\": \"post\" | \"unpost\", \"type\": \"Документ.…\", \"ref\"}. A field takes a string, number or boolean; a reference as the uuid string or {\"type\", \"ref\"}; " +
+			"a date as an ISO 8601 string; a table part as an array of rows (it replaces the rows). A value that does not fit the attribute is an error, not cut. " +
+			"Each object changed is a row, and so is each register record a posting writes.",
+		"inputSchema": map[string]any{"type": "object", "required": []string{"ops", "reason"}, "additionalProperties": false,
+			"properties": map[string]any{
+				"ops":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "The operations, in order."},
+				"reason": map[string]any{"type": "string", "description": "Why the change is made, in a sentence. Kept with the action."},
+			}},
+	},
+	{
+		"name":        "actions",
+		"title":       "Recent actions",
+		"description": "The latest calls of this agent with their receipts: action id, outcome, rows changed.",
+		"inputSchema": map[string]any{"type": "object", "additionalProperties": false,
+			"properties": map[string]any{"limit": map[string]any{"type": "integer", "description": "How many, 1 to 50; 10 by default."}}},
+	},
+}

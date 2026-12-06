@@ -122,3 +122,41 @@ func bytesOf(h string) []byte {
 	b, _ := hex.DecodeString(h)
 	return b
 }
+
+// common1C — настройки 1С: раздел 1c вместо dsn.
+const common1C = `"system": "1c", "receipts": "r/receipts.jsonl", "key": "k/esmcp.key"`
+
+func TestConfig1C(t *testing.T) {
+	t.Setenv("ESMCP_1C_PASSWORD", "from-env")
+	c, err := loadConfig(write(t, `{`+common1C+`, "agent": "support-bot", "1c": {"url": "https://1c.local/shop/hs/es", "user": "esmcp", "ca": "tls/ca.pem", "action_timeout": "90s"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.System != "1c" || c.OneC.Password != "from-env" || c.OneC.Source != "1c" || c.PGSource != "" ||
+		!filepath.IsAbs(c.OneC.CA) || c.OneC.ActionTimeout.D() != 90*time.Second || c.StatementTimeout != nil {
+		t.Fatalf("%+v %+v", c, c.OneC)
+	}
+	if c, err := loadConfig(write(t, `{`+common1C+`, "agent": "a", "1c": {"url": "http://127.0.0.1:8080/s/hs/es", "user": "esmcp", "password": "p", "source": "1c-journal"}}`)); err != nil ||
+		c.OneC.Password != "p" || c.OneC.Source != "1c-journal" {
+		t.Fatalf("a loopback http address: %v", err)
+	}
+	for _, body := range []string{
+		`"agent": "a"`, // нет раздела 1c
+		`"agent": "a", "1c": {"url": "https://h/s/hs/es"}`,                                         // нет пользователя
+		`"agent": "a", "1c": {"url": "http://1c.local/s/hs/es", "user": "u"}`,                      // пароль по сети открытым текстом
+		`"agent": "a", "1c": {"url": "ftp://h/x", "user": "u"}`,                                    // не HTTP
+		`"agent": "a", "1c": {"url": "https://h/s/hs/es", "user": "u"}, "dsn": "host=db"`,          // настройки PostgreSQL
+		`"agent": "a", "1c": {"url": "https://h/s/hs/es", "user": "u"}, "statement_timeout": "1m"`, // таймаут PostgreSQL
+		`"agent": "a", "1c": {"url": "https://h/s/hs/es", "user": "u", "reply_timeout": "0s"}`,     // нулевой таймаут
+	} {
+		if _, err := loadConfig(write(t, `{`+common1C+`, `+body+`}`)); err == nil {
+			t.Errorf("accepted: %s", body)
+		}
+	}
+	if _, err := loadConfig(write(t, `{`+common+`, "agent": "a", "1c": {"url": "https://h/s/hs/es", "user": "u"}}`)); err == nil || !strings.Contains(err.Error(), `"system": "1c"`) {
+		t.Errorf("the section 1c with PostgreSQL: %v", err)
+	}
+	if _, err := loadConfig(write(t, `{`+common+`, "agent": "a", "system": "oracle"}`)); err == nil {
+		t.Error("an unknown system was accepted")
+	}
+}

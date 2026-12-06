@@ -1,0 +1,369 @@
+{
+ "packages": [
+  "./internal/mcp1c/",
+  "./cmd/esmcp/"
+ ],
+ "note": "Адаптер 1С ядра MCP (DECISIONS п. 73): намерение до вызова 1С и ссылка на номер действия в журнале 1С; отказ клиента — только до отправки; бюджет строк в 1С и причины отказа; потерянный или непонятный ответ — закрытие номера (fence), его ответу тоже не верим вслепую; 409; пользователь 1С только сервера (администратор, вход в клиент, чужой) и его сверка раз в минуту; query не больше max_rows; тело квитанции исхода; настройки \"system\": \"1c\" в esmcp. Не стерегутся: предел размера ответа 1С (16 МиБ), свой CA (client), запуск serve1C — проверены вживую на стенде (experiments/1c-journal). Равнозначна и убрана: строки отказа через Changed — их же несут подробности отказа (info), и BodyOf кладёт их в тело квитанции.",
+ "mutations": [
+  {
+   "name": "M1 намерение не пишется",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if err := st.Intent(gateway.Ref{Source: s.cfg.Source, Subject: rc.ActionID}); err != nil {",
+   "new": "if err := error(nil); err != nil {"
+  },
+  {
+   "name": "M2 ссылка намерения — не на номер действия",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "Subject: rc.ActionID}); err != nil {",
+   "new": "Subject: s.cfg.Agent}); err != nil {"
+  },
+  {
+   "name": "M3 источник журнала 1С — не из настроек",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "gateway.Ref{Source: s.cfg.Source,",
+   "new": "gateway.Ref{Source: \"1c\","
+  },
+  {
+   "name": "M4 источник по умолчанию не задан",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if cfg.Source == \"\" {\n\t\tcfg.Source = \"1c\"\n\t}",
+   "new": "if false {\n\t\tcfg.Source = \"1c\"\n\t}"
+  },
+  {
+   "name": "M5 отказ клиента после намерения не останавливает",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if err := st.Stopped(); err != nil {\n\t\trc.Cause = mcpcore.CauseCancelled",
+   "new": "if err := error(nil); err != nil {\n\t\trc.Cause = mcpcore.CauseCancelled"
+  },
+  {
+   "name": "M6 отказ клиента без причины cancelled",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "\t\trc.Cause = mcpcore.CauseCancelled\n",
+   "new": ""
+  },
+  {
+   "name": "M7 посланное действие отменяется вместе с клиентом",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "ctx := context.WithoutCancel(s.ctx)\n\treq :=",
+   "new": "ctx := s.ctx\n\treq :="
+  },
+  {
+   "name": "M8 закрытие номера отменяется вместе с клиентом",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "ctx := context.WithoutCancel(s.ctx)\n\tf, err := s.c.fence(",
+   "new": "ctx := s.ctx\n\tf, err := s.c.fence("
+  },
+  {
+   "name": "M9 бюджет не посылается в 1С",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "\"budget\": budget, \"ops\": rc.Ops}",
+   "new": "\"budget\": -1, \"ops\": rc.Ops}"
+  },
+  {
+   "name": "M10 предел действия принят за окно",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "return st.Refuse(mcpcore.CauseRowLimit,",
+   "new": "return st.Refuse(mcpcore.CauseWindowRows,"
+  },
+  {
+   "name": "M11 окно принято за предел действия",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if lim > 0 && ans.Rows > lim {",
+   "new": "if lim >= 0 {"
+  },
+  {
+   "name": "M12 отказ 1С по бюджету не распознан",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "case ans.Outcome == \"refused\":",
+   "new": "case ans.Outcome == \"refused-\":"
+  },
+  {
+   "name": "M14 строки действия не в счёте",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "rc.Changes = ans.Changes\n\t\tst.Changed(ans.Rows)",
+   "new": "rc.Changes = ans.Changes"
+  },
+  {
+   "name": "M15 изменения не в квитанции",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "\t\trc.Changes = ans.Changes\n",
+   "new": ""
+  },
+  {
+   "name": "M16 ошибка 1С не в ответе агенту",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "return fmt.Errorf(\"1C: %s\", ans.Error)",
+   "new": "return errors.New(\"1C rolled the action back\")"
+  },
+  {
+   "name": "M17 непонятный исход — без закрытия номера",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "return s.resolve(st, rc, fmt.Errorf(\"1C answered with the outcome %q\", ans.Outcome))",
+   "new": "return fmt.Errorf(\"1C answered with the outcome %q\", ans.Outcome)"
+  },
+  {
+   "name": "M18 потерянный ответ — без закрытия номера",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if lost(err) {\n\t\treturn s.resolve(st, rc, err)\n\t}",
+   "new": "if lost(err) {\n\t\treturn err\n\t}"
+  },
+  {
+   "name": "M19 ошибка 1С идёт в закрытие номера",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if err != nil {\n\t\treturn err // 1С не взялась",
+   "new": "if err != nil && false {\n\t\treturn err // 1С не взялась"
+  },
+  {
+   "name": "M20 ответ о чужом действии принят",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "case ans.ActionID != rc.ActionID:",
+   "new": "case false:"
+  },
+  {
+   "name": "M21 повтор того же запроса (409 committed) — как отказ",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "case code == http.StatusConflict && ans.Outcome == \"committed\":",
+   "new": "case false:"
+  },
+  {
+   "name": "M22 409 fenced — как новое действие",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "case code == http.StatusConflict:\n\t\treturn fmt.Errorf(\"1C had already closed",
+   "new": "case false:\n\t\treturn fmt.Errorf(\"1C had already closed"
+  },
+  {
+   "name": "M23 fence: committed не распознан",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if f.Outcome == \"committed\" {",
+   "new": "if f.Outcome == \"committed-\" {"
+  },
+  {
+   "name": "M24 fence: строки не в счёте",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if f.Outcome == \"committed\" {\n\t\tst.Changed(f.Rows)",
+   "new": "if f.Outcome == \"committed\" {"
+  },
+  {
+   "name": "M25 1С недоступна — исход не unknown",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "return st.Unknown(map[string]any{\"action_id\": rc.ActionID, \"fence\": err.Error()},",
+   "new": "return func(_ map[string]any, e error) error { return e }(map[string]any{\"action_id\": rc.ActionID, \"fence\": err.Error()},"
+  },
+  {
+   "name": "M26 права администратора не замечены",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if me.Admin {",
+   "new": "if false && me.Admin {"
+  },
+  {
+   "name": "M27 вход в клиент не замечен",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if me.Interactive {",
+   "new": "if false && me.Interactive {"
+  },
+  {
+   "name": "M28 чужой пользователь не замечен",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if !strings.EqualFold(me.User, s.cfg.User) {",
+   "new": "if false && !strings.EqualFold(me.User, s.cfg.User) {"
+  },
+  {
+   "name": "M29 отказ действия по пользователю — без причины role",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if err := s.checked(); errors.Is(err, ErrSharedUser) {\n\t\treturn st.Role(err)",
+   "new": "if err := s.checked(); errors.Is(err, ErrSharedUser) {\n\t\treturn err"
+  },
+  {
+   "name": "M30 отказ чтения по пользователю — без квитанции",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "rc.User, rc.Cause = s.cfg.User, mcpcore.CauseRole\n\t\t\ts.core.Note(tool, rc, err)",
+   "new": "rc.User, rc.Cause = s.cfg.User, mcpcore.CauseRole"
+  },
+  {
+   "name": "M31 пользователь сверяется только раз",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "fresh := !s.checkedAt.IsZero() && s.now().Sub(s.checkedAt) < checkEvery",
+   "new": "fresh := !s.checkedAt.IsZero()"
+  },
+  {
+   "name": "M32 пользователь сверяется на каждом вызове",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "fresh := !s.checkedAt.IsZero() && s.now().Sub(s.checkedAt) < checkEvery",
+   "new": "fresh := false && !s.checkedAt.IsZero() && s.now().Sub(s.checkedAt) < checkEvery"
+  },
+  {
+   "name": "M33 удачная сверка не запоминается",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "s.checkedAt, s.roleWhy = s.now(), \"\"",
+   "new": "s.roleWhy = \"\""
+  },
+  {
+   "name": "M34 предел строк query не применяется",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if limit <= 0 || limit > s.cfg.MaxRows {",
+   "new": "if limit <= 0 {"
+  },
+  {
+   "name": "M35 лишние строки ответа 1С не отрезаются",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if len(res.Rows) > limit {",
+   "new": "if false {"
+  },
+  {
+   "name": "M36 пустые операции приняты",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if err := json.Unmarshal(ops, &list); err != nil || len(list) == 0 {",
+   "new": "if err := json.Unmarshal(ops, &list); err != nil {"
+  },
+  {
+   "name": "M37 длинная причина принята",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if len(a.Reason) > maxReason {",
+   "new": "if false && len(a.Reason) > maxReason {"
+  },
+  {
+   "name": "M38 операции в исходе не сокращаются",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if len(c.Ops) > maxOpsInOutcome {",
+   "new": "if false && len(c.Ops) > maxOpsInOutcome {"
+  },
+  {
+   "name": "M39 изменения в исходе не сокращаются",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if n := len(c.Changes); n > maxChangesInOutcome {",
+   "new": "if n := len(c.Changes); false && n > maxChangesInOutcome {"
+  },
+  {
+   "name": "M40 намерение тоже сокращается",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if !outcome {\n\t\treturn mcpcore.BodyOf(rc, rc.Info)\n\t}",
+   "new": "if false {\n\t\treturn mcpcore.BodyOf(rc, rc.Info)\n\t}"
+  },
+  {
+   "name": "C1 401 не распознан",
+   "file": "internal/mcp1c/client.go",
+   "old": "case resp.StatusCode == http.StatusUnauthorized:",
+   "new": "case false:"
+  },
+  {
+   "name": "C2 ответ не JSON — не потеря",
+   "file": "internal/mcp1c/client.go",
+   "old": "return resp.StatusCode, &lostError{fmt.Errorf(\"1C answered %d without the service's JSON: %s\", resp.StatusCode, short(data))}",
+   "new": "return resp.StatusCode, fmt.Errorf(\"1C answered %d without the service's JSON: %s\", resp.StatusCode, short(data))"
+  },
+  {
+   "name": "C3 обрыв соединения — не потеря",
+   "file": "internal/mcp1c/client.go",
+   "old": "return 0, &lostError{fmt.Errorf(\"1C did not answer: %w\", err)}",
+   "new": "return 0, fmt.Errorf(\"1C did not answer: %w\", err)"
+  },
+  {
+   "name": "C4 оборванный ответ — не потеря",
+   "file": "internal/mcp1c/client.go",
+   "old": "return resp.StatusCode, &lostError{fmt.Errorf(\"the answer of 1C broke off: %w\", err)}",
+   "new": "return resp.StatusCode, fmt.Errorf(\"the answer of 1C broke off: %w\", err)"
+  },
+  {
+   "name": "C5 403 без своего текста",
+   "file": "internal/mcp1c/client.go",
+   "old": "case resp.StatusCode == http.StatusForbidden:",
+   "new": "case false:"
+  },
+  {
+   "name": "C6 409 принят за ошибку",
+   "file": "internal/mcp1c/client.go",
+   "old": "resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusConflict",
+   "new": "resp.StatusCode != http.StatusNotFound"
+  },
+  {
+   "name": "C7 fence: ответ о чужом номере принят",
+   "file": "internal/mcp1c/client.go",
+   "old": "case a.ActionID != id:",
+   "new": "case false:"
+  },
+  {
+   "name": "C8 fence: непонятный исход принят",
+   "file": "internal/mcp1c/client.go",
+   "old": "case a.Outcome != \"committed\" && a.Outcome != \"fenced\":",
+   "new": "case false:"
+  },
+  {
+   "name": "C9 не тот сервис принят",
+   "file": "internal/mcp1c/client.go",
+   "old": "if err == nil && s.Service != \"evidencestore-1c\" {",
+   "new": "if false {"
+  },
+  {
+   "name": "K1 договор ядра без OneCall",
+   "file": "internal/mcpcore/coretest/coretest.go",
+   "old": "if a.OneCall {\n\t\t\toneCallCancel(t, a)",
+   "new": "if false {\n\t\t\toneCallCancel(t, a)"
+  },
+  {
+   "name": "E1 http не на loopback принят",
+   "file": "cmd/esmcp/main.go",
+   "old": "if h := u.Hostname(); !loopback(h) && h != \"localhost\" {",
+   "new": "if h := u.Hostname(); false && !loopback(h) && h != \"localhost\" {"
+  },
+  {
+   "name": "E2 настройки PostgreSQL приняты с 1c",
+   "file": "cmd/esmcp/main.go",
+   "old": "if c.DSN != \"\" || c.Pooler || c.PGSource != \"\" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {",
+   "new": "if false {"
+  },
+  {
+   "name": "E3 пароль из окружения не берётся",
+   "file": "cmd/esmcp/main.go",
+   "old": "if o.Password == \"\" {\n\t\to.Password = os.Getenv(\"ESMCP_1C_PASSWORD\")",
+   "new": "if false {\n\t\to.Password = os.Getenv(\"ESMCP_1C_PASSWORD\")"
+  },
+  {
+   "name": "E4 источник 1c по умолчанию не задан",
+   "file": "cmd/esmcp/main.go",
+   "old": "if o.Source == \"\" {\n\t\to.Source = \"1c\"",
+   "new": "if false {\n\t\to.Source = \"1c\""
+  },
+  {
+   "name": "E5 путь CA не от каталога настроек",
+   "file": "cmd/esmcp/main.go",
+   "old": "if o.CA != \"\" && !filepath.IsAbs(o.CA) {",
+   "new": "if false {"
+  },
+  {
+   "name": "E6 нулевой таймаут 1С принят",
+   "file": "cmd/esmcp/main.go",
+   "old": "if d != nil && d.D() <= 0 {",
+   "new": "if d != nil && d.D() < 0 {"
+  },
+  {
+   "name": "E7 пользователь 1С не обязателен",
+   "file": "cmd/esmcp/main.go",
+   "old": "if o.User == \"\" {\n\t\terrs = append(errs, errors.New(\"1c.user",
+   "new": "if false {\n\t\terrs = append(errs, errors.New(\"1c.user"
+  },
+  {
+   "name": "E8 адрес не HTTP принят",
+   "file": "cmd/esmcp/main.go",
+   "old": "(u.Scheme != \"https\" && u.Scheme != \"http\") || u.Host == \"\"",
+   "new": "u.Host == \"\""
+  },
+  {
+   "name": "E9 раздел 1c принят у PostgreSQL",
+   "file": "cmd/esmcp/main.go",
+   "old": "if c.OneC != nil {\n\t\t\terrs = append(errs, errors.New(",
+   "new": "if false {\n\t\t\terrs = append(errs, errors.New("
+  },
+  {
+   "name": "E10 неизвестная система принята",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\terrs = append(errs, fmt.Errorf(`system %q: \"postgres\" or \"1c\"`, c.System))\n",
+   "new": ""
+  },
+  {
+   "name": "E11 без раздела 1c принято",
+   "file": "cmd/esmcp/main.go",
+   "old": "return append(errs, errors.New(`\"system\": \"1c\" needs the section 1c",
+   "new": "return errs\n\treturn append(errs, errors.New(`\"system\": \"1c\" needs the section 1c"
+  }
+ ]
+}

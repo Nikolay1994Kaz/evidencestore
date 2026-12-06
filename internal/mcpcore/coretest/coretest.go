@@ -8,7 +8,9 @@
 //     системы, обрыва на фиксации;
 //   - отказ (предел частоты) оставляет квитанцию, а в систему не идёт;
 //   - время в квитанции — после замка действий агента;
-//   - клиент отказался до фиксации — фиксации нет, ответа нет;
+//   - клиент отказался до фиксации — фиксации нет, ответа нет; у системы,
+//     где изменение и фиксация — один вызов (OneCall, 1С), — исход в
+//     квитанции тот, что вышел в системе;
 //   - сторож ядра: зафиксировано без намерения — причина no-intent и ERROR.
 //
 // PostgreSQL проходит договор в internal/mcpserver (TestCoreContract).
@@ -43,6 +45,12 @@ type Adapter struct {
 	// Tool и Args — вызов инструмента, который меняет систему одним
 	// действием (аргументы — JSON-объект).
 	Tool, Args string
+	// OneCall — изменение и фиксация уходят в систему одним вызовом (1С:
+	// действие целиком в HTTP-сервисе расширения): отказ клиента после того,
+	// как вызов ушёл, действие не останавливает — система доводит его до
+	// конца, и адаптер пишет настоящий исход, а не «откачено». Отказ до вызова
+	// адаптер проверяет своими тестами: подставная система о нём не узнаёт.
+	OneCall bool
 }
 
 // System — подставная система. Адаптер под договором говорит ей, что
@@ -262,6 +270,10 @@ func Run(t *testing.T, a Adapter) {
 		}
 	})
 	t.Run("a client that gives up before the commit stops it", func(t *testing.T) {
+		if a.OneCall {
+			oneCallCancel(t, a)
+			return
+		}
 		e, sys := newEnv(t), &System{}
 		c := a.New(t, "support-bot", e.r, mcpcore.Limits{}, nil, sys)
 		ctx, cancel := context.WithCancelCause(context.Background())
@@ -279,6 +291,24 @@ func Run(t *testing.T, a Adapter) {
 	t.Run("the core guards against a commit without its intent", func(t *testing.T) {
 		Guard(t)
 	})
+}
+
+// oneCallCancel — у системы одного вызова (Adapter.OneCall) клиент
+// отказался, когда изменение уже в системе: она фиксирует его, и квитанция
+// исхода говорит committed — не «откачено» и не «отменено»: агент, который
+// прочтёт квитанции, не повторит сделанного.
+func oneCallCancel(t *testing.T, a Adapter) {
+	e, sys := newEnv(t), &System{}
+	c := a.New(t, "support-bot", e.r, mcpcore.Limits{}, nil, sys)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	sys.onChange = func() { cancel(errors.New("the client closed the connection")) }
+	call(c, ctx, a)
+	if _, commits := sys.counts(); commits != 1 {
+		t.Fatalf("%d commits; want the system to finish the call it got", commits)
+	}
+	if o := outcome(read(t, e.r.Path, e.key)); o == nil || o.body.Outcome != "committed" || o.body.Cause != "" {
+		t.Fatalf("the outcome of the action the client gave up on: %+v; want committed, as in the system", o)
+	}
 }
 
 // body — тело квитанции подставного адаптера: общие поля и только.
