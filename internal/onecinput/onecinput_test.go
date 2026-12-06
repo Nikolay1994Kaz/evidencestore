@@ -1012,3 +1012,62 @@ func TestRestartAfterSpill(t *testing.T) {
 		t.Fatalf("after the restart: %v", got)
 	}
 }
+
+// Журнал стенда с HTTP-сервисом расширения «Улики» (база probe, 06.12):
+// вызовы от пользователя esmcp — t1 создание, t2 изменение, t3 отказ по
+// пределу строк, t4 и t5 ошибки, t6 забор (fence), t7 удаление. Каждое
+// действие — одна транзакция, все её записи — с меткой action и одним
+// исходом; повторы (409) — пустые транзакции без метки.
+func TestProbeJournalActions(t *testing.T) {
+	dir := copyDir(t, "testdata/probe")
+	s, k := newSource(t, dir, t.TempDir(), true)
+	open(t, s, k, 0)
+	read(t, s)
+	evs := k.events(t)
+	outcomes := map[string]map[string]int{}
+	byTx := map[string]map[string]bool{} // транзакция → метки её записей
+	registerWrites := map[string]int{}
+	for _, e := range evs {
+		if e.Type != TypeEvent || strings.HasPrefix(e.Event, "#") {
+			t.Fatalf("%+v", e)
+		}
+		if e.Transaction != nil {
+			if byTx[e.Transaction.ID] == nil {
+				byTx[e.Transaction.ID] = map[string]bool{}
+			}
+			byTx[e.Transaction.ID][e.Action] = true
+		}
+		if e.Action == "" {
+			continue
+		}
+		if e.Transaction == nil || e.Application != "HTTPServiceConnection" || e.User != "esmcp" {
+			t.Fatalf("an action record outside a transaction or not from the service: %+v", e)
+		}
+		if outcomes[e.Action] == nil {
+			outcomes[e.Action] = map[string]int{}
+		}
+		outcomes[e.Action][e.Transaction.Outcome]++
+		if e.Metadata == "Улики: РегистрСведений.Ули_Действия" {
+			registerWrites[e.Action]++
+		}
+	}
+	want := map[string]string{"t1": OutcomeCommitted, "t2": OutcomeCommitted, "t3": OutcomeRolledBack, "t4": OutcomeRolledBack,
+		"t5": OutcomeRolledBack, "t6": OutcomeCommitted, "t7": OutcomeCommitted}
+	for id, o := range want {
+		if len(outcomes[id]) != 1 || outcomes[id][o] == 0 {
+			t.Fatalf("%s: outcomes %v, want only %s", id, outcomes[id], o)
+		}
+	}
+	if len(outcomes) != len(want) {
+		t.Fatalf("labelled actions %v", outcomes)
+	}
+	// Метка — на всех записях транзакции: и на записи регистра действий.
+	for id, labels := range byTx {
+		if len(labels) != 1 {
+			t.Fatalf("transaction %s has records with labels %v", id, labels)
+		}
+	}
+	if registerWrites["t1"] == 0 || registerWrites["t7"] == 0 {
+		t.Fatalf("writes of the actions register: %v", registerWrites)
+	}
+}
