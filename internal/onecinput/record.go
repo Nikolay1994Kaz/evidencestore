@@ -6,6 +6,7 @@ package onecinput
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -61,6 +62,9 @@ const (
 	TypeStart    = "1c-start"
 	TypePart     = "1c-part"
 	TypeUnparsed = "1c-unparsed"
+	// TypeSkipped — значение длиннее того, что вход разбирает: место, длина
+	// и SHA-256 его байт.
+	TypeSkipped = "1c-skipped"
 )
 
 // Event — запись хранилища о событии журнала.
@@ -92,8 +96,20 @@ type Event struct {
 	// номером: метка субъекта (subject_field "action"), та же, что у
 	// квитанций шлюза.
 	Action string `json:"action,omitempty"`
-	Note   string `json:"note,omitempty"`
-	Raw    string `json:"raw,omitempty"`
+	// ClaimedAction — номер действия из события действия, которое записал не
+	// агент (не agent_user, не HTTP-сервис): метки нет, притязание видно.
+	ClaimedAction string `json:"claimed_action,omitempty"`
+	Note          string `json:"note,omitempty"`
+	Raw           string `json:"raw,omitempty"`
+	// RawBase64 — запись не в UTF-8 (оборвана посреди символа, мусор): её
+	// байты как есть, вместо raw — в строке JSON они не уместились бы.
+	RawBase64 string `json:"raw_base64,omitempty"`
+	// RawParts — запись длиннее того, что берёт хранилище: её текст (raw) —
+	// в стольких записях 1c-part, а здесь — без raw и без длинных полей.
+	RawParts int `json:"raw_parts,omitempty"`
+	// Length, SHA256 — у 1c-skipped: длина и отпечаток пропущенных байт.
+	Length int64  `json:"length,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // Tx — транзакция события: номер и исход.
@@ -102,16 +118,19 @@ type Tx struct {
 	Outcome string `json:"outcome"`
 }
 
-// Part — кусок записи, которая длиннее предела тела хранилища: текст
-// записи (JSON) по кускам, по порядку.
+// Part — кусок записи, которая длиннее предела тела хранилища: её текст
+// в файле журнала (raw) по кускам, по порядку.
 type Part struct {
-	Type   string `json:"type"`
-	File   string `json:"file"`
-	Offset int64  `json:"offset"`
-	Part   int    `json:"part"`
-	Parts  int    `json:"parts"`
-	Action string `json:"action,omitempty"`
-	Text   string `json:"text"`
+	Type          string `json:"type"`
+	File          string `json:"file"`
+	Offset        int64  `json:"offset"`
+	Part          int    `json:"part"`
+	Parts         int    `json:"parts"`
+	Action        string `json:"action,omitempty"`
+	ClaimedAction string `json:"claimed_action,omitempty"`
+	Text          string `json:"text,omitempty"`
+	// TextBase64 — кусок не в UTF-8 (запись с мусором): байты как есть.
+	TextBase64 string `json:"text_base64,omitempty"`
 }
 
 // isTx — значение поля транзакции говорит, что запись в транзакции.
@@ -243,23 +262,29 @@ func marshal(v any) ([]byte, error) {
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
-// split режет текст записи на куски, у каждого JSON не длиннее max: в
-// строке JSON байт текста занимает не больше двух (кавычка, обратная черта,
-// U+2028), запас — на поля куска.
-func split(body []byte, file string, off int64, action string, max int) ([][]byte, error) {
-	chunk := (max - 1024) / 2
-	var pieces []string
-	for rest := body; len(rest) > 0; {
+// rawParts режет текст записи журнала на куски 1c-part, у каждого JSON не
+// длиннее max: байт текста в строке JSON — не больше шести (\u00XX у
+// управляющих и \ufffd у байт не UTF-8), запас — на поля куска.
+func rawParts(raw []byte, file string, off int64, l label, max int) ([][]byte, error) {
+	chunk := (max - 1024) / 6
+	var pieces [][]byte
+	for rest := raw; len(rest) > 0; {
 		n := min(chunk, len(rest))
-		for n < len(rest) && n > 0 && !utf8.RuneStart(rest[n]) {
+		for n < len(rest) && n > 1 && !utf8.RuneStart(rest[n]) {
 			n--
 		}
-		pieces = append(pieces, string(rest[:n]))
+		pieces = append(pieces, rest[:n])
 		rest = rest[n:]
 	}
 	out := make([][]byte, len(pieces))
 	for i, p := range pieces {
-		b, err := marshal(Part{Type: TypePart, File: file, Offset: off, Part: i + 1, Parts: len(pieces), Action: action, Text: p})
+		part := Part{Type: TypePart, File: file, Offset: off, Part: i + 1, Parts: len(pieces), Action: l.action, ClaimedAction: l.claimed}
+		if utf8.Valid(p) {
+			part.Text = string(p)
+		} else {
+			part.TextBase64 = base64.StdEncoding.EncodeToString(p)
+		}
+		b, err := marshal(part)
 		if err != nil {
 			return nil, err
 		}

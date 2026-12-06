@@ -225,6 +225,16 @@ func LoadConfigs(path string) ([]*Config, error) {
 			return nil, fmt.Errorf("collector config %s: sources %d and %d share spool_dir %s: each source keeps its own", path, j, i+1, c.SpoolDir)
 		}
 		spools[c.SpoolDir] = i + 1
+		if c.Onec != nil {
+			// onec.json — место и отпечатки прочитанного одного журнала:
+			// два источника «onec» с одним state_dir затирали бы его друг
+			// другу.
+			st := "onec:" + filepath.Clean(c.Onec.StateDir)
+			if j, taken := spools[st]; taken {
+				return nil, fmt.Errorf("collector config %s: sources %d and %d share the onec state_dir %s: each onec source keeps its own", path, j, i+1, c.Onec.StateDir)
+			}
+			spools[st] = i + 1
+		}
 		out = append(out, &c)
 	}
 	return out, nil
