@@ -208,6 +208,8 @@ One `escollect` runs several sources, each with its own certificate, spool and i
 
 `escollect -config collector.json -setup-sql` prints the SQL that prepares the database: the roles and their rights by an allow-list, `REPLICA IDENTITY FULL` on the tables and the publication. Run it as a superuser, and again after adding tables or partitions. It needs PostgreSQL 14 or newer with `wal_level=logical`; `pgoutput` is built in. The receipts files go to the store as sources of their own (`"content_type": "receipt/v2"`, see [Gateway receipts](receipts.md)), so the intents and outcomes are evidence too, and `esverify -linked` checks an action's receipts together with the bundle of its transaction.
 
+A right granted after `-setup-sql` counts too. `esmcp` checks its role on every new connection, and a role that can do more than it was granted stops it: every call is refused, reads too, until the extra right is gone. The usual case is a `SECURITY DEFINER` function added later: `CREATE FUNCTION` lets `PUBLIC` call it, and through it the agent's SQL would run as the function's owner. Revoke it (`REVOKE EXECUTE ON FUNCTION … FROM PUBLIC`, then grant it to the roles that need it), and the calls go on without a restart. `esmcp` writes to its log when the refusals start and when they stop, every refusal is in its receipts, and the collector raises `role-not-own`.
+
 ## A cluster with failover
 
 In a cluster managed by Patroni (or anything else that promotes a replica) the replicas are the cluster's business; `esmcp` and the collector only have to work in it. Three things are yours to set up.
@@ -267,6 +269,7 @@ One message per transaction, with every cause, a summary of the change and the u
 | `truncate`, `identity` | the transaction cannot be restored whole from the log |
 | `refused` | the MCP server stopped an action: rows, rate or time |
 | `commit-unknown` | the connection of the MCP server to the database broke during `COMMIT` of an action: it may be committed, the agent was told not to repeat it |
+| `role-not-own` | the MCP server refuses every call of an agent, reads too: its role can do more than it was granted. On the first refusal, then at most once a minute while the agent keeps calling; the calls go on by themselves once the extra right is revoked |
 | `escaped` | the agent's SQL closed the server's transaction itself: what it changed may have been committed past the limits (a safeguard: `PREPARE` keeps this from happening) |
 | `db-down`, `db-up` | no connection to the database for longer than `down_after`; it is back |
 | `slot-lag`, `slot-ok` | the database keeps log for the slot: half and 80 % of its limit; released |
