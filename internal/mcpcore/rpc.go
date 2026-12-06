@@ -1,0 +1,249 @@
+package mcpcore
+
+// ПРОТОКОЛ. JSON-RPC 2.0 по stdio, сообщение на строку; по сети — тот же
+// Handle под транспортом Streamable HTTP (http.go, п. 67). Сервер двух эпох
+// (спецификация MCP, «Versioning and Compatibility»): запрос с версией в _meta
+// обслуживается без состояния по ревизии 2026-07-28 (server/discover,
+// resultType, ошибка -32022 на чужую версию); запрос initialize включает
+// прежний порядок с рукопожатием (ревизии 2024-11-05 … 2025-11-25).
+//
+// ОТМЕНА (п. 68). Клиент сетевого режима отказывается от вызова, оборвав
+// соединение или прислав notifications/cancelled (HandleContext): адаптер
+// останавливает вызов там, где это ещё ничего не фиксирует, и ответа нет.
+// По stdio вызов идёт до конца, как прежде.
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+// Версии протокола. Современная несёт версию в каждом запросе, прежние —
+// договариваются один раз в initialize.
+const (
+	modernVersion = "2026-07-28"
+	metaVersion   = "io.modelcontextprotocol/protocolVersion"
+	metaClient    = "io.modelcontextprotocol/clientInfo"
+	metaServer    = "io.modelcontextprotocol/serverInfo"
+)
+
+var legacyVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
+
+type request struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+// noAnswer — от dispatch: вызов отменён клиентом (ErrCancelled), ответа нет.
+var noAnswer = &rpcError{}
+
+// ErrCancelled — клиент отказался от вызова (HandleContext): оборвал
+// соединение или прислал notifications/cancelled. Вызов остановлен там, где
+// это ещё ничего не фиксирует, и ответа на него нет.
+var ErrCancelled = errors.New("the call was cancelled")
+
+// Stopped — клиент отказался от вызова ctx: ErrCancelled и то, как он
+// отказался (причина отмены ctx). nil — не отказывался; ctx nil — вызов не
+// из HandleContext.
+func Stopped(ctx context.Context) error {
+	if ctx == nil || ctx.Err() == nil {
+		return nil
+	}
+	if why := context.Cause(ctx); why != nil && !errors.Is(why, context.Canceled) {
+		return fmt.Errorf("%w: %v", ErrCancelled, why)
+	}
+	return ErrCancelled
+}
+
+// UnknownTool — у адаптера нет инструмента с этим именем: агенту — ошибка
+// JSON-RPC (-32602), а не результат с isError.
+type UnknownTool string
+
+func (e UnknownTool) Error() string { return "unknown tool: " + string(e) }
+
+// Serve читает запросы из in и пишет ответы в out, пока in не закроют:
+// закрытый ввод — сигнал клиента завершаться.
+func (c *Core) Serve(in io.Reader, out io.Writer) error {
+	r := bufio.NewReaderSize(in, 1<<20)
+	for {
+		line, err := r.ReadBytes('\n')
+		if len(strings.TrimSpace(string(line))) > 0 {
+			if resp := c.Handle(line); resp != nil {
+				if _, werr := out.Write(append(resp, '\n')); werr != nil {
+					return werr
+				}
+			}
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// Handle отвечает на одно сообщение. nil — отвечать нечего (уведомление).
+func (c *Core) Handle(line []byte) []byte { return c.HandleContext(context.Background(), line) }
+
+// HandleContext — Handle для вызова, от которого клиент может отказаться
+// (сетевой режим, http.go): ctx отменён — вызов останавливается там, где это
+// ещё ничего не фиксирует, — до фиксации действия, — и ответа нет (nil): на
+// отменённый запрос MCP не отвечает. Отказ пришёл позже — вызов идёт до конца
+// и отвечает как обычно: действие зафиксировано, и сказать надо правду.
+func (c *Core) HandleContext(ctx context.Context, line []byte) []byte {
+	var req request
+	if err := json.Unmarshal(line, &req); err != nil || req.JSONRPC != "2.0" || req.Method == "" {
+		return reply(nil, nil, &rpcError{Code: -32700, Message: "parse error: expected one JSON-RPC 2.0 message per line"})
+	}
+	if len(req.ID) == 0 || string(req.ID) == "null" {
+		return nil // уведомление: notifications/initialized, notifications/cancelled
+	}
+	var params struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	json.Unmarshal(req.Params, &params)
+	modern := false
+	if v, ok := params.Meta[metaVersion]; ok {
+		var version string
+		json.Unmarshal(v, &version)
+		if version != modernVersion {
+			return reply(req.ID, nil, &rpcError{Code: -32022, Message: "Unsupported protocol version",
+				Data: map[string]any{"supported": append([]string{modernVersion}, legacyVersions...), "requested": version}})
+		}
+		modern = true
+		if ci, ok := params.Meta[metaClient]; ok {
+			c.client = clientInfo(ci)
+		}
+	}
+	result, rerr := c.dispatch(ctx, req, modern)
+	if rerr == noAnswer {
+		return nil
+	}
+	if rerr != nil {
+		return reply(req.ID, nil, rerr)
+	}
+	if modern {
+		// Результат современной ревизии: вид результата и кто отвечает.
+		result["resultType"] = "complete"
+		result["_meta"] = map[string]any{metaServer: c.serverInfo()}
+	}
+	return reply(req.ID, result, nil)
+}
+
+func reply(id json.RawMessage, result any, e *rpcError) []byte {
+	if id == nil {
+		id = json.RawMessage("null")
+	}
+	msg := map[string]any{"jsonrpc": "2.0", "id": id}
+	if e != nil {
+		msg["error"] = e
+	} else {
+		msg["result"] = result
+	}
+	out, _ := json.Marshal(msg)
+	return out
+}
+
+func (c *Core) serverInfo() map[string]string {
+	info := c.adapter.Info()
+	return map[string]string{"name": info.Name, "version": info.Version}
+}
+
+func (c *Core) dispatch(ctx context.Context, req request, modern bool) (map[string]any, *rpcError) {
+	switch req.Method {
+	case "server/discover":
+		return map[string]any{
+			"supportedVersions": append([]string{modernVersion}, legacyVersions...),
+			"capabilities":      map[string]any{"tools": map[string]any{}},
+			"instructions":      c.adapter.Info().Instructions,
+			"ttlMs":             3_600_000, "cacheScope": "public",
+		}, nil
+	case "initialize":
+		var p struct {
+			ProtocolVersion string          `json:"protocolVersion"`
+			ClientInfo      json.RawMessage `json:"clientInfo"`
+		}
+		json.Unmarshal(req.Params, &p)
+		version := legacyVersions[0]
+		if slices.Contains(legacyVersions, p.ProtocolVersion) {
+			version = p.ProtocolVersion // знакомую версию клиента повторяем, иначе предлагаем свою последнюю
+		}
+		if len(p.ClientInfo) > 0 {
+			c.client = clientInfo(p.ClientInfo)
+		}
+		return map[string]any{"protocolVersion": version, "capabilities": map[string]any{"tools": map[string]any{}},
+			"serverInfo": c.serverInfo(), "instructions": c.adapter.Info().Instructions}, nil
+	case "ping":
+		if modern {
+			break // в ревизии 2026-07-28 ping убран
+		}
+		return map[string]any{}, nil
+	case "tools/list":
+		res := map[string]any{"tools": c.adapter.Tools()}
+		if modern {
+			res["ttlMs"], res["cacheScope"] = 3_600_000, "public"
+		}
+		return res, nil
+	case "tools/call":
+		var p struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil || p.Name == "" {
+			return nil, &rpcError{Code: -32602, Message: "tools/call: params need a tool name"}
+		}
+		text, err := c.adapter.Call(ctx, p.Name, p.Arguments)
+		if errors.Is(err, ErrCancelled) {
+			// Клиент отказался от вызова, и вызов остановлен: ответ ему не нужен.
+			return nil, noAnswer
+		}
+		var unknown UnknownTool
+		if errors.As(err, &unknown) {
+			return nil, &rpcError{Code: -32602, Message: err.Error()}
+		}
+		// Ошибка исполнения — результат с isError: её видит модель и может поправиться.
+		if err != nil {
+			return map[string]any{"content": []map[string]string{{"type": "text", "text": err.Error()}}, "isError": true}, nil
+		}
+		return map[string]any{"content": []map[string]string{{"type": "text", "text": text}}, "isError": false}, nil
+	}
+	return nil, &rpcError{Code: -32601, Message: "method not found: " + req.Method}
+}
+
+// clientInfo — сведения о клиенте MCP для квитанции: имя и версия,
+// каждое не длиннее 200 байт. Их шлёт сам агент, и в мегабайты они делали
+// строку тревоги «слишком длинной» (dropped) вместо настоящей — как причина
+// действия до своего предела (R1, R2, T заход 3).
+func clientInfo(raw json.RawMessage) json.RawMessage {
+	var c struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(raw, &c) != nil {
+		return nil
+	}
+	cut := func(s string) string {
+		for len(s) > 200 {
+			_, n := utf8.DecodeLastRuneInString(s)
+			s = s[:len(s)-n]
+		}
+		return s
+	}
+	out, _ := json.Marshal(map[string]string{"name": cut(c.Name), "version": cut(c.Version)})
+	return out
+}

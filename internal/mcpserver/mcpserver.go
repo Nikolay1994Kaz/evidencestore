@@ -28,23 +28,21 @@
 // SQL агента сменил на весь сеанс (set_config(…, false), рекомендательные
 // замки), до следующего вызова не доживает.
 //
-// ПРОТОКОЛ. JSON-RPC 2.0 по stdio, сообщение на строку; по сети — тот же
-// Handle под транспортом Streamable HTTP (http.go, п. 67). Сервер двух эпох
-// (спецификация MCP, «Versioning and Compatibility»): запрос с версией в _meta
-// обслуживается без состояния по ревизии 2026-07-28 (server/discover,
-// resultType, ошибка -32022 на чужую версию); запрос initialize включает
-// прежний порядок с рукопожатием (ревизии 2024-11-05 … 2025-11-25).
+// ПРОТОКОЛ И ВХОД ПО СЕТИ — в общем ядре (internal/mcpcore, DECISIONS,
+// п. 72): JSON-RPC 2.0 двух эпох по stdio и Streamable HTTP с токенами
+// агентов (п. 67). Сервер — его адаптер PostgreSQL (mcpcore.Adapter):
+// инструменты, их описания, разбор аргументов и исполнение. Handle,
+// HandleContext и Serve — обёртки ядра.
 //
 // ОТМЕНА (п. 68). Клиент сетевого режима отказывается от вызова, оборвав
-// соединение или прислав notifications/cancelled (HandleContext): запрос
-// агента отменяется в базе так же, как по таймауту (timed), транзакция
+// соединение или прислав notifications/cancelled (mcpcore): запрос агента
+// отменяется в базе так же, как по таймауту (timed), транзакция
 // откатывается, в квитанции исхода — cancelled, ответа нет. Отказ действует
 // до COMMIT действия: посланный COMMIT идёт до конца. По stdio вызов идёт до
 // конца, как прежде.
 package mcpserver
 
 import (
-	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -56,30 +54,18 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
-	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
-// Версии протокола. Современная несёт версию в каждом запросе, прежние —
-// договариваются один раз в initialize.
-const (
-	modernVersion = "2026-07-28"
-	metaVersion   = "io.modelcontextprotocol/protocolVersion"
-	metaClient    = "io.modelcontextprotocol/clientInfo"
-	metaServer    = "io.modelcontextprotocol/serverInfo"
-)
-
-var legacyVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
-
+// instructions — инструкция модели (Info): что за сервер и как им пользоваться.
 const instructions = "Access to a PostgreSQL database for an AI agent. Use `query` to read and `execute` to change rows. " +
 	"Every `execute` call is recorded as one action with the previous row values, so a human can undo it later; " +
 	"the database role decides what is allowed."
@@ -164,12 +150,13 @@ type Config struct {
 	Version        string // версия программы для serverInfo
 }
 
-// Receipt — квитанция одного действия.
+// Receipt — квитанция одного действия: общие поля тела (gateway.Action) и
+// поля PostgreSQL рядом с ними, в том же объекте JSON. Свой у PostgreSQL
+// исход (и причина) — escaped: SQL агента сам закрыл транзакцию сервера, и
+// что он изменил после этого, могло зафиксироваться мимо пределов. Исход с
+// причиной role пишет и чтение — query, undo_preview (P-522).
 type Receipt struct {
-	ActionID string `json:"action_id"`
-	Time     string `json:"time"`
-	Agent    string `json:"agent"`
-	Tool     string `json:"tool"`
+	gateway.Action
 	// SQL — команды действия, через ";\n" для чтения; Statements — они же по
 	// одной, когда их больше одной.
 	SQL        string   `json:"sql"`
@@ -177,7 +164,6 @@ type Receipt struct {
 	// SQLSHA256 — у квитанции исхода, в которую текст SQL не поместился:
 	// его SHA-256, а текст — в намерении того же действия (R2-4).
 	SQLSHA256 string `json:"sql_sha256,omitempty"`
-	Reason    string `json:"reason,omitempty"`
 	// XID — номер транзакции, 32 бита, как в журнале базы и хранилище;
 	// FullXID — он же с эпохой (xid8): различает номера, занятые заново.
 	XID     string `json:"xid,omitempty"`
@@ -192,52 +178,31 @@ type Receipt struct {
 	// сборщик отличает по ней намерение новой основной от намерения прежней —
 	// запуск у реплики старый.
 	DBTimeline string `json:"db_timeline,omitempty"`
-	// Outcome — committed, failed, refused (остановлено пределом), escaped
-	// (SQL агента сам закрыл транзакцию сервера: что он изменил после этого,
-	// могло зафиксироваться мимо пределов) или unknown (связь оборвалась на
-	// COMMIT: зафиксировано ли, неизвестно). У намерения — pending: исхода
-	// ещё нет; без квитанции исхода (сервер упал между ними) так и остаётся.
-	Outcome string   `json:"outcome"`
-	Tags    []string `json:"tags,omitempty"`
-	Rows    int      `json:"rows,omitempty"` // изменений строк (считается, когда задан предел)
-	// Cause — почему действие остановлено сервером: row-limit, window-rows,
-	// rate (отказы), timeout (запрос отменён по времени), escaped или unknown
-	// (обрыв на COMMIT), role (роль сервера не своя: вызов не пошёл; такой
-	// исход пишет и чтение — query, undo_preview, P-522).
-	Cause string `json:"cause,omitempty"`
-	// Alerted — об этом отказе за частоту или по роли людям ушла тревога (об
-	// остальных в ту же минуту — нет).
-	Alerted bool            `json:"alerted,omitempty"`
-	Error   string          `json:"error,omitempty"`
-	Undoes  string          `json:"undoes,omitempty"` // у отката: какое действие он возвращает
-	Client  json.RawMessage `json:"client,omitempty"`
-	// Info — подробности отказа для тревоги людям (предел, окно, таймаут):
-	// в теле квитанции исхода — рядом с полями выше. По ним сборщик поднимает
-	// тревогу (pginput, receipts.go).
-	Info map[string]any `json:"-"`
+	// Tags — что сделала каждая команда действия (теги ответа базы).
+	Tags []string `json:"tags,omitempty"`
 }
 
-// Server — один агент на одном потоке ввода-вывода.
+// Server — адаптер PostgreSQL одного агента для ядра MCP (mcpcore.Adapter):
+// инструменты query, execute, actions, откат и всё, что они делают в базе.
+// Вызовы идут по одному: ядро не зовёт Call, пока идёт прежний.
 type Server struct {
-	cfg    Config
-	log    *slog.Logger
-	db     DB
-	now    func() time.Time
-	newID  func() string
-	client json.RawMessage // clientInfo последнего запроса или initialize
-	recent []Receipt
-	// ledger — расход агента по файлу квитанций (limits.go).
-	ledger *ledger
+	cfg   Config
+	log   *slog.Logger
+	db    DB
+	now   func() time.Time
+	newID func() string
 	// cancelGrace — сколько после просьбы об отмене запроса агента ждать
 	// ответа базы, прежде чем закрыть соединение (timed).
 	cancelGrace time.Duration
-	// ctx — вызов, который идёт (HandleContext): отменён — клиент от него
-	// отказался (stopped). Server ведёт один вызов за раз, и контекст — этого
-	// вызова, а не сервера; вне вызова — nil.
+	// ctx — вызов, который идёт (Call): отменён — клиент от него отказался
+	// (stopped). Server ведёт один вызов за раз, и контекст — этого вызова, а
+	// не сервера; вне вызова — nil.
 	ctx context.Context
 	// roleWhy — отказ по роли, о котором уже сказано в журнале сервера
 	// (connect); пусто — роль своя или ещё не проверялась.
 	roleWhy string
+	// core — ядро MCP этого агента: протокол, вход по сети (Core).
+	core *mcpcore.Core
 }
 
 // New собирает сервер.
@@ -248,183 +213,64 @@ func New(cfg Config, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Server{cfg: cfg, log: log, now: time.Now, cancelGrace: dbBackstop, newID: func() string {
+	s := &Server{cfg: cfg, log: log, now: time.Now, cancelGrace: dbBackstop, newID: func() string {
 		var b [6]byte
 		rand.Read(b[:])
 		return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
 	}}
+	// Часы и номера действий у ядра — эти же: тесты подставляют свои
+	// (s.now, s.newID), и ядро идёт по ним.
+	s.core = mcpcore.New(mcpcore.Config{Log: log,
+		Now:   func() time.Time { return s.now() },
+		NewID: func() string { return s.newID() },
+	}, s)
+	return s
 }
 
-type request struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params"`
-}
+// Core — ядро MCP этого агента: его дают двери сетевого режима
+// (mcpcore.HTTPConfig.Core).
+func (s *Server) Core() *mcpcore.Core { return s.core }
 
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-	Data    any    `json:"data,omitempty"`
-}
-
-// noAnswer — от dispatch: вызов отменён клиентом (errCancelled), ответа нет.
-var noAnswer = &rpcError{}
-
-// Serve читает запросы из in и пишет ответы в out, пока in не закроют:
-// закрытый ввод — сигнал клиента завершаться.
-func (s *Server) Serve(in io.Reader, out io.Writer) error {
-	r := bufio.NewReaderSize(in, 1<<20)
-	for {
-		line, err := r.ReadBytes('\n')
-		if len(strings.TrimSpace(string(line))) > 0 {
-			if resp := s.Handle(line); resp != nil {
-				if _, werr := out.Write(append(resp, '\n')); werr != nil {
-					return werr
-				}
-			}
-		}
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-	}
-}
+// Serve читает запросы из in и пишет ответы в out, пока in не закроют
+// (mcpcore.Core.Serve).
+func (s *Server) Serve(in io.Reader, out io.Writer) error { return s.core.Serve(in, out) }
 
 // Handle отвечает на одно сообщение. nil — отвечать нечего (уведомление).
-func (s *Server) Handle(line []byte) []byte { return s.HandleContext(context.Background(), line) }
+func (s *Server) Handle(line []byte) []byte { return s.core.Handle(line) }
 
 // HandleContext — Handle для вызова, от которого клиент может отказаться
-// (сетевой режим, http.go): ctx отменён — вызов останавливается там, где это
-// ещё ничего не фиксирует, — до COMMIT действия, — и ответа нет (nil): на
-// отменённый запрос MCP не отвечает. Отказ пришёл позже — вызов идёт до конца
-// и отвечает как обычно: действие зафиксировано, и сказать надо правду.
+// (mcpcore.Core.HandleContext): ctx отменён — вызов останавливается до COMMIT
+// действия, и ответа нет (nil).
 func (s *Server) HandleContext(ctx context.Context, line []byte) []byte {
-	s.ctx = ctx
-	defer func() { s.ctx = nil }()
-	var req request
-	if err := json.Unmarshal(line, &req); err != nil || req.JSONRPC != "2.0" || req.Method == "" {
-		return reply(nil, nil, &rpcError{Code: -32700, Message: "parse error: expected one JSON-RPC 2.0 message per line"})
-	}
-	if len(req.ID) == 0 || string(req.ID) == "null" {
-		return nil // уведомление: notifications/initialized, notifications/cancelled
-	}
-	var params struct {
-		Meta map[string]json.RawMessage `json:"_meta"`
-	}
-	json.Unmarshal(req.Params, &params)
-	modern := false
-	if v, ok := params.Meta[metaVersion]; ok {
-		var version string
-		json.Unmarshal(v, &version)
-		if version != modernVersion {
-			return reply(req.ID, nil, &rpcError{Code: -32022, Message: "Unsupported protocol version",
-				Data: map[string]any{"supported": append([]string{modernVersion}, legacyVersions...), "requested": version}})
-		}
-		modern = true
-		if c, ok := params.Meta[metaClient]; ok {
-			s.client = clientInfo(c)
-		}
-	}
-	result, rerr := s.dispatch(req, modern)
-	if rerr == noAnswer {
-		return nil
-	}
-	if rerr != nil {
-		return reply(req.ID, nil, rerr)
-	}
-	if modern {
-		// Результат современной ревизии: вид результата и кто отвечает.
-		result["resultType"] = "complete"
-		result["_meta"] = map[string]any{metaServer: s.serverInfo()}
-	}
-	return reply(req.ID, result, nil)
+	return s.core.HandleContext(ctx, line)
 }
 
-func reply(id json.RawMessage, result any, e *rpcError) []byte {
-	if id == nil {
-		id = json.RawMessage("null")
-	}
-	msg := map[string]any{"jsonrpc": "2.0", "id": id}
-	if e != nil {
-		msg["error"] = e
-	} else {
-		msg["result"] = result
-	}
-	out, _ := json.Marshal(msg)
-	return out
+// Info — имя сервера для serverInfo, его версия, инструкция модели и
+// инструменты-действия (mcpcore.Adapter): execute и откат. undo_apply — в
+// списке и без хранилища (Fetch), иначе откаты из окна перестали бы
+// считаться после перезапуска без него.
+func (s *Server) Info() mcpcore.Info {
+	return mcpcore.Info{Name: "evidencestore-esmcp", Version: s.cfg.Version, Instructions: instructions,
+		ActionTools: []string{"execute", "undo_apply"}}
 }
 
-func (s *Server) serverInfo() map[string]string {
-	return map[string]string{"name": "evidencestore-esmcp", "version": s.cfg.Version}
-}
-
-func (s *Server) dispatch(req request, modern bool) (map[string]any, *rpcError) {
-	switch req.Method {
-	case "server/discover":
-		return map[string]any{
-			"supportedVersions": append([]string{modernVersion}, legacyVersions...),
-			"capabilities":      map[string]any{"tools": map[string]any{}},
-			"instructions":      instructions,
-			"ttlMs":             3_600_000, "cacheScope": "public",
-		}, nil
-	case "initialize":
-		var p struct {
-			ProtocolVersion string          `json:"protocolVersion"`
-			ClientInfo      json.RawMessage `json:"clientInfo"`
-		}
-		json.Unmarshal(req.Params, &p)
-		version := legacyVersions[0]
-		if slices.Contains(legacyVersions, p.ProtocolVersion) {
-			version = p.ProtocolVersion // знакомую версию клиента повторяем, иначе предлагаем свою последнюю
-		}
-		if len(p.ClientInfo) > 0 {
-			s.client = clientInfo(p.ClientInfo)
-		}
-		return map[string]any{"protocolVersion": version, "capabilities": map[string]any{"tools": map[string]any{}},
-			"serverInfo": s.serverInfo(), "instructions": instructions}, nil
-	case "ping":
-		if modern {
-			break // в ревизии 2026-07-28 ping убран
-		}
-		return map[string]any{}, nil
-	case "tools/list":
-		res := map[string]any{"tools": s.tools()}
-		if modern {
-			res["ttlMs"], res["cacheScope"] = 3_600_000, "public"
-		}
-		return res, nil
-	case "tools/call":
-		var p struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments"`
-		}
-		if err := json.Unmarshal(req.Params, &p); err != nil || p.Name == "" {
-			return nil, &rpcError{Code: -32602, Message: "tools/call: params need a tool name"}
-		}
-		text, err := s.call(p.Name, p.Arguments)
-		if errors.Is(err, errCancelled) {
-			// Клиент отказался от вызова, и вызов остановлен: ответ ему не нужен.
-			return nil, noAnswer
-		}
-		var unknown errUnknownTool
-		if errors.As(err, &unknown) {
-			return nil, &rpcError{Code: -32602, Message: err.Error()}
-		}
-		// Ошибка исполнения — результат с isError: её видит модель и может поправиться.
-		if err != nil {
-			return map[string]any{"content": []map[string]string{{"type": "text", "text": err.Error()}}, "isError": true}, nil
-		}
-		return map[string]any{"content": []map[string]string{{"type": "text", "text": text}}, "isError": false}, nil
+// Settings — агент, квитанции и пределы для ядра (mcpcore.Adapter): из
+// настроек сервера, когда ядро спрашивает. Одно действие идёт не дольше
+// StatementTimeout и страховки базы (dbBackstop).
+func (s *Server) Settings() mcpcore.Settings {
+	var act time.Duration
+	if s.cfg.StatementTimeout > 0 {
+		act = s.cfg.StatementTimeout + dbBackstop
 	}
-	return nil, &rpcError{Code: -32601, Message: "method not found: " + req.Method}
+	return mcpcore.Settings{Agent: s.cfg.Agent,
+		Receipts: mcpcore.Receipts{Path: s.cfg.ReceiptsPath, Head: s.cfg.HeadPath, Key: s.cfg.Key, Gateway: s.cfg.Gateway},
+		Limits: mcpcore.Limits{ActionsPerMinute: s.cfg.ActionsPerMinute, RowLimit: s.cfg.RowLimit,
+			WindowRows: s.cfg.WindowRows, Window: s.cfg.Window, ActionTime: act}}
 }
 
-type errUnknownTool string
-
-func (e errUnknownTool) Error() string { return "unknown tool: " + string(e) }
+// Idle — соединения с базой нет (mcpcore.Adapter): дверь не закрывает того,
+// чего нет.
+func (s *Server) Idle() bool { return s.db == nil }
 
 var tools = []map[string]any{
 	{
@@ -460,8 +306,9 @@ var tools = []map[string]any{
 	},
 }
 
-// tools — список инструментов: откат есть, только если сервер умеет достать до-образы.
-func (s *Server) tools() []map[string]any {
+// Tools — список инструментов (mcpcore.Adapter): откат есть, только если
+// сервер умеет достать до-образы.
+func (s *Server) Tools() []map[string]any {
 	list := slices.Clone(tools)
 	// Агент должен знать о пределах заранее, а не из отказа.
 	var limits string
@@ -515,7 +362,11 @@ var undoTools = []map[string]any{
 	},
 }
 
-func (s *Server) call(name string, args json.RawMessage) (string, error) {
+// Call исполняет инструмент name (mcpcore.Adapter). ctx — вызов: отменён —
+// клиент от него отказался, и вызов останавливается до COMMIT (stopped).
+func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	s.ctx = ctx
+	defer func() { s.ctx = nil }()
 	var a struct {
 		SQL        string   `json:"sql"`
 		Statements []string `json:"statements"`
@@ -573,186 +424,68 @@ func (s *Server) call(name string, args json.RawMessage) (string, error) {
 		}
 		return s.undo(a.ActionID, a.Reason, name == "undo_apply")
 	}
-	return "", errUnknownTool(name)
+	return "", mcpcore.UnknownTool(name)
 }
 
-// history отдаёт each по порядку квитанции этого агента из файла квитанций:
-// квитанция исхода идёт после намерения того же действия. file = false —
-// файла нет (не задан или ещё не создан): действия — в памяти (s.recent).
-//
-// Файл квитанций может быть общим у нескольких агентов и шлюзов: свои —
-// только квитанции этого шлюза, подписанные его ключом, и этого агента
-// (P-247). Чужое действие агент не видит и не откатывает. Читается кусками:
-// файл дописывает и тот, у кого ключа нет (P-351 у сервера), и звавшие держат
-// в памяти не все квитанции файла, а те, что ищут: квитанция несёт SQL агента,
-// и все разом — память размером с файл на каждый вызов (P-470). Файл, который
-// не прочитался, — ошибка, а не «таких действий нет».
-func (s *Server) history(each func(Receipt)) (file bool, err error) {
-	if s.cfg.ReceiptsPath == "" {
-		return false, nil
+// JSON — тело квитанции (mcpcore.Body): целиком — с подробностями отказа
+// рядом с полями; для квитанции исхода — outcomeBody (длинный SQL — его
+// SHA-256).
+func (rc *Receipt) JSON(outcome bool) json.RawMessage {
+	if outcome {
+		return outcomeBody(*rc)
 	}
-	f, err := gateway.OpenReceipts(s.cfg.ReceiptsPath, os.O_RDONLY, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err == nil {
-		defer f.Close()
-		var fi os.FileInfo
-		if fi, err = f.Stat(); err == nil {
-			_, err = readLines(f, 0, fi.Size(), func(line []byte, _ int64, long bool) {
-				if long {
-					return
-				}
-				if rc, _, ok := s.own(line); ok && rc.Agent == s.cfg.Agent {
-					each(rc)
-				}
-			})
-		}
-	}
-	if err != nil {
-		return true, fmt.Errorf("the receipts of this server could not be read: %w", err)
-	}
-	return true, nil
+	return bodyOf(*rc)
 }
 
-// readLines — чтение файла квитанций; тесты подменяют его отказом.
-var readLines = gateway.ReadLines
+// bodyOf — тело квитанции: поля Receipt и подробности отказа (Info) рядом с
+// ними, не поверх (mcpcore.BodyOf).
+func bodyOf(rc Receipt) json.RawMessage { return mcpcore.BodyOf(rc, rc.Info) }
 
-// latest — последние n действий этого агента, по порядку: место действия —
-// по первой его квитанции, вид — по последней.
+// OutcomePending — исход в теле намерения: действия ещё не было
+// (mcpcore.OutcomePending).
+const OutcomePending = mcpcore.OutcomePending
+
+// receiptOf — последняя квитанция действия id этого агента
+// (mcpcore.Core.ReceiptOf) с полями PostgreSQL; nil — такого действия у
+// сервера нет.
+func (s *Server) receiptOf(id string) (*Receipt, error) {
+	e, err := s.core.ReceiptOf(id)
+	if err != nil || e == nil {
+		return nil, err
+	}
+	rc := receiptFrom(*e)
+	return &rc, nil
+}
+
+// latest — последние n действий этого агента (mcpcore.Core.Latest) с полями
+// PostgreSQL.
 func (s *Server) latest(n int) ([]Receipt, error) {
-	var out []Receipt         // последние n действий
-	first := map[string]int{} // действие → каким по счёту оно появилось
-	file, err := s.history(func(rc Receipt) {
-		i, seen := first[rc.ActionID]
-		if !seen {
-			first[rc.ActionID] = len(first)
-			if len(out) == n {
-				copy(out, out[1:])
-				out = out[:n-1]
-			}
-			out = append(out, rc)
-			return
-		}
-		// out держит действия с номерами от len(first)-len(out); квитанция
-		// действия, которое из последних n уже ушло, списка не меняет.
-		if at := i - (len(first) - len(out)); at >= 0 {
-			out[at] = rc
-		}
-	})
+	list, err := s.core.Latest(n)
 	if err != nil {
 		return nil, err
 	}
-	if !file {
-		out = s.recent
-		if len(out) > n {
-			out = out[len(out)-n:]
-		}
+	var out []Receipt
+	for _, e := range list {
+		out = append(out, receiptFrom(e))
 	}
 	return out, nil
 }
 
-// receiptOf — последняя квитанция действия id этого агента; nil — такого
-// действия у сервера нет.
-func (s *Server) receiptOf(id string) (*Receipt, error) {
-	var target *Receipt
-	file, err := s.history(func(rc Receipt) {
-		if rc.ActionID == id {
-			target = &rc
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
-	if !file {
-		for _, rc := range s.recent {
-			if rc.ActionID == id {
-				target = &rc
-			}
-		}
-	}
-	return target, nil
+// receiptFrom — квитанция ядра (своя из файла или из памяти сеанса) с полями
+// PostgreSQL: тело то, что сервер сам записал.
+func receiptFrom(e mcpcore.Entry) Receipt {
+	var rc Receipt
+	json.Unmarshal(e.Body, &rc)
+	return rc
 }
 
-// own — квитанция этого шлюза, подписанная его ключом: тело — Receipt, step —
-// её шаг. Чужие строки, подделки и строки не по формату — не его.
-func (s *Server) own(line []byte) (rc Receipt, step string, ok bool) {
-	if len(line) == 0 || len(s.cfg.Key) == 0 {
-		return rc, "", false
-	}
-	r, err := gateway.ParseReceipt(line)
-	if err != nil || r.Gateway != s.cfg.Gateway || r.Verify(s.cfg.Key.Public().(ed25519.PublicKey)) != nil {
-		return rc, "", false
-	}
-	if json.Unmarshal(r.Body, &rc) != nil || rc.ActionID != r.Action {
-		return rc, "", false
-	}
-	return rc, r.Step, true
-}
-
-// intent пишет квитанцию-намерение действия rc (step alert.StepIntent или
-// alert.StepUndo) со ссылкой на его транзакцию. Без файла квитанций — ничего:
-// сборщику брать нечего, тесты без базы.
-func (s *Server) intent(rc *Receipt, step string) error {
-	if s.cfg.ReceiptsPath == "" {
+// refs — на что ссылается намерение действия rc (mcpcore.Step.Intent): на
+// его транзакцию в источнике базы.
+func (s *Server) refs(rc *Receipt) []gateway.Ref {
+	if rc.XID == "" {
 		return nil
 	}
-	var refs []gateway.Ref
-	if rc.XID != "" {
-		refs = []gateway.Ref{{Source: s.cfg.PGSource, Subject: rc.XID}}
-	}
-	draft := *rc
-	draft.Outcome = OutcomePending
-	a, err := gateway.AppendHead(s.cfg.ReceiptsPath, s.cfg.HeadPath, s.cfg.Key, s.cfg.Gateway, gateway.Draft{
-		Time: s.now(), Action: rc.ActionID, Step: step, Refs: refs, Body: bodyOf(draft)})
-	s.appended(a)
-	return err
-}
-
-// OutcomePending — исход в теле намерения: действия ещё не было.
-const OutcomePending = "pending"
-
-// appended — в журнал сервера то, что Append сказал о файле квитанций.
-func (s *Server) appended(a gateway.Appended) {
-	if s.ledger != nil && a.Line != nil {
-		s.ledger.add(a.Line, s.now())
-	}
-	if a.Torn {
-		s.log.Warn("the last line of the receipts file was torn (a writer died in the middle of it): it is closed and stays as a broken line", "file", s.cfg.ReceiptsPath)
-	}
-	switch {
-	case a.Claimed > 0 && a.Receipt.Seq == 1:
-		s.log.Warn("lines of the receipts file claim this gateway, and none is signed with its key: a wrong key, or lines written without it; a new chain is started", "file", s.cfg.ReceiptsPath, "lines", a.Claimed)
-	case a.Skipped > 0:
-		s.log.Warn("lines of the receipts file are not this gateway's receipts signed with its key: the chain goes on past them", "file", s.cfg.ReceiptsPath, "lines", a.Skipped)
-	}
-	if a.Stale > 0 {
-		s.log.Warn("lines of the receipts file are copies of this gateway's earlier receipts or a second branch of its chain: someone who can write the file wrote them; the chain does not go on from them", "file", s.cfg.ReceiptsPath, "lines", a.Stale)
-	}
-	if a.Glued {
-		s.log.Warn("the receipt was glued to bytes that someone wrote into the receipts file without its lock: it is written once more on a line of its own", "file", s.cfg.ReceiptsPath)
-	}
-	if a.KeyChanged {
-		s.log.Warn("the gateway signs with a new key, and its chain goes on: the store's source and the collector must list the new key (gateway_keys), or its receipts count as not the gateway's", "file", s.cfg.ReceiptsPath, "key", a.Receipt.Kid, "seq", a.Receipt.Seq)
-	}
-}
-
-// bodyOf — тело квитанции: поля Receipt и подробности отказа (Info) рядом с
-// ними, не поверх.
-func bodyOf(rc Receipt) json.RawMessage {
-	data, _ := json.Marshal(rc)
-	if len(rc.Info) == 0 {
-		return data
-	}
-	var m map[string]any
-	json.Unmarshal(data, &m)
-	for k, v := range rc.Info {
-		if _, taken := m[k]; !taken {
-			m[k] = v
-		}
-	}
-	data, _ = json.Marshal(m)
-	return data
+	return []gateway.Ref{{Source: s.cfg.PGSource, Subject: rc.XID}}
 }
 
 // undoLimit — откат перешёл предел строк по статистике своей транзакции.
@@ -783,37 +516,180 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 		// Откат отката повторил бы то изменение, которое откат вернул (P-249).
 		return "", fmt.Errorf("action %s is itself an undo (of %s): undoing it would make that change again. Ask a person", actionID, target.Undoes)
 	}
-	// Откат — тоже действие агента: под тем же замком и пределами, что
-	// execute (P-249). Частота — раньше базы.
-	var rc Receipt
-	if apply {
-		unlock, err := s.actionLock()
+	if !apply {
+		c, err := s.checkUndo(actionID, target)
+		if errors.Is(err, ErrSharedRole) {
+			// Сверка — чтение: своей квитанции у неё нет, а отказ по роли
+			// квитанцию оставляет (P-522).
+			s.core.Note("undo_preview", &Receipt{Action: gateway.Action{Reason: reason, Undoes: actionID, Cause: CauseRole}}, err)
+		}
 		if err != nil {
-			return "", fmt.Errorf("the undo of action %s did not run: %w", actionID, err)
+			return "", err
 		}
-		defer unlock()
-		rc = Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "undo_apply",
-			Reason: reason, Undoes: actionID, Client: s.client, Outcome: "failed"}
-		if err := s.throttle(&rc); err != nil {
-			rc.Error = err.Error()
-			s.keep(rc)
-			return "", fmt.Errorf("undo %s was refused: %w", rc.ActionID, err)
-		}
+		text, _ := json.Marshal(c.out)
+		return string(text), nil
 	}
+	// Откат — тоже действие агента: под тем же замком и пределами, что
+	// execute (P-249), — каркас действия у ядра (mcpcore.Act). Частота —
+	// раньше базы.
+	rc := Receipt{Action: gateway.Action{Reason: reason, Undoes: actionID}}
+	var c undoCheck
+	var applied *pgundo.Applied
+	err = s.core.Act(s.ctx, "undo_apply", &rc, func(st *mcpcore.Step) error {
+		var err error
+		c, err = s.checkUndo(actionID, target)
+		if errors.Is(err, ErrSharedRole) {
+			return st.Role(err)
+		}
+		if err != nil {
+			// План не собрать или не сверить: отката не было, квитанции исхода
+			// тоже (DECISIONS, п. 72: ранние выходы отката — как были).
+			return st.NotStarted(err)
+		}
+		if c.ok == 0 {
+			return st.NotStarted(fmt.Errorf("nothing to apply for action %s: %d steps are already as before, %d are conflicts", actionID, c.done, c.bad))
+		}
+		// Пределы строк — заранее по шагам отката (меньше он не изменит), и
+		// перед фиксацией — по статистике его транзакции, с триггерами и
+		// каскадами (LimitRows).
+		refuse := func(cause string, info map[string]any, why error) error {
+			rc.Rows = info["rows"].(int)
+			return st.Refuse(cause, info, why)
+		}
+		if s.cfg.RowLimit > 0 && c.ok > s.cfg.RowLimit {
+			return refuse(CauseRowLimit, map[string]any{"rows": c.ok, "limit": s.cfg.RowLimit},
+				fmt.Errorf("it would change %d rows, and one action may change at most %d: ask a person to undo it", c.ok, s.cfg.RowLimit))
+		}
+		if s.cfg.WindowRows > 0 {
+			_, before, _, err := s.usage(s.now(), rc.ActionID)
+			if err != nil {
+				return st.NotStarted(fmt.Errorf("the receipts journal could not be read, so the limit of %d rows in %s cannot be checked: %w", s.cfg.WindowRows, s.cfg.Window, err))
+			}
+			if before+c.ok > s.cfg.WindowRows {
+				return refuse(CauseWindowRows, map[string]any{"rows": c.ok, "window_rows": before, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
+					fmt.Errorf("with its %d rows the agent would have changed %d rows in the last %s, and the limit is %d: ask a person to undo it",
+						c.ok, before+c.ok, s.cfg.Window, s.cfg.WindowRows))
+			}
+		}
+		c.plan.LimitRows(func(rows int) error {
+			if s.cfg.RowLimit > 0 && rows > s.cfg.RowLimit {
+				return &undoLimit{CauseRowLimit, map[string]any{"rows": rows, "limit": s.cfg.RowLimit},
+					fmt.Errorf("it changed %d rows (with what triggers and cascades changed), and one action may change at most %d: ask a person to undo it", rows, s.cfg.RowLimit)}
+			}
+			if s.cfg.WindowRows > 0 {
+				_, before, _, err := s.usage(s.now(), rc.ActionID)
+				if err != nil {
+					return err
+				}
+				if before+rows > s.cfg.WindowRows {
+					return &undoLimit{CauseWindowRows, map[string]any{"rows": rows, "window_rows": before, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
+						fmt.Errorf("with its %d rows the agent would have changed %d rows in the last %s, and the limit is %d: ask a person to undo it",
+							rows, before+rows, s.cfg.Window, s.cfg.WindowRows)}
+				}
+			}
+			return nil
+		})
+		// Клиент отказался, пока шла сверка: отката не было. Начатый откат
+		// (Apply) идёт до конца — его шаги отказ не прерывает.
+		if err := s.stopped(); err != nil {
+			return st.NotStarted(fmt.Errorf("the undo of action %s did not run: %w", actionID, err))
+		}
+		// Откат — тоже действие: его намерение несёт и номер действия, и что
+		// он возвращает, и транзакцию отката — до её изменений.
+		applied, err = c.plan.Apply(undoDB{s}, func(xid, xid8, started, timeline string) error {
+			rc.XID, rc.FullXID, rc.DBStarted, rc.DBTimeline = xid, xid8, started, timeline
+			return st.Intent(s.refs(&rc)...)
+		})
+		var lim *undoLimit
+		if errors.As(err, &lim) {
+			return refuse(lim.cause, lim.info, lim.why)
+		}
+		if errors.Is(err, pgundo.ErrCommitUnknown) {
+			// Как у execute (P-258): откат мог зафиксироваться — строки в окно,
+			// людям — тревога по квитанции исхода, агенту — не повторять (R1, R2
+			// заход 3).
+			s.drop()
+			rc.XID, rc.Rows = applied.XID, applied.Rows
+			return st.Unknown(map[string]any{"xid": rc.XID, "rows": rc.Rows, "tool": rc.Tool}, err)
+		}
+		if err == nil {
+			rc.XID, rc.Rows = applied.XID, applied.Rows
+			st.Committed()
+		}
+		return err
+	})
+	if err != nil {
+		return "", undoRefused(err, actionID, rc.XID)
+	}
+	c.out["undo_action_id"], c.out["undo_xid"], c.out["applied"] = rc.ActionID, applied.XID, applied.Steps
+	if len(applied.Differ) > 0 {
+		// Строки вернулись, но триггеры таблиц переписали часть значений: агент
+		// должен знать, что «как было» получилось не во всём.
+		c.out["differs_from_before"] = applied.Differ
+	}
+	delete(c.out, "to_apply")
+	text, _ := json.Marshal(c.out)
+	return string(text), nil
+}
+
+// undoRefused — ответ агенту на откат, который не зафиксирован или чья
+// квитанция не записалась (mcpcore.Ended): слова отката, а не execute. xid —
+// транзакция отката (для обрыва на COMMIT).
+func undoRefused(err error, actionID, xid string) error {
+	var e *mcpcore.Ended
+	if !errors.As(err, &e) {
+		return err // не начинался (Step.NotStarted): ответ — как есть
+	}
+	switch {
+	case e.Stage == mcpcore.StageLock || e.Stage == mcpcore.StageStopped:
+		return fmt.Errorf("the undo of action %s did not run: %w", actionID, e.Err)
+	case e.Stage == mcpcore.StageRate && e.Lost == nil:
+		return fmt.Errorf("undo %s was refused: %w", e.ActionID, e.Err)
+	case e.Outcome == "refused" && e.Stage == mcpcore.StageRan:
+		// Квитанция не записалась — ERROR в журнале сервера (Act); ответ
+		// агенту о пределе — как был.
+		return fmt.Errorf("undo %s was refused, nothing changed: %w", e.ActionID, e.Err)
+	case e.Outcome == "unknown":
+		return fmt.Errorf("undo %s: lost the connection to the database during COMMIT: the undo may have been committed (transaction %s). "+
+			"Do not repeat it: the operators are alerted to check the transaction", e.ActionID, xid)
+	case e.Cause == CauseRole:
+		return e.Err
+	case e.Lost != nil:
+		// И у отказа за частоту: раньше незаписанная квитанция такого отказа
+		// терялась молча (P-544).
+		return fmt.Errorf("undo %s is %s, but its receipt could not be written: %v", e.ActionID, e.Outcome, e.Lost)
+	case errors.Is(e.Err, pgundo.ErrChanged):
+		return fmt.Errorf("%w. Preview the undo again", e.Err)
+	}
+	return e.Err
+}
+
+// undoCheck — план отката и его сверка с базой: что вернуть (ok), что уже
+// как было (done), что изменили после действия (bad), и ответ сверки (out).
+type undoCheck struct {
+	plan          *pgundo.Plan
+	ok, done, bad int
+	out           map[string]any
+}
+
+// checkUndo собирает план отката действия actionID (его квитанция — target)
+// по до-образам из хранилища и сверяет его с базой. Отказ по роли — ошибка с
+// ErrSharedRole.
+func (s *Server) checkUndo(actionID string, target *Receipt) (undoCheck, error) {
 	// В квитанциях до 22.11 номер — с эпохой (xid8); журнал базы и хранилище
 	// знают его младшие 32 бита.
 	full, err := strconv.ParseUint(target.XID, 10, 64)
 	if err != nil {
-		return "", fmt.Errorf("action %s has no transaction id in its receipt", actionID)
+		return undoCheck{}, fmt.Errorf("action %s has no transaction id in its receipt", actionID)
 	}
 	xid := uint32(full)
 	lines, err := s.cfg.Fetch(xid)
 	if err != nil {
-		return "", fmt.Errorf("the row images of action %s could not be taken from the evidence store: %w", actionID, err)
+		return undoCheck{}, fmt.Errorf("the row images of action %s could not be taken from the evidence store: %w", actionID, err)
 	}
 	plan, err := pgundo.Build(xid, lines)
 	if err != nil {
-		return "", err
+		return undoCheck{}, err
 	}
 	plan.SearchPath = s.cfg.UndoSearchPath
 	// Транзакция с этим номером — та, что сборщик взял по намерению этого
@@ -821,7 +697,7 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 	// счётчик обошёл 32 бита), и откат чужой транзакции вышел бы откатом
 	// этого действия.
 	if plan.Action == nil || plan.Action.ID != actionID || plan.Action.Gateway != s.cfg.Gateway {
-		return "", fmt.Errorf("transaction %d in the evidence store is not action %s of this server (the collector took it by another receipt, or by none): "+
+		return undoCheck{}, fmt.Errorf("transaction %d in the evidence store is not action %s of this server (the collector took it by another receipt, or by none): "+
 			"the transaction id was taken again (the database was restored from a backup, or the counter wrapped). This action is not undone here: ask a person", xid, actionID)
 	}
 	// Сверка и откат — с чистого сеанса; путь поиска ставит pgundo (Path и
@@ -830,21 +706,14 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 	// начинает транзакцию действия (ownSettings), начинается и каждая
 	// транзакция сверки и отката (P-393).
 	if err := s.fresh(); err != nil {
-		if errors.Is(err, ErrSharedRole) {
-			if !apply { // сверка — чтение: своей квитанции у неё нет
-				rc = Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "undo_preview",
-					Reason: reason, Undoes: actionID, Client: s.client}
-			}
-			s.keepRefusedRole(rc, err)
-		}
-		return "", err
+		return undoCheck{}, err
 	}
 	if s.cfg.Pooler {
 		plan.Setup = s.ownSettings()
 	}
 	statuses, err := plan.Check(undoDB{s})
 	if err != nil {
-		return "", err
+		return undoCheck{}, err
 	}
 	ok, done, bad := pgundo.Tally(statuses)
 	conflicts := plan.Conflicts(statuses)
@@ -853,108 +722,7 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 	}
 	out := map[string]any{"action_id": actionID, "xid": target.XID, "row_changes": plan.Changes, "undo_steps": len(plan.Steps),
 		"to_apply": ok, "already_as_before": done, "conflicts_total": bad, "conflicts": conflicts}
-	if !apply {
-		text, _ := json.Marshal(out)
-		return string(text), nil
-	}
-	if ok == 0 {
-		return "", fmt.Errorf("nothing to apply for action %s: %d steps are already as before, %d are conflicts", actionID, done, bad)
-	}
-	// Пределы строк — заранее по шагам отката (меньше он не изменит), и перед
-	// фиксацией — по статистике его транзакции, с триггерами и каскадами
-	// (LimitRows).
-	refuse := func(cause string, info map[string]any, why error) (string, error) {
-		rc.Outcome, rc.Cause, rc.Rows, rc.Error = "refused", cause, info["rows"].(int), why.Error()
-		s.markRefused(&rc, info)
-		if werr := s.keep(rc); werr != nil {
-			s.log.Error("receipt not written", "action", rc.ActionID, "outcome", rc.Outcome, "err", werr)
-		}
-		return "", fmt.Errorf("undo %s was refused, nothing changed: %w", rc.ActionID, why)
-	}
-	if s.cfg.RowLimit > 0 && ok > s.cfg.RowLimit {
-		return refuse(CauseRowLimit, map[string]any{"rows": ok, "limit": s.cfg.RowLimit},
-			fmt.Errorf("it would change %d rows, and one action may change at most %d: ask a person to undo it", ok, s.cfg.RowLimit))
-	}
-	if s.cfg.WindowRows > 0 {
-		_, before, _, err := s.usage(s.now(), rc.ActionID)
-		if err != nil {
-			return "", fmt.Errorf("the receipts journal could not be read, so the limit of %d rows in %s cannot be checked: %w", s.cfg.WindowRows, s.cfg.Window, err)
-		}
-		if before+ok > s.cfg.WindowRows {
-			return refuse(CauseWindowRows, map[string]any{"rows": ok, "window_rows": before, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
-				fmt.Errorf("with its %d rows the agent would have changed %d rows in the last %s, and the limit is %d: ask a person to undo it",
-					ok, before+ok, s.cfg.Window, s.cfg.WindowRows))
-		}
-	}
-	plan.LimitRows(func(rows int) error {
-		if s.cfg.RowLimit > 0 && rows > s.cfg.RowLimit {
-			return &undoLimit{CauseRowLimit, map[string]any{"rows": rows, "limit": s.cfg.RowLimit},
-				fmt.Errorf("it changed %d rows (with what triggers and cascades changed), and one action may change at most %d: ask a person to undo it", rows, s.cfg.RowLimit)}
-		}
-		if s.cfg.WindowRows > 0 {
-			_, before, _, err := s.usage(s.now(), rc.ActionID)
-			if err != nil {
-				return err
-			}
-			if before+rows > s.cfg.WindowRows {
-				return &undoLimit{CauseWindowRows, map[string]any{"rows": rows, "window_rows": before, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
-					fmt.Errorf("with its %d rows the agent would have changed %d rows in the last %s, and the limit is %d: ask a person to undo it",
-						rows, before+rows, s.cfg.Window, s.cfg.WindowRows)}
-			}
-		}
-		return nil
-	})
-	// Клиент отказался, пока шла сверка: отката не было. Начатый откат (Apply)
-	// идёт до конца — его шаги отказ не прерывает.
-	if err := s.stopped(); err != nil {
-		return "", fmt.Errorf("the undo of action %s did not run: %w", actionID, err)
-	}
-	// Откат — тоже действие: его намерение несёт и номер действия, и что он
-	// возвращает, и транзакцию отката — до её изменений.
-	applied, err := plan.Apply(undoDB{s}, func(xid, xid8, started, timeline string) error {
-		rc.XID, rc.FullXID, rc.DBStarted, rc.DBTimeline = xid, xid8, started, timeline
-		return s.intent(&rc, alert.StepUndo)
-	})
-	var lim *undoLimit
-	if errors.As(err, &lim) {
-		return refuse(lim.cause, lim.info, lim.why)
-	}
-	if errors.Is(err, pgundo.ErrCommitUnknown) {
-		// Как у execute (P-258): откат мог зафиксироваться — строки в окно,
-		// людям — тревога по квитанции исхода, агенту — не повторять (R1, R2 заход 3).
-		s.drop()
-		rc.XID, rc.Outcome, rc.Cause, rc.Rows, rc.Error = applied.XID, "unknown", CauseUnknown, applied.Rows, err.Error()
-		s.markRefused(&rc, map[string]any{"xid": rc.XID, "rows": rc.Rows, "tool": rc.Tool})
-		if werr := s.keep(rc); werr != nil {
-			s.log.Error("receipt not written", "action", rc.ActionID, "outcome", rc.Outcome, "err", werr)
-		}
-		return "", fmt.Errorf("undo %s: lost the connection to the database during COMMIT: the undo may have been committed (transaction %s). "+
-			"Do not repeat it: the operators are alerted to check the transaction", rc.ActionID, rc.XID)
-	}
-	if err == nil {
-		rc.XID, rc.Outcome, rc.Rows = applied.XID, "committed", applied.Rows
-	} else {
-		rc.Error = err.Error()
-	}
-	if werr := s.keep(rc); werr != nil {
-		s.log.Error("receipt not written", "action", rc.ActionID, "outcome", rc.Outcome, "err", werr)
-		return "", fmt.Errorf("undo %s is %s, but its receipt could not be written: %v", rc.ActionID, rc.Outcome, werr)
-	}
-	if errors.Is(err, pgundo.ErrChanged) {
-		return "", fmt.Errorf("%w. Preview the undo again", err)
-	}
-	if err != nil {
-		return "", err
-	}
-	out["undo_action_id"], out["undo_xid"], out["applied"] = rc.ActionID, applied.XID, applied.Steps
-	if len(applied.Differ) > 0 {
-		// Строки вернулись, но триггеры таблиц переписали часть значений: агент
-		// должен знать, что «как было» получилось не во всём.
-		out["differs_from_before"] = applied.Differ
-	}
-	delete(out, "to_apply")
-	text, _ := json.Marshal(out)
-	return string(text), nil
+	return undoCheck{plan: plan, ok: ok, done: done, bad: bad, out: out}, nil
 }
 
 // run исполняет запрос; соединение, сломавшееся не по вине запроса, бросает,
@@ -1048,29 +816,6 @@ const maxResultBytes = 16 << 20
 // maxReason — предел длины причины действия или отката, в байтах.
 const maxReason = 2000
 
-// clientInfo — сведения о клиенте MCP для квитанции: имя и версия,
-// каждое не длиннее 200 байт. Их шлёт сам агент, и в мегабайты они делали
-// строку тревоги «слишком длинной» (dropped) вместо настоящей — как причина
-// до предела maxReason (R1, R2, T заход 3).
-func clientInfo(raw json.RawMessage) json.RawMessage {
-	var c struct {
-		Name    string `json:"name"`
-		Version string `json:"version"`
-	}
-	if json.Unmarshal(raw, &c) != nil {
-		return nil
-	}
-	cut := func(s string) string {
-		for len(s) > 200 {
-			_, n := utf8.DecodeLastRuneInString(s)
-			s = s[:len(s)-n]
-		}
-		return s
-	}
-	out, _ := json.Marshal(map[string]string{"name": cut(c.Name), "version": cut(c.Version)})
-	return out
-}
-
 // statements — команды вызова: одна в sql или несколько в list, ни одной
 // пустой. Режет на команды не сервер: разбор оставлен базе (prepared).
 func statements(sql string, list []string) ([]string, error) {
@@ -1099,8 +844,7 @@ func statements(sql string, list []string) ([]string, error) {
 func (s *Server) query(sql string) (string, error) {
 	if err := s.fresh(); err != nil {
 		if errors.Is(err, ErrSharedRole) {
-			s.keepRefusedRole(Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "query",
-				SQL: sql, Client: s.client}, err)
+			s.core.Note("query", &Receipt{Action: gateway.Action{Cause: CauseRole}, SQL: sql}, err)
 		}
 		return "", err
 	}
@@ -1153,97 +897,30 @@ func (s *Server) query(sql string) (string, error) {
 }
 
 func (s *Server) execute(stmts []string, reason string) (string, error) {
-	rc := Receipt{ActionID: s.newID(), Agent: s.cfg.Agent, Tool: "execute",
-		SQL: strings.Join(stmts, ";\n"), Reason: reason, Client: s.client, Outcome: "failed"}
+	rc := Receipt{Action: gateway.Action{Reason: reason}, SQL: strings.Join(stmts, ";\n")}
 	if len(stmts) > 1 {
 		rc.Statements = stmts
 	}
-	unlock, err := s.actionLock()
-	if err != nil {
-		return "", fmt.Errorf("action %s did not run: %w", rc.ActionID, err)
-	}
-	defer unlock()
-	if err := s.stopped(); err != nil {
-		// Клиент отказался, пока вызов ждал замка: действия не было, и
-		// квитанции тоже.
-		return "", fmt.Errorf("action %s did not run: %w", rc.ActionID, err)
-	}
-	// Время — после замка: частота считается по нему. Раньше оно ставилось до
-	// ожидания, а ждать можно дольше минуты (до statement_timeout + 15 с), и
-	// действия, прождавшие в очереди за долгим, были записаны в прошлое — счёт
-	// их не видел, и проходили все подряд (R2 заход 2).
-	rc.Time = s.now().UTC().Format(time.RFC3339Nano)
-	err = s.throttle(&rc)
-	if err == nil {
-		err = s.transaction(&rc, stmts)
-	}
-	if errors.Is(err, ErrSharedRole) {
-		s.refusedRole(&rc)
-	}
-	if err != nil {
-		rc.Error = err.Error()
-	}
-	if werr := s.keep(rc); werr != nil {
-		// Действие без квитанции — дыра в учёте: о ней должен узнать и агент, и оператор.
-		s.log.Error("receipt not written", "action", rc.ActionID, "outcome", rc.Outcome, "err", werr)
-		if err != nil {
-			return "", fmt.Errorf("action %s is %s (%v), but its receipt could not be written: %v", rc.ActionID, rc.Outcome, err, werr)
+	// Замок, время, частота, квитанция исхода и ответ — у ядра (mcpcore.Act);
+	// здесь — транзакция.
+	err := s.core.Act(s.ctx, "execute", &rc, func(st *mcpcore.Step) error {
+		err := s.transaction(st, &rc, stmts)
+		if errors.Is(err, ErrSharedRole) {
+			// Транзакции не было: роль проверяется до неё.
+			return st.Role(err)
 		}
-		return "", fmt.Errorf("action %s is %s, but its receipt could not be written: %v", rc.ActionID, rc.Outcome, werr)
-	}
-	if err != nil && rc.Cause == CauseRate {
-		return "", fmt.Errorf("action %s was refused: %w", rc.ActionID, err)
-	}
-	if err != nil && rc.Outcome == "escaped" {
-		return "", fmt.Errorf("action %s %w", rc.ActionID, err)
-	}
-	if err != nil && rc.Outcome == "unknown" {
-		return "", fmt.Errorf("action %s: %w", rc.ActionID, err)
-	}
-	if err != nil && rc.Outcome == "refused" {
-		return "", fmt.Errorf("action %s was refused and rolled back, nothing changed: %w", rc.ActionID, err)
-	}
-	if err != nil && rc.Cause == CauseRole {
-		// Транзакции не было: роль проверяется до неё.
-		return "", fmt.Errorf("action %s did not run: %w", rc.ActionID, err)
-	}
+		return err
+	})
 	if err != nil {
-		return "", fmt.Errorf("action %s failed and was rolled back: %w", rc.ActionID, err)
+		return "", err
 	}
 	out, _ := json.Marshal(map[string]any{"action_id": rc.ActionID, "xid": rc.XID, "outcome": rc.Outcome, "statements": rc.Tags})
 	return string(out), nil
 }
 
-// throttle — предел действий в минуту: отказ раньше, чем действие пойдёт в
-// базу.
-func (s *Server) throttle(rc *Receipt) error {
-	if s.cfg.ActionsPerMinute <= 0 {
-		return nil
-	}
-	now := s.now()
-	actions, _, alerted, err := s.usage(now, "")
-	if err != nil {
-		// Не сосчитать — не пускать: предел, который молча не работает, хуже
-		// его отсутствия.
-		return fmt.Errorf("the receipts journal could not be read, so the limit of %d actions a minute cannot be checked: %w", s.cfg.ActionsPerMinute, err)
-	}
-	if actions < s.cfg.ActionsPerMinute {
-		return nil
-	}
-	rc.Outcome, rc.Cause = "refused", CauseRate
-	// Тревога людям — на первый отказ и потом не чаще раза в минуту: агент в
-	// цикле не должен завалить их сообщениями. В квитанциях — каждый отказ, и
-	// по ним же видно, когда тревога уже была: сеансов у агента много.
-	if now.Sub(alerted[CauseRate]) >= time.Minute {
-		// В квитанции «тревога ушла» — только если сборщик её увидит: файл
-		// квитанций есть.
-		rc.Alerted = s.markRefused(rc, map[string]any{"actions": actions, "limit": s.cfg.ActionsPerMinute})
-	}
-	return fmt.Errorf("%d actions in the last minute, and the limit is %d. Wait before the next one and do not retry in a loop; if this pace is needed, ask a person to raise the limit",
-		actions, s.cfg.ActionsPerMinute)
-}
-
-func (s *Server) transaction(rc *Receipt, stmts []string) error {
+// transaction — транзакция действия execute (функция адаптера в
+// mcpcore.Act): намерение, SQL агента, пределы строк, COMMIT.
+func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) error {
 	if err := s.fresh(); err != nil {
 		return err
 	}
@@ -1291,7 +968,7 @@ func (s *Server) transaction(rc *Receipt, stmts []string) error {
 	// Намерение — до SQL агента и тем более до COMMIT: по нему сборщик
 	// берёт транзакцию целиком как действие агента (DECISIONS, п. 42). Не
 	// записалось — действия нет: без квитанции оно легло бы отпечатком.
-	if err := s.intent(rc, alert.StepIntent); err != nil {
+	if err := st.Intent(s.refs(rc)...); err != nil {
 		return fail(fmt.Errorf("the action's receipt could not be written, so the action did not run: %w", err))
 	}
 	before := 0
@@ -1346,11 +1023,8 @@ func (s *Server) transaction(rc *Receipt, stmts []string) error {
 		// refuse: отказ — в квитанции исхода, по ней сборщик поднимет тревогу
 		// для людей.
 		refuse := func(cause string, info map[string]any, why error) error {
-			rc.Cause = cause
-			s.markRefused(rc, info)
 			s.run("ROLLBACK")
-			rc.Outcome = "refused"
-			return why
+			return st.Refuse(cause, info, why)
 		}
 		if s.cfg.RowLimit > 0 && rows > s.cfg.RowLimit {
 			return refuse(CauseRowLimit, map[string]any{"rows": rows, "limit": s.cfg.RowLimit},
@@ -1388,18 +1062,16 @@ func (s *Server) transaction(rc *Receipt, stmts []string) error {
 			// База не ответила на COMMIT за ReplyTimeout — то же самое: она
 			// замерла или ждёт реплику, а зафиксирует ли, отсюда не узнать (P-394).
 			s.drop()
-			rc.Outcome, rc.Cause = "unknown", CauseUnknown
-			s.markRefused(rc, map[string]any{"xid": rc.XID, "rows": rc.Rows})
 			what := "lost the connection to the database during COMMIT"
 			if errors.Is(err, errNoReply) {
 				what = fmt.Sprintf("the database did not answer the COMMIT within %s", s.cfg.ReplyTimeout)
 			}
-			return fmt.Errorf("%s: the action may have been committed (transaction %s). "+
-				"Do not repeat it: the operators are alerted to check the transaction", what, rc.XID)
+			return st.Unknown(map[string]any{"xid": rc.XID, "rows": rc.Rows}, fmt.Errorf("%s: the action may have been committed (transaction %s). "+
+				"Do not repeat it: the operators are alerted to check the transaction", what, rc.XID))
 		}
 		return fail(err)
 	}
-	rc.Outcome = "committed"
+	st.Committed()
 	return nil
 }
 
@@ -1482,13 +1154,9 @@ func (s *Server) leftReadOnly(res []pgwire.Result) bool {
 // escapedQuery — чтение вышло из своей транзакции: квитанция (это уже не
 // чтение) и тревога, как у действия.
 func (s *Server) escapedQuery(sql string) error {
-	rc := Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "query",
-		SQL: sql, Client: s.client}
+	rc := Receipt{Action: gateway.Action{Tool: "query"}, SQL: sql}
 	err := s.escaped(&rc)
-	rc.Error = err.Error()
-	if werr := s.keep(rc); werr != nil {
-		s.log.Error("receipt not written", "action", rc.ActionID, "outcome", rc.Outcome, "err", werr)
-	}
+	s.core.Note("query", &rc, err)
 	return fmt.Errorf("the read %s %w", rc.ActionID, err)
 }
 
@@ -1547,22 +1215,6 @@ func (s *Server) changed(before int, tags []string) (int, error) {
 		}
 	}
 	return max(rows, byTags), nil
-}
-
-func (s *Server) keep(rc Receipt) error {
-	s.recent = append(s.recent, rc)
-	if len(s.recent) > 50 {
-		s.recent = s.recent[len(s.recent)-50:]
-	}
-	if s.cfg.ReceiptsPath == "" {
-		return nil
-	}
-	// Исход — отдельной квитанцией после действия: что было, видно по
-	// намерению и без неё (оборвался сервер между ними — исхода нет).
-	a, err := gateway.AppendHead(s.cfg.ReceiptsPath, s.cfg.HeadPath, s.cfg.Key, s.cfg.Gateway, gateway.Draft{
-		Time: s.now(), Action: rc.ActionID, Step: alert.StepOutcome, Body: outcomeBody(rc)})
-	s.appended(a)
-	return err
 }
 
 // outcomeBody — тело квитанции исхода. Длину её задаёт агент (текст SQL,

@@ -1,9 +1,11 @@
 package mcpserver
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
@@ -68,8 +71,8 @@ func TestUndoTakesOnlyItsOwnActionsAndTheirTransactions(t *testing.T) {
 		t.Fatalf("%v %s", isErr, out)
 	}
 	// Номер с эпохой в квитанции: хранилище знает младшие 32 бита.
-	appendReceipt(t, path, Receipt{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'b'", XID: fmt.Sprint(uint64(1)<<32 + 751), Outcome: "committed"})
+	appendReceipt(t, path, Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: fmt.Sprint(uint64(1)<<32 + 751)})
 	if out, isErr := callText(t, s, "undo_preview", `{"action_id":"a-1"}`); isErr || !strings.Contains(out, `"to_apply":2`) || fetched[len(fetched)-1] != 751 {
 		t.Fatalf("%v %s %v", isErr, out, fetched)
 	}
@@ -101,13 +104,42 @@ func TestUndoIsAnActionUnderTheLimits(t *testing.T) {
 	path = filepath.Join(t.TempDir(), "receipts.jsonl")
 	s = serverOn(t, &fakeDB{answers: undoAnswers}, path, func(c *Config) { c.RowLimit = 1 })
 	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
-	appendReceipt(t, path, Receipt{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'b'", XID: "751", Outcome: "committed"})
+	appendReceipt(t, path, Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: "751"})
 	if out, isErr := callText(t, s, "undo_apply", `{"action_id":"a-1"}`); !isErr || !strings.Contains(out, "it would change 2 rows, and one action may change at most 1") {
 		t.Fatalf("%v %s", isErr, out)
 	}
 	if got := receipts(t, path); got[len(got)-1].Tool != "undo_apply" || got[len(got)-1].Outcome != "refused" || got[len(got)-1].Cause != CauseRowLimit {
 		t.Fatalf("receipt %+v", got[len(got)-1])
+	}
+}
+
+// P-544: откат, отказанный за частоту, чья квитанция исхода не записалась, —
+// как execute: ERROR в журнал сервера, а агенту — что квитанции нет. Раньше
+// ошибка записи отбрасывалась: ни строки в журнале, ни слова агенту, и
+// тревоги о частоте у сборщика тоже не было.
+func TestRateRefusedUndoReportsALostReceipt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	var logs bytes.Buffer
+	cfg := Config{Agent: "support-bot", Version: "test", ActionsPerMinute: 1,
+		Dial: func(map[string]string) (DB, error) { return &fakeDB{}, nil }}
+	gatewayOn(&cfg, path)
+	cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
+	s := New(cfg, slog.New(slog.NewTextHandler(&logs, nil)))
+	n := 0
+	s.newID = func() string { n++; return fmt.Sprintf("a-%d", n) }
+	if out, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'b'"}`); isErr {
+		t.Fatal(out)
+	}
+	// Голова цепочки — каталог: квитанция не запишется, а файл квитанций
+	// читается, и частота считается.
+	s.cfg.HeadPath = t.TempDir()
+	out, isErr := callText(t, s, "undo_apply", `{"action_id":"a-1"}`)
+	if !isErr || !strings.Contains(out, "undo a-2 is refused, but its receipt could not be written") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+	if line := logs.String(); !strings.Contains(line, "level=ERROR") || !strings.Contains(line, "receipt not written") || !strings.Contains(line, "action=a-2") {
+		t.Fatalf("the server's log: %s", line)
 	}
 }
 
@@ -160,8 +192,7 @@ func TestLostCommitIsUnknownNotRolledBack(t *testing.T) {
 
 // Одновременные сеансы одного агента проходят проверку частоты по одному: при
 // пределе 4 в минуту из 30 одновременных действий проходят 4. До исправления
-// P-252 проходило до 30. Замок занят дольше, чем может идти действие, —
-// отказ с объяснением, а не ожидание без конца.
+// P-252 проходило до 30.
 func TestParallelSessionsKeepTheRateLimit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
 	var wg sync.WaitGroup
@@ -184,22 +215,8 @@ func TestParallelSessionsKeepTheRateLimit(t *testing.T) {
 	if passed != 4 {
 		t.Fatalf("%d of 30 simultaneous actions passed the limit of 4 a minute", passed)
 	}
-	old := lockWait
-	lockWait = 100 * time.Millisecond
-	t.Cleanup(func() { lockWait = old })
-	holder := serverOn(t, &fakeDB{}, path, nil)
-	unlock, err := holder.actionLock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := serverOn(t, &fakeDB{}, path, nil)
-	if _, err := s.execute([]string{"UPDATE accounts SET note = 'y'"}, ""); err == nil || !strings.Contains(err.Error(), "another action of this agent has been running") {
-		t.Fatalf("%v", err)
-	}
-	unlock()
-	if _, err := s.execute([]string{"UPDATE accounts SET note = 'y'"}, ""); err != nil {
-		t.Fatalf("after the lock is free: %v", err)
-	}
+	// Замок занят дольше, чем может идти действие: в тесте того же имени у
+	// ядра (mcpcore) — там и предел ожидания (lockWait).
 }
 
 // Квитанция после обрывка (запись прервалась без перевода строки) — с новой
@@ -219,7 +236,7 @@ func TestTornReceiptDoesNotHideTheNext(t *testing.T) {
 	if _, rows, _, err := s.usage(time.Now(), ""); err != nil || rows != 0 {
 		t.Fatal(rows, err)
 	}
-	torn, _ := json.Marshal(Receipt{ActionID: "a-torn", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: 5})
+	torn, _ := json.Marshal(Receipt{Action: gateway.Action{ActionID: "a-torn", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: 5}})
 	f.Write(torn[:len(torn)/2])
 	if _, _, _, err := s.usage(time.Now(), ""); err != nil {
 		t.Fatal(err)
@@ -306,8 +323,8 @@ func TestLostCommitOfAnUndoIsUnknown(t *testing.T) {
 	db := &fakeDB{answers: undoAnswers}
 	s := serverOn(t, db, path, func(c *Config) { c.WindowRows, c.Window = 3, time.Hour })
 	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
-	appendReceipt(t, path, Receipt{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'b'", XID: "751", Outcome: "committed"})
+	appendReceipt(t, path, Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: "751"})
 	db.fail = map[string]error{"COMMIT": io.ErrUnexpectedEOF}
 	out, isErr := callText(t, s, "undo_apply", `{"action_id":"a-1"}`)
 	if !isErr || !strings.Contains(out, "the undo may have been committed") {
@@ -327,13 +344,9 @@ func TestLostCommitOfAnUndoIsUnknown(t *testing.T) {
 
 // Сведения о клиенте — имя и версия, не длиннее 200 байт каждое: их шлёт
 // агент, и в 17 МБ они делали тревогу dropped вместо настоящей (R1, R2, T
-// заход 3).
+// заход 3). Сама обрезка — в ядре (mcpcore, TestClientInfoIsCut); здесь — до
+// квитанций.
 func TestClientInfoIsCut(t *testing.T) {
-	got := clientInfo(json.RawMessage(`{"name":"` + strings.Repeat("я", 5000) + `","version":"1","extra":"` + strings.Repeat("x", 9000) + `"}`))
-	var c map[string]string
-	if json.Unmarshal(got, &c) != nil || len(c["name"]) > 200 || !strings.HasPrefix(c["name"], "яя") || c["version"] != "1" || len(got) > 300 {
-		t.Fatalf("%d bytes: %.120s", len(got), got)
-	}
 	// И так — оба пути, которыми их шлёт клиент: рукопожатие и _meta запроса.
 	db := &fakeDB{}
 	s := serverOn(t, db, filepath.Join(t.TempDir(), "receipts.jsonl"), nil)
@@ -362,8 +375,8 @@ func TestUndoRowsWithoutStatistics(t *testing.T) {
 	db := &fakeDB{answers: undoAnswers, noStats: true}
 	s := serverOn(t, db, path, func(c *Config) { c.WindowRows, c.Window = 10, time.Hour })
 	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
-	appendReceipt(t, path, Receipt{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'b'", XID: "751", Outcome: "committed"})
+	appendReceipt(t, path, Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: "751"})
 	if out, isErr := callText(t, s, "undo_apply", `{"action_id":"a-1"}`); isErr {
 		t.Fatal(out)
 	}

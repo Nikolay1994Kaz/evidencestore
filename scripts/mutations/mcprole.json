@@ -1,5 +1,6 @@
 {
  "packages": [
+  "./internal/mcpcore/",
   "./internal/mcpserver/",
   "./internal/pginput/"
  ],
@@ -32,55 +33,55 @@
   },
   {
    "name": "R5 тревога на каждый отказ по роли",
-   "file": "internal/mcpserver/limits.go",
+   "file": "internal/mcpcore/act.go",
    "old": "now.Sub(alerted[CauseRole]) >= time.Minute",
    "new": "now.Sub(alerted[CauseRole]) >= 0"
   },
   {
    "name": "R6 тревоги по роли нет никогда",
-   "file": "internal/mcpserver/limits.go",
-   "old": "\t\trc.Alerted = s.markRefused(rc, nil)",
-   "new": "\t\ts.markRefused(rc, nil)"
+   "file": "internal/mcpcore/act.go",
+   "old": "\t\ta.Alerted = c.MarkRefused(b, nil)",
+   "new": "\t\tc.MarkRefused(b, nil)"
   },
   {
    "name": "R7 когда была тревога по роли, не помнится",
-   "file": "internal/mcpserver/limits.go",
+   "file": "internal/mcpcore/ledger.go",
    "old": "(rc.Cause != CauseRate && rc.Cause != CauseRole)",
    "new": "rc.Cause != CauseRate"
   },
   {
    "name": "R8 у отказанного чтения квитанции нет",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "if errors.Is(err, ErrSharedRole) {\n\t\t\ts.keepRefusedRole(Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: \"query\",",
-   "new": "if false {\n\t\t\ts.keepRefusedRole(Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: \"query\","
+   "old": "if errors.Is(err, ErrSharedRole) {\n\t\t\ts.core.Note(\"query\", &Receipt{Action: gateway.Action{Cause: CauseRole}, SQL: sql}, err)",
+   "new": "if false {\n\t\t\ts.core.Note(\"query\", &Receipt{Action: gateway.Action{Cause: CauseRole}, SQL: sql}, err)"
   },
   {
    "name": "R9 у отката, не пошедшего по роли, квитанции нет",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "\t\t\ts.keepRefusedRole(rc, err)\n",
-   "new": ""
+   "old": "\t\tif errors.Is(err, ErrSharedRole) {\n\t\t\treturn st.Role(err)\n\t\t}\n\t\tif err != nil {\n\t\t\t// План не собрать",
+   "new": "\t\tif errors.Is(err, ErrSharedRole) {\n\t\t\treturn st.NotStarted(err)\n\t\t}\n\t\tif err != nil {\n\t\t\t// План не собрать"
   },
   {
    "name": "R10 у сверки отката — квитанция не того вызова",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "if !apply { // сверка — чтение",
-   "new": "if apply { // сверка — чтение"
+   "old": "s.core.Note(\"undo_preview\", &Receipt{",
+   "new": "s.core.Note(\"undo_apply\", &Receipt{"
   },
   {
    "name": "R11 execute: причины role в квитанции нет",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "if errors.Is(err, ErrSharedRole) {\n\t\ts.refusedRole(&rc)\n\t}",
-   "new": "if false {\n\t\ts.refusedRole(&rc)\n\t}"
+   "old": "\t\tif errors.Is(err, ErrSharedRole) {\n\t\t\t// Транзакции не было: роль проверяется до неё.\n\t\t\treturn st.Role(err)",
+   "new": "\t\tif false {\n\t\t\t// Транзакции не было: роль проверяется до неё.\n\t\t\treturn st.Role(err)"
   },
   {
    "name": "R12 агенту «откачено» вместо «не пошло»",
-   "file": "internal/mcpserver/mcpserver.go",
-   "old": "if err != nil && rc.Cause == CauseRole {",
-   "new": "if false {"
+   "file": "internal/mcpcore/act.go",
+   "old": "\tcase e.Cause == CauseRole:\n\t\treturn fmt.Sprintf(\"action %s did not run: %v\", id, err)",
+   "new": "\tcase false:\n\t\treturn fmt.Sprintf(\"action %s did not run: %v\", id, err)"
   },
   {
    "name": "R13 отказы по роли — в счёте частоты",
-   "file": "internal/mcpserver/limits.go",
+   "file": "internal/mcpcore/ledger.go",
    "old": "|| rc.Cause == CauseRate || rc.Cause == CauseRole {",
    "new": "|| rc.Cause == CauseRate {"
   },
@@ -92,9 +93,9 @@
   },
   {
    "name": "R15 отказ по роли без причины",
-   "file": "internal/mcpserver/limits.go",
-   "old": "rc.Outcome, rc.Cause = \"failed\", CauseRole",
-   "new": "rc.Outcome, rc.Cause = \"failed\", \"\""
+   "file": "internal/mcpcore/act.go",
+   "old": "a.Outcome, a.Cause = \"failed\", CauseRole",
+   "new": "a.Outcome, a.Cause = \"failed\", \"\""
   },
   {
    "name": "C1 сборщик: тревога на каждый отказ по роли",
@@ -123,8 +124,8 @@
   {
    "name": "C5 сборщик: ошибка из квитанции не читается",
    "file": "internal/pginput/receipts.go",
-   "old": "\t\tError      string `json:\"error\"`",
-   "new": "\t\tError      string `json:\"-\"`"
+   "old": "body.Timeout, body.XID, body.Error, body.Alerted)",
+   "new": "body.Timeout, body.XID, \"\", body.Alerted)"
   }
  ]
 }

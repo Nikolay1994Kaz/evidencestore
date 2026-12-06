@@ -1,0 +1,216 @@
+package mcpcore
+
+// Учёт расхода агента и замок его действий (ledger.go) изнутри: что учёт
+// держит в памяти, и куда ведёт путь замка. Насквозь — пределы действий
+// PostgreSQL, ротация файла квитанций, отмена в очереди за замком — в тестах
+// internal/mcpserver.
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+)
+
+// testKey — ключ шлюза в тестах: один на все ядра над одним файлом, как у
+// сеансов одного esmcp.
+var testKey = func() ed25519.PrivateKey {
+	_, k, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	return k
+}()
+
+// coreOn — ядро агента support-bot над подставным адаптером: квитанции шлюза
+// esmcp в файл path, пределы lim.
+func coreOn(t *testing.T, path string, lim Limits) *Core {
+	t.Helper()
+	return New(Config{}, &fakeAdapter{settings: Settings{Agent: "support-bot",
+		Receipts: Receipts{Path: path, Head: path + ".head", Key: testKey, Gateway: "esmcp"}, Limits: lim}})
+}
+
+// sqlBody — тело квитанции с полем системы рядом с общими (как у
+// PostgreSQL — текст SQL).
+type sqlBody struct {
+	gateway.Action
+	SQL string `json:"sql"`
+}
+
+func (b *sqlBody) JSON(bool) json.RawMessage { return BodyOf(b, b.Info) }
+
+// signedLine — исход b подписанной строкой цепочки s (с переводом строки),
+// не записанной в файл.
+func signedLine(t *testing.T, s *gateway.Signer, b sqlBody) []byte {
+	t.Helper()
+	at, _ := time.Parse(time.RFC3339Nano, b.Time)
+	line, err := s.Sign(gateway.Draft{Time: at, Action: b.ActionID, Step: alert.StepOutcome, Body: BodyOf(b, b.Info)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(line, '\n')
+}
+
+// Файл квитанций большой и старый: читается только хвост, покрывающий окно,
+// потом — только дописанное. Обрывок последней строки и замена файла счёт не
+// ломают.
+func TestLedgerReadsOnlyWhatTheWindowNeeds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	var buf bytes.Buffer
+	signer, _ := gateway.NewSigner(testKey, "esmcp", nil)
+	line := func(at time.Time, agent, outcome, cause string, rows int) {
+		buf.Write(signedLine(t, signer, sqlBody{Action: gateway.Action{ActionID: "x", Time: at.Format(time.RFC3339Nano), Agent: agent, Tool: "execute", Outcome: outcome, Cause: cause, Rows: rows},
+			SQL: strings.Repeat("update t set v = 1; ", 20)}))
+	}
+	for i := 0; i < 3000; i++ { // больше мегабайта старых квитанций
+		line(now.Add(-48*time.Hour).Add(time.Duration(i)*time.Second), "support-bot", "committed", "", 1000)
+	}
+	line(now.Add(-9*time.Minute), "support-bot", "committed", "", 70)
+	line(now.Add(-8*time.Minute), "support-bot", "failed", "", 50)         // не зафиксировано: строк нет
+	line(now.Add(-30*time.Second), "support-bot", "refused", CauseRate, 0) // отказ за частоту — не действие
+	line(now.Add(-20*time.Second), "other-bot", "committed", "", 500)
+	line(now.Add(-10*time.Second), "support-bot", "committed", "", 30)
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := coreOn(t, path, Limits{ActionsPerMinute: 10, WindowRows: 1000, Window: 10 * time.Minute})
+	actions, rows, _, err := s.Usage(now, "")
+	if err != nil || actions != 1 || rows != 100 {
+		t.Fatalf("usage: %d actions, %d rows, %v", actions, rows, err)
+	}
+	if len(s.ledger.items) != 3 {
+		t.Fatalf("the ledger keeps %d items", len(s.ledger.items))
+	}
+	// Другой сеанс дописал квитанцию и не дописал следующую.
+	buf.Reset()
+	line(now, "support-bot", "committed", "", 5)
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	f.Write(buf.Bytes())
+	f.WriteString(`{"action_id":"torn","time":"` + now.Format(time.RFC3339Nano) + `","agent":"support-bot","tool":"exe`)
+	f.Close()
+	if actions, rows, _, _ := s.Usage(now, ""); actions != 2 || rows != 105 {
+		t.Fatalf("after an append: %d actions, %d rows", actions, rows)
+	}
+	// Файл переписали коротким (copytruncate): в нём всё новое, а счёт до
+	// ротации остаётся в окне (R2-9 второго захода).
+	buf.Reset()
+	signer, _ = gateway.NewSigner(testKey, "esmcp", nil)
+	line(now, "support-bot", "committed", "", 7)
+	os.WriteFile(path, buf.Bytes(), 0o600)
+	if actions, rows, _, _ := s.Usage(now.Add(time.Second), ""); actions != 3 || rows != 112 {
+		t.Fatalf("after the file was replaced: %d actions, %d rows", actions, rows)
+	}
+}
+
+// Замок действий агента — файл в каталоге квитанций, а его пишет и тот, у
+// кого ключа нет. Ссылка на месте файла — отказ, а не замок на чужом файле.
+// Файл подменили, пока сеанс ждал замка: отпущенный прежний файл сеанс не
+// берёт, пока другой держит новый, — иначе они шли бы разом мимо счёта
+// пределов (P-382).
+func TestActionLockFollowsTheFileAtItsPath(t *testing.T) {
+	old := lockWait
+	lockWait = 5 * time.Second
+	t.Cleanup(func() { lockWait = old })
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	first := coreOn(t, path, Limits{})
+	unlock, err := first.ActionLock(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locks, _ := filepath.Glob(path + ".*.lock")
+	if len(locks) != 1 {
+		t.Fatalf("lock files %v", locks)
+	}
+	lock := locks[0]
+	unlock()
+
+	// Ссылка на месте файла замка.
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere.lock")
+	os.Remove(lock)
+	if err := os.Symlink(elsewhere, lock); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.ActionLock(nil); err == nil || !strings.Contains(err.Error(), "could not be opened") {
+		t.Fatalf("a link in place of the lock: %v", err)
+	}
+	if _, err := os.Lstat(elsewhere); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the lock followed the link: %v", err)
+	}
+	os.Remove(lock)
+
+	// Подмена файла, пока второй сеанс ждёт.
+	if unlock, err = first.ActionLock(nil); err != nil {
+		t.Fatal(err)
+	}
+	waiting := coreOn(t, path, Limits{})
+	got := make(chan func(), 1)
+	go func() {
+		u, err := waiting.ActionLock(nil)
+		if err != nil {
+			t.Error(err)
+			u = func() {}
+		}
+		got <- u
+	}()
+	time.Sleep(100 * time.Millisecond) // второй открыл прежний файл и ждёт
+	if err := os.WriteFile(lock+".new", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(lock+".new", lock); err != nil {
+		t.Fatal(err)
+	}
+	third := coreOn(t, path, Limits{})
+	unlockThird, err := third.ActionLock(nil) // новый файл свободен
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	select {
+	case u := <-got:
+		u()
+		t.Fatal("the waiting session took the lock of the replaced file while another one held the new file")
+	case <-time.After(300 * time.Millisecond):
+	}
+	unlockThird()
+	select {
+	case u := <-got:
+		u()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the waiting session did not take the lock once it was free")
+	}
+}
+
+// Замок занят дольше, чем может идти действие, — отказ с объяснением, а не
+// ожидание без конца. Одновременные сеансы под пределом частоты — в тесте
+// того же имени у internal/mcpserver.
+func TestParallelSessionsKeepTheRateLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	old := lockWait
+	lockWait = 100 * time.Millisecond
+	t.Cleanup(func() { lockWait = old })
+	holder := coreOn(t, path, Limits{})
+	unlock, err := holder.ActionLock(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := coreOn(t, path, Limits{})
+	if _, err := s.ActionLock(nil); err == nil || !strings.Contains(err.Error(), "another action of this agent has been running") {
+		t.Fatalf("%v", err)
+	}
+	unlock()
+	u, err := s.ActionLock(nil)
+	if err != nil {
+		t.Fatalf("after the lock is free: %v", err)
+	}
+	u()
+}

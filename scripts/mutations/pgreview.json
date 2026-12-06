@@ -7,6 +7,7 @@
   "./internal/store/",
   "./internal/pginput/",
   "./internal/pgtap/",
+  "./internal/mcpcore/",
   "./internal/mcpserver/"
  ],
  "run": "^Test(Deal|LinkDeal|Receipt|Append|SignRefuses|SignConcurrent|Intent|Stale|Voided|Truncated|Forged|Outcomes|LiveRestored|ReviewSlotMoved|LiveSetupSQL|LiveMigration|ReviewUpgrade|SetupSQL|Oversized|WindowRows|Ledger|ActionsPerMinute|LostCommit|TornReceipt|UndoIs|Execute)",
@@ -175,13 +176,13 @@
   },
   {
    "name": "V28 намерение без исхода не в счёте",
-   "file": "internal/mcpserver/limits.go",
-   "old": "\t\tif rc.Agent == l.agent && (rc.Tool == \"execute\" || rc.Tool == \"undo_apply\") {",
+   "file": "internal/mcpcore/ledger.go",
+   "old": "\t\tif rc.Agent == l.agent && slices.Contains(l.tools, rc.Tool) {",
    "new": "\t\tif rc.Agent == l.agent && rc.Tool == \"none\" {"
   },
   {
    "name": "V29 своё намерение в своём счёте",
-   "file": "internal/mcpserver/limits.go",
+   "file": "internal/mcpcore/ledger.go",
    "old": "\t\tif it.pending && self != \"\" && it.action == self {",
    "new": "\t\tif it.pending && self == \"x\" && it.action == self {"
   },

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
@@ -14,7 +15,6 @@ import (
 // квитанциях — его имя; без этого сервера в access и с токеном не из списка —
 // 401, как с чужим токеном. Агенты из настроек работают, как прежде (п. 71).
 func TestHTTPUsersFromTheList(t *testing.T) {
-	th := newTestHTTP(t, "bot-a")
 	aigerim, sumA := users.NewToken()
 	kim, sumK := users.NewToken()
 	path := filepath.Join(t.TempDir(), "users.json")
@@ -27,7 +27,7 @@ func TestHTTPUsersFromTheList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	th.h.cfg.Users = list
+	th := newTestHTTPWith(t, func(c *mcpcore.HTTPConfig) { c.Users = list }, "bot-a")
 
 	call, hdr := modernCall("execute", `{"sql":"UPDATE accounts SET note = 'x' WHERE id = 1"}`)
 	with := func(token string) []string {
@@ -52,7 +52,7 @@ func TestHTTPUsersFromTheList(t *testing.T) {
 	if len(agents) != 4 || agents[0] != "aigerim" || agents[1] != "aigerim" || agents[2] != "bot-a" || agents[3] != "bot-a" {
 		t.Fatalf("receipts name the agents %v; want aigerim twice, then bot-a twice", agents)
 	}
-	if _, ok := th.h.sessions["kim"]; ok {
+	if th.session("kim") {
 		t.Fatal("a session for a person this server does not let in")
 	}
 }

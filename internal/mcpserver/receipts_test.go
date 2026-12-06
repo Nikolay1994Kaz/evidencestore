@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore/coretest"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
@@ -160,6 +163,53 @@ func TestIntentGoesBeforeTheAgentsSQL(t *testing.T) {
 	}
 }
 
+// contractDB — поддельная база под договором ядра (mcpcore/coretest): пачка
+// с SQL агента — изменение в подставной системе, COMMIT — её фиксация.
+type contractDB struct {
+	*fakeDB
+	sys *coretest.System
+}
+
+func (d *contractDB) Pipeline(sqls []string, keep []pgwire.Keep) ([]pgwire.Result, error) {
+	for _, q := range sqls {
+		if strings.HasPrefix(q, "PREPARE es_agent_") && strings.Contains(q, " AS UPDATE") {
+			if err := d.sys.Change(); err != nil {
+				d.tx = pgwire.TxFailed
+				return nil, &pgwire.PgError{Severity: "ERROR", Code: "P0001", Message: err.Error()}
+			}
+			break
+		}
+	}
+	return d.fakeDB.Pipeline(sqls, keep)
+}
+
+func (d *contractDB) Query(sql string) ([]pgwire.Result, error) {
+	if sql == "COMMIT" {
+		if err := d.sys.Commit(); err != nil {
+			return nil, err // обрыв, а не ответ базы
+		}
+	}
+	return d.fakeDB.Query(sql)
+}
+
+// Договор ядра с адаптером (mcpcore/coretest), рядом с проверкой намерения
+// выше: намерение до SQL агента и со ссылкой на транзакцию, исход после
+// любого конца (отказ базы, обрыв на COMMIT), отказ за частоту с квитанцией
+// и без базы, время действия после замка, отказ клиента до COMMIT — COMMIT
+// нет, сторож ядра.
+func TestCoreContract(t *testing.T) {
+	coretest.Run(t, coretest.Adapter{
+		New: func(t *testing.T, agent string, r mcpcore.Receipts, lim mcpcore.Limits, log *slog.Logger, sys *coretest.System) *mcpcore.Core {
+			db := &contractDB{fakeDB: &fakeDB{}, sys: sys}
+			cfg := Config{Agent: agent, Version: "test", Dial: func(map[string]string) (DB, error) { return db, nil },
+				ReceiptsPath: r.Path, HeadPath: r.Head, Key: r.Key, Gateway: r.Gateway, PGSource: "postgres",
+				ActionsPerMinute: lim.ActionsPerMinute, RowLimit: lim.RowLimit, WindowRows: lim.WindowRows, Window: lim.Window}
+			return New(cfg, log).Core()
+		},
+		Tool: "execute", Args: `{"sql":"UPDATE accounts SET note = 'x' WHERE id = 1"}`,
+	})
+}
+
 // Сервер упал между намерением и исходом: действие — pending, и откат его
 // не отвергает с порога — его транзакцию сборщик мог взять по намерению.
 func TestPendingActionCanBeUndone(t *testing.T) {
@@ -168,7 +218,7 @@ func TestPendingActionCanBeUndone(t *testing.T) {
 	s := serverOn(t, db, path, nil)
 	if _, err := gateway.Append(path, testKey, "esmcp", gateway.Draft{Action: "a-1", Step: alert.StepIntent,
 		Refs: []gateway.Ref{{Source: "postgres", Subject: "751"}},
-		Body: bodyOf(Receipt{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", XID: "751", Outcome: OutcomePending})}); err != nil {
+		Body: bodyOf(Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: OutcomePending}, XID: "751"})}); err != nil {
 		t.Fatal(err)
 	}
 	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
@@ -189,8 +239,8 @@ func TestForeignReceiptsAreNotOwn(t *testing.T) {
 	}
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
 	forger, _ := gateway.NewSigner(other, "esmcp", nil)
-	line := signedLine(t, forger, Receipt{ActionID: "forged-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET balance = 0", XID: "751", Outcome: "committed", Rows: 49})
+	line := signedLine(t, forger, Receipt{Action: gateway.Action{ActionID: "forged-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: 49},
+		SQL: "UPDATE accounts SET balance = 0", XID: "751"})
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -308,7 +358,7 @@ func TestIntentWithoutOutcomeCountsAtWorst(t *testing.T) {
 	s := serverOn(t, &fakeDB{}, path, func(c *Config) {
 		c.RowLimit, c.WindowRows, c.Window, c.ActionsPerMinute = 40, 50, 10*time.Minute, 30
 	})
-	rc := Receipt{ActionID: "a-1", Time: now.UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", XID: "751", Outcome: OutcomePending}
+	rc := Receipt{Action: gateway.Action{ActionID: "a-1", Time: now.UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: OutcomePending}, XID: "751"}
 	if _, err := gateway.Append(path, testKey, "esmcp", gateway.Draft{Time: now, Action: "a-1", Step: alert.StepIntent, Body: bodyOf(rc)}); err != nil {
 		t.Fatal(err)
 	}

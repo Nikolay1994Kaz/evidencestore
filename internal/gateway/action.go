@@ -1,0 +1,49 @@
+package gateway
+
+import "encoding/json"
+
+// Action — общие поля тела квитанции действия агента (receipt/v2, поле
+// body): одни и те же у любого шлюза MCP, в какую бы систему агент ни ходил.
+// Тело читают по именам полей трое: учёт расхода агента и свои квитанции
+// сервера MCP (internal/mcpserver) и сборщик (internal/pginput). Раньше
+// каждый описывал эти поля сам, и разойтись им было не на чем держаться.
+//
+// Поля системы (у PostgreSQL — текст SQL, номер транзакции, запуск базы)
+// лежат в том же теле рядом: их описывает тот, кто их пишет или читает, и
+// встраивает Action в свою структуру. Имена, типы и omitempty — те, что были
+// у квитанции сервера MCP до выноса (DECISIONS, п. 72); порядок полей в JSON
+// не важен: читают по именам.
+type Action struct {
+	ActionID string `json:"action_id"`
+	// Time — когда действие пошло: у квитанций сервера MCP — после замка
+	// действий агента (по нему считается частота). Не время записи строки:
+	// оно — у конверта квитанции (Receipt.Time).
+	Time   string `json:"time"`
+	Agent  string `json:"agent"`
+	Tool   string `json:"tool"`
+	Reason string `json:"reason,omitempty"`
+	// Outcome — committed, failed, refused (остановлено пределом), unknown
+	// (связь оборвалась на фиксации: зафиксировано ли, неизвестно) и исходы
+	// системы (у PostgreSQL — escaped). У намерения — pending: исхода ещё
+	// нет; без квитанции исхода (сервер упал между ними) так и остаётся.
+	Outcome string `json:"outcome"`
+	Rows    int    `json:"rows,omitempty"` // изменений строк (считается, когда задан предел)
+	// Cause — почему действие остановлено сервером: row-limit, window-rows,
+	// rate (отказы), timeout, unknown, cancelled, role и причины системы.
+	Cause string `json:"cause,omitempty"`
+	// Alerted — об этом отказе за частоту или по роли людям ушла тревога (об
+	// остальных в ту же минуту — нет).
+	Alerted bool            `json:"alerted,omitempty"`
+	Error   string          `json:"error,omitempty"`
+	Undoes  string          `json:"undoes,omitempty"` // у отката: какое действие он возвращает
+	Client  json.RawMessage `json:"client,omitempty"` // клиент MCP: имя и версия (clientInfo)
+	// Info — подробности отказа для тревоги людям (предел, окно, таймаут):
+	// своего поля в теле у них нет, они лежат в нём рядом с полями выше, не
+	// поверх (mcpcore.BodyOf). По ним сборщик поднимает тревогу (pginput
+	// читает их своими полями). Здесь — пока тело собирается.
+	Info map[string]any `json:"-"`
+}
+
+// Common — сами общие поля: через него их видит тот, кому тело известно
+// только интерфейсом (ядро MCP ставит их у квитанции адаптера, mcpcore.Body).
+func (a *Action) Common() *Action { return a }
