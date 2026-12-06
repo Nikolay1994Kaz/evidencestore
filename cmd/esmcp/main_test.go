@@ -1,13 +1,20 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/hex"
+	"encoding/json"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
@@ -159,4 +166,89 @@ func TestConfig1C(t *testing.T) {
 	if _, err := loadConfig(write(t, `{`+common+`, "agent": "a", "system": "oracle"}`)); err == nil {
 		t.Error("an unknown system was accepted")
 	}
+}
+
+// slowAdapter — адаптер, чей вызов идёт, пока его не отпустят (release).
+type slowAdapter struct{ started, release chan struct{} }
+
+func (a *slowAdapter) Info() mcpcore.Info {
+	return mcpcore.Info{Name: "test", Version: "test", ActionTools: []string{"act"}}
+}
+func (a *slowAdapter) Settings() mcpcore.Settings { return mcpcore.Settings{Agent: "support-bot"} }
+func (a *slowAdapter) Tools() []map[string]any {
+	return []map[string]any{{"name": "act", "inputSchema": map[string]any{"type": "object"}}}
+}
+func (a *slowAdapter) Idle() bool { return true }
+func (a *slowAdapter) Close()     {}
+func (a *slowAdapter) Call(context.Context, string, json.RawMessage) (string, error) {
+	close(a.started)
+	<-a.release
+	return "done", nil
+}
+
+// Сигнал остановки stdio-сервера ждёт вызов, который идёт: клиент MCP шлёт
+// SIGTERM следом за закрытым вводом, и сервер умирал посреди действия, без
+// квитанции исхода (разбор 06.12). Без вызова — выход сразу; вызов дольше
+// grace — выход с ошибкой.
+func TestStdioStopWaitsForTheCall(t *testing.T) {
+	run := func(grace time.Duration) (a *slowAdapter, in *io.PipeWriter, out *bytes.Buffer, stop chan os.Signal, exited chan int) {
+		a = &slowAdapter{started: make(chan struct{}), release: make(chan struct{})}
+		r, w := io.Pipe()
+		out, stop, exited = new(bytes.Buffer), make(chan os.Signal, 1), make(chan int, 1)
+		go serveStdio(mcpcore.New(mcpcore.Config{}, a), r, out, stop, grace, func(code int) { exited <- code }, slog.New(slog.DiscardHandler))
+		t.Cleanup(func() { w.Close() })
+		return a, w, out, stop, exited
+	}
+	call := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"act","arguments":{}}}` + "\n")
+
+	t.Run("a call is running", func(t *testing.T) {
+		a, in, out, stop, exited := run(time.Minute)
+		go in.Write(call)
+		<-a.started
+		stop <- syscall.SIGTERM
+		select {
+		case code := <-exited:
+			t.Fatalf("exited (%d) while the call was running", code)
+		case <-time.After(300 * time.Millisecond):
+		}
+		close(a.release)
+		select {
+		case code := <-exited:
+			if code != 0 {
+				t.Fatalf("exit code %d", code)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("did not exit after the call ended")
+		}
+		if !strings.Contains(out.String(), `"done"`) {
+			t.Fatalf("the answer was not written before the exit: %q", out.String())
+		}
+	})
+	t.Run("no call", func(t *testing.T) {
+		_, _, _, stop, exited := run(time.Minute)
+		stop <- syscall.SIGTERM
+		select {
+		case code := <-exited:
+			if code != 0 {
+				t.Fatalf("exit code %d", code)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("an idle server did not exit")
+		}
+	})
+	t.Run("the call outlives the grace", func(t *testing.T) {
+		a, in, _, stop, exited := run(200 * time.Millisecond)
+		t.Cleanup(func() { close(a.release) })
+		go in.Write(call)
+		<-a.started
+		stop <- syscall.SIGTERM
+		select {
+		case code := <-exited:
+			if code != 1 {
+				t.Fatalf("exit code %d; want 1", code)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the server waited past its grace")
+		}
+	})
 }

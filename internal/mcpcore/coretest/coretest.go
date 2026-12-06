@@ -6,6 +6,7 @@
 //     него;
 //   - исход пишется после любого конца функции адаптера: фиксации, отказа
 //     системы, обрыва на фиксации;
+//   - исход unknown (обрыв на фиксации) идёт в счёт окна своими строками;
 //   - отказ (предел частоты) оставляет квитанцию, а в систему не идёт;
 //   - время в квитанции — после замка действий агента;
 //   - клиент отказался до фиксации — фиксации нет, ответа нет; у системы,
@@ -221,6 +222,26 @@ func Run(t *testing.T, a Adapter) {
 				o.body.Cause != end.cause || o.body.Error == "" {
 				t.Fatalf("%s: receipts %+v; want the intent, then the outcome %s (cause %q) with the error", end.name, rs, end.outcome, end.cause)
 			}
+		}
+	})
+	t.Run("an action that may be committed counts toward the window", func(t *testing.T) {
+		// Исход unknown — действие могло зафиксироваться: его строки идут в
+		// счёт окна, иначе обрыв на фиксации открывал бы окно заново (P-258;
+		// у 1С строк в таком исходе не было вовсе — разбор 06.12).
+		e, sys := newEnv(t), &System{lose: true}
+		c := a.New(t, "support-bot", e.r, mcpcore.Limits{WindowRows: 1000, Window: time.Hour}, nil, sys)
+		if _, isErr := answered(t, call(c, context.Background(), a)); !isErr {
+			t.Fatal("answered as done")
+		}
+		o := outcome(read(t, e.r.Path, e.key))
+		if o == nil {
+			t.Fatal("no outcome")
+		}
+		if o.body.Outcome != "unknown" || o.body.Rows <= 0 {
+			t.Fatalf("the outcome %+v; want unknown, with the rows the action may have changed", o.body)
+		}
+		if _, rows, _, err := c.Usage(time.Now(), ""); err != nil || rows != o.body.Rows {
+			t.Fatalf("the window counts %d rows (%v); want the %d of the unknown outcome", rows, err, o.body.Rows)
 		}
 	})
 	t.Run("a refusal leaves a receipt and does not reach the system", func(t *testing.T) {

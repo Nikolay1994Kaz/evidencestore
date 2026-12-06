@@ -578,14 +578,15 @@ func TestAnswersNotTaken(t *testing.T) {
 	}
 	t.Run("the request reached 1C twice", func(t *testing.T) {
 		// 409 со своим номером и committed — тот же запрос, повторённый по
-		// дороге: действие зафиксировано первым разом.
+		// дороге: действие зафиксировано первым разом. Исход — из ответа, без
+		// fence: номер уже решён.
 		e := newEnv(t, Config{})
 		e.f.conflict = true
 		if text, isErr, _ := e.call(t, context.Background(), "execute", ops); isErr {
 			t.Fatalf("%s", text)
 		}
-		if o := last(e); o.Outcome != "committed" || o.Rows != 7 {
-			t.Fatalf("%+v", o.Action)
+		if o := last(e); o.Outcome != "committed" || o.Rows != 7 || e.fenced() {
+			t.Fatalf("%+v, fence %v", o.Action, e.fenced())
 		}
 	})
 	t.Run("an answer about another action", func(t *testing.T) {
@@ -684,13 +685,14 @@ func lastOutcome(t *testing.T, e env) Receipt {
 // TestAnswers — прочие ответы 1С на действие: что агенту и что в квитанции.
 func TestAnswers(t *testing.T) {
 	t.Run("1C rolled the action back", func(t *testing.T) {
+		// Откат сверяется fence: номер закрыт, другой раз действие не пойдёт.
 		e := newEnv(t, Config{})
 		e.f.fail = "Товары: значение поля Цена не помещается"
 		text, isErr, _ := e.call(t, context.Background(), "execute", ops)
 		if !isErr || !strings.Contains(text, "1C: Товары: значение поля Цена не помещается") {
 			t.Fatalf("%v %s", isErr, text)
 		}
-		if o := lastOutcome(t, e); o.Outcome != "failed" || o.Rows != 0 || e.fenced() {
+		if o := lastOutcome(t, e); o.Outcome != "failed" || o.Rows != 0 || !e.fenced() {
 			t.Fatalf("%+v, fence %v", o.Action, e.fenced())
 		}
 	})

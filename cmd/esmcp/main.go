@@ -48,6 +48,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -56,6 +57,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -548,15 +550,15 @@ func main() {
 	} else if err != nil {
 		log.Warn("the database is unreachable: the role of the server is checked when a connection is made", "err", err)
 	}
+	// Остановка ждёт идущие вызовы: SQL агента, ответ базы, откат.
+	grace := 2*cfg.StatementTimeout.D() + cfg.ReplyTimeout.D() + 30*time.Second
 	if cfg.Listen == "" {
-		fail(srv.Serve(os.Stdin, os.Stdout))
+		fail(serveStdio(srv.Core(), os.Stdin, os.Stdout, stopSignals(), grace, os.Exit, log))
 		return
 	}
 	srv.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// Остановка ждёт идущие вызовы: SQL агента, ответ базы, откат.
-	grace := 2*cfg.StatementTimeout.D() + cfg.ReplyTimeout.D() + 30*time.Second
 	fail(serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log))
 }
 
@@ -596,13 +598,6 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
 	} else if err != nil {
 		log.Warn("1C is unreachable: the 1C user of the server is checked on the first call", "err", err)
 	}
-	if cfg.Listen == "" {
-		fail(srv.Core().Serve(os.Stdin, os.Stdout))
-		return
-	}
-	srv.Close()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	act, reply := mc.ActionTimeout, mc.ReplyTimeout
 	if act == 0 {
 		act = 2 * time.Minute
@@ -610,7 +605,66 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
 	if reply == 0 {
 		reply = time.Minute
 	}
-	fail(serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, act+2*reply+30*time.Second, log))
+	grace := act + 2*reply + 30*time.Second
+	if cfg.Listen == "" {
+		fail(serveStdio(srv.Core(), os.Stdin, os.Stdout, stopSignals(), grace, os.Exit, log))
+		return
+	}
+	srv.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fail(serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log))
+}
+
+// stopSignals — сигналы остановки сервера: SIGTERM и Ctrl+C.
+func stopSignals() <-chan os.Signal {
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	return sig
+}
+
+// serveStdio — сервер по stdio (core.Serve), но сигнал остановки не обрывает
+// вызов, который идёт. Клиент MCP, закрывая сервер, закрывает его ввод и
+// следом шлёт SIGTERM; сервер умирал сразу, посреди действия, а 1С (или
+// COMMIT PostgreSQL) доводила его до конца — без квитанции исхода (разбор
+// 06.12). Теперь: вызова нет — выход сразу; вызов идёт — он дописывает исход
+// и ответ (не дольше grace), и тогда выход. exit — os.Exit (тесты — своё).
+func serveStdio(core *mcpcore.Core, in io.Reader, out io.Writer, stop <-chan os.Signal, grace time.Duration, exit func(int), log *slog.Logger) error {
+	turn := new(sync.Mutex)
+	turn.Lock() // занят, пока вызов идёт; свободен, пока сервер ждёт строку
+	go func() {
+		s, ok := <-stop
+		if !ok {
+			return
+		}
+		free := make(chan struct{})
+		go func() {
+			turn.Lock()
+			close(free)
+		}()
+		select {
+		case <-free:
+			exit(0)
+		case <-time.After(grace):
+			log.Error("stopped while a call was still running: its outcome may be missing from the receipts", "signal", s.String(), "waited", grace)
+			exit(1)
+		}
+	}()
+	return core.Serve(turnReader{in, turn}, out)
+}
+
+// turnReader — ввод stdio-сервера: пока сервер ждёт строку, замок свободен;
+// пока строка (вызов) обрабатывается и ответ пишется — занят: core.Serve
+// читает снова только после ответа.
+type turnReader struct {
+	r  io.Reader
+	mu *sync.Mutex
+}
+
+func (t turnReader) Read(p []byte) (int, error) {
+	t.mu.Unlock()
+	defer t.mu.Lock()
+	return t.r.Read(p)
 }
 
 // serveHTTP — сетевой режим: принимает клиентов MCP, пока ctx жив. При

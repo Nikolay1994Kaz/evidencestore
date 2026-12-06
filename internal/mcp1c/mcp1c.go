@@ -164,10 +164,14 @@ func New(cfg Config, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	hc := cfg.HTTP
-	if hc == nil {
-		hc = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+	hc := &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+	if cfg.HTTP != nil {
+		c := *cfg.HTTP
+		hc = &c
 	}
+	// Перенаправление — не ответ сервиса: идти за ним — значит послать
+	// действие (POST стал бы GET) и пароль не туда, куда велят настройки.
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s := &Server{cfg: cfg, log: log, now: time.Now,
 		c: client{base: strings.TrimRight(cfg.URL, "/"), user: cfg.User, password: cfg.Password, http: hc}}
 	s.core = mcpcore.New(mcpcore.Config{Log: log, Now: func() time.Time { return s.now() }}, s)
@@ -309,6 +313,14 @@ func (s *Server) read(tool string, rc *Receipt, fn func() (string, error)) (stri
 	return fn()
 }
 
+// held — контекст чтения: отказ клиента его не обрывает, его обрывает только
+// ReplyTimeout. Запрос, от которого клиент отказался, 1С не останавливает и
+// считает до конца; если бросить его ждать, очередь агента свободна, и агент,
+// отказываясь от своих вызовов, нагрузил бы 1С сколько угодно запросами разом
+// (разбор 06.12). Так у агента в 1С идёт не больше одного чтения — пока 1С
+// отвечает быстрее ReplyTimeout.
+func (s *Server) held() context.Context { return context.WithoutCancel(s.ctx) }
+
 // query — чтение языком запросов 1С: не больше MaxRows строк.
 func (s *Server) query(text string, params json.RawMessage, limit int) (string, error) {
 	if strings.TrimSpace(text) == "" {
@@ -328,7 +340,7 @@ func (s *Server) query(text string, params json.RawMessage, limit int) (string, 
 			Rows      [][]json.RawMessage `json:"rows"`
 			Truncated bool                `json:"truncated"`
 		}
-		if _, err := s.c.call(s.ctx, s.cfg.ReplyTimeout, http.MethodPost, "/query", req, &res); err != nil {
+		if _, err := s.c.call(s.held(), s.cfg.ReplyTimeout, http.MethodPost, "/query", req, &res); err != nil {
 			return "", err
 		}
 		if len(res.Rows) > limit {
@@ -351,7 +363,7 @@ func (s *Server) schema(typ string) (string, error) {
 			path += "?type=" + urlQuery(typ)
 		}
 		var res json.RawMessage
-		if _, err := s.c.call(s.ctx, s.cfg.ReplyTimeout, http.MethodGet, path, nil, &res); err != nil {
+		if _, err := s.c.call(s.held(), s.cfg.ReplyTimeout, http.MethodGet, path, nil, &res); err != nil {
 			return "", err
 		}
 		return string(res), nil
@@ -404,7 +416,7 @@ func (s *Server) act(st *mcpcore.Step, rc *Receipt) error {
 	req := map[string]any{"action_id": rc.ActionID, "agent": s.cfg.Agent, "budget": budget, "ops": rc.Ops}
 	ans, code, err := s.c.action(ctx, s.cfg.ActionTimeout, req)
 	if lost(err) {
-		return s.resolve(st, rc, err)
+		return s.resolve(st, rc, budget, err)
 	}
 	if err != nil {
 		return err // 1С не взялась за действие: 400, 401, 403 — ничего не изменено
@@ -413,7 +425,7 @@ func (s *Server) act(st *mcpcore.Step, rc *Receipt) error {
 	case ans.ActionID != rc.ActionID:
 		// Ответ не о том действии (и 409 тоже): ему не верим, исход спросим
 		// у 1С по своему номеру.
-		return s.resolve(st, rc, fmt.Errorf("1C answered about the action %q instead of %s", ans.ActionID, rc.ActionID))
+		return s.resolve(st, rc, budget, fmt.Errorf("1C answered about the action %q instead of %s", ans.ActionID, rc.ActionID))
 	case code == http.StatusConflict && ans.Outcome == "committed":
 		// Номер действия свой и новый: занят он может быть только этим же
 		// действием — запрос дошёл до 1С дважды (повтор веб-сервера или
@@ -421,42 +433,60 @@ func (s *Server) act(st *mcpcore.Step, rc *Receipt) error {
 		st.Changed(ans.Rows)
 		st.Committed()
 		return nil
+	case code == http.StatusConflict && ans.Outcome == "fenced":
+		return fmt.Errorf("1C had already closed the action %s, so it did not run: nothing changed", rc.ActionID)
 	case code == http.StatusConflict:
-		return fmt.Errorf("1C had already closed the action %s (%s), so it did not run: nothing changed", rc.ActionID, or(ans.Outcome, ans.Error))
+		// Номер занят с исходом, которого у закрытого или зафиксированного
+		// действия не бывает (unknown — транзакцию действия зафиксировал
+		// обработчик конфигурации на полпути): что с действием, скажет fence.
+		return s.resolve(st, rc, budget, fmt.Errorf("1C answered that the action %s is %q", rc.ActionID, ans.Outcome))
 	case ans.Outcome == "committed":
 		rc.Changes = ans.Changes
 		st.Changed(ans.Rows)
 		st.Committed()
 		return nil
-	case ans.Outcome == "refused":
-		st.Changed(ans.Rows)
-		lim := s.cfg.RowLimit
-		if lim > 0 && ans.Rows > lim {
-			return st.Refuse(mcpcore.CauseRowLimit, map[string]any{"rows": ans.Rows, "limit": lim},
-				fmt.Errorf("it changes more than %d rows, and one action may change at most %d. Do not split it into smaller actions: ask a person to do it or to raise the limit",
-					lim, lim))
-		}
-		return st.Refuse(mcpcore.CauseWindowRows, map[string]any{"rows": ans.Rows, "budget": budget, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
-			fmt.Errorf("with it the agent would change more than %d rows in the last %s. Do not go on in smaller actions: ask a person to do it or to raise the limit",
-				s.cfg.WindowRows, s.cfg.Window))
-	case ans.Outcome == "failed":
+	case ans.Outcome != "refused" && ans.Outcome != "failed":
+		return s.resolve(st, rc, budget, fmt.Errorf("1C answered with the outcome %q", ans.Outcome))
+	}
+	// Ответ refused или failed — о том запросе, который 1С получила. Если
+	// запрос дошёл до неё дважды (повтор прокси), другой мог
+	// зафиксироваться: например, этот ждал блокировку номера, пока шёл тот, и
+	// не дождался. fence закрывает номер и говорит, что с ним на самом деле
+	// (разбор 06.12).
+	f, err := s.c.fence(ctx, s.cfg.ReplyTimeout, rc.ActionID)
+	if err != nil {
+		return s.unknown(st, rc, budget, fmt.Errorf("1C answered %s: %s", ans.Outcome, ans.Error), err)
+	}
+	if f.Outcome == "committed" {
+		s.log.Warn("1C answered that the action did not commit, but the action is committed", "action", rc.ActionID, "answer", ans.Outcome, "error", ans.Error)
+		st.Changed(f.Rows)
+		st.Committed()
+		return nil
+	}
+	if ans.Outcome == "failed" {
 		return fmt.Errorf("1C: %s", ans.Error)
 	}
-	return s.resolve(st, rc, fmt.Errorf("1C answered with the outcome %q", ans.Outcome))
+	st.Changed(ans.Rows)
+	lim := s.cfg.RowLimit
+	if lim > 0 && ans.Rows > lim {
+		return st.Refuse(mcpcore.CauseRowLimit, map[string]any{"rows": ans.Rows, "limit": lim},
+			fmt.Errorf("it changes more than %d rows, and one action may change at most %d. Do not split it into smaller actions: ask a person to do it or to raise the limit",
+				lim, lim))
+	}
+	return st.Refuse(mcpcore.CauseWindowRows, map[string]any{"rows": ans.Rows, "budget": budget, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
+		fmt.Errorf("with it the agent would change more than %d rows in the last %s. Do not go on in smaller actions: ask a person to do it or to raise the limit",
+			s.cfg.WindowRows, s.cfg.Window))
 }
 
 // resolve — ответа 1С на действие нет (или он непонятен): номер закрывается
 // (fence), и 1С говорит, чем действие кончилось — оно либо уже
 // зафиксировано, либо не начнётся никогда. 1С не ответила и на это — исход
-// unknown: строки в счёт окна, людям тревога, агенту — не повторять.
-func (s *Server) resolve(st *mcpcore.Step, rc *Receipt, why error) error {
+// unknown (unknown).
+func (s *Server) resolve(st *mcpcore.Step, rc *Receipt, budget int, why error) error {
 	ctx := context.WithoutCancel(s.ctx)
 	f, err := s.c.fence(ctx, s.cfg.ReplyTimeout, rc.ActionID)
 	if err != nil {
-		s.log.Error("the outcome of an action in 1C is unknown", "action", rc.ActionID, "answer", why, "fence", err)
-		return st.Unknown(map[string]any{"action_id": rc.ActionID, "fence": err.Error()},
-			fmt.Errorf("the answer of 1C was lost (%v), and 1C could not be asked about the action (%v): it may have been committed. "+
-				"Do not repeat it: the operators are alerted to check the action %s in 1C", why, err, rc.ActionID))
+		return s.unknown(st, rc, budget, why, err)
 	}
 	if f.Outcome == "committed" {
 		st.Changed(f.Rows)
@@ -464,6 +494,21 @@ func (s *Server) resolve(st *mcpcore.Step, rc *Receipt, why error) error {
 		return nil
 	}
 	return fmt.Errorf("the answer of 1C was lost (%v); 1C says the action did not run and will not: nothing changed", why)
+}
+
+// unknown — чем кончилось действие, 1С не сказала (why — что было с ответом
+// на действие, fence — что с закрытием номера): исход unknown, людям тревога,
+// агенту — не повторять. В счёт окна — весь бюджет действия: столько 1С
+// могла зафиксировать (больше она откатывает сама). Раньше шло 0 строк, и
+// следующее действие получало окно целиком (разбор 06.12).
+func (s *Server) unknown(st *mcpcore.Step, rc *Receipt, budget int, why, fence error) error {
+	s.log.Error("the outcome of an action in 1C is unknown", "action", rc.ActionID, "answer", why, "fence", fence)
+	if budget >= 0 {
+		st.Changed(budget)
+	}
+	return st.Unknown(map[string]any{"action_id": rc.ActionID, "fence": fence.Error()},
+		fmt.Errorf("the answer of 1C was not clear (%v), and 1C could not be asked about the action (%v): it may have been committed. "+
+			"Do not repeat it: the operators are alerted to check the action %s in 1C", why, fence, rc.ActionID))
 }
 
 // urlQuery — значение параметра запроса.

@@ -37,8 +37,10 @@ type client struct {
 }
 
 // call — запрос method к path сервиса с телом body (nil — без тела), ответ —
-// в out. Ошибка 1С с кодом (400, 401, 403, 409, 500 с {"error"}) — обычная
-// ошибка с её текстом; код — первым значением.
+// в out. Ошибка 1С с кодом 4xx (400, 401, 403 с {"error"}) — обычная ошибка с
+// её текстом; 404 и 409 — ответ в out, как 200; код — первым значением.
+// Ответа сервиса нет или он не его (не JSON, 5xx, не прочитан целиком, не
+// разобрать) — lostError.
 func (c *client) call(ctx context.Context, timeout time.Duration, method, path string, body, out any) (int, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -72,7 +74,9 @@ func (c *client) call(ctx context.Context, timeout time.Duration, method, path s
 		return resp.StatusCode, &lostError{fmt.Errorf("the answer of 1C broke off: %w", err)}
 	}
 	if len(data) > maxAnswer {
-		return resp.StatusCode, fmt.Errorf("1C answered more than %d bytes", maxAnswer)
+		// Ответ не прочитан целиком — это не ответ: о действии он мог
+		// говорить что угодно (разбор 06.12).
+		return resp.StatusCode, &lostError{fmt.Errorf("1C answered more than %d bytes, and the answer was not read", maxAnswer)}
 	}
 	var e struct {
 		Error string `json:"error"`
@@ -85,6 +89,13 @@ func (c *client) call(ctx context.Context, timeout time.Duration, method, path s
 		// Не JSON — ответил не сервис (веб-сервер, обрыв сеанса 1С, предел
 		// соединений): дошло ли до сервиса посланное, не известно.
 		return resp.StatusCode, &lostError{fmt.Errorf("1C answered %d without the service's JSON: %s", resp.StatusCode, short(data))}
+	case resp.StatusCode/100 != 2 && resp.StatusCode/100 != 4:
+		// 5xx (и 1xx, 3xx) с JSON — тоже не решение сервиса о посланном:
+		// так отвечают API-шлюзы и прокси перед веб-сервером 1С ({"message":
+		// "upstream timeout"}), когда 1С ещё работает, а сам сервис на
+		// действие 5xx не отвечает. Раньше это шло как ошибка 1С — исход
+		// failed без fence, хотя 1С могла зафиксировать (разбор 06.12).
+		return resp.StatusCode, &lostError{fmt.Errorf("1C answered %d: %s", resp.StatusCode, or(e.Error, short(data)))}
 	case resp.StatusCode == http.StatusForbidden:
 		return resp.StatusCode, fmt.Errorf("1C refused (403): %s", or(e.Error, "the server's user has no right to this"))
 	case resp.StatusCode >= 400 && resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusConflict:
@@ -92,7 +103,9 @@ func (c *client) call(ctx context.Context, timeout time.Duration, method, path s
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
-			return resp.StatusCode, fmt.Errorf("the answer of 1C: %w", err)
+			// JSON, но не ответ сервиса (иные поля, иные типы): что с
+			// посланным, из него не узнать.
+			return resp.StatusCode, &lostError{fmt.Errorf("1C answered %d with JSON that is not the service's answer: %v", resp.StatusCode, err)}
 		}
 	}
 	return resp.StatusCode, nil

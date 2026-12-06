@@ -3,7 +3,7 @@
   "./internal/mcp1c/",
   "./cmd/esmcp/"
  ],
- "note": "Адаптер 1С ядра MCP (DECISIONS п. 73): намерение до вызова 1С и ссылка на номер действия в журнале 1С; отказ клиента — только до отправки; бюджет строк в 1С и причины отказа; потерянный или непонятный ответ — закрытие номера (fence), его ответу тоже не верим вслепую; 409; пользователь 1С только сервера (администратор, вход в клиент, чужой) и его сверка раз в минуту; query не больше max_rows; тело квитанции исхода; настройки \"system\": \"1c\" в esmcp. Не стерегутся: предел размера ответа 1С (16 МиБ), свой CA (client), запуск serve1C — проверены вживую на стенде (experiments/1c-journal). Равнозначна и убрана: строки отказа через Changed — их же несут подробности отказа (info), и BodyOf кладёт их в тело квитанции.",
+ "note": "Адаптер 1С ядра MCP (DECISIONS п. 73): намерение до вызова 1С и ссылка на номер действия в журнале 1С; отказ клиента — только до отправки; бюджет строк в 1С и причины отказа; потерянный или непонятный ответ — закрытие номера (fence), его ответу тоже не верим вслепую; 409; пользователь 1С только сервера (администратор, вход в клиент, чужой) и его сверка раз в минуту; query не больше max_rows; тело квитанции исхода; настройки \"system\": \"1c\" в esmcp. С разбора 06.12 (R, S): unknown в счёте окна бюджетом, откат сверяется fence, 5xx, лишний размер и чужой JSON — потеря ответа, перенаправления не выполняются, чтение ждёт ответа 1С, stdio-сервер по сигналу дожидается идущего вызова. Не стерегутся: свой CA (client), запуск serve1C — проверены вживую на стенде (experiments/1c-journal). Равнозначна и убрана: строки отказа через Changed — их же несут подробности отказа (info), и BodyOf кладёт их в тело квитанции.",
  "mutations": [
   {
    "name": "M1 намерение не пишется",
@@ -74,8 +74,8 @@
   {
    "name": "M12 отказ 1С по бюджету не распознан",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "case ans.Outcome == \"refused\":",
-   "new": "case ans.Outcome == \"refused-\":"
+   "old": "case ans.Outcome != \"refused\" && ans.Outcome != \"failed\":",
+   "new": "case ans.Outcome != \"refused-\" && ans.Outcome != \"failed\":"
   },
   {
    "name": "M14 строки действия не в счёте",
@@ -98,13 +98,13 @@
   {
    "name": "M17 непонятный исход — без закрытия номера",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "return s.resolve(st, rc, fmt.Errorf(\"1C answered with the outcome %q\", ans.Outcome))",
+   "old": "return s.resolve(st, rc, budget, fmt.Errorf(\"1C answered with the outcome %q\", ans.Outcome))",
    "new": "return fmt.Errorf(\"1C answered with the outcome %q\", ans.Outcome)"
   },
   {
    "name": "M18 потерянный ответ — без закрытия номера",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "if lost(err) {\n\t\treturn s.resolve(st, rc, err)\n\t}",
+   "old": "if lost(err) {\n\t\treturn s.resolve(st, rc, budget, err)\n\t}",
    "new": "if lost(err) {\n\t\treturn err\n\t}"
   },
   {
@@ -128,14 +128,14 @@
   {
    "name": "M22 409 fenced — как новое действие",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "case code == http.StatusConflict:\n\t\treturn fmt.Errorf(\"1C had already closed",
+   "old": "case code == http.StatusConflict && ans.Outcome == \"fenced\":\n\t\treturn fmt.Errorf(\"1C had already closed",
    "new": "case false:\n\t\treturn fmt.Errorf(\"1C had already closed"
   },
   {
    "name": "M23 fence: committed не распознан",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "if f.Outcome == \"committed\" {",
-   "new": "if f.Outcome == \"committed-\" {"
+   "old": "if f.Outcome == \"committed\" {\n\t\tst.Changed(f.Rows)",
+   "new": "if f.Outcome == \"committed-\" {\n\t\tst.Changed(f.Rows)"
   },
   {
    "name": "M24 fence: строки не в счёте",
@@ -146,8 +146,8 @@
   {
    "name": "M25 1С недоступна — исход не unknown",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "return st.Unknown(map[string]any{\"action_id\": rc.ActionID, \"fence\": err.Error()},",
-   "new": "return func(_ map[string]any, e error) error { return e }(map[string]any{\"action_id\": rc.ActionID, \"fence\": err.Error()},"
+   "old": "return st.Unknown(map[string]any{\"action_id\": rc.ActionID, \"fence\": fence.Error()},",
+   "new": "return func(_ map[string]any, e error) error { return e }(map[string]any{\"action_id\": rc.ActionID, \"fence\": fence.Error()},"
   },
   {
    "name": "M26 права администратора не замечены",
@@ -364,6 +364,96 @@
    "file": "cmd/esmcp/main.go",
    "old": "return append(errs, errors.New(`\"system\": \"1c\" needs the section 1c",
    "new": "return errs\n\treturn append(errs, errors.New(`\"system\": \"1c\" needs the section 1c"
+  },
+  {
+   "name": "R1 исход unknown — без строк в счёте окна",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "\tif budget >= 0 {\n\t\tst.Changed(budget)\n\t}",
+   "new": "\tif budget < -1 {\n\t\tst.Changed(budget)\n\t}"
+  },
+  {
+   "name": "R2 откат не сверяется fence",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "f, err := s.c.fence(ctx, s.cfg.ReplyTimeout, rc.ActionID)\n\tif err != nil {\n\t\treturn s.unknown(st, rc, budget, fmt.Errorf(\"1C answered %s: %s\"",
+   "new": "f, err := answer{Outcome: \"fenced\"}, error(nil)\n\tif err != nil {\n\t\treturn s.unknown(st, rc, budget, fmt.Errorf(\"1C answered %s: %s\""
+  },
+  {
+   "name": "R3 fence после отката сказал committed — не принято",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if f.Outcome == \"committed\" {\n\t\ts.log.Warn(",
+   "new": "if f.Outcome == \"committed-\" {\n\t\ts.log.Warn("
+  },
+  {
+   "name": "R4 fence после отката не прошёл — откат принят",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "\tif err != nil {\n\t\treturn s.unknown(st, rc, budget, fmt.Errorf(\"1C answered %s: %s\", ans.Outcome, ans.Error), err)",
+   "new": "\tif err != nil && false {\n\t\treturn s.unknown(st, rc, budget, fmt.Errorf(\"1C answered %s: %s\", ans.Outcome, ans.Error), err)"
+  },
+  {
+   "name": "R5 409 с исходом unknown — как закрытый номер",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "case code == http.StatusConflict && ans.Outcome == \"fenced\":",
+   "new": "case code == http.StatusConflict && ans.Outcome != \"committed\":"
+  },
+  {
+   "name": "R6 5xx с JSON — не потеря",
+   "file": "internal/mcp1c/client.go",
+   "old": "case resp.StatusCode/100 != 2 && resp.StatusCode/100 != 4:",
+   "new": "case false:"
+  },
+  {
+   "name": "R7 ответ больше предела — не потеря",
+   "file": "internal/mcp1c/client.go",
+   "old": "return resp.StatusCode, &lostError{fmt.Errorf(\"1C answered more than %d bytes, and the answer was not read\", maxAnswer)}",
+   "new": "return resp.StatusCode, fmt.Errorf(\"1C answered more than %d bytes, and the answer was not read\", maxAnswer)"
+  },
+  {
+   "name": "R8 JSON не того вида — не потеря",
+   "file": "internal/mcp1c/client.go",
+   "old": "return resp.StatusCode, &lostError{fmt.Errorf(\"1C answered %d with JSON that is not the service's answer: %v\", resp.StatusCode, err)}",
+   "new": "return resp.StatusCode, fmt.Errorf(\"1C answered %d with JSON that is not the service's answer: %v\", resp.StatusCode, err)"
+  },
+  {
+   "name": "R9 перенаправление выполняется",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }",
+   "new": "hc.CheckRedirect = nil"
+  },
+  {
+   "name": "R10 чтение бросается вместе с клиентом",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "func (s *Server) held() context.Context { return context.WithoutCancel(s.ctx) }",
+   "new": "func (s *Server) held() context.Context { return s.ctx }"
+  },
+  {
+   "name": "S1 stdio: сигнал не ждёт идущий вызов",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tgo func() {\n\t\t\tturn.Lock()\n\t\t\tclose(free)\n\t\t}()",
+   "new": "\t\tgo func() {\n\t\t\tclose(free)\n\t\t}()"
+  },
+  {
+   "name": "S2 stdio: выход после вызова с ошибкой",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tcase <-free:\n\t\t\texit(0)",
+   "new": "\t\tcase <-free:\n\t\t\texit(1)"
+  },
+  {
+   "name": "S3 stdio: ожидание без предела",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tcase <-time.After(grace):\n\t\t\tlog.Error(\"stopped while a call",
+   "new": "\t\tcase <-time.After(time.Hour):\n\t\t\tlog.Error(\"stopped while a call"
+  },
+  {
+   "name": "S4 stdio: замок не отпускается, пока ждём строку",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tt.mu.Unlock()\n\tdefer t.mu.Lock()\n\treturn t.r.Read(p)",
+   "new": "\treturn t.r.Read(p)"
+  },
+  {
+   "name": "S5 stdio: сигнал не слушается",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\ts, ok := <-stop\n\t\tif !ok {",
+   "new": "\t\ts, ok := <-make(chan os.Signal)\n\t\tif !ok {"
   }
  ]
 }
