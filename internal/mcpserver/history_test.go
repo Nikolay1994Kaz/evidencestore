@@ -8,7 +8,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	mrand "math/rand"
 	"os"
@@ -283,17 +282,8 @@ func TestUnreadableReceiptsAreAnErrorNotAnEmptyHistory(t *testing.T) {
 			}
 		}
 	}
-	// Чтение оборвалось посреди файла.
-	t.Cleanup(func() { readLines = gateway.ReadLines })
-	readLines = func(f *os.File, from, size int64, each func([]byte, int64, bool)) (int64, error) {
-		done, _ := gateway.ReadLines(f, from, size/2, each)
-		return done, errors.New("input/output error")
-	}
-	refused("input/output error")
-	readLines = gateway.ReadLines
-	if got := listed(t, s, `{}`); len(got) != 1 || got[0] != "a-1:committed" {
-		t.Fatalf("actions after the read works again: %q", got)
-	}
+	// Чтение оборвалось посреди файла — в тесте того же имени у ядра
+	// (mcpcore): там и чтение файла квитанций (readLines).
 	// На месте файла ссылка: квитанции под ней — не файл этого сервера.
 	moved := filepath.Join(dir, "moved.jsonl")
 	if err := os.Rename(path, moved); err != nil {

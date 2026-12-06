@@ -4,6 +4,7 @@
   "./internal/gateway/",
   "./internal/ship/",
   "./internal/store/",
+  "./internal/mcpcore/",
   "./internal/mcpserver/",
   "./internal/pginput/"
  ],
@@ -114,63 +115,63 @@
   },
   {
    "name": "B18 файл квитанций не открылся — действия молча из памяти (P-470)",
-   "file": "internal/mcpserver/mcpserver.go",
+   "file": "internal/mcpcore/receipts.go",
    "old": "\tif errors.Is(err, os.ErrNotExist) {\n\t\treturn false, nil\n\t}\n\tif err == nil {\n\t\tdefer f.Close()",
    "new": "\tif err != nil {\n\t\treturn false, nil\n\t}\n\tif err == nil {\n\t\tdefer f.Close()"
   },
   {
    "name": "B19 ошибка чтения файла квитанций проглочена (P-470)",
-   "file": "internal/mcpserver/mcpserver.go",
+   "file": "internal/mcpcore/receipts.go",
    "old": "\t\t\t_, err = readLines(f, 0, fi.Size(), func(line []byte, _ int64, long bool) {",
    "new": "\t\t\t_, _ = readLines(f, 0, fi.Size(), func(line []byte, _ int64, long bool) {"
   },
   {
    "name": "B20 квитанции другого агента — свои",
-   "file": "internal/mcpserver/mcpserver.go",
-   "old": "\t\t\t\tif rc, _, ok := s.own(line); ok && rc.Agent == s.cfg.Agent {",
-   "new": "\t\t\t\tif rc, _, ok := s.own(line); ok {"
+   "file": "internal/mcpcore/receipts.go",
+   "old": "\t\t\t\tif e, ok := c.Own(line); ok && e.Agent == st.Agent {",
+   "new": "\t\t\t\tif e, ok := c.Own(line); ok {"
   },
   {
    "name": "B21 список действий держит все действия файла",
-   "file": "internal/mcpserver/mcpserver.go",
+   "file": "internal/mcpcore/receipts.go",
    "old": "\t\t\tif len(out) == n {\n\t\t\t\tcopy(out, out[1:])",
    "new": "\t\t\tif false {\n\t\t\t\tcopy(out, out[1:])"
   },
   {
    "name": "B22 исход самого раннего из последних действий не виден",
-   "file": "internal/mcpserver/mcpserver.go",
+   "file": "internal/mcpcore/receipts.go",
    "old": "\t\tif at := i - (len(first) - len(out)); at >= 0 {",
    "new": "\t\tif at := i - (len(first) - len(out)); at > 0 {"
   },
   {
    "name": "B23 исход ложится не на место своего действия",
-   "file": "internal/mcpserver/mcpserver.go",
+   "file": "internal/mcpcore/receipts.go",
    "old": "\t\tif at := i - (len(first) - len(out)); at >= 0 {",
    "new": "\t\tif at := i; at >= 0 && at < len(out) {"
   },
   {
    "name": "B24 поздняя квитанция давнего действия ставит его в конец списка",
-   "file": "internal/mcpserver/mcpserver.go",
-   "old": "\t\ti, seen := first[rc.ActionID]\n\t\tif !seen {",
-   "new": "\t\ti, seen := first[rc.ActionID]\n\t\tif !seen || i < len(first)-len(out) {"
+   "file": "internal/mcpcore/receipts.go",
+   "old": "\t\ti, seen := first[e.ActionID]\n\t\tif !seen {",
+   "new": "\t\ti, seen := first[e.ActionID]\n\t\tif !seen || i < len(first)-len(out) {"
   },
   {
    "name": "B25 для отката берётся первая квитанция действия, а не последняя",
-   "file": "internal/mcpserver/mcpserver.go",
-   "old": "\tfile, err := s.history(func(rc Receipt) {\n\t\tif rc.ActionID == id {",
-   "new": "\tfile, err := s.history(func(rc Receipt) {\n\t\tif rc.ActionID == id && target == nil {"
+   "file": "internal/mcpcore/receipts.go",
+   "old": "\tfile, err := c.History(func(e Entry) {\n\t\tif e.ActionID == id {",
+   "new": "\tfile, err := c.History(func(e Entry) {\n\t\tif e.ActionID == id && target == nil {"
   },
   {
    "name": "B26 без файла квитанций список действий не обрезан до просимого",
-   "file": "internal/mcpserver/mcpserver.go",
+   "file": "internal/mcpcore/receipts.go",
    "old": "\t\tif len(out) > n {\n\t\t\tout = out[len(out)-n:]",
    "new": "\t\tif false {\n\t\t\tout = out[len(out)-n:]"
   },
   {
    "name": "B27 без файла квитанций действие для отката не ищется в памяти",
-   "file": "internal/mcpserver/mcpserver.go",
-   "old": "\tif !file {\n\t\tfor _, rc := range s.recent {",
-   "new": "\tif !file && false {\n\t\tfor _, rc := range s.recent {"
+   "file": "internal/mcpcore/receipts.go",
+   "old": "\tif !file {\n\t\tfor _, e := range c.recent {",
+   "new": "\tif !file && false {\n\t\tfor _, e := range c.recent {"
   },
   {
    "name": "B28 копия строки исхода — каждый раз поиск в справочнике (P-464)",

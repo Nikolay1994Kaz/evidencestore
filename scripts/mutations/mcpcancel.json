@@ -38,9 +38,9 @@
   },
   {
    "name": "K6 замок агента ждут, хотя клиент отказался",
-   "file": "internal/mcpserver/limits.go",
-   "old": "\t\t\tif serr := s.stopped(); serr != nil {\n\t\t\t\t// Клиент отказался, пока вызов ждал замка",
-   "new": "\t\t\tif serr := s.stopped(); serr != nil && false {\n\t\t\t\t// Клиент отказался, пока вызов ждал замка"
+   "file": "internal/mcpcore/ledger.go",
+   "old": "\t\t\tif serr := Stopped(ctx); serr != nil {\n\t\t\t\t// Клиент отказался, пока вызов ждал замка",
+   "new": "\t\t\tif serr := Stopped(ctx); serr != nil && false {\n\t\t\t\t// Клиент отказался, пока вызов ждал замка"
   },
   {
    "name": "K7 на отменённый вызов — ответ",

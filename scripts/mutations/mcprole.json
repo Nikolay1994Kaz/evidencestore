@@ -1,5 +1,6 @@
 {
  "packages": [
+  "./internal/mcpcore/",
   "./internal/mcpserver/",
   "./internal/pginput/"
  ],
@@ -44,7 +45,7 @@
   },
   {
    "name": "R7 когда была тревога по роли, не помнится",
-   "file": "internal/mcpserver/limits.go",
+   "file": "internal/mcpcore/ledger.go",
    "old": "(rc.Cause != CauseRate && rc.Cause != CauseRole)",
    "new": "rc.Cause != CauseRate"
   },
@@ -80,7 +81,7 @@
   },
   {
    "name": "R13 отказы по роли — в счёте частоты",
-   "file": "internal/mcpserver/limits.go",
+   "file": "internal/mcpcore/ledger.go",
    "old": "|| rc.Cause == CauseRate || rc.Cause == CauseRole {",
    "new": "|| rc.Cause == CauseRate {"
   },

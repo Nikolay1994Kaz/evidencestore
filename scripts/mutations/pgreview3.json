@@ -2,6 +2,7 @@
  "packages": [
   "./internal/pginput/",
   "./internal/pgtap/",
+  "./internal/mcpcore/",
   "./internal/mcpserver/",
   "./internal/gateway/",
   "./cmd/esreceipt/"
@@ -112,31 +113,31 @@
   },
   {
    "name": "X18 копия квитанции — в счёт пределов",
-   "file": "internal/mcpserver/limits.go",
+   "file": "internal/mcpcore/ledger.go",
    "old": "\tif l.known(items, hash) {",
    "new": "\tif false && l.known(items, hash) {"
   },
   {
    "name": "X19 новый сеанс не смотрит повёрнутые",
-   "file": "internal/mcpserver/limits.go",
+   "file": "internal/mcpcore/ledger.go",
    "old": "\t\t\t// между ними (copytruncate) в счёт один раз, по хэшу.\n\t\t\tl.primeSiblings(now)",
    "new": "\t\t\t// между ними (copytruncate) в счёт один раз, по хэшу."
   },
   {
    "name": "X20 переписанный файл — по одному размеру",
-   "file": "internal/mcpserver/limits.go",
+   "file": "internal/mcpcore/ledger.go",
    "old": "\t\tcase fi.Size() < l.off || !l.sameTail(f):",
    "new": "\t\tcase fi.Size() < l.off:"
   },
   {
    "name": "X21 своя квитанция — только из файла",
-   "file": "internal/mcpserver/mcpserver.go",
-   "old": "\tif s.ledger != nil && a.Line != nil {\n\t\ts.ledger.add(a.Line, s.now())\n\t}",
-   "new": "\tif false && s.ledger != nil && a.Line != nil {\n\t\ts.ledger.add(a.Line, s.now())\n\t}"
+   "file": "internal/mcpcore/receipts.go",
+   "old": "\tif c.ledger != nil && a.Line != nil {\n\t\tc.ledger.add(a.Line, c.now())\n\t}",
+   "new": "\tif false && c.ledger != nil && a.Line != nil {\n\t\tc.ledger.add(a.Line, c.now())\n\t}"
   },
   {
    "name": "X22 замок агента по ссылке",
-   "file": "internal/mcpserver/limits.go",
+   "file": "internal/mcpcore/ledger.go",
    "old": "\t\tf, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)",
    "new": "\t\tf, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)"
   },
@@ -148,7 +149,7 @@
   },
   {
    "name": "X24 замок взят, даже если путь ведёт к другому файлу",
-   "file": "internal/mcpserver/limits.go",
+   "file": "internal/mcpcore/ledger.go",
    "old": "\t\tif herr == nil && nerr == nil && held.Mode().IsRegular() && os.SameFile(held, now) {",
    "new": "\t\tif herr == nil && nerr == nil && held.Mode().IsRegular() && (os.SameFile(held, now) || true) {"
   },

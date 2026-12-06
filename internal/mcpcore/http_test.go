@@ -24,11 +24,12 @@ type gate struct{ in, out chan struct{} }
 
 func newGate() *gate { return &gate{in: make(chan struct{}), out: make(chan struct{})} }
 
-// fakeAdapter — система агента в тестах двери: соединение с ней открывает
+// fakeAdapter — система агента в тестах ядра: соединение с ней открывает
 // вызов, закрывает Close. Вызов с pg_sleep в аргументах держится на gate
-// (nil — не держится).
+// (nil — не держится). settings — что адаптер отдаёт ядру (Settings).
 type fakeAdapter struct {
-	gate *gate
+	gate     *gate
+	settings Settings
 
 	mu    sync.Mutex
 	open  bool
@@ -36,8 +37,10 @@ type fakeAdapter struct {
 }
 
 func (a *fakeAdapter) Info() Info {
-	return Info{Name: "test-server", Version: "test", Instructions: "A test system."}
+	return Info{Name: "test-server", Version: "test", Instructions: "A test system.", ActionTools: []string{"execute", "undo_apply"}}
 }
+
+func (a *fakeAdapter) Settings() Settings { return a.settings }
 
 func (a *fakeAdapter) Tools() []map[string]any {
 	return []map[string]any{{"name": "query"}, {"name": "execute"}, {"name": "actions"}}
@@ -98,7 +101,7 @@ func newTestHTTP(t *testing.T, names ...string) *testHTTP {
 			a = th.adapter(agent)
 		}
 		th.fakes[agent] = a
-		return New(a)
+		return New(Config{}, a)
 	}})
 	return th
 }

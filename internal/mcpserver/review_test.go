@@ -161,8 +161,7 @@ func TestLostCommitIsUnknownNotRolledBack(t *testing.T) {
 
 // Одновременные сеансы одного агента проходят проверку частоты по одному: при
 // пределе 4 в минуту из 30 одновременных действий проходят 4. До исправления
-// P-252 проходило до 30. Замок занят дольше, чем может идти действие, —
-// отказ с объяснением, а не ожидание без конца.
+// P-252 проходило до 30.
 func TestParallelSessionsKeepTheRateLimit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
 	var wg sync.WaitGroup
@@ -185,22 +184,8 @@ func TestParallelSessionsKeepTheRateLimit(t *testing.T) {
 	if passed != 4 {
 		t.Fatalf("%d of 30 simultaneous actions passed the limit of 4 a minute", passed)
 	}
-	old := lockWait
-	lockWait = 100 * time.Millisecond
-	t.Cleanup(func() { lockWait = old })
-	holder := serverOn(t, &fakeDB{}, path, nil)
-	unlock, err := holder.actionLock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := serverOn(t, &fakeDB{}, path, nil)
-	if _, err := s.execute([]string{"UPDATE accounts SET note = 'y'"}, ""); err == nil || !strings.Contains(err.Error(), "another action of this agent has been running") {
-		t.Fatalf("%v", err)
-	}
-	unlock()
-	if _, err := s.execute([]string{"UPDATE accounts SET note = 'y'"}, ""); err != nil {
-		t.Fatalf("after the lock is free: %v", err)
-	}
+	// Замок занят дольше, чем может идти действие: в тесте того же имени у
+	// ядра (mcpcore) — там и предел ожидания (lockWait).
 }
 
 // Квитанция после обрывка (запись прервалась без перевода строки) — с новой

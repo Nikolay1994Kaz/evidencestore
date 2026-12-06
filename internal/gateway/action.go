@@ -37,4 +37,13 @@ type Action struct {
 	Error   string          `json:"error,omitempty"`
 	Undoes  string          `json:"undoes,omitempty"` // у отката: какое действие он возвращает
 	Client  json.RawMessage `json:"client,omitempty"` // клиент MCP: имя и версия (clientInfo)
+	// Info — подробности отказа для тревоги людям (предел, окно, таймаут):
+	// своего поля в теле у них нет, они лежат в нём рядом с полями выше, не
+	// поверх (mcpcore.BodyOf). По ним сборщик поднимает тревогу (pginput
+	// читает их своими полями). Здесь — пока тело собирается.
+	Info map[string]any `json:"-"`
 }
+
+// Common — сами общие поля: через него их видит тот, кому тело известно
+// только интерфейсом (ядро MCP ставит их у квитанции адаптера, mcpcore.Body).
+func (a *Action) Common() *Action { return a }

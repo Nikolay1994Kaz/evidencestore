@@ -54,7 +54,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -182,24 +181,17 @@ type Receipt struct {
 	DBTimeline string `json:"db_timeline,omitempty"`
 	// Tags — что сделала каждая команда действия (теги ответа базы).
 	Tags []string `json:"tags,omitempty"`
-	// Info — подробности отказа для тревоги людям (предел, окно, таймаут):
-	// в теле квитанции исхода — рядом с полями выше. По ним сборщик поднимает
-	// тревогу (pginput, receipts.go).
-	Info map[string]any `json:"-"`
 }
 
 // Server — адаптер PostgreSQL одного агента для ядра MCP (mcpcore.Adapter):
 // инструменты query, execute, actions, откат и всё, что они делают в базе.
 // Вызовы идут по одному: ядро не зовёт Call, пока идёт прежний.
 type Server struct {
-	cfg    Config
-	log    *slog.Logger
-	db     DB
-	now    func() time.Time
-	newID  func() string
-	recent []Receipt
-	// ledger — расход агента по файлу квитанций (limits.go).
-	ledger *ledger
+	cfg   Config
+	log   *slog.Logger
+	db    DB
+	now   func() time.Time
+	newID func() string
 	// cancelGrace — сколько после просьбы об отмене запроса агента ждать
 	// ответа базы, прежде чем закрыть соединение (timed).
 	cancelGrace time.Duration
@@ -227,7 +219,12 @@ func New(cfg Config, log *slog.Logger) *Server {
 		rand.Read(b[:])
 		return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
 	}}
-	s.core = mcpcore.New(s)
+	// Часы и номера действий у ядра — эти же: тесты подставляют свои
+	// (s.now, s.newID), и ядро идёт по ним.
+	s.core = mcpcore.New(mcpcore.Config{Log: log,
+		Now:   func() time.Time { return s.now() },
+		NewID: func() string { return s.newID() },
+	}, s)
 	return s
 }
 
@@ -249,10 +246,27 @@ func (s *Server) HandleContext(ctx context.Context, line []byte) []byte {
 	return s.core.HandleContext(ctx, line)
 }
 
-// Info — имя сервера для serverInfo, его версия и инструкция модели
-// (mcpcore.Adapter).
+// Info — имя сервера для serverInfo, его версия, инструкция модели и
+// инструменты-действия (mcpcore.Adapter): execute и откат. undo_apply — в
+// списке и без хранилища (Fetch), иначе откаты из окна перестали бы
+// считаться после перезапуска без него.
 func (s *Server) Info() mcpcore.Info {
-	return mcpcore.Info{Name: "evidencestore-esmcp", Version: s.cfg.Version, Instructions: instructions}
+	return mcpcore.Info{Name: "evidencestore-esmcp", Version: s.cfg.Version, Instructions: instructions,
+		ActionTools: []string{"execute", "undo_apply"}}
+}
+
+// Settings — агент, квитанции и пределы для ядра (mcpcore.Adapter): из
+// настроек сервера, когда ядро спрашивает. Одно действие идёт не дольше
+// StatementTimeout и страховки базы (dbBackstop).
+func (s *Server) Settings() mcpcore.Settings {
+	var act time.Duration
+	if s.cfg.StatementTimeout > 0 {
+		act = s.cfg.StatementTimeout + dbBackstop
+	}
+	return mcpcore.Settings{Agent: s.cfg.Agent,
+		Receipts: mcpcore.Receipts{Path: s.cfg.ReceiptsPath, Head: s.cfg.HeadPath, Key: s.cfg.Key, Gateway: s.cfg.Gateway},
+		Limits: mcpcore.Limits{ActionsPerMinute: s.cfg.ActionsPerMinute, RowLimit: s.cfg.RowLimit,
+			WindowRows: s.cfg.WindowRows, Window: s.cfg.Window, ActionTime: act}}
 }
 
 // Idle — соединения с базой нет (mcpcore.Adapter): дверь не закрывает того,
@@ -414,184 +428,71 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 	return "", mcpcore.UnknownTool(name)
 }
 
-// history отдаёт each по порядку квитанции этого агента из файла квитанций:
-// квитанция исхода идёт после намерения того же действия. file = false —
-// файла нет (не задан или ещё не создан): действия — в памяти (s.recent).
-//
-// Файл квитанций может быть общим у нескольких агентов и шлюзов: свои —
-// только квитанции этого шлюза, подписанные его ключом, и этого агента
-// (P-247). Чужое действие агент не видит и не откатывает. Читается кусками:
-// файл дописывает и тот, у кого ключа нет (P-351 у сервера), и звавшие держат
-// в памяти не все квитанции файла, а те, что ищут: квитанция несёт SQL агента,
-// и все разом — память размером с файл на каждый вызов (P-470). Файл, который
-// не прочитался, — ошибка, а не «таких действий нет».
-func (s *Server) history(each func(Receipt)) (file bool, err error) {
-	if s.cfg.ReceiptsPath == "" {
-		return false, nil
+// JSON — тело квитанции (mcpcore.Body): целиком — с подробностями отказа
+// рядом с полями; для квитанции исхода — outcomeBody (длинный SQL — его
+// SHA-256).
+func (rc *Receipt) JSON(outcome bool) json.RawMessage {
+	if outcome {
+		return outcomeBody(*rc)
 	}
-	f, err := gateway.OpenReceipts(s.cfg.ReceiptsPath, os.O_RDONLY, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err == nil {
-		defer f.Close()
-		var fi os.FileInfo
-		if fi, err = f.Stat(); err == nil {
-			_, err = readLines(f, 0, fi.Size(), func(line []byte, _ int64, long bool) {
-				if long {
-					return
-				}
-				if rc, _, ok := s.own(line); ok && rc.Agent == s.cfg.Agent {
-					each(rc)
-				}
-			})
-		}
-	}
-	if err != nil {
-		return true, fmt.Errorf("the receipts of this server could not be read: %w", err)
-	}
-	return true, nil
+	return bodyOf(*rc)
 }
 
-// readLines — чтение файла квитанций; тесты подменяют его отказом.
-var readLines = gateway.ReadLines
+// bodyOf — тело квитанции: поля Receipt и подробности отказа (Info) рядом с
+// ними, не поверх (mcpcore.BodyOf).
+func bodyOf(rc Receipt) json.RawMessage { return mcpcore.BodyOf(rc, rc.Info) }
 
-// latest — последние n действий этого агента, по порядку: место действия —
-// по первой его квитанции, вид — по последней.
+// OutcomePending — исход в теле намерения: действия ещё не было
+// (mcpcore.OutcomePending).
+const OutcomePending = mcpcore.OutcomePending
+
+// receiptOf — последняя квитанция действия id этого агента
+// (mcpcore.Core.ReceiptOf) с полями PostgreSQL; nil — такого действия у
+// сервера нет.
+func (s *Server) receiptOf(id string) (*Receipt, error) {
+	e, err := s.core.ReceiptOf(id)
+	if err != nil || e == nil {
+		return nil, err
+	}
+	rc := receiptFrom(*e)
+	return &rc, nil
+}
+
+// latest — последние n действий этого агента (mcpcore.Core.Latest) с полями
+// PostgreSQL.
 func (s *Server) latest(n int) ([]Receipt, error) {
-	var out []Receipt         // последние n действий
-	first := map[string]int{} // действие → каким по счёту оно появилось
-	file, err := s.history(func(rc Receipt) {
-		i, seen := first[rc.ActionID]
-		if !seen {
-			first[rc.ActionID] = len(first)
-			if len(out) == n {
-				copy(out, out[1:])
-				out = out[:n-1]
-			}
-			out = append(out, rc)
-			return
-		}
-		// out держит действия с номерами от len(first)-len(out); квитанция
-		// действия, которое из последних n уже ушло, списка не меняет.
-		if at := i - (len(first) - len(out)); at >= 0 {
-			out[at] = rc
-		}
-	})
+	list, err := s.core.Latest(n)
 	if err != nil {
 		return nil, err
 	}
-	if !file {
-		out = s.recent
-		if len(out) > n {
-			out = out[len(out)-n:]
-		}
+	var out []Receipt
+	for _, e := range list {
+		out = append(out, receiptFrom(e))
 	}
 	return out, nil
 }
 
-// receiptOf — последняя квитанция действия id этого агента; nil — такого
-// действия у сервера нет.
-func (s *Server) receiptOf(id string) (*Receipt, error) {
-	var target *Receipt
-	file, err := s.history(func(rc Receipt) {
-		if rc.ActionID == id {
-			target = &rc
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
-	if !file {
-		for _, rc := range s.recent {
-			if rc.ActionID == id {
-				target = &rc
-			}
-		}
-	}
-	return target, nil
-}
-
-// own — квитанция этого шлюза, подписанная его ключом: тело — Receipt, step —
-// её шаг. Чужие строки, подделки и строки не по формату — не его.
-func (s *Server) own(line []byte) (rc Receipt, step string, ok bool) {
-	if len(line) == 0 || len(s.cfg.Key) == 0 {
-		return rc, "", false
-	}
-	r, err := gateway.ParseReceipt(line)
-	if err != nil || r.Gateway != s.cfg.Gateway || r.Verify(s.cfg.Key.Public().(ed25519.PublicKey)) != nil {
-		return rc, "", false
-	}
-	if json.Unmarshal(r.Body, &rc) != nil || rc.ActionID != r.Action {
-		return rc, "", false
-	}
-	return rc, r.Step, true
+// receiptFrom — квитанция ядра (своя из файла или из памяти сеанса) с полями
+// PostgreSQL: тело то, что сервер сам записал.
+func receiptFrom(e mcpcore.Entry) Receipt {
+	var rc Receipt
+	json.Unmarshal(e.Body, &rc)
+	return rc
 }
 
 // intent пишет квитанцию-намерение действия rc (step alert.StepIntent или
-// alert.StepUndo) со ссылкой на его транзакцию. Без файла квитанций — ничего:
-// сборщику брать нечего, тесты без базы.
+// alert.StepUndo) со ссылкой на его транзакцию (mcpcore.Core.Intent).
 func (s *Server) intent(rc *Receipt, step string) error {
-	if s.cfg.ReceiptsPath == "" {
-		return nil
-	}
 	var refs []gateway.Ref
 	if rc.XID != "" {
 		refs = []gateway.Ref{{Source: s.cfg.PGSource, Subject: rc.XID}}
 	}
-	draft := *rc
-	draft.Outcome = OutcomePending
-	a, err := gateway.AppendHead(s.cfg.ReceiptsPath, s.cfg.HeadPath, s.cfg.Key, s.cfg.Gateway, gateway.Draft{
-		Time: s.now(), Action: rc.ActionID, Step: step, Refs: refs, Body: bodyOf(draft)})
-	s.appended(a)
-	return err
+	return s.core.Intent(rc, step, refs...)
 }
 
-// OutcomePending — исход в теле намерения: действия ещё не было.
-const OutcomePending = "pending"
-
-// appended — в журнал сервера то, что Append сказал о файле квитанций.
-func (s *Server) appended(a gateway.Appended) {
-	if s.ledger != nil && a.Line != nil {
-		s.ledger.add(a.Line, s.now())
-	}
-	if a.Torn {
-		s.log.Warn("the last line of the receipts file was torn (a writer died in the middle of it): it is closed and stays as a broken line", "file", s.cfg.ReceiptsPath)
-	}
-	switch {
-	case a.Claimed > 0 && a.Receipt.Seq == 1:
-		s.log.Warn("lines of the receipts file claim this gateway, and none is signed with its key: a wrong key, or lines written without it; a new chain is started", "file", s.cfg.ReceiptsPath, "lines", a.Claimed)
-	case a.Skipped > 0:
-		s.log.Warn("lines of the receipts file are not this gateway's receipts signed with its key: the chain goes on past them", "file", s.cfg.ReceiptsPath, "lines", a.Skipped)
-	}
-	if a.Stale > 0 {
-		s.log.Warn("lines of the receipts file are copies of this gateway's earlier receipts or a second branch of its chain: someone who can write the file wrote them; the chain does not go on from them", "file", s.cfg.ReceiptsPath, "lines", a.Stale)
-	}
-	if a.Glued {
-		s.log.Warn("the receipt was glued to bytes that someone wrote into the receipts file without its lock: it is written once more on a line of its own", "file", s.cfg.ReceiptsPath)
-	}
-	if a.KeyChanged {
-		s.log.Warn("the gateway signs with a new key, and its chain goes on: the store's source and the collector must list the new key (gateway_keys), or its receipts count as not the gateway's", "file", s.cfg.ReceiptsPath, "key", a.Receipt.Kid, "seq", a.Receipt.Seq)
-	}
-}
-
-// bodyOf — тело квитанции: поля Receipt и подробности отказа (Info) рядом с
-// ними, не поверх.
-func bodyOf(rc Receipt) json.RawMessage {
-	data, _ := json.Marshal(rc)
-	if len(rc.Info) == 0 {
-		return data
-	}
-	var m map[string]any
-	json.Unmarshal(data, &m)
-	for k, v := range rc.Info {
-		if _, taken := m[k]; !taken {
-			m[k] = v
-		}
-	}
-	data, _ = json.Marshal(m)
-	return data
-}
+// keep — исход действия rc: в память сеанса и квитанцией исхода
+// (mcpcore.Core.Keep).
+func (s *Server) keep(rc Receipt) error { return s.core.Keep(&rc) }
 
 // undoLimit — откат перешёл предел строк по статистике своей транзакции.
 type undoLimit struct {
@@ -1362,22 +1263,6 @@ func (s *Server) changed(before int, tags []string) (int, error) {
 		}
 	}
 	return max(rows, byTags), nil
-}
-
-func (s *Server) keep(rc Receipt) error {
-	s.recent = append(s.recent, rc)
-	if len(s.recent) > 50 {
-		s.recent = s.recent[len(s.recent)-50:]
-	}
-	if s.cfg.ReceiptsPath == "" {
-		return nil
-	}
-	// Исход — отдельной квитанцией после действия: что было, видно по
-	// намерению и без неё (оборвался сервер между ними — исхода нет).
-	a, err := gateway.AppendHead(s.cfg.ReceiptsPath, s.cfg.HeadPath, s.cfg.Key, s.cfg.Gateway, gateway.Draft{
-		Time: s.now(), Action: rc.ActionID, Step: alert.StepOutcome, Body: outcomeBody(rc)})
-	s.appended(a)
-	return err
 }
 
 // outcomeBody — тело квитанции исхода. Длину её задаёт агент (текст SQL,

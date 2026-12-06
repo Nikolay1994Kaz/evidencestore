@@ -1,55 +1,39 @@
 package mcpserver
 
 // Пределы для агента, которые не зависят от прав его роли в базе: сколько
-// может идти один запрос, сколько действий в минуту и сколько строк за окно.
+// может идти один запрос (здесь), сколько действий в минуту и сколько строк
+// за окно (счёт по файлу квитанций и замок действий агента — в ядре,
+// mcpcore, ledger.go: числа пределов адаптер отдаёт ему в Settings).
 //
 // ПОЧЕМУ ТАЙМЕР ЗДЕСЬ, А НЕ ТОЛЬКО В БАЗЕ. statement_timeout и lock_timeout
 // роли — значения по умолчанию: сессия их меняет, и SQL агента тоже может —
 // SET ему не дают (PREPARE), но SELECT set_config(…) — обычный SELECT. Таймер
 // сервера агенту недоступен: время вышло — запрос отменяется на сервере базы
 // (CancelRequest), соединение закрывается, транзакция откатывается.
-//
-// ПОЧЕМУ СЧЁТ — ПО ФАЙЛУ КВИТАНЦИЙ. Сервер живёт один сеанс агента. Счёт в
-// памяти обнулялся бы с каждым новым сеансом, а файл квитанций у всех сеансов
-// агента общий: в нём каждое действие, его время и число строк. Два сеанса
-// одновременно могут оба пройти проверку и вместе превысить предел на одно
-// действие: предел мягкий, не замок.
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
-	"os"
-	"path/filepath"
-	"slices"
 	"strconv"
-	"strings"
-	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
-
-	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
-	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgrole"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
-// Причины отказа и срыва действия (Receipt.Cause, в квитанции исхода).
+// Причины отказа и срыва действия (Receipt.Cause, в квитанции исхода): общие
+// — у ядра (mcpcore), escaped — своя у PostgreSQL.
 const (
-	CauseRowLimit   = "row-limit"   // действие меняет больше строк, чем можно одному
-	CauseWindowRows = "window-rows" // с ним агент превысил бы предел строк за окно
-	CauseRate       = "rate"        // слишком много действий за минуту
-	CauseTimeout    = "timeout"     // запрос шёл дольше предела и отменён
-	CauseEscaped    = "escaped"     // SQL агента закрыл транзакцию сервера (COMMIT, ROLLBACK в тексте)
-	CauseUnknown    = "unknown"     // связь с базой оборвалась на COMMIT: действие могло зафиксироваться
-	CauseCancelled  = "cancelled"   // клиент отказался от вызова до COMMIT: откачено, тревоги нет
-	CauseRole       = "role"        // роль сервера не своя (checkRole): вызов не пошёл, и не пойдёт ни один, пока лишнее не уберут
+	CauseRowLimit   = mcpcore.CauseRowLimit   // действие меняет больше строк, чем можно одному
+	CauseWindowRows = mcpcore.CauseWindowRows // с ним агент превысил бы предел строк за окно
+	CauseRate       = mcpcore.CauseRate       // слишком много действий за минуту
+	CauseTimeout    = mcpcore.CauseTimeout    // запрос шёл дольше предела и отменён
+	CauseEscaped    = "escaped"               // SQL агента закрыл транзакцию сервера (COMMIT, ROLLBACK в тексте)
+	CauseUnknown    = mcpcore.CauseUnknown    // связь с базой оборвалась на COMMIT: действие могло зафиксироваться
+	CauseCancelled  = mcpcore.CauseCancelled  // клиент отказался от вызова до COMMIT: откачено, тревоги нет
+	CauseRole       = mcpcore.CauseRole       // роль сервера не своя (checkRole): вызов не пошёл, и не пойдёт ни один, пока лишнее не уберут
 )
 
 // canceler — соединение, запрос по которому можно прервать с другого потока
@@ -397,440 +381,6 @@ func (s *Server) guards() []string {
 	return out
 }
 
-// spent — одно действие из файла квитанций: когда, сколько строк изменило
-// (если зафиксировано).
-type spent struct {
-	at   time.Time
-	rows int
-	// action и pending — намерение без исхода: действие было, а чем
-	// кончилось, квитанции нет (сервер убит между COMMIT и исходом, T-8).
-	// Оно в счёте с худшим случаем строк, пока исход его не заменит.
-	action  string
-	pending bool
-	// hash — квитанции, по которой оно в счёте, intent — его намерения:
-	// копия той же строки, дописанная без ключа, второй раз не считается.
-	hash, intent string
-}
-
-// ledger — расход агента за последнее время по файлу квитанций. Файл читается
-// с того места, где остановились в прошлый раз: в него пишут и другие сеансы.
-type ledger struct {
-	path, agent string
-	// own — квитанция этого шлюза с его подписью (Server.own): в счёт идут
-	// только квитанции исхода — по одной на действие.
-	own     func(line []byte) (Receipt, string, bool)
-	keep    time.Duration // сколько помнить: самое длинное окно
-	worst   int           // строк у намерения без исхода: предел действия, без него — предел окна
-	primed  bool
-	off     int64
-	ino     uint64 // inode файла, который читался: другой по пути — ротация
-	tail    []byte // байты перед off: другие — файл переписан (copytruncate и дорос)
-	items   []spent
-	alerted map[string]time.Time // по причине (rate, role): последний отказ, о котором людям ушла тревога
-}
-
-// refresh дочитывает файл и забывает то, что старше keep.
-func (l *ledger) refresh(now time.Time) error {
-	f, err := gateway.OpenReceipts(l.path, os.O_RDONLY, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		if !l.primed {
-			// Файла по пути ещё нет — только что повернули: счёт окна — по
-			// повёрнутым рядом (R2-4 третьего захода).
-			l.primeSiblings(now)
-			l.primed = true
-		}
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	ino := inodeOf(fi)
-	if !l.primed {
-		_, covered, _, err := l.prime(f, fi.Size(), now)
-		if err != nil {
-			return err
-		}
-		if !covered {
-			// Окно начинается раньше этого файла: его начало может лежать в
-			// повёрнутом файле рядом. Новый сеанс (процесс esmcp) после
-			// ротации иначе не видел действий, сделанных до неё (R2-4
-			// третьего захода). Сначала они, потом этот файл — копии строк
-			// между ними (copytruncate) в счёт один раз, по хэшу.
-			l.primeSiblings(now)
-		}
-		items, _, end, err := l.prime(f, fi.Size(), now)
-		if err != nil {
-			return err
-		}
-		l.items, l.off, l.primed, l.ino = append(l.items, items...), end, true, ino
-	} else {
-		// Ротация (logrotate, mv; copytruncate) — не повод забыть счёт: в
-		// окне остаются действия, сделанные до неё (R2-9, T-4 второго
-		// захода). Прежний файл, если он лежит рядом под другим именем,
-		// дочитывается до конца; новый — весь новый.
-		switch {
-		case ino != l.ino:
-			if old := l.rotated(); old != nil {
-				if ofi, err := old.Stat(); err == nil {
-					items, _, _, err := l.read(old, l.off, ofi.Size(), now, false)
-					if err == nil {
-						l.items = append(l.items, items...)
-					}
-				}
-				old.Close()
-			}
-			l.off, l.ino = 0, ino
-		case fi.Size() < l.off || !l.sameTail(f):
-			// Тот же файл обрезан (copytruncate) — и, может быть, уже дорос за
-			// прежнее место (R2-4 третьего захода): читать с начала; что уже в
-			// счёте, второй раз не считается (по хэшу).
-			l.off = 0
-		}
-		fromStart := l.off == 0
-		items, covered, end, err := l.read(f, l.off, fi.Size(), now, false)
-		if err != nil {
-			return err
-		}
-		l.items, l.off = append(l.items, items...), end
-		if fromStart && !covered {
-			// Файл с начала, и он не покрывает окна: начало окна — в
-			// повёрнутых рядом (их копия при copytruncate), в том числе то,
-			// что сеанс не успел прочесть до ротации.
-			l.primeSiblings(now)
-		}
-	}
-	l.keepTail(f)
-	fresh := l.items[:0]
-	for _, it := range l.items {
-		if now.Sub(it.at) <= l.keep {
-			fresh = append(fresh, it)
-		}
-	}
-	l.items = fresh
-	return nil
-}
-
-// prime читает хвост файла f (size байт), покрывающий окно: хвост берётся с
-// запасом и растёт, пока не покроет окно или весь файл.
-func (l *ledger) prime(f *os.File, size int64, now time.Time) (items []spent, covered bool, end int64, err error) {
-	for tail := int64(256 << 10); ; tail *= 16 {
-		start := max(size-tail, 0)
-		items, covered, end, err = l.read(f, start, size, now, start > 0)
-		if err != nil || covered || start == 0 {
-			return items, covered, end, err
-		}
-	}
-}
-
-// primeSiblings — в счёт окна то, что лежит в повёрнутых файлах рядом.
-func (l *ledger) primeSiblings(now time.Time) {
-	for _, old := range l.siblings(now) {
-		if ofi, err := old.Stat(); err == nil {
-			if items, _, _, err := l.prime(old, ofi.Size(), now); err == nil {
-				l.items = append(l.items, items...)
-			}
-		}
-		old.Close()
-	}
-}
-
-// siblings — повёрнутые файлы квитанций рядом (имя файла с точкой или дефисом
-// после, не сжатые), менявшиеся в пределах окна, — от старых к новым.
-func (l *ledger) siblings(now time.Time) []*os.File {
-	dir, base := filepath.Dir(l.path), filepath.Base(l.path)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	type file struct {
-		f   *os.File
-		mod time.Time
-	}
-	var out []file
-	for _, e := range entries {
-		name := e.Name()
-		if name == base || !strings.HasPrefix(name, base+".") && !strings.HasPrefix(name, base+"-") {
-			continue
-		}
-		switch filepath.Ext(name) {
-		case ".gz", ".bz2", ".xz", ".zst", ".lz4", ".lock", ".head", ".tmp":
-			continue
-		}
-		f, err := gateway.OpenReceipts(filepath.Join(dir, name), os.O_RDONLY, 0)
-		if err != nil {
-			continue
-		}
-		fi, err := f.Stat()
-		if err != nil || now.Sub(fi.ModTime()) > l.keep {
-			f.Close()
-			continue
-		}
-		out = append(out, file{f, fi.ModTime()})
-	}
-	slices.SortFunc(out, func(a, b file) int { return a.mod.Compare(b.mod) })
-	files := make([]*os.File, len(out))
-	for i, x := range out {
-		files[i] = x.f
-	}
-	return files
-}
-
-// keepTail запоминает байты файла перед местом чтения.
-func (l *ledger) keepTail(f *os.File) {
-	n := min(l.off, 64)
-	l.tail = make([]byte, n)
-	if got, _ := f.ReadAt(l.tail, l.off-n); int64(got) != n {
-		l.tail = nil
-	}
-}
-
-// sameTail — байты перед местом чтения те же, что были.
-func (l *ledger) sameTail(f *os.File) bool {
-	if len(l.tail) == 0 {
-		return true
-	}
-	got := make([]byte, len(l.tail))
-	n, _ := f.ReadAt(got, l.off-int64(len(l.tail)))
-	return n == len(got) && bytes.Equal(got, l.tail)
-}
-
-// rotated — прежний файл (inode l.ino), если он лежит в каталоге файла
-// квитанций под другим именем.
-func (l *ledger) rotated() *os.File {
-	if l.ino == 0 {
-		return nil
-	}
-	entries, err := os.ReadDir(filepath.Dir(l.path))
-	if err != nil {
-		return nil
-	}
-	for _, e := range entries {
-		if !e.Type().IsRegular() {
-			continue
-		}
-		fi, err := e.Info()
-		if err != nil || inodeOf(fi) != l.ino {
-			continue
-		}
-		f, err := os.Open(filepath.Join(filepath.Dir(l.path), e.Name()))
-		if err != nil {
-			return nil
-		}
-		if ofi, err := f.Stat(); err != nil || inodeOf(ofi) != l.ino {
-			f.Close()
-			return nil
-		}
-		return f
-	}
-	return nil
-}
-
-// inodeOf — номер inode файла (0 — не узнать).
-func inodeOf(fi os.FileInfo) uint64 {
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return st.Ino
-	}
-	return 0
-}
-
-// read разбирает квитанции файла от start до end. midline — start взят
-// наугад (хвост файла) и может стоять посреди строки. covered — среди
-// прочитанных есть квитанция старше keep: хвост покрыл окно. done — докуда
-// прочитаны целые строки: обрывок в конце ещё дописывается другим сеансом, и
-// следующее чтение начнётся с его начала. Раньше чтение продолжалось с конца
-// файла, и квитанция, застигнутая недописанной, пропадала из счёта насовсем
-// (P-244).
-func (l *ledger) read(f *os.File, start, end int64, now time.Time, midline bool) (items []spent, covered bool, done int64, err error) {
-	// Строки — кусками, строка длиннее любой квитанции пропускается: файл
-	// квитанций дописывает и тот, у кого ключа нет, и продлённый нулями файл
-	// иначе ронял сервер на нехватке памяти (P-351 у сервера).
-	first := midline
-	done, err = gateway.ReadLines(f, start, end, func(line []byte, _ int64, long bool) {
-		if first {
-			first = false // остаток строки, посреди которой началось чтение, — не квитанция
-			return
-		}
-		if long {
-			return
-		}
-		var old bool
-		items, old = l.take(line, now, items)
-		covered = covered || old
-	})
-	if err != nil {
-		return nil, false, start, err
-	}
-	return items, covered, done, nil
-}
-
-// take — квитанция line в счёт (в items); old — она старше окна.
-func (l *ledger) take(line []byte, now time.Time, items []spent) (_ []spent, old bool) {
-	rc, step, ok := l.own(line)
-	if !ok || (step != alert.StepOutcome && step != alert.StepIntent && step != alert.StepUndo) {
-		return items, false
-	}
-	sum := sha256.Sum256(bytes.TrimRight(line, "\r\n"))
-	hash := hex.EncodeToString(sum[:])
-	if l.known(items, hash) {
-		return items, false // копия прежней строки: писатель файла копиями держал бы агента под отказом
-	}
-	at, perr := time.Parse(time.RFC3339Nano, rc.Time)
-	if perr != nil {
-		return items, false
-	}
-	if now.Sub(at) > l.keep {
-		return items, true
-	}
-	if step != alert.StepOutcome {
-		// Намерение: действие пошло в базу. Исхода может не быть никогда —
-		// тогда оно в счёте с худшим случаем (T-8, R2-4).
-		if rc.Agent == l.agent && (rc.Tool == "execute" || rc.Tool == "undo_apply") {
-			items = append(items, spent{at: at, rows: l.worst, action: rc.ActionID, pending: true, hash: hash})
-		}
-		return items, false
-	}
-	l.note(rc, at)
-	if it, ok := l.count(rc, at); ok {
-		it.action, it.hash = rc.ActionID, hash
-		if !l.settle(items, it) && !l.settle(l.items, it) {
-			items = append(items, it)
-		}
-	} else {
-		// Не в счёт (отказ за частоту и подобное): и намерение его — нет.
-		l.settle(items, spent{at: at, action: rc.ActionID})
-		l.settle(l.items, spent{at: at, action: rc.ActionID})
-	}
-	return items, false
-}
-
-// add — своя квитанция сеанса, только что записанная, — в счёт сразу, а не
-// когда её прочтут из файла: файл могли повернуть раньше (copytruncate со
-// сжатием, olddir), и своё действие сеанс не увидел бы никогда (R2-4
-// третьего захода). Из файла она второй раз не считается — по хэшу.
-func (l *ledger) add(line []byte, now time.Time) {
-	if len(line) > 0 {
-		l.items, _ = l.take(line, now, l.items)
-	}
-}
-
-// known — квитанция hash уже в счёте (в items или в l.items).
-func (l *ledger) known(items []spent, hash string) bool {
-	has := func(list []spent) bool {
-		return slices.ContainsFunc(list, func(it spent) bool { return it.hash == hash || it.intent == hash })
-	}
-	return has(items) || has(l.items)
-}
-
-// settle — исход it заменяет намерение того же действия в items, если оно
-// там есть.
-func (l *ledger) settle(items []spent, it spent) bool {
-	for i := len(items) - 1; i >= 0; i-- {
-		if items[i].pending && items[i].action == it.action {
-			it.intent = items[i].hash
-			items[i] = it
-			return true
-		}
-	}
-	return false
-}
-
-// count — идёт ли квитанция в счёт. Считаются действия этого агента — execute
-// и откаты undo_apply (откат меняет те же строки обратно, P-249), — кроме
-// отказанных за частоту и по роли (P-522): те в базу не ходили, и считать их —
-// значит держать агента под отказом, пока он пробует. Строки — у зафиксированных и у тех,
-// чей COMMIT оборвался (unknown): они могли зафиксироваться, и раньше так
-// обходилось окно — агент своей ролью обрывал сеанс сервера, пока COMMIT ждёт
-// синхронную реплику, а база уже зафиксировала у себя (P-258).
-func (l *ledger) count(rc Receipt, at time.Time) (spent, bool) {
-	if rc.Agent != l.agent || (rc.Tool != "execute" && rc.Tool != "undo_apply") || rc.Cause == CauseRate || rc.Cause == CauseRole {
-		return spent{}, false
-	}
-	it := spent{at: at}
-	if rc.Outcome == "committed" || rc.Outcome == "unknown" {
-		it.rows = rc.Rows
-	}
-	return it, true
-}
-
-// note запоминает, когда об отказе за частоту или по роли последний раз ушла
-// тревога.
-func (l *ledger) note(rc Receipt, at time.Time) {
-	if rc.Agent != l.agent || !rc.Alerted || (rc.Cause != CauseRate && rc.Cause != CauseRole) || !at.After(l.alerted[rc.Cause]) {
-		return
-	}
-	if l.alerted == nil {
-		l.alerted = map[string]time.Time{}
-	}
-	l.alerted[rc.Cause] = at
-}
-
-// usage — сколько действий агент сделал за последнюю минуту, сколько строк
-// изменил за окно и когда об отказе за частоту и по роли (по причине)
-// последний раз ушла тревога.
-//
-// self — действие, которое сейчас идёт: его намерение уже в файле, а строки
-// считает тот, кто спрашивает; пусто — действие ещё не начато.
-func (s *Server) usage(now time.Time, self string) (actions, rows int, alerted map[string]time.Time, err error) {
-	var items []spent
-	if s.cfg.ReceiptsPath != "" {
-		if s.ledger == nil {
-			worst := s.cfg.RowLimit
-			if worst == 0 {
-				worst = s.cfg.WindowRows
-			}
-			s.ledger = &ledger{path: s.cfg.ReceiptsPath, agent: s.cfg.Agent, own: s.own, keep: max(time.Minute, s.cfg.Window), worst: worst}
-		}
-		if err := s.ledger.refresh(now); err != nil {
-			return 0, 0, alerted, err
-		}
-		items, alerted = s.ledger.items, maps.Clone(s.ledger.alerted)
-	} else {
-		// Файла на чтение нет (тесты): счёт по памяти этого сеанса.
-		l := ledger{agent: s.cfg.Agent}
-		for _, rc := range s.recent {
-			if at, err := time.Parse(time.RFC3339Nano, rc.Time); err == nil {
-				l.note(rc, at)
-				if it, ok := l.count(rc, at); ok {
-					items = append(items, it)
-				}
-			}
-		}
-		alerted = l.alerted
-	}
-	for _, it := range items {
-		if it.pending && self != "" && it.action == self {
-			continue
-		}
-		age := now.Sub(it.at)
-		if age <= time.Minute {
-			actions++
-		}
-		if age <= s.cfg.Window {
-			rows += it.rows
-		}
-	}
-	return actions, rows, alerted, nil
-}
-
-// markRefused кладёт подробности отказа в квитанцию исхода: по ней сборщик
-// поднимает тревогу для людей (pginput, receipts.go). В журнал базы ничего не
-// пишется: «что случилось» говорит подписанная квитанция шлюза, а не база
-// (DECISIONS, п. 42). true — тревога будет.
-func (s *Server) markRefused(rc *Receipt, info map[string]any) bool {
-	if rc.Info == nil {
-		rc.Info = map[string]any{}
-	}
-	for k, v := range info {
-		rc.Info[k] = v
-	}
-	return s.cfg.ReceiptsPath != ""
-}
-
 // refusedRole — вызов не пошёл: роль сервера не своя (ErrSharedRole). Исход —
 // failed с причиной role; по квитанции сборщик поднимает тревогу людям — на
 // первый отказ и потом не чаще раза в минуту, как за частоту (throttle).
@@ -856,63 +406,17 @@ func (s *Server) keepRefusedRole(rc Receipt, err error) {
 	}
 }
 
-// actionLock — замок на действие агента для всех его сеансов: flock на файле
-// рядом с квитанциями, свой у каждого агента. Проверка частоты и окна,
-// действие и квитанция идут под ним: без замка одновременные сеансы проходили
-// проверку разом, и при пределе 4 действия в минуту из 30 одновременных
-// проходило до 30 (P-252). Ждёт не дольше, чем может идти одно действие: дольше
-// — другое действие агента зависло, и агенту честнее так и сказать. Без файла
-// квитанций на чтение (тесты) замка нет.
-func (s *Server) actionLock() (func(), error) {
-	if s.cfg.ReceiptsPath == "" {
-		return func() {}, nil
-	}
-	sum := sha256.Sum256([]byte(s.cfg.Agent))
-	path := s.cfg.ReceiptsPath + "." + hex.EncodeToString(sum[:8]) + ".lock"
-	wait := lockWait
-	if s.cfg.StatementTimeout > 0 {
-		wait = s.cfg.StatementTimeout + dbBackstop + lockWait
-	}
-	deadline := time.Now().Add(wait)
-	for {
-		// Файл замка лежит в каталоге квитанций, а его пишет и тот, у кого
-		// ключа нет: подмени он файл другим (или ссылкой), сеансы держали бы
-		// замки разных файлов и шли бы разом — мимо счёта пределов (P-252).
-		// Замок взят — путь обязан вести к тому же файлу, иначе — заново.
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
-		if err != nil {
-			return nil, fmt.Errorf("the lock of the agent's actions could not be opened, so the limits cannot be checked: %w", err)
-		}
-		for {
-			err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-			if err == nil || !errors.Is(err, unix.EWOULDBLOCK) || time.Now().After(deadline) {
-				break
-			}
-			if serr := s.stopped(); serr != nil {
-				// Клиент отказался, пока вызов ждал замка: действия не будет.
-				f.Close()
-				return nil, serr
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		if err != nil {
-			f.Close()
-			if errors.Is(err, unix.EWOULDBLOCK) {
-				return nil, fmt.Errorf("another action of this agent has been running for more than %s: wait for it and do not retry in a loop", wait)
-			}
-			return nil, fmt.Errorf("the lock of the agent's actions failed, so the limits cannot be checked: %w", err)
-		}
-		held, herr := f.Stat()
-		now, nerr := os.Lstat(path)
-		if herr == nil && nerr == nil && held.Mode().IsRegular() && os.SameFile(held, now) {
-			return func() { unix.Flock(int(f.Fd()), unix.LOCK_UN); f.Close() }, nil
-		}
-		f.Close()
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("the lock file of the agent's actions %s keeps being replaced, so the limits cannot be checked", path)
-		}
-	}
+// usage — расход агента (mcpcore.Core.Usage).
+func (s *Server) usage(now time.Time, self string) (actions, rows int, alerted map[string]time.Time, err error) {
+	return s.core.Usage(now, self)
 }
 
-// lockWait — сколько ждать замок сверх времени одного действия (в тестах — меньше).
-var lockWait = 10 * time.Second
+// markRefused — подробности отказа в квитанцию исхода rc
+// (mcpcore.Core.MarkRefused); true — тревога будет.
+func (s *Server) markRefused(rc *Receipt, info map[string]any) bool {
+	return s.core.MarkRefused(rc, info)
+}
+
+// actionLock — замок действий агента (mcpcore.Core.ActionLock): клиент
+// отказался, пока ждали, — ошибка с errCancelled.
+func (s *Server) actionLock() (func(), error) { return s.core.ActionLock(s.ctx) }
