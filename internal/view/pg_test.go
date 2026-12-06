@@ -101,7 +101,7 @@ func summary(t *testing.T, p *PG) Status {
 	return st
 }
 
-func users(t *testing.T, p *PG) []UserStats {
+func userStats(t *testing.T, p *PG) []UserStats {
 	t.Helper()
 	u, err := p.ListUsers()
 	if err != nil {
@@ -143,7 +143,7 @@ func TestPGPairsSearchesAndCounts(t *testing.T) {
 	if got := list(t, p, Query{From: rows[1].Time, To: rows[0].Time}); len(got) != 1 || got[0].Req != rows[1].Req {
 		t.Fatalf("from and to: %+v", got)
 	}
-	u := users(t, p)
+	u := userStats(t, p)
 	if len(u) != 2 || u[0].User != "ivanov" || u[0].Requests != 2 || u[0].TokensIn != 20 || u[0].Models["claude-test"] != 2 || u[1].Errors != 0 {
 		t.Fatalf("users: %+v", u)
 	}
@@ -176,7 +176,7 @@ func TestPGResumesWhereItStopped(t *testing.T) {
 	if st := summary(t, p); st.Receipts != 6 || st.Requests != 3 || st.NotIntact != 0 {
 		t.Fatalf("status: %+v", st)
 	}
-	if u := users(t, p); len(u) != 2 || u[1].User != "ivanov" || u[1].Requests != 2 || u[1].TokensIn != 20 {
+	if u := userStats(t, p); len(u) != 2 || u[1].User != "ivanov" || u[1].Requests != 2 || u[1].TokensIn != 20 {
 		t.Fatalf("users: %+v", u)
 	}
 }
@@ -230,7 +230,7 @@ func TestPGAfterTheDatabaseDropsTheConnection(t *testing.T) {
 	if st := summary(t, p); st.Receipts != 4 || st.Requests != 2 {
 		t.Fatalf("status: %+v", st)
 	}
-	if u := users(t, p); len(u) != 1 || u[0].Requests != 2 || u[0].TokensIn != 20 {
+	if u := userStats(t, p); len(u) != 1 || u[0].Requests != 2 || u[0].TokensIn != 20 {
 		t.Fatalf("users: %+v", u)
 	}
 }
@@ -314,7 +314,7 @@ func TestPGCopyOfTheFileIsNotCountedTwice(t *testing.T) {
 	if st := summary(t, p); st.Receipts != 8 || st.Requests != 2 || st.NotIntact != 4 {
 		t.Fatalf("status: %+v", st)
 	}
-	if u := users(t, p); len(u) != 1 || u[0].Requests != 2 || u[0].TokensIn != 20 {
+	if u := userStats(t, p); len(u) != 1 || u[0].Requests != 2 || u[0].TokensIn != 20 {
 		t.Fatalf("users: %+v", u)
 	}
 	if rows := list(t, p, Query{}); len(rows) != 2 || !rows[0].Intact || !rows[1].Intact {
@@ -336,7 +336,7 @@ func TestPGKeepDays(t *testing.T) {
 	if st := summary(t, p); st.Requests != 0 || st.Receipts != 2 {
 		t.Fatalf("status: %+v", st)
 	}
-	if u := users(t, p); len(u) != 1 || u[0].Requests != 1 {
+	if u := userStats(t, p); len(u) != 1 || u[0].Requests != 1 {
 		t.Fatalf("users: %+v", u)
 	}
 }

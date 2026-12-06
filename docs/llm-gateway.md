@@ -20,7 +20,7 @@ It is new and has run against a stand-in for the model APIs and, briefly, agains
 - **Every answer has an outcome on record.** The `response` receipt is written when the answer ends, breaks off or never comes, and says which.
 - **One employee, one bundle.** The receipts' action is the sender's name: a bundle for one subject opens everything one person asked, through every route, and nothing of anyone else's.
 
-What it does not promise is in [Limits](#limits). The first of them: the sender's name is the client's word.
+What it does not promise is in [Limits](#limits). The first of them: a personal token names whoever holds it, and without a [users file](#who-sent-it-personal-tokens) the sender's name is the client's word.
 
 ## Routes
 
@@ -70,6 +70,8 @@ $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8787/anthropic"; $env:ANTHROPIC_CUST
 
 For Codex, see [Codex](#codex) below with `http://127.0.0.1:8787/chatgpt` as `base_url`.
 
+This trial has no users file: the gateway takes the sender's name from `x-es-user`, as the client gives it, and warns about that in its log. In an office each person gets a [personal token](#who-sent-it-personal-tokens) instead.
+
 Every request adds two lines to `receipts/gate.jsonl`. `esreceipt verify -gateway-key "$(esgate -config gate.json -pubkey)" -file receipts/gate.jsonl` checks them by the rules of the store.
 
 ## Settings
@@ -84,7 +86,7 @@ Every request adds two lines to `receipts/gate.jsonl`. `esreceipt verify -gatewa
     {"path": "/openai", "api": "openai", "upstream": "https://api.openai.com/v1"},
     {"path": "/chatgpt", "api": "openai", "upstream": "https://chatgpt.com/backend-api/codex"}
   ],
-  "user_header": "x-es-user",
+  "users_file": "/etc/evidencestore/users.json",
   "receipts": "/var/lib/esgate/receipts/esgate.jsonl",
   "key": "/etc/esgate/esgate.key",
   "gateway": "esgate"
@@ -96,7 +98,10 @@ Every request adds two lines to `receipts/gate.jsonl`. `esreceipt verify -gatewa
 | `listen` | the address clients connect to |
 | `tls_cert`, `tls_key` | the gateway's certificate and key. Every request carries the client's API key or login token, so without them the gateway listens on a loopback address only. On Windows, `curl.exe` refuses a certificate with no CRL or OCSP address (`CRYPT_E_NO_REVOCATION_CHECK`), so issue it from a CA that publishes one; Codex accepts a certificate its CA is trusted for in Windows. A CA limited by name constraints should constrain DNS names only: Claude Code refuses every certificate under a CA constrained by IP addresses (`UNSUPPORTED_CONSTRAINT_TYPE`). A renewed certificate needs no restart: at a new connection, at most every 10 seconds, the gateway reads both files again and takes a changed pair on the same terms as at start. A pair it cannot take (a key that does not match the certificate, a file still being written, on Windows a `tls_key` all users can reach) leaves the previous certificate in use, with the reason in the log |
 | `routes` | the routes: `path` (`/` and 1 to 64 lowercase letters, digits and `. _ -`), `api` (`anthropic` or `openai`) and `upstream`, the API's base URL. Without `routes`, the three above. Plain `http` upstream only to a loopback address |
-| `user_header` | the header that names the sender, `x-es-user` by default |
+| `users_file` | the [users file](#who-sent-it-personal-tokens): the sender is named by their personal token, and only people with this gateway in their `access` get in. Without it the sender's name is the client's word, from `user_header` |
+| `service` | the name of this gateway in the `access` lists of the users file, `llm` by default |
+| `token_header` | the header that carries the personal token, `x-es-token` by default. The gateway removes it before forwarding, with a users file or without one |
+| `user_header` | without a users file, the header that names the sender, `x-es-user` by default |
 | `receipts` | the receipts file; the collector reads it |
 | `key` | the gateway key (`esreceipt keygen`), readable by the gateway's user only; on Windows the gateway refuses a key, a receipts or log directory and a `tls_key` that all users can reach |
 | `gateway` | the name of the receipts chain, `esgate` by default |
@@ -105,6 +110,25 @@ Every request adds two lines to `receipts/gate.jsonl`. `esreceipt verify -gatewa
 | `log` | the gateway's log file, appended to. Without it the log goes to stderr, and a Windows service writes `esgate.log` next to the settings file. A service that stops writes why to its log, as a line that can be copied as it is; when it cannot open the log, to the Windows event log (Application, source `esgate`) |
 
 Relative paths are taken from the directory of the settings file; on Windows, write paths with forward slashes (`C:/ProgramData/esgate/keys/gate.key`) or doubled backslashes. `GET /healthz` answers `ok` for a liveness check.
+
+## Who sent it: personal tokens
+
+Each person gets one token for every service they may use: this gateway, and the MCP servers of the databases ([`esmcp` over the network](postgres.md#over-the-network)). All of them read one users file, so a person has the same name in the receipts of each, and what they asked a model can be put next to what their agent then did in a database:
+
+```json
+{"users": [
+  {"name": "aigerim", "token_sha256": "<esgate -new-token>", "access": ["llm", "pg-shop"]},
+  {"name": "kim",     "token_sha256": "<esgate -new-token>", "access": ["llm"]}
+]}
+```
+
+- `esgate -new-token` prints a token for the person and its SHA-256 for `token_sha256` (`esmcp -new-token` makes the same kind): the file holds only the hash, so it may be readable by the services' users, but whoever can change it can let anyone in: make it writable by root (on Windows, by administrators) only. A service on a machine of its own reads its own copy of the file. Tokens start with `estk_`. On a route with a [local model](#private-requests-to-a-local-model), the private check finds one in any text, so a token an agent prints (`env`, its own settings) goes to the local model and not to the cloud, and the receipt hides it.
+- `access` names the services the person may use. Each service knows its own name — `service` of this gateway (`llm` by default), `service` of each `esmcp` — and lets in only the people whose `access` has it. A new service is a new name in `access`. What a person may do inside a service (the database role, its tables and limits) is that service's own settings: a person who needs other rights there gets another service, under another name.
+- The file is read again without a restart, at a request, at most every 10 seconds: take a person off the list, or a service off their `access`, and every service that reads the file stops letting them in within about 10 seconds, and logs who came and who went. A file it cannot take (broken JSON, an unknown key, the same name or token twice, on Windows a file or directory that all users can change) leaves the previous list in use, with the reason in the log as an error; a file at start that fails stops the gateway from starting. A service that nobody on the list may use warns about it in its log: a name in `access` is checked by no one else.
+- A request without a token, with a token not on the list, or from a person without this gateway in `access` is refused with `403` and a message saying which, and leaves no receipt. The name in `user_header` is not read.
+- The request receipt keeps `token_id`, the first 12 characters of the token's `token_sha256`: which token named the sender, after a token was given out again. A receipt without `token_id` has the sender's name from the client.
+
+Who holds a token is who sent the request: a token given to a colleague, or copied from the person's computer, names its owner and not whoever used it.
 
 ## Private requests to a local model
 
@@ -122,7 +146,7 @@ A prototype, run on one machine only: see [What was checked](#what-was-checked).
 
 What counts as private, without a model of its own and with checksums where there are any:
 
-- keys and tokens: private keys (PEM, OpenSSH and an exported GPG private key block), AWS, GitHub, GitLab, Google, Anthropic, OpenAI, Slack and Stripe keys, JWTs, a password in a connection string or in quotes;
+- keys and tokens: private keys (PEM, OpenSSH and an exported GPG private key block), AWS, GitHub, GitLab, Google, Anthropic, OpenAI, Slack and Stripe keys, JWTs, the [personal tokens](#who-sent-it-personal-tokens) of this gateway and of esmcp (`estk_…`), a password in a connection string or in quotes, a secret in a shell or `.env` line such as `DB_PASSWORD=…` or `AWS_SECRET_ACCESS_KEY=…` (an upper-case name, no spaces around `=`, a value with both letters and digits that is not a placeholder such as `${DB_PASSWORD}` or `your-key-1`);
 - Kazakhstan's IIN and BIN (the date and the check digit), card numbers (Luhn), KZ IBANs (mod 97), mobile numbers starting with +7, passport numbers;
 - document markings such as "конфиденциально" and "коммерческая тайна", and the company's own words from `terms`;
 - e-mail addresses only when `finds` names `email`: there is one in every client's system prompt;
@@ -136,25 +160,25 @@ To see what the check would find in a real request body, run `esgate -config gat
 
 ## On the developers' machines
 
-The machines must trust the gateway's certificate. The sender's name is 1 to 128 Latin letters, digits and `. _ @ -`; a request without it is refused with `403` and a message saying which header is missing.
+The machines must trust the gateway's certificate. With a users file, each person's client sends their token in `x-es-token`; without one, the sender's name in `x-es-user`, 1 to 128 Latin letters, digits and `. _ @ -`. A request without it is refused with `403` and a message saying which header is missing.
 
 ### Claude Code
 
-Claude Code takes the gateway's address and the sender's name from its settings. In the [managed settings](https://code.claude.com/docs/en/managed-settings) file, which a developer cannot override:
+Claude Code takes the gateway's address and the person's token from its settings. In the [managed settings](https://code.claude.com/docs/en/managed-settings) file, which a developer cannot override:
 
 ```json
 {
   "allowedProviders": ["customEndpoint"],
   "env": {
     "ANTHROPIC_BASE_URL": "https://gate.office.example:8443/anthropic",
-    "ANTHROPIC_CUSTOM_HEADERS": "x-es-user: ivanov",
+    "ANTHROPIC_CUSTOM_HEADERS": "x-es-token: estk_…",
     "CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1"
   }
 }
 ```
 
 - `ANTHROPIC_BASE_URL` alone, with no gateway credential next to it, leaves the developer's own login in force: the request carries it and the gateway forwards it ([Subscriptions and gateways](https://code.claude.com/docs/en/llm-gateway#subscriptions-and-gateways)).
-- `ANTHROPIC_CUSTOM_HEADERS` names the sender, one value per machine.
+- `ANTHROPIC_CUSTOM_HEADERS` carries the person's token, one value per machine; without a users file, the sender's name (`x-es-user: ivanov`). The MCP servers take the same token: `claude mcp add … --header "Authorization: Bearer estk_…"` ([`esmcp` over the network](postgres.md#over-the-network)).
 - `allowedProviders` makes the gateway the only destination that Claude Code on that machine accepts.
 - `CLAUDE_CODE_GATEWAY_HINT_HEADERS` adds the class of each request and the id of the prompt it serves, which the receipts keep.
 
@@ -172,19 +196,19 @@ name = "esgate"
 base_url = "https://gate.office.example:8443/chatgpt"
 wire_api = "responses"
 requires_openai_auth = true
-env_http_headers = { "x-es-user" = "USERNAME" }
+env_http_headers = { "x-es-token" = "ES_TOKEN" }
 ```
 
 - `requires_openai_auth = true` keeps the developer's own sign-in: Codex sends its ChatGPT token and `ChatGPT-Account-ID` with every request, and the gateway forwards both unchanged, which is what OpenAI asks of a gateway on this path ([Sign in with ChatGPT through a gateway](https://learn.chatgpt.com/docs/enterprise/sign-in-with-chatgpt-through-a-gateway)).
 - `base_url` ends in `/chatgpt` for a ChatGPT sign-in and in `/openai` for an API key.
-- `env_http_headers` takes the sender's name from an environment variable: `USERNAME` on Windows is the Windows login; on Linux and macOS use `USER`. A login with other letters (Cyrillic, spaces) is refused: give the name itself with `http_headers = { "x-es-user" = "ivanov" }`.
+- `env_http_headers` takes the person's token from the environment variable `ES_TOKEN`; an MCP server of the database takes the same variable (`bearer_token_env_var = "ES_TOKEN"`), so one variable serves both. Without a users file, send the sender's name instead: `env_http_headers = { "x-es-user" = "USERNAME" }` (`USERNAME` on Windows is the Windows login; on Linux and macOS use `USER`), or the name itself with `http_headers = { "x-es-user" = "ivanov" }` for a login with other letters (Cyrillic, spaces), which is refused.
 - To keep a developer from changing this, an administrator can deliver the same provider as a requirement: `%ProgramData%\OpenAI\Codex\requirements.toml` on Windows, `/etc/codex/requirements.toml` on Linux and macOS, or the cloud-managed requirements of a ChatGPT workspace ([Managed configuration](https://developers.openai.com/codex/enterprise/managed-configuration)). Check that your Codex version accepts a model provider there.
 - Leave `supports_websockets` unset: a custom provider then speaks HTTP, which is all the gateway serves.
 - Codex can compress its requests (zstd). The gateway forwards a compressed request as it is, but cannot read it: its receipt keeps `"encoding": "zstd"`, the size and the hash, and no text. If you see that, turn the compression off in Codex (`enable_request_compression` under `[features]`).
 
 ### Other clients of the OpenAI API
 
-Give the client `https://gate.office.example:8443/openai` where it had `https://api.openai.com/v1`, and the sender's name in `x-es-user`. Most SDKs and Open WebUI connections can add a header; a client that cannot is refused with `403`.
+Give the client `https://gate.office.example:8443/openai` where it had `https://api.openai.com/v1`, and the person's token in `x-es-token` (without a users file, the sender's name in `x-es-user`). Most SDKs and Open WebUI connections can add a header; a client that cannot is refused with `403`.
 
 ## On Windows
 
@@ -320,7 +344,7 @@ Two per request, both under the action that is the sender's name, tied by `req` 
          "usage":{"in":5000,"out":200,"cache_read":4096},"bytes":4310,"sha256":"bb2a8a89…","ms":7607,"complete":true},"jws":"…"}
 ```
 
-**`request`**: `api` (the route's format), `upstream` (the host the request went to), `path` (at that API), `model`, `stream`, `session` (Claude Code's `x-claude-code-session-id`, Codex's `Session-Id`, or `session_id` from versions before 0.172), Claude Code's `class`, `prompt_id` and `agent_id` when it sends them, `prompt` (the sender's new text, cut to `max_text`, with `prompt_cut`), `tool_results` (how many tool results the new part carries and their size, never their content), `messages` (how many messages or items the conversation holds), and `bytes` and `sha256` of the whole request body. `encoding` marks a compressed body and `unparsed` one the gateway could not read or would not: more than 100,000 items in the arrays it reads (messages or conversation items, and the content parts of the messages it takes text from), which no real conversation holds. Either was forwarded as it was.
+**`request`**: `token_id` (with a users file: the start of the `token_sha256` of the token that named the sender), `api` (the route's format), `upstream` (the host the request went to), `path` (at that API), `model`, `stream`, `session` (Claude Code's `x-claude-code-session-id`, Codex's `Session-Id`, or `session_id` from versions before 0.172), Claude Code's `class`, `prompt_id` and `agent_id` when it sends them, `prompt` (the sender's new text, cut to `max_text`, with `prompt_cut`), `tool_results` (how many tool results the new part carries and their size, never their content), `messages` (how many messages or items the conversation holds), and `bytes` and `sha256` of the whole request body. `encoding` marks a compressed body and `unparsed` one the gateway could not read or would not: more than 100,000 items in the arrays it reads (messages or conversation items, and the content parts of the messages it takes text from), which no real conversation holds. Either was forwarded as it was.
 
 What is new is, for Anthropic, the sender's last message; for OpenAI, everything after the model's last message, item or tool call: the text of the user's messages and the tool results (`tool` messages, `*_output` items). Instructions (`system`, `developer`) are the client's, not the sender's.
 
@@ -330,15 +354,16 @@ A receipt is not the conversation. Claude Code and Codex send the whole history 
 
 ## Limits
 
-- **The sender's name is the client's word.** The gateway does not authenticate it: it comes from settings on the developer's machine, and anyone who can reach the gateway's port can send any name, and fill the journal with requests under it. It serves a demonstration and an honest office; a dispute needs the machine's certificate behind the name, and that is not built. Until then, let only the office's machines reach the port.
+- **A token names whoever holds it.** With a [users file](#who-sent-it-personal-tokens), the sender is the person whose token came with the request: a token given to a colleague or copied from the person's computer names its owner, not who used it. A dispute that turns on who sat at the keyboard needs a certificate whose key cannot leave the machine behind the name, and that is not built.
+- **Without a users file, the sender's name is the client's word.** The gateway does not authenticate it: it comes from settings on the developer's machine, and anyone who can reach the gateway's port can send any name, and fill the journal with requests under it. That serves a demonstration; let only the office's machines reach the port.
 - **Only what goes through the gateway.** A client that is not pointed at it is not seen. The ChatGPT, Claude and Gemini websites and the ChatGPT and Claude desktop chats take no gateway address: seeing them needs a TLS-intercepting proxy on every machine, which is not built. Claude Code and Codex make a few requests of their own past any gateway (sign-in, updates; [the compatibility guide](https://code.claude.com/docs/en/llm-gateway-protocol#optional-endpoints-and-startup-traffic) names Claude Code's).
 - **Two formats.** Anthropic Messages and OpenAI (Chat Completions, Responses), on the paths in [Routes](#routes). Gemini's own API and other formats are not served, nor is Codex's WebSocket transport.
-- **No rules.** Nothing is refused for its content and nothing is sent to another model.
+- **No rules.** Nothing is refused for its content. With [`private`](#private-requests-to-a-local-model), a request in which the private check finds something goes to the local model instead of the cloud; nothing else is decided by content.
 - **Model lists are not recorded.** They pass without receipts and without the sender's name.
 - **Compressed requests are hashed, not read.** A request body with `Content-Encoding` goes as it is; its receipt has no text.
 - **File contents are counted, not kept.** What an agent reads from files reaches the model as tool results, and a receipt holds their number and size. Whether a given file left the office is not answered by a receipt: only the hash of the whole request stands for it.
 - **The text is what the client put.** Claude Code and Codex add blocks of their own next to what the person typed (reminders, the environment, project instructions), and `prompt` holds them too: in the first request of a Codex conversation, all of them.
-- **A refused request leaves no receipt.** A request without a valid sender name, to another path or over the size limit never leaves the office, and writing to disk on the word of anyone who reaches the port would let them fill the journal; such requests go to the gateway's own log.
+- **A refused request leaves no receipt.** A request without a valid token or sender name, to another path or over the size limit never leaves the office, and writing to disk on the word of anyone who reaches the port would let them fill the journal; such requests go to the gateway's own log.
 - **The request is held in memory** while it is forwarded: up to 40 MiB each. Reading it for the receipt takes up to about three times the body on top of that at the peak, whatever its text (text that is not UTF-8 included), measured on bodies of 40 MiB: arrays are read one item at a time, strings are decoded only as far as the receipt needs them, and a body of more items than any conversation holds is not read. The receipts are written one at a time, each with an fsync.
 - **A bundle for one employee grows with the whole office.** Like every bundle over a window ([Gateway receipts](receipts.md)), it carries every record the gateway wrote in its window, the others' closed as encrypted evidence: about 3.5 KB a record. Measured: a window of 48,000 records (300 clients for three minutes) — a bundle of 167 MB, which `esverify` checked in 4 s with 600 MB of memory. At ten requests a second an hour is 72,000 records, about 250 MB: keep the windows short.
 - **The response receipt can be missing.** If the gateway dies between the two receipts, the request receipt stands alone: what left and from whom is recorded, what came back is not. A response receipt the gateway could not write (a full or failing disk) is kept in memory and written before its next receipt, or when it stops; if it stops before the disk takes it, its log names the request by `req`, and that request receipt stands alone too — the request may have been refused (`not-forwarded`).
@@ -372,6 +397,7 @@ On 30 November 2026, against a stand-in for the model APIs:
   - Gemini, with an AI Studio key, through a route of the `openai` format to Google's OpenAI-compatible endpoint (`"routes"` in the configuration: `{"path": "/gemini", "api": "openai", "upstream": "https://generativelanguage.googleapis.com/v1beta/openai"}`): a plain request answered, with full receipts. Antigravity CLI 1.5.21 in its gateway mode (`AGY_LLM_GATEWAY_URL`, `AGY_LLM_GATEWAY_API_KEY`, `AGY_LLM_GATEWAY_WIRE_PROTOCOL=openai`, `AGY_LLM_GATEWAY_HEADERS="x-es-user: …"`) sends `/v1/chat/completions`, which a route of the `openai` format now takes as `/chat/completions`. A question answered, with full receipts. A task that ran a command did not: the model asked for the tool, and Antigravity did not take the call from Google's OpenAI-compatible endpoint and asked again until it gave up. The gateway passed every answer unchanged. Antigravity's own `genai` protocol is not read by the gateway.
 
 - a route with a [local model](#private-requests-to-a-local-model) on one machine (1 and 2 December), on Linux: LiteLLM 1.106.2 in front of Ollama with `qwen3:4b-instruct` on a GPU with 4 GB of memory, with Codex 0.172.0 and Claude Code 2.1.333. A plain question went to the cloud. With Codex, a question with an IIN in it sent the rest of the session to the local model; it answered in 139 s, and the answer of a model this small was wrong. Asked to read a file with a client's IIN, card number and phone number, each client sent its first request to the cloud, which asked for the file; the request that carried the file went to the local model, which answered correctly: in 12 s for Codex and in 236 s for Claude Code (15,257 tokens in, about 65 tokens a second). Continuing the same Claude Code conversation without anything private went to the local model too, since the history held the client's data. The receipts held no IIN, card or phone number, the local model's answers had them replaced by `[iin]` and `[phone]`, and every receipt was intact. The receipts went through a collector into a store, and the employee's bundle checked out with `esverify` and the gateway key: `VERIFIED` on 1 December, 57 of 57 records, 7 of them requests that went to the local model; `VERIFIED` again on 2 December over both days, 106 of 106, 19 of them to the local model. LiteLLM needed two settings for Claude Code: to drop `thinking`, which this model does not have and answered with `400`, and to drop the answer limit Claude Code asks for (32,000 tokens), with the model given a limit of its own, 2,048 tokens; before that, a turn ran on for 27 minutes and was cut off. The receipt of Codex's answer streamed by LiteLLM holds the answer but is marked `unparsed`: the gateway did not read one of LiteLLM's events. In these runs every turn of the local model was an answer; none asked for a tool.
+- personal tokens (6 December), against a stand-in for the model APIs that asked for tool calls, on Linux: Claude Code 2.1.282 with the token in `ANTHROPIC_CUSTOM_HEADERS` and Codex 0.172.0 with `env_http_headers` sent their requests through the gateway, and called `query` and `execute` of [`esmcp` over the network](postgres.md#over-the-network) with the same token. The gateway's receipts and `esmcp`'s name the same person, every request receipt carries the token's `token_id` and none the token, and both chains are intact. A request without a token, with a token not on the list or from a person without `llm` in `access` got `403` with its reason. Taking the database off the person's `access` closed `esmcp` to them 10.2 seconds later while the gateway still let them in; a broken users file left both services on the previous list, with one error line each. The private check found nothing in the system prompts of either client, in an empty directory and in this repository.
 - a route with a [local model](#private-requests-to-a-local-model) (6 December), with two stand-ins for the model APIs, one in place of the cloud and one in place of the local model, both asking for tool calls, on Linux: Claude Code 2.1.282 and Codex 0.172.0. With an IIN in the question, every request of the task went to the local model: it asked for a file to be read and a command to be run (`Read` and `Bash`; for Codex, `exec_command` twice), the client ran them and sent the results back to it, and it gave the answer. With the IIN only in a file, the first request, which asked to read the file, went to the cloud; every later one carried the file and went to the local model, which asked for two more tools and then answered. The receipts named the local model as the upstream and `iin` as the reason, held the tools it asked for and no IIN, and were intact. LiteLLM and Ollama between the gateway and the model, and a real model asking for tools, were not part of this run.
 
 Not checked: the real APIs with an API key, for Claude Code or Codex; either client with a subscription beyond those few requests, and their VS Code extensions; Claude Code with the managed settings above against the real API; long sessions and compaction; the load of an office; a Windows server and the service under the service manager.

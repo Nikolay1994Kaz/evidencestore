@@ -1,14 +1,14 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
 // write кладёт настройки рядом с ключом и квитанциями.
@@ -36,7 +36,7 @@ func TestConfigStdioAsBefore(t *testing.T) {
 	}
 	// Поля сетевого режима без listen — ошибка: иначе их молча не было бы.
 	for _, extra := range []string{`"tls_cert": "c.pem", "tls_key": "k.pem"`, `"agents": [{"name": "a", "token_sha256": "` + hashA + `"}]`,
-		`"allowed_origins": ["https://x.example"]`, `"idle_close": "1m"`} {
+		`"allowed_origins": ["https://x.example"]`, `"idle_close": "1m"`, `"users_file": "users.json", "service": "pg-shop"`} {
 		if _, err := loadConfig(write(t, `{`+common+`, "agent": "support-bot", `+extra+`}`)); err == nil || !strings.Contains(err.Error(), "network mode") {
 			t.Errorf("%s without listen: %v", extra, err)
 		}
@@ -67,6 +67,9 @@ func TestConfigNetwork(t *testing.T) {
 		"a negative idle_close":              `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}], "idle_close": "-1s"`,
 		"no port":                            `"listen": "127.0.0.1", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}]`,
 		"the hash of an empty token":         `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]`,
+		"users_file without a service":       `"listen": "127.0.0.1:8444", "users_file": "users.json"`,
+		"a service without users_file":       `"listen": "127.0.0.1:8444", "service": "pg-shop", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}]`,
+		"a service name with a space":        `"listen": "127.0.0.1:8444", "users_file": "users.json", "service": "pg shop"`,
 	} {
 		if _, err := loadConfig(write(t, `{`+common+`, `+body+`}`)); err == nil {
 			t.Errorf("%s: taken", name)
@@ -76,19 +79,46 @@ func TestConfigNetwork(t *testing.T) {
 	if _, err := loadConfig(write(t, `{`+common+`, "listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "`+hashA+`"}], "idle_close": "0s"}`)); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestMakeToken(t *testing.T) {
-	token, sum, err := makeToken()
+	// Только список сотрудников, без agents; путь — от каталога настроек.
+	u, err := loadConfig(write(t, `{`+common+`, "listen": "127.0.0.1:8444", "users_file": "users.json", "service": "pg-shop"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(token)
-	h := sha256.Sum256([]byte(token))
-	if err != nil || len(raw) != 32 || sum != hex.EncodeToString(h[:]) {
-		t.Fatalf("token %q, sum %s", token, sum)
+	if len(u.agents) != 0 || !filepath.IsAbs(u.UsersFile) || u.Service != "pg-shop" {
+		t.Fatalf("%+v", u)
 	}
-	if other, _, _ := makeToken(); other == token {
-		t.Fatal("two tokens are the same")
+}
+
+// Человек, которого сервер пускает, не носит имени агента из agents и не
+// держит его токена: иначе два клиента шли бы одним агентом (п. 71).
+func TestUsersAreNotAgents(t *testing.T) {
+	c, err := loadConfig(write(t, `{`+common+`, "listen": "127.0.0.1:8444", "users_file": "users.json", "service": "pg-shop",
+		"agents": [{"name": "bot", "token_sha256": "`+hashA+`"}]}`))
+	if err != nil {
+		t.Fatal(err)
 	}
+	var tokA, tokB [32]byte
+	copy(tokA[:], bytesOf(hashA))
+	copy(tokB[:], bytesOf(strings.Repeat("b", 64)))
+	for _, bad := range [][]users.Entry{
+		{{Name: "bot", Token: tokB, Allowed: true}},
+		{{Name: "kim", Token: tokA, Allowed: true}},
+		// Сюда kim не пускают, но с токеном бота он был бы здесь ботом, а в
+		// шлюзе — kim.
+		{{Name: "kim", Token: tokA}},
+	} {
+		if err := c.notAnAgent(bad); err == nil {
+			t.Errorf("%+v: taken", bad)
+		}
+	}
+	// Кого этот сервер не пускает, тот агенту не мешает: бот под своим
+	// именем и со своим токеном — в списке для шлюза, здесь — в agents.
+	if err := c.notAnAgent([]users.Entry{{Name: "bot", Token: tokA}, {Name: "kim", Token: tokB, Allowed: true}}); err != nil {
+		t.Error(err)
+	}
+}
+
+func bytesOf(h string) []byte {
+	b, _ := hex.DecodeString(h)
+	return b
 }

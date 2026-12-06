@@ -3,9 +3,10 @@
   "listen": "0.0.0.0:8444",
   "tls_cert": "/etc/esmcp/tls.crt",
   "tls_key": "/etc/esmcp/tls.key",
+  "users_file": "/etc/evidencestore/users.json",
+  "service": "pg-shop",
   "agents": [
-    {"name": "aigerim-claude", "token_sha256": "<esmcp -new-token>"},
-    {"name": "dana-codex", "token_sha256": "<esmcp -new-token>"}
+    {"name": "nightly-report", "token_sha256": "<esmcp -new-token>"}
   ],
   "receipts": "/var/lib/esmcp/receipts/receipts.jsonl",
   "key": "/etc/esmcp/esmcp.key",

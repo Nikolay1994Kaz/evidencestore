@@ -234,7 +234,7 @@ func TestPGALineTheDatabaseCannotHold(t *testing.T) {
 				if c.want != "" && !said {
 					t.Errorf("no problem says %q: %+v", c.want, st.Problems)
 				}
-				for _, u := range users(t, p) {
+				for _, u := range userStats(t, p) {
 					switch u.User {
 					case "anna":
 						if u.Requests != 3 || u.TokensIn != 30 || u.TokensOut != 15 {
@@ -287,7 +287,7 @@ func TestPGARefusalNotAboutTheDataSkipsNothing(t *testing.T) {
 	if st := summary(t, p); st.Receipts != 6 || st.Requests != 3 || st.NotIntact != 0 || len(st.Problems) != 0 {
 		t.Fatalf("status: %+v", st)
 	}
-	if u := users(t, p); len(u) != 1 || u[0].Requests != 3 || u[0].TokensIn != 30 {
+	if u := userStats(t, p); len(u) != 1 || u[0].Requests != 3 || u[0].TokensIn != 30 {
 		t.Fatalf("users: %+v", u)
 	}
 }
@@ -352,7 +352,7 @@ func TestPGSlowPassStopsAtARefusalNotAboutTheData(t *testing.T) {
 	if st := summary(t, p); st.Receipts != 7 || st.Requests != 3 || st.NotIntact != 1 {
 		t.Fatalf("status: %+v", st)
 	}
-	if u := users(t, p); len(u) != 1 || u[0].Requests != 3 || u[0].TokensIn != 30 {
+	if u := userStats(t, p); len(u) != 1 || u[0].Requests != 3 || u[0].TokensIn != 30 {
 		t.Fatalf("users: %+v", u)
 	}
 }

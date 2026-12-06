@@ -123,35 +123,39 @@ By default the MCP client starts `esmcp` itself, on the agent's computer, so the
   "dsn": "host=db01 user=esmcp_bot dbname=shop sslmode=verify-full",
   "listen": "0.0.0.0:8444",
   "tls_cert": "/etc/esmcp/tls.crt", "tls_key": "/etc/esmcp/tls.key",
+  "users_file": "/etc/evidencestore/users.json", "service": "pg-shop",
   "agents": [
-    {"name": "aigerim-claude", "token_sha256": "<esmcp -new-token>"},
-    {"name": "dana-codex", "token_sha256": "<esmcp -new-token>"}
+    {"name": "nightly-report", "token_sha256": "<esmcp -new-token>"}
   ],
   "receipts": "/var/lib/esmcp/receipts/receipts.jsonl", "key": "/etc/esmcp/esmcp.key", …
 }
 ```
 
-- `esmcp -new-token` prints a token for the agent's client and its SHA-256 for `agents`: the config holds only the hash. Whose an action is comes from the token, not from what the client says about itself: the name goes into the receipts, the limits and the alerts. Give each agent (each employee's client) a token of its own; a token is revoked by removing its line and restarting the service.
+- Employees come in with their personal tokens from the [users file](llm-gateway.md#who-sent-it-personal-tokens), the one the gateway `esgate` reads: those whose `access` names this server's `service` (`pg-shop` here). The token that names a person to the gateway names them here too, so what they asked a model and what their agent then did in the database are under one name. The list is read again without a restart, at a call, at most every 10 seconds: a person taken off it, or this service taken off their `access`, gets `401` within 10 seconds. A person this server does not let in gets `401`, as a token nobody holds does, and the log names them.
+- `agents` holds the clients that are not people, such as a nightly report: `esmcp -new-token` prints a token and its SHA-256 for `agents`, and the config holds only the hash; such a token is revoked by removing its line and restarting the service. A server without `users_file` lets in `agents` only. The name of an agent and its token belong to it alone: a users file that gives either to a person this server lets in, or the token to anyone under another name, is refused (at start, the server does not start; later, the previous list stays in use). A bot may be on the list under its own name and token, to reach the gateway.
+- Whose an action is comes from the token, not from what the client says about itself: the name goes into the receipts, the limits and the alerts. The clients of one employee (Claude Code, Codex, two windows of either) share the token, so here they are one agent: one connection to the database, one queue, one set of limits.
 - Outside a loopback address `listen` needs `tls_cert` and `tls_key`: tokens, SQL and rows of the database go over it. A renewed certificate is taken without a restart. Issue it from the office CA, as for [`esgate`](llm-gateway.md), and keep the service reachable from the office network or a VPN only: the cloud model never calls it, the client on the employee's computer does.
 - The endpoint is `/mcp`; `/healthz` answers `ok` without a token. Both eras of MCP are served, as over stdio: `2026-07-28` (every request carries its version, and `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` must match the body, or the answer is `400` with `-32020`) and `2024-11-05` … `2025-11-25` (with `initialize`, which issues an `Mcp-Session-Id`: it only scopes a cancel to its own session, and the server keeps no state behind it). Answers are single JSON objects; `GET` and `DELETE` get `405`. A request with an `Origin` header is refused (`403`) unless `allowed_origins` names it: command-line clients send none, and a browser does, so a web page open on an employee's computer is refused.
 - Agents work at once, each with its own connection to the database; the calls of one agent go one at a time, as in one stdio session. At most 16 calls of one agent are on the server at once (being read, waiting or running): one more gets `429` without its body being read, so an agent cannot fill the service's memory with its own queue. On stop, calls waiting in a queue get `503` and do not start; calls in progress run to their end. A connection idle for `idle_close` (5 minutes by default) is closed, and the next call opens a new one and checks the role again. All agents of the service keep one chain of receipts, with the agent named in every receipt; the limits are counted per agent, as before.
 - A call the client gives up on is cancelled. A `2026-07-28` client cancels by closing the connection. A client of the earlier revisions sends `notifications/cancelled`, keeps the connection and gets `202` with no body: so does Claude Code, whose MCP client is the TypeScript SDK 1.x, when it gives up on a call. The cancel reaches calls of its own session only: two windows of one employee share a token and count their request ids from zero each. The agent's statement is cancelled in the database as on `statement_timeout`, the action rolls back, and its outcome is `failed` with the cause `cancelled` and how the client gave up, with no alert. A call still waiting for its turn leaves without starting, and leaves no receipt. The cancel works up to the action's `COMMIT`: a `COMMIT` already sent runs to its end, and so does an undo that has started applying. A broken connection counts as a cancel in the earlier revisions too, though they advise otherwise for the sake of resuming the stream: this server has no stream to resume, the answer could never reach the client, and an agent that does not learn about an action repeats it.
 - The password of the server's role goes in `dsn` (`password=`) or in `PGPASSWORD`; the unit reads it from `/etc/esmcp/esmcp.env`. The collector reads the receipts file, so its `postgres` input runs on the same machine (it reaches the database over the network, as `esmcp` does). [`configs/systemd/esmcp.service`](../configs/systemd/esmcp.service) runs the service; [`configs/esmcp-network.example.json`](../configs/esmcp-network.example.json) is a full config.
 
-Connecting the clients, once per employee:
+Connecting the clients, once per employee, with the personal token the gateway already takes:
 
 ```sh
-claude mcp add --transport http shop-db https://mcp.office.example:8444/mcp --header "Authorization: Bearer <token>"
+claude mcp add --transport http shop-db https://mcp.office.example:8444/mcp --header "Authorization: Bearer estk_…"
 ```
 
 ```toml
-# Codex, ~/.codex/config.toml; the token in the environment variable ESMCP_TOKEN
+# Codex, ~/.codex/config.toml; the personal token in the environment variable ES_TOKEN, as for the gateway
 [mcp_servers.shop-db]
 url = "https://mcp.office.example:8444/mcp"
-bearer_token_env_var = "ESMCP_TOKEN"
+bearer_token_env_var = "ES_TOKEN"
 ```
 
 Checked on 5 December 2026 against PostgreSQL 16 with TLS: the official MCP clients for TypeScript (`@modelcontextprotocol/sdk` 1.32.2 with `initialize`, and `@modelcontextprotocol/client` 2.4.0 in both eras) and for Python (`mcp` 2.3.0) listed the tools and ran `query` and `execute`, an action over the row limit was refused; Claude Code 2.1.337 connected (`claude mcp list`: connected; with a wrong token: `HTTP 401`); Codex 0.174.0 took the config, and a live call needs a model login, which this check did not have. The receipts of all calls verify with `esreceipt verify`, and the live test with the collector (`TestLiveMCPOverHTTPS`) finds each agent's action whole under its own name. Cancelling, with a tool timeout of 2 seconds against `pg_sleep(8)`: `@modelcontextprotocol/sdk` 1.32.2 and `mcp` 2.3.0 sent `notifications/cancelled`, `@modelcontextprotocol/client` 2.4.0 on `2026-07-28` closed the connection; each time the statement left the database within a tenth of a second, the row stayed as it was, and the next call went through.
+
+With a users file, on 6 December 2026: Claude Code 2.1.282 (`--mcp-config` with `Authorization: Bearer ${ES_TOKEN}`) and Codex 0.172.0 (`bearer_token_env_var`) called `query` and `execute` with the personal token the gateway took from them, against a stand-in model that asked for the calls; the receipts of `esmcp` name the person, as the gateway's do, and the collector took both transactions whole with their intents. A person without `pg-shop` in `access` got `401`, and the bot's token from `agents` still worked.
 
 ## Undo: esundo
 
@@ -285,6 +289,7 @@ The most important ones; all of them, with their causes, are in [experiments/pg-
 
 - The limits stop only actions through `esmcp`. The agent's own role only reads; a write right granted to it after `-setup-sql` is a fingerprint and, with `require_gateway`, an alert after commit. The rate lock works on one machine: in the network mode all agents go through one.
 - Over stdio a client that gives up on a call does not stop it: the call runs to its end within `statement_timeout`, and an action may commit; `actions` shows its outcome. Over the network it is cancelled up to `COMMIT` ([Over the network](#over-the-network)). Either way set the client's tool timeout longer than `statement_timeout` (Codex: `tool_timeout_sec`), or long actions are given up.
+- The agent named in the receipts is whoever holds the token: a personal token given to a colleague or copied from an employee's computer names the employee ([personal tokens](llm-gateway.md#limits)).
 - `pgoutput` gives a transaction after commit: an alert about a change made past the MCP server says what has already happened.
 - Through `esmcp` the agent gets only `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` and `VALUES`: an agent that needs to change the schema needs another path.
 - Triggers of the watched tables fire during an undo as they do for any change. A trigger that keeps other data in step both ways (a paid order takes the amount off a balance, an unpaid one puts it back) counts the amount again: checked on 6 December 2026, an undo of the agent's "order paid" left the balance higher by the order's sum. The undo is applied and its output names the table, the column and the number of rows that differ from before (`differs_from_before` in `undo_apply`): read it, and check such tables by hand. A trigger that writes to a table not in `tables` with `SECURITY DEFINER` rights writes there for the agent, and the store does not see that row: name every table the triggers write to in `tables`.

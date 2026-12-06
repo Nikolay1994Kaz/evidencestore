@@ -1,0 +1,270 @@
+package users
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// clock — часы теста.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *clock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+// logBuf — журнал теста.
+type logBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuf) Write(p []byte) (int, error) { l.mu.Lock(); defer l.mu.Unlock(); return l.b.Write(p) }
+func (l *logBuf) String() string              { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+
+func sum(token string) string {
+	h := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(h[:])
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func list(people ...string) string {
+	return `{"users": [` + strings.Join(people, ",") + `]}`
+}
+
+func entry(name, token string, access ...string) string {
+	q := make([]string, len(access))
+	for i, a := range access {
+		q[i] = `"` + a + `"`
+	}
+	return fmt.Sprintf(`{"name": %q, "token_sha256": %q, "access": [%s]}`, name, sum(token), strings.Join(q, ", "))
+}
+
+func TestWhoNamesTheHolderAndTheirAccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	write(t, path, list(entry("aigerim", "tok-a", "llm", "pg-shop"), entry("kim", "tok-k", "llm")))
+	for _, c := range []struct {
+		service, token, name string
+		allowed              bool
+	}{
+		{"llm", "tok-a", "aigerim", true},
+		{"llm", "tok-k", "kim", true},
+		{"pg-shop", "tok-a", "aigerim", true},
+		{"pg-shop", "tok-k", "kim", false},
+		{"llm", "tok-x", "", false},
+		{"llm", "", "", false},
+		{"llm", "tok-a ", "", false}, // токен — как есть, без подрезки
+	} {
+		l, err := Load(path, Options{Service: c.service})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name, allowed := l.Who(c.token); name != c.name || allowed != c.allowed {
+			t.Errorf("%s: Who(%q) = %q, %v; want %q, %v", c.service, c.token, name, allowed, c.name, c.allowed)
+		}
+	}
+}
+
+func TestLoadRefusesABadList(t *testing.T) {
+	ok := entry("kim", "tok-k", "llm")
+	for _, c := range []struct{ name, body, want string }{
+		{"unknown field", `{"users": [{"name": "kim", "token_sha256": "` + sum("t") + `", "acess": ["llm"]}]}`, `unknown field "acess"`},
+		{"no list", `{}`, `no "users" list`},
+		{"not json", `{"users": [`, `unexpected EOF`},
+		{"text after", list(ok) + ` {}`, `text after the list`},
+		{"name twice", list(ok, entry("kim", "tok-2", "llm")), `the name is on the list twice`},
+		{"token twice", list(ok, entry("lee", "tok-k", "llm")), `the same token as kim`},
+		{"bad name", list(entry("kim smith", "tok-k", "llm")), `name "kim smith"`},
+		{"empty name", list(entry("", "tok-k", "llm")), `name ""`},
+		{"bad hash", `{"users": [{"name": "kim", "token_sha256": "abc", "access": []}]}`, `64 hex characters`},
+		{"empty token", `{"users": [{"name": "kim", "token_sha256": "` + sum("") + `", "access": []}]}`, `hash of an empty token`},
+		{"bad service", list(entry("kim", "tok-k", "pg shop")), `access "pg shop"`},
+		{"long name", list(entry(strings.Repeat("k", 129), "tok-k", "llm")), `name "kkk`},
+		{"long service", list(entry("kim", "tok-k", strings.Repeat("s", 65))), `access "sss`},
+	} {
+		path := filepath.Join(t.TempDir(), "users.json")
+		write(t, path, c.body)
+		_, err := Load(path, Options{Service: "llm"})
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: Load error %v; want it to say %q", c.name, err, c.want)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "users.json")
+	write(t, path, list(ok))
+	if _, err := Load(path, Options{Service: "llm shop"}); err == nil {
+		t.Error("a service name with a space is accepted")
+	}
+	if _, err := Load(filepath.Join(t.TempDir(), "none.json"), Options{Service: "llm"}); err == nil {
+		t.Error("a missing file is accepted")
+	}
+	big := filepath.Join(t.TempDir(), "big.json")
+	write(t, big, list(ok)+strings.Repeat(" ", maxFile))
+	if _, err := Load(big, Options{Service: "llm"}); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("a file over the limit: %v", err)
+	}
+}
+
+func TestReloadTakesAChangeAfterEvery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	write(t, path, list(entry("aigerim", "tok-a", "llm"), entry("kim", "tok-k", "llm")))
+	clk := &clock{t: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	var log logBuf
+	l, err := Load(path, Options{Service: "llm", Now: clk.now, Log: slog.New(slog.NewTextHandler(&log, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// kim снят с доступа, lee добавлен, aigerim выдан новый токен.
+	write(t, path, list(entry("aigerim", "tok-a2", "llm"), entry("kim", "tok-k"), entry("lee", "tok-l", "llm")))
+	clk.add(Every - time.Second)
+	if _, allowed := l.Who("tok-k"); !allowed {
+		t.Fatal("the file was read again before Every")
+	}
+	clk.add(time.Second)
+	if name, allowed := l.Who("tok-k"); name != "kim" || allowed {
+		t.Errorf("after Every: Who(kim) = %q, %v; want kim, not allowed", name, allowed)
+	}
+	if _, allowed := l.Who("tok-l"); !allowed {
+		t.Error("a person added to the list is not let in")
+	}
+	if name, _ := l.Who("tok-a"); name != "" {
+		t.Errorf("a replaced token still names %q", name)
+	}
+	if name, allowed := l.Who("tok-a2"); name != "aigerim" || !allowed {
+		t.Errorf("the new token: %q, %v", name, allowed)
+	}
+	// Сменился только токен — человек в обоих списках.
+	if s := log.String(); !strings.Contains(s, "now_allowed=\"[aigerim lee]\"") || !strings.Contains(s, "no_longer_allowed=\"[aigerim kim]\"") {
+		t.Errorf("the log does not name who came and went:\n%s", s)
+	}
+	// Срок следующей сверки — от этой: изменение через секунду ждёт Every.
+	write(t, path, list(entry("aigerim", "tok-a2", "llm"), entry("kim", "tok-k"), entry("lee", "tok-l")))
+	clk.add(time.Second)
+	if _, allowed := l.Who("tok-l"); !allowed {
+		t.Error("the file was read again a second after the previous reading")
+	}
+	// Строку убрали совсем — токен не подходит.
+	write(t, path, list(entry("aigerim", "tok-a2", "llm")))
+	clk.add(Every)
+	if name, _ := l.Who("tok-k"); name != "" {
+		t.Errorf("a token taken off the list is still known as %q", name)
+	}
+}
+
+func TestReloadKeepsTheListInUseOnABadFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	write(t, path, list(entry("kim", "tok-k", "llm")))
+	clk := &clock{t: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	var log logBuf
+	l, err := Load(path, Options{Service: "llm", Now: clk.now, Log: slog.New(slog.NewTextHandler(&log, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, `{"users": [{"name": "kim"`)
+	for range 3 {
+		clk.add(Every)
+		if _, allowed := l.Who("tok-k"); !allowed {
+			t.Fatal("a broken file took the list in use out of work")
+		}
+	}
+	if n := strings.Count(log.String(), "users list not reloaded"); n != 1 {
+		t.Errorf("the same failure is logged %d times, want once:\n%s", n, log.String())
+	}
+	write(t, path, list(entry("kim", "tok-k")))
+	clk.add(Every)
+	if _, allowed := l.Who("tok-k"); allowed {
+		t.Error("a fixed file is not taken")
+	}
+}
+
+func TestCheckGuardsLoadAndReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	write(t, path, list(entry("kim", "tok-k", "llm")))
+	clk := &clock{t: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	bot := errors.New("the name of an agent in the config")
+	check := func(people []Entry) error {
+		for _, p := range people {
+			if p.Name == "bot" {
+				return bot
+			}
+		}
+		return nil
+	}
+	l, err := Load(path, Options{Service: "llm", Now: clk.now, Check: check})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, list(entry("kim", "tok-k"), entry("bot", "tok-b", "llm")))
+	clk.add(Every)
+	if _, allowed := l.Who("tok-k"); !allowed {
+		t.Error("a list that failed the check went to work")
+	}
+	if _, err := Load(path, Options{Service: "llm", Check: check}); !errors.Is(err, bot) {
+		t.Errorf("Load with a failing check: %v", err)
+	}
+}
+
+func TestNobodyAllowedIsWarned(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	write(t, path, list(entry("kim", "tok-k", "pg-shp")))
+	var log logBuf
+	if _, err := Load(path, Options{Service: "pg-shop", Log: slog.New(slog.NewTextHandler(&log, nil))}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), "level=WARN") || !strings.Contains(log.String(), "nobody on the users list may use this service") {
+		t.Errorf("a service nobody may use is not warned about:\n%s", log.String())
+	}
+	// И при перечитывании: последнего, кого пускали, убрали из access.
+	write(t, path, list(entry("kim", "tok-k", "pg-shop")))
+	clk := &clock{t: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	var log2 logBuf
+	l, err := Load(path, Options{Service: "pg-shop", Now: clk.now, Log: slog.New(slog.NewTextHandler(&log2, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(log2.String(), "level=WARN") {
+		t.Fatalf("a warning with kim let in:\n%s", log2.String())
+	}
+	write(t, path, list(entry("kim", "tok-k", "llm")))
+	clk.add(Every)
+	l.Who("tok-k")
+	if !strings.Contains(log2.String(), "level=WARN") || !strings.Contains(log2.String(), "nobody on the users list may use this service") {
+		t.Errorf("a reload that lets nobody in is not warned about:\n%s", log2.String())
+	}
+}
+
+func TestNewToken(t *testing.T) {
+	tok, s := NewToken()
+	if !strings.HasPrefix(tok, TokenPrefix) || len(tok) != len(TokenPrefix)+43 {
+		t.Fatalf("token %q: want %s and 43 characters of base64url", tok, TokenPrefix)
+	}
+	if s != sum(tok) {
+		t.Errorf("sum %s is not the SHA-256 of the token", s)
+	}
+	if ID(tok) != s[:12] {
+		t.Errorf("ID %s is not the start of the sum %s", ID(tok), s)
+	}
+	if again, _ := NewToken(); again == tok {
+		t.Error("two tokens are the same")
+	}
+}

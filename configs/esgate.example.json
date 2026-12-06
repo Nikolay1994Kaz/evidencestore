@@ -7,7 +7,7 @@
     {"path": "/openai", "api": "openai", "upstream": "https://api.openai.com/v1"},
     {"path": "/chatgpt", "api": "openai", "upstream": "https://chatgpt.com/backend-api/codex"}
   ],
-  "user_header": "x-es-user",
+  "users_file": "/etc/evidencestore/users.json",
   "receipts": "/var/lib/esgate/receipts/esgate.jsonl",
   "key": "/etc/esgate/esgate.key",
   "gateway": "esgate"

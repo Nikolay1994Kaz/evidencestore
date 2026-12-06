@@ -1,0 +1,313 @@
+{
+ "packages": [
+  "./internal/users/",
+  "./internal/llmgate/",
+  "./cmd/esgate/",
+  "./cmd/esmcp/",
+  "./internal/mcpserver/"
+ ],
+ "run": "^Test(WhoNames|LoadRefuses|Reload|CheckGuards|Nobody|NewToken|TokenNames|NoUsersList|TokenHeader|Config|UsersAreNotAgents|HTTPUsers)",
+ "note": "Личные токены и общий список сотрудников (DECISIONS п. 71): пакет users (чтение, проверка, перечитывание, журнал), токен в шлюзе (отказ 403, token_id, заголовок снят), esmcp (users_file, service, человек — не агент). Правила фильтра шлюза (токен estk_, ИМЯ=значение, P-477, P-540) — в наборе private (A63…A70).",
+ "mutations": [
+  {
+   "name": "U1 Who: доступ без проверки службы",
+   "file": "internal/users/users.go",
+   "old": "name, allowed = e.Name, e.Allowed",
+   "new": "name, allowed = e.Name, true"
+  },
+  {
+   "name": "U2 файл перечитывается при каждой проверке",
+   "file": "internal/users/users.go",
+   "old": "\tif now.Before(l.next) {\n\t\treturn\n\t}",
+   "new": "\tif false {\n\t\treturn\n\t}"
+  },
+  {
+   "name": "U3 срок следующей сверки не сдвигается",
+   "file": "internal/users/users.go",
+   "old": "\tl.next = now.Add(Every)\n\told := l.cur.Load()",
+   "new": "\told := l.cur.Load()"
+  },
+  {
+   "name": "U4 та же ошибка перечитывания — в журнал каждый раз",
+   "file": "internal/users/users.go",
+   "old": "\t\tl.lastErr = err.Error()\n\tcase s.sum != old.sum:",
+   "new": "\tcase s.sum != old.sum:"
+  },
+  {
+   "name": "U5 изменённый файл не берётся",
+   "file": "internal/users/users.go",
+   "old": "\tcase s.sum != old.sum:\n\t\tl.lastErr = \"\"",
+   "new": "\tcase false:\n\t\tl.lastErr = \"\""
+  },
+  {
+   "name": "U6 новый список не идёт в работу",
+   "file": "internal/users/users.go",
+   "old": "\t\tl.cur.Store(s)\n\t\tin, out := changes(old, s)",
+   "new": "\t\tin, out := changes(old, s)"
+  },
+  {
+   "name": "U7 в журнале пришедшие и ушедшие перепутаны",
+   "file": "internal/users/users.go",
+   "old": "\"now_allowed\", in, \"no_longer_allowed\", out)",
+   "new": "\"now_allowed\", out, \"no_longer_allowed\", in)"
+  },
+  {
+   "name": "U8 перечитанный список без единого допущенного — без предупреждения",
+   "file": "internal/users/users.go",
+   "old": "\t\tif allowed(s) == 0 {",
+   "new": "\t\tif allowed(s) < 0 {"
+  },
+  {
+   "name": "U9 загруженный список без единого допущенного — без предупреждения",
+   "file": "internal/users/users.go",
+   "old": "\tif n == 0 {",
+   "new": "\tif n < 0 {"
+  },
+  {
+   "name": "U10 файл больше предела читается",
+   "file": "internal/users/users.go",
+   "old": "\tif len(raw) > maxFile {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "U11 проверка службы (Check) не зовётся",
+   "file": "internal/users/users.go",
+   "old": "\tif l.opts.Check != nil {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "U12 неизвестное поле пропускается",
+   "file": "internal/users/users.go",
+   "old": "\tdec.DisallowUnknownFields()\n",
+   "new": ""
+  },
+  {
+   "name": "U13 текст после списка пропускается",
+   "file": "internal/users/users.go",
+   "old": "\tif dec.More() {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "U14 файл без списка users — пустой список",
+   "file": "internal/users/users.go",
+   "old": "\tif f.Users == nil {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "U15 имя дважды",
+   "file": "internal/users/users.go",
+   "old": "\t\tif names[p.Name] {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "U16 хэш пустого токена принят",
+   "file": "internal/users/users.go",
+   "old": "\t\tcase bytes.Equal(h, empty[:]):",
+   "new": "\t\tcase bytes.Equal(h, empty[:]) && false:"
+  },
+  {
+   "name": "U17 один токен у двоих",
+   "file": "internal/users/users.go",
+   "old": "\t\t\tif other, ok := tokens[e.Token]; ok {",
+   "new": "\t\t\tif other, ok := tokens[e.Token]; ok && false {"
+  },
+  {
+   "name": "U18 имя службы в access не проверяется",
+   "file": "internal/users/users.go",
+   "old": "\t\t\tif !ValidService(s) {",
+   "new": "\t\t\tif false {"
+  },
+  {
+   "name": "U19 доступ у всех, у кого access не пуст",
+   "file": "internal/users/users.go",
+   "old": "slices.Contains(p.Access, service)",
+   "new": "len(p.Access) > 0"
+  },
+  {
+   "name": "U20 имя с пробелом",
+   "file": "internal/users/users.go",
+   "old": "c == '.' || c == '_' || c == '@' || c == '-') {",
+   "new": "c == '.' || c == '_' || c == '@' || c == '-' || c == ' ') {"
+  },
+  {
+   "name": "U21 имя без предела длины",
+   "file": "internal/users/users.go",
+   "old": "\tif len(s) == 0 || len(s) > 128 {",
+   "new": "\tif len(s) == 0 {"
+  },
+  {
+   "name": "U22 имя службы без предела длины",
+   "file": "internal/users/users.go",
+   "old": "\tif len(s) == 0 || len(s) > 64 {",
+   "new": "\tif len(s) == 0 {"
+  },
+  {
+   "name": "U23 имя своей службы в Load не проверяется",
+   "file": "internal/users/users.go",
+   "old": "\tif !ValidService(opts.Service) {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "U24 token_id длиннее 12 знаков",
+   "file": "internal/users/users.go",
+   "old": "return hex.EncodeToString(h[:6])",
+   "new": "return hex.EncodeToString(h[:8])"
+  },
+  {
+   "name": "U25 токен без приставки estk_",
+   "file": "internal/users/users.go",
+   "old": "token = TokenPrefix + base64.RawURLEncoding.EncodeToString(b)",
+   "new": "token = base64.RawURLEncoding.EncodeToString(b)"
+  },
+  {
+   "name": "U26 новый токен того же человека не виден в журнале",
+   "file": "internal/users/users.go",
+   "old": "\t\tif t, ok := was[name]; !ok || t != tok {",
+   "new": "\t\tif t, ok := was[name]; !ok && t != tok {"
+  },
+  {
+   "name": "G1 человек без доступа к моделям проходит",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tcase allowed:\n\t\treturn name, users.ID(token), true",
+   "new": "\tcase allowed || name != \"\":\n\t\treturn name, users.ID(token), true"
+  },
+  {
+   "name": "G2 со списком имя берётся из x-es-user",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tname, allowed := g.cfg.Users.Who(token)\n",
+   "new": "\tname, allowed := g.cfg.Users.Who(token)\n\tif u := r.Header.Get(g.cfg.UserHeader); allowed && validUser(u) {\n\t\tname = u\n\t}\n"
+  },
+  {
+   "name": "G3 запрос без токена — 401: клиент примет за свой облачный вход",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\trefuse(w, http.StatusForbidden, \"permission_error\",\n\t\t\t\"this gateway needs your personal token",
+   "new": "\t\trefuse(w, http.StatusUnauthorized, \"permission_error\",\n\t\t\t\"this gateway needs your personal token"
+  },
+  {
+   "name": "G4 личный токен уходит к модели",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tpr.Out.Header.Del(g.cfg.TokenHeader)\n",
+   "new": ""
+  },
+  {
+   "name": "G5 в квитанции нет token_id",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "Req: ex.req, TokenID: tokenID,",
+   "new": "Req: ex.req, TokenID: tokenID[:0],"
+  },
+  {
+   "name": "G6 список без заголовка токена принят",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tcase cfg.TokenHeader == \"\" && cfg.Users != nil:",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "G7 заголовок токена — не имя заголовка",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tcase !validHeaderName(cfg.TokenHeader):",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "G8 заголовок токена — Authorization",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tcase reservedHeader(cfg.TokenHeader):",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "G9 заголовок токена совпал с заголовком имени",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tcase strings.EqualFold(cfg.TokenHeader, cfg.UserHeader):",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "E1 у шлюза нет имени службы по умолчанию",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tc.Service = defaultService\n",
+   "new": ""
+  },
+  {
+   "name": "E2 имя службы шлюза не проверяется",
+   "file": "cmd/esgate/main.go",
+   "old": "\tif !users.ValidService(c.Service) {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "E3 users_file не от каталога настроек",
+   "file": "cmd/esgate/main.go",
+   "old": "\trel(&c.UsersFile)\n",
+   "new": ""
+  },
+  {
+   "name": "E4 заголовок токена по умолчанию не тот",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tc.TokenHeader = defaultTokenHeader",
+   "new": "\t\tc.TokenHeader = \"x-es-key\""
+  },
+  {
+   "name": "M1 users_file без имени службы",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tcase c.UsersFile != \"\" && !users.ValidService(c.Service):",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "M2 service без users_file молча не действует",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tcase c.UsersFile == \"\" && c.Service != \"\":",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "M3 сетевой режим без agents и без users_file",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tcase len(c.Agents) == 0 && c.UsersFile == \"\":",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "M4 человек с именем агента",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\t\tcase p.Allowed && p.Name == a.Name:",
+   "new": "\t\t\tcase false:"
+  },
+  {
+   "name": "M5 человек с токеном агента",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\t\tcase p.Token == a.Token && (p.Allowed || p.Name != a.Name):",
+   "new": "\t\t\tcase false:"
+  },
+  {
+   "name": "M6 имя агента у того, кого сервер не пускает, — ошибка: бот не может быть в списке для шлюза",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\t\tcase p.Allowed && p.Name == a.Name:",
+   "new": "\t\t\tcase p.Name == a.Name:"
+  },
+  {
+   "name": "M9 токен агента под другим именем у того, кого сервер не пускает: имена служб расходятся",
+   "file": "cmd/esmcp/main.go",
+   "old": "(p.Allowed || p.Name != a.Name)",
+   "new": "p.Allowed"
+  },
+  {
+   "name": "M7 users_file и service без listen молча не действуют",
+   "file": "cmd/esmcp/main.go",
+   "old": " || c.UsersFile != \"\" || c.Service != \"\"",
+   "new": ""
+  },
+  {
+   "name": "M8 users_file не от каталога настроек",
+   "file": "cmd/esmcp/main.go",
+   "old": "[]*string{&c.TLSCert, &c.TLSKey, &c.UsersFile}",
+   "new": "[]*string{&c.TLSCert, &c.TLSKey}"
+  },
+  {
+   "name": "H1 человек без доступа к этому серверу проходит",
+   "file": "internal/mcpserver/http.go",
+   "old": "\t\tif allowed {\n\t\t\treturn person, true\n\t\t}",
+   "new": "\t\tif allowed || person != \"\" {\n\t\t\treturn person, true\n\t\t}"
+  },
+  {
+   "name": "H2 список сотрудников не спрашивается",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tif found == 0 && h.cfg.Users != nil {",
+   "new": "\tif false {"
+  }
+ ]
+}
