@@ -221,6 +221,12 @@ func ask(t *testing.T, s *Server, msg string) map[string]any {
 	return m
 }
 
+// Имена протокола, которые тесты сервера видят в ответах ядра (mcpcore).
+const (
+	modernVersion = "2026-07-28"
+	metaServer    = "io.modelcontextprotocol/serverInfo"
+)
+
 const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"c","version":"1"}}`
 
 func callText(t *testing.T, s *Server, name, args string) (string, bool) {

@@ -55,6 +55,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/config"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpserver"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
@@ -159,7 +160,7 @@ type Config struct {
 	// undo_apply у агента нет.
 	Undo *pgundo.Settings `json:"undo"`
 
-	agents []mcpserver.HTTPAgent // Agents, разобранные
+	agents []mcpcore.HTTPAgent // Agents, разобранные
 }
 
 // AgentToken — агент сетевого режима и SHA-256 его токена.
@@ -321,7 +322,7 @@ func (c *Config) network() []error {
 		seen[string(h)] = true
 		var sum [sha256.Size]byte
 		copy(sum[:], h)
-		c.agents = append(c.agents, mcpserver.HTTPAgent{Name: a.Name, Token: sum})
+		c.agents = append(c.agents, mcpcore.HTTPAgent{Name: a.Name, Token: sum})
 	}
 	for _, o := range c.AllowedOrigins {
 		if o == "" || o == "*" || strings.ContainsAny(o, " \t") {
@@ -464,7 +465,8 @@ func serveHTTP(ctx context.Context, cfg *Config, server func(string) *mcpserver.
 			return err
 		}
 	}
-	h := mcpserver.NewHTTP(mcpserver.HTTPConfig{Agents: cfg.agents, Users: people, Origins: cfg.AllowedOrigins, IdleClose: cfg.IdleClose.D(), Server: server, Log: log})
+	h := mcpcore.NewHTTP(mcpcore.HTTPConfig{Agents: cfg.agents, Users: people, Origins: cfg.AllowedOrigins, IdleClose: cfg.IdleClose.D(),
+		Core: func(agent string) *mcpcore.Core { return server(agent).Core() }, Log: log})
 	tc := &tls.Config{MinVersion: tls.VersionTLS12}
 	if cert != nil {
 		tc.GetCertificate = cert.GetCertificate
@@ -492,7 +494,7 @@ func serveHTTP(ctx context.Context, cfg *Config, server func(string) *mcpserver.
 			errc <- hs.Serve(ln)
 		}
 	}()
-	log.Info("esmcp is listening", "addr", ln.Addr().String(), "path", mcpserver.MCPPath, "tls", cert != nil, "agents", len(cfg.agents), "version", version.String("esmcp"))
+	log.Info("esmcp is listening", "addr", ln.Addr().String(), "path", mcpcore.MCPPath, "tls", cert != nil, "agents", len(cfg.agents), "version", version.String("esmcp"))
 	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
 wait:

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpserver"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgtap"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
@@ -112,17 +113,17 @@ func TestLiveMCPOverHTTPS(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens := map[string]string{"aigerim-claude": "token-of-aigerim", "dana-codex": "token-of-dana"}
-	var agents []mcpserver.HTTPAgent
+	var agents []mcpcore.HTTPAgent
 	for name, tok := range tokens {
-		agents = append(agents, mcpserver.HTTPAgent{Name: name, Token: sha256.Sum256([]byte(tok))})
+		agents = append(agents, mcpcore.HTTPAgent{Name: name, Token: sha256.Sum256([]byte(tok))})
 	}
-	h := mcpserver.NewHTTP(mcpserver.HTTPConfig{Agents: agents, IdleClose: time.Minute, Server: func(agent string) *mcpserver.Server {
+	h := mcpcore.NewHTTP(mcpcore.HTTPConfig{Agents: agents, IdleClose: time.Minute, Core: func(agent string) *mcpcore.Core {
 		return mcpserver.New(gw.server(mcpserver.Config{Agent: agent, RowLimit: 2, Version: "test", AppName: "esmcp/" + agent,
 			Dial: func(params map[string]string) (mcpserver.DB, error) {
 				c := dcfg
 				c.AppName, c.Params = "esmcp/"+agent, params
 				return pgwire.Dial(ctx, c)
-			}}), nil)
+			}}), nil).Core()
 	}})
 	defer h.Close()
 	ts := httptest.NewTLSServer(h)
@@ -133,7 +134,7 @@ func TestLiveMCPOverHTTPS(t *testing.T) {
 		t.Helper()
 		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + tool + `","arguments":` + args +
 			`,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"aigerim-claude","version":"1"}}}}`
-		req, _ := http.NewRequest(http.MethodPost, ts.URL+mcpserver.MCPPath, strings.NewReader(body))
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+mcpcore.MCPPath, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("MCP-Protocol-Version", "2026-07-28")
@@ -272,7 +273,7 @@ func TestLiveMCPOverHTTPS(t *testing.T) {
 		return time.Since(start)
 	}
 	post := func(c context.Context, token, body string, hdr ...string) (int, string, error) {
-		req, _ := http.NewRequestWithContext(c, http.MethodPost, ts.URL+mcpserver.MCPPath, strings.NewReader(body))
+		req, _ := http.NewRequestWithContext(c, http.MethodPost, ts.URL+mcpcore.MCPPath, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("Authorization", "Bearer "+token)

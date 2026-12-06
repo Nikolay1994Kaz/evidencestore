@@ -28,23 +28,21 @@
 // SQL агента сменил на весь сеанс (set_config(…, false), рекомендательные
 // замки), до следующего вызова не доживает.
 //
-// ПРОТОКОЛ. JSON-RPC 2.0 по stdio, сообщение на строку; по сети — тот же
-// Handle под транспортом Streamable HTTP (http.go, п. 67). Сервер двух эпох
-// (спецификация MCP, «Versioning and Compatibility»): запрос с версией в _meta
-// обслуживается без состояния по ревизии 2026-07-28 (server/discover,
-// resultType, ошибка -32022 на чужую версию); запрос initialize включает
-// прежний порядок с рукопожатием (ревизии 2024-11-05 … 2025-11-25).
+// ПРОТОКОЛ И ВХОД ПО СЕТИ — в общем ядре (internal/mcpcore, DECISIONS,
+// п. 72): JSON-RPC 2.0 двух эпох по stdio и Streamable HTTP с токенами
+// агентов (п. 67). Сервер — его адаптер PostgreSQL (mcpcore.Adapter):
+// инструменты, их описания, разбор аргументов и исполнение. Handle,
+// HandleContext и Serve — обёртки ядра.
 //
 // ОТМЕНА (п. 68). Клиент сетевого режима отказывается от вызова, оборвав
-// соединение или прислав notifications/cancelled (HandleContext): запрос
-// агента отменяется в базе так же, как по таймауту (timed), транзакция
+// соединение или прислав notifications/cancelled (mcpcore): запрос агента
+// отменяется в базе так же, как по таймауту (timed), транзакция
 // откатывается, в квитанции исхода — cancelled, ответа нет. Отказ действует
 // до COMMIT действия: посланный COMMIT идёт до конца. По stdio вызов идёт до
 // конца, как прежде.
 package mcpserver
 
 import (
-	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -61,25 +59,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
-// Версии протокола. Современная несёт версию в каждом запросе, прежние —
-// договариваются один раз в initialize.
-const (
-	modernVersion = "2026-07-28"
-	metaVersion   = "io.modelcontextprotocol/protocolVersion"
-	metaClient    = "io.modelcontextprotocol/clientInfo"
-	metaServer    = "io.modelcontextprotocol/serverInfo"
-)
-
-var legacyVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
-
+// instructions — инструкция модели (Info): что за сервер и как им пользоваться.
 const instructions = "Access to a PostgreSQL database for an AI agent. Use `query` to read and `execute` to change rows. " +
 	"Every `execute` call is recorded as one action with the previous row values, so a human can undo it later; " +
 	"the database role decides what is allowed."
@@ -200,27 +188,30 @@ type Receipt struct {
 	Info map[string]any `json:"-"`
 }
 
-// Server — один агент на одном потоке ввода-вывода.
+// Server — адаптер PostgreSQL одного агента для ядра MCP (mcpcore.Adapter):
+// инструменты query, execute, actions, откат и всё, что они делают в базе.
+// Вызовы идут по одному: ядро не зовёт Call, пока идёт прежний.
 type Server struct {
 	cfg    Config
 	log    *slog.Logger
 	db     DB
 	now    func() time.Time
 	newID  func() string
-	client json.RawMessage // clientInfo последнего запроса или initialize
 	recent []Receipt
 	// ledger — расход агента по файлу квитанций (limits.go).
 	ledger *ledger
 	// cancelGrace — сколько после просьбы об отмене запроса агента ждать
 	// ответа базы, прежде чем закрыть соединение (timed).
 	cancelGrace time.Duration
-	// ctx — вызов, который идёт (HandleContext): отменён — клиент от него
-	// отказался (stopped). Server ведёт один вызов за раз, и контекст — этого
-	// вызова, а не сервера; вне вызова — nil.
+	// ctx — вызов, который идёт (Call): отменён — клиент от него отказался
+	// (stopped). Server ведёт один вызов за раз, и контекст — этого вызова, а
+	// не сервера; вне вызова — nil.
 	ctx context.Context
 	// roleWhy — отказ по роли, о котором уже сказано в журнале сервера
 	// (connect); пусто — роль своя или ещё не проверялась.
 	roleWhy string
+	// core — ядро MCP этого агента: протокол, вход по сети (Core).
+	core *mcpcore.Core
 }
 
 // New собирает сервер.
@@ -231,183 +222,42 @@ func New(cfg Config, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Server{cfg: cfg, log: log, now: time.Now, cancelGrace: dbBackstop, newID: func() string {
+	s := &Server{cfg: cfg, log: log, now: time.Now, cancelGrace: dbBackstop, newID: func() string {
 		var b [6]byte
 		rand.Read(b[:])
 		return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
 	}}
+	s.core = mcpcore.New(s)
+	return s
 }
 
-type request struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params"`
-}
+// Core — ядро MCP этого агента: его дают двери сетевого режима
+// (mcpcore.HTTPConfig.Core).
+func (s *Server) Core() *mcpcore.Core { return s.core }
 
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-	Data    any    `json:"data,omitempty"`
-}
-
-// noAnswer — от dispatch: вызов отменён клиентом (errCancelled), ответа нет.
-var noAnswer = &rpcError{}
-
-// Serve читает запросы из in и пишет ответы в out, пока in не закроют:
-// закрытый ввод — сигнал клиента завершаться.
-func (s *Server) Serve(in io.Reader, out io.Writer) error {
-	r := bufio.NewReaderSize(in, 1<<20)
-	for {
-		line, err := r.ReadBytes('\n')
-		if len(strings.TrimSpace(string(line))) > 0 {
-			if resp := s.Handle(line); resp != nil {
-				if _, werr := out.Write(append(resp, '\n')); werr != nil {
-					return werr
-				}
-			}
-		}
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-	}
-}
+// Serve читает запросы из in и пишет ответы в out, пока in не закроют
+// (mcpcore.Core.Serve).
+func (s *Server) Serve(in io.Reader, out io.Writer) error { return s.core.Serve(in, out) }
 
 // Handle отвечает на одно сообщение. nil — отвечать нечего (уведомление).
-func (s *Server) Handle(line []byte) []byte { return s.HandleContext(context.Background(), line) }
+func (s *Server) Handle(line []byte) []byte { return s.core.Handle(line) }
 
 // HandleContext — Handle для вызова, от которого клиент может отказаться
-// (сетевой режим, http.go): ctx отменён — вызов останавливается там, где это
-// ещё ничего не фиксирует, — до COMMIT действия, — и ответа нет (nil): на
-// отменённый запрос MCP не отвечает. Отказ пришёл позже — вызов идёт до конца
-// и отвечает как обычно: действие зафиксировано, и сказать надо правду.
+// (mcpcore.Core.HandleContext): ctx отменён — вызов останавливается до COMMIT
+// действия, и ответа нет (nil).
 func (s *Server) HandleContext(ctx context.Context, line []byte) []byte {
-	s.ctx = ctx
-	defer func() { s.ctx = nil }()
-	var req request
-	if err := json.Unmarshal(line, &req); err != nil || req.JSONRPC != "2.0" || req.Method == "" {
-		return reply(nil, nil, &rpcError{Code: -32700, Message: "parse error: expected one JSON-RPC 2.0 message per line"})
-	}
-	if len(req.ID) == 0 || string(req.ID) == "null" {
-		return nil // уведомление: notifications/initialized, notifications/cancelled
-	}
-	var params struct {
-		Meta map[string]json.RawMessage `json:"_meta"`
-	}
-	json.Unmarshal(req.Params, &params)
-	modern := false
-	if v, ok := params.Meta[metaVersion]; ok {
-		var version string
-		json.Unmarshal(v, &version)
-		if version != modernVersion {
-			return reply(req.ID, nil, &rpcError{Code: -32022, Message: "Unsupported protocol version",
-				Data: map[string]any{"supported": append([]string{modernVersion}, legacyVersions...), "requested": version}})
-		}
-		modern = true
-		if c, ok := params.Meta[metaClient]; ok {
-			s.client = clientInfo(c)
-		}
-	}
-	result, rerr := s.dispatch(req, modern)
-	if rerr == noAnswer {
-		return nil
-	}
-	if rerr != nil {
-		return reply(req.ID, nil, rerr)
-	}
-	if modern {
-		// Результат современной ревизии: вид результата и кто отвечает.
-		result["resultType"] = "complete"
-		result["_meta"] = map[string]any{metaServer: s.serverInfo()}
-	}
-	return reply(req.ID, result, nil)
+	return s.core.HandleContext(ctx, line)
 }
 
-func reply(id json.RawMessage, result any, e *rpcError) []byte {
-	if id == nil {
-		id = json.RawMessage("null")
-	}
-	msg := map[string]any{"jsonrpc": "2.0", "id": id}
-	if e != nil {
-		msg["error"] = e
-	} else {
-		msg["result"] = result
-	}
-	out, _ := json.Marshal(msg)
-	return out
+// Info — имя сервера для serverInfo, его версия и инструкция модели
+// (mcpcore.Adapter).
+func (s *Server) Info() mcpcore.Info {
+	return mcpcore.Info{Name: "evidencestore-esmcp", Version: s.cfg.Version, Instructions: instructions}
 }
 
-func (s *Server) serverInfo() map[string]string {
-	return map[string]string{"name": "evidencestore-esmcp", "version": s.cfg.Version}
-}
-
-func (s *Server) dispatch(req request, modern bool) (map[string]any, *rpcError) {
-	switch req.Method {
-	case "server/discover":
-		return map[string]any{
-			"supportedVersions": append([]string{modernVersion}, legacyVersions...),
-			"capabilities":      map[string]any{"tools": map[string]any{}},
-			"instructions":      instructions,
-			"ttlMs":             3_600_000, "cacheScope": "public",
-		}, nil
-	case "initialize":
-		var p struct {
-			ProtocolVersion string          `json:"protocolVersion"`
-			ClientInfo      json.RawMessage `json:"clientInfo"`
-		}
-		json.Unmarshal(req.Params, &p)
-		version := legacyVersions[0]
-		if slices.Contains(legacyVersions, p.ProtocolVersion) {
-			version = p.ProtocolVersion // знакомую версию клиента повторяем, иначе предлагаем свою последнюю
-		}
-		if len(p.ClientInfo) > 0 {
-			s.client = clientInfo(p.ClientInfo)
-		}
-		return map[string]any{"protocolVersion": version, "capabilities": map[string]any{"tools": map[string]any{}},
-			"serverInfo": s.serverInfo(), "instructions": instructions}, nil
-	case "ping":
-		if modern {
-			break // в ревизии 2026-07-28 ping убран
-		}
-		return map[string]any{}, nil
-	case "tools/list":
-		res := map[string]any{"tools": s.tools()}
-		if modern {
-			res["ttlMs"], res["cacheScope"] = 3_600_000, "public"
-		}
-		return res, nil
-	case "tools/call":
-		var p struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments"`
-		}
-		if err := json.Unmarshal(req.Params, &p); err != nil || p.Name == "" {
-			return nil, &rpcError{Code: -32602, Message: "tools/call: params need a tool name"}
-		}
-		text, err := s.call(p.Name, p.Arguments)
-		if errors.Is(err, errCancelled) {
-			// Клиент отказался от вызова, и вызов остановлен: ответ ему не нужен.
-			return nil, noAnswer
-		}
-		var unknown errUnknownTool
-		if errors.As(err, &unknown) {
-			return nil, &rpcError{Code: -32602, Message: err.Error()}
-		}
-		// Ошибка исполнения — результат с isError: её видит модель и может поправиться.
-		if err != nil {
-			return map[string]any{"content": []map[string]string{{"type": "text", "text": err.Error()}}, "isError": true}, nil
-		}
-		return map[string]any{"content": []map[string]string{{"type": "text", "text": text}}, "isError": false}, nil
-	}
-	return nil, &rpcError{Code: -32601, Message: "method not found: " + req.Method}
-}
-
-type errUnknownTool string
-
-func (e errUnknownTool) Error() string { return "unknown tool: " + string(e) }
+// Idle — соединения с базой нет (mcpcore.Adapter): дверь не закрывает того,
+// чего нет.
+func (s *Server) Idle() bool { return s.db == nil }
 
 var tools = []map[string]any{
 	{
@@ -443,8 +293,9 @@ var tools = []map[string]any{
 	},
 }
 
-// tools — список инструментов: откат есть, только если сервер умеет достать до-образы.
-func (s *Server) tools() []map[string]any {
+// Tools — список инструментов (mcpcore.Adapter): откат есть, только если
+// сервер умеет достать до-образы.
+func (s *Server) Tools() []map[string]any {
 	list := slices.Clone(tools)
 	// Агент должен знать о пределах заранее, а не из отказа.
 	var limits string
@@ -498,7 +349,11 @@ var undoTools = []map[string]any{
 	},
 }
 
-func (s *Server) call(name string, args json.RawMessage) (string, error) {
+// Call исполняет инструмент name (mcpcore.Adapter). ctx — вызов: отменён —
+// клиент от него отказался, и вызов останавливается до COMMIT (stopped).
+func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	s.ctx = ctx
+	defer func() { s.ctx = nil }()
 	var a struct {
 		SQL        string   `json:"sql"`
 		Statements []string `json:"statements"`
@@ -556,7 +411,7 @@ func (s *Server) call(name string, args json.RawMessage) (string, error) {
 		}
 		return s.undo(a.ActionID, a.Reason, name == "undo_apply")
 	}
-	return "", errUnknownTool(name)
+	return "", mcpcore.UnknownTool(name)
 }
 
 // history отдаёт each по порядку квитанции этого агента из файла квитанций:
@@ -776,7 +631,7 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 		}
 		defer unlock()
 		rc = Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "undo_apply",
-			Reason: reason, Undoes: actionID, Client: s.client, Outcome: "failed"}}
+			Reason: reason, Undoes: actionID, Client: s.core.Client(), Outcome: "failed"}}
 		if err := s.throttle(&rc); err != nil {
 			rc.Error = err.Error()
 			s.keep(rc)
@@ -816,7 +671,7 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 		if errors.Is(err, ErrSharedRole) {
 			if !apply { // сверка — чтение: своей квитанции у неё нет
 				rc = Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "undo_preview",
-					Reason: reason, Undoes: actionID, Client: s.client}}
+					Reason: reason, Undoes: actionID, Client: s.core.Client()}}
 			}
 			s.keepRefusedRole(rc, err)
 		}
@@ -1031,29 +886,6 @@ const maxResultBytes = 16 << 20
 // maxReason — предел длины причины действия или отката, в байтах.
 const maxReason = 2000
 
-// clientInfo — сведения о клиенте MCP для квитанции: имя и версия,
-// каждое не длиннее 200 байт. Их шлёт сам агент, и в мегабайты они делали
-// строку тревоги «слишком длинной» (dropped) вместо настоящей — как причина
-// до предела maxReason (R1, R2, T заход 3).
-func clientInfo(raw json.RawMessage) json.RawMessage {
-	var c struct {
-		Name    string `json:"name"`
-		Version string `json:"version"`
-	}
-	if json.Unmarshal(raw, &c) != nil {
-		return nil
-	}
-	cut := func(s string) string {
-		for len(s) > 200 {
-			_, n := utf8.DecodeLastRuneInString(s)
-			s = s[:len(s)-n]
-		}
-		return s
-	}
-	out, _ := json.Marshal(map[string]string{"name": cut(c.Name), "version": cut(c.Version)})
-	return out
-}
-
 // statements — команды вызова: одна в sql или несколько в list, ни одной
 // пустой. Режет на команды не сервер: разбор оставлен базе (prepared).
 func statements(sql string, list []string) ([]string, error) {
@@ -1082,7 +914,7 @@ func statements(sql string, list []string) ([]string, error) {
 func (s *Server) query(sql string) (string, error) {
 	if err := s.fresh(); err != nil {
 		if errors.Is(err, ErrSharedRole) {
-			s.keepRefusedRole(Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "query", Client: s.client},
+			s.keepRefusedRole(Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "query", Client: s.core.Client()},
 				SQL: sql}, err)
 		}
 		return "", err
@@ -1136,7 +968,7 @@ func (s *Server) query(sql string) (string, error) {
 }
 
 func (s *Server) execute(stmts []string, reason string) (string, error) {
-	rc := Receipt{Action: gateway.Action{ActionID: s.newID(), Agent: s.cfg.Agent, Tool: "execute", Reason: reason, Client: s.client, Outcome: "failed"},
+	rc := Receipt{Action: gateway.Action{ActionID: s.newID(), Agent: s.cfg.Agent, Tool: "execute", Reason: reason, Client: s.core.Client(), Outcome: "failed"},
 		SQL: strings.Join(stmts, ";\n")}
 	if len(stmts) > 1 {
 		rc.Statements = stmts
@@ -1465,7 +1297,7 @@ func (s *Server) leftReadOnly(res []pgwire.Result) bool {
 // escapedQuery — чтение вышло из своей транзакции: квитанция (это уже не
 // чтение) и тревога, как у действия.
 func (s *Server) escapedQuery(sql string) error {
-	rc := Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "query", Client: s.client},
+	rc := Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "query", Client: s.core.Client()},
 		SQL: sql}
 	err := s.escaped(&rc)
 	rc.Error = err.Error()

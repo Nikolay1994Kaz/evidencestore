@@ -1,5 +1,6 @@
 {
  "packages": [
+  "./internal/mcpcore/",
   "./internal/mcpserver/"
  ],
  "run": "^Test(Cancel|HTTP|StatementTimeout|CutText)",
@@ -8,14 +9,14 @@
   {
    "name": "K1 отказа клиента не видно: stopped всегда nil",
    "file": "internal/mcpserver/limits.go",
-   "old": "\tif s.ctx == nil || s.ctx.Err() == nil {\n\t\treturn nil\n\t}\n\treturn cancelledBy(s.ctx)",
-   "new": "\tif true {\n\t\treturn nil\n\t}\n\treturn cancelledBy(s.ctx)"
+   "old": "\treturn mcpcore.Stopped(s.ctx)\n}",
+   "new": "\treturn nil\n}"
   },
   {
    "name": "K2 в квитанции нет того, как клиент отказался",
-   "file": "internal/mcpserver/limits.go",
-   "old": "\t\treturn fmt.Errorf(\"%w: %v\", errCancelled, why)",
-   "new": "\t\treturn errCancelled"
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\t\treturn fmt.Errorf(\"%w: %v\", ErrCancelled, why)",
+   "new": "\t\treturn ErrCancelled"
   },
   {
    "name": "K3 SQL агента отказ клиента не прерывает",
@@ -43,15 +44,15 @@
   },
   {
    "name": "K7 на отменённый вызов — ответ",
-   "file": "internal/mcpserver/mcpserver.go",
+   "file": "internal/mcpcore/rpc.go",
    "old": "\tif rerr == noAnswer {\n\t\treturn nil\n\t}",
    "new": "\tif rerr == noAnswer && false {\n\t\treturn nil\n\t}"
   },
   {
    "name": "K8 отменённый вызов — ошибка инструмента, а не молчание",
-   "file": "internal/mcpserver/mcpserver.go",
-   "old": "\t\tif errors.Is(err, errCancelled) {\n\t\t\t// Клиент отказался от вызова, и вызов остановлен",
-   "new": "\t\tif errors.Is(err, errCancelled) && false {\n\t\t\t// Клиент отказался от вызова, и вызов остановлен"
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\t\tif errors.Is(err, ErrCancelled) {\n\t\t\t// Клиент отказался от вызова, и вызов остановлен",
+   "new": "\t\tif errors.Is(err, ErrCancelled) && false {\n\t\t\t// Клиент отказался от вызова, и вызов остановлен"
   },
   {
    "name": "K9 вызов, от которого отказались до начала, идёт в базу",
@@ -85,67 +86,67 @@
   },
   {
    "name": "K14 обрыв соединения вызов не отменяет",
-   "file": "internal/mcpserver/http.go",
+   "file": "internal/mcpcore/http.go",
    "old": "\tstop := context.AfterFunc(r.Context(), func() { cancel(errClientGone) })",
    "new": "\tstop := context.AfterFunc(context.Background(), func() { cancel(errClientGone) })"
   },
   {
    "name": "K15 notifications/cancelled вызов не отменяет",
-   "file": "internal/mcpserver/http.go",
+   "file": "internal/mcpcore/http.go",
    "old": "\t\tif msg.Method == \"notifications/cancelled\" {\n\t\t\th.cancelCall(s, agent, sid, body)",
    "new": "\t\tif msg.Method == \"notifications/canceled\" {\n\t\t\th.cancelCall(s, agent, sid, body)"
   },
   {
    "name": "K16 id у двух вызовов: отменяется первый",
-   "file": "internal/mcpserver/http.go",
+   "file": "internal/mcpcore/http.go",
    "old": "len(list) == 1 {",
    "new": "len(list) >= 1 {"
   },
   {
    "name": "K17 законченный вызов остаётся в учёте: его id потом двусмыслен",
-   "file": "internal/mcpserver/http.go",
+   "file": "internal/mcpcore/http.go",
    "old": "func(p *pendingCall) bool { return p == c }",
    "new": "func(p *pendingCall) bool { return false }"
   },
   {
    "name": "K18 строковый id \"41\" отменяет запрос с числовым 41",
-   "file": "internal/mcpserver/http.go",
+   "file": "internal/mcpcore/http.go",
    "old": "\tif list := s.calls[callKey(sid, id)]; len(list) == 1 {",
    "new": "\tif list := s.calls[callKey(sid, json.RawMessage(strings.Trim(string(id), `\"`)))]; len(list) == 1 {"
   },
   {
    "name": "K19 вызов в очереди ждёт до конца, хотя от него отказались",
-   "file": "internal/mcpserver/http.go",
+   "file": "internal/mcpcore/http.go",
    "old": "\tcase <-ctx.Done():\n\t\t// Отказ, пока вызов ждал очереди: он и не начинался.\n\tcase <-h.drain:",
    "new": "\tcase <-h.drain:"
   },
   {
    "name": "K20 на отменённый вызов — 200, а не 202",
-   "file": "internal/mcpserver/http.go",
+   "file": "internal/mcpcore/http.go",
    "old": "\t\tw.WriteHeader(http.StatusAccepted)\n\t\treturn\n\t}\n\tstatus := statusOf(out, modern)",
    "new": "\t\tw.WriteHeader(http.StatusOK)\n\t\treturn\n\t}\n\tstatus := statusOf(out, modern)"
   },
   {
    "name": "K21 причина отмены от клиента — без предела длины",
-   "file": "internal/mcpserver/http.go",
+   "file": "internal/mcpcore/http.go",
    "old": "\tif len(s) > n {\n\t\ts = s[:n]\n\t}",
    "new": "\tif len(s) > n*1000 {\n\t\ts = s[:n]\n\t}"
   },
   {
    "name": "K22 отмена ищет вызов без сеанса: поздняя отмена одного окна снимает вызов другого (P-527)",
-   "file": "internal/mcpserver/http.go",
+   "file": "internal/mcpcore/http.go",
    "old": "func callKey(sid string, id json.RawMessage) string { return sid + \"\\n\" + string(id) }",
    "new": "func callKey(sid string, id json.RawMessage) string { return string(id) }"
   },
   {
    "name": "K23 initialize не выдаёт сеанс (P-527)",
-   "file": "internal/mcpserver/http.go",
+   "file": "internal/mcpcore/http.go",
    "old": "\tif msg.Method == \"initialize\" {\n\t\tw.Header().Set(\"Mcp-Session-Id\", newSessionID())",
    "new": "\tif msg.Method == \"initialize\" && false {\n\t\tw.Header().Set(\"Mcp-Session-Id\", newSessionID())"
   },
   {
    "name": "K24 у всех сеансов один id (P-527)",
-   "file": "internal/mcpserver/http.go",
+   "file": "internal/mcpcore/http.go",
    "old": "\treturn base64.RawURLEncoding.EncodeToString(b)\n}",
    "new": "\treturn \"s\"\n}"
   }

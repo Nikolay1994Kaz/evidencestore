@@ -17,7 +17,6 @@ package mcpserver
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -36,6 +35,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgrole"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
@@ -59,26 +59,15 @@ type canceler interface{ Cancel() error }
 // errTimeout — запрос агента шёл дольше предела.
 var errTimeout = errors.New("the statement timed out")
 
-// errCancelled — клиент отказался от вызова (HandleContext): оборвал
+// errCancelled — клиент отказался от вызова (mcpcore.ErrCancelled): оборвал
 // соединение или прислал notifications/cancelled. Вызов остановлен там, где
 // это ещё ничего не фиксирует, и ответа на него нет.
-var errCancelled = errors.New("the call was cancelled")
+var errCancelled = mcpcore.ErrCancelled
 
-// stopped — клиент отказался от вызова, который идёт; nil — нет (и у вызова
-// без HandleContext).
+// stopped — клиент отказался от вызова, который идёт (и как, mcpcore.Stopped);
+// nil — нет (и у вызова без HandleContext).
 func (s *Server) stopped() error {
-	if s.ctx == nil || s.ctx.Err() == nil {
-		return nil
-	}
-	return cancelledBy(s.ctx)
-}
-
-// cancelledBy — errCancelled и то, как клиент отказался (причина отмены ctx).
-func cancelledBy(ctx context.Context) error {
-	if why := context.Cause(ctx); why != nil && !errors.Is(why, context.Canceled) {
-		return fmt.Errorf("%w: %v", errCancelled, why)
-	}
-	return errCancelled
+	return mcpcore.Stopped(s.ctx)
 }
 
 // errNoReply — база не ответила на свой запрос сервера за ReplyTimeout:
@@ -361,7 +350,7 @@ func (s *Server) timed(run func() ([]pgwire.Result, error)) ([]pgwire.Result, er
 		case <-expired:
 			err = fmt.Errorf("%w: it ran longer than %s and was cancelled", errTimeout, limit)
 		case <-stop:
-			err = cancelledBy(ctx)
+			err = mcpcore.Stopped(ctx)
 		}
 		c, ok := db.(canceler)
 		if ok && c.Cancel() == nil {

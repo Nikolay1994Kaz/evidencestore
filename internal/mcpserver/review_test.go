@@ -328,13 +328,9 @@ func TestLostCommitOfAnUndoIsUnknown(t *testing.T) {
 
 // Сведения о клиенте — имя и версия, не длиннее 200 байт каждое: их шлёт
 // агент, и в 17 МБ они делали тревогу dropped вместо настоящей (R1, R2, T
-// заход 3).
+// заход 3). Сама обрезка — в ядре (mcpcore, TestClientInfoIsCut); здесь — до
+// квитанций.
 func TestClientInfoIsCut(t *testing.T) {
-	got := clientInfo(json.RawMessage(`{"name":"` + strings.Repeat("я", 5000) + `","version":"1","extra":"` + strings.Repeat("x", 9000) + `"}`))
-	var c map[string]string
-	if json.Unmarshal(got, &c) != nil || len(c["name"]) > 200 || !strings.HasPrefix(c["name"], "яя") || c["version"] != "1" || len(got) > 300 {
-		t.Fatalf("%d bytes: %.120s", len(got), got)
-	}
 	// И так — оба пути, которыми их шлёт клиент: рукопожатие и _meta запроса.
 	db := &fakeDB{}
 	s := serverOn(t, db, filepath.Join(t.TempDir(), "receipts.jsonl"), nil)
