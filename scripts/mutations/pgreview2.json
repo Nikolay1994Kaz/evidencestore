@@ -138,7 +138,7 @@
   {
    "name": "W24 длинный SQL отказа до базы — целиком",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "beforeDB := rc.Outcome == \"refused\" && rc.XID == \"\" && len(rc.SQL) > maxRefusedSQL",
+   "old": "beforeDB := (rc.Outcome == \"refused\" || rc.Cause == CauseRole) && rc.XID == \"\" && len(rc.SQL) > maxRefusedSQL",
    "new": "beforeDB := false"
   },
   {

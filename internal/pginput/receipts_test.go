@@ -360,6 +360,10 @@ func TestOutcomesRaiseAlertsOnce(t *testing.T) {
 		`{"outcome":"failed","cause":"timeout","timeout":"1m0s"}`,
 		`{"outcome":"escaped","cause":"escaped","xid":"751","tool":"execute"}`,
 		`{"outcome":"unknown","cause":"unknown","xid":"752","rows":3}`,
+		// Роль сервера не своя (P-522): тревога — по отметке сервера (раз в
+		// минуту), перевод строки из ошибки базы в неё не попадает.
+		`{"outcome":"failed","cause":"role","tool":"query","agent":"bot","error":"the role of the MCP server is not its own: esmcp_bot can call public.add_supplier(text,text)"}`,
+		`{"outcome":"failed","cause":"role","tool":"query","agent":"bot","alerted":true,"error":"the role of the MCP server is not its own: esmcp_bot can call public.add_supplier(text,text)\nchanged: 0 rows"}`,
 	} {
 		g.sign("esmcp.jsonl", outcome("a-1", b))
 	}
@@ -371,8 +375,9 @@ func TestOutcomesRaiseAlertsOnce(t *testing.T) {
 		"cancelled an action that ran longer than 1m0s",
 		"ended the MCP server's transaction 751 itself",
 		"broke during COMMIT of an action (transaction 752, 3 rows): it may be committed",
+		`refuses every call of agent "bot", reads too: the role of the MCP server is not its own: esmcp_bot can call public.add_supplier(text,text)\u000achanged: 0 rows. Nothing ran.`,
 	}
-	if len(g.alerts) != len(want) || g.kinds() != "refused,refused,refused,refused,escaped,commit-unknown" {
+	if len(g.alerts) != len(want) || g.kinds() != "refused,refused,refused,refused,escaped,commit-unknown,role-not-own" {
 		t.Fatalf("alerts %s", g.kinds())
 	}
 	for i, w := range want {

@@ -63,6 +63,7 @@ const (
 	KindRefused       = "refused"        // MCP-сервер остановил действие пределом строк
 	KindEscaped       = "escaped"        // SQL агента сам закрыл транзакцию MCP-сервера
 	KindUnknown       = "commit-unknown" // связь MCP-сервера с базой оборвалась на COMMIT: действие могло зафиксироваться
+	KindRoleNotOwn    = "role-not-own"   // роль MCP-сервера не своя: он отказывает агенту во всех вызовах
 	KindDBDown        = "db-down"        // нет связи с базой дольше порога
 	KindDBUp          = "db-up"          // связь с базой вернулась
 	KindGap           = "gap"            // записи потеряны: слот удалён, сдвинут или его журнал стёрт

@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,6 +49,7 @@ const (
 	CauseEscaped    = "escaped"     // SQL агента закрыл транзакцию сервера (COMMIT, ROLLBACK в тексте)
 	CauseUnknown    = "unknown"     // связь с базой оборвалась на COMMIT: действие могло зафиксироваться
 	CauseCancelled  = "cancelled"   // клиент отказался от вызова до COMMIT: откачено, тревоги нет
+	CauseRole       = "role"        // роль сервера не своя (checkRole): вызов не пошёл, и не пойдёт ни один, пока лишнее не уберут
 )
 
 // canceler — соединение, запрос по которому можно прервать с другого потока
@@ -123,8 +125,28 @@ func (s *Server) ask(db DB, sql string) ([]pgwire.Result, error) {
 	return res, err
 }
 
-// connect открывает соединение с базой, если его нет.
+// connect открывает соединение с базой, если его нет. Отказ по роли — в
+// журнал сервера, но не на каждый вызов: когда отказ начался или сменилась
+// его причина, и когда роль снова своя (P-522). Агенту отказ говорит каждый
+// вызов, людям — тревога сборщика по квитанции (refusedRole).
 func (s *Server) connect() error {
+	err := s.dial()
+	switch {
+	case errors.Is(err, ErrSharedRole):
+		if why := err.Error(); why != s.roleWhy {
+			s.roleWhy = why
+			s.log.Warn("the role of the MCP server is not its own: every call of the agent is refused until the extra rights are revoked",
+				"agent", s.cfg.Agent, "err", err)
+		}
+	case err == nil && s.roleWhy != "":
+		s.roleWhy = ""
+		s.log.Info("the role of the MCP server is its own again: the agent's calls go on", "agent", s.cfg.Agent)
+	}
+	return err
+}
+
+// dial открывает соединение с базой, если его нет, и проверяет роль.
+func (s *Server) dial() error {
 	if s.db != nil {
 		return nil
 	}
@@ -170,8 +192,9 @@ const RoleCheck = "/* evidencestore: the role of the MCP server */ "
 
 // CheckRole подключается и проверяет роль сервера (checkRole). esmcp зовёт
 // её при запуске, чтобы не начинать работу с чужой ролью; та же проверка
-// идёт на каждом новом соединении.
-func (s *Server) CheckRole() error { return s.connect() }
+// идёт на каждом новом соединении. В журнал она не пишет: отказ при запуске
+// esmcp говорит сам и выходит.
+func (s *Server) CheckRole() error { return s.dial() }
 
 // checkRole проверяет, что роль, которой сервер вошёл, — только его. SQL
 // агента идёт этой ролью, поэтому:
@@ -414,7 +437,7 @@ type ledger struct {
 	ino     uint64 // inode файла, который читался: другой по пути — ротация
 	tail    []byte // байты перед off: другие — файл переписан (copytruncate и дорос)
 	items   []spent
-	alerted time.Time // последний отказ за частоту, о котором людям ушла тревога
+	alerted map[string]time.Time // по причине (rate, role): последний отказ, о котором людям ушла тревога
 }
 
 // refresh дочитывает файл и забывает то, что старше keep.
@@ -729,13 +752,13 @@ func (l *ledger) settle(items []spent, it spent) bool {
 
 // count — идёт ли квитанция в счёт. Считаются действия этого агента — execute
 // и откаты undo_apply (откат меняет те же строки обратно, P-249), — кроме
-// отказанных за частоту: те в базу не ходили, и считать их — значит держать
-// агента под отказом, пока он пробует. Строки — у зафиксированных и у тех,
+// отказанных за частоту и по роли (P-522): те в базу не ходили, и считать их —
+// значит держать агента под отказом, пока он пробует. Строки — у зафиксированных и у тех,
 // чей COMMIT оборвался (unknown): они могли зафиксироваться, и раньше так
 // обходилось окно — агент своей ролью обрывал сеанс сервера, пока COMMIT ждёт
 // синхронную реплику, а база уже зафиксировала у себя (P-258).
 func (l *ledger) count(rc Receipt, at time.Time) (spent, bool) {
-	if rc.Agent != l.agent || (rc.Tool != "execute" && rc.Tool != "undo_apply") || rc.Cause == CauseRate {
+	if rc.Agent != l.agent || (rc.Tool != "execute" && rc.Tool != "undo_apply") || rc.Cause == CauseRate || rc.Cause == CauseRole {
 		return spent{}, false
 	}
 	it := spent{at: at}
@@ -745,19 +768,25 @@ func (l *ledger) count(rc Receipt, at time.Time) (spent, bool) {
 	return it, true
 }
 
-// note запоминает, когда об отказе за частоту последний раз ушла тревога.
+// note запоминает, когда об отказе за частоту или по роли последний раз ушла
+// тревога.
 func (l *ledger) note(rc Receipt, at time.Time) {
-	if rc.Agent == l.agent && rc.Cause == CauseRate && rc.Alerted && at.After(l.alerted) {
-		l.alerted = at
+	if rc.Agent != l.agent || !rc.Alerted || (rc.Cause != CauseRate && rc.Cause != CauseRole) || !at.After(l.alerted[rc.Cause]) {
+		return
 	}
+	if l.alerted == nil {
+		l.alerted = map[string]time.Time{}
+	}
+	l.alerted[rc.Cause] = at
 }
 
 // usage — сколько действий агент сделал за последнюю минуту, сколько строк
-// изменил за окно и когда об отказе за частоту последний раз ушла тревога.
+// изменил за окно и когда об отказе за частоту и по роли (по причине)
+// последний раз ушла тревога.
 //
 // self — действие, которое сейчас идёт: его намерение уже в файле, а строки
 // считает тот, кто спрашивает; пусто — действие ещё не начато.
-func (s *Server) usage(now time.Time, self string) (actions, rows int, alerted time.Time, err error) {
+func (s *Server) usage(now time.Time, self string) (actions, rows int, alerted map[string]time.Time, err error) {
 	var items []spent
 	if s.cfg.ReceiptsPath != "" {
 		if s.ledger == nil {
@@ -770,7 +799,7 @@ func (s *Server) usage(now time.Time, self string) (actions, rows int, alerted t
 		if err := s.ledger.refresh(now); err != nil {
 			return 0, 0, alerted, err
 		}
-		items, alerted = s.ledger.items, s.ledger.alerted
+		items, alerted = s.ledger.items, maps.Clone(s.ledger.alerted)
 	} else {
 		// Файла на чтение нет (тесты): счёт по памяти этого сеанса.
 		l := ledger{agent: s.cfg.Agent}
@@ -811,6 +840,31 @@ func (s *Server) markRefused(rc *Receipt, info map[string]any) bool {
 		rc.Info[k] = v
 	}
 	return s.cfg.ReceiptsPath != ""
+}
+
+// refusedRole — вызов не пошёл: роль сервера не своя (ErrSharedRole). Исход —
+// failed с причиной role; по квитанции сборщик поднимает тревогу людям — на
+// первый отказ и потом не чаще раза в минуту, как за частоту (throttle).
+// Раньше шлюз стоял молча: агенту — отказ на каждый вызов, людям — ничего, ни
+// в журнале сервера, ни тревогой (P-522).
+func (s *Server) refusedRole(rc *Receipt) {
+	rc.Outcome, rc.Cause = "failed", CauseRole
+	now := s.now()
+	// Квитанций не прочесть — тревога: лишняя лучше, чем ни одной.
+	if _, _, alerted, err := s.usage(now, ""); err != nil || now.Sub(alerted[CauseRole]) >= time.Minute {
+		rc.Alerted = s.markRefused(rc, nil)
+	}
+}
+
+// keepRefusedRole — квитанция вызова, который не пошёл по роли (refusedRole),
+// у чтения тоже: query и undo_preview квитанций не пишут, а тревога людям идёт
+// по квитанции, и агент, который только читает, иначе стоял бы без неё.
+func (s *Server) keepRefusedRole(rc Receipt, err error) {
+	rc.Error = err.Error()
+	s.refusedRole(&rc)
+	if werr := s.keep(rc); werr != nil {
+		s.log.Error("receipt not written", "action", rc.ActionID, "outcome", rc.Outcome, "err", werr)
+	}
 }
 
 // actionLock — замок на действие агента для всех его сеансов: flock на файле

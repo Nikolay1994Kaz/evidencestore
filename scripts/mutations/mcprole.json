@@ -1,0 +1,130 @@
+{
+ "packages": [
+  "./internal/mcpserver/",
+  "./internal/pginput/"
+ ],
+ "run": "^Test(RoleRefusal|CheckRole|RoleCheck|OutcomesRaiseAlertsOnce)",
+ "note": "Отказ по роли не молча (P-522, п. 69): строка в журнал esmcp при смене состояния, квитанция с причиной role у каждого вызова (и у чтения), тревога role-not-own раз в минуту, не в счёте частоты.",
+ "mutations": [
+  {
+   "name": "R1 журнал: строка на каждый отказ",
+   "file": "internal/mcpserver/limits.go",
+   "old": "if why := err.Error(); why != s.roleWhy {",
+   "new": "if why := err.Error(); true {"
+  },
+  {
+   "name": "R2 журнал: об отказе ни строки",
+   "file": "internal/mcpserver/limits.go",
+   "old": "if why := err.Error(); why != s.roleWhy {",
+   "new": "if why := err.Error(); why == \"\" {"
+  },
+  {
+   "name": "R3 журнал: что роль снова своя, не сказано",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\tcase err == nil && s.roleWhy != \"\":",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "R4 проверка при запуске пишет в журнал",
+   "file": "internal/mcpserver/limits.go",
+   "old": "func (s *Server) CheckRole() error { return s.dial() }",
+   "new": "func (s *Server) CheckRole() error { return s.connect() }"
+  },
+  {
+   "name": "R5 тревога на каждый отказ по роли",
+   "file": "internal/mcpserver/limits.go",
+   "old": "now.Sub(alerted[CauseRole]) >= time.Minute",
+   "new": "now.Sub(alerted[CauseRole]) >= 0"
+  },
+  {
+   "name": "R6 тревоги по роли нет никогда",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\t\trc.Alerted = s.markRefused(rc, nil)",
+   "new": "\t\ts.markRefused(rc, nil)"
+  },
+  {
+   "name": "R7 когда была тревога по роли, не помнится",
+   "file": "internal/mcpserver/limits.go",
+   "old": "(rc.Cause != CauseRate && rc.Cause != CauseRole)",
+   "new": "rc.Cause != CauseRate"
+  },
+  {
+   "name": "R8 у отказанного чтения квитанции нет",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "if errors.Is(err, ErrSharedRole) {\n\t\t\ts.keepRefusedRole(Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: \"query\",",
+   "new": "if false {\n\t\t\ts.keepRefusedRole(Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: \"query\","
+  },
+  {
+   "name": "R9 у отката, не пошедшего по роли, квитанции нет",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\t\ts.keepRefusedRole(rc, err)\n",
+   "new": ""
+  },
+  {
+   "name": "R10 у сверки отката — квитанция не того вызова",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "if !apply { // сверка — чтение",
+   "new": "if apply { // сверка — чтение"
+  },
+  {
+   "name": "R11 execute: причины role в квитанции нет",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "if errors.Is(err, ErrSharedRole) {\n\t\ts.refusedRole(&rc)\n\t}",
+   "new": "if false {\n\t\ts.refusedRole(&rc)\n\t}"
+  },
+  {
+   "name": "R12 агенту «откачено» вместо «не пошло»",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "if err != nil && rc.Cause == CauseRole {",
+   "new": "if false {"
+  },
+  {
+   "name": "R13 отказы по роли — в счёте частоты",
+   "file": "internal/mcpserver/limits.go",
+   "old": "|| rc.Cause == CauseRate || rc.Cause == CauseRole {",
+   "new": "|| rc.Cause == CauseRate {"
+  },
+  {
+   "name": "R14 длинный SQL отказа по роли — целиком",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "beforeDB := (rc.Outcome == \"refused\" || rc.Cause == CauseRole) && rc.XID == \"\"",
+   "new": "beforeDB := rc.Outcome == \"refused\" && rc.XID == \"\""
+  },
+  {
+   "name": "R15 отказ по роли без причины",
+   "file": "internal/mcpserver/limits.go",
+   "old": "rc.Outcome, rc.Cause = \"failed\", CauseRole",
+   "new": "rc.Outcome, rc.Cause = \"failed\", \"\""
+  },
+  {
+   "name": "C1 сборщик: тревога на каждый отказ по роли",
+   "file": "internal/pginput/receipts.go",
+   "old": "\t\tif !alerted {\n\t\t\treturn false, nil\n\t\t}\n\t\tkind = alert.KindRoleNotOwn",
+   "new": "\t\tkind = alert.KindRoleNotOwn"
+  },
+  {
+   "name": "C2 сборщик: ошибка в тревоге без экранирования",
+   "file": "internal/pginput/receipts.go",
+   "old": "act.Agent, alert.Field(why))",
+   "new": "act.Agent, why)"
+  },
+  {
+   "name": "C3 сборщик: вид refused вместо role-not-own",
+   "file": "internal/pginput/receipts.go",
+   "old": "\t\tkind = alert.KindRoleNotOwn",
+   "new": "\t\tkind = alert.KindRefused"
+  },
+  {
+   "name": "C4 сборщик: по роли тревоги нет",
+   "file": "internal/pginput/receipts.go",
+   "old": "\tcase cause == \"role\":",
+   "new": "\tcase cause == \"role\" && false:"
+  },
+  {
+   "name": "C5 сборщик: ошибка из квитанции не читается",
+   "file": "internal/pginput/receipts.go",
+   "old": "\t\tError      string `json:\"error\"`",
+   "new": "\t\tError      string `json:\"-\"`"
+  }
+ ]
+}

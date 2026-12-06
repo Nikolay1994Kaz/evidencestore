@@ -51,8 +51,8 @@
   {
    "name": "R7 тревога о частоте на каждый отказ",
    "file": "internal/pginput/receipts.go",
-   "old": "if !alerted {",
-   "new": "if false {"
+   "old": "if !alerted {\n\t\t\treturn false, nil // о частоте",
+   "new": "if false {\n\t\t\treturn false, nil // о частоте"
   },
   {
    "name": "R8 отмена по времени без тревоги",

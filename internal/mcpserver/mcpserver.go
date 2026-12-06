@@ -202,10 +202,11 @@ type Receipt struct {
 	Rows    int      `json:"rows,omitempty"` // изменений строк (считается, когда задан предел)
 	// Cause — почему действие остановлено сервером: row-limit, window-rows,
 	// rate (отказы), timeout (запрос отменён по времени), escaped или unknown
-	// (обрыв на COMMIT).
+	// (обрыв на COMMIT), role (роль сервера не своя: вызов не пошёл; такой
+	// исход пишет и чтение — query, undo_preview, P-522).
 	Cause string `json:"cause,omitempty"`
-	// Alerted — об этом отказе за частоту людям ушла тревога (об остальных в
-	// ту же минуту — нет).
+	// Alerted — об этом отказе за частоту или по роли людям ушла тревога (об
+	// остальных в ту же минуту — нет).
 	Alerted bool            `json:"alerted,omitempty"`
 	Error   string          `json:"error,omitempty"`
 	Undoes  string          `json:"undoes,omitempty"` // у отката: какое действие он возвращает
@@ -234,6 +235,9 @@ type Server struct {
 	// отказался (stopped). Server ведёт один вызов за раз, и контекст — этого
 	// вызова, а не сервера; вне вызова — nil.
 	ctx context.Context
+	// roleWhy — отказ по роли, о котором уже сказано в журнале сервера
+	// (connect); пусто — роль своя или ещё не проверялась.
+	roleWhy string
 }
 
 // New собирает сервер.
@@ -826,6 +830,13 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 	// начинает транзакцию действия (ownSettings), начинается и каждая
 	// транзакция сверки и отката (P-393).
 	if err := s.fresh(); err != nil {
+		if errors.Is(err, ErrSharedRole) {
+			if !apply { // сверка — чтение: своей квитанции у неё нет
+				rc = Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "undo_preview",
+					Reason: reason, Undoes: actionID, Client: s.client}
+			}
+			s.keepRefusedRole(rc, err)
+		}
 		return "", err
 	}
 	if s.cfg.Pooler {
@@ -1087,6 +1098,10 @@ func statements(sql string, list []string) ([]string, error) {
 
 func (s *Server) query(sql string) (string, error) {
 	if err := s.fresh(); err != nil {
+		if errors.Is(err, ErrSharedRole) {
+			s.keepRefusedRole(Receipt{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "query",
+				SQL: sql, Client: s.client}, err)
+		}
 		return "", err
 	}
 	if _, err := s.run("BEGIN TRANSACTION READ ONLY"); err != nil {
@@ -1162,6 +1177,9 @@ func (s *Server) execute(stmts []string, reason string) (string, error) {
 	if err == nil {
 		err = s.transaction(&rc, stmts)
 	}
+	if errors.Is(err, ErrSharedRole) {
+		s.refusedRole(&rc)
+	}
 	if err != nil {
 		rc.Error = err.Error()
 	}
@@ -1184,6 +1202,10 @@ func (s *Server) execute(stmts []string, reason string) (string, error) {
 	}
 	if err != nil && rc.Outcome == "refused" {
 		return "", fmt.Errorf("action %s was refused and rolled back, nothing changed: %w", rc.ActionID, err)
+	}
+	if err != nil && rc.Cause == CauseRole {
+		// Транзакции не было: роль проверяется до неё.
+		return "", fmt.Errorf("action %s did not run: %w", rc.ActionID, err)
 	}
 	if err != nil {
 		return "", fmt.Errorf("action %s failed and was rolled back: %w", rc.ActionID, err)
@@ -1212,7 +1234,7 @@ func (s *Server) throttle(rc *Receipt) error {
 	// Тревога людям — на первый отказ и потом не чаще раза в минуту: агент в
 	// цикле не должен завалить их сообщениями. В квитанциях — каждый отказ, и
 	// по ним же видно, когда тревога уже была: сеансов у агента много.
-	if now.Sub(alerted) >= time.Minute {
+	if now.Sub(alerted[CauseRate]) >= time.Minute {
 		// В квитанции «тревога ушла» — только если сборщик её увидит: файл
 		// квитанций есть.
 		rc.Alerted = s.markRefused(rc, map[string]any{"actions": actions, "limit": s.cfg.ActionsPerMinute})
@@ -1550,13 +1572,14 @@ func (s *Server) keep(rc Receipt) error {
 // Не влезает — текст SQL заменён его SHA-256 (целиком он в намерении), ошибка
 // укорочена.
 //
-// Отказ до базы (частота) — без намерения, ничего не изменил, в счёт не
-// идёт, а агент в цикле повторяет его сколько угодно раз: длинный текст SQL
-// в нём — тоже его SHA-256, иначе каждый отказ дописывал бы в файл квитанций
-// до мегабайта текста агента с fsync (R2-4 второго захода).
+// Отказ до базы (частота; роль сервера не своя, P-522) — без намерения,
+// ничего не изменил, в счёт не идёт, а агент в цикле повторяет его сколько
+// угодно раз: длинный текст SQL в нём — тоже его SHA-256, иначе каждый отказ
+// дописывал бы в файл квитанций до мегабайта текста агента с fsync (R2-4
+// второго захода).
 func outcomeBody(rc Receipt) json.RawMessage {
 	body := bodyOf(rc)
-	beforeDB := rc.Outcome == "refused" && rc.XID == "" && len(rc.SQL) > maxRefusedSQL
+	beforeDB := (rc.Outcome == "refused" || rc.Cause == CauseRole) && rc.XID == "" && len(rc.SQL) > maxRefusedSQL
 	if len(body) <= gateway.MaxReceiptLen-outcomeEnvelope && !beforeDB {
 		return body
 	}
