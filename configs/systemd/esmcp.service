@@ -1,0 +1,43 @@
+# MCP-сервер для ИИ-агентов в сетевом режиме (listen в настройках) как служба
+# systemd: /etc/systemd/system/esmcp.service. Клиенты MCP (Claude Code, Codex)
+# ходят к нему по HTTPS с токенами агентов; ключ шлюза, пароль роли сервера и
+# квитанции — только здесь, под пользователем esmcp (docs/postgres.md, Over the
+# network). Пути — как в configs/esmcp-network.example.json. Файл квитанций
+# читает сборщик: дайте его пользователю чтение каталога (группа).
+[Unit]
+Description=esmcp: MCP server for AI agents on PostgreSQL, over HTTPS
+Documentation=https://github.com/Nikolay1994Kaz/evidencestore
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+User=esmcp
+Group=esmcp
+ExecStart=/usr/local/bin/esmcp -config /etc/esmcp/esmcp.json
+# Пароль роли сервера: PGPASSWORD=… в /etc/esmcp/esmcp.env (root, 0600) или
+# password= в dsn настроек.
+EnvironmentFile=-/etc/esmcp/esmcp.env
+Restart=on-failure
+RestartSec=5s
+# Остановка ждёт действия, которые идут, чтобы они дописали исход: до
+# 2 × statement_timeout + reply_timeout + 30 с (при умолчаниях — около 4 мин).
+TimeoutStopSec=5min
+# Квитанции и голова цепочки: /var/lib/esmcp (receipts, head в настройках).
+StateDirectory=esmcp
+StateDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

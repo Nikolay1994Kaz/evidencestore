@@ -1,0 +1,178 @@
+{
+ "packages": [
+  "./internal/mcpserver/",
+  "./cmd/esmcp/"
+ ],
+ "run": "^Test(HTTP|Config|MakeToken)",
+ "note": "Сетевой режим esmcp (п. 67): токены, Origin, метод, предел тела, заголовки обеих эпох MCP, агенты одновременно и по одному, закрытие простоявших соединений, настройки.",
+ "mutations": [
+  {
+   "name": "H1 любой токен пускается: имя агента — пустое",
+   "file": "internal/mcpserver/http.go",
+   "old": "\treturn name, found == 1\n}",
+   "new": "\treturn name, found == 1 || true\n}"
+  },
+  {
+   "name": "H2 схема Authorization не сверяется: «Basic <токен>» пускается",
+   "file": "internal/mcpserver/http.go",
+   "old": "!ok || !strings.EqualFold(scheme, \"Bearer\") {",
+   "new": "!ok || (!strings.EqualFold(scheme, \"Bearer\") && false) {"
+  },
+  {
+   "name": "H3 Origin не проверяется: страница в браузере дотягивается до шлюза",
+   "file": "internal/mcpserver/http.go",
+   "old": "if o := r.Header.Get(\"Origin\"); o != \"\" && !slices.Contains(h.cfg.Origins, o) {",
+   "new": "if o := r.Header.Get(\"Origin\"); false && o != \"\" {"
+  },
+  {
+   "name": "H4 Origin сверяется по началу: https://tools.example.evil сходит за https://tools.example",
+   "file": "internal/mcpserver/http.go",
+   "old": "o != \"\" && !slices.Contains(h.cfg.Origins, o)",
+   "new": "o != \"\" && !slices.ContainsFunc(h.cfg.Origins, func(a string) bool { return strings.HasPrefix(o, a) })"
+  },
+  {
+   "name": "H5 метод не проверяется: GET и DELETE идут как POST",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tif r.Method != http.MethodPost {\n\t\t// GET",
+   "new": "\tif false {\n\t\t// GET"
+  },
+  {
+   "name": "H6 предел тела вчетверо больше",
+   "file": "internal/mcpserver/http.go",
+   "old": "http.MaxBytesReader(w, r.Body, maxHTTPBody)",
+   "new": "http.MaxBytesReader(w, r.Body, 4*maxHTTPBody)"
+  },
+  {
+   "name": "H7 современный запрос без MCP-Protocol-Version принимается",
+   "file": "internal/mcpserver/http.go",
+   "old": "\t\tcase !hasVersion:\n\t\t\treturn mismatch(\"the MCP-Protocol-Version header is missing\")",
+   "new": "\t\tcase false:\n\t\t\treturn mismatch(\"the MCP-Protocol-Version header is missing\")"
+  },
+  {
+   "name": "H8 MCP-Protocol-Version не сверяется с _meta",
+   "file": "internal/mcpserver/http.go",
+   "old": "\t\tcase version != body:",
+   "new": "\t\tcase false:"
+  },
+  {
+   "name": "H9 современный запрос без Mcp-Method принимается",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tcase modern && !hasMethod:",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "H10 Mcp-Method не сверяется с телом",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tcase hasMethod && method != msg.Method:",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "H11 современный tools/call без Mcp-Name принимается",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tcase modern && !hasName:",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "H12 Mcp-Name не сверяется с телом",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tcase name != want:",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "H13 Mcp-Name в Base64 не раскодируется",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tinner, ok := strings.CutPrefix(v, \"=?base64?\")\n\tif !ok {",
+   "new": "\tinner, ok := strings.CutPrefix(v, \"=?base64?\")\n\tif true || !ok {"
+  },
+  {
+   "name": "H14 прежняя ревизия с незнакомой версией в заголовке принимается",
+   "file": "internal/mcpserver/http.go",
+   "old": "\t\tcase !slices.Contains(legacyVersions, version):",
+   "new": "\t\tcase false:"
+  },
+  {
+   "name": "H15 заголовок версии 2026-07-28 при теле без _meta принимается",
+   "file": "internal/mcpserver/http.go",
+   "old": "\t\tcase version == modernVersion:",
+   "new": "\t\tcase false:"
+  },
+  {
+   "name": "H16 уведомление — как запрос: не 202",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tif len(msg.ID) == 0 || string(msg.ID) == \"null\" {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "H17 один сервер на всех агентов: агенты ждут друг друга, квитанции — на имя первого",
+   "file": "internal/mcpserver/http.go",
+   "old": "\ts := h.sessions[agent]\n\tif s == nil {\n\t\ts = &agentSession{turn: make(chan struct{}, 1), srv: h.cfg.Server(agent), calls: map[string][]*pendingCall{}}\n\t\th.sessions[agent] = s",
+   "new": "\ts := h.sessions[\"\"]\n\tif s == nil {\n\t\ts = &agentSession{turn: make(chan struct{}, 1), srv: h.cfg.Server(agent), calls: map[string][]*pendingCall{}}\n\t\th.sessions[\"\"] = s"
+  },
+  {
+   "name": "H18 вызовы одного агента — одновременно",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tcase s.turn <- struct{}{}:\n\t\tout = s.srv.HandleContext(ctx, body)\n\t\ts.used = h.now()\n\t\t<-s.turn",
+   "new": "\tdefault:\n\t\tout = s.srv.HandleContext(ctx, body)\n\t\ts.used = h.now()"
+  },
+  {
+   "name": "H19 соединение закрывается, не простояв idle_close",
+   "file": "internal/mcpserver/http.go",
+   "old": "\t\tif s.srv.db != nil && now.Sub(s.used) >= h.cfg.IdleClose {",
+   "new": "\t\tif s.srv.db != nil && (now.Sub(s.used) >= h.cfg.IdleClose || true) {"
+  },
+  {
+   "name": "H20 idle_close 0 закрывает соединения",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tif h.cfg.IdleClose <= 0 {\n\t\treturn\n\t}\n\th.mu.Lock()\n\tlist",
+   "new": "\th.mu.Lock()\n\tlist"
+  },
+  {
+   "name": "H21 неизвестный метод ревизии 2026-07-28 — 200, а не 404",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tcase -32601:\n\t\tif modern {\n\t\t\treturn http.StatusNotFound\n\t\t}",
+   "new": "\tcase -32601:"
+  },
+  {
+   "name": "H22 незнакомая версия — 200, а не 400",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tcase -32700, -32022, HeaderMismatch:",
+   "new": "\tcase -32700, HeaderMismatch:"
+  },
+  {
+   "name": "H23 после Close вызовы идут дальше",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tif h.closed {\n\t\treturn nil\n\t}",
+   "new": ""
+  },
+  {
+   "name": "C1 вне адреса петли — без TLS",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tcase c.TLSCert == \"\" && !loopback(host):",
+   "new": "\tcase c.TLSCert == \"\" && !loopback(host) && false:"
+  },
+  {
+   "name": "C2 один токен у двух агентов",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tif seen[string(h)] {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "C3 хэш пустого токена в настройках принимается",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tif empty := sha256.Sum256(nil); string(h) == string(empty[:]) {",
+   "new": "\t\tif empty := sha256.Sum256(nil); false && string(h) == string(empty[:]) {"
+  },
+  {
+   "name": "C4 agent stdio в сетевом режиме молча не действует",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tif c.Agent != \"\" {\n\t\terrs = append(errs, errors.New(\"agent is for stdio",
+   "new": "\tif false {\n\t\terrs = append(errs, errors.New(\"agent is for stdio"
+  },
+  {
+   "name": "C5 поля сетевого режима без listen молча не действуют",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tif c.TLSCert != \"\" || c.TLSKey != \"\" || len(c.Agents) > 0 || len(c.AllowedOrigins) > 0 || c.IdleClose != nil {",
+   "new": "\t\tif false {"
+  }
+ ]
+}

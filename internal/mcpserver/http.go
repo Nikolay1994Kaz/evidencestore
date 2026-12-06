@@ -1,0 +1,540 @@
+package mcpserver
+
+// Сетевой режим (DECISIONS, п. 67): MCP по HTTPS, транспорт Streamable HTTP.
+//
+// По stdio клиент MCP (Claude Code, Codex) запускает esmcp сам, у себя: на ПК
+// сотрудника, рядом с агентом, с ключом шлюза и паролем роли сервера там же,
+// где агент держит шелл. В сетевом режиме esmcp — одна служба на сервере
+// рядом с базой, под своим пользователем: клиент ходит к ней по адресу с
+// токеном, а ключ, пароль и файл квитанций до агента не доходят.
+//
+// Кто пришёл, говорит токен (Authorization: Bearer): у каждого агента свой, в
+// настройках — его SHA-256. Имя агента — из записи токена, а не со слов
+// клиента: оно идёт в квитанции и в счёт пределов. На агента — свой Server с
+// тем же, что у stdio (транзакция, намерение и исход, пределы, откат), и его
+// вызовы идут по одному: Server не для одновременных вызовов. Агенты между
+// собой — одновременно, у каждого своё соединение с базой; простоявшее
+// IdleClose закрывается.
+//
+// Две эпохи протокола, как и по stdio. Ревизия 2026-07-28 — без сеансов:
+// версия — в _meta каждого запроса, а в заголовках — её копия
+// (MCP-Protocol-Version), метод (Mcp-Method) и имя инструмента (Mcp-Name);
+// заголовок, который расходится с телом или отсутствует, — 400 с ошибкой
+// -32020 (HeaderMismatch): по заголовкам может решать посредник, а исполняет
+// сервер тело. Прежние ревизии (2025-03-26 … 2025-11-25) — с initialize:
+// сеанс сервер не заводит (Mcp-Session-Id не шлёт), а версию из
+// MCP-Protocol-Version, если она есть, сверяет со своими. Ответ — один JSON,
+// без потока SSE: уведомлений по ходу вызова сервер не шлёт. GET и DELETE —
+// 405: потока для сообщений сервера у него нет.
+//
+// Отмена (п. 68). Клиент, которому ответ больше не нужен, — обрывает
+// соединение (ревизия 2026-07-28: только так, и сервер обязан считать обрыв
+// отменой) или шлёт notifications/cancelled с id запроса (прежние ревизии:
+// так делают TypeScript SDK 1.x — клиент MCP в Claude Code — и Python mcp, а
+// соединение держат).
+// Вызов, который ждёт очереди агента, уходит из неё, не начавшись; идущий
+// останавливается до COMMIT (HandleContext). Ответа на отменённый вызов нет:
+// клиенту, который держит соединение, — 202 без тела. Прежние ревизии
+// советуют обрыв отменой не считать — ради возобновления потока, которого у
+// сервера нет: ответ после обрыва до клиента не дойдёт никак, а действие, о
+// котором агент не узнал, он повторит.
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// HTTPAgent — агент сетевого режима: имя (в квитанциях и в счёте пределов) и
+// SHA-256 его токена.
+type HTTPAgent struct {
+	Name  string
+	Token [sha256.Size]byte
+}
+
+// HTTPConfig — настройки сетевого режима.
+type HTTPConfig struct {
+	Agents []HTTPAgent
+	// Origins — значения заголовка Origin, с которыми запрос принимается.
+	// Клиенты-программы его не шлют; шлёт браузер. Пусто — запрос с Origin
+	// отвергается (403): страница в браузере сотрудника не дотянется до
+	// шлюза через его сеть (DNS rebinding; спецификация MCP требует проверки).
+	Origins []string
+	// IdleClose — соединение агента с базой, простоявшее дольше без вызовов,
+	// закрывается: агентов много, соединений у базы мало, а сеанс, в котором
+	// SQL агента оставил рекомендательный замок, не держит его часами. 0 — не
+	// закрывать.
+	IdleClose time.Duration
+	// Server даёт сервер одного агента: настройки — как у stdio, Agent = agent.
+	Server func(agent string) *Server
+	Log    *slog.Logger
+}
+
+// MCPPath — адрес точки MCP на сервере.
+const MCPPath = "/mcp"
+
+// maxHTTPBody — предел тела запроса. Квитанция намерения с текстом SQL и так
+// не больше мегабайта (gateway.MaxReceiptLen); тело больше — 413, не читая.
+const maxHTTPBody = 4 << 20
+
+// HTTP — обработчик сетевого режима.
+type HTTP struct {
+	cfg HTTPConfig
+	log *slog.Logger
+	now func() time.Time
+
+	mu       sync.Mutex
+	sessions map[string]*agentSession
+	closed   bool
+}
+
+// agentSession — сервер одного агента и его вызовы по одному.
+type agentSession struct {
+	// turn — очередь вызовов агента: занят — вызов идёт. Канал, а не мьютекс:
+	// вызов, от которого клиент отказался, пока ждал, уходит из очереди.
+	turn chan struct{}
+	srv  *Server
+	used time.Time // конец последнего вызова (под turn)
+
+	mu    sync.Mutex
+	calls map[string][]*pendingCall // id запроса (как в JSON) → его ждущие и идущий вызовы
+}
+
+// pendingCall — вызов агента, ждущий или идущий: его отменяет
+// notifications/cancelled.
+type pendingCall struct{ cancel context.CancelCauseFunc }
+
+// errClientGone — клиент оборвал соединение, не дождавшись ответа.
+var errClientGone = errors.New("the client closed the connection")
+
+// NewHTTP собирает обработчик.
+func NewHTTP(cfg HTTPConfig) *HTTP {
+	log := cfg.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &HTTP{cfg: cfg, log: log, now: time.Now, sessions: map[string]*agentSession{}}
+}
+
+// HeaderMismatch — код ошибки JSON-RPC ревизии 2026-07-28: заголовки HTTP
+// расходятся с телом или нужного нет.
+const HeaderMismatch = -32020
+
+func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/healthz":
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, "ok\n")
+		return
+	case MCPPath:
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	// Origin — раньше всего, даже раньше метода: страница в браузере не
+	// должна узнать о сервере и того, какие методы он берёт.
+	if o := r.Header.Get("Origin"); o != "" && !slices.Contains(h.cfg.Origins, o) {
+		h.log.Warn("a request with a foreign Origin was refused", "origin", o, "peer", r.RemoteAddr)
+		writeRPC(w, http.StatusForbidden, reply(nil, nil, &rpcError{Code: -32600, Message: "forbidden: the Origin of this request is not allowed"}))
+		return
+	}
+	if r.Method != http.MethodPost {
+		// GET — поток для сообщений сервера, DELETE — конец сеанса: ни того,
+		// ни другого у сервера нет.
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "method not allowed: send each JSON-RPC message as a POST", http.StatusMethodNotAllowed)
+		return
+	}
+	agent, ok := h.agentOf(r.Header.Get("Authorization"))
+	if !ok {
+		h.log.Warn("a request without a valid token was refused", "peer", r.RemoteAddr)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="esmcp"`)
+		writeRPC(w, http.StatusUnauthorized, reply(nil, nil, &rpcError{Code: -32600, Message: "unauthorized: the Authorization header must carry the token of an agent of this server (Bearer)"}))
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxHTTPBody))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeRPC(w, http.StatusRequestEntityTooLarge, reply(nil, nil, &rpcError{Code: -32600, Message: "the request is larger than the server takes"}))
+			return
+		}
+		writeRPC(w, http.StatusBadRequest, reply(nil, nil, &rpcError{Code: -32700, Message: "the request body could not be read"}))
+		return
+	}
+	msg, modern, perr := envelopeOf(body)
+	if perr != nil {
+		writeRPC(w, http.StatusBadRequest, reply(msg.ID, nil, perr))
+		return
+	}
+	if herr := checkHeaders(r.Header, msg, modern); herr != nil {
+		writeRPC(w, http.StatusBadRequest, reply(msg.ID, nil, herr))
+		return
+	}
+	if len(msg.ID) == 0 || string(msg.ID) == "null" {
+		// Уведомление (notifications/initialized, notifications/cancelled
+		// прежних ревизий): ответа нет.
+		if msg.Method == "notifications/cancelled" {
+			h.cancelCall(agent, body)
+		}
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	s := h.session(agent)
+	if s == nil {
+		writeRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: "the server is shutting down"}))
+		return
+	}
+	// Вызов отменяют обрыв соединения и notifications/cancelled с его id.
+	// Свой контекст, а не r.Context(): у отмены — причина, она идёт в
+	// квитанцию.
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	stop := context.AfterFunc(r.Context(), func() { cancel(errClientGone) })
+	defer stop()
+	defer s.track(msg.ID, cancel)()
+	start := h.now()
+	var out []byte
+	select {
+	case s.turn <- struct{}{}:
+		out = s.srv.HandleContext(ctx, body)
+		s.used = h.now()
+		<-s.turn
+	case <-ctx.Done():
+		// Отказ, пока вызов ждал очереди: он и не начинался.
+	}
+	if out == nil {
+		h.log.Info("call cancelled", "agent", agent, "method", msg.Method, "tool", msg.Params.Name, "why", context.Cause(ctx),
+			"ms", h.now().Sub(start).Milliseconds(), "peer", r.RemoteAddr)
+		// На отменённый вызов не отвечают; 202 без тела — клиенту, который
+		// прислал notifications/cancelled и ждёт на этом соединении.
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	status := statusOf(out, modern)
+	if msg.Method == "tools/call" {
+		h.log.Info("call", "agent", agent, "tool", msg.Params.Name, "status", status, "ms", h.now().Sub(start).Milliseconds(), "peer", r.RemoteAddr)
+	}
+	writeRPC(w, status, out)
+}
+
+// agentOf — агент по заголовку Authorization: Bearer <токен>. Сверяются все
+// записи, без раннего выхода: время ответа не говорит, близок ли токен к
+// чьему-то.
+func (h *HTTP) agentOf(header string) (string, bool) {
+	// Заголовок без пробелов по краям, и пробел в нём есть: после него —
+	// хотя бы один знак, токен не пустой.
+	scheme, token, ok := strings.Cut(strings.TrimSpace(header), " ")
+	token = strings.TrimSpace(token)
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(token))
+	name, found := "", 0
+	for _, a := range h.cfg.Agents {
+		if subtle.ConstantTimeCompare(sum[:], a.Token[:]) == 1 {
+			name, found = a.Name, 1
+		}
+	}
+	return name, found == 1
+}
+
+// session — сервер агента; заводится при его первом вызове. nil — обработчик
+// закрыт (Close).
+func (h *HTTP) session(agent string) *agentSession {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return nil
+	}
+	s := h.sessions[agent]
+	if s == nil {
+		s = &agentSession{turn: make(chan struct{}, 1), srv: h.cfg.Server(agent), calls: map[string][]*pendingCall{}}
+		h.sessions[agent] = s
+	}
+	return s
+}
+
+// track записывает вызов агента с этим id — ждущий очереди или идущий, —
+// чтобы его нашёл notifications/cancelled; отдаёт, чем его вычеркнуть.
+func (s *agentSession) track(id json.RawMessage, cancel context.CancelCauseFunc) (untrack func()) {
+	key, c := string(id), &pendingCall{cancel: cancel}
+	s.mu.Lock()
+	s.calls[key] = append(s.calls[key], c)
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if left := slices.DeleteFunc(s.calls[key], func(p *pendingCall) bool { return p == c }); len(left) > 0 {
+			s.calls[key] = left
+		} else {
+			delete(s.calls, key)
+		}
+	}
+}
+
+// cancelCall — notifications/cancelled: клиент отказался от своего запроса
+// requestId. Отменяется вызов этого агента с этим id, ждущий или идущий. Id,
+// которого у агента нет или который у него сейчас не один (два клиента с
+// одним токеном), уведомление не трогает: MCP разрешает его пропустить, а
+// отменить чужой вызов хуже, чем не отменить свой.
+func (h *HTTP) cancelCall(agent string, body []byte) {
+	var n struct {
+		Params struct {
+			RequestID json.RawMessage `json:"requestId"`
+			Reason    string          `json:"reason"`
+		} `json:"params"`
+	}
+	json.Unmarshal(body, &n)
+	id := n.Params.RequestID
+	if len(id) == 0 || string(id) == "null" {
+		return
+	}
+	h.mu.Lock()
+	s := h.sessions[agent]
+	h.mu.Unlock()
+	var c *pendingCall
+	if s != nil {
+		s.mu.Lock()
+		if list := s.calls[string(id)]; len(list) == 1 {
+			c = list[0]
+		}
+		s.mu.Unlock()
+	}
+	if c == nil {
+		h.log.Info("a cancellation for no single call of the agent was ignored", "agent", agent, "request", quote(string(id)))
+		return
+	}
+	why := "the client sent notifications/cancelled"
+	if r := cutText(n.Params.Reason, 200); r != "" {
+		why += " (" + r + ")"
+	}
+	c.cancel(errors.New(why))
+}
+
+// cutText — s не длиннее n байт и без битых знаков UTF-8: причину отмены
+// пишет клиент, а она идёт в журнал и квитанцию.
+func cutText(s string, n int) string {
+	if len(s) > n {
+		s = s[:n]
+	}
+	return strings.ToValidUTF8(s, "")
+}
+
+// CloseIdle закрывает соединения с базой агентов, у которых не было вызовов
+// дольше IdleClose; агент, чей вызов идёт, не трогается. Следующий вызов
+// откроет новое — и снова проверит роль.
+func (h *HTTP) CloseIdle() {
+	if h.cfg.IdleClose <= 0 {
+		return
+	}
+	h.mu.Lock()
+	list := make([]*agentSession, 0, len(h.sessions))
+	for _, s := range h.sessions {
+		list = append(list, s)
+	}
+	h.mu.Unlock()
+	now := h.now()
+	for _, s := range list {
+		select {
+		case s.turn <- struct{}{}:
+		default:
+			continue // вызов идёт
+		}
+		if s.srv.db != nil && now.Sub(s.used) >= h.cfg.IdleClose {
+			s.srv.Close()
+		}
+		<-s.turn
+	}
+}
+
+// Close закрывает соединения всех агентов, дождавшись их вызовов; новые
+// вызовы получают 503.
+func (h *HTTP) Close() {
+	h.mu.Lock()
+	h.closed = true
+	list := make([]*agentSession, 0, len(h.sessions))
+	for _, s := range h.sessions {
+		list = append(list, s)
+	}
+	h.mu.Unlock()
+	for _, s := range list {
+		s.turn <- struct{}{}
+		s.srv.Close()
+		<-s.turn
+	}
+}
+
+// envelope — то в сообщении, что сверяется с заголовками.
+type envelope struct {
+	ID     json.RawMessage
+	Method string
+	Params struct {
+		Name string                     `json:"name"`
+		URI  string                     `json:"uri"`
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+}
+
+// envelopeOf разбирает сообщение. modern — версия протокола в _meta (ревизия
+// 2026-07-28); её значение сверяется с заголовком, а знает ли её сервер,
+// решает Handle (-32022).
+func envelopeOf(body []byte) (msg envelope, modern bool, err *rpcError) {
+	var top struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Method  string          `json:"method"`
+		Params  json.RawMessage `json:"params"`
+	}
+	if json.Unmarshal(body, &top) != nil || top.JSONRPC != "2.0" || top.Method == "" {
+		return msg, false, &rpcError{Code: -32700, Message: "parse error: the body must be one JSON-RPC 2.0 request or notification"}
+	}
+	msg.ID, msg.Method = top.ID, top.Method
+	json.Unmarshal(top.Params, &msg.Params) // params не объект — сверять нечего, решит Handle
+	_, modern = msg.Params.Meta[metaVersion]
+	return msg, modern, nil
+}
+
+// checkHeaders сверяет заголовки HTTP с телом (спецификация 2026-07-28,
+// «Server Validation»). Современному запросу заголовки обязательны; прежнему
+// — нет, но присланные тоже должны сходиться с телом: на них мог решать
+// посредник.
+func checkHeaders(hdr http.Header, msg envelope, modern bool) *rpcError {
+	mismatch := func(what string) *rpcError {
+		return &rpcError{Code: HeaderMismatch, Message: "Header mismatch: " + what}
+	}
+	version, hasVersion := headerValue(hdr, "MCP-Protocol-Version")
+	if modern {
+		var body string
+		json.Unmarshal(msg.Params.Meta[metaVersion], &body)
+		switch {
+		case !hasVersion:
+			return mismatch("the MCP-Protocol-Version header is missing")
+		case version != body:
+			return mismatch("MCP-Protocol-Version " + quote(version) + " does not match the protocol version in _meta " + quote(body))
+		}
+	} else if hasVersion && msg.Method != "initialize" {
+		// Прежняя ревизия: версию в заголовке клиент шлёт после initialize — на
+		// нём самом версию решает тело.
+		switch {
+		case version == modernVersion:
+			return mismatch("MCP-Protocol-Version " + modernVersion + " needs the protocol version in the request's _meta")
+		case !slices.Contains(legacyVersions, version):
+			return &rpcError{Code: -32022, Message: "Unsupported protocol version",
+				Data: map[string]any{"supported": append([]string{modernVersion}, legacyVersions...), "requested": version}}
+		}
+	}
+	method, hasMethod := headerValue(hdr, "Mcp-Method")
+	switch {
+	case modern && !hasMethod:
+		return mismatch("the Mcp-Method header is missing")
+	case hasMethod && method != msg.Method:
+		return mismatch("Mcp-Method " + quote(method) + " does not match the method " + quote(msg.Method))
+	}
+	var want string
+	switch msg.Method {
+	case "tools/call", "prompts/get":
+		want = msg.Params.Name
+	case "resources/read":
+		want = msg.Params.URI
+	default:
+		return nil
+	}
+	raw, hasName := headerValue(hdr, "Mcp-Name")
+	switch {
+	case modern && !hasName:
+		return mismatch("the Mcp-Name header is missing")
+	case !hasName:
+		return nil
+	}
+	name, ok := decodeHeader(raw)
+	switch {
+	case !ok:
+		return mismatch("the Mcp-Name header is not valid Base64 inside =?base64?…?=")
+	case name != want:
+		return mismatch("Mcp-Name " + quote(name) + " does not match " + quote(want))
+	}
+	return nil
+}
+
+// headerValue — значение заголовка, если он есть (единственный).
+func headerValue(hdr http.Header, name string) (string, bool) {
+	v := hdr.Values(name)
+	if len(v) == 0 {
+		return "", false
+	}
+	return strings.TrimSpace(v[0]), true
+}
+
+// decodeHeader снимает кодировку значения заголовка «=?base64?…?=»: так клиент
+// шлёт имя, которое не уложить в ASCII заголовка.
+func decodeHeader(v string) (string, bool) {
+	inner, ok := strings.CutPrefix(v, "=?base64?")
+	if !ok {
+		return v, true
+	}
+	inner, ok = strings.CutSuffix(inner, "?=")
+	if !ok {
+		return "", false
+	}
+	b, err := base64.StdEncoding.DecodeString(inner)
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}
+
+func quote(s string) string {
+	if len(s) > 200 {
+		s = s[:200] + "…"
+	}
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// statusOf — код HTTP ответа сервера. Ошибки разбора, версии и заголовков —
+// 400, неизвестный метод в современной ревизии — 404 (у прежних — 200 с
+// ошибкой JSON-RPC, как их клиенты и ждут); прочие ошибки JSON-RPC, ошибки
+// инструментов и результаты — 200.
+func statusOf(out []byte, modern bool) int {
+	var m struct {
+		Error *struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(out, &m) != nil || m.Error == nil {
+		return http.StatusOK
+	}
+	switch m.Error.Code {
+	case -32700, -32022, HeaderMismatch:
+		return http.StatusBadRequest
+	case -32601:
+		if modern {
+			return http.StatusNotFound
+		}
+	}
+	return http.StatusOK
+}
+
+// writeRPC отдаёт сообщение JSON-RPC.
+func writeRPC(w http.ResponseWriter, status int, msg []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	w.Write(append(msg, '\n'))
+}

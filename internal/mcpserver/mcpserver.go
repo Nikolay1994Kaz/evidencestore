@@ -28,15 +28,24 @@
 // SQL агента сменил на весь сеанс (set_config(…, false), рекомендательные
 // замки), до следующего вызова не доживает.
 //
-// ПРОТОКОЛ. JSON-RPC 2.0 по stdio, сообщение на строку. Сервер двух эпох
+// ПРОТОКОЛ. JSON-RPC 2.0 по stdio, сообщение на строку; по сети — тот же
+// Handle под транспортом Streamable HTTP (http.go, п. 67). Сервер двух эпох
 // (спецификация MCP, «Versioning and Compatibility»): запрос с версией в _meta
 // обслуживается без состояния по ревизии 2026-07-28 (server/discover,
 // resultType, ошибка -32022 на чужую версию); запрос initialize включает
 // прежний порядок с рукопожатием (ревизии 2024-11-05 … 2025-11-25).
+//
+// ОТМЕНА (п. 68). Клиент сетевого режима отказывается от вызова, оборвав
+// соединение или прислав notifications/cancelled (HandleContext): запрос
+// агента отменяется в базе так же, как по таймауту (timed), транзакция
+// откатывается, в квитанции исхода — cancelled, ответа нет. Отказ действует
+// до COMMIT действия: посланный COMMIT идёт до конца. По stdio вызов идёт до
+// конца, как прежде.
 package mcpserver
 
 import (
 	"bufio"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -221,6 +230,10 @@ type Server struct {
 	// cancelGrace — сколько после просьбы об отмене запроса агента ждать
 	// ответа базы, прежде чем закрыть соединение (timed).
 	cancelGrace time.Duration
+	// ctx — вызов, который идёт (HandleContext): отменён — клиент от него
+	// отказался (stopped). Server ведёт один вызов за раз, и контекст — этого
+	// вызова, а не сервера; вне вызова — nil.
+	ctx context.Context
 }
 
 // New собирает сервер.
@@ -251,6 +264,9 @@ type rpcError struct {
 	Data    any    `json:"data,omitempty"`
 }
 
+// noAnswer — от dispatch: вызов отменён клиентом (errCancelled), ответа нет.
+var noAnswer = &rpcError{}
+
 // Serve читает запросы из in и пишет ответы в out, пока in не закроют:
 // закрытый ввод — сигнал клиента завершаться.
 func (s *Server) Serve(in io.Reader, out io.Writer) error {
@@ -274,7 +290,16 @@ func (s *Server) Serve(in io.Reader, out io.Writer) error {
 }
 
 // Handle отвечает на одно сообщение. nil — отвечать нечего (уведомление).
-func (s *Server) Handle(line []byte) []byte {
+func (s *Server) Handle(line []byte) []byte { return s.HandleContext(context.Background(), line) }
+
+// HandleContext — Handle для вызова, от которого клиент может отказаться
+// (сетевой режим, http.go): ctx отменён — вызов останавливается там, где это
+// ещё ничего не фиксирует, — до COMMIT действия, — и ответа нет (nil): на
+// отменённый запрос MCP не отвечает. Отказ пришёл позже — вызов идёт до конца
+// и отвечает как обычно: действие зафиксировано, и сказать надо правду.
+func (s *Server) HandleContext(ctx context.Context, line []byte) []byte {
+	s.ctx = ctx
+	defer func() { s.ctx = nil }()
 	var req request
 	if err := json.Unmarshal(line, &req); err != nil || req.JSONRPC != "2.0" || req.Method == "" {
 		return reply(nil, nil, &rpcError{Code: -32700, Message: "parse error: expected one JSON-RPC 2.0 message per line"})
@@ -300,6 +325,9 @@ func (s *Server) Handle(line []byte) []byte {
 		}
 	}
 	result, rerr := s.dispatch(req, modern)
+	if rerr == noAnswer {
+		return nil
+	}
 	if rerr != nil {
 		return reply(req.ID, nil, rerr)
 	}
@@ -373,6 +401,10 @@ func (s *Server) dispatch(req request, modern bool) (map[string]any, *rpcError) 
 			return nil, &rpcError{Code: -32602, Message: "tools/call: params need a tool name"}
 		}
 		text, err := s.call(p.Name, p.Arguments)
+		if errors.Is(err, errCancelled) {
+			// Клиент отказался от вызова, и вызов остановлен: ответ ему не нужен.
+			return nil, noAnswer
+		}
 		var unknown errUnknownTool
 		if errors.As(err, &unknown) {
 			return nil, &rpcError{Code: -32602, Message: err.Error()}
@@ -497,6 +529,9 @@ func (s *Server) call(name string, args json.RawMessage) (string, error) {
 	// (dropped) вместо настоящей (T, заходы 1 и 2).
 	if len(a.Reason) > maxReason {
 		return "", fmt.Errorf("the reason is %d bytes, and at most %d are taken: say it in a sentence", len(a.Reason), maxReason)
+	}
+	if err := s.stopped(); err != nil {
+		return "", err // клиент отказался, пока вызов ждал очереди
 	}
 	switch name {
 	case "query":
@@ -858,6 +893,11 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 		}
 		return nil
 	})
+	// Клиент отказался, пока шла сверка: отката не было. Начатый откат (Apply)
+	// идёт до конца — его шаги отказ не прерывает.
+	if err := s.stopped(); err != nil {
+		return "", fmt.Errorf("the undo of action %s did not run: %w", actionID, err)
+	}
 	// Откат — тоже действие: его намерение несёт и номер действия, и что он
 	// возвращает, и транзакцию отката — до её изменений.
 	applied, err := plan.Apply(undoDB{s}, func(xid, xid8, started, timeline string) error {
@@ -1108,6 +1148,11 @@ func (s *Server) execute(stmts []string, reason string) (string, error) {
 		return "", fmt.Errorf("action %s did not run: %w", rc.ActionID, err)
 	}
 	defer unlock()
+	if err := s.stopped(); err != nil {
+		// Клиент отказался, пока вызов ждал замка: действия не было, и
+		// квитанции тоже.
+		return "", fmt.Errorf("action %s did not run: %w", rc.ActionID, err)
+	}
 	// Время — после замка: частота считается по нему. Раньше оно ставилось до
 	// ожидания, а ждать можно дольше минуты (до statement_timeout + 15 с), и
 	// действия, прождавшие в очереди за долгим, были записаны в прошлое — счёт
@@ -1248,6 +1293,13 @@ func (s *Server) transaction(rc *Receipt, stmts []string) error {
 		s.markRefused(rc, map[string]any{"timeout": s.cfg.StatementTimeout.String()})
 		return err
 	}
+	if errors.Is(err, errCancelled) {
+		// Клиент отказался от вызова: соединение закрыто, и транзакция
+		// откатилась с ним (или SQL агента в базу не уходил — тогда ROLLBACK).
+		// Тревоги нет: отказался сам агент или его клиент.
+		rc.Cause = CauseCancelled
+		return fail(err)
+	}
 	// Транзакция всё ещё та, что открыл сервер? COMMIT или ROLLBACK в тексте
 	// агента закрывают её, не спрашивая сервера, а всё, что идёт в тексте
 	// после них, база исполняет само по себе: без намерения шлюза, мимо
@@ -1294,6 +1346,13 @@ func (s *Server) transaction(rc *Receipt, stmts []string) error {
 						rows, before+rows, s.cfg.Window, s.cfg.WindowRows))
 			}
 		}
+	}
+	// Клиент отказался от вызова: о действии агент не узнает и повторит его —
+	// не фиксировать. Это последнее место, где отказ что-то меняет: COMMIT,
+	// уже посланный, идёт до конца, и ответ — каким вышел исход.
+	if err := s.stopped(); err != nil {
+		rc.Cause = CauseCancelled
+		return fail(err)
 	}
 	if _, err := s.run("COMMIT"); err != nil {
 		var pg *pgwire.PgError

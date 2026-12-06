@@ -28,6 +28,9 @@ type slowDB struct {
 	// не закрыв соединений. exact — висит только запрос, равный slow целиком
 	// (COMMIT есть и в тексте проверки роли).
 	deaf, exact bool
+	// in — сюда сообщается, что медленный запрос пришёл и висит (nil — не
+	// сообщать).
+	in chan struct{}
 
 	mu               sync.Mutex
 	cancels, closes  int
@@ -51,6 +54,9 @@ func (d *slowDB) hang() ([]pgwire.Result, error) {
 	d.mu.Lock()
 	cancelled, closed := d.cancelled, d.close
 	d.mu.Unlock()
+	if d.in != nil {
+		d.in <- struct{}{}
+	}
 	select {
 	case <-cancelled:
 		return nil, &pgwire.PgError{Severity: "ERROR", Code: "57014", Message: "canceling statement due to user request"}
