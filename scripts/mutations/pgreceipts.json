@@ -100,14 +100,14 @@
   {
    "name": "M1 намерение не пишется",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "if err := s.intent(rc, alert.StepIntent); err != nil {",
+   "old": "if err := st.Intent(s.refs(rc)...); err != nil {",
    "new": "if err := error(nil); err != nil {"
   },
   {
    "name": "M2 намерение без ссылки на транзакцию",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "refs = []gateway.Ref{{Source: s.cfg.PGSource, Subject: rc.XID}}",
-   "new": "refs = nil"
+   "old": "return []gateway.Ref{{Source: s.cfg.PGSource, Subject: rc.XID}}",
+   "new": "return nil"
   },
   {
    "name": "M3 намерение с исходом failed",

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore/coretest"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
@@ -158,6 +161,53 @@ func TestIntentGoesBeforeTheAgentsSQL(t *testing.T) {
 			t.Fatalf("the agent's SQL went to the database without its intent: %q", db.log)
 		}
 	}
+}
+
+// contractDB — поддельная база под договором ядра (mcpcore/coretest): пачка
+// с SQL агента — изменение в подставной системе, COMMIT — её фиксация.
+type contractDB struct {
+	*fakeDB
+	sys *coretest.System
+}
+
+func (d *contractDB) Pipeline(sqls []string, keep []pgwire.Keep) ([]pgwire.Result, error) {
+	for _, q := range sqls {
+		if strings.HasPrefix(q, "PREPARE es_agent_") && strings.Contains(q, " AS UPDATE") {
+			if err := d.sys.Change(); err != nil {
+				d.tx = pgwire.TxFailed
+				return nil, &pgwire.PgError{Severity: "ERROR", Code: "P0001", Message: err.Error()}
+			}
+			break
+		}
+	}
+	return d.fakeDB.Pipeline(sqls, keep)
+}
+
+func (d *contractDB) Query(sql string) ([]pgwire.Result, error) {
+	if sql == "COMMIT" {
+		if err := d.sys.Commit(); err != nil {
+			return nil, err // обрыв, а не ответ базы
+		}
+	}
+	return d.fakeDB.Query(sql)
+}
+
+// Договор ядра с адаптером (mcpcore/coretest), рядом с проверкой намерения
+// выше: намерение до SQL агента и со ссылкой на транзакцию, исход после
+// любого конца (отказ базы, обрыв на COMMIT), отказ за частоту с квитанцией
+// и без базы, время действия после замка, отказ клиента до COMMIT — COMMIT
+// нет, сторож ядра.
+func TestCoreContract(t *testing.T) {
+	coretest.Run(t, coretest.Adapter{
+		New: func(t *testing.T, agent string, r mcpcore.Receipts, lim mcpcore.Limits, log *slog.Logger, sys *coretest.System) *mcpcore.Core {
+			db := &contractDB{fakeDB: &fakeDB{}, sys: sys}
+			cfg := Config{Agent: agent, Version: "test", Dial: func(map[string]string) (DB, error) { return db, nil },
+				ReceiptsPath: r.Path, HeadPath: r.Head, Key: r.Key, Gateway: r.Gateway, PGSource: "postgres",
+				ActionsPerMinute: lim.ActionsPerMinute, RowLimit: lim.RowLimit, WindowRows: lim.WindowRows, Window: lim.Window}
+			return New(cfg, log).Core()
+		},
+		Tool: "execute", Args: `{"sql":"UPDATE accounts SET note = 'x' WHERE id = 1"}`,
+	})
 }
 
 // Сервер упал между намерением и исходом: действие — pending, и откат его

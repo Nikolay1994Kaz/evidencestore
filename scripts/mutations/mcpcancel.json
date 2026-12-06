@@ -62,9 +62,9 @@
   },
   {
    "name": "K10 после замка отказ не проверяется: квитанции действия, которого не было",
-   "file": "internal/mcpserver/mcpserver.go",
-   "old": "\tif err := s.stopped(); err != nil {\n\t\t// Клиент отказался, пока вызов ждал замка: действия не было, и",
-   "new": "\tif err := s.stopped(); err != nil && false {\n\t\t// Клиент отказался, пока вызов ждал замка: действия не было, и"
+   "file": "internal/mcpcore/act.go",
+   "old": "\tif err := Stopped(ctx); err != nil {\n\t\t// Клиент отказался, пока вызов ждал замка: действия не было, и",
+   "new": "\tif err := Stopped(ctx); err != nil && false {\n\t\t// Клиент отказался, пока вызов ждал замка: действия не было, и"
   },
   {
    "name": "K11 отказ посреди SQL агента — без причины cancelled в квитанции",
@@ -81,8 +81,8 @@
   {
    "name": "K13 откат применяется, хотя клиент отказался во время сверки",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "\tif err := s.stopped(); err != nil {\n\t\treturn \"\", fmt.Errorf(\"the undo of action %s did not run: %w\", actionID, err)\n\t}\n\t// Откат — тоже действие",
-   "new": "\tif err := s.stopped(); err != nil && false {\n\t\treturn \"\", fmt.Errorf(\"the undo of action %s did not run: %w\", actionID, err)\n\t}\n\t// Откат — тоже действие"
+   "old": "\t\tif err := s.stopped(); err != nil {\n\t\t\treturn st.NotStarted(fmt.Errorf(\"the undo of action %s did not run: %w\", actionID, err))\n\t\t}",
+   "new": "\t\tif err := s.stopped(); err != nil && false {\n\t\t\treturn st.NotStarted(fmt.Errorf(\"the undo of action %s did not run: %w\", actionID, err))\n\t\t}"
   },
   {
    "name": "K14 обрыв соединения вызов не отменяет",

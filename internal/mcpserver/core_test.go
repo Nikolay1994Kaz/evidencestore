@@ -9,3 +9,7 @@ func (s *Server) own(line []byte) (Receipt, string, bool) {
 	}
 	return receiptFrom(e), e.Step, true
 }
+
+// actionLock — замок действий агента (mcpcore.Core.ActionLock): держит его
+// за «другой сеанс» в тестах.
+func (s *Server) actionLock() (func(), error) { return s.core.ActionLock(s.ctx) }

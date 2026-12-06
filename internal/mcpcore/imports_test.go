@@ -7,8 +7,9 @@ import (
 	"testing"
 )
 
-// Ядро — одно на любую систему: ни оно, ни то, что оно тянет за собой, не
-// знает PostgreSQL (DECISIONS, п. 72). Иначе адаптер другой системы потянул бы
+// Ядро — одно на любую систему: ни оно, ни его договор с адаптером
+// (coretest), ни то, что они тянут за собой, не знает PostgreSQL (DECISIONS,
+// п. 72). Иначе адаптер другой системы потянул бы
 // за собой разбор протокола базы, а правка ядра ради PostgreSQL ломала бы
 // всех.
 func TestCoreKnowsNoPostgreSQL(t *testing.T) {
@@ -36,6 +37,7 @@ func TestCoreKnowsNoPostgreSQL(t *testing.T) {
 		}
 	}
 	walk("internal/mcpcore", "")
+	walk("internal/mcpcore/coretest", "")
 	for _, f := range forbidden {
 		if from, ok := via[f]; ok {
 			t.Errorf("internal/mcpcore depends on %s (imported by %s)", f, from)

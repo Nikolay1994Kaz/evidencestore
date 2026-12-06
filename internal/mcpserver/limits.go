@@ -381,31 +381,6 @@ func (s *Server) guards() []string {
 	return out
 }
 
-// refusedRole — вызов не пошёл: роль сервера не своя (ErrSharedRole). Исход —
-// failed с причиной role; по квитанции сборщик поднимает тревогу людям — на
-// первый отказ и потом не чаще раза в минуту, как за частоту (throttle).
-// Раньше шлюз стоял молча: агенту — отказ на каждый вызов, людям — ничего, ни
-// в журнале сервера, ни тревогой (P-522).
-func (s *Server) refusedRole(rc *Receipt) {
-	rc.Outcome, rc.Cause = "failed", CauseRole
-	now := s.now()
-	// Квитанций не прочесть — тревога: лишняя лучше, чем ни одной.
-	if _, _, alerted, err := s.usage(now, ""); err != nil || now.Sub(alerted[CauseRole]) >= time.Minute {
-		rc.Alerted = s.markRefused(rc, nil)
-	}
-}
-
-// keepRefusedRole — квитанция вызова, который не пошёл по роли (refusedRole),
-// у чтения тоже: query и undo_preview квитанций не пишут, а тревога людям идёт
-// по квитанции, и агент, который только читает, иначе стоял бы без неё.
-func (s *Server) keepRefusedRole(rc Receipt, err error) {
-	rc.Error = err.Error()
-	s.refusedRole(&rc)
-	if werr := s.keep(rc); werr != nil {
-		s.log.Error("receipt not written", "action", rc.ActionID, "outcome", rc.Outcome, "err", werr)
-	}
-}
-
 // usage — расход агента (mcpcore.Core.Usage).
 func (s *Server) usage(now time.Time, self string) (actions, rows int, alerted map[string]time.Time, err error) {
 	return s.core.Usage(now, self)
@@ -416,7 +391,3 @@ func (s *Server) usage(now time.Time, self string) (actions, rows int, alerted m
 func (s *Server) markRefused(rc *Receipt, info map[string]any) bool {
 	return s.core.MarkRefused(rc, info)
 }
-
-// actionLock — замок действий агента (mcpcore.Core.ActionLock): клиент
-// отказался, пока ждали, — ошибка с errCancelled.
-func (s *Server) actionLock() (func(), error) { return s.core.ActionLock(s.ctx) }

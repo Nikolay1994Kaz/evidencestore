@@ -1,9 +1,11 @@
 package mcpserver
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -109,6 +111,35 @@ func TestUndoIsAnActionUnderTheLimits(t *testing.T) {
 	}
 	if got := receipts(t, path); got[len(got)-1].Tool != "undo_apply" || got[len(got)-1].Outcome != "refused" || got[len(got)-1].Cause != CauseRowLimit {
 		t.Fatalf("receipt %+v", got[len(got)-1])
+	}
+}
+
+// P-544: откат, отказанный за частоту, чья квитанция исхода не записалась, —
+// как execute: ERROR в журнал сервера, а агенту — что квитанции нет. Раньше
+// ошибка записи отбрасывалась: ни строки в журнале, ни слова агенту, и
+// тревоги о частоте у сборщика тоже не было.
+func TestRateRefusedUndoReportsALostReceipt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	var logs bytes.Buffer
+	cfg := Config{Agent: "support-bot", Version: "test", ActionsPerMinute: 1,
+		Dial: func(map[string]string) (DB, error) { return &fakeDB{}, nil }}
+	gatewayOn(&cfg, path)
+	cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
+	s := New(cfg, slog.New(slog.NewTextHandler(&logs, nil)))
+	n := 0
+	s.newID = func() string { n++; return fmt.Sprintf("a-%d", n) }
+	if out, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'b'"}`); isErr {
+		t.Fatal(out)
+	}
+	// Голова цепочки — каталог: квитанция не запишется, а файл квитанций
+	// читается, и частота считается.
+	s.cfg.HeadPath = t.TempDir()
+	out, isErr := callText(t, s, "undo_apply", `{"action_id":"a-1"}`)
+	if !isErr || !strings.Contains(out, "undo a-2 is refused, but its receipt could not be written") {
+		t.Fatalf("%v %s", isErr, out)
+	}
+	if line := logs.String(); !strings.Contains(line, "level=ERROR") || !strings.Contains(line, "receipt not written") || !strings.Contains(line, "action=a-2") {
+		t.Fatalf("the server's log: %s", line)
 	}
 }
 

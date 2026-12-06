@@ -59,7 +59,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
@@ -480,19 +479,14 @@ func receiptFrom(e mcpcore.Entry) Receipt {
 	return rc
 }
 
-// intent пишет квитанцию-намерение действия rc (step alert.StepIntent или
-// alert.StepUndo) со ссылкой на его транзакцию (mcpcore.Core.Intent).
-func (s *Server) intent(rc *Receipt, step string) error {
-	var refs []gateway.Ref
-	if rc.XID != "" {
-		refs = []gateway.Ref{{Source: s.cfg.PGSource, Subject: rc.XID}}
+// refs — на что ссылается намерение действия rc (mcpcore.Step.Intent): на
+// его транзакцию в источнике базы.
+func (s *Server) refs(rc *Receipt) []gateway.Ref {
+	if rc.XID == "" {
+		return nil
 	}
-	return s.core.Intent(rc, step, refs...)
+	return []gateway.Ref{{Source: s.cfg.PGSource, Subject: rc.XID}}
 }
-
-// keep — исход действия rc: в память сеанса и квитанцией исхода
-// (mcpcore.Core.Keep).
-func (s *Server) keep(rc Receipt) error { return s.core.Keep(&rc) }
 
 // undoLimit — откат перешёл предел строк по статистике своей транзакции.
 type undoLimit struct {
@@ -522,37 +516,180 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 		// Откат отката повторил бы то изменение, которое откат вернул (P-249).
 		return "", fmt.Errorf("action %s is itself an undo (of %s): undoing it would make that change again. Ask a person", actionID, target.Undoes)
 	}
-	// Откат — тоже действие агента: под тем же замком и пределами, что
-	// execute (P-249). Частота — раньше базы.
-	var rc Receipt
-	if apply {
-		unlock, err := s.actionLock()
+	if !apply {
+		c, err := s.checkUndo(actionID, target)
+		if errors.Is(err, ErrSharedRole) {
+			// Сверка — чтение: своей квитанции у неё нет, а отказ по роли
+			// квитанцию оставляет (P-522).
+			s.core.Note("undo_preview", &Receipt{Action: gateway.Action{Reason: reason, Undoes: actionID, Cause: CauseRole}}, err)
+		}
 		if err != nil {
-			return "", fmt.Errorf("the undo of action %s did not run: %w", actionID, err)
+			return "", err
 		}
-		defer unlock()
-		rc = Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "undo_apply",
-			Reason: reason, Undoes: actionID, Client: s.core.Client(), Outcome: "failed"}}
-		if err := s.throttle(&rc); err != nil {
-			rc.Error = err.Error()
-			s.keep(rc)
-			return "", fmt.Errorf("undo %s was refused: %w", rc.ActionID, err)
-		}
+		text, _ := json.Marshal(c.out)
+		return string(text), nil
 	}
+	// Откат — тоже действие агента: под тем же замком и пределами, что
+	// execute (P-249), — каркас действия у ядра (mcpcore.Act). Частота —
+	// раньше базы.
+	rc := Receipt{Action: gateway.Action{Reason: reason, Undoes: actionID}}
+	var c undoCheck
+	var applied *pgundo.Applied
+	err = s.core.Act(s.ctx, "undo_apply", &rc, func(st *mcpcore.Step) error {
+		var err error
+		c, err = s.checkUndo(actionID, target)
+		if errors.Is(err, ErrSharedRole) {
+			return st.Role(err)
+		}
+		if err != nil {
+			// План не собрать или не сверить: отката не было, квитанции исхода
+			// тоже (DECISIONS, п. 72: ранние выходы отката — как были).
+			return st.NotStarted(err)
+		}
+		if c.ok == 0 {
+			return st.NotStarted(fmt.Errorf("nothing to apply for action %s: %d steps are already as before, %d are conflicts", actionID, c.done, c.bad))
+		}
+		// Пределы строк — заранее по шагам отката (меньше он не изменит), и
+		// перед фиксацией — по статистике его транзакции, с триггерами и
+		// каскадами (LimitRows).
+		refuse := func(cause string, info map[string]any, why error) error {
+			rc.Rows = info["rows"].(int)
+			return st.Refuse(cause, info, why)
+		}
+		if s.cfg.RowLimit > 0 && c.ok > s.cfg.RowLimit {
+			return refuse(CauseRowLimit, map[string]any{"rows": c.ok, "limit": s.cfg.RowLimit},
+				fmt.Errorf("it would change %d rows, and one action may change at most %d: ask a person to undo it", c.ok, s.cfg.RowLimit))
+		}
+		if s.cfg.WindowRows > 0 {
+			_, before, _, err := s.usage(s.now(), rc.ActionID)
+			if err != nil {
+				return st.NotStarted(fmt.Errorf("the receipts journal could not be read, so the limit of %d rows in %s cannot be checked: %w", s.cfg.WindowRows, s.cfg.Window, err))
+			}
+			if before+c.ok > s.cfg.WindowRows {
+				return refuse(CauseWindowRows, map[string]any{"rows": c.ok, "window_rows": before, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
+					fmt.Errorf("with its %d rows the agent would have changed %d rows in the last %s, and the limit is %d: ask a person to undo it",
+						c.ok, before+c.ok, s.cfg.Window, s.cfg.WindowRows))
+			}
+		}
+		c.plan.LimitRows(func(rows int) error {
+			if s.cfg.RowLimit > 0 && rows > s.cfg.RowLimit {
+				return &undoLimit{CauseRowLimit, map[string]any{"rows": rows, "limit": s.cfg.RowLimit},
+					fmt.Errorf("it changed %d rows (with what triggers and cascades changed), and one action may change at most %d: ask a person to undo it", rows, s.cfg.RowLimit)}
+			}
+			if s.cfg.WindowRows > 0 {
+				_, before, _, err := s.usage(s.now(), rc.ActionID)
+				if err != nil {
+					return err
+				}
+				if before+rows > s.cfg.WindowRows {
+					return &undoLimit{CauseWindowRows, map[string]any{"rows": rows, "window_rows": before, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
+						fmt.Errorf("with its %d rows the agent would have changed %d rows in the last %s, and the limit is %d: ask a person to undo it",
+							rows, before+rows, s.cfg.Window, s.cfg.WindowRows)}
+				}
+			}
+			return nil
+		})
+		// Клиент отказался, пока шла сверка: отката не было. Начатый откат
+		// (Apply) идёт до конца — его шаги отказ не прерывает.
+		if err := s.stopped(); err != nil {
+			return st.NotStarted(fmt.Errorf("the undo of action %s did not run: %w", actionID, err))
+		}
+		// Откат — тоже действие: его намерение несёт и номер действия, и что
+		// он возвращает, и транзакцию отката — до её изменений.
+		applied, err = c.plan.Apply(undoDB{s}, func(xid, xid8, started, timeline string) error {
+			rc.XID, rc.FullXID, rc.DBStarted, rc.DBTimeline = xid, xid8, started, timeline
+			return st.Intent(s.refs(&rc)...)
+		})
+		var lim *undoLimit
+		if errors.As(err, &lim) {
+			return refuse(lim.cause, lim.info, lim.why)
+		}
+		if errors.Is(err, pgundo.ErrCommitUnknown) {
+			// Как у execute (P-258): откат мог зафиксироваться — строки в окно,
+			// людям — тревога по квитанции исхода, агенту — не повторять (R1, R2
+			// заход 3).
+			s.drop()
+			rc.XID, rc.Rows = applied.XID, applied.Rows
+			return st.Unknown(map[string]any{"xid": rc.XID, "rows": rc.Rows, "tool": rc.Tool}, err)
+		}
+		if err == nil {
+			rc.XID, rc.Rows = applied.XID, applied.Rows
+			st.Committed()
+		}
+		return err
+	})
+	if err != nil {
+		return "", undoRefused(err, actionID, rc.XID)
+	}
+	c.out["undo_action_id"], c.out["undo_xid"], c.out["applied"] = rc.ActionID, applied.XID, applied.Steps
+	if len(applied.Differ) > 0 {
+		// Строки вернулись, но триггеры таблиц переписали часть значений: агент
+		// должен знать, что «как было» получилось не во всём.
+		c.out["differs_from_before"] = applied.Differ
+	}
+	delete(c.out, "to_apply")
+	text, _ := json.Marshal(c.out)
+	return string(text), nil
+}
+
+// undoRefused — ответ агенту на откат, который не зафиксирован или чья
+// квитанция не записалась (mcpcore.Ended): слова отката, а не execute. xid —
+// транзакция отката (для обрыва на COMMIT).
+func undoRefused(err error, actionID, xid string) error {
+	var e *mcpcore.Ended
+	if !errors.As(err, &e) {
+		return err // не начинался (Step.NotStarted): ответ — как есть
+	}
+	switch {
+	case e.Stage == mcpcore.StageLock || e.Stage == mcpcore.StageStopped:
+		return fmt.Errorf("the undo of action %s did not run: %w", actionID, e.Err)
+	case e.Stage == mcpcore.StageRate && e.Lost == nil:
+		return fmt.Errorf("undo %s was refused: %w", e.ActionID, e.Err)
+	case e.Outcome == "refused" && e.Stage == mcpcore.StageRan:
+		// Квитанция не записалась — ERROR в журнале сервера (Act); ответ
+		// агенту о пределе — как был.
+		return fmt.Errorf("undo %s was refused, nothing changed: %w", e.ActionID, e.Err)
+	case e.Outcome == "unknown":
+		return fmt.Errorf("undo %s: lost the connection to the database during COMMIT: the undo may have been committed (transaction %s). "+
+			"Do not repeat it: the operators are alerted to check the transaction", e.ActionID, xid)
+	case e.Cause == CauseRole:
+		return e.Err
+	case e.Lost != nil:
+		// И у отказа за частоту: раньше незаписанная квитанция такого отказа
+		// терялась молча (P-544).
+		return fmt.Errorf("undo %s is %s, but its receipt could not be written: %v", e.ActionID, e.Outcome, e.Lost)
+	case errors.Is(e.Err, pgundo.ErrChanged):
+		return fmt.Errorf("%w. Preview the undo again", e.Err)
+	}
+	return e.Err
+}
+
+// undoCheck — план отката и его сверка с базой: что вернуть (ok), что уже
+// как было (done), что изменили после действия (bad), и ответ сверки (out).
+type undoCheck struct {
+	plan          *pgundo.Plan
+	ok, done, bad int
+	out           map[string]any
+}
+
+// checkUndo собирает план отката действия actionID (его квитанция — target)
+// по до-образам из хранилища и сверяет его с базой. Отказ по роли — ошибка с
+// ErrSharedRole.
+func (s *Server) checkUndo(actionID string, target *Receipt) (undoCheck, error) {
 	// В квитанциях до 22.11 номер — с эпохой (xid8); журнал базы и хранилище
 	// знают его младшие 32 бита.
 	full, err := strconv.ParseUint(target.XID, 10, 64)
 	if err != nil {
-		return "", fmt.Errorf("action %s has no transaction id in its receipt", actionID)
+		return undoCheck{}, fmt.Errorf("action %s has no transaction id in its receipt", actionID)
 	}
 	xid := uint32(full)
 	lines, err := s.cfg.Fetch(xid)
 	if err != nil {
-		return "", fmt.Errorf("the row images of action %s could not be taken from the evidence store: %w", actionID, err)
+		return undoCheck{}, fmt.Errorf("the row images of action %s could not be taken from the evidence store: %w", actionID, err)
 	}
 	plan, err := pgundo.Build(xid, lines)
 	if err != nil {
-		return "", err
+		return undoCheck{}, err
 	}
 	plan.SearchPath = s.cfg.UndoSearchPath
 	// Транзакция с этим номером — та, что сборщик взял по намерению этого
@@ -560,7 +697,7 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 	// счётчик обошёл 32 бита), и откат чужой транзакции вышел бы откатом
 	// этого действия.
 	if plan.Action == nil || plan.Action.ID != actionID || plan.Action.Gateway != s.cfg.Gateway {
-		return "", fmt.Errorf("transaction %d in the evidence store is not action %s of this server (the collector took it by another receipt, or by none): "+
+		return undoCheck{}, fmt.Errorf("transaction %d in the evidence store is not action %s of this server (the collector took it by another receipt, or by none): "+
 			"the transaction id was taken again (the database was restored from a backup, or the counter wrapped). This action is not undone here: ask a person", xid, actionID)
 	}
 	// Сверка и откат — с чистого сеанса; путь поиска ставит pgundo (Path и
@@ -569,21 +706,14 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 	// начинает транзакцию действия (ownSettings), начинается и каждая
 	// транзакция сверки и отката (P-393).
 	if err := s.fresh(); err != nil {
-		if errors.Is(err, ErrSharedRole) {
-			if !apply { // сверка — чтение: своей квитанции у неё нет
-				rc = Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "undo_preview",
-					Reason: reason, Undoes: actionID, Client: s.core.Client()}}
-			}
-			s.keepRefusedRole(rc, err)
-		}
-		return "", err
+		return undoCheck{}, err
 	}
 	if s.cfg.Pooler {
 		plan.Setup = s.ownSettings()
 	}
 	statuses, err := plan.Check(undoDB{s})
 	if err != nil {
-		return "", err
+		return undoCheck{}, err
 	}
 	ok, done, bad := pgundo.Tally(statuses)
 	conflicts := plan.Conflicts(statuses)
@@ -592,108 +722,7 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 	}
 	out := map[string]any{"action_id": actionID, "xid": target.XID, "row_changes": plan.Changes, "undo_steps": len(plan.Steps),
 		"to_apply": ok, "already_as_before": done, "conflicts_total": bad, "conflicts": conflicts}
-	if !apply {
-		text, _ := json.Marshal(out)
-		return string(text), nil
-	}
-	if ok == 0 {
-		return "", fmt.Errorf("nothing to apply for action %s: %d steps are already as before, %d are conflicts", actionID, done, bad)
-	}
-	// Пределы строк — заранее по шагам отката (меньше он не изменит), и перед
-	// фиксацией — по статистике его транзакции, с триггерами и каскадами
-	// (LimitRows).
-	refuse := func(cause string, info map[string]any, why error) (string, error) {
-		rc.Outcome, rc.Cause, rc.Rows, rc.Error = "refused", cause, info["rows"].(int), why.Error()
-		s.markRefused(&rc, info)
-		if werr := s.keep(rc); werr != nil {
-			s.log.Error("receipt not written", "action", rc.ActionID, "outcome", rc.Outcome, "err", werr)
-		}
-		return "", fmt.Errorf("undo %s was refused, nothing changed: %w", rc.ActionID, why)
-	}
-	if s.cfg.RowLimit > 0 && ok > s.cfg.RowLimit {
-		return refuse(CauseRowLimit, map[string]any{"rows": ok, "limit": s.cfg.RowLimit},
-			fmt.Errorf("it would change %d rows, and one action may change at most %d: ask a person to undo it", ok, s.cfg.RowLimit))
-	}
-	if s.cfg.WindowRows > 0 {
-		_, before, _, err := s.usage(s.now(), rc.ActionID)
-		if err != nil {
-			return "", fmt.Errorf("the receipts journal could not be read, so the limit of %d rows in %s cannot be checked: %w", s.cfg.WindowRows, s.cfg.Window, err)
-		}
-		if before+ok > s.cfg.WindowRows {
-			return refuse(CauseWindowRows, map[string]any{"rows": ok, "window_rows": before, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
-				fmt.Errorf("with its %d rows the agent would have changed %d rows in the last %s, and the limit is %d: ask a person to undo it",
-					ok, before+ok, s.cfg.Window, s.cfg.WindowRows))
-		}
-	}
-	plan.LimitRows(func(rows int) error {
-		if s.cfg.RowLimit > 0 && rows > s.cfg.RowLimit {
-			return &undoLimit{CauseRowLimit, map[string]any{"rows": rows, "limit": s.cfg.RowLimit},
-				fmt.Errorf("it changed %d rows (with what triggers and cascades changed), and one action may change at most %d: ask a person to undo it", rows, s.cfg.RowLimit)}
-		}
-		if s.cfg.WindowRows > 0 {
-			_, before, _, err := s.usage(s.now(), rc.ActionID)
-			if err != nil {
-				return err
-			}
-			if before+rows > s.cfg.WindowRows {
-				return &undoLimit{CauseWindowRows, map[string]any{"rows": rows, "window_rows": before, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
-					fmt.Errorf("with its %d rows the agent would have changed %d rows in the last %s, and the limit is %d: ask a person to undo it",
-						rows, before+rows, s.cfg.Window, s.cfg.WindowRows)}
-			}
-		}
-		return nil
-	})
-	// Клиент отказался, пока шла сверка: отката не было. Начатый откат (Apply)
-	// идёт до конца — его шаги отказ не прерывает.
-	if err := s.stopped(); err != nil {
-		return "", fmt.Errorf("the undo of action %s did not run: %w", actionID, err)
-	}
-	// Откат — тоже действие: его намерение несёт и номер действия, и что он
-	// возвращает, и транзакцию отката — до её изменений.
-	applied, err := plan.Apply(undoDB{s}, func(xid, xid8, started, timeline string) error {
-		rc.XID, rc.FullXID, rc.DBStarted, rc.DBTimeline = xid, xid8, started, timeline
-		return s.intent(&rc, alert.StepUndo)
-	})
-	var lim *undoLimit
-	if errors.As(err, &lim) {
-		return refuse(lim.cause, lim.info, lim.why)
-	}
-	if errors.Is(err, pgundo.ErrCommitUnknown) {
-		// Как у execute (P-258): откат мог зафиксироваться — строки в окно,
-		// людям — тревога по квитанции исхода, агенту — не повторять (R1, R2 заход 3).
-		s.drop()
-		rc.XID, rc.Outcome, rc.Cause, rc.Rows, rc.Error = applied.XID, "unknown", CauseUnknown, applied.Rows, err.Error()
-		s.markRefused(&rc, map[string]any{"xid": rc.XID, "rows": rc.Rows, "tool": rc.Tool})
-		if werr := s.keep(rc); werr != nil {
-			s.log.Error("receipt not written", "action", rc.ActionID, "outcome", rc.Outcome, "err", werr)
-		}
-		return "", fmt.Errorf("undo %s: lost the connection to the database during COMMIT: the undo may have been committed (transaction %s). "+
-			"Do not repeat it: the operators are alerted to check the transaction", rc.ActionID, rc.XID)
-	}
-	if err == nil {
-		rc.XID, rc.Outcome, rc.Rows = applied.XID, "committed", applied.Rows
-	} else {
-		rc.Error = err.Error()
-	}
-	if werr := s.keep(rc); werr != nil {
-		s.log.Error("receipt not written", "action", rc.ActionID, "outcome", rc.Outcome, "err", werr)
-		return "", fmt.Errorf("undo %s is %s, but its receipt could not be written: %v", rc.ActionID, rc.Outcome, werr)
-	}
-	if errors.Is(err, pgundo.ErrChanged) {
-		return "", fmt.Errorf("%w. Preview the undo again", err)
-	}
-	if err != nil {
-		return "", err
-	}
-	out["undo_action_id"], out["undo_xid"], out["applied"] = rc.ActionID, applied.XID, applied.Steps
-	if len(applied.Differ) > 0 {
-		// Строки вернулись, но триггеры таблиц переписали часть значений: агент
-		// должен знать, что «как было» получилось не во всём.
-		out["differs_from_before"] = applied.Differ
-	}
-	delete(out, "to_apply")
-	text, _ := json.Marshal(out)
-	return string(text), nil
+	return undoCheck{plan: plan, ok: ok, done: done, bad: bad, out: out}, nil
 }
 
 // run исполняет запрос; соединение, сломавшееся не по вине запроса, бросает,
@@ -815,8 +844,7 @@ func statements(sql string, list []string) ([]string, error) {
 func (s *Server) query(sql string) (string, error) {
 	if err := s.fresh(); err != nil {
 		if errors.Is(err, ErrSharedRole) {
-			s.keepRefusedRole(Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "query", Client: s.core.Client()},
-				SQL: sql}, err)
+			s.core.Note("query", &Receipt{Action: gateway.Action{Cause: CauseRole}, SQL: sql}, err)
 		}
 		return "", err
 	}
@@ -869,97 +897,30 @@ func (s *Server) query(sql string) (string, error) {
 }
 
 func (s *Server) execute(stmts []string, reason string) (string, error) {
-	rc := Receipt{Action: gateway.Action{ActionID: s.newID(), Agent: s.cfg.Agent, Tool: "execute", Reason: reason, Client: s.core.Client(), Outcome: "failed"},
-		SQL: strings.Join(stmts, ";\n")}
+	rc := Receipt{Action: gateway.Action{Reason: reason}, SQL: strings.Join(stmts, ";\n")}
 	if len(stmts) > 1 {
 		rc.Statements = stmts
 	}
-	unlock, err := s.actionLock()
-	if err != nil {
-		return "", fmt.Errorf("action %s did not run: %w", rc.ActionID, err)
-	}
-	defer unlock()
-	if err := s.stopped(); err != nil {
-		// Клиент отказался, пока вызов ждал замка: действия не было, и
-		// квитанции тоже.
-		return "", fmt.Errorf("action %s did not run: %w", rc.ActionID, err)
-	}
-	// Время — после замка: частота считается по нему. Раньше оно ставилось до
-	// ожидания, а ждать можно дольше минуты (до statement_timeout + 15 с), и
-	// действия, прождавшие в очереди за долгим, были записаны в прошлое — счёт
-	// их не видел, и проходили все подряд (R2 заход 2).
-	rc.Time = s.now().UTC().Format(time.RFC3339Nano)
-	err = s.throttle(&rc)
-	if err == nil {
-		err = s.transaction(&rc, stmts)
-	}
-	if errors.Is(err, ErrSharedRole) {
-		s.refusedRole(&rc)
-	}
-	if err != nil {
-		rc.Error = err.Error()
-	}
-	if werr := s.keep(rc); werr != nil {
-		// Действие без квитанции — дыра в учёте: о ней должен узнать и агент, и оператор.
-		s.log.Error("receipt not written", "action", rc.ActionID, "outcome", rc.Outcome, "err", werr)
-		if err != nil {
-			return "", fmt.Errorf("action %s is %s (%v), but its receipt could not be written: %v", rc.ActionID, rc.Outcome, err, werr)
+	// Замок, время, частота, квитанция исхода и ответ — у ядра (mcpcore.Act);
+	// здесь — транзакция.
+	err := s.core.Act(s.ctx, "execute", &rc, func(st *mcpcore.Step) error {
+		err := s.transaction(st, &rc, stmts)
+		if errors.Is(err, ErrSharedRole) {
+			// Транзакции не было: роль проверяется до неё.
+			return st.Role(err)
 		}
-		return "", fmt.Errorf("action %s is %s, but its receipt could not be written: %v", rc.ActionID, rc.Outcome, werr)
-	}
-	if err != nil && rc.Cause == CauseRate {
-		return "", fmt.Errorf("action %s was refused: %w", rc.ActionID, err)
-	}
-	if err != nil && rc.Outcome == "escaped" {
-		return "", fmt.Errorf("action %s %w", rc.ActionID, err)
-	}
-	if err != nil && rc.Outcome == "unknown" {
-		return "", fmt.Errorf("action %s: %w", rc.ActionID, err)
-	}
-	if err != nil && rc.Outcome == "refused" {
-		return "", fmt.Errorf("action %s was refused and rolled back, nothing changed: %w", rc.ActionID, err)
-	}
-	if err != nil && rc.Cause == CauseRole {
-		// Транзакции не было: роль проверяется до неё.
-		return "", fmt.Errorf("action %s did not run: %w", rc.ActionID, err)
-	}
+		return err
+	})
 	if err != nil {
-		return "", fmt.Errorf("action %s failed and was rolled back: %w", rc.ActionID, err)
+		return "", err
 	}
 	out, _ := json.Marshal(map[string]any{"action_id": rc.ActionID, "xid": rc.XID, "outcome": rc.Outcome, "statements": rc.Tags})
 	return string(out), nil
 }
 
-// throttle — предел действий в минуту: отказ раньше, чем действие пойдёт в
-// базу.
-func (s *Server) throttle(rc *Receipt) error {
-	if s.cfg.ActionsPerMinute <= 0 {
-		return nil
-	}
-	now := s.now()
-	actions, _, alerted, err := s.usage(now, "")
-	if err != nil {
-		// Не сосчитать — не пускать: предел, который молча не работает, хуже
-		// его отсутствия.
-		return fmt.Errorf("the receipts journal could not be read, so the limit of %d actions a minute cannot be checked: %w", s.cfg.ActionsPerMinute, err)
-	}
-	if actions < s.cfg.ActionsPerMinute {
-		return nil
-	}
-	rc.Outcome, rc.Cause = "refused", CauseRate
-	// Тревога людям — на первый отказ и потом не чаще раза в минуту: агент в
-	// цикле не должен завалить их сообщениями. В квитанциях — каждый отказ, и
-	// по ним же видно, когда тревога уже была: сеансов у агента много.
-	if now.Sub(alerted[CauseRate]) >= time.Minute {
-		// В квитанции «тревога ушла» — только если сборщик её увидит: файл
-		// квитанций есть.
-		rc.Alerted = s.markRefused(rc, map[string]any{"actions": actions, "limit": s.cfg.ActionsPerMinute})
-	}
-	return fmt.Errorf("%d actions in the last minute, and the limit is %d. Wait before the next one and do not retry in a loop; if this pace is needed, ask a person to raise the limit",
-		actions, s.cfg.ActionsPerMinute)
-}
-
-func (s *Server) transaction(rc *Receipt, stmts []string) error {
+// transaction — транзакция действия execute (функция адаптера в
+// mcpcore.Act): намерение, SQL агента, пределы строк, COMMIT.
+func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) error {
 	if err := s.fresh(); err != nil {
 		return err
 	}
@@ -1007,7 +968,7 @@ func (s *Server) transaction(rc *Receipt, stmts []string) error {
 	// Намерение — до SQL агента и тем более до COMMIT: по нему сборщик
 	// берёт транзакцию целиком как действие агента (DECISIONS, п. 42). Не
 	// записалось — действия нет: без квитанции оно легло бы отпечатком.
-	if err := s.intent(rc, alert.StepIntent); err != nil {
+	if err := st.Intent(s.refs(rc)...); err != nil {
 		return fail(fmt.Errorf("the action's receipt could not be written, so the action did not run: %w", err))
 	}
 	before := 0
@@ -1062,11 +1023,8 @@ func (s *Server) transaction(rc *Receipt, stmts []string) error {
 		// refuse: отказ — в квитанции исхода, по ней сборщик поднимет тревогу
 		// для людей.
 		refuse := func(cause string, info map[string]any, why error) error {
-			rc.Cause = cause
-			s.markRefused(rc, info)
 			s.run("ROLLBACK")
-			rc.Outcome = "refused"
-			return why
+			return st.Refuse(cause, info, why)
 		}
 		if s.cfg.RowLimit > 0 && rows > s.cfg.RowLimit {
 			return refuse(CauseRowLimit, map[string]any{"rows": rows, "limit": s.cfg.RowLimit},
@@ -1104,18 +1062,16 @@ func (s *Server) transaction(rc *Receipt, stmts []string) error {
 			// База не ответила на COMMIT за ReplyTimeout — то же самое: она
 			// замерла или ждёт реплику, а зафиксирует ли, отсюда не узнать (P-394).
 			s.drop()
-			rc.Outcome, rc.Cause = "unknown", CauseUnknown
-			s.markRefused(rc, map[string]any{"xid": rc.XID, "rows": rc.Rows})
 			what := "lost the connection to the database during COMMIT"
 			if errors.Is(err, errNoReply) {
 				what = fmt.Sprintf("the database did not answer the COMMIT within %s", s.cfg.ReplyTimeout)
 			}
-			return fmt.Errorf("%s: the action may have been committed (transaction %s). "+
-				"Do not repeat it: the operators are alerted to check the transaction", what, rc.XID)
+			return st.Unknown(map[string]any{"xid": rc.XID, "rows": rc.Rows}, fmt.Errorf("%s: the action may have been committed (transaction %s). "+
+				"Do not repeat it: the operators are alerted to check the transaction", what, rc.XID))
 		}
 		return fail(err)
 	}
-	rc.Outcome = "committed"
+	st.Committed()
 	return nil
 }
 
@@ -1198,13 +1154,9 @@ func (s *Server) leftReadOnly(res []pgwire.Result) bool {
 // escapedQuery — чтение вышло из своей транзакции: квитанция (это уже не
 // чтение) и тревога, как у действия.
 func (s *Server) escapedQuery(sql string) error {
-	rc := Receipt{Action: gateway.Action{ActionID: s.newID(), Time: s.now().UTC().Format(time.RFC3339Nano), Agent: s.cfg.Agent, Tool: "query", Client: s.core.Client()},
-		SQL: sql}
+	rc := Receipt{Action: gateway.Action{Tool: "query"}, SQL: sql}
 	err := s.escaped(&rc)
-	rc.Error = err.Error()
-	if werr := s.keep(rc); werr != nil {
-		s.log.Error("receipt not written", "action", rc.ActionID, "outcome", rc.Outcome, "err", werr)
-	}
+	s.core.Note("query", &rc, err)
 	return fmt.Errorf("the read %s %w", rc.ActionID, err)
 }
 
