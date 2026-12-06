@@ -133,3 +133,27 @@ func TestServeTakesLock(t *testing.T) {
 		t.Fatal("serve стартовал при занятом замке data_dir")
 	}
 }
+
+// Сертификат HTTPS, который не читается, останавливает запуск: serve выходит
+// с ошибкой, где назван файл, а не принимает головы по HTTP.
+func TestServeRefusesAnUnreadableCertificate(t *testing.T) {
+	path := writeConfig(t, `{"name": "witness.example/w1", "listen": "127.0.0.1:0", "data_dir": "data", "tls": {"cert": "tls.crt", "key": "tls.key"}, "logs": [{"store_key": "`+storeKey(t)+`"}]}`)
+	var out, errb bytes.Buffer
+	if code := run([]string{"init", "-config", path}, &out, &errb); code != 0 {
+		t.Fatalf("init: %s", errb.String())
+	}
+	done := make(chan int, 1)
+	var serr bytes.Buffer
+	go func() { done <- run([]string{"serve", "-config", path}, &out, &serr) }()
+	select {
+	case code := <-done:
+		if code != 1 || !strings.Contains(serr.String(), "tls.crt") {
+			t.Fatalf("serve без файла сертификата: %d %s", code, serr.String())
+		}
+	case <-time.After(5 * time.Second):
+		// serve пошёл слушать без сертификата; он ждёт сигнала — останавливаем.
+		syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		<-done
+		t.Fatal("serve стартовал без файла сертификата")
+	}
+}

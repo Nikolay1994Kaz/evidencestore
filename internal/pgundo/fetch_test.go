@@ -82,3 +82,100 @@ func TestFetchRefusesAFingerprint(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// Команда хранилища, которая не кончается, останавливается по пределу, и
+// второй раз её не зовут: Fetch возвращается, а не висит под замком действий
+// агента (P-467).
+func TestFetchStopsACommandThatHangs(t *testing.T) {
+	dir := t.TempDir()
+	index := filepath.Join(dir, "index.jsonl")
+	if err := os.WriteFile(index, []byte(`{"xid":9,"first_seq":5,"last_seq":5,"commit_lsn":"0/1"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mark := func(name string) string { return `echo x >>"` + filepath.Join(dir, name) + `"; ` }
+	ran := func(name string) int {
+		data, _ := os.ReadFile(filepath.Join(dir, name))
+		return strings.Count(string(data), "x")
+	}
+	good := []string{"sh", "-c", `echo body >"$4"`, "ok"}
+	for _, tc := range []struct {
+		name                 string
+		stamp, proof, verify []string
+		hung                 string // чьё имя в ошибке
+	}{
+		{"the proof command", nil, []string{"sh", "-c", mark("proof") + "exec sleep 20", "proof"}, good, "sh"},
+		{"the verify command", nil, good, []string{"sh", "-c", mark("verify") + "exec sleep 20", "verify"}, "sh"},
+		{"the stamp command", []string{"sh", "-c", mark("stamp") + "exec sleep 20"}, good, good, "sh"},
+		// Оболочку убивают, а её потомок с выводом в руках остаётся: ждать
+		// его Fetch не должен.
+		{"a command whose child keeps its output", nil, []string{"sh", "-c", mark("child") + "sleep 20 & wait", "proof"}, good, "sh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &Fetcher{Index: index, Stamp: tc.stamp, Proof: tc.proof, Verify: tc.verify, limit: 300 * time.Millisecond}
+			if err := f.Validate(dir); err != nil {
+				t.Fatal(err)
+			}
+			began := time.Now()
+			_, err := f.Fetch(9)
+			if !errors.Is(err, errHung) || !strings.Contains(err.Error(), "record 5: "+tc.hung+": it did not finish in time and was stopped (the limit is 300ms)") {
+				t.Fatalf("error %v", err)
+			}
+			// Предел — 0,3 с, ожидание записи (Wait) — 15 с, сама команда — 20 с.
+			if took := time.Since(began); took > 10*time.Second {
+				t.Fatalf("Fetch took %s", took)
+			}
+			for _, name := range []string{"proof", "verify", "stamp", "child"} {
+				if n := ran(name); n > 1 {
+					t.Errorf("the hung command ran %d times", n)
+				}
+			}
+		})
+	}
+
+	// Предел — на одну команду, а не на все: транзакция из многих записей
+	// берётся и тогда, когда вместе её команды идут дольше предела.
+	t.Run("many records, each in time", func(t *testing.T) {
+		long := filepath.Join(dir, "long.jsonl")
+		os.WriteFile(long, []byte(`{"xid":9,"first_seq":1,"last_seq":8,"commit_lsn":"0/1"}`+"\n"), 0o600)
+		slow := []string{"sh", "-c", `sleep 0.1; echo body >"$4"`, "slow"}
+		f := &Fetcher{Index: long, Proof: slow, Verify: slow, limit: time.Second}
+		if err := f.Validate(dir); err != nil {
+			t.Fatal(err)
+		}
+		began := time.Now()
+		lines, err := f.Fetch(9)
+		if err != nil || len(lines) != 8 {
+			t.Fatalf("%d records, %v", len(lines), err)
+		}
+		if took := time.Since(began); took < time.Second {
+			t.Fatalf("the commands took %s together: the case checks nothing", took)
+		}
+	})
+
+	// Команда кончилась успехом, а её потомок ещё держит вывод: это успех, и
+	// потомка не ждут. Отказ такой команды остаётся отказом.
+	t.Run("a finished command whose child keeps its output", func(t *testing.T) {
+		f := &Fetcher{Index: index, Proof: []string{"sh", "-c", `sleep 20 & echo body >"$4"`, "proof"}, Verify: good}
+		if err := f.Validate(dir); err != nil {
+			t.Fatal(err)
+		}
+		began := time.Now()
+		lines, err := f.Fetch(9)
+		if err != nil || len(lines) != 1 || string(lines[0]) != "body\n" {
+			t.Fatalf("%q, %v", lines, err)
+		}
+		if took := time.Since(began); took > 10*time.Second {
+			t.Fatalf("Fetch waited for the child: %s", took)
+		}
+		f.Wait = config.Duration(50 * time.Millisecond)
+		f.Proof = []string{"sh", "-c", `sleep 20 & echo "no such record" >&2; exit 1`, "proof"}
+		if _, err := f.Fetch(9); err == nil || errors.Is(err, errHung) || !strings.Contains(err.Error(), "no such record") {
+			t.Fatalf("a refusal: %v", err)
+		}
+	})
+
+	// Без своего предела команда живёт минуту.
+	if commandLimit != time.Minute {
+		t.Fatalf("the limit of a command is %s", commandLimit)
+	}
+}

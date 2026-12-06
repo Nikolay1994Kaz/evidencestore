@@ -1143,6 +1143,7 @@ func (r *receipts) line(rf *receiptFile, line []byte, end int64, bad *unsigned) 
 		DBStarted  string `json:"db_started"`
 		DBTimeline string `json:"db_timeline"`
 		Alerted    bool   `json:"alerted"`
+		Error      string `json:"error"`
 	}
 	json.Unmarshal(rc.Body, &body)
 	act := pgtap.Intent{ID: rc.Action, Gateway: rc.Gateway, Seq: rc.Seq, Hash: rc.Hash, Step: rc.Step, Time: rc.Time.UTC().Format(time.RFC3339Nano),
@@ -1213,7 +1214,7 @@ func (r *receipts) line(rf *receiptFile, line []byte, end int64, bad *unsigned) 
 				return err
 			}
 		}
-		if _, err := r.outcome(act, body.Outcome, body.Cause, body.Rows, body.Limit, body.WindowRows, body.Window, body.Actions, body.Timeout, body.XID, body.Alerted); err != nil {
+		if _, err := r.outcome(act, body.Outcome, body.Cause, body.Rows, body.Limit, body.WindowRows, body.Window, body.Actions, body.Timeout, body.XID, body.Error, body.Alerted); err != nil {
 			return err
 		}
 		// Исход обработан: его копии, дописанные без ключа, — ни тревоги снова,
@@ -1287,9 +1288,12 @@ func (r *receipts) recorded(id, xid string) bool {
 	if err != nil {
 		return false
 	}
-	e, found, err := pgtap.LookupTail(filepath.Join(filepath.Dir(r.state), pgtap.IndexFile), uint32(n), recordedSpan)
+	e, found, err := lookupTail(filepath.Join(filepath.Dir(r.state), pgtap.IndexFile), uint32(n), recordedSpan)
 	return err == nil && found && e.Action != nil && e.Action.ID == id
 }
+
+// lookupTail — поиск в хвосте справочника; тесты считают обращения к нему.
+var lookupTail = pgtap.LookupTail
 
 // recordedSpan — сколько последних байт справочника смотрит recorded: там
 // транзакции последних часов, а действие, чей исход пришёл сейчас, — среди
@@ -1332,11 +1336,25 @@ func (r *receipts) remember(xid uint32, in intentAt) {
 }
 
 // outcome — тревога по исходу действия шлюза. Без тревоги — committed и failed:
-// первое видно по транзакции, второе ничего не изменило.
-func (r *receipts) outcome(act pgtap.Intent, outcome, cause string, rows, limit, windowRows int, window string, actions int, timeout, xid string, alerted bool) (bool, error) {
+// первое видно по транзакции, второе ничего не изменило. Кроме failed по
+// времени (timeout) и по роли (role): о них людям сказать надо. why — ошибка
+// из квитанции.
+func (r *receipts) outcome(act pgtap.Intent, outcome, cause string, rows, limit, windowRows int, window string, actions int, timeout, xid, why string, alerted bool) (bool, error) {
 	xid, window, timeout = alert.Field(xid), alert.Field(window), alert.Field(timeout)
 	kind, detail := alert.KindRefused, ""
 	switch {
+	case cause == "role":
+		// Роль сервера не своя: не пошёл ни этот вызов, ни любой другой, пока
+		// лишнее не уберут. Раньше об этом не узнавал никто, кроме агента
+		// (P-522). Тревога — по отметке сервера: на первый отказ и потом не
+		// чаще раза в минуту, как за частоту.
+		if !alerted {
+			return false, nil
+		}
+		kind = alert.KindRoleNotOwn
+		detail = fmt.Sprintf("the MCP server refuses every call of agent %q, reads too: %s. Nothing ran. "+
+			"The calls go on by themselves once the extra rights are revoked, without a restart. "+
+			"This is reported once a minute at most; every refusal is in the receipts", act.Agent, alert.Field(why))
 	case outcome == "escaped":
 		// Не отказ: шлюз ничего не остановил, агент вышел из его транзакции
 		// сам. Сказать «ничего не изменилось» нельзя.

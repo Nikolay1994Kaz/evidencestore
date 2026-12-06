@@ -17,7 +17,23 @@ import (
 // lockFile берёт замок писателей файла квитанций и ждёт, пока его отпустят.
 // flock рекомендательный: читателям (сборщику) он не мешает. Отпускает его
 // Close.
-func lockFile(f *os.File) error { return unix.Flock(int(f.Fd()), unix.LOCK_EX) }
+func lockFile(f *os.File) error {
+	return again(func() error { return unix.Flock(int(f.Fd()), unix.LOCK_EX) })
+}
+
+// again повторяет системный вызов, пока его прерывает сигнал (EINTR).
+// Обработчики Go стоят с SA_RESTART, и на своём диске ядро повторяет flock
+// само; на сетевой файловой системе и на FUSE (каталог, проброшенный в
+// контейнер Docker Desktop) прерванное ожидание замка возвращается ошибкой, и
+// квитанция не записалась бы (P-468). Так же делает замок файла в самом Go
+// (cmd/go/internal/lockedfile).
+func again(call func() error) error {
+	for {
+		if err := call(); err != unix.EINTR {
+			return err
+		}
+	}
+}
 
 // openFile открывает сам файл по пути, а не ссылку на его месте (O_NOFOLLOW:
 // ссылка — ошибка, её узнаёт isLink). O_NONBLOCK — чтобы FIFO на месте файла

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +29,9 @@ type slowDB struct {
 	// не закрыв соединений. exact — висит только запрос, равный slow целиком
 	// (COMMIT есть и в тексте проверки роли).
 	deaf, exact bool
+	// in — сюда сообщается, что медленный запрос пришёл и висит (nil — не
+	// сообщать).
+	in chan struct{}
 
 	mu               sync.Mutex
 	cancels, closes  int
@@ -51,6 +55,9 @@ func (d *slowDB) hang() ([]pgwire.Result, error) {
 	d.mu.Lock()
 	cancelled, closed := d.cancelled, d.close
 	d.mu.Unlock()
+	if d.in != nil {
+		d.in <- struct{}{}
+	}
 	select {
 	case <-cancelled:
 		return nil, &pgwire.PgError{Severity: "ERROR", Code: "57014", Message: "canceling statement due to user request"}
@@ -62,9 +69,9 @@ func (d *slowDB) hang() ([]pgwire.Result, error) {
 }
 
 // Pipeline: пачка, где есть медленная команда, висит так же.
-func (d *slowDB) Pipeline(sqls []string) ([]pgwire.Result, error) {
+func (d *slowDB) Pipeline(sqls []string, keep []pgwire.Keep) ([]pgwire.Result, error) {
 	if !slices.ContainsFunc(sqls, func(sql string) bool { return strings.Contains(sql, d.slow) }) {
-		return d.fakeDB.Pipeline(sqls)
+		return d.fakeDB.Pipeline(sqls, keep)
 	}
 	d.log = append(d.log, sqls...)
 	return d.hang()
@@ -281,6 +288,113 @@ func TestRoleCheckThatIsNeverAnswered(t *testing.T) {
 	}
 	if _, closes := db.counts(); closes != 1 {
 		t.Fatalf("closes %d", closes)
+	}
+}
+
+// Роль сервера стала не своей, пока он работал (функция SECURITY DEFINER,
+// которую по умолчанию может звать PUBLIC): отказ — каждому вызову, и чтению
+// тоже, но не молча (P-522). В журнал сервера — строка, когда отказ начался
+// или сменил причину и когда кончился, а не на каждый вызов; в квитанции
+// исхода — причина role, и у чтения тоже; тревога людям — на первый отказ и
+// потом не чаще раза в минуту. В счёт частоты такие отказы не идут: в базу они
+// не ходили. Проверка при запуске (CheckRole) в журнал не пишет: отказ при
+// запуске esmcp говорит сам.
+func TestRoleRefusalIsLoggedAndAlerted(t *testing.T) {
+	str := func(v string) *string { return &v }
+	const definer = "esmcp_bot can call public.add_supplier(text,text), a SECURITY DEFINER function of postgres"
+	rights := str(definer) // nil — роль своя
+	db := &fakeDB{answers: undoAnswers, roleCheck: func(string) ([]pgwire.Result, error) {
+		return []pgwire.Result{{Tag: "BEGIN"}, {Tag: "SET"}, {Columns: []string{"a", "b", "c", "d", "e"},
+			Rows: [][]*string{{str("esmcp_bot"), str("false"), nil, rights, str("140000")}}, Tag: "SELECT 1"}, {Tag: "COMMIT"}}, nil
+	}}
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	now := time.Now()
+	appendReceipt(t, path, Receipt{ActionID: "a-1", Time: now.Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
+		SQL: "UPDATE accounts SET note = 'b'", XID: "751", Outcome: "committed"})
+	s := serverOn(t, db, path, func(c *Config) { c.ActionsPerMinute = 2 })
+	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
+	n := 0
+	s.newID = func() string { n++; return fmt.Sprintf("r-%d", n) }
+	s.now = func() time.Time { return now }
+	var journal bytes.Buffer
+	s.log = slog.New(slog.NewTextHandler(&journal, nil))
+	lines := func(what string) int { return strings.Count(journal.String(), what) }
+	const refused, back = "the role of the MCP server is not its own: every call", "the role of the MCP server is its own again"
+	// last — квитанция исхода последнего вызова; alerted — сколько их с тревогой.
+	last := func() map[string]any { o := outcomes(t, path); return o[len(o)-1] }
+	alerted := func() (n int) {
+		for _, o := range outcomes(t, path) {
+			if o["cause"] == CauseRole && o["alerted"] == true {
+				n++
+			}
+		}
+		return n
+	}
+
+	if err := s.CheckRole(); !errors.Is(err, ErrSharedRole) || journal.Len() != 0 {
+		t.Fatalf("at start: %v, journal %q", err, journal.String())
+	}
+	text, isErr := callText(t, s, "query", `{"sql":"SELECT 1"}`)
+	o := last()
+	if !isErr || !strings.Contains(text, definer) || len(db.log) != 0 {
+		t.Fatalf("query: %v %s; queries %q", isErr, text, db.log)
+	}
+	if o["tool"] != "query" || o["sql"] != "SELECT 1" || o["outcome"] != "failed" || o["cause"] != CauseRole || o["alerted"] != true ||
+		!strings.Contains(o["error"].(string), definer) {
+		t.Fatalf("the receipt of the refused read: %v", o)
+	}
+	if lines(refused) != 1 || !strings.Contains(journal.String(), "level=WARN") || !strings.Contains(journal.String(), "add_supplier") {
+		t.Fatalf("journal %q", journal.String())
+	}
+	text, isErr = callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'x' WHERE id = 1","reason":"r"}`)
+	if o := last(); !isErr || !strings.Contains(text, "action r-2 did not run: the role of the MCP server is not its own") ||
+		o["tool"] != "execute" || o["cause"] != CauseRole || o["alerted"] != nil {
+		t.Fatalf("execute: %v %s; receipt %v", isErr, text, o)
+	}
+	for _, tool := range []string{"undo_preview", "undo_apply"} {
+		text, isErr = callText(t, s, tool, `{"action_id":"a-1"}`)
+		if o := last(); !isErr || !strings.Contains(text, definer) || o["tool"] != tool || o["undoes"] != "a-1" || o["cause"] != CauseRole {
+			t.Fatalf("%s: %v %s; receipt %v", tool, isErr, text, o)
+		}
+	}
+	for i := 0; i < 2; i++ { // агент в цикле: отказы есть, новых тревог и строк в журнале нет
+		now = now.Add(time.Second)
+		if _, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'x' WHERE id = 1","reason":"r"}`); !isErr {
+			t.Fatal("an action went with a role that is not its own")
+		}
+	}
+	if len(db.log) != 0 || alerted() != 1 || lines(refused) != 1 {
+		t.Fatalf("queries %q, %d alerts, journal %q", db.log, alerted(), journal.String())
+	}
+	// Права убрали: следующий вызов идёт без перезапуска, и в журнале — что
+	// роль снова своя. Четыре отказанных действия за минуту при пределе 2 в
+	// счёт не пошли.
+	rights = nil
+	if text, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'x' WHERE id = 1","reason":"r"}`); isErr {
+		t.Fatalf("after the rights were revoked: %s", text)
+	}
+	if lines(back) != 1 || !strings.Contains(journal.String(), "level=INFO") {
+		t.Fatalf("journal %q", journal.String())
+	}
+	// Новая причина — новая строка в журнале; тревога — не раньше, чем через
+	// минуту после прежней.
+	rights = str("esmcp_bot is a member of dba")
+	s.Close()
+	if _, isErr := callText(t, s, "query", `{"sql":"SELECT 1"}`); !isErr || lines(refused) != 2 || alerted() != 1 {
+		t.Fatalf("another reason: %v, journal %q, %d alerts", isErr, journal.String(), alerted())
+	}
+	now = now.Add(time.Minute)
+	if _, isErr := callText(t, s, "query", `{"sql":"SELECT 1"}`); !isErr || alerted() != 2 || lines(refused) != 2 {
+		t.Fatalf("a minute later: %d alerts, journal %q", alerted(), journal.String())
+	}
+	// Длинный SQL отказа в квитанции — его SHA-256: агент в цикле не дописывает
+	// в файл квитанций свой текст на каждый отказ.
+	long := "SELECT '" + strings.Repeat("x", 5000) + "'"
+	if _, isErr := callText(t, s, "query", `{"sql":"`+long+`"}`); !isErr {
+		t.Fatal("a long read went")
+	}
+	if o := last(); o["sql"] != "" || o["sql_sha256"] == nil || alerted() != 2 {
+		t.Fatalf("the receipt of a long refused read: %d alerts, %v", alerted(), o["sql_sha256"])
 	}
 }
 

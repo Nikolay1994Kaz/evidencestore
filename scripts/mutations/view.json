@@ -1,0 +1,327 @@
+{
+ "packages": [
+  "./internal/view/"
+ ],
+ "run": "^Test(PG|Refused|Index|Routes|ServerRoutes)",
+ "note": "Список esview: строки, которые база не берёт (P-454), строка длиннее куска (P-472), обрезка списка в памяти (P-463); куда ушёл запрос и почему (V39–V53): отбор, сводка, причина сеанса, перенос версии 1, столбец local. Тестам PG нужен живой Postgres (ESVIEW_TEST_DSN): без него они пропускаются, и мутанты V1–V30, V34, V43–V50, V52 выживают.",
+ "mutations": [
+  {
+   "name": "V1 отказ базы из-за данных не отличается от прочих: кусок читается заново вечно (P-454)",
+   "file": "internal/view/pg.go",
+   "old": "\tcase \"22\", \"23\", \"54\":\n\t\treturn true",
+   "new": "\tcase \"22\", \"23\", \"54\":\n\t\treturn false"
+  },
+  {
+   "name": "V2 любой отказ базы — из-за данных: строки пропускаются и при полном диске",
+   "file": "internal/view/pg.go",
+   "old": "\tcase \"22\", \"23\", \"54\":\n\t\treturn true",
+   "new": "\tdefault:\n\t\treturn true"
+  },
+  {
+   "name": "V3 класс 22 (значение вне столбца) — не данные",
+   "file": "internal/view/pg.go",
+   "old": "\tcase \"22\", \"23\", \"54\":",
+   "new": "\tcase \"23\", \"54\":"
+  },
+  {
+   "name": "V4 класс 54 (предел программы: поиск, индекс) — не данные",
+   "file": "internal/view/pg.go",
+   "old": "\tcase \"22\", \"23\", \"54\":",
+   "new": "\tcase \"22\", \"23\":"
+  },
+  {
+   "name": "V5 класс 23 (ограничение) — не данные",
+   "file": "internal/view/pg.go",
+   "old": "\tcase \"22\", \"23\", \"54\":",
+   "new": "\tcase \"22\", \"54\":"
+  },
+  {
+   "name": "V6 построчная запись без возврата цепочек из базы",
+   "file": "internal/view/pg.go",
+   "old": "\tif err := p.rechain(); err != nil {\n\t\treturn err\n\t}\n\tvar failed error",
+   "new": "\tvar failed error"
+  },
+  {
+   "name": "V7 пропуск строки не двигает цепочку шлюза",
+   "file": "internal/view/pg.go",
+   "old": "s.receipts, s.notIntact, s.chains = b.receipts, b.receipts, b.chains",
+   "new": "s.receipts, s.notIntact = b.receipts, b.receipts"
+  },
+  {
+   "name": "V8 пропущенная строка не считается не целой",
+   "file": "internal/view/pg.go",
+   "old": "s.receipts, s.notIntact, s.chains = b.receipts, b.receipts, b.chains",
+   "new": "s.receipts, s.notIntact, s.chains = b.receipts, b.notIntact, b.chains"
+  },
+  {
+   "name": "V9 пропущенная строка не считается прочитанной",
+   "file": "internal/view/pg.go",
+   "old": "s.receipts, s.notIntact, s.chains = b.receipts, b.receipts, b.chains",
+   "new": "s.receipts, s.notIntact, s.chains = 0, b.receipts, b.chains"
+  },
+  {
+   "name": "V10 строку, которую база не берёт, не пропускают",
+   "file": "internal/view/pg.go",
+   "old": "\t\t\terr = p.flush(b.skipped(err), st, end)\n",
+   "new": ""
+  },
+  {
+   "name": "V11 построчная запись идёт дальше после отказа не из-за данных",
+   "file": "internal/view/pg.go",
+   "old": "\t\tif failed != nil {\n\t\t\treturn\n\t\t}\n\t\tb := p.batch(path)",
+   "new": "\t\tb := p.batch(path)"
+  },
+  {
+   "name": "V12 о пропущенной строке нет сбоя целости",
+   "file": "internal/view/pg.go",
+   "old": "\ts.problems = []Problem{{File: b.path, Seq: b.v.Seq, Seen: b.p.cfg.Now(), What: what}}\n",
+   "new": "\t_ = what\n"
+  },
+  {
+   "name": "V13 квитанция, которую база не возьмёт, всё равно идёт в кусок",
+   "file": "internal/view/pg.go",
+   "old": "\t\tb.problems[len(b.problems)-1].What += \"; \" + what\n\t}\n\treturn false",
+   "new": "\t\tb.problems[len(b.problems)-1].What += \"; \" + what\n\t}\n\treturn true"
+  },
+  {
+   "name": "V14 строка не целая и не по базе считается дважды",
+   "file": "internal/view/pg.go",
+   "old": "\tif c.intact {\n\t\tb.notIntact++\n\t\tb.problems = append(b.problems, Problem{File: b.path, Seq: c.v.Seq, Gateway: c.v.Writer, Seen: now, What: what})",
+   "new": "\tif true {\n\t\tb.notIntact++\n\t\tb.problems = append(b.problems, Problem{File: b.path, Seq: c.v.Seq, Gateway: c.v.Writer, Seen: now, What: what})"
+  },
+  {
+   "name": "V15 целая строка не по базе не считается не целой",
+   "file": "internal/view/pg.go",
+   "old": "\tif c.intact {\n\t\tb.notIntact++\n\t\tb.problems = append(b.problems, Problem{File: b.path, Seq: c.v.Seq, Gateway: c.v.Writer, Seen: now, What: what})",
+   "new": "\tif c.intact {\n\t\tb.problems = append(b.problems, Problem{File: b.path, Seq: c.v.Seq, Gateway: c.v.Writer, Seen: now, What: what})"
+  },
+  {
+   "name": "V16 длина имени запроса не проверяется",
+   "file": "internal/view/pg.go",
+   "old": "\tcase len(e.Req) > pgKey:",
+   "new": "\tcase len(e.Req) > pgKey<<20:"
+  },
+  {
+   "name": "V17 длина имени модели не проверяется",
+   "file": "internal/view/pg.go",
+   "old": "\tcase len(e.Model) > pgKey:",
+   "new": "\tcase len(e.Model) > pgKey<<20:"
+  },
+  {
+   "name": "V18 имя запроса в 1024 байта уже не идёт",
+   "file": "internal/view/pg.go",
+   "old": "\tcase len(e.Req) > pgKey:",
+   "new": "\tcase len(e.Req) >= pgKey:"
+  },
+  {
+   "name": "V19 имя модели в 1024 байта уже не идёт",
+   "file": "internal/view/pg.go",
+   "old": "\tcase len(e.Model) > pgKey:",
+   "new": "\tcase len(e.Model) >= pgKey:"
+  },
+  {
+   "name": "V20 время квитанции не проверяется",
+   "file": "internal/view/pg.go",
+   "old": "\tcase !pgTime(e.Time):",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "V21 нулевое время идёт в базу",
+   "file": "internal/view/pg.go",
+   "old": "\treturn !t.IsZero() && t.UTC().Year() >= 1",
+   "new": "\treturn t.UTC().Year() >= 1"
+  },
+  {
+   "name": "V22 год 0 идёт в базу",
+   "file": "internal/view/pg.go",
+   "old": "\treturn !t.IsZero() && t.UTC().Year() >= 1",
+   "new": "\treturn !t.IsZero() && t.UTC().Year() >= 0"
+  },
+  {
+   "name": "V23 год 1 в базу не идёт",
+   "file": "internal/view/pg.go",
+   "old": "\treturn !t.IsZero() && t.UTC().Year() >= 1",
+   "new": "\treturn !t.IsZero() && t.UTC().Year() > 1"
+  },
+  {
+   "name": "V24 число ниже столбца не проверяется",
+   "file": "internal/view/pg.go",
+   "old": "\t\tif n < math.MinInt32 || n > math.MaxInt32 {",
+   "new": "\t\tif n > math.MaxInt32 {"
+  },
+  {
+   "name": "V25 число выше столбца не проверяется",
+   "file": "internal/view/pg.go",
+   "old": "\t\tif n < math.MinInt32 || n > math.MaxInt32 {",
+   "new": "\t\tif n < math.MinInt32 {"
+  },
+  {
+   "name": "V26 наибольшее число столбца уже не идёт",
+   "file": "internal/view/pg.go",
+   "old": "\t\tif n < math.MinInt32 || n > math.MaxInt32 {",
+   "new": "\t\tif n < math.MinInt32 || n >= math.MaxInt32 {"
+  },
+  {
+   "name": "V27 наименьшее число столбца уже не идёт",
+   "file": "internal/view/pg.go",
+   "old": "\t\tif n < math.MinInt32 || n > math.MaxInt32 {",
+   "new": "\t\tif n <= math.MinInt32 || n > math.MaxInt32 {"
+  },
+  {
+   "name": "V28 код ответа не проверяется",
+   "file": "internal/view/pg.go",
+   "old": "[]int{e.ToolResults, e.Messages, e.Status}",
+   "new": "[]int{e.ToolResults, e.Messages}"
+  },
+  {
+   "name": "V29 число сообщений не проверяется",
+   "file": "internal/view/pg.go",
+   "old": "[]int{e.ToolResults, e.Messages, e.Status}",
+   "new": "[]int{e.ToolResults, e.Status}"
+  },
+  {
+   "name": "V30 число результатов инструментов не проверяется",
+   "file": "internal/view/pg.go",
+   "old": "[]int{e.ToolResults, e.Messages, e.Status}",
+   "new": "[]int{e.Messages, e.Status}"
+  },
+  {
+   "name": "V31 за длинной строкой в кусок идёт всё окно (P-472)",
+   "file": "internal/view/pg.go",
+   "old": "\t\t\tif first == off {\n\t\t\t\tfirst = end\n\t\t\t\tb.add(line, end, long)\n\t\t\t}",
+   "new": "\t\t\tfirst = end\n\t\t\tb.add(line, end, long)"
+  },
+  {
+   "name": "V32 строка длиннее куска не читается вовсе",
+   "file": "internal/view/pg.go",
+   "old": "err == nil && done == off && span/2 < size-off; span *= 2 {",
+   "new": "err == nil && done == off && false; span *= 2 {"
+  },
+  {
+   "name": "V33 окно за длинной строкой не растёт дальше 8 МиБ",
+   "file": "internal/view/pg.go",
+   "old": "err == nil && done == off && span/2 < size-off; span *= 2 {",
+   "new": "err == nil && done == off && span == 2*pgChunk; span *= 2 {"
+  },
+  {
+   "name": "V34 байты не из UTF-8 идут в базу как есть",
+   "file": "internal/view/pg.go",
+   "old": "strings.ReplaceAll(strings.ToValidUTF8(s, \"�\"), \"\\x00\", \"�\")",
+   "new": "strings.ReplaceAll(s, \"\\x00\", \"�\")"
+  },
+  {
+   "name": "V35 на пределе список копируется целиком (P-463)",
+   "file": "internal/view/index.go",
+   "old": "\t\tclear(ix.entries[:extra])\n\t\tix.entries = ix.entries[extra:]",
+   "new": "\t\tix.entries = append([]*Entry(nil), ix.entries[extra:]...)"
+  },
+  {
+   "name": "V36 ушедшие записи остаются в массиве под срезом",
+   "file": "internal/view/index.go",
+   "old": "\t\tclear(ix.entries[:extra])\n\t\tix.entries = ix.entries[extra:]",
+   "new": "\t\tix.entries = ix.entries[extra:]"
+  },
+  {
+   "name": "V37 ушедшая запись находится по имени",
+   "file": "internal/view/index.go",
+   "old": "\t\tfor _, e := range ix.entries[:extra] {\n\t\t\tdelete(ix.byReq, e.Req)\n\t\t}\n\t\tclear",
+   "new": "\t\tclear"
+  },
+  {
+   "name": "V38 список не обрезается",
+   "file": "internal/view/index.go",
+   "old": "\t\tclear(ix.entries[:extra])\n\t\tix.entries = ix.entries[extra:]",
+   "new": "\t\tclear(ix.entries[:0])"
+  },
+  {
+   "name": "V39 отбор маршрута в памяти не действует: «в облако» показывает и ушедшие к локальной модели",
+   "file": "internal/view/index.go",
+   "old": "\tif q.Route != \"\" && e.RouteOf() != q.Route {",
+   "new": "\tif false && q.Route != \"\" && e.RouteOf() != q.Route {"
+  },
+  {
+   "name": "V40 отбор причины в памяти не действует: «ИИН 1» показывает все запросы",
+   "file": "internal/view/index.go",
+   "old": "\treturn q.Why == \"\" || slices.Contains(e.reasons(), q.Why)",
+   "new": "\treturn q.Why == \"\" || q.Why != \"\" || slices.Contains(e.reasons(), q.Why)"
+  },
+  {
+   "name": "V41 сводка в памяти: ушедшие к локальной модели посчитаны облаком",
+   "file": "internal/view/index.go",
+   "old": "\t\tcase \"local\":\n\t\t\tr.Local++",
+   "new": "\t\tcase \"local\":\n\t\t\tr.Cloud++"
+  },
+  {
+   "name": "V42 запрос, ушедший по маршруту, без маршрута: квитанции без upstream и облако — «неизвестно»",
+   "file": "internal/view/read.go",
+   "old": "e.Route, e.Upstream, e.Local, e.Found, e.Sticky = \"cloud\", b.Upstream",
+   "new": "e.Route, e.Upstream, e.Local, e.Found, e.Sticky = \"\", b.Upstream"
+  },
+  {
+   "name": "V43 база: ответ без квитанции запроса — «в облако»",
+   "file": "internal/view/pg.go",
+   "old": "\"local = '' AND request IS NOT NULL\")",
+   "new": "\"local = ''\")"
+  },
+  {
+   "name": "V44 база: отбор «к локальной модели» не действует",
+   "file": "internal/view/pg.go",
+   "old": "\t\tcase \"local\":\n\t\t\twhere = append(where, \"local <> ''\")",
+   "new": "\t\tcase \"local\":\n\t\t\twhere = append(where, \"true\")"
+  },
+  {
+   "name": "V45 база: отбор причины не действует",
+   "file": "internal/view/pg.go",
+   "old": "where = append(where, \"string_to_array(local, ',') @> ARRAY[\"+lit(q.Why)+\"]\")",
+   "new": "where = append(where, \"true\")"
+  },
+  {
+   "name": "V46 база: сводка путает облако и локальную модель",
+   "file": "internal/view/pg.go",
+   "old": "count(*) FILTER (WHERE local = '' AND request IS NOT NULL), count(*) FILTER (WHERE local <> '')",
+   "new": "count(*) FILTER (WHERE local <> ''), count(*) FILTER (WHERE local = '' AND request IS NOT NULL)"
+  },
+  {
+   "name": "V47 база: причины в сводке — по всей таблице, мимо отбора сотрудника и дат",
+   "file": "internal/view/pg.go",
+   "old": "WHERE local <> ''%[2]s GROUP BY k",
+   "new": "WHERE local <> '' GROUP BY k"
+  },
+  {
+   "name": "V48 база: правленый столбец local не замечен — строка «цела»",
+   "file": "internal/view/pg.go",
+   "old": "{\"local\", cols.Local == pgText(e.Local)},",
+   "new": "{\"local\", true},"
+  },
+  {
+   "name": "V49 перенос версии 1: local не заполнен — ушедшие к локальной модели «не целы» и в облаке",
+   "file": "internal/view/pg.go",
+   "old": "\t\t\tif e.Local != \"\" {\n\t\t\t\tvals = append(vals,",
+   "new": "\t\t\tif false {\n\t\t\t\tvals = append(vals,"
+  },
+  {
+   "name": "V50 перенос версии 1: версия не сдвинута — перенос при каждом запуске",
+   "file": "internal/view/pg.go",
+   "old": "UPDATE %s.state SET version = %d\", p.s, pgSchemaVersion)",
+   "new": "UPDATE %s.state SET version = %d\", p.s, 1)"
+  },
+  {
+   "name": "V51 причина сеанса в памяти: второй запрос по сеансу показывает причиной первый такой же",
+   "file": "internal/view/index.go",
+   "old": "c.Local == \"\" || c.Sticky {",
+   "new": "c.Local == \"\" {"
+  },
+  {
+   "name": "V52 причина сеанса в базе: второй запрос по сеансу показывает причиной первый такой же",
+   "file": "internal/view/pg.go",
+   "old": "AND local <> '' AND local <> 'sticky' AND req",
+   "new": "AND local <> '' AND req"
+  },
+  {
+   "name": "V53 причина в отборе — любая строка",
+   "file": "internal/view/server.go",
+   "old": "var reasonWord = regexp.MustCompile(`^[a-z]{1,32}$`)",
+   "new": "var reasonWord = regexp.MustCompile(`.*`)"
+  }
+ ]
+}

@@ -86,7 +86,7 @@ The store on its own host and a collector on each host with a log, in Docker: [I
 
 ## More demos
 
-The demos run on Linux with bash, python3 and Go 1.25.4 or newer (the Pipelock one also needs curl, the purchase one openssl, the agent one jq, the PostgreSQL one PostgreSQL 14 or newer). With binaries from a release, `ES_BIN=/usr/local/bin` runs them without Go ([Install](../README.md#install)).
+The demos run on Linux with bash, python3 and Go 1.26.11 or newer (the Pipelock one also needs curl, the purchase one openssl, the agent one jq, the PostgreSQL one PostgreSQL 14 or newer). With binaries from a release, `ES_BIN=/usr/local/bin` runs them without Go ([Install](../README.md#install)).
 
 ```sh
 git clone https://github.com/Nikolay1994Kaz/evidencestore && cd evidencestore

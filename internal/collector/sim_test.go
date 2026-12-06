@@ -36,6 +36,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/proof"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/server"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/store"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tsa"
 )
 
@@ -428,7 +429,7 @@ func newRealStore(t *testing.T, certs simCertsDir) (*realStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	tlsCfg, err := server.TLSConfig(cfg)
+	tlsCfg, err := server.TLSConfig(cfg, tlsreload.Options{})
 	if err != nil {
 		st.Close()
 		return nil, err
@@ -446,9 +447,8 @@ func newRealStore(t *testing.T, certs simCertsDir) (*realStore, error) {
 			h.ServeHTTP(w, req)
 		}
 	}))
-	r.hs.TLS = tlsCfg
 	r.hs.Config.ErrorLog = log.New(io.Discard, "", 0)
-	r.hs.StartTLS()
+	startTLS(r.hs, tlsCfg)
 	return r, nil
 }
 

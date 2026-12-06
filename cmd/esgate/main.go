@@ -40,6 +40,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
@@ -50,7 +51,8 @@ type Config struct {
 	Listen string `json:"listen"`
 	// TLSCert, TLSKey — сертификат и ключ шлюза (PEM). Машины клиентов должны
 	// сертификату верить: он от УЦ, которому они верят и так. Без них шлюз
-	// слушает только адрес своей машины.
+	// слушает только адрес своей машины. Продлённую пару шлюз берёт без
+	// перезапуска (internal/tlsreload).
 	TLSCert string `json:"tls_cert"`
 	TLSKey  string `json:"tls_key"`
 	// Routes — маршруты: отрезок пути шлюза, формат API и его базовый адрес.
@@ -89,7 +91,7 @@ type PrivateConfig struct {
 	// вместо учётных данных клиента. Пусто — без ключа.
 	Key string `json:"key"`
 	// Finds — что искать: secret, iin, card, iban, phone, doc, email, marker,
-	// term; пусто — всё, кроме email.
+	// term, attachment; пусто — всё, кроме email и attachment.
 	Finds []string `json:"finds"`
 	// Terms — слова компании: имена клиентов, кодовые названия.
 	Terms []string `json:"terms"`
@@ -331,6 +333,16 @@ func main() {
 	fail(err)
 	fail(prepareFiles(cfg))
 	fail(gateway.CheckHead(cfg.Head, cfg.Receipts))
+	// Сертификат TLS — до того, как шлюз начнёт слушать; замену файлов он
+	// берёт на тех же условиях, что при запуске (P-475).
+	var cert *tlsreload.Cert
+	if cfg.TLSCert != "" {
+		cert, err = tlsreload.Load(cfg.TLSCert, cfg.TLSKey, tlsreload.Options{
+			Check: func(*tls.Certificate) error { return winacl.Check(cfg.TLSKey, tlsKeyWhy) },
+			Log:   log,
+		})
+		fail(err)
+	}
 
 	g, err := llmgate.New(llmgate.Config{
 		Routes: cfg.routes, UserHeader: cfg.UserHeader,
@@ -338,7 +350,7 @@ func main() {
 		MaxText: cfg.MaxText, Private: cfg.private,
 	}, log)
 	fail(err)
-	run := func(ctx context.Context) error { return serve(ctx, cfg, g, log) }
+	run := func(ctx context.Context) error { return serve(ctx, cfg, cert, g, log) }
 	if service {
 		fail(runService(run))
 		return
@@ -349,12 +361,17 @@ func main() {
 }
 
 // serve слушает клиентов, пока ctx не отменят, и останавливается так, чтобы
-// квитанции ответа идущих запросов легли.
-func serve(ctx context.Context, cfg *Config, g *llmgate.Gateway, log *slog.Logger) error {
+// квитанции ответа идущих запросов легли. cert — сертификат TLS; nil —
+// без TLS.
+func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Gateway, log *slog.Logger) error {
 	mux := http.NewServeMux()
 	mux.Handle("/", g)
 	// Проба живости для мониторинга: ничего не говорит и ничего не пишет.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
+	tc := &tls.Config{MinVersion: tls.VersionTLS12}
+	if cert != nil {
+		tc.GetCertificate = cert.GetCertificate
+	}
 	srv := &http.Server{
 		Addr:    cfg.Listen,
 		Handler: mux,
@@ -362,13 +379,15 @@ func serve(ctx context.Context, cfg *Config, g *llmgate.Gateway, log *slog.Logge
 		// поток на минуты. Тело запроса ограничивает сам шлюз.
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
-		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSConfig:         tc,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
 	errc := make(chan error, 1)
 	go func() {
-		if cfg.TLSCert != "" {
-			errc <- srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)
+		if cert != nil {
+			// Пути пусты: сертификат даёт tc.GetCertificate. С путями
+			// net/http прочёл бы файлы один раз (P-475).
+			errc <- srv.ListenAndServeTLS("", "")
 		} else {
 			errc <- srv.ListenAndServe()
 		}
@@ -377,7 +396,7 @@ func serve(ctx context.Context, cfg *Config, g *llmgate.Gateway, log *slog.Logge
 	for _, r := range cfg.routes {
 		routes = append(routes, r.Path+" → "+r.Upstream.String())
 	}
-	log.Info("esgate is listening", "addr", cfg.Listen, "tls", cfg.TLSCert != "", "routes", strings.Join(routes, ", "),
+	log.Info("esgate is listening", "addr", cfg.Listen, "tls", cert != nil, "routes", strings.Join(routes, ", "),
 		"gateway", cfg.Gateway, "receipts", cfg.Receipts, "version", version.String("esgate"))
 
 	select {
@@ -437,10 +456,14 @@ func prepareFiles(cfg *Config) error {
 		return err
 	}
 	if cfg.TLSKey != "" {
-		return winacl.Check(cfg.TLSKey, "whoever reads it can pose as this gateway to the office's machines and take their API keys and login tokens")
+		return winacl.Check(cfg.TLSKey, tlsKeyWhy)
 	}
 	return nil
 }
+
+// tlsKeyWhy — чем опасен ключ TLS, открытый всем: отказ при запуске и при
+// замене сертификата.
+const tlsKeyWhy = "whoever reads it can pose as this gateway to the office's machines and take their API keys and login tokens"
 
 // openLog — журнал шлюза: в файл path (дописывается) или, без него, в
 // stderr.

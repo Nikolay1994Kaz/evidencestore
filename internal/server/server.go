@@ -35,6 +35,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/proof"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/store"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 )
 
 // MaxRequest — предел тела запроса приёма: пачка до store.MaxBatch записей.
@@ -58,9 +59,11 @@ func New(cfg *config.Config, st *store.Store, log *slog.Logger) *Server {
 }
 
 // TLSConfig — TLS приёма: TLS 1.3, клиентский сертификат обязателен и
-// проверяется по УЦ сборщиков.
-func TLSConfig(cfg *config.Config) (*tls.Config, error) {
-	cert, err := tls.LoadX509KeyPair(cfg.TLS.Cert, cfg.TLS.Key)
+// проверяется по УЦ сборщиков. Продлённый сертификат сервера приём берёт без
+// перезапуска (P-475): его даёт tlsreload с параметрами reload (журнал,
+// часы). УЦ сборщиков читается один раз.
+func TLSConfig(cfg *config.Config, reload tlsreload.Options) (*tls.Config, error) {
+	cert, err := tlsreload.Load(cfg.TLS.Cert, cfg.TLS.Key, reload)
 	if err != nil {
 		return nil, fmt.Errorf("server certificate: %w", err)
 	}
@@ -72,11 +75,14 @@ func TLSConfig(cfg *config.Config) (*tls.Config, error) {
 	if !pool.AppendCertsFromPEM(caPEM) {
 		return nil, errors.New("client CA: no certificates in PEM")
 	}
+	// Certificates пуст: сертификат оттуда сервер отдавал бы клиенту без
+	// имени сервера (SNI) — сборщику, которому хранилище дано адресом IP, —
+	// не спросив GetCertificate.
 	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-		ClientCAs:    pool,
+		MinVersion:     tls.VersionTLS13,
+		GetCertificate: cert.GetCertificate,
+		ClientAuth:     tls.RequireAndVerifyClientCert,
+		ClientCAs:      pool,
 	}, nil
 }
 
@@ -85,7 +91,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.cfg.Listen == "" {
 		return errors.New("listen is required: without it the intake would bind every interface on a random port")
 	}
-	tlsCfg, err := TLSConfig(s.cfg)
+	tlsCfg, err := TLSConfig(s.cfg, tlsreload.Options{Log: s.log})
 	if err != nil {
 		return err
 	}

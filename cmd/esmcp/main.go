@@ -1,15 +1,27 @@
 // esmcp — MCP-сервер, через который ИИ-агент ходит в PostgreSQL
-// (internal/mcpserver). Клиент MCP запускает его подпроцессом и говорит с ним
-// по stdin/stdout; журнал сервера идёт в stderr.
+// (internal/mcpserver). Два режима.
+//
+// По stdio клиент MCP запускает его подпроцессом и говорит с ним по
+// stdin/stdout; журнал сервера идёт в stderr. Один процесс — один агент
+// (agent в настройках).
 //
 //	esmcp -config mcp.json
+//
+// Сетевой режим (listen в настройках, DECISIONS, п. 67): служба на сервере
+// рядом с базой принимает клиентов MCP по HTTPS (Streamable HTTP, точка /mcp).
+// Клиент на ПК сотрудника ничего не запускает: ходит по адресу с токеном, а
+// ключ шлюза, пароль роли и квитанции остаются на сервере. Агентов много: у
+// каждого свой токен (agents), имя агента — из записи токена.
+//
+//	esmcp -new-token                  # токен агенту, его SHA-256 — в agents
 //
 // Подключается своей ролью сервера (mcp_roles в настройках сборщика): права
 // этой роли и есть то, что можно SQL агента. Роль — только сервера: при
 // запуске он отказывается работать суперпользователем или ролью, которой
 // может стать другая роль со входом. Настройки с паролем агенту читать нельзя:
-// esmcp — под другим пользователем ОС или в контейнере (DECISIONS, п. 39).
-// Базу готовит скрипт escollect -setup-sql (роли, права, публикация).
+// esmcp — под другим пользователем ОС, в контейнере или на другой машине
+// (DECISIONS, пп. 39, 67). Базу готовит скрипт escollect -setup-sql (роли,
+// права, публикация).
 //
 // На каждое действие сервер пишет в свой файл квитанций (receipt/v2) намерение
 // с номером транзакции до её COMMIT и исход после, подписанные ключом шлюза
@@ -22,22 +34,32 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/config"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpserver"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 )
 
@@ -54,8 +76,28 @@ type Config struct {
 	// undo через пулер идут так же: каждый их запрос — внутри транзакции,
 	// которая начинается с тех же настроек (DECISIONS, п. 50).
 	Pooler bool `json:"pooler"`
-	// Agent — имя агента в квитанциях.
+	// Agent — имя агента в квитанциях (stdio). В сетевом режиме его нет:
+	// имя каждого агента — в agents.
 	Agent string `json:"agent"`
+
+	// Сетевой режим (DECISIONS, п. 67). Listen — адрес, на котором сервер
+	// принимает клиентов MCP (HTTPS, точка /mcp); пусто — stdio.
+	Listen string `json:"listen"`
+	// TLSCert, TLSKey — сертификат и ключ сервера; вне адреса петли
+	// обязательны: по сети идут токены агентов, их SQL и строки базы.
+	// Продлённый сертификат берётся без перезапуска (internal/tlsreload).
+	TLSCert string `json:"tls_cert"`
+	TLSKey  string `json:"tls_key"`
+	// Agents — кто ходит к серверу: имя агента и SHA-256 его токена
+	// (esmcp -new-token). Токен — у клиента агента, хэш — здесь.
+	Agents []AgentToken `json:"agents"`
+	// AllowedOrigins — значения заголовка Origin, с которыми запрос
+	// принимается (клиент в браузере). Пусто — запрос с Origin отвергается.
+	AllowedOrigins []string `json:"allowed_origins"`
+	// IdleClose — через сколько без вызовов закрывать соединение агента с
+	// базой; по умолчанию 5m, "0s" — не закрывать.
+	IdleClose *config.Duration `json:"idle_close"`
+
 	// Receipts — файл квитанций шлюза (receipt/v2); его читает escollect:
 	// источник postgres — ради намерений, второй источник — чтобы отдать
 	// квитанции хранилищу.
@@ -64,7 +106,9 @@ type Config struct {
 	// каждая квитанция.
 	Key string `json:"key"`
 	// Gateway — имя цепочки квитанций (1–128 знаков из латиницы, цифр и
-	// . _ : -). По умолчанию "esmcp". У каждого агента в общем файле — своё.
+	// . _ : -). По умолчанию "esmcp". У каждого агента в общем файле — своё;
+	// агенты одного сетевого сервера ведут одну цепочку по очереди, как сеансы
+	// одного агента.
 	Gateway string `json:"gateway"`
 	// Head — где сервер держит голову своей цепочки квитанций (gateway.Head):
 	// туда пишет только он, как и ключ. По умолчанию — рядом с ключом; если
@@ -106,6 +150,14 @@ type Config struct {
 	// что у esundo -config). Нет секции — инструментов undo_preview и
 	// undo_apply у агента нет.
 	Undo *pgundo.Settings `json:"undo"`
+
+	agents []mcpserver.HTTPAgent // Agents, разобранные
+}
+
+// AgentToken — агент сетевого режима и SHA-256 его токена.
+type AgentToken struct {
+	Name        string `json:"name"`
+	TokenSHA256 string `json:"token_sha256"`
 }
 
 // replyMargin — на столько предел ожидания ответа базы на свои запросы
@@ -113,6 +165,10 @@ type Config struct {
 // statement_timeout + 5 с, и предел сервера срабатывает, только когда она
 // молчит и после этого.
 const replyMargin = 15 * time.Second
+
+// defaultIdleClose — через сколько без вызовов закрывается соединение агента
+// с базой в сетевом режиме.
+const defaultIdleClose = 5 * time.Minute
 
 func loadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
@@ -129,24 +185,37 @@ func loadConfig(path string) (*Config, error) {
 	if c.DSN == "" {
 		errs = append(errs, errors.New("dsn is required"))
 	}
-	if c.Agent == "" {
-		errs = append(errs, errors.New("agent: name the agent (it goes into every receipt)"))
+	dir := filepath.Dir(path)
+	for _, p := range []*string{&c.TLSCert, &c.TLSKey} {
+		if *p != "" && !filepath.IsAbs(*p) {
+			*p = filepath.Join(dir, *p)
+		}
+	}
+	if c.Listen == "" {
+		if c.Agent == "" {
+			errs = append(errs, errors.New("agent: name the agent (it goes into every receipt)"))
+		}
+		if c.TLSCert != "" || c.TLSKey != "" || len(c.Agents) > 0 || len(c.AllowedOrigins) > 0 || c.IdleClose != nil {
+			errs = append(errs, errors.New("tls_cert, tls_key, agents, allowed_origins and idle_close are for the network mode: set listen, or leave them out"))
+		}
+	} else {
+		errs = append(errs, c.network()...)
 	}
 	if c.Receipts == "" {
 		errs = append(errs, errors.New("receipts: name the receipts file"))
 	} else if !filepath.IsAbs(c.Receipts) {
-		c.Receipts = filepath.Join(filepath.Dir(path), c.Receipts)
+		c.Receipts = filepath.Join(dir, c.Receipts)
 	}
 	if c.Key == "" {
 		errs = append(errs, errors.New("key: name the gateway key (esreceipt keygen -key FILE writes one): every receipt is signed with it"))
 	} else if !filepath.IsAbs(c.Key) {
-		c.Key = filepath.Join(filepath.Dir(path), c.Key)
+		c.Key = filepath.Join(dir, c.Key)
 	}
 	if c.Gateway == "" {
 		c.Gateway = "esmcp"
 	}
 	if c.Head != "" && !filepath.IsAbs(c.Head) {
-		c.Head = filepath.Join(filepath.Dir(path), c.Head)
+		c.Head = filepath.Join(dir, c.Head)
 	}
 	if c.Head == "" && c.Key != "" && c.Receipts != "" {
 		c.Head = gateway.DefaultHead(c.Key, c.Receipts, c.Gateway)
@@ -202,13 +271,95 @@ func loadConfig(path string) (*Config, error) {
 	return &c, nil
 }
 
+// network проверяет настройки сетевого режима и разбирает токены агентов.
+func (c *Config) network() []error {
+	var errs []error
+	if c.Agent != "" {
+		errs = append(errs, errors.New("agent is for stdio: in the network mode each entry of agents names its agent"))
+	}
+	host, _, err := net.SplitHostPort(c.Listen)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("listen %q: %v", c.Listen, err))
+	case (c.TLSCert == "") != (c.TLSKey == ""):
+		errs = append(errs, errors.New("tls_cert and tls_key go together"))
+	case c.TLSCert == "" && !loopback(host):
+		errs = append(errs, fmt.Errorf("listen %s is not a loopback address: the agents' tokens, their SQL and the rows of the database go over it, so it needs tls_cert and tls_key", c.Listen))
+	}
+	if len(c.Agents) == 0 {
+		errs = append(errs, errors.New("agents: name at least one agent and the SHA-256 of its token (esmcp -new-token prints a token and its hash)"))
+	}
+	seen := map[string]bool{}
+	for i, a := range c.Agents {
+		if !validAgent(a.Name) {
+			errs = append(errs, fmt.Errorf("agents[%d]: name %q: 1 to 128 characters, no control characters", i, a.Name))
+		}
+		h, err := hex.DecodeString(strings.TrimSpace(a.TokenSHA256))
+		if err != nil || len(h) != sha256.Size {
+			errs = append(errs, fmt.Errorf("agents[%d] (%s): token_sha256 must be 64 hex characters (esmcp -new-token prints one)", i, a.Name))
+			continue
+		}
+		if seen[string(h)] {
+			errs = append(errs, fmt.Errorf("agents[%d] (%s): the same token as an earlier agent: each agent needs a token of its own", i, a.Name))
+		}
+		if empty := sha256.Sum256(nil); string(h) == string(empty[:]) {
+			errs = append(errs, fmt.Errorf("agents[%d] (%s): token_sha256 is the hash of an empty token", i, a.Name))
+		}
+		seen[string(h)] = true
+		var sum [sha256.Size]byte
+		copy(sum[:], h)
+		c.agents = append(c.agents, mcpserver.HTTPAgent{Name: a.Name, Token: sum})
+	}
+	for _, o := range c.AllowedOrigins {
+		if o == "" || o == "*" || strings.ContainsAny(o, " \t") {
+			errs = append(errs, fmt.Errorf("allowed_origins %q: an exact origin such as https://tools.example.com", o))
+		}
+	}
+	if c.IdleClose == nil {
+		d := config.Duration(defaultIdleClose)
+		c.IdleClose = &d
+	} else if c.IdleClose.D() < 0 {
+		errs = append(errs, errors.New("idle_close is negative"))
+	}
+	return errs
+}
+
+// validAgent — имя агента: оно идёт в квитанции, журнал и тревоги людям.
+func validAgent(name string) bool {
+	if name == "" || len(name) > 128 || strings.TrimSpace(name) != name {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) || r == unicode.ReplacementChar {
+			return false
+		}
+	}
+	return true
+}
+
+func loopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func main() {
 	path := flag.String("config", "mcp.json", "server config")
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
 	showPub := flag.Bool("pubkey", false, "print the gateway's public key (64 hex) and exit: it goes to gateway_keys of the collector and gateway_key of the store")
+	newToken := flag.Bool("new-token", false, "print a new token for an agent of the network mode and its SHA-256 for agents[].token_sha256, and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.String("esmcp"))
+		return
+	}
+	if *newToken {
+		token, sum, err := makeToken()
+		fail(err)
+		fmt.Println("token (give it to the agent's MCP client; it is shown only now):", token)
+		fmt.Println("token_sha256 (put it in agents of the config):                 ", sum)
 		return
 	}
 	cfg, err := loadConfig(*path)
@@ -221,32 +372,42 @@ func main() {
 	}
 	dsn, err := pgwire.ParseDSN(cfg.DSN)
 	fail(err)
-	if dsn.AppName == "" {
-		dsn.AppName = "esmcp/" + cfg.Agent
-	}
 	dsn.Pooler = cfg.Pooler
 	fail(os.MkdirAll(filepath.Dir(cfg.Receipts), 0o700))
 	if cfg.Head != "" {
 		fail(gateway.CheckHead(cfg.Head, cfg.Receipts))
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	mc := mcpserver.Config{
-		Agent: cfg.Agent, MaxRows: cfg.MaxRows, RowLimit: cfg.ActionRowLimit, ActionsPerMinute: cfg.ActionsPerMinute,
-		WindowRows: cfg.WindowRows, Window: cfg.Window.D(), StatementTimeout: cfg.StatementTimeout.D(), LockTimeout: cfg.LockTimeout.D(),
-		ReplyTimeout: cfg.ReplyTimeout.D(),
-		Pooler:       cfg.Pooler, AppName: dsn.AppName,
-		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, PGSource: cfg.PGSource, Version: version.String("esmcp"),
-		Dial: func(params map[string]string) (mcpserver.DB, error) {
-			c := dsn
-			c.Params = params
-			return pgwire.Dial(context.Background(), c)
-		},
+	// server — сервер одного агента: настройки одни на всех, своё у агента —
+	// имя в квитанциях и имя программы в pg_stat_activity.
+	server := func(agent string) *mcpserver.Server {
+		d := dsn
+		if d.AppName == "" {
+			d.AppName = "esmcp/" + agent
+		}
+		mc := mcpserver.Config{
+			Agent: agent, MaxRows: cfg.MaxRows, RowLimit: cfg.ActionRowLimit, ActionsPerMinute: cfg.ActionsPerMinute,
+			WindowRows: cfg.WindowRows, Window: cfg.Window.D(), StatementTimeout: cfg.StatementTimeout.D(), LockTimeout: cfg.LockTimeout.D(),
+			ReplyTimeout: cfg.ReplyTimeout.D(),
+			Pooler:       cfg.Pooler, AppName: d.AppName,
+			ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, PGSource: cfg.PGSource, Version: version.String("esmcp"),
+			Dial: func(params map[string]string) (mcpserver.DB, error) {
+				c := d
+				c.Params = params
+				return pgwire.Dial(context.Background(), c)
+			},
+		}
+		if cfg.Undo != nil {
+			mc.Fetch = cfg.Undo.Fetch
+			mc.UndoSearchPath = cfg.Undo.SearchPath
+		}
+		return mcpserver.New(mc, log)
 	}
-	if cfg.Undo != nil {
-		mc.Fetch = cfg.Undo.Fetch
-		mc.UndoSearchPath = cfg.Undo.SearchPath
+	first := cfg.Agent
+	if cfg.Listen != "" {
+		first = cfg.agents[0].Name
 	}
-	srv := mcpserver.New(mc, log)
+	srv := server(first)
 	// Роль сервера — только его (DECISIONS, п. 39): иначе не начинать. База
 	// недоступна — проверка при следующем запуске, а соединяться сервер будет
 	// по первому вызову, как всегда.
@@ -257,7 +418,91 @@ func main() {
 	} else if err != nil {
 		log.Warn("the database is unreachable: the role of the server is checked when a connection is made", "err", err)
 	}
-	fail(srv.Serve(os.Stdin, os.Stdout))
+	if cfg.Listen == "" {
+		fail(srv.Serve(os.Stdin, os.Stdout))
+		return
+	}
+	srv.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fail(serveHTTP(ctx, cfg, server, log))
+}
+
+// serveHTTP — сетевой режим: принимает клиентов MCP, пока ctx жив. При
+// остановке ждёт вызовы, которые идут (действие должно дописать исход), не
+// дольше, чем может идти одно действие, и закрывает соединения с базой.
+func serveHTTP(ctx context.Context, cfg *Config, server func(string) *mcpserver.Server, log *slog.Logger) error {
+	var cert *tlsreload.Cert
+	if cfg.TLSCert != "" {
+		var err error
+		if cert, err = tlsreload.Load(cfg.TLSCert, cfg.TLSKey, tlsreload.Options{Log: log}); err != nil {
+			return err
+		}
+	}
+	h := mcpserver.NewHTTP(mcpserver.HTTPConfig{Agents: cfg.agents, Origins: cfg.AllowedOrigins, IdleClose: cfg.IdleClose.D(), Server: server, Log: log})
+	tc := &tls.Config{MinVersion: tls.VersionTLS12}
+	if cert != nil {
+		tc.GetCertificate = cert.GetCertificate
+	}
+	hs := &http.Server{
+		Addr: cfg.Listen, Handler: h,
+		// Предела на ответ нет: вызов держат пределы самого сервера (таймер
+		// запроса агента, ожидание ответа базы, замок действий агента), а
+		// отрезанный по времени ответ на действие, которое зафиксировано, хуже
+		// долгого.
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
+		TLSConfig: tc,
+		ErrorLog:  slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	errc := make(chan error, 1)
+	go func() {
+		if cert != nil {
+			// Пути пусты: сертификат даёт tc.GetCertificate (P-475).
+			errc <- hs.ServeTLS(ln, "", "")
+		} else {
+			errc <- hs.Serve(ln)
+		}
+	}()
+	log.Info("esmcp is listening", "addr", ln.Addr().String(), "path", mcpserver.MCPPath, "tls", cert != nil, "agents", len(cfg.agents), "version", version.String("esmcp"))
+	tick := time.NewTicker(30 * time.Second)
+	defer tick.Stop()
+wait:
+	for {
+		select {
+		case err := <-errc:
+			h.Close()
+			return err
+		case <-tick.C:
+			h.CloseIdle()
+		case <-ctx.Done():
+			break wait
+		}
+	}
+	log.Info("esmcp is stopping: waiting for the calls in progress")
+	// Вызовы из очередей агентов не начинаются: остановка ждёт только идущие
+	// (P-528).
+	h.Drain()
+	grace := 2*cfg.StatementTimeout.D() + cfg.ReplyTimeout.D() + 30*time.Second
+	sctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	err = hs.Shutdown(sctx)
+	h.Close()
+	return err
+}
+
+// makeToken — новый токен агента (32 случайных байта, base64url) и его SHA-256.
+func makeToken() (token, sum string, err error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", "", err
+	}
+	token = base64.RawURLEncoding.EncodeToString(b)
+	h := sha256.Sum256([]byte(token))
+	return token, hex.EncodeToString(h[:]), nil
 }
 
 func fail(err error) {

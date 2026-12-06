@@ -7,13 +7,13 @@
   "./internal/store/",
   "./internal/collector/"
  ],
- "run": "^Test(Deal|LinkDeal|Receipt|R1|R2Rev|Live|Review|Resent|Rewound|Pending|Removed|Rotated|Copies|SecondBranch|VoidSince|OutcomeOfARecorded|Voided|Outcomes|Intent|Truncated|Ledger|Oversized|ActionsPerMinute|GrowingLongLine|TornLongLine|Restart|Alerts|Stale|ForgedRepeat|SetupSQL)",
+ "run": "^Test(Deal|LinkDeal|Receipt|R1|R2Rev|Live|Review|Resent|Rewound|Pending|Removed|Rotated|Copies|SecondBranch|VoidSince|VoidBy|OutcomeOfARecorded|Voided|Outcomes|Intent|Truncated|Ledger|Oversized|ActionsPerMinute|GrowingLongLine|TornLongLine|Restart|Alerts|Stale|ForgedRepeat|SetupSQL)",
  "mutations": [
   {
    "name": "W1 тревога по исходу без сверки хэша",
    "file": "internal/pginput/receipts.go",
-   "old": "if !fresh || r.alerted[rc.Hash] {",
-   "new": "if !fresh {"
+   "old": "\treturn r.alerted[rc.Hash] || !r.handledBefore.IsZero() && !rc.Time.After(r.handledBefore)",
+   "new": "\treturn !r.handledBefore.IsZero() && !rc.Time.After(r.handledBefore)"
   },
   {
    "name": "W2 пропуск в цепочке не сверяет prev",
@@ -36,26 +36,26 @@
   {
    "name": "W5 исход без намерения — без тревоги",
    "file": "internal/pginput/receipts.go",
-   "old": "if body.XID != \"\" && !r.intents[rc.Action] && !r.recorded(rc.Action, body.XID) {",
-   "new": "if false && body.XID != \"\" && !r.intents[rc.Action] && !r.recorded(rc.Action, body.XID) {"
+   "old": "\t\tmissing := body.XID != \"\" && !r.intents[rc.Action] && !r.recorded(rc.Action, body.XID)",
+   "new": "\t\tmissing := false && body.XID != \"\" && !r.intents[rc.Action] && !r.recorded(rc.Action, body.XID)"
   },
   {
    "name": "W6 цепочка не помнится после перезапуска",
    "file": "internal/pginput/receipts.go",
-   "old": "\tst := receiptsState{Chains: r.chains, Links: r.links}",
-   "new": "\tst := receiptsState{Chains: r.chains}"
+   "old": "Chains: r.chains, Links: r.links, Keys: r.keyStates,",
+   "new": "Chains: r.chains, Keys: r.keyStates,"
   },
   {
    "name": "W7 void с границей снимает все намерения",
    "file": "internal/pginput/receipts.go",
-   "old": "if t, err := time.Parse(time.RFC3339Nano, at.in.Time); err != nil || !t.After(r.voidBefore) {",
-   "new": "if t, err := time.Parse(time.RFC3339Nano, at.in.Time); err != nil || !t.After(r.voidBefore) || true {"
+   "old": "\t\tif at.started == 0 || r.startedVoid(at.started, at.timeline) {",
+   "new": "\t\tif at.started == 0 || r.startedVoid(at.started, at.timeline) || true {"
   },
   {
    "name": "W8 граница void не держит намерения, прочитанные позже",
    "file": "internal/pginput/receipts.go",
-   "old": "if c.voided(rc.Time) || !rc.Time.After(r.voidBefore) && !r.voidBefore.IsZero() {",
-   "new": "if c.voided(rc.Time) {"
+   "old": "\treturn c.voided(gw) || !r.voidBefore.IsZero() && !gw.After(r.voidBefore)",
+   "new": "\treturn c.voided(gw)"
   },
   {
    "name": "W10 сжатие spent не чистит память",
@@ -108,8 +108,8 @@
   {
    "name": "W18 void без границы запуска базы",
    "file": "internal/pginput/pginput.go",
-   "old": "\tif !started.After(last) {\n\t\treturn time.Time{}\n\t}\n\treturn started",
-   "new": "\tif !started.After(last) || true {\n\t\treturn time.Time{}\n\t}\n\treturn started"
+   "old": "\t\tif t := time.UnixMicro(started); started != 0 && t.After(last) {",
+   "new": "\t\tif t := time.UnixMicro(started); started != 0 && t.After(last) && false {"
   },
   {
    "name": "W20 схема evidence — только три вида объектов",
@@ -138,7 +138,7 @@
   {
    "name": "W24 длинный SQL отказа до базы — целиком",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "beforeDB := rc.Outcome == \"refused\" && rc.XID == \"\" && len(rc.SQL) > maxRefusedSQL",
+   "old": "beforeDB := (rc.Outcome == \"refused\" || rc.Cause == CauseRole) && rc.XID == \"\" && len(rc.SQL) > maxRefusedSQL",
    "new": "beforeDB := false"
   },
   {
@@ -150,8 +150,8 @@
   {
    "name": "W26 copytruncate обнуляет счёт пределов",
    "file": "internal/mcpserver/limits.go",
-   "old": "\t\t\tl.off = 0 // тот же файл обрезан (copytruncate): в нём всё новое",
-   "new": "\t\t\tl.off, l.items = 0, nil // тот же файл обрезан (copytruncate): в нём всё новое"
+   "old": "\t\t\tl.off = 0\n\t\t}",
+   "new": "\t\t\tl.off, l.items = 0, nil\n\t\t}"
   },
   {
    "name": "W27 растущая длинная строка копится целиком",

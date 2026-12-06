@@ -83,6 +83,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/input"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/proof"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
 
@@ -387,7 +388,8 @@ type Collector struct {
 	persistHook func(what string) error
 	// wall — часы, с которыми сверяется время приёма в обещании
 	// (keepPromise): настоящие, и в симуляции тоже — хранилище в ней живёт
-	// по настоящим часам.
+	// по настоящим часам. По ним же сборщик перечитывает свой сертификат
+	// (tlsreload): тест их сдвигает, чтобы не ждать tlsreload.Every.
 	wall func() time.Time
 }
 
@@ -476,14 +478,20 @@ func New(cfg *Config, log *slog.Logger) (_ *Collector, err error) {
 	}
 	// Под Windows режим файла ключ не закрывает (P-427): открытый всем ключ —
 	// отказ, а не запуск.
-	if err := winacl.Check(cfg.Key, "whoever reads it sends records to the store as this collector's source"); err != nil {
+	if err := winacl.Check(cfg.Key, collectorKeyWhy); err != nil {
 		return nil, fmt.Errorf("collector key: %w", err)
 	}
-	cert, err := tls.LoadX509KeyPair(cfg.Cert, cfg.Key)
+	// Продлённый сертификат сборщик берёт без перезапуска (P-475), если он
+	// того же источника (renewed).
+	cert, err := tlsreload.Load(cfg.Cert, cfg.Key, tlsreload.Options{
+		Check: c.renewed,
+		Log:   log,
+		Now:   func() time.Time { return c.wall() },
+	})
 	if err != nil {
 		return nil, fmt.Errorf("collector certificate: %w", err)
 	}
-	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	leaf, err := x509.ParseCertificate(cert.Current().Certificate[0])
 	if err != nil {
 		return nil, fmt.Errorf("collector certificate: %w", err)
 	}
@@ -505,7 +513,7 @@ func New(cfg *Config, log *slog.Logger) (_ *Collector, err error) {
 			// идут прямо в хранилище (docs/dev/DECISIONS.md).
 			DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 			TLSHandshakeTimeout: 10 * time.Second,
-			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{cert}},
+			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, GetClientCertificate: cert.GetClientCertificate},
 		},
 	}
 	// Под Windows 0700 не значит ничего (P-427): новый каталог буфера
@@ -532,6 +540,28 @@ func New(cfg *Config, log *slog.Logger) (_ *Collector, err error) {
 		}
 	}
 	return c, nil
+}
+
+// collectorKeyWhy — чем опасен ключ сборщика, открытый всем (winacl.Check).
+const collectorKeyWhy = "whoever reads it sends records to the store as this collector's source"
+
+// renewed — проверка продлённого сертификата сборщика (tlsreload): ключ
+// закрыт, как при запуске, и источник тот же. Источник сборщик берёт из
+// сертификата при запуске и сверяет с ним обещания хранилища (keepPromise):
+// смени он источник на ходу, каждое обещание вышло бы чужим. Другой
+// источник — другой сборщик, его заводят перезапуском.
+func (c *Collector) renewed(next *tls.Certificate) error {
+	if err := winacl.Check(c.cfg.Key, collectorKeyWhy); err != nil {
+		return fmt.Errorf("collector key: %w", err)
+	}
+	leaf, err := x509.ParseCertificate(next.Certificate[0])
+	if err != nil {
+		return err
+	}
+	if name := leaf.Subject.CommonName; name != c.source {
+		return fmt.Errorf("the new certificate is for source %q, this collector runs as %q: another source takes a restart", name, c.source)
+	}
+	return nil
 }
 
 func (c *Collector) spoolDir() string     { return filepath.Join(c.cfg.SpoolDir, "spool") }

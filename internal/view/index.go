@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -70,9 +71,16 @@ type Entry struct {
 	Encoding    string    `json:"encoding,omitempty"`
 	// Upstream — куда шлюз отправил запрос (хост); Local — запрос ушёл к
 	// локальной модели, и почему: виды находок через запятую или sticky
-	// (п. 60). Только в списке в памяти: в Postgres их пока нет.
+	// (п. 60). Found — что нашлось и сколько раз, Sticky — не нашлось
+	// ничего, но сеанс уже уходил к локальной модели. В Postgres Local —
+	// ещё и столбец: по нему отбор и счёт (схема 2). Route — local, cloud
+	// (квитанция запроса есть, к локальной модели он не уходил; у квитанций
+	// шлюза до 01.12 нет и upstream) или "": квитанции запроса нет.
+	Route    string `json:"route,omitempty"`
 	Upstream string `json:"upstream,omitempty"`
 	Local    string `json:"local,omitempty"`
+	Found    []Find `json:"found,omitempty"`
+	Sticky   bool   `json:"sticky,omitempty"`
 
 	Answered   bool      `json:"answered"` // квитанция ответа есть
 	AnswerTime time.Time `json:"answer_time,omitzero"`
@@ -109,6 +117,32 @@ type Detail struct {
 	Prompt string `json:"prompt"` // весь текст запроса, как его записал шлюз
 	Full   string `json:"answer_full"`
 	Note   string `json:"note,omitempty"` // почему целого текста нет
+	// Cause — у запроса, ушедшего к локальной модели по сеансу (sticky):
+	// последний запрос того же сеанса до него, где личное нашлось.
+	Cause *Cause `json:"cause,omitempty"`
+}
+
+// Find — вид находки и сколько раз он нашёлся в запросе.
+type Find struct {
+	Kind string `json:"kind"`
+	N    int    `json:"n"`
+}
+
+// Cause — запрос, из-за которого сеанс держится у локальной модели.
+type Cause struct {
+	Req   string    `json:"req"`
+	Time  time.Time `json:"time"`
+	Local string    `json:"local"`
+	Text  string    `json:"text"`
+}
+
+// Routes — сколько запросов отбора ушло в облако и сколько к локальной
+// модели; Why — по каким причинам ушли к локальной (запрос с двумя видами
+// находок — в счёте обоих), чаще первыми.
+type Routes struct {
+	Cloud int    `json:"cloud"`
+	Local int    `json:"local"`
+	Why   []Find `json:"why"`
 }
 
 // UserStats — сотрудник за всё прочитанное.
@@ -330,13 +364,19 @@ func (ix *Index) user(name string, at time.Time) *UserStats {
 	return u
 }
 
-// trim держит в списке не больше MaxEntries запросов. Под ix.mu.
+// trim держит в списке не больше MaxEntries запросов. Под ix.mu. Срез
+// сдвигается, а не копируется: на пределе каждый новый запрос копировал весь
+// список — 200 000 указателей под замком (P-463). Ушедшие записи из массива
+// под срезом стираются, иначе он держал бы их в памяти до своей замены; сам
+// массив append заменяет, когда место в нём кончается, и больше списка на
+// четверть он не вырастает.
 func (ix *Index) trim() {
 	if extra := len(ix.entries) - ix.cfg.MaxEntries; extra > 0 {
 		for _, e := range ix.entries[:extra] {
 			delete(ix.byReq, e.Req)
 		}
-		ix.entries = append([]*Entry(nil), ix.entries[extra:]...)
+		clear(ix.entries[:extra])
+		ix.entries = ix.entries[extra:]
 	}
 }
 
@@ -374,6 +414,41 @@ type Query struct {
 	Text   string
 	Before string // req: запросы раньше этого (страницы)
 	Limit  int
+	// Route — local: ушедшие к локальной модели, cloud: в облако; "" — все.
+	// Why — ушедшие к локальной модели по этой причине (вид находки или
+	// sticky).
+	Route string
+	Why   string
+}
+
+// RouteOf — куда ушёл запрос: local, cloud или "" — квитанции запроса нет.
+func (e *Entry) RouteOf() string { return e.Route }
+
+// reasons — причины, по которым запрос ушёл к локальной модели.
+func (e *Entry) reasons() []string {
+	if e.Local == "" {
+		return nil
+	}
+	return strings.Split(e.Local, ",")
+}
+
+// matches — запрос подходит под отбор q (кроме страницы: Before, Limit).
+// text — q.Text в нижнем регистре.
+func (e *Entry) matches(q Query, text string, route bool) bool {
+	switch {
+	case q.User != "" && e.User != q.User,
+		!q.From.IsZero() && e.Time.Before(q.From),
+		!q.To.IsZero() && !e.Time.Before(q.To),
+		text != "" && !strings.Contains(strings.ToLower(e.Text), text) && !strings.Contains(strings.ToLower(e.Answer), text):
+		return false
+	}
+	if !route {
+		return true
+	}
+	if q.Route != "" && e.RouteOf() != q.Route {
+		return false
+	}
+	return q.Why == "" || slices.Contains(e.reasons(), q.Why)
 }
 
 // Requests — запросы по отбору, новые первыми.
@@ -392,16 +467,51 @@ func (ix *Index) Requests(q Query) []Entry {
 	}
 	out := []Entry{}
 	for ; i >= 0 && len(out) < q.Limit; i-- {
-		e := ix.entries[i]
-		switch {
-		case q.User != "" && e.User != q.User,
-			!q.From.IsZero() && e.Time.Before(q.From),
-			!q.To.IsZero() && !e.Time.Before(q.To),
-			text != "" && !strings.Contains(strings.ToLower(e.Text), text) && !strings.Contains(strings.ToLower(e.Answer), text):
+		if e := ix.entries[i]; e.matches(q, text, true) {
+			out = append(out, *e)
+		}
+	}
+	return out
+}
+
+// Routes — куда ушли запросы отбора q (без Route и Why: счёт показывает,
+// из чего выбирать).
+func (ix *Index) Routes(q Query) Routes {
+	text := strings.ToLower(q.Text)
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	var r Routes
+	why := map[string]int{}
+	for _, e := range ix.entries {
+		if !e.matches(q, text, false) {
 			continue
 		}
-		out = append(out, *e)
+		switch e.RouteOf() {
+		case "local":
+			r.Local++
+			for _, k := range e.reasons() {
+				why[k]++
+			}
+		case "cloud":
+			r.Cloud++
+		}
 	}
+	r.Why = sortedFinds(why)
+	return r
+}
+
+// sortedFinds — счёт по видам, чаще первыми, при равенстве — по имени.
+func sortedFinds(m map[string]int) []Find {
+	out := []Find{}
+	for k, n := range m {
+		out = append(out, Find{k, n})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].N != out[j].N {
+			return out[i].N > out[j].N
+		}
+		return out[i].Kind < out[j].Kind
+	})
 	return out
 }
 
@@ -468,8 +578,30 @@ func (ix *Index) Detail(req string) (Detail, bool) {
 		}
 	}
 	d.Note = strings.Join(notes, "; ")
+	if d.Sticky && d.Session != "" {
+		d.Cause = ix.cause(d.Entry)
+	}
 	return d, true
 }
+
+// cause — последний запрос сеанса e до него, ушедший к локальной модели
+// потому, что в нём нашлось личное: из-за него сеанс и держится у локальной
+// модели (sticky). nil — такого среди прочитанного нет.
+func (ix *Index) cause(e Entry) *Cause {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	for i := len(ix.entries) - 1; i >= 0; i-- {
+		c := ix.entries[i]
+		if c.Session != e.Session || c.Req == e.Req || c.Time.After(e.Time) || c.Local == "" || c.Sticky {
+			continue
+		}
+		return &Cause{Req: c.Req, Time: c.Time, Local: c.Local, Text: clip(c.Text, causeLen)}
+	}
+	return nil
+}
+
+// causeLen — сколько текста запроса-причины показывает карточка.
+const causeLen = 300
 
 // readAt — квитанция на месте at, если там всё ещё она.
 func readAt(at place) (gateway.Receipt, error) {
@@ -511,10 +643,8 @@ type requestBody struct {
 	Unparsed bool   `json:"unparsed"`
 	Upstream string `json:"upstream"`
 	Private  *struct {
-		Found []struct {
-			Kind string `json:"kind"`
-		} `json:"found"`
-		Sticky bool `json:"sticky"`
+		Found  []Find `json:"found"`
+		Sticky bool   `json:"sticky"`
 	} `json:"private"`
 }
 
@@ -558,12 +688,14 @@ func clip(s string, n int) string {
 // Postgres (PG). Ошибка — только у базы: память не отказывает.
 type Source interface {
 	ListRequests(q Query) ([]Entry, error)
+	ListRoutes(q Query) (Routes, error)
 	ListUsers() ([]UserStats, error)
 	Summary() (Status, error)
 	Open(req string) (Detail, bool, error)
 }
 
 func (ix *Index) ListRequests(q Query) ([]Entry, error) { return ix.Requests(q), nil }
+func (ix *Index) ListRoutes(q Query) (Routes, error)    { return ix.Routes(q), nil }
 func (ix *Index) ListUsers() ([]UserStats, error)       { return ix.Users(), nil }
 func (ix *Index) Summary() (Status, error)              { return ix.Status(), nil }
 func (ix *Index) Open(req string) (Detail, bool, error) {

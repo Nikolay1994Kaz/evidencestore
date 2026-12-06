@@ -30,7 +30,7 @@ The roles of the database are the second line, not the first: `escollect -setup-
 
 What this page promises holds within these bounds; whatever needs to break them is a limit, not a defect:
 
-- **The gateway's key is out of the agent's reach, even for reading, and only the gateway and the collector write the receipts directory, the gateway's chain head and the collector's state.** They run as a user of their own, not the one the agent has a shell as (so in [`compose.yaml`](../compose.yaml)). Whoever writes the receipts directory without the key cannot forge a receipt, but can take a line out and put it back, rewrite the file, or get around the server's limits before commit; the collector names much of that, not all.
+- **The gateway's key is out of the agent's reach, even for reading, and only the gateway and the collector write the receipts directory, the gateway's chain head and the collector's state.** They run as a user of their own, not the one the agent has a shell as (so in [`compose.yaml`](../compose.yaml)), or on a machine of their own: in the [network mode](#over-the-network) the agent's computer holds only its token. Whoever writes the receipts directory without the key cannot forge a receipt, but can take a line out and put it back, rewrite the file, or get around the server's limits before commit; the collector names much of that, not all.
 - **A restore of the database from a copy is an event people know about.** The collector sees it and drops the earlier intents, but in rare combinations of a restore with a restart of the database, whose a transaction right after the restore was is worth checking.
 
 ## Try it in Docker
@@ -52,7 +52,7 @@ docker compose exec store esundo apply -config /state/store/undo.json -plan undo
 
 ## The MCP server: esmcp
 
-Tools: `query` (read; at most `max_rows` rows, 200 by default), `execute` (one statement in `sql`, or up to 100 in `statements`, run in order as one transaction), `actions` (the latest actions of this session, with their transaction ids and outcomes), and `undo_preview` and `undo_apply` when the config has an `undo` section.
+Tools: `query` (read; at most `max_rows` rows, 200 by default, and at most 16 MB of them: the rest of the answer is not kept, and the result says `truncated`), `execute` (one statement in `sql`, or up to 100 in `statements`, run in order as one transaction), `actions` (the latest actions of this session, with their transaction ids and outcomes), and `undo_preview` and `undo_apply` when the config has an `undo` section.
 
 The server runs the transaction, and nothing is committed before its `COMMIT`. Each statement goes to the database wrapped in `PREPARE` over the extended protocol, so the database's own parser lets only `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` and `VALUES` through: `BEGIN`, `COMMIT`, `SET`, `DO`, `CALL`, `COPY` and schema changes are refused before anything runs. Every call starts with `DISCARD ALL`.
 
@@ -114,6 +114,45 @@ Checked on 28 November 2026 with PgBouncer 1.26.1 and PostgreSQL 17.12, in both 
 
 `key` is an Ed25519 key in PKCS#8 PEM (`esreceipt keygen`); `esmcp -config mcp.json -pubkey` prints its public key, which goes into the collector's `receipts.gateway_keys` and the store's `gateway_key` of the receipts source (to change the key later, see [Keys](receipts.md#keys)). The gateway keeps the head of its chain next to the key (`head`, by default `<key>.head-<8 hex>`): it must be writable, and not in the receipts directory, or the server refuses to start.
 
+### Over the network
+
+By default the MCP client starts `esmcp` itself, on the agent's computer, so the gateway key and the password of the server's role have to be there too, next to an agent that may have a shell. In the network mode `esmcp` is one service on a server next to the database, under a user of its own: the MCP clients on the employees' computers (Windows included: nothing of ours runs there) reach it over HTTPS with a token, and the key, the password and the receipts stay on the server.
+
+```json
+{
+  "dsn": "host=db01 user=esmcp_bot dbname=shop sslmode=verify-full",
+  "listen": "0.0.0.0:8444",
+  "tls_cert": "/etc/esmcp/tls.crt", "tls_key": "/etc/esmcp/tls.key",
+  "agents": [
+    {"name": "aigerim-claude", "token_sha256": "<esmcp -new-token>"},
+    {"name": "dana-codex", "token_sha256": "<esmcp -new-token>"}
+  ],
+  "receipts": "/var/lib/esmcp/receipts/receipts.jsonl", "key": "/etc/esmcp/esmcp.key", …
+}
+```
+
+- `esmcp -new-token` prints a token for the agent's client and its SHA-256 for `agents`: the config holds only the hash. Whose an action is comes from the token, not from what the client says about itself: the name goes into the receipts, the limits and the alerts. Give each agent (each employee's client) a token of its own; a token is revoked by removing its line and restarting the service.
+- Outside a loopback address `listen` needs `tls_cert` and `tls_key`: tokens, SQL and rows of the database go over it. A renewed certificate is taken without a restart. Issue it from the office CA, as for [`esgate`](llm-gateway.md), and keep the service reachable from the office network or a VPN only: the cloud model never calls it, the client on the employee's computer does.
+- The endpoint is `/mcp`; `/healthz` answers `ok` without a token. Both eras of MCP are served, as over stdio: `2026-07-28` (every request carries its version, and `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` must match the body, or the answer is `400` with `-32020`) and `2024-11-05` … `2025-11-25` (with `initialize`, which issues an `Mcp-Session-Id`: it only scopes a cancel to its own session, and the server keeps no state behind it). Answers are single JSON objects; `GET` and `DELETE` get `405`. A request with an `Origin` header is refused (`403`) unless `allowed_origins` names it: command-line clients send none, and a browser does, so a web page open on an employee's computer is refused.
+- Agents work at once, each with its own connection to the database; the calls of one agent go one at a time, as in one stdio session. At most 16 calls of one agent are on the server at once (being read, waiting or running): one more gets `429` without its body being read, so an agent cannot fill the service's memory with its own queue. On stop, calls waiting in a queue get `503` and do not start; calls in progress run to their end. A connection idle for `idle_close` (5 minutes by default) is closed, and the next call opens a new one and checks the role again. All agents of the service keep one chain of receipts, with the agent named in every receipt; the limits are counted per agent, as before.
+- A call the client gives up on is cancelled. A `2026-07-28` client cancels by closing the connection. A client of the earlier revisions sends `notifications/cancelled`, keeps the connection and gets `202` with no body: so does Claude Code, whose MCP client is the TypeScript SDK 1.x, when it gives up on a call. The cancel reaches calls of its own session only: two windows of one employee share a token and count their request ids from zero each. The agent's statement is cancelled in the database as on `statement_timeout`, the action rolls back, and its outcome is `failed` with the cause `cancelled` and how the client gave up, with no alert. A call still waiting for its turn leaves without starting, and leaves no receipt. The cancel works up to the action's `COMMIT`: a `COMMIT` already sent runs to its end, and so does an undo that has started applying. A broken connection counts as a cancel in the earlier revisions too, though they advise otherwise for the sake of resuming the stream: this server has no stream to resume, the answer could never reach the client, and an agent that does not learn about an action repeats it.
+- The password of the server's role goes in `dsn` (`password=`) or in `PGPASSWORD`; the unit reads it from `/etc/esmcp/esmcp.env`. The collector reads the receipts file, so its `postgres` input runs on the same machine (it reaches the database over the network, as `esmcp` does). [`configs/systemd/esmcp.service`](../configs/systemd/esmcp.service) runs the service; [`configs/esmcp-network.example.json`](../configs/esmcp-network.example.json) is a full config.
+
+Connecting the clients, once per employee:
+
+```sh
+claude mcp add --transport http shop-db https://mcp.office.example:8444/mcp --header "Authorization: Bearer <token>"
+```
+
+```toml
+# Codex, ~/.codex/config.toml; the token in the environment variable ESMCP_TOKEN
+[mcp_servers.shop-db]
+url = "https://mcp.office.example:8444/mcp"
+bearer_token_env_var = "ESMCP_TOKEN"
+```
+
+Checked on 5 December 2026 against PostgreSQL 16 with TLS: the official MCP clients for TypeScript (`@modelcontextprotocol/sdk` 1.32.2 with `initialize`, and `@modelcontextprotocol/client` 2.4.0 in both eras) and for Python (`mcp` 2.3.0) listed the tools and ran `query` and `execute`, an action over the row limit was refused; Claude Code 2.1.337 connected (`claude mcp list`: connected; with a wrong token: `HTTP 401`); Codex 0.174.0 took the config, and a live call needs a model login, which this check did not have. The receipts of all calls verify with `esreceipt verify`, and the live test with the collector (`TestLiveMCPOverHTTPS`) finds each agent's action whole under its own name. Cancelling, with a tool timeout of 2 seconds against `pg_sleep(8)`: `@modelcontextprotocol/sdk` 1.32.2 and `mcp` 2.3.0 sent `notifications/cancelled`, `@modelcontextprotocol/client` 2.4.0 on `2026-07-28` closed the connection; each time the statement left the database within a tenth of a second, the row stayed as it was, and the next call went through.
+
 ## Undo: esundo
 
 ```sh
@@ -121,7 +160,7 @@ esundo check -config undo.json -xid 749                         # the command fr
 esundo apply -config undo.json -plan undo-749.json -by alice    # apply it
 ```
 
-`esundo` fetches the records of the transaction from the store and verifies them itself (`stamp`, `proof` and `verify` in `undo.json` are the commands it calls), builds the inverse operations and compares every row with the database. `apply` writes its own signed intent before it changes anything: an undo is an action too, kept whole, and it can be checked and undone. Exit codes: 0 done; 1 a bad call or a database error; 2 the undo cannot be built (a `TRUNCATE`, a table without `REPLICA IDENTITY FULL`, a transaction not whole); 3 a row changed after the check, nothing applied; 4 the connection broke during the undo's `COMMIT`, so it may be committed: look at the transaction first.
+`esundo` fetches the records of the transaction from the store and verifies them itself (`stamp`, `proof` and `verify` in `undo.json` are the commands it calls; one that does not finish in a minute is stopped, and the undo fails naming it), builds the inverse operations and compares every row with the database. `apply` writes its own signed intent before it changes anything: an undo is an action too, kept whole, and it can be checked and undone. Exit codes: 0 done; 1 a bad call or a database error; 2 the undo cannot be built (a `TRUNCATE`, a table without `REPLICA IDENTITY FULL`, a transaction not whole); 3 a row changed after the check, nothing applied; 4 the connection broke during the undo's `COMMIT`, so it may be committed: look at the transaction first.
 
 ```json
 {
@@ -168,6 +207,8 @@ One `escollect` runs several sources, each with its own certificate, spool and i
 - `require_gateway`, `alert_rows` (the threshold of `mass-change`), `canaries` (rows whose change raises `canary`), `down_after` (1m), `status_every` (5s), `slot_alert_mb`, `notify`.
 
 `escollect -config collector.json -setup-sql` prints the SQL that prepares the database: the roles and their rights by an allow-list, `REPLICA IDENTITY FULL` on the tables and the publication. Run it as a superuser, and again after adding tables or partitions. It needs PostgreSQL 14 or newer with `wal_level=logical`; `pgoutput` is built in. The receipts files go to the store as sources of their own (`"content_type": "receipt/v2"`, see [Gateway receipts](receipts.md)), so the intents and outcomes are evidence too, and `esverify -linked` checks an action's receipts together with the bundle of its transaction.
+
+A right granted after `-setup-sql` counts too. `esmcp` checks its role on every new connection, and a role that can do more than it was granted stops it: every call is refused, reads too, until the extra right is gone. The usual case is a `SECURITY DEFINER` function added later: `CREATE FUNCTION` lets `PUBLIC` call it, and through it the agent's SQL would run as the function's owner. Revoke it (`REVOKE EXECUTE ON FUNCTION … FROM PUBLIC`, then grant it to the roles that need it), and the calls go on without a restart. `esmcp` writes to its log when the refusals start and when they stop, every refusal is in its receipts, and the collector raises `role-not-own`.
 
 ## A cluster with failover
 
@@ -228,6 +269,7 @@ One message per transaction, with every cause, a summary of the change and the u
 | `truncate`, `identity` | the transaction cannot be restored whole from the log |
 | `refused` | the MCP server stopped an action: rows, rate or time |
 | `commit-unknown` | the connection of the MCP server to the database broke during `COMMIT` of an action: it may be committed, the agent was told not to repeat it |
+| `role-not-own` | the MCP server refuses every call of an agent, reads too: its role can do more than it was granted. On the first refusal, then at most once a minute while the agent keeps calling; the calls go on by themselves once the extra right is revoked |
 | `escaped` | the agent's SQL closed the server's transaction itself: what it changed may have been committed past the limits (a safeguard: `PREPARE` keeps this from happening) |
 | `db-down`, `db-up` | no connection to the database for longer than `down_after`; it is back |
 | `slot-lag`, `slot-ok` | the database keeps log for the slot: half and 80 % of its limit; released |
@@ -241,11 +283,15 @@ The collector's `/metrics` (`metrics_listen`) shows every source, the slot, the 
 
 The most important ones; all of them, with their causes, are in [experiments/pg-undo](../experiments/pg-undo/README.md) (in Russian), and those of the store in [Known limitations](limitations.md).
 
-- The limits stop only actions through `esmcp`. The agent's own role only reads; a write right granted to it after `-setup-sql` is a fingerprint and, with `require_gateway`, an alert after commit. The rate lock works on one machine.
+- The limits stop only actions through `esmcp`. The agent's own role only reads; a write right granted to it after `-setup-sql` is a fingerprint and, with `require_gateway`, an alert after commit. The rate lock works on one machine: in the network mode all agents go through one.
+- Over stdio a client that gives up on a call does not stop it: the call runs to its end within `statement_timeout`, and an action may commit; `actions` shows its outcome. Over the network it is cancelled up to `COMMIT` ([Over the network](#over-the-network)). Either way set the client's tool timeout longer than `statement_timeout` (Codex: `tool_timeout_sec`), or long actions are given up.
 - `pgoutput` gives a transaction after commit: an alert about a change made past the MCP server says what has already happened.
 - Through `esmcp` the agent gets only `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` and `VALUES`: an agent that needs to change the schema needs another path.
+- Triggers of the watched tables fire during an undo as they do for any change. A trigger that keeps other data in step both ways (a paid order takes the amount off a balance, an unpaid one puts it back) counts the amount again: checked on 6 December 2026, an undo of the agent's "order paid" left the balance higher by the order's sum. The undo is applied and its output names the table, the column and the number of rows that differ from before (`differs_from_before` in `undo_apply`): read it, and check such tables by hand. A trigger that writes to a table not in `tables` with `SECURITY DEFINER` rights writes there for the agent, and the store does not see that row: name every table the triggers write to in `tables`.
 - The full rows of the gateway's transactions are personal data in the store. They can be erased by month (the month key), not per person.
 - A server that dies between the intent and the outcome leaves the action `pending`, without an alert.
+- The password does not go in clear text over an open network. When the database asks for it that way (`password` in `pg_hba.conf`) and the connection is neither encrypted nor to the same machine (a loopback address, a unix socket), `esmcp`, `esundo`, the collector and `esview` refuse to log in: use `sslmode=require` or `verify-full`, or `scram-sha-256` on the server. A SCRAM login counts only after the server has proved that it knows the password, and a server that names more than 10 million SCRAM iterations is refused (PostgreSQL uses 4,096).
+- `actions` and the undo tools read the whole receipts file on every call, checking every signature: with hundreds of thousands of receipts in one file a call takes seconds. After a rotation the calls are fast again, but the agent's undo tools no longer find an action left in the rotated file; the operator's `esundo` goes by the transaction id and does not need the file.
 - A `COMMIT` the database does not answer within `reply_timeout` ends as `unknown`, like a broken connection: whether it committed is for people to check. With `reply_timeout` off the call waits until TCP gives up.
 - The index (`index.jsonl`) and the alerts file are not rotated.
 - No ready-made Prometheus rules or dashboards; no mail or other channels than Telegram, Slack-compatible webhooks and your own address.

@@ -63,6 +63,15 @@ func (r *reviewRig) exec(c *pgwire.Conn, sql string) {
 	}
 }
 
+// emit — pg_logical_emit_message для текста так, как её называет эта база: с
+// PostgreSQL 17 у функции четвёртый параметр (flush), и прежнее имя с тремя
+// база не находила — тесты с ним на 17-й падали (P-473).
+func (r *reviewRig) emit() string {
+	r.t.Helper()
+	return r.one(r.admin, "SELECT p.oid::regprocedure::text FROM pg_catalog.pg_proc p WHERE p.proname = 'pg_logical_emit_message' "+
+		"AND p.pronamespace = 'pg_catalog'::regnamespace AND p.proargtypes[2] = 'text'::regtype")
+}
+
 func (r *reviewRig) one(c *pgwire.Conn, sql string) string {
 	r.t.Helper()
 	row, ok, err := c.QueryRow(sql)
@@ -236,8 +245,8 @@ func TestReviewBigFingerprint(t *testing.T) {
 // отпечаток, тревога not-via-gateway, в хранилище от них ничего нет.
 func TestReviewLogMessagesDecideNothing(t *testing.T) {
 	r := newReviewRig(t)
-	r.exec(r.admin, "GRANT EXECUTE ON FUNCTION pg_catalog.pg_logical_emit_message(boolean, text, text) TO rv_app")
-	defer r.exec(r.admin, "REVOKE EXECUTE ON FUNCTION pg_catalog.pg_logical_emit_message(boolean, text, text) FROM rv_app")
+	r.exec(r.admin, "GRANT EXECUTE ON FUNCTION pg_catalog."+r.emit()+" TO rv_app")
+	defer r.exec(r.admin, "REVOKE EXECUTE ON FUNCTION pg_catalog."+r.emit()+" FROM rv_app")
 	app, mcp := r.dial("rv_app"), r.dial("rv_mcp")
 	s := r.open()
 	g := r.gw.act(mcp, "UPDATE public.rv_acc SET note = 'by the server' WHERE id = 2")
@@ -382,8 +391,8 @@ CREATE FUNCTION evidence.mark_who() RETURNS trigger LANGUAGE plpgsql SECURITY DE
 BEGIN PERFORM pg_logical_emit_message(true, 'evidence/who', json_build_object('role', session_user)::text); RETURN NULL; END $f$;
 ALTER FUNCTION evidence.mark_who() OWNER TO evidence_owner;
 CREATE TRIGGER evidence_who AFTER INSERT OR UPDATE OR DELETE ON public.rv_acc FOR EACH STATEMENT EXECUTE FUNCTION evidence.mark_who();
-REVOKE EXECUTE ON FUNCTION pg_catalog.pg_logical_emit_message(boolean, text, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION pg_catalog.pg_logical_emit_message(boolean, text, text) TO evidence_owner`)
+REVOKE EXECUTE ON FUNCTION pg_catalog.`+r.emit()+` FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION pg_catalog.`+r.emit()+` TO evidence_owner`)
 	setup, err := SetupSQL(&r.cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -393,7 +402,7 @@ GRANT EXECUTE ON FUNCTION pg_catalog.pg_logical_emit_message(boolean, text, text
 		"SELECT count(*) FROM pg_namespace WHERE nspname = 'evidence'":                                                                            "0",
 		"SELECT count(*) FROM pg_roles WHERE rolname = 'evidence_owner'":                                                                          "0",
 		"SELECT count(*) FROM pg_trigger WHERE tgname = 'evidence_who'":                                                                           "0",
-		"SELECT has_function_privilege('rv_app', 'pg_logical_emit_message(boolean, text, text)', 'EXECUTE')::text":                                "true",
+		"SELECT has_function_privilege('rv_app', '" + r.emit() + "', 'EXECUTE')::text":                                                            "true",
 		"SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname LIKE 'mark\\_%' AND n.nspname = 'evidence'": "0",
 	} {
 		if got := r.one(r.admin, q); got != want {

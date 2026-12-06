@@ -1,0 +1,20 @@
+{
+  "dsn": "host=db01 port=5432 user=esmcp_bot dbname=shop sslmode=verify-full sslrootcert=/etc/esmcp/db-ca.pem",
+  "listen": "0.0.0.0:8444",
+  "tls_cert": "/etc/esmcp/tls.crt",
+  "tls_key": "/etc/esmcp/tls.key",
+  "agents": [
+    {"name": "aigerim-claude", "token_sha256": "<esmcp -new-token>"},
+    {"name": "dana-codex", "token_sha256": "<esmcp -new-token>"}
+  ],
+  "receipts": "/var/lib/esmcp/receipts/receipts.jsonl",
+  "key": "/etc/esmcp/esmcp.key",
+  "head": "/var/lib/esmcp/head/esmcp.head",
+  "pg_source": "pg-agent",
+  "action_row_limit": 500,
+  "window_rows": 5000,
+  "window": "10m",
+  "actions_per_minute": 30,
+  "statement_timeout": "1m",
+  "lock_timeout": "10s"
+}

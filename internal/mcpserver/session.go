@@ -139,6 +139,20 @@ func newBatch(stmts []string, write bool, own, guards []string) batch {
 // agentStmt — имя подготовленной команды агента под номером i.
 func agentStmt(i int) string { return fmt.Sprintf("es_agent_%d", i) }
 
+// keep — пределы ответа для команд пачки (pgwire.Pipeline): k — для
+// EXECUTE команд агента, только они возвращают чужие строки; ответы на свои
+// команды сервера — целиком.
+func (b batch) keep(k pgwire.Keep) []pgwire.Keep {
+	out := make([]pgwire.Keep, len(b.sqls))
+	for i := range out {
+		out[i] = pgwire.KeepAll
+		if i >= b.head+b.n && i < b.head+2*b.n {
+			out[i] = k
+		}
+	}
+	return out
+}
+
 // agent — ответы на команды агента среди ответов пачки.
 func (b batch) agent(res []pgwire.Result) []pgwire.Result {
 	lo := b.head + b.n

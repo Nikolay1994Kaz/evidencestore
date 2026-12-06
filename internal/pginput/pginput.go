@@ -1111,7 +1111,7 @@ func (s *Source) identify(cat, repl *pgwire.Conn, slotAt pgwire.LSN) (from pgwir
 		}
 	}
 	if why != "" && (cursor.String() != s.known.Rewound || started != s.known.RewoundStart) {
-		v := s.voidSpec(cat, uint64(cursor), started, cursor.String() == s.known.Rewound)
+		v := s.voidSpec(uint64(cursor), started, cursor.String() == s.known.Rewound)
 		// Линия, которую сборщик читал до сих пор; не знал её — нынешняя.
 		if v.timeline = uint32(was); v.timeline == 0 {
 			v.timeline = uint32(now)
@@ -1192,7 +1192,7 @@ func parseTimelineHistory(text string) ([]timelineSwitch, error) {
 // при подключении: намерения шлюза до сих пор не в счёт, людям — тревога.
 func (s *Source) diverged(xid uint32, final, place uint64) error {
 	started := dbStarted(s.cat)
-	v := s.voidSpec(s.cat, place, started, pgwire.LSN(place).String() == s.known.Rewound)
+	v := s.voidSpec(place, started, pgwire.LSN(place).String() == s.known.Rewound)
 	if tl, err := strconv.ParseUint(s.known.Timeline, 10, 32); err == nil {
 		v.timeline = uint32(tl)
 	}
@@ -1244,7 +1244,7 @@ func dbStarted(cat *pgwire.Conn) int64 {
 // а сейчас это другой её запуск: её снова подняли из копии (или прежнюю
 // поднятую перезапустили, а сборщик с тех пор ничего не прочёл — не
 // отличить): не в счёт всё, что писалось не в нынешнем запуске.
-func (s *Source) voidSpec(cat *pgwire.Conn, place uint64, started int64, again bool) voidSpec {
+func (s *Source) voidSpec(place uint64, started int64, again bool) voidSpec {
 	v := voidSpec{}
 	last, known := s.tap.PlaceTime(place)
 	switch {

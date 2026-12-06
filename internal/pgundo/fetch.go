@@ -1,6 +1,7 @@
 package pgundo
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -36,6 +37,41 @@ type Fetcher struct {
 	// Wait — сколько ждать, пока сборщик прочитает транзакцию, а запись дойдёт
 	// до хранилища. По умолчанию 15s.
 	Wait config.Duration `json:"wait"`
+
+	// limit — предел времени одной команды; ноль — commandLimit.
+	limit time.Duration
+}
+
+// commandLimit — сколько ждать одну команду хранилища. На запись она тратит
+// доли секунды; не кончилась за минуту — повисла (сеть, чужой замок), а ждут
+// её под замком действий агента (P-467).
+const commandLimit = time.Minute
+
+// errHung — команда не кончилась за свой предел и остановлена. Это не «записи
+// в хранилище ещё нет»: повторять её незачем.
+var errHung = errors.New("it did not finish in time and was stopped")
+
+// run исполняет команду argv с дописанными extra, не дольше предела. Убитая
+// команда могла оставить потомка, который держит её вывод: его ждут секунду,
+// не дольше. Команда, что сама кончилась успехом, а вывод оставила потомку, —
+// успех.
+func (f *Fetcher) run(argv []string, extra ...string) error {
+	limit := f.limit
+	if limit == 0 {
+		limit = commandLimit
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], append(slices.Clone(argv[1:]), extra...)...)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s: %w (the limit is %s)", filepath.Base(argv[0]), errHung, limit)
+	}
+	return fmt.Errorf("%s: %w: %s", filepath.Base(argv[0]), err, strings.TrimSpace(string(out)))
 }
 
 // Settings — раздел отката в настройках: undo.json у esundo и раздел "undo"
@@ -118,30 +154,30 @@ func (f *Fetcher) Fetch(xid uint32) ([][]byte, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	run := func(argv []string, extra ...string) error {
-		out, err := exec.Command(argv[0], append(slices.Clone(argv[1:]), extra...)...).CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("%s: %w: %s", filepath.Base(argv[0]), err, strings.TrimSpace(string(out)))
-		}
-		return nil
-	}
 	var lines [][]byte
 	for seq := entry.FirstSeq; seq <= entry.LastSeq; seq++ {
 		bundle := filepath.Join(dir, fmt.Sprintf("%d.json", seq))
 		body := filepath.Join(dir, fmt.Sprintf("%d.body", seq))
 		for {
+			var err error
 			if len(f.Stamp) > 0 {
-				run(f.Stamp)
+				// Отказ команды метки не мешает: метку ставит и само хранилище.
+				// Повисшая — мешает: она повисла бы и перед каждой следующей записью.
+				if err = f.run(f.Stamp); !errors.Is(err, errHung) {
+					err = nil
+				}
 			}
-			err := run(f.Proof, "-seq", strconv.FormatUint(seq, 10), "-out", bundle)
+			if err == nil {
+				err = f.run(f.Proof, "-seq", strconv.FormatUint(seq, 10), "-out", bundle)
+			}
 			if err == nil {
 				// Пакет без метки времени после записи проверку не проходит: тогда — ещё попытка.
-				err = run(f.Verify, "-proof", bundle, "-body", body)
+				err = f.run(f.Verify, "-proof", bundle, "-body", body)
 			}
 			if err == nil {
 				break
 			}
-			if time.Now().After(deadline) {
+			if errors.Is(err, errHung) || time.Now().After(deadline) {
 				return nil, fmt.Errorf("record %d: %w", seq, err)
 			}
 			time.Sleep(300 * time.Millisecond)

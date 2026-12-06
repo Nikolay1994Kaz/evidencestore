@@ -20,6 +20,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,8 +32,12 @@ import (
 )
 
 const (
-	// pgSchemaVersion — версия таблиц esview в базе.
-	pgSchemaVersion = 1
+	// pgSchemaVersion — версия таблиц esview в базе. 2 — столбец local
+	// (куда и почему ушёл запрос): по нему отбор и счёт; таблицы версии 1
+	// переносятся при запуске (migrate1).
+	pgSchemaVersion = 2
+	// migrateBatch — по сколько строк переносятся таблицы версии 1.
+	migrateBatch = 1000
 	// pgChunk — сколько байт файла квитанций пишется одной транзакцией.
 	pgChunk = 4 << 20
 	// pgReaders — соединений для API.
@@ -41,6 +47,12 @@ const (
 	// searchChars — сколько знаков вопроса и ответа идёт в поиск: tsvector не
 	// больше 1 МиБ.
 	searchChars = 256 << 10
+	// pgKey — имя запроса или модели длиннее в базу не идёт: они лежат в
+	// индексах, а строка индекса btree — не больше 2704 байт (в одном индексе
+	// — сотрудник, время и запрос разом). Шлюз пишет имена короче (модель —
+	// до 256 байт); имя сотрудника длиннее 256 байт — уже не квитанция
+	// (gateway.ParseReceipt).
+	pgKey = 1024
 )
 
 // PGConfig — что читать, чем сверять и куда писать.
@@ -231,7 +243,17 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 		return nil, nil, fmt.Errorf("creating the tables: %w", err)
 	}
 	last := res[len(res)-1]
-	if len(last.Rows) != 1 || last.Rows[0][0] == nil || *last.Rows[0][0] != strconv.Itoa(pgSchemaVersion) {
+	version := -1
+	if len(last.Rows) == 1 && last.Rows[0][0] != nil {
+		version, _ = strconv.Atoi(*last.Rows[0][0])
+	}
+	switch version {
+	case pgSchemaVersion:
+	case 1:
+		if err := p.migrate1(c); err != nil {
+			return nil, nil, fmt.Errorf("moving the tables in schema %s to version %d: %w", p.cfg.Schema, pgSchemaVersion, err)
+		}
+	default:
 		return nil, nil, fmt.Errorf("the tables in schema %s are not of version %d", p.cfg.Schema, pgSchemaVersion)
 	}
 	res, err = c.Query(fmt.Sprintf(`SELECT id, head, path, read_to FROM %[1]s.files; SELECT verdict::text FROM %[1]s.chains`, p.s))
@@ -242,15 +264,84 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	for _, r := range res[0].Rows {
 		files = append(files, &fileState{ID: str(r[0]), Head: str(r[1]), Path: str(r[2]), Off: num(r[3])})
 	}
+	chains, err := p.verdicts(res[1].Rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	return files, chains, nil
+}
+
+// migrate1 — таблицы версии 1 в версию 2. Столбец local schemaSQL уже
+// добавил, пустым; здесь он заполняется из квитанций запросов, что лежат в
+// базе, тем же разбором, что при чтении файла (setRequest), — иначе каждая
+// строка, ушедшая к локальной модели, разошлась бы с квитанцией (differs) и
+// была бы «не цела». Прерванный перенос при следующем запуске идёт заново:
+// версия ставится последней, а заполнение даёт то же.
+func (p *PG) migrate1(c *pgwire.Conn) error {
+	after := ""
+	for {
+		res, err := c.Query(fmt.Sprintf("SELECT req, request FROM %s.requests WHERE request IS NOT NULL AND req > %s ORDER BY req LIMIT %d",
+			p.s, lit(after), migrateBatch))
+		if err != nil {
+			return err
+		}
+		if len(res[0].Rows) == 0 {
+			break
+		}
+		var vals []string
+		for _, row := range res[0].Rows {
+			after = str(row[0])
+			r, err := gateway.ParseReceipt([]byte(str(row[1])))
+			b, ok := requestOf(r)
+			if err != nil || !ok {
+				continue // строка не цела и так (rebuild), local у неё пуст
+			}
+			var e Entry
+			e.setRequest(r, b)
+			if e.Local != "" {
+				vals = append(vals, "("+lit(after)+", "+lit(e.Local)+")")
+			}
+		}
+		if len(vals) > 0 {
+			if _, err := c.Query(fmt.Sprintf("UPDATE %s.requests AS t SET local = v.local FROM (VALUES %s) AS v(req, local) WHERE t.req = v.req",
+				p.s, strings.Join(vals, ", "))); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := c.Query(fmt.Sprintf("UPDATE %s.state SET version = %d", p.s, pgSchemaVersion))
+	return err
+}
+
+// verdicts — последние квитанции цепочек из строк таблицы chains.
+func (p *PG) verdicts(rows [][]*string) ([]gateway.Verdict, error) {
 	var chains []gateway.Verdict
-	for _, r := range res[1].Rows {
+	for _, r := range rows {
 		var v gateway.Verdict
 		if err := json.Unmarshal([]byte(str(r[0])), &v); err != nil {
-			return nil, nil, fmt.Errorf("a chain in %s.chains: %w", p.cfg.Schema, err)
+			return nil, fmt.Errorf("a chain in %s.chains: %w", p.cfg.Schema, err)
 		}
 		chains = append(chains, v)
 	}
-	return files, chains, nil
+	return chains, nil
+}
+
+// rechain — состояние цепочек снова из базы: сверка куска подвинула их в
+// памяти, а база кусок не приняла.
+func (p *PG) rechain() error {
+	res, err := p.w.Query(fmt.Sprintf("SELECT verdict::text FROM %s.chains", p.s))
+	if err != nil {
+		return dbError{err}
+	}
+	chains, err := p.verdicts(res[0].Rows)
+	if err != nil {
+		return dbError{err}
+	}
+	p.tracker = gateway.NewReceiptTracker(p.cfg.Keys)
+	for _, v := range chains {
+		p.tracker.Resume(v)
+	}
+	return nil
 }
 
 // schemaSQL — таблицы esview (схему создаёт setup, если её нет). %[1]s — схема, %[2]d — версия, %[3]d —
@@ -299,11 +390,14 @@ CREATE TABLE IF NOT EXISTS %[1]s.requests (
 	response text,
 	response_hash text,
 	response_problem text NOT NULL DEFAULT '',
+	local text NOT NULL DEFAULT '',
 	search tsvector GENERATED ALWAYS AS (to_tsvector('pg_catalog.russian'::regconfig, left(question, %[3]d) || ' ' || left(answer, %[3]d))) STORED
 );
 CREATE INDEX IF NOT EXISTS requests_asked ON %[1]s.requests (asked_at DESC, req DESC);
 CREATE INDEX IF NOT EXISTS requests_user ON %[1]s.requests (user_name, asked_at DESC, req DESC);
 CREATE INDEX IF NOT EXISTS requests_search ON %[1]s.requests USING gin (search);
+ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS local text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS requests_local ON %[1]s.requests (asked_at DESC, req DESC) WHERE local <> '';
 CREATE TABLE IF NOT EXISTS %[1]s.users (
 	user_name text PRIMARY KEY,
 	requests bigint NOT NULL DEFAULT 0,
@@ -357,22 +451,93 @@ func (p *PG) pollFile(path string) error {
 		st.Off = 0
 	}
 	for st.Off < size {
-		b := p.batch(path)
-		done, err := gateway.ReadLines(f, st.Off, min(size, st.Off+pgChunk), b.add)
-		if err == nil && done == st.Off && st.Off+pgChunk < size {
-			// Строка длиннее куска: до конца файла.
-			done, err = gateway.ReadLines(f, st.Off, size, b.add)
-		}
+		b, done, err := p.chunk(f, path, st.Off, size)
 		if err != nil {
 			return fmt.Errorf("view: %s: %w", path, err)
 		}
 		if done == st.Off {
 			return nil // дальше — строка без перевода строки: её дописывают
 		}
-		if err := p.flush(b, st, done); err != nil {
+		err = p.flush(b, st, done)
+		if refused(err) {
+			err = p.slowly(f, path, st, done)
+		}
+		if err != nil {
 			return err
 		}
 		st.Off = done
+	}
+	return nil
+}
+
+// chunk — следующий кусок файла от off: целые строки, не больше pgChunk байт;
+// done — место за последней из них. Строка длиннее куска идёт одна: окно
+// растёт вдвое, пока она не кончится, и из окна берётся только она, а что за
+// ней — прочтут следующие куски. Раньше за такой строкой весь остаток файла,
+// сколько бы его ни было, читался в память и шёл одной транзакцией (P-472).
+func (p *PG) chunk(f *os.File, path string, off, size int64) (b *pgBatch, done int64, err error) {
+	b = p.batch(path)
+	done, err = gateway.ReadLines(f, off, min(size, off+pgChunk), b.add)
+	for span := int64(2 * pgChunk); err == nil && done == off && span/2 < size-off; span *= 2 {
+		first := off
+		_, err = gateway.ReadLines(f, off, off+min(size-off, span), func(line []byte, end int64, long bool) {
+			if first == off {
+				first = end
+				b.add(line, end, long)
+			}
+		})
+		done = first
+	}
+	return b, done, err
+}
+
+// refused — база отказала из-за самих данных: значение не влезло в столбец
+// или в индекс, нарушено ограничение (классы SQLSTATE 22, 23 и 54). Отказ
+// по другой причине — место, права, связь, предел времени — к строкам файла
+// отношения не имеет: кусок читается заново при следующем опросе.
+func refused(err error) bool {
+	var pe *pgwire.PgError
+	if !errors.As(err, &pe) || len(pe.Code) != 5 {
+		return false
+	}
+	switch pe.Code[:2] {
+	case "22", "23", "54":
+		return true
+	}
+	return false
+}
+
+// slowly пишет строки файла от st.Off до to по одной транзакции на строку:
+// так читается кусок, который база не приняла из-за данных. Строка, которую
+// база не берёт и одну, в список не идёт: вместо неё — сбой целости с ответом
+// базы, а место в файле и цепочка идут дальше. Раньше такой кусок читался
+// заново при каждом опросе, и чтение файла на нём останавливалось навсегда
+// (P-454).
+func (p *PG) slowly(f *os.File, path string, st *fileState, to int64) error {
+	if err := p.rechain(); err != nil {
+		return err
+	}
+	var failed error
+	_, err := gateway.ReadLines(f, st.Off, to, func(line []byte, end int64, long bool) {
+		if failed != nil {
+			return
+		}
+		b := p.batch(path)
+		b.add(line, end, long)
+		err := p.flush(b, st, end)
+		if refused(err) {
+			p.cfg.Log.Warn("the database does not take a receipt: it is left out of the list", "file", path, "end", end, "err", err)
+			err = p.flush(b.skipped(err), st, end)
+		}
+		if err != nil {
+			failed = err
+		}
+	})
+	if failed != nil {
+		return failed
+	}
+	if err != nil {
+		return fmt.Errorf("view: %s: %w", path, err)
 	}
 	return nil
 }
@@ -398,6 +563,7 @@ type pgBatch struct {
 	problems  []Problem
 	chains    map[string]gateway.Verdict
 	last      time.Time
+	v         gateway.Verdict // вердикт последней строки куска (skipped)
 }
 
 func (p *PG) batch(path string) *pgBatch {
@@ -420,6 +586,7 @@ func (b *pgBatch) add(line []byte, _ int64, long bool) {
 	}
 	c := check(b.p.tracker, line)
 	b.receipts++
+	b.v = c.v
 	if !c.intact {
 		b.notIntact++
 		b.problems = append(b.problems, Problem{File: b.path, Seq: c.v.Seq, Gateway: c.v.Writer, Seen: now, What: c.problem})
@@ -436,12 +603,77 @@ func (b *pgBatch) add(line []byte, _ int64, long bool) {
 	row := pgRow{line: string(line), hash: c.r.Hash, problem: c.problem}
 	if rb, ok := requestOf(c.r); ok {
 		row.e.setRequest(c.r, rb)
-		put(&b.reqs, b.reqAt, row)
+		if b.fits(c, row.e, now) {
+			put(&b.reqs, b.reqAt, row)
+		}
 	} else if sb, ok := responseOf(c.r); ok {
 		row.e.Req, row.e.User, row.e.Gateway, row.e.Time = sb.Req, c.r.Action, c.r.Gateway, c.r.Time
 		row.e.setResponse(c.r, sb)
-		put(&b.resps, b.respAt, row)
+		if b.fits(c, row.e, now) {
+			put(&b.resps, b.respAt, row)
+		}
 	}
+}
+
+// fits — база возьмёт эту квитанцию. Нет — в список она не идёт: вместо неё
+// сбой целости, а кусок с остальными строками база примет (P-454).
+func (b *pgBatch) fits(c checked, e Entry, now time.Time) bool {
+	why := unfit(e)
+	if why == "" {
+		return true
+	}
+	what := "the database cannot hold this receipt (" + why + "): it is not in the list"
+	if c.intact {
+		b.notIntact++
+		b.problems = append(b.problems, Problem{File: b.path, Seq: c.v.Seq, Gateway: c.v.Writer, Seen: now, What: what})
+	} else { // сбой этой строки add уже записал
+		b.problems[len(b.problems)-1].What += "; " + what
+	}
+	return false
+}
+
+// unfit — почему базе не взять квитанцию; "" — взять. Шлюз таких не пишет:
+// это строка, дописанная в файл мимо него, и её одной хватало, чтобы база
+// отказала всему куску.
+func unfit(e Entry) string {
+	switch {
+	case len(e.Req) > pgKey:
+		return fmt.Sprintf("the request's name is longer than %d bytes", pgKey)
+	case len(e.Model) > pgKey:
+		return fmt.Sprintf("the model's name is longer than %d bytes", pgKey)
+	case !pgTime(e.Time): // у квитанции ответа время ответа — оно же
+		return "it has no time, or a time before year 1"
+	}
+	// Длины текстов считает esview, и они не больше строки файла.
+	for _, n := range []int{e.ToolResults, e.Messages, e.Status} {
+		if n < math.MinInt32 || n > math.MaxInt32 {
+			return "a number in it does not fit a 32-bit column"
+		}
+	}
+	return ""
+}
+
+// pgTime — время, которое база хранит: нулевое идёт в неё как NULL, а
+// столбец времени запроса NULL не держит; года 0 у неё нет. Года после 9999
+// нет в квитанции (RFC 3339).
+func pgTime(t time.Time) bool {
+	return !t.IsZero() && t.UTC().Year() >= 1
+}
+
+// skipped — кусок из одной строки без самой квитанции: одну её база не
+// взяла (err). Остаются счёт, сбой целости с ответом базы, цепочка и место в
+// файле. Из строки в сбой идёт только её номер: её тексты — то, от чего
+// база могла отказаться.
+func (b *pgBatch) skipped(err error) *pgBatch {
+	what := "the database does not take this receipt: it is not in the list"
+	var pe *pgwire.PgError
+	if errors.As(err, &pe) {
+		what = fmt.Sprintf("the database does not take this receipt (%s, SQLSTATE %s): it is not in the list", clip(pe.Message, 300), pe.Code)
+	}
+	s := b.p.batch(b.path)
+	s.receipts, s.notIntact, s.chains = b.receipts, b.receipts, b.chains
+	s.problems = []Problem{{File: b.path, Seq: b.v.Seq, Seen: b.p.cfg.Now(), What: what}}
+	return s
 }
 
 // put — в кусок одна квитанция на запрос: одна команда INSERT … ON CONFLICT
@@ -514,23 +746,24 @@ COMMIT;`, p.s, lit(st.ID), lit(st.Head), lit(st.Path), done, ts(p.cfg.Now()))
 func (p *PG) requestsSQL(q *strings.Builder, rows []pgRow) {
 	fmt.Fprintf(q, `WITH up AS (
 INSERT INTO %s.requests AS t (req, user_name, asked_at, gateway, api, path, model, session, class, question, question_len, prompt_cut,
-	tool_results, messages, unparsed, encoding, request, request_hash, request_problem)
+	tool_results, messages, unparsed, encoding, request, request_hash, request_problem, local)
 VALUES `, p.s)
 	for i, r := range rows {
 		if i > 0 {
 			q.WriteString(",\n")
 		}
 		e := r.e
-		fmt.Fprintf(q, "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %t, %d, %d, %t, %s, %s, %s, %s)",
+		fmt.Fprintf(q, "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %t, %d, %d, %t, %s, %s, %s, %s, %s)",
 			lit(e.Req), lit(e.User), ts(e.Time), lit(e.Gateway), lit(e.API), lit(e.Path), lit(e.Model), lit(e.Session), lit(e.Class),
-			lit(e.Text), e.TextLen, e.PromptCut, e.ToolResults, e.Messages, e.Unparsed, lit(e.Encoding), lit(r.line), lit(r.hash), lit(r.problem))
+			lit(e.Text), e.TextLen, e.PromptCut, e.ToolResults, e.Messages, e.Unparsed, lit(e.Encoding), lit(r.line), lit(r.hash), lit(r.problem),
+			lit(e.Local))
 	}
 	fmt.Fprintf(q, `
 ON CONFLICT (req) DO UPDATE SET user_name = EXCLUDED.user_name, asked_at = EXCLUDED.asked_at, gateway = EXCLUDED.gateway,
 	api = EXCLUDED.api, path = EXCLUDED.path, model = EXCLUDED.model, session = EXCLUDED.session, class = EXCLUDED.class,
 	question = EXCLUDED.question, question_len = EXCLUDED.question_len, prompt_cut = EXCLUDED.prompt_cut,
 	tool_results = EXCLUDED.tool_results, messages = EXCLUDED.messages, unparsed = EXCLUDED.unparsed, encoding = EXCLUDED.encoding,
-	request = EXCLUDED.request, request_hash = EXCLUDED.request_hash, request_problem = EXCLUDED.request_problem
+	request = EXCLUDED.request, request_hash = EXCLUDED.request_hash, request_problem = EXCLUDED.request_problem, local = EXCLUDED.local
 WHERE t.request_hash IS DISTINCT FROM EXCLUDED.request_hash
 RETURNING t.user_name, t.asked_at, t.model, (t.xmax = 0) AS inserted
 ), us AS (
@@ -664,7 +897,7 @@ func (p *PG) query(sql string) ([]pgwire.Result, error) {
 const rowCols = `req, user_name, (extract(epoch from asked_at)*1000000)::bigint, gateway, api, path, model, session, class,
 	question, question_len, prompt_cut, tool_results, messages, unparsed, encoding,
 	answered, (extract(epoch from answered_at)*1000000)::bigint, status, error, answer, answer_len, array_to_json(tool_uses)::text,
-	stop, tokens_in, tokens_out, ms, complete, request, response, request_problem, response_problem`
+	stop, tokens_in, tokens_out, ms, complete, request, response, request_problem, response_problem, local`
 
 // ListRequests — запросы по отбору, новые первыми. Text — слова вопроса или
 // ответа с русской морфологией (websearch_to_tsquery: «договор» найдёт и
@@ -673,19 +906,7 @@ func (p *PG) ListRequests(q Query) ([]Entry, error) {
 	if q.Limit <= 0 || q.Limit > 500 {
 		q.Limit = 100
 	}
-	var where []string
-	if q.User != "" {
-		where = append(where, "user_name = "+lit(q.User))
-	}
-	if !q.From.IsZero() {
-		where = append(where, "asked_at >= "+ts(q.From))
-	}
-	if !q.To.IsZero() {
-		where = append(where, "asked_at < "+ts(q.To))
-	}
-	if strings.TrimSpace(q.Text) != "" {
-		where = append(where, "search @@ websearch_to_tsquery('pg_catalog.russian'::regconfig, "+lit(q.Text)+")")
-	}
+	where := p.where(q, true)
 	if q.Before != "" {
 		where = append(where, fmt.Sprintf("(asked_at, req) < (SELECT asked_at, req FROM %s.requests WHERE req = %s)", p.s, lit(q.Before)))
 	}
@@ -707,6 +928,61 @@ func (p *PG) ListRequests(q Query) ([]Entry, error) {
 	return out, nil
 }
 
+// where — условия отбора q, кроме страницы; route — и куда ушёл запрос
+// (Route, Why). Ушедший в облако — с квитанцией запроса и без local: у
+// строки из одного ответа маршрут неизвестен.
+func (p *PG) where(q Query, route bool) []string {
+	var where []string
+	if q.User != "" {
+		where = append(where, "user_name = "+lit(q.User))
+	}
+	if !q.From.IsZero() {
+		where = append(where, "asked_at >= "+ts(q.From))
+	}
+	if !q.To.IsZero() {
+		where = append(where, "asked_at < "+ts(q.To))
+	}
+	if strings.TrimSpace(q.Text) != "" {
+		where = append(where, "search @@ websearch_to_tsquery('pg_catalog.russian'::regconfig, "+lit(q.Text)+")")
+	}
+	if route {
+		switch q.Route {
+		case "local":
+			where = append(where, "local <> ''")
+		case "cloud":
+			where = append(where, "local = '' AND request IS NOT NULL")
+		}
+		if q.Why != "" {
+			where = append(where, "string_to_array(local, ',') @> ARRAY["+lit(q.Why)+"]")
+		}
+	}
+	return where
+}
+
+// ListRoutes — куда ушли запросы отбора q (без Route и Why) и почему.
+func (p *PG) ListRoutes(q Query) (Routes, error) {
+	cond := ""
+	if w := p.where(q, false); len(w) > 0 {
+		cond = " AND " + strings.Join(w, " AND ")
+	}
+	res, err := p.query(fmt.Sprintf(`SELECT count(*) FILTER (WHERE local = '' AND request IS NOT NULL), count(*) FILTER (WHERE local <> '')
+FROM %[1]s.requests WHERE true%[2]s;
+SELECT k, count(*) FROM %[1]s.requests, unnest(string_to_array(local, ',')) AS k WHERE local <> ''%[2]s GROUP BY k`, p.s, cond))
+	if err != nil {
+		return Routes{}, dbError{err}
+	}
+	if len(res) != 2 || len(res[0].Rows) != 1 {
+		return Routes{}, dbError{errors.New("the count of routes came back without its row")}
+	}
+	r := Routes{Cloud: int(num(res[0].Rows[0][0])), Local: int(num(res[0].Rows[0][1]))}
+	why := map[string]int{}
+	for _, row := range res[1].Rows {
+		why[str(row[0])] = int(num(row[1]))
+	}
+	r.Why = sortedFinds(why)
+	return r, nil
+}
+
 // Open — запрос с целыми текстами.
 func (p *PG) Open(req string) (Detail, bool, error) {
 	res, err := p.query("SELECT " + rowCols + " FROM " + p.s + ".requests WHERE req = " + lit(req))
@@ -720,6 +996,19 @@ func (p *PG) Open(req string) (Detail, bool, error) {
 	d := Detail{Entry: e, Prompt: prompt, Full: e.Answer}
 	if str(res[0].Rows[0][28]) == "" {
 		d.Note = "the request's receipt was not read: only its answer is known"
+	}
+	if d.Sticky && d.Session != "" {
+		// Причина — по столбцам; сама она открывается своей строкой, со
+		// сверкой квитанций (rebuild).
+		res, err := p.query(fmt.Sprintf(`SELECT req, (extract(epoch from asked_at)*1000000)::bigint, local, question FROM %[1]s.requests
+WHERE session = %[2]s AND local <> '' AND local <> 'sticky' AND req <> %[3]s AND asked_at <= %[4]s ORDER BY asked_at DESC, req DESC LIMIT 1`,
+			p.s, lit(d.Session), lit(d.Req), ts(d.Time)))
+		if err != nil {
+			return Detail{}, false, dbError{err}
+		}
+		if rows := res[0].Rows; len(rows) == 1 {
+			d.Cause = &Cause{Req: str(rows[0][0]), Time: micros(rows[0][1]), Local: str(rows[0][2]), Text: clip(str(rows[0][3]), causeLen)}
+		}
 	}
 	return d, true, nil
 }
@@ -786,8 +1075,14 @@ func columns(row []*string) Entry {
 		PromptCut: flag(row[11]), ToolResults: int(num(row[12])), Messages: int(num(row[13])), Unparsed: flag(row[14]),
 		Encoding: str(row[15]), Answered: flag(row[16]), AnswerTime: micros(row[17]), Status: int(num(row[18])), Error: str(row[19]),
 		Answer: str(row[20]), AnswerLen: int(num(row[21])), Stop: str(row[23]), TokensIn: num(row[24]), TokensOut: num(row[25]),
-		Millis: num(row[26]), Complete: flag(row[27])}
+		Millis: num(row[26]), Complete: flag(row[27]), Local: str(row[32])}
 	_ = json.Unmarshal([]byte(str(row[22])), &e.ToolUses)
+	switch { // как отбор where: по столбцу local и квитанции запроса
+	case e.Local != "":
+		e.Route = "local"
+	case row[28] != nil:
+		e.Route = "cloud"
+	}
 	return e
 }
 
@@ -830,6 +1125,7 @@ func differs(cols, e Entry) string {
 		{"tokens_out", cols.TokensOut == e.TokensOut},
 		{"ms", cols.Millis == e.Millis},
 		{"complete", cols.Complete == e.Complete},
+		{"local", cols.Local == pgText(e.Local)},
 	} {
 		if !c.ok {
 			return c.name
@@ -894,8 +1190,11 @@ FROM (SELECT * FROM %[1]s.problems ORDER BY id DESC LIMIT %[2]d) x ORDER BY id`,
 
 // Значения в тексте SQL и обратно.
 
-// pgText — строка, как её хранит база: нулевой знак текст Postgres не держит.
-func pgText(s string) string { return strings.ReplaceAll(s, "\x00", "�") }
+// pgText — строка, как её хранит база: ни нулевого знака, ни байтов не из
+// UTF-8 (имя файла под Unix — любые байты) текст Postgres не держит.
+func pgText(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "�"), "\x00", "�")
+}
 
 func lit(s string) string { return pgwire.Literal(pgText(s)) }
 
