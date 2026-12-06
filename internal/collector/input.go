@@ -28,6 +28,8 @@ func newInput(cfg *Config, log *slog.Logger) (input.Input, error) {
 		return cfg.in, nil
 	case cfg.Postgres != nil:
 		return newPostgres(cfg, log)
+	case cfg.Onec != nil:
+		return newOnec(cfg, log)
 	}
 	return nil, nil
 }

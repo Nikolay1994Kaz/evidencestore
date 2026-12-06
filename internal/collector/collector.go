@@ -103,8 +103,11 @@ type Config struct {
 	// пишет новые файлы: "/var/lib/pipelock/recorder/evidence-*.jsonl".
 	Glob string `json:"glob"`
 	// Postgres — вместо file и glob: до-образы строк из журнала PostgreSQL
-	// (internal/pginput). Ровно один из трёх входов.
+	// (internal/pginput). Ровно один из входов.
 	Postgres *PostgresConfig `json:"postgres"`
+	// Onec — вместо file, glob и postgres: журнал регистрации 1С
+	// (internal/onecinput).
+	Onec *OnecConfig `json:"onec"`
 	// FromStart — читать файл с начала (иначе — только новые строки).
 	FromStart  bool            `json:"from_start"`
 	Batch      int             `json:"batch"`       // записей в пачке, 1–512; 0 — 256
@@ -154,6 +157,7 @@ func LoadConfig(path string) (*Config, error) {
 func (c *Config) resolve(base string) {
 	paths := []*string{&c.CA, &c.Cert, &c.Key, &c.SpoolDir, &c.File, &c.Glob}
 	paths = append(paths, c.postgresPaths()...)
+	paths = append(paths, c.onecPaths()...)
 	for _, p := range paths {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(base, *p)
@@ -275,16 +279,21 @@ func (c *Config) validate() error {
 		errs = append(errs, fmt.Errorf("checkpoint_every %v: must be at least a second (each saved head costs two fsyncs)", c.CheckpointEvery.D()))
 	}
 	inputs := 0
-	for _, set := range []bool{c.File != "", c.Glob != "", c.Postgres != nil, c.in != nil} {
+	for _, set := range []bool{c.File != "", c.Glob != "", c.Postgres != nil, c.Onec != nil, c.in != nil} {
 		if set {
 			inputs++
 		}
 	}
 	if inputs != 1 {
-		errs = append(errs, errors.New("exactly one of file, glob and postgres is required"))
+		errs = append(errs, errors.New("exactly one of file, glob, postgres and onec is required"))
 	}
 	if c.Postgres != nil {
 		if err := c.postgresValidate(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if c.Onec != nil {
+		if err := c.onecValidate(); err != nil {
 			errs = append(errs, err)
 		}
 	}
