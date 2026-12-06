@@ -1,10 +1,44 @@
 // Страница руководителя: запросы сотрудников к ИИ по квитанциям шлюза.
 // Данные — из API esview с токеном из этой вкладки; текст запросов и
 // ответов вставляется только как текст (textContent), не как разметка.
+//
+// Видно, куда ушёл каждый запрос — в облако или к локальной модели — и
+// почему. Сводка сверху — это и отбор: нажатая причина («ИИН 9») оставляет в
+// списке её запросы, а карточка запроса говорит, что именно нашлось. Список
+// живой: раз в 3 с новое встаёт сверху и подсвечивается.
 "use strict";
 
-const state = { user: "", rows: [], more: false, timer: null };
+const POLL = 3000;
+const PAGE = 100;
+const state = {
+  user: "", route: "", why: "", // отбор: сотрудник, маршрут, причина
+  rows: [], trs: new Map(), more: false,
+  timer: null, busy: false, gen: 0, // gen — номер отбора: ответ на прежний не применяется
+  receipts: -1, counts: null, users: [], usersAt: 0, trail: [],
+};
 const $ = (id) => document.getElementById(id);
+
+// Виды находок проверки личного (llmgate) и причины без проверки: короткое
+// имя — для меток, полное — для карточки.
+const KINDS = {
+  secret: ["ключ", "ключ или пароль"],
+  iin: ["ИИН", "ИИН"],
+  card: ["карта", "номер карты"],
+  iban: ["IBAN", "IBAN"],
+  phone: ["телефон", "номер телефона"],
+  doc: ["паспорт", "номер паспорта"],
+  email: ["почта", "адрес почты"],
+  marker: ["гриф", "гриф («конфиденциально», «коммерческая тайна»…)"],
+  term: ["слово компании", "слово из списка компании"],
+  attachment: ["вложение", "вложение (картинка или файл)"],
+  compressed: ["сжатый запрос", "запрос сжат"],
+  unreadable: ["нечитаемый запрос", "запрос не читается"],
+  sticky: ["тот же разговор", "разговор уже у локальной модели"],
+  private: ["личное", "личное"],
+};
+const kindShort = (k) => (KINDS[k] || [k])[0];
+const kindLong = (k) => (KINDS[k] || [k, k])[1];
+const NOREAD = ["compressed", "unreadable"]; // не находки: шлюз не прочёл тело
 
 function token() { return sessionStorage.getItem("esview-token") || ""; }
 
@@ -41,8 +75,31 @@ function ago(s) {
 
 function num(n) { return (n || 0).toLocaleString("ru-RU"); }
 
+// Куда ушёл запрос (route с сервера): local, cloud или "" — квитанции
+// запроса нет. reasons — почему к локальной модели.
+const routeOf = (e) => e.route || "";
+const reasons = (e) => (e.local ? e.local.split(",") : []);
+const reasonsText = (local) => (local || "").split(",").filter(Boolean).map(kindShort).join(", ");
+function times(e, kind) {
+  const f = (e.found || []).find((x) => x.kind === kind);
+  return f && f.n > 1 ? " ×" + f.n : "";
+}
+
+// withHidden — текст с плашками на месте меток шлюза [iin], [card]…: в
+// квитанции на этом месте стояло то, что проверка личного нашла и заменила.
+const HIDDEN = /\[(secret|iin|card|iban|phone|doc|email|marker|term|attachment)\]/g;
+function withHidden(parent, text) {
+  let at = 0;
+  for (const m of text.matchAll(HIDDEN)) {
+    if (m.index > at) parent.append(text.slice(at, m.index));
+    parent.append(el("mark", { class: "hide", title: "скрыто шлюзом: " + kindLong(m[1]), text: "скрыто: " + kindShort(m[1]) }));
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) parent.append(text.slice(at));
+  return parent;
+}
+
 function outcome(e) {
-  if (e.local) return el("span", { class: "tag", text: "локально: " + e.local });
   if (!e.answered) return el("span", { class: "tag", text: "нет ответа" });
   if (e.error) return el("span", { class: "badmark", text: e.error });
   if (e.status >= 400) return el("span", { class: "badmark", text: String(e.status) });
@@ -57,17 +114,188 @@ function questionOf(e) {
   return "—";
 }
 
-async function loadStatus() {
-  const s = await api("/api/status");
-  const box = $("status");
-  box.textContent = "";
-  box.append("Квитанций: " + num(s.receipts) + " · запросов: " + num(s.requests) + " · ");
-  box.append(s.not_intact ? el("span", { class: "bad", text: "не целы: " + num(s.not_intact) }) : el("span", { class: "ok", text: "все целы" }));
-  box.append(" · последняя: " + when(s.last) + " · обновлено " + new Date().toLocaleTimeString("ru-RU"));
+// Почему квитанция не цела — словами страницы (P-478): проверка пишет
+// по-английски, для журнала и API. Чего здесь нет — как есть.
+const PROBLEMS = [
+  [/^the (request|answer)'s receipt in the database fails the gateway's signature: it was changed in the database$/,
+    (m) => "квитанция " + (m[1] === "request" ? "запроса" : "ответа") + " в базе не сходится с подписью шлюза — её изменили в базе"],
+  [/^the (request|answer)'s receipt in the database is not a receipt of the gateway$/,
+    (m) => "квитанция " + (m[1] === "request" ? "запроса" : "ответа") + " в базе — не квитанция шлюза"],
+  [/^the row in the database differs from the gateway's receipts \((\w+)\): it was changed in the database$/,
+    (m) => "строка в базе расходится с квитанциями шлюза (столбец " + m[1] + ") — её изменили в базе"],
+  [/^the signature is (\w+): the receipt is not the gateway's or was changed$/,
+    () => "подпись не сходится: квитанцию писал не шлюз или её изменили"],
+  [/^the chain is broken before it: receipts are missing, reordered or replaced$/,
+    () => "цепочка разорвана перед ней: квитанций не хватает, их переставили или подменили"],
+  [/^prev does not match the previous receipt of this gateway \(seq (\d+)\)/,
+    (m) => "не сцеплена с прежней квитанцией шлюза (№ " + m[1] + "): квитанций не хватает, их переставили или подменили"],
+  [/^(seq \d+ after seq \d+: )?a copy of an earlier receipt/, () => "копия прежней квитанции или вторая ветка цепочки"],
+  [/^a copy of the gateway's last receipt/, () => "копия последней квитанции шлюза"],
+  [/^the gateway started a new chain at seq (\d+) after seq (\d+)/,
+    (m) => "шлюз начал цепочку заново (№ " + m[1] + " после № " + m[2] + "): квитанции между ними могли пропасть"],
+  [/^a line longer than any receipt/, () => "строка длиннее любой квитанции — не квитанция шлюза"],
+  [/^not a receipt of the gateway: (.*)$/, (m) => "не квитанция шлюза (" + m[1] + ")"],
+];
+function problemRu(text) {
+  return (text || "").split("; ").map((p) => {
+    for (const [re, f] of PROBLEMS) { const m = p.match(re); if (m) return f(m); }
+    return p;
+  }).join("; ");
 }
 
-async function loadUsers() {
-  const users = await api("/api/users");
+// Отбор из фильтров страницы; base — без маршрута и причины (для сводки:
+// она показывает, из чего выбирать).
+function params(base, before) {
+  const p = new URLSearchParams();
+  if (state.user) p.set("user", state.user);
+  if ($("q").value.trim()) p.set("q", $("q").value.trim());
+  if ($("from").value) p.set("from", $("from").value);
+  if ($("to").value) p.set("to", $("to").value);
+  if (!base && state.route) p.set("route", state.route);
+  if (!base && state.why) p.set("why", state.why);
+  if (before) p.set("before", before);
+  if (!base) p.set("limit", String(PAGE));
+  return p.toString();
+}
+
+// Строка списка: метка «Облако» или «Локально» с причинами, полоска того же
+// цвета слева, плашки на месте скрытого.
+function row(e) {
+  const route = routeOf(e);
+  const badge = route === "local" ? el("span", { class: "badge local", text: "Локально" })
+    : route === "cloud" ? el("span", { class: "badge cloud", text: "Облако" })
+      : el("span", { class: "badge unknown", text: "неизвестно" });
+  if (e.upstream) badge.title = e.upstream;
+  const where = el("div", { class: "route" }, badge, e.model ? el("div", { class: "model", text: e.model }) : null);
+  if (route === "local") {
+    const rs = el("div", { class: "reasons" });
+    for (const k of reasons(e)) rs.append(el("span", { class: "chip local", text: kindShort(k) + times(e, k) }));
+    where.append(rs);
+  }
+  const tr = el("tr", { class: route, "data-req": e.req },
+    el("td", { text: when(e.time) }),
+    el("td", { text: e.user }),
+    el("td", {}, where),
+    el("td", {}, withHidden(el("div", { class: "clip" }), questionOf(e))),
+    el("td", {}, withHidden(el("div", { class: "clip" }), e.answer || "")),
+    el("td", {}, outcome(e), e.intact ? null : el("div", { class: "badmark", text: "⚠ не цела" })));
+  tr.onclick = () => { state.trail = []; showDetail(e.req); };
+  tr.addEventListener("animationend", () => tr.classList.remove("fresh", "changed"));
+  state.trs.set(e.req, tr);
+  return tr;
+}
+
+// sig — что из строки видно в списке: изменилось (ответ пришёл позже
+// запроса, строку поправили в базе) — строка рисуется заново.
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.model, e.text]);
+
+function renderAll() {
+  const tb = $("rows");
+  tb.textContent = "";
+  state.trs = new Map();
+  for (const e of state.rows) tb.append(row(e));
+  after();
+}
+
+// merge — первая страница опроса поверх списка: её порядок — порядок
+// сервера; новое подсвечено, изменившееся рисуется на месте. Нового больше
+// страницы — список заново: иначе между новым и прежним осталась бы дыра.
+function merge(first) {
+  const have = new Map(state.rows.map((e) => [e.req, e]));
+  if (first.length === PAGE && state.rows.length && !first.some((e) => have.has(e.req))) {
+    state.rows = first;
+    state.more = true;
+    renderAll();
+    return;
+  }
+  const tb = $("rows");
+  const top = [];
+  first.forEach((e, i) => {
+    let old = have.get(e.req), tr;
+    if (!old) {
+      old = e;
+      tr = row(e);
+      tr.classList.add("fresh");
+    } else {
+      tr = state.trs.get(e.req);
+      if (sig(old) !== sig(e)) {
+        Object.assign(old, e);
+        const n = row(old);
+        n.classList.add("changed");
+        tr.replaceWith(n);
+        tr = n;
+      }
+    }
+    top.push(old);
+    if (tb.children[i] !== tr) tb.insertBefore(tr, tb.children[i] || null);
+  });
+  const seen = new Set(first.map((e) => e.req));
+  state.rows = top.concat(state.rows.filter((e) => !seen.has(e.req)));
+  after();
+}
+
+// total — сколько всего под отбором маршрута, по сводке; без отбора — не
+// считается (у строк без квитанции запроса маршрута нет).
+function total() {
+  const c = state.counts;
+  if (!c) return null;
+  if (state.why) { const f = c.why.find((x) => x.kind === state.why); return f ? f.n : 0; }
+  if (state.route) return c[state.route];
+  return null;
+}
+
+function after() {
+  $("more").hidden = !state.more;
+  const who = $("who");
+  who.textContent = "";
+  if (state.user) who.append("Сотрудник: " + state.user + ".");
+  if (state.route) {
+    const what = state.route === "cloud" ? "ушедшие в облако" : state.why ? "ушедшие к локальной модели, причина — " + kindLong(state.why) : "ушедшие к локальной модели";
+    const clear = el("button", { type: "button", class: "clear", text: "показать все" });
+    clear.onclick = () => { state.route = ""; state.why = ""; refresh(true); };
+    who.append("Только " + what + ".", clear);
+  }
+  const t = total();
+  who.append("Показано: " + num(state.rows.length) + (t !== null && t > state.rows.length ? " из " + num(t) : ""));
+}
+
+function renderRoutes(r) {
+  const prev = state.counts;
+  state.counts = r;
+  const bump = (id, card, n, was) => {
+    $(id).textContent = num(n);
+    if (was !== undefined && n > was) {
+      $(card).classList.remove("bump");
+      void $(card).offsetWidth; // анимация — заново
+      $(card).classList.add("bump");
+    }
+  };
+  bump("n-cloud", "r-cloud", r.cloud, prev ? prev.cloud : undefined);
+  bump("n-local", "r-local", r.local, prev ? prev.local : undefined);
+  const all = r.cloud + r.local;
+  // Ширина — свойством стиля (CSSOM): атрибут style запрещён CSP страницы.
+  $("bar-cloud").style.width = all ? (100 * r.cloud / all).toFixed(1) + "%" : "0";
+  $("bar-local").style.width = all ? (100 * r.local / all).toFixed(1) + "%" : "0";
+  const box = $("why-chips");
+  box.textContent = "";
+  if (!r.why.length) box.append(el("span", { class: "chip none", text: "пока ни один" }));
+  for (const f of r.why) {
+    const b = el("button", { type: "button", class: "chip local", "data-kind": f.kind, title: kindLong(f.kind) + " — показать эти запросы" },
+      kindShort(f.kind) + " ", el("span", { class: "n", text: num(f.n) }));
+    b.onclick = () => pickWhy(f.kind);
+    box.append(b);
+  }
+  pressed();
+}
+
+// pressed — нажатое в сводке: то, чем отобран список.
+function pressed() {
+  $("r-cloud").setAttribute("aria-pressed", String(state.route === "cloud"));
+  $("r-local").setAttribute("aria-pressed", String(state.route === "local" && !state.why));
+  for (const b of $("why-chips").querySelectorAll("button")) b.setAttribute("aria-pressed", String(state.why === b.dataset.kind));
+}
+
+function renderUsers(users) {
   const ul = $("users");
   ul.textContent = "";
   const all = el("li", { class: state.user === "" ? "on" : "" }, el("div", { class: "name", text: "Все" }));
@@ -82,86 +310,222 @@ async function loadUsers() {
   }
 }
 
-function query(before) {
-  const p = new URLSearchParams();
-  if (state.user) p.set("user", state.user);
-  if ($("q").value.trim()) p.set("q", $("q").value.trim());
-  if ($("from").value) p.set("from", $("from").value);
-  if ($("to").value) p.set("to", $("to").value);
-  if (before) p.set("before", before);
-  p.set("limit", "100");
-  return "/api/requests?" + p.toString();
+// Шапка: «целы» — о прочитанном из файлов квитанций; строку, правленую в
+// базе, ловит её показ — она «не цела» в списке и считается отдельно (P-478).
+function renderStatus(s) {
+  const box = $("status");
+  box.textContent = "";
+  box.append("Квитанций: " + num(s.receipts) + " · запросов: " + num(s.requests) + " · ");
+  box.append(s.not_intact ? el("span", { class: "bad", text: "при чтении файлов не целы: " + num(s.not_intact) })
+    : el("span", { class: "ok", text: "при чтении файлов все целы" }));
+  const shown = state.rows.filter((e) => !e.intact).length;
+  if (shown) box.append(" · ", el("span", { class: "bad", text: "в списке не целы: " + num(shown) }));
+  box.append(" · последняя: " + when(s.last));
 }
 
-async function loadRows(append) {
-  const before = append && state.rows.length ? state.rows[state.rows.length - 1].req : "";
-  const rows = await api(query(before));
-  state.rows = append ? state.rows.concat(rows) : rows;
-  state.more = rows.length === 100;
-  render();
+function live(ok, err) {
+  $("live").classList.toggle("off", !ok);
+  $("live-text").textContent = ok ? "в эфире · " + new Date().toLocaleTimeString("ru-RU") : "нет связи" + (err ? ": " + err.message : "");
 }
 
-function render() {
-  const tb = $("rows");
-  tb.textContent = "";
-  for (const e of state.rows) {
-    const tr = el("tr", {},
-      el("td", { text: when(e.time) }),
-      el("td", { text: e.user }),
-      el("td", { text: e.model || e.api || "" }),
-      el("td", {}, el("div", { class: "clip", text: questionOf(e) })),
-      el("td", {}, el("div", { class: "clip", text: e.answer || "" })),
-      el("td", {}, outcome(e), e.intact ? null : el("div", { class: "badmark", text: "⚠ не цела" })));
-    tr.onclick = () => showDetail(e.req);
-    tb.append(tr);
+// refresh — опрос. full — отбор сменился: список рисуется заново; иначе
+// свежее встаёт поверх (merge). Сводка и сотрудники запрашиваются, когда
+// прочитано новое (счёт квитанций в /api/status сдвинулся): счёт в базе —
+// по всей таблице, открытой вкладке незачем гонять его раз в 3 с.
+async function refresh(full) {
+  if (full) { state.gen++; pressed(); } // нажатое — сразу, список — когда придёт
+  else if (state.busy) return;
+  const gen = state.gen;
+  state.busy = true;
+  try {
+    const st = await api("/api/status");
+    if (gen !== state.gen) return;
+    const moved = full || st.receipts !== state.receipts;
+    const [rows, routes, users] = await Promise.all([
+      api("/api/requests?" + params(false)),
+      moved ? api("/api/routes?" + params(true)) : null,
+      moved ? api("/api/users") : null]);
+    if (gen !== state.gen) return;
+    state.receipts = st.receipts;
+    // Сотрудники — заново, когда пришли, и раз в полминуты: «N мин назад»
+    // идёт, а чаще перерисовка только мешала бы нажать.
+    if (users || Date.now() - state.usersAt > 30000) {
+      if (users) state.users = users;
+      renderUsers(state.users);
+      state.usersAt = Date.now();
+    }
+    if (routes) renderRoutes(routes);
+    if (full) {
+      state.rows = rows;
+      state.more = rows.length === PAGE;
+      renderAll();
+    } else {
+      merge(rows);
+    }
+    renderStatus(st);
+    live(true);
+  } catch (e) {
+    if (e.message !== "unauthorized") live(false, e);
+  } finally {
+    if (gen === state.gen) state.busy = false;
   }
-  $("more").hidden = !state.more;
-  $("who").textContent = (state.user ? "Сотрудник: " + state.user + ". " : "") + "Показано: " + state.rows.length;
 }
 
-async function showDetail(req) {
-  const d = await api("/api/requests/" + encodeURIComponent(req));
-  const body = $("detail-body");
-  body.textContent = "";
-  body.append(el("h2", { text: d.user + " · " + when(d.time) }));
-  if (!d.intact) body.append(el("p", { class: "problem", text: "⚠ Квитанция не цела: " + (d.problem || "") }));
-  body.append(el("h3", { text: "Вопрос" }), el("pre", { text: questionOf(d) }));
-  const full = el("details", {}, el("summary", { text: "Весь текст запроса, как его записал шлюз (со служебными блоками клиента)" }), el("pre", { text: d.prompt || "" }));
-  body.append(full);
-  body.append(el("h3", { text: "Ответ модели" }), el("pre", { text: d.answer_full || d.answer || (d.answered ? "—" : "ответа нет") }));
-  const dl = el("dl");
-  const row = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
-  row("Куда ушёл", d.local ? "локальная модель " + (d.upstream || "") + " — " + d.local : (d.upstream || ""));
-  row("Модель", d.model); row("Путь", (d.api || "") + " " + (d.path || "")); row("Сеанс", d.session); row("Класс", d.class);
-  row("Инструменты (просила модель)", (d.tool_uses || []).join(", ")); row("Результатов инструментов", d.tool_results);
-  row("Сообщений в разговоре", d.messages); row("Токенов вход / выход", d.tokens_in || d.tokens_out ? num(d.tokens_in) + " / " + num(d.tokens_out) : "");
-  row("Время ответа, мс", d.ms); row("Статус", d.status); row("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");
-  row("Текст обрезан шлюзом", d.prompt_cut ? "да" : ""); row("Номер запроса", d.req); row("Примечание", d.note);
-  body.append(el("h3", { text: "Подробности" }), dl);
-  $("detail").hidden = false;
+async function loadMore() {
+  const last = state.rows[state.rows.length - 1];
+  if (!last) return;
+  const gen = state.gen;
+  const rows = await api("/api/requests?" + params(false, last.req));
+  if (gen !== state.gen || state.rows[state.rows.length - 1] !== last) return; // список сменился, пока шёл ответ
+  state.rows = state.rows.concat(rows);
+  state.more = rows.length === PAGE;
+  const tb = $("rows");
+  for (const e of rows) tb.append(row(e));
+  after();
 }
 
 function pick(user) { state.user = user; refresh(true); }
+function pickRoute(route) {
+  state.route = state.route === route && !state.why ? "" : route;
+  state.why = "";
+  refresh(true);
+}
+// pickWhy — причина из сводки: второе нажатие снимает отбор.
+function pickWhy(kind) {
+  if (state.why === kind) { state.why = ""; state.route = ""; } else { state.why = kind; state.route = "local"; }
+  refresh(true);
+}
+// showWhy — причина из карточки: список — все запросы с ней.
+function showWhy(kind) {
+  $("detail").hidden = true;
+  state.why = kind; state.route = "local";
+  refresh(true);
+}
 
-async function refresh(full) {
-  try {
-    await loadStatus();
-    await loadUsers();
-    if (full || state.rows.length <= 100) await loadRows(false);
-  } catch (e) { if (e.message !== "unauthorized") $("status").textContent = "Ошибка: " + e.message; }
+// Карточка запроса: путь (сотрудник → шлюз → куда), почему туда, тексты с
+// плашками и подробности.
+async function showDetail(req) {
+  let d;
+  try { d = await api("/api/requests/" + encodeURIComponent(req)); } catch (e) { return; }
+  const body = $("detail-body");
+  body.textContent = "";
+  if (state.trail.length) {
+    const back = el("button", { type: "button", class: "back", text: "← назад к запросу" });
+    back.onclick = () => showDetail(state.trail.pop());
+    body.append(back);
+  }
+  body.append(el("h2", { text: d.user + " · " + when(d.time) }));
+  if (!d.intact) body.append(el("p", { class: "problem", text: "⚠ Квитанция не цела: " + problemRu(d.problem) }));
+  body.append(pathOf(d));
+  const why = whyOf(d);
+  if (why) body.append(why);
+  body.append(el("h3", { text: "Вопрос" }), withHidden(el("pre"), questionOf(d)));
+  body.append(el("details", {}, el("summary", { text: "Весь текст запроса, как его записал шлюз (со служебными блоками клиента)" }),
+    withHidden(el("pre"), d.prompt || "")));
+  body.append(el("h3", { text: "Ответ модели" }), withHidden(el("pre"), d.answer_full || d.answer || (d.answered ? "—" : "ответа нет")));
+  const dl = el("dl");
+  const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
+  kv("Куда ушёл", (routeOf(d) === "local" ? "локальная модель " : routeOf(d) === "cloud" ? "облако " : "") + (d.upstream || ""));
+  kv("Модель", d.model); kv("Путь", (d.api || "") + " " + (d.path || "")); kv("Сеанс", d.session); kv("Класс", d.class);
+  kv("Инструменты (просила модель)", (d.tool_uses || []).join(", ")); kv("Результатов инструментов", d.tool_results);
+  kv("Сообщений в разговоре", d.messages); kv("Токенов вход / выход", d.tokens_in || d.tokens_out ? num(d.tokens_in) + " / " + num(d.tokens_out) : "");
+  kv("Время ответа, мс", d.ms); kv("Статус", d.status); kv("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");
+  kv("Текст обрезан шлюзом", d.prompt_cut ? "да" : ""); kv("Номер запроса", d.req); kv("Примечание", d.note);
+  if (!d.intact) kv("Проверка (как записана)", d.problem);
+  body.append(el("h3", { text: "Подробности" }), dl);
+  $("detail").hidden = false;
+  $("detail").querySelector(".card").scrollTop = 0;
+}
+
+const arrow = () => el("span", { class: "arrow", text: "→" });
+// finds — находки запроса (без «не прочёл»), чаще — первыми.
+const finds = (d) => (d.found || []).filter((f) => !NOREAD.includes(f.kind)).sort((a, b) => b.n - a.n);
+
+// gateNote — что шлюз сделал с запросом, коротко: подпись под «шлюз».
+function gateNote(d) {
+  const route = routeOf(d);
+  if (route === "cloud") return "пропустил";
+  if (route !== "local") return "";
+  const parts = [];
+  const f = finds(d);
+  if (f.length) parts.push("нашёл: " + f.map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", "));
+  if (reasons(d).some((k) => NOREAD.includes(k))) parts.push("не прочёл запрос");
+  if (d.sticky) parts.push("тот же разговор");
+  return parts.join("; ") || "нашёл личное";
+}
+
+function pathOf(d) {
+  const route = routeOf(d);
+  const p = el("div", { class: "path" },
+    el("span", { class: "node", text: d.user }), arrow(),
+    el("span", { class: "node" }, "шлюз", el("small", { text: gateNote(d) })), arrow());
+  if (route === "local") {
+    p.append(el("span", { class: "node local" }, "локальная модель", el("small", { text: d.upstream || "" })),
+      el("span", { class: "node skipped", text: "облако" }));
+  } else if (route === "cloud") {
+    p.append(el("span", { class: "node cloud" }, "облако", el("small", { text: d.upstream || "" })));
+  } else {
+    p.append(el("span", { class: "node", text: "неизвестно: квитанции запроса нет" }));
+  }
+  return p;
+}
+
+// whyOf — почему запрос ушёл туда, куда ушёл: что нашлось (нажатая находка —
+// список всех запросов с ней), чего шлюз не прочёл, из-за какого запроса
+// разговор держится у локальной модели.
+function whyOf(d) {
+  const route = routeOf(d);
+  if (route === "cloud") {
+    return el("div", { class: "why-box cloud" }, el("p", {
+      text: d.upstream ? "Шлюз не перенаправил запрос к локальной модели: проверка личного ничего не нашла или на этом маршруте не включена."
+        : "Квитанция шлюза до 01.12: проверки личного тогда не было, запрос ушёл по своему маршруту.",
+    }));
+  }
+  if (route !== "local") return null;
+  const box = el("div", { class: "why-box local" });
+  const f = finds(d);
+  if (f.length) {
+    box.append(el("p", { text: "Шлюз нашёл в запросе личное — поэтому запрос ушёл к локальной модели и в облако не попал:" }));
+    const fs = el("div", { class: "finds" });
+    for (const x of f) {
+      const b = el("button", { type: "button", class: "chip", title: "показать все запросы, где нашёлся " + kindLong(x.kind) },
+        kindLong(x.kind) + (x.n > 1 ? " × " + x.n : ""));
+      b.onclick = () => showWhy(x.kind);
+      fs.append(b);
+    }
+    box.append(fs);
+    box.append(el("p", { text: "В тексте ниже найденное — под плашкой «скрыто»: само значение в квитанцию не попало." }));
+  }
+  const rs = reasons(d);
+  if (rs.includes("compressed")) box.append(el("p", { text: "Запрос пришёл сжатым: шлюзу его не прочесть, и он отправил его к локальной модели — на всякий случай." }));
+  if (rs.includes("unreadable")) box.append(el("p", { text: "Запрос не читается (не JSON): проверить его нельзя, поэтому — к локальной модели." }));
+  if (rs.includes("private") && !f.length) box.append(el("p", { text: "Шлюз нашёл в запросе личное — какое, квитанция не говорит." }));
+  if (d.sticky) {
+    box.append(el("p", { text: "В самом запросе личного нет. Но этот разговор уже уходил к локальной модели, а её ответы могли пересказать найденное, — поэтому шлюз держит разговор у неё (по умолчанию сутки)." }));
+    if (d.cause) {
+      const c = el("button", { type: "button", class: "cause" },
+        el("span", { class: "when", text: "Из-за запроса " + when(d.cause.time) + " — " + reasonsText(d.cause.local) + " · открыть" }),
+        withHidden(el("span", { class: "ctext" }), d.cause.text || "—"));
+      c.onclick = () => { state.trail.push(d.req); showDetail(d.cause.req); };
+      box.append(c);
+    } else {
+      box.append(el("p", { text: "Запрос, с которого это началось, страница не нашла: он раньше прочитанных квитанций." }));
+    }
+  }
+  return box;
 }
 
 function showLogin(msg) {
-  $("app").hidden = true; $("login").hidden = false;
+  $("app").hidden = true; $("login").hidden = false; $("live").hidden = true;
   if (msg) { $("login-error").textContent = msg; $("login-error").hidden = false; }
   clearInterval(state.timer);
 }
 
 function start() {
-  $("login").hidden = true; $("app").hidden = false;
+  $("login").hidden = true; $("app").hidden = false; $("live").hidden = false;
   refresh(true);
   clearInterval(state.timer);
-  state.timer = setInterval(() => refresh(false), 5000);
+  state.timer = setInterval(() => { if (!document.hidden) refresh(false); }, POLL);
 }
 
 $("login-form").onsubmit = (ev) => { ev.preventDefault(); sessionStorage.setItem("esview-token", $("token").value.trim()); start(); };
@@ -169,10 +533,13 @@ $("filters").onsubmit = (ev) => { ev.preventDefault(); refresh(true); };
 $("q").oninput = () => { clearTimeout(state.qt); state.qt = setTimeout(() => refresh(true), 300); };
 $("from").onchange = () => refresh(true);
 $("to").onchange = () => refresh(true);
-$("reset").onclick = () => { $("q").value = ""; $("from").value = ""; $("to").value = ""; state.user = ""; refresh(true); };
-$("more").onclick = () => loadRows(true);
+$("reset").onclick = () => { $("q").value = ""; $("from").value = ""; $("to").value = ""; state.user = ""; state.route = ""; state.why = ""; refresh(true); };
+$("r-cloud").onclick = () => pickRoute("cloud");
+$("r-local").onclick = () => pickRoute("local");
+$("more").onclick = () => loadMore();
 $("close").onclick = () => { $("detail").hidden = true; };
 $("detail").onclick = (ev) => { if (ev.target === $("detail")) $("detail").hidden = true; };
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") $("detail").hidden = true; });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && token()) refresh(false); });
 
 if (token()) start(); else showLogin();

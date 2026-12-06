@@ -172,8 +172,9 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	if b.ToolResults != nil {
 		e.ToolResults = b.ToolResults.N
 	}
-	e.Upstream, e.Local = b.Upstream, ""
+	e.Route, e.Upstream, e.Local, e.Found, e.Sticky = "cloud", b.Upstream, "", nil, false
 	if p := b.Private; p != nil {
+		e.Route = "local"
 		var why []string
 		for _, f := range p.Found {
 			why = append(why, f.Kind)
@@ -185,6 +186,7 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 		if e.Local == "" {
 			e.Local = "private"
 		}
+		e.Found, e.Sticky = p.Found, p.Sticky
 	}
 }
 

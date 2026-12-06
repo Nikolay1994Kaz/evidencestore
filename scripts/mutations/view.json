@@ -2,8 +2,8 @@
  "packages": [
   "./internal/view/"
  ],
- "run": "^Test(PG|Refused|Index)",
- "note": "Список esview: строки, которые база не берёт (P-454), строка длиннее куска (P-472), обрезка списка в памяти (P-463). Тестам PG нужен живой Postgres (ESVIEW_TEST_DSN): без него они пропускаются, и мутанты V1–V30, V34 выживают.",
+ "run": "^Test(PG|Refused|Index|Routes|ServerRoutes)",
+ "note": "Список esview: строки, которые база не берёт (P-454), строка длиннее куска (P-472), обрезка списка в памяти (P-463); куда ушёл запрос и почему (V39–V53): отбор, сводка, причина сеанса, перенос версии 1, столбец local. Тестам PG нужен живой Postgres (ESVIEW_TEST_DSN): без него они пропускаются, и мутанты V1–V30, V34, V43–V50, V52 выживают.",
  "mutations": [
   {
    "name": "V1 отказ базы из-за данных не отличается от прочих: кусок читается заново вечно (P-454)",
@@ -232,6 +232,96 @@
    "file": "internal/view/index.go",
    "old": "\t\tclear(ix.entries[:extra])\n\t\tix.entries = ix.entries[extra:]",
    "new": "\t\tclear(ix.entries[:0])"
+  },
+  {
+   "name": "V39 отбор маршрута в памяти не действует: «в облако» показывает и ушедшие к локальной модели",
+   "file": "internal/view/index.go",
+   "old": "\tif q.Route != \"\" && e.RouteOf() != q.Route {",
+   "new": "\tif false && q.Route != \"\" && e.RouteOf() != q.Route {"
+  },
+  {
+   "name": "V40 отбор причины в памяти не действует: «ИИН 1» показывает все запросы",
+   "file": "internal/view/index.go",
+   "old": "\treturn q.Why == \"\" || slices.Contains(e.reasons(), q.Why)",
+   "new": "\treturn q.Why == \"\" || q.Why != \"\" || slices.Contains(e.reasons(), q.Why)"
+  },
+  {
+   "name": "V41 сводка в памяти: ушедшие к локальной модели посчитаны облаком",
+   "file": "internal/view/index.go",
+   "old": "\t\tcase \"local\":\n\t\t\tr.Local++",
+   "new": "\t\tcase \"local\":\n\t\t\tr.Cloud++"
+  },
+  {
+   "name": "V42 запрос, ушедший по маршруту, без маршрута: квитанции без upstream и облако — «неизвестно»",
+   "file": "internal/view/read.go",
+   "old": "e.Route, e.Upstream, e.Local, e.Found, e.Sticky = \"cloud\", b.Upstream",
+   "new": "e.Route, e.Upstream, e.Local, e.Found, e.Sticky = \"\", b.Upstream"
+  },
+  {
+   "name": "V43 база: ответ без квитанции запроса — «в облако»",
+   "file": "internal/view/pg.go",
+   "old": "\"local = '' AND request IS NOT NULL\")",
+   "new": "\"local = ''\")"
+  },
+  {
+   "name": "V44 база: отбор «к локальной модели» не действует",
+   "file": "internal/view/pg.go",
+   "old": "\t\tcase \"local\":\n\t\t\twhere = append(where, \"local <> ''\")",
+   "new": "\t\tcase \"local\":\n\t\t\twhere = append(where, \"true\")"
+  },
+  {
+   "name": "V45 база: отбор причины не действует",
+   "file": "internal/view/pg.go",
+   "old": "where = append(where, \"string_to_array(local, ',') @> ARRAY[\"+lit(q.Why)+\"]\")",
+   "new": "where = append(where, \"true\")"
+  },
+  {
+   "name": "V46 база: сводка путает облако и локальную модель",
+   "file": "internal/view/pg.go",
+   "old": "count(*) FILTER (WHERE local = '' AND request IS NOT NULL), count(*) FILTER (WHERE local <> '')",
+   "new": "count(*) FILTER (WHERE local <> ''), count(*) FILTER (WHERE local = '' AND request IS NOT NULL)"
+  },
+  {
+   "name": "V47 база: причины в сводке — по всей таблице, мимо отбора сотрудника и дат",
+   "file": "internal/view/pg.go",
+   "old": "WHERE local <> ''%[2]s GROUP BY k",
+   "new": "WHERE local <> '' GROUP BY k"
+  },
+  {
+   "name": "V48 база: правленый столбец local не замечен — строка «цела»",
+   "file": "internal/view/pg.go",
+   "old": "{\"local\", cols.Local == pgText(e.Local)},",
+   "new": "{\"local\", true},"
+  },
+  {
+   "name": "V49 перенос версии 1: local не заполнен — ушедшие к локальной модели «не целы» и в облаке",
+   "file": "internal/view/pg.go",
+   "old": "\t\t\tif e.Local != \"\" {\n\t\t\t\tvals = append(vals,",
+   "new": "\t\t\tif false {\n\t\t\t\tvals = append(vals,"
+  },
+  {
+   "name": "V50 перенос версии 1: версия не сдвинута — перенос при каждом запуске",
+   "file": "internal/view/pg.go",
+   "old": "UPDATE %s.state SET version = %d\", p.s, pgSchemaVersion)",
+   "new": "UPDATE %s.state SET version = %d\", p.s, 1)"
+  },
+  {
+   "name": "V51 причина сеанса в памяти: второй запрос по сеансу показывает причиной первый такой же",
+   "file": "internal/view/index.go",
+   "old": "c.Local == \"\" || c.Sticky {",
+   "new": "c.Local == \"\" {"
+  },
+  {
+   "name": "V52 причина сеанса в базе: второй запрос по сеансу показывает причиной первый такой же",
+   "file": "internal/view/pg.go",
+   "old": "AND local <> '' AND local <> 'sticky' AND req",
+   "new": "AND local <> '' AND req"
+  },
+  {
+   "name": "V53 причина в отборе — любая строка",
+   "file": "internal/view/server.go",
+   "old": "var reasonWord = regexp.MustCompile(`^[a-z]{1,32}$`)",
+   "new": "var reasonWord = regexp.MustCompile(`.*`)"
   }
  ]
 }
