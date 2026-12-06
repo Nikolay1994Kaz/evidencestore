@@ -181,8 +181,8 @@
   {
    "name": "A31 находка — одна строка BEGIN, тело ключа остаётся (P-458)",
    "file": "internal/llmgate/private.go",
-   "old": "\tif d.re == keyBegin {\n\t\treturn keySpans(str)\n\t}",
-   "new": "\tif d.re == nil {\n\t\treturn keySpans(str)\n\t}"
+   "old": "\tcase keyBegin:\n\t\treturn keySpans(str)\n",
+   "new": ""
   },
   {
    "name": "A32 тело ключа без строки END не закрывается",
@@ -369,6 +369,54 @@
    "file": "internal/llmgate/private.go",
    "old": "\t{FindSecret, keyBegin, nil, has(\"PRIVATE KEY\")},",
    "new": "\t{FindSecret, keyBegin, nil, has(\"PRIVATE KEY-----\")},"
+  },
+  {
+   "name": "A63 токен evidencestore не находится (п. 71)",
+   "file": "internal/llmgate/private.go",
+   "old": "users.TokenPrefix + `[A-Za-z0-9_\\-]{43}`",
+   "new": "users.TokenPrefix + `[A-Za-z0-9_\\-]{44}`"
+  },
+  {
+   "name": "A64 ИМЯ=значение в любом регистре: ловится код (P-477)",
+   "file": "internal/llmgate/private.go",
+   "old": "regexp.MustCompile(`\\b[A-Z0-9_]{0,64}(?:PASSWORD",
+   "new": "regexp.MustCompile(`(?i)\\b[A-Z0-9_]{0,64}(?:PASSWORD"
+  },
+  {
+   "name": "A65 пробелы вокруг «=»: ловится код (P-477)",
+   "file": "internal/llmgate/private.go",
+   "old": "|TOKEN|API_?KEY)=([^",
+   "new": "|TOKEN|API_?KEY)\\s*=\\s*([^"
+  },
+  {
+   "name": "A66 PWD без разделителя: каталог оболочки — секрет (P-477)",
+   "file": "internal/llmgate/private.go",
+   "old": "|PASSWD|[_-]PWD|SECRET|",
+   "new": "|PASSWD|PWD|SECRET|"
+  },
+  {
+   "name": "A67 значение не проверяется: заглушка — секрет (P-477)",
+   "file": "internal/llmgate/private.go",
+   "old": "\t{FindSecret, envSecret, quotedSecret,",
+   "new": "\t{FindSecret, envSecret, nil,"
+  },
+  {
+   "name": "A68 короткое значение — секрет (P-477)",
+   "file": "internal/llmgate/private.go",
+   "old": "]{8,128})`)",
+   "new": "]{1,128})`)"
+  },
+  {
+   "name": "A69 находка не продлевается: хвост долгого значения открыт (P-540)",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tfor m[1] < len(str) && !strings.ContainsRune(valueStop, rune(str[m[1]])) {\n\t\t\tm[1]++\n\t\t}",
+   "new": "\t\tfor false {\n\t\t}"
+  },
+  {
+   "name": "A70 правило ИМЯ=значение не зовёт wholeValue (P-540)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase envSecret:\n\t\treturn wholeValue(str, d.re.FindAllStringSubmatchIndex(str, -1))\n",
+   "new": ""
   }
  ]
 }

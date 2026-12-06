@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
 // TestPrivateMojibake — P-451: UTF-8, прочитанный как Windows-1251 (так
@@ -92,23 +94,44 @@ func TestPrivateFinds(t *testing.T) {
 		{"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U", FindSecret},
 		{"DATABASE_URL=postgres://app:S3cretPass@db.local:5432/shop", FindSecret},
 		{`password = "Xk9pL2mQ7vR4"`, FindSecret},
+		// Без кавычек — как в .env и в выводе env (P-477).
+		{"DB_PASSWORD=Qw7!x9Lp2mZr", FindSecret},
+		{"PGPASSWORD=s3cr3tPass", FindSecret},
+		{"export MYSQL_PWD=Zx81!kq9", FindSecret},
+		{"AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCY1EXAMPLE", FindSecret},
+		{"CLIENT_SECRET=a1b2c3d4e5f6", FindSecret},
+		// Токен evidencestore — и сам по себе, и в окружении агента (п. 71).
+		{"x-es-token: " + users.TokenPrefix + strings.Repeat("Ab3_-", 8) + "xyz", FindSecret},
+		{"ES_TOKEN=" + users.TokenPrefix + strings.Repeat("Ab3_-", 8) + "xyz", FindSecret},
 		{"Документ строго КОНФИДЕНЦИАЛЬНО", FindMarker},
 		{"Коммерческая тайна ТОО", FindMarker},
 		// Не личное.
-		{"ИИН 900101300019", ""},                        // контрольный разряд не сходится
-		{"номер 123456789012", ""},                      // месяц 34
-		{"карта 4111 1111 1111 1112", ""},               // Луна не сходится
-		{"время 1700000000000", ""},                     // 13 цифр, первая 1
-		{"IBAN KZ86125KZT5004100101", ""},               // mod 97
-		{"телефон +7 495 123 45 67", ""},                // не мобильный
-		{"postgres://user:password@localhost/db", ""},   // заглушка
-		{"postgres://app:${DB_PASSWORD}@db/x", ""},      // переменная
-		{`password = "your_password_here1"`, ""},        // заглушка
-		{`token = os.getenv("TOKEN")`, ""},              // код
-		{"Bearer sk-proj-secret", ""},                   // короткая заглушка
-		{"пишите на ivanov@example.kz", ""},             // email выключен
-		{"версия 1.106.2, коммит 21c88754ee92", ""},     //
-		{"ID 550e8400-e29b-41d4-a716-446655440000", ""}, // UUID
+		{"ИИН 900101300019", ""},                          // контрольный разряд не сходится
+		{"номер 123456789012", ""},                        // месяц 34
+		{"карта 4111 1111 1111 1112", ""},                 // Луна не сходится
+		{"время 1700000000000", ""},                       // 13 цифр, первая 1
+		{"IBAN KZ86125KZT5004100101", ""},                 // mod 97
+		{"телефон +7 495 123 45 67", ""},                  // не мобильный
+		{"postgres://user:password@localhost/db", ""},     // заглушка
+		{"postgres://app:${DB_PASSWORD}@db/x", ""},        // переменная
+		{`password = "your_password_here1"`, ""},          // заглушка
+		{`token = os.getenv("TOKEN")`, ""},                // код
+		{`API_KEY = os.environ["API_KEY"]`, ""},           // код: пробелы вокруг «=»
+		{"client(api_key=API_KEY1)", ""},                  // код: имя строчными
+		{"TOKEN = config.token_v2", ""},                   // код: пробелы вокруг «=»
+		{"PWD=/home/kim/shop2", ""},                       // каталог оболочки
+		{"OLDPWD=/home/kim/shop1", ""},                    // тоже
+		{"MAX_TOKENS=8192", ""},                           // не токен
+		{"DB_PASSWORD=${DB_PASSWORD}", ""},                // переменная
+		{"TOKEN=changeme", ""},                            // заглушка
+		{"SECRET_KEY=your-secret-key-123", ""},            // заглушка
+		{"export QUILL_SIGN_PASSWORD=[p12-password]", ""}, // заглушка из README
+		{"DB_PASSWORD=Qw7x9L", ""},                        // короче 8 знаков
+		{users.TokenPrefix + "short1", ""},                // не токен: короче
+		{"Bearer sk-proj-secret", ""},                     // короткая заглушка
+		{"пишите на ivanov@example.kz", ""},               // email выключен
+		{"версия 1.106.2, коммит 21c88754ee92", ""},       //
+		{"ID 550e8400-e29b-41d4-a716-446655440000", ""},   // UUID
 	} {
 		if got := findKinds(t, Private{}, c.text); got != c.want {
 			t.Errorf("%q: found %q, want %q", c.text, got, c.want)
@@ -142,6 +165,17 @@ func TestPrivateRedact(t *testing.T) {
 	}
 	if got := sc.redact("ничего личного"); got != "ничего личного" {
 		t.Errorf("got %q", got)
+	}
+	// Пароль из .env в квитанции не остаётся (P-477), токен evidencestore — тоже.
+	tok := users.TokenPrefix + strings.Repeat("Ab3_-", 8) + "xyz"
+	got = sc.redact("DB_PASSWORD=Qw7!x9Lp2mZr AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\nx-es-token: " + tok)
+	if want := "[secret] AWS_ACCESS_KEY_ID=[secret]\nx-es-token: [secret]"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// Долгий токен закрыт весь, а не первые сотни знаков.
+	long := "AWS_SESSION_TOKEN=IQoJb3JpZ2luX2Vj" + strings.Repeat("Ab3/+z9", 80) + "=="
+	if got := sc.redact("export " + long + " ok"); got != "export [secret] ok" {
+		t.Errorf("a long token: %q", got)
 	}
 }
 

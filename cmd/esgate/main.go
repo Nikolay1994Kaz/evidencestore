@@ -5,10 +5,12 @@
 //
 //	esgate -config gate.json
 //	esgate -config gate.json -pubkey   # открытый ключ шлюза: в gateway_key источника хранилища
+//	esgate -new-token                  # личный токен сотрудника и его SHA-256 — в список сотрудников
 //
 // Маршруты (DECISIONS, п. 54): /anthropic — Claude Code, /openai — клиенты
-// API OpenAI, /chatgpt — Codex по подписке ChatGPT. Адрес шлюза и имя
-// отправителя клиентам задают их настройки (docs/llm-gateway.md). В каждом
+// API OpenAI, /chatgpt — Codex по подписке ChatGPT. Адрес шлюза и личный
+// токен сотрудника (или, без списка сотрудников, его имя) клиентам задают их
+// настройки (docs/llm-gateway.md). В каждом
 // запросе клиента — его ключ или токен входа: шлюз слушает по TLS, а без TLS —
 // только на адресе этой же машины (проба).
 //
@@ -41,6 +43,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
@@ -60,7 +63,17 @@ type Config struct {
 	// /chatgpt. Базовый адрес по http — только к адресу своей машины.
 	Routes []RouteConfig `json:"routes"`
 	// UserHeader — заголовок с именем отправителя; по умолчанию x-es-user.
+	// Читается, только когда нет UsersFile: имя тогда — со слов клиента.
 	UserHeader string `json:"user_header"`
+	// UsersFile — список сотрудников (internal/users, п. 71): отправителя
+	// называет его личный токен в TokenHeader, и пускают только тех, у кого
+	// в access есть Service. Файл перечитывается без перезапуска.
+	UsersFile string `json:"users_file"`
+	// Service — имя шлюза в access списка сотрудников; по умолчанию "llm".
+	Service string `json:"service"`
+	// TokenHeader — заголовок с личным токеном; по умолчанию x-es-token.
+	// Шлюз снимает его до пересылки, со списком и без.
+	TokenHeader string `json:"token_header"`
 	// Receipts — файл квитанций шлюза (receipt/v2); его читает escollect.
 	Receipts string `json:"receipts"`
 	// Key — ключ шлюза (PKCS#8 PEM, Ed25519; esreceipt keygen).
@@ -117,9 +130,11 @@ type RouteConfig struct {
 }
 
 const (
-	defaultUserHeader = "x-es-user"
-	defaultGateway    = "esgate"
-	defaultLog        = "esgate.log"
+	defaultUserHeader  = "x-es-user"
+	defaultTokenHeader = "x-es-token"
+	defaultService     = "llm"
+	defaultGateway     = "esgate"
+	defaultLog         = "esgate.log"
 )
 
 func loadConfig(path string) (*Config, error) {
@@ -161,6 +176,16 @@ func loadConfig(path string) (*Config, error) {
 	if c.UserHeader == "" {
 		c.UserHeader = defaultUserHeader
 	}
+	if c.TokenHeader == "" {
+		c.TokenHeader = defaultTokenHeader
+	}
+	if c.Service == "" {
+		c.Service = defaultService
+	}
+	if !users.ValidService(c.Service) {
+		errs = append(errs, fmt.Errorf("service %q: 1 to 64 letters, digits and . _ -: the name of this gateway in the access lists of the users file", c.Service))
+	}
+	rel(&c.UsersFile)
 	if c.Receipts == "" {
 		errs = append(errs, errors.New("receipts: name the receipts file"))
 	}
@@ -282,9 +307,16 @@ func main() {
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
 	showPub := flag.Bool("pubkey", false, "print the gateway's public key (64 hex) and exit: it goes to gateway_key of the store's source")
 	scan := flag.String("scan", "", "print what the private check of the config finds in a request body (a JSON file) and exit: 1 if it would go to the local model")
+	newToken := flag.Bool("new-token", false, "print a new personal token and its SHA-256 for token_sha256 in the users file, and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.String("esgate"))
+		return
+	}
+	if *newToken {
+		token, sum := users.NewToken()
+		fmt.Println("token (give it to the person; it is shown only now):", token)
+		fmt.Println("token_sha256 (put it in the users file):            ", sum)
 		return
 	}
 	service, err := isService()
@@ -344,8 +376,22 @@ func main() {
 		fail(err)
 	}
 
+	// Список сотрудников — до того, как шлюз начнёт слушать. Его замену шлюз
+	// берёт на тех же условиях, что при запуске.
+	var people *users.List
+	if cfg.UsersFile != "" {
+		people, err = users.Load(cfg.UsersFile, users.Options{
+			Service: cfg.Service,
+			Check:   func([]users.Entry) error { return winacl.CheckConfig(cfg.UsersFile) },
+			Log:     log,
+		})
+		fail(err)
+	} else {
+		log.Warn("no users file: the sender's name is the client's word, from the "+cfg.UserHeader+" header", "config", *path)
+	}
+
 	g, err := llmgate.New(llmgate.Config{
-		Routes: cfg.routes, UserHeader: cfg.UserHeader,
+		Routes: cfg.routes, UserHeader: cfg.UserHeader, Users: people, TokenHeader: cfg.TokenHeader,
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
 		MaxText: cfg.MaxText, Private: cfg.private,
 	}, log)
