@@ -465,11 +465,35 @@ func TestPrivateRedactsBeforeTheCut(t *testing.T) {
 		}
 		file, _ := os.ReadFile(b.receipts)
 		for n := 4; n <= len(testIIN); n++ {
-			if bytes.Contains(file, []byte(testIIN[:n])) {
+			if alone(file, testIIN[:n]) {
 				t.Errorf("%d digits of the IIN before the cut: the receipts file holds %q", at, testIIN[:n])
 				break
 			}
 		}
+	}
+}
+
+// alone говорит, есть ли в b строка s, у которой ни до, ни после не стоит
+// цифра или латинская буква (край файла — тоже граница). Так в файле
+// квитанций ищутся цифры ИИН: обрезанный текст кончается ими перед кавычкой
+// (`ИИН 9001"`), полный ИИН стоит между пробелами. Без границы те же цифры
+// находятся в доле секунды отметки времени (`…41.690017446Z`), в
+// шестнадцатеричных `prev` и `req`, в порту `upstream` (P-495).
+func alone(b []byte, s string) bool {
+	word := func(c byte) bool {
+		return '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+	}
+	for i := 0; ; {
+		j := bytes.Index(b[i:], []byte(s))
+		if j < 0 {
+			return false
+		}
+		j += i
+		end := j + len(s)
+		if (j == 0 || !word(b[j-1])) && (end == len(b) || !word(b[end])) {
+			return true
+		}
+		i = j + 1
 	}
 }
 
