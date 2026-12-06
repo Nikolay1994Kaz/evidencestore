@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -739,7 +739,7 @@ func restartAnywhere(t *testing.T, seed uint64) {
 				}
 			}
 			files++
-			j.file = time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC).Add(time.Duration(files) * time.Hour).Format("20060102150405") + ".lgp"
+			j.file = time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC).Add(time.Duration(files)*time.Hour).Format("20060102150405") + ".lgp"
 			written = "\xef\xbb\xbf" + header + "\r\n" + testLog + "\r\n\r\n"
 			flushText()
 			for _, tx := range txs {
@@ -1069,5 +1069,66 @@ func TestProbeJournalActions(t *testing.T) {
 	}
 	if registerWrites["t1"] == 0 || registerWrites["t7"] == 0 {
 		t.Fatalf("writes of the actions register: %v", registerWrites)
+	}
+}
+
+// Номера события нет в словаре и не будет, а за файлом уже есть новый: файл
+// дочитывается без ожидания словаря — запись уходит с «#номер», записи после
+// неё тоже, пропуска нет.
+func TestUnknownEventInAFinishedFile(t *testing.T) {
+	j := newJournal(t)
+	s, k := newSource(t, j.dir, t.TempDir(), true)
+	open(t, s, k, 0)
+	j.add(rec(1, "N", "0", 6, "one"), rec(2, "N", "0", 99, "unknown"), rec(3, "N", "0", 6, "after"))
+	j.file = "20261207000000.lgp"
+	j.write(j.file, "\xef\xbb\xbf"+header+"\r\n"+testLog+"\r\n\r\n")
+	j.add(rec(4, "N", "0", 6, "next file"))
+	read(t, s)
+	var got []string
+	for _, e := range k.events(t) {
+		got = append(got, e.Event+":"+e.Comment)
+	}
+	want := "_$Session$_.Start:one,#99:unknown,_$Session$_.Start:after,_$Session$_.Start:next file"
+	if len(k.gaps) != 0 || strings.Join(got, ",") != want {
+		t.Fatalf("gaps %v\ngot  %s\nwant %s", k.gaps, strings.Join(got, ","), want)
+	}
+}
+
+// escollect -once берёт то, что есть в журнале сейчас: запись с номером
+// события, которого нет в словаре, не останавливает чтение.
+func TestReadAllDoesNotWaitForTheDictionary(t *testing.T) {
+	j := newJournal(t)
+	s, k := newSource(t, j.dir, t.TempDir(), true)
+	open(t, s, k, 0)
+	j.add(rec(1, "N", "0", 99, "unknown"), rec(2, "N", "0", 6, "after"))
+	if _, err := s.ReadAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	evs := k.events(t)
+	if len(k.gaps) != 0 || len(evs) != 2 || evs[0].Event != "#99" || evs[1].Comment != "after" {
+		t.Fatalf("gaps %v, events %+v", k.gaps, evs)
+	}
+}
+
+// Перезапуск без открытых транзакций, и сразу — до новой записи — 1С (или не
+// 1С) переписывает последнюю прочитанную запись той же длины: это правка
+// прочитанного, пропуск. Проход до места после перезапуска восстанавливает и
+// якорь, а не только открытые транзакции.
+func TestLastRecordRewrittenRightAfterRestart(t *testing.T) {
+	j := newJournal(t)
+	state := t.TempDir()
+	s, k := newSource(t, j.dir, state, true)
+	open(t, s, k, 0)
+	j.add(rec(1, "N", "0", 6, "one"), rec(2, "N", "0", 6, "two"))
+	read(t, s)
+	s2, k2 := newSource(t, j.dir, state, true)
+	open(t, s2, k2, k.last())
+	read(t, s2)
+	text := j.read()
+	at := strings.LastIndex(text, `"two"`)
+	j.write(j.file, text[:at]+`"owt"`+text[at+len(`"two"`):])
+	read(t, s2)
+	if len(k2.gaps) != 1 || !strings.Contains(k2.gaps[0], "no longer holds the record the collector read last") {
+		t.Fatalf("gaps %v", k2.gaps)
 	}
 }

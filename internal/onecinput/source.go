@@ -199,8 +199,8 @@ type file struct {
 	head   bool  // заголовок разобран
 	log    string
 	sum    *masker  // отпечаток [0, off) (digest.go)
-	anchor int64     // начало последней разобранной записи; -1 — записей нет
-	asum   [32]byte  // её отпечаток
+	anchor int64    // начало последней разобранной записи; -1 — записей нет
+	asum   [32]byte // её отпечаток
 	size   int64
 	grown  time.Time // когда файл рос последний раз (по наблюдению)
 	mtime  time.Time
@@ -211,10 +211,10 @@ type file struct {
 type stateEntry struct {
 	Cursor uint64 `json:"cursor"`
 	Digest string `json:"digest"`
-	// From — первая запись транзакций, открытых на месте (место — если
-	// открытых нет): записи до неё на состояние автомата на месте не влияют.
-	// -1 — в файле до места выталкивали открытое (open): автомат — с начала
-	// файла.
+	// From — первая запись транзакций, открытых на месте, но не позже
+	// последней записи до места (по ней — якорь): записи до From на
+	// состояние автомата на месте не влияют. -1 — в файле до места
+	// выталкивали открытое (open): автомат — с начала файла.
 	From int64 `json:"from"`
 }
 
@@ -235,14 +235,18 @@ type Source struct {
 	// replay — проход файла до места после перезапуска: отданное не уходит
 	// второй раз; noHash — байты прохода уже в отпечатке.
 	replay, noHash bool
+	// noWait — запись с номером события, которого нет в словаре, не ждёт:
+	// файл дочитывается перед переходом к новому (раз 1С пишет новый, имя в
+	// словаре уже не появится) или escollect -once берёт то, что есть сейчас.
+	noWait bool
 	// spilledFile — в текущем файле открытое выталкивали (open).
 	spilledFile bool
-	txs     []*tx // открытые транзакции по порядку первой записи
-	byKey   map[string]*tx
-	nHeld   int
-	szHeld  int
-	out     [][]byte // готовое к отдаче
-	emitted int      // записей отдано в этом проходе
+	txs         []*tx // открытые транзакции по порядку первой записи
+	byKey       map[string]*tx
+	nHeld       int
+	szHeld      int
+	out         [][]byte // готовое к отдаче
+	emitted     int      // записей отдано в этом проходе
 	// unknown — номер события, которого нет в словаре, и с какого времени
 	// его ждут.
 	unknown      string
@@ -461,7 +465,7 @@ func (s *Source) start(f file) {
 }
 
 func nameOf(code uint64) string {
-	return epoch.Add(time.Duration(code) * time.Minute).Format("20060102150405") + ".lgp"
+	return epoch.Add(time.Duration(code)*time.Minute).Format("20060102150405") + ".lgp"
 }
 
 // list — файлы журнала по порядку периодов.
@@ -501,6 +505,8 @@ func (s *Source) ReadAll(ctx context.Context) (int, error) {
 
 func (s *Source) read(all bool) (int, error) {
 	s.emitted = 0
+	s.noWait = all
+	defer func() { s.noWait = false }()
 	if err := s.dict.refresh(); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.warn("dict", "the dictionary of the 1C event log cannot be read", "file", s.dict.path, "err", err)
 	}
@@ -628,7 +634,13 @@ func (s *Source) finished(all bool) (*file, error) {
 // исходом unfinished, место — с признаком «дочитан».
 func (s *Source) switchTo(next file) error {
 	// Последний проход: целые записи, дописанные до перехода, — не потеря.
-	if _, err := s.advance(-1, nil); err != nil {
+	// Словаря запись здесь не ждёт: иначе она и всё после неё ушли бы
+	// пропуском «не целая запись».
+	wait := s.noWait
+	s.noWait = true
+	_, err := s.advance(-1, nil)
+	s.noWait = wait
+	if err != nil {
 		return err
 	}
 	if fi, err := os.Stat(filepath.Join(s.cfg.Dir, s.cur.name)); err == nil && fi.Size() > s.cur.off {
@@ -742,12 +754,13 @@ func (s *Source) intact(fh *os.File, size int64) (bool, string) {
 func (s *Source) records(buf []byte, stop int64, at func(*file)) (used int, err error) {
 	f := s.cur
 	i := 0
-	// Якорь — последняя разобранная запись: её отпечаток считается один раз,
-	// когда разбор буфера кончился (и на ошибке тоже).
+	// Якорь — последняя разобранная запись: место — с каждой записью (его
+	// берёт from), отпечаток — один раз, когда разбор буфера кончился (и на
+	// ошибке тоже).
 	last, lastEnd := -1, -1
 	defer func() {
 		if last >= 0 && s.cur == f {
-			f.anchor, f.asum = f.off-int64(lastEnd-last), sha256.Sum256(normalize(buf[last:lastEnd]))
+			f.asum = sha256.Sum256(normalize(buf[last:lastEnd]))
 		}
 	}()
 	if !f.head {
@@ -823,7 +836,7 @@ func (s *Source) records(buf []byte, stop int64, at func(*file)) (used int, err 
 			f.sum.Write(buf[i:next])
 		}
 		last, lastEnd = j, next
-		f.off = base + int64(next)
+		f.anchor, f.off = off, base+int64(next)
 		i = next
 		if at != nil {
 			at(f)
@@ -859,11 +872,13 @@ func (s *Source) knownEvent(v value) (wait bool, err error) {
 	if s.replay {
 		return false, nil
 	}
-	if s.unknown != n {
-		s.unknown, s.unknownSince = n, s.now()
-	}
-	if s.now().Sub(s.unknownSince) < unknownWait {
-		return true, nil
+	if !s.noWait {
+		if s.unknown != n {
+			s.unknown, s.unknownSince = n, s.now()
+		}
+		if s.now().Sub(s.unknownSince) < unknownWait {
+			return true, nil
+		}
 	}
 	s.log.Warn("an event of the 1C event log is not in its dictionary; going on without its name", "event", n, "file", s.cur.name)
 	s.unknown = ""
@@ -1109,12 +1124,17 @@ func (s *Source) digestAt(code uint64, off int64) (digest string, at int64) {
 	return digest, at
 }
 
-// from — откуда автомату начинать проход до текущего места (stateEntry.From).
+// from — откуда автомату начинать проход до текущего места (stateEntry.From):
+// с первой записи открытых транзакций, но не позже последней разобранной —
+// проход восстанавливает и якорь.
 func (s *Source) from() int64 {
 	if s.spilledFile {
 		return -1
 	}
 	from := s.cur.off
+	if s.cur.anchor >= 0 {
+		from = s.cur.anchor
+	}
 	for _, x := range s.txs {
 		from = min(from, x.first)
 	}
