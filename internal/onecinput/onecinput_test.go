@@ -566,7 +566,9 @@ func TestGarbageIsKept(t *testing.T) {
 	s, k := newSource(t, j.dir, t.TempDir(), true)
 	open(t, s, k, 0)
 	j.add(rec(1, "N", "0", 6, "one"))
-	j.write(j.file, j.read()+",\r\nGARBAGE here\r\n{20261202120002,N,\r\n{0,0},1,1,1,7,6,I,\"two\",1,\r\n{\"U\"},\"\",0,0,0,1,0,\r\n{0}\r\n}")
+	// В мусоре — и «{» в начале строки, но не начало записи (без 14 цифр
+	// времени): мусор идёт одной записью до настоящей.
+	j.write(j.file, j.read()+",\r\nGARBAGE here\r\n{not a record}\r\n{20261202120002,N,\r\n{0,0},1,1,1,7,6,I,\"two\",1,\r\n{\"U\"},\"\",0,0,0,1,0,\r\n{0}\r\n}")
 	read(t, s)
 	var kinds []string
 	for _, b := range k.bodies {
@@ -576,6 +578,11 @@ func TestGarbageIsKept(t *testing.T) {
 	}
 	if strings.Join(kinds, ",") != "1c-start/,1c-event/one,1c-unparsed/,1c-event/two" {
 		t.Fatalf("%v", kinds)
+	}
+	var e Event
+	json.Unmarshal(k.bodies[2], &e)
+	if e.Raw != "GARBAGE here\r\n{not a record}" {
+		t.Fatalf("unparsed: %q", e.Raw)
 	}
 }
 
@@ -1130,5 +1137,168 @@ func TestLastRecordRewrittenRightAfterRestart(t *testing.T) {
 	read(t, s2)
 	if len(k2.gaps) != 1 || !strings.Contains(k2.gaps[0], "no longer holds the record the collector read last") {
 		t.Fatalf("gaps %v", k2.gaps)
+	}
+}
+
+// Журнал правили, пока сборщик стоял, а onec.json отстал от буфера (сборщик
+// упал после пачки, до onec.json): отпечаток сверяется по более раннему месту,
+// автомат идёт с начала файла — правка видна, файл читается заново.
+func TestRewrittenWhileDownWithAnOlderDigest(t *testing.T) {
+	j := newJournal(t)
+	state := t.TempDir()
+	s, k := newSource(t, j.dir, state, true)
+	open(t, s, k, 0)
+	j.add(rec(1, "N", "0", 6, "one"))
+	read(t, s)
+	old, err := os.ReadFile(filepath.Join(state, StateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.add(rec(2, "N", "0", 6, "two"))
+	read(t, s)
+	if err := os.WriteFile(filepath.Join(state, StateFile), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	text := j.read()
+	at := strings.Index(text, `"one"`)
+	j.write(j.file, text[:at]+`"eno"`+text[at+len(`"one"`):])
+	s2, k2 := newSource(t, j.dir, state, true)
+	open(t, s2, k2, k.last())
+	read(t, s2)
+	if len(k2.gaps) != 1 || !strings.Contains(k2.gaps[0], "was changed before the position") {
+		t.Fatalf("gaps %v", k2.gaps)
+	}
+	if evs := k2.events(t); len(evs) != 2 || evs[0].Comment != "eno" || evs[1].Comment != "two" {
+		t.Fatalf("%+v", evs)
+	}
+}
+
+// Номер транзакции один, соединения разные: это две транзакции, у каждой
+// свой исход.
+func TestSameTransactionNumberOnTwoConnections(t *testing.T) {
+	j := newJournal(t)
+	s, k := newSource(t, j.dir, t.TempDir(), true)
+	open(t, s, k, 0)
+	other := func(r string) string { return strings.Replace(r, ",1,1,1,7,", ",1,1,1,8,", 1) }
+	j.add(rec(1, "U", "c1", 1, "a"), other(rec(2, "U", "c1", 1, "b")), rec(3, "C", "c1", 3, "a"), other(rec(4, "R", "c1", 4, "b")))
+	read(t, s)
+	var got []string
+	for _, e := range k.events(t) {
+		got = append(got, e.Connection+":"+e.Comment+":"+e.Transaction.Outcome)
+	}
+	want := "7:a:committed,7:a:committed,8:b:rolled_back,8:b:rolled_back"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("got  %s\nwant %s", strings.Join(got, ","), want)
+	}
+}
+
+// Номер действия длиннее 128 байт — не метка.
+func TestActionIDTooLongIsNotALabel(t *testing.T) {
+	j := newJournal(t)
+	s, k := newSource(t, j.dir, t.TempDir(), true)
+	open(t, s, k, 0)
+	long := strings.Repeat("a", 129)
+	j.add(rec(1, "U", "d1", 1, ""), rec(2, "U", "d1", 5, `{"action_id":"`+long+`"}`), rec(3, "C", "d1", 3, ""),
+		rec(4, "U", "d2", 1, ""), rec(5, "U", "d2", 5, `{"action_id":"`+long[:128]+`"}`), rec(6, "C", "d2", 3, ""))
+	read(t, s)
+	evs := k.events(t)
+	if len(evs) != 6 {
+		t.Fatalf("%d events", len(evs))
+	}
+	for i, e := range evs {
+		if want := map[bool]string{false: "", true: long[:128]}[i >= 3]; e.Action != want {
+			t.Fatalf("event %d: action %q", i, e.Action)
+		}
+	}
+}
+
+// Поле «данные»: строка, число (только по грамматике JSON), да/нет, дата
+// (31 февраля — не дата), ссылка с переставленными частями UUID, иное —
+// деревом как есть.
+func TestDataValues(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`{"U"}`, `null`},
+		{`{"S","текст ""в кавычках"""}`, `"текст \"в кавычках\""`},
+		{`{"N",12.5}`, `12.5`},
+		{`{"N",-3}`, `-3`},
+		{`{"N",00012}`, `["N","00012"]`},
+		{`{"B",1}`, `true`},
+		{`{"B",0}`, `false`},
+		{`{"D",20261202120001}`, `"2026-12-02T12:00:01"`},
+		{`{"D",20260231120000}`, `["D","20260231120000"]`},
+		{`{"R",53:9605baeebf668edf11f1ebcb67f19f5c}`, `{"ref":"67f19f5c-ebcb-11f1-9605-baeebf668edf","table":"53"}`},
+		{`{"R",53:xyz}`, `{"ref":"53:xyz"}`},
+		{`{"X",{1,2}}`, `["X",["1","2"]]`},
+	} {
+		v, _, ok, err := parseValue([]byte(c.in), 0)
+		if err != nil || !ok {
+			t.Fatalf("%s: %v %v", c.in, ok, err)
+		}
+		b, err := marshal(decodeData(v, time.UTC))
+		if err != nil || string(b) != c.want {
+			t.Fatalf("%s: got %s (%v), want %s", c.in, b, err, c.want)
+		}
+	}
+	if _, ok := localTime("20260231120000", time.UTC); ok {
+		t.Fatal("31 February is a time")
+	}
+}
+
+// Имя нового события легло в словарь уже после того, как проход его прочитал,
+// и следом — запись с ним: словарь дочитывается сразу, запись не ждёт
+// следующего прохода.
+func TestDictionaryReadAgainForANewEvent(t *testing.T) {
+	j := newJournal(t)
+	s, k := newSource(t, j.dir, t.TempDir(), true)
+	open(t, s, k, 0)
+	read(t, s)
+	armed := true
+	s.cfg.Open = func(path string) (*os.File, error) {
+		if armed && strings.HasSuffix(path, ".lgp") {
+			armed = false
+			d, _ := os.ReadFile(filepath.Join(j.dir, DictFile))
+			j.write(DictFile, string(d)+",\r\n{4,\"Новое.Событие\",12}")
+			j.add(rec(1, "N", "0", 12, "new"))
+		}
+		return os.Open(path)
+	}
+	read(t, s)
+	if evs := k.events(t); len(evs) != 1 || evs[0].Event != "Новое.Событие" {
+		t.Fatalf("%+v", evs)
+	}
+}
+
+// Словарь: пустое имя объекта метаданных не затирает известное под тем же
+// номером; словарь, ставший короче (журнал завели заново), читается с начала.
+func TestDictionary(t *testing.T) {
+	dir := t.TempDir()
+	write := func(log string, lines ...string) {
+		t.Helper()
+		data := "\xef\xbb\xbf" + header + "\r\n" + log + "\r\n\r\n" + strings.Join(lines, ",\r\n")
+		if err := os.WriteFile(filepath.Join(dir, DictFile), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(testLog, `{4,"_$Transaction$_.Commit",3}`, `{5,ed553f8e-94bb-4778-bf20-363d16ce84f8,"Справочник.Товары",1}`,
+		`{5,ed553f8e-94bb-4778-bf20-363d16ce84f8,"",1}`, `{1,75a2608f-b888-4211-8db4-a99a96bb8f1c,"Агент",1}`)
+	d := newDict(dir, os.Open)
+	if err := d.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := d.lookup(kindMeta, "1"); m.name != "Справочник.Товары" || m.id != "ed553f8e-94bb-4778-bf20-363d16ce84f8" {
+		t.Fatalf("metadata %+v", m)
+	}
+	if e, _ := d.lookup(kindEvent, "3"); e.name != "_$Transaction$_.Commit" {
+		t.Fatalf("event %+v", e)
+	}
+	write("0b3d1b1e-0000-4000-8000-000000000001", `{4,"Другое",3}`)
+	if err := d.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := d.lookup(kindEvent, "3"); e.name != "Другое" || d.log != "0b3d1b1e-0000-4000-8000-000000000001" {
+		t.Fatalf("after the log was started anew: %+v, log %s", e, d.log)
+	}
+	if _, ok := d.lookup(kindUser, "1"); ok {
+		t.Fatal("a user of the old log is still known")
 	}
 }
