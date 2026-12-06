@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,7 +71,28 @@ func newSource(t *testing.T, dir, state string, from bool) (*Source, *sink) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.now = steadyClock(time.Now)
 	return s, &sink{}
+}
+
+// steadyClock — часы, которые идут при каждом взгляде. Под Windows время
+// меняется тиками (до 15,6 мс): в одном вызове Read «файл молчит дольше
+// Quiet» (1 нс в тестах) не наступало, и переход к новому файлу ждал
+// следующего вызова — тесты, которые ждут его за один Read, падали или
+// проходили по удаче тика (TestUnknownEventInAFinishedFile в CI 07.12).
+func steadyClock(base func() time.Time) func() time.Time {
+	var mu sync.Mutex
+	var last time.Time
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		n := base()
+		if !n.After(last) {
+			n = last.Add(time.Microsecond)
+		}
+		last = n
+		return n
+	}
 }
 
 func open(t *testing.T, s *Source, k *sink, cursor uint64) {
