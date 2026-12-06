@@ -105,13 +105,13 @@
   {
    "name": "H17 один сервер на всех агентов: агенты ждут друг друга, квитанции — на имя первого",
    "file": "internal/mcpserver/http.go",
-   "old": "\ts := h.sessions[agent]\n\tif s == nil {\n\t\ts = &agentSession{turn: make(chan struct{}, 1), srv: h.cfg.Server(agent), calls: map[string][]*pendingCall{}}\n\t\th.sessions[agent] = s",
-   "new": "\ts := h.sessions[\"\"]\n\tif s == nil {\n\t\ts = &agentSession{turn: make(chan struct{}, 1), srv: h.cfg.Server(agent), calls: map[string][]*pendingCall{}}\n\t\th.sessions[\"\"] = s"
+   "old": "\ts := h.sessions[agent]\n\tif s == nil {\n\t\ts = &agentSession{turn: make(chan struct{}, 1), slots: make(chan struct{}, maxAgentCalls), srv: h.cfg.Server(agent),\n\t\t\tcalls: map[string][]*pendingCall{}}\n\t\th.sessions[agent] = s",
+   "new": "\ts := h.sessions[\"\"]\n\tif s == nil {\n\t\ts = &agentSession{turn: make(chan struct{}, 1), slots: make(chan struct{}, maxAgentCalls), srv: h.cfg.Server(agent),\n\t\t\tcalls: map[string][]*pendingCall{}}\n\t\th.sessions[\"\"] = s"
   },
   {
    "name": "H18 вызовы одного агента — одновременно",
    "file": "internal/mcpserver/http.go",
-   "old": "\tcase s.turn <- struct{}{}:\n\t\tout = s.srv.HandleContext(ctx, body)\n\t\ts.used = h.now()\n\t\t<-s.turn",
+   "old": "\tcase s.turn <- struct{}{}:\n\t\tif h.draining() {\n\t\t\t<-s.turn\n\t\t\twriteRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: \"the server is shutting down\"}))\n\t\t\treturn\n\t\t}\n\t\tout = s.srv.HandleContext(ctx, body)\n\t\ts.used = h.now()\n\t\t<-s.turn",
    "new": "\tdefault:\n\t\tout = s.srv.HandleContext(ctx, body)\n\t\ts.used = h.now()"
   },
   {
@@ -173,6 +173,24 @@
    "file": "cmd/esmcp/main.go",
    "old": "\t\tif c.TLSCert != \"\" || c.TLSKey != \"\" || len(c.Agents) > 0 || len(c.AllowedOrigins) > 0 || c.IdleClose != nil {",
    "new": "\t\tif false {"
+  },
+  {
+   "name": "H29 вызовов агента на сервере сколько угодно: тела ждущих копятся в памяти (P-526)",
+   "file": "internal/mcpserver/http.go",
+   "old": "slots: make(chan struct{}, maxAgentCalls)",
+   "new": "slots: make(chan struct{}, maxAgentCalls*100)"
+  },
+  {
+   "name": "H30 при остановке вызов из очереди ждёт своей очереди и начинается (P-528)",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tcase <-h.drain:\n\t\t// Служба останавливается: вызов из очереди не начинается (P-528).\n\t\twriteRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: \"the server is shutting down\"}))\n\t\treturn\n\t}",
+   "new": "\t}"
+  },
+  {
+   "name": "H31 после Drain вызов при свободной очереди начинается (P-528)",
+   "file": "internal/mcpserver/http.go",
+   "old": "\t\tif h.draining() {\n\t\t\t<-s.turn",
+   "new": "\t\tif h.draining() && false {\n\t\t\t<-s.turn"
   }
  ]
 }

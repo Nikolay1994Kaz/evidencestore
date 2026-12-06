@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -76,6 +77,21 @@ func (th *testHTTP) postCtx(ctx context.Context, body string, hdr ...string) *ht
 	w := httptest.NewRecorder()
 	th.h.ServeHTTP(w, r)
 	return w
+}
+
+// notify — уведомление: ответ на него — сразу, не дожидаясь очереди агента,
+// иначе отмена ждала бы конца того самого вызова, который отменяет.
+func (th *testHTTP) notify(t *testing.T, body string, hdr ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- th.post(body, hdr...) }()
+	select {
+	case w := <-done:
+		return w
+	case <-time.After(time.Second):
+		t.Fatal("a notification waited for the agent's queue")
+		return nil
+	}
 }
 
 // rpc — ответ JSON-RPC из записи.
@@ -191,16 +207,21 @@ func TestHTTPBodyLimitAndParse(t *testing.T) {
 	}
 }
 
-// Прежние ревизии: initialize без сеанса, уведомление — 202, версия из
-// заголовка сверяется со своими.
+// Прежние ревизии: initialize выдаёт сеанс (только для отмены, P-527),
+// уведомление — 202, версия из заголовка сверяется со своими.
 func TestHTTPLegacyClient(t *testing.T) {
 	th := newTestHTTP(t, "bot-a")
 	auth := "Authorization: Bearer tok-bot-a"
-	w := th.post(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"old-client","version":"9"}}}`, auth)
+	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"old-client","version":"9"}}}`
+	w := th.post(initialize, auth)
 	m := rpc(t, w)
-	if w.Code != http.StatusOK || m["result"].(map[string]any)["protocolVersion"] != "2025-11-25" || w.Header().Get("Mcp-Session-Id") != "" ||
-		w.Header().Get("Content-Type") != "application/json" {
+	sid := w.Header().Get("Mcp-Session-Id")
+	if w.Code != http.StatusOK || m["result"].(map[string]any)["protocolVersion"] != "2025-11-25" || len(sid) != 22 ||
+		strings.Trim(sid, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != "" || w.Header().Get("Content-Type") != "application/json" {
 		t.Fatalf("initialize: %d %v %v", w.Code, w.Header(), m)
+	}
+	if other := th.post(initialize, auth).Header().Get("Mcp-Session-Id"); other == sid || other == "" {
+		t.Fatalf("two sessions: %q and %q", sid, other)
 	}
 	if w := th.post(`{"jsonrpc":"2.0","method":"notifications/initialized"}`, auth, "MCP-Protocol-Version: 2025-11-25"); w.Code != http.StatusAccepted || w.Body.Len() != 0 {
 		t.Fatalf("a notification: %d %q", w.Code, w.Body.String())
@@ -535,7 +556,7 @@ func TestHTTPCancelNotification(t *testing.T) {
 	}()
 	<-db.in
 	for _, n := range []struct{ id, agent string }{{"99", "bot-a"}, {`"41"`, "bot-a"}, {"41", "bot-b"}} {
-		if w := th.post(cancelled(n.id), "Authorization: Bearer tok-"+n.agent); w.Code != http.StatusAccepted {
+		if w := th.notify(t, cancelled(n.id), "Authorization: Bearer tok-"+n.agent); w.Code != http.StatusAccepted {
 			t.Fatalf("%v: %d", n, w.Code)
 		}
 	}
@@ -544,7 +565,7 @@ func TestHTTPCancelNotification(t *testing.T) {
 		t.Fatalf("a notification for another call cancelled this one: %d", w.Code)
 	case <-time.After(100 * time.Millisecond):
 	}
-	if w := th.post(cancelled("41"), "Authorization: Bearer tok-bot-a"); w.Code != http.StatusAccepted {
+	if w := th.notify(t, cancelled("41"), "Authorization: Bearer tok-bot-a"); w.Code != http.StatusAccepted {
 		t.Fatal(w.Code)
 	}
 	if w := waitPost(t, done); w.Code != http.StatusAccepted || w.Body.Len() != 0 {
@@ -583,7 +604,7 @@ func TestHTTPCancelWhileQueued(t *testing.T) {
 	if w := waitPost(t, second); w.Code != http.StatusAccepted {
 		t.Fatalf("the call cancelled while queued: %d", w.Code)
 	}
-	if w := th.post(cancelled("8"), auth); w.Code != http.StatusAccepted {
+	if w := th.notify(t, cancelled("8"), auth); w.Code != http.StatusAccepted {
 		t.Fatal(w.Code)
 	}
 	if w := waitPost(t, byNote); w.Code != http.StatusAccepted {
@@ -610,7 +631,7 @@ func TestHTTPCancelOfAnAmbiguousIDIsIgnored(t *testing.T) {
 	<-gate.in
 	go func() { second <- th.post(legacyCall("5", "query", `{"sql":"SELECT id FROM accounts"}`), auth) }()
 	time.Sleep(100 * time.Millisecond)
-	if w := th.post(cancelled("5"), auth); w.Code != http.StatusAccepted {
+	if w := th.notify(t, cancelled("5"), auth); w.Code != http.StatusAccepted {
 		t.Fatal(w.Code)
 	}
 	gate.out <- struct{}{}
@@ -633,5 +654,149 @@ func TestCutText(t *testing.T) {
 		if got := cutText(in, 200); got != want {
 			t.Fatalf("cutText(%q) = %q", in, got)
 		}
+	}
+}
+
+// P-526: вызовов одного агента на сервере — не больше maxAgentCalls. Сверх —
+// 429 сразу, тело не читается: иначе агент своим токеном держал бы в памяти
+// сколько угодно тел, ждущих его очереди, и служба упала бы для всех. Другой
+// агент идёт как шёл.
+func TestHTTPAgentCallsAreBounded(t *testing.T) {
+	th := newTestHTTP(t, "bot-a", "bot-b")
+	gate := &gateDB{fakeDB: &fakeDB{}, in: make(chan struct{}), out: make(chan struct{})}
+	th.db = func(agent string) DB {
+		if agent == "bot-a" {
+			return gate
+		}
+		return &fakeDB{}
+	}
+	auth := "Authorization: Bearer tok-bot-a"
+	done := make(chan *httptest.ResponseRecorder, maxAgentCalls)
+	go func() {
+		body, hdr := modernCall("query", `{"sql":"SELECT pg_sleep(10)"}`)
+		done <- th.post(body, append(hdr, auth)...)
+	}()
+	<-gate.in
+	for range maxAgentCalls - 1 {
+		go func() {
+			body, hdr := modernCall("query", `{"sql":"SELECT id FROM accounts"}`)
+			done <- th.post(body, append(hdr, auth)...)
+		}()
+	}
+	th.h.mu.Lock()
+	slots := th.h.sessions["bot-a"].slots
+	th.h.mu.Unlock()
+	for start := time.Now(); len(slots) < maxAgentCalls; time.Sleep(time.Millisecond) {
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("%d calls of the agent on the server, %d expected", len(slots), maxAgentCalls)
+		}
+	}
+	// Тело, которое не кончается: прочти его сервер — запрос бы повис.
+	never, _ := io.Pipe()
+	r := httptest.NewRequest(http.MethodPost, MCPPath, never)
+	r.Header.Set("Authorization", "Bearer tok-bot-a")
+	over := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		th.h.ServeHTTP(w, r)
+		over <- w
+	}()
+	if w := waitPost(t, over); w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "calls on the server already") {
+		t.Fatalf("one call over the limit: %d %v %s", w.Code, w.Header(), w.Body.String())
+	}
+	body, hdr := modernCall("query", `{"sql":"SELECT id FROM accounts"}`)
+	if w := th.post(body, append(hdr, "Authorization: Bearer tok-bot-b")...); w.Code != http.StatusOK {
+		t.Fatalf("another agent: %d", w.Code)
+	}
+	gate.out <- struct{}{}
+	for range maxAgentCalls {
+		if w := waitPost(t, done); w.Code != http.StatusOK {
+			t.Fatalf("a call within the limit: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if w := th.post(body, append(hdr, auth)...); w.Code != http.StatusOK {
+		t.Fatalf("after the queue: %d", w.Code)
+	}
+}
+
+// P-527: два сеанса одного токена (два окна Claude Code у сотрудника), id
+// считают каждый с нуля. Поздний notifications/cancelled сеанса X для его
+// законченного id 6 не трогает идущий вызов сеанса Y с тем же id; отмена без
+// сеанса — тоже. Отмена самого Y — отменяет.
+func TestHTTPCancelStaysInItsSession(t *testing.T) {
+	th := newTestHTTP(t, "bot-a")
+	db := newSlowDB("pg_sleep")
+	db.in = make(chan struct{}, 1)
+	th.db = func(string) DB { return db }
+	auth := "Authorization: Bearer tok-bot-a"
+	session := func() string {
+		w := th.post(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"cc","version":"1"}}}`, auth)
+		if w.Code != http.StatusOK || w.Header().Get("Mcp-Session-Id") == "" {
+			t.Fatalf("initialize: %d %v", w.Code, w.Header())
+		}
+		return "Mcp-Session-Id: " + w.Header().Get("Mcp-Session-Id")
+	}
+	x, y := session(), session()
+	if w := th.post(legacyCall("6", "query", `{"sql":"SELECT id FROM accounts"}`), auth, x); w.Code != http.StatusOK {
+		t.Fatal(w.Code)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- th.post(legacyCall("6", "execute", `{"sql":"UPDATE accounts SET note = pg_sleep(3600)::text"}`), auth, y)
+	}()
+	<-db.in
+	for _, hdr := range [][]string{{auth, x}, {auth}} {
+		if w := th.notify(t, cancelled("6"), hdr...); w.Code != http.StatusAccepted {
+			t.Fatal(w.Code)
+		}
+	}
+	select {
+	case w := <-done:
+		t.Fatalf("a cancel of another session cancelled this call: %d", w.Code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if w := th.notify(t, cancelled("6"), auth, y); w.Code != http.StatusAccepted {
+		t.Fatal(w.Code)
+	}
+	if w := waitPost(t, done); w.Code != http.StatusAccepted || w.Body.Len() != 0 {
+		t.Fatalf("%d %q", w.Code, w.Body.String())
+	}
+	if rc := receipts(t, th.receipts); len(rc) != 1 || rc[0].Cause != CauseCancelled {
+		t.Fatalf("receipt %+v", rc)
+	}
+}
+
+// P-528: служба останавливается — вызовы из очереди агента получают 503 и не
+// начинаются (ни ждавший, ни пришедший после), идущий доходит до конца.
+func TestHTTPDrainRefusesQueuedCalls(t *testing.T) {
+	th := newTestHTTP(t, "bot-a")
+	gate := &gateDB{fakeDB: &fakeDB{}, in: make(chan struct{}), out: make(chan struct{})}
+	th.db = func(string) DB { return gate }
+	auth := "Authorization: Bearer tok-bot-a"
+	first, queued := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		body, hdr := modernCall("query", `{"sql":"SELECT pg_sleep(10)"}`)
+		first <- th.post(body, append(hdr, auth)...)
+	}()
+	<-gate.in
+	execute, hdr := modernCall("execute", `{"sql":"UPDATE accounts SET note = 'queued' WHERE id = 1"}`)
+	go func() { queued <- th.post(execute, append(hdr, auth)...) }()
+	time.Sleep(100 * time.Millisecond) // ждёт в очереди
+	th.h.Drain()
+	stopping := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "shutting down") {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+	}
+	stopping(waitPost(t, queued))
+	stopping(th.post(execute, append(hdr, auth)...)) // очередь занята
+	gate.out <- struct{}{}
+	if w := waitPost(t, first); w.Code != http.StatusOK {
+		t.Fatalf("the call in progress: %d", w.Code)
+	}
+	stopping(th.post(execute, append(hdr, auth)...)) // очередь свободна
+	if slices.ContainsFunc(gate.log, func(q string) bool { return strings.Contains(q, "queued") }) || len(chain(t, th.receipts)) != 0 {
+		t.Fatalf("a call started after Drain: %q", gate.log)
 	}
 }

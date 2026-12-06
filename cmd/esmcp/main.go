@@ -483,6 +483,9 @@ wait:
 		}
 	}
 	log.Info("esmcp is stopping: waiting for the calls in progress")
+	// Вызовы из очередей агентов не начинаются: остановка ждёт только идущие
+	// (P-528).
+	h.Drain()
 	grace := 2*cfg.StatementTimeout.D() + cfg.ReplyTimeout.D() + 30*time.Second
 	sctx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()

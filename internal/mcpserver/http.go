@@ -38,14 +38,21 @@ package mcpserver
 // советуют обрыв отменой не считать — ради возобновления потока, которого у
 // сервера нет: ответ после обрыва до клиента не дойдёт никак, а действие, о
 // котором агент не узнал, он повторит.
+//
+// Сеанс (п. 70). Клиенту прежней ревизии initialize выдаёт Mcp-Session-Id —
+// только чтобы его notifications/cancelled искал вызов в своём сеансе, а не у
+// другого клиента того же токена (P-527): состояния за сеансом нет, сервер
+// его не проверяет и не заканчивает.
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -87,6 +94,14 @@ const MCPPath = "/mcp"
 // не больше мегабайта (gateway.MaxReceiptLen); тело больше — 413, не читая.
 const maxHTTPBody = 4 << 20
 
+// maxAgentCalls — сколько вызовов одного агента может быть на сервере сразу:
+// читаются, ждут очереди или идут (P-526). Тело ждущего вызова лежит в памяти,
+// и без предела агент своим токеном занял бы её всю — служба упала бы для
+// всех агентов. Сверх — 429, тело не читается. Вызовы агента и так идут по
+// одному; запас — на несколько сеансов сотрудника и вызовы, которые клиент
+// шлёт разом.
+const maxAgentCalls = 16
+
 // HTTP — обработчик сетевого режима.
 type HTTP struct {
 	cfg HTTPConfig
@@ -96,6 +111,10 @@ type HTTP struct {
 	mu       sync.Mutex
 	sessions map[string]*agentSession
 	closed   bool
+	// drain закрыт — служба останавливается (Drain): вызовы из очереди не
+	// начинаются (P-528).
+	drain     chan struct{}
+	drainOnce sync.Once
 }
 
 // agentSession — сервер одного агента и его вызовы по одному.
@@ -103,8 +122,11 @@ type agentSession struct {
 	// turn — очередь вызовов агента: занят — вызов идёт. Канал, а не мьютекс:
 	// вызов, от которого клиент отказался, пока ждал, уходит из очереди.
 	turn chan struct{}
-	srv  *Server
-	used time.Time // конец последнего вызова (под turn)
+	// slots — вызовы агента на сервере: читаются, ждут или идут; не больше
+	// maxAgentCalls (P-526).
+	slots chan struct{}
+	srv   *Server
+	used  time.Time // конец последнего вызова (под turn)
 
 	mu    sync.Mutex
 	calls map[string][]*pendingCall // id запроса (как в JSON) → его ждущие и идущий вызовы
@@ -123,7 +145,7 @@ func NewHTTP(cfg HTTPConfig) *HTTP {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &HTTP{cfg: cfg, log: log, now: time.Now, sessions: map[string]*agentSession{}}
+	return &HTTP{cfg: cfg, log: log, now: time.Now, sessions: map[string]*agentSession{}, drain: make(chan struct{})}
 }
 
 // HeaderMismatch — код ошибки JSON-RPC ревизии 2026-07-28: заголовки HTTP
@@ -167,6 +189,23 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRPC(w, http.StatusUnauthorized, reply(nil, nil, &rpcError{Code: -32600, Message: "unauthorized: the Authorization header must carry the token of an agent of this server (Bearer)"}))
 		return
 	}
+	// Место для вызова — до чтения тела (P-526): иначе агент держал бы в
+	// памяти сколько угодно тел, ждущих его очереди.
+	s := h.session(agent)
+	if s == nil {
+		writeRPC(w, http.StatusServiceUnavailable, reply(nil, nil, &rpcError{Code: -32603, Message: "the server is shutting down"}))
+		return
+	}
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		h.log.Warn("too many calls of the agent at once: refused", "agent", agent, "limit", maxAgentCalls, "peer", r.RemoteAddr)
+		w.Header().Set("Retry-After", "1")
+		writeRPC(w, http.StatusTooManyRequests, reply(nil, nil, &rpcError{Code: -32000,
+			Message: fmt.Sprintf("the agent has %d calls on the server already: wait for them to end", maxAgentCalls)}))
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxHTTPBody))
 	if err != nil {
 		var tooBig *http.MaxBytesError
@@ -186,18 +225,14 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRPC(w, http.StatusBadRequest, reply(msg.ID, nil, herr))
 		return
 	}
+	sid := r.Header.Get("Mcp-Session-Id")
 	if len(msg.ID) == 0 || string(msg.ID) == "null" {
 		// Уведомление (notifications/initialized, notifications/cancelled
 		// прежних ревизий): ответа нет.
 		if msg.Method == "notifications/cancelled" {
-			h.cancelCall(agent, body)
+			h.cancelCall(s, agent, sid, body)
 		}
 		w.WriteHeader(http.StatusAccepted)
-		return
-	}
-	s := h.session(agent)
-	if s == nil {
-		writeRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: "the server is shutting down"}))
 		return
 	}
 	// Вызов отменяют обрыв соединения и notifications/cancelled с его id.
@@ -207,16 +242,25 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel(nil)
 	stop := context.AfterFunc(r.Context(), func() { cancel(errClientGone) })
 	defer stop()
-	defer s.track(msg.ID, cancel)()
+	defer s.track(sid, msg.ID, cancel)()
 	start := h.now()
 	var out []byte
 	select {
 	case s.turn <- struct{}{}:
+		if h.draining() {
+			<-s.turn
+			writeRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: "the server is shutting down"}))
+			return
+		}
 		out = s.srv.HandleContext(ctx, body)
 		s.used = h.now()
 		<-s.turn
 	case <-ctx.Done():
 		// Отказ, пока вызов ждал очереди: он и не начинался.
+	case <-h.drain:
+		// Служба останавливается: вызов из очереди не начинается (P-528).
+		writeRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: "the server is shutting down"}))
+		return
 	}
 	if out == nil {
 		h.log.Info("call cancelled", "agent", agent, "method", msg.Method, "tool", msg.Params.Name, "why", context.Cause(ctx),
@@ -227,6 +271,9 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := statusOf(out, modern)
+	if msg.Method == "initialize" {
+		w.Header().Set("Mcp-Session-Id", newSessionID())
+	}
 	if msg.Method == "tools/call" {
 		h.log.Info("call", "agent", agent, "tool", msg.Params.Name, "status", status, "ms", h.now().Sub(start).Milliseconds(), "peer", r.RemoteAddr)
 	}
@@ -264,16 +311,18 @@ func (h *HTTP) session(agent string) *agentSession {
 	}
 	s := h.sessions[agent]
 	if s == nil {
-		s = &agentSession{turn: make(chan struct{}, 1), srv: h.cfg.Server(agent), calls: map[string][]*pendingCall{}}
+		s = &agentSession{turn: make(chan struct{}, 1), slots: make(chan struct{}, maxAgentCalls), srv: h.cfg.Server(agent),
+			calls: map[string][]*pendingCall{}}
 		h.sessions[agent] = s
 	}
 	return s
 }
 
-// track записывает вызов агента с этим id — ждущий очереди или идущий, —
-// чтобы его нашёл notifications/cancelled; отдаёт, чем его вычеркнуть.
-func (s *agentSession) track(id json.RawMessage, cancel context.CancelCauseFunc) (untrack func()) {
-	key, c := string(id), &pendingCall{cancel: cancel}
+// track записывает вызов агента с этим id в сеансе sid — ждущий очереди или
+// идущий, — чтобы его нашёл notifications/cancelled; отдаёт, чем его
+// вычеркнуть.
+func (s *agentSession) track(sid string, id json.RawMessage, cancel context.CancelCauseFunc) (untrack func()) {
+	key, c := callKey(sid, id), &pendingCall{cancel: cancel}
 	s.mu.Lock()
 	s.calls[key] = append(s.calls[key], c)
 	s.mu.Unlock()
@@ -289,11 +338,12 @@ func (s *agentSession) track(id json.RawMessage, cancel context.CancelCauseFunc)
 }
 
 // cancelCall — notifications/cancelled: клиент отказался от своего запроса
-// requestId. Отменяется вызов этого агента с этим id, ждущий или идущий. Id,
-// которого у агента нет или который у него сейчас не один (два клиента с
-// одним токеном), уведомление не трогает: MCP разрешает его пропустить, а
-// отменить чужой вызов хуже, чем не отменить свой.
-func (h *HTTP) cancelCall(agent string, body []byte) {
+// requestId. Отменяется вызов этого агента с этим id в том же сеансе
+// (Mcp-Session-Id; у клиента без сеанса — среди вызовов без сеанса), ждущий
+// или идущий. Id, которого там нет или который там сейчас не один (два
+// клиента без сеанса с одним токеном), уведомление не трогает: MCP разрешает
+// его пропустить, а отменить чужой вызов хуже, чем не отменить свой.
+func (h *HTTP) cancelCall(s *agentSession, agent, sid string, body []byte) {
 	var n struct {
 		Params struct {
 			RequestID json.RawMessage `json:"requestId"`
@@ -305,17 +355,12 @@ func (h *HTTP) cancelCall(agent string, body []byte) {
 	if len(id) == 0 || string(id) == "null" {
 		return
 	}
-	h.mu.Lock()
-	s := h.sessions[agent]
-	h.mu.Unlock()
 	var c *pendingCall
-	if s != nil {
-		s.mu.Lock()
-		if list := s.calls[string(id)]; len(list) == 1 {
-			c = list[0]
-		}
-		s.mu.Unlock()
+	s.mu.Lock()
+	if list := s.calls[callKey(sid, id)]; len(list) == 1 {
+		c = list[0]
 	}
+	s.mu.Unlock()
 	if c == nil {
 		h.log.Info("a cancellation for no single call of the agent was ignored", "agent", agent, "request", quote(string(id)))
 		return
@@ -325,6 +370,17 @@ func (h *HTTP) cancelCall(agent string, body []byte) {
 		why += " (" + r + ")"
 	}
 	c.cancel(errors.New(why))
+}
+
+// callKey — вызов в учёте отмены: сеанс и id запроса (как в JSON).
+func callKey(sid string, id json.RawMessage) string { return sid + "\n" + string(id) }
+
+// newSessionID — Mcp-Session-Id: 16 случайных байт в base64url — видимый
+// ASCII, как велит спецификация.
+func newSessionID() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
 }
 
 // cutText — s не длиннее n байт и без битых знаков UTF-8: причину отмены
@@ -360,6 +416,21 @@ func (h *HTTP) CloseIdle() {
 			s.srv.Close()
 		}
 		<-s.turn
+	}
+}
+
+// Drain — служба останавливается: вызовы, ждущие очереди агента, получают
+// 503 и не начинаются, идущие доходят до конца (P-528). Без этого остановка
+// ждала бы всю очередь, а вызов из неё мог начаться уже после SIGTERM.
+func (h *HTTP) Drain() { h.drainOnce.Do(func() { close(h.drain) }) }
+
+// draining — Drain уже был.
+func (h *HTTP) draining() bool {
+	select {
+	case <-h.drain:
+		return true
+	default:
+		return false
 	}
 }
 

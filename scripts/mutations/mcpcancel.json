@@ -92,8 +92,8 @@
   {
    "name": "K15 notifications/cancelled вызов не отменяет",
    "file": "internal/mcpserver/http.go",
-   "old": "\t\tif msg.Method == \"notifications/cancelled\" {\n\t\t\th.cancelCall(agent, body)",
-   "new": "\t\tif msg.Method == \"notifications/canceled\" {\n\t\t\th.cancelCall(agent, body)"
+   "old": "\t\tif msg.Method == \"notifications/cancelled\" {\n\t\t\th.cancelCall(s, agent, sid, body)",
+   "new": "\t\tif msg.Method == \"notifications/canceled\" {\n\t\t\th.cancelCall(s, agent, sid, body)"
   },
   {
    "name": "K16 id у двух вызовов: отменяется первый",
@@ -110,14 +110,14 @@
   {
    "name": "K18 строковый id \"41\" отменяет запрос с числовым 41",
    "file": "internal/mcpserver/http.go",
-   "old": "\t\tif list := s.calls[string(id)]; len(list) == 1 {",
-   "new": "\t\tif list := s.calls[strings.Trim(string(id), `\"`)]; len(list) == 1 {"
+   "old": "\tif list := s.calls[callKey(sid, id)]; len(list) == 1 {",
+   "new": "\tif list := s.calls[callKey(sid, json.RawMessage(strings.Trim(string(id), `\"`)))]; len(list) == 1 {"
   },
   {
    "name": "K19 вызов в очереди ждёт до конца, хотя от него отказались",
    "file": "internal/mcpserver/http.go",
-   "old": "\tcase <-ctx.Done():\n\t\t// Отказ, пока вызов ждал очереди: он и не начинался.\n\t}",
-   "new": "\t}"
+   "old": "\tcase <-ctx.Done():\n\t\t// Отказ, пока вызов ждал очереди: он и не начинался.\n\tcase <-h.drain:",
+   "new": "\tcase <-h.drain:"
   },
   {
    "name": "K20 на отменённый вызов — 200, а не 202",
@@ -130,6 +130,24 @@
    "file": "internal/mcpserver/http.go",
    "old": "\tif len(s) > n {\n\t\ts = s[:n]\n\t}",
    "new": "\tif len(s) > n*1000 {\n\t\ts = s[:n]\n\t}"
+  },
+  {
+   "name": "K22 отмена ищет вызов без сеанса: поздняя отмена одного окна снимает вызов другого (P-527)",
+   "file": "internal/mcpserver/http.go",
+   "old": "func callKey(sid string, id json.RawMessage) string { return sid + \"\\n\" + string(id) }",
+   "new": "func callKey(sid string, id json.RawMessage) string { return string(id) }"
+  },
+  {
+   "name": "K23 initialize не выдаёт сеанс (P-527)",
+   "file": "internal/mcpserver/http.go",
+   "old": "\tif msg.Method == \"initialize\" {\n\t\tw.Header().Set(\"Mcp-Session-Id\", newSessionID())",
+   "new": "\tif msg.Method == \"initialize\" && false {\n\t\tw.Header().Set(\"Mcp-Session-Id\", newSessionID())"
+  },
+  {
+   "name": "K24 у всех сеансов один id (P-527)",
+   "file": "internal/mcpserver/http.go",
+   "old": "\treturn base64.RawURLEncoding.EncodeToString(b)\n}",
+   "new": "\treturn \"s\"\n}"
   }
  ]
 }
