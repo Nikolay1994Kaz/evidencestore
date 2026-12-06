@@ -72,8 +72,14 @@ func TestConfigExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Путь без буквы диска на Windows не абсолютный: loadConfig относит его к
+	// каталогу настроек, как и прочие пути.
+	usersFile := filepath.FromSlash("/etc/evidencestore/users.json")
+	if !filepath.IsAbs(usersFile) {
+		usersFile = filepath.Join("../../configs", usersFile)
+	}
 	if c.TLSCert == "" || len(c.routes) != 3 || c.routes[2].Upstream.Host != "chatgpt.com" ||
-		c.UsersFile != "/etc/evidencestore/users.json" || c.Service != defaultService || c.TokenHeader != defaultTokenHeader {
+		c.UsersFile != usersFile || c.Service != defaultService || c.TokenHeader != defaultTokenHeader {
 		t.Errorf("example: %+v", c)
 	}
 }
