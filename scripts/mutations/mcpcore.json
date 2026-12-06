@@ -70,13 +70,13 @@
    "name": "A11 бюджет без остатка окна",
    "file": "internal/mcpcore/act.go",
    "old": "if w := max(lim.WindowRows-used, 0); left < 0 || w < left {",
-   "new": "if w := lim.WindowRows; left < 0 || w < left {"
+   "new": "if w := max(lim.WindowRows-used, lim.WindowRows); left < 0 || w < left {"
   },
   {
    "name": "A12 исход системы (escaped) — словами «failed and was rolled back»",
    "file": "internal/mcpcore/act.go",
    "old": "\tcase !slices.Contains(outcomes, e.Outcome):",
-   "new": "\tcase false:"
+   "new": "\tcase !slices.Contains(outcomes, e.Outcome) && false:"
   },
   {
    "name": "A13 квитанция чтения при отказе по роли — без исхода failed и тревоги",

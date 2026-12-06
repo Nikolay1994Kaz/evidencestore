@@ -16,7 +16,7 @@
    "name": "K2 в квитанции нет того, как клиент отказался",
    "file": "internal/mcpcore/rpc.go",
    "old": "\t\treturn fmt.Errorf(\"%w: %v\", ErrCancelled, why)",
-   "new": "\t\treturn ErrCancelled"
+   "new": "\t\treturn fmt.Errorf(\"%w\", ErrCancelled)"
   },
   {
    "name": "K3 SQL агента отказ клиента не прерывает",

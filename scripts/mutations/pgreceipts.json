@@ -125,7 +125,7 @@
    "name": "M5 чужая подпись — своя квитанция",
    "file": "internal/mcpcore/receipts.go",
    "old": "rc.Verify(r.Key.Public().(ed25519.PublicKey)) != nil",
-   "new": "false"
+   "new": "rc.Verify(r.Key.Public().(ed25519.PublicKey)) != nil && false"
   },
   {
    "name": "M6 действие в счёте пределов дважды: намерением и исходом",

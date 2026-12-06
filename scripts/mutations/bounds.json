@@ -117,7 +117,7 @@
    "name": "B18 файл квитанций не открылся — действия молча из памяти (P-470)",
    "file": "internal/mcpcore/receipts.go",
    "old": "\tif errors.Is(err, os.ErrNotExist) {\n\t\treturn false, nil\n\t}\n\tif err == nil {\n\t\tdefer f.Close()",
-   "new": "\tif err != nil {\n\t\treturn false, nil\n\t}\n\tif err == nil {\n\t\tdefer f.Close()"
+   "new": "\tif errors.Is(err, os.ErrNotExist) || err != nil {\n\t\treturn false, nil\n\t}\n\tif err == nil {\n\t\tdefer f.Close()"
   },
   {
    "name": "B19 ошибка чтения файла квитанций проглочена (P-470)",
