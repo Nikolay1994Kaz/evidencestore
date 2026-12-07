@@ -3,10 +3,11 @@
   "./internal/mcpcore/",
   "./internal/mcpcore/coretest/",
   "./internal/mcpserver/",
-  "./internal/mcp1c/"
+  "./internal/mcp1c/",
+  "./cmd/esmcp/"
  ],
- "run": "^Test(Settle|CutOff|APanic|RowsUnknown|CoreContract)",
- "note": "Исходы действий, оборвавшихся без квитанции исхода (DECISIONS п. 78; P-604, P-621): обход намерений агента в ядре (mcpcore.Settle), отметка settled и её снятие паникой и незаписанной квитанцией, откат — тоже действие, вызовы-не-действия не спрашиваются, исход только committed/failed того же действия; rows_unknown в счёте окна худшим случаем; у PostgreSQL (Fate) — номер транзакции только при той же базе (запуск, линия времени, запуск в намерении), идущая транзакция не исход, чужая база не спрашивается, вопрос — со своими настройками сервера; договор ядра — случай действия без квитанции исхода.",
+ "run": "^Test(Settle|CutOff|APanic|RowsUnknown|CoreContract|StartAgents)",
+ "note": "Исходы действий, оборвавшихся без квитанции исхода (DECISIONS п. 78; P-604, P-621): обход намерений агента в ядре (mcpcore.Settle), отметка settled и её снятие паникой и незаписанной квитанцией, откат — тоже действие, вызовы-не-действия не спрашиваются, исход только committed/failed того же действия; rows_unknown в счёте окна худшим случаем; у PostgreSQL (Fate) — номер транзакции только при той же базе (запуск, линия времени, запуск в намерении), идущая транзакция не исход, чужая база не спрашивается, вопрос — со своими настройками сервера; договор ядра — случай действия без квитанции исхода; при запуске esmcp — в фоне, у каждого агента запуска.",
  "mutations": [
   {
    "name": "S1 паника не снимает отметку settled — оборванное посреди действие не выясняется",
@@ -79,6 +80,12 @@
    "file": "internal/mcpserver/settle.go",
    "old": "\tif rc.XID == \"\" || !slices.Contains(e.Refs, gateway.Ref{Source: s.cfg.PGSource, Subject: rc.XID}) {",
    "new": "\tif rc.XID == \"\" {"
+  },
+  {
+   "name": "S13 запуск ждёт выяснения исходов (initialize ждёт fence и базу)",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tgo func() {\n\t\t\tc, done := core(name)",
+   "new": "\t\tfunc() {\n\t\t\tc, done := core(name)"
   },
   {
    "name": "S14 PostgreSQL: намерение без запуска базы — выясняется по одному номеру",

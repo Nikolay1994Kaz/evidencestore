@@ -549,6 +549,13 @@ func main() {
 		fail(err)
 	} else if err != nil {
 		log.Warn("the database is unreachable: the role of the server is checked when a connection is made", "err", err)
+	} else {
+		// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или
+		// упал посреди действия), — их исходы у базы (P-621): в фоне.
+		settleAtStart(startAgents(cfg, first), func(name string) (*mcpcore.Core, func()) {
+			s := server(name)
+			return s.Core(), s.Close
+		}, log)
 	}
 	// Остановка ждёт идущие вызовы: SQL агента, ответ базы, откат.
 	grace := 2*cfg.StatementTimeout.D() + cfg.ReplyTimeout.D() + 30*time.Second
@@ -601,27 +608,12 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
 	case err != nil:
 		log.Warn("1C is unreachable: the 1C user of the server is checked on the first call", "err", err)
 	default:
-		// Действия, оборвавшиеся вместе с прежним запуском (kill -9,
-		// падение), — их исходы у 1С (P-604). Агенты — этого запуска: в
-		// сетевом режиме — все из agents; оборванные действия людей из
-		// списка выяснит их первое действие.
-		names := []string{first}
-		if cfg.Listen != "" {
-			names = names[:0]
-			for _, a := range cfg.agents {
-				names = append(names, a.Name)
-			}
-		}
-		for _, name := range names {
-			s := srv
-			if name != first {
-				s = server(name)
-			}
-			settleAtStart(s, name, log)
-			if s != srv {
-				s.Close()
-			}
-		}
+		// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или
+		// упал посреди действия), — их исходы у 1С (P-604): в фоне.
+		settleAtStart(startAgents(cfg, first), func(name string) (*mcpcore.Core, func()) {
+			s := server(name)
+			return s.Core(), s.Close
+		}, log)
 	}
 	act, reply := mc.ActionTimeout, mc.ReplyTimeout
 	if act == 0 {
@@ -641,21 +633,40 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
 	fail(serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log))
 }
 
-// settleAtStart — исходы действий агента name, оборвавшихся вместе с прежним
-// запуском сервера (mcp1c.Server.Settle). Замок действий агента держит идущее
-// действие другого его запуска — не ждать дольше startLockWait: клиент MCP
-// ждёт ответа на initialize, а оборванные выяснит первое действие.
-func settleAtStart(s *mcp1c.Server, name string, log *slog.Logger) {
-	ctx, cancel := context.WithTimeout(context.Background(), startLockWait)
-	defer cancel()
-	if _, err := s.Settle(ctx); err != nil {
-		log.Warn("the outcomes of actions cut off by a stop of the server are not settled at start: the first action of the agent settles them",
-			"agent", name, "err", err)
+// startAgents — агенты этого запуска: по stdio — один (first); в сетевом
+// режиме — все из agents. Оборванные действия людей из списка сотрудников
+// выяснит их первое действие.
+func startAgents(cfg *Config, first string) []string {
+	if cfg.Listen == "" {
+		return []string{first}
 	}
+	var names []string
+	for _, a := range cfg.agents {
+		names = append(names, a.Name)
+	}
+	return names
 }
 
-// startLockWait — сколько при запуске ждать замок действий агента.
-const startLockWait = 2 * time.Second
+// settleAtStart — в фоне: исходы действий агентов names, оборвавшихся без
+// квитанции исхода (mcpcore.Core.Settle; P-604, P-621). Запуск их не ждёт:
+// клиент MCP ждёт ответа на initialize, а выяснение у системы может идти до
+// её срока ответа на каждое действие; замок действий агента и так ставит его
+// перед первым действием агента. У каждого агента — свой экземпляр сервера
+// (core; done закрывает его соединение): работающий держит свою память
+// сеанса, а выяснение идёт рядом с его вызовами. Не вышло — выяснит первое
+// действие агента.
+func settleAtStart(names []string, core func(agent string) (*mcpcore.Core, func()), log *slog.Logger) {
+	for _, name := range names {
+		go func() {
+			c, done := core(name)
+			defer done()
+			if _, err := c.Settle(context.Background()); err != nil {
+				log.Warn("the outcomes of actions cut off without their outcome receipt are not settled at start: the first action of the agent settles them",
+					"agent", name, "err", err)
+			}
+		}()
+	}
+}
 
 // stopSignals — сигналы остановки сервера: SIGTERM и Ctrl+C.
 func stopSignals() <-chan os.Signal {
