@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,6 +70,37 @@ func TestSettleAtStartDoesNotHoldTheStart(t *testing.T) {
 		t.Fatal("the outcomes of support-bot were not settled after its lock was let go")
 	}
 }
+
+// TestSettleAtStartSurvivesAPanic — паника в фоновом выяснении при запуске
+// не роняет процесс: ERROR в журнал сервера, оборванные выяснит первое
+// действие агента (P-630).
+func TestSettleAtStartSurvivesAPanic(t *testing.T) {
+	var mu sync.Mutex
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return logs.Write(p)
+	}), nil))
+	settleAtStart([]string{"support-bot"}, func(string) (*mcpcore.Core, func()) {
+		panic("a bug in the start of the server")
+	}, log)
+	for wait := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		mu.Lock()
+		l := logs.String()
+		mu.Unlock()
+		if strings.Contains(l, "level=ERROR") && strings.Contains(l, "a failure inside the server") && strings.Contains(l, "a bug in the start of the server") {
+			return
+		}
+		if time.Now().After(wait) {
+			t.Fatalf("the server's log: %s", l)
+		}
+	}
+}
+
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // TestStartAgents — чьи оборванные действия выясняются при запуске: по stdio
 // — агента настроек, в сетевом режиме — всех агентов из agents (людей из

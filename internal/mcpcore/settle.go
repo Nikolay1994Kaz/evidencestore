@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime/debug"
 	"slices"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
@@ -46,8 +47,8 @@ const Settled = "after the action ended without its outcome receipt"
 // Settle выясняет исходы действий агента, оборвавшихся вместе с сервером, и
 // дописывает их квитанции (Settler.Fate). Под замком действий агента
 // намерение без исхода — такое действие: идущее держит замок, пока не допишет
-// исход. ctx ограничивает только ожидание замка: при запуске сервер не ждёт
-// идущее действие другого своего запуска. Отдаёт, сколько исходов дописано.
+// исход. ctx ограничивает только ожидание замка, сами вопросы к системе — её
+// сроки ответа. Отдаёт, сколько исходов дописано.
 func (c *Core) Settle(ctx context.Context) (int, error) {
 	unlock, err := c.ActionLock(ctx)
 	if err != nil {
@@ -70,12 +71,17 @@ func (c *Core) settle(ctx context.Context) (int, error) {
 		n int
 		e Entry
 	}
-	intents, n := map[string]open{}, 0
+	intents, ended, n := map[string]open{}, map[string]bool{}, 0
 	_, err := c.History(func(e Entry) {
 		switch {
 		case e.Step == alert.StepOutcome:
 			delete(intents, e.ActionID)
-		case (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool):
+			ended[e.ActionID] = true
+		case (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool) && !ended[e.ActionID]:
+			// Намерение после исхода того же действия — копия строки: файл
+			// дописывает и тот, у кого ключа нет (P-351), а настоящее
+			// намерение идёт раньше своего исхода. Второй исход шлюз ему не
+			// подписывает (P-628).
 			n++
 			intents[e.ActionID] = open{n, e}
 		}
@@ -85,17 +91,25 @@ func (c *Core) settle(ctx context.Context) (int, error) {
 	}
 	done := 0
 	var errs []error
-	for _, o := range slices.SortedFunc(maps.Values(intents), func(a, b open) int { return a.n - b.n }) {
+	list := slices.SortedFunc(maps.Values(intents), func(a, b open) int { return a.n - b.n })
+pass:
+	for i, o := range list {
 		id := o.e.ActionID
-		b, err := f.Fate(ctx, o.e)
+		b, err := c.fate(ctx, f, o.e)
 		switch {
 		case errors.Is(err, ErrCannotTell):
 			c.log.Warn("an action was cut off in the middle, and the system cannot tell its outcome: it stays without its outcome receipt",
 				"action", id, "err", err)
 			continue
 		case err != nil:
+			// Система не ответила: об остальных в этот раз не спрашивать —
+			// каждый вопрос ждал бы её срока под замком агента, а действие
+			// агента — их всех (P-629). Спросит следующее действие.
 			errs = append(errs, fmt.Errorf("the action %s: %w", id, err))
-			continue
+			if rest := len(list) - i - 1; rest > 0 {
+				errs = append(errs, fmt.Errorf("%d more actions cut off in the middle are not asked about this time", rest))
+			}
+			break pass
 		case b == nil:
 			continue // не этой системы
 		}
@@ -123,4 +137,20 @@ func (c *Core) settle(ctx context.Context) (int, error) {
 	}
 	c.settled.Store(true)
 	return done, nil
+}
+
+// fate — вопрос адаптеру о действии e. Паника в нём — не падение сервера и
+// не та же паника перед каждым действием: ERROR со стеком, соединение
+// адаптера с системой закрыто, а о действии — как о том, чего система не
+// скажет (P-630).
+func (c *Core) fate(ctx context.Context, f Settler, e Entry) (b Body, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			c.log.Error("the question about an action cut off in the middle failed inside the server",
+				"action", e.ActionID, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+			c.adapter.Close()
+			b, err = nil, fmt.Errorf("a failure inside the server (%v); %w", p, ErrCannotTell)
+		}
+	}()
+	return f.Fate(ctx, e)
 }

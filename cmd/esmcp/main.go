@@ -56,6 +56,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -658,6 +659,14 @@ func startAgents(cfg *Config, first string) []string {
 func settleAtStart(names []string, core func(agent string) (*mcpcore.Core, func()), log *slog.Logger) {
 	for _, name := range names {
 		go func() {
+			// Паника здесь не роняет запуск: оборванные выяснит первое
+			// действие агента (P-630).
+			defer func() {
+				if p := recover(); p != nil {
+					log.Error("the outcomes of actions cut off without their outcome receipt are not settled at start: a failure inside the server",
+						"agent", name, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+				}
+			}()
 			c, done := core(name)
 			defer done()
 			if _, err := c.Settle(context.Background()); err != nil {

@@ -7,7 +7,7 @@
   "./cmd/esmcp/"
  ],
  "run": "^Test(Settle|CutOff|APanic|RowsUnknown|CoreContract|StartAgents)",
- "note": "Исходы действий, оборвавшихся без квитанции исхода (DECISIONS п. 78; P-604, P-621): обход намерений агента в ядре (mcpcore.Settle), отметка settled и её снятие паникой и незаписанной квитанцией, откат — тоже действие, вызовы-не-действия не спрашиваются, исход только committed/failed того же действия; rows_unknown в счёте окна худшим случаем; у PostgreSQL (Fate) — номер транзакции только при той же базе (запуск, линия времени, запуск в намерении), идущая транзакция не исход, чужая база не спрашивается, вопрос — со своими настройками сервера; договор ядра — случай действия без квитанции исхода; при запуске esmcp — в фоне, у каждого агента запуска; исход, который система не скажет и потом (ErrCannotTell: база перезапускалась, другая линия времени, транзакции не знает, в намерении нет запуска базы или номер не число), — WARN, не ошибка, и перед действиями о нём не спрашивают; номер, которого база ещё не давала, — ответ базы «in the future» (22023), а не граница снимка: идущая транзакция — «спросить снова», не «не скажет».",
+ "note": "Исходы действий, оборвавшихся без квитанции исхода (DECISIONS п. 78; P-604, P-621): обход намерений агента в ядре (mcpcore.Settle), отметка settled и её снятие паникой и незаписанной квитанцией, откат — тоже действие, вызовы-не-действия не спрашиваются, исход только committed/failed того же действия; rows_unknown в счёте окна худшим случаем; у PostgreSQL (Fate) — номер транзакции только при той же базе (запуск, линия времени, запуск в намерении), идущая транзакция не исход, чужая база не спрашивается, вопрос — со своими настройками сервера; договор ядра — случай действия без квитанции исхода; при запуске esmcp — в фоне, у каждого агента запуска; исход, который система не скажет и потом (ErrCannotTell: база перезапускалась, другая линия времени, транзакции не знает, в намерении нет запуска базы или номер не число), — WARN, не ошибка, и перед действиями о нём не спрашивают; номер, которого база ещё не давала, — ответ базы «in the future» (22023), а не граница снимка: идущая транзакция — «спросить снова», не «не скажет»; копия намерения после исхода — не оборванное действие; система не ответила — об остальных в этот раз не спрашивают; паника в Fate и в фоновом выяснении — не падение.",
  "mutations": [
   {
    "name": "S1 паника не снимает отметку settled — оборванное посреди действие не выясняется",
@@ -24,14 +24,14 @@
   {
    "name": "S3 откат (шаг undo) не выясняется",
    "file": "internal/mcpcore/settle.go",
-   "old": "case (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool):",
-   "new": "case e.Step == alert.StepIntent && slices.Contains(tools, e.Tool):"
+   "old": "case (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool) && !ended[e.ActionID]:",
+   "new": "case e.Step == alert.StepIntent && slices.Contains(tools, e.Tool) && !ended[e.ActionID]:"
   },
   {
    "name": "S4 выясняются и вызовы — не действия",
    "file": "internal/mcpcore/settle.go",
-   "old": "case (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool):",
-   "new": "case e.Step == alert.StepIntent || e.Step == alert.StepUndo:\n\t\t\t_ = tools"
+   "old": "case (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool) && !ended[e.ActionID]:",
+   "new": "case (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && !ended[e.ActionID]:\n\t\t\t_ = tools"
   },
   {
    "name": "S5 исход не того действия или не committed/failed принимается",
@@ -84,8 +84,8 @@
   {
    "name": "S13 запуск ждёт выяснения исходов (initialize ждёт fence и базу)",
    "file": "cmd/esmcp/main.go",
-   "old": "\t\tgo func() {\n\t\t\tc, done := core(name)",
-   "new": "\t\tfunc() {\n\t\t\tc, done := core(name)"
+   "old": "\t\tgo func() {\n\t\t\t// Паника здесь не роняет запуск",
+   "new": "\t\tfunc() {\n\t\t\t// Паника здесь не роняет запуск"
   },
   {
    "name": "S14 PostgreSQL: намерение без запуска базы — выясняется по одному номеру",
@@ -140,6 +140,36 @@
    "file": "internal/mcpserver/settle.go",
    "old": "if errors.As(err, &pg) && pg.Code == \"22023\" {",
    "new": "if errors.As(err, &pg) && pg.Code == \"never\" {"
+  },
+  {
+   "name": "S23 копия намерения после исхода того же действия — снова оборванное, второй подписанный исход (P-628)",
+   "file": "internal/mcpcore/settle.go",
+   "old": "case (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool) && !ended[e.ActionID]:",
+   "new": "case (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool):"
+  },
+  {
+   "name": "S24 система не ответила — об остальных всё равно спрашивают, каждый раз ждать её срока (P-629)",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\t\t\tbreak pass",
+   "new": "\t\t\tcontinue pass"
+  },
+  {
+   "name": "S25 паника в Fate не гасится: сервер падает (P-630)",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\t\tif p := recover(); p != nil {\n\t\t\tc.log.Error(\"the question about an action cut off",
+   "new": "\t\tif p := any(nil); p != nil {\n\t\t\tc.log.Error(\"the question about an action cut off"
+  },
+  {
+   "name": "S26 после паники в Fate соединение адаптера не закрывается (P-630)",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\t\t\tc.adapter.Close()\n\t\t\tb, err = nil, fmt.Errorf(\"a failure inside the server",
+   "new": "\t\t\tb, err = nil, fmt.Errorf(\"a failure inside the server"
+  },
+  {
+   "name": "S27 паника в фоновом выяснении при запуске роняет esmcp (P-630)",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\t\t\tif p := recover(); p != nil {\n\t\t\t\t\tlog.Error(\"the outcomes of actions cut off without",
+   "new": "\t\t\t\tif p := any(nil); p != nil {\n\t\t\t\t\tlog.Error(\"the outcomes of actions cut off without"
   }
  ]
 }

@@ -3,10 +3,12 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -258,6 +260,36 @@ func TestCutOffActionWithoutWhatToAskIsLeft(t *testing.T) {
 				t.Fatalf("an outcome was written: %+v", rcs)
 			}
 		})
+	}
+}
+
+// TestSettleAsksAnUnreachableDatabaseOnce — база недоступна, а оборванных
+// действий три: перед действием агента сервер пробует соединиться о первом
+// и об остальных в этот раз не спрашивает — иначе каждое действие ждало бы
+// срок соединения на каждое из них, под замком агента (P-629).
+func TestSettleAsksAnUnreachableDatabaseOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	var dials atomic.Int32
+	s := serverOn(t, &fakeDB{}, path, func(c *Config) {
+		c.Dial = func(map[string]string) (DB, error) {
+			dials.Add(1)
+			return nil, errors.New("i/o timeout")
+		}
+	})
+	for i := range 3 {
+		id, xid := fmt.Sprintf("cut-%d", i), fmt.Sprint(900+i)
+		if _, err := gateway.Append(path, testKey, "esmcp", gateway.Draft{Action: id, Step: alert.StepIntent,
+			Refs: []gateway.Ref{{Source: "postgres", Subject: xid}},
+			Body: bodyOf(Receipt{Action: gateway.Action{ActionID: id, Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: OutcomePending},
+				XID: xid, FullXID: xid, DBStarted: fakeStarted, DBTimeline: fakeTimeline})}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'y' WHERE id = 1"}`); !isErr {
+		t.Fatalf("an action with the database down: %s", out)
+	}
+	if n := dials.Load(); n != 2 {
+		t.Fatalf("%d connection attempts; want 2: one for the cut-off actions, one for the action", n)
 	}
 }
 
