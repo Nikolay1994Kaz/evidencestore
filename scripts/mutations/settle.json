@@ -31,7 +31,7 @@
    "name": "S4 выясняются и вызовы — не действия",
    "file": "internal/mcpcore/settle.go",
    "old": "case (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool):",
-   "new": "case e.Step == alert.StepIntent || e.Step == alert.StepUndo:"
+   "new": "case e.Step == alert.StepIntent || e.Step == alert.StepUndo:\n\t\t\t_ = tools"
   },
   {
    "name": "S5 исход не того действия или не committed/failed принимается",
@@ -79,7 +79,7 @@
    "name": "S12 PostgreSQL: спрашивается и транзакция другой базы",
    "file": "internal/mcpserver/settle.go",
    "old": "\tif rc.XID == \"\" || !slices.Contains(e.Refs, gateway.Ref{Source: s.cfg.PGSource, Subject: rc.XID}) {",
-   "new": "\tif rc.XID == \"\" {"
+   "new": "\tif rc.XID == \"\" || !slices.ContainsFunc(e.Refs, func(r gateway.Ref) bool { return r.Subject == rc.XID }) {"
   },
   {
    "name": "S13 запуск ждёт выяснения исходов (initialize ждёт fence и базу)",
