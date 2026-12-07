@@ -36,6 +36,7 @@ type fake1C struct {
 	rows               int               // сколько строк считает действие; 0 — по числу операций
 	fail               string            // 1С откатит действие с этой ошибкой
 	down               bool              // связь потеряна: всё, что приходит, обрывается
+	fenceDown          bool              // обрывается только fence: /self и остальное отвечают
 	loseAnswer         bool              // действие фиксируется, ответ теряется
 	dropBefore         bool              // запрос действия обрывается раньше, чем 1С за него взялась
 	conflict           bool              // номер действия уже занят: 409 с прежним исходом committed
@@ -112,6 +113,10 @@ func (f *fake1C) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/fence/"):
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.fenceDown {
+			hang(w)
+			return
+		}
 		id := strings.TrimPrefix(path, "/fence/")
 		a, ok := f.done[id]
 		if !ok {

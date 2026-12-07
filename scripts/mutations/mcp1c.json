@@ -524,8 +524,8 @@
   {
    "name": "T7 fence не ответил — исход всё равно пишется",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "\tf, err := s.c.fence(ctx, s.cfg.ReplyTimeout, e.ActionID)\n\tif err != nil {\n\t\treturn nil, err\n\t}",
-   "new": "\tf, err := s.c.fence(ctx, s.cfg.ReplyTimeout, e.ActionID)\n\tif err != nil {\n\t\terr = nil\n\t}"
+   "old": "\t\treturn nil, err\n\t}\n\trc.Cause, rc.Alerted, rc.Error, rc.Rows = \"\", false, \"\", 0",
+   "new": "\t\terr = nil\n\t}\n\trc.Cause, rc.Alerted, rc.Error, rc.Rows = \"\", false, \"\", 0"
   },
   {
    "name": "T8 ссылки намерения не читаются из квитанции",
@@ -538,6 +538,12 @@
    "file": "internal/mcp1c/mcp1c.go",
    "old": "\tif err := s.checked(ctx); err != nil {\n\t\treturn nil, err\n\t}\n\tf, err := s.c.fence(",
    "new": "\tf, err := s.c.fence("
+  },
+  {
+   "name": "T10 fence ответил unknown — неответ: проход выяснения стоит на этом действии (P-632)",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if f.ActionID == e.ActionID && f.Outcome == \"unknown\" {",
+   "new": "if f.ActionID == e.ActionID && f.Outcome == \"never\" {"
   }
  ]
 }

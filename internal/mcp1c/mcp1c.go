@@ -555,7 +555,8 @@ func (s *Server) Settle(ctx context.Context) (int, error) { return s.core.Settle
 // (mcpcore.Settler, P-604): сервер убит или упал посреди действия, паника,
 // квитанция не записалась. Номер действия 1С закрывает (fence) и говорит, чем
 // оно кончилось: зафиксировано — committed со строками от 1С; не было и уже
-// не начнётся — failed. Свои намерения — только действий в этой 1С (ссылка на
+// не начнётся — failed; исхода не знает и сама 1С (unknown) — не скажет и
+// потом (mcpcore.ErrCannotTell). Свои намерения — только действий в этой 1С (ссылка на
 // источник журнала Source): файл квитанций может быть общим с сервером
 // PostgreSQL под тем же ключом, и его действие fence 1С закрыл бы как «не
 // было» — их Fate не трогает (nil). Пользователь 1С или журнал базы не годны
@@ -573,6 +574,13 @@ func (s *Server) Fate(ctx context.Context, e mcpcore.Entry) (mcpcore.Body, error
 	}
 	f, err := s.c.fence(ctx, s.cfg.ReplyTimeout, e.ActionID)
 	if err != nil {
+		if f.ActionID == e.ActionID && f.Outcome == "unknown" {
+			// 1С сама не знает исхода: транзакцию действия закончил чужой код
+			// (расширение записало номер с unknown) — не скажет и потом. Иначе
+			// это намерение останавливало бы каждый проход выяснения, и
+			// оборванные после него не выяснялись бы никогда (P-632).
+			return nil, fmt.Errorf("%w; %w", err, mcpcore.ErrCannotTell)
+		}
 		return nil, err
 	}
 	rc.Cause, rc.Alerted, rc.Error, rc.Rows = "", false, "", 0
