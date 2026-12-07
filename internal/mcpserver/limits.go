@@ -335,7 +335,9 @@ func (s *Server) timed(run func() ([]pgwire.Result, error)) ([]pgwire.Result, er
 			why <- nil // ответ раньше предела и отказа: отмены не было
 			return
 		case <-expired:
-			err = fmt.Errorf("%w: it ran longer than %s and was cancelled", errTimeout, limit)
+			// Совет — как у прочих пределов: агент, получивший таймаут, повторял бы
+			// запрос в цикле, каждый раз до предела (T-F2 захода 08.12).
+			err = fmt.Errorf("%w: it ran longer than %s and was cancelled. Do not retry it in a loop: if it needs more time, ask a person to raise the limit", errTimeout, limit)
 		case <-stop:
 			err = mcpcore.Stopped(ctx)
 		}
