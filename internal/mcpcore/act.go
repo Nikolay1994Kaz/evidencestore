@@ -1,0 +1,321 @@
+package mcpcore
+
+// Каркас действия агента (DECISIONS, п. 72): что у действия одинаково в
+// любой системе. Act ведёт его снаружи — номер, замок действий агента,
+// время, предел частоты, квитанция исхода, ответ агенту, — а изменение в
+// системе делает функция адаптера, которой ядро даёт Step: им она пишет
+// намерение до первого изменения, говорит, сколько строк изменено, и чем
+// кончилось (отказ пределом, обрыв на фиксации, фиксация, отказ по роли).
+// Note — квитанция вызова-чтения, без замка и частоты.
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+)
+
+// CauseNoIntent — сторож Act: действие зафиксировано, а намерения не было
+// (функция адаптера не звала Step.Intent). Сборщик берёт такое изменение
+// отпечатком, а не действием агента, и по исходу с номером транзакции без
+// намерения поднимает тревогу (intent-missing); в журнал сервера — ERROR.
+const CauseNoIntent = "no-intent"
+
+// Стадии, на которых кончилось действие (Ended.Stage).
+const (
+	StageLock    = "lock"    // замок действий агента не взят: действия нет, квитанции нет
+	StageStopped = "stopped" // клиент отказался, пока вызов ждал замка: действия нет, квитанции нет
+	StageRate    = "rate"    // предел частоты (или его не проверить): функция адаптера не звалась, квитанция исхода есть
+	StageRan     = "ran"     // функция адаптера шла
+)
+
+// Ended — действие кончилось не фиксацией, или его квитанция исхода не
+// записалась: ответ агенту. Текст (Error) — формы execute у PostgreSQL;
+// адаптер со своими словами берёт поля и говорит сам. Отказ клиента
+// (ErrCancelled) — внутри (Unwrap): на него ответа нет; кроме случая, когда
+// не записалась квитанция, — об этом сказать надо.
+type Ended struct {
+	ActionID, Outcome, Cause string
+	Stage                    string
+	Err                      error // почему: ошибка функции адаптера или отказ ядра; nil — зафиксировано
+	Lost                     error // квитанция исхода не записалась
+}
+
+func (e *Ended) Error() string {
+	id, err := e.ActionID, e.Err
+	switch {
+	case e.Stage == StageLock || e.Stage == StageStopped:
+		return fmt.Sprintf("action %s did not run: %v", id, err)
+	case e.Lost != nil && err != nil:
+		return fmt.Sprintf("action %s is %s (%v), but its receipt could not be written: %v", id, e.Outcome, err, e.Lost)
+	case e.Lost != nil:
+		return fmt.Sprintf("action %s is %s, but its receipt could not be written: %v", id, e.Outcome, e.Lost)
+	case e.Cause == CauseRate:
+		return fmt.Sprintf("action %s was refused: %v", id, err)
+	case !slices.Contains(outcomes, e.Outcome):
+		// Исход системы (у PostgreSQL — escaped): ошибка адаптера и есть
+		// сказуемое — «action … left the server's transaction: …».
+		return fmt.Sprintf("action %s %v", id, err)
+	case e.Outcome == "unknown":
+		return fmt.Sprintf("action %s: %v", id, err)
+	case e.Outcome == "refused":
+		return fmt.Sprintf("action %s was refused and rolled back, nothing changed: %v", id, err)
+	case e.Cause == CauseRole:
+		return fmt.Sprintf("action %s did not run: %v", id, err)
+	}
+	return fmt.Sprintf("action %s failed and was rolled back: %v", id, err)
+}
+
+func (e *Ended) Unwrap() error {
+	if e.Lost != nil {
+		return nil
+	}
+	return e.Err
+}
+
+// outcomes — исходы, которые знает ядро; иные — исходы системы.
+var outcomes = []string{"committed", "failed", "refused", "unknown", OutcomePending}
+
+// Step — то, что функция адаптера получает от ядра в Act: номер действия,
+// намерение, бюджет строк и слова для исхода. Исход ставит тело действия (у
+// адаптера — Body), Step — сразу с тем, что о нём должно знать ядро.
+type Step struct {
+	c   *Core
+	ctx context.Context
+	b   Body
+	// intent — намерение записано (Intent без ошибки).
+	intent bool
+	// notStarted — функция адаптера сказала: действие не началось
+	// (NotStarted), квитанции исхода не будет.
+	notStarted bool
+}
+
+// ActionID — номер действия: в квитанциях, в ответе агенту; у системы — ключ
+// для второго свидетеля (например, номер действия в её собственном журнале).
+func (st *Step) ActionID() string { return st.b.Common().ActionID }
+
+// Intent пишет намерение действия — до первого изменения в системе: по нему
+// сборщик берёт изменение целиком как действие агента (DECISIONS, п. 42).
+// refs — на что оно ссылается в системе (у PostgreSQL — транзакция). Шаг —
+// undo, если действие откатывает другое (Undoes), иначе intent. Без файла
+// квитанций — ничего. Не записалось — действия не должно быть.
+func (st *Step) Intent(refs ...gateway.Ref) error {
+	step := alert.StepIntent
+	if st.b.Common().Undoes != "" {
+		step = alert.StepUndo
+	}
+	if err := st.c.Intent(st.b, step, refs...); err != nil {
+		return err
+	}
+	st.intent = true
+	return nil
+}
+
+// Budget — сколько строк действие может изменить: меньшее из предела одного
+// действия и остатка окна (что агент изменил за окно, кроме этого действия).
+// -1 — без предела. Квитанций не прочесть — ошибка: не сосчитать — не
+// пускать.
+func (st *Step) Budget() (int, error) {
+	lim := st.c.adapter.Settings().Limits
+	left := -1
+	if lim.RowLimit > 0 {
+		left = lim.RowLimit
+	}
+	if lim.WindowRows > 0 {
+		_, used, _, err := st.c.Usage(st.c.now(), st.ActionID())
+		if err != nil {
+			return 0, fmt.Errorf("the receipts journal could not be read, so the limit of %d rows in %s cannot be checked: %w", lim.WindowRows, lim.Window, err)
+		}
+		if w := max(lim.WindowRows-used, 0); left < 0 || w < left {
+			left = w
+		}
+	}
+	return left, nil
+}
+
+// Changed — сколько строк действие изменило: в исходе, в счёте окна.
+func (st *Step) Changed(n int) { st.b.Common().Rows = n }
+
+// Refuse — действие остановлено пределом до фиксации, ничего не изменено:
+// исход refused с причиной cause, подробности info — в квитанцию исхода (по
+// ней тревога людям). Отдаёт why.
+func (st *Step) Refuse(cause string, info map[string]any, why error) error {
+	a := st.b.Common()
+	a.Cause = cause
+	st.c.MarkRefused(st.b, info)
+	a.Outcome = "refused"
+	return why
+}
+
+// Unknown — связь с системой оборвалась на фиксации: зафиксировано ли,
+// отсюда не узнать. Исход unknown: строки идут в счёт окна, людям — тревога
+// (info). «Откатилось» сказать нельзя — агент повторил бы действие. Отдаёт
+// why.
+func (st *Step) Unknown(info map[string]any, why error) error {
+	a := st.b.Common()
+	a.Outcome, a.Cause = "unknown", CauseUnknown
+	st.c.MarkRefused(st.b, info)
+	return why
+}
+
+// Committed — действие зафиксировано.
+func (st *Step) Committed() { st.b.Common().Outcome = "committed" }
+
+// Role — вызов не пошёл: учётная запись сервера в системе не своя (у
+// PostgreSQL — роль, ErrSharedRole). Исход failed с причиной role: по
+// квитанции сборщик поднимает тревогу людям — на первый отказ и потом не
+// чаще раза в минуту, как за частоту. Отдаёт err.
+func (st *Step) Role(err error) error {
+	st.c.roleRefused(st.b)
+	return err
+}
+
+// Stopped — клиент отказался от вызова: ErrCancelled и как; nil — нет.
+// Отказ до фиксации останавливает действие, после — нет.
+func (st *Step) Stopped() error { return Stopped(st.ctx) }
+
+// NotStarted — действие не началось (до намерения): квитанции исхода нет,
+// ответ агенту — err как есть. Так кончаются отказы, которые сами ничего не
+// трогали (у PostgreSQL — откат, которому нечего применять или не из чего
+// собрать план). Намерение уже записано — исход будет: действие шло.
+func (st *Step) NotStarted(err error) error {
+	st.notStarted = true
+	return err
+}
+
+// Act ведёт одно действие агента — инструмент tool, тело b — в том же
+// порядке, что раньше execute у PostgreSQL:
+//
+//  1. новый номер действия; агент, инструмент, клиент — в тело, исход —
+//     failed, пока функция не скажет иного;
+//  2. замок действий агента; не взят — «did not run», квитанции нет;
+//  3. клиент отказался, пока ждали, — «did not run», квитанции нет;
+//  4. время — после замка: частота считается по нему;
+//  5. предел частоты: отказ refused/rate, тревога людям не чаще раза в
+//     минуту (alerted);
+//  6. функция адаптера fn;
+//  7. квитанция исхода (сторож: зафиксировано без намерения — no-intent и
+//     ERROR); не записалась — ERROR в журнал и ответ агенту «its receipt
+//     could not be written»;
+//  8. ответ: nil — зафиксировано (текст успеха — у адаптера), иначе Ended.
+//
+// fn вернула NotStarted — квитанции исхода нет, ответ — её ошибка как есть.
+func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) error) error {
+	a := b.Common()
+	a.ActionID = c.cfg.NewID()
+	a.Agent, a.Tool, a.Client, a.Outcome = c.adapter.Settings().Agent, tool, c.client, "failed"
+	unlock, err := c.ActionLock(ctx)
+	if err != nil {
+		return &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageLock, Err: err}
+	}
+	defer unlock()
+	if err := Stopped(ctx); err != nil {
+		// Клиент отказался, пока вызов ждал замка: действия не было, и
+		// квитанции тоже.
+		return &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageStopped, Err: err}
+	}
+	// Время — после замка: частота считается по нему. Раньше оно ставилось до
+	// ожидания, а ждать можно дольше минуты (до времени действия и lockWait),
+	// и действия, прождавшие в очереди за долгим, были записаны в прошлое —
+	// счёт их не видел, и проходили все подряд (R2 заход 2).
+	a.Time = c.now().UTC().Format(time.RFC3339Nano)
+	st := &Step{c: c, ctx: ctx, b: b}
+	stage := StageRate
+	err = c.throttle(b)
+	if err == nil {
+		stage = StageRan
+		err = fn(st)
+		if st.notStarted && !st.intent {
+			return err
+		}
+	}
+	if err != nil {
+		a.Error = err.Error()
+	}
+	if a.Outcome == "committed" && !st.intent {
+		c.log.Error("an action was committed without its intent: the collector keeps its change as a fingerprint, not as the agent's action",
+			"action", a.ActionID, "tool", tool)
+		a.Cause = CauseNoIntent
+	}
+	if werr := c.Keep(b); werr != nil {
+		// Действие без квитанции — дыра в учёте: о ней должен узнать и агент, и оператор.
+		c.log.Error("receipt not written", "action", a.ActionID, "outcome", a.Outcome, "err", werr)
+		return &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Cause: a.Cause, Stage: stage, Err: err, Lost: werr}
+	}
+	if err == nil {
+		return nil
+	}
+	return &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Cause: a.Cause, Stage: stage, Err: err}
+}
+
+// throttle — предел действий в минуту: отказ раньше, чем действие пойдёт в
+// систему.
+func (c *Core) throttle(b Body) error {
+	lim := c.adapter.Settings().Limits.ActionsPerMinute
+	if lim <= 0 {
+		return nil
+	}
+	now := c.now()
+	actions, _, alerted, err := c.Usage(now, "")
+	if err != nil {
+		// Не сосчитать — не пускать: предел, который молча не работает, хуже
+		// его отсутствия.
+		return fmt.Errorf("the receipts journal could not be read, so the limit of %d actions a minute cannot be checked: %w", lim, err)
+	}
+	if actions < lim {
+		return nil
+	}
+	a := b.Common()
+	a.Outcome, a.Cause = "refused", CauseRate
+	// Тревога людям — на первый отказ и потом не чаще раза в минуту: агент в
+	// цикле не должен завалить их сообщениями. В квитанциях — каждый отказ, и
+	// по ним же видно, когда тревога уже была: сеансов у агента много.
+	if now.Sub(alerted[CauseRate]) >= time.Minute {
+		// В квитанции «тревога ушла» — только если сборщик её увидит: файл
+		// квитанций есть.
+		a.Alerted = c.MarkRefused(b, map[string]any{"actions": actions, "limit": lim})
+	}
+	return fmt.Errorf("%d actions in the last minute, and the limit is %d. Wait before the next one and do not retry in a loop; if this pace is needed, ask a person to raise the limit",
+		actions, lim)
+}
+
+// roleRefused — вызов не пошёл по роли (Step.Role, Note): исход failed с
+// причиной role, тревога — на первый отказ и потом не чаще раза в минуту.
+// Раньше шлюз стоял молча: агенту — отказ на каждый вызов, людям — ничего, ни
+// в журнале сервера, ни тревогой (P-522).
+func (c *Core) roleRefused(b Body) {
+	a := b.Common()
+	a.Outcome, a.Cause = "failed", CauseRole
+	now := c.now()
+	// Квитанций не прочесть — тревога: лишняя лучше, чем ни одной.
+	if _, _, alerted, err := c.Usage(now, ""); err != nil || now.Sub(alerted[CauseRole]) >= time.Minute {
+		a.Alerted = c.MarkRefused(b, nil)
+	}
+}
+
+// Note — квитанция вызова-чтения: без замка действий и без счёта частоты, без
+// намерения — только исход, в память сеанса и в файл. Ядро ставит номер,
+// время, агента, инструмент tool, клиента и ошибку err (Error). Отказ по
+// роли адаптер помечает причиной CauseRole в теле: исход — failed, тревога —
+// не чаще раза в минуту (как Step.Role); тревога людям идёт по квитанции, и
+// агент, который только читает, иначе стоял бы без неё. Иной исход (у
+// PostgreSQL — чтение, вышедшее из своей транзакции, escaped) адаптер ставит
+// сам. Квитанция не записалась — ERROR в журнал; что сказать агенту, решает
+// адаптер.
+func (c *Core) Note(tool string, b Body, err error) {
+	a := b.Common()
+	a.ActionID, a.Time = c.cfg.NewID(), c.now().UTC().Format(time.RFC3339Nano)
+	a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client
+	if err != nil {
+		a.Error = err.Error()
+	}
+	if a.Cause == CauseRole {
+		c.roleRefused(b)
+	}
+	if werr := c.Keep(b); werr != nil {
+		c.log.Error("receipt not written", "action", a.ActionID, "outcome", a.Outcome, "err", werr)
+	}
+}

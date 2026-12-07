@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
@@ -148,8 +149,8 @@ func TestPoolerUndoStaysInsideItsTransactions(t *testing.T) {
 	s.cfg.StatementTimeout, s.cfg.LockTimeout = 60e9, 10e9
 	s.cfg.UndoSearchPath = []string{"app"}
 	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
-	appendReceipt(t, path, Receipt{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'b'", XID: "751", Outcome: "committed"})
+	appendReceipt(t, path, Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: "751"})
 	s.newID = func() string { return "u-1" }
 
 	if out, isErr := callText(t, s, "undo_preview", `{"action_id":"a-1"}`); isErr || !strings.Contains(out, `"to_apply":2`) {
@@ -212,8 +213,8 @@ func TestPoolerUndoStaysInsideItsTransactions(t *testing.T) {
 	direct := &fakeDB{answers: undoAnswers}
 	s2, path2 := newServer(t, direct)
 	s2.cfg.Fetch = s.cfg.Fetch
-	appendReceipt(t, path2, Receipt{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'b'", XID: "751", Outcome: "committed"})
+	appendReceipt(t, path2, Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: "751"})
 	if out, isErr := callText(t, s2, "undo_preview", `{"action_id":"a-1"}`); isErr {
 		t.Fatal(out)
 	}

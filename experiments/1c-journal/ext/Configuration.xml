@@ -248,10 +248,13 @@
 		</Properties>
 		<ChildObjects>
 			<Language>Русский</Language>
+			<Role>Ули_Агент</Role>
 			<CommonModule>Ули_Улики</CommonModule>
+			<HTTPService>Ули_Агент</HTTPService>
 			<EventSubscription>Ули_ПередУдалением</EventSubscription>
 			<Catalog>Товары</Catalog>
 			<Document>Заказ</Document>
+			<InformationRegister>Ули_Действия</InformationRegister>
 		</ChildObjects>
 	</Configuration>
 </MetaDataObject>

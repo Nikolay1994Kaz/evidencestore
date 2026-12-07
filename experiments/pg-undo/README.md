@@ -531,7 +531,7 @@ MCP-сервера (`undo`), если откат разрешён и агент�
 | `internal/pginput` | вход «PostgreSQL»: слот, поток репликации, переподключение, пропуск при потере; квитанции шлюзов (`receipts.go`): намерения по xid, тревоги по исходам и подделкам |
 | `internal/pgtap` | целиком или отпечатком — по намерению шлюза, поток транзакции в gzip, части до 700 КБ, пачки отпечатков, справочник, поводы тревог |
 | `internal/alert` | тревоги: событие на транзакцию, файл-очередь, доставка в Telegram, Slack и на свой адрес |
-| `internal/mcpserver`, `cmd/esmcp` | MCP-сервер по stdio или по сети (HTTPS, `http.go`; там же отмена вызова клиентом): `query`, `execute` (`sql` или `statements`), `actions`, `undo_preview`, `undo_apply`; транзакцию ведёт сервер — команды агента в `PREPARE`, вызов с `DISCARD ALL`; намерение и исход действия — подписанными квитанциями `receipt/v2`; пределы для агента: строки, частота, время |
+| `internal/mcpcore`, `internal/mcpserver`, `cmd/esmcp` | MCP-сервер: общее ядро (`internal/mcpcore`: протокол по stdio или по сети — HTTPS, `http.go`, там же отмена вызова клиентом; намерение и исход действия — подписанными квитанциями `receipt/v2`; частота и строки за окно, замок действий агента, каркас действия) и адаптер PostgreSQL (`internal/mcpserver`): `query`, `execute` (`sql` или `statements`), `actions`, `undo_preview`, `undo_apply`; транзакцию ведёт сервер — команды агента в `PREPARE`, вызов с `DISCARD ALL`; пределы для агента: строки, частота, время |
 | `internal/pgundo`, `cmd/esundo` | откат: план из записей журнала, сверка с базой, применение одной транзакцией с намерением отката; `esundo check` и `esundo apply` для оператора |
 | `mcp_call.py`, `preview_check.py` | клиент MCP для сценария: вызывает инструмент так, как это делает агент |
 | `hook_server.py` | приёмник веб-хуков для сценария: стоит на месте Telegram, Slack и своего адреса |
@@ -686,7 +686,7 @@ experiments/pg-undo/run.sh              # двадцать секунд
 WINDOW=1 experiments/pg-undo/run.sh     # ещё пакет по окну времени и пакет по сделке: +2,5 минуты
 ROWS=450000 experiments/pg-undo/run.sh  # 262 тысячи изменений в одном действии
 POOLER=/usr/sbin/pgbouncer experiments/pg-undo/run.sh  # сервер агента — через PgBouncer, пул по транзакциям (POOL_MODE=session — по сессиям)
-go test ./internal/collector ./internal/pginput ./internal/pgtap ./internal/alert ./internal/pgwire ./internal/pgoutput ./internal/pgundo ./internal/mcpserver
+go test ./internal/collector ./internal/pginput ./internal/pgtap ./internal/alert ./internal/pgwire ./internal/pgoutput ./internal/pgundo ./internal/mcpcore/... ./internal/mcpserver
 PGINPUT_TEST_DSN="host=… port=… dbname=…" go test ./internal/pginput -run Live -v   # вход и откат на живой базе
 ```
 

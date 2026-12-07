@@ -1,4 +1,4 @@
-package mcpserver
+package mcpcore
 
 // Сетевой режим (DECISIONS, п. 67): MCP по HTTPS, транспорт Streamable HTTP.
 //
@@ -10,11 +10,12 @@ package mcpserver
 //
 // Кто пришёл, говорит токен (Authorization: Bearer): у каждого агента свой, в
 // настройках — его SHA-256. Имя агента — из записи токена, а не со слов
-// клиента: оно идёт в квитанции и в счёт пределов. На агента — свой Server с
-// тем же, что у stdio (транзакция, намерение и исход, пределы, откат), и его
-// вызовы идут по одному: Server не для одновременных вызовов. Агенты между
-// собой — одновременно, у каждого своё соединение с базой; простоявшее
-// IdleClose закрывается.
+// клиента: оно идёт в квитанции и в счёт пределов. На агента — своё ядро
+// (Core) с адаптером системы и тем же, что у stdio (у PostgreSQL —
+// транзакция, намерение и исход, пределы, откат), и его вызовы идут по
+// одному: ядро не для одновременных вызовов. Агенты между собой —
+// одновременно, у каждого своё соединение с системой; простоявшее IdleClose
+// закрывается.
 //
 // Две эпохи протокола, как и по stdio. Ревизия 2026-07-28 — без сеансов:
 // версия — в _meta каждого запроса, а в заголовках — её копия
@@ -83,14 +84,15 @@ type HTTPConfig struct {
 	// отвергается (403): страница в браузере сотрудника не дотянется до
 	// шлюза через его сеть (DNS rebinding; спецификация MCP требует проверки).
 	Origins []string
-	// IdleClose — соединение агента с базой, простоявшее дольше без вызовов,
-	// закрывается: агентов много, соединений у базы мало, а сеанс, в котором
-	// SQL агента оставил рекомендательный замок, не держит его часами. 0 — не
-	// закрывать.
+	// IdleClose — соединение агента с системой, простоявшее дольше без
+	// вызовов, закрывается: агентов много, соединений у базы мало, а сеанс, в
+	// котором SQL агента оставил рекомендательный замок, не держит его часами.
+	// 0 — не закрывать.
 	IdleClose time.Duration
-	// Server даёт сервер одного агента: настройки — как у stdio, Agent = agent.
-	Server func(agent string) *Server
-	Log    *slog.Logger
+	// Core даёт ядро одного агента с адаптером системы: настройки — как у
+	// stdio, агент — agent.
+	Core func(agent string) *Core
+	Log  *slog.Logger
 }
 
 // MCPPath — адрес точки MCP на сервере.
@@ -123,7 +125,7 @@ type HTTP struct {
 	drainOnce sync.Once
 }
 
-// agentSession — сервер одного агента и его вызовы по одному.
+// agentSession — ядро одного агента и его вызовы по одному.
 type agentSession struct {
 	// turn — очередь вызовов агента: занят — вызов идёт. Канал, а не мьютекс:
 	// вызов, от которого клиент отказался, пока ждал, уходит из очереди.
@@ -131,7 +133,7 @@ type agentSession struct {
 	// slots — вызовы агента на сервере: читаются, ждут или идут; не больше
 	// maxAgentCalls (P-526).
 	slots chan struct{}
-	srv   *Server
+	core  *Core
 	used  time.Time // конец последнего вызова (под turn)
 
 	mu    sync.Mutex
@@ -258,7 +260,7 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: "the server is shutting down"}))
 			return
 		}
-		out = s.srv.HandleContext(ctx, body)
+		out = s.core.HandleContext(ctx, body)
 		s.used = h.now()
 		<-s.turn
 	case <-ctx.Done():
@@ -317,7 +319,7 @@ func (h *HTTP) agentOf(header string) (string, bool) {
 	return name, found == 1
 }
 
-// session — сервер агента; заводится при его первом вызове. nil — обработчик
+// session — ядро агента; заводится при его первом вызове. nil — обработчик
 // закрыт (Close).
 func (h *HTTP) session(agent string) *agentSession {
 	h.mu.Lock()
@@ -327,7 +329,7 @@ func (h *HTTP) session(agent string) *agentSession {
 	}
 	s := h.sessions[agent]
 	if s == nil {
-		s = &agentSession{turn: make(chan struct{}, 1), slots: make(chan struct{}, maxAgentCalls), srv: h.cfg.Server(agent),
+		s = &agentSession{turn: make(chan struct{}, 1), slots: make(chan struct{}, maxAgentCalls), core: h.cfg.Core(agent),
 			calls: map[string][]*pendingCall{}}
 		h.sessions[agent] = s
 	}
@@ -408,9 +410,9 @@ func cutText(s string, n int) string {
 	return strings.ToValidUTF8(s, "")
 }
 
-// CloseIdle закрывает соединения с базой агентов, у которых не было вызовов
-// дольше IdleClose; агент, чей вызов идёт, не трогается. Следующий вызов
-// откроет новое — и снова проверит роль.
+// CloseIdle закрывает соединения с системой агентов, у которых не было
+// вызовов дольше IdleClose; агент, чей вызов идёт, не трогается. Следующий
+// вызов откроет новое (у PostgreSQL — и снова проверит роль).
 func (h *HTTP) CloseIdle() {
 	if h.cfg.IdleClose <= 0 {
 		return
@@ -428,8 +430,8 @@ func (h *HTTP) CloseIdle() {
 		default:
 			continue // вызов идёт
 		}
-		if s.srv.db != nil && now.Sub(s.used) >= h.cfg.IdleClose {
-			s.srv.Close()
+		if !s.core.Idle() && now.Sub(s.used) >= h.cfg.IdleClose {
+			s.core.Close()
 		}
 		<-s.turn
 	}
@@ -462,7 +464,7 @@ func (h *HTTP) Close() {
 	h.mu.Unlock()
 	for _, s := range list {
 		s.turn <- struct{}{}
-		s.srv.Close()
+		s.core.Close()
 		<-s.turn
 	}
 }

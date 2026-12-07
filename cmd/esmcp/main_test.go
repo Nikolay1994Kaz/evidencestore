@@ -1,13 +1,20 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/hex"
+	"encoding/json"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
@@ -121,4 +128,127 @@ func TestUsersAreNotAgents(t *testing.T) {
 func bytesOf(h string) []byte {
 	b, _ := hex.DecodeString(h)
 	return b
+}
+
+// common1C — настройки 1С: раздел 1c вместо dsn.
+const common1C = `"system": "1c", "receipts": "r/receipts.jsonl", "key": "k/esmcp.key"`
+
+func TestConfig1C(t *testing.T) {
+	t.Setenv("ESMCP_1C_PASSWORD", "from-env")
+	c, err := loadConfig(write(t, `{`+common1C+`, "agent": "support-bot", "1c": {"url": "https://1c.local/shop/hs/es", "user": "esmcp", "ca": "tls/ca.pem", "action_timeout": "90s"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.System != "1c" || c.OneC.Password != "from-env" || c.OneC.Source != "1c" || c.PGSource != "" ||
+		!filepath.IsAbs(c.OneC.CA) || c.OneC.ActionTimeout.D() != 90*time.Second || c.StatementTimeout != nil {
+		t.Fatalf("%+v %+v", c, c.OneC)
+	}
+	if c, err := loadConfig(write(t, `{`+common1C+`, "agent": "a", "1c": {"url": "http://127.0.0.1:8080/s/hs/es", "user": "esmcp", "password": "p", "source": "1c-journal"}}`)); err != nil ||
+		c.OneC.Password != "p" || c.OneC.Source != "1c-journal" {
+		t.Fatalf("a loopback http address: %v", err)
+	}
+	for _, body := range []string{
+		`"agent": "a"`, // нет раздела 1c
+		`"agent": "a", "1c": {"url": "https://h/s/hs/es"}`,                                         // нет пользователя
+		`"agent": "a", "1c": {"url": "http://1c.local/s/hs/es", "user": "u"}`,                      // пароль по сети открытым текстом
+		`"agent": "a", "1c": {"url": "ftp://h/x", "user": "u"}`,                                    // не HTTP
+		`"agent": "a", "1c": {"url": "https://h/s/hs/es", "user": "u"}, "dsn": "host=db"`,          // настройки PostgreSQL
+		`"agent": "a", "1c": {"url": "https://h/s/hs/es", "user": "u"}, "statement_timeout": "1m"`, // таймаут PostgreSQL
+		`"agent": "a", "1c": {"url": "https://h/s/hs/es", "user": "u", "reply_timeout": "0s"}`,     // нулевой таймаут
+	} {
+		if _, err := loadConfig(write(t, `{`+common1C+`, `+body+`}`)); err == nil {
+			t.Errorf("accepted: %s", body)
+		}
+	}
+	if _, err := loadConfig(write(t, `{`+common+`, "agent": "a", "1c": {"url": "https://h/s/hs/es", "user": "u"}}`)); err == nil || !strings.Contains(err.Error(), `"system": "1c"`) {
+		t.Errorf("the section 1c with PostgreSQL: %v", err)
+	}
+	if _, err := loadConfig(write(t, `{`+common+`, "agent": "a", "system": "oracle"}`)); err == nil {
+		t.Error("an unknown system was accepted")
+	}
+}
+
+// slowAdapter — адаптер, чей вызов идёт, пока его не отпустят (release).
+type slowAdapter struct{ started, release chan struct{} }
+
+func (a *slowAdapter) Info() mcpcore.Info {
+	return mcpcore.Info{Name: "test", Version: "test", ActionTools: []string{"act"}}
+}
+func (a *slowAdapter) Settings() mcpcore.Settings { return mcpcore.Settings{Agent: "support-bot"} }
+func (a *slowAdapter) Tools() []map[string]any {
+	return []map[string]any{{"name": "act", "inputSchema": map[string]any{"type": "object"}}}
+}
+func (a *slowAdapter) Idle() bool { return true }
+func (a *slowAdapter) Close()     {}
+func (a *slowAdapter) Call(context.Context, string, json.RawMessage) (string, error) {
+	close(a.started)
+	<-a.release
+	return "done", nil
+}
+
+// Сигнал остановки stdio-сервера ждёт вызов, который идёт: клиент MCP шлёт
+// SIGTERM следом за закрытым вводом, и сервер умирал посреди действия, без
+// квитанции исхода (разбор 06.12). Без вызова — выход сразу; вызов дольше
+// grace — выход с ошибкой.
+func TestStdioStopWaitsForTheCall(t *testing.T) {
+	run := func(grace time.Duration) (a *slowAdapter, in *io.PipeWriter, out *bytes.Buffer, stop chan os.Signal, exited chan int) {
+		a = &slowAdapter{started: make(chan struct{}), release: make(chan struct{})}
+		r, w := io.Pipe()
+		out, stop, exited = new(bytes.Buffer), make(chan os.Signal, 1), make(chan int, 1)
+		go serveStdio(mcpcore.New(mcpcore.Config{}, a), r, out, stop, grace, func(code int) { exited <- code }, slog.New(slog.DiscardHandler))
+		t.Cleanup(func() { w.Close() })
+		return a, w, out, stop, exited
+	}
+	call := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"act","arguments":{}}}` + "\n")
+
+	t.Run("a call is running", func(t *testing.T) {
+		a, in, out, stop, exited := run(time.Minute)
+		go in.Write(call)
+		<-a.started
+		stop <- syscall.SIGTERM
+		select {
+		case code := <-exited:
+			t.Fatalf("exited (%d) while the call was running", code)
+		case <-time.After(300 * time.Millisecond):
+		}
+		close(a.release)
+		select {
+		case code := <-exited:
+			if code != 0 {
+				t.Fatalf("exit code %d", code)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("did not exit after the call ended")
+		}
+		if !strings.Contains(out.String(), `"done"`) {
+			t.Fatalf("the answer was not written before the exit: %q", out.String())
+		}
+	})
+	t.Run("no call", func(t *testing.T) {
+		_, _, _, stop, exited := run(time.Minute)
+		stop <- syscall.SIGTERM
+		select {
+		case code := <-exited:
+			if code != 0 {
+				t.Fatalf("exit code %d", code)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("an idle server did not exit")
+		}
+	})
+	t.Run("the call outlives the grace", func(t *testing.T) {
+		a, in, _, stop, exited := run(200 * time.Millisecond)
+		t.Cleanup(func() { close(a.release) })
+		go in.Write(call)
+		<-a.started
+		stop <- syscall.SIGTERM
+		select {
+		case code := <-exited:
+			if code != 1 {
+				t.Fatalf("exit code %d; want 1", code)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the server waited past its grace")
+		}
+	})
 }

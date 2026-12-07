@@ -3,6 +3,7 @@
   "./internal/proof/",
   "./internal/pginput/",
   "./internal/pgtap/",
+  "./internal/mcpcore/",
   "./internal/mcpserver/",
   "./internal/store/",
   "./internal/collector/"
@@ -143,13 +144,13 @@
   },
   {
    "name": "W25 ротация обнуляет счёт пределов",
-   "file": "internal/mcpserver/limits.go",
+   "file": "internal/mcpcore/ledger.go",
    "old": "\t\t\tl.off, l.ino = 0, ino\n",
    "new": "\t\t\tl.off, l.ino, l.items = 0, ino, nil\n"
   },
   {
    "name": "W26 copytruncate обнуляет счёт пределов",
-   "file": "internal/mcpserver/limits.go",
+   "file": "internal/mcpcore/ledger.go",
    "old": "\t\t\tl.off = 0\n\t\t}",
    "new": "\t\t\tl.off, l.items = 0, nil\n\t\t}"
   },

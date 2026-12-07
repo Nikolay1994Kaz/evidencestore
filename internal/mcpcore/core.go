@@ -1,0 +1,148 @@
+// Package mcpcore — общее ядро сервера MCP, через который ИИ-агент ходит в
+// систему: одно и то же, какая бы система ни стояла за ним. PostgreSQL —
+// адаптер internal/mcpserver; другие системы — свои адаптеры (DECISIONS, п. 72).
+//
+// В ядре — то, что от системы не зависит: протокол MCP (JSON-RPC 2.0 двух
+// эпох, rpc.go), вход по сети (Streamable HTTP с токенами агентов, http.go),
+// свои квитанции шлюза (receipts.go) и учёт расхода агента по ним с замком
+// его действий (ledger.go). У адаптера — то, что знает только система:
+// инструменты и их описания, разбор аргументов, исполнение, свои поля в теле
+// квитанции.
+//
+// Одно ядро (Core) — один агент: по stdio — процесс esmcp, по сети — агент
+// двери (HTTP). Вызовы одного ядра идут по одному: ни ядро, ни адаптер не для
+// одновременных вызовов.
+package mcpcore
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"log/slog"
+	"time"
+)
+
+// Adapter — система, в которую агент ходит через ядро.
+type Adapter interface {
+	// Info — кто отвечает агенту: имя и версия сервера (serverInfo),
+	// инструкция модели (instructions), инструменты-действия.
+	Info() Info
+	// Settings — агент, свои квитанции и пределы. Ядро спрашивает их, когда
+	// они нужны, и у себя не копирует: источник один — настройки адаптера.
+	Settings() Settings
+	// Tools — описания инструментов для tools/list.
+	Tools() []map[string]any
+	// Call исполняет инструмент name с аргументами args (как их прислал
+	// клиент). Ошибка — текст для модели (результат с isError); UnknownTool —
+	// ошибка JSON-RPC; ErrCancelled — клиент отказался от вызова (ctx), ответа
+	// нет.
+	Call(ctx context.Context, name string, args json.RawMessage) (string, error)
+	// Idle — соединения с системой нет (дверь закрывает простоявшие, Close).
+	Idle() bool
+	// Close закрывает соединение с системой; следующий вызов откроет новое.
+	Close()
+}
+
+// Info — сведения адаптера о себе.
+type Info struct {
+	Name, Version, Instructions string
+	// ActionTools — инструменты-действия: их квитанции идут в счёт пределов
+	// (частота, строки окна). Список постоянный: инструмент в нём и тогда,
+	// когда агенту он не выдан (у PostgreSQL — undo_apply без хранилища), иначе
+	// его действия из окна перестали бы считаться.
+	ActionTools []string
+}
+
+// Settings — агент, его квитанции и пределы, как их задаёт адаптер.
+type Settings struct {
+	Agent    string // имя агента: в квитанциях, в счёте пределов, в замке действий
+	Receipts Receipts
+	Limits   Limits
+}
+
+// Receipts — свои квитанции шлюза (receipt/v2, DECISIONS, п. 42–43, 47): на
+// каждое действие — намерение до изменений в системе и исход после,
+// подписанные ключом Key (gateway.AppendHead: flock, fsync). По файлу же
+// после перезапуска находится действие и считаются пределы.
+type Receipts struct {
+	// Path — файл квитанций. Пусто — квитанции только в памяти (тесты):
+	// сборщику брать нечего, счёт — по памяти сеанса, замка нет.
+	Path string
+	// Head — голова цепочки (gateway.Head): там, куда пишет только шлюз.
+	// Пусто — цепочка по файлу при каждой квитанции.
+	Head string
+	// Key — ключ шлюза (Ed25519); Gateway — имя его цепочки: одна на агента,
+	// сеансы агента ведут её по очереди, под flock.
+	Key     ed25519.PrivateKey
+	Gateway string
+}
+
+// Limits — пределы агента, числами: что они значат в системе, ядро не знает.
+// 0 — без предела.
+type Limits struct {
+	ActionsPerMinute int // действий в минуту
+	RowLimit         int // строк одного действия
+	// WindowRows — строк всех действий агента за Window.
+	WindowRows int
+	Window     time.Duration
+	// ActionTime — сколько может идти одно действие: замок действий агента
+	// ждут столько и ещё lockWait (дольше — другое действие зависло). 0 — не
+	// задано: только lockWait.
+	ActionTime time.Duration
+}
+
+// Config — настройки самого ядра.
+type Config struct {
+	Log *slog.Logger // журнал сервера; nil — никуда
+	// Now — часы: время действия, конверта квитанции, счёта. nil — time.Now.
+	Now func() time.Time
+	// NewID — номер нового действия. nil — время UTC и 6 случайных байт.
+	NewID func() string
+}
+
+// Core — ядро одного агента.
+type Core struct {
+	adapter Adapter
+	cfg     Config
+	log     *slog.Logger
+	// client — clientInfo последнего запроса или initialize: в квитанции.
+	client json.RawMessage
+	// recent — квитанции сеанса, когда файла квитанций нет: последние 50.
+	recent []Entry
+	// ledger — расход агента по файлу квитанций (ledger.go).
+	ledger *ledger
+}
+
+// New собирает ядро над адаптером a.
+func New(cfg Config, a Adapter) *Core {
+	log := cfg.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.NewID == nil {
+		cfg.NewID = func() string {
+			var b [6]byte
+			rand.Read(b[:])
+			return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
+		}
+	}
+	return &Core{adapter: a, cfg: cfg, log: log}
+}
+
+// Client — сведения о клиенте MCP (имя и версия, clientInfo) из последнего
+// запроса, где они были; nil — клиент их не присылал.
+func (c *Core) Client() json.RawMessage { return c.client }
+
+// Idle — соединения адаптера с системой нет.
+func (c *Core) Idle() bool { return c.adapter.Idle() }
+
+// Close закрывает соединение адаптера с системой.
+func (c *Core) Close() { c.adapter.Close() }
+
+// now — часы ядра (Config.Now).
+func (c *Core) now() time.Time { return c.cfg.Now() }

@@ -8,7 +8,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	mrand "math/rand"
 	"os"
@@ -40,8 +39,8 @@ func newOwnLines(t *testing.T, path string) *ownLines {
 }
 
 func (o *ownLines) add(id, outcome string) {
-	o.raw(signedLine(o.t, o.signer, Receipt{ActionID: id, Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-		SQL: "UPDATE accounts SET note = 'x' WHERE id = 1", Outcome: outcome}))
+	o.raw(signedLine(o.t, o.signer, Receipt{Action: gateway.Action{ActionID: id, Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: outcome},
+		SQL: "UPDATE accounts SET note = 'x' WHERE id = 1"}))
 }
 
 func (o *ownLines) raw(line []byte) {
@@ -101,10 +100,10 @@ func TestActionsAreTheLatestByTheirFirstReceipt(t *testing.T) {
 	o.add("y-1", "failed")
 	o.add("late", "committed")
 	// Чужой агент под тем же ключом и подделка под этого агента — не свои.
-	o.raw(signedLine(t, o.signer, Receipt{ActionID: "another", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "another-bot", Tool: "execute", Outcome: "committed"}))
+	o.raw(signedLine(t, o.signer, Receipt{Action: gateway.Action{ActionID: "another", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "another-bot", Tool: "execute", Outcome: "committed"}}))
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
 	forger, _ := gateway.NewSigner(other, "esmcp", nil)
-	o.raw(signedLine(t, forger, Receipt{ActionID: "forged", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"}))
+	o.raw(signedLine(t, forger, Receipt{Action: gateway.Action{ActionID: "forged", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"}}))
 
 	x := func(from, to int) (out []string) {
 		for i := from; i <= to; i++ {
@@ -244,8 +243,8 @@ func TestActionsDoNotHoldTheWholeFile(t *testing.T) {
 	sql := "SELECT '" + strings.Repeat("x", 128<<10) + "'"
 	const actions = 40 // 5 МиБ квитанций
 	for i := 0; i < actions; i++ {
-		f.Write(signedLine(t, signer, Receipt{ActionID: fmt.Sprintf("a-%d", i), Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute",
-			SQL: sql, Outcome: "committed"}))
+		f.Write(signedLine(t, signer, Receipt{Action: gateway.Action{ActionID: fmt.Sprintf("a-%d", i), Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+			SQL: sql}))
 	}
 	f.Close()
 	var before, after runtime.MemStats
@@ -283,17 +282,8 @@ func TestUnreadableReceiptsAreAnErrorNotAnEmptyHistory(t *testing.T) {
 			}
 		}
 	}
-	// Чтение оборвалось посреди файла.
-	t.Cleanup(func() { readLines = gateway.ReadLines })
-	readLines = func(f *os.File, from, size int64, each func([]byte, int64, bool)) (int64, error) {
-		done, _ := gateway.ReadLines(f, from, size/2, each)
-		return done, errors.New("input/output error")
-	}
-	refused("input/output error")
-	readLines = gateway.ReadLines
-	if got := listed(t, s, `{}`); len(got) != 1 || got[0] != "a-1:committed" {
-		t.Fatalf("actions after the read works again: %q", got)
-	}
+	// Чтение оборвалось посреди файла — в тесте того же имени у ядра
+	// (mcpcore): там и чтение файла квитанций (readLines).
 	// На месте файла ссылка: квитанции под ней — не файл этого сервера.
 	moved := filepath.Join(dir, "moved.jsonl")
 	if err := os.Rename(path, moved); err != nil {

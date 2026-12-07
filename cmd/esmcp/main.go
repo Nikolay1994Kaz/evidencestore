@@ -30,6 +30,11 @@
 // (DECISIONS, п. 42). Ключ читает только esmcp: агенту — ни его, ни файла.
 //
 //	esmcp -config mcp.json -pubkey    # открытый ключ шлюза: в gateway_keys сборщика и gateway_key хранилища
+//
+// "system": "1c" — тот же сервер для 1С:Предприятия (internal/mcp1c,
+// DECISIONS, п. 73): вместо dsn — раздел "1c" с адресом HTTP-сервиса
+// расширения «Улики» и пользователем 1С сервера. Квитанции, пределы, токены и
+// сетевой режим — те же.
 package main
 
 import (
@@ -37,24 +42,30 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/config"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcp1c"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpserver"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
@@ -66,6 +77,11 @@ import (
 
 // Config — настройки сервера.
 type Config struct {
+	// System — куда ходит агент: "postgres" (по умолчанию) или "1c" (раздел
+	// OneC вместо DSN).
+	System string `json:"system"`
+	// OneC — 1С:Предприятие (System "1c").
+	OneC *OneC `json:"1c"`
 	// DSN — подключение ролью сервера: "host=db user=esmcp_bot dbname=shop
 	// sslmode=verify-full". Пароль — здесь или в PGPASSWORD.
 	DSN string `json:"dsn"`
@@ -159,7 +175,30 @@ type Config struct {
 	// undo_apply у агента нет.
 	Undo *pgundo.Settings `json:"undo"`
 
-	agents []mcpserver.HTTPAgent // Agents, разобранные
+	agents []mcpcore.HTTPAgent // Agents, разобранные
+}
+
+// OneC — раздел "1c": HTTP-сервис расширения «Улики» в публикации базы и
+// пользователь 1С сервера.
+type OneC struct {
+	// URL — корень сервиса: https://host/<публикация>/hs/es.
+	URL string `json:"url"`
+	// User и Password — пользователь 1С сервера (Basic): без прав
+	// администратора и без входа в клиент 1С, иначе сервер не начнёт работать.
+	// Пароль — здесь или в ESMCP_1C_PASSWORD.
+	User     string `json:"user"`
+	Password string `json:"password"`
+	// CA — сертификаты, которым верить у веб-сервера 1С (PEM), если он не под
+	// общеизвестным центром. Путь — от файла настроек.
+	CA string `json:"ca"`
+	// Source — имя источника журнала регистрации 1С в хранилище: намерение
+	// ссылается на действие как {"source": Source, "subject": action_id}.
+	// По умолчанию "1c".
+	Source string `json:"source"`
+	// ActionTimeout — сколько ждать ответа 1С на действие (оно идёт в 1С
+	// целиком), ReplyTimeout — на прочие вызовы. По умолчанию 2m и 1m.
+	ActionTimeout *config.Duration `json:"action_timeout"`
+	ReplyTimeout  *config.Duration `json:"reply_timeout"`
 }
 
 // AgentToken — агент сетевого режима и SHA-256 его токена.
@@ -190,10 +229,21 @@ func loadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	var errs []error
-	if c.DSN == "" {
-		errs = append(errs, errors.New("dsn is required"))
-	}
 	dir := filepath.Dir(path)
+	switch c.System {
+	case "", "postgres":
+		c.System = "postgres"
+		if c.DSN == "" {
+			errs = append(errs, errors.New("dsn is required"))
+		}
+		if c.OneC != nil {
+			errs = append(errs, errors.New(`1c is for "system": "1c"`))
+		}
+	case "1c":
+		errs = append(errs, c.oneC(dir)...)
+	default:
+		errs = append(errs, fmt.Errorf(`system %q: "postgres" or "1c"`, c.System))
+	}
 	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile} {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(dir, *p)
@@ -231,7 +281,7 @@ func loadConfig(path string) (*Config, error) {
 	if !gateway.ValidName(c.Gateway) {
 		errs = append(errs, fmt.Errorf("gateway %q: 1 to %d letters, digits and . _ : -", c.Gateway, gateway.MaxGatewayName))
 	}
-	if c.PGSource == "" {
+	if c.PGSource == "" && c.System != "1c" {
 		c.PGSource = "postgres"
 	}
 	if c.MaxRows < 0 {
@@ -245,6 +295,12 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if c.Window.D() < time.Minute || c.Window.D() > 24*time.Hour {
 		errs = append(errs, fmt.Errorf("window %v: from 1m to 24h", c.Window.D()))
+	}
+	if c.System == "1c" {
+		if err := errors.Join(errs...); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		return &c, nil
 	}
 	for name, d := range map[string]**config.Duration{"statement_timeout": &c.StatementTimeout, "lock_timeout": &c.LockTimeout} {
 		if *d == nil {
@@ -277,6 +333,62 @@ func loadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &c, nil
+}
+
+// oneC проверяет настройки 1С (System "1c"): раздел 1c есть, настроек
+// PostgreSQL нет.
+func (c *Config) oneC(dir string) []error {
+	var errs []error
+	if c.DSN != "" || c.Pooler || c.PGSource != "" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {
+		errs = append(errs, errors.New("dsn, pooler, pg_source, undo, statement_timeout, lock_timeout and reply_timeout are for PostgreSQL: with \"system\": \"1c\" the timeouts are in the section 1c"))
+	}
+	o := c.OneC
+	if o == nil {
+		return append(errs, errors.New(`"system": "1c" needs the section 1c: url and user of the service of the extension`))
+	}
+	if u, err := url.Parse(o.URL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		errs = append(errs, fmt.Errorf("1c.url %q: the address of the service, such as https://host/base/hs/es", o.URL))
+	} else if u.Scheme == "http" {
+		if h := u.Hostname(); !loopback(h) && h != "localhost" {
+			errs = append(errs, fmt.Errorf("1c.url %s: the password of the server and the data of 1C go over it, so it must be https (or a loopback address)", o.URL))
+		}
+	}
+	if o.User == "" {
+		errs = append(errs, errors.New("1c.user: the 1C user of the server"))
+	}
+	if o.Password == "" {
+		o.Password = os.Getenv("ESMCP_1C_PASSWORD")
+	}
+	if o.CA != "" && !filepath.IsAbs(o.CA) {
+		o.CA = filepath.Join(dir, o.CA)
+	}
+	if o.Source == "" {
+		o.Source = "1c"
+	}
+	for name, d := range map[string]*config.Duration{"1c.action_timeout": o.ActionTimeout, "1c.reply_timeout": o.ReplyTimeout} {
+		if d != nil && d.D() <= 0 {
+			errs = append(errs, fmt.Errorf("%s must be positive", name))
+		}
+	}
+	return errs
+}
+
+// client — клиент к веб-серверу 1С: свои сертификаты центров (CA), если
+// заданы.
+func (o *OneC) client() (*http.Client, error) {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if o.CA != "" {
+		pem, err := os.ReadFile(o.CA)
+		if err != nil {
+			return nil, fmt.Errorf("1c.ca: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("1c.ca %s: no certificates in it", o.CA)
+		}
+		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
+	}
+	return &http.Client{Transport: tr}, nil
 }
 
 // network проверяет настройки сетевого режима и разбирает токены агентов.
@@ -321,7 +433,7 @@ func (c *Config) network() []error {
 		seen[string(h)] = true
 		var sum [sha256.Size]byte
 		copy(sum[:], h)
-		c.agents = append(c.agents, mcpserver.HTTPAgent{Name: a.Name, Token: sum})
+		c.agents = append(c.agents, mcpcore.HTTPAgent{Name: a.Name, Token: sum})
 	}
 	for _, o := range c.AllowedOrigins {
 		if o == "" || o == "*" || strings.ContainsAny(o, " \t") {
@@ -382,14 +494,18 @@ func main() {
 		fmt.Println(hex.EncodeToString(key.Public().(ed25519.PublicKey)))
 		return
 	}
-	dsn, err := pgwire.ParseDSN(cfg.DSN)
-	fail(err)
-	dsn.Pooler = cfg.Pooler
 	fail(os.MkdirAll(filepath.Dir(cfg.Receipts), 0o700))
 	if cfg.Head != "" {
 		fail(gateway.CheckHead(cfg.Head, cfg.Receipts))
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if cfg.System == "1c" {
+		serve1C(cfg, key, log)
+		return
+	}
+	dsn, err := pgwire.ParseDSN(cfg.DSN)
+	fail(err)
+	dsn.Pooler = cfg.Pooler
 	// server — сервер одного агента: настройки одни на всех, своё у агента —
 	// имя в квитанциях и имя программы в pg_stat_activity.
 	server := func(agent string) *mcpserver.Server {
@@ -434,20 +550,127 @@ func main() {
 	} else if err != nil {
 		log.Warn("the database is unreachable: the role of the server is checked when a connection is made", "err", err)
 	}
+	// Остановка ждёт идущие вызовы: SQL агента, ответ базы, откат.
+	grace := 2*cfg.StatementTimeout.D() + cfg.ReplyTimeout.D() + 30*time.Second
 	if cfg.Listen == "" {
-		fail(srv.Serve(os.Stdin, os.Stdout))
+		fail(serveStdio(srv.Core(), os.Stdin, os.Stdout, stopSignals(), grace, os.Exit, log))
 		return
 	}
 	srv.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	fail(serveHTTP(ctx, cfg, server, log))
+	fail(serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log))
+}
+
+// serve1C — сервер для 1С (System "1c"): по stdio или в сетевом режиме.
+func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
+	o := cfg.OneC
+	hc, err := o.client()
+	fail(err)
+	mc := mcp1c.Config{URL: o.URL, User: o.User, Password: o.Password, HTTP: hc,
+		MaxRows: cfg.MaxRows, RowLimit: cfg.ActionRowLimit, ActionsPerMinute: cfg.ActionsPerMinute,
+		WindowRows: cfg.WindowRows, Window: cfg.Window.D(),
+		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, Source: o.Source, Version: version.String("esmcp")}
+	if o.ActionTimeout != nil {
+		mc.ActionTimeout = o.ActionTimeout.D()
+	}
+	if o.ReplyTimeout != nil {
+		mc.ReplyTimeout = o.ReplyTimeout.D()
+	}
+	server := func(agent string) *mcp1c.Server {
+		c := mc
+		c.Agent = agent
+		return mcp1c.New(c, log)
+	}
+	first := cfg.Agent
+	if cfg.Listen != "" {
+		first = "esmcp"
+		if len(cfg.agents) > 0 {
+			first = cfg.agents[0].Name
+		}
+	}
+	srv := server(first)
+	// Пользователь 1С — только сервера: без прав администратора и без входа в
+	// клиент (как роль PostgreSQL, п. 39). 1С недоступна — проверка на первом
+	// вызове и потом раз в минуту.
+	if err := srv.Check(context.Background()); errors.Is(err, mcp1c.ErrSharedUser) {
+		fail(err)
+	} else if err != nil {
+		log.Warn("1C is unreachable: the 1C user of the server is checked on the first call", "err", err)
+	}
+	act, reply := mc.ActionTimeout, mc.ReplyTimeout
+	if act == 0 {
+		act = 2 * time.Minute
+	}
+	if reply == 0 {
+		reply = time.Minute
+	}
+	grace := act + 2*reply + 30*time.Second
+	if cfg.Listen == "" {
+		fail(serveStdio(srv.Core(), os.Stdin, os.Stdout, stopSignals(), grace, os.Exit, log))
+		return
+	}
+	srv.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fail(serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log))
+}
+
+// stopSignals — сигналы остановки сервера: SIGTERM и Ctrl+C.
+func stopSignals() <-chan os.Signal {
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	return sig
+}
+
+// serveStdio — сервер по stdio (core.Serve), но сигнал остановки не обрывает
+// вызов, который идёт. Клиент MCP, закрывая сервер, закрывает его ввод и
+// следом шлёт SIGTERM; сервер умирал сразу, посреди действия, а 1С (или
+// COMMIT PostgreSQL) доводила его до конца — без квитанции исхода (разбор
+// 06.12). Теперь: вызова нет — выход сразу; вызов идёт — он дописывает исход
+// и ответ (не дольше grace), и тогда выход. exit — os.Exit (тесты — своё).
+func serveStdio(core *mcpcore.Core, in io.Reader, out io.Writer, stop <-chan os.Signal, grace time.Duration, exit func(int), log *slog.Logger) error {
+	turn := new(sync.Mutex)
+	turn.Lock() // занят, пока вызов идёт; свободен, пока сервер ждёт строку
+	go func() {
+		s, ok := <-stop
+		if !ok {
+			return
+		}
+		free := make(chan struct{})
+		go func() {
+			turn.Lock()
+			close(free)
+		}()
+		select {
+		case <-free:
+			exit(0)
+		case <-time.After(grace):
+			log.Error("stopped while a call was still running: its outcome may be missing from the receipts", "signal", s.String(), "waited", grace)
+			exit(1)
+		}
+	}()
+	return core.Serve(turnReader{in, turn}, out)
+}
+
+// turnReader — ввод stdio-сервера: пока сервер ждёт строку, замок свободен;
+// пока строка (вызов) обрабатывается и ответ пишется — занят: core.Serve
+// читает снова только после ответа.
+type turnReader struct {
+	r  io.Reader
+	mu *sync.Mutex
+}
+
+func (t turnReader) Read(p []byte) (int, error) {
+	t.mu.Unlock()
+	defer t.mu.Lock()
+	return t.r.Read(p)
 }
 
 // serveHTTP — сетевой режим: принимает клиентов MCP, пока ctx жив. При
 // остановке ждёт вызовы, которые идут (действие должно дописать исход), не
 // дольше, чем может идти одно действие, и закрывает соединения с базой.
-func serveHTTP(ctx context.Context, cfg *Config, server func(string) *mcpserver.Server, log *slog.Logger) error {
+func serveHTTP(ctx context.Context, cfg *Config, core func(string) *mcpcore.Core, grace time.Duration, log *slog.Logger) error {
 	var cert *tlsreload.Cert
 	if cfg.TLSCert != "" {
 		var err error
@@ -464,7 +687,8 @@ func serveHTTP(ctx context.Context, cfg *Config, server func(string) *mcpserver.
 			return err
 		}
 	}
-	h := mcpserver.NewHTTP(mcpserver.HTTPConfig{Agents: cfg.agents, Users: people, Origins: cfg.AllowedOrigins, IdleClose: cfg.IdleClose.D(), Server: server, Log: log})
+	h := mcpcore.NewHTTP(mcpcore.HTTPConfig{Agents: cfg.agents, Users: people, Origins: cfg.AllowedOrigins, IdleClose: cfg.IdleClose.D(),
+		Core: core, Log: log})
 	tc := &tls.Config{MinVersion: tls.VersionTLS12}
 	if cert != nil {
 		tc.GetCertificate = cert.GetCertificate
@@ -492,7 +716,7 @@ func serveHTTP(ctx context.Context, cfg *Config, server func(string) *mcpserver.
 			errc <- hs.Serve(ln)
 		}
 	}()
-	log.Info("esmcp is listening", "addr", ln.Addr().String(), "path", mcpserver.MCPPath, "tls", cert != nil, "agents", len(cfg.agents), "version", version.String("esmcp"))
+	log.Info("esmcp is listening", "addr", ln.Addr().String(), "path", mcpcore.MCPPath, "tls", cert != nil, "agents", len(cfg.agents), "version", version.String("esmcp"))
 	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
 wait:
@@ -511,7 +735,6 @@ wait:
 	// Вызовы из очередей агентов не начинаются: остановка ждёт только идущие
 	// (P-528).
 	h.Drain()
-	grace := 2*cfg.StatementTimeout.D() + cfg.ReplyTimeout.D() + 30*time.Second
 	sctx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
 	err = hs.Shutdown(sctx)

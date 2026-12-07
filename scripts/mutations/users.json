@@ -4,6 +4,7 @@
   "./internal/llmgate/",
   "./cmd/esgate/",
   "./cmd/esmcp/",
+  "./internal/mcpcore/",
   "./internal/mcpserver/"
  ],
  "run": "^Test(WhoNames|LoadRefuses|Reload|CheckGuards|Nobody|NewToken|TokenNames|NoUsersList|TokenHeader|Config|UsersAreNotAgents|HTTPUsers)",
@@ -299,13 +300,13 @@
   },
   {
    "name": "H1 человек без доступа к этому серверу проходит",
-   "file": "internal/mcpserver/http.go",
+   "file": "internal/mcpcore/http.go",
    "old": "\t\tif allowed {\n\t\t\treturn person, true\n\t\t}",
    "new": "\t\tif allowed || person != \"\" {\n\t\t\treturn person, true\n\t\t}"
   },
   {
    "name": "H2 список сотрудников не спрашивается",
-   "file": "internal/mcpserver/http.go",
+   "file": "internal/mcpcore/http.go",
    "old": "\tif found == 0 && h.cfg.Users != nil {",
    "new": "\tif false {"
   }
