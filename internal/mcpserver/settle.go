@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -24,11 +23,13 @@ const settledBy = "by the status of its transaction in PostgreSQL, after the act
 // aborted — failed. Сколько строк она изменила, база не помнит: у
 // зафиксированного — rows_unknown, в счёте окна худший случай. Номер
 // называет ту же транзакцию, только пока база не перезапускалась и не
-// сменила линию времени с намерения: поднятая из копии, она могла отдать его
-// другой транзакции — тогда исход не выясняется (ошибка), намерение остаётся
-// без исхода. Транзакция ещё идёт (база не заметила, что соединение
-// оборвалось) — тоже ошибка: спросит следующее действие. Намерение не этой
-// базы (ссылается на другой источник: файл квитанций общий) — nil.
+// сменила линию времени с намерения: поднятая из копии или после падения,
+// она могла отдать его другой транзакции. Тогда, как и без запуска базы в
+// намерении и у транзакции, которой база не знает, исход не выяснится и
+// потом (mcpcore.ErrCannotTell): намерение остаётся без исхода, его
+// проверяет человек. Транзакция ещё идёт (база не заметила, что соединение
+// оборвалось) — ошибка: спросит следующее действие. Намерение не этой базы
+// (ссылается на другой источник: файл квитанций общий) — nil.
 func (s *Server) Fate(ctx context.Context, e mcpcore.Entry) (mcpcore.Body, error) {
 	var rc Receipt
 	if err := json.Unmarshal(e.Body, &rc); err != nil {
@@ -42,20 +43,23 @@ func (s *Server) Fate(ctx context.Context, e mcpcore.Entry) (mcpcore.Body, error
 		xid8 = rc.XID // в квитанциях до 22.11 номер — с эпохой (xid8)
 	}
 	if _, err := strconv.ParseUint(xid8, 10, 64); err != nil {
-		return nil, fmt.Errorf("its transaction id %q is not a number", xid8)
+		return nil, fmt.Errorf("its transaction id %q is not a number; %w", xid8, mcpcore.ErrCannotTell)
 	}
 	if rc.DBStarted == "" {
-		return nil, errors.New("its intent does not say when the database was started, so a transaction with its id cannot be told for its own")
+		return nil, fmt.Errorf("its intent does not say when the database was started, so a transaction with its id cannot be told for its own; %w", mcpcore.ErrCannotTell)
 	}
 	// Свой запрос сервера — в своей транзакции и со своими настройками (own:
 	// search_path — только pg_catalog): сеанс после прошлого вызова и
 	// умолчания роли мог настроить агент, а подменённая функция сказала бы
-	// за базу «зафиксировано» (P-242).
+	// за базу «зафиксировано» (P-242). Номер, которого база ещё не давала
+	// (намерение не её истории), — не ошибка базы «in the future», а NULL:
+	// такой транзакции она не знает.
 	if err := s.fresh(); err != nil {
 		return nil, fmt.Errorf("the status of its transaction %s: %w", rc.XID, err)
 	}
 	q := append([]string{"BEGIN"}, s.ownSettings()...)
-	q = append(q, "SELECT pg_xact_status('"+xid8+"'::xid8)::text, "+pgundo.StartedSQL+", "+pgundo.TimelineSQL, "COMMIT")
+	q = append(q, "SELECT CASE WHEN '"+xid8+"'::xid8 < pg_snapshot_xmax(pg_current_snapshot()) THEN pg_xact_status('"+xid8+"'::xid8)::text END, "+
+		pgundo.StartedSQL+", "+pgundo.TimelineSQL, "COMMIT")
 	res, err := s.run(strings.Join(q, "; "))
 	if err != nil {
 		if s.db != nil {
@@ -73,18 +77,17 @@ func (s *Server) Fate(ctx context.Context, e mcpcore.Entry) (mcpcore.Body, error
 		return nil, fmt.Errorf("the status of its transaction %s: an unexpected answer of the database", rc.XID)
 	}
 	if started := *row[1]; started != rc.DBStarted {
-		return nil, fmt.Errorf("the database was started again since the action (at %s µs, now at %s µs): if it was put back from a copy, its transaction id %s may name another transaction, so the outcome is left to a person",
-			rc.DBStarted, started, rc.XID)
+		return nil, fmt.Errorf("the database was started again since the action (at %s µs, now at %s µs): put back from a copy or after a crash, it may have given the transaction id %s to another transaction; %w",
+			rc.DBStarted, started, rc.XID, mcpcore.ErrCannotTell)
 	}
 	if tl := *row[2]; rc.DBTimeline != "" && tl != rc.DBTimeline {
-		return nil, fmt.Errorf("the database writes timeline %s, and the action was on timeline %s: put back from a copy or promoted, it may have given the transaction id %s to another transaction, so the outcome is left to a person",
-			tl, rc.DBTimeline, rc.XID)
+		return nil, fmt.Errorf("the database writes timeline %s, and the action was on timeline %s: put back from a copy or promoted, it may have given the transaction id %s to another transaction; %w",
+			tl, rc.DBTimeline, rc.XID, mcpcore.ErrCannotTell)
 	}
-	status := "unknown to the database"
-	if row[0] != nil {
-		status = *row[0]
+	if row[0] == nil {
+		return nil, fmt.Errorf("its transaction %s is unknown to the database (too old for its status to be kept, or never given); %w", rc.XID, mcpcore.ErrCannotTell)
 	}
-	switch status {
+	switch status := *row[0]; status {
 	case "committed":
 		rc.Outcome, rc.Rows, rc.RowsUnknown, rc.Error = "committed", 0, true, ""
 	case "aborted":

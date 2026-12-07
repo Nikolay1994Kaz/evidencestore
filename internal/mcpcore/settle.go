@@ -26,10 +26,18 @@ type Settler interface {
 	// (своя квитанция адаптера, разобранная из intent.Body) с исходом
 	// committed или failed. nil без ошибки — действие не этой системы
 	// (файл квитанций общий с другим сервером под тем же ключом): его не
-	// трогать. Ошибка — система не ответила или ответить не может: намерение
-	// остаётся без исхода, и ядро спросит снова перед следующим действием.
+	// трогать. Ошибка — система не ответила: намерение остаётся без исхода,
+	// и ядро спросит снова перед следующим действием. ErrCannotTell в
+	// ошибке — система не скажет и потом.
 	Fate(ctx context.Context, intent Entry) (Body, error)
 }
+
+// ErrCannotTell — в ошибке Fate: исхода этого действия система не скажет ни
+// сейчас, ни потом (у PostgreSQL — база перезапускалась с намерения, и номер
+// транзакции мог достаться другой). Намерение остаётся без исхода — его
+// проверяет человек; ядро пишет WARN, а перед каждым действием о нём не
+// спрашивает: снова — при следующем запуске или после следующего обрыва.
+var ErrCannotTell = errors.New("its outcome cannot be told by the system: a person is to check it")
 
 // Settled — пометка settled в квитанции исхода, когда адаптер не сказал
 // своей: исход выяснен после действия, кончившегося без квитанции исхода.
@@ -81,6 +89,10 @@ func (c *Core) settle(ctx context.Context) (int, error) {
 		id := o.e.ActionID
 		b, err := f.Fate(ctx, o.e)
 		switch {
+		case errors.Is(err, ErrCannotTell):
+			c.log.Warn("an action was cut off in the middle, and the system cannot tell its outcome: it stays without its outcome receipt",
+				"action", id, "err", err)
+			continue
 		case err != nil:
 			errs = append(errs, fmt.Errorf("the action %s: %w", id, err))
 			continue

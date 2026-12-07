@@ -12,6 +12,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpserver"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
@@ -21,8 +22,10 @@ import (
 // и исходом. Чем кончилась транзакция, база говорит по номеру из намерения
 // (pg_xact_status): новый запуск сервера (Settle) пишет committed с
 // rows_unknown — изменение в базе есть; следующее действие того же сервера —
-// failed за транзакцию, которая откатилась. Запуск — как у TestLive
-// (PGINPUT_TEST_DSN); всё своё — в схеме pgs, роли — с приставкой pgs_.
+// failed за транзакцию, которая откатилась. Номер, которого база ещё не
+// давала, — не ошибка базы и не ошибка выяснения: исхода нет и не будет.
+// Запуск — как у TestLive (PGINPUT_TEST_DSN); всё своё — в схеме pgs, роли —
+// с приставкой pgs_.
 func TestLiveSettle(t *testing.T) {
 	base := os.Getenv("PGINPUT_TEST_DSN")
 	if base == "" {
@@ -172,5 +175,26 @@ func TestLiveSettle(t *testing.T) {
 	row, ok, err = admin.QueryRow("SELECT string_agg(id || '=' || body, ',' ORDER BY id) FROM pgs.docs")
 	if err != nil || !ok || *row[0] != "1=x,2=v,3=z" {
 		t.Fatalf("the table: %v %v", row, err)
+	}
+
+	// Намерение с номером, которого база ещё не давала, хотя запуск и линия
+	// времени — её: база не отвечает ошибкой «in the future», исход не
+	// пишется, и Settle — без ошибки: сказать базе нечего и потом.
+	row, ok, err = admin.QueryRow("SELECT (pg_snapshot_xmax(pg_current_snapshot())::text::bigint + 1000000)::text, " + pgundo.StartedSQL + ", " + pgundo.TimelineSQL)
+	if err != nil || !ok || row[0] == nil || row[1] == nil || row[2] == nil {
+		t.Fatalf("the database: %v %v", row, err)
+	}
+	future := *row[0]
+	body, err := json.Marshal(mcpserver.Receipt{Action: gateway.Action{ActionID: "a-future", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "pgs-bot",
+		Tool: "execute", Outcome: mcpserver.OutcomePending}, XID: future, FullXID: future, DBStarted: *row[1], DBTimeline: *row[2]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw.append(gateway.Draft{Action: "a-future", Step: alert.StepIntent, Refs: []gateway.Ref{{Source: "postgres", Subject: future}}, Body: body})
+	if n, err := newServer().Core().Settle(ctx); err != nil || n != 0 {
+		t.Fatalf("settled %d: %v", n, err)
+	}
+	if outs := gw.outcomes(0); len(outs) != 3 {
+		t.Fatalf("outcomes: %v", outs)
 	}
 }

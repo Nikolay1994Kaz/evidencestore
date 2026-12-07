@@ -1,7 +1,10 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,6 +56,17 @@ func xactStatus(status *string, started, timeline string) func(string) ([]pgwire
 
 func strp(s string) *string { return &s }
 
+// loggedServer — сервер, как у serverOn, с журналом сервера в logs.
+func loggedServer(t *testing.T, db DB, path string, logs *bytes.Buffer) *Server {
+	t.Helper()
+	cfg := Config{Agent: "support-bot", Version: "test", Dial: func(map[string]string) (DB, error) { return db, nil }}
+	gatewayOn(&cfg, path)
+	s := New(cfg, slog.New(slog.NewTextHandler(logs, nil)))
+	n := 0
+	s.newID = func() string { n++; return fmt.Sprintf("a-%d", n) }
+	return s
+}
+
 // asked — сколько раз сервер спросил базу о транзакции оборванного действия.
 func asked(db *fakeDB) int {
 	n := 0
@@ -90,9 +104,11 @@ func TestCutOffActionGetsItsOutcomeFromTheDatabase(t *testing.T) {
 				t.Fatalf("settled %d: %v", n, err)
 			}
 			// Вопрос — в своей транзакции со своими настройками: search_path
-			// агента не подменит функцию (P-242).
+			// агента не подменит функцию (P-242). Номер, которого база ещё не
+			// давала, — не ошибка базы, а NULL.
 			if q := db.log[len(db.log)-1]; !strings.HasPrefix(q, "BEGIN; SET LOCAL search_path = pg_catalog, pg_temp; ") ||
-				!strings.Contains(q, "; SELECT pg_xact_status('751'::xid8)::text, ") || !strings.HasSuffix(q, "; COMMIT") {
+				!strings.Contains(q, "; SELECT CASE WHEN '751'::xid8 < pg_snapshot_xmax(pg_current_snapshot()) THEN pg_xact_status('751'::xid8)::text END, ") ||
+				!strings.HasSuffix(q, "; COMMIT") {
 				t.Fatalf("the question to the database: %q", q)
 			}
 			rcs := receipts(t, path)
@@ -124,11 +140,11 @@ func TestCutOffActionGetsItsOutcomeFromTheDatabase(t *testing.T) {
 }
 
 // TestCutOffActionIsLeftWhenTheDatabaseCannotTell — по номеру транзакции
-// исход не выяснить: база перезапускалась с намерения (поднятая из копии,
-// она могла отдать номер другой транзакции), сменила линию времени,
-// транзакция ещё идёт (база не заметила обрыва) или база её не знает.
-// Исхода нет, намерение — в счёте окна худшим случаем, и следующий раз сервер
-// спросит снова.
+// исход не выяснить ни сейчас, ни потом: база перезапускалась с намерения
+// (поднятая из копии или после падения, она могла отдать номер другой
+// транзакции), сменила линию времени или транзакции не знает. Исхода нет —
+// его проверяет человек: WARN в журнале сервера, а следующие действия базу о
+// нём не спрашивают (mcpcore.ErrCannotTell). Settle при запуске — без ошибки.
 func TestCutOffActionIsLeftWhenTheDatabaseCannotTell(t *testing.T) {
 	for _, c := range []struct {
 		name              string
@@ -138,44 +154,105 @@ func TestCutOffActionIsLeftWhenTheDatabaseCannotTell(t *testing.T) {
 	}{
 		{"started again", strp("committed"), "1795400000000001", fakeTimeline, "the database was started again since the action"},
 		{"another timeline", strp("committed"), fakeStarted, "4", "the database writes timeline 4, and the action was on timeline 3"},
-		{"in progress", strp("in progress"), fakeStarted, fakeTimeline, "its transaction 751 is in progress"},
 		{"unknown", nil, fakeStarted, fakeTimeline, "its transaction 751 is unknown to the database"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			var logs bytes.Buffer
 			path := filepath.Join(t.TempDir(), "receipts.jsonl")
 			db := &fakeDB{}
-			cut(t, serverOn(t, db, path, nil), db)
+			s := loggedServer(t, db, path, &logs)
+			cut(t, s, db)
 			db.answers = xactStatus(c.status, c.started, c.timeline)
-			s := serverOn(t, db, path, nil)
-			n, err := s.Core().Settle(context.Background())
-			if err == nil || n != 0 || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("settled %d: %v", n, err)
+			for range 2 {
+				if out, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'y' WHERE id = 1"}`); isErr {
+					t.Fatal(out)
+				}
 			}
-			if rcs := receipts(t, path); len(rcs) != 0 {
-				t.Fatalf("an outcome was written: %+v", rcs)
+			if asked(db) != 1 {
+				t.Fatalf("asked %d times: the next action asks again about what the database cannot tell", asked(db))
 			}
-			if _, err := s.Core().Settle(context.Background()); err == nil || asked(db) != 2 {
-				t.Fatalf("not asked again: %v, asked %d times", err, asked(db))
+			if l := logs.String(); !strings.Contains(l, "the system cannot tell its outcome") || !strings.Contains(l, c.want) || strings.Contains(l, "could not be settled") {
+				t.Fatalf("the server's log: %s", l)
+			}
+			if rcs := receipts(t, path); len(rcs) != 2 || rcs[0].ActionID != "a-2" || rcs[1].ActionID != "a-3" {
+				t.Fatalf("receipts: %+v", rcs)
+			}
+			if n, err := s.Core().Settle(context.Background()); err != nil || n != 0 || asked(db) != 2 {
+				t.Fatalf("settled %d: %v, asked %d times", n, err, asked(db))
 			}
 		})
 	}
 }
 
-// TestCutOffActionWithoutTheDatabaseStartIsLeft — в намерении нет запуска
-// базы (квитанции старых версий): транзакцию по одному номеру не отличить от
-// чужой — база не спрашивается, исход не пишется.
-func TestCutOffActionWithoutTheDatabaseStartIsLeft(t *testing.T) {
+// TestCutOffActionInProgressIsAskedAgain — транзакция оборванного действия
+// ещё идёт (база не заметила, что соединение оборвалось): исхода пока нет,
+// это ошибка выяснения, и следующее действие спрашивает снова; кончилась —
+// исход, и дальше не спрашивается.
+func TestCutOffActionInProgressIsAskedAgain(t *testing.T) {
+	var logs bytes.Buffer
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
-	db := &fakeDB{answers: xactStatus(strp("committed"), fakeStarted, fakeTimeline)}
-	s := serverOn(t, db, path, nil)
-	if _, err := gateway.Append(path, testKey, "esmcp", gateway.Draft{Action: "a-1", Step: alert.StepIntent,
-		Refs: []gateway.Ref{{Source: "postgres", Subject: "751"}},
-		Body: bodyOf(Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: OutcomePending}, XID: "751"})}); err != nil {
-		t.Fatal(err)
+	db := &fakeDB{}
+	s := loggedServer(t, db, path, &logs)
+	cut(t, s, db)
+	db.answers = xactStatus(strp("in progress"), fakeStarted, fakeTimeline)
+	if n, err := s.Core().Settle(context.Background()); err == nil || n != 0 || !strings.Contains(err.Error(), "its transaction 751 is in progress") {
+		t.Fatalf("settled %d: %v", n, err)
 	}
-	n, err := s.Core().Settle(context.Background())
-	if err == nil || n != 0 || !strings.Contains(err.Error(), "does not say when the database was started") || asked(db) != 0 {
-		t.Fatalf("settled %d: %v, asked %d times", n, err, asked(db))
+	execute := func() {
+		t.Helper()
+		if out, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'y' WHERE id = 1"}`); isErr {
+			t.Fatal(out)
+		}
+	}
+	execute()
+	if asked(db) != 2 || !strings.Contains(logs.String(), "could not be settled") {
+		t.Fatalf("asked %d times; the server's log: %s", asked(db), logs.String())
+	}
+	db.answers = xactStatus(strp("aborted"), fakeStarted, fakeTimeline)
+	execute()
+	execute()
+	if asked(db) != 3 {
+		t.Fatalf("asked %d times, want 3", asked(db))
+	}
+	rcs := receipts(t, path)
+	if len(rcs) != 4 || rcs[0].ActionID != "a-2" || rcs[1].ActionID != "a-1" || rcs[1].Outcome != "failed" || rcs[2].ActionID != "a-3" || rcs[3].ActionID != "a-4" {
+		t.Fatalf("receipts: %+v", rcs)
+	}
+}
+
+// TestCutOffActionWithoutWhatToAskIsLeft — по намерению базу не спросить: в
+// нём нет запуска базы (квитанции старых версий: транзакцию по одному номеру
+// не отличить от чужой) или номер транзакции — не число. База не
+// спрашивается, исход не пишется — и не выяснится потом: WARN, а не ошибка.
+func TestCutOffActionWithoutWhatToAskIsLeft(t *testing.T) {
+	for _, c := range []struct {
+		name, xid, started, want string
+	}{
+		{"no start of the database", "751", "", "does not say when the database was started"},
+		{"not a number", "7x1", fakeStarted, "is not a number"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			path := filepath.Join(t.TempDir(), "receipts.jsonl")
+			db := &fakeDB{answers: xactStatus(strp("committed"), fakeStarted, fakeTimeline)}
+			s := loggedServer(t, db, path, &logs)
+			if _, err := gateway.Append(path, testKey, "esmcp", gateway.Draft{Action: "a-1", Step: alert.StepIntent,
+				Refs: []gateway.Ref{{Source: "postgres", Subject: c.xid}},
+				Body: bodyOf(Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: OutcomePending},
+					XID: c.xid, DBStarted: c.started})}); err != nil {
+				t.Fatal(err)
+			}
+			n, err := s.Core().Settle(context.Background())
+			if err != nil || n != 0 || asked(db) != 0 {
+				t.Fatalf("settled %d: %v, asked %d times", n, err, asked(db))
+			}
+			if l := logs.String(); !strings.Contains(l, "the system cannot tell its outcome") || !strings.Contains(l, c.want) {
+				t.Fatalf("the server's log: %s", l)
+			}
+			if rcs := receipts(t, path); len(rcs) != 0 {
+				t.Fatalf("an outcome was written: %+v", rcs)
+			}
+		})
 	}
 }
 

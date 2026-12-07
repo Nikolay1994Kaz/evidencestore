@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -20,8 +21,9 @@ import (
 
 // fateAdapter — подставной адаптер, система которого знает исходы
 // оборвавшихся действий (Settler): fates — исход по номеру действия; номера
-// нет — система не ответила; "other" — действие не этой системы; "refused" —
-// адаптер отдаёт исход, которого у выясненного действия быть не может.
+// нет — система не ответила; "other" — действие не этой системы; "cannot" —
+// система не скажет и потом (ErrCannotTell); "refused" — адаптер отдаёт
+// исход, которого у выясненного действия быть не может.
 type fateAdapter struct {
 	fakeAdapter
 	core *Core
@@ -41,6 +43,8 @@ func (a *fateAdapter) Fate(_ context.Context, e Entry) (Body, error) {
 		return nil, errors.New("the system did not answer")
 	case fate == "other":
 		return nil, nil
+	case fate == "cannot":
+		return nil, fmt.Errorf("the system forgot it; %w", ErrCannotTell)
 	}
 	var b sqlBody
 	if err := json.Unmarshal(e.Body, &b); err != nil {
@@ -215,6 +219,39 @@ func TestSettleAsksAgainUntilTheSystemAnswers(t *testing.T) {
 	want := []string{"intent a-1", "intent n-1", "outcome n-1 committed", "outcome a-1 failed", "intent n-2", "outcome n-2 committed", "intent n-3", "outcome n-3 committed"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("receipts:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// TestSettleLeavesWhatTheSystemCannotTell — исхода система не скажет и
+// потом (ErrCannotTell): намерение остаётся без исхода, в журнале сервера —
+// WARN, и это не ошибка выяснения: перед следующими действиями ядро о нём
+// больше не спрашивает, а исходы остальных пишет. Settle при запуске — без
+// ошибки.
+func TestSettleLeavesWhatTheSystemCannotTell(t *testing.T) {
+	var logs bytes.Buffer
+	a, c, path := fateCore(t, slog.New(slog.NewTextHandler(&logs, nil)))
+	cutIntent(t, c, "a-1", "execute", alert.StepIntent)
+	cutIntent(t, c, "a-2", "execute", alert.StepIntent)
+	a.set("a-1", "cannot")
+	a.set("a-2", "committed")
+	for range 2 {
+		if _, err := a.Call(context.Background(), "execute", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if q := a.questions(); !slices.Equal(q, []string{"a-1", "a-2"}) {
+		t.Fatalf("asked about %v; want a-1 and a-2 once, before the first action", q)
+	}
+	if l := logs.String(); !strings.Contains(l, "the system cannot tell its outcome") || !strings.Contains(l, "action=a-1") || strings.Contains(l, "could not be settled") {
+		t.Fatalf("the server's log: %s", l)
+	}
+	got := steps(t, path)
+	want := []string{"intent a-1", "intent a-2", "outcome a-2 committed", "intent n-1", "outcome n-1 committed", "intent n-2", "outcome n-2 committed"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("receipts:\n%s", strings.Join(got, "\n"))
+	}
+	if n, err := c.Settle(context.Background()); err != nil || n != 0 {
+		t.Fatalf("settled %d: %v", n, err)
 	}
 }
 
