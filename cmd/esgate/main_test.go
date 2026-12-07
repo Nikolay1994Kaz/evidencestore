@@ -38,6 +38,18 @@ func TestConfigDefaults(t *testing.T) {
 	if c.UserHeader != defaultUserHeader || c.Gateway != defaultGateway {
 		t.Errorf("defaults: header %s, gateway %s", c.UserHeader, c.Gateway)
 	}
+	// Без списка сотрудников токен не читается, но заголовок у шлюза свой
+	// всегда: его он снимает до пересылки.
+	if c.UsersFile != "" || c.TokenHeader != "x-es-token" || c.Service != "llm" {
+		t.Errorf("defaults: users_file %q, token header %s, service %s", c.UsersFile, c.TokenHeader, c.Service)
+	}
+	withUsers, err := loadConfig(writeConfig(t, `{"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k", "users_file": "users.json"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(withUsers.UsersFile) || filepath.Base(withUsers.UsersFile) != "users.json" {
+		t.Errorf("users_file is not taken from the config's directory: %s", withUsers.UsersFile)
+	}
 	// Без маршрутов в настройках — три обычных: Claude Code, API OpenAI,
 	// Codex по подписке ChatGPT.
 	const want = "/anthropic anthropic https://api.anthropic.com, /openai openai https://api.openai.com/v1, " +
@@ -60,7 +72,14 @@ func TestConfigExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.TLSCert == "" || len(c.routes) != 3 || c.routes[2].Upstream.Host != "chatgpt.com" {
+	// Путь без буквы диска на Windows не абсолютный: loadConfig относит его к
+	// каталогу настроек, как и прочие пути.
+	usersFile := filepath.FromSlash("/etc/evidencestore/users.json")
+	if !filepath.IsAbs(usersFile) {
+		usersFile = filepath.Join("../../configs", usersFile)
+	}
+	if c.TLSCert == "" || len(c.routes) != 3 || c.routes[2].Upstream.Host != "chatgpt.com" ||
+		c.UsersFile != usersFile || c.Service != defaultService || c.TokenHeader != defaultTokenHeader {
 		t.Errorf("example: %+v", c)
 	}
 }
@@ -114,6 +133,7 @@ func TestConfigRefusals(t *testing.T) {
 		{"no key", `{"listen": "127.0.0.1:1", "receipts": "/r"}`, "key"},
 		{"gateway name", `{"listen": "127.0.0.1:1", "gateway": "my gate", ` + paths + `}`, "gateway"},
 		{"negative max_text", `{"listen": "127.0.0.1:1", "max_text": -1, ` + paths + `}`, "max_text"},
+		{"a service name with a space", `{"listen": "127.0.0.1:1", "service": "llm office", ` + paths + `}`, "service"},
 		{"an unknown key", `{"listen": "127.0.0.1:1", "rules": [], ` + paths + `}`, "unknown field"},
 		// Один адрес модели на весь шлюз был до маршрутов.
 		{"the upstream of the first version", `{"listen": "127.0.0.1:1", "upstream": "https://api.anthropic.com", ` + paths + `}`, "unknown field"},

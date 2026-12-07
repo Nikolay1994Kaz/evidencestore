@@ -3,7 +3,9 @@
 # ходят к нему по HTTPS с токенами агентов; ключ шлюза, пароль роли сервера и
 # квитанции — только здесь, под пользователем esmcp (docs/postgres.md, Over the
 # network). Пути — как в configs/esmcp-network.example.json. Файл квитанций
-# читает сборщик: дайте его пользователю чтение каталога (группа).
+# читает сборщик: дайте его пользователю чтение каталога (группа). Список
+# сотрудников (users_file, общий со шлюзом esgate) служба только читает: в нём
+# хэши токенов, менять его — только root.
 [Unit]
 Description=esmcp: MCP server for AI agents on PostgreSQL, over HTTPS
 Documentation=https://github.com/Nikolay1994Kaz/evidencestore

@@ -60,6 +60,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
 // HTTPAgent — агент сетевого режима: имя (в квитанциях и в счёте пределов) и
@@ -72,6 +74,10 @@ type HTTPAgent struct {
 // HTTPConfig — настройки сетевого режима.
 type HTTPConfig struct {
 	Agents []HTTPAgent
+	// Users — общий список сотрудников (п. 71): токен, которого нет в Agents,
+	// сверяется с ним, и агент — человек, у кого в access есть этот сервер.
+	// nil — только Agents.
+	Users *users.List
 	// Origins — значения заголовка Origin, с которыми запрос принимается.
 	// Клиенты-программы его не шлют; шлёт браузер. Пусто — запрос с Origin
 	// отвергается (403): страница в браузере сотрудника не дотянется до
@@ -280,8 +286,9 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeRPC(w, status, out)
 }
 
-// agentOf — агент по заголовку Authorization: Bearer <токен>. Сверяются все
-// записи, без раннего выхода: время ответа не говорит, близок ли токен к
+// agentOf — агент по заголовку Authorization: Bearer <токен>: из Agents, а
+// нет там — человек из списка сотрудников, кого этот сервер пускает. Сверяются
+// все записи, без раннего выхода: время ответа не говорит, близок ли токен к
 // чьему-то.
 func (h *HTTP) agentOf(header string) (string, bool) {
 	// Заголовок без пробелов по краям, и пробел в нём есть: после него —
@@ -296,6 +303,15 @@ func (h *HTTP) agentOf(header string) (string, bool) {
 	for _, a := range h.cfg.Agents {
 		if subtle.ConstantTimeCompare(sum[:], a.Token[:]) == 1 {
 			name, found = a.Name, 1
+		}
+	}
+	if found == 0 && h.cfg.Users != nil {
+		person, allowed := h.cfg.Users.Who(token)
+		if allowed {
+			return person, true
+		}
+		if person != "" {
+			h.log.Warn("a person without access to this server was refused", "user", person)
 		}
 	}
 	return name, found == 1

@@ -1,0 +1,58 @@
+package mcpserver
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
+)
+
+// Человек из списка сотрудников входит своим личным токеном, и агент в
+// квитанциях — его имя; без этого сервера в access и с токеном не из списка —
+// 401, как с чужим токеном. Агенты из настроек работают, как прежде (п. 71).
+func TestHTTPUsersFromTheList(t *testing.T) {
+	th := newTestHTTP(t, "bot-a")
+	aigerim, sumA := users.NewToken()
+	kim, sumK := users.NewToken()
+	path := filepath.Join(t.TempDir(), "users.json")
+	body := `{"users": [{"name": "aigerim", "token_sha256": "` + sumA + `", "access": ["llm", "pg-shop"]},` +
+		`{"name": "kim", "token_sha256": "` + sumK + `", "access": ["llm"]}]}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := users.Load(path, users.Options{Service: "pg-shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	th.h.cfg.Users = list
+
+	call, hdr := modernCall("execute", `{"sql":"UPDATE accounts SET note = 'x' WHERE id = 1"}`)
+	with := func(token string) []string {
+		return append(append([]string{}, hdr...), "Authorization: Bearer "+token)
+	}
+	for name, token := range map[string]string{"no access to this server": kim, "not on the list": users.TokenPrefix + "nope"} {
+		if w := th.post(call, with(token)...); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	for _, token := range []string{aigerim, "tok-bot-a"} {
+		if w := th.post(call, with(token)...); w.Code != http.StatusOK {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+	}
+	var agents []string
+	for _, r := range chain(t, th.receipts) {
+		var b Receipt
+		json.Unmarshal(r.Body, &b)
+		agents = append(agents, b.Agent)
+	}
+	if len(agents) != 4 || agents[0] != "aigerim" || agents[1] != "aigerim" || agents[2] != "bot-a" || agents[3] != "bot-a" {
+		t.Fatalf("receipts name the agents %v; want aigerim twice, then bot-a twice", agents)
+	}
+	if _, ok := th.h.sessions["kim"]; ok {
+		t.Fatal("a session for a person this server does not let in")
+	}
+}

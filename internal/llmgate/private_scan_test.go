@@ -309,11 +309,14 @@ func corpus(rnd *rand.Rand, n int) []string {
 		`PASSWORD: 'Xk9pL2mQ7vR4'`, `"api_key":"Xk9pL2mQ7vR4zz"`, `Api-Key = "Xk9pL2mQ7vR4zz"`, `passwd="Xk9pL2mQ7vR4"`, `SECRET="Xk9pL2mQ7vR4"`,
 		`access_token = "Xk9pL2mQ7vR4"`, `AUTH-TOKEN = "Xk9pL2mQ7vR4"`, `ſecret = "Xk9pL2mQ7vR4"`, `paſſword = "Xk9pL2mQ7vR4"`, `api_Key = "Xk9pL2mQ7vR4"`,
 		`acceſſ_toKen = "Xk9pL2mQ7vR4"`, "пишите на ivanov@example.kz", "номер 123456789012", "время 1700000000000",
+		// Секрет из .env и окружения без кавычек (P-477) и токен evidencestore (п. 71).
+		"DB_PASSWORD=Qw7!x9Lp2mZr", "export AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG", "MYSQL_PWD=Zx81kq9z", "GITHUB_TOKEN=a1b2c3d4e5f6",
+		"ES_TOKEN=estk_" + strings.Repeat("Ab3_-", 8) + "xyz", "x-es-token: estk_" + strings.Repeat("aB9-_", 8) + "Q1w",
 	}
 	pieces := []string{"0", "1", "7", "8", "9", "12", "777", "4111", " ", " ", "-", "(", ")", "+7", "+", "N", "KZ", "KZ86", "A", "Z", "a", "b", "k", "s",
 		"sk-", "sk-ant-", "ghp_", "gho_", "AKIA", "ASIA", "AIza", "eyJ", ".", "xoxb-", "k_live_", "github_pat_", "glpat-", "://", "@", ":", "=", `"`, `'`,
 		"password", "PASSWD", "Secret", "api", "_", "key", "token", "access", "auth", "ſ", "K", "-----BEGIN ", "PRIVATE KEY-----", "RSA ", "\n", "\t",
-		"я", "И", "x.kz", "Ab3Ab3Ab3Ab3", "0123456789", "a1a1a1a1a1a1a1a1a1"}
+		"я", "И", "x.kz", "Ab3Ab3Ab3Ab3", "0123456789", "a1a1a1a1a1a1a1a1a1", "estk_", "PWD", "_PWD", "TOKEN", "PASSWORD", "_KEY", "APIKEY"}
 	out := append([]string(nil), seeds...)
 	for len(out) < n {
 		switch rnd.Intn(3) {

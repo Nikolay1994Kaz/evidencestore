@@ -42,6 +42,8 @@ import (
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
 // Виды находок.
@@ -148,12 +150,45 @@ type detector struct {
 }
 
 // matches — находки правила в str: границы и группы, как у
-// FindAllStringSubmatchIndex. Закрытый ключ ищет keySpans (P-481).
+// FindAllStringSubmatchIndex. Закрытый ключ ищет keySpans (P-481), значение
+// ИМЯ=значение продлевает wholeValue.
 func (d detector) matches(str string) [][]int {
-	if d.re == keyBegin {
+	switch d.re {
+	case keyBegin:
 		return keySpans(str)
+	case envSecret:
+		return wholeValue(str, d.re.FindAllStringSubmatchIndex(str, -1))
 	}
 	return d.re.FindAllStringSubmatchIndex(str, -1)
+}
+
+// envSecret — секрет присваиванием без кавычек, ИМЯ=значение (P-477).
+// Выражение берёт до 128 знаков значения: повтор «почти любого знака» без
+// предела запрещён (TestPrivateRulesRepeatNoAnyChar, P-490).
+var envSecret = regexp.MustCompile(`\b[A-Z0-9_]{0,64}(?:PASSWORD|PASSWD|[_-]PWD|SECRET|SECRET_KEY|SECRET_ACCESS_KEY|PRIVATE_KEY|TOKEN|API_?KEY)=([^` + valueStop + `]{8,128})`)
+
+// valueStop — чем кончается значение envSecret: пробелы (\s выражения),
+// кавычки, угловые скобки.
+const valueStop = "\t\n\f\r \"'<>`"
+
+// wholeValue продлевает находки envSecret до конца значения: AWS_SESSION_TOKEN
+// и ключ в base64 — сотни и тысячи знаков, и с пределом выражения хвост
+// остался бы в квитанции открытым. Находка, что начинается внутри продлённого
+// значения, — его часть.
+func wholeValue(str string, ms [][]int) [][]int {
+	out := ms[:0]
+	covered := 0
+	for _, m := range ms {
+		if m[0] < covered {
+			continue
+		}
+		for m[1] < len(str) && !strings.ContainsRune(valueStop, rune(str[m[1]])) {
+			m[1]++
+		}
+		m[3], covered = m[1], m[1]
+		out = append(out, m)
+	}
+	return out
 }
 
 // hints — признаки строки для отсева; считаются по надобности, раз на строку.
@@ -325,6 +360,19 @@ var detectors = []detector{
 			}
 			return false
 		}},
+	// Токен evidencestore (users.TokenPrefix): личный токен сотрудника, токен
+	// агента esmcp, токен страницы руководителя. Он лежит в окружении агента и
+	// в его настройках, и агент может прочесть их вслух (п. 71).
+	{FindSecret, regexp.MustCompile(`\b` + users.TokenPrefix + `[A-Za-z0-9_\-]{43}`), nil, has(users.TokenPrefix)},
+	// Пароль, токен или ключ присваиванием без кавычек — как в .env и в
+	// выводе env: DB_PASSWORD=…, PGPASSWORD=…, GITHUB_TOKEN=… (P-477). Имя —
+	// заглавными и без пробелов вокруг «=»: так пишут окружение, а код —
+	// `api_key = os.environ[…]`, и его не трогать. PWD — только с разделителем
+	// перед ним: PWD и OLDPWD — каталоги оболочки. Значение — с буквами и
+	// цифрами и не заглушка, как в кавычках; находка — до его конца
+	// (wholeValue).
+	{FindSecret, envSecret, quotedSecret,
+		has("PASSWORD", "PASSWD", "PWD", "SECRET", "_KEY", "TOKEN", "APIKEY")},
 	{FindIIN, regexp.MustCompile(`\b\d{12}\b`), validIIN, func(h *hints) bool { h.digits(); return h.run >= 12 }},
 	{FindCard, regexp.MustCompile(`\b\d(?:[ \-]?\d){12,18}\b`), validCard, func(h *hints) bool { h.digits(); return h.spaced >= 13 }},
 	{FindIBAN, regexp.MustCompile(`\bKZ\d{2}[0-9A-Z]{16}\b`), validIBAN, has("KZ")},
@@ -925,7 +973,8 @@ func notPlaceholder(v string) bool {
 	case "password", "pass", "passwd", "pwd", "secret", "xxxx", "xxxxx", "xxxxxx", "****", "changeme", "example":
 		return false
 	}
-	return !strings.HasPrefix(v, "$") && !strings.HasPrefix(v, "{") && !strings.HasPrefix(v, "<") && !strings.HasPrefix(v, "%")
+	return !strings.HasPrefix(v, "$") && !strings.HasPrefix(v, "{") && !strings.HasPrefix(v, "<") && !strings.HasPrefix(v, "%") &&
+		!strings.HasPrefix(v, "[") // export QUILL_SIGN_PASSWORD=[p12-password] из README
 }
 
 // quotedSecret — значение в кавычках похоже на секрет: буквы и цифры, не заглушка.

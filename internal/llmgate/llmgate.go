@@ -70,6 +70,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
 // Шаги квитанций.
@@ -103,8 +104,16 @@ type Config struct {
 	// Routes — маршруты шлюза (route.go); esgate без маршрутов в настройках
 	// берёт DefaultRoutes.
 	Routes []Route
-	// UserHeader — заголовок с именем отправителя.
+	// UserHeader — заголовок с именем отправителя: так шлюз узнаёт его без
+	// списка сотрудников (Users), со слов клиента.
 	UserHeader string
+	// Users — список сотрудников (internal/users, п. 71): имя отправителя —
+	// по его личному токену в TokenHeader, UserHeader не читается. nil — имя
+	// из UserHeader.
+	Users *users.List
+	// TokenHeader — заголовок с личным токеном. Шлюз снимает его до
+	// пересылки и без Users: токен не уходит ни к модели, ни в облако.
+	TokenHeader string
 	// ReceiptsPath, HeadPath, Key, Gateway — файл квитанций, голова цепочки,
 	// ключ и имя шлюза (gateway.AppendHead).
 	ReceiptsPath string
@@ -190,6 +199,17 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	}
 	if reservedHeader(cfg.UserHeader) {
 		return nil, fmt.Errorf("llmgate: user header %q is a header the model API or the client owns: the gateway removes its own header before forwarding", cfg.UserHeader)
+	}
+	switch {
+	case cfg.TokenHeader == "" && cfg.Users != nil:
+		return nil, errors.New("llmgate: a users list needs a token header")
+	case cfg.TokenHeader == "":
+	case !validHeaderName(cfg.TokenHeader):
+		return nil, fmt.Errorf("llmgate: token header %q is not a header name", cfg.TokenHeader)
+	case reservedHeader(cfg.TokenHeader):
+		return nil, fmt.Errorf("llmgate: token header %q is a header the model API or the client owns: the gateway removes its own header before forwarding", cfg.TokenHeader)
+	case strings.EqualFold(cfg.TokenHeader, cfg.UserHeader):
+		return nil, fmt.Errorf("llmgate: token header %q is the user header", cfg.TokenHeader)
 	}
 	if cfg.ReceiptsPath == "" || len(cfg.Key) != ed25519.PrivateKeySize {
 		return nil, errors.New("llmgate: a receipts file and a gateway key are required")
@@ -298,13 +318,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.models(w, r, t)
 		return
 	}
-	user := r.Header.Get(g.cfg.UserHeader)
-	if !validUser(user) {
-		// Без квитанции: запрос наружу не ушёл, а писать на диск по слову
-		// любого, кто дотянулся до порта, — дать ему заполнить журнал.
-		g.log.Warn("a request without a sender name is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
-		refuse(w, http.StatusForbidden, "permission_error",
-			"this gateway needs the sender's name in the "+g.cfg.UserHeader+" header (1 to 128 letters, digits and . _ @ -): ask your administrator for the settings of your AI client")
+	user, tokenID, ok := g.sender(w, r)
+	if !ok {
 		return
 	}
 
@@ -355,7 +370,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rb := requestBody{
-		Req: ex.req, API: t.route.API, Upstream: upstream, Path: t.ep.path,
+		Req: ex.req, TokenID: tokenID, API: t.route.API, Upstream: upstream, Path: t.ep.path,
 		Model: parsed.Model, Stream: parsed.Stream,
 		Session:  session,
 		Class:    token(r.Header.Get(headerClass)),
@@ -414,12 +429,60 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request, t target) {
 		refuse(w, http.StatusBadRequest, "invalid_request_error", "a model list request carries no body")
 		return
 	}
-	user := r.Header.Get(g.cfg.UserHeader)
-	if !validUser(user) {
-		user = ""
-	}
-	g.log.Info("models", "user", user, "route", t.route.Path)
+	g.log.Info("models", "user", g.nameOf(r), "route", t.route.Path)
 	g.proxy.ServeHTTP(w, r.Clone(context.WithValue(r.Context(), targetKey{}, &t)))
+}
+
+// sender — имя отправителя. Со списком сотрудников — по личному токену,
+// tokenID — его след для квитанции; без списка — из UserHeader, со слов
+// клиента. ok == false — запрос отвергнут, ответ отправлен.
+//
+// Отказ — 403 и без квитанции: запрос наружу не ушёл, а писать на диск по
+// слову любого, кто дотянулся до порта, — дать ему заполнить журнал. Не 401:
+// 401 клиент примет за отказ своего входа в облако.
+func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (user, tokenID string, ok bool) {
+	if g.cfg.Users == nil {
+		if user = r.Header.Get(g.cfg.UserHeader); validUser(user) {
+			return user, "", true
+		}
+		g.log.Warn("a request without a sender name is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
+		refuse(w, http.StatusForbidden, "permission_error",
+			"this gateway needs the sender's name in the "+g.cfg.UserHeader+" header (1 to 128 letters, digits and . _ @ -): ask your administrator for the settings of your AI client")
+		return "", "", false
+	}
+	token := r.Header.Get(g.cfg.TokenHeader)
+	name, allowed := g.cfg.Users.Who(token)
+	switch {
+	case allowed:
+		return name, users.ID(token), true
+	case token == "":
+		g.log.Warn("a request without a personal token is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
+		refuse(w, http.StatusForbidden, "permission_error",
+			"this gateway needs your personal token in the "+g.cfg.TokenHeader+" header: ask your administrator for the settings of your AI client")
+	case name == "":
+		g.log.Warn("a request with a token that is not on the users list is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
+		refuse(w, http.StatusForbidden, "permission_error",
+			"the token in the "+g.cfg.TokenHeader+" header is not on the users list of this gateway: ask your administrator")
+	default:
+		g.log.Warn("a person without access to this gateway is refused", "user", name, "remote", r.RemoteAddr, "path", r.URL.Path)
+		refuse(w, http.StatusForbidden, "permission_error", name+" may not use this gateway: ask your administrator")
+	}
+	return "", "", false
+}
+
+// nameOf — имя отправителя для журнала, без отказа: список моделей шлюз
+// отдаёт и без него. "" — не назван.
+func (g *Gateway) nameOf(r *http.Request) string {
+	if g.cfg.Users != nil {
+		if name, allowed := g.cfg.Users.Who(r.Header.Get(g.cfg.TokenHeader)); allowed {
+			return name
+		}
+		return ""
+	}
+	if user := r.Header.Get(g.cfg.UserHeader); validUser(user) {
+		return user
+	}
+	return ""
 }
 
 // readBody читает тело запроса целиком: его SHA-256 и текст нужны до
@@ -451,6 +514,7 @@ func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
 	t := pr.In.Context().Value(targetKey{}).(*target)
 	pr.Out.URL.Path, pr.Out.URL.RawPath = t.ep.path, ""
 	pr.Out.Header.Del(g.cfg.UserHeader)
+	pr.Out.Header.Del(g.cfg.TokenHeader)
 	pr.Out.Header.Del("Accept-Encoding")
 	if ex, _ := pr.In.Context().Value(exchangeKey{}).(*exchange); ex != nil && ex.private != nil {
 		// К локальной модели — без учётных данных клиента (подписка,
@@ -699,7 +763,11 @@ func (b *watched) Close() error {
 
 // requestBody — тело квитанции запроса. Отправитель — в action квитанции.
 type requestBody struct {
-	Req         string     `json:"req"`
+	Req string `json:"req"`
+	// TokenID — отправителя назвал его личный токен (Config.Users): начало
+	// token_sha256 токена в списке сотрудников (users.ID). Нет — имя со слов
+	// клиента (Config.UserHeader).
+	TokenID     string     `json:"token_id,omitempty"`
 	API         API        `json:"api"`      // формат: anthropic, openai
 	Upstream    string     `json:"upstream"` // куда ушёл запрос: хост API
 	Path        string     `json:"path"`     // путь у API

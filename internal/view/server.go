@@ -5,11 +5,9 @@ package view
 // без токена: она его спрашивает и держит в sessionStorage вкладки.
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
 //go:embed ui
@@ -39,15 +39,11 @@ type Server struct {
 }
 
 // NewToken — новый токен доступа и его SHA-256 (hex) для настроек: в
-// настройках лежит только хэш.
+// настройках лежит только хэш. Токен — как у всех служб (users.NewToken), с
+// приставкой estk_: по ней фильтр шлюза узнаёт его в тексте запроса.
 func NewToken() (token, sum string, err error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", "", err
-	}
-	token = base64.RawURLEncoding.EncodeToString(b)
-	h := sha256.Sum256([]byte(token))
-	return token, hex.EncodeToString(h[:]), nil
+	token, sum = users.NewToken()
+	return token, sum, nil
 }
 
 // NewServer — сервер над списком src; tokenSHA256 — SHA-256 токена (hex).

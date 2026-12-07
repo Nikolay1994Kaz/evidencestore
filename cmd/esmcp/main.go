@@ -14,6 +14,7 @@
 // каждого свой токен (agents), имя агента — из записи токена.
 //
 //	esmcp -new-token                  # токен агенту, его SHA-256 — в agents
+//	                                  # (личный токен сотрудника — esgate -new-token, в users_file)
 //
 // Подключается своей ролью сервера (mcp_roles в настройках сборщика): права
 // этой роли и есть то, что можно SQL агента. Роль — только сервера: при
@@ -34,10 +35,8 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -60,7 +59,9 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
 
 // Config — настройки сервера.
@@ -91,6 +92,13 @@ type Config struct {
 	// Agents — кто ходит к серверу: имя агента и SHA-256 его токена
 	// (esmcp -new-token). Токен — у клиента агента, хэш — здесь.
 	Agents []AgentToken `json:"agents"`
+	// UsersFile — общий список сотрудников (internal/users, п. 71): к серверу
+	// ходят и те, у кого в access есть Service, со своим личным токеном, тем
+	// же, что у шлюза к моделям. Имя агента — имя человека. Файл
+	// перечитывается без перезапуска. Имена и токены не те же, что в Agents.
+	UsersFile string `json:"users_file"`
+	// Service — имя этого сервера в access списка сотрудников: "pg-shop".
+	Service string `json:"service"`
 	// AllowedOrigins — значения заголовка Origin, с которыми запрос
 	// принимается (клиент в браузере). Пусто — запрос с Origin отвергается.
 	AllowedOrigins []string `json:"allowed_origins"`
@@ -186,7 +194,7 @@ func loadConfig(path string) (*Config, error) {
 		errs = append(errs, errors.New("dsn is required"))
 	}
 	dir := filepath.Dir(path)
-	for _, p := range []*string{&c.TLSCert, &c.TLSKey} {
+	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile} {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(dir, *p)
 		}
@@ -195,8 +203,8 @@ func loadConfig(path string) (*Config, error) {
 		if c.Agent == "" {
 			errs = append(errs, errors.New("agent: name the agent (it goes into every receipt)"))
 		}
-		if c.TLSCert != "" || c.TLSKey != "" || len(c.Agents) > 0 || len(c.AllowedOrigins) > 0 || c.IdleClose != nil {
-			errs = append(errs, errors.New("tls_cert, tls_key, agents, allowed_origins and idle_close are for the network mode: set listen, or leave them out"))
+		if c.TLSCert != "" || c.TLSKey != "" || len(c.Agents) > 0 || c.UsersFile != "" || c.Service != "" || len(c.AllowedOrigins) > 0 || c.IdleClose != nil {
+			errs = append(errs, errors.New("tls_cert, tls_key, agents, users_file, service, allowed_origins and idle_close are for the network mode: set listen, or leave them out"))
 		}
 	} else {
 		errs = append(errs, c.network()...)
@@ -286,8 +294,13 @@ func (c *Config) network() []error {
 	case c.TLSCert == "" && !loopback(host):
 		errs = append(errs, fmt.Errorf("listen %s is not a loopback address: the agents' tokens, their SQL and the rows of the database go over it, so it needs tls_cert and tls_key", c.Listen))
 	}
-	if len(c.Agents) == 0 {
-		errs = append(errs, errors.New("agents: name at least one agent and the SHA-256 of its token (esmcp -new-token prints a token and its hash)"))
+	switch {
+	case c.UsersFile != "" && !users.ValidService(c.Service):
+		errs = append(errs, fmt.Errorf("service %q: the name of this server in the access lists of users_file, 1 to 64 letters, digits and . _ - (such as pg-shop)", c.Service))
+	case c.UsersFile == "" && c.Service != "":
+		errs = append(errs, errors.New("service names this server in the access lists of users_file: set users_file, or leave service out"))
+	case len(c.Agents) == 0 && c.UsersFile == "":
+		errs = append(errs, errors.New("agents: name at least one agent and the SHA-256 of its token (esmcp -new-token prints a token and its hash), or give users_file"))
 	}
 	seen := map[string]bool{}
 	for i, a := range c.Agents {
@@ -356,8 +369,7 @@ func main() {
 		return
 	}
 	if *newToken {
-		token, sum, err := makeToken()
-		fail(err)
+		token, sum := users.NewToken()
 		fmt.Println("token (give it to the agent's MCP client; it is shown only now):", token)
 		fmt.Println("token_sha256 (put it in agents of the config):                 ", sum)
 		return
@@ -405,7 +417,11 @@ func main() {
 	}
 	first := cfg.Agent
 	if cfg.Listen != "" {
-		first = cfg.agents[0].Name
+		// Роль сервера одна на всех агентов: для проверки годится любое имя.
+		first = "esmcp"
+		if len(cfg.agents) > 0 {
+			first = cfg.agents[0].Name
+		}
 	}
 	srv := server(first)
 	// Роль сервера — только его (DECISIONS, п. 39): иначе не начинать. База
@@ -439,7 +455,16 @@ func serveHTTP(ctx context.Context, cfg *Config, server func(string) *mcpserver.
 			return err
 		}
 	}
-	h := mcpserver.NewHTTP(mcpserver.HTTPConfig{Agents: cfg.agents, Origins: cfg.AllowedOrigins, IdleClose: cfg.IdleClose.D(), Server: server, Log: log})
+	// Список сотрудников — до того, как сервер начнёт слушать; его замену
+	// сервер берёт на тех же условиях, что при запуске.
+	var people *users.List
+	if cfg.UsersFile != "" {
+		var err error
+		if people, err = users.Load(cfg.UsersFile, users.Options{Service: cfg.Service, Check: cfg.notAnAgent, Log: log}); err != nil {
+			return err
+		}
+	}
+	h := mcpserver.NewHTTP(mcpserver.HTTPConfig{Agents: cfg.agents, Users: people, Origins: cfg.AllowedOrigins, IdleClose: cfg.IdleClose.D(), Server: server, Log: log})
 	tc := &tls.Config{MinVersion: tls.VersionTLS12}
 	if cert != nil {
 		tc.GetCertificate = cert.GetCertificate
@@ -494,15 +519,28 @@ wait:
 	return err
 }
 
-// makeToken — новый токен агента (32 случайных байта, base64url) и его SHA-256.
-func makeToken() (token, sum string, err error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", "", err
+// notAnAgent — проверка списка сотрудников (users.Options.Check): человек,
+// которого сервер пускает, не носит имени агента из agents и не держит его
+// токена — иначе вызовы двух разных клиентов шли бы одним агентом. Токен
+// агента под другим именем — ошибка и у того, кого сервер не пускает: здесь
+// его держатель — агент, в шлюзе — человек, и имена в квитанциях служб
+// разошлись бы. Бот под своим именем в обоих списках (шлюз — по списку,
+// этот сервер — по agents) — можно. И файл закрыт от других пользователей
+// Windows, как настройки.
+func (c *Config) notAnAgent(people []users.Entry) error {
+	var errs []error
+	for _, p := range people {
+		for _, a := range c.agents {
+			switch {
+			case p.Allowed && p.Name == a.Name:
+				errs = append(errs, fmt.Errorf("users_file: %s is also an agent in agents: give one of them another name", p.Name))
+			case p.Token == a.Token && (p.Allowed || p.Name != a.Name):
+				errs = append(errs, fmt.Errorf("users_file: %s has the token of the agent %s: each needs a token of their own", p.Name, a.Name))
+			}
+		}
 	}
-	token = base64.RawURLEncoding.EncodeToString(b)
-	h := sha256.Sum256([]byte(token))
-	return token, hex.EncodeToString(h[:]), nil
+	errs = append(errs, winacl.CheckConfig(c.UsersFile))
+	return errors.Join(errs...)
 }
 
 func fail(err error) {

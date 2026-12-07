@@ -171,7 +171,7 @@
   {
    "name": "C5 поля сетевого режима без listen молча не действуют",
    "file": "cmd/esmcp/main.go",
-   "old": "\t\tif c.TLSCert != \"\" || c.TLSKey != \"\" || len(c.Agents) > 0 || len(c.AllowedOrigins) > 0 || c.IdleClose != nil {",
+   "old": "\t\tif c.TLSCert != \"\" || c.TLSKey != \"\" || len(c.Agents) > 0 || c.UsersFile != \"\" || c.Service != \"\" || len(c.AllowedOrigins) > 0 || c.IdleClose != nil {",
    "new": "\t\tif false {"
   },
   {
