@@ -60,6 +60,8 @@ func (d *fakeDB) Query(sql string) ([]pgwire.Result, error) {
 // закрывают, ошибка внутри ломает.
 func (d *fakeDB) track(sql string, err error) {
 	switch {
+	case strings.HasPrefix(sql, "BEGIN") && strings.HasSuffix(sql, "; COMMIT") && err == nil:
+		d.tx = pgwire.TxIdle // своя транзакция сервера одним запросом
 	case strings.HasPrefix(sql, "BEGIN") && err == nil:
 		d.tx = pgwire.TxOpen
 	case sql == "COMMIT" || sql == "ROLLBACK":

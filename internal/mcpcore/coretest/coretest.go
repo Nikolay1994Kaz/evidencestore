@@ -12,7 +12,11 @@
 //   - клиент отказался до фиксации — фиксации нет, ответа нет; у системы,
 //     где изменение и фиксация — один вызов (OneCall, 1С), — исход в
 //     квитанции тот, что вышел в системе;
-//   - сторож ядра: зафиксировано без намерения — причина no-intent и ERROR.
+//   - сторож ядра: зафиксировано без намерения — причина no-intent и ERROR;
+//   - действие, чья квитанция исхода не записалась (как у сервера, убитого
+//     посреди действия), получает исход от системы раньше следующего
+//     действия: committed, если система зафиксировала, иначе failed, — с
+//     пометкой settled (mcpcore.Settler).
 //
 // PostgreSQL проходит договор в internal/mcpserver (TestCoreContract).
 package coretest
@@ -311,6 +315,47 @@ func Run(t *testing.T, a Adapter) {
 	})
 	t.Run("the core guards against a commit without its intent", func(t *testing.T) {
 		Guard(t)
+	})
+	t.Run("an action without its outcome receipt gets its outcome from the system before the next one", func(t *testing.T) {
+		for _, refused := range []bool{false, true} {
+			e, sys := newEnv(t), &System{fail: refused}
+			c := a.New(t, "support-bot", e.r, mcpcore.Limits{}, nil, sys)
+			// Пока изменение в системе, голова цепочки квитанций — каталог:
+			// квитанция исхода не запишется, намерение останется без исхода —
+			// как у сервера, убитого между ними.
+			head := e.r.Head
+			sys.onChange = func() {
+				if err := os.Rename(head, head+".kept"); err == nil {
+					os.Mkdir(head, 0o700)
+				}
+			}
+			if text, isErr := answered(t, call(c, context.Background(), a)); !isErr || !strings.Contains(text, "receipt could not be written") {
+				t.Fatalf("refused %v: %v %s", refused, isErr, text)
+			}
+			cut := read(t, e.r.Path, e.key)
+			if len(cut) != 1 || outcome(cut) != nil {
+				t.Fatalf("refused %v: the receipts of the cut-off action are %+v; want its intent alone", refused, cut)
+			}
+			os.Remove(head)
+			if err := os.Rename(head+".kept", head); err != nil {
+				t.Fatal(err)
+			}
+			sys.mu.Lock()
+			sys.onChange, sys.fail = nil, false
+			sys.mu.Unlock()
+			if text, isErr := answered(t, call(c, context.Background(), a)); isErr {
+				t.Fatalf("refused %v: the next action: %s", refused, text)
+			}
+			rs := read(t, e.r.Path, e.key)
+			want := "committed"
+			if refused {
+				want = "failed"
+			}
+			if len(rs) != 4 || rs[1].Step != alert.StepOutcome || rs[1].Action != cut[0].Action || rs[1].body.Outcome != want ||
+				!strings.Contains(string(rs[1].Body), `"settled"`) || rs[3].body.Outcome != "committed" {
+				t.Fatalf("refused %v: %+v; want the intent, its outcome %s from the system with settled, then the next action", refused, rs, want)
+			}
+		}
 	})
 }
 

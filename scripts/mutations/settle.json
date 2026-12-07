@@ -2,10 +2,11 @@
  "packages": [
   "./internal/mcpcore/",
   "./internal/mcpcore/coretest/",
+  "./internal/mcpserver/",
   "./internal/mcp1c/"
  ],
- "run": "^Test(Settle|APanic|RowsUnknown)",
- "note": "Исходы действий, оборвавшихся без квитанции исхода (DECISIONS п. 77; P-604): обход намерений агента в ядре (mcpcore.Settle), отметка settled и её снятие паникой и незаписанной квитанцией, откат — тоже действие, вызовы-не-действия не спрашиваются, исход только committed/failed того же действия; rows_unknown в счёте окна худшим случаем.",
+ "run": "^Test(Settle|CutOff|APanic|RowsUnknown|CoreContract)",
+ "note": "Исходы действий, оборвавшихся без квитанции исхода (DECISIONS п. 78; P-604, P-621): обход намерений агента в ядре (mcpcore.Settle), отметка settled и её снятие паникой и незаписанной квитанцией, откат — тоже действие, вызовы-не-действия не спрашиваются, исход только committed/failed того же действия; rows_unknown в счёте окна худшим случаем; у PostgreSQL (Fate) — номер транзакции только при той же базе (запуск, линия времени, запуск в намерении), идущая транзакция не исход, чужая база не спрашивается, вопрос — со своими настройками сервера; договор ядра — случай действия без квитанции исхода.",
  "mutations": [
   {
    "name": "S1 паника не снимает отметку settled — оборванное посреди действие не выясняется",
@@ -48,6 +49,48 @@
    "file": "internal/mcpcore/ledger.go",
    "old": "\t\t\tit.rows = max(rc.Rows, l.worst)",
    "new": "\t\t\tit.rows = rc.Rows"
+  },
+  {
+   "name": "S8 PostgreSQL: перезапуск базы с намерения не мешает выяснить по номеру",
+   "file": "internal/mcpserver/settle.go",
+   "old": "\tif started := *row[1]; started != rc.DBStarted {",
+   "new": "\tif started := *row[1]; false && started != rc.DBStarted {"
+  },
+  {
+   "name": "S9 PostgreSQL: другая линия времени не мешает выяснить по номеру",
+   "file": "internal/mcpserver/settle.go",
+   "old": "\tif tl := *row[2]; rc.DBTimeline != \"\" && tl != rc.DBTimeline {",
+   "new": "\tif tl := *row[2]; false && tl != rc.DBTimeline {"
+  },
+  {
+   "name": "S10 PostgreSQL: идущая транзакция — исход failed",
+   "file": "internal/mcpserver/settle.go",
+   "old": "\tcase \"aborted\":",
+   "new": "\tcase \"aborted\", \"in progress\":"
+  },
+  {
+   "name": "S11 PostgreSQL: зафиксированное — со счётом 0, а не rows_unknown",
+   "file": "internal/mcpserver/settle.go",
+   "old": "rc.Outcome, rc.Rows, rc.RowsUnknown, rc.Error = \"committed\", 0, true, \"\"",
+   "new": "rc.Outcome, rc.Rows, rc.RowsUnknown, rc.Error = \"committed\", 0, false, \"\""
+  },
+  {
+   "name": "S12 PostgreSQL: спрашивается и транзакция другой базы",
+   "file": "internal/mcpserver/settle.go",
+   "old": "\tif rc.XID == \"\" || !slices.Contains(e.Refs, gateway.Ref{Source: s.cfg.PGSource, Subject: rc.XID}) {",
+   "new": "\tif rc.XID == \"\" {"
+  },
+  {
+   "name": "S14 PostgreSQL: намерение без запуска базы — выясняется по одному номеру",
+   "file": "internal/mcpserver/settle.go",
+   "old": "\tif rc.DBStarted == \"\" {\n\t\treturn nil, errors.New(",
+   "new": "\tif false {\n\t\treturn nil, errors.New("
+  },
+  {
+   "name": "S15 PostgreSQL: вопрос о транзакции — без своих настроек сервера (search_path агента, P-242)",
+   "file": "internal/mcpserver/settle.go",
+   "old": "\tq := append([]string{\"BEGIN\"}, s.ownSettings()...)",
+   "new": "\tq := []string{\"BEGIN\"}"
   }
  ]
 }
