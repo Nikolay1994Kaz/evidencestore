@@ -37,11 +37,13 @@ type Body interface {
 	JSON(outcome bool) json.RawMessage
 }
 
-// Entry — своя квитанция: общие поля тела, её шаг и тело как есть. Свои поля
-// адаптер разбирает из Body сам.
+// Entry — своя квитанция: общие поля тела, её шаг, ссылки (у намерения — на
+// что действие изменит в системе) и тело как есть. Свои поля адаптер
+// разбирает из Body сам.
 type Entry struct {
 	gateway.Action
 	Step string
+	Refs []gateway.Ref
 	Body json.RawMessage
 }
 
@@ -178,7 +180,7 @@ func (c *Core) Own(line []byte) (Entry, bool) {
 	if json.Unmarshal(rc.Body, &e.Action) != nil || e.ActionID != rc.Action {
 		return Entry{}, false
 	}
-	e.Step, e.Body = rc.Step, rc.Body
+	e.Step, e.Refs, e.Body = rc.Step, rc.Refs, rc.Body
 	return e, true
 }
 

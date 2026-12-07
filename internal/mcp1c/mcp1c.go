@@ -34,6 +34,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 )
@@ -94,6 +95,14 @@ const (
 // не отличить от их действий (как роль PostgreSQL, DECISIONS, п. 39).
 var ErrSharedUser = errors.New("the 1C user of the server is not only the server's")
 
+// ErrLogLevel — журнал регистрации базы не пишет события уровня «Информация»
+// (или расширение старое и не говорит, какие пишет): события действия
+// «Улики.Действие» и «Улики.ДоИзменения» — этого уровня, и без них у
+// транзакций агента в журнале нет ни номера действия, ни объектов до
+// изменения — сборщик не свяжет их с квитанциями (P-609). Действия не идут,
+// пока уровень не вернут; чтения идут: журнал им не нужен.
+var ErrLogLevel = errors.New("the event log of the 1C base does not record the events of the agent's actions")
+
 // Receipt — квитанция одного вызова: общие поля (gateway.Action) и поля 1С.
 type Receipt struct {
 	gateway.Action
@@ -140,8 +149,11 @@ type Server struct {
 	ctx context.Context
 
 	mu        sync.Mutex
-	checkedAt time.Time // когда пользователь 1С сверен и годен
-	roleWhy   string    // отказ по пользователю, о котором уже сказано в журнале сервера
+	checkedAt time.Time // когда пользователь 1С и журнал базы сверены и годны
+	why       string    // отказ по пользователю или журналу, о котором уже сказано в журнале сервера
+	// settled — исходы своих оборвавшихся действий выяснены (Settle): до
+	// того каждое действие сначала выясняет их.
+	settled bool
 
 	// beforeSend — тесты: зовётся перед тем, как действие уходит в 1С.
 	beforeSend func()
@@ -203,8 +215,11 @@ func (s *Server) Idle() bool { return true }
 // Close закрывает простаивающие соединения с веб-сервером 1С.
 func (s *Server) Close() { s.c.http.CloseIdleConnections() }
 
-// Check сверяет пользователя 1С сервера: тот, что в настройках, без прав
-// администратора и без входа в клиент 1С. Иначе — ErrSharedUser.
+// Check сверяет пользователя 1С сервера — тот, что в настройках, без прав
+// администратора и без входа в клиент 1С (иначе ErrSharedUser), — и журнал
+// регистрации базы: он пишет события уровня «Информация» (иначе ErrLogLevel).
+// Отдельные события в журнале можно выключить и поштучно, но это видно только
+// администратору 1С: пользователь сервера видит уровень журнала, не события.
 func (s *Server) Check(ctx context.Context) error {
 	me, err := s.c.self(ctx, s.cfg.ReplyTimeout)
 	if err != nil {
@@ -224,10 +239,25 @@ func (s *Server) Check(ctx context.Context) error {
 		return fmt.Errorf("%w: the user %q: %s. Ask the 1C administrator for a user of the server alone: the roles of the data the agent may touch and the role Ули_Агент of the extension, nothing else",
 			ErrSharedUser, s.cfg.User, strings.Join(too, "; "))
 	}
+	switch {
+	case me.LogLevels == nil:
+		return fmt.Errorf("%w: the extension «Улики» in 1C does not say which events the event log records, so it is older than this server: update the extension from experiments/1c-journal/ext",
+			ErrLogLevel)
+	case !slices.Contains(me.LogLevels, "information"):
+		what := "nothing"
+		if len(me.LogLevels) > 0 {
+			what = "only " + strings.Join(me.LogLevels, ", ")
+		}
+		return fmt.Errorf("%w: it records %s, and the extension writes the action id and the objects before the change as information events; "+
+			"without them the collector cannot link the changes in 1C to the receipts. Ask the 1C administrator to set the event log of the base "+
+			"to record «Information» or more (Designer: Администрирование → Настройка журнала регистрации)", ErrLogLevel, what)
+	}
 	return nil
 }
 
-// checked — пользователь 1С сверен не раньше checkEvery назад; иначе сверить.
+// checked — пользователь 1С и журнал базы сверены не раньше checkEvery назад;
+// иначе сверить. Об отказе — ERROR в журнал сервера, один раз, пока он тот
+// же.
 func (s *Server) checked() error {
 	s.mu.Lock()
 	fresh := !s.checkedAt.IsZero() && s.now().Sub(s.checkedAt) < checkEvery
@@ -240,10 +270,14 @@ func (s *Server) checked() error {
 	defer s.mu.Unlock()
 	switch {
 	case err == nil:
-		s.checkedAt, s.roleWhy = s.now(), ""
-	case errors.Is(err, ErrSharedUser) && s.roleWhy != err.Error():
-		s.roleWhy = err.Error()
+		s.checkedAt, s.why = s.now(), ""
+	case s.why == err.Error():
+	case errors.Is(err, ErrSharedUser):
+		s.why = err.Error()
 		s.log.Error("the 1C user of the server is not only the server's: calls are refused", "err", err)
+	case errors.Is(err, ErrLogLevel):
+		s.why = err.Error()
+		s.log.Error("the event log of the 1C base does not record the events of the agent's actions: actions are refused, reads go on", "err", err)
 	}
 	return err
 }
@@ -301,13 +335,15 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 
 // read — вызов-чтение tool: сверка пользователя и запрос fn. Квитанция — как
 // у PostgreSQL, только на отказ по пользователю (причина role, тревога людям,
-// mcpcore.Core.Note): чтение действием не считается.
+// mcpcore.Core.Note): чтение действием не считается. Журнал базы чтению не
+// нужен: с ErrLogLevel чтения идут.
 func (s *Server) read(tool string, rc *Receipt, fn func() (string, error)) (string, error) {
-	if err := s.checked(); err != nil {
-		if errors.Is(err, ErrSharedUser) {
-			rc.User, rc.Cause = s.cfg.User, mcpcore.CauseRole
-			s.core.Note(tool, rc, err)
-		}
+	switch err := s.checked(); {
+	case errors.Is(err, ErrSharedUser):
+		rc.User, rc.Cause = s.cfg.User, mcpcore.CauseRole
+		s.core.Note(tool, rc, err)
+		return "", err
+	case err != nil && !errors.Is(err, ErrLogLevel):
 		return "", err
 	}
 	return fn()
@@ -386,12 +422,25 @@ func (s *Server) execute(ops json.RawMessage, reason string) (string, error) {
 }
 
 // act — действие execute (функция адаптера в mcpcore.Act): сверка
-// пользователя, бюджет строк, намерение, вызов 1С и его исход.
+// пользователя и журнала базы, исходы прежних оборвавшихся действий (settle),
+// бюджет строк, намерение, вызов 1С и его исход.
 func (s *Server) act(st *mcpcore.Step, rc *Receipt) error {
-	if err := s.checked(); errors.Is(err, ErrSharedUser) {
+	switch err := s.checked(); {
+	case errors.Is(err, ErrSharedUser):
 		return st.Role(err)
-	} else if err != nil {
+	case errors.Is(err, ErrLogLevel):
+		return fmt.Errorf("%w. So the action did not run: nothing was sent to 1C", err)
+	case err != nil:
 		return fmt.Errorf("the 1C user of the server could not be checked, so the action did not run: %w", err)
+	}
+	// Замок действий агента взят (Act): намерение без исхода здесь — действие,
+	// оборвавшееся вместе с сервером. Его исход — раньше бюджета: пока его нет,
+	// оно в счёте окна худшим случаем.
+	if !s.isSettled() {
+		if _, err := s.settle(context.WithoutCancel(s.ctx)); err != nil {
+			s.log.Warn("the outcomes of actions cut off by a stop of the server could not be settled: they count toward the window as the worst case, and the next action tries again",
+				"err", err)
+		}
 	}
 	budget, err := st.Budget()
 	if err != nil {
@@ -511,6 +560,94 @@ func (s *Server) unknown(st *mcpcore.Step, rc *Receipt, budget int, why, fence e
 			"Do not repeat it: the operators are alerted to check the action %s in 1C", why, fence, rc.ActionID))
 }
 
+// Settle выясняет исходы действий агента, оборвавшихся вместе с сервером:
+// kill -9 или падение между намерением и квитанцией исхода (P-604). Под
+// замком действий агента намерение без исхода — такое действие: идущее
+// действие держит замок, пока не допишет исход. Номер каждого 1С закрывает
+// (fence) и говорит, чем оно кончилось: зафиксировано — исход committed со
+// строками от 1С; не было и уже не начнётся — failed. 1С не ответила —
+// намерение остаётся без исхода (в счёте окна худшим случаем), и выяснять
+// будет каждое следующее действие сервера. ctx ограничивает только ожидание
+// замка: при запуске сервер не ждёт идущее действие другого своего запуска —
+// оборванные выяснит его первое действие. Отдаёт, сколько исходов дописано.
+func (s *Server) Settle(ctx context.Context) (int, error) {
+	unlock, err := s.core.ActionLock(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	return s.settle(context.WithoutCancel(ctx))
+}
+
+// isSettled — исходы оборвавшихся действий уже выяснены.
+func (s *Server) isSettled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settled
+}
+
+// settle — Settle под взятым замком действий агента. Свои намерения — только
+// действий в этой 1С (ссылка на источник журнала Source): файл квитанций
+// может быть общим с сервером PostgreSQL под тем же ключом, и его действие
+// fence 1С закрыл бы как «не было».
+func (s *Server) settle(ctx context.Context) (int, error) {
+	type open struct {
+		n int
+		e mcpcore.Entry
+	}
+	intents, n := map[string]open{}, 0
+	_, err := s.core.History(func(e mcpcore.Entry) {
+		switch {
+		case e.Step == alert.StepOutcome:
+			delete(intents, e.ActionID)
+		case e.Step == alert.StepIntent && e.Tool == "execute" &&
+			slices.Contains(e.Refs, gateway.Ref{Source: s.cfg.Source, Subject: e.ActionID}):
+			n++
+			intents[e.ActionID] = open{n, e}
+		}
+	})
+	if err != nil {
+		return 0, err
+	}
+	list := slices.SortedFunc(maps.Values(intents), func(a, b open) int { return a.n - b.n })
+	done := 0
+	var errs []error
+	for _, o := range list {
+		id := o.e.ActionID
+		var rc Receipt
+		if err := json.Unmarshal(o.e.Body, &rc); err != nil {
+			errs = append(errs, fmt.Errorf("the intent of the action %s: %w", id, err))
+			continue
+		}
+		f, err := s.c.fence(ctx, s.cfg.ReplyTimeout, id)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the action %s: %w", id, err))
+			continue
+		}
+		rc.Cause, rc.Alerted, rc.Error, rc.Rows = "", false, "", 0
+		if f.Outcome == "committed" {
+			rc.Outcome, rc.Rows = "committed", f.Rows
+		} else {
+			rc.Outcome = "failed"
+			rc.Error = "the server stopped in the middle of the action, before its outcome; when it started again, 1C said the action did not run and will not: nothing changed"
+		}
+		rc.Info = map[string]any{"settled": "after a stop of the server in the middle of the action, by the fence of 1C"}
+		if err := s.core.Keep(&rc); err != nil {
+			errs = append(errs, fmt.Errorf("the outcome of the action %s could not be written: %w", id, err))
+			continue
+		}
+		done++
+		s.log.Warn("an action was cut off by a stop of the server: its outcome is settled by the fence of 1C",
+			"action", id, "outcome", rc.Outcome, "rows", rc.Rows)
+	}
+	if len(errs) == 0 {
+		s.mu.Lock()
+		s.settled = true
+		s.mu.Unlock()
+	}
+	return done, errors.Join(errs...)
+}
+
 // urlQuery — значение параметра запроса.
 func urlQuery(v string) string {
 	r := strings.NewReplacer("%", "%25", "&", "%26", "+", "%2B", "#", "%23", " ", "%20", "?", "%3F", "=", "%3D")
@@ -571,7 +708,8 @@ var tools = []map[string]any{
 		"description": "Change catalogs and documents of 1C in one transaction: all operations are committed together or none. Operations: " +
 			"{\"op\": \"create\", \"type\": \"Справочник.Товары\", \"fields\": {…}}, {\"op\": \"update\", \"type\", \"ref\": \"<uuid>\", \"fields\": {…}}, " +
 			"{\"op\": \"mark\", \"type\", \"ref\", \"value\": true} (deletion mark), {\"op\": \"delete\", \"type\", \"ref\"}, " +
-			"{\"op\": \"post\" | \"unpost\", \"type\": \"Документ.…\", \"ref\"}. A field takes a string, number or boolean; a reference as the uuid string or {\"type\", \"ref\"}; " +
+			"{\"op\": \"post\" | \"unpost\", \"type\": \"Документ.…\", \"ref\"}. A posted document is not updated: unpost it, update it and post it again, in one action. " +
+			"A field takes a string, number or boolean; a reference as the uuid string or {\"type\", \"ref\"}; " +
 			"a date as an ISO 8601 string; a table part as an array of rows (it replaces the rows). A value that does not fit the attribute is an error, not cut. " +
 			"Each object changed is a row, and so is each register record a posting writes.",
 		"inputSchema": map[string]any{"type": "object", "required": []string{"ops", "reason"}, "additionalProperties": false,

@@ -113,7 +113,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	windowTo := fs.String("to", "", "bundle over a window of time: the end of your window (RFC 3339)")
 	bodiesDir := fs.String("bodies", "", "bundle over a window of time: once it verifies, write every opened body to DIR/<source>-<seq> exactly as the source sent it")
 	var linked []string
-	fs.Func("linked", "a deal (an action known in several sources): -proof is the bundle by subject of the action's receipts (evidencestore proof -source RECEIPTS -subject ACTION -from -to -dek), and each -linked is the bundle by subject of a record its receipts name in another source (-source pg-agent -subject XID, the same window); repeat for more: every one must verify, every record the receipts name must be in one, all of it open, and every one must be named", func(v string) error {
+	fs.Func("linked", "a deal (an action known in several sources): -proof is the bundle by subject of the action's receipts (evidencestore proof -source RECEIPTS -subject ACTION -from -to), and each -linked is the bundle by subject of a record its receipts name in another source (-source pg-agent -subject XID, the same window); repeat for more: every one must verify, every record the receipts name must be in one, all of it open, and every one must be named", func(v string) error {
 		linked = append(linked, v)
 		return nil
 	})

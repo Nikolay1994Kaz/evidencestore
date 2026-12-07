@@ -3,7 +3,7 @@
   "./internal/mcp1c/",
   "./cmd/esmcp/"
  ],
- "note": "Адаптер 1С ядра MCP (DECISIONS п. 73): намерение до вызова 1С и ссылка на номер действия в журнале 1С; отказ клиента — только до отправки; бюджет строк в 1С и причины отказа; потерянный или непонятный ответ — закрытие номера (fence), его ответу тоже не верим вслепую; 409; пользователь 1С только сервера (администратор, вход в клиент, чужой) и его сверка раз в минуту; query не больше max_rows; тело квитанции исхода; настройки \"system\": \"1c\" в esmcp. С разбора 06.12 (R, S): unknown в счёте окна бюджетом, откат сверяется fence, 5xx, лишний размер и чужой JSON — потеря ответа, перенаправления не выполняются, чтение ждёт ответа 1С, stdio-сервер по сигналу дожидается идущего вызова. Не стерегутся: свой CA (client), запуск serve1C — проверены вживую на стенде (experiments/1c-journal). Равнозначна и убрана: строки отказа через Changed — их же несут подробности отказа (info), и BodyOf кладёт их в тело квитанции.",
+ "note": "Адаптер 1С ядра MCP (DECISIONS п. 73): намерение до вызова 1С и ссылка на номер действия в журнале 1С; отказ клиента — только до отправки; бюджет строк в 1С и причины отказа; потерянный или непонятный ответ — закрытие номера (fence), его ответу тоже не верим вслепую; 409; пользователь 1С только сервера (администратор, вход в клиент, чужой) и его сверка раз в минуту; query не больше max_rows; тело квитанции исхода; настройки \"system\": \"1c\" в esmcp. С разбора 06.12 (R, S): unknown в счёте окна бюджетом, откат сверяется fence, 5xx, лишний размер и чужой JSON — потеря ответа, перенаправления не выполняются, чтение ждёт ответа 1С, stdio-сервер по сигналу дожидается идущего вызова. Не стерегутся: свой CA (client), запуск serve1C — проверены вживую на стенде (experiments/1c-journal). Равнозначна и убрана: строки отказа через Changed — их же несут подробности отказа (info), и BodyOf кладёт их в тело квитанции. С 07.12 (L, T): уровень журнала регистрации базы (P-609) — отказ действиям, чтения идут, ERROR один раз; исходы действий, оборвавшихся вместе с сервером (P-604) — только свои намерения этой 1С, под замком действий агента, fence не ответил — исхода нет, и выясняет следующее действие.",
  "mutations": [
   {
    "name": "M1 намерение не пишется",
@@ -20,8 +20,8 @@
   {
    "name": "M3 источник журнала 1С — не из настроек",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "gateway.Ref{Source: s.cfg.Source,",
-   "new": "gateway.Ref{Source: \"1c\","
+   "old": "st.Intent(gateway.Ref{Source: s.cfg.Source,",
+   "new": "st.Intent(gateway.Ref{Source: \"1c\","
   },
   {
    "name": "M4 источник по умолчанию не задан",
@@ -170,14 +170,14 @@
   {
    "name": "M29 отказ действия по пользователю — без причины role",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "if err := s.checked(); errors.Is(err, ErrSharedUser) {\n\t\treturn st.Role(err)",
-   "new": "if err := s.checked(); errors.Is(err, ErrSharedUser) {\n\t\treturn err"
+   "old": "case errors.Is(err, ErrSharedUser):\n\t\treturn st.Role(err)",
+   "new": "case errors.Is(err, ErrSharedUser):\n\t\treturn err"
   },
   {
    "name": "M30 отказ чтения по пользователю — без квитанции",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "rc.User, rc.Cause = s.cfg.User, mcpcore.CauseRole\n\t\t\ts.core.Note(tool, rc, err)",
-   "new": "rc.User, rc.Cause = s.cfg.User, mcpcore.CauseRole"
+   "old": "rc.User, rc.Cause = s.cfg.User, mcpcore.CauseRole\n\t\ts.core.Note(tool, rc, err)",
+   "new": "rc.User, rc.Cause = s.cfg.User, mcpcore.CauseRole\n\t\t_ = tool"
   },
   {
    "name": "M31 пользователь сверяется только раз",
@@ -194,8 +194,8 @@
   {
    "name": "M33 удачная сверка не запоминается",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "s.checkedAt, s.roleWhy = s.now(), \"\"",
-   "new": "s.roleWhy = \"\""
+   "old": "s.checkedAt, s.why = s.now(), \"\"",
+   "new": "s.why = \"\""
   },
   {
    "name": "M34 предел строк query не применяется",
@@ -454,6 +454,84 @@
    "file": "cmd/esmcp/main.go",
    "old": "\t\ts, ok := <-stop\n\t\tif !ok {",
    "new": "\t\ts, ok := <-make(chan os.Signal)\n\t\tif !ok {"
+  },
+  {
+   "name": "L1 уровень журнала без «Информации» принимается",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "case !slices.Contains(me.LogLevels, \"information\"):",
+   "new": "case false:"
+  },
+  {
+   "name": "L2 старое расширение без уровней — не своим отказом",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "case me.LogLevels == nil:",
+   "new": "case false:"
+  },
+  {
+   "name": "L3 действие идёт при неверном уровне журнала",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "return fmt.Errorf(\"%w. So the action did not run: nothing was sent to 1C\", err)",
+   "new": "_ = err"
+  },
+  {
+   "name": "L4 чтение отказывает при неверном уровне журнала",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "case err != nil && !errors.Is(err, ErrLogLevel):",
+   "new": "case err != nil:"
+  },
+  {
+   "name": "L5 отказ по журналу — ERROR на каждый вызов",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "case s.why == err.Error():",
+   "new": "case false:"
+  },
+  {
+   "name": "T1 выясняются и намерения не этой 1С",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "slices.Contains(e.Refs, gateway.Ref{Source: s.cfg.Source, Subject: e.ActionID}):",
+   "new": "true:"
+  },
+  {
+   "name": "T2 исход не закрывает намерение",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "delete(intents, e.ActionID)",
+   "new": "_ = e"
+  },
+  {
+   "name": "T3 зафиксированное по fence — исходом failed",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "rc.Outcome, rc.Rows = \"committed\", f.Rows",
+   "new": "rc.Outcome, rc.Rows = \"failed\", f.Rows"
+  },
+  {
+   "name": "T4 строки от 1С не берутся",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "rc.Outcome, rc.Rows = \"committed\", f.Rows",
+   "new": "rc.Outcome, rc.Rows = \"committed\", 0"
+  },
+  {
+   "name": "T5 действие не выясняет оборванные прежде себя",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if !s.isSettled() {",
+   "new": "if false {"
+  },
+  {
+   "name": "T6 Settle без замка действий агента",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "unlock, err := s.core.ActionLock(ctx)\n\tif err != nil {\n\t\treturn 0, err\n\t}",
+   "new": "unlock, err := func() {}, error(nil)\n\tif err != nil {\n\t\treturn 0, err\n\t}"
+  },
+  {
+   "name": "T7 fence не ответил — исход всё равно пишется",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "errs = append(errs, fmt.Errorf(\"the action %s: %w\", id, err))\n\t\t\tcontinue",
+   "new": "errs = append(errs, fmt.Errorf(\"the action %s: %w\", id, err))"
+  },
+  {
+   "name": "T8 ссылки намерения не читаются из квитанции",
+   "file": "internal/mcpcore/receipts.go",
+   "old": "e.Step, e.Refs, e.Body = rc.Step, rc.Refs, rc.Body",
+   "new": "e.Step, e.Refs, e.Body = rc.Step, nil, rc.Body"
   }
  ]
 }

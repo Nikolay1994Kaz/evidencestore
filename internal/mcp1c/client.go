@@ -111,7 +111,9 @@ func (c *client) call(ctx context.Context, timeout time.Duration, method, path s
 	return resp.StatusCode, nil
 }
 
-// self — кто вошёл в 1С по настройкам сервера.
+// self — кто вошёл в 1С по настройкам сервера и какие уровни событий пишет
+// журнал регистрации базы (LogLevels: error, warning, information, note; nil
+// — расширение старое и уровни не называет).
 type self struct {
 	Service     string   `json:"service"`
 	Version     string   `json:"version"`
@@ -119,6 +121,7 @@ type self struct {
 	Admin       bool     `json:"admin"`
 	Interactive bool     `json:"interactive"`
 	Roles       []string `json:"roles"`
+	LogLevels   []string `json:"log_levels"`
 }
 
 func (c *client) self(ctx context.Context, timeout time.Duration) (self, error) {

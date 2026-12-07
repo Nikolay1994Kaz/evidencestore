@@ -532,6 +532,10 @@ func TestFileChangedOverAndOverIsReadAgainOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Часы — как в newSource (P-617): под Windows время идёт тиками, и в
+	// одном Read файл не «молчал» дольше Quiet — переход к новому файлу ждал
+	// тика, и второго пропуска не было (P-622).
+	s.now = steadyClock(time.Now)
 	k := &sink{}
 	open(t, s, k, 0)
 	j.add(rec(1, "N", "0", 6, "c00"), rec(2, "N", "0", 6, "two"))
