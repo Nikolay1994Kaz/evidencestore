@@ -77,7 +77,7 @@ docker compose exec -T store add-collector web1 > web1.tgz
 Then on each host with a log, with its bundle copied there: `tar -xzf web1.tgz && cd web1 && docker compose up -d`. The details: [In Docker](docs/install.md#in-docker).
 
 - **On hosts with systemd**: [Installing on hosts](docs/install.md).
-- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64), with `esverify` also for macOS and Windows and `esreceipt` for macOS; check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`. `esgate` and `esview`, and the collector for Windows, are not in the releases yet: build them from source ([On Windows](docs/llm-gateway.md#on-windows), [A collector host on Windows](docs/install.md#a-collector-host-on-windows)).
+- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64), with `esverify` also for macOS and Windows. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`.
 - **With Go** 1.26.11 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest`.
 
 ## Run it yourself
@@ -110,7 +110,7 @@ The test gate with the race detector and the Docker installation run on every pu
 
 ## Known limitations
 
-About forty, each with its cause: [docs/limitations.md](docs/limitations.md). Before a pilot: what the store holds of an AI agent is only what the gateway wrote, so the gateway's key and its receipts must be out of the agent's reach ([the trust boundary](docs/postgres.md#the-trust-boundary)); the collector reads files, PostgreSQL and the 1C event log only; the two approvals of a key destruction are recorded but not enforced; indexes are kept in memory; the cryptography is not certified.
+About thirty-five, each with its cause: [docs/limitations.md](docs/limitations.md). Before a pilot: what the store holds of an AI agent is only what the gateway wrote, so the gateway's key and its receipts must be out of the agent's reach ([the trust boundary](docs/postgres.md#the-trust-boundary)); the collector reads files, PostgreSQL and the 1C event log only; the two approvals of a key destruction are recorded but not enforced; indexes are kept in memory; the cryptography is not certified.
 
 ## Documentation
 
