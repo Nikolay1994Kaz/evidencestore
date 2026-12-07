@@ -311,8 +311,12 @@ func apply(args []string) {
 	fail(gateway.CheckHead(cfg.Head, cfg.Receipts)) // до базы: голову не записать — откат отказал бы после сверки
 	db := dial(*dsn)
 	defer db.Close()
+	// Второе соединение — забор номера отката до его квитанции (pgundo.Fence,
+	// P-626): на первом идёт сама транзакция отката.
+	fdb := dial(*dsn)
+	defer fdb.Close()
 	action := "undo-" + strconv.FormatUint(uint64(p.XID), 10) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	done, err := p.Apply(db, undoIntent(cfg, key, p, action, *by, *reason))
+	done, err := p.Apply(db, undoIntent(cfg, key, p, action, *by, *reason, fdb))
 	fail(err)
 	fmt.Printf("undo applied: %d steps in transaction %s\n", done.Steps, done.XID)
 	if done.Order == pgundo.OrderKeys {
@@ -333,13 +337,20 @@ func apply(args []string) {
 // транзакцию отката, подписанная ключом esundo, — в его файл квитанций до
 // изменений отката. По ней сборщик берёт откат целиком (п. 42). Если первая
 // попытка отменена и откат идёт в порядке внешних ключей, у второй транзакции
-// — своё намерение того же действия.
-func undoIntent(cfg *Config, key ed25519.PrivateKey, p *pgundo.Plan, action, by, reason string) pgundo.IntentFunc {
+// — своё намерение того же действия. fence — второе соединение с базой: по
+// нему до квитанции идёт забор номера отката (pgundo.Fence).
+func undoIntent(cfg *Config, key ed25519.PrivateKey, p *pgundo.Plan, action, by, reason string, fence pgundo.DB) pgundo.IntentFunc {
 	undoes := ""
 	if p.Action != nil {
 		undoes = p.Action.ID
 	}
 	return func(xid, xid8, started, timeline string) error {
+		// Забор номера отката — до квитанции (P-626): иначе после падения базы
+		// номер мог достаться чужой транзакции, и квитанция назвала бы её
+		// откатом.
+		if err := pgundo.Fence(fence, nil, xid8); err != nil {
+			return err
+		}
 		body, err := json.Marshal(map[string]any{"agent": by, "tool": "esundo", "reason": reason, "undoes": undoes,
 			"undoes_xid": strconv.FormatUint(uint64(p.XID), 10), "xid8": xid8, "db_started": started, "db_timeline": timeline, "steps": len(p.OK)})
 		if err != nil {

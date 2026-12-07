@@ -1,0 +1,113 @@
+{
+ "packages": [
+  "./internal/pgundo/",
+  "./internal/mcpserver/",
+  "./cmd/esundo/"
+ ],
+ "run": "^Test(Fence|UndoFences|CloseClosesTheFence|CheckAndApply|UndoIntent|PoolerKeeps)",
+ "note": "Забор номера транзакции до намерения (P-626, DECISIONS п. 79): своя транзакция по второму соединению с записью в журнал и ожиданием диска — у execute, отката через MCP и esundo; номер забора больше номера действия; второе соединение — заново после обрыва в простое, не после молчания базы; Idle и Close видят его. Живая проверка падения базы — TestLiveFenceAfterACrash (PGINPUT_CRASH_DSN), вне набора: F1 она ловит.",
+ "mutations": [
+  {
+   "name": "F1 execute без забора номера — после падения базы номер достанется чужой транзакции",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\tif err := s.fence(rc.FullXID); err != nil {\n",
+   "new": "\t\tif err := error(nil); err != nil {\n"
+  },
+  {
+   "name": "F2 забор execute — после намерения: намерение успевает назвать номер без забора",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tif rc.FullXID != \"\" {\n\t\tif err := s.fence(rc.FullXID); err != nil {\n\t\t\trc.XID, rc.FullXID, rc.DBStarted, rc.DBTimeline = \"\", \"\", \"\", \"\"\n\t\t\treturn fail(err)\n\t\t}\n\t}\n\t// Намерение — до SQL агента и тем более до COMMIT: по нему сборщик\n\t// берёт транзакцию целиком как действие агента (DECISIONS, п. 42). Не\n\t// записалось — действия нет: без квитанции оно легло бы отпечатком.\n\tif err := st.Intent(s.refs(rc)...); err != nil {\n\t\treturn fail(fmt.Errorf(\"the action's receipt could not be written, so the action did not run: %w\", err))\n\t}\n",
+   "new": "\tif err := st.Intent(s.refs(rc)...); err != nil {\n\t\treturn fail(fmt.Errorf(\"the action's receipt could not be written, so the action did not run: %w\", err))\n\t}\n\tif rc.FullXID != \"\" {\n\t\tif err := s.fence(rc.FullXID); err != nil {\n\t\t\trc.XID, rc.FullXID, rc.DBStarted, rc.DBTimeline = \"\", \"\", \"\", \"\"\n\t\t\treturn fail(err)\n\t\t}\n\t}\n"
+  },
+  {
+   "name": "F3 откат через MCP без забора номера",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\t\tif err := s.fence(xid8); err != nil {\n\t\t\t\treturn err\n\t\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "F4 номер остаётся в исходе после неудачного забора — ложная тревога intent-missing",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\t\trc.XID, rc.FullXID, rc.DBStarted, rc.DBTimeline = \"\", \"\", \"\", \"\"\n",
+   "new": ""
+  },
+  {
+   "name": "F5 Idle не видит второго соединения",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "func (s *Server) Idle() bool { return s.db == nil && s.fdb == nil }",
+   "new": "func (s *Server) Idle() bool { return s.db == nil }"
+  },
+  {
+   "name": "F6 Close не закрывает второе соединение",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\ts.drop()\n\ts.dropFence()\n}",
+   "new": "\ts.drop()\n}"
+  },
+  {
+   "name": "F7 второе соединение, умершее в простое, не открывается заново",
+   "file": "internal/mcpserver/fence.go",
+   "old": "if try > 0 || errors.As(err, &pg) || errors.Is(err, errNoReply) {",
+   "new": "if true || try > 0 || errors.As(err, &pg) || errors.Is(err, errNoReply) {"
+  },
+  {
+   "name": "F8 после молчания базы забор повторяется",
+   "file": "internal/mcpserver/fence.go",
+   "old": "if try > 0 || errors.As(err, &pg) || errors.Is(err, errNoReply) {",
+   "new": "if try > 0 || errors.As(err, &pg) {"
+  },
+  {
+   "name": "F9 соединение забора не бросается после ошибки",
+   "file": "internal/mcpserver/fence.go",
+   "old": "\t\ts.dropFence()\n\t\tvar pg *pgwire.PgError\n",
+   "new": "\t\tvar pg *pgwire.PgError\n"
+  },
+  {
+   "name": "F10 забор без ожидания диска (synchronous_commit роли)",
+   "file": "internal/pgundo/fence.go",
+   "old": "q = append(q, \"SET LOCAL synchronous_commit = local\", FenceMark+fenceSQL, \"COMMIT\")",
+   "new": "q = append(q, FenceMark+fenceSQL, \"COMMIT\")"
+  },
+  {
+   "name": "F11 забор без записи в журнал — фиксация без ожидания диска",
+   "file": "internal/pgundo/fence.go",
+   "old": "pg_catalog.pg_logical_emit_message(false, 'evidencestore', '')::text\"",
+   "new": "'0/0'::text\""
+  },
+  {
+   "name": "F12 номер забора не сверяется с номером действия",
+   "file": "internal/pgundo/fence.go",
+   "old": "err != nil || f <= x {",
+   "new": "err != nil || false && f <= x {"
+  },
+  {
+   "name": "F13 забор не стережёт равный номер",
+   "file": "internal/pgundo/fence.go",
+   "old": "err != nil || f <= x {",
+   "new": "err != nil || f < x {"
+  },
+  {
+   "name": "F14 забор — транзакция по умолчанию роли (только чтение)",
+   "file": "internal/pgundo/fence.go",
+   "old": "q := append([]string{\"BEGIN READ WRITE\"}, settings...)",
+   "new": "q := append([]string{\"BEGIN\"}, settings...)"
+  },
+  {
+   "name": "F15 забор без своих настроек шлюза",
+   "file": "internal/pgundo/fence.go",
+   "old": "q := append([]string{\"BEGIN READ WRITE\"}, settings...)",
+   "new": "q := []string{\"BEGIN READ WRITE\"}"
+  },
+  {
+   "name": "F16 отказ забора отката назван «квитанция не записалась»",
+   "file": "internal/pgundo/pgundo.go",
+   "old": "\t\tif errors.Is(err, ErrFence) {\n",
+   "new": "\t\tif false && errors.Is(err, ErrFence) {\n"
+  },
+  {
+   "name": "F17 esundo без забора номера отката",
+   "file": "cmd/esundo/main.go",
+   "old": "\t\tif err := pgundo.Fence(fence, nil, xid8); err != nil {\n\t\t\treturn err\n\t\t}\n",
+   "new": ""
+  }
+ ]
+}

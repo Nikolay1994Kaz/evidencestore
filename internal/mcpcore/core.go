@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"sync/atomic"
 	"time"
 )
 
@@ -113,6 +114,11 @@ type Core struct {
 	recent []Entry
 	// ledger — расход агента по файлу квитанций (ledger.go).
 	ledger *ledger
+	// settled — исходы оборвавшихся действий агента выяснены (settle.go):
+	// до того каждое действие сначала выясняет их. Паника посреди вызова и
+	// незаписанная квитанция исхода оставляют намерение без исхода — и
+	// снимают отметку.
+	settled atomic.Bool
 }
 
 // New собирает ядро над адаптером a.

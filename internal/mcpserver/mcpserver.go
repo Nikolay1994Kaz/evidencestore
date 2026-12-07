@@ -186,9 +186,12 @@ type Receipt struct {
 // инструменты query, execute, actions, откат и всё, что они делают в базе.
 // Вызовы идут по одному: ядро не зовёт Call, пока идёт прежний.
 type Server struct {
-	cfg   Config
-	log   *slog.Logger
-	db    DB
+	cfg Config
+	log *slog.Logger
+	db  DB
+	// fdb — второе соединение: забор номера транзакции действия (fence), пока
+	// на первом идёт сама транзакция. SQL агента по нему не идёт.
+	fdb   DB
 	now   func() time.Time
 	newID func() string
 	// cancelGrace — сколько после просьбы об отмене запроса агента ждать
@@ -268,9 +271,9 @@ func (s *Server) Settings() mcpcore.Settings {
 			WindowRows: s.cfg.WindowRows, Window: s.cfg.Window, ActionTime: act}}
 }
 
-// Idle — соединения с базой нет (mcpcore.Adapter): дверь не закрывает того,
+// Idle — соединений с базой нет (mcpcore.Adapter): дверь не закрывает того,
 // чего нет.
-func (s *Server) Idle() bool { return s.db == nil }
+func (s *Server) Idle() bool { return s.db == nil && s.fdb == nil }
 
 var tools = []map[string]any{
 	{
@@ -597,6 +600,10 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 		// Откат — тоже действие: его намерение несёт и номер действия, и что
 		// он возвращает, и транзакцию отката — до её изменений.
 		applied, err = c.plan.Apply(undoDB{s}, func(xid, xid8, started, timeline string) error {
+			// Забор номера отката — до его намерения (P-626), как у execute.
+			if err := s.fence(xid8); err != nil {
+				return err
+			}
 			rc.XID, rc.FullXID, rc.DBStarted, rc.DBTimeline = xid, xid8, started, timeline
 			return st.Intent(s.refs(&rc)...)
 		})
@@ -974,6 +981,16 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 		}
 		if row := res[0].Rows[0]; len(row) > 3 && row[len(row)-1] != nil && (!counting || len(row) > 4) {
 			rc.DBTimeline = *row[len(row)-1]
+		}
+	}
+	// Забор номера — до намерения (P-626): иначе после падения базы номер мог
+	// достаться чужой транзакции, и намерение назвало бы её действием агента.
+	// Не вышло — намерения нет, и номера нет в исходе: исход с номером без
+	// намерения сборщик принял бы за вынутое из файла намерение.
+	if rc.FullXID != "" {
+		if err := s.fence(rc.FullXID); err != nil {
+			rc.XID, rc.FullXID, rc.DBStarted, rc.DBTimeline = "", "", "", ""
+			return fail(err)
 		}
 	}
 	// Намерение — до SQL агента и тем более до COMMIT: по нему сборщик

@@ -604,7 +604,12 @@ func TestHTTPDrainRefusesQueuedCalls(t *testing.T) {
 	if w := waitPost(t, first); w.Code != http.StatusOK {
 		t.Fatalf("the call in progress: %d", w.Code)
 	}
-	stopping(th.post(execute, append(hdr, auth)...)) // очередь свободна
+	// Очередь свободна: select двери выбирает между ней и закрытым drain
+	// случайно, и одна попытка поймала бы вызов, начатый после Drain, лишь
+	// через раз (мутация H31 так выживала, P-635).
+	for range 20 {
+		stopping(th.post(execute, append(hdr, auth)...))
+	}
 	if slices.ContainsFunc(gate.log, func(q string) bool { return strings.Contains(q, "queued") }) || len(chain(t, th.receipts)) != 0 {
 		t.Fatalf("a call started after Drain: %q", gate.log)
 	}

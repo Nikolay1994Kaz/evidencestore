@@ -54,6 +54,10 @@ type spent struct {
 	// hash — квитанции, по которой оно в счёте, intent — его намерения:
 	// копия той же строки, дописанная без ключа, второй раз не считается.
 	hash, intent string
+	// more — ещё намерения того же действия: откат, повторённый в порядке
+	// внешних ключей, пишет намерение на каждую попытку, а действие одно
+	// (R1-1 захода 08.12). Их копии тоже не считаются.
+	more []string
 }
 
 // ledger — расход агента за последнее время по файлу квитанций. Файл читается
@@ -65,7 +69,7 @@ type ledger struct {
 	tools []string
 	// own — квитанция этого шлюза с его подписью (Core.Own): в счёт идут
 	// только квитанции исхода — по одной на действие.
-	own     func(line []byte) (gateway.Action, string, bool)
+	own     func(line []byte) (Entry, bool)
 	keep    time.Duration // сколько помнить: самое длинное окно
 	worst   int           // строк у намерения без исхода: предел действия, без него — предел окна
 	primed  bool
@@ -287,7 +291,12 @@ func inodeOf(fi os.FileInfo) uint64 {
 
 // read разбирает квитанции файла от start до end. midline — start взят
 // наугад (хвост файла) и может стоять посреди строки. covered — среди
-// прочитанных есть квитанция старше keep: хвост покрыл окно. done — докуда
+// прочитанных есть квитанция, записанная раньше keep: хвост покрыл окно.
+// Время — записи квитанции, а не действия: оно растёт вниз по файлу, а у
+// исхода, выясненного позже (Settle), время действия — его намерения, и
+// чтение хвоста кончалось бы на нём, теряя действия окна перед ним (P-627).
+// Квитанция, записанная раньше уже прочитанной, — не по порядку файла
+// (копия прежней строки): окна она не покрывает. done — докуда
 // прочитаны целые строки: обрывок в конце ещё дописывается другим сеансом, и
 // следующее чтение начнётся с его начала. Раньше чтение продолжалось с конца
 // файла, и квитанция, застигнутая недописанной, пропадала из счёта насовсем
@@ -297,6 +306,7 @@ func (l *ledger) read(f *os.File, start, end int64, now time.Time, midline bool)
 	// квитанций дописывает и тот, у кого ключа нет, и продлённый нулями файл
 	// иначе ронял сервер на нехватке памяти (P-351 у сервера).
 	first := midline
+	var newest time.Time
 	done, err = gateway.ReadLines(f, start, end, func(line []byte, _ int64, long bool) {
 		if first {
 			first = false // остаток строки, посреди которой началось чтение, — не квитанция
@@ -305,9 +315,12 @@ func (l *ledger) read(f *os.File, start, end int64, now time.Time, midline bool)
 		if long {
 			return
 		}
-		var old bool
-		items, old = l.take(line, now, items)
-		covered = covered || old
+		var written time.Time
+		items, written = l.take(line, now, items)
+		if !written.IsZero() && !written.Before(newest) {
+			newest = written
+			covered = covered || now.Sub(written) > l.keep
+		}
 	})
 	if err != nil {
 		return nil, false, start, err
@@ -315,31 +328,33 @@ func (l *ledger) read(f *os.File, start, end int64, now time.Time, midline bool)
 	return items, covered, done, nil
 }
 
-// take — квитанция line в счёт (в items); old — она старше окна.
-func (l *ledger) take(line []byte, now time.Time, items []spent) (_ []spent, old bool) {
-	rc, step, ok := l.own(line)
+// take — квитанция line в счёт (в items); written — когда она записана
+// (ноль — не своя квитанция действия или копия уже учтённой).
+func (l *ledger) take(line []byte, now time.Time, items []spent) (_ []spent, written time.Time) {
+	e, ok := l.own(line)
+	rc, step := e.Action, e.Step
 	if !ok || (step != alert.StepOutcome && step != alert.StepIntent && step != alert.StepUndo) {
-		return items, false
+		return items, time.Time{}
 	}
 	sum := sha256.Sum256(bytes.TrimRight(line, "\r\n"))
 	hash := hex.EncodeToString(sum[:])
 	if l.known(items, hash) {
-		return items, false // копия прежней строки: писатель файла копиями держал бы агента под отказом
+		return items, time.Time{} // копия прежней строки: писатель файла копиями держал бы агента под отказом
 	}
 	at, perr := time.Parse(time.RFC3339Nano, rc.Time)
-	if perr != nil {
-		return items, false
-	}
-	if now.Sub(at) > l.keep {
-		return items, true
+	if perr != nil || now.Sub(at) > l.keep {
+		return items, e.Written
 	}
 	if step != alert.StepOutcome {
 		// Намерение: действие пошло в базу. Исхода может не быть никогда —
-		// тогда оно в счёте с худшим случаем (T-8, R2-4).
-		if rc.Agent == l.agent && slices.Contains(l.tools, rc.Tool) {
+		// тогда оно в счёте с худшим случаем (T-8, R2-4). Ещё одно намерение
+		// того же действия без исхода (откат повторён в порядке внешних
+		// ключей) — то же действие: в счёте одно, а не первая попытка
+		// худшим случаем до конца окна (R1-1 захода 08.12).
+		if rc.Agent == l.agent && slices.Contains(l.tools, rc.Tool) && !l.again(items, rc.ActionID, hash) && !l.again(l.items, rc.ActionID, hash) {
 			items = append(items, spent{at: at, rows: l.worst, action: rc.ActionID, pending: true, hash: hash})
 		}
-		return items, false
+		return items, e.Written
 	}
 	l.note(rc, at)
 	if it, ok := l.count(rc, at); ok {
@@ -352,7 +367,7 @@ func (l *ledger) take(line []byte, now time.Time, items []spent) (_ []spent, old
 		l.settle(items, spent{at: at, action: rc.ActionID})
 		l.settle(l.items, spent{at: at, action: rc.ActionID})
 	}
-	return items, false
+	return items, e.Written
 }
 
 // add — своя квитанция сеанса, только что записанная, — в счёт сразу, а не
@@ -368,7 +383,7 @@ func (l *ledger) add(line []byte, now time.Time) {
 // known — квитанция hash уже в счёте (в items или в l.items).
 func (l *ledger) known(items []spent, hash string) bool {
 	has := func(list []spent) bool {
-		return slices.ContainsFunc(list, func(it spent) bool { return it.hash == hash || it.intent == hash })
+		return slices.ContainsFunc(list, func(it spent) bool { return it.hash == hash || it.intent == hash || slices.Contains(it.more, hash) })
 	}
 	return has(items) || has(l.items)
 }
@@ -378,8 +393,20 @@ func (l *ledger) known(items []spent, hash string) bool {
 func (l *ledger) settle(items []spent, it spent) bool {
 	for i := len(items) - 1; i >= 0; i-- {
 		if items[i].pending && items[i].action == it.action {
-			it.intent = items[i].hash
+			it.intent, it.more = items[i].hash, items[i].more
 			items[i] = it
+			return true
+		}
+	}
+	return false
+}
+
+// again — намерение hash действия action, у которого в items уже есть
+// намерение без исхода: хэш — к тому, нового в счёте нет.
+func (l *ledger) again(items []spent, action, hash string) bool {
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].pending && items[i].action == action {
+			items[i].more = append(items[i].more, hash)
 			return true
 		}
 	}
@@ -402,6 +429,11 @@ func (l *ledger) count(rc gateway.Action, at time.Time) (spent, bool) {
 	it := spent{at: at}
 	if rc.Outcome == "committed" || rc.Outcome == "unknown" {
 		it.rows = rc.Rows
+		if rc.RowsUnknown {
+			// Счёт строк потерян вместе с сервером (Settle): худший случай,
+			// как у намерения без исхода.
+			it.rows = max(rc.Rows, l.worst)
+		}
 	}
 	return it, true
 }
@@ -433,7 +465,7 @@ func (c *Core) Usage(now time.Time, self string) (actions, rows int, alerted map
 			if worst == 0 {
 				worst = st.Limits.WindowRows
 			}
-			c.ledger = &ledger{path: st.Receipts.Path, agent: st.Agent, tools: c.adapter.Info().ActionTools, own: c.own,
+			c.ledger = &ledger{path: st.Receipts.Path, agent: st.Agent, tools: c.adapter.Info().ActionTools, own: c.Own,
 				keep: max(time.Minute, st.Limits.Window), worst: worst}
 		}
 		if err := c.ledger.refresh(now); err != nil {
@@ -466,12 +498,6 @@ func (c *Core) Usage(now time.Time, self string) (actions, rows int, alerted map
 		}
 	}
 	return actions, rows, alerted, nil
-}
-
-// own — Own для учёта: общие поля и шаг.
-func (c *Core) own(line []byte) (gateway.Action, string, bool) {
-	e, ok := c.Own(line)
-	return e.Action, e.Step, ok
 }
 
 // MarkRefused кладёт подробности отказа в квитанцию исхода действия b
