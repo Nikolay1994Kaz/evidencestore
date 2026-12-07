@@ -110,7 +110,7 @@ The test gate with the race detector and the Docker installation run on every pu
 
 ## Known limitations
 
-About thirty-five, each with its cause: [docs/limitations.md](docs/limitations.md). Before a pilot: what the store holds of an AI agent is only what the gateway wrote, so the gateway's key and its receipts must be out of the agent's reach ([the trust boundary](docs/postgres.md#the-trust-boundary)); the collector reads files, PostgreSQL and the 1C event log only; the two approvals of a key destruction are recorded but not enforced; indexes are kept in memory; the cryptography is not certified.
+About forty, each with its cause: [docs/limitations.md](docs/limitations.md). Before a pilot: what the store holds of an AI agent is only what the gateway wrote, so the gateway's key and its receipts must be out of the agent's reach ([the trust boundary](docs/postgres.md#the-trust-boundary)); the collector reads files, PostgreSQL and the 1C event log only; the two approvals of a key destruction are recorded but not enforced; indexes are kept in memory; the cryptography is not certified.
 
 ## Documentation
 
