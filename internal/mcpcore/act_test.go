@@ -171,8 +171,8 @@ func TestEndedWords(t *testing.T) {
 	}{
 		{Ended{ActionID: "a", Stage: StageLock, Err: why}, "action a did not run: why"},
 		{Ended{ActionID: "a", Stage: StageStopped, Err: why}, "action a did not run: why"},
-		{Ended{ActionID: "a", Outcome: "failed", Stage: StageRan, Err: why, Lost: lost}, "action a is failed (why), but its receipt could not be written: disk full"},
-		{Ended{ActionID: "a", Outcome: "committed", Stage: StageRan, Lost: lost}, "action a is committed, but its receipt could not be written: disk full"},
+		{Ended{ActionID: "a", Outcome: "failed", Stage: StageRan, Err: why, Lost: lost}, "action a is failed (why), but its receipt could not be written: disk full. Do not repeat it: ask a person to check it"},
+		{Ended{ActionID: "a", Outcome: "committed", Stage: StageRan, Lost: lost}, "action a is committed, but its receipt could not be written: disk full. Do not repeat it: ask a person to check it"},
 		{Ended{ActionID: "a", Outcome: "refused", Cause: CauseRate, Stage: StageRate, Err: why}, "action a was refused: why"},
 		{Ended{ActionID: "a", Outcome: "escaped", Cause: "escaped", Stage: StageRan, Err: why}, "action a why"},
 		{Ended{ActionID: "a", Outcome: "unknown", Cause: CauseUnknown, Stage: StageRan, Err: why}, "action a: why"},

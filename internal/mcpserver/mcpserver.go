@@ -643,25 +643,36 @@ func undoRefused(err error, actionID, xid string) error {
 	switch {
 	case e.Stage == mcpcore.StageLock || e.Stage == mcpcore.StageStopped:
 		return fmt.Errorf("the undo of action %s did not run: %w", actionID, e.Err)
-	case e.Stage == mcpcore.StageRate && e.Lost == nil:
+	case e.Lost != nil:
+		// Квитанция исхода не записалась (ERROR в журнале сервера — Act):
+		// агенту — как у execute, исход, его причина и совет не повторять, при
+		// любом исходе (P-544, P-564, P-570). Оборванный на COMMIT — без слов
+		// о тревоге: её людям поднимает сборщик по этой самой квитанции.
+		why := e.Err
+		if e.Outcome == "unknown" {
+			why = errors.New(undoCommitLost(xid))
+		}
+		if why == nil {
+			return fmt.Errorf("undo %s is %s, but its receipt could not be written: %v. %s", e.ActionID, e.Outcome, e.Lost, mcpcore.LostAdvice)
+		}
+		return fmt.Errorf("undo %s is %s (%v), but its receipt could not be written: %v. %s", e.ActionID, e.Outcome, why, e.Lost, mcpcore.LostAdvice)
+	case e.Stage == mcpcore.StageRate:
 		return fmt.Errorf("undo %s was refused: %w", e.ActionID, e.Err)
 	case e.Outcome == "refused" && e.Stage == mcpcore.StageRan:
-		// Квитанция не записалась — ERROR в журнале сервера (Act); ответ
-		// агенту о пределе — как был.
 		return fmt.Errorf("undo %s was refused, nothing changed: %w", e.ActionID, e.Err)
 	case e.Outcome == "unknown":
-		return fmt.Errorf("undo %s: lost the connection to the database during COMMIT: the undo may have been committed (transaction %s). "+
-			"Do not repeat it: the operators are alerted to check the transaction", e.ActionID, xid)
+		return fmt.Errorf("undo %s: %s. Do not repeat it: the operators are alerted to check the transaction", e.ActionID, undoCommitLost(xid))
 	case e.Cause == CauseRole:
 		return e.Err
-	case e.Lost != nil:
-		// И у отказа за частоту: раньше незаписанная квитанция такого отказа
-		// терялась молча (P-544).
-		return fmt.Errorf("undo %s is %s, but its receipt could not be written: %v", e.ActionID, e.Outcome, e.Lost)
 	case errors.Is(e.Err, pgundo.ErrChanged):
 		return fmt.Errorf("%w. Preview the undo again", e.Err)
 	}
 	return e.Err
+}
+
+// undoCommitLost — что с откатом, чей COMMIT оборвался: мог зафиксироваться.
+func undoCommitLost(xid string) string {
+	return fmt.Sprintf("lost the connection to the database during COMMIT: the undo may have been committed (transaction %s)", xid)
 }
 
 // undoCheck — план отката и его сверка с базой: что вернуть (ok), что уже

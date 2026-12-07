@@ -44,15 +44,20 @@ type Ended struct {
 	Lost                     error // квитанция исхода не записалась
 }
 
+// LostAdvice — конец ответа агенту, когда квитанция исхода не записалась:
+// что бы ни было с действием, повторять его нельзя — что с ним, людям
+// говорит эта квитанция, а её нет (P-564, P-570).
+const LostAdvice = "Do not repeat it: ask a person to check it"
+
 func (e *Ended) Error() string {
 	id, err := e.ActionID, e.Err
 	switch {
 	case e.Stage == StageLock || e.Stage == StageStopped:
 		return fmt.Sprintf("action %s did not run: %v", id, err)
 	case e.Lost != nil && err != nil:
-		return fmt.Sprintf("action %s is %s (%v), but its receipt could not be written: %v", id, e.Outcome, err, e.Lost)
+		return fmt.Sprintf("action %s is %s (%v), but its receipt could not be written: %v. %s", id, e.Outcome, err, e.Lost, LostAdvice)
 	case e.Lost != nil:
-		return fmt.Sprintf("action %s is %s, but its receipt could not be written: %v", id, e.Outcome, e.Lost)
+		return fmt.Sprintf("action %s is %s, but its receipt could not be written: %v. %s", id, e.Outcome, e.Lost, LostAdvice)
 	case e.Cause == CauseRate:
 		return fmt.Sprintf("action %s was refused: %v", id, err)
 	case !slices.Contains(outcomes, e.Outcome):

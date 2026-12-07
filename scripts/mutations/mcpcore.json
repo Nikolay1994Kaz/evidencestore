@@ -4,7 +4,7 @@
   "./internal/mcpcore/coretest/",
   "./internal/mcpserver/"
  ],
- "note": "Каркас действия ядра MCP (DECISIONS п. 72): Act — замок, время после замка, частота, функция адаптера, квитанция исхода, сторож no-intent, ответ по исходу; Step — намерение (шаг undo у отката), бюджет, «не началось»; Note — квитанция чтения и отказ по роли; у отката PostgreSQL — свои слова и P-544; паника в вызове (P-610).",
+ "note": "Каркас действия ядра MCP (DECISIONS п. 72): Act — замок, время после замка, частота, функция адаптера, квитанция исхода, сторож no-intent, ответ по исходу; Step — намерение (шаг undo у отката), бюджет, «не началось»; Note — квитанция чтения и отказ по роли; у отката PostgreSQL — свои слова и P-544; паника в вызове (P-610); ответы при незаписанной квитанции (P-564, P-570).",
  "mutations": [
   {
    "name": "A1 действие без замка агента",
@@ -87,8 +87,8 @@
   {
    "name": "A14 P-544: у отката, отказанного за частоту, незаписанная квитанция — молча",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "\tcase e.Stage == mcpcore.StageRate && e.Lost == nil:",
-   "new": "\tcase e.Stage == mcpcore.StageRate:"
+   "old": "\tcase e.Lost != nil:\n\t\t// Квитанция исхода не записалась (ERROR в журнале сервера — Act):",
+   "new": "\tcase e.Lost != nil && e.Stage != mcpcore.StageRate:\n\t\t// Квитанция исхода не записалась (ERROR в журнале сервера — Act):"
   },
   {
    "name": "A15 у отката — слова execute",
@@ -119,6 +119,30 @@
    "file": "internal/mcpcore/rpc.go",
    "old": "\". If it was an action, its outcome is not known yet: do not repeat it; ask a person to check it\"",
    "new": "\"\""
+  },
+  {
+   "name": "A20 откат с незаписанной квитанцией — без причины исхода (P-570)",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\tif why == nil {\n\t\t\treturn fmt.Errorf(\"undo %s is %s, but its receipt could not be written",
+   "new": "\t\tif true {\n\t\t\treturn fmt.Errorf(\"undo %s is %s, but its receipt could not be written"
+  },
+  {
+   "name": "A21 откат, отказанный пределом строк, — о незаписанной квитанции молча (P-564)",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tcase e.Lost != nil:\n\t\t// Квитанция исхода не записалась (ERROR в журнале сервера — Act):",
+   "new": "\tcase e.Lost != nil && e.Outcome != \"refused\":\n\t\t// Квитанция исхода не записалась (ERROR в журнале сервера — Act):"
+  },
+  {
+   "name": "A22 откат, оборванный на COMMIT, с незаписанной квитанцией — без номера транзакции (P-564)",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\t\twhy = errors.New(undoCommitLost(xid))",
+   "new": "\t\t\twhy = e.Err"
+  },
+  {
+   "name": "A23 незаписанная квитанция — без совета не повторять (P-564, P-570)",
+   "file": "internal/mcpcore/act.go",
+   "old": "const LostAdvice = \"Do not repeat it: ask a person to check it\"",
+   "new": "const LostAdvice = \"\""
   }
  ]
 }

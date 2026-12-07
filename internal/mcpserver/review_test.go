@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
@@ -135,11 +138,54 @@ func TestRateRefusedUndoReportsALostReceipt(t *testing.T) {
 	// читается, и частота считается.
 	s.cfg.HeadPath = t.TempDir()
 	out, isErr := callText(t, s, "undo_apply", `{"action_id":"a-1"}`)
-	if !isErr || !strings.Contains(out, "undo a-2 is refused, but its receipt could not be written") {
+	// И причина отказа, и совет не повторять — как у execute (P-570).
+	if !isErr || !strings.Contains(out, "undo a-2 is refused (1 actions in the last minute") ||
+		!strings.Contains(out, "), but its receipt could not be written: ") || !strings.HasSuffix(out, ". Do not repeat it: ask a person to check it") {
 		t.Fatalf("%v %s", isErr, out)
 	}
 	if line := logs.String(); !strings.Contains(line, "level=ERROR") || !strings.Contains(line, "receipt not written") || !strings.Contains(line, "action=a-2") {
 		t.Fatalf("the server's log: %s", line)
+	}
+}
+
+// Квитанция исхода отката не записалась: агенту — исход, его причина, что
+// квитанции нет, и совет не повторять, при любом исходе — как у execute
+// (P-564, P-570). Оборванный на COMMIT — без слов о тревоге людям: её
+// поднимает сборщик по этой самой квитанции. Квитанция записалась — ответы
+// прежние.
+func TestUndoWordsWhenItsReceiptIsLost(t *testing.T) {
+	why, lost := errors.New("why"), errors.New("disk full")
+	ended := func(outcome, cause, stage string, err error) *mcpcore.Ended {
+		return &mcpcore.Ended{ActionID: "u-1", Outcome: outcome, Cause: cause, Stage: stage, Err: err, Lost: lost}
+	}
+	tail := ", but its receipt could not be written: disk full. Do not repeat it: ask a person to check it"
+	for _, c := range []struct {
+		e    *mcpcore.Ended
+		want string
+	}{
+		{ended("refused", CauseRate, mcpcore.StageRate, why), "undo u-1 is refused (why)" + tail},
+		{ended("refused", CauseRowLimit, mcpcore.StageRan, why), "undo u-1 is refused (why)" + tail},
+		{ended("unknown", CauseUnknown, mcpcore.StageRan, why),
+			"undo u-1 is unknown (lost the connection to the database during COMMIT: the undo may have been committed (transaction 900))" + tail},
+		{ended("failed", CauseRole, mcpcore.StageRan, why), "undo u-1 is failed (why)" + tail},
+		{ended("failed", "", mcpcore.StageRan, pgundo.ErrChanged), "undo u-1 is failed (" + pgundo.ErrChanged.Error() + ")" + tail},
+		{ended("committed", "", mcpcore.StageRan, nil), "undo u-1 is committed" + tail},
+	} {
+		if got := undoRefused(c.e, "a-1", "900").Error(); got != c.want {
+			t.Errorf("%+v:\n got %q\nwant %q", *c.e, got, c.want)
+		}
+		// Квитанция записалась: ответ — без слова о ней, как был.
+		c.e.Lost = nil
+		if c.e.Outcome == "committed" {
+			continue
+		}
+		if got := undoRefused(c.e, "a-1", "900").Error(); strings.Contains(got, "receipt") || strings.Contains(got, "ask a person") {
+			t.Errorf("%+v: %q", *c.e, got)
+		}
+	}
+	if got := undoRefused(&mcpcore.Ended{ActionID: "u-1", Outcome: "unknown", Cause: CauseUnknown, Stage: mcpcore.StageRan, Err: why}, "a-1", "900").Error(); got !=
+		"undo u-1: lost the connection to the database during COMMIT: the undo may have been committed (transaction 900). Do not repeat it: the operators are alerted to check the transaction" {
+		t.Errorf("unknown: %q", got)
 	}
 }
 
