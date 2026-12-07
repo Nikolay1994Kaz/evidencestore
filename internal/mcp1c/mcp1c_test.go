@@ -427,11 +427,26 @@ func TestLostAnswer(t *testing.T) {
 		if !isErr || !strings.Contains(text, "Do not repeat it") {
 			t.Fatalf("%v %s", isErr, text)
 		}
+		// Тревоги о квитанциях 1С нет (вход сборщика для 1С их не читает):
+		// агенту — позвать человека, а не «операторы оповещены» (P-636).
+		if !strings.Contains(text, "ask a person to check the action") || strings.Contains(text, "alert") {
+			t.Fatalf("the agent is promised an alert: %s", text)
+		}
 		rs := e.receipts(t)
 		if o := rs[len(rs)-1].body; o.Outcome != "unknown" || o.Cause != mcpcore.CauseUnknown {
 			t.Fatalf("the outcome: %+v", o.Action)
 		}
 	})
+}
+
+// Описание execute с пределом строк не обещает агенту тревоги людям: у 1С её
+// нет (P-636).
+func TestToolsPromiseNoAlert(t *testing.T) {
+	e := newEnv(t, Config{RowLimit: 10, WindowRows: 100, Window: time.Hour, ActionsPerMinute: 5})
+	raw, _ := json.Marshal(e.s.Tools())
+	if !strings.Contains(string(raw), "One action may change at most 10 rows") || strings.Contains(string(raw), "alert") {
+		t.Fatalf("%s", raw)
+	}
 }
 
 func TestSharedUser(t *testing.T) {

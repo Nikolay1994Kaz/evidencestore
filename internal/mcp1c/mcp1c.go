@@ -533,8 +533,9 @@ func (s *Server) resolve(st *mcpcore.Step, rc *Receipt, budget int, why error) e
 }
 
 // unknown — чем кончилось действие, 1С не сказала (why — что было с ответом
-// на действие, fence — что с закрытием номера): исход unknown, людям тревога,
-// агенту — не повторять. В счёт окна — весь бюджет действия: столько 1С
+// на действие, fence — что с закрытием номера): исход unknown, ERROR в журнал
+// сервера, агенту — не повторять и позвать человека. Тревоги людям нет: вход
+// сборщика для 1С квитанций шлюза не читает (P-636), и агенту её не обещаем. В счёт окна — весь бюджет действия: столько 1С
 // могла зафиксировать (больше она откатывает сама). Раньше шло 0 строк, и
 // следующее действие получало окно целиком (разбор 06.12).
 func (s *Server) unknown(st *mcpcore.Step, rc *Receipt, budget int, why, fence error) error {
@@ -544,7 +545,7 @@ func (s *Server) unknown(st *mcpcore.Step, rc *Receipt, budget int, why, fence e
 	}
 	return st.Unknown(map[string]any{"action_id": rc.ActionID, "fence": fence.Error()},
 		fmt.Errorf("the answer of 1C was not clear (%v), and 1C could not be asked about the action (%v): it may have been committed. "+
-			"Do not repeat it: the operators are alerted to check the action %s in 1C", why, fence, rc.ActionID))
+			"Do not repeat it: ask a person to check the action %s in 1C", why, fence, rc.ActionID))
 }
 
 // Settle — исходы действий агента, оборвавшихся без квитанции исхода
@@ -606,8 +607,8 @@ func (s *Server) Tools() []map[string]any {
 	list := slices.Clone(tools)
 	var limits string
 	if s.cfg.RowLimit > 0 {
-		limits += fmt.Sprintf(" One action may change at most %d rows (objects and register records): a larger one is rolled back, nothing changes, "+
-			"and the operators are alerted. Do not split such a change into smaller actions; ask a person.", s.cfg.RowLimit)
+		limits += fmt.Sprintf(" One action may change at most %d rows (objects and register records): a larger one is rolled back, and nothing changes. "+
+			"Do not split such a change into smaller actions; ask a person.", s.cfg.RowLimit)
 	}
 	if s.cfg.WindowRows > 0 {
 		limits += fmt.Sprintf(" All actions together may change at most %d rows in %s.", s.cfg.WindowRows, s.cfg.Window)

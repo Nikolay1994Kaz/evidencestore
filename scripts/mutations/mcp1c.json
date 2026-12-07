@@ -544,6 +544,18 @@
    "file": "internal/mcp1c/mcp1c.go",
    "old": "if f.ActionID == e.ActionID && f.Outcome == \"unknown\" {",
    "new": "if f.ActionID == e.ActionID && f.Outcome == \"never\" {"
+  },
+  {
+   "name": "T11 неизвестный исход обещает агенту тревогу людям, которой у 1С нет (P-636)",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "\"Do not repeat it: ask a person to check the action %s in 1C\", why, fence, rc.ActionID))",
+   "new": "\"Do not repeat it: the operators are alerted to check the action %s in 1C\", why, fence, rc.ActionID))"
+  },
+  {
+   "name": "T12 описание предела строк обещает тревогу людям (P-636)",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "a larger one is rolled back, and nothing changes. \"+",
+   "new": "a larger one is rolled back, nothing changes, and the operators are alerted. \"+"
   }
  ]
 }
