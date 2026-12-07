@@ -3,10 +3,13 @@
 #
 #   scripts/release.sh OUTDIR
 #
-# Хранилище, сборщик, свидетель, MCP-сервер и откат — только linux (flock,
-# statx); esverify — ещё macOS и Windows: проверяющему не обязательно сидеть
-# на Linux. Версию и коммит
-# go build кладёт в бинарник сам (evidencestore version, esverify -version).
+# Все программы — под linux. Хранилище, свидетель, MCP-сервер и откат — только
+# под linux (flock, statx). Под Windows — ещё всё, что там работает: esverify
+# (проверяющему не обязательно сидеть на Linux), сборщик (п. 51), шлюз перед
+# API модели с esreceipt и страница руководителя (пп. 54, 55): у заказчика
+# журналы и ПК сотрудников — на Windows. Под macOS — esverify и esreceipt.
+# Версию и коммит go build кладёт в бинарник сам (evidencestore version,
+# esverify -version).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${1:?usage: scripts/release.sh OUTDIR}
@@ -19,7 +22,7 @@ build() { # ос арх команда
 }
 
 for arch in amd64 arm64; do
-	for cmd in evidencestore escollect eswitness esverify esreceipt esmcp esundo; do
+	for cmd in evidencestore escollect eswitness esverify esreceipt esmcp esundo esgate esview; do
 		build linux "$arch" "$cmd"
 	done
 done
@@ -28,7 +31,9 @@ for cmd in esverify esreceipt; do
 	build darwin amd64 "$cmd"
 	build darwin arm64 "$cmd"
 done
-build windows amd64 esverify
+for cmd in esverify escollect esgate esview esreceipt; do
+	build windows amd64 "$cmd" # dist/esgate-windows-amd64.exe и т.д.
+done
 
 # Бинарник из изменённого дерева помечен +dirty (vcs.modified): релиз
 # обязан быть ровно коммитом тега. На GitHub Actions это отказ, локально —

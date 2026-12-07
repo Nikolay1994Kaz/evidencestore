@@ -213,13 +213,18 @@ Give the client `https://gate.office.example:8443/openai` where it had `https://
 
 ## On Windows
 
-Build the programs (they are not in the releases yet) on any machine with Go:
+Take `esgate-windows-amd64.exe`, `esreceipt-windows-amd64.exe` and `esview-windows-amd64.exe` from a release (from v0.8.0), check each and drop `-windows-amd64` from the names:
 
-```sh
-GOOS=windows GOARCH=amd64 go build -o dist/ ./cmd/esgate ./cmd/esreceipt ./cmd/esview
+```powershell
+gh attestation verify esgate-windows-amd64.exe --repo Nikolay1994Kaz/evidencestore   # likewise the other two
+Rename-Item esgate-windows-amd64.exe esgate.exe
+Rename-Item esreceipt-windows-amd64.exe esreceipt.exe
+Rename-Item esview-windows-amd64.exe esview.exe
 ```
 
-and install them as a service, in PowerShell as administrator. The service runs under its own virtual account `NT SERVICE\esgate`, which alone with the administrators reaches the key:
+Without `gh`, compare `(Get-FileHash FILE).Hash` with the file's line in `SHA256SUMS` of the release. Or build them on any machine with Go: `GOOS=windows GOARCH=amd64 go build -o dist/ ./cmd/esgate ./cmd/esreceipt ./cmd/esview`.
+
+Then install them as a service, in PowerShell as administrator. The service runs under its own virtual account `NT SERVICE\esgate`, which alone with the administrators reaches the key:
 
 ```powershell
 $d = "C:\ProgramData\esgate"; $p = "C:\Program Files\esgate"
