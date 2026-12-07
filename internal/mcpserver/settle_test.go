@@ -104,11 +104,9 @@ func TestCutOffActionGetsItsOutcomeFromTheDatabase(t *testing.T) {
 				t.Fatalf("settled %d: %v", n, err)
 			}
 			// Вопрос — в своей транзакции со своими настройками: search_path
-			// агента не подменит функцию (P-242). Номер, которого база ещё не
-			// давала, — не ошибка базы, а NULL.
+			// агента не подменит функцию (P-242).
 			if q := db.log[len(db.log)-1]; !strings.HasPrefix(q, "BEGIN; SET LOCAL search_path = pg_catalog, pg_temp; ") ||
-				!strings.Contains(q, "; SELECT CASE WHEN '751'::xid8 < pg_snapshot_xmax(pg_current_snapshot()) THEN pg_xact_status('751'::xid8)::text END, ") ||
-				!strings.HasSuffix(q, "; COMMIT") {
+				!strings.Contains(q, "; SELECT pg_xact_status('751'::xid8)::text, ") || !strings.HasSuffix(q, "; COMMIT") {
 				t.Fatalf("the question to the database: %q", q)
 			}
 			rcs := receipts(t, path)
@@ -142,7 +140,8 @@ func TestCutOffActionGetsItsOutcomeFromTheDatabase(t *testing.T) {
 // TestCutOffActionIsLeftWhenTheDatabaseCannotTell — по номеру транзакции
 // исход не выяснить ни сейчас, ни потом: база перезапускалась с намерения
 // (поднятая из копии или после падения, она могла отдать номер другой
-// транзакции), сменила линию времени или транзакции не знает. Исхода нет —
+// транзакции), сменила линию времени, такого номера ещё не давала
+// («in the future», 22023) или статус транзакции уже не хранит. Исхода нет —
 // его проверяет человек: WARN в журнале сервера, а следующие действия базу о
 // нём не спрашивают (mcpcore.ErrCannotTell). Settle при запуске — без ошибки.
 func TestCutOffActionIsLeftWhenTheDatabaseCannotTell(t *testing.T) {
@@ -150,11 +149,14 @@ func TestCutOffActionIsLeftWhenTheDatabaseCannotTell(t *testing.T) {
 		name              string
 		status            *string
 		started, timeline string
+		fail              error // ответ базы на вопрос — ошибка
 		want              string
 	}{
-		{"started again", strp("committed"), "1795400000000001", fakeTimeline, "the database was started again since the action"},
-		{"another timeline", strp("committed"), fakeStarted, "4", "the database writes timeline 4, and the action was on timeline 3"},
-		{"unknown", nil, fakeStarted, fakeTimeline, "its transaction 751 is unknown to the database"},
+		{"started again", strp("committed"), "1795400000000001", fakeTimeline, nil, "the database was started again since the action"},
+		{"another timeline", strp("committed"), fakeStarted, "4", nil, "the database writes timeline 4, and the action was on timeline 3"},
+		{"too old", nil, fakeStarted, fakeTimeline, nil, "its transaction 751 is too old"},
+		{"never given", nil, "", "", &pgwire.PgError{Severity: "ERROR", Code: "22023", Message: "transaction ID 751 is in the future"},
+			"the database has not given the transaction id 751 yet"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var logs bytes.Buffer
@@ -163,6 +165,9 @@ func TestCutOffActionIsLeftWhenTheDatabaseCannotTell(t *testing.T) {
 			s := loggedServer(t, db, path, &logs)
 			cut(t, s, db)
 			db.answers = xactStatus(c.status, c.started, c.timeline)
+			if c.fail != nil {
+				db.answers, db.fail = nil, map[string]error{"pg_xact_status": c.fail}
+			}
 			for range 2 {
 				if out, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'y' WHERE id = 1"}`); isErr {
 					t.Fatal(out)

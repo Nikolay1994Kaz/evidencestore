@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
 // settledBy — пометка settled у исхода, выясненного по базе.
@@ -25,9 +27,10 @@ const settledBy = "by the status of its transaction in PostgreSQL, after the act
 // называет ту же транзакцию, только пока база не перезапускалась и не
 // сменила линию времени с намерения: поднятая из копии или после падения,
 // она могла отдать его другой транзакции. Тогда, как и без запуска базы в
-// намерении и у транзакции, которой база не знает, исход не выяснится и
-// потом (mcpcore.ErrCannotTell): намерение остаётся без исхода, его
-// проверяет человек. Транзакция ещё идёт (база не заметила, что соединение
+// намерении, у номера, которого база ещё не давала, и у транзакции, чей
+// статус она уже не хранит, исход не выяснится и потом
+// (mcpcore.ErrCannotTell): намерение остаётся без исхода, его проверяет
+// человек. Транзакция ещё идёт (база не заметила, что соединение
 // оборвалось) — ошибка: спросит следующее действие. Намерение не этой базы
 // (ссылается на другой источник: файл квитанций общий) — nil.
 func (s *Server) Fate(ctx context.Context, e mcpcore.Entry) (mcpcore.Body, error) {
@@ -51,19 +54,24 @@ func (s *Server) Fate(ctx context.Context, e mcpcore.Entry) (mcpcore.Body, error
 	// Свой запрос сервера — в своей транзакции и со своими настройками (own:
 	// search_path — только pg_catalog): сеанс после прошлого вызова и
 	// умолчания роли мог настроить агент, а подменённая функция сказала бы
-	// за базу «зафиксировано» (P-242). Номер, которого база ещё не давала
-	// (намерение не её истории), — не ошибка базы «in the future», а NULL:
-	// такой транзакции она не знает.
+	// за базу «зафиксировано» (P-242).
 	if err := s.fresh(); err != nil {
 		return nil, fmt.Errorf("the status of its transaction %s: %w", rc.XID, err)
 	}
 	q := append([]string{"BEGIN"}, s.ownSettings()...)
-	q = append(q, "SELECT CASE WHEN '"+xid8+"'::xid8 < pg_snapshot_xmax(pg_current_snapshot()) THEN pg_xact_status('"+xid8+"'::xid8)::text END, "+
-		pgundo.StartedSQL+", "+pgundo.TimelineSQL, "COMMIT")
+	q = append(q, "SELECT pg_xact_status('"+xid8+"'::xid8)::text, "+pgundo.StartedSQL+", "+pgundo.TimelineSQL, "COMMIT")
 	res, err := s.run(strings.Join(q, "; "))
 	if err != nil {
 		if s.db != nil {
 			s.run("ROLLBACK")
+		}
+		// «transaction ID … is in the future» (22023): такого номера база ещё
+		// не давала — намерение не её истории. Граница — следующий номер
+		// базы, а не xmax снимка: тот ниже идущей транзакции, пока ни одна
+		// позже неё не кончилась, и идущая сошла бы за неизвестную (P-625).
+		var pg *pgwire.PgError
+		if errors.As(err, &pg) && pg.Code == "22023" {
+			return nil, fmt.Errorf("the database has not given the transaction id %s yet: it was put back from a copy older than the action, or the intent is not of its history; %w", xid8, mcpcore.ErrCannotTell)
 		}
 		return nil, fmt.Errorf("the status of its transaction %s: %w", rc.XID, err)
 	}
@@ -85,7 +93,7 @@ func (s *Server) Fate(ctx context.Context, e mcpcore.Entry) (mcpcore.Body, error
 			tl, rc.DBTimeline, rc.XID, mcpcore.ErrCannotTell)
 	}
 	if row[0] == nil {
-		return nil, fmt.Errorf("its transaction %s is unknown to the database (too old for its status to be kept, or never given); %w", rc.XID, mcpcore.ErrCannotTell)
+		return nil, fmt.Errorf("its transaction %s is too old: the database no longer keeps its status; %w", rc.XID, mcpcore.ErrCannotTell)
 	}
 	switch status := *row[0]; status {
 	case "committed":
