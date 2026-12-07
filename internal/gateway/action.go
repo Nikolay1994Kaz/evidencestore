@@ -28,6 +28,11 @@ type Action struct {
 	// нет; без квитанции исхода (сервер упал между ними) так и остаётся.
 	Outcome string `json:"outcome"`
 	Rows    int    `json:"rows,omitempty"` // изменений строк (считается, когда задан предел)
+	// RowsUnknown — исход известен, а сколько строк изменилось — нет: сервер
+	// остановился посреди действия, и исход выяснен по системе, которая счёта
+	// не держит (PostgreSQL по статусу транзакции, mcpcore.Settle). В счёте
+	// окна — худший случай, как у намерения без исхода.
+	RowsUnknown bool `json:"rows_unknown,omitempty"`
 	// Cause — почему действие остановлено сервером: row-limit, window-rows,
 	// rate (отказы), timeout, unknown, cancelled, role и причины системы.
 	Cause string `json:"cause,omitempty"`

@@ -1,0 +1,53 @@
+{
+ "packages": [
+  "./internal/mcpcore/",
+  "./internal/mcpcore/coretest/",
+  "./internal/mcp1c/"
+ ],
+ "run": "^Test(Settle|APanic|RowsUnknown)",
+ "note": "Исходы действий, оборвавшихся без квитанции исхода (DECISIONS п. 77; P-604): обход намерений агента в ядре (mcpcore.Settle), отметка settled и её снятие паникой и незаписанной квитанцией, откат — тоже действие, вызовы-не-действия не спрашиваются, исход только committed/failed того же действия; rows_unknown в счёте окна худшим случаем.",
+ "mutations": [
+  {
+   "name": "S1 паника не снимает отметку settled — оборванное посреди действие не выясняется",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\tc.settled.Store(false)\n\treturn reply(req.ID, nil, &rpcError{Code: -32603",
+   "new": "\treturn reply(req.ID, nil, &rpcError{Code: -32603"
+  },
+  {
+   "name": "S2 незаписанная квитанция исхода не снимает отметку settled",
+   "file": "internal/mcpcore/act.go",
+   "old": "\t\tc.settled.Store(false)\n\t\tc.log.Error(\"receipt not written\"",
+   "new": "\t\tc.log.Error(\"receipt not written\""
+  },
+  {
+   "name": "S3 откат (шаг undo) не выясняется",
+   "file": "internal/mcpcore/settle.go",
+   "old": "case (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool):",
+   "new": "case e.Step == alert.StepIntent && slices.Contains(tools, e.Tool):"
+  },
+  {
+   "name": "S4 выясняются и вызовы — не действия",
+   "file": "internal/mcpcore/settle.go",
+   "old": "case (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool):",
+   "new": "case e.Step == alert.StepIntent || e.Step == alert.StepUndo:"
+  },
+  {
+   "name": "S5 исход не того действия или не committed/failed принимается",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\t\tif a.ActionID != id || (a.Outcome != \"committed\" && a.Outcome != \"failed\") {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "S6 система не ответила — а отметка settled ставится, ошибка теряется",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\tif len(errs) > 0 {\n\t\treturn done, errors.Join(errs...)\n\t}",
+   "new": "\tif len(errs) > 0 && false {\n\t\treturn done, errors.Join(errs...)\n\t}"
+  },
+  {
+   "name": "S7 rows_unknown в счёте окна — как ноль",
+   "file": "internal/mcpcore/ledger.go",
+   "old": "\t\t\tit.rows = max(rc.Rows, l.worst)",
+   "new": "\t\t\tit.rows = rc.Rows"
+  }
+ ]
+}

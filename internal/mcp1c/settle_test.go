@@ -258,3 +258,27 @@ func TestSettleBusy(t *testing.T) {
 		t.Fatalf("receipts: %s", bodies(rs))
 	}
 }
+
+// TestSettleWaitsForTheServersUser — пользователь 1С сервера не только его
+// (администратор) или журнал базы не годен: исходы оборванных действий не
+// выясняются — fence с ним не идёт, как и действия; годен снова — выясняются.
+func TestSettleWaitsForTheServersUser(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, Config{})
+	intent(t, e.s, "cut", gateway.Ref{Source: "1c", Subject: "cut"})
+	e.f.mu.Lock()
+	e.f.admin = true
+	e.f.mu.Unlock()
+	if n, err := New(e.s.cfg, nil).Settle(ctx); err == nil || n != 0 || !strings.Contains(err.Error(), "administrative rights") {
+		t.Fatalf("settled %d with a shared user: %v", n, err)
+	}
+	if f := e.f.fences(); len(f) != 0 {
+		t.Fatalf("fenced %v with a shared user", f)
+	}
+	e.f.mu.Lock()
+	e.f.admin = false
+	e.f.mu.Unlock()
+	if n, err := New(e.s.cfg, nil).Settle(ctx); err != nil || n != 1 {
+		t.Fatalf("settled %d: %v", n, err)
+	}
+}

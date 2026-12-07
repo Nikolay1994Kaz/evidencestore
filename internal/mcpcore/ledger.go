@@ -402,6 +402,11 @@ func (l *ledger) count(rc gateway.Action, at time.Time) (spent, bool) {
 	it := spent{at: at}
 	if rc.Outcome == "committed" || rc.Outcome == "unknown" {
 		it.rows = rc.Rows
+		if rc.RowsUnknown {
+			// Счёт строк потерян вместе с сервером (Settle): худший случай,
+			// как у намерения без исхода.
+			it.rows = max(rc.Rows, l.worst)
+		}
 	}
 	return it, true
 }

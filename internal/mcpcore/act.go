@@ -198,6 +198,7 @@ func (st *Step) NotStarted(err error) error {
 //     failed, пока функция не скажет иного;
 //  2. замок действий агента; не взят — «did not run», квитанции нет;
 //  3. клиент отказался, пока ждали, — «did not run», квитанции нет;
+//     исходы прежних оборвавшихся действий агента — у системы (Settle);
 //  4. время — после замка: частота считается по нему;
 //  5. предел частоты: отказ refused/rate, тревога людям не чаще раза в
 //     минуту (alerted);
@@ -221,6 +222,20 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 		// Клиент отказался, пока вызов ждал замка: действия не было, и
 		// квитанции тоже.
 		return &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageStopped, Err: err}
+	}
+	// Действия агента, оборвавшиеся посреди (сервер убит, паника, квитанция
+	// исхода не записалась), — их исходы у системы, раньше этого: пока
+	// исхода нет, они в счёте окна худшим случаем. Не вышло — действие идёт,
+	// следующее спросит снова.
+	if !c.settled.Load() {
+		sctx := ctx
+		if sctx == nil {
+			sctx = context.Background()
+		}
+		if _, err := c.settle(context.WithoutCancel(sctx)); err != nil {
+			c.log.Warn("the outcomes of actions cut off in the middle could not be settled: they count toward the window as the worst case, and the next action tries again",
+				"err", err)
+		}
 	}
 	// Время — после замка: частота считается по нему. Раньше оно ставилось до
 	// ожидания, а ждать можно дольше минуты (до времени действия и lockWait),
@@ -246,7 +261,10 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 		a.Cause = CauseNoIntent
 	}
 	if werr := c.Keep(b); werr != nil {
-		// Действие без квитанции — дыра в учёте: о ней должен узнать и агент, и оператор.
+		// Действие без квитанции — дыра в учёте: о ней должен узнать и агент, и
+		// оператор. Намерение осталось без исхода: следующее действие спросит
+		// систему, чем это кончилось (Settle).
+		c.settled.Store(false)
 		c.log.Error("receipt not written", "action", a.ActionID, "outcome", a.Outcome, "err", werr)
 		return &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Cause: a.Cause, Stage: stage, Err: err, Lost: werr}
 	}

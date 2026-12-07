@@ -189,6 +189,9 @@ func (c *Core) failed(req request, p any) []byte {
 	c.log.Error("a call failed inside the server: it is answered with an error, the connection to the system is closed, and the server goes on",
 		"method", req.Method, "tool", call.Name, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
 	c.adapter.Close()
+	// Если это было действие, его намерение — без исхода: следующее действие
+	// агента сначала спросит систему, чем оно кончилось (settle.go).
+	c.settled.Store(false)
 	return reply(req.ID, nil, &rpcError{Code: -32603, Message: ErrInternal.Error() +
 		". If it was an action, its outcome is not known yet: do not repeat it; ask a person to check it"})
 }
