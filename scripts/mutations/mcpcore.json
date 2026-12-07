@@ -149,6 +149,30 @@
    "file": "internal/mcpserver/limits.go",
    "old": "\tdefer func() {\n\t\tif !closed {\n\t\t\tclose(answered)\n\t\t}\n\t}()",
    "new": "\tdefer func() {\n\t\tif !closed {\n\t\t\t_ = answered\n\t\t}\n\t}()"
+  },
+  {
+   "name": "A25 второе намерение того же действия — ещё одно действие в счёте окна (R1-1 захода 08.12)",
+   "file": "internal/mcpcore/ledger.go",
+   "old": " && !l.again(items, rc.ActionID, hash) && !l.again(l.items, rc.ActionID, hash) {",
+   "new": " {"
+  },
+  {
+   "name": "A26 исход не переносит хэши прочих намерений действия: копия второго намерения — новое действие",
+   "file": "internal/mcpcore/ledger.go",
+   "old": "it.intent, it.more = items[i].hash, items[i].more",
+   "new": "it.intent = items[i].hash"
+  },
+  {
+   "name": "A27 копия по хэшу прочих намерений не узнаётся",
+   "file": "internal/mcpcore/ledger.go",
+   "old": "return it.hash == hash || it.intent == hash || slices.Contains(it.more, hash)",
+   "new": "return it.hash == hash || it.intent == hash"
+  },
+  {
+   "name": "A28 второе намерение запомнено, но в счёт идёт снова",
+   "file": "internal/mcpcore/ledger.go",
+   "old": "\t\t\titems[i].more = append(items[i].more, hash)\n\t\t\treturn true",
+   "new": "\t\t\titems[i].more = append(items[i].more, hash)\n\t\t\treturn false"
   }
  ]
 }

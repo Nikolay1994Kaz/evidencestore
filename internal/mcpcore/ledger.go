@@ -54,6 +54,10 @@ type spent struct {
 	// hash — квитанции, по которой оно в счёте, intent — его намерения:
 	// копия той же строки, дописанная без ключа, второй раз не считается.
 	hash, intent string
+	// more — ещё намерения того же действия: откат, повторённый в порядке
+	// внешних ключей, пишет намерение на каждую попытку, а действие одно
+	// (R1-1 захода 08.12). Их копии тоже не считаются.
+	more []string
 }
 
 // ledger — расход агента за последнее время по файлу квитанций. Файл читается
@@ -343,8 +347,11 @@ func (l *ledger) take(line []byte, now time.Time, items []spent) (_ []spent, wri
 	}
 	if step != alert.StepOutcome {
 		// Намерение: действие пошло в базу. Исхода может не быть никогда —
-		// тогда оно в счёте с худшим случаем (T-8, R2-4).
-		if rc.Agent == l.agent && slices.Contains(l.tools, rc.Tool) {
+		// тогда оно в счёте с худшим случаем (T-8, R2-4). Ещё одно намерение
+		// того же действия без исхода (откат повторён в порядке внешних
+		// ключей) — то же действие: в счёте одно, а не первая попытка
+		// худшим случаем до конца окна (R1-1 захода 08.12).
+		if rc.Agent == l.agent && slices.Contains(l.tools, rc.Tool) && !l.again(items, rc.ActionID, hash) && !l.again(l.items, rc.ActionID, hash) {
 			items = append(items, spent{at: at, rows: l.worst, action: rc.ActionID, pending: true, hash: hash})
 		}
 		return items, e.Written
@@ -376,7 +383,7 @@ func (l *ledger) add(line []byte, now time.Time) {
 // known — квитанция hash уже в счёте (в items или в l.items).
 func (l *ledger) known(items []spent, hash string) bool {
 	has := func(list []spent) bool {
-		return slices.ContainsFunc(list, func(it spent) bool { return it.hash == hash || it.intent == hash })
+		return slices.ContainsFunc(list, func(it spent) bool { return it.hash == hash || it.intent == hash || slices.Contains(it.more, hash) })
 	}
 	return has(items) || has(l.items)
 }
@@ -386,8 +393,20 @@ func (l *ledger) known(items []spent, hash string) bool {
 func (l *ledger) settle(items []spent, it spent) bool {
 	for i := len(items) - 1; i >= 0; i-- {
 		if items[i].pending && items[i].action == it.action {
-			it.intent = items[i].hash
+			it.intent, it.more = items[i].hash, items[i].more
 			items[i] = it
+			return true
+		}
+	}
+	return false
+}
+
+// again — намерение hash действия action, у которого в items уже есть
+// намерение без исхода: хэш — к тому, нового в счёте нет.
+func (l *ledger) again(items []spent, action, hash string) bool {
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].pending && items[i].action == action {
+			items[i].more = append(items[i].more, hash)
 			return true
 		}
 	}
