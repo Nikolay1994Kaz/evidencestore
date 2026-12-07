@@ -248,11 +248,12 @@ checkpoints-conflict.jsonl  головы, которые прежнюю не п�
 ```
 go build ./... && go vet ./... && go test -race ./...     # гейт (его же гоняет GitHub Actions на пуш в master, на тег и на PR)
 scripts/release.sh dist                                   # бинарники релиза и SHA256SUMS (на тег v* — в Actions)
-python3 scripts/mutate.py keyring|evlog|tsa|store|edge|auditchain|gateway|config|ship|cosign|seal|tsarevoke|receipt|pgreceipts|pgreview|pgreview2|pgreview3|pgha   # мутации: каждая поломка должна уронить тест
-                                                          # (33 мутации edge, store, receipt, pgreceipts, pgreview, pgreview2 устарели после переделок: набор с ними останавливается и называет их)
+python3 scripts/mutate.py <набор> [мутации]               # мутации: каждая поломка должна уронить тест; 36 наборов в scripts/mutations/ (1 980 мутаций)
+                                                          # (устаревших на 08.12 нет; устаревшие набор называет все сразу, до прогона, P-398)
 PGINPUT_TEST_DSN="host=… port=… dbname=…" go test ./internal/pginput -run Live -v   # вход postgres и откат на живой базе (14+, wal_level=logical)
+PGINPUT_CRASH_DSN="host=… port=… dbname=…" go test ./internal/pginput -run TestLiveFenceAfterACrash -v   # забор номера (п. 79): убивает процесс базы — свой кластер, от root или её владельца
 experiments/pg-undo/run.sh                                # сквозной сценарий Postgres-пути; WINDOW=1 — ещё пакет по окну и по сделке
-docker compose up -d                                      # проба на одной машине (compose.yaml, Dockerfile, deploy/docker): в Docker не прогнана
+docker compose up -d                                      # проба на одной машине (compose.yaml, Dockerfile, deploy/docker): прогнана 24.11 (PostgreSQL 17); в CI — scripts/docker-check-pg.sh
 PIPELOCK_BIN=$(which pipelock) scripts/demo-pipelock.sh  # демо с настоящим Pipelock
 scripts/demo.sh                                           # демо на бинарниках, без интернета
 scripts/demo-intruder.sh                                  # взломщик почистил auth.log: удалённые строки — из хранилища
