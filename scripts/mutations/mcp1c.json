@@ -530,8 +530,8 @@
   {
    "name": "T8 ссылки намерения не читаются из квитанции",
    "file": "internal/mcpcore/receipts.go",
-   "old": "e.Step, e.Refs, e.Body = rc.Step, rc.Refs, rc.Body",
-   "new": "e.Step, e.Refs, e.Body = rc.Step, nil, rc.Body"
+   "old": "e.Step, e.Refs, e.Body, e.Written = rc.Step, rc.Refs, rc.Body, rc.Time",
+   "new": "e.Step, e.Refs, e.Body, e.Written = rc.Step, nil, rc.Body, rc.Time"
   },
   {
    "name": "T9 Fate без сверки пользователя 1С — fence идёт и с чужим пользователем",

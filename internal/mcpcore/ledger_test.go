@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -213,4 +214,100 @@ func TestParallelSessionsKeepTheRateLimit(t *testing.T) {
 		t.Fatalf("after the lock is free: %v", err)
 	}
 	u()
+}
+
+// TestALateOutcomeDoesNotCutTheWindowShort — исход, выясненный позже
+// (Settle), несёт время действия — его намерения, а лёг в конец файла.
+// Покрыто ли окно, решает время записи квитанции, а не действия: новый сеанс
+// читает хвост до начала окна и считает все действия в нём. Копия старой
+// строки, дописанная в конец без ключа, — не по порядку файла: окна она не
+// покрывает (P-627).
+func TestALateOutcomeDoesNotCutTheWindowShort(t *testing.T) {
+	now := time.Now().UTC()
+	lim := Limits{RowLimit: 10, WindowRows: 1_000_000, Window: time.Hour}
+	for _, tail := range []string{"a late outcome", "a copied old line"} {
+		t.Run(tail, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "receipts.jsonl")
+			signer, _ := gateway.NewSigner(testKey, "esmcp", nil)
+			var buf bytes.Buffer
+			old := signedLine(t, signer, sqlBody{Action: gateway.Action{ActionID: "old-1", Time: now.Add(-3 * time.Hour).Format(time.RFC3339Nano),
+				Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: 1}, SQL: "UPDATE t"})
+			buf.Write(old)
+			big := strings.Repeat("x", 2000)
+			for i := range 200 { // квитанций окна — больше 256 КиБ: хвост читается не весь
+				buf.Write(signedLine(t, signer, sqlBody{Action: gateway.Action{ActionID: fmt.Sprintf("w-%03d", i),
+					Time: now.Add(-50 * time.Minute).Add(time.Duration(i) * 10 * time.Second).Format(time.RFC3339Nano),
+					Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: 1}, SQL: big}))
+			}
+			switch tail {
+			case "a late outcome":
+				// Исход действия, оборванного три часа назад: время в теле — его, записан сейчас.
+				line, err := signer.Sign(gateway.Draft{Time: now, Action: "late-1", Step: alert.StepOutcome, Body: BodyOf(sqlBody{Action: gateway.Action{ActionID: "late-1",
+					Time: now.Add(-3 * time.Hour).Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "failed"}, SQL: "UPDATE t"}, nil)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				buf.Write(append(line, '\n'))
+			case "a copied old line":
+				buf.Write(old)
+			}
+			if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, rows, _, err := coreOn(t, path, lim).Usage(now, ""); err != nil || rows != 200 {
+				t.Fatalf("rows in the window seen by a new session: %d, want 200 (%v)", rows, err)
+			}
+		})
+	}
+}
+
+// TestALateOutcomeFirstInTheTail — поздний исход (время действия — его
+// намерения) оказался первой целой строкой хвоста, который читает новый
+// сеанс: раньше него в хвосте ничего нет, и порядок строк его не выдаёт.
+// Окно он не покрывает только потому, что записан сейчас (P-627).
+func TestALateOutcomeFirstInTheTail(t *testing.T) {
+	now := time.Now().UTC()
+	lim := Limits{RowLimit: 10, WindowRows: 1_000_000, Window: time.Hour}
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	signer, _ := gateway.NewSigner(testKey, "esmcp", nil)
+	n := 0
+	window := func() []byte {
+		n++
+		return signedLine(t, signer, sqlBody{Action: gateway.Action{ActionID: fmt.Sprintf("w-%03d", n),
+			Time: now.Add(-50 * time.Minute).Add(time.Duration(n) * 5 * time.Second).Format(time.RFC3339Nano),
+			Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: 1}, SQL: strings.Repeat("x", 2000)})
+	}
+	var head, tail bytes.Buffer
+	for range 150 {
+		head.Write(window())
+	}
+	// Записан сразу после 150-го действия окна; время в теле — намерения,
+	// три часа назад.
+	late, err := signer.Sign(gateway.Draft{Time: now.Add(-50*time.Minute + 150*5*time.Second + 2*time.Second), Action: "late-1", Step: alert.StepOutcome, Body: BodyOf(sqlBody{Action: gateway.Action{ActionID: "late-1",
+		Time: now.Add(-3 * time.Hour).Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "failed"}, SQL: "UPDATE t"}, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	late = append(late, '\n')
+	// После позднего исхода — строки окна, пока хвост в 256 КиБ начинается
+	// посреди строки перед ним.
+	const chunk = 256 << 10
+	for {
+		next := window()
+		if len(late)+tail.Len()+len(next) >= chunk {
+			break
+		}
+		tail.Write(next)
+	}
+	if gap := chunk - len(late) - tail.Len(); gap <= 0 || gap >= len(window()) {
+		t.Fatalf("the tail of %d bytes does not start inside the line before the late outcome (gap %d)", chunk, gap)
+	}
+	data := append(append(head.Bytes(), late...), tail.Bytes()...)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := 150 + bytes.Count(tail.Bytes(), []byte("\n"))
+	if _, rows, _, err := coreOn(t, path, lim).Usage(now, ""); err != nil || rows != want {
+		t.Fatalf("rows in the window seen by a new session: %d, want %d (%v)", rows, want, err)
+	}
 }
