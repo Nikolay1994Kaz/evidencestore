@@ -36,6 +36,18 @@ type fakeDB struct {
 	roleCheck func(sql string) ([]pgwire.Result, error)
 	// keeps — пределы ответа, с которыми сервер исполнял пачки (Pipeline).
 	keeps [][]pgwire.Keep
+	// fence — свой ответ на забор номера транзакции (pgundo.Fence); nil —
+	// забор стоит, номер его транзакции больше любого в тестах. fences —
+	// сколько заборов было.
+	fence  func(sql string) ([]pgwire.Result, error)
+	fences int
+}
+
+// fenceAnswer — ответ базы на забор: его транзакция — номер f.
+func fenceAnswer(f string) []pgwire.Result {
+	lsn := "0/1000000"
+	return []pgwire.Result{{Tag: "BEGIN"}, {Tag: "SET"}, {Columns: []string{"pg_current_xact_id", "pg_logical_emit_message"},
+		Rows: [][]*string{{&f, &lsn}}, Tag: "SELECT 1"}, {Tag: "COMMIT"}}
 }
 
 func (d *fakeDB) Query(sql string) ([]pgwire.Result, error) {
@@ -49,6 +61,15 @@ func (d *fakeDB) Query(sql string) ([]pgwire.Result, error) {
 		me, no, v := "esmcp_bot", "false", "140000"
 		return []pgwire.Result{{Tag: "BEGIN"}, {Tag: "SET"}, {Columns: []string{"current_user", "rolsuper", "members", "rights", "version"},
 			Rows: [][]*string{{&me, &no, nil, nil, &v}}, Tag: "SELECT 1"}, {Tag: "COMMIT"}}, nil
+	}
+	// Забор номера транзакции (pgundo.Fence) идёт вторым соединением сервера:
+	// в журнал запросов и в состояние транзакции первого он не пишется.
+	if strings.Contains(sql, pgundo.FenceMark) {
+		d.fences++
+		if d.fence != nil {
+			return d.fence(sql)
+		}
+		return fenceAnswer("9000000000000000000"), nil
 	}
 	d.log = append(d.log, sql)
 	res, err := d.answer(sql)
@@ -367,6 +388,7 @@ func TestBrokenConnectionIsReopened(t *testing.T) {
 	db := &fakeDB{fail: map[string]error{"BEGIN": errors.New("broken pipe")}}
 	dials := 0
 	s := New(Config{Agent: "a", Dial: func(map[string]string) (DB, error) { dials++; return db, nil }}, nil)
+	s.fdb = &fakeDB{} // второе соединение (забор номера) открыто: счёт — соединениям действий
 	s.execute([]string{"UPDATE t SET a = 1"}, "")
 	db.fail = nil
 	if _, err := s.execute([]string{"UPDATE t SET a = 1"}, ""); err != nil || dials != 2 {

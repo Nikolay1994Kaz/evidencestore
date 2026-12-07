@@ -112,6 +112,7 @@ func TestEveryCallStartsWithACleanSession(t *testing.T) {
 	db.fail = nil
 	db.log = nil
 	s.cfg.Dial = func(map[string]string) (DB, error) { return nil, errors.New("must not dial") }
+	s.fdb = &fakeDB{} // второе соединение (забор номера) открыто: не открыть — соединение действий
 	if text, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'x' WHERE id = 1"}`); isErr || db.log[0] != "DISCARD ALL" {
 		t.Fatalf("%v %s %q", isErr, text, db.log)
 	}

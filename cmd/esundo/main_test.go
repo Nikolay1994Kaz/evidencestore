@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgtap"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
 // Причина агента с переводом строки и ESC-последовательностью не дописывает
@@ -93,12 +97,17 @@ func TestUndoIntentIsASignedReceipt(t *testing.T) {
 	}
 	cfg := &Config{Receipts: filepath.Join(dir, "undo-receipts.jsonl"), Gateway: "esundo", PGSource: "shop"}
 	p := &pgundo.Plan{XID: 751, Action: &pgtap.Intent{ID: "a-1", Gateway: "esmcp"}, OK: []int{1, 2}}
-	intent := undoIntent(cfg, key, p, "undo-751-x", "nikolay", "wrong rows")
+	fence := &fenceDB{cfg: cfg}
+	intent := undoIntent(cfg, key, p, "undo-751-x", "nikolay", "wrong rows", fence)
 	if err := intent("900", "4294968196", "1795400000000000", "3"); err != nil {
 		t.Fatal(err)
 	}
 	if err := intent("901", "4294968197", "1795400000000000", "3"); err != nil {
 		t.Fatal(err)
+	}
+	// Забор номера — у каждой попытки и до её квитанции (P-626).
+	if !slices.Equal(fence.before, []int{0, 1}) {
+		t.Fatalf("fences before receipts %v", fence.before)
 	}
 	data, _ := os.ReadFile(cfg.Receipts)
 	lines := bytes.Split(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
@@ -124,5 +133,51 @@ func TestUndoIntentIsASignedReceipt(t *testing.T) {
 		if v := tracker.Check(l, time.Time{}); !v.Clean() {
 			t.Fatalf("receipt %d in the chain: %+v", i+1, v)
 		}
+	}
+}
+
+// fenceDB — второе соединение esundo для забора номера отката
+// (pgundo.Fence): отвечает номером больше номера отката (или ошибкой err) и
+// помнит, сколько квитанций было в файле к каждому забору.
+type fenceDB struct {
+	cfg    *Config
+	err    error
+	before []int
+}
+
+func (f *fenceDB) Query(sql string) ([]pgwire.Result, error) {
+	data, _ := os.ReadFile(f.cfg.Receipts)
+	f.before = append(f.before, bytes.Count(data, []byte("\n")))
+	if f.err != nil {
+		return nil, f.err
+	}
+	if !strings.Contains(sql, pgundo.FenceMark) || !strings.Contains(sql, "synchronous_commit = local") {
+		return nil, fmt.Errorf("not a fence: %s", sql)
+	}
+	v, lsn := "9000000000000000000", "0/1"
+	return []pgwire.Result{{Tag: "BEGIN"}, {Tag: "SET"}, {Columns: []string{"f", "lsn"}, Rows: [][]*string{{&v, &lsn}}, Tag: "SELECT 1"}, {Tag: "COMMIT"}}, nil
+}
+
+// Забор номера не вышел (второе соединение отказало) — квитанции отката нет:
+// откат не идёт (P-626).
+func TestUndoIntentWithoutItsFenceIsNotWritten(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "esundo.key")
+	if _, err := gateway.GenerateKey(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	key, err := gateway.LoadKey(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{Receipts: filepath.Join(dir, "undo-receipts.jsonl"), Gateway: "esundo", PGSource: "shop"}
+	p := &pgundo.Plan{XID: 751, OK: []int{1}}
+	fence := &fenceDB{cfg: cfg, err: errors.New("too many connections")}
+	err = undoIntent(cfg, key, p, "undo-751-x", "nikolay", "wrong rows", fence)("900", "4294968196", "1795400000000000", "3")
+	if !errors.Is(err, pgundo.ErrFence) || !strings.Contains(err.Error(), "too many connections") {
+		t.Fatalf("%v", err)
+	}
+	if data, _ := os.ReadFile(cfg.Receipts); len(data) != 0 {
+		t.Fatalf("a receipt without its fence: %s", data)
 	}
 }

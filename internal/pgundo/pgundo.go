@@ -857,6 +857,8 @@ type Difference struct {
 // транзакцией отката (xid — 32 бита, как в журнале базы; xid8 — с эпохой)
 // раньше её COMMIT (DECISIONS, п. 42). По ней сборщик берёт откат целиком.
 // Ошибка — откат не идёт: без квитанции он лёг бы отпечатком, не действием.
+// До квитанции шлюз ставит забор номера отката (Fence): без него после
+// падения базы номер мог достаться чужой транзакции (P-626).
 //
 // started и timeline — отметки базы из транзакции отката (StartedSQL,
 // TimelineSQL): шлюз кладёт их в намерение (db_started, db_timeline).
@@ -951,6 +953,10 @@ func (p *Plan) apply(db DB, intent IntentFunc, groups []group, order string) (_ 
 	}
 	// Квитанция — до изменений: сборщик решает по ней на Begin транзакции.
 	if err := intent(out.XID, xid8, started, timeline); err != nil {
+		if errors.Is(err, ErrFence) {
+			// Забор номера (Fence) — до квитанции: её и не писали.
+			return nil, fmt.Errorf("the undo did not run: %w", err)
+		}
 		return nil, fmt.Errorf("the undo's receipt could not be written, so the undo did not run: %w", err)
 	}
 	// Счёт до шагов: статистика сеанса держит и не сброшенные прошлые

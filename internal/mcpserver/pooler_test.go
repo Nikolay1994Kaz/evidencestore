@@ -21,11 +21,18 @@ func TestPoolerKeepsTheSessionInsideTheTransaction(t *testing.T) {
 	s.cfg.StatementTimeout, s.cfg.LockTimeout = 60e9, 10e9
 	var params []map[string]string
 	s.cfg.Dial = func(p map[string]string) (DB, error) { params = append(params, p); return db, nil }
+	var fence string
+	db.fence = func(sql string) ([]pgwire.Result, error) { fence = sql; return fenceAnswer("9000000000000000000"), nil }
 	if text, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'x' WHERE id = 6"}`); isErr {
 		t.Fatal(text)
 	}
-	if len(params) != 1 || params[0] != nil {
+	// Два соединения — действия и забора номера (P-626), и ни у одного нет
+	// параметров входа; забор — тоже транзакция пула со своей чисткой.
+	if len(params) != 2 || params[0] != nil || params[1] != nil {
 		t.Fatalf("login parameters through a pooler: %v", params)
+	}
+	if !strings.HasPrefix(fence, "BEGIN READ WRITE; SET SESSION AUTHORIZATION DEFAULT; RESET ALL;") || !strings.Contains(fence, "SET LOCAL application_name = 'esmcp/support-bot'") {
+		t.Fatalf("the fence through a pooler: %s", fence)
 	}
 	if slices.Contains(db.log, "DISCARD ALL") || db.log[0] != "BEGIN" {
 		t.Fatalf("%q", db.log)

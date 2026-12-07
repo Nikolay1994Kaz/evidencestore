@@ -196,7 +196,7 @@
   {
    "name": "H32 у PostgreSQL соединения всегда нет: дверь не закрывает простоявшее соединение с базой",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "func (s *Server) Idle() bool { return s.db == nil }",
+   "old": "func (s *Server) Idle() bool { return s.db == nil && s.fdb == nil }",
    "new": "func (s *Server) Idle() bool { return true }"
   }
  ]

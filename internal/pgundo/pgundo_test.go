@@ -358,6 +358,14 @@ func TestCheckAndApply(t *testing.T) {
 		db.log[len(db.log)-1] != "ROLLBACK" || strings.Contains(strings.Join(db.log, "\n"), "INSERT") {
 		t.Fatalf("%v %q", err, db.log)
 	}
+	// Забор номера отката не вышел (Fence, P-626) — отката нет, и сказано так,
+	// а не «квитанция не записалась»: до квитанции дело не дошло.
+	db.log = nil
+	fenced := &intents{err: fmt.Errorf("%w: too many connections", ErrFence)}
+	if _, err := p.Apply(db, fenced.intent); err == nil || !strings.HasPrefix(err.Error(), "the undo did not run: the transaction id could not be fenced") ||
+		strings.Contains(err.Error(), "receipt could not be written") || db.log[len(db.log)-1] != "ROLLBACK" || strings.Contains(strings.Join(db.log, "\n"), "INSERT") {
+		t.Fatalf("%v %q", err, db.log)
+	}
 	if _, err := p.Apply(db, nil); err == nil || !strings.Contains(err.Error(), "gateway's intent") {
 		t.Fatalf("without an intent: %v", err)
 	}
