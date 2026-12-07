@@ -165,9 +165,12 @@ func TestIntentGoesBeforeTheAgentsSQL(t *testing.T) {
 
 // contractDB — поддельная база под договором ядра (mcpcore/coretest): пачка
 // с SQL агента — изменение в подставной системе, COMMIT — её фиксация.
+// status — чем кончилась последняя транзакция: о ней спрашивает выяснение
+// исхода действия без квитанции исхода (Fate, pg_xact_status).
 type contractDB struct {
 	*fakeDB
-	sys *coretest.System
+	sys    *coretest.System
+	status string
 }
 
 func (d *contractDB) Pipeline(sqls []string, keep []pgwire.Keep) ([]pgwire.Result, error) {
@@ -184,10 +187,19 @@ func (d *contractDB) Pipeline(sqls []string, keep []pgwire.Keep) ([]pgwire.Resul
 }
 
 func (d *contractDB) Query(sql string) ([]pgwire.Result, error) {
-	if sql == "COMMIT" {
+	switch {
+	case sql == "COMMIT":
 		if err := d.sys.Commit(); err != nil {
 			return nil, err // обрыв, а не ответ базы
 		}
+		d.status = "committed"
+	case sql == "ROLLBACK":
+		d.status = "aborted"
+	case strings.Contains(sql, "pg_xact_status"):
+		d.log = append(d.log, sql)
+		status, started, timeline := d.status, fakeStarted, fakeTimeline
+		return []pgwire.Result{{Columns: []string{"pg_xact_status", "started", "timeline"},
+			Rows: [][]*string{{&status, &started, &timeline}}, Tag: "SELECT 1"}}, nil
 	}
 	return d.fakeDB.Query(sql)
 }

@@ -137,6 +137,11 @@ func TestStatementTimeoutCancelsAndDropsTheConnection(t *testing.T) {
 	if !isErr || !strings.Contains(text, "action a-1 failed and was rolled back") || !strings.Contains(text, "ran longer than 30ms and was cancelled") {
 		t.Fatalf("%v %s", isErr, text)
 	}
+	// Как у прочих пределов — совет не повторять и позвать человека (T-F2
+	// захода 08.12: был только факт таймаута).
+	if !strings.Contains(text, "Do not retry it in a loop: if it needs more time, ask a person to raise the limit") {
+		t.Fatalf("no advice: %s", text)
+	}
 	if took := time.Since(start); took > 3*time.Second {
 		t.Fatalf("the timeout took %v", took)
 	}

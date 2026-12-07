@@ -34,7 +34,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 )
@@ -151,9 +150,6 @@ type Server struct {
 	mu        sync.Mutex
 	checkedAt time.Time // когда пользователь 1С и журнал базы сверены и годны
 	why       string    // отказ по пользователю или журналу, о котором уже сказано в журнале сервера
-	// settled — исходы своих оборвавшихся действий выяснены (Settle): до
-	// того каждое действие сначала выясняет их.
-	settled bool
 
 	// beforeSend — тесты: зовётся перед тем, как действие уходит в 1С.
 	beforeSend func()
@@ -257,15 +253,15 @@ func (s *Server) Check(ctx context.Context) error {
 
 // checked — пользователь 1С и журнал базы сверены не раньше checkEvery назад;
 // иначе сверить. Об отказе — ERROR в журнал сервера, один раз, пока он тот
-// же.
-func (s *Server) checked() error {
+// же. ctx — вызова агента или выяснения исходов (Fate).
+func (s *Server) checked(ctx context.Context) error {
 	s.mu.Lock()
 	fresh := !s.checkedAt.IsZero() && s.now().Sub(s.checkedAt) < checkEvery
 	s.mu.Unlock()
 	if fresh {
 		return nil
 	}
-	err := s.Check(s.ctx)
+	err := s.Check(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
@@ -338,7 +334,7 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 // mcpcore.Core.Note): чтение действием не считается. Журнал базы чтению не
 // нужен: с ErrLogLevel чтения идут.
 func (s *Server) read(tool string, rc *Receipt, fn func() (string, error)) (string, error) {
-	switch err := s.checked(); {
+	switch err := s.checked(s.ctx); {
 	case errors.Is(err, ErrSharedUser):
 		rc.User, rc.Cause = s.cfg.User, mcpcore.CauseRole
 		s.core.Note(tool, rc, err)
@@ -422,25 +418,16 @@ func (s *Server) execute(ops json.RawMessage, reason string) (string, error) {
 }
 
 // act — действие execute (функция адаптера в mcpcore.Act): сверка
-// пользователя и журнала базы, исходы прежних оборвавшихся действий (settle),
-// бюджет строк, намерение, вызов 1С и его исход.
+// пользователя и журнала базы, бюджет строк, намерение, вызов 1С и его исход.
+// Исходы прежних оборвавшихся действий ядро выясняет раньше (Fate).
 func (s *Server) act(st *mcpcore.Step, rc *Receipt) error {
-	switch err := s.checked(); {
+	switch err := s.checked(s.ctx); {
 	case errors.Is(err, ErrSharedUser):
 		return st.Role(err)
 	case errors.Is(err, ErrLogLevel):
 		return fmt.Errorf("%w. So the action did not run: nothing was sent to 1C", err)
 	case err != nil:
 		return fmt.Errorf("the 1C user of the server could not be checked, so the action did not run: %w", err)
-	}
-	// Замок действий агента взят (Act): намерение без исхода здесь — действие,
-	// оборвавшееся вместе с сервером. Его исход — раньше бюджета: пока его нет,
-	// оно в счёте окна худшим случаем.
-	if !s.isSettled() {
-		if _, err := s.settle(context.WithoutCancel(s.ctx)); err != nil {
-			s.log.Warn("the outcomes of actions cut off by a stop of the server could not be settled: they count toward the window as the worst case, and the next action tries again",
-				"err", err)
-		}
 	}
 	budget, err := st.Budget()
 	if err != nil {
@@ -546,8 +533,9 @@ func (s *Server) resolve(st *mcpcore.Step, rc *Receipt, budget int, why error) e
 }
 
 // unknown — чем кончилось действие, 1С не сказала (why — что было с ответом
-// на действие, fence — что с закрытием номера): исход unknown, людям тревога,
-// агенту — не повторять. В счёт окна — весь бюджет действия: столько 1С
+// на действие, fence — что с закрытием номера): исход unknown, ERROR в журнал
+// сервера, агенту — не повторять и позвать человека. Тревоги людям нет: вход
+// сборщика для 1С квитанций шлюза не читает (P-636), и агенту её не обещаем. В счёт окна — весь бюджет действия: столько 1С
 // могла зафиксировать (больше она откатывает сама). Раньше шло 0 строк, и
 // следующее действие получало окно целиком (разбор 06.12).
 func (s *Server) unknown(st *mcpcore.Step, rc *Receipt, budget int, why, fence error) error {
@@ -557,95 +545,55 @@ func (s *Server) unknown(st *mcpcore.Step, rc *Receipt, budget int, why, fence e
 	}
 	return st.Unknown(map[string]any{"action_id": rc.ActionID, "fence": fence.Error()},
 		fmt.Errorf("the answer of 1C was not clear (%v), and 1C could not be asked about the action (%v): it may have been committed. "+
-			"Do not repeat it: the operators are alerted to check the action %s in 1C", why, fence, rc.ActionID))
+			"Do not repeat it: ask a person to check the action %s in 1C", why, fence, rc.ActionID))
 }
 
-// Settle выясняет исходы действий агента, оборвавшихся вместе с сервером:
-// kill -9 или падение между намерением и квитанцией исхода (P-604). Под
-// замком действий агента намерение без исхода — такое действие: идущее
-// действие держит замок, пока не допишет исход. Номер каждого 1С закрывает
-// (fence) и говорит, чем оно кончилось: зафиксировано — исход committed со
-// строками от 1С; не было и уже не начнётся — failed. 1С не ответила —
-// намерение остаётся без исхода (в счёте окна худшим случаем), и выяснять
-// будет каждое следующее действие сервера. ctx ограничивает только ожидание
-// замка: при запуске сервер не ждёт идущее действие другого своего запуска —
-// оборванные выяснит его первое действие. Отдаёт, сколько исходов дописано.
-func (s *Server) Settle(ctx context.Context) (int, error) {
-	unlock, err := s.core.ActionLock(ctx)
+// Settle — исходы действий агента, оборвавшихся без квитанции исхода
+// (mcpcore.Core.Settle; у 1С — Fate). Отдаёт, сколько исходов дописано.
+func (s *Server) Settle(ctx context.Context) (int, error) { return s.core.Settle(ctx) }
+
+// Fate — исход действия, оборвавшегося без квитанции исхода
+// (mcpcore.Settler, P-604): сервер убит или упал посреди действия, паника,
+// квитанция не записалась. Номер действия 1С закрывает (fence) и говорит, чем
+// оно кончилось: зафиксировано — committed со строками от 1С; не было и уже
+// не начнётся — failed; исхода не знает и сама 1С (unknown) — не скажет и
+// потом (mcpcore.ErrCannotTell). Свои намерения — только действий в этой 1С (ссылка на
+// источник журнала Source): файл квитанций может быть общим с сервером
+// PostgreSQL под тем же ключом, и его действие fence 1С закрыл бы как «не
+// было» — их Fate не трогает (nil). Пользователь 1С или журнал базы не годны
+// (checked) — не спрашивает: как и действия, fence с ними не идёт.
+func (s *Server) Fate(ctx context.Context, e mcpcore.Entry) (mcpcore.Body, error) {
+	if e.Tool != "execute" || !slices.Contains(e.Refs, gateway.Ref{Source: s.cfg.Source, Subject: e.ActionID}) {
+		return nil, nil
+	}
+	var rc Receipt
+	if err := json.Unmarshal(e.Body, &rc); err != nil {
+		return nil, fmt.Errorf("its intent: %w", err)
+	}
+	if err := s.checked(ctx); err != nil {
+		return nil, err
+	}
+	f, err := s.c.fence(ctx, s.cfg.ReplyTimeout, e.ActionID)
 	if err != nil {
-		return 0, err
-	}
-	defer unlock()
-	return s.settle(context.WithoutCancel(ctx))
-}
-
-// isSettled — исходы оборвавшихся действий уже выяснены.
-func (s *Server) isSettled() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.settled
-}
-
-// settle — Settle под взятым замком действий агента. Свои намерения — только
-// действий в этой 1С (ссылка на источник журнала Source): файл квитанций
-// может быть общим с сервером PostgreSQL под тем же ключом, и его действие
-// fence 1С закрыл бы как «не было».
-func (s *Server) settle(ctx context.Context) (int, error) {
-	type open struct {
-		n int
-		e mcpcore.Entry
-	}
-	intents, n := map[string]open{}, 0
-	_, err := s.core.History(func(e mcpcore.Entry) {
-		switch {
-		case e.Step == alert.StepOutcome:
-			delete(intents, e.ActionID)
-		case e.Step == alert.StepIntent && e.Tool == "execute" &&
-			slices.Contains(e.Refs, gateway.Ref{Source: s.cfg.Source, Subject: e.ActionID}):
-			n++
-			intents[e.ActionID] = open{n, e}
+		if f.ActionID == e.ActionID && f.Outcome == "unknown" {
+			// 1С сама не знает исхода: транзакцию действия закончил чужой код
+			// (расширение записало номер с unknown) — не скажет и потом. Иначе
+			// это намерение останавливало бы каждый проход выяснения, и
+			// оборванные после него не выяснялись бы никогда (P-632).
+			return nil, fmt.Errorf("%w; %w", err, mcpcore.ErrCannotTell)
 		}
-	})
-	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	list := slices.SortedFunc(maps.Values(intents), func(a, b open) int { return a.n - b.n })
-	done := 0
-	var errs []error
-	for _, o := range list {
-		id := o.e.ActionID
-		var rc Receipt
-		if err := json.Unmarshal(o.e.Body, &rc); err != nil {
-			errs = append(errs, fmt.Errorf("the intent of the action %s: %w", id, err))
-			continue
-		}
-		f, err := s.c.fence(ctx, s.cfg.ReplyTimeout, id)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("the action %s: %w", id, err))
-			continue
-		}
-		rc.Cause, rc.Alerted, rc.Error, rc.Rows = "", false, "", 0
-		if f.Outcome == "committed" {
-			rc.Outcome, rc.Rows = "committed", f.Rows
-		} else {
-			rc.Outcome = "failed"
-			rc.Error = "the server stopped in the middle of the action, before its outcome; when it started again, 1C said the action did not run and will not: nothing changed"
-		}
-		rc.Info = map[string]any{"settled": "after a stop of the server in the middle of the action, by the fence of 1C"}
-		if err := s.core.Keep(&rc); err != nil {
-			errs = append(errs, fmt.Errorf("the outcome of the action %s could not be written: %w", id, err))
-			continue
-		}
-		done++
-		s.log.Warn("an action was cut off by a stop of the server: its outcome is settled by the fence of 1C",
-			"action", id, "outcome", rc.Outcome, "rows", rc.Rows)
+	rc.Cause, rc.Alerted, rc.Error, rc.Rows = "", false, "", 0
+	if f.Outcome == "committed" {
+		rc.Outcome, rc.Rows = "committed", f.Rows
+	} else {
+		rc.Outcome = "failed"
+		rc.Error = "the action ended without its outcome receipt (the server stopped or failed in the middle of it, or could not write the receipt); " +
+			"1C says it did not run and will not: nothing changed"
 	}
-	if len(errs) == 0 {
-		s.mu.Lock()
-		s.settled = true
-		s.mu.Unlock()
-	}
-	return done, errors.Join(errs...)
+	rc.Info = map[string]any{"settled": "by the fence of 1C, after the action ended without its outcome receipt"}
+	return &rc, nil
 }
 
 // urlQuery — значение параметра запроса.
@@ -659,8 +607,8 @@ func (s *Server) Tools() []map[string]any {
 	list := slices.Clone(tools)
 	var limits string
 	if s.cfg.RowLimit > 0 {
-		limits += fmt.Sprintf(" One action may change at most %d rows (objects and register records): a larger one is rolled back, nothing changes, "+
-			"and the operators are alerted. Do not split such a change into smaller actions; ask a person.", s.cfg.RowLimit)
+		limits += fmt.Sprintf(" One action may change at most %d rows (objects and register records): a larger one is rolled back, and nothing changes. "+
+			"Do not split such a change into smaller actions; ask a person.", s.cfg.RowLimit)
 	}
 	if s.cfg.WindowRows > 0 {
 		limits += fmt.Sprintf(" All actions together may change at most %d rows in %s.", s.cfg.WindowRows, s.cfg.Window)

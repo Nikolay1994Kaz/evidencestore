@@ -149,6 +149,12 @@
    "file": "internal/mcpcore/http.go",
    "old": "\treturn base64.RawURLEncoding.EncodeToString(b)\n}",
    "new": "\treturn \"s\"\n}"
+  },
+  {
+   "name": "K25 отказ по таймауту без совета не повторять и позвать человека (T-F2 захода 08.12)",
+   "file": "internal/mcpserver/limits.go",
+   "old": "and was cancelled. Do not retry it in a loop: if it needs more time, ask a person to raise the limit\", errTimeout, limit)",
+   "new": "and was cancelled\", errTimeout, limit)"
   }
  ]
 }

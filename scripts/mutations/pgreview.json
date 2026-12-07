@@ -177,8 +177,8 @@
   {
    "name": "V28 намерение без исхода не в счёте",
    "file": "internal/mcpcore/ledger.go",
-   "old": "\t\tif rc.Agent == l.agent && slices.Contains(l.tools, rc.Tool) {",
-   "new": "\t\tif rc.Agent == l.agent && rc.Tool == \"none\" {"
+   "old": "\t\tif rc.Agent == l.agent && slices.Contains(l.tools, rc.Tool) && !l.again(",
+   "new": "\t\tif rc.Agent == l.agent && rc.Tool == \"none\" && !l.again("
   },
   {
    "name": "V29 своё намерение в своём счёте",

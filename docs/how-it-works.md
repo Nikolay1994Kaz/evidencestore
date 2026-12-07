@@ -11,7 +11,7 @@ flowchart LR
   S -- "proof bundle" --> A["auditor: esverify, offline"]
 ```
 
-1. **Collect.** `escollect` tails the log, or reads a PostgreSQL database's log by logical replication, numbers every record and keeps it in a spool on disk until the store has signed for it.
+1. **Collect.** `escollect` tails the log, reads a PostgreSQL database's log by logical replication or the event log of a 1C:Enterprise base, numbers every record and keeps it in a spool on disk until the store has signed for it.
 2. **Accept.** The store takes each line over mutual TLS, encrypts it as a record with its own key, writes it to disk and answers only after `fsync`, with a signed promise the collector keeps.
 3. **Chain.** Records are chained by hash. A chain head is a signed checkpoint: the number of links and the root of a Merkle tree over all of them.
 4. **Time-stamp.** An external RFC 3161 authority time-stamps the head; a second one, of another operator, can vouch for the first should its key ever be compromised ([Revoked TSA certificates](bundles.md#revoked-tsa-certificates)).
@@ -23,12 +23,14 @@ flowchart LR
 
 | Binary | Role |
 |---|---|
-| `evidencestore` | the store: `init`, `serve`, `restore`, `dev-pki` (demo certificates), `dev-setup` (a demo store in one directory: certificates, both configs, `init`), plus operator commands over a local admin socket (`status`, `statement`, `stamp`, `proof`, `tsa-root`, `keys …`, `sources bind`) |
-| `escollect` | collector next to the source: tails a log file (or a set of files by glob) or reads PostgreSQL's log by logical replication, numbers the records, spools them on disk, delivers them over mTLS, keeps the store's signed promises; one process can run several sources |
+| `evidencestore` | the store: `init`, `serve`, `restore`, `dev-pki` (demo certificates), `dev-setup` (a demo store in one directory: certificates, both configs, `init`), `seal-statement` (the statement an organization seals for [the store key](keys.md#a-seal-on-the-store-key)), `docker init` and `docker add-source` (behind [the installation in Docker](install.md#in-docker)), plus operator commands over a local admin socket (`status`, `statement`, `stamp`, `proof`, `tsa-root`, `keys …`, `sources bind`) |
+| `escollect` | collector next to the source: tails a log file (or a set of files by glob), reads PostgreSQL's log by logical replication or the event log of a 1C:Enterprise base, numbers the records, spools them on disk, delivers them over mTLS, keeps the store's signed promises; one process can run several sources; runs on Linux, Windows and macOS |
 | `eswitness` | a witness that cosigns the store's chain heads (C2SP tlog-witness), run by someone other than the store's administrator: `init`, `serve`, `vkey` (the key auditors pass to `esverify -witness-key`) |
 | `esverify` | auditor's tool: verifies a proof bundle offline and prints what is and is not proven; exit code 0 means verified, 1 not verified, 2 a bad call or an unreadable file ([exit codes in full](what-is-proven.md#exit-codes-of-esverify)) |
-| `esreceipt` | for a gateway that writes [signed receipts](receipts.md) of its agent's actions: `keygen`, `sign` (steps on stdin into the receipts file), `verify` (a receipts file, by the store's rules) |
+| `esreceipt` | for a gateway that writes [signed receipts](receipts.md) of its agent's actions: `keygen`, `pubkey` (the public key, also as a JSON Web Key), `sign` (steps on stdin into the receipts file), `verify` (a receipts file, by the store's rules), `jws` (every receipt as a compact JWS) |
 | `esmcp` | an MCP server for an AI agent on PostgreSQL: runs the agent's SQL in its own transaction, under limits, and writes a signed intent before it and the outcome after ([PostgreSQL and an MCP server](postgres.md)); with `"system": "1c"` the same for 1C:Enterprise, through an HTTP service of a configuration extension ([1C:Enterprise](1c.md)) |
 | `esundo` | the operator's undo of an agent's transaction from the rows the store holds: `check` (the plan, compared with the database) and `apply` |
+| `esgate` | a gateway in front of the model APIs: forwards the requests of Claude Code, Codex and other clients of the OpenAI API unchanged and writes signed receipts of who asked what and what came back ([A gateway in front of the model API](llm-gateway.md)) |
+| `esview` | a web page and a JSON API for a manager: who asked the models what and what came back, read from the receipts files of `esgate`, each receipt checked with the gateway's public key ([For a manager](llm-gateway.md#for-a-manager)) |
 
-`evidencestore version`, `escollect -version`, `eswitness version`, `esverify -version`, `esreceipt version`, `esmcp -version` and `esundo version` print the version and the commit a binary was built from.
+`evidencestore version`, `escollect -version`, `eswitness version`, `esverify -version`, `esreceipt version`, `esmcp -version`, `esundo version`, `esgate -version` and `esview -version` print the version and the commit a binary was built from.

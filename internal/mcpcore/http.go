@@ -260,9 +260,7 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: "the server is shutting down"}))
 			return
 		}
-		out = s.core.HandleContext(ctx, body)
-		s.used = h.now()
-		<-s.turn
+		out = s.handle(ctx, body, h.now)
 	case <-ctx.Done():
 		// Отказ, пока вызов ждал очереди: он и не начинался.
 	case <-h.drain:
@@ -334,6 +332,17 @@ func (h *HTTP) session(agent string) *agentSession {
 		h.sessions[agent] = s
 	}
 	return s
+}
+
+// handle — вызов агента, когда очередь его: очередь освобождается и тогда,
+// когда вызов паникует (P-610), — иначе агент стоял бы до перезапуска
+// сервера. Паника в вызове гасится в ядре (HandleContext); эта — мимо него.
+func (s *agentSession) handle(ctx context.Context, body []byte, now func() time.Time) []byte {
+	defer func() {
+		s.used = now()
+		<-s.turn
+	}()
+	return s.core.HandleContext(ctx, body)
 }
 
 // track записывает вызов агента с этим id в сеансе sid — ждущий очереди или

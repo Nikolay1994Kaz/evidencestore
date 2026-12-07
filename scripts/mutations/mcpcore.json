@@ -4,7 +4,7 @@
   "./internal/mcpcore/coretest/",
   "./internal/mcpserver/"
  ],
- "note": "Каркас действия ядра MCP (DECISIONS п. 72): Act — замок, время после замка, частота, функция адаптера, квитанция исхода, сторож no-intent, ответ по исходу; Step — намерение (шаг undo у отката), бюджет, «не началось»; Note — квитанция чтения и отказ по роли; у отката PostgreSQL — свои слова и P-544.",
+ "note": "Каркас действия ядра MCP (DECISIONS п. 72): Act — замок, время после замка, частота, функция адаптера, квитанция исхода, сторож no-intent, ответ по исходу; Step — намерение (шаг undo у отката), бюджет, «не началось»; Note — квитанция чтения и отказ по роли; у отката PostgreSQL — свои слова и P-544; паника в вызове (P-610); ответы при незаписанной квитанции (P-564, P-570).",
  "mutations": [
   {
    "name": "A1 действие без замка агента",
@@ -15,8 +15,8 @@
   {
    "name": "A2 время действия — до замка",
    "file": "internal/mcpcore/act.go",
-   "old": "\tunlock, err := c.ActionLock(ctx)\n\tif err != nil {\n\t\treturn &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageLock, Err: err}\n\t}\n\tdefer unlock()\n\tif err := Stopped(ctx); err != nil {\n\t\t// Клиент отказался, пока вызов ждал замка: действия не было, и\n\t\t// квитанции тоже.\n\t\treturn &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageStopped, Err: err}\n\t}\n\t// Время — после замка: частота считается по нему. Раньше оно ставилось до\n\t// ожидания, а ждать можно дольше минуты (до времени действия и lockWait),\n\t// и действия, прождавшие в очереди за долгим, были записаны в прошлое —\n\t// счёт их не видел, и проходили все подряд (R2 заход 2).\n\ta.Time = c.now().UTC().Format(time.RFC3339Nano)\n",
-   "new": "\ta.Time = c.now().UTC().Format(time.RFC3339Nano)\n\tunlock, err := c.ActionLock(ctx)\n\tif err != nil {\n\t\treturn &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageLock, Err: err}\n\t}\n\tdefer unlock()\n\tif err := Stopped(ctx); err != nil {\n\t\t// Клиент отказался, пока вызов ждал замка: действия не было, и\n\t\t// квитанции тоже.\n\t\treturn &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageStopped, Err: err}\n\t}\n\t// Время — после замка: частота считается по нему. Раньше оно ставилось до\n\t// ожидания, а ждать можно дольше минуты (до времени действия и lockWait),\n\t// и действия, прождавшие в очереди за долгим, были записаны в прошлое —\n\t// счёт их не видел, и проходили все подряд (R2 заход 2).\n"
+   "old": "\tunlock, err := c.ActionLock(ctx)\n\tif err != nil {\n\t\treturn &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageLock, Err: err}\n\t}\n\tdefer unlock()\n\tif err := Stopped(ctx); err != nil {\n\t\t// Клиент отказался, пока вызов ждал замка: действия не было, и\n\t\t// квитанции тоже.\n\t\treturn &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageStopped, Err: err}\n\t}\n\t// Действия агента, оборвавшиеся посреди (сервер убит, паника, квитанция\n\t// исхода не записалась), — их исходы у системы, раньше этого: пока\n\t// исхода нет, они в счёте окна худшим случаем. Не вышло — действие идёт,\n\t// следующее спросит снова.\n\tif !c.settled.Load() {\n\t\tsctx := ctx\n\t\tif sctx == nil {\n\t\t\tsctx = context.Background()\n\t\t}\n\t\tif _, err := c.settle(context.WithoutCancel(sctx)); err != nil {\n\t\t\tc.log.Warn(\"the outcomes of actions cut off in the middle could not be settled: they count toward the window as the worst case, and the next action tries again\",\n\t\t\t\t\"err\", err)\n\t\t}\n\t}\n\t// Время — после замка: частота считается по нему. Раньше оно ставилось до\n\t// ожидания, а ждать можно дольше минуты (до времени действия и lockWait),\n\t// и действия, прождавшие в очереди за долгим, были записаны в прошлое —\n\t// счёт их не видел, и проходили все подряд (R2 заход 2).\n\ta.Time = c.now().UTC().Format(time.RFC3339Nano)\n",
+   "new": "\ta.Time = c.now().UTC().Format(time.RFC3339Nano)\n\tunlock, err := c.ActionLock(ctx)\n\tif err != nil {\n\t\treturn &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageLock, Err: err}\n\t}\n\tdefer unlock()\n\tif err := Stopped(ctx); err != nil {\n\t\t// Клиент отказался, пока вызов ждал замка: действия не было, и\n\t\t// квитанции тоже.\n\t\treturn &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageStopped, Err: err}\n\t}\n\t// Действия агента, оборвавшиеся посреди (сервер убит, паника, квитанция\n\t// исхода не записалась), — их исходы у системы, раньше этого: пока\n\t// исхода нет, они в счёте окна худшим случаем. Не вышло — действие идёт,\n\t// следующее спросит снова.\n\tif !c.settled.Load() {\n\t\tsctx := ctx\n\t\tif sctx == nil {\n\t\t\tsctx = context.Background()\n\t\t}\n\t\tif _, err := c.settle(context.WithoutCancel(sctx)); err != nil {\n\t\t\tc.log.Warn(\"the outcomes of actions cut off in the middle could not be settled: they count toward the window as the worst case, and the next action tries again\",\n\t\t\t\t\"err\", err)\n\t\t}\n\t}\n\t// Время — после замка: частота считается по нему. Раньше оно ставилось до\n\t// ожидания, а ждать можно дольше минуты (до времени действия и lockWait),\n\t// и действия, прождавшие в очереди за долгим, были записаны в прошлое —\n\t// счёт их не видел, и проходили все подряд (R2 заход 2).\n"
   },
   {
    "name": "A3 без проверки частоты",
@@ -87,14 +87,98 @@
   {
    "name": "A14 P-544: у отката, отказанного за частоту, незаписанная квитанция — молча",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "\tcase e.Stage == mcpcore.StageRate && e.Lost == nil:",
-   "new": "\tcase e.Stage == mcpcore.StageRate:"
+   "old": "\tcase e.Lost != nil:\n\t\t// Квитанция исхода не записалась (ERROR в журнале сервера — Act):",
+   "new": "\tcase e.Lost != nil && e.Stage != mcpcore.StageRate:\n\t\t// Квитанция исхода не записалась (ERROR в журнале сервера — Act):"
   },
   {
    "name": "A15 у отката — слова execute",
    "file": "internal/mcpserver/mcpserver.go",
    "old": "\t\treturn \"\", undoRefused(err, actionID, rc.XID)",
    "new": "\t\treturn \"\", err"
+  },
+  {
+   "name": "A16 паника в вызове уходит из ядра — сервер падает или агент стоит (P-610)",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\t\tif p := recover(); p != nil {\n\t\t\tout = c.failed(req, p)",
+   "new": "\t\tif p := any(nil); p != nil {\n\t\t\tout = c.failed(req, p)"
+  },
+  {
+   "name": "A17 после паники соединение с системой не закрыто — транзакция достаётся следующему вызову (P-610)",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\tc.adapter.Close()\n\t// Если это было действие",
+   "new": "\t// Если это было действие"
+  },
+  {
+   "name": "A18 очередь агента освобождается только после обычного ответа (P-610)",
+   "file": "internal/mcpcore/http.go",
+   "old": "\tdefer func() {\n\t\ts.used = now()\n\t\t<-s.turn\n\t}()\n\treturn s.core.HandleContext(ctx, body)",
+   "new": "\tout := s.core.HandleContext(ctx, body)\n\ts.used = now()\n\t<-s.turn\n\treturn out"
+  },
+  {
+   "name": "A19 ответ на панику без совета не повторять (P-610)",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\". If it was an action, its outcome is not known yet: do not repeat it; ask a person to check it\"",
+   "new": "\"\""
+  },
+  {
+   "name": "A20 откат с незаписанной квитанцией — без причины исхода (P-570)",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\tif why == nil {\n\t\t\treturn fmt.Errorf(\"undo %s is %s, but its receipt could not be written",
+   "new": "\t\tif true {\n\t\t\treturn fmt.Errorf(\"undo %s is %s, but its receipt could not be written"
+  },
+  {
+   "name": "A21 откат, отказанный пределом строк, — о незаписанной квитанции молча (P-564)",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tcase e.Lost != nil:\n\t\t// Квитанция исхода не записалась (ERROR в журнале сервера — Act):",
+   "new": "\tcase e.Lost != nil && e.Outcome != \"refused\":\n\t\t// Квитанция исхода не записалась (ERROR в журнале сервера — Act):"
+  },
+  {
+   "name": "A22 откат, оборванный на COMMIT, с незаписанной квитанцией — без номера транзакции (P-564)",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\t\twhy = errors.New(undoCommitLost(xid))",
+   "new": "\t\t\twhy = e.Err"
+  },
+  {
+   "name": "A23 незаписанная квитанция — без совета не повторять (P-564, P-570)",
+   "file": "internal/mcpcore/act.go",
+   "old": "const LostAdvice = \"Do not repeat it: ask a person to check it\"",
+   "new": "const LostAdvice = \"\""
+  },
+  {
+   "name": "A24 паника посреди SQL агента — сторож таймера ждёт вечно (P-610)",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\tdefer func() {\n\t\tif !closed {\n\t\t\tclose(answered)\n\t\t}\n\t}()",
+   "new": "\tdefer func() {\n\t\tif !closed {\n\t\t\t_ = answered\n\t\t}\n\t}()"
+  },
+  {
+   "name": "A25 второе намерение того же действия — ещё одно действие в счёте окна (R1-1 захода 08.12)",
+   "file": "internal/mcpcore/ledger.go",
+   "old": " && !l.again(items, rc.ActionID, hash) && !l.again(l.items, rc.ActionID, hash) {",
+   "new": " {"
+  },
+  {
+   "name": "A26 исход не переносит хэши прочих намерений действия: копия второго намерения — новое действие",
+   "file": "internal/mcpcore/ledger.go",
+   "old": "it.intent, it.more = items[i].hash, items[i].more",
+   "new": "it.intent = items[i].hash"
+  },
+  {
+   "name": "A27 копия по хэшу прочих намерений не узнаётся",
+   "file": "internal/mcpcore/ledger.go",
+   "old": "return it.hash == hash || it.intent == hash || slices.Contains(it.more, hash)",
+   "new": "return it.hash == hash || it.intent == hash"
+  },
+  {
+   "name": "A28 второе намерение запомнено, но в счёт идёт снова",
+   "file": "internal/mcpcore/ledger.go",
+   "old": "\t\t\titems[i].more = append(items[i].more, hash)\n\t\t\treturn true",
+   "new": "\t\t\titems[i].more = append(items[i].more, hash)\n\t\t\treturn false"
+  },
+  {
+   "name": "A29 описание actions снова «execute этого сеанса» (разбор документации 08.12)",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\"List the latest actions of this agent from its receipts, made in any of its sessions (`execute`, `undo_apply`, and reads that were refused): action id, tool, transaction id, SQL, outcome.\"",
+   "new": "\"List the latest `execute` actions of this session: action id, transaction id, SQL, outcome.\""
   }
  ]
 }

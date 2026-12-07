@@ -258,3 +258,91 @@ func TestSettleBusy(t *testing.T) {
 		t.Fatalf("receipts: %s", bodies(rs))
 	}
 }
+
+// TestSettleWaitsForTheServersUser — пользователь 1С сервера не только его
+// (администратор) или журнал базы не годен: исходы оборванных действий не
+// выясняются — fence с ним не идёт, как и действия; годен снова — выясняются.
+func TestSettleWaitsForTheServersUser(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, Config{})
+	intent(t, e.s, "cut", gateway.Ref{Source: "1c", Subject: "cut"})
+	e.f.mu.Lock()
+	e.f.admin = true
+	e.f.mu.Unlock()
+	if n, err := New(e.s.cfg, nil).Settle(ctx); err == nil || n != 0 || !strings.Contains(err.Error(), "administrative rights") {
+		t.Fatalf("settled %d with a shared user: %v", n, err)
+	}
+	if f := e.f.fences(); len(f) != 0 {
+		t.Fatalf("fenced %v with a shared user", f)
+	}
+	e.f.mu.Lock()
+	e.f.admin = false
+	e.f.mu.Unlock()
+	if n, err := New(e.s.cfg, nil).Settle(ctx); err != nil || n != 1 {
+		t.Fatalf("settled %d: %v", n, err)
+	}
+}
+
+// TestSettleLeavesWhatTheFenceCannotTell — исхода не знает и сама 1С:
+// транзакцию действия закончил чужой код, и fence отвечает unknown. Это
+// «не скажет и потом», а не неответ: проход выяснения не останавливается на
+// нём, оборванное после него выясняется, а о нём больше не спрашивают перед
+// каждым действием (P-632).
+func TestSettleLeavesWhatTheFenceCannotTell(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, Config{})
+	in1C := func(id string) gateway.Ref { return gateway.Ref{Source: "1c", Subject: id} }
+	intent(t, e.s, "cut-unknown", in1C("cut-unknown"))
+	intent(t, e.s, "cut-later", in1C("cut-later"))
+	e.f.mu.Lock()
+	e.f.done["cut-unknown"] = answer{ActionID: "cut-unknown", Outcome: "unknown"}
+	e.f.mu.Unlock()
+	b := New(e.s.cfg, nil) // новый запуск
+	if n, err := b.Settle(ctx); err != nil || n != 1 {
+		t.Fatalf("settled %d: %v", n, err)
+	}
+	got := outcomes(e.receipts(t))
+	if o := got["cut-later"]; o.Outcome != "failed" {
+		t.Fatalf("the action after the one 1C cannot tell: %+v", o)
+	}
+	if _, ok := got["cut-unknown"]; ok {
+		t.Fatalf("an outcome was written for the action 1C cannot tell: %+v", got["cut-unknown"])
+	}
+	be := env{f: e.f, s: b, key: e.key, rp: e.rp}
+	for range 2 {
+		if text, isErr, _ := be.call(t, ctx, "execute", ops); isErr {
+			t.Fatal(text)
+		}
+	}
+	if f := e.f.fences(); !slices.Equal(f, []string{"cut-unknown", "cut-later"}) {
+		t.Fatalf("fenced %v: the actions ask 1C again", f)
+	}
+}
+
+// TestSettleWhenTheFenceIsNotAnswered — пользователь 1С сверен, а fence не
+// ответил (обрыв): исхода нет — ни committed, ни failed по догадке, ошибка,
+// и выяснение повторится; ответил — failed.
+func TestSettleWhenTheFenceIsNotAnswered(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, Config{})
+	intent(t, e.s, "cut", gateway.Ref{Source: "1c", Subject: "cut"})
+	b := New(e.s.cfg, nil)
+	e.f.mu.Lock()
+	e.f.fenceDown = true
+	e.f.mu.Unlock()
+	if n, err := b.Settle(ctx); err == nil || n != 0 {
+		t.Fatalf("settled %d without the fence: %v", n, err)
+	}
+	if rs := e.receipts(t); len(rs) != 1 {
+		t.Fatalf("an outcome was written without the fence: %s", bodies(rs))
+	}
+	e.f.mu.Lock()
+	e.f.fenceDown = false
+	e.f.mu.Unlock()
+	if n, err := b.Settle(ctx); err != nil || n != 1 {
+		t.Fatalf("settled %d: %v", n, err)
+	}
+	if o := outcomes(e.receipts(t))["cut"]; o.Outcome != "failed" {
+		t.Fatalf("the outcome: %+v", o)
+	}
+}

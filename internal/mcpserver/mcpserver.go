@@ -186,9 +186,12 @@ type Receipt struct {
 // инструменты query, execute, actions, откат и всё, что они делают в базе.
 // Вызовы идут по одному: ядро не зовёт Call, пока идёт прежний.
 type Server struct {
-	cfg   Config
-	log   *slog.Logger
-	db    DB
+	cfg Config
+	log *slog.Logger
+	db  DB
+	// fdb — второе соединение: забор номера транзакции действия (fence), пока
+	// на первом идёт сама транзакция. SQL агента по нему не идёт.
+	fdb   DB
 	now   func() time.Time
 	newID func() string
 	// cancelGrace — сколько после просьбы об отмене запроса агента ждать
@@ -268,9 +271,9 @@ func (s *Server) Settings() mcpcore.Settings {
 			WindowRows: s.cfg.WindowRows, Window: s.cfg.Window, ActionTime: act}}
 }
 
-// Idle — соединения с базой нет (mcpcore.Adapter): дверь не закрывает того,
+// Idle — соединений с базой нет (mcpcore.Adapter): дверь не закрывает того,
 // чего нет.
-func (s *Server) Idle() bool { return s.db == nil }
+func (s *Server) Idle() bool { return s.db == nil && s.fdb == nil }
 
 var tools = []map[string]any{
 	{
@@ -300,7 +303,7 @@ var tools = []map[string]any{
 	{
 		"name":        "actions",
 		"title":       "List recent actions",
-		"description": "List the latest `execute` actions of this session: action id, transaction id, SQL, outcome.",
+		"description": "List the latest actions of this agent from its receipts, made in any of its sessions (`execute`, `undo_apply`, and reads that were refused): action id, tool, transaction id, SQL, outcome.",
 		"inputSchema": map[string]any{"type": "object", "additionalProperties": false,
 			"properties": map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50}}},
 	},
@@ -597,6 +600,10 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 		// Откат — тоже действие: его намерение несёт и номер действия, и что
 		// он возвращает, и транзакцию отката — до её изменений.
 		applied, err = c.plan.Apply(undoDB{s}, func(xid, xid8, started, timeline string) error {
+			// Забор номера отката — до его намерения (P-626), как у execute.
+			if err := s.fence(xid8); err != nil {
+				return err
+			}
 			rc.XID, rc.FullXID, rc.DBStarted, rc.DBTimeline = xid, xid8, started, timeline
 			return st.Intent(s.refs(&rc)...)
 		})
@@ -643,25 +650,36 @@ func undoRefused(err error, actionID, xid string) error {
 	switch {
 	case e.Stage == mcpcore.StageLock || e.Stage == mcpcore.StageStopped:
 		return fmt.Errorf("the undo of action %s did not run: %w", actionID, e.Err)
-	case e.Stage == mcpcore.StageRate && e.Lost == nil:
+	case e.Lost != nil:
+		// Квитанция исхода не записалась (ERROR в журнале сервера — Act):
+		// агенту — как у execute, исход, его причина и совет не повторять, при
+		// любом исходе (P-544, P-564, P-570). Оборванный на COMMIT — без слов
+		// о тревоге: её людям поднимает сборщик по этой самой квитанции.
+		why := e.Err
+		if e.Outcome == "unknown" {
+			why = errors.New(undoCommitLost(xid))
+		}
+		if why == nil {
+			return fmt.Errorf("undo %s is %s, but its receipt could not be written: %v. %s", e.ActionID, e.Outcome, e.Lost, mcpcore.LostAdvice)
+		}
+		return fmt.Errorf("undo %s is %s (%v), but its receipt could not be written: %v. %s", e.ActionID, e.Outcome, why, e.Lost, mcpcore.LostAdvice)
+	case e.Stage == mcpcore.StageRate:
 		return fmt.Errorf("undo %s was refused: %w", e.ActionID, e.Err)
 	case e.Outcome == "refused" && e.Stage == mcpcore.StageRan:
-		// Квитанция не записалась — ERROR в журнале сервера (Act); ответ
-		// агенту о пределе — как был.
 		return fmt.Errorf("undo %s was refused, nothing changed: %w", e.ActionID, e.Err)
 	case e.Outcome == "unknown":
-		return fmt.Errorf("undo %s: lost the connection to the database during COMMIT: the undo may have been committed (transaction %s). "+
-			"Do not repeat it: the operators are alerted to check the transaction", e.ActionID, xid)
+		return fmt.Errorf("undo %s: %s. Do not repeat it: the operators are alerted to check the transaction", e.ActionID, undoCommitLost(xid))
 	case e.Cause == CauseRole:
 		return e.Err
-	case e.Lost != nil:
-		// И у отказа за частоту: раньше незаписанная квитанция такого отказа
-		// терялась молча (P-544).
-		return fmt.Errorf("undo %s is %s, but its receipt could not be written: %v", e.ActionID, e.Outcome, e.Lost)
 	case errors.Is(e.Err, pgundo.ErrChanged):
 		return fmt.Errorf("%w. Preview the undo again", e.Err)
 	}
 	return e.Err
+}
+
+// undoCommitLost — что с откатом, чей COMMIT оборвался: мог зафиксироваться.
+func undoCommitLost(xid string) string {
+	return fmt.Sprintf("lost the connection to the database during COMMIT: the undo may have been committed (transaction %s)", xid)
 }
 
 // undoCheck — план отката и его сверка с базой: что вернуть (ok), что уже
@@ -963,6 +981,16 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 		}
 		if row := res[0].Rows[0]; len(row) > 3 && row[len(row)-1] != nil && (!counting || len(row) > 4) {
 			rc.DBTimeline = *row[len(row)-1]
+		}
+	}
+	// Забор номера — до намерения (P-626): иначе после падения базы номер мог
+	// достаться чужой транзакции, и намерение назвало бы её действием агента.
+	// Не вышло — намерения нет, и номера нет в исходе: исход с номером без
+	// намерения сборщик принял бы за вынутое из файла намерение.
+	if rc.FullXID != "" {
+		if err := s.fence(rc.FullXID); err != nil {
+			rc.XID, rc.FullXID, rc.DBStarted, rc.DBTimeline = "", "", "", ""
+			return fail(err)
 		}
 	}
 	// Намерение — до SQL агента и тем более до COMMIT: по нему сборщик

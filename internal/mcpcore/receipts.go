@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
@@ -39,12 +40,15 @@ type Body interface {
 
 // Entry — своя квитанция: общие поля тела, её шаг, ссылки (у намерения — на
 // что действие изменит в системе) и тело как есть. Свои поля адаптер
-// разбирает из Body сам.
+// разбирает из Body сам. Written — когда квитанция подписана (её время в
+// строке, не время действия в теле): у исхода, выясненного позже (Settle),
+// они расходятся.
 type Entry struct {
 	gateway.Action
-	Step string
-	Refs []gateway.Ref
-	Body json.RawMessage
+	Step    string
+	Refs    []gateway.Ref
+	Body    json.RawMessage
+	Written time.Time
 }
 
 // BodyOf — тело квитанции: поля v (JSON-объект) и подробности отказа info
@@ -180,7 +184,7 @@ func (c *Core) Own(line []byte) (Entry, bool) {
 	if json.Unmarshal(rc.Body, &e.Action) != nil || e.ActionID != rc.Action {
 		return Entry{}, false
 	}
-	e.Step, e.Refs, e.Body = rc.Step, rc.Refs, rc.Body
+	e.Step, e.Refs, e.Body, e.Written = rc.Step, rc.Refs, rc.Body, rc.Time
 	return e, true
 }
 

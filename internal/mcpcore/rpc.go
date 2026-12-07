@@ -11,6 +11,12 @@ package mcpcore
 // соединение или прислав notifications/cancelled (HandleContext): адаптер
 // останавливает вызов там, где это ещё ничего не фиксирует, и ответа нет.
 // По stdio вызов идёт до конца, как прежде.
+//
+// ПАНИКА (P-610). Паника в вызове — в адаптере или в ядре — не роняет сервер
+// и не держит агента: вызов отвечает ошибкой JSON-RPC, в журнал сервера —
+// ERROR со стеком, соединение адаптера с системой закрывается (Close): у
+// PostgreSQL открытая транзакция действия откатывается вместе с ним, и
+// следующий вызов не продолжит её.
 
 import (
 	"bufio"
@@ -19,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -105,8 +112,13 @@ func (c *Core) Handle(line []byte) []byte { return c.HandleContext(context.Backg
 // ещё ничего не фиксирует, — до фиксации действия, — и ответа нет (nil): на
 // отменённый запрос MCP не отвечает. Отказ пришёл позже — вызов идёт до конца
 // и отвечает как обычно: действие зафиксировано, и сказать надо правду.
-func (c *Core) HandleContext(ctx context.Context, line []byte) []byte {
+func (c *Core) HandleContext(ctx context.Context, line []byte) (out []byte) {
 	var req request
+	defer func() {
+		if p := recover(); p != nil {
+			out = c.failed(req, p)
+		}
+	}()
 	if err := json.Unmarshal(line, &req); err != nil || req.JSONRPC != "2.0" || req.Method == "" {
 		return reply(nil, nil, &rpcError{Code: -32700, Message: "parse error: expected one JSON-RPC 2.0 message per line"})
 	}
@@ -157,6 +169,31 @@ func reply(id json.RawMessage, result any, e *rpcError) []byte {
 	}
 	out, _ := json.Marshal(msg)
 	return out
+}
+
+// ErrInternal — вызов оборвала паника внутри сервера (P-610).
+var ErrInternal = errors.New("the server failed inside this call: an internal error, written to the server's log")
+
+// failed — ответ на вызов req, который оборвала паника p. Сервер идёт
+// дальше: ERROR со стеком в журнал сервера, соединение адаптера с системой
+// закрывается — у PostgreSQL открытая транзакция действия откатывается, а не
+// достаётся следующему вызову; агенту — ошибка JSON-RPC (-32603). Было ли это
+// действием и дошло ли оно до системы, ядро не знает: агенту — не повторять.
+func (c *Core) failed(req request, p any) []byte {
+	var call struct {
+		Name string `json:"name"`
+	}
+	if req.Method == "tools/call" {
+		json.Unmarshal(req.Params, &call)
+	}
+	c.log.Error("a call failed inside the server: it is answered with an error, the connection to the system is closed, and the server goes on",
+		"method", req.Method, "tool", call.Name, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+	c.adapter.Close()
+	// Если это было действие, его намерение — без исхода: следующее действие
+	// агента сначала спросит систему, чем оно кончилось (settle.go).
+	c.settled.Store(false)
+	return reply(req.ID, nil, &rpcError{Code: -32603, Message: ErrInternal.Error() +
+		". If it was an action, its outcome is not known yet: do not repeat it; ask a person to check it"})
 }
 
 func (c *Core) serverInfo() map[string]string {
