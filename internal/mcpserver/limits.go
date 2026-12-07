@@ -352,7 +352,16 @@ func (s *Server) timed(run func() ([]pgwire.Result, error)) ([]pgwire.Result, er
 		}
 		why <- err
 	}()
+	// Паника в run (ядро её гасит, P-610): сторож не ждёт ответа вечно —
+	// таймер остановлен, а по stdio отказа клиента нет.
+	closed := false
+	defer func() {
+		if !closed {
+			close(answered)
+		}
+	}()
 	res, err := run()
+	closed = true
 	close(answered)
 	if cut := <-why; cut != nil {
 		s.drop()

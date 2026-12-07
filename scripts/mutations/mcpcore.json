@@ -143,6 +143,12 @@
    "file": "internal/mcpcore/act.go",
    "old": "const LostAdvice = \"Do not repeat it: ask a person to check it\"",
    "new": "const LostAdvice = \"\""
+  },
+  {
+   "name": "A24 паника посреди SQL агента — сторож таймера ждёт вечно (P-610)",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\tdefer func() {\n\t\tif !closed {\n\t\t\tclose(answered)\n\t\t}\n\t}()",
+   "new": "\tdefer func() {\n\t\tif !closed {\n\t\t\t_ = answered\n\t\t}\n\t}()"
   }
  ]
 }

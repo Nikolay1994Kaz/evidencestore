@@ -334,9 +334,6 @@ func (h *HTTP) session(agent string) *agentSession {
 	return s
 }
 
-// track записывает вызов агента с этим id в сеансе sid — ждущий очереди или
-// идущий, — чтобы его нашёл notifications/cancelled; отдаёт, чем его
-// вычеркнуть.
 // handle — вызов агента, когда очередь его: очередь освобождается и тогда,
 // когда вызов паникует (P-610), — иначе агент стоял бы до перезапуска
 // сервера. Паника в вызове гасится в ядре (HandleContext); эта — мимо него.
@@ -348,6 +345,9 @@ func (s *agentSession) handle(ctx context.Context, body []byte, now func() time.
 	return s.core.HandleContext(ctx, body)
 }
 
+// track записывает вызов агента с этим id в сеансе sid — ждущий очереди или
+// идущий, — чтобы его нашёл notifications/cancelled; отдаёт, чем его
+// вычеркнуть.
 func (s *agentSession) track(sid string, id json.RawMessage, cancel context.CancelCauseFunc) (untrack func()) {
 	key, c := callKey(sid, id), &pendingCall{cancel: cancel}
 	s.mu.Lock()
