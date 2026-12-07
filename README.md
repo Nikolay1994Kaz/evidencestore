@@ -45,7 +45,7 @@ A log is evidence only while nobody who could have done the thing can edit it. O
 
 - **After a break-in.** The intruder with root cleaned `auth.log` and the shell history. Every line was already in the store before they deleted it, and the time-stamps show when it arrived.
 - **Administrators and contractors with full rights.** Someone with root edits the log to hide a mistake, or worse. The store sits on another machine, and witnesses catch even its own administrator rewriting history.
-- **AI agents with access to your systems.** The gateway between the agent and your tools records every step out of the agent's reach ([Gateway receipts](docs/receipts.md)); on PostgreSQL, an agent's transaction can be undone from what the store holds ([PostgreSQL](docs/postgres.md)).
+- **AI agents with access to your systems.** The gateway between the agent and your tools records every step out of the agent's reach ([Gateway receipts](docs/receipts.md)); on PostgreSQL, an agent's transaction can be undone from what the store holds ([PostgreSQL](docs/postgres.md)); in 1C:Enterprise, the event log keeps each action of the agent with the objects as they were before it ([1C:Enterprise](docs/1c.md)); and a gateway in front of the model API records what each employee asked the models ([A gateway in front of the model API](docs/llm-gateway.md)).
 - **An audit or a dispute.** Hand the auditor or the other side a bundle for one line or a whole day. They check it offline with an open-source tool, without access to your systems and without trusting you.
 - **Data you must delete.** After the retention period, destroy a month's key: the lines are gone from every copy, while the proof that they existed and never changed stays.
 
@@ -60,7 +60,9 @@ A log is evidence only while nobody who could have done the thing can edit it. O
 - **Time from a third party.** RFC 3161 time-stamps from before and after every line, from any service: DigiCert, the NCA of Kazakhstan.
 - **Forgetting on schedule.** Destroying a month's key makes that month's lines unreadable in every copy, while the proofs that they existed stay valid ([Keys and retention](docs/keys.md)).
 - **Undo for an AI agent on PostgreSQL.** The agent works through an MCP server with limits; the collector reads the database's own log, keeps the agent's transactions whole, and an operator undoes one in two commands ([PostgreSQL](docs/postgres.md)).
-- **Any line-based log.** System and application logs, a copy of the SIEM stream, the journal of an AI agent gateway such as [Pipelock](docs/pipelock.md), a PostgreSQL database by logical replication.
+- **An AI agent in 1C:Enterprise.** The same MCP server, receipts and limits for a 1C base, through an HTTP service of a configuration extension; the collector reads the base's event log, and the records of one action come out together with its receipts ([1C:Enterprise](docs/1c.md)).
+- **What employees ask the models.** A gateway in front of the model APIs records every request of Claude Code, Codex and other clients of the OpenAI API, and its answer, under the sender's name; a page shows a manager who asked what ([A gateway in front of the model API](docs/llm-gateway.md)).
+- **Any line-based log.** System and application logs, a copy of the SIEM stream, the journal of an AI agent gateway such as [Pipelock](docs/pipelock.md), a PostgreSQL database by logical replication, the event log of a 1C:Enterprise base.
 
 ## Install
 
@@ -104,11 +106,11 @@ Every claim with its conditions, and the exit codes of `esverify`: [docs/what-is
 
 ## How it was tested
 
-The test gate with the race detector and the Docker installation run on every push; 650 injected bugs each made a test fail on the code of v0.4.0, a set since grown to 1,322; randomized simulations of crashes, clocks, the collector and a dishonest store owner found no failure. Numbers, dates and commands: [docs/testing.md](docs/testing.md); every finding of the code review: [docs/dev/FINDINGS.md](docs/dev/FINDINGS.md), in Russian.
+The test gate with the race detector and the Docker installation run on every push; 650 injected bugs each made a test fail on the code of v0.4.0, a set since grown to 1,980; randomized simulations of crashes, clocks, the collector and a dishonest store owner found no failure. Numbers, dates and commands: [docs/testing.md](docs/testing.md); every finding of the code review: [docs/dev/FINDINGS.md](docs/dev/FINDINGS.md), in Russian.
 
 ## Known limitations
 
-About thirty-five, each with its cause: [docs/limitations.md](docs/limitations.md). Before a pilot: what the store holds of an AI agent is only what the gateway wrote, so the gateway's key and its receipts must be out of the agent's reach ([the trust boundary](docs/postgres.md#the-trust-boundary)); the collector reads files and PostgreSQL only; the two approvals of a key destruction are recorded but not enforced; indexes are kept in memory; the cryptography is not certified.
+About thirty-five, each with its cause: [docs/limitations.md](docs/limitations.md). Before a pilot: what the store holds of an AI agent is only what the gateway wrote, so the gateway's key and its receipts must be out of the agent's reach ([the trust boundary](docs/postgres.md#the-trust-boundary)); the collector reads files, PostgreSQL and the 1C event log only; the two approvals of a key destruction are recorded but not enforced; indexes are kept in memory; the cryptography is not certified.
 
 ## Documentation
 

@@ -52,7 +52,7 @@ docker compose exec store esundo apply -config /state/store/undo.json -plan undo
 
 ## The MCP server: esmcp
 
-Tools: `query` (read; at most `max_rows` rows, 200 by default, and at most 16 MB of them: the rest of the answer is not kept, and the result says `truncated`), `execute` (one statement in `sql`, or up to 100 in `statements`, run in order as one transaction), `actions` (the latest actions of this session, with their transaction ids and outcomes), and `undo_preview` and `undo_apply` when the config has an `undo` section.
+Tools: `query` (read; at most `max_rows` rows, 200 by default, and at most 16 MB of them: the rest of the answer is not kept, and the result says `truncated`), `execute` (one statement in `sql`, or up to 100 in `statements`, run in order as one transaction), `actions` (the agent's latest actions from its receipts, made in any of its sessions, undos and refused reads among them, with their transaction ids and outcomes), and `undo_preview` and `undo_apply` when the config has an `undo` section.
 
 The server runs the transaction, and nothing is committed before its `COMMIT`. Each statement goes to the database wrapped in `PREPARE` over the extended protocol, so the database's own parser lets only `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` and `VALUES` through: `BEGIN`, `COMMIT`, `SET`, `DO`, `CALL`, `COPY` and schema changes are refused before anything runs. Every call starts with `DISCARD ALL`.
 
@@ -117,7 +117,7 @@ With `"pooler": true` the `dsn` may point at PgBouncer, in session or in transac
 
 Checked on 28 November 2026 with PgBouncer 1.26.1 and PostgreSQL 17.12, in both pooling modes: [experiments/pg-ha](../experiments/pg-ha/README.md) (in Russian). The undo tools through a pooler were checked the same day with PgBouncer 1.24.1 and PostgreSQL 16.15 in transaction pooling mode (`POOLER=… experiments/pg-undo/run.sh`), not on that stand. Other poolers were not tried.
 
-`key` is an Ed25519 key in PKCS#8 PEM (`esreceipt keygen`); `esmcp -config mcp.json -pubkey` prints its public key, which goes into the collector's `receipts.gateway_keys` and the store's `gateway_key` of the receipts source (to change the key later, see [Keys](receipts.md#keys)). The gateway keeps the head of its chain next to the key (`head`, by default `<key>.head-<8 hex>`): it must be writable, and not in the receipts directory, or the server refuses to start.
+`key` is an Ed25519 key in PKCS#8 PEM (`esreceipt keygen`); `esmcp -config mcp.json -pubkey` prints its public key, which goes into the collector's `receipts.gateway_keys` and the store's `gateway_key` of the receipts source (to change the key later, see [Keys](receipts.md#keys)). The gateway keeps the head of its chain next to the key (`head`, by default `<key>.head-<16 hex>`): it must be writable, and not in the receipts directory, or the server refuses to start.
 
 ### Over the network
 
@@ -188,7 +188,7 @@ The same section, under `undo`, gives the agent `undo_preview` and `undo_apply` 
 
 ## The collector's postgres input
 
-One `escollect` runs several sources, each with its own certificate, spool and input (`file`, `glob` or `postgres`); a config without `sources` works as before:
+One `escollect` runs several sources, each with its own certificate, spool and input (`file`, `glob`, `postgres` or `onec`); a config without `sources` works as before:
 
 ```json
 {
@@ -285,6 +285,7 @@ One message per transaction, with every cause, a summary of the change and the u
 | `gap` | records lost: the slot was dropped, recreated or moved while the collector was away, or the database removed its log |
 | `slot-unknown` | the collector's `slot.json` is gone, so whether the slot moved meanwhile cannot be told |
 | `db-rewound` | the database went back: restored from a copy, replaced by a replica that lacks what the collector has read, another cluster, or a transaction below the collector's place that it does not hold; the gateway's earlier intents no longer count. A switchover to a replica that has everything is not one |
+| `dropped` | an alert in `alerts.jsonl` too long to send (over 16 MiB): a short one goes in its place, naming the file and the byte where the alert lies |
 
 The collector's `/metrics` (`metrics_listen`) shows every source, the slot, the log the database keeps for it and its limit, and the alert queues.
 
