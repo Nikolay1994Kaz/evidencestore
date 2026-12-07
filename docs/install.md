@@ -20,7 +20,7 @@ One service per source, or one for several with a `sources` list ([Configuration
 
 ## A collector host on Windows
 
-The collector also reads logs on Windows; the store and the witness run on Linux only. It is not in the releases yet: build it with `GOOS=windows GOARCH=amd64 go build ./cmd/escollect`. It does not run as a Windows service yet: Task Scheduler starts it at boot as SYSTEM, which reads any log on the machine. In PowerShell as administrator, with the bundle from `add-collector` ([In Docker](#in-docker)) unpacked in the current directory (`tar -xzf web1.tgz`):
+The collector also reads logs on Windows; the store and the witness run on Linux only. Take `escollect-windows-amd64.exe` from a release (from v0.8.0), check it as in [README, Install](../README.md#install) (in PowerShell, `(Get-FileHash escollect-windows-amd64.exe).Hash` is its line of `SHA256SUMS` in capitals) and rename it to `escollect.exe`; or build it with `GOOS=windows GOARCH=amd64 go build ./cmd/escollect`. It does not run as a Windows service yet: Task Scheduler starts it at boot as SYSTEM, which reads any log on the machine. In PowerShell as administrator, with the bundle from `add-collector` ([In Docker](#in-docker)) unpacked in the current directory (`tar -xzf web1.tgz`):
 
 ```powershell
 $src = "web1"                       # the source's name, as in the bundle
@@ -52,7 +52,7 @@ The store on one host and a collector on each host whose log it keeps, from the 
 On the store's host:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.7.2/deploy/docker/store/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.8.0/deploy/docker/store/compose.yaml
 ES_HOST=logs.example.com docker compose up -d
 docker compose exec -T store add-collector web1 > web1.tgz
 ```
