@@ -1212,7 +1212,9 @@ func TestPulseWhenIdle(t *testing.T) {
 			h.ServeHTTP(w, req)
 		})
 	})
-	r.cfg.HeartbeatEvery = config.Duration(100 * time.Millisecond)
+	// Секунда, а не 100 мс: на загруженной машине CI от запуска до первого
+	// SendOnce проходило больше 100 мс, и пульс случался по правилам (P-618).
+	r.cfg.HeartbeatEvery = config.Duration(time.Second)
 	c := r.collector(t) // запуск: первый state
 	contact := func() time.Time {
 		for _, src := range r.st.Status().Sources {
@@ -1227,7 +1229,7 @@ func TestPulseWhenIdle(t *testing.T) {
 	if err := c.SendOnce(ctx); err != nil || states.Load() != 1 {
 		t.Fatalf("пульс сразу после ответа хранилища: %v, state %d", err, states.Load())
 	}
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(1100 * time.Millisecond)
 	if err := c.SendOnce(ctx); err != nil || states.Load() != 2 {
 		t.Fatalf("нет пульса в простое: %v, state %d", err, states.Load())
 	}
@@ -1238,7 +1240,7 @@ func TestPulseWhenIdle(t *testing.T) {
 		t.Fatalf("второй пульс сразу за первым: %v, state %d", err, states.Load())
 	}
 	appendLines(t, r.cfg.File, "x\n")
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(1100 * time.Millisecond)
 	if _, err := c.ReadOnce(); err != nil {
 		t.Fatal(err)
 	}
