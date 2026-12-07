@@ -52,7 +52,7 @@ docker compose exec store esundo apply -config /state/store/undo.json -plan undo
 
 ## The MCP server: esmcp
 
-Tools: `query` (read; at most `max_rows` rows, 200 by default, and at most 16 MB of them: the rest of the answer is not kept, and the result says `truncated`), `execute` (one statement in `sql`, or up to 100 in `statements`, run in order as one transaction), `actions` (the latest actions of this session, with their transaction ids and outcomes), and `undo_preview` and `undo_apply` when the config has an `undo` section.
+Tools: `query` (read; at most `max_rows` rows, 200 by default, and at most 16 MB of them: the rest of the answer is not kept, and the result says `truncated`), `execute` (one statement in `sql`, or up to 100 in `statements`, run in order as one transaction), `actions` (the agent's latest actions from its receipts, made in any of its sessions, undos and refused reads among them, with their transaction ids and outcomes), and `undo_preview` and `undo_apply` when the config has an `undo` section.
 
 The server runs the transaction, and nothing is committed before its `COMMIT`. Each statement goes to the database wrapped in `PREPARE` over the extended protocol, so the database's own parser lets only `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` and `VALUES` through: `BEGIN`, `COMMIT`, `SET`, `DO`, `CALL`, `COPY` and schema changes are refused before anything runs. Every call starts with `DISCARD ALL`.
 

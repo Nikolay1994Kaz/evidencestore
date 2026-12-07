@@ -305,3 +305,20 @@ func TestUnreadableReceiptsAreAnErrorNotAnEmptyHistory(t *testing.T) {
 		t.Fatalf("the receipt of an action that was not: %+v, %v", rc, err)
 	}
 }
+
+// Описание `actions` — что список даёт на самом деле: действия агента из
+// файла квитанций, всех его сеансов, и откаты, и отказанные чтения. Раньше —
+// «`execute` этого сеанса», и агент принимал действие другого своего сеанса за
+// чужое (разбор документации 08.12).
+func TestActionsToolSaysWhereItsListComesFrom(t *testing.T) {
+	s, _ := newServer(t, &fakeDB{})
+	var actions string
+	for _, tool := range s.Tools() {
+		if tool["name"] == "actions" {
+			actions, _ = tool["description"].(string)
+		}
+	}
+	if !strings.Contains(actions, "any of its sessions") || !strings.Contains(actions, "`undo_apply`") || strings.Contains(actions, "this session") {
+		t.Fatalf("%q", actions)
+	}
+}

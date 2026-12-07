@@ -303,7 +303,7 @@ var tools = []map[string]any{
 	{
 		"name":        "actions",
 		"title":       "List recent actions",
-		"description": "List the latest `execute` actions of this session: action id, transaction id, SQL, outcome.",
+		"description": "List the latest actions of this agent from its receipts, made in any of its sessions (`execute`, `undo_apply`, and reads that were refused): action id, tool, transaction id, SQL, outcome.",
 		"inputSchema": map[string]any{"type": "object", "additionalProperties": false,
 			"properties": map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50}}},
 	},
