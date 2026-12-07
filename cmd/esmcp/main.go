@@ -591,12 +591,37 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
 	}
 	srv := server(first)
 	// Пользователь 1С — только сервера: без прав администратора и без входа в
-	// клиент (как роль PostgreSQL, п. 39). 1С недоступна — проверка на первом
-	// вызове и потом раз в минуту.
-	if err := srv.Check(context.Background()); errors.Is(err, mcp1c.ErrSharedUser) {
+	// клиент (как роль PostgreSQL, п. 39); журнал базы пишет события
+	// действий (P-609). 1С недоступна — проверка на первом вызове и потом раз
+	// в минуту.
+	err = srv.Check(context.Background())
+	switch {
+	case errors.Is(err, mcp1c.ErrSharedUser) || errors.Is(err, mcp1c.ErrLogLevel):
 		fail(err)
-	} else if err != nil {
+	case err != nil:
 		log.Warn("1C is unreachable: the 1C user of the server is checked on the first call", "err", err)
+	default:
+		// Действия, оборвавшиеся вместе с прежним запуском (kill -9,
+		// падение), — их исходы у 1С (P-604). Агенты — этого запуска: в
+		// сетевом режиме — все из agents; оборванные действия людей из
+		// списка выяснит их первое действие.
+		names := []string{first}
+		if cfg.Listen != "" {
+			names = names[:0]
+			for _, a := range cfg.agents {
+				names = append(names, a.Name)
+			}
+		}
+		for _, name := range names {
+			s := srv
+			if name != first {
+				s = server(name)
+			}
+			settleAtStart(s, name, log)
+			if s != srv {
+				s.Close()
+			}
+		}
 	}
 	act, reply := mc.ActionTimeout, mc.ReplyTimeout
 	if act == 0 {
@@ -615,6 +640,22 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
 	defer stop()
 	fail(serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log))
 }
+
+// settleAtStart — исходы действий агента name, оборвавшихся вместе с прежним
+// запуском сервера (mcp1c.Server.Settle). Замок действий агента держит идущее
+// действие другого его запуска — не ждать дольше startLockWait: клиент MCP
+// ждёт ответа на initialize, а оборванные выяснит первое действие.
+func settleAtStart(s *mcp1c.Server, name string, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), startLockWait)
+	defer cancel()
+	if _, err := s.Settle(ctx); err != nil {
+		log.Warn("the outcomes of actions cut off by a stop of the server are not settled at start: the first action of the agent settles them",
+			"agent", name, "err", err)
+	}
+}
+
+// startLockWait — сколько при запуске ждать замок действий агента.
+const startLockWait = 2 * time.Second
 
 // stopSignals — сигналы остановки сервера: SIGTERM и Ctrl+C.
 func stopSignals() <-chan os.Signal {

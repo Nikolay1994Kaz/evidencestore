@@ -31,6 +31,7 @@ type fake1C struct {
 	mu                 sync.Mutex
 	user               string // кем 1С считает вошедшего
 	admin, interactive bool
+	levels             []string          // уровни журнала регистрации в /self; nil — поля нет (старое расширение)
 	done               map[string]answer // зафиксированные и закрытые номера
 	rows               int               // сколько строк считает действие; 0 — по числу операций
 	fail               string            // 1С откатит действие с этой ошибкой
@@ -45,7 +46,7 @@ type fake1C struct {
 }
 
 func newFake(t *testing.T, sys *coretest.System) *fake1C {
-	f := &fake1C{sys: sys, user: "esmcp", done: map[string]answer{}}
+	f := &fake1C{sys: sys, user: "esmcp", done: map[string]answer{}, levels: []string{"information", "warning", "error"}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -82,7 +83,11 @@ func (f *fake1C) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && path == "/self":
 		f.mu.Lock()
-		writeJSON(w, 200, map[string]any{"service": "evidencestore-1c", "version": "1", "user": me, "admin": f.admin, "interactive": f.interactive})
+		me := map[string]any{"service": "evidencestore-1c", "version": "1", "user": me, "admin": f.admin, "interactive": f.interactive}
+		if f.levels != nil {
+			me["log_levels"] = f.levels
+		}
+		writeJSON(w, 200, me)
 		f.mu.Unlock()
 	case r.Method == http.MethodPost && path == "/query":
 		var req struct {
