@@ -112,7 +112,7 @@
   {
    "name": "H18 вызовы одного агента — одновременно",
    "file": "internal/mcpcore/http.go",
-   "old": "\tcase s.turn <- struct{}{}:\n\t\tif h.draining() {\n\t\t\t<-s.turn\n\t\t\twriteRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: \"the server is shutting down\"}))\n\t\t\treturn\n\t\t}\n\t\tout = s.core.HandleContext(ctx, body)\n\t\ts.used = h.now()\n\t\t<-s.turn",
+   "old": "\tcase s.turn <- struct{}{}:\n\t\tif h.draining() {\n\t\t\t<-s.turn\n\t\t\twriteRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: \"the server is shutting down\"}))\n\t\t\treturn\n\t\t}\n\t\tout = s.handle(ctx, body, h.now)",
    "new": "\tdefault:\n\t\tout = s.core.HandleContext(ctx, body)\n\t\ts.used = h.now()"
   },
   {

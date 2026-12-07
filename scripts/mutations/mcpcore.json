@@ -4,7 +4,7 @@
   "./internal/mcpcore/coretest/",
   "./internal/mcpserver/"
  ],
- "note": "Каркас действия ядра MCP (DECISIONS п. 72): Act — замок, время после замка, частота, функция адаптера, квитанция исхода, сторож no-intent, ответ по исходу; Step — намерение (шаг undo у отката), бюджет, «не началось»; Note — квитанция чтения и отказ по роли; у отката PostgreSQL — свои слова и P-544.",
+ "note": "Каркас действия ядра MCP (DECISIONS п. 72): Act — замок, время после замка, частота, функция адаптера, квитанция исхода, сторож no-intent, ответ по исходу; Step — намерение (шаг undo у отката), бюджет, «не началось»; Note — квитанция чтения и отказ по роли; у отката PostgreSQL — свои слова и P-544; паника в вызове (P-610).",
  "mutations": [
   {
    "name": "A1 действие без замка агента",
@@ -95,6 +95,30 @@
    "file": "internal/mcpserver/mcpserver.go",
    "old": "\t\treturn \"\", undoRefused(err, actionID, rc.XID)",
    "new": "\t\treturn \"\", err"
+  },
+  {
+   "name": "A16 паника в вызове уходит из ядра — сервер падает или агент стоит (P-610)",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\t\tif p := recover(); p != nil {\n\t\t\tout = c.failed(req, p)",
+   "new": "\t\tif p := any(nil); p != nil {\n\t\t\tout = c.failed(req, p)"
+  },
+  {
+   "name": "A17 после паники соединение с системой не закрыто — транзакция достаётся следующему вызову (P-610)",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\tc.adapter.Close()\n\treturn reply(req.ID, nil, &rpcError{Code: -32603",
+   "new": "\treturn reply(req.ID, nil, &rpcError{Code: -32603"
+  },
+  {
+   "name": "A18 очередь агента освобождается только после обычного ответа (P-610)",
+   "file": "internal/mcpcore/http.go",
+   "old": "\tdefer func() {\n\t\ts.used = now()\n\t\t<-s.turn\n\t}()\n\treturn s.core.HandleContext(ctx, body)",
+   "new": "\tout := s.core.HandleContext(ctx, body)\n\ts.used = now()\n\t<-s.turn\n\treturn out"
+  },
+  {
+   "name": "A19 ответ на панику без совета не повторять (P-610)",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\". If it was an action, its outcome is not known yet: do not repeat it; ask a person to check it\"",
+   "new": "\"\""
   }
  ]
 }
