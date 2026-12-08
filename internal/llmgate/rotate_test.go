@@ -333,6 +333,10 @@ func TestTidyDeletesWhatEveryCollectorSent(t *testing.T) {
 	if exists(bb) || !exists(c) || !exists(b.receipts) || !exists(b.receipts+".1") {
 		t.Fatalf("b %v, c %v, текущий %v, .1 %v", exists(bb), exists(c), exists(b.receipts), exists(b.receipts+".1"))
 	}
+	// Показатель — сколько повёрнутых осталось: c и четвёртый.
+	if n := metricOf(b.g.Metrics(), "esgate_rotated_files"); n != 2 {
+		t.Fatalf("esgate_rotated_files %v", n)
+	}
 }
 
 // Без сборщиков чистка не делает ничего: повёрнутые файлы остаются.
@@ -345,6 +349,10 @@ func TestTidyWithoutCollectorsKeepsEverything(t *testing.T) {
 	b.g.Tidy()
 	if !exists(a) || !exists(bb) || !exists(c) {
 		t.Fatal("удалено без сборщиков")
+	}
+	// Без сборщиков чистка только считает их.
+	if n := metricOf(b.g.Metrics(), "esgate_rotated_files"); n != 4 {
+		t.Fatalf("esgate_rotated_files %v", n)
 	}
 }
 

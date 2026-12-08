@@ -1,6 +1,8 @@
 package main
 
 import (
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 )
 
 func writeConfig(t *testing.T, body string) string {
@@ -268,5 +271,36 @@ func TestConfigPrivate(t *testing.T) {
 		if _, err := loadConfig(writeConfig(t, body)); err == nil {
 			t.Errorf("%s: taken", name)
 		}
+	}
+}
+
+// Шаг 3.3: страница /metrics шлюза — на своём адресе.
+func TestMetricsPage(t *testing.T) {
+	const paths = `"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k"`
+	if _, err := loadConfig(writeConfig(t, `{`+paths+`, "metrics_listen": "9466"}`)); err == nil || !strings.Contains(err.Error(), "metrics_listen") {
+		t.Fatalf("an address without a host: %v", err)
+	}
+	c, err := loadConfig(writeConfig(t, `{`+paths+`, "metrics_listen": "127.0.0.1:9466"}`))
+	if err != nil || c.MetricsListen != "127.0.0.1:9466" {
+		t.Fatalf("%v %+v", err, c)
+	}
+	stop, addr, err := startMetrics("127.0.0.1:0", func() []metrics.Family {
+		return []metrics.Family{metrics.One("esgate_up", "1 while the gateway runs", metrics.Gauge, 1)}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	resp, err := http.Get("http://" + addr + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain; version=0.0.4") || !strings.Contains(string(body), "esgate_up 1\n") {
+		t.Fatalf("%d %s %s", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	if _, _, err := startMetrics(addr, nil); err == nil {
+		t.Fatal("a taken address is taken again")
 	}
 }

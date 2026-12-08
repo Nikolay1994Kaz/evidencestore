@@ -75,6 +75,12 @@ func TestRequestsOverTheLimitAreRefused(t *testing.T) {
 			t.Fatalf("over the limit: %d, Retry-After %q, %s", resp.StatusCode, resp.Header.Get("Retry-After"), body)
 		}
 	}
+	m := b.g.Metrics()
+	if metricOf(m, "esgate_refused_total", "why", "busy") != 3 || metricOf(m, "esgate_requests_in_flight") != 2 || metricOf(m, "esgate_requests_limit") != 2 {
+		free()
+		t.Fatalf("metrics over the limit: busy %v, in flight %v, limit %v", metricOf(m, "esgate_refused_total", "why", "busy"),
+			metricOf(m, "esgate_requests_in_flight"), metricOf(m, "esgate_requests_limit"))
+	}
 	free()
 	if n := b.hits.Load(); n != 2 {
 		t.Fatalf("the model saw %d requests, want the two within the limit", n)
@@ -86,6 +92,9 @@ func TestRequestsOverTheLimitAreRefused(t *testing.T) {
 	b.ask()
 	if n := len(b.chain()); n != 6 {
 		t.Fatalf("receipts: %d, want 6 — none for the refused requests", n)
+	}
+	if n := metricOf(b.g.Metrics(), "esgate_requests_in_flight"); n != 0 {
+		t.Fatalf("in flight after all answered: %v", n)
 	}
 }
 

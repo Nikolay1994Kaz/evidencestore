@@ -78,6 +78,9 @@ func TestServerRefusesRequestsOverTheLimit(t *testing.T) {
 	if resp, _ := get("/", ""); resp.StatusCode != http.StatusOK {
 		t.Fatalf("the page itself over the limit: %d", resp.StatusCode)
 	}
+	if m := srv.Metrics(); metricOf(m, "esview_refused_total", "why", "busy") != 1 || metricOf(m, "esview_refused_total", "why", "token") != 1 {
+		t.Errorf("metrics over the limit: %+v", m)
+	}
 	free()
 	if code := <-done; code != http.StatusOK {
 		t.Fatalf("the held request: %d", code)

@@ -543,12 +543,21 @@ func TestNotForwardedOutcomeWaitsForTheDisk(t *testing.T) {
 		t.Fatalf("first: %d %s", resp.StatusCode, body)
 	}
 	sabotage.Store(false)
+	// Показатели (шаг 3.3): квитанция запроса не сохранилась целиком, исход не
+	// лёг и ждёт в памяти.
+	if m := b.g.Metrics(); metricOf(m, "esgate_receipts_unwritten_total", "step", "request") != 1 || metricOf(m, "esgate_receipts_unwritten_total", "step", "response") != 1 ||
+		metricOf(m, "esgate_response_receipts_owed") != 1 || metricOf(m, "esgate_refused_total", "why", "receipt") != 1 {
+		t.Errorf("metrics while the outcome waits: %+v", m)
+	}
 	back()
 	if err := os.Mkdir(headDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if resp, body := b.post(msgPath, `{"messages":[{"role":"user","content":"второй"}]}`, hdr); resp.StatusCode != http.StatusOK {
 		t.Fatalf("second: %d %s", resp.StatusCode, body)
+	}
+	if n := metricOf(b.g.Metrics(), "esgate_response_receipts_owed"); n != 0 {
+		t.Errorf("owed after the disk took it: %v", n)
 	}
 	recs := b.chain()
 	if len(recs) != 4 {

@@ -42,6 +42,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
@@ -98,6 +99,9 @@ type Config struct {
 	// — 503 с Retry-After, клиент повторяет (DECISIONS, п. 84). По умолчанию
 	// 256, от 1 до 65536.
 	MaxRequests int `json:"max_requests"`
+	// MetricsListen — адрес страницы /metrics в формате Prometheus, например
+	// "127.0.0.1:9466" (DECISIONS, п. 85). Пусто — страницы нет.
+	MetricsListen string `json:"metrics_listen"`
 	// Log — файл журнала шлюза (дописывается). Пусто — stderr, а у службы
 	// Windows — esgate.log рядом с файлом настроек: stderr службы не видит
 	// никто.
@@ -228,6 +232,11 @@ func loadConfig(path string) (*Config, error) {
 		c.RotateMB = defaultRotateMB
 	case c.RotateMB < 0 || c.RotateMB > maxRotateMB:
 		errs = append(errs, fmt.Errorf("rotate_mb %d: from 1 to %d MiB, the size at which the gateway rotates its receipts file", c.RotateMB, maxRotateMB))
+	}
+	if c.MetricsListen != "" {
+		if _, _, err := net.SplitHostPort(c.MetricsListen); err != nil {
+			errs = append(errs, fmt.Errorf("metrics_listen %q: %w", c.MetricsListen, err))
+		}
 	}
 	switch {
 	case c.MaxRequests == 0:
@@ -444,6 +453,18 @@ func main() {
 	fail(run(ctx))
 }
 
+// startMetrics — страница /metrics на адресе addr; stop закрывает её, bound —
+// адрес, на котором она слушает.
+func startMetrics(addr string, collect func() []metrics.Family) (stop func(), bound string, err error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, "", err
+	}
+	srv := &http.Server{Handler: metrics.Handler(collect), ReadHeaderTimeout: 10 * time.Second}
+	go srv.Serve(ln)
+	return func() { _ = srv.Close() }, ln.Addr().String(), nil
+}
+
 // tidyEvery — как часто шлюз смотрит, какие повёрнутые файлы квитанций
 // сборщики уже отправили (llmgate.Gateway.Tidy).
 var tidyEvery = time.Minute
@@ -500,6 +521,15 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Ga
 	}
 	log.Info("esgate is listening", "addr", cfg.Listen, "tls", cert != nil, "routes", strings.Join(routes, ", "),
 		"gateway", cfg.Gateway, "receipts", cfg.Receipts, "rotate_mb", cfg.RotateMB, "max_requests", cfg.MaxRequests, "version", version.String("esgate"))
+	if cfg.MetricsListen != "" {
+		stopMetrics, addr, err := startMetrics(cfg.MetricsListen, g.Metrics)
+		if err != nil {
+			_ = srv.Close()
+			return fmt.Errorf("metrics_listen: %w", err)
+		}
+		defer stopMetrics()
+		log.Info("metrics", "listen", addr)
+	}
 	// Чистка повёрнутых файлов квитанций — пока шлюз слушает.
 	tctx, stopTidy := context.WithCancel(ctx)
 	tidied := make(chan struct{})

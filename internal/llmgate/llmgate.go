@@ -181,9 +181,11 @@ type Gateway struct {
 	// tidy — что чистка повёрнутых файлов уже сказала в журнал (Tidy).
 	tidy tidyState
 	// slots — места для запросов к модели (MaxRequests); nil — без предела.
-	// busy — отказы за предел (busy.go).
+	// busy — отказы за предел (busy.go). stats — счёт для показателей
+	// (metrics.go).
 	slots chan struct{}
 	busy  busyState
+	stats stats
 	// Идущие запросы: остановка ждёт их квитанций ответа (Wait).
 	inflight sync.WaitGroup
 }
@@ -346,6 +348,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.inflight.Add(1)
 	defer g.inflight.Done()
 	t, status, msg := g.match(r.URL.Path, r.Method)
+	if status != 0 {
+		g.stats.add(&g.stats.refused, whyPath)
+	}
 	switch status {
 	case 0:
 	case http.StatusMethodNotAllowed:
@@ -362,6 +367,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	user, tokenID, ok := g.sender(w, r)
 	if !ok {
+		g.stats.add(&g.stats.refused, whySender)
 		return
 	}
 	// Место — до тела: тело до 40 МиБ ложится в память, и предел держит
@@ -374,6 +380,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	body, status, msg := g.readBody(w, r)
 	if status != 0 {
+		g.stats.add(&g.stats.refused, whyBody)
 		g.log.Warn("the request body was not taken", "user", user, "remote", r.RemoteAddr, "status", status, "why", msg)
 		typ := "invalid_request_error"
 		if status == http.StatusRequestEntityTooLarge {
@@ -439,6 +446,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Квитанция запроса — до того, как он уйдёт: не легла — не уходит.
 	if written, err := g.receipt(user, StepRequest, ex.start, rb); err != nil {
+		g.stats.add(&g.stats.refused, whyReceipt)
+		g.stats.add(&g.stats.unwritten, StepRequest)
 		if written {
 			// Строка квитанции записана, а дальше отказ: не сбросилась на
 			// диск или не записалась голова цепочки (каталог ключа только
@@ -455,6 +464,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusServiceUnavailable, "api_error", "the gateway could not record the request and did not forward it; try again, and tell your administrator if it repeats")
 		return
 	}
+
+	to := "cloud"
+	if ex.private != nil {
+		to = "local"
+	}
+	g.stats.forward(t.route.Path, to)
 
 	// Место правил: отказ или другой адресат — здесь, после квитанции запроса
 	// и до передачи (их исход — в квитанции ответа).
@@ -614,6 +629,9 @@ func (g *Gateway) upstreamFailed(w http.ResponseWriter, r *http.Request, err err
 	}
 	if ex != nil {
 		ex.failure = kind
+		if kind == "upstream-unreachable" {
+			g.stats.add(&g.stats.upstream, ex.route)
+		}
 	}
 	g.log.Warn("the request did not get an answer from the model API", "why", kind, "err", err)
 	refuse(w, http.StatusBadGateway, "api_error", "the gateway could not reach the model API")
@@ -651,6 +669,9 @@ func (g *Gateway) outcome(ex *exchange, at time.Time, rb responseBody) {
 	defer g.mu.Unlock()
 	g.payOwed()
 	written, err := g.appendLocked(ex.user, StepResponse, at, raw)
+	if !written {
+		g.stats.add(&g.stats.unwritten, StepResponse)
+	}
 	switch {
 	case err == nil:
 	case written:

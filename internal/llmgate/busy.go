@@ -32,10 +32,12 @@ type busyState struct {
 // take занимает место для запроса; false — мест нет.
 func (g *Gateway) take() bool {
 	if g.slots == nil {
+		g.stats.inFlight.Add(1)
 		return true
 	}
 	select {
 	case g.slots <- struct{}{}:
+		g.stats.inFlight.Add(1)
 		return true
 	default:
 		return false
@@ -45,6 +47,7 @@ func (g *Gateway) take() bool {
 // release освобождает место, занятое take. Не ждёт: освободить больше, чем
 // занято, нельзя, и ошибка счёта не вешает запрос.
 func (g *Gateway) release() {
+	g.stats.inFlight.Add(-1)
 	if g.slots == nil {
 		return
 	}
@@ -57,6 +60,7 @@ func (g *Gateway) release() {
 // refuseBusy — отказ за предел: 503 с Retry-After и строка в журнале не
 // чаще busyEvery, со счётом отказов.
 func (g *Gateway) refuseBusy(w http.ResponseWriter, user string, r *http.Request) {
+	g.stats.add(&g.stats.refused, whyBusy)
 	b := &g.busy
 	b.mu.Lock()
 	b.n++

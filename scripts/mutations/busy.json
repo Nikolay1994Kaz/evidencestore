@@ -11,8 +11,8 @@
     {
       "name": "B1 мест нет — запрос всё равно проходит",
       "file": "internal/llmgate/busy.go",
-      "old": "\tcase g.slots <- struct{}{}:\n\t\treturn true\n\tdefault:\n\t\treturn false",
-      "new": "\tcase g.slots <- struct{}{}:\n\t\treturn true\n\tdefault:\n\t\treturn true"
+      "old": "\tcase g.slots <- struct{}{}:\n\t\tg.stats.inFlight.Add(1)\n\t\treturn true\n\tdefault:\n\t\treturn false",
+      "new": "\tcase g.slots <- struct{}{}:\n\t\tg.stats.inFlight.Add(1)\n\t\treturn true\n\tdefault:\n\t\treturn true"
     },
     {
       "name": "B2 место не освобождается (занимается снова)",
