@@ -3,11 +3,12 @@
 #
 #   scripts/release.sh OUTDIR
 #
-# Все программы — под linux. Хранилище, свидетель, MCP-сервер и откат — только
-# под linux (flock, statx). Под Windows — ещё всё, что там работает: esverify
+# Все программы — под linux. Хранилище, свидетель и откат — только под linux
+# (flock, statx). Под Windows — ещё всё, что там работает: esverify
 # (проверяющему не обязательно сидеть на Linux), сборщик (п. 51), шлюз перед
-# API модели с esreceipt и страница руководителя (пп. 54, 55): у заказчика
-# журналы и ПК сотрудников — на Windows. Под macOS — esverify и esreceipt.
+# API модели с esreceipt и страница руководителя (пп. 54, 55), MCP-сервер
+# esmcp (п. 88): у заказчика журналы, сервер 1С и ПК сотрудников — на
+# Windows. Под macOS — esverify и esreceipt.
 # Версию и коммит go build кладёт в бинарник сам (evidencestore version,
 # esverify -version).
 set -euo pipefail
@@ -31,7 +32,7 @@ for cmd in esverify esreceipt; do
 	build darwin amd64 "$cmd"
 	build darwin arm64 "$cmd"
 done
-for cmd in esverify escollect esgate esview esreceipt; do
+for cmd in esverify escollect esgate esview esreceipt esmcp; do
 	build windows amd64 "$cmd" # dist/esgate-windows-amd64.exe и т.д.
 done
 # Установщик офисного сервера и скрипт машины сотрудника — рядом с

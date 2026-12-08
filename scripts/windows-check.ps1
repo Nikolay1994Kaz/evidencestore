@@ -72,7 +72,8 @@ function Shared([string] $path) {
 }
 
 function Dump {
-    foreach ($f in @(Get-ChildItem -Recurse -File -Filter "*.log" (Join-Path $data "*") -ErrorAction SilentlyContinue)) {
+    $logDirs = @((Join-Path $data "*"), (Join-Path $env:ProgramData "esmcp\*"))
+    foreach ($f in @(Get-ChildItem -Recurse -File -Filter "*.log" $logDirs -ErrorAction SilentlyContinue)) {
         Write-Host "==== $($f.FullName)"
         Get-Content -Encoding UTF8 $f.FullName -Tail 40 | ForEach-Object { Write-Host "  $_" }
     }
@@ -276,6 +277,51 @@ try {
     Check (@(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Thumbprint -eq $ca.Thumbprint }).Count -eq 0) "and the CA it added"
     $toml = [IO.File]::ReadAllText($codex)
     Check ($toml -notmatch 'esgate' -and $toml.Contains("[profiles.fast]") -and $toml.Contains("# мой файл")) "config.toml keeps everything but the provider"
+
+    # 7. esmcp службой — командами docs/postgres.md («On Windows»). Базы нет:
+    # сервер слушает и без неё (роль проверяется при соединении).
+    $md = Join-Path $env:ProgramData "esmcp"
+    $mp = Join-Path $env:ProgramFiles "esmcp"
+    $null = New-Item -ItemType Directory -Force $mp, $md
+    & icacls.exe $md /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+    $null = New-Item -ItemType Directory -Force "$md\keys", "$md\receipts", "$md\log", "$md\tls"
+    Copy-Item (Join-Path $Bin "esmcp.exe"), (Join-Path $Bin "esreceipt.exe") $mp
+    & "$mp\esreceipt.exe" keygen -key "$md\keys\esmcp.key" | Out-Null
+    $tok = (& "$mp\esmcp.exe" -new-token | Out-String)
+    $botToken = ([regex]::Match($tok, 'estk_[A-Za-z0-9_-]{43}')).Value
+    $botSum = ([regex]::Match($tok, '(?m)token_sha256[^:]*:\s*([0-9a-f]{64})')).Groups[1].Value
+    Check ($botToken -ne "" -and $botSum -ne "") "esmcp -new-token prints a token and its hash"
+    [IO.File]::WriteAllText("$md\mcp.json", (@{
+                dsn = "host=127.0.0.1 port=9 user=esmcp_bot dbname=shop sslmode=disable"; listen = "127.0.0.1:8444"
+                agents = @(@{ name = "nightly-report"; token_sha256 = $botSum })
+                receipts = "receipts/receipts.jsonl"; key = "keys/esmcp.key"; log = "log/esmcp.log"
+            } | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+    $null = New-Service esmcp -BinaryPathName "`"$mp\esmcp.exe`" -config `"$md\mcp.json`"" -StartupType Automatic
+    & sc.exe config esmcp obj= "NT SERVICE\esmcp" | Out-Null
+    & sc.exe failure esmcp reset= 86400 actions= restart/60000/restart/60000/restart/60000 | Out-Null
+    & sc.exe failureflag esmcp 1 | Out-Null
+    foreach ($g2 in @(@($md, "RX"), @("$md\mcp.json", "R"), @("$md\keys", "(OI)(CI)M"), @("$md\keys\esmcp.key", "R"),
+            @("$md\receipts", "(OI)(CI)M"), @("$md\log", "(OI)(CI)M"), @("$md\tls", "(OI)(CI)RX"))) {
+        & icacls.exe $g2[0] /grant "NT SERVICE\esmcp:$($g2[1])" | Out-Null
+        Check ($LASTEXITCODE -eq 0) "icacls $($g2[0]) $($g2[1])"
+    }
+    try { Start-Service esmcp } catch { Write-Host "     $($_.Exception.Message)" }
+    Start-Sleep -Seconds 3
+    $mlog = "$md\log\esmcp.log"
+    if (-not (Running "esmcp") -and (Test-Path $mlog)) { Get-Content -Encoding UTF8 $mlog | ForEach-Object { Write-Host "     $_" } }
+    Check (Running "esmcp") "esmcp runs as a service"
+    Check ((Get-CimInstance Win32_Service -Filter "Name='esmcp'").StartName -eq "NT SERVICE\esmcp") "esmcp runs as NT SERVICE\esmcp"
+    Check ((Fetch "http://127.0.0.1:8444/healthz").Text.Trim() -eq "ok") "esmcp answers /healthz"
+    $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}'
+    $r1 = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "http://127.0.0.1:8444/mcp" -ContentType "application/json" -Body $init `
+        -Headers @{ Authorization = "Bearer $botToken"; Accept = "application/json, text/event-stream" }
+    Check ($r1.StatusCode -eq 200 -and ([string]$r1.Content).Contains('"serverInfo"')) "an agent's token opens an MCP session"
+    $r2 = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "http://127.0.0.1:8444/mcp" -ContentType "application/json" -Body $init
+    Check ($r2.StatusCode -eq 401) "without a token esmcp answers 401"
+    Check ((Shared $mlog).Contains("esmcp is listening") -and (Shared $mlog).Contains("database is unreachable")) "esmcp logs to its file"
+    Stop-Service esmcp
+    Check ((Get-Service esmcp).Status -eq "Stopped" -and (Shared $mlog).Contains("esmcp is stopping")) "esmcp stops on the service manager's word"
+    & sc.exe delete esmcp | Out-Null
 } catch {
     Dump
     throw

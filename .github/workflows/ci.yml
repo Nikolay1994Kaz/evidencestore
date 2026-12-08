@@ -129,7 +129,8 @@ jobs:
   # Шлюз перед API модели (esgate) — для Linux и Windows (DECISIONS, п. 54):
   # его тесты и тесты файла квитанций под Windows (journal_windows.go —
   # замок писателей, открытие без ссылки, дыры). Гейт с v0.8.0, первого
-  # выпуска с esgate.exe и esview.exe, как и задание сборщика.
+  # выпуска с esgate.exe и esview.exe, как и задание сборщика. Здесь же —
+  # MCP-сервер esmcp под Windows (п. 88).
   esgate-windows:
     runs-on: windows-2025
     timeout-minutes: 20
@@ -145,9 +146,12 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - run: go build ./cmd/esgate ./cmd/esreceipt ./cmd/esverify ./cmd/esview ./cmd/escollect
-      - run: go test -count=1 -v -run '^TestWindows' ./internal/gateway/ ./internal/winacl/ ./cmd/esgate/ ./cmd/esview/ ./cmd/escollect/
+      - run: go build ./cmd/esgate ./cmd/esreceipt ./cmd/esverify ./cmd/esview ./cmd/escollect ./cmd/esmcp
+      - run: go test -count=1 -v -run '^TestWindows' ./internal/gateway/ ./internal/winacl/ ./cmd/esgate/ ./cmd/esview/ ./cmd/escollect/ ./internal/mcpcore/ ./cmd/esmcp/
       - run: go test -count=1 ./internal/winacl/ ./internal/gateway/ ./internal/llmgate/ ./cmd/esgate/ ./cmd/esreceipt/ ./internal/view/ ./cmd/esview/ ./internal/tlsreload/ ./internal/collector/progress/ ./cmd/escollect/
+      # esmcp под Windows (DECISIONS, п. 88): замок действий агента и счёт
+      # пределов (ledger_windows.go), сервер для PostgreSQL и для 1С, служба.
+      - run: go test -count=1 ./internal/mcpcore/ ./internal/mcpserver/ ./internal/mcp1c/ ./cmd/esmcp/
 
   # Установщик сервера и скрипт машины сотрудника (deploy/windows/) на чистой
   # Windows от начала до конца: службы под виртуальными учётками, запрос
@@ -166,7 +170,7 @@ jobs:
         with:
           go-version-file: go.mod
       - shell: bash
-        run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/escollect
+        run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/escollect ./cmd/esmcp
       - shell: pwsh
         run: scripts/windows-check.ps1 -Bin dist
 

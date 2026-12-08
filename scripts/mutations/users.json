@@ -295,8 +295,8 @@
   {
    "name": "M8 users_file не от каталога настроек",
    "file": "cmd/esmcp/main.go",
-   "old": "[]*string{&c.TLSCert, &c.TLSKey, &c.UsersFile}",
-   "new": "[]*string{&c.TLSCert, &c.TLSKey}"
+   "old": "[]*string{&c.TLSCert, &c.TLSKey, &c.UsersFile, &c.Log}",
+   "new": "[]*string{&c.TLSCert, &c.TLSKey, &c.Log}"
   },
   {
    "name": "H1 человек без доступа к этому серверу проходит",
