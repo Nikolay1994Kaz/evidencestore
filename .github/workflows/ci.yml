@@ -1,5 +1,6 @@
 # Гейт — на каждый пуш и PR: тесты, тесты сборщика под Windows и macOS, шлюза и
-# страницы руководителя под Windows, установка в Docker
+# страницы руководителя под Windows, установщик сервера под Windows
+# (scripts/windows-check.ps1), установка в Docker
 # (scripts/docker-check.sh), проба Postgres в Docker (scripts/docker-check-pg.sh)
 # и известные уязвимости (govulncheck).
 # На тег v* — ещё и релиз: бинарники, SHA256SUMS, образ в ghcr.io из тех же
@@ -148,9 +149,30 @@ jobs:
       - run: go test -count=1 -v -run '^TestWindows' ./internal/gateway/ ./internal/winacl/ ./cmd/esgate/ ./cmd/esview/ ./cmd/escollect/
       - run: go test -count=1 ./internal/winacl/ ./internal/gateway/ ./internal/llmgate/ ./cmd/esgate/ ./cmd/esreceipt/ ./internal/view/ ./cmd/esview/ ./internal/tlsreload/ ./internal/collector/progress/ ./cmd/escollect/
 
+  # Установщик сервера и скрипт машины сотрудника (deploy/windows/) на чистой
+  # Windows от начала до конца: службы под виртуальными учётками, запрос
+  # сотрудника через шлюз на странице руководителя, повторный запуск со
+  # сборщиком, удаление (scripts/windows-check.ps1). Установщик идёт под
+  # Windows PowerShell 5.1 и под PowerShell 7.
+  windows-install:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - shell: bash
+        run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/escollect
+      - shell: pwsh
+        run: scripts/windows-check.ps1 -Bin dist
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, collector-os, esgate-windows, docker, docker-pg, vuln]
+    needs: [test, collector-os, esgate-windows, windows-install, docker, docker-pg, vuln]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -184,6 +206,7 @@ jobs:
             dist/esundo-*
             dist/esgate-*
             dist/esview-*
+            dist/*.ps1
       # Образ — из тех же бинарников dist/, без сборки: release.Dockerfile.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

@@ -1,0 +1,413 @@
+﻿<#
+.SYNOPSIS
+  Installs the office server of evidencestore in one run: the gateway in front
+  of the model APIs (esgate), the manager's page (esview) and, with a
+  collector bundle, the collector that sends the gateway's receipts to the
+  store (escollect). Each runs as a Windows service under its own virtual
+  account.
+
+.DESCRIPTION
+  Run it in PowerShell (Windows PowerShell 5.1 or PowerShell 7) as
+  administrator, in the folder with the programs from a release:
+  esgate, esview, esreceipt and, for the collector, escollect, named either
+  esgate.exe or esgate-windows-amd64.exe.
+
+  It copies the programs to "C:\Program Files\evidencestore", keeps
+  everything else in "C:\ProgramData\evidencestore", closed to all but SYSTEM
+  and the administrators, and grants each service only the folders it needs.
+  It makes the gateway's key, the settings of the services, one users file
+  for the gateway and the page, and, with -Manager, the first manager, whose
+  token it prints once. The services start at boot and again a minute after
+  a stop on an error; the two ports are opened in the firewall for -Allow.
+
+  Run again, it updates the programs and keeps the key, the users file and
+  the settings (-Force writes the settings anew; -TlsCert and -TlsKey replace
+  the certificate). -Remove deletes the services, the firewall rules and the
+  programs, and keeps the data.
+
+.EXAMPLE
+  .\install-server.ps1 -TlsCert gate.crt -TlsKey gate.key -Collector llm-gate.tgz -Manager director
+
+.EXAMPLE
+  .\install-server.ps1 -Remove
+
+.LINK
+  https://github.com/Nikolay1994Kaz/evidencestore/blob/master/docs/llm-gateway.md#on-windows
+#>
+[CmdletBinding()]
+param(
+    # The certificate (PEM) of this server's name, issued by a CA the office's
+    # machines trust (setup-client.ps1 -CaCert adds one), and its key (PEM).
+    # The gateway and the page both use them. Needed at the first run.
+    [string] $TlsCert = "",
+    [string] $TlsKey = "",
+    # The folder with the programs.
+    [string] $Bin = $PSScriptRoot,
+    # The collector bundle the store made (add-collector NAME > NAME.tgz):
+    # the .tgz or the folder unpacked from it.
+    [string] $Collector = "",
+    [string] $Data = (Join-Path $env:ProgramData "evidencestore"),
+    [string] $Programs = (Join-Path $env:ProgramFiles "evidencestore"),
+    [ValidateRange(1, 65535)] [int] $GatewayPort = 8443,
+    [ValidateRange(1, 65535)] [int] $ViewPort = 8096,
+    # Who may reach the two ports: New-NetFirewallRule -RemoteAddress.
+    [string] $Allow = "LocalSubnet",
+    # The first manager on the users file: sees every department.
+    [string] $Manager = "",
+    [switch] $Force,
+    [switch] $Remove
+)
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version 3
+# Windows PowerShell 5.1 пишет массив, прочитанный ConvertFrom-Json, как
+# {"value": [...], "Count": n}: у System.Array там свойство Count из
+# types.ps1xml. Без него gate.json с маршрутами переписывается как был.
+if ($PSVersionTable.PSVersion.Major -lt 6) { Remove-TypeData System.Array -ErrorAction SilentlyContinue }
+
+function Say([string] $text) { Write-Host "== $text" }
+
+# Run — внешняя программа; код выхода не 0 — отказ установки. Её stderr идёт
+# на экран: Windows PowerShell при "Stop" сделал бы его ошибкой.
+function Run([string] $exe, [string[]] $arguments) {
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { $out = & $exe @arguments } finally { $ErrorActionPreference = $eap }
+    if ($LASTEXITCODE -ne 0) { throw "$exe $($arguments -join ' '): exit code $LASTEXITCODE" }
+    return $out
+}
+
+function Grant([string] $path, [string] $account, [string] $rights) {
+    $null = Run "icacls.exe" @($path, "/grant", "${account}:$rights")
+}
+
+# WriteText — UTF-8 без метки порядка байтов: Go её не читает. Читается
+# тоже UTF-8 (ReadAllText): Windows PowerShell 5.1 без -Encoding прочёл бы
+# файл в кодировке ANSI, и отделы и слова кириллицей испортились бы при записи.
+function WriteText([string] $path, [string] $text) {
+    [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false))
+}
+
+function WriteJson([string] $path, $value) { WriteText $path (($value | ConvertTo-Json -Depth 6) + "`n") }
+
+# Slash — путь с прямыми косыми: так его пишут в настройках.
+function Slash([string] $path) { return $path -replace '\\', '/' }
+
+# Program — программа name из -Bin: name.exe или имя из выпуска.
+function Program([string] $name) {
+    foreach ($f in @("$name.exe", "$name-windows-amd64.exe")) {
+        $p = Join-Path $Bin $f
+        if (Test-Path $p -PathType Leaf) { return $p }
+    }
+    return $null
+}
+
+# Ours — службы этой установки: esgate, esview и escollect-*, чьи программы
+# лежат в $Programs. Чужие (поставленные вручную по docs/install.md) не
+# трогаются.
+function Ours {
+    $prefix = '"' + $Programs.TrimEnd('\') + '\'
+    @(Get-CimInstance Win32_Service | Where-Object {
+            ($_.Name -eq "esgate" -or $_.Name -eq "esview" -or $_.Name -like "escollect-*") -and
+            $_.PathName -and $_.PathName.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+        } | ForEach-Object { $_.Name })
+}
+
+function Stop-Ours([string[]] $names) {
+    foreach ($name in $names) {
+        if ((Get-Service -Name $name).Status -ne "Stopped") {
+            Say "stopping $name"
+            Stop-Service -Name $name
+        }
+    }
+}
+
+# Отказ на любом шаге не оставляет распакованный набор сборщика с его
+# закрытым ключом во временной папке.
+$unpacked = ""
+trap {
+    if ($unpacked -and (Test-Path $unpacked)) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $unpacked }
+    break
+}
+
+$id = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not ([Security.Principal.WindowsPrincipal] $id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw "run this script in PowerShell as administrator"
+}
+
+$exes = @("esgate", "esview", "esreceipt", "escollect")
+$rules = @("evidencestore esgate", "evidencestore esview")
+
+if ($Remove) {
+    $names = Ours
+    Stop-Ours $names
+    foreach ($name in $names) {
+        $null = Run "sc.exe" @("delete", $name)
+        Say "service $name deleted"
+    }
+    foreach ($r in $rules) { Get-NetFirewallRule -DisplayName $r -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
+    foreach ($e in $exes) { Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Programs "$e.exe") }
+    if ((Test-Path $Programs) -and -not (Get-ChildItem $Programs -Force)) { Remove-Item $Programs }
+    Say "the data stays in $Data"
+    return
+}
+
+$gateDir = Join-Path $Data "esgate"
+$viewDir = Join-Path $Data "esview"
+$tlsDir = Join-Path $Data "tls"
+$users = Join-Path $Data "users.json"
+$receipts = Join-Path $gateDir "receipts\gate.jsonl"
+$key = Join-Path $gateDir "keys\gate.key"
+$gateConf = Join-Path $gateDir "gate.json"
+$viewConf = Join-Path $viewDir "view.json"
+
+# Сертификат: при первой установке обязателен, потом — по желанию (замена).
+if (($TlsCert -eq "") -ne ($TlsKey -eq "")) { throw "-TlsCert and -TlsKey go together" }
+if ($TlsCert) {
+    foreach ($f in @($TlsCert, $TlsKey)) { if (-not (Test-Path $f -PathType Leaf)) { throw "no file $f" } }
+} elseif (-not (Test-Path (Join-Path $tlsDir "tls.key"))) {
+    throw "-TlsCert and -TlsKey: the certificate (PEM) of this server's name from a CA the office's machines trust, and its key"
+}
+
+# Набор сборщика: .tgz от add-collector или папка, распакованная из него.
+$source = ""
+if ($Collector) {
+    if (-not (Test-Path $Collector)) { throw "-Collector ${Collector}: no such file or folder" }
+    $bundle = $Collector
+    if (Test-Path $Collector -PathType Leaf) {
+        # Во временную папку: в наборе закрытый ключ сборщика, она удаляется,
+        # как только он скопирован на место.
+        $unpacked = Join-Path ([IO.Path]::GetTempPath()) ("es-bundle-" + [Guid]::NewGuid().ToString("N"))
+        $null = New-Item -ItemType Directory $unpacked
+        $bundle = $unpacked
+        $null = Run "tar.exe" @("-xzf", $Collector, "-C", $unpacked)
+    }
+    $conf = @(Get-ChildItem $bundle -Depth 1 -Filter "collector.json" -File)
+    if ($conf.Count -ne 1) { throw "-Collector ${Collector}: one collector.json expected (the bundle of add-collector), found $($conf.Count)" }
+    $bundle = $conf[0].DirectoryName
+    $c = [IO.File]::ReadAllText($conf[0].FullName) | ConvertFrom-Json
+    foreach ($p in @("server", "ca", "cert", "key", "store_key")) {
+        if (-not $c.PSObject.Properties[$p] -or -not $c.$p) { throw "$($conf[0].FullName): no `"$p`"" }
+    }
+    foreach ($p in @("ca", "cert", "key")) {
+        if ($c.$p -match '[\\/:]' -or -not (Test-Path (Join-Path $bundle $c.$p) -PathType Leaf)) {
+            throw "$($conf[0].FullName): `"$p`": $($c.$p) is not a file next to it"
+        }
+    }
+    $source = [IO.Path]::GetFileNameWithoutExtension($c.cert)
+    if ($source -cnotmatch '^[a-z0-9][a-z0-9_-]{0,62}$') { throw "the source's name $source (from `"cert`"): lowercase letters, digits, '-' and '_'" }
+}
+
+$have = Ours
+# Программы: три всегда; сборщик — когда он ставится или уже стоит.
+$need = @("esgate", "esview", "esreceipt")
+if ($source -or @($have | Where-Object { $_ -like "escollect-*" }).Count -gt 0) { $need += "escollect" }
+$copy = @{}
+foreach ($e in $need) {
+    $p = Program $e
+    if ($p) { $copy[$e] = $p }
+    elseif ($e -eq "escollect" -and -not $source -and (Test-Path (Join-Path $Programs "escollect.exe"))) { Say "no escollect in $Bin; the installed one stays" }
+    else { throw "no $e.exe (or $e-windows-amd64.exe) in $Bin: -Bin names the folder with the programs" }
+}
+
+# Службы прежней установки держат свои программы открытыми.
+Stop-Ours $have
+
+Say "programs to $Programs"
+$null = New-Item -ItemType Directory -Force $Programs
+foreach ($e in $copy.Keys) { Copy-Item -Force $copy[$e] (Join-Path $Programs "$e.exe") }
+$esgate = Join-Path $Programs "esgate.exe"
+
+Say "data in $Data, closed to all but SYSTEM and the administrators"
+$null = New-Item -ItemType Directory -Force $Data
+$null = Run "icacls.exe" @($Data, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
+foreach ($d in @("$gateDir\keys", "$gateDir\receipts", "$gateDir\log", "$viewDir\log", $tlsDir)) {
+    $null = New-Item -ItemType Directory -Force $d
+}
+if ($TlsCert) {
+    foreach ($f in @(@($TlsCert, "tls.crt"), @($TlsKey, "tls.key"))) {
+        $to = Join-Path $tlsDir $f[1]
+        if ((Resolve-Path $f[0]).ProviderPath -ne $to) { Copy-Item -Force $f[0] $to }
+    }
+    Say "the certificate in $tlsDir"
+}
+if (-not (Test-Path $users)) {
+    WriteText $users "{`"users`": []}`n"
+    Say "the users file $users"
+}
+if (-not (Test-Path $key)) {
+    $null = Run (Join-Path $Programs "esreceipt.exe") @("keygen", "-key", $key)
+    Say "the gateway's key $key"
+}
+
+$spool = ""
+if ($source) {
+    $collDir = Join-Path $Data "escollect\$source"
+    $spool = Join-Path $collDir "spool"
+    foreach ($d in @($spool, "$collDir\log")) { $null = New-Item -ItemType Directory -Force $d }
+    foreach ($p in @("ca", "cert", "key")) { Copy-Item -Force (Join-Path $bundle $c.$p) $collDir }
+    if ($unpacked) { Remove-Item -Recurse -Force $unpacked }
+    $collConf = Join-Path $collDir "collector.json"
+    if ($Force -or -not (Test-Path $collConf)) {
+        # Набор сделан для Docker: файл журнала и буфер — пути контейнера.
+        foreach ($p in @("file", "glob", "spool_dir", "log", "from_start", "sources")) { $c.PSObject.Properties.Remove($p) }
+        $c | Add-Member -NotePropertyName "glob" -NotePropertyValue ((Slash $receipts) + "*")
+        $c | Add-Member -NotePropertyName "from_start" -NotePropertyValue $true
+        $c | Add-Member -NotePropertyName "spool_dir" -NotePropertyValue "spool"
+        $c | Add-Member -NotePropertyName "log" -NotePropertyValue "log/escollect.log"
+        WriteJson $collConf $c
+        Say "the collector's settings $collConf (source $source)"
+    }
+}
+
+if ($Force -or -not (Test-Path $gateConf)) {
+    $g = [ordered]@{
+        listen         = "0.0.0.0:$GatewayPort"
+        tls_cert       = Slash (Join-Path $tlsDir "tls.crt")
+        tls_key        = Slash (Join-Path $tlsDir "tls.key")
+        users_file     = Slash $users
+        receipts       = "receipts/gate.jsonl"
+        key            = "keys/gate.key"
+        log            = "log/esgate.log"
+        metrics_listen = "127.0.0.1:9466"
+    }
+    if ($spool) { $g["collector_spools"] = @(Slash $spool) }
+    WriteJson $gateConf $g
+    Say "the gateway's settings $gateConf"
+} elseif ($spool) {
+    # Сборщик добавлен к прежней установке: шлюз должен знать его буфер, иначе
+    # повёрнутые файлы квитанций не удаляются никогда.
+    $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
+    $list = @()
+    if ($g.PSObject.Properties["collector_spools"] -and $g.collector_spools) { $list = @($g.collector_spools) }
+    if (@($list | Where-Object { $_ -eq (Slash $spool) }).Count -eq 0) {
+        $g.PSObject.Properties.Remove("collector_spools")
+        $g | Add-Member -NotePropertyName "collector_spools" -NotePropertyValue (@($list) + (Slash $spool))
+        WriteJson $gateConf $g
+        Say "collector_spools of $gateConf names the collector of $source"
+    }
+}
+
+$pub = ([string](Run $esgate @("-config", $gateConf, "-pubkey") | Select-Object -Last 1)).Trim()
+
+if ($Force -or -not (Test-Path $viewConf)) {
+    $v = [ordered]@{
+        listen         = "0.0.0.0:$ViewPort"
+        tls_cert       = Slash (Join-Path $tlsDir "tls.crt")
+        tls_key        = Slash (Join-Path $tlsDir "tls.key")
+        receipts       = @((Slash $receipts) + "*")
+        gateway_key    = $pub
+        users_file     = Slash $users
+        view_log       = "log/views.jsonl"
+        log            = "log/esview.log"
+        metrics_listen = "127.0.0.1:9467"
+    }
+    WriteJson $viewConf $v
+    Say "the page's settings $viewConf"
+}
+
+if ($Manager) {
+    $listed = @(([IO.File]::ReadAllText($users) | ConvertFrom-Json).users | Where-Object { $_.name -ceq $Manager })
+    if ($listed.Count -eq 0) {
+        $token = Run $esgate @("users", "add", "-file", $users, "-name", $Manager, "-access", "view", "-sees", "*")
+        Write-Host ""
+        Write-Host "The token of $Manager for the manager's page, shown only now:"
+        Write-Output $token
+        Write-Host ""
+    } else {
+        Say "$Manager is on the users file already (esgate users renew gives a new token)"
+    }
+}
+
+Say "services"
+$paths = @{
+    "esgate" = "`"$esgate`" -config `"$gateConf`""
+    "esview" = "`"$(Join-Path $Programs 'esview.exe')`" -config `"$viewConf`""
+}
+if ($source) { $paths["escollect-$source"] = "`"$(Join-Path $Programs 'escollect.exe')`" -config `"$(Join-Path $Data "escollect\$source\collector.json")`"" }
+foreach ($name in $paths.Keys) {
+    $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
+    if (-not $svc) {
+        $null = New-Service -Name $name -BinaryPathName $paths[$name] -StartupType Automatic
+    } elseif ($svc.PathName -ne $paths[$name]) {
+        # Через диспетчер служб, а не sc.exe binPath=: Windows PowerShell 5.1
+        # портит кавычки внутри аргумента внешней программы.
+        $changed = Invoke-CimMethod -InputObject $svc -MethodName Change -Arguments @{ PathName = $paths[$name] }
+        if ($changed.ReturnValue -ne 0) { throw "service ${name}: its path is not changed (Win32_Service.Change: $($changed.ReturnValue))" }
+    }
+    $null = Run "sc.exe" @("config", $name, "obj=", "NT SERVICE\$name", "start=", "auto")
+    $null = Run "sc.exe" @("failure", $name, "reset=", "86400", "actions=", "restart/60000/restart/60000/restart/60000")
+    $null = Run "sc.exe" @("failureflag", $name, "1")
+}
+
+# Каждая служба читает свои настройки и пишет только в свои папки. RX на саму
+# папку данных, без наследования: шлюз и страница проверяют, что список
+# сотрудников и его папка закрыты от других, и читают её список доступа.
+foreach ($name in @("esgate", "esview")) {
+    Grant $Data "NT SERVICE\$name" "RX"
+    Grant $users "NT SERVICE\$name" "R"
+    Grant $tlsDir "NT SERVICE\$name" "(OI)(CI)RX"
+}
+Grant $gateDir "NT SERVICE\esgate" "(OI)(CI)RX"
+foreach ($d in @("keys", "receipts", "log")) { Grant (Join-Path $gateDir $d) "NT SERVICE\esgate" "(OI)(CI)M" }
+# Ключ esreceipt создаёт со своим списком доступа, без наследования.
+Grant $key "NT SERVICE\esgate" "R"
+Grant $viewDir "NT SERVICE\esview" "(OI)(CI)RX"
+Grant (Join-Path $viewDir "log") "NT SERVICE\esview" "(OI)(CI)M"
+Grant (Join-Path $gateDir "receipts") "NT SERVICE\esview" "(OI)(CI)RX"
+if ($source) {
+    $acct = "NT SERVICE\escollect-$source"
+    Grant $collDir $acct "(OI)(CI)RX"
+    Grant $spool $acct "(OI)(CI)M"
+    Grant (Join-Path $collDir "log") $acct "(OI)(CI)M"
+    Grant (Join-Path $gateDir "receipts") $acct "(OI)(CI)RX"
+    # Шлюз удаляет повёрнутый файл квитанций, когда сборщик его отправил: это
+    # он читает в буфере сборщика.
+    Grant $spool "NT SERVICE\esgate" "(OI)(CI)RX"
+}
+
+Say "firewall: ports $GatewayPort and $ViewPort for $Allow"
+foreach ($r in @(@{ Name = $rules[0]; Port = $GatewayPort }, @{ Name = $rules[1]; Port = $ViewPort })) {
+    Get-NetFirewallRule -DisplayName $r.Name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    $null = New-NetFirewallRule -DisplayName $r.Name -Direction Inbound -Protocol TCP -LocalPort $r.Port -RemoteAddress $Allow -Action Allow
+}
+
+$all = Ours
+Say "starting $($all -join ', ')"
+foreach ($name in $all) {
+    try { Start-Service -Name $name } catch { Write-Warning "${name}: $($_.Exception.Message)" }
+}
+# Служба, которая сразу падает (сборщик без хранилища — секунды через две),
+# к этому времени уже остановлена.
+Start-Sleep -Seconds 8
+$logs = @{ "esgate" = "$gateDir\log\esgate.log"; "esview" = "$viewDir\log\esview.log" }
+$failed = @()
+foreach ($name in $all) {
+    $status = (Get-Service -Name $name).Status
+    Write-Host ("   {0,-28} {1}" -f $name, $status)
+    if ($status -ne "Running") {
+        $failed += $name
+        $log = $logs[$name]
+        if (-not $log -and $name -like "escollect-*") { $log = Join-Path $Data ("escollect\" + $name.Substring(10) + "\log\escollect.log") }
+        if ($log -and (Test-Path $log)) {
+            Write-Host "   the end of ${log}:"
+            Get-Content -Encoding UTF8 $log -Tail 5 | ForEach-Object { Write-Host "     $_" }
+        }
+    }
+}
+
+Write-Host ""
+Write-Host "Gateway:          https://<this server's name>:$GatewayPort   log: $gateDir\log\esgate.log"
+Write-Host "Manager's page:   https://<this server's name>:$ViewPort   log: $viewDir\log\esview.log"
+Write-Host "Metrics:          http://127.0.0.1:9466/metrics, http://127.0.0.1:9467/metrics"
+Write-Host "An employee:      & `"$esgate`" users add -file `"$users`" -name ivanov -access llm -department Sales"
+Write-Host "Their machine:    setup-client.ps1 -Gateway https://<this server's name>:$GatewayPort -Token <their token>"
+Write-Host "The gateway's key:  $pub"
+if ($source) {
+    Write-Host "At the store, the source ${source}: {`"content_type`": `"receipt/v2`", `"gateway_key`": `"$pub`", `"subject_field`": `"action`"}"
+} else {
+    Write-Host "  (gateway_key of the receipts' source at the store; then run this script again with -Collector)"
+}
+if ($failed) {
+    throw "not running: $($failed -join ', '). Each starts again a minute after a stop; the reason is in its log (a collector on its first start needs the store)"
+}

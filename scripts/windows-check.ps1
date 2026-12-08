@@ -1,0 +1,284 @@
+﻿# Установщик сервера и скрипт машины сотрудника — на настоящей Windows, от
+# начала до конца (CI: windows-2025, администратор; на своей машине — только
+# на одноразовой: скрипт ставит службы, корень в доверенные и правит
+# C:\Program Files\ClaudeCode):
+#
+#   pwsh scripts/windows-check.ps1 -Bin dist
+#
+# -Bin — папка с esgate.exe, esview.exe, esreceipt.exe и escollect.exe.
+# Нужен PowerShell 7 (PEM — средствами .NET 8); установщик идёт под
+# Windows PowerShell 5.1 (так его запустит администратор офиса) и под 7.
+#
+# Что проверяется: службы под своими виртуальными учётками стартуют на
+# правах, которые дал установщик (их проверки winacl при запуске проходят);
+# запрос сотрудника через шлюз доходит до модели без его токена и виден
+# руководителю на странице с ответом; журнал просмотров и показатели;
+# повторный запуск сохраняет настройки и добавляет сборщик, который доходит
+# до первого обращения к хранилищу (хранилища под Windows нет, оно и не
+# отвечает); -Remove обоих скриптов.
+param([Parameter(Mandatory = $true)] [string] $Bin)
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version 3
+
+$root = Split-Path $PSScriptRoot
+$install = Join-Path $root "deploy\windows\install-server.ps1"
+$client = Join-Path $root "deploy\windows\setup-client.ps1"
+$Bin = (Resolve-Path $Bin).ProviderPath
+$work = Join-Path ([IO.Path]::GetTempPath()) "es-windows-check"
+$data = Join-Path $env:ProgramData "evidencestore"
+$programs = Join-Path $env:ProgramFiles "evidencestore"
+$ccFile = Join-Path $env:ProgramFiles "ClaudeCode\managed-settings.d\evidencestore.json"
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $work
+$null = New-Item -ItemType Directory $work
+
+function Check([bool] $ok, [string] $what) {
+    if (-not $ok) { throw "FAILED: $what" }
+    Write-Host "ok   $what"
+}
+
+# Script — скрипт в отдельном процессе: powershell.exe (5.1) или pwsh (7).
+# Вывод — на экран и в ответ, с кодом выхода.
+function Script([string] $shell, [string] $path, [string[]] $arguments) {
+    Write-Host "---- $shell $(Split-Path -Leaf $path) $($arguments -join ' ')"
+    # Windows PowerShell 5.1 — с путями модулей машины, как у администратора,
+    # а не с путями PowerShell 7, от которого он запущен.
+    $modules = $env:PSModulePath
+    if ($shell -eq "powershell.exe") { $env:PSModulePath = [Environment]::GetEnvironmentVariable("PSModulePath", "Machine") }
+    try {
+        $out = & $shell -NoProfile -ExecutionPolicy Bypass -File $path @arguments 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+    } finally { $env:PSModulePath = $modules }
+    $out | ForEach-Object { Write-Host "     $_" }
+    return [pscustomobject]@{ Code = $code; Text = ($out -join "`n") }
+}
+
+# Fetch — ответ по HTTPS (корень проверки уже в доверенных) как текст UTF-8.
+function Fetch([string] $uri, [hashtable] $headers = @{}) {
+    $r = Invoke-WebRequest -UseBasicParsing -Uri $uri -Headers $headers -SkipHttpErrorCheck
+    return [pscustomobject]@{ Status = [int]$r.StatusCode; Text = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()) }
+}
+
+function Running([string] $name) {
+    $s = Get-Service -Name $name -ErrorAction SilentlyContinue
+    return ($null -ne $s -and $s.Status -eq "Running")
+}
+
+# Shared — текст файла, который служба держит открытым на запись: File.ReadAllText
+# его не откроет (FileShare.Read).
+function Shared([string] $path) {
+    $f = [IO.FileStream]::new($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try { return [IO.StreamReader]::new($f, [Text.Encoding]::UTF8).ReadToEnd() } finally { $f.Dispose() }
+}
+
+function Dump {
+    foreach ($f in @(Get-ChildItem -Recurse -File -Filter "*.log" (Join-Path $data "*") -ErrorAction SilentlyContinue)) {
+        Write-Host "==== $($f.FullName)"
+        Get-Content -Encoding UTF8 $f.FullName -Tail 40 | ForEach-Object { Write-Host "  $_" }
+    }
+    $up = Join-Path $work "upstream.log"
+    if (Test-Path $up) { Write-Host "==== upstream"; Get-Content -Encoding UTF8 $up | ForEach-Object { Write-Host "  $_" } }
+    Write-Host "==== the model's job"
+    Receive-Job $upstream -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $_" }
+}
+
+# УЦ проверки, сертификат сервера (localhost, 127.0.0.1) и сборщика — ECDSA
+# P-256, PEM.
+$now = [DateTimeOffset]::UtcNow
+# P-256 по OID: имя вложенного типа (ECCurve+NamedCurves) читается не всеми разборщиками.
+function NewKey { [System.Security.Cryptography.ECDsa]::Create([System.Security.Cryptography.ECCurve]::CreateFromValue("1.2.840.10045.3.1.7")) }
+$caKey = NewKey
+$caReq = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=evidencestore windows-check CA", $caKey, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+$caReq.CertificateExtensions.Add([System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true, $false, 0, $true))
+$usage = [System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::KeyCertSign -bor [System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::CrlSign
+$caReq.CertificateExtensions.Add([System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new($usage, $true))
+$ca = $caReq.CreateSelfSigned($now.AddHours(-1), $now.AddDays(2))
+[IO.File]::WriteAllText((Join-Path $work "ca.crt"), $ca.ExportCertificatePem() + "`n")
+
+function Issue([string] $cn, [string] $eku, [string] $out, [bool] $server) {
+    $k = NewKey
+    $req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=$cn", $k, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+    if ($server) {
+        $san = [System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+        $san.AddDnsName("localhost")
+        $san.AddIpAddress([System.Net.IPAddress]::Loopback)
+        $req.CertificateExtensions.Add($san.Build())
+    }
+    $oids = [System.Security.Cryptography.OidCollection]::new()
+    $null = $oids.Add([System.Security.Cryptography.Oid]::new($eku))
+    $req.CertificateExtensions.Add([System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($oids, $false))
+    $serial = [System.Security.Cryptography.RandomNumberGenerator]::GetBytes(16)
+    $serial[0] = $serial[0] -band 0x7f
+    $cert = $req.Create($ca, $now.AddHours(-1), $now.AddDays(1), $serial)
+    [IO.File]::WriteAllText("$out.crt", $cert.ExportCertificatePem() + "`n")
+    [IO.File]::WriteAllText("$out.key", $k.ExportPkcs8PrivateKeyPem() + "`n")
+}
+Issue "localhost" "1.3.6.1.5.5.7.3.1" (Join-Path $work "server") $true
+
+# Набор сборщика, как его выдаёт add-collector: каталог NAME в .tgz. Хранилище
+# — порт 9 этой машины, где никто не слушает.
+$bundle = Join-Path $work "bundle\llm-gate"
+$null = New-Item -ItemType Directory $bundle
+Copy-Item (Join-Path $work "ca.crt") $bundle
+Issue "llm-gate" "1.3.6.1.5.5.7.3.2" (Join-Path $bundle "llm-gate") $false
+$storeKey = [Convert]::ToBase64String([byte[]]::new(32))
+[IO.File]::WriteAllText((Join-Path $bundle "collector.json"), (@{
+            server = "https://127.0.0.1:9"; ca = "ca.crt"; cert = "llm-gate.crt"; key = "llm-gate.key"; store_key = $storeKey
+            spool_dir = "/spool"; file = "/host/var/log/auth.log"; from_start = $true
+        } | ConvertTo-Json))
+& tar.exe -czf (Join-Path $work "llm-gate.tgz") -C (Join-Path $work "bundle") "llm-gate"
+Check ($LASTEXITCODE -eq 0) "the collector bundle llm-gate.tgz"
+
+# Модель — HttpListener на 127.0.0.1:18080: отвечает как Chat Completions и
+# пишет, что к ней пришло.
+$upstreamLog = Join-Path $work "upstream.log"
+$upstream = Start-Job -ArgumentList $upstreamLog -ScriptBlock {
+    param($log)
+    $l = [System.Net.HttpListener]::new()
+    $l.Prefixes.Add("http://127.0.0.1:18080/")
+    $l.Start()
+    while ($true) {
+        $ctx = $l.GetContext()
+        $req = $ctx.Request
+        $body = [IO.StreamReader]::new($req.InputStream, [Text.Encoding]::UTF8).ReadToEnd()
+        $lines = @("$($req.HttpMethod) $($req.Url.AbsolutePath)") + @($req.Headers.AllKeys | ForEach-Object { "${_}: $($req.Headers[$_])" }) + @($body, "")
+        Add-Content -Path $log -Value $lines -Encoding utf8
+        $answer = '{"id":"chatcmpl-check","object":"chat.completion","created":1,"model":"gpt-check","choices":[{"index":0,"message":{"role":"assistant","content":"hello from the check"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}'
+        $bytes = [Text.Encoding]::UTF8.GetBytes($answer)
+        $ctx.Response.ContentType = "application/json"
+        $ctx.Response.ContentLength64 = $bytes.Length
+        $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+        $ctx.Response.Close()
+    }
+}
+
+try {
+    # 1. Первая установка — под Windows PowerShell 5.1, без сборщика.
+    $r = Script "powershell.exe" $install @("-TlsCert", (Join-Path $work "server.crt"), "-TlsKey", (Join-Path $work "server.key"), "-Bin", $Bin, "-Manager", "director")
+    Check ($r.Code -eq 0) "install-server.ps1 under Windows PowerShell 5.1 exits with 0"
+    $director = ([regex]::Match($r.Text, 'estk_[A-Za-z0-9_-]{43}')).Value
+    Check ($director -ne "") "the manager's token is printed"
+    Check ((Running "esgate") -and (Running "esview")) "esgate and esview run"
+    foreach ($name in @("esgate", "esview")) {
+        $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
+        Check ($svc.StartName -eq "NT SERVICE\$name" -and $svc.StartMode -eq "Auto") "$name runs as NT SERVICE\$name and starts at boot"
+    }
+    $acl = (& icacls.exe $data | Out-String)
+    Check ($acl -notmatch 'Everyone|BUILTIN\\Users|Authenticated Users') "the data folder is closed to all users"
+
+    # 2. Сотрудник и его машина: корень в доверенные, Claude Code, Codex.
+    $esgate = Join-Path $programs "esgate.exe"
+    $users = Join-Path $data "users.json"
+    $ivanov = (& $esgate users add -file $users -name ivanov -access llm -department Sales | Select-Object -Last 1).Trim()
+    Check ($LASTEXITCODE -eq 0 -and $ivanov -cmatch '^estk_[A-Za-z0-9_-]{43}$') "esgate users add prints the employee's token"
+    $home2 = Join-Path $work "home"
+    $null = New-Item -ItemType Directory (Join-Path $home2 ".codex")
+    $codex = Join-Path $home2 ".codex\config.toml"
+    [IO.File]::WriteAllText($codex, "# мой файл`nmodel = `"gpt-5`"`nmodel_provider = `"openai`"`n`n[profiles.fast]`nmodel_provider = `"openai`"`n`n[model_providers.esgate]`nbase_url = `"https://old.example`"`n", [Text.UTF8Encoding]::new($false))
+    $r = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-CaCert", (Join-Path $work "ca.crt"), "-UserHome", $home2)
+    Check ($r.Code -eq 0) "setup-client.ps1 under Windows PowerShell 5.1 exits with 0"
+    Check ($r.Text -match 'the gateway answers: ok') "the client machine reaches the gateway over TLS with the CA it was given"
+    $root1 = @(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Thumbprint -eq $ca.Thumbprint })
+    Check ($root1.Count -eq 1 -and $root1[0].FriendlyName -eq "evidencestore gateway CA") "the CA is among the machine's trusted roots, under the script's name"
+    $cc = [IO.File]::ReadAllText($ccFile) | ConvertFrom-Json
+    Check ($cc.env.ANTHROPIC_BASE_URL -eq "https://localhost:8443/anthropic" -and $cc.env.ANTHROPIC_CUSTOM_HEADERS -eq "x-es-token: $ivanov" -and
+        $cc.env.CLAUDE_CODE_GATEWAY_HINT_HEADERS -eq "1" -and (@($cc.allowedProviders) -join ",") -eq "customEndpoint") "Claude Code's managed settings name the gateway and the token"
+    Check ([IO.File]::ReadAllBytes($ccFile)[0] -eq [byte][char]'{') "the managed settings file has no byte order mark"
+    # Список, а не строка: строку Claude Code счёл бы пустым списком и не
+    # пустил бы ни к кому (Windows PowerShell 5.1 разворачивает массив из
+    # одного элемента не везде).
+    Check ([IO.File]::ReadAllText($ccFile) -match '"allowedProviders":\s*\[\s*"customEndpoint"\s*\]') "allowedProviders is a list"
+    $toml = [IO.File]::ReadAllText($codex)
+    Check ($toml.StartsWith("model_provider = `"esgate`"`n")) "Codex: model_provider is the first line"
+    Check (([regex]::Matches($toml, '(?m)^\s*model_provider\s*=')).Count -eq 2 -and $toml -match '(?s)\[profiles\.fast\]\s*model_provider = "openai"') "Codex: the top-level provider is replaced, the profile's is kept"
+    Check (([regex]::Matches($toml, '\[model_providers\.esgate\]')).Count -eq 1 -and $toml -notmatch 'old\.example' -and $toml -match 'base_url = "https://localhost:8443/chatgpt"') "Codex: one provider table, with the gateway's address"
+    Check ($toml.Contains("# мой файл") -and $toml.Contains('model = "gpt-5"')) "Codex: the rest of the file is kept, in UTF-8"
+    Check ([Environment]::GetEnvironmentVariable("ES_TOKEN", "Machine") -eq $ivanov) "ES_TOKEN is in the machine's environment"
+    $again = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2)
+    Check ($again.Code -eq 0 -and [IO.File]::ReadAllText($codex) -eq $toml) "setup-client.ps1 run again leaves config.toml as it was"
+
+    # 3. Запрос сотрудника: маршрут /openai — к модели проверки.
+    $gateConf = Join-Path $data "esgate\gate.json"
+    $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
+    $g | Add-Member -Force -NotePropertyName routes -NotePropertyValue @([ordered]@{ path = "/openai"; api = "openai"; upstream = "http://127.0.0.1:18080/v1" })
+    [IO.File]::WriteAllText($gateConf, ($g | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+    Restart-Service esgate
+    for ($i = 0; $i -lt 50 -and -not (Test-Path $upstreamLog); $i++) {
+        try { $null = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:18080/ping" } catch { Start-Sleep -Milliseconds 200 }
+    }
+    Check (Test-Path $upstreamLog) "the model of the check listens"
+    $body = [Text.Encoding]::UTF8.GetBytes('{"model":"gpt-check","messages":[{"role":"user","content":"привет from ivanov"}]}')
+    $answer = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8443/openai/chat/completions" -ContentType "application/json" -Body $body `
+        -Headers @{ "x-es-token" = $ivanov; "Authorization" = "Bearer sk-check" }
+    Check ($answer.StatusCode -eq 200 -and [Text.Encoding]::UTF8.GetString($answer.RawContentStream.ToArray()).Contains("hello from the check")) "the employee's request goes through the gateway"
+    $seen = Shared $upstreamLog
+    Check ($seen.Contains("POST /v1/chat/completions") -and $seen.Contains("Bearer sk-check") -and -not $seen.Contains("estk_")) "the model gets the request and the client's key, not the personal token"
+    $refused = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8443/openai/chat/completions" -ContentType "application/json" -Body $body
+    Check ($refused.StatusCode -eq 403) "a request without a token is refused"
+
+    # 4. Руководитель видит запрос и ответ; ivanov страницу не открывает.
+    $auth = @{ Authorization = "Bearer $director" }
+    $list = $null
+    for ($i = 0; $i -lt 30; $i++) {
+        $list = Fetch "https://localhost:8096/api/requests" $auth
+        if ($list.Status -eq 200 -and $list.Text.Contains("ivanov")) { break }
+        Start-Sleep -Seconds 1
+    }
+    Check ($list.Status -eq 200 -and $list.Text.Contains('"user":"ivanov"')) "the manager sees the employee's request"
+    Check ($list.Text.Contains("привет from ivanov") -and $list.Text.Contains("hello from the check") -and $list.Text.Contains('"intact":true')) "with the question, the answer, and the receipts' signatures checked"
+    Check ((Fetch "https://localhost:8096/api/requests" @{ Authorization = "Bearer $ivanov" }).Status -eq 401) "the employee's token does not open the page"
+    $views = Join-Path $data "esview\log\views.jsonl"
+    Check ((Test-Path $views) -and (Shared $views).Contains('"viewer":"director"')) "the view log names the manager"
+    $m = Fetch "http://127.0.0.1:9466/metrics"
+    Check ($m.Text -match '(?m)^esgate_up 1' -and $m.Text -match 'esgate_requests_total\{[^}]*\} 1') "the gateway's metrics"
+    Check ((Fetch "http://127.0.0.1:9467/metrics").Text -match '(?m)^esview_up 1') "the page's metrics"
+
+    # 5. Ещё раз — со сборщиком из .tgz и без сертификата: gate.json с
+    # маршрутами читается и пишется заново (под 5.1 — ConvertFrom-Json).
+    $r = Script "powershell.exe" $install @("-Bin", $Bin, "-Collector", (Join-Path $work "llm-gate.tgz"))
+    Check ($r.Code -ne 0 -and $r.Text -match 'not running: escollect-llm-gate') "the second run names the collector, which cannot reach the store"
+    Check ((Running "esgate") -and (Running "esview")) "esgate and esview run after the second run"
+    $svc = Get-CimInstance Win32_Service -Filter "Name='escollect-llm-gate'"
+    Check ($null -ne $svc -and $svc.StartName -eq "NT SERVICE\escollect-llm-gate") "the collector's service runs as NT SERVICE\escollect-llm-gate"
+    $clog = Join-Path $data "escollect\llm-gate\log\escollect.log"
+    $ctext = if (Test-Path $clog) { Shared $clog } else { "" }
+    Check ($ctext.Contains("127.0.0.1:9") -and $ctext -notmatch 'open to other users|Access is denied|may not read') "the collector passes its checks and stops at the store, which does not answer"
+    $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
+    Check (@($g.routes).Count -eq 1 -and (@($g.collector_spools) -join ",") -eq "C:/ProgramData/evidencestore/escollect/llm-gate/spool") "gate.json keeps its routes and names the collector's spool"
+    $coll = [IO.File]::ReadAllText((Join-Path $data "escollect\llm-gate\collector.json")) | ConvertFrom-Json
+    Check ($coll.glob -eq "C:/ProgramData/evidencestore/esgate/receipts/gate.jsonl*" -and $coll.spool_dir -eq "spool" -and -not $coll.PSObject.Properties["file"]) "the collector reads the receipts files by mask"
+    # Третий запуск — под PowerShell 7, без параметров: настройки те же.
+    $before = [IO.File]::ReadAllText($gateConf)
+    $r = Script "pwsh" $install @("-Bin", $Bin)
+    Check ($r.Code -ne 0 -and $r.Text -match 'not running: escollect-llm-gate' -and [IO.File]::ReadAllText($gateConf) -eq $before) "a third run under PowerShell 7 keeps the settings"
+    Check ((Running "esgate") -and (Running "esview")) "esgate and esview run after the third run"
+    $list = $null
+    for ($i = 0; $i -lt 30; $i++) {
+        $list = Fetch "https://localhost:8096/api/requests" $auth
+        if ($list.Status -eq 200 -and $list.Text.Contains('"user":"ivanov"')) { break }
+        Start-Sleep -Seconds 1
+    }
+    Check ($list.Text.Contains('"user":"ivanov"')) "the page still shows the request after the restarts"
+
+    # 6. Удаление.
+    $r = Script "powershell.exe" $install @("-Remove")
+    Check ($r.Code -eq 0) "install-server.ps1 -Remove exits with 0"
+    # Удалённая служба уходит, когда закрыты все её описатели.
+    for ($i = 0; $i -lt 30 -and @(Get-Service -Name "esgate", "esview", "escollect-llm-gate" -ErrorAction SilentlyContinue).Count -gt 0; $i++) { Start-Sleep -Seconds 1 }
+    Check (@(Get-Service -Name "esgate", "esview", "escollect-llm-gate" -ErrorAction SilentlyContinue).Count -eq 0) "the services are deleted"
+    Check (@(Get-NetFirewallRule -DisplayName "evidencestore *" -ErrorAction SilentlyContinue).Count -eq 0 -and -not (Test-Path $programs)) "the firewall rules and the programs are gone"
+    Check ((Test-Path $users) -and (Test-Path (Join-Path $data "esgate\keys\gate.key"))) "the data stays"
+    $r = Script "powershell.exe" $client @("-Remove", "-UserHome", $home2)
+    Check ($r.Code -eq 0 -and -not (Test-Path $ccFile) -and -not [Environment]::GetEnvironmentVariable("ES_TOKEN", "Machine")) "setup-client.ps1 -Remove takes the settings and the token away"
+    Check (@(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Thumbprint -eq $ca.Thumbprint }).Count -eq 0) "and the CA it added"
+    $toml = [IO.File]::ReadAllText($codex)
+    Check ($toml -notmatch 'esgate' -and $toml.Contains("[profiles.fast]") -and $toml.Contains("# мой файл")) "config.toml keeps everything but the provider"
+} catch {
+    Dump
+    throw
+} finally {
+    Stop-Job $upstream -ErrorAction SilentlyContinue
+    Remove-Job -Force $upstream -ErrorAction SilentlyContinue
+}
+Write-Host "windows-check: all checks passed"
+exit 0

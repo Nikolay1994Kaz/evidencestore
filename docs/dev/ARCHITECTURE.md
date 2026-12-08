@@ -254,6 +254,7 @@ python3 scripts/mutate.py <набор> [мутации]               # мута
 PGINPUT_TEST_DSN="host=… port=… dbname=…" go test ./internal/pginput -run Live -v   # вход postgres и откат на живой базе (14+, wal_level=logical)
 PGINPUT_CRASH_DSN="host=… port=… dbname=…" go test ./internal/pginput -run TestLiveFenceAfterACrash -v   # забор номера (п. 79): убивает процесс базы — свой кластер, от root или её владельца
 experiments/pg-undo/run.sh                                # сквозной сценарий Postgres-пути; WINDOW=1 — ещё пакет по окну и по сделке
+pwsh scripts/windows-check.ps1 -Bin dist                  # установщик сервера и скрипт сотрудника (deploy/windows) на Windows от администратора: только на одноразовой машине; в CI — задание windows-install
 docker compose up -d                                      # проба на одной машине (compose.yaml, Dockerfile, deploy/docker): прогнана 24.11 (PostgreSQL 17); в CI — scripts/docker-check-pg.sh
 PIPELOCK_BIN=$(which pipelock) scripts/demo-pipelock.sh  # демо с настоящим Pipelock
 scripts/demo.sh                                           # демо на бинарниках, без интернета

@@ -181,6 +181,18 @@ To see what the check would find in a real request body, run `esgate -config gat
 
 The machines must trust the gateway's certificate. With a users file, each person's client sends their token in `x-es-token`; without one, the sender's name in `x-es-user`, 1 to 128 Latin letters, digits and `. _ @ -`. A request without it is refused with `403` and a message saying which header is missing.
 
+On Windows, `setup-client.ps1` (next to [`install-server.ps1`](#in-one-run)) does what the sections below describe for Claude Code and Codex on one machine. In PowerShell as administrator, with the person's token from `esgate users add`:
+
+```powershell
+.\setup-client.ps1 -Gateway https://gate.office.example:8443 -Token estk_… -CaCert office-ca.crt
+```
+
+- `-CaCert`: the CA that issued the gateway's certificate goes to the machine's trusted roots, which Claude Code (its native installer, or npm with Node 22.15 or later), Codex, PowerShell and browsers read. Leave it out when the machines trust that CA already. Claude Code on an older Node reads only a PEM file named by `NODE_EXTRA_CA_CERTS`.
+- Claude Code gets the managed settings of [Claude Code](#claude-code) as `C:\Program Files\ClaudeCode\managed-settings.d\evidencestore.json`. Where the organization delivers Claude Code's policy from claude.ai or the HKLM registry, that file is not read: put the same keys there.
+- Codex gets the provider of [Codex](#codex) in `config.toml` of the profile of whoever runs the script (`-UserHome` names another; the previous file stays as `config.toml.bak`), and the token in the machine's environment variable `ES_TOKEN`, which a Codex started afterwards reads. `-CodexRoute openai` is for Codex with an API key; `-NoClaudeCode` and `-NoCodex` leave one of them alone.
+- The token belongs to the machine: whoever works on it sends as that person, and every account on the machine can read it.
+- The script checks that the gateway answers this machine over TLS; the token is checked at the first request. `-Remove` takes it all away, and the CA only if the script added it.
+
 ### Claude Code
 
 Claude Code takes the gateway's address and the person's token from its settings. In the [managed settings](https://code.claude.com/docs/en/managed-settings) file, which a developer cannot override:
@@ -232,16 +244,40 @@ Give the client `https://gate.office.example:8443/openai` where it had `https://
 
 ## On Windows
 
-Take `esgate-windows-amd64.exe`, `esreceipt-windows-amd64.exe` and `esview-windows-amd64.exe` from a release (from v0.8.0), check each and drop `-windows-amd64` from the names:
+Take `esgate-windows-amd64.exe`, `esreceipt-windows-amd64.exe`, `esview-windows-amd64.exe` and, for the collector of the receipts, `escollect-windows-amd64.exe` from a release (from v0.8.0), and check each:
 
 ```powershell
-gh attestation verify esgate-windows-amd64.exe --repo Nikolay1994Kaz/evidencestore   # likewise the other two
+gh attestation verify esgate-windows-amd64.exe --repo Nikolay1994Kaz/evidencestore   # likewise the others
+```
+
+Without `gh`, compare `(Get-FileHash FILE).Hash` with the file's line in `SHA256SUMS` of the release. Or build them on any machine with Go: `GOOS=windows GOARCH=amd64 go build -o dist/ ./cmd/esgate ./cmd/esreceipt ./cmd/esview ./cmd/escollect`.
+
+### In one run
+
+`install-server.ps1` installs the gateway, the manager's page and the collector of the receipts as services in one run. It comes with the releases after v0.8.0, next to the Windows binaries, and is in [`deploy/windows/`](../deploy/windows) of the repository. In PowerShell (Windows PowerShell 5.1 or PowerShell 7) as administrator, in the folder with the binaries:
+
+```powershell
+.\install-server.ps1 -TlsCert gate.crt -TlsKey gate.key -Manager director -Collector llm-gate.tgz
+```
+
+- `-TlsCert` and `-TlsKey`: the certificate of the server's name, issued by a CA the office's machines trust, and its key, in PEM. The gateway and the page both use them.
+- `-Manager`: the first manager on the users file, who sees every department. The script prints their token once.
+- `-Collector`: the bundle the store made for the source of the receipts (`add-collector llm-gate > llm-gate.tgz`, [In Docker](install.md#in-docker)), the `.tgz` or the folder unpacked from it. The collector reads the receipts files by mask, and the gateway deletes a rotated file once the store has it ([To the store](#to-the-store)); without a collector, rotated files stay. The source has to be `receipt/v2` with the gateway's key at the store before the collector sends anything, and the key is made by the script: run it without `-Collector` first, which prints the key; at the store make the bundle and set the source's `content_type`, `gateway_key` and `subject_field`; then run the script again with `-Collector`.
+- `-GatewayPort` (8443 by default), `-ViewPort` (8096) and `-Allow`: who may reach the two ports through the firewall, `LocalSubnet` by default (`New-NetFirewallRule -RemoteAddress`).
+
+The programs go to `C:\Program Files\evidencestore`. Everything else goes to `C:\ProgramData\evidencestore`, closed to all but SYSTEM and the administrators: `esgate\` (settings, key, receipts, log), `esview\` (settings, log, view log), `tls\`, `users.json`, one for the gateway and the page, and `escollect\<source>\`. Each service runs under its own virtual account (`NT SERVICE\esgate`, `NT SERVICE\esview`, `NT SERVICE\escollect-<source>`) that reads its settings and writes only its own folders, as [By hand](#by-hand) explains; it starts at boot and again a minute after a stop on an error. The metrics are at `http://127.0.0.1:9466/metrics` and `http://127.0.0.1:9467/metrics` ([Monitoring](monitoring.md)). At the end the script prints the state of each service and, for one that does not run, the end of its log, and then exits with an error. A collector needs the store on its first start: if the store cannot be reached, the collector stops and tries again every minute.
+
+Run again, the script updates the programs and keeps the key, the users file and the settings. `-Force` writes the settings anew; `-TlsCert` and `-TlsKey` replace the certificate, which the services take without a restart; `-Collector` adds a collector and names it in the gateway's `collector_spools`. `-Remove` deletes the services, the firewall rules and the programs, and keeps the data. Employees are added with `esgate users add` ([Who sent it](#who-sent-it-personal-tokens)), and their machines are set up with `setup-client.ps1` ([On the developers' machines](#on-the-developers-machines)).
+
+### By hand
+
+The same by hand, in other folders: `C:\Program Files\esgate` and `C:\ProgramData\esgate`. Drop `-windows-amd64` from the names of the programs:
+
+```powershell
 Rename-Item esgate-windows-amd64.exe esgate.exe
 Rename-Item esreceipt-windows-amd64.exe esreceipt.exe
 Rename-Item esview-windows-amd64.exe esview.exe
 ```
-
-Without `gh`, compare `(Get-FileHash FILE).Hash` with the file's line in `SHA256SUMS` of the release. Or build them on any machine with Go: `GOOS=windows GOARCH=amd64 go build -o dist/ ./cmd/esgate ./cmd/esreceipt ./cmd/esview`.
 
 Then install them as a service, in PowerShell as administrator. The service runs under its own virtual account `NT SERVICE\esgate`, which alone with the administrators reaches the key:
 
@@ -266,7 +302,7 @@ New-NetFirewallRule -DisplayName esgate -Direction Inbound -Protocol TCP -LocalP
 sc.exe start esgate
 ```
 
-`*S-1-5-18` and `*S-1-5-32-544` are SYSTEM and the Administrators group by their ids, which do not depend on the language of Windows. The programs go to `C:\Program Files`, where the users of the machine cannot add files next to them, and the service's path is quoted. Everything in `C:\ProgramData` is readable by every user of the machine, and in its folders every user can add files, unless the access list says otherwise: so `$d` is closed first, and all in it — settings, keys, receipts with every employee's requests and the models' answers, logs — is SYSTEM's and the administrators', with the service granted what it needs by name, and `RX` on `$d` itself (without inheritance) to check who else can reach it. `esreceipt keygen` does not take the key's access from its folder: the file is open only to whoever ran it, SYSTEM and the administrators. `esgate` and `esreceipt` refuse a key that Everyone, Users, Authenticated Users, Guests, INTERACTIVE, NETWORK, Domain Users or Domain Guests can read or change, and `esgate` refuses the same of its settings and their folder, the receipts and log folders and `tls_key`; the message names the groups and the two `icacls` commands that close it. The gateway writes the head of its chain next to the key, so it needs to change files there. Narrow `-RemoteAddress` to the office's machines. On a stop the service gives answers in flight half a minute to end, as `SIGTERM` does on Linux. The collector that reads the receipts file needs read access to `$d\receipts`: as SYSTEM ([A collector host on Windows](install.md#a-collector-host-on-windows)) it has it already; under another account, grant it by name (`icacls "$d\receipts" /grant "<account>:(OI)(CI)RX"`), never to a group of all users.
+`*S-1-5-18` and `*S-1-5-32-544` are SYSTEM and the Administrators group by their ids, which do not depend on the language of Windows. The programs go to `C:\Program Files`, where the users of the machine cannot add files next to them, and the service's path is quoted. Everything in `C:\ProgramData` is readable by every user of the machine, and in its folders every user can add files, unless the access list says otherwise: so `$d` is closed first, and all in it — settings, keys, receipts with every employee's requests and the models' answers, logs — is SYSTEM's and the administrators', with the service granted what it needs by name, and `RX` on `$d` itself (without inheritance) to check who else can reach it. `esreceipt keygen` does not take the key's access from its folder: the file is open only to whoever ran it, SYSTEM and the administrators. `esgate` and `esreceipt` refuse a key that Everyone, Users, Authenticated Users, Guests, INTERACTIVE, NETWORK, Domain Users or Domain Guests can read or change, and `esgate` refuses the same of its settings and their folder, the receipts and log folders and `tls_key`; the message names the groups and the two `icacls` commands that close it. The gateway writes the head of its chain next to the key, so it needs to change files there. Narrow `-RemoteAddress` to the office's machines. On a stop the service gives answers in flight half a minute to end, as `SIGTERM` does on Linux. The collector that reads the receipts file needs read access to `$d\receipts`: grant it to the collector's own account by name ([To the store](#to-the-store) has the command), never to a group of all users.
 
 ## To the store
 
@@ -411,7 +447,7 @@ A receipt is not the conversation. Claude Code and Codex send the whole history 
 - **The request is held in memory** while it is forwarded: up to 40 MiB each. Reading it for the receipt takes up to about three times the body on top of that at the peak, whatever its text (text that is not UTF-8 included), measured on bodies of 40 MiB: arrays are read one item at a time, strings are decoded only as far as the receipt needs them, and a body of more items than any conversation holds is not read. At most `max_requests` requests are held at once. The receipts are written one at a time, each with an fsync.
 - **A bundle for one employee grows with the whole office.** Like every bundle over a window ([Gateway receipts](receipts.md)), it carries every record the gateway wrote in its window, the others' closed as encrypted evidence: about 3.5 KB a record. Measured: a window of 48,000 records (300 clients for three minutes) — a bundle of 167 MB, which `esverify` checked in 4 s with 600 MB of memory. At ten requests a second an hour is 72,000 records, about 250 MB: keep the windows short.
 - **The response receipt can be missing.** If the gateway dies between the two receipts, the request receipt stands alone: what left and from whom is recorded, what came back is not. A response receipt the gateway could not write (a full or failing disk) is kept in memory and written before its next receipt, or when it stops; if it stops before the disk takes it, its log names the request by `req`, and that request receipt stands alone too — the request may have been refused (`not-forwarded`).
-- **Windows.** `esgate`, `esreceipt` and `esview` build for Windows and `esgate` runs as a service; their tests run on Windows in CI and passed on a live Windows Server 2025, not yet on an office server. The collector that sends the receipts to the store runs on Windows too, as a service ([A collector host on Windows](install.md#a-collector-host-on-windows)); as a service it has been checked in CI's build and tests only, not on a Windows machine. The store itself runs on Linux only.
+- **Windows.** `esgate`, `esreceipt` and `esview` build for Windows and run as services; their tests run on Windows in CI and passed on a live Windows Server 2025, not yet on an office server. The installer and the script for an employee's machine run from start to end on a clean Windows Server 2025 in CI (`scripts/windows-check.ps1`): the services under their virtual accounts, an employee's request through the gateway and on the manager's page, a second run that adds the collector of the receipts, the removal. That collector gets there as far as its first call to the store, which CI does not have: as a service sending to a store, on Windows, it has not been checked. Neither are Claude Code and Codex run there: the check reads the settings the script writes for them. The store itself runs on Linux only.
 - **Rotated files wait for the collector.** The gateway deletes a rotated receipts file only when the collectors named in `collector_spools` have sent all of it; without them, or while the store is unreachable, rotated files pile up on the gateway's disk (a line in its log names each one after a day). On Windows, a reader that holds a file open without letting it be renamed (such as `esview` in the moment it reads) delays a rotation to the next receipt and a deletion to the next minute.
 - **Not in the published image.** The image `ghcr.io/nikolay1994kaz/evidencestore` holds the store's programs and not `esgate` or `esview`; an image built from the repository's `Dockerfile` holds them.
 

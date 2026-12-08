@@ -48,6 +48,8 @@ The service stops when Windows asks it to, after the current pass: the spool and
 
 An earlier collector run by Task Scheduler: stop it and delete the task (`Unregister-ScheduledTask "escollect web1"`), keep `spool_dir` where it was or move it whole with the collector stopped, and name it in the settings; the service goes on from where the task stopped.
 
+The collector of the gateway's receipts is installed with the gateway and the manager's page by `install-server.ps1`, in one run ([A gateway in front of the model API](llm-gateway.md#in-one-run)).
+
 ## A witness host
 
 It is run by someone other than the store's administrator: `useradd --system --home-dir /var/lib/eswitness --shell /usr/sbin/nologin eswitness`, `install -d -o eswitness -g eswitness -m 0700 /var/lib/eswitness`, the config in `/etc/eswitness/eswitness.json` from [`configs/eswitness.example.json`](../configs/eswitness.example.json) with each store's public key, then `sudo -u eswitness eswitness init -config /etc/eswitness/eswitness.json`: it prints the verifier key for the store's `witness.cosigners` and for auditors. Then `cp configs/systemd/eswitness.service /etc/systemd/system/ && systemctl enable --now eswitness` ([Cosigning witnesses](copy-and-witness.md#cosigning-witnesses-c2sp)).

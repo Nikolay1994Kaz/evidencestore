@@ -34,11 +34,16 @@ done
 for cmd in esverify escollect esgate esview esreceipt; do
 	build windows amd64 "$cmd" # dist/esgate-windows-amd64.exe и т.д.
 done
+# Установщик офисного сервера и скрипт машины сотрудника — рядом с
+# бинарниками под Windows: их суммы — в SHA256SUMS, происхождение — в
+# attestation, как у бинарников.
+cp deploy/windows/install-server.ps1 deploy/windows/setup-client.ps1 "$out/"
 
 # Бинарник из изменённого дерева помечен +dirty (vcs.modified): релиз
 # обязан быть ровно коммитом тега. На GitHub Actions это отказ, локально —
 # предупреждение.
 for f in "$out"/*; do
+	case $f in *.ps1) continue ;; esac
 	if go version -m "$f" | grep -q 'vcs.modified=true'; then
 		echo "release.sh: $f собран из изменённого дерева (+dirty)" >&2
 		[ -z "${GITHUB_ACTIONS:-}" ] || exit 1
