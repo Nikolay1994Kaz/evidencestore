@@ -124,14 +124,26 @@ Each person gets one token for every service they may use: this gateway, and the
   {"name": "aigerim", "token_sha256": "<esgate -new-token>", "access": ["llm", "pg-shop"], "department": "Продажи"},
   {"name": "kim",     "token_sha256": "<esgate -new-token>", "access": ["llm"], "department": "Склад"},
   {"name": "petrova", "token_sha256": "<esgate -new-token>", "access": ["view"], "department": "Продажи", "sees": ["Продажи"]},
-  {"name": "director", "token_sha256": "<esgate -new-token>", "access": ["view"], "sees": ["*"]}
+  {"name": "director", "token_sha256": "<esgate -new-token>", "access": ["view"], "sees": ["*"], "expires": "2027-06-30"}
 ]}
 ```
 
-- `esgate -new-token` prints a token for the person and its SHA-256 for `token_sha256` (`esmcp -new-token` makes the same kind): the file holds only the hash, so it may be readable by the services' users, but whoever can change it can let anyone in: make it writable by root (on Windows, by administrators) only. A service on a machine of its own reads its own copy of the file. Tokens start with `estk_`. On a route with a [local model](#private-requests-to-a-local-model), the private check finds one in any text, so a token an agent prints (`env`, its own settings) goes to the local model and not to the cloud, and the receipt hides it.
+- The file is kept with commands, which print a person's token once, on stdout, and write its SHA-256 to the file:
+
+  ```sh
+  esgate users add    -file users.json -name aigerim -access llm,pg-shop -department Продажи -expires 180d
+  esgate users renew  -file users.json -name aigerim            # a new token; the old one stops working
+  esgate users revoke -file users.json -name aigerim            # off the list
+  esgate users issue  -file users.json -csv people.csv -expires 2027-06-30 > tokens.csv
+  esgate users list   -file users.json
+  ```
+
+  `issue` takes a CSV whose first line names its columns — `name`, `access`, `department`, `sees`, `expires` (several services or departments in a cell are separated by `;`) — and puts everyone on the list or no one; its output is a CSV of names, tokens and terms, to hand out and delete. A command checks the new list as a service would and writes nothing if it is wrong; the previous file stays next to it as `users.json.bak`. The file is written in place, so its access list (on Windows, the services' right to read it) stays.
+- `expires` is the term of a person's token: a date (`2027-06-30`, through the end of that day by the clock of the service's machine) or a time (`2027-06-30T18:00:00+05:00`); `-expires 90d` writes the date 90 days ahead. A token past its term is refused by every service with `403` and a message naming the term, and the services name such people in their log when they read the file; the person stays on the list until a new token is given (`renew -expires …`) or they are taken off it.
+- `esgate -new-token` prints a token for the person and its SHA-256 for `token_sha256`, for a file kept by hand (`esmcp -new-token` makes the same kind): the file holds only the hash, so it may be readable by the services' users, but whoever can change it can let anyone in: make it writable by root (on Windows, by administrators) only. A service on a machine of its own reads its own copy of the file. Tokens start with `estk_`. On a route with a [local model](#private-requests-to-a-local-model), the private check finds one in any text, so a token an agent prints (`env`, its own settings) goes to the local model and not to the cloud, and the receipt hides it.
 - `access` names the services the person may use. Each service knows its own name — `service` of this gateway (`llm` by default), `service` of each `esmcp` — and lets in only the people whose `access` has it. A new service is a new name in `access`. What a person may do inside a service (the database role, its tables and limits) is that service's own settings: a person who needs other rights there gets another service, under another name.
 - The file is read again without a restart, at a request, at most every 10 seconds: take a person off the list, or a service off their `access`, and every service that reads the file stops letting them in within about 10 seconds, and logs who came and who went. A file it cannot take (broken JSON, an unknown key, the same name or token twice, on Windows a file or directory that all users can change) leaves the previous list in use, with the reason in the log as an error; a file at start that fails stops the gateway from starting. A service that nobody on the list may use warns about it in its log: a name in `access` is checked by no one else.
-- A request without a token, with a token not on the list, or from a person without this gateway in `access` is refused with `403` and a message saying which, and leaves no receipt. The name in `user_header` is not read.
+- A request without a token, with a token not on the list or past its term, or from a person without this gateway in `access` is refused with `403` and a message saying which, and leaves no receipt. The name in `user_header` is not read.
 - `department` is the person's department and `sees` the departments whose requests they see on the [manager's page](#for-a-manager), `"*"` for all of them; the other services do not read either. A department is 1 to 64 letters (of any alphabet), digits, spaces and `. _ - ( )`, without spaces at the ends.
 - The request receipt keeps `token_id`, the first 12 characters of the token's `token_sha256`: which token named the sender, after a token was given out again. A receipt without `token_id` has the sender's name from the client.
 

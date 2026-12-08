@@ -346,6 +346,10 @@ func loopbackHost(host string) bool {
 }
 
 func main() {
+	// esgate users … — правка файла сотрудников, не шлюз (users.go).
+	if len(os.Args) > 1 && os.Args[1] == "users" {
+		os.Exit(usersCmd(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, time.Now))
+	}
 	path := flag.String("config", "gate.json", "gateway config")
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
 	showPub := flag.Bool("pubkey", false, "print the gateway's public key (64 hex) and exit: it goes to gateway_key of the store's source")

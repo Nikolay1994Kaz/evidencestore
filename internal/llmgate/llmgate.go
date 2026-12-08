@@ -515,21 +515,25 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (user, tokenID 
 		return "", "", false
 	}
 	token := r.Header.Get(g.cfg.TokenHeader)
-	name, allowed := g.cfg.Users.Who(token)
+	p, found := g.cfg.Users.Person(token)
 	switch {
-	case allowed:
-		return name, users.ID(token), true
+	case found && p.Allowed:
+		return p.Name, users.ID(token), true
 	case token == "":
 		g.log.Warn("a request without a personal token is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"this gateway needs your personal token in the "+g.cfg.TokenHeader+" header: ask your administrator for the settings of your AI client")
-	case name == "":
+	case !found:
 		g.log.Warn("a request with a token that is not on the users list is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"the token in the "+g.cfg.TokenHeader+" header is not on the users list of this gateway: ask your administrator")
+	case p.Expired:
+		g.log.Warn("a request with a token past its term is refused", "user", p.Name, "ended", p.Expires.Format(time.RFC3339), "remote", r.RemoteAddr, "path", r.URL.Path)
+		refuse(w, http.StatusForbidden, "permission_error",
+			"the personal token of "+p.Name+" ended at "+p.Expires.Format("2006-01-02 15:04")+": ask your administrator for a new one")
 	default:
-		g.log.Warn("a person without access to this gateway is refused", "user", name, "remote", r.RemoteAddr, "path", r.URL.Path)
-		refuse(w, http.StatusForbidden, "permission_error", name+" may not use this gateway: ask your administrator")
+		g.log.Warn("a person without access to this gateway is refused", "user", p.Name, "remote", r.RemoteAddr, "path", r.URL.Path)
+		refuse(w, http.StatusForbidden, "permission_error", p.Name+" may not use this gateway: ask your administrator")
 	}
 	return "", "", false
 }

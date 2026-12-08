@@ -40,8 +40,8 @@
     {
       "name": "W6 пускается и тот, у кого страницы нет в access",
       "file": "internal/view/server.go",
-      "old": "\t\t\tif p, found := s.users.Person(tok); ok && found && p.Allowed {",
-      "new": "\t\t\tif p, found := s.users.Person(tok); ok && found {"
+      "old": "\t\t\tcase ok && found && p.Allowed:\n\t\t\t\tv = newViewer(p, s.users.People())",
+      "new": "\t\t\tcase ok && found:\n\t\t\t\tv = newViewer(p, s.users.People())"
     },
     {
       "name": "W7 «*» не значит всех",

@@ -13,8 +13,8 @@
   {
    "name": "U1 Who: доступ без проверки службы",
    "file": "internal/users/users.go",
-   "old": "name, allowed = e.Name, e.Allowed",
-   "new": "name, allowed = e.Name, true"
+   "old": "\t\treturn \"\", false\n\t}\n\treturn e.Name, e.Allowed\n}",
+   "new": "\t\treturn \"\", false\n\t}\n\treturn e.Name, true\n}"
   },
   {
    "name": "U2 файл перечитывается при каждой проверке",
@@ -169,14 +169,14 @@
   {
    "name": "G1 человек без доступа к моделям проходит",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tcase allowed:\n\t\treturn name, users.ID(token), true",
-   "new": "\tcase allowed || name != \"\":\n\t\treturn name, users.ID(token), true"
+   "old": "\tcase found && p.Allowed:\n\t\treturn p.Name, users.ID(token), true",
+   "new": "\tcase found:\n\t\treturn p.Name, users.ID(token), true"
   },
   {
    "name": "G2 со списком имя берётся из x-es-user",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tname, allowed := g.cfg.Users.Who(token)\n",
-   "new": "\tname, allowed := g.cfg.Users.Who(token)\n\tif u := r.Header.Get(g.cfg.UserHeader); allowed && validUser(u) {\n\t\tname = u\n\t}\n"
+   "old": "\tp, found := g.cfg.Users.Person(token)\n",
+   "new": "\tp, found := g.cfg.Users.Person(token)\n\tif u := r.Header.Get(g.cfg.UserHeader); found && p.Allowed && validUser(u) {\n\t\tp.Name = u\n\t}\n"
   },
   {
    "name": "G3 запрос без токена — 401: клиент примет за свой облачный вход",
@@ -301,8 +301,8 @@
   {
    "name": "H1 человек без доступа к этому серверу проходит",
    "file": "internal/mcpcore/http.go",
-   "old": "\t\tif allowed {\n\t\t\treturn person, true\n\t\t}",
-   "new": "\t\tif allowed || person != \"\" {\n\t\t\treturn person, true\n\t\t}"
+   "old": "\t\tcase ok && p.Allowed:\n\t\t\treturn p.Name, true",
+   "new": "\t\tcase ok:\n\t\t\treturn p.Name, true"
   },
   {
    "name": "H2 список сотрудников не спрашивается",

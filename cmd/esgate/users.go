@@ -1,0 +1,298 @@
+package main
+
+// esgate users — правка файла сотрудников (шаг 3.4 плана для офиса,
+// DECISIONS, п. 86): добавить человека с новым токеном, выпустить ему новый
+// токен, убрать его из списка, выпустить токены списком из CSV, показать
+// список. Токен печатается один раз, в stdout; в файл ложится его SHA-256.
+// Службы, что читают файл (шлюз, страница руководителя, esmcp), берут
+// изменение без перезапуска, в пределах users.Every.
+
+import (
+	"encoding/csv"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
+)
+
+const usersUsage = `esgate users — the users file of the gateway, the manager's page and esmcp
+
+  esgate users add    -file users.json -name NAME -access llm[,pg-shop] [-department D] [-sees D1,D2|*] [-expires 2027-06-30|90d]
+  esgate users renew  -file users.json -name NAME [-expires 2027-06-30|90d]
+  esgate users revoke -file users.json -name NAME
+  esgate users issue  -file users.json -csv people.csv [-expires 2027-06-30|90d]   (CSV: name,access,department,sees,expires)
+  esgate users list   -file users.json
+
+A token is printed once, on stdout; the file keeps its SHA-256. The services
+that read the file take a change within 10 seconds, without a restart.
+`
+
+// usersCmd выполняет esgate users …; код выхода: 0 — сделано, 1 — отказ, 2 —
+// команда не та.
+func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func() time.Time) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usersUsage)
+		return 2
+	}
+	fs := flag.NewFlagSet("esgate users "+args[0], flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	file := fs.String("file", "", "the users file")
+	name := fs.String("name", "", "the person's name: 1 to 128 Latin letters, digits and . _ @ -")
+	access := fs.String("access", "", "the services the person may use, comma-separated: llm (this gateway), view (the manager's page), the name of an esmcp")
+	department := fs.String("department", "", "the person's department")
+	sees := fs.String("sees", "", "whose departments the person sees on the manager's page, comma-separated; * for all")
+	expires := fs.String("expires", "", "the term of the token: a date (2027-06-30: to the end of that day), a time (RFC 3339) or a number of days (90d); without it the token has no term")
+	csvPath := fs.String("csv", "", "issue: the CSV of people (- for stdin); its first line names the columns: name, access, department, sees, expires")
+	var run func(*users.File, string) error
+	switch args[0] {
+	case "add":
+		run = func(f *users.File, exp string) error {
+			return usersAdd(f, *name, *access, *department, *sees, exp, stdout, stderr)
+		}
+	case "renew":
+		run = func(f *users.File, exp string) error {
+			return usersRenew(f, *name, exp, *expires != "", now, stdout, stderr)
+		}
+	case "revoke":
+		run = func(f *users.File, _ string) error { return usersRevoke(f, *name, stderr) }
+	case "issue":
+		run = func(f *users.File, exp string) error { return usersIssue(f, *csvPath, exp, stdin, stdout, stderr, now) }
+	case "list":
+		run = func(f *users.File, _ string) error { return usersList(f, stdout, now) }
+	default:
+		fmt.Fprint(stderr, usersUsage)
+		return 2
+	}
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "esgate users %s: unexpected %q\n", args[0], fs.Arg(0))
+		return 2
+	}
+	if *file == "" {
+		fmt.Fprintln(stderr, "esgate users: -file names the users file")
+		return 2
+	}
+	exp, err := expiresOf(*expires, now)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	f, err := users.Open(*file)
+	if err == nil {
+		err = run(f, exp)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	return 0
+}
+
+// expiresOf — срок из -expires так, как он ляжет в файл: дата или время как
+// есть, «90d» — дата через столько дней; "" — без срока.
+func expiresOf(s string, now func() time.Time) (string, error) {
+	if s == "" {
+		return "", nil
+	}
+	if d, ok := strings.CutSuffix(s, "d"); ok {
+		n, err := strconv.Atoi(d)
+		if err != nil || n < 1 || n > 36500 {
+			return "", fmt.Errorf("-expires %q: a number of days from 1 to 36500, such as 90d", s)
+		}
+		return now().AddDate(0, 0, n).Format(time.DateOnly), nil
+	}
+	if _, err := users.ParseExpires(s); err != nil {
+		return "", err
+	}
+	return s, nil
+}
+
+// split — значения через запятую (или пробел, в CSV — и через «;»), без
+// пустых.
+func split(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' || r == ' ' })
+}
+
+// printToken печатает токен человека: в stdout — сам токен, в stderr — что с
+// ним делать.
+func printToken(stdout, stderr io.Writer, name, token, expires string) {
+	term := "no term"
+	if expires != "" {
+		term = "expires " + expires
+	}
+	fmt.Fprintf(stderr, "the token of %s (%s) is shown only now: give it to the person\n", name, term)
+	fmt.Fprintln(stdout, token)
+}
+
+func usersAdd(f *users.File, name, access, department, sees, expires string, stdout, stderr io.Writer) error {
+	if name == "" || access == "" {
+		return errors.New("add: -name and -access are required")
+	}
+	if f.Find(name) >= 0 {
+		return fmt.Errorf("add: %s is already on the list: esgate users renew gives them a new token", name)
+	}
+	token, sum := users.NewToken()
+	f.People = append(f.People, users.Person{Name: name, Token: sum, Access: split(access), Department: department, Sees: split(sees), Expires: expires})
+	if err := save(f); err != nil {
+		return err
+	}
+	printToken(stdout, stderr, name, token, expires)
+	return nil
+}
+
+// usersRenew — новый токен человеку: прежний перестаёт подходить. Срок —
+// новый, если назван; иначе прежний, если он ещё не вышел.
+func usersRenew(f *users.File, name, expires string, newTerm bool, now func() time.Time, stdout, stderr io.Writer) error {
+	if name == "" {
+		return errors.New("renew: -name is required")
+	}
+	i := f.Find(name)
+	if i < 0 {
+		return fmt.Errorf("renew: %s is not on the list: esgate users add puts them there", name)
+	}
+	p := &f.People[i]
+	if !newTerm {
+		expires = p.Expires
+		if t, err := users.ParseExpires(p.Expires); p.Expires != "" && err == nil && !now().Before(t) {
+			return fmt.Errorf("renew: the term of %s ended (%s): name a new one with -expires", name, p.Expires)
+		}
+	}
+	token, sum := users.NewToken()
+	p.Token, p.Expires = sum, expires
+	if err := save(f); err != nil {
+		return err
+	}
+	printToken(stdout, stderr, name, token, expires)
+	return nil
+}
+
+func usersRevoke(f *users.File, name string, stderr io.Writer) error {
+	if name == "" {
+		return errors.New("revoke: -name is required")
+	}
+	i := f.Find(name)
+	if i < 0 {
+		return fmt.Errorf("revoke: %s is not on the list", name)
+	}
+	f.People = slices.Delete(f.People, i, i+1)
+	if err := save(f); err != nil {
+		return err
+	}
+	fmt.Fprintf(stderr, "%s is off the list: their token stops working within %s in every service that reads %s\n", name, users.Every, f.Path)
+	return nil
+}
+
+// usersIssue — токены списком из CSV: все люди — или никто. В stdout — CSV
+// с именами, токенами и сроками: его отдают людям и удаляют.
+func usersIssue(f *users.File, path, expires string, stdin io.Reader, stdout, stderr io.Writer, now func() time.Time) error {
+	if path == "" {
+		return errors.New("issue: -csv names the CSV of people (- for stdin)")
+	}
+	in := stdin
+	if path != "-" {
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		in = file
+	}
+	r := csv.NewReader(in)
+	r.FieldsPerRecord = -1
+	r.TrimLeadingSpace = true
+	rows, err := r.ReadAll()
+	if err != nil {
+		return fmt.Errorf("issue: %s: %w", path, err)
+	}
+	if len(rows) < 2 {
+		return fmt.Errorf("issue: %s: a line naming the columns and at least one person", path)
+	}
+	col := map[string]int{}
+	for i, h := range rows[0] {
+		h = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(h, "\uFEFF")))
+		switch h {
+		case "name", "access", "department", "sees", "expires":
+		default:
+			return fmt.Errorf("issue: %s: column %q: the columns are name, access, department, sees, expires", path, h)
+		}
+		if _, twice := col[h]; twice {
+			return fmt.Errorf("issue: %s: column %q twice", path, h)
+		}
+		col[h] = i
+	}
+	if _, ok := col["name"]; !ok {
+		return fmt.Errorf("issue: %s: no name column", path)
+	}
+	if _, ok := col["access"]; !ok {
+		return fmt.Errorf("issue: %s: no access column", path)
+	}
+	get := func(row []string, c string) string {
+		if i, ok := col[c]; ok && i < len(row) {
+			return strings.TrimSpace(row[i])
+		}
+		return ""
+	}
+	type issued struct{ name, token, expires string }
+	var out []issued
+	seen := map[string]int{}
+	for n, row := range rows[1:] {
+		line := n + 2
+		name := get(row, "name")
+		if name == "" {
+			return fmt.Errorf("issue: %s line %d: no name", path, line)
+		}
+		if j, twice := seen[name]; twice {
+			return fmt.Errorf("issue: %s line %d: %s is on line %d too", path, line, name, j)
+		}
+		seen[name] = line
+		if f.Find(name) >= 0 {
+			return fmt.Errorf("issue: %s line %d: %s is already on the list: esgate users renew gives them a new token", path, line, name)
+		}
+		exp := expires
+		if e := get(row, "expires"); e != "" {
+			if exp, err = expiresOf(e, now); err != nil {
+				return fmt.Errorf("issue: %s line %d: %w", path, line, err)
+			}
+		}
+		token, sum := users.NewToken()
+		f.People = append(f.People, users.Person{Name: name, Token: sum, Access: split(get(row, "access")), Department: get(row, "department"), Sees: split(get(row, "sees")), Expires: exp})
+		out = append(out, issued{name, token, exp})
+	}
+	if err := save(f); err != nil {
+		return err
+	}
+	w := csv.NewWriter(stdout)
+	w.Write([]string{"name", "token", "expires"})
+	for _, o := range out {
+		w.Write([]string{o.name, o.token, o.expires})
+	}
+	w.Flush()
+	fmt.Fprintf(stderr, "%d people are on the list; their tokens are on stdout, shown only now: give each person theirs and delete the file\n", len(out))
+	return w.Error()
+}
+
+func usersList(f *users.File, stdout io.Writer, now func() time.Time) error {
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tACCESS\tDEPARTMENT\tSEES\tEXPIRES")
+	for _, p := range f.People {
+		exp := p.Expires
+		if t, err := users.ParseExpires(p.Expires); p.Expires != "" && err == nil && !now().Before(t) {
+			exp += " (ended)"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", p.Name, strings.Join(p.Access, ","), p.Department, strings.Join(p.Sees, ","), exp)
+	}
+	return tw.Flush()
+}
+
+// save пишет файл (users.File.Save: отказ говорит, тронут ли файл).
+func save(f *users.File) error { return f.Save() }

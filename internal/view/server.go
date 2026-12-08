@@ -133,8 +133,12 @@ func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 		tok = strings.TrimSpace(tok)
 		var v *viewer
 		if s.users != nil {
-			if p, found := s.users.Person(tok); ok && found && p.Allowed {
+			p, found := s.users.Person(tok)
+			switch {
+			case ok && found && p.Allowed:
 				v = newViewer(p, s.users.People())
+			case ok && found && p.Expired:
+				s.log.Warn("a manager's token is past its term", "viewer", p.Name, "ended", p.Expires.Format(time.RFC3339))
 			}
 		} else if sum := sha256.Sum256([]byte(tok)); ok && subtle.ConstantTimeCompare(sum[:], s.token[:]) == 1 {
 			v = sharedViewer
