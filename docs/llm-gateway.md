@@ -242,6 +242,20 @@ env_http_headers = { "x-es-token" = "ES_TOKEN" }
 
 Give the client `https://gate.office.example:8443/openai` where it had `https://api.openai.com/v1`, and the person's token in `x-es-token` (without a users file, the sender's name in `x-es-user`). Most SDKs and Open WebUI connections can add a header; a client that cannot is refused with `403`.
 
+## In Docker
+
+The image `ghcr.io/nikolay1994kaz/evidencestore` holds `esgate` and `esview` from the releases after v0.8.0; an image built from the repository's `Dockerfile` holds them too. The settings, the key, the certificate and the receipts stay on the host, in a folder only its root can read:
+
+```sh
+docker run -d --name esgate --restart unless-stopped -p 8443:8443 -v /srv/esgate:/srv/esgate \
+  ghcr.io/nikolay1994kaz/evidencestore:TAG esgate -config /srv/esgate/gate.json
+docker run -d --name esview --restart unless-stopped -p 8096:8096 \
+  -v /srv/esgate/receipts:/srv/esgate/receipts:ro -v /srv/esgate/users.json:/srv/esgate/users.json:ro \
+  -v /srv/esview:/srv/esview ghcr.io/nikolay1994kaz/evidencestore:TAG esview -config /srv/esview/view.json
+```
+
+Paths in the settings are the container's (`/srv/esgate/...`); `listen` takes `0.0.0.0` with `tls_cert` and `tls_key`, as anywhere outside a loopback address. The page reads the receipts and the users file read-only and writes only its own folder: its settings, view log and log. People are added through the gateway's container (`docker exec esgate esgate users add -file /srv/esgate/users.json …`); the command writes the file in place, so the page's mount of that one file sees the change. `docker stop` sends `SIGTERM`: the gateway gives the answers in flight half a minute to end and writes their receipts, so stop it with `docker stop -t 40`.
+
 ## On Windows
 
 Take `esgate-windows-amd64.exe`, `esreceipt-windows-amd64.exe`, `esview-windows-amd64.exe` and, for the collector of the receipts, `escollect-windows-amd64.exe` from a release (from v0.8.0), and check each:
@@ -449,7 +463,6 @@ A receipt is not the conversation. Claude Code and Codex send the whole history 
 - **The response receipt can be missing.** If the gateway dies between the two receipts, the request receipt stands alone: what left and from whom is recorded, what came back is not. A response receipt the gateway could not write (a full or failing disk) is kept in memory and written before its next receipt, or when it stops; if it stops before the disk takes it, its log names the request by `req`, and that request receipt stands alone too — the request may have been refused (`not-forwarded`).
 - **Windows.** `esgate`, `esreceipt` and `esview` build for Windows and run as services; their tests run on Windows in CI and passed on a live Windows Server 2025, not yet on an office server. The installer and the script for an employee's machine run from start to end on a clean Windows Server 2025 in CI (`scripts/windows-check.ps1`): the services under their virtual accounts, an employee's request through the gateway and on the manager's page, a second run that adds the collector of the receipts, the removal. That collector gets there as far as its first call to the store, which CI does not have: as a service sending to a store, on Windows, it has not been checked. Neither are Claude Code and Codex run there: the check reads the settings the script writes for them. The store itself runs on Linux only.
 - **Rotated files wait for the collector.** The gateway deletes a rotated receipts file only when the collectors named in `collector_spools` have sent all of it; without them, or while the store is unreachable, rotated files pile up on the gateway's disk (a line in its log names each one after a day). On Windows, a reader that holds a file open without letting it be renamed (such as `esview` in the moment it reads) delays a rotation to the next receipt and a deletion to the next minute.
-- **Not in the published image.** The image `ghcr.io/nikolay1994kaz/evidencestore` holds the store's programs and not `esgate` or `esview`; an image built from the repository's `Dockerfile` holds them.
 
 Everything in [Gateway receipts](receipts.md#what-a-bundle-proves) applies: a receipt proves who wrote it, not that it is true, and a request the gateway never saw leaves nothing to find.
 
