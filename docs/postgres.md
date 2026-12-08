@@ -75,7 +75,7 @@ The server runs the transaction, and nothing is committed before its `COMMIT`. E
 | Limit | What it stops | What happens |
 |---|---|---|
 | `action_row_limit` | one action changes too many rows | rolled back before commit |
-| `window_rows` per `window` | the agent splits a large change into parts | the part that overflows the window is rolled back before commit |
+| `window_rows` per `window` | the agent splits a large change into parts within one window | the part that overflows the window is rolled back before commit |
 | `actions_per_minute` | an agent in a loop | refused before the action reaches the database |
 | `statement_timeout` | a query that hangs or waits on a lock | cancelled on the database server, the connection closed |
 | `reply_timeout` | a database that stops answering without closing the connection (a frozen machine, a `COMMIT` that waits for a synchronous replica) | the connection closed; on `COMMIT` the outcome is `unknown`: `may have been committed`, people get `commit-unknown` |
@@ -83,6 +83,8 @@ The server runs the transaction, and nothing is committed before its `COMMIT`. E
 `reply_timeout` is how long the server waits for the database to answer the queries it sends itself: `BEGIN`, its settings, the row count, `COMMIT`, the queries of the undo. By default it is `statement_timeout` plus 15 seconds; `"0s"` turns it off, and it is off when `statement_timeout` is `"0s"` and it is not set. The agent's own SQL is under `statement_timeout`: if the database accepts the cancel request and still does not answer, the connection is closed 5 seconds later.
 
 In each case the agent is told not to split or retry and to call a person, the receipts keep the outcome and its cause, and the collector raises `refused` from the outcome receipt, so people learn about what did not happen in the database (an alert about the rate at most once a minute). Rows are counted by the database itself, from the statistics of the transaction, so changes made by triggers, cascades and inside `WITH` count. The limits are counted from the receipts file, shared by all of the agent's sessions.
+
+The limits bound how much an agent changes and how fast, not what it sets out to do. An agent that splits a task into actions within the limit of one action, and waits for the window to free up before the next part, is refused nothing, though it is told not to split: in a live run on 8 December, Codex did so with 15 products under a limit of 10, while Claude Code asked a person. Each part is an action with its own receipt and reason. If a smaller pace is what you want, lower `window_rows` or lengthen `window`.
 
 ### The fence of the transaction id
 
