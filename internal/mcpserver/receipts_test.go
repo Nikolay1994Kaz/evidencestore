@@ -371,7 +371,7 @@ func TestIntentWithoutOutcomeCountsAtWorst(t *testing.T) {
 		c.RowLimit, c.WindowRows, c.Window, c.ActionsPerMinute = 40, 50, 10*time.Minute, 30
 	})
 	rc := Receipt{Action: gateway.Action{ActionID: "a-1", Time: now.UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: OutcomePending}, XID: "751"}
-	if _, err := gateway.Append(path, testKey, "esmcp", gateway.Draft{Time: now, Action: "a-1", Step: alert.StepIntent, Body: bodyOf(rc)}); err != nil {
+	if err := s.core.Intent(&rc, alert.StepIntent); err != nil {
 		t.Fatal(err)
 	}
 	if actions, rows, _, err := s.usage(now, ""); err != nil || actions != 1 || rows != 40 {
@@ -382,7 +382,9 @@ func TestIntentWithoutOutcomeCountsAtWorst(t *testing.T) {
 		t.Fatalf("the action's own intent is counted: %d rows", rows)
 	}
 	rc.Outcome, rc.Rows = "committed", 7
-	appendReceipt(t, path, rc)
+	if err := s.core.Keep(&rc); err != nil {
+		t.Fatal(err)
+	}
 	if actions, rows, _, err := s.usage(now, ""); err != nil || actions != 1 || rows != 7 {
 		t.Fatalf("after the outcome: %d actions, %d rows, %v", actions, rows, err)
 	}

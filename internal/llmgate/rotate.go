@@ -68,7 +68,7 @@ func (g *Gateway) rotateLocked() {
 	}
 	to, err := rotatedName(g.cfg.ReceiptsPath, g.cfg.Now())
 	if err == nil {
-		err = gateway.RotateReceipts(g.cfg.ReceiptsPath, to)
+		err = gateway.RotateReceipts(g.cfg.ReceiptsPath, g.cfg.HeadPath, to)
 	}
 	if errors.Is(err, gateway.ErrNotFlushed) {
 		g.log.Warn("the receipts file is rotated, but its folder could not be flushed to disk", "file", g.cfg.ReceiptsPath, "to", filepath.Base(to), "err", err)

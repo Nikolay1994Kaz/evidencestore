@@ -68,14 +68,14 @@
   },
   {
    "name": "V10 склеенная квитанция не пишется ещё раз",
-   "file": "internal/gateway/journal.go",
-   "old": "\t\tif a.Glued {\n\t\t\tif _, err := f.Write(append([]byte{'\\n'}, out...)); err != nil {",
-   "new": "\t\tif a.Glued && false {\n\t\t\tif _, err := f.Write(append([]byte{'\\n'}, out...)); err != nil {"
+   "file": "internal/gateway/chain.go",
+   "old": "\t\tif a.Glued {\n\t\t\tif _, err := o.f.Write(append([]byte{'\\n'}, out...)); err != nil {",
+   "new": "\t\tif a.Glued && false {\n\t\t\tif _, err := o.f.Write(append([]byte{'\\n'}, out...)); err != nil {"
   },
   {
    "name": "V11 после ротации — новая цепочка",
-   "file": "internal/gateway/journal.go",
-   "old": "\t\tc.cur = &receiptLink{hash: h.Hash, seq: h.Seq}\n\t\tfrom := int64(0)",
+   "file": "internal/gateway/chain.go",
+   "old": "\t\to.cs.cur = &receiptLink{hash: o.h.Hash, seq: o.h.Seq}\n\t\tfrom := int64(0)",
    "new": "\t\tfrom := int64(0)"
   },
   {
@@ -177,14 +177,14 @@
   {
    "name": "V28 намерение без исхода не в счёте",
    "file": "internal/mcpcore/ledger.go",
-   "old": "\t\tif rc.Agent == l.agent && slices.Contains(l.tools, rc.Tool) && !l.again(",
-   "new": "\t\tif rc.Agent == l.agent && rc.Tool == \"none\" && !l.again("
+   "old": "\t\t\trows += worst\n",
+   "new": "\t\t\trows += worst - worst\n"
   },
   {
    "name": "V29 своё намерение в своём счёте",
    "file": "internal/mcpcore/ledger.go",
-   "old": "\t\tif it.pending && self != \"\" && it.action == self {",
-   "new": "\t\tif it.pending && self == \"x\" && it.action == self {"
+   "old": "(self != \"\" && o.ActionID == self)",
+   "new": "(self == \"x\" && o.ActionID == self)"
   },
   {
    "name": "V30 -setup-sql снимает чужую схему",

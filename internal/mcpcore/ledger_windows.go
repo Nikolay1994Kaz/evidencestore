@@ -2,8 +2,8 @@
 
 package mcpcore
 
-// Системный слой замка действий и счёта пределов для Windows: esmcp стоит и
-// на Windows-сервере 1С или PostgreSQL. Тот же набор функций, что в
+// Системный слой замка действий агента для Windows: esmcp стоит и на
+// Windows-сервере 1С или PostgreSQL. Тот же набор функций, что в
 // ledger_unix.go.
 //
 // Чем Windows отличается:
@@ -12,10 +12,7 @@ package mcpcore
 //     дескриптора замок отпускает и при падении процесса;
 //   - O_NOFOLLOW нет. Файл замка открывается, как файл квитанций
 //     (gateway.OpenReceipts): точка повторной обработки на месте пути —
-//     отказ, только обычный файл, и с FILE_SHARE_DELETE;
-//   - inode нет: файл узнаётся по номеру NTFS открытого дескриптора
-//     (GetFileInformationByHandle). Номер уникален на томе, а прежний и новый
-//     файлы квитанций — в одном каталоге.
+//     отказ, только обычный файл, и с FILE_SHARE_DELETE.
 
 import (
 	"errors"
@@ -47,13 +44,4 @@ func tryLock(f *os.File) (bool, error) {
 func unlock(f *os.File) {
 	var ol windows.Overlapped
 	windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &ol)
-}
-
-// fileID — номер открытого файла в системе (номер NTFS; 0 — не узнать).
-func fileID(f *os.File) uint64 {
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
-		return 0
-	}
-	return uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow)
 }

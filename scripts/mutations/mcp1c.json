@@ -1,7 +1,8 @@
 {
  "packages": [
   "./internal/mcp1c/",
-  "./cmd/esmcp/"
+  "./cmd/esmcp/",
+  "./internal/gateway/"
  ],
  "note": "Адаптер 1С ядра MCP (DECISIONS п. 73): намерение до вызова 1С и ссылка на номер действия в журнале 1С; отказ клиента — только до отправки; бюджет строк в 1С и причины отказа; потерянный или непонятный ответ — закрытие номера (fence), его ответу тоже не верим вслепую; 409; пользователь 1С только сервера (администратор, вход в клиент, чужой) и его сверка раз в минуту; query не больше max_rows; тело квитанции исхода; настройки \"system\": \"1c\" в esmcp. С разбора 06.12 (R, S): unknown в счёте окна бюджетом, откат сверяется fence, 5xx, лишний размер и чужой JSON — потеря ответа, перенаправления не выполняются, чтение ждёт ответа 1С, stdio-сервер по сигналу дожидается идущего вызова. Не стерегутся: свой CA (client), запуск serve1C — проверены вживую на стенде (experiments/1c-journal). Равнозначна и убрана: строки отказа через Changed — их же несут подробности отказа (info), и BodyOf кладёт их в тело квитанции. С 07.12 (L, T): уровень журнала регистрации базы (P-609) — отказ действиям, чтения идут, ERROR один раз; исходы действий, оборвавшихся вместе с сервером (P-604) — только свои намерения этой 1С, под замком действий агента, fence не ответил — исхода нет, и выясняет следующее действие. С 07.12 (п. 77): обход намерений, замок и запись исхода — в ядре (mcpcore.Settle), у 1С — Fate; T2, T5, T6 стерегут ядро тестами 1С, T9 — сверку пользователя перед fence.",
  "mutations": [
@@ -488,14 +489,14 @@
   {
    "name": "T1 выясняются и намерения не этой 1С",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "if e.Tool != \"execute\" || !slices.Contains(e.Refs, gateway.Ref{Source: s.cfg.Source, Subject: e.ActionID}) {",
-   "new": "if e.Tool != \"execute\" || false {"
+   "old": "if cut.Tool != \"execute\" || !slices.Contains(cut.Refs, gateway.Ref{Source: s.cfg.Source, Subject: cut.ActionID}) {",
+   "new": "if cut.Tool != \"execute\" || false {"
   },
   {
    "name": "T2 исход не закрывает намерение",
-   "file": "internal/mcpcore/settle.go",
-   "old": "\t\t\tdelete(intents, e.ActionID)",
-   "new": "\t\t\t_ = e"
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\t\ts.Open = slices.Delete(s.Open, i, i+1)\n",
+   "new": "\t\t\t_ = i\n"
   },
   {
    "name": "T3 зафиксированное по fence — исходом failed",
@@ -524,8 +525,8 @@
   {
    "name": "T7 fence не ответил — исход всё равно пишется",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "\t\treturn nil, err\n\t}\n\trc.Cause, rc.Alerted, rc.Error, rc.Rows = \"\", false, \"\", 0",
-   "new": "\t\terr = nil\n\t}\n\trc.Cause, rc.Alerted, rc.Error, rc.Rows = \"\", false, \"\", 0"
+   "old": "\t\treturn nil, err\n\t}\n\tif f.Outcome == \"committed\" {",
+   "new": "\t\terr = nil\n\t}\n\tif f.Outcome == \"committed\" {"
   },
   {
    "name": "T8 ссылки намерения не читаются из квитанции",
@@ -542,8 +543,8 @@
   {
    "name": "T10 fence ответил unknown — неответ: проход выяснения стоит на этом действии (P-632)",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "if f.ActionID == e.ActionID && f.Outcome == \"unknown\" {",
-   "new": "if f.ActionID == e.ActionID && f.Outcome == \"never\" {"
+   "old": "if f.ActionID == cut.ActionID && f.Outcome == \"unknown\" {",
+   "new": "if f.ActionID == cut.ActionID && f.Outcome == \"never\" {"
   },
   {
    "name": "T11 неизвестный исход обещает агенту тревогу людям, которой у 1С нет (P-636)",

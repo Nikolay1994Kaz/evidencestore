@@ -29,6 +29,7 @@ package gateway
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"unsafe"
 
@@ -168,4 +169,15 @@ func truncateTo(_ *os.File, path string, size int64) error {
 	}
 	defer w.Close()
 	return w.Truncate(size)
+}
+
+// fileKey — какой это файл в системе: серийный номер тома и номер файла
+// NTFS открытого дескриптора ("" — не узнать). Голова цепочки помнит его у
+// квитанции, которая ложится (Next.File).
+func fileKey(f *os.File) string {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x:%x:%x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow)
 }

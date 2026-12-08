@@ -652,13 +652,13 @@ func TestRateLimitDoesNotFailOpen(t *testing.T) {
 	}
 }
 
-// Квитанция другого сеанса, застигнутая недописанной, входит в счёт, когда её
-// допишут. До исправления P-244 чтение продолжалось с конца файла, и остаток
-// строки не разбирался: квитанция пропадала из счёта сеанса насовсем, а
-// предел за окно пропускал действие сверх себя.
+// Действие другого сеанса этого агента — в счёте этого сразу, как его
+// квитанция записана: счёт — в состоянии шлюза, а его голова заменяется
+// целиком (P-244 — квитанция, застигнутая недописанной, пропадала из счёта —
+// так больше не бывает). Обрывок строки в файле, дописанный мимо шлюза, счёт
+// не ломает, и предел за окно держит.
 func TestLedgerCountsAReceiptCaughtMidWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
-	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 	stat := "40"
 	db := &fakeDB{answers: func(sql string) ([]pgwire.Result, bool) {
 		if strings.Contains(sql, "pg_stat_get_xact_tuples") && !strings.Contains(sql, "pg_current_xact_id") {
@@ -666,28 +666,24 @@ func TestLedgerCountsAReceiptCaughtMidWrite(t *testing.T) {
 		}
 		return nil, false
 	}}
-	b := serverOn(t, db, path, func(c *Config) { c.WindowRows, c.Window = 50, 10*time.Minute })
-	b.now = func() time.Time { return now }
-	if _, rows, _, err := b.usage(now, ""); err != nil || rows != 0 {
+	limits := func(c *Config) { c.WindowRows, c.Window = 50, 10*time.Minute }
+	b := serverOn(t, db, path, limits)
+	if _, rows, _, err := b.usage(time.Now(), ""); err != nil || rows != 0 {
 		t.Fatal(rows, err)
 	}
-	// Другой сеанс этого агента дописывает квитанцию о действии в 40 строк;
-	// этот читает, когда в файле лишь её начало.
-	signer, _ := gateway.NewSigner(testKey, "esmcp", nil)
-	line := signedLine(t, signer, Receipt{Action: gateway.Action{ActionID: "a-x", Time: now.Add(-time.Second).Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: 40},
-		SQL: "UPDATE accounts SET note = 'x' WHERE id <= 40", XID: "900"})
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	a := serverOn(t, db, path, limits)
+	a.newID = func() string { return "other-session-1" }
+	if text, isErr := callText(t, a, "execute", `{"sql":"UPDATE accounts SET note = 'x' WHERE id <= 40"}`); isErr {
+		t.Fatal(text)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	f.Write(line[:len(line)/2])
-	if _, rows, _, err := b.usage(now, ""); err != nil || rows != 0 {
-		t.Fatalf("half a receipt counted: %d rows, %v", rows, err)
-	}
-	f.Write(line[len(line)/2:])
-	if _, rows, _, err := b.usage(now, ""); err != nil || rows != 40 {
-		t.Fatalf("the receipt completed after a read: %d rows counted, want 40 (%v)", rows, err)
+	f.WriteString(`{"action_id":"torn","time":"` + time.Now().UTC().Format(time.RFC3339Nano) + `","agent":"support-bot","tool":"exe`)
+	f.Close()
+	if _, rows, _, err := b.usage(time.Now(), ""); err != nil || rows != 40 {
+		t.Fatalf("the action of another session: %d rows counted, want 40 (%v)", rows, err)
 	}
 	// И предел за окно держит: ещё 40 строк при пределе 50 — отказ.
 	if text, isErr := callText(t, b, "execute", `{"sql":"UPDATE accounts SET note = 'y' WHERE id > 40"}`); !isErr || !strings.Contains(text, "would have changed 80 rows") {
@@ -721,11 +717,12 @@ func TestLedgerCountsACopyOnce(t *testing.T) {
 	}
 }
 
-// Новый сеанс после ротации, когда новый файл уже начат другим сеансом:
-// файл по пути не покрывает окна, и начало окна — в повёрнутом рядом
-// (P-376). Своя квитанция сеанса — в счёт сразу, даже если её вынули из
-// файла раньше, чем сеанс её прочёл (copytruncate со сжатием копии).
-// Файл обрезан и дорос за место сеанса — читается с начала.
+// Пределы через поворот файла квитанций: счёт — в состоянии шлюза (голова,
+// п. 91), и никакой поворот его не трогает — новый сеанс после поворота
+// (P-376), действие другого сеанса в файле, повёрнутом под чужое имя, в
+// другой каталог или в сжатый (P-648, P-660), своя квитанция, вынутая из
+// файла до того, как её кто-то прочёл (copytruncate со сжатием копии), файл,
+// обрезанный и доросший за прежнее место.
 func TestLimitsAcrossRotation(t *testing.T) {
 	sql := []string{"UPDATE accounts SET note = 'x' WHERE id = 1"}
 	limit := func(n int) func(*Config) { return func(c *Config) { c.ActionsPerMinute = n } }
@@ -751,13 +748,9 @@ func TestLimitsAcrossRotation(t *testing.T) {
 		}
 		refused(t, serverOn(t, &fakeDB{}, path, limit(3)), 3)
 	})
-	// Сеанс прочёл файл, другой дописал в него действие, файл переименовали
-	// (под имя не от имени файла квитанций — повёрнутые рядом с ним по имени
-	// тут не помогут), и третий начал новый: прежний файл дочитывается до
-	// конца — он узнаётся по номеру открытого файла, и под Windows тоже
-	// (ledger_windows.go). Имя — после имени файла квитанций: первый файл
-	// каталога — не он. Сеанс a начат при файле, который уже есть: номер файла
-	// он знает (сеанс, начатый до файла, его не знает — P-648).
+	// Сеанс сделал действие, другой дописал своё, файл переименовали под имя
+	// не от имени файла квитанций, и третий начал новый: действие другого
+	// сеанса — в счёте первого.
 	t.Run("the rest of the rotated file", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "receipts.jsonl")
 		ids := func(prefix string) func() string {
@@ -786,6 +779,49 @@ func TestLimitsAcrossRotation(t *testing.T) {
 		}
 		refused(t, a, 4)
 	})
+	// Сеанс начат, когда файла квитанций ещё не было (P-648), а прежний файл
+	// унесли в другой каталог или сжали (P-660): счёт тот же.
+	for _, away := range []string{"olddir", "compress"} {
+		t.Run("a session started before the file, the rotated file "+away, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "receipts.jsonl")
+			a := serverOn(t, &fakeDB{}, path, limit(4))
+			if _, _, _, err := a.usage(time.Now(), ""); err != nil {
+				t.Fatal(err)
+			}
+			b := serverOn(t, &fakeDB{}, path, limit(4))
+			b.newID = func() func() string { n := 0; return func() string { n++; return fmt.Sprint("b-", n) } }()
+			for _, s := range []*Server{b, a, b} {
+				if _, err := s.execute(sql, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch away {
+			case "olddir":
+				if err := os.Mkdir(filepath.Join(dir, "old"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(path, filepath.Join(dir, "old", "receipts.jsonl.1")); err != nil {
+					t.Fatal(err)
+				}
+			case "compress":
+				data, err := os.ReadFile(path)
+				if err == nil {
+					err = os.WriteFile(path+".1.gz", data, 0o600) // содержимое не важно: файла по имени больше нет
+				}
+				if err == nil {
+					err = os.Remove(path)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := serverOn(t, &fakeDB{}, path, limit(4)).execute(sql, ""); err != nil {
+				t.Fatal(err) // четвёртое — уже в новом файле
+			}
+			refused(t, a, 4)
+		})
+	}
 	t.Run("own receipts gone before they were read", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "receipts.jsonl")
 		a := serverOn(t, &fakeDB{}, path, limit(2))

@@ -192,7 +192,7 @@ func TestDetailAfterTheGatewayRotatedTheFile(t *testing.T) {
 	before := g.ask("ivanov", long, "ответ до поворота")
 	ix := g.index(g.path + "*")
 	rotated := g.path + ".20261208-090000"
-	if err := gateway.RotateReceipts(g.path, rotated); err != nil {
+	if err := gateway.RotateReceipts(g.path, g.head, rotated); err != nil {
 		t.Fatal(err)
 	}
 	g.ask("petrov", "после поворота", "ответ после")

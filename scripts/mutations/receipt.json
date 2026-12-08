@@ -6,7 +6,7 @@
   "./cmd/esreceipt/",
   "./cmd/esverify/"
  ],
- "run": "^Test(Receipt|SignerResumesTheChain|Sign(AndVerify|Refuses|Concurrent|AfterAKeyChange)|Usage|Validate|KeyEntries|Append|Torn|GatewayKeysOfTheAuditor)",
+ "run": "^Test(Receipt|SignerResumesTheChain|Sign(AndVerify|Refuses|Concurrent|AfterAKeyChange)|Usage|Validate|KeyEntries|Append|Torn|GatewayKeysOfTheAuditor|ChainWaits)",
  "mutations": [
   {
    "name": "Q1 подпись квитанции не проверяется",
@@ -166,21 +166,21 @@
   },
   {
    "name": "Q27 квитанция пишется без замка файла",
-   "file": "internal/gateway/journal.go",
-   "old": "\tif err := lockFile(f); err != nil {\n\t\treturn Appended{}, fmt.Errorf(\"gateway: lock %s: %w\", path, err)\n\t}",
+   "file": "internal/gateway/chain.go",
+   "old": "\tif err := lockFile(o.f); err != nil {\n\t\treturn nil, fmt.Errorf(\"gateway: lock %s: %w\", c.Path, err)\n\t}",
    "new": "\t_ = lockFile"
   },
   {
    "name": "Q28 квитанция дописывается к порванной строке",
-   "file": "internal/gateway/journal.go",
-   "old": "\tif torn {\n\t\tout = append([]byte{'\\n'}, out...)\n\t}",
+   "file": "internal/gateway/chain.go",
+   "old": "\tif o.torn {\n\t\tout = append([]byte{'\\n'}, out...)\n\t}",
    "new": "\tif false {\n\t\tout = append([]byte{'\\n'}, out...)\n\t}"
   },
   {
    "name": "Q29 смена ключа шлюза начинает новую цепочку",
-   "file": "internal/gateway/journal.go",
-   "old": "\t\ttrusted = trusted && h.Receipts == abs && h.Gateway == name && isHash(h.Key) && h.Seq > 0 && isHash(h.Hash)",
-   "new": "\t\ttrusted = trusted && h.Receipts == abs && h.Gateway == name && h.Key == hex.EncodeToString(pub) && h.Seq > 0 && isHash(h.Hash)"
+   "file": "internal/gateway/chain.go",
+   "old": "\t\to.trusted = ok && o.h.ours(o.abs, c.Name)\n",
+   "new": "\t\to.trusted = ok && o.h.ours(o.abs, c.Name) && o.h.Key == hex.EncodeToString(o.pub)\n"
   },
   {
    "name": "Q30 шлюз берёт своей строку без своей подписи",

@@ -47,7 +47,7 @@ func TestRotateReceiptsKeepsTheChain(t *testing.T) {
 	appendTo(t, path, head, key, "a-1")
 	last := appendTo(t, path, head, key, "a-2")
 	to := path + ".20261208-090000"
-	if err := RotateReceipts(path, to); err != nil {
+	if err := RotateReceipts(path, head, to); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -82,7 +82,7 @@ func TestRotateReceiptsRefuses(t *testing.T) {
 
 	taken := path + ".20261208-090000"
 	os.WriteFile(taken, []byte("занято\n"), 0o600)
-	if err := RotateReceipts(path, taken); err == nil {
+	if err := RotateReceipts(path, head, taken); err == nil {
 		t.Fatal("имя занято, а поворот прошёл")
 	}
 	if got, _ := os.ReadFile(taken); string(got) != "занято\n" {
@@ -92,7 +92,7 @@ func TestRotateReceiptsRefuses(t *testing.T) {
 		t.Fatal("файл квитанций тронут отказом")
 	}
 
-	if err := RotateReceipts(filepath.Join(dir, "нет.jsonl"), filepath.Join(dir, "нет.jsonl.1")); err == nil {
+	if err := RotateReceipts(filepath.Join(dir, "нет.jsonl"), "", filepath.Join(dir, "нет.jsonl.1")); err == nil {
 		t.Fatal("файла нет, а поворот прошёл")
 	}
 
@@ -104,7 +104,7 @@ func TestRotateReceiptsRefuses(t *testing.T) {
 		}
 		os.WriteFile(p, []byte("новый\n"), 0o600)
 	}
-	err := RotateReceipts(path, path+".20261208-090001")
+	err := RotateReceipts(path, head, path+".20261208-090001")
 	beforeRotateLock = nil
 	if err == nil {
 		t.Fatal("файл на месте сменился, а поворот прошёл")
@@ -123,7 +123,7 @@ func TestRotateReceiptsRefuses(t *testing.T) {
 	if err := os.Symlink(path+".other", link); err != nil {
 		t.Fatal(err)
 	}
-	if err := RotateReceipts(link, link+".1"); err == nil {
+	if err := RotateReceipts(link, "", link+".1"); err == nil {
 		t.Fatal("на месте файла ссылка, а поворот прошёл")
 	}
 }
