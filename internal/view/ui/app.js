@@ -137,7 +137,17 @@ function outcome(e) {
   if (e.status >= 400) return el("span", { class: "badmark", text: String(e.status) });
   const calls = callsText(e);
   if (calls) return el("span", { class: "tag", title: calls, text: "→ " + (calls.length > 80 ? calls.slice(0, 79) + "…" : calls) });
+  if (e.answer_unparsed && !e.answer) return el("span", { class: "tag", text: "ответ не разобран" });
   return el("span", { class: "okmark", text: "✓" });
+}
+
+// answerOf — текст ответа для карточки. Ответ, который шлюз не разобрал, —
+// не пустой ответ модели: в квитанции только его размер и хэш (P-439).
+function answerOf(d) {
+  if (d.answer_full || d.answer) return d.answer_full || d.answer;
+  if (!d.answered) return "ответа нет";
+  if (d.answer_unparsed) return "ответ не разобран шлюзом: в квитанции только его размер (" + num(d.answer_bytes) + " байт) и хэш, текста нет";
+  return "—";
 }
 
 function questionOf(e) {
@@ -220,7 +230,7 @@ function row(e) {
 
 // sig — что из строки видно в списке: изменилось (ответ пришёл позже
 // запроса, строку поправили в базе) — строка рисуется заново.
-const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.model, e.text]);
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.model, e.text]);
 
 function renderAll() {
   const tb = $("rows");
@@ -455,7 +465,7 @@ async function showDetail(req) {
   body.append(el("h3", { text: "Вопрос" }), withHidden(el("pre"), questionOf(d)));
   body.append(el("details", {}, el("summary", { text: "Весь текст запроса, как его записал шлюз (со служебными блоками клиента)" }),
     withHidden(el("pre"), d.prompt || "")));
-  body.append(el("h3", { text: "Ответ модели" }), withHidden(el("pre"), d.answer_full || d.answer || (d.answered ? "—" : "ответа нет")));
+  body.append(el("h3", { text: "Ответ модели" }), withHidden(el("pre"), answerOf(d)));
   // Что модель попросила выполнить: команда оболочки, правка файла — с
   // аргументами, личное в них шлюз заменил плашкой.
   if (d.tool_calls && d.tool_calls.length) {
@@ -474,6 +484,7 @@ async function showDetail(req) {
   kv("Инструменты (просила модель)", (d.tool_uses || []).join(", ")); kv("Результатов инструментов", d.tool_results);
   kv("Сообщений в разговоре", d.messages); kv("Токенов вход / выход", d.tokens_in || d.tokens_out ? num(d.tokens_in) + " / " + num(d.tokens_out) : "");
   kv("Время ответа, мс", d.ms); kv("Статус", d.status); kv("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");
+  kv("Размер ответа, байт", d.answer_bytes ? num(d.answer_bytes) : ""); kv("Ответ не разобран шлюзом", d.answer_unparsed ? "да" : "");
   kv("Текст обрезан шлюзом", d.prompt_cut ? "да" : ""); kv("Номер запроса", d.req); kv("Примечание", d.note);
   if (!d.intact) kv("Проверка (как записана)", d.problem);
   body.append(el("h3", { text: "Подробности" }), dl);

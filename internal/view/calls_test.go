@@ -23,6 +23,19 @@ func (g *gate) askWithCalls(user, text string, calls []map[string]any) string {
 	return req
 }
 
+// unparsedAnswer — ответ, который шлюз не разобрал (P-439): в квитанции
+// только размер и хэш.
+func (g *gate) unparsedAnswer(user string) string {
+	g.t.Helper()
+	g.n++
+	req := fmt.Sprintf("%sunparsed%04d", g.prefix, g.n)
+	g.write(user, stepRequest, map[string]any{"req": req, "api": "openai", "path": "/responses", "model": "gpt-test",
+		"prompt": "почини тест", "messages": 3, "bytes": 100, "sha256": strings.Repeat("0", 64)})
+	g.write(user, stepResponse, map[string]any{"req": req, "status": 200, "ms": 80, "complete": true, "unparsed": true,
+		"bytes": 4321, "sha256": strings.Repeat("1", 64)})
+	return req
+}
+
 // longArgs — аргументы вызова длиннее, чем список показывает у строки (шлюз
 // их уже обрезал); midArgs — тоже длиннее, но шлюз их не обрезал.
 var (
@@ -38,18 +51,20 @@ var testCalls = []map[string]any{
 	{"name": "Edit", "args": midArgs},
 }
 
-// TestToolCallsInTheList — шаг 2.1 в списке в памяти: у строки — вызовы
-// инструментов с аргументами (в списке — начало, previewLen на все,
-// обрезанное помечено), в карточке — как в квитанции.
-func TestToolCallsInTheList(t *testing.T) {
+// TestToolCallsAndUnparsedAnswersInTheList — шаг 2.1 и P-439 в списке в
+// памяти: у строки — вызовы инструментов с аргументами (в списке — начало,
+// previewLen на все, обрезанное помечено), в карточке — как в квитанции;
+// ответ, который шлюз не разобрал, помечен и с размером, а не пустой.
+func TestToolCallsAndUnparsedAnswersInTheList(t *testing.T) {
 	g := newGate(t)
 	req := g.askWithCalls("ivanov", "удали временные файлы", testCalls)
+	bad := g.unparsedAnswer("petrov")
 	ix := g.index()
-	checkCalls(t, ix.ListRequests, ix.Open, req)
+	checkCalls(t, ix.ListRequests, ix.Open, req, bad)
 }
 
 // checkCalls — список и карточка над любым хранилищем списка.
-func checkCalls(t *testing.T, listOf func(Query) ([]Entry, error), open func(string) (Detail, bool, error), req string) {
+func checkCalls(t *testing.T, listOf func(Query) ([]Entry, error), open func(string) (Detail, bool, error), req, bad string) {
 	t.Helper()
 	list, err := listOf(Query{})
 	if err != nil {
@@ -81,15 +96,23 @@ func checkCalls(t *testing.T, listOf func(Query) ([]Entry, error), open func(str
 		d.ToolCalls[3].Args != midArgs || d.ToolCalls[3].ArgsCut {
 		t.Fatalf("the card: %v %v %+v", ok, err, d.ToolCalls)
 	}
+	u := byReq[bad]
+	if !u.Answered || !u.AnswerUnparsed || u.AnswerBytes != 4321 || u.Answer != "" || !u.Intact {
+		t.Fatalf("the unparsed answer in the list: %+v", u)
+	}
+	if d, ok, err := open(bad); err != nil || !ok || !d.AnswerUnparsed || d.AnswerBytes != 4321 {
+		t.Fatalf("the unparsed answer in the card: %v %v %+v", ok, err, d.Entry)
+	}
 }
 
-// TestPGToolCalls — то же над списком в Postgres: столбцов под вызовы нет,
-// они — из подписанной квитанции ответа в строке.
-func TestPGToolCalls(t *testing.T) {
+// TestPGToolCallsAndUnparsedAnswers — то же над списком в Postgres: столбцов
+// под вызовы нет, они — из подписанной квитанции ответа в строке.
+func TestPGToolCallsAndUnparsedAnswers(t *testing.T) {
 	l := newLiveDB(t)
 	g := newGate(t)
 	req := g.askWithCalls("ivanov", "удали временные файлы", testCalls)
+	bad := g.unparsedAnswer("petrov")
 	p := l.open(g, PGConfig{})
 	poll(t, p)
-	checkCalls(t, p.ListRequests, p.Open, req)
+	checkCalls(t, p.ListRequests, p.Open, req, bad)
 }

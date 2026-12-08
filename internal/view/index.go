@@ -93,11 +93,16 @@ type Entry struct {
 	// заменённым видом в скобках; у квитанций до 08.12 — пусто): в списке —
 	// начало аргументов, previewLen на все вызовы, в карточке — целиком.
 	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
-	Stop      string     `json:"stop,omitempty"`
-	TokensIn  int64      `json:"tokens_in,omitempty"`
-	TokensOut int64      `json:"tokens_out,omitempty"`
-	Millis    int64      `json:"ms,omitempty"`
-	Complete  bool       `json:"complete,omitempty"`
+	// AnswerUnparsed — шлюз ответ не разобрал: в квитанции его размер
+	// (AnswerBytes) и хэш, а текста нет, и пустой ответ — не «модель
+	// промолчала» (P-439).
+	AnswerUnparsed bool   `json:"answer_unparsed,omitempty"`
+	AnswerBytes    int64  `json:"answer_bytes,omitempty"`
+	Stop           string `json:"stop,omitempty"`
+	TokensIn       int64  `json:"tokens_in,omitempty"`
+	TokensOut      int64  `json:"tokens_out,omitempty"`
+	Millis         int64  `json:"ms,omitempty"`
+	Complete       bool   `json:"complete,omitempty"`
 
 	// Intact — подписи и сцепка обеих квитанций целы.
 	Intact  bool   `json:"intact"`
@@ -692,6 +697,8 @@ type responseBody struct {
 	} `json:"usage"`
 	Millis   int64 `json:"ms"`
 	Complete bool  `json:"complete"`
+	Unparsed bool  `json:"unparsed"`
+	Bytes    int64 `json:"bytes"`
 }
 
 // serviceBlock — блоки, которые клиенты кладут рядом с текстом человека:

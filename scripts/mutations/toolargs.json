@@ -4,7 +4,7 @@
   "./internal/view/"
  ],
  "run": "^Test(ToolArgs|ToolCalls|PGToolCalls|LargestReceipt|StreamCut|StreamPasses|RoutesReach)",
- "note": "Шаг 2.1 (08.12): аргументы вызовов инструментов в квитанции ответа — из каждого формата (Anthropic потоком и JSON, Chat Completions, Responses: куски по месту вызова, целиком — заменяют, элемент без added, поле не того вида), с личным, заменённым видом до обрезки, в пределах вызова и всех вместе; на странице — в списке начало (previewLen на все), в карточке целиком. Postgres — живой (ESVIEW_TEST_DSN), без него T20 выживает.",
+ "note": "Шаг 2.1 и P-439 (08.12): аргументы вызовов инструментов в квитанции ответа — из каждого формата (Anthropic потоком и JSON, Chat Completions, Responses: куски по месту вызова, целиком — заменяют, элемент без added, поле не того вида), с личным, заменённым видом до обрезки, в пределах вызова и всех вместе; на странице — в списке начало (previewLen на все), в карточке целиком, неразобранный ответ помечен с размером. Postgres — живой (ESVIEW_TEST_DSN), без него T20 выживает.",
  "mutations": [
   {
    "name": "T1 Anthropic: куски аргументов (input_json_delta) не собираются",
@@ -101,6 +101,12 @@
    "file": "internal/view/read.go",
    "old": "\te.ToolUses, e.ToolCalls, e.Stop, e.Millis, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.Complete",
    "new": "\te.ToolUses, e.Stop, e.Millis, e.Complete = b.ToolUses, b.Stop, b.Millis, b.Complete"
+  },
+  {
+   "name": "T17 страница: неразобранный ответ не помечен (P-439)",
+   "file": "internal/view/read.go",
+   "old": "\te.AnswerUnparsed, e.AnswerBytes = b.Unparsed, b.Bytes",
+   "new": "\te.AnswerBytes = b.Bytes"
   },
   {
    "name": "T18 список в памяти: аргументы вызовов целиком (память на каждую строку)",
