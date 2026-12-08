@@ -98,6 +98,33 @@ func TestConfigMaxRequests(t *testing.T) {
 	}
 }
 
+// P-652: предел запросов одного человека — по умолчанию 16, но не больше
+// max_requests; больше max_requests или меньше 1 — отказ.
+func TestConfigMaxRequestsPerPerson(t *testing.T) {
+	const paths = `"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k"`
+	for body, want := range map[string]int{
+		``:                               16,
+		`, "max_requests": 4`:            4,
+		`, "max_requests_per_person": 1`: 1,
+		`, "max_requests": 8, "max_requests_per_person": 8`:    8,
+		`, "max_requests": 100, "max_requests_per_person": 30`: 30,
+	} {
+		c, err := loadConfig(writeConfig(t, `{`+paths+body+`}`))
+		if err != nil {
+			t.Errorf("%s: %v", body, err)
+			continue
+		}
+		if g := gateConfig(c, nil, nil); c.MaxRequestsPerPerson != want || g.MaxPerPerson != want || g.MaxRequests != c.MaxRequests {
+			t.Errorf("%s: max_requests_per_person %d, to the gateway %d of %d", body, c.MaxRequestsPerPerson, g.MaxPerPerson, g.MaxRequests)
+		}
+	}
+	for _, body := range []string{`, "max_requests_per_person": -1`, `, "max_requests": 8, "max_requests_per_person": 9`} {
+		if _, err := loadConfig(writeConfig(t, `{`+paths+body+`}`)); err == nil || !strings.Contains(err.Error(), "max_requests_per_person") {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
 // Шаг 2.4: предел файла квитанций и сборщики, по которым чистятся
 // повёрнутые файлы.
 func TestConfigRotation(t *testing.T) {

@@ -60,6 +60,7 @@ Also exported: the last record number issued and the last one the store acknowle
 |---|---|
 | `increase(esgate_receipts_unwritten_total[10m]) > 0` | receipts could not be written (a full or failing disk, a head that cannot be saved): with `step="request"` requests were refused and did not leave; with `step="response"` answers came back without their receipt, held in memory (`esgate_response_receipts_owed`) until the file takes them |
 | `increase(esgate_refused_total{why="busy"}[10m]) > 0` | requests came over `max_requests`; the clients repeat them, but often means the limit is too low for the office, or the models answer slowly |
+| `increase(esgate_refused_total{why="person"}[10m]) > 0` | one person had more requests at once than `max_requests_per_person`: a heavy user to give a higher limit, or someone holding places on purpose (the gateway's log names the person) |
 | `increase(esgate_upstream_failures_total[10m]) > 0` | a model API did not answer (label `route`): its address, the network or the API itself |
 | `esgate_rotated_files > 5` | rotated receipts files pile up: the collector is stopped, the store unreachable, or `collector_spools` names no collector |
 

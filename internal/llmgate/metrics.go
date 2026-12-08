@@ -19,6 +19,7 @@ const (
 	whyPath    = "path"    // путь или метод, которых у шлюза нет
 	whySender  = "sender"  // без имени отправителя или личного токена
 	whyBusy    = "busy"    // сверх max_requests
+	whyPerson  = "person"  // сверх max_requests_per_person
 	whyBody    = "body"    // тело не принято: велико, не дошло
 	whyReceipt = "receipt" // квитанция запроса не легла: запрос не передан
 )
@@ -80,12 +81,13 @@ func (g *Gateway) Metrics() []metrics.Family {
 	return []metrics.Family{
 		metrics.One("esgate_up", "1 while the gateway runs", metrics.Gauge, 1),
 		{Name: "esgate_requests_total", Help: "requests to the models forwarded after their request receipt, by route and where they went (cloud or local)", Type: metrics.Counter, Samples: fwd},
-		{Name: "esgate_refused_total", Help: "requests refused before they left, by why: path, sender, busy (over max_requests), body, receipt (the request receipt was not written)", Type: metrics.Counter, Samples: refused},
+		{Name: "esgate_refused_total", Help: "requests refused before they left, by why: path, sender, busy (over max_requests), person (over max_requests_per_person), body, receipt (the request receipt was not written)", Type: metrics.Counter, Samples: refused},
 		{Name: "esgate_upstream_failures_total", Help: "forwarded requests the model API did not answer, by route", Type: metrics.Counter, Samples: upstream},
 		{Name: "esgate_receipts_unwritten_total", Help: "receipts that could not be written, by step: a request so refused, a response kept in memory or lost", Type: metrics.Counter, Samples: unwritten},
 		metrics.One("esgate_response_receipts_owed", "response receipts held in memory until the receipts file takes them", metrics.Gauge, float64(owed)),
 		metrics.One("esgate_requests_in_flight", "requests to the models being handled now", metrics.Gauge, float64(s.inFlight.Load())),
 		metrics.One("esgate_requests_limit", "max_requests: how many requests the gateway handles at once; 0 — no limit", metrics.Gauge, float64(cap(g.slots))),
+		metrics.One("esgate_requests_limit_per_person", "max_requests_per_person: how many of them one person may hold; 0 — no limit", metrics.Gauge, float64(g.cfg.MaxPerPerson)),
 		metrics.One("esgate_rotated_files", "rotated receipts files left after the last cleanup pass: waiting for the collectors, or kept without them", metrics.Gauge, float64(s.rotated.Load())),
 	}
 }

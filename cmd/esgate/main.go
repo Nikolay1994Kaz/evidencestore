@@ -99,6 +99,10 @@ type Config struct {
 	// — 503 с Retry-After, клиент повторяет (DECISIONS, п. 84). По умолчанию
 	// 256, от 1 до 65536.
 	MaxRequests int `json:"max_requests"`
+	// MaxRequestsPerPerson — сколько из них ведёт один человек; сверх — 429 с
+	// Retry-After (P-652). По умолчанию 16 (не больше max_requests), от 1 до
+	// max_requests.
+	MaxRequestsPerPerson int `json:"max_requests_per_person"`
 	// MetricsListen — адрес страницы /metrics в формате Prometheus, например
 	// "127.0.0.1:9466" (DECISIONS, п. 85). Пусто — страницы нет.
 	MetricsListen string `json:"metrics_listen"`
@@ -154,7 +158,10 @@ const (
 	defaultRotateMB    = 64
 	maxRotateMB        = 4096
 	defaultMaxRequests = 256
-	maxMaxRequests     = 65536
+	// defaultMaxPerPerson — max_requests_per_person по умолчанию: Claude Code
+	// с агентами ведёт несколько запросов разом, но не все места шлюза.
+	defaultMaxPerPerson = 16
+	maxMaxRequests      = 65536
 )
 
 func loadConfig(path string) (*Config, error) {
@@ -243,6 +250,12 @@ func loadConfig(path string) (*Config, error) {
 		c.MaxRequests = defaultMaxRequests
 	case c.MaxRequests < 0 || c.MaxRequests > maxMaxRequests:
 		errs = append(errs, fmt.Errorf("max_requests %d: from 1 to %d, how many requests to the models the gateway handles at once", c.MaxRequests, maxMaxRequests))
+	}
+	switch {
+	case c.MaxRequestsPerPerson == 0:
+		c.MaxRequestsPerPerson = min(defaultMaxPerPerson, max(c.MaxRequests, 1))
+	case c.MaxRequestsPerPerson < 0 || c.MaxRequestsPerPerson > c.MaxRequests:
+		errs = append(errs, fmt.Errorf("max_requests_per_person %d: from 1 to max_requests (%d), how many requests to the models one person may have at once", c.MaxRequestsPerPerson, c.MaxRequests))
 	}
 	for i := range c.CollectorSpools {
 		if c.CollectorSpools[i] == "" {
@@ -437,12 +450,7 @@ func main() {
 		log.Warn("no users file: the sender's name is the client's word, from the "+cfg.UserHeader+" header", "config", *path)
 	}
 
-	g, err := llmgate.New(llmgate.Config{
-		Routes: cfg.routes, UserHeader: cfg.UserHeader, Users: people, TokenHeader: cfg.TokenHeader,
-		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
-		MaxText: cfg.MaxText, Private: cfg.private,
-		RotateBytes: int64(cfg.RotateMB) << 20, Collectors: cfg.CollectorSpools, MaxRequests: cfg.MaxRequests,
-	}, log)
+	g, err := llmgate.New(gateConfig(cfg, people, key), log)
 	fail(err)
 	if len(cfg.CollectorSpools) == 0 {
 		log.Warn("collector_spools names no collector: the gateway rotates its receipts file and keeps the rotated files until they are deleted by hand", "rotate_mb", cfg.RotateMB)
@@ -467,6 +475,16 @@ func startMetrics(addr string, collect func() []metrics.Family) (stop func(), bo
 	srv := &http.Server{Handler: metrics.Handler(collect), ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln)
 	return func() { _ = srv.Close() }, ln.Addr().String(), nil
+}
+
+// gateConfig — настройки шлюза из файла настроек, список сотрудников и ключ.
+func gateConfig(cfg *Config, people *users.List, key ed25519.PrivateKey) llmgate.Config {
+	return llmgate.Config{
+		Routes: cfg.routes, UserHeader: cfg.UserHeader, Users: people, TokenHeader: cfg.TokenHeader,
+		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
+		MaxText: cfg.MaxText, Private: cfg.private,
+		RotateBytes: int64(cfg.RotateMB) << 20, Collectors: cfg.CollectorSpools, MaxRequests: cfg.MaxRequests, MaxPerPerson: cfg.MaxRequestsPerPerson,
+	}
 }
 
 // tidyEvery — как часто шлюз смотрит, какие повёрнутые файлы квитанций
@@ -524,7 +542,7 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Ga
 		routes = append(routes, r.Path+" → "+r.Upstream.String())
 	}
 	log.Info("esgate is listening", "addr", cfg.Listen, "tls", cert != nil, "routes", strings.Join(routes, ", "),
-		"gateway", cfg.Gateway, "receipts", cfg.Receipts, "rotate_mb", cfg.RotateMB, "max_requests", cfg.MaxRequests, "version", version.String("esgate"))
+		"gateway", cfg.Gateway, "receipts", cfg.Receipts, "rotate_mb", cfg.RotateMB, "max_requests", cfg.MaxRequests, "max_requests_per_person", cfg.MaxRequestsPerPerson, "version", version.String("esgate"))
 	if cfg.MetricsListen != "" {
 		stopMetrics, addr, err := startMetrics(cfg.MetricsListen, g.Metrics)
 		if err != nil {

@@ -59,20 +59,20 @@
     {
       "name": "M9 отказ за предел не считается",
       "file": "internal/llmgate/busy.go",
-      "old": "\tg.stats.add(&g.stats.refused, whyBusy)\n",
+      "old": "\tg.stats.add(&g.stats.refused, why)\n",
       "new": ""
     },
     {
       "name": "M10 идущий запрос не вычитается",
       "file": "internal/llmgate/busy.go",
-      "old": "func (g *Gateway) release() {\n\tg.stats.inFlight.Add(-1)\n",
-      "new": "func (g *Gateway) release() {\n"
+      "old": "func (g *Gateway) release(user string) {\n\tg.stats.inFlight.Add(-1)\n",
+      "new": "func (g *Gateway) release(user string) {\n"
     },
     {
       "name": "M11 идущий запрос с пределом не считается",
       "file": "internal/llmgate/busy.go",
-      "old": "\tcase g.slots <- struct{}{}:\n\t\tg.stats.inFlight.Add(1)\n",
-      "new": "\tcase g.slots <- struct{}{}:\n"
+      "old": "\tg.stats.inFlight.Add(1)\n\treturn \"\"\n",
+      "new": "\treturn \"\"\n"
     },
     {
       "name": "M12 удалённые повёрнутые не вычитаются",

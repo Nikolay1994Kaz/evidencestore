@@ -150,6 +150,10 @@ type Config struct {
 	// тела в памяти до конца ответа (busy.go); сверх — сразу 503 с
 	// Retry-After, без квитанции. 0 — без предела.
 	MaxRequests int
+	// MaxPerPerson — сколько из них может вести один человек (P-652): сверх —
+	// 429 с Retry-After, без квитанции. Иначе один сотрудник занимал все
+	// места, не читая ответов. 0 — без предела на человека.
+	MaxPerPerson int
 }
 
 // Gateway — обработчик HTTP шлюза.
@@ -180,6 +184,9 @@ type Gateway struct {
 	rotateErr string
 	// tidy — что чистка повёрнутых файлов уже сказала в журнал (Tidy).
 	tidy tidyState
+	// perPerson — сколько мест держит каждый человек (MaxPerPerson), под perMu.
+	perMu     sync.Mutex
+	perPerson map[string]int
 	// slots — места для запросов к модели (MaxRequests); nil — без предела.
 	// busy — отказы за предел (busy.go). stats — счёт для показателей
 	// (metrics.go).
@@ -261,7 +268,7 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	if cfg.BodyTimeout == 0 {
 		cfg.BodyTimeout = defaultBodyTimeout
 	}
-	if cfg.MaxRequests < 0 {
+	if cfg.MaxRequests < 0 || cfg.MaxPerPerson < 0 {
 		return nil, errors.New("llmgate: max requests is negative")
 	}
 	switch {
@@ -279,7 +286,7 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	if cfg.Transport == nil {
 		cfg.Transport = NewTransport()
 	}
-	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}}
+	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}, perPerson: map[string]int{}}
 	if cfg.MaxRequests > 0 {
 		g.slots = make(chan struct{}, cfg.MaxRequests)
 	}
@@ -372,11 +379,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Место — до тела: тело до 40 МиБ ложится в память, и предел держит
 	// память шлюза, а не только число соединений.
-	if !g.take() {
-		g.refuseBusy(w, user, r)
+	if why := g.take(user); why != "" {
+		g.refuseBusy(w, why, user, r)
 		return
 	}
-	defer g.release()
+	defer g.release(user)
 
 	body, status, msg := g.readBody(w, r)
 	if status != 0 {

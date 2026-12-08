@@ -5,14 +5,14 @@
     "./cmd/esgate/",
     "./cmd/esview/"
   ],
-  "run": "^Test(RequestsOverTheLimitAreRefused|NoLimitWithoutMaxRequests|ServerRefusesRequestsOverTheLimit|ConfigMaxRequests|ConfigDefaults)$",
-  "note": "Шаг 3.2 (08.12, DECISIONS п. 84): шлюз ведёт не больше max_requests запросов к модели разом (место — до тела и до конца ответа), сверх — сразу 503 с Retry-After и overloaded_error, без квитанции, строка журнала в минуту; страница — не больше max_requests запросов API, сверх — 503 с Retry-After.",
+  "run": "^Test(RequestsOverTheLimitAreRefused|NoLimitWithoutMaxRequests|ServerRefusesRequestsOverTheLimit|ConfigMaxRequests|ConfigDefaults|OnePersonHoldsNoMoreThanTheirShare|BusyRefusalLeavesNoPersonPlace|ConfigMaxRequestsPerPerson)$",
+  "note": "Шаг 3.2 (08.12, DECISIONS п. 84): шлюз ведёт не больше max_requests запросов к модели разом (место — до тела и до конца ответа), сверх — сразу 503 с Retry-After и overloaded_error, без квитанции, строка журнала в минуту; страница — не больше max_requests запросов API, сверх — 503 с Retry-After. Предел на человека (P-652, заход 08.12): max_requests_per_person, 16 по умолчанию, сверх — 429; предел человека проверяется до общего, отказ за общий предел и конец запроса освобождают место человека.",
   "mutations": [
     {
       "name": "B1 мест нет — запрос всё равно проходит",
       "file": "internal/llmgate/busy.go",
-      "old": "\tcase g.slots <- struct{}{}:\n\t\tg.stats.inFlight.Add(1)\n\t\treturn true\n\tdefault:\n\t\treturn false",
-      "new": "\tcase g.slots <- struct{}{}:\n\t\tg.stats.inFlight.Add(1)\n\t\treturn true\n\tdefault:\n\t\treturn true"
+      "old": "\t\tdefault:\n\t\t\tg.unperson(user)\n\t\t\treturn whyBusy",
+      "new": "\t\tdefault:\n\t\t\tg.unperson(user)\n\t\t\treturn \"\""
     },
     {
       "name": "B2 место не освобождается (занимается снова)",
@@ -47,13 +47,13 @@
     {
       "name": "B7 отрицательный предел принимается",
       "file": "internal/llmgate/llmgate.go",
-      "old": "\tif cfg.MaxRequests < 0 {\n\t\treturn nil, errors.New(\"llmgate: max requests is negative\")",
-      "new": "\tif cfg.MaxRequests < 0 && false {\n\t\treturn nil, errors.New(\"llmgate: max requests is negative\")"
+      "old": "\tif cfg.MaxRequests < 0 || cfg.MaxPerPerson < 0 {\n\t\treturn nil, errors.New(\"llmgate: max requests is negative\")",
+      "new": "\tif cfg.MaxPerPerson < 0 {\n\t\treturn nil, errors.New(\"llmgate: max requests is negative\")"
     },
     {
       "name": "B8 место не проверяется перед телом",
       "file": "internal/llmgate/llmgate.go",
-      "old": "\tif !g.take() {\n\t\tg.refuseBusy(w, user, r)\n\t\treturn\n\t}\n\tdefer g.release()\n",
+      "old": "\tif why := g.take(user); why != \"\" {\n\t\tg.refuseBusy(w, why, user, r)\n\t\treturn\n\t}\n\tdefer g.release(user)\n",
       "new": ""
     },
     {
@@ -103,6 +103,54 @@
       "file": "cmd/esview/main.go",
       "old": "\tcase c.MaxRequests < 0 || c.MaxRequests > maxMaxRequests:",
       "new": "\tcase c.MaxRequests < 0:"
+    },
+    {
+      "name": "B17 предел человека не проверяется",
+      "file": "internal/llmgate/busy.go",
+      "old": "\t\tif g.perPerson[user] >= g.cfg.MaxPerPerson {",
+      "new": "\t\tif false {"
+    },
+    {
+      "name": "B18 отказ за общий предел оставляет место за человеком",
+      "file": "internal/llmgate/busy.go",
+      "old": "\t\tdefault:\n\t\t\tg.unperson(user)\n\t\t\treturn whyBusy",
+      "new": "\t\tdefault:\n\t\t\treturn whyBusy"
+    },
+    {
+      "name": "B19 конец запроса не освобождает место человека",
+      "file": "internal/llmgate/busy.go",
+      "old": "\tg.stats.inFlight.Add(-1)\n\tg.unperson(user)\n",
+      "new": "\tg.stats.inFlight.Add(-1)\n"
+    },
+    {
+      "name": "B20 отказ за предел человека — 503, а не 429",
+      "file": "internal/llmgate/busy.go",
+      "old": "\tif why == whyPerson {\n\t\trefuse(w, http.StatusTooManyRequests",
+      "new": "\tif false {\n\t\trefuse(w, http.StatusTooManyRequests"
+    },
+    {
+      "name": "B21 предел человека по умолчанию — все места",
+      "file": "cmd/esgate/main.go",
+      "old": "\t\tc.MaxRequestsPerPerson = min(defaultMaxPerPerson, max(c.MaxRequests, 1))",
+      "new": "\t\tc.MaxRequestsPerPerson = c.MaxRequests"
+    },
+    {
+      "name": "B22 предел человека не доходит до шлюза",
+      "file": "cmd/esgate/main.go",
+      "old": "MaxRequests: cfg.MaxRequests, MaxPerPerson: cfg.MaxRequestsPerPerson,",
+      "new": "MaxRequests: cfg.MaxRequests,"
+    },
+    {
+      "name": "B23 предел человека больше max_requests принимается",
+      "file": "cmd/esgate/main.go",
+      "old": "\tcase c.MaxRequestsPerPerson < 0 || c.MaxRequestsPerPerson > c.MaxRequests:",
+      "new": "\tcase c.MaxRequestsPerPerson < 0:"
+    },
+    {
+      "name": "B24 ушедший человек остаётся в счёте мест",
+      "file": "internal/llmgate/busy.go",
+      "old": "\tif g.perPerson[user]--; g.perPerson[user] <= 0 {\n\t\tdelete(g.perPerson, user)\n\t}",
+      "new": "\tg.perPerson[user]--"
     }
   ]
 }
