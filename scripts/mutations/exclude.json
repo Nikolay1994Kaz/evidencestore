@@ -3,34 +3,35 @@
     "./internal/evlog/",
     "./internal/store/",
     "./internal/server/",
-    "./cmd/evidencestore/"
+    "./cmd/evidencestore/",
+    "./internal/evidence/"
   ],
-  "run": "^(TestDamaged|TestRecordWithoutItsLeaf|TestExclude|TestUnreadableStretch|TestPositionsRoundTrip|TestChanged|TestSwapped|TestLostEvidence|TestUnchainedTail|TestSignKeyLabelsStopStart|TestCorruption|TestTornTail|TestCorruptSealed|TestWindowErrorReissueIsConflict)",
-  "note": "Запуск без испорченных записей по слову оператора (DECISIONS п. 90): журнал обходит испорченное место только по ответу Options.Damaged (evlog: skipDamage, frameAt, nextFrame, Read), хранилище узнаёт найденную запись по листу (leafCheck.skip), сверяет записи по позиции, решает о словах (settleDamaged), кладёт события 14 и берёт их из цепи, отказывает пакетам (excludedErr) и повтору номера (checkDuplicate), проверка без слова ничего не пишет (CheckEvidence); сводка пакета за окно и код 409. Не взято: сверка ответа с началом следующего сегмента в skipDamage — её делает recover (сегменты встык), код снят; начало поиска с at вместо at+1 — на испорченном кадре CRC не сходится, мутант равносилен; проверка подряд идущих листьев в skip и страж одного кадра в его цикле — их повторяет проверка ответа в evlog.skipDamage (мутанты X3, X10). Запись с другим отпечатком, принятая как целая, — мутант Z37 набора store.",
+  "run": "^(TestDamaged|TestRecordWithoutItsLeaf|TestExclude|TestUnreadableStretch|TestPositionsRoundTrip|TestChanged|TestSwapped|TestLostEvidence|TestUnchainedTail|TestSignKeyLabelsStopStart|TestCorruption|TestTornTail|TestCorruptSealed|TestWindowErrorReissueIsConflict|TestBigDamagedRecord|TestExcludedPlaceIsFound|TestDamagedChainRecord|TestStrangerRecord|TestManyDamagedPlaces|TestManyDamagedLengths|TestDamagedSearchThatGaveUp|TestConfirmedPlace|TestPlausible)",
+  "note": "Запуск без испорченных записей по слову оператора (DECISIONS п. 90): журнал обходит испорченное место только по ответу Options.Damaged (evlog: skipDamage, frameAt, nextFrame, Read), хранилище узнаёт найденную запись по листу (leafCheck.skip), сверяет записи по позиции, решает о словах (settleDamaged), кладёт события 14 и берёт их из цепи, отказывает пакетам (excludedErr) и повтору номера (checkDuplicate), проверка без слова ничего не пишет (CheckEvidence); сводка пакета за окно и код 409. Не взято: сверка ответа с началом следующего сегмента в skipDamage — её делает recover (сегменты встык), код снят; начало поиска с at вместо at+1 — на испорченном кадре CRC не сходится, мутант равносилен; проверка подряд идущих листьев в skip и страж одного кадра в его цикле — их повторяет проверка ответа в evlog.skipDamage (мутанты X3, X10). Запись с другим отпечатком, принятая как целая, — мутант Z37 набора store. Заход 08.12 (P-651, P-655, P-656): поиск за местом не платит CRC за мусор (Probe — evidence.Plausible), читает окнами (окно одно на сегмент), не узнанную запись пропускает и ищет дальше, исчерпав бюджет — сдаётся; место с позиции из цепи не срезается как хвост (Confirmed → ErrEvidenceLost). Не взято: предел Most в skip — запись не из цепи не найдётся и без него, мутант равносилен.",
   "mutations": [
     {
       "name": "X1 ответ «позиция не дальше испорченной» принят",
       "file": "internal/evlog/evlog.go",
-      "old": "\tcase !ok, next <= from:\n\t\treturn 0, 0, false, nil\n",
-      "new": "\tcase !ok:\n\t\treturn 0, 0, false, nil\n"
+      "old": "\t\tcase !ok, next <= from, d.Single && next != from+1:",
+      "new": "\t\tcase !ok, d.Single && next != from+1:"
     },
     {
       "name": "X3 в последнем сегменте открыто место без найденной записи и без целого кадра",
       "file": "internal/evlog/evlog.go",
-      "old": "\tcase d.Found == nil && end == 0 && !d.Single:\n\t\treturn 0, 0, false, nil\n",
+      "old": "\t\tcase d.Found == nil && end == 0 && !d.Single:\n\t\t\treturn 0, false\n",
       "new": ""
     },
     {
       "name": "X10 за одним кадром с целой длиной — сколько угодно позиций",
       "file": "internal/evlog/evlog.go",
-      "old": "\tcase d.Single && next != from+1:\n\t\treturn 0, 0, false, nil\n",
-      "new": ""
+      "old": "\t\tcase !ok, next <= from, d.Single && next != from+1:",
+      "new": "\t\tcase !ok, next <= from:"
     },
     {
       "name": "X11 запись сразу за кадром с целой длиной — не одна позиция",
       "file": "internal/evlog/evlog.go",
-      "old": "\t\t\t\td.Single, d.Found, resume = true, data, tail\n",
-      "new": "\t\t\t\td.Found, resume = data, tail\n"
+      "old": "ask(Damage{From: from, Why: why, End: end, Single: true, Found: data, Most: 1})",
+      "new": "ask(Damage{From: from, Why: why, End: end, Found: data, Most: 1})"
     },
     {
       "name": "X4 Read позиции за испорченным местом не узнаёт её",
@@ -53,8 +54,8 @@
     {
       "name": "X7 испорченный кадр в конце сегмента не узнан одним",
       "file": "internal/evlog/evlog.go",
-      "old": "\t\tcase tail == size:\n\t\t\td.Single = true\n",
-      "new": "\t\tcase tail == size+1:\n\t\t\td.Single = true\n"
+      "old": "\t\tif tail == size {\n",
+      "new": "\t\tif tail == size+1 {\n"
     },
     {
       "name": "X8 кадр за испорченным принят без сверки CRC",
@@ -65,14 +66,14 @@
     {
       "name": "X9 найденная за местом запись — первый кадр с длиной в пределах, без CRC",
       "file": "internal/evlog/evlog.go",
-      "old": "\t\tif crc32.Checksum(buf[i+frameHead:i+frameHead+n], castagnoli) == binary.BigEndian.Uint32(buf[i+4:]) {\n\t\t\treturn from + int64(i), append([]byte(nil), buf[i+frameHead:i+frameHead+n]...), nil\n\t\t}",
-      "new": "\t\treturn from + int64(i), append([]byte(nil), buf[i+frameHead:i+frameHead+n]...), nil"
+      "old": "\t\tif crc32.Checksum(body, castagnoli) == binary.BigEndian.Uint32(w.buf[i+4:]) {\n\t\t\treturn at, bytes.Clone(body), false, nil\n\t\t}",
+      "new": "\t\treturn at, bytes.Clone(body), false, nil"
     },
     {
-      "name": "S2 лист найденной записи не возвращается в очередь",
+      "name": "S2 лист найденной записи уходит из очереди вместе с листьями места",
       "file": "internal/store/damaged.go",
-      "old": "\t\tif d.Found != nil && l.digest == want || d.Found == nil && d.End != 0 && l.pos == d.End {\n\t\t\tc.ahead = &l\n\t\t\tbreak\n\t\t}",
-      "new": "\t\tif d.Found != nil && l.digest == want || d.Found == nil && d.End != 0 && l.pos == d.End {\n\t\t\tbreak\n\t\t}"
+      "old": "\tfor i, l := range c.take(k) {",
+      "new": "\tfor i, l := range c.take(min(k+1, len(c.queue))) {"
     },
     {
       "name": "S16 одна позиция за кадром не принята без листа найденной записи",
@@ -157,6 +158,84 @@
       "file": "internal/server/server.go",
       "old": "\tcase errors.Is(err, store.ErrExcluded):\n\t\tcode = http.StatusConflict\n\t}",
       "new": "\t}"
+    },
+    {
+      "name": "X12 поиск не спрашивает Probe: CRC — у каждого кандидата",
+      "file": "internal/evlog/evlog.go",
+      "old": "\t\tif probe != nil && !probe(start) {\n\t\t\tcontinue\n\t\t}\n",
+      "new": ""
+    },
+    {
+      "name": "X13 хранилище не даёт журналу Probe",
+      "file": "internal/store/store.go",
+      "old": "\t\tDamaged: damaged, Probe: evidence.Plausible, Confirmed: confirmed,",
+      "new": "\t\tDamaged: damaged, Confirmed: confirmed,"
+    },
+    {
+      "name": "X14 место с подтверждённой позиции срезается как хвост",
+      "file": "internal/evlog/evlog.go",
+      "old": "\t\t\tif dp.confirmed != nil && dp.confirmed(seg.end()) {",
+      "new": "\t\t\tif false {"
+    },
+    {
+      "name": "X15 не узнанная запись за местом кончает поиск",
+      "file": "internal/evlog/evlog.go",
+      "old": "\t\tsearch = foundAt + 1\n\t}\n}",
+      "new": "\t\treturn 0, 0, false, nil\n\t}\n}"
+    },
+    {
+      "name": "X16 окно поиска — новое на каждое место",
+      "file": "internal/evlog/evlog.go",
+      "old": "\tif w.buf == nil {\n\t\tw.buf = make([]byte, searchWindow)\n\t}",
+      "new": "\tw.buf, w.base, w.have = make([]byte, searchWindow), 0, 0"
+    },
+    {
+      "name": "X17 отказ из-за подтверждённого места — не ErrEvidenceLost",
+      "file": "internal/store/store.go",
+      "old": "\tcase errors.As(err, &confirmedTail):",
+      "new": "\tcase false && errors.As(err, &confirmedTail):"
+    },
+    {
+      "name": "X18 сдавшийся поиск хвоста — «целых нет»: хвост срезается",
+      "file": "internal/evlog/evlog.go",
+      "old": "\t\t\tcase gaveUp:\n",
+      "new": "\t\t\tcase false && gaveUp:\n"
+    },
+    {
+      "name": "X19 исчерпанный бюджет — «целых записей нет»",
+      "file": "internal/evlog/evlog.go",
+      "old": "\t\tif budget -= int(n); budget < 0 {\n\t\t\treturn 0, nil, true, nil",
+      "new": "\t\tif budget -= int(n); budget < 0 {\n\t\t\treturn 0, nil, false, nil"
+    },
+    {
+      "name": "X20 Plausible: имя источника любой длины",
+      "file": "internal/evidence/record.go",
+      "old": "\treturn n >= 1 && n <= MaxSourceLen\n}",
+      "new": "\treturn n <= MaxSourceLen || true\n}"
+    },
+    {
+      "name": "X21 Plausible: любая версия",
+      "file": "internal/evidence/record.go",
+      "old": "\tcase Version, versionSignKeyLabel, VersionSubject:\n\tdefault:\n\t\treturn false\n\t}",
+      "new": "\tdefault:\n\t}"
+    },
+    {
+      "name": "S16b запись хвоста за последним листом цепи не принимается",
+      "file": "internal/store/damaged.go",
+      "old": "\t\tif k == 0 && d.Single {",
+      "new": "\t\tif k == 0 && d.Single && false {"
+    },
+    {
+      "name": "X23 тело за окном — новый буфер на каждого кандидата",
+      "file": "internal/evlog/evlog.go",
+      "old": "\t\t\tif int64(len(w.buf)) < frameHead+n {\n\t\t\t\tw.buf = make([]byte, frameHead+MaxRecord)\n\t\t\t}",
+      "new": "\t\t\tif true {\n\t\t\t\tw.buf = make([]byte, max(searchWindow, frameHead+n))\n\t\t\t}"
+    },
+    {
+      "name": "X24 окно встаёт на кадр, а тело берётся со старого места",
+      "file": "internal/evlog/evlog.go",
+      "old": "\t\t\tif err := w.fill(f, at, size); err != nil {\n\t\t\t\treturn 0, nil, false, err\n\t\t\t}\n\t\t\ti = 0\n",
+      "new": "\t\t\tif err := w.fill(f, at, size); err != nil {\n\t\t\t\treturn 0, nil, false, err\n\t\t\t}\n"
     }
   ]
 }

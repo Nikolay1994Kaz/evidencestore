@@ -316,8 +316,8 @@
   {
    "name": "S35 журнал улик открывается с правом Release",
    "file": "internal/store/store.go",
-   "old": "evlog.Options{OnCommit: s.onCommit, SegmentBytes: s.evlogSegment, SyncFile: s.evlogSync, Damaged: damaged}",
-   "new": "evlog.Options{OnCommit: s.onCommit, SegmentBytes: s.evlogSegment, SyncFile: s.evlogSync, Damaged: damaged, AllowRelease: true}"
+   "old": "\t\tOnCommit: s.onCommit, SegmentBytes: s.evlogSegment, SyncFile: s.evlogSync,\n",
+   "new": "\t\tOnCommit: s.onCommit, SegmentBytes: s.evlogSegment, SyncFile: s.evlogSync, AllowRelease: true,\n"
   },
   {
    "name": "S36 отказ цепи не останавливает приём",
@@ -2518,8 +2518,8 @@
   {
    "name": "Z37 отпечаток записи не сравнивается с листом",
    "file": "internal/store/damaged.go",
-   "old": "\tcase l.digest != digest:\n\t\tc.damaged = append(",
-   "new": "\tcase false:\n\t\tc.damaged = append("
+   "old": "\tif l.digest != digest {\n\t\tc.damaged = append(",
+   "new": "\tif false {\n\t\tc.damaged = append("
   },
   {
    "name": "Z38 сверка идёт по всем листьям, а не по уликам",

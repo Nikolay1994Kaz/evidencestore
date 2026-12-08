@@ -789,11 +789,20 @@ func (s *Store) open() error {
 		}
 		return check.skip(d)
 	}
-	s.evlog, err = evlog.Open(evDir, evlog.Options{OnCommit: s.onCommit, SegmentBytes: s.evlogSegment, SyncFile: s.evlogSync, Damaged: damaged}, visit)
-	if check.err != nil {
+	// Записи цепи не срезаются как оборванный хвост: такое место — порча,
+	// и подъём отказывает, не трогая байтов (P-651).
+	confirmed := func(pos uint64) bool { return pos <= maxChained }
+	s.evlog, err = evlog.Open(evDir, evlog.Options{
+		OnCommit: s.onCommit, SegmentBytes: s.evlogSegment, SyncFile: s.evlogSync,
+		Damaged: damaged, Probe: evidence.Plausible, Confirmed: confirmed,
+	}, visit)
+	var confirmedTail *evlog.ConfirmedTailError
+	switch {
+	case check.err != nil:
 		return check.err
-	}
-	if err != nil {
+	case errors.As(err, &confirmedTail):
+		return fmt.Errorf("%w: %w; restore data_dir from a copy taken before the damage, if there is one, and keep this one for the investigation", ErrEvidenceLost, err)
+	case err != nil:
 		return fmt.Errorf("evidence log: %w", err)
 	}
 	if r := s.evlog.Recovery(); r.TornTailBytes > 0 {

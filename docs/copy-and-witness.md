@@ -25,7 +25,7 @@ With `-positions`, the store opens once as `serve` would, writes into the chain 
 
 What it costs: an excluded record is out of reach for good. Its leaf and the event stay in the chain, and every bundle without evidence — a window bundle without `-source`, a source bundle without `-dek` — still verifies across it; but a bundle that needs its evidence — the record's own bundle, a window bundle with `-source -dek`, a source or subject bundle with record keys over its receive time — is refused (`409`) and names it. Its number stays taken: if its collector still holds the record and sends it again, the store refuses the resend as a conflict and the collector stops, as with a body under a destroyed key; the body is neither compared nor taken back. A window bundle over the start that excluded it names it in the line of its source. If a copy brings the record back intact later, the next start finds it matching its leaf and serves it again.
 
-Only a copy helps with records missing from the end of the log (the chain has their leaves, the log ends before them), with a damaged stretch with no whole record of the chain after it before the end of the last segment, and with a damaged segment header.
+Only a copy helps — and the start refuses without cutting anything — with records missing from the end of the log (the chain has their leaves, the log ends before them), with a damaged stretch with no whole record of the chain after it before the end of the last segment, and with a damaged segment header.
 
 ## Witness of the chain heads
 

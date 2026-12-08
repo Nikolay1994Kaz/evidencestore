@@ -4,9 +4,13 @@ package evlog
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -173,9 +177,14 @@ func TestDamagedRefusedIsCorrupt(t *testing.T) {
 		change func([]byte)
 		answer func(Damage) (uint64, bool)
 	}{
-		"тело, отказ":          {body, refuse},
-		"тело, позиция назад":  {body, back},
-		"тело, две позиции":    {body, func(dm Damage) (uint64, bool) { return dm.From + 2, true }},
+		"тело, отказ":         {body, refuse},
+		"тело, позиция назад": {body, back},
+		"тело, две позиции за одним кадром": {body, func(dm Damage) (uint64, bool) {
+			if dm.Single {
+				return dm.From + 2, true
+			}
+			return 0, false
+		}},
 		"кусок, отказ":         {stretch, refuse},
 		"кусок, позиция назад": {stretch, back},
 	} {
@@ -295,5 +304,239 @@ func TestDamagedToSegmentEnd(t *testing.T) {
 	}
 	if got, err := l.Read(end); err != nil || !bytes.Equal(got, rec(int(end))) {
 		t.Fatalf("read %d: %q, %v", end, got, err)
+	}
+}
+
+// bigRec — запись «record-» и случайные байты (как шифротекст улики).
+func bigRec(t *testing.T, n int) []byte {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return append([]byte("record-"), b...)
+}
+
+// recordProbe — Options.Probe для записей этих тестов.
+func recordProbe(head []byte) bool { return bytes.HasPrefix(head, []byte("record-")) }
+
+// P-651: за испорченной длиной кадра большой записи — случайные байты, где
+// через каждый килобайт «длина», похожая на настоящую. С Probe поиск не
+// считает за них CRC и находит запись за местом — и сразу, и после того, как
+// сегмент вырос (без Probe он исчерпывал бюджет и место «пропадало»).
+func TestDamagedSearchFindsTheSamePlaceAfterGrowth(t *testing.T) {
+	dir := t.TempDir()
+	l := openLog(t, dir, Options{}, nil)
+	if _, err := l.Append([][]byte{rec(1), bigRec(t, 1<<20-64), rec(3)}); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	path := segPath(dir, 1)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary.BigEndian.PutUint32(data[frameOffset(2):], 0xffffffff)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var asked []Damage
+	opt := Options{Probe: recordProbe, Damaged: func(d Damage) (uint64, bool) {
+		asked = append(asked, d)
+		if bytes.Equal(d.Found, rec(3)) {
+			return d.From + 1, true
+		}
+		return 0, false
+	}}
+	for round := range 2 {
+		asked = nil
+		l, err := Open(dir, opt, nil)
+		if err != nil {
+			t.Fatalf("открытие %d: %v (спрошено %d)", round+1, err, len(asked))
+		}
+		if n := len(asked); n != 1 || !bytes.Equal(asked[0].Found, rec(3)) {
+			t.Fatalf("открытие %d: спрошено %d раз", round+1, n)
+		}
+		// Журнал работает дальше: ещё 5 МиБ больших записей в тот же сегмент.
+		for range 5 {
+			if _, err := l.Append([][]byte{bigRec(t, 1<<20-64)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		l.Close()
+	}
+}
+
+// P-656: первая целая запись за местом — не та (копия чужого сектора).
+// Damaged её не узнаёт — журнал предлагает следующую, а не сдаётся.
+func TestDamagedSearchPassesAStranger(t *testing.T) {
+	dir, _, _ := damageLog(t, 10, func(d []byte) {
+		stranger := append([]byte(nil), d[frameOffset(1):frameOffset(2)]...)
+		clear(d[frameOffset(4):frameOffset(7)])
+		copy(d[frameOffset(4)+3:], stranger)
+	})
+	var d damagedOpen
+	l, err := d.open(t, dir, func(dm Damage) (uint64, bool) {
+		if bytes.Equal(dm.Found, rec(7)) {
+			return 7, true
+		}
+		return 0, false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if len(d.asked) != 2 || !bytes.Equal(d.asked[0].Found, rec(1)) || !bytes.Equal(d.asked[1].Found, rec(7)) || d.asked[0].Most >= d.asked[1].Most {
+		t.Fatalf("спрошено: %+v", d.asked)
+	}
+	if want := without(10, 4, 5, 6); !slices.Equal(d.seen, want) {
+		t.Fatalf("visit: %v, want %v", d.seen, want)
+	}
+}
+
+// P-651: испорченное место с подтверждённой позиции в последнем сегменте не
+// срезается как оборванный хвост: отказ ConfirmedTailError, байты на месте.
+// Позиция без подтверждения — по-прежнему хвост.
+func TestConfirmedPlaceIsNotCut(t *testing.T) {
+	dir, path, data := damageLog(t, 10, func([]byte) {})
+	cut := data[:len(data)-5]
+	if err := os.WriteFile(path, cut, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var ct *ConfirmedTailError
+	_, err := Open(dir, Options{Confirmed: func(pos uint64) bool { return pos <= 10 }}, nil)
+	if !errors.As(err, &ct) || ct.Pos != 10 || !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("open: %v", err)
+	}
+	after, _ := os.ReadFile(path)
+	if torn, _ := filepath.Glob(path + ".torn-*"); !bytes.Equal(after, cut) || len(torn) > 0 {
+		t.Fatalf("сегмент изменён: %d байт, отложено %v", len(after), torn)
+	}
+	l, err := Open(dir, Options{Confirmed: func(pos uint64) bool { return pos <= 9 }}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if l.Next() != 10 || l.Recovery().TornTailBytes != int64(frameLen-5) {
+		t.Fatalf("next %d, recovery %+v", l.Next(), l.Recovery())
+	}
+}
+
+// Поиск целой записи за испорченным местом в конце журнала, исчерпав бюджет,
+// не отрезает хвост и так и говорит — а не «целая запись на смещении …».
+func TestTornTailSearchGaveUpIsSaid(t *testing.T) {
+	dir := t.TempDir()
+	l := openLog(t, dir, Options{}, nil)
+	if _, err := l.Append([][]byte{rec(1), bigRec(t, 3<<20)}); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	path := segPath(dir, 1)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary.BigEndian.PutUint32(data[frameOffset(2):], 0xffffffff)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir, Options{}, nil); !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), "gave up") {
+		t.Fatalf("open: %v", err)
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(after, data) {
+		t.Fatal("сегмент изменён")
+	}
+}
+
+// Без Probe поиск ограничен бюджетом, и, исчерпав его, сдаётся: место
+// закрытого сегмента не тянется до его конца (целые записи за ним не
+// объявляются испорченными) — журнал не открывается мимо места.
+func TestDamagedSearchThatGaveUpRefuses(t *testing.T) {
+	dir := t.TempDir()
+	l := openLog(t, dir, Options{SegmentBytes: 6 << 20}, nil)
+	if _, err := l.Append([][]byte{rec(1)}); err != nil {
+		t.Fatal(err)
+	}
+	for range 7 {
+		if _, err := l.Append([][]byte{bigRec(t, 1<<20-64)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := l.Append([][]byte{rec(9)}); err != nil { // в новый сегмент
+		t.Fatal(err)
+	}
+	segs := l.Segments()
+	l.Close()
+	if len(segs) < 2 || segs[0].Count < 7 {
+		t.Fatalf("сегменты: %+v", segs)
+	}
+	data, err := os.ReadFile(segs[0].Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary.BigEndian.PutUint32(data[frameOffset(2):], 0xffffffff)
+	if err := os.WriteFile(segs[0].Path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var d damagedOpen
+	if _, err := d.open(t, dir, func(dm Damage) (uint64, bool) { return dm.End, dm.Found == nil }); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("open: %v, спрошено %+v", err, d.asked)
+	}
+}
+
+// Тысяча мест в сегменте 16 МиБ (у каждой восьмой записи испорчена длина),
+// без Probe: каждое место находит запись сразу за собой, и открытие выделяет
+// немногим больше, чем сами записи. Прежде каждое место читало остаток
+// сегмента в новый буфер (8 ГиБ выделений), потом — кандидата с телом за
+// окном в новый буфер (1,3 ГиБ) (P-655).
+func TestManyDamagedLengthsCostLittle(t *testing.T) {
+	const n, every = 8192, 8
+	dir := t.TempDir()
+	l := openLog(t, dir, Options{SegmentBytes: 64 << 20}, nil)
+	body := bytes.Repeat([]byte{'a'}, 2048)
+	batch := make([][]byte, 512)
+	for i := range batch {
+		batch[i] = body
+	}
+	for range n / len(batch) {
+		if _, err := l.Append(batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.Close()
+	path := segPath(dir, 1)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k := 0; k < n; k += every {
+		data[segHeader+k*(frameHead+len(body))] = 0xff
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data = nil
+	var asked, found int
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	l, err = Open(dir, Options{Damaged: func(d Damage) (uint64, bool) {
+		asked++
+		if bytes.Equal(d.Found, body) {
+			found++
+		}
+		return d.From + 1, true
+	}}, nil)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	if asked != n/every || found != n/every {
+		t.Fatalf("мест %d, спрошено %d, с записью за местом %d", n/every, asked, found)
+	}
+	// Записи — 16 МиБ, окно — до 4 МиБ.
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 64<<20 {
+		t.Fatalf("открытие выделило %d МиБ", alloc>>20)
 	}
 }

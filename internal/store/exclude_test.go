@@ -3,11 +3,13 @@ package store
 // Запуск без записей, которые не те, что под их листьями (DECISIONS, п. 90).
 
 import (
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -538,5 +540,215 @@ func TestRecordWithoutItsLeafIsRefused(t *testing.T) {
 	}
 	if len(c.damaged) != 0 {
 		t.Fatalf("в перечне: %+v", c.damaged)
+	}
+}
+
+// bigBody — тело улики из случайных байтов предельной длины: так выглядит
+// квитанция шлюза с длинным запросом или строка сборщика ~1 МБ.
+func bigBody(t *testing.T) []byte {
+	t.Helper()
+	b := make([]byte, evidence.MaxBodyLen)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// setLength портит длину кадра записи source/seq на диске.
+func setLength(t *testing.T, cfg *config.Config, source string, seq uint64, length uint32) {
+	t.Helper()
+	path, off, _ := recordFrame(t, cfg, source, seq)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary.BigEndian.PutUint32(data[off:], length)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// P-651: за испорченной длиной кадра большой записи — её шифротекст, где через
+// каждый килобайт «длина», похожая на настоящую. Поиск следующей записи не
+// платит за них CRC (evidence.Plausible): называется одна испорченная запись,
+// а не все до конца закрытого сегмента.
+func TestBigDamagedRecordIsListedAlone(t *testing.T) {
+	c := newClock()
+	cfg := testConfig(t)
+	s, err := Open(cfg, Options{Logger: quiet, Now: c.now, NoBackground: true, evlogSegment: 12 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingest(t, s, "abs-core", 1, 1)
+	for q := uint64(2); q <= 14; q++ {
+		if _, err := s.Ingest("abs-core", []Incoming{{Seq: q, Body: bigBody(t)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ingest(t, s, "abs-core", 15, 30)
+	s.Close()
+	evDir, _, _ := dirs(cfg)
+	if segs, _ := filepath.Glob(filepath.Join(evDir, "seg_*.log")); len(segs) < 2 {
+		t.Fatalf("сегментов %d", len(segs))
+	}
+	setLength(t, cfg, "abs-core", 2, 0xffffffff)
+	err = CheckEvidence(cfg, Options{Logger: quiet, Now: c.now})
+	if got := damagedOf(t, err); len(got) != 1 || got[0].Seq != 2 || got[0].Found != foundUnreadable {
+		t.Fatalf("перечень: %+v", got)
+	}
+}
+
+// P-651: место, которое нашлось сразу после сбоя и исключено словом, находится
+// и после того, как сегмент вырос: следующий подъём слова не ждёт.
+func TestExcludedPlaceIsFoundAfterGrowth(t *testing.T) {
+	c := newClock()
+	cfg := testConfig(t)
+	s := openStore(t, cfg, c)
+	ingest(t, s, "abs-core", 1, 1)
+	if _, err := s.Ingest("abs-core", []Incoming{{Seq: 2, Body: bigBody(t)}}); err != nil {
+		t.Fatal(err)
+	}
+	ingest(t, s, "abs-core", 3, 3)
+	s.Close()
+	setLength(t, cfg, "abs-core", 2, 0xffffffff)
+	_, err := reopen(cfg, c)
+	damaged := damagedOf(t, err)
+	if len(damaged) != 1 || damaged[0].Seq != 2 {
+		t.Fatalf("перечень: %+v", damaged)
+	}
+	s, err = Open(cfg, Options{Logger: quiet, Now: c.now, NoBackground: true, Exclude: []uint64{damaged[0].Position}, ExcludeBy: "ivanov"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for q := uint64(4); q <= 9; q++ {
+		if _, err := s.Ingest("abs-core", []Incoming{{Seq: q, Body: bigBody(t)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	s, err = reopen(cfg, c)
+	if err != nil {
+		t.Fatalf("подъём после роста: %v", err)
+	}
+	defer s.Close()
+	if ex := s.Excluded(); len(ex) != 1 || ex[0].Seq != 2 {
+		t.Fatalf("исключённые: %+v", ex)
+	}
+	if _, err := s.Proof("abs-core", 9, false); err != nil {
+		t.Fatalf("запись после места: %v", err)
+	}
+}
+
+// P-651: испорченное место с записи цепи в последнем сегменте, мимо которого
+// подъём не прошёл, — не оборванный хвост: отказ ErrEvidenceLost, а файл как
+// был (раньше неудачный подъём отрезал в .torn и записи цепи, и всё за ними).
+func TestDamagedChainRecordIsNotCut(t *testing.T) {
+	c := newClock()
+	cfg := testConfig(t)
+	s := openStore(t, cfg, c)
+	ingest(t, s, "abs-core", 1, 3)
+	s.Close()
+	path, off, _ := recordFrame(t, cfg, "abs-core", 2)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(data[off:]) // с записи 2 до конца — нули: целых записей за местом нет
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = reopen(cfg, c)
+	var ct *evlog.ConfirmedTailError
+	if !errors.Is(err, ErrEvidenceLost) || !errors.As(err, &ct) || ct.Pos != 2 {
+		t.Fatalf("подъём: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if torn, _ := filepath.Glob(path + ".torn-*"); len(after) != len(data) || len(torn) > 0 {
+		t.Fatalf("сегмент %d → %d байт, отложено %v", len(data), len(after), torn)
+	}
+}
+
+// P-656: в испорченном месте лежит целый кадр чужой записи (ошибочная запись
+// диска положила туда копию другого сектора). Его отпечатка нет среди
+// следующих листьев — подъём ищет дальше и находит запись цепи.
+func TestStrangerRecordInDamagedPlaceIsPassed(t *testing.T) {
+	c := newClock()
+	cfg := testConfig(t)
+	s := openStore(t, cfg, c)
+	ingest(t, s, "abs-core", 1, 8)
+	s.Close()
+	path, off1, n1 := recordFrame(t, cfg, "abs-core", 1)
+	_, off4, _ := recordFrame(t, cfg, "abs-core", 4)
+	_, off6, _ := recordFrame(t, cfg, "abs-core", 6)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stranger := append([]byte(nil), data[off1:off1+8+n1]...)
+	clear(data[off4:off6])
+	copy(data[off4+5:], stranger) // кадр записи 1 посреди нулей записей 4 и 5
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = CheckEvidence(cfg, Options{Logger: quiet, Now: c.now})
+	got := damagedOf(t, err)
+	var seqs []uint64
+	for _, d := range got {
+		seqs = append(seqs, d.Seq)
+	}
+	if !slices.Equal(seqs, []uint64{4, 5}) {
+		t.Fatalf("перечень: %v (%v)", seqs, err)
+	}
+}
+
+// P-655: на каждое испорченное место поиск читает файл, пока не найдёт
+// запись, а не весь остаток сегмента: сотня мест в сегменте не стоит сотни
+// его копий в памяти.
+func TestManyDamagedPlacesCostLittle(t *testing.T) {
+	c := newClock()
+	cfg := testConfig(t)
+	s, err := Open(cfg, Options{Logger: quiet, Now: c.now, NoBackground: true, evlogSegment: 64 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Мелкие записи, а за ними — 8 МиБ больших: раньше каждое место читало и их.
+	ingest(t, s, "abs-core", 1, 393)
+	for q := uint64(394); q <= 401; q++ {
+		if _, err := s.Ingest("abs-core", []Incoming{{Seq: q, Body: bigBody(t)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	// Сначала все места, потом порча: по испорченной длине кадры дальше не найти.
+	var path string
+	var offs []int
+	for q := uint64(10); q <= 390; q += 4 {
+		p, off, _ := recordFrame(t, cfg, "abs-core", q)
+		path, offs = p, append(offs, off)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, off := range offs {
+		binary.BigEndian.PutUint32(data[off:], 0)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	err = CheckEvidence(cfg, Options{Logger: quiet, Now: c.now})
+	runtime.ReadMemStats(&after)
+	if got := damagedOf(t, err); len(got) != 96 {
+		t.Fatalf("испорченных %d, ждали 96", len(got))
+	}
+	// Сейчас около 20 МиБ; окно на каждое место — больше 100, остаток
+	// сегмента на каждое место (как было) — около 800.
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 64<<20 {
+		t.Fatalf("проверка выделила %d МиБ", alloc>>20)
 	}
 }

@@ -114,8 +114,8 @@
   {
    "name": "E19 порча середины последнего сегмента срезается как хвост",
    "file": "internal/evlog/evlog.go",
-   "old": "\t\t\tif found {\n",
-   "new": "\t\t\tif false && found {\n"
+   "old": "\t\t\tcase found:\n",
+   "new": "\t\t\tcase false && found:\n"
   },
   {
    "name": "E20 срезанный хвост не откладывается",

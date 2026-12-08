@@ -165,23 +165,27 @@ const maxLost = 1 << 20
 // leafCheck — сверка журнала улик с листьями цепи при подъёме (P-47): записи
 // журнала приходят по порядку, листья улик лежат в том же порядке (onCommit,
 // догон при подъёме), и сверке хватает одного прохода рядом с разбором
-// журнала: память не растёт с числом записей. Листья под звеньями уже сверены
-// с корнями в scanChain. Запись, изменённую на диске вместе с CRC кадра, иначе
-// показал бы только esverify, да и то если кто-то проверит пакет именно этой
-// записи.
+// журнала: в памяти — только листья, взятые вперёд у испорченного места.
+// Листья под звеньями уже сверены с корнями в scanChain. Запись, изменённую
+// на диске вместе с CRC кадра, иначе показал бы только esverify, да и то если
+// кто-то проверит пакет именно этой записи.
 type leafCheck struct {
 	next    func() (auditchain.Leaf, error, bool)
 	stop    func()
 	scanErr error
-	ahead   *evLeaf // лист, взятый вперёд (skip): его запись — следующая в журнале
-	err     error   // отказ внутри skip: журнал о нём не знает
+	queue   []evLeaf // листья, взятые вперёд: позиции подряд с первой ещё не сверенной
+	ended   bool     // листья улик кончились
+	err     error    // отказ внутри skip: журнал о нём не знает
 	damaged []DamagedRecord
 }
 
+// evLeaf — что подъёму нужно от листа улики.
 type evLeaf struct {
-	leaf   auditchain.Leaf
 	pos    uint64
 	digest [32]byte
+	source string
+	seq    string
+	at     int64
 }
 
 func (s *Store) leafCheck() *leafCheck {
@@ -202,33 +206,48 @@ func (s *Store) leafCheck() *leafCheck {
 	return c
 }
 
-func (c *leafCheck) pull() (evLeaf, bool, error) {
-	if c.ahead != nil {
-		l := *c.ahead
-		c.ahead = nil
-		return l, true, nil
+// peek — i-й лист от первого ещё не сверенного; false — листьев столько нет.
+func (c *leafCheck) peek(i int) (evLeaf, bool, error) {
+	for len(c.queue) <= i && !c.ended {
+		l, _, ok := c.next()
+		if !ok {
+			c.ended = true
+			if c.scanErr != nil {
+				return evLeaf{}, false, c.scanErr
+			}
+			break
+		}
+		pos, digest, err := proof.ParseEvidenceLeaf(l)
+		if err != nil {
+			return evLeaf{}, false, err
+		}
+		c.queue = append(c.queue, evLeaf{pos: pos, digest: digest, source: l.Scope, seq: l.Subject, at: l.UnixNano})
 	}
-	l, _, ok := c.next()
-	if !ok {
-		return evLeaf{}, false, c.scanErr
+	if i < len(c.queue) {
+		return c.queue[i], true, nil
 	}
-	pos, digest, err := proof.ParseEvidenceLeaf(l)
-	if err != nil {
-		return evLeaf{}, false, err
-	}
-	return evLeaf{leaf: l, pos: pos, digest: digest}, true, nil
+	return evLeaf{}, false, nil
+}
+
+// take — первые n листьев очереди: они сверены.
+func (c *leafCheck) take(n int) []evLeaf {
+	out := c.queue[:n:n]
+	c.queue = c.queue[n:]
+	return out
 }
 
 // record сверяет запись журнала на позиции pos с её листом. false — запись не
 // та (изменена): она в damaged, в индекс её кладёт settleDamaged по листу.
 func (c *leafCheck) record(pos uint64, digest [32]byte) (bool, error) {
-	l, ok, err := c.pull()
+	l, ok, err := c.peek(0)
 	switch {
 	case err != nil:
 		return false, err
 	case !ok || l.pos != pos:
 		return false, fmt.Errorf("%w: no chain leaf for position %d", ErrEvidenceChanged, pos)
-	case l.digest != digest:
+	}
+	c.take(1)
+	if l.digest != digest {
 		c.damaged = append(c.damaged, damagedAt(l, foundChanged, fmt.Sprintf("the record on disk has digest %x", digest), digest))
 		return false, nil
 	}
@@ -236,62 +255,92 @@ func (c *leafCheck) record(pos uint64, digest [32]byte) (bool, error) {
 }
 
 // skip — испорченное место журнала (evlog.Options.Damaged): какие листья лежат
-// на его позициях. Для записи Found ищется лист с её отпечатком, листья перед
-// ним — записи испорченного места; без Found место кончается перед End. Кадр с
-// целой длиной (Single) — ровно одна позиция: запись за ним — следующая, и
-// если его лист в цепи последний, она — из хвоста, ещё не легшего в цепь (так
-// и в конце последнего сегмента). Не сходится — false: журнал не открывается
-// мимо места, как без Damaged.
+// на его позициях. Для записи Found ищется лист с её отпечатком не дальше Most
+// позиций, листья перед ним — записи испорченного места; не нашёлся — не та
+// запись (журнал предложит следующую), листья остаются в очереди. Без Found
+// место кончается перед End. Кадр с целой длиной (Single) — ровно одна
+// позиция: запись за ним — следующая, и если его лист в цепи последний, она —
+// из хвоста, ещё не легшего в цепь (так и в конце последнего сегмента). Не
+// сходится — false.
 func (c *leafCheck) skip(d evlog.Damage) (uint64, bool) {
-	var want [32]byte
-	if d.Found != nil {
-		want = evidence.Digest(d.Found)
+	first, ok, err := c.peek(0)
+	if err != nil {
+		c.err = err
+		return 0, false
 	}
-	var lost []evLeaf
-	for {
-		l, ok, err := c.pull()
+	if !ok || first.pos != d.From {
+		return 0, false
+	}
+	most := int(min(d.Most, maxLost))
+	// lastLeaf — лист места последний в цепи: за ним листьев нет.
+	lastLeaf := func() (bool, bool) {
+		_, more, err := c.peek(1)
 		if err != nil {
 			c.err = err
-			return 0, false
+			return false, false
 		}
-		if !ok {
-			break
-		}
-		if d.Found != nil && l.digest == want || d.Found == nil && d.End != 0 && l.pos == d.End {
-			c.ahead = &l
-			break
-		}
-		if l.pos != d.From+uint64(len(lost)) || len(lost) == maxLost || d.Single && len(lost) == 1 {
-			return 0, false
-		}
-		lost = append(lost, l)
+		return !more, true
 	}
-	next := d.From + uint64(len(lost))
+	k := 0 // позиций за местом
 	switch {
-	case len(lost) == 0:
-		return 0, false
+	case d.Found != nil:
+		want := evidence.Digest(d.Found)
+		for i := 1; i <= most; i++ {
+			l, ok, err := c.peek(i)
+			if err != nil {
+				c.err = err
+				return 0, false
+			}
+			if !ok || l.pos != d.From+uint64(i) {
+				break
+			}
+			if l.digest == want {
+				k = i
+				break
+			}
+		}
+		if k == 0 && d.Single {
+			last, ok := lastLeaf()
+			if !ok || !last {
+				return 0, false
+			}
+			k = 1
+		}
+	case d.End != 0:
+		if d.End-d.From > uint64(most) {
+			return 0, false
+		}
+		k = int(d.End - d.From)
+		if l, ok, err := c.peek(k - 1); err != nil || !ok || l.pos != d.End-1 {
+			if err != nil {
+				c.err = err
+			}
+			return 0, false
+		}
 	case d.Single:
-		// Позиция одна (страж в цикле), и лист за ней, если есть, — записи
-		// Found или первой следующего сегмента.
-	case d.Found != nil && (c.ahead == nil || c.ahead.pos != next),
-		d.Found == nil && d.End != 0 && next != d.End,
-		d.Found == nil && d.End == 0:
+		last, ok := lastLeaf()
+		if !ok || !last {
+			return 0, false
+		}
+		k = 1
+	}
+	if k == 0 {
 		return 0, false
 	}
-	for i, l := range lost {
+	for i, l := range c.take(k) {
 		detail := d.Why.Error()
 		if i > 0 {
 			detail = fmt.Sprintf("in the damaged stretch of the log that starts at position %d (%v)", d.From, d.Why)
 		}
 		c.damaged = append(c.damaged, damagedAt(l, foundUnreadable, detail, [32]byte{}))
 	}
-	return next, true
+	return d.From + uint64(k), true
 }
 
 func damagedAt(l evLeaf, found, detail string, digest [32]byte) DamagedRecord {
-	seq, _ := strconv.ParseUint(l.leaf.Subject, 10, 64)
+	seq, _ := strconv.ParseUint(l.seq, 10, 64)
 	return DamagedRecord{
-		Position: l.pos, Source: l.leaf.Scope, Seq: seq, ReceivedAt: time.Unix(0, l.leaf.UnixNano).UTC(),
+		Position: l.pos, Source: l.source, Seq: seq, ReceivedAt: time.Unix(0, l.at).UTC(),
 		Found: found, Detail: detail, leaf: l.digest, digest: digest,
 	}
 }
