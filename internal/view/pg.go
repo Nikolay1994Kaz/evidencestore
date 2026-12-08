@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -934,6 +935,18 @@ func (p *PG) ListRequests(q Query) ([]Entry, error) {
 // строки из одного ответа маршрут неизвестен.
 func (p *PG) where(q Query, route bool) []string {
 	var where []string
+	if q.Only != nil {
+		if len(q.Only) == 0 {
+			where = append(where, "false")
+		} else {
+			names := make([]string, 0, len(q.Only))
+			for n := range q.Only {
+				names = append(names, lit(n))
+			}
+			slices.Sort(names)
+			where = append(where, "user_name = ANY(ARRAY["+strings.Join(names, ", ")+"]::text[])")
+		}
+	}
 	if q.User != "" {
 		where = append(where, "user_name = "+lit(q.User))
 	}
@@ -1002,8 +1015,8 @@ func (p *PG) Open(req string) (Detail, bool, error) {
 		// Причина — по столбцам; сама она открывается своей строкой, со
 		// сверкой квитанций (rebuild).
 		res, err := p.query(fmt.Sprintf(`SELECT req, (extract(epoch from asked_at)*1000000)::bigint, local, question FROM %[1]s.requests
-WHERE session = %[2]s AND local <> '' AND local <> 'sticky' AND req <> %[3]s AND asked_at <= %[4]s ORDER BY asked_at DESC, req DESC LIMIT 1`,
-			p.s, lit(d.Session), lit(d.Req), ts(d.Time)))
+WHERE session = %[2]s AND user_name = %[5]s AND local <> '' AND local <> 'sticky' AND req <> %[3]s AND asked_at <= %[4]s ORDER BY asked_at DESC, req DESC LIMIT 1`,
+			p.s, lit(d.Session), lit(d.Req), ts(d.Time), lit(d.User)))
 		if err != nil {
 			return Detail{}, false, dbError{err}
 		}

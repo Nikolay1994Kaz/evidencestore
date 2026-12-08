@@ -11,7 +11,8 @@
 const POLL = 3000;
 const PAGE = 100;
 const state = {
-  user: "", route: "", why: "", // отбор: сотрудник, маршрут, причина
+  user: "", route: "", why: "", dept: "", // отбор: сотрудник, маршрут, причина, отдел
+  me: null, // кто смотрит и какие отделы ему видны (/api/me)
   rows: [], trs: new Map(), more: false,
   timer: null, busy: false, gen: 0, // gen — номер отбора: ответ на прежний не применяется
   receipts: -1, counts: null, users: [], usersAt: 0, trail: [],
@@ -190,6 +191,7 @@ function problemRu(text) {
 // она показывает, из чего выбирать).
 function params(base, before) {
   const p = new URLSearchParams();
+  if (state.dept) p.set("department", state.dept);
   if (state.user) p.set("user", state.user);
   if ($("q").value.trim()) p.set("q", $("q").value.trim());
   if ($("from").value) p.set("from", $("from").value);
@@ -345,9 +347,10 @@ function renderUsers(users) {
   all.onclick = () => pick("");
   ul.append(all);
   for (const u of users) {
+    if (state.dept && u.department !== state.dept) continue;
     const li = el("li", { class: state.user === u.user ? "on" : "" },
       el("div", { class: "name", text: u.user }),
-      el("div", { class: "meta", text: num(u.requests) + " запр. · " + ago(u.last) + (u.errors ? " · ошибок " + u.errors : "") }));
+      el("div", { class: "meta", text: (u.department ? u.department + " · " : "") + num(u.requests) + " запр. · " + ago(u.last) + (u.errors ? " · ошибок " + u.errors : "") }));
     li.onclick = () => pick(u.user);
     ul.append(li);
   }
@@ -576,8 +579,27 @@ function showLogin(msg) {
   clearInterval(state.timer);
 }
 
+// whoami — кто смотрит: имя в шапке и отбор по видимым отделам. Список
+// сотрудников с отделами — у esview с личными токенами (шаг 2.3); с общим
+// токеном отделов нет, и отбора тоже.
+async function whoami() {
+  try { state.me = await api("/api/me"); } catch (e) { return; }
+  const me = $("me");
+  me.textContent = "Вы: " + state.me.viewer + (state.me.all ? " · видите всех" : " · видите: " + (state.me.departments.join(", ") || "никого"));
+  me.hidden = false;
+  const sel = $("dept");
+  sel.textContent = "";
+  sel.append(el("option", { value: "", text: state.me.all ? "Все отделы" : "Все мои отделы" }));
+  for (const d of state.me.departments) sel.append(el("option", { value: d, text: d }));
+  sel.value = state.dept;
+  // Отбор — когда есть из чего выбрать: всем видно хоть один отдел, или
+  // своих отделов больше одного.
+  sel.hidden = state.me.departments.length === 0 || (!state.me.all && state.me.departments.length < 2);
+}
+
 function start() {
   $("login").hidden = true; $("app").hidden = false; $("live").hidden = false;
+  whoami();
   refresh(true);
   clearInterval(state.timer);
   state.timer = setInterval(() => { if (!document.hidden) refresh(false); }, POLL);
@@ -587,8 +609,9 @@ $("login-form").onsubmit = (ev) => { ev.preventDefault(); sessionStorage.setItem
 $("filters").onsubmit = (ev) => { ev.preventDefault(); refresh(true); };
 $("q").oninput = () => { clearTimeout(state.qt); state.qt = setTimeout(() => refresh(true), 300); };
 $("from").onchange = () => refresh(true);
+$("dept").onchange = () => { state.dept = $("dept").value; state.user = ""; state.usersAt = 0; refresh(true); };
 $("to").onchange = () => refresh(true);
-$("reset").onclick = () => { $("q").value = ""; $("from").value = ""; $("to").value = ""; state.user = ""; state.route = ""; state.why = ""; refresh(true); };
+$("reset").onclick = () => { $("q").value = ""; $("from").value = ""; $("to").value = ""; state.user = ""; state.route = ""; state.why = ""; state.dept = ""; $("dept").value = ""; refresh(true); };
 $("r-cloud").onclick = () => pickRoute("cloud");
 $("r-local").onclick = () => pickRoute("local");
 $("more").onclick = () => loadMore();

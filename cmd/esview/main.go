@@ -29,12 +29,16 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/view"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
 
 const defaultLog = "esview.log"
+
+// defaultService — имя страницы в access списка сотрудников.
+const defaultService = "view"
 
 // Config — настройки esview (JSON). Относительные пути — от каталога файла
 // настроек.
@@ -48,8 +52,17 @@ type Config struct {
 	// GatewayKeys — ключи со сроками, как gateway_keys источника хранилища.
 	GatewayKey  string             `json:"gateway_key"`
 	GatewayKeys []gateway.KeyEntry `json:"gateway_keys"`
-	// TokenSHA256 — SHA-256 токена доступа (esview -new-token).
+	// TokenSHA256 — SHA-256 общего токена страницы (esview -new-token): кто с
+	// ним, видит всех. Или UsersFile — список сотрудников (internal/users):
+	// личные токены тех, у кого в access есть Service ("view" по умолчанию),
+	// и их отделы — каждый видит запросы своих отделов (шаг 2.3). Одно из
+	// двух.
 	TokenSHA256 string `json:"token_sha256"`
+	UsersFile   string `json:"users_file"`
+	Service     string `json:"service"`
+	// ViewLog — журнал просмотров: кто что смотрел, строка JSON на просмотр
+	// (view.ViewLog); пусто — строки идут в журнал esview.
+	ViewLog string `json:"view_log"`
 	// TLSCert, TLSKey — сертификат и ключ страницы (PEM); продлённую пару
 	// esview берёт без перезапуска (internal/tlsreload).
 	TLSCert string `json:"tls_cert"`
@@ -138,7 +151,23 @@ func main() {
 		}
 		list = ix
 	}
-	srv, err := view.NewServer(list, cfg.TokenSHA256, log)
+	var people *users.List
+	if cfg.UsersFile != "" {
+		people, err = users.Load(cfg.UsersFile, users.Options{
+			Service: cfg.Service,
+			Check:   func([]users.Entry) error { return winacl.CheckConfig(cfg.UsersFile) },
+			Log:     log,
+		})
+		if err != nil {
+			fail(err)
+		}
+	}
+	views, err := view.OpenViewLog(cfg.ViewLog, log)
+	if err != nil {
+		fail(err)
+	}
+	defer views.Close()
+	srv, err := view.NewServerWith(list, view.ServerConfig{TokenSHA256: cfg.TokenSHA256, Users: people, Views: views, Log: log})
 	if err != nil {
 		fail(err)
 	}
@@ -260,7 +289,7 @@ func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	dir := filepath.Dir(path)
-	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.Log} {
+	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.Log, &c.UsersFile, &c.ViewLog} {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(dir, *p)
 		}
@@ -283,8 +312,20 @@ func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 	if len(c.Receipts) == 0 {
 		errs = append(errs, errors.New("receipts: name the gateway's receipts files"))
 	}
-	if len(c.TokenSHA256) != 64 {
-		errs = append(errs, errors.New("token_sha256: 64 hex characters (esview -new-token prints one)"))
+	switch {
+	case c.UsersFile != "" && c.TokenSHA256 != "":
+		errs = append(errs, errors.New("token_sha256 and users_file: one or the other (with a users file each manager has a personal token)"))
+	case c.UsersFile != "":
+		if c.Service == "" {
+			c.Service = defaultService
+		}
+		if !users.ValidService(c.Service) {
+			errs = append(errs, fmt.Errorf("service %q: 1 to 64 letters, digits and . _ -", c.Service))
+		}
+	case c.Service != "":
+		errs = append(errs, errors.New("service is the name of the page in the users file: it needs users_file"))
+	case len(c.TokenSHA256) != 64:
+		errs = append(errs, errors.New("token_sha256: 64 hex characters (esview -new-token prints one), or users_file for personal tokens"))
 	}
 	entries := c.GatewayKeys
 	switch {

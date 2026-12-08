@@ -117,8 +117,10 @@ Each person gets one token for every service they may use: this gateway, and the
 
 ```json
 {"users": [
-  {"name": "aigerim", "token_sha256": "<esgate -new-token>", "access": ["llm", "pg-shop"]},
-  {"name": "kim",     "token_sha256": "<esgate -new-token>", "access": ["llm"]}
+  {"name": "aigerim", "token_sha256": "<esgate -new-token>", "access": ["llm", "pg-shop"], "department": "Продажи"},
+  {"name": "kim",     "token_sha256": "<esgate -new-token>", "access": ["llm"], "department": "Склад"},
+  {"name": "petrova", "token_sha256": "<esgate -new-token>", "access": ["view"], "department": "Продажи", "sees": ["Продажи"]},
+  {"name": "director", "token_sha256": "<esgate -new-token>", "access": ["view"], "sees": ["*"]}
 ]}
 ```
 
@@ -126,6 +128,7 @@ Each person gets one token for every service they may use: this gateway, and the
 - `access` names the services the person may use. Each service knows its own name — `service` of this gateway (`llm` by default), `service` of each `esmcp` — and lets in only the people whose `access` has it. A new service is a new name in `access`. What a person may do inside a service (the database role, its tables and limits) is that service's own settings: a person who needs other rights there gets another service, under another name.
 - The file is read again without a restart, at a request, at most every 10 seconds: take a person off the list, or a service off their `access`, and every service that reads the file stops letting them in within about 10 seconds, and logs who came and who went. A file it cannot take (broken JSON, an unknown key, the same name or token twice, on Windows a file or directory that all users can change) leaves the previous list in use, with the reason in the log as an error; a file at start that fails stops the gateway from starting. A service that nobody on the list may use warns about it in its log: a name in `access` is checked by no one else.
 - A request without a token, with a token not on the list, or from a person without this gateway in `access` is refused with `403` and a message saying which, and leaves no receipt. The name in `user_header` is not read.
+- `department` is the person's department and `sees` the departments whose requests they see on the [manager's page](#for-a-manager), `"*"` for all of them; the other services do not read either. A department is 1 to 64 letters (of any alphabet), digits, spaces and `. _ - ( )`, without spaces at the ends.
 - The request receipt keeps `token_id`, the first 12 characters of the token's `token_sha256`: which token named the sender, after a token was given out again. A receipt without `token_id` has the sender's name from the client.
 
 Who holds a token is who sent the request: a token given to a colleague, or copied from the person's computer, names its owner and not whoever used it.
@@ -275,24 +278,27 @@ One session of that employee is the receipts with its `session` in the body.
   "listen": "127.0.0.1:8096",
   "receipts": ["C:\\ProgramData\\esgate\\receipts\\gate.jsonl*"],
   "gateway_key": "<esgate -pubkey>",
-  "token_sha256": "<esview -new-token>"
+  "users_file": "C:\\ProgramData\\evidencestore\\users.json",
+  "view_log": "log/views.jsonl"
 }
 ```
 
-- `esview -new-token` prints a token for whoever opens the page, and its SHA-256 for `token_sha256`: the config holds only the hash. The page asks for the token once and keeps it in that browser tab.
+- Who opens the page. With `users_file`, the [users file](#who-sent-it-personal-tokens) of the gateway, each manager comes with their personal token, if `view` (or the page's own `service`) is in their `access`, and sees the requests of the employees whose `department` is in their `sees`, or of everyone with `"*"`. Requests of a name that is not on the list (an agent of `esmcp`, a person taken off it) and of people without a department are seen by `"*"` only. A request of an employee the manager does not see is not in their list, counts, employees or search, and opening it by its number answers `404`, as for one that does not exist. Without `users_file`, `esview -new-token` prints one shared token for whoever opens the page, and its SHA-256 for `token_sha256`, and that token sees everything; the config holds only the hash. Not both. The page asks for the token once and keeps it in that browser tab.
+- Who looked at what. Each opened request is a line in the view log (`view_log`, appended to): the time, who looked (the person's name, or `token` for the shared one), the request and whose it was. A filter of the list, of the counts or of the employees is a line when it is new for that person, and again after 10 minutes: the page asks for it every 3 seconds while it is open. Without `view_log` the lines go to `esview`'s log. If the line cannot be written, the page shows nothing (`503`) until it can. Give the view log to the collector as one more source, and the store keeps who looked at what, as for any log.
 - Outside a loopback address `esview` requires `tls_cert` and `tls_key`: the page shows what employees typed. Like the gateway, it takes a renewed certificate without a restart.
 - It runs where it can read the gateway's files, by hand or as a Windows service next to `esgate`, under its own virtual account with read access to the receipts. Relative paths are from the config's folder. `receipts` takes masks, for the current file and the rotated ones: a renamed file is recognized and not read twice.
 
   ```powershell
   $d = "C:\ProgramData\esgate"; $p = "C:\Program Files\esgate"
   Copy-Item esview.exe $p
-  & "$p\esview.exe" -new-token   # the token goes to the manager, token_sha256 into view.json
-  # view.json in $d, with "receipts": ["receipts/gate.jsonl*"], "log": "log/esview.log"
+  # each manager: a line in users.json with "access": ["view"] and "sees"; the token from esgate -new-token goes to them
+  # view.json in $d, with "receipts": ["receipts/gate.jsonl*"], "users_file": "users.json", "view_log": "log/views.jsonl", "log": "log/esview.log"
   New-Service esview -BinaryPathName "`"$p\esview.exe`" -config $d\view.json" -StartupType Automatic | Out-Null
   sc.exe config esview obj= "NT SERVICE\esview"
   icacls "$d\receipts" /grant "NT SERVICE\esview:(OI)(CI)R"
   icacls "$d\log" /grant "NT SERVICE\esview:(OI)(CI)M"
   icacls "$d\view.json" /grant "NT SERVICE\esview:R"
+  icacls "$d\users.json" /grant "NT SERVICE\esview:R"
   icacls $d /grant "NT SERVICE\esview:RX"
   sc.exe start esview
   ```
@@ -301,7 +307,7 @@ One session of that employee is the receipts with its `session` in the body.
 - The page: the employees with their requests, tokens and last activity; the requests, newest first, filtered by employee, by dates and by words of the question or the answer; for each one the question as the person typed it, the answer, the tools the model asked for with their arguments, tokens and time. A row shows the command of a shell call next to the tool's name («→ Bash: git push --force»); the card shows each call with its arguments, the hidden values marked as in the text. An answer the gateway could not read is marked so, with its size, not shown as an empty answer. The blocks Claude Code and Codex add to the person's text are hidden; the whole text the gateway recorded is one click away. A receipt that is not intact is marked.
 - Where each request went. A row is marked «Облако» (blue) or «Локально» (green) with its reasons: «ИИН ×2», «карта», «тот же разговор»… Above the list, how many requests went each way under the current filter and why; a click on a reason («ИИН 9») leaves in the list the nine requests that went to the local model for it, a second click brings all back. The card of a request shows its path (employee → gateway → local model or cloud), what was found and how many times, and where the text had it, as «скрыто: ИИН» in place of `[iin]`. A request kept at the local model only because its conversation had gone there names and opens the request that sent it. «Облако» means the gateway did not send the request to the local model: nothing was found, the route has no `private`, or the receipt is from a gateway before 1 December, which did not check; a route whose own `upstream` is a local model is «Облако» too.
 - The list is live: every 3 seconds new requests come on top, highlighted, and a row whose answer came later or that was changed in the database is redrawn in place. The counts above the list are asked for only when new receipts have been read.
-- The API, with `Authorization: Bearer <token>`: `GET /api/status`, `/api/users`, `/api/requests?user=&from=&to=&q=&route=&why=&before=&limit=`, `/api/routes?user=&from=&to=&q=`, `/api/requests/{req}`. `route` is `local` or `cloud`, `why` a reason (`iin`, `card`, `sticky`…). A request carries `route`, `upstream`, `local` (the reasons, comma-separated), `found` (kinds and counts), `sticky`, `tool_calls` (in the list, the first 1 KB of the arguments of all calls, cut ones marked `args_cut`; opened, as in the receipt) and `answer_unparsed` with `answer_bytes`; an opened one that went to the local model by its conversation, `cause`: the request of the same conversation before it where something was found. `/api/routes` counts requests: `{"cloud": 3, "local": 7, "why": [{"kind": "iin", "n": 2}, …]}`.
+- The API, with `Authorization: Bearer <token>`: `GET /api/status`, `/api/me` (who is looking and the departments they see), `/api/users`, `/api/requests?user=&department=&from=&to=&q=&route=&why=&before=&limit=`, `/api/routes?user=&department=&from=&to=&q=`, `/api/requests/{req}`. `department` narrows the list to one department of those the person sees. `/api/status` counts all receipts read, whoever's they are. `route` is `local` or `cloud`, `why` a reason (`iin`, `card`, `sticky`…). A request carries `route`, `upstream`, `local` (the reasons, comma-separated), `found` (kinds and counts), `sticky`, `tool_calls` (in the list, the first 1 KB of the arguments of all calls, cut ones marked `args_cut`; opened, as in the receipt) and `answer_unparsed` with `answer_bytes`; an opened one that went to the local model by its conversation, `cause`: the request of the same conversation before it where something was found. `/api/routes` counts requests: `{"cloud": 3, "local": 7, "why": [{"kind": "iin", "n": 2}, …]}`.
 
 What it shows and what it does not. A receipt changed in the file, or taken out of the middle of the chain, is marked: its signature or its link fails against the gateway's key. A file cut at its end, or rewritten by someone who holds the gateway's private key, does not show here: that is what the store and its time-stamps are for. Key periods (`not_after`) are not checked here; the store checks them. In memory, the list keeps the latest 200,000 requests (`max_entries`) and the first 1 KB of each text; the whole text is read from the file when a request is opened. Measured: 52,000 receipts read in 9 s, 74 MB of memory.
 

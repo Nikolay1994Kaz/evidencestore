@@ -72,3 +72,28 @@ func TestConfigPostgres(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigUsersFile — личные токены руководителей (шаг 2.3): users_file
+// вместо общего token_sha256, а не вместе с ним; service — только со
+// списком, "view" по умолчанию; пути списка и журнала просмотров — от
+// каталога настроек.
+func TestConfigUsersFile(t *testing.T) {
+	tok := strings.Repeat("a", 64)
+	base := `"listen":"127.0.0.1:8096","receipts":["r/gate.jsonl"],"gateway_key":"` + testKey + `"`
+	for name, c := range map[string]struct{ body, err string }{
+		"both":            {`{` + base + `,"token_sha256":"` + tok + `","users_file":"users.json"}`, "one or the other"},
+		"service alone":   {`{` + base + `,"token_sha256":"` + tok + `","service":"view"}`, "service is the name of the page"},
+		"bad service":     {`{` + base + `,"users_file":"users.json","service":"the view"}`, `service "the view"`},
+		"neither of them": {`{` + base + `}`, "users_file for personal tokens"},
+	} {
+		if _, _, err := loadConfig(writeConfig(t, c.body)); err == nil || !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s: %v, want an error naming %q", name, err, c.err)
+		}
+	}
+	p := writeConfig(t, `{`+base+`,"users_file":"users.json","view_log":"log/views.jsonl"}`)
+	cfg, _, err := loadConfig(p)
+	dir := filepath.Dir(p)
+	if err != nil || cfg.Service != "view" || cfg.UsersFile != filepath.Join(dir, "users.json") || cfg.ViewLog != filepath.Join(dir, "log", "views.jsonl") {
+		t.Fatalf("a good config: %v, %+v", err, cfg)
+	}
+}

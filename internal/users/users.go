@@ -14,7 +14,11 @@
 //
 // В файле — только кто может войти. Что человеку можно внутри службы (роль
 // базы, таблицы, пределы), решают её настройки: человеку с другими правами —
-// другая служба со своим именем.
+// другая служба со своим именем. Исключение — страница руководителя
+// (esview, шаг 2.3): department — отдел человека, sees — чьи отделы он видит
+// на странице («*» — все); остальные службы их не читают.
+//
+//	{"name": "petrova", "token_sha256": "…", "access": ["view"], "department": "Продажи", "sees": ["Продажи"]}
 //
 // Файл перечитывается без перезапуска, как сертификат TLS (internal/tlsreload):
 // не чаще раза в Every, при проверке токена. Строку убрали — токен перестаёт
@@ -36,9 +40,12 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Every — как часто файл сверяется со списком в работе: при проверке токена,
@@ -59,7 +66,14 @@ type Entry struct {
 	Name    string
 	Token   [sha256.Size]byte // SHA-256 токена
 	Allowed bool              // в access есть эта служба
+	// Department — отдел человека; "" — без отдела. Sees — чьи отделы он
+	// видит на странице руководителя (AllDepartments — все).
+	Department string
+	Sees       []string
 }
+
+// AllDepartments — в sees: все отделы и люди без отдела.
+const AllDepartments = "*"
 
 // Options — что List делает, кроме чтения файла.
 type Options struct {
@@ -142,6 +156,33 @@ func (l *List) Who(token string) (name string, allowed bool) {
 	return name, allowed
 }
 
+// Person — человек, чей это токен: ok == false — токена нет в списке.
+// Сверяются все записи, как у Who.
+func (l *List) Person(token string) (e Entry, ok bool) {
+	l.sweep()
+	if token == "" {
+		return Entry{}, false
+	}
+	sum := sha256.Sum256([]byte(token))
+	for _, p := range l.cur.Load().people {
+		if subtle.ConstantTimeCompare(sum[:], p.Token[:]) == 1 {
+			e, ok = p, true
+		}
+	}
+	e.Sees = slices.Clone(e.Sees)
+	return e, ok
+}
+
+// People — список в работе: все люди, с отделами (копия).
+func (l *List) People() []Entry {
+	l.sweep()
+	people := slices.Clone(l.cur.Load().people)
+	for i := range people {
+		people[i].Sees = slices.Clone(people[i].Sees)
+	}
+	return people
+}
+
 // sweep сверяет файл со списком в работе, если подошёл срок. Сверку ведёт
 // одна проверка; пришедшие в это время её не ждут и берут список в работе.
 func (l *List) sweep() {
@@ -204,9 +245,11 @@ func (l *List) load() (*snapshot, error) {
 
 // person — строка файла.
 type person struct {
-	Name   string   `json:"name"`
-	Token  string   `json:"token_sha256"`
-	Access []string `json:"access"`
+	Name       string   `json:"name"`
+	Token      string   `json:"token_sha256"`
+	Access     []string `json:"access"`
+	Department string   `json:"department"`
+	Sees       []string `json:"sees"`
 }
 
 // parse разбирает файл: неизвестное поле, повтор имени или токена, имя
@@ -260,7 +303,16 @@ func parse(raw []byte, service string) ([]Entry, error) {
 				errs = append(errs, fmt.Errorf("%s: access %q: a service name is 1 to 64 letters, digits and . _ -", at, s))
 			}
 		}
+		if p.Department != "" && !ValidDepartment(p.Department) {
+			errs = append(errs, fmt.Errorf("%s: department %q: 1 to 64 letters, digits, spaces and . _ - ( ), without spaces at the ends", at, p.Department))
+		}
+		for _, d := range p.Sees {
+			if d != AllDepartments && !ValidDepartment(d) {
+				errs = append(errs, fmt.Errorf(`%s: sees %q: a department (1 to 64 letters, digits, spaces and . _ - ( )) or "*" for all`, at, d))
+			}
+		}
 		e.Name, e.Allowed = p.Name, slices.Contains(p.Access, service)
+		e.Department, e.Sees = p.Department, slices.Clone(p.Sees)
 		people = append(people, e)
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -319,6 +371,21 @@ func ValidName(s string) bool {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '@' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidDepartment — имя отдела: 1–64 знака из букв (любого языка), цифр,
+// пробела и . _ - ( ), без пробела по краям. Оно идёт на страницу и в
+// журнал просмотров.
+func ValidDepartment(s string) bool {
+	if s == "" || utf8.RuneCountInString(s) > 64 || strings.TrimSpace(s) != s || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == ' ' || r == '.' || r == '_' || r == '-' || r == '(' || r == ')') {
 			return false
 		}
 	}

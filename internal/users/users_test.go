@@ -268,3 +268,67 @@ func TestNewToken(t *testing.T) {
 		t.Error("two tokens are the same")
 	}
 }
+
+// TestDepartmentsAndSees — отдел человека и чьи отделы он видит на странице
+// руководителя (шаг 2.3): Person отдаёт их по токену, People — всех, копией;
+// имя отдела — буквы любого языка, цифры, пробел и . _ - ( ), без пробела по
+// краям; «*» в sees — все; ошибка в них — ошибка списка, как опечатка в
+// access.
+func TestDepartmentsAndSees(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	write(t, path, `{"users": [
+	  {"name": "ivanov", "token_sha256": "`+sum("tok-i")+`", "access": ["llm"], "department": "Продажи"},
+	  {"name": "petrova", "token_sha256": "`+sum("tok-p")+`", "access": ["view"], "department": "Продажи", "sees": ["Продажи", "Склад (Караганда)"]},
+	  {"name": "director", "token_sha256": "`+sum("tok-d")+`", "access": ["view"], "sees": ["*"]}
+	]}`)
+	l, err := Load(path, Options{Service: "view"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok := l.Person("tok-p")
+	if !ok || p.Name != "petrova" || !p.Allowed || p.Department != "Продажи" || fmt.Sprint(p.Sees) != "[Продажи Склад (Караганда)]" {
+		t.Fatalf("Person: %+v %v", p, ok)
+	}
+	p.Sees[0] = "changed"
+	if again, _ := l.Person("tok-p"); again.Sees[0] != "Продажи" {
+		t.Fatal("Person gives away the list in use")
+	}
+	if d, ok := l.Person("tok-d"); !ok || fmt.Sprint(d.Sees) != "[*]" || d.Department != "" {
+		t.Fatalf("Person: %+v", d)
+	}
+	if i, ok := l.Person("tok-i"); !ok || i.Allowed {
+		t.Fatalf("a person without the page in access: %+v", i)
+	}
+	if _, ok := l.Person("tok-x"); ok {
+		t.Fatal("an unknown token names someone")
+	}
+	if _, ok := l.Person(""); ok {
+		t.Fatal("an empty token names someone")
+	}
+	people := l.People()
+	if len(people) != 3 || people[0].Department != "Продажи" {
+		t.Fatalf("People: %+v", people)
+	}
+	people[1].Sees[0] = "changed"
+	if again := l.People(); again[1].Sees[0] != "Продажи" {
+		t.Fatal("People gives away the list in use")
+	}
+	for _, c := range []struct{ name, field, want string }{
+		{"space at the end", `"department": "Продажи "`, `department "Продажи "`},
+		{"a slash", `"department": "a/b"`, `department "a/b"`},
+		{"too long", `"department": "` + strings.Repeat("я", 65) + `"`, `department "яяя`},
+		{"empty in sees", `"sees": [""]`, `sees ""`},
+		{"a quote in sees", `"sees": ["a\"b"]`, `sees "a\"b"`},
+	} {
+		path := filepath.Join(t.TempDir(), "users.json")
+		write(t, path, `{"users": [{"name": "kim", "token_sha256": "`+sum("t")+`", "access": ["view"], `+c.field+`}]}`)
+		if _, err := Load(path, Options{Service: "view"}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: Load error %v; want it to say %q", c.name, err, c.want)
+		}
+	}
+	for _, ok := range []string{"Продажи", "IT", "Склад (Караганда)", "Отдел 2.1", "a_b-c", strings.Repeat("я", 64)} {
+		if !ValidDepartment(ok) {
+			t.Errorf("%q is not a department", ok)
+		}
+	}
+}

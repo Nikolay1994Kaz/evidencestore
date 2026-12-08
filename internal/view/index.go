@@ -181,14 +181,17 @@ type Routes struct {
 
 // UserStats — сотрудник за всё прочитанное.
 type UserStats struct {
-	User      string         `json:"user"`
-	Requests  int            `json:"requests"`
-	Errors    int            `json:"errors"`
-	TokensIn  int64          `json:"tokens_in"`
-	TokensOut int64          `json:"tokens_out"`
-	First     time.Time      `json:"first"`
-	Last      time.Time      `json:"last"`
-	Models    map[string]int `json:"models"`
+	User string `json:"user"`
+	// Department — отдел из списка сотрудников (ставит сервер); "" — без
+	// отдела или без списка.
+	Department string         `json:"department,omitempty"`
+	Requests   int            `json:"requests"`
+	Errors     int            `json:"errors"`
+	TokensIn   int64          `json:"tokens_in"`
+	TokensOut  int64          `json:"tokens_out"`
+	First      time.Time      `json:"first"`
+	Last       time.Time      `json:"last"`
+	Models     map[string]int `json:"models"`
 }
 
 // Problem — квитанция, которая не цела.
@@ -454,6 +457,10 @@ type Query struct {
 	// sticky).
 	Route string
 	Why   string
+	// Only — чьи запросы видит тот, кто смотрит (шаг 2.3): nil — всех,
+	// иначе только этих сотрудников (пустой — ничьих). Ставит сервер по
+	// отделам из списка сотрудников, не адрес запроса.
+	Only map[string]bool
 }
 
 // RouteOf — куда ушёл запрос: local, cloud или "" — квитанции запроса нет.
@@ -471,7 +478,8 @@ func (e *Entry) reasons() []string {
 // text — q.Text в нижнем регистре.
 func (e *Entry) matches(q Query, text string, route bool) bool {
 	switch {
-	case q.User != "" && e.User != q.User,
+	case q.Only != nil && !q.Only[e.User],
+		q.User != "" && e.User != q.User,
 		!q.From.IsZero() && e.Time.Before(q.From),
 		!q.To.IsZero() && !e.Time.Before(q.To),
 		text != "" && !strings.Contains(strings.ToLower(e.Text), text) && !strings.Contains(strings.ToLower(e.Answer), text):
@@ -627,7 +635,10 @@ func (ix *Index) cause(e Entry) *Cause {
 	defer ix.mu.RUnlock()
 	for i := len(ix.entries) - 1; i >= 0; i-- {
 		c := ix.entries[i]
-		if c.Session != e.Session || c.Req == e.Req || c.Time.After(e.Time) || c.Local == "" || c.Sticky {
+		// Разговор — одного человека: запрос другого сотрудника с тем же
+		// номером сеанса (его даёт клиент) причиной не будет — его могут
+		// не показывать тому, кто смотрит (шаг 2.3).
+		if c.Session != e.Session || c.User != e.User || c.Req == e.Req || c.Time.After(e.Time) || c.Local == "" || c.Sticky {
 			continue
 		}
 		return &Cause{Req: c.Req, Time: c.Time, Local: c.Local, Text: clip(c.Text, causeLen)}
