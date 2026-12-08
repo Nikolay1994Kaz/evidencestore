@@ -57,14 +57,19 @@ const (
 )
 
 // PGConfig — что читать, чем сверять и куда писать.
+// MaxKeepDays — сто лет: больший срок в днях переполнил бы time.Duration, и
+// граница чистки ушла бы в будущее — база удалила бы все запросы.
+const MaxKeepDays = 36500
+
 type PGConfig struct {
 	Files []string
 	Keys  *gateway.KeySet
 	DB    pgwire.Config
 	// Schema — схема таблиц esview; "" — esview.
 	Schema string
-	// KeepDays — сколько дней держать запросы; 0 — всегда. Сводка по
-	// сотрудникам — за всё время.
+	// KeepDays — сколько дней держать запросы, не больше MaxKeepDays; 0 —
+	// всегда (esview так не запускается: keep_days у него обязателен).
+	// Сводка по сотрудникам — за всё время.
 	KeepDays int
 	Now      func() time.Time
 	Log      *slog.Logger
@@ -107,8 +112,8 @@ func NewPG(cfg PGConfig) (*PG, error) {
 	if cfg.Schema == "" {
 		cfg.Schema = "esview"
 	}
-	if cfg.KeepDays < 0 {
-		return nil, errors.New("view: keep_days below zero")
+	if cfg.KeepDays < 0 || cfg.KeepDays > MaxKeepDays {
+		return nil, fmt.Errorf("view: keep_days %d: from 0 to %d", cfg.KeepDays, MaxKeepDays)
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now

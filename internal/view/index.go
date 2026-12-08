@@ -112,12 +112,22 @@ type Entry struct {
 }
 
 // place — где в файле лежит строка квитанции: целиком текст читается
-// оттуда, когда запрос открывают.
+// оттуда, когда запрос открывают. Файл — по его состоянию чтения, а не по
+// имени: шлюз поворачивает файл квитанций (шаг 2.4), и под прежним именем
+// уже другой файл, а повёрнутый узнаётся по номеру под новым (pollFile).
 type place struct {
-	path string
+	file *fileState
 	off  int64
 	n    int
 	hash string
+}
+
+// path — где файл лежит сейчас, как его последний раз видели. Под ix.mu.
+func (p place) path() string {
+	if p.file == nil {
+		return ""
+	}
+	return p.file.Path
 }
 
 // Detail — запрос с целыми текстами из квитанций.
@@ -303,7 +313,7 @@ func (ix *Index) pollFile(path string) error {
 			ix.problem(Problem{File: path, Seen: ix.cfg.Now(), What: longLine})
 			return
 		}
-		ix.take(line, place{path: path, off: end - int64(len(line)) - 1, n: len(line)})
+		ix.take(line, place{file: fs, off: end - int64(len(line)) - 1, n: len(line)})
 	})
 	ix.mu.Lock()
 	fs.Off = done
@@ -328,7 +338,7 @@ func (ix *Index) take(line []byte, at place) {
 	ix.receipts++
 	if !c.intact {
 		ix.notIntact++
-		ix.problem(Problem{File: at.path, Seq: c.v.Seq, Gateway: c.v.Writer, Seen: ix.cfg.Now(), What: c.problem})
+		ix.problem(Problem{File: at.path(), Seq: c.v.Seq, Gateway: c.v.Writer, Seen: ix.cfg.Now(), What: c.problem})
 	}
 	if !c.parsed {
 		return
@@ -593,15 +603,17 @@ func (ix *Index) Detail(req string) (Detail, bool) {
 	ix.mu.RLock()
 	e, ok := ix.byReq[req]
 	var d Detail
+	var reqPath, respPath string
 	if ok {
 		d.Entry = *e
+		reqPath, respPath = e.reqAt.path(), e.respAt.path()
 	}
 	ix.mu.RUnlock()
 	if !ok {
 		return Detail{}, false
 	}
 	var notes []string
-	if r, err := readAt(d.reqAt); err != nil {
+	if r, err := readAt(d.reqAt, reqPath); err != nil {
 		notes = append(notes, "the request: "+err.Error())
 		d.Prompt = d.Text
 	} else {
@@ -611,7 +623,7 @@ func (ix *Index) Detail(req string) (Detail, bool) {
 		d.Text = personText(b.Prompt)
 	}
 	if d.Answered {
-		if r, err := readAt(d.respAt); err != nil {
+		if r, err := readAt(d.respAt, respPath); err != nil {
 			notes = append(notes, "the answer: "+err.Error())
 			d.Full = d.Answer
 		} else {
@@ -649,12 +661,12 @@ func (ix *Index) cause(e Entry) *Cause {
 // causeLen — сколько текста запроса-причины показывает карточка.
 const causeLen = 300
 
-// readAt — квитанция на месте at, если там всё ещё она.
-func readAt(at place) (gateway.Receipt, error) {
-	if at.path == "" {
+// readAt — квитанция на месте at в файле path, если там всё ещё она.
+func readAt(at place, path string) (gateway.Receipt, error) {
+	if path == "" {
 		return gateway.Receipt{}, errors.New("its place in the file is not known")
 	}
-	f, err := os.Open(at.path)
+	f, err := os.Open(path)
 	if err != nil {
 		return gateway.Receipt{}, errors.New("the receipts file is no longer there; the beginning of the text is shown")
 	}

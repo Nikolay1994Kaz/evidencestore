@@ -86,6 +86,14 @@ type Config struct {
 	// MaxText — сколько байт текста отправителя и текста ответа класть в
 	// квитанцию; по умолчанию 65536, не больше 131072.
 	MaxText int `json:"max_text"`
+	// RotateMB — до скольких МиБ дорастает файл квитанций, прежде чем шлюз
+	// его повернёт: переименует в «<файл>.<время UTC>» и пойдёт дальше в
+	// новый (DECISIONS, п. 82); по умолчанию 64, от 1 до 4096.
+	RotateMB int `json:"rotate_mb"`
+	// CollectorSpools — spool_dir сборщиков, которые читают файл квитанций
+	// (по маске, glob): повёрнутый файл шлюз удаляет, когда каждый из них
+	// отправил его целиком. Пусто — повёрнутые файлы остаются.
+	CollectorSpools []string `json:"collector_spools"`
 	// Log — файл журнала шлюза (дописывается). Пусто — stderr, а у службы
 	// Windows — esgate.log рядом с файлом настроек: stderr службы не видит
 	// никто.
@@ -135,6 +143,8 @@ const (
 	defaultService     = "llm"
 	defaultGateway     = "esgate"
 	defaultLog         = "esgate.log"
+	defaultRotateMB    = 64
+	maxRotateMB        = 4096
 )
 
 func loadConfig(path string) (*Config, error) {
@@ -206,6 +216,18 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if c.MaxText < 0 {
 		errs = append(errs, errors.New("max_text is negative"))
+	}
+	switch {
+	case c.RotateMB == 0:
+		c.RotateMB = defaultRotateMB
+	case c.RotateMB < 0 || c.RotateMB > maxRotateMB:
+		errs = append(errs, fmt.Errorf("rotate_mb %d: from 1 to %d MiB, the size at which the gateway rotates its receipts file", c.RotateMB, maxRotateMB))
+	}
+	for i := range c.CollectorSpools {
+		if c.CollectorSpools[i] == "" {
+			errs = append(errs, fmt.Errorf("collector_spools[%d]: name the spool_dir of a collector that reads the receipts file", i))
+		}
+		rel(&c.CollectorSpools[i])
 	}
 	rel(&c.Log)
 	if c.Private != nil {
@@ -394,8 +416,12 @@ func main() {
 		Routes: cfg.routes, UserHeader: cfg.UserHeader, Users: people, TokenHeader: cfg.TokenHeader,
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
 		MaxText: cfg.MaxText, Private: cfg.private,
+		RotateBytes: int64(cfg.RotateMB) << 20, Collectors: cfg.CollectorSpools,
 	}, log)
 	fail(err)
+	if len(cfg.CollectorSpools) == 0 {
+		log.Warn("collector_spools names no collector: the gateway rotates its receipts file and keeps the rotated files until they are deleted by hand", "rotate_mb", cfg.RotateMB)
+	}
 	run := func(ctx context.Context) error { return serve(ctx, cfg, cert, g, log) }
 	if service {
 		fail(runService(run))
@@ -404,6 +430,24 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	fail(run(ctx))
+}
+
+// tidyEvery — как часто шлюз смотрит, какие повёрнутые файлы квитанций
+// сборщики уже отправили (llmgate.Gateway.Tidy).
+var tidyEvery = time.Minute
+
+// tidyLoop зовёт Tidy сразу и потом раз в tidyEvery, пока ctx не отменят.
+func tidyLoop(ctx context.Context, g *llmgate.Gateway) {
+	t := time.NewTicker(tidyEvery)
+	defer t.Stop()
+	for {
+		g.Tidy()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // serve слушает клиентов, пока ctx не отменят, и останавливается так, чтобы
@@ -443,7 +487,12 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Ga
 		routes = append(routes, r.Path+" → "+r.Upstream.String())
 	}
 	log.Info("esgate is listening", "addr", cfg.Listen, "tls", cert != nil, "routes", strings.Join(routes, ", "),
-		"gateway", cfg.Gateway, "receipts", cfg.Receipts, "version", version.String("esgate"))
+		"gateway", cfg.Gateway, "receipts", cfg.Receipts, "rotate_mb", cfg.RotateMB, "version", version.String("esgate"))
+	// Чистка повёрнутых файлов квитанций — пока шлюз слушает.
+	tctx, stopTidy := context.WithCancel(ctx)
+	tidied := make(chan struct{})
+	go func() { defer close(tidied); tidyLoop(tctx, g) }()
+	defer func() { stopTidy(); <-tidied }()
 
 	select {
 	case err := <-errc:

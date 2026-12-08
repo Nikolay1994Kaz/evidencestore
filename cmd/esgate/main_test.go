@@ -65,6 +65,50 @@ func TestConfigDefaults(t *testing.T) {
 	if c.Head != gateway.DefaultHead(c.Key, c.Receipts, c.Gateway) || filepath.Dir(c.Head) != filepath.Dir(c.Key) {
 		t.Errorf("head %s", c.Head)
 	}
+	// Файл квитанций шлюз поворачивает всегда; сборщиков, по которым он
+	// чистит повёрнутые, по умолчанию нет.
+	if c.RotateMB != 64 || c.CollectorSpools != nil {
+		t.Errorf("rotate_mb %d, collector_spools %v", c.RotateMB, c.CollectorSpools)
+	}
+}
+
+// Шаг 2.4: предел файла квитанций и сборщики, по которым чистятся
+// повёрнутые файлы.
+func TestConfigRotation(t *testing.T) {
+	const paths = `"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k"`
+	for body, want := range map[string]int{
+		`"rotate_mb": 1`:    1,
+		`"rotate_mb": 4096`: 4096,
+		`"rotate_mb": 0`:    64,
+	} {
+		c, err := loadConfig(writeConfig(t, `{`+paths+`, `+body+`}`))
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if c.RotateMB != want {
+			t.Errorf("%s: rotate_mb %d", body, c.RotateMB)
+		}
+	}
+	for _, body := range []string{`"rotate_mb": -1`, `"rotate_mb": 4097`} {
+		if _, err := loadConfig(writeConfig(t, `{`+paths+`, `+body+`}`)); err == nil || !strings.Contains(err.Error(), "rotate_mb") {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+	path := writeConfig(t, `{`+paths+`, "collector_spools": ["spool-gate", "/var/lib/escollect/gate"]}`)
+	c, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abs := filepath.FromSlash("/var/lib/escollect/gate")
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(filepath.Dir(path), abs)
+	}
+	if len(c.CollectorSpools) != 2 || c.CollectorSpools[0] != filepath.Join(filepath.Dir(path), "spool-gate") || c.CollectorSpools[1] != abs {
+		t.Errorf("collector_spools %v: from the config's folder", c.CollectorSpools)
+	}
+	if _, err := loadConfig(writeConfig(t, `{`+paths+`, "collector_spools": [""]}`)); err == nil || !strings.Contains(err.Error(), "collector_spools[0]") {
+		t.Errorf("an empty spool: %v", err)
+	}
 }
 
 func TestConfigExample(t *testing.T) {
@@ -79,7 +123,8 @@ func TestConfigExample(t *testing.T) {
 		usersFile = filepath.Join("../../configs", usersFile)
 	}
 	if c.TLSCert == "" || len(c.routes) != 3 || c.routes[2].Upstream.Host != "chatgpt.com" ||
-		c.UsersFile != usersFile || c.Service != defaultService || c.TokenHeader != defaultTokenHeader {
+		c.UsersFile != usersFile || c.Service != defaultService || c.TokenHeader != defaultTokenHeader ||
+		c.RotateMB != 64 || len(c.CollectorSpools) != 1 {
 		t.Errorf("example: %+v", c)
 	}
 }

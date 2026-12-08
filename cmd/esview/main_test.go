@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -55,7 +56,12 @@ func TestConfigPostgres(t *testing.T) {
 		"keep_days without postgres":       {`{` + base + `,"keep_days":30}`, "keep_days is for the list in postgres"},
 		"max_entries with postgres":        {`{` + base + `,"postgres":"host=127.0.0.1 user=esview","max_entries":10}`, "max_entries is for the list in memory"},
 		"keep_days below zero":             {`{` + base + `,"postgres":"host=127.0.0.1 user=esview","keep_days":-1}`, "keep_days"},
-		"a bad connection string":          {`{` + base + `,"postgres":"host=127.0.0.1 user=esview colour=red"}`, "unknown connection parameter"},
+		// Шаг 2.4: база — ещё одна копия всего, что спрашивали сотрудники:
+		// срок у неё обязателен, а сто лет в днях — предел time.Duration.
+		"no keep_days":            {`{` + base + `,"postgres":"host=127.0.0.1 user=esview"}`, "keep_days: how many days"},
+		"keep_days zero":          {`{` + base + `,"postgres":"host=127.0.0.1 user=esview","keep_days":0}`, "keep_days: how many days"},
+		"keep_days too long":      {`{` + base + `,"postgres":"host=127.0.0.1 user=esview","keep_days":36501}`, "keep_days: how many days"},
+		"a bad connection string": {`{` + base + `,"postgres":"host=127.0.0.1 user=esview colour=red"}`, "unknown connection parameter"},
 	} {
 		if _, _, err := loadConfig(writeConfig(t, c.body)); err == nil || !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: %v, want an error naming %q", name, err, c.err)
@@ -66,6 +72,11 @@ func TestConfigPostgres(t *testing.T) {
 		cfg, _, err := loadConfig(p)
 		if err != nil || cfg.KeepDays != 365 {
 			t.Fatalf("%s: %v", dsn, err)
+		}
+		for _, days := range []int{1, 36500} {
+			if cfg, _, err := loadConfig(writeConfig(t, `{`+base+`,"postgres":"`+dsn+`","keep_days":`+strconv.Itoa(days)+`}`)); err != nil || cfg.KeepDays != days {
+				t.Fatalf("keep_days %d: %v", days, err)
+			}
 		}
 		if strings.Contains(dsn, "ca.pem") && cfg.db.SSLRootCert != filepath.Join(filepath.Dir(p), "ca.pem") {
 			t.Errorf("sslrootcert: %q", cfg.db.SSLRootCert)

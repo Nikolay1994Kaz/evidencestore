@@ -65,6 +65,15 @@ func NextData(f *os.File, off, size int64) (int64, bool) {
 	return at, true
 }
 
+// syncDir — fsync каталога: переименование в нём ложится на диск.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}
+
 // truncateTo обрезает файл квитанций до size: дескриптор открыт на чтение и
 // запись, O_APPEND обрезке не мешает.
 func truncateTo(f *os.File, _ string, size int64) error { return f.Truncate(size) }

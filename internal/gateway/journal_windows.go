@@ -45,6 +45,10 @@ func lockFile(f *os.File) error {
 	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ol)
 }
 
+// syncDir под Windows ничего не делает: каталог на диск сбрасывается, только
+// если открыть его на запись; переименование ложится на диск с журналом NTFS.
+func syncDir(string) error { return nil }
+
 // errReparse — на месте пути точка повторной обработки, а не файл.
 var errReparse = errors.New("a symbolic link or another reparse point stands at the path")
 

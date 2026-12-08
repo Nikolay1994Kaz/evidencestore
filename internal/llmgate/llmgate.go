@@ -138,6 +138,14 @@ type Config struct {
 	// (Route.Private, private.go); nil при таких маршрутах — настройки по
 	// умолчанию.
 	Private *Private
+	// RotateBytes — до какого размера дорастает файл квитанций, прежде чем
+	// шлюз его повернёт (rotate.go); 0 — не поворачивает. Цепочка после
+	// поворота идёт от головы: без HeadPath поворота нет.
+	RotateBytes int64
+	// Collectors — spool_dir сборщиков, которые читают файл квитанций:
+	// повёрнутый файл удаляется, когда каждый из них отправил его целиком
+	// (Tidy). Пусто — повёрнутые файлы остаются.
+	Collectors []string
 }
 
 // Gateway — обработчик HTTP шлюза.
@@ -163,6 +171,11 @@ type Gateway struct {
 	// owedBytes — их размер. Под mu.
 	owed      []owedOutcome
 	owedBytes int
+	// rotateErr — почему не вышел последний поворот файла квитанций: та же
+	// причина в журнал второй раз не пишется. Под mu.
+	rotateErr string
+	// tidy — что чистка повёрнутых файлов уже сказала в журнал (Tidy).
+	tidy tidyState
 	// Идущие запросы: остановка ждёт их квитанций ответа (Wait).
 	inflight sync.WaitGroup
 }
@@ -237,6 +250,12 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	}
 	if cfg.BodyTimeout == 0 {
 		cfg.BodyTimeout = defaultBodyTimeout
+	}
+	switch {
+	case cfg.RotateBytes < 0:
+		return nil, errors.New("llmgate: rotate bytes is negative")
+	case cfg.RotateBytes > 0 && cfg.HeadPath == "":
+		return nil, errors.New("llmgate: rotating the receipts file needs the head of the chain: without it the new file would start a new chain")
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -651,6 +670,11 @@ func (g *Gateway) appendLocked(action, step string, at time.Time, raw []byte) (w
 	a, err := gateway.AppendHead(g.cfg.ReceiptsPath, g.cfg.HeadPath, g.cfg.Key, g.cfg.Gateway,
 		gateway.Draft{Time: at, Action: action, Step: step, Body: raw})
 	g.appended(a)
+	if a.Line != nil && err == nil {
+		// Квитанция легла целиком: файл кончается целой строкой, и его можно
+		// повернуть.
+		g.rotateLocked()
+	}
 	return a.Line != nil, err
 }
 

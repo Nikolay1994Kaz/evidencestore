@@ -78,7 +78,9 @@ type Config struct {
 	// через сокет — только с sslmode require или verify-full: в базу идут
 	// тексты сотрудников.
 	Postgres string `json:"postgres"`
-	// KeepDays — сколько дней база держит запросы; 0 — всегда.
+	// KeepDays — сколько дней база держит запросы, от 1 до 36500;
+	// обязателен с Postgres: база — ещё одна копия всего, что спрашивали
+	// сотрудники, и срок у неё должен быть (шаг 2.4).
 	KeepDays int `json:"keep_days"`
 
 	db pgwire.Config
@@ -346,11 +348,13 @@ func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 	case c.Postgres == "" && c.KeepDays != 0:
 		errs = append(errs, errors.New("keep_days is for the list in postgres; in memory the list keeps max_entries"))
 	case c.Postgres == "":
-	case c.MaxEntries != 0:
-		errs = append(errs, errors.New("max_entries is for the list in memory; in postgres the list keeps keep_days"))
-	case c.KeepDays < 0:
-		errs = append(errs, errors.New("keep_days: 0 (keep everything) or more"))
 	default:
+		if c.MaxEntries != 0 {
+			errs = append(errs, errors.New("max_entries is for the list in memory; in postgres the list keeps keep_days"))
+		}
+		if c.KeepDays < 1 || c.KeepDays > view.MaxKeepDays {
+			errs = append(errs, fmt.Errorf("keep_days: how many days the database keeps requests, from 1 to %d; the list in postgres is one more copy of everything employees asked, so it needs a term", view.MaxKeepDays))
+		}
 		db, err := pgwire.ParseDSN(c.Postgres)
 		switch {
 		case err != nil:

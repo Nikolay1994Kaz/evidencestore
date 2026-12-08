@@ -181,6 +181,40 @@ func TestIndexAfterRotation(t *testing.T) {
 	}
 }
 
+// Шаг 2.4: шлюз поворачивает файл сам, и запрос, прочитанный до поворота,
+// открывается целиком из повёрнутого файла — место квитанции идёт за
+// файлом, а не за именем: под прежним именем уже новый. Повёрнутый файл
+// удалили (сборщик отправил его) — карточка говорит, что файла нет, и
+// показывает начало текста.
+func TestDetailAfterTheGatewayRotatedTheFile(t *testing.T) {
+	g := newGate(t)
+	long := strings.Repeat("вопрос до поворота ", 200)
+	before := g.ask("ivanov", long, "ответ до поворота")
+	ix := g.index(g.path + "*")
+	rotated := g.path + ".20261208-090000"
+	if err := gateway.RotateReceipts(g.path, rotated); err != nil {
+		t.Fatal(err)
+	}
+	g.ask("petrov", "после поворота", "ответ после")
+	if err := ix.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	d, ok := ix.Detail(before)
+	if !ok || !strings.HasSuffix(d.Prompt, long) || d.Full != "ответ до поворота" || d.Note != "" {
+		t.Fatalf("после поворота: prompt %d bytes, answer %q, note %q", len(d.Prompt), d.Full, d.Note)
+	}
+	if err := os.Remove(rotated); err != nil {
+		t.Fatal(err)
+	}
+	if err := ix.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	d, ok = ix.Detail(before)
+	if !ok || !strings.Contains(d.Note, "no longer there") || d.Prompt != d.Text || !strings.HasPrefix(long, d.Text) {
+		t.Fatalf("после удаления: note %q, text %d bytes", d.Note, len(d.Text))
+	}
+}
+
 // В памяти — начало текста; целиком его читает Detail из файла.
 func TestDetailReadsTheWholeText(t *testing.T) {
 	g := newGate(t)
