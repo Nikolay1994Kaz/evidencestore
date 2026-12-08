@@ -157,8 +157,13 @@ func TestConfigNetwork(t *testing.T) {
 // Человек, которого сервер пускает, не носит имени агента из agents и не
 // держит его токена: иначе два клиента шли бы одним агентом (п. 71).
 func TestUsersAreNotAgents(t *testing.T) {
-	c, err := loadConfig(write(t, `{`+common+`, "listen": "127.0.0.1:8444", "users_file": "users.json", "service": "pg-shop",
-		"agents": [{"name": "bot", "token_sha256": "`+hashA+`"}]}`))
+	path := write(t, `{`+common+`, "listen": "127.0.0.1:8444", "users_file": "users.json", "service": "pg-shop",
+		"agents": [{"name": "bot", "token_sha256": "`+hashA+`"}]}`)
+	// Файл списка есть: под Windows проверка списка смотрит и его права.
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "users.json"), []byte(`{"users": []}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := loadConfig(path)
 	if err != nil {
 		t.Fatal(err)
 	}

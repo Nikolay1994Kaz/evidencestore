@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -168,7 +169,18 @@ func TestActionLockFollowsTheFileAtItsPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Rename(lock+".new", lock); err != nil {
-		t.Fatal(err)
+		// Под Windows файл, который держат открытым, переименованием не
+		// заменить (Access is denied); удалить и положить новый — можно: замок
+		// открыт с FILE_SHARE_DELETE (ledger_windows.go).
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		if err := os.Remove(lock); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(lock+".new", lock); err != nil {
+			t.Fatal(err)
+		}
 	}
 	third := coreOn(t, path, Limits{})
 	unlockThird, err := third.ActionLock(nil) // новый файл свободен
