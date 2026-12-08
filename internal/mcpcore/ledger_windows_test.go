@@ -3,9 +3,13 @@ package mcpcore
 // Замок действий и узнавание файла квитанций под Windows (ledger_windows.go).
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 )
@@ -73,5 +77,36 @@ func TestWindowsFileID(t *testing.T) {
 	}
 	if got := id(path); got == first || got == 0 {
 		t.Fatalf("new file at the old path: %d (old %d)", got, first)
+	}
+}
+
+// Номер файла — весь номер NTFS, тот же, что файловая система отдаёт по
+// FileIdInfo (у NTFS — младшие 8 байт из 16). Старшей половины мало: она
+// одна у файлов, чьи записи MFT переиспользованы одинаковое число раз, и
+// ротацию тогда «нашёл» бы чужой файл каталога.
+func TestWindowsFileIDIsTheWholeNumber(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	if err := os.WriteFile(path, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := gateway.OpenReceipts(path, os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// FILE_ID_INFO: серийный номер тома и 128-битный номер файла.
+	var info struct {
+		VolumeSerialNumber uint64
+		FileID             [16]byte
+	}
+	const fileIDInfo = 18 // FILE_INFO_BY_HANDLE_CLASS FileIdInfo
+	if err := windows.GetFileInformationByHandleEx(windows.Handle(f.Fd()), fileIDInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		t.Fatal(err)
+	}
+	if binary.LittleEndian.Uint64(info.FileID[8:]) != 0 {
+		t.Skip("the volume has 128-bit file ids (ReFS): 64 bits are not the whole of one")
+	}
+	if got, want := fileID(f), binary.LittleEndian.Uint64(info.FileID[:8]); got != want {
+		t.Fatalf("file id %#x, the file system says %#x", got, want)
 	}
 }
