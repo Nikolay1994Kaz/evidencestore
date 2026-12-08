@@ -40,6 +40,13 @@ const defaultLog = "esview.log"
 // defaultService — имя страницы в access списка сотрудников.
 const defaultService = "view"
 
+// defaultMaxRequests, maxMaxRequests — сколько запросов API страница отвечает
+// одновременно (шаг 3.2): по умолчанию и не больше.
+const (
+	defaultMaxRequests = 64
+	maxMaxRequests     = 4096
+)
+
 // Config — настройки esview (JSON). Относительные пути — от каталога файла
 // настроек.
 type Config struct {
@@ -72,6 +79,9 @@ type Config struct {
 	Log string `json:"log"`
 	// MaxEntries — сколько последних запросов держать в списке в памяти.
 	MaxEntries int `json:"max_entries"`
+	// MaxRequests — сколько запросов API страница отвечает одновременно;
+	// сверх — 503 с Retry-After. По умолчанию 64, от 1 до 4096.
+	MaxRequests int `json:"max_requests"`
 	// Postgres — строка подключения к базе (как у escollect: host, port,
 	// user, password, dbname, sslmode, sslrootcert): список — в ней, а не в
 	// памяти. Пароля в строке нет — берётся PGPASSWORD. Не на петле и не
@@ -169,7 +179,7 @@ func main() {
 		fail(err)
 	}
 	defer views.Close()
-	srv, err := view.NewServerWith(list, view.ServerConfig{TokenSHA256: cfg.TokenSHA256, Users: people, Views: views, Log: log})
+	srv, err := view.NewServerWith(list, view.ServerConfig{TokenSHA256: cfg.TokenSHA256, Users: people, Views: views, Log: log, MaxRequests: cfg.MaxRequests})
 	if err != nil {
 		fail(err)
 	}
@@ -343,6 +353,12 @@ func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 		if keys, err = gateway.ParseKeySet(entries); err != nil {
 			errs = append(errs, fmt.Errorf("gateway keys: %w", err))
 		}
+	}
+	switch {
+	case c.MaxRequests == 0:
+		c.MaxRequests = defaultMaxRequests
+	case c.MaxRequests < 0 || c.MaxRequests > maxMaxRequests:
+		errs = append(errs, fmt.Errorf("max_requests %d: from 1 to %d, how many API requests the page answers at once", c.MaxRequests, maxMaxRequests))
 	}
 	switch {
 	case c.Postgres == "" && c.KeepDays != 0:

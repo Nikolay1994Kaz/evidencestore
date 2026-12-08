@@ -1,0 +1,108 @@
+{
+  "packages": [
+    "./internal/llmgate/",
+    "./internal/view/",
+    "./cmd/esgate/",
+    "./cmd/esview/"
+  ],
+  "run": "^Test(RequestsOverTheLimitAreRefused|NoLimitWithoutMaxRequests|ServerRefusesRequestsOverTheLimit|ConfigMaxRequests|ConfigDefaults)$",
+  "note": "Шаг 3.2 (08.12, DECISIONS п. 84): шлюз ведёт не больше max_requests запросов к модели разом (место — до тела и до конца ответа), сверх — сразу 503 с Retry-After и overloaded_error, без квитанции, строка журнала в минуту; страница — не больше max_requests запросов API, сверх — 503 с Retry-After.",
+  "mutations": [
+    {
+      "name": "B1 мест нет — запрос всё равно проходит",
+      "file": "internal/llmgate/busy.go",
+      "old": "\tcase g.slots <- struct{}{}:\n\t\treturn true\n\tdefault:\n\t\treturn false",
+      "new": "\tcase g.slots <- struct{}{}:\n\t\treturn true\n\tdefault:\n\t\treturn true"
+    },
+    {
+      "name": "B2 место не освобождается (занимается снова)",
+      "file": "internal/llmgate/busy.go",
+      "old": "\tselect {\n\tcase <-g.slots:\n\tdefault:\n\t}",
+      "new": "\tselect {\n\tcase <-g.slots:\n\tdefault:\n\t}\n\tg.slots <- struct{}{}"
+    },
+    {
+      "name": "B3 отказ без Retry-After",
+      "file": "internal/llmgate/busy.go",
+      "old": "\tw.Header().Set(\"Retry-After\", fmt.Sprint(busyRetry))\n",
+      "new": ""
+    },
+    {
+      "name": "B4 отказ — 429 вместо 503 (клиенту — не повторять)",
+      "file": "internal/llmgate/busy.go",
+      "old": "\trefuse(w, http.StatusServiceUnavailable, \"overloaded_error\",",
+      "new": "\trefuse(w, http.StatusTooManyRequests, \"overloaded_error\","
+    },
+    {
+      "name": "B5 строка журнала на каждый отказ",
+      "file": "internal/llmgate/busy.go",
+      "old": "\tif now.Sub(b.said) >= busyEvery {",
+      "new": "\tif now.Sub(b.said) >= busyEvery || true {"
+    },
+    {
+      "name": "B6 предел не ставится",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tif cfg.MaxRequests > 0 {\n\t\tg.slots = make(chan struct{}, cfg.MaxRequests)\n\t}",
+      "new": "\tif cfg.MaxRequests > 0 && false {\n\t\tg.slots = make(chan struct{}, cfg.MaxRequests)\n\t}"
+    },
+    {
+      "name": "B7 отрицательный предел принимается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tif cfg.MaxRequests < 0 {\n\t\treturn nil, errors.New(\"llmgate: max requests is negative\")",
+      "new": "\tif cfg.MaxRequests < 0 && false {\n\t\treturn nil, errors.New(\"llmgate: max requests is negative\")"
+    },
+    {
+      "name": "B8 место не проверяется перед телом",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tif !g.take() {\n\t\tg.refuseBusy(w, user, r)\n\t\treturn\n\t}\n\tdefer g.release()\n",
+      "new": ""
+    },
+    {
+      "name": "B9 страница: мест нет — отвечает всё равно",
+      "file": "internal/view/server.go",
+      "old": "\t\t\tcase s.slots <- struct{}{}:\n\t\t\t\tdefer func() {\n\t\t\t\t\tselect {\n\t\t\t\t\tcase <-s.slots:\n\t\t\t\t\tdefault:\n\t\t\t\t\t}\n\t\t\t\t}()\n\t\t\tdefault:",
+      "new": "\t\t\tcase s.slots <- struct{}{}:\n\t\t\t\tdefer func() {\n\t\t\t\t\tselect {\n\t\t\t\t\tcase <-s.slots:\n\t\t\t\t\tdefault:\n\t\t\t\t\t}\n\t\t\t\t}()\n\t\t\tdefault:\n\t\t\t\tif true {\n\t\t\t\t\tbreak\n\t\t\t\t}"
+    },
+    {
+      "name": "B10 страница: место не освобождается",
+      "file": "internal/view/server.go",
+      "old": "\t\t\t\t\tselect {\n\t\t\t\t\tcase <-s.slots:\n\t\t\t\t\tdefault:\n\t\t\t\t\t}\n",
+      "new": ""
+    },
+    {
+      "name": "B11 страница: отказ без Retry-After",
+      "file": "internal/view/server.go",
+      "old": "\t\t\t\tw.Header().Set(\"Retry-After\", \"2\")\n",
+      "new": ""
+    },
+    {
+      "name": "B12 страница: отрицательный предел принимается",
+      "file": "internal/view/server.go",
+      "old": "\tcase cfg.MaxRequests < 0:\n\t\treturn nil, errors.New(\"view: max requests is negative\")",
+      "new": "\tcase cfg.MaxRequests < 0 && false:\n\t\treturn nil, errors.New(\"view: max requests is negative\")"
+    },
+    {
+      "name": "B13 шлюз: max_requests без значения — без предела",
+      "file": "cmd/esgate/main.go",
+      "old": "\t\tc.MaxRequests = defaultMaxRequests\n",
+      "new": ""
+    },
+    {
+      "name": "B14 шлюз: max_requests больше предела принимается",
+      "file": "cmd/esgate/main.go",
+      "old": "\tcase c.MaxRequests < 0 || c.MaxRequests > maxMaxRequests:",
+      "new": "\tcase c.MaxRequests < 0:"
+    },
+    {
+      "name": "B15 страница: max_requests без значения — без предела",
+      "file": "cmd/esview/main.go",
+      "old": "\t\tc.MaxRequests = defaultMaxRequests\n",
+      "new": ""
+    },
+    {
+      "name": "B16 страница: max_requests больше предела принимается",
+      "file": "cmd/esview/main.go",
+      "old": "\tcase c.MaxRequests < 0 || c.MaxRequests > maxMaxRequests:",
+      "new": "\tcase c.MaxRequests < 0:"
+    }
+  ]
+}

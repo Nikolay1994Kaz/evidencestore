@@ -146,6 +146,10 @@ type Config struct {
 	// повёрнутый файл удаляется, когда каждый из них отправил его целиком
 	// (Tidy). Пусто — повёрнутые файлы остаются.
 	Collectors []string
+	// MaxRequests — сколько запросов к модели шлюз ведёт одновременно, от
+	// тела в памяти до конца ответа (busy.go); сверх — сразу 503 с
+	// Retry-After, без квитанции. 0 — без предела.
+	MaxRequests int
 }
 
 // Gateway — обработчик HTTP шлюза.
@@ -176,6 +180,10 @@ type Gateway struct {
 	rotateErr string
 	// tidy — что чистка повёрнутых файлов уже сказала в журнал (Tidy).
 	tidy tidyState
+	// slots — места для запросов к модели (MaxRequests); nil — без предела.
+	// busy — отказы за предел (busy.go).
+	slots chan struct{}
+	busy  busyState
 	// Идущие запросы: остановка ждёт их квитанций ответа (Wait).
 	inflight sync.WaitGroup
 }
@@ -251,6 +259,9 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	if cfg.BodyTimeout == 0 {
 		cfg.BodyTimeout = defaultBodyTimeout
 	}
+	if cfg.MaxRequests < 0 {
+		return nil, errors.New("llmgate: max requests is negative")
+	}
 	switch {
 	case cfg.RotateBytes < 0:
 		return nil, errors.New("llmgate: rotate bytes is negative")
@@ -267,6 +278,9 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		cfg.Transport = NewTransport()
 	}
 	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}}
+	if cfg.MaxRequests > 0 {
+		g.slots = make(chan struct{}, cfg.MaxRequests)
+	}
 	var names []string
 	for i := range cfg.Routes {
 		r := &cfg.Routes[i]
@@ -350,6 +364,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Место — до тела: тело до 40 МиБ ложится в память, и предел держит
+	// память шлюза, а не только число соединений.
+	if !g.take() {
+		g.refuseBusy(w, user, r)
+		return
+	}
+	defer g.release()
 
 	body, status, msg := g.readBody(w, r)
 	if status != 0 {

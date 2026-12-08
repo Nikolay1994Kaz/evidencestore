@@ -41,6 +41,9 @@ type Server struct {
 	failMu   sync.Mutex
 	failText string
 	failAt   time.Time
+
+	// slots — места для запросов API (MaxRequests); nil — без предела.
+	slots chan struct{}
 }
 
 // NewToken — новый токен доступа и его SHA-256 (hex) для настроек: в
@@ -61,6 +64,9 @@ type ServerConfig struct {
 	// Views — журнал просмотров; nil — просмотры не пишутся (тесты).
 	Views *ViewLog
 	Log   *slog.Logger
+	// MaxRequests — сколько запросов API страница отвечает одновременно;
+	// сверх — 503 с Retry-After (шаг 3.2). 0 — без предела.
+	MaxRequests int
 }
 
 // NewServer — сервер над списком src с общим токеном; tokenSHA256 — его
@@ -74,6 +80,12 @@ func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 	s := &Server{src: src, users: cfg.Users, views: cfg.Views, log: cfg.Log, mux: http.NewServeMux()}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
+	}
+	switch {
+	case cfg.MaxRequests < 0:
+		return nil, errors.New("view: max requests is negative")
+	case cfg.MaxRequests > 0:
+		s.slots = make(chan struct{}, cfg.MaxRequests)
 	}
 	switch {
 	case cfg.Users != nil && cfg.TokenSHA256 != "":
@@ -129,6 +141,23 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			s.log.Warn("a request without a valid token", "remote", r.RemoteAddr, "path", r.URL.Path)
 			s.fail(w, http.StatusUnauthorized, "a valid access token is required")
 			return
+		}
+		if s.slots != nil {
+			select {
+			case s.slots <- struct{}{}:
+				defer func() {
+					select {
+					case <-s.slots:
+					default:
+					}
+				}()
+			default:
+				// Страница спрашивает снова через 3 с сама; скрипт — по
+				// Retry-After.
+				w.Header().Set("Retry-After", "2")
+				s.fail(w, http.StatusServiceUnavailable, "too many requests at once; try again in a moment")
+				return
+			}
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), viewerKey{}, v)))
 	}

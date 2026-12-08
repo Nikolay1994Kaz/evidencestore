@@ -70,6 +70,29 @@ func TestConfigDefaults(t *testing.T) {
 	if c.RotateMB != 64 || c.CollectorSpools != nil {
 		t.Errorf("rotate_mb %d, collector_spools %v", c.RotateMB, c.CollectorSpools)
 	}
+	if c.MaxRequests != 256 {
+		t.Errorf("max_requests %d", c.MaxRequests)
+	}
+}
+
+// Шаг 3.2: предел одновременных запросов к модели.
+func TestConfigMaxRequests(t *testing.T) {
+	const paths = `"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k"`
+	for body, want := range map[string]int{`"max_requests": 1`: 1, `"max_requests": 65536`: 65536, `"max_requests": 0`: 256} {
+		c, err := loadConfig(writeConfig(t, `{`+paths+`, `+body+`}`))
+		if err != nil {
+			t.Errorf("%s: %v", body, err)
+			continue
+		}
+		if c.MaxRequests != want {
+			t.Errorf("%s: max_requests %d", body, c.MaxRequests)
+		}
+	}
+	for _, body := range []string{`"max_requests": -1`, `"max_requests": 65537`} {
+		if _, err := loadConfig(writeConfig(t, `{`+paths+`, `+body+`}`)); err == nil || !strings.Contains(err.Error(), "max_requests") {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
 }
 
 // Шаг 2.4: предел файла квитанций и сборщики, по которым чистятся
