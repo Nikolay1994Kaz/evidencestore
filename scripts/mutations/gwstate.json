@@ -7,7 +7,7 @@
   "./internal/pginput/"
  ],
  "run": "^Test(Chain|Simulation|Usage|Settle|CutOff|APanic|RowsUnknown|ALateOutcome|TwoIntents|Actions|Ledger|IntentWithoutOutcome|Rate|Limit|Window|Role|Outcomes|HeadFailure|AppendTakes|Rotate|Buckets)",
- "note": "Состояние шлюза (DECISIONS п. 91; P-631, P-633, P-634, P-639…P-642, P-648, P-671, P-672): голова до строки с квитанцией и состоянием, дописывание строки из головы после обрыва и поворота, подтверждение после строки, замок цепочки рядом с головой, State не опережает файл, сборка заново по своим квитанциям текущего файла; состояние ядра MCP (fold): открытые действия с ключом выяснения, расход агента с корзинами, тревоги; выяснение по состоянию: не скажет — unknown с cannot-tell, паника в Fate — без исхода; у PostgreSQL и 1С — ключ и fence; тревога сборщика по cannot-tell. Стерегут тесты chain_test.go, симуляция mcpcore (TestSimulation) и тесты выяснения и пределов.",
+ "note": "Состояние шлюза (DECISIONS п. 91; P-631, P-633, P-634, P-639…P-642, P-648, P-671, P-672, P-673): голова до строки с квитанцией и состоянием, дописывание строки из головы после обрыва и поворота, подтверждение после строки, замок цепочки рядом с головой, State не опережает файл, сборка заново по своим квитанциям текущего файла; состояние ядра MCP (fold): открытые действия с ключом выяснения, расход агента с корзинами, тревоги; выяснение по состоянию: не скажет — unknown с cannot-tell, паника в Fate — без исхода; у PostgreSQL и 1С — ключ и fence; тревога сборщика по cannot-tell. Стерегут тесты chain_test.go, симуляция mcpcore (TestSimulation) и тесты выяснения и пределов.",
  "mutations": [
   {
    "name": "G1 голова до строки не называет квитанцию (Next): упал между ними — строки нет, а состояние её учло",
@@ -152,6 +152,12 @@
    "file": "internal/mcpcore/settle.go",
    "old": "\t\tif o.Agent == agent {\n\t\t\tlist = append(list, o)\n\t\t}\n",
    "new": "\t\tlist = append(list, o)\n"
+  },
+  {
+   "name": "L1 actions читает список до замка: исход, который выяснил другой, пока вызов ждал, не виден — pending или пустой список после поворота (P-673)",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\tif !c.cutIn() {\n\t\treturn c.Latest(n)\n\t}\n\tif ctx == nil {\n\t\tctx = context.Background()\n\t}\n\tunlock, err := c.lockFor(ctx, readLockWait)\n\tif err != nil {\n\t\treturn c.Latest(n)\n\t}\n\tdefer unlock()\n\tif _, err := c.settle(context.WithoutCancel(ctx)); err != nil {\n\t\tc.log.Warn(\"the outcomes of actions cut off in the middle could not be settled for the list of actions: they are shown pending, and the next action tries again\",\n\t\t\t\"err\", err)\n\t}\n\treturn c.Latest(n)\n}",
+   "new": "\tlist, err := c.Latest(n)\n\tif err != nil || !c.cutIn() {\n\t\treturn list, err\n\t}\n\tif ctx == nil {\n\t\tctx = context.Background()\n\t}\n\tunlock, err := c.lockFor(ctx, readLockWait)\n\tif err != nil {\n\t\treturn list, nil\n\t}\n\tdefer unlock()\n\tdone, err := c.settle(context.WithoutCancel(ctx))\n\tif err != nil {\n\t\tc.log.Warn(\"the outcomes of actions cut off in the middle could not be settled for the list of actions: they are shown pending, and the next action tries again\",\n\t\t\t\"err\", err)\n\t}\n\tif done == 0 {\n\t\treturn list, nil\n\t}\n\treturn c.Latest(n)\n}"
   },
   {
    "name": "C1 1С: fence ответил unknown — неответ, проход выяснения стоит (P-632)",

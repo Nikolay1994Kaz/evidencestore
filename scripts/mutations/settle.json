@@ -175,14 +175,14 @@
   {
    "name": "S30 actions не выясняет оборванные (P-644)",
    "file": "internal/mcpcore/settle.go",
-   "old": "\tif err != nil || !c.cutIn() {\n\t\treturn list, err\n\t}",
-   "new": "\tif err != nil || !c.cutIn() || true {\n\t\treturn list, err\n\t}"
+   "old": "\tif !c.cutIn() {\n\t\treturn c.Latest(n)\n\t}",
+   "new": "\tif !c.cutIn() || true {\n\t\treturn c.Latest(n)\n\t}"
   },
   {
-   "name": "S31 actions после выяснения отдаёт прежний список с pending",
+   "name": "S31 actions отдаёт список, прочитанный до выяснения: действие, выясненное этим вызовом, — pending",
    "file": "internal/mcpcore/settle.go",
-   "old": "\tif done == 0 {\n\t\treturn list, nil\n\t}\n\treturn c.Latest(n)",
-   "new": "\tif done >= 0 {\n\t\treturn list, nil\n\t}\n\treturn c.Latest(n)"
+   "old": "\tdefer unlock()\n\tif _, err := c.settle(context.WithoutCancel(ctx)); err != nil {\n\t\tc.log.Warn(\"the outcomes of actions cut off in the middle could not be settled for the list of actions: they are shown pending, and the next action tries again\",\n\t\t\t\"err\", err)\n\t}\n\treturn c.Latest(n)\n}",
+   "new": "\tdefer unlock()\n\tlist, lerr := c.Latest(n)\n\tif _, err := c.settle(context.WithoutCancel(ctx)); err != nil {\n\t\tc.log.Warn(\"the outcomes of actions cut off in the middle could not be settled for the list of actions: they are shown pending, and the next action tries again\",\n\t\t\t\"err\", err)\n\t}\n\treturn list, lerr\n}"
   },
   {
    "name": "S32 actions ждёт замок, сколько действие (идущее держит список)",
@@ -193,7 +193,7 @@
   {
    "name": "S33 actions выясняет без замка — и идущее действие тоже",
    "file": "internal/mcpcore/settle.go",
-   "old": "\tunlock, err := c.lockFor(ctx, readLockWait)\n\tif err != nil {\n\t\treturn list, nil\n\t}\n\tdefer unlock()",
+   "old": "\tunlock, err := c.lockFor(ctx, readLockWait)\n\tif err != nil {\n\t\treturn c.Latest(n)\n\t}\n\tdefer unlock()",
    "new": "\tunlock, err := c.lockFor(ctx, readLockWait)\n\tif err == nil {\n\t\tunlock()\n\t}"
   },
   {

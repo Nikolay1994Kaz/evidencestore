@@ -681,6 +681,83 @@ func TestActionsShowPendingWhenTheSystemIsSilent(t *testing.T) {
 	}
 }
 
+// TestActionsShowAnOutcomeSettledByAnother — оборванное действие выяснил
+// другой (выяснение при запуске в фоне или другой сеанс того же агента),
+// пока actions ждал замка действий агента: сам вызов ничего не выясняет, а
+// список — с исходом, а не прочитанный до замка: прежде он показывал
+// действие без исхода, а после поворота файла — пустой список (P-673).
+// Подмена readLines отмечает первое чтение файла, и другой выясняет после
+// него; теперь до замка список не читается, и ждать нечего, кроме срока.
+func TestActionsShowAnOutcomeSettledByAnother(t *testing.T) {
+	defer func(w time.Duration) { readLockWait = w }(readLockWait)
+	readLockWait = 10 * time.Second
+	for _, rotated := range []bool{false, true} {
+		name := "the same file"
+		if rotated {
+			name = "after a rotation"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, c, path := fateCore(t, nil)
+			cutIntent(t, c, "a-1", "execute", alert.StepIntent)
+			want := []string{"intent a-1", "outcome a-1 failed"}
+			if rotated {
+				if err := os.Rename(path, path+".1"); err != nil {
+					t.Fatal(err)
+				}
+				want = want[1:]
+			}
+			other := &fateAdapter{fakeAdapter: fakeAdapter{settings: a.settings}, fates: map[string]string{"a-1": "failed"}}
+			oc := New(Config{}, other)
+			unlock, err := oc.ActionLock(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := readLines
+			defer func() { readLines = read }()
+			listed := make(chan struct{})
+			var once sync.Once
+			readLines = func(f *os.File, from, size int64, each func([]byte, int64, bool)) (int64, error) {
+				n, err := read(f, from, size, each)
+				once.Do(func() { close(listed) })
+				return n, err
+			}
+			type result struct {
+				list []Entry
+				err  error
+			}
+			got := make(chan result, 1)
+			go func() {
+				list, err := c.LatestSettled(context.Background(), 10)
+				got <- result{list, err}
+			}()
+			select {
+			case <-listed:
+			case <-time.After(300 * time.Millisecond):
+			}
+			n, err := oc.settle(context.Background())
+			unlock()
+			if err != nil || n != 1 {
+				t.Fatalf("the other session settled %d: %v", n, err)
+			}
+			var r result
+			select {
+			case r = <-got:
+			case <-time.After(20 * time.Second):
+				t.Fatal("no list after the lock was free")
+			}
+			if r.err != nil || len(r.list) != 1 || r.list[0].Step != alert.StepOutcome || r.list[0].Outcome != "failed" {
+				t.Fatalf("the list: %+v %v", r.list, r.err)
+			}
+			if q := a.questions(); len(q) != 0 {
+				t.Fatalf("this session asked about %v, settled by the other", q)
+			}
+			if got := steps(t, path); !slices.Equal(got, want) {
+				t.Fatalf("receipts:\n%s", strings.Join(got, "\n"))
+			}
+		})
+	}
+}
+
 // TestCutOffNamesEveryAgentWithAnOpenIntent — имена агентов шлюза с
 // действием без исхода в состоянии шлюза (P-644): действие с исходом, копия
 // намерения после исхода, вызов-не-действие и квитанции другого шлюза в том

@@ -82,32 +82,32 @@ func (c *Core) Settle(ctx context.Context) (int, error) {
 }
 
 // LatestSettled — последние n действий агента (Latest) для чтения actions.
-// Намерение без исхода среди них — действие идёт или оборвалось; под замком
-// действий агента идущих нет, и оборванные выясняются у системы, а список
-// читается снова (P-644). Без этого агент, которому велено не повторять
-// действие с неизвестным исходом, ждал исхода, а сервер — следующего
-// действия агента. Замок занят дольше readLockWait — действие агента идёт:
-// список как есть, выяснит оно или следующее.
+// У агента есть действие без исхода — оно идёт или оборвалось; под замком
+// действий агента идущих нет, и оборванные выясняются у системы (P-644). Без
+// этого агент, которому велено не повторять действие с неизвестным исходом,
+// ждал исхода, а сервер — следующего действия агента. Список читается после
+// замка, а не до него: пока вызов ждал, оборванное мог выяснить другой —
+// выяснение при запуске или другой сеанс, — и список, прочитанный раньше,
+// показал бы его без исхода, а после поворота файла — пустым (P-673). Без
+// действий без исхода список читается после состояния: исход, который
+// закрыл действие, уже в файле (State не опережает файл). Замок занят дольше
+// readLockWait — действие агента идёт: список как есть, выяснит оно или
+// следующее.
 func (c *Core) LatestSettled(ctx context.Context, n int) ([]Entry, error) {
-	list, err := c.Latest(n)
-	if err != nil || !c.cutIn() {
-		return list, err
+	if !c.cutIn() {
+		return c.Latest(n)
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	unlock, err := c.lockFor(ctx, readLockWait)
 	if err != nil {
-		return list, nil
+		return c.Latest(n)
 	}
 	defer unlock()
-	done, err := c.settle(context.WithoutCancel(ctx))
-	if err != nil {
+	if _, err := c.settle(context.WithoutCancel(ctx)); err != nil {
 		c.log.Warn("the outcomes of actions cut off in the middle could not be settled for the list of actions: they are shown pending, and the next action tries again",
 			"err", err)
-	}
-	if done == 0 {
-		return list, nil
 	}
 	return c.Latest(n)
 }
