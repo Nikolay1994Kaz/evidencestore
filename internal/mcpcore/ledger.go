@@ -526,13 +526,17 @@ func (c *Core) MarkRefused(b Body, info map[string]any) bool {
 // ctx, пока ждали, — Stopped. Без файла квитанций на чтение (тесты) замка
 // нет.
 func (c *Core) ActionLock(ctx context.Context) (func(), error) {
+	return c.lockFor(ctx, lockWait+c.adapter.Settings().Limits.ActionTime)
+}
+
+// lockFor — ActionLock, который ждёт замок не дольше wait.
+func (c *Core) lockFor(ctx context.Context, wait time.Duration) (func(), error) {
 	st := c.adapter.Settings()
 	if st.Receipts.Path == "" {
 		return func() {}, nil
 	}
 	sum := sha256.Sum256([]byte(st.Agent))
 	path := st.Receipts.Path + "." + hex.EncodeToString(sum[:8]) + ".lock"
-	wait := lockWait + st.Limits.ActionTime
 	deadline := time.Now().Add(wait)
 	for {
 		// Файл замка лежит в каталоге квитанций, а его пишет и тот, у кого

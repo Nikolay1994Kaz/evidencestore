@@ -335,3 +335,22 @@ func TestAPanicInAnActionIsSettledBeforeTheNextOne(t *testing.T) {
 		t.Fatalf("outcomes: %+v", rcs)
 	}
 }
+
+// TestActionsSettleTheCutOffAction — действие оборвано, новый запуск его не
+// выяснял (человек из списка сотрудников, P-644), и агент спрашивает
+// actions: список сам спрашивает базу о транзакции и показывает исход
+// settled, а не pending, которого агенту велено ждать.
+func TestActionsSettleTheCutOffAction(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	db := &fakeDB{}
+	cut(t, serverOn(t, db, path, nil), db)
+	db.answers = xactStatus(strp("aborted"), fakeStarted, fakeTimeline)
+	s := serverOn(t, db, path, nil) // новый запуск
+	text, isErr := callText(t, s, "actions", `{}`)
+	if isErr || !strings.Contains(text, `"outcome":"failed"`) || strings.Contains(text, `"pending"`) || asked(db) != 1 {
+		t.Fatalf("the list: %s; asked %d times", text, asked(db))
+	}
+	if rcs := receipts(t, path); len(rcs) != 1 || rcs[0].ActionID != "a-1" || rcs[0].Outcome != "failed" {
+		t.Fatalf("receipts: %+v", rcs)
+	}
+}

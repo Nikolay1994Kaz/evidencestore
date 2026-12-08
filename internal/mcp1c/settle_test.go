@@ -346,3 +346,43 @@ func TestSettleWhenTheFenceIsNotAnswered(t *testing.T) {
 		t.Fatalf("the outcome: %+v", o)
 	}
 }
+
+// TestActionsSettleTheCutOffAction — живой прогон 08.12 (P-644): действие
+// сотрудника оборвано kill -9, новый запуск его не выяснил (человек из списка
+// сотрудников, не из agents), и агент, которому велено не повторять действие
+// с неизвестным исходом, спрашивает actions. Теперь actions сам закрывает
+// номер в 1С и показывает выясненный исход; 1С не ответила — показывает
+// pending, без ошибки, и спросит снова при следующем actions.
+func TestActionsSettleTheCutOffAction(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, Config{})
+	intent(t, e.s, "cut", gateway.Ref{Source: "1c", Subject: "cut"})
+	b := New(e.s.cfg, nil) // новый запуск; агента при запуске не выясняли
+	be := env{f: e.f, s: b, key: e.key, rp: e.rp}
+	e.f.mu.Lock()
+	e.f.down = true
+	e.f.mu.Unlock()
+	text, isErr, _ := be.call(t, ctx, "actions", `{}`)
+	if isErr || !strings.Contains(text, `"outcome":"pending"`) {
+		t.Fatalf("1C is down: %v %s", isErr, text)
+	}
+	e.f.mu.Lock()
+	e.f.down = false
+	e.f.mu.Unlock()
+	text, isErr, _ = be.call(t, ctx, "actions", `{}`)
+	if isErr || !strings.Contains(text, `"outcome":"failed"`) || !strings.Contains(text, "the action ended without its outcome receipt") || strings.Contains(text, `"pending"`) {
+		t.Fatalf("%v %s", isErr, text)
+	}
+	if f := e.f.fences(); !slices.Equal(f, []string{"cut"}) {
+		t.Fatalf("fenced %v", f)
+	}
+	rs := e.receipts(t)
+	if len(rs) != 2 || rs[1].Step != alert.StepOutcome || rs[1].body.ActionID != "cut" || rs[1].body.Outcome != "failed" {
+		t.Fatalf("receipts: %s", bodies(rs))
+	}
+	// Описание actions так и говорит: ждать следующего действия не надо.
+	raw, _ := json.Marshal(b.Tools())
+	if !strings.Contains(string(raw), "settled with 1C first") {
+		t.Fatalf("%s", raw)
+	}
+}

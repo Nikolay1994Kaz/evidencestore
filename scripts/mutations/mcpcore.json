@@ -177,7 +177,7 @@
   {
    "name": "A29 описание actions снова «execute этого сеанса» (разбор документации 08.12)",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "\"List the latest actions of this agent from its receipts, made in any of its sessions (`execute`, `undo_apply`, and reads that were refused): action id, tool, transaction id, SQL, outcome.\"",
+   "old": "\"List the latest actions of this agent from its receipts, made in any of its sessions (`execute`, `undo_apply`, and reads that were refused): action id, tool, transaction id, SQL, outcome. An action cut off by a stop of the server is settled with the database first; `pending` means that it is still running or that the database did not answer.\"",
    "new": "\"List the latest `execute` actions of this session: action id, transaction id, SQL, outcome.\""
   }
  ]

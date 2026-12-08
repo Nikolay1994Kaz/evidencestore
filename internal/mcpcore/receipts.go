@@ -81,6 +81,17 @@ func BodyOf(v any, info map[string]any) json.RawMessage {
 // агента, и все разом — память размером с файл на каждый вызов (P-470). Файл,
 // который не прочитался, — ошибка, а не «таких действий нет».
 func (c *Core) History(each func(Entry)) (file bool, err error) {
+	agent := c.adapter.Settings().Agent
+	return c.scan(func(e Entry) {
+		if e.Agent == agent {
+			each(e)
+		}
+	})
+}
+
+// scan отдаёт each по порядку свои квитанции шлюза из файла квитанций — всех
+// его агентов (History — одного).
+func (c *Core) scan(each func(Entry)) (file bool, err error) {
 	st := c.adapter.Settings()
 	if st.Receipts.Path == "" {
 		return false, nil
@@ -97,7 +108,7 @@ func (c *Core) History(each func(Entry)) (file bool, err error) {
 				if long {
 					return
 				}
-				if e, ok := c.Own(line); ok && e.Agent == st.Agent {
+				if e, ok := c.Own(line); ok {
 					each(e)
 				}
 			})

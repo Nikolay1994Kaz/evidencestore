@@ -313,7 +313,8 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 		if n <= 0 || n > 50 {
 			n = 10
 		}
-		list, err := s.core.Latest(n)
+		// Оборванные среди них сперва выясняются у 1С (P-644).
+		list, err := s.core.LatestSettled(ctx, n)
 		if err != nil {
 			return "", err
 		}
@@ -669,7 +670,7 @@ var tools = []map[string]any{
 	{
 		"name":        "actions",
 		"title":       "Recent actions",
-		"description": "The latest calls of this agent with their receipts: action id, outcome, rows changed.",
+		"description": "The latest calls of this agent with their receipts: action id, outcome, rows changed. An action cut off by a stop of the server is settled with 1C first; `pending` means that it is still running or that 1C did not answer.",
 		"inputSchema": map[string]any{"type": "object", "additionalProperties": false,
 			"properties": map[string]any{"limit": map[string]any{"type": "integer", "description": "How many, 1 to 50; 10 by default."}}},
 	},
