@@ -308,11 +308,16 @@ func TestStreamPassesThroughAndIsRecorded(t *testing.T) {
 	if a.Usage == nil || *a.Usage != (usageOut{In: 25, Out: 17, CacheRead: 100}) {
 		t.Errorf("usage: %+v", a.Usage)
 	}
+	// Вызов инструмента — с аргументами: руководитель видит команду (шаг
+	// 2.1; до него в квитанцию шло одно имя).
+	if fmt.Sprint(a.ToolCalls) != `[{Bash {"command":"rm -rf /tmp/x"} false}]` {
+		t.Errorf("tool calls: %+v", a.ToolCalls)
+	}
 
 	// В файл квитанций не попало то, что ему не положено: токен входа,
-	// содержимое результатов инструментов, размышления и аргументы вызова.
+	// содержимое результатов инструментов, размышления.
 	file, _ := os.ReadFile(b.receipts)
-	for _, secret := range []string{"sk-ant-oat01-secret", "СОДЕРЖИМОЕ-ФАЙЛА", "секретные размышления", "rm -rf", "первый вопрос"} {
+	for _, secret := range []string{"sk-ant-oat01-secret", "СОДЕРЖИМОЕ-ФАЙЛА", "секретные размышления", "первый вопрос"} {
 		if bytes.Contains(file, []byte(secret)) {
 			t.Errorf("the receipts file holds %q", secret)
 		}
@@ -1024,7 +1029,7 @@ func TestLargestReceiptFitsARecord(t *testing.T) {
 			Prompt: worst, PromptCut: true, ToolResults: &sizeCount{N: 1 << 30, Bytes: 1 << 40}, Messages: 1 << 30,
 			Encoding: strings.Repeat("e", 128), Bytes: 1 << 40, SHA256: strings.Repeat("0", 64)},
 		responseBody{Req: strings.Repeat("f", 16), Status: 599, Error: strings.Repeat("e", 64),
-			Answer: worst, AnswerCut: true, ToolUses: slicesRepeat(strings.Repeat("\x01", 128), maxTools), Stop: strings.Repeat("s", 64),
+			Answer: worst, AnswerCut: true, ToolUses: slicesRepeat(strings.Repeat("\x01", 128), maxTools), ToolCalls: worstCalls(), Stop: strings.Repeat("s", 64),
 			Usage: &usageOut{1 << 50, 1 << 50, 1 << 50, 1 << 50}, Bytes: 1 << 40, SHA256: strings.Repeat("0", 64), Millis: 1 << 40, Complete: true, Unparsed: true},
 	} {
 		raw, err := json.Marshal(body)
@@ -1036,6 +1041,19 @@ func TestLargestReceiptFitsARecord(t *testing.T) {
 			t.Errorf("%T: the largest body is %d bytes, %d short of a record", body, len(raw), room)
 		}
 	}
+}
+
+// worstCalls — вызовы инструментов предельной длины: maxTools имён по 128
+// байт и аргументы всех вместе — maxToolArgsTotal, из управляющих знаков.
+func worstCalls() []toolCallOut {
+	out := make([]toolCallOut, maxTools)
+	room := maxToolArgsTotal
+	for i := range out {
+		n := min(maxToolArgs, room)
+		room -= n
+		out[i] = toolCallOut{Name: strings.Repeat("\x01", 128), Args: strings.Repeat("\x01", n), ArgsCut: true}
+	}
+	return out
 }
 
 func slicesRepeat(s string, n int) []string {

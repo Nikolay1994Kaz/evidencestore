@@ -923,6 +923,7 @@ func (p *PG) ListRequests(q Query) ([]Entry, error) {
 	for _, row := range res[0].Rows {
 		e, _ := p.rebuild(row)
 		e.Text, e.Answer = clip(e.Text, previewLen), clip(e.Answer, previewLen)
+		e.ToolCalls = previewCalls(e.ToolCalls, previewLen)
 		out = append(out, e)
 	}
 	return out, nil

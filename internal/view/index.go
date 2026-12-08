@@ -89,11 +89,15 @@ type Entry struct {
 	Answer     string    `json:"answer"`
 	AnswerLen  int       `json:"answer_len"`
 	ToolUses   []string  `json:"tool_uses,omitempty"`
-	Stop       string    `json:"stop,omitempty"`
-	TokensIn   int64     `json:"tokens_in,omitempty"`
-	TokensOut  int64     `json:"tokens_out,omitempty"`
-	Millis     int64     `json:"ms,omitempty"`
-	Complete   bool      `json:"complete,omitempty"`
+	// ToolCalls — они же с аргументами, как их записал шлюз (с личным,
+	// заменённым видом в скобках; у квитанций до 08.12 — пусто): в списке —
+	// начало аргументов, previewLen на все вызовы, в карточке — целиком.
+	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
+	Stop      string     `json:"stop,omitempty"`
+	TokensIn  int64      `json:"tokens_in,omitempty"`
+	TokensOut int64      `json:"tokens_out,omitempty"`
+	Millis    int64      `json:"ms,omitempty"`
+	Complete  bool       `json:"complete,omitempty"`
 
 	// Intact — подписи и сцепка обеих квитанций целы.
 	Intact  bool   `json:"intact"`
@@ -120,6 +124,31 @@ type Detail struct {
 	// Cause — у запроса, ушедшего к локальной модели по сеансу (sticky):
 	// последний запрос того же сеанса до него, где личное нашлось.
 	Cause *Cause `json:"cause,omitempty"`
+}
+
+// ToolCall — вызов инструмента, который попросила модель: имя и аргументы
+// (JSON у функций); ArgsCut — шлюз их обрезал.
+type ToolCall struct {
+	Name    string `json:"name"`
+	Args    string `json:"args,omitempty"`
+	ArgsCut bool   `json:"args_cut,omitempty"`
+}
+
+// previewCalls — вызовы для строки списка: аргументы всех вместе не длиннее
+// n байт; обрезанные здесь — с ArgsCut. Целиком они — в карточке.
+func previewCalls(calls []ToolCall, n int) []ToolCall {
+	if len(calls) == 0 {
+		return nil
+	}
+	out := make([]ToolCall, len(calls))
+	for i, c := range calls {
+		if len(c.Args) > n {
+			c.Args, c.ArgsCut = clip(c.Args, n), true
+		}
+		n -= len(c.Args)
+		out[i] = c
+	}
+	return out
 }
 
 // Find — вид находки и сколько раз он нашёлся в запросе.
@@ -334,6 +363,7 @@ func (ix *Index) take(line []byte, at place) {
 		}
 		e.setResponse(r, b)
 		e.Answer = clip(e.Answer, previewLen)
+		e.ToolCalls = previewCalls(e.ToolCalls, previewLen)
 		e.respAt = at
 		mark(e, c)
 		u := ix.user(r.Action, r.Time)
@@ -574,7 +604,7 @@ func (ix *Index) Detail(req string) (Detail, bool) {
 		} else {
 			var b responseBody
 			_ = json.Unmarshal(r.Body, &b)
-			d.Full = b.Answer
+			d.Full, d.ToolCalls = b.Answer, b.ToolCalls
 		}
 	}
 	d.Note = strings.Join(notes, "; ")
@@ -649,13 +679,14 @@ type requestBody struct {
 }
 
 type responseBody struct {
-	Req      string   `json:"req"`
-	Status   int      `json:"status"`
-	Error    string   `json:"error"`
-	Answer   string   `json:"answer"`
-	ToolUses []string `json:"tool_uses"`
-	Stop     string   `json:"stop"`
-	Usage    *struct {
+	Req       string     `json:"req"`
+	Status    int        `json:"status"`
+	Error     string     `json:"error"`
+	Answer    string     `json:"answer"`
+	ToolUses  []string   `json:"tool_uses"`
+	ToolCalls []ToolCall `json:"tool_calls"`
+	Stop      string     `json:"stop"`
+	Usage     *struct {
 		In  int64 `json:"in"`
 		Out int64 `json:"out"`
 	} `json:"usage"`

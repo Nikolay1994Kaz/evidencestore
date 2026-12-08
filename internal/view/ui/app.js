@@ -99,11 +99,44 @@ function withHidden(parent, text) {
   return parent;
 }
 
+// commandOf — команда из аргументов вызова инструмента: поле command
+// (строка или список, как у оболочки Claude Code и Codex) или cmd. Аргументы,
+// которые шлюз или список обрезал, — уже не JSON: команда берётся из начала.
+function commandOf(args) {
+  try {
+    const a = JSON.parse(args);
+    const c = a && typeof a === "object" ? (a.command ?? a.cmd) : undefined;
+    if (Array.isArray(c)) return c.join(" ");
+    if (typeof c === "string") return c;
+    return "";
+  } catch (err) {
+    const m = /"(?:command|cmd)"\s*:\s*(\[[^\]]*\]?|"(?:[^"\\]|\\.)*"?)/.exec(args || "");
+    if (!m) return "";
+    for (const tail of ["", "\"", "\"]", "]"]) {
+      try { return [].concat(JSON.parse(m[1] + tail)).join(" "); } catch (e2) { /* обрезано: закрыть иначе */ }
+    }
+    return m[1].replace(/^[\["]+|["\]]+$/g, "");
+  }
+}
+
+// callsText — вызовы инструментов коротко: имя и команда. У квитанций до
+// 08.12 аргументов нет — только имена.
+function callsText(e) {
+  if (e.tool_calls && e.tool_calls.length) {
+    return e.tool_calls.map((c) => {
+      const cmd = commandOf(c.args || "");
+      return cmd ? c.name + ": " + cmd : c.name;
+    }).join("; ");
+  }
+  return (e.tool_uses || []).join(", ");
+}
+
 function outcome(e) {
   if (!e.answered) return el("span", { class: "tag", text: "нет ответа" });
   if (e.error) return el("span", { class: "badmark", text: e.error });
   if (e.status >= 400) return el("span", { class: "badmark", text: String(e.status) });
-  if (e.tool_uses && e.tool_uses.length) return el("span", { class: "tag", text: "→ " + e.tool_uses.join(", ") });
+  const calls = callsText(e);
+  if (calls) return el("span", { class: "tag", title: calls, text: "→ " + (calls.length > 80 ? calls.slice(0, 79) + "…" : calls) });
   return el("span", { class: "okmark", text: "✓" });
 }
 
@@ -187,7 +220,7 @@ function row(e) {
 
 // sig — что из строки видно в списке: изменилось (ответ пришёл позже
 // запроса, строку поправили в базе) — строка рисуется заново.
-const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.model, e.text]);
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.model, e.text]);
 
 function renderAll() {
   const tb = $("rows");
@@ -423,6 +456,17 @@ async function showDetail(req) {
   body.append(el("details", {}, el("summary", { text: "Весь текст запроса, как его записал шлюз (со служебными блоками клиента)" }),
     withHidden(el("pre"), d.prompt || "")));
   body.append(el("h3", { text: "Ответ модели" }), withHidden(el("pre"), d.answer_full || d.answer || (d.answered ? "—" : "ответа нет")));
+  // Что модель попросила выполнить: команда оболочки, правка файла — с
+  // аргументами, личное в них шлюз заменил плашкой.
+  if (d.tool_calls && d.tool_calls.length) {
+    body.append(el("h3", { text: "Вызовы инструментов (просила модель)" }));
+    for (const c of d.tool_calls) {
+      const call = el("div", { class: "call" }, el("b", { text: c.name }));
+      if (c.args) call.append(withHidden(el("pre"), c.args + (c.args_cut ? " …" : "")));
+      if (c.args_cut) call.append(el("small", { text: "аргументы обрезаны шлюзом" }));
+      body.append(call);
+    }
+  }
   const dl = el("dl");
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
   kv("Куда ушёл", (routeOf(d) === "local" ? "локальная модель " : routeOf(d) === "cloud" ? "облако " : "") + (d.upstream || ""));

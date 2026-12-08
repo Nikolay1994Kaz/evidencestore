@@ -126,3 +126,5 @@ button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; back
   .live .pulse, tbody tr.fresh, tbody tr.changed, .rcard.bump .rnum { animation:none; }
   .rbar span { transition:none; }
 }
+.call { margin:6px 0 10px; }
+.call small { color:var(--muted); display:block; }
