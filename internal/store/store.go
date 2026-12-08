@@ -109,6 +109,16 @@ type Options struct {
 	// wrapRoots (только тесты) оборачивает хранилище корней: симуляция
 	// роняет процесс посреди поворота корня.
 	wrapRoots func(keyring.RootStore) keyring.RootStore
+	// Exclude — слово оператора (evidencestore exclude, DECISIONS п. 90):
+	// позиции записей журнала улик, которые не те, что под их листьями
+	// (изменены, не читаются), и без которых хранилище стартует. Каждая
+	// ложится в цепь событием 14, и следующим запускам слово не нужно.
+	// Позиция, чья запись цела, — отказ запуска.
+	Exclude []uint64
+	// ExcludeBy — кто дал слово: пишется в событие.
+	ExcludeBy string
+	// checkOnly — подъём только до решения о таких записях (CheckEvidence).
+	checkOnly bool
 }
 
 // Store — работающий экземпляр хранилища.
@@ -118,6 +128,11 @@ type Store struct {
 	now    func() time.Time
 	mono   func() time.Duration
 	opened time.Time
+
+	exclude   []uint64                 // Options.Exclude
+	excludeBy string                   // Options.ExcludeBy
+	checkOnly bool                     // Options.checkOnly
+	excluded  map[uint64]DamagedRecord // исключённые записи по позициям: пишется только при подъёме
 
 	writeHook    func(point string)   // Options.writeHook
 	evlogSegment int64                // Options.evlogSegment
@@ -559,6 +574,9 @@ func Init(cfg *config.Config) (publicKey string, err error) {
 // Open поднимает хранилище и восстанавливает всё, что не успело
 // дописаться: листья цепи по журналу, квитанции ключей по кейрингу.
 func Open(cfg *config.Config, opt Options) (*Store, error) {
+	if err := checkWord(opt); err != nil {
+		return nil, err
+	}
 	s := &Store{
 		cfg:       cfg,
 		log:       opt.Logger,
@@ -572,6 +590,9 @@ func Open(cfg *config.Config, opt Options) (*Store, error) {
 		stop:      make(chan struct{}),
 		tsaHTTP:   opt.HTTP,
 		writeHook: opt.writeHook,
+		exclude:   opt.Exclude,
+		excludeBy: strings.TrimSpace(opt.ExcludeBy),
+		checkOnly: opt.checkOnly,
 
 		evlogSegment: opt.evlogSegment,
 		evlogSync:    opt.evlogSync,
@@ -715,24 +736,33 @@ func (s *Store) open() error {
 	var gwTail []pending            // улики гейтвея без вердикта в цепи
 	keyUse := map[[16]byte]uint64{} // ключ → первая улика под ним
 	tailSources := map[string]bool{}
-	checkChained, stopCheck := s.chainedEvidence()
-	defer stopCheck()
+	check := s.leafCheck()
+	defer check.stop()
 	visit := func(pos uint64, data []byte) error {
-		sealed, err := evidence.Unmarshal(data)
-		if errors.Is(err, evidence.ErrSignKeyLabels) {
+		sealed, uerr := evidence.Unmarshal(data)
+		if errors.Is(uerr, evidence.ErrSignKeyLabels) {
 			// P-76: метки этого журнала — из sign.key, а этот выпуск считает их
 			// ключами месяцев. Поднять такой журнал — молча отдать записи клиента
 			// в «чужие»: отказ, а не тихая потеря.
-			return fmt.Errorf("%w: evidence log position %d: this data_dir was written by that build and does not carry over; keep it for reference and start a new data_dir (docs/bundles.md)", err, pos)
-		}
-		if err != nil {
-			return fmt.Errorf("evidence log position %d: %w", pos, err)
+			return fmt.Errorf("%w: evidence log position %d: this data_dir was written by that build and does not carry over; keep it for reference and start a new data_dir (docs/bundles.md)", uerr, pos)
 		}
 		digest := evidence.Digest(data)
 		if pos <= maxChained {
-			if err := checkChained(pos, digest, sealed.Header); err != nil {
+			intact, err := check.record(pos, digest)
+			if err != nil {
+				if uerr == nil {
+					err = fmt.Errorf("%w (%s/%d)", err, sealed.Source, sealed.Seq)
+				}
 				return err
 			}
+			if !intact {
+				// Запись не та, что под листом, — разбирается она или нет: в
+				// индекс её кладёт settleDamaged, по листу.
+				return nil
+			}
+		}
+		if uerr != nil {
+			return fmt.Errorf("evidence log position %d: %w", pos, uerr)
 		}
 		if id, ok := keyring.KEKIDOf(sealed.Envelope); ok {
 			if _, seen := keyUse[id]; !seen {
@@ -750,7 +780,20 @@ func (s *Store) open() error {
 		}
 		return nil
 	}
-	if s.evlog, err = evlog.Open(evDir, evlog.Options{OnCommit: s.onCommit, SegmentBytes: s.evlogSegment, SyncFile: s.evlogSync}, visit); err != nil {
+	// Испорченное место посреди журнала обходится, если за ним нашлась запись
+	// из цепи: записи места — не те, что под листьями (settleDamaged). Записи
+	// без листа сверить не с чем — как раньше: порча или оборванный хвост.
+	damaged := func(d evlog.Damage) (uint64, bool) {
+		if d.From > maxChained || check.err != nil {
+			return 0, false
+		}
+		return check.skip(d)
+	}
+	s.evlog, err = evlog.Open(evDir, evlog.Options{OnCommit: s.onCommit, SegmentBytes: s.evlogSegment, SyncFile: s.evlogSync, Damaged: damaged}, visit)
+	if check.err != nil {
+		return check.err
+	}
+	if err != nil {
 		return fmt.Errorf("evidence log: %w", err)
 	}
 	if r := s.evlog.Recovery(); r.TornTailBytes > 0 {
@@ -758,6 +801,16 @@ func (s *Store) open() error {
 	}
 	if maxChained >= s.evlog.Next() {
 		return fmt.Errorf("%w: chain covers position %d, log ends at %d", ErrEvidenceLost, maxChained, s.evlog.Next()-1)
+	}
+	fresh, err := s.settleDamaged(check.damaged, cs.excluded)
+	if err != nil {
+		return err
+	}
+	if s.checkOnly {
+		return errChecked
+	}
+	for _, d := range s.excluded {
+		maxRecv = max(maxRecv, d.ReceivedAt.UnixNano())
 	}
 	if len(tail) > 0 {
 		// Записи, которых нет в цепи, могли остаться только в кэше страниц:
@@ -858,6 +911,7 @@ func (s *Store) open() error {
 	if err := s.openSeal(); err != nil {
 		return err
 	}
+	s.appendExclusions(fresh)
 	s.appendEvent(auditchain.EventStart, "", "", []byte(s.signer.PublicKeyString()))
 	if err := s.ensureMonthScopes(s.nowTime()); err != nil {
 		// Копия в резерв не прошла: ключ заведён, но не выдаётся, пока

@@ -199,6 +199,9 @@ func (s *Store) windowRecords(leaves []auditchain.Leaf, source string, from, to 
 		if err != nil {
 			return nil, err
 		}
+		if err := s.excludedErr(pos); err != nil {
+			return nil, err
+		}
 		data, err := s.evlog.Read(pos)
 		if err != nil {
 			return nil, err

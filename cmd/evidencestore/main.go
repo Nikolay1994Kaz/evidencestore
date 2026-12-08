@@ -12,6 +12,7 @@
 //	evidencestore tsa-root -config C -out F    корень встроенной демо-TSA
 //	evidencestore keys list|due|deactivate|schedule|cancel|complete|destroy-orphan-roots -config C …
 //	evidencestore restore  -config C -from URL -store-key KEY [-copy-key F]  журнал и цепь из копии
+//	evidencestore exclude  -config C [-positions P -by NAME]  запуск без записей, которые не те, что под листьями
 //
 // Команды оператора ходят в работающий сервер через unix-сокет админки:
 // у кейринга и цепи один писатель.
@@ -82,6 +83,8 @@ func main() {
 		err = cmdSources(args)
 	case "restore":
 		err = cmdRestore(args)
+	case "exclude":
+		err = cmdExclude(args)
 	case "version", "-version", "--version":
 		fmt.Println(version.String("evidencestore"))
 	case "help", "-h", "--help":
@@ -156,6 +159,11 @@ Disaster recovery:
                                                with copy.key from keys.backup_dir, or -copy-key);
             keyring.dat and sign.key come from keys.backup_dir (copy.key restore puts in place),
             roots from keys.roots_mirror_dir
+  exclude   -config FILE                       list the evidence records that stop the start: on disk they
+                                               are not the ones their chain leaves hold (changed, unreadable)
+  exclude   -config FILE -positions P -by NAME start once without the records at positions P (as listed:
+                                               17,42,100-180), with the store stopped; the chain records
+                                               each exclusion, and later starts need no word
 `)
 }
 
@@ -419,6 +427,64 @@ func cmdRestore(args []string) error {
 		fmt.Println("put the roots back into roots_dir (without keys.roots_mirror_dir there is no copy the store knows of),")
 	}
 	fmt.Println("then run `evidencestore serve` and check `evidencestore status` for orphan_roots")
+	return nil
+}
+
+// cmdExclude — запуск без записей журнала улик, которые не те, что под их
+// листьями (DECISIONS, п. 90). Без -positions — только перечень: подъём до
+// решения о таких записях, в цепь ничего не пишется. С -positions — подъём со
+// словом оператора: события исключения ложатся в цепь, и хранилище
+// закрывается; принимать улики — обычный serve. Сервер в это время стоит:
+// data_dir под замком.
+func cmdExclude(args []string) error {
+	fs := flag.NewFlagSet("exclude", flag.ExitOnError)
+	positions := fs.String("positions", "", "positions of the records to exclude, as the start lists them (17,42,100-180)")
+	by := fs.String("by", "", "who decides: written into the chain with each exclusion")
+	cfg, err := loadConfig(fs, args)
+	if err != nil {
+		return err
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if *positions == "" {
+		if *by != "" {
+			return errors.New("exclude: -by goes with -positions")
+		}
+		err := store.CheckEvidence(cfg, store.Options{Logger: log})
+		var damaged *store.DamagedError
+		switch {
+		case errors.As(err, &damaged):
+			pos := make([]uint64, len(damaged.Records))
+			for i, d := range damaged.Records {
+				fmt.Println(d)
+				pos[i] = d.Position
+			}
+			fmt.Printf("%d records are not the ones their chain leaves hold; restore data_dir from a copy taken before the damage, if there is one, or exclude them: evidencestore exclude -config <file> -positions %s -by <name>\n", len(pos), store.FormatPositions(pos))
+			return nil
+		case err != nil:
+			return err
+		}
+		fmt.Println("every evidence record the chain knows matches its leaf (or is excluded already): nothing to exclude")
+		return nil
+	}
+	if strings.TrimSpace(*by) == "" {
+		return errors.New("exclude: name who decides with -by: it goes into the chain with each exclusion")
+	}
+	list, err := store.ParsePositions(*positions)
+	if err != nil {
+		return fmt.Errorf("exclude: -positions: %w", err)
+	}
+	st, err := store.Open(cfg, store.Options{Logger: log, NoBackground: true, Exclude: list, ExcludeBy: strings.TrimSpace(*by)})
+	if err != nil {
+		return err
+	}
+	excluded := st.Excluded()
+	if err := st.Close(); err != nil {
+		return err
+	}
+	for _, d := range excluded {
+		fmt.Println(d)
+	}
+	fmt.Printf("%d evidence records are excluded; the chain holds an exclusion event for each, and proofs that need them are refused. Start the store as usual (serve)\n", len(excluded))
 	return nil
 }
 

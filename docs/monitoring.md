@@ -33,7 +33,7 @@ Set `metrics_listen` (for example `127.0.0.1:9464`) to expose `/metrics` in the 
 | `evidencestore_keyring_roots_unreachable == 1` | the root directories cannot be listed (`keys.roots_mirror_dir` down?); key destruction is not final meanwhile |
 | `rate(evidencestore_ingest_errors_total[5m]) > 0` | ingest requests are failing |
 
-Also exported: records, duplicates and conflicts per source, evidence-log batches and their fsync time, the chain head.
+Also exported: records, duplicates and conflicts per source, evidence-log batches and their fsync time, the chain head, and the records excluded on the operator's word (`evidencestore_excluded_records`, [A damaged record](copy-and-witness.md#a-damaged-record)).
 
 Not in the metrics, worth an alert on the logs. In the store's log: `tree of links: writing tree.hashes failed` (bundles are refused until a restart rebuilds that file) and `head for the collector` (collectors get no head or no proof; once a minute at most). In a collector's log: `the store's chain does not extend the head this collector holds` (the store signed a second history or lost the end of its chain), `the store has not shown a head of its chain that extends the one this collector holds` (the collector does not witness the chain meanwhile) and `was not written to spool_dir` (a head file cannot be written; records are still delivered). See [Collectors as witnesses](copy-and-witness.md#collectors-as-witnesses).
 

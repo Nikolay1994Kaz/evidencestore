@@ -56,6 +56,9 @@ func (s *Store) proofTo(source string, seq uint64, withDEK bool, toHead uint64, 
 	if pos == 0 {
 		return proof.Bundle{}, fmt.Errorf("%w: %s/%d", ErrNotFound, source, seq)
 	}
+	if err := s.excludedErr(pos); err != nil {
+		return proof.Bundle{}, err
+	}
 	data, err := s.evlog.Read(pos)
 	if err != nil {
 		return proof.Bundle{}, err
@@ -329,6 +332,9 @@ type Status struct {
 	TSAArchive *ArchiveStatus `json:"tsa_archive,omitempty"`
 	// Seal — печать организации на ключ хранилища (seal.file), nil — её нет.
 	Seal *SealStatus `json:"seal,omitempty"`
+	// Excluded — записи, исключённые по слову оператора (п. 90): на диске они
+	// не те, что под их листьями, и пакеты, которым они нужны, не выдаются.
+	Excluded []DamagedRecord `json:"excluded,omitempty"`
 }
 
 func (s *Store) Status() Status {
@@ -352,6 +358,7 @@ func (s *Store) Status() Status {
 		out.LastStamp = s.tokens[len(s.tokens)-1].gen
 	}
 	s.chainMu.Unlock()
+	out.Excluded = s.Excluded()
 	out.PublicKey = s.signer.PublicKeyString()
 	out.LogKey = cosign.LogVerifierKey(proof.OriginFor(s.signer.PublicKey()), s.signer.PublicKey())
 	if err := s.Healthy(); err != nil {

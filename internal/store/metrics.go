@@ -22,6 +22,7 @@ func (s *Store) Metrics(now time.Time) []metrics.Family {
 		metrics.One("evidencestore_log_commits_total", "batches written to the evidence log with fsync", metrics.Counter, float64(ev.Commits)),
 		metrics.One("evidencestore_log_commit_seconds_total", "time spent writing and fsyncing evidence log batches", metrics.Counter, float64(ev.CommitNanos)/1e9),
 		metrics.One("evidencestore_ingest_errors_total", "ingest requests that failed", metrics.Counter, float64(s.ingestErrors.Load())),
+		metrics.One("evidencestore_excluded_records", "evidence records excluded by the operator's word (evidencestore exclude): on disk they are not the ones their chain leaves hold, and proofs that need them are refused", metrics.Gauge, float64(len(st.Excluded))),
 		metrics.One("evidencestore_keyring_backup_pending", "1 when the last keyring.dat write has not reached keys.backup_dir; new month keys are not issued and key receipts wait", metrics.Gauge, metrics.Bool(st.KeyringBackupPending)),
 		metrics.One("evidencestore_sign_key_backup_pending", "1 when sign.key is not confirmed in keys.backup_dir: the copy failed, or another key lies there", metrics.Gauge, metrics.Bool(st.SignKeyBackupPending)),
 		metrics.One("evidencestore_copy_key_backup_pending", "1 when copy.key is not confirmed in keys.backup_dir: the copy failed, or another key lies there; nothing is copied meanwhile", metrics.Gauge, metrics.Bool(st.CopyKeyBackupPending)),

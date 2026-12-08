@@ -18,8 +18,8 @@
   {
    "name": "E3 без проверки CRC",
    "file": "internal/evlog/evlog.go",
-   "old": "\tif crc32.Checksum(data, castagnoli) != binary.BigEndian.Uint32(h[4:]) {",
-   "new": "\tif false {"
+   "old": "\tif crc32.Checksum(data, castagnoli) != binary.BigEndian.Uint32(h[4:]) {\n\t\treturn nil, frameHead + int(size), errCRC",
+   "new": "\tif false {\n\t\treturn nil, frameHead + int(size), errCRC"
   },
   {
    "name": "E4 порча закрытого сегмента режется как хвост",

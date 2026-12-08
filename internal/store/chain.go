@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"iter"
 	"sort"
 	"strconv"
 
@@ -23,50 +22,7 @@ type chainScan struct {
 	maxPos    uint64            // наибольшая позиция улики в цепи
 	maxSeq    map[string]uint64 // наибольший номер в цепи у каждого источника: улика или конец пропуска
 	silent    map[string]bool   // источники, чьё последнее событие в цепи — «молчит»
-}
-
-// chainedEvidence — сверка журнала улик с цепью при подъёме (P-47): check
-// получает записи журнала по порядку и сравнивает каждую с листом цепи. Запись,
-// изменённую на диске вместе с CRC кадра, иначе показал бы только esverify,
-// да и то если кто-то проверит пакет именно этой записи.
-//
-// Листья улик лежат в порядке журнала (onCommit, догон при подъёме), поэтому
-// сверке хватает прохода рядом с разбором журнала: память не растёт с числом
-// записей. Листья под звеньями уже сверены с корнями в scanChain.
-func (s *Store) chainedEvidence() (check func(pos uint64, digest [32]byte, h evidence.Header) error, stop func()) {
-	var scanErr error
-	leaves := func(yield func(auditchain.Leaf, error) bool) {
-		errStop := errors.New("stop")
-		err := auditchain.ScanLeaves(s.chainDir, func(_ uint64, l auditchain.Leaf) error {
-			if l.Type == auditchain.EventEvidence && !yield(l, nil) {
-				return errStop
-			}
-			return nil
-		})
-		if err != nil && !errors.Is(err, errStop) {
-			scanErr = err
-		}
-	}
-	next, stop := iter.Pull2(leaves)
-	return func(pos uint64, digest [32]byte, h evidence.Header) error {
-		l, _, ok := next()
-		if !ok {
-			if scanErr != nil {
-				return scanErr
-			}
-			return fmt.Errorf("%w: no chain leaf for position %d (%s/%d)", ErrEvidenceChanged, pos, h.Source, h.Seq)
-		}
-		_, want, err := proof.ParseEvidenceLeaf(l)
-		if err != nil {
-			return err
-		}
-		// Позиция отдельно не сверяется: отпечаток покрывает источник и номер, и
-		// запись не на своём месте не сойдётся с листом этого места.
-		if want != digest {
-			return fmt.Errorf("%w: position %d (%s/%d): restore data_dir from a copy taken before the change, if there is one, and keep this one for the investigation", ErrEvidenceChanged, pos, h.Source, h.Seq)
-		}
-		return nil
-	}, stop
+	excluded  map[uint64]bool   // позиции записей, исключённых по слову оператора (событие 14)
 }
 
 // scanChain поднимает индексы цепи одним проходом по листьям: где лежит
@@ -74,7 +30,7 @@ func (s *Store) chainedEvidence() (check func(pos uint64, digest [32]byte, h evi
 // каждого ключа. Листья каждого звена сверяются с его корнем: подменённый
 // лист не попадает в индексы и в сверку кейринга.
 func (s *Store) scanChain() (chainScan, error) {
-	cs := chainScan{keyEvents: map[string]string{}, maxSeq: map[string]uint64{}, silent: map[string]bool{}}
+	cs := chainScan{keyEvents: map[string]string{}, maxSeq: map[string]uint64{}, silent: map[string]bool{}, excluded: map[uint64]bool{}}
 	links, err := auditchain.ReadChain(s.chainDir)
 	if err != nil {
 		return cs, err
@@ -142,6 +98,12 @@ func (s *Store) scanChain() (chainScan, error) {
 			if st := s.sources[l.Scope]; st != nil && ev.Reason != epochRefused {
 				st.epoch = ev.Epoch
 			}
+		case auditchain.EventExcluded:
+			var ev exclusionEvent
+			if err := json.Unmarshal(l.Payload, &ev); err != nil || ev.Position == 0 {
+				return fmt.Errorf("chain leaf %d: excluded record: bad payload", num)
+			}
+			cs.excluded[ev.Position] = true
 		case auditchain.EventGateway:
 			pos, v, err := proof.ParseGatewayLeaf(l)
 			if err != nil {

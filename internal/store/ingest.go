@@ -357,6 +357,11 @@ func (s *Store) promise(h evidence.Header, pos uint64, digest [32]byte) proof.Pr
 // сертификатом) или тело нечем сверить (ключ месяца ждёт уничтожения или
 // уничтожен); событие — в цепи.
 func (s *Store) checkDuplicate(st *sourceState, r Incoming, res *Result) (reason string, _ error) {
+	if d, ok := s.excluded[res.Position]; ok {
+		// Принятая запись исключена (п. 90): сверить повтор не с чем, а
+		// принять его заново — завести второй лист под тем же номером.
+		return s.seqConflict(st, d.Source, r.Seq, res.Position, fmt.Sprintf("the record accepted under this seq is excluded (position %d, %s on disk) and the resend cannot be compared with it", res.Position, d.Found)), nil
+	}
 	data, err := s.evlog.Read(res.Position)
 	if err != nil {
 		return "", err
@@ -383,10 +388,16 @@ func (s *Store) checkDuplicate(st *sourceState, r Incoming, res *Result) (reason
 	default:
 		return "", err
 	}
+	return s.seqConflict(st, sealed.Source, r.Seq, res.Position, reason), nil
+}
+
+// seqConflict — повтор под занятым номером не принят: счётчик, журнал и
+// событие в цепи.
+func (s *Store) seqConflict(st *sourceState, source string, seq, pos uint64, reason string) string {
 	st.conflicts.Add(1)
-	s.log.Error("seq conflict", "source", sealed.Source, "seq", r.Seq, "position", res.Position, "reason", reason)
-	s.appendJSONEvent(auditchain.EventConflict, sealed.Source, "", seqConflict{Seq: r.Seq, Position: res.Position, Reason: reason})
-	return reason, nil
+	s.log.Error("seq conflict", "source", source, "seq", seq, "position", pos, "reason", reason)
+	s.appendJSONEvent(auditchain.EventConflict, source, "", seqConflict{Seq: seq, Position: pos, Reason: reason})
+	return reason
 }
 
 // seqConflict — событие в цепи: под занятым номером пришло другое тело.

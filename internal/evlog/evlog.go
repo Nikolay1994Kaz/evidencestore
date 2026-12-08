@@ -97,6 +97,32 @@ type Options struct {
 	// AllowRelease — журнал может удалять доставленные сегменты (Release) и
 	// начинаться не с 1 (файл floor). Только для буфера сборщика.
 	AllowRelease bool
+	// Damaged решает, открывать ли журнал мимо испорченного места (Damage):
+	// next — позиция записи Found, а без Found — первая позиция за
+	// испорченным местом. Позиции [From, next) остаются за испорченным
+	// местом: visit их не получает, Read отдаёт по ним ErrCorrupt, а байты
+	// лежат как лежали — при следующем открытии место найдётся то же.
+	// ok=false (или Damaged нет) — как без него: ErrCorrupt, а в последнем
+	// сегменте — оборванный хвост. Ответ журнал проверяет: next > From; у
+	// Single next = From+1; без Found у сегмента не последнего next = End
+	// (сегменты встык), а у последнего — только Single: позиций за концом
+	// файла нет, и следующая запись при новом открытии заняла бы их номера.
+	Damaged func(Damage) (next uint64, ok bool)
+}
+
+// Damage — испорченное место посреди журнала: кадр позиции From не
+// читается (тело не сходится с CRC, длина вне пределов, кадр оборван).
+type Damage struct {
+	From uint64
+	Why  error
+	// Found — первая целая запись (длина в пределах, CRC сходится) за
+	// испорченным местом в том же сегменте; nil — дальше целых нет.
+	Found []byte
+	// Single — испорчено одно тело: длина кадра цела, и за ним сразу Found
+	// или конец сегмента. За испорченным местом тогда ровно одна позиция.
+	Single bool
+	// End — первая позиция следующего сегмента; 0 — сегмент последний.
+	End uint64
 }
 
 // Recovery — что журнал нашёл при открытии.
@@ -112,9 +138,23 @@ type segment struct {
 	path    string
 	offsets []uint32 // смещение каждой записи в файле
 	size    int64
+	damaged []span // позиции за испорченными местами (Options.Damaged)
 }
 
+// span — позиции [from, to).
+type span struct{ from, to uint64 }
+
 func (s *segment) end() uint64 { return s.first + uint64(len(s.offsets)) }
+
+// isDamaged — позиция за испорченным местом: записи на ней не прочесть.
+func (s *segment) isDamaged(pos uint64) bool {
+	for _, d := range s.damaged {
+		if pos >= d.from && pos < d.to {
+			return true
+		}
+	}
+	return false
+}
 
 type request struct {
 	records [][]byte
@@ -192,14 +232,14 @@ func Open(dir string, opt Options, visit func(pos uint64, data []byte) error) (*
 	if opt.SyncFile != nil {
 		l.syncFile = opt.SyncFile
 	}
-	if err := l.recover(visit); err != nil {
+	if err := l.recover(visit, opt.Damaged); err != nil {
 		return nil, err
 	}
 	go l.run()
 	return l, nil
 }
 
-func (l *Log) recover(visit func(uint64, []byte) error) error {
+func (l *Log) recover(visit func(uint64, []byte) error, damaged func(Damage) (uint64, bool)) error {
 	firsts, err := listSegments(l.dir)
 	if err != nil {
 		return err
@@ -239,7 +279,11 @@ func (l *Log) recover(visit func(uint64, []byte) error) error {
 			return fmt.Errorf("%w: segment starts at %d, expected %d", ErrCorrupt, first, next)
 		}
 		last := i == len(firsts)-1
-		seg, torn, aside, err := scanSegment(l.dir, first, last, visit)
+		var end uint64
+		if !last {
+			end = firsts[i+1]
+		}
+		seg, torn, aside, err := scanSegment(l.dir, first, end, visit, damaged)
 		if err != nil {
 			return err
 		}
@@ -290,10 +334,12 @@ func (l *Log) readFloor() (uint64, error) {
 	return floor, nil
 }
 
-// scanSegment читает сегмент целиком. У последнего сегмента оборванный хвост
-// отрезается (и откладывается в файл aside), у остальных любая
-// неисправность — порча.
-func scanSegment(dir string, first uint64, last bool, visit func(uint64, []byte) error) (_ *segment, torn int64, aside string, _ error) {
+// scanSegment читает сегмент целиком. У последнего сегмента (end = 0)
+// оборванный хвост отрезается (и откладывается в файл aside), у остальных
+// любая неисправность — порча; испорченное место, которое разрешит damaged,
+// остаётся позади (skipDamage).
+func scanSegment(dir string, first, end uint64, visit func(uint64, []byte) error, damaged func(Damage) (uint64, bool)) (_ *segment, torn int64, aside string, _ error) {
+	last := end == 0
 	path := segPath(dir, first)
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
@@ -315,6 +361,29 @@ func scanSegment(dir string, first uint64, last bool, visit func(uint64, []byte)
 		data, n, err := readFrame(r)
 		if err == io.EOF {
 			break
+		}
+		if err != nil && damaged != nil {
+			from := seg.end()
+			next, resume, ok, serr := skipDamage(f, seg.size, n, err, from, st.Size(), end, damaged)
+			if serr != nil {
+				return nil, 0, "", serr
+			}
+			if ok {
+				for range next - from {
+					seg.offsets = append(seg.offsets, uint32(seg.size))
+				}
+				seg.damaged = append(seg.damaged, span{from, next})
+				if resume == st.Size() {
+					seg.size = resume
+					break
+				}
+				if _, err := f.Seek(resume, io.SeekStart); err != nil {
+					return nil, 0, "", fmt.Errorf("evlog: %w", err)
+				}
+				r.Reset(f)
+				seg.size = resume
+				continue
+			}
 		}
 		if err != nil {
 			if !last {
@@ -350,6 +419,102 @@ func scanSegment(dir string, first uint64, last bool, visit func(uint64, []byte)
 		}
 	}
 	return seg, 0, "", nil
+}
+
+// skipDamage — испорченное место с кадра на смещении at (позиция from, why —
+// почему кадр не читается, n — его длина при целой длине): что за ним и
+// разрешит ли damaged его обойти. resume — откуда читать дальше: смещение
+// записи Found, без неё — конец сегмента size.
+func skipDamage(f *os.File, at int64, n int, why error, from uint64, size int64, end uint64, damaged func(Damage) (uint64, bool)) (next uint64, resume int64, ok bool, _ error) {
+	d := Damage{From: from, Why: why, End: end}
+	resume = size
+	if errors.Is(why, errCRC) {
+		// Длина цела: кадр кончается на at+n, и дальше — конец сегмента или,
+		// если повезёт, сразу целая запись.
+		switch tail := at + int64(n); {
+		case tail == size:
+			d.Single = true
+		default:
+			if data, err := frameAt(f, tail, size); err != nil {
+				return 0, 0, false, err
+			} else if data != nil {
+				d.Single, d.Found, resume = true, data, tail
+			}
+		}
+	}
+	if d.Found == nil && !d.Single {
+		foundAt, data, err := nextFrame(f, at+1, size)
+		if err != nil {
+			return 0, 0, false, err
+		}
+		if data != nil {
+			d.Found, resume = data, foundAt
+		}
+	}
+	next, ok = damaged(d)
+	switch {
+	case !ok, next <= from:
+		return 0, 0, false, nil
+	case d.Single && next != from+1:
+		return 0, 0, false, nil
+	case d.Found == nil && end == 0 && !d.Single:
+		return 0, 0, false, nil
+	}
+	// Без Found у сегмента не последнего ответ — начало следующего: иначе
+	// сегменты не сойдутся встык, и recover откажет (ErrCorrupt).
+	return next, resume, true, nil
+}
+
+// frameAt — целая запись, которая начинается ровно на смещении at, или nil.
+func frameAt(f *os.File, at, size int64) ([]byte, error) {
+	var h [frameHead]byte
+	if size-at < frameHead {
+		return nil, nil
+	}
+	if _, err := f.ReadAt(h[:], at); err != nil {
+		return nil, fmt.Errorf("evlog: %w", err)
+	}
+	n := int64(binary.BigEndian.Uint32(h[:4]))
+	if n == 0 || n > MaxRecord || at+frameHead+n > size {
+		return nil, nil
+	}
+	data := make([]byte, n)
+	if _, err := f.ReadAt(data, at+frameHead); err != nil {
+		return nil, fmt.Errorf("evlog: %w", err)
+	}
+	if crc32.Checksum(data, castagnoli) != binary.BigEndian.Uint32(h[4:]) {
+		return nil, nil
+	}
+	return data, nil
+}
+
+// nextFrame — первая целая запись в [from, size): смещение и тело, или nil.
+// Мусор, похожий на длины, стоит пересчёта CRC; работа ограничена тем же
+// бюджетом, что у findFrame, и, исчерпав его, nextFrame отвечает «не нашлась»:
+// тогда открыть журнал мимо этого места нельзя. Остаток сегмента читается
+// целиком: сегмент — не больше порога ротации и одной пачки сверх него.
+func nextFrame(f *os.File, from, size int64) (int64, []byte, error) {
+	if size-from < frameHead {
+		return 0, nil, nil
+	}
+	buf := make([]byte, size-from)
+	if _, err := f.ReadAt(buf, from); err != nil && !errors.Is(err, io.EOF) {
+		return 0, nil, fmt.Errorf("evlog: %w", err)
+	}
+	budget := 1 << 30
+	for i := 0; i+frameHead <= len(buf); i++ {
+		n := int(binary.BigEndian.Uint32(buf[i:]))
+		if n == 0 || n > MaxRecord || i+frameHead+n > len(buf) {
+			continue
+		}
+		if budget -= n; budget < 0 {
+			return 0, nil, nil
+		}
+		if crc32.Checksum(buf[i+frameHead:i+frameHead+n], castagnoli) == binary.BigEndian.Uint32(buf[i+4:]) {
+			return from + int64(i), append([]byte(nil), buf[i+frameHead:i+frameHead+n]...), nil
+		}
+	}
+	return 0, nil, nil
 }
 
 // findFrame ищет целую запись (длина в пределах, CRC сходится), которая
@@ -397,7 +562,11 @@ func setAside(f *os.File, path string, from, size int64) (string, error) {
 	return aside, syncDir(filepath.Dir(path))
 }
 
-// readFrame читает одну запись. io.EOF — ровно на границе записи.
+// errCRC — тело записи прочитано целиком, но не сходится со своей CRC.
+var errCRC = errors.New("crc mismatch")
+
+// readFrame читает одну запись. io.EOF — ровно на границе записи; при errCRC
+// n — длина кадра.
 func readFrame(r io.Reader) ([]byte, int, error) {
 	var h [frameHead]byte
 	n, err := io.ReadFull(r, h[:])
@@ -416,7 +585,7 @@ func readFrame(r io.Reader) ([]byte, int, error) {
 		return nil, 0, errors.New("torn record")
 	}
 	if crc32.Checksum(data, castagnoli) != binary.BigEndian.Uint32(h[4:]) {
-		return nil, 0, errors.New("crc mismatch")
+		return nil, frameHead + int(size), errCRC
 	}
 	return data, frameHead + int(size), nil
 }
@@ -671,7 +840,11 @@ func (l *Log) Read(pos uint64) ([]byte, error) {
 	}
 	seg := l.segs[i]
 	off := int64(seg.offsets[pos-seg.first])
+	damaged := seg.isDamaged(pos)
 	l.mu.RUnlock()
+	if damaged {
+		return nil, fmt.Errorf("%w: position %d lies in a damaged stretch of the log", ErrCorrupt, pos)
+	}
 
 	f, err := os.Open(seg.path)
 	if err != nil {

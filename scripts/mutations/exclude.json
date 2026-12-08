@@ -1,0 +1,162 @@
+{
+  "packages": [
+    "./internal/evlog/",
+    "./internal/store/",
+    "./internal/server/",
+    "./cmd/evidencestore/"
+  ],
+  "run": "^(TestDamaged|TestRecordWithoutItsLeaf|TestExclude|TestUnreadableStretch|TestPositionsRoundTrip|TestChanged|TestSwapped|TestLostEvidence|TestUnchainedTail|TestSignKeyLabelsStopStart|TestCorruption|TestTornTail|TestCorruptSealed|TestWindowErrorReissueIsConflict)",
+  "note": "Запуск без испорченных записей по слову оператора (DECISIONS п. 90): журнал обходит испорченное место только по ответу Options.Damaged (evlog: skipDamage, frameAt, nextFrame, Read), хранилище узнаёт найденную запись по листу (leafCheck.skip), сверяет записи по позиции, решает о словах (settleDamaged), кладёт события 14 и берёт их из цепи, отказывает пакетам (excludedErr) и повтору номера (checkDuplicate), проверка без слова ничего не пишет (CheckEvidence); сводка пакета за окно и код 409. Не взято: сверка ответа с началом следующего сегмента в skipDamage — её делает recover (сегменты встык), код снят; начало поиска с at вместо at+1 — на испорченном кадре CRC не сходится, мутант равносилен; проверка подряд идущих листьев в skip и страж одного кадра в его цикле — их повторяет проверка ответа в evlog.skipDamage (мутанты X3, X10). Запись с другим отпечатком, принятая как целая, — мутант Z37 набора store.",
+  "mutations": [
+    {
+      "name": "X1 ответ «позиция не дальше испорченной» принят",
+      "file": "internal/evlog/evlog.go",
+      "old": "\tcase !ok, next <= from:\n\t\treturn 0, 0, false, nil\n",
+      "new": "\tcase !ok:\n\t\treturn 0, 0, false, nil\n"
+    },
+    {
+      "name": "X3 в последнем сегменте открыто место без найденной записи и без целого кадра",
+      "file": "internal/evlog/evlog.go",
+      "old": "\tcase d.Found == nil && end == 0 && !d.Single:\n\t\treturn 0, 0, false, nil\n",
+      "new": ""
+    },
+    {
+      "name": "X10 за одним кадром с целой длиной — сколько угодно позиций",
+      "file": "internal/evlog/evlog.go",
+      "old": "\tcase d.Single && next != from+1:\n\t\treturn 0, 0, false, nil\n",
+      "new": ""
+    },
+    {
+      "name": "X11 запись сразу за кадром с целой длиной — не одна позиция",
+      "file": "internal/evlog/evlog.go",
+      "old": "\t\t\t\td.Single, d.Found, resume = true, data, tail\n",
+      "new": "\t\t\t\td.Found, resume = data, tail\n"
+    },
+    {
+      "name": "X4 Read позиции за испорченным местом не узнаёт её",
+      "file": "internal/evlog/evlog.go",
+      "old": "\tdamaged := seg.isDamaged(pos)\n",
+      "new": "\tdamaged := false\n"
+    },
+    {
+      "name": "X5 позиций за местом на одну меньше",
+      "file": "internal/evlog/evlog.go",
+      "old": "\t\t\t\tfor range next - from {\n",
+      "new": "\t\t\t\tfor range next - from - 1 {\n"
+    },
+    {
+      "name": "X6 чтение после места не переставлено к найденной записи",
+      "file": "internal/evlog/evlog.go",
+      "old": "\t\t\t\tr.Reset(f)\n",
+      "new": ""
+    },
+    {
+      "name": "X7 испорченный кадр в конце сегмента не узнан одним",
+      "file": "internal/evlog/evlog.go",
+      "old": "\t\tcase tail == size:\n\t\t\td.Single = true\n",
+      "new": "\t\tcase tail == size+1:\n\t\t\td.Single = true\n"
+    },
+    {
+      "name": "X8 кадр за испорченным принят без сверки CRC",
+      "file": "internal/evlog/evlog.go",
+      "old": "\tif crc32.Checksum(data, castagnoli) != binary.BigEndian.Uint32(h[4:]) {\n\t\treturn nil, nil\n\t}\n\treturn data, nil\n}",
+      "new": "\treturn data, nil\n}"
+    },
+    {
+      "name": "X9 найденная за местом запись — первый кадр с длиной в пределах, без CRC",
+      "file": "internal/evlog/evlog.go",
+      "old": "\t\tif crc32.Checksum(buf[i+frameHead:i+frameHead+n], castagnoli) == binary.BigEndian.Uint32(buf[i+4:]) {\n\t\t\treturn from + int64(i), append([]byte(nil), buf[i+frameHead:i+frameHead+n]...), nil\n\t\t}",
+      "new": "\t\treturn from + int64(i), append([]byte(nil), buf[i+frameHead:i+frameHead+n]...), nil"
+    },
+    {
+      "name": "S2 лист найденной записи не возвращается в очередь",
+      "file": "internal/store/damaged.go",
+      "old": "\t\tif d.Found != nil && l.digest == want || d.Found == nil && d.End != 0 && l.pos == d.End {\n\t\t\tc.ahead = &l\n\t\t\tbreak\n\t\t}",
+      "new": "\t\tif d.Found != nil && l.digest == want || d.Found == nil && d.End != 0 && l.pos == d.End {\n\t\t\tbreak\n\t\t}"
+    },
+    {
+      "name": "S16 одна позиция за кадром не принята без листа найденной записи",
+      "file": "internal/store/damaged.go",
+      "old": "\tcase d.Single:\n",
+      "new": "\tcase d.Single && false:\n"
+    },
+    {
+      "name": "S3 исключённая прежде запись снова ждёт слова",
+      "file": "internal/store/damaged.go",
+      "old": "\t\tcase prior[d.Position]:\n",
+      "new": "\t\tcase prior[d.Position] && false:\n"
+    },
+    {
+      "name": "S4 позиция целой записи в слове не мешает",
+      "file": "internal/store/damaged.go",
+      "old": "\tif len(word) > 0 {\n\t\tstray := make(",
+      "new": "\tif len(word) > 0 && false {\n\t\tstray := make("
+    },
+    {
+      "name": "S5 исключённая запись не в индексе: номер свободен",
+      "file": "internal/store/damaged.go",
+      "old": "\t\ts.indexRecord(evidence.Header{Source: d.Source, Seq: d.Seq, ReceivedAt: d.ReceivedAt.UnixNano()}, d.Position)\n",
+      "new": ""
+    },
+    {
+      "name": "S6 пакет исключённой записи не отказ",
+      "file": "internal/store/damaged.go",
+      "old": "\td, ok := s.excluded[pos]\n\tif !ok {\n\t\treturn nil\n\t}",
+      "new": "\td, ok := s.excluded[pos]\n\tif !ok || true {\n\t\treturn nil\n\t}\n\t_ = d"
+    },
+    {
+      "name": "S7 повтор исключённого номера читается как обычный",
+      "file": "internal/store/ingest.go",
+      "old": "\tif d, ok := s.excluded[res.Position]; ok {",
+      "new": "\tif d, ok := s.excluded[res.Position]; ok && false {"
+    },
+    {
+      "name": "S8 исключение не ложится в цепь",
+      "file": "internal/store/damaged.go",
+      "old": "\t\ts.appendJSONEvent(auditchain.EventExcluded, d.Source, strconv.FormatUint(d.Seq, 10), ev)\n",
+      "new": "\t\t_ = ev\n"
+    },
+    {
+      "name": "S9 подъём не берёт исключения из цепи",
+      "file": "internal/store/chain.go",
+      "old": "\t\t\tcs.excluded[ev.Position] = true\n",
+      "new": ""
+    },
+    {
+      "name": "S10 проверка без слова идёт до конца подъёма",
+      "file": "internal/store/damaged.go",
+      "old": "\topt.checkOnly = true\n",
+      "new": ""
+    },
+    {
+      "name": "S11 нечитаемая запись — не порча журнала",
+      "file": "internal/store/damaged.go",
+      "old": "\t\tif d.Found == foundUnreadable {\n\t\t\treturn append(out, evlog.ErrCorrupt)\n\t\t}",
+      "new": "\t\t_ = d"
+    },
+    {
+      "name": "S12 изменённая запись кладётся в индекс по своему заголовку",
+      "file": "internal/store/store.go",
+      "old": "\t\t\tif !intact {\n\t\t\t\t// Запись не та, что под листом, — разбирается она или нет: в\n\t\t\t\t// индекс её кладёт settleDamaged, по листу.\n\t\t\t\treturn nil\n\t\t\t}",
+      "new": "\t\t\t_ = intact"
+    },
+    {
+      "name": "S13 подъём не сверяет записи и номер с листом по позиции",
+      "file": "internal/store/damaged.go",
+      "old": "\tcase !ok || l.pos != pos:\n",
+      "new": "\tcase !ok:\n"
+    },
+    {
+      "name": "S14 сводка пакета за окно молчит об исключениях",
+      "file": "internal/proof/window.go",
+      "old": "\t\t\t\t\ts.Excluded = append(s.Excluded, seq)\n",
+      "new": "\t\t\t\t\t_, _ = s, seq\n"
+    },
+    {
+      "name": "S15 пакет с исключённой записью — ошибка сервера, а не 409",
+      "file": "internal/server/server.go",
+      "old": "\tcase errors.Is(err, store.ErrExcluded):\n\t\tcode = http.StatusConflict\n\t}",
+      "new": "\t}"
+    }
+  ]
+}
