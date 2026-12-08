@@ -1,0 +1,52 @@
+{
+  "packages": [
+    "./cmd/escollect/",
+    "./internal/collector/"
+  ],
+  "run": "^Test(OneLog|ServiceLog|OpenLog|LoadConfigsWithSeveralSources)$",
+  "note": "Шаг 3.1 (08.12, DECISIONS п. 83): журнал сборщика — один на процесс, у службы без log — escollect.log рядом с настройками, отказ — в журнал строкой как есть; log — от каталога настроек. Отказ за каталог журнала, открытый всем (winacl.Check), и сама служба — только под Windows: их стерегут TestWindowsCollectorLogClosedToOthers и сборка в CI.",
+  "mutations": [
+    {
+      "name": "C1 разные журналы у источников принимаются",
+      "file": "cmd/escollect/main.go",
+      "old": "\t\tif cfg.Log != cfgs[0].Log {",
+      "new": "\t\tif cfg.Log != cfgs[0].Log && false {"
+    },
+    {
+      "name": "C2 сборщик руками без log пишет в файл рядом с настройками",
+      "file": "cmd/escollect/main.go",
+      "old": "\tif configured != \"\" || !service {",
+      "new": "\tif configured != \"\" {"
+    },
+    {
+      "name": "C3 у службы log не берётся",
+      "file": "cmd/escollect/main.go",
+      "old": "\tif configured != \"\" || !service {",
+      "new": "\tif !service {"
+    },
+    {
+      "name": "C4 каталог журнала не создаётся",
+      "file": "cmd/escollect/main.go",
+      "old": "\tif err := winacl.MkdirAll(filepath.Dir(path), 0o750); err != nil {\n\t\treturn nil, err\n\t}\n",
+      "new": ""
+    },
+    {
+      "name": "C5 отказу некуда записаться строкой как есть",
+      "file": "cmd/escollect/main.go",
+      "old": "\tfileLog, logFile = slog.New(slog.NewTextHandler(f, nil)), f",
+      "new": "\tfileLog = slog.New(slog.NewTextHandler(f, nil))"
+    },
+    {
+      "name": "C6 журнал дописывается не в конец, а поверх",
+      "file": "cmd/escollect/main.go",
+      "old": "os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)",
+      "new": "os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o640)"
+    },
+    {
+      "name": "C7 log не от каталога настроек",
+      "file": "internal/collector/collector.go",
+      "old": "&c.SpoolDir, &c.File, &c.Glob, &c.Log}",
+      "new": "&c.SpoolDir, &c.File, &c.Glob}"
+    }
+  ]
+}

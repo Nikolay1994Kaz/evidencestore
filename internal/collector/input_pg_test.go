@@ -76,6 +76,12 @@ func TestLoadConfigsWithSeveralSources(t *testing.T) {
 	if err != nil || len(one) != 1 || one[0].File != filepath.Join(dir, "app.log") {
 		t.Fatalf("%v %+v", err, one)
 	}
+	// Журнал сборщика (шаг 3.1) — от каталога настроек, наверху — общий.
+	logged, err := LoadConfigs(write(`{"server": "https://store:8443", "ca": "ca.crt", "store_key": "` + anyKey + `", "log": "log/escollect.log",
+		"sources": [{"cert": "a.crt", "key": "a.key", "spool_dir": "spool-a", "file": "/a.log"}, {"cert": "b.crt", "key": "b.key", "spool_dir": "spool-b", "file": "/b.log"}]}`))
+	if err != nil || len(logged) != 2 || logged[0].Log != filepath.Join(dir, "log", "escollect.log") || logged[1].Log != logged[0].Log {
+		t.Fatalf("log: %v %+v", err, logged)
+	}
 	for name, body := range map[string]string{
 		"общий spool_dir": `{"server": "https://s", "ca": "ca", "store_key": "` + anyKey + `", "cert": "c", "key": "k", "spool_dir": "one",
 			"sources": [{"file": "/a.log"}, {"file": "/b.log"}]}`,

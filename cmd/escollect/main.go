@@ -43,7 +43,15 @@ func main() {
 		fmt.Println(version.String("escollect"))
 		return
 	}
+	service, err := isService()
+	fail(err)
+	asService = service
 	cfgs, err := collector.LoadConfigs(*path)
+	if err != nil && service {
+		// Служба без настроек пишет отказ в журнал по умолчанию: её stderr
+		// не видит никто.
+		openLog(serviceLog(service, "", *path))
+	}
 	fail(err)
 	many := len(cfgs) > 1
 	if *setup {
@@ -75,10 +83,19 @@ func main() {
 		}
 		return
 	}
-	// Под Windows настройки и каталог с ними, открытые всем, — отказ (P-430):
-	// сборщик работает от SYSTEM.
+	logPath, err := oneLog(cfgs)
+	if err != nil && service {
+		openLog(serviceLog(service, "", *path))
+	}
+	fail(err)
+	log, err := openLog(serviceLog(service, logPath, *path))
+	fail(err)
+	// Под Windows настройки и каталог с ними, открытые всем, — отказ (P-430);
+	// после журнала — чтобы отказ службы было где прочесть.
 	fail(winacl.CheckConfig(*path))
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if service && *once {
+		fail(errors.New("-once is for a run by hand, not for a service"))
+	}
 	var cs []*collector.Collector
 	closeAll := func() {
 		for _, c := range cs {
@@ -107,9 +124,9 @@ func main() {
 			fail(err)
 		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if *once {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
 		for _, c := range cs {
 			failClosing(c.Bootstrap(ctx))
 			n, err := c.ReadAll(ctx)
@@ -123,30 +140,46 @@ func main() {
 		closeAll()
 		return
 	}
-	// Страница показателей — одна на процесс.
+	run := func(ctx context.Context) error {
+		err := runAll(ctx, cfgs, cs, log)
+		closeAll()
+		return err
+	}
+	if service {
+		log.Info("escollect runs as a Windows service", "config", *path, "sources", len(cs), "version", version.String("escollect"))
+		fail(runService(run))
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fail(run(ctx))
+}
+
+// runAll ведёт сборщики cs, пока ctx не отменят: страница показателей (одна
+// на процесс) и по сборщику на источник. Источники независимы: один
+// остановился (хранилище отказало его установке, его буфер сломался) —
+// остальные работают, а о молчащем скажет и хранилище (expect_contact).
+// Ошибка — если остановился хоть один.
+func runAll(ctx context.Context, cfgs []*collector.Config, cs []*collector.Collector, log *slog.Logger) error {
 	listen := cfgs[0].MetricsListen
 	for _, cfg := range cfgs {
 		if cfg.MetricsListen != listen {
-			failClosing(errors.New("metrics_listen differs between sources: one process serves one page, set it once at the top of the config"))
+			return errors.New("metrics_listen differs between sources: one process serves one page, set it once at the top of the config")
 		}
 	}
 	if listen != "" {
 		ln, err := net.Listen("tcp", listen)
-		failClosing(err)
+		if err != nil {
+			return err
+		}
 		srv := &http.Server{Handler: collector.MetricsHandler(cs...), ReadHeaderTimeout: 10 * time.Second}
 		go srv.Serve(ln)
 		defer srv.Close()
 		log.Info("metrics", "listen", ln.Addr().String())
 	}
-	if !many {
-		failClosing(cs[0].Run(ctx))
-		closeAll()
-		return
+	if len(cs) == 1 {
+		return cs[0].Run(ctx)
 	}
-	// Источники независимы: один остановился (хранилище отказало его
-	// установке, его буфер сломался) — остальные работают, а о молчащем
-	// скажет и хранилище (expect_contact). Код выхода — ошибка, если
-	// остановился хоть один.
 	var wg sync.WaitGroup
 	errs := make([]error, len(cs))
 	for i, c := range cs {
@@ -159,13 +192,82 @@ func main() {
 		}()
 	}
 	wg.Wait()
-	closeAll()
-	fail(errors.Join(errs...))
+	return errors.Join(errs...)
 }
 
-func fail(err error) {
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+// oneLog — журнал процесса: у всех источников один (задают наверху).
+func oneLog(cfgs []*collector.Config) (string, error) {
+	for _, cfg := range cfgs {
+		if cfg.Log != cfgs[0].Log {
+			return "", errors.New("log differs between sources: one process writes one log, set it once at the top of the config")
+		}
 	}
+	return cfgs[0].Log, nil
+}
+
+// defaultLog — журнал службы без настройки log: рядом с файлом настроек.
+const defaultLog = "escollect.log"
+
+// serviceLog — куда писать журнал: настройка log, а у службы без неё —
+// escollect.log рядом с файлом настроек.
+func serviceLog(service bool, configured, configPath string) string {
+	if configured != "" || !service {
+		return configured
+	}
+	return filepath.Join(filepath.Dir(configPath), defaultLog)
+}
+
+// fileLog — журнал сборщика, когда он в файле: туда же — отказ, с которым
+// сборщик останавливается (fail).
+var fileLog *slog.Logger
+
+// logFile — файл этого журнала (тестам — закрыть его).
+var logFile *os.File
+
+// asService — escollect запустил диспетчер служб Windows.
+var asService bool
+
+// openLog — журнал сборщика: в файл path (дописывается) или, без него, в
+// stderr.
+func openLog(path string) (*slog.Logger, error) {
+	if path == "" {
+		return slog.New(slog.NewTextHandler(os.Stderr, nil)), nil
+	}
+	if err := winacl.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
+	if err != nil {
+		return nil, err
+	}
+	fileLog, logFile = slog.New(slog.NewTextHandler(f, nil)), f
+	// Каталог журнала, открытый всем, — отказ; запись о нём идёт в тот же
+	// журнал: у службы stderr не видит никто. Кто может класть файлы в
+	// этот каталог, тот подложит на место журнала ссылку, и служба
+	// допишет строки туда, куда он укажет.
+	if err := winacl.Check(filepath.Dir(path), "whoever can add files there can put a link in place of the log, and the service then writes where the link points"); err != nil {
+		return nil, err
+	}
+	return fileLog, nil
+}
+
+// fail — ошибка, с которой сборщик работать не может: в журнал, если он в
+// файле, а у службы без журнала — в журнал событий Windows; в stderr — и
+// выход.
+func fail(err error) {
+	if err == nil {
+		return
+	}
+	if fileLog != nil {
+		fileLog.Error("escollect stops", "err", err)
+		// И строкой как есть: в записи выше кавычки и \ экранированы, а
+		// команду из отказа (icacls) человек копирует отсюда.
+		if logFile != nil {
+			fmt.Fprintln(logFile, "error:", err)
+		}
+	} else if asService {
+		eventLogError(err)
+	}
+	fmt.Fprintln(os.Stderr, "error:", err)
+	os.Exit(1)
 }
