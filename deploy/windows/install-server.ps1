@@ -207,7 +207,7 @@ foreach ($e in $need) {
     $p = Program $e
     if ($p) { $copy[$e] = $p }
     elseif ($e -eq "escollect" -and -not $source -and (Test-Path (Join-Path $Programs "escollect.exe"))) { Say "no escollect in $Bin; the installed one stays" }
-    else { throw "no $e.exe (or $e-windows-amd64.exe) in $Bin: -Bin names the folder with the programs" }
+    else { throw "no $e.exe (or $e-windows-amd64.exe) in ${Bin}: -Bin names the folder with the programs" }
 }
 
 # Службы прежней установки держат свои программы открытыми.

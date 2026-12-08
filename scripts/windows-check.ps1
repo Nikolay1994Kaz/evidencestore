@@ -78,8 +78,7 @@ function Dump {
     }
     $up = Join-Path $work "upstream.log"
     if (Test-Path $up) { Write-Host "==== upstream"; Get-Content -Encoding UTF8 $up | ForEach-Object { Write-Host "  $_" } }
-    Write-Host "==== the model's job"
-    Receive-Job $upstream -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $_" }
+    if (Test-Path $modelErr) { Write-Host "==== the model's errors"; Get-Content $modelErr | ForEach-Object { Write-Host "  $_" } }
 }
 
 # УЦ проверки, сертификат сервера (localhost, 127.0.0.1) и сборщика — ECDSA
@@ -129,28 +128,32 @@ $storeKey = [Convert]::ToBase64String([byte[]]::new(32))
 & tar.exe -czf (Join-Path $work "llm-gate.tgz") -C (Join-Path $work "bundle") "llm-gate"
 Check ($LASTEXITCODE -eq 0) "the collector bundle llm-gate.tgz"
 
-# Модель — HttpListener на 127.0.0.1:18080: отвечает как Chat Completions и
-# пишет, что к ней пришло.
+# Модель — HttpListener на 127.0.0.1:18080 в своём процессе (его можно
+# остановить сразу, а задание ждало бы, пока выйдет из GetContext): отвечает
+# как Chat Completions и пишет, что к ней пришло.
 $upstreamLog = Join-Path $work "upstream.log"
-$upstream = Start-Job -ArgumentList $upstreamLog -ScriptBlock {
-    param($log)
-    $l = [System.Net.HttpListener]::new()
-    $l.Prefixes.Add("http://127.0.0.1:18080/")
-    $l.Start()
-    while ($true) {
-        $ctx = $l.GetContext()
-        $req = $ctx.Request
-        $body = [IO.StreamReader]::new($req.InputStream, [Text.Encoding]::UTF8).ReadToEnd()
-        $lines = @("$($req.HttpMethod) $($req.Url.AbsolutePath)") + @($req.Headers.AllKeys | ForEach-Object { "${_}: $($req.Headers[$_])" }) + @($body, "")
-        Add-Content -Path $log -Value $lines -Encoding utf8
-        $answer = '{"id":"chatcmpl-check","object":"chat.completion","created":1,"model":"gpt-check","choices":[{"index":0,"message":{"role":"assistant","content":"hello from the check"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}'
-        $bytes = [Text.Encoding]::UTF8.GetBytes($answer)
-        $ctx.Response.ContentType = "application/json"
-        $ctx.Response.ContentLength64 = $bytes.Length
-        $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
-        $ctx.Response.Close()
-    }
+$modelScript = Join-Path $work "model.ps1"
+[IO.File]::WriteAllText($modelScript, @'
+param($log)
+$l = [System.Net.HttpListener]::new()
+$l.Prefixes.Add("http://127.0.0.1:18080/")
+$l.Start()
+while ($true) {
+    $ctx = $l.GetContext()
+    $req = $ctx.Request
+    $body = [IO.StreamReader]::new($req.InputStream, [Text.Encoding]::UTF8).ReadToEnd()
+    $lines = @("$($req.HttpMethod) $($req.Url.AbsolutePath)") + @($req.Headers.AllKeys | ForEach-Object { "${_}: $($req.Headers[$_])" }) + @($body, "")
+    Add-Content -Path $log -Value $lines -Encoding utf8
+    $answer = '{"id":"chatcmpl-check","object":"chat.completion","created":1,"model":"gpt-check","choices":[{"index":0,"message":{"role":"assistant","content":"hello from the check"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}'
+    $bytes = [Text.Encoding]::UTF8.GetBytes($answer)
+    $ctx.Response.ContentType = "application/json"
+    $ctx.Response.ContentLength64 = $bytes.Length
+    $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+    $ctx.Response.Close()
 }
+'@)
+$modelErr = Join-Path $work "model.err"
+$model = Start-Process pwsh -ArgumentList @("-NoProfile", "-File", $modelScript, $upstreamLog) -PassThru -NoNewWindow -RedirectStandardError $modelErr
 
 try {
     # 1. Первая установка — под Windows PowerShell 5.1, без сборщика.
@@ -277,8 +280,7 @@ try {
     Dump
     throw
 } finally {
-    Stop-Job $upstream -ErrorAction SilentlyContinue
-    Remove-Job -Force $upstream -ErrorAction SilentlyContinue
+    Stop-Process -Id $model.Id -Force -ErrorAction SilentlyContinue
 }
 Write-Host "windows-check: all checks passed"
 exit 0
