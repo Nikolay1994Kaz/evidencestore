@@ -113,6 +113,30 @@ function Ours {
         } | ForEach-Object { $_.Name })
 }
 
+# Owned — путь (если есть) — настоящая папка или файл, а не ссылка, и
+# владелец его — SYSTEM, администраторы, TrustedInstaller, служба (NT
+# SERVICE\*), член группы администраторов или тот, кто ставит. Папку данных
+# мог заранее создать рядовой пользователь (группа Users создаёт папки в
+# ProgramData): владелец меняет права и после /inheritance:r и подменил бы
+# настройки, список сотрудников и сертификат служб (P-653). Ссылка вместо
+# папки увела бы ключ и квитанции туда, куда ей велели.
+$trusted = @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+    [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+try { $trusted += @(Get-LocalGroupMember -SID "S-1-5-32-544" -ErrorAction Stop | ForEach-Object { $_.SID.Value }) } catch { }
+function Owned([string] $path) {
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    $item = Get-Item -LiteralPath $path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "$path is a link (a junction or a symbolic link), not a folder or a file: remove it, after you check where it leads and who made it, and run again"
+    }
+    $owner = (Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($trusted -notcontains $owner -and $owner -notlike "S-1-5-80-*") {
+        $name = $owner
+        try { $name = (New-Object Security.Principal.SecurityIdentifier $owner).Translate([Security.Principal.NTAccount]).Value } catch { }
+        throw "$path belongs to $name, not to SYSTEM or the administrators: its owner can change its permissions and read or replace what the services keep there. Check who made it and why; if it is yours to keep, take it over (takeown /F `"$path`" /A /R /D Y) and run again"
+    }
+}
+
 function Stop-Ours([string[]] $names) {
     foreach ($name in $names) {
         if ((Get-Service -Name $name).Status -ne "Stopped") {
@@ -210,6 +234,15 @@ foreach ($e in $need) {
     else { throw "no $e.exe (or $e-windows-amd64.exe) in ${Bin}: -Bin names the folder with the programs" }
 }
 
+# До любой записи: папка данных и всё, что установщик в ней тронет, — свои.
+$ours = @($Data, $gateDir, "$gateDir\keys", "$gateDir\receipts", "$gateDir\log", $viewDir, "$viewDir\log", $tlsDir,
+    (Join-Path $tlsDir "tls.crt"), (Join-Path $tlsDir "tls.key"), $users, $key, (Join-Path $gateDir "gate.json"), (Join-Path $viewDir "view.json"))
+if ($source) {
+    $ours += @((Join-Path $Data "escollect"), (Join-Path $Data "escollect\$source"), (Join-Path $Data "escollect\$source\spool"),
+        (Join-Path $Data "escollect\$source\log"), (Join-Path $Data "escollect\$source\collector.json"))
+}
+foreach ($p in $ours) { Owned $p }
+
 # Службы прежней установки держат свои программы открытыми.
 Stop-Ours $have
 
@@ -220,6 +253,9 @@ $esgate = Join-Path $Programs "esgate.exe"
 
 Say "data in $Data, closed to all but SYSTEM and the administrators"
 $null = New-Item -ItemType Directory -Force $Data
+# Владелец — администраторы: и следующий запуск другим администратором
+# узнает папку своей (Owned).
+$null = Run "icacls.exe" @($Data, "/setowner", "*S-1-5-32-544")
 $null = Run "icacls.exe" @($Data, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
 foreach ($d in @("$gateDir\keys", "$gateDir\receipts", "$gateDir\log", "$viewDir\log", $tlsDir)) {
     $null = New-Item -ItemType Directory -Force $d

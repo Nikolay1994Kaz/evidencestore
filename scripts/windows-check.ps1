@@ -157,6 +157,24 @@ $modelErr = Join-Path $work "model.err"
 $model = Start-Process pwsh -ArgumentList @("-NoProfile", "-File", $modelScript, $upstreamLog) -PassThru -NoNewWindow -RedirectStandardError $modelErr
 
 try {
+    # 0. Папку данных заранее создал не администратор (P-653): установщик
+    # отказывает, ничего в ней не трогая. Вместо рядового пользователя —
+    # NETWORK SERVICE: заводить учётные записи проверка не будет. Ссылка на
+    # месте папки — тоже отказ.
+    $null = New-Item -ItemType Directory -Force $data
+    $null = & icacls.exe $data /setowner "*S-1-5-20"
+    $r = Script "powershell.exe" $install @("-TlsCert", (Join-Path $work "server.crt"), "-TlsKey", (Join-Path $work "server.key"), "-Bin", $Bin)
+    $owner = (Get-Acl -LiteralPath $data).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    Check ($r.Code -ne 0 -and $r.Text -match "belongs to" -and $owner -eq "S-1-5-20" -and -not (Get-ChildItem -Force $data)) "a data folder another account owns is refused and left as it was"
+    Remove-Item -Recurse -Force $data
+    $elsewhere = Join-Path $work "elsewhere"
+    $null = New-Item -ItemType Directory $elsewhere
+    $null = New-Item -ItemType Junction -Path $data -Target $elsewhere
+    $r = Script "powershell.exe" $install @("-TlsCert", (Join-Path $work "server.crt"), "-TlsKey", (Join-Path $work "server.key"), "-Bin", $Bin)
+    Check ($r.Code -ne 0 -and $r.Text -match "is a link" -and -not (Get-ChildItem -Force $elsewhere)) "a link in place of the data folder is refused, nothing written where it leads"
+    (Get-Item -LiteralPath $data -Force).Delete()
+    Check (-not (Get-Service -Name "esgate" -ErrorAction SilentlyContinue)) "no service is left by the refused runs"
+
     # 1. Первая установка — под Windows PowerShell 5.1, без сборщика.
     $r = Script "powershell.exe" $install @("-TlsCert", (Join-Path $work "server.crt"), "-TlsKey", (Join-Path $work "server.key"), "-Bin", $Bin, "-Manager", "director")
     Check ($r.Code -eq 0) "install-server.ps1 under Windows PowerShell 5.1 exits with 0"
