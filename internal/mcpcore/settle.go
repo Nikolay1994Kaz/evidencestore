@@ -15,6 +15,7 @@ import (
 	"maps"
 	"runtime/debug"
 	"slices"
+	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 )
@@ -56,6 +57,83 @@ func (c *Core) Settle(ctx context.Context) (int, error) {
 	}
 	defer unlock()
 	return c.settle(context.WithoutCancel(ctx))
+}
+
+// LatestSettled — последние n действий агента (Latest) для чтения actions.
+// Намерение без исхода среди них — действие идёт или оборвалось; под замком
+// действий агента идущих нет, и оборванные выясняются у системы, а список
+// читается снова (P-644). Без этого агент, которому велено не повторять
+// действие с неизвестным исходом, ждал исхода, а сервер — следующего
+// действия агента. Замок занят дольше readLockWait — действие агента идёт:
+// список как есть, выяснит оно или следующее.
+func (c *Core) LatestSettled(ctx context.Context, n int) ([]Entry, error) {
+	list, err := c.Latest(n)
+	if err != nil || !c.cutIn(list) {
+		return list, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	unlock, err := c.lockFor(ctx, readLockWait)
+	if err != nil {
+		return list, nil
+	}
+	defer unlock()
+	done, err := c.settle(context.WithoutCancel(ctx))
+	if err != nil {
+		c.log.Warn("the outcomes of actions cut off in the middle could not be settled for the list of actions: they are shown pending, and the next action tries again",
+			"err", err)
+	}
+	if done == 0 {
+		return list, nil
+	}
+	return c.Latest(n)
+}
+
+// cutIn — среди квитанций list есть намерение действия без исхода.
+func (c *Core) cutIn(list []Entry) bool {
+	tools := c.adapter.Info().ActionTools
+	for _, e := range list {
+		if (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool) {
+			return true
+		}
+	}
+	return false
+}
+
+// readLockWait — сколько чтение actions ждёт замок действий агента, чтобы
+// выяснить оборванные (в тестах — меньше).
+var readLockWait = 2 * time.Second
+
+// CutOff — имена агентов шлюза, у которых в текущем файле квитанций есть
+// намерение действия без исхода, по порядку имён: оборванное — или идущее
+// у другого сервера под тем же ключом (выяснение всё равно ждёт замок
+// агента). Запуск в сетевом режиме выясняет их все, а не только agents
+// конфига: людей из списка сотрудников там нет (P-644).
+func (c *Core) CutOff() ([]string, error) {
+	tools := c.adapter.Info().ActionTools
+	type key struct{ agent, action string }
+	open, ended := map[key]bool{}, map[key]bool{}
+	if _, err := c.scan(func(e Entry) {
+		k := key{e.Agent, e.ActionID}
+		switch {
+		case e.Step == alert.StepOutcome:
+			delete(open, k)
+			ended[k] = true
+		case (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool) && !ended[k]:
+			open[k] = true
+		}
+	}); err != nil {
+		return nil, err
+	}
+	var names []string
+	for k := range open {
+		if !slices.Contains(names, k.agent) {
+			names = append(names, k.agent)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 // settle — Settle под взятым замком. Без ошибок — выяснять больше нечего до

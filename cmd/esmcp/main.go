@@ -57,6 +57,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -553,7 +554,7 @@ func main() {
 	} else {
 		// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или
 		// упал посреди действия), — их исходы у базы (P-621): в фоне.
-		settleAtStart(startAgents(cfg, first), func(name string) (*mcpcore.Core, func()) {
+		settleAtStart(startAgents(cfg, first), cutOff(cfg, func() *mcpcore.Core { return server(first).Core() }), func(name string) (*mcpcore.Core, func()) {
 			s := server(name)
 			return s.Core(), s.Close
 		}, log)
@@ -611,7 +612,7 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
 	default:
 		// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или
 		// упал посреди действия), — их исходы у 1С (P-604): в фоне.
-		settleAtStart(startAgents(cfg, first), func(name string) (*mcpcore.Core, func()) {
+		settleAtStart(startAgents(cfg, first), cutOff(cfg, func() *mcpcore.Core { return server(first).Core() }), func(name string) (*mcpcore.Core, func()) {
 			s := server(name)
 			return s.Core(), s.Close
 		}, log)
@@ -635,8 +636,7 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
 }
 
 // startAgents — агенты этого запуска: по stdio — один (first); в сетевом
-// режиме — все из agents. Оборванные действия людей из списка сотрудников
-// выяснит их первое действие.
+// режиме — все из agents (людей из списка сотрудников добавит cutOff).
 func startAgents(cfg *Config, first string) []string {
 	if cfg.Listen == "" {
 		return []string{first}
@@ -648,33 +648,73 @@ func startAgents(cfg *Config, first string) []string {
 	return names
 }
 
-// settleAtStart — в фоне: исходы действий агентов names, оборвавшихся без
-// квитанции исхода (mcpcore.Core.Settle; P-604, P-621). Запуск их не ждёт:
-// клиент MCP ждёт ответа на initialize, а выяснение у системы может идти до
-// её срока ответа на каждое действие; замок действий агента и так ставит его
-// перед первым действием агента. У каждого агента — свой экземпляр сервера
-// (core; done закрывает его соединение): работающий держит свою память
-// сеанса, а выяснение идёт рядом с его вызовами. Не вышло — выяснит первое
-// действие агента.
-func settleAtStart(names []string, core func(agent string) (*mcpcore.Core, func()), log *slog.Logger) {
-	for _, name := range names {
-		go func() {
-			// Паника здесь не роняет запуск: оборванные выяснит первое
-			// действие агента (P-630).
-			defer func() {
-				if p := recover(); p != nil {
-					log.Error("the outcomes of actions cut off without their outcome receipt are not settled at start: a failure inside the server",
-						"agent", name, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+// cutOff — в сетевом режиме: имена с оборванными действиями в текущем файле
+// квитанций (mcpcore.Core.CutOff), чтобы запуск выяснил и действия людей из
+// списка сотрудников, а не только agents конфига: человек, которому велено
+// не повторять действие с неизвестным исходом, иначе ждал бы исхода, а
+// сервер — его следующего действия (P-644). По stdio агент один — nil.
+func cutOff(cfg *Config, core func() *mcpcore.Core) func() ([]string, error) {
+	if cfg.Listen == "" {
+		return nil
+	}
+	return func() ([]string, error) { return core().CutOff() }
+}
+
+// settleAtStart — в фоне: исходы действий агентов names и тех, кого назовёт
+// more (cutOff; может быть nil), оборвавшихся без квитанции исхода
+// (mcpcore.Core.Settle; P-604, P-621, P-644). Запуск их не ждёт: клиент MCP
+// ждёт ответа на initialize, а чтение файла квитанций и выяснение у системы
+// может идти до её срока ответа на каждое действие; замок действий агента и
+// так ставит его перед первым действием агента. У каждого агента — свой
+// экземпляр сервера (core; done закрывает его соединение): работающий держит
+// свою память сеанса, а выяснение идёт рядом с его вызовами. Не вышло —
+// выяснит первое действие агента или его actions.
+func settleAtStart(names []string, more func() ([]string, error), core func(agent string) (*mcpcore.Core, func()), log *slog.Logger) {
+	go func() {
+		if more != nil {
+			names = slices.Clone(names)
+			extra, err := listCutOff(more, log)
+			if err != nil {
+				log.Warn("the receipts file could not be read for the actions cut off without their outcome receipt: the agents of the config are settled at start, the others at their first action or actions",
+					"err", err)
+			}
+			for _, n := range extra {
+				if !slices.Contains(names, n) {
+					names = append(names, n)
+				}
+			}
+		}
+		for _, name := range names {
+			go func() {
+				// Паника здесь не роняет запуск: оборванные выяснит первое
+				// действие агента (P-630).
+				defer func() {
+					if p := recover(); p != nil {
+						log.Error("the outcomes of actions cut off without their outcome receipt are not settled at start: a failure inside the server",
+							"agent", name, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+					}
+				}()
+				c, done := core(name)
+				defer done()
+				if _, err := c.Settle(context.Background()); err != nil {
+					log.Warn("the outcomes of actions cut off without their outcome receipt are not settled at start: the first action of the agent settles them",
+						"agent", name, "err", err)
 				}
 			}()
-			c, done := core(name)
-			defer done()
-			if _, err := c.Settle(context.Background()); err != nil {
-				log.Warn("the outcomes of actions cut off without their outcome receipt are not settled at start: the first action of the agent settles them",
-					"agent", name, "err", err)
-			}
-		}()
-	}
+		}
+	}()
+}
+
+// listCutOff — more(), а паника в нём — ошибка: запуск она не роняет.
+func listCutOff(more func() ([]string, error), log *slog.Logger) (names []string, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Error("a failure inside the server while the receipts file was read for the actions cut off without their outcome receipt",
+				"panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+			names, err = nil, fmt.Errorf("a failure inside the server: %v", p)
+		}
+	}()
+	return more()
 }
 
 // stopSignals — сигналы остановки сервера: SIGTERM и Ctrl+C.

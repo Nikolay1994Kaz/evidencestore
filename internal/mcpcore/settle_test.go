@@ -446,3 +446,129 @@ func TestRowsUnknownCountsAsTheWorstCase(t *testing.T) {
 		}
 	}
 }
+
+// TestActionsSettleACutOffAction — список actions с намерением без исхода:
+// под свободным замком агента оборванное выясняется у системы, и список уже
+// с исходом settled (P-644: агент, которому велено не повторять действие с
+// неизвестным исходом, ждал исхода, а сервер — его следующего действия).
+// Второй список систему не спрашивает: спрашивать не о чем.
+func TestActionsSettleACutOffAction(t *testing.T) {
+	a, c, path := fateCore(t, nil)
+	cutIntent(t, c, "a-1", "execute", alert.StepIntent)
+	a.set("a-1", "failed")
+	for range 2 {
+		list, err := c.LatestSettled(context.Background(), 10)
+		if err != nil || len(list) != 1 || list[0].Step != alert.StepOutcome || list[0].Outcome != "failed" {
+			t.Fatalf("the list: %+v %v", list, err)
+		}
+		var b map[string]any
+		json.Unmarshal(list[0].Body, &b)
+		if b["settled"] != Settled {
+			t.Fatalf("the listed outcome: %v", b)
+		}
+	}
+	if q := a.questions(); !slices.Equal(q, []string{"a-1"}) {
+		t.Fatalf("asked about %v", q)
+	}
+	if got := steps(t, path); !slices.Equal(got, []string{"intent a-1", "outcome a-1 failed"}) {
+		t.Fatalf("receipts:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// TestActionsDoNotWaitForARunningAction — замок агента держит идущее
+// действие (здесь — другой экземпляр того же агента): список не ждёт его
+// дольше readLockWait и отдаёт намерение как есть, систему не спрашивая.
+// Список без намерений без исхода замка не ждёт вовсе.
+func TestActionsDoNotWaitForARunningAction(t *testing.T) {
+	defer func(w time.Duration) { readLockWait = w }(readLockWait)
+	readLockWait = 200 * time.Millisecond
+	a, c, _ := fateCore(t, nil)
+	cutIntent(t, c, "a-1", "execute", alert.StepIntent)
+	a.set("a-1", "failed")
+	unlock, err := New(Config{}, &fakeAdapter{settings: a.settings}).ActionLock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	list, err := c.LatestSettled(context.Background(), 10)
+	if d := time.Since(start); err != nil || d > 2*time.Second || len(list) != 1 || list[0].Step != alert.StepIntent {
+		t.Fatalf("the list after %s: %+v %v", d, list, err)
+	}
+	if q := a.questions(); len(q) != 0 {
+		t.Fatalf("asked about %v while the action ran", q)
+	}
+	unlock()
+	if err := c.Keep(&sqlBody{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"}}); err != nil {
+		t.Fatal(err)
+	}
+	readLockWait = 3 * time.Second
+	unlock, err = New(Config{}, &fakeAdapter{settings: a.settings}).ActionLock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	start = time.Now()
+	if list, err := c.LatestSettled(context.Background(), 10); err != nil || time.Since(start) > 2*time.Second || len(list) != 1 || list[0].Outcome != "committed" {
+		t.Fatalf("the list after %s: %+v %v", time.Since(start), list, err)
+	}
+}
+
+// TestActionsShowPendingWhenTheSystemIsSilent — система не ответила: список
+// с намерением как есть, без ошибки агенту, WARN в журнал сервера; ответила
+// потом — следующий список уже с исходом.
+func TestActionsShowPendingWhenTheSystemIsSilent(t *testing.T) {
+	var logs bytes.Buffer
+	a, c, _ := fateCore(t, slog.New(slog.NewTextHandler(&logs, nil)))
+	cutIntent(t, c, "a-1", "execute", alert.StepIntent)
+	list, err := c.LatestSettled(context.Background(), 10)
+	if err != nil || len(list) != 1 || list[0].Step != alert.StepIntent {
+		t.Fatalf("the list: %+v %v", list, err)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "the system did not answer") {
+		t.Fatalf("the server's log: %s", logs.String())
+	}
+	a.set("a-1", "committed")
+	if list, err := c.LatestSettled(context.Background(), 10); err != nil || len(list) != 1 || list[0].Outcome != "committed" {
+		t.Fatalf("the list: %+v %v", list, err)
+	}
+}
+
+// TestCutOffNamesEveryAgentWithAnOpenIntent — имена агентов шлюза с
+// намерением действия без исхода в файле квитанций (P-644): действие с
+// исходом, копия намерения после исхода, вызов-не-действие и квитанции
+// другого шлюза имени не дают; откат (undo) — действие.
+func TestCutOffNamesEveryAgentWithAnOpenIntent(t *testing.T) {
+	a, c, path := fateCore(t, nil)
+	as := func(agent string) *Core {
+		s := a.settings
+		s.Agent = agent
+		return New(Config{}, &fakeAdapter{settings: s})
+	}
+	cutIntent(t, as("petrov"), "a-1", "execute", alert.StepIntent)
+	cutIntent(t, c, "a-2", "execute", alert.StepIntent)
+	cutIntent(t, as("ivanov"), "a-3", "execute", alert.StepIntent)
+	if err := as("ivanov").Keep(&sqlBody{Action: gateway.Action{ActionID: "a-3", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "ivanov", Tool: "execute", Outcome: "failed"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Копия намерения после исхода — не обрыв (P-351).
+	data, _ := os.ReadFile(path)
+	lines := bytes.SplitAfter(data, []byte("\n"))
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Write(lines[2])
+	f.Close()
+	cutIntent(t, as("sidorov"), "a-4", "undo_apply", alert.StepUndo)
+	cutIntent(t, as("kuznetsov"), "a-5", "query", alert.StepIntent)
+	s := a.settings
+	s.Agent, s.Receipts.Gateway = "smirnov", "another-gateway"
+	cutIntent(t, New(Config{}, &fakeAdapter{settings: s}), "a-6", "execute", alert.StepIntent)
+	names, err := c.CutOff()
+	if err != nil || !slices.Equal(names, []string{"petrov", "sidorov", "support-bot"}) {
+		t.Fatalf("cut off: %v %v", names, err)
+	}
+	if names, err := New(Config{}, &fakeAdapter{settings: Settings{Agent: "x"}}).CutOff(); err != nil || len(names) != 0 {
+		t.Fatalf("without a receipts file: %v %v", names, err)
+	}
+}

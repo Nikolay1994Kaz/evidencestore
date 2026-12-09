@@ -128,8 +128,8 @@
   {
    "name": "B20 квитанции другого агента — свои",
    "file": "internal/mcpcore/receipts.go",
-   "old": "\t\t\t\tif e, ok := c.Own(line); ok && e.Agent == st.Agent {",
-   "new": "\t\t\t\tif e, ok := c.Own(line); ok {"
+   "old": "\t\tif e.Agent == agent {\n\t\t\teach(e)\n\t\t}",
+   "new": "\t\tif e.Agent == agent || true {\n\t\t\teach(e)\n\t\t}"
   },
   {
    "name": "B21 список действий держит все действия файла",

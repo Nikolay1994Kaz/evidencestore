@@ -6,8 +6,8 @@
   "./internal/mcp1c/",
   "./cmd/esmcp/"
  ],
- "run": "^Test(Settle|CutOff|APanic|RowsUnknown|CoreContract|StartAgents|ALateOutcome)",
- "note": "Исходы действий, оборвавшихся без квитанции исхода (DECISIONS п. 78; P-604, P-621): обход намерений агента в ядре (mcpcore.Settle), отметка settled и её снятие паникой и незаписанной квитанцией, откат — тоже действие, вызовы-не-действия не спрашиваются, исход только committed/failed того же действия; rows_unknown в счёте окна худшим случаем; у PostgreSQL (Fate) — номер транзакции только при той же базе (запуск, линия времени, запуск в намерении), идущая транзакция не исход, чужая база не спрашивается, вопрос — со своими настройками сервера; договор ядра — случай действия без квитанции исхода; при запуске esmcp — в фоне, у каждого агента запуска; исход, который система не скажет и потом (ErrCannotTell: база перезапускалась, другая линия времени, транзакции не знает, в намерении нет запуска базы или номер не число), — WARN, не ошибка, и перед действиями о нём не спрашивают; номер, которого база ещё не давала, — ответ базы «in the future» (22023), а не граница снимка: идущая транзакция — «спросить снова», не «не скажет»; копия намерения после исхода — не оборванное действие; система не ответила — об остальных в этот раз не спрашивают; паника в Fate и в фоновом выяснении — не падение; покрыто ли окно — по времени записи квитанции, копия старой строки не по порядку окна не покрывает.",
+ "run": "^Test(Settle|CutOff|APanic|RowsUnknown|CoreContract|StartAgents|ALateOutcome|Actions)",
+ "note": "Исходы действий, оборвавшихся без квитанции исхода (DECISIONS п. 78; P-604, P-621): обход намерений агента в ядре (mcpcore.Settle), отметка settled и её снятие паникой и незаписанной квитанцией, откат — тоже действие, вызовы-не-действия не спрашиваются, исход только committed/failed того же действия; rows_unknown в счёте окна худшим случаем; у PostgreSQL (Fate) — номер транзакции только при той же базе (запуск, линия времени, запуск в намерении), идущая транзакция не исход, чужая база не спрашивается, вопрос — со своими настройками сервера; договор ядра — случай действия без квитанции исхода; при запуске esmcp — в фоне, у каждого агента запуска; исход, который система не скажет и потом (ErrCannotTell: база перезапускалась, другая линия времени, транзакции не знает, в намерении нет запуска базы или номер не число), — WARN, не ошибка, и перед действиями о нём не спрашивают; номер, которого база ещё не давала, — ответ базы «in the future» (22023), а не граница снимка: идущая транзакция — «спросить снова», не «не скажет»; копия намерения после исхода — не оборванное действие; система не ответила — об остальных в этот раз не спрашивают; паника в Fate и в фоновом выяснении — не падение; покрыто ли окно — по времени записи квитанции, копия старой строки не по порядку окна не покрывает. P-644 (08.12): actions выясняет оборванные среди последних действий под свободным замком (занятый — не дольше readLockWait, список как есть; система молчит — список как есть) и показывает выясненное; запуск в сетевом режиме выясняет и всех, чьи действия оборваны в файле квитанций (CutOff: действие с исходом, копия намерения после исхода, вызов-не-действие и другой шлюз имени не дают; паника при чтении файла — не падение).",
  "mutations": [
   {
    "name": "S1 паника не снимает отметку settled — оборванное посреди действие не выясняется",
@@ -82,10 +82,10 @@
    "new": "\tif rc.XID == \"\" || !slices.ContainsFunc(e.Refs, func(r gateway.Ref) bool { return r.Subject == rc.XID }) {"
   },
   {
-   "name": "S13 запуск ждёт выяснения исходов (initialize ждёт fence и базу)",
+   "name": "S13 запуск ждёт чтения файла квитанций (initialize ждёт, P-641)",
    "file": "cmd/esmcp/main.go",
-   "old": "\t\tgo func() {\n\t\t\t// Паника здесь не роняет запуск",
-   "new": "\t\tfunc() {\n\t\t\t// Паника здесь не роняет запуск"
+   "old": "\tgo func() {\n\t\tif more != nil {",
+   "new": "\tfunc() {\n\t\tif more != nil {"
   },
   {
    "name": "S14 PostgreSQL: намерение без запуска базы — выясняется по одному номеру",
@@ -168,8 +168,8 @@
   {
    "name": "S27 паника в фоновом выяснении при запуске роняет esmcp (P-630)",
    "file": "cmd/esmcp/main.go",
-   "old": "\t\t\t\tif p := recover(); p != nil {\n\t\t\t\t\tlog.Error(\"the outcomes of actions cut off without",
-   "new": "\t\t\t\tif p := any(nil); p != nil {\n\t\t\t\t\tlog.Error(\"the outcomes of actions cut off without"
+   "old": "\t\t\t\t\tif p := recover(); p != nil {\n\t\t\t\t\t\tlog.Error(\"the outcomes of actions cut off without",
+   "new": "\t\t\t\t\tif p := any(nil); p != nil {\n\t\t\t\t\t\tlog.Error(\"the outcomes of actions cut off without"
   },
   {
    "name": "S28 покрыто ли окно — по времени действия, а не записи квитанции: поздний исход обрывает чтение хвоста (P-627)",
@@ -182,6 +182,90 @@
    "file": "internal/mcpcore/ledger.go",
    "old": "\t\tif !written.IsZero() && !written.Before(newest) {",
    "new": "\t\tif !written.IsZero() && !written.Before(newest.Add(-1e6*time.Hour)) {"
+  },
+  {
+   "name": "S30 actions не выясняет оборванные (P-644)",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\tif err != nil || !c.cutIn(list) {\n\t\treturn list, err\n\t}",
+   "new": "\tif err != nil || !c.cutIn(list) || true {\n\t\treturn list, err\n\t}"
+  },
+  {
+   "name": "S31 actions после выяснения отдаёт прежний список с pending",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\tif done == 0 {\n\t\treturn list, nil\n\t}\n\treturn c.Latest(n)",
+   "new": "\tif done >= 0 {\n\t\treturn list, nil\n\t}\n\treturn c.Latest(n)"
+  },
+  {
+   "name": "S32 actions ждёт замок, сколько действие (идущее держит список)",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\tunlock, err := c.lockFor(ctx, readLockWait)",
+   "new": "\tunlock, err := c.ActionLock(ctx)"
+  },
+  {
+   "name": "S33 actions выясняет без замка — и идущее действие тоже",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\tunlock, err := c.lockFor(ctx, readLockWait)\n\tif err != nil {\n\t\treturn list, nil\n\t}\n\tdefer unlock()",
+   "new": "\tunlock, err := c.lockFor(ctx, readLockWait)\n\tif err == nil {\n\t\tunlock()\n\t}"
+  },
+  {
+   "name": "S34 cutIn берёт и квитанции исхода — список без оборванных ждёт замок",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\t\tif (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool) {\n\t\t\treturn true",
+   "new": "\t\tif slices.Contains(tools, e.Tool) {\n\t\t\treturn true"
+  },
+  {
+   "name": "S35 CutOff не снимает имя исходом",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\t\tcase e.Step == alert.StepOutcome:\n\t\t\tdelete(open, k)\n\t\t\tended[k] = true\n\t\tcase (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool) && !ended[k]:\n\t\t\topen[k] = true",
+   "new": "\t\tcase e.Step == alert.StepOutcome:\n\t\t\tended[k] = true\n\t\tcase (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool) && !ended[k]:\n\t\t\topen[k] = true"
+  },
+  {
+   "name": "S36 CutOff берёт копию намерения после исхода за обрыв",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\t\tcase (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool) && !ended[k]:\n\t\t\topen[k] = true",
+   "new": "\t\tcase (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool):\n\t\t\topen[k] = true"
+  },
+  {
+   "name": "S37 CutOff берёт и вызовы-не-действия",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\t\tcase (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && slices.Contains(tools, e.Tool) && !ended[k]:",
+   "new": "\t\tcase (e.Step == alert.StepIntent || e.Step == alert.StepUndo) && (slices.Contains(tools, e.Tool) || true) && !ended[k]:"
+  },
+  {
+   "name": "S39 запуск в сетевом режиме не выясняет людей из файла (P-644)",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tif cfg.Listen == \"\" {\n\t\treturn nil\n\t}\n\treturn func() ([]string, error) { return core().CutOff() }",
+   "new": "\tif cfg.Listen != \"\" {\n\t\treturn nil\n\t}\n\treturn func() ([]string, error) { return core().CutOff() }"
+  },
+  {
+   "name": "S40 имена из файла не добавляются к agents конфига",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\t\t\tif !slices.Contains(names, n) {\n\t\t\t\t\tnames = append(names, n)\n\t\t\t\t}",
+   "new": "\t\t\t\tif !slices.Contains(names, n) && false {\n\t\t\t\t\tnames = append(names, n)\n\t\t\t\t}"
+  },
+  {
+   "name": "S41 паника при чтении файла роняет запуск",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tdefer func() {\n\t\tif p := recover(); p != nil {\n\t\t\tlog.Error(\"a failure inside the server while the receipts file was read",
+   "new": "\tdefer func() {\n\t\tif p := any(nil); p != nil {\n\t\t\tlog.Error(\"a failure inside the server while the receipts file was read"
+  },
+  {
+   "name": "S42 actions у PostgreSQL — прежний Latest без выяснения",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tlist, err := s.core.LatestSettled(s.ctx, n)",
+   "new": "\tlist, err := s.core.Latest(n)"
+  },
+  {
+   "name": "S43 actions у 1С — прежний Latest без выяснения",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "\t\tlist, err := s.core.LatestSettled(ctx, n)",
+   "new": "\t\tlist, err := s.core.Latest(n)"
+  },
+  {
+   "name": "S44 агенты запуска выясняются по очереди (initialize ждёт fence и базу; занятый замок держит остальных)",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\t\tgo func() {\n\t\t\t\t// Паника здесь не роняет запуск",
+   "new": "\t\t\tfunc() {\n\t\t\t\t// Паника здесь не роняет запуск"
   }
  ]
 }
