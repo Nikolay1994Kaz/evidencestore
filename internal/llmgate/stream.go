@@ -3,7 +3,8 @@ package llmgate
 // Чтение ответа модели на лету. Клиент получает каждый кусок сразу и без
 // изменений (watched в llmgate.go), а watcher из тех же кусков собирает для
 // квитанции ответа: SHA-256 и размер всего тела, текст ответа, какие
-// инструменты модель попросила вызвать, расход токенов, чем ответ кончился.
+// инструменты модель попросила вызвать и с какими аргументами, расход
+// токенов, чем ответ кончился.
 //
 // Ответ бывает потоком событий (text/event-stream, обычный случай) или одним
 // JSON (запрос без stream, подсчёт токенов, ошибка). Другое тело — только
@@ -33,7 +34,50 @@ const (
 	maxSSELine  = 4 << 20 // строка потока длиннее — событие не разбирается
 	maxJSONBody = 8 << 20 // ответ одним JSON длиннее — только размер и хэш
 	maxTools    = 64
+	// maxToolArgs — сколько байт аргументов одного вызова инструмента идёт в
+	// квитанцию, maxToolArgsTotal — всех вызовов ответа вместе: команда
+	// оболочки целиком, от правки файла — начало. Собирается с запасом
+	// redactMargin: личное заменяется видом раньше обрезки (Gateway.toolCalls).
+	maxToolArgs      = 2 << 10
+	maxToolArgsTotal = 16 << 10
 )
+
+// toolCall — вызов инструмента, который модель попросила: имя и аргументы,
+// как она их прислала (JSON у функций, текст у custom_tool_call), не длиннее
+// maxToolArgs+redactMargin.
+type toolCall struct {
+	name string
+	args limited
+}
+
+// set — аргументы пришли целиком (событие done, ответ одним JSON): они
+// заменяют собранное по кускам.
+func (c *toolCall) set(args string) {
+	c.args = limited{max: c.args.max}
+	c.args.add(args)
+}
+
+// argText — аргументы вызова из значения JSON: строка — её текст, объект или
+// массив — он сам, без пробелов. Чужой вид поля не ломает разбор события:
+// поле читается как есть, а не строкой.
+func argText(raw json.RawMessage) string {
+	raw = bytes.TrimSpace(raw)
+	switch {
+	case len(raw) == 0 || string(raw) == "null":
+		return ""
+	case raw[0] == '"':
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
+		}
+		return ""
+	}
+	var b bytes.Buffer
+	if json.Compact(&b, raw) != nil {
+		return ""
+	}
+	return b.String()
+}
 
 type watcher struct {
 	kind kind // формат ответа: как читать событие и JSON
@@ -58,6 +102,11 @@ type watcher struct {
 	stop    string
 	errType string
 	usage   usage
+	// calls — вызовы инструментов (те же, что tools, по порядку) с
+	// аргументами; open — вызовы, чьи аргументы ещё идут кусками, по месту в
+	// ответе (номер блока, вызова или элемента).
+	calls []*toolCall
+	open  map[string]*toolCall
 }
 
 // newWatcher — как читать ответ, решают его заголовки. stream — запрос просил
@@ -65,7 +114,7 @@ type watcher struct {
 // подписке ChatGPT отдаёт поток событий без Content-Type вовсе (P-438), а
 // клиент его читает, не глядя на заголовок.
 func newWatcher(k kind, contentType, contentEncoding string, stream bool, maxText int) *watcher {
-	w := &watcher{kind: k, sum: sha256.New(), text: limited{max: maxText}}
+	w := &watcher{kind: k, sum: sha256.New(), text: limited{max: maxText}, open: map[string]*toolCall{}}
 	// Шлюз просит ответ несжатым; сжатый всё же — читать его на лету нечем.
 	if e := strings.ToLower(strings.TrimSpace(contentEncoding)); e != "" && e != "identity" {
 		return w
@@ -240,18 +289,21 @@ func (w *watcher) json(body []byte) bool {
 // messagesEvent — событие потока Anthropic Messages.
 func (w *watcher) messagesEvent(data []byte) {
 	var ev struct {
-		Type    string `json:"type"`
+		Type    string          `json:"type"`
+		Index   json.RawMessage `json:"index"`
 		Message *struct {
 			Usage *usageWire `json:"usage"`
 		} `json:"message"`
 		ContentBlock *struct {
-			Type string `json:"type"`
-			Name string `json:"name"`
+			Type  string          `json:"type"`
+			Name  string          `json:"name"`
+			Input json.RawMessage `json:"input"`
 		} `json:"content_block"`
 		Delta *struct {
-			Type       string `json:"type"`
-			Text       string `json:"text"`
-			StopReason string `json:"stop_reason"`
+			Type        string `json:"type"`
+			Text        string `json:"text"`
+			PartialJSON string `json:"partial_json"`
+			StopReason  string `json:"stop_reason"`
 		} `json:"delta"`
 		Usage *usageWire `json:"usage"`
 		Error *struct {
@@ -269,13 +321,27 @@ func (w *watcher) messagesEvent(data []byte) {
 		}
 	case "content_block_start":
 		if cb := ev.ContentBlock; cb != nil {
-			w.block(cb.Type, cb.Name)
+			if c := w.block(cb.Type, cb.Name); c != nil {
+				// Аргументы идут следом кусками (input_json_delta); в начале
+				// блока — пустой объект.
+				if in := argText(cb.Input); in != "{}" {
+					c.args.add(in)
+				}
+				w.open["a"+string(ev.Index)] = c
+			}
 		}
 	case "content_block_delta":
-		// Размышления модели (thinking_delta) и аргументы инструментов
-		// (input_json_delta) в квитанцию не идут: только текст ответа.
-		if d := ev.Delta; d != nil && d.Type == "text_delta" {
-			w.text.add(d.Text)
+		// Размышления модели (thinking_delta) в квитанцию не идут: текст
+		// ответа и аргументы инструментов (input_json_delta).
+		if d := ev.Delta; d != nil {
+			switch d.Type {
+			case "text_delta":
+				w.text.add(d.Text)
+			case "input_json_delta":
+				if c := w.open["a"+string(ev.Index)]; c != nil {
+					c.args.add(d.PartialJSON)
+				}
+			}
 		}
 	case "message_delta":
 		if d := ev.Delta; d != nil && d.StopReason != "" {
@@ -292,14 +358,17 @@ func (w *watcher) messagesEvent(data []byte) {
 }
 
 // block — начался блок ответа Anthropic: текстовые блоки разделяются
-// переводом строки, вызов инструмента называется по имени.
-func (w *watcher) block(typ, name string) {
+// переводом строки, вызов инструмента называется по имени. Вызов — в
+// ответе: куда класть его аргументы; nil — блок не вызов или вызовов уже
+// maxTools.
+func (w *watcher) block(typ, name string) *toolCall {
 	switch {
 	case typ == "text":
 		w.textBreak()
 	case strings.HasSuffix(typ, "tool_use"):
-		w.tool(name)
+		return w.tool(name)
 	}
+	return nil
 }
 
 // textBreak — начался новый кусок текста ответа: куски разделяются переводом
@@ -310,11 +379,17 @@ func (w *watcher) textBreak() {
 	}
 }
 
-// tool — модель попросила вызвать инструмент name.
-func (w *watcher) tool(name string) {
-	if name != "" && len(w.tools) < maxTools {
-		w.tools = append(w.tools, clipUTF8(name, 128))
+// tool — модель попросила вызвать инструмент name: вызов, куда класть его
+// аргументы; nil — имени нет или вызовов уже maxTools.
+func (w *watcher) tool(name string) *toolCall {
+	if name == "" || len(w.tools) >= maxTools {
+		return nil
 	}
+	name = clipUTF8(name, 128)
+	w.tools = append(w.tools, name)
+	c := &toolCall{name: name, args: limited{max: maxToolArgs + redactMargin}}
+	w.calls = append(w.calls, c)
+	return c
 }
 
 // messagesJSON — ответ Anthropic одним JSON: сообщение, ошибка или подсчёт
@@ -322,9 +397,10 @@ func (w *watcher) tool(name string) {
 func (w *watcher) messagesJSON(body []byte) bool {
 	var m struct {
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-			Name string `json:"name"`
+			Type  string          `json:"type"`
+			Text  string          `json:"text"`
+			Name  string          `json:"name"`
+			Input json.RawMessage `json:"input"`
 		} `json:"content"`
 		StopReason  string     `json:"stop_reason"`
 		Usage       *usageWire `json:"usage"`
@@ -341,8 +417,10 @@ func (w *watcher) messagesJSON(body []byte) bool {
 		if b.Type == "text" {
 			w.block("text", "")
 			w.text.add(b.Text)
-		} else {
-			w.block(b.Type, b.Name)
+		} else if c := w.block(b.Type, b.Name); c != nil {
+			if in := argText(b.Input); in != "{}" {
+				c.set(in)
+			}
 		}
 	}
 	w.stop = clipUTF8(m.StopReason, 64)

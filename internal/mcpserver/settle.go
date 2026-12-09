@@ -18,6 +18,39 @@ import (
 // settledBy — пометка settled у исхода, выясненного по базе.
 const settledBy = "by the status of its transaction in PostgreSQL, after the action ended without its outcome receipt"
 
+var _ mcpcore.Settler = (*Server)(nil)
+
+// settleKey — что выяснению исхода нужно из намерения (mcpcore.Settler):
+// номер транзакции (32 бита и с эпохой), запуск базы и линия времени. Пока
+// действие открыто, ключ лежит в состоянии шлюза, а SQL — только в намерении.
+type settleKey struct {
+	XID        string `json:"xid,omitempty"`
+	FullXID    string `json:"xid8,omitempty"`
+	DBStarted  string `json:"db_started,omitempty"`
+	DBTimeline string `json:"db_timeline,omitempty"`
+}
+
+// SettleKey — ключ выяснения намерения e (mcpcore.Settler); nil — в нём нет
+// транзакции (не действие в базе).
+func (s *Server) SettleKey(e mcpcore.Entry) json.RawMessage {
+	var rc Receipt
+	if json.Unmarshal(e.Body, &rc) != nil || rc.XID == "" {
+		return nil
+	}
+	data, _ := json.Marshal(settleKey{XID: rc.XID, FullXID: rc.FullXID, DBStarted: rc.DBStarted, DBTimeline: rc.DBTimeline})
+	return data
+}
+
+// OutcomeOf — тело исхода действия cut (mcpcore.Settler): общие поля и поля
+// транзакции из ключа; SQL нет — он в намерении.
+func (s *Server) OutcomeOf(cut mcpcore.Cut) mcpcore.Body {
+	rc := Receipt{Action: cut.Common()}
+	var k settleKey
+	json.Unmarshal(cut.Key, &k)
+	rc.XID, rc.FullXID, rc.DBStarted, rc.DBTimeline = k.XID, k.FullXID, k.DBStarted, k.DBTimeline
+	return &rc
+}
+
 // Fate — исход действия, оборвавшегося без квитанции исхода
 // (mcpcore.Settler, P-621): сервер убит или упал посреди действия, паника,
 // квитанция не записалась. Чем кончилась транзакция действия, знает база —
@@ -29,16 +62,13 @@ const settledBy = "by the status of its transaction in PostgreSQL, after the act
 // она могла отдать его другой транзакции. Тогда, как и без запуска базы в
 // намерении, у номера, которого база ещё не давала, и у транзакции, чей
 // статус она уже не хранит, исход не выяснится и потом
-// (mcpcore.ErrCannotTell): намерение остаётся без исхода, его проверяет
-// человек. Транзакция ещё идёт (база не заметила, что соединение
+// (mcpcore.ErrCannotTell): исход — unknown с причиной cannot-tell, и
+// транзакцию проверяет человек по тревоге сборщика (P-631). Транзакция ещё идёт (база не заметила, что соединение
 // оборвалось) — ошибка: спросит следующее действие. Намерение не этой базы
 // (ссылается на другой источник: файл квитанций общий) — nil.
-func (s *Server) Fate(ctx context.Context, e mcpcore.Entry) (mcpcore.Body, error) {
-	var rc Receipt
-	if err := json.Unmarshal(e.Body, &rc); err != nil {
-		return nil, fmt.Errorf("its intent: %w", err)
-	}
-	if rc.XID == "" || !slices.Contains(e.Refs, gateway.Ref{Source: s.cfg.PGSource, Subject: rc.XID}) {
+func (s *Server) Fate(ctx context.Context, cut mcpcore.Cut) (mcpcore.Body, error) {
+	rc := s.OutcomeOf(cut).(*Receipt)
+	if rc.XID == "" || !slices.Contains(cut.Refs, gateway.Ref{Source: s.cfg.PGSource, Subject: rc.XID}) {
 		return nil, nil
 	}
 	xid8 := rc.FullXID
@@ -104,7 +134,6 @@ func (s *Server) Fate(ctx context.Context, e mcpcore.Entry) (mcpcore.Body, error
 	default:
 		return nil, fmt.Errorf("its transaction %s is %s: it is asked again before the next action", rc.XID, status)
 	}
-	rc.Cause, rc.Alerted = "", false
 	rc.Info = map[string]any{"settled": settledBy}
-	return &rc, nil
+	return rc, nil
 }

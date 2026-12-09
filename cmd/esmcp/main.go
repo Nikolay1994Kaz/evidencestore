@@ -57,6 +57,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -175,6 +176,10 @@ type Config struct {
 	// что у esundo -config). Нет секции — инструментов undo_preview и
 	// undo_apply у агента нет.
 	Undo *pgundo.Settings `json:"undo"`
+	// Log — файл журнала сервера (дописывается). Пусто — stderr, а у службы
+	// Windows — esmcp.log рядом с файлом настроек: stderr службы не видит
+	// никто.
+	Log string `json:"log"`
 
 	agents []mcpcore.HTTPAgent // Agents, разобранные
 }
@@ -245,7 +250,7 @@ func loadConfig(path string) (*Config, error) {
 	default:
 		errs = append(errs, fmt.Errorf(`system %q: "postgres" or "1c"`, c.System))
 	}
-	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile} {
+	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile, &c.Log} {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(dir, *p)
 		}
@@ -487,19 +492,33 @@ func main() {
 		fmt.Println("token_sha256 (put it in agents of the config):                 ", sum)
 		return
 	}
-	cfg, err := loadConfig(*path)
+	service, err := isService()
 	fail(err)
-	key, err := gateway.LoadKey(cfg.Key)
+	asService = service
+	cfg, err := loadConfig(*path)
+	if err != nil && service {
+		// Служба без настроек пишет отказ в журнал по умолчанию: её stderr
+		// не видит никто.
+		openLog(serviceLog(service, "", *path))
+	}
 	fail(err)
 	if *showPub {
+		key, err := gateway.LoadKey(cfg.Key)
+		fail(err)
 		fmt.Println(hex.EncodeToString(key.Public().(ed25519.PublicKey)))
 		return
 	}
-	fail(os.MkdirAll(filepath.Dir(cfg.Receipts), 0o700))
-	if cfg.Head != "" {
-		fail(gateway.CheckHead(cfg.Head, cfg.Receipts))
+	log, err := openLog(serviceLog(service, cfg.Log, *path))
+	fail(err)
+	// Настройки (в них пароль базы или 1С) и каталог с ними, открытые всем, —
+	// отказ (P-430); после журнала — чтобы отказ службы было где прочесть.
+	fail(winacl.CheckConfig(*path))
+	if service && cfg.Listen == "" {
+		fail(errors.New("a service serves the network mode: set listen (by stdio the agent's MCP client starts esmcp itself)"))
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	key, err := gateway.LoadKey(cfg.Key)
+	fail(err)
+	fail(prepareFiles(cfg))
 	if cfg.System == "1c" {
 		serve1C(cfg, key, log)
 		return
@@ -553,7 +572,7 @@ func main() {
 	} else {
 		// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или
 		// упал посреди действия), — их исходы у базы (P-621): в фоне.
-		settleAtStart(startAgents(cfg, first), func(name string) (*mcpcore.Core, func()) {
+		settleAtStart(startAgents(cfg, first), cutOff(cfg, func() *mcpcore.Core { return server(first).Core() }), func(name string) (*mcpcore.Core, func()) {
 			s := server(name)
 			return s.Core(), s.Close
 		}, log)
@@ -565,9 +584,22 @@ func main() {
 		return
 	}
 	srv.Close()
+	serveNetwork(func(ctx context.Context) error {
+		return serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log)
+	}, grace)
+}
+
+// serveNetwork ведёт сетевой режим (run), пока его не остановят: службу —
+// диспетчер служб Windows, иначе — сигнал. grace — сколько остановка ждёт
+// идущие вызовы: столько же служба просит у диспетчера.
+func serveNetwork(run func(context.Context) error, grace time.Duration) {
+	if asService {
+		fail(runService(run, grace))
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	fail(serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log))
+	fail(run(ctx))
 }
 
 // serve1C — сервер для 1С (System "1c"): по stdio или в сетевом режиме.
@@ -611,7 +643,7 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
 	default:
 		// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или
 		// упал посреди действия), — их исходы у 1С (P-604): в фоне.
-		settleAtStart(startAgents(cfg, first), func(name string) (*mcpcore.Core, func()) {
+		settleAtStart(startAgents(cfg, first), cutOff(cfg, func() *mcpcore.Core { return server(first).Core() }), func(name string) (*mcpcore.Core, func()) {
 			s := server(name)
 			return s.Core(), s.Close
 		}, log)
@@ -629,14 +661,13 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
 		return
 	}
 	srv.Close()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	fail(serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log))
+	serveNetwork(func(ctx context.Context) error {
+		return serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log)
+	}, grace)
 }
 
 // startAgents — агенты этого запуска: по stdio — один (first); в сетевом
-// режиме — все из agents. Оборванные действия людей из списка сотрудников
-// выяснит их первое действие.
+// режиме — все из agents (людей из списка сотрудников добавит cutOff).
 func startAgents(cfg *Config, first string) []string {
 	if cfg.Listen == "" {
 		return []string{first}
@@ -648,33 +679,73 @@ func startAgents(cfg *Config, first string) []string {
 	return names
 }
 
-// settleAtStart — в фоне: исходы действий агентов names, оборвавшихся без
-// квитанции исхода (mcpcore.Core.Settle; P-604, P-621). Запуск их не ждёт:
-// клиент MCP ждёт ответа на initialize, а выяснение у системы может идти до
-// её срока ответа на каждое действие; замок действий агента и так ставит его
-// перед первым действием агента. У каждого агента — свой экземпляр сервера
-// (core; done закрывает его соединение): работающий держит свою память
-// сеанса, а выяснение идёт рядом с его вызовами. Не вышло — выяснит первое
-// действие агента.
-func settleAtStart(names []string, core func(agent string) (*mcpcore.Core, func()), log *slog.Logger) {
-	for _, name := range names {
-		go func() {
-			// Паника здесь не роняет запуск: оборванные выяснит первое
-			// действие агента (P-630).
-			defer func() {
-				if p := recover(); p != nil {
-					log.Error("the outcomes of actions cut off without their outcome receipt are not settled at start: a failure inside the server",
-						"agent", name, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+// cutOff — в сетевом режиме: имена с оборванными действиями в текущем файле
+// квитанций (mcpcore.Core.CutOff), чтобы запуск выяснил и действия людей из
+// списка сотрудников, а не только agents конфига: человек, которому велено
+// не повторять действие с неизвестным исходом, иначе ждал бы исхода, а
+// сервер — его следующего действия (P-644). По stdio агент один — nil.
+func cutOff(cfg *Config, core func() *mcpcore.Core) func() ([]string, error) {
+	if cfg.Listen == "" {
+		return nil
+	}
+	return func() ([]string, error) { return core().CutOff() }
+}
+
+// settleAtStart — в фоне: исходы действий агентов names и тех, кого назовёт
+// more (cutOff; может быть nil), оборвавшихся без квитанции исхода
+// (mcpcore.Core.Settle; P-604, P-621, P-644). Запуск их не ждёт: клиент MCP
+// ждёт ответа на initialize, а чтение файла квитанций и выяснение у системы
+// может идти до её срока ответа на каждое действие; замок действий агента и
+// так ставит его перед первым действием агента. У каждого агента — свой
+// экземпляр сервера (core; done закрывает его соединение): работающий держит
+// свою память сеанса, а выяснение идёт рядом с его вызовами. Не вышло —
+// выяснит первое действие агента или его actions.
+func settleAtStart(names []string, more func() ([]string, error), core func(agent string) (*mcpcore.Core, func()), log *slog.Logger) {
+	go func() {
+		if more != nil {
+			names = slices.Clone(names)
+			extra, err := listCutOff(more, log)
+			if err != nil {
+				log.Warn("the receipts file could not be read for the actions cut off without their outcome receipt: the agents of the config are settled at start, the others at their first action or actions",
+					"err", err)
+			}
+			for _, n := range extra {
+				if !slices.Contains(names, n) {
+					names = append(names, n)
+				}
+			}
+		}
+		for _, name := range names {
+			go func() {
+				// Паника здесь не роняет запуск: оборванные выяснит первое
+				// действие агента (P-630).
+				defer func() {
+					if p := recover(); p != nil {
+						log.Error("the outcomes of actions cut off without their outcome receipt are not settled at start: a failure inside the server",
+							"agent", name, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+					}
+				}()
+				c, done := core(name)
+				defer done()
+				if _, err := c.Settle(context.Background()); err != nil {
+					log.Warn("the outcomes of actions cut off without their outcome receipt are not settled at start: the first action of the agent settles them",
+						"agent", name, "err", err)
 				}
 			}()
-			c, done := core(name)
-			defer done()
-			if _, err := c.Settle(context.Background()); err != nil {
-				log.Warn("the outcomes of actions cut off without their outcome receipt are not settled at start: the first action of the agent settles them",
-					"agent", name, "err", err)
-			}
-		}()
-	}
+		}
+	}()
+}
+
+// listCutOff — more(), а паника в нём — ошибка: запуск она не роняет.
+func listCutOff(more func() ([]string, error), log *slog.Logger) (names []string, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Error("a failure inside the server while the receipts file was read for the actions cut off without their outcome receipt",
+				"panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+			names, err = nil, fmt.Errorf("a failure inside the server: %v", p)
+		}
+	}()
+	return more()
 }
 
 // stopSignals — сигналы остановки сервера: SIGTERM и Ctrl+C.
@@ -735,7 +806,10 @@ func serveHTTP(ctx context.Context, cfg *Config, core func(string) *mcpcore.Core
 	var cert *tlsreload.Cert
 	if cfg.TLSCert != "" {
 		var err error
-		if cert, err = tlsreload.Load(cfg.TLSCert, cfg.TLSKey, tlsreload.Options{Log: log}); err != nil {
+		// Ключ TLS, открытый всем, — отказ, как у шлюза: под Windows режимы
+		// файла его не закрывают.
+		check := func(*tls.Certificate) error { return winacl.Check(cfg.TLSKey, tlsKeyWhy) }
+		if cert, err = tlsreload.Load(cfg.TLSCert, cfg.TLSKey, tlsreload.Options{Check: check, Log: log}); err != nil {
 			return err
 		}
 	}
@@ -827,9 +901,88 @@ func (c *Config) notAnAgent(people []users.Entry) error {
 	return errors.Join(errs...)
 }
 
-func fail(err error) {
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+// prepareFiles создаёт каталог квитанций и проверяет, что он закрыт от
+// других пользователей машины и что голову цепочки сервер сможет вести. Под
+// Windows режимы ничего не закрывают: новый каталог получает свой список
+// доступа, а открытый всем — отказ (internal/winacl); под Unix — прежний
+// каталог 0700.
+func prepareFiles(cfg *Config) error {
+	dir := filepath.Dir(cfg.Receipts)
+	if err := winacl.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
+	if err := winacl.Check(dir, "whoever reads it reads every action of the agents, and a file changed there breaks the chain of receipts"); err != nil {
+		return err
+	}
+	if cfg.Head != "" {
+		return gateway.CheckHead(cfg.Head, cfg.Receipts)
+	}
+	return nil
+}
+
+// tlsKeyWhy — чем опасен ключ TLS, открытый всем: отказ при запуске и при
+// замене сертификата.
+const tlsKeyWhy = "whoever reads it can pose as this server to the agents and take their tokens"
+
+// defaultLog — журнал службы Windows без log в настройках: рядом с ними.
+const defaultLog = "esmcp.log"
+
+// serviceLog — куда писать журнал: настроенный файл; у службы без него — файл
+// по умолчанию рядом с настройками; иначе — stderr ("").
+func serviceLog(service bool, configured, configPath string) string {
+	if configured != "" || !service {
+		return configured
+	}
+	return filepath.Join(filepath.Dir(configPath), defaultLog)
+}
+
+// fileLog — журнал сервера, когда он в файле: туда же — отказ, с которым
+// сервер останавливается (fail).
+var fileLog *slog.Logger
+
+// logFile — файл этого журнала (тестам — закрыть его).
+var logFile *os.File
+
+// asService — esmcp запустил диспетчер служб Windows.
+var asService bool
+
+// openLog — журнал сервера: в файл path (дописывается) или, без него, в
+// stderr. Под Windows новый каталог журнала — со своим списком доступа, а
+// открытый всем — отказ, записанный в тот же журнал.
+func openLog(path string) (*slog.Logger, error) {
+	if path == "" {
+		return slog.New(slog.NewTextHandler(os.Stderr, nil)), nil
+	}
+	if err := winacl.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
+	if err != nil {
+		return nil, err
+	}
+	fileLog, logFile = slog.New(slog.NewTextHandler(f, nil)), f
+	if err := winacl.Check(filepath.Dir(path), "whoever reads it sees which agents acted and when"); err != nil {
+		return nil, err
+	}
+	return fileLog, nil
+}
+
+// fail — ошибка, с которой сервер работать не может: в stderr и в журнал,
+// если он в файле; у службы без журнала — в журнал событий Windows.
+func fail(err error) {
+	if err == nil {
+		return
+	}
+	if fileLog != nil {
+		fileLog.Error("esmcp stops", "err", err)
+		// И строкой как есть: в записи выше кавычки и \ экранированы, а
+		// команду из отказа (icacls) человек копирует отсюда.
+		if logFile != nil {
+			fmt.Fprintln(logFile, "error:", err)
+		}
+	} else if asService {
+		eventLogError(err)
+	}
+	fmt.Fprintln(os.Stderr, "error:", err)
+	os.Exit(1)
 }

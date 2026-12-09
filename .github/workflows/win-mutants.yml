@@ -1,7 +1,8 @@
-# Мутации системного слоя сборщика под Windows (scripts/mutations/winlayer.json).
-# Мутанты этого набора собираются и ловятся только под Windows, поэтому он
-# гоняется здесь, а не на машине разработчика: когда меняется сам слой, его
-# тесты или набор — и вручную (gh workflow run win-mutants.yml).
+# Мутации системного слоя под Windows: сборщика (scripts/mutations/winlayer.json)
+# и esmcp (winmcp.json). Мутанты этих наборов собираются и ловятся только под
+# Windows, поэтому они гоняются здесь, а не на машине разработчика: когда
+# меняется сам слой, его тесты или набор — и вручную (gh workflow run
+# win-mutants.yml).
 name: win-mutants
 
 on:
@@ -13,6 +14,12 @@ on:
       - internal/collector/layer_windows_test.go
       - internal/collector/postgres_other.go
       - scripts/mutations/winlayer.json
+      - internal/mcpcore/ledger_windows.go
+      - internal/mcpcore/ledger_windows_test.go
+      - internal/gateway/journal_windows.go
+      - internal/gateway/journal_windows_test.go
+      - cmd/esmcp/acl_windows_test.go
+      - scripts/mutations/winmcp.json
       - scripts/mutate.py
       - .github/workflows/win-mutants.yml
 
@@ -39,3 +46,4 @@ jobs:
         with:
           go-version-file: go.mod
       - run: python scripts/mutate.py winlayer
+      - run: python scripts/mutate.py winmcp

@@ -20,26 +20,35 @@ One service per source, or one for several with a `sources` list ([Configuration
 
 ## A collector host on Windows
 
-The collector also reads logs on Windows; the store and the witness run on Linux only. Take `escollect-windows-amd64.exe` from a release (from v0.8.0), check it as in [README, Install](../README.md#install) (in PowerShell, `(Get-FileHash escollect-windows-amd64.exe).Hash` is its line of `SHA256SUMS` in capitals) and rename it to `escollect.exe`; or build it with `GOOS=windows GOARCH=amd64 go build ./cmd/escollect`. It does not run as a Windows service yet: Task Scheduler starts it at boot as SYSTEM, which reads any log on the machine. In PowerShell as administrator, with the bundle from `add-collector` ([In Docker](#in-docker)) unpacked in the current directory (`tar -xzf web1.tgz`):
+The collector also reads logs on Windows; the store and the witness run on Linux only. Take `escollect-windows-amd64.exe` from a release (from v0.8.0), check it as in [README, Install](../README.md#install) (in PowerShell, `(Get-FileHash escollect-windows-amd64.exe).Hash` is its line of `SHA256SUMS` in capitals) and rename it to `escollect.exe`; or build it with `GOOS=windows GOARCH=amd64 go build ./cmd/escollect`. It runs as a Windows service, one per source, under its own virtual account `NT SERVICE\escollect-<source>`, which reads only what it is given. In PowerShell as administrator, with the bundle from `add-collector` ([In Docker](#in-docker)) unpacked in the current directory (`tar -xzf web1.tgz`):
 
 ```powershell
 $src = "web1"                       # the source's name, as in the bundle
-$d = "C:\ProgramData\escollect"; $p = "C:\Program Files\escollect"
+$svc = "escollect-$src"; $d = "C:\ProgramData\escollect\$src"; $p = "C:\Program Files\escollect"
 New-Item -ItemType Directory -Force $p, $d | Out-Null
 icacls $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
 Copy-Item escollect.exe $p
 Copy-Item $src\*.crt, $src\$src.key, $src\collector.json $d
-Rename-Item "$d\collector.json" "$src.json"
-# in $d\$src.json: "spool_dir": "C:\\ProgramData\\escollect\\spool-web1", "file": the log to read
-$a = New-ScheduledTaskAction -Execute cmd.exe -Argument "/c `"`"$p\escollect.exe`" -config $d\$src.json >> $d\$src.log 2>&1`""
-$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-Register-ScheduledTask -TaskName "escollect $src" -Action $a -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $s -User SYSTEM | Out-Null
-Start-ScheduledTask -TaskName "escollect $src"
+# in $d\collector.json: "spool_dir": "spool", "log": "log/escollect.log", and "file" (or "glob") — the log to read
+New-Item -ItemType Directory -Force "$d\spool", "$d\log" | Out-Null
+New-Service $svc -BinaryPathName "`"$p\escollect.exe`" -config $d\collector.json" -StartupType Automatic | Out-Null
+sc.exe config $svc obj= "NT SERVICE\$svc"
+sc.exe failure $svc reset= 86400 actions= restart/60000/restart/60000/restart/60000
+sc.exe failureflag $svc 1
+icacls $d /grant "NT SERVICE\${svc}:(OI)(CI)RX"
+icacls "$d\spool" /grant "NT SERVICE\${svc}:(OI)(CI)M"
+icacls "$d\log" /grant "NT SERVICE\${svc}:(OI)(CI)M"
+icacls "D:\logs\web1" /grant "NT SERVICE\${svc}:(OI)(CI)R"   # the folder of the log it reads
+sc.exe start $svc
 ```
 
-The program goes to `C:\Program Files`, where the users of the machine cannot add files next to it. Everything in `C:\ProgramData` is readable by every user of the machine unless its access list says otherwise, and in its folders every user can add files. The first `icacls` leaves `$d` to SYSTEM and the administrators, and what is copied in afterwards takes that. The collector refuses to start when its settings or their folder, its key or its `spool_dir` is open to Everyone, Users, Authenticated Users, Guests, ANONYMOUS LOGON, INTERACTIVE, NETWORK, Domain Users or Domain Guests: whoever reads the key sends records to the store as this source, and whoever can add a file to the spool has it sent as one. The refusal goes to `$d\$src.log` with the two `icacls` commands that close it. A `spool_dir` the collector creates itself is closed.
+The program goes to `C:\Program Files`, where the users of the machine cannot add files next to it. Everything in `C:\ProgramData` is readable by every user of the machine unless its access list says otherwise, and in its folders every user can add files. The first `icacls` leaves `$d` to SYSTEM and the administrators, and what is copied in afterwards takes that; the service's account then reads its settings, certificates and key, writes only its spool and its log, and reads the folder of the log it collects. The collector refuses to start when its settings or their folder, its key, its `spool_dir` or the folder of its `log` is open to Everyone, Users, Authenticated Users, Guests, ANONYMOUS LOGON, INTERACTIVE, NETWORK, Domain Users or Domain Guests: whoever reads the key sends records to the store as this source, whoever can add a file to the spool has it sent as one, and whoever can add a file next to the log can put a link in its place. The refusal goes to the log, as a line that can be copied as it is, with the `icacls` commands that close it; a service that cannot open its log writes why to the Windows event log (Application, source `escollect`). Without `log`, a service writes `escollect.log` next to its settings, and a collector run by hand writes to stderr. A `spool_dir` the collector creates itself is closed.
 
-Task Scheduler does not restart a collector that stopped on an error: watch `$d\$src.log`. `-ExecutionTimeLimit` keeps it from stopping the collector after three days, its default for a task.
+The service stops when Windows asks it to, after the current pass: the spool and the chain's head are on disk. A collector that stops on an error is started again after a minute (`sc.exe failure`, `failureflag`): the reason is in its log. One service per source keeps each source's account to its own log; one config with several `sources` runs them all in one service, under one account that reads all their logs.
+
+An earlier collector run by Task Scheduler: stop it and delete the task (`Unregister-ScheduledTask "escollect web1"`), keep `spool_dir` where it was or move it whole with the collector stopped, and name it in the settings; the service goes on from where the task stopped.
+
+The collector of the gateway's receipts is installed with the gateway and the manager's page by `install-server.ps1`, in one run ([A gateway in front of the model API](llm-gateway.md#in-one-run)).
 
 ## A witness host
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +38,16 @@ type Family struct {
 // One — показатель с единственным значением без меток.
 func One(name, help string, typ Type, v float64) Family {
 	return Family{Name: name, Help: help, Type: typ, Samples: []Sample{{Value: v}}}
+}
+
+// Handler — страница GET /metrics: показатели collect в момент запроса.
+func Handler(collect func() []Family) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		_ = Write(w, collect())
+	})
+	return mux
 }
 
 // Bool — 1 или 0.

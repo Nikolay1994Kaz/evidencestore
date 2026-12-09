@@ -6,7 +6,8 @@
   "./internal/mcpcore/",
   "./internal/mcpserver/",
   "./internal/store/",
-  "./internal/collector/"
+  "./internal/collector/",
+  "./internal/gateway/"
  ],
  "run": "^Test(Deal|LinkDeal|Receipt|R1|R2Rev|Live|Review|Resent|Rewound|Pending|Removed|Rotated|Copies|SecondBranch|VoidSince|VoidBy|OutcomeOfARecorded|Voided|Outcomes|Intent|Truncated|Ledger|Oversized|ActionsPerMinute|GrowingLongLine|TornLongLine|Restart|Alerts|Stale|ForgedRepeat|SetupSQL)",
  "mutations": [
@@ -144,15 +145,15 @@
   },
   {
    "name": "W25 ротация обнуляет счёт пределов",
-   "file": "internal/mcpcore/ledger.go",
-   "old": "\t\t\tl.off, l.ino = 0, ino\n",
-   "new": "\t\t\tl.off, l.ino, l.items = 0, ino, nil\n"
+   "file": "internal/gateway/chain.go",
+   "old": "\t\tif !o.trusted || o.h.StateOf != h.Hash {\n",
+   "new": "\t\tif !o.trusted || o.h.StateOf != h.Hash || !o.cs.counting {\n"
   },
   {
    "name": "W26 copytruncate обнуляет счёт пределов",
-   "file": "internal/mcpcore/ledger.go",
-   "old": "\t\t\tl.off = 0\n\t\t}",
-   "new": "\t\t\tl.off, l.items = 0, nil\n\t\t}"
+   "file": "internal/gateway/chain.go",
+   "old": "\t\tif !o.trusted || o.h.StateOf != h.Hash {\n",
+   "new": "\t\tif !o.trusted || o.h.StateOf != h.Hash || o.size < o.h.End {\n"
   },
   {
    "name": "W27 растущая длинная строка копится целиком",

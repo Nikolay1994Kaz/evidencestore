@@ -129,9 +129,9 @@
   },
   {
    "name": "M6 действие в счёте пределов дважды: намерением и исходом",
-   "file": "internal/mcpcore/ledger.go",
-   "old": "\t\tif !l.settle(items, it) && !l.settle(l.items, it) {\n\t\t\titems = append(items, it)\n\t\t}",
-   "new": "\t\titems = append(items, it)"
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\t\ts.Open = slices.Delete(s.Open, i, i+1)\n",
+   "new": "\t\t\t_ = i\n"
   },
   {
    "name": "U1 намерение отката не пишется",
@@ -153,9 +153,9 @@
   },
   {
    "name": "G1 порванная строка не закрывается",
-   "file": "internal/gateway/journal.go",
-   "old": "out = append([]byte{'\\n'}, out...)",
-   "new": "out = out[:len(out):len(out)]"
+   "file": "internal/gateway/chain.go",
+   "old": "\tif o.torn {\n\t\tout = append([]byte{'\\n'}, out...)\n\t}",
+   "new": "\tif o.torn {\n\t\tout = out[:len(out):len(out)]\n\t}"
   },
   {
    "name": "D1 пакет, которого квитанции не называют, принят",

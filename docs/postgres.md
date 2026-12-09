@@ -75,7 +75,7 @@ The server runs the transaction, and nothing is committed before its `COMMIT`. E
 | Limit | What it stops | What happens |
 |---|---|---|
 | `action_row_limit` | one action changes too many rows | rolled back before commit |
-| `window_rows` per `window` | the agent splits a large change into parts | the part that overflows the window is rolled back before commit |
+| `window_rows` per `window` | the agent splits a large change into parts within one window | the part that overflows the window is rolled back before commit |
 | `actions_per_minute` | an agent in a loop | refused before the action reaches the database |
 | `statement_timeout` | a query that hangs or waits on a lock | cancelled on the database server, the connection closed |
 | `reply_timeout` | a database that stops answering without closing the connection (a frozen machine, a `COMMIT` that waits for a synchronous replica) | the connection closed; on `COMMIT` the outcome is `unknown`: `may have been committed`, people get `commit-unknown` |
@@ -83,6 +83,8 @@ The server runs the transaction, and nothing is committed before its `COMMIT`. E
 `reply_timeout` is how long the server waits for the database to answer the queries it sends itself: `BEGIN`, its settings, the row count, `COMMIT`, the queries of the undo. By default it is `statement_timeout` plus 15 seconds; `"0s"` turns it off, and it is off when `statement_timeout` is `"0s"` and it is not set. The agent's own SQL is under `statement_timeout`: if the database accepts the cancel request and still does not answer, the connection is closed 5 seconds later.
 
 In each case the agent is told not to split or retry and to call a person, the receipts keep the outcome and its cause, and the collector raises `refused` from the outcome receipt, so people learn about what did not happen in the database (an alert about the rate at most once a minute). Rows are counted by the database itself, from the statistics of the transaction, so changes made by triggers, cascades and inside `WITH` count. The limits are counted from the receipts file, shared by all of the agent's sessions.
+
+The limits bound how much an agent changes and how fast, not what it sets out to do. An agent that splits a task into actions within the limit of one action, and waits for the window to free up before the next part, is refused nothing, though it is told not to split: in a live run on 8 December, Codex did so with 15 products under a limit of 10, while Claude Code asked a person. Each part is an action with its own receipt and reason. If a smaller pace is what you want, lower `window_rows` or lengthen `window`.
 
 ### The fence of the transaction id
 
@@ -161,6 +163,41 @@ bearer_token_env_var = "ES_TOKEN"
 Checked on 5 December 2026 against PostgreSQL 16 with TLS: the official MCP clients for TypeScript (`@modelcontextprotocol/sdk` 1.32.2 with `initialize`, and `@modelcontextprotocol/client` 2.4.0 in both eras) and for Python (`mcp` 2.3.0) listed the tools and ran `query` and `execute`, an action over the row limit was refused; Claude Code 2.1.337 connected (`claude mcp list`: connected; with a wrong token: `HTTP 401`); Codex 0.174.0 took the config, and a live call needs a model login, which this check did not have. The receipts of all calls verify with `esreceipt verify`, and the live test with the collector (`TestLiveMCPOverHTTPS`) finds each agent's action whole under its own name. Cancelling, with a tool timeout of 2 seconds against `pg_sleep(8)`: `@modelcontextprotocol/sdk` 1.32.2 and `mcp` 2.3.0 sent `notifications/cancelled`, `@modelcontextprotocol/client` 2.4.0 on `2026-07-28` closed the connection; each time the statement left the database within a tenth of a second, the row stayed as it was, and the next call went through.
 
 With a users file, on 6 December 2026: Claude Code 2.1.282 (`--mcp-config` with `Authorization: Bearer ${ES_TOKEN}`) and Codex 0.172.0 (`bearer_token_env_var`) called `query` and `execute` with the personal token the gateway took from them, against a stand-in model that asked for the calls; the receipts of `esmcp` name the person, as the gateway's do, and the collector took both transactions whole with their intents. A person without `pg-shop` in `access` got `401`, and the bot's token from `agents` still worked.
+
+### On Windows
+
+`esmcp` also runs on Windows, from the releases after v0.8.0 (`esmcp-windows-amd64.exe`): on the Windows server of 1C ([1C:Enterprise](1c.md)), or next to a PostgreSQL that runs on Windows. Over stdio the MCP client starts it as on Linux; on a server it runs in the network mode as a service under its own virtual account `NT SERVICE\esmcp`. In PowerShell as administrator, with `esmcp.exe` and `esreceipt.exe` (renamed from the release, as for the [gateway](llm-gateway.md#by-hand)) in the current folder:
+
+```powershell
+$d = "C:\ProgramData\esmcp"; $p = "C:\Program Files\esmcp"
+New-Item -ItemType Directory -Force $p, $d | Out-Null
+icacls $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+New-Item -ItemType Directory -Force "$d\keys", "$d\receipts", "$d\log", "$d\tls" | Out-Null
+Copy-Item esmcp.exe, esreceipt.exe $p
+& "$p\esreceipt.exe" keygen -key "$d\keys\esmcp.key"
+# mcp.json in $d: "listen", "tls_cert" and "tls_key" (in $d\tls), "receipts": "receipts/receipts.jsonl",
+# "key": "keys/esmcp.key", "log": "log/esmcp.log", the agents or the users file, and dsn or the section 1c
+New-Service esmcp -BinaryPathName "`"$p\esmcp.exe`" -config `"$d\mcp.json`"" -StartupType Automatic | Out-Null
+sc.exe config esmcp obj= "NT SERVICE\esmcp"
+sc.exe failure esmcp reset= 86400 actions= restart/60000/restart/60000/restart/60000
+sc.exe failureflag esmcp 1
+icacls $d /grant "NT SERVICE\esmcp:RX"
+icacls "$d\mcp.json" /grant "NT SERVICE\esmcp:R"
+icacls "$d\keys" /grant "NT SERVICE\esmcp:(OI)(CI)M"
+icacls "$d\keys\esmcp.key" /grant "NT SERVICE\esmcp:R"
+icacls "$d\receipts" /grant "NT SERVICE\esmcp:(OI)(CI)M"
+icacls "$d\log" /grant "NT SERVICE\esmcp:(OI)(CI)M"
+icacls "$d\tls" /grant "NT SERVICE\esmcp:(OI)(CI)RX"
+New-NetFirewallRule -DisplayName esmcp -Direction Inbound -Protocol TCP -LocalPort 8444 -RemoteAddress LocalSubnet -Action Allow
+sc.exe start esmcp
+```
+
+- As a service, `esmcp` serves the network mode only: a config without `listen` is refused. Its log goes to `log`, by default `esmcp.log` next to the config; a service that cannot open its log writes why to the Windows event log (Application, source `esmcp`).
+- It refuses to start when its config (which holds the password of the role or of the 1C user) or the folder of the config, its key, `tls_key`, the receipts folder or the folder of its log is open to Everyone, Users, Authenticated Users, Guests, ANONYMOUS LOGON, INTERACTIVE, NETWORK, Domain Users or Domain Guests; the message names the `icacls` commands that close it. A users file is checked the same way: grant the service `R` on the file and `RX` on its folder, as for the [gateway](llm-gateway.md#by-hand).
+- The password of the role or of the 1C user is `dsn` or `1c.password` in the config, which only the service and the administrators read, or `PGPASSWORD` or `ESMCP_1C_PASSWORD` in the service's environment (the multi-string value `Environment` under `HKLM\SYSTEM\CurrentControlSet\Services\esmcp`).
+- On a stop, calls waiting in a queue get `503`, and calls in progress run to their end; the service asks Windows to wait as long as a call can take. A call cut off by a crash is settled at the next start, as on Linux.
+- The lock of an agent's actions is `LockFileEx` on its lock file next to the receipts (`flock` on Linux), and the receipts file is recognized by its NTFS file id across a rename. Nothing rotates the receipts file on Windows: rename it to a name that starts with its own (`receipts.jsonl.1`), and the server and the collector follow the rename, as with `logrotate`.
+- The collector that sends the receipts to the store reads `$d\receipts`: grant its account `(OI)(CI)RX` there. On the server of 1C one collector can send both the event log of 1C and these receipts, with a `sources` list in one config ([A collector host on Windows](install.md#a-collector-host-on-windows)); its account then reads both.
 
 ## Undo: esundo
 
@@ -277,7 +314,7 @@ One message per transaction, with every cause, a summary of the change and the u
 | `receipts-unreadable` | a receipts file cannot be read: the gateway's transactions go as fingerprints until it can |
 | `truncate`, `identity` | the transaction cannot be restored whole from the log |
 | `refused` | the MCP server stopped an action: rows, rate or time |
-| `commit-unknown` | the connection of the MCP server to the database broke during `COMMIT` of an action: it may be committed, the agent was told not to repeat it |
+| `commit-unknown` | the connection of the MCP server to the database broke during `COMMIT` of an action: it may be committed, the agent was told not to repeat it. Also an action cut off in the middle whose outcome the database cannot tell (`cause: cannot-tell`, see [Limits](#limits)): it may be committed too |
 | `role-not-own` | the MCP server refuses every call of an agent, reads too: its role can do more than it was granted. On the first refusal, then at most once a minute while the agent keeps calling; the calls go on by themselves once the extra right is revoked |
 | `escaped` | the agent's SQL closed the server's transaction itself: what it changed may have been committed past the limits (a safeguard: `PREPARE` keeps this from happening) |
 | `db-down`, `db-up` | no connection to the database for longer than `down_after`; it is back |
@@ -300,10 +337,8 @@ The most important ones; all of them, with their causes, are in [experiments/pg-
 - Through `esmcp` the agent gets only `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` and `VALUES`: an agent that needs to change the schema needs another path.
 - Triggers of the watched tables fire during an undo as they do for any change. A trigger that keeps other data in step both ways (a paid order takes the amount off a balance, an unpaid one puts it back) counts the amount again: checked on 6 December 2026, an undo of the agent's "order paid" left the balance higher by the order's sum. The undo is applied and its output names the table, the column and the number of rows that differ from before (`differs_from_before` in `undo_apply`): read it, and check such tables by hand. A trigger that writes to a table not in `tables` with `SECURITY DEFINER` rights writes there for the agent, and the store does not see that row: name every table the triggers write to in `tables`.
 - The full rows of the gateway's transactions are personal data in the store. They can be erased by month (the month key), not per person.
-- An action cut off between its intent and its outcome — the server killed or crashed, a panic in the call, a receipt that could not be written — gets its outcome from the database: at the next start of `esmcp`, in the background, or before the next action of the agent, the server asks for the status of its transaction (`pg_xact_status`) and writes `committed` with `rows_unknown` (the database does not keep the row count, so the window counts the action's limit) or `failed`, marked `settled`. If the database was started again or changed its timeline since the action (its machine crashed, it was restored from a copy, a replica took its place), the transaction id may name another transaction: the action stays without an outcome, the server's log says so (WARN) at every start, and no one is alerted.
-- The settling reads only the current receipts file. An action cut off before a rotation (`mv` or `copytruncate`) is never settled: its intent stays alone in the rotated file, with no warning, and it counts toward the window as the worst case while it is in it. After a rotation, check the intents without an outcome in the rotated files by hand (P-639 in [`docs/dev/FINDINGS.md`](dev/FINDINGS.md), in Russian).
-- The settling takes a missing outcome line for a cut-off action: an outcome line torn by a crash (the last line, without its newline) or cut off by a writer without the key gets the action a second, settled outcome, with `rows_unknown` for a committed one (P-640).
-- The settling reads the whole current receipts file and checks every signature, under the agent's action lock, at every start and again before the first action: about 17 seconds for 93 MB, longer for many agents at once. An action that waits for it longer than the lock allows is refused. Rotate the receipts file before it grows that large (P-641).
+- An action cut off between its intent and its outcome — the server killed or crashed, a panic in the call, a receipt that could not be written — gets its outcome from the database: at the next start of `esmcp`, in the background (in the network mode for everyone with such an action, people of the list included), or when the agent calls `actions` or makes its next action, the server asks for the status of its transaction (`pg_xact_status`) and writes `committed` with `rows_unknown` (the database does not keep the row count, so the window counts the action's limit) or `failed`, marked `settled`. If the database was started again or changed its timeline since the action (its machine crashed, it was restored from a copy, a replica took its place), the transaction id may name another transaction: the outcome is `unknown` with `cause: cannot-tell` and `rows_unknown`, marked `settled`, the server's log says so (ERROR), and the collector raises `commit-unknown` — check the transaction.
+- The actions cut off and what every agent spent in the window are kept in the gateway's head next to its key and change with every receipt; the settling and the limits do not read the receipts file. Rotating the file (`mv`, `copytruncate`, compression, another directory), or a line copied into it, torn or cut out of it, changes neither. If the head is lost, `esmcp` rebuilds it from the current receipts file and says so in its log (WARN): an action cut off before a rotation is then not settled, and the window does not count what lies only in rotated files.
 - The password does not go in clear text over an open network. When the database asks for it that way (`password` in `pg_hba.conf`) and the connection is neither encrypted nor to the same machine (a loopback address, a unix socket), `esmcp`, `esundo`, the collector and `esview` refuse to log in: use `sslmode=require` or `verify-full`, or `scram-sha-256` on the server. A SCRAM login counts only after the server has proved that it knows the password, and a server that names more than 10 million SCRAM iterations is refused (PostgreSQL uses 4,096).
 - `actions` and the undo tools read the whole receipts file on every call, checking every signature: with hundreds of thousands of receipts in one file a call takes seconds. After a rotation the calls are fast again, but the agent's undo tools no longer find an action left in the rotated file; the operator's `esundo` goes by the transaction id and does not need the file.
 - A `COMMIT` the database does not answer within `reply_timeout` ends as `unknown`, like a broken connection: whether it committed is for people to check. With `reply_timeout` off the call waits until TCP gives up.

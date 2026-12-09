@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -308,11 +309,16 @@ func TestStreamPassesThroughAndIsRecorded(t *testing.T) {
 	if a.Usage == nil || *a.Usage != (usageOut{In: 25, Out: 17, CacheRead: 100}) {
 		t.Errorf("usage: %+v", a.Usage)
 	}
+	// Вызов инструмента — с аргументами: руководитель видит команду (шаг
+	// 2.1; до него в квитанцию шло одно имя).
+	if fmt.Sprint(a.ToolCalls) != `[{Bash {"command":"rm -rf /tmp/x"} false}]` {
+		t.Errorf("tool calls: %+v", a.ToolCalls)
+	}
 
 	// В файл квитанций не попало то, что ему не положено: токен входа,
-	// содержимое результатов инструментов, размышления и аргументы вызова.
+	// содержимое результатов инструментов, размышления.
 	file, _ := os.ReadFile(b.receipts)
-	for _, secret := range []string{"sk-ant-oat01-secret", "СОДЕРЖИМОЕ-ФАЙЛА", "секретные размышления", "rm -rf", "первый вопрос"} {
+	for _, secret := range []string{"sk-ant-oat01-secret", "СОДЕРЖИМОЕ-ФАЙЛА", "секретные размышления", "первый вопрос"} {
 		if bytes.Contains(file, []byte(secret)) {
 			t.Errorf("the receipts file holds %q", secret)
 		}
@@ -412,14 +418,16 @@ func TestNoReceiptNoForwarding(t *testing.T) {
 	}
 }
 
-// Строка квитанции запроса легла, а голова цепочки — нет (каталог головы
-// пропал; на деле — диск ключа полон или только для чтения, на Windows
-// переименование поверх файла, который держит антивирус). Запрос не уходит,
-// и у его квитанции есть исход not-forwarded: одна квитанция запроса читалась
-// бы как запрос, который ушёл, а шлюз упал до ответа (проверка ветки, 30.11).
-func TestHeadFailureIsRecordedAsNotForwarded(t *testing.T) {
+// Голова цепочки не записалась (каталог ключа пропал или только для
+// чтения): с записью до квитанции нет и строки (DECISIONS, п. 91), запрос не
+// передан и отказан, в файле — ничего. Каталог вернулся — шлюз снова пишет,
+// и цепочка начинается целой.
+func TestHeadFailureRefusesBeforeTheReceipt(t *testing.T) {
 	var headDir string
-	b := newBench(t, func(w http.ResponseWriter, r *http.Request) { t.Error("the request reached the model API") },
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+	},
 		func(c *Config) {
 			headDir = filepath.Join(filepath.Dir(filepath.Dir(c.ReceiptsPath)), "head")
 			if err := os.Mkdir(headDir, 0o700); err != nil {
@@ -434,15 +442,23 @@ func TestHeadFailureIsRecordedAsNotForwarded(t *testing.T) {
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("got %d %s", resp.StatusCode, body)
 	}
-	recs := b.chain()
-	if len(recs) != 2 || recs[0].Step != StepRequest || recs[1].Step != StepResponse {
-		t.Fatalf("want the request receipt and its outcome, got %d receipts", len(recs))
+	if recs := b.chain(); len(recs) != 0 {
+		t.Fatalf("%d receipts without the head, want none", len(recs))
 	}
-	if out := recs[1].Response; out.Req != recs[0].Request.Req || out.Error != "not-forwarded" || out.Status != 0 || out.Complete {
-		t.Fatalf("outcome %+v, want not-forwarded for request %s", out, recs[0].Request.Req)
+	if m := b.g.Metrics(); metricOf(m, "esgate_receipts_unwritten_total", "step", "request") != 1 || metricOf(m, "esgate_refused_total", "why", "receipt") != 1 {
+		t.Errorf("metrics: %+v", m)
 	}
 	if b.hits.Load() != 0 {
 		t.Fatal("forwarded")
+	}
+	if err := os.Mkdir(headDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := b.post(msgPath, askBody, askHeaders); resp.StatusCode != http.StatusOK {
+		t.Fatalf("with the head back: %d %s", resp.StatusCode, body)
+	}
+	if recs := b.chain(); len(recs) != 2 || recs[0].Step != StepRequest || recs[1].Step != StepResponse {
+		t.Fatalf("with the head back: %d receipts", len(recs))
 	}
 }
 
@@ -507,7 +523,6 @@ func TestUnwrittenOutcomeIsWrittenBeforeTheNextReceipt(t *testing.T) {
 // Исход ложится, как только файл снова принимает строки, — до квитанции
 // следующего запроса (проверка ветки, второй заход 30.11).
 func TestNotForwardedOutcomeWaitsForTheDisk(t *testing.T) {
-	var headDir string
 	var b *bench
 	var back func()
 	var calls atomic.Int32
@@ -516,11 +531,6 @@ func TestNotForwardedOutcomeWaitsForTheDisk(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
 	}, func(c *Config) {
-		headDir = filepath.Join(filepath.Dir(filepath.Dir(c.ReceiptsPath)), "head")
-		if err := os.Mkdir(headDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		c.HeadPath = filepath.Join(headDir, "gate.head")
 		// Второй зов часов — за исходом, после квитанции запроса.
 		c.Now = func() time.Time {
 			if sabotage.Load() && calls.Add(1) == 2 {
@@ -529,21 +539,33 @@ func TestNotForwardedOutcomeWaitsForTheDisk(t *testing.T) {
 			return time.Now()
 		}
 	})
-	if err := os.RemoveAll(headDir); err != nil {
-		t.Fatal(err)
+	// Квитанция запроса легла, а сброс на диск отказал.
+	appendHead = func(path, head string, key ed25519.PrivateKey, name string, d gateway.Draft) (gateway.Appended, error) {
+		a, err := gateway.AppendHead(path, head, key, name, d)
+		if err == nil && sabotage.Load() && d.Step == StepRequest {
+			err = errors.New("the receipt could not be flushed to disk (a test)")
+		}
+		return a, err
 	}
+	t.Cleanup(func() { appendHead = gateway.AppendHead })
 	sabotage.Store(true)
 	hdr := map[string]string{"x-es-user": "ivanov"}
 	if resp, body := b.post(msgPath, `{"messages":[{"role":"user","content":"первый"}]}`, hdr); resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("first: %d %s", resp.StatusCode, body)
 	}
 	sabotage.Store(false)
-	back()
-	if err := os.Mkdir(headDir, 0o700); err != nil {
-		t.Fatal(err)
+	// Показатели (шаг 3.3): квитанция запроса не сохранилась целиком, исход не
+	// лёг и ждёт в памяти.
+	if m := b.g.Metrics(); metricOf(m, "esgate_receipts_unwritten_total", "step", "request") != 1 || metricOf(m, "esgate_receipts_unwritten_total", "step", "response") != 1 ||
+		metricOf(m, "esgate_response_receipts_owed") != 1 || metricOf(m, "esgate_refused_total", "why", "receipt") != 1 {
+		t.Errorf("metrics while the outcome waits: %+v", m)
 	}
+	back()
 	if resp, body := b.post(msgPath, `{"messages":[{"role":"user","content":"второй"}]}`, hdr); resp.StatusCode != http.StatusOK {
 		t.Fatalf("second: %d %s", resp.StatusCode, body)
+	}
+	if n := metricOf(b.g.Metrics(), "esgate_response_receipts_owed"); n != 0 {
+		t.Errorf("owed after the disk took it: %v", n)
 	}
 	recs := b.chain()
 	if len(recs) != 4 {
@@ -1024,7 +1046,7 @@ func TestLargestReceiptFitsARecord(t *testing.T) {
 			Prompt: worst, PromptCut: true, ToolResults: &sizeCount{N: 1 << 30, Bytes: 1 << 40}, Messages: 1 << 30,
 			Encoding: strings.Repeat("e", 128), Bytes: 1 << 40, SHA256: strings.Repeat("0", 64)},
 		responseBody{Req: strings.Repeat("f", 16), Status: 599, Error: strings.Repeat("e", 64),
-			Answer: worst, AnswerCut: true, ToolUses: slicesRepeat(strings.Repeat("\x01", 128), maxTools), Stop: strings.Repeat("s", 64),
+			Answer: worst, AnswerCut: true, ToolUses: slicesRepeat(strings.Repeat("\x01", 128), maxTools), ToolCalls: worstCalls(), Stop: strings.Repeat("s", 64),
 			Usage: &usageOut{1 << 50, 1 << 50, 1 << 50, 1 << 50}, Bytes: 1 << 40, SHA256: strings.Repeat("0", 64), Millis: 1 << 40, Complete: true, Unparsed: true},
 	} {
 		raw, err := json.Marshal(body)
@@ -1036,6 +1058,19 @@ func TestLargestReceiptFitsARecord(t *testing.T) {
 			t.Errorf("%T: the largest body is %d bytes, %d short of a record", body, len(raw), room)
 		}
 	}
+}
+
+// worstCalls — вызовы инструментов предельной длины: maxTools имён по 128
+// байт и аргументы всех вместе — maxToolArgsTotal, из управляющих знаков.
+func worstCalls() []toolCallOut {
+	out := make([]toolCallOut, maxTools)
+	room := maxToolArgsTotal
+	for i := range out {
+		n := min(maxToolArgs, room)
+		room -= n
+		out[i] = toolCallOut{Name: strings.Repeat("\x01", 128), Args: strings.Repeat("\x01", n), ArgsCut: true}
+	}
+	return out
 }
 
 func slicesRepeat(s string, n int) []string {

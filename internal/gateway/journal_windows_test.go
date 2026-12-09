@@ -9,6 +9,7 @@ package gateway
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -144,7 +146,7 @@ func TestWindowsHeadEndsAtTheReceipt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h, ok, err := readHead(head)
+		h, _, ok, err := readHead(head)
 		fi, _ := os.Stat(path)
 		if err != nil || !ok || h.End != fi.Size() || h.Seq != a.Receipt.Seq {
 			t.Fatalf("after receipt %d: head %+v (ok %v, %v), file %d bytes", i+1, h, ok, err, fi.Size())
@@ -301,5 +303,74 @@ func TestWindowsNextDataStepsOverAHole(t *testing.T) {
 	}
 	if took := time.Since(start); took > 2*time.Second {
 		t.Fatalf("the hole was read: %v", took)
+	}
+}
+
+// Узнавание файла (fileKey): тот же ключ у файла после переименования, другой
+// — у нового файла на прежнем месте. По нему голова цепочки решает, тот ли
+// это файл, куда ложилась квитанция (Next.File).
+func TestWindowsFileKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "receipts.jsonl")
+	if err := os.WriteFile(path, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key := func(p string) string {
+		t.Helper()
+		f, err := OpenReceipts(p, os.O_RDONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		return fileKey(f)
+	}
+	first := key(path)
+	if first == "" {
+		t.Fatal("no file key")
+	}
+	if err := os.Rename(path, path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := key(path + ".1"); got != first {
+		t.Fatalf("renamed file: %s, want %s", got, first)
+	}
+	if got := key(path); got == first || got == "" {
+		t.Fatalf("new file at the old path: %s (old %s)", got, first)
+	}
+}
+
+// В ключе — весь номер NTFS, тот же, что файловая система отдаёт по
+// FileIdInfo (у NTFS — младшие 8 байт из 16). Старшей половины мало: она
+// одна у файлов, чьи записи MFT переиспользованы одинаковое число раз, и за
+// «тот же файл» сошёл бы чужой файл каталога.
+func TestWindowsFileKeyIsTheWholeNumber(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	if err := os.WriteFile(path, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := OpenReceipts(path, os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// FILE_ID_INFO: серийный номер тома и 128-битный номер файла.
+	var info struct {
+		VolumeSerialNumber uint64
+		FileID             [16]byte
+	}
+	const fileIDInfo = 18 // FILE_INFO_BY_HANDLE_CLASS FileIdInfo
+	if err := windows.GetFileInformationByHandleEx(windows.Handle(f.Fd()), fileIDInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		t.Fatal(err)
+	}
+	if binary.LittleEndian.Uint64(info.FileID[8:]) != 0 {
+		t.Skip("the volume has 128-bit file ids (ReFS): 64 bits are not the whole of one")
+	}
+	id := binary.LittleEndian.Uint64(info.FileID[:8])
+	want := fmt.Sprintf(":%x:%x", uint32(id>>32), uint32(id))
+	if got := fileKey(f); !strings.HasSuffix(got, want) {
+		t.Fatalf("file key %s, the file system says the file is %#x", got, id)
 	}
 }

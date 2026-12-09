@@ -277,6 +277,10 @@ func TestPrivateGoesToTheLocalModel(t *testing.T) {
 	if cloud != 2 || len(local) != 3 {
 		t.Fatalf("cloud %d, local %d; want 2 and 3", cloud, len(local))
 	}
+	// Показатели (шаг 3.3): куда ушли запросы.
+	if m := b.g.Metrics(); metricOf(m, "esgate_requests_total", "route", "/anthropic", "to", "cloud") != 2 || metricOf(m, "esgate_requests_total", "route", "/anthropic", "to", "local") != 3 {
+		t.Errorf("metrics: cloud %v, local %v", metricOf(m, "esgate_requests_total", "route", "/anthropic", "to", "cloud"), metricOf(m, "esgate_requests_total", "route", "/anthropic", "to", "local"))
+	}
 	for _, l := range local {
 		if l.path != "/v1/messages" || l.h.Get("Authorization") != "Bearer local-key" || l.h.Get("X-Api-Key") != "" || l.h.Get("Api-Key") != "" ||
 			l.h.Get("X-Es-User") != "" || l.h.Get("Anthropic-Version") == "" {

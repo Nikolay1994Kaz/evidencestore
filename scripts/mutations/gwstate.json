@@ -1,0 +1,181 @@
+{
+ "packages": [
+  "./internal/gateway/",
+  "./internal/mcpcore/",
+  "./internal/mcpserver/",
+  "./internal/mcp1c/",
+  "./internal/pginput/"
+ ],
+ "run": "^Test(Chain|Simulation|Usage|Settle|CutOff|APanic|RowsUnknown|ALateOutcome|TwoIntents|Actions|Ledger|IntentWithoutOutcome|Rate|Limit|Window|Role|Outcomes|HeadFailure|AppendTakes|Rotate|Buckets)",
+ "note": "Состояние шлюза (DECISIONS п. 91; P-631, P-633, P-634, P-639…P-642, P-648, P-671, P-672, P-673): голова до строки с квитанцией и состоянием, дописывание строки из головы после обрыва и поворота, подтверждение после строки, замок цепочки рядом с головой, State не опережает файл, сборка заново по своим квитанциям текущего файла; состояние ядра MCP (fold): открытые действия с ключом выяснения, расход агента с корзинами, тревоги; выяснение по состоянию: не скажет — unknown с cannot-tell, паника в Fate — без исхода; у PostgreSQL и 1С — ключ и fence; тревога сборщика по cannot-tell. Стерегут тесты chain_test.go, симуляция mcpcore (TestSimulation) и тесты выяснения и пределов.",
+ "mutations": [
+  {
+   "name": "G1 голова до строки не называет квитанцию (Next): упал между ними — строки нет, а состояние её учло",
+   "file": "internal/gateway/chain.go",
+   "old": "\th.Next = next\n\tif err := writeHead(c.Head, h, true); err != nil {",
+   "new": "\tif err := writeHead(c.Head, h, true); err != nil {"
+  },
+  {
+   "name": "G2 строка из головы у шлюза с состоянием не дописывается — как без состояния",
+   "file": "internal/gateway/chain.go",
+   "old": "\tif line == nil {\n\t\t// Без состояния.",
+   "new": "\tif true {\n\t\t// Без состояния."
+  },
+  {
+   "name": "G3 файл повернули — строка из головы считается легшей и не дописывается (P-671)",
+   "file": "internal/gateway/chain.go",
+   "old": "\t// Состояние её уже учло: она дописывается.\n",
+   "new": "\tif !same {\n\t\tat(0)\n\t\treturn o.keep()\n\t}\n\t// Состояние её уже учло: она дописывается.\n"
+  },
+  {
+   "name": "G4 подтверждение после строки не пишется: после обычного поворота строка дописывается копией",
+   "file": "internal/gateway/chain.go",
+   "old": "\t\t\terr = writeHead(c.Head, h, false)\n",
+   "new": "\t\t\t_ = h\n"
+  },
+  {
+   "name": "G5 замка цепочки нет: ждавший замка файла пишет в повёрнутый тем же seq (P-672)",
+   "file": "internal/gateway/chain.go",
+   "old": "\t\tunlock, err := lockChain(c.Head)\n",
+   "new": "\t\tunlock, err := func() (func(), error) { return func() {}, nil }()\n"
+  },
+  {
+   "name": "G6 паника посреди begin не отпускает замков: следующая квитанция ждёт вечно",
+   "file": "internal/gateway/chain.go",
+   "old": "\t\tif !done {\n",
+   "new": "\t\tif !done && err != nil {\n"
+  },
+  {
+   "name": "G7 State отдаёт состояние, пока голова называет квитанцию до строки: читающий опережает файл",
+   "file": "internal/gateway/chain.go",
+   "old": "h.ours(abs, c.Name) && h.Next == nil && h.StateOf == h.Hash {",
+   "new": "h.ours(abs, c.Name) && h.StateOf == h.last() {"
+  },
+  {
+   "name": "G8 отставшее состояние (голова версии без него) не собирается заново",
+   "file": "internal/gateway/chain.go",
+   "old": "\tif o.trusted && o.h.StateOf == h.Hash {\n",
+   "new": "\tif o.trusted {\n"
+  },
+  {
+   "name": "G9 сборка заново берёт копии прежних строк",
+   "file": "internal/gateway/chain.go",
+   "old": "\t\tif !own || r.Seq <= last {\n",
+   "new": "\t\tif !own || r.Seq <= last && last == 0 {\n"
+  },
+  {
+   "name": "G10 тот же ли файл — без хвоста перед местом: copytruncate не узнаётся",
+   "file": "internal/gateway/chain.go",
+   "old": "\t\tsame = sum == n.Before\n",
+   "new": "\t\tsame = sum != \"\"\n"
+  },
+  {
+   "name": "G11 строка не легла — голова не возвращается: квитанция ответа esgate пишется дважды",
+   "file": "internal/gateway/chain.go",
+   "old": "if rerr := restoreHead(c.Head, o.prev); rerr != nil && c.Fold != nil {",
+   "new": "if rerr := error(nil); rerr != nil && c.Fold != nil {"
+  },
+  {
+   "name": "M1 исход не закрывает открытое действие",
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\t\ts.Open = slices.Delete(s.Open, i, i+1)\n",
+   "new": "\t\t\t_ = i\n"
+  },
+  {
+   "name": "M2 rows_unknown в счёте окна — как известное, а не худший случай",
+   "file": "internal/mcpcore/state.go",
+   "old": "rows = max(a.Rows, worstRows(st.Limits))",
+   "new": "rows = a.Rows"
+  },
+  {
+   "name": "M3 корзина — со временем первого действия в ней: окно занижает расход",
+   "file": "internal/mcpcore/state.go",
+   "old": "last.At = max(last.At, it.At)",
+   "new": "last.At = min(last.At, it.At)"
+  },
+  {
+   "name": "M4 действие без исхода не в счёте строк окна",
+   "file": "internal/mcpcore/ledger.go",
+   "old": "\t\t\trows += worst\n",
+   "new": "\t\t\trows += worst - worst\n"
+  },
+  {
+   "name": "M5 расход помнится минуту, а не окно агента",
+   "file": "internal/mcpcore/state.go",
+   "old": "keep := max(u.Keep, time.Minute.Milliseconds())",
+   "new": "keep := time.Minute.Milliseconds()"
+  },
+  {
+   "name": "M6 второе намерение того же действия — ещё одно открытое (R1-1)",
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\t\ts.Open[i] = cut\n",
+   "new": "\t\t\ts.Open = append(s.Open, cut)\n"
+  },
+  {
+   "name": "M7 отказ за частоту и по роли — в счёте окна (P-522)",
+   "file": "internal/mcpcore/state.go",
+   "old": "if action && a.Cause != CauseRate && a.Cause != CauseRole {",
+   "new": "if action {"
+  },
+  {
+   "name": "M8 когда ушла тревога об отказе, состояние не помнит",
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\t\tu.Alerted[a.Cause] = at.UnixMilli()\n",
+   "new": "\t\t\t_ = at\n"
+  },
+  {
+   "name": "M9 ключ выяснения не держится в состоянии",
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\t\tcut.Key = f.SettleKey(Entry{",
+   "new": "\t\t\t_ = f.SettleKey(Entry{"
+  },
+  {
+   "name": "T1 система не скажет — исхода нет, действие открыто навсегда (как до P-631)",
+   "file": "internal/mcpcore/settle.go",
+   "old": "if b = c.untold(f, o, err); b == nil {",
+   "new": "if b = nil; b == nil {"
+  },
+  {
+   "name": "T2 система не скажет — исход failed, а не unknown",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\"unknown\", CauseCannotTell, 0, true, false",
+   "new": "\"failed\", \"\", 0, false, false"
+  },
+  {
+   "name": "T3 паника в Fate — исход unknown навсегда, а не до исправленного сервера",
+   "file": "internal/mcpcore/settle.go",
+   "old": "fmt.Errorf(\"%w (%v)\", errInside, p)",
+   "new": "fmt.Errorf(\"%w (%v)\", ErrCannotTell, p)"
+  },
+  {
+   "name": "T4 выясняются действия всех агентов шлюза, а не своего",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\t\tif o.Agent == agent {\n\t\t\tlist = append(list, o)\n\t\t}\n",
+   "new": "\t\tlist = append(list, o)\n"
+  },
+  {
+   "name": "L1 actions читает список до замка: исход, который выяснил другой, пока вызов ждал, не виден — pending или пустой список после поворота (P-673)",
+   "file": "internal/mcpcore/settle.go",
+   "old": "\tif !c.cutIn() {\n\t\treturn c.Latest(n)\n\t}\n\tif ctx == nil {\n\t\tctx = context.Background()\n\t}\n\tunlock, err := c.lockFor(ctx, readLockWait)\n\tif err != nil {\n\t\treturn c.Latest(n)\n\t}\n\tdefer unlock()\n\tif _, err := c.settle(context.WithoutCancel(ctx)); err != nil {\n\t\tc.log.Warn(\"the outcomes of actions cut off in the middle could not be settled for the list of actions: they are shown pending, and the next action tries again\",\n\t\t\t\"err\", err)\n\t}\n\treturn c.Latest(n)\n}",
+   "new": "\tlist, err := c.Latest(n)\n\tif err != nil || !c.cutIn() {\n\t\treturn list, err\n\t}\n\tif ctx == nil {\n\t\tctx = context.Background()\n\t}\n\tunlock, err := c.lockFor(ctx, readLockWait)\n\tif err != nil {\n\t\treturn list, nil\n\t}\n\tdefer unlock()\n\tdone, err := c.settle(context.WithoutCancel(ctx))\n\tif err != nil {\n\t\tc.log.Warn(\"the outcomes of actions cut off in the middle could not be settled for the list of actions: they are shown pending, and the next action tries again\",\n\t\t\t\"err\", err)\n\t}\n\tif done == 0 {\n\t\treturn list, nil\n\t}\n\treturn c.Latest(n)\n}"
+  },
+  {
+   "name": "C1 1С: fence ответил unknown — неответ, проход выяснения стоит (P-632)",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "\t\t\treturn nil, fmt.Errorf(\"%w; %w\", err, mcpcore.ErrCannotTell)\n",
+   "new": "\t\t\treturn nil, err\n"
+  },
+  {
+   "name": "P1 PostgreSQL: в ключе выяснения нет запуска базы — исход любого оборванного не выяснить",
+   "file": "internal/mcpserver/settle.go",
+   "old": "DBStarted: rc.DBStarted, DBTimeline: rc.DBTimeline})",
+   "new": "DBTimeline: rc.DBTimeline})"
+  },
+  {
+   "name": "R1 сборщик: исход cannot-tell — без своей тревоги, как обрыв на COMMIT",
+   "file": "internal/pginput/receipts.go",
+   "old": "\tcase outcome == \"unknown\" && cause == \"cannot-tell\":\n",
+   "new": "\tcase outcome == \"unknown\" && cause == \"never\":\n"
+  }
+ ]
+}

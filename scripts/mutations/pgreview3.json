@@ -7,7 +7,7 @@
   "./internal/gateway/",
   "./cmd/esreceipt/"
  ],
- "run": "^Test(R1Rev8|R2Rev8|Live|Review|R1|R2Rev|Resent|Rewound|Pending|Removed|Rotated|Copies|SecondBranch|Void|OutcomeOfARecorded|IntentPutBack|Intents|Outcomes|Truncated|Ledger|Oversized|ActionsPerMinute|CheckHead|Sign|Append|LookupTail|Receipts|Stale|ActionLock|StateOf|CopyFrom|ReadLines|HoleIn|LimitsAcross)",
+ "run": "^Test(R1Rev8|R2Rev8|Live|Review|R1|R2Rev|Resent|Rewound|Pending|Removed|Rotated|Copies|SecondBranch|Void|OutcomeOfARecorded|IntentPutBack|Intents|Outcomes|Truncated|Ledger|Oversized|ActionsPerMinute|CheckHead|Sign|Append|LookupTail|Receipts|Stale|ActionLock|StateOf|CopyFrom|ReadLines|HoleIn|LimitsAcross|ChainCrash|ChainStateIsRebuilt)",
  "mutations": [
   {
    "name": "X1 исход без сверки хэша обработанных",
@@ -113,33 +113,21 @@
   },
   {
    "name": "X18 копия квитанции — в счёт пределов",
-   "file": "internal/mcpcore/ledger.go",
-   "old": "\tif l.known(items, hash) {",
-   "new": "\tif false && l.known(items, hash) {"
-  },
-  {
-   "name": "X19 новый сеанс не смотрит повёрнутые",
-   "file": "internal/mcpcore/ledger.go",
-   "old": "\t\t\t// между ними (copytruncate) в счёт один раз, по хэшу.\n\t\t\tl.primeSiblings(now)",
-   "new": "\t\t\t// между ними (copytruncate) в счёт один раз, по хэшу."
+   "file": "internal/gateway/chain.go",
+   "old": "\t\tif !own || r.Seq <= last {\n",
+   "new": "\t\tif !own || r.Seq <= last && last == 0 {\n"
   },
   {
    "name": "X20 переписанный файл — по одному размеру",
-   "file": "internal/mcpcore/ledger.go",
-   "old": "\t\tcase fi.Size() < l.off || !l.sameTail(f):",
-   "new": "\t\tcase fi.Size() < l.off:"
-  },
-  {
-   "name": "X21 своя квитанция — только из файла",
-   "file": "internal/mcpcore/receipts.go",
-   "old": "\tif c.ledger != nil && a.Line != nil {\n\t\tc.ledger.add(a.Line, c.now())\n\t}",
-   "new": "\tif false && c.ledger != nil && a.Line != nil {\n\t\tc.ledger.add(a.Line, c.now())\n\t}"
+   "file": "internal/gateway/chain.go",
+   "old": "\t\tsame = sum == n.Before\n",
+   "new": "\t\tsame = sum != \"\"\n"
   },
   {
    "name": "X22 замок агента по ссылке",
-   "file": "internal/mcpcore/ledger.go",
-   "old": "\t\tf, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)",
-   "new": "\t\tf, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)"
+   "file": "internal/mcpcore/ledger_unix.go",
+   "old": "\treturn os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)",
+   "new": "\treturn os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)"
   },
   {
    "name": "X23 голову не проверяет esreceipt",

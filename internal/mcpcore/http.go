@@ -306,12 +306,14 @@ func (h *HTTP) agentOf(header string) (string, bool) {
 		}
 	}
 	if found == 0 && h.cfg.Users != nil {
-		person, allowed := h.cfg.Users.Who(token)
-		if allowed {
-			return person, true
-		}
-		if person != "" {
-			h.log.Warn("a person without access to this server was refused", "user", person)
+		p, ok := h.cfg.Users.Person(token)
+		switch {
+		case ok && p.Allowed:
+			return p.Name, true
+		case ok && p.Expired:
+			h.log.Warn("a person whose token is past its term was refused", "user", p.Name, "ended", p.Expires.Format(time.RFC3339))
+		case ok:
+			h.log.Warn("a person without access to this server was refused", "user", p.Name)
 		}
 	}
 	return name, found == 1

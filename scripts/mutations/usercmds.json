@@ -1,0 +1,144 @@
+{
+  "packages": [
+    "./internal/users/",
+    "./cmd/esgate/",
+    "./internal/llmgate/",
+    "./internal/mcpserver/"
+  ],
+  "run": "^Test(TokensHaveATerm|FileEditing|ExpiredTokenIsRefused|HTTPUsersFromTheList|UsersAddRenewRevoke|UsersRenewAfterTheTerm|UsersIssueFromCSV|UsersCommandErrors|TokenNamesTheSender)$",
+  "note": "Шаг 3.4 (08.12, DECISIONS п. 86): esgate users add/renew/revoke/issue/list — токен один раз в stdout, в файле — хэш, список проверяется перед записью, .bak, запись на место; срок токена expires — дата до конца дня, время до мига, вышел — не входит ни в одну службу.",
+  "mutations": [
+    {
+      "name": "U1 срок токена не проверяется",
+      "file": "internal/users/users.go",
+      "old": "\tif ok && !e.Expires.IsZero() && !l.opts.Now().Before(e.Expires) {",
+      "new": "\tif ok && !e.Expires.IsZero() && !l.opts.Now().Before(e.Expires) && false {"
+    },
+    {
+      "name": "U2 вышедший срок — Allowed остаётся",
+      "file": "internal/users/users.go",
+      "old": "\t\te.Expired, e.Allowed = true, false",
+      "new": "\t\te.Expired = true"
+    },
+    {
+      "name": "U3 последний миг срока ещё подходит",
+      "file": "internal/users/users.go",
+      "old": "!l.opts.Now().Before(e.Expires) {\n\t\te.Expired",
+      "new": "l.opts.Now().After(e.Expires) {\n\t\te.Expired"
+    },
+    {
+      "name": "U4 дата — до начала дня, а не до конца",
+      "file": "internal/users/users.go",
+      "old": "\t\treturn t.AddDate(0, 0, 1), nil",
+      "new": "\t\treturn t, nil"
+    },
+    {
+      "name": "U5 срок не в формате принимается",
+      "file": "internal/users/users.go",
+      "old": "\t\t\tif err != nil {\n\t\t\t\terrs = append(errs, fmt.Errorf(\"%s: %w\", at, err))\n\t\t\t}\n\t\t\te.Expires = t",
+      "new": "\t\t\t_ = err\n\t\t\te.Expires = t"
+    },
+    {
+      "name": "U6 о вышедших сроках при загрузке молчит",
+      "file": "internal/users/users.go",
+      "old": "\tif len(names) > 0 {\n\t\tl.opts.Log.Warn(\"tokens past their term",
+      "new": "\tif len(names) > 0 && false {\n\t\tl.opts.Log.Warn(\"tokens past their term"
+    },
+    {
+      "name": "U7 неверный список пишется",
+      "file": "internal/users/edit.go",
+      "old": "\tif _, err := parse(raw, \"edit\"); err != nil {\n\t\treturn fmt.Errorf(\"the list would be wrong",
+      "new": "\tif _, err := parse(raw, \"edit\"); err != nil && false {\n\t\treturn fmt.Errorf(\"the list would be wrong"
+    },
+    {
+      "name": "U8 копии прежнего списка нет",
+      "file": "internal/users/edit.go",
+      "old": "\tif f.exists {\n\t\told, err := os.ReadFile(f.Path)",
+      "new": "\tif f.exists && false {\n\t\told, err := os.ReadFile(f.Path)"
+    },
+    {
+      "name": "U9 файл с ошибкой правится",
+      "file": "internal/users/edit.go",
+      "old": "\tif _, err := parse(raw, \"edit\"); err != nil {\n\t\treturn nil, fmt.Errorf(\"%s: %w\", path, err)\n\t}",
+      "new": "\tif _, err := parse(raw, \"edit\"); err != nil && false {\n\t\treturn nil, fmt.Errorf(\"%s: %w\", path, err)\n\t}"
+    },
+    {
+      "name": "U11 add: человек дважды",
+      "file": "cmd/esgate/users.go",
+      "old": "\tif f.Find(name) >= 0 {\n\t\treturn fmt.Errorf(\"add: %s is already on the list",
+      "new": "\tif f.Find(name) >= 0 && false {\n\t\treturn fmt.Errorf(\"add: %s is already on the list"
+    },
+    {
+      "name": "U12 renew: прежний токен остаётся",
+      "file": "cmd/esgate/users.go",
+      "old": "\tp.Token, p.Expires = sum, expires",
+      "new": "\tp.Expires = sum[:0] + expires"
+    },
+    {
+      "name": "U13 renew: срок вышел — выпускает всё равно",
+      "file": "cmd/esgate/users.go",
+      "old": "&& !now().Before(t) {\n\t\t\treturn fmt.Errorf(\"renew: the term",
+      "new": "&& !now().Before(t) && false {\n\t\t\treturn fmt.Errorf(\"renew: the term"
+    },
+    {
+      "name": "U14 renew: прежний срок не переносится",
+      "file": "cmd/esgate/users.go",
+      "old": "\tif !newTerm {\n\t\texpires = p.Expires",
+      "new": "\tif !newTerm {\n\t\texpires = \"\""
+    },
+    {
+      "name": "U15 revoke: человек остаётся",
+      "file": "cmd/esgate/users.go",
+      "old": "\tf.People = slices.Delete(f.People, i, i+1)\n",
+      "new": "\tf.People = slices.Delete(f.People, i, i)\n"
+    },
+    {
+      "name": "U16 issue: человек из списка — снова",
+      "file": "cmd/esgate/users.go",
+      "old": "\t\tif f.Find(name) >= 0 {\n\t\t\treturn fmt.Errorf(\"issue: %s line %d: %s is already",
+      "new": "\t\tif f.Find(name) >= 0 && false {\n\t\t\treturn fmt.Errorf(\"issue: %s line %d: %s is already"
+    },
+    {
+      "name": "U17 issue: имя дважды в CSV",
+      "file": "cmd/esgate/users.go",
+      "old": "\t\tif j, twice := seen[name]; twice {",
+      "new": "\t\tif j, twice := seen[name]; twice && false {"
+    },
+    {
+      "name": "U18 issue: срок строки не берётся",
+      "file": "cmd/esgate/users.go",
+      "old": "\t\tif e := get(row, \"expires\"); e != \"\" {",
+      "new": "\t\tif e := get(row, \"expires\"); e != \"\" && false {"
+    },
+    {
+      "name": "U19 issue: незнакомый столбец",
+      "file": "cmd/esgate/users.go",
+      "old": "\t\tdefault:\n\t\t\treturn fmt.Errorf(\"issue: %s: column %q: the columns are",
+      "new": "\t\tdefault:\n\t\t\tcontinue\n\t\t\treturn fmt.Errorf(\"issue: %s: column %q: the columns are"
+    },
+    {
+      "name": "U20 90d — от завтра",
+      "file": "cmd/esgate/users.go",
+      "old": "\t\treturn now().AddDate(0, 0, n).Format(time.DateOnly), nil",
+      "new": "\t\treturn now().AddDate(0, 0, n+1).Format(time.DateOnly), nil"
+    },
+    {
+      "name": "U21 токен — в stderr, а не в stdout",
+      "file": "cmd/esgate/users.go",
+      "old": "\tfmt.Fprintln(stdout, token)",
+      "new": "\tfmt.Fprintln(stderr, token)"
+    },
+    {
+      "name": "U22 без -file — работает",
+      "file": "cmd/esgate/users.go",
+      "old": "\tif *file == \"\" {\n\t\tfmt.Fprintln(stderr, \"esgate users: -file names the users file\")\n\t\treturn 2",
+      "new": "\tif *file == \"\" && false {\n\t\tfmt.Fprintln(stderr, \"esgate users: -file names the users file\")\n\t\treturn 2"
+    },
+    {
+      "name": "U23 шлюз: вышедший срок — как нет доступа",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tcase p.Expired:\n\t\tg.log.Warn(\"a request with a token past its term is refused\"",
+      "new": "\tcase p.Expired && false:\n\t\tg.log.Warn(\"a request with a token past its term is refused\""
+    }
+  ]
+}

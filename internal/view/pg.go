@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,14 +57,19 @@ const (
 )
 
 // PGConfig — что читать, чем сверять и куда писать.
+// MaxKeepDays — сто лет: больший срок в днях переполнил бы time.Duration, и
+// граница чистки ушла бы в будущее — база удалила бы все запросы.
+const MaxKeepDays = 36500
+
 type PGConfig struct {
 	Files []string
 	Keys  *gateway.KeySet
 	DB    pgwire.Config
 	// Schema — схема таблиц esview; "" — esview.
 	Schema string
-	// KeepDays — сколько дней держать запросы; 0 — всегда. Сводка по
-	// сотрудникам — за всё время.
+	// KeepDays — сколько дней держать запросы, не больше MaxKeepDays; 0 —
+	// всегда (esview так не запускается: keep_days у него обязателен).
+	// Сводка по сотрудникам — за всё время.
 	KeepDays int
 	Now      func() time.Time
 	Log      *slog.Logger
@@ -106,8 +112,8 @@ func NewPG(cfg PGConfig) (*PG, error) {
 	if cfg.Schema == "" {
 		cfg.Schema = "esview"
 	}
-	if cfg.KeepDays < 0 {
-		return nil, errors.New("view: keep_days below zero")
+	if cfg.KeepDays < 0 || cfg.KeepDays > MaxKeepDays {
+		return nil, fmt.Errorf("view: keep_days %d: from 0 to %d", cfg.KeepDays, MaxKeepDays)
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -923,6 +929,7 @@ func (p *PG) ListRequests(q Query) ([]Entry, error) {
 	for _, row := range res[0].Rows {
 		e, _ := p.rebuild(row)
 		e.Text, e.Answer = clip(e.Text, previewLen), clip(e.Answer, previewLen)
+		e.ToolCalls = previewCalls(e.ToolCalls, previewLen)
 		out = append(out, e)
 	}
 	return out, nil
@@ -933,6 +940,18 @@ func (p *PG) ListRequests(q Query) ([]Entry, error) {
 // строки из одного ответа маршрут неизвестен.
 func (p *PG) where(q Query, route bool) []string {
 	var where []string
+	if q.Only != nil {
+		if len(q.Only) == 0 {
+			where = append(where, "false")
+		} else {
+			names := make([]string, 0, len(q.Only))
+			for n := range q.Only {
+				names = append(names, lit(n))
+			}
+			slices.Sort(names)
+			where = append(where, "user_name = ANY(ARRAY["+strings.Join(names, ", ")+"]::text[])")
+		}
+	}
 	if q.User != "" {
 		where = append(where, "user_name = "+lit(q.User))
 	}
@@ -1001,8 +1020,8 @@ func (p *PG) Open(req string) (Detail, bool, error) {
 		// Причина — по столбцам; сама она открывается своей строкой, со
 		// сверкой квитанций (rebuild).
 		res, err := p.query(fmt.Sprintf(`SELECT req, (extract(epoch from asked_at)*1000000)::bigint, local, question FROM %[1]s.requests
-WHERE session = %[2]s AND local <> '' AND local <> 'sticky' AND req <> %[3]s AND asked_at <= %[4]s ORDER BY asked_at DESC, req DESC LIMIT 1`,
-			p.s, lit(d.Session), lit(d.Req), ts(d.Time)))
+WHERE session = %[2]s AND user_name = %[5]s AND local <> '' AND local <> 'sticky' AND req <> %[3]s AND asked_at <= %[4]s ORDER BY asked_at DESC, req DESC LIMIT 1`,
+			p.s, lit(d.Session), lit(d.Req), ts(d.Time), lit(d.User)))
 		if err != nil {
 			return Detail{}, false, dbError{err}
 		}

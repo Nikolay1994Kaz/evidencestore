@@ -89,11 +89,20 @@ type Entry struct {
 	Answer     string    `json:"answer"`
 	AnswerLen  int       `json:"answer_len"`
 	ToolUses   []string  `json:"tool_uses,omitempty"`
-	Stop       string    `json:"stop,omitempty"`
-	TokensIn   int64     `json:"tokens_in,omitempty"`
-	TokensOut  int64     `json:"tokens_out,omitempty"`
-	Millis     int64     `json:"ms,omitempty"`
-	Complete   bool      `json:"complete,omitempty"`
+	// ToolCalls — они же с аргументами, как их записал шлюз (с личным,
+	// заменённым видом в скобках; у квитанций до 08.12 — пусто): в списке —
+	// начало аргументов, previewLen на все вызовы, в карточке — целиком.
+	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
+	// AnswerUnparsed — шлюз ответ не разобрал: в квитанции его размер
+	// (AnswerBytes) и хэш, а текста нет, и пустой ответ — не «модель
+	// промолчала» (P-439).
+	AnswerUnparsed bool   `json:"answer_unparsed,omitempty"`
+	AnswerBytes    int64  `json:"answer_bytes,omitempty"`
+	Stop           string `json:"stop,omitempty"`
+	TokensIn       int64  `json:"tokens_in,omitempty"`
+	TokensOut      int64  `json:"tokens_out,omitempty"`
+	Millis         int64  `json:"ms,omitempty"`
+	Complete       bool   `json:"complete,omitempty"`
 
 	// Intact — подписи и сцепка обеих квитанций целы.
 	Intact  bool   `json:"intact"`
@@ -103,12 +112,22 @@ type Entry struct {
 }
 
 // place — где в файле лежит строка квитанции: целиком текст читается
-// оттуда, когда запрос открывают.
+// оттуда, когда запрос открывают. Файл — по его состоянию чтения, а не по
+// имени: шлюз поворачивает файл квитанций (шаг 2.4), и под прежним именем
+// уже другой файл, а повёрнутый узнаётся по номеру под новым (pollFile).
 type place struct {
-	path string
+	file *fileState
 	off  int64
 	n    int
 	hash string
+}
+
+// path — где файл лежит сейчас, как его последний раз видели. Под ix.mu.
+func (p place) path() string {
+	if p.file == nil {
+		return ""
+	}
+	return p.file.Path
 }
 
 // Detail — запрос с целыми текстами из квитанций.
@@ -120,6 +139,31 @@ type Detail struct {
 	// Cause — у запроса, ушедшего к локальной модели по сеансу (sticky):
 	// последний запрос того же сеанса до него, где личное нашлось.
 	Cause *Cause `json:"cause,omitempty"`
+}
+
+// ToolCall — вызов инструмента, который попросила модель: имя и аргументы
+// (JSON у функций); ArgsCut — шлюз их обрезал.
+type ToolCall struct {
+	Name    string `json:"name"`
+	Args    string `json:"args,omitempty"`
+	ArgsCut bool   `json:"args_cut,omitempty"`
+}
+
+// previewCalls — вызовы для строки списка: аргументы всех вместе не длиннее
+// n байт; обрезанные здесь — с ArgsCut. Целиком они — в карточке.
+func previewCalls(calls []ToolCall, n int) []ToolCall {
+	if len(calls) == 0 {
+		return nil
+	}
+	out := make([]ToolCall, len(calls))
+	for i, c := range calls {
+		if len(c.Args) > n {
+			c.Args, c.ArgsCut = clip(c.Args, n), true
+		}
+		n -= len(c.Args)
+		out[i] = c
+	}
+	return out
 }
 
 // Find — вид находки и сколько раз он нашёлся в запросе.
@@ -147,14 +191,17 @@ type Routes struct {
 
 // UserStats — сотрудник за всё прочитанное.
 type UserStats struct {
-	User      string         `json:"user"`
-	Requests  int            `json:"requests"`
-	Errors    int            `json:"errors"`
-	TokensIn  int64          `json:"tokens_in"`
-	TokensOut int64          `json:"tokens_out"`
-	First     time.Time      `json:"first"`
-	Last      time.Time      `json:"last"`
-	Models    map[string]int `json:"models"`
+	User string `json:"user"`
+	// Department — отдел из списка сотрудников (ставит сервер); "" — без
+	// отдела или без списка.
+	Department string         `json:"department,omitempty"`
+	Requests   int            `json:"requests"`
+	Errors     int            `json:"errors"`
+	TokensIn   int64          `json:"tokens_in"`
+	TokensOut  int64          `json:"tokens_out"`
+	First      time.Time      `json:"first"`
+	Last       time.Time      `json:"last"`
+	Models     map[string]int `json:"models"`
 }
 
 // Problem — квитанция, которая не цела.
@@ -266,7 +313,7 @@ func (ix *Index) pollFile(path string) error {
 			ix.problem(Problem{File: path, Seen: ix.cfg.Now(), What: longLine})
 			return
 		}
-		ix.take(line, place{path: path, off: end - int64(len(line)) - 1, n: len(line)})
+		ix.take(line, place{file: fs, off: end - int64(len(line)) - 1, n: len(line)})
 	})
 	ix.mu.Lock()
 	fs.Off = done
@@ -291,7 +338,7 @@ func (ix *Index) take(line []byte, at place) {
 	ix.receipts++
 	if !c.intact {
 		ix.notIntact++
-		ix.problem(Problem{File: at.path, Seq: c.v.Seq, Gateway: c.v.Writer, Seen: ix.cfg.Now(), What: c.problem})
+		ix.problem(Problem{File: at.path(), Seq: c.v.Seq, Gateway: c.v.Writer, Seen: ix.cfg.Now(), What: c.problem})
 	}
 	if !c.parsed {
 		return
@@ -334,6 +381,7 @@ func (ix *Index) take(line []byte, at place) {
 		}
 		e.setResponse(r, b)
 		e.Answer = clip(e.Answer, previewLen)
+		e.ToolCalls = previewCalls(e.ToolCalls, previewLen)
 		e.respAt = at
 		mark(e, c)
 		u := ix.user(r.Action, r.Time)
@@ -419,6 +467,10 @@ type Query struct {
 	// sticky).
 	Route string
 	Why   string
+	// Only — чьи запросы видит тот, кто смотрит (шаг 2.3): nil — всех,
+	// иначе только этих сотрудников (пустой — ничьих). Ставит сервер по
+	// отделам из списка сотрудников, не адрес запроса.
+	Only map[string]bool
 }
 
 // RouteOf — куда ушёл запрос: local, cloud или "" — квитанции запроса нет.
@@ -436,7 +488,8 @@ func (e *Entry) reasons() []string {
 // text — q.Text в нижнем регистре.
 func (e *Entry) matches(q Query, text string, route bool) bool {
 	switch {
-	case q.User != "" && e.User != q.User,
+	case q.Only != nil && !q.Only[e.User],
+		q.User != "" && e.User != q.User,
 		!q.From.IsZero() && e.Time.Before(q.From),
 		!q.To.IsZero() && !e.Time.Before(q.To),
 		text != "" && !strings.Contains(strings.ToLower(e.Text), text) && !strings.Contains(strings.ToLower(e.Answer), text):
@@ -550,15 +603,17 @@ func (ix *Index) Detail(req string) (Detail, bool) {
 	ix.mu.RLock()
 	e, ok := ix.byReq[req]
 	var d Detail
+	var reqPath, respPath string
 	if ok {
 		d.Entry = *e
+		reqPath, respPath = e.reqAt.path(), e.respAt.path()
 	}
 	ix.mu.RUnlock()
 	if !ok {
 		return Detail{}, false
 	}
 	var notes []string
-	if r, err := readAt(d.reqAt); err != nil {
+	if r, err := readAt(d.reqAt, reqPath); err != nil {
 		notes = append(notes, "the request: "+err.Error())
 		d.Prompt = d.Text
 	} else {
@@ -568,13 +623,13 @@ func (ix *Index) Detail(req string) (Detail, bool) {
 		d.Text = personText(b.Prompt)
 	}
 	if d.Answered {
-		if r, err := readAt(d.respAt); err != nil {
+		if r, err := readAt(d.respAt, respPath); err != nil {
 			notes = append(notes, "the answer: "+err.Error())
 			d.Full = d.Answer
 		} else {
 			var b responseBody
 			_ = json.Unmarshal(r.Body, &b)
-			d.Full = b.Answer
+			d.Full, d.ToolCalls = b.Answer, b.ToolCalls
 		}
 	}
 	d.Note = strings.Join(notes, "; ")
@@ -592,7 +647,10 @@ func (ix *Index) cause(e Entry) *Cause {
 	defer ix.mu.RUnlock()
 	for i := len(ix.entries) - 1; i >= 0; i-- {
 		c := ix.entries[i]
-		if c.Session != e.Session || c.Req == e.Req || c.Time.After(e.Time) || c.Local == "" || c.Sticky {
+		// Разговор — одного человека: запрос другого сотрудника с тем же
+		// номером сеанса (его даёт клиент) причиной не будет — его могут
+		// не показывать тому, кто смотрит (шаг 2.3).
+		if c.Session != e.Session || c.User != e.User || c.Req == e.Req || c.Time.After(e.Time) || c.Local == "" || c.Sticky {
 			continue
 		}
 		return &Cause{Req: c.Req, Time: c.Time, Local: c.Local, Text: clip(c.Text, causeLen)}
@@ -603,12 +661,12 @@ func (ix *Index) cause(e Entry) *Cause {
 // causeLen — сколько текста запроса-причины показывает карточка.
 const causeLen = 300
 
-// readAt — квитанция на месте at, если там всё ещё она.
-func readAt(at place) (gateway.Receipt, error) {
-	if at.path == "" {
+// readAt — квитанция на месте at в файле path, если там всё ещё она.
+func readAt(at place, path string) (gateway.Receipt, error) {
+	if path == "" {
 		return gateway.Receipt{}, errors.New("its place in the file is not known")
 	}
-	f, err := os.Open(at.path)
+	f, err := os.Open(path)
 	if err != nil {
 		return gateway.Receipt{}, errors.New("the receipts file is no longer there; the beginning of the text is shown")
 	}
@@ -649,18 +707,21 @@ type requestBody struct {
 }
 
 type responseBody struct {
-	Req      string   `json:"req"`
-	Status   int      `json:"status"`
-	Error    string   `json:"error"`
-	Answer   string   `json:"answer"`
-	ToolUses []string `json:"tool_uses"`
-	Stop     string   `json:"stop"`
-	Usage    *struct {
+	Req       string     `json:"req"`
+	Status    int        `json:"status"`
+	Error     string     `json:"error"`
+	Answer    string     `json:"answer"`
+	ToolUses  []string   `json:"tool_uses"`
+	ToolCalls []ToolCall `json:"tool_calls"`
+	Stop      string     `json:"stop"`
+	Usage     *struct {
 		In  int64 `json:"in"`
 		Out int64 `json:"out"`
 	} `json:"usage"`
 	Millis   int64 `json:"ms"`
 	Complete bool  `json:"complete"`
+	Unparsed bool  `json:"unparsed"`
+	Bytes    int64 `json:"bytes"`
 }
 
 // serviceBlock — блоки, которые клиенты кладут рядом с текстом человека:

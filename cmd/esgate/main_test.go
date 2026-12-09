@@ -1,6 +1,8 @@
 package main
 
 import (
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 )
 
 func writeConfig(t *testing.T, body string) string {
@@ -65,6 +68,100 @@ func TestConfigDefaults(t *testing.T) {
 	if c.Head != gateway.DefaultHead(c.Key, c.Receipts, c.Gateway) || filepath.Dir(c.Head) != filepath.Dir(c.Key) {
 		t.Errorf("head %s", c.Head)
 	}
+	// Файл квитанций шлюз поворачивает всегда; сборщиков, по которым он
+	// чистит повёрнутые, по умолчанию нет.
+	if c.RotateMB != 64 || c.CollectorSpools != nil {
+		t.Errorf("rotate_mb %d, collector_spools %v", c.RotateMB, c.CollectorSpools)
+	}
+	if c.MaxRequests != 256 {
+		t.Errorf("max_requests %d", c.MaxRequests)
+	}
+}
+
+// Шаг 3.2: предел одновременных запросов к модели.
+func TestConfigMaxRequests(t *testing.T) {
+	const paths = `"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k"`
+	for body, want := range map[string]int{`"max_requests": 1`: 1, `"max_requests": 65536`: 65536, `"max_requests": 0`: 256} {
+		c, err := loadConfig(writeConfig(t, `{`+paths+`, `+body+`}`))
+		if err != nil {
+			t.Errorf("%s: %v", body, err)
+			continue
+		}
+		if c.MaxRequests != want {
+			t.Errorf("%s: max_requests %d", body, c.MaxRequests)
+		}
+	}
+	for _, body := range []string{`"max_requests": -1`, `"max_requests": 65537`} {
+		if _, err := loadConfig(writeConfig(t, `{`+paths+`, `+body+`}`)); err == nil || !strings.Contains(err.Error(), "max_requests") {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
+// P-652: предел запросов одного человека — по умолчанию 16, но не больше
+// max_requests; больше max_requests или меньше 1 — отказ.
+func TestConfigMaxRequestsPerPerson(t *testing.T) {
+	const paths = `"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k"`
+	for body, want := range map[string]int{
+		``:                               16,
+		`, "max_requests": 4`:            4,
+		`, "max_requests_per_person": 1`: 1,
+		`, "max_requests": 8, "max_requests_per_person": 8`:    8,
+		`, "max_requests": 100, "max_requests_per_person": 30`: 30,
+	} {
+		c, err := loadConfig(writeConfig(t, `{`+paths+body+`}`))
+		if err != nil {
+			t.Errorf("%s: %v", body, err)
+			continue
+		}
+		if g := gateConfig(c, nil, nil); c.MaxRequestsPerPerson != want || g.MaxPerPerson != want || g.MaxRequests != c.MaxRequests {
+			t.Errorf("%s: max_requests_per_person %d, to the gateway %d of %d", body, c.MaxRequestsPerPerson, g.MaxPerPerson, g.MaxRequests)
+		}
+	}
+	for _, body := range []string{`, "max_requests_per_person": -1`, `, "max_requests": 8, "max_requests_per_person": 9`} {
+		if _, err := loadConfig(writeConfig(t, `{`+paths+body+`}`)); err == nil || !strings.Contains(err.Error(), "max_requests_per_person") {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
+// Шаг 2.4: предел файла квитанций и сборщики, по которым чистятся
+// повёрнутые файлы.
+func TestConfigRotation(t *testing.T) {
+	const paths = `"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k"`
+	for body, want := range map[string]int{
+		`"rotate_mb": 1`:    1,
+		`"rotate_mb": 4096`: 4096,
+		`"rotate_mb": 0`:    64,
+	} {
+		c, err := loadConfig(writeConfig(t, `{`+paths+`, `+body+`}`))
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if c.RotateMB != want {
+			t.Errorf("%s: rotate_mb %d", body, c.RotateMB)
+		}
+	}
+	for _, body := range []string{`"rotate_mb": -1`, `"rotate_mb": 4097`} {
+		if _, err := loadConfig(writeConfig(t, `{`+paths+`, `+body+`}`)); err == nil || !strings.Contains(err.Error(), "rotate_mb") {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+	path := writeConfig(t, `{`+paths+`, "collector_spools": ["spool-gate", "/var/lib/escollect/gate"]}`)
+	c, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abs := filepath.FromSlash("/var/lib/escollect/gate")
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(filepath.Dir(path), abs)
+	}
+	if len(c.CollectorSpools) != 2 || c.CollectorSpools[0] != filepath.Join(filepath.Dir(path), "spool-gate") || c.CollectorSpools[1] != abs {
+		t.Errorf("collector_spools %v: from the config's folder", c.CollectorSpools)
+	}
+	if _, err := loadConfig(writeConfig(t, `{`+paths+`, "collector_spools": [""]}`)); err == nil || !strings.Contains(err.Error(), "collector_spools[0]") {
+		t.Errorf("an empty spool: %v", err)
+	}
 }
 
 func TestConfigExample(t *testing.T) {
@@ -79,7 +176,8 @@ func TestConfigExample(t *testing.T) {
 		usersFile = filepath.Join("../../configs", usersFile)
 	}
 	if c.TLSCert == "" || len(c.routes) != 3 || c.routes[2].Upstream.Host != "chatgpt.com" ||
-		c.UsersFile != usersFile || c.Service != defaultService || c.TokenHeader != defaultTokenHeader {
+		c.UsersFile != usersFile || c.Service != defaultService || c.TokenHeader != defaultTokenHeader ||
+		c.RotateMB != 64 || len(c.CollectorSpools) != 1 {
 		t.Errorf("example: %+v", c)
 	}
 }
@@ -204,5 +302,36 @@ func TestConfigPrivate(t *testing.T) {
 		if _, err := loadConfig(writeConfig(t, body)); err == nil {
 			t.Errorf("%s: taken", name)
 		}
+	}
+}
+
+// Шаг 3.3: страница /metrics шлюза — на своём адресе.
+func TestMetricsPage(t *testing.T) {
+	const paths = `"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k"`
+	if _, err := loadConfig(writeConfig(t, `{`+paths+`, "metrics_listen": "9466"}`)); err == nil || !strings.Contains(err.Error(), "metrics_listen") {
+		t.Fatalf("an address without a host: %v", err)
+	}
+	c, err := loadConfig(writeConfig(t, `{`+paths+`, "metrics_listen": "127.0.0.1:9466"}`))
+	if err != nil || c.MetricsListen != "127.0.0.1:9466" {
+		t.Fatalf("%v %+v", err, c)
+	}
+	stop, addr, err := startMetrics("127.0.0.1:0", func() []metrics.Family {
+		return []metrics.Family{metrics.One("esgate_up", "1 while the gateway runs", metrics.Gauge, 1)}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	resp, err := http.Get("http://" + addr + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain; version=0.0.4") || !strings.Contains(string(body), "esgate_up 1\n") {
+		t.Fatalf("%d %s %s", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	if _, _, err := startMetrics(addr, nil); err == nil {
+		t.Fatal("a taken address is taken again")
 	}
 }

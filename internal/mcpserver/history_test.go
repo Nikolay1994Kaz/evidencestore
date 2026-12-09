@@ -309,7 +309,8 @@ func TestUnreadableReceiptsAreAnErrorNotAnEmptyHistory(t *testing.T) {
 // Описание `actions` — что список даёт на самом деле: действия агента из
 // файла квитанций, всех его сеансов, и откаты, и отказанные чтения. Раньше —
 // «`execute` этого сеанса», и агент принимал действие другого своего сеанса за
-// чужое (разбор документации 08.12).
+// чужое (разбор документации 08.12). Оборванное список выясняет сам — так и
+// сказано, чтобы агент не ждал следующего действия (P-644).
 func TestActionsToolSaysWhereItsListComesFrom(t *testing.T) {
 	s, _ := newServer(t, &fakeDB{})
 	var actions string
@@ -318,7 +319,8 @@ func TestActionsToolSaysWhereItsListComesFrom(t *testing.T) {
 			actions, _ = tool["description"].(string)
 		}
 	}
-	if !strings.Contains(actions, "any of its sessions") || !strings.Contains(actions, "`undo_apply`") || strings.Contains(actions, "this session") {
+	if !strings.Contains(actions, "any of its sessions") || !strings.Contains(actions, "`undo_apply`") || strings.Contains(actions, "this session") ||
+		!strings.Contains(actions, "settled with the database first") {
 		t.Fatalf("%q", actions)
 	}
 }

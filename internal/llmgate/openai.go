@@ -271,7 +271,15 @@ func (w *watcher) chatEvent(data []byte) {
 				w.text.add(*d.Refusal)
 			}
 			for _, tc := range d.ToolCalls {
-				w.tool(tc.name())
+				// Имя — в первом куске вызова, аргументы — кусками по номеру
+				// вызова (index).
+				key := "c" + string(tc.Index)
+				if name := tc.name(); name != "" {
+					w.open[key] = w.tool(name)
+				}
+				if call := w.open[key]; call != nil {
+					call.args.add(tc.args())
+				}
 			}
 		}
 		if c.FinishReason != nil && *c.FinishReason != "" {
@@ -285,10 +293,12 @@ func (w *watcher) chatEvent(data []byte) {
 }
 
 // chatCall — вызов инструмента у Chat Completions; имя — в первом куске
-// вызова, в остальных только аргументы.
+// вызова, в остальных только аргументы (строкой JSON, кусками).
 type chatCall struct {
+	Index    json.RawMessage `json:"index"`
 	Function *struct {
-		Name string `json:"name"`
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
 	} `json:"function"`
 }
 
@@ -297,6 +307,13 @@ func (c chatCall) name() string {
 		return ""
 	}
 	return c.Function.Name
+}
+
+func (c chatCall) args() string {
+	if c.Function == nil {
+		return ""
+	}
+	return argText(c.Function.Arguments)
 }
 
 // chatJSON — ответ Chat Completions одним JSON.
@@ -329,7 +346,9 @@ func (w *watcher) chatJSON(body []byte) bool {
 				w.text.add(*msg.Refusal)
 			}
 			for _, tc := range msg.ToolCalls {
-				w.tool(tc.name())
+				if call := w.tool(tc.name()); call != nil {
+					call.set(tc.args())
+				}
 			}
 		}
 		if c.FinishReason != nil {
@@ -348,9 +367,8 @@ func (w *watcher) chatJSON(body []byte) bool {
 type responseObject struct {
 	Status string `json:"status"`
 	Output []struct {
-		Type    string `json:"type"`
+		responseCall
 		Role    string `json:"role"`
-		Name    string `json:"name"`
 		Content []struct {
 			Type    string `json:"type"`
 			Text    string `json:"text"`
@@ -362,6 +380,30 @@ type responseObject struct {
 	IncompleteDetails *struct {
 		Reason string `json:"reason"`
 	} `json:"incomplete_details"`
+}
+
+// responseCall — элемент ответа Responses, каким его видит квитанция:
+// вид, имя и аргументы вызова. Аргументы у разных видов в разных полях:
+// arguments (function_call, mcp_call — строка JSON), input (custom_tool_call —
+// текст, например заплатка apply_patch), action (local_shell_call — команда
+// списком, web_search_call — запрос), code (code_interpreter_call).
+type responseCall struct {
+	Type      string          `json:"type"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+	Input     json.RawMessage `json:"input"`
+	Action    json.RawMessage `json:"action"`
+	Code      json.RawMessage `json:"code"`
+}
+
+// args — аргументы вызова, какое бы поле их ни несло.
+func (c *responseCall) args() string {
+	for _, raw := range []json.RawMessage{c.Arguments, c.Input, c.Action, c.Code} {
+		if a := argText(raw); a != "" {
+			return a
+		}
+	}
+	return ""
 }
 
 // stop — чем ответ кончился: completed, failed или причина incomplete
@@ -376,13 +418,14 @@ func (r *responseObject) stop() string {
 // responsesEvent — событие потока Responses.
 func (w *watcher) responsesEvent(data []byte) {
 	var ev struct {
-		Type  string          `json:"type"`
-		Delta json.RawMessage `json:"delta"`
-		Item  *struct {
-			Type string `json:"type"`
-			Name string `json:"name"`
-		} `json:"item"`
-		Part *struct {
+		Type        string          `json:"type"`
+		OutputIndex json.RawMessage `json:"output_index"`
+		Delta       json.RawMessage `json:"delta"`
+		// Аргументы целиком — в событиях …arguments.done и …input.done.
+		Arguments json.RawMessage `json:"arguments"`
+		Input     json.RawMessage `json:"input"`
+		Item      *responseCall   `json:"item"`
+		Part      *struct {
 			Type string `json:"type"`
 		} `json:"part"`
 		Response *responseObject `json:"response"`
@@ -407,7 +450,34 @@ func (w *watcher) responsesEvent(data []byte) {
 		}
 	case "response.output_item.added":
 		if it := ev.Item; it != nil {
-			w.call(it.Type, it.Name)
+			if c := w.call(it.Type, it.Name); c != nil {
+				c.args.add(it.args())
+				w.open["r"+string(ev.OutputIndex)] = c
+			}
+		}
+	case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta":
+		if c := w.open["r"+string(ev.OutputIndex)]; c != nil {
+			c.args.add(argText(ev.Delta))
+		}
+	case "response.function_call_arguments.done", "response.custom_tool_call_input.done":
+		if c := w.open["r"+string(ev.OutputIndex)]; c != nil {
+			if a := argText(ev.Arguments) + argText(ev.Input); a != "" {
+				c.set(a)
+			}
+		}
+	case "response.output_item.done":
+		// Элемент целиком: его аргументы — окончательные. Без события added
+		// (поток, где его не было) вызов заводится здесь.
+		if it := ev.Item; it != nil {
+			key := "r" + string(ev.OutputIndex)
+			c := w.open[key]
+			if c == nil {
+				c = w.call(it.Type, it.Name)
+				w.open[key] = c
+			}
+			if a := it.args(); c != nil && a != "" {
+				c.set(a)
+			}
 		}
 	case "response.completed", "response.incomplete", "response.failed":
 		if r := ev.Response; r != nil {
@@ -437,15 +507,16 @@ func (w *watcher) responsesEvent(data []byte) {
 
 // call — элемент ответа Responses: вызов инструмента — вид *_call; у
 // function_call и custom_tool_call он с именем, у встроенных — по виду
-// (web_search_call → web_search).
-func (w *watcher) call(typ, name string) {
+// (web_search_call → web_search). nil — элемент не вызов или вызовов уже
+// maxTools.
+func (w *watcher) call(typ, name string) *toolCall {
 	if !strings.HasSuffix(typ, "_call") {
-		return
+		return nil
 	}
 	if name == "" {
 		name = strings.TrimSuffix(typ, "_call")
 	}
-	w.tool(name)
+	return w.tool(name)
 }
 
 // responsesJSON — ответ Responses одним JSON (без stream, сжатие разговора,
@@ -458,7 +529,9 @@ func (w *watcher) responsesJSON(body []byte) bool {
 	}
 	for _, it := range m.Output {
 		if it.Type != "message" {
-			w.call(it.Type, it.Name)
+			if c := w.call(it.Type, it.Name); c != nil {
+				c.set(it.args())
+			}
 			continue
 		}
 		// Сжатие разговора (compact) возвращает и сообщения отправителя:

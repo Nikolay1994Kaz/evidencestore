@@ -40,8 +40,10 @@
 // В квитанции — не весь запрос: клиент каждый раз шлёт всю историю разговора,
 // мегабайты, а квитанция — одна запись хранилища. Берётся новый текст
 // отправителя и текст ответа, каждый не длиннее MaxText; от остального — счёт
-// и SHA-256. Результаты инструментов (содержимое файлов, которые читал агент)
-// в квитанцию не идут: только их число и размер.
+// и SHA-256. Вызовы инструментов, которые попросила модель, — с аргументами
+// (команда оболочки, путь файла), обрезанными и с личным, заменённым видом
+// (toolCalls). Результаты инструментов (содержимое файлов, которые читал
+// агент) в квитанцию не идут: только их число и размер.
 //
 // ОТПРАВИТЕЛЬ — СО СЛОВ КЛИЕНТА. Имя берётся из заголовка, который клиенту
 // задают его настройки (ANTHROPIC_CUSTOM_HEADERS у Claude Code,
@@ -136,6 +138,22 @@ type Config struct {
 	// (Route.Private, private.go); nil при таких маршрутах — настройки по
 	// умолчанию.
 	Private *Private
+	// RotateBytes — до какого размера дорастает файл квитанций, прежде чем
+	// шлюз его повернёт (rotate.go); 0 — не поворачивает. Цепочка после
+	// поворота идёт от головы: без HeadPath поворота нет.
+	RotateBytes int64
+	// Collectors — spool_dir сборщиков, которые читают файл квитанций:
+	// повёрнутый файл удаляется, когда каждый из них отправил его целиком
+	// (Tidy). Пусто — повёрнутые файлы остаются.
+	Collectors []string
+	// MaxRequests — сколько запросов к модели шлюз ведёт одновременно, от
+	// тела в памяти до конца ответа (busy.go); сверх — сразу 503 с
+	// Retry-After, без квитанции. 0 — без предела.
+	MaxRequests int
+	// MaxPerPerson — сколько из них может вести один человек (P-652): сверх —
+	// 429 с Retry-After, без квитанции. Иначе один сотрудник занимал все
+	// места, не читая ответов. 0 — без предела на человека.
+	MaxPerPerson int
 }
 
 // Gateway — обработчик HTTP шлюза.
@@ -148,6 +166,10 @@ type Gateway struct {
 	routeList string
 	// privacy — проверка личного; nil — ни один маршрут её не просит.
 	privacy *privacy
+	// args — чем личное в аргументах вызовов инструментов заменяется видом
+	// перед квитанцией: у каждого ответа, куда бы ни ушёл запрос (настройки
+	// Config.Private, без них — DefaultFinds).
+	args *scanner
 
 	// Квитанции пишутся по одной: AppendHead держит замок файла, но голову
 	// цепочки двум записям одного процесса вести незачем.
@@ -157,6 +179,20 @@ type Gateway struct {
 	// owedBytes — их размер. Под mu.
 	owed      []owedOutcome
 	owedBytes int
+	// rotateErr — почему не вышел последний поворот файла квитанций: та же
+	// причина в журнал второй раз не пишется. Под mu.
+	rotateErr string
+	// tidy — что чистка повёрнутых файлов уже сказала в журнал (Tidy).
+	tidy tidyState
+	// perPerson — сколько мест держит каждый человек (MaxPerPerson), под perMu.
+	perMu     sync.Mutex
+	perPerson map[string]int
+	// slots — места для запросов к модели (MaxRequests); nil — без предела.
+	// busy — отказы за предел (busy.go). stats — счёт для показателей
+	// (metrics.go).
+	slots chan struct{}
+	busy  busyState
+	stats stats
 	// Идущие запросы: остановка ждёт их квитанций ответа (Wait).
 	inflight sync.WaitGroup
 }
@@ -232,6 +268,15 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	if cfg.BodyTimeout == 0 {
 		cfg.BodyTimeout = defaultBodyTimeout
 	}
+	if cfg.MaxRequests < 0 || cfg.MaxPerPerson < 0 {
+		return nil, errors.New("llmgate: max requests is negative")
+	}
+	switch {
+	case cfg.RotateBytes < 0:
+		return nil, errors.New("llmgate: rotate bytes is negative")
+	case cfg.RotateBytes > 0 && cfg.HeadPath == "":
+		return nil, errors.New("llmgate: rotating the receipts file needs the head of the chain: without it the new file would start a new chain")
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -241,7 +286,10 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	if cfg.Transport == nil {
 		cfg.Transport = NewTransport()
 	}
-	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}}
+	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}, perPerson: map[string]int{}}
+	if cfg.MaxRequests > 0 {
+		g.slots = make(chan struct{}, cfg.MaxRequests)
+	}
 	var names []string
 	for i := range cfg.Routes {
 		r := &cfg.Routes[i]
@@ -249,18 +297,21 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		names = append(names, r.Path)
 	}
 	g.routeList = strings.Join(names, ", ")
+	var p Private
+	if cfg.Private != nil {
+		p = *cfg.Private
+	}
 	for _, r := range cfg.Routes {
 		if r.Private == nil {
 			continue
-		}
-		var p Private
-		if cfg.Private != nil {
-			p = *cfg.Private
 		}
 		if g.privacy, err = newPrivacy(p); err != nil {
 			return nil, err
 		}
 		break
+	}
+	if g.args, err = newScanner(p); err != nil {
+		return nil, err
 	}
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite:        g.rewrite,
@@ -304,6 +355,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.inflight.Add(1)
 	defer g.inflight.Done()
 	t, status, msg := g.match(r.URL.Path, r.Method)
+	if status != 0 {
+		g.stats.add(&g.stats.refused, whyPath)
+	}
 	switch status {
 	case 0:
 	case http.StatusMethodNotAllowed:
@@ -320,11 +374,20 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	user, tokenID, ok := g.sender(w, r)
 	if !ok {
+		g.stats.add(&g.stats.refused, whySender)
 		return
 	}
+	// Место — до тела: тело до 40 МиБ ложится в память, и предел держит
+	// память шлюза, а не только число соединений.
+	if why := g.take(user); why != "" {
+		g.refuseBusy(w, why, user, r)
+		return
+	}
+	defer g.release(user)
 
 	body, status, msg := g.readBody(w, r)
 	if status != 0 {
+		g.stats.add(&g.stats.refused, whyBody)
 		g.log.Warn("the request body was not taken", "user", user, "remote", r.RemoteAddr, "status", status, "why", msg)
 		typ := "invalid_request_error"
 		if status == http.StatusRequestEntityTooLarge {
@@ -390,10 +453,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Квитанция запроса — до того, как он уйдёт: не легла — не уходит.
 	if written, err := g.receipt(user, StepRequest, ex.start, rb); err != nil {
+		g.stats.add(&g.stats.refused, whyReceipt)
+		g.stats.add(&g.stats.unwritten, StepRequest)
 		if written {
 			// Строка квитанции записана, а дальше отказ: не сбросилась на
-			// диск или не записалась голова цепочки (каталог ключа только
-			// для чтения, кончилось место). Такой запрос шлюз не передаёт, как
+			// диск. (Голова цепочки пишется до строки: не записалась она —
+			// нет и строки, и запрос просто не передан.) Такой запрос шлюз не передаёт, как
 			// и esmcp, — но строка могла лечь, и у неё есть исход «не
 			// передан»: одна она читалась бы как запрос, который ушёл, а шлюз
 			// упал до ответа.
@@ -406,6 +471,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusServiceUnavailable, "api_error", "the gateway could not record the request and did not forward it; try again, and tell your administrator if it repeats")
 		return
 	}
+
+	to := "cloud"
+	if ex.private != nil {
+		to = "local"
+	}
+	g.stats.forward(t.route.Path, to)
 
 	// Место правил: отказ или другой адресат — здесь, после квитанции запроса
 	// и до передачи (их исход — в квитанции ответа).
@@ -451,21 +522,25 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (user, tokenID 
 		return "", "", false
 	}
 	token := r.Header.Get(g.cfg.TokenHeader)
-	name, allowed := g.cfg.Users.Who(token)
+	p, found := g.cfg.Users.Person(token)
 	switch {
-	case allowed:
-		return name, users.ID(token), true
+	case found && p.Allowed:
+		return p.Name, users.ID(token), true
 	case token == "":
 		g.log.Warn("a request without a personal token is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"this gateway needs your personal token in the "+g.cfg.TokenHeader+" header: ask your administrator for the settings of your AI client")
-	case name == "":
+	case !found:
 		g.log.Warn("a request with a token that is not on the users list is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"the token in the "+g.cfg.TokenHeader+" header is not on the users list of this gateway: ask your administrator")
+	case p.Expired:
+		g.log.Warn("a request with a token past its term is refused", "user", p.Name, "ended", p.Expires.Format(time.RFC3339), "remote", r.RemoteAddr, "path", r.URL.Path)
+		refuse(w, http.StatusForbidden, "permission_error",
+			"the personal token of "+p.Name+" ended at "+p.Expires.Format("2006-01-02 15:04")+": ask your administrator for a new one")
 	default:
-		g.log.Warn("a person without access to this gateway is refused", "user", name, "remote", r.RemoteAddr, "path", r.URL.Path)
-		refuse(w, http.StatusForbidden, "permission_error", name+" may not use this gateway: ask your administrator")
+		g.log.Warn("a person without access to this gateway is refused", "user", p.Name, "remote", r.RemoteAddr, "path", r.URL.Path)
+		refuse(w, http.StatusForbidden, "permission_error", p.Name+" may not use this gateway: ask your administrator")
 	}
 	return "", "", false
 }
@@ -565,6 +640,9 @@ func (g *Gateway) upstreamFailed(w http.ResponseWriter, r *http.Request, err err
 	}
 	if ex != nil {
 		ex.failure = kind
+		if kind == "upstream-unreachable" {
+			g.stats.add(&g.stats.upstream, ex.route)
+		}
 	}
 	g.log.Warn("the request did not get an answer from the model API", "why", kind, "err", err)
 	refuse(w, http.StatusBadGateway, "api_error", "the gateway could not reach the model API")
@@ -602,6 +680,9 @@ func (g *Gateway) outcome(ex *exchange, at time.Time, rb responseBody) {
 	defer g.mu.Unlock()
 	g.payOwed()
 	written, err := g.appendLocked(ex.user, StepResponse, at, raw)
+	if !written {
+		g.stats.add(&g.stats.unwritten, StepResponse)
+	}
 	switch {
 	case err == nil:
 	case written:
@@ -637,11 +718,21 @@ func (g *Gateway) payOwed() {
 	}
 }
 
+// appendHead — запись квитанции; тесты подменяют её ошибкой после строки
+// (строка легла, а сброс на диск отказал): голова цепочки теперь пишется до
+// строки, и её отказом такого уже не получить.
+var appendHead = gateway.AppendHead
+
 // appendLocked — одна квитанция в файл. Под g.mu.
 func (g *Gateway) appendLocked(action, step string, at time.Time, raw []byte) (written bool, err error) {
-	a, err := gateway.AppendHead(g.cfg.ReceiptsPath, g.cfg.HeadPath, g.cfg.Key, g.cfg.Gateway,
+	a, err := appendHead(g.cfg.ReceiptsPath, g.cfg.HeadPath, g.cfg.Key, g.cfg.Gateway,
 		gateway.Draft{Time: at, Action: action, Step: step, Body: raw})
 	g.appended(a)
+	if a.Line != nil && err == nil {
+		// Квитанция легла целиком: файл кончается целой строкой, и его можно
+		// повернуть.
+		g.rotateLocked()
+	}
 	return a.Line != nil, err
 }
 
@@ -720,6 +811,7 @@ func (ex *exchange) finish() {
 				rb.Answer, rb.AnswerCut = g.privacy.sc.redactClip(rb.Answer, rb.AnswerCut, g.cfg.MaxText)
 			}
 			rb.ToolUses = w.tools
+			rb.ToolCalls = g.toolCalls(w.calls)
 			rb.Stop = w.stop
 			rb.Usage = w.usage.report()
 			rb.Bytes = w.n
@@ -735,6 +827,22 @@ func (ex *exchange) finish() {
 			"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(),
 			"content_type", ex.contentType, "content_encoding", ex.contentEncoding, "req", ex.req)
 	})
+}
+
+// toolCalls — вызовы инструментов для квитанции ответа: что модель
+// попросила выполнить, с аргументами — руководитель видит команду, а не
+// только имя инструмента. Личное в аргументах (ключи, ИИН, номер карты…)
+// заменено видом в скобках, «[secret]», и только потом аргументы обрезаны:
+// до maxToolArgs у вызова и maxToolArgsTotal у всех вместе (redactClip).
+func (g *Gateway) toolCalls(calls []*toolCall) []toolCallOut {
+	var out []toolCallOut
+	room := maxToolArgsTotal
+	for _, c := range calls {
+		args, cut := g.args.redactClip(c.args.String(), c.args.cut, min(maxToolArgs, room))
+		room -= len(args)
+		out = append(out, toolCallOut{Name: c.name, Args: args, ArgsCut: cut})
+	}
+	return out
 }
 
 // watched — тело ответа модели: клиент получает его как есть, а шлюз видит
@@ -792,24 +900,35 @@ type requestBody struct {
 
 // responseBody — тело квитанции ответа.
 type responseBody struct {
-	Req       string    `json:"req"`
-	Status    int       `json:"status"`
-	Error     string    `json:"error,omitempty"` // тип ошибки модели или причина, по которой ответа не было (upstream-unreachable, client-gone, not-forwarded)
-	Answer    string    `json:"answer,omitempty"`
-	AnswerCut bool      `json:"answer_cut,omitempty"`
-	ToolUses  []string  `json:"tool_uses,omitempty"` // какие инструменты модель попросила вызвать
-	Stop      string    `json:"stop,omitempty"`
-	Usage     *usageOut `json:"usage,omitempty"`
-	Bytes     int64     `json:"bytes"`
-	SHA256    string    `json:"sha256,omitempty"`
-	Millis    int64     `json:"ms"`
-	Complete  bool      `json:"complete"`           // ответ дошёл до конца
-	Unparsed  bool      `json:"unparsed,omitempty"` // ответ не разобран: в квитанции только размер и хэш
+	Req       string   `json:"req"`
+	Status    int      `json:"status"`
+	Error     string   `json:"error,omitempty"` // тип ошибки модели или причина, по которой ответа не было (upstream-unreachable, client-gone, not-forwarded)
+	Answer    string   `json:"answer,omitempty"`
+	AnswerCut bool     `json:"answer_cut,omitempty"`
+	ToolUses  []string `json:"tool_uses,omitempty"` // какие инструменты модель попросила вызвать
+	// ToolCalls — они же с аргументами (Gateway.toolCalls), по порядку.
+	ToolCalls []toolCallOut `json:"tool_calls,omitempty"`
+	Stop      string        `json:"stop,omitempty"`
+	Usage     *usageOut     `json:"usage,omitempty"`
+	Bytes     int64         `json:"bytes"`
+	SHA256    string        `json:"sha256,omitempty"`
+	Millis    int64         `json:"ms"`
+	Complete  bool          `json:"complete"`           // ответ дошёл до конца
+	Unparsed  bool          `json:"unparsed,omitempty"` // ответ не разобран: в квитанции только размер и хэш
 }
 
 type sizeCount struct {
 	N     int   `json:"n"`
 	Bytes int64 `json:"bytes"`
+}
+
+// toolCallOut — вызов инструмента в квитанции ответа: имя и аргументы, как
+// их прислала модель (JSON у функций), с личным, заменённым видом в скобках;
+// ArgsCut — аргументы обрезаны.
+type toolCallOut struct {
+	Name    string `json:"name"`
+	Args    string `json:"args,omitempty"`
+	ArgsCut bool   `json:"args_cut,omitempty"`
 }
 
 // refuse — отказ самого шлюза, в форме ошибки API модели: клиент покажет

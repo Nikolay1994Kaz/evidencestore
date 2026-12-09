@@ -1,10 +1,13 @@
 package view
 
 // HTTP руководителя: страница и API над списком (Source). Данные — только тому,
-// у кого токен доступа (заголовок Authorization: Bearer); сама страница —
-// без токена: она его спрашивает и держит в sessionStorage вкладки.
+// у кого токен доступа (заголовок Authorization: Bearer): общий токен
+// страницы или, со списком сотрудников, личный (scope.go: тогда человек
+// видит только свои отделы, и кто что смотрел, пишется); сама страница — без
+// токена: она его спрашивает и держит в sessionStorage вкладки.
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
@@ -30,12 +33,19 @@ var ui embed.FS
 type Server struct {
 	src   Source
 	token [sha256.Size]byte
+	users *users.List // личные токены; nil — общий token
+	views *ViewLog
 	log   *slog.Logger
 	mux   *http.ServeMux
 
 	failMu   sync.Mutex
 	failText string
 	failAt   time.Time
+
+	// slots — места для запросов API (MaxRequests); nil — без предела.
+	slots chan struct{}
+	// stats — счёт для показателей (metrics.go).
+	stats viewStats
 }
 
 // NewToken — новый токен доступа и его SHA-256 (hex) для настроек: в
@@ -46,30 +56,63 @@ func NewToken() (token, sum string, err error) {
 	return token, sum, nil
 }
 
-// NewServer — сервер над списком src; tokenSHA256 — SHA-256 токена (hex).
+// ServerConfig — кто пускается к данным и куда пишется, кто что смотрел.
+type ServerConfig struct {
+	// TokenSHA256 — SHA-256 общего токена страницы (hex): кто с ним, видит
+	// всех. Или Users — список сотрудников: личные токены тех, у кого в
+	// access есть служба страницы, и отделы (department, sees). Одно из двух.
+	TokenSHA256 string
+	Users       *users.List
+	// Views — журнал просмотров; nil — просмотры не пишутся (тесты).
+	Views *ViewLog
+	Log   *slog.Logger
+	// MaxRequests — сколько запросов API страница отвечает одновременно;
+	// сверх — 503 с Retry-After (шаг 3.2). 0 — без предела.
+	MaxRequests int
+}
+
+// NewServer — сервер над списком src с общим токеном; tokenSHA256 — его
+// SHA-256 (hex).
 func NewServer(src Source, tokenSHA256 string, log *slog.Logger) (*Server, error) {
-	h, err := hex.DecodeString(strings.TrimSpace(tokenSHA256))
-	if err != nil || len(h) != sha256.Size {
-		return nil, errors.New("view: token_sha256 must be 64 hex characters (esview -new-token prints one)")
+	return NewServerWith(src, ServerConfig{TokenSHA256: tokenSHA256, Log: log})
+}
+
+// NewServerWith — сервер над списком src по настройкам cfg.
+func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
+	s := &Server{src: src, users: cfg.Users, views: cfg.Views, log: cfg.Log, mux: http.NewServeMux()}
+	if s.log == nil {
+		s.log = slog.New(slog.DiscardHandler)
 	}
-	s := &Server{src: src, log: log, mux: http.NewServeMux()}
-	copy(s.token[:], h)
+	switch {
+	case cfg.MaxRequests < 0:
+		return nil, errors.New("view: max requests is negative")
+	case cfg.MaxRequests > 0:
+		s.slots = make(chan struct{}, cfg.MaxRequests)
+	}
+	switch {
+	case cfg.Users != nil && cfg.TokenSHA256 != "":
+		return nil, errors.New("view: a shared token_sha256 and a users file: one or the other")
+	case cfg.Users == nil:
+		h, err := hex.DecodeString(strings.TrimSpace(cfg.TokenSHA256))
+		if err != nil || len(h) != sha256.Size {
+			return nil, errors.New("view: token_sha256 must be 64 hex characters (esview -new-token prints one)")
+		}
+		copy(s.token[:], h)
+	}
 	static, err := fs.Sub(ui, "ui")
 	if err != nil {
 		return nil, err
 	}
 	s.mux.Handle("GET /", http.FileServerFS(static))
-	s.mux.HandleFunc("GET /api/status", s.auth(func(w http.ResponseWriter, r *http.Request) {
+	s.mux.HandleFunc("GET /api/status", s.auth("status", func(w http.ResponseWriter, r *http.Request) {
 		st, err := s.src.Summary()
 		s.answer(w, st, err)
 	}))
-	s.mux.HandleFunc("GET /api/users", s.auth(func(w http.ResponseWriter, r *http.Request) {
-		users, err := s.src.ListUsers()
-		s.answer(w, users, err)
-	}))
-	s.mux.HandleFunc("GET /api/requests", s.auth(s.requests))
-	s.mux.HandleFunc("GET /api/routes", s.auth(s.routes))
-	s.mux.HandleFunc("GET /api/requests/{req}", s.auth(s.detail))
+	s.mux.HandleFunc("GET /api/me", s.auth("me", s.me))
+	s.mux.HandleFunc("GET /api/users", s.auth("users", s.listUsers))
+	s.mux.HandleFunc("GET /api/requests", s.auth("requests", s.requests))
+	s.mux.HandleFunc("GET /api/routes", s.auth("routes", s.routes))
+	s.mux.HandleFunc("GET /api/requests/{req}", s.auth("request", s.detail))
 	return s, nil
 }
 
@@ -81,20 +124,106 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-// auth пускает к данным только с токеном.
-func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
+// auth пускает к данным только с токеном и кладёт в запрос, кто смотрит;
+// what — что спрашивают (для показателей).
+func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		sum := sha256.Sum256([]byte(strings.TrimSpace(tok)))
-		if !ok || subtle.ConstantTimeCompare(sum[:], s.token[:]) != 1 {
+		tok = strings.TrimSpace(tok)
+		var v *viewer
+		if s.users != nil {
+			p, found := s.users.Person(tok)
+			switch {
+			case ok && found && p.Allowed:
+				v = newViewer(p, s.users.People())
+			case ok && found && p.Expired:
+				s.log.Warn("a manager's token is past its term", "viewer", p.Name, "ended", p.Expires.Format(time.RFC3339))
+			}
+		} else if sum := sha256.Sum256([]byte(tok)); ok && subtle.ConstantTimeCompare(sum[:], s.token[:]) == 1 {
+			v = sharedViewer
+		}
+		if v == nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="esview"`)
 			s.log.Warn("a request without a valid token", "remote", r.RemoteAddr, "path", r.URL.Path)
+			s.stats.add(&s.stats.refused, "token")
 			s.fail(w, http.StatusUnauthorized, "a valid access token is required")
 			return
 		}
-		next(w, r)
+		if s.slots != nil {
+			select {
+			case s.slots <- struct{}{}:
+				defer func() {
+					select {
+					case <-s.slots:
+					default:
+					}
+				}()
+			default:
+				// Страница спрашивает снова через 3 с сама; скрипт — по
+				// Retry-After.
+				w.Header().Set("Retry-After", "2")
+				s.stats.add(&s.stats.refused, "busy")
+				s.fail(w, http.StatusServiceUnavailable, "too many requests at once; try again in a moment")
+				return
+			}
+		}
+		s.stats.add(&s.stats.api, what)
+		next(w, r.WithContext(context.WithValue(r.Context(), viewerKey{}, v)))
 	}
+}
+
+// people — список сотрудников в работе; без него — пусто.
+func (s *Server) people() []users.Entry {
+	if s.users == nil {
+		return nil
+	}
+	return s.users.People()
+}
+
+// me — кто смотрит и какие отделы ему видны: страница строит по ним отбор.
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	v := viewerOf(r.Context())
+	depts := v.depts
+	if depts == nil {
+		depts = []string{}
+	}
+	s.json(w, map[string]any{"viewer": v.name, "all": v.all, "departments": depts})
+}
+
+// listUsers — сотрудники со счётом, видимые смотрящему, с их отделами.
+func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
+	v := viewerOf(r.Context())
+	list, err := s.src.ListUsers()
+	if err != nil {
+		s.answer(w, nil, err)
+		return
+	}
+	dept := map[string]string{}
+	for _, p := range s.people() {
+		dept[p.Name] = p.Department
+	}
+	out := make([]UserStats, 0, len(list))
+	for _, u := range list {
+		if v.sees(u.User) {
+			u.Department = dept[u.User]
+			out = append(out, u)
+		}
+	}
+	if !s.viewed(w, ViewEvent{Viewer: v.name, What: "users"}, true) {
+		return
+	}
+	s.json(w, out)
+}
+
+// viewed пишет просмотр; false — не лёг, ответ 503 уже ушёл.
+func (s *Server) viewed(w http.ResponseWriter, ev ViewEvent, again bool) bool {
+	if err := s.views.record(ev, again); err != nil {
+		s.stats.add(&s.stats.refused, "view_log")
+		s.fail(w, http.StatusServiceUnavailable, "the view log cannot be written, so nothing is shown; the reason is in esview's log")
+		return false
+	}
+	return true
 }
 
 func (s *Server) requests(w http.ResponseWriter, r *http.Request) {
@@ -102,8 +231,18 @@ func (s *Server) requests(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.viewed(w, ViewEvent{Viewer: viewerOf(r.Context()).name, What: "requests", Query: viewQuery(r)}, true) {
+		return
+	}
 	rows, err := s.src.ListRequests(q)
 	s.answer(w, rows, err)
+}
+
+// viewQuery — отбор из адреса для журнала просмотров (без страниц).
+func viewQuery(r *http.Request) *ViewQuery {
+	v := r.URL.Query()
+	return &ViewQuery{User: v.Get("user"), Department: v.Get("department"), From: v.Get("from"), To: v.Get("to"),
+		Text: v.Get("q"), Route: v.Get("route"), Why: v.Get("why")}
 }
 
 // routes — куда ушли запросы отбора: в облако, к локальной модели и почему.
@@ -112,6 +251,9 @@ func (s *Server) requests(w http.ResponseWriter, r *http.Request) {
 func (s *Server) routes(w http.ResponseWriter, r *http.Request) {
 	q, ok := s.query(w, r)
 	if !ok {
+		return
+	}
+	if !s.viewed(w, ViewEvent{Viewer: viewerOf(r.Context()).name, What: "routes", Query: viewQuery(r)}, true) {
 		return
 	}
 	routes, err := s.src.ListRoutes(q)
@@ -148,17 +290,29 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) (q Query, ok bool
 		s.fail(w, http.StatusBadRequest, "why: a kind of find, such as iin, or sticky")
 		return q, false
 	}
+	dept := v.Get("department")
+	if dept != "" && !users.ValidDepartment(dept) {
+		s.fail(w, http.StatusBadRequest, "department: not a department name")
+		return q, false
+	}
+	q.Only = viewerOf(r.Context()).scope(dept, s.people())
 	return q, true
 }
 
+// detail — запрос целиком. Запрос сотрудника, которого смотрящему не видно,
+// — как неизвестный (404): что он есть, тоже не говорится.
 func (s *Server) detail(w http.ResponseWriter, r *http.Request) {
+	v := viewerOf(r.Context())
 	d, ok, err := s.src.Open(r.PathValue("req"))
 	if err != nil {
 		s.answer(w, nil, err)
 		return
 	}
-	if !ok {
+	if !ok || !v.sees(d.User) {
 		s.fail(w, http.StatusNotFound, "no such request among those read")
+		return
+	}
+	if !s.viewed(w, ViewEvent{Viewer: v.name, What: "request", Req: d.Req, User: d.User}, false) {
 		return
 	}
 	s.json(w, d)

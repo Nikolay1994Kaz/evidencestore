@@ -7,6 +7,7 @@ package view
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
@@ -338,6 +340,22 @@ func TestPGKeepDays(t *testing.T) {
 	}
 	if u := userStats(t, p); len(u) != 1 || u[0].Requests != 1 {
 		t.Fatalf("users: %+v", u)
+	}
+}
+
+// Срок дольше ста лет в днях переполнил бы time.Duration: граница чистки
+// ушла бы в будущее, и база удалила бы все запросы (шаг 2.4).
+func TestPGKeepDaysBounds(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := gateway.OneKey(pub)
+	for days, ok := range map[int]bool{-1: false, 0: true, 1: true, MaxKeepDays: true, MaxKeepDays + 1: false, 200_000: false} {
+		_, err := NewPG(PGConfig{Files: []string{"gate.jsonl"}, Keys: keys, KeepDays: days})
+		if (err == nil) != ok {
+			t.Errorf("keep_days %d: %v", days, err)
+		}
 	}
 }
 

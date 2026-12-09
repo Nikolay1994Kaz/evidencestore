@@ -1,0 +1,137 @@
+{
+  "packages": [
+    "./internal/view/",
+    "./internal/users/",
+    "./cmd/esview/"
+  ],
+  "run": "^Test(Managers|PGManagers|ViewLog|SharedToken|StickyCause|PGStickyCause|Departments|ConfigUsersFile|ServerNeedsTheToken|ServerRoutes|Detail)",
+  "note": "Шаг 2.3 (08.12, DECISIONS п. 81): руководители по личным токенам из списка сотрудников видят запросы своих отделов (department, sees, «*» — все) — в списке, отборе по отделу и сотруднику, счёте, сотрудниках, по номеру (404); журнал просмотров — открытие всегда, отбор — новый или через viewRepeat, не лёг — 503; причина «тот же разговор» — того же сотрудника; общий токен и список — одно из двух; имена отделов и sees проверяются при загрузке. Postgres — живой (ESVIEW_TEST_DSN), без него W2, W3, W17 выживают.",
+  "mutations": [
+    {
+      "name": "W1 список: отдел не отбирает в памяти — видны все",
+      "file": "internal/view/index.go",
+      "old": "\tcase q.Only != nil && !q.Only[e.User],\n",
+      "new": "\tcase q.Only != nil && !q.Only[e.User] && false,\n"
+    },
+    {
+      "name": "W2 Postgres: отдел не отбирает",
+      "file": "internal/view/pg.go",
+      "old": "\tif q.Only != nil {\n\t\tif len(q.Only) == 0 {",
+      "new": "\tif q.Only != nil && false {\n\t\tif len(q.Only) == 0 {"
+    },
+    {
+      "name": "W3 Postgres: пустой отбор — все, а не никто",
+      "file": "internal/view/pg.go",
+      "old": "\t\tif len(q.Only) == 0 {\n\t\t\twhere = append(where, \"false\")",
+      "new": "\t\tif len(q.Only) == 0 {\n\t\t\twhere = append(where, \"true\")"
+    },
+    {
+      "name": "W4 запрос чужого отдела открывается по номеру",
+      "file": "internal/view/server.go",
+      "old": "\tif !ok || !v.sees(d.User) {",
+      "new": "\tif !ok {"
+    },
+    {
+      "name": "W5 сотрудники чужих отделов в списке сотрудников",
+      "file": "internal/view/server.go",
+      "old": "\t\tif v.sees(u.User) {",
+      "new": "\t\tif v.sees(u.User) || true {"
+    },
+    {
+      "name": "W6 пускается и тот, у кого страницы нет в access",
+      "file": "internal/view/server.go",
+      "old": "\t\t\tcase ok && found && p.Allowed:\n\t\t\t\tv = newViewer(p, s.users.People())",
+      "new": "\t\t\tcase ok && found:\n\t\t\t\tv = newViewer(p, s.users.People())"
+    },
+    {
+      "name": "W7 «*» не значит всех",
+      "file": "internal/view/scope.go",
+      "old": "\tif slices.Contains(p.Sees, users.AllDepartments) {\n\t\tv.all = true",
+      "new": "\tif slices.Contains(p.Sees, users.AllDepartments) && false {\n\t\tv.all = true"
+    },
+    {
+      "name": "W8 отдел, которого человек не видит, — отбор по нему проходит",
+      "file": "internal/view/scope.go",
+      "old": "\tif !v.all && !slices.Contains(v.depts, dept) {\n\t\treturn out // чужой отдел — ничьих\n\t}",
+      "new": "\tif false && !v.all && !slices.Contains(v.depts, dept) {\n\t\treturn out // чужой отдел — ничьих\n\t}"
+    },
+    {
+      "name": "W9 отбор по отделу не сужает (весь видимый)",
+      "file": "internal/view/scope.go",
+      "old": "\tfor _, p := range people {\n\t\tif p.Department == dept {\n\t\t\tout[p.Name] = true",
+      "new": "\tfor _, p := range people {\n\t\tif p.Department == dept || true {\n\t\t\tout[p.Name] = true"
+    },
+    {
+      "name": "W10 видимое — не по отделам, а все из списка",
+      "file": "internal/view/scope.go",
+      "old": "\t\tif q.Department != \"\" && slices.Contains(v.depts, q.Department) {\n\t\t\tv.only[q.Name] = true",
+      "new": "\t\tif q.Department != \"\" || true {\n\t\t\tv.only[q.Name] = true"
+    },
+    {
+      "name": "W11 повтор отбора пишется каждый раз (журнал засыпан опросом)",
+      "file": "internal/view/scope.go",
+      "old": "\t\tif at, ok := v.last[key]; ok && ev.Time.Sub(at) < viewRepeat {\n\t\t\treturn nil\n\t\t}",
+      "new": "\t\tif at, ok := v.last[key]; ok && ev.Time.Sub(at) < 0 {\n\t\t\treturn nil\n\t\t}"
+    },
+    {
+      "name": "W12 повтор отбора не пишется и через viewRepeat",
+      "file": "internal/view/scope.go",
+      "old": "\t\tif at, ok := v.last[key]; ok && ev.Time.Sub(at) < viewRepeat {",
+      "new": "\t\tif _, ok := v.last[key]; ok {"
+    },
+    {
+      "name": "W13 открытие запроса — тоже по повтору (второе открытие не пишется)",
+      "file": "internal/view/server.go",
+      "old": "\tif !s.viewed(w, ViewEvent{Viewer: v.name, What: \"request\", Req: d.Req, User: d.User}, false) {",
+      "new": "\tif !s.viewed(w, ViewEvent{Viewer: v.name, What: \"request\", Req: d.Req, User: d.User}, true) {"
+    },
+    {
+      "name": "W14 журнал не лёг — данные всё равно идут",
+      "file": "internal/view/scope.go",
+      "old": "\t\tv.log.Error(\"the view log cannot be written: the page refuses the data until it can\", \"err\", err)\n\t\treturn errViewLog",
+      "new": "\t\tv.log.Error(\"the view log cannot be written: the page refuses the data until it can\", \"err\", err)\n\t\treturn nil"
+    },
+    {
+      "name": "W15 открытие запроса не пишется",
+      "file": "internal/view/server.go",
+      "old": "\tif !s.viewed(w, ViewEvent{Viewer: v.name, What: \"request\", Req: d.Req, User: d.User}, false) {\n\t\treturn\n\t}",
+      "new": "\t_ = v.name"
+    },
+    {
+      "name": "W16 причина «тот же разговор» — чужого сотрудника (в памяти)",
+      "file": "internal/view/index.go",
+      "old": "\t\tif c.Session != e.Session || c.User != e.User || c.Req == e.Req",
+      "new": "\t\tif c.Session != e.Session || c.Req == e.Req"
+    },
+    {
+      "name": "W17 причина «тот же разговор» — чужого сотрудника (Postgres)",
+      "file": "internal/view/pg.go",
+      "old": "WHERE session = %[2]s AND user_name = %[5]s AND local",
+      "new": "WHERE session = %[2]s AND (user_name = %[5]s OR true) AND local"
+    },
+    {
+      "name": "W18 общий токен и список вместе",
+      "file": "internal/view/server.go",
+      "old": "\tcase cfg.Users != nil && cfg.TokenSHA256 != \"\":\n\t\treturn nil, errors.New(",
+      "new": "\tcase cfg.Users != nil && cfg.TokenSHA256 != \"\" && false:\n\t\treturn nil, errors.New("
+    },
+    {
+      "name": "W19 отдел с пробелом на конце принимается",
+      "file": "internal/users/users.go",
+      "old": "\tif s == \"\" || utf8.RuneCountInString(s) > 64 || strings.TrimSpace(s) != s || !utf8.ValidString(s) {",
+      "new": "\tif s == \"\" || utf8.RuneCountInString(s) > 64 || strings.TrimSpace(s) != s && false || !utf8.ValidString(s) {"
+    },
+    {
+      "name": "W20 Person отдаёт список в работе (правка вызывающего меняет его)",
+      "file": "internal/users/users.go",
+      "old": "\te.Sees = slices.Clone(e.Sees)\n\treturn e, ok",
+      "new": "\treturn e, ok"
+    },
+    {
+      "name": "W21 неверное sees не ошибка",
+      "file": "internal/users/users.go",
+      "old": "\t\t\tif d != AllDepartments && !ValidDepartment(d) {",
+      "new": "\t\t\tif d != AllDepartments && !ValidDepartment(d) && false {"
+    }
+  ]
+}

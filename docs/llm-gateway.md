@@ -103,10 +103,15 @@ Every request adds two lines to `receipts/gate.jsonl`. `esreceipt verify -gatewa
 | `token_header` | the header that carries the personal token, `x-es-token` by default. The gateway removes it before forwarding, with a users file or without one |
 | `user_header` | without a users file (a trial on a loopback address), the header that names the sender, `x-es-user` by default |
 | `receipts` | the receipts file; the collector reads it |
+| `rotate_mb` | the size in MiB at which the gateway rotates its receipts file, 64 by default, 1 to 4096. Right after the receipt that reaches it, the file becomes `<receipts>.<UTC time>` (`gate.jsonl.20261208-090000`, then `-2`, `-3`… within one second), and receipts go on in a new file at the same path; the chain goes on from its head |
+| `collector_spools` | the `spool_dir` of every collector that reads the receipts file: the gateway deletes a rotated file once each of them has sent all of it to the store ([To the store](#to-the-store)). Without it rotated files stay until someone deletes them |
 | `key` | the gateway key (`esreceipt keygen`), readable by the gateway's user only; on Windows the gateway refuses a key, a receipts or log directory and a `tls_key` that all users can reach |
 | `gateway` | the name of the receipts chain, `esgate` by default |
 | `head` | where the gateway keeps the head of its chain; by default next to the key, never in the directory of the receipts file ([Writing receipts](receipts.md#writing-receipts-esreceipt)) |
 | `max_text` | how many bytes of the sender's text and of the answer's text go into a receipt: 65536 by default, at most 131072 |
+| `metrics_listen` | the address of the gateway's `/metrics` page for Prometheus, such as `127.0.0.1:9466`: requests by route and where they went, refusals and why, receipts not written, requests in flight, rotated files waiting ([Monitoring](monitoring.md#the-gateway-for-ai-models)). Without it, no page |
+| `max_requests` | how many requests to the models the gateway handles at once, from the body in memory to the end of the answer: 256 by default, 1 to 65536. One more gets `503` at once with `Retry-After: 5` and the error type `overloaded_error`, and Claude Code and Codex repeat it themselves; it leaves no receipt, and the gateway's log counts such refusals in one line a minute. Each request holds its body, up to 40 MiB, and reading it takes up to three times that at its peak: lower the limit on a small server |
+| `max_requests_per_person` | how many of them one person may have at once: 16 by default (or `max_requests`, if lower), 1 to `max_requests`. One more from the same person gets `429` at once with `Retry-After: 5` and the error type `rate_limit_error`, and leaves no receipt. Without it one person could take every place — by opening connections and not reading the answers — and everyone else would get `503`. Claude Code with subagents runs several requests at once: raise it if people get `429` in normal work |
 | `log` | the gateway's log file, appended to. Without it the log goes to stderr, and a Windows service writes `esgate.log` next to the settings file. A service that stops writes why to its log, as a line that can be copied as it is; when it cannot open the log, to the Windows event log (Application, source `esgate`) |
 
 Relative paths are taken from the directory of the settings file; on Windows, write paths with forward slashes (`C:/ProgramData/esgate/keys/gate.key`) or doubled backslashes. `GET /healthz` answers `ok` for a liveness check.
@@ -117,15 +122,30 @@ Each person gets one token for every service they may use: this gateway, and the
 
 ```json
 {"users": [
-  {"name": "aigerim", "token_sha256": "<esgate -new-token>", "access": ["llm", "pg-shop"]},
-  {"name": "kim",     "token_sha256": "<esgate -new-token>", "access": ["llm"]}
+  {"name": "aigerim", "token_sha256": "<esgate -new-token>", "access": ["llm", "pg-shop"], "department": "Продажи"},
+  {"name": "kim",     "token_sha256": "<esgate -new-token>", "access": ["llm"], "department": "Склад"},
+  {"name": "petrova", "token_sha256": "<esgate -new-token>", "access": ["view"], "department": "Продажи", "sees": ["Продажи"]},
+  {"name": "director", "token_sha256": "<esgate -new-token>", "access": ["view"], "sees": ["*"], "expires": "2027-06-30"}
 ]}
 ```
 
-- `esgate -new-token` prints a token for the person and its SHA-256 for `token_sha256` (`esmcp -new-token` makes the same kind): the file holds only the hash, so it may be readable by the services' users, but whoever can change it can let anyone in: make it writable by root (on Windows, by administrators) only. A service on a machine of its own reads its own copy of the file. Tokens start with `estk_`. On a route with a [local model](#private-requests-to-a-local-model), the private check finds one in any text, so a token an agent prints (`env`, its own settings) goes to the local model and not to the cloud, and the receipt hides it.
+- The file is kept with commands, which print a person's token once, on stdout, and write its SHA-256 to the file:
+
+  ```sh
+  esgate users add    -file users.json -name aigerim -access llm,pg-shop -department Продажи -expires 180d
+  esgate users renew  -file users.json -name aigerim            # a new token; the old one stops working
+  esgate users revoke -file users.json -name aigerim            # off the list
+  esgate users issue  -file users.json -csv people.csv -expires 2027-06-30 > tokens.csv
+  esgate users list   -file users.json
+  ```
+
+  `issue` takes a CSV whose first line names its columns — `name`, `access`, `department`, `sees`, `expires` (several services or departments in a cell are separated by `;`) — and puts everyone on the list or no one; its output is a CSV of names, tokens and terms, to hand out and delete. A command checks the new list as a service would and writes nothing if it is wrong; the previous file stays next to it as `users.json.bak`. The file is written in place, so its access list (on Windows, the services' right to read it) stays.
+- `expires` is the term of a person's token: a date (`2027-06-30`, through the end of that day by the clock of the service's machine) or a time (`2027-06-30T18:00:00+05:00`); `-expires 90d` writes the date 90 days ahead. A token past its term is refused by every service with `403` and a message naming the term, and the services name such people in their log when they read the file; the person stays on the list until a new token is given (`renew -expires …`) or they are taken off it.
+- `esgate -new-token` prints a token for the person and its SHA-256 for `token_sha256`, for a file kept by hand (`esmcp -new-token` makes the same kind): the file holds only the hash, so it may be readable by the services' users, but whoever can change it can let anyone in: make it writable by root (on Windows, by administrators) only. A service on a machine of its own reads its own copy of the file. Tokens start with `estk_`. On a route with a [local model](#private-requests-to-a-local-model), the private check finds one in any text, so a token an agent prints (`env`, its own settings) goes to the local model and not to the cloud, and the receipt hides it.
 - `access` names the services the person may use. Each service knows its own name — `service` of this gateway (`llm` by default), `service` of each `esmcp` — and lets in only the people whose `access` has it. A new service is a new name in `access`. What a person may do inside a service (the database role, its tables and limits) is that service's own settings: a person who needs other rights there gets another service, under another name.
 - The file is read again without a restart, at a request, at most every 10 seconds: take a person off the list, or a service off their `access`, and every service that reads the file stops letting them in within about 10 seconds, and logs who came and who went. A file it cannot take (broken JSON, an unknown key, the same name or token twice, on Windows a file or directory that all users can change) leaves the previous list in use, with the reason in the log as an error; a file at start that fails stops the gateway from starting. A service that nobody on the list may use warns about it in its log: a name in `access` is checked by no one else.
-- A request without a token, with a token not on the list, or from a person without this gateway in `access` is refused with `403` and a message saying which, and leaves no receipt. The name in `user_header` is not read.
+- A request without a token, with a token not on the list or past its term, or from a person without this gateway in `access` is refused with `403` and a message saying which, and leaves no receipt. The name in `user_header` is not read.
+- `department` is the person's department and `sees` the departments whose requests they see on the [manager's page](#for-a-manager), `"*"` for all of them; the other services do not read either. A department is 1 to 64 letters (of any alphabet), digits, spaces and `. _ - ( )`, without spaces at the ends.
 - The request receipt keeps `token_id`, the first 12 characters of the token's `token_sha256`: which token named the sender, after a token was given out again. A receipt without `token_id` has the sender's name from the client.
 
 Who holds a token is who sent the request: a token given to a colleague, or copied from the person's computer, names its owner and not whoever used it.
@@ -161,6 +181,18 @@ To see what the check would find in a real request body, run `esgate -config gat
 ## On the developers' machines
 
 The machines must trust the gateway's certificate. Each person's client sends their token in `x-es-token`: a gateway on the network always has a users file. In a trial on a loopback address without one, the client sends the sender's name in `x-es-user`, 1 to 128 Latin letters, digits and `. _ @ -`. A request without it is refused with `403` and a message saying which header is missing.
+
+On Windows, `setup-client.ps1` (next to [`install-server.ps1`](#in-one-run)) does what the sections below describe for Claude Code and Codex on one machine. In PowerShell as administrator, with the person's token from `esgate users add`:
+
+```powershell
+.\setup-client.ps1 -Gateway https://gate.office.example:8443 -Token estk_… -CaCert office-ca.crt
+```
+
+- `-CaCert`: the CA that issued the gateway's certificate goes to the machine's trusted roots, which Claude Code (its native installer, or npm with Node 22.15 or later), Codex, PowerShell and browsers read. Leave it out when the machines trust that CA already. Claude Code on an older Node reads only a PEM file named by `NODE_EXTRA_CA_CERTS`.
+- Claude Code gets the managed settings of [Claude Code](#claude-code) as `C:\Program Files\ClaudeCode\managed-settings.d\evidencestore.json`. Where the organization delivers Claude Code's policy from claude.ai or the HKLM registry, that file is not read: put the same keys there.
+- Codex gets the provider of [Codex](#codex) in `config.toml` of the profile of whoever runs the script (`-UserHome` names another; the previous file stays as `config.toml.bak`), and the token in the machine's environment variable `ES_TOKEN`, which a Codex started afterwards reads. `-CodexRoute openai` is for Codex with an API key; `-NoClaudeCode` and `-NoCodex` leave one of them alone.
+- The token belongs to the machine: whoever works on it sends as that person, and every account on the machine can read it.
+- The script checks that the gateway answers this machine over TLS; the token is checked at the first request. `-Remove` takes it all away, and the CA only if the script added it.
 
 ### Claude Code
 
@@ -211,18 +243,56 @@ env_http_headers = { "x-es-token" = "ES_TOKEN" }
 
 Give the client `https://gate.office.example:8443/openai` where it had `https://api.openai.com/v1`, and the person's token in `x-es-token` (without a users file, the sender's name in `x-es-user`). Most SDKs and Open WebUI connections can add a header; a client that cannot is refused with `403`.
 
+## In Docker
+
+The image `ghcr.io/nikolay1994kaz/evidencestore` holds `esgate` and `esview` from the releases after v0.8.0; an image built from the repository's `Dockerfile` holds them too. The settings, the key, the certificate and the receipts stay on the host, in a folder only its root can read:
+
+```sh
+docker run -d --name esgate --restart unless-stopped -p 8443:8443 -v /srv/esgate:/srv/esgate \
+  ghcr.io/nikolay1994kaz/evidencestore:TAG esgate -config /srv/esgate/gate.json
+docker run -d --name esview --restart unless-stopped -p 8096:8096 \
+  -v /srv/esgate/receipts:/srv/esgate/receipts:ro -v /srv/esgate/users.json:/srv/esgate/users.json:ro \
+  -v /srv/esview:/srv/esview ghcr.io/nikolay1994kaz/evidencestore:TAG esview -config /srv/esview/view.json
+```
+
+Paths in the settings are the container's (`/srv/esgate/...`); `listen` takes `0.0.0.0` with `tls_cert` and `tls_key`, as anywhere outside a loopback address. The page reads the receipts and the users file read-only and writes only its own folder: its settings, view log and log. People are added through the gateway's container (`docker exec esgate esgate users add -file /srv/esgate/users.json …`); the command writes the file in place, so the page's mount of that one file sees the change. `docker stop` sends `SIGTERM`: the gateway gives the answers in flight half a minute to end and writes their receipts, so stop it with `docker stop -t 40`.
+
 ## On Windows
 
-Take `esgate-windows-amd64.exe`, `esreceipt-windows-amd64.exe` and `esview-windows-amd64.exe` from a release (from v0.8.0), check each and drop `-windows-amd64` from the names:
+Take `esgate-windows-amd64.exe`, `esreceipt-windows-amd64.exe`, `esview-windows-amd64.exe` and, for the collector of the receipts, `escollect-windows-amd64.exe` from a release (from v0.8.0), and check each:
 
 ```powershell
-gh attestation verify esgate-windows-amd64.exe --repo Nikolay1994Kaz/evidencestore   # likewise the other two
+gh attestation verify esgate-windows-amd64.exe --repo Nikolay1994Kaz/evidencestore   # likewise the others
+```
+
+Without `gh`, compare `(Get-FileHash FILE).Hash` with the file's line in `SHA256SUMS` of the release. Or build them on any machine with Go: `GOOS=windows GOARCH=amd64 go build -o dist/ ./cmd/esgate ./cmd/esreceipt ./cmd/esview ./cmd/escollect`.
+
+### In one run
+
+`install-server.ps1` installs the gateway, the manager's page and the collector of the receipts as services in one run. It comes with the releases after v0.8.0, next to the Windows binaries, and is in [`deploy/windows/`](../deploy/windows) of the repository. In PowerShell (Windows PowerShell 5.1 or PowerShell 7) as administrator, in the folder with the binaries:
+
+```powershell
+.\install-server.ps1 -TlsCert gate.crt -TlsKey gate.key -Manager director -Collector llm-gate.tgz
+```
+
+- `-TlsCert` and `-TlsKey`: the certificate of the server's name, issued by a CA the office's machines trust, and its key, in PEM. The gateway and the page both use them.
+- `-Manager`: the first manager on the users file, who sees every department. The script prints their token once.
+- `-Collector`: the bundle the store made for the source of the receipts (`add-collector llm-gate > llm-gate.tgz`, [In Docker](install.md#in-docker)), the `.tgz` or the folder unpacked from it. The collector reads the receipts files by mask, and the gateway deletes a rotated file once the store has it ([To the store](#to-the-store)); without a collector, rotated files stay. The source has to be `receipt/v2` with the gateway's key at the store before the collector sends anything, and the key is made by the script: run it without `-Collector` first, which prints the key; at the store make the bundle and set the source's `content_type`, `gateway_key` and `subject_field`; then run the script again with `-Collector`.
+- `-GatewayPort` (8443 by default), `-ViewPort` (8096) and `-Allow`: who may reach the two ports through the firewall, `LocalSubnet` by default (`New-NetFirewallRule -RemoteAddress`).
+
+The programs go to `C:\Program Files\evidencestore`. Everything else goes to `C:\ProgramData\evidencestore`, closed to all but SYSTEM and the administrators: `esgate\` (settings, key, receipts, log), `esview\` (settings, log, view log), `tls\`, `users.json`, one for the gateway and the page, and `escollect\<source>\`. The Administrators group becomes the folder's owner. If the folder, or one the script uses in it, is already there and belongs to another account than SYSTEM, the administrators, a service or whoever runs the script, or is a link, the script stops before it writes anything: every user can make folders in `C:\ProgramData`, and the owner of one made in advance could change its access list after the installation. Check who made it; `takeown /F <folder> /A /R /D Y` gives it to the administrators. Each service runs under its own virtual account (`NT SERVICE\esgate`, `NT SERVICE\esview`, `NT SERVICE\escollect-<source>`) that reads its settings and writes only its own folders, as [By hand](#by-hand) explains; it starts at boot and again a minute after a stop on an error. The metrics are at `http://127.0.0.1:9466/metrics` and `http://127.0.0.1:9467/metrics` ([Monitoring](monitoring.md)). At the end the script prints the state of each service and, for one that does not run, the end of its log, and then exits with an error. A collector needs the store on its first start: if the store cannot be reached, the collector stops and tries again every minute.
+
+Run again, the script updates the programs and keeps the key, the users file and the settings. `-Force` writes the settings anew; `-TlsCert` and `-TlsKey` replace the certificate, which the services take without a restart; `-Collector` adds a collector and names it in the gateway's `collector_spools`. `-Remove` deletes the services, the firewall rules and the programs, and keeps the data. Employees are added with `esgate users add` ([Who sent it](#who-sent-it-personal-tokens)), and their machines are set up with `setup-client.ps1` ([On the developers' machines](#on-the-developers-machines)).
+
+### By hand
+
+The same by hand, in other folders: `C:\Program Files\esgate` and `C:\ProgramData\esgate`. Drop `-windows-amd64` from the names of the programs:
+
+```powershell
 Rename-Item esgate-windows-amd64.exe esgate.exe
 Rename-Item esreceipt-windows-amd64.exe esreceipt.exe
 Rename-Item esview-windows-amd64.exe esview.exe
 ```
-
-Without `gh`, compare `(Get-FileHash FILE).Hash` with the file's line in `SHA256SUMS` of the release. Or build them on any machine with Go: `GOOS=windows GOARCH=amd64 go build -o dist/ ./cmd/esgate ./cmd/esreceipt ./cmd/esview`.
 
 Then install them as a service, in PowerShell as administrator. The service runs under its own virtual account `NT SERVICE\esgate`, which alone with the administrators reaches the key:
 
@@ -240,14 +310,14 @@ icacls "$d\log" /grant "NT SERVICE\esgate:(OI)(CI)M"
 & "$p\esreceipt.exe" keygen -key "$d\keys\gate.key"
 icacls "$d\keys\gate.key" /grant "NT SERVICE\esgate:R"
 # gate.json in $d, with "receipts": "receipts/gate.jsonl", "key": "keys/gate.key", "log": "log/esgate.log",
-# and tls_cert and tls_key in $d\keys
+# tls_cert and tls_key in $d\keys, and "collector_spools" with the spool_dir of the receipts' collector (To the store)
 icacls "$d\gate.json" /grant "NT SERVICE\esgate:R"
 icacls $d /grant "NT SERVICE\esgate:RX"
 New-NetFirewallRule -DisplayName esgate -Direction Inbound -Protocol TCP -LocalPort 8443 -RemoteAddress 10.0.0.0/8 -Action Allow
 sc.exe start esgate
 ```
 
-`*S-1-5-18` and `*S-1-5-32-544` are SYSTEM and the Administrators group by their ids, which do not depend on the language of Windows. The programs go to `C:\Program Files`, where the users of the machine cannot add files next to them, and the service's path is quoted. Everything in `C:\ProgramData` is readable by every user of the machine, and in its folders every user can add files, unless the access list says otherwise: so `$d` is closed first, and all in it — settings, keys, receipts with every employee's requests and the models' answers, logs — is SYSTEM's and the administrators', with the service granted what it needs by name, and `RX` on `$d` itself (without inheritance) to check who else can reach it. `esreceipt keygen` does not take the key's access from its folder: the file is open only to whoever ran it, SYSTEM and the administrators. `esgate` and `esreceipt` refuse a key that Everyone, Users, Authenticated Users, Guests, INTERACTIVE, NETWORK, Domain Users or Domain Guests can read or change, and `esgate` refuses the same of its settings and their folder, the receipts and log folders and `tls_key`; the message names the groups and the two `icacls` commands that close it. The gateway writes the head of its chain next to the key, so it needs to change files there. Narrow `-RemoteAddress` to the office's machines. On a stop the service gives answers in flight half a minute to end, as `SIGTERM` does on Linux. The collector that reads the receipts file needs read access to `$d\receipts`: as SYSTEM ([A collector host on Windows](install.md#a-collector-host-on-windows)) it has it already; under another account, grant it by name (`icacls "$d\receipts" /grant "<account>:(OI)(CI)RX"`), never to a group of all users.
+`*S-1-5-18` and `*S-1-5-32-544` are SYSTEM and the Administrators group by their ids, which do not depend on the language of Windows. The programs go to `C:\Program Files`, where the users of the machine cannot add files next to them, and the service's path is quoted. Everything in `C:\ProgramData` is readable by every user of the machine, and in its folders every user can add files, unless the access list says otherwise: so `$d` is closed first (if it is already there, check that you made it: the owner of a folder another user made in advance can change its access list later — `(Get-Acl $d).Owner`), and all in it — settings, keys, receipts with every employee's requests and the models' answers, logs — is SYSTEM's and the administrators', with the service granted what it needs by name, and `RX` on `$d` itself (without inheritance) to check who else can reach it. `esreceipt keygen` does not take the key's access from its folder: the file is open only to whoever ran it, SYSTEM and the administrators. `esgate` and `esreceipt` refuse a key that Everyone, Users, Authenticated Users, Guests, INTERACTIVE, NETWORK, Domain Users or Domain Guests can read or change, and `esgate` refuses the same of its settings and their folder, the receipts and log folders and `tls_key`; the message names the groups and the two `icacls` commands that close it. The gateway writes the head of its chain next to the key, so it needs to change files there. Narrow `-RemoteAddress` to the office's machines. On a stop the service gives answers in flight half a minute to end, as `SIGTERM` does on Linux. The collector that reads the receipts file needs read access to `$d\receipts`: grant it to the collector's own account by name ([To the store](#to-the-store) has the command), never to a group of all users.
 
 ## To the store
 
@@ -257,7 +327,19 @@ The receipts file is an ordinary [`receipt/v2`](receipts.md) source, with the em
 {"name": "llm-gate", "content_type": "receipt/v2", "gateway_key": "<esgate -config gate.json -pubkey>", "subject_field": "action", "retention_months": 24}
 ```
 
-Point a collector at the receipts file ([Installing](install.md)). A bundle for one employee then opens that employee's receipts, from every route, and no others:
+Point a collector at the receipts file with a mask, so that it reads the rotated files too ([Installing](install.md), [Configuration](configuration.md)), and name its `spool_dir` in the gateway's `collector_spools`:
+
+```json
+{"server": "https://logs.example.com:8443", "ca": "ca.crt", "cert": "llm-gate.crt", "key": "llm-gate.key", "store_key": "<the store's key>",
+ "spool_dir": "spool", "log": "log/escollect.log", "glob": "C:/ProgramData/esgate/receipts/gate.jsonl*", "from_start": true}
+```
+
+- The gateway deletes a rotated file itself once the store has all of it. It reads, in the collector's `state.json` and `files.json`, that the collector read the file to its end and that the store acknowledged every record it had issued by then. That comes a minute or two after the rotation: the collector notes a finished file under its mask after a minute of quiet, and the gateway looks once a minute. Files the gateway did not rotate (`gate.jsonl.1`, a `.gz`) it never deletes.
+- While the store is unreachable or the collector is stopped, rotated files wait. A file waiting for a day is named in the gateway's log, once a day. A file that was there before the collector's first start without `from_start` is never deleted by the gateway: the store does not have its beginning.
+- The collector, installed as in [A collector host on Windows](install.md#a-collector-host-on-windows) with `$src = "llm-gate"`, reads the receipts and the gateway reads its `spool_dir`. On Windows: `icacls "C:\ProgramData\esgate\receipts" /grant "NT SERVICE\escollect-llm-gate:(OI)(CI)R"` and `icacls "C:\ProgramData\escollect\llm-gate\spool" /grant "NT SERVICE\esgate:(OI)(CI)R"`, and `"collector_spools": ["C:/ProgramData/escollect/llm-gate/spool"]` in the gateway's settings; the gateway sees there its own receipts, not yet sent. On Linux the collector's files are its user's only: run the collector of the receipts under the gateway's user.
+- A collector of one `file` forgets its rotated file once it has read it, and the gateway cannot tell that it was sent: use `glob`.
+
+A bundle for one employee then opens that employee's receipts, from every route, and no others:
 
 ```sh
 evidencestore proof -config store.json -source llm-gate -subject ivanov -from FROM -to TO -out ivanov.json
@@ -275,35 +357,39 @@ One session of that employee is the receipts with its `session` in the body.
   "listen": "127.0.0.1:8096",
   "receipts": ["C:\\ProgramData\\esgate\\receipts\\gate.jsonl*"],
   "gateway_key": "<esgate -pubkey>",
-  "token_sha256": "<esview -new-token>"
+  "users_file": "C:\\ProgramData\\evidencestore\\users.json",
+  "view_log": "log/views.jsonl"
 }
 ```
 
-- `esview -new-token` prints a token for whoever opens the page, and its SHA-256 for `token_sha256`: the config holds only the hash. The page asks for the token once and keeps it in that browser tab.
+- Who opens the page. With `users_file`, the [users file](#who-sent-it-personal-tokens) of the gateway, each manager comes with their personal token, if `view` (or the page's own `service`) is in their `access`, and sees the requests of the employees whose `department` is in their `sees`, or of everyone with `"*"`. Requests of a name that is not on the list (an agent of `esmcp`, a person taken off it) and of people without a department are seen by `"*"` only. A request of an employee the manager does not see is not in their list, counts, employees or search, and opening it by its number answers `404`, as for one that does not exist. Without `users_file`, `esview -new-token` prints one shared token for whoever opens the page, and its SHA-256 for `token_sha256`, and that token sees everything; the config holds only the hash. Not both. The page asks for the token once and keeps it in that browser tab.
+- Who looked at what. Each opened request is a line in the view log (`view_log`, appended to): the time, who looked (the person's name, or `token` for the shared one), the request and whose it was. A filter of the list, of the counts or of the employees is a line when it is new for that person, and again after 10 minutes: the page asks for it every 3 seconds while it is open. Without `view_log` the lines go to `esview`'s log. If the line cannot be written, the page shows nothing (`503`) until it can. Give the view log to the collector as one more source, and the store keeps who looked at what, as for any log.
+- `max_requests`: how many API requests the page answers at once, 64 by default, 1 to 4096; one more gets `503` with `Retry-After: 2`, and the page asks again by itself in 3 seconds. `metrics_listen` (such as `127.0.0.1:9467`) opens a `/metrics` page for Prometheus ([Monitoring](monitoring.md#the-managers-page)).
 - Outside a loopback address `esview` requires `tls_cert` and `tls_key`: the page shows what employees typed. Like the gateway, it takes a renewed certificate without a restart.
 - It runs where it can read the gateway's files, by hand or as a Windows service next to `esgate`, under its own virtual account with read access to the receipts. Relative paths are from the config's folder. `receipts` takes masks, for the current file and the rotated ones: a renamed file is recognized and not read twice.
 
   ```powershell
   $d = "C:\ProgramData\esgate"; $p = "C:\Program Files\esgate"
   Copy-Item esview.exe $p
-  & "$p\esview.exe" -new-token   # the token goes to the manager, token_sha256 into view.json
-  # view.json in $d, with "receipts": ["receipts/gate.jsonl*"], "log": "log/esview.log"
+  # each manager: a line in users.json with "access": ["view"] and "sees"; the token from esgate -new-token goes to them
+  # view.json in $d, with "receipts": ["receipts/gate.jsonl*"], "users_file": "users.json", "view_log": "log/views.jsonl", "log": "log/esview.log"
   New-Service esview -BinaryPathName "`"$p\esview.exe`" -config $d\view.json" -StartupType Automatic | Out-Null
   sc.exe config esview obj= "NT SERVICE\esview"
   icacls "$d\receipts" /grant "NT SERVICE\esview:(OI)(CI)R"
   icacls "$d\log" /grant "NT SERVICE\esview:(OI)(CI)M"
   icacls "$d\view.json" /grant "NT SERVICE\esview:R"
+  icacls "$d\users.json" /grant "NT SERVICE\esview:R"
   icacls $d /grant "NT SERVICE\esview:RX"
   sc.exe start esview
   ```
 
   Like `esgate`, it refuses settings, their folder, a log folder and a `tls_key` open to all users of the machine, and as a service writes why it stopped to its log or, when it cannot open the log, to the Windows event log (Application, source `esview`).
-- The page: the employees with their requests, tokens and last activity; the requests, newest first, filtered by employee, by dates and by words of the question or the answer; for each one the question as the person typed it, the answer, the tools the model asked for, tokens and time. The blocks Claude Code and Codex add to the person's text are hidden; the whole text the gateway recorded is one click away. A receipt that is not intact is marked.
+- The page: the employees with their requests, tokens and last activity; the requests, newest first, filtered by employee, by dates and by words of the question or the answer; for each one the question as the person typed it, the answer, the tools the model asked for with their arguments, tokens and time. A row shows the command of a shell call next to the tool's name («→ Bash: git push --force»); the card shows each call with its arguments, the hidden values marked as in the text. An answer the gateway could not read is marked so, with its size, not shown as an empty answer. The blocks Claude Code and Codex add to the person's text are hidden; the whole text the gateway recorded is one click away. A receipt that is not intact is marked.
 - Where each request went. A row is marked «Облако» (blue) or «Локально» (green) with its reasons: «ИИН ×2», «карта», «тот же разговор»… Above the list, how many requests went each way under the current filter and why; a click on a reason («ИИН 9») leaves in the list the nine requests that went to the local model for it, a second click brings all back. The card of a request shows its path (employee → gateway → local model or cloud), what was found and how many times, and where the text had it, as «скрыто: ИИН» in place of `[iin]`. A request kept at the local model only because its conversation had gone there names and opens the request that sent it. «Облако» means the gateway did not send the request to the local model: nothing was found, the route has no `private`, or the receipt is from a gateway before 1 December, which did not check; a route whose own `upstream` is a local model is «Облако» too.
 - The list is live: every 3 seconds new requests come on top, highlighted, and a row whose answer came later or that was changed in the database is redrawn in place. The counts above the list are asked for only when new receipts have been read.
-- The API, with `Authorization: Bearer <token>`: `GET /api/status`, `/api/users`, `/api/requests?user=&from=&to=&q=&route=&why=&before=&limit=`, `/api/routes?user=&from=&to=&q=`, `/api/requests/{req}`. `route` is `local` or `cloud`, `why` a reason (`iin`, `card`, `sticky`…). A request carries `route`, `upstream`, `local` (the reasons, comma-separated), `found` (kinds and counts) and `sticky`; an opened one that went to the local model by its conversation, `cause`: the request of the same conversation before it where something was found. `/api/routes` counts requests: `{"cloud": 3, "local": 7, "why": [{"kind": "iin", "n": 2}, …]}`.
+- The API, with `Authorization: Bearer <token>`: `GET /api/status`, `/api/me` (who is looking and the departments they see), `/api/users`, `/api/requests?user=&department=&from=&to=&q=&route=&why=&before=&limit=`, `/api/routes?user=&department=&from=&to=&q=`, `/api/requests/{req}`. `department` narrows the list to one department of those the person sees. `/api/status` counts all receipts read, whoever's they are. `route` is `local` or `cloud`, `why` a reason (`iin`, `card`, `sticky`…). A request carries `route`, `upstream`, `local` (the reasons, comma-separated), `found` (kinds and counts), `sticky`, `tool_calls` (in the list, the first 1 KB of the arguments of all calls, cut ones marked `args_cut`; opened, as in the receipt) and `answer_unparsed` with `answer_bytes`; an opened one that went to the local model by its conversation, `cause`: the request of the same conversation before it where something was found. `/api/routes` counts requests: `{"cloud": 3, "local": 7, "why": [{"kind": "iin", "n": 2}, …]}`.
 
-What it shows and what it does not. A receipt changed in the file, or taken out of the middle of the chain, is marked: its signature or its link fails against the gateway's key. A file cut at its end, or rewritten by someone who holds the gateway's private key, does not show here: that is what the store and its time-stamps are for. Key periods (`not_after`) are not checked here; the store checks them. In memory, the list keeps the latest 200,000 requests (`max_entries`) and the first 1 KB of each text; the whole text is read from the file when a request is opened. Measured: 52,000 receipts read in 9 s, 74 MB of memory.
+What it shows and what it does not. A receipt changed in the file, or taken out of the middle of the chain, is marked: its signature or its link fails against the gateway's key. A file cut at its end, or rewritten by someone who holds the gateway's private key, does not show here: that is what the store and its time-stamps are for. Key periods (`not_after`) are not checked here; the store checks them. In memory, the list keeps the latest 200,000 requests (`max_entries`) and the first 1 KB of each text; the whole text is read from the file when a request is opened, from a rotated file under its new name too. Once the gateway has deleted a rotated file the collector sent, a request from it opens with the beginning of its text and a note, and after a restart of `esview` it is no longer in the list: for history, keep the list in Postgres. Measured: 52,000 receipts read in 9 s, 74 MB of memory.
 
 ### The list in Postgres
 
@@ -316,11 +402,11 @@ Without `postgres` the list is in memory. With it, the list is in the database: 
 
 - The password goes in the string (`password=`) or in `PGPASSWORD`. Outside a loopback address and a unix socket, only with `sslmode=verify-full` (or `require`): what employees asked goes to the database.
 - On first start `esview` creates its tables in schema `esview`: its role needs CREATE on the database, or the schema made for it (`CREATE SCHEMA esview AUTHORIZATION esview`). Tables of an earlier `esview` (version 1) get the column `local` at start, filled from the request receipts in the database; the files are not read again.
-- `keep_days`: requests older than that leave the database, once an hour; 0 keeps everything. The totals per employee are for all time.
+- `keep_days`: requests older than that leave the database, once an hour. It is required, from 1 to 36500 (a hundred years): the list in the database is one more copy of everything employees asked, and it needs a term. The totals per employee are for all time.
 - The database is a copy for reading, not evidence. It holds the gateway's signed receipts themselves. What the page shows is rebuilt from them after checking the signature with the gateway's key, and the columns for search and reports are checked against them: a row or a receipt changed in the database is marked, and the page shows what the receipt says. A row deleted from the database does not show here; completeness is the store's.
 - A piece of a file, the place in it, the totals and the chains' state go in one transaction: after a restart or a dropped connection nothing is lost and nothing is counted twice. While the database is down, the page answers 503 and the receipts wait in the gateway's files.
 - A receipt the database cannot hold does not stop the reading. A number or a date that does not fit the columns, a text too long for the search, or any refusal of the database for what is in the row (SQLSTATE classes 22, 23 and 54) leaves that one receipt out of the list: it is counted in `not_intact` and named among the `problems` of `/api/status`, with the reason, and the receipts after it are read. Any other refusal (a full disk, lost rights, a dropped connection) stops the reading until it passes, as before, and nothing is left out.
-- Reports: `esview.requests` has a row per request (`user_name`, `asked_at`, `model`, `question`, `answer`, `status`, `error`, `tokens_in`, `tokens_out`, `ms`, `tool_uses`, `local`: why it went to the local model, empty for the cloud…), and `esview.users` and `esview.user_models` hold the totals per employee. The columns `request` and `response` are the signed receipts, which check against the gateway's key without `esview`. For a BI tool, a role that only reads:
+- Reports: `esview.requests` has a row per request (`user_name`, `asked_at`, `model`, `question`, `answer`, `status`, `error`, `tokens_in`, `tokens_out`, `ms`, `tool_uses`, `local`: why it went to the local model, empty for the cloud…), and `esview.users` and `esview.user_models` hold the totals per employee. The columns `request` and `response` are the signed receipts, which check against the gateway's key without `esview`; the arguments of tool calls have no column of their own and are read from `response` (`response::jsonb -> 'body' -> 'tool_calls'`). For a BI tool, a role that only reads:
 
   ```sql
   CREATE ROLE reports LOGIN PASSWORD '…';
@@ -346,7 +432,8 @@ Two per request, both under the action that is the sender's name, tied by `req` 
  "body":{"req":"c64b5432cafbd705","api":"openai","upstream":"chatgpt.com","path":"/responses","model":"gpt-…","stream":true,
          "session":"019a0c2e-…","prompt":"fix the failing test","tool_results":{"n":1,"bytes":5120},"messages":57,"bytes":184220,"sha256":"ea3d3775…"},"jws":"…"}
 {"v":2,"gateway":"esgate","seq":42,"prev":"…","time":"2026-11-30T11:02:31.0Z","action":"ivanov","step":"response",
- "body":{"req":"c64b5432cafbd705","status":200,"answer":"The test is fixed.","tool_uses":["shell"],"stop":"completed",
+ "body":{"req":"c64b5432cafbd705","status":200,"answer":"The test is fixed.","tool_uses":["shell"],
+         "tool_calls":[{"name":"shell","args":"{\"command\":[\"git\",\"commit\",\"-am\",\"fix the test\"]}"}],"stop":"completed",
          "usage":{"in":5000,"out":200,"cache_read":4096},"bytes":4310,"sha256":"bb2a8a89…","ms":7607,"complete":true},"jws":"…"}
 ```
 
@@ -354,9 +441,11 @@ Two per request, both under the action that is the sender's name, tied by `req` 
 
 What is new is, for Anthropic, the sender's last message; for OpenAI, everything after the model's last message, item or tool call: the text of the user's messages and the tool results (`tool` messages, `*_output` items). Instructions (`system`, `developer`) are the client's, not the sender's.
 
-**`response`**: `status` of the model's answer, `answer` (the text of the answer, cut to `max_text`, with `answer_cut`), `tool_uses` (the tools the model asked the client to call), `stop` (Anthropic's `stop_reason`, Chat Completions' `finish_reason`, a Responses status or the reason it is incomplete), `usage` (tokens, as the API counts them: in OpenAI's count `in` includes `cache_read`, in Anthropic's it does not), `bytes` and `sha256` of the whole response body, `ms` from the request to the end of the answer, and `complete`: the answer reached its end. `error` is the type of the model's error, or why there was no answer (`upstream-unreachable`, `client-gone`, or `not-forwarded`: the request receipt was written but not saved in full — its flush to disk or the head of the chain failed — so the gateway refused the request with 503 and did not forward it). `unparsed` marks a response of which only the size and the hash are kept. A response that comes without a `Content-Type` (Codex's API under a ChatGPT sign-in sends none) is read as a stream when the request asked for one, and is kept as size and hash otherwise; a compressed request leaves that unknown, so turn off Codex's `enable_request_compression` behind the gateway.
+**`response`**: `status` of the model's answer, `answer` (the text of the answer, cut to `max_text`, with `answer_cut`), `tool_uses` (the tools the model asked the client to call), `tool_calls` (the same calls with their arguments: the command for a shell, the path and the start of the text for a file edit), `stop` (Anthropic's `stop_reason`, Chat Completions' `finish_reason`, a Responses status or the reason it is incomplete), `usage` (tokens, as the API counts them: in OpenAI's count `in` includes `cache_read`, in Anthropic's it does not), `bytes` and `sha256` of the whole response body, `ms` from the request to the end of the answer, and `complete`: the answer reached its end. `error` is the type of the model's error, or why there was no answer (`upstream-unreachable`, `client-gone`, or `not-forwarded`: the request receipt was written but its flush to disk failed, so the gateway refused the request with 503 and did not forward it; a head of the chain that cannot be written comes before the receipt, and then there is no receipt and the request is refused with 503). `unparsed` marks a response of which only the size and the hash are kept. A response that comes without a `Content-Type` (Codex's API under a ChatGPT sign-in sends none) is read as a stream when the request asked for one, and is kept as size and hash otherwise; a compressed request leaves that unknown, so turn off Codex's `enable_request_compression` behind the gateway.
 
-A receipt is not the conversation. Claude Code and Codex send the whole history with every request, megabytes of it, and a receipt is one record of the store: what is new goes in as text, the rest as a count and a hash. The model's thinking and the arguments of tool calls are not kept.
+The arguments of a tool call are what the model sent: JSON for a function (`{"command":"rm -rf build"}`), the text of a patch for Codex's `apply_patch`, the command list of a `local_shell_call`. Before they go into the receipt, what the [private check](#private-requests-to-a-local-model) finds in them is replaced by its kind in brackets, `[secret]`, `[iin]`, `[card]`, `[iban]`, `[phone]`, `[doc]`, `[marker]`, `[term]`, on every route and not only on one with `private`; then they are cut to 2 KB per call and 16 KB for all the calls of an answer, with `args_cut`. The replacement uses the same rules as the check, with its limits: a number glued to other digits (an IIN followed by a card number after a space) is not found as a card.
+
+A receipt is not the conversation. Claude Code and Codex send the whole history with every request, megabytes of it, and a receipt is one record of the store: what is new goes in as text, the rest as a count and a hash. The model's thinking is not kept, nor what the tools gave back.
 
 ## Limits
 
@@ -370,11 +459,11 @@ A receipt is not the conversation. Claude Code and Codex send the whole history 
 - **File contents are counted, not kept.** What an agent reads from files reaches the model as tool results, and a receipt holds their number and size. Whether a given file left the office is not answered by a receipt: only the hash of the whole request stands for it.
 - **The text is what the client put.** Claude Code and Codex add blocks of their own next to what the person typed (reminders, the environment, project instructions), and `prompt` holds them too: in the first request of a Codex conversation, all of them.
 - **A refused request leaves no receipt.** A request without a valid token or sender name, to another path or over the size limit never leaves the office, and writing to disk on the word of anyone who reaches the port would let them fill the journal; such requests go to the gateway's own log.
-- **The request is held in memory** while it is forwarded: up to 40 MiB each. Reading it for the receipt takes up to about three times the body on top of that at the peak, whatever its text (text that is not UTF-8 included), measured on bodies of 40 MiB: arrays are read one item at a time, strings are decoded only as far as the receipt needs them, and a body of more items than any conversation holds is not read. The receipts are written one at a time, each with an fsync.
+- **The request is held in memory** while it is forwarded: up to 40 MiB each. Reading it for the receipt takes up to about three times the body on top of that at the peak, whatever its text (text that is not UTF-8 included), measured on bodies of 40 MiB: arrays are read one item at a time, strings are decoded only as far as the receipt needs them, and a body of more items than any conversation holds is not read. At most `max_requests` requests are held at once. The receipts are written one at a time, each with an fsync.
 - **A bundle for one employee grows with the whole office.** Like every bundle over a window ([Gateway receipts](receipts.md)), it carries every record the gateway wrote in its window, the others' closed as encrypted evidence: about 3.5 KB a record. Measured: a window of 48,000 records (300 clients for three minutes) — a bundle of 167 MB, which `esverify` checked in 4 s with 600 MB of memory. At ten requests a second an hour is 72,000 records, about 250 MB: keep the windows short.
 - **The response receipt can be missing.** If the gateway dies between the two receipts, the request receipt stands alone: what left and from whom is recorded, what came back is not. A response receipt the gateway could not write (a full or failing disk) is kept in memory and written before its next receipt, or when it stops; if it stops before the disk takes it, its log names the request by `req`, and that request receipt stands alone too — the request may have been refused (`not-forwarded`).
-- **Windows.** `esgate`, `esreceipt` and `esview` build for Windows and `esgate` runs as a service; their tests run on Windows in CI and passed on a live Windows Server 2025, not yet on an office server. The collector that sends the receipts to the store runs on Windows too ([A collector host on Windows](install.md#a-collector-host-on-windows)), from Task Scheduler: not yet as a service. The store itself runs on Linux only.
-- **Not in the published image.** The image `ghcr.io/nikolay1994kaz/evidencestore` holds the store's programs and not `esgate` or `esview`; an image built from the repository's `Dockerfile` holds them.
+- **Windows.** `esgate`, `esreceipt` and `esview` build for Windows and run as services; their tests run on Windows in CI and passed on a live Windows Server 2025, not yet on an office server. The installer and the script for an employee's machine run from start to end on a clean Windows Server 2025 in CI (`scripts/windows-check.ps1`): the services under their virtual accounts, an employee's request through the gateway and on the manager's page, a second run that adds the collector of the receipts, the removal. That collector gets there as far as its first call to the store, which CI does not have: as a service sending to a store, on Windows, it has not been checked. Neither are Claude Code and Codex run there: the check reads the settings the script writes for them. The store itself runs on Linux only.
+- **Rotated files wait for the collector.** The gateway deletes a rotated receipts file only when the collectors named in `collector_spools` have sent all of it; without them, or while the store is unreachable, rotated files pile up on the gateway's disk (a line in its log names each one after a day). On Windows, a reader that holds a file open without letting it be renamed (such as `esview` in the moment it reads) delays a rotation to the next receipt and a deletion to the next minute.
 
 Everything in [Gateway receipts](receipts.md#what-a-bundle-proves) applies: a receipt proves who wrote it, not that it is true, and a request the gateway never saw leaves nothing to find.
 
@@ -404,6 +493,7 @@ On 30 November 2026, against a stand-in for the model APIs:
 
 - a route with a [local model](#private-requests-to-a-local-model) on one machine (1 and 2 December), on Linux: LiteLLM 1.106.2 in front of Ollama with `qwen3:4b-instruct` on a GPU with 4 GB of memory, with Codex 0.172.0 and Claude Code 2.1.333. A plain question went to the cloud. With Codex, a question with an IIN in it sent the rest of the session to the local model; it answered in 139 s, and the answer of a model this small was wrong. Asked to read a file with a client's IIN, card number and phone number, each client sent its first request to the cloud, which asked for the file; the request that carried the file went to the local model, which answered correctly: in 12 s for Codex and in 236 s for Claude Code (15,257 tokens in, about 65 tokens a second). Continuing the same Claude Code conversation without anything private went to the local model too, since the history held the client's data. The receipts held no IIN, card or phone number, the local model's answers had them replaced by `[iin]` and `[phone]`, and every receipt was intact. The receipts went through a collector into a store, and the employee's bundle checked out with `esverify` and the gateway key: `VERIFIED` on 1 December, 57 of 57 records, 7 of them requests that went to the local model; `VERIFIED` again on 2 December over both days, 106 of 106, 19 of them to the local model. LiteLLM needed two settings for Claude Code: to drop `thinking`, which this model does not have and answered with `400`, and to drop the answer limit Claude Code asks for (32,000 tokens), with the model given a limit of its own, 2,048 tokens; before that, a turn ran on for 27 minutes and was cut off. The receipt of Codex's answer streamed by LiteLLM holds the answer but is marked `unparsed`: the gateway did not read one of LiteLLM's events. In these runs every turn of the local model was an answer; none asked for a tool.
 - personal tokens (6 December), against a stand-in for the model APIs that asked for tool calls, on Linux: Claude Code 2.1.282 with the token in `ANTHROPIC_CUSTOM_HEADERS` and Codex 0.172.0 with `env_http_headers` sent their requests through the gateway, and called `query` and `execute` of [`esmcp` over the network](postgres.md#over-the-network) with the same token. The gateway's receipts and `esmcp`'s name the same person, every request receipt carries the token's `token_id` and none the token, and both chains are intact. A request without a token, with a token not on the list or from a person without `llm` in `access` got `403` with its reason. Taking the database off the person's `access` closed `esmcp` to them 10.2 seconds later while the gateway still let them in; a broken users file left both services on the previous list, with one error line each. The private check found nothing in the system prompts of either client, in an empty directory and in this repository.
+- rotation and cleanup (8 December), on Linux, with the built `esgate` (`rotate_mb` 1), a store and a collector over `gate.jsonl*` from `evidencestore dev-setup`, and `esview` in memory: 80 requests with texts of 60 KB from three employees. The gateway rotated the file five times (two in one second, `-2`); with the collector running, the store acknowledged everything and the gateway deleted each rotated file within a minute and a half of its rotation; with the collector stopped, the files stayed past a cleanup pass, and went once it had come back and sent them. The store had all 160 receipts, the collector logged no gap, the page counted 160 receipts with none broken, and opened a request from a deleted file with the beginning of its text and a note;
 - a route with a [local model](#private-requests-to-a-local-model) (6 December), with two stand-ins for the model APIs, one in place of the cloud and one in place of the local model, both asking for tool calls, on Linux: Claude Code 2.1.282 and Codex 0.172.0. With an IIN in the question, every request of the task went to the local model: it asked for a file to be read and a command to be run (`Read` and `Bash`; for Codex, `exec_command` twice), the client ran them and sent the results back to it, and it gave the answer. With the IIN only in a file, the first request, which asked to read the file, went to the cloud; every later one carried the file and went to the local model, which asked for two more tools and then answered. The receipts named the local model as the upstream and `iin` as the reason, held the tools it asked for and no IIN, and were intact. LiteLLM and Ollama between the gateway and the model, and a real model asking for tools, were not part of this run.
 
 Not checked: the real APIs with an API key, for Claude Code or Codex; either client with a subscription beyond those few requests, and their VS Code extensions; Claude Code with the managed settings above against the real API; long sessions and compaction; the load of an office; a Windows server and the service under the service manager.

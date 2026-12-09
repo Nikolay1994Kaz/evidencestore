@@ -10,5 +10,7 @@
   "users_file": "/etc/evidencestore/users.json",
   "receipts": "/var/lib/esgate/receipts/esgate.jsonl",
   "key": "/etc/esgate/esgate.key",
-  "gateway": "esgate"
+  "gateway": "esgate",
+  "rotate_mb": 64,
+  "collector_spools": ["/var/lib/escollect/esgate"]
 }

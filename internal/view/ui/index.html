@@ -11,13 +11,14 @@
   <h1>Запросы сотрудников к ИИ</h1>
   <div id="live" class="live off" hidden><span class="pulse"></span><span id="live-text">подключение…</span></div>
   <div id="status" class="status">…</div>
+  <div id="me" class="me" hidden></div>
 </header>
 <section id="login" hidden>
   <form id="login-form">
     <label for="token">Токен доступа</label>
     <input id="token" type="password" autocomplete="off" required>
     <button type="submit">Войти</button>
-    <p class="hint">Токен выдаёт администратор (esview -new-token). Он хранится только в этой вкладке.</p>
+    <p class="hint">Токен выдаёт администратор: общий (esview -new-token) или личный из списка сотрудников. Он хранится только в этой вкладке.</p>
     <p id="login-error" class="error" hidden></p>
   </form>
 </section>
@@ -38,6 +39,7 @@
       <div class="why"><span class="why-label">Почему к локальной:</span><span id="why-chips" class="why-chips"></span></div>
     </div>
     <form id="filters" class="filters">
+      <select id="dept" hidden aria-label="Отдел"></select>
       <input id="q" type="search" placeholder="Поиск по вопросам и ответам">
       <label>с <input id="from" type="date"></label>
       <label>по <input id="to" type="date"></label>

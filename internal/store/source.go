@@ -478,6 +478,9 @@ func (s *Store) sealedWithKey(leaf auditchain.Leaf, mine func(evidence.Sealed) (
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := s.excludedErr(pos); err != nil {
+		return nil, nil, err
+	}
 	data, err := s.evlog.Read(pos)
 	if err != nil {
 		return nil, nil, err

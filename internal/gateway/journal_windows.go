@@ -29,6 +29,7 @@ package gateway
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"unsafe"
 
@@ -44,6 +45,10 @@ func lockFile(f *os.File) error {
 	ol := windows.Overlapped{Offset: uint32(lockOffset & 0xffffffff), OffsetHigh: uint32(lockOffset >> 32)}
 	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ol)
 }
+
+// syncDir под Windows ничего не делает: каталог на диск сбрасывается, только
+// если открыть его на запись; переименование ложится на диск с журналом NTFS.
+func syncDir(string) error { return nil }
 
 // errReparse — на месте пути точка повторной обработки, а не файл.
 var errReparse = errors.New("a symbolic link or another reparse point stands at the path")
@@ -164,4 +169,15 @@ func truncateTo(_ *os.File, path string, size int64) error {
 	}
 	defer w.Close()
 	return w.Truncate(size)
+}
+
+// fileKey — какой это файл в системе: серийный номер тома и номер файла
+// NTFS открытого дескриптора ("" — не узнать). Голова цепочки помнит его у
+// квитанции, которая ложится (Next.File).
+func fileKey(f *os.File) string {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x:%x:%x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow)
 }

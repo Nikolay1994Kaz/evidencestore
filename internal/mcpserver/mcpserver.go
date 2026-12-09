@@ -303,7 +303,7 @@ var tools = []map[string]any{
 	{
 		"name":        "actions",
 		"title":       "List recent actions",
-		"description": "List the latest actions of this agent from its receipts, made in any of its sessions (`execute`, `undo_apply`, and reads that were refused): action id, tool, transaction id, SQL, outcome.",
+		"description": "List the latest actions of this agent from its receipts, made in any of its sessions (`execute`, `undo_apply`, and reads that were refused): action id, tool, transaction id, SQL, outcome. An action cut off by a stop of the server is settled with the database first; `pending` means that it is still running or that the database did not answer.",
 		"inputSchema": map[string]any{"type": "object", "additionalProperties": false,
 			"properties": map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50}}},
 	},
@@ -460,10 +460,10 @@ func (s *Server) receiptOf(id string) (*Receipt, error) {
 	return &rc, nil
 }
 
-// latest — последние n действий этого агента (mcpcore.Core.Latest) с полями
-// PostgreSQL.
+// latest — последние n действий этого агента с полями PostgreSQL; оборванные
+// среди них сперва выясняются у базы (mcpcore.Core.LatestSettled, P-644).
 func (s *Server) latest(n int) ([]Receipt, error) {
-	list, err := s.core.Latest(n)
+	list, err := s.core.LatestSettled(s.ctx, n)
 	if err != nil {
 		return nil, err
 	}

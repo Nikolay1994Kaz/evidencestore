@@ -12,6 +12,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 )
 
 // logs — журнал сервера в тесте.
@@ -283,12 +284,13 @@ func TestSettleWaitsForTheServersUser(t *testing.T) {
 	}
 }
 
-// TestSettleLeavesWhatTheFenceCannotTell — исхода не знает и сама 1С:
-// транзакцию действия закончил чужой код, и fence отвечает unknown. Это
+// TestSettleWritesUnknownWhenTheFenceCannotTell — исхода не знает и сама
+// 1С: транзакцию действия закончил чужой код, и fence отвечает unknown. Это
 // «не скажет и потом», а не неответ: проход выяснения не останавливается на
-// нём, оборванное после него выясняется, а о нём больше не спрашивают перед
-// каждым действием (P-632).
-func TestSettleLeavesWhatTheFenceCannotTell(t *testing.T) {
+// нём (P-632), исход — unknown с причиной cannot-tell и rows_unknown: людям
+// тревога сборщика, в счёте окна — худший случай (P-631); оборванное после
+// него выясняется, а о нём больше не спрашивают.
+func TestSettleWritesUnknownWhenTheFenceCannotTell(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, Config{})
 	in1C := func(id string) gateway.Ref { return gateway.Ref{Source: "1c", Subject: id} }
@@ -298,15 +300,22 @@ func TestSettleLeavesWhatTheFenceCannotTell(t *testing.T) {
 	e.f.done["cut-unknown"] = answer{ActionID: "cut-unknown", Outcome: "unknown"}
 	e.f.mu.Unlock()
 	b := New(e.s.cfg, nil) // новый запуск
-	if n, err := b.Settle(ctx); err != nil || n != 1 {
+	if n, err := b.Settle(ctx); err != nil || n != 2 {
 		t.Fatalf("settled %d: %v", n, err)
 	}
-	got := outcomes(e.receipts(t))
+	rs := e.receipts(t)
+	got := outcomes(rs)
 	if o := got["cut-later"]; o.Outcome != "failed" {
 		t.Fatalf("the action after the one 1C cannot tell: %+v", o)
 	}
-	if _, ok := got["cut-unknown"]; ok {
-		t.Fatalf("an outcome was written for the action 1C cannot tell: %+v", got["cut-unknown"])
+	if o := got["cut-unknown"]; o.Outcome != "unknown" || o.Cause != mcpcore.CauseCannotTell || !o.RowsUnknown || o.Reason != "a new product" ||
+		!strings.Contains(o.Error, `the fence of cut-unknown with the outcome "unknown"`) {
+		t.Fatalf("the outcome of the action 1C cannot tell: %+v", o)
+	}
+	for _, r := range rs {
+		if r.Step == alert.StepOutcome && r.body.ActionID == "cut-unknown" && !strings.Contains(string(r.Body), `"settled"`) {
+			t.Fatalf("the outcome is not marked settled: %s", r.Body)
+		}
 	}
 	be := env{f: e.f, s: b, key: e.key, rp: e.rp}
 	for range 2 {
@@ -344,5 +353,45 @@ func TestSettleWhenTheFenceIsNotAnswered(t *testing.T) {
 	}
 	if o := outcomes(e.receipts(t))["cut"]; o.Outcome != "failed" {
 		t.Fatalf("the outcome: %+v", o)
+	}
+}
+
+// TestActionsSettleTheCutOffAction — живой прогон 08.12 (P-644): действие
+// сотрудника оборвано kill -9, новый запуск его не выяснил (человек из списка
+// сотрудников, не из agents), и агент, которому велено не повторять действие
+// с неизвестным исходом, спрашивает actions. Теперь actions сам закрывает
+// номер в 1С и показывает выясненный исход; 1С не ответила — показывает
+// pending, без ошибки, и спросит снова при следующем actions.
+func TestActionsSettleTheCutOffAction(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, Config{})
+	intent(t, e.s, "cut", gateway.Ref{Source: "1c", Subject: "cut"})
+	b := New(e.s.cfg, nil) // новый запуск; агента при запуске не выясняли
+	be := env{f: e.f, s: b, key: e.key, rp: e.rp}
+	e.f.mu.Lock()
+	e.f.down = true
+	e.f.mu.Unlock()
+	text, isErr, _ := be.call(t, ctx, "actions", `{}`)
+	if isErr || !strings.Contains(text, `"outcome":"pending"`) {
+		t.Fatalf("1C is down: %v %s", isErr, text)
+	}
+	e.f.mu.Lock()
+	e.f.down = false
+	e.f.mu.Unlock()
+	text, isErr, _ = be.call(t, ctx, "actions", `{}`)
+	if isErr || !strings.Contains(text, `"outcome":"failed"`) || !strings.Contains(text, "the action ended without its outcome receipt") || strings.Contains(text, `"pending"`) {
+		t.Fatalf("%v %s", isErr, text)
+	}
+	if f := e.f.fences(); !slices.Equal(f, []string{"cut"}) {
+		t.Fatalf("fenced %v", f)
+	}
+	rs := e.receipts(t)
+	if len(rs) != 2 || rs[1].Step != alert.StepOutcome || rs[1].body.ActionID != "cut" || rs[1].body.Outcome != "failed" {
+		t.Fatalf("receipts: %s", bodies(rs))
+	}
+	// Описание actions так и говорит: ждать следующего действия не надо.
+	raw, _ := json.Marshal(b.Tools())
+	if !strings.Contains(string(raw), "settled with 1C first") {
+		t.Fatalf("%s", raw)
 	}
 }

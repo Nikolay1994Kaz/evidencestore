@@ -24,7 +24,7 @@ import (
 // нет — система не ответила; "other" — действие не этой системы; "cannot" —
 // система не скажет и потом (ErrCannotTell); "panic" — адаптер паникует;
 // "refused" — адаптер отдаёт исход, которого у выясненного действия быть не
-// может.
+// может. Ключ выяснения — текст действия из намерения (SettleKey).
 type fateAdapter struct {
 	fakeAdapter
 	core *Core
@@ -34,11 +34,24 @@ type fateAdapter struct {
 	asked []string
 }
 
-func (a *fateAdapter) Fate(_ context.Context, e Entry) (Body, error) {
+// SettleKey — ключ выяснения подставной системы: текст действия. Fate без
+// него не отвечает: ключ доходит до вопроса через состояние шлюза.
+func (a *fateAdapter) SettleKey(intent Entry) json.RawMessage {
+	var b sqlBody
+	if json.Unmarshal(intent.Body, &b) != nil || b.SQL == "" {
+		return nil
+	}
+	key, _ := json.Marshal(map[string]string{"sql": b.SQL})
+	return key
+}
+
+func (a *fateAdapter) OutcomeOf(c Cut) Body { return &sqlBody{Action: c.Common()} }
+
+func (a *fateAdapter) Fate(_ context.Context, c Cut) (Body, error) {
 	a.fmu.Lock()
 	defer a.fmu.Unlock()
-	a.asked = append(a.asked, e.ActionID)
-	fate, ok := a.fates[e.ActionID]
+	a.asked = append(a.asked, c.ActionID)
+	fate, ok := a.fates[c.ActionID]
 	switch {
 	case !ok:
 		return nil, errors.New("the system did not answer")
@@ -49,15 +62,18 @@ func (a *fateAdapter) Fate(_ context.Context, e Entry) (Body, error) {
 	case fate == "panic":
 		panic("a bug in the reading of the answer") // замок отпустит отложенный Unlock
 	}
-	var b sqlBody
-	if err := json.Unmarshal(e.Body, &b); err != nil {
-		return nil, err
+	var key struct {
+		SQL string `json:"sql"`
 	}
+	if json.Unmarshal(c.Key, &key) != nil || key.SQL == "" {
+		return nil, fmt.Errorf("no settle key in the state: %q", c.Key)
+	}
+	b := a.OutcomeOf(c).(*sqlBody)
 	b.Outcome = fate
 	if fate == "committed" {
 		b.Rows = 4
 	}
-	return &b, nil
+	return b, nil
 }
 
 func (a *fateAdapter) set(id, fate string) {
@@ -225,12 +241,13 @@ func TestSettleAsksAgainUntilTheSystemAnswers(t *testing.T) {
 	}
 }
 
-// TestSettleLeavesWhatTheSystemCannotTell — исхода система не скажет и
-// потом (ErrCannotTell): намерение остаётся без исхода, в журнале сервера —
-// WARN, и это не ошибка выяснения: перед следующими действиями ядро о нём
-// больше не спрашивает, а исходы остальных пишет. Settle при запуске — без
-// ошибки.
-func TestSettleLeavesWhatTheSystemCannotTell(t *testing.T) {
+// TestSettleWritesUnknownWhenTheSystemCannotTell — исхода система не скажет
+// и потом (ErrCannotTell): ядро пишет исход unknown с причиной cannot-tell и
+// rows_unknown (P-631) — по нему сборщик поднимает тревогу людям, в счёте
+// окна худший случай, — и о действии больше не спрашивает ни перед
+// следующими действиями, ни при запуске. Это не ошибка выяснения: исходы
+// остальных пишутся.
+func TestSettleWritesUnknownWhenTheSystemCannotTell(t *testing.T) {
 	var logs bytes.Buffer
 	a, c, path := fateCore(t, slog.New(slog.NewTextHandler(&logs, nil)))
 	cutIntent(t, c, "a-1", "execute", alert.StepIntent)
@@ -245,16 +262,28 @@ func TestSettleLeavesWhatTheSystemCannotTell(t *testing.T) {
 	if q := a.questions(); !slices.Equal(q, []string{"a-1", "a-2"}) {
 		t.Fatalf("asked about %v; want a-1 and a-2 once, before the first action", q)
 	}
-	if l := logs.String(); !strings.Contains(l, "the system cannot tell its outcome") || !strings.Contains(l, "action=a-1") || strings.Contains(l, "could not be settled") {
+	if l := logs.String(); !strings.Contains(l, "level=ERROR") || !strings.Contains(l, "the system cannot tell its outcome") || !strings.Contains(l, "action=a-1") || strings.Contains(l, "could not be settled") {
 		t.Fatalf("the server's log: %s", l)
 	}
 	got := steps(t, path)
-	want := []string{"intent a-1", "intent a-2", "outcome a-2 committed", "intent n-1", "outcome n-1 committed", "intent n-2", "outcome n-2 committed"}
+	want := []string{"intent a-1", "intent a-2", "outcome a-1 unknown", "outcome a-2 committed", "intent n-1", "outcome n-1 committed", "intent n-2", "outcome n-2 committed"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("receipts:\n%s", strings.Join(got, "\n"))
 	}
-	if n, err := c.Settle(context.Background()); err != nil || n != 0 {
-		t.Fatalf("settled %d: %v", n, err)
+	o := outcomesIn(t, path)[0]
+	if o["cause"] != CauseCannotTell || o["rows_unknown"] != true || o["settled"] != Settled || !strings.Contains(fmt.Sprint(o["error"]), "the system forgot it") {
+		t.Fatalf("the outcome the system cannot tell: %v", o)
+	}
+	// В счёте окна — предел действия (10) за a-1, 4 за a-2 и по строке за
+	// n-1 и n-2.
+	if _, rows, _, err := c.Usage(time.Now(), ""); err != nil || rows != 16 {
+		t.Fatalf("rows in the window: %d, want 16 (%v)", rows, err)
+	}
+	if n, err := New(Config{}, &fateAdapter{fakeAdapter: fakeAdapter{settings: a.settings}, fates: map[string]string{}}).Settle(context.Background()); err != nil || n != 0 {
+		t.Fatalf("settled at the next start %d: %v", n, err)
+	}
+	if q := a.questions(); len(q) != 2 {
+		t.Fatalf("asked about %v", q)
 	}
 }
 
@@ -286,6 +315,118 @@ func TestSettleGivesACopiedIntentNoSecondOutcome(t *testing.T) {
 	}
 	if got := steps(t, path); !slices.Equal(got, []string{"intent n-1", "outcome n-1 committed", "intent n-1"}) {
 		t.Fatalf("receipts:\n%s", strings.Join(got, "\n"))
+	}
+	// Головы нет (её писала версия без состояния): состояние собирается по
+	// файлу заново, и копия намерения после исхода в него не идёт.
+	if err := os.Remove(a.settings.Receipts.Head); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.Settle(context.Background()); err != nil || n != 0 || len(a.questions()) != 0 {
+		t.Fatalf("settled after the state was rebuilt %d: %v, asked about %v", n, err, a.questions())
+	}
+}
+
+// TestSettleAfterARotation — действие оборвалось, и файл квитанций повернули
+// (mv, copytruncate, сжатие) до выяснения: оно в состоянии шлюза, и
+// выясняется так же, а исход ложится в текущий файл (P-639: прежде выяснение
+// читало только текущий файл, и такое действие не выяснялось никогда).
+func TestSettleAfterARotation(t *testing.T) {
+	for _, kind := range []string{"mv", "copytruncate", "gzip"} {
+		t.Run(kind, func(t *testing.T) {
+			a, c, path := fateCore(t, nil)
+			cutIntent(t, c, "a-1", "execute", alert.StepIntent)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "mv":
+				err = os.Rename(path, path+".1")
+			case "copytruncate":
+				if err = os.WriteFile(path+".1", data, 0o600); err == nil {
+					err = os.Truncate(path, 0)
+				}
+			case "gzip":
+				if err = os.WriteFile(path+".1.gz", data, 0o600); err == nil {
+					err = os.Remove(path)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.set("a-1", "committed")
+			if n, err := c.Settle(context.Background()); err != nil || n != 1 {
+				t.Fatalf("settled %d: %v", n, err)
+			}
+			if got := steps(t, path); !slices.Equal(got, []string{"outcome a-1 committed"}) {
+				t.Fatalf("the current file:\n%s", strings.Join(got, "\n"))
+			}
+			if _, rows, _, err := c.Usage(time.Now(), ""); err != nil || rows != 4 {
+				t.Fatalf("rows in the window: %d (%v)", rows, err)
+			}
+		})
+	}
+}
+
+// TestSettleIgnoresATornOrRemovedOutcome — у действия есть исход, а в файле
+// его строки нет целиком: последняя строка оборвана (нет перевода строки) или
+// её вынул писатель без ключа. Оборванным действие не становится: второго
+// исхода шлюз не подписывает, и систему о нём не спрашивают (P-640: прежде
+// «оборвано» решалось по отсутствию строки исхода в файле).
+func TestSettleIgnoresATornOrRemovedOutcome(t *testing.T) {
+	for _, how := range []string{"torn", "removed"} {
+		t.Run(how, func(t *testing.T) {
+			a, _, path := fateCore(t, nil)
+			if _, err := a.Call(context.Background(), "execute", nil); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := bytes.LastIndexByte(data[:len(data)-1], '\n') + 1
+			switch how {
+			case "torn":
+				data = data[:len(data)-10]
+			case "removed":
+				data = data[:last]
+			}
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// Новый сервер с тем же файлом: система ответила бы, но спрашивать
+			// не о чем — исход есть в состоянии шлюза.
+			b := &fateAdapter{fakeAdapter: fakeAdapter{settings: a.settings}, fates: map[string]string{"n-1": "committed"}}
+			if n, err := New(Config{}, b).Settle(context.Background()); err != nil || n != 0 {
+				t.Fatalf("settled %d: %v", n, err)
+			}
+			if q := b.questions(); len(q) != 0 {
+				t.Fatalf("asked about %v", q)
+			}
+		})
+	}
+}
+
+// TestSettleDoesNotReadTheReceiptsFile — выяснение и CutOff берут оборванные
+// из состояния шлюза, а не обходом файла квитанций: при запуске на большом
+// файле агенты не стоят, пока он читается и проверяются подписи (P-641), и
+// в памяти — не тела намерений, а ключи выяснения (P-642).
+func TestSettleDoesNotReadTheReceiptsFile(t *testing.T) {
+	a, c, _ := fateCore(t, nil)
+	cutIntent(t, c, "a-1", "execute", alert.StepIntent)
+	cutIntent(t, c, "a-2", "execute", alert.StepIntent)
+	a.set("a-1", "committed")
+	a.set("a-2", "failed")
+	defer func(f func(*os.File, int64, int64, func([]byte, int64, bool)) (int64, error)) { readLines = f }(readLines)
+	readLines = func(*os.File, int64, int64, func([]byte, int64, bool)) (int64, error) {
+		t.Error("the receipts file is read")
+		return 0, errors.New("not to be read")
+	}
+	if names, err := c.CutOff(); err != nil || !slices.Equal(names, []string{"support-bot"}) {
+		t.Fatalf("cut off: %v %v", names, err)
+	}
+	if n, err := c.Settle(context.Background()); err != nil || n != 2 {
+		t.Fatalf("settled %d: %v", n, err)
 	}
 }
 
@@ -324,8 +465,10 @@ func TestSettleStopsAtTheFirstUnansweredQuestion(t *testing.T) {
 
 // TestAPanicInFateIsContained — паника адаптера в вопросе о действии: сервер
 // не падает и не паникует так перед каждым действием — ERROR со стеком,
-// соединение адаптера закрыто, о действии — как о том, чего система не
-// скажет; остальные выясняются (P-630).
+// соединение адаптера закрыто, остальные выясняются (P-630). Исхода у
+// действия нет: паника — ошибка сервера, а не ответ системы, и unknown
+// навсегда закрыл бы то, что скажет исправленный сервер, — его спросит
+// следующий запуск.
 func TestAPanicInFateIsContained(t *testing.T) {
 	var logs bytes.Buffer
 	a, c, path := fateCore(t, slog.New(slog.NewTextHandler(&logs, nil)))
@@ -359,6 +502,11 @@ func TestAPanicInFateIsContained(t *testing.T) {
 	}
 	if got := steps(t, path); !slices.Equal(got, []string{"intent a-1", "intent a-2", "outcome a-2 committed", "intent n-1", "outcome n-1 committed", "intent n-2", "outcome n-2 committed"}) {
 		t.Fatalf("receipts:\n%s", strings.Join(got, "\n"))
+	}
+	a.set("a-1", "failed")
+	next := &fateAdapter{fakeAdapter: fakeAdapter{settings: a.settings}, fates: map[string]string{"a-1": "failed"}}
+	if n, err := New(Config{}, next).Settle(context.Background()); err != nil || n != 1 {
+		t.Fatalf("settled at the next start %d: %v", n, err)
 	}
 }
 
@@ -444,5 +592,215 @@ func TestRowsUnknownCountsAsTheWorstCase(t *testing.T) {
 		if _, rows, _, err := coreOn(t, path, c.lim).Usage(time.Now(), ""); err != nil || rows != c.want {
 			t.Fatalf("%+v: %d rows in the window, want %d (%v)", c, rows, c.want, err)
 		}
+	}
+}
+
+// TestActionsSettleACutOffAction — список actions с намерением без исхода:
+// под свободным замком агента оборванное выясняется у системы, и список уже
+// с исходом settled (P-644: агент, которому велено не повторять действие с
+// неизвестным исходом, ждал исхода, а сервер — его следующего действия).
+// Второй список систему не спрашивает: спрашивать не о чем.
+func TestActionsSettleACutOffAction(t *testing.T) {
+	a, c, path := fateCore(t, nil)
+	cutIntent(t, c, "a-1", "execute", alert.StepIntent)
+	a.set("a-1", "failed")
+	for range 2 {
+		list, err := c.LatestSettled(context.Background(), 10)
+		if err != nil || len(list) != 1 || list[0].Step != alert.StepOutcome || list[0].Outcome != "failed" {
+			t.Fatalf("the list: %+v %v", list, err)
+		}
+		var b map[string]any
+		json.Unmarshal(list[0].Body, &b)
+		if b["settled"] != Settled {
+			t.Fatalf("the listed outcome: %v", b)
+		}
+	}
+	if q := a.questions(); !slices.Equal(q, []string{"a-1"}) {
+		t.Fatalf("asked about %v", q)
+	}
+	if got := steps(t, path); !slices.Equal(got, []string{"intent a-1", "outcome a-1 failed"}) {
+		t.Fatalf("receipts:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// TestActionsDoNotWaitForARunningAction — замок агента держит идущее
+// действие (здесь — другой экземпляр того же агента): список не ждёт его
+// дольше readLockWait и отдаёт намерение как есть, систему не спрашивая.
+// Список без намерений без исхода замка не ждёт вовсе.
+func TestActionsDoNotWaitForARunningAction(t *testing.T) {
+	defer func(w time.Duration) { readLockWait = w }(readLockWait)
+	readLockWait = 200 * time.Millisecond
+	a, c, _ := fateCore(t, nil)
+	cutIntent(t, c, "a-1", "execute", alert.StepIntent)
+	a.set("a-1", "failed")
+	unlock, err := New(Config{}, &fakeAdapter{settings: a.settings}).ActionLock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	list, err := c.LatestSettled(context.Background(), 10)
+	if d := time.Since(start); err != nil || d > 2*time.Second || len(list) != 1 || list[0].Step != alert.StepIntent {
+		t.Fatalf("the list after %s: %+v %v", d, list, err)
+	}
+	if q := a.questions(); len(q) != 0 {
+		t.Fatalf("asked about %v while the action ran", q)
+	}
+	unlock()
+	if err := c.Keep(&sqlBody{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"}}); err != nil {
+		t.Fatal(err)
+	}
+	readLockWait = 3 * time.Second
+	unlock, err = New(Config{}, &fakeAdapter{settings: a.settings}).ActionLock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	start = time.Now()
+	if list, err := c.LatestSettled(context.Background(), 10); err != nil || time.Since(start) > 2*time.Second || len(list) != 1 || list[0].Outcome != "committed" {
+		t.Fatalf("the list after %s: %+v %v", time.Since(start), list, err)
+	}
+}
+
+// TestActionsShowPendingWhenTheSystemIsSilent — система не ответила: список
+// с намерением как есть, без ошибки агенту, WARN в журнал сервера; ответила
+// потом — следующий список уже с исходом.
+func TestActionsShowPendingWhenTheSystemIsSilent(t *testing.T) {
+	var logs bytes.Buffer
+	a, c, _ := fateCore(t, slog.New(slog.NewTextHandler(&logs, nil)))
+	cutIntent(t, c, "a-1", "execute", alert.StepIntent)
+	list, err := c.LatestSettled(context.Background(), 10)
+	if err != nil || len(list) != 1 || list[0].Step != alert.StepIntent {
+		t.Fatalf("the list: %+v %v", list, err)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "the system did not answer") {
+		t.Fatalf("the server's log: %s", logs.String())
+	}
+	a.set("a-1", "committed")
+	if list, err := c.LatestSettled(context.Background(), 10); err != nil || len(list) != 1 || list[0].Outcome != "committed" {
+		t.Fatalf("the list: %+v %v", list, err)
+	}
+}
+
+// TestActionsShowAnOutcomeSettledByAnother — оборванное действие выяснил
+// другой (выяснение при запуске в фоне или другой сеанс того же агента),
+// пока actions ждал замка действий агента: сам вызов ничего не выясняет, а
+// список — с исходом, а не прочитанный до замка: прежде он показывал
+// действие без исхода, а после поворота файла — пустой список (P-673).
+// Подмена readLines отмечает первое чтение файла, и другой выясняет после
+// него; теперь до замка список не читается, и ждать нечего, кроме срока.
+func TestActionsShowAnOutcomeSettledByAnother(t *testing.T) {
+	defer func(w time.Duration) { readLockWait = w }(readLockWait)
+	readLockWait = 10 * time.Second
+	for _, rotated := range []bool{false, true} {
+		name := "the same file"
+		if rotated {
+			name = "after a rotation"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, c, path := fateCore(t, nil)
+			cutIntent(t, c, "a-1", "execute", alert.StepIntent)
+			want := []string{"intent a-1", "outcome a-1 failed"}
+			if rotated {
+				if err := os.Rename(path, path+".1"); err != nil {
+					t.Fatal(err)
+				}
+				want = want[1:]
+			}
+			other := &fateAdapter{fakeAdapter: fakeAdapter{settings: a.settings}, fates: map[string]string{"a-1": "failed"}}
+			oc := New(Config{}, other)
+			unlock, err := oc.ActionLock(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := readLines
+			defer func() { readLines = read }()
+			listed := make(chan struct{})
+			var once sync.Once
+			readLines = func(f *os.File, from, size int64, each func([]byte, int64, bool)) (int64, error) {
+				n, err := read(f, from, size, each)
+				once.Do(func() { close(listed) })
+				return n, err
+			}
+			type result struct {
+				list []Entry
+				err  error
+			}
+			got := make(chan result, 1)
+			go func() {
+				list, err := c.LatestSettled(context.Background(), 10)
+				got <- result{list, err}
+			}()
+			select {
+			case <-listed:
+			case <-time.After(300 * time.Millisecond):
+			}
+			n, err := oc.settle(context.Background())
+			unlock()
+			if err != nil || n != 1 {
+				t.Fatalf("the other session settled %d: %v", n, err)
+			}
+			var r result
+			select {
+			case r = <-got:
+			case <-time.After(20 * time.Second):
+				t.Fatal("no list after the lock was free")
+			}
+			if r.err != nil || len(r.list) != 1 || r.list[0].Step != alert.StepOutcome || r.list[0].Outcome != "failed" {
+				t.Fatalf("the list: %+v %v", r.list, r.err)
+			}
+			if q := a.questions(); len(q) != 0 {
+				t.Fatalf("this session asked about %v, settled by the other", q)
+			}
+			if got := steps(t, path); !slices.Equal(got, want) {
+				t.Fatalf("receipts:\n%s", strings.Join(got, "\n"))
+			}
+		})
+	}
+}
+
+// TestCutOffNamesEveryAgentWithAnOpenIntent — имена агентов шлюза с
+// действием без исхода в состоянии шлюза (P-644): действие с исходом, копия
+// намерения после исхода, вызов-не-действие и квитанции другого шлюза в том
+// же файле имени не дают; откат (undo) — действие.
+func TestCutOffNamesEveryAgentWithAnOpenIntent(t *testing.T) {
+	a, c, path := fateCore(t, nil)
+	as := func(agent string) *Core {
+		s := a.settings
+		s.Agent = agent
+		return New(Config{}, &fakeAdapter{settings: s})
+	}
+	cutIntent(t, as("petrov"), "a-1", "execute", alert.StepIntent)
+	cutIntent(t, c, "a-2", "execute", alert.StepIntent)
+	cutIntent(t, as("ivanov"), "a-3", "execute", alert.StepIntent)
+	if err := as("ivanov").Keep(&sqlBody{Action: gateway.Action{ActionID: "a-3", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "ivanov", Tool: "execute", Outcome: "failed"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Копия намерения после исхода — не обрыв (P-351).
+	data, _ := os.ReadFile(path)
+	lines := bytes.SplitAfter(data, []byte("\n"))
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Write(lines[2])
+	f.Close()
+	cutIntent(t, as("sidorov"), "a-4", "undo_apply", alert.StepUndo)
+	cutIntent(t, as("kuznetsov"), "a-5", "query", alert.StepIntent)
+	s := a.settings
+	s.Agent, s.Receipts.Gateway, s.Receipts.Head = "smirnov", "another-gateway", path+".another.head"
+	cutIntent(t, New(Config{}, &fakeAdapter{settings: s}), "a-6", "execute", alert.StepIntent)
+	names, err := c.CutOff()
+	if err != nil || !slices.Equal(names, []string{"petrov", "sidorov", "support-bot"}) {
+		t.Fatalf("cut off: %v %v", names, err)
+	}
+	// Состояние, собранное по файлу заново (головы нет), — те же имена.
+	if err := os.Remove(a.settings.Receipts.Head); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := c.CutOff(); err != nil || !slices.Equal(names, []string{"petrov", "sidorov", "support-bot"}) {
+		t.Fatalf("cut off by the rebuilt state: %v %v", names, err)
+	}
+	if names, err := New(Config{}, &fakeAdapter{settings: Settings{Agent: "x"}}).CutOff(); err != nil || len(names) != 0 {
+		t.Fatalf("without a receipts file: %v %v", names, err)
 	}
 }

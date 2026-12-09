@@ -13,6 +13,8 @@ COPY dist/eswitness-linux-${TARGETARCH} /usr/local/bin/eswitness
 COPY dist/esreceipt-linux-${TARGETARCH} /usr/local/bin/esreceipt
 COPY dist/esmcp-linux-${TARGETARCH} /usr/local/bin/esmcp
 COPY dist/esundo-linux-${TARGETARCH} /usr/local/bin/esundo
+COPY dist/esgate-linux-${TARGETARCH} /usr/local/bin/esgate
+COPY dist/esview-linux-${TARGETARCH} /usr/local/bin/esview
 COPY configs/tsa /usr/local/share/evidencestore/tsa
 COPY deploy/docker/store/entry.sh /usr/local/bin/es-docker-store
 COPY deploy/docker/store/add-collector.sh /usr/local/bin/add-collector

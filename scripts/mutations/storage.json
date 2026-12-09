@@ -1,0 +1,249 @@
+{
+  "packages": [
+    "./internal/gateway/",
+    "./internal/llmgate/",
+    "./internal/collector/progress/",
+    "./internal/collector/",
+    "./internal/view/",
+    "./cmd/esview/",
+    "./cmd/esgate/"
+  ],
+  "run": "^Test(RotateReceipts|GatewayRotates|GatewayDoesNotRotate|GatewayRetries|RotationNeedsTheHead|IsRotated|Tidy|SentOnly|HeadIsTheOne|EmptyFile|ReadRefuses|Progress|DetailAfterTheGateway|ConfigRotation|ConfigDefaults|ConfigPostgres|PGKeepDays|ConfigExample)",
+  "note": "Шаг 2.4 (08.12, DECISIONS п. 82): шлюз сам поворачивает файл квитанций по размеру сразу после квитанции (имя — время UTC, в ту же секунду — с номером; без головы — отказ; не вышло — снова после следующей, одна строка на причину) и удаляет только свои повёрнутые файлы, когда каждый сборщик из collector_spools отправил их целиком (internal/collector/progress: снимок files.json, acked из state.json, пропуск при первом запуске из start-files.json; номер файла — как у сборщика: P12 ловит только тест с настоящим сборщиком и хранилищем); ждущий сутки — в журнал раз в сутки; esview в памяти идёт за повёрнутым файлом; keep_days с Postgres обязателен, от 1 до 36500 (P-647). Postgres — живой (ESVIEW_TEST_DSN) не нужен: TestPGKeepDaysBounds не ходит в базу.",
+  "mutations": [
+    {
+      "name": "R1 файл на месте сменился, пока ждали замок, — поворачивается чужой",
+      "file": "internal/gateway/rotate.go",
+      "old": "err != nil || !os.SameFile(fi, pi) {",
+      "new": "err != nil || !os.SameFile(fi, pi) && false {"
+    },
+    {
+      "name": "R2 занятое имя не отказ",
+      "file": "internal/gateway/rotate.go",
+      "old": "if _, err := os.Lstat(to); err == nil {",
+      "new": "if _, err := os.Lstat(to); err == nil && false {"
+    },
+    {
+      "name": "L1 без предела (0) файл поворачивается после каждой квитанции",
+      "file": "internal/llmgate/rotate.go",
+      "old": "if g.cfg.RotateBytes <= 0 {",
+      "new": "if g.cfg.RotateBytes < 0 {"
+    },
+    {
+      "name": "L2 первый поворот секунды — тоже с номером",
+      "file": "internal/llmgate/rotate.go",
+      "old": "if n > 1 {",
+      "new": "if n > 0 {"
+    },
+    {
+      "name": "L3 та же причина отказа поворота — в журнал каждый раз",
+      "file": "internal/llmgate/rotate.go",
+      "old": "if msg := err.Error(); msg != g.rotateErr {",
+      "new": "if msg := err.Error(); msg != g.rotateErr || true {"
+    },
+    {
+      "name": "L4 удачный поворот не сбрасывает причину: новый отказ молчит",
+      "file": "internal/llmgate/rotate.go",
+      "old": "\tg.rotateErr = \"\"\n\tg.log.Info(\"the receipts file is rotated\"",
+      "new": "\tg.log.Info(\"the receipts file is rotated\""
+    },
+    {
+      "name": "L5 без сборщиков чистка удаляет всё повёрнутое",
+      "file": "internal/llmgate/rotate.go",
+      "old": "\tif len(g.cfg.Collectors) == 0 || len(rotated) == 0 {\n\t\treturn\n\t}",
+      "new": "\tif len(rotated) == 0 {\n\t\treturn\n\t}"
+    },
+    {
+      "name": "L6 чистка берёт любой файл рядом с именем шлюза",
+      "file": "internal/llmgate/rotate.go",
+      "old": "\t\tif isRotated(base, e.Name()) {",
+      "new": "\t\tif strings.HasPrefix(e.Name(), base) {"
+    },
+    {
+      "name": "L7 решает последний сборщик, а не каждый",
+      "file": "internal/llmgate/rotate.go",
+      "old": "\t\tif !sent {\n\t\t\tbreak\n\t\t}\n",
+      "new": ""
+    },
+    {
+      "name": "L8 ждущий файл — в журнал при каждом проходе",
+      "file": "internal/llmgate/rotate.go",
+      "old": " && now.Sub(g.tidy.waited[path]) >= tidyWait {",
+      "new": " {"
+    },
+    {
+      "name": "L9 ждущий файл не запоминается названным",
+      "file": "internal/llmgate/rotate.go",
+      "old": "\t\t\tg.tidy.waited[path] = now\n",
+      "new": ""
+    },
+    {
+      "name": "L10 ждущий файл назван раньше суток",
+      "file": "internal/llmgate/rotate.go",
+      "old": "now.Sub(fi.ModTime()) >= tidyWait &&",
+      "new": "true &&"
+    },
+    {
+      "name": "L11 та же беда чистки — в журнал каждый проход",
+      "file": "internal/llmgate/rotate.go",
+      "old": "\tif g.tidy.said[about] == msg {\n\t\treturn\n\t}\n",
+      "new": ""
+    },
+    {
+      "name": "L12 прочитанный сборщик не сбрасывает прежнюю беду: вернувшаяся молчит",
+      "file": "internal/llmgate/rotate.go",
+      "old": "\t\tg.tidySay(d, \"\", nil)\n",
+      "new": ""
+    },
+    {
+      "name": "L13 поворот без головы принимается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tcase cfg.RotateBytes > 0 && cfg.HeadPath == \"\":",
+      "new": "\tcase cfg.RotateBytes > 0 && cfg.HeadPath == \"\" && false:"
+    },
+    {
+      "name": "L14 отрицательный предел принимается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tcase cfg.RotateBytes < 0:\n\t\treturn nil, errors.New(\"llmgate: rotate bytes is negative\")",
+      "new": "\tcase cfg.RotateBytes < 0 && false:\n\t\treturn nil, errors.New(\"llmgate: rotate bytes is negative\")"
+    },
+    {
+      "name": "L15 после квитанции файл не поворачивается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\t\tg.rotateLocked()\n",
+      "new": ""
+    },
+    {
+      "name": "P1 снимок дальше конца файла — отправлен",
+      "file": "internal/collector/progress/progress.go",
+      "old": "return e.Offset == fi.Size() && e.Seq > 0",
+      "new": "return e.Offset >= fi.Size() && e.Seq > 0"
+    },
+    {
+      "name": "P2 снимок без номера — отправлен",
+      "file": "internal/collector/progress/progress.go",
+      "old": " && e.Seq > 0 && e.Seq <= s.acked",
+      "new": " && e.Seq <= s.acked"
+    },
+    {
+      "name": "P3 выданное к снимку должно быть подтверждено с запасом",
+      "file": "internal/collector/progress/progress.go",
+      "old": "e.Seq <= s.acked, nil",
+      "new": "e.Seq < s.acked, nil"
+    },
+    {
+      "name": "P4 пропущенный при первом запуске — отправлен",
+      "file": "internal/collector/progress/progress.go",
+      "old": "\t\tif k.Inode == id && k.Head == head {\n\t\t\treturn false, nil",
+      "new": "\t\tif k.Inode == id && k.Head == head && false {\n\t\t\treturn false, nil"
+    },
+    {
+      "name": "P5 начатый с начала при первом запуске — пропущен",
+      "file": "internal/collector/progress/progress.go",
+      "old": "\t\tif f.Offset > 0 {",
+      "new": "\t\tif f.Offset >= 0 {"
+    },
+    {
+      "name": "P6 первая строка в 64 байта без перевода — «ещё не дописана»",
+      "file": "internal/collector/progress/progress.go",
+      "old": "\tif !found && n < len(buf) {",
+      "new": "\tif !found {"
+    },
+    {
+      "name": "P7 начало не приведено к UTF-8, как в files.json",
+      "file": "internal/collector/progress/progress.go",
+      "old": "\tvar out string\n\terr = json.Unmarshal(raw, &out)\n\treturn out, err",
+      "new": "\treturn string(head), json.Unmarshal(raw, new(string))"
+    },
+    {
+      "name": "P8 пустой файл — не отправлен",
+      "file": "internal/collector/progress/progress.go",
+      "old": "\t\treturn true, nil // посылать нечего",
+      "new": "\t\treturn false, nil // посылать нечего"
+    },
+    {
+      "name": "P9 буфер сборщика базы принимается",
+      "file": "internal/collector/progress/progress.go",
+      "old": "if _, err := os.Stat(filepath.Join(dir, \"input.json\")); err == nil {",
+      "new": "if _, err := os.Stat(filepath.Join(dir, \"input.json\")); err == nil && false {"
+    },
+    {
+      "name": "P10 только снимок первого запуска — «не буфер»",
+      "file": "internal/collector/progress/progress.go",
+      "old": "\tif !stateOK && !filesOK && !startOK {",
+      "new": "\tif !stateOK && !filesOK && (!startOK || true) {"
+    },
+    {
+      "name": "P11 другой файл под тем же номером — тот же",
+      "file": "internal/collector/progress/progress.go",
+      "old": "\t\tif e.Inode == id && e.Head == head {",
+      "new": "\t\tif e.Inode == id {"
+    },
+    {
+      "name": "P12 номер файла не тот, что у сборщика",
+      "file": "internal/collector/progress/id_unix.go",
+      "old": "\treturn uint64(st.Ino), nil",
+      "new": "\treturn uint64(st.Ino) + 1, nil"
+    },
+    {
+      "name": "V1 место квитанции — по имени на миг чтения: после поворота карточка из нового файла",
+      "file": "internal/view/index.go",
+      "old": "ix.take(line, place{file: fs, off:",
+      "new": "ix.take(line, place{file: &fileState{Path: path}, off:"
+    },
+    {
+      "name": "V2 keep_days больше ста лет принимается (переполнение)",
+      "file": "internal/view/pg.go",
+      "old": "\tif cfg.KeepDays < 0 || cfg.KeepDays > MaxKeepDays {",
+      "new": "\tif cfg.KeepDays < 0 {"
+    },
+    {
+      "name": "V3 keep_days с базой можно не задать",
+      "file": "cmd/esview/main.go",
+      "old": "\t\tif c.KeepDays < 1 || c.KeepDays > view.MaxKeepDays {",
+      "new": "\t\tif c.KeepDays < 0 || c.KeepDays > view.MaxKeepDays {"
+    },
+    {
+      "name": "V4 keep_days дольше ста лет принимается",
+      "file": "cmd/esview/main.go",
+      "old": "\t\tif c.KeepDays < 1 || c.KeepDays > view.MaxKeepDays {",
+      "new": "\t\tif c.KeepDays < 1 {"
+    },
+    {
+      "name": "S1 rotate_mb без значения — 0, а не 64",
+      "file": "cmd/esgate/main.go",
+      "old": "\t\tc.RotateMB = defaultRotateMB\n",
+      "new": "\t\tc.RotateMB = 0\n"
+    },
+    {
+      "name": "S2 rotate_mb больше предела принимается",
+      "file": "cmd/esgate/main.go",
+      "old": "\tcase c.RotateMB < 0 || c.RotateMB > maxRotateMB:",
+      "new": "\tcase c.RotateMB < 0:"
+    },
+    {
+      "name": "S3 collector_spools не от каталога настроек",
+      "file": "cmd/esgate/main.go",
+      "old": "\t\trel(&c.CollectorSpools[i])\n",
+      "new": ""
+    },
+    {
+      "name": "S4 пустой collector_spools принимается",
+      "file": "cmd/esgate/main.go",
+      "old": "\t\tif c.CollectorSpools[i] == \"\" {",
+      "new": "\t\tif c.CollectorSpools[i] == \"\" && false {"
+    },
+    {
+      "name": "S5 цикл чистки не чистит",
+      "file": "cmd/esgate/main.go",
+      "old": "\t\tg.Tidy()\n\t\tselect {",
+      "new": "\t\tselect {"
+    },
+    {
+      "name": "S6 цикл чистки не кончается с остановкой",
+      "file": "cmd/esgate/main.go",
+      "old": "\t\tcase <-ctx.Done():\n\t\t\treturn\n\t\tcase <-t.C:",
+      "new": "\t\tcase <-ctx.Done():\n\t\t\tcontinue\n\t\tcase <-t.C:"
+    }
+  ]
+}

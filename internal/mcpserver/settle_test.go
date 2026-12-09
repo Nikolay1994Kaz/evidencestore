@@ -14,6 +14,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
@@ -139,14 +140,16 @@ func TestCutOffActionGetsItsOutcomeFromTheDatabase(t *testing.T) {
 	}
 }
 
-// TestCutOffActionIsLeftWhenTheDatabaseCannotTell — по номеру транзакции
+// TestCutOffActionIsUnknownWhenTheDatabaseCannotTell — по номеру транзакции
 // исход не выяснить ни сейчас, ни потом: база перезапускалась с намерения
 // (поднятая из копии или после падения, она могла отдать номер другой
 // транзакции), сменила линию времени, такого номера ещё не давала
-// («in the future», 22023) или статус транзакции уже не хранит. Исхода нет —
-// его проверяет человек: WARN в журнале сервера, а следующие действия базу о
-// нём не спрашивают (mcpcore.ErrCannotTell). Settle при запуске — без ошибки.
-func TestCutOffActionIsLeftWhenTheDatabaseCannotTell(t *testing.T) {
+// («in the future», 22023) или статус транзакции уже не хранит. Исход —
+// unknown с причиной cannot-tell и rows_unknown (mcpcore.ErrCannotTell,
+// P-631): его проверяет человек по тревоге сборщика, в счёте окна — худший
+// случай, WARN в журнале сервера, а базу о нём больше не спрашивают ни
+// следующие действия, ни запуск.
+func TestCutOffActionIsUnknownWhenTheDatabaseCannotTell(t *testing.T) {
 	for _, c := range []struct {
 		name              string
 		status            *string
@@ -181,10 +184,14 @@ func TestCutOffActionIsLeftWhenTheDatabaseCannotTell(t *testing.T) {
 			if l := logs.String(); !strings.Contains(l, "the system cannot tell its outcome") || !strings.Contains(l, c.want) || strings.Contains(l, "could not be settled") {
 				t.Fatalf("the server's log: %s", l)
 			}
-			if rcs := receipts(t, path); len(rcs) != 2 || rcs[0].ActionID != "a-2" || rcs[1].ActionID != "a-3" {
+			rcs := receipts(t, path)
+			if len(rcs) != 3 || rcs[0].ActionID != "a-1" || rcs[1].ActionID != "a-2" || rcs[2].ActionID != "a-3" {
 				t.Fatalf("receipts: %+v", rcs)
 			}
-			if n, err := s.Core().Settle(context.Background()); err != nil || n != 0 || asked(db) != 2 {
+			if o := rcs[0]; o.Outcome != "unknown" || o.Cause != mcpcore.CauseCannotTell || !o.RowsUnknown || !strings.Contains(o.Error, c.want) || o.XID != "751" {
+				t.Fatalf("the outcome the database cannot tell: %+v", o)
+			}
+			if n, err := s.Core().Settle(context.Background()); err != nil || n != 0 || asked(db) != 1 {
 				t.Fatalf("settled %d: %v, asked %d times", n, err, asked(db))
 			}
 		})
@@ -227,11 +234,12 @@ func TestCutOffActionInProgressIsAskedAgain(t *testing.T) {
 	}
 }
 
-// TestCutOffActionWithoutWhatToAskIsLeft — по намерению базу не спросить: в
-// нём нет запуска базы (квитанции старых версий: транзакцию по одному номеру
-// не отличить от чужой) или номер транзакции — не число. База не
-// спрашивается, исход не пишется — и не выяснится потом: WARN, а не ошибка.
-func TestCutOffActionWithoutWhatToAskIsLeft(t *testing.T) {
+// TestCutOffActionWithoutWhatToAskIsUnknown — по намерению базу не спросить:
+// в нём нет запуска базы (квитанции старых версий: транзакцию по одному
+// номеру не отличить от чужой) или номер транзакции — не число. База не
+// спрашивается, и исход не выяснится и потом: unknown с причиной cannot-tell
+// (P-631), WARN, а не ошибка.
+func TestCutOffActionWithoutWhatToAskIsUnknown(t *testing.T) {
 	for _, c := range []struct {
 		name, xid, started, want string
 	}{
@@ -250,14 +258,14 @@ func TestCutOffActionWithoutWhatToAskIsLeft(t *testing.T) {
 				t.Fatal(err)
 			}
 			n, err := s.Core().Settle(context.Background())
-			if err != nil || n != 0 || asked(db) != 0 {
+			if err != nil || n != 1 || asked(db) != 0 {
 				t.Fatalf("settled %d: %v, asked %d times", n, err, asked(db))
 			}
-			if l := logs.String(); !strings.Contains(l, "the system cannot tell its outcome") || !strings.Contains(l, c.want) {
+			if l := logs.String(); !strings.Contains(l, "the system cannot tell its outcome") {
 				t.Fatalf("the server's log: %s", l)
 			}
-			if rcs := receipts(t, path); len(rcs) != 0 {
-				t.Fatalf("an outcome was written: %+v", rcs)
+			if rcs := receipts(t, path); len(rcs) != 1 || rcs[0].Outcome != "unknown" || rcs[0].Cause != mcpcore.CauseCannotTell || !strings.Contains(rcs[0].Error, c.want) {
+				t.Fatalf("receipts: %+v", rcs)
 			}
 		})
 	}
@@ -333,5 +341,24 @@ func TestAPanicInAnActionIsSettledBeforeTheNextOne(t *testing.T) {
 	}
 	if rcs := receipts(t, path); rcs[0].Outcome != "failed" || rcs[1].Outcome != "committed" {
 		t.Fatalf("outcomes: %+v", rcs)
+	}
+}
+
+// TestActionsSettleTheCutOffAction — действие оборвано, новый запуск его не
+// выяснял (человек из списка сотрудников, P-644), и агент спрашивает
+// actions: список сам спрашивает базу о транзакции и показывает исход
+// settled, а не pending, которого агенту велено ждать.
+func TestActionsSettleTheCutOffAction(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	db := &fakeDB{}
+	cut(t, serverOn(t, db, path, nil), db)
+	db.answers = xactStatus(strp("aborted"), fakeStarted, fakeTimeline)
+	s := serverOn(t, db, path, nil) // новый запуск
+	text, isErr := callText(t, s, "actions", `{}`)
+	if isErr || !strings.Contains(text, `"outcome":"failed"`) || strings.Contains(text, `"pending"`) || asked(db) != 1 {
+		t.Fatalf("the list: %s; asked %d times", text, asked(db))
+	}
+	if rcs := receipts(t, path); len(rcs) != 1 || rcs[0].ActionID != "a-1" || rcs[0].Outcome != "failed" {
+		t.Fatalf("receipts: %+v", rcs)
 	}
 }

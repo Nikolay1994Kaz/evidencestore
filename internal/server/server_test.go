@@ -482,6 +482,7 @@ func TestWindowErrorReissueIsConflict(t *testing.T) {
 		fmt.Errorf("%w: agent/2026-09: ask again, and the month comes as leaves", store.ErrReissue): http.StatusConflict,
 		fmt.Errorf("%w: both ends of the window are required", store.ErrWindow):                     http.StatusBadRequest,
 		fmt.Errorf("%w: source x", store.ErrNotFound):                                               http.StatusNotFound,
+		fmt.Errorf("%w: abs-core/5 (position 5)", store.ErrExcluded):                                http.StatusConflict,
 	} {
 		rec := httptest.NewRecorder()
 		windowError(rec, err)

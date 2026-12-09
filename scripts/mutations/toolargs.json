@@ -1,0 +1,142 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./internal/view/"
+ ],
+ "run": "^Test(ToolArgs|ToolCalls|PGToolCalls|LargestReceipt|StreamCut|StreamPasses|RoutesReach)",
+ "note": "Шаг 2.1 и P-439 (08.12): аргументы вызовов инструментов в квитанции ответа — из каждого формата (Anthropic потоком и JSON, Chat Completions, Responses: куски по месту вызова, целиком — заменяют, элемент без added, поле не того вида), с личным, заменённым видом до обрезки, в пределах вызова и всех вместе; на странице — в списке начало (previewLen на все), в карточке целиком, неразобранный ответ помечен с размером. Postgres — живой (ESVIEW_TEST_DSN), без него T20 выживает.",
+ "mutations": [
+  {
+   "name": "T1 Anthropic: куски аргументов (input_json_delta) не собираются",
+   "file": "internal/llmgate/stream.go",
+   "old": "\t\t\t\t\tc.args.add(d.PartialJSON)",
+   "new": "\t\t\t\t\t_ = c"
+  },
+  {
+   "name": "T2 Anthropic: куски по номеру блока не различаются — всё в последний вызов",
+   "file": "internal/llmgate/stream.go",
+   "old": "\t\t\t\tw.open[\"a\"+string(ev.Index)] = c",
+   "new": "\t\t\t\tw.open[\"a\"] = c"
+  },
+  {
+   "name": "T3 Anthropic одним JSON: аргументы (input) не берутся",
+   "file": "internal/llmgate/stream.go",
+   "old": "\t\t} else if c := w.block(b.Type, b.Name); c != nil {\n\t\t\tif in := argText(b.Input); in != \"{}\" {\n\t\t\t\tc.set(in)",
+   "new": "\t\t} else if c := w.block(b.Type, b.Name); c != nil {\n\t\t\tif in := argText(b.Input); in == \"\" {\n\t\t\t\tc.set(in)"
+  },
+  {
+   "name": "T4 Chat потоком: куски аргументов не собираются",
+   "file": "internal/llmgate/openai.go",
+   "old": "\t\t\t\t\tcall.args.add(tc.args())",
+   "new": "\t\t\t\t\t_ = call"
+  },
+  {
+   "name": "T5 Chat потоком: имя без места вызова — куски к другому вызову",
+   "file": "internal/llmgate/openai.go",
+   "old": "\t\t\t\tkey := \"c\" + string(tc.Index)",
+   "new": "\t\t\t\tkey := \"c\""
+  },
+  {
+   "name": "T6 Chat одним JSON: аргументы не берутся",
+   "file": "internal/llmgate/openai.go",
+   "old": "\t\t\t\t\tcall.set(tc.args())",
+   "new": "\t\t\t\t\t_ = call"
+  },
+  {
+   "name": "T7 Responses: куски аргументов не собираются",
+   "file": "internal/llmgate/openai.go",
+   "old": "\t\t\tc.args.add(argText(ev.Delta))",
+   "new": "\t\t\t_ = c"
+  },
+  {
+   "name": "T8 Responses: аргументы целиком (done) не заменяют собранное, а дописываются",
+   "file": "internal/llmgate/openai.go",
+   "old": "\t\t\tif a := argText(ev.Arguments) + argText(ev.Input); a != \"\" {\n\t\t\t\tc.set(a)",
+   "new": "\t\t\tif a := argText(ev.Arguments) + argText(ev.Input); a != \"\" {\n\t\t\t\tc.args.add(a)"
+  },
+  {
+   "name": "T9 Responses: элемент целиком без события added — вызова нет",
+   "file": "internal/llmgate/openai.go",
+   "old": "\t\t\tif c == nil {\n\t\t\t\tc = w.call(it.Type, it.Name)",
+   "new": "\t\t\tif c == nil && false {\n\t\t\t\tc = w.call(it.Type, it.Name)"
+  },
+  {
+   "name": "T10 Responses одним JSON: аргументы не берутся",
+   "file": "internal/llmgate/openai.go",
+   "old": "\t\t\t\tc.set(it.args())",
+   "new": "\t\t\t\t_ = c"
+  },
+  {
+   "name": "T11 аргументы не того вида (объект вместо строки) теряются",
+   "file": "internal/llmgate/stream.go",
+   "old": "\tvar b bytes.Buffer\n\tif json.Compact(&b, raw) != nil {\n\t\treturn \"\"\n\t}\n\treturn b.String()",
+   "new": "\tvar b bytes.Buffer\n\tif json.Compact(&b, raw) != nil || true {\n\t\treturn \"\"\n\t}\n\treturn b.String()"
+  },
+  {
+   "name": "T12 личное в аргументах не заменяется",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\targs, cut := g.args.redactClip(c.args.String(), c.args.cut, min(maxToolArgs, room))",
+   "new": "\t\targs, cut := clipUTF8(c.args.String(), min(maxToolArgs, room)), c.args.cut || c.args.String() != clipUTF8(c.args.String(), min(maxToolArgs, room))"
+  },
+  {
+   "name": "T13 нет предела аргументов всех вызовов вместе",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\troom -= len(args)",
+   "new": "\t\t_ = room"
+  },
+  {
+   "name": "T14 нет предела аргументов одного вызова",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "c.args.cut, min(maxToolArgs, room))",
+   "new": "c.args.cut, room)"
+  },
+  {
+   "name": "T15 в квитанции вызовы без аргументов (как до шага 2.1)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\trb.ToolCalls = g.toolCalls(w.calls)",
+   "new": "\t\t\t_ = g.toolCalls"
+  },
+  {
+   "name": "T16 страница: вызовы из квитанции не берутся",
+   "file": "internal/view/read.go",
+   "old": "\te.ToolUses, e.ToolCalls, e.Stop, e.Millis, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.Complete",
+   "new": "\te.ToolUses, e.Stop, e.Millis, e.Complete = b.ToolUses, b.Stop, b.Millis, b.Complete"
+  },
+  {
+   "name": "T17 страница: неразобранный ответ не помечен (P-439)",
+   "file": "internal/view/read.go",
+   "old": "\te.AnswerUnparsed, e.AnswerBytes = b.Unparsed, b.Bytes",
+   "new": "\te.AnswerBytes = b.Bytes"
+  },
+  {
+   "name": "T18 список в памяти: аргументы вызовов целиком (память на каждую строку)",
+   "file": "internal/view/index.go",
+   "old": "\t\te.ToolCalls = previewCalls(e.ToolCalls, previewLen)\n\t\te.respAt = at",
+   "new": "\t\te.respAt = at"
+  },
+  {
+   "name": "T19 карточка в памяти: аргументы — обрезок списка, а не квитанция",
+   "file": "internal/view/index.go",
+   "old": "\t\t\td.Full, d.ToolCalls = b.Answer, b.ToolCalls",
+   "new": "\t\t\td.Full = b.Answer"
+  },
+  {
+   "name": "T20 список в Postgres: аргументы вызовов целиком",
+   "file": "internal/view/pg.go",
+   "old": "\t\te.ToolCalls = previewCalls(e.ToolCalls, previewLen)\n\t\tout = append(out, e)",
+   "new": "\t\tout = append(out, e)"
+  },
+  {
+   "name": "T21 обрезанное списком не помечено",
+   "file": "internal/view/index.go",
+   "old": "\t\t\tc.Args, c.ArgsCut = clip(c.Args, n), true",
+   "new": "\t\t\tc.Args = clip(c.Args, n)"
+  },
+  {
+   "name": "T22 бюджет списка не уменьшается — у каждого вызова previewLen",
+   "file": "internal/view/index.go",
+   "old": "\t\tn -= len(c.Args)\n\t\tout[i] = c",
+   "new": "\t\tout[i] = c"
+  }
+ ]
+}

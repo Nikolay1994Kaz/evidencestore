@@ -17,9 +17,11 @@ import (
 func TestHTTPUsersFromTheList(t *testing.T) {
 	aigerim, sumA := users.NewToken()
 	kim, sumK := users.NewToken()
+	old, sumO := users.NewToken()
 	path := filepath.Join(t.TempDir(), "users.json")
 	body := `{"users": [{"name": "aigerim", "token_sha256": "` + sumA + `", "access": ["llm", "pg-shop"]},` +
-		`{"name": "kim", "token_sha256": "` + sumK + `", "access": ["llm"]}]}`
+		`{"name": "kim", "token_sha256": "` + sumK + `", "access": ["llm"]},` +
+		`{"name": "ermek", "token_sha256": "` + sumO + `", "access": ["pg-shop"], "expires": "2020-01-01T00:00:00Z"}]}`
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +35,7 @@ func TestHTTPUsersFromTheList(t *testing.T) {
 	with := func(token string) []string {
 		return append(append([]string{}, hdr...), "Authorization: Bearer "+token)
 	}
-	for name, token := range map[string]string{"no access to this server": kim, "not on the list": users.TokenPrefix + "nope"} {
+	for name, token := range map[string]string{"no access to this server": kim, "not on the list": users.TokenPrefix + "nope", "a token past its term": old} {
 		if w := th.post(call, with(token)...); w.Code != http.StatusUnauthorized {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
 		}

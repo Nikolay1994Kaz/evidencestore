@@ -11,7 +11,8 @@
 const POLL = 3000;
 const PAGE = 100;
 const state = {
-  user: "", route: "", why: "", // отбор: сотрудник, маршрут, причина
+  user: "", route: "", why: "", dept: "", // отбор: сотрудник, маршрут, причина, отдел
+  me: null, // кто смотрит и какие отделы ему видны (/api/me)
   rows: [], trs: new Map(), more: false,
   timer: null, busy: false, gen: 0, // gen — номер отбора: ответ на прежний не применяется
   receipts: -1, counts: null, users: [], usersAt: 0, trail: [],
@@ -99,12 +100,55 @@ function withHidden(parent, text) {
   return parent;
 }
 
+// commandOf — команда из аргументов вызова инструмента: поле command
+// (строка или список, как у оболочки Claude Code и Codex) или cmd. Аргументы,
+// которые шлюз или список обрезал, — уже не JSON: команда берётся из начала.
+function commandOf(args) {
+  try {
+    const a = JSON.parse(args);
+    const c = a && typeof a === "object" ? (a.command ?? a.cmd) : undefined;
+    if (Array.isArray(c)) return c.join(" ");
+    if (typeof c === "string") return c;
+    return "";
+  } catch (err) {
+    const m = /"(?:command|cmd)"\s*:\s*(\[[^\]]*\]?|"(?:[^"\\]|\\.)*"?)/.exec(args || "");
+    if (!m) return "";
+    for (const tail of ["", "\"", "\"]", "]"]) {
+      try { return [].concat(JSON.parse(m[1] + tail)).join(" "); } catch (e2) { /* обрезано: закрыть иначе */ }
+    }
+    return m[1].replace(/^[\["]+|["\]]+$/g, "");
+  }
+}
+
+// callsText — вызовы инструментов коротко: имя и команда. У квитанций до
+// 08.12 аргументов нет — только имена.
+function callsText(e) {
+  if (e.tool_calls && e.tool_calls.length) {
+    return e.tool_calls.map((c) => {
+      const cmd = commandOf(c.args || "");
+      return cmd ? c.name + ": " + cmd : c.name;
+    }).join("; ");
+  }
+  return (e.tool_uses || []).join(", ");
+}
+
 function outcome(e) {
   if (!e.answered) return el("span", { class: "tag", text: "нет ответа" });
   if (e.error) return el("span", { class: "badmark", text: e.error });
   if (e.status >= 400) return el("span", { class: "badmark", text: String(e.status) });
-  if (e.tool_uses && e.tool_uses.length) return el("span", { class: "tag", text: "→ " + e.tool_uses.join(", ") });
+  const calls = callsText(e);
+  if (calls) return el("span", { class: "tag", title: calls, text: "→ " + (calls.length > 80 ? calls.slice(0, 79) + "…" : calls) });
+  if (e.answer_unparsed && !e.answer) return el("span", { class: "tag", text: "ответ не разобран" });
   return el("span", { class: "okmark", text: "✓" });
+}
+
+// answerOf — текст ответа для карточки. Ответ, который шлюз не разобрал, —
+// не пустой ответ модели: в квитанции только его размер и хэш (P-439).
+function answerOf(d) {
+  if (d.answer_full || d.answer) return d.answer_full || d.answer;
+  if (!d.answered) return "ответа нет";
+  if (d.answer_unparsed) return "ответ не разобран шлюзом: в квитанции только его размер (" + num(d.answer_bytes) + " байт) и хэш, текста нет";
+  return "—";
 }
 
 function questionOf(e) {
@@ -147,6 +191,7 @@ function problemRu(text) {
 // она показывает, из чего выбирать).
 function params(base, before) {
   const p = new URLSearchParams();
+  if (state.dept) p.set("department", state.dept);
   if (state.user) p.set("user", state.user);
   if ($("q").value.trim()) p.set("q", $("q").value.trim());
   if ($("from").value) p.set("from", $("from").value);
@@ -187,7 +232,7 @@ function row(e) {
 
 // sig — что из строки видно в списке: изменилось (ответ пришёл позже
 // запроса, строку поправили в базе) — строка рисуется заново.
-const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.model, e.text]);
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.model, e.text]);
 
 function renderAll() {
   const tb = $("rows");
@@ -302,9 +347,10 @@ function renderUsers(users) {
   all.onclick = () => pick("");
   ul.append(all);
   for (const u of users) {
+    if (state.dept && u.department !== state.dept) continue;
     const li = el("li", { class: state.user === u.user ? "on" : "" },
       el("div", { class: "name", text: u.user }),
-      el("div", { class: "meta", text: num(u.requests) + " запр. · " + ago(u.last) + (u.errors ? " · ошибок " + u.errors : "") }));
+      el("div", { class: "meta", text: (u.department ? u.department + " · " : "") + num(u.requests) + " запр. · " + ago(u.last) + (u.errors ? " · ошибок " + u.errors : "") }));
     li.onclick = () => pick(u.user);
     ul.append(li);
   }
@@ -422,7 +468,18 @@ async function showDetail(req) {
   body.append(el("h3", { text: "Вопрос" }), withHidden(el("pre"), questionOf(d)));
   body.append(el("details", {}, el("summary", { text: "Весь текст запроса, как его записал шлюз (со служебными блоками клиента)" }),
     withHidden(el("pre"), d.prompt || "")));
-  body.append(el("h3", { text: "Ответ модели" }), withHidden(el("pre"), d.answer_full || d.answer || (d.answered ? "—" : "ответа нет")));
+  body.append(el("h3", { text: "Ответ модели" }), withHidden(el("pre"), answerOf(d)));
+  // Что модель попросила выполнить: команда оболочки, правка файла — с
+  // аргументами, личное в них шлюз заменил плашкой.
+  if (d.tool_calls && d.tool_calls.length) {
+    body.append(el("h3", { text: "Вызовы инструментов (просила модель)" }));
+    for (const c of d.tool_calls) {
+      const call = el("div", { class: "call" }, el("b", { text: c.name }));
+      if (c.args) call.append(withHidden(el("pre"), c.args + (c.args_cut ? " …" : "")));
+      if (c.args_cut) call.append(el("small", { text: "аргументы обрезаны шлюзом" }));
+      body.append(call);
+    }
+  }
   const dl = el("dl");
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
   kv("Куда ушёл", (routeOf(d) === "local" ? "локальная модель " : routeOf(d) === "cloud" ? "облако " : "") + (d.upstream || ""));
@@ -430,6 +487,7 @@ async function showDetail(req) {
   kv("Инструменты (просила модель)", (d.tool_uses || []).join(", ")); kv("Результатов инструментов", d.tool_results);
   kv("Сообщений в разговоре", d.messages); kv("Токенов вход / выход", d.tokens_in || d.tokens_out ? num(d.tokens_in) + " / " + num(d.tokens_out) : "");
   kv("Время ответа, мс", d.ms); kv("Статус", d.status); kv("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");
+  kv("Размер ответа, байт", d.answer_bytes ? num(d.answer_bytes) : ""); kv("Ответ не разобран шлюзом", d.answer_unparsed ? "да" : "");
   kv("Текст обрезан шлюзом", d.prompt_cut ? "да" : ""); kv("Номер запроса", d.req); kv("Примечание", d.note);
   if (!d.intact) kv("Проверка (как записана)", d.problem);
   body.append(el("h3", { text: "Подробности" }), dl);
@@ -521,8 +579,27 @@ function showLogin(msg) {
   clearInterval(state.timer);
 }
 
+// whoami — кто смотрит: имя в шапке и отбор по видимым отделам. Список
+// сотрудников с отделами — у esview с личными токенами (шаг 2.3); с общим
+// токеном отделов нет, и отбора тоже.
+async function whoami() {
+  try { state.me = await api("/api/me"); } catch (e) { return; }
+  const me = $("me");
+  me.textContent = "Вы: " + state.me.viewer + (state.me.all ? " · видите всех" : " · видите: " + (state.me.departments.join(", ") || "никого"));
+  me.hidden = false;
+  const sel = $("dept");
+  sel.textContent = "";
+  sel.append(el("option", { value: "", text: state.me.all ? "Все отделы" : "Все мои отделы" }));
+  for (const d of state.me.departments) sel.append(el("option", { value: d, text: d }));
+  sel.value = state.dept;
+  // Отбор — когда есть из чего выбрать: всем видно хоть один отдел, или
+  // своих отделов больше одного.
+  sel.hidden = state.me.departments.length === 0 || (!state.me.all && state.me.departments.length < 2);
+}
+
 function start() {
   $("login").hidden = true; $("app").hidden = false; $("live").hidden = false;
+  whoami();
   refresh(true);
   clearInterval(state.timer);
   state.timer = setInterval(() => { if (!document.hidden) refresh(false); }, POLL);
@@ -532,8 +609,9 @@ $("login-form").onsubmit = (ev) => { ev.preventDefault(); sessionStorage.setItem
 $("filters").onsubmit = (ev) => { ev.preventDefault(); refresh(true); };
 $("q").oninput = () => { clearTimeout(state.qt); state.qt = setTimeout(() => refresh(true), 300); };
 $("from").onchange = () => refresh(true);
+$("dept").onchange = () => { state.dept = $("dept").value; state.user = ""; state.usersAt = 0; refresh(true); };
 $("to").onchange = () => refresh(true);
-$("reset").onclick = () => { $("q").value = ""; $("from").value = ""; $("to").value = ""; state.user = ""; state.route = ""; state.why = ""; refresh(true); };
+$("reset").onclick = () => { $("q").value = ""; $("from").value = ""; $("to").value = ""; state.user = ""; state.route = ""; state.why = ""; state.dept = ""; $("dept").value = ""; refresh(true); };
 $("r-cloud").onclick = () => pickRoute("cloud");
 $("r-local").onclick = () => pickRoute("local");
 $("more").onclick = () => loadMore();

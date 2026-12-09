@@ -1,0 +1,53 @@
+{
+  "packages": [
+    "./internal/gateway/",
+    "./internal/mcpcore/",
+    "./cmd/esmcp/"
+  ],
+  "run": "^(TestWindows|TestActionLock|TestParallelSessionsKeepTheRateLimit)",
+  "note": "esmcp под Windows (DECISIONS п. 88): замок действий агента — LockFileEx, номер файла — номер NTFS (gateway.fileKey, journal_windows.go), каталог квитанций и журнал, закрытые от других пользователей машины (winacl). Мутанты собираются и ловятся только под Windows: набор гоняет задание win-mutants в CI (MUTATE_NO_RACE=1). Не взято: замок без LOCKFILE_FAIL_IMMEDIATELY — он ждал бы без конца, и мутант ловился бы только таймаутом в 10 минут.",
+  "mutations": [
+    {
+      "name": "V1 занятый замок — ошибка, а не «занят»",
+      "file": "internal/mcpcore/ledger_windows.go",
+      "old": "\tif errors.Is(err, windows.ERROR_LOCK_VIOLATION) {\n\t\treturn false, nil\n\t}",
+      "new": "\tif errors.Is(err, windows.ERROR_LOCK_VIOLATION) {\n\t\treturn false, err\n\t}"
+    },
+    {
+      "name": "V2 замок не исключительный: два сеанса разом",
+      "file": "internal/mcpcore/ledger_windows.go",
+      "old": "windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ol)",
+      "new": "windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ol)"
+    },
+    {
+      "name": "V3 замок не отпускается",
+      "file": "internal/mcpcore/ledger_windows.go",
+      "old": "\twindows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &ol)\n",
+      "new": "\t_ = ol\n"
+    },
+    {
+      "name": "V4 номер файла — только старшая часть",
+      "file": "internal/gateway/journal_windows.go",
+      "old": "return fmt.Sprintf(\"%x:%x:%x\", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow)",
+      "new": "return fmt.Sprintf(\"%x:%x:%x\", info.VolumeSerialNumber, info.FileIndexHigh, 1)"
+    },
+    {
+      "name": "V5 каталог квитанций esmcp, открытый всем, принят",
+      "file": "cmd/esmcp/main.go",
+      "old": "\tif err := winacl.Check(dir, \"whoever reads it reads every action of the agents, and a file changed there breaks the chain of receipts\"); err != nil {\n\t\treturn err\n\t}",
+      "new": "\tif err := winacl.Check(dir, \"whoever reads it reads every action of the agents, and a file changed there breaks the chain of receipts\"); err != nil {\n\t\treturn nil\n\t}"
+    },
+    {
+      "name": "V6 журнал esmcp в каталоге, открытом всем, принят",
+      "file": "cmd/esmcp/main.go",
+      "old": "\tif err := winacl.Check(filepath.Dir(path), \"whoever reads it sees which agents acted and when\"); err != nil {\n\t\treturn nil, err\n\t}",
+      "new": "\tif err := winacl.Check(filepath.Dir(path), \"whoever reads it sees which agents acted and when\"); err != nil {\n\t\treturn fileLog, nil\n\t}"
+    },
+    {
+      "name": "V7 новый каталог журнала esmcp — с правами каталога над ним",
+      "file": "cmd/esmcp/main.go",
+      "old": "\tif err := winacl.MkdirAll(filepath.Dir(path), 0o750); err != nil {\n\t\treturn nil, err\n\t}",
+      "new": "\tif err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {\n\t\treturn nil, err\n\t}"
+    }
+  ]
+}

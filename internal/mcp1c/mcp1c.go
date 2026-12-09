@@ -313,7 +313,8 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 		if n <= 0 || n > 50 {
 			n = 10
 		}
-		list, err := s.core.Latest(n)
+		// Оборванные среди них сперва выясняются у 1С (P-644).
+		list, err := s.core.LatestSettled(ctx, n)
 		if err != nil {
 			return "", err
 		}
@@ -562,20 +563,17 @@ func (s *Server) Settle(ctx context.Context) (int, error) { return s.core.Settle
 // PostgreSQL под тем же ключом, и его действие fence 1С закрыл бы как «не
 // было» — их Fate не трогает (nil). Пользователь 1С или журнал базы не годны
 // (checked) — не спрашивает: как и действия, fence с ними не идёт.
-func (s *Server) Fate(ctx context.Context, e mcpcore.Entry) (mcpcore.Body, error) {
-	if e.Tool != "execute" || !slices.Contains(e.Refs, gateway.Ref{Source: s.cfg.Source, Subject: e.ActionID}) {
+func (s *Server) Fate(ctx context.Context, cut mcpcore.Cut) (mcpcore.Body, error) {
+	if cut.Tool != "execute" || !slices.Contains(cut.Refs, gateway.Ref{Source: s.cfg.Source, Subject: cut.ActionID}) {
 		return nil, nil
 	}
-	var rc Receipt
-	if err := json.Unmarshal(e.Body, &rc); err != nil {
-		return nil, fmt.Errorf("its intent: %w", err)
-	}
+	rc := s.OutcomeOf(cut).(*Receipt)
 	if err := s.checked(ctx); err != nil {
 		return nil, err
 	}
-	f, err := s.c.fence(ctx, s.cfg.ReplyTimeout, e.ActionID)
+	f, err := s.c.fence(ctx, s.cfg.ReplyTimeout, cut.ActionID)
 	if err != nil {
-		if f.ActionID == e.ActionID && f.Outcome == "unknown" {
+		if f.ActionID == cut.ActionID && f.Outcome == "unknown" {
 			// 1С сама не знает исхода: транзакцию действия закончил чужой код
 			// (расширение записало номер с unknown) — не скажет и потом. Иначе
 			// это намерение останавливало бы каждый проход выяснения, и
@@ -584,7 +582,6 @@ func (s *Server) Fate(ctx context.Context, e mcpcore.Entry) (mcpcore.Body, error
 		}
 		return nil, err
 	}
-	rc.Cause, rc.Alerted, rc.Error, rc.Rows = "", false, "", 0
 	if f.Outcome == "committed" {
 		rc.Outcome, rc.Rows = "committed", f.Rows
 	} else {
@@ -593,8 +590,18 @@ func (s *Server) Fate(ctx context.Context, e mcpcore.Entry) (mcpcore.Body, error
 			"1C says it did not run and will not: nothing changed"
 	}
 	rc.Info = map[string]any{"settled": "by the fence of 1C, after the action ended without its outcome receipt"}
-	return &rc, nil
+	return rc, nil
 }
+
+var _ mcpcore.Settler = (*Server)(nil)
+
+// SettleKey — ключ выяснения (mcpcore.Settler): у 1С не нужен — fence
+// спрашивает по номеру действия, а он в общих полях.
+func (s *Server) SettleKey(mcpcore.Entry) json.RawMessage { return nil }
+
+// OutcomeOf — тело исхода действия cut (mcpcore.Settler): общие поля;
+// операций нет — они в намерении.
+func (s *Server) OutcomeOf(cut mcpcore.Cut) mcpcore.Body { return &Receipt{Action: cut.Common()} }
 
 // urlQuery — значение параметра запроса.
 func urlQuery(v string) string {
@@ -669,7 +676,7 @@ var tools = []map[string]any{
 	{
 		"name":        "actions",
 		"title":       "Recent actions",
-		"description": "The latest calls of this agent with their receipts: action id, outcome, rows changed.",
+		"description": "The latest calls of this agent with their receipts: action id, outcome, rows changed. An action cut off by a stop of the server is settled with 1C first; `pending` means that it is still running or that 1C did not answer.",
 		"inputSchema": map[string]any{"type": "object", "additionalProperties": false,
 			"properties": map[string]any{"limit": map[string]any{"type": "integer", "description": "How many, 1 to 50; 10 by default."}}},
 	},

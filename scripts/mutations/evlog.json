@@ -18,8 +18,8 @@
   {
    "name": "E3 без проверки CRC",
    "file": "internal/evlog/evlog.go",
-   "old": "\tif crc32.Checksum(data, castagnoli) != binary.BigEndian.Uint32(h[4:]) {",
-   "new": "\tif false {"
+   "old": "\tif crc32.Checksum(data, castagnoli) != binary.BigEndian.Uint32(h[4:]) {\n\t\treturn nil, frameHead + int(size), errCRC",
+   "new": "\tif false {\n\t\treturn nil, frameHead + int(size), errCRC"
   },
   {
    "name": "E4 порча закрытого сегмента режется как хвост",
@@ -114,8 +114,8 @@
   {
    "name": "E19 порча середины последнего сегмента срезается как хвост",
    "file": "internal/evlog/evlog.go",
-   "old": "\t\t\tif found {\n",
-   "new": "\t\t\tif false && found {\n"
+   "old": "\t\t\tcase found:\n",
+   "new": "\t\t\tcase false && found:\n"
   },
   {
    "name": "E20 срезанный хвост не откладывается",

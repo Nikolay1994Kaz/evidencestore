@@ -42,6 +42,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
@@ -86,6 +87,25 @@ type Config struct {
 	// MaxText — сколько байт текста отправителя и текста ответа класть в
 	// квитанцию; по умолчанию 65536, не больше 131072.
 	MaxText int `json:"max_text"`
+	// RotateMB — до скольких МиБ дорастает файл квитанций, прежде чем шлюз
+	// его повернёт: переименует в «<файл>.<время UTC>» и пойдёт дальше в
+	// новый (DECISIONS, п. 82); по умолчанию 64, от 1 до 4096.
+	RotateMB int `json:"rotate_mb"`
+	// CollectorSpools — spool_dir сборщиков, которые читают файл квитанций
+	// (по маске, glob): повёрнутый файл шлюз удаляет, когда каждый из них
+	// отправил его целиком. Пусто — повёрнутые файлы остаются.
+	CollectorSpools []string `json:"collector_spools"`
+	// MaxRequests — сколько запросов к модели шлюз ведёт одновременно; сверх
+	// — 503 с Retry-After, клиент повторяет (DECISIONS, п. 84). По умолчанию
+	// 256, от 1 до 65536.
+	MaxRequests int `json:"max_requests"`
+	// MaxRequestsPerPerson — сколько из них ведёт один человек; сверх — 429 с
+	// Retry-After (P-652). По умолчанию 16 (не больше max_requests), от 1 до
+	// max_requests.
+	MaxRequestsPerPerson int `json:"max_requests_per_person"`
+	// MetricsListen — адрес страницы /metrics в формате Prometheus, например
+	// "127.0.0.1:9466" (DECISIONS, п. 85). Пусто — страницы нет.
+	MetricsListen string `json:"metrics_listen"`
 	// Log — файл журнала шлюза (дописывается). Пусто — stderr, а у службы
 	// Windows — esgate.log рядом с файлом настроек: stderr службы не видит
 	// никто.
@@ -135,6 +155,13 @@ const (
 	defaultService     = "llm"
 	defaultGateway     = "esgate"
 	defaultLog         = "esgate.log"
+	defaultRotateMB    = 64
+	maxRotateMB        = 4096
+	defaultMaxRequests = 256
+	// defaultMaxPerPerson — max_requests_per_person по умолчанию: Claude Code
+	// с агентами ведёт несколько запросов разом, но не все места шлюза.
+	defaultMaxPerPerson = 16
+	maxMaxRequests      = 65536
 )
 
 func loadConfig(path string) (*Config, error) {
@@ -209,6 +236,35 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if c.MaxText < 0 {
 		errs = append(errs, errors.New("max_text is negative"))
+	}
+	switch {
+	case c.RotateMB == 0:
+		c.RotateMB = defaultRotateMB
+	case c.RotateMB < 0 || c.RotateMB > maxRotateMB:
+		errs = append(errs, fmt.Errorf("rotate_mb %d: from 1 to %d MiB, the size at which the gateway rotates its receipts file", c.RotateMB, maxRotateMB))
+	}
+	if c.MetricsListen != "" {
+		if _, _, err := net.SplitHostPort(c.MetricsListen); err != nil {
+			errs = append(errs, fmt.Errorf("metrics_listen %q: %w", c.MetricsListen, err))
+		}
+	}
+	switch {
+	case c.MaxRequests == 0:
+		c.MaxRequests = defaultMaxRequests
+	case c.MaxRequests < 0 || c.MaxRequests > maxMaxRequests:
+		errs = append(errs, fmt.Errorf("max_requests %d: from 1 to %d, how many requests to the models the gateway handles at once", c.MaxRequests, maxMaxRequests))
+	}
+	switch {
+	case c.MaxRequestsPerPerson == 0:
+		c.MaxRequestsPerPerson = min(defaultMaxPerPerson, max(c.MaxRequests, 1))
+	case c.MaxRequestsPerPerson < 0 || c.MaxRequestsPerPerson > c.MaxRequests:
+		errs = append(errs, fmt.Errorf("max_requests_per_person %d: from 1 to max_requests (%d), how many requests to the models one person may have at once", c.MaxRequestsPerPerson, c.MaxRequests))
+	}
+	for i := range c.CollectorSpools {
+		if c.CollectorSpools[i] == "" {
+			errs = append(errs, fmt.Errorf("collector_spools[%d]: name the spool_dir of a collector that reads the receipts file", i))
+		}
+		rel(&c.CollectorSpools[i])
 	}
 	rel(&c.Log)
 	if c.Private != nil {
@@ -306,6 +362,10 @@ func loopbackHost(host string) bool {
 }
 
 func main() {
+	// esgate users … — правка файла сотрудников, не шлюз (users.go).
+	if len(os.Args) > 1 && os.Args[1] == "users" {
+		os.Exit(usersCmd(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, time.Now))
+	}
 	path := flag.String("config", "gate.json", "gateway config")
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
 	showPub := flag.Bool("pubkey", false, "print the gateway's public key (64 hex) and exit: it goes to gateway_key of the store's source")
@@ -393,12 +453,11 @@ func main() {
 		log.Warn("no users file: the sender's name is the client's word, from the "+cfg.UserHeader+" header", "config", *path)
 	}
 
-	g, err := llmgate.New(llmgate.Config{
-		Routes: cfg.routes, UserHeader: cfg.UserHeader, Users: people, TokenHeader: cfg.TokenHeader,
-		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
-		MaxText: cfg.MaxText, Private: cfg.private,
-	}, log)
+	g, err := llmgate.New(gateConfig(cfg, people, key), log)
 	fail(err)
+	if len(cfg.CollectorSpools) == 0 {
+		log.Warn("collector_spools names no collector: the gateway rotates its receipts file and keeps the rotated files until they are deleted by hand", "rotate_mb", cfg.RotateMB)
+	}
 	run := func(ctx context.Context) error { return serve(ctx, cfg, cert, g, log) }
 	if service {
 		fail(runService(run))
@@ -407,6 +466,46 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	fail(run(ctx))
+}
+
+// startMetrics — страница /metrics на адресе addr; stop закрывает её, bound —
+// адрес, на котором она слушает.
+func startMetrics(addr string, collect func() []metrics.Family) (stop func(), bound string, err error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, "", err
+	}
+	srv := &http.Server{Handler: metrics.Handler(collect), ReadHeaderTimeout: 10 * time.Second}
+	go srv.Serve(ln)
+	return func() { _ = srv.Close() }, ln.Addr().String(), nil
+}
+
+// gateConfig — настройки шлюза из файла настроек, список сотрудников и ключ.
+func gateConfig(cfg *Config, people *users.List, key ed25519.PrivateKey) llmgate.Config {
+	return llmgate.Config{
+		Routes: cfg.routes, UserHeader: cfg.UserHeader, Users: people, TokenHeader: cfg.TokenHeader,
+		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
+		MaxText: cfg.MaxText, Private: cfg.private,
+		RotateBytes: int64(cfg.RotateMB) << 20, Collectors: cfg.CollectorSpools, MaxRequests: cfg.MaxRequests, MaxPerPerson: cfg.MaxRequestsPerPerson,
+	}
+}
+
+// tidyEvery — как часто шлюз смотрит, какие повёрнутые файлы квитанций
+// сборщики уже отправили (llmgate.Gateway.Tidy).
+var tidyEvery = time.Minute
+
+// tidyLoop зовёт Tidy сразу и потом раз в tidyEvery, пока ctx не отменят.
+func tidyLoop(ctx context.Context, g *llmgate.Gateway) {
+	t := time.NewTicker(tidyEvery)
+	defer t.Stop()
+	for {
+		g.Tidy()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // serve слушает клиентов, пока ctx не отменят, и останавливается так, чтобы
@@ -446,7 +545,21 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Ga
 		routes = append(routes, r.Path+" → "+r.Upstream.String())
 	}
 	log.Info("esgate is listening", "addr", cfg.Listen, "tls", cert != nil, "routes", strings.Join(routes, ", "),
-		"gateway", cfg.Gateway, "receipts", cfg.Receipts, "version", version.String("esgate"))
+		"gateway", cfg.Gateway, "receipts", cfg.Receipts, "rotate_mb", cfg.RotateMB, "max_requests", cfg.MaxRequests, "max_requests_per_person", cfg.MaxRequestsPerPerson, "version", version.String("esgate"))
+	if cfg.MetricsListen != "" {
+		stopMetrics, addr, err := startMetrics(cfg.MetricsListen, g.Metrics)
+		if err != nil {
+			_ = srv.Close()
+			return fmt.Errorf("metrics_listen: %w", err)
+		}
+		defer stopMetrics()
+		log.Info("metrics", "listen", addr)
+	}
+	// Чистка повёрнутых файлов квитанций — пока шлюз слушает.
+	tctx, stopTidy := context.WithCancel(ctx)
+	tidied := make(chan struct{})
+	go func() { defer close(tidied); tidyLoop(tctx, g) }()
+	defer func() { stopTidy(); <-tidied }()
 
 	select {
 	case err := <-errc:

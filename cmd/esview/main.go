@@ -23,18 +23,31 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/view"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
 
 const defaultLog = "esview.log"
+
+// defaultService — имя страницы в access списка сотрудников.
+const defaultService = "view"
+
+// defaultMaxRequests, maxMaxRequests — сколько запросов API страница отвечает
+// одновременно (шаг 3.2): по умолчанию и не больше.
+const (
+	defaultMaxRequests = 64
+	maxMaxRequests     = 4096
+)
 
 // Config — настройки esview (JSON). Относительные пути — от каталога файла
 // настроек.
@@ -48,8 +61,17 @@ type Config struct {
 	// GatewayKeys — ключи со сроками, как gateway_keys источника хранилища.
 	GatewayKey  string             `json:"gateway_key"`
 	GatewayKeys []gateway.KeyEntry `json:"gateway_keys"`
-	// TokenSHA256 — SHA-256 токена доступа (esview -new-token).
+	// TokenSHA256 — SHA-256 общего токена страницы (esview -new-token): кто с
+	// ним, видит всех. Или UsersFile — список сотрудников (internal/users):
+	// личные токены тех, у кого в access есть Service ("view" по умолчанию),
+	// и их отделы — каждый видит запросы своих отделов (шаг 2.3). Одно из
+	// двух.
 	TokenSHA256 string `json:"token_sha256"`
+	UsersFile   string `json:"users_file"`
+	Service     string `json:"service"`
+	// ViewLog — журнал просмотров: кто что смотрел, строка JSON на просмотр
+	// (view.ViewLog); пусто — строки идут в журнал esview.
+	ViewLog string `json:"view_log"`
 	// TLSCert, TLSKey — сертификат и ключ страницы (PEM); продлённую пару
 	// esview берёт без перезапуска (internal/tlsreload).
 	TLSCert string `json:"tls_cert"`
@@ -59,13 +81,21 @@ type Config struct {
 	Log string `json:"log"`
 	// MaxEntries — сколько последних запросов держать в списке в памяти.
 	MaxEntries int `json:"max_entries"`
+	// MaxRequests — сколько запросов API страница отвечает одновременно;
+	// сверх — 503 с Retry-After. По умолчанию 64, от 1 до 4096.
+	MaxRequests int `json:"max_requests"`
+	// MetricsListen — адрес страницы /metrics в формате Prometheus, например
+	// "127.0.0.1:9467" (DECISIONS, п. 85). Пусто — страницы нет.
+	MetricsListen string `json:"metrics_listen"`
 	// Postgres — строка подключения к базе (как у escollect: host, port,
 	// user, password, dbname, sslmode, sslrootcert): список — в ней, а не в
 	// памяти. Пароля в строке нет — берётся PGPASSWORD. Не на петле и не
 	// через сокет — только с sslmode require или verify-full: в базу идут
 	// тексты сотрудников.
 	Postgres string `json:"postgres"`
-	// KeepDays — сколько дней база держит запросы; 0 — всегда.
+	// KeepDays — сколько дней база держит запросы, от 1 до 36500;
+	// обязателен с Postgres: база — ещё одна копия всего, что спрашивали
+	// сотрудники, и срок у неё должен быть (шаг 2.4).
 	KeepDays int `json:"keep_days"`
 
 	db pgwire.Config
@@ -138,7 +168,23 @@ func main() {
 		}
 		list = ix
 	}
-	srv, err := view.NewServer(list, cfg.TokenSHA256, log)
+	var people *users.List
+	if cfg.UsersFile != "" {
+		people, err = users.Load(cfg.UsersFile, users.Options{
+			Service: cfg.Service,
+			Check:   func([]users.Entry) error { return winacl.CheckConfig(cfg.UsersFile) },
+			Log:     log,
+		})
+		if err != nil {
+			fail(err)
+		}
+	}
+	views, err := view.OpenViewLog(cfg.ViewLog, log)
+	if err != nil {
+		fail(err)
+	}
+	defer views.Close()
+	srv, err := view.NewServerWith(list, view.ServerConfig{TokenSHA256: cfg.TokenSHA256, Users: people, Views: views, Log: log, MaxRequests: cfg.MaxRequests})
 	if err != nil {
 		fail(err)
 	}
@@ -187,10 +233,29 @@ type lister interface {
 // новая (база недоступна час — одна строка, а не тысяча), и строка о том,
 // что чтение пошло снова. cert — сертификат TLS; nil — без TLS.
 func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, list lister, h http.Handler, log *slog.Logger) error {
+	// readErrors — неудачные чтения квитанций (esview_read_errors_total).
+	var readErrors atomic.Int64
+	if cfg.MetricsListen != "" {
+		stop, addr, err := startMetrics(cfg.MetricsListen, func() []metrics.Family {
+			var fams []metrics.Family
+			if m, ok := h.(interface{ Metrics() []metrics.Family }); ok {
+				fams = m.Metrics()
+			}
+			return append(fams, metrics.One("esview_read_errors_total", "failed reads of the receipts files or of the database", metrics.Counter, float64(readErrors.Load())))
+		})
+		if err != nil {
+			return fmt.Errorf("metrics_listen: %w", err)
+		}
+		defer stop()
+		log.Info("metrics", "listen", addr)
+	}
 	go func() {
 		var last string
 		poll := func() {
 			err := list.Poll()
+			if err != nil {
+				readErrors.Add(1)
+			}
 			switch {
 			case err != nil && err.Error() != last:
 				log.Warn("reading the receipts", "err", err)
@@ -247,6 +312,18 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, list lister, 
 	return srv.Shutdown(sctx)
 }
 
+// startMetrics — страница /metrics на адресе addr; stop закрывает её, bound —
+// адрес, на котором она слушает.
+func startMetrics(addr string, collect func() []metrics.Family) (stop func(), bound string, err error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, "", err
+	}
+	srv := &http.Server{Handler: metrics.Handler(collect), ReadHeaderTimeout: 10 * time.Second}
+	go srv.Serve(ln)
+	return func() { _ = srv.Close() }, ln.Addr().String(), nil
+}
+
 // loadConfig читает и проверяет настройки.
 func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 	data, err := os.ReadFile(path)
@@ -260,7 +337,7 @@ func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	dir := filepath.Dir(path)
-	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.Log} {
+	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.Log, &c.UsersFile, &c.ViewLog} {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(dir, *p)
 		}
@@ -283,8 +360,20 @@ func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 	if len(c.Receipts) == 0 {
 		errs = append(errs, errors.New("receipts: name the gateway's receipts files"))
 	}
-	if len(c.TokenSHA256) != 64 {
-		errs = append(errs, errors.New("token_sha256: 64 hex characters (esview -new-token prints one)"))
+	switch {
+	case c.UsersFile != "" && c.TokenSHA256 != "":
+		errs = append(errs, errors.New("token_sha256 and users_file: one or the other (with a users file each manager has a personal token)"))
+	case c.UsersFile != "":
+		if c.Service == "" {
+			c.Service = defaultService
+		}
+		if !users.ValidService(c.Service) {
+			errs = append(errs, fmt.Errorf("service %q: 1 to 64 letters, digits and . _ -", c.Service))
+		}
+	case c.Service != "":
+		errs = append(errs, errors.New("service is the name of the page in the users file: it needs users_file"))
+	case len(c.TokenSHA256) != 64:
+		errs = append(errs, errors.New("token_sha256: 64 hex characters (esview -new-token prints one), or users_file for personal tokens"))
 	}
 	entries := c.GatewayKeys
 	switch {
@@ -301,15 +390,28 @@ func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 			errs = append(errs, fmt.Errorf("gateway keys: %w", err))
 		}
 	}
+	if c.MetricsListen != "" {
+		if _, _, err := net.SplitHostPort(c.MetricsListen); err != nil {
+			errs = append(errs, fmt.Errorf("metrics_listen %q: %w", c.MetricsListen, err))
+		}
+	}
+	switch {
+	case c.MaxRequests == 0:
+		c.MaxRequests = defaultMaxRequests
+	case c.MaxRequests < 0 || c.MaxRequests > maxMaxRequests:
+		errs = append(errs, fmt.Errorf("max_requests %d: from 1 to %d, how many API requests the page answers at once", c.MaxRequests, maxMaxRequests))
+	}
 	switch {
 	case c.Postgres == "" && c.KeepDays != 0:
 		errs = append(errs, errors.New("keep_days is for the list in postgres; in memory the list keeps max_entries"))
 	case c.Postgres == "":
-	case c.MaxEntries != 0:
-		errs = append(errs, errors.New("max_entries is for the list in memory; in postgres the list keeps keep_days"))
-	case c.KeepDays < 0:
-		errs = append(errs, errors.New("keep_days: 0 (keep everything) or more"))
 	default:
+		if c.MaxEntries != 0 {
+			errs = append(errs, errors.New("max_entries is for the list in memory; in postgres the list keeps keep_days"))
+		}
+		if c.KeepDays < 1 || c.KeepDays > view.MaxKeepDays {
+			errs = append(errs, fmt.Errorf("keep_days: how many days the database keeps requests, from 1 to %d; the list in postgres is one more copy of everything employees asked, so it needs a term", view.MaxKeepDays))
+		}
 		db, err := pgwire.ParseDSN(c.Postgres)
 		switch {
 		case err != nil:

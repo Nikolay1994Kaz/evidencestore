@@ -194,7 +194,8 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {
 	e.Answered, e.AnswerTime, e.Status, e.Error = true, r.Time, b.Status, b.Error
 	e.Answer, e.AnswerLen = b.Answer, len(b.Answer)
-	e.ToolUses, e.Stop, e.Millis, e.Complete = b.ToolUses, b.Stop, b.Millis, b.Complete
+	e.ToolUses, e.ToolCalls, e.Stop, e.Millis, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.Complete
+	e.AnswerUnparsed, e.AnswerBytes = b.Unparsed, b.Bytes
 	e.TokensIn, e.TokensOut = 0, 0
 	if b.Usage != nil {
 		e.TokensIn, e.TokensOut = b.Usage.In, b.Usage.Out

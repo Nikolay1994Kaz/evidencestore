@@ -134,9 +134,15 @@ func TestRateRefusedUndoReportsALostReceipt(t *testing.T) {
 	if out, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'b'"}`); isErr {
 		t.Fatal(out)
 	}
-	// Голова цепочки — каталог: квитанция не запишется, а файл квитанций
-	// читается, и частота считается.
-	s.cfg.HeadPath = t.TempDir()
+	// Замок цепочки — каталог: квитанция не запишется, а состояние шлюза в
+	// голове и файл квитанций читаются, и частота считается.
+	lock := s.cfg.HeadPath + ".lock"
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	out, isErr := callText(t, s, "undo_apply", `{"action_id":"a-1"}`)
 	// И причина отказа, и совет не повторять — как у execute (P-570).
 	if !isErr || !strings.Contains(out, "undo a-2 is refused (1 actions in the last minute") ||

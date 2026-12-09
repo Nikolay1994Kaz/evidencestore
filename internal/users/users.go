@@ -14,7 +14,17 @@
 //
 // В файле — только кто может войти. Что человеку можно внутри службы (роль
 // базы, таблицы, пределы), решают её настройки: человеку с другими правами —
-// другая служба со своим именем.
+// другая служба со своим именем. Исключение — страница руководителя
+// (esview, шаг 2.3): department — отдел человека, sees — чьи отделы он видит
+// на странице («*» — все); остальные службы их не читают.
+//
+//	{"name": "petrova", "token_sha256": "…", "access": ["view"], "department": "Продажи", "sees": ["Продажи"]}
+//
+// expires — срок токена (шаг 3.4): дата «2027-06-30» — токен подходит до
+// конца этого дня по часам машины службы, время RFC 3339 — до этого мига.
+// Срок вышел — токен не подходит ни в одной службе, человек остаётся в
+// списке, пока его не уберут. Править файл — командами esgate users
+// (edit.go): добавить, выпустить новый токен, убрать, выпустить списком.
 //
 // Файл перечитывается без перезапуска, как сертификат TLS (internal/tlsreload):
 // не чаще раза в Every, при проверке токена. Строку убрали — токен перестаёт
@@ -36,9 +46,12 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Every — как часто файл сверяется со списком в работе: при проверке токена,
@@ -59,7 +72,19 @@ type Entry struct {
 	Name    string
 	Token   [sha256.Size]byte // SHA-256 токена
 	Allowed bool              // в access есть эта служба
+	// Department — отдел человека; "" — без отдела. Sees — чьи отделы он
+	// видит на странице руководителя (AllDepartments — все).
+	Department string
+	Sees       []string
+	// Expires — до какого мига токен подходит; нулевое — без срока.
+	// Expired — срок вышел к мигу проверки (Who, Person): тогда и Allowed
+	// — false.
+	Expires time.Time
+	Expired bool
 }
+
+// AllDepartments — в sees: все отделы и люди без отдела.
+const AllDepartments = "*"
 
 // Options — что List делает, кроме чтения файла.
 type Options struct {
@@ -122,24 +147,67 @@ func Load(path string, opts Options) (*List, error) {
 	} else {
 		opts.Log.Info("users list loaded", "file", path, "service", opts.Service, "people", len(s.people), "allowed", n)
 	}
+	l.sayExpired(s)
 	return l, nil
+}
+
+// sayExpired называет в журнале тех, кому служба доступна, но чей токен уже
+// не подходит: срок вышел (при загрузке и при замене списка).
+func (l *List) sayExpired(s *snapshot) {
+	now := l.opts.Now()
+	var names []string
+	for _, e := range s.people {
+		if e.Allowed && !e.Expires.IsZero() && !now.Before(e.Expires) {
+			names = append(names, e.Name)
+		}
+	}
+	if len(names) > 0 {
+		l.opts.Log.Warn("tokens past their term: these people do not get in until they are given new ones (esgate users renew)", "file", l.path, "service", l.opts.Service, "people", names)
+	}
 }
 
 // Who — чей токен: name == "" — токена нет в списке; allowed — этому
 // человеку можно в эту службу. Сверяются все записи, без раннего выхода:
 // время ответа не говорит, близок ли токен к чьему-то.
+//
+// Срок токена вышел — allowed == false, как у человека без доступа.
 func (l *List) Who(token string) (name string, allowed bool) {
-	l.sweep()
-	if token == "" {
+	e, ok := l.Person(token)
+	if !ok {
 		return "", false
 	}
+	return e.Name, e.Allowed
+}
+
+// Person — человек, чей это токен: ok == false — токена нет в списке.
+// Сверяются все записи, без раннего выхода: время ответа не говорит, близок
+// ли токен к чьему-то. Срок токена вышел — Expired, и Allowed — false.
+func (l *List) Person(token string) (e Entry, ok bool) {
+	l.sweep()
+	if token == "" {
+		return Entry{}, false
+	}
 	sum := sha256.Sum256([]byte(token))
-	for _, e := range l.cur.Load().people {
-		if subtle.ConstantTimeCompare(sum[:], e.Token[:]) == 1 {
-			name, allowed = e.Name, e.Allowed
+	for _, p := range l.cur.Load().people {
+		if subtle.ConstantTimeCompare(sum[:], p.Token[:]) == 1 {
+			e, ok = p, true
 		}
 	}
-	return name, allowed
+	if ok && !e.Expires.IsZero() && !l.opts.Now().Before(e.Expires) {
+		e.Expired, e.Allowed = true, false
+	}
+	e.Sees = slices.Clone(e.Sees)
+	return e, ok
+}
+
+// People — список в работе: все люди, с отделами (копия).
+func (l *List) People() []Entry {
+	l.sweep()
+	people := slices.Clone(l.cur.Load().people)
+	for i := range people {
+		people[i].Sees = slices.Clone(people[i].Sees)
+	}
+	return people
 }
 
 // sweep сверяет файл со списком в работе, если подошёл срок. Сверку ведёт
@@ -170,6 +238,7 @@ func (l *List) sweep() {
 		if allowed(s) == 0 {
 			l.opts.Log.Warn("nobody on the users list may use this service: no one has its name in access", "file", l.path, "service", l.opts.Service)
 		}
+		l.sayExpired(s)
 	case l.lastErr != "":
 		l.lastErr = ""
 		l.opts.Log.Info("users list read again: the list in use did not change", "file", l.path)
@@ -202,11 +271,14 @@ func (l *List) load() (*snapshot, error) {
 	return &snapshot{sum: sha256.Sum256(raw), people: people}, nil
 }
 
-// person — строка файла.
-type person struct {
-	Name   string   `json:"name"`
-	Token  string   `json:"token_sha256"`
-	Access []string `json:"access"`
+// Person — строка файла.
+type Person struct {
+	Name       string   `json:"name"`
+	Token      string   `json:"token_sha256"`
+	Access     []string `json:"access"`
+	Department string   `json:"department,omitempty"`
+	Sees       []string `json:"sees,omitempty"`
+	Expires    string   `json:"expires,omitempty"`
 }
 
 // parse разбирает файл: неизвестное поле, повтор имени или токена, имя
@@ -216,7 +288,7 @@ func parse(raw []byte, service string) ([]Entry, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var f struct {
-		Users []person `json:"users"`
+		Users []Person `json:"users"`
 	}
 	if err := dec.Decode(&f); err != nil {
 		return nil, err
@@ -260,7 +332,23 @@ func parse(raw []byte, service string) ([]Entry, error) {
 				errs = append(errs, fmt.Errorf("%s: access %q: a service name is 1 to 64 letters, digits and . _ -", at, s))
 			}
 		}
+		if p.Department != "" && !ValidDepartment(p.Department) {
+			errs = append(errs, fmt.Errorf("%s: department %q: 1 to 64 letters, digits, spaces and . _ - ( ), without spaces at the ends", at, p.Department))
+		}
+		for _, d := range p.Sees {
+			if d != AllDepartments && !ValidDepartment(d) {
+				errs = append(errs, fmt.Errorf(`%s: sees %q: a department (1 to 64 letters, digits, spaces and . _ - ( )) or "*" for all`, at, d))
+			}
+		}
+		if p.Expires != "" {
+			t, err := ParseExpires(p.Expires)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", at, err))
+			}
+			e.Expires = t
+		}
 		e.Name, e.Allowed = p.Name, slices.Contains(p.Access, service)
+		e.Department, e.Sees = p.Department, slices.Clone(p.Sees)
 		people = append(people, e)
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -310,6 +398,18 @@ func changes(old, cur *snapshot) (in, out []string) {
 	return in, out
 }
 
+// ParseExpires — срок токена из файла: дата «2027-06-30» — токен подходит
+// до конца этого дня по часам машины службы; время RFC 3339 — до этого мига.
+func ParseExpires(s string) (time.Time, error) {
+	if t, err := time.ParseInLocation(time.DateOnly, s, time.Local); err == nil {
+		return t.AddDate(0, 0, 1), nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("expires %q: a date (2027-06-30: the token works to the end of that day) or a time (2027-06-30T18:00:00+05:00)", s)
+}
+
 // ValidName — имя человека: 1–128 знаков из латиницы, цифр и . _ @ -. Оно
 // идёт в квитанции всех служб, в журналы и в имя соединения с базой.
 func ValidName(s string) bool {
@@ -319,6 +419,21 @@ func ValidName(s string) bool {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '@' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidDepartment — имя отдела: 1–64 знака из букв (любого языка), цифр,
+// пробела и . _ - ( ), без пробела по краям. Оно идёт на страницу и в
+// журнал просмотров.
+func ValidDepartment(s string) bool {
+	if s == "" || utf8.RuneCountInString(s) > 64 || strings.TrimSpace(s) != s || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == ' ' || r == '.' || r == '_' || r == '-' || r == '(' || r == ')') {
 			return false
 		}
 	}
