@@ -142,8 +142,8 @@ func (v *ViewLog) Close() error {
 type ViewEvent struct {
 	Time   time.Time  `json:"time"`
 	Viewer string     `json:"viewer"`
-	What   string     `json:"what"`           // request, requests, routes, users
-	Req    string     `json:"req,omitempty"`  // открытый запрос
+	What   string     `json:"what"`           // request, requests, routes, users, action, actions
+	Req    string     `json:"req,omitempty"`  // открытый запрос или действие
 	User   string     `json:"user,omitempty"` // чей он
 	Query  *ViewQuery `json:"query,omitempty"`
 }
@@ -157,6 +157,9 @@ type ViewQuery struct {
 	Text       string `json:"q,omitempty"`
 	Route      string `json:"route,omitempty"`
 	Why        string `json:"why,omitempty"`
+	// Source, Outcome — у отбора действий в базах.
+	Source  string `json:"source,omitempty"`
+	Outcome string `json:"outcome,omitempty"`
 }
 
 // errViewLog — строка журнала просмотров не легла.

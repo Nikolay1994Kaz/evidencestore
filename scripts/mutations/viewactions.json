@@ -1,0 +1,154 @@
+{
+  "packages": [
+    "./internal/view/",
+    "./cmd/esview/"
+  ],
+  "run": "^Test(Actions|ServerShowsActions|ConfigActions|MainServes)",
+  "note": "Вкладка «Действия в базах» (09.12, DECISIONS п. 95): esview читает квитанции серверов esmcp и esundo — сверка подписи и цепочки, намерение и исход в одной строке, откат находит своё действие, отбор по отделам, карточка с целым текстом, настройки источников.",
+  "mutations": [
+    {
+      "name": "W1 квитанция не цела — строка действия цела",
+      "file": "internal/view/actions.go",
+      "old": "\tif !c.intact {\n\t\te.Intact, e.Problem = false, c.problem\n\t}",
+      "new": "\tif !c.intact && false {\n\t\te.Intact, e.Problem = false, c.problem\n\t}"
+    },
+    {
+      "name": "W2 не целая квитанция не идёт в счёт источника",
+      "file": "internal/view/actions.go",
+      "old": "\tif !c.intact {\n\t\ts.notIntact++\n",
+      "new": "\tif false {\n\t\ts.notIntact++\n"
+    },
+    {
+      "name": "W3 файл замка читается как квитанции",
+      "file": "internal/view/actions.go",
+      "old": "\t\t\tif strings.HasSuffix(p, \".lock\") {\n",
+      "new": "\t\t\tif false {\n"
+    },
+    {
+      "name": "W4 исход не отмечен как записанный",
+      "file": "internal/view/actions.go",
+      "old": "e.Settled, e.Outcome, e.Cause, e.Error, e.Ended = true, b.Outcome",
+      "new": "e.Settled, e.Outcome, e.Cause, e.Error, e.Ended = false, b.Outcome"
+    },
+    {
+      "name": "W5 откат не находит своё действие",
+      "file": "internal/view/actions.go",
+      "old": "\t\ta.undoOf[b.Undoes] = e.ID\n",
+      "new": ""
+    },
+    {
+      "name": "W6 чужие действия видны: отбор Only не смотрится",
+      "file": "internal/view/actions.go",
+      "old": "\tcase q.Only != nil && !q.Only[e.Agent],\n",
+      "new": "\tcase false,\n"
+    },
+    {
+      "name": "W7 отбор по исходу не работает",
+      "file": "internal/view/actions.go",
+      "old": "\t\tq.Outcome != \"\" && e.Outcome != q.Outcome,\n",
+      "new": ""
+    },
+    {
+      "name": "W8 отбор по источнику не работает",
+      "file": "internal/view/actions.go",
+      "old": "\t\tq.Source != \"\" && e.Source != q.Source,\n",
+      "new": ""
+    },
+    {
+      "name": "W9 поиск не смотрит текст действия",
+      "file": "internal/view/actions.go",
+      "old": "[]string{e.Reason, e.What, e.Error, e.Tool, e.ID, e.XID, e.Agent}",
+      "new": "[]string{e.Reason, e.Error, e.Tool, e.ID, e.XID, e.Agent}"
+    },
+    {
+      "name": "W10 страница после неизвестного действия — весь список",
+      "file": "internal/view/actions.go",
+      "old": "\t\t} else {\n\t\t\tsorted = nil\n\t\t}",
+      "new": "\t\t}"
+    },
+    {
+      "name": "W11 список — в порядке чтения, а не по времени действия",
+      "file": "internal/view/actions.go",
+      "old": "\t\t\treturn sorted[i].Time.After(sorted[j].Time)\n",
+      "new": "\t\t\treturn false\n"
+    },
+    {
+      "name": "W12 изменений 1С в строке — сколько угодно",
+      "file": "internal/view/actions.go",
+      "old": "\tif n := len(b.Changes); n > maxActionChanges {",
+      "new": "\tif n := len(b.Changes); n > maxActionChanges+1000 {"
+    },
+    {
+      "name": "W13 карточка не читает текст из файла",
+      "file": "internal/view/actions.go",
+      "old": "\t\tif _, text := b.what(); text != \"\" {\n\t\t\td.Full = text\n\t\t}",
+      "new": "\t\tif _, text := b.what(); text != \"\" && false {\n\t\t\td.Full = text\n\t\t}"
+    },
+    {
+      "name": "W14 список держит действий сколько угодно",
+      "file": "internal/view/actions.go",
+      "old": "\tif extra := len(a.entries) - a.cfg.MaxEntries; extra > 0 {",
+      "new": "\tif extra := len(a.entries) - a.cfg.MaxEntries; extra > 1<<30 {"
+    },
+    {
+      "name": "W15 источник без ключа принят",
+      "file": "internal/view/actions.go",
+      "old": "\t\tcase s.Keys == nil:\n",
+      "new": "\t\tcase false:\n"
+    },
+    {
+      "name": "W16 повёрнутый файл читается второй раз",
+      "file": "internal/view/actions.go",
+      "old": "\tfs := match(s.files, id, head)\n",
+      "new": "\tvar fs *fileState\n\t_, _ = id, head\n"
+    },
+    {
+      "name": "W17 карточка чужого действия открывается",
+      "file": "internal/view/server.go",
+      "old": "\tif !ok || !v.sees(agent) {\n\t\ts.fail(w, http.StatusNotFound, \"no such action among those read\")",
+      "new": "\tif !ok {\n\t\ts.fail(w, http.StatusNotFound, \"no such action among those read\")"
+    },
+    {
+      "name": "W18 список действий — мимо отделов",
+      "file": "internal/view/server.go",
+      "old": "\tq.Only = viewer.scope(dept, s.people())\n\tquery := viewQuery(r)",
+      "new": "\tquery := viewQuery(r)"
+    },
+    {
+      "name": "W19 просмотр карточки действия не пишется",
+      "file": "internal/view/server.go",
+      "old": "\tif !s.viewed(w, ViewEvent{Viewer: v.name, What: \"action\", Req: id, User: agent}, false) {\n\t\treturn\n\t}\n",
+      "new": ""
+    },
+    {
+      "name": "W20 /api/me не говорит о действиях",
+      "file": "internal/view/server.go",
+      "old": "\"actions\": s.acts != nil}",
+      "new": "\"actions\": false}"
+    },
+    {
+      "name": "W21 esview не читает квитанции серверов",
+      "file": "cmd/esview/main.go",
+      "old": "func (w withActions) Poll() error { return errors.Join(w.lister.Poll(), w.acts.Poll()) }",
+      "new": "func (w withActions) Poll() error { return w.lister.Poll() }"
+    },
+    {
+      "name": "W22 источник действий без ключа принят настройками",
+      "file": "cmd/esview/main.go",
+      "old": "\t\tcase len(own) == 0:\n\t\t\terrs = append(errs, fmt.Errorf(\"%s: gateway_key: the server's public key",
+      "new": "\t\tcase len(own) == 0 && false:\n\t\t\terrs = append(errs, fmt.Errorf(\"%s: gateway_key: the server's public key"
+    },
+    {
+      "name": "W23 имя источника дважды принято настройками",
+      "file": "cmd/esview/main.go",
+      "old": "\t\tcase seen[name]:\n\t\t\terrs = append(errs, fmt.Errorf(\"%s: name %q twice\", at, name))",
+      "new": "\t\tcase false:\n\t\t\terrs = append(errs, fmt.Errorf(\"%s: name %q twice\", at, name))"
+    },
+    {
+      "name": "W24 операции 1С в списке — сырой JSON",
+      "file": "internal/view/actions.go",
+      "old": "\t\tif kind == \"ops\" {\n",
+      "new": "\t\tif kind == \"ops\" && false {\n"
+    }
+  ]
+}

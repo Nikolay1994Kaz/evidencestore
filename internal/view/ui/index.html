@@ -29,6 +29,10 @@
     <ul id="users"></ul>
   </aside>
   <section class="list">
+    <nav id="tabs" class="tabs" hidden>
+      <button type="button" id="tab-requests" aria-pressed="true">Запросы к моделям</button>
+      <button type="button" id="tab-actions" aria-pressed="false">Действия в базах <span id="n-actions" class="n"></span></button>
+    </nav>
     <div id="routes" class="routes">
       <button type="button" id="r-cloud" class="rcard cloud" aria-pressed="false">
         <span class="rlabel">В облако</span><span class="rnum" id="n-cloud">0</span><span class="rnote">закрытые модели</span>
@@ -47,11 +51,21 @@
       <button type="button" id="reset">Сбросить</button>
     </form>
     <div id="who" class="who"></div>
-    <table>
+    <table id="requests">
       <thead><tr><th>Время</th><th>Сотрудник</th><th>Куда ушёл</th><th>Вопрос</th><th>Ответ</th><th>Исход</th></tr></thead>
       <tbody id="rows"></tbody>
     </table>
     <button id="more" type="button" hidden>Показать ещё</button>
+    <div id="actions" hidden>
+      <div id="a-chips" class="achips"></div>
+      <div id="a-who" class="who"></div>
+      <table class="atable">
+        <thead><tr><th>Время</th><th>Кто</th><th>Где</th><th>Что сделано</th><th>Затронуто</th><th>Исход</th></tr></thead>
+        <tbody id="a-rows"></tbody>
+      </table>
+      <p id="a-empty" class="aempty" hidden></p>
+      <button id="a-more" type="button" hidden>Показать ещё</button>
+    </div>
   </section>
 </main>
 <div id="detail" class="detail" hidden>

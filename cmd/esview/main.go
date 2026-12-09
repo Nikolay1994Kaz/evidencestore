@@ -23,9 +23,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
@@ -97,8 +100,22 @@ type Config struct {
 	// обязателен с Postgres: база — ещё одна копия всего, что спрашивали
 	// сотрудники, и срок у неё должен быть (шаг 2.4).
 	KeepDays int `json:"keep_days"`
+	// Actions — действия агентов в базах для вкладки страницы: серверы esmcp
+	// (PostgreSQL, 1С) и esundo, чьи квитанции esview читает с этой машины.
+	// Список действий — всегда в памяти (и с Postgres).
+	Actions []ActionsSource `json:"actions"`
 
-	db pgwire.Config
+	db      pgwire.Config
+	actions []view.ActionSource
+}
+
+// ActionsSource — один сервер действий: имя на странице, файлы его квитанций
+// (или маски) и его открытый ключ (esmcp -pubkey) — или ключи со сроками.
+type ActionsSource struct {
+	Name        string             `json:"name"`
+	Receipts    []string           `json:"receipts"`
+	GatewayKey  string             `json:"gateway_key"`
+	GatewayKeys []gateway.KeyEntry `json:"gateway_keys"`
 }
 
 func main() {
@@ -184,7 +201,14 @@ func main() {
 		fail(err)
 	}
 	defer views.Close()
-	srv, err := view.NewServerWith(list, view.ServerConfig{TokenSHA256: cfg.TokenSHA256, Users: people, Views: views, Log: log, MaxRequests: cfg.MaxRequests})
+	var acts *view.Actions
+	if len(cfg.actions) > 0 {
+		if acts, err = view.NewActions(view.ActionsConfig{Sources: cfg.actions}); err != nil {
+			fail(err)
+		}
+		list = withActions{list, acts}
+	}
+	srv, err := view.NewServerWith(list, view.ServerConfig{TokenSHA256: cfg.TokenSHA256, Users: people, Views: views, Log: log, MaxRequests: cfg.MaxRequests, Actions: acts})
 	if err != nil {
 		fail(err)
 	}
@@ -226,6 +250,15 @@ type lister interface {
 	view.Source
 	Poll() error
 }
+
+// withActions — список запросов и действия в базах: читаются вместе. Ошибка
+// одного другому не мешает.
+type withActions struct {
+	lister
+	acts *view.Actions
+}
+
+func (w withActions) Poll() error { return errors.Join(w.lister.Poll(), w.acts.Poll()) }
 
 // serve отдаёт страницу и API, пока ctx жив, и читает квитанции: сразу всё
 // (страница открывается и до конца первого чтения, сводка показывает, сколько
@@ -269,6 +302,11 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, list lister, 
 		poll()
 		if st, err := list.Summary(); err == nil {
 			log.Info("receipts read", "store", st.Store, "files", len(st.Files), "receipts", st.Receipts, "requests", st.Requests, "not_intact", st.NotIntact, "took", time.Since(start).Round(time.Millisecond))
+		}
+		if w, ok := list.(withActions); ok {
+			for _, s := range w.acts.Status().Sources {
+				log.Info("actions read", "source", s.Name, "files", len(s.Files), "receipts", s.Receipts, "actions", s.Actions, "not_intact", s.NotIntact)
+			}
 		}
 		t := time.NewTicker(2 * time.Second)
 		defer t.Stop()
@@ -423,6 +461,47 @@ func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 			db.SSLRootCert = filepath.Join(dir, db.SSLRootCert)
 		}
 		c.db = db
+	}
+	seen := map[string]bool{}
+	for i, a := range c.Actions {
+		at := fmt.Sprintf("actions[%d]", i)
+		name := strings.TrimSpace(a.Name)
+		switch {
+		case name == "" || name != a.Name || utf8.RuneCountInString(name) > 64 || strings.ContainsFunc(name, unicode.IsControl):
+			errs = append(errs, fmt.Errorf("%s: name %q: how the page calls this server, 1 to 64 characters, such as \"Склад (PostgreSQL)\"", at, a.Name))
+			continue
+		case seen[name]:
+			errs = append(errs, fmt.Errorf("%s: name %q twice", at, name))
+			continue
+		}
+		seen[name] = true
+		at += " (" + name + ")"
+		if len(a.Receipts) == 0 {
+			errs = append(errs, fmt.Errorf("%s: receipts: name the receipts files of the server (\"receipts\" of its esmcp settings)", at))
+		}
+		src := view.ActionSource{Name: name}
+		for _, p := range a.Receipts {
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(dir, p)
+			}
+			src.Files = append(src.Files, p)
+		}
+		own := a.GatewayKeys
+		switch {
+		case a.GatewayKey != "" && len(own) > 0:
+			errs = append(errs, fmt.Errorf("%s: gateway_key and gateway_keys: one or the other", at))
+			continue
+		case a.GatewayKey != "":
+			own = []gateway.KeyEntry{{Key: a.GatewayKey}}
+		case len(own) == 0:
+			errs = append(errs, fmt.Errorf("%s: gateway_key: the server's public key (esmcp -pubkey), to check its receipts", at))
+			continue
+		}
+		if src.Keys, err = gateway.ParseKeySet(own); err != nil {
+			errs = append(errs, fmt.Errorf("%s: gateway keys: %w", at, err))
+			continue
+		}
+		c.actions = append(c.actions, src)
 	}
 	if len(errs) > 0 {
 		return nil, nil, fmt.Errorf("%s: %w", path, errors.Join(errs...))
