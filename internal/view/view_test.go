@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -351,6 +352,27 @@ func TestPageKeepsToItsCSP(t *testing.T) {
 		if strings.Contains(string(js), bad) {
 			t.Errorf("app.js: %s", bad)
 		}
+	}
+}
+
+// Каждый файл, на который ссылается страница, лежит рядом с ней: значка не
+// было, и браузер на каждой загрузке получал 404 в журнал службы (P-693).
+func TestPageFilesAreThere(t *testing.T) {
+	html, err := ui.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := regexp.MustCompile(`(?:href|src)="([^"]+)"`).FindAllStringSubmatch(string(html), -1)
+	if len(refs) < 3 {
+		t.Fatalf("index.html names %d files, want the icon, the styles and the script", len(refs))
+	}
+	for _, m := range refs {
+		if raw, err := ui.ReadFile("ui/" + m[1]); err != nil || len(raw) == 0 {
+			t.Errorf("index.html names %s: %v", m[1], err)
+		}
+	}
+	if !strings.Contains(string(html), `rel="icon" href="favicon.svg"`) {
+		t.Error("index.html: no icon")
 	}
 }
 

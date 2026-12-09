@@ -19,6 +19,13 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
+// notHung — вызов, который вернулся за это время, не висел: slowDB сама
+// отпускает запрос через 10 с, а без исправлений вызовы ждали обрыва TCP
+// (минуты). Было 3 с, и на загруженной машине сборки Windows тест падал, хотя
+// соединение сервер закрыл вовремя: 09.12 пакет шёл 96 с вместо 27 с, вызов
+// с записью двух квитанций на диск — 5,3 с (P-695).
+const notHung = 8 * time.Second
+
 // slowDB — база, в которой запрос со словом slow висит, пока его не отменят
 // (Cancel) или не закроют соединение (Close).
 type slowDB struct {
@@ -142,7 +149,7 @@ func TestStatementTimeoutCancelsAndDropsTheConnection(t *testing.T) {
 	if !strings.Contains(text, "Do not retry it in a loop: if it needs more time, ask a person to raise the limit") {
 		t.Fatalf("no advice: %s", text)
 	}
-	if took := time.Since(start); took > 3*time.Second {
+	if took := time.Since(start); took > notHung {
 		t.Fatalf("the timeout took %v", took)
 	}
 	if cancels, closes := db.counts(); cancels != 1 || closes != 1 {
@@ -201,7 +208,7 @@ func TestStatementTimeoutWhenTheDatabaseIsFrozen(t *testing.T) {
 	if !isErr || !strings.Contains(text, "ran longer than 30ms and was cancelled") {
 		t.Fatalf("%v %s", isErr, text)
 	}
-	if took := time.Since(start); took < 70*time.Millisecond || took > 3*time.Second {
+	if took := time.Since(start); took < 70*time.Millisecond || took > notHung {
 		t.Fatalf("the call returned after %v: the cancel was sent at 30ms and the connection is closed 40ms later", took)
 	}
 	if cancels, closes := db.counts(); cancels != 1 || closes < 1 {
@@ -228,7 +235,7 @@ func TestCommitThatIsNeverAnsweredIsUnknown(t *testing.T) {
 		!strings.Contains(text, "Do not repeat it") || strings.Contains(text, "rolled back") {
 		t.Fatalf("%v %s", isErr, text)
 	}
-	if took := time.Since(start); took > 3*time.Second {
+	if took := time.Since(start); took > notHung {
 		t.Fatalf("the call hung on COMMIT for %v", took)
 	}
 	if cancels, closes := db.counts(); cancels != 0 || closes < 1 {
@@ -264,7 +271,7 @@ func TestOwnQueryThatIsNeverAnsweredFailsTheAction(t *testing.T) {
 	if !isErr || !strings.Contains(text, "action a-1 failed and was rolled back") || !strings.Contains(text, "the database did not answer within 40ms") {
 		t.Fatalf("%v %s", isErr, text)
 	}
-	if took := time.Since(start); took > 3*time.Second {
+	if took := time.Since(start); took > notHung {
 		t.Fatalf("the call hung for %v", took)
 	}
 	if _, closes := db.counts(); closes < 1 {
@@ -288,7 +295,7 @@ func TestRoleCheckThatIsNeverAnswered(t *testing.T) {
 	if !isErr || !strings.Contains(text, "the database is unreachable: the database did not answer within 40ms") {
 		t.Fatalf("%v %s", isErr, text)
 	}
-	if took := time.Since(start); took > 3*time.Second {
+	if took := time.Since(start); took > notHung {
 		t.Fatalf("the call hung for %v", took)
 	}
 	if _, closes := db.counts(); closes != 1 {
@@ -420,7 +427,7 @@ func TestCommitOfAnUndoThatIsNeverAnsweredIsUnknown(t *testing.T) {
 	if !isErr || !strings.Contains(out, "the undo may have been committed") || !strings.Contains(out, "Do not repeat it") {
 		t.Fatalf("%v %s", isErr, out)
 	}
-	if took := time.Since(start); took > 3*time.Second {
+	if took := time.Since(start); took > notHung {
 		t.Fatalf("the undo hung on COMMIT for %v", took)
 	}
 	got := receipts(t, path)

@@ -113,7 +113,15 @@ function Issue([string] $cn, [string] $eku, [string] $out, [bool] $server) {
     [IO.File]::WriteAllText("$out.crt", $cert.ExportCertificatePem() + "`n")
     [IO.File]::WriteAllText("$out.key", $k.ExportPkcs8PrivateKeyPem() + "`n")
 }
-Issue "localhost" "1.3.6.1.5.5.7.3.1" (Join-Path $work "server") $true
+# Сертификат сервера — как его сделает офис без своего УЦ: esgate cert
+# (P-694). Его центр — не тот, что у сборщика: клиентской машине отдают
+# office-ca.crt, и шлюзу она должна поверить по нему одному.
+$office = Join-Path $work "office"
+& (Join-Path $Bin "esgate.exe") cert -name localhost -name 127.0.0.1 -dir $office | Out-Host
+Check ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $office "gate.key")) -and @(Get-ChildItem $office).Count -eq 3) "esgate cert makes the server's certificate and its CA, and keeps no CA key"
+Copy-Item (Join-Path $office "gate.crt") (Join-Path $work "server.crt")
+Copy-Item (Join-Path $office "gate.key") (Join-Path $work "server.key")
+$officeCA = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Join-Path $office "office-ca.crt"))
 
 # Набор сборщика, как его выдаёт add-collector: каталог NAME в .tgz. Хранилище
 # — порт 9 этой машины, где никто не слушает.
@@ -197,10 +205,10 @@ try {
     $null = New-Item -ItemType Directory (Join-Path $home2 ".codex")
     $codex = Join-Path $home2 ".codex\config.toml"
     [IO.File]::WriteAllText($codex, "# мой файл`nmodel = `"gpt-5`"`nmodel_provider = `"openai`"`n`n[profiles.fast]`nmodel_provider = `"openai`"`n`n[model_providers.esgate]`nbase_url = `"https://old.example`"`n", [Text.UTF8Encoding]::new($false))
-    $r = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-CaCert", (Join-Path $work "ca.crt"), "-UserHome", $home2)
+    $r = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-CaCert", (Join-Path $office "office-ca.crt"), "-UserHome", $home2)
     Check ($r.Code -eq 0) "setup-client.ps1 under Windows PowerShell 5.1 exits with 0"
     Check ($r.Text -match 'the gateway answers: ok') "the client machine reaches the gateway over TLS with the CA it was given"
-    $root1 = @(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Thumbprint -eq $ca.Thumbprint })
+    $root1 = @(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Thumbprint -eq $officeCA.Thumbprint })
     Check ($root1.Count -eq 1 -and $root1[0].FriendlyName -eq "evidencestore gateway CA") "the CA is among the machine's trusted roots, under the script's name"
     $cc = [IO.File]::ReadAllText($ccFile) | ConvertFrom-Json
     Check ($cc.env.ANTHROPIC_BASE_URL -eq "https://localhost:8443/anthropic" -and $cc.env.ANTHROPIC_CUSTOM_HEADERS -eq "x-es-token: $ivanov" -and
@@ -292,7 +300,7 @@ try {
     Check ((Test-Path $users) -and (Test-Path (Join-Path $data "esgate\keys\gate.key"))) "the data stays"
     $r = Script "powershell.exe" $client @("-Remove", "-UserHome", $home2)
     Check ($r.Code -eq 0 -and -not (Test-Path $ccFile) -and -not [Environment]::GetEnvironmentVariable("ES_TOKEN", "Machine")) "setup-client.ps1 -Remove takes the settings and the token away"
-    Check (@(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Thumbprint -eq $ca.Thumbprint }).Count -eq 0) "and the CA it added"
+    Check (@(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Thumbprint -eq $officeCA.Thumbprint }).Count -eq 0) "and the CA it added"
     $toml = [IO.File]::ReadAllText($codex)
     Check ($toml -notmatch 'esgate' -and $toml.Contains("[profiles.fast]") -and $toml.Contains("# мой файл")) "config.toml keeps everything but the provider"
 

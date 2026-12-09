@@ -5,8 +5,8 @@
     "./internal/llmgate/",
     "./internal/mcpserver/"
   ],
-  "run": "^Test(TokensHaveATerm|FileEditing|ExpiredTokenIsRefused|HTTPUsersFromTheList|UsersAddRenewRevoke|UsersRenewAfterTheTerm|UsersIssueFromCSV|UsersCommandErrors|TokenNamesTheSender)$",
-  "note": "Шаг 3.4 (08.12, DECISIONS п. 86): esgate users add/renew/revoke/issue/list — токен один раз в stdout, в файле — хэш, список проверяется перед записью, .bak, запись на место; срок токена expires — дата до конца дня, время до мига, вышел — не входит ни в одну службу.",
+  "run": "^Test(TokensHaveATerm|FileEditing|ExpiredTokenIsRefused|HTTPUsersFromTheList|UsersAddRenewRevoke|UsersRenewAfterTheTerm|UsersIssueFromCSV|UsersIssueFromExcelCSV|UsersSeesADepartmentWithASpace|UsersCommandErrors|TokenNamesTheSender)$",
+  "note": "Шаг 3.4 (08.12, DECISIONS п. 86): esgate users add/renew/revoke/issue/list — токен один раз в stdout, в файле — хэш, список проверяется перед записью, .bak, запись на место; срок токена expires — дата до конца дня, время до мига, вышел — не входит ни в одну службу. С 09.12 (п. 94): файл людей, как его сохраняет Excel (U24–U33), отдел с пробелом в sees (U34).",
   "mutations": [
     {
       "name": "U1 срок токена не проверяется",
@@ -113,8 +113,8 @@
     {
       "name": "U19 issue: незнакомый столбец",
       "file": "cmd/esgate/users.go",
-      "old": "\t\tdefault:\n\t\t\treturn fmt.Errorf(\"issue: %s: column %q: the columns are",
-      "new": "\t\tdefault:\n\t\t\tcontinue\n\t\t\treturn fmt.Errorf(\"issue: %s: column %q: the columns are"
+      "old": "\t\tif !ok {\n\t\t\treturn fmt.Errorf(\"issue: %s: column %q: the columns are",
+      "new": "\t\tif !ok && h == \"\" {\n\t\t\treturn fmt.Errorf(\"issue: %s: column %q: the columns are"
     },
     {
       "name": "U20 90d — от завтра",
@@ -139,6 +139,90 @@
       "file": "internal/llmgate/llmgate.go",
       "old": "\tcase p.Expired:\n\t\tg.log.Warn(\"a request with a token past its term is refused\"",
       "new": "\tcase p.Expired && false:\n\t\tg.log.Warn(\"a request with a token past its term is refused\""
+    },
+    {
+      "name": "U24 точка с запятой в заголовке — не разделитель",
+      "file": "cmd/esgate/peoplecsv.go",
+      "old": "\tcase strings.Contains(head, \";\"):\n\t\tcomma = ';'\n",
+      "new": "\tcase false:\n\t\tcomma = ';'\n"
+    },
+    {
+      "name": "U25 табуляция в заголовке — не разделитель",
+      "file": "cmd/esgate/peoplecsv.go",
+      "old": "\tcase strings.Contains(head, \"\\t\"):\n",
+      "new": "\tcase false:\n"
+    },
+    {
+      "name": "U26 файл не в UTF-8 не читается как Windows-1251",
+      "file": "cmd/esgate/peoplecsv.go",
+      "old": "\tif utf8.Valid(raw) {\n",
+      "new": "\tif utf8.Valid(raw) || len(raw) > 0 {\n"
+    },
+    {
+      "name": "U27 буквы Windows-1251 сдвинуты",
+      "file": "cmd/esgate/peoplecsv.go",
+      "old": "sb.WriteRune(0x0410 + rune(c-0xC0))",
+      "new": "sb.WriteRune(0x0411 + rune(c-0xC0))"
+    },
+    {
+      "name": "U28 метка UTF-16 не читается",
+      "file": "cmd/esgate/peoplecsv.go",
+      "old": "\tcase bytes.HasPrefix(raw, []byte{0xFF, 0xFE}):\n",
+      "new": "\tcase false:\n"
+    },
+    {
+      "name": "U29 файл с нулевыми байтами читается как текст",
+      "file": "cmd/esgate/peoplecsv.go",
+      "old": "\tif bytes.IndexByte(raw, 0) >= 0 {\n",
+      "new": "\tif false {\n"
+    },
+    {
+      "name": "U30 строка из одних разделителей — человек",
+      "file": "cmd/esgate/peoplecsv.go",
+      "old": "\t\tif strings.TrimSpace(strings.Join(row, \"\")) == \"\" {\n",
+      "new": "\t\tif false {\n"
+    },
+    {
+      "name": "U31 русское имя столбца не принято",
+      "file": "cmd/esgate/peoplecsv.go",
+      "old": "\tcase \"имя\", \"логин\":\n\t\treturn \"name\", true\n",
+      "new": "\tcase \"имя\":\n\t\treturn \"name\", true\n"
+    },
+    {
+      "name": "U32 ответ с токенами — всегда через запятую",
+      "file": "cmd/esgate/users.go",
+      "old": "\tw.Comma = sheet.comma\n",
+      "new": ""
+    },
+    {
+      "name": "U33 имя не проверено по строке файла",
+      "file": "cmd/esgate/users.go",
+      "old": "\t\tif !users.ValidName(name) {\n",
+      "new": "\t\tif false {\n"
+    },
+    {
+      "name": "U34 пробел делит отделы в sees (P-692)",
+      "file": "cmd/esgate/users.go",
+      "old": "func(r rune) bool { return r == ',' || r == ';' }) {\n\t\tif d = strings.TrimSpace(d); d != \"\" {",
+      "new": "func(r rune) bool { return r == ',' || r == ';' || r == ' ' }) {\n\t\tif d = strings.TrimSpace(d); d != \"\" {"
+    },
+    {
+      "name": "U35 Ё Windows-1251 — не та буква",
+      "file": "cmd/esgate/peoplecsv.go",
+      "old": "0x0401, 0x00A9",
+      "new": "0x0451, 0x00A9"
+    },
+    {
+      "name": "U36 UTF-16 с нечётным числом байтов принят",
+      "file": "cmd/esgate/peoplecsv.go",
+      "old": "\tif len(raw)%2 != 0 {\n",
+      "new": "\tif false {\n"
+    },
+    {
+      "name": "U37 подсказка о Windows-1251 не дана",
+      "file": "cmd/esgate/users.go",
+      "old": "\t\t\tif sheet.codec == \"Windows-1251\" {\n",
+      "new": "\t\t\tif false {\n"
     }
   ]
 }

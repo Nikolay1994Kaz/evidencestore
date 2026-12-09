@@ -366,6 +366,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "users" {
 		os.Exit(usersCmd(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, time.Now))
 	}
+	// esgate cert … — сертификат сервера для офиса без своего УЦ (cert.go).
+	if len(os.Args) > 1 && os.Args[1] == "cert" {
+		os.Exit(certCmd(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	path := flag.String("config", "gate.json", "gateway config")
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
 	showPub := flag.Bool("pubkey", false, "print the gateway's public key (64 hex) and exit: it goes to gateway_key of the store's source")
