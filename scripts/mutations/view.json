@@ -322,6 +322,18 @@
    "file": "internal/view/server.go",
    "old": "var reasonWord = regexp.MustCompile(`^[a-z]{1,32}$`)",
    "new": "var reasonWord = regexp.MustCompile(`.*`)"
+  },
+  {
+   "name": "V54 поиск не смотрит вызовы инструментов (P-690)",
+   "file": "internal/view/index.go",
+   "old": " && !e.called(text):\n",
+   "new": ":\n"
+  },
+  {
+   "name": "V55 поиск смотрит имя инструмента, а не аргументы (P-690)",
+   "file": "internal/view/index.go",
+   "old": "strings.Contains(strings.ToLower(c.Name), text) || strings.Contains(strings.ToLower(c.Args), text)",
+   "new": "strings.Contains(strings.ToLower(c.Name), text)"
   }
  ]
 }

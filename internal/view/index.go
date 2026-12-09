@@ -457,8 +457,9 @@ type Query struct {
 	User string
 	From time.Time
 	To   time.Time
-	// Text — в памяти: подстрока текста человека или ответа без учёта
-	// регистра; в Postgres — слова с русской морфологией (PG.ListRequests).
+	// Text — в памяти: подстрока текста человека, ответа или вызова
+	// инструмента (имя, начало аргументов) без учёта регистра; в Postgres —
+	// слова вопроса и ответа с русской морфологией (PG.ListRequests).
 	Text   string
 	Before string // req: запросы раньше этого (страницы)
 	Limit  int
@@ -492,7 +493,7 @@ func (e *Entry) matches(q Query, text string, route bool) bool {
 		q.User != "" && e.User != q.User,
 		!q.From.IsZero() && e.Time.Before(q.From),
 		!q.To.IsZero() && !e.Time.Before(q.To),
-		text != "" && !strings.Contains(strings.ToLower(e.Text), text) && !strings.Contains(strings.ToLower(e.Answer), text):
+		text != "" && !strings.Contains(strings.ToLower(e.Text), text) && !strings.Contains(strings.ToLower(e.Answer), text) && !e.called(text):
 		return false
 	}
 	if !route {
@@ -502,6 +503,26 @@ func (e *Entry) matches(q Query, text string, route bool) bool {
 		return false
 	}
 	return q.Why == "" || slices.Contains(e.reasons(), q.Why)
+}
+
+// called — text (в нижнем регистре) есть в том, что модель попросила у
+// инструментов: в имени инструмента или в аргументах вызова, как они лежат в
+// списке (начало, previewLen на все вызовы запроса). Руководитель ищет
+// команду — «git push», «rm -rf», имя файла, — а не слова вопроса: до 09.12
+// поиск смотрел только вопрос и ответ, и команда, показанная в строке списка,
+// им не находилась (P-690).
+func (e *Entry) called(text string) bool {
+	for _, c := range e.ToolCalls {
+		if strings.Contains(strings.ToLower(c.Name), text) || strings.Contains(strings.ToLower(c.Args), text) {
+			return true
+		}
+	}
+	for _, name := range e.ToolUses { // квитанции до 08.12: одни имена
+		if strings.Contains(strings.ToLower(name), text) {
+			return true
+		}
+	}
+	return false
 }
 
 // Requests — запросы по отбору, новые первыми.

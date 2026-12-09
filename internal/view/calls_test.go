@@ -116,3 +116,42 @@ func TestPGToolCallsAndUnparsedAnswers(t *testing.T) {
 	poll(t, p)
 	checkCalls(t, p.ListRequests, p.Open, req, bad)
 }
+
+// P-690: поиск находит запрос по команде, которую модель попросила выполнить,
+// по файлу, с которым работал инструмент, и по имени инструмента — не только
+// по словам вопроса и ответа.
+func TestIndexSearchFindsToolCalls(t *testing.T) {
+	g := newGate(t)
+	g.ask("ivanov", "как переименовать ветку", "git branch -m новое-имя")
+	push := g.askWithCalls("kim", "отправь изменения", []map[string]any{
+		{"name": "Bash", "args": `{"command":"git push --force origin main","description":"Отправка"}`},
+	})
+	read := g.askWithCalls("petrov", "какой там хост", []map[string]any{
+		{"name": "Read", "args": `{"file_path":"C:/work/shop/config/database.yml"}`},
+	})
+	ix := g.index()
+	if err := ix.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		q     string
+		first string // самый новый из найденных
+		n     int
+	}{
+		{"git push --force", push, 1},
+		{"GIT PUSH", push, 1},
+		{"database.yml", read, 1},
+		{"bash", push, 1},
+		{"git", push, 2}, // и ответ первого запроса
+		{"docker", "", 0},
+	} {
+		got := ix.Requests(Query{Text: c.q})
+		if len(got) != c.n || c.n > 0 && got[0].Req != c.first {
+			t.Errorf("%q: found %d requests %+v, want %d with %s first", c.q, len(got), got, c.n, c.first)
+		}
+	}
+	// Отбор по сотруднику и поиск по команде — вместе.
+	if got := ix.Requests(Query{Text: "git push", User: "ivanov"}); len(got) != 0 {
+		t.Errorf("a command of another person is found: %+v", got)
+	}
+}
