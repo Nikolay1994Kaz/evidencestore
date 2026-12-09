@@ -155,7 +155,9 @@ func TestConfigActions(t *testing.T) {
 			t.Errorf("%s: %v, want an error naming %q", name, err, c.err)
 		}
 	}
-	p := writeConfig(t, `{`+base+`,"actions":[`+src("Склад (PostgreSQL)", files+key)+`,`+src("1С Торговля", `,"receipts":["/var/lib/esmcp-1c/receipts.jsonl*"],"gateway_keys":["`+testKey+`"]`)+`]}`)
+	// Полный путь — этой системы: «/var/lib/…» под Windows не полный.
+	abs := filepath.Join(t.TempDir(), "esmcp-1c", "receipts.jsonl*")
+	p := writeConfig(t, `{`+base+`,"actions":[`+src("Склад (PostgreSQL)", files+key)+`,`+src("1С Торговля", `,"receipts":[`+strconv.Quote(abs)+`],"gateway_keys":["`+testKey+`"]`)+`]}`)
 	cfg, _, err := loadConfig(p)
 	if err != nil || len(cfg.actions) != 2 {
 		t.Fatalf("a good config: %v, %+v", err, cfg)
@@ -163,7 +165,7 @@ func TestConfigActions(t *testing.T) {
 	if a := cfg.actions[0]; a.Name != "Склад (PostgreSQL)" || a.Files[0] != filepath.Join(filepath.Dir(filepath.Dir(p)), "esmcp", "receipts.jsonl") || a.Keys == nil || a.Keys.Len() != 1 {
 		t.Errorf("the first source: %+v", a)
 	}
-	if a := cfg.actions[1]; a.Name != "1С Торговля" || a.Files[0] != "/var/lib/esmcp-1c/receipts.jsonl*" || a.Keys == nil {
+	if a := cfg.actions[1]; a.Name != "1С Торговля" || a.Files[0] != abs || a.Keys == nil {
 		t.Errorf("the second source: %+v", a)
 	}
 	if cfg, _, err := loadConfig(writeConfig(t, `{`+base+`}`)); err != nil || len(cfg.actions) != 0 {
