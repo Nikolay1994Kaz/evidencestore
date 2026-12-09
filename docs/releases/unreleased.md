@@ -1,0 +1,47 @@
+# On master since v0.8.0
+
+[← README](../../README.md)
+
+What the code on master has and the binaries of v0.8.0 do not. It comes with the next release; until then, build it from master ([Install](../../README.md#install)). The rest of the documentation describes master.
+
+## The office server
+
+- **On Windows in one run.** `install-server.ps1` installs the gateway, the manager's page and the collector of the receipts as services under their own accounts; `setup-client.ps1` points Claude Code and Codex on an employee's machine at the gateway ([In one run](../llm-gateway.md#in-one-run), [On the developers' machines](../llm-gateway.md#on-the-developers-machines)).
+- **A certificate without a CA of your own: `esgate cert`.** It makes the server's certificate and the CA that issued it, and keeps no CA key ([In one run](../llm-gateway.md#in-one-run)).
+- **The users file by commands: `esgate users add`, `renew`, `revoke`, `issue`, `list`.** A token is printed once and the file keeps its hash; a token can have a term. `issue` takes the people as a CSV, also as Excel saves it: `;` or tabs between columns, Windows-1251 or UTF-16, Russian column names ([Who sent it](../llm-gateway.md#who-sent-it-personal-tokens)).
+- **A gateway on the network needs a users file**: without one it listens on a loopback address only.
+- **Limits on requests at once**, for the gateway as a whole and for one person (`max_requests`, `max_requests_per_person`), and for the page's API.
+- **The gateway rotates its receipts file** (`rotate_mb`) and deletes a rotated file once the collector has sent it ([To the store](../llm-gateway.md#to-the-store)).
+- **Metrics for Prometheus** from the gateway and the page (`metrics_listen`; [Monitoring](../monitoring.md)).
+- **`esgate` and `esview` in the Docker image**, and the collector as a Windows service with a log of its own.
+
+## What the gateway records and where it sends
+
+- **Tool calls with their arguments.** The command a model asked to run, the file it asked to read: in the response receipt, with what the private check finds replaced by its kind ([The receipts](../llm-gateway.md#the-receipts)).
+- **The private check finds less that is not private and more that is.** A time stamp or an order number is no longer a card number: a card number needs the first digits and the length of a payment system besides the Luhn check. A document marking is found as a word of its own, not inside «Политика конфиденциальности». A password on a YAML line without quotes (`password: …` in `compose.yaml`) is found. Of a connection string only the password is replaced in the receipt ([Private requests to a local model](../llm-gateway.md#private-requests-to-a-local-model)).
+
+## The manager's page
+
+- **Personal tokens for managers, and departments.** A manager sees the requests of the employees whose department they are given; who looked at what goes to a view log.
+- **An agent's task is one row.** The requests an agent makes for the steps of a task are folded under the person's question, with the tools and commands of those steps and how the task ended.
+- **Search by commands.** With the list in memory, the search finds a request by what the model asked the tools to do: `git push`, a file name.
+- **What agents did in the databases**, a second tab: the actions of agents in PostgreSQL and 1C from the receipts of `esmcp` and `esundo`, with the limit that stopped an action and the undo that reverted it ([What agents did in the databases](../llm-gateway.md#what-agents-did-in-the-databases)).
+- **An error in words** («модель перегружена») with the API's own name for it in the card; an answer the gateway could not parse is marked as such and not shown as empty.
+
+## The MCP server
+
+- **`esmcp` for Windows**, as a service in the network mode: on the Windows server of 1C or next to a PostgreSQL on Windows ([On Windows](../postgres.md#on-windows)).
+- **An action cut off in the middle is settled for every agent** at the next start, and the limits are counted from the gateway's state next to its key, not by reading the receipts file again.
+
+## The store
+
+- **A start past damaged records, on the operator's word**, and a search that finds the next whole record after a damaged place ([A damaged record](../copy-and-witness.md#a-damaged-record)).
+
+## Fixed
+
+- `esgate users add -sees "Отдел продаж"` wrote two departments, «Отдел» and «продаж», and the manager saw no one: a space is now part of a department's name.
+- The installer for Windows no longer takes a data folder that belongs to another account.
+
+## Not done
+
+Listed where they belong: [Limits](../llm-gateway.md#limits) of the gateway, [what the tab of actions does not show](../llm-gateway.md#what-agents-did-in-the-databases), [What is not there yet](../1c.md#what-is-not-there-yet) for 1C, and [Known limitations](../limitations.md).

@@ -77,4 +77,4 @@ Also exported: requests forwarded by route and by where they went (`to="cloud"` 
 | `esview_receipts_not_intact > 0` | receipts whose signature or link failed, or that the list could not hold: `/api/status` names them |
 | `increase(esview_refused_total{why="view_log"}[10m]) > 0` | the view log cannot be written, and the page shows nothing until it can |
 
-Also exported: API requests by what was asked, refusals for a missing token and over `max_requests`, the receipts read, the requests in the list and the time of the newest receipt.
+Also exported: API requests by what was asked, refusals for a missing token and over `max_requests`, the receipts read, the requests in the list and the time of the newest receipt. These count the gateway's receipts. The receipts of the MCP servers behind the tab of [agents' actions](llm-gateway.md#what-agents-did-in-the-databases) have no metrics yet: how many were read and how many are not intact is in the header of that tab and in `status` of `GET /api/actions`; a file that cannot be read counts in `esview_read_errors_total`.

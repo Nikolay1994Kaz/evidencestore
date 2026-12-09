@@ -37,7 +37,9 @@ Nov 24 09:14:37 web-1 sshd[840]: Accepted password for root from 203.0.113.7 por
 NOT VERIFIED
 ```
 
-**[Quick start](docs/quick-start.md)** · **[Install](#install)** · **[What is proven](#what-is-proven-and-what-is-not)** · **[How it works](docs/how-it-works.md)** · **[Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases)**
+The same store stands behind what people and AI agents in an office do with AI: a gateway records who asked the models what, an MCP server bounds and records what an agent changes in PostgreSQL or 1C:Enterprise, and a manager sees both on one page ([For an office](#for-an-office)).
+
+**[Quick start](docs/quick-start.md)** · **[For an office](#for-an-office)** · **[Install](#install)** · **[What is proven](#what-is-proven-and-what-is-not)** · **[How it works](docs/how-it-works.md)** · **[Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases)**
 
 ## Why
 
@@ -51,6 +53,32 @@ A log is evidence only while nobody who could have done the thing can edit it. O
 
 **Why not the SIEM or a log server?** They keep a copy, but whoever runs them can change it, and nothing in that copy proves to an outsider that it is complete and unchanged. evidencestore sits next to them: it takes the same stream and adds the proof.
 
+## For an office
+
+One server in the office, Windows or Linux, stands between the employees' AI clients and what they reach. Each part writes signed, chained receipts to files on that server; the manager's page reads them, and a collector hands them to the store.
+
+| Part | What it does | Where it stands |
+|---|---|---|
+| `esgate`, a gateway in front of the model APIs | Claude Code, Codex and other clients of the OpenAI API go through it with their own logins and subscriptions. Every request and its answer, with the commands the model asked to run, is recorded under the sender's personal token. | A few requests with Claude Code and Codex against the real APIs; load against a stand-in for them; the Windows services in CI |
+| Private requests, on a route of the gateway | A request that holds a key or a password, an IIN, a card number, an IBAN, a document marking or a word of the company goes to the office's own model instead of the cloud, and its receipt keeps the kind of what was found, not the value. | A prototype: patterns and checksums, no understanding of the text. Nothing is refused for its content |
+| `esmcp` for PostgreSQL | An MCP server between an agent and a database: limits on rows and pace, schema changes refused, a signed intent before each change and its outcome after. An operator undoes an agent's transaction with `esundo` from the rows the store holds. | Live tests against PostgreSQL 16; a trial of the whole chain in Docker |
+| `esmcp` for 1C:Enterprise | The same receipts, limits and tokens for a 1C base, through an HTTP service of a small configuration extension. | The training version of the platform only; no undo and no alerts to people yet |
+| `esview`, the manager's page | Who asked the models what and where each request went; an agent's task folded into one row with its steps; what agents did in the databases, with the limit that stopped an action and the undo that reverted it. Each manager sees their departments, and who looked at what is logged. | The list in memory or in Postgres; the tab of database actions is new and has not run next to a live 1C |
+
+On Windows, in PowerShell as administrator, in the folder with the programs:
+
+```powershell
+.\esgate-windows-amd64.exe cert -name gate.office.example   # only for an office without a CA of its own
+.\install-server.ps1 -TlsCert gate.crt -TlsKey gate.key -Manager director
+.\setup-client.ps1 -Gateway https://gate.office.example:8443 -Token estk_… -CaCert office-ca.crt   # on each employee's machine
+```
+
+The first two run on the server: the gateway and the page become Windows services, and the script prints the first manager's token. The third points Claude Code and Codex on an employee's machine at the gateway with that person's token from `esgate users add`. All of it, and the same on Linux and in Docker: [A gateway in front of the model API](docs/llm-gateway.md), [PostgreSQL and an MCP server](docs/postgres.md), [1C:Enterprise](docs/1c.md).
+
+What it does not do: it sees only the clients pointed at it, not the ChatGPT or Claude websites; a token names whoever holds it; the page shows receipts, and only the store proves that the server's own administrator did not rewrite them. The rest: [Limits](docs/llm-gateway.md#limits).
+
+**v0.8.0 does not have all of this.** The Windows installer and the script for an employee's machine, `esgate users` and `esgate cert`, departments and folded tasks on the page, the tab of database actions and `esmcp` for Windows are on master and come with the next release: [On master since v0.8.0](docs/releases/unreleased.md). Until then, build them from master ([Install](#install)).
+
 ## Features
 
 - **Deleted lines come back.** The store keeps every line byte for byte on another machine, and a verified bundle gives it back exactly as the source sent it.
@@ -61,7 +89,8 @@ A log is evidence only while nobody who could have done the thing can edit it. O
 - **Forgetting on schedule.** Destroying a month's key makes that month's lines unreadable in every copy, while the proofs that they existed stay valid ([Keys and retention](docs/keys.md)).
 - **Undo for an AI agent on PostgreSQL.** The agent works through an MCP server with limits; the collector reads the database's own log, keeps the agent's transactions whole, and an operator undoes one in two commands ([PostgreSQL](docs/postgres.md)).
 - **An AI agent in 1C:Enterprise.** The same MCP server, receipts and limits for a 1C base, through an HTTP service of a configuration extension; the collector reads the base's event log, and the records of one action come out together with its receipts ([1C:Enterprise](docs/1c.md)).
-- **What employees ask the models.** A gateway in front of the model APIs records every request of Claude Code, Codex and other clients of the OpenAI API, and its answer, under the sender's name; a page shows a manager who asked what ([A gateway in front of the model API](docs/llm-gateway.md)).
+- **What employees ask the models.** A gateway in front of the model APIs records every request of Claude Code, Codex and other clients of the OpenAI API, and its answer, under the sender's personal token; a request with something private in it can go to a local model instead of the cloud ([A gateway in front of the model API](docs/llm-gateway.md)).
+- **One page for a manager.** Requests to the models and agents' actions in the databases, live, by department, each receipt checked against its signature and its chain ([For a manager](docs/llm-gateway.md#for-a-manager)).
 - **Any line-based log.** System and application logs, a copy of the SIEM stream, the journal of an AI agent gateway such as [Pipelock](docs/pipelock.md), a PostgreSQL database by logical replication, the event log of a 1C:Enterprise base.
 
 ## Install
@@ -77,8 +106,8 @@ docker compose exec -T store add-collector web1 > web1.tgz
 Then on each host with a log, with its bundle copied there: `tar -xzf web1.tgz && cd web1 && docker compose up -d`. The details: [In Docker](docs/install.md#in-docker).
 
 - **On hosts with systemd**: [Installing on hosts](docs/install.md).
-- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, the MCP server `esmcp`, `esreceipt` and `esverify`, with the installer of the office server and the script for an employee's machine ([On Windows](docs/llm-gateway.md#in-one-run)); for macOS `esverify` and `esreceipt`. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`.
-- **With Go** 1.26.11 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest`.
+- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, `esreceipt` and `esverify`; for macOS `esverify` and `esreceipt`. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`. From the release after v0.8.0 the Windows set also has the MCP server `esmcp`, the installer of the office server and the script for an employee's machine ([On Windows](docs/llm-gateway.md#in-one-run)).
+- **With Go** 1.26.11 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest` for the latest release, `…@master` for what is on master. For Windows from another system: `scripts/release.sh dist` in a clone builds every program and copies the two scripts from [`deploy/windows/`](deploy/windows) next to them.
 
 ## Run it yourself
 
@@ -106,11 +135,11 @@ Every claim with its conditions, and the exit codes of `esverify`: [docs/what-is
 
 ## How it was tested
 
-The test gate with the race detector and the Docker installation run on every push; 650 injected bugs each made a test fail on the code of v0.4.0, a set since grown to 2,209; randomized simulations of crashes, clocks, the collector and a dishonest store owner found no failure. Numbers, dates and commands: [docs/testing.md](docs/testing.md); every finding of the code review: [docs/dev/FINDINGS.md](docs/dev/FINDINGS.md), in Russian.
+The test gate with the race detector and the Docker installation run on every push; 650 injected bugs each made a test fail on the code of v0.4.0, a set since grown to 2,283; randomized simulations of crashes, clocks, the collector and a dishonest store owner found no failure. Numbers, dates and commands: [docs/testing.md](docs/testing.md); every finding of the code review: [docs/dev/FINDINGS.md](docs/dev/FINDINGS.md), in Russian.
 
 ## Known limitations
 
-About forty, each with its cause: [docs/limitations.md](docs/limitations.md). Before a pilot: what the store holds of an AI agent is only what the gateway wrote, so the gateway's key and its receipts must be out of the agent's reach ([the trust boundary](docs/postgres.md#the-trust-boundary)); the collector reads files, PostgreSQL and the 1C event log only; the two approvals of a key destruction are recorded but not enforced; indexes are kept in memory; the cryptography is not certified.
+About forty, each with its cause: [docs/limitations.md](docs/limitations.md). Before a pilot: what the store holds of an AI agent is only what the gateway wrote, so the gateway's key and its receipts must be out of the agent's reach ([the trust boundary](docs/postgres.md#the-trust-boundary)); the gateway in front of the model APIs refuses nothing for its content, and its check for private data is a prototype; the collector reads files, PostgreSQL and the 1C event log only; the two approvals of a key destruction are recorded but not enforced; indexes are kept in memory; the cryptography is not certified.
 
 ## Documentation
 
@@ -118,7 +147,7 @@ About forty, each with its cause: [docs/limitations.md](docs/limitations.md). Be
 - [Installing](docs/install.md) (in Docker, on hosts) · [Configuration](docs/configuration.md) · [Monitoring](docs/monitoring.md)
 - [Keys and retention](docs/keys.md) · [Copy, restore and the witness](docs/copy-and-witness.md) · [Bundles over a window of time](docs/bundles.md)
 - [Gateway receipts](docs/receipts.md) · [Pipelock](docs/pipelock.md) · [Purchases made by AI agents](docs/purchases.md) · [PostgreSQL and an MCP server](docs/postgres.md) · [1C:Enterprise](docs/1c.md) · [A gateway in front of the model API](docs/llm-gateway.md)
-- [Known limitations](docs/limitations.md) · [How it was tested](docs/testing.md) · [Development](docs/development.md) · [Release notes](docs/releases/)
+- [Known limitations](docs/limitations.md) · [How it was tested](docs/testing.md) · [Development](docs/development.md) · [Release notes](docs/releases/) · [On master since v0.8.0](docs/releases/unreleased.md)
 
 ## License
 

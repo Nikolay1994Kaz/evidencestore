@@ -12,6 +12,23 @@ Month keys live in `keyring.dat`. It is encrypted under a fresh file key on ever
 
 The waiting period before a key is destroyed (at least `keys.min_wait`, which outside a demo stand is one hour or more, and at most ten years) starts at a TSA time-stamp taken with the request, and it ends by the store clock and by a fresh TSA time-stamp, whichever is earlier: a host clock that is behind at request time or moved forward later does not shorten it, and without a time-stamp destruction waits. The time-stamp lands in the chain before the destruction receipt.
 
+## Destroying a month's key
+
+A month key has the scope `<source>/<YYYY-MM>`. A source with `retention_months` keeps a month for that many full months after it ends; nothing is destroyed by itself when that time comes: people ask for it, and the store waits before it acts. The commands go to the running store over its admin socket:
+
+```sh
+evidencestore keys list -config store.json       # every month key and its state
+evidencestore keys due -config store.json        # the months past their source's retention
+evidencestore keys schedule -config store.json -scope web1/2026-06 -approve alice -approve bob -wait 72h
+evidencestore keys cancel -config store.json -scope web1/2026-06 -approve alice
+evidencestore keys complete -config store.json   # destroy the keys whose wait is over, now
+```
+
+- `schedule` takes a deactivated key, two different names in `-approve` and a wait of at least `keys.min_wait` (the default when `-wait` is left out). The store deactivates every past month by itself; `keys deactivate -scope … -force` closes the current month too, and intake from that source then stops until the month ends.
+- While the key waits, `cancel` with one name brings it back to deactivated, with its bodies and labels.
+- When the wait is over the store destroys the key by itself, within a minute; `complete` does the same at once. From then on the bodies of that month cannot be read in any copy (once the roots and their mirror could both be listed, as above), and the proofs that the records existed still verify.
+- The names in `-approve` are recorded in the chain with the request and are not authenticated ([Known limitations](limitations.md)).
+
 `init` refuses to run when `keys.backup_dir` already holds `keyring.dat`, `sign.key` or `copy.key`: that is what a store that lost `data_dir` looks like, and a fresh keyring would overwrite the keys of every month. Put `keyring.dat` back into `data_dir` and `sign.key` into `data_dir/chain/` instead. The store, for its part, makes a new signing key only for an empty chain and when `keys.backup_dir` holds none: without `data_dir/chain/sign.key` it refuses to start while the chain holds links, while the backup holds a key (the error names the file to copy), or while the backup cannot be read. A different `sign.key` in the backup stops the start while the chain is empty; with a chain the store starts and raises `evidencestore_sign_key_backup_pending`. The backup copy is never overwritten. The backup also remembers the generation of `keyring.dat`, so an older file (a disk rolled back) never overwrites a newer backup.
 
 A key state change enters the chain only after it has reached `keys.backup_dir`. If the backup is down, the change still takes effect, the operator gets an error saying the copy is pending, and the store retries every minute; `status` shows `keyring_backup_pending` meanwhile.
