@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
@@ -149,7 +150,7 @@ func TestUsersIssueFromCSV(t *testing.T) {
 		"an unknown column":   {"name,access,phone\nkim,llm,1\n", `column "phone"`},
 		"no access column":    {"name\nkim\n", "no access column"},
 		"a bad term":          {"name,access,expires\nkim,llm,завтра\n", `expires "завтра"`},
-		"a bad name":          {"name,access\nkim smith,llm\n", "not written"},
+		"a bad name":          {"name,access\nkim smith,llm\n", `line 2: name "kim smith"`},
 		"only the header":     {"name,access\n", "at least one person"},
 	} {
 		code, _, errs := usersRun(t, c.csv, "issue", "-file", path, "-csv", "-")
@@ -159,6 +160,103 @@ func TestUsersIssueFromCSV(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
 		t.Fatal("a refused issue changed the file")
+	}
+}
+
+// P-692: отдел с пробелом в имени в -sees остаётся одним отделом.
+func TestUsersSeesADepartmentWithASpace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	code, _, errs := usersRun(t, "", "add", "-file", path, "-name", "boss", "-access", "view llm", "-department", "Отдел продаж", "-sees", "Отдел продаж, Бухгалтерия;Склад")
+	if code != 0 {
+		t.Fatalf("add: %d %s", code, errs)
+	}
+	f, _ := users.Open(path)
+	if p := f.People[f.Find("boss")]; strings.Join(p.Sees, "|") != "Отдел продаж|Бухгалтерия|Склад" || strings.Join(p.Access, "|") != "view|llm" {
+		t.Fatalf("boss: %+v", p)
+	}
+}
+
+// P-691: файл людей, как его сохраняет Excel на русской Windows, — точка с
+// запятой между столбцами, Windows-1251 или UTF-16 с табуляцией, русские
+// имена столбцов, пустые строки — читается; ответ с токенами — с тем же
+// разделителем.
+func TestUsersIssueFromExcelCSV(t *testing.T) {
+	win1251 := func(s string) string {
+		var b []byte
+		for _, r := range s {
+			switch {
+			case r < 0x80:
+				b = append(b, byte(r))
+			case r >= 'А' && r <= 'я':
+				b = append(b, byte(r-'А')+0xC0)
+			case r == 'Ё':
+				b = append(b, 0xA8)
+			default:
+				t.Fatalf("no %q in the test's Windows-1251", r)
+			}
+		}
+		return string(b)
+	}
+	utf16le := func(s string) string {
+		b := []byte{0xFF, 0xFE}
+		for _, u := range utf16.Encode([]rune(s)) {
+			b = append(b, byte(u), byte(u>>8))
+		}
+		return string(b)
+	}
+	semi := "name;access;department;sees;expires\r\nivanov;llm;Бухгалтерия;;\r\n;;;;\r\npetrova;llm,view;Отдел продаж (Ёлки);Бухгалтерия, Отдел продаж (Ёлки);2027-01-31\r\n"
+	for name, c := range map[string]struct {
+		csv   string
+		comma rune
+	}{
+		"semicolons, UTF-8":            {semi, ';'},
+		"semicolons, UTF-8 with a BOM": {"\uFEFF" + semi, ';'},
+		"semicolons, Windows-1251":     {win1251(semi), ';'},
+		"tabs, UTF-16":                 {utf16le(strings.ReplaceAll(semi, ";", "\t")), '\t'},
+		"commas, Windows-1251":         {win1251("name,access,department,sees,expires\nivanov,llm,Бухгалтерия,,\npetrova,llm;view,Отдел продаж (Ёлки),Бухгалтерия;Отдел продаж (Ёлки),2027-01-31\n"), ','},
+		"Russian column names":         {strings.Replace(semi, "name;access;department;sees;expires", "Логин; Доступ;Отдел;Видит;Срок", 1), ';'},
+	} {
+		path := filepath.Join(t.TempDir(), "users.json")
+		code, out, errs := usersRun(t, c.csv, "issue", "-file", path, "-csv", "-")
+		if code != 0 {
+			t.Errorf("%s: %d %s", name, code, errs)
+			continue
+		}
+		r := csv.NewReader(strings.NewReader(out))
+		r.Comma = c.comma
+		rows, err := r.ReadAll()
+		if err != nil || len(rows) != 3 || len(rows[0]) != 3 || rows[1][0] != "ivanov" || rows[2][0] != "petrova" || rows[2][2] != "2027-01-31" {
+			t.Errorf("%s: the tokens: %v %q", name, err, out)
+			continue
+		}
+		f, _ := users.Open(path)
+		iv, pe := f.People[f.Find("ivanov")], f.People[f.Find("petrova")]
+		if iv.Department != "Бухгалтерия" || len(iv.Sees) != 0 || strings.Join(iv.Access, ",") != "llm" {
+			t.Errorf("%s: ivanov: %+v", name, iv)
+		}
+		if pe.Department != "Отдел продаж (Ёлки)" || strings.Join(pe.Access, ",") != "llm,view" || strings.Join(pe.Sees, "|") != "Бухгалтерия|Отдел продаж (Ёлки)" {
+			t.Errorf("%s: petrova: %+v", name, pe)
+		}
+		if got, ok := who(t, path, "view", rows[2][1]); got != "petrova" || !ok {
+			t.Errorf("%s: the issued token does not work", name)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "users.json")
+	for name, c := range map[string]struct{ csv, want string }{
+		"a full name for a login":       {"name;access\nkim;llm\n\nИванов И.;llm\n", `line 4: name "Иванов И.": 1 to 128 Latin letters`},
+		"a letter outside Windows-1251": {win1251("name;access;department\nkim;llm;?аржы\n"), "save the sheet as «CSV UTF-8»"},
+		"a bad department":              {"name;access;department\nkim;llm;Отдел/2\n", `line 2: department "Отдел/2"`},
+		"a binary file":                 {"PK\x03\x04\x00\x00name", "not text"},
+		"UTF-16 cut short":              {"\xFF\xFEn\x00a", "cut short"},
+		"an unknown Russian column":     {"имя;телефон\nkim;1\n", `column "телефон"`},
+	} {
+		code, _, errs := usersRun(t, c.csv, "issue", "-file", path, "-csv", "-")
+		if code != 1 || !strings.Contains(errs, c.want) {
+			t.Errorf("%s: %d %s; want an error naming %q", name, code, errs, c.want)
+		}
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("a refused issue wrote the file")
 	}
 }
 

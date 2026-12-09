@@ -28,7 +28,7 @@ const usersUsage = `esgate users — the users file of the gateway, the manager'
   esgate users add    -file users.json -name NAME -access llm[,pg-shop] [-department D] [-sees D1,D2|*] [-expires 2027-06-30|90d]
   esgate users renew  -file users.json -name NAME [-expires 2027-06-30|90d]
   esgate users revoke -file users.json -name NAME
-  esgate users issue  -file users.json -csv people.csv [-expires 2027-06-30|90d]   (CSV: name,access,department,sees,expires)
+  esgate users issue  -file users.json -csv people.csv [-expires 2027-06-30|90d]   (CSV as Excel saves it: name,access,department,sees,expires)
   esgate users list   -file users.json
 
 A token is printed once, on stdout; the file keeps its SHA-256. The services
@@ -50,7 +50,7 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	department := fs.String("department", "", "the person's department")
 	sees := fs.String("sees", "", "whose departments the person sees on the manager's page, comma-separated; * for all")
 	expires := fs.String("expires", "", "the term of the token: a date (2027-06-30: to the end of that day), a time (RFC 3339) or a number of days (90d); without it the token has no term")
-	csvPath := fs.String("csv", "", "issue: the CSV of people (- for stdin); its first line names the columns: name, access, department, sees, expires")
+	csvPath := fs.String("csv", "", "issue: the CSV of people (- for stdin), as Excel saves it; its first line names the columns: name, access, department, sees, expires")
 	var run func(*users.File, string) error
 	switch args[0] {
 	case "add":
@@ -123,6 +123,20 @@ func split(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' || r == ' ' })
 }
 
+// splitDepartments — отделы из -sees и из ячейки sees: через запятую или
+// точку с запятой. Пробел их не делит: он есть в самих именах («Отдел
+// продаж»). До 09.12 делил (split), и руководитель с -sees "Отдел продаж"
+// получал в файле отделы «Отдел» и «продаж» — и не видел никого (P-692).
+func splitDepartments(s string) []string {
+	var out []string
+	for _, d := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' }) {
+		if d = strings.TrimSpace(d); d != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // printToken печатает токен человека: в stdout — сам токен, в stderr — что с
 // ним делать.
 func printToken(stdout, stderr io.Writer, name, token, expires string) {
@@ -142,7 +156,7 @@ func usersAdd(f *users.File, name, access, department, sees, expires string, std
 		return fmt.Errorf("add: %s is already on the list: esgate users renew gives them a new token", name)
 	}
 	token, sum := users.NewToken()
-	f.People = append(f.People, users.Person{Name: name, Token: sum, Access: split(access), Department: department, Sees: split(sees), Expires: expires})
+	f.People = append(f.People, users.Person{Name: name, Token: sum, Access: split(access), Department: department, Sees: splitDepartments(sees), Expires: expires})
 	if err := save(f); err != nil {
 		return err
 	}
@@ -207,22 +221,22 @@ func usersIssue(f *users.File, path, expires string, stdin io.Reader, stdout, st
 		defer file.Close()
 		in = file
 	}
-	r := csv.NewReader(in)
-	r.FieldsPerRecord = -1
-	r.TrimLeadingSpace = true
-	rows, err := r.ReadAll()
+	raw, err := io.ReadAll(io.LimitReader(in, peopleMax+1))
 	if err != nil {
 		return fmt.Errorf("issue: %s: %w", path, err)
 	}
+	sheet, err := readPeople(raw)
+	if err != nil {
+		return fmt.Errorf("issue: %s: %w", path, err)
+	}
+	rows := sheet.rows
 	if len(rows) < 2 {
 		return fmt.Errorf("issue: %s: a line naming the columns and at least one person", path)
 	}
 	col := map[string]int{}
 	for i, h := range rows[0] {
-		h = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(h, "\uFEFF")))
-		switch h {
-		case "name", "access", "department", "sees", "expires":
-		default:
+		h, ok := peopleColumn(h)
+		if !ok {
 			return fmt.Errorf("issue: %s: column %q: the columns are name, access, department, sees, expires", path, h)
 		}
 		if _, twice := col[h]; twice {
@@ -246,7 +260,7 @@ func usersIssue(f *users.File, path, expires string, stdin io.Reader, stdout, st
 	var out []issued
 	seen := map[string]int{}
 	for n, row := range rows[1:] {
-		line := n + 2
+		line := sheet.lines[n+1]
 		name := get(row, "name")
 		if name == "" {
 			return fmt.Errorf("issue: %s line %d: no name", path, line)
@@ -255,6 +269,18 @@ func usersIssue(f *users.File, path, expires string, stdin io.Reader, stdout, st
 			return fmt.Errorf("issue: %s line %d: %s is on line %d too", path, line, name, j)
 		}
 		seen[name] = line
+		// Имя и отдел проверит и Save, но без номера строки и без подсказки,
+		// а в таблице офиса в столбце имени чаще всего стоит «Иванов И.».
+		if !users.ValidName(name) {
+			return fmt.Errorf("issue: %s line %d: name %q: 1 to 128 Latin letters, digits and . _ @ - (the name is the person's login, such as ivanov or a.kim: it goes into receipts and logs)", path, line, name)
+		}
+		if d := get(row, "department"); d != "" && !users.ValidDepartment(d) {
+			hint := ""
+			if sheet.codec == "Windows-1251" {
+				hint = "; the file is read as Windows-1251: if it has letters outside that encoding, save the sheet as «CSV UTF-8»"
+			}
+			return fmt.Errorf("issue: %s line %d: department %q: 1 to 64 letters, digits, spaces and . _ - ( )%s", path, line, d, hint)
+		}
 		if f.Find(name) >= 0 {
 			return fmt.Errorf("issue: %s line %d: %s is already on the list: esgate users renew gives them a new token", path, line, name)
 		}
@@ -265,13 +291,14 @@ func usersIssue(f *users.File, path, expires string, stdin io.Reader, stdout, st
 			}
 		}
 		token, sum := users.NewToken()
-		f.People = append(f.People, users.Person{Name: name, Token: sum, Access: split(get(row, "access")), Department: get(row, "department"), Sees: split(get(row, "sees")), Expires: exp})
+		f.People = append(f.People, users.Person{Name: name, Token: sum, Access: split(get(row, "access")), Department: get(row, "department"), Sees: splitDepartments(get(row, "sees")), Expires: exp})
 		out = append(out, issued{name, token, exp})
 	}
 	if err := save(f); err != nil {
 		return err
 	}
 	w := csv.NewWriter(stdout)
+	w.Comma = sheet.comma
 	w.Write([]string{"name", "token", "expires"})
 	for _, o := range out {
 		w.Write([]string{o.name, o.token, o.expires})

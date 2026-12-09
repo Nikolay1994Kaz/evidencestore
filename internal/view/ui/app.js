@@ -147,10 +147,45 @@ function callsText(e) {
   return (e.tool_uses || []).join(", ");
 }
 
+// ERRORS — что значит ошибка из квитанции: руководителю «overloaded_error»
+// ни о чём не говорит (P-693). Ключ — тип ошибки, как его назвал API модели
+// (Anthropic: type; OpenAI: type или code) или сам шлюз. Неизвестный тип
+// показан как есть.
+const ERRORS = {
+  "overloaded_error": "модель перегружена",
+  "rate_limit_error": "превышен лимит запросов",
+  "rate_limit_exceeded": "превышен лимит запросов",
+  "insufficient_quota": "закончилась квота",
+  "billing_error": "закончилась квота",
+  "authentication_error": "вход в модель не принят",
+  "invalid_api_key": "вход в модель не принят",
+  "permission_error": "модель отказала в доступе",
+  "not_found_error": "модель не найдена",
+  "model_not_found": "модель не найдена",
+  "invalid_request_error": "модель не приняла запрос",
+  "request_too_large": "запрос слишком большой",
+  "context_length_exceeded": "разговор не помещается в модель",
+  "timeout_error": "модель не успела ответить",
+  "api_error": "сбой на стороне модели",
+  "server_error": "сбой на стороне модели",
+  "upstream-unreachable": "модель недоступна",
+  "client-gone": "клиент не дождался ответа",
+  "no-response": "ответа не было",
+  "not-forwarded": "запрос не отправлен",
+};
+
+// errorOf — ошибка запроса словами; "" — ошибки нет. raw — как она записана:
+// тип из квитанции и статус HTTP, для подсказки и карточки.
+function errorOf(e) {
+  if (!e.error && !(e.status >= 400)) return { text: "", raw: "" };
+  const raw = [e.error, e.status >= 400 ? "HTTP " + e.status : ""].filter(Boolean).join(", ");
+  return { text: ERRORS[e.error] || e.error || "ошибка " + e.status, raw };
+}
+
 function outcome(e) {
   if (!e.answered) return el("span", { class: "tag", text: "нет ответа" });
-  if (e.error) return el("span", { class: "badmark", text: e.error });
-  if (e.status >= 400) return el("span", { class: "badmark", text: String(e.status) });
+  const err = errorOf(e);
+  if (err.text) return el("span", { class: "badmark", title: err.raw, text: err.text });
   if (e.answer_unparsed && !e.answer) return el("span", { class: "tag", text: "ответ не разобран" });
   return el("span", { class: "okmark", text: "✓" });
 }
@@ -626,7 +661,7 @@ async function showDetail(req) {
   kv("Модель", d.model); kv("Путь", (d.api || "") + " " + (d.path || "")); kv("Сеанс", d.session); kv("Класс", d.class);
   kv("Инструменты (просила модель)", (d.tool_uses || []).join(", ")); kv("Результатов инструментов", d.tool_results);
   kv("Сообщений в разговоре", d.messages); kv("Токенов вход / выход", d.tokens_in || d.tokens_out ? num(d.tokens_in) + " / " + num(d.tokens_out) : "");
-  kv("Время ответа, мс", d.ms); kv("Статус", d.status); kv("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");
+  kv("Время ответа, мс", d.ms); kv("Статус", d.status); kv("Ошибка", errorOf(d).text && errorOf(d).text + " (" + errorOf(d).raw + ")"); kv("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");
   kv("Размер ответа, байт", d.answer_bytes ? num(d.answer_bytes) : ""); kv("Ответ не разобран шлюзом", d.answer_unparsed ? "да" : "");
   kv("Текст обрезан шлюзом", d.prompt_cut ? "да" : ""); kv("Номер запроса", d.req); kv("Примечание", d.note);
   if (!d.intact) kv("Проверка (как записана)", d.problem);
