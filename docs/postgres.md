@@ -84,6 +84,8 @@ The server runs the transaction, and nothing is committed before its `COMMIT`. E
 
 In each case the agent is told not to split or retry and to call a person, the receipts keep the outcome and its cause, and the collector raises `refused` from the outcome receipt, so people learn about what did not happen in the database (an alert about the rate at most once a minute). Rows are counted by the database itself, from the statistics of the transaction, so changes made by triggers, cascades and inside `WITH` count. The limits are counted from the receipts file, shared by all of the agent's sessions.
 
+A manager sees the actions, with their reasons, limits and undos, on the [manager's page](llm-gateway.md#what-agents-did-in-the-databases), when the server's receipts are named in the settings of `esview`.
+
 The limits bound how much an agent changes and how fast, not what it sets out to do. An agent that splits a task into actions within the limit of one action, and waits for the window to free up before the next part, is refused nothing, though it is told not to split: in a live run on 8 December, Codex did so with 15 products under a limit of 10, while Claude Code asked a person. Each part is an action with its own receipt and reason. If a smaller pace is what you want, lower `window_rows` or lengthen `window`.
 
 ### The fence of the transaction id
