@@ -88,6 +88,8 @@ The store on its own host and a collector on each host with a log, in Docker: [I
 
 The demos run on Linux with bash, python3 and Go 1.26.11 or newer (the Pipelock one also needs curl, the purchase one openssl, the agent one jq, the PostgreSQL one PostgreSQL 14 or newer). With binaries from a release, `ES_BIN=/usr/local/bin` runs them without Go ([Install](../README.md#install)).
 
+Each demo starts its store on its own port of 127.0.0.1 (`scripts/demo.sh` and `experiments/pg-undo/run.sh` on 18443); `PORT=` sets another when that one is taken. If the store could not start, the demo fails at its first call to it, most of them with `admin socket …/data/admin.sock (is the server running?)`, and the store's own error is in `server.log`, next to that `data` directory.
+
 ```sh
 git clone https://github.com/Nikolay1994Kaz/evidencestore && cd evidencestore
 scripts/demo.sh                    # builds everything, runs a full scenario offline

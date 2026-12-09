@@ -15,7 +15,8 @@ python3 scripts/mutate.py keyring     # mutation testing: every injected bug mus
                                       # and the rest in scripts/mutations/
 PGINPUT_TEST_DSN="host=… port=… dbname=…" go test ./internal/pginput -run Live -v  # the PostgreSQL input on a live database:
                                       # PostgreSQL 14+ with wal_level=logical, a throwaway cluster where the test
-                                      # makes roles, a table and a slot; no user in the DSN, roles log in by trust
+                                      # makes roles, a table and a slot; no user in the DSN, roles log in by trust;
+                                      # CI does not run these: run them on a change to the input, esmcp or its core
 PGINPUT_CRASH_DSN="host=… port=… dbname=…" go test ./internal/pginput -run TestLiveFenceAfterACrash -v
                                       # kills a PostgreSQL process (as root or the cluster's owner, on the same machine):
                                       # a cluster of its own, the test crashes it
