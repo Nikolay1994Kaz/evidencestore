@@ -8,7 +8,6 @@ package llmgate
 
 import (
 	"bytes"
-	"fmt"
 	"math"
 	"math/rand"
 	"reflect"
@@ -68,15 +67,15 @@ func TestPrivateBase64TextCodes(t *testing.T) {
 	}
 	copy(noZeros[100:], " ИИН "+testIIN+" ")
 	// PDF без нулевых байтов (ReportLab со стандартными шрифтами, потоки в
-	// ASCII85), чья дата создания — 14 цифр, которые проверка карты берёт.
-	date := ""
-	for sec := 0; date == ""; sec++ {
-		if d := fmt.Sprintf("20261205%02d%02d%02d", sec/3600, sec/60%60, sec%60); validCard(d) {
-			date = d
-		}
+	// ASCII85) с номером карты в свойствах: прочитай его проверка как текст —
+	// нашла бы карту. Раньше её находили в дате создания, 14 цифрах, которые
+	// сходились по Луну; дату правило карты больше не берёт (validCard).
+	date := "20261205101500"
+	if validCard(date) {
+		t.Fatal("a date and time passes as a card number")
 	}
 	asciiPDF := "%PDF-1.3\n% ReportLab Generated PDF document http://www.reportlab.com\n" +
-		"1 0 obj\n<< /Author (anonymous) /CreationDate (D:" + date + "+05'00') /ModDate (D:" + date + "+05'00') >>\nendobj\n" +
+		"1 0 obj\n<< /Author (4111 1111 1111 1111) /CreationDate (D:" + date + "+05'00') /ModDate (D:" + date + "+05'00') >>\nendobj\n" +
 		strings.Repeat("2 0 obj\n<< /Filter [ /ASCII85Decode /FlateDecode ] /Length 512 >>\nstream\nGapQh0E=F,0U\\H3T\\pNYT^QKk?tc>IP,;W#U1^23ihPEM_?CW4KISi90MjG^2,FS#<RC5+c,n)Z;$bK$b\"<n]s8~>endstream\nendobj\n", 20)
 	// Строка UTF-8 с одним словом в Windows-1251: знаков UTF-8 больше, чем
 	// битых байтов, и битые читаются буквами Windows-1251.

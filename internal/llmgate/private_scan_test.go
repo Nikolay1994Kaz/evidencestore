@@ -312,6 +312,9 @@ func corpus(rnd *rand.Rand, n int) []string {
 		// Секрет из .env и окружения без кавычек (P-477) и токен evidencestore (п. 71).
 		"DB_PASSWORD=Qw7!x9Lp2mZr", "export AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG", "MYSQL_PWD=Zx81kq9z", "GITHUB_TOKEN=a1b2c3d4e5f6",
 		"ES_TOKEN=estk_" + strings.Repeat("Ab3_-", 8) + "xyz", "x-es-token: estk_" + strings.Repeat("aB9-_", 8) + "Q1w",
+		// Пароль строкой YAML без кавычек (P-542).
+		"password: Qw7!x9Lp2mZr", "  POSTGRES_PASSWORD: s3cr3tPass\r\n", "- api_key: Xk9pL2mQ7vR4zz # ключ", "Пароль: Summer2026!kz",
+		"db.passwd: Zx81kq9z1", "auth-token: a1b2c3d4e5f6", "client_ſecret: Xk9pL2mQ7vR4", "toKen: Xk9pL2mQ7vR4",
 	}
 	pieces := []string{"0", "1", "7", "8", "9", "12", "777", "4111", " ", " ", "-", "(", ")", "+7", "+", "N", "KZ", "KZ86", "A", "Z", "a", "b", "k", "s",
 		"sk-", "sk-ant-", "ghp_", "gho_", "AKIA", "ASIA", "AIza", "eyJ", ".", "xoxb-", "k_live_", "github_pat_", "glpat-", "://", "@", ":", "=", `"`, `'`,

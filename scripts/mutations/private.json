@@ -417,6 +417,96 @@
    "file": "internal/llmgate/private.go",
    "old": "\tcase envSecret:\n\t\treturn wholeValue(str, d.re.FindAllStringSubmatchIndex(str, -1))\n",
    "new": ""
+  },
+  {
+   "name": "A71 число не по таблице платёжных систем — карта: метка времени сходится по Луну",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif !cardScheme(ds) {\n\t\treturn false\n\t}\n",
+   "new": "\tif false {\n\t\treturn false\n\t}\n"
+  },
+  {
+   "name": "A72 группы любой длины — запись номера: числа через пробел и даты",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tif g[1]-g[0] < 4 {\n",
+   "new": "\t\tif g[1]-g[0] < 1 {\n"
+  },
+  {
+   "name": "A73 номер ищется только с первой группы цепочки (P-646)",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tif best < 0 {\n\t\t\t\ta++\n\t\t\t\tcontinue\n\t\t\t}\n",
+   "new": "\t\t\tif best < 0 {\n\t\t\t\tbreak\n\t\t\t}\n"
+  },
+  {
+   "name": "A74 цепочка цифр вплотную после слова — номер",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tfirst = 1\n",
+   "new": "\t\t\tfirst = 0\n"
+  },
+  {
+   "name": "A75 цепочка цифр вплотную перед словом — номер",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\tlast--\n",
+   "new": "\t\t\t_ = last\n"
+  },
+  {
+   "name": "A76 пометка внутри слова — гриф: «конфиденциальности»",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif r, _ := utf8.DecodeRuneInString(lower[b:]); b < len(lower) && wordRune(r) {\n\t\treturn false\n\t}\n",
+   "new": "\tif r, _ := utf8.DecodeRuneInString(lower[b:]); false && wordRune(r) {\n\t\treturn false\n\t}\n"
+  },
+  {
+   "name": "A77 пометка в конце слова — гриф: NonConfidential",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif r, _ := utf8.DecodeLastRuneInString(lower[:a]); a > 0 && wordRune(r) {\n\t\treturn false\n\t}\n",
+   "new": "\tif r, _ := utf8.DecodeLastRuneInString(lower[:a]); false && wordRune(r) {\n\t\treturn false\n\t}\n"
+  },
+  {
+   "name": "A78 confidential строчными — гриф",
+   "file": "internal/llmgate/private.go",
+   "old": "\treturn !w.caps || orig == \"\" || orig[a:b] == strings.ToUpper(w.lower)\n",
+   "new": "\treturn true\n"
+  },
+  {
+   "name": "A79 пометка из настроек — тоже только заглавными",
+   "file": "internal/llmgate/private.go",
+   "old": "caps: caps && l == capsMarker})",
+   "new": "caps: l == capsMarker})"
+  },
+  {
+   "name": "A80 значение строки YAML не проверяется: переменная и код — секрет (P-542)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif !quotedSecret(v) || strings.ContainsAny(v, \"(){}[]\") || strings.Contains(v, \"://\") {\n\t\treturn false\n\t}\n",
+   "new": "\tif false {\n\t\treturn false\n\t}\n"
+  },
+  {
+   "name": "A81 строка YAML со знаком кода в конце значения — секрет",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase ',', ';', ':':\n\t\treturn false\n",
+   "new": "\tcase 0:\n\t\treturn false\n"
+  },
+  {
+   "name": "A82 путь к файлу секрета — секрет",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tif strings.HasPrefix(v, p) {\n\t\t\treturn false\n\t\t}\n",
+   "new": "\t\tif false && strings.HasPrefix(v, p) {\n\t\t\treturn false\n\t\t}\n"
+  },
+  {
+   "name": "A83 строка YAML с \\r\\n не находится: файлы Windows",
+   "file": "internal/llmgate/private.go",
+   "old": "{8,128})[ \\t]*(?:\\r?$|#)`)",
+   "new": "{8,128})[ \\t]*(?:$|#)`)"
+  },
+  {
+   "name": "A84 находка — вся строка подключения с первым знаком хоста (P-494)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase connSecret, yamlSecret:\n",
+   "new": "\tcase yamlSecret:\n"
+  },
+  {
+   "name": "A85 находка — вся строка YAML, а не значение",
+   "file": "internal/llmgate/private.go",
+   "old": "\tcase connSecret, yamlSecret:\n",
+   "new": "\tcase connSecret:\n"
   }
  ]
 }
