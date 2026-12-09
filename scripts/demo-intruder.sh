@@ -16,6 +16,7 @@
 #   DEMO_TSA=digicert scripts/demo-intruder.sh   # метки у публичной TSA DigiCert (нужен интернет)
 #   DEMO_TSA=nca scripts/demo-intruder.sh        # метки у TSA НУЦ РК (нужен интернет)
 #   ES_BIN=/path/to/bin scripts/demo-intruder.sh # готовые бинарники вместо сборки
+#   PORT=19445 scripts/demo-intruder.sh          # другой порт хранилища, если 18445 занят
 set -euo pipefail
 cd "$(dirname "$0")/.."
 WORK=${WORK:-$(mktemp -d)}
@@ -69,6 +70,7 @@ SERVER=$!
 COLLECTOR=
 trap 'kill $SERVER ${COLLECTOR:+$COLLECTOR} 2>/dev/null || true' EXIT
 for _ in $(seq 50); do [ -S "$WORK/data/admin.sock" ] && break; sleep 0.1; done
+[ -S "$WORK/data/admin.sock" ] || { echo "the store did not start; its log, $WORK/server.log:" >&2; cat "$WORK/server.log" >&2; exit 1; }
 "$BIN/evidencestore" stamp -config "$CFG" >/dev/null # T1: метка до первой строки
 if [ -z "$TSA_TRUST" ]; then
   "$BIN/evidencestore" tsa-root -config "$CFG" -out "$WORK/tsa-root.crt" >/dev/null 2>&1

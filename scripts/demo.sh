@@ -16,6 +16,7 @@
 #   DEMO_TSA=nca scripts/demo.sh          # метки у настоящей TSA НУЦ РК (нужен интернет)
 #   DEMO_TSA=digicert scripts/demo.sh     # метки у публичной TSA DigiCert (нужен интернет)
 #   ES_BIN=/path/to/bin scripts/demo.sh   # готовые бинарники (evidencestore, escollect, esverify) вместо сборки
+#   PORT=19443 scripts/demo.sh            # другой порт хранилища, если 18443 занят
 set -euo pipefail
 cd "$(dirname "$0")/.."
 WORK=${WORK:-$(mktemp -d)}
@@ -70,6 +71,7 @@ step "serve"
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null || true' EXIT
 for _ in $(seq 50); do [ -S "$WORK/data/admin.sock" ] && break; sleep 0.1; done
+[ -S "$WORK/data/admin.sock" ] || { echo "the store did not start; its log, $WORK/server.log:" >&2; cat "$WORK/server.log" >&2; exit 1; }
 
 step "time-stamp before intake: it becomes the lower bound T1 for the records"
 "$BIN/evidencestore" stamp -config "$CFG"

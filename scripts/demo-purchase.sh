@@ -30,6 +30,7 @@
 #   scripts/demo-purchase.sh
 #   ES_BIN=/path/to/bin scripts/demo-purchase.sh # готовые бинарники вместо сборки
 #   WORK=/tmp/es-purchase scripts/demo-purchase.sh
+#   PORT=19447 scripts/demo-purchase.sh          # другой порт хранилища, если 18447 занят
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPORT=$(pwd)/scripts/purchase-report.py
@@ -71,6 +72,7 @@ SERVER=$!
 COLLECTOR=
 trap 'kill $SERVER ${COLLECTOR:+$COLLECTOR} 2>/dev/null || true' EXIT
 for _ in $(seq 50); do [ -S "$WORK/data/admin.sock" ] && break; sleep 0.1; done
+[ -S "$WORK/data/admin.sock" ] || { echo "the store did not start; its log, $WORK/server.log:" >&2; cat "$WORK/server.log" >&2; exit 1; }
 "$BIN/evidencestore" stamp -config "$CFG" >/dev/null # T1: метка до первой строки
 "$BIN/evidencestore" tsa-root -config "$CFG" -out "$WORK/tsa-root.crt" >/dev/null 2>&1
 TSA_TRUST=$WORK/tsa-root.crt

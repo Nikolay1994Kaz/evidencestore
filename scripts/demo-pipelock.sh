@@ -11,6 +11,7 @@
 #   4. запись, изменённая после записи на диск гейтвея, ловится при приёме.
 #
 #   PIPELOCK_BIN=/path/to/pipelock scripts/demo-pipelock.sh
+#   PORT=19444 PIPELOCK_BIN=… scripts/demo-pipelock.sh  # другой порт хранилища, если 18444 занят
 #   (go install github.com/luckyPipewrench/pipelock/cmd/pipelock@v1.5.1-0.20261002230022-3e868ac5d5b6
 #    — коммит тега v3.6.0: путь модуля Pipelock без /v3, и @v3.6.0 Go не берёт)
 set -euo pipefail
@@ -66,6 +67,7 @@ SERVER=$!
 PIPELOCK=
 trap 'kill $SERVER ${PIPELOCK:+$PIPELOCK} 2>/dev/null || true' EXIT
 for _ in $(seq 50); do [ -S "$WORK/data/admin.sock" ] && break; sleep 0.1; done
+[ -S "$WORK/data/admin.sock" ] || { echo "the store did not start; its log, $WORK/server.log:" >&2; cat "$WORK/server.log" >&2; exit 1; }
 "$BIN/evidencestore" stamp -config "$CFG" >/dev/null
 
 step "Pipelock at work: the agent asks for forbidden things, the gateway blocks them and writes its journal"

@@ -25,6 +25,7 @@
 #   ./demo-agent.sh                     # всё с нуля, три-четыре минуты (две — ожидание метки времени)
 #   WORK=/tmp/es-1c-agent ./demo-agent.sh
 #   ES_BIN=/path/to/bin ./demo-agent.sh # готовые бинарники вместо сборки
+#   PORT=19454 ./demo-agent.sh          # другой порт хранилища, если 18454 занят
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -103,6 +104,7 @@ SERVER=$!
 COLLECTOR=
 trap 'kill $SERVER ${COLLECTOR:+$COLLECTOR} 2>/dev/null || true; "$ONEC" web-stop >/dev/null 2>&1 || true' EXIT
 for _ in $(seq 50); do [ -S "$WORK/data/admin.sock" ] && break; sleep 0.1; done
+[ -S "$WORK/data/admin.sock" ] || { echo "the store did not start; its log, $WORK/server.log:" >&2; cat "$WORK/server.log" >&2; exit 1; }
 "$BIN/evidencestore" stamp -config "$CFG" >/dev/null # T1: метка до первой строки
 "$BIN/evidencestore" tsa-root -config "$CFG" -out "$WORK/tsa-root.crt" >/dev/null 2>&1
 

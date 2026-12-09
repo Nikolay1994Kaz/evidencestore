@@ -29,6 +29,7 @@
 #
 #   WORK=/tmp/pg-undo experiments/pg-undo/run.sh   # каталог стенда (по умолчанию mktemp)
 #   ES_BIN=/path/to/bin …                          # готовые бинарники этой ветки вместо сборки
+#   PORT=19443 …                                   # другой порт хранилища (и двух следующих), если 18443 занят
 #   WINDOW=1 …                                     # ещё пакет по окну времени и пакет по сделке: +2,5 минуты
 #   ROWS=450000 …                                  # замер объёма: счетов ROWS
 #   PGBIN=/usr/lib/postgresql/16/bin …             # где initdb, pg_ctl, psql
@@ -174,6 +175,7 @@ STORE_KEY=$(tail -1 "$WORK/init.txt")
 "$BIN/evidencestore" serve -config "$CFG" 2>"$WORK/server.log" &
 SERVER=$!
 for _ in $(seq 50); do [ -S "$WORK/data/admin.sock" ] && break; sleep 0.1; done
+[ -S "$WORK/data/admin.sock" ] || { echo "the store did not start; its log, $WORK/server.log:" >&2; cat "$WORK/server.log" >&2; exit 1; }
 
 step "сборщик: один escollect, три источника — журнал базы и файлы квитанций esmcp и esundo"
 # Общее (сервер, УЦ, ключ хранилища) — наверху; у источника свои сертификат,
