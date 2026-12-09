@@ -50,6 +50,64 @@ func TestConfigStdioAsBefore(t *testing.T) {
 	}
 }
 
+// Журнал — в файл log, путь от файла настроек; у службы Windows без log —
+// esmcp.log рядом с настройками, иначе — stderr.
+func TestConfigLog(t *testing.T) {
+	path := write(t, `{`+common+`, "agent": "support-bot", "log": "log/esmcp.log"}`)
+	c, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Log != filepath.Join(filepath.Dir(path), "log", "esmcp.log") {
+		t.Fatalf("log %s", c.Log)
+	}
+	cfg := filepath.Join("C:", "ProgramData", "esmcp", "mcp.json")
+	if got := serviceLog(true, "", cfg); got != filepath.Join(filepath.Dir(cfg), "esmcp.log") {
+		t.Errorf("a service without log: %s", got)
+	}
+	if got := serviceLog(true, "/var/log/esmcp.log", cfg); got != "/var/log/esmcp.log" {
+		t.Errorf("a service with log: %s", got)
+	}
+	if got := serviceLog(false, "", cfg); got != "" {
+		t.Errorf("not a service: %s", got)
+	}
+	// Журнал в файле получает и отказ, с которым сервер останавливается.
+	t.Cleanup(func() {
+		if logFile != nil {
+			logFile.Close()
+		}
+		fileLog, logFile = nil, nil
+	})
+	log, err := openLog(c.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Error("esmcp stops", "err", "probe")
+	if b, _ := os.ReadFile(c.Log); !strings.Contains(string(b), "probe") || fileLog == nil {
+		t.Fatalf("the log file: %q", b)
+	}
+}
+
+// Каталог квитанций, которого нет, создаётся; голова в нём — отказ, как при
+// запуске.
+func TestPrepareFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "k"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{Receipts: filepath.Join(dir, "r", "receipts.jsonl"), Head: filepath.Join(dir, "k", "esmcp.head")}
+	if err := prepareFiles(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(filepath.Dir(cfg.Receipts)); err != nil || !fi.IsDir() {
+		t.Fatalf("the receipts directory: %v", err)
+	}
+	cfg.Head = filepath.Join(dir, "r", "esmcp.head")
+	if err := prepareFiles(cfg); err == nil {
+		t.Fatal("a head in the receipts directory is taken")
+	}
+}
+
 func TestConfigNetwork(t *testing.T) {
 	c, err := loadConfig(write(t, `{`+common+`, "listen": "0.0.0.0:8444", "tls_cert": "tls/c.pem", "tls_key": "tls/k.pem",
 		"agents": [{"name": "aigerim-claude", "token_sha256": "`+hashA+`"}, {"name": "dana-codex", "token_sha256": "`+strings.ToUpper(strings.Repeat("b", 64))+`"}],
@@ -99,8 +157,13 @@ func TestConfigNetwork(t *testing.T) {
 // Человек, которого сервер пускает, не носит имени агента из agents и не
 // держит его токена: иначе два клиента шли бы одним агентом (п. 71).
 func TestUsersAreNotAgents(t *testing.T) {
-	c, err := loadConfig(write(t, `{`+common+`, "listen": "127.0.0.1:8444", "users_file": "users.json", "service": "pg-shop",
-		"agents": [{"name": "bot", "token_sha256": "`+hashA+`"}]}`))
+	path := write(t, `{`+common+`, "listen": "127.0.0.1:8444", "users_file": "users.json", "service": "pg-shop",
+		"agents": [{"name": "bot", "token_sha256": "`+hashA+`"}]}`)
+	// Файл списка есть: под Windows проверка списка смотрит и его права.
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "users.json"), []byte(`{"users": []}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := loadConfig(path)
 	if err != nil {
 		t.Fatal(err)
 	}

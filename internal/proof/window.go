@@ -158,6 +158,10 @@ type SourceSummary struct {
 	// с поломкой.
 	Gateway       int `json:"gateway_verdicts,omitempty"`
 	GatewayBroken int `json:"gateway_broken,omitempty"`
+	// Excluded — номера записей, которые хранилище исключило на участке по
+	// слову своего оператора: на диске запись не та, что под её листом
+	// (событие 14). Лист записи остаётся в цепи, улику её не выдают.
+	Excluded []uint64 `json:"excluded,omitempty"`
 }
 
 // WindowBody — тело улики, вскрытое ключом записи из пакета.
@@ -639,6 +643,11 @@ func summarize(leaves []auditchain.Leaf, stretch []stretchLink, certified int, s
 				}
 			case auditchain.EventConflict:
 				sum(l.Scope).Conflicts++
+			case auditchain.EventExcluded:
+				if seq, err := strconv.ParseUint(l.Subject, 10, 64); err == nil {
+					s := sum(l.Scope)
+					s.Excluded = append(s.Excluded, seq)
+				}
 			case auditchain.EventGateway:
 				if _, v, err := ParseGatewayLeaf(l); err == nil {
 					s := sum(l.Scope)
@@ -1024,6 +1033,9 @@ func (s SourceSummary) line() string {
 	}
 	if s.Gateway > 0 {
 		fmt.Fprintf(&b, "; %d gateway entries, %d broken", s.Gateway, s.GatewayBroken)
+	}
+	for _, seq := range s.Excluded {
+		fmt.Fprintf(&b, "; record %d excluded by the store (on disk it is not the one its leaf holds)", seq)
 	}
 	return b.String()
 }

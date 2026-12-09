@@ -332,3 +332,108 @@ func TestDepartmentsAndSees(t *testing.T) {
 		}
 	}
 }
+
+// Шаг 3.4: срок токена. Дата — до конца того дня по часам машины службы,
+// время RFC 3339 — до этого мига. Срок вышел — человек в списке, но не
+// входит ни в одну службу (Allowed false, Expired true); в журнале при
+// загрузке — кто это.
+func TestTokensHaveATerm(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "users.json")
+	day := time.Date(2026, 12, 8, 0, 0, 0, 0, time.Local)
+	c := &clock{t: day.Add(23 * time.Hour)}
+	write(t, path, list(
+		`{"name": "a", "token_sha256": "`+sum("ta")+`", "access": ["llm"], "expires": "2026-12-08"}`,
+		`{"name": "b", "token_sha256": "`+sum("tb")+`", "access": ["llm"], "expires": "2026-12-07"}`,
+		`{"name": "c", "token_sha256": "`+sum("tc")+`", "access": ["llm"], "expires": "`+day.Add(24*time.Hour+time.Minute).Format(time.RFC3339)+`"}`,
+		entry("d", "td", "llm"),
+	))
+	var lb logBuf
+	l, err := Load(path, Options{Service: "llm", Now: c.now, Log: slog.New(slog.NewTextHandler(&lb, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(lb.String(), "tokens past their term") || !strings.Contains(lb.String(), "people=[b]") {
+		t.Fatalf("log: %s", lb.String())
+	}
+	check := func(token, name string, allowed, expired bool) {
+		t.Helper()
+		if n, ok := l.Who(token); n != name || ok != allowed {
+			t.Errorf("Who(%s) = %q %v, want %q %v", token, n, ok, name, allowed)
+		}
+		if e, found := l.Person(token); !found || e.Allowed != allowed || e.Expired != expired {
+			t.Errorf("Person(%s) = %+v", token, e)
+		}
+	}
+	check("ta", "a", true, false) // в последний час своего дня
+	check("tb", "b", false, true)
+	check("tc", "c", true, false)
+	check("td", "d", true, false) // без срока
+	c.add(time.Hour)              // полночь: день a кончился
+	check("ta", "a", false, true)
+	check("tc", "c", true, false)
+	c.add(time.Minute)
+	check("tc", "c", false, true)
+	check("td", "d", true, false)
+
+	write(t, filepath.Join(dir, "bad.json"), list(`{"name": "x", "token_sha256": "`+sum("tx")+`", "access": ["llm"], "expires": "31.12.2026"}`))
+	if _, err := Load(filepath.Join(dir, "bad.json"), Options{Service: "llm"}); err == nil || !strings.Contains(err.Error(), `expires "31.12.2026"`) {
+		t.Fatalf("a term not in the format: %v", err)
+	}
+}
+
+// Шаг 3.4: правка файла. Файла нет — пустой список; запись проверяется,
+// как загрузка службой, и неверный список не пишется; прежний — копией в
+// .bak; строка на человека, отдел — буквами, как написан.
+func TestFileEditing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	f, err := Open(path)
+	if err != nil || len(f.People) != 0 {
+		t.Fatalf("no file: %v %+v", err, f)
+	}
+	_, s1 := NewToken()
+	f.People = append(f.People, Person{Name: "aigerim", Token: s1, Access: []string{"llm"}, Department: "Продажи"})
+	if err := f.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path + ".bak"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a copy of a list that was not there: %v", err)
+	}
+	_, s2 := NewToken()
+	f.People = append(f.People, Person{Name: "kim", Token: s2, Access: []string{"llm", "view"}, Sees: []string{"*"}, Expires: "2027-06-30"})
+	if err := f.Save(); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	want := "{\"users\": [\n" +
+		`  {"name":"aigerim","token_sha256":"` + s1 + `","access":["llm"],"department":"Продажи"},` + "\n" +
+		`  {"name":"kim","token_sha256":"` + s2 + `","access":["llm","view"],"sees":["*"],"expires":"2027-06-30"}` + "\n]}\n"
+	if string(raw) != want {
+		t.Fatalf("the file:\n%s\nwant:\n%s", raw, want)
+	}
+	bak, _ := os.ReadFile(path + ".bak")
+	if strings.Contains(string(bak), "kim") || !strings.Contains(string(bak), "aigerim") {
+		t.Fatalf("the copy of the previous list: %s", bak)
+	}
+	g, err := Open(path)
+	if err != nil || len(g.People) != 2 || g.Find("kim") != 1 || g.Find("nobody") != -1 {
+		t.Fatalf("reopened: %v %+v", err, g)
+	}
+	// Неверный список не пишется: файл и копия — прежние.
+	g.People = append(g.People, Person{Name: "kim", Token: s1, Access: []string{"llm"}})
+	if err := g.Save(); err == nil || !strings.Contains(err.Error(), "not written") {
+		t.Fatalf("a list with kim twice: %v", err)
+	}
+	if again, _ := os.ReadFile(path); string(again) != want {
+		t.Fatal("the file changed after a refused save")
+	}
+	if l, err := Load(path, Options{Service: "view"}); err != nil {
+		t.Fatal(err)
+	} else if p, ok := l.Person("x"); ok || p.Name != "" {
+		t.Fatal("a token not on the list")
+	}
+	write(t, path, `{"users": [{"name": "x"}]}`)
+	if _, err := Open(path); err == nil {
+		t.Fatal("a broken file is opened for editing")
+	}
+}

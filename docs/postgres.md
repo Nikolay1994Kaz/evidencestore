@@ -164,6 +164,41 @@ Checked on 5 December 2026 against PostgreSQL 16 with TLS: the official MCP clie
 
 With a users file, on 6 December 2026: Claude Code 2.1.282 (`--mcp-config` with `Authorization: Bearer ${ES_TOKEN}`) and Codex 0.172.0 (`bearer_token_env_var`) called `query` and `execute` with the personal token the gateway took from them, against a stand-in model that asked for the calls; the receipts of `esmcp` name the person, as the gateway's do, and the collector took both transactions whole with their intents. A person without `pg-shop` in `access` got `401`, and the bot's token from `agents` still worked.
 
+### On Windows
+
+`esmcp` also runs on Windows, from the releases after v0.8.0 (`esmcp-windows-amd64.exe`): on the Windows server of 1C ([1C:Enterprise](1c.md)), or next to a PostgreSQL that runs on Windows. Over stdio the MCP client starts it as on Linux; on a server it runs in the network mode as a service under its own virtual account `NT SERVICE\esmcp`. In PowerShell as administrator, with `esmcp.exe` and `esreceipt.exe` (renamed from the release, as for the [gateway](llm-gateway.md#by-hand)) in the current folder:
+
+```powershell
+$d = "C:\ProgramData\esmcp"; $p = "C:\Program Files\esmcp"
+New-Item -ItemType Directory -Force $p, $d | Out-Null
+icacls $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+New-Item -ItemType Directory -Force "$d\keys", "$d\receipts", "$d\log", "$d\tls" | Out-Null
+Copy-Item esmcp.exe, esreceipt.exe $p
+& "$p\esreceipt.exe" keygen -key "$d\keys\esmcp.key"
+# mcp.json in $d: "listen", "tls_cert" and "tls_key" (in $d\tls), "receipts": "receipts/receipts.jsonl",
+# "key": "keys/esmcp.key", "log": "log/esmcp.log", the agents or the users file, and dsn or the section 1c
+New-Service esmcp -BinaryPathName "`"$p\esmcp.exe`" -config `"$d\mcp.json`"" -StartupType Automatic | Out-Null
+sc.exe config esmcp obj= "NT SERVICE\esmcp"
+sc.exe failure esmcp reset= 86400 actions= restart/60000/restart/60000/restart/60000
+sc.exe failureflag esmcp 1
+icacls $d /grant "NT SERVICE\esmcp:RX"
+icacls "$d\mcp.json" /grant "NT SERVICE\esmcp:R"
+icacls "$d\keys" /grant "NT SERVICE\esmcp:(OI)(CI)M"
+icacls "$d\keys\esmcp.key" /grant "NT SERVICE\esmcp:R"
+icacls "$d\receipts" /grant "NT SERVICE\esmcp:(OI)(CI)M"
+icacls "$d\log" /grant "NT SERVICE\esmcp:(OI)(CI)M"
+icacls "$d\tls" /grant "NT SERVICE\esmcp:(OI)(CI)RX"
+New-NetFirewallRule -DisplayName esmcp -Direction Inbound -Protocol TCP -LocalPort 8444 -RemoteAddress LocalSubnet -Action Allow
+sc.exe start esmcp
+```
+
+- As a service, `esmcp` serves the network mode only: a config without `listen` is refused. Its log goes to `log`, by default `esmcp.log` next to the config; a service that cannot open its log writes why to the Windows event log (Application, source `esmcp`).
+- It refuses to start when its config (which holds the password of the role or of the 1C user) or the folder of the config, its key, `tls_key`, the receipts folder or the folder of its log is open to Everyone, Users, Authenticated Users, Guests, ANONYMOUS LOGON, INTERACTIVE, NETWORK, Domain Users or Domain Guests; the message names the `icacls` commands that close it. A users file is checked the same way: grant the service `R` on the file and `RX` on its folder, as for the [gateway](llm-gateway.md#by-hand).
+- The password of the role or of the 1C user is `dsn` or `1c.password` in the config, which only the service and the administrators read, or `PGPASSWORD` or `ESMCP_1C_PASSWORD` in the service's environment (the multi-string value `Environment` under `HKLM\SYSTEM\CurrentControlSet\Services\esmcp`).
+- On a stop, calls waiting in a queue get `503`, and calls in progress run to their end; the service asks Windows to wait as long as a call can take. A call cut off by a crash is settled at the next start, as on Linux.
+- The lock of an agent's actions is `LockFileEx` on its lock file next to the receipts (`flock` on Linux), and the receipts file is recognized by its NTFS file id across a rename. Nothing rotates the receipts file on Windows: rename it to a name that starts with its own (`receipts.jsonl.1`), and the server and the collector follow the rename, as with `logrotate`.
+- The collector that sends the receipts to the store reads `$d\receipts`: grant its account `(OI)(CI)RX` there. On the server of 1C one collector can send both the event log of 1C and these receipts, with a `sources` list in one config ([A collector host on Windows](install.md#a-collector-host-on-windows)); its account then reads both.
+
 ## Undo: esundo
 
 ```sh

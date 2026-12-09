@@ -108,3 +108,24 @@ func TestConfigUsersFile(t *testing.T) {
 		t.Fatalf("a good config: %v, %+v", err, cfg)
 	}
 }
+
+// Шаг 3.2: предел одновременных запросов API страницы.
+func TestConfigMaxRequests(t *testing.T) {
+	tok := strings.Repeat("a", 64)
+	base := `"listen":"127.0.0.1:8096","receipts":["r/gate.jsonl"],"gateway_key":"` + testKey + `","token_sha256":"` + tok + `"`
+	for body, want := range map[string]int{``: 64, `,"max_requests":1`: 1, `,"max_requests":4096`: 4096} {
+		cfg, _, err := loadConfig(writeConfig(t, `{`+base+body+`}`))
+		if err != nil {
+			t.Errorf("%q: %v", body, err)
+			continue
+		}
+		if cfg.MaxRequests != want {
+			t.Errorf("%q: max_requests %d", body, cfg.MaxRequests)
+		}
+	}
+	for _, body := range []string{`,"max_requests":-1`, `,"max_requests":4097`} {
+		if _, _, err := loadConfig(writeConfig(t, `{`+base+body+`}`)); err == nil || !strings.Contains(err.Error(), "max_requests") {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+}

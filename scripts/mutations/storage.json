@@ -50,8 +50,8 @@
     {
       "name": "L5 без сборщиков чистка удаляет всё повёрнутое",
       "file": "internal/llmgate/rotate.go",
-      "old": "\tif len(g.cfg.Collectors) == 0 {\n\t\treturn\n\t}\n\tt := &g.tidy",
-      "new": "\tt := &g.tidy"
+      "old": "\tif len(g.cfg.Collectors) == 0 || len(rotated) == 0 {\n\t\treturn\n\t}",
+      "new": "\tif len(rotated) == 0 {\n\t\treturn\n\t}"
     },
     {
       "name": "L6 чистка берёт любой файл рядом с именем шлюза",

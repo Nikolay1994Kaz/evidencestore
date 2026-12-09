@@ -25,6 +25,13 @@ try=$(docker run --rm "$image") || { echo "$try" >&2; echo "docker-check: the tr
 echo "$try" | grep -q '^Nov 24 09:14:37 web-1 sshd\[840\]: Accepted password for root from 203.0.113.7' || { echo "$try" >&2; echo "docker-check: the try did not bring the deleted line back" >&2; exit 1; }
 echo "$try" | grep -q '^NOT VERIFIED$' || { echo "$try" >&2; echo "docker-check: the try did not catch the forgery" >&2; exit 1; }
 
+# Все программы выпуска — в образе, и каждая запускается (шлюз и страница
+# руководителя — с выпуска после v0.8.0).
+echo "== the programs of the image"
+for p in evidencestore escollect esverify eswitness esreceipt esmcp esundo esgate esview; do
+	docker run --rm "$image" "$p" -version >/dev/null || { echo "docker-check: $p does not run in the image" >&2; exit 1; }
+done
+
 # Адрес хоста из сети контейнеров: по нему сборщик идёт к хранилищу, как к
 # хосту хранилища с другой машины.
 host=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')

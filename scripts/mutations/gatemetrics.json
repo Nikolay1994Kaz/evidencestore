@@ -1,0 +1,156 @@
+{
+  "packages": [
+    "./internal/llmgate/",
+    "./internal/view/",
+    "./cmd/esgate/",
+    "./cmd/esview/"
+  ],
+  "run": "^Test(Metrics|ServerMetrics|RequestsOverTheLimitAreRefused|ServerRefusesRequestsOverTheLimit|TidyDeletesWhatEveryCollectorSent|TidyWithoutCollectorsKeepsEverything|PrivateGoesToTheLocalModel|NotForwardedOutcomeWaitsForTheDisk)",
+  "note": "Шаг 3.3 (08.12, DECISIONS п. 85): показатели шлюза (ушедшие по маршруту и куда, отказы и почему, модель не ответила, незаписанные квитанции и долг ответов, идущие и предел, повёрнутые файлы) и страницы (запросы API, отказы, сводка списка и его доступность, ошибки чтения) — на своих страницах /metrics.",
+  "mutations": [
+    {
+      "name": "M1 отказ за путь не считается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tif status != 0 {\n\t\tg.stats.add(&g.stats.refused, whyPath)\n\t}\n",
+      "new": ""
+    },
+    {
+      "name": "M2 отказ без отправителя не считается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\t\tg.stats.add(&g.stats.refused, whySender)\n",
+      "new": ""
+    },
+    {
+      "name": "M3 отказ за тело не считается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\t\tg.stats.add(&g.stats.refused, whyBody)\n",
+      "new": ""
+    },
+    {
+      "name": "M4 квитанция запроса не легла — не считается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\t\tg.stats.add(&g.stats.refused, whyReceipt)\n\t\tg.stats.add(&g.stats.unwritten, StepRequest)\n",
+      "new": ""
+    },
+    {
+      "name": "M5 всё уходит в облако",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tif ex.private != nil {\n\t\tto = \"local\"\n\t}\n",
+      "new": ""
+    },
+    {
+      "name": "M6 ушедший запрос не считается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tg.stats.forward(t.route.Path, to)\n",
+      "new": "\t_ = to\n"
+    },
+    {
+      "name": "M7 модель не ответила — не считается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\t\tif kind == \"upstream-unreachable\" {\n\t\t\tg.stats.add(&g.stats.upstream, ex.route)\n\t\t}\n",
+      "new": ""
+    },
+    {
+      "name": "M8 квитанция ответа не легла — не считается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tif !written {\n\t\tg.stats.add(&g.stats.unwritten, StepResponse)\n\t}\n",
+      "new": ""
+    },
+    {
+      "name": "M9 отказ за предел не считается",
+      "file": "internal/llmgate/busy.go",
+      "old": "\tg.stats.add(&g.stats.refused, why)\n",
+      "new": ""
+    },
+    {
+      "name": "M10 идущий запрос не вычитается",
+      "file": "internal/llmgate/busy.go",
+      "old": "func (g *Gateway) release(user string) {\n\tg.stats.inFlight.Add(-1)\n",
+      "new": "func (g *Gateway) release(user string) {\n"
+    },
+    {
+      "name": "M11 идущий запрос с пределом не считается",
+      "file": "internal/llmgate/busy.go",
+      "old": "\tg.stats.inFlight.Add(1)\n\treturn \"\"\n",
+      "new": "\treturn \"\"\n"
+    },
+    {
+      "name": "M12 удалённые повёрнутые не вычитаются",
+      "file": "internal/llmgate/rotate.go",
+      "old": "\t\tif g.tidyFile(path, spools) {\n\t\t\tleft--\n\t\t}",
+      "new": "\t\tif g.tidyFile(path, spools) {\n\t\t\tleft -= 0\n\t\t}"
+    },
+    {
+      "name": "M13 повёрнутые без сборщиков не считаются",
+      "file": "internal/llmgate/rotate.go",
+      "old": "\tif len(g.cfg.Collectors) == 0 || len(rotated) == 0 {\n\t\treturn\n\t}",
+      "new": "\tif len(g.cfg.Collectors) == 0 || len(rotated) == 0 {\n\t\tleft = 0\n\t\treturn\n\t}"
+    },
+    {
+      "name": "M14 долг квитанций ответа всегда 0",
+      "file": "internal/llmgate/metrics.go",
+      "old": "\towed := len(g.owed)\n",
+      "new": "\towed := len(g.owed) * 0\n"
+    },
+    {
+      "name": "M15 страница: отказ без токена не считается",
+      "file": "internal/view/server.go",
+      "old": "\t\t\ts.stats.add(&s.stats.refused, \"token\")\n",
+      "new": ""
+    },
+    {
+      "name": "M16 страница: отказ за предел не считается",
+      "file": "internal/view/server.go",
+      "old": "\t\t\t\ts.stats.add(&s.stats.refused, \"busy\")\n",
+      "new": ""
+    },
+    {
+      "name": "M17 страница: запрос API не считается",
+      "file": "internal/view/server.go",
+      "old": "\t\ts.stats.add(&s.stats.api, what)\n",
+      "new": ""
+    },
+    {
+      "name": "M18 страница: незаписанный просмотр не считается",
+      "file": "internal/view/server.go",
+      "old": "\t\ts.stats.add(&s.stats.refused, \"view_log\")\n",
+      "new": ""
+    },
+    {
+      "name": "M19 страница: список недоступен — всё равно «up»",
+      "file": "internal/view/metrics.go",
+      "old": "metrics.Bool(err == nil)",
+      "new": "metrics.Bool(true)"
+    },
+    {
+      "name": "M20 страница: без сводки — показатели сводки всё равно",
+      "file": "internal/view/metrics.go",
+      "old": "\tif err != nil {\n\t\treturn fams\n\t}\n\tlast := 0.0",
+      "new": "\tlast := 0.0"
+    },
+    {
+      "name": "M21 страница: ошибки чтения не считаются",
+      "file": "cmd/esview/main.go",
+      "old": "\t\t\tif err != nil {\n\t\t\t\treadErrors.Add(1)\n\t\t\t}\n",
+      "new": ""
+    },
+    {
+      "name": "M22 шлюз: адрес показателей без порта принимается",
+      "file": "cmd/esgate/main.go",
+      "old": "\tif c.MetricsListen != \"\" {\n\t\tif _, _, err := net.SplitHostPort(c.MetricsListen); err != nil {",
+      "new": "\tif c.MetricsListen != \"\" && false {\n\t\tif _, _, err := net.SplitHostPort(c.MetricsListen); err != nil {"
+    },
+    {
+      "name": "M23 страница: адрес показателей без порта принимается",
+      "file": "cmd/esview/main.go",
+      "old": "\tif c.MetricsListen != \"\" {\n\t\tif _, _, err := net.SplitHostPort(c.MetricsListen); err != nil {",
+      "new": "\tif c.MetricsListen != \"\" && false {\n\t\tif _, _, err := net.SplitHostPort(c.MetricsListen); err != nil {"
+    },
+    {
+      "name": "M24 страница показателей без типа Prometheus",
+      "file": "internal/metrics/metrics.go",
+      "old": "\t\tw.Header().Set(\"Content-Type\", \"text/plain; version=0.0.4; charset=utf-8\")\n\t\t_ = Write(w, collect())",
+      "new": "\t\t_ = Write(w, collect())"
+    }
+  ]
+}

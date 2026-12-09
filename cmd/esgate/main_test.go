@@ -1,6 +1,8 @@
 package main
 
 import (
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 )
 
 func writeConfig(t *testing.T, body string) string {
@@ -69,6 +72,56 @@ func TestConfigDefaults(t *testing.T) {
 	// чистит повёрнутые, по умолчанию нет.
 	if c.RotateMB != 64 || c.CollectorSpools != nil {
 		t.Errorf("rotate_mb %d, collector_spools %v", c.RotateMB, c.CollectorSpools)
+	}
+	if c.MaxRequests != 256 {
+		t.Errorf("max_requests %d", c.MaxRequests)
+	}
+}
+
+// Шаг 3.2: предел одновременных запросов к модели.
+func TestConfigMaxRequests(t *testing.T) {
+	const paths = `"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k"`
+	for body, want := range map[string]int{`"max_requests": 1`: 1, `"max_requests": 65536`: 65536, `"max_requests": 0`: 256} {
+		c, err := loadConfig(writeConfig(t, `{`+paths+`, `+body+`}`))
+		if err != nil {
+			t.Errorf("%s: %v", body, err)
+			continue
+		}
+		if c.MaxRequests != want {
+			t.Errorf("%s: max_requests %d", body, c.MaxRequests)
+		}
+	}
+	for _, body := range []string{`"max_requests": -1`, `"max_requests": 65537`} {
+		if _, err := loadConfig(writeConfig(t, `{`+paths+`, `+body+`}`)); err == nil || !strings.Contains(err.Error(), "max_requests") {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
+// P-652: предел запросов одного человека — по умолчанию 16, но не больше
+// max_requests; больше max_requests или меньше 1 — отказ.
+func TestConfigMaxRequestsPerPerson(t *testing.T) {
+	const paths = `"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k"`
+	for body, want := range map[string]int{
+		``:                               16,
+		`, "max_requests": 4`:            4,
+		`, "max_requests_per_person": 1`: 1,
+		`, "max_requests": 8, "max_requests_per_person": 8`:    8,
+		`, "max_requests": 100, "max_requests_per_person": 30`: 30,
+	} {
+		c, err := loadConfig(writeConfig(t, `{`+paths+body+`}`))
+		if err != nil {
+			t.Errorf("%s: %v", body, err)
+			continue
+		}
+		if g := gateConfig(c, nil, nil); c.MaxRequestsPerPerson != want || g.MaxPerPerson != want || g.MaxRequests != c.MaxRequests {
+			t.Errorf("%s: max_requests_per_person %d, to the gateway %d of %d", body, c.MaxRequestsPerPerson, g.MaxPerPerson, g.MaxRequests)
+		}
+	}
+	for _, body := range []string{`, "max_requests_per_person": -1`, `, "max_requests": 8, "max_requests_per_person": 9`} {
+		if _, err := loadConfig(writeConfig(t, `{`+paths+body+`}`)); err == nil || !strings.Contains(err.Error(), "max_requests_per_person") {
+			t.Errorf("%s: %v", body, err)
+		}
 	}
 }
 
@@ -245,5 +298,36 @@ func TestConfigPrivate(t *testing.T) {
 		if _, err := loadConfig(writeConfig(t, body)); err == nil {
 			t.Errorf("%s: taken", name)
 		}
+	}
+}
+
+// Шаг 3.3: страница /metrics шлюза — на своём адресе.
+func TestMetricsPage(t *testing.T) {
+	const paths = `"listen": "127.0.0.1:8787", "receipts": "r.jsonl", "key": "k"`
+	if _, err := loadConfig(writeConfig(t, `{`+paths+`, "metrics_listen": "9466"}`)); err == nil || !strings.Contains(err.Error(), "metrics_listen") {
+		t.Fatalf("an address without a host: %v", err)
+	}
+	c, err := loadConfig(writeConfig(t, `{`+paths+`, "metrics_listen": "127.0.0.1:9466"}`))
+	if err != nil || c.MetricsListen != "127.0.0.1:9466" {
+		t.Fatalf("%v %+v", err, c)
+	}
+	stop, addr, err := startMetrics("127.0.0.1:0", func() []metrics.Family {
+		return []metrics.Family{metrics.One("esgate_up", "1 while the gateway runs", metrics.Gauge, 1)}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	resp, err := http.Get("http://" + addr + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain; version=0.0.4") || !strings.Contains(string(body), "esgate_up 1\n") {
+		t.Fatalf("%d %s %s", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	if _, _, err := startMetrics(addr, nil); err == nil {
+		t.Fatal("a taken address is taken again")
 	}
 }

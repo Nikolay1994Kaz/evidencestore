@@ -292,7 +292,7 @@
   {
    "name": "S31 конфликт без события в цепи",
    "file": "internal/store/ingest.go",
-   "old": "\ts.appendJSONEvent(auditchain.EventConflict, sealed.Source, \"\", seqConflict{Seq: r.Seq, Position: res.Position, Reason: reason})\n",
+   "old": "\ts.appendJSONEvent(auditchain.EventConflict, source, \"\", seqConflict{Seq: seq, Position: pos, Reason: reason})\n",
    "new": ""
   },
   {
@@ -316,8 +316,8 @@
   {
    "name": "S35 журнал улик открывается с правом Release",
    "file": "internal/store/store.go",
-   "old": "evlog.Options{OnCommit: s.onCommit, SegmentBytes: s.evlogSegment, SyncFile: s.evlogSync}",
-   "new": "evlog.Options{OnCommit: s.onCommit, SegmentBytes: s.evlogSegment, SyncFile: s.evlogSync, AllowRelease: true}"
+   "old": "\t\tOnCommit: s.onCommit, SegmentBytes: s.evlogSegment, SyncFile: s.evlogSync,\n",
+   "new": "\t\tOnCommit: s.onCommit, SegmentBytes: s.evlogSegment, SyncFile: s.evlogSync, AllowRelease: true,\n"
   },
   {
    "name": "S36 отказ цепи не останавливает приём",
@@ -2506,24 +2506,24 @@
   {
    "name": "Z35 запись не сверяется с листом при запуске (P-47)",
    "file": "internal/store/store.go",
-   "old": "\t\tif pos <= maxChained {\n\t\t\tif err := checkChained(pos, digest, sealed.Header); err != nil {",
-   "new": "\t\tif false {\n\t\t\tif err := checkChained(pos, digest, sealed.Header); err != nil {"
+   "old": "\t\tif pos <= maxChained {\n\t\t\tintact, err := check.record(pos, digest)",
+   "new": "\t\tif false {\n\t\t\tintact, err := check.record(pos, digest)"
   },
   {
    "name": "Z36 сверяются и записи без листа: догон принят за подмену",
    "file": "internal/store/store.go",
-   "old": "\t\tif pos <= maxChained {\n\t\t\tif err := checkChained(pos, digest, sealed.Header); err != nil {",
-   "new": "\t\tif pos > 0 {\n\t\t\tif err := checkChained(pos, digest, sealed.Header); err != nil {"
+   "old": "\t\tif pos <= maxChained {\n\t\t\tintact, err := check.record(pos, digest)",
+   "new": "\t\tif pos > 0 {\n\t\t\tintact, err := check.record(pos, digest)"
   },
   {
    "name": "Z37 отпечаток записи не сравнивается с листом",
-   "file": "internal/store/chain.go",
-   "old": "\t\tif want != digest {\n\t\t\treturn fmt.Errorf(\"%w: position %d",
-   "new": "\t\tif false && want != digest {\n\t\t\treturn fmt.Errorf(\"%w: position %d"
+   "file": "internal/store/damaged.go",
+   "old": "\tif l.digest != digest {\n\t\tc.damaged = append(",
+   "new": "\tif false {\n\t\tc.damaged = append("
   },
   {
    "name": "Z38 сверка идёт по всем листьям, а не по уликам",
-   "file": "internal/store/chain.go",
+   "file": "internal/store/damaged.go",
    "old": "if l.Type == auditchain.EventEvidence && !yield(l, nil) {",
    "new": "if !yield(l, nil) {"
   },

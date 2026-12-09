@@ -23,10 +23,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
@@ -39,6 +41,13 @@ const defaultLog = "esview.log"
 
 // defaultService — имя страницы в access списка сотрудников.
 const defaultService = "view"
+
+// defaultMaxRequests, maxMaxRequests — сколько запросов API страница отвечает
+// одновременно (шаг 3.2): по умолчанию и не больше.
+const (
+	defaultMaxRequests = 64
+	maxMaxRequests     = 4096
+)
 
 // Config — настройки esview (JSON). Относительные пути — от каталога файла
 // настроек.
@@ -72,6 +81,12 @@ type Config struct {
 	Log string `json:"log"`
 	// MaxEntries — сколько последних запросов держать в списке в памяти.
 	MaxEntries int `json:"max_entries"`
+	// MaxRequests — сколько запросов API страница отвечает одновременно;
+	// сверх — 503 с Retry-After. По умолчанию 64, от 1 до 4096.
+	MaxRequests int `json:"max_requests"`
+	// MetricsListen — адрес страницы /metrics в формате Prometheus, например
+	// "127.0.0.1:9467" (DECISIONS, п. 85). Пусто — страницы нет.
+	MetricsListen string `json:"metrics_listen"`
 	// Postgres — строка подключения к базе (как у escollect: host, port,
 	// user, password, dbname, sslmode, sslrootcert): список — в ней, а не в
 	// памяти. Пароля в строке нет — берётся PGPASSWORD. Не на петле и не
@@ -169,7 +184,7 @@ func main() {
 		fail(err)
 	}
 	defer views.Close()
-	srv, err := view.NewServerWith(list, view.ServerConfig{TokenSHA256: cfg.TokenSHA256, Users: people, Views: views, Log: log})
+	srv, err := view.NewServerWith(list, view.ServerConfig{TokenSHA256: cfg.TokenSHA256, Users: people, Views: views, Log: log, MaxRequests: cfg.MaxRequests})
 	if err != nil {
 		fail(err)
 	}
@@ -218,10 +233,29 @@ type lister interface {
 // новая (база недоступна час — одна строка, а не тысяча), и строка о том,
 // что чтение пошло снова. cert — сертификат TLS; nil — без TLS.
 func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, list lister, h http.Handler, log *slog.Logger) error {
+	// readErrors — неудачные чтения квитанций (esview_read_errors_total).
+	var readErrors atomic.Int64
+	if cfg.MetricsListen != "" {
+		stop, addr, err := startMetrics(cfg.MetricsListen, func() []metrics.Family {
+			var fams []metrics.Family
+			if m, ok := h.(interface{ Metrics() []metrics.Family }); ok {
+				fams = m.Metrics()
+			}
+			return append(fams, metrics.One("esview_read_errors_total", "failed reads of the receipts files or of the database", metrics.Counter, float64(readErrors.Load())))
+		})
+		if err != nil {
+			return fmt.Errorf("metrics_listen: %w", err)
+		}
+		defer stop()
+		log.Info("metrics", "listen", addr)
+	}
 	go func() {
 		var last string
 		poll := func() {
 			err := list.Poll()
+			if err != nil {
+				readErrors.Add(1)
+			}
 			switch {
 			case err != nil && err.Error() != last:
 				log.Warn("reading the receipts", "err", err)
@@ -276,6 +310,18 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, list lister, 
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(sctx)
+}
+
+// startMetrics — страница /metrics на адресе addr; stop закрывает её, bound —
+// адрес, на котором она слушает.
+func startMetrics(addr string, collect func() []metrics.Family) (stop func(), bound string, err error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, "", err
+	}
+	srv := &http.Server{Handler: metrics.Handler(collect), ReadHeaderTimeout: 10 * time.Second}
+	go srv.Serve(ln)
+	return func() { _ = srv.Close() }, ln.Addr().String(), nil
 }
 
 // loadConfig читает и проверяет настройки.
@@ -343,6 +389,17 @@ func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 		if keys, err = gateway.ParseKeySet(entries); err != nil {
 			errs = append(errs, fmt.Errorf("gateway keys: %w", err))
 		}
+	}
+	if c.MetricsListen != "" {
+		if _, _, err := net.SplitHostPort(c.MetricsListen); err != nil {
+			errs = append(errs, fmt.Errorf("metrics_listen %q: %w", c.MetricsListen, err))
+		}
+	}
+	switch {
+	case c.MaxRequests == 0:
+		c.MaxRequests = defaultMaxRequests
+	case c.MaxRequests < 0 || c.MaxRequests > maxMaxRequests:
+		errs = append(errs, fmt.Errorf("max_requests %d: from 1 to %d, how many API requests the page answers at once", c.MaxRequests, maxMaxRequests))
 	}
 	switch {
 	case c.Postgres == "" && c.KeepDays != 0:

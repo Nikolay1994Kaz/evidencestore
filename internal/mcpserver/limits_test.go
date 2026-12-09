@@ -751,6 +751,41 @@ func TestLimitsAcrossRotation(t *testing.T) {
 		}
 		refused(t, serverOn(t, &fakeDB{}, path, limit(3)), 3)
 	})
+	// Сеанс прочёл файл, другой дописал в него действие, файл переименовали
+	// (под имя не от имени файла квитанций — повёрнутые рядом с ним по имени
+	// тут не помогут), и третий начал новый: прежний файл дочитывается до
+	// конца — он узнаётся по номеру открытого файла, и под Windows тоже
+	// (ledger_windows.go). Имя — после имени файла квитанций: первый файл
+	// каталога — не он. Сеанс a начат при файле, который уже есть: номер файла
+	// он знает (сеанс, начатый до файла, его не знает — P-648).
+	t.Run("the rest of the rotated file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "receipts.jsonl")
+		ids := func(prefix string) func() string {
+			n := 0
+			return func() string { n++; return fmt.Sprint(prefix, n) }
+		}
+		b := serverOn(t, &fakeDB{}, path, limit(4))
+		b.newID = ids("b-")
+		if _, err := b.execute(sql, ""); err != nil {
+			t.Fatal(err)
+		}
+		a := serverOn(t, &fakeDB{}, path, limit(4))
+		if _, err := a.execute(sql, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.execute(sql, ""); err != nil { // в прежнем файле, после места сеанса a
+			t.Fatal(err)
+		}
+		if err := os.Rename(path, filepath.Join(filepath.Dir(path), "zz-old.jsonl")); err != nil {
+			t.Fatal(err)
+		}
+		c := serverOn(t, &fakeDB{}, path, limit(4))
+		c.newID = ids("c-")
+		if _, err := c.execute(sql, ""); err != nil { // уже в новом файле
+			t.Fatal(err)
+		}
+		refused(t, a, 4)
+	})
 	t.Run("own receipts gone before they were read", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "receipts.jsonl")
 		a := serverOn(t, &fakeDB{}, path, limit(2))

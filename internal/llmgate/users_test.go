@@ -139,3 +139,31 @@ func TestTokenHeaderIsChecked(t *testing.T) {
 		}
 	}
 }
+
+// Шаг 3.4: токен, чей срок вышел, не пускает — 403 со сроком, без
+// квитанции; токен со сроком впереди пускает.
+func TestExpiredTokenIsRefused(t *testing.T) {
+	old, sumO := users.NewToken()
+	fresh, sumF := users.NewToken()
+	path := filepath.Join(t.TempDir(), "users.json")
+	body := `{"users": [{"name": "ermek", "token_sha256": "` + sumO + `", "access": ["llm"], "expires": "2020-01-01T00:00:00Z"},` +
+		`{"name": "dana", "token_sha256": "` + sumF + `", "access": ["llm"], "expires": "2999-12-31"}]}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := users.Load(path, users.Options{Service: "llm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newBench(t, plainAPI, func(c *Config) { c.Users, c.TokenHeader = list, "x-es-token" })
+	resp, raw := b.post(msgPath, askBody, map[string]string{"x-es-token": old})
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(raw), "the personal token of ermek ended at 2020-01-01") {
+		t.Fatalf("a token past its term: %d %s", resp.StatusCode, raw)
+	}
+	if resp, raw := b.post(msgPath, askBody, map[string]string{"x-es-token": fresh}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("a token within its term: %d %s", resp.StatusCode, raw)
+	}
+	if recs := b.chain(); len(recs) != 2 || recs[0].Action != "dana" {
+		t.Fatalf("receipts: %+v", recs)
+	}
+}

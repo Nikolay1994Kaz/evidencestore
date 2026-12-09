@@ -187,3 +187,43 @@ func FuzzUnmarshal(f *testing.F) {
 		}
 	})
 }
+
+// Plausible (P-651): запись любой версии и с именем источника на пределе —
+// «похожа»; версия не та, имя пустое или длиннее предела, обрывок короче
+// начала записи — нет.
+func TestPlausible(t *testing.T) {
+	var labelled Sealed = sample()
+	labelled.SubjectField = "user"
+	labelled.Subject[0] = 1
+	for _, s := range []Sealed{sample(), maxSample(), labelled} {
+		b, err := s.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !Plausible(b) || !Plausible(b[:21]) {
+			t.Fatalf("a record of version %d is not plausible", b[0])
+		}
+		old := bytes.Clone(b)
+		old[0] = versionSignKeyLabel
+		if !Plausible(old) {
+			t.Fatal("a record of the build of 7 November is not plausible")
+		}
+	}
+	b, err := sample().Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := func(change func(b []byte) []byte) []byte { return change(bytes.Clone(b)) }
+	for name, c := range map[string][]byte{
+		"short":       b[:20],
+		"version 0":   bad(func(b []byte) []byte { b[0] = 0; return b }),
+		"version 4":   bad(func(b []byte) []byte { b[0] = 4; return b }),
+		"no source":   bad(func(b []byte) []byte { b[17], b[18], b[19], b[20] = 0, 0, 0, 0; return b }),
+		"source 256":  bad(func(b []byte) []byte { b[17], b[18], b[19], b[20] = 0, 0, 1, 0; return b }),
+		"source 2^24": bad(func(b []byte) []byte { b[17], b[18], b[19], b[20] = 1, 0, 0, 1; return b }),
+	} {
+		if Plausible(c) {
+			t.Errorf("%s: plausible", name)
+		}
+	}
+}

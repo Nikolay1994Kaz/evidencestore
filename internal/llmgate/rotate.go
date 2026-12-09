@@ -100,11 +100,9 @@ type tidyState struct {
 // Tidy удаляет повёрнутые файлы квитанций, которые каждый сборщик из
 // Collectors отправил целиком, и называет в журнале те, что ждут дольше
 // tidyWait. Не прочитать состояние хоть одного сборщика — не удаляется
-// ничего. esgate зовёт Tidy раз в минуту; без сборщиков он ничего не делает.
+// ничего. esgate зовёт Tidy раз в минуту; без сборщиков он только считает
+// повёрнутые файлы (показатель esgate_rotated_files).
 func (g *Gateway) Tidy() {
-	if len(g.cfg.Collectors) == 0 {
-		return
-	}
 	t := &g.tidy
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -123,7 +121,10 @@ func (g *Gateway) Tidy() {
 			rotated = append(rotated, filepath.Join(dir, e.Name()))
 		}
 	}
-	if len(rotated) == 0 {
+	// Повёрнутых до чистки — столько; удалённые вычитаются ниже.
+	left := int64(len(rotated))
+	defer func() { g.stats.rotated.Store(left) }()
+	if len(g.cfg.Collectors) == 0 || len(rotated) == 0 {
 		return
 	}
 	spools := make([]*progress.Spool, 0, len(g.cfg.Collectors))
@@ -137,16 +138,19 @@ func (g *Gateway) Tidy() {
 		spools = append(spools, s)
 	}
 	for _, path := range rotated {
-		g.tidyFile(path, spools)
+		if g.tidyFile(path, spools) {
+			left--
+		}
 	}
 }
 
-// tidyFile удаляет повёрнутый файл path, если его отправил каждый сборщик.
-func (g *Gateway) tidyFile(path string, spools []*progress.Spool) {
+// tidyFile удаляет повёрнутый файл path, если его отправил каждый сборщик;
+// true — удалён.
+func (g *Gateway) tidyFile(path string, spools []*progress.Spool) bool {
 	f, err := gateway.OpenReceipts(path, os.O_RDONLY, 0)
 	if err != nil {
 		g.tidySay(path, "a rotated receipts file cannot be opened: it is kept", err)
-		return
+		return false
 	}
 	fi, err := f.Stat()
 	sent := err == nil
@@ -159,7 +163,7 @@ func (g *Gateway) tidyFile(path string, spools []*progress.Spool) {
 	f.Close()
 	if err != nil {
 		g.tidySay(path, "whether the collector has sent a rotated receipts file is unknown: it is kept", err)
-		return
+		return false
 	}
 	if !sent {
 		if now := g.cfg.Now(); now.Sub(fi.ModTime()) >= tidyWait && now.Sub(g.tidy.waited[path]) >= tidyWait {
@@ -167,15 +171,16 @@ func (g *Gateway) tidyFile(path string, spools []*progress.Spool) {
 			g.log.Warn("a rotated receipts file has waited for the collector for a day: it is kept until the collector has sent all of it (is the store reachable? was the file there before the collector's first start?)",
 				"file", filepath.Base(path), "bytes", fi.Size(), "rotated", fi.ModTime().UTC().Format(time.RFC3339))
 		}
-		return
+		return false
 	}
 	if err := os.Remove(path); err != nil {
 		g.tidySay(path, "a rotated receipts file the collector has sent cannot be deleted: the gateway tries again in a minute", err)
-		return
+		return false
 	}
 	delete(g.tidy.said, path)
 	delete(g.tidy.waited, path)
 	g.log.Info("a rotated receipts file the collector has sent is deleted", "file", filepath.Base(path), "bytes", fi.Size())
+	return true
 }
 
 // tidySay пишет в журнал причину why об about, если она новая; why "" —

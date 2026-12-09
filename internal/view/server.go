@@ -41,6 +41,11 @@ type Server struct {
 	failMu   sync.Mutex
 	failText string
 	failAt   time.Time
+
+	// slots — места для запросов API (MaxRequests); nil — без предела.
+	slots chan struct{}
+	// stats — счёт для показателей (metrics.go).
+	stats viewStats
 }
 
 // NewToken — новый токен доступа и его SHA-256 (hex) для настроек: в
@@ -61,6 +66,9 @@ type ServerConfig struct {
 	// Views — журнал просмотров; nil — просмотры не пишутся (тесты).
 	Views *ViewLog
 	Log   *slog.Logger
+	// MaxRequests — сколько запросов API страница отвечает одновременно;
+	// сверх — 503 с Retry-After (шаг 3.2). 0 — без предела.
+	MaxRequests int
 }
 
 // NewServer — сервер над списком src с общим токеном; tokenSHA256 — его
@@ -74,6 +82,12 @@ func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 	s := &Server{src: src, users: cfg.Users, views: cfg.Views, log: cfg.Log, mux: http.NewServeMux()}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
+	}
+	switch {
+	case cfg.MaxRequests < 0:
+		return nil, errors.New("view: max requests is negative")
+	case cfg.MaxRequests > 0:
+		s.slots = make(chan struct{}, cfg.MaxRequests)
 	}
 	switch {
 	case cfg.Users != nil && cfg.TokenSHA256 != "":
@@ -90,15 +104,15 @@ func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 		return nil, err
 	}
 	s.mux.Handle("GET /", http.FileServerFS(static))
-	s.mux.HandleFunc("GET /api/status", s.auth(func(w http.ResponseWriter, r *http.Request) {
+	s.mux.HandleFunc("GET /api/status", s.auth("status", func(w http.ResponseWriter, r *http.Request) {
 		st, err := s.src.Summary()
 		s.answer(w, st, err)
 	}))
-	s.mux.HandleFunc("GET /api/me", s.auth(s.me))
-	s.mux.HandleFunc("GET /api/users", s.auth(s.listUsers))
-	s.mux.HandleFunc("GET /api/requests", s.auth(s.requests))
-	s.mux.HandleFunc("GET /api/routes", s.auth(s.routes))
-	s.mux.HandleFunc("GET /api/requests/{req}", s.auth(s.detail))
+	s.mux.HandleFunc("GET /api/me", s.auth("me", s.me))
+	s.mux.HandleFunc("GET /api/users", s.auth("users", s.listUsers))
+	s.mux.HandleFunc("GET /api/requests", s.auth("requests", s.requests))
+	s.mux.HandleFunc("GET /api/routes", s.auth("routes", s.routes))
+	s.mux.HandleFunc("GET /api/requests/{req}", s.auth("request", s.detail))
 	return s, nil
 }
 
@@ -110,16 +124,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-// auth пускает к данным только с токеном и кладёт в запрос, кто смотрит.
-func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
+// auth пускает к данным только с токеном и кладёт в запрос, кто смотрит;
+// what — что спрашивают (для показателей).
+func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		tok = strings.TrimSpace(tok)
 		var v *viewer
 		if s.users != nil {
-			if p, found := s.users.Person(tok); ok && found && p.Allowed {
+			p, found := s.users.Person(tok)
+			switch {
+			case ok && found && p.Allowed:
 				v = newViewer(p, s.users.People())
+			case ok && found && p.Expired:
+				s.log.Warn("a manager's token is past its term", "viewer", p.Name, "ended", p.Expires.Format(time.RFC3339))
 			}
 		} else if sum := sha256.Sum256([]byte(tok)); ok && subtle.ConstantTimeCompare(sum[:], s.token[:]) == 1 {
 			v = sharedViewer
@@ -127,9 +146,29 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		if v == nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="esview"`)
 			s.log.Warn("a request without a valid token", "remote", r.RemoteAddr, "path", r.URL.Path)
+			s.stats.add(&s.stats.refused, "token")
 			s.fail(w, http.StatusUnauthorized, "a valid access token is required")
 			return
 		}
+		if s.slots != nil {
+			select {
+			case s.slots <- struct{}{}:
+				defer func() {
+					select {
+					case <-s.slots:
+					default:
+					}
+				}()
+			default:
+				// Страница спрашивает снова через 3 с сама; скрипт — по
+				// Retry-After.
+				w.Header().Set("Retry-After", "2")
+				s.stats.add(&s.stats.refused, "busy")
+				s.fail(w, http.StatusServiceUnavailable, "too many requests at once; try again in a moment")
+				return
+			}
+		}
+		s.stats.add(&s.stats.api, what)
 		next(w, r.WithContext(context.WithValue(r.Context(), viewerKey{}, v)))
 	}
 }
@@ -180,6 +219,7 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 // viewed пишет просмотр; false — не лёг, ответ 503 уже ушёл.
 func (s *Server) viewed(w http.ResponseWriter, ev ViewEvent, again bool) bool {
 	if err := s.views.record(ev, again); err != nil {
+		s.stats.add(&s.stats.refused, "view_log")
 		s.fail(w, http.StatusServiceUnavailable, "the view log cannot be written, so nothing is shown; the reason is in esview's log")
 		return false
 	}

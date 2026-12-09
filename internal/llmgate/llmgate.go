@@ -146,6 +146,14 @@ type Config struct {
 	// повёрнутый файл удаляется, когда каждый из них отправил его целиком
 	// (Tidy). Пусто — повёрнутые файлы остаются.
 	Collectors []string
+	// MaxRequests — сколько запросов к модели шлюз ведёт одновременно, от
+	// тела в памяти до конца ответа (busy.go); сверх — сразу 503 с
+	// Retry-After, без квитанции. 0 — без предела.
+	MaxRequests int
+	// MaxPerPerson — сколько из них может вести один человек (P-652): сверх —
+	// 429 с Retry-After, без квитанции. Иначе один сотрудник занимал все
+	// места, не читая ответов. 0 — без предела на человека.
+	MaxPerPerson int
 }
 
 // Gateway — обработчик HTTP шлюза.
@@ -176,6 +184,15 @@ type Gateway struct {
 	rotateErr string
 	// tidy — что чистка повёрнутых файлов уже сказала в журнал (Tidy).
 	tidy tidyState
+	// perPerson — сколько мест держит каждый человек (MaxPerPerson), под perMu.
+	perMu     sync.Mutex
+	perPerson map[string]int
+	// slots — места для запросов к модели (MaxRequests); nil — без предела.
+	// busy — отказы за предел (busy.go). stats — счёт для показателей
+	// (metrics.go).
+	slots chan struct{}
+	busy  busyState
+	stats stats
 	// Идущие запросы: остановка ждёт их квитанций ответа (Wait).
 	inflight sync.WaitGroup
 }
@@ -251,6 +268,9 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	if cfg.BodyTimeout == 0 {
 		cfg.BodyTimeout = defaultBodyTimeout
 	}
+	if cfg.MaxRequests < 0 || cfg.MaxPerPerson < 0 {
+		return nil, errors.New("llmgate: max requests is negative")
+	}
 	switch {
 	case cfg.RotateBytes < 0:
 		return nil, errors.New("llmgate: rotate bytes is negative")
@@ -266,7 +286,10 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	if cfg.Transport == nil {
 		cfg.Transport = NewTransport()
 	}
-	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}}
+	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}, perPerson: map[string]int{}}
+	if cfg.MaxRequests > 0 {
+		g.slots = make(chan struct{}, cfg.MaxRequests)
+	}
 	var names []string
 	for i := range cfg.Routes {
 		r := &cfg.Routes[i]
@@ -332,6 +355,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.inflight.Add(1)
 	defer g.inflight.Done()
 	t, status, msg := g.match(r.URL.Path, r.Method)
+	if status != 0 {
+		g.stats.add(&g.stats.refused, whyPath)
+	}
 	switch status {
 	case 0:
 	case http.StatusMethodNotAllowed:
@@ -348,11 +374,20 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	user, tokenID, ok := g.sender(w, r)
 	if !ok {
+		g.stats.add(&g.stats.refused, whySender)
 		return
 	}
+	// Место — до тела: тело до 40 МиБ ложится в память, и предел держит
+	// память шлюза, а не только число соединений.
+	if why := g.take(user); why != "" {
+		g.refuseBusy(w, why, user, r)
+		return
+	}
+	defer g.release(user)
 
 	body, status, msg := g.readBody(w, r)
 	if status != 0 {
+		g.stats.add(&g.stats.refused, whyBody)
 		g.log.Warn("the request body was not taken", "user", user, "remote", r.RemoteAddr, "status", status, "why", msg)
 		typ := "invalid_request_error"
 		if status == http.StatusRequestEntityTooLarge {
@@ -418,6 +453,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Квитанция запроса — до того, как он уйдёт: не легла — не уходит.
 	if written, err := g.receipt(user, StepRequest, ex.start, rb); err != nil {
+		g.stats.add(&g.stats.refused, whyReceipt)
+		g.stats.add(&g.stats.unwritten, StepRequest)
 		if written {
 			// Строка квитанции записана, а дальше отказ: не сбросилась на
 			// диск или не записалась голова цепочки (каталог ключа только
@@ -434,6 +471,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusServiceUnavailable, "api_error", "the gateway could not record the request and did not forward it; try again, and tell your administrator if it repeats")
 		return
 	}
+
+	to := "cloud"
+	if ex.private != nil {
+		to = "local"
+	}
+	g.stats.forward(t.route.Path, to)
 
 	// Место правил: отказ или другой адресат — здесь, после квитанции запроса
 	// и до передачи (их исход — в квитанции ответа).
@@ -479,21 +522,25 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (user, tokenID 
 		return "", "", false
 	}
 	token := r.Header.Get(g.cfg.TokenHeader)
-	name, allowed := g.cfg.Users.Who(token)
+	p, found := g.cfg.Users.Person(token)
 	switch {
-	case allowed:
-		return name, users.ID(token), true
+	case found && p.Allowed:
+		return p.Name, users.ID(token), true
 	case token == "":
 		g.log.Warn("a request without a personal token is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"this gateway needs your personal token in the "+g.cfg.TokenHeader+" header: ask your administrator for the settings of your AI client")
-	case name == "":
+	case !found:
 		g.log.Warn("a request with a token that is not on the users list is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"the token in the "+g.cfg.TokenHeader+" header is not on the users list of this gateway: ask your administrator")
+	case p.Expired:
+		g.log.Warn("a request with a token past its term is refused", "user", p.Name, "ended", p.Expires.Format(time.RFC3339), "remote", r.RemoteAddr, "path", r.URL.Path)
+		refuse(w, http.StatusForbidden, "permission_error",
+			"the personal token of "+p.Name+" ended at "+p.Expires.Format("2006-01-02 15:04")+": ask your administrator for a new one")
 	default:
-		g.log.Warn("a person without access to this gateway is refused", "user", name, "remote", r.RemoteAddr, "path", r.URL.Path)
-		refuse(w, http.StatusForbidden, "permission_error", name+" may not use this gateway: ask your administrator")
+		g.log.Warn("a person without access to this gateway is refused", "user", p.Name, "remote", r.RemoteAddr, "path", r.URL.Path)
+		refuse(w, http.StatusForbidden, "permission_error", p.Name+" may not use this gateway: ask your administrator")
 	}
 	return "", "", false
 }
@@ -593,6 +640,9 @@ func (g *Gateway) upstreamFailed(w http.ResponseWriter, r *http.Request, err err
 	}
 	if ex != nil {
 		ex.failure = kind
+		if kind == "upstream-unreachable" {
+			g.stats.add(&g.stats.upstream, ex.route)
+		}
 	}
 	g.log.Warn("the request did not get an answer from the model API", "why", kind, "err", err)
 	refuse(w, http.StatusBadGateway, "api_error", "the gateway could not reach the model API")
@@ -630,6 +680,9 @@ func (g *Gateway) outcome(ex *exchange, at time.Time, rb responseBody) {
 	defer g.mu.Unlock()
 	g.payOwed()
 	written, err := g.appendLocked(ex.user, StepResponse, at, raw)
+	if !written {
+		g.stats.add(&g.stats.unwritten, StepResponse)
+	}
 	switch {
 	case err == nil:
 	case written:

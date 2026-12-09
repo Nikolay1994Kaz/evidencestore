@@ -137,9 +137,9 @@
   },
   {
    "name": "X22 замок агента по ссылке",
-   "file": "internal/mcpcore/ledger.go",
-   "old": "\t\tf, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)",
-   "new": "\t\tf, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)"
+   "file": "internal/mcpcore/ledger_unix.go",
+   "old": "\treturn os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)",
+   "new": "\treturn os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)"
   },
   {
    "name": "X23 голову не проверяет esreceipt",

@@ -77,7 +77,7 @@ docker compose exec -T store add-collector web1 > web1.tgz
 Then on each host with a log, with its bundle copied there: `tar -xzf web1.tgz && cd web1 && docker compose up -d`. The details: [In Docker](docs/install.md#in-docker).
 
 - **On hosts with systemd**: [Installing on hosts](docs/install.md).
-- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, `esreceipt` and `esverify`; for macOS `esverify` and `esreceipt`. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`.
+- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, the MCP server `esmcp`, `esreceipt` and `esverify`, with the installer of the office server and the script for an employee's machine ([On Windows](docs/llm-gateway.md#in-one-run)); for macOS `esverify` and `esreceipt`. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`.
 - **With Go** 1.26.11 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest`.
 
 ## Run it yourself
@@ -106,7 +106,7 @@ Every claim with its conditions, and the exit codes of `esverify`: [docs/what-is
 
 ## How it was tested
 
-The test gate with the race detector and the Docker installation run on every push; 650 injected bugs each made a test fail on the code of v0.4.0, a set since grown to 2,076; randomized simulations of crashes, clocks, the collector and a dishonest store owner found no failure. Numbers, dates and commands: [docs/testing.md](docs/testing.md); every finding of the code review: [docs/dev/FINDINGS.md](docs/dev/FINDINGS.md), in Russian.
+The test gate with the race detector and the Docker installation run on every push; 650 injected bugs each made a test fail on the code of v0.4.0, a set since grown to 2,209; randomized simulations of crashes, clocks, the collector and a dishonest store owner found no failure. Numbers, dates and commands: [docs/testing.md](docs/testing.md); every finding of the code review: [docs/dev/FINDINGS.md](docs/dev/FINDINGS.md), in Russian.
 
 ## Known limitations
 

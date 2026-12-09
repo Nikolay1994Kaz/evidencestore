@@ -176,6 +176,10 @@ type Config struct {
 	// что у esundo -config). Нет секции — инструментов undo_preview и
 	// undo_apply у агента нет.
 	Undo *pgundo.Settings `json:"undo"`
+	// Log — файл журнала сервера (дописывается). Пусто — stderr, а у службы
+	// Windows — esmcp.log рядом с файлом настроек: stderr службы не видит
+	// никто.
+	Log string `json:"log"`
 
 	agents []mcpcore.HTTPAgent // Agents, разобранные
 }
@@ -246,7 +250,7 @@ func loadConfig(path string) (*Config, error) {
 	default:
 		errs = append(errs, fmt.Errorf(`system %q: "postgres" or "1c"`, c.System))
 	}
-	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile} {
+	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile, &c.Log} {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(dir, *p)
 		}
@@ -488,19 +492,33 @@ func main() {
 		fmt.Println("token_sha256 (put it in agents of the config):                 ", sum)
 		return
 	}
-	cfg, err := loadConfig(*path)
+	service, err := isService()
 	fail(err)
-	key, err := gateway.LoadKey(cfg.Key)
+	asService = service
+	cfg, err := loadConfig(*path)
+	if err != nil && service {
+		// Служба без настроек пишет отказ в журнал по умолчанию: её stderr
+		// не видит никто.
+		openLog(serviceLog(service, "", *path))
+	}
 	fail(err)
 	if *showPub {
+		key, err := gateway.LoadKey(cfg.Key)
+		fail(err)
 		fmt.Println(hex.EncodeToString(key.Public().(ed25519.PublicKey)))
 		return
 	}
-	fail(os.MkdirAll(filepath.Dir(cfg.Receipts), 0o700))
-	if cfg.Head != "" {
-		fail(gateway.CheckHead(cfg.Head, cfg.Receipts))
+	log, err := openLog(serviceLog(service, cfg.Log, *path))
+	fail(err)
+	// Настройки (в них пароль базы или 1С) и каталог с ними, открытые всем, —
+	// отказ (P-430); после журнала — чтобы отказ службы было где прочесть.
+	fail(winacl.CheckConfig(*path))
+	if service && cfg.Listen == "" {
+		fail(errors.New("a service serves the network mode: set listen (by stdio the agent's MCP client starts esmcp itself)"))
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	key, err := gateway.LoadKey(cfg.Key)
+	fail(err)
+	fail(prepareFiles(cfg))
 	if cfg.System == "1c" {
 		serve1C(cfg, key, log)
 		return
@@ -566,9 +584,22 @@ func main() {
 		return
 	}
 	srv.Close()
+	serveNetwork(func(ctx context.Context) error {
+		return serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log)
+	}, grace)
+}
+
+// serveNetwork ведёт сетевой режим (run), пока его не остановят: службу —
+// диспетчер служб Windows, иначе — сигнал. grace — сколько остановка ждёт
+// идущие вызовы: столько же служба просит у диспетчера.
+func serveNetwork(run func(context.Context) error, grace time.Duration) {
+	if asService {
+		fail(runService(run, grace))
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	fail(serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log))
+	fail(run(ctx))
 }
 
 // serve1C — сервер для 1С (System "1c"): по stdio или в сетевом режиме.
@@ -630,9 +661,9 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
 		return
 	}
 	srv.Close()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	fail(serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log))
+	serveNetwork(func(ctx context.Context) error {
+		return serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log)
+	}, grace)
 }
 
 // startAgents — агенты этого запуска: по stdio — один (first); в сетевом
@@ -775,7 +806,10 @@ func serveHTTP(ctx context.Context, cfg *Config, core func(string) *mcpcore.Core
 	var cert *tlsreload.Cert
 	if cfg.TLSCert != "" {
 		var err error
-		if cert, err = tlsreload.Load(cfg.TLSCert, cfg.TLSKey, tlsreload.Options{Log: log}); err != nil {
+		// Ключ TLS, открытый всем, — отказ, как у шлюза: под Windows режимы
+		// файла его не закрывают.
+		check := func(*tls.Certificate) error { return winacl.Check(cfg.TLSKey, tlsKeyWhy) }
+		if cert, err = tlsreload.Load(cfg.TLSCert, cfg.TLSKey, tlsreload.Options{Check: check, Log: log}); err != nil {
 			return err
 		}
 	}
@@ -867,9 +901,88 @@ func (c *Config) notAnAgent(people []users.Entry) error {
 	return errors.Join(errs...)
 }
 
-func fail(err error) {
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+// prepareFiles создаёт каталог квитанций и проверяет, что он закрыт от
+// других пользователей машины и что голову цепочки сервер сможет вести. Под
+// Windows режимы ничего не закрывают: новый каталог получает свой список
+// доступа, а открытый всем — отказ (internal/winacl); под Unix — прежний
+// каталог 0700.
+func prepareFiles(cfg *Config) error {
+	dir := filepath.Dir(cfg.Receipts)
+	if err := winacl.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
+	if err := winacl.Check(dir, "whoever reads it reads every action of the agents, and a file changed there breaks the chain of receipts"); err != nil {
+		return err
+	}
+	if cfg.Head != "" {
+		return gateway.CheckHead(cfg.Head, cfg.Receipts)
+	}
+	return nil
+}
+
+// tlsKeyWhy — чем опасен ключ TLS, открытый всем: отказ при запуске и при
+// замене сертификата.
+const tlsKeyWhy = "whoever reads it can pose as this server to the agents and take their tokens"
+
+// defaultLog — журнал службы Windows без log в настройках: рядом с ними.
+const defaultLog = "esmcp.log"
+
+// serviceLog — куда писать журнал: настроенный файл; у службы без него — файл
+// по умолчанию рядом с настройками; иначе — stderr ("").
+func serviceLog(service bool, configured, configPath string) string {
+	if configured != "" || !service {
+		return configured
+	}
+	return filepath.Join(filepath.Dir(configPath), defaultLog)
+}
+
+// fileLog — журнал сервера, когда он в файле: туда же — отказ, с которым
+// сервер останавливается (fail).
+var fileLog *slog.Logger
+
+// logFile — файл этого журнала (тестам — закрыть его).
+var logFile *os.File
+
+// asService — esmcp запустил диспетчер служб Windows.
+var asService bool
+
+// openLog — журнал сервера: в файл path (дописывается) или, без него, в
+// stderr. Под Windows новый каталог журнала — со своим списком доступа, а
+// открытый всем — отказ, записанный в тот же журнал.
+func openLog(path string) (*slog.Logger, error) {
+	if path == "" {
+		return slog.New(slog.NewTextHandler(os.Stderr, nil)), nil
+	}
+	if err := winacl.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
+	if err != nil {
+		return nil, err
+	}
+	fileLog, logFile = slog.New(slog.NewTextHandler(f, nil)), f
+	if err := winacl.Check(filepath.Dir(path), "whoever reads it sees which agents acted and when"); err != nil {
+		return nil, err
+	}
+	return fileLog, nil
+}
+
+// fail — ошибка, с которой сервер работать не может: в stderr и в журнал,
+// если он в файле; у службы без журнала — в журнал событий Windows.
+func fail(err error) {
+	if err == nil {
+		return
+	}
+	if fileLog != nil {
+		fileLog.Error("esmcp stops", "err", err)
+		// И строкой как есть: в записи выше кавычки и \ экранированы, а
+		// команду из отказа (icacls) человек копирует отсюда.
+		if logFile != nil {
+			fmt.Fprintln(logFile, "error:", err)
+		}
+	} else if asService {
+		eventLogError(err)
+	}
+	fmt.Fprintln(os.Stderr, "error:", err)
+	os.Exit(1)
 }

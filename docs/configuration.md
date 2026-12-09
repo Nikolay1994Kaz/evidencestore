@@ -22,7 +22,9 @@ A source whose lines are about many people can name the field that says whose a 
 
 ## Collector
 
-One `escollect` can run several sources: a `sources` list, each entry with its own `cert`, `key`, `spool_dir` and input — `file`, `glob`, `postgres`, the database's log by logical replication ([PostgreSQL and an MCP server](postgres.md#the-collectors-postgres-input)), or `onec`, the event log of a 1C:Enterprise infobase ([below](#the-1c-event-log)); `server`, `ca`, `store_key` and `metrics_listen` are shared at the top. A config without `sources` is one source, as before.
+One `escollect` can run several sources: a `sources` list, each entry with its own `cert`, `key`, `spool_dir` and input — `file`, `glob`, `postgres`, the database's log by logical replication ([PostgreSQL and an MCP server](postgres.md#the-collectors-postgres-input)), or `onec`, the event log of a 1C:Enterprise infobase ([below](#the-1c-event-log)); `server`, `ca`, `store_key`, `metrics_listen` and `log` are shared at the top. A config without `sources` is one source, as before.
+
+`log` names the collector's log file, appended to; without it the log goes to stderr, and a Windows service writes `escollect.log` next to its settings ([A collector host on Windows](install.md#a-collector-host-on-windows)). One process writes one log: sources that name different logs are refused.
 
 A renewed collector certificate needs no restart either: the collector reads `cert` and `key` again when it opens a connection, at most every 10 seconds, and presents a changed pair from its next new connection (an open one keeps its certificate until it closes; the store closes one idle for 2 minutes). The new certificate must name the same source: one with another CommonName is refused, with the reason in the log, and the collector goes on with the previous one, since another source takes a restart. A source pinned with `cert_sha256` accepts only the pinned certificate: put the new fingerprint in the store's config and restart the store; until then the store refuses the collector, which keeps the lines in its spool. `ca` is read at start only.
 

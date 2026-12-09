@@ -1,0 +1,77 @@
+{
+  "packages": [
+    "./internal/mcpcore/",
+    "./internal/mcpserver/",
+    "./cmd/esmcp/"
+  ],
+  "run": "^(TestActionLock|TestParallelSessionsKeepTheRateLimit|TestLimitsAcrossRotation|TestR2Rev8NewSessionAfterRotationResetsTheLimits|TestR2RevRotationResetsTheLimits|TestConfigLog|TestPrepareFiles)",
+  "note": "esmcp под Windows (DECISIONS п. 88), часть, которая ловится и под Linux: счёт пределов через ротацию по номеру открытого файла (fileID вместо inode записи каталога), замок действий агента через openLock/tryLock, каталог квитанций (prepareFiles), журнал в файле (log, serviceLog). Системный слой Windows (ledger_windows.go) и права (winacl) — набор winmcp, его гоняет задание win-mutants.",
+  "mutations": [
+    {
+      "name": "E1 прежний файл после ротации — первый попавшийся, а не тот же",
+      "file": "internal/mcpcore/ledger.go",
+      "old": "\t\tif fileID(f) == l.ino {\n\t\t\treturn f\n\t\t}",
+      "new": "\t\tif fileID(f) != 0 {\n\t\t\treturn f\n\t\t}"
+    },
+    {
+      "name": "E2 номер файла не берётся: ротации не видно",
+      "file": "internal/mcpcore/ledger.go",
+      "old": "\tino := fileID(f)\n",
+      "new": "\tino := uint64(1)\n"
+    },
+    {
+      "name": "E3 замок не взят за срок, а действие идёт",
+      "file": "internal/mcpcore/ledger.go",
+      "old": "\t\tif !locked {\n\t\t\tf.Close()",
+      "new": "\t\tif !locked && err != nil {\n\t\t\tf.Close()"
+    },
+    {
+      "name": "E4 занятый замок назван сбоем замка",
+      "file": "internal/mcpcore/ledger.go",
+      "old": "\t\t\tif err == nil {\n\t\t\t\treturn nil, fmt.Errorf(\"another action of this agent",
+      "new": "\t\t\tif err != nil {\n\t\t\t\treturn nil, fmt.Errorf(\"another action of this agent"
+    },
+    {
+      "name": "E5 flock: занятый замок — ошибка, сеанс не ждёт",
+      "file": "internal/mcpcore/ledger_unix.go",
+      "old": "\tif errors.Is(err, unix.EWOULDBLOCK) {\n\t\treturn false, nil\n\t}",
+      "new": "\tif errors.Is(err, unix.EWOULDBLOCK) {\n\t\treturn false, err\n\t}"
+    },
+    {
+      "name": "E6 номер файла — один у всех: ротации не видно",
+      "file": "internal/mcpcore/ledger_unix.go",
+      "old": "\t\treturn st.Ino\n",
+      "new": "\t\treturn st.Ino*0 + 7\n"
+    },
+    {
+      "name": "E7 каталог квитанций esmcp не создаётся",
+      "file": "cmd/esmcp/main.go",
+      "old": "\tif err := winacl.MkdirAll(dir, 0o700); err != nil {\n\t\treturn err\n\t}",
+      "new": "\tif err := winacl.Check(dir, \"\"); err != nil {\n\t\treturn err\n\t}"
+    },
+    {
+      "name": "E8 голова в каталоге квитанций не проверяется",
+      "file": "cmd/esmcp/main.go",
+      "old": "\tif cfg.Head != \"\" {\n\t\treturn gateway.CheckHead(cfg.Head, cfg.Receipts)\n\t}\n\treturn nil\n}",
+      "new": "\tif cfg.Head == \"-\" {\n\t\treturn gateway.CheckHead(cfg.Head, cfg.Receipts)\n\t}\n\treturn nil\n}"
+    },
+    {
+      "name": "E9 не служба тоже пишет журнал в файл по умолчанию",
+      "file": "cmd/esmcp/main.go",
+      "old": "\tif configured != \"\" || !service {\n\t\treturn configured\n\t}",
+      "new": "\tif configured != \"\" {\n\t\treturn configured\n\t}"
+    },
+    {
+      "name": "E10 путь log не от файла настроек",
+      "file": "cmd/esmcp/main.go",
+      "old": "\tfor _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile, &c.Log} {",
+      "new": "\tfor _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile} {"
+    },
+    {
+      "name": "E11 журнал в файле не запоминается для отказа",
+      "file": "cmd/esmcp/main.go",
+      "old": "\tfileLog, logFile = slog.New(slog.NewTextHandler(f, nil)), f\n",
+      "new": "\tlogFile = f\n\treturn slog.New(slog.NewTextHandler(f, nil)), nil\n"
+    }
+  ]
+}

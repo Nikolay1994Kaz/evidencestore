@@ -125,6 +125,11 @@ type Config struct {
 	// "127.0.0.1:9465". Пусто — страницы нет. Процесс с несколькими источниками
 	// (sources) отдаёт одну страницу на всех: адрес задают наверху.
 	MetricsListen string `json:"metrics_listen"`
+	// Log — файл журнала сборщика (дописывается). Пусто — stderr, а у службы
+	// Windows — escollect.log рядом с файлом настроек: stderr службы не видит
+	// никто. Процесс с несколькими источниками пишет один журнал: задают
+	// наверху.
+	Log string `json:"log"`
 
 	// in — готовый вход вместо file, glob и postgres (только тесты).
 	in input.Input
@@ -155,7 +160,7 @@ func LoadConfig(path string) (*Config, error) {
 
 // resolve делает относительные пути настроек путями от base.
 func (c *Config) resolve(base string) {
-	paths := []*string{&c.CA, &c.Cert, &c.Key, &c.SpoolDir, &c.File, &c.Glob}
+	paths := []*string{&c.CA, &c.Cert, &c.Key, &c.SpoolDir, &c.File, &c.Glob, &c.Log}
 	paths = append(paths, c.postgresPaths()...)
 	paths = append(paths, c.onecPaths()...)
 	for _, p := range paths {

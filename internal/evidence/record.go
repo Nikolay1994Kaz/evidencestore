@@ -196,6 +196,23 @@ func Unmarshal(b []byte) (Sealed, error) {
 	return s, nil
 }
 
+// Plausible — похоже ли начало b на запись (Marshal): версия и длина имени
+// источника (1–255 байт в поле длиной 4 байта). Дешёвая проверка для поиска
+// записи за испорченным местом журнала улик (evlog.Options.Probe): мусор её
+// почти никогда не проходит (около 7·10⁻¹⁰), а запись — всегда.
+func Plausible(b []byte) bool {
+	if len(b) < 1+8+8+4 {
+		return false
+	}
+	switch b[0] {
+	case Version, versionSignKeyLabel, VersionSubject:
+	default:
+		return false
+	}
+	n := binary.BigEndian.Uint32(b[17:])
+	return n >= 1 && n <= MaxSourceLen
+}
+
 // Digest — отпечаток закодированной улики. Он уходит в цепь листом.
 // Считается от байт, а не от структуры: проверяющему не нужно разбирать
 // запись, чтобы убедиться, что её не меняли.

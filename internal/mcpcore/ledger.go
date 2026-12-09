@@ -20,10 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
@@ -74,7 +71,7 @@ type ledger struct {
 	worst   int           // строк у намерения без исхода: предел действия, без него — предел окна
 	primed  bool
 	off     int64
-	ino     uint64 // inode файла, который читался: другой по пути — ротация
+	ino     uint64 // номер файла, который читался (fileID): другой по пути — ротация
 	tail    []byte // байты перед off: другие — файл переписан (copytruncate и дорос)
 	items   []spent
 	alerted map[string]time.Time // по причине (rate, role): последний отказ, о котором людям ушла тревога
@@ -100,7 +97,7 @@ func (l *ledger) refresh(now time.Time) error {
 	if err != nil {
 		return err
 	}
-	ino := inodeOf(fi)
+	ino := fileID(f)
 	if !l.primed {
 		_, covered, _, err := l.prime(f, fi.Size(), now)
 		if err != nil {
@@ -250,13 +247,16 @@ func (l *ledger) sameTail(f *os.File) bool {
 	return n == len(got) && bytes.Equal(got, l.tail)
 }
 
-// rotated — прежний файл (inode l.ino), если он лежит в каталоге файла
-// квитанций под другим именем.
+// rotated — прежний файл (номер l.ino), если он лежит в каталоге файла
+// квитанций под другим именем. Номер узнаётся у открытого файла: под Windows
+// по записи каталога его не узнать. Ссылку на месте имени OpenReceipts не
+// откроет.
 func (l *ledger) rotated() *os.File {
 	if l.ino == 0 {
 		return nil
 	}
-	entries, err := os.ReadDir(filepath.Dir(l.path))
+	dir := filepath.Dir(l.path)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
@@ -264,29 +264,16 @@ func (l *ledger) rotated() *os.File {
 		if !e.Type().IsRegular() {
 			continue
 		}
-		fi, err := e.Info()
-		if err != nil || inodeOf(fi) != l.ino {
+		f, err := gateway.OpenReceipts(filepath.Join(dir, e.Name()), os.O_RDONLY, 0)
+		if err != nil {
 			continue
 		}
-		f, err := os.Open(filepath.Join(filepath.Dir(l.path), e.Name()))
-		if err != nil {
-			return nil
+		if fileID(f) == l.ino {
+			return f
 		}
-		if ofi, err := f.Stat(); err != nil || inodeOf(ofi) != l.ino {
-			f.Close()
-			return nil
-		}
-		return f
+		f.Close()
 	}
 	return nil
-}
-
-// inodeOf — номер inode файла (0 — не узнать).
-func inodeOf(fi os.FileInfo) uint64 {
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return st.Ino
-	}
-	return 0
 }
 
 // read разбирает квитанции файла от start до end. midline — start взят
@@ -543,13 +530,14 @@ func (c *Core) lockFor(ctx context.Context, wait time.Duration) (func(), error) 
 		// ключа нет: подмени он файл другим (или ссылкой), сеансы держали бы
 		// замки разных файлов и шли бы разом — мимо счёта пределов (P-252).
 		// Замок взят — путь обязан вести к тому же файлу, иначе — заново.
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
+		f, err := openLock(path)
 		if err != nil {
 			return nil, fmt.Errorf("the lock of the agent's actions could not be opened, so the limits cannot be checked: %w", err)
 		}
+		locked := false
 		for {
-			err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-			if err == nil || !errors.Is(err, unix.EWOULDBLOCK) || time.Now().After(deadline) {
+			locked, err = tryLock(f)
+			if locked || err != nil || time.Now().After(deadline) {
 				break
 			}
 			if serr := Stopped(ctx); serr != nil {
@@ -559,9 +547,9 @@ func (c *Core) lockFor(ctx context.Context, wait time.Duration) (func(), error) 
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-		if err != nil {
+		if !locked {
 			f.Close()
-			if errors.Is(err, unix.EWOULDBLOCK) {
+			if err == nil {
 				return nil, fmt.Errorf("another action of this agent has been running for more than %s: wait for it and do not retry in a loop", wait)
 			}
 			return nil, fmt.Errorf("the lock of the agent's actions failed, so the limits cannot be checked: %w", err)
@@ -569,7 +557,7 @@ func (c *Core) lockFor(ctx context.Context, wait time.Duration) (func(), error) 
 		held, herr := f.Stat()
 		now, nerr := os.Lstat(path)
 		if herr == nil && nerr == nil && held.Mode().IsRegular() && os.SameFile(held, now) {
-			return func() { unix.Flock(int(f.Fd()), unix.LOCK_UN); f.Close() }, nil
+			return func() { unlock(f); f.Close() }, nil
 		}
 		f.Close()
 		if time.Now().After(deadline) {
