@@ -105,11 +105,62 @@ func TestPrivateFinds(t *testing.T) {
 		{"ES_TOKEN=" + users.TokenPrefix + strings.Repeat("Ab3_-", 8) + "xyz", FindSecret},
 		{"Документ строго КОНФИДЕНЦИАЛЬНО", FindMarker},
 		{"Коммерческая тайна ТОО", FindMarker},
+		{"Гриф: «Конфиденциально».", FindMarker},
+		{"CONFIDENTIAL — do not distribute", FindMarker},
+		// Пароль строкой YAML без кавычек (P-542): compose, application.yml, письмо.
+		{"password: Qw7!x9Lp2mZr", FindSecret},
+		{"production:\n  host: db.shop.local\n  password: Qw7!x9Lp2mZr\n  database: shop_prod\n", FindSecret},
+		{"environment:\r\n  POSTGRES_PASSWORD: s3cr3tPass\r\n  POSTGRES_DB: shop\r\n", FindSecret},
+		{"    - api_key: Xk9pL2mQ7vR4zz  # выдан 01.12", FindSecret},
+		{"spring.datasource.password: Zx81!kq9w", FindSecret},
+		{"Логин: admin\nПароль: Summer2026!kz\n", FindSecret},
+		// Номер карты сразу за другими цифрами (P-646).
+		{"заказ 12345 4111 1111 1111 1111", FindCard},
+		{"900101300019 4111 1111 1111 1111", FindCard}, // 12 цифр — не ИИН: разряд не сходится
+		{"3782 822463 10005", FindCard},                // American Express: 4-6-5
+		{"5555 5555 5555 4444", FindCard},              // Mastercard
+		{"2200 1234 5678 9019", FindCard},              // «Мир»
 		// Не личное.
-		{"ИИН 900101300019", ""},                          // контрольный разряд не сходится
-		{"номер 123456789012", ""},                        // месяц 34
-		{"карта 4111 1111 1111 1112", ""},                 // Луна не сходится
-		{"время 1700000000000", ""},                       // 13 цифр, первая 1
+		{"ИИН 900101300019", ""},          // контрольный разряд не сходится
+		{"номер 123456789012", ""},        // месяц 34
+		{"карта 4111 1111 1111 1112", ""}, // Луна не сходится
+		{"время 1700000000000", ""},       // 13 цифр, первая 1
+		// Дата со временем — не карта, хоть по Луну и сходится: журнал 1С,
+		// версии модулей Go, имена миграций.
+		{"20261208174703", ""},
+		{"запись 20261130000042 журнала", ""},
+		{"github.com/x/y v0.7.1-0.20261124130000-52654c6b1fb8", ""},
+		{"20261208174703123", ""},                    // с миллисекундами
+		{"период 2026-12-01 2026-12-08", ""},         // две даты
+		{"20261201 20261208", ""},                    //
+		{"коды 200 404 500 301 302 200 201 204", ""}, // числа через пробел
+		{"4 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1", ""},      // цифры вразбивку — не запись номера
+		{"id_4111111111111111", ""},                  // вплотную к слову — не номер, как у \\b выражения
+		{"4111111111111111px", ""},
+		{"карта4111111111111111.", FindCard}, // кириллица слову \\b не знак
+		// Пометка документа — отдельным словом.
+		{"Политика конфиденциальности сайта", ""},
+		{"CBC provides confidentiality by xoring", ""},
+		{"NonConfidentialData", ""},
+		{"NONCONFIDENTIAL build", ""},
+		{"the private key must be kept confidential", ""}, // слово текста, не гриф
+		{"Confidential Information means any data", ""},
+		// Число, которое сходится по Луну, но таких номеров системы не выдают.
+		{"45117632943295", ""},  // 14 цифр на 4: у Visa 13, 16 или 19
+		{"539210105890946", ""}, // 15 цифр на 53: у Mastercard 16
+		{"28113086280061", ""},  // начала 28 нет
+		// YAML: код, пути, адреса, заглушки и переменные — не пароль.
+		{"password: str = Field(min_length=8)", ""},
+		{"    token: cfg.Token2,", ""},
+		{"secret: /run/secrets/db_password1", ""},
+		{"token: https://sso.example.kz/v2/token", ""},
+		{"password: ${DB_PASSWORD1}", ""},
+		{"password: {{ .Values.db.password1 }}", ""},
+		{"password: your_password_here1", ""},
+		{"password: changeme", ""},
+		{"max_tokens: 4096abcd", ""},                      // ключ не кончается словом пароля
+		{"token: abc12", ""},                              // короче 8 знаков
+		{"the password: Qw7!x9Lp2mZr is old", ""},         // не строка настроек
 		{"IBAN KZ86125KZT5004100101", ""},                 // mod 97
 		{"телефон +7 495 123 45 67", ""},                  // не мобильный
 		{"postgres://user:password@localhost/db", ""},     // заглушка
@@ -139,6 +190,14 @@ func TestPrivateFinds(t *testing.T) {
 	}
 	if got := findKinds(t, terms, "договор с ТОО «РОМАШКА»"); got != FindTerm {
 		t.Errorf("term: %q", got)
+	}
+	// Пометка из настроек ищется без учёта регистра, и встроенная тоже, если
+	// её назвали там.
+	if got := findKinds(t, Private{Markers: []string{"confidential", "internal use only"}}, "must be kept confidential"); got != FindMarker {
+		t.Errorf("a marker from the settings, in lower case: %q", got)
+	}
+	if got := findKinds(t, Private{Markers: []string{"internal use only"}}, "For Internal Use Only."); got != FindMarker {
+		t.Errorf("a marker from the settings: %q", got)
 	}
 	if got := findKinds(t, Private{Finds: []string{FindEmail}}, "пишите на ivanov@example.kz"); got != FindEmail {
 		t.Errorf("email when asked for: %q", got)
@@ -171,6 +230,16 @@ func TestPrivateRedact(t *testing.T) {
 	got = sc.redact("DB_PASSWORD=Qw7!x9Lp2mZr AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\nx-es-token: " + tok)
 	if want := "[secret] AWS_ACCESS_KEY_ID=[secret]\nx-es-token: [secret]"; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+	// Строка подключения и строка YAML: закрыт пароль, а чей он — видно; хост
+	// цел (P-494).
+	got = sc.redact("DATABASE_URL=postgres://app:S3cretPass@db.local:5432/shop\n  password: Qw7!x9Lp2mZr  # прод\n")
+	if want := "DATABASE_URL=postgres://app:[secret]@db.local:5432/shop\n  password: [secret]  # прод\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// Карта за другими цифрами закрыта, цифры перед ней — нет (P-646).
+	if got := sc.redact("заказ 12345 4111 1111 1111 1111 оплачен"); got != "заказ 12345 [card] оплачен" {
+		t.Errorf("a card after other digits: %q", got)
 	}
 	// Долгий токен закрыт весь, а не первые сотни знаков.
 	long := "AWS_SESSION_TOKEN=IQoJb3JpZ2luX2Vj" + strings.Repeat("Ab3/+z9", 80) + "=="

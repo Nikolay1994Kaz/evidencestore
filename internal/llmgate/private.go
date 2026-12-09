@@ -40,6 +40,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -76,6 +77,11 @@ var DefaultMarkers = []string{
 	"конфиденциально", "коммерческая тайна", "для служебного пользования",
 	"строго секретно", "confidential",
 }
+
+// capsMarker — встроенная пометка, которая считается только заглавными
+// (watchWord.caps). Та же пометка, названная в настройках (markers), ищется
+// без учёта регистра, как все пометки оттуда.
+const capsMarker = "confidential"
 
 // Private — настройки проверки личного.
 type Private struct {
@@ -132,7 +138,57 @@ type scanner struct {
 
 type watchWord struct {
 	kind, lower string
+	// caps — слово считается, только когда написано заглавными: встроенная
+	// пометка CONFIDENTIAL. Строчными confidential — обычное слово английского
+	// текста («must be kept confidential» в описании любого ключа), а гриф на
+	// документе ставят заглавными.
+	caps bool
 }
+
+// stands — слово найдено в lower[a:b] так, как его ищут. Пометка документа —
+// гриф, он стоит отдельным словом: «конфиденциально» внутри
+// «конфиденциальности» и confidential внутри confidentiality — не гриф, а
+// «Политика конфиденциальности» есть на каждом сайте и в половине системных
+// промптов, и сеанс после неё сутки шёл к локальной модели. Слово компании
+// ищется как раньше, подстрокой: его пишет администратор и основу слова
+// («ромашк» — «Ромашке», «Ромашкой») выбирает сам.
+//
+// orig — тот же текст до перевода в нижний регистр, если байты в нём стоят на
+// тех же местах (иначе пусто): по нему сверяются заглавные (caps).
+func (w watchWord) stands(lower, orig string, a, b int) bool {
+	if w.kind != FindMarker {
+		return true
+	}
+	if r, _ := utf8.DecodeLastRuneInString(lower[:a]); a > 0 && wordRune(r) {
+		return false
+	}
+	if r, _ := utf8.DecodeRuneInString(lower[b:]); b < len(lower) && wordRune(r) {
+		return false
+	}
+	return !w.caps || orig == "" || orig[a:b] == strings.ToUpper(w.lower)
+}
+
+// in — слово есть в text (stands).
+func (w watchWord) in(text string) bool {
+	lower := strings.ToLower(text)
+	orig := text
+	if len(lower) != len(text) {
+		orig = ""
+	}
+	for i := 0; ; {
+		j := strings.Index(lower[i:], w.lower)
+		if j < 0 {
+			return false
+		}
+		if w.stands(lower, orig, i+j, i+j+len(w.lower)) {
+			return true
+		}
+		i += j + len(w.lower)
+	}
+}
+
+// wordRune — знак слова: буква любого алфавита, цифра или «_».
+func wordRune(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
 
 // detector — регулярное выражение вида, проверка найденного (valid, nil —
 // любое) и отсев (pre, nil — без него): чего в строке не может не быть, если
@@ -158,8 +214,56 @@ func (d detector) matches(str string) [][]int {
 		return keySpans(str)
 	case envSecret:
 		return wholeValue(str, d.re.FindAllStringSubmatchIndex(str, -1))
+	case connSecret, yamlSecret:
+		return valueOnly(d.re.FindAllStringSubmatchIndex(str, -1))
+	case cardRule:
+		return cardSpans(str)
 	}
 	return d.re.FindAllStringSubmatchIndex(str, -1)
+}
+
+// valueOnly сужает находку до значения (группы выражения): в квитанции
+// остаётся, чей это пароль, — «postgres://app:[secret]@db.local:5432/shop»,
+// «password: [secret]». Раньше строка подключения заменялась вся, вместе с
+// первым знаком хоста, которым кончается выражение: «[secret]b.local:5432»
+// (P-494).
+func valueOnly(ms [][]int) [][]int {
+	for _, m := range ms {
+		m[0], m[1] = m[2], m[3]
+	}
+	return ms
+}
+
+// connSecret — пароль в строке подключения: схема://пользователь:пароль@хост.
+var connSecret = regexp.MustCompile(`\b[a-z][a-z0-9+.\-]{1,20}://[^\s:/@"'<>]{1,64}:([^\s/@"'<>]{4,128})@[A-Za-z0-9.\-\[]`)
+
+// yamlSecret — пароль, токен или ключ строкой YAML без кавычек (P-542): так
+// он лежит в compose (POSTGRES_PASSWORD: …), application.yml, values.yaml и в
+// письме «Пароль: …». Строка целиком — «ключ: значение» (перед ключом —
+// отступ и «- », после значения — конец строки или комментарий): так пишут
+// настройки, а код — `password: str = Field(…)`, `token: cfg.Token,` — либо
+// продолжает строку, либо кончает значение знаком кода (yamlValue). Ключ
+// кончается словом пароля; значение — как у ИМЯ=значение: с буквами и
+// цифрами, не заглушка.
+var yamlSecret = regexp.MustCompile(`(?im)^[ \t]*(?:-[ \t]+)?["']?[A-Za-z0-9_.\-]{0,64}(?:password|passwd|pwd|secret|token|api[_-]?key|пароль)["']?[ \t]*:[ \t]+([^\s"'<>` + "`" + `]{8,128})[ \t]*(?:\r?$|#)`)
+
+// yamlValue — значение строки YAML похоже на секрет, а не на код, путь или
+// адрес: `token: cfg.Token2,`, `secret: /run/secrets/db_password1`,
+// `token: https://sso.example.kz/v2/token`.
+func yamlValue(v string) bool {
+	if !quotedSecret(v) || strings.ContainsAny(v, "(){}[]") || strings.Contains(v, "://") {
+		return false
+	}
+	switch v[len(v)-1] {
+	case ',', ';', ':':
+		return false
+	}
+	for _, p := range [...]string{"/", "./", "../", "~/", "~\\", ".\\"} {
+		if strings.HasPrefix(v, p) {
+			return false
+		}
+	}
+	return !(len(v) > 2 && v[1] == ':' && (v[2] == '\\' || v[2] == '/')) // C:\secrets\db.txt
 }
 
 // envSecret — секрет присваиванием без кавычек, ИМЯ=значение (P-477).
@@ -343,8 +447,8 @@ var detectors = []detector{
 	{FindSecret, regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9\-]{10,}`), nil, has("xox")},
 	{FindSecret, regexp.MustCompile(`\b[rs]k_live_[A-Za-z0-9]{20,}`), nil, has("k_live_")},
 	{FindSecret, regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}`), nil, has("eyJ")},
-	// Пароль в строке подключения: схема://пользователь:пароль@хост.
-	{FindSecret, regexp.MustCompile(`\b[a-z][a-z0-9+.\-]{1,20}://[^\s:/@"'<>]{1,64}:([^\s/@"'<>]{4,128})@[A-Za-z0-9.\-\[]`), notPlaceholder,
+	// Пароль в строке подключения; находка — сам пароль (valueOnly).
+	{FindSecret, connSecret, notPlaceholder,
 		func(h *hints) bool { return strings.Contains(h.s, "://") && strings.IndexByte(h.s, '@') >= 0 }},
 	// Пароль или ключ строкой в кавычках: password = "…" (значение с буквами и цифрами).
 	// Отсев — по кускам слов без букв s и k: выражение не различает регистр, а
@@ -373,8 +477,25 @@ var detectors = []detector{
 	// (wholeValue).
 	{FindSecret, envSecret, quotedSecret,
 		has("PASSWORD", "PASSWD", "PWD", "SECRET", "_KEY", "TOKEN", "APIKEY")},
+	// Пароль строкой YAML без кавычек (P-542); находка — значение. Отсев — по
+	// кускам слов без буквы s, как у правила с кавычками: у неё в Юникоде есть
+	// пара вне латиницы (ſ), которую ToLower в латинскую не переводит.
+	{FindSecret, yamlSecret, yamlValue,
+		func(h *hints) bool {
+			if strings.IndexByte(h.s, ':') < 0 {
+				return false
+			}
+			low := h.low()
+			for _, sub := range [...]string{"word", "wd", "ecret", "oken", "api", "парол"} {
+				if strings.Contains(low, sub) {
+					return true
+				}
+			}
+			return false
+		}},
 	{FindIIN, regexp.MustCompile(`\b\d{12}\b`), validIIN, func(h *hints) bool { h.digits(); return h.run >= 12 }},
-	{FindCard, regexp.MustCompile(`\b\d(?:[ \-]?\d){12,18}\b`), validCard, func(h *hints) bool { h.digits(); return h.spaced >= 13 }},
+	// Выражение — для отсева; номера ищет cardSpans (matches), он же их проверяет.
+	{FindCard, cardRule, nil, func(h *hints) bool { h.digits(); return h.spaced >= 13 }},
 	{FindIBAN, regexp.MustCompile(`\bKZ\d{2}[0-9A-Z]{16}\b`), validIBAN, has("KZ")},
 	{FindPhone, regexp.MustCompile(`(?:\+7|\b8)[ \-]?\(?[79]\d{2}\)?[ \-]?\d{3}[ \-]?\d{2}[ \-]?\d{2}\b`), nil, func(h *hints) bool { h.digits(); return h.dialed >= 11 }},
 	{FindDoc, regexp.MustCompile(`\bN\d{8}\b`), nil, func(h *hints) bool { h.digits(); return h.run >= 8 && strings.IndexByte(h.s, 'N') >= 0 }},
@@ -395,23 +516,26 @@ func newScanner(p Private) (*scanner, error) {
 		}
 		s.on[f] = true
 	}
-	add := func(kind string, list []string) error {
+	add := func(kind string, list []string, caps bool) error {
 		for _, w := range list {
 			l := strings.ToLower(strings.TrimSpace(w))
 			if utf8.RuneCountInString(l) < 3 {
 				return fmt.Errorf("llmgate: private: %s %q: at least 3 letters", kind, w)
 			}
-			s.words = append(s.words, watchWord{kind, l})
+			s.words = append(s.words, watchWord{kind: kind, lower: l, caps: caps && l == capsMarker})
 		}
 		return nil
 	}
 	if s.on[FindMarker] {
-		if err := add(FindMarker, append(append([]string(nil), DefaultMarkers...), p.Markers...)); err != nil {
+		if err := add(FindMarker, DefaultMarkers, true); err != nil {
+			return nil, err
+		}
+		if err := add(FindMarker, p.Markers, false); err != nil {
 			return nil, err
 		}
 	}
 	if s.on[FindTerm] {
-		if err := add(FindTerm, p.Terms); err != nil {
+		if err := add(FindTerm, p.Terms, false); err != nil {
 			return nil, err
 		}
 	}
@@ -456,6 +580,10 @@ func (s *scanner) spans(str string) []span {
 	if len(s.words) > 0 {
 		lower := h.low()
 		sameLen := len(lower) == len(str)
+		orig := str
+		if !sameLen {
+			orig = ""
+		}
 		for _, w := range s.words {
 			for i := 0; ; {
 				j := strings.Index(lower[i:], w.lower)
@@ -463,11 +591,14 @@ func (s *scanner) spans(str string) []span {
 					break
 				}
 				a, b := i+j, i+j+len(w.lower)
+				i = b
+				if !w.stands(lower, orig, a, b) {
+					continue
+				}
 				if !sameLen { // нижний регистр сдвинул байты: заменяется вся строка
 					a, b = 0, len(str)
 				}
 				out = append(out, span{w.kind, a, b})
-				i = i + j + len(w.lower)
 				if !sameLen {
 					break
 				}
@@ -477,9 +608,8 @@ func (s *scanner) spans(str string) []span {
 		// так его отдают программы Windows, и из него он восстанавливается.
 		// Слово, найденное в восстановленном, закрывает всю строку.
 		if fixed, ok := unMojibake(str); ok {
-			fixed = strings.ToLower(fixed)
 			for _, w := range s.words {
-				if strings.Contains(fixed, w.lower) {
+				if w.in(fixed) {
 					out = append(out, span{w.kind, 0, len(str)})
 				}
 			}
@@ -1022,8 +1152,119 @@ func validIIN(v string) bool {
 	return c == d[11]
 }
 
+// cardRule — номер карты, как его видит отсев: 13–19 цифр, между цифрами не
+// больше одного пробела или дефиса. Сами номера ищет cardSpans.
+var cardRule = regexp.MustCompile(`\b\d(?:[ \-]?\d){12,18}\b`)
+
+// cardSpans — номера карт в str, границы как у FindAllStringIndex.
+//
+// Цифры идут группами через один пробел или дефис; номер — группы подряд, в
+// которых 13–19 цифр, записанные как номер карты (cardShape) и прошедшие
+// validCard. Из групп, начатых в одном месте, берётся самый длинный номер;
+// не нашёлся — поиск идёт со следующей группы. Выражение cardRule брало 19
+// цифр с первой группы и дальше не смотрело: номер сразу за другими цифрами —
+// «заказ 12345 4111 1111 1111 1111», ИИН и карта через пробел — не находился
+// (P-646), а столбец чисел через пробел («200 404 500 301 …») проверялся как
+// один номер и в каждом десятом случае сходился по Луну.
+func cardSpans(str string) [][]int {
+	var out [][]int
+	var gs [][2]int // группы цифр одной цепочки
+	for i := 0; i < len(str); {
+		if c := str[i]; c < '0' || c > '9' {
+			i++
+			continue
+		}
+		gs = gs[:0]
+		for {
+			j := i
+			for j < len(str) && str[j] >= '0' && str[j] <= '9' {
+				j++
+			}
+			gs = append(gs, [2]int{i, j})
+			i = j
+			if j+1 < len(str) && (str[j] == ' ' || str[j] == '-') && str[j+1] >= '0' && str[j+1] <= '9' {
+				i = j + 1
+				continue
+			}
+			break
+		}
+		// Границы слова, как \b выражения: цепочка, к которой вплотную стоят
+		// латинская буква или «_», с этого края номером не считается.
+		first, last := 0, len(gs)
+		if a := gs[0][0]; a > 0 && wordByte(str[a-1]) {
+			first = 1
+		}
+		if b := gs[len(gs)-1][1]; b < len(str) && wordByte(str[b]) {
+			last--
+		}
+		for a := first; a < last; {
+			n, best := 0, -1
+			for b := a; b < last; b++ {
+				if n += gs[b][1] - gs[b][0]; n > 19 {
+					break
+				}
+				if n >= 13 && cardShape(gs[a:b+1]) && validCard(str[gs[a][0]:gs[b][1]]) {
+					best = b
+				}
+			}
+			if best < 0 {
+				a++
+				continue
+			}
+			out = append(out, []int{gs[a][0], gs[best][1]})
+			a = best + 1
+		}
+	}
+	return out
+}
+
+// wordByte — знак слова у \b выражений: латинская буква, цифра или «_».
+func wordByte(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+}
+
+// cardShape — группы записаны как номер карты: одна группа (номер слитно)
+// или первая и средние не короче четырёх цифр — 4-4-4-4, 4-6-5 (American
+// Express), 6-13 (UnionPay), 4-4-4-4-3. Дата со временем («2026-12-01
+// 2026-12-08»), телефон и числа через пробел идут группами короче.
+func cardShape(gs [][2]int) bool {
+	for _, g := range gs[:len(gs)-1] {
+		if g[1]-g[0] < 4 {
+			return false
+		}
+	}
+	return true
+}
+
+// cardScheme — у платёжной системы с таким началом есть номера такой длины
+// (ISO/IEC 7812 и таблицы систем): Visa — 4, 13, 16 или 19 цифр; Mastercard —
+// 51–55 и 2221–2720, 16; «Мир» — 2200–2204, 16–19; American Express — 34 и 37,
+// 15; JCB — 35, 16–19; Diners Club — 30, 36, 38, 39, 14–19; UnionPay — 62,
+// 16–19; Maestro, Discover и прочие на 50 и 56–69 — любой длины. Начал
+// 20–21, 205–219, 28–29 и 31–33 нет ни у кого.
+func cardScheme(ds []int) bool {
+	n := len(ds)
+	p2 := ds[0]*10 + ds[1]
+	p4 := p2*100 + ds[2]*10 + ds[3]
+	switch {
+	case ds[0] == 4:
+		return n == 13 || n == 16 || n == 19
+	case p2 >= 51 && p2 <= 55, p4 >= 2221 && p4 <= 2720:
+		return n == 16
+	case p4 >= 2200 && p4 <= 2204, p2 == 35, p2 == 62:
+		return n >= 16
+	case p2 == 34, p2 == 37:
+		return n == 15
+	case p2 == 30, p2 == 36, p2 == 38, p2 == 39:
+		return n >= 14
+	case p2 == 50, p2 >= 56 && p2 <= 69:
+		return true
+	}
+	return false
+}
+
 // validCard — номер карты: 13–19 цифр, первая 2–6, не одна цифра подряд,
-// алгоритм Луна.
+// длина и начало — как у платёжной системы (cardScheme), алгоритм Луна.
 func validCard(v string) bool {
 	var ds []int
 	for _, c := range v {
@@ -1032,6 +1273,14 @@ func validCard(v string) bool {
 		}
 	}
 	if len(ds) < 13 || len(ds) > 19 || ds[0] < 2 || ds[0] > 6 {
+		return false
+	}
+	// Номеров такой длины с таким началом платёжные системы не выдают — это
+	// число, а не карта. Так уходит и метка времени: 20261206174701 (журнал
+	// регистрации 1С, версии модулей Go, имена миграций и файлов журналов), с
+	// миллисекундами, две даты подряд. По Луну сходится каждая десятая, а
+	// сеанс после неё сутки шёл к локальной модели.
+	if !cardScheme(ds) {
 		return false
 	}
 	same := true
