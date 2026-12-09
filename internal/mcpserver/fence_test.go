@@ -153,7 +153,7 @@ func TestFenceThatIsNeverAnsweredStopsTheAction(t *testing.T) {
 	if !isErr || !strings.Contains(text, "the transaction id could not be fenced") || !strings.Contains(text, "did not answer within 40ms") {
 		t.Fatalf("%v %s", isErr, text)
 	}
-	if took := time.Since(start); took > 3*time.Second {
+	if took := time.Since(start); took > notHung {
 		t.Fatalf("the call hung on the fence for %v", took)
 	}
 	if n := len(slices.DeleteFunc(slices.Clone(db.log), func(q string) bool { return !strings.Contains(q, pgundo.FenceMark) })); n != 1 {
