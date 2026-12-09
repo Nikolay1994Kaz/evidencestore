@@ -205,10 +205,10 @@ sc.exe start esmcp
 
 ```sh
 esundo check -config undo.json -xid 749                         # the command from the alert: the plan, checked against the database
-esundo apply -config undo.json -plan undo-749.json -by alice    # apply it
+esundo apply -config undo.json -plan undo-749.json -by alice -reason "deleted by mistake"   # apply it
 ```
 
-`esundo` fetches the records of the transaction from the store and verifies them itself (`stamp`, `proof` and `verify` in `undo.json` are the commands it calls; one that does not finish in a minute is stopped, and the undo fails naming it), builds the inverse operations and compares every row with the database. `apply` writes its own signed intent before it changes anything, after [the fence](#the-fence-of-the-transaction-id) of its transaction's id on a second connection: an undo is an action too, kept whole, and it can be checked and undone. Exit codes: 0 done; 1 a bad call or a database error; 2 the undo cannot be built (a `TRUNCATE`, a table without `REPLICA IDENTITY FULL`, a transaction not whole); 3 a row changed after the check, nothing applied; 4 the connection broke during the undo's `COMMIT`, so it may be committed: look at the transaction first.
+`-by` names who undoes and `-reason` why: both go into the undo's receipt, and the [manager's page](llm-gateway.md#what-agents-did-in-the-databases) shows them next to the action that was undone. `esundo` fetches the records of the transaction from the store and verifies them itself (`stamp`, `proof` and `verify` in `undo.json` are the commands it calls; one that does not finish in a minute is stopped, and the undo fails naming it), builds the inverse operations and compares every row with the database. `apply` writes its own signed intent before it changes anything, after [the fence](#the-fence-of-the-transaction-id) of its transaction's id on a second connection: an undo is an action too, kept whole, and it can be checked and undone. Exit codes: 0 done; 1 a bad call or a database error; 2 the undo cannot be built (a `TRUNCATE`, a table without `REPLICA IDENTITY FULL`, a transaction not whole); 3 a row changed after the check, nothing applied; 4 the connection broke during the undo's `COMMIT`, so it may be committed: look at the transaction first.
 
 ```json
 {
