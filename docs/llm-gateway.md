@@ -70,7 +70,7 @@ $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8787/anthropic"; $env:ANTHROPIC_CUST
 
 For Codex, see [Codex](#codex) below with `http://127.0.0.1:8787/chatgpt` as `base_url`.
 
-This trial has no users file: the gateway takes the sender's name from `x-es-user`, as the client gives it, and warns about that in its log. In an office each person gets a [personal token](#who-sent-it-personal-tokens) instead.
+This trial has no users file: the gateway takes the sender's name from `x-es-user`, as the client gives it, and warns about that in its log. This works on a loopback address only: on any other address the gateway refuses to start without `users_file`. In an office each person gets a [personal token](#who-sent-it-personal-tokens) instead.
 
 Every request adds two lines to `receipts/gate.jsonl`. `esreceipt verify -gateway-key "$(esgate -config gate.json -pubkey)" -file receipts/gate.jsonl` checks them by the rules of the store.
 
@@ -98,10 +98,10 @@ Every request adds two lines to `receipts/gate.jsonl`. `esreceipt verify -gatewa
 | `listen` | the address clients connect to |
 | `tls_cert`, `tls_key` | the gateway's certificate and key. Every request carries the client's API key or login token, so without them the gateway listens on a loopback address only. On Windows, `curl.exe` refuses a certificate with no CRL or OCSP address (`CRYPT_E_NO_REVOCATION_CHECK`), so issue it from a CA that publishes one; Codex accepts a certificate its CA is trusted for in Windows. A CA limited by name constraints should constrain DNS names only: Claude Code refuses every certificate under a CA constrained by IP addresses (`UNSUPPORTED_CONSTRAINT_TYPE`). A renewed certificate needs no restart: at a new connection, at most every 10 seconds, the gateway reads both files again and takes a changed pair on the same terms as at start. A pair it cannot take (a key that does not match the certificate, a file still being written, on Windows a `tls_key` all users can reach) leaves the previous certificate in use, with the reason in the log |
 | `routes` | the routes: `path` (`/` and 1 to 64 lowercase letters, digits and `. _ -`), `api` (`anthropic` or `openai`) and `upstream`, the API's base URL. Without `routes`, the three above. Plain `http` upstream only to a loopback address |
-| `users_file` | the [users file](#who-sent-it-personal-tokens): the sender is named by their personal token, and only people with this gateway in their `access` get in. Without it the sender's name is the client's word, from `user_header` |
+| `users_file` | the [users file](#who-sent-it-personal-tokens): the sender is named by their personal token, and only people with this gateway in their `access` get in. Without it the sender's name is the client's word, from `user_header`, and the gateway listens on a loopback address only: on another address anyone on the network could sign requests with any name |
 | `service` | the name of this gateway in the `access` lists of the users file, `llm` by default |
 | `token_header` | the header that carries the personal token, `x-es-token` by default. The gateway removes it before forwarding, with a users file or without one |
-| `user_header` | without a users file, the header that names the sender, `x-es-user` by default |
+| `user_header` | without a users file (a trial on a loopback address), the header that names the sender, `x-es-user` by default |
 | `receipts` | the receipts file; the collector reads it |
 | `rotate_mb` | the size in MiB at which the gateway rotates its receipts file, 64 by default, 1 to 4096. Right after the receipt that reaches it, the file becomes `<receipts>.<UTC time>` (`gate.jsonl.20261208-090000`, then `-2`, `-3`… within one second), and receipts go on in a new file at the same path; the chain goes on from its head |
 | `collector_spools` | the `spool_dir` of every collector that reads the receipts file: the gateway deletes a rotated file once each of them has sent all of it to the store ([To the store](#to-the-store)). Without it rotated files stay until someone deletes them |
@@ -180,7 +180,7 @@ To see what the check would find in a real request body, run `esgate -config gat
 
 ## On the developers' machines
 
-The machines must trust the gateway's certificate. With a users file, each person's client sends their token in `x-es-token`; without one, the sender's name in `x-es-user`, 1 to 128 Latin letters, digits and `. _ @ -`. A request without it is refused with `403` and a message saying which header is missing.
+The machines must trust the gateway's certificate. Each person's client sends their token in `x-es-token`: a gateway on the network always has a users file. In a trial on a loopback address without one, the client sends the sender's name in `x-es-user`, 1 to 128 Latin letters, digits and `. _ @ -`. A request without it is refused with `403` and a message saying which header is missing.
 
 On Windows, `setup-client.ps1` (next to [`install-server.ps1`](#in-one-run)) does what the sections below describe for Claude Code and Codex on one machine. In PowerShell as administrator, with the person's token from `esgate users add`:
 
@@ -210,7 +210,7 @@ Claude Code takes the gateway's address and the person's token from its settings
 ```
 
 - `ANTHROPIC_BASE_URL` alone, with no gateway credential next to it, leaves the developer's own login in force: the request carries it and the gateway forwards it ([Subscriptions and gateways](https://code.claude.com/docs/en/llm-gateway#subscriptions-and-gateways)).
-- `ANTHROPIC_CUSTOM_HEADERS` carries the person's token, one value per machine; without a users file, the sender's name (`x-es-user: ivanov`). The MCP servers take the same token: `claude mcp add … --header "Authorization: Bearer estk_…"` ([`esmcp` over the network](postgres.md#over-the-network)).
+- `ANTHROPIC_CUSTOM_HEADERS` carries the person's token, one value per machine. The MCP servers take the same token: `claude mcp add … --header "Authorization: Bearer estk_…"` ([`esmcp` over the network](postgres.md#over-the-network)).
 - `allowedProviders` makes the gateway the only destination that Claude Code on that machine accepts.
 - `CLAUDE_CODE_GATEWAY_HINT_HEADERS` adds the class of each request and the id of the prompt it serves, which the receipts keep.
 

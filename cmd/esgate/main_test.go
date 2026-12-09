@@ -227,6 +227,10 @@ func TestConfigRefusals(t *testing.T) {
 		{"plain HTTP on every interface", `{"listen": ":8080", ` + paths + `}`, "loopback"},
 		{"plain HTTP on an office address", `{"listen": "10.0.0.5:8080", ` + paths + `}`, "loopback"},
 		{"a certificate without its key", `{"listen": ":8443", "tls_cert": "c.pem", ` + paths + `}`, "go together"},
+		// Без списка сотрудников имя отправителя — слово клиента: по сети офиса
+		// так шлюз не слушает, только на своей машине для пробы.
+		{"TLS on every interface without users", `{"listen": ":8443", "tls_cert": "c.pem", "tls_key": "k.pem", ` + paths + `}`, "users_file"},
+		{"TLS on an office address without users", `{"listen": "10.0.0.5:8443", "tls_cert": "c.pem", "tls_key": "k.pem", ` + paths + `}`, "users_file"},
 		{"no receipts", `{"listen": "127.0.0.1:1", "key": "/k"}`, "receipts"},
 		{"no key", `{"listen": "127.0.0.1:1", "receipts": "/r"}`, "key"},
 		{"gateway name", `{"listen": "127.0.0.1:1", "gateway": "my gate", ` + paths + `}`, "gateway"},
@@ -246,7 +250,7 @@ func TestConfigRefusals(t *testing.T) {
 		`{"listen": "127.0.0.1:8787", ` + paths + `}`,
 		`{"listen": "[::1]:8787", ` + paths + `}`,
 		`{"listen": "localhost:8787", ` + paths + `}`,
-		`{"listen": "0.0.0.0:8443", "tls_cert": "c.pem", "tls_key": "k.pem", ` + paths + `}`,
+		`{"listen": "0.0.0.0:8443", "tls_cert": "c.pem", "tls_key": "k.pem", "users_file": "users.json", ` + paths + `}`,
 	} {
 		if _, err := loadConfig(writeConfig(t, body)); err != nil {
 			t.Errorf("%s: %v", body, err)
