@@ -6,6 +6,7 @@ package main
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -45,9 +46,35 @@ func TestMainServes(t *testing.T) {
 	}
 	addr := l.Addr().String()
 	l.Close()
+	// Сервер esmcp со своим ключом и одним действием: вкладка действий в
+	// базах читает его квитанции тем же процессом (п. 95).
+	if err := os.MkdirAll(filepath.Join(dir, "mcp-key"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mcpPub, err := gateway.GenerateKey(filepath.Join(dir, "mcp-key", "esmcp.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpKey, err := gateway.LoadKey(filepath.Join(dir, "mcp-key", "esmcp.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpReceipts := filepath.Join(dir, "mcp", "receipts.jsonl")
+	if err := os.MkdirAll(filepath.Dir(mcpReceipts), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	head := gateway.DefaultHead(filepath.Join(dir, "mcp-key", "esmcp.key"), mcpReceipts, "esmcp")
+	for _, step := range []string{"intent", "outcome"} {
+		outcome := map[string]string{"intent": "pending", "outcome": "committed"}[step]
+		draft := gateway.Draft{Action: "a-1", Step: step, Body: []byte(`{"action_id":"a-1","agent":"support-bot","tool":"execute","reason":"проба","outcome":"` + outcome + `","sql":"update t set a = 1","xid":"7"}`)}
+		if _, err := gateway.AppendHead(mcpReceipts, head, mcpKey, "esmcp", draft); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cfg := filepath.Join(dir, "view.json")
-	body := fmt.Sprintf(`{"listen": %q, "receipts": ["receipts/gate.jsonl*"], "log": "log/esview.log", "gateway_key": %q, "token_sha256": %q}`,
-		addr, hex.EncodeToString(pub), sum)
+	body := fmt.Sprintf(`{"listen": %q, "receipts": ["receipts/gate.jsonl*"], "log": "log/esview.log", "gateway_key": %q, "token_sha256": %q,
+		"actions": [{"name": "Склад", "receipts": ["mcp/receipts.jsonl*"], "gateway_key": %q}]}`,
+		addr, hex.EncodeToString(pub), sum, hex.EncodeToString(mcpPub))
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -86,10 +113,38 @@ func TestMainServes(t *testing.T) {
 			if resp.StatusCode != http.StatusOK {
 				t.Fatalf("/api/status: %s", resp.Status)
 			}
-			return
+			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("esview did not answer in 15 s")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	// Действие из квитанций esmcp — в API: файлы читаются сразу после запуска.
+	areq, _ := http.NewRequest("GET", "http://"+addr+"/api/actions", nil)
+	areq.Header.Set("Authorization", "Bearer "+tok)
+	for {
+		resp, err := http.DefaultClient.Do(areq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var page struct {
+			Status  view.ActionsStatus `json:"status"`
+			Actions []view.Action      `json:"actions"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&page)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("/api/actions: %s %v", resp.Status, err)
+		}
+		if len(page.Actions) == 1 {
+			if a := page.Actions[0]; a.ID != "a-1" || a.Source != "Склад" || a.Outcome != "committed" || !a.Intact || page.Status.NotIntact != 0 {
+				t.Fatalf("the action: %+v, status %+v", a, page.Status)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("esview did not read the server's receipts in 15 s: %+v", page.Status)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

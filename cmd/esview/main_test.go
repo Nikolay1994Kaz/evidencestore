@@ -129,3 +129,44 @@ func TestConfigMaxRequests(t *testing.T) {
 		}
 	}
 }
+
+// Источники действий в базах ("actions", п. 95): у каждого имя, файлы и ключ
+// своего сервера; относительные пути — от каталога настроек; ошибка называет
+// источник.
+func TestConfigActions(t *testing.T) {
+	tok := strings.Repeat("a", 64)
+	base := `"listen":"127.0.0.1:8096","receipts":["r/gate.jsonl"],"gateway_key":"` + testKey + `","token_sha256":"` + tok + `"`
+	src := func(name, rest string) string { return `{"name":"` + name + `"` + rest + `}` }
+	key := `,"gateway_key":"` + testKey + `"`
+	files := `,"receipts":["../esmcp/receipts.jsonl"]`
+	for name, c := range map[string]struct{ actions, err string }{
+		"no name":               {src("", files+key), `actions[0]: name ""`},
+		"a name with spaces":    {src(" pg ", files+key), `actions[0]: name " pg "`},
+		"a long name":           {src(strings.Repeat("я", 65), files+key), "1 to 64 characters"},
+		"a name twice":          {src("pg", files+key) + "," + src("pg", files+key), `actions[1]: name "pg" twice`},
+		"no receipts":           {src("pg", key), "actions[0] (pg): receipts"},
+		"no key":                {src("pg", files), "actions[0] (pg): gateway_key: the server's public key (esmcp -pubkey)"},
+		"both key forms":        {src("pg", files+key+`,"gateway_keys":["`+testKey+`"]`), "actions[0] (pg): gateway_key and gateway_keys"},
+		"a bad key":             {src("pg", files+`,"gateway_key":"abc"`), "actions[0] (pg): gateway keys"},
+		"a typo":                {src("pg", files+key+`,"file":"x"`), "unknown field"},
+		"the second is the bad": {src("pg", files+key) + "," + src("1c", files), "actions[1] (1c): gateway_key"},
+	} {
+		if _, _, err := loadConfig(writeConfig(t, `{`+base+`,"actions":[`+c.actions+`]}`)); err == nil || !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s: %v, want an error naming %q", name, err, c.err)
+		}
+	}
+	p := writeConfig(t, `{`+base+`,"actions":[`+src("Склад (PostgreSQL)", files+key)+`,`+src("1С Торговля", `,"receipts":["/var/lib/esmcp-1c/receipts.jsonl*"],"gateway_keys":["`+testKey+`"]`)+`]}`)
+	cfg, _, err := loadConfig(p)
+	if err != nil || len(cfg.actions) != 2 {
+		t.Fatalf("a good config: %v, %+v", err, cfg)
+	}
+	if a := cfg.actions[0]; a.Name != "Склад (PostgreSQL)" || a.Files[0] != filepath.Join(filepath.Dir(filepath.Dir(p)), "esmcp", "receipts.jsonl") || a.Keys == nil || a.Keys.Len() != 1 {
+		t.Errorf("the first source: %+v", a)
+	}
+	if a := cfg.actions[1]; a.Name != "1С Торговля" || a.Files[0] != "/var/lib/esmcp-1c/receipts.jsonl*" || a.Keys == nil {
+		t.Errorf("the second source: %+v", a)
+	}
+	if cfg, _, err := loadConfig(writeConfig(t, `{`+base+`}`)); err != nil || len(cfg.actions) != 0 {
+		t.Errorf("no actions: %v", err)
+	}
+}

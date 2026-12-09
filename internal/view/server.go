@@ -32,6 +32,7 @@ var ui embed.FS
 // Server — страница и API.
 type Server struct {
 	src   Source
+	acts  *Actions // действия агентов в базах; nil — источников нет
 	token [sha256.Size]byte
 	users *users.List // личные токены; nil — общий token
 	views *ViewLog
@@ -69,6 +70,9 @@ type ServerConfig struct {
 	// MaxRequests — сколько запросов API страница отвечает одновременно;
 	// сверх — 503 с Retry-After (шаг 3.2). 0 — без предела.
 	MaxRequests int
+	// Actions — действия агентов в базах по квитанциям серверов esmcp
+	// (actions.go); nil — вкладки действий на странице нет.
+	Actions *Actions
 }
 
 // NewServer — сервер над списком src с общим токеном; tokenSHA256 — его
@@ -79,7 +83,7 @@ func NewServer(src Source, tokenSHA256 string, log *slog.Logger) (*Server, error
 
 // NewServerWith — сервер над списком src по настройкам cfg.
 func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
-	s := &Server{src: src, users: cfg.Users, views: cfg.Views, log: cfg.Log, mux: http.NewServeMux()}
+	s := &Server{src: src, acts: cfg.Actions, users: cfg.Users, views: cfg.Views, log: cfg.Log, mux: http.NewServeMux()}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
@@ -113,6 +117,8 @@ func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 	s.mux.HandleFunc("GET /api/requests", s.auth("requests", s.requests))
 	s.mux.HandleFunc("GET /api/routes", s.auth("routes", s.routes))
 	s.mux.HandleFunc("GET /api/requests/{req}", s.auth("request", s.detail))
+	s.mux.HandleFunc("GET /api/actions", s.auth("actions", s.actions))
+	s.mux.HandleFunc("GET /api/actions/{id}", s.auth("action", s.action))
 	return s, nil
 }
 
@@ -188,7 +194,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	if depts == nil {
 		depts = []string{}
 	}
-	s.json(w, map[string]any{"viewer": v.name, "all": v.all, "departments": depts})
+	s.json(w, map[string]any{"viewer": v.name, "all": v.all, "departments": depts, "actions": s.acts != nil})
 }
 
 // listUsers — сотрудники со счётом, видимые смотрящему, с их отделами.
@@ -297,6 +303,82 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) (q Query, ok bool
 	}
 	q.Only = viewerOf(r.Context()).scope(dept, s.people())
 	return q, true
+}
+
+// outcomeWord — исход в отборе действий: латинские строчные и дефис.
+var outcomeWord = regexp.MustCompile(`^[a-z][a-z-]{0,31}$`)
+
+// noActions — источников действий в настройках нет.
+const noActions = "no sources of actions are configured (\"actions\" in the settings of esview)"
+
+// actions — действия агентов в базах по отбору и сводка их источников.
+// Отбор по сотруднику и отделу — как у запросов: агент сетевого сервера со
+// списком сотрудников — человек; агента, которого в списке нет, видит тот,
+// кто видит всех.
+func (s *Server) actions(w http.ResponseWriter, r *http.Request) {
+	if s.acts == nil {
+		s.fail(w, http.StatusNotFound, noActions)
+		return
+	}
+	v := r.URL.Query()
+	q := ActionQuery{User: v.Get("user"), Text: v.Get("q"), Source: v.Get("source"), Outcome: v.Get("outcome"), Before: v.Get("before")}
+	var err error
+	if q.From, err = parseTime(v.Get("from"), false); err != nil {
+		s.fail(w, http.StatusBadRequest, "from: "+err.Error())
+		return
+	}
+	if q.To, err = parseTime(v.Get("to"), true); err != nil {
+		s.fail(w, http.StatusBadRequest, "to: "+err.Error())
+		return
+	}
+	if l := v.Get("limit"); l != "" {
+		if q.Limit, err = strconv.Atoi(l); err != nil {
+			s.fail(w, http.StatusBadRequest, "limit: not a number")
+			return
+		}
+	}
+	if q.Outcome != "" && !outcomeWord.MatchString(q.Outcome) {
+		s.fail(w, http.StatusBadRequest, "outcome: committed, refused, failed, unknown or pending")
+		return
+	}
+	dept := v.Get("department")
+	if dept != "" && !users.ValidDepartment(dept) {
+		s.fail(w, http.StatusBadRequest, "department: not a department name")
+		return
+	}
+	viewer := viewerOf(r.Context())
+	q.Only = viewer.scope(dept, s.people())
+	query := viewQuery(r)
+	query.Source, query.Outcome = q.Source, q.Outcome
+	if !s.viewed(w, ViewEvent{Viewer: viewer.name, What: "actions", Query: query}, true) {
+		return
+	}
+	s.json(w, map[string]any{"status": s.acts.Status(), "actions": s.acts.List(q)})
+}
+
+// action — действие целиком. Действие агента, которого смотрящему не видно,
+// — как неизвестное (404).
+func (s *Server) action(w http.ResponseWriter, r *http.Request) {
+	if s.acts == nil {
+		s.fail(w, http.StatusNotFound, noActions)
+		return
+	}
+	v := viewerOf(r.Context())
+	id := r.PathValue("id")
+	agent, ok := s.acts.Agent(id)
+	if !ok || !v.sees(agent) {
+		s.fail(w, http.StatusNotFound, "no such action among those read")
+		return
+	}
+	if !s.viewed(w, ViewEvent{Viewer: v.name, What: "action", Req: id, User: agent}, false) {
+		return
+	}
+	d, ok := s.acts.Detail(id)
+	if !ok {
+		s.fail(w, http.StatusNotFound, "no such action among those read")
+		return
+	}
+	s.json(w, d)
 }
 
 // detail — запрос целиком. Запрос сотрудника, которого смотрящему не видно,
