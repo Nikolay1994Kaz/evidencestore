@@ -2,7 +2,8 @@
  "packages": [
   "./internal/mcpcore/",
   "./internal/mcpserver/",
-  "./internal/pginput/"
+  "./internal/pginput/",
+  "./internal/gateway/"
  ],
  "run": "^Test(RoleRefusal|CheckRole|RoleCheck|OutcomesRaiseAlertsOnce)",
  "note": "Отказ по роли не молча (P-522, п. 69): строка в журнал esmcp при смене состояния, квитанция с причиной role у каждого вызова (и у чтения), тревога role-not-own раз в минуту, не в счёте частоты.",
@@ -45,9 +46,9 @@
   },
   {
    "name": "R7 когда была тревога по роли, не помнится",
-   "file": "internal/mcpcore/ledger.go",
-   "old": "(rc.Cause != CauseRate && rc.Cause != CauseRole)",
-   "new": "rc.Cause != CauseRate"
+   "file": "internal/mcpcore/state.go",
+   "old": "(a.Cause == CauseRate || a.Cause == CauseRole) && at.UnixMilli() > u.Alerted[a.Cause]",
+   "new": "a.Cause == CauseRate && at.UnixMilli() > u.Alerted[a.Cause]"
   },
   {
    "name": "R8 у отказанного чтения квитанции нет",
@@ -81,9 +82,9 @@
   },
   {
    "name": "R13 отказы по роли — в счёте частоты",
-   "file": "internal/mcpcore/ledger.go",
-   "old": "|| rc.Cause == CauseRate || rc.Cause == CauseRole {",
-   "new": "|| rc.Cause == CauseRate {"
+   "file": "internal/mcpcore/state.go",
+   "old": "if action && a.Cause != CauseRate && a.Cause != CauseRole {",
+   "new": "if action && a.Cause != CauseRate {"
   },
   {
    "name": "R14 длинный SQL отказа по роли — целиком",

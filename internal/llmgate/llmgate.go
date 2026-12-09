@@ -457,8 +457,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.stats.add(&g.stats.unwritten, StepRequest)
 		if written {
 			// Строка квитанции записана, а дальше отказ: не сбросилась на
-			// диск или не записалась голова цепочки (каталог ключа только
-			// для чтения, кончилось место). Такой запрос шлюз не передаёт, как
+			// диск. (Голова цепочки пишется до строки: не записалась она —
+			// нет и строки, и запрос просто не передан.) Такой запрос шлюз не передаёт, как
 			// и esmcp, — но строка могла лечь, и у неё есть исход «не
 			// передан»: одна она читалась бы как запрос, который ушёл, а шлюз
 			// упал до ответа.
@@ -718,9 +718,14 @@ func (g *Gateway) payOwed() {
 	}
 }
 
+// appendHead — запись квитанции; тесты подменяют её ошибкой после строки
+// (строка легла, а сброс на диск отказал): голова цепочки теперь пишется до
+// строки, и её отказом такого уже не получить.
+var appendHead = gateway.AppendHead
+
 // appendLocked — одна квитанция в файл. Под g.mu.
 func (g *Gateway) appendLocked(action, step string, at time.Time, raw []byte) (written bool, err error) {
-	a, err := gateway.AppendHead(g.cfg.ReceiptsPath, g.cfg.HeadPath, g.cfg.Key, g.cfg.Gateway,
+	a, err := appendHead(g.cfg.ReceiptsPath, g.cfg.HeadPath, g.cfg.Key, g.cfg.Gateway,
 		gateway.Draft{Time: at, Action: action, Step: step, Body: raw})
 	g.appended(a)
 	if a.Line != nil && err == nil {

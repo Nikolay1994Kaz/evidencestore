@@ -1,10 +1,11 @@
 {
   "packages": [
+    "./internal/gateway/",
     "./internal/mcpcore/",
     "./cmd/esmcp/"
   ],
   "run": "^(TestWindows|TestActionLock|TestParallelSessionsKeepTheRateLimit)",
-  "note": "esmcp под Windows (DECISIONS п. 88): замок действий агента — LockFileEx, номер файла — номер NTFS (ledger_windows.go), каталог квитанций и журнал, закрытые от других пользователей машины (winacl). Мутанты собираются и ловятся только под Windows: набор гоняет задание win-mutants в CI (MUTATE_NO_RACE=1). Не взято: замок без LOCKFILE_FAIL_IMMEDIATELY — он ждал бы без конца, и мутант ловился бы только таймаутом в 10 минут.",
+  "note": "esmcp под Windows (DECISIONS п. 88): замок действий агента — LockFileEx, номер файла — номер NTFS (gateway.fileKey, journal_windows.go), каталог квитанций и журнал, закрытые от других пользователей машины (winacl). Мутанты собираются и ловятся только под Windows: набор гоняет задание win-mutants в CI (MUTATE_NO_RACE=1). Не взято: замок без LOCKFILE_FAIL_IMMEDIATELY — он ждал бы без конца, и мутант ловился бы только таймаутом в 10 минут.",
   "mutations": [
     {
       "name": "V1 занятый замок — ошибка, а не «занят»",
@@ -26,9 +27,9 @@
     },
     {
       "name": "V4 номер файла — только старшая часть",
-      "file": "internal/mcpcore/ledger_windows.go",
-      "old": "\treturn uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow)\n",
-      "new": "\treturn uint64(info.FileIndexHigh)<<32 | 1\n"
+      "file": "internal/gateway/journal_windows.go",
+      "old": "return fmt.Sprintf(\"%x:%x:%x\", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow)",
+      "new": "return fmt.Sprintf(\"%x:%x:%x\", info.VolumeSerialNumber, info.FileIndexHigh, 1)"
     },
     {
       "name": "V5 каталог квитанций esmcp, открытый всем, принят",

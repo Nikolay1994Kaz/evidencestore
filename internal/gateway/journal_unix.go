@@ -8,8 +8,10 @@ package gateway
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -77,3 +79,17 @@ func syncDir(dir string) error {
 // truncateTo обрезает файл квитанций до size: дескриптор открыт на чтение и
 // запись, O_APPEND обрезке не мешает.
 func truncateTo(f *os.File, _ string, size int64) error { return f.Truncate(size) }
+
+// fileKey — какой это файл в системе: устройство и inode ("" — не узнать).
+// Голова цепочки помнит его у квитанции, которая ложится (Next.File).
+func fileKey(f *os.File) string {
+	fi, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
+}

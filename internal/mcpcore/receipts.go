@@ -4,7 +4,8 @@ package mcpcore
 // действие агента — намерение до изменений в системе, со ссылкой на то, что
 // они изменят (у PostgreSQL — транзакция), и исход после. По намерению
 // сборщик берёт изменение целиком как действие агента; по файлу же действие
-// находится после перезапуска (actions, откат) и считаются пределы (ledger.go).
+// находится после перезапуска (actions, откат). Выяснение исходов и пределы
+// идут по состоянию шлюза (state.go), которое меняет каждая своя квитанция.
 //
 // Ядро знает общие поля тела (gateway.Action); поля системы пишет и читает
 // адаптер: тело он отдаёт ядру сам (Body), а своё из тела квитанции (Entry)
@@ -213,8 +214,7 @@ func (c *Core) Intent(b Body, step string, refs ...gateway.Ref) error {
 	a.Outcome = OutcomePending
 	body := b.JSON(false)
 	a.Outcome = outcome
-	app, err := gateway.AppendHead(r.Path, r.Head, r.Key, r.Gateway, gateway.Draft{
-		Time: c.now(), Action: a.ActionID, Step: step, Refs: refs, Body: body})
+	app, err := c.chain().Append(gateway.Draft{Time: c.now(), Action: a.ActionID, Step: step, Refs: refs, Body: body})
 	c.appended(app, r.Path)
 	return err
 }
@@ -233,16 +233,32 @@ func (c *Core) Keep(b Body) error {
 	if r.Path == "" {
 		return nil
 	}
-	app, err := gateway.AppendHead(r.Path, r.Head, r.Key, r.Gateway, gateway.Draft{
-		Time: c.now(), Action: a.ActionID, Step: alert.StepOutcome, Body: b.JSON(true)})
+	app, err := c.chain().Append(gateway.Draft{Time: c.now(), Action: a.ActionID, Step: alert.StepOutcome, Body: b.JSON(true)})
 	c.appended(app, r.Path)
 	return err
 }
 
 // appended — в журнал сервера то, что Append сказал о файле квитанций path.
 func (c *Core) appended(a gateway.Appended, path string) {
-	if c.ledger != nil && a.Line != nil {
-		c.ledger.add(a.Line, c.now())
+	if r := a.Rewritten; r != nil {
+		if a.MaybeCopy {
+			c.log.Warn("the server stopped in the middle of a receipt, and the receipts file was rotated before the next one: the receipt is written again into the new file, "+
+				"and if it had reached the rotated file, the store shows it as a repeat", "file", path, "seq", r.Seq, "action", r.Action)
+		} else {
+			c.log.Warn("the server stopped in the middle of a receipt, and it had not reached the receipts file: it is written now", "file", path, "seq", r.Seq, "action", r.Action)
+		}
+	}
+	if a.Dropped > 0 {
+		c.log.Warn("a receipt that the server was writing when it stopped is not written: the chain went on without it", "file", path, "seq", a.Dropped)
+	}
+	if a.Rebuilt {
+		c.rebuiltWarn()
+	}
+	if a.Unconfirmed {
+		c.log.Warn("the receipt is written, but the head of the chain could not be saved after it: the next receipt finds it in the file", "file", path, "seq", a.Receipt.Seq)
+	}
+	if a.TornOwn {
+		c.log.Warn("the last receipt of the file had lost its newline (a write cut short): it is closed, and the chain goes on from it", "file", path)
 	}
 	if a.Torn {
 		c.log.Warn("the last line of the receipts file was torn (a writer died in the middle of it): it is closed and stays as a broken line", "file", path)

@@ -1,9 +1,9 @@
 package mcpcore
 
-// Учёт расхода агента и замок его действий (ledger.go) изнутри: что учёт
-// держит в памяти, и куда ведёт путь замка. Насквозь — пределы действий
-// PostgreSQL, ротация файла квитанций, отмена в очереди за замком — в тестах
-// internal/mcpserver.
+// Учёт расхода агента и замок его действий (ledger.go) изнутри: откуда
+// берётся счёт (состояние шлюза, state.go), и куда ведёт путь замка.
+// Насквозь — пределы действий PostgreSQL, ротация файла квитанций, отмена в
+// очереди за замком — в тестах internal/mcpserver.
 
 import (
 	"bytes"
@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -62,12 +63,42 @@ func signedLine(t *testing.T, s *gateway.Signer, b sqlBody) []byte {
 	return append(line, '\n')
 }
 
-// Файл квитанций большой и старый: читается только хвост, покрывающий окно,
-// потом — только дописанное. Обрывок последней строки и замена файла счёт не
-// ломают.
-func TestLedgerReadsOnlyWhatTheWindowNeeds(t *testing.T) {
+// Действия старше минуты лежат в состоянии корзинами — со временем
+// последнего действия корзины: на краю окна корзина ещё в счёте, пока в нём
+// её последнее действие (раннее считается чуть дольше, чем надо, — расход не
+// занижен). Со временем первого действия корзина уходила бы из окна вместе со
+// строками действий, которые ещё в нём.
+func TestBucketsKeepTheTimeOfTheirLastAction(t *testing.T) {
+	lim := Limits{RowLimit: 10, WindowRows: 1000, Window: 10 * time.Minute}
+	keep := keepOf(lim).Milliseconds()
+	width := max(time.Minute.Milliseconds(), keep/bucketsPerKeep)
+	t0 := time.UnixMilli(time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC).UnixMilli() / width * width)
+	s := state{Agents: map[string]*usage{"support-bot": {Keep: keep, Spent: []spend{
+		{At: t0.UnixMilli(), Rows: 1}, {At: t0.Add(30 * time.Second).UnixMilli(), Rows: 2}}}}}
+	s.prune(t0.Add(2 * time.Minute))
+	if got := s.Agents["support-bot"].Spent; len(got) != 1 || got[0].N != 2 || got[0].Rows != 3 {
+		t.Fatalf("the spending after two minutes: %+v, want one bucket of 2 actions and 3 rows", got)
+	}
+	st := Settings{Agent: "support-bot", Limits: lim}
+	for _, c := range []struct {
+		after time.Duration
+		rows  int
+	}{{lim.Window + 10*time.Second, 3}, {lim.Window + 40*time.Second, 0}} {
+		if _, rows, _, err := s.usage(st, t0.Add(c.after), ""); err != nil || rows != c.rows {
+			t.Fatalf("%s after the first action: %d rows in the window, want %d (%v)", c.after, rows, c.rows, err)
+		}
+	}
+}
+
+// Состояния шлюза нет (файл писала версия без него): оно собирается заново
+// по своим квитанциям текущего файла — с WARN, — и в голове только то, что
+// нужно окну, а не тысячи старых действий. Дальше его меняет только запись
+// через цепочку: строки в файле мимо неё (обрывок, копия, подпись тем же
+// ключом, но не через голову) счёта не трогают, а поворот файла
+// (copytruncate) его не обнуляет (R2-9 второго захода, P-648).
+func TestUsageComesFromTheStateOfTheGateway(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
-	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	var buf bytes.Buffer
 	signer, _ := gateway.NewSigner(testKey, "esmcp", nil)
 	line := func(at time.Time, agent, outcome, cause string, rows int) {
@@ -85,32 +116,53 @@ func TestLedgerReadsOnlyWhatTheWindowNeeds(t *testing.T) {
 	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := coreOn(t, path, Limits{ActionsPerMinute: 10, WindowRows: 1000, Window: 10 * time.Minute})
-	actions, rows, _, err := s.Usage(now, "")
-	if err != nil || actions != 1 || rows != 100 {
-		t.Fatalf("usage: %d actions, %d rows, %v", actions, rows, err)
+	lim := Limits{ActionsPerMinute: 10, WindowRows: 1000, Window: 10 * time.Minute}
+	var logs bytes.Buffer
+	settings := Settings{Agent: "support-bot", Receipts: Receipts{Path: path, Head: path + ".head", Key: testKey, Gateway: "esmcp"}, Limits: lim}
+	s := New(Config{Log: slog.New(slog.NewTextHandler(&logs, nil))}, &fakeAdapter{settings: settings})
+	usage := func(what string, wantActions, wantRows int) {
+		t.Helper()
+		if actions, rows, _, err := s.Usage(time.Now(), ""); err != nil || actions != wantActions || rows != wantRows {
+			t.Fatalf("%s: %d actions, %d rows, want %d and %d (%v)", what, actions, rows, wantActions, wantRows, err)
+		}
 	}
-	if len(s.ledger.items) != 3 {
-		t.Fatalf("the ledger keeps %d items", len(s.ledger.items))
+	usage("rebuilt", 1, 100)
+	if !strings.Contains(logs.String(), "rebuilt from the current receipts file") {
+		t.Fatalf("the server's log: %s", logs.String())
 	}
-	// Другой сеанс дописал квитанцию и не дописал следующую.
+	head, err := os.ReadFile(path + ".head")
+	if err != nil || len(head) > 2048 {
+		t.Fatalf("the head keeps %d bytes (%v): %s", len(head), err, head)
+	}
+	keep := func(rows int) {
+		t.Helper()
+		b := &sqlBody{Action: gateway.Action{ActionID: "k", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: rows}}
+		if err := coreOn(t, path, lim).Keep(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Другой сеанс записал исход; мимо цепочки — строка той же подписью,
+	// копия и обрывок.
+	keep(5)
 	buf.Reset()
-	line(now, "support-bot", "committed", "", 5)
+	line(now, "support-bot", "committed", "", 900)
+	data, _ := os.ReadFile(path)
 	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	f.Write(buf.Bytes())
+	f.Write(data[bytes.LastIndexByte(data[:len(data)-1], '\n')+1:])
 	f.WriteString(`{"action_id":"torn","time":"` + now.Format(time.RFC3339Nano) + `","agent":"support-bot","tool":"exe`)
 	f.Close()
-	if actions, rows, _, _ := s.Usage(now, ""); actions != 2 || rows != 105 {
-		t.Fatalf("after an append: %d actions, %d rows", actions, rows)
+	usage("after the lines past the chain", 2, 105)
+	// Поворот copytruncate: файл пуст, счёт окна тот же, и запись после него
+	// идёт в счёт.
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
 	}
-	// Файл переписали коротким (copytruncate): в нём всё новое, а счёт до
-	// ротации остаётся в окне (R2-9 второго захода).
-	buf.Reset()
-	signer, _ = gateway.NewSigner(testKey, "esmcp", nil)
-	line(now, "support-bot", "committed", "", 7)
-	os.WriteFile(path, buf.Bytes(), 0o600)
-	if actions, rows, _, _ := s.Usage(now.Add(time.Second), ""); actions != 3 || rows != 112 {
-		t.Fatalf("after the file was replaced: %d actions, %d rows", actions, rows)
+	usage("after copytruncate", 2, 105)
+	keep(7)
+	usage("after copytruncate and a receipt", 3, 112)
+	if strings.Count(logs.String(), "rebuilt from the current receipts file") != 1 {
+		t.Fatalf("the state was rebuilt again: %s", logs.String())
 	}
 }
 
@@ -230,10 +282,9 @@ func TestParallelSessionsKeepTheRateLimit(t *testing.T) {
 
 // TestALateOutcomeDoesNotCutTheWindowShort — исход, выясненный позже
 // (Settle), несёт время действия — его намерения, а лёг в конец файла.
-// Покрыто ли окно, решает время записи квитанции, а не действия: новый сеанс
-// читает хвост до начала окна и считает все действия в нём. Копия старой
-// строки, дописанная в конец без ключа, — не по порядку файла: окна она не
-// покрывает (P-627).
+// Состояние, собранное заново по файлу, считает все действия окна: поздний
+// исход не обрывает счёт (P-627). Копия старой строки, дописанная в конец без
+// ключа, — не по порядку цепочки: её сборка не берёт.
 func TestALateOutcomeDoesNotCutTheWindowShort(t *testing.T) {
 	now := time.Now().UTC()
 	lim := Limits{RowLimit: 10, WindowRows: 1_000_000, Window: time.Hour}
@@ -274,9 +325,9 @@ func TestALateOutcomeDoesNotCutTheWindowShort(t *testing.T) {
 }
 
 // TestALateOutcomeFirstInTheTail — поздний исход (время действия — его
-// намерения) оказался первой целой строкой хвоста, который читает новый
-// сеанс: раньше него в хвосте ничего нет, и порядок строк его не выдаёт.
-// Окно он не покрывает только потому, что записан сейчас (P-627).
+// намерения) посреди квитанций окна, там, где прежний счёт начинал читать
+// хвост файла (P-627): состояние, собранное заново, считает и то, что до
+// него, и то, что после.
 func TestALateOutcomeFirstInTheTail(t *testing.T) {
 	now := time.Now().UTC()
 	lim := Limits{RowLimit: 10, WindowRows: 1_000_000, Window: time.Hour}
@@ -329,7 +380,9 @@ func TestALateOutcomeFirstInTheTail(t *testing.T) {
 // одно — со строками своего исхода, а не первое намерение худшим случаем до
 // конца окна (R1-1 захода 08.12: новый сеанс считал 3 действия и 16 строк
 // вместо 2 и 6 и отказывал следующему). Копия второго намерения после исхода
-// — тоже не новое действие: ни в новом сеансе, ни в том, что уже читал файл.
+// — тоже не новое действие: ни в сеансе, который уже считал, ни в новом.
+// Строки подписаны по порядку: состояние шлюза собирается по seq, и строка с
+// seq меньше прежней — копия, а не второе намерение.
 func TestTwoIntentsOfOneActionCountOnce(t *testing.T) {
 	now := time.Now().UTC()
 	lim := Limits{RowLimit: 10, WindowRows: 1000, Window: time.Hour, ActionsPerMinute: 100}
@@ -343,10 +396,11 @@ func TestTwoIntentsOfOneActionCountOnce(t *testing.T) {
 		return append(line, '\n')
 	}
 	undo := gateway.Action{ActionID: "u-1", Time: now.Add(-30 * time.Second).Format(time.RFC3339Nano), Agent: "support-bot", Tool: "undo_apply", Undoes: "a-1", Outcome: "pending"}
+	first := sign(alert.StepUndo, sqlBody{Action: undo, SQL: "in the order of the journal"})
 	second := sign(alert.StepUndo, sqlBody{Action: undo, SQL: "in the order of the foreign keys"})
 	done := undo
 	done.Outcome, done.Rows = "committed", 3
-	data := bytes.Join([][]byte{sign(alert.StepUndo, sqlBody{Action: undo, SQL: "in the order of the journal"}), second, sign(alert.StepOutcome, sqlBody{Action: done})}, nil)
+	data := bytes.Join([][]byte{first, second, sign(alert.StepOutcome, sqlBody{Action: done})}, nil)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -58,7 +58,7 @@ func TestR1Rev8ReceiptsPathSymlinkSwallowsReceipts(t *testing.T) {
 			n++
 		}
 	}
-	h, ok, err := readHead(head)
+	h, _, ok, err := readHead(head)
 	t.Logf("before the link: %d receipts; through the link: %d receipts; head ok=%v seq=%d err=%v; %q", before, n, ok, h.Seq, err, data)
 	t.Errorf("AppendHead wrote 3 receipts through a link planted at the receipts path and reported success; a reader of the path sees %d of them", n)
 }

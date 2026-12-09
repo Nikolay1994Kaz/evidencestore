@@ -1,24 +1,13 @@
 {
   "packages": [
+    "./internal/gateway/",
     "./internal/mcpcore/",
     "./internal/mcpserver/",
     "./cmd/esmcp/"
   ],
-  "run": "^(TestActionLock|TestParallelSessionsKeepTheRateLimit|TestLimitsAcrossRotation|TestR2Rev8NewSessionAfterRotationResetsTheLimits|TestR2RevRotationResetsTheLimits|TestConfigLog|TestPrepareFiles)",
-  "note": "esmcp под Windows (DECISIONS п. 88), часть, которая ловится и под Linux: счёт пределов через ротацию по номеру открытого файла (fileID вместо inode записи каталога), замок действий агента через openLock/tryLock, каталог квитанций (prepareFiles), журнал в файле (log, serviceLog). Системный слой Windows (ledger_windows.go) и права (winacl) — набор winmcp, его гоняет задание win-mutants.",
+  "run": "^(TestFileKey|TestActionLock|TestParallelSessionsKeepTheRateLimit|TestLimitsAcrossRotation|TestR2Rev8NewSessionAfterRotationResetsTheLimits|TestR2RevRotationResetsTheLimits|TestConfigLog|TestPrepareFiles)",
+  "note": "esmcp под Windows (DECISIONS п. 88), часть, которая ловится и под Linux: узнавание файла квитанций головой цепочки (gateway.fileKey: номер открытого файла, а не запись каталога), замок действий агента через openLock/tryLock, каталог квитанций (prepareFiles), журнал в файле (log, serviceLog). Системный слой Windows (ledger_windows.go) и права (winacl) — набор winmcp, его гоняет задание win-mutants.",
   "mutations": [
-    {
-      "name": "E1 прежний файл после ротации — первый попавшийся, а не тот же",
-      "file": "internal/mcpcore/ledger.go",
-      "old": "\t\tif fileID(f) == l.ino {\n\t\t\treturn f\n\t\t}",
-      "new": "\t\tif fileID(f) != 0 {\n\t\t\treturn f\n\t\t}"
-    },
-    {
-      "name": "E2 номер файла не берётся: ротации не видно",
-      "file": "internal/mcpcore/ledger.go",
-      "old": "\tino := fileID(f)\n",
-      "new": "\tino := uint64(1)\n"
-    },
     {
       "name": "E3 замок не взят за срок, а действие идёт",
       "file": "internal/mcpcore/ledger.go",
@@ -39,9 +28,9 @@
     },
     {
       "name": "E6 номер файла — один у всех: ротации не видно",
-      "file": "internal/mcpcore/ledger_unix.go",
-      "old": "\t\treturn st.Ino\n",
-      "new": "\t\treturn st.Ino*0 + 7\n"
+      "file": "internal/gateway/journal_unix.go",
+      "old": "return fmt.Sprintf(\"%d:%d\", st.Dev, st.Ino)",
+      "new": "return fmt.Sprintf(\"%d:%d\", st.Dev, 7)"
     },
     {
       "name": "E7 каталог квитанций esmcp не создаётся",

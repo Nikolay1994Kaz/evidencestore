@@ -1368,6 +1368,13 @@ func (r *receipts) outcome(act pgtap.Intent, outcome, cause string, rows, limit,
 		}
 		detail = fmt.Sprintf("the agent's SQL ended %s itself (COMMIT, ROLLBACK or the like in its text): what it changed may be committed "+
 			"without the row limits being checked — in that transaction, and in transactions after it, which come without the gateway's intent, as fingerprints", where)
+	case outcome == "unknown" && cause == "cannot-tell":
+		// Действие оборвалось без квитанции исхода, а база его исхода уже не
+		// скажет (перезапуск с намерения, другая линия времени, статус не
+		// хранится): сервер написал unknown сам (P-631). Раньше такое действие
+		// оставалось без исхода, и людям не говорил никто.
+		kind = alert.KindUnknown
+		detail = fmt.Sprintf("the outcome of an action (transaction %s) cannot be told: %s. It may be committed: check the transaction", xid, alert.Field(why))
 	case outcome == "unknown":
 		kind = alert.KindUnknown
 		detail = fmt.Sprintf("the connection of the MCP server to the database broke during COMMIT of an action (transaction %s, %d rows): "+

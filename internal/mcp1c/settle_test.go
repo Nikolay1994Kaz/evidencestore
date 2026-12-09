@@ -12,6 +12,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 )
 
 // logs — журнал сервера в тесте.
@@ -283,12 +284,13 @@ func TestSettleWaitsForTheServersUser(t *testing.T) {
 	}
 }
 
-// TestSettleLeavesWhatTheFenceCannotTell — исхода не знает и сама 1С:
-// транзакцию действия закончил чужой код, и fence отвечает unknown. Это
+// TestSettleWritesUnknownWhenTheFenceCannotTell — исхода не знает и сама
+// 1С: транзакцию действия закончил чужой код, и fence отвечает unknown. Это
 // «не скажет и потом», а не неответ: проход выяснения не останавливается на
-// нём, оборванное после него выясняется, а о нём больше не спрашивают перед
-// каждым действием (P-632).
-func TestSettleLeavesWhatTheFenceCannotTell(t *testing.T) {
+// нём (P-632), исход — unknown с причиной cannot-tell и rows_unknown: людям
+// тревога сборщика, в счёте окна — худший случай (P-631); оборванное после
+// него выясняется, а о нём больше не спрашивают.
+func TestSettleWritesUnknownWhenTheFenceCannotTell(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, Config{})
 	in1C := func(id string) gateway.Ref { return gateway.Ref{Source: "1c", Subject: id} }
@@ -298,15 +300,22 @@ func TestSettleLeavesWhatTheFenceCannotTell(t *testing.T) {
 	e.f.done["cut-unknown"] = answer{ActionID: "cut-unknown", Outcome: "unknown"}
 	e.f.mu.Unlock()
 	b := New(e.s.cfg, nil) // новый запуск
-	if n, err := b.Settle(ctx); err != nil || n != 1 {
+	if n, err := b.Settle(ctx); err != nil || n != 2 {
 		t.Fatalf("settled %d: %v", n, err)
 	}
-	got := outcomes(e.receipts(t))
+	rs := e.receipts(t)
+	got := outcomes(rs)
 	if o := got["cut-later"]; o.Outcome != "failed" {
 		t.Fatalf("the action after the one 1C cannot tell: %+v", o)
 	}
-	if _, ok := got["cut-unknown"]; ok {
-		t.Fatalf("an outcome was written for the action 1C cannot tell: %+v", got["cut-unknown"])
+	if o := got["cut-unknown"]; o.Outcome != "unknown" || o.Cause != mcpcore.CauseCannotTell || !o.RowsUnknown || o.Reason != "a new product" ||
+		!strings.Contains(o.Error, `the fence of cut-unknown with the outcome "unknown"`) {
+		t.Fatalf("the outcome of the action 1C cannot tell: %+v", o)
+	}
+	for _, r := range rs {
+		if r.Step == alert.StepOutcome && r.body.ActionID == "cut-unknown" && !strings.Contains(string(r.Body), `"settled"`) {
+			t.Fatalf("the outcome is not marked settled: %s", r.Body)
+		}
 	}
 	be := env{f: e.f, s: b, key: e.key, rp: e.rp}
 	for range 2 {

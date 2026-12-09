@@ -16,6 +16,8 @@ on:
       - scripts/mutations/winlayer.json
       - internal/mcpcore/ledger_windows.go
       - internal/mcpcore/ledger_windows_test.go
+      - internal/gateway/journal_windows.go
+      - internal/gateway/journal_windows_test.go
       - cmd/esmcp/acl_windows_test.go
       - scripts/mutations/winmcp.json
       - scripts/mutate.py

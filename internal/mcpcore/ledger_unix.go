@@ -2,14 +2,12 @@
 
 package mcpcore
 
-// Системный слой замка действий и счёта пределов для Unix: замок — flock,
-// открытие файла замка без перехода по ссылке — O_NOFOLLOW, файл квитанций
-// узнаётся по inode. Тела перенесены из ledger.go без изменений.
+// Системный слой замка действий агента для Unix: замок — flock, открытие
+// файла замка без перехода по ссылке — O_NOFOLLOW.
 
 import (
 	"errors"
 	"os"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -32,15 +30,3 @@ func tryLock(f *os.File) (bool, error) {
 
 // unlock отпускает замок.
 func unlock(f *os.File) { unix.Flock(int(f.Fd()), unix.LOCK_UN) }
-
-// fileID — номер открытого файла в системе (inode; 0 — не узнать).
-func fileID(f *os.File) uint64 {
-	fi, err := f.Stat()
-	if err != nil {
-		return 0
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return st.Ino
-	}
-	return 0
-}

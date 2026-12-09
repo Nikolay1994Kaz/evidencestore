@@ -41,6 +41,20 @@ import (
 // квитанцию склеили с байтами, дописанными без flock, и она записана ещё
 // раз; KeyChanged — голову цепочки вёл прежний ключ шлюза, и квитанция —
 // первая под новым.
+//
+// Что Append нашёл в голове (Chain, запись до квитанции): Rewritten —
+// квитанция, которую прежний Append положил в голову до строки, а в файле
+// её не оказалось (шлюз упал между ними): у шлюза с состоянием она дописана
+// перед этой; MaybeCopy — файл с тех пор повернули, и она могла лечь в
+// прежний: тогда в новом — её копия. Dropped — seq такой квитанции, которая
+// не легла и не дописывается (шлюз без состояния, или цепочку мимо неё
+// продолжил писатель без замка цепочки): его берёт следующая. Unsure — seq
+// такой квитанции шлюза без состояния, когда файл с тех пор повернули:
+// цепочка идёт от неё, и не легла она и в прежний — хранилище покажет
+// разрыв. Rebuilt — состояния шлюза не было или оно отстало от цепочки:
+// собрано заново по своим квитанциям текущего файла. Unconfirmed —
+// квитанция легла, а голову после неё записать не вышло (голова до строки
+// уже называет её).
 type Appended struct {
 	Line       []byte
 	Receipt    Receipt
@@ -51,14 +65,23 @@ type Appended struct {
 	TornOwn    bool
 	Glued      bool
 	KeyChanged bool
+
+	Rewritten   *Receipt
+	MaybeCopy   bool
+	Dropped     uint64
+	Unsure      uint64
+	Rebuilt     bool
+	Unconfirmed bool
 }
 
-// Head — голова цепочки шлюза: его последняя квитанция в файле квитанций.
-// Это состояние шлюза, как его ключ, и лежать оно должно там, куда пишет
-// только он (DefaultHead — рядом с ключом). Метку рядом с файлом квитанций
-// подкладывал тот, кто пишет в его каталог без ключа: раздваивал цепочку,
-// останавливал шлюз (seq у предела), затирал через ссылку его файлы (R1-1,
-// R1-2, R1-3 второго захода).
+// Head — голова цепочки шлюза: его последняя квитанция в файле квитанций,
+// квитанция, которая сейчас ложится (Next), и состояние шлюза (State, у
+// esmcp — mcpcore). Это состояние шлюза, как его ключ, и лежать оно должно
+// там, куда пишет только он (DefaultHead — рядом с ключом). Метку рядом с
+// файлом квитанций подкладывал тот, кто пишет в его каталог без ключа:
+// раздваивал цепочку, останавливал шлюз (seq у предела), затирал через
+// ссылку его файлы (R1-1, R1-2, R1-3 второго захода). Порядок записи — в
+// chain.go.
 type Head struct {
 	Receipts string `json:"receipts"` // файл квитанций, абсолютный путь
 	Gateway  string `json:"gateway"`
@@ -66,6 +89,12 @@ type Head struct {
 	Seq      uint64 `json:"seq"`
 	Hash     string `json:"hash"`
 	End      int64  `json:"end"` // подсказка: место сразу за строкой квитанции в файле
+	Next     *Next  `json:"next,omitempty"`
+	// State — состояние шлюза (Chain.Fold), собранное по квитанцию с хэшем
+	// StateOf включительно: она — последняя по голове (Next или Hash), иначе
+	// состояние отстало (голову писала версия без состояния).
+	State   json.RawMessage `json:"state,omitempty"`
+	StateOf string          `json:"state_of,omitempty"`
 }
 
 // DefaultHead — файл головы цепочки шлюза name в файле квитанций receipts:
@@ -86,176 +115,6 @@ func Append(path string, key ed25519.PrivateKey, name string, d Draft) (Appended
 	return AppendHead(path, "", key, name, d)
 }
 
-// AppendHead подписывает шаг d квитанцией шлюза name и дописывает её в файл
-// path; head — файл головы цепочки (Head), пусто — без головы.
-//
-// С головой цепочка идёт от неё и ниже не опускается: обрезанный, заменённый
-// или ротированный файл квитанций её не сбивает (квитанции до обрезки уже у
-// сборщика и в хранилище). Файл читается только вперёд от головы — своя
-// квитанция, сцепленная с ней, двигает её (шлюз упал между записью
-// квитанции и головы). Без головы — своя квитанция с большим seq у конца
-// файла (fallbackHead), и после записи голова заводится.
-//
-// Кто пишет в файл квитанций без ключа, шлюз не останавливает и цепочку не
-// раздваивает: строки от имени шлюза с чужой подписью, строки длиннее любой
-// квитанции и копии его прежних квитанций Append пропускает и называет в
-// Appended. Своих квитанций нет, а строки от его имени есть — новая цепочка,
-// а не отказ (отказ превращал одну подложенную строку в остановку шлюза); не
-// тот ключ покажут хранилище и сборщик.
-//
-// Шлюз сменил ключ — цепочка та же: голова названа другим ключом, но лежит
-// она там, куда пишет только шлюз, и квитанция под новым ключом идёт от неё
-// (seq на один больше, prev — хэш прежней). Иначе смена ключа выглядела бы у
-// хранилища новой цепочкой после принятых, то есть поломкой, а квитанция с
-// поломкой в пакете не открывается (DECISIONS, п. 47). Ключ на новом месте —
-// голова по умолчанию тоже на новом (DefaultHead): прежнюю называют в head.
-//
-// Порванная последняя строка (писавший умер посреди строки — все шлюзы
-// пишут под flock) закрывается переводом строки и остаётся в файле
-// поломанной строкой. Квитанция ложится на диск до того, как Append
-// вернётся; голова — тоже, и не записалась она — ошибка: без неё шлюз снова
-// беззащитен перед обрезкой файла. При ошибке Appended.Line не пуст, если
-// строка могла лечь в файл: записана, а проверка склейки, сброс на диск или
-// голова не удались.
-func AppendHead(path, head string, key ed25519.PrivateKey, name string, d Draft) (Appended, error) {
-	s, err := NewSigner(key, name, nil)
-	if err != nil {
-		return Appended{}, err
-	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return Appended{}, err
-	}
-	f, err := OpenReceipts(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o640)
-	if err != nil {
-		return Appended{}, err
-	}
-	defer f.Close()
-	if err := lockFile(f); err != nil {
-		return Appended{}, fmt.Errorf("gateway: lock %s: %w", path, err)
-	}
-	st, err := f.Stat()
-	if err != nil {
-		return Appended{}, err
-	}
-	size := st.Size()
-	torn, err := tornTail(f)
-	if err != nil {
-		return Appended{}, err
-	}
-	pub := key.Public().(ed25519.PublicKey)
-	c := newChainScan(name, pub)
-	var h Head
-	trusted, keyChanged := false, false
-	if head != "" {
-		if h, trusted, err = readHead(head); err != nil {
-			return Appended{}, err
-		}
-		trusted = trusted && h.Receipts == abs && h.Gateway == name && isHash(h.Key) && h.Seq > 0 && isHash(h.Hash)
-		keyChanged = trusted && h.Key != hex.EncodeToString(pub)
-	}
-	if trusted {
-		c.cur = &receiptLink{hash: h.Hash, seq: h.Seq}
-		from := int64(0)
-		if c.endsAt(f, h, size) {
-			from, c.counting = h.End, true
-		}
-		if err := c.scan(f, from, size); err != nil {
-			return Appended{}, err
-		}
-	} else if err := c.fallbackHead(f, size); err != nil {
-		return Appended{}, err
-	}
-	// Порванная последняя строка — своя целая квитанция, сцепленная с
-	// цепочкой (прошлой записи не хватило перевода строки, а отрезать её не
-	// вышло): она — звено, и эта квитанция идёт после неё, а не повторяет
-	// её seq.
-	tornOwn := false
-	if torn {
-		if tornOwn, err = c.tornOwn(f, size); err != nil {
-			return Appended{}, err
-		}
-	}
-	if c.cur != nil {
-		if c.cur.seq >= MaxSeq {
-			return Appended{}, fmt.Errorf("gateway: the chain has reached seq %d", c.cur.seq)
-		}
-		s.next, s.prev = c.cur.seq+1, c.cur.hash
-	}
-	line, err := s.Sign(d)
-	if err != nil {
-		return Appended{}, err
-	}
-	out := append(bytes.Clone(line), '\n')
-	if torn {
-		out = append([]byte{'\n'}, out...)
-	}
-	if beforeWrite != nil {
-		beforeWrite(path)
-	}
-	if n, err := writeFile(f, out); err != nil {
-		// Запись оборвалась: диск полон, предел размера файла, отказ диска.
-		// Дописанное отрезается — под замком писателей больше никто не
-		// писал, и файл становится тем, каким был. Иначе обрывок оставался
-		// поломанной строкой, а строка, которой не хватило одного перевода
-		// строки, — целой квитанцией, которой Append не видел: следующая
-		// повторяла её seq, и цепочка раздваивалась (проверка ветки, третий
-		// заход 30.11).
-		if n == 0 || undoWrite(f, path, size, int64(n)) == nil {
-			return Appended{}, err
-		}
-		if n < len(out)-1 {
-			return Appended{}, fmt.Errorf("gateway: the receipt was cut short in %s, and the start of it could not be cut off: %w", path, err)
-		}
-		// Отрезать не вышло, а строка легла вся, кроме перевода строки: она
-		// могла лечь, и следующий Append примет её звеном (tornOwn).
-		r, _ := ParseReceipt(line)
-		return Appended{Line: line, Receipt: r, Torn: torn}, fmt.Errorf("gateway: the receipt was written to %s without its newline, and could not be cut off: %w", path, err)
-	}
-	// Строка в файле: читатели её уже видят (кэш страниц), следующая
-	// квитанция сцепится с ней. Что бы ни отказало дальше — проверка
-	// склейки, сброс на диск, голова, — Appended несёт строку вместе с
-	// ошибкой: вызывающий должен знать, что она могла лечь. Отказ fsync
-	// давал пустой Appended, и шлюз моделей оставлял отказанному запросу
-	// квитанцию без исхода, а в журнале — «не записана» (проверка ветки,
-	// второй заход 30.11).
-	r, _ := ParseReceipt(line)
-	// Первая квитанция под новым ключом — та, что сцеплена с головой прежнего:
-	// после падения между квитанцией и головой следующая — уже вторая.
-	a := Appended{Line: line, Receipt: r, Skipped: c.skipped, Claimed: c.claimed, Stale: c.stale, Torn: torn && !tornOwn,
-		TornOwn: tornOwn, KeyChanged: keyChanged && r.Seq == h.Seq+1}
-	if !torn {
-		// flock рекомендательный: кто пишет без него, мог дописать байты без
-		// перевода строки между проверкой хвоста и записью — и квитанция
-		// склеилась с ними, а намерение пропало (T-5). Тогда та же строка
-		// ещё раз, с переводом строки впереди: одну запись с O_APPEND уже не
-		// разорвать.
-		if a.Glued, err = gluedBefore(f, int64(len(out))); err != nil {
-			return a, fmt.Errorf("gateway: the receipt was written to %s, but whether it was glued to bytes written there without the lock is unknown: %w", path, err)
-		}
-		if a.Glued {
-			if _, err := f.Write(append([]byte{'\n'}, out...)); err != nil {
-				return a, fmt.Errorf("gateway: the receipt was glued to bytes written into %s without the lock, and could not be written again: %w", path, err)
-			}
-		}
-	}
-	if err := syncFile(f); err != nil {
-		return a, fmt.Errorf("gateway: the receipt was written to %s, but could not be flushed to disk: %w", path, err)
-	}
-	if head != "" {
-		// Место сразу за строкой: с O_APPEND запись легла в конец, каким он
-		// был в тот миг, — после чужих байтов, если их дописали без flock.
-		end, err := writeEnd(f)
-		if err == nil {
-			err = writeHead(head, Head{Receipts: abs, Gateway: name, Key: hex.EncodeToString(pub), Seq: r.Seq, Hash: r.Hash, End: end})
-		}
-		if err != nil {
-			return a, fmt.Errorf("gateway: the receipt is in %s, but the head of the chain %s could not be saved: %w", path, head, err)
-		}
-	}
-	return a, nil
-}
-
 // tornTail — файл не пуст и кончается не переводом строки.
 func tornTail(f *os.File) (bool, error) {
 	st, err := f.Stat()
@@ -269,35 +128,39 @@ func tornTail(f *os.File) (bool, error) {
 	return one[0] != '\n', nil
 }
 
-// maxHead — больше файл головы быть не может.
-const maxHead = 4 << 10
+// maxHead — больше файл головы быть не может: квитанция, которая ложится
+// (Next.Line, до MaxReceiptLen), и состояние шлюза. Версии до 08.12 читали
+// не больше 4 КиБ и голову с состоянием побольше называют чужой: отказ, а не
+// раздвоенная цепочка.
+const maxHead = 8 << 20
 
-// readHead читает голову цепочки; ok == false — головы нет. Не обычный файл
-// (ссылка, FIFO) или файл больше головы — ошибка: голову пишет только шлюз.
-func readHead(path string) (h Head, ok bool, err error) {
+// readHead читает голову цепочки; ok == false — головы нет (raw — её байты,
+// когда файл есть). Не обычный файл (ссылка, FIFO) или файл больше головы —
+// ошибка: голову пишет только шлюз.
+func readHead(path string) (h Head, raw []byte, ok bool, err error) {
 	f, err := openFile(path, os.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return h, false, nil
+		return h, nil, false, nil
 	}
 	if err != nil {
-		return h, false, fmt.Errorf("gateway: the head of the chain %s: %w", path, err)
+		return h, nil, false, fmt.Errorf("gateway: the head of the chain %s: %w", path, err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return h, false, err
+		return h, nil, false, err
 	}
 	if !fi.Mode().IsRegular() || fi.Size() > maxHead {
-		return h, false, fmt.Errorf("gateway: the head of the chain %s is not a file of the gateway (%s, %d bytes)", path, fi.Mode().Type(), fi.Size())
+		return h, nil, false, fmt.Errorf("gateway: the head of the chain %s is not a file of the gateway (%s, %d bytes)", path, fi.Mode().Type(), fi.Size())
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxHead+1))
 	if err != nil {
-		return h, false, err
+		return h, nil, false, err
 	}
 	if err := json.Unmarshal(data, &h); err != nil {
-		return Head{}, false, nil // недописанная голова после падения: цепочка — по файлу
+		return Head{}, data, false, nil // недописанная голова после падения: цепочка — по файлу
 	}
-	return h, true, nil
+	return h, data, true, nil
 }
 
 // OpenReceipts открывает файл квитанций шлюза: только сам файл, а не ссылку
@@ -338,7 +201,7 @@ func CheckHead(head, receipts string) error {
 		return fmt.Errorf("the head of the gateway's chain %s lies in the directory of the receipts file %s: whoever writes receipts there without the key can rewrite it; "+
 			"keep the head (\"head\", by default next to the key) where only the gateway writes", head, receipts)
 	}
-	if _, _, err := readHead(head); err != nil {
+	if _, _, _, err := readHead(head); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(filepath.Dir(head), "."+filepath.Base(head)+".check-*")
@@ -366,12 +229,18 @@ func sameDir(a, b string) bool {
 }
 
 // writeHead заменяет голову целиком: временный файл (свой, O_EXCL),
-// fsync, переименование.
-func writeHead(path string, h Head) error {
+// fsync, переименование; durable — и fsync каталога: переименование на
+// диске до того, как writeHead вернётся.
+func writeHead(path string, h Head, durable bool) error {
 	data, err := json.Marshal(h)
 	if err != nil {
 		return err
 	}
+	return writeRaw(path, data, durable)
+}
+
+// writeRaw — writeHead готовыми байтами.
+func writeRaw(path string, data []byte, durable bool) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
@@ -387,8 +256,12 @@ func writeHead(path string, h Head) error {
 	}
 	if err != nil {
 		os.Remove(tmp.Name())
+		return err
 	}
-	return err
+	if durable {
+		return syncDir(filepath.Dir(path))
+	}
+	return nil
 }
 
 // chainScan ищет последнюю квитанцию шлюза name, подписанную ключом pub.
@@ -401,6 +274,9 @@ type chainScan struct {
 	// без места головы в файле (файл обрезан или заменён) прежние свои
 	// строки — история, а не копии.
 	counting bool
+	// end — место сразу за строкой cur, когда его знает чтение вперёд (0 —
+	// не знает): подсказка головы (Head.End).
+	end int64
 
 	skipped, claimed, stale int
 }
@@ -431,7 +307,7 @@ func (c *chainScan) endsAt(f *os.File, h Head, size int64) bool {
 // scan идёт по строкам файла от from до size вперёд и двигает цепочку только
 // по сцепке: своя квитанция с seq на один больше и prev — хэш последней.
 func (c *chainScan) scan(f *os.File, from, size int64) error {
-	_, err := ReadLines(f, from, size, func(line []byte, _ int64, long bool) {
+	_, err := ReadLines(f, from, size, func(line []byte, end int64, long bool) {
 		if long {
 			c.count(true, false, false)
 			return
@@ -442,6 +318,7 @@ func (c *chainScan) scan(f *os.File, from, size int64) error {
 			c.count(len(bytes.TrimSpace(line)) > 0, claimed, false)
 		case c.cur == nil || (r.Seq == c.cur.seq+1 && r.Prev == c.cur.hash):
 			c.take(r)
+			c.end = end
 		default:
 			c.count(true, false, true)
 		}
@@ -500,7 +377,7 @@ func (c *chainScan) fallbackHead(f *os.File, size int64) error {
 			c.count(lines.long || len(bytes.TrimSpace(line)) > 0, claimed, false)
 		case !own:
 		case c.cur == nil:
-			c.cur, bestAt = &receiptLink{hash: r.Hash, seq: r.Seq}, lines.pos
+			c.cur, bestAt, c.end = &receiptLink{hash: r.Hash, seq: r.Seq}, lines.pos, 0
 		case r.Seq > c.cur.seq:
 			// Своя квитанция новее найденной в конце: та — копия прежней.
 			c.cur = &receiptLink{hash: r.Hash, seq: r.Seq}
@@ -550,6 +427,7 @@ func (c *chainScan) tornOwn(f *os.File, size int64) (bool, error) {
 		return false, nil
 	}
 	c.take(r)
+	c.end = 0
 	return true, nil
 }
 
