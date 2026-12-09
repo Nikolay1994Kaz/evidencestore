@@ -9,8 +9,8 @@ import (
 // summary — всё, что watcher кладёт в квитанцию.
 func summary(w *watcher) string {
 	w.close()
-	return fmt.Sprintf("text=%q cut=%v tools=%v stop=%q err=%q usage=%+v complete=%v unparsed=%v n=%d sum=%x",
-		w.text.String(), w.text.cut, w.tools, w.stop, w.errType, w.usage, w.complete, w.unparsed, w.n, w.sum.Sum(nil))
+	return fmt.Sprintf("text=%q cut=%v tools=%v stop=%q err=%q usage=%+v complete=%v unparsed=%v n=%d sum=%x args=%q",
+		w.text.String(), w.text.cut, w.tools, w.stop, w.errType, w.usage, w.complete, w.unparsed, w.n, w.sum.Sum(nil), calls(w))
 }
 
 func watch(contentType string, chunks ...string) *watcher {

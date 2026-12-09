@@ -49,6 +49,7 @@ button.chip { cursor:pointer; }
 .filters { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin-bottom:8px; }
 .filters input[type=search] { flex:1 1 220px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; }
 .filters input[type=date] { padding:4px 6px; border:1px solid var(--line); border-radius:6px; }
+.filters select { padding:5px 6px; border:1px solid var(--line); border-radius:6px; background:var(--card); }
 .who { color:var(--muted); font-size:13px; margin-bottom:6px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
 .who .clear { border:none; background:none; color:var(--accent); padding:0 4px; cursor:pointer; font:inherit; font-size:13px; }
 table { width:100%; border-collapse:collapse; table-layout:fixed; }
@@ -126,3 +127,6 @@ button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; back
   .live .pulse, tbody tr.fresh, tbody tr.changed, .rcard.bump .rnum { animation:none; }
   .rbar span { transition:none; }
 }
+.call { margin:6px 0 10px; }
+.call small { color:var(--muted); display:block; }
+.me { color:var(--muted); font-size:13px; flex-basis:100%; }

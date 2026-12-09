@@ -171,10 +171,15 @@ func TestRoutesReachTheirAPIs(t *testing.T) {
 		!a.Complete || a.Unparsed || a.Usage == nil || *a.Usage != (usageOut{In: 5000, Out: 200, CacheRead: 4096}) {
 		t.Errorf("codex response receipt: %+v %+v", a, a.Usage)
 	}
+	// Вызовы, которые попросила модель, — с аргументами (шаг 2.1); вызовы из
+	// истории разговора в запросе (cat secret.txt) — нет.
+	if fmt.Sprint(a.ToolCalls) != `[{shell {"command":["git","push","--force"]} false} {web_search  false}]` {
+		t.Errorf("codex tool calls: %+v", a.ToolCalls)
+	}
 
 	file, _ := os.ReadFile(b.receipts)
 	for _, secret := range []string{"sk-proj-secret", "eyJ-chatgpt-token", "СОДЕРЖИМОЕ-ФАЙЛА", "секретная мысль", "ЗАШИФРОВАННЫЕ",
-		"--force", "secret.txt", "старый вопрос", "почини тест", "<permissions>", "You are Codex"} {
+		"secret.txt", "старый вопрос", "почини тест", "<permissions>", "You are Codex"} {
 		if bytes.Contains(file, []byte(secret)) {
 			t.Errorf("the receipts file holds %q", secret)
 		}

@@ -40,8 +40,10 @@
 // В квитанции — не весь запрос: клиент каждый раз шлёт всю историю разговора,
 // мегабайты, а квитанция — одна запись хранилища. Берётся новый текст
 // отправителя и текст ответа, каждый не длиннее MaxText; от остального — счёт
-// и SHA-256. Результаты инструментов (содержимое файлов, которые читал агент)
-// в квитанцию не идут: только их число и размер.
+// и SHA-256. Вызовы инструментов, которые попросила модель, — с аргументами
+// (команда оболочки, путь файла), обрезанными и с личным, заменённым видом
+// (toolCalls). Результаты инструментов (содержимое файлов, которые читал
+// агент) в квитанцию не идут: только их число и размер.
 //
 // ОТПРАВИТЕЛЬ — СО СЛОВ КЛИЕНТА. Имя берётся из заголовка, который клиенту
 // задают его настройки (ANTHROPIC_CUSTOM_HEADERS у Claude Code,
@@ -136,6 +138,14 @@ type Config struct {
 	// (Route.Private, private.go); nil при таких маршрутах — настройки по
 	// умолчанию.
 	Private *Private
+	// RotateBytes — до какого размера дорастает файл квитанций, прежде чем
+	// шлюз его повернёт (rotate.go); 0 — не поворачивает. Цепочка после
+	// поворота идёт от головы: без HeadPath поворота нет.
+	RotateBytes int64
+	// Collectors — spool_dir сборщиков, которые читают файл квитанций:
+	// повёрнутый файл удаляется, когда каждый из них отправил его целиком
+	// (Tidy). Пусто — повёрнутые файлы остаются.
+	Collectors []string
 }
 
 // Gateway — обработчик HTTP шлюза.
@@ -148,6 +158,10 @@ type Gateway struct {
 	routeList string
 	// privacy — проверка личного; nil — ни один маршрут её не просит.
 	privacy *privacy
+	// args — чем личное в аргументах вызовов инструментов заменяется видом
+	// перед квитанцией: у каждого ответа, куда бы ни ушёл запрос (настройки
+	// Config.Private, без них — DefaultFinds).
+	args *scanner
 
 	// Квитанции пишутся по одной: AppendHead держит замок файла, но голову
 	// цепочки двум записям одного процесса вести незачем.
@@ -157,6 +171,11 @@ type Gateway struct {
 	// owedBytes — их размер. Под mu.
 	owed      []owedOutcome
 	owedBytes int
+	// rotateErr — почему не вышел последний поворот файла квитанций: та же
+	// причина в журнал второй раз не пишется. Под mu.
+	rotateErr string
+	// tidy — что чистка повёрнутых файлов уже сказала в журнал (Tidy).
+	tidy tidyState
 	// Идущие запросы: остановка ждёт их квитанций ответа (Wait).
 	inflight sync.WaitGroup
 }
@@ -232,6 +251,12 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	if cfg.BodyTimeout == 0 {
 		cfg.BodyTimeout = defaultBodyTimeout
 	}
+	switch {
+	case cfg.RotateBytes < 0:
+		return nil, errors.New("llmgate: rotate bytes is negative")
+	case cfg.RotateBytes > 0 && cfg.HeadPath == "":
+		return nil, errors.New("llmgate: rotating the receipts file needs the head of the chain: without it the new file would start a new chain")
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -249,18 +274,21 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		names = append(names, r.Path)
 	}
 	g.routeList = strings.Join(names, ", ")
+	var p Private
+	if cfg.Private != nil {
+		p = *cfg.Private
+	}
 	for _, r := range cfg.Routes {
 		if r.Private == nil {
 			continue
-		}
-		var p Private
-		if cfg.Private != nil {
-			p = *cfg.Private
 		}
 		if g.privacy, err = newPrivacy(p); err != nil {
 			return nil, err
 		}
 		break
+	}
+	if g.args, err = newScanner(p); err != nil {
+		return nil, err
 	}
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite:        g.rewrite,
@@ -642,6 +670,11 @@ func (g *Gateway) appendLocked(action, step string, at time.Time, raw []byte) (w
 	a, err := gateway.AppendHead(g.cfg.ReceiptsPath, g.cfg.HeadPath, g.cfg.Key, g.cfg.Gateway,
 		gateway.Draft{Time: at, Action: action, Step: step, Body: raw})
 	g.appended(a)
+	if a.Line != nil && err == nil {
+		// Квитанция легла целиком: файл кончается целой строкой, и его можно
+		// повернуть.
+		g.rotateLocked()
+	}
 	return a.Line != nil, err
 }
 
@@ -720,6 +753,7 @@ func (ex *exchange) finish() {
 				rb.Answer, rb.AnswerCut = g.privacy.sc.redactClip(rb.Answer, rb.AnswerCut, g.cfg.MaxText)
 			}
 			rb.ToolUses = w.tools
+			rb.ToolCalls = g.toolCalls(w.calls)
 			rb.Stop = w.stop
 			rb.Usage = w.usage.report()
 			rb.Bytes = w.n
@@ -735,6 +769,22 @@ func (ex *exchange) finish() {
 			"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(),
 			"content_type", ex.contentType, "content_encoding", ex.contentEncoding, "req", ex.req)
 	})
+}
+
+// toolCalls — вызовы инструментов для квитанции ответа: что модель
+// попросила выполнить, с аргументами — руководитель видит команду, а не
+// только имя инструмента. Личное в аргументах (ключи, ИИН, номер карты…)
+// заменено видом в скобках, «[secret]», и только потом аргументы обрезаны:
+// до maxToolArgs у вызова и maxToolArgsTotal у всех вместе (redactClip).
+func (g *Gateway) toolCalls(calls []*toolCall) []toolCallOut {
+	var out []toolCallOut
+	room := maxToolArgsTotal
+	for _, c := range calls {
+		args, cut := g.args.redactClip(c.args.String(), c.args.cut, min(maxToolArgs, room))
+		room -= len(args)
+		out = append(out, toolCallOut{Name: c.name, Args: args, ArgsCut: cut})
+	}
+	return out
 }
 
 // watched — тело ответа модели: клиент получает его как есть, а шлюз видит
@@ -792,24 +842,35 @@ type requestBody struct {
 
 // responseBody — тело квитанции ответа.
 type responseBody struct {
-	Req       string    `json:"req"`
-	Status    int       `json:"status"`
-	Error     string    `json:"error,omitempty"` // тип ошибки модели или причина, по которой ответа не было (upstream-unreachable, client-gone, not-forwarded)
-	Answer    string    `json:"answer,omitempty"`
-	AnswerCut bool      `json:"answer_cut,omitempty"`
-	ToolUses  []string  `json:"tool_uses,omitempty"` // какие инструменты модель попросила вызвать
-	Stop      string    `json:"stop,omitempty"`
-	Usage     *usageOut `json:"usage,omitempty"`
-	Bytes     int64     `json:"bytes"`
-	SHA256    string    `json:"sha256,omitempty"`
-	Millis    int64     `json:"ms"`
-	Complete  bool      `json:"complete"`           // ответ дошёл до конца
-	Unparsed  bool      `json:"unparsed,omitempty"` // ответ не разобран: в квитанции только размер и хэш
+	Req       string   `json:"req"`
+	Status    int      `json:"status"`
+	Error     string   `json:"error,omitempty"` // тип ошибки модели или причина, по которой ответа не было (upstream-unreachable, client-gone, not-forwarded)
+	Answer    string   `json:"answer,omitempty"`
+	AnswerCut bool     `json:"answer_cut,omitempty"`
+	ToolUses  []string `json:"tool_uses,omitempty"` // какие инструменты модель попросила вызвать
+	// ToolCalls — они же с аргументами (Gateway.toolCalls), по порядку.
+	ToolCalls []toolCallOut `json:"tool_calls,omitempty"`
+	Stop      string        `json:"stop,omitempty"`
+	Usage     *usageOut     `json:"usage,omitempty"`
+	Bytes     int64         `json:"bytes"`
+	SHA256    string        `json:"sha256,omitempty"`
+	Millis    int64         `json:"ms"`
+	Complete  bool          `json:"complete"`           // ответ дошёл до конца
+	Unparsed  bool          `json:"unparsed,omitempty"` // ответ не разобран: в квитанции только размер и хэш
 }
 
 type sizeCount struct {
 	N     int   `json:"n"`
 	Bytes int64 `json:"bytes"`
+}
+
+// toolCallOut — вызов инструмента в квитанции ответа: имя и аргументы, как
+// их прислала модель (JSON у функций), с личным, заменённым видом в скобках;
+// ArgsCut — аргументы обрезаны.
+type toolCallOut struct {
+	Name    string `json:"name"`
+	Args    string `json:"args,omitempty"`
+	ArgsCut bool   `json:"args_cut,omitempty"`
 }
 
 // refuse — отказ самого шлюза, в форме ошибки API модели: клиент покажет
