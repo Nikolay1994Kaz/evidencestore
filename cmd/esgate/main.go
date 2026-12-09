@@ -186,6 +186,9 @@ func loadConfig(path string) (*Config, error) {
 		errs = append(errs, fmt.Errorf("service %q: 1 to 64 letters, digits and . _ -: the name of this gateway in the access lists of the users file", c.Service))
 	}
 	rel(&c.UsersFile)
+	if c.UsersFile == "" && c.Listen != "" && !loopbackAddr(c.Listen) {
+		errs = append(errs, fmt.Errorf("listen %q without users_file: the sender's name would be the client's word, from the %s header, so anyone on the network could sign as anyone; the gateway takes names from the header on a loopback address only, for a trial", c.Listen, c.UserHeader))
+	}
 	if c.Receipts == "" {
 		errs = append(errs, errors.New("receipts: name the receipts file"))
 	}
