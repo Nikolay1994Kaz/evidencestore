@@ -73,6 +73,16 @@ td .clip { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertica
 .route .reasons .chip { padding:0 6px; font-size:11px; }
 mark.hide { background:var(--hide-bg); color:var(--hide-text); border-radius:4px; padding:0 4px; font-size:.92em; font-weight:600; white-space:nowrap; }
 .tag { display:inline-block; padding:0 6px; border-radius:10px; font-size:12px; background:var(--bg); color:var(--muted); }
+.calls { margin-top:4px; font:12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color:var(--muted); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-word; }
+.steps { margin-top:6px; display:flex; flex-wrap:wrap; gap:4px 8px; align-items:baseline; font-size:12px; color:var(--muted); }
+.steps .calls, .steps .steps-end { flex:1 1 100%; margin-top:0; }
+.steps .calls { -webkit-line-clamp:3; }
+.steps-btn { padding:1px 8px; border-radius:10px; font-size:12px; color:var(--accent); background:var(--bg); }
+.steps-end { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; white-space:pre-wrap; word-break:break-word; color:inherit; }
+.steps-label { font-weight:600; }
+tbody tr.step td { background:var(--bg); }
+tbody tr.step td:nth-child(4) { padding-left:22px; }
+tbody tr.orphan td:nth-child(4) .clip::before { content:"продолжение задачи · "; color:var(--muted); }
 .okmark { color:var(--ok); } .badmark { color:var(--bad); font-weight:600; overflow-wrap:anywhere; }
 button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; background:var(--card); cursor:pointer; }
 #more { margin:12px auto 0; display:block; }

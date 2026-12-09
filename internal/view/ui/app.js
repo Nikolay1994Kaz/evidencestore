@@ -16,6 +16,7 @@ const state = {
   rows: [], trs: new Map(), more: false,
   timer: null, busy: false, gen: 0, // gen — номер отбора: ответ на прежний не применяется
   receipts: -1, counts: null, users: [], usersAt: 0, trail: [],
+  tasks: 0, open: new Set(), steps: new Map(), // задачи списка: сколько их, какие раскрыты, сколько шагов было у каждой
 };
 const $ = (id) => document.getElementById(id);
 
@@ -120,15 +121,29 @@ function commandOf(args) {
   }
 }
 
-// callsText — вызовы инструментов коротко: имя и команда. У квитанций до
-// 08.12 аргументов нет — только имена.
+// targetOf — над чем работал вызов, который не команда оболочки: файл, путь,
+// шаблон поиска, адрес (Read, Edit, Grep, WebFetch…). Обрезанные аргументы —
+// уже не JSON: тогда пусто.
+function targetOf(args) {
+  try {
+    const a = JSON.parse(args);
+    for (const k of ["file_path", "pattern", "path", "url", "query"]) {
+      if (a && typeof a[k] === "string" && a[k]) return a[k];
+    }
+  } catch (err) { /* обрезано */ }
+  return "";
+}
+
+// callOf — вызов инструмента коротко: имя и команда или то, над чем он работал.
+function callOf(c) {
+  const what = commandOf(c.args || "") || targetOf(c.args || "");
+  return what ? c.name + ": " + what : c.name;
+}
+
+// callsText — вызовы инструментов запроса. У квитанций до 08.12 аргументов
+// нет — только имена.
 function callsText(e) {
-  if (e.tool_calls && e.tool_calls.length) {
-    return e.tool_calls.map((c) => {
-      const cmd = commandOf(c.args || "");
-      return cmd ? c.name + ": " + cmd : c.name;
-    }).join("; ");
-  }
+  if (e.tool_calls && e.tool_calls.length) return e.tool_calls.map(callOf).join("; ");
   return (e.tool_uses || []).join(", ");
 }
 
@@ -136,8 +151,6 @@ function outcome(e) {
   if (!e.answered) return el("span", { class: "tag", text: "нет ответа" });
   if (e.error) return el("span", { class: "badmark", text: e.error });
   if (e.status >= 400) return el("span", { class: "badmark", text: String(e.status) });
-  const calls = callsText(e);
-  if (calls) return el("span", { class: "tag", title: calls, text: "→ " + (calls.length > 80 ? calls.slice(0, 79) + "…" : calls) });
   if (e.answer_unparsed && !e.answer) return el("span", { class: "tag", text: "ответ не разобран" });
   return el("span", { class: "okmark", text: "✓" });
 }
@@ -149,6 +162,14 @@ function answerOf(d) {
   if (!d.answered) return "ответа нет";
   if (d.answer_unparsed) return "ответ не разобран шлюзом: в квитанции только его размер (" + num(d.answer_bytes) + " байт) и хэш, текста нет";
   return "—";
+}
+
+// callsLine — что модель попросила сделать: строка под ответом, во всю его
+// ширину. В столбце «Исход» команда в двадцать слов шла столбиком в шесть
+// строк, а она — главное, что руководитель ищет глазами.
+function callsLine(e) {
+  const calls = callsText(e);
+  return calls ? el("div", { class: "calls", title: calls, text: "→ " + calls }) : null;
 }
 
 function questionOf(e) {
@@ -222,7 +243,7 @@ function row(e) {
     el("td", { text: e.user }),
     el("td", {}, where),
     el("td", {}, withHidden(el("div", { class: "clip" }), questionOf(e))),
-    el("td", {}, withHidden(el("div", { class: "clip" }), e.answer || "")),
+    el("td", {}, withHidden(el("div", { class: "clip" }), e.answer || ""), callsLine(e)),
     el("td", {}, outcome(e), e.intact ? null : el("div", { class: "badmark", text: "⚠ не цела" })));
   tr.onclick = () => { state.trail = []; showDetail(e.req); };
   tr.addEventListener("animationend", () => tr.classList.remove("fresh", "changed"));
@@ -279,6 +300,123 @@ function merge(first) {
   after();
 }
 
+// Задача — вопрос человека и шаги агента за ним. Агент на один вопрос шлёт
+// модели десятки запросов: каждый вызов инструмента — новый запрос, где
+// «вопрос» — результат прошлого вызова; у подчинённых агентов, сжатия истории
+// и служебных запросов клиента (заголовок разговора) текст пишет не человек.
+// В списке всё это — шаги: они свёрнуты под строкой вопроса, а она говорит,
+// сколько их, какие инструменты и команды просила модель и чем кончилось.
+// Список при этом тот же (state.rows и строки таблицы): шаги прячутся
+// атрибутом hidden, и опрос (merge) о задачах не знает.
+//
+// Шаг — запрос не основного класса (класс называет клиент: Claude Code с
+// CLAUDE_CODE_GATEWAY_HINT_HEADERS) или запрос без текста человека, с одними
+// результатами инструментов. Задачи одного сеанса идут друг за другом; у
+// клиента без сеанса шаг — продолжение прошлого запроса того же сотрудника,
+// если между ними не больше четверти часа.
+const isStep = (e) => (e.class && e.class !== "main") || (!e.text && !e.unparsed && e.tool_results > 0);
+const GAP = 15 * 60 * 1000;
+
+// folding — список свёрнут в задачи. С поиском и с отбором по маршруту —
+// нет: сервер отдаёт только подошедшие запросы, и шаг без своей задачи рядом
+// выглядел бы сиротой, а найденное должно быть видно сразу.
+const folding = () => !$("q").value.trim() && !state.route && !state.why;
+
+// tasksOf — задачи списка rows (новые первыми): голова и её шаги по порядку.
+// Шаг, чья голова не загружена (она раньше страницы) или которой нет вовсе
+// (служебный запрос до первого вопроса), сам становится головой: остальные
+// шаги собираются под ним.
+function tasksOf(rows) {
+  const tasks = [], last = new Map();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const e = rows[i], key = e.user + "\n" + (e.session || "");
+    let t = last.get(key);
+    const near = t && (e.session || new Date(e.time) - new Date(t.end.time) <= GAP);
+    if (t && near && isStep(e)) {
+      t.steps.push(e);
+      t.end = e;
+    } else if (t && near && isStep(t.head) && t.head.class) {
+      // Служебные запросы клиента перед самим вопросом (заголовок разговора
+      // уходит раньше него) — шаги этой же задачи.
+      t.steps.unshift(t.head);
+      t.head = t.end = e;
+    } else {
+      t = { head: e, steps: [], end: e };
+      last.set(key, t);
+      tasks.push(t);
+    }
+  }
+  return tasks;
+}
+
+// stepsLine — строка под вопросом задачи: кнопка «N шагов агента», что
+// просила модель за эти шаги и чем кончилось.
+function stepsLine(t, open) {
+  const names = new Map(), shell = [], rest = []; // команды оболочки — первыми: их ищут глазами
+  let errors = 0;
+  for (const e of t.steps) {
+    const calls = e.tool_calls && e.tool_calls.length ? e.tool_calls : (e.tool_uses || []).map((name) => ({ name }));
+    for (const c of calls) {
+      names.set(c.name, (names.get(c.name) || 0) + 1);
+      if (c.args) (commandOf(c.args) ? shell : rest).push(callOf(c));
+    }
+    if (e.error || e.status >= 400) errors++;
+  }
+  const n = t.steps.length, word = n % 10 === 1 && n % 100 !== 11 ? "шаг" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? "шага" : "шагов";
+  const btn = el("button", { type: "button", class: "steps-btn", "aria-expanded": String(open), text: (open ? "▾ " : "▸ ") + (isStep(t.head) ? "ещё " : "") + n + " " + word + " агента" });
+  btn.onclick = (ev) => {
+    ev.stopPropagation();
+    if (state.open.has(t.head.req)) state.open.delete(t.head.req); else state.open.add(t.head.req);
+    fold();
+  };
+  const box = el("div", { class: "steps" }, btn);
+  if (names.size) box.append(el("span", { class: "steps-tools", text: [...names].map(([k, v]) => (v > 1 ? k + " ×" + v : k)).join(", ") }));
+  if (errors) box.append(el("span", { class: "badmark", text: "ошибок: " + errors }));
+  const cmds = shell.concat(rest);
+  if (cmds.length) box.append(el("div", { class: "calls", title: cmds.join("\n"), text: "→ " + cmds.join("; ") }));
+  const end = t.end !== t.head ? t.end.answer || "" : "";
+  if (end && !open) box.append(withHidden(el("div", { class: "steps-end" }, el("span", { class: "steps-label", text: "Итог: " })), end));
+  return box;
+}
+
+// fold — задачи на строках таблицы: шаги спрятаны или раскрыты, у головы —
+// строка о шагах. Зовётся после каждой отрисовки (after): опрос мог заменить
+// строку, и приписанное к ней ушло с ней.
+function fold() {
+  const on = folding();
+  const tasks = on ? tasksOf(state.rows) : state.rows.map((e) => ({ head: e, steps: [], end: e }));
+  state.tasks = tasks.length;
+  const grown = new Map();
+  for (const t of tasks) {
+    const tr = state.trs.get(t.head.req);
+    if (!tr) continue;
+    const open = state.open.has(t.head.req);
+    tr.hidden = false;
+    tr.classList.remove("step");
+    tr.classList.toggle("orphan", on && isStep(t.head) && t.steps.length > 0);
+    const q = tr.children[3];
+    for (const old of q.querySelectorAll(".steps")) old.remove();
+    if (t.steps.length) q.append(stepsLine(t, open));
+    // Новые шаги встают в список спрятанными: о них говорит их задача.
+    const was = state.steps.get(t.head.req);
+    if (was !== undefined && t.steps.length > was) {
+      tr.classList.remove("changed");
+      void tr.offsetWidth; // анимация — заново
+      tr.classList.add("changed");
+    }
+    grown.set(t.head.req, t.steps.length);
+    for (const e of t.steps) {
+      const str = state.trs.get(e.req);
+      if (!str) continue;
+      for (const old of str.children[3].querySelectorAll(".steps")) old.remove();
+      str.classList.add("step");
+      str.classList.remove("orphan", "fresh");
+      str.hidden = !open;
+    }
+  }
+  state.steps = grown;
+}
+
 // total — сколько всего под отбором маршрута, по сводке; без отбора — не
 // считается (у строк без квитанции запроса маршрута нет).
 function total() {
@@ -290,6 +428,7 @@ function total() {
 }
 
 function after() {
+  fold();
   $("more").hidden = !state.more;
   const who = $("who");
   who.textContent = "";
@@ -301,7 +440,8 @@ function after() {
     who.append("Только " + what + ".", clear);
   }
   const t = total();
-  who.append("Показано: " + num(state.rows.length) + (t !== null && t > state.rows.length ? " из " + num(t) : ""));
+  const n = state.rows.length;
+  who.append(state.tasks < n ? "Показано: задач " + num(state.tasks) + ", запросов в них " + num(n) : "Показано: " + num(n) + (t !== null && t > n ? " из " + num(t) : ""));
 }
 
 function renderRoutes(r) {
