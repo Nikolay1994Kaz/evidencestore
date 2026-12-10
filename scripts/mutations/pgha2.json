@@ -130,6 +130,12 @@
    "file": "internal/pgundo/pgundo.go",
    "old": "\tif len(p.Setup) > 0 {\n\t\tif _, err := db.Query(strings.Join(p.Setup, \"; \")); err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n\treturn p.session(db)\n",
    "new": "\tif err := p.session(db); err != nil {\n\t\treturn err\n\t}\n\tif len(p.Setup) > 0 {\n\t\tif _, err := db.Query(strings.Join(p.Setup, \"; \")); err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n\treturn nil\n"
+  },
+  {
+   "name": "G11 откат в порядке ключей: связь оборвалась на COMMIT — результата нет (P-726)",
+   "file": "internal/pgundo/pgundo.go",
+   "old": "\t\treturn out, fmt.Errorf(\"%w (in the order of the journal: %v)\", err, first)",
+   "new": "\t\treturn nil, fmt.Errorf(\"%w (in the order of the journal: %v)\", err, first)"
   }
  ]
 }

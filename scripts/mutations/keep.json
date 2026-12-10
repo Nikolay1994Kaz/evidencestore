@@ -119,6 +119,36 @@
    "file": "internal/mcpserver/session.go",
    "old": "\t\tif i >= b.head+b.n && i < b.head+2*b.n {",
    "new": "\t\tif i >= b.head+b.n && i < b.head+2*b.n-1 {"
+  },
+  {
+   "name": "K20 ответ пачки с описанием строк — без отметки (P-724)",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "case '1', '2', 'n': // ParseComplete, BindComplete, NoData\n\t\tcase 'T':\n\t\t\tcols, err := parseRowDescription(msg)\n\t\t\tif err != nil {\n\t\t\t\treturn out, err\n\t\t\t}\n\t\t\tcur = &Result{Columns: cols, Described: true}",
+   "new": "case '1', '2', 'n': // ParseComplete, BindComplete, NoData\n\t\tcase 'T':\n\t\t\tcols, err := parseRowDescription(msg)\n\t\t\tif err != nil {\n\t\t\t\treturn out, err\n\t\t\t}\n\t\t\tcur = &Result{Columns: cols}"
+  },
+  {
+   "name": "K21 SELECT … INTO в действии — как SELECT (P-724)",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\tif strings.HasPrefix(r.Tag, \"SELECT\") && !r.Described {",
+   "new": "\t\tif strings.HasPrefix(r.Tag, \"SELECT\") && !r.Described && false {"
+  },
+  {
+   "name": "K22 текст ошибки базы — целиком (P-725)",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\tif len(s) <= maxErrorText {\n\t\treturn s\n\t}",
+   "new": "\tif len(s) <= maxErrorText || true {\n\t\treturn s\n\t}"
+  },
+  {
+   "name": "K23 обрез текста ошибки — посреди символа (P-725)",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\tfor cut > 0 && !utf8.RuneStart(s[cut]) {",
+   "new": "\tfor cut > 0 && !utf8.RuneStart(s[cut]) && false {"
+  },
+  {
+   "name": "K24 подсказка базы не обрезана (P-725)",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\t\te.Hint = clipText(val)",
+   "new": "\t\t\te.Hint = val"
   }
  ]
 }

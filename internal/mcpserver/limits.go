@@ -185,8 +185,8 @@ func (s *Server) CheckRole() error { return s.dial() }
 //     параметров уровня суперпользователя (P-276, P-277, P-280; заход 2).
 //
 // Права выдают и после настройки (DECISIONS, пп. 39, 40). Чего здесь нет —
-// владения и CREATE: SQL агента в PREPARE не исполняет DDL; их проверяет
-// -setup-sql.
+// владения и CREATE: SQL агента в PREPARE не исполняет DDL (SELECT … INTO —
+// исполняет, и execute его не фиксирует: P-724); их проверяет -setup-sql.
 func checkRole(db DB) error {
 	res, err := db.Query("BEGIN; SET LOCAL search_path = pg_catalog, pg_temp; " + RoleCheck +
 		"SELECT current_user::text, r.rolsuper::text, " +

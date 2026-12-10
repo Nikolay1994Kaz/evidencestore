@@ -316,6 +316,22 @@ CREATE TRIGGER audit AFTER UPDATE ON pgm.docs FOR EACH ROW WHEN (NEW.id = 5) EXE
 			t.Fatalf("%s changed the table: %s", args, now)
 		}
 	}
+	// SELECT … INTO создаёт таблицу, и PREPARE его берёт: действие не
+	// фиксируется. Временная таблица с именем следимой увела бы на себя
+	// команду за ней, а исход назвал бы её сделанной (P-724).
+	for _, args := range []string{
+		`{"sql":"SELECT id INTO TEMP pgm_copy FROM pgm.docs"}`,
+		`{"statements":["UPDATE pgm.docs SET body = 'x' WHERE id = 1","SELECT id, body INTO TEMP pgm_copy FROM pgm.docs"]}`,
+		`{"sql":"WITH d AS (SELECT id FROM pgm.docs) SELECT id INTO TEMP pgm_copy FROM d"}`,
+	} {
+		text, isErr := tool("execute", args)
+		if !isErr || !strings.Contains(text, "is SELECT … INTO, which creates a table") || !strings.Contains(text, "rolled back") {
+			t.Fatalf("%s: %v %s", args, isErr, text)
+		}
+		if now := docs(); now != before {
+			t.Fatalf("%s changed the table: %s", args, now)
+		}
+	}
 	// Чтение так же: одна команда, и запись ей недоступна.
 	for args, want := range map[string]string{
 		`{"sql":"COMMIT; INSERT INTO pgm.docs VALUES (10, 'q')"}`: "`query` takes one SELECT",

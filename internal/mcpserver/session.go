@@ -118,7 +118,8 @@ type batch struct {
 // newBatch собирает пачку. Все PREPARE — раньше всех EXECUTE: отказ любой
 // команды при разборе — и не исполнена ни одна. Склейка текста безопасна:
 // «;» отвергнет Parse, а после AS грамматика пустит только SELECT, INSERT,
-// UPDATE, DELETE, MERGE и VALUES.
+// UPDATE, DELETE, MERGE и VALUES. Среди них одна создаёт таблицу — SELECT …
+// INTO: её execute узнаёт по ответу и не фиксирует (P-724).
 func newBatch(stmts []string, write bool, own, guards []string) batch {
 	b := batch{head: len(agentHead), n: len(stmts), immediate: write}
 	b.sqls = append(b.sqls, agentHead...)

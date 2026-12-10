@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // Вектор RFC 7677, раздел 3: пользователь user, пароль pencil.
@@ -508,5 +509,66 @@ func TestPipelineKeepsNoMoreThanAsked(t *testing.T) {
 	}
 	if c.TxStatus() != TxIdle {
 		t.Fatalf("after the pipeline: %c", c.TxStatus())
+	}
+}
+
+// P-725: текст ошибки базы — не длиннее maxErrorText на поле. PostgreSQL
+// повторяет в ошибке то, что ему дали, до 1 ГиБ, а ошибку держат дальше:
+// ответ агенту, память сеанса. Обрез — по границе символа, с числом байт.
+func TestPipelineErrorTextIsKeptClipped(t *testing.T) {
+	long := strings.Repeat("ы", maxErrorText) // вдвое длиннее предела в байтах; предел — не на границе символа «ы» + 1
+	e := parseError([]byte("SERROR\x00C22P02\x00Mx" + long + "\x00D" + long + "\x00H" + long + "\x00\x00"))
+	for name, got := range map[string]string{"message": e.Message, "detail": e.Detail, "hint": e.Hint} {
+		if len(got) > maxErrorText+80 || !utf8.ValidString(got) || !strings.Contains(got, "more bytes of the database's text are cut") {
+			t.Errorf("%s: %d bytes, valid UTF-8 %v, ends %q", name, len(got), utf8.ValidString(got), got[max(0, len(got)-60):])
+		}
+	}
+	if !strings.HasPrefix(e.Message, "xыыы") || !strings.Contains(e.Message, fmt.Sprintf("(%d more bytes", 1+len(long)-(maxErrorText-1))) {
+		t.Errorf("the message: starts %q, ends %q", e.Message[:9], e.Message[len(e.Message)-60:])
+	}
+	short := strings.Repeat("a", maxErrorText)
+	if e := parseError([]byte("SERROR\x00C22P02\x00M" + short + "\x00\x00")); e.Message != short || e.Code != "22P02" {
+		t.Errorf("a text of exactly the limit was changed: %d bytes", len(e.Message))
+	}
+}
+
+// P-724: по ответу видно, отдаёт ли команда строки клиенту. База описывает
+// строки (RowDescription) и у SELECT без столбцов; у SELECT … INTO тег тоже
+// «SELECT n», а описания нет (NoData). По этому esmcp узнаёт создание таблицы.
+func TestPipelineSaysWhetherRowsWereDescribed(t *testing.T) {
+	cfg := server(t, func(w io.Writer) {
+		w.Write(msg('1')) // SELECT со столбцом
+		w.Write(msg('2'))
+		w.Write(msg('T', append([]byte{0, 1, 'a', 0}, make([]byte, 18)...)...))
+		w.Write(msg('D', 0, 1, 0, 0, 0, 1, '7'))
+		w.Write(msg('C', []byte("SELECT 1\x00")...))
+		w.Write(msg('1')) // SELECT без столбцов: описание есть, столбцов нет
+		w.Write(msg('2'))
+		w.Write(msg('T', 0, 0))
+		w.Write(msg('D', 0, 0))
+		w.Write(msg('C', []byte("SELECT 1\x00")...))
+		w.Write(msg('1')) // SELECT … INTO: строк клиенту нет
+		w.Write(msg('2'))
+		w.Write(msg('n'))
+		w.Write(msg('C', []byte("SELECT 3\x00")...))
+		w.Write(msg('1')) // UPDATE
+		w.Write(msg('2'))
+		w.Write(msg('n'))
+		w.Write(msg('C', []byte("UPDATE 2\x00")...))
+		w.Write(msg('Z', 'T'))
+	})
+	c, err := Dial(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	res, err := c.Pipeline([]string{"SELECT 7 AS a", "SELECT FROM t", "EXECUTE into_t", "UPDATE t SET a = 1"}, nil)
+	if err != nil || len(res) != 4 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	for i, want := range []bool{true, true, false, false} {
+		if res[i].Described != want {
+			t.Errorf("answer %d (%s): described %v, want %v", i, res[i].Tag, res[i].Described, want)
+		}
 	}
 }

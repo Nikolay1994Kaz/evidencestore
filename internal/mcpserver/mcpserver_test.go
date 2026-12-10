@@ -112,6 +112,8 @@ func (d *fakeDB) Pipeline(sqls []string, keep []pgwire.Keep) ([]pgwire.Result, e
 			if i < len(keep) {
 				r = kept(r, keep[i])
 			}
+			// Как pgwire: ответ со столбцами база описала.
+			r.Described = r.Described || r.Columns != nil
 			out = append(out, r)
 		}
 	}
@@ -361,6 +363,45 @@ func TestExecuteFailureRollsBackAndIsRecorded(t *testing.T) {
 	data, _ := os.ReadFile(path)
 	if !strings.Contains(string(data), `"outcome":"failed"`) || !strings.Contains(string(data), "42501") {
 		t.Fatalf("%s", data)
+	}
+}
+
+// ⭐ P-724: SELECT … INTO — это CREATE TABLE AS, и PREPARE его берёт. База
+// отвечает на него тегом «SELECT n» без описания строк: действие не
+// фиксируется, исход — failed. SELECT, который строки отдаёт, — как раньше.
+func TestAgentAnswersOfSelectIntoAreRefused(t *testing.T) {
+	db := &fakeDB{}
+	db.answers = func(sql string) ([]pgwire.Result, bool) {
+		if strings.Contains(sql, " into temp accounts ") {
+			return []pgwire.Result{{Tag: "SELECT 3"}}, true
+		}
+		return nil, false
+	}
+	s, path := newServer(t, db)
+	text, isErr := callText(t, s, "execute", `{"statements":["select id, note into temp accounts from public.accounts","UPDATE accounts SET note = 'x'"]}`)
+	if !isErr || !strings.Contains(text, "statement 1 of 2 is SELECT … INTO") || !strings.Contains(text, "rolled back") {
+		t.Fatalf("%v %s", isErr, text)
+	}
+	if db.log[len(db.log)-1] != "ROLLBACK" || slices.Contains(db.log, "COMMIT") {
+		t.Fatalf("%q", db.log)
+	}
+	data, _ := os.ReadFile(path)
+	if !strings.Contains(string(data), `"outcome":"failed"`) || strings.Contains(string(data), `"outcome":"committed"`) {
+		t.Fatalf("%s", data)
+	}
+	// SELECT среди команд действия, который отдаёт строки, и SELECT без
+	// столбцов (описание есть, столбцов нет) — не создание таблицы.
+	db.answers = func(sql string) ([]pgwire.Result, bool) {
+		if sql == "select from accounts" {
+			return []pgwire.Result{{Described: true, Tag: "SELECT 2"}}, true
+		}
+		return nil, false
+	}
+	if text, isErr := callText(t, s, "execute", `{"statements":["UPDATE accounts SET note = 'a'","SELECT id, note FROM accounts","select from accounts"]}`); isErr {
+		t.Fatalf("a SELECT that returns rows was refused: %s", text)
+	}
+	if db.log[len(db.log)-1] != "COMMIT" {
+		t.Fatalf("%q", db.log)
 	}
 }
 

@@ -151,6 +151,24 @@ func TestLive(t *testing.T) {
 	if !errors.As(err, &pg) || pg.Code != "22012" || len(res) != 1 || c.TxStatus() != TxIdle || count() != "0" {
 		t.Fatalf("an implicit transaction: %+v %v %c %s", res, err, c.TxStatus(), count())
 	}
+	// SELECT … INTO — это CREATE TABLE AS под тегом SELECT, и PREPARE его
+	// берёт: строк клиенту нет, и база их не описывает; SELECT без столбцов
+	// описан (P-724). По этому esmcp узнаёт создание таблицы.
+	c.Query("BEGIN")
+	res, err = c.Pipeline([]string{"PREPARE pi0 AS SELECT 1 AS x INTO TEMP pgwire_into", "PREPARE pi1 AS SELECT FROM pgwire_pipe", "PREPARE pi2 AS SELECT id FROM pgwire_pipe",
+		"EXECUTE pi0", "EXECUTE pi1", "EXECUTE pi2"}, nil)
+	if err != nil || len(res) != 6 || res[3].Tag != "SELECT 1" || res[3].Described || res[4].Tag != "SELECT 0" || !res[4].Described || res[5].Tag != "SELECT 0" || !res[5].Described {
+		t.Fatalf("SELECT … INTO next to SELECTs: %+v %v", res, err)
+	}
+	c.Query("ROLLBACK")
+	if res, err := c.Query("SELECT 1 AS a; SELECT FROM pgwire_pipe; SELECT 1 AS x INTO TEMP pgwire_into"); err != nil || len(res) != 3 || !res[0].Described || !res[1].Described || res[2].Described {
+		t.Fatalf("the simple protocol: %+v %v", res, err)
+	}
+	// Текст ошибки, в котором база повторила данное ей, — не длиннее предела (P-725).
+	if _, err := c.Query("SELECT repeat('x', 3000000)::int"); !errors.As(err, &pg) || pg.Code != "22P02" || len(pg.Message) > maxErrorText+80 ||
+		!strings.Contains(pg.Message, "more bytes of the database's text are cut") {
+		t.Fatalf("a long error text: %.200v", err)
+	}
 	c.Query("DISCARD ALL")
 
 	slot := "pgwire_live_test"

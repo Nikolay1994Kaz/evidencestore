@@ -436,3 +436,44 @@ func TestUndoRowsWithoutStatistics(t *testing.T) {
 		t.Fatalf("the undo went into the window with %d rows", got[len(got)-1].Rows)
 	}
 }
+
+// P-726: откат, которому база отказала в порядке журнала (внешний ключ,
+// SQLSTATE 23…), идёт второй раз — в порядке ключей. Связь оборвалась на
+// COMMIT второй попытки: исход — «неизвестно» с номером транзакции, агенту —
+// «мог быть зафиксирован». До 10.12 pgundo.Apply отдавал здесь nil, и вызов
+// падал внутри сервера: ошибка -32603 и ни одной квитанции исхода.
+func TestLostCommitOfAnUndoInTheOrderOfTheKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	updates := 0
+	text := func(s string) *string { return &s }
+	db := &fakeDB{}
+	db.answers = func(sql string) ([]pgwire.Result, bool) {
+		switch {
+		case strings.HasPrefix(sql, `UPDATE "public"."accounts" t SET`):
+			updates++
+			if updates == 1 {
+				return nil, false // the first attempt: db.fail answers 23503
+			}
+			return []pgwire.Result{{Tag: "UPDATE 2"}}, true
+		case strings.HasPrefix(sql, "SELECT count(*) FROM (SELECT 1 FROM"):
+			return []pgwire.Result{{Rows: [][]*string{{text("2")}}}}, true // both rows are as the action left them, locked
+		}
+		return undoAnswers(sql)
+	}
+	db.fail = map[string]error{`UPDATE "public"."accounts" t SET`: &pgwire.PgError{Severity: "ERROR", Code: "23503", Message: "violates foreign key constraint"}}
+	s := serverOn(t, db, path, nil)
+	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
+	appendReceipt(t, path, Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: "751"})
+	s.newID = func() string { return "u-1" }
+	// The connection breaks on COMMIT — of the second attempt: the first never reaches it.
+	db.fail["COMMIT"] = io.ErrUnexpectedEOF
+	raw := string(s.Handle([]byte(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"undo_apply","arguments":{"action_id":"a-1"}}}`)))
+	if updates != 2 || strings.Contains(raw, "failed inside this call") || !strings.Contains(raw, "the undo may have been committed (transaction 751)") {
+		t.Errorf("undo statements sent: %d; the answer: %s", updates, raw)
+	}
+	got := receipts(t, path)
+	if last := got[len(got)-1]; last.Tool != "undo_apply" || last.Outcome != "unknown" || last.XID == "" {
+		t.Errorf("the last receipt: tool %s, outcome %q, transaction %q; want the undo, unknown, with its transaction", last.Tool, last.Outcome, last.XID)
+	}
+}

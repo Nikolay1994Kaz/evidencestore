@@ -1039,6 +1039,19 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 	if err != nil {
 		return fail(b.refused(err, len(all), false))
 	}
+	// SELECT … INTO — это CREATE TABLE AS, и грамматика PREPARE его берёт:
+	// таблица (временная — при правах по умолчанию; постоянная — если роли
+	// выдали CREATE на схему) создана раньше, чем сервер что-то проверил, а
+	// временная с именем следимой таблицы уводит на себя следующие команды
+	// действия: в квитанции «update accounts — committed», в таблице — ничего
+	// (P-724). Узнаётся по ответу: тег «SELECT n» без описания строк. Создание
+	// таблицы — в транзакции, откат его убирает.
+	for i, r := range b.agent(all) {
+		if strings.HasPrefix(r.Tag, "SELECT") && !r.Described {
+			return fail(fmt.Errorf("statement %d of %d is SELECT … INTO, which creates a table: nothing was committed. Schema changes are not taken; to change rows, write INSERT, UPDATE, DELETE or MERGE",
+				i+1, len(stmts)))
+		}
+	}
 	if s.cfg.RowLimit > 0 || s.cfg.WindowRows > 0 {
 		// Предохранитель: до фиксации известно, сколько строк действие изменило.
 		// Не сосчитать — не фиксировать: предел, который молча не работает, хуже

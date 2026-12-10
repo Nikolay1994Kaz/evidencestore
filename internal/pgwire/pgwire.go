@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Config — куда и кем подключаться.
@@ -526,11 +527,11 @@ func parseError(msg []byte) *PgError {
 		case 'C':
 			e.Code = val
 		case 'M':
-			e.Message = val
+			e.Message = clipText(val)
 		case 'D':
-			e.Detail = val
+			e.Detail = clipText(val)
 		case 'H':
-			e.Hint = val
+			e.Hint = clipText(val)
 		}
 		if end >= len(msg) {
 			break
@@ -540,11 +541,34 @@ func parseError(msg []byte) *PgError {
 	return e
 }
 
+// maxErrorText — сколько байт текста ошибки базы (сообщение, подробности,
+// подсказка — каждого) остаётся у клиента. PostgreSQL повторяет в ошибке то,
+// что ему дали («invalid input syntax for type integer: "…"»), — до 1 ГиБ; а
+// ошибку держат дальше: ответ агенту, квитанция, память сеанса (P-725).
+const maxErrorText = 8 << 10
+
+// clipText — начало s не длиннее maxErrorText, по границе символа, и сколько
+// байт отрезано.
+func clipText(s string) string {
+	if len(s) <= maxErrorText {
+		return s
+	}
+	cut := maxErrorText
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + fmt.Sprintf("… (%d more bytes of the database's text are cut)", len(s)-cut)
+}
+
 // Result — ответ на одну команду запроса.
 type Result struct {
 	Columns []string
-	Rows    [][]*string // nil — NULL
-	Tag     string      // "UPDATE 3", "SELECT 1" …
+	// Described — база описала строки ответа (RowDescription), пусть и без
+	// столбцов: команда отдаёт строки клиенту. У SELECT … INTO и CREATE TABLE
+	// AS тег тоже «SELECT n», а строк клиенту нет, и описания нет (P-724).
+	Described bool
+	Rows      [][]*string // nil — NULL
+	Tag       string      // "UPDATE 3", "SELECT 1" …
 	// More — команда вернула строки сверх предела (Pipeline, keep): в Rows
 	// их нет. Сколько строк было всего, говорит Tag.
 	More bool
@@ -592,7 +616,7 @@ func (c *Conn) Query(sql string) ([]Result, error) {
 			if err != nil {
 				return out, err
 			}
-			cur = &Result{Columns: cols}
+			cur = &Result{Columns: cols, Described: true}
 		case 'D':
 			row, err := parseDataRow(msg)
 			if err != nil {
@@ -713,7 +737,7 @@ func (c *Conn) Pipeline(sqls []string, keep []Keep) ([]Result, error) {
 			if err != nil {
 				return out, err
 			}
-			cur = &Result{Columns: cols}
+			cur = &Result{Columns: cols, Described: true}
 		case 'D':
 			row, err := parseDataRow(msg)
 			if err != nil {
