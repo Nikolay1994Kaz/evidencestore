@@ -41,6 +41,9 @@ What the code on master has and the binaries of v0.8.0 do not. It comes with the
 
 - `esgate users add -sees "Отдел продаж"` wrote two departments, «Отдел» and «продаж», and the manager saw no one: a space is now part of a department's name.
 - The installer for Windows no longer takes a data folder that belongs to another account.
+- The local model's answer no longer keeps a private value of the question that it repeats in a form the check does not find by itself: the password of a connection string without the string, or a value cut off in the middle. A value found anywhere in a request that goes to the local model is now replaced wherever the question's text, the answer or the arguments of a tool repeat it ([Private requests to a local model](../llm-gateway.md#private-requests-to-a-local-model)).
+- A task of Claude Code 2.1.340 is one row on the manager's page again: the «Tool loaded.» it puts next to the results of its tools no longer counts as the person's text.
+- A demo whose store could not start says so and prints the store's log, instead of failing at its first call to the store.
 
 ## Not done
 

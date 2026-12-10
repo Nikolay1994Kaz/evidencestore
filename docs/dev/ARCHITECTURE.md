@@ -250,9 +250,9 @@ checkpoints-conflict.jsonl  головы, которые прежнюю не п�
 ```
 go build ./... && go vet ./... && go test -race ./...     # гейт (его же гоняет GitHub Actions на пуш в master, на тег и на PR)
 scripts/release.sh dist                                   # бинарники релиза и SHA256SUMS (на тег v* — в Actions)
-python3 scripts/mutate.py <набор> [мутации]               # мутации: каждая поломка должна уронить тест; 46 наборов в scripts/mutations/ (2 209 мутаций)
-                                                          # (устаревших на 08.12 нет; устаревшие набор называет все сразу, до прогона, P-398)
-PGINPUT_TEST_DSN="host=… port=… dbname=…" go test ./internal/pginput -run Live -v   # вход postgres и откат на живой базе (14+, wal_level=logical)
+python3 scripts/mutate.py <набор> [мутации]               # мутации: каждая поломка должна уронить тест; 48 наборов в scripts/mutations/ (2 294 мутации)
+                                                          # (устаревших на 10.12 нет; устаревшие набор называет все сразу, до прогона, P-398)
+PGINPUT_TEST_DSN="host=… port=… dbname=…" go test ./internal/pginput -run Live -v   # вход postgres и откат на живой базе (14+, wal_level=logical, max_slot_wal_keep_size = 2GB в postgresql.conf); в CI — свой PostgreSQL 17 в Docker (п. 97)
 PGINPUT_CRASH_DSN="host=… port=… dbname=…" go test ./internal/pginput -run TestLiveFenceAfterACrash -v   # забор номера (п. 79): убивает процесс базы — свой кластер, от root или её владельца
 experiments/pg-undo/run.sh                                # сквозной сценарий Postgres-пути; WINDOW=1 — ещё пакет по окну и по сделке
 pwsh scripts/windows-check.ps1 -Bin dist                  # установщик сервера и скрипт сотрудника (deploy/windows) на Windows от администратора: только на одноразовой машине; в CI — задание windows-install
