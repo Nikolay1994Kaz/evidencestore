@@ -52,6 +52,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
 )
 
 // Every — как часто файл сверяется со списком в работе: при проверке токена,
@@ -285,6 +287,10 @@ type Person struct {
 // службы не по правилам — ошибка, а не молча пропущенная строка: опечатка в
 // списке доступа закрыла бы или открыла службу без следа.
 func parse(raw []byte, service string) ([]Entry, error) {
+	raw, err := utf8file.Text(raw)
+	if err != nil {
+		return nil, err
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var f struct {

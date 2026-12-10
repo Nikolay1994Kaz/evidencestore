@@ -1,0 +1,73 @@
+{
+ "packages": [
+  "./internal/utf8file/",
+  "./cmd/esgate/",
+  "./cmd/esview/",
+  "./cmd/esmcp/",
+  "./internal/users/"
+ ],
+ "run": "^Test(Text|ConfigFileSavedByWindows|ParseAFileSavedByWindows)",
+ "note": "Файлы настроек, сохранённые под Windows (10.12, DECISIONS п. 99, P-728): метка BOM снимается, UTF-16 и Windows-1251 — отказ со словами о кодировке. Загрузчик сборщика (internal/collector) правлен так же, его тест идёт в CI: на машине под рукой пакет не собирается (Go 1.24), и мутации для него здесь нет.",
+ "mutations": [
+  {
+   "name": "E1 метка BOM не снята",
+   "file": "internal/utf8file/utf8file.go",
+   "old": "\t\tdata = data[3:]\n",
+   "new": ""
+  },
+  {
+   "name": "E2 UTF-16 со старшим байтом вперёд не узнан",
+   "file": "internal/utf8file/utf8file.go",
+   "old": "bytes.HasPrefix(data, []byte{0xFF, 0xFE}), bytes.HasPrefix(data, []byte{0xFE, 0xFF}):",
+   "new": "bytes.HasPrefix(data, []byte{0xFF, 0xFE}):"
+  },
+  {
+   "name": "E3 UTF-16 с младшим байтом вперёд не узнан",
+   "file": "internal/utf8file/utf8file.go",
+   "old": "\tcase bytes.HasPrefix(data, []byte{0xFF, 0xFE}), ",
+   "new": "\tcase "
+  },
+  {
+   "name": "E4 байты не из UTF-8 приняты",
+   "file": "internal/utf8file/utf8file.go",
+   "old": "\tif !utf8.Valid(data) {",
+   "new": "\tif !utf8.Valid(data) && false {"
+  },
+  {
+   "name": "E5 номер строки — всегда первая",
+   "file": "internal/utf8file/utf8file.go",
+   "old": "\t\t\tif r == '\\n' {\n\t\t\t\tline++\n\t\t\t}",
+   "new": ""
+  },
+  {
+   "name": "E6 номер строки — последняя строка файла",
+   "file": "internal/utf8file/utf8file.go",
+   "old": "\t\t\tif r == utf8.RuneError && n == 1 {\n\t\t\t\tbreak\n\t\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "E7 esgate читает настройки как есть",
+   "file": "cmd/esgate/main.go",
+   "old": "\tif data, err = utf8file.Text(data); err != nil {",
+   "new": "\tif _, err = utf8file.Text(nil); err != nil {"
+  },
+  {
+   "name": "E8 esview читает настройки как есть",
+   "file": "cmd/esview/main.go",
+   "old": "\tif data, err = utf8file.Text(data); err != nil {",
+   "new": "\tif _, err = utf8file.Text(nil); err != nil {"
+  },
+  {
+   "name": "E9 esmcp читает настройки как есть",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tif data, err = utf8file.Text(data); err != nil {",
+   "new": "\tif _, err = utf8file.Text(nil); err != nil {"
+  },
+  {
+   "name": "E10 список сотрудников читается как есть",
+   "file": "internal/users/users.go",
+   "old": "\traw, err := utf8file.Text(raw)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n",
+   "new": "\t_ = utf8file.ErrEncoding\n"
+  }
+ ]
+}

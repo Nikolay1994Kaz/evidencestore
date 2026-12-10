@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
 )
 
 // clock — часы теста.
@@ -435,5 +437,23 @@ func TestFileEditing(t *testing.T) {
 	write(t, path, `{"users": [{"name": "x"}]}`)
 	if _, err := Open(path); err == nil {
 		t.Fatal("a broken file is opened for editing")
+	}
+}
+
+// P-728: список сотрудников, сохранённый под Windows: метка BOM не мешает,
+// Windows-1251 (русское имя отдела) — отказ со словами о кодировке.
+func TestParseAFileSavedByWindows(t *testing.T) {
+	plain := `{"users": [{"name": "petrova", "token_sha256": "` + strings.Repeat("ab", 32) + `", "access": ["view"], "department": "Продажи", "sees": ["Продажи"]}]}`
+	a, err := parse([]byte(plain), "view")
+	if err != nil || len(a) != 1 {
+		t.Fatalf("%v %v", a, err)
+	}
+	b, err := parse([]byte("\xEF\xBB\xBF"+plain), "view")
+	if err != nil || len(b) != 1 || b[0].Name != a[0].Name || b[0].Department != "Продажи" {
+		t.Errorf("with a BOM: %+v %v", b, err)
+	}
+	cp := strings.ReplaceAll(plain, "Продажи", "\xCF\xF0\xEE\xE4\xE0\xE6\xE8")
+	if _, err := parse([]byte(cp), "view"); !errors.Is(err, utf8file.ErrEncoding) {
+		t.Errorf("Windows-1251: %v", err)
 	}
 }

@@ -84,6 +84,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/proof"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
 
@@ -147,6 +148,9 @@ func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
+	}
+	if data, err = utf8file.Text(data); err != nil {
+		return nil, fmt.Errorf("collector config %s: %w", path, err)
 	}
 	var c Config
 	dec := json.NewDecoder(bytes.NewReader(data))
