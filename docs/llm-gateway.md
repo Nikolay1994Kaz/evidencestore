@@ -296,6 +296,13 @@ The programs go to `C:\Program Files\evidencestore`. Everything else goes to `C:
 
 Run again, the script updates the programs and keeps the key, the users file and the settings. `-Force` writes the settings anew; `-TlsCert` and `-TlsKey` replace the certificate, which the services take without a restart; `-Collector` adds a collector and names it in the gateway's `collector_spools`. `-Remove` deletes the services, the firewall rules and the programs, and keeps the data. Employees are added with `esgate users add` ([Who sent it](#who-sent-it-personal-tokens)), and their machines are set up with `setup-client.ps1` ([On the developers' machines](#on-the-developers-machines)).
 
+What stops a first run on a Windows machine:
+
+- Windows 10 and 11 do not run scripts by default («running scripts is disabled on this system»). In the administrator's PowerShell window, before the scripts: `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`, and for scripts that came from the internet in a zip, `Unblock-File .\*.ps1`. Both hold for that window only.
+- A settings file edited by hand has to stay UTF-8. A byte-order mark at its start (Windows PowerShell 5.1 with `Set-Content -Encoding UTF8`, an old Notepad) is skipped; UTF-16 (`>` and `Out-File` of Windows PowerShell) and Windows-1251 are refused with the line named. This holds for `gate.json`, `view.json`, the users file and the settings of `esmcp` and `escollect`.
+- Check an edited file before restarting the service: `esgate.exe -config C:\ProgramData\evidencestore\esgate\gate.json -pubkey` prints the key or the error. A service that cannot read its settings does not get as far as its log: Windows shows only that the service did not start, and the reason is in the Application log of the Event Viewer.
+- `routes` added to `gate.json` replaces the three routes the gateway serves without it ([Routes](#routes)): name those you keep next to the new one.
+
 ### By hand
 
 The same by hand, in other folders: `C:\Program Files\esgate` and `C:\ProgramData\esgate`. Drop `-windows-amd64` from the names of the programs:
