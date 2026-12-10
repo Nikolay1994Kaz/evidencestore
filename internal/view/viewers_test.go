@@ -2,6 +2,8 @@ package view
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
@@ -330,5 +333,52 @@ func TestPGStickyCauseIsOfTheSameEmployee(t *testing.T) {
 	}
 	if d, ok, err := p.Open("r4"); err != nil || !ok || d.Cause == nil || d.Cause.Req != "r3" {
 		t.Fatalf("the cause of the same employee: %v %v %+v", ok, err, d.Cause)
+	}
+}
+
+// P-715: строка с номером запроса сотрудника, подписанная не ключом шлюза и
+// названная чужим именем, не уводит запрос из отдела: строка помечена, а
+// сотрудник, вопрос и ответ остаются из целых квитанций.
+func TestIndexKeepsARequestFromAForgedLine(t *testing.T) {
+	o := newOffice(t)
+	ix := o.g.index()
+	forge := func(step, body string) {
+		t.Helper()
+		other := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
+		signer, err := gateway.NewSigner(other, "esgate", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line, err := signer.Sign(gateway.Draft{Time: o.g.at.Add(time.Minute), Action: "sidorov", Step: step, Body: json.RawMessage(body)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(o.g.path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.Write(append(line, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := ix.Requests(Query{Only: map[string]bool{"ivanov": true}})
+	if len(before) != 1 || before[0].Req != o.ivanov || !before[0].Intact {
+		t.Fatalf("before: %+v", before)
+	}
+	forge(stepRequest, `{"req":"`+o.ivanov+`","prompt":"ничего особенного"}`)
+	forge(stepResponse, `{"req":"`+o.ivanov+`","status":200,"answer":"подложенный ответ"}`)
+	if err := ix.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	after := ix.Requests(Query{Only: map[string]bool{"ivanov": true}})
+	if len(after) != 1 || after[0].User != "ivanov" || after[0].Text != before[0].Text || after[0].Answer != before[0].Answer || after[0].Intact || after[0].Problem == "" {
+		t.Errorf("after two forged lines: %+v; want the row of ivanov with its own text and answer, marked", after)
+	}
+	if rows := ix.Requests(Query{User: "sidorov", Text: "ничего особенного"}); len(rows) != 0 {
+		t.Errorf("the forged text is shown as a request of sidorov: %+v", rows)
+	}
+	if st, _ := ix.Summary(); st.NotIntact != 2 {
+		t.Errorf("not intact: %d, want 2", st.NotIntact)
 	}
 }

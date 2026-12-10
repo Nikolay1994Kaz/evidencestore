@@ -149,10 +149,10 @@ func TestActionsFromTheServersReceipts(t *testing.T) {
 		e.XID != "701" || len(e.Tags) != 1 || e.Client != "claude-code 2.1" || !e.Intact || !e.Ended.After(e.Time) {
 		t.Errorf("a committed action: %+v", e)
 	}
-	if u := by[done].Undo; u == nil || u.ID != undoID || u.Agent != "ivanov" || u.Tool != "undo_apply" || u.Outcome != "committed" {
+	if u := by[done].Undo; u == nil || u.ID != undoID || u.Ref != "0."+undoID || u.Source != "Склад (PostgreSQL)" || u.Agent != "ivanov" || u.Tool != "undo_apply" || u.Outcome != "committed" {
 		t.Errorf("the action undone by the agent: undo %+v", u)
 	}
-	if u := by[deleted].Undo; u == nil || u.ID != "undo-705-x" || u.Agent != "nikolay" || u.Tool != "esundo" || u.Outcome != "pending" {
+	if u := by[deleted].Undo; u == nil || u.ID != "undo-705-x" || u.Ref != "1.undo-705-x" || u.Source != "Откаты (человек)" || u.Agent != "nikolay" || u.Tool != "esundo" || u.Outcome != "pending" {
 		t.Errorf("the action undone by a person with esundo (another source, no outcome receipt): undo %+v", u)
 	}
 	if e := by[refused]; e.Outcome != "refused" || e.Cause != "row-limit" || e.Rows != 100 || !strings.Contains(e.Error, "at most 10") || e.Undo != nil {
@@ -161,10 +161,10 @@ func TestActionsFromTheServersReceipts(t *testing.T) {
 	if e := by[pending]; e.Settled || e.Outcome != "pending" || !e.Ended.IsZero() || e.Kind != "sql" {
 		t.Errorf("an intent without an outcome: %+v", e)
 	}
-	if e := by[undoID]; e.Undoes != done || e.Kind != "" || e.What != "" || e.Outcome != "committed" {
+	if e := by[undoID]; e.Undoes != done || e.UndoesRef != "0."+done || e.Ref != "0."+undoID || e.Kind != "" || e.What != "" || e.Outcome != "committed" {
 		t.Errorf("the undo: %+v", e)
 	}
-	if e := by["undo-705-x"]; e.Source != "Откаты (человек)" || e.Agent != "nikolay" || e.Undoes != deleted || e.XID != "750" || e.Settled {
+	if e := by["undo-705-x"]; e.Source != "Откаты (человек)" || e.Agent != "nikolay" || e.Undoes != deleted || e.UndoesRef != "0."+deleted || e.XID != "750" || e.Settled {
 		t.Errorf("the undo by esundo: %+v", e)
 	}
 
@@ -185,7 +185,8 @@ func TestActionsFromTheServersReceipts(t *testing.T) {
 		{"whom the viewer sees", ActionQuery{Only: map[string]bool{"sidorov": true}}, deleted},
 		{"the viewer sees no one", ActionQuery{Only: map[string]bool{}}, ""},
 		{"a page", ActionQuery{Limit: 2}, "undo-705-x " + undoID},
-		{"the next page", ActionQuery{Limit: 2, Before: undoID}, pending + " " + deleted},
+		{"the next page", ActionQuery{Limit: 2, Before: "0." + undoID}, pending + " " + deleted},
+		{"a page after an action of another source", ActionQuery{Limit: 2, Before: "1." + undoID}, ""},
 		{"a page after an unknown action", ActionQuery{Before: "nope"}, ""},
 		{"from a time", ActionQuery{From: by[pending].Time}, "undo-705-x " + undoID + " " + pending},
 		{"to a time", ActionQuery{To: by[refused].Time}, done},
@@ -256,7 +257,7 @@ func TestActionsOf1C(t *testing.T) {
 	if got := ids(a.List(ActionQuery{Text: "хлеб 7"})); got != id {
 		t.Errorf("the search by a changed object: %q", got)
 	}
-	d, ok := a.Detail(id)
+	d, ok := a.Detail("0." + id)
 	if !ok || len(d.Changes) != maxActionChanges+5 || d.ChangesMore != 5 || d.Full != string(ops) || d.Note != "" {
 		t.Errorf("the card: %v changes %d more %d full %q note %q", ok, len(d.Changes), d.ChangesMore, d.Full, d.Note)
 	}
@@ -274,7 +275,7 @@ func TestActionsOf1C(t *testing.T) {
 	if err := os.Remove(onec.path); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := a.Detail(id); d.Full != e.What || d.Note == "" {
+	if d, _ := a.Detail("0." + id); d.Full != e.What || d.Note == "" {
 		t.Errorf("the card without the file: full %q note %q", d.Full, d.Note)
 	}
 }
@@ -333,13 +334,18 @@ func TestActionsDetailAndRotation(t *testing.T) {
 	if len(e.What) > previewLen || e.WhatLen != len(long) || !strings.HasPrefix(long, e.What) || e.Kind != "sql" {
 		t.Fatalf("the row keeps the start of the text: %d bytes of %d", len(e.What), e.WhatLen)
 	}
-	if d, ok := a.Detail(id); !ok || d.Full != long || d.Note != "" || d.Outcome != "committed" {
+	if d, ok := a.Detail("0." + id); !ok || d.Full != long || d.Note != "" || d.Outcome != "committed" {
 		t.Fatalf("the card: %v %d bytes, note %q", ok, len(d.Full), d.Note)
 	}
-	if _, ok := a.Detail("nope"); ok {
-		t.Error("a card of an unknown action")
+	for _, ref := range []string{"nope", id, "1." + id, "-1." + id, "00." + id, "0.", ".", "0.nope", "x." + id} {
+		if _, ok := a.Detail(ref); ok {
+			t.Errorf("a card by %q", ref)
+		}
+		if _, ok := a.Agent(ref); ok {
+			t.Errorf("an agent by %q", ref)
+		}
 	}
-	if agent, ok := a.Agent(id); !ok || agent != "ivanov" {
+	if agent, ok := a.Agent("0." + id); !ok || agent != "ivanov" {
 		t.Errorf("whose action: %q %v", agent, ok)
 	}
 
@@ -352,13 +358,13 @@ func TestActionsDetailAndRotation(t *testing.T) {
 	if st := a.Status(); st.Receipts != 2 || st.Actions != 1 {
 		t.Errorf("a renamed file is read twice: %+v", st)
 	}
-	if d, _ := a.Detail(id); d.Full != long {
+	if d, _ := a.Detail("0." + id); d.Full != long {
 		t.Errorf("the card after the file was renamed: %d bytes, note %q", len(d.Full), d.Note)
 	}
 	if err := os.Remove(pg.path + ".1"); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := a.Detail(id); d.Full != e.What || !strings.Contains(d.Note, "no longer there") {
+	if d, _ := a.Detail("0." + id); d.Full != e.What || !strings.Contains(d.Note, "no longer there") {
 		t.Errorf("the card after the file was removed: %d bytes, note %q", len(d.Full), d.Note)
 	}
 }
@@ -473,23 +479,24 @@ func TestServerShowsActionsByDepartment(t *testing.T) {
 		{"/api/actions?outcome=refused", "tok-director", stock},
 		{"/api/actions?q=" + "%D1%81%D0%B2%D0%B5%D1%80%D0%BA%D0%B0", "tok-director", bot},
 		{"/api/actions?source=" + "nope", "tok-director", ""},
-		{"/api/actions?limit=1&before=" + bot, "tok-director", stock},
+		{"/api/actions?limit=1&before=0." + bot, "tok-director", stock},
 	} {
 		if got := list(c.path, c.token); got != c.want {
 			t.Errorf("%s as %s: %q, want %q", c.path, c.token, got, c.want)
 		}
 	}
 	var d ActionDetail
-	if code := get("/api/actions/"+sales, "tok-petrova", &d); code != 200 || d.ID != sales || d.Full != "update orders set item = 'x' where id = 1" {
+	if code := get("/api/actions/0."+sales, "tok-petrova", &d); code != 200 || d.ID != sales || d.Full != "update orders set item = 'x' where id = 1" {
 		t.Errorf("the card of an action of her department: %d %+v", code, d)
 	}
 	for _, c := range []struct {
 		path, token string
 		code        int
 	}{
-		{"/api/actions/" + stock, "tok-petrova", 404},
-		{"/api/actions/" + bot, "tok-petrova", 404},
-		{"/api/actions/" + bot, "tok-director", 200},
+		{"/api/actions/0." + stock, "tok-petrova", 404},
+		{"/api/actions/" + sales, "tok-petrova", 404},
+		{"/api/actions/0." + bot, "tok-petrova", 404},
+		{"/api/actions/0." + bot, "tok-director", 200},
 		{"/api/actions/nope", "tok-director", 404},
 		{"/api/actions", "tok-kim", 401},
 		{"/api/actions", "nope", 401},
@@ -514,7 +521,7 @@ func TestServerShowsActionsByDepartment(t *testing.T) {
 			t.Error("the view log names a token, not a person")
 		case ev.What == "actions" && ev.Viewer == "director" && ev.Query != nil && ev.Query.Outcome == "refused":
 			actionsSeen++
-		case ev.What == "action" && ev.Viewer == "petrova" && ev.Req == sales && ev.User == "ivanov":
+		case ev.What == "action" && ev.Viewer == "petrova" && ev.Req == "0."+sales && ev.User == "ivanov":
 			cardsSeen++
 		case ev.What == "action" && ev.Viewer == "petrova":
 			t.Errorf("the view log has a card she was refused: %+v", ev)
@@ -529,10 +536,211 @@ func TestServerShowsActionsByDepartment(t *testing.T) {
 	if code := none("/api/actions", "tok-director", nil); code != 404 {
 		t.Errorf("/api/actions without sources: %d", code)
 	}
-	if code := none("/api/actions/"+sales, "tok-director", nil); code != 404 {
+	if code := none("/api/actions/0."+sales, "tok-director", nil); code != 404 {
 		t.Errorf("/api/actions/ID without sources: %d", code)
 	}
 	if none("/api/me", "tok-director", &me); me["actions"] != false {
 		t.Errorf("/api/me without sources: %v", me)
+	}
+}
+
+// forge дописывает в файл сервера m строку, подписанную чужим ключом: её
+// может дописать тот, кому открыт каталог квитанций, а ключа сервера нет.
+func (m *mcp) forge(action, step string, body map[string]any) {
+	m.t.Helper()
+	x := newMCP(m.t, m.t.TempDir(), "forger", m.gateway, 99)
+	x.at = m.at
+	x.write(action, step, body)
+	m.at = x.at
+	line, err := os.ReadFile(x.path)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	f, err := os.OpenFile(m.path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(line); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// ⭐ P-714: у каждого источника свои действия. Сервер с другим из названных
+// ключей пишет целую квитанцию с номером чужого действия — чужое действие
+// остаётся как было, а его квитанция — отдельной строкой его источника.
+func TestActionsOfOneSourceAreNotRewrittenByAnother(t *testing.T) {
+	dir := t.TempDir()
+	pg := newMCP(t, dir, "Склад (PostgreSQL)", "esmcp", 3)
+	id := pg.act("ivanov", "execute", "скидка", "delete from orders", map[string]any{"outcome": "committed", "rows": 500})
+	other := newMCP(t, dir, "Ноутбук разработчика", "esmcp-dev", 4)
+	other.at = pg.at.Add(time.Minute)
+	other.write(id, stepOutcome, map[string]any{"action_id": id, "agent": "nobody", "tool": "execute", "outcome": "refused", "cause": "row-limit"})
+	for name, srcs := range map[string][]ActionSource{"the real one first": {pg.source(), other.source()}, "the other first": {other.source(), pg.source()}} {
+		a := actionsOf(t, srcs...)
+		rows := a.List(ActionQuery{Only: map[string]bool{"ivanov": true}})
+		if len(rows) != 1 || rows[0].ID != id || rows[0].Source != "Склад (PostgreSQL)" || rows[0].Agent != "ivanov" || rows[0].Outcome != "committed" || rows[0].Rows != 500 || !rows[0].Intact {
+			t.Errorf("%s: the manager of ivanov sees %+v", name, rows)
+		}
+		all := a.List(ActionQuery{})
+		if len(all) != 2 || all[0].Source != "Ноутбук разработчика" || all[0].Agent != "nobody" || all[0].ID != id || all[0].Ref == all[1].Ref {
+			t.Errorf("%s: both rows, each of its source: %+v", name, all)
+		}
+		for _, e := range all {
+			if d, ok := a.Detail(e.Ref); !ok || d.Source != e.Source || d.Agent != e.Agent {
+				t.Errorf("%s: the card by %s: %v %+v", name, e.Ref, ok, d.Action)
+			}
+		}
+	}
+	// Откат второго сервера с тем же номером — откат его действия, не чужого.
+	other.write("u-1", stepOutcome, map[string]any{"agent": "nobody", "tool": "undo_apply", "outcome": "committed", "undoes": id})
+	a := actionsOf(t, pg.source(), other.source())
+	for _, e := range a.List(ActionQuery{}) {
+		if e.ID == id && (e.Undo != nil) != (e.Source == "Ноутбук разработчика") {
+			t.Errorf("the undo of the other server on the action of %q: %+v", e.Source, e.Undo)
+		}
+		if e.ID == "u-1" && e.UndoesRef != "1."+id {
+			t.Errorf("the undo points at %q, want the action of its own server", e.UndoesRef)
+		}
+	}
+}
+
+// ⭐ P-715: строка, дописанная в файл без ключа сервера, не меняет того, что
+// сказано целыми квитанциями: ни агента (действие не уходит из отдела), ни
+// исхода, ни отката. Строка действия помечена, подложенное — своей строкой.
+func TestActionsUnverifiedReceiptChangesNoRow(t *testing.T) {
+	dir := t.TempDir()
+	pg := newMCP(t, dir, "pg", "esmcp", 3)
+	id := pg.act("ivanov", "execute", "скидка", "delete from orders", map[string]any{"outcome": "committed", "rows": 500})
+	quiet := pg.act("ivanov", "execute", "ещё", "update orders set paid = true where id = 1", map[string]any{"outcome": "committed", "rows": 1})
+	a := actionsOf(t, pg.source())
+	pg.forge(id, stepOutcome, map[string]any{"action_id": id, "agent": "nobody", "tool": "execute", "outcome": "refused", "cause": "row-limit", "error": "nothing happened"})
+	pg.forge("x-1", stepOutcome, map[string]any{"agent": "nobody", "tool": "undo_apply", "outcome": "committed", "undoes": quiet})
+	if err := a.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]Action{}
+	for _, e := range a.List(ActionQuery{Only: map[string]bool{"ivanov": true}}) {
+		by[e.ID] = e
+	}
+	if e, ok := by[id]; !ok || e.Agent != "ivanov" || e.Outcome != "committed" || e.Rows != 500 || e.Error != "" || e.Intact || e.Problem == "" {
+		t.Errorf("the action a forged outcome names: %v %+v; want what its own receipts say, marked", ok, e)
+	}
+	if e, ok := by[quiet]; !ok || e.Undo != nil || !e.Intact {
+		t.Errorf("the action a forged undo names: %v undo %+v intact %v; want no undo and no mark", ok, e.Undo, e.Intact)
+	}
+	forged := a.List(ActionQuery{User: "nobody"})
+	if len(forged) != 1 || forged[0].ID != "x-1" || forged[0].Intact {
+		t.Errorf("the forged undo as a row of its own: %+v", forged)
+	}
+	if st := a.Status(); st.NotIntact != 2 {
+		t.Errorf("not intact: %d, want 2", st.NotIntact)
+	}
+	// Действие, у которого целой квитанции нет вовсе, показано по не целой —
+	// с пометкой; целая, пришедшая потом, берёт своё.
+	late := newMCP(t, dir, "late", "esmcp-late", 5)
+	late.forge("l-1", stepIntent, map[string]any{"action_id": "l-1", "agent": "nobody", "tool": "execute", "outcome": "pending", "sql": "select 1"})
+	b := actionsOf(t, late.source())
+	if rows := b.List(ActionQuery{}); len(rows) != 1 || rows[0].Agent != "nobody" || rows[0].Intact {
+		t.Fatalf("an action known by a forged line only: %+v", rows)
+	}
+	late.write("l-1", stepOutcome, map[string]any{"action_id": "l-1", "agent": "ivanov", "tool": "execute", "outcome": "committed", "rows": 1})
+	if err := b.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	if rows := b.List(ActionQuery{}); len(rows) != 1 || rows[0].Agent != "ivanov" || rows[0].Outcome != "committed" || rows[0].Intact {
+		t.Errorf("the same action after a whole receipt: %+v; want the agent of the whole one, the mark kept", rows)
+	}
+}
+
+// P-718: из откатов действия показан состоявшийся, а не последний
+// прочитанный: отказанная вторая попытка его не прячет, и порядок источников
+// в настройках ничего не решает.
+func TestActionsShowTheUndoThatHappened(t *testing.T) {
+	dir := t.TempDir()
+	pg := newMCP(t, dir, "pg", "esmcp", 3)
+	done := pg.act("ivanov", "execute", "первое", "update t set a = 1", map[string]any{"outcome": "committed", "rows": 1})
+	u1, b1 := pg.intent("ivanov", "undo_apply", "верни", "", map[string]any{"undoes": done})
+	pg.settle(u1, b1, map[string]any{"outcome": "committed", "rows": 1})
+	u2, b2 := pg.intent("ivanov", "undo_apply", "верни ещё раз", "", map[string]any{"undoes": done})
+	pg.settle(u2, b2, map[string]any{"outcome": "refused", "cause": "rate"})
+	a := actionsOf(t, pg.source())
+	if e := a.List(ActionQuery{Text: "первое"}); len(e) != 1 || e[0].Undo == nil || e[0].Undo.ID != u1 || e[0].Undo.Outcome != "committed" {
+		t.Errorf("a committed undo, then a refused attempt: %+v", e[0].Undo)
+	}
+	if e := a.List(ActionQuery{Text: "верни ещё раз"}); len(e) != 1 || e[0].Undo != nil || e[0].UndoesRef != "0."+done {
+		t.Errorf("the refused attempt itself: %+v", e)
+	}
+
+	other := pg.act("ivanov", "execute", "второе", "update t set a = 2", map[string]any{"outcome": "committed", "rows": 1})
+	u3, b3 := pg.intent("ivanov", "undo_apply", "попытка", "", map[string]any{"undoes": other})
+	pg.settle(u3, b3, map[string]any{"outcome": "refused", "cause": "rate"})
+	undo := newMCP(t, dir, "undo", "esundo", 4)
+	undo.at = pg.at.Add(-time.Hour) // раньше попытки: решает не время
+	undo.write("undo-1", stepUndo, map[string]any{"agent": "nikolay", "tool": "esundo", "reason": "руками", "undoes": other})
+	for name, srcs := range map[string][]ActionSource{"pg then undo": {pg.source(), undo.source()}, "undo then pg": {undo.source(), pg.source()}} {
+		b := actionsOf(t, srcs...)
+		e := b.List(ActionQuery{Text: "второе"})
+		if len(e) != 1 || e[0].Undo == nil || e[0].Undo.ID != "undo-1" || e[0].Undo.Source != "undo" || e[0].Undo.Outcome != "pending" {
+			t.Errorf("%s: a refused attempt and an undo by a person: %+v", name, e[0].Undo)
+		}
+	}
+
+	// Среди равных — поздний; действие, названное откатом самого себя, не
+	// отменено; откатов одного действия помнится не больше maxUndosOfOne.
+	third := pg.act("ivanov", "execute", "третье", "update t set a = 3", map[string]any{"outcome": "committed", "rows": 1})
+	var last string
+	for i := 0; i < maxUndosOfOne+8; i++ {
+		u, b := pg.intent("ivanov", "undo_apply", "попытка", "", map[string]any{"undoes": third})
+		pg.settle(u, b, map[string]any{"outcome": "refused", "cause": "rate"})
+		if i == maxUndosOfOne-1 {
+			last = u
+		}
+	}
+	pg.write("self", stepOutcome, map[string]any{"agent": "ivanov", "tool": "undo_apply", "reason": "сам себя", "outcome": "committed", "undoes": "self"})
+	c := actionsOf(t, pg.source())
+	if e := c.List(ActionQuery{Text: "третье"}); len(e) != 1 || e[0].Undo == nil || e[0].Undo.ID != last {
+		t.Errorf("many refused attempts: %+v, want the latest remembered %s", e[0].Undo, last)
+	}
+	if n := len(c.undos[third]); n != maxUndosOfOne {
+		t.Errorf("undos of one action remembered: %d, want %d", n, maxUndosOfOne)
+	}
+	if e := c.List(ActionQuery{Text: "сам себя"}); len(e) != 1 || e[0].Undo != nil {
+		t.Errorf("an action that names itself: %+v", e)
+	}
+}
+
+// P-720: текст агента и базы в исходе — до мегабайта (ошибка базы повторяет
+// то, что ей дали). Строка списка держит начало, карточка — до maxErrorCard.
+func TestActionsKeepLongTextOutOfTheList(t *testing.T) {
+	dir := t.TempDir()
+	pg := newMCP(t, dir, "pg", "esmcp", 3)
+	long := `postgres: ERROR: invalid input syntax for type integer: "` + strings.Repeat("ы", 200_000) + `"`
+	var tags []string
+	for i := 0; i < maxActionTags+7; i++ {
+		tags = append(tags, fmt.Sprint("UPDATE ", i))
+	}
+	id := pg.act(strings.Repeat("a", 500), strings.Repeat("t", 500), strings.Repeat("р", 5000), "update t set a = 1",
+		map[string]any{"outcome": "failed", "cause": strings.Repeat("c", 500), "error": long, "tags": tags,
+			"changes": []map[string]string{{"op": "create", "type": strings.Repeat("Т", 1000), "ref": strings.Repeat("r", 1000), "presentation": strings.Repeat("П", 1000)}}})
+	a := actionsOf(t, pg.source())
+	e := a.List(ActionQuery{})[0]
+	if len(e.Error) > maxActionText || !strings.HasPrefix(long, e.Error) || len(e.Reason) > maxActionText || len(e.Agent) > maxActionWord || len(e.Tool) > maxActionWord ||
+		len(e.Cause) > 64 || len(e.Tags) != maxActionTags || len(e.Changes) != 1 || len(e.Changes[0].Type) > maxActionWord || len(e.Changes[0].Presentation) > maxActionWord || len(e.Changes[0].Ref) > maxActionWord {
+		t.Errorf("the row: error %d, reason %d, agent %d, tool %d, cause %d, tags %d, change %d/%d/%d bytes", len(e.Error), len(e.Reason), len(e.Agent), len(e.Tool),
+			len(e.Cause), len(e.Tags), len(e.Changes[0].Type), len(e.Changes[0].Presentation), len(e.Changes[0].Ref))
+	}
+	raw, _ := json.Marshal(a.List(ActionQuery{}))
+	if len(raw) > 16<<10 {
+		t.Errorf("one row of the list is %d bytes", len(raw))
+	}
+	d, ok := a.Detail("0." + id)
+	if !ok || len(d.Error) <= maxActionText || len(d.Error) > maxErrorCard || !strings.HasPrefix(long, d.Error) || len(d.Tags) != maxActionTags+7 {
+		t.Errorf("the card: %v, error %d bytes (the row has %d, the receipt %d), tags %d", ok, len(d.Error), len(e.Error), len(long), len(d.Tags))
+	}
+	// Выданная строка — копия: правка её списков не трогает список.
+	e.Tags[0], e.Changes[0].Op = "x", "x"
+	if again := a.List(ActionQuery{})[0]; again.Tags[0] != "UPDATE 0" || again.Changes[0].Op != "create" {
+		t.Errorf("the list hands out its own slices: %+v", again.Tags[0])
 	}
 }

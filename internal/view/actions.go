@@ -21,7 +21,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +61,10 @@ type ActionsConfig struct {
 
 // Action — действие агента в базе и его исход.
 type Action struct {
+	// Ref — номер строки для API: «<номер источника>.<номер действия>».
+	// Номер действия один источник другому не указ (P-714): у каждого
+	// источника свои действия, и карточка открывается по Ref.
+	Ref     string    `json:"ref"`
 	ID      string    `json:"id"`
 	Source  string    `json:"source"`
 	Gateway string    `json:"gateway"`
@@ -82,10 +88,12 @@ type Action struct {
 	Rows        int       `json:"rows,omitempty"`
 	RowsUnknown bool      `json:"rows_unknown,omitempty"`
 	Ended       time.Time `json:"ended,omitzero"`
-	// Undoes — у отката: какое действие он возвращает. Undo — у действия:
-	// его откат, если он среди прочитанного (ставится при выдаче).
-	Undoes string   `json:"undoes,omitempty"`
-	Undo   *UndoRef `json:"undo,omitempty"`
+	// Undoes — у отката: какое действие он возвращает; UndoesRef — его
+	// строка, если оно среди прочитанного. Undo — у действия: его откат,
+	// если он среди прочитанного. Оба ставятся при выдаче.
+	Undoes    string   `json:"undoes,omitempty"`
+	UndoesRef string   `json:"undoes_ref,omitempty"`
+	Undo      *UndoRef `json:"undo,omitempty"`
 	// XID — номер транзакции PostgreSQL; Tags — что сделала каждая команда.
 	XID  string   `json:"xid,omitempty"`
 	Tags []string `json:"tags,omitempty"`
@@ -101,12 +109,18 @@ type Action struct {
 	Problem string `json:"problem,omitempty"`
 
 	intentAt, outcomeAt place
+	src                 *actionSource
+	// verified — у действия есть целая квитанция: квитанция не целая его
+	// полей больше не меняет, только помечает строку.
+	verified bool
 }
 
 // UndoRef — откат действия: кто, когда и чем кончился (pending — исхода в
 // квитанциях нет: у esundo его не бывает).
 type UndoRef struct {
+	Ref     string    `json:"ref"`
 	ID      string    `json:"id"`
+	Source  string    `json:"source"`
 	Agent   string    `json:"agent"`
 	Tool    string    `json:"tool"`
 	Time    time.Time `json:"time"`
@@ -127,6 +141,17 @@ type ActionDetail struct {
 	Full string `json:"full"`           // весь SQL, запрос или операции
 	Note string `json:"note,omitempty"` // почему целого текста нет
 }
+
+// Пределы полей строки списка: квитанцию пишет сервер, но текст в ней —
+// агента и базы (ошибка базы несёт то, что агент ей дал, до мегабайта:
+// P-720). Целое — в карточке, из файла; ошибка там — до maxErrorCard.
+const (
+	maxActionText = 2000 // причина, ошибка
+	maxActionWord = 200  // агент, инструмент, клиент, вид и имя изменения
+	maxActionTags = 50
+	maxErrorCard  = 64 << 10
+	maxUndosOfOne = 32 // столько откатов и попыток одного действия помнится
+)
 
 // ActionSourceStatus — источник в сводке.
 type ActionSourceStatus struct {
@@ -160,7 +185,7 @@ type ActionQuery struct {
 	// Source — имя источника; Outcome — исход (pending — без исхода).
 	Source  string
 	Outcome string
-	Before  string // id: действия раньше этого (страницы)
+	Before  string // Ref: действия раньше этого (страницы)
 	Limit   int
 	// Only — чьи действия видит тот, кто смотрит: nil — всех (Query.Only).
 	Only map[string]bool
@@ -169,6 +194,8 @@ type ActionQuery struct {
 // actionSource — источник в работе: свои файлы и своя цепочка.
 type actionSource struct {
 	ActionSource
+	n         int // номер источника в настройках: начало Ref
+	byID      map[string]*Action
 	files     []*fileState
 	tracker   *gateway.ReceiptTracker
 	receipts  int
@@ -181,11 +208,12 @@ type actionSource struct {
 type Actions struct {
 	cfg ActionsConfig
 
-	mu       sync.RWMutex
-	sources  []*actionSource
-	byID     map[string]*Action
-	entries  []*Action
-	undoOf   map[string]string // действие → его откат (последний)
+	mu      sync.RWMutex
+	sources []*actionSource
+	entries []*Action
+	// undos — номер действия → его откаты и попытки отката, из всех
+	// источников: esundo пишет в свою цепочку, а возвращает действие чужой.
+	undos    map[string][]*Action
 	problems []Problem
 	read     time.Time
 }
@@ -201,7 +229,7 @@ func NewActions(cfg ActionsConfig) (*Actions, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	a := &Actions{cfg: cfg, byID: map[string]*Action{}, undoOf: map[string]string{}}
+	a := &Actions{cfg: cfg, undos: map[string][]*Action{}}
 	seen := map[string]bool{}
 	for _, s := range cfg.Sources {
 		switch {
@@ -215,7 +243,7 @@ func NewActions(cfg ActionsConfig) (*Actions, error) {
 			return nil, fmt.Errorf("view: the source of actions %q: no key: without it the receipts' signatures are not checked", s.Name)
 		}
 		seen[s.Name] = true
-		a.sources = append(a.sources, &actionSource{ActionSource: s, tracker: gateway.NewReceiptTracker(s.Keys)})
+		a.sources = append(a.sources, &actionSource{ActionSource: s, n: len(a.sources), byID: map[string]*Action{}, tracker: gateway.NewReceiptTracker(s.Keys)})
 	}
 	return a, nil
 }
@@ -393,48 +421,66 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 	if r.Time.After(s.last) {
 		s.last = r.Time
 	}
-	e := a.byID[r.Action]
+	// Действие ищется среди действий своего источника: номер действия в
+	// квитанции другого сервера — другое действие, со своей строкой. До
+	// 10.12 список был один на всех, и сервер с любым из названных ключей
+	// переписывал чужое действие целой квитанцией (P-714).
+	e := s.byID[r.Action]
 	if e != nil && (e.intentAt.hash == r.Hash || e.outcomeAt.hash == r.Hash) {
 		return
 	}
+	if e != nil && !c.intact && e.verified {
+		// Не целая квитанция о действии, у которого есть целая: строка
+		// помечена, а что в ней сказано, остаётся из целых. Иначе строка,
+		// дописанная в файл без ключа, меняла бы агента (и уводила действие
+		// из отдела руководителя), исход и откат (P-715).
+		e.Intact, e.Problem = false, c.problem
+		return
+	}
 	if e == nil {
-		e = &Action{ID: r.Action, Source: s.Name, Gateway: r.Gateway, Time: r.Time, Outcome: "pending", Intact: true}
-		a.byID[r.Action] = e
+		e = &Action{Ref: fmt.Sprintf("%d.%s", s.n, r.Action), ID: r.Action, Source: s.Name, Gateway: r.Gateway, Time: r.Time, Outcome: "pending", Intact: true, src: s}
+		s.byID[r.Action] = e
 		a.entries = append(a.entries, e)
 		s.actions++
 		a.trim()
 	}
 	if !c.intact {
 		e.Intact, e.Problem = false, c.problem
+	} else {
+		e.verified = true
 	}
 	// Общие поля — из той квитанции, что пришла: в исходе они те же, а у
 	// действия, чьё намерение раньше окна чтения, других и нет.
 	if b.Agent != "" {
-		e.Agent = b.Agent
+		e.Agent = clip(b.Agent, maxActionWord)
 	}
 	if b.Tool != "" {
-		e.Tool = b.Tool
+		e.Tool = clip(b.Tool, maxActionWord)
 	}
 	if b.Reason != "" {
-		e.Reason = b.Reason
+		e.Reason = clip(b.Reason, maxActionText)
 	}
 	if t, err := time.Parse(time.RFC3339Nano, b.Time); err == nil {
 		e.Time = t
 	}
-	if b.Undoes != "" {
-		e.Undoes = b.Undoes
-		a.undoOf[b.Undoes] = e.ID
+	if b.Undoes != "" && e.Undoes == "" {
+		// Откат называет своё действие один раз. Откат из не целой
+		// квитанции показан своей строкой, а у действия — нет (undoOf).
+		e.Undoes = clip(b.Undoes, maxActionWord)
+		if list := a.undos[e.Undoes]; len(list) < maxUndosOfOne {
+			a.undos[e.Undoes] = append(list, e)
+		}
 	}
 	if x := b.XID; x != "" {
-		e.XID = x
+		e.XID = clip(x, 64)
 	} else if b.FullXID != "" {
-		e.XID = b.FullXID
+		e.XID = clip(b.FullXID, 64)
 	}
 	if cl := clientOf(b.Client); cl != "" {
 		e.Client = cl
 	}
 	if b.User1C != "" {
-		e.User1C = b.User1C
+		e.User1C = clip(b.User1C, maxActionWord)
 	}
 	// Текст действия целиком — в намерении; исход, в который он не
 	// поместился, несёт его хэш (sql_sha256, ops_sha256) и текста не стирает.
@@ -451,23 +497,43 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 		return
 	}
 	e.outcomeAt = at
-	e.Settled, e.Outcome, e.Cause, e.Error, e.Ended = true, b.Outcome, b.Cause, b.Error, r.Time
-	e.Rows, e.RowsUnknown, e.Tags = b.Rows, b.RowsUnknown, b.Tags
-	e.ChangesMore = b.ChangesMore
-	if n := len(b.Changes); n > maxActionChanges {
-		e.Changes, e.ChangesMore = b.Changes[:maxActionChanges], b.ChangesMore+n-maxActionChanges
-	} else {
-		e.Changes = b.Changes
+	e.Settled, e.Outcome, e.Cause, e.Ended = true, clip(b.Outcome, 64), clip(b.Cause, 64), r.Time
+	e.Error = clip(b.Error, maxActionText)
+	e.Rows, e.RowsUnknown = b.Rows, b.RowsUnknown
+	e.Tags, e.Changes, e.ChangesMore = clipTags(b.Tags), nil, b.ChangesMore
+	for i, ch := range b.Changes {
+		if i == maxActionChanges {
+			e.ChangesMore += len(b.Changes) - maxActionChanges
+			break
+		}
+		e.Changes = append(e.Changes, ActionChange{Op: clip(ch.Op, 64), Type: clip(ch.Type, maxActionWord), Ref: clip(ch.Ref, maxActionWord), Presentation: clip(ch.Presentation, maxActionWord)})
 	}
+}
+
+// clipTags — ответы базы по командам для строки списка: не больше
+// maxActionTags, каждый не длиннее maxActionWord.
+func clipTags(tags []string) []string {
+	if len(tags) > maxActionTags {
+		tags = tags[:maxActionTags]
+	}
+	out := make([]string, len(tags))
+	for i, t := range tags {
+		out[i] = clip(t, maxActionWord)
+	}
+	return out
 }
 
 // trim держит в списке не больше MaxEntries действий (как Index.trim).
 func (a *Actions) trim() {
 	if extra := len(a.entries) - a.cfg.MaxEntries; extra > 0 {
 		for _, e := range a.entries[:extra] {
-			delete(a.byID, e.ID)
-			if e.Undoes != "" && a.undoOf[e.Undoes] == e.ID {
-				delete(a.undoOf, e.Undoes)
+			delete(e.src.byID, e.ID)
+			delete(a.undos, e.ID) // откаты ушедшего действия показать некому
+			if e.Undoes != "" {
+				a.undos[e.Undoes] = slices.DeleteFunc(a.undos[e.Undoes], func(u *Action) bool { return u == e })
+				if len(a.undos[e.Undoes]) == 0 {
+					delete(a.undos, e.Undoes)
+				}
 			}
 		}
 		clear(a.entries[:extra])
@@ -510,13 +576,74 @@ func (e *Action) matches(q ActionQuery, text string) bool {
 	return false
 }
 
-// out — копия действия для выдачи, с его откатом. Под a.mu.
+// out — копия действия для выдачи, с его откатом и со строкой действия,
+// которое оно само возвращает. Под a.mu.
 func (a *Actions) out(e *Action) Action {
 	c := *e
-	if u := a.byID[a.undoOf[e.ID]]; u != nil {
-		c.Undo = &UndoRef{ID: u.ID, Agent: u.Agent, Tool: u.Tool, Time: u.Time, Outcome: u.Outcome}
+	c.Tags, c.Changes = slices.Clone(e.Tags), slices.Clone(e.Changes)
+	if u := a.undoOf(e); u != nil {
+		c.Undo = &UndoRef{Ref: u.Ref, ID: u.ID, Source: u.Source, Agent: u.Agent, Tool: u.Tool, Time: u.Time, Outcome: u.Outcome}
+	}
+	if e.Undoes != "" {
+		if t := a.target(e); t != nil {
+			c.UndoesRef = t.Ref
+		}
 	}
 	return c
+}
+
+// undoOf — откат действия e, который показать: из целых квитанций и тот,
+// что называет именно его (target: номер действия у двух серверов может
+// совпасть);
+// зафиксированный важнее начатого (у esundo исхода нет), начатый — попытки,
+// которой отказано; среди равных — поздний. До 10.12 показывался последний
+// прочитанный, и отказанная вторая попытка прятала состоявшийся откат, а
+// после перезапуска «последний» значило порядок источников в настройках
+// (P-718). Под a.mu.
+func (a *Actions) undoOf(e *Action) *Action {
+	rank := func(u *Action) int {
+		switch u.Outcome {
+		case "committed":
+			return 3
+		case "pending":
+			return 2
+		}
+		return 1
+	}
+	var best *Action
+	for _, u := range a.undos[e.ID] {
+		if !u.Intact || u == e || a.target(u) != e {
+			continue
+		}
+		if best == nil || rank(u) > rank(best) || rank(u) == rank(best) && u.Time.After(best.Time) {
+			best = u
+		}
+	}
+	return best
+}
+
+// target — действие, которое возвращает откат e: в его же источнике или,
+// если там такого нет, в первом, где есть (esundo). Под a.mu.
+func (a *Actions) target(e *Action) *Action {
+	if t := e.src.byID[e.Undoes]; t != nil {
+		return t
+	}
+	for _, s := range a.sources {
+		if t := s.byID[e.Undoes]; t != nil {
+			return t
+		}
+	}
+	return nil
+}
+
+// find — действие по Ref. Под a.mu.
+func (a *Actions) find(ref string) *Action {
+	n, id, ok := strings.Cut(ref, ".")
+	i, err := strconv.Atoi(n)
+	if !ok || err != nil || i < 0 || i >= len(a.sources) || n != strconv.Itoa(i) {
+		return nil
+	}
+	return a.sources[i].byID[id]
 }
 
 // List — действия по отбору, новые первыми. Порядок — по времени действия:
@@ -538,11 +665,11 @@ func (a *Actions) List(q ActionQuery) []Action {
 		if !sorted[i].Time.Equal(sorted[j].Time) {
 			return sorted[i].Time.After(sorted[j].Time)
 		}
-		return sorted[i].ID > sorted[j].ID
+		return sorted[i].Ref > sorted[j].Ref
 	})
 	if q.Before != "" {
 		i := 0
-		for ; i < len(sorted) && sorted[i].ID != q.Before; i++ {
+		for ; i < len(sorted) && sorted[i].Ref != q.Before; i++ {
 		}
 		if i < len(sorted) {
 			sorted = sorted[i+1:]
@@ -580,22 +707,23 @@ func (a *Actions) Status() ActionsStatus {
 	return st
 }
 
-// Agent — чьё действие id; ok false — такого среди прочитанного нет.
-func (a *Actions) Agent(id string) (string, bool) {
+// Agent — чьё действие ref; ok false — такого среди прочитанного нет.
+func (a *Actions) Agent(ref string) (string, bool) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	e, ok := a.byID[id]
-	if !ok {
+	e := a.find(ref)
+	if e == nil {
 		return "", false
 	}
 	return e.Agent, true
 }
 
-// Detail — действие id с целым текстом: он читается из файла по месту
+// Detail — действие ref с целым текстом: он читается из файла по месту
 // квитанции намерения (в исходе длинного текста нет) и сверяется с её хэшем.
-func (a *Actions) Detail(id string) (ActionDetail, bool) {
+func (a *Actions) Detail(ref string) (ActionDetail, bool) {
 	a.mu.RLock()
-	e, ok := a.byID[id]
+	e := a.find(ref)
+	ok := e != nil
 	var d ActionDetail
 	var intentPath, outcomePath string
 	if ok {
@@ -624,11 +752,22 @@ func (a *Actions) Detail(id string) (ActionDetail, bool) {
 			d.Full = text
 		}
 	}
-	if d.ChangesMore > 0 && outcomePath != "" {
+	// Что строка списка держит обрезанным — из квитанции исхода целиком:
+	// изменения 1С, ответы базы, ошибка. Только у строки из целой квитанции:
+	// у не целой в файле по этому месту может лежать что угодно.
+	if outcomePath != "" && d.Intact && (d.ChangesMore > 0 || len(d.Error) >= maxActionText || len(d.Tags) >= maxActionTags) {
 		if r, err := readAt(d.outcomeAt, outcomePath); err == nil {
 			var b actionBody
 			_ = json.Unmarshal(r.Body, &b)
-			d.Changes, d.ChangesMore = b.Changes, b.ChangesMore
+			if d.ChangesMore > 0 {
+				d.Changes, d.ChangesMore = b.Changes, b.ChangesMore
+			}
+			if b.Error != "" {
+				d.Error = clip(b.Error, maxErrorCard)
+			}
+			if len(b.Tags) > 0 {
+				d.Tags = b.Tags
+			}
 		}
 	}
 	d.Note = strings.Join(notes, "; ")

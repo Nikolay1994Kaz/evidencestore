@@ -334,6 +334,18 @@
    "file": "internal/view/index.go",
    "old": "strings.Contains(strings.ToLower(c.Name), text) || strings.Contains(strings.ToLower(c.Args), text)",
    "new": "strings.Contains(strings.ToLower(c.Name), text)"
+  },
+  {
+   "name": "V56 не целая квитанция переписывает запрос, у которого есть целая (P-715)",
+   "file": "internal/view/index.go",
+   "old": "\t\tif e != nil && !c.intact && e.reqOK {",
+   "new": "\t\tif e != nil && !c.intact && e.reqOK && false {"
+  },
+  {
+   "name": "V57 не целая квитанция заменяет целый ответ (P-715)",
+   "file": "internal/view/index.go",
+   "old": "\t\tif !c.intact && e.respOK {",
+   "new": "\t\tif !c.intact && e.respOK && false {"
   }
  ]
 }

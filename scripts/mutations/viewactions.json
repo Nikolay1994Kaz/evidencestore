@@ -4,7 +4,7 @@
     "./cmd/esview/"
   ],
   "run": "^Test(Actions|ServerShowsActions|ConfigActions|MainServes)",
-  "note": "Вкладка «Действия в базах» (09.12, DECISIONS п. 95): esview читает квитанции серверов esmcp и esundo — сверка подписи и цепочки, намерение и исход в одной строке, откат находит своё действие, отбор по отделам, карточка с целым текстом, настройки источников.",
+  "note": "Вкладка «Действия в базах» (09.12, DECISIONS п. 95): esview читает квитанции серверов esmcp и esundo — сверка подписи и цепочки, намерение и исход в одной строке, откат находит своё действие, отбор по отделам, карточка с целым текстом, настройки источников. С 10.12 (п. 98): у каждого источника свои действия и ссылка «источник.номер»; не целая квитанция не меняет того, что сказано целыми; из откатов показан состоявшийся; длинный текст — в карточке, не в списке.",
   "mutations": [
     {
       "name": "W1 квитанция не цела — строка действия цела",
@@ -27,14 +27,14 @@
     {
       "name": "W4 исход не отмечен как записанный",
       "file": "internal/view/actions.go",
-      "old": "e.Settled, e.Outcome, e.Cause, e.Error, e.Ended = true, b.Outcome",
-      "new": "e.Settled, e.Outcome, e.Cause, e.Error, e.Ended = false, b.Outcome"
+      "old": "e.Settled, e.Outcome, e.Cause, e.Ended = true, clip(b.Outcome, 64)",
+      "new": "e.Settled, e.Outcome, e.Cause, e.Ended = false, clip(b.Outcome, 64)"
     },
     {
       "name": "W5 откат не находит своё действие",
       "file": "internal/view/actions.go",
-      "old": "\t\ta.undoOf[b.Undoes] = e.ID\n",
-      "new": ""
+      "old": "\t\t\ta.undos[e.Undoes] = append(list, e)\n",
+      "new": "\t\t\t_ = list\n"
     },
     {
       "name": "W6 чужие действия видны: отбор Only не смотрится",
@@ -75,8 +75,8 @@
     {
       "name": "W12 изменений 1С в строке — сколько угодно",
       "file": "internal/view/actions.go",
-      "old": "\tif n := len(b.Changes); n > maxActionChanges {",
-      "new": "\tif n := len(b.Changes); n > maxActionChanges+1000 {"
+      "old": "\t\tif i == maxActionChanges {",
+      "new": "\t\tif i == maxActionChanges+1000 {"
     },
     {
       "name": "W13 карточка не читает текст из файла",
@@ -149,6 +149,96 @@
       "file": "internal/view/actions.go",
       "old": "\t\tif kind == \"ops\" {\n",
       "new": "\t\tif kind == \"ops\" && false {\n"
+    },
+    {
+      "name": "W25 действие ищется среди действий первого источника, а не своего (P-714)",
+      "file": "internal/view/actions.go",
+      "old": "\te := s.byID[r.Action]\n",
+      "new": "\te := a.sources[0].byID[r.Action]\n"
+    },
+    {
+      "name": "W26 карточка по ссылке — из первого источника (P-714)",
+      "file": "internal/view/actions.go",
+      "old": "\treturn a.sources[i].byID[id]\n",
+      "new": "\treturn a.sources[0].byID[id]\n"
+    },
+    {
+      "name": "W27 ссылка с номером источника в другой записи («00.») принята",
+      "file": "internal/view/actions.go",
+      "old": " || n != strconv.Itoa(i) {",
+      "new": " {"
+    },
+    {
+      "name": "W28 не целая квитанция переписывает действие, у которого есть целая (P-715)",
+      "file": "internal/view/actions.go",
+      "old": "\tif e != nil && !c.intact && e.verified {",
+      "new": "\tif e != nil && !c.intact && e.verified && false {"
+    },
+    {
+      "name": "W29 не целая квитанция о сверенном действии его не помечает",
+      "file": "internal/view/actions.go",
+      "old": "\t\te.Intact, e.Problem = false, c.problem\n\t\treturn\n",
+      "new": "\t\treturn\n"
+    },
+    {
+      "name": "W30 откат из не целой квитанции показан у действия (P-715)",
+      "file": "internal/view/actions.go",
+      "old": "\t\tif !u.Intact || u == e || a.target(u) != e {",
+      "new": "\t\tif u == e || a.target(u) != e {"
+    },
+    {
+      "name": "W31 действие — откат самого себя",
+      "file": "internal/view/actions.go",
+      "old": "\t\tif !u.Intact || u == e || a.target(u) != e {",
+      "new": "\t\tif !u.Intact || a.target(u) != e {"
+    },
+    {
+      "name": "W32 откат сервера показан и у чужого действия с тем же номером (P-714)",
+      "file": "internal/view/actions.go",
+      "old": "\t\tif !u.Intact || u == e || a.target(u) != e {",
+      "new": "\t\tif !u.Intact || u == e {"
+    },
+    {
+      "name": "W33 зафиксированный откат не важнее отказанной попытки (P-718)",
+      "file": "internal/view/actions.go",
+      "old": "\t\tcase \"committed\":\n\t\t\treturn 3\n",
+      "new": "\t\tcase \"committed\":\n\t\t\treturn 1\n"
+    },
+    {
+      "name": "W34 начатый человеком откат не важнее отказанной попытки (P-718)",
+      "file": "internal/view/actions.go",
+      "old": "\t\tcase \"pending\":\n\t\t\treturn 2\n",
+      "new": "\t\tcase \"pending\":\n\t\t\treturn 1\n"
+    },
+    {
+      "name": "W35 среди равных откатов — первый прочитанный, а не поздний",
+      "file": "internal/view/actions.go",
+      "old": "rank(u) == rank(best) && u.Time.After(best.Time)",
+      "new": "rank(u) == rank(best) && false"
+    },
+    {
+      "name": "W36 откатов одного действия помнится сколько угодно",
+      "file": "internal/view/actions.go",
+      "old": "len(list) < maxUndosOfOne {",
+      "new": "len(list) < maxUndosOfOne+1000 {"
+    },
+    {
+      "name": "W37 текст ошибки в строке списка не обрезан (P-720)",
+      "file": "internal/view/actions.go",
+      "old": "\te.Error = clip(b.Error, maxActionText)\n",
+      "new": "\te.Error = b.Error\n"
+    },
+    {
+      "name": "W38 причина агента в строке списка не обрезана (P-720)",
+      "file": "internal/view/actions.go",
+      "old": "\t\te.Reason = clip(b.Reason, maxActionText)\n",
+      "new": "\t\te.Reason = b.Reason\n"
+    },
+    {
+      "name": "W39 ответов базы в строке списка — сколько угодно (P-720)",
+      "file": "internal/view/actions.go",
+      "old": "\tif len(tags) > maxActionTags {",
+      "new": "\tif len(tags) > maxActionTags+1000 {"
     }
   ]
 }

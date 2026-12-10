@@ -109,6 +109,9 @@ type Entry struct {
 	Problem string `json:"problem,omitempty"`
 
 	reqAt, respAt place
+	// reqOK, respOK — квитанция запроса и ответа, что в строке, цела: не
+	// целая её больше не заменяет (P-715).
+	reqOK, respOK bool
 }
 
 // place — где в файле лежит строка квитанции: целиком текст читается
@@ -353,6 +356,15 @@ func (ix *Index) take(line []byte, at place) {
 		if e != nil && e.reqAt.hash == r.Hash {
 			return
 		}
+		if e != nil && !c.intact && e.reqOK {
+			// Не целая квитанция о запросе, у которого целая уже есть:
+			// строка помечена, а сотрудник, вопрос и маршрут остаются из
+			// целой. Иначе строка, дописанная в файл без ключа шлюза,
+			// переписывала бы запрос на другого сотрудника, и руководитель
+			// его отдела запрос больше не видел (P-715).
+			mark(e, c)
+			return
+		}
 		if e == nil {
 			e = &Entry{Req: b.Req, Intact: true}
 			ix.byReq[b.Req] = e
@@ -361,7 +373,7 @@ func (ix *Index) take(line []byte, at place) {
 		}
 		e.setRequest(r, b)
 		e.Text = clip(e.Text, previewLen)
-		e.reqAt = at
+		e.reqAt, e.reqOK = at, c.intact
 		mark(e, c)
 		u := ix.user(r.Action, r.Time)
 		u.Requests++
@@ -379,10 +391,14 @@ func (ix *Index) take(line []byte, at place) {
 		if e.respAt.hash == r.Hash {
 			return
 		}
+		if !c.intact && e.respOK { // как у запроса: целый ответ не целым не заменить
+			mark(e, c)
+			return
+		}
 		e.setResponse(r, b)
 		e.Answer = clip(e.Answer, previewLen)
 		e.ToolCalls = previewCalls(e.ToolCalls, previewLen)
-		e.respAt = at
+		e.respAt, e.respOK = at, c.intact
 		mark(e, c)
 		u := ix.user(r.Action, r.Time)
 		u.TokensIn += e.TokensIn

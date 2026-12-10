@@ -118,7 +118,7 @@ func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 	s.mux.HandleFunc("GET /api/routes", s.auth("routes", s.routes))
 	s.mux.HandleFunc("GET /api/requests/{req}", s.auth("request", s.detail))
 	s.mux.HandleFunc("GET /api/actions", s.auth("actions", s.actions))
-	s.mux.HandleFunc("GET /api/actions/{id}", s.auth("action", s.action))
+	s.mux.HandleFunc("GET /api/actions/{ref}", s.auth("action", s.action))
 	return s, nil
 }
 
@@ -364,7 +364,7 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := viewerOf(r.Context())
-	id := r.PathValue("id")
+	id := r.PathValue("ref")
 	agent, ok := s.acts.Agent(id)
 	if !ok || !v.sees(agent) {
 		s.fail(w, http.StatusNotFound, "no such action among those read")
