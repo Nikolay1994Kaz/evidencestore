@@ -236,6 +236,7 @@ func refScan(sc *scanner, v any, counts map[string]int) {
 }
 
 func TestPrivateScanBodyMatchesTree(t *testing.T) {
+	t.Parallel()
 	sc, err := newScanner(Private{Finds: append([]string{FindAttachment, FindEmail}, DefaultFinds...), Terms: []string{"Ромашка"}})
 	if err != nil {
 		t.Fatal(err)
@@ -352,20 +353,43 @@ func corpus(rnd *rand.Rand, n int) []string {
 // выражение сходится, отсев обязан сказать «да»: иначе правило молчало бы
 // там, где раньше находило.
 func TestPrivatePrefiltersLoseNothing(t *testing.T) {
-	matched := make([]int, len(detectors))
-	skipped := make([]int, len(detectors))
-	for _, str := range corpus(rand.New(rand.NewSource(1)), 300_000) {
-		for i, d := range detectors {
-			pre := d.pre(&hints{s: str})
-			if !pre {
-				skipped[i]++
-			}
-			if d.re.MatchString(str) {
-				matched[i]++
+	t.Parallel()
+	strs := corpus(rand.New(rand.NewSource(1)), 300_000)
+	// Строки — кусками на всех процессорах (P-713); первая потеря — как и
+	// раньше, первая по порядку строк.
+	type tally struct {
+		matched, skipped []int
+		lost             string
+	}
+	const chunk = 1000
+	parts := make([]tally, (len(strs)+chunk-1)/chunk)
+	inParallel(len(parts), func(p int) {
+		tl := tally{matched: make([]int, len(detectors)), skipped: make([]int, len(detectors))}
+		for _, str := range strs[p*chunk : min((p+1)*chunk, len(strs))] {
+			for i, d := range detectors {
+				pre := d.pre(&hints{s: str})
 				if !pre {
-					t.Fatalf("detector %d (%s): the prefilter says no, the expression matches %q", i, d.re, str)
+					tl.skipped[i]++
+				}
+				if d.re.MatchString(str) {
+					tl.matched[i]++
+					if !pre && tl.lost == "" {
+						tl.lost = fmt.Sprintf("detector %d (%s): the prefilter says no, the expression matches %q", i, d.re, str)
+					}
 				}
 			}
+		}
+		parts[p] = tl
+	})
+	matched := make([]int, len(detectors))
+	skipped := make([]int, len(detectors))
+	for _, tl := range parts {
+		if tl.lost != "" {
+			t.Fatal(tl.lost)
+		}
+		for i := range detectors {
+			matched[i] += tl.matched[i]
+			skipped[i] += tl.skipped[i]
 		}
 	}
 	for i, d := range detectors {
