@@ -111,8 +111,8 @@
   {
    "name": "T18 список в памяти: аргументы вызовов целиком (память на каждую строку)",
    "file": "internal/view/index.go",
-   "old": "\t\te.ToolCalls = previewCalls(e.ToolCalls, previewLen)\n\t\te.respAt = at",
-   "new": "\t\te.respAt = at"
+   "old": "\t\te.ToolCalls = previewCalls(e.ToolCalls, previewLen)\n\t\te.respAt, e.respOK = at, c.intact",
+   "new": "\t\te.respAt, e.respOK = at, c.intact"
   },
   {
    "name": "T19 карточка в памяти: аргументы — обрезок списка, а не квитанция",

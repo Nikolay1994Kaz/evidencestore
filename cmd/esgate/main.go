@@ -21,6 +21,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
@@ -282,7 +283,7 @@ func loadConfig(path string) (*Config, error) {
 		if pc.Key != "" {
 			if b, err := os.ReadFile(pc.Key); err != nil {
 				errs = append(errs, fmt.Errorf("private: key: %w", err))
-			} else if p.Key = strings.TrimSpace(string(b)); p.Key == "" || strings.ContainsAny(p.Key, "\r\n") {
+			} else if p.Key = strings.TrimSpace(strings.TrimPrefix(string(b), "\uFEFF")); p.Key == "" || strings.ContainsAny(p.Key, "\r\n") {
 				errs = append(errs, fmt.Errorf("private: key %s: one line with the local model's key", pc.Key))
 			}
 		}
@@ -378,6 +379,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
 	showPub := flag.Bool("pubkey", false, "print the gateway's public key (64 hex) and exit: it goes to gateway_key of the store's source")
 	scan := flag.String("scan", "", "print what the private check of the config finds in a request body (a JSON file) and exit: 1 if it would go to the local model")
+	checkOnly := flag.Bool("check", false, "check the settings the way the gateway does when it starts, print the routes and what it would warn about, and exit: 1 if it would not start")
 	newToken := flag.Bool("new-token", false, "print a new personal token and its SHA-256 for token_sha256 in the users file, and exit")
 	flag.Parse()
 	if *showVersion {
@@ -415,10 +417,27 @@ func main() {
 		for _, f := range found {
 			fmt.Printf("%s %d\n", f.Kind, f.N)
 		}
+		if privateUnused(cfg) {
+			fmt.Fprintln(os.Stderr, "note: "+privateUnusedNote)
+		}
 		if !ok || len(found) > 0 {
 			os.Exit(1)
 		}
 		fmt.Println("nothing private")
+		return
+	}
+	if *checkOnly {
+		warnings, err := check(cfg, *path)
+		fail(err)
+		fmt.Println("ok: the gateway starts with these settings")
+		for _, r := range cfg.routes {
+			line := "route " + r.Path + " -> " + r.Upstream.String()
+			if r.Private != nil {
+				line += ", private requests -> " + r.Private.String()
+			}
+			fmt.Println(line)
+		}
+		fmt.Print(warnings)
 		return
 	}
 	if *showPub {
@@ -463,6 +482,9 @@ func main() {
 
 	g, err := llmgate.New(gateConfig(cfg, people, key), log)
 	fail(err)
+	if privateUnused(cfg) {
+		log.Warn(privateUnusedNote, "config", *path)
+	}
 	if len(cfg.CollectorSpools) == 0 {
 		log.Warn("collector_spools names no collector: the gateway rotates its receipts file and keeps the rotated files until they are deleted by hand", "rotate_mb", cfg.RotateMB)
 	}
@@ -489,6 +511,99 @@ func startMetrics(addr string, collect func() []metrics.Family) (stop func(), bo
 }
 
 // gateConfig — настройки шлюза из файла настроек, список сотрудников и ключ.
+// privateUnused — в настройках есть раздел private (что искать, слова
+// компании), а ни один маршрут не называет локальную модель: запросы никто не
+// проверяет, и все идут в облако. Шлюз раньше запускался с этим молча, а
+// -scan на тех же настройках отвечал «ушёл бы к локальной модели» (P-735).
+func privateUnused(cfg *Config) bool {
+	if cfg.private == nil {
+		return false
+	}
+	for _, r := range cfg.routes {
+		if r.Private != nil {
+			return false
+		}
+	}
+	return true
+}
+
+const privateUnusedNote = `the settings have a "private" section, but no route names a local model ("private" of a route): requests are not checked, and every one goes to the model API of its route`
+
+// receiptsWhy — чем опасен каталог квитанций, открытый всем.
+const receiptsWhy = "whoever reads it reads every request to the models and every answer, and a file changed there breaks the gateway's chain"
+
+// check — запустится ли шлюз с этими настройками: те же проверки, что при
+// запуске, в том же порядке, но без журнала, без каталогов и без порта.
+// warnings — строки, которые шлюз при запуске написал бы в журнал как
+// предупреждения. Раньше править настройки советовали с -pubkey, а он кончает
+// раньше проверок: битый список сотрудников, пропавший сертификат, имя
+// заголовка, которое шлюз не берёт, — ключ печатался, а служба не вставала,
+// и под Windows о ней было видно только «не запустилась» (P-736).
+//
+// Чего check не видит: прав учётной записи службы (его запускает
+// администратор, а читает файлы служба) и занятого порта.
+func check(cfg *Config, path string) (warnings string, err error) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	if err := winacl.CheckConfig(path); err != nil {
+		return "", err
+	}
+	key, err := gateway.LoadKey(cfg.Key)
+	if err != nil {
+		return "", err
+	}
+	// Каталог квитанций шлюз создаёт сам; проверка его не создаёт — созданный
+	// администратором, он достался бы не службе.
+	if dir := filepath.Dir(cfg.Receipts); exists(dir) {
+		if err := winacl.Check(dir, receiptsWhy); err != nil {
+			return "", err
+		}
+	}
+	if cfg.TLSKey != "" && exists(cfg.TLSKey) {
+		if err := winacl.Check(cfg.TLSKey, tlsKeyWhy); err != nil {
+			return "", err
+		}
+	}
+	if err := gateway.CheckHead(cfg.Head, cfg.Receipts); err != nil {
+		return "", err
+	}
+	if cfg.TLSCert != "" {
+		if _, err := tlsreload.Load(cfg.TLSCert, cfg.TLSKey, tlsreload.Options{
+			Check: func(*tls.Certificate) error { return winacl.Check(cfg.TLSKey, tlsKeyWhy) },
+			Log:   log,
+		}); err != nil {
+			return "", err
+		}
+	}
+	var people *users.List
+	if cfg.UsersFile != "" {
+		if people, err = users.Load(cfg.UsersFile, users.Options{
+			Service: cfg.Service,
+			Check:   func([]users.Entry) error { return winacl.CheckConfig(cfg.UsersFile) },
+			Log:     log,
+		}); err != nil {
+			return "", err
+		}
+	} else {
+		log.Warn("no users file: the sender's name is the client's word, from the "+cfg.UserHeader+" header", "config", path)
+	}
+	if _, err := llmgate.New(gateConfig(cfg, people, key), log); err != nil {
+		return "", err
+	}
+	if privateUnused(cfg) {
+		log.Warn(privateUnusedNote, "config", path)
+	}
+	if len(cfg.CollectorSpools) == 0 {
+		log.Warn("collector_spools names no collector: the gateway rotates its receipts file and keeps the rotated files until they are deleted by hand", "rotate_mb", cfg.RotateMB)
+	}
+	return buf.String(), nil
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
 func gateConfig(cfg *Config, people *users.List, key ed25519.PrivateKey) llmgate.Config {
 	return llmgate.Config{
 		Routes: cfg.routes, UserHeader: cfg.UserHeader, Users: people, TokenHeader: cfg.TokenHeader,
@@ -622,7 +737,7 @@ func prepareFiles(cfg *Config) error {
 	if err := winacl.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := winacl.Check(dir, "whoever reads it reads every request to the models and every answer, and a file changed there breaks the gateway's chain"); err != nil {
+	if err := winacl.Check(dir, receiptsWhy); err != nil {
 		return err
 	}
 	if cfg.TLSKey != "" {

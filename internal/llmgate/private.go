@@ -567,7 +567,11 @@ func (s *scanner) spans(str string) []span { return mergeSpans(s.rawSpans(str)) 
 
 // rawSpans — находки строки каждого правила, как они есть: перекрытые не
 // слиты.
-func (s *scanner) rawSpans(str string) []span {
+func (s *scanner) rawSpans(str string) []span { return s.rawSpansAt(str, 0) }
+
+// rawSpansAt — rawSpans строки, которая сама получена раскрытием depth раз
+// (private_unescape.go).
+func (s *scanner) rawSpansAt(str string, depth int) []span {
 	var out []span
 	h := hints{s: str}
 	for _, d := range detectors {
@@ -621,6 +625,15 @@ func (s *scanner) rawSpans(str string) []span {
 				if w.in(fixed) {
 					out = append(out, span{kind: w.kind, start: 0, end: len(str)})
 				}
+			}
+		}
+	}
+	// Текст в тексте: то же — в раскрытом виде строки, находки — на местах
+	// исходной (P-731).
+	if depth < maxUnescape {
+		if un, sh, ok := unescaped(str); ok {
+			for _, x := range s.rawSpansAt(un, depth+1) {
+				out = append(out, span{x.kind, origStart(sh, x.start), origEnd(sh, x.end), x.val})
 			}
 		}
 	}
