@@ -212,9 +212,9 @@ func refScan(sc *scanner, v any, counts map[string]int) {
 	case map[string]any:
 		typed, data := false, false
 		for k, x := range v {
-			sc.count(counts, k)
+			sc.count(counts, k, nil)
 			if str, ok := x.(string); ok {
-				b := sc.text(counts, str)
+				b := sc.text(counts, str, nil)
 				typed = typed || k == "type" && str == "base64"
 				data = data || k == "data" && b
 				continue
@@ -229,9 +229,9 @@ func refScan(sc *scanner, v any, counts map[string]int) {
 			refScan(sc, x, counts)
 		}
 	case string:
-		sc.text(counts, v)
+		sc.text(counts, v, nil)
 	case json.Number:
-		sc.count(counts, v.String())
+		sc.count(counts, v.String(), nil)
 	}
 }
 
@@ -511,16 +511,16 @@ func TestRedactClip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, cut := sc.redactClip(strings.Repeat("abc ", 16), false, 64); len(got) > 64 || !cut || !strings.HasPrefix(got, "[term] [term] ") {
+	if got, cut := sc.redactClip(strings.Repeat("abc ", 16), false, 64, nil); len(got) > 64 || !cut || !strings.HasPrefix(got, "[term] [term] ") {
 		t.Errorf("a text that grew: %q %v", got, cut)
 	}
-	if got, cut := sc.redactClip("ИИН "+testIIN+" "+strings.Repeat("я", 20), false, 64); got != "ИИН [iin] "+strings.Repeat("я", 20) || cut {
+	if got, cut := sc.redactClip("ИИН "+testIIN+" "+strings.Repeat("я", 20), false, 64, nil); got != "ИИН [iin] "+strings.Repeat("я", 20) || cut {
 		t.Errorf("a text that fits after the replacement: %q %v", got, cut)
 	}
-	if got, cut := sc.redactClip("привет", true, 64); got != "привет" || !cut {
+	if got, cut := sc.redactClip("привет", true, 64, nil); got != "привет" || !cut {
 		t.Errorf("a text cut before: %q %v", got, cut)
 	}
-	if got, _ := sc.redactClip(strings.Repeat("я", 40), false, 63); len(got) != 62 {
+	if got, _ := sc.redactClip(strings.Repeat("я", 40), false, 63, nil); len(got) != 62 {
 		t.Errorf("cut in the middle of a letter: %d bytes", len(got))
 	}
 }

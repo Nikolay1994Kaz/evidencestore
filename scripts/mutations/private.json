@@ -19,7 +19,7 @@
   {
    "name": "A3 что до запятой в data URL, не проверяется",
    "file": "internal/llmgate/private.go",
-   "old": "\t\ts.note(counts, FindAttachment)\n\t\ts.count(counts, head)\n",
+   "old": "\t\ts.note(counts, FindAttachment)\n\t\ts.count(counts, head, e)\n",
    "new": "\t\ts.note(counts, FindAttachment)\n\t\t_ = head\n"
   },
   {
@@ -37,32 +37,32 @@
   {
    "name": "A6 числа JSON не проверяются (P-456)",
    "file": "internal/llmgate/private.go",
-   "old": "\t\t\ts.count(counts, v.String())\n",
+   "old": "\t\t\ts.count(counts, v.String(), e)\n",
    "new": ""
   },
   {
    "name": "A7 текст в base64 не раскодируется (P-457)",
    "file": "internal/llmgate/private.go",
-   "old": "\tif t, ok := textIn(v); ok {\n\t\ts.count(counts, t)\n\t}\n\tif len(v) < blobMin {",
+   "old": "\tif t, ok := textIn(v); ok {\n\t\ts.count(counts, t, e)\n\t}\n\tif len(v) < blobMin {",
    "new": "\tif len(v) < blobMin {"
   },
   {
    "name": "A8 текст в data URL не раскодируется",
    "file": "internal/llmgate/private.go",
-   "old": "\t\tif t, ok := textIn(payload); ok {\n\t\t\ts.count(counts, t)\n\t\t}\n\t\treturn false // вложение уже в счёте",
+   "old": "\t\tif t, ok := textIn(payload); ok {\n\t\t\ts.count(counts, t, e)\n\t\t}\n\t\treturn false // вложение уже в счёте",
    "new": "\t\t_ = payload\n\t\treturn false // вложение уже в счёте"
   },
   {
    "name": "A9 длинная строка base64 проверяется правилами сама",
    "file": "internal/llmgate/private.go",
-   "old": "\tif len(v) < blobMin {\n\t\ts.count(counts, v)",
-   "new": "\tif true {\n\t\ts.count(counts, v)"
+   "old": "\tif len(v) < blobMin {\n\t\ts.count(counts, v, e)",
+   "new": "\tif true {\n\t\ts.count(counts, v, e)"
   },
   {
    "name": "A10 короткая строка из знаков base64 сама не проверяется",
    "file": "internal/llmgate/private.go",
-   "old": "\tif len(v) < blobMin {\n\t\ts.count(counts, v)",
-   "new": "\tif false {\n\t\ts.count(counts, v)"
+   "old": "\tif len(v) < blobMin {\n\t\ts.count(counts, v, e)",
+   "new": "\tif false {\n\t\ts.count(counts, v, e)"
   },
   {
    "name": "A11 начало раскодированного с разрезанной буквой — «не текст»",
@@ -103,13 +103,13 @@
   {
    "name": "A18 data URL вложением не считается",
    "file": "internal/llmgate/private.go",
-   "old": "\t\ts.note(counts, FindAttachment)\n\t\ts.count(counts, head)\n",
-   "new": "\t\ts.count(counts, head)\n"
+   "old": "\t\ts.note(counts, FindAttachment)\n\t\ts.count(counts, head, e)\n",
+   "new": "\t\ts.count(counts, head, e)\n"
   },
   {
    "name": "A19 ключи объектов не проверяются",
    "file": "internal/llmgate/private.go",
-   "old": "\t\t\t\ttop.key, top.wantKey = v, false\n\t\t\t\ts.count(counts, v)\n",
+   "old": "\t\t\t\ttop.key, top.wantKey = v, false\n\t\t\t\ts.count(counts, v, e)\n",
    "new": "\t\t\t\ttop.key, top.wantKey = v, false\n"
   },
   {
@@ -507,6 +507,72 @@
    "file": "internal/llmgate/private.go",
    "old": "\tcase connSecret, yamlSecret:\n",
    "new": "\tcase connSecret:\n"
+  },
+  {
+   "name": "A86 повтор значений запроса не заменяется вовсе (P-704)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tsp := append(s.spans(str), e.spans(str)...)\n",
+   "new": "\tsp := s.spans(str)\n\t_ = e\n"
+  },
+  {
+   "name": "A87 значения запроса не собираются",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tcounts, ok := p.sc.walk(body, e)\n",
+   "new": "\t\tcounts, ok := p.sc.walk(body, nil)\n"
+  },
+  {
+   "name": "A88 короткое значение (6–7 знаков) не ищется",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif n < echoPiece {\n\t\te.whole = append(e.whole, span{kind: kind, val: v})\n\t\treturn\n\t}\n",
+   "new": "\tif n < echoPiece {\n\t\treturn\n\t}\n"
+  },
+  {
+   "name": "A89 значение от четырёх знаков — ложные замены",
+   "file": "internal/llmgate/private.go",
+   "old": "\techoWhole = 6\n",
+   "new": "\techoWhole = 4\n"
+  },
+  {
+   "name": "A90 кусок от девяти знаков — начало пароля в оборванном ответе остаётся",
+   "file": "internal/llmgate/private.go",
+   "old": "\techoPiece = 8\n",
+   "new": "\techoPiece = 9\n"
+  },
+  {
+   "name": "A91 куски по байтам, а не по знакам",
+   "file": "internal/llmgate/private.go",
+   "old": "\tfor i := range s {\n\t\tat = append(at, i)\n\t}\n",
+   "new": "\tfor i := range len(s) {\n\t\tat = append(at, i)\n\t}\n"
+  },
+  {
+   "name": "A92 аргументы вызовов локальной модели без повторов",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\trb.ToolCalls = g.toolCalls(w.calls, ex.echo)\n",
+   "new": "\t\t\trb.ToolCalls = g.toolCalls(w.calls, nil)\n"
+  },
+  {
+   "name": "A93 текст вопроса без повторов значений из прошлых ходов",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "redactClip(text, parsed.TextCut, g.cfg.MaxText, ex.echo)",
+   "new": "redactClip(text, parsed.TextCut, g.cfg.MaxText, nil)"
+  },
+  {
+   "name": "A94 ответ локальной модели без повторов (P-704 как было)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "redactClip(rb.Answer, rb.AnswerCut, g.cfg.MaxText, ex.echo)",
+   "new": "redactClip(rb.Answer, rb.AnswerCut, g.cfg.MaxText, nil)"
+  },
+  {
+   "name": "A95 значений запроса — без предела",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif e.seen[v] || len(e.seen) >= maxEcho {\n",
+   "new": "\tif e.seen[v] {\n"
+  },
+  {
+   "name": "A96 кусков значения — без предела",
+   "file": "internal/llmgate/private.go",
+   "old": "for k := 0; k+echoPiece < len(at) && len(e.pieces) < maxEchoPieces; k++ {",
+   "new": "for k := 0; k+echoPiece < len(at); k++ {"
   }
  ]
 }

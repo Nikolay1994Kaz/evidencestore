@@ -9,7 +9,8 @@ package llmgate
 // модели (LiteLLM перед Ollama), без учётных данных клиента: вместо них ключ
 // локальной модели. Квитанция запроса называет, что нашлось (вид и число), а
 // не само значение; найденное в тексте вопроса и ответа в квитанции заменено
-// видом в скобках.
+// видом в скобках — и повтор значения, найденного где угодно в запросе, там,
+// где правило само его не узнаёт (echo, P-704).
 //
 // Проверяется всё тело, а не только новый текст: клиент шлёт весь разговор
 // каждый раз, и личное из прошлого хода едет в каждом следующем. Сверх того
@@ -555,10 +556,18 @@ func sortedKeys(m map[string]bool) []string {
 type span struct {
 	kind       string
 	start, end int
+	// val — найденное значение (у строки подключения и YAML — сам пароль);
+	// пусто у слов компании и пометок: их правило находит в любом тексте, и
+	// повтор их не ищется (echo).
+	val string
 }
 
-// spans — всё личное в строке.
-func (s *scanner) spans(str string) []span {
+// spans — всё личное в строке; находки, что перекрываются, — одна.
+func (s *scanner) spans(str string) []span { return mergeSpans(s.rawSpans(str)) }
+
+// rawSpans — находки строки каждого правила, как они есть: перекрытые не
+// слиты.
+func (s *scanner) rawSpans(str string) []span {
 	var out []span
 	h := hints{s: str}
 	for _, d := range detectors {
@@ -574,7 +583,7 @@ func (s *scanner) spans(str string) []span {
 			if d.valid != nil && !d.valid(check) {
 				continue
 			}
-			out = append(out, span{d.kind, m[0], m[1]})
+			out = append(out, span{d.kind, m[0], m[1], check})
 		}
 	}
 	if len(s.words) > 0 {
@@ -598,7 +607,7 @@ func (s *scanner) spans(str string) []span {
 				if !sameLen { // нижний регистр сдвинул байты: заменяется вся строка
 					a, b = 0, len(str)
 				}
-				out = append(out, span{w.kind, a, b})
+				out = append(out, span{kind: w.kind, start: a, end: b})
 				if !sameLen {
 					break
 				}
@@ -610,11 +619,17 @@ func (s *scanner) spans(str string) []span {
 		if fixed, ok := unMojibake(str); ok {
 			for _, w := range s.words {
 				if w.in(fixed) {
-					out = append(out, span{w.kind, 0, len(str)})
+					out = append(out, span{kind: w.kind, start: 0, end: len(str)})
 				}
 			}
 		}
 	}
+	return out
+}
+
+// mergeSpans — находки по началу; одно место, найденное двумя правилами, —
+// одна находка.
+func mergeSpans(out []span) []span {
 	// Одно место, найденное двумя правилами (sk-ant-… подходит и под sk-…),
 	// — одна находка: остаётся первое по началу, а кончается она там, где
 	// кончается последняя из перекрытых. Раньше она кончалась своим концом, и
@@ -633,12 +648,15 @@ func (s *scanner) spans(str string) []span {
 }
 
 // redact — строка, где найденное заменено видом в скобках: «[iin]».
-func (s *scanner) redact(str string) string {
-	sp := s.spans(str)
+func (s *scanner) redact(str string) string { return s.redactEcho(str, nil) }
+
+// redactEcho — как redact, и ещё заменены повторы значений e (nil — их нет).
+func (s *scanner) redactEcho(str string, e *echo) string {
+	sp := append(s.spans(str), e.spans(str)...)
 	if len(sp) == 0 {
 		return str
 	}
-	sort.Slice(sp, func(i, j int) bool { return sp[i].start < sp[j].start })
+	sort.SliceStable(sp, func(i, j int) bool { return sp[i].start < sp[j].start })
 	var b strings.Builder
 	at := 0
 	for _, x := range sp {
@@ -665,15 +683,116 @@ func (s *scanner) redact(str string) string {
 const redactMargin = 4096
 
 // redactClip — текст квитанции: найденное заменено видом, и только потом
-// текст обрезан до max байт. cut — текст и до того был не весь.
-func (s *scanner) redactClip(text string, cut bool, max int) (string, bool) {
-	text = s.redact(text)
+// текст обрезан до max байт. cut — текст и до того был не весь. e —
+// значения, найденные во всём запросе, который ушёл к локальной модели (nil —
+// не к ней): их повтор заменяется и там, где правило само его не узнаёт.
+func (s *scanner) redactClip(text string, cut bool, max int, e *echo) (string, bool) {
+	text = s.redactEcho(text, e)
 	if len(text) > max {
 		// Замена бывает и длиннее найденного («[term]» вместо слова в три
 		// буквы): текст квитанции всё равно не длиннее предела.
 		return clipUTF8(text, max), true
 	}
 	return text, cut
+}
+
+// echo — значения, найденные в запросе, который ушёл к локальной модели
+// (P-704). Её ответ может повторить значение без того, по чему правило его
+// узнаёт: пароль из строки подключения — без самой строки, значение строки
+// YAML — без «password:». В квитанции такой повтор заменяется видом, как
+// находка: целое значение от echoWhole знаков и любой его кусок от echoPiece
+// знаков — ответ обрывается посреди значения, модель берёт его часть. Так же —
+// в тексте вопроса (значение из прошлого хода разговора или из результата
+// инструмента) и в аргументах вызовов, которые просит локальная модель.
+// Слова компании и пометки сюда не идут: их правило находит в любом тексте.
+type echo struct {
+	whole  []span            // значения в echoWhole…echoPiece-1 знаков (kind и val)
+	pieces map[string]string // куски в echoPiece знаков → вид находки
+	seen   map[string]bool   // значения, уже взятые
+}
+
+const (
+	// echoWhole — значение короче не ищется: четыре знака пароля из строки
+	// подключения нашлись бы в любом номере и любом слове ответа.
+	echoWhole = 6
+	// echoPiece — кусок значения от стольких знаков — тоже повтор.
+	echoPiece = 8
+	// maxEcho, maxEchoPieces — больше значений одного запроса и кусков всех
+	// их не запоминается: их держит память, пока идёт ответ. Сверх них
+	// повтор ловят только правила.
+	maxEcho       = 1024
+	maxEchoPieces = 1 << 15
+)
+
+// add — значение v вида kind; короткое и уже взятое — мимо.
+func (e *echo) add(kind, v string) {
+	if e.seen[v] || len(e.seen) >= maxEcho {
+		return
+	}
+	n := utf8.RuneCountInString(v)
+	if n < echoWhole {
+		return
+	}
+	v = strings.Clone(v) // значение — кусок строки тела: её целиком не держать
+	if e.seen == nil {
+		e.seen = map[string]bool{}
+	}
+	e.seen[v] = true
+	if n < echoPiece {
+		e.whole = append(e.whole, span{kind: kind, val: v})
+		return
+	}
+	if e.pieces == nil {
+		e.pieces = map[string]string{}
+	}
+	at := runeStarts(v)
+	for k := 0; k+echoPiece < len(at) && len(e.pieces) < maxEchoPieces; k++ {
+		if w := v[at[k]:at[k+echoPiece]]; e.pieces[w] == "" {
+			e.pieces[w] = kind
+		}
+	}
+}
+
+// empty — значений нет: запрос ушёл к локальной модели по сеансу, сжатым или
+// без находок с ценностью.
+func (e *echo) empty() bool { return len(e.whole) == 0 && len(e.pieces) == 0 }
+
+// spans — повторы значений в str: целые значения и куски, каждый кусок
+// отдельно (перекрытые сливает замена).
+func (e *echo) spans(str string) []span {
+	if e == nil {
+		return nil
+	}
+	var out []span
+	for _, v := range e.whole {
+		for i := 0; ; {
+			j := strings.Index(str[i:], v.val)
+			if j < 0 {
+				break
+			}
+			i += j
+			out = append(out, span{kind: v.kind, start: i, end: i + len(v.val)})
+			i += len(v.val)
+		}
+	}
+	if len(e.pieces) > 0 {
+		at := runeStarts(str)
+		for k := 0; k+echoPiece < len(at); k++ {
+			if kind := e.pieces[str[at[k]:at[k+echoPiece]]]; kind != "" {
+				out = append(out, span{kind: kind, start: at[k], end: at[k+echoPiece]})
+			}
+		}
+	}
+	return out
+}
+
+// runeStarts — где в s начинается каждый знак, и последним len(s).
+func runeStarts(s string) []int {
+	at := make([]int, 0, len(s)+1)
+	for i := range s {
+		at = append(at, i)
+	}
+	return append(at, len(s))
 }
 
 // maxNesting — глубже тело не разбирается: стек открытых объектов растёт с
@@ -686,6 +805,11 @@ const maxNesting = 10000
 // scanBody — личное во всех строках и числах JSON-тела (ключи объектов тоже).
 // ok false — тело не JSON или вложено глубже maxNesting.
 func (s *scanner) scanBody(body []byte) (counts map[string]int, ok bool) {
+	return s.walk(body, nil)
+}
+
+// walk — scanBody, и найденные значения — в e (nil — не нужны).
+func (s *scanner) walk(body []byte, e *echo) (counts map[string]int, ok bool) {
 	counts = map[string]int{}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
@@ -737,10 +861,10 @@ func (s *scanner) scanBody(body []byte) (counts map[string]int, ok bool) {
 		case string:
 			if top != nil && top.object && top.wantKey {
 				top.key, top.wantKey = v, false
-				s.count(counts, v)
+				s.count(counts, v, e)
 				continue
 			}
-			b64 := s.text(counts, v)
+			b64 := s.text(counts, v, e)
 			if top != nil && top.object {
 				switch top.key {
 				case "type":
@@ -751,7 +875,7 @@ func (s *scanner) scanBody(body []byte) (counts map[string]int, ok bool) {
 			}
 		case json.Number:
 			// ИИН или номер карты числом — в аргументах инструмента.
-			s.count(counts, v.String())
+			s.count(counts, v.String(), e)
 		}
 		// Значение кончилось: объект ждёт следующий ключ.
 		if top != nil && top.object {
@@ -766,9 +890,18 @@ func (s *scanner) note(counts map[string]int, kind string) {
 	}
 }
 
-// count — находки строки в счёт.
-func (s *scanner) count(counts map[string]int, str string) {
-	for _, x := range s.spans(str) {
+// count — находки строки в счёт, их значения — в e (nil — не нужны). Значения
+// берутся у каждого правила, до слияния: у слитой находки осталось бы одно.
+func (s *scanner) count(counts map[string]int, str string, e *echo) {
+	all := s.rawSpans(str)
+	if e != nil {
+		for _, x := range all {
+			if x.val != "" {
+				e.add(x.kind, x.val)
+			}
+		}
+	}
+	for _, x := range mergeSpans(all) {
 		counts[x.kind]++
 	}
 }
@@ -792,24 +925,25 @@ const (
 // проверяется, что до запятой, и текст, если base64 кодирует текст. Строка,
 // которая только начинается с «data:», — обычный текст (вывод команды, YAML
 // с ключом data) и проверяется как текст: раньше не проверялась никакая.
-func (s *scanner) text(counts map[string]int, v string) (b64 bool) {
+// Найденные значения — в e (nil — не нужны).
+func (s *scanner) text(counts map[string]int, v string, e *echo) (b64 bool) {
 	if head, payload, ok := dataURL(v); ok {
 		s.note(counts, FindAttachment)
-		s.count(counts, head)
+		s.count(counts, head, e)
 		if t, ok := textIn(payload); ok {
-			s.count(counts, t)
+			s.count(counts, t, e)
 		}
 		return false // вложение уже в счёте
 	}
 	if len(v) < b64Min || !isBase64(v) {
-		s.count(counts, v)
+		s.count(counts, v, e)
 		return false
 	}
 	if t, ok := textIn(v); ok {
-		s.count(counts, t)
+		s.count(counts, t, e)
 	}
 	if len(v) < blobMin {
-		s.count(counts, v)
+		s.count(counts, v, e)
 	}
 	return true
 }
@@ -1388,14 +1522,16 @@ func newPrivacy(p Private) (*privacy, error) {
 	return &privacy{sc: sc, key: p.Key, sticky: &sticky{ttl: ttl, seen: map[string]time.Time{}}}, nil
 }
 
-// decide — уходит ли запрос к локальной модели; nil — нет.
-func (p *privacy) decide(body []byte, encoding, session string, now time.Time) *PrivateNote {
-	var note PrivateNote
+// decide — уходит ли запрос к локальной модели; nil — нет. e — значения,
+// найденные в теле (echo), nil — их нет.
+func (p *privacy) decide(body []byte, encoding, session string, now time.Time) (note *PrivateNote, e *echo) {
+	note = &PrivateNote{}
+	e = &echo{}
 	switch {
 	case encoding != "":
 		note.Found = []FindCount{{reasonCompressed, 1}}
 	default:
-		counts, ok := p.sc.scanBody(body)
+		counts, ok := p.sc.walk(body, e)
 		if !ok {
 			note.Found = []FindCount{{reasonUnreadable, 1}}
 		}
@@ -1403,14 +1539,17 @@ func (p *privacy) decide(body []byte, encoding, session string, now time.Time) *
 			note.Found = append(note.Found, FindCount{k, counts[k]})
 		}
 	}
+	if e.empty() {
+		e = nil
+	}
 	if len(note.Found) == 0 {
 		if !p.sticky.has(session, now) {
-			return nil
+			return nil, nil
 		}
 		note.Sticky = true
 	}
 	p.sticky.mark(session, now)
-	return &note
+	return note, e
 }
 
 func sortedCounts(m map[string]int) []string {

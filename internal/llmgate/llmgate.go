@@ -420,7 +420,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Личное — к локальной модели: решается до квитанции запроса, она
 	// называет, куда запрос ушёл и почему.
 	if g.privacy != nil && t.route.Private != nil {
-		if ex.private = g.privacy.decide(body, enc, session, ex.start); ex.private != nil {
+		if ex.private, ex.echo = g.privacy.decide(body, enc, session, ex.start); ex.private != nil {
 			upstream = t.route.Private.Host
 			text := parsed.Text
 			if parsed.TextCut {
@@ -429,7 +429,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				// обрезка — после неё (redactMargin).
 				text = parseRequest(t.ep.kind, body, g.cfg.MaxText+redactMargin).Text
 			}
-			parsed.Text, parsed.TextCut = g.privacy.sc.redactClip(text, parsed.TextCut, g.cfg.MaxText)
+			parsed.Text, parsed.TextCut = g.privacy.sc.redactClip(text, parsed.TextCut, g.cfg.MaxText, ex.echo)
 		}
 	}
 	rb := requestBody{
@@ -782,6 +782,9 @@ type exchange struct {
 	stream bool
 	// private — запрос ушёл к локальной модели, и почему; nil — в облако.
 	private *PrivateNote
+	// echo — значения, найденные в запросе, ушедшем к локальной модели: их
+	// повтор заменяется в тексте ответа и в аргументах вызовов (P-704).
+	echo *echo
 
 	status  int      // статус ответа модели; 0 — ответа не было
 	failure string   // почему ответа не было
@@ -808,10 +811,10 @@ func (ex *exchange) finish() {
 			w.close()
 			rb.Answer, rb.AnswerCut = w.text.String(), w.text.cut
 			if ex.private != nil { // ответ локальной модели мог повторить личное
-				rb.Answer, rb.AnswerCut = g.privacy.sc.redactClip(rb.Answer, rb.AnswerCut, g.cfg.MaxText)
+				rb.Answer, rb.AnswerCut = g.privacy.sc.redactClip(rb.Answer, rb.AnswerCut, g.cfg.MaxText, ex.echo)
 			}
 			rb.ToolUses = w.tools
-			rb.ToolCalls = g.toolCalls(w.calls)
+			rb.ToolCalls = g.toolCalls(w.calls, ex.echo)
 			rb.Stop = w.stop
 			rb.Usage = w.usage.report()
 			rb.Bytes = w.n
@@ -833,12 +836,14 @@ func (ex *exchange) finish() {
 // попросила выполнить, с аргументами — руководитель видит команду, а не
 // только имя инструмента. Личное в аргументах (ключи, ИИН, номер карты…)
 // заменено видом в скобках, «[secret]», и только потом аргументы обрезаны:
-// до maxToolArgs у вызова и maxToolArgsTotal у всех вместе (redactClip).
-func (g *Gateway) toolCalls(calls []*toolCall) []toolCallOut {
+// до maxToolArgs у вызова и maxToolArgsTotal у всех вместе (redactClip). e —
+// значения запроса, ушедшего к локальной модели (nil — запрос шёл в облако):
+// вызов мог повторить их и без того, по чему правило их узнаёт.
+func (g *Gateway) toolCalls(calls []*toolCall, e *echo) []toolCallOut {
 	var out []toolCallOut
 	room := maxToolArgsTotal
 	for _, c := range calls {
-		args, cut := g.args.redactClip(c.args.String(), c.args.cut, min(maxToolArgs, room))
+		args, cut := g.args.redactClip(c.args.String(), c.args.cut, min(maxToolArgs, room), e)
 		room -= len(args)
 		out = append(out, toolCallOut{Name: c.name, Args: args, ArgsCut: cut})
 	}
