@@ -103,6 +103,11 @@ func TestPrivateFinds(t *testing.T) {
 		// Токен evidencestore — и сам по себе, и в окружении агента (п. 71).
 		{"x-es-token: " + users.TokenPrefix + strings.Repeat("Ab3_-", 8) + "xyz", FindSecret},
 		{"ES_TOKEN=" + users.TokenPrefix + strings.Repeat("Ab3_-", 8) + "xyz", FindSecret},
+		// И без имени рядом — в тексте, в ссылке (P-712): имя рядом с ним
+		// ловят и правила «ИМЯ=значение» и строки YAML, и правило токена за
+		// ними не видно.
+		{"вот мой токен " + users.TokenPrefix + strings.Repeat("Ab3_-", 8) + "xyz, проверь", FindSecret},
+		{"https://gate.local/?t=" + users.TokenPrefix + strings.Repeat("Ab3_-", 8) + "xyz", FindSecret},
 		{"Документ строго КОНФИДЕНЦИАЛЬНО", FindMarker},
 		{"Коммерческая тайна ТОО", FindMarker},
 		{"Гриф: «Конфиденциально».", FindMarker},

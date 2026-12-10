@@ -309,9 +309,19 @@ func TestLiveMCPOverHTTPS(t *testing.T) {
 	if got := one("SELECT body FROM pgh.docs WHERE id = 3"); got != "doc 3" {
 		t.Fatalf("a cancelled action changed the row: %s", got)
 	}
-	outs := gw.outcomes(0)
-	if last := outs[len(outs)-1]; last["agent"] != "dana-codex" || last["outcome"] != "failed" || last["cause"] != "cancelled" ||
-		!strings.Contains(last["error"].(string), "the client closed the connection") {
+	// Квитанцию исхода сервер пишет после ответа базы на отмену (голова,
+	// строка, голова — с fsync): под нагрузкой запрос пропадает из
+	// pg_stat_activity раньше, чем исход ложится в файл (P-711).
+	var last map[string]any
+	waitFor("the outcome of the cancelled action", func() bool {
+		outs := gw.outcomes(0)
+		if len(outs) == 0 {
+			return false
+		}
+		last = outs[len(outs)-1]
+		return last["agent"] == "dana-codex"
+	})
+	if last["outcome"] != "failed" || last["cause"] != "cancelled" || !strings.Contains(fmt.Sprint(last["error"]), "the client closed the connection") {
 		t.Fatalf("the outcome of the cancelled action: %v", last)
 	}
 	t.Logf("the statement was cancelled in the database %v after the client hung up", took)
