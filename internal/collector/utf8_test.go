@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,7 +29,20 @@ func TestConfigFileSavedByWindows(t *testing.T) {
 	}
 	_, want := LoadConfig(plain)
 	_, err := LoadConfig(bom)
-	if (want == nil) != (err == nil) || (err != nil && strings.ReplaceAll(err.Error(), "bom.json", "plain.json") != want.Error()) {
+	// Чего в настройках не хватает, validate перечисляет в порядке обхода
+	// карты: строки ошибки сравниваются без порядка.
+	lines := func(err error) string {
+		if err == nil {
+			return ""
+		}
+		l := strings.Split(strings.ReplaceAll(err.Error(), "bom.json", "plain.json"), "\n")
+		for i := range l {
+			l[i] = strings.TrimSpace(l[i])
+		}
+		slices.Sort(l)
+		return strings.Join(l, "\n")
+	}
+	if want == nil || lines(err) != lines(want) || strings.Contains(lines(err), "invalid character") {
 		t.Errorf("with a BOM: %v; without it: %v", err, want)
 	}
 	_, err = LoadConfig(cp)
