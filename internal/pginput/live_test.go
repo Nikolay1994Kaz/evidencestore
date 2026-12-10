@@ -60,7 +60,9 @@ func (l logTo) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// TestLive гоняет вход на настоящем PostgreSQL (14+, wal_level = logical):
+// TestLive гоняет вход на настоящем PostgreSQL (14+, wal_level = logical,
+// max_slot_wal_keep_size = 2GB в postgresql.conf — шаг 7 ждёт этот предел в
+// тревоге; не через -c: тест меняет его через ALTER SYSTEM):
 //
 //	PGINPUT_TEST_DSN="host=/tmp/pglive/sock port=55440 dbname=live" go test ./internal/pginput/ -run Live -v
 //
@@ -508,16 +510,23 @@ func TestLive(t *testing.T) {
 	// сообщению сервера «жив» (keepalive: оно приходит, пока база видит, что
 	// посланное ещё не подтверждено). Сборщик упал — база присылает
 	// транзакцию снова, отпечаток не потерян.
+	//
+	// Граница — место в журнале сразу после правки, внутри транзакции: её
+	// коммит дальше, и подтверждённое за границей — отпечаток, которого база
+	// не пришлёт снова. Раньше границу снимали до транзакции, и тест падал,
+	// когда в журнал между ними ложилось чужое (autovacuum после шага 7, другая
+	// база кластера): сборщик между транзакциями вправе подтвердить и его
+	// (P-710).
 	s = open()
 	readAll(s, 0)
 	n0 := len(sink.bodies)
-	walBefore := one("SELECT pg_current_wal_lsn()")
-	res, err = admin.Query("BEGIN; UPDATE public.pgin_accounts SET note = 'owner again' WHERE id = 2; SELECT pg_current_xact_id()::text; COMMIT")
+	res, err = admin.Query("BEGIN; UPDATE public.pgin_accounts SET note = 'owner again' WHERE id = 2; SELECT pg_current_xact_id()::text, pg_current_wal_insert_lsn()::text; COMMIT")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var xo2 uint32
 	fmt.Sscan(*res[2].Rows[0][0], &xo2)
+	inTx := *res[2].Rows[0][1]
 	for until := time.Now().Add(2 * time.Second); time.Now().Before(until); {
 		if _, err := s.Read(); err != nil {
 			t.Fatal(err)
@@ -527,7 +536,7 @@ func TestLive(t *testing.T) {
 	if len(sink.bodies) != n0 || !s.tap.Pending() {
 		t.Fatalf("the pack went to the spool before PackWait: %d records (were %d)", len(sink.bodies), n0)
 	}
-	if one("SELECT count(*) FROM pg_replication_slots WHERE slot_name = 'pgin_slot' AND confirmed_flush_lsn > '"+walBefore+"'") != "0" {
+	if one("SELECT count(*) FROM pg_replication_slots WHERE slot_name = 'pgin_slot' AND confirmed_flush_lsn > '"+inTx+"'") != "0" {
 		t.Fatal("the database was told the position past a fingerprint that is not in the spool")
 	}
 	s.Close() // «упал»: пачка в памяти пропала

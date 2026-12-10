@@ -34,9 +34,30 @@ jobs:
       - run: |
           sudo systemctl start postgresql.service
           sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE esview LOGIN PASSWORD 'esview' CREATEROLE" -c "CREATE DATABASE esview OWNER esview"
+      # Свой кластер с логической репликацией — для живых тестов входа
+      # PostgreSQL, esmcp над ним и pgwire (PGINPUT_TEST_DSN, PGWIRE_TEST_DSN):
+      # тесты заводят роли, таблицы и слоты, роли входят без пароля. Без него
+      # живой тест выяснения исхода падал с 08.12, и никто этого не видел
+      # (P-710). Тесты с копией базы и с убийством процесса PostgreSQL здесь
+      # пропускаются: им нужен свой сервер на этой же машине. Предел журнала
+      # для слота — в postgresql.conf, а не через -c: TestLive меняет его
+      # через ALTER SYSTEM (-c перекрыл бы это) и ждёт в тревоге «of the
+      # 2.0 GB allowed».
+      - run: |
+          docker run -d --name pglive -p 127.0.0.1:55441:5432 -e POSTGRES_DB=live -e POSTGRES_HOST_AUTH_METHOD=trust \
+            postgres:17 -c wal_level=logical -c max_replication_slots=20 -c max_wal_senders=20 -c max_prepared_transactions=10
+          ready() { docker exec pglive pg_isready -q -h 127.0.0.1 -U postgres -d live; }
+          for i in $(seq 90); do ready && break; sleep 1; done
+          ready || { docker logs pglive; exit 1; }
+          docker exec pglive bash -c 'echo "max_slot_wal_keep_size = 2GB" >> "$PGDATA/postgresql.conf"'
+          docker exec pglive psql -h 127.0.0.1 -U postgres -d live -Atc "SELECT pg_reload_conf()"
+          for i in $(seq 20); do [ "$(docker exec pglive psql -h 127.0.0.1 -U postgres -d live -Atc 'SHOW max_slot_wal_keep_size')" = 2GB ] && exit 0; sleep 0.5; done
+          exit 1
       - run: go build ./... && go vet ./... && go test -race ./...
         env:
           ESVIEW_TEST_DSN: host=127.0.0.1 port=5432 user=esview password=esview dbname=esview
+          PGINPUT_TEST_DSN: host=127.0.0.1 port=55441 dbname=live
+          PGWIRE_TEST_DSN: host=127.0.0.1 port=55441 user=postgres dbname=live
       # esverify, esreceipt, шлюз и страница руководителя выпускаются и не для
       # Linux (сборщик — шагом ниже): сборка выпуска не должна впервые упасть
       # на теге (так было перед v0.6.0).

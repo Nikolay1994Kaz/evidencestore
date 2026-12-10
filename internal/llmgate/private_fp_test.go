@@ -7,8 +7,27 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
+
+// inParallel — f(i) для каждого i от 0 до n-1 на всех процессорах, порядок
+// не задан. Проверки на десяти тысячах файлов и на сотнях тысяч случайных
+// строк шли под -race минутами подряд, и пакет подходил к пределу go test в
+// 10 минут, а под нагрузкой его переходил (P-713).
+func inParallel(n int, f func(i int)) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		wg.Go(func() {
+			for i := int(next.Add(1) - 1); i < n; i = int(next.Add(1) - 1) {
+				f(i)
+			}
+		})
+	}
+	wg.Wait()
+}
 
 // Ложные срабатывания проверки личного на чужом коде: исходники Go, с
 // которыми собран тест, — десять тысяч файлов кода, тестов и их данных, где
@@ -26,6 +45,7 @@ func TestFalsePositivesOnGoSource(t *testing.T) {
 	if testing.Short() {
 		t.Skip("reads ten thousand files")
 	}
+	t.Parallel()
 	root := filepath.Join(runtime.GOROOT(), "src")
 	if _, err := os.Stat(filepath.Join(root, "strings", "strings.go")); err != nil {
 		t.Skipf("no Go sources at %s", root)
@@ -34,8 +54,7 @@ func TestFalsePositivesOnGoSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := 0
-	byKind := map[string][]string{} // вид → файлы, где он нашёлся
+	var paths []string
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -43,23 +62,39 @@ func TestFalsePositivesOnGoSource(t *testing.T) {
 		if info, err := d.Info(); err != nil || info.Size() == 0 || info.Size() > 2<<20 {
 			return nil
 		}
-		b, err := os.ReadFile(path)
-		if err != nil || strings.IndexByte(string(b), 0) >= 0 { // не текст
-			return nil
-		}
-		files++
-		seen := map[string]bool{}
-		for _, x := range sc.spans(string(b)) {
-			if !seen[x.kind] {
-				seen[x.kind] = true
-				rel, _ := filepath.Rel(root, path)
-				byKind[x.kind] = append(byKind[x.kind], filepath.ToSlash(rel))
-			}
-		}
+		paths = append(paths, path)
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	text := make([]bool, len(paths))      // файл — текст
+	found := make([][]string, len(paths)) // виды находок файла
+	inParallel(len(paths), func(i int) {
+		b, err := os.ReadFile(paths[i])
+		if err != nil || strings.IndexByte(string(b), 0) >= 0 { // не текст
+			return
+		}
+		text[i] = true
+		seen := map[string]bool{}
+		for _, x := range sc.spans(string(b)) {
+			if !seen[x.kind] {
+				seen[x.kind] = true
+				found[i] = append(found[i], x.kind)
+			}
+		}
+	})
+	files := 0
+	byKind := map[string][]string{} // вид → файлы, где он нашёлся
+	for i, path := range paths {
+		if !text[i] {
+			continue
+		}
+		files++
+		for _, k := range found[i] {
+			rel, _ := filepath.Rel(root, path)
+			byKind[k] = append(byKind[k], filepath.ToSlash(rel))
+		}
 	}
 	if files < 3000 {
 		t.Skipf("only %d files at %s: the measure proves little", files, root)

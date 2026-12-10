@@ -75,7 +75,7 @@
   {
    "name": "T12 личное в аргументах не заменяется",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\t\targs, cut := g.args.redactClip(c.args.String(), c.args.cut, min(maxToolArgs, room))",
+   "old": "\t\targs, cut := g.args.redactClip(c.args.String(), c.args.cut, min(maxToolArgs, room), e)",
    "new": "\t\targs, cut := clipUTF8(c.args.String(), min(maxToolArgs, room)), c.args.cut || c.args.String() != clipUTF8(c.args.String(), min(maxToolArgs, room))"
   },
   {
@@ -87,13 +87,13 @@
   {
    "name": "T14 нет предела аргументов одного вызова",
    "file": "internal/llmgate/llmgate.go",
-   "old": "c.args.cut, min(maxToolArgs, room))",
-   "new": "c.args.cut, room)"
+   "old": "c.args.cut, min(maxToolArgs, room), e)",
+   "new": "c.args.cut, room, e)"
   },
   {
    "name": "T15 в квитанции вызовы без аргументов (как до шага 2.1)",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\t\t\trb.ToolCalls = g.toolCalls(w.calls)",
+   "old": "\t\t\trb.ToolCalls = g.toolCalls(w.calls, ex.echo)",
    "new": "\t\t\t_ = g.toolCalls"
   },
   {

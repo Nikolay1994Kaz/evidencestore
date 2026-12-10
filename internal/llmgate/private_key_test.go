@@ -42,6 +42,7 @@ func checkKeySpans(t testing.TB, s string) {
 // Находки keySpans — те же, что у выражения до P-481: на случайных склейках
 // кусков и на строках, где BEGIN и END делят одни и те же дефисы.
 func TestPrivateKeySpansMatchTheExpression(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{
 		"", "-----BEGIN PRIVATE KEY-----", testKey, testKey + " и " + testKey, testKey[:150],
 		strings.ReplaceAll(testKey, "\n", `\n`), strings.ReplaceAll(testKey[:150], "\n", `\r\n`),
