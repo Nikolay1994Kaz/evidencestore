@@ -28,7 +28,7 @@
 
   Employees come in with the personal tokens they have for the gateway: give
   a person the server's name in their access (esgate users add ... -access
-  "llm,<Name>", in quotes: PowerShell takes a comma without them for a list).
+  "llm,<Name>").
 
   Run again without -Settings, it updates the program and keeps the settings;
   with -Settings it writes them anew from the file (-Port and -Loopback are
