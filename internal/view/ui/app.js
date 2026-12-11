@@ -129,21 +129,26 @@ function commandOf(args) {
 }
 
 // targetOf — над чем работал вызов, который не команда оболочки: файл, путь,
-// шаблон поиска, адрес (Read, Edit, Grep, WebFetch…). Обрезанные аргументы —
-// уже не JSON: тогда пусто.
+// шаблон поиска, адрес (Read, Edit, Grep, WebFetch…), запрос к базе (esmcp:
+// sql — PostgreSQL, text — 1С, reason — изменение в 1С). Обрезанные
+// аргументы — уже не JSON: тогда пусто.
 function targetOf(args) {
   try {
     const a = JSON.parse(args);
-    for (const k of ["file_path", "pattern", "path", "url", "query"]) {
+    for (const k of ["file_path", "pattern", "path", "url", "query", "sql", "text", "reason"]) {
       if (a && typeof a[k] === "string" && a[k]) return a[k];
     }
   } catch (err) { /* обрезано */ }
   return "";
 }
 
-// callOf — вызов инструмента коротко: имя и команда или то, над чем он работал.
+// callOf — вызов инструмента коротко: имя и команда или то, над чем он
+// работал. Codex зовёт инструменты программой на JavaScript (exec), правит
+// файлы заплаткой (apply_patch): это не JSON, а сам текст, и он и показан —
+// одно «exec» не говорило ничего (P-752).
 function callOf(c) {
-  const what = commandOf(c.args || "") || targetOf(c.args || "");
+  const args = c.args || "";
+  const what = commandOf(args) || targetOf(args) || (/^\s*[{[]/.test(args) ? "" : args.replace(/\s+/g, " ").trim());
   return what ? c.name + ": " + what : c.name;
 }
 
@@ -194,6 +199,9 @@ function outcome(e) {
   const err = errorOf(e);
   if (err.text) return el("span", { class: "badmark", title: err.raw, text: err.text });
   if (e.answer_unparsed && !e.answer) return el("span", { class: "tag", text: "ответ не разобран" });
+  // Оборванный ответ — клиент ушёл, шлюз остановили, связь пропала — с «✓»
+  // читался бы как дошедший; что он оборван, говорила только карточка (P-754).
+  if (!e.complete) return el("span", { class: "warnmark", text: "ответ оборван" });
   return el("span", { class: "okmark", text: "✓" });
 }
 
@@ -307,7 +315,7 @@ function row(e) {
 
 // sig — что из строки видно в списке: изменилось (ответ пришёл позже
 // запроса, строку поправили в базе) — строка рисуется заново.
-const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.model, e.text]);
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text]);
 
 function renderAll() {
   const tb = $("rows");
@@ -419,7 +427,7 @@ function tasksOf(rows) {
 // просила модель за эти шаги и чем кончилось.
 function stepsLine(t, open) {
   const names = new Map(), shell = [], rest = []; // команды оболочки — первыми: их ищут глазами
-  let errors = 0;
+  let errors = 0, cut = 0;
   for (const e of t.steps) {
     const calls = e.tool_calls && e.tool_calls.length ? e.tool_calls : (e.tool_uses || []).map((name) => ({ name }));
     for (const c of calls) {
@@ -427,6 +435,7 @@ function stepsLine(t, open) {
       if (c.args) (commandOf(c.args) ? shell : rest).push(callOf(c));
     }
     if (e.error || e.status >= 400) errors++;
+    else if (e.answered && !e.complete) cut++;
   }
   const n = t.steps.length, word = n % 10 === 1 && n % 100 !== 11 ? "шаг" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? "шага" : "шагов";
   const btn = el("button", { type: "button", class: "steps-btn", "aria-expanded": String(open), text: (open ? "▾ " : "▸ ") + (isStep(t.head) ? "ещё " : "") + n + " " + word + " агента" });
@@ -437,7 +446,20 @@ function stepsLine(t, open) {
   };
   const box = el("div", { class: "steps" }, btn);
   if (names.size) box.append(el("span", { class: "steps-tools", text: [...names].map(([k, v]) => (v > 1 ? k + " ×" + v : k)).join(", ") }));
+  // Метка слева — у первого запроса задачи. Шаг, который ушёл не туда же —
+  // агент прочитал личное, и дальше отвечала локальная модель, — под ней не
+  // виден (P-746).
+  const went = { local: 0, cloud: 0 }, why = new Set();
+  for (const e of t.steps) {
+    const r = routeOf(e);
+    if (r === routeOf(t.head) || !(r in went)) continue;
+    went[r]++;
+    for (const k of reasons(e)) why.add(kindShort(k));
+  }
+  if (went.local) box.append(el("span", { class: "badge local", text: "Локально: " + went.local + (why.size ? " · " + [...why].join(", ") : "") }));
+  if (went.cloud) box.append(el("span", { class: "badge cloud", text: "Облако: " + went.cloud }));
   if (errors) box.append(el("span", { class: "badmark", text: "ошибок: " + errors }));
+  if (cut) box.append(el("span", { class: "warnmark", text: "ответов оборвано: " + cut }));
   const cmds = shell.concat(rest);
   if (cmds.length) box.append(el("div", { class: "calls", title: cmds.join("\n"), text: "→ " + cmds.join("; ") }));
   const end = t.end !== t.head ? t.end.answer || "" : "";
