@@ -270,7 +270,9 @@ if (-not $NoCodex) {
         "requires_openai_auth = true",
         "env_http_headers = { `"x-es-token`" = `"ES_TOKEN`" }"
     )
-    WriteText $codexFile ("model_provider = `"$provider`"`n" + (Lines $left) + "`n" + $table + $tables)
+    # Таблицы серверов — перед таблицей провайдера: запуск без -Mcp, который
+    # их не трогает, пишет тогда тот же файл.
+    WriteText $codexFile ("model_provider = `"$provider`"`n" + (Lines $left) + $tables + "`n" + $table)
     [Environment]::SetEnvironmentVariable("ES_TOKEN", $Token, "Machine")
     Say "Codex: $codexFile, and ES_TOKEN in the machine's environment (for programs started from now on)"
     if ($servers.Count -gt 0) { Say "Codex: the MCP servers $(@($servers.Keys) -join ', ')" }
