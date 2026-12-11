@@ -385,7 +385,8 @@ function merge(first) {
 // текст не прячется под шагами.
 const CLIENT_NOTES = new Set(["Tool loaded."]);
 const personWrote = (e) => !!e.text && e.text.split("\n").some((l) => l.trim() !== "" && !CLIENT_NOTES.has(l.trim()));
-const isStep = (e) => (e.class && e.class !== "main") || (!personWrote(e) && !e.unparsed && e.tool_results > 0);
+const isMain = (e) => !e.class || e.class === "main";
+const isStep = (e) => !isMain(e) || (!personWrote(e) && !e.unparsed && e.tool_results > 0);
 const GAP = 15 * 60 * 1000;
 
 // folding — список свёрнут в задачи. С поиском и с отбором по маршруту —
@@ -396,7 +397,10 @@ const folding = () => !$("q").value.trim() && !state.route && !state.why;
 // tasksOf — задачи списка rows (новые первыми): голова и её шаги по порядку.
 // Шаг, чья голова не загружена (она раньше страницы) или которой нет вовсе
 // (служебный запрос до первого вопроса), сам становится головой: остальные
-// шаги собираются под ним.
+// шаги собираются под ним. end — последний запрос задачи; done — последний
+// основного класса, его ответ и есть итог: после ответа Claude Code
+// спрашивает модель ещё и о том, что человек наберёт дальше, и её «да, сделай
+// страницу» читалось как итог (P-758).
 function tasksOf(rows) {
   const tasks = [], last = new Map();
   for (let i = rows.length - 1; i >= 0; i--) {
@@ -406,6 +410,7 @@ function tasksOf(rows) {
     if (t && near && isStep(e)) {
       t.steps.push(e);
       t.end = e;
+      if (isMain(e)) t.done = e;
     } else if (t && near && isStep(t.head) && t.head.class && t.head.class !== "main") {
       // Служебные запросы клиента перед самим вопросом (заголовок разговора
       // уходит раньше него) — шаги этой же задачи. Шаг основного класса
@@ -413,9 +418,9 @@ function tasksOf(rows) {
       // это хвост прошлой задачи, чьё начало раньше загруженной страницы, и
       // под новый вопрос он не идёт (P-717).
       t.steps.unshift(t.head);
-      t.head = t.end = e;
+      t.head = t.end = t.done = e;
     } else {
-      t = { head: e, steps: [], end: e };
+      t = { head: e, steps: [], end: e, done: e };
       last.set(key, t);
       tasks.push(t);
     }
@@ -434,6 +439,10 @@ function stepsLine(t, open) {
       names.set(c.name, (names.get(c.name) || 0) + 1);
       if (c.args) (commandOf(c.args) ? shell : rest).push(callOf(c));
     }
+    // Сбой служебного запроса клиента (заголовок разговора, проверка лимита
+    // при запуске) работе человека не помешал: он виден в раскрытых шагах
+    // (P-760).
+    if (e.class === "auxiliary") continue;
     if (e.error || e.status >= 400) errors++;
     else if (e.answered && !e.complete) cut++;
   }
@@ -462,7 +471,7 @@ function stepsLine(t, open) {
   if (cut) box.append(el("span", { class: "warnmark", text: "ответов оборвано: " + cut }));
   const cmds = shell.concat(rest);
   if (cmds.length) box.append(el("div", { class: "calls", title: cmds.join("\n"), text: "→ " + cmds.join("; ") }));
-  const end = t.end !== t.head ? t.end.answer || "" : "";
+  const end = t.done !== t.head ? t.done.answer || "" : "";
   if (end && !open) box.append(withHidden(el("div", { class: "steps-end" }, el("span", { class: "steps-label", text: "Итог: " })), end));
   return box;
 }
@@ -472,7 +481,7 @@ function stepsLine(t, open) {
 // строку, и приписанное к ней ушло с ней.
 function fold() {
   const on = folding();
-  const tasks = on ? tasksOf(state.rows) : state.rows.map((e) => ({ head: e, steps: [], end: e }));
+  const tasks = on ? tasksOf(state.rows) : state.rows.map((e) => ({ head: e, steps: [], end: e, done: e }));
   state.tasks = tasks.length;
   const grown = new Map();
   for (const t of tasks) {

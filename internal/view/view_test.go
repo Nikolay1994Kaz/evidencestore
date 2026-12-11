@@ -240,6 +240,12 @@ func TestPersonText(t *testing.T) {
 		"<system-reminder>\nx\n</system-reminder>\n\nвопрос":                                               "вопрос",
 		"<environment_context>cwd</environment_context>\n<user_instructions>u</user_instructions>\nсделай": "сделай",
 		"просто вопрос": "просто вопрос",
+		// Команда, выполненная в самом Claude Code, едет со следующим вопросом (P-759).
+		"<local-command-caveat>The command below was run directly in Claude Code.</local-command-caveat>\n\n<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args></command-args>\n\n<local-command-stdout>Set model to `Opus 5.5`</local-command-stdout>\n\nСколько заказов?": "Сколько заказов?",
+		"<local-command-caveat>c</local-command-caveat>\n<command-name>/a</command-name>\n<local-command-caveat>c</local-command-caveat>\n<command-name>/b</command-name>\n<command-args>x</command-args>\n<local-command-stderr>нет такой</local-command-stderr>\nвопрос":                                                                    "вопрос",
+		"<local-command-caveat>c</local-command-caveat>\n<bash-input>git status</bash-input>\n<bash-stdout>чисто</bash-stdout><bash-stderr></bash-stderr>\nвопрос":                                                                                                                                                                            "вопрос",
+		// Навык человек набрал сам: видно, какой и с чем.
+		"<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>12</command-args>\n\nПосмотри запрос на слияние": "/review\n12\n\nПосмотри запрос на слияние",
 	} {
 		if got := personText(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)

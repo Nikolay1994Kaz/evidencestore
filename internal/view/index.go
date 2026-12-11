@@ -762,13 +762,27 @@ type responseBody struct {
 }
 
 // serviceBlock — блоки, которые клиенты кладут рядом с текстом человека:
-// напоминания Claude Code, окружение и инструкции Codex. В квитанции они
-// остаются (docs/llm-gateway.md, Limits), а руководителю нужен вопрос.
-var serviceBlock = regexp.MustCompile(`(?s)<(system-reminder|environment_context|user_instructions|permissions instructions|INSTRUCTIONS)>.*?</(system-reminder|environment_context|user_instructions|permissions instructions|INSTRUCTIONS)>`)
+// напоминания Claude Code, окружение и инструкции Codex, вывод команд,
+// выполненных в самом Claude Code. В квитанции они остаются
+// (docs/llm-gateway.md, Limits), а руководителю нужен вопрос.
+var serviceBlock = regexp.MustCompile(`(?s)<(` + serviceTags + `)>.*?</(` + serviceTags + `)>`)
+
+const serviceTags = `system-reminder|environment_context|user_instructions|permissions instructions|INSTRUCTIONS|local-command-stdout|local-command-stderr|bash-input|bash-stdout|bash-stderr|command-message`
+
+// localCommand — команда, которую Claude Code выполнил сам (/model, /clear):
+// к модели она едет вместе со следующим вопросом, с предупреждением впереди,
+// и вопросом не является (P-759). Команда без предупреждения — навык или
+// заготовка (/review): её человек и набрал, от неё убираются только метки.
+var (
+	localCommand = regexp.MustCompile(`(?s)<local-command-caveat>.*?</local-command-caveat>(\s*<command-(name|message|args)>.*?</command-(name|message|args)>)*`)
+	commandTag   = regexp.MustCompile(`</?command-(name|args)>`)
+)
 
 // personText — текст человека: запрос без служебных блоков клиента.
 func personText(prompt string) string {
-	return strings.TrimSpace(serviceBlock.ReplaceAllString(prompt, ""))
+	prompt = localCommand.ReplaceAllString(prompt, "")
+	prompt = serviceBlock.ReplaceAllString(prompt, "")
+	return strings.TrimSpace(commandTag.ReplaceAllString(prompt, ""))
 }
 
 // clip — начало строки не длиннее n байт, без половины знака на конце.
