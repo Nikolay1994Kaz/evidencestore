@@ -249,6 +249,32 @@ try {
     $again = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2)
     Check ($again.Code -eq 0 -and [IO.File]::ReadAllText($codex) -eq $toml) "setup-client.ps1 run again leaves config.toml as it was"
 
+    # 2a. -Mcp: серверы MCP офисного сервера — Claude Code и Codex, без
+    # claude mcp add руками. В config.toml уже есть сервер человека со своим
+    # входом (остаётся) и прежний сервер с токеном из ES_TOKEN (заменяется).
+    # Серверов на этих портах ещё нет: проба предупреждает, код выхода 0.
+    [IO.File]::AppendAllText($codex, "`n[mcp_servers.own]`nurl = `"https://own.example/mcp`"`nbearer_token_env_var = `"OWN_TOKEN`"`n`n[mcp_servers.old]`nurl = `"https://old.example:8444/mcp`"`nbearer_token_env_var = `"ES_TOKEN`"`n", [Text.UTF8Encoding]::new($false))
+    $r = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2, "-Mcp", "pg-shop:8444,1c-trade:8445")
+    Check ($r.Code -eq 0 -and $r.Text -match 'the MCP servers pg-shop, 1c-trade') "setup-client.ps1 -Mcp exits with 0 and names the servers"
+    $ccText = [IO.File]::ReadAllText($ccFile)
+    $cc = $ccText | ConvertFrom-Json
+    $one = $cc.managedMcpServers.'pg-shop'
+    $two = $cc.managedMcpServers.'1c-trade'
+    Check ($one.type -eq "http" -and $one.url -eq "https://localhost:8444/mcp" -and $one.headers.Authorization -eq "Bearer $ivanov" -and
+        $two.url -eq "https://localhost:8445/mcp" -and $two.headers.Authorization -eq "Bearer $ivanov") "Claude Code's managed settings provide both servers, with the token in the Authorization header"
+    Check ($cc.env.ANTHROPIC_BASE_URL -eq "https://localhost:8443/anthropic" -and $ccText -match '"allowedProviders":\s*\[\s*"customEndpoint"\s*\]') "and keep the gateway and the list of providers"
+    $toml2 = [IO.File]::ReadAllText($codex)
+    Check ($toml2 -match '(?s)\[mcp_servers\.pg-shop\]\s*url = "https://localhost:8444/mcp"\s*bearer_token_env_var = "ES_TOKEN"' -and
+        $toml2 -match '(?s)\[mcp_servers\.1c-trade\]\s*url = "https://localhost:8445/mcp"\s*bearer_token_env_var = "ES_TOKEN"') "Codex: a table for each server, with the token from ES_TOKEN"
+    Check ($toml2 -match '(?s)\[mcp_servers\.own\]\s*url = "https://own.example/mcp"\s*bearer_token_env_var = "OWN_TOKEN"' -and $toml2 -notmatch 'old\.example' -and
+        $toml2.Contains("# мой файл") -and ([regex]::Matches($toml2, '\[model_providers\.esgate\]')).Count -eq 1) "Codex: the person's own server stays, the previous server of ES_TOKEN is replaced"
+    $again = Script "pwsh" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2, "-Mcp", "pg-shop:8444,1c-trade:8445")
+    Check ($again.Code -eq 0 -and [IO.File]::ReadAllText($codex) -eq $toml2 -and [IO.File]::ReadAllText($ccFile) -eq $ccText) "setup-client.ps1 -Mcp run again under PowerShell 7 writes the same files"
+    $bad = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2, "-Mcp", "pg-shop")
+    Check ($bad.Code -ne 0 -and $bad.Text -match 'name and port' -and [IO.File]::ReadAllText($codex) -eq $toml2) "-Mcp without a port is refused, the files untouched"
+    $plain = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2)
+    Check ($plain.Code -eq 0 -and [IO.File]::ReadAllText($codex) -eq $toml2 -and -not ([IO.File]::ReadAllText($ccFile) | ConvertFrom-Json).PSObject.Properties["managedMcpServers"]) "a run without -Mcp leaves Codex's servers and takes them out of Claude Code's file"
+
     # 3. Запрос сотрудника: маршрут /openai — к модели проверки.
     $gateConf = Join-Path $data "esgate\gate.json"
     $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
@@ -377,6 +403,10 @@ try {
     Check ($mc.listen -eq "0.0.0.0:8444" -and $mc.service -eq "pg-shop" -and $mc.users_file -eq "C:/ProgramData/evidencestore/users.json" -and
         $mc.tls_key -eq "C:/ProgramData/evidencestore/tls/tls.key" -and $mc.action_row_limit -eq 500 -and $mc.dsn -like "host=127.0.0.1 port=9 *") "its settings: the office's part as given, the rest from the script"
     Check ((Fetch "https://localhost:8444/healthz").Text.Trim() -eq "ok") "the server answers over TLS with the server's certificate"
+    # Машина сотрудника: тот же сервер — параметром setup-client.ps1; проба
+    # достаёт до него по TLS.
+    $r = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $petrov, "-UserHome", $home2, "-Mcp", "pg-shop:8444")
+    Check ($r.Code -eq 0 -and $r.Text -match 'the MCP server pg-shop answers: ok') "setup-client.ps1 -Mcp reaches the installed server from the employee's machine"
     $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}'
     $accept = "application/json, text/event-stream"
     $r1 = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8444/mcp" -ContentType "application/json" -Body $init -Headers @{ Authorization = "Bearer $petrov"; Accept = $accept }
@@ -448,6 +478,7 @@ try {
     Check (@(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Thumbprint -eq $officeCA.Thumbprint }).Count -eq 0) "and the CA it added"
     $toml = [IO.File]::ReadAllText($codex)
     Check ($toml -notmatch 'esgate' -and $toml.Contains("[profiles.fast]") -and $toml.Contains("# мой файл")) "config.toml keeps everything but the provider"
+    Check ($toml -notmatch 'mcp_servers\.pg-shop' -and $toml -notmatch 'ES_TOKEN' -and $toml -match '(?s)\[mcp_servers\.own\]\s*url = "https://own.example/mcp"') "and but the MCP servers of ES_TOKEN; the person's own server stays"
 
     # 7. esmcp службой — командами docs/postgres.md («On Windows»). Базы нет:
     # сервер слушает и без неё (роль проверяется при соединении).
