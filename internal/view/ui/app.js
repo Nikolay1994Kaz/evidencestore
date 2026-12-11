@@ -40,8 +40,13 @@ const KINDS = {
   sticky: ["тот же разговор", "разговор уже у локальной модели"],
   private: ["личное", "личное"],
 };
-const kindShort = (k) => (KINDS[k] || [k])[0];
-const kindLong = (k) => (KINDS[k] || [k, k])[1];
+// own — значение словаря по ключу из квитанции: только своё. У объекта есть
+// и чужие — «constructor», «toString», — и слово из квитанции, совпавшее с
+// таким, давало функцию вместо перевода: строка действий с исходом
+// «constructor» роняла отрисовку всей вкладки (P-716).
+const own = (dict, key) => (typeof key === "string" && Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : undefined);
+const kindShort = (k) => (own(KINDS, k) || [k])[0];
+const kindLong = (k) => (own(KINDS, k) || [k, k])[1];
 const NOREAD = ["compressed", "unreadable"]; // не находки: шлюз не прочёл тело
 
 function token() { return sessionStorage.getItem("esview-token") || ""; }
@@ -181,7 +186,7 @@ const ERRORS = {
 function errorOf(e) {
   if (!e.error && !(e.status >= 400)) return { text: "", raw: "" };
   const raw = [e.error, e.status >= 400 ? "HTTP " + e.status : ""].filter(Boolean).join(", ");
-  return { text: ERRORS[e.error] || e.error || "ошибка " + e.status, raw };
+  return { text: own(ERRORS, e.error) || e.error || "ошибка " + e.status, raw };
 }
 
 function outcome(e) {
@@ -249,13 +254,23 @@ function problemRu(text) {
 
 // Отбор из фильтров страницы; base — без маршрута и причины (для сводки:
 // она показывает, из чего выбирать).
+// dayStart — начало суток даты из поля (ГГГГ-ММ-ДД) по часам смотрящего,
+// через days суток: момент для API. Время в списке показано местное, и «с
+// 10.12» значит с местной полуночи; дата как есть резалась бы по UTC, и
+// ночные строки уходили бы в чужой день (P-721).
+function dayStart(value, days) {
+  const [y, m, d] = value.split("-").map(Number);
+  const t = new Date(y, m - 1, d + days);
+  return isNaN(t) ? value : t.toISOString();
+}
+
 function params(base, before) {
   const p = new URLSearchParams();
   if (state.dept) p.set("department", state.dept);
   if (state.user) p.set("user", state.user);
   if ($("q").value.trim()) p.set("q", $("q").value.trim());
-  if ($("from").value) p.set("from", $("from").value);
-  if ($("to").value) p.set("to", $("to").value);
+  if ($("from").value) p.set("from", dayStart($("from").value, 0));
+  if ($("to").value) p.set("to", dayStart($("to").value, 1));
   if (!base && state.route) p.set("route", state.route);
   if (!base && state.why) p.set("why", state.why);
   if (before) p.set("before", before);
@@ -383,9 +398,12 @@ function tasksOf(rows) {
     if (t && near && isStep(e)) {
       t.steps.push(e);
       t.end = e;
-    } else if (t && near && isStep(t.head) && t.head.class) {
+    } else if (t && near && isStep(t.head) && t.head.class && t.head.class !== "main") {
       // Служебные запросы клиента перед самим вопросом (заголовок разговора
-      // уходит раньше него) — шаги этой же задачи.
+      // уходит раньше него) — шаги этой же задачи. Шаг основного класса
+      // (результат инструмента: Claude Code и его помечает «main») — не они:
+      // это хвост прошлой задачи, чьё начало раньше загруженной страницы, и
+      // под новый вопрос он не идёт (P-717).
       t.steps.unshift(t.head);
       t.head = t.end = e;
     } else {
@@ -789,8 +807,9 @@ const CAUSES = {
   "escaped": "SQL агента сам закрыл транзакцию сервера",
   "no-intent": "выполнено без квитанции намерения",
 };
-const outcomeOf = (e) => OUTCOMES[e.outcome] || [e.outcome || "исхода нет", "muted"];
-const causeOf = (e) => (e.cause ? CAUSES[e.cause] || e.cause : "");
+const outcomeOf = (e) => own(OUTCOMES, e.outcome) || [e.outcome || "исхода нет", "muted"];
+const causeOf = (e) => (e.cause ? own(CAUSES, e.cause) || e.cause : "");
+const opOf = (op) => own(OPS, op) || op;
 const OPS = { create: "создано", update: "изменено", mark: "помечено", delete: "удалено", post: "проведено", unpost: "распроведено" };
 
 function plural(n, one, few, many) {
@@ -799,18 +818,23 @@ function plural(n, one, few, many) {
 }
 
 // rowsOf — сколько строк затронуло действие; у остановленного и отменённого
-// — сколько оно меняло до отката.
+// — сколько оно меняло до отката. «Не изменены» — только там, где сервер
+// откатил сам: у исхода «неизвестно» (связь оборвалась на фиксации) и у
+// прочих строки могли и измениться (P-719).
 function rowsOf(e) {
   if (e.rows_unknown) return "неизвестно";
   if (!e.rows) return "";
-  return num(e.rows) + (e.outcome === "committed" || e.outcome === "pending" ? "" : " (не изменены)");
+  const n = num(e.rows);
+  if (e.outcome === "committed" || e.outcome === "pending") return n;
+  if (e.outcome === "refused" || e.outcome === "failed") return n + " (не изменены)";
+  return n + " (изменены ли — неизвестно)";
 }
 
 // changesOf — изменения 1С одной строкой: «создано 2, проведено 1».
 function changesOf(e) {
   const n = new Map();
   for (const c of e.changes || []) n.set(c.op, (n.get(c.op) || 0) + 1);
-  const parts = [...n].map(([op, k]) => (OPS[op] || op) + " " + k);
+  const parts = [...n].map(([op, k]) => opOf(op) + " " + k);
   if (e.changes_more) parts.push("и ещё " + e.changes_more);
   return parts.join(", ");
 }
@@ -820,7 +844,7 @@ function changesOf(e) {
 function undoneOf(e) {
   const u = e.undo;
   if (!u) return "";
-  const who = u.agent + (u.tool === "esundo" ? " (человек, esundo)" : "");
+  const who = u.agent + (u.tool === "esundo" ? " (человек, esundo)" : "") + (u.source !== e.source ? " · по квитанциям «" + u.source + "»" : "");
   if (u.outcome === "committed") return "↩ отменено: " + who + ", " + when(u.time);
   if (u.outcome === "pending") return "↩ откат начат: " + who + ", " + when(u.time) + " — исхода в квитанциях нет";
   return "↩ откат не прошёл (" + outcomeOf(u)[0] + "): " + who + ", " + when(u.time);
@@ -831,8 +855,8 @@ function aparams(before) {
   if (state.dept) p.set("department", state.dept);
   if (state.user) p.set("user", state.user);
   if ($("q").value.trim()) p.set("q", $("q").value.trim());
-  if ($("from").value) p.set("from", $("from").value);
-  if ($("to").value) p.set("to", $("to").value);
+  if ($("from").value) p.set("from", dayStart($("from").value, 0));
+  if ($("to").value) p.set("to", dayStart($("to").value, 1));
   if (state.acts.source) p.set("source", state.acts.source);
   if (state.acts.outcome) p.set("outcome", state.acts.outcome);
   if (before) p.set("before", before);
@@ -862,21 +886,25 @@ function actionRow(e, fresh) {
     what,
     el("td", { text: rowsOf(e) }),
     out);
-  tr.onclick = () => showAction(e.id);
+  tr.onclick = () => showAction(e.ref);
   return tr;
 }
 
 function renderActions(rows, full) {
   const a = state.acts;
   const known = a.known;
-  a.known = new Set(rows.map((e) => e.id));
+  a.known = new Set(rows.map((e) => e.ref));
   const sig = JSON.stringify(rows);
   if (!full && sig === a.sig) return;
-  a.sig = sig;
   a.rows = rows;
   const tb = $("a-rows");
   tb.textContent = "";
-  for (const e of rows) tb.append(actionRow(e, !full && known && !known.has(e.id)));
+  for (const e of rows) {
+    // Строка, которую не удалось нарисовать, не оставляет вкладку пустой.
+    try { tb.append(actionRow(e, !full && known && !known.has(e.ref))); }
+    catch (err) { tb.append(el("tr", {}, el("td", { colspan: "6", class: "problem", text: "строку действия " + e.id + " не показать: " + err.message }))); }
+  }
+  a.sig = sig;
   $("a-more").hidden = !a.more;
   const filtered = state.user || a.source || a.outcome || $("q").value.trim() || $("from").value || $("to").value || state.dept;
   $("a-empty").hidden = rows.length > 0;
@@ -937,12 +965,17 @@ async function refreshActions(full) {
     if (gen !== state.gen) return;
     if (users) { state.users = users; renderUsers(users); state.usersAt = Date.now(); }
     let rows = page.actions;
-    if (full) {
+    const fresh = new Set(rows.map((e) => e.ref));
+    if (full || a.rows.length <= PAGE || !a.rows.some((e) => fresh.has(e.ref))) {
+      // Первая страница — весь список: есть ли дальше, говорит её длина. Так
+      // и при опросе: список, открытый короче страницы, дорастал до неё, а
+      // «Показать ещё» не появлялось (P-722). И так же, когда за один опрос
+      // пришло больше страницы нового: дочитанное раньше с ней не сходится,
+      // между ними дыра — оно сбрасывается.
       a.more = rows.length === PAGE;
-    } else if (a.rows.length > PAGE) {
+    } else {
       // Дочитанное «Показать ещё» остаётся под свежей первой страницей.
-      const fresh = new Set(rows.map((e) => e.id));
-      rows = rows.concat(a.rows.filter((e) => !fresh.has(e.id)));
+      rows = rows.concat(a.rows.filter((e) => !fresh.has(e.ref)));
     }
     renderActionChips(page.status);
     renderActions(rows, full);
@@ -960,7 +993,7 @@ async function moreActions() {
   const last = a.rows[a.rows.length - 1];
   if (!last) return;
   const gen = state.gen;
-  const page = await api("/api/actions?" + aparams(last.id));
+  const page = await api("/api/actions?" + aparams(last.ref));
   if (gen !== state.gen || a.rows[a.rows.length - 1] !== last) return;
   a.more = page.actions.length === PAGE;
   renderActions(a.rows.concat(page.actions), true);
@@ -994,13 +1027,15 @@ async function showAction(id) {
   body.append(box);
   if (d.undo) {
     const b = el("button", { type: "button", class: "linklike", text: undoneOf(d) + " · открыть" });
-    b.onclick = () => showAction(d.undo.id);
+    b.onclick = () => showAction(d.undo.ref);
     body.append(el("p", {}, b));
   }
-  if (d.undoes) {
+  if (d.undoes && d.undoes_ref) {
     const b = el("button", { type: "button", class: "linklike", text: "↩ Это откат действия " + d.undoes + " · открыть" });
-    b.onclick = () => showAction(d.undoes);
+    b.onclick = () => showAction(d.undoes_ref);
     body.append(el("p", {}, b));
+  } else if (d.undoes) {
+    body.append(el("p", { class: "hint", text: "↩ Это откат действия " + d.undoes + " (его квитанций среди прочитанного нет)" }));
   }
   body.append(el("h3", { text: person ? "Причина (со слов человека)" : "Причина (со слов агента)" }), el("pre", { text: d.reason || "не названа" }));
   if (d.full) {
@@ -1009,13 +1044,13 @@ async function showAction(id) {
   if (d.tags && d.tags.length) body.append(el("h3", { text: "Ответ базы по командам" }), el("pre", { text: d.tags.join("\n") }));
   if (d.changes && d.changes.length) {
     const ul = el("ul", { class: "changes" });
-    for (const c of d.changes) ul.append(el("li", { text: (OPS[c.op] || c.op) + ": " + c.type + (c.presentation ? " — " + c.presentation : "") + (c.ref ? " (" + c.ref + ")" : "") }));
+    for (const c of d.changes) ul.append(el("li", { text: opOf(c.op) + ": " + c.type + (c.presentation ? " — " + c.presentation : "") + (c.ref ? " (" + c.ref + ")" : "") }));
     if (d.changes_more) ul.append(el("li", { text: "… и ещё " + d.changes_more }));
     body.append(el("h3", { text: "Что изменилось в 1С" }), ul);
   }
   const dl = el("dl");
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
-  kv("Где", d.source); kv("Инструмент", d.tool); kv("Исход", word + (d.outcome && OUTCOMES[d.outcome] ? " (" + d.outcome + ")" : ""));
+  kv("Где", d.source); kv("Инструмент", d.tool); kv("Исход", word + (own(OUTCOMES, d.outcome) ? " (" + d.outcome + ")" : ""));
   kv("Причина остановки", cause && cause + " (" + d.cause + ")"); kv(d.kind === "sql" || d.xid ? "Строк" : "Объектов", rowsOf(d)); kv("Транзакция", d.xid);
   kv("Пользователь 1С", d.user_1c); kv("Клиент агента", d.client); kv("Начато", when(d.time)); kv("Исход записан", d.settled ? when(d.ended) : "");
   kv("Цепочка квитанций", d.gateway); kv("Номер действия", d.id); kv("Примечание", d.note);

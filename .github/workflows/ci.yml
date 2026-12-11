@@ -53,7 +53,9 @@ jobs:
           docker exec pglive psql -h 127.0.0.1 -U postgres -d live -Atc "SELECT pg_reload_conf()"
           for i in $(seq 20); do [ "$(docker exec pglive psql -h 127.0.0.1 -U postgres -d live -Atc 'SHOW max_slot_wal_keep_size')" = 2GB ] && exit 0; sleep 0.5; done
           exit 1
-      - run: go build ./... && go vet ./... && go test -race ./...
+      # Предел go test на пакет — 20 минут вместо 10 по умолчанию: internal/llmgate под
+      # -race идёт 4–7 минут в зависимости от машины (P-713, DECISIONS п. 100).
+      - run: go build ./... && go vet ./... && go test -race -timeout 20m ./...
         env:
           ESVIEW_TEST_DSN: host=127.0.0.1 port=5432 user=esview password=esview dbname=esview
           PGINPUT_TEST_DSN: host=127.0.0.1 port=55441 dbname=live

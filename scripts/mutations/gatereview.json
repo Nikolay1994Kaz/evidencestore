@@ -1,0 +1,226 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./cmd/esgate/"
+ ],
+ "run": "^Test(Unescaped|PrivateTextInText|ToolArgsWithAFile|HeadersNamedInConnection|StrangersDoNotFill|Check)",
+ "note": "Разбор проверки личного и ядра шлюза 10.12 (DECISIONS п. 100; P-731–P-737): текст в тексте (раскрытый вид строки и перенос мест), заголовки из Connection, строки журнала о незнакомых, проверка настроек -check. На машине под рукой пакет llmgate идёт с подменой одного тестового файла (wg.Go — Go 1.25): GOFLAGS с -overlay. Строки main (предупреждение при запуске, заметка -scan) тестом не покрыты, и мутаций для них нет.",
+ "mutations": [
+  {
+   "name": "R1 раскрытый вид строки не проверяется (P-731)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif depth < maxUnescape {",
+   "new": "\tif depth < maxUnescape && false {"
+  },
+  {
+   "name": "R2 текст раскрывается два раза, а не три",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "const maxUnescape = 3",
+   "new": "const maxUnescape = 2"
+  },
+  {
+   "name": "R3 текст раскрывается четыре раза",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "const maxUnescape = 3",
+   "new": "const maxUnescape = 4"
+  },
+  {
+   "name": "R4 находка раскрытого вида кончается началом следующей записи",
+   "file": "internal/llmgate/private.go",
+   "old": "origStart(sh, x.start), origEnd(sh, x.end), x.val}",
+   "new": "origStart(sh, x.start), origStart(sh, x.end), x.val}"
+  },
+  {
+   "name": "R5 начало внутри раскрытой записи — её конец",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "\tif u < xu+ulen {\n\t\treturn xo\n\t}",
+   "new": "\tif u < xu+ulen {\n\t\treturn xo + olen\n\t}"
+  },
+  {
+   "name": "R6 начало находки — перед убранной раскраской",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "func(i int) bool { return int(sh[i].u) > u }",
+   "new": "func(i int) bool { return int(sh[i].u) >= u }"
+  },
+  {
+   "name": "R7 конец находки — за убранной раскраской",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "func(i int) bool { return int(sh[i].u) >= u }",
+   "new": "func(i int) bool { return int(sh[i].u) > u }"
+  },
+  {
+   "name": "R8 конец внутри раскрытой записи — её начало",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "\tif u < xu+ulen {\n\t\treturn xo + olen\n\t}",
+   "new": "\tif u < xu+ulen {\n\t\treturn xo\n\t}"
+  },
+  {
+   "name": "R9 запись перевода строки не раскрыта",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "\tcase 'n':\n\t\treturn \"\\n\", 2",
+   "new": "\tcase 'n':\n\t\treturn \"\", 0"
+  },
+  {
+   "name": "R10 запись табуляции не раскрыта",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "\tcase 't':\n\t\treturn \"\\t\", 2",
+   "new": "\tcase 't':\n\t\treturn \"\", 0"
+  },
+  {
+   "name": "R11 кавычка и черта с чертой не раскрыты",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "\tcase '\"', '\\'', '\\\\', '/':\n\t\treturn t[1:2], 2",
+   "new": "\tcase '\"', '\\'', '\\\\', '/':\n\t\treturn \"\", 0"
+  },
+  {
+   "name": "R12 пара \\uXXXX\\uXXXX — два знака замены",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "\t\t\t\t\t\tr, n = pair, 12\n",
+   "new": ""
+  },
+  {
+   "name": "R13 \\xHH не раскрыта",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "\t\t\treturn string([]byte{byte(v)}), 4",
+   "new": "\t\t\treturn \"\", 0"
+  },
+  {
+   "name": "R14 раскраска терминала не убрана",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "\t\tif c := csiLen(t[1:]); c > 0 {",
+   "new": "\t\tif c := csiLen(t[1:]); c > 0 && false {"
+  },
+  {
+   "name": "R15 раскраска, записанная текстом, не убрана",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "\t\tif c := csiLen(t[n:]); c > 0 {",
+   "new": "\t\tif c := csiLen(t[n:]); c > 0 && false {"
+  },
+  {
+   "name": "R16 команда терминала — с любым числом параметров",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "i < len(t) && i <= maxParams && t[i] >= 0x20",
+   "new": "i < len(t) && t[i] >= 0x20"
+  },
+  {
+   "name": "R17 \\uXXXX с ESC — знак, а не начало раскраски",
+   "file": "internal/llmgate/private_unescape.go",
+   "old": "\t\tif v == 0x1b {\n\t\t\treturn esc(6)\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "G1 заголовки из Connection шлюз читает (P-733)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tdropNamedInConnection(r.Header)\n",
+   "new": ""
+  },
+  {
+   "name": "G2 TE из Connection убран",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "strings.EqualFold(name, \"Upgrade\") || strings.EqualFold(name, \"TE\") {",
+   "new": "strings.EqualFold(name, \"Upgrade\") {"
+  },
+  {
+   "name": "G3 Upgrade из Connection убран",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "name == \"\" || strings.EqualFold(name, \"Upgrade\") || ",
+   "new": "name == \"\" || "
+  },
+  {
+   "name": "G4 читается только первая строка Connection",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tfor _, line := range h[\"Connection\"] {",
+   "new": "\tfor _, line := range h[\"Connection\"][:1] {"
+  },
+  {
+   "name": "Q1 о незнакомом — строка на каждый запрос (P-734)",
+   "file": "internal/llmgate/busy.go",
+   "old": "\tsay := q.said < quietFirst\n",
+   "new": "\tsay := true\n"
+  },
+  {
+   "name": "Q2 счёт пропущенных строк не пишется",
+   "file": "internal/llmgate/busy.go",
+   "old": "\t\tif q.silent > 0 {",
+   "new": "\t\tif q.silent > 0 && false {"
+  },
+  {
+   "name": "Q3 счёт пишется и когда пропущенных нет",
+   "file": "internal/llmgate/busy.go",
+   "old": "\t\tif q.silent > 0 {",
+   "new": "\t\tif q.silent >= 0 {"
+  },
+  {
+   "name": "Q4 минута не кончается",
+   "file": "internal/llmgate/busy.go",
+   "old": "\tif now.Sub(q.since) >= quietEvery {",
+   "new": "\tif now.Sub(q.since) >= quietEvery && false {"
+  },
+  {
+   "name": "Q5 список моделей без имени — строка на каждый",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif user := g.nameOf(r); user != \"\" {",
+   "new": "\tif user := g.nameOf(r); user != \"\" || true {"
+  },
+  {
+   "name": "Q6 пропущенные не считаются",
+   "file": "internal/llmgate/busy.go",
+   "old": "\t\tq.silent++\n",
+   "new": ""
+  },
+  {
+   "name": "C1 раздел private без маршрута — без предупреждения (P-735)",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tif r.Private != nil {\n\t\t\treturn false\n\t\t}\n\t}\n\treturn true\n}",
+   "new": "\t\tif r.Private != nil {\n\t\t\treturn false\n\t\t}\n\t}\n\treturn false\n}"
+  },
+  {
+   "name": "C2 предупреждение и при маршруте с локальной моделью",
+   "file": "cmd/esgate/main.go",
+   "old": "\tfor _, r := range cfg.routes {\n\t\tif r.Private != nil {\n\t\t\treturn false\n\t\t}\n\t}\n\treturn true\n}",
+   "new": "\treturn true\n}"
+  },
+  {
+   "name": "C3 предупреждение и без раздела private",
+   "file": "cmd/esgate/main.go",
+   "old": "\tif cfg.private == nil {\n\t\treturn false\n\t}\n\tfor _, r := range cfg.routes {",
+   "new": "\tfor _, r := range cfg.routes {"
+  },
+  {
+   "name": "C4 ключ локальной модели — с меткой BOM (P-737)",
+   "file": "cmd/esgate/main.go",
+   "old": "strings.TrimSpace(strings.TrimPrefix(string(b), \"\\uFEFF\"))",
+   "new": "strings.TrimSpace(string(b))"
+  },
+  {
+   "name": "C5 -check не читает список сотрудников (P-736)",
+   "file": "cmd/esgate/main.go",
+   "old": "\tvar people *users.List\n\tif cfg.UsersFile != \"\" {\n\t\tif people, err = users.Load(",
+   "new": "\tvar people *users.List\n\tif cfg.UsersFile != \"\" && false {\n\t\tif people, err = users.Load("
+  },
+  {
+   "name": "C6 -check не читает сертификат",
+   "file": "cmd/esgate/main.go",
+   "old": "\tif cfg.TLSCert != \"\" {\n\t\tif _, err := tlsreload.Load(",
+   "new": "\tif cfg.TLSCert != \"\" && false {\n\t\tif _, err := tlsreload.Load("
+  },
+  {
+   "name": "C7 -check не собирает шлюз",
+   "file": "cmd/esgate/main.go",
+   "old": "\tif _, err := llmgate.New(gateConfig(cfg, people, key), log); err != nil {\n\t\treturn \"\", err\n\t}\n\tif privateUnused(cfg) {",
+   "new": "\tif _, err := llmgate.New(gateConfig(cfg, people, key), log); err != nil && false {\n\t\treturn \"\", err\n\t}\n\tif privateUnused(cfg) {"
+  },
+  {
+   "name": "C8 -check не смотрит, где голова цепочки",
+   "file": "cmd/esgate/main.go",
+   "old": "\tif err := gateway.CheckHead(cfg.Head, cfg.Receipts); err != nil {\n\t\treturn \"\", err\n\t}\n\tif cfg.TLSCert != \"\" {\n\t\tif _, err := tlsreload.Load(",
+   "new": "\tif cfg.TLSCert != \"\" {\n\t\tif _, err := tlsreload.Load("
+  },
+  {
+   "name": "C9 -check молчит о шлюзе без списка сотрудников",
+   "file": "cmd/esgate/main.go",
+   "old": "\t} else {\n\t\tlog.Warn(\"no users file: the sender's name is the client's word, from the \"+cfg.UserHeader+\" header\", \"config\", path)\n\t}\n\tif _, err := llmgate.New(",
+   "new": "\t}\n\tif _, err := llmgate.New("
+  }
+ ]
+}

@@ -192,7 +192,9 @@ type Gateway struct {
 	// (metrics.go).
 	slots chan struct{}
 	busy  busyState
-	stats stats
+	// strangers — строки журнала о тех, кого шлюз не знает (busy.go).
+	strangers quietLog
+	stats     stats
 	// Идущие запросы: остановка ждёт их квитанций ответа (Wait).
 	inflight sync.WaitGroup
 }
@@ -354,6 +356,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// запроса могла не лечь до выхода.
 	g.inflight.Add(1)
 	defer g.inflight.Done()
+	dropNamedInConnection(r.Header)
 	t, status, msg := g.match(r.URL.Path, r.Method)
 	if status != 0 {
 		g.stats.add(&g.stats.refused, whyPath)
@@ -500,7 +503,11 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request, t target) {
 		refuse(w, http.StatusBadRequest, "invalid_request_error", "a model list request carries no body")
 		return
 	}
-	g.log.Info("models", "user", g.nameOf(r), "route", t.route.Path)
+	if user := g.nameOf(r); user != "" {
+		g.log.Info("models", "user", user, "route", t.route.Path)
+	} else {
+		g.strangers.info(g, "models", "user", user, "route", t.route.Path)
+	}
 	g.proxy.ServeHTTP(w, r.Clone(context.WithValue(r.Context(), targetKey{}, &t)))
 }
 
@@ -516,7 +523,7 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (user, tokenID 
 		if user = r.Header.Get(g.cfg.UserHeader); validUser(user) {
 			return user, "", true
 		}
-		g.log.Warn("a request without a sender name is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
+		g.strangers.warn(g, "a request without a sender name is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"this gateway needs the sender's name in the "+g.cfg.UserHeader+" header (1 to 128 letters, digits and . _ @ -): ask your administrator for the settings of your AI client")
 		return "", "", false
@@ -527,11 +534,11 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (user, tokenID 
 	case found && p.Allowed:
 		return p.Name, users.ID(token), true
 	case token == "":
-		g.log.Warn("a request without a personal token is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
+		g.strangers.warn(g, "a request without a personal token is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"this gateway needs your personal token in the "+g.cfg.TokenHeader+" header: ask your administrator for the settings of your AI client")
 	case !found:
-		g.log.Warn("a request with a token that is not on the users list is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
+		g.strangers.warn(g, "a request with a token that is not on the users list is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"the token in the "+g.cfg.TokenHeader+" header is not on the users list of this gateway: ask your administrator")
 	case p.Expired:
@@ -970,6 +977,26 @@ func sessionOf(h http.Header) string {
 		}
 	}
 	return ""
+}
+
+// dropNamedInConnection убирает заголовки, которые клиент назвал в Connection:
+// до API модели они не дойдут — их снимет ReverseProxy, как положено
+// посреднику. Раньше шлюз их ещё читал: запрос с «Content-Encoding: gzip» и
+// «Connection: Content-Encoding» над обычным JSON шлюз считал сжатым и не
+// разбирал, а API получало его без этого заголовка и отвечало на вопрос, —
+// в подписанной квитанции стояло «сжато, не прочитано» при прочитанном
+// (P-733). Теперь шлюз видит запрос таким, каким тот уйдёт. Upgrade и TE
+// посредник разбирает сам (смена протокола, trailers) — они остаются.
+func dropNamedInConnection(h http.Header) {
+	for _, line := range h["Connection"] {
+		for _, name := range strings.Split(line, ",") {
+			name = strings.TrimSpace(name)
+			if name == "" || strings.EqualFold(name, "Upgrade") || strings.EqualFold(name, "TE") {
+				continue
+			}
+			h.Del(name)
+		}
+	}
 }
 
 // encodingOf — чем сжато тело запроса (Content-Encoding); пусто — не сжато.

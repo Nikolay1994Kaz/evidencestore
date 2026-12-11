@@ -918,7 +918,10 @@ func (p *Plan) Apply(db DB, intent IntentFunc) (*Applied, error) {
 		if errors.Is(err, errReferenced) && errors.Is(first, errReferenced) {
 			return nil, err // обе попытки упёрлись в одно и то же: дважды не повторяем
 		}
-		return nil, fmt.Errorf("%w (in the order of the journal: %v)", err, first)
+		// out — не nil, когда связь оборвалась на COMMIT (ErrCommitUnknown):
+		// номер транзакции и число строк нужны тому, кто пишет исход
+		// «неизвестно» (P-726).
+		return out, fmt.Errorf("%w (in the order of the journal: %v)", err, first)
 	}
 	return out, nil
 }

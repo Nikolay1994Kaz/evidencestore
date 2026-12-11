@@ -35,6 +35,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/view"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
@@ -367,6 +368,9 @@ func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err
+	}
+	if data, err = utf8file.Text(data); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	var c Config
 	dec := json.NewDecoder(bytes.NewReader(data))
