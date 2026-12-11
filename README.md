@@ -107,7 +107,7 @@ Then on each host with a log, with its bundle copied there: `tar -xzf web1.tgz &
 
 - **On hosts with systemd**: [Installing on hosts](docs/install.md).
 - **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, `esreceipt` and `esverify`; for macOS `esverify` and `esreceipt`. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`. From the release after v0.8.0 the Windows set also has the MCP server `esmcp`, the installer of the office server and the script for an employee's machine ([On Windows](docs/llm-gateway.md#in-one-run)).
-- **With Go** 1.26.11 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest` for the latest release, `…@master` for what is on master. For Windows from another system: `scripts/release.sh dist` in a clone builds every program and copies the two scripts from [`deploy/windows/`](deploy/windows) next to them.
+- **With Go** 1.26.12 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest` for the latest release, `…@master` for what is on master. For Windows from another system: `scripts/release.sh dist` in a clone builds every program and copies the two scripts from [`deploy/windows/`](deploy/windows) next to them.
 
 ## Run it yourself
 

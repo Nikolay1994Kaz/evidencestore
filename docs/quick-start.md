@@ -86,7 +86,7 @@ The store on its own host and a collector on each host with a log, in Docker: [I
 
 ## More demos
 
-The demos run on Linux with bash, python3 and Go 1.26.11 or newer (the Pipelock one also needs curl, the purchase one openssl, the agent one jq, the PostgreSQL one PostgreSQL 14 or newer). With binaries from a release, `ES_BIN=/usr/local/bin` runs them without Go ([Install](../README.md#install)).
+The demos run on Linux with bash, python3 and Go 1.26.12 or newer (the Pipelock one also needs curl, the purchase one openssl, the agent one jq, the PostgreSQL one PostgreSQL 14 or newer). With binaries from a release, `ES_BIN=/usr/local/bin` runs them without Go ([Install](../README.md#install)).
 
 Each demo starts its store on its own port of 127.0.0.1 (`scripts/demo.sh` and `experiments/pg-undo/run.sh` on 18443); `PORT=` sets another when that one is taken. If the store could not start, the demo stops there and prints the store's log, `server.log`, with its error.
 
