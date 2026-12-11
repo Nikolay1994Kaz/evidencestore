@@ -357,11 +357,14 @@ if [ -n "$tab" ]; then
 		say "the manager's page shows the server as \"$tab\" ($view_conf)"
 		if [ -e "$units/esview.service" ]; then
 			say "restarting esview"
+			# Счётчик частых запусков systemd считает и запуски установщика.
+			systemctl reset-failed esview 2>/dev/null || true
 			systemctl restart esview || true
 			sleep 3
 			if [ "$(systemctl is-active esview 2>/dev/null || true)" != active ]; then
 				cat "$before" >"$view_conf"
 				rm -f "$before"
+				systemctl reset-failed esview 2>/dev/null || true
 				systemctl restart esview || true
 				die "the manager's page did not start with the server \"$tab\" in its settings: $view_conf is as it was, and the reason is in journalctl -u esview. The service $service is installed and not started"
 			fi
@@ -379,6 +382,7 @@ start=("$service")
 for s in ${stopped[@]+"${stopped[@]}"}; do [ "$s" = "$service" ] || start+=("$s"); done
 say "starting ${start[*]}"
 since=$(date '+%Y-%m-%d %H:%M:%S')
+systemctl reset-failed "${start[@]}" 2>/dev/null || true
 systemctl restart "${start[@]}" || true
 # Сервер сперва пробует базу или 1С (до четверти минуты, если та молчит) и
 # потом слушает: ждём строки об этом в его журнале или остановки службы.

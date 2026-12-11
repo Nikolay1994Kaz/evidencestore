@@ -257,6 +257,27 @@ env_http_headers = { "x-es-token" = "ES_TOKEN" }
 
 Give the client `https://gate.office.example:8443/openai` where it had `https://api.openai.com/v1`, and the person's token in `x-es-token` (without a users file, the sender's name in `x-es-user`). Most SDKs and Open WebUI connections can add a header; a client that cannot is refused with `403`.
 
+## On Linux
+
+`install-server.sh` installs the gateway and the manager's page as systemd services in one run. It is in [`deploy/linux/`](../deploy/linux) of the repository and comes with the releases after v0.8.0, next to the binaries. As root, in the folder with `esgate`, `esview` and `esreceipt` (under these names or as in a release, `esgate-linux-amd64`):
+
+```sh
+./esgate cert -name gate.office.example -name 10.0.0.5        # only for an office without a CA of its own
+./install-server.sh --tls-cert gate.crt --tls-key gate.key --manager director
+```
+
+- `--tls-cert` and `--tls-key`: the certificate of the server's name and its key, in PEM; `esgate cert` makes them, with `office-ca.crt` for the employees' machines, as [on Windows](#in-one-run). `--manager` is the first manager on the users file; the script prints their token once.
+- `--local-model http://127.0.0.1:4000`, `--local-model-key litellm.key` and `--term "Romashka LLP"` (once for each word) write the routes and the private check ([Private requests to a local model](#private-requests-to-a-local-model)): the three routes of the gateway, or those the settings already have, each with the local model's address. Plain `http` is taken for a loopback address only. Given on a later run, they change the local model's part of the settings and leave the rest.
+- `--gateway-port` (8443), `--view-port` (8096); `--force` writes the settings anew and keeps the servers `install-mcp.sh` put on the page; `--remove` deletes the services and the programs and keeps the data and the users.
+
+The programs go to `/usr/local/bin`. The services run as the users `esgate` and `esview`, which the script makes. The settings are root's: `/etc/evidencestore/esgate/gate.json` and `/etc/evidencestore/esview/view.json`, each readable by its service's group; `users.json` and `tls/`, readable by the group `evidencestore`, which holds the users of the services and nobody else. The gateway's key, its receipts and the page's view log are in `/var/lib/evidencestore`: the key is the gateway's user's alone, and the receipts folder belongs to the page's group, so the page reads the receipts and no other user does. The units give each service a read-only system and one folder to write to. The logs go to the journal: `journalctl -u esgate`.
+
+Before it starts the services, the script checks the gateway's settings as a start does (`esgate -check`), as the gateway's user, and prints the result; settings the gateway would not start with stop the script there, with the reason on the screen. Run again, it updates the programs and keeps the key, the users file and the settings. Employees are added with `esgate users add -file /etc/evidencestore/users.json …` ([Who sent it](#who-sent-it-personal-tokens)), as root.
+
+`install-mcp.sh` installs an MCP server for a database or for 1C on the same machine, one run for each ([PostgreSQL: on Linux in one run](postgres.md#on-linux-in-one-run)), and puts it on the page's tab of [actions in the databases](#what-agents-did-in-the-databases).
+
+What the scripts do not do: they open no port in a firewall; they do not install the collector that sends the receipts to the store ([To the store](#to-the-store)), so rotated receipts files stay until one is set up; they do not set up an employee's Linux machine, which is done by hand ([On the developers' machines](#on-the-developers-machines)). They need systemd, `useradd` and `python3`.
+
 ## In Docker
 
 The image `ghcr.io/nikolay1994kaz/evidencestore` holds `esgate` and `esview` from the releases after v0.8.0; an image built from the repository's `Dockerfile` holds them too. The settings, the key, the certificate and the receipts stay on the host, in a folder only its root can read:
@@ -447,7 +468,7 @@ With `actions` in its settings, the page gets a second tab, «Действия �
 - Each source has its own actions: a server cannot change the row of another server's action, whatever number its receipt names.
 - The API: `GET /api/actions?user=&department=&from=&to=&q=&source=&outcome=&before=&limit=` returns `{"status": …, "actions": […]}` (`outcome`: `committed`, `refused`, `failed`, `unknown`, `pending`), `GET /api/actions/{ref}` the action with its whole text (an error up to 64 KiB; a row of the list carries the first 2,000 bytes of the reason and of the error). An action has `id`, its number in the receipts, and `ref`, the number of its source in `actions` and the `id` (`0.3f2a…`): `ref` is what `{ref}` and `before` take, `undo.ref` and `undoes_ref` point at the undo and at the action it reverts. `from` and `to` are RFC 3339 times, which is what the page sends, the bounds of the viewer's own day, or `YYYY-MM-DD`, a day in UTC; `/api/me` says `"actions": true` when there are sources.
 
-What it does not show. Reads: a `query` leaves a receipt only when the server refused it. A change made past the server: that is the collector's alert `not-via-gateway` ([PostgreSQL](postgres.md#what-it-promises)), not a row here. A server on another machine: `esview` reads files, so the receipts have to be on its machine or on a share it can read; on Windows its account needs read access to them (`icacls <folder> /grant "NT SERVICE\esview:(OI)(CI)R"`). The list of actions is kept in memory, the latest 50,000, also when the list of requests is in Postgres. On Windows, `install-mcp.ps1` writes the server it installs to `actions`, grants the page's account the receipts folder and restarts `esview` ([PostgreSQL: on Windows](postgres.md#on-windows)); a server on another machine, or the receipts of `esundo`, are added to `view.json` by hand.
+What it does not show. Reads: a `query` leaves a receipt only when the server refused it. A change made past the server: that is the collector's alert `not-via-gateway` ([PostgreSQL](postgres.md#what-it-promises)), not a row here. A server on another machine: `esview` reads files, so the receipts have to be on its machine or on a share it can read; on Windows its account needs read access to them (`icacls <folder> /grant "NT SERVICE\esview:(OI)(CI)R"`). The list of actions is kept in memory, the latest 50,000, also when the list of requests is in Postgres. `install-mcp.sh` on Linux and `install-mcp.ps1` on Windows write the server they install to `actions`, let the page read its receipts and restart `esview` ([PostgreSQL: on Linux in one run](postgres.md#on-linux-in-one-run), [on Windows](postgres.md#on-windows)); a server on another machine, or the receipts of `esundo`, are added to `view.json` by hand.
 
 ### The list in Postgres
 

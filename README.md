@@ -76,6 +76,8 @@ On Windows, in PowerShell as administrator, in the folder with the programs:
 
 The first three run on the server: the gateway, the page and the MCP server become Windows services, and the script prints the first manager's token. The last points Claude Code and Codex on an employee's machine at the gateway with that person's token from `esgate users add`. All of it, and the same on Linux and in Docker: [A gateway in front of the model API](docs/llm-gateway.md), [PostgreSQL and an MCP server](docs/postgres.md), [1C:Enterprise](docs/1c.md).
 
+On a Linux server, as root, `./install-server.sh --tls-cert gate.crt --tls-key gate.key --manager director` and `./install-mcp.sh --name pg-shop --settings pg-shop.json` do the same with systemd services ([On Linux](docs/llm-gateway.md#on-linux)).
+
 What it does not do: it sees only the clients pointed at it, not the ChatGPT or Claude websites; a token names whoever holds it; the page shows receipts, and only the store proves that the server's own administrator did not rewrite them. The rest: [Limits](docs/llm-gateway.md#limits).
 
 **v0.8.0 does not have all of this.** The Windows installer and the script for an employee's machine, `esgate users` and `esgate cert`, departments and folded tasks on the page, the tab of database actions and `esmcp` for Windows are on master and come with the next release: [On master since v0.8.0](docs/releases/unreleased.md). Until then, build them from master ([Install](#install)).

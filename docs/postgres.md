@@ -168,6 +168,24 @@ Checked on 9 and 10 December 2026 with real models ([Testing](testing.md)). `esm
 
 With a users file, on 6 December 2026: Claude Code 2.1.282 (`--mcp-config` with `Authorization: Bearer ${ES_TOKEN}`) and Codex 0.172.0 (`bearer_token_env_var`) called `query` and `execute` with the personal token the gateway took from them, against a stand-in model that asked for the calls; the receipts of `esmcp` name the person, as the gateway's do, and the collector took both transactions whole with their intents. A person without `pg-shop` in `access` got `401`, and the bot's token from `agents` still worked.
 
+### On Linux in one run
+
+On the office server that [`install-server.sh`](llm-gateway.md#on-linux) set up, `install-mcp.sh` (next to it in [`deploy/linux/`](../deploy/linux)) installs a server in one run. As root, in the folder with `esmcp` (or `esmcp-linux-amd64`):
+
+```sh
+./install-mcp.sh --name pg-shop --settings pg-shop.json --title "Склад (PostgreSQL)"
+./install-mcp.sh --name 1c-trade --settings 1c-trade.json --port 8445 --title "1С Торговля"
+```
+
+- `--settings` is a file with what only the office knows, in UTF-8: the database (`dsn`) or 1C (`"system": "1c"` and the section `1c`), and the limits, such as `{"dsn": "host=127.0.0.1 user=esmcp_bot password=… dbname=shop sslmode=disable", "action_row_limit": 500, "actions_per_minute": 30}`. The script adds `listen` (`--port`, 8444 by default; each server its own), the certificate and the users file of the office server, `service`, `receipts` and `key`, and says which of these it replaced if the file had them. Delete the file once the server runs: it holds the password, and the script keeps its own copy, `/etc/evidencestore/esmcp/<name>/mcp.json`, readable by root and the service only.
+- `--name` is the server's name in the `access` of the users file, in the service and its user (`esmcp-<name>`) and in its folders: lowercase letters, digits, `-` and `_`, up to 26. Employees come in with the personal tokens they have for the gateway: `esgate users add … -access llm,pg-shop`.
+- `--title` is how the manager's page calls the server, the name by default. The script names the server in `actions` of the page's settings and restarts `esview`; the receipts folder, `/var/lib/evidencestore/esmcp/<name>/receipts`, belongs to the page's group. A title the page already has for another server is refused before anything is written, and a page that does not start with the new server gets its settings back.
+- `--loopback`: listen on `127.0.0.1` without TLS, for a trial with the agents on the same machine.
+- At the end the script waits until the server listens, prints the state of the service and what the server wrote to the journal at this start: a database or a 1C it could not reach is named there, and the server listens all the same. It then prints the commands that connect Claude Code and Codex.
+- Run again without `--settings`, it updates the program and keeps the settings; with `--settings` it writes them anew, keeping the port unless `--port` names another. `--remove` deletes the service and keeps the data, and the page goes on showing what the agents did. The firewall is not touched.
+
+A server on a machine of its own is set up by hand with [`configs/systemd/esmcp.service`](../configs/systemd/esmcp.service), as above.
+
 ### On Windows
 
 `esmcp` also runs on Windows, from the releases after v0.8.0 (`esmcp-windows-amd64.exe`): on the Windows server of 1C ([1C:Enterprise](1c.md)), or next to a PostgreSQL that runs on Windows. Over stdio the MCP client starts it as on Linux; on a server it runs in the network mode as a service under its own virtual account.

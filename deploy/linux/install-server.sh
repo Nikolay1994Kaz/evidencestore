@@ -389,6 +389,9 @@ if ! as_user esgate "$programs/esgate" -config "$gate_conf" -check 2>&1 | sed 's
 fi
 
 say "starting esgate, esview"
+# Счётчик частых запусков systemd считает и запуски установщика: несколько
+# запусков скрипта подряд иначе кончаются отказом «start-limit-hit».
+systemctl reset-failed esgate esview 2>/dev/null || true
 systemctl restart esgate esview || true
 sleep 3
 failed=""
