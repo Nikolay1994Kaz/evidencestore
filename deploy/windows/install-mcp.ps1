@@ -174,7 +174,7 @@ if ($Remove) {
 }
 
 if (-not (Test-Path $users -PathType Leaf) -or -not (Test-Path $esreceipt -PathType Leaf)) {
-    throw "no $users or $esreceipt: run install-server.ps1 on this machine first. This script uses its users file, its certificate and its programs"
+    throw "no $users or ${esreceipt}: run install-server.ps1 on this machine first. This script uses its users file, its certificate and its programs"
 }
 if ($Settings -and -not $Loopback -and -not (Test-Path (Join-Path $tlsDir "tls.key") -PathType Leaf)) {
     throw "no certificate in ${tlsDir}: run install-server.ps1 -TlsCert ... -TlsKey ... on this machine first"

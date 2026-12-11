@@ -95,7 +95,9 @@ foreach ($s in @($install, $client, $mcp)) {
     $errors = $null
     $null = [System.Management.Automation.Language.Parser]::ParseFile($s, [ref] $tokens, [ref] $errors)
     $odd = @($tokens | Where-Object { $_.Kind -ne "Comment" -and $_.Text -match '[^\x00-\x7f]' })
-    Check ($errors.Count -eq 0 -and $odd.Count -eq 0) "$(Split-Path -Leaf $s) parses, and has no letters outside ASCII but in comments"
+    foreach ($e in @($errors)) { Write-Host "     $($e.Extent.StartLineNumber): $($e.Message)" }
+    foreach ($t in $odd) { Write-Host "     $($t.Extent.StartLineNumber): $($t.Text)" }
+    Check (@($errors).Count -eq 0 -and $odd.Count -eq 0) "$(Split-Path -Leaf $s) parses, and has no letters outside ASCII but in comments"
 }
 
 # УЦ проверки, сертификат сервера (localhost, 127.0.0.1) и сборщика — ECDSA
