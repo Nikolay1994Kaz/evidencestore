@@ -197,9 +197,27 @@ jobs:
       - shell: pwsh
         run: scripts/windows-check.ps1 -Bin dist
 
+  # Установщик офисного сервера на Linux (deploy/linux/) на чистой машине с
+  # systemd от начала до конца: службы под своими пользователями и с
+  # ограничениями юнитов, запрос сотрудника через шлюз на странице
+  # руководителя, локальная модель параметром, сервер esmcp на вкладке
+  # действий, удаление (scripts/linux-check.py).
+  linux-install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/esmcp
+      - run: sudo python3 scripts/linux-check.py dist
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, collector-os, esgate-windows, windows-install, docker, docker-pg, vuln]
+    needs: [test, collector-os, esgate-windows, windows-install, linux-install, docker, docker-pg, vuln]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
