@@ -38,7 +38,7 @@ done
 # Установщик офисного сервера и скрипт машины сотрудника — рядом с
 # бинарниками под Windows: их суммы — в SHA256SUMS, происхождение — в
 # attestation, как у бинарников.
-cp deploy/windows/install-server.ps1 deploy/windows/setup-client.ps1 "$out/"
+cp deploy/windows/install-server.ps1 deploy/windows/install-mcp.ps1 deploy/windows/setup-client.ps1 "$out/"
 
 # Бинарник из изменённого дерева помечен +dirty (vcs.modified): релиз
 # обязан быть ровно коммитом тега. На GitHub Actions это отказ, локально —

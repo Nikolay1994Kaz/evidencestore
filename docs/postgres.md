@@ -170,7 +170,23 @@ With a users file, on 6 December 2026: Claude Code 2.1.282 (`--mcp-config` with 
 
 ### On Windows
 
-`esmcp` also runs on Windows, from the releases after v0.8.0 (`esmcp-windows-amd64.exe`): on the Windows server of 1C ([1C:Enterprise](1c.md)), or next to a PostgreSQL that runs on Windows. Over stdio the MCP client starts it as on Linux; on a server it runs in the network mode as a service under its own virtual account `NT SERVICE\esmcp`. In PowerShell as administrator, with `esmcp.exe` and `esreceipt.exe` (renamed from the release, as for the [gateway](llm-gateway.md#by-hand)) in the current folder:
+`esmcp` also runs on Windows, from the releases after v0.8.0 (`esmcp-windows-amd64.exe`): on the Windows server of 1C ([1C:Enterprise](1c.md)), or next to a PostgreSQL that runs on Windows. Over stdio the MCP client starts it as on Linux; on a server it runs in the network mode as a service under its own virtual account.
+
+On the office server that [`install-server.ps1`](llm-gateway.md#in-one-run) set up, `install-mcp.ps1` (next to it in [`deploy/windows/`](../deploy/windows)) installs a server in one run. In PowerShell as administrator, in the folder with `esmcp-windows-amd64.exe`:
+
+```powershell
+.\install-mcp.ps1 -Name pg-shop -Settings pg-shop.json -Title "Склад (PostgreSQL)"
+.\install-mcp.ps1 -Name 1c-trade -Settings 1c-trade.json -Port 8445 -Title "1С Торговля"
+```
+
+- `-Settings` is a file with what only the office knows, in UTF-8: the database (`dsn`) or 1C (`"system": "1c"` and the section `1c`), and the limits, such as `{"dsn": "host=127.0.0.1 user=esmcp_bot password=… dbname=shop sslmode=disable", "action_row_limit": 500, "actions_per_minute": 30}`. The script adds `listen` (`-Port`, 8444 by default; each server its own), the certificate and the users file of the office server, `service`, `receipts`, `key` and `log`, and says which of these it replaced if the file had them. Delete the file once the server runs: it holds the password, and the script keeps its own copy, readable by the service and the administrators only.
+- `-Name` is the server's name in the `access` of the users file, in the service (`esmcp-<Name>`, under `NT SERVICE\esmcp-<Name>`) and in its folder, `C:\ProgramData\evidencestore\esmcp\<Name>`: lowercase letters, digits, `-` and `_`. Employees come in with the personal tokens they have for the gateway: `esgate users add … -access "llm,pg-shop"`.
+- `-Title` is how the manager's page calls the server, `-Name` by default. The script names the server in `actions` of the page's settings, grants the page's account the receipts folder and restarts `esview`; a title the page already has for another server is refused before anything is written, and a page that does not start with the new server gets its settings back.
+- `-Loopback`: listen on `127.0.0.1` without TLS and without a firewall rule, for a trial with the agents on the same machine. Otherwise the port is opened for `-Allow` (`LocalSubnet` by default).
+- At the end the script waits until the server listens, prints the state of the service and what the server wrote to its log at this start: a database or a 1C it could not reach is named there, and the server listens all the same (the role is checked when a connection is made). It then prints the commands that connect Claude Code and Codex by hand; on an employee's machine `setup-client.ps1 -Mcp pg-shop:8444` does it for both ([On the developers' machines](llm-gateway.md#on-the-developers-machines)).
+- Run again without `-Settings`, it updates the program and keeps the settings; with `-Settings` it writes them anew, keeping the port unless `-Port` names another. `-Remove` deletes the service and the firewall rule and keeps the data, and the page goes on showing what the agents did.
+
+The same by hand, for a server on a machine of its own (`NT SERVICE\esmcp`). In PowerShell as administrator, with `esmcp.exe` and `esreceipt.exe` (renamed from the release, as for the [gateway](llm-gateway.md#by-hand)) in the current folder:
 
 ```powershell
 $d = "C:\ProgramData\esmcp"; $p = "C:\Program Files\esmcp"

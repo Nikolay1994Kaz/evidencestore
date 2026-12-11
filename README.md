@@ -69,11 +69,12 @@ On Windows, in PowerShell as administrator, in the folder with the programs:
 
 ```powershell
 .\esgate-windows-amd64.exe cert -name gate.office.example   # only for an office without a CA of its own
-.\install-server.ps1 -TlsCert gate.crt -TlsKey gate.key -Manager director
+.\install-server.ps1 -TlsCert gate.crt -TlsKey gate.key -Manager director   # -LocalModel http://127.0.0.1:4000 for private requests
+.\install-mcp.ps1 -Name pg-shop -Settings pg-shop.json                      # for each database or 1C base agents work in
 .\setup-client.ps1 -Gateway https://gate.office.example:8443 -Token estk_… -CaCert office-ca.crt   # on each employee's machine
 ```
 
-The first two run on the server: the gateway and the page become Windows services, and the script prints the first manager's token. The third points Claude Code and Codex on an employee's machine at the gateway with that person's token from `esgate users add`. All of it, and the same on Linux and in Docker: [A gateway in front of the model API](docs/llm-gateway.md), [PostgreSQL and an MCP server](docs/postgres.md), [1C:Enterprise](docs/1c.md).
+The first three run on the server: the gateway, the page and the MCP server become Windows services, and the script prints the first manager's token. The last points Claude Code and Codex on an employee's machine at the gateway with that person's token from `esgate users add`. All of it, and the same on Linux and in Docker: [A gateway in front of the model API](docs/llm-gateway.md), [PostgreSQL and an MCP server](docs/postgres.md), [1C:Enterprise](docs/1c.md).
 
 What it does not do: it sees only the clients pointed at it, not the ChatGPT or Claude websites; a token names whoever holds it; the page shows receipts, and only the store proves that the server's own administrator did not rewrite them. The rest: [Limits](docs/llm-gateway.md#limits).
 
