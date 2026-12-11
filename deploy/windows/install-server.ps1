@@ -93,13 +93,16 @@ function WriteJson([string] $path, $value) { WriteText $path (($value | ConvertT
 # Slash — путь с прямыми косыми: так его пишут в настройках.
 function Slash([string] $path) { return $path -replace '\\', '/' }
 
-# Program — программа name из -Bin: name.exe или имя из выпуска.
+# Program — программа name из -Bin: name.exe или имя из выпуска. Обе, и они
+# разные, — отказ: обновление, распакованное в папку прошлого, молча
+# поставило бы прошлую (P-751).
 function Program([string] $name) {
-    foreach ($f in @("$name.exe", "$name-windows-amd64.exe")) {
-        $p = Join-Path $Bin $f
-        if (Test-Path $p -PathType Leaf) { return $p }
+    $found = @("$name.exe", "$name-windows-amd64.exe" | ForEach-Object { Join-Path $Bin $_ } | Where-Object { Test-Path $_ -PathType Leaf })
+    if ($found.Count -eq 0) { return $null }
+    if ($found.Count -gt 1 -and (Get-FileHash $found[0]).Hash -ne (Get-FileHash $found[1]).Hash) {
+        throw "$name.exe and $name-windows-amd64.exe in $Bin are two different programs: keep the one to install"
     }
-    return $null
+    return $found[0]
 }
 
 # Ours — службы этой установки: esgate, esview и escollect-*, чьи программы
