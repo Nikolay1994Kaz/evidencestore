@@ -400,6 +400,7 @@ $address = if ($local) { "http://127.0.0.1:$port/mcp" } else { "https://<this se
 Write-Host ""
 Write-Host "MCP server:       $address   log: $log"
 Write-Host "An employee:      & `"$(Join-Path $Programs 'esgate.exe')`" users add -file `"$users`" -name ivanov -access `"llm,$Name`" -department Sales"
+if (-not $local) { Write-Host "Their machine:    add -Mcp ${Name}:$port to the command of setup-client.ps1 (Claude Code and Codex at once), or by hand:" }
 Write-Host "Claude Code:      claude mcp add --transport http $Name $address --header `"Authorization: Bearer <their token>`""
 Write-Host "Codex:            [mcp_servers.$Name] in config.toml: url = `"$address`", bearer_token_env_var = `"ES_TOKEN`""
 if ($tab) { Write-Host "Manager's page:   the tab of actions in the databases, the server `"$tab`"" }

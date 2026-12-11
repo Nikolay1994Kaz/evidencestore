@@ -269,7 +269,9 @@ try {
     Check ($toml2 -match '(?s)\[mcp_servers\.own\]\s*url = "https://own.example/mcp"\s*bearer_token_env_var = "OWN_TOKEN"' -and $toml2 -notmatch 'old\.example' -and
         $toml2.Contains("# мой файл") -and ([regex]::Matches($toml2, '\[model_providers\.esgate\]')).Count -eq 1) "Codex: the person's own server stays, the previous server of ES_TOKEN is replaced"
     $again = Script "pwsh" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2, "-Mcp", "pg-shop:8444,1c-trade:8445")
-    Check ($again.Code -eq 0 -and [IO.File]::ReadAllText($codex) -eq $toml2 -and [IO.File]::ReadAllText($ccFile) -eq $ccText) "setup-client.ps1 -Mcp run again under PowerShell 7 writes the same files"
+    # Отступы JSON у двух PowerShell разные: настройки Claude Code сравниваются по содержанию.
+    $ccAgain = [IO.File]::ReadAllText($ccFile) | ConvertFrom-Json | ConvertTo-Json -Depth 6 -Compress
+    Check ($again.Code -eq 0 -and [IO.File]::ReadAllText($codex) -eq $toml2 -and $ccAgain -eq ($cc | ConvertTo-Json -Depth 6 -Compress)) "setup-client.ps1 -Mcp run again under PowerShell 7 writes the same settings"
     $bad = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2, "-Mcp", "pg-shop")
     Check ($bad.Code -ne 0 -and $bad.Text -match 'name and port' -and [IO.File]::ReadAllText($codex) -eq $toml2) "-Mcp without a port is refused, the files untouched"
     $plain = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2)
