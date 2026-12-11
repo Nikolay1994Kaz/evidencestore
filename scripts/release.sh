@@ -46,7 +46,7 @@ cp deploy/linux/install-server.sh deploy/linux/install-mcp.sh "$out/"
 # обязан быть ровно коммитом тега. На GitHub Actions это отказ, локально —
 # предупреждение.
 for f in "$out"/*; do
-	case $f in *.ps1) continue ;; esac
+	case $f in *.ps1 | *.sh) continue ;; esac
 	if go version -m "$f" | grep -q 'vcs.modified=true'; then
 		echo "release.sh: $f собран из изменённого дерева (+dirty)" >&2
 		[ -z "${GITHUB_ACTIONS:-}" ] || exit 1
