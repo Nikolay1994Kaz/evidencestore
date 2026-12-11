@@ -28,7 +28,7 @@
 
   Employees come in with the personal tokens they have for the gateway: give
   a person the server's name in their access (esgate users add ... -access
-  llm,<Name>).
+  "llm,<Name>", in quotes: PowerShell takes a comma without them for a list).
 
   Run again without -Settings, it updates the program and keeps the settings;
   with -Settings it writes them anew from the file (-Port and -Loopback are
@@ -143,7 +143,7 @@ if (-not ([Security.Principal.WindowsPrincipal] $id).IsInRole([Security.Principa
     throw "run this script in PowerShell as administrator"
 }
 if ($Name -cnotmatch '^[a-z0-9][a-z0-9_-]{0,47}$') {
-    throw "-Name: the server's name, such as pg-shop: lowercase letters, digits, '-' and '_', up to 48. Employees get it in their access (esgate users add ... -access llm,pg-shop)"
+    throw "-Name: the server's name, such as pg-shop: lowercase letters, digits, '-' and '_', up to 48. Employees get it in their access (esgate users add ... -access `"llm,pg-shop`")"
 }
 
 $service = "esmcp-$Name"
@@ -399,7 +399,7 @@ if ($lines.Count -gt 0) {
 $address = if ($local) { "http://127.0.0.1:$port/mcp" } else { "https://<this server's name>:$port/mcp" }
 Write-Host ""
 Write-Host "MCP server:       $address   log: $log"
-Write-Host "An employee:      `"$(Join-Path $Programs 'esgate.exe')`" users add -file `"$users`" -name ivanov -access llm,$Name -department Sales"
+Write-Host "An employee:      & `"$(Join-Path $Programs 'esgate.exe')`" users add -file `"$users`" -name ivanov -access `"llm,$Name`" -department Sales"
 Write-Host "Claude Code:      claude mcp add --transport http $Name $address --header `"Authorization: Bearer <their token>`""
 Write-Host "Codex:            [mcp_servers.$Name] in config.toml: url = `"$address`", bearer_token_env_var = `"ES_TOKEN`""
 if ($tab) { Write-Host "Manager's page:   the tab of actions in the databases, the server `"$tab`"" }

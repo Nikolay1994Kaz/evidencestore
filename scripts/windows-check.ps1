@@ -362,6 +362,9 @@ try {
     # 5c. install-mcp.ps1: сервер esmcp службой, одной командой, под Windows
     # PowerShell 5.1. Базы нет (порт 9): сервер слушает и без неё. Сотрудник
     # с именем сервера в access входит своим токеном шлюза.
+    # Запятая без кавычек у PowerShell — список, и программа получает два
+    # аргумента: подсказки установщика пишут access в кавычках.
+    Check ((& cmd.exe /c echo llm,pg-shop | Select-Object -Last 1).Trim() -eq "llm pg-shop") "PowerShell passes llm,pg-shop without quotes to a program as two arguments"
     $petrov = (& $esgate users add -file $users -name petrov -access "llm,pg-shop" -department Sales | Select-Object -Last 1).Trim()
     Check ($LASTEXITCODE -eq 0 -and $petrov -cmatch '^estk_[A-Za-z0-9_-]{43}$') "an employee with the server in their access"
     $pgSettings = Join-Path $work "pg-shop.json"
