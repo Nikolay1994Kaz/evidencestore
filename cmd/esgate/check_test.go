@@ -57,7 +57,8 @@ func TestCheckRefusesWhatTheStartRefuses(t *testing.T) {
 		if err != nil {
 			return "", err
 		}
-		return check(cfg, path)
+		warnings, _, err := check(cfg, path)
+		return warnings, err
 	}
 	warnings, err := run(nil, nil)
 	if err != nil || warnings != "" {
@@ -95,7 +96,7 @@ func TestCheckRefusesWhatTheStartRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := check(cfg, path); err != nil {
+	if _, _, err := check(cfg, path); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "receipts")); !os.IsNotExist(err) {
@@ -126,7 +127,7 @@ func TestCheckWarnsOfAnUnusedPrivateSection(t *testing.T) {
 		if cfg.private != nil && cfg.private.Key != "sk-local" {
 			t.Errorf("%s: the key of the local model is %q", name, cfg.private.Key)
 		}
-		warnings, err := check(cfg, path)
+		warnings, _, err := check(cfg, path)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -142,7 +143,34 @@ func TestCheckWarnsOfAnUnusedPrivateSection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if warnings, err := check(cfg, path); err != nil || !strings.Contains(warnings, "no users file") || !strings.Contains(warnings, "collector_spools") {
+	if warnings, _, err := check(cfg, path); err != nil || !strings.Contains(warnings, "no users file") || !strings.Contains(warnings, "collector_spools") {
 		t.Errorf("a trial on one machine: %v, warnings %q", err, warnings)
+	}
+}
+
+// -check называет доверенные службы списка, которых пускает шлюз (DECISIONS
+// п. 103): в каком заголовке служба называет человека и с каких адресов.
+// Службу, которой в шлюз нельзя, не называет.
+func TestCheckNamesTheServicesThatVouch(t *testing.T) {
+	dir, path := checkBench(t, nil)
+	_, sumW := users.NewToken()
+	_, sumD := users.NewToken()
+	_, sumI := users.NewToken()
+	list := `{"users": [{"name": "webui", "token_sha256": "` + sumW + `", "access": ["llm", "pg-shop"], "vouches": "X-OpenWebUI-User-Email", "from": ["10.0.0.5", "10.0.1.0/24"]},` +
+		`{"name": "dbsvc", "token_sha256": "` + sumD + `", "access": ["pg-shop"], "vouches": "X-User", "from": ["10.0.0.6"]},` +
+		`{"name": "ivanov", "token_sha256": "` + sumI + `", "access": ["llm"], "email": "ivanov@office.kz"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "users.json"), []byte(list), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings, services, err := check(cfg, path)
+	if err != nil || warnings != "" {
+		t.Fatalf("%v, warnings %q", err, warnings)
+	}
+	if len(services) != 1 || services[0] != "service webui names the person by email in X-OpenWebUI-User-Email, from 10.0.0.5, 10.0.1.0/24" {
+		t.Fatalf("services: %q", services)
 	}
 }

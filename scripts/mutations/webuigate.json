@@ -1,0 +1,112 @@
+{
+  "packages": [
+    "./internal/llmgate/",
+    "./cmd/esgate/"
+  ],
+  "run": "^Test(ServiceNamesTheSender|ServiceRefusals|ServiceOwnHeaderIsDropped|PeopleOfAServiceHoldTheirOwnShare|TokenNamesTheSender|NoUsersListKeepsTheNameHeader|ExpiredTokenIsRefused|MetricsCountRequestsRefusalsAndReceipts|CheckNamesTheServicesThatVouch|StreamPassesThroughAndIsRecorded|ClientHeadersAreNotTrusted)$",
+  "note": "Этап 3 подключения Open WebUI (12.12, DECISIONS п. 103): токен доверенной службы называет человека из её заголовка (с адреса из from), via в квитанции, счёт через службу и отказов ей, X-OpenWebUI-* и свой заголовок службы не уходят к модели, номер разговора — сеанс, служебный запрос Open WebUI — класс; -check называет службы.",
+  "mutations": [
+    {
+      "name": "W1 токен службы называет её саму",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tcase found && p.Vouches != \"\":\n\t\treturn g.vouched(w, r, token, p)",
+      "new": "\tcase false:\n\t\treturn g.vouched(w, r, token, p)"
+    },
+    {
+      "name": "W2 via не в квитанции",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "Req: ex.req, TokenID: tokenID, Via: via,",
+      "new": "Req: ex.req, TokenID: tokenID,"
+    },
+    {
+      "name": "W3 запросы через службу не считаются",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tif via != \"\" {\n\t\tg.stats.add(&g.stats.vouched, via)",
+      "new": "\tif false {\n\t\tg.stats.add(&g.stats.vouched, via)"
+    },
+    {
+      "name": "W4 отказ службе не считается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tg.stats.add(&g.stats.refused, whyVouch)\n",
+      "new": ""
+    },
+    {
+      "name": "W5 отказ службе — как отказ отправителю",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tg.stats.add(&g.stats.refused, whyVouch)\n",
+      "new": "\tg.stats.add(&g.stats.refused, whySender)\n"
+    },
+    {
+      "name": "W6 отказ отправителю со списком не считается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tg.stats.add(&g.stats.refused, whySender)\n\treturn \"\", \"\", \"\", false\n}",
+      "new": "\treturn \"\", \"\", \"\", false\n}"
+    },
+    {
+      "name": "W7 отказ отправителю без списка не считается",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\t\tg.stats.add(&g.stats.refused, whySender)\n\t\tg.strangers.warn(g, \"a request without a sender name is refused\"",
+      "new": "\t\tg.strangers.warn(g, \"a request without a sender name is refused\""
+    },
+    {
+      "name": "W8 чужой адрес — не незнакомец в журнале",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tif errors.Is(err, users.ErrNotFrom) {",
+      "new": "\tif false {"
+    },
+    {
+      "name": "W9 отказ службе — без причины",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "refuse(w, http.StatusForbidden, \"permission_error\", err.Error()+\": ask your administrator\")",
+      "new": "refuse(w, http.StatusForbidden, \"permission_error\", \"ask your administrator\")"
+    },
+    {
+      "name": "W10 адрес клиента не сверяется",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "g.cfg.Users.Vouched(token, r.Header.Get(svc.Vouches), r.RemoteAddr)",
+      "new": "g.cfg.Users.Vouched(token, r.Header.Get(svc.Vouches), \"10.0.0.5\")"
+    },
+    {
+      "name": "W11 заголовки Open WebUI уходят к модели",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\t\tif strings.HasPrefix(k, webUIPrefix) {",
+      "new": "\t\tif false && strings.HasPrefix(k, webUIPrefix) {"
+    },
+    {
+      "name": "W12 свой заголовок службы уходит к модели",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "ok && p.Vouches != \"\" {\n\t\t\tout.Del(p.Vouches)",
+      "new": "ok && false {\n\t\t\tout.Del(p.Vouches)"
+    },
+    {
+      "name": "W13 номер разговора — не сеанс",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "headerCodexSessionOld, headerWebUIChat} {",
+      "new": "headerCodexSessionOld} {"
+    },
+    {
+      "name": "W14 служебный запрос Open WebUI — не класс",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\treturn token(h.Get(headerWebUITask))",
+      "new": "\treturn \"\""
+    },
+    {
+      "name": "W15 класс Open WebUI раньше класса Claude Code",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\tif c := token(h.Get(headerClass)); c != \"\" {",
+      "new": "\tif c := token(h.Get(headerWebUITask)); c != \"\" {"
+    },
+    {
+      "name": "W16 -check называет службу, которой в шлюз нельзя",
+      "file": "cmd/esgate/main.go",
+      "old": "\t\t\tif p.Vouches != \"\" && p.Allowed {",
+      "new": "\t\t\tif p.Vouches != \"\" {"
+    },
+    {
+      "name": "W17 -check пишет адрес подсетью",
+      "file": "cmd/esgate/main.go",
+      "old": "\t\tif n.IsSingleIP() {\n\t\t\tout[i] = n.Addr().String()",
+      "new": "\t\tif false {\n\t\t\tout[i] = n.Addr().String()"
+    }
+  ]
+}

@@ -92,7 +92,17 @@ const (
 	// сеанса (проверка клиентами, 01.12).
 	headerCodexSession    = "Session-Id"
 	headerCodexSessionOld = "Session_id"
+	// Open WebUI (DECISIONS п. 103): номер разговора — при
+	// ENABLE_FORWARD_USER_INFO_HEADERS; что за служебный запрос (название
+	// разговора, теги, подсказки) — свой заголовок подключения с {{TASK}}.
+	headerWebUIChat = "X-OpenWebUI-Chat-Id"
+	headerWebUITask = "X-OpenWebUI-Task"
 )
+
+// webUIPrefix — начало заголовков Open WebUI (в записи net/http): кто
+// сотрудник, номер разговора и сообщения, служебный запрос. Дальше шлюза они
+// не уходят — ни к модели, ни в облако.
+const webUIPrefix = "X-Openwebui-"
 
 const (
 	defaultMaxText     = 64 << 10
@@ -375,9 +385,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.models(w, r, t)
 		return
 	}
-	user, tokenID, ok := g.sender(w, r)
+	user, tokenID, via, ok := g.sender(w, r)
 	if !ok {
-		g.stats.add(&g.stats.refused, whySender)
 		return
 	}
 	// Место — до тела: тело до 40 МиБ ложится в память, и предел держит
@@ -436,10 +445,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rb := requestBody{
-		Req: ex.req, TokenID: tokenID, API: t.route.API, Upstream: upstream, Path: t.ep.path,
+		Req: ex.req, TokenID: tokenID, Via: via, API: t.route.API, Upstream: upstream, Path: t.ep.path,
 		Model: parsed.Model, Stream: parsed.Stream,
 		Session:  session,
-		Class:    token(r.Header.Get(headerClass)),
+		Class:    classOf(r.Header),
 		PromptID: token(r.Header.Get(headerPromptID)),
 		AgentID:  token(r.Header.Get(headerAgentID)),
 		Prompt:   parsed.Text, PromptCut: parsed.TextCut,
@@ -480,6 +489,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		to = "local"
 	}
 	g.stats.forward(t.route.Path, to)
+	if via != "" {
+		g.stats.add(&g.stats.vouched, via)
+	}
 
 	// Место правил: отказ или другой адресат — здесь, после квитанции запроса
 	// и до передачи (их исход — в квитанции ответа).
@@ -513,26 +525,31 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request, t target) {
 
 // sender — имя отправителя. Со списком сотрудников — по личному токену,
 // tokenID — его след для квитанции; без списка — из UserHeader, со слов
-// клиента. ok == false — запрос отвергнут, ответ отправлен.
+// клиента. Токен доверенной службы (Open WebUI) называет не её, а человека из
+// её заголовка (vouched); via — имя службы. ok == false — запрос отвергнут,
+// ответ отправлен, отказ сосчитан.
 //
 // Отказ — 403 и без квитанции: запрос наружу не ушёл, а писать на диск по
 // слову любого, кто дотянулся до порта, — дать ему заполнить журнал. Не 401:
 // 401 клиент примет за отказ своего входа в облако.
-func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (user, tokenID string, ok bool) {
+func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (user, tokenID, via string, ok bool) {
 	if g.cfg.Users == nil {
 		if user = r.Header.Get(g.cfg.UserHeader); validUser(user) {
-			return user, "", true
+			return user, "", "", true
 		}
+		g.stats.add(&g.stats.refused, whySender)
 		g.strangers.warn(g, "a request without a sender name is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"this gateway needs the sender's name in the "+g.cfg.UserHeader+" header (1 to 128 letters, digits and . _ @ -): ask your administrator for the settings of your AI client")
-		return "", "", false
+		return "", "", "", false
 	}
 	token := r.Header.Get(g.cfg.TokenHeader)
 	p, found := g.cfg.Users.Person(token)
 	switch {
+	case found && p.Vouches != "":
+		return g.vouched(w, r, token, p)
 	case found && p.Allowed:
-		return p.Name, users.ID(token), true
+		return p.Name, users.ID(token), "", true
 	case token == "":
 		g.strangers.warn(g, "a request without a personal token is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
@@ -549,7 +566,33 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (user, tokenID 
 		g.log.Warn("a person without access to this gateway is refused", "user", p.Name, "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error", p.Name+" may not use this gateway: ask your administrator")
 	}
-	return "", "", false
+	g.stats.add(&g.stats.refused, whySender)
+	return "", "", "", false
+}
+
+// vouched — отправитель запроса доверенной службы svc: человек, которого она
+// назвала в своём заголовке (users.Vouched: с адреса из её from, email из
+// списка, доступ и срок у обоих). tokenID — след токена службы: какой токен
+// назвал отправителя. Отказ — 403 с причиной, без квитанции. Токен службы с
+// чужого адреса — в журнал как незнакомец (strangers): держатель копии токена
+// не служба, и строка на каждый его запрос заполнила бы журнал.
+func (g *Gateway) vouched(w http.ResponseWriter, r *http.Request, token string, svc users.Entry) (user, tokenID, via string, ok bool) {
+	p, via, err := g.cfg.Users.Vouched(token, r.Header.Get(svc.Vouches), r.RemoteAddr)
+	if err == nil {
+		return p.Name, users.ID(token), via, true
+	}
+	g.stats.add(&g.stats.refused, whyVouch)
+	var named, person string
+	if ve := (*users.VouchError)(nil); errors.As(err, &ve) {
+		named, person = ve.Named, ve.Person
+	}
+	if errors.Is(err, users.ErrNotFrom) {
+		g.strangers.warn(g, "the token of a service that vouches for people came from an address not on its from list: whoever holds it is not the service", "service", svc.Name, "remote", r.RemoteAddr, "path", r.URL.Path)
+	} else {
+		g.log.Warn("a request a service vouched for is refused", "service", svc.Name, "named", named, "user", person, "why", err.Error(), "remote", r.RemoteAddr, "path", r.URL.Path)
+	}
+	refuse(w, http.StatusForbidden, "permission_error", err.Error()+": ask your administrator")
+	return "", "", "", false
 }
 
 // nameOf — имя отправителя для журнала, без отказа: список моделей шлюз
@@ -598,6 +641,7 @@ func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
 	pr.Out.Header.Del(g.cfg.UserHeader)
 	pr.Out.Header.Del(g.cfg.TokenHeader)
 	pr.Out.Header.Del("Accept-Encoding")
+	g.dropVouching(pr.In.Header, pr.Out.Header)
 	if ex, _ := pr.In.Context().Value(exchangeKey{}).(*exchange); ex != nil && ex.private != nil {
 		// К локальной модели — без учётных данных клиента (подписка,
 		// ключ облака, номер рабочего пространства): ей они ни к чему.
@@ -611,6 +655,24 @@ func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
 		return
 	}
 	pr.SetURL(t.route.Upstream)
+}
+
+// dropVouching снимает с запроса наружу заголовки Open WebUI (кто сотрудник,
+// номер разговора, служебный запрос) и заголовок, в котором доверенная служба
+// называет человека, если он у неё свой: email сотрудника дальше шлюза не
+// уходит. Снимаются у всех запросов — и с токеном человека: их заголовки
+// шлюз не читает и наружу не отдаёт.
+func (g *Gateway) dropVouching(in, out http.Header) {
+	for k := range out {
+		if strings.HasPrefix(k, webUIPrefix) {
+			out.Del(k)
+		}
+	}
+	if g.cfg.Users != nil {
+		if p, ok := g.cfg.Users.Person(in.Get(g.cfg.TokenHeader)); ok && p.Vouches != "" {
+			out.Del(p.Vouches)
+		}
+	}
 }
 
 // privateDropHeaders — учётные данные клиента, которые не уходят к локальной
@@ -887,7 +949,10 @@ type requestBody struct {
 	// TokenID — отправителя назвал его личный токен (Config.Users): начало
 	// token_sha256 токена в списке сотрудников (users.ID). Нет — имя со слов
 	// клиента (Config.UserHeader).
-	TokenID     string     `json:"token_id,omitempty"`
+	TokenID string `json:"token_id,omitempty"`
+	// Via — отправителя назвала доверенная служба (Open WebUI) с токеном
+	// TokenID: её имя в списке сотрудников.
+	Via         string     `json:"via,omitempty"`
 	API         API        `json:"api"`      // формат: anthropic, openai
 	Upstream    string     `json:"upstream"` // куда ушёл запрос: хост API
 	Path        string     `json:"path"`     // путь у API
@@ -969,14 +1034,27 @@ func newRequestID() string {
 }
 
 // sessionOf — сеанс клиента: у Claude Code — x-claude-code-session-id, у
-// Codex — session_id; пусто — клиент его не называет.
+// Codex — session_id, у Open WebUI — номер разговора; пусто — клиент его не
+// называет.
 func sessionOf(h http.Header) string {
-	for _, k := range []string{headerSession, headerCodexSession, headerCodexSessionOld} {
+	for _, k := range []string{headerSession, headerCodexSession, headerCodexSessionOld, headerWebUIChat} {
 		if s := token(h.Get(k)); s != "" {
 			return s
 		}
 	}
 	return ""
+}
+
+// classOf — класс запроса со слов клиента: у Claude Code —
+// x-claude-code-request-class (main, subagent, auxiliary…), у Open WebUI —
+// его служебный запрос (title_generation, tags_generation,
+// follow_up_generation…): страница руководителя кладёт запрос не основного
+// класса шагом под вопрос, а не вопросом сотрудника. Пусто — основной.
+func classOf(h http.Header) string {
+	if c := token(h.Get(headerClass)); c != "" {
+		return c
+	}
+	return token(h.Get(headerWebUITask))
 }
 
 // dropNamedInConnection убирает заголовки, которые клиент назвал в Connection:

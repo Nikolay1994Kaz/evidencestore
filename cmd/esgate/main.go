@@ -33,6 +33,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -427,7 +428,7 @@ func main() {
 		return
 	}
 	if *checkOnly {
-		warnings, err := check(cfg, *path)
+		warnings, services, err := check(cfg, *path)
 		fail(err)
 		fmt.Println("ok: the gateway starts with these settings")
 		for _, r := range cfg.routes {
@@ -435,6 +436,9 @@ func main() {
 			if r.Private != nil {
 				line += ", private requests -> " + r.Private.String()
 			}
+			fmt.Println(line)
+		}
+		for _, line := range services {
 			fmt.Println(line)
 		}
 		fmt.Print(warnings)
@@ -529,6 +533,19 @@ func privateUnused(cfg *Config) bool {
 
 const privateUnusedNote = `the settings have a "private" section, but no route names a local model ("private" of a route): requests are not checked, and every one goes to the model API of its route`
 
+// fromText — адреса службы (from) строкой: «10.0.0.5, 10.0.1.0/24».
+func fromText(from []netip.Prefix) string {
+	out := make([]string, len(from))
+	for i, n := range from {
+		if n.IsSingleIP() {
+			out[i] = n.Addr().String()
+		} else {
+			out[i] = n.String()
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
 // receiptsWhy — чем опасен каталог квитанций, открытый всем.
 const receiptsWhy = "whoever reads it reads every request to the models and every answer, and a file changed there breaks the gateway's chain"
 
@@ -540,39 +557,42 @@ const receiptsWhy = "whoever reads it reads every request to the models and ever
 // заголовка, которое шлюз не берёт, — ключ печатался, а служба не вставала,
 // и под Windows о ней было видно только «не запустилась» (P-736).
 //
+// services — доверенные службы списка, которых пускает шлюз (Open WebUI): в
+// каком заголовке каждая называет человека и с каких адресов.
+//
 // Чего check не видит: прав учётной записи службы (его запускает
 // администратор, а читает файлы служба) и занятого порта.
-func check(cfg *Config, path string) (warnings string, err error) {
+func check(cfg *Config, path string) (warnings string, services []string, err error) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	if err := winacl.CheckConfig(path); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	key, err := gateway.LoadKey(cfg.Key)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	// Каталог квитанций шлюз создаёт сам; проверка его не создаёт — созданный
 	// администратором, он достался бы не службе.
 	if dir := filepath.Dir(cfg.Receipts); exists(dir) {
 		if err := winacl.Check(dir, receiptsWhy); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	if cfg.TLSKey != "" && exists(cfg.TLSKey) {
 		if err := winacl.Check(cfg.TLSKey, tlsKeyWhy); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	if err := gateway.CheckHead(cfg.Head, cfg.Receipts); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if cfg.TLSCert != "" {
 		if _, err := tlsreload.Load(cfg.TLSCert, cfg.TLSKey, tlsreload.Options{
 			Check: func(*tls.Certificate) error { return winacl.Check(cfg.TLSKey, tlsKeyWhy) },
 			Log:   log,
 		}); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	var people *users.List
@@ -582,13 +602,20 @@ func check(cfg *Config, path string) (warnings string, err error) {
 			Check:   func([]users.Entry) error { return winacl.CheckConfig(cfg.UsersFile) },
 			Log:     log,
 		}); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	} else {
 		log.Warn("no users file: the sender's name is the client's word, from the "+cfg.UserHeader+" header", "config", path)
 	}
 	if _, err := llmgate.New(gateConfig(cfg, people, key), log); err != nil {
-		return "", err
+		return "", nil, err
+	}
+	if people != nil {
+		for _, p := range people.People() {
+			if p.Vouches != "" && p.Allowed {
+				services = append(services, "service "+p.Name+" names the person by email in "+p.Vouches+", from "+fromText(p.From))
+			}
+		}
 	}
 	if privateUnused(cfg) {
 		log.Warn(privateUnusedNote, "config", path)
@@ -596,7 +623,7 @@ func check(cfg *Config, path string) (warnings string, err error) {
 	if len(cfg.CollectorSpools) == 0 {
 		log.Warn("collector_spools names no collector: the gateway rotates its receipts file and keeps the rotated files until they are deleted by hand", "rotate_mb", cfg.RotateMB)
 	}
-	return buf.String(), nil
+	return buf.String(), services, nil
 }
 
 func exists(path string) bool {
