@@ -26,7 +26,7 @@ import (
 const usersUsage = `esgate users — the users file of the gateway, the manager's page and esmcp
 
   esgate users add    -file users.json -name NAME -access llm[,pg-shop] [-email E] [-department D] [-sees D1,D2|*] [-expires 2027-06-30|90d]
-  esgate users add    -file users.json -name SERVICE -access llm[,pg-shop] -vouches HEADER [-expires 2027-06-30|90d]
+  esgate users add    -file users.json -name SERVICE -access llm[,pg-shop] -vouches HEADER -from ADDRESS[,SUBNET] [-expires 2027-06-30|90d]
   esgate users renew  -file users.json -name NAME [-expires 2027-06-30|90d]
   esgate users revoke -file users.json -name NAME
   esgate users issue  -file users.json -csv people.csv [-expires 2027-06-30|90d]   (CSV as Excel saves it: name,access,department,sees,expires,email)
@@ -37,7 +37,9 @@ that read the file take a change within 10 seconds, without a restart.
 
 -vouches makes the entry a service that signs people in itself, such as Open
 WebUI: it names the person behind each request in that header, by their email
-(X-OpenWebUI-User-Email), and a person without -email is never named.
+(X-OpenWebUI-User-Email), and a person without -email is never named. -from
+names the addresses of the service's server: its token from anywhere else is
+refused.
 `
 
 // usersCmd выполняет esgate users …; код выхода: 0 — сделано, 1 — отказ, 2 —
@@ -58,11 +60,12 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	csvPath := fs.String("csv", "", "issue: the CSV of people (- for stdin), as Excel saves it; its first line names the columns: name, access, department, sees, expires, email")
 	email := fs.String("email", "", "the person's email: a service that vouches for people (-vouches) names them by it; without it no service names them")
 	vouches := fs.String("vouches", "", "the entry is a service that signs people in itself (Open WebUI) and names the person behind each request in this header, by email: X-OpenWebUI-User-Email")
+	from := fs.String("from", "", "with -vouches: the addresses or subnets of the service's server, comma-separated (10.0.0.5, 10.0.0.0/24); its token from anywhere else is refused")
 	var run func(*users.File, string) error
 	switch args[0] {
 	case "add":
 		run = func(f *users.File, exp string) error {
-			return usersAdd(f, users.Person{Name: *name, Access: split(*access), Email: *email, Vouches: *vouches,
+			return usersAdd(f, users.Person{Name: *name, Access: split(*access), Email: *email, Vouches: *vouches, From: split(*from),
 				Department: *department, Sees: splitDepartments(*sees), Expires: exp}, stdout, stderr)
 		}
 	case "renew":
@@ -329,13 +332,13 @@ func usersIssue(f *users.File, path, expires string, stdin io.Reader, stdout, st
 
 func usersList(f *users.File, stdout io.Writer, now func() time.Time) error {
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tACCESS\tDEPARTMENT\tSEES\tEXPIRES\tEMAIL\tVOUCHES")
+	fmt.Fprintln(tw, "NAME\tACCESS\tDEPARTMENT\tSEES\tEXPIRES\tEMAIL\tVOUCHES\tFROM")
 	for _, p := range f.People {
 		exp := p.Expires
 		if t, err := users.ParseExpires(p.Expires); p.Expires != "" && err == nil && !now().Before(t) {
 			exp += " (ended)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, strings.Join(p.Access, ","), p.Department, strings.Join(p.Sees, ","), exp, p.Email, p.Vouches)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, strings.Join(p.Access, ","), p.Department, strings.Join(p.Sees, ","), exp, p.Email, p.Vouches, strings.Join(p.From, ","))
 	}
 	return tw.Flush()
 }

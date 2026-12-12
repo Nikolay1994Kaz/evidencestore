@@ -24,7 +24,7 @@
 // vouches — не человек, а программа, которая сама входит людей и в своём
 // заголовке называет того, за кого шлёт запрос:
 //
-//	{"name": "webui", "token_sha256": "…", "access": ["llm", "pg-shop"], "vouches": "X-OpenWebUI-User-Email"}
+//	{"name": "webui", "token_sha256": "…", "access": ["llm", "pg-shop"], "vouches": "X-OpenWebUI-User-Email", "from": ["10.0.0.5"]}
 //	{"name": "petrova", "token_sha256": "…", "access": ["llm"], "email": "petrova@office.kz"}
 //
 // Служба называет человека по email (Vouched), а не по имени: имя в
@@ -33,7 +33,10 @@
 // согласие: без него служба человека не назовёт. Пускают двое: у службы и у
 // человека эта служба в access, и срок не вышел ни у неё, ни у него. У службы
 // нет отдела, sees и email: отделы — у людей, а служба не назовёт другую
-// службу.
+// службу. from — адреса сервера службы, и он обязателен: её токен с другой
+// машины — отказ. Токен службы лежит в её настройках, которые видит любой её
+// администратор, а копия токена без привязки говорила бы за любого из любого
+// места (DECISIONS п. 103).
 //
 // expires — срок токена (шаг 3.4): дата «2027-06-30» — токен подходит до
 // конца этого дня по часам машины службы, время RFC 3339 — до этого мига.
@@ -59,6 +62,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -103,6 +107,8 @@ type Entry struct {
 	// служба называет человека; "" — его не назовёт ни одна.
 	Vouches string
 	Email   string
+	// From — у доверенной службы: с каких адресов её токен называет людей.
+	From []netip.Prefix
 }
 
 // AllDepartments — в sees: все отделы и люди без отдела.
@@ -184,7 +190,7 @@ func vouching(s *snapshot) []string {
 	var out []string
 	for _, e := range s.people {
 		if e.Vouches != "" && e.Allowed {
-			out = append(out, e.Name+" ("+e.Vouches+")")
+			out = append(out, e.Name+" ("+e.Vouches+", from "+fromList(e.From)+")")
 		}
 	}
 	return out
@@ -235,7 +241,7 @@ func (l *List) Person(token string) (e Entry, ok bool) {
 	if ok && !e.Expires.IsZero() && !l.opts.Now().Before(e.Expires) {
 		e.Expired, e.Allowed = true, false
 	}
-	e.Sees = slices.Clone(e.Sees)
+	e.Sees, e.From = slices.Clone(e.Sees), slices.Clone(e.From)
 	return e, ok
 }
 
@@ -244,7 +250,7 @@ func (l *List) People() []Entry {
 	l.sweep()
 	people := slices.Clone(l.cur.Load().people)
 	for i := range people {
-		people[i].Sees = slices.Clone(people[i].Sees)
+		people[i].Sees, people[i].From = slices.Clone(people[i].Sees), slices.Clone(people[i].From)
 	}
 	return people
 }
@@ -256,6 +262,9 @@ var (
 	// заголовок для такого токена ничего не значит, отправитель — держатель
 	// токена (Person).
 	ErrNotVouching = errors.New("not the token of a service that vouches for people")
+	// ErrNotFrom — токен службы пришёл не с её адреса (from): держатель
+	// токена — не служба, а тот, к кому попала его копия.
+	ErrNotFrom = errors.New("the service's token came from an address not on its from list")
 	// ErrNotNamed — служба не назвала человека: заголовка нет, он пуст или в
 	// нём не email.
 	ErrNotNamed = errors.New("the service named nobody")
@@ -278,6 +287,7 @@ type VouchError struct {
 	Named   string    // что служба в нём прислала; длинное — обрезано
 	Person  string    // кого назвала; "" — никого, или отказ самой службе
 	Ended   time.Time // ErrTermEnded: когда вышел срок
+	Remote  string    // ErrNotFrom: откуда пришёл токен
 }
 
 func (e *VouchError) Error() string {
@@ -286,6 +296,8 @@ func (e *VouchError) Error() string {
 		who = "the service " + e.Via
 	}
 	switch e.Kind {
+	case ErrNotFrom:
+		return fmt.Sprintf("the token of the service %s came from %s, an address it may not come from", e.Via, e.Remote)
 	case ErrNotNamed:
 		if e.Named == "" {
 			return fmt.Sprintf("%s did not name the person: its %s header is missing or empty", e.Via, e.Header)
@@ -304,8 +316,10 @@ func (e *VouchError) Error() string {
 func (e *VouchError) Unwrap() error { return e.Kind }
 
 // Vouched — человек, за которого ручается доверенная служба: token — её
-// токен, named — что она прислала в своём заголовке (Entry.Vouches); via —
-// имя службы. Человек — тот, у кого email совпал с named без учёта регистра
+// токен, named — что она прислала в своём заголовке (Entry.Vouches), remote —
+// откуда пришёл запрос (RemoteAddr: «10.0.0.5:51234» или голый адрес); via —
+// имя службы. Адрес сверяется с from первым: держателю копии токена список
+// не отвечает ничего, кроме отказа. Человек — тот, у кого email совпал с named без учёта регистра
 // (Open WebUI пишет email, как его дал вход); пробелы по краям снимаются.
 // Пускают двое: у службы и у человека эта служба в access, и срок не вышел
 // ни у неё, ни у него. Оба берутся из одного списка: замена списка посреди
@@ -313,7 +327,7 @@ func (e *VouchError) Unwrap() error { return e.Kind }
 // выхода, как в Person.
 //
 // Отказ — *VouchError, вид — errors.Is с Err… выше.
-func (l *List) Vouched(token, named string) (person Entry, via string, err error) {
+func (l *List) Vouched(token, named, remote string) (person Entry, via string, err error) {
 	l.sweep()
 	s := l.cur.Load()
 	now := l.opts.Now()
@@ -331,6 +345,10 @@ func (l *List) Vouched(token, named string) (person Entry, via string, err error
 		return Entry{}, "", &VouchError{Kind: ErrNotVouching, Service: l.opts.Service}
 	}
 	e := &VouchError{Service: l.opts.Service, Via: svc.Name, Header: svc.Vouches}
+	if a, ok := addrOf(remote); !ok || !slices.ContainsFunc(svc.From, func(n netip.Prefix) bool { return n.Contains(a) }) {
+		e.Kind, e.Remote = ErrNotFrom, clip(remote, 64)
+		return Entry{}, "", e
+	}
 	switch {
 	case termEnded(svc, now):
 		e.Kind, e.Ended = ErrTermEnded, svc.Expires
@@ -382,6 +400,58 @@ func clip(s string, n int) string {
 		n--
 	}
 	return s[:n] + "…"
+}
+
+// ParseFrom — элемент from: адрес (10.0.0.5, fd00::5) или подсеть
+// (10.0.0.0/24); адрес — подсеть из него одного. IPv4 в записи IPv6
+// (::ffff:10.0.0.5) — как IPv4, зона IPv6 не в счёт.
+func ParseFrom(s string) (netip.Prefix, error) {
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return netip.Prefix{}, err
+		}
+		if a := p.Addr(); a.Is4In6() {
+			if p.Bits() < 96 {
+				return netip.Prefix{}, fmt.Errorf("%s: wider than the IPv4 space it is written in", s)
+			}
+			p = netip.PrefixFrom(a.Unmap(), p.Bits()-96)
+		}
+		return p.Masked(), nil
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	a = a.Unmap() // зону PrefixFrom отбрасывает сам
+	return netip.PrefixFrom(a, a.BitLen()), nil
+}
+
+// addrOf — адрес из RemoteAddr запроса («10.0.0.5:51234», «[::1]:51234») или
+// голый адрес; IPv4 в записи IPv6 — как IPv4, без зоны.
+func addrOf(remote string) (netip.Addr, bool) {
+	a, err := netip.ParseAddr(remote)
+	if err != nil {
+		ap, err := netip.ParseAddrPort(remote)
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		a = ap.Addr()
+	}
+	return a.Unmap().WithZone(""), true
+}
+
+// fromList — from строкой для журнала: «10.0.0.5, 10.0.1.0/24».
+func fromList(from []netip.Prefix) string {
+	s := make([]string, len(from))
+	for i, n := range from {
+		if n.IsSingleIP() {
+			s[i] = n.Addr().String()
+		} else {
+			s[i] = n.String()
+		}
+	}
+	return strings.Join(s, ", ")
 }
 
 // sweep сверяет файл со списком в работе, если подошёл срок. Сверку ведёт
@@ -454,6 +524,7 @@ type Person struct {
 	Token      string   `json:"token_sha256"`
 	Access     []string `json:"access"`
 	Vouches    string   `json:"vouches,omitempty"`
+	From       []string `json:"from,omitempty"`
 	Email      string   `json:"email,omitempty"`
 	Department string   `json:"department,omitempty"`
 	Sees       []string `json:"sees,omitempty"`
@@ -557,6 +628,19 @@ func parse(raw []byte, service string) ([]Entry, error) {
 			if p.Email != "" {
 				errs = append(errs, fmt.Errorf("%s: a service that vouches for people has no email: one service may not name another", at))
 			}
+			if len(p.From) == 0 {
+				errs = append(errs, fmt.Errorf("%s: a service that vouches for people needs from, the addresses of its server: a copy of its token would speak for anyone from anywhere", at))
+			}
+		} else if len(p.From) > 0 {
+			errs = append(errs, fmt.Errorf("%s: from is for a service that vouches for people (vouches)", at))
+		}
+		for _, f := range p.From {
+			n, err := ParseFrom(f)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: from %q: an address or a subnet of the service's server, such as 10.0.0.5 or 10.0.0.0/24", at, f))
+				continue
+			}
+			e.From = append(e.From, n)
 		}
 		e.Name, e.Allowed = p.Name, slices.Contains(p.Access, service)
 		e.Vouches, e.Email = p.Vouches, p.Email

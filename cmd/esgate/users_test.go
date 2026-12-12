@@ -293,7 +293,7 @@ func TestUsersCommandErrors(t *testing.T) {
 // занятый заголовок, неверный или чужой email — отказ, файл не тронут.
 func TestUsersAddAServiceThatVouches(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "users.json")
-	code, out, errs := usersRun(t, "", "add", "-file", path, "-name", "webui", "-access", "llm,pg-shop", "-vouches", "X-OpenWebUI-User-Email", "-expires", "365d")
+	code, out, errs := usersRun(t, "", "add", "-file", path, "-name", "webui", "-access", "llm,pg-shop", "-vouches", "X-OpenWebUI-User-Email", "-from", "10.0.0.5, 10.0.1.0/24", "-expires", "365d")
 	if code != 0 {
 		t.Fatalf("add webui: %d %s", code, errs)
 	}
@@ -309,11 +309,11 @@ func TestUsersAddAServiceThatVouches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, via, err := l.Vouched(svc, "Petrova@Office.kz"); err != nil || p.Name != "petrova" || via != "webui" || p.Department != "Продажи" {
+	if p, via, err := l.Vouched(svc, "Petrova@Office.kz", "10.0.1.7:50123"); err != nil || p.Name != "petrova" || via != "webui" || p.Department != "Продажи" {
 		t.Fatalf("webui does not name petrova: %+v %q %v", p, via, err)
 	}
 	raw, _ := os.ReadFile(path)
-	if !strings.Contains(string(raw), `"access":["llm","pg-shop"],"vouches":"X-OpenWebUI-User-Email"`) || !strings.Contains(string(raw), `"email":"petrova@office.kz"`) {
+	if !strings.Contains(string(raw), `"access":["llm","pg-shop"],"vouches":"X-OpenWebUI-User-Email","from":["10.0.0.5","10.0.1.0/24"]`) || !strings.Contains(string(raw), `"email":"petrova@office.kz"`) {
 		t.Fatalf("the file:\n%s", raw)
 	}
 	code, out, _ = usersRun(t, "", "list", "-file", path)
@@ -326,8 +326,9 @@ func TestUsersAddAServiceThatVouches(t *testing.T) {
 		}
 		return utf8.RuneCountInString(line[:i])
 	}
-	if code != 0 || len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "NAME ACCESS DEPARTMENT SEES EXPIRES EMAIL VOUCHES" ||
-		column(lines[1], "X-OpenWebUI-User-Email") != column(lines[0], "VOUCHES") || column(lines[2], "petrova@office.kz") != column(lines[0], "EMAIL") {
+	if code != 0 || len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "NAME ACCESS DEPARTMENT SEES EXPIRES EMAIL VOUCHES FROM" ||
+		column(lines[1], "X-OpenWebUI-User-Email") != column(lines[0], "VOUCHES") || column(lines[1], "10.0.0.5,10.0.1.0/24") != column(lines[0], "FROM") ||
+		column(lines[2], "petrova@office.kz") != column(lines[0], "EMAIL") {
 		t.Fatalf("list:\n%s", out)
 	}
 	code, out, errs = usersRun(t, "", "renew", "-file", path, "-name", "webui")
@@ -338,10 +339,10 @@ func TestUsersAddAServiceThatVouches(t *testing.T) {
 		t.Fatalf("renew lost the header: %+v", f.People[0])
 	}
 	if l, _ := users.Load(path, users.Options{Service: "llm", Now: usersNow}); l != nil {
-		if _, _, err := l.Vouched(svc, "petrova@office.kz"); err == nil {
+		if _, _, err := l.Vouched(svc, "petrova@office.kz", "10.0.0.5"); err == nil {
 			t.Fatal("the service's old token still names people after renew")
 		}
-		if p, _, err := l.Vouched(strings.TrimSpace(out), "petrova@office.kz"); err != nil || p.Name != "petrova" {
+		if p, _, err := l.Vouched(strings.TrimSpace(out), "petrova@office.kz", "10.0.0.5"); err != nil || p.Name != "petrova" {
 			t.Fatalf("the renewed token: %+v %v", p, err)
 		}
 	}
@@ -350,11 +351,14 @@ func TestUsersAddAServiceThatVouches(t *testing.T) {
 		args []string
 		want string
 	}{
-		"a service with a department": {[]string{"-name", "bot", "-access", "llm", "-vouches", "X-User", "-department", "IT"}, "no department and no sees"},
-		"a service with sees":         {[]string{"-name", "bot", "-access", "llm", "-vouches", "X-User", "-sees", "*"}, "no department and no sees"},
-		"a service with an email":     {[]string{"-name", "bot", "-access", "llm", "-vouches", "X-User", "-email", "bot@office.kz"}, "has no email"},
-		"a header the login sets":     {[]string{"-name", "bot", "-access", "llm", "-vouches", "Authorization"}, `vouches "Authorization"`},
-		"not a header":                {[]string{"-name", "bot", "-access", "llm", "-vouches", "X User"}, `vouches "X User"`},
+		"a service with a department": {[]string{"-name", "bot", "-access", "llm", "-vouches", "X-User", "-from", "10.0.0.5", "-department", "IT"}, "no department and no sees"},
+		"a service with sees":         {[]string{"-name", "bot", "-access", "llm", "-vouches", "X-User", "-from", "10.0.0.5", "-sees", "*"}, "no department and no sees"},
+		"a service with an email":     {[]string{"-name", "bot", "-access", "llm", "-vouches", "X-User", "-from", "10.0.0.5", "-email", "bot@office.kz"}, "has no email"},
+		"a header the login sets":     {[]string{"-name", "bot", "-access", "llm", "-vouches", "Authorization", "-from", "10.0.0.5"}, `vouches "Authorization"`},
+		"not a header":                {[]string{"-name", "bot", "-access", "llm", "-vouches", "X User", "-from", "10.0.0.5"}, `vouches "X User"`},
+		"a service without -from":     {[]string{"-name", "bot", "-access", "llm", "-vouches", "X-User"}, "needs from"},
+		"a bad -from":                 {[]string{"-name", "bot", "-access", "llm", "-vouches", "X-User", "-from", "webui.office.kz"}, `from "webui.office.kz"`},
+		"-from of a person":           {[]string{"-name", "kim", "-access", "llm", "-from", "10.0.0.5"}, "from is for a service"},
 		"not an email":                {[]string{"-name", "kim", "-access", "llm", "-email", "kim"}, `email "kim"`},
 		"an email taken":              {[]string{"-name", "kim", "-access", "llm", "-email", "PETROVA@office.kz"}, "is petrova's too"},
 	} {
@@ -373,7 +377,7 @@ func TestUsersAddAServiceThatVouches(t *testing.T) {
 // двоих — отказ списка; файл не тронут.
 func TestUsersIssueWithEmail(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "users.json")
-	if code, _, errs := usersRun(t, "", "add", "-file", path, "-name", "webui", "-access", "llm", "-vouches", "X-OpenWebUI-User-Email"); code != 0 {
+	if code, _, errs := usersRun(t, "", "add", "-file", path, "-name", "webui", "-access", "llm", "-vouches", "X-OpenWebUI-User-Email", "-from", "10.0.0.5"); code != 0 {
 		t.Fatalf("add webui: %s", errs)
 	}
 	code, _, errs := usersRun(t, "Логин;Доступ;Отдел;Почта\npetrova;llm;Продажи;petrova@office.kz\nivanov;llm;;\n", "issue", "-file", path, "-csv", "-")

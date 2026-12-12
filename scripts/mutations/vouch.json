@@ -3,8 +3,8 @@
     "./internal/users/",
     "./cmd/esgate/"
   ],
-  "run": "^Test(Vouched|VouchesAndEmail|UsersAddAServiceThatVouches|UsersIssueWithEmail|UsersAddRenewRevoke|UsersIssueFromCSV|UsersIssueFromExcelCSV|UsersCommandErrors|TokensHaveATerm|FileEditing|WhoNames|LoadRefuses)",
-  "note": "Доверенная служба (DECISIONS п. 102, этап 2 подключения Open WebUI): vouches — заголовок, в котором служба называет человека; email — по нему, без учёта регистра; пускают двое — служба и человек, у обоих доступ и срок; служба без отдела, sees и email; занятые заголовки; журнал о службах; esgate users add -vouches/-email, list, issue со столбцом email.",
+  "run": "^Test(Vouched|FromOnTheList|VouchesAndEmail|UsersAddAServiceThatVouches|UsersIssueWithEmail|UsersAddRenewRevoke|UsersIssueFromCSV|UsersIssueFromExcelCSV|UsersCommandErrors|TokensHaveATerm|FileEditing|WhoNames|LoadRefuses)",
+  "note": "Доверенная служба (DECISIONS п. 102, этап 2 подключения Open WebUI): vouches — заголовок, в котором служба называет человека; email — по нему, без учёта регистра; пускают двое — служба и человек, у обоих доступ и срок; служба без отдела, sees и email; занятые заголовки; журнал о службах; esgate users add -vouches/-email, list, issue со столбцом email. С 12.12 (п. 103): from — адреса сервера службы, обязателен, сверяется первым (F1–F21).",
   "mutations": [
     {
       "name": "V1 токен человека ручается, как служба",
@@ -303,8 +303,8 @@
     {
       "name": "V50 list: email и заголовок местами",
       "file": "cmd/esgate/users.go",
-      "old": "exp, p.Email, p.Vouches)",
-      "new": "exp, p.Vouches, p.Email)"
+      "old": "exp, p.Email, p.Vouches, strings.Join(p.From, \",\"))",
+      "new": "exp, p.Vouches, p.Email, strings.Join(p.From, \",\"))"
     },
     {
       "name": "V51 столбец email не узнаётся",
@@ -317,6 +317,132 @@
       "file": "cmd/esgate/peoplecsv.go",
       "old": "\tcase \"e-mail\", \"почта\", \"эл. почта\", \"электронная почта\":",
       "new": "\tcase \"эл. почта\", \"электронная почта\":"
+    },
+    {
+      "name": "F1 адрес не сверяется",
+      "file": "internal/users/users.go",
+      "old": "\tif a, ok := addrOf(remote); !ok || !slices.ContainsFunc(svc.From, func(n netip.Prefix) bool { return n.Contains(a) }) {",
+      "new": "\tif a, ok := addrOf(remote); false && (!ok || !slices.ContainsFunc(svc.From, func(n netip.Prefix) bool { return n.Contains(a) })) {"
+    },
+    {
+      "name": "F2 неразобранный адрес пускает",
+      "file": "internal/users/users.go",
+      "old": "\tif a, ok := addrOf(remote); !ok || !slices.ContainsFunc(",
+      "new": "\tif a, ok := addrOf(remote); ok && !slices.ContainsFunc("
+    },
+    {
+      "name": "F3 служба без from",
+      "file": "internal/users/users.go",
+      "old": "\t\t\tif len(p.From) == 0 {\n",
+      "new": "\t\t\tif false {\n"
+    },
+    {
+      "name": "F4 from у человека",
+      "file": "internal/users/users.go",
+      "old": "\t\t} else if len(p.From) > 0 {",
+      "new": "\t\t} else if false {"
+    },
+    {
+      "name": "F5 неверный from пропускается",
+      "file": "internal/users/users.go",
+      "old": "\t\t\tn, err := ParseFrom(f)\n\t\t\tif err != nil {",
+      "new": "\t\t\tn, err := ParseFrom(f)\n\t\t\tif false && err != nil {"
+    },
+    {
+      "name": "F6 from не доходит до записи",
+      "file": "internal/users/users.go",
+      "old": "\t\t\te.From = append(e.From, n)",
+      "new": "\t\t\t_ = n"
+    },
+    {
+      "name": "F7 подсеть не маскируется",
+      "file": "internal/users/users.go",
+      "old": "\t\treturn p.Masked(), nil",
+      "new": "\t\treturn p, nil"
+    },
+    {
+      "name": "F8 IPv4 в записи IPv6 у адреса from",
+      "file": "internal/users/users.go",
+      "old": "\ta = a.Unmap() // зону PrefixFrom отбрасывает сам",
+      "new": "\ta = a.WithZone(\"\") // зону PrefixFrom отбрасывает сам"
+    },
+    {
+      "name": "F9 адрес from — подсеть всех адресов",
+      "file": "internal/users/users.go",
+      "old": "\treturn netip.PrefixFrom(a, a.BitLen()), nil",
+      "new": "\treturn netip.PrefixFrom(a, 0), nil"
+    },
+    {
+      "name": "F10 IPv4 в записи IPv6 у подсети from",
+      "file": "internal/users/users.go",
+      "old": "\t\tif a := p.Addr(); a.Is4In6() {",
+      "new": "\t\tif a := p.Addr(); false && a.Is4In6() {"
+    },
+    {
+      "name": "F11 подсеть IPv4 в IPv6 шире IPv4",
+      "file": "internal/users/users.go",
+      "old": "\t\t\tif p.Bits() < 96 {",
+      "new": "\t\t\tif false {"
+    },
+    {
+      "name": "F12 IPv4 в записи IPv6 у адреса запроса",
+      "file": "internal/users/users.go",
+      "old": "\treturn a.Unmap().WithZone(\"\"), true",
+      "new": "\treturn a.WithZone(\"\"), true"
+    },
+    {
+      "name": "F13 зона у адреса запроса",
+      "file": "internal/users/users.go",
+      "old": "\treturn a.Unmap().WithZone(\"\"), true",
+      "new": "\treturn a.Unmap(), true"
+    },
+    {
+      "name": "F14 адрес без порта не разбирается",
+      "file": "internal/users/users.go",
+      "old": "\ta, err := netip.ParseAddr(remote)",
+      "new": "\ta, err := netip.ParseAddr(\"\")"
+    },
+    {
+      "name": "F15 отказ адресу — без слов",
+      "file": "internal/users/users.go",
+      "old": "\tcase ErrNotFrom:\n\t\treturn fmt.Sprintf(\"the token of the service %s came from %s, an address it may not come from\", e.Via, e.Remote)\n",
+      "new": ""
+    },
+    {
+      "name": "F16 журнал без адресов службы",
+      "file": "internal/users/users.go",
+      "old": "out = append(out, e.Name+\" (\"+e.Vouches+\", from \"+fromList(e.From)+\")\")",
+      "new": "out = append(out, e.Name+\" (\"+e.Vouches+\")\")"
+    },
+    {
+      "name": "F17 адрес в журнале — подсетью",
+      "file": "internal/users/users.go",
+      "old": "\t\tif n.IsSingleIP() {\n\t\t\ts[i] = n.Addr().String()",
+      "new": "\t\tif false {\n\t\t\ts[i] = n.Addr().String()"
+    },
+    {
+      "name": "F18 Person отдаёт from из списка в работе",
+      "file": "internal/users/users.go",
+      "old": "\te.Sees, e.From = slices.Clone(e.Sees), slices.Clone(e.From)",
+      "new": "\te.Sees = slices.Clone(e.Sees)"
+    },
+    {
+      "name": "F19 People отдаёт from из списка в работе",
+      "file": "internal/users/users.go",
+      "old": "\t\tpeople[i].Sees, people[i].From = slices.Clone(people[i].Sees), slices.Clone(people[i].From)",
+      "new": "\t\tpeople[i].Sees = slices.Clone(people[i].Sees)"
+    },
+    {
+      "name": "F20 add: -from не ложится в файл",
+      "file": "cmd/esgate/users.go",
+      "old": "Vouches: *vouches, From: split(*from),",
+      "new": "Vouches: *vouches, From: split(strings.TrimPrefix(*from, *from)),"
+    },
+    {
+      "name": "F21 list: без from",
+      "file": "cmd/esgate/users.go",
+      "old": "exp, p.Email, p.Vouches, strings.Join(p.From, \",\"))",
+      "new": "exp, p.Email, p.Vouches, \"\")"
     }
   ]
 }
