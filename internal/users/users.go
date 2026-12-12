@@ -20,6 +20,21 @@
 //
 //	{"name": "petrova", "token_sha256": "…", "access": ["view"], "department": "Продажи", "sees": ["Продажи"]}
 //
+// Доверенная служба (подключение Open WebUI, DECISIONS п. 102): запись с
+// vouches — не человек, а программа, которая сама входит людей и в своём
+// заголовке называет того, за кого шлёт запрос:
+//
+//	{"name": "webui", "token_sha256": "…", "access": ["llm", "pg-shop"], "vouches": "X-OpenWebUI-User-Email"}
+//	{"name": "petrova", "token_sha256": "…", "access": ["llm"], "email": "petrova@office.kz"}
+//
+// Служба называет человека по email (Vouched), а не по имени: имя в
+// квитанциях всех служб остаётся его логином, тем же, что у его личного
+// токена, — запросы из чата сводятся с запросами из Claude Code. Email —
+// согласие: без него служба человека не назовёт. Пускают двое: у службы и у
+// человека эта служба в access, и срок не вышел ни у неё, ни у него. У службы
+// нет отдела, sees и email: отделы — у людей, а служба не назовёт другую
+// службу.
+//
 // expires — срок токена (шаг 3.4): дата «2027-06-30» — токен подходит до
 // конца этого дня по часам машины службы, время RFC 3339 — до этого мига.
 // Срок вышел — токен не подходит ни в одной службе, человек остаётся в
@@ -83,6 +98,11 @@ type Entry struct {
 	// — false.
 	Expires time.Time
 	Expired bool
+	// Vouches — у доверенной службы: заголовок, в котором она называет
+	// человека (Vouched); "" — запись человека. Email — по нему доверенная
+	// служба называет человека; "" — его не назовёт ни одна.
+	Vouches string
+	Email   string
 }
 
 // AllDepartments — в sees: все отделы и люди без отдела.
@@ -149,8 +169,25 @@ func Load(path string, opts Options) (*List, error) {
 	} else {
 		opts.Log.Info("users list loaded", "file", path, "service", opts.Service, "people", len(s.people), "allowed", n)
 	}
+	if v := vouching(s); len(v) > 0 {
+		opts.Log.Info("services on the users list name the person behind each request, in their own header", "file", path, "service", opts.Service, "vouching", v)
+	}
 	l.sayExpired(s)
 	return l, nil
+}
+
+// vouching — доверенные службы, которых пускает эта служба, с их заголовками:
+// в журнал при загрузке и при замене списка. Токен такой службы открывает
+// дверь любому, у кого есть email в списке, и администратор должен видеть,
+// что она есть.
+func vouching(s *snapshot) []string {
+	var out []string
+	for _, e := range s.people {
+		if e.Vouches != "" && e.Allowed {
+			out = append(out, e.Name+" ("+e.Vouches+")")
+		}
+	}
+	return out
 }
 
 // sayExpired называет в журнале тех, кому служба доступна, но чей токен уже
@@ -212,6 +249,141 @@ func (l *List) People() []Entry {
 	return people
 }
 
+// Виды отказа Vouched (errors.Is): по ним служба выбирает ответ и строку
+// журнала.
+var (
+	// ErrNotVouching — токена нет в списке или он не доверенной службы: её
+	// заголовок для такого токена ничего не значит, отправитель — держатель
+	// токена (Person).
+	ErrNotVouching = errors.New("not the token of a service that vouches for people")
+	// ErrNotNamed — служба не назвала человека: заголовка нет, он пуст или в
+	// нём не email.
+	ErrNotNamed = errors.New("the service named nobody")
+	// ErrNotListed — email, который назвала служба, ни у кого в списке.
+	ErrNotListed = errors.New("nobody on the users list has this email")
+	// ErrNoAccess — этой службы нет в access у доверенной службы или у
+	// человека.
+	ErrNoAccess = errors.New("no access to this service")
+	// ErrTermEnded — срок вышел у доверенной службы или у человека.
+	ErrTermEnded = errors.New("the term ended")
+)
+
+// VouchError — отказ Vouched: кто ручался, кого назвал, почему нет. Текст —
+// для ответа клиенту и для журнала.
+type VouchError struct {
+	Kind    error     // вид отказа: одна из Err… выше
+	Service string    // эта служба — её имя в access
+	Via     string    // доверенная служба; "" — токен не её (ErrNotVouching)
+	Header  string    // заголовок, в котором служба называет человека
+	Named   string    // что служба в нём прислала; длинное — обрезано
+	Person  string    // кого назвала; "" — никого, или отказ самой службе
+	Ended   time.Time // ErrTermEnded: когда вышел срок
+}
+
+func (e *VouchError) Error() string {
+	who := e.Person
+	if who == "" {
+		who = "the service " + e.Via
+	}
+	switch e.Kind {
+	case ErrNotNamed:
+		if e.Named == "" {
+			return fmt.Sprintf("%s did not name the person: its %s header is missing or empty", e.Via, e.Header)
+		}
+		return fmt.Sprintf("%s did not name the person: its %s header holds %q, not an email", e.Via, e.Header, e.Named)
+	case ErrNotListed:
+		return fmt.Sprintf("%s named %s, and nobody on the users list has this email", e.Via, e.Named)
+	case ErrNoAccess:
+		return fmt.Sprintf("%s may not use %s", who, e.Service)
+	case ErrTermEnded:
+		return fmt.Sprintf("the term of %s ended at %s", who, e.Ended.Format("2006-01-02 15:04"))
+	}
+	return e.Kind.Error()
+}
+
+func (e *VouchError) Unwrap() error { return e.Kind }
+
+// Vouched — человек, за которого ручается доверенная служба: token — её
+// токен, named — что она прислала в своём заголовке (Entry.Vouches); via —
+// имя службы. Человек — тот, у кого email совпал с named без учёта регистра
+// (Open WebUI пишет email, как его дал вход); пробелы по краям снимаются.
+// Пускают двое: у службы и у человека эта служба в access, и срок не вышел
+// ни у неё, ни у него. Оба берутся из одного списка: замена списка посреди
+// проверки их не разведёт. Токен сверяется со всеми записями без раннего
+// выхода, как в Person.
+//
+// Отказ — *VouchError, вид — errors.Is с Err… выше.
+func (l *List) Vouched(token, named string) (person Entry, via string, err error) {
+	l.sweep()
+	s := l.cur.Load()
+	now := l.opts.Now()
+	var svc Entry
+	found := false
+	if token != "" {
+		sum := sha256.Sum256([]byte(token))
+		for _, p := range s.people {
+			if subtle.ConstantTimeCompare(sum[:], p.Token[:]) == 1 {
+				svc, found = p, true
+			}
+		}
+	}
+	if !found || svc.Vouches == "" {
+		return Entry{}, "", &VouchError{Kind: ErrNotVouching, Service: l.opts.Service}
+	}
+	e := &VouchError{Service: l.opts.Service, Via: svc.Name, Header: svc.Vouches}
+	switch {
+	case termEnded(svc, now):
+		e.Kind, e.Ended = ErrTermEnded, svc.Expires
+		return Entry{}, "", e
+	case !svc.Allowed:
+		e.Kind = ErrNoAccess
+		return Entry{}, "", e
+	}
+	named = strings.TrimSpace(named)
+	if !ValidEmail(named) {
+		e.Kind, e.Named = ErrNotNamed, clip(named, 128)
+		return Entry{}, "", e
+	}
+	e.Named = named
+	var p Entry
+	matched := false
+	for _, c := range s.people {
+		// Email у службы список не пропускает (parse); проверка здесь —
+		// чтобы служба не назвала службу и при другом пути записи в список.
+		if c.Vouches == "" && strings.EqualFold(c.Email, named) {
+			p, matched = c, true
+		}
+	}
+	switch {
+	case !matched:
+		e.Kind = ErrNotListed
+	case termEnded(p, now):
+		e.Kind, e.Person, e.Ended = ErrTermEnded, p.Name, p.Expires
+	case !p.Allowed:
+		e.Kind, e.Person = ErrNoAccess, p.Name
+	default:
+		p.Sees = slices.Clone(p.Sees)
+		return p, svc.Name, nil
+	}
+	return Entry{}, "", e
+}
+
+// termEnded — срок записи вышел к мигу now.
+func termEnded(e Entry, now time.Time) bool {
+	return !e.Expires.IsZero() && !now.Before(e.Expires)
+}
+
+// clip — s не длиннее n байт, без разрезанной буквы; обрезанное — с «…».
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
+}
+
 // sweep сверяет файл со списком в работе, если подошёл срок. Сверку ведёт
 // одна проверка; пришедшие в это время её не ждут и берут список в работе.
 func (l *List) sweep() {
@@ -239,6 +411,9 @@ func (l *List) sweep() {
 		l.opts.Log.Info("users list reloaded", "file", l.path, "service", l.opts.Service, "people", len(s.people), "allowed", allowed(s), "now_allowed", in, "no_longer_allowed", out)
 		if allowed(s) == 0 {
 			l.opts.Log.Warn("nobody on the users list may use this service: no one has its name in access", "file", l.path, "service", l.opts.Service)
+		}
+		if v := vouching(s); !slices.Equal(v, vouching(old)) {
+			l.opts.Log.Info("the services that name the person behind each request changed", "file", l.path, "service", l.opts.Service, "vouching", v)
 		}
 		l.sayExpired(s)
 	case l.lastErr != "":
@@ -278,6 +453,8 @@ type Person struct {
 	Name       string   `json:"name"`
 	Token      string   `json:"token_sha256"`
 	Access     []string `json:"access"`
+	Vouches    string   `json:"vouches,omitempty"`
+	Email      string   `json:"email,omitempty"`
 	Department string   `json:"department,omitempty"`
 	Sees       []string `json:"sees,omitempty"`
 	Expires    string   `json:"expires,omitempty"`
@@ -307,6 +484,7 @@ func parse(raw []byte, service string) ([]Entry, error) {
 	}
 	var errs []error
 	names := map[string]bool{}
+	emails := map[string]string{} // email строчными → чей
 	tokens := map[[sha256.Size]byte]string{}
 	empty := sha256.Sum256(nil)
 	people := make([]Entry, 0, len(f.Users))
@@ -353,7 +531,35 @@ func parse(raw []byte, service string) ([]Entry, error) {
 			}
 			e.Expires = t
 		}
+		// Email — ключ, по которому служба называет человека: один email у
+		// двоих (и с разницей в регистре — служба пишет его как придётся) —
+		// служба называла бы, неизвестно кого.
+		if p.Email != "" {
+			switch other, twice := emails[strings.ToLower(p.Email)]; {
+			case !ValidEmail(p.Email):
+				errs = append(errs, fmt.Errorf("%s: email %q: a mailbox such as petrova@office.kz, up to 254 characters", at, p.Email))
+			case twice:
+				errs = append(errs, fmt.Errorf("%s: email %q is %s's too (letter case aside): a service naming it would not say whom", at, p.Email, other))
+			default:
+				emails[strings.ToLower(p.Email)] = p.Name
+			}
+		}
+		if p.Vouches != "" {
+			switch {
+			case !ValidHeader(p.Vouches):
+				errs = append(errs, fmt.Errorf("%s: vouches %q: the name of a header, 1 to 64 Latin letters, digits, - and _", at, p.Vouches))
+			case reservedHeader(p.Vouches):
+				errs = append(errs, fmt.Errorf("%s: vouches %q: HTTP, a proxy or a client's login sets this header, not the service", at, p.Vouches))
+			}
+			if p.Department != "" || len(p.Sees) > 0 {
+				errs = append(errs, fmt.Errorf("%s: a service that vouches for people has no department and no sees: those are people's", at))
+			}
+			if p.Email != "" {
+				errs = append(errs, fmt.Errorf("%s: a service that vouches for people has no email: one service may not name another", at))
+			}
+		}
 		e.Name, e.Allowed = p.Name, slices.Contains(p.Access, service)
+		e.Vouches, e.Email = p.Vouches, p.Email
 		e.Department, e.Sees = p.Department, slices.Clone(p.Sees)
 		people = append(people, e)
 	}
@@ -458,6 +664,71 @@ func ValidService(s string) bool {
 		}
 	}
 	return true
+}
+
+// ValidEmail — email, по которому доверенная служба называет человека: до 254
+// знаков, одна @; до неё — до 64 знаков из латиницы, цифр и
+// ! # $ % & ' * + / = ? ^ _ ` { | } ~ - с точками между ними (dot-atom RFC
+// 5322), после — имя домена из латиницы, цифр и - с точками между частями.
+// Он идёт в журналы и в ответ об отказе.
+func ValidEmail(s string) bool {
+	if len(s) > 254 {
+		return false
+	}
+	local, domain, ok := strings.Cut(s, "@")
+	return ok && len(local) <= 64 && dotAtom(local, "!#$%&'*+/=?^_`{|}~-") && dotAtom(domain, "-")
+}
+
+// dotAtom — части через точку, ни одной пустой (пустая строка — одна пустая
+// часть), из латиницы, цифр и extra.
+func dotAtom(s, extra string) bool {
+	for part := range strings.SplitSeq(s, ".") {
+		if part == "" {
+			return false
+		}
+		for i := 0; i < len(part); i++ {
+			c := part[i]
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte(extra, c) >= 0) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ValidHeader — имя заголовка для vouches: 1–64 знака из латиницы, цифр, - и _.
+func ValidHeader(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// reservedHeader — заголовок, который не годится под vouches: его ставит не
+// служба, а HTTP и посредники (Host, Forwarded, X-Forwarded-*), вход клиента
+// или шлюза (Authorization, Cookie; x-es-token и x-es-user — заголовки esgate
+// по умолчанию), браузер (Origin, Sec-*) или протокол MCP (Mcp-*). Человек,
+// названный в таком заголовке, был бы назван не службой.
+func reservedHeader(name string) bool {
+	n := strings.ToLower(name)
+	switch n {
+	case "authorization", "proxy-authorization", "cookie", "host", "origin", "referer", "user-agent",
+		"connection", "upgrade", "te", "trailer", "keep-alive", "transfer-encoding", "forwarded", "x-real-ip",
+		"x-api-key", "api-key", "x-es-token", "x-es-user":
+		return true
+	}
+	for _, p := range []string{"content-", "accept", "x-forwarded-", "proxy-", "sec-", "mcp-"} {
+		if strings.HasPrefix(n, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // NewToken — новый токен (TokenPrefix и 32 случайных байта в base64url) и

@@ -1,0 +1,322 @@
+{
+  "packages": [
+    "./internal/users/",
+    "./cmd/esgate/"
+  ],
+  "run": "^Test(Vouched|VouchesAndEmail|UsersAddAServiceThatVouches|UsersIssueWithEmail|UsersAddRenewRevoke|UsersIssueFromCSV|UsersIssueFromExcelCSV|UsersCommandErrors|TokensHaveATerm|FileEditing|WhoNames|LoadRefuses)",
+  "note": "Доверенная служба (DECISIONS п. 102, этап 2 подключения Open WebUI): vouches — заголовок, в котором служба называет человека; email — по нему, без учёта регистра; пускают двое — служба и человек, у обоих доступ и срок; служба без отдела, sees и email; занятые заголовки; журнал о службах; esgate users add -vouches/-email, list, issue со столбцом email.",
+  "mutations": [
+    {
+      "name": "V1 токен человека ручается, как служба",
+      "file": "internal/users/users.go",
+      "old": "\tif !found || svc.Vouches == \"\" {",
+      "new": "\tif !found {"
+    },
+    {
+      "name": "V2 срок службы не проверяется",
+      "file": "internal/users/users.go",
+      "old": "\tcase termEnded(svc, now):",
+      "new": "\tcase termEnded(svc, now) && false:"
+    },
+    {
+      "name": "V3 доступ службы не проверяется",
+      "file": "internal/users/users.go",
+      "old": "\tcase !svc.Allowed:\n\t\te.Kind = ErrNoAccess",
+      "new": "\tcase false:\n\t\te.Kind = ErrNoAccess"
+    },
+    {
+      "name": "V4 пробелы по краям email не снимаются",
+      "file": "internal/users/users.go",
+      "old": "\tnamed = strings.TrimSpace(named)",
+      "new": "\tnamed = strings.TrimSuffix(named, \"\")"
+    },
+    {
+      "name": "V5 не email ищется, как email",
+      "file": "internal/users/users.go",
+      "old": "\tif !ValidEmail(named) {\n\t\te.Kind, e.Named = ErrNotNamed",
+      "new": "\tif named == \"\" {\n\t\te.Kind, e.Named = ErrNotNamed"
+    },
+    {
+      "name": "V6 email — с учётом регистра",
+      "file": "internal/users/users.go",
+      "old": "if c.Vouches == \"\" && strings.EqualFold(c.Email, named) {",
+      "new": "if c.Vouches == \"\" && c.Email == named {"
+    },
+    {
+      "name": "V7 служба называет службу",
+      "file": "internal/users/users.go",
+      "old": "if c.Vouches == \"\" && strings.EqualFold(c.Email, named) {",
+      "new": "if strings.EqualFold(c.Email, named) {"
+    },
+    {
+      "name": "V8 срок человека не проверяется",
+      "file": "internal/users/users.go",
+      "old": "\tcase termEnded(p, now):",
+      "new": "\tcase termEnded(p, now) && false:"
+    },
+    {
+      "name": "V9 доступ человека не проверяется",
+      "file": "internal/users/users.go",
+      "old": "\tcase !p.Allowed:\n\t\te.Kind, e.Person = ErrNoAccess, p.Name",
+      "new": "\tcase false:\n\t\te.Kind, e.Person = ErrNoAccess, p.Name"
+    },
+    {
+      "name": "V10 sees человека — из списка в работе",
+      "file": "internal/users/users.go",
+      "old": "\t\tp.Sees = slices.Clone(p.Sees)\n\t\treturn p, svc.Name, nil",
+      "new": "\t\treturn p, svc.Name, nil"
+    },
+    {
+      "name": "V11 via — не имя службы",
+      "file": "internal/users/users.go",
+      "old": "\t\treturn p, svc.Name, nil",
+      "new": "\t\treturn p, p.Name, nil"
+    },
+    {
+      "name": "V12 срок — до мига включительно",
+      "file": "internal/users/users.go",
+      "old": "\treturn !e.Expires.IsZero() && !now.Before(e.Expires)",
+      "new": "\treturn !e.Expires.IsZero() && now.After(e.Expires)"
+    },
+    {
+      "name": "V13 без срока — срок вышел",
+      "file": "internal/users/users.go",
+      "old": "\treturn !e.Expires.IsZero() && !now.Before(e.Expires)",
+      "new": "\treturn !now.Before(e.Expires)"
+    },
+    {
+      "name": "V14 названное не обрезается",
+      "file": "internal/users/users.go",
+      "old": "e.Kind, e.Named = ErrNotNamed, clip(named, 128)",
+      "new": "e.Kind, e.Named = ErrNotNamed, named"
+    },
+    {
+      "name": "V15 обрезка режет букву",
+      "file": "internal/users/users.go",
+      "old": "\tfor n > 0 && !utf8.RuneStart(s[n]) {",
+      "new": "\tfor false && n > 0 && !utf8.RuneStart(s[n]) {"
+    },
+    {
+      "name": "V16 вид отказа не виден errors.Is",
+      "file": "internal/users/users.go",
+      "old": "func (e *VouchError) Unwrap() error { return e.Kind }",
+      "new": "func (e *VouchError) Unwrap() error { return nil }"
+    },
+    {
+      "name": "V17 пустой и не email — одни слова",
+      "file": "internal/users/users.go",
+      "old": "\t\tif e.Named == \"\" {\n\t\t\treturn fmt.Sprintf(\"%s did not name the person",
+      "new": "\t\tif true {\n\t\t\treturn fmt.Sprintf(\"%s did not name the person"
+    },
+    {
+      "name": "V18 отказ службе назван отказом человеку",
+      "file": "internal/users/users.go",
+      "old": "\tif who == \"\" {\n\t\twho = \"the service \" + e.Via",
+      "new": "\tif false {\n\t\twho = \"the service \" + e.Via"
+    },
+    {
+      "name": "V19 email в файле не проверяется",
+      "file": "internal/users/users.go",
+      "old": "\t\t\tcase !ValidEmail(p.Email):",
+      "new": "\t\t\tcase false:"
+    },
+    {
+      "name": "V20 один email у двоих",
+      "file": "internal/users/users.go",
+      "old": "\t\t\tcase twice:\n",
+      "new": "\t\t\tcase false && twice:\n"
+    },
+    {
+      "name": "V21 один email у двоих — с учётом регистра",
+      "file": "internal/users/users.go",
+      "old": "\t\t\tswitch other, twice := emails[strings.ToLower(p.Email)]; {",
+      "new": "\t\t\tswitch other, twice := emails[p.Email]; {"
+    },
+    {
+      "name": "V22 имя заголовка не проверяется",
+      "file": "internal/users/users.go",
+      "old": "\t\t\tcase !ValidHeader(p.Vouches):",
+      "new": "\t\t\tcase false:"
+    },
+    {
+      "name": "V23 занятый заголовок пропускается",
+      "file": "internal/users/users.go",
+      "old": "\t\t\tcase reservedHeader(p.Vouches):",
+      "new": "\t\t\tcase false:"
+    },
+    {
+      "name": "V24 у службы — sees",
+      "file": "internal/users/users.go",
+      "old": "\t\t\tif p.Department != \"\" || len(p.Sees) > 0 {",
+      "new": "\t\t\tif p.Department != \"\" {"
+    },
+    {
+      "name": "V25 у службы — отдел",
+      "file": "internal/users/users.go",
+      "old": "\t\t\tif p.Department != \"\" || len(p.Sees) > 0 {",
+      "new": "\t\t\tif len(p.Sees) > 0 {"
+    },
+    {
+      "name": "V26 у службы — email",
+      "file": "internal/users/users.go",
+      "old": "\t\t\tif p.Email != \"\" {\n\t\t\t\terrs = append(errs, fmt.Errorf(\"%s: a service that vouches for people has no email",
+      "new": "\t\t\tif false {\n\t\t\t\terrs = append(errs, fmt.Errorf(\"%s: a service that vouches for people has no email"
+    },
+    {
+      "name": "V27 vouches не доходит до записи",
+      "file": "internal/users/users.go",
+      "old": "\t\te.Vouches, e.Email = p.Vouches, p.Email",
+      "new": "\t\te.Email = p.Email"
+    },
+    {
+      "name": "V28 email не доходит до записи",
+      "file": "internal/users/users.go",
+      "old": "\t\te.Vouches, e.Email = p.Vouches, p.Email",
+      "new": "\t\te.Vouches = p.Vouches"
+    },
+    {
+      "name": "V29 email без предела длины",
+      "file": "internal/users/users.go",
+      "old": "\tif len(s) > 254 {",
+      "new": "\tif len(s) > 1000 {"
+    },
+    {
+      "name": "V30 часть до @ без предела",
+      "file": "internal/users/users.go",
+      "old": "\treturn ok && len(local) <= 64 && dotAtom(",
+      "new": "\treturn ok && dotAtom("
+    },
+    {
+      "name": "V31 пустая часть email",
+      "file": "internal/users/users.go",
+      "old": "\t\tif part == \"\" {\n\t\t\treturn false",
+      "new": "\t\tif false {\n\t\t\treturn false"
+    },
+    {
+      "name": "V32 любые знаки в email",
+      "file": "internal/users/users.go",
+      "old": "|| c >= '0' && c <= '9' || strings.IndexByte(extra, c) >= 0) {",
+      "new": "|| c >= '0' && c <= '9' || true) {"
+    },
+    {
+      "name": "V33 вторая @ в домене",
+      "file": "internal/users/users.go",
+      "old": "dotAtom(local, \"!#$%&'*+/=?^_`{|}~-\") && dotAtom(domain, \"-\")",
+      "new": "dotAtom(local, \"!#$%&'*+/=?^_`{|}~-\") && dotAtom(domain, \"-@\")"
+    },
+    {
+      "name": "V34 пробел в имени заголовка",
+      "file": "internal/users/users.go",
+      "old": "c >= '0' && c <= '9' || c == '-' || c == '_') {",
+      "new": "c >= '0' && c <= '9' || c == '-' || c == '_' || c == ' ') {"
+    },
+    {
+      "name": "V35 имя заголовка без предела длины",
+      "file": "internal/users/users.go",
+      "old": "\tif s == \"\" || len(s) > 64 {",
+      "new": "\tif s == \"\" {"
+    },
+    {
+      "name": "V36 занятые заголовки — с учётом регистра",
+      "file": "internal/users/users.go",
+      "old": "\tn := strings.ToLower(name)",
+      "new": "\tn := name"
+    },
+    {
+      "name": "V37 X-Forwarded-* — не занят",
+      "file": "internal/users/users.go",
+      "old": "[]string{\"content-\", \"accept\", \"x-forwarded-\", \"proxy-\", \"sec-\", \"mcp-\"}",
+      "new": "[]string{\"content-\", \"accept\", \"proxy-\", \"sec-\", \"mcp-\"}"
+    },
+    {
+      "name": "V38 Authorization — не занят",
+      "file": "internal/users/users.go",
+      "old": "\tcase \"authorization\", \"proxy-authorization\",",
+      "new": "\tcase \"proxy-authorization\","
+    },
+    {
+      "name": "V39 x-es-token — не занят",
+      "file": "internal/users/users.go",
+      "old": "\"api-key\", \"x-es-token\", \"x-es-user\":",
+      "new": "\"api-key\", \"x-es-user\":"
+    },
+    {
+      "name": "V40 журнал называет службу, которую не пускают",
+      "file": "internal/users/users.go",
+      "old": "\t\tif e.Vouches != \"\" && e.Allowed {",
+      "new": "\t\tif e.Vouches != \"\" {"
+    },
+    {
+      "name": "V41 загрузка не называет службу",
+      "file": "internal/users/users.go",
+      "old": "\tif v := vouching(s); len(v) > 0 {",
+      "new": "\tif v := vouching(s); len(v) > 0 && false {"
+    },
+    {
+      "name": "V42 перечитывание всегда говорит о службах",
+      "file": "internal/users/users.go",
+      "old": "\t\tif v := vouching(s); !slices.Equal(v, vouching(old)) {",
+      "new": "\t\tif v := vouching(s); true {"
+    },
+    {
+      "name": "V43 перечитывание молчит о службах",
+      "file": "internal/users/users.go",
+      "old": "\t\tif v := vouching(s); !slices.Equal(v, vouching(old)) {",
+      "new": "\t\tif v := vouching(s); false {"
+    },
+    {
+      "name": "V44 add: -vouches не ложится в файл",
+      "file": "cmd/esgate/users.go",
+      "old": "Email: *email, Vouches: *vouches,",
+      "new": "Email: *email, Vouches: strings.TrimPrefix(*vouches, *vouches),"
+    },
+    {
+      "name": "V45 add: -email не ложится в файл",
+      "file": "cmd/esgate/users.go",
+      "old": "Email: *email, Vouches: *vouches,",
+      "new": "Email: strings.TrimPrefix(*email, *email), Vouches: *vouches,"
+    },
+    {
+      "name": "V46 токен службы — как человеку",
+      "file": "cmd/esgate/users.go",
+      "old": "\tif vouches != \"\" {\n\t\tfmt.Fprintf(stderr, \"the token of the service",
+      "new": "\tif false {\n\t\tfmt.Fprintf(stderr, \"the token of the service"
+    },
+    {
+      "name": "V47 renew забывает, что это служба",
+      "file": "cmd/esgate/users.go",
+      "old": "\tprintToken(stdout, stderr, name, token, expires, p.Vouches)",
+      "new": "\tprintToken(stdout, stderr, name, token, expires, \"\")"
+    },
+    {
+      "name": "V48 issue: email не берётся из CSV",
+      "file": "cmd/esgate/users.go",
+      "old": "Email: get(row, \"email\"), ",
+      "new": ""
+    },
+    {
+      "name": "V49 issue: email не проверяется с номером строки",
+      "file": "cmd/esgate/users.go",
+      "old": "\t\tif e := get(row, \"email\"); e != \"\" && !users.ValidEmail(e) {",
+      "new": "\t\tif e := get(row, \"email\"); false && e != \"\" && !users.ValidEmail(e) {"
+    },
+    {
+      "name": "V50 list: email и заголовок местами",
+      "file": "cmd/esgate/users.go",
+      "old": "exp, p.Email, p.Vouches)",
+      "new": "exp, p.Vouches, p.Email)"
+    },
+    {
+      "name": "V51 столбец email не узнаётся",
+      "file": "cmd/esgate/peoplecsv.go",
+      "old": "\tcase \"name\", \"access\", \"department\", \"sees\", \"expires\", \"email\":",
+      "new": "\tcase \"name\", \"access\", \"department\", \"sees\", \"expires\":"
+    },
+    {
+      "name": "V52 столбцы «почта» и e-mail не узнаются",
+      "file": "cmd/esgate/peoplecsv.go",
+      "old": "\tcase \"e-mail\", \"почта\", \"эл. почта\", \"электронная почта\":",
+      "new": "\tcase \"эл. почта\", \"электронная почта\":"
+    }
+  ]
+}

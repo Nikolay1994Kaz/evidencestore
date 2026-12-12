@@ -25,14 +25,19 @@ import (
 
 const usersUsage = `esgate users — the users file of the gateway, the manager's page and esmcp
 
-  esgate users add    -file users.json -name NAME -access llm[,pg-shop] [-department D] [-sees D1,D2|*] [-expires 2027-06-30|90d]
+  esgate users add    -file users.json -name NAME -access llm[,pg-shop] [-email E] [-department D] [-sees D1,D2|*] [-expires 2027-06-30|90d]
+  esgate users add    -file users.json -name SERVICE -access llm[,pg-shop] -vouches HEADER [-expires 2027-06-30|90d]
   esgate users renew  -file users.json -name NAME [-expires 2027-06-30|90d]
   esgate users revoke -file users.json -name NAME
-  esgate users issue  -file users.json -csv people.csv [-expires 2027-06-30|90d]   (CSV as Excel saves it: name,access,department,sees,expires)
+  esgate users issue  -file users.json -csv people.csv [-expires 2027-06-30|90d]   (CSV as Excel saves it: name,access,department,sees,expires,email)
   esgate users list   -file users.json
 
 A token is printed once, on stdout; the file keeps its SHA-256. The services
 that read the file take a change within 10 seconds, without a restart.
+
+-vouches makes the entry a service that signs people in itself, such as Open
+WebUI: it names the person behind each request in that header, by their email
+(X-OpenWebUI-User-Email), and a person without -email is never named.
 `
 
 // usersCmd выполняет esgate users …; код выхода: 0 — сделано, 1 — отказ, 2 —
@@ -50,12 +55,15 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	department := fs.String("department", "", "the person's department")
 	sees := fs.String("sees", "", "whose departments the person sees on the manager's page, comma-separated; * for all")
 	expires := fs.String("expires", "", "the term of the token: a date (2027-06-30: to the end of that day), a time (RFC 3339) or a number of days (90d); without it the token has no term")
-	csvPath := fs.String("csv", "", "issue: the CSV of people (- for stdin), as Excel saves it; its first line names the columns: name, access, department, sees, expires")
+	csvPath := fs.String("csv", "", "issue: the CSV of people (- for stdin), as Excel saves it; its first line names the columns: name, access, department, sees, expires, email")
+	email := fs.String("email", "", "the person's email: a service that vouches for people (-vouches) names them by it; without it no service names them")
+	vouches := fs.String("vouches", "", "the entry is a service that signs people in itself (Open WebUI) and names the person behind each request in this header, by email: X-OpenWebUI-User-Email")
 	var run func(*users.File, string) error
 	switch args[0] {
 	case "add":
 		run = func(f *users.File, exp string) error {
-			return usersAdd(f, *name, *access, *department, *sees, exp, stdout, stderr)
+			return usersAdd(f, users.Person{Name: *name, Access: split(*access), Email: *email, Vouches: *vouches,
+				Department: *department, Sees: splitDepartments(*sees), Expires: exp}, stdout, stderr)
 		}
 	case "renew":
 		run = func(f *users.File, exp string) error {
@@ -138,29 +146,37 @@ func splitDepartments(s string) []string {
 }
 
 // printToken печатает токен человека: в stdout — сам токен, в stderr — что с
-// ним делать.
-func printToken(stdout, stderr io.Writer, name, token, expires string) {
+// ним делать. Токен доверенной службы (vouches) — не человеку, а в её
+// настройки: с ним она назовёт любого, у кого в списке есть email.
+func printToken(stdout, stderr io.Writer, name, token, expires, vouches string) {
 	term := "no term"
 	if expires != "" {
 		term = "expires " + expires
 	}
-	fmt.Fprintf(stderr, "the token of %s (%s) is shown only now: give it to the person\n", name, term)
+	if vouches != "" {
+		fmt.Fprintf(stderr, "the token of the service %s (%s) is shown only now: put it in that service's settings and nowhere else — whoever holds it can speak for anyone with an email on the list, naming them in %s\n", name, term, vouches)
+	} else {
+		fmt.Fprintf(stderr, "the token of %s (%s) is shown only now: give it to the person\n", name, term)
+	}
 	fmt.Fprintln(stdout, token)
 }
 
-func usersAdd(f *users.File, name, access, department, sees, expires string, stdout, stderr io.Writer) error {
-	if name == "" || access == "" {
+// usersAdd — человек или доверенная служба p (без токена: его выпускает
+// команда).
+func usersAdd(f *users.File, p users.Person, stdout, stderr io.Writer) error {
+	if p.Name == "" || len(p.Access) == 0 {
 		return errors.New("add: -name and -access are required")
 	}
-	if f.Find(name) >= 0 {
-		return fmt.Errorf("add: %s is already on the list: esgate users renew gives them a new token", name)
+	if f.Find(p.Name) >= 0 {
+		return fmt.Errorf("add: %s is already on the list: esgate users renew gives them a new token", p.Name)
 	}
 	token, sum := users.NewToken()
-	f.People = append(f.People, users.Person{Name: name, Token: sum, Access: split(access), Department: department, Sees: splitDepartments(sees), Expires: expires})
+	p.Token = sum
+	f.People = append(f.People, p)
 	if err := save(f); err != nil {
 		return err
 	}
-	printToken(stdout, stderr, name, token, expires)
+	printToken(stdout, stderr, p.Name, token, p.Expires, p.Vouches)
 	return nil
 }
 
@@ -186,7 +202,7 @@ func usersRenew(f *users.File, name, expires string, newTerm bool, now func() ti
 	if err := save(f); err != nil {
 		return err
 	}
-	printToken(stdout, stderr, name, token, expires)
+	printToken(stdout, stderr, name, token, expires, p.Vouches)
 	return nil
 }
 
@@ -237,7 +253,7 @@ func usersIssue(f *users.File, path, expires string, stdin io.Reader, stdout, st
 	for i, h := range rows[0] {
 		h, ok := peopleColumn(h)
 		if !ok {
-			return fmt.Errorf("issue: %s: column %q: the columns are name, access, department, sees, expires", path, h)
+			return fmt.Errorf("issue: %s: column %q: the columns are name, access, department, sees, expires, email", path, h)
 		}
 		if _, twice := col[h]; twice {
 			return fmt.Errorf("issue: %s: column %q twice", path, h)
@@ -281,6 +297,9 @@ func usersIssue(f *users.File, path, expires string, stdin io.Reader, stdout, st
 			}
 			return fmt.Errorf("issue: %s line %d: department %q: 1 to 64 letters, digits, spaces and . _ - ( )%s", path, line, d, hint)
 		}
+		if e := get(row, "email"); e != "" && !users.ValidEmail(e) {
+			return fmt.Errorf("issue: %s line %d: email %q: a mailbox such as petrova@office.kz (the address the person signs in to Open WebUI with)", path, line, e)
+		}
 		if f.Find(name) >= 0 {
 			return fmt.Errorf("issue: %s line %d: %s is already on the list: esgate users renew gives them a new token", path, line, name)
 		}
@@ -291,7 +310,7 @@ func usersIssue(f *users.File, path, expires string, stdin io.Reader, stdout, st
 			}
 		}
 		token, sum := users.NewToken()
-		f.People = append(f.People, users.Person{Name: name, Token: sum, Access: split(get(row, "access")), Department: get(row, "department"), Sees: splitDepartments(get(row, "sees")), Expires: exp})
+		f.People = append(f.People, users.Person{Name: name, Token: sum, Access: split(get(row, "access")), Email: get(row, "email"), Department: get(row, "department"), Sees: splitDepartments(get(row, "sees")), Expires: exp})
 		out = append(out, issued{name, token, exp})
 	}
 	if err := save(f); err != nil {
@@ -310,13 +329,13 @@ func usersIssue(f *users.File, path, expires string, stdin io.Reader, stdout, st
 
 func usersList(f *users.File, stdout io.Writer, now func() time.Time) error {
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tACCESS\tDEPARTMENT\tSEES\tEXPIRES")
+	fmt.Fprintln(tw, "NAME\tACCESS\tDEPARTMENT\tSEES\tEXPIRES\tEMAIL\tVOUCHES")
 	for _, p := range f.People {
 		exp := p.Expires
 		if t, err := users.ParseExpires(p.Expires); p.Expires != "" && err == nil && !now().Before(t) {
 			exp += " (ended)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", p.Name, strings.Join(p.Access, ","), p.Department, strings.Join(p.Sees, ","), exp)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, strings.Join(p.Access, ","), p.Department, strings.Join(p.Sees, ","), exp, p.Email, p.Vouches)
 	}
 	return tw.Flush()
 }

@@ -65,8 +65,8 @@
     {
       "name": "U11 add: человек дважды",
       "file": "cmd/esgate/users.go",
-      "old": "\tif f.Find(name) >= 0 {\n\t\treturn fmt.Errorf(\"add: %s is already on the list",
-      "new": "\tif f.Find(name) >= 0 && false {\n\t\treturn fmt.Errorf(\"add: %s is already on the list"
+      "old": "\tif f.Find(p.Name) >= 0 {\n\t\treturn fmt.Errorf(\"add: %s is already on the list",
+      "new": "\tif f.Find(p.Name) >= 0 && false {\n\t\treturn fmt.Errorf(\"add: %s is already on the list"
     },
     {
       "name": "U12 renew: прежний токен остаётся",

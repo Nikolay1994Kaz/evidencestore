@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
@@ -282,5 +283,118 @@ func TestUsersCommandErrors(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("a refused command wrote the file")
+	}
+}
+
+// ⭐ Доверенная служба (DECISIONS п. 102): add -vouches заводит службу — её
+// токен в stdout, в stderr — что он в настройки службы, а не человеку;
+// человек — с -email; list показывает email и заголовок; служба называет
+// человека по email; renew сохраняет заголовок. Служба с отделом или email,
+// занятый заголовок, неверный или чужой email — отказ, файл не тронут.
+func TestUsersAddAServiceThatVouches(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	code, out, errs := usersRun(t, "", "add", "-file", path, "-name", "webui", "-access", "llm,pg-shop", "-vouches", "X-OpenWebUI-User-Email", "-expires", "365d")
+	if code != 0 {
+		t.Fatalf("add webui: %d %s", code, errs)
+	}
+	svc := strings.TrimSpace(out)
+	if !strings.HasPrefix(svc, users.TokenPrefix) || !strings.Contains(errs, "the token of the service webui (expires 2027-12-08)") ||
+		!strings.Contains(errs, "settings") || !strings.Contains(errs, "X-OpenWebUI-User-Email") || strings.Contains(errs, "give it to the person") {
+		t.Fatalf("add webui printed %q, %q", out, errs)
+	}
+	if code, _, errs := usersRun(t, "", "add", "-file", path, "-name", "petrova", "-access", "llm", "-email", "petrova@office.kz", "-department", "Продажи"); code != 0 {
+		t.Fatalf("add petrova: %d %s", code, errs)
+	}
+	l, err := users.Load(path, users.Options{Service: "llm", Now: usersNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, via, err := l.Vouched(svc, "Petrova@Office.kz"); err != nil || p.Name != "petrova" || via != "webui" || p.Department != "Продажи" {
+		t.Fatalf("webui does not name petrova: %+v %q %v", p, via, err)
+	}
+	raw, _ := os.ReadFile(path)
+	if !strings.Contains(string(raw), `"access":["llm","pg-shop"],"vouches":"X-OpenWebUI-User-Email"`) || !strings.Contains(string(raw), `"email":"petrova@office.kz"`) {
+		t.Fatalf("the file:\n%s", raw)
+	}
+	code, out, _ = usersRun(t, "", "list", "-file", path)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	// Столбец — по месту под своим заголовком (в буквах: отдел — кириллицей).
+	column := func(line, s string) int {
+		i := strings.Index(line, s)
+		if i < 0 {
+			return -1
+		}
+		return utf8.RuneCountInString(line[:i])
+	}
+	if code != 0 || len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "NAME ACCESS DEPARTMENT SEES EXPIRES EMAIL VOUCHES" ||
+		column(lines[1], "X-OpenWebUI-User-Email") != column(lines[0], "VOUCHES") || column(lines[2], "petrova@office.kz") != column(lines[0], "EMAIL") {
+		t.Fatalf("list:\n%s", out)
+	}
+	code, out, errs = usersRun(t, "", "renew", "-file", path, "-name", "webui")
+	if code != 0 || !strings.Contains(errs, "the token of the service webui") {
+		t.Fatalf("renew webui: %d %s", code, errs)
+	}
+	if f, _ := users.Open(path); f.People[0].Vouches != "X-OpenWebUI-User-Email" {
+		t.Fatalf("renew lost the header: %+v", f.People[0])
+	}
+	if l, _ := users.Load(path, users.Options{Service: "llm", Now: usersNow}); l != nil {
+		if _, _, err := l.Vouched(svc, "petrova@office.kz"); err == nil {
+			t.Fatal("the service's old token still names people after renew")
+		}
+		if p, _, err := l.Vouched(strings.TrimSpace(out), "petrova@office.kz"); err != nil || p.Name != "petrova" {
+			t.Fatalf("the renewed token: %+v %v", p, err)
+		}
+	}
+	before, _ := os.ReadFile(path)
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"a service with a department": {[]string{"-name", "bot", "-access", "llm", "-vouches", "X-User", "-department", "IT"}, "no department and no sees"},
+		"a service with sees":         {[]string{"-name", "bot", "-access", "llm", "-vouches", "X-User", "-sees", "*"}, "no department and no sees"},
+		"a service with an email":     {[]string{"-name", "bot", "-access", "llm", "-vouches", "X-User", "-email", "bot@office.kz"}, "has no email"},
+		"a header the login sets":     {[]string{"-name", "bot", "-access", "llm", "-vouches", "Authorization"}, `vouches "Authorization"`},
+		"not a header":                {[]string{"-name", "bot", "-access", "llm", "-vouches", "X User"}, `vouches "X User"`},
+		"not an email":                {[]string{"-name", "kim", "-access", "llm", "-email", "kim"}, `email "kim"`},
+		"an email taken":              {[]string{"-name", "kim", "-access", "llm", "-email", "PETROVA@office.kz"}, "is petrova's too"},
+	} {
+		code, out, errs := usersRun(t, "", append([]string{"add", "-file", path}, c.args...)...)
+		if code != 1 || out != "" || !strings.Contains(errs, c.want) {
+			t.Errorf("%s: %d %q %s; want a refusal naming %q", name, code, out, errs, c.want)
+		}
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Fatal("a refused add changed the file")
+	}
+}
+
+// Токены списком — со столбцом email (и русским «почта»): у кого он есть,
+// того служба назовёт; неверный email — отказ с номером строки, один email на
+// двоих — отказ списка; файл не тронут.
+func TestUsersIssueWithEmail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	if code, _, errs := usersRun(t, "", "add", "-file", path, "-name", "webui", "-access", "llm", "-vouches", "X-OpenWebUI-User-Email"); code != 0 {
+		t.Fatalf("add webui: %s", errs)
+	}
+	code, _, errs := usersRun(t, "Логин;Доступ;Отдел;Почта\npetrova;llm;Продажи;petrova@office.kz\nivanov;llm;;\n", "issue", "-file", path, "-csv", "-")
+	if code != 0 {
+		t.Fatalf("issue: %d %s", code, errs)
+	}
+	f, _ := users.Open(path)
+	if f.People[f.Find("petrova")].Email != "petrova@office.kz" || f.People[f.Find("ivanov")].Email != "" {
+		t.Fatalf("issued: %+v", f.People)
+	}
+	before, _ := os.ReadFile(path)
+	for name, c := range map[string]struct{ csv, want string }{
+		"not an email":   {"name,access,email\nkim,llm,kim\n", `line 2: email "kim"`},
+		"an email twice": {"name,access,e-mail\nkim,llm,kim@office.kz\nlee,llm,KIM@office.kz\n", "is kim's too"},
+		"an email taken": {"name,access,email\nkim,llm,Petrova@Office.kz\n", "is petrova's too"},
+	} {
+		if code, _, errs := usersRun(t, c.csv, "issue", "-file", path, "-csv", "-"); code != 1 || !strings.Contains(errs, c.want) {
+			t.Errorf("%s: %d %s; want an error naming %q", name, code, errs, c.want)
+		}
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Fatal("a refused issue changed the file")
 	}
 }

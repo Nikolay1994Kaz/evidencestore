@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
 )
@@ -455,5 +456,289 @@ func TestParseAFileSavedByWindows(t *testing.T) {
 	cp := strings.ReplaceAll(plain, "Продажи", "\xCF\xF0\xEE\xE4\xE0\xE6\xE8")
 	if _, err := parse([]byte(cp), "view"); !errors.Is(err, utf8file.ErrEncoding) {
 		t.Errorf("Windows-1251: %v", err)
+	}
+}
+
+// service — строка доверенной службы для list: vouches и access.
+func service(name, token, vouches string, access ...string) string {
+	q := make([]string, len(access))
+	for i, a := range access {
+		q[i] = `"` + a + `"`
+	}
+	return fmt.Sprintf(`{"name": %q, "token_sha256": %q, "access": [%s], "vouches": %q}`, name, sum(token), strings.Join(q, ", "), vouches)
+}
+
+// ⭐ Доверенная служба (DECISIONS п. 102): токен службы и email из её
+// заголовка называют человека — под его логином, с его отделом; регистр
+// email и пробелы по краям не мешают; via — имя службы. Личный токен того же
+// человека называет его, как прежде, — тем же именем.
+func TestVouchedNamesThePersonByEmail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	write(t, path, list(
+		service("webui", "tok-w", "X-OpenWebUI-User-Email", "llm", "pg-shop"),
+		`{"name": "petrova", "token_sha256": "`+sum("tok-p")+`", "access": ["llm"], "email": "Petrova@Office.kz", "department": "Продажи", "sees": ["Продажи"]}`,
+	))
+	l, err := Load(path, Options{Service: "llm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, named := range []string{"petrova@office.kz", "PETROVA@OFFICE.KZ", " Petrova@Office.kz\t"} {
+		p, via, err := l.Vouched("tok-w", named)
+		if err != nil || p.Name != "petrova" || via != "webui" || !p.Allowed || p.Department != "Продажи" || p.Email != "Petrova@Office.kz" || p.Vouches != "" {
+			t.Errorf("Vouched(webui, %q) = %+v, %q, %v", named, p, via, err)
+		}
+	}
+	p, _, err := l.Vouched("tok-w", "petrova@office.kz")
+	if err != nil || len(p.Sees) != 1 {
+		t.Fatalf("Vouched(webui, petrova): %+v %v", p, err)
+	}
+	p.Sees[0] = "changed"
+	if again, _, _ := l.Vouched("tok-w", "petrova@office.kz"); again.Sees[0] != "Продажи" {
+		t.Fatal("Vouched gives away the list in use")
+	}
+	// По своему токену служба — запись со своим заголовком: так шлюз узнаёт,
+	// что заголовок надо читать.
+	if s, ok := l.Person("tok-w"); !ok || s.Vouches != "X-OpenWebUI-User-Email" || !s.Allowed || s.Email != "" {
+		t.Errorf("Person(webui) = %+v, %v", s, ok)
+	}
+	if name, ok := l.Who("tok-p"); name != "petrova" || !ok {
+		t.Errorf("the personal token of petrova: %q, %v", name, ok)
+	}
+}
+
+// Отказы Vouched: служба не назвала человека, назвала не email, назвала
+// того, кого нет (или без email — согласия), того, у кого нет доступа или
+// вышел срок; срок или доступ кончились у самой службы; токен не службы —
+// заголовок ничего не значит. Каждый отказ — со своим видом и словами.
+func TestVouchedRefusals(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	write(t, path, list(
+		service("webui", "tok-w", "X-OpenWebUI-User-Email", "llm"),
+		`{"name": "oldsvc", "token_sha256": "`+sum("tok-o")+`", "access": ["llm"], "vouches": "X-OpenWebUI-User-Email", "expires": "2026-12-01"}`,
+		service("dbsvc", "tok-d", "X-OpenWebUI-User-Email", "pg-shop"),
+		`{"name": "petrova", "token_sha256": "`+sum("tok-p")+`", "access": ["llm"], "email": "petrova@office.kz"}`,
+		`{"name": "ivanov", "token_sha256": "`+sum("tok-i")+`", "access": ["pg-shop"], "email": "ivanov@office.kz"}`,
+		`{"name": "kim", "token_sha256": "`+sum("tok-k")+`", "access": ["llm"], "email": "kim@office.kz", "expires": "2026-12-01"}`,
+		entry("lee", "tok-l", "llm"),
+	))
+	clk := &clock{t: time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)}
+	l, err := Load(path, Options{Service: "llm", Now: clk.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("a", 300) + "@office.kz"
+	for _, c := range []struct {
+		token, named string
+		kind         error
+		via, person  string
+		says         string
+	}{
+		{"tok-w", "", ErrNotNamed, "webui", "", "webui did not name the person: its X-OpenWebUI-User-Email header is missing or empty"},
+		{"tok-w", "   ", ErrNotNamed, "webui", "", "header is missing or empty"},
+		{"tok-w", "petrova", ErrNotNamed, "webui", "", `holds "petrova", not an email`},
+		{"tok-w", "petrova@office.kz, director@office.kz", ErrNotNamed, "webui", "", "not an email"},
+		{"tok-w", "petrova@office.kz\r\nX-Evil: 1", ErrNotNamed, "webui", "", `\r\nX-Evil`},
+		{"tok-w", long, ErrNotNamed, "webui", "", "aaa…"},
+		{"tok-w", "nobody@office.kz", ErrNotListed, "webui", "", "webui named nobody@office.kz, and nobody on the users list has this email"},
+		{"tok-w", "lee@office.kz", ErrNotListed, "webui", "", "nobody on the users list has this email"}, // без email — не назовут
+		{"tok-w", "ivanov@office.kz", ErrNoAccess, "webui", "ivanov", "ivanov may not use llm"},
+		{"tok-w", "kim@office.kz", ErrTermEnded, "webui", "kim", "the term of kim ended at 2026-12-02 00:00"},
+		{"tok-o", "petrova@office.kz", ErrTermEnded, "oldsvc", "", "the term of the service oldsvc ended at 2026-12-02 00:00"},
+		{"tok-d", "petrova@office.kz", ErrNoAccess, "dbsvc", "", "the service dbsvc may not use llm"},
+		{"tok-p", "petrova@office.kz", ErrNotVouching, "", "", "not the token of a service"}, // заголовок от личного токена
+		{"tok-x", "petrova@office.kz", ErrNotVouching, "", "", "not the token of a service"},
+		{"", "petrova@office.kz", ErrNotVouching, "", "", "not the token of a service"},
+		{"tok-w ", "petrova@office.kz", ErrNotVouching, "", "", "not the token of a service"}, // токен — как есть
+	} {
+		p, via, err := l.Vouched(c.token, c.named)
+		var ve *VouchError
+		if !errors.Is(err, c.kind) || !errors.As(err, &ve) {
+			t.Errorf("Vouched(%q, %q): error %v; want %v", c.token, c.named, err, c.kind)
+			continue
+		}
+		if p.Name != "" || via != "" {
+			t.Errorf("Vouched(%q, %q): a refusal names %+v via %q", c.token, c.named, p, via)
+		}
+		if ve.Via != c.via || ve.Person != c.person || ve.Service != "llm" || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("Vouched(%q, %q): %+v %q; want via %q, person %q, words %q", c.token, c.named, ve, err, c.via, c.person, c.says)
+		}
+		if len(ve.Named) > 128+len("…") {
+			t.Errorf("Vouched(%q, …): the named value is kept whole, %d bytes", c.token, len(ve.Named))
+		}
+	}
+	// Обрезанное — без разрезанной буквы.
+	_, _, err = l.Vouched("tok-w", "a"+strings.Repeat("я", 100))
+	if ve := (*VouchError)(nil); !errors.As(err, &ve) || !utf8.ValidString(ve.Named) || !strings.HasSuffix(ve.Named, "я…") {
+		t.Errorf("a long named value cut: %v", err)
+	}
+	// Срок — до своего мига, как у личного токена: в сам миг уже нет.
+	clk.t = time.Date(2026, 12, 2, 0, 0, 0, 0, time.Local)
+	if _, _, err := l.Vouched("tok-w", "kim@office.kz"); !errors.Is(err, ErrTermEnded) {
+		t.Errorf("kim at the instant the term ended: %v", err)
+	}
+	if _, _, err := l.Vouched("tok-o", "petrova@office.kz"); !errors.Is(err, ErrTermEnded) {
+		t.Errorf("oldsvc at the instant its term ended: %v", err)
+	}
+	// Накануне oldsvc пускала, и kim — тоже.
+	clk.add(-12 * time.Hour)
+	if p, via, err := l.Vouched("tok-o", "petrova@office.kz"); err != nil || p.Name != "petrova" || via != "oldsvc" {
+		t.Errorf("before its term ended: %+v %q %v", p, via, err)
+	}
+	if p, _, err := l.Vouched("tok-w", "kim@office.kz"); err != nil || p.Name != "kim" {
+		t.Errorf("kim before the term ended: %+v %v", p, err)
+	}
+}
+
+// Служба не называет службу и тогда, когда в список, который читает Vouched,
+// email службы попал не через parse.
+func TestVouchedNeverNamesAService(t *testing.T) {
+	var tw, to [sha256.Size]byte
+	copy(tw[:], must(hex.DecodeString(sum("tok-w"))))
+	copy(to[:], must(hex.DecodeString(sum("tok-o"))))
+	l := &List{opts: Options{Service: "llm", Now: time.Now, Log: slog.New(slog.DiscardHandler)}, next: time.Now().Add(time.Hour)}
+	l.cur.Store(&snapshot{people: []Entry{
+		{Name: "webui", Token: tw, Allowed: true, Vouches: "X-OpenWebUI-User-Email"},
+		{Name: "other", Token: to, Allowed: true, Vouches: "X-User", Email: "other@office.kz"},
+	}})
+	if p, _, err := l.Vouched("tok-w", "other@office.kz"); !errors.Is(err, ErrNotListed) {
+		t.Fatalf("a service named a service: %+v %v", p, err)
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// vouches и email в файле: заголовок — по правилам имени и не из тех, что
+// ставят HTTP, посредники, вход или MCP; у службы нет отдела, sees и email;
+// email — почтовый адрес, у каждого свой, без учёта регистра. Ошибка — ошибка
+// списка, как опечатка в access.
+func TestVouchesAndEmailOnTheList(t *testing.T) {
+	svc := func(extra string) string {
+		return `{"name": "webui", "token_sha256": "` + sum("tok-w") + `", "access": ["llm"], ` + extra + `}`
+	}
+	person := func(name, email string) string {
+		return `{"name": "` + name + `", "token_sha256": "` + sum("tok-"+name) + `", "access": ["llm"], "email": "` + email + `"}`
+	}
+	for _, c := range []struct{ name, body, want string }{
+		{"a space in the header", list(svc(`"vouches": "X OpenWebUI"`)), `vouches "X OpenWebUI": the name of a header`},
+		{"a colon in the header", list(svc(`"vouches": "X-User:"`)), `vouches "X-User:": the name of a header`},
+		{"a long header", list(svc(`"vouches": "` + strings.Repeat("h", 65) + `"`)), `the name of a header`},
+		{"Authorization", list(svc(`"vouches": "Authorization"`)), `vouches "Authorization": HTTP, a proxy or a client's login`},
+		{"authorization", list(svc(`"vouches": "authorization"`)), `vouches "authorization": HTTP`},
+		{"a proxy's header", list(svc(`"vouches": "X-Forwarded-User"`)), `vouches "X-Forwarded-User": HTTP`},
+		{"Forwarded", list(svc(`"vouches": "Forwarded"`)), `vouches "Forwarded": HTTP`},
+		{"Cookie", list(svc(`"vouches": "Cookie"`)), `vouches "Cookie": HTTP`},
+		{"Host", list(svc(`"vouches": "Host"`)), `vouches "Host": HTTP`},
+		{"the gateway's token header", list(svc(`"vouches": "x-es-token"`)), `vouches "x-es-token": HTTP`},
+		{"the gateway's name header", list(svc(`"vouches": "X-Es-User"`)), `vouches "X-Es-User": HTTP`},
+		{"an MCP header", list(svc(`"vouches": "Mcp-Session-Id"`)), `vouches "Mcp-Session-Id": HTTP`},
+		{"a content header", list(svc(`"vouches": "Content-Type"`)), `vouches "Content-Type": HTTP`},
+		{"Accept", list(svc(`"vouches": "Accept-Language"`)), `vouches "Accept-Language": HTTP`},
+		{"a browser's header", list(svc(`"vouches": "Sec-Fetch-Site"`)), `vouches "Sec-Fetch-Site": HTTP`},
+		{"Origin", list(svc(`"vouches": "Origin"`)), `vouches "Origin": HTTP`},
+		{"a service with a department", list(svc(`"vouches": "X-User", "department": "IT"`)), `no department and no sees`},
+		{"a service with sees", list(svc(`"vouches": "X-User", "sees": ["*"]`)), `no department and no sees`},
+		{"a service with an email", list(svc(`"vouches": "X-User", "email": "webui@office.kz"`)), `has no email: one service may not name another`},
+		{"not an email", list(person("kim", "kim")), `email "kim": a mailbox`},
+		{"no local part", list(person("kim", "@office.kz")), `email "@office.kz"`},
+		{"no domain", list(person("kim", "kim@")), `email "kim@"`},
+		{"a space", list(person("kim", "k im@office.kz")), `email "k im@office.kz"`},
+		{"two dots", list(person("kim", "kim@office..kz")), `email "kim@office..kz"`},
+		{"a dot first", list(person("kim", ".kim@office.kz")), `email ".kim@office.kz"`},
+		{"two @", list(person("kim", "kim@x@office.kz")), `email "kim@x@office.kz"`},
+		{"a long local part", list(person("kim", strings.Repeat("k", 65)+"@office.kz")), `email "kkk`},
+		{"too long", list(person("kim", "k@"+strings.Repeat("o.", 126)+"kz")), `email "k@o.o.`},
+		{"Cyrillic", list(person("kim", "ким@office.kz")), `email "ким@office.kz"`},
+		{"an email twice", list(person("kim", "Kim@Office.kz"), person("lee", "kim@office.KZ")), `email "kim@office.KZ" is kim's too (letter case aside)`},
+	} {
+		path := filepath.Join(t.TempDir(), "users.json")
+		write(t, path, c.body)
+		_, err := Load(path, Options{Service: "llm"})
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: Load error %v; want it to say %q", c.name, err, c.want)
+		}
+	}
+	for _, ok := range []string{"petrova@office.kz", "a.kim+webui@office.kz", "o'brien@corp.local", "admin@localhost",
+		"Petrova@Office.KZ", "x_y-z@sub.domain.example.com", strings.Repeat("k", 64) + "@office.kz"} {
+		if !ValidEmail(ok) {
+			t.Errorf("%q is not an email", ok)
+		}
+	}
+	for _, ok := range []string{"X-OpenWebUI-User-Email", "x_user", "X-User-Email", strings.Repeat("h", 64)} {
+		if !ValidHeader(ok) || reservedHeader(ok) {
+			t.Errorf("%q is not a header for vouches", ok)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "users.json")
+	write(t, path, list(svc(`"vouches": "X-OpenWebUI-User-Email"`), person("kim", "kim@office.kz"), entry("lee", "tok-lee", "llm")))
+	l, err := Load(path, Options{Service: "llm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	people := l.People()
+	if people[0].Vouches != "X-OpenWebUI-User-Email" || people[1].Email != "kim@office.kz" || people[2].Email != "" || people[2].Vouches != "" {
+		t.Fatalf("People: %+v", people)
+	}
+}
+
+// Список перечитывается и для службы: человека убрали — служба его больше не
+// назовёт (с её токеном всё в порядке), службу убрали — её токен никого не
+// называет; кто ручается, — в журнале при загрузке и когда это меняется.
+func TestVouchedFollowsTheReloadedList(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	petrova := `{"name": "petrova", "token_sha256": "` + sum("tok-p") + `", "access": ["llm"], "email": "petrova@office.kz"}`
+	ivanov := `{"name": "ivanov", "token_sha256": "` + sum("tok-i") + `", "access": ["llm"], "email": "ivanov@office.kz"}`
+	write(t, path, list(service("webui", "tok-w", "X-OpenWebUI-User-Email", "llm"), petrova, ivanov))
+	clk := &clock{t: time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)}
+	var log logBuf
+	l, err := Load(path, Options{Service: "llm", Now: clk.now, Log: slog.New(slog.NewTextHandler(&log, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), `vouching="[webui (X-OpenWebUI-User-Email)]"`) {
+		t.Fatalf("the load does not name the service that vouches:\n%s", log.String())
+	}
+	// Службу, которую эта служба не пускает, журнал не называет.
+	var other logBuf
+	if _, err := Load(path, Options{Service: "pg-shop", Log: slog.New(slog.NewTextHandler(&other, nil))}); err != nil || strings.Contains(other.String(), "vouching") {
+		t.Fatalf("a service not let in is named: %v\n%s", err, other.String())
+	}
+	// petrova снята (esgate users revoke): через Every служба её не называет,
+	// а ivanov — называет.
+	write(t, path, list(service("webui", "tok-w", "X-OpenWebUI-User-Email", "llm"), ivanov))
+	clk.add(Every)
+	if _, _, err := l.Vouched("tok-w", "petrova@office.kz"); !errors.Is(err, ErrNotListed) {
+		t.Errorf("petrova taken off the list: %v", err)
+	}
+	if p, _, err := l.Vouched("tok-w", "ivanov@office.kz"); err != nil || p.Name != "ivanov" {
+		t.Errorf("ivanov: %+v %v", p, err)
+	}
+	if strings.Contains(log.String(), "services that name the person behind each request changed") {
+		t.Errorf("a reload that left the services as they were says they changed:\n%s", log.String())
+	}
+	// Заголовок службы сменился — журнал говорит.
+	write(t, path, list(service("webui", "tok-w", "X-User-Email", "llm"), ivanov))
+	clk.add(Every)
+	if p, _, err := l.Vouched("tok-w", "ivanov@office.kz"); err != nil || p.Name != "ivanov" {
+		t.Errorf("after the header changed: %+v %v", p, err)
+	}
+	if s, _ := l.Person("tok-w"); s.Vouches != "X-User-Email" {
+		t.Errorf("the service's header after the reload: %q", s.Vouches)
+	}
+	if !strings.Contains(log.String(), `services that name the person behind each request changed`) || !strings.Contains(log.String(), `vouching="[webui (X-User-Email)]"`) {
+		t.Errorf("a new header of the service is not in the log:\n%s", log.String())
+	}
+	// Службу убрали: её токен никого не называет.
+	write(t, path, list(ivanov))
+	clk.add(Every)
+	if _, _, err := l.Vouched("tok-w", "ivanov@office.kz"); !errors.Is(err, ErrNotVouching) {
+		t.Errorf("a service taken off the list: %v", err)
+	}
+	if !strings.Contains(log.String(), "vouching=[]") {
+		t.Errorf("a service gone is not in the log:\n%s", log.String())
 	}
 }
