@@ -49,6 +49,11 @@ type Route struct {
 	// туда уходит запрос, в котором нашлось личное (private.go). nil —
 	// маршрут личного не проверяет.
 	Private *url.URL
+	// Local — модель маршрута стоит на своём сервере: запросы не выходят из
+	// офиса (DECISIONS, п. 106). В квитанции — local, на странице —
+	// «Локально». Проверки личного такому маршруту не нужно: Private с ним —
+	// ошибка настроек.
+	Local bool
 }
 
 // DefaultRoutes — маршруты, когда настройки их не называют: Claude Code,
@@ -132,6 +137,9 @@ func CheckRoutes(routes []Route) ([]Route, error) {
 		}
 		r.Upstream = u
 		if r.Private != nil {
+			if r.Local {
+				return nil, fmt.Errorf("llmgate: route %s: a local route needs no private upstream: its requests stay on the office's server anyway", r.Path)
+			}
 			if r.Private, err = checkUpstream(r.Path, "private upstream", r.Private); err != nil {
 				return nil, err
 			}

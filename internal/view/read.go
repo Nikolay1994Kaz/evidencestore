@@ -172,7 +172,15 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	if b.ToolResults != nil {
 		e.ToolResults = b.ToolResults.N
 	}
-	e.Route, e.Upstream, e.Local, e.Found, e.Sticky = "cloud", b.Upstream, "", nil, false
+	e.Route, e.Upstream, e.Local, e.Found, e.Sticky, e.Policy = "cloud", b.Upstream, "", nil, false, nil
+	e.GateRoute, e.Checked = b.Route, b.Checked
+	if b.Policy != nil {
+		p := *b.Policy
+		e.Policy = &p
+	}
+	if b.Local && b.Private == nil {
+		e.Route, e.Local = "local", localRoute
+	}
 	if p := b.Private; p != nil {
 		e.Route = "local"
 		var why []string
@@ -203,4 +211,8 @@ func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {
 }
 
 // failed — запрос кончился ошибкой: так считает сводка по сотрудникам.
-func failed(b responseBody) bool { return b.Error != "" || b.Status >= 400 }
+// Отказ по правилам шлюза (п. 106) — не ошибка: шлюз сделал, что велели
+// правила; на странице он — «Отказ».
+func failed(b responseBody) bool {
+	return b.Error != refusedError && (b.Error != "" || b.Status >= 400)
+}

@@ -207,8 +207,8 @@
   {
    "name": "C7 -check не собирает шлюз",
    "file": "cmd/esgate/main.go",
-   "old": "\tif _, err := llmgate.New(gateConfig(cfg, people, key), log); err != nil {\n\t\treturn \"\", nil, err\n\t}\n\tif people != nil {",
-   "new": "\tif _, err := llmgate.New(gateConfig(cfg, people, key), log); err != nil && false {\n\t\treturn \"\", nil, err\n\t}\n\tif people != nil {"
+   "old": "\tif _, err := llmgate.New(gateConfig(cfg, people, rules, key), log); err != nil {\n\t\treturn \"\", nil, err\n\t}\n\tif people != nil {",
+   "new": "\tif _, err := llmgate.New(gateConfig(cfg, people, rules, key), log); err != nil && false {\n\t\treturn \"\", nil, err\n\t}\n\tif people != nil {"
   },
   {
    "name": "C8 -check не смотрит, где голова цепочки",
@@ -219,8 +219,8 @@
   {
    "name": "C9 -check молчит о шлюзе без списка сотрудников",
    "file": "cmd/esgate/main.go",
-   "old": "\t} else {\n\t\tlog.Warn(\"no users file: the sender's name is the client's word, from the \"+cfg.UserHeader+\" header\", \"config\", path)\n\t}\n\tif _, err := llmgate.New(",
-   "new": "\t}\n\tif _, err := llmgate.New("
+   "old": "\t} else {\n\t\tlog.Warn(\"no users file: the sender's name is the client's word, from the \"+cfg.UserHeader+\" header\", \"config\", path)\n\t}\n\trules, err := loadRules(cfg, cfg.Policy, log)",
+   "new": "\t}\n\trules, err := loadRules(cfg, cfg.Policy, log)"
   }
  ]
 }

@@ -289,7 +289,7 @@ func TestStreamPassesThroughAndIsRecorded(t *testing.T) {
 	}
 	q, a := recs[0].Request, recs[1].Response
 	wantQ := requestBody{
-		Req: q.Req, API: APIAnthropic, Upstream: b.upHost(), Path: "/v1/messages", Model: "claude-test", Stream: true,
+		Req: q.Req, Route: "/anthropic", API: APIAnthropic, Upstream: b.upHost(), Path: "/v1/messages", Model: "claude-test", Stream: true,
 		Session: askHeaders["X-Claude-Code-Session-Id"], Class: "main", PromptID: askHeaders["X-Claude-Code-Prompt-Id"],
 		Prompt: "удали заказ 15", ToolResults: &sizeCount{N: 1, Bytes: int64(len(`"СОДЕРЖИМОЕ-ФАЙЛА-С-ПАРОЛЕМ"`))},
 		Messages: 3, Bytes: int64(len(askBody)), SHA256: sum([]byte(askBody)),

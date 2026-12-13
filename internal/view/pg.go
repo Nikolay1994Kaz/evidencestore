@@ -34,10 +34,12 @@ import (
 
 const (
 	// pgSchemaVersion — версия таблиц esview в базе. 2 — столбец local
-	// (куда и почему ушёл запрос): по нему отбор и счёт; таблицы версии 1
-	// переносятся при запуске (migrate1).
-	pgSchemaVersion = 2
-	// migrateBatch — по сколько строк переносятся таблицы версии 1.
+	// (куда и почему ушёл запрос): по нему отбор и счёт. 3 (13.12, п. 106) —
+	// столбец refused (правила шлюза не пустили запрос) и local = route у
+	// маршрута к модели на своём сервере. Таблицы версий 1 и 2 переносятся
+	// при запуске (migrate).
+	pgSchemaVersion = 3
+	// migrateBatch — по сколько строк переносятся таблицы прежних версий.
 	migrateBatch = 1000
 	// pgChunk — сколько байт файла квитанций пишется одной транзакцией.
 	pgChunk = 4 << 20
@@ -255,8 +257,8 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	}
 	switch version {
 	case pgSchemaVersion:
-	case 1:
-		if err := p.migrate1(c); err != nil {
+	case 1, 2:
+		if err := p.migrate(c); err != nil {
 			return nil, nil, fmt.Errorf("moving the tables in schema %s to version %d: %w", p.cfg.Schema, pgSchemaVersion, err)
 		}
 	default:
@@ -277,13 +279,17 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	return files, chains, nil
 }
 
-// migrate1 — таблицы версии 1 в версию 2. Столбец local schemaSQL уже
-// добавил, пустым; здесь он заполняется из квитанций запросов, что лежат в
-// базе, тем же разбором, что при чтении файла (setRequest), — иначе каждая
-// строка, ушедшая к локальной модели, разошлась бы с квитанцией (differs) и
-// была бы «не цела». Прерванный перенос при следующем запуске идёт заново:
-// версия ставится последней, а заполнение даёт то же.
-func (p *PG) migrate1(c *pgwire.Conn) error {
+// migrate — таблицы версий 1 и 2 в версию 3. Столбцы local (у версии 1) и
+// refused schemaSQL уже добавил, пустыми; здесь они заполняются из квитанций
+// запросов, что лежат в базе, тем же разбором, что при чтении файла
+// (setRequest), — иначе каждая строка, ушедшая к локальной модели или не
+// пропущенная правилами, разошлась бы с квитанцией (differs) и была бы «не
+// цела». У версии 2 это и строки квитанций шлюза с правилами, прочитанные
+// прежним esview: он не знал local маршрута и refused, а отказ по правилам
+// считал ошибкой сотрудника (users.errors) — отказы, что ещё в базе,
+// вычитаются. Прерванный перенос при следующем запуске идёт заново:
+// заполнение даёт то же, а вычитание идёт одним запросом с версией.
+func (p *PG) migrate(c *pgwire.Conn) error {
 	after := ""
 	for {
 		res, err := c.Query(fmt.Sprintf("SELECT req, request FROM %s.requests WHERE request IS NOT NULL AND req > %s ORDER BY req LIMIT %d",
@@ -300,22 +306,26 @@ func (p *PG) migrate1(c *pgwire.Conn) error {
 			r, err := gateway.ParseReceipt([]byte(str(row[1])))
 			b, ok := requestOf(r)
 			if err != nil || !ok {
-				continue // строка не цела и так (rebuild), local у неё пуст
+				continue // строка не цела и так (rebuild), local и refused у неё пусты
 			}
 			var e Entry
 			e.setRequest(r, b)
-			if e.Local != "" {
-				vals = append(vals, "("+lit(after)+", "+lit(e.Local)+")")
+			if e.Local != "" || e.refusedBy() != "" {
+				vals = append(vals, "("+lit(after)+", "+lit(e.Local)+", "+lit(e.refusedBy())+")")
 			}
 		}
 		if len(vals) > 0 {
-			if _, err := c.Query(fmt.Sprintf("UPDATE %s.requests AS t SET local = v.local FROM (VALUES %s) AS v(req, local) WHERE t.req = v.req",
+			if _, err := c.Query(fmt.Sprintf("UPDATE %s.requests AS t SET local = v.local, refused = v.refused FROM (VALUES %s) AS v(req, local, refused) WHERE t.req = v.req",
 				p.s, strings.Join(vals, ", "))); err != nil {
 				return err
 			}
 		}
 	}
-	_, err := c.Query(fmt.Sprintf("UPDATE %s.state SET version = %d", p.s, pgSchemaVersion))
+	// Несколько команд одного простого запроса Postgres исполняет одной
+	// транзакцией: вычтено — значит, и версия поставлена.
+	_, err := c.Query(fmt.Sprintf(`UPDATE %[1]s.users AS u SET errors = GREATEST(u.errors - r.n, 0)
+	FROM (SELECT user_name, count(*) AS n FROM %[1]s.requests WHERE error = %[2]s GROUP BY user_name) AS r WHERE u.user_name = r.user_name;
+UPDATE %[1]s.state SET version = %[3]d`, p.s, lit(refusedError), pgSchemaVersion))
 	return err
 }
 
@@ -397,12 +407,14 @@ CREATE TABLE IF NOT EXISTS %[1]s.requests (
 	response_hash text,
 	response_problem text NOT NULL DEFAULT '',
 	local text NOT NULL DEFAULT '',
+	refused text NOT NULL DEFAULT '',
 	search tsvector GENERATED ALWAYS AS (to_tsvector('pg_catalog.russian'::regconfig, left(question, %[3]d) || ' ' || left(answer, %[3]d))) STORED
 );
 CREATE INDEX IF NOT EXISTS requests_asked ON %[1]s.requests (asked_at DESC, req DESC);
 CREATE INDEX IF NOT EXISTS requests_user ON %[1]s.requests (user_name, asked_at DESC, req DESC);
 CREATE INDEX IF NOT EXISTS requests_search ON %[1]s.requests USING gin (search);
 ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS local text NOT NULL DEFAULT '';
+ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS refused text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS requests_local ON %[1]s.requests (asked_at DESC, req DESC) WHERE local <> '';
 CREATE TABLE IF NOT EXISTS %[1]s.users (
 	user_name text PRIMARY KEY,
@@ -752,24 +764,25 @@ COMMIT;`, p.s, lit(st.ID), lit(st.Head), lit(st.Path), done, ts(p.cfg.Now()))
 func (p *PG) requestsSQL(q *strings.Builder, rows []pgRow) {
 	fmt.Fprintf(q, `WITH up AS (
 INSERT INTO %s.requests AS t (req, user_name, asked_at, gateway, api, path, model, session, class, question, question_len, prompt_cut,
-	tool_results, messages, unparsed, encoding, request, request_hash, request_problem, local)
+	tool_results, messages, unparsed, encoding, request, request_hash, request_problem, local, refused)
 VALUES `, p.s)
 	for i, r := range rows {
 		if i > 0 {
 			q.WriteString(",\n")
 		}
 		e := r.e
-		fmt.Fprintf(q, "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %t, %d, %d, %t, %s, %s, %s, %s, %s)",
+		fmt.Fprintf(q, "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %t, %d, %d, %t, %s, %s, %s, %s, %s, %s)",
 			lit(e.Req), lit(e.User), ts(e.Time), lit(e.Gateway), lit(e.API), lit(e.Path), lit(e.Model), lit(e.Session), lit(e.Class),
 			lit(e.Text), e.TextLen, e.PromptCut, e.ToolResults, e.Messages, e.Unparsed, lit(e.Encoding), lit(r.line), lit(r.hash), lit(r.problem),
-			lit(e.Local))
+			lit(e.Local), lit(e.refusedBy()))
 	}
 	fmt.Fprintf(q, `
 ON CONFLICT (req) DO UPDATE SET user_name = EXCLUDED.user_name, asked_at = EXCLUDED.asked_at, gateway = EXCLUDED.gateway,
 	api = EXCLUDED.api, path = EXCLUDED.path, model = EXCLUDED.model, session = EXCLUDED.session, class = EXCLUDED.class,
 	question = EXCLUDED.question, question_len = EXCLUDED.question_len, prompt_cut = EXCLUDED.prompt_cut,
 	tool_results = EXCLUDED.tool_results, messages = EXCLUDED.messages, unparsed = EXCLUDED.unparsed, encoding = EXCLUDED.encoding,
-	request = EXCLUDED.request, request_hash = EXCLUDED.request_hash, request_problem = EXCLUDED.request_problem, local = EXCLUDED.local
+	request = EXCLUDED.request, request_hash = EXCLUDED.request_hash, request_problem = EXCLUDED.request_problem, local = EXCLUDED.local,
+	refused = EXCLUDED.refused
 WHERE t.request_hash IS DISTINCT FROM EXCLUDED.request_hash
 RETURNING t.user_name, t.asked_at, t.model, (t.xmax = 0) AS inserted
 ), us AS (
@@ -808,7 +821,7 @@ ON CONFLICT (req) DO UPDATE SET answered = true, answered_at = EXCLUDED.answered
 	tokens_in = EXCLUDED.tokens_in, tokens_out = EXCLUDED.tokens_out, ms = EXCLUDED.ms, complete = EXCLUDED.complete,
 	response = EXCLUDED.response, response_hash = EXCLUDED.response_hash, response_problem = EXCLUDED.response_problem
 WHERE t.response_hash IS DISTINCT FROM EXCLUDED.response_hash
-RETURNING t.user_name, t.answered_at, t.tokens_in, t.tokens_out, (t.error <> '' OR t.status >= 400) AS failed, (t.xmax = 0) AS inserted
+RETURNING t.user_name, t.answered_at, t.tokens_in, t.tokens_out, (t.error <> %[2]s AND (t.error <> '' OR t.status >= 400)) AS failed, (t.xmax = 0) AS inserted
 ), us AS (
 INSERT INTO %[1]s.users AS u (user_name, errors, tokens_in, tokens_out, first_at, last_at)
 SELECT user_name, count(*) FILTER (WHERE failed), sum(tokens_in), sum(tokens_out), min(answered_at), max(answered_at) FROM up GROUP BY user_name
@@ -816,7 +829,7 @@ ON CONFLICT (user_name) DO UPDATE SET errors = u.errors + EXCLUDED.errors, token
 	tokens_out = u.tokens_out + EXCLUDED.tokens_out, first_at = LEAST(u.first_at, EXCLUDED.first_at), last_at = GREATEST(u.last_at, EXCLUDED.last_at)
 )
 UPDATE %[1]s.state SET requests = requests + (SELECT count(*) FROM up WHERE inserted);
-`, p.s)
+`, p.s, lit(refusedError))
 }
 
 // prune — запросы старше keep_days уходят из базы, раз в час, по 5000 за
@@ -903,7 +916,7 @@ func (p *PG) query(sql string) ([]pgwire.Result, error) {
 const rowCols = `req, user_name, (extract(epoch from asked_at)*1000000)::bigint, gateway, api, path, model, session, class,
 	question, question_len, prompt_cut, tool_results, messages, unparsed, encoding,
 	answered, (extract(epoch from answered_at)*1000000)::bigint, status, error, answer, answer_len, array_to_json(tool_uses)::text,
-	stop, tokens_in, tokens_out, ms, complete, request, response, request_problem, response_problem, local`
+	stop, tokens_in, tokens_out, ms, complete, request, response, request_problem, response_problem, local, refused`
 
 // ListRequests — запросы по отбору, новые первыми. Text — слова вопроса или
 // ответа с русской морфологией (websearch_to_tsquery: «договор» найдёт и
@@ -969,7 +982,7 @@ func (p *PG) where(q Query, route bool) []string {
 		case "local":
 			where = append(where, "local <> ''")
 		case "cloud":
-			where = append(where, "local = '' AND request IS NOT NULL")
+			where = append(where, "local = '' AND request IS NOT NULL AND refused = '' AND error <> "+lit(refusedError))
 		}
 		if q.Why != "" {
 			where = append(where, "string_to_array(local, ',') @> ARRAY["+lit(q.Why)+"]")
@@ -984,7 +997,7 @@ func (p *PG) ListRoutes(q Query) (Routes, error) {
 	if w := p.where(q, false); len(w) > 0 {
 		cond = " AND " + strings.Join(w, " AND ")
 	}
-	res, err := p.query(fmt.Sprintf(`SELECT count(*) FILTER (WHERE local = '' AND request IS NOT NULL), count(*) FILTER (WHERE local <> '')
+	res, err := p.query(fmt.Sprintf(`SELECT count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused'), count(*) FILTER (WHERE local <> '')
 FROM %[1]s.requests WHERE true%[2]s;
 SELECT k, count(*) FROM %[1]s.requests, unnest(string_to_array(local, ',')) AS k WHERE local <> ''%[2]s GROUP BY k`, p.s, cond))
 	if err != nil {
@@ -1020,7 +1033,7 @@ func (p *PG) Open(req string) (Detail, bool, error) {
 		// Причина — по столбцам; сама она открывается своей строкой, со
 		// сверкой квитанций (rebuild).
 		res, err := p.query(fmt.Sprintf(`SELECT req, (extract(epoch from asked_at)*1000000)::bigint, local, question FROM %[1]s.requests
-WHERE session = %[2]s AND user_name = %[5]s AND local <> '' AND local <> 'sticky' AND req <> %[3]s AND asked_at <= %[4]s ORDER BY asked_at DESC, req DESC LIMIT 1`,
+WHERE session = %[2]s AND user_name = %[5]s AND local <> '' AND local <> 'sticky' AND local <> 'route' AND req <> %[3]s AND asked_at <= %[4]s ORDER BY asked_at DESC, req DESC LIMIT 1`,
 			p.s, lit(d.Session), lit(d.Req), ts(d.Time), lit(d.User)))
 		if err != nil {
 			return Detail{}, false, dbError{err}
@@ -1095,6 +1108,9 @@ func columns(row []*string) Entry {
 		Encoding: str(row[15]), Answered: flag(row[16]), AnswerTime: micros(row[17]), Status: int(num(row[18])), Error: str(row[19]),
 		Answer: str(row[20]), AnswerLen: int(num(row[21])), Stop: str(row[23]), TokensIn: num(row[24]), TokensOut: num(row[25]),
 		Millis: num(row[26]), Complete: flag(row[27]), Local: str(row[32])}
+	if r := str(row[33]); r != "" {
+		e.Policy = &Policy{Refused: r}
+	}
 	_ = json.Unmarshal([]byte(str(row[22])), &e.ToolUses)
 	switch { // как отбор where: по столбцу local и квитанции запроса
 	case e.Local != "":
@@ -1145,6 +1161,7 @@ func differs(cols, e Entry) string {
 		{"ms", cols.Millis == e.Millis},
 		{"complete", cols.Complete == e.Complete},
 		{"local", cols.Local == pgText(e.Local)},
+		{"refused", cols.refusedBy() == pgText(e.refusedBy())},
 	} {
 		if !c.ok {
 			return c.name

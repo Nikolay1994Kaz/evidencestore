@@ -167,7 +167,7 @@ func TestRoutesInPostgres(t *testing.T) {
 }
 
 // Таблицы версии 1 (без столбца local) переносятся при запуске: local
-// заполняется из квитанций в базе, строки целы, версия — 2.
+// заполняется из квитанций в базе, строки целы, версия — последняя.
 func TestPGMovesVersion1Tables(t *testing.T) {
 	l := newLiveDB(t)
 	g := newGate(t)
@@ -179,7 +179,7 @@ func TestPGMovesVersion1Tables(t *testing.T) {
 	l.exec(fmt.Sprintf("DROP INDEX %[1]s.requests_local; ALTER TABLE %[1]s.requests DROP COLUMN local; UPDATE %[1]s.state SET version = 1", s))
 	p = l.open(g, PGConfig{})
 	poll(t, p)
-	if v := l.exec(fmt.Sprintf("SELECT version FROM %s.state", s)); *v[0].Rows[0][0] != "2" {
+	if v := l.exec(fmt.Sprintf("SELECT version FROM %s.state", s)); *v[0].Rows[0][0] != fmt.Sprint(pgSchemaVersion) {
 		t.Fatalf("version %s", *v[0].Rows[0][0])
 	}
 	checkRoutes(t, p, d)
