@@ -87,8 +87,8 @@
     {
       "name": "W14 служебный запрос Open WebUI — не класс",
       "file": "internal/llmgate/llmgate.go",
-      "old": "\treturn token(h.Get(headerWebUITask))",
-      "new": "\treturn \"\""
+      "old": "\t\treturn c\n\t}\n\treturn token(h.Get(headerWebUITask))",
+      "new": "\t\treturn c\n\t}\n\treturn \"\""
     },
     {
       "name": "W15 класс Open WebUI раньше класса Claude Code",

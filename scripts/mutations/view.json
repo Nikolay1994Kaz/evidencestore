@@ -302,20 +302,20 @@
   {
    "name": "V50 перенос версии 1: версия не сдвинута — перенос при каждом запуске",
    "file": "internal/view/pg.go",
-   "old": "UPDATE %[1]s.state SET version = %[3]d`, p.s, lit(refusedError), pgSchemaVersion))",
-   "new": "UPDATE %[1]s.state SET version = %[3]d`, p.s, lit(refusedError), 1))"
+   "old": "_, err := c.Query(sub + fmt.Sprintf(\"UPDATE %s.state SET version = %d\", p.s, pgSchemaVersion))",
+   "new": "_, err := c.Query(sub + fmt.Sprintf(\"UPDATE %s.state SET version = %d\", p.s, 1))"
   },
   {
    "name": "V51 причина сеанса в памяти: второй запрос по сеансу показывает причиной первый такой же",
    "file": "internal/view/index.go",
-   "old": "c.Local == \"\" || c.Local == localRoute || c.Sticky {",
-   "new": "c.Local == \"\" || c.Local == localRoute {"
+   "old": "c.Local == \"\" || c.Local == localRoute || c.Local == localTask || c.Sticky {",
+   "new": "c.Local == \"\" || c.Local == localRoute || c.Local == localTask {"
   },
   {
    "name": "V52 причина сеанса в базе: второй запрос по сеансу показывает причиной первый такой же",
    "file": "internal/view/pg.go",
-   "old": "AND local <> '' AND local <> 'sticky' AND local <> 'route' AND req",
-   "new": "AND local <> '' AND local <> 'route' AND req"
+   "old": "AND local <> '' AND local <> 'sticky' AND local <> 'route' AND local <> 'task' AND req",
+   "new": "AND local <> '' AND local <> 'route' AND local <> 'task' AND req"
   },
   {
    "name": "V53 причина в отборе — любая строка",

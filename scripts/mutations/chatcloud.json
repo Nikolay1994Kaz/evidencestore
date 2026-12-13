@@ -1,0 +1,167 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./internal/view/",
+  "./cmd/esgate/"
+ ],
+ "run": "^Test(Chat|ServerChat|PGMovesVersion|ConfigChatExample|RulesInPostgres)",
+ "note": "Повышение в облако через чат (DECISIONS п. 108): служебный запрос Open WebUI (класс из X-OpenWebUI-Task у запроса доверенной службы) на маршруте с private — к локальной модели, тело как есть, без учётных данных клиента, в квитанции task, в счёт предела не идёт; на маршруте local — к своей модели и не в счёт; на маршруте в облако без локальной модели — в облако и в счёте; служебный с личным — по личному; личное при исчерпанном пределе — к локальной модели, а не отказ. Страница: via («через чат»), причина task, отбор и счёт отказов (в памяти и в Postgres), перенос таблиц версии 3. Пример настроек чата. Для мутаций страницы в Postgres нужен ESVIEW_TEST_DSN.",
+ "mutations": [
+  {
+   "name": "C1 служебный запрос чата не узнаётся",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\ttask := via != \"\" && chatTask(r.Header) != \"\"",
+   "new": "\ttask := false"
+  },
+  {
+   "name": "C2 служебным считается и запрос с личным токеном",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\ttask := via != \"\" && chatTask(r.Header) != \"\"",
+   "new": "\ttask := chatTask(r.Header) != \"\""
+  },
+  {
+   "name": "C3 служебный запрос не уводится к локальной модели",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tex.task = true\n\t\tupstream = t.route.Private.Host",
+   "new": "\t\tupstream = t.route.Private.Host"
+  },
+  {
+   "name": "C4 служебный с личным помечен task",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if allowed && task && ex.private == nil && t.route.Private != nil {",
+   "new": "if allowed && task && t.route.Private != nil {"
+  },
+  {
+   "name": "C5 служебный на маршруте local идёт в счёт",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "&& ex.private == nil && !ex.task && !(task && t.route.Local) {",
+   "new": "&& ex.private == nil && !ex.task {"
+  },
+  {
+   "name": "C6 служебный, уведённый к локальной модели, идёт в счёт",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "&& ex.private == nil && !ex.task && !(task && t.route.Local) {",
+   "new": "&& ex.private == nil && !(task && t.route.Local) {"
+  },
+  {
+   "name": "C7 служебный не в счёте и на маршруте без локальной модели",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "&& ex.private == nil && !ex.task && !(task && t.route.Local) {",
+   "new": "&& ex.private == nil && !task {"
+  },
+  {
+   "name": "C8 служебный уходит к модели маршрута (rewrite)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "ex != nil && (ex.private != nil || ex.task) {",
+   "new": "ex != nil && ex.private != nil {"
+  },
+  {
+   "name": "C9 показатель: служебный у локальной модели — в облако",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if ex.private != nil || ex.task || t.route.Local {",
+   "new": "if ex.private != nil || t.route.Local {"
+  },
+  {
+   "name": "C10 task нет в квитанции",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tTask:     ex.task,",
+   "new": "\t\tTask:     false,"
+  },
+  {
+   "name": "C11 класс Claude Code не главнее заголовка Open WebUI",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif token(h.Get(headerClass)) != \"\" {\n\t\treturn \"\"\n\t}\n\treturn token(h.Get(headerWebUITask))",
+   "new": "\treturn token(h.Get(headerWebUITask))"
+  },
+  {
+   "name": "C12 страница: via не читается",
+   "file": "internal/view/read.go",
+   "old": "b.Session, b.Class, b.Via",
+   "new": "b.Session, b.Class, \"\""
+  },
+  {
+   "name": "C13 страница: служебный у локальной модели — облако",
+   "file": "internal/view/read.go",
+   "old": "\tif b.Task && !b.Local && b.Private == nil {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "C14 страница: отбор refused отвергнут",
+   "file": "internal/view/server.go",
+   "old": " && q.Route != \"refused\" {",
+   "new": " {"
+  },
+  {
+   "name": "C15 счёт отказов в памяти",
+   "file": "internal/view/index.go",
+   "old": "\t\tcase \"refused\":\n\t\t\tr.Refused++\n",
+   "new": ""
+  },
+  {
+   "name": "C16 причина сеанса в памяти — служебный запрос чата",
+   "file": "internal/view/index.go",
+   "old": " || c.Local == localRoute || c.Local == localTask || c.Sticky {",
+   "new": " || c.Local == localRoute || c.Sticky {"
+  },
+  {
+   "name": "C17 причина сеанса в Postgres — служебный запрос чата",
+   "file": "internal/view/pg.go",
+   "old": " AND local <> 'route' AND local <> 'task' AND req <> %[3]s",
+   "new": " AND local <> 'route' AND req <> %[3]s"
+  },
+  {
+   "name": "C18 отбор отказов в Postgres без отказов по исходу",
+   "file": "internal/view/pg.go",
+   "old": "where = append(where, \"(refused <> '' OR error = \"+lit(refusedError)+\")\")",
+   "new": "where = append(where, \"refused <> ''\")"
+  },
+  {
+   "name": "C19 счёт отказов в Postgres без отказов по исходу",
+   "file": "internal/view/pg.go",
+   "old": "count(*) FILTER (WHERE refused <> '' OR error = 'refused')",
+   "new": "count(*) FILTER (WHERE refused <> '')"
+  },
+  {
+   "name": "C20 счёт отказов в Postgres не отдаётся",
+   "file": "internal/view/pg.go",
+   "old": ", Refused: int(num(res[0].Rows[0][2]))}",
+   "new": "}"
+  },
+  {
+   "name": "C21 таблицы версии 3 не переносятся",
+   "file": "internal/view/pg.go",
+   "old": "\tcase 1, 2, 3:\n\t\tif err := p.migrate(c, version); err != nil {",
+   "new": "\tcase 1, 2:\n\t\tif err := p.migrate(c, version); err != nil {"
+  },
+  {
+   "name": "C22 перенос версии 3 вычитает отказы из ошибок второй раз",
+   "file": "internal/view/pg.go",
+   "old": "\tif from < 3 {\n\t\tsub = ",
+   "new": "\tif true {\n\t\tsub = "
+  },
+  {
+   "name": "C23 перенос версии 2 перечитывает только строки с task",
+   "file": "internal/view/pg.go",
+   "old": "\tif from == 3 {\n\t\tonly = ",
+   "new": "\tif from == 2 {\n\t\tonly = "
+  },
+  {
+   "name": "C24 пример: облако 5 вопросов в сутки, а не 50",
+   "file": "configs/rules.chat.example.json",
+   "old": "\"limit\": \"50/day\"",
+   "new": "\"limit\": \"5/day\""
+  },
+  {
+   "name": "C25 пример: у облачного маршрута нет локальной модели",
+   "file": "configs/esgate.chat.example.json",
+   "old": ", \"private\": \"http://127.0.0.1:4000/v1\"}",
+   "new": "}"
+  },
+  {
+   "name": "C26 пример: без группы — и облако",
+   "file": "configs/rules.chat.example.json",
+   "old": "{\"service\": \"llm\", \"who\": \"*\", \"route\": \"/local\"}",
+   "new": "{\"service\": \"llm\", \"who\": \"*\", \"route\": \"*\"}"
+  }
+ ]
+}

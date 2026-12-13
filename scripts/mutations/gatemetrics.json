@@ -35,7 +35,7 @@
     {
       "name": "M5 всё уходит в облако",
       "file": "internal/llmgate/llmgate.go",
-      "old": "\tif ex.private != nil || t.route.Local {\n\t\tto = \"local\"\n\t}\n",
+      "old": "\tif ex.private != nil || ex.task || t.route.Local {\n\t\tto = \"local\"\n\t}\n",
       "new": ""
     },
     {

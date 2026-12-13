@@ -15,14 +15,14 @@
   {
    "name": "G2 предел не считается",
    "file": "internal/llmgate/llmgate.go",
-   "old": "if allowed && d.PerDay > 0 && ex.private == nil {",
-   "new": "if false && allowed && d.PerDay > 0 && ex.private == nil {"
+   "old": "if allowed && d.PerDay > 0 && ex.private == nil && !ex.task && !(task && t.route.Local) {",
+   "new": "if false && allowed && d.PerDay > 0 && ex.private == nil && !ex.task && !(task && t.route.Local) {"
   },
   {
    "name": "G3 увод к локальной модели идёт в счёт",
    "file": "internal/llmgate/llmgate.go",
-   "old": "if allowed && d.PerDay > 0 && ex.private == nil {",
-   "new": "if allowed && d.PerDay > 0 {"
+   "old": "if allowed && d.PerDay > 0 && ex.private == nil && !ex.task && !(task && t.route.Local) {",
+   "new": "if allowed && d.PerDay > 0 && !ex.task && !(task && t.route.Local) {"
   },
   {
    "name": "G4 запрос без правила проверяется на личное",
@@ -45,8 +45,8 @@
   {
    "name": "G7 показатель: запрос к своей модели — в облако",
    "file": "internal/llmgate/llmgate.go",
-   "old": "if ex.private != nil || t.route.Local {",
-   "new": "if ex.private != nil {"
+   "old": "if ex.private != nil || ex.task || t.route.Local {",
+   "new": "if ex.private != nil || ex.task {"
   },
   {
    "name": "G8 правила без списка сотрудников принимаются",
@@ -165,14 +165,14 @@
   {
    "name": "W6 запрос к своей модели — причина сеанса (в памяти)",
    "file": "internal/view/index.go",
-   "old": " || c.Local == localRoute || c.Sticky {",
-   "new": " || c.Sticky {"
+   "old": " || c.Local == localRoute || c.Local == localTask || c.Sticky {",
+   "new": " || c.Local == localTask || c.Sticky {"
   },
   {
    "name": "W7 запрос к своей модели — причина сеанса (Postgres)",
    "file": "internal/view/pg.go",
-   "old": "AND local <> 'sticky' AND local <> 'route' AND req <>",
-   "new": "AND local <> 'sticky' AND req <>"
+   "old": "AND local <> 'sticky' AND local <> 'route' AND local <> 'task' AND req <>",
+   "new": "AND local <> 'sticky' AND local <> 'task' AND req <>"
   },
   {
    "name": "W8 отбор «облако» в Postgres берёт отказ",
@@ -207,8 +207,8 @@
   {
    "name": "W13 таблицы версии 2 не переносятся",
    "file": "internal/view/pg.go",
-   "old": "\tcase 1, 2:\n\t\tif err := p.migrate(c); err != nil {",
-   "new": "\tcase 1:\n\t\tif err := p.migrate(c); err != nil {"
+   "old": "\tcase 1, 2, 3:\n\t\tif err := p.migrate(c, version); err != nil {",
+   "new": "\tcase 1, 3:\n\t\tif err := p.migrate(c, version); err != nil {"
   },
   {
    "name": "W14 отказ — ошибка сотрудника (в памяти)",
