@@ -38,6 +38,17 @@
 // администратор, а копия токена без привязки говорила бы за любого из любого
 // места (DECISIONS п. 105).
 //
+// domain у службы (DECISIONS п. 107) — она называет и людей, которых в
+// списке нет, с почтой этого домена: имя такого человека — почта до @
+// строчными, без отдела, пускает его служба (её access и срок). Запись с тем
+// же именем (человек с другой почтой, без почты, служба) — отказ, а не тихое
+// совпадение. Без domain — только люди из списка, как раньше. groups и
+// group_ids — заголовки, в которых служба называет группы человека и их
+// номера (Open WebUI: {{USER_GROUPS}} и {{USER_GROUP_IDS}}; NamedGroups):
+//
+//	{"name": "webui", "token_sha256": "…", "access": ["llm"], "vouches": "X-OpenWebUI-User-Email", "from": ["10.0.0.5"],
+//	 "domain": "office.kz", "groups": "X-OpenWebUI-User-Groups", "group_ids": "X-OpenWebUI-User-Group-Ids"}
+//
 // expires — срок токена (шаг 3.4): дата «2027-06-30» — токен подходит до
 // конца этого дня по часам машины службы, время RFC 3339 — до этого мига.
 // Срок вышел — токен не подходит ни в одной службе, человек остаётся в
@@ -109,6 +120,14 @@ type Entry struct {
 	Email   string
 	// From — у доверенной службы: с каких адресов её токен называет людей.
 	From []netip.Prefix
+	// Domain — у доверенной службы: почту какого домена она может назвать и
+	// без записи в списке; "" — только людей из списка. Groups и GroupIDs —
+	// её заголовки с группами человека и их номерами (NamedGroups); "" —
+	// групп она не называет.
+	Domain, Groups, GroupIDs string
+	// Unlisted — человек, которого назвала служба, не из списка: у него
+	// только имя (почта до @) и Email, пускает его служба (Vouched).
+	Unlisted bool
 }
 
 // AllDepartments — в sees: все отделы и люди без отдела.
@@ -268,8 +287,16 @@ var (
 	// ErrNotNamed — служба не назвала человека: заголовка нет, он пуст или в
 	// нём не email.
 	ErrNotNamed = errors.New("the service named nobody")
-	// ErrNotListed — email, который назвала служба, ни у кого в списке.
+	// ErrNotListed — email, который назвала служба, ни у кого в списке, а
+	// людей без записи она не называет (у неё нет domain).
 	ErrNotListed = errors.New("nobody on the users list has this email")
+	// ErrForeignDomain — email, которого нет в списке, не домена службы.
+	ErrForeignDomain = errors.New("the email is not of the service's domain")
+	// ErrBadName — почта до @ человека без записи — не имя списка.
+	ErrBadName = errors.New("the email does not make a name")
+	// ErrNameTaken — имя из почты человека без записи уже в списке: у
+	// человека с другой почтой или без неё, у службы.
+	ErrNameTaken = errors.New("the name the email makes is on the users list")
 	// ErrNoAccess — этой службы нет в access у доверенной службы или у
 	// человека.
 	ErrNoAccess = errors.New("no access to this service")
@@ -288,6 +315,8 @@ type VouchError struct {
 	Person  string    // кого назвала; "" — никого, или отказ самой службе
 	Ended   time.Time // ErrTermEnded: когда вышел срок
 	Remote  string    // ErrNotFrom: откуда пришёл токен
+	Domain  string    // ErrForeignDomain: домен службы
+	Taken   string    // ErrNameTaken: чьё это имя в списке
 }
 
 func (e *VouchError) Error() string {
@@ -305,6 +334,12 @@ func (e *VouchError) Error() string {
 		return fmt.Sprintf("%s did not name the person: its %s header holds %q, not an email", e.Via, e.Header, e.Named)
 	case ErrNotListed:
 		return fmt.Sprintf("%s named %s, and nobody on the users list has this email", e.Via, e.Named)
+	case ErrForeignDomain:
+		return fmt.Sprintf("%s named %s: nobody on the users list has this email, and of people not on the list %s may name only those with an email of %s", e.Via, e.Named, e.Via, e.Domain)
+	case ErrBadName:
+		return fmt.Sprintf("%s named %s, who is not on the users list, and the part of the email before @ is not a name the list takes (1 to 128 Latin letters, digits and . _ -)", e.Via, e.Named)
+	case ErrNameTaken:
+		return fmt.Sprintf("%s named %s, who is not on the users list, and the list has %s with another email or none: the name in the receipts would be someone else's", e.Via, e.Named, e.Taken)
 	case ErrNoAccess:
 		return fmt.Sprintf("%s may not use %s", who, e.Service)
 	case ErrTermEnded:
@@ -321,6 +356,8 @@ func (e *VouchError) Unwrap() error { return e.Kind }
 // имя службы. Адрес сверяется с from первым: держателю копии токена список
 // не отвечает ничего, кроме отказа. Человек — тот, у кого email совпал с named без учёта регистра
 // (Open WebUI пишет email, как его дал вход); пробелы по краям снимаются.
+// Такого нет, а у службы есть domain, — человек без записи (unlisted,
+// Entry.Unlisted).
 // Пускают двое: у службы и у человека эта служба в access, и срок не вышел
 // ни у неё, ни у него. Оба берутся из одного списка: замена списка посреди
 // проверки их не разведёт. Токен сверяется со всеми записями без раннего
@@ -373,6 +410,12 @@ func (l *List) Vouched(token, named, remote string) (person Entry, via string, e
 		}
 	}
 	switch {
+	case !matched && svc.Domain != "":
+		p, err := unlisted(s.people, svc, named, e)
+		if err != nil {
+			return Entry{}, "", err
+		}
+		return p, svc.Name, nil
 	case !matched:
 		e.Kind = ErrNotListed
 	case termEnded(p, now):
@@ -384,6 +427,52 @@ func (l *List) Vouched(token, named, remote string) (person Entry, via string, e
 		return p, svc.Name, nil
 	}
 	return Entry{}, "", e
+}
+
+// unlisted — человек, которого служба svc назвала по named, а в списке этого
+// email нет: пускается, только если почта домена службы. Имя — почта до @
+// строчными. Запись с тем же именем в списке (человек с другой почтой или
+// без неё, служба) — отказ: имя в квитанциях — одного человека, и чужой ящик
+// с тем же началом не пишет под ним.
+func unlisted(people []Entry, svc Entry, named string, e *VouchError) (Entry, error) {
+	local, domain, _ := strings.Cut(named, "@") // ValidEmail: @ одна
+	if !strings.EqualFold(domain, svc.Domain) {
+		e.Kind, e.Domain = ErrForeignDomain, svc.Domain
+		return Entry{}, e
+	}
+	name := strings.ToLower(local)
+	if !ValidName(name) {
+		e.Kind = ErrBadName
+		return Entry{}, e
+	}
+	for _, c := range people {
+		if strings.EqualFold(c.Name, name) {
+			e.Kind, e.Taken = ErrNameTaken, c.Name
+			return Entry{}, e
+		}
+	}
+	return Entry{Name: name, Email: named, Allowed: true, Unlisted: true}, nil
+}
+
+// Unlisted — кого служба svc пустила бы по почте named, которой нет ни у кого
+// в списке people (esgate policy can): у службы domain, почта — его, имя
+// (почта до @ строчными) — ничьё в списке. Доступ и срок самой службы —
+// забота вызывающего. Отказ — *VouchError, как у Vouched.
+func Unlisted(people []Entry, svc Entry, named, service string) (Entry, error) {
+	named = strings.TrimSpace(named)
+	e := &VouchError{Service: service, Via: svc.Name, Header: svc.Vouches, Named: named}
+	switch {
+	case svc.Vouches == "":
+		e.Kind = ErrNotVouching
+		return Entry{}, e
+	case !ValidEmail(named):
+		e.Kind = ErrNotNamed
+		return Entry{}, e
+	case svc.Domain == "":
+		e.Kind = ErrNotListed
+		return Entry{}, e
+	}
+	return unlisted(people, svc, named, e)
 }
 
 // termEnded — срок записи вышел к мигу now.
@@ -529,6 +618,9 @@ type Person struct {
 	Department string   `json:"department,omitempty"`
 	Sees       []string `json:"sees,omitempty"`
 	Expires    string   `json:"expires,omitempty"`
+	Domain     string   `json:"domain,omitempty"`
+	Groups     string   `json:"groups,omitempty"`
+	GroupIDs   string   `json:"group_ids,omitempty"`
 }
 
 // parse разбирает файл: неизвестное поле, повтор имени или токена, имя
@@ -631,8 +723,17 @@ func parse(raw []byte, service string) ([]Entry, error) {
 			if len(p.From) == 0 {
 				errs = append(errs, fmt.Errorf("%s: a service that vouches for people needs from, the addresses of its server: a copy of its token would speak for anyone from anywhere", at))
 			}
-		} else if len(p.From) > 0 {
-			errs = append(errs, fmt.Errorf("%s: from is for a service that vouches for people (vouches)", at))
+			if p.Domain != "" && !ValidDomain(p.Domain) {
+				errs = append(errs, fmt.Errorf("%s: domain %q: the domain of the company's email, such as office.kz", at, p.Domain))
+			}
+			errs = append(errs, groupHeaders(at, p)...)
+		} else {
+			if len(p.From) > 0 {
+				errs = append(errs, fmt.Errorf("%s: from is for a service that vouches for people (vouches)", at))
+			}
+			if p.Domain != "" || p.Groups != "" || p.GroupIDs != "" {
+				errs = append(errs, fmt.Errorf("%s: domain, groups and group_ids are for a service that vouches for people (vouches)", at))
+			}
 		}
 		for _, f := range p.From {
 			n, err := ParseFrom(f)
@@ -644,6 +745,7 @@ func parse(raw []byte, service string) ([]Entry, error) {
 		}
 		e.Name, e.Allowed = p.Name, slices.Contains(p.Access, service)
 		e.Vouches, e.Email = p.Vouches, p.Email
+		e.Domain, e.Groups, e.GroupIDs = strings.ToLower(p.Domain), p.Groups, p.GroupIDs
 		e.Department, e.Sees = p.Department, slices.Clone(p.Sees)
 		people = append(people, e)
 	}
@@ -651,6 +753,31 @@ func parse(raw []byte, service string) ([]Entry, error) {
 		return nil, err
 	}
 	return people, nil
+}
+
+// groupHeaders проверяет заголовки групп службы: оба или ни одного (без
+// номеров запятую в названии не поймать, NamedGroups), имена заголовков —
+// как у vouches, все три разные.
+func groupHeaders(at string, p Person) []error {
+	if p.Groups == "" && p.GroupIDs == "" {
+		return nil
+	}
+	if p.Groups == "" || p.GroupIDs == "" {
+		return []error{fmt.Errorf("%s: groups and group_ids go together: without the numbers of the groups a comma in a group's name cannot be caught", at)}
+	}
+	var errs []error
+	for _, h := range [][2]string{{"groups", p.Groups}, {"group_ids", p.GroupIDs}} {
+		switch {
+		case !ValidHeader(h[1]):
+			errs = append(errs, fmt.Errorf("%s: %s %q: the name of a header, 1 to 64 Latin letters, digits, - and _", at, h[0], h[1]))
+		case reservedHeader(h[1]):
+			errs = append(errs, fmt.Errorf("%s: %s %q: HTTP, a proxy or a client's login sets this header, not the service", at, h[0], h[1]))
+		}
+	}
+	if strings.EqualFold(p.Groups, p.GroupIDs) || strings.EqualFold(p.Groups, p.Vouches) || strings.EqualFold(p.GroupIDs, p.Vouches) {
+		errs = append(errs, fmt.Errorf("%s: vouches, groups and group_ids are three different headers", at))
+	}
+	return errs
 }
 
 // allowed — сколько людей пускает служба.
@@ -762,6 +889,10 @@ func ValidEmail(s string) bool {
 	local, domain, ok := strings.Cut(s, "@")
 	return ok && len(local) <= 64 && dotAtom(local, "!#$%&'*+/=?^_`{|}~-") && dotAtom(domain, "-")
 }
+
+// ValidDomain — домен почты службы (domain): до 253 знаков, части через
+// точку из латиницы, цифр и -, как после @ в ValidEmail.
+func ValidDomain(s string) bool { return len(s) <= 253 && dotAtom(s, "-") }
 
 // dotAtom — части через точку, ни одной пустой (пустая строка — одна пустая
 // часть), из латиницы, цифр и extra.

@@ -55,6 +55,7 @@ type rulesBench struct {
 	clock     *testClock
 	priv, loc atomic.Int64
 	log       *logLines
+	upHeaders atomic.Pointer[http.Header] // заголовки последнего запроса, дошедшего до облака
 }
 
 // sampleRules — правила из примера справки (docs/llm-gateway.md): pilots —
@@ -73,6 +74,13 @@ const sampleRules = `{
 }`
 
 func newRulesBench(t *testing.T, rules string, opts ...func(*Config)) *rulesBench {
+	t.Helper()
+	return newRulesBenchWebUI(t, rules, "", opts...)
+}
+
+// newRulesBenchWebUI — rulesBench, у службы webui в списке ещё webuiExtra:
+// `, "domain": "office.kz"` (п. 107).
+func newRulesBenchWebUI(t *testing.T, rules, webuiExtra string, opts ...func(*Config)) *rulesBench {
 	t.Helper()
 	rb := &rulesBench{clock: &testClock{t: time.Date(2026, 12, 13, 10, 0, 0, 0, almaty)}}
 	answer := func(n *atomic.Int64) *httptest.Server {
@@ -98,7 +106,7 @@ func newRulesBench(t *testing.T, rules string, opts ...func(*Config)) *rulesBenc
 	dir := t.TempDir()
 	usersPath := filepath.Join(dir, "users.json")
 	body := `{"users": [` +
-		`{"name": "webui", "token_sha256": "` + sumW + `", "access": ["llm"], "vouches": "X-OpenWebUI-User-Email", "from": ["127.0.0.1", "::1"]},` +
+		`{"name": "webui", "token_sha256": "` + sumW + `", "access": ["llm"], "vouches": "X-OpenWebUI-User-Email", "from": ["127.0.0.1", "::1"]` + webuiExtra + `},` +
 		`{"name": "nikolay", "token_sha256": "` + sumN + `", "access": ["llm"], "email": "nikolay@office.kz", "department": "Разработка"},` +
 		`{"name": "tkp", "token_sha256": "` + sumT + `", "access": ["llm"], "email": "tkp@office.kz", "department": "Продажи"}]}`
 	if err := os.WriteFile(usersPath, []byte(body), 0o600); err != nil {
@@ -114,6 +122,8 @@ func newRulesBench(t *testing.T, rules string, opts ...func(*Config)) *rulesBenc
 	}
 	rb.bench = newBench(t, func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
+		h := r.Header.Clone()
+		rb.upHeaders.Store(&h)
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, chatAnswer)
 	}, func(c *Config) {

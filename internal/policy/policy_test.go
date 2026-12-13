@@ -43,7 +43,7 @@ func TestDecide(t *testing.T) {
 		{"ivanov", "", "/anthropic", Decision{}},
 		{"Nikolay", "", "/cloud", Decision{}}, // имя — как в списке, с регистром
 	} {
-		if got := r.Decide(c.name, c.dept, c.route); got != c.want {
+		if got := r.Decide(Person{Name: c.name, Department: c.dept}, c.route); got != c.want {
 			t.Errorf("%s (%q) %s: %+v; want %+v", c.name, c.dept, c.route, got, c.want)
 		}
 	}
@@ -59,8 +59,54 @@ func TestDecide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := every.Decide("x", "", "/whatever"); got != (Decision{Rule: 1, PerDay: 3}) {
+	if got := every.Decide(Person{Name: "x"}, "/whatever"); got != (Decision{Rule: 1, PerDay: 3}) {
 		t.Errorf("*: %+v", got)
+	}
+}
+
+// ⭐ Группы доверенной службы (п. 107): человек в группе правил, если служба
+// назвала его хоть одной из её service_groups; название — целиком и с
+// регистром; без групп — только «*». Отдел и имя по-прежнему работают рядом.
+func TestDecideByServiceGroups(t *testing.T) {
+	r, err := Parse([]byte(`{
+	  "groups": [
+	    {"name": "staff", "service_groups": ["Сотрудники", "Склад"]},
+	    {"name": "sales", "departments": ["Продажи"], "service_groups": ["Продажи опт"]}
+	  ],
+	  "rules": [
+	    {"service": "llm", "who": "staff", "route": "/cloud", "limit": "50/day", "private": "local"},
+	    {"service": "llm", "who": "sales", "route": "/cloud", "limit": "10/day"},
+	    {"service": "llm", "who": "*", "route": "/local"}
+	  ]}`), "llm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		p     Person
+		route string
+		want  Decision
+	}{
+		{Person{Name: "friend", Groups: []string{"Склад"}}, "/cloud", Decision{Rule: 1, PerDay: 50, Private: true}},
+		{Person{Name: "friend", Groups: []string{"Кухня", "Сотрудники"}}, "/cloud", Decision{Rule: 1, PerDay: 50, Private: true}}, // любая из групп
+		{Person{Name: "opt", Groups: []string{"Продажи опт"}}, "/cloud", Decision{Rule: 2, PerDay: 10}},
+		{Person{Name: "tkp", Department: "Продажи"}, "/cloud", Decision{Rule: 2, PerDay: 10}}, // отдел — как раньше
+		{Person{Name: "tkp", Department: "Продажи", Groups: []string{"Склад"}}, "/cloud", Decision{Rule: 1, PerDay: 50, Private: true}},
+		{Person{Name: "guest"}, "/cloud", Decision{}}, // безгруппный — только «*»
+		{Person{Name: "guest"}, "/local", Decision{Rule: 3}},
+		{Person{Name: "guest", Groups: []string{"сотрудники"}}, "/cloud", Decision{}},  // регистр — часть названия
+		{Person{Name: "guest", Groups: []string{"Сотрудники "}}, "/cloud", Decision{}}, // и пробел
+		{Person{Name: "guest", Groups: []string{"Продажи"}}, "/cloud", Decision{}},     // группа службы — не отдел
+		{Person{Name: "guest", Department: "Склад"}, "/cloud", Decision{}},             // и отдел — не группа службы
+	} {
+		if got := r.Decide(c.p, c.route); got != c.want {
+			t.Errorf("%+v %s: %+v; want %+v", c.p, c.route, got, c.want)
+		}
+	}
+	if !r.In("staff", Person{Groups: []string{"Склад"}}) || r.In("staff", Person{Name: "Склад"}) || !r.In(All, Person{}) {
+		t.Error("In")
+	}
+	if g := r.Groups(); len(g) != 2 || len(g[0].ServiceGroups) != 2 || g[1].ServiceGroups[0] != "Продажи опт" {
+		t.Errorf("groups %+v", g)
 	}
 }
 
@@ -111,6 +157,14 @@ func TestParseErrors(t *testing.T) {
 		{`{"groups": [{"name": "a", "departments": [""]}], "rules": []}`, `group a: department ""`},
 		{`{"groups": [{"name": "a", "departments": ["Продажи", "Продажи"]}], "rules": []}`, "the department Продажи is named twice"},
 		{`{"groups": [{"name": "a", "people": ["x"], "email": "x@y"}], "rules": []}`, `unknown field "email"`},
+		{`{"groups": [{"name": "a", "service_groups": ["Продажи, опт"]}], "rules": []}`, `group a: group of the service "Продажи, опт"`},
+		{`{"groups": [{"name": "a", "service_groups": ["R%26D"]}], "rules": []}`, `group of the service "R%26D"`},
+		{`{"groups": [{"name": "a", "service_groups": [" Склад"]}], "rules": []}`, `group of the service " Склад"`},
+		{`{"groups": [{"name": "a", "service_groups": [""]}], "rules": []}`, `group of the service ""`},
+		{`{"groups": [{"name": "a", "service_groups": ["a\tb"]}], "rules": []}`, `group of the service "a\tb"`},
+		{`{"groups": [{"name": "a", "service_groups": ["` + strings.Repeat("я", 129) + `"]}], "rules": []}`, `group of the service "яя`},
+		{`{"groups": [{"name": "a", "service_groups": ["Склад", "Склад"]}], "rules": []}`, "group a: the group of the service Склад is named twice"},
+		{`{"groups": [{"name": "a", "service_groups": []}], "rules": []}`, "the group a has nobody: name people, departments or groups of the service"},
 		{"{\"rules\": [{\"service\": \"llm\", \"who\": \"*\", \"route\": \"/a\xff\"}]}", "UTF-8"},
 	} {
 		_, err := Parse([]byte(c.file), "llm")

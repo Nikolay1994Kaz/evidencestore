@@ -213,6 +213,9 @@ type Gateway struct {
 	busy  busyState
 	// strangers — строки журнала о тех, кого шлюз не знает (busy.go).
 	strangers quietLog
+	// badGroups — строки журнала о группах, которые служба назвала, а шлюз
+	// не принял (vouched).
+	badGroups quietLog
 	stats     stats
 	// counts — счёт запросов под пределом правил (rules.go); loc — часы
 	// суток предела.
@@ -496,7 +499,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rb := requestBody{
-		Req: ex.req, TokenID: tokenID, Via: via, Route: t.route.Path, Local: t.route.Local, Checked: checked, Policy: pol,
+		Req: ex.req, TokenID: tokenID, Via: via, Email: who.email, Groups: who.groups, GroupIDs: who.groupIDs,
+		Route: t.route.Path, Local: t.route.Local, Checked: checked, Policy: pol,
 		API: t.route.API, Upstream: upstream, Path: t.ep.path,
 		Model: parsed.Model, Stream: parsed.Stream,
 		Session:  session,
@@ -597,7 +601,7 @@ func (g *Gateway) refuseByRules(w http.ResponseWriter, ex *exchange, rb requestB
 		ex.failure = "refused"
 		ex.finish()
 	}
-	g.log.Warn("a request is refused by the rules", "user", who.name, "via", who.via, "route", ex.route, "why", pol.Refused,
+	g.log.Warn("a request is refused by the rules", "user", who.name, "via", who.via, "groups", who.groups, "route", ex.route, "why", pol.Refused,
 		"rule", pol.Rule, "limit", pol.Limit, "version", pol.Version[:12], "req", ex.req)
 	refuse(w, http.StatusForbidden, "permission_error", refusalText(who, ex.route, pol, g.dayOf(ex.start)))
 }
@@ -650,9 +654,12 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (who person, ok
 }
 
 // person — отправитель запроса: имя, отдел из списка сотрудников (для групп
-// правил), след токена и доверенная служба, назвавшая человека.
+// правил), след токена и доверенная служба, назвавшая человека; у человека
+// не из списка — почта, которой она его назвала; группы, которыми она его
+// назвала, и их номера.
 type person struct {
-	name, department, tokenID, via string
+	name, department, tokenID, via, email string
+	groups, groupIDs                      []string
 }
 
 // vouched — отправитель запроса доверенной службы svc: человек, которого она
@@ -661,10 +668,27 @@ type person struct {
 // назвал отправителя. Отказ — 403 с причиной, без квитанции. Токен службы с
 // чужого адреса — в журнал как незнакомец (strangers): держатель копии токена
 // не служба, и строка на каждый его запрос заполнила бы журнал.
+//
+// Группы человека (п. 107) — из заголовков службы groups и group_ids, только
+// здесь: у запроса с личным токеном их заголовки ничего не значат и снимаются
+// (dropVouching). Не приняты (users.NamedGroups: запятая или «%» в названии)
+// — человек как без групп, причина — в журнал (badGroups: строк не больше
+// quietFirst в минуту, у службы все её люди).
 func (g *Gateway) vouched(w http.ResponseWriter, r *http.Request, token string, svc users.Entry) (who person, ok bool) {
 	p, via, err := g.cfg.Users.Vouched(token, r.Header.Get(svc.Vouches), r.RemoteAddr)
 	if err == nil {
-		return person{name: p.Name, department: p.Department, tokenID: users.ID(token), via: via}, true
+		who = person{name: p.Name, department: p.Department, tokenID: users.ID(token), via: via}
+		if p.Unlisted {
+			who.email = p.Email
+		}
+		if svc.Groups != "" {
+			groups, ids, err := users.NamedGroups(r.Header.Get(svc.Groups), r.Header.Get(svc.GroupIDs))
+			if err != nil {
+				g.badGroups.warn(g, "the groups a service named are not taken: the person is as one without groups", "service", via, "user", who.name, "why", err.Error(), "path", r.URL.Path)
+			}
+			who.groups, who.groupIDs = groups, ids
+		}
+		return who, true
 	}
 	g.stats.add(&g.stats.refused, whyVouch)
 	var named, whom string
@@ -743,9 +767,9 @@ func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
 }
 
 // dropVouching снимает с запроса наружу заголовки Open WebUI (кто сотрудник,
-// номер разговора, служебный запрос) и заголовок, в котором доверенная служба
-// называет человека, если он у неё свой: email сотрудника дальше шлюза не
-// уходит. Снимаются у всех запросов — и с токеном человека: их заголовки
+// номер разговора, служебный запрос) и заголовки, в которых доверенная служба
+// называет человека и его группы, если они у неё свои: email и группы
+// сотрудника дальше шлюза не уходят. Снимаются у всех запросов — и с токеном человека: их заголовки
 // шлюз не читает и наружу не отдаёт.
 func (g *Gateway) dropVouching(in, out http.Header) {
 	for k := range out {
@@ -756,6 +780,10 @@ func (g *Gateway) dropVouching(in, out http.Header) {
 	if g.cfg.Users != nil {
 		if p, ok := g.cfg.Users.Person(in.Get(g.cfg.TokenHeader)); ok && p.Vouches != "" {
 			out.Del(p.Vouches)
+			if p.Groups != "" {
+				out.Del(p.Groups)
+				out.Del(p.GroupIDs)
+			}
 		}
 	}
 }
@@ -1038,6 +1066,16 @@ type requestBody struct {
 	// Via — отправителя назвала доверенная служба (Open WebUI) с токеном
 	// TokenID: её имя в списке сотрудников.
 	Via string `json:"via,omitempty"`
+	// Email — почта, которой служба назвала человека не из списка (у неё
+	// domain, п. 107): его имя — почта до @, и почта говорит, чей это ящик.
+	// У человека из списка почта — в списке.
+	Email string `json:"email,omitempty"`
+	// Groups — группы, которыми служба назвала человека (её заголовок
+	// groups, раскодирован), GroupIDs — их номера там же и в том же порядке
+	// (users.NamedGroups). Нет — групп служба не назвала, или их не
+	// приняли: причина в журнале, человек — как без групп.
+	Groups   []string `json:"groups,omitempty"`
+	GroupIDs []string `json:"group_ids,omitempty"`
 	// Route — маршрут шлюза: "/local". Local — его модель на своём сервере
 	// (Route.Local): запрос из офиса не выходил.
 	Route string `json:"route"`

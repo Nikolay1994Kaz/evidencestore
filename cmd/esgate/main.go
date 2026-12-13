@@ -642,7 +642,14 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 	if people != nil {
 		for _, p := range people.People() {
 			if p.Vouches != "" && p.Allowed {
-				lines = append(lines, "service "+p.Name+" names the person by email in "+p.Vouches+", from "+fromText(p.From))
+				line := "service " + p.Name + " names the person by email in " + p.Vouches + ", from " + fromText(p.From)
+				if p.Domain != "" {
+					line += "; people not on the users list too, by an email of " + p.Domain
+				}
+				if p.Groups != "" {
+					line += "; their groups in " + p.Groups + " and " + p.GroupIDs
+				}
+				lines = append(lines, line)
 			}
 		}
 	}

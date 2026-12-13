@@ -326,7 +326,7 @@ func TestUsersAddAServiceThatVouches(t *testing.T) {
 		}
 		return utf8.RuneCountInString(line[:i])
 	}
-	if code != 0 || len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "NAME ACCESS DEPARTMENT SEES EXPIRES EMAIL VOUCHES FROM" ||
+	if code != 0 || len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "NAME ACCESS DEPARTMENT SEES EXPIRES EMAIL VOUCHES FROM DOMAIN GROUPS" ||
 		column(lines[1], "X-OpenWebUI-User-Email") != column(lines[0], "VOUCHES") || column(lines[1], "10.0.0.5,10.0.1.0/24") != column(lines[0], "FROM") ||
 		column(lines[2], "petrova@office.kz") != column(lines[0], "EMAIL") {
 		t.Fatalf("list:\n%s", out)

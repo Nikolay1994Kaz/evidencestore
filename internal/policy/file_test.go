@@ -177,7 +177,7 @@ func TestFileConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 200; j++ {
-				if r := f.Rules(); r == nil || r.Decide("x", "", "/local").Rule == 0 {
+				if r := f.Rules(); r == nil || r.Decide(Person{Name: "x"}, "/local").Rule == 0 {
 					t.Error("no rule")
 					return
 				}

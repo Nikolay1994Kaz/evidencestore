@@ -6,6 +6,7 @@ package main
 // файла можно проверить ими до того, как она заменит старую (-file).
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -22,12 +23,15 @@ import (
 const policyUsage = `esgate policy — the rules of the gateway
 
   esgate policy show [-config gate.json] [-file rules.json]
-  esgate policy can  [-config gate.json] [-file rules.json] -name NAME
+  esgate policy can  [-config gate.json] [-file rules.json] -name NAME [-group GROUP]...
 
 show prints the rules the gateway reads: the version of the file (its
 SHA-256), the groups and every rule of the gateway with its number. can
-prints what the rules let a person on the users list do on each route of
-the gateway (NAME: their name or email on the users list).
+prints what the rules let a person do on each route of the gateway (NAME:
+their name or email on the users list, or the email of a person a service
+such as Open WebUI names without an entry, by its domain). -group names a
+group of the service the person is in (Open WebUI's groups), once for each:
+those count only for the requests that service sends.
 
 -file reads that file instead of the one in the config, against the same
 routes and users list: check a new version before it replaces the old one.
@@ -46,7 +50,15 @@ func policyCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	path := fs.String("config", "gate.json", "gateway config")
 	file := fs.String("file", "", "the rules file to read instead of the one in the config: to check a new version before it replaces the old one")
-	name := fs.String("name", "", "can: the person's name or email on the users list")
+	name := fs.String("name", "", "can: the person's name or email on the users list, or the email a service names them by")
+	var groups []string
+	fs.Func("group", "can: a group of the service the person is in (Open WebUI); once for each group", func(g string) error {
+		if !users.ValidGroupName(g) {
+			return fmt.Errorf("%q: 1 to 128 characters, without control characters, spaces at the ends, a comma or %%", g)
+		}
+		groups = append(groups, g)
+		return nil
+	})
 	switch args[0] {
 	case "show", "can":
 	default:
@@ -97,35 +109,57 @@ func policyCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
 	}
-	return policyCan(cfg, rules.Rules(), people.People(), *name, time.Now(), stdout)
+	return policyCan(cfg, rules.Rules(), people.People(), *name, groups, time.Now(), stdout)
 }
 
 // policyCan печатает, что правила rs позволяют человеку name на каждом
-// маршруте шлюза.
-func policyCan(cfg *Config, rs *policy.Rules, people []users.Entry, name string, now time.Time, stdout io.Writer) int {
+// маршруте шлюза; groups — группы службы, которыми его назвали бы
+// (п. 107). Нет в списке — человек без записи, если его почту назовёт
+// служба со своим domain (users.Unlisted).
+func policyCan(cfg *Config, rs *policy.Rules, people []users.Entry, name string, groups []string, now time.Time, stdout io.Writer) int {
 	p, found := findPerson(people, name)
+	var via users.Entry // служба, которая назовёт человека без записи
+	if !found {
+		var err error
+		if p, via, err = unlistedPerson(people, name, rs.Service()); err != nil {
+			fmt.Fprintf(stdout, "%s: the gateway refuses them before the rules\n", err)
+			return 1
+		}
+		if via.Name == "" {
+			fmt.Fprintf(stdout, "%s is not on the users list %s: the gateway refuses them before the rules\n", name, cfg.UsersFile)
+			return 1
+		}
+	}
+	// Человека без записи пускает служба: её срок и access.
+	gate := p
+	if via.Name != "" {
+		gate = via
+	}
 	switch {
-	case !found:
-		fmt.Fprintf(stdout, "%s is not on the users list %s: the gateway refuses them before the rules\n", name, cfg.UsersFile)
-		return 1
 	case p.Vouches != "":
 		fmt.Fprintf(stdout, "%s is a service that names people (%s): the rules apply to the people it names, not to it\n", p.Name, p.Vouches)
 		return 1
-	case !p.Expires.IsZero() && !now.Before(p.Expires):
-		fmt.Fprintf(stdout, "%s: the term of their token ended at %s: the gateway refuses them before the rules\n", p.Name, p.Expires.Format("2006-01-02 15:04"))
+	case !gate.Expires.IsZero() && !now.Before(gate.Expires):
+		fmt.Fprintf(stdout, "%s: the term of their token ended at %s: the gateway refuses them before the rules\n", gate.Name, gate.Expires.Format("2006-01-02 15:04"))
 		return 1
-	case !p.Allowed:
-		fmt.Fprintf(stdout, "%s may not use %s (access on the users list): the gateway refuses them before the rules\n", p.Name, rs.Service())
+	case !gate.Allowed:
+		fmt.Fprintf(stdout, "%s may not use %s (access on the users list): the gateway refuses them before the rules\n", gate.Name, rs.Service())
 		return 1
 	}
-	dept := "no department"
+	about := "no department"
 	if p.Department != "" {
-		dept = "department " + p.Department
+		about = "department " + p.Department
 	}
-	fmt.Fprintf(stdout, "%s (%s), rules version %s:\n", p.Name, dept, rs.Short())
+	if via.Name != "" {
+		about = fmt.Sprintf("%s, not on the users list: %s names them by the domain %s; %s", p.Email, via.Name, via.Domain, about)
+	}
+	if len(groups) > 0 {
+		about += "; groups of the service " + strings.Join(groups, ", ")
+	}
+	fmt.Fprintf(stdout, "%s (%s), rules version %s:\n", p.Name, about, rs.Short())
 	some := false
 	for _, r := range cfg.routes {
-		d := rs.Decide(p.Name, p.Department, r.Path)
+		d := rs.Decide(policy.Person{Name: p.Name, Department: p.Department, Groups: groups}, r.Path)
 		if d.Rule == 0 {
 			fmt.Fprintf(stdout, "  %s: refused: no rule lets %s use it\n", r.Path, p.Name)
 			continue
@@ -167,6 +201,23 @@ func findPerson(people []users.Entry, name string) (users.Entry, bool) {
 	return users.Entry{}, false
 }
 
+// unlistedPerson — человек не из списка, которого назовёт служба с domain
+// его почты: via.Name == "" — такой службы нет. Ошибка — служба с этим
+// доменом есть, а имя из почты не годится или занято (users.Unlisted).
+func unlistedPerson(people []users.Entry, email, service string) (p, via users.Entry, err error) {
+	for _, svc := range people {
+		if svc.Vouches == "" || svc.Domain == "" {
+			continue
+		}
+		p, err := users.Unlisted(people, svc, email, service)
+		if errors.Is(err, users.ErrForeignDomain) || errors.Is(err, users.ErrNotNamed) {
+			continue
+		}
+		return p, svc, err
+	}
+	return users.Entry{}, users.Entry{}, nil
+}
+
 // loadRules — файл правил шлюза, когда он назван (file != ""): версия
 // проверяется маршрутами шлюза (llmgate.RulesCheck) и правами на файл — кто
 // может его менять, тот раздаёт облако (под Unix права не проверяются, как у
@@ -202,6 +253,9 @@ func rulesText(rs *policy.Rules, path string) []string {
 		if len(g.Departments) > 0 {
 			who = append(who, "departments "+strings.Join(g.Departments, ", "))
 		}
+		if len(g.ServiceGroups) > 0 {
+			who = append(who, "groups of the service "+strings.Join(g.ServiceGroups, ", "))
+		}
 		lines = append(lines, "group "+g.Name+": "+strings.Join(who, "; "))
 	}
 	for _, x := range rs.Own() {
@@ -215,7 +269,7 @@ func rulesText(rs *policy.Rules, path string) []string {
 func ruleText(x policy.Numbered) string {
 	who := "group " + x.Who
 	if x.Who == policy.All {
-		who = "everyone the users list lets in"
+		who = "everyone the gateway lets in"
 	}
 	route := x.Route
 	if route == policy.All {
