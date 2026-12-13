@@ -207,13 +207,13 @@
   {
    "name": "C7 -check не собирает шлюз",
    "file": "cmd/esgate/main.go",
-   "old": "\tif _, err := llmgate.New(gateConfig(cfg, people, key), log); err != nil {\n\t\treturn \"\", err\n\t}\n\tif privateUnused(cfg) {",
-   "new": "\tif _, err := llmgate.New(gateConfig(cfg, people, key), log); err != nil && false {\n\t\treturn \"\", err\n\t}\n\tif privateUnused(cfg) {"
+   "old": "\tif _, err := llmgate.New(gateConfig(cfg, people, key), log); err != nil {\n\t\treturn \"\", nil, err\n\t}\n\tif people != nil {",
+   "new": "\tif _, err := llmgate.New(gateConfig(cfg, people, key), log); err != nil && false {\n\t\treturn \"\", nil, err\n\t}\n\tif people != nil {"
   },
   {
    "name": "C8 -check не смотрит, где голова цепочки",
    "file": "cmd/esgate/main.go",
-   "old": "\tif err := gateway.CheckHead(cfg.Head, cfg.Receipts); err != nil {\n\t\treturn \"\", err\n\t}\n\tif cfg.TLSCert != \"\" {\n\t\tif _, err := tlsreload.Load(",
+   "old": "\tif err := gateway.CheckHead(cfg.Head, cfg.Receipts); err != nil {\n\t\treturn \"\", nil, err\n\t}\n\tif cfg.TLSCert != \"\" {\n\t\tif _, err := tlsreload.Load(",
    "new": "\tif cfg.TLSCert != \"\" {\n\t\tif _, err := tlsreload.Load("
   },
   {

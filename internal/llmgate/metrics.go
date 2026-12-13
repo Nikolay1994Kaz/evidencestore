@@ -18,6 +18,7 @@ import (
 const (
 	whyPath    = "path"    // путь или метод, которых у шлюза нет
 	whySender  = "sender"  // без имени отправителя или личного токена
+	whyVouch   = "vouch"   // доверенная служба не назвала того, кого шлюз пускает, или пришла не со своего адреса
 	whyBusy    = "busy"    // сверх max_requests
 	whyPerson  = "person"  // сверх max_requests_per_person
 	whyBody    = "body"    // тело не принято: велико, не дошло
@@ -31,6 +32,7 @@ type stats struct {
 	refused   map[string]int64    // почему → отказов
 	upstream  map[string]int64    // маршрут → модель не ответила
 	unwritten map[string]int64    // шаг (request, response) → квитанций не легло
+	vouched   map[string]int64    // доверенная служба → переданных запросов людей, которых она назвала
 	// inFlight — запросы к модели, которые идут сейчас (между take и
 	// release); rotated — повёрнутых файлов осталось после прохода чистки.
 	inFlight atomic.Int64
@@ -71,8 +73,9 @@ func (g *Gateway) Metrics() []metrics.Family {
 		return out
 	}
 	refused, upstream, unwritten := labeled("why", s.refused), labeled("route", s.upstream), labeled("step", s.unwritten)
+	vouched := labeled("via", s.vouched)
 	s.mu.Unlock()
-	for _, x := range [][]metrics.Sample{fwd, refused, upstream, unwritten} {
+	for _, x := range [][]metrics.Sample{fwd, refused, upstream, unwritten, vouched} {
 		sort.Slice(x, func(i, j int) bool { return labelKey(x[i]) < labelKey(x[j]) })
 	}
 	g.mu.Lock()
@@ -81,7 +84,8 @@ func (g *Gateway) Metrics() []metrics.Family {
 	return []metrics.Family{
 		metrics.One("esgate_up", "1 while the gateway runs", metrics.Gauge, 1),
 		{Name: "esgate_requests_total", Help: "requests to the models forwarded after their request receipt, by route and where they went (cloud or local)", Type: metrics.Counter, Samples: fwd},
-		{Name: "esgate_refused_total", Help: "requests refused before they left, by why: path, sender, busy (over max_requests), person (over max_requests_per_person), body, receipt (the request receipt was not written)", Type: metrics.Counter, Samples: refused},
+		{Name: "esgate_refused_total", Help: "requests refused before they left, by why: path, sender, vouch (a service that vouches for people named nobody the gateway lets in, or came from another address), busy (over max_requests), person (over max_requests_per_person), body, receipt (the request receipt was not written)", Type: metrics.Counter, Samples: refused},
+		{Name: "esgate_requests_vouched_total", Help: "requests forwarded for people a service named (Open WebUI), by via: the service; they are in esgate_requests_total too", Type: metrics.Counter, Samples: vouched},
 		{Name: "esgate_upstream_failures_total", Help: "forwarded requests the model API did not answer, by route", Type: metrics.Counter, Samples: upstream},
 		{Name: "esgate_receipts_unwritten_total", Help: "receipts that could not be written, by step: a request so refused, a response kept in memory or lost", Type: metrics.Counter, Samples: unwritten},
 		metrics.One("esgate_response_receipts_owed", "response receipts held in memory until the receipts file takes them", metrics.Gauge, float64(owed)),

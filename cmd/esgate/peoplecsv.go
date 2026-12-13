@@ -137,8 +137,10 @@ var cp1251High = [64]rune{
 func peopleColumn(h string) (string, bool) {
 	h = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(h, "\uFEFF")))
 	switch h {
-	case "name", "access", "department", "sees", "expires":
+	case "name", "access", "department", "sees", "expires", "email":
 		return h, true
+	case "e-mail", "почта", "эл. почта", "электронная почта":
+		return "email", true
 	case "имя", "логин":
 		return "name", true
 	case "доступ":

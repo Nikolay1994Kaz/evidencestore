@@ -169,8 +169,8 @@
   {
    "name": "G1 человек без доступа к моделям проходит",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tcase found && p.Allowed:\n\t\treturn p.Name, users.ID(token), true",
-   "new": "\tcase found:\n\t\treturn p.Name, users.ID(token), true"
+   "old": "\tcase found && p.Allowed:\n\t\treturn p.Name, users.ID(token), \"\", true",
+   "new": "\tcase found:\n\t\treturn p.Name, users.ID(token), \"\", true"
   },
   {
    "name": "G2 со списком имя берётся из x-es-user",
