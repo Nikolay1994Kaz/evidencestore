@@ -275,7 +275,7 @@
    "name": "N19 пометка не встаёт в content",
    "file": "internal/llmgate/note.go",
    "old": "\t\tmsg[\"content\"] = text\n",
-   "new": ""
+   "new": "\t\t_ = text\n"
   },
   {
    "name": "N20 <, >, & кодируются как \\u",

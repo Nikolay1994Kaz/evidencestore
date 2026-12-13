@@ -4,6 +4,10 @@ package main
 // P-795): chat_language, chat_contact, chat_note.
 
 import (
+	"encoding/json"
+	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -61,5 +65,70 @@ func TestConfigChatRefusals(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want an error naming %q", c.name, err, c.want)
 		}
+	}
+}
+
+// Пример окружения Open WebUI (п. 109): строки KEY=VALUE, подключения — к
+// маршрутам примера шлюза для чата, по одному ключу и одним заголовкам на
+// каждое; баннер — то, что Open WebUI 0.14.0 примет (BannerModel), не
+// закрываемый.
+func TestOpenWebUIChatEnvExample(t *testing.T) {
+	raw, err := os.ReadFile("../../configs/open-webui.chat.env.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{}
+	for i, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || k == "" || strings.ContainsAny(k, " \t") || strings.HasPrefix(v, `"`) {
+			t.Fatalf("line %d is not KEY=VALUE as docker --env-file takes it: %q", i+1, line)
+		}
+		env[k] = v
+	}
+	for k, want := range map[string]string{"ENABLE_FORWARD_USER_INFO_HEADERS": "true", "BYPASS_MODEL_ACCESS_CONTROL": "false", "DEFAULT_USER_ROLE": "pending"} {
+		if env[k] != want {
+			t.Errorf("%s=%q, want %q", k, env[k], want)
+		}
+	}
+	urls, keys := strings.Split(env["OPENAI_API_BASE_URLS"], ";"), strings.Split(env["OPENAI_API_KEYS"], ";")
+	var configs map[string]struct {
+		Enable  bool              `json:"enable"`
+		Headers map[string]string `json:"headers"`
+	}
+	if err := json.Unmarshal([]byte(env["OPENAI_API_CONFIGS"]), &configs); err != nil {
+		t.Fatalf("OPENAI_API_CONFIGS: %v", err)
+	}
+	if len(urls) != 2 || len(keys) != 2 || len(configs) != 2 {
+		t.Fatalf("connections: %d URLs, %d keys, %d configs", len(urls), len(keys), len(configs))
+	}
+	for i, want := range []string{"/local", "/cloud"} {
+		u, err := url.Parse(urls[i])
+		if err != nil || u.Scheme != "https" || u.Path != want {
+			t.Errorf("connection %d: %q, want the route %s", i, urls[i], want)
+		}
+		c := configs[strconv.Itoa(i)]
+		if !c.Enable || c.Headers["x-es-token"] == "" || c.Headers["X-OpenWebUI-Task"] != "{{TASK}}" ||
+			c.Headers["X-OpenWebUI-User-Groups"] != "{{USER_GROUPS}}" || c.Headers["X-OpenWebUI-User-Group-Ids"] != "{{USER_GROUP_IDS}}" {
+			t.Errorf("connection %d: %+v", i, c)
+		}
+	}
+	var banners []struct {
+		ID          *string `json:"id"`
+		Type        *string `json:"type"`
+		Content     *string `json:"content"`
+		Dismissible *bool   `json:"dismissible"`
+		Timestamp   *int64  `json:"timestamp"`
+	}
+	dec := json.NewDecoder(strings.NewReader(env["WEBUI_BANNERS"]))
+	if err := dec.Decode(&banners); err != nil || len(banners) != 1 {
+		t.Fatalf("WEBUI_BANNERS: %v %d", err, len(banners))
+	}
+	b := banners[0]
+	if b.ID == nil || *b.ID == "" || b.Type == nil || *b.Type != "info" || b.Content == nil || *b.Content == "" ||
+		b.Dismissible == nil || *b.Dismissible || b.Timestamp == nil {
+		t.Errorf("the banner: %s", env["WEBUI_BANNERS"])
 	}
 }

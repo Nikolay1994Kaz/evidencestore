@@ -40,6 +40,10 @@
 # /cloud 50 в сутки, личное — к локальной модели, остальные — /local;
 # BYPASS_MODEL_ACCESS_CONTROL=False: модели в Open WebUI видны по доступу,
 # заданному owui.py (model-access), — облачная только группе «Сотрудники».
+# Слова чата (п. 109): короткие отказы по-русски с контактом, пометка в конце
+# ответа своей модели на вопрос, ушедший к ней по личному (chat_language,
+# chat_contact, chat_note), баннер Open WebUI (WEBUI_BANNERS); имена и описания
+# моделей — owui.py model-describe.
 # Каталог по умолчанию — ~/es-test-chat/groups.
 #
 #   DIR=~/es-test-chat/owui  MODEL=qwen3:4b-instruct  ES_BIN=<готовые бинарники>
@@ -171,6 +175,9 @@ up() {
 		rules
 		policy='"policy": "rules.json",'
 	fi
+	# Слова чата (п. 109) — в режиме групп: он и показывается.
+	local chat=""
+	[ "$CHAT_GROUPS" = 1 ] && chat='"chat_language": "ru", "chat_contact": "admin@example.com", "chat_note": true,'
 
 	cat >"$DIR/gate.json" <<EOF
 {
@@ -182,6 +189,7 @@ up() {
   "private": {"terms": ["Ромашка"]},
   "users_file": "users.json",
   $policy
+  $chat
   "receipts": "receipts/gate.jsonl",
   "key": "keys/gate.key",
   "log": "log/esgate.log",
@@ -226,13 +234,19 @@ EOF
 	# отправляет их к локальной модели и в счёт предела не берёт (п. 108).
 	local bypass=True
 	[ "$CHAT_GROUPS" = 1 ] && bypass=False
+	# Баннер над чатом (п. 109): ENABLE_PERSISTENT_CONFIG=False — берётся из
+	# окружения при каждом запуске. Картинки проверка личного стенда не читает
+	# (в private нет finds с attachment), поэтому баннер их не обещает (P-800).
+	local banners='[]'
+	[ "$CHAT_GROUPS" = 1 ] && banners='[{"id": "es-private", "type": "info", "title": "", "content": "Вопросы с личными данными (ИИН, номера карт, счетов, телефонов, паспортов), паролями и грифом «конфиденциально» отвечает наша модель на сервере офиса — в облако они не уходят. Картинки и сканы не проверяются: не отправляйте их облаку. Вопросы и ответы записываются.", "dismissible": false, "timestamp": 0}]'
+
 	local configs
 	configs=$(python3 -c 'import json,sys; h={"x-es-token": open(sys.argv[1]).read().strip(), "X-OpenWebUI-Task": "{{TASK}}", "X-OpenWebUI-User-Groups": "{{USER_GROUPS}}", "X-OpenWebUI-User-Group-Ids": "{{USER_GROUP_IDS}}"}; print(json.dumps({"0": {"enable": True, "headers": h}, "1": {"enable": True, "headers": h}}))' "$DIR/tokens/webui.txt")
 	docker rm -f "$NAME" >/dev/null 2>&1 || true
-	OPENAI_API_CONFIGS=$configs WEBUI_SECRET_KEY=$(cat "$SECRET") \
+	OPENAI_API_CONFIGS=$configs WEBUI_SECRET_KEY=$(cat "$SECRET") WEBUI_BANNERS=$banners \
 		docker run -d --name "$NAME" --network=host \
 		-v es-test-chat:/app/backend/data \
-		-e WEBUI_SECRET_KEY -e OPENAI_API_CONFIGS \
+		-e WEBUI_SECRET_KEY -e OPENAI_API_CONFIGS -e WEBUI_BANNERS \
 		-e PORT="$CHAT_PORT" \
 		-e ENABLE_PERSISTENT_CONFIG=False \
 		-e ENABLE_SIGNUP=False \

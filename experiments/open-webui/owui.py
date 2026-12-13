@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """owui.py — администратор Open WebUI 0.14.0 для стенда групп (DECISIONS
-п. 107): группы, доступ к модели по группе, учётные записи и их роль.
+п. 107): группы, доступ к модели по группе, учётные записи и их роль;
+имя и описание модели в чате (п. 109).
 
   owui.py ВХОД groups                          группы, их номера и люди
   owui.py ВХОД group-add ИМЯ ПОЧТА…            завести группу (если нет), добавить людей
   owui.py ВХОД group-remove ИМЯ ПОЧТА…         убрать людей из группы
   owui.py ВХОД group-rename ИМЯ НОВОЕ          переименовать группу
   owui.py ВХОД model-access МОДЕЛЬ ГРУППА|*    кто видит модель: группа или все
+  owui.py ВХОД model-describe МОДЕЛЬ ИМЯ ТЕКСТ  имя модели в чате и описание (экран нового разговора);
+                                               запись модели — от model-access, доступ не меняется
   owui.py ВХОД user-add ФАЙЛ ИМЯ               учётная запись из ФАЙЛА (почта и пароль; нет — заводится)
   owui.py ВХОД user-role ПОЧТА pending|user    отключить или одобрить
 
@@ -19,6 +22,7 @@ import os
 import secrets
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = os.environ.get("OWUI", "http://127.0.0.1:3000").rstrip("/")
@@ -103,6 +107,17 @@ def main(argv):
             grant = {"principal_type": "group", "principal_id": g["id"], "permission": "read"}
         call(token, "POST", "/api/v1/models/model/access/update", {"id": args[0], "name": args[0], "access_grants": [grant]})
         print(f"{args[0]}: read — {args[1]}")
+    elif cmd == "model-describe" and len(args) == 3:
+        # Обновление записи модели доступ не трогает (models.py, _write_model):
+        # он задан model-access. Остальное — как было: meta и params записи.
+        m = call(token, "GET", "/api/v1/models/model?id=" + urllib.parse.quote(args[0], safe=""))
+        if not m:
+            sys.exit(f"у {args[0]} нет записи в Open WebUI: сначала model-access")
+        meta = dict(m.get("meta") or {})
+        meta["description"] = args[2]
+        call(token, "POST", "/api/v1/models/model/update",
+             {"id": m["id"], "name": args[1], "meta": meta, "params": m.get("params") or {}})
+        print(f"{args[0]}: «{args[1]}» — {args[2]}")
     elif cmd == "user-add" and len(args) == 2:
         path, name = args
         if not os.path.exists(path):
