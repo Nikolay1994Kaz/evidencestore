@@ -214,22 +214,23 @@ A rules file narrows what the users list allows: which routes a person may use, 
 
 With the routes `/cloud` (a model API, with `private`) and `/local` (the office's own model, `"local": true`), these three rules let each pilot send 50 requests a day to the cloud and each person of the sales department 10, with what is private in them sent to the local model instead; everyone the users list lets in may use the local model without a limit; nobody else reaches the cloud.
 
-- A group names people by their `name` on the users list and departments by their `department`; a person may be in several groups. `who` is a group or `"*"`, everyone the users list lets into this gateway. `route` is a route of the gateway or `"*"`, every route.
+- A group names people by their `name` on the users list, departments by their `department`, and groups a service such as Open WebUI puts the person in by their name there (`service_groups`, see [Groups of Open WebUI](#people-without-an-entry-and-groups-of-open-webui)); a person may be in several groups. `who` is a group or `"*"`, everyone the gateway lets in (with a service's `domain`, the people it names without an entry too). `route` is a route of the gateway or `"*"`, every route.
 - The first rule that matches the person and the route decides. When none matches, the request is refused. Rules only narrow: a person still needs this gateway in their `access`.
 - `limit` is `"N/day"`, 1 to 1,000,000 requests a day for each person on the route, counted by the day of the gateway's clock. A request counts when it goes to the route's model; one the private check sends to the local model does not. The counts are kept in memory and read back from the day's receipts when the gateway starts; the receipts files rotated that day are kept until it ends, even once the collectors have sent them. Without `limit` there is no limit.
 - `private: "local"` makes the route check for private data and send it to the local model: a rule with it on a route without `private` (and not `local`) is an error. Nothing else may follow `private`: the gateway never refuses a request for what is in it.
 - Each rule names its `service`, so one file can hold the rules of other services too (an `esmcp`, the manager's page) in their own words. The gateway reads the rules of its `service` and checks only the `service` and the `who` of the others. A rule's number is its place in the file, counted over the rules of all services.
 - A refused request gets `403` with the error type `permission_error` and words saying why: «no rule lets petrova use /cloud: ask your administrator», or that she has used the requests a day the rule allows. It is not forwarded, but it is recorded: its request receipt holds what the person tried to send (its `upstream` is the host the route would have sent it to), and its response receipt has the error `refused`. The manager's page shows it as «Отказ», with the rule or the limit; it is not counted among the person's errors. The gateway logs `a request is refused by the rules` and counts it in `esgate_refused_total` with `why="rule"` or `why="limit"`.
 - Under rules, every request receipt has `policy`: `version`, the SHA-256 of the rules file (so `sha256sum` finds the file of that version), `rule`, the number of the rule that decided, and under a limit `count`, which request of the day it was, and `limit`. A refused request has `refused`, `no-rule` or `limit`.
-- The file is read again without a restart, at a request, at most every 10 seconds, and the log names each new version in full, with its rules. A version the gateway cannot take (broken JSON, an unknown word, a key twice in one object, a group or a route that does not exist, a limit that is not `N/day`) leaves the previous one in use, with the reason in the log as an error, once for each reason. A file that fails at start stops the gateway from starting. On Windows, a rules file that all users can change is refused, like the settings file.
+- The file is read again without a restart, at a request, at most every 10 seconds, and the log names each new version in full, with its rules. A version the gateway cannot take (broken JSON, an unknown word, a key twice in one object, a group or a route that does not exist, a limit that is not `N/day`, a group of a service with a comma or a % in its name) leaves the previous one in use, with the reason in the log as an error, once for each reason. A file that fails at start stops the gateway from starting. On Windows, a rules file that all users can change is refused, like the settings file.
 
 ```sh
 esgate policy show -config gate.json                        # the version, the groups and every rule of the gateway
 esgate policy show -config gate.json -file rules-next.json  # a new version, checked against the gateway's routes before it replaces the old one
 esgate policy can  -config gate.json -name petrova          # what the rules let petrova do on each route
+esgate policy can  -config gate.json -name ivanov@office.kz -group Сотрудники  # a person Open WebUI names without an entry, in that group
 ```
 
-`-check` prints the rules as well. Not in this version: the groups people have in [Open WebUI](#open-webui) are not read, so the people of a chat are named on the users list; a limit counts every request on the route, including Open WebUI's own requests for a title or tags when they go there; there is no limit for a group as a whole.
+`-check` prints the rules as well. Not in this version: a limit counts every request on the route, including Open WebUI's own requests for a title or tags when they go there; there is no limit for a group as a whole.
 
 ## On the developers' machines
 
@@ -326,11 +327,45 @@ On Open WebUI's side:
 - A route of its own to the local model, such as `{"path": "/office", "api": "openai", "upstream": "http://127.0.0.1:4000/v1"}` in `routes` of `gate.json`. `routes` replaces the default routes: name `/anthropic`, `/openai` and `/chatgpt` too, or Claude Code and Codex stop passing.
 - Open WebUI checks certificates against its own bundle (certifi), not the system's: for a certificate from `esgate cert`, set `AIOHTTP_CLIENT_SSL_CERT_FILE` to the path of `office-ca.crt`. A path it cannot read is ignored without a word, and the default check stays. A certificate of a public CA (Let's Encrypt) needs nothing.
 
-The headers of Open WebUI (`X-OpenWebUI-*`) and a service's own header do not go past the gateway, from any client; the key in `Authorization` does. The employee's email is in no receipt: the receipt names them by their login.
+The headers of Open WebUI (`X-OpenWebUI-*`) and a service's own headers do not go past the gateway, from any client; the key in `Authorization` does. The receipt names the employee by their login; only a person without an entry has their `email` in it.
 
 **Whoever runs Open WebUI can speak for anyone.** Its token sits in Open WebUI's database, and its admin pages show it with the connection's headers. An admin of Open WebUI can also add a Function — Python that runs on its server — and send requests from there, which `from` lets through. `from` stops a copy of the token used from another machine (a backup of Open WebUI's database, a screenshot of its settings), not an admin of Open WebUI. Give admin rights in Open WebUI only to those who administer the gateway, and do not give its users the right to make Tools (`USER_PERMISSIONS_WORKSPACE_TOOLS_ACCESS`, off by default).
 
-Not yet: calls of Open WebUI to the databases through `esmcp` are recorded under the service's name (`webui`), since `esmcp` does not read the service's header; the manager's page shows the employee's name without «through webui»; a conversation of several questions is several rows. Checked against the source of Open WebUI v0.14.0; a live Open WebUI has not been run against the gateway.
+### People without an entry, and groups of Open WebUI
+
+With `domain` on the service's line, it may also name people who are not on the users list, by an email of that domain: their name in the receipts is the email before @ in lowercase (`ivanov@office.kz` → `ivanov`), they have no department, and the service lets them in (its `access` and its term). Their rights then come from the groups they have in Open WebUI: its admin approves a person and puts them in a group there, and the rules file gives the group its routes. Without `domain`, the service names only the people on the list, as before.
+
+```json
+{"name": "webui", "token_sha256": "…", "access": ["llm"], "vouches": "X-OpenWebUI-User-Email", "from": ["10.0.0.5"],
+ "domain": "office.kz", "groups": "X-OpenWebUI-User-Groups", "group_ids": "X-OpenWebUI-User-Group-Ids"}
+```
+
+```sh
+esgate users add -file users.json -name webui -access llm -vouches X-OpenWebUI-User-Email -from 10.0.0.5 \
+  -domain office.kz -groups X-OpenWebUI-User-Groups -group-ids X-OpenWebUI-User-Group-Ids
+```
+
+```json
+{
+  "groups": [{"name": "staff", "service_groups": ["Сотрудники"]}],
+  "rules": [
+    {"service": "llm", "who": "staff", "route": "/cloud", "limit": "50/day", "private": "local"},
+    {"service": "llm", "who": "*", "route": "/local"}
+  ]
+}
+```
+
+With these rules, the people of the group «Сотрудники» in Open WebUI may send 50 requests a day each to the cloud, with what is private sent to the local model; everyone else the service names, on the list or not, the local model only.
+
+- An email of another domain is refused with words saying so; so is one whose part before @ is not a name the list takes (1 to 128 Latin letters, digits and `. _ -`), and one whose name is on the list already — a person with another email or none, a service: a name in the receipts is one person's. A person on the list stays themselves, with their department, whatever the domain of their email.
+- With a domain, taking a person's line off the list does not close the chat to them: their email is then of the domain and their name is free, so the service lets them in as a person without an entry. Close it in Open WebUI (make the account pending, or take them out of the group), or keep their line with an `access` without `llm`.
+- `groups` and `group_ids` name the headers in which the service names the person's groups and the numbers of those groups; one goes only with the other. In Open WebUI's connection, add `"X-OpenWebUI-User-Groups": "{{USER_GROUPS}}"` and `"X-OpenWebUI-User-Group-Ids": "{{USER_GROUP_IDS}}"` to its headers: Open WebUI puts there the names of the person's groups, inherited ones too, and their numbers, in one order. It writes the names with commas between them and every letter outside ASCII as `%XX`, but leaves a comma or a `%` in a group's own name as it is.
+- So the gateway takes the groups only when there are as many names as numbers (the numbers have no commas: one name more means a comma in a name), and when every `%` in the names encodes a letter outside ASCII. Otherwise the person is as one without groups, and the log says `the groups a service named are not taken`, with the reason, at most 20 lines a minute. Name the groups in Open WebUI without a comma or a `%`; in `service_groups` of a rules file they are an error.
+- A person's groups count only for the requests the service sends: a client with a personal token that sends the same headers is still without groups. The headers go no further than the gateway.
+- Each request receipt of the service names `groups` and `group_ids` as the service named them; a person without an entry has `email` too. The [manager's page](#for-a-manager) shows a person without an entry to a manager who sees all departments (`"sees": ["*"]`) only, since they have no department.
+- In Open WebUI, let only the group see the cloud's model: with `BYPASS_MODEL_ACCESS_CONTROL` false (its default), a user sees only the models an admin has given them access to (the model's Access in Admin Panel → Settings → Models), so open the local model to everyone and the cloud's model to the group. The gateway refuses the cloud to anyone outside the group anyway.
+
+Not yet: calls of Open WebUI to the databases through `esmcp` are recorded under the service's name (`webui`), since `esmcp` does not read the service's header; the manager's page shows the employee's name without «through webui»; a conversation of several questions is several rows. Checked against a live Open WebUI v0.14.0 ([What was checked](testing.md)).
 
 ## On Linux
 
