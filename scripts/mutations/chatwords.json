@@ -119,7 +119,7 @@
    "name": "W19 перевод строки в контакте не ошибка",
    "file": "internal/llmgate/chatwords.go",
    "old": "\tcase strings.ContainsFunc(contact, unicode.IsControl):",
-   "new": "\tcase false:"
+   "new": "\tcase strings.ContainsFunc(contact, unicode.IsControl) && false:"
   },
   {
    "name": "W20 пробелы по краям контакта не ошибка",
@@ -233,7 +233,7 @@
    "name": "N12 Content-Type без разбора",
    "file": "internal/llmgate/note.go",
    "old": "\tct, _, _ := mime.ParseMediaType(resp.Header.Get(\"Content-Type\"))",
-   "new": "\tct := resp.Header.Get(\"Content-Type\")"
+   "new": "\t_, _, _ = mime.ParseMediaType(\"\")\n\tct := resp.Header.Get(\"Content-Type\")"
   },
   {
    "name": "N13 поток — и у запроса целиком",
@@ -437,7 +437,7 @@
    "name": "E8 -check: контакт без кавычек",
    "file": "cmd/esgate/main.go",
    "old": "\t\t\tline += \", with the contact \" + strconv.Quote(cfg.ChatContact)",
-   "new": "\t\t\tline += \", with the contact \" + cfg.ChatContact"
+   "new": "\t\t\tline += \", with the contact \" + strings.Trim(strconv.Quote(cfg.ChatContact), `\"`)"
   },
   {
    "name": "V1 страница не знает пометки",
