@@ -64,7 +64,7 @@ Also exported: the last record number issued and the last one the store acknowle
 | `increase(esgate_upstream_failures_total[10m]) > 0` | a model API did not answer (label `route`): its address, the network or the API itself |
 | `esgate_rotated_files > 5` | rotated receipts files pile up: the collector is stopped, the store unreachable, or `collector_spools` names no collector |
 
-Also exported: requests forwarded by route and by where they went (`to="cloud"` or `"local"`; a route marked `local` counts as `"local"`), refusals by reason (`path`, `sender`, `vouch`, `body`, `receipt`, and under a [rules file](llm-gateway.md#rules) `rule` and `limit`), and requests in flight against `esgate_requests_limit`. A gateway that is down shows no page: watch `/healthz` on its main address.
+Also exported: requests forwarded by route and by where they went (`to="cloud"` or `"local"`; a route marked `local` counts as `"local"`, and so does a service request of Open WebUI the gateway sent to the local model, [The cloud for the chat](llm-gateway.md#the-cloud-for-the-chat)), refusals by reason (`path`, `sender`, `vouch`, `body`, `receipt`, and under a [rules file](llm-gateway.md#rules) `rule` and `limit`), and requests in flight against `esgate_requests_limit`. A gateway that is down shows no page: watch `/healthz` on its main address.
 
 ## The manager's page
 
