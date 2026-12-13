@@ -57,8 +57,8 @@
     {
       "name": "W9 отказ службе — без причины",
       "file": "internal/llmgate/llmgate.go",
-      "old": "refuse(w, http.StatusForbidden, \"permission_error\", err.Error()+\": ask your administrator\")",
-      "new": "refuse(w, http.StatusForbidden, \"permission_error\", \"ask your administrator\")"
+      "old": "\t\tmsg = err.Error() + \": ask your administrator\"",
+      "new": "\t\tmsg = \"ask your administrator\""
     },
     {
       "name": "W10 адрес клиента не сверяется",
