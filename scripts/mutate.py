@@ -15,6 +15,10 @@
 стояло в наборе после неё, не прогонялось (P-398).
 Компиляционная ошибка мутанта засчитывается как «не собрался», а не как
 «пойман»: такой мутант ничего не говорит о тестах.
+
+Вывод тестов читается с заменой байтов не из UTF-8: упавший тест мутанта
+может напечатать испорченную строку, и прежде скрипт падал на ней, не
+прогнав остаток набора (P-798).
 """
 import json, os, pathlib, signal, subprocess, sys
 
@@ -63,7 +67,7 @@ def run(pkg, only):
     # Без мутантов тесты обязаны быть зелёными: красный тест «ловит» любого
     # мутанта, и прогон врёт (так было 11.10 со снимком дерева посреди правки).
     base = subprocess.run(["go", "test"] + RACE + ["-count=1"] + only_tests + spec["packages"],
-                          cwd=ROOT, capture_output=True, text=True, timeout=600)
+                          cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=600)
     if base.returncode != 0:
         fails = [l.strip() for l in (base.stdout + base.stderr).splitlines() if l.startswith("--- FAIL")]
         sys.exit("тесты красные и без мутантов — прогон не начат: " + ", ".join(dict.fromkeys(fails))[:300])
@@ -84,14 +88,14 @@ def run(pkg, only):
             # «не собрался», а не «пойман». Раньше смотрели текст ошибки vet и
             # пропускали, например, «imported and not used».
             build = subprocess.run(["go", "test", "-count=1", "-run", "^$"] + spec["packages"],
-                                   cwd=ROOT, capture_output=True, text=True, timeout=600)
+                                   cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=600)
             if build.returncode != 0:
                 broken += 1
                 print(f"НЕ СОБРАЛСЯ {name}")
                 continue
             try:
                 r = subprocess.run(["go", "test"] + RACE + ["-count=1"] + only_tests + spec["packages"],
-                                   cwd=ROOT, capture_output=True, text=True, timeout=600)
+                                   cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=600)
             except subprocess.TimeoutExpired:
                 # Тесты не уложились в 10 минут: мутант их подвесил или
                 # замедлил в разы (R3 — каждый проход копии заново целиком).
