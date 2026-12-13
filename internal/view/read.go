@@ -165,7 +165,7 @@ func responseOf(r gateway.Receipt) (responseBody, bool) {
 func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	text := personText(b.Prompt)
 	e.Req, e.User, e.Gateway, e.Time = b.Req, r.Action, r.Gateway, r.Time
-	e.API, e.Path, e.Model, e.Session, e.Class = b.API, b.Path, b.Model, b.Session, b.Class
+	e.API, e.Path, e.Model, e.Session, e.Class, e.Via = b.API, b.Path, b.Model, b.Session, b.Class, b.Via
 	e.Text, e.TextLen, e.PromptCut = text, len(text), b.PromptCut
 	e.Messages, e.Unparsed, e.Encoding = b.Messages, b.Unparsed, b.Encoding
 	e.ToolResults = 0
@@ -180,6 +180,11 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	}
 	if b.Local && b.Private == nil {
 		e.Route, e.Local = "local", localRoute
+	}
+	// Служебный запрос чата у локальной модели маршрута (п. 108). С личным
+	// шлюз его так не помечает: тогда причина — найденное.
+	if b.Task && !b.Local && b.Private == nil {
+		e.Route, e.Local = "local", localTask
 	}
 	if p := b.Private; p != nil {
 		e.Route = "local"

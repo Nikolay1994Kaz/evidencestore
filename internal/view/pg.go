@@ -36,9 +36,10 @@ const (
 	// pgSchemaVersion — версия таблиц esview в базе. 2 — столбец local
 	// (куда и почему ушёл запрос): по нему отбор и счёт. 3 (13.12, п. 106) —
 	// столбец refused (правила шлюза не пустили запрос) и local = route у
-	// маршрута к модели на своём сервере. Таблицы версий 1 и 2 переносятся
-	// при запуске (migrate).
-	pgSchemaVersion = 3
+	// маршрута к модели на своём сервере. 4 (13.12, п. 108) — local = task у
+	// служебного запроса чата, который шлюз отправил к локальной модели
+	// маршрута. Таблицы версий 1–3 переносятся при запуске (migrate).
+	pgSchemaVersion = 4
 	// migrateBatch — по сколько строк переносятся таблицы прежних версий.
 	migrateBatch = 1000
 	// pgChunk — сколько байт файла квитанций пишется одной транзакцией.
@@ -257,8 +258,8 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	}
 	switch version {
 	case pgSchemaVersion:
-	case 1, 2:
-		if err := p.migrate(c); err != nil {
+	case 1, 2, 3:
+		if err := p.migrate(c, version); err != nil {
 			return nil, nil, fmt.Errorf("moving the tables in schema %s to version %d: %w", p.cfg.Schema, pgSchemaVersion, err)
 		}
 	default:
@@ -279,7 +280,7 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	return files, chains, nil
 }
 
-// migrate — таблицы версий 1 и 2 в версию 3. Столбцы local (у версии 1) и
+// migrate — таблицы версий 1–3 в версию 4. Столбцы local (у версии 1) и
 // refused schemaSQL уже добавил, пустыми; здесь они заполняются из квитанций
 // запросов, что лежат в базе, тем же разбором, что при чтении файла
 // (setRequest), — иначе каждая строка, ушедшая к локальной модели или не
@@ -289,11 +290,21 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 // считал ошибкой сотрудника (users.errors) — отказы, что ещё в базе,
 // вычитаются. Прерванный перенос при следующем запуске идёт заново:
 // заполнение даёт то же, а вычитание идёт одним запросом с версией.
-func (p *PG) migrate(c *pgwire.Conn) error {
+//
+// У версии 3 (from) расходиться могут только строки служебных запросов чата,
+// которые прежний esview прочёл из квитанций нового шлюза (task, п. 108):
+// local у них пуст. Перечитываются строки, где в квитанции есть "task":true
+// (лишняя — не беда: разбор даст то, что в ней и есть); отказы версия 3 уже
+// не считала ошибками — вычитать нечего.
+func (p *PG) migrate(c *pgwire.Conn, from int) error {
+	only := ""
+	if from == 3 {
+		only = ` AND local = '' AND strpos(request, '"task":true') > 0`
+	}
 	after := ""
 	for {
-		res, err := c.Query(fmt.Sprintf("SELECT req, request FROM %s.requests WHERE request IS NOT NULL AND req > %s ORDER BY req LIMIT %d",
-			p.s, lit(after), migrateBatch))
+		res, err := c.Query(fmt.Sprintf("SELECT req, request FROM %s.requests WHERE request IS NOT NULL%s AND req > %s ORDER BY req LIMIT %d",
+			p.s, only, lit(after), migrateBatch))
 		if err != nil {
 			return err
 		}
@@ -323,9 +334,13 @@ func (p *PG) migrate(c *pgwire.Conn) error {
 	}
 	// Несколько команд одного простого запроса Postgres исполняет одной
 	// транзакцией: вычтено — значит, и версия поставлена.
-	_, err := c.Query(fmt.Sprintf(`UPDATE %[1]s.users AS u SET errors = GREATEST(u.errors - r.n, 0)
+	sub := ""
+	if from < 3 {
+		sub = fmt.Sprintf(`UPDATE %[1]s.users AS u SET errors = GREATEST(u.errors - r.n, 0)
 	FROM (SELECT user_name, count(*) AS n FROM %[1]s.requests WHERE error = %[2]s GROUP BY user_name) AS r WHERE u.user_name = r.user_name;
-UPDATE %[1]s.state SET version = %[3]d`, p.s, lit(refusedError), pgSchemaVersion))
+`, p.s, lit(refusedError))
+	}
+	_, err := c.Query(sub + fmt.Sprintf("UPDATE %s.state SET version = %d", p.s, pgSchemaVersion))
 	return err
 }
 
@@ -983,6 +998,8 @@ func (p *PG) where(q Query, route bool) []string {
 			where = append(where, "local <> ''")
 		case "cloud":
 			where = append(where, "local = '' AND request IS NOT NULL AND refused = '' AND error <> "+lit(refusedError))
+		case "refused": // как RouteOf: по квитанции запроса или по исходу
+			where = append(where, "(refused <> '' OR error = "+lit(refusedError)+")")
 		}
 		if q.Why != "" {
 			where = append(where, "string_to_array(local, ',') @> ARRAY["+lit(q.Why)+"]")
@@ -997,7 +1014,8 @@ func (p *PG) ListRoutes(q Query) (Routes, error) {
 	if w := p.where(q, false); len(w) > 0 {
 		cond = " AND " + strings.Join(w, " AND ")
 	}
-	res, err := p.query(fmt.Sprintf(`SELECT count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused'), count(*) FILTER (WHERE local <> '')
+	res, err := p.query(fmt.Sprintf(`SELECT count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused'), count(*) FILTER (WHERE local <> ''),
+	count(*) FILTER (WHERE refused <> '' OR error = 'refused')
 FROM %[1]s.requests WHERE true%[2]s;
 SELECT k, count(*) FROM %[1]s.requests, unnest(string_to_array(local, ',')) AS k WHERE local <> ''%[2]s GROUP BY k`, p.s, cond))
 	if err != nil {
@@ -1006,7 +1024,7 @@ SELECT k, count(*) FROM %[1]s.requests, unnest(string_to_array(local, ',')) AS k
 	if len(res) != 2 || len(res[0].Rows) != 1 {
 		return Routes{}, dbError{errors.New("the count of routes came back without its row")}
 	}
-	r := Routes{Cloud: int(num(res[0].Rows[0][0])), Local: int(num(res[0].Rows[0][1]))}
+	r := Routes{Cloud: int(num(res[0].Rows[0][0])), Local: int(num(res[0].Rows[0][1])), Refused: int(num(res[0].Rows[0][2]))}
 	why := map[string]int{}
 	for _, row := range res[1].Rows {
 		why[str(row[0])] = int(num(row[1]))
@@ -1033,7 +1051,7 @@ func (p *PG) Open(req string) (Detail, bool, error) {
 		// Причина — по столбцам; сама она открывается своей строкой, со
 		// сверкой квитанций (rebuild).
 		res, err := p.query(fmt.Sprintf(`SELECT req, (extract(epoch from asked_at)*1000000)::bigint, local, question FROM %[1]s.requests
-WHERE session = %[2]s AND user_name = %[5]s AND local <> '' AND local <> 'sticky' AND local <> 'route' AND req <> %[3]s AND asked_at <= %[4]s ORDER BY asked_at DESC, req DESC LIMIT 1`,
+WHERE session = %[2]s AND user_name = %[5]s AND local <> '' AND local <> 'sticky' AND local <> 'route' AND local <> 'task' AND req <> %[3]s AND asked_at <= %[4]s ORDER BY asked_at DESC, req DESC LIMIT 1`,
 			p.s, lit(d.Session), lit(d.Req), ts(d.Time), lit(d.User)))
 		if err != nil {
 			return Detail{}, false, dbError{err}

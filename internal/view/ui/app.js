@@ -40,6 +40,7 @@ const KINDS = {
   sticky: ["тот же разговор", "разговор уже у локальной модели"],
   private: ["личное", "личное"],
   route: ["свой сервер", "модель на своём сервере"],
+  task: ["служебный запрос чата", "служебный запрос чата (заголовок, метки, продолжения)"],
 };
 // own — значение словаря по ключу из квитанции: только своё. У объекта есть
 // и чужие — «constructor», «toString», — и слово из квитанции, совпавшее с
@@ -322,7 +323,7 @@ function row(e) {
   }
   const tr = el("tr", { class: route, "data-req": e.req },
     el("td", { text: when(e.time) }),
-    el("td", { text: e.user }),
+    el("td", {}, e.user, viaMark(e)),
     el("td", {}, where),
     el("td", {}, withHidden(el("div", { class: "clip" }), questionOf(e))),
     el("td", {}, withHidden(el("div", { class: "clip" }), e.answer || ""), callsLine(e)),
@@ -333,9 +334,15 @@ function row(e) {
   return tr;
 }
 
+// viaMark — подпись «через чат» под сотрудником: его назвала доверенная
+// служба (Open WebUI, п. 104), а не личный токен; служба — в подсказке.
+function viaMark(e) {
+  return e.via ? el("div", { class: "via", title: "сотрудника назвала служба " + e.via, text: "через чат" }) : null;
+}
+
 // sig — что из строки видно в списке: изменилось (ответ пришёл позже
 // запроса, строку поправили в базе) — строка рисуется заново.
-const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text]);
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via]);
 
 function renderAll() {
   const tb = $("rows");
@@ -408,6 +415,11 @@ const personWrote = (e) => !!e.text && e.text.split("\n").some((l) => l.trim() !
 const isMain = (e) => !e.class || e.class === "main";
 const isStep = (e) => !isMain(e) || (!personWrote(e) && !e.unparsed && e.tool_results > 0);
 const GAP = 15 * 60 * 1000;
+// chatOf — запрос разговора в чате (п. 108): его прислала доверенная служба
+// (Open WebUI) с номером разговора. Все запросы одного разговора — вопросы
+// сотрудника и служебные запросы чата — одна строка, хоть вопросов и много:
+// руководитель видит разговор, а не каждый вопрос отдельно.
+const chatOf = (e) => !!e.via && !!e.session;
 
 // folding — список свёрнут в задачи. С поиском и с отбором по маршруту —
 // нет: сервер отдаёт только подошедшие запросы, и шаг без своей задачи рядом
@@ -421,11 +433,28 @@ const folding = () => !$("q").value.trim() && !state.route && !state.why;
 // основного класса, его ответ и есть итог: после ответа Claude Code
 // спрашивает модель ещё и о том, что человек наберёт дальше, и её «да, сделай
 // страницу» читалось как итог (P-758).
+//
+// Разговор чата (chatOf) — одна задача, как бы долго он ни шёл: голова —
+// первый вопрос разговора среди загруженных, остальные вопросы и служебные
+// запросы — её шаги. Служебный запрос, пришедший раньше первого вопроса
+// (заголовок Open WebUI шлёт вместе с вопросом), уходит в шаги, как и у
+// агента.
 function tasksOf(rows) {
   const tasks = [], last = new Map();
   for (let i = rows.length - 1; i >= 0; i--) {
     const e = rows[i], key = e.user + "\n" + (e.session || "");
     let t = last.get(key);
+    if (t && chatOf(e) && chatOf(t.head)) {
+      if (isStep(t.head) && !isStep(e)) {
+        t.steps.unshift(t.head);
+        t.head = e;
+      } else {
+        t.steps.push(e);
+      }
+      t.end = e;
+      if (isMain(e)) t.done = e;
+      continue;
+    }
     const near = t && (e.session || new Date(e.time) - new Date(t.end.time) <= GAP);
     if (t && near && isStep(e)) {
       t.steps.push(e);
@@ -461,14 +490,28 @@ function stepsLine(t, open) {
     }
     // Сбой служебного запроса клиента (заголовок разговора, проверка лимита
     // при запуске) работе человека не помешал: он виден в раскрытых шагах
-    // (P-760).
-    if (e.class === "auxiliary") continue;
+    // (P-760). Служебные запросы чата — так же.
+    if (e.class === "auxiliary" || (e.via && !isMain(e))) continue;
     if (e.error === "refused") refused++; // правила не пустили: не ошибка, свой счёт
     else if (e.error || e.status >= 400) errors++;
     else if (e.answered && !e.complete) cut++;
   }
-  const n = t.steps.length, word = n % 10 === 1 && n % 100 !== 11 ? "шаг" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? "шага" : "шагов";
-  const btn = el("button", { type: "button", class: "steps-btn", "aria-expanded": String(open), text: (open ? "▾ " : "▸ ") + (isStep(t.head) ? "ещё " : "") + n + " " + word + " агента" });
+  const n = t.steps.length;
+  // В чате (запрос пришёл через доверенную службу) шаги — не агент: это
+  // другие вопросы разговора, запросы с результатами инструментов и
+  // служебные запросы самого чата (P-783).
+  let label = (isStep(t.head) ? "ещё " : "") + n + " " + plural(n, "шаг", "шага", "шагов") + " агента";
+  if (t.head.via) {
+    const asked = t.steps.filter((e) => isMain(e) && personWrote(e)).length;
+    const service = t.steps.filter((e) => !isMain(e)).length;
+    const tools = n - asked - service;
+    const parts = [];
+    if (asked) parts.push("ещё " + asked + " " + plural(asked, "вопрос", "вопроса", "вопросов"));
+    if (tools) parts.push("шагов с инструментами: " + tools);
+    if (service) parts.push("служебных запросов чата: " + service);
+    label = parts.join(" · ");
+  }
+  const btn = el("button", { type: "button", class: "steps-btn", "aria-expanded": String(open), text: (open ? "▾ " : "▸ ") + label });
   btn.onclick = (ev) => {
     ev.stopPropagation();
     if (state.open.has(t.head.req)) state.open.delete(t.head.req); else state.open.add(t.head.req);
@@ -494,8 +537,15 @@ function stepsLine(t, open) {
   const cmds = shell.concat(rest);
   if (cmds.length) box.append(el("div", { class: "calls", title: cmds.join("\n"), text: "→ " + cmds.join("; ") }));
   const end = t.done !== t.head ? t.done.answer || "" : "";
-  if (end && !open) box.append(withHidden(el("div", { class: "steps-end" }, el("span", { class: "steps-label", text: "Итог: " })), end));
+  if (end && !open) box.append(withHidden(el("div", { class: "steps-end" }, el("span", { class: "steps-label", text: t.head.via ? "Последний ответ: " : "Итог: " })), end));
   return box;
+}
+
+// plural — слово при числе n: 1 вопрос, 2 вопроса, 5 вопросов.
+function plural(n, one, few, many) {
+  if (n % 10 === 1 && n % 100 !== 11) return one;
+  if (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14)) return few;
+  return many;
 }
 
 // fold — задачи на строках таблицы: шаги спрятаны или раскрыты, у головы —
@@ -553,7 +603,8 @@ function after() {
   who.textContent = "";
   if (state.user) who.append("Сотрудник: " + state.user + ".");
   if (state.route) {
-    const what = state.route === "cloud" ? "ушедшие в облако" : state.why ? "ушедшие к локальной модели, причина — " + kindLong(state.why) : "ушедшие к локальной модели";
+    const what = state.route === "cloud" ? "ушедшие в облако" : state.route === "refused" ? "не пропущенные правилами шлюза"
+      : state.why ? "ушедшие к локальной модели, причина — " + kindLong(state.why) : "ушедшие к локальной модели";
     const clear = el("button", { type: "button", class: "clear", text: "показать все" });
     clear.onclick = () => { state.route = ""; state.why = ""; refresh(true); };
     who.append("Только " + what + ".", clear);
@@ -576,6 +627,7 @@ function renderRoutes(r) {
   };
   bump("n-cloud", "r-cloud", r.cloud, prev ? prev.cloud : undefined);
   bump("n-local", "r-local", r.local, prev ? prev.local : undefined);
+  bump("n-refused", "r-refused", r.refused || 0, prev ? prev.refused || 0 : undefined);
   const all = r.cloud + r.local;
   // Ширина — свойством стиля (CSSOM): атрибут style запрещён CSP страницы.
   $("bar-cloud").style.width = all ? (100 * r.cloud / all).toFixed(1) + "%" : "0";
@@ -596,6 +648,7 @@ function renderRoutes(r) {
 function pressed() {
   $("r-cloud").setAttribute("aria-pressed", String(state.route === "cloud"));
   $("r-local").setAttribute("aria-pressed", String(state.route === "local" && !state.why));
+  $("r-refused").setAttribute("aria-pressed", String(state.route === "refused"));
   for (const b of $("why-chips").querySelectorAll("button")) b.setAttribute("aria-pressed", String(state.why === b.dataset.kind));
 }
 
@@ -745,6 +798,7 @@ async function showDetail(req) {
   kv("Куда ушёл", routeOf(d) === "refused" ? "никуда: не пропущен правилами шлюза"
     : (routeOf(d) === "local" ? "локальная модель " : routeOf(d) === "cloud" ? "облако " : "") + (d.upstream || ""));
   kv("Маршрут шлюза", d.gate_route);
+  kv("Через", d.via ? "чат: сотрудника назвала служба " + d.via : "");
   kv("Правила шлюза", d.policy ? (ruleText(d) || "ни одно правило не подошло") + " · версия " + d.policy.version.slice(0, 12) : "");
   kv("Модель", d.model); kv("Путь", (d.api || "") + " " + (d.path || "")); kv("Сеанс", d.session); kv("Класс", d.class);
   kv("Инструменты (просила модель)", (d.tool_uses || []).join(", ")); kv("Результатов инструментов", d.tool_results);
@@ -770,6 +824,7 @@ function gateNote(d) {
   if (route !== "local") return "";
   const parts = [];
   if (reasons(d).includes("route")) parts.push("к своей модели" + (ruleText(d) ? ", " + ruleText(d) : ""));
+  if (reasons(d).includes("task")) parts.push("служебный запрос чата: к своей модели, не в счёт");
   const f = finds(d);
   if (f.length) parts.push("нашёл: " + f.map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", "));
   if (reasons(d).some((k) => NOREAD.includes(k))) parts.push("не прочёл запрос");
@@ -818,6 +873,7 @@ function whyOf(d) {
   if (route !== "local") return null;
   const box = el("div", { class: "why-box local" });
   if (reasons(d).includes("route")) box.append(el("p", { text: "Маршрут ведёт к модели на своём сервере: запрос из офиса не выходил." + (ruleText(d) ? " Пропустили правила шлюза: " + ruleText(d) + "." : "") }));
+  if (reasons(d).includes("task")) box.append(el("p", { text: "Служебный запрос чата" + (d.class ? " (" + d.class + ")" : "") + ": заголовок разговора, метки или продолжения. Это не вопрос сотрудника: шлюз отправил его к локальной модели маршрута, а не в облако, и в счёт предела в сутки он не идёт." }));
   const f = finds(d);
   if (f.length) {
     box.append(el("p", { text: "Шлюз нашёл в запросе личное — поэтому запрос ушёл к локальной модели и в облако не попал:" }));
@@ -1197,6 +1253,7 @@ $("tab-actions").onclick = () => setTab("actions");
 $("a-more").onclick = () => moreActions();
 $("r-cloud").onclick = () => pickRoute("cloud");
 $("r-local").onclick = () => pickRoute("local");
+$("r-refused").onclick = () => pickRoute("refused");
 $("more").onclick = () => loadMore();
 $("close").onclick = () => { $("detail").hidden = true; };
 $("detail").onclick = (ev) => { if (ev.target === $("detail")) $("detail").hidden = true; };

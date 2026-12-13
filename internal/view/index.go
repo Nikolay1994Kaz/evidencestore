@@ -69,6 +69,7 @@ type Entry struct {
 	Messages    int       `json:"messages,omitempty"`
 	Unparsed    bool      `json:"unparsed,omitempty"`
 	Encoding    string    `json:"encoding,omitempty"`
+	Via         string    `json:"via,omitempty"` // доверенная служба (Open WebUI, п. 104), назвавшая сотрудника: запрос пришёл через чат
 	// Upstream — куда шлюз отправил запрос (хост); Local — запрос ушёл к
 	// локальной модели, и почему: виды находок через запятую или sticky
 	// (п. 60). Found — что нашлось и сколько раз, Sticky — не нашлось
@@ -79,6 +80,8 @@ type Entry struct {
 	//
 	// Маршрут шлюза, чья модель стоит на своём сервере (llmgate Route.Local,
 	// п. 106), — тоже local, с причиной route: запрос из офиса не выходил.
+	// Служебный запрос чата, который шлюз отправил к локальной модели
+	// маршрута (task в квитанции, п. 108), — local с причиной task.
 	// Наружу (API страницы) Route уходит как RouteOf: отказ правил —
 	// refused.
 	Route    string `json:"route,omitempty"`
@@ -196,6 +199,12 @@ type Policy struct {
 // сервере: он к локальной модели не уводился, он к ней шёл.
 const localRoute = "route"
 
+// localTask — причина в Local у служебного запроса чата (заголовок
+// разговора, метки, продолжения), который шлюз отправил к локальной модели
+// маршрута (п. 108): личного в нём не нашлось, и сеанс он к локальной модели
+// не привязывает.
+const localTask = "task"
+
 // refusedError — исход запроса, который правила шлюза не пустили (llmgate
 // refuseByRules).
 const refusedError = "refused"
@@ -215,12 +224,14 @@ type Cause struct {
 }
 
 // Routes — сколько запросов отбора ушло в облако и сколько к локальной
-// модели; Why — по каким причинам ушли к локальной (запрос с двумя видами
-// находок — в счёте обоих), чаще первыми.
+// модели, сколько не пропустили правила шлюза (п. 106: никуда не ушли);
+// Why — по каким причинам ушли к локальной (запрос с двумя видами находок —
+// в счёте обоих), чаще первыми.
 type Routes struct {
-	Cloud int    `json:"cloud"`
-	Local int    `json:"local"`
-	Why   []Find `json:"why"`
+	Cloud   int    `json:"cloud"`
+	Local   int    `json:"local"`
+	Refused int    `json:"refused"`
+	Why     []Find `json:"why"`
 }
 
 // UserStats — сотрудник за всё прочитанное.
@@ -510,9 +521,9 @@ type Query struct {
 	Text   string
 	Before string // req: запросы раньше этого (страницы)
 	Limit  int
-	// Route — local: ушедшие к локальной модели, cloud: в облако; "" — все.
-	// Why — ушедшие к локальной модели по этой причине (вид находки или
-	// sticky).
+	// Route — local: ушедшие к локальной модели, cloud: в облако, refused:
+	// не пропущенные правилами шлюза; "" — все. Why — ушедшие к локальной
+	// модели по этой причине (вид находки, sticky, route, task).
 	Route string
 	Why   string
 	// Only — чьи запросы видит тот, кто смотрит (шаг 2.3): nil — всех,
@@ -633,6 +644,8 @@ func (ix *Index) Routes(q Query) Routes {
 			}
 		case "cloud":
 			r.Cloud++
+		case "refused":
+			r.Refused++
 		}
 	}
 	r.Why = sortedFinds(why)
@@ -736,7 +749,7 @@ func (ix *Index) cause(e Entry) *Cause {
 		// Разговор — одного человека: запрос другого сотрудника с тем же
 		// номером сеанса (его даёт клиент) причиной не будет — его могут
 		// не показывать тому, кто смотрит (шаг 2.3).
-		if c.Session != e.Session || c.User != e.User || c.Req == e.Req || c.Time.After(e.Time) || c.Local == "" || c.Local == localRoute || c.Sticky {
+		if c.Session != e.Session || c.User != e.User || c.Req == e.Req || c.Time.After(e.Time) || c.Local == "" || c.Local == localRoute || c.Local == localTask || c.Sticky {
 			continue
 		}
 		return &Cause{Req: c.Req, Time: c.Time, Local: c.Local, Text: clip(c.Text, causeLen)}
@@ -777,6 +790,7 @@ type requestBody struct {
 	Model       string `json:"model"`
 	Session     string `json:"session"`
 	Class       string `json:"class"`
+	Via         string `json:"via"`
 	Prompt      string `json:"prompt"`
 	PromptCut   bool   `json:"prompt_cut"`
 	ToolResults *struct {
@@ -793,6 +807,7 @@ type requestBody struct {
 		Found  []Find `json:"found"`
 		Sticky bool   `json:"sticky"`
 	} `json:"private"`
+	Task   bool    `json:"task"`
 	Policy *Policy `json:"policy"`
 }
 
