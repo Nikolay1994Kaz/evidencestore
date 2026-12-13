@@ -22,6 +22,8 @@ What the code on master has and the binaries of v0.8.0 do not. It comes with the
 - **Tool calls with their arguments.** The command a model asked to run, the file it asked to read: in the response receipt, with what the private check finds replaced by its kind ([The receipts](../llm-gateway.md#the-receipts)).
 - **The private check finds less that is not private and more that is.** A time stamp or an order number is no longer a card number: a card number needs the first digits and the length of a payment system besides the Luhn check. A document marking is found as a word of its own, not inside «Политика конфиденциальности». A password on a YAML line without quotes (`password: …` in `compose.yaml`) is found. Of a connection string only the password is replaced in the receipt ([Private requests to a local model](../llm-gateway.md#private-requests-to-a-local-model)).
 
+- **Rules: who may use which route, and how many requests a day.** A rules file (`policy` in the settings) names groups of people and departments, and for each route who may use it, with a limit a day and private requests sent to the local model. A request no rule lets through, or one over its limit, gets `403` and is recorded with what the person tried to send; every receipt names the rule that decided and the version of the file. The file is taken without a restart, and a broken one leaves the previous version in use. `esgate policy show` prints the rules and `esgate policy can` what they let a person do. A route marked `local` is the office's own model ([Rules](../llm-gateway.md#rules)).
+
 ## The manager's page
 
 - **Personal tokens for managers, and departments.** A manager sees the requests of the employees whose department they are given; who looked at what goes to a view log.
@@ -29,6 +31,7 @@ What the code on master has and the binaries of v0.8.0 do not. It comes with the
 - **Search by commands.** With the list in memory, the search finds a request by what the model asked the tools to do: `git push`, a file name.
 - **What agents did in the databases**, a second tab: the actions of agents in PostgreSQL and 1C from the receipts of `esmcp` and `esundo`, with the limit that stopped an action and the undo that reverted it ([What agents did in the databases](../llm-gateway.md#what-agents-did-in-the-databases)).
 - **An error in words** («модель перегружена») with the API's own name for it in the card; an answer the gateway could not parse is marked as such and not shown as empty.
+- **The office's own model is «Локально», and a request the rules refused is «Отказ».** A route marked `local` is no longer shown as «Облако»; a refused request is counted neither as cloud nor as local, nor among the person's errors, its card names the rule or the limit, and the page's API gives its `route` as `refused`. The card of a request that went to the cloud says whether its route checked it for private data. The tables of the list in Postgres move to version 3 at the first start ([For a manager](../llm-gateway.md#for-a-manager)).
 
 ## The MCP server
 
