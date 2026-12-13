@@ -1,0 +1,228 @@
+{
+ "packages": [
+  "./internal/users/",
+  "./internal/policy/",
+  "./internal/llmgate/",
+  "./cmd/esgate/"
+ ],
+ "run": "^Test(NamedGroups|ValidGroupName|VouchedNamesPeopleOfTheDomain|DomainAndGroupsOnTheList|UsersAddDomainAndGroups|PolicyCanChatGroups|PolicyCanUnlistedNeedsTheService|CheckNamesDomainAndGroups|Groups|PeopleOfTheDomainRefused|DecideByServiceGroups|ParseErrors|Decide|Chat)",
+ "note": "Люди из чата и группы Open WebUI (DECISIONS п. 107, этап 3): раскодирование заголовков групп (users.NamedGroups) и что не принимается; люди без записи по domain службы (имя из почты, чужой домен, плохое и занятое имя); domain, groups и group_ids в списке; service_groups в правилах; группы в шлюзе только от службы, их заголовки дальше шлюза не идут, непринятые — строка журнала; почта человека без записи в квитанции; команды users add, policy can -group, -check.",
+ "mutations": [
+  {
+   "name": "N1 «%» перед байтом ASCII — кодирование",
+   "file": "internal/users/groups.go",
+   "old": "\t\tif !ok || hi < 8 {",
+   "new": "\t\tif !ok {"
+  },
+  {
+   "name": "N2 названий больше, чем номеров, — принято",
+   "file": "internal/users/groups.go",
+   "old": "\tif len(groups) != len(groupIDs) {",
+   "new": "\tif len(groups) < len(groupIDs) {"
+  },
+  {
+   "name": "N3 групп больше предела — принято",
+   "file": "internal/users/groups.go",
+   "old": "\tif len(groups) > MaxGroups {",
+   "new": "\tif len(groups) > MaxGroups+1 {"
+  },
+  {
+   "name": "N4 пустое название — принято",
+   "file": "internal/users/groups.go",
+   "old": "\t\tcase g == \"\":",
+   "new": "\t\tcase false:"
+  },
+  {
+   "name": "N5 управляющий знак в названии — принят",
+   "file": "internal/users/groups.go",
+   "old": "\t\tcase strings.ContainsFunc(g, unicode.IsControl):",
+   "new": "\t\tcase false:"
+  },
+  {
+   "name": "N6 номер группы не проверяется",
+   "file": "internal/users/groups.go",
+   "old": "\t\tcase !validGroupID(groupIDs[i]):",
+   "new": "\t\tcase false:"
+  },
+  {
+   "name": "N7 не UTF-8 после раскрытия — принято",
+   "file": "internal/users/groups.go",
+   "old": "\tif !utf8.Valid(b) {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "N8 длина заголовка номеров не проверяется",
+   "file": "internal/users/groups.go",
+   "old": "\tif len(names) > maxGroupsHeader || len(ids) > maxGroupsHeader {",
+   "new": "\tif len(names) > maxGroupsHeader {"
+  },
+  {
+   "name": "N9 «%» в названии группы правил — можно",
+   "file": "internal/users/groups.go",
+   "old": "r == ',' || r == '%'",
+   "new": "r == ','"
+  },
+  {
+   "name": "N10 пробел по краям названия группы правил — можно",
+   "file": "internal/users/groups.go",
+   "old": "s == \"\" || utf8.RuneCountInString(s) > 128 || strings.TrimSpace(s) != s ||",
+   "new": "s == \"\" || utf8.RuneCountInString(s) > 128 ||"
+  },
+  {
+   "name": "N11 байт раскрывается без младшей половины",
+   "file": "internal/users/groups.go",
+   "old": "\t\tb = append(b, hi<<4|lo)",
+   "new": "\t\tb = append(b, hi<<4|lo>>4)"
+  },
+  {
+   "name": "U1 люди без записи не пускаются и с domain",
+   "file": "internal/users/users.go",
+   "old": "\tcase !matched && svc.Domain != \"\":",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "U2 домен сверяется с регистром",
+   "file": "internal/users/users.go",
+   "old": "\tif !strings.EqualFold(domain, svc.Domain) {",
+   "new": "\tif domain != svc.Domain {"
+  },
+  {
+   "name": "U3 имя из почты — с регистром",
+   "file": "internal/users/users.go",
+   "old": "\tname := strings.ToLower(local)",
+   "new": "\tname := local"
+  },
+  {
+   "name": "U4 почта до @ не проверяется как имя",
+   "file": "internal/users/users.go",
+   "old": "\tif !ValidName(name) {\n\t\te.Kind = ErrBadName",
+   "new": "\tif false {\n\t\te.Kind = ErrBadName"
+  },
+  {
+   "name": "U5 занятое имя не проверяется",
+   "file": "internal/users/users.go",
+   "old": "\t\tif strings.EqualFold(c.Name, name) {\n\t\t\te.Kind, e.Taken = ErrNameTaken, c.Name",
+   "new": "\t\tif false {\n\t\t\te.Kind, e.Taken = ErrNameTaken, c.Name"
+  },
+  {
+   "name": "U6 человек без записи не помечен",
+   "file": "internal/users/users.go",
+   "old": "Allowed: true, Unlisted: true}, nil",
+   "new": "Allowed: true}, nil"
+  },
+  {
+   "name": "U7 domain не по форме — принят",
+   "file": "internal/users/users.go",
+   "old": "\t\t\tif p.Domain != \"\" && !ValidDomain(p.Domain) {",
+   "new": "\t\t\tif false {"
+  },
+  {
+   "name": "U8 domain у человека — можно",
+   "file": "internal/users/users.go",
+   "old": "\t\t\tif p.Domain != \"\" || p.Groups != \"\" || p.GroupIDs != \"\" {",
+   "new": "\t\t\tif p.Groups != \"\" || p.GroupIDs != \"\" {"
+  },
+  {
+   "name": "U9 groups без group_ids — можно",
+   "file": "internal/users/users.go",
+   "old": "\tif p.Groups == \"\" || p.GroupIDs == \"\" {\n\t\treturn []error{",
+   "new": "\tif false {\n\t\treturn []error{"
+  },
+  {
+   "name": "U10 groups и group_ids — один заголовок",
+   "file": "internal/users/users.go",
+   "old": "\tif strings.EqualFold(p.Groups, p.GroupIDs) || ",
+   "new": "\tif "
+  },
+  {
+   "name": "U11 Unlisted: служба без domain называет людей без записи",
+   "file": "internal/users/users.go",
+   "old": "\tcase svc.Domain == \"\":\n\t\te.Kind = ErrNotListed\n\t\treturn Entry{}, e\n\t}\n\treturn unlisted(",
+   "new": "\t}\n\treturn unlisted("
+  },
+  {
+   "name": "P1 группы службы не дают членства",
+   "file": "internal/policy/policy.go",
+   "old": "\t\tif g.named[n] {",
+   "new": "\t\tif g.named[n] && n == \"\" {"
+  },
+  {
+   "name": "P2 название группы службы не проверяется",
+   "file": "internal/policy/policy.go",
+   "old": "\t\tif !users.ValidGroupName(n) {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "P3 группа из одних групп службы — «никого нет»",
+   "file": "internal/policy/policy.go",
+   "old": " && len(g.ServiceGroups) == 0 {",
+   "new": " {"
+  },
+  {
+   "name": "L1 шлюз не читает группы",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tif svc.Groups != \"\" {\n\t\t\tgroups, ids, err := users.NamedGroups(",
+   "new": "\t\tif false {\n\t\t\tgroups, ids, err := users.NamedGroups("
+  },
+  {
+   "name": "L2 группы не доходят до правил",
+   "file": "internal/llmgate/rules.go",
+   "old": "Department: who.department, Groups: who.groups}",
+   "new": "Department: who.department}"
+  },
+  {
+   "name": "L3 почты человека без записи нет в квитанции",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tif p.Unlisted {\n\t\t\twho.email = p.Email",
+   "new": "\t\tif false {\n\t\t\twho.email = p.Email"
+  },
+  {
+   "name": "L4 свой заголовок групп службы уходит к модели",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\t\tout.Del(p.Groups)\n",
+   "new": ""
+  },
+  {
+   "name": "L5 непринятые группы — без строки журнала",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\tif err != nil {\n\t\t\t\tg.badGroups.warn(",
+   "new": "\t\t\tif false {\n\t\t\t\tg.badGroups.warn("
+  },
+  {
+   "name": "L6 групп нет в квитанции",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "Email: who.email, Groups: who.groups, GroupIDs: who.groupIDs,",
+   "new": "Email: who.email,"
+  },
+  {
+   "name": "K1 policy can не учитывает -group",
+   "file": "cmd/esgate/policy.go",
+   "old": "Department: p.Department, Groups: groups}, r.Path)",
+   "new": "Department: p.Department}, r.Path)"
+  },
+  {
+   "name": "K2 policy can: человека без записи пускает он сам, а не служба",
+   "file": "cmd/esgate/policy.go",
+   "old": "\tgate := p\n\tif via.Name != \"\" {\n\t\tgate = via\n\t}",
+   "new": "\tgate := p"
+  },
+  {
+   "name": "K3 users add теряет -domain",
+   "file": "cmd/esgate/users.go",
+   "old": "Domain: *domain, Groups: *groups, GroupIDs: *groupIDs,",
+   "new": "Domain: (*domain)[:0], Groups: *groups, GroupIDs: *groupIDs,"
+  },
+  {
+   "name": "K4 -check не называет domain службы",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\t\t\tif p.Domain != \"\" {\n\t\t\t\t\tline += ",
+   "new": "\t\t\t\tif false {\n\t\t\t\t\tline += "
+  },
+  {
+   "name": "K5 policy can -group принимает название с запятой",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\tif !users.ValidGroupName(g) {",
+   "new": "\t\tif false {"
+  }
+ ]
+}

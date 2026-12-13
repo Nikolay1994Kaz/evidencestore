@@ -158,3 +158,27 @@ DIR=$D ./ask.sh guest@other.org /local qwen3:4b-instruct "Привет"
 человека без групп даже из «Сотрудников»: облако ему закрыто правилами, не
 только скрыто в Open WebUI. Группы в квитанции — поля `groups` и
 `group_ids`, у людей без записи ещё `email`.
+
+## Облако для чата (этап 4)
+
+Тот же стенд `CHAT_GROUPS=1`: у `/cloud` есть `private`, поэтому служебные
+запросы Open WebUI (заголовок, метки, продолжения) шлюз отправляет к локальной
+модели — в `log/private.jsonl`, а не в `log/cloud.jsonl`, — и в счёт предела
+не берёт (DECISIONS п. 108, справка — «The cloud for the chat»). В квитанциях
+служебных — `task: true`. Это не проверено на живом Open WebUI: в этапе 4
+запросы чата слал скрипт (FINDINGS, «Повышение в облако через чат — 13.12»).
+
+```sh
+D=~/es-test-chat/groups
+# один вопрос к облачной модели — в облако только он, служебные — к своей модели
+node browser.mjs ask ~/es-test-chat/user-tkp.txt "План встречи" --model cloud-gpt --wait-tasks 20
+tail -n 3 $D/log/cloud.jsonl; tail -n 3 $D/log/private.jsonl
+grep '"task":true' $D/receipts/gate.jsonl | wc -l
+# счёт предела — по вопросам: count в квитанции вопроса растёт на 1, а не на 4
+grep -o '"count":[0-9]*' $D/receipts/gate.jsonl | tail -n 2
+# личное («Ромашка» — слово компании стенда) — ответ своей модели под именем
+# облачной (P-795): как это выглядит в окне чата
+node browser.mjs ask ~/es-test-chat/user-tkp.txt "Договор с Ромашка: срок?" --model cloud-gpt --wait-tasks 0
+# страница: «через чат», разговор одной строкой, «Отказано»
+node browser.mjs shot http://127.0.0.1:8097/ /tmp/page.png --token $D/tokens/director.txt
+```

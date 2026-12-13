@@ -56,6 +56,10 @@ type rulesBench struct {
 	priv, loc atomic.Int64
 	log       *logLines
 	upHeaders atomic.Pointer[http.Header] // заголовки последнего запроса, дошедшего до облака
+	// privHeaders — заголовки последнего запроса, дошедшего до локальной
+	// модели маршрута /cloud; privHost — её адрес (хост квитанции).
+	privHeaders atomic.Pointer[http.Header]
+	privHost    string
 }
 
 // sampleRules — правила из примера справки (docs/llm-gateway.md): pilots —
@@ -83,9 +87,13 @@ func newRulesBench(t *testing.T, rules string, opts ...func(*Config)) *rulesBenc
 func newRulesBenchWebUI(t *testing.T, rules, webuiExtra string, opts ...func(*Config)) *rulesBench {
 	t.Helper()
 	rb := &rulesBench{clock: &testClock{t: time.Date(2026, 12, 13, 10, 0, 0, 0, almaty)}}
-	answer := func(n *atomic.Int64) *httptest.Server {
+	answer := func(n *atomic.Int64, hdr *atomic.Pointer[http.Header]) *httptest.Server {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			io.Copy(io.Discard, r.Body)
+			if hdr != nil {
+				h := r.Header.Clone()
+				hdr.Store(&h)
+			}
 			n.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, chatAnswer)
@@ -93,8 +101,9 @@ func newRulesBenchWebUI(t *testing.T, rules, webuiExtra string, opts ...func(*Co
 		t.Cleanup(s.Close)
 		return s
 	}
-	priv, loc := answer(&rb.priv), answer(&rb.loc)
+	priv, loc := answer(&rb.priv, &rb.privHeaders), answer(&rb.loc, nil)
 	privURL, _ := url.Parse(priv.URL + "/v1")
+	rb.privHost = privURL.Host
 	locURL, _ := url.Parse(loc.URL + "/v1")
 
 	var tk rulesTokens

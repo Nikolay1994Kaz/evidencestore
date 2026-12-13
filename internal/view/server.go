@@ -291,8 +291,10 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) (q Query, ok bool
 			return q, false
 		}
 	}
-	if q.Route != "" && q.Route != "local" && q.Route != "cloud" {
-		s.fail(w, http.StatusBadRequest, "route: local or cloud")
+	// refused — не пропущенные правилами шлюза (п. 106): отбор «Отказано»
+	// страницы (п. 108).
+	if q.Route != "" && q.Route != "local" && q.Route != "cloud" && q.Route != "refused" {
+		s.fail(w, http.StatusBadRequest, "route: local, cloud or refused")
 		return q, false
 	}
 	if q.Why != "" && !reasonWord.MatchString(q.Why) {

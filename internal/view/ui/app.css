@@ -23,8 +23,9 @@ aside li:hover { background:var(--bg); }
 aside li.on { background:#e8eefc; }
 aside .name { font-weight:600; }
 aside .meta { color:var(--muted); font-size:12px; }
+td .via { color:var(--muted); font-size:12px; }
 .list { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; }
-.routes { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px; }
+.routes { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-bottom:12px; }
 .rcard { display:grid; grid-template-columns:1fr auto; align-items:baseline; gap:0 8px; text-align:left; padding:10px 12px; border-radius:8px; border:2px solid transparent; cursor:pointer; font:inherit; }
 .rcard .rlabel { font-size:13px; font-weight:600; }
 .rcard .rnum { font-size:26px; font-weight:600; grid-row:span 2; align-self:center; font-variant-numeric:tabular-nums; }
@@ -33,6 +34,8 @@ aside .meta { color:var(--muted); font-size:12px; }
 .rcard.local { background:var(--local-bg); color:var(--local-text); }
 .rcard.cloud[aria-pressed="true"] { border-color:var(--cloud); }
 .rcard.local[aria-pressed="true"] { border-color:var(--local); }
+.rcard.refused { background:var(--refused-bg); color:var(--refused-text); }
+.rcard.refused[aria-pressed="true"] { border-color:var(--refused); }
 .rcard.bump .rnum { animation:bump .6s ease-out; }
 @keyframes bump { 0% { transform:scale(1.35); } 100% { transform:scale(1); } }
 .rbar { grid-column:1 / -1; display:flex; height:8px; border-radius:4px; overflow:hidden; background:var(--line); }

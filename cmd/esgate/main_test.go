@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/policy"
 )
 
 func writeConfig(t *testing.T, body string) string {
@@ -179,6 +181,63 @@ func TestConfigExample(t *testing.T) {
 		c.UsersFile != usersFile || c.Service != defaultService || c.TokenHeader != defaultTokenHeader ||
 		c.RotateMB != 64 || len(c.CollectorSpools) != 1 {
 		t.Errorf("example: %+v", c)
+	}
+}
+
+// Пример чата (configs/esgate.chat.example.json и rules.chat.example.json,
+// DECISIONS п. 108): /local — своя модель, /cloud — облако, личное и
+// служебные запросы чата с него — к локальной модели. Правила примера
+// проходят проверку его маршрутами: группа «Сотрудники» из Open WebUI —
+// облако 50 вопросов в сутки на человека и своя модель без предела,
+// человек без группы — только своя модель.
+func TestConfigChatExample(t *testing.T) {
+	raw, err := os.ReadFile("../../configs/esgate.chat.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ключ локальной модели loadConfig читает сразу: файл примера — свой.
+	key := filepath.Join(t.TempDir(), "litellm.key")
+	if err := os.WriteFile(key, []byte("sk-local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	quoted, _ := json.Marshal(key)
+	c, err := loadConfig(writeConfig(t, strings.Replace(string(raw), `"/etc/esgate/litellm.key"`, string(quoted), 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := routesOf(c.routes); got != "/local openai http://127.0.0.1:4000/v1, /cloud openai https://api.openai.com/v1" {
+		t.Errorf("routes: %s", got)
+	}
+	if !c.routes[0].Local || c.routes[1].Local || c.routes[1].Private == nil || c.routes[1].Private.String() != "http://127.0.0.1:4000/v1" ||
+		c.private == nil || c.private.Key != "sk-local" || c.Policy == "" || c.UsersFile == "" {
+		t.Errorf("example: %+v %+v", c, c.private)
+	}
+	rulesRaw, err := os.ReadFile("../../configs/rules.chat.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := policy.Parse(rulesRaw, defaultService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := llmgate.RulesCheck(c.routes)(rs); err != nil {
+		t.Fatal(err)
+	}
+	staff := policy.Person{Name: "ivanov", Groups: []string{"Сотрудники"}}
+	guest := policy.Person{Name: "guest"}
+	for _, w := range []struct {
+		who          policy.Person
+		route        string
+		rule, perDay int
+	}{
+		{staff, "/cloud", 1, 50},
+		{staff, "/local", 2, 0},
+		{guest, "/cloud", 0, 0},
+		{guest, "/local", 2, 0},
+	} {
+		if d := rs.Decide(w.who, w.route); d.Rule != w.rule || d.PerDay != w.perDay {
+			t.Errorf("%s %v on %s: %+v, want rule %d, %d a day", w.who.Name, w.who.Groups, w.route, d, w.rule, w.perDay)
+		}
 	}
 }
 
