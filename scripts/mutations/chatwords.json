@@ -1,0 +1,449 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./internal/view/",
+  "./cmd/esgate/"
+ ],
+ "run": "^Test(Chat|CheckChat|ConfigChat|Plural|AddNoteJSON|NoteStream|NoteJSONBody|NotedOnlyFor|AnswerNote)",
+ "note": "Слова сотруднику из чата (DECISIONS п. 109): короткие отказы на языке настроек с контактом (P-785) — предел (совет спросить свою модель, если правила её открывают), нет правила, учётная запись, служба; пометка в конце ответа своей модели (P-795) — только вопрос из чата, который проверка личного увела к локальной модели, Chat Completions, целиком и потоком, квитанция — ответ модели и note. Настройки chat_language, chat_contact, chat_note и -check; карточка страницы. Для мутации страницы в Postgres нужен ESVIEW_TEST_DSN (тест в памяти её ловит и без него).",
+ "mutations": [
+  {
+   "name": "W1 короткие слова и человеку с личным токеном",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tif w == nil || who.via == \"\" {\n\t\treturn \"\"\n\t}\n\tif note.Refused",
+   "new": "\tif w == nil {\n\t\treturn \"\"\n\t}\n\tif note.Refused"
+  },
+  {
+   "name": "W2 предел и «нет правила» перепутаны",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tif note.Refused != refusedLimit {",
+   "new": "\tif note.Refused == refusedLimit {"
+  },
+  {
+   "name": "W3 предел своей модели — словами облака",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tcase t.route.Local:\n",
+   "new": "\tcase false:\n"
+  },
+  {
+   "name": "W4 совет спросить свою модель — всегда",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tcase g.localOpen(who):\n",
+   "new": "\tcase true:\n"
+  },
+  {
+   "name": "W5 совета спросить свою модель нет никогда",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tcase g.localOpen(who):\n",
+   "new": "\tcase false:\n"
+  },
+  {
+   "name": "W6 своей считается и облачная модель",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\t\tif r.Local && rs.Decide(",
+   "new": "\t\tif rs.Decide("
+  },
+  {
+   "name": "W7 своя модель — без групп человека",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "Department: who.department, Groups: who.groups}, r.Path)",
+   "new": "Department: who.department}, r.Path)"
+  },
+  {
+   "name": "W8 своя модель — без отдела человека",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "policy.Person{Name: who.name, Department: who.department, Groups",
+   "new": "policy.Person{Name: who.name, Groups"
+  },
+  {
+   "name": "W9 своя модель — без имени человека",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "policy.Person{Name: who.name, Department",
+   "new": "policy.Person{Department"
+  },
+  {
+   "name": "W10 отказ «человек не назван» — словами учётной записи",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "errors.Is(err, users.ErrNotFrom) || errors.Is(err, users.ErrNotNamed) ||",
+   "new": "errors.Is(err, users.ErrNotFrom) ||"
+  },
+  {
+   "name": "W11 отказ «токен не с адреса службы» — словами учётной записи",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "errors.Is(err, users.ErrNotFrom) || errors.Is(err, users.ErrNotNamed) ||",
+   "new": "errors.Is(err, users.ErrNotNamed) ||"
+  },
+  {
+   "name": "W12 отказ службе и отказ человеку перепутаны",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "ve.Person == \"\" && (errors.Is",
+   "new": "ve.Person != \"\" && (errors.Is"
+  },
+  {
+   "name": "W13 срок службы вышел — словами учётной записи",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "(errors.Is(err, users.ErrNoAccess) || errors.Is(err, users.ErrTermEnded))",
+   "new": "errors.Is(err, users.ErrNoAccess)"
+  },
+  {
+   "name": "W14 контакт без двоеточия",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\treturn \": \" + g.cfg.ChatContact",
+   "new": "\treturn \" \" + g.cfg.ChatContact"
+  },
+  {
+   "name": "W15 контакт пустой — всё равно двоеточие",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tif g.cfg.ChatContact == \"\" {\n\t\treturn \"\"",
+   "new": "\tif false {\n\t\treturn \"\""
+  },
+  {
+   "name": "W16 пустой язык — ошибка",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "language != \"\" && !ok {",
+   "new": "!ok {"
+  },
+  {
+   "name": "W17 язык не проверяется",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "language != \"\" && !ok {",
+   "new": "false && !ok {"
+  },
+  {
+   "name": "W18 контакт в 200 знаков — ошибка",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "utf8.RuneCountInString(contact) > maxChatContact:",
+   "new": "utf8.RuneCountInString(contact) >= maxChatContact:"
+  },
+  {
+   "name": "W19 перевод строки в контакте не ошибка",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tcase strings.ContainsFunc(contact, unicode.IsControl):",
+   "new": "\tcase strings.ContainsFunc(contact, unicode.IsControl) && false:"
+  },
+  {
+   "name": "W20 пробелы по краям контакта не ошибка",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tcase contact != strings.TrimSpace(contact):",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "W21 контакт без языка не ошибка",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tif contact != \"\" && language == \"\" {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "W22 контакт не в UTF-8 не ошибка",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tcase !utf8.ValidString(contact):",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "W23 New не проверяет язык и контакт",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif err := CheckChat(cfg.ChatLanguage, cfg.ChatContact); err != nil {",
+   "new": "\tif err := CheckChat(\"\", \"\"); err != nil {"
+  },
+  {
+   "name": "W24 короткие слова и без языка",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tg.chat = chatLanguages[cfg.ChatLanguage]",
+   "new": "\tg.chat = chatLanguages[\"en\"]"
+  },
+  {
+   "name": "W25 отказ правил — прежними словами",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tmsg := g.chatRefusalByRules(who, t, pol)",
+   "new": "\tmsg := \"\""
+  },
+  {
+   "name": "W26 отказ службы — прежними словами",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tmsg := g.chatRefusalOfService(err)",
+   "new": "\tmsg := \"\""
+  },
+  {
+   "name": "N1 пометка и без chat_note",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif cfg.ChatNote {\n",
+   "new": "\tif true {\n"
+  },
+  {
+   "name": "N2 пометка без языка не по-английски",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\tg.noteWords = chatLanguages[\"en\"]",
+   "new": "\t\t\tg.noteWords = g.chat"
+  },
+  {
+   "name": "N3 пометка и у служебного запроса",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "via != \"\" && !task && ex.private != nil && t.ep.kind == kindChat {",
+   "new": "via != \"\" && ex.private != nil && t.ep.kind == kindChat {"
+  },
+  {
+   "name": "N4 пометка и у запроса с личным токеном",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif g.noteWords != nil && via != \"\" && !task",
+   "new": "\tif g.noteWords != nil && !task"
+  },
+  {
+   "name": "N5 пометка и не у Chat Completions",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "ex.private != nil && t.ep.kind == kindChat {\n\t\tex.note",
+   "new": "ex.private != nil {\n\t\tex.note"
+  },
+  {
+   "name": "N6 пометка и у вопроса, ушедшего в облако",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "!task && ex.private != nil && t.ep.kind",
+   "new": "!task && t.ep.kind"
+  },
+  {
+   "name": "N7 тело с пометкой не подставляется",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif body := noted(resp, ex); body != nil {",
+   "new": "\tif body := noted(resp, ex); false {"
+  },
+  {
+   "name": "N8 Content-Length модели остаётся",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tresp.Body = body\n\t\tresp.Header.Del(\"Content-Length\")",
+   "new": "\t\tresp.Body = body"
+  },
+  {
+   "name": "N9 note в квитанции не пишется",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\trb.Note = ex.noted.Load()\n",
+   "new": ""
+  },
+  {
+   "name": "N10 пометка и у ответа с ошибкой",
+   "file": "internal/llmgate/note.go",
+   "old": " || resp.StatusCode != http.StatusOK ||",
+   "new": " ||"
+  },
+  {
+   "name": "N11 пометка и у сжатого ответа",
+   "file": "internal/llmgate/note.go",
+   "old": " || resp.Header.Get(\"Content-Encoding\") != \"\" {",
+   "new": " {"
+  },
+  {
+   "name": "N12 Content-Type без разбора",
+   "file": "internal/llmgate/note.go",
+   "old": "\tct, _, _ := mime.ParseMediaType(resp.Header.Get(\"Content-Type\"))",
+   "new": "\t_, _, _ = mime.ParseMediaType(\"\")\n\tct := resp.Header.Get(\"Content-Type\")"
+  },
+  {
+   "name": "N13 поток — и у запроса целиком",
+   "file": "internal/llmgate/note.go",
+   "old": "\tcase ex.stream && ct == \"text/event-stream\":",
+   "new": "\tcase ct == \"text/event-stream\":"
+  },
+  {
+   "name": "N14 целиком — и у запроса потоком",
+   "file": "internal/llmgate/note.go",
+   "old": "\tcase !ex.stream && ct == \"application/json\":",
+   "new": "\tcase ct == \"application/json\":"
+  },
+  {
+   "name": "N15 пометка и при вызове инструмента (целиком)",
+   "file": "internal/llmgate/note.go",
+   "old": " || finish == nil || toolFinish(*finish) {",
+   "new": " || finish == nil {"
+  },
+  {
+   "name": "N16 без причины остановки — тоже пометка (целиком)",
+   "file": "internal/llmgate/note.go",
+   "old": " || finish == nil || toolFinish(*finish) {",
+   "new": " || finish != nil && toolFinish(*finish) {"
+  },
+  {
+   "name": "N17 function_call — не вызов инструмента",
+   "file": "internal/llmgate/note.go",
+   "old": "reason == \"tool_calls\" || reason == \"function_call\"",
+   "new": "reason == \"tool_calls\""
+  },
+  {
+   "name": "N18 content null не пропускается",
+   "file": "internal/llmgate/note.go",
+   "old": "|| content == nil {\n\t\t\tcontinue",
+   "new": "{\n\t\t\tcontinue"
+  },
+  {
+   "name": "N19 пометка не встаёт в content",
+   "file": "internal/llmgate/note.go",
+   "old": "\t\tmsg[\"content\"] = text\n",
+   "new": "\t\t_ = text\n"
+  },
+  {
+   "name": "N20 <, >, & кодируются как \\u",
+   "file": "internal/llmgate/note.go",
+   "old": "\tenc.SetEscapeHTML(false)\n",
+   "new": ""
+  },
+  {
+   "name": "N21 ответ целиком — без предела",
+   "file": "internal/llmgate/note.go",
+   "old": "\tcase len(raw) > maxNoteJSON: // длинное",
+   "new": "\tcase false: // длинное"
+  },
+  {
+   "name": "N22 предел ответа целиком на байт меньше",
+   "file": "internal/llmgate/note.go",
+   "old": "\tcase len(raw) > maxNoteJSON: // длинное",
+   "new": "\tcase len(raw) >= maxNoteJSON: // длинное"
+  },
+  {
+   "name": "N23 длинный ответ — без остатка",
+   "file": "internal/llmgate/note.go",
+   "old": "\t\tb.out = io.MultiReader(bytes.NewReader(raw), b.rc)",
+   "new": "\t\tb.out = bytes.NewReader(raw)"
+  },
+  {
+   "name": "N24 оборванный ответ — без ошибки",
+   "file": "internal/llmgate/note.go",
+   "old": "\t\tb.out = io.MultiReader(bytes.NewReader(raw), errReader{err})",
+   "new": "\t\tb.out = bytes.NewReader(raw)"
+  },
+  {
+   "name": "N25 [DONE] не узнаётся",
+   "file": "internal/llmgate/note.go",
+   "old": "\tcase string(data) == \"[DONE]\":",
+   "new": "\tcase string(data) == \"DONE\":"
+  },
+  {
+   "name": "N26 пометка у каждого [DONE]",
+   "file": "internal/llmgate/note.go",
+   "old": "\t\tif !b.ended && b.finish != \"\"",
+   "new": "\t\tif b.finish != \"\""
+  },
+  {
+   "name": "N27 пометка и без причины остановки (поток)",
+   "file": "internal/llmgate/note.go",
+   "old": " && b.finish != \"\" && !toolFinish(b.finish) {",
+   "new": " && !toolFinish(b.finish) {"
+  },
+  {
+   "name": "N28 пометка и при вызове инструмента (поток)",
+   "file": "internal/llmgate/note.go",
+   "old": " && b.finish != \"\" && !toolFinish(b.finish) {",
+   "new": " && b.finish != \"\" {"
+  },
+  {
+   "name": "N29 noted не ставится (поток)",
+   "file": "internal/llmgate/note.go",
+   "old": "\t\t\tb.out = append(b.out, b.noteEvent()...)\n\t\t\tb.ex.noted.Store(true)",
+   "new": "\t\t\tb.out = append(b.out, b.noteEvent()...)"
+  },
+  {
+   "name": "N30 «data:» с пробелом не узнаётся",
+   "file": "internal/llmgate/note.go",
+   "old": "\tdata = bytes.TrimSpace(data) // и \\r\\n в конце",
+   "new": ""
+  },
+  {
+   "name": "N31 длинная строка не выключает пометку",
+   "file": "internal/llmgate/note.go",
+   "old": "\tcase !isData || b.gaveUp:",
+   "new": "\tcase !isData:"
+  },
+  {
+   "name": "N32 длинная строка целиком не выключает пометку",
+   "file": "internal/llmgate/note.go",
+   "old": "\t\tif len(b.line) > maxNoteLine { // пришла целиком, но длиннее: так же\n\t\t\tb.gaveUp = true\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "N33 строка без конца копится",
+   "file": "internal/llmgate/note.go",
+   "old": "\t\t\tif len(b.line) > maxNoteLine { // строку не держим: как есть",
+   "new": "\t\t\tif false { // строку не держим: как есть"
+  },
+  {
+   "name": "N34 хвост без \\n теряется",
+   "file": "internal/llmgate/note.go",
+   "old": "\t\t\tb.out = append(b.out, b.line...) // хвост без \\n — как есть\n",
+   "new": ""
+  },
+  {
+   "name": "N35 причина остановки не запоминается",
+   "file": "internal/llmgate/note.go",
+   "old": "\t\t\tb.finish = *ch.FinishReason",
+   "new": "\t\t\t_ = *ch.FinishReason"
+  },
+  {
+   "name": "N36 id куска пометки не как у модели",
+   "file": "internal/llmgate/note.go",
+   "old": "\tif b.id != \"\" {\n\t\tchunk[\"id\"] = b.id",
+   "new": "\tif false {\n\t\tchunk[\"id\"] = b.id"
+  },
+  {
+   "name": "N37 created куска пометки не как у модели",
+   "file": "internal/llmgate/note.go",
+   "old": "\t\tb.created = c.Created",
+   "new": "\t\t_ = c.Created"
+  },
+  {
+   "name": "N38 кусок пометки с причиной остановки",
+   "file": "internal/llmgate/note.go",
+   "old": "\"finish_reason\": nil}}",
+   "new": "\"finish_reason\": \"stop\"}}"
+  },
+  {
+   "name": "E1 loadConfig не проверяет язык и контакт",
+   "file": "cmd/esgate/main.go",
+   "old": "\tif err := llmgate.CheckChat(c.ChatLanguage, c.ChatContact); err != nil {",
+   "new": "\tif err := llmgate.CheckChat(\"\", \"\"); err != nil {"
+  },
+  {
+   "name": "E2 язык не доходит до шлюза",
+   "file": "cmd/esgate/main.go",
+   "old": "ChatLanguage: cfg.ChatLanguage, ChatContact",
+   "new": "ChatContact"
+  },
+  {
+   "name": "E3 chat_note не доходит до шлюза",
+   "file": "cmd/esgate/main.go",
+   "old": ", ChatNote: cfg.ChatNote,",
+   "new": ","
+  },
+  {
+   "name": "E4 -check не называет слова чата",
+   "file": "cmd/esgate/main.go",
+   "old": "\tlines = append(lines, chatText(cfg)...)\n",
+   "new": ""
+  },
+  {
+   "name": "E5 предупреждение и при маршруте с локальной моделью",
+   "file": "cmd/esgate/main.go",
+   "old": "\tif cfg.ChatNote && !privateUsed(cfg) {\n\t\tlog.Warn(chatNoteUnusedNote, \"config\", path)",
+   "new": "\tif cfg.ChatNote {\n\t\tlog.Warn(chatNoteUnusedNote, \"config\", path)"
+  },
+  {
+   "name": "E6 маршрут без локальной модели считается с ней",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tif r.Private != nil {\n\t\t\treturn true",
+   "new": "\t\tif r.Private == nil {\n\t\t\treturn true"
+  },
+  {
+   "name": "E7 -check: язык пометки пустой",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tif lang == \"\" {\n\t\t\tlang = \"en\"",
+   "new": "\t\tif false {\n\t\t\tlang = \"en\""
+  },
+  {
+   "name": "E8 -check: контакт без кавычек",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\t\tline += \", with the contact \" + strconv.Quote(cfg.ChatContact)",
+   "new": "\t\t\tline += \", with the contact \" + strings.Trim(strconv.Quote(cfg.ChatContact), `\"`)"
+  },
+  {
+   "name": "V1 страница не знает пометки",
+   "file": "internal/view/read.go",
+   "old": "b.Unparsed, b.Bytes, b.Note",
+   "new": "b.Unparsed, b.Bytes, false"
+  }
+ ]
+}

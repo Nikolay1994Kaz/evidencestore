@@ -805,6 +805,7 @@ async function showDetail(req) {
   kv("Сообщений в разговоре", d.messages); kv("Токенов вход / выход", d.tokens_in || d.tokens_out ? num(d.tokens_in) + " / " + num(d.tokens_out) : "");
   kv("Время ответа, мс", d.ms); kv("Статус", d.status); kv("Ошибка", errorOf(d).text && errorOf(d).text + " (" + errorOf(d).raw + ")"); kv("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");
   kv("Размер ответа, байт", d.answer_bytes ? num(d.answer_bytes) : ""); kv("Ответ не разобран шлюзом", d.answer_unparsed ? "да" : "");
+  kv("Пометка в ответе", d.answer_note ? "да: шлюз дописал сотруднику, что ответила своя модель; выше — ответ модели без пометки" : "");
   kv("Текст обрезан шлюзом", d.prompt_cut ? "да" : ""); kv("Номер запроса", d.req); kv("Примечание", d.note);
   if (!d.intact) kv("Проверка (как записана)", d.problem);
   body.append(el("h3", { text: "Подробности" }), dl);

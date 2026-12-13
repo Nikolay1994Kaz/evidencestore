@@ -69,6 +69,7 @@ import (
 	"net/http/httputil"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
@@ -173,6 +174,17 @@ type Config struct {
 	// Location — часы, по которым считаются сутки предела правил; nil —
 	// часы машины (time.Local).
 	Location *time.Location
+	// ChatLanguage — язык коротких слов сотруднику из чата (chatwords.go,
+	// п. 109): en, ru. Отказ человеку, которого назвала доверенная служба, —
+	// одна понятная фраза, подробности — в журнале и квитанции. "" — прежние
+	// подробные слова по-английски. ChatContact — к кому идти: «IT, вн. 204»
+	// встаёт после «обратитесь к администратору».
+	ChatLanguage, ChatContact string
+	// ChatNote — вопрос из чата, который шлюз увёл к локальной модели по
+	// личному или по сеансу, получает в конце ответа пометку «ответила наша
+	// модель» на языке ChatLanguage (нет — по-английски); квитанция ответа —
+	// ответ модели без неё и note (п. 109, P-795).
+	ChatNote bool
 }
 
 // Gateway — обработчик HTTP шлюза.
@@ -221,6 +233,10 @@ type Gateway struct {
 	// суток предела.
 	counts dayCounts
 	loc    *time.Location
+	// chat — слова отказа сотруднику из чата (ChatLanguage); nil — прежние.
+	// noteWords — слова пометки в ответе своей модели (ChatNote); nil —
+	// пометки нет.
+	chat, noteWords *chatWords
 	// Идущие запросы: остановка ждёт их квитанций ответа (Wait).
 	inflight sync.WaitGroup
 }
@@ -313,6 +329,9 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 			return nil, fmt.Errorf("llmgate: rules %s: %w", cfg.Rules.Path(), err)
 		}
 	}
+	if err := CheckChat(cfg.ChatLanguage, cfg.ChatContact); err != nil {
+		return nil, fmt.Errorf("llmgate: %w", err)
+	}
 	if cfg.Location == nil {
 		cfg.Location = time.Local
 	}
@@ -326,6 +345,13 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		cfg.Transport = NewTransport()
 	}
 	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}, perPerson: map[string]int{}, loc: cfg.Location}
+	g.chat = chatLanguages[cfg.ChatLanguage]
+	if cfg.ChatNote {
+		g.noteWords = g.chat
+		if g.noteWords == nil {
+			g.noteWords = chatLanguages["en"]
+		}
+	}
 	if cfg.MaxRequests > 0 {
 		g.slots = make(chan struct{}, cfg.MaxRequests)
 	}
@@ -502,6 +528,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ex.task = true
 		upstream = t.route.Private.Host
 	}
+	// Пометка «ответила наша модель» (ChatNote, п. 109, P-795): вопрос из чата
+	// (не служебный), который проверка личного увела к локальной модели, —
+	// сотрудник выбирал облако и должен знать, кто ответил. Только Chat
+	// Completions: так говорит Open WebUI.
+	if g.noteWords != nil && via != "" && !task && ex.private != nil && t.ep.kind == kindChat {
+		ex.note = g.noteOf(ex.private)
+	}
 	// Предел в сутки — у запроса, который уходит к модели маршрута: увела
 	// проверка личного или служебный запрос чата ушёл к локальной — в счёт не
 	// идёт.
@@ -535,7 +568,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ex.model = parsed.Model
 	if pol != nil && pol.Refused != "" {
-		g.refuseByRules(w, ex, rb, who, pol)
+		g.refuseByRules(w, ex, rb, who, pol, &t)
 		return
 	}
 
@@ -603,7 +636,10 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request, t target) {
 // решением правил и текстом — что человек пытался отправить), квитанция
 // ответа с исходом refused и отказ клиенту. Квитанция не легла — отказ всё
 // равно: запрос никуда не уходит.
-func (g *Gateway) refuseByRules(w http.ResponseWriter, ex *exchange, rb requestBody, who person, pol *PolicyNote) {
+//
+// Сотрудник из чата при языке слов (ChatLanguage) получает короткую фразу
+// (chatRefusalByRules); подробности — в журнале и квитанции.
+func (g *Gateway) refuseByRules(w http.ResponseWriter, ex *exchange, rb requestBody, who person, pol *PolicyNote, t *target) {
 	why := whyRule
 	if pol.Refused == refusedLimit {
 		why = whyLimit
@@ -619,7 +655,11 @@ func (g *Gateway) refuseByRules(w http.ResponseWriter, ex *exchange, rb requestB
 	}
 	g.log.Warn("a request is refused by the rules", "user", who.name, "via", who.via, "groups", who.groups, "route", ex.route, "why", pol.Refused,
 		"rule", pol.Rule, "limit", pol.Limit, "version", pol.Version[:12], "req", ex.req)
-	refuse(w, http.StatusForbidden, "permission_error", refusalText(who, ex.route, pol, g.dayOf(ex.start)))
+	msg := g.chatRefusalByRules(who, t, pol)
+	if msg == "" {
+		msg = refusalText(who, ex.route, pol, g.dayOf(ex.start))
+	}
+	refuse(w, http.StatusForbidden, "permission_error", msg)
 }
 
 // sender — имя отправителя. Со списком сотрудников — по личному токену,
@@ -716,7 +756,13 @@ func (g *Gateway) vouched(w http.ResponseWriter, r *http.Request, token string, 
 	} else {
 		g.log.Warn("a request a service vouched for is refused", "service", svc.Name, "named", named, "user", whom, "why", err.Error(), "remote", r.RemoteAddr, "path", r.URL.Path)
 	}
-	refuse(w, http.StatusForbidden, "permission_error", err.Error()+": ask your administrator")
+	// Человеку в чате — короткая фраза (ChatLanguage), подробности — в
+	// журнале строкой выше.
+	msg := g.chatRefusalOfService(err)
+	if msg == "" {
+		msg = err.Error() + ": ask your administrator"
+	}
+	refuse(w, http.StatusForbidden, "permission_error", msg)
 	return person{}, false
 }
 
@@ -827,6 +873,13 @@ func (g *Gateway) observe(resp *http.Response) error {
 	}
 	ex.watch = newWatcher(ex.kind, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding"), ex.stream, maxText)
 	resp.Body = &watched{rc: resp.Body, ex: ex}
+	// Пометка в конце ответа (note.go): тело клиенту меняется, Content-Length
+	// — уже не тот. Квитанцию пишет watched — по телу модели, без пометки.
+	if body := noted(resp, ex); body != nil {
+		resp.Body = body
+		resp.Header.Del("Content-Length")
+		resp.ContentLength = -1
+	}
 	return nil
 }
 
@@ -984,6 +1037,11 @@ type exchange struct {
 	// task — служебный запрос чата ушёл к локальной модели маршрута
 	// (DECISIONS п. 108): личного в нём не нашлось, заменять в ответе нечего.
 	task bool
+	// note — пометка «ответила наша модель» для конца ответа (ChatNote, п. 109):
+	// вопрос из чата, уведённый к локальной модели; "" — пометки нет. noted —
+	// пометка ушла клиенту (note.go): так говорит квитанция ответа.
+	note  string
+	noted atomic.Bool
 	// echo — значения, найденные в запросе, ушедшем к локальной модели: их
 	// повтор заменяется в тексте ответа и в аргументах вызовов (P-704).
 	echo *echo
@@ -1023,6 +1081,7 @@ func (ex *exchange) finish() {
 			rb.SHA256 = hex.EncodeToString(w.sum.Sum(nil))
 			rb.Complete = w.complete
 			rb.Unparsed = w.unparsed
+			rb.Note = ex.noted.Load()
 			if rb.Error == "" {
 				rb.Error = w.errType
 			}
@@ -1152,6 +1211,10 @@ type responseBody struct {
 	Millis    int64         `json:"ms"`
 	Complete  bool          `json:"complete"`           // ответ дошёл до конца
 	Unparsed  bool          `json:"unparsed,omitempty"` // ответ не разобран: в квитанции только размер и хэш
+	// Note — шлюз дописал в конец ответа клиенту пометку «ответила наша
+	// модель» (ChatNote, п. 109). Answer, Bytes и SHA256 — ответа модели, без
+	// неё.
+	Note bool `json:"note,omitempty"`
 }
 
 type sizeCount struct {

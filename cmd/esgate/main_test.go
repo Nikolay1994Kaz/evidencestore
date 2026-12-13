@@ -209,8 +209,12 @@ func TestConfigChatExample(t *testing.T) {
 		t.Errorf("routes: %s", got)
 	}
 	if !c.routes[0].Local || c.routes[1].Local || c.routes[1].Private == nil || c.routes[1].Private.String() != "http://127.0.0.1:4000/v1" ||
-		c.private == nil || c.private.Key != "sk-local" || c.Policy == "" || c.UsersFile == "" {
+		c.private == nil || c.private.Key != "sk-local" || c.Policy == "" || c.UsersFile == "" ||
+		c.ChatLanguage != "ru" || c.ChatContact != "IT, ext. 204" || !c.ChatNote {
 		t.Errorf("example: %+v %+v", c, c.private)
+	}
+	if g := gateConfig(c, nil, nil, nil); g.ChatLanguage != "ru" || g.ChatContact != "IT, ext. 204" || !g.ChatNote {
+		t.Errorf("the chat's words do not reach the gateway: %+v", g)
 	}
 	rulesRaw, err := os.ReadFile("../../configs/rules.chat.example.json")
 	if err != nil {

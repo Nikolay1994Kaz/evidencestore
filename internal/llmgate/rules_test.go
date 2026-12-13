@@ -1,6 +1,7 @@
 package llmgate
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -87,14 +88,21 @@ func newRulesBench(t *testing.T, rules string, opts ...func(*Config)) *rulesBenc
 func newRulesBenchWebUI(t *testing.T, rules, webuiExtra string, opts ...func(*Config)) *rulesBench {
 	t.Helper()
 	rb := &rulesBench{clock: &testClock{t: time.Date(2026, 12, 13, 10, 0, 0, 0, almaty)}}
+	// Модели стенда отвечают целиком, а на "stream":true — потоком
+	// (chatAnswerStream).
 	answer := func(n *atomic.Int64, hdr *atomic.Pointer[http.Header]) *httptest.Server {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			io.Copy(io.Discard, r.Body)
+			body, _ := io.ReadAll(r.Body)
 			if hdr != nil {
 				h := r.Header.Clone()
 				hdr.Store(&h)
 			}
 			n.Add(1)
+			if bytes.Contains(body, []byte(`"stream":true`)) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, chatAnswerStream)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, chatAnswer)
 		}))

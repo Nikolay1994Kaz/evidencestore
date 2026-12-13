@@ -38,6 +38,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -81,6 +82,16 @@ type Config struct {
 	// перечитывается без перезапуска; битый — в работе остаётся прежняя
 	// версия. Пусто — правил нет.
 	Policy string `json:"policy"`
+	// ChatLanguage — язык коротких слов сотруднику из чата (Open WebUI): en,
+	// ru (llmgate, п. 109). Отказ — одна понятная фраза, подробности — в
+	// журнале и квитанции. Пусто — прежние подробные слова по-английски.
+	// ChatContact — к кому идти: встаёт после «обратитесь к администратору».
+	ChatLanguage string `json:"chat_language"`
+	ChatContact  string `json:"chat_contact"`
+	// ChatNote — вопрос из чата, который шлюз увёл к локальной модели по
+	// личному, получает в конце ответа пометку «ответила наша модель»
+	// (P-795); квитанция ответа — ответ модели без неё и note.
+	ChatNote bool `json:"chat_note"`
 	// TokenHeader — заголовок с личным токеном; по умолчанию x-es-token.
 	// Шлюз снимает его до пересылки, со списком и без.
 	TokenHeader string `json:"token_header"`
@@ -234,6 +245,9 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if c.UsersFile == "" && c.Listen != "" && !loopbackAddr(c.Listen) {
 		errs = append(errs, fmt.Errorf("listen %q without users_file: the sender's name would be the client's word, from the %s header, so anyone on the network could sign as anyone; the gateway takes names from the header on a loopback address only, for a trial", c.Listen, c.UserHeader))
+	}
+	if err := llmgate.CheckChat(c.ChatLanguage, c.ChatContact); err != nil {
+		errs = append(errs, err)
 	}
 	if c.Receipts == "" {
 		errs = append(errs, errors.New("receipts: name the receipts file"))
@@ -514,6 +528,9 @@ func main() {
 	if privateUnused(cfg) {
 		log.Warn(privateUnusedNote, "config", *path)
 	}
+	if cfg.ChatNote && !privateUsed(cfg) {
+		log.Warn(chatNoteUnusedNote, "config", *path)
+	}
 	if len(cfg.CollectorSpools) == 0 {
 		log.Warn("collector_spools names no collector: the gateway rotates its receipts file and keeps the rotated files until they are deleted by hand", "rotate_mb", cfg.RotateMB)
 	}
@@ -556,6 +573,38 @@ func privateUnused(cfg *Config) bool {
 }
 
 const privateUnusedNote = `the settings have a "private" section, but no route names a local model ("private" of a route): requests are not checked, and every one goes to the model API of its route`
+
+const chatNoteUnusedNote = `chat_note is on, but no route sends a private request to a local model ("private" of a route): no answer gets the note`
+
+// privateUsed — хоть один маршрут уводит личное к локальной модели.
+func privateUsed(cfg *Config) bool {
+	for _, r := range cfg.routes {
+		if r.Private != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// chatText — строки -check о словах сотруднику из чата (п. 109).
+func chatText(cfg *Config) []string {
+	var lines []string
+	if cfg.ChatLanguage != "" {
+		line := "the chat's people get short refusals in " + cfg.ChatLanguage
+		if cfg.ChatContact != "" {
+			line += ", with the contact " + strconv.Quote(cfg.ChatContact)
+		}
+		lines = append(lines, line)
+	}
+	if cfg.ChatNote {
+		lang := cfg.ChatLanguage
+		if lang == "" {
+			lang = "en"
+		}
+		lines = append(lines, "a question of the chat the local model answered instead of the cloud ends with a note, in "+lang)
+	}
+	return lines
+}
 
 // fromText — адреса службы (from) строкой: «10.0.0.5, 10.0.1.0/24».
 func fromText(from []netip.Prefix) string {
@@ -656,6 +705,10 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 	if rules != nil {
 		lines = append(lines, rulesText(rules.Rules(), rules.Path())...)
 	}
+	lines = append(lines, chatText(cfg)...)
+	if cfg.ChatNote && !privateUsed(cfg) {
+		log.Warn(chatNoteUnusedNote, "config", path)
+	}
 	if privateUnused(cfg) {
 		log.Warn(privateUnusedNote, "config", path)
 	}
@@ -678,6 +731,7 @@ func gateConfig(cfg *Config, people *users.List, rules *policy.File, key ed25519
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
 		MaxText: cfg.MaxText, Private: cfg.private,
 		RotateBytes: int64(cfg.RotateMB) << 20, Collectors: cfg.CollectorSpools, MaxRequests: cfg.MaxRequests, MaxPerPerson: cfg.MaxRequestsPerPerson,
+		ChatLanguage: cfg.ChatLanguage, ChatContact: cfg.ChatContact, ChatNote: cfg.ChatNote,
 	}
 }
 

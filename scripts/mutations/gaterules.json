@@ -9,8 +9,8 @@
   {
    "name": "G1 отказ правил не применяется",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tif pol != nil && pol.Refused != \"\" {\n\t\tg.refuseByRules(w, ex, rb, who, pol)",
-   "new": "\tif false {\n\t\tg.refuseByRules(w, ex, rb, who, pol)"
+   "old": "\tif pol != nil && pol.Refused != \"\" {\n\t\tg.refuseByRules(w, ex, rb, who, pol, &t)",
+   "new": "\tif false {\n\t\tg.refuseByRules(w, ex, rb, who, pol, &t)"
   },
   {
    "name": "G2 предел не считается",
