@@ -488,10 +488,25 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			parsed.Text, parsed.TextCut = g.privacy.sc.redactClip(text, parsed.TextCut, g.cfg.MaxText, ex.echo)
 		}
 	}
+	// Служебный запрос чата (DECISIONS п. 108) — заголовок разговора, метки,
+	// продолжения: Open WebUI называет его класс в X-OpenWebUI-Task. Это не
+	// вопрос человека: на маршруте с локальной моделью он уходит к ней, тело —
+	// как есть, и в счёт предела не идёт — ни там, ни на маршруте к своей
+	// модели. Только у запроса доверенной службы: с личным токеном заголовок —
+	// слово клиента. Маршрут без локальной модели шлёт его в облако, и там он
+	// в счёте, как всякий запрос туда: иначе предел не держал бы того, что
+	// ушло в облако, а текст вопроса, не пропущенного пределом, уходил бы туда
+	// в запросе заголовка (Open WebUI шлёт его вместе с вопросом, P-789).
+	task := via != "" && chatTask(r.Header) != ""
+	if allowed && task && ex.private == nil && t.route.Private != nil {
+		ex.task = true
+		upstream = t.route.Private.Host
+	}
 	// Предел в сутки — у запроса, который уходит к модели маршрута: увела
-	// проверка личного к локальной — в счёт не идёт.
+	// проверка личного или служебный запрос чата ушёл к локальной — в счёт не
+	// идёт.
 	day := ""
-	if allowed && d.PerDay > 0 && ex.private == nil {
+	if allowed && d.PerDay > 0 && ex.private == nil && !ex.task && !(task && t.route.Local) {
 		if n, ok := g.counts.take(g.dayOf(ex.start), user, t.route.Path, d.PerDay); ok {
 			pol.Count, day = n, g.dayOf(ex.start)
 		} else {
@@ -513,6 +528,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Bytes:    int64(len(body)), SHA256: hex.EncodeToString(sum[:]),
 		Unparsed: !parsed.OK,
 		Private:  ex.private,
+		Task:     ex.task,
 	}
 	if parsed.ToolResults > 0 {
 		rb.ToolResults = &sizeCount{N: parsed.ToolResults, Bytes: parsed.ToolResultBytes}
@@ -548,7 +564,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	to := "cloud"
-	if ex.private != nil || t.route.Local {
+	if ex.private != nil || ex.task || t.route.Local {
 		to = "local"
 	}
 	g.stats.forward(t.route.Path, to)
@@ -751,9 +767,10 @@ func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
 	pr.Out.Header.Del(g.cfg.TokenHeader)
 	pr.Out.Header.Del("Accept-Encoding")
 	g.dropVouching(pr.In.Header, pr.Out.Header)
-	if ex, _ := pr.In.Context().Value(exchangeKey{}).(*exchange); ex != nil && ex.private != nil {
+	if ex, _ := pr.In.Context().Value(exchangeKey{}).(*exchange); ex != nil && (ex.private != nil || ex.task) {
 		// К локальной модели — без учётных данных клиента (подписка,
 		// ключ облака, номер рабочего пространства): ей они ни к чему.
+		// Служебный запрос чата (п. 108) — так же, как запрос с личным.
 		pr.SetURL(t.route.Private)
 		for _, h := range privateDropHeaders {
 			pr.Out.Header.Del(h)
@@ -964,6 +981,9 @@ type exchange struct {
 	stream bool
 	// private — запрос ушёл к локальной модели, и почему; nil — в облако.
 	private *PrivateNote
+	// task — служебный запрос чата ушёл к локальной модели маршрута
+	// (DECISIONS п. 108): личного в нём не нашлось, заменять в ответе нечего.
+	task bool
 	// echo — значения, найденные в запросе, ушедшем к локальной модели: их
 	// повтор заменяется в тексте ответа и в аргументах вызовов (P-704).
 	echo *echo
@@ -1009,7 +1029,7 @@ func (ex *exchange) finish() {
 		}
 		g.outcome(ex, now, rb)
 		g.log.Info("request", "user", ex.user, "route", ex.route, "path", ex.path, "model", ex.model, "status", ex.status,
-			"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(),
+			"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(), "task", ex.task,
 			"content_type", ex.contentType, "content_encoding", ex.contentEncoding, "req", ex.req)
 	})
 }
@@ -1104,9 +1124,15 @@ type requestBody struct {
 	Bytes       int64       `json:"bytes"`
 	// Private — запрос ушёл к локальной модели: что нашлось (вид и число, не
 	// значение) или что его сеанс уже уходил туда.
-	Private  *PrivateNote `json:"private,omitempty"`
-	SHA256   string       `json:"sha256"`
-	Unparsed bool         `json:"unparsed,omitempty"` // тело не разобрано: ушло как есть, в квитанции только размер и хэш
+	Private *PrivateNote `json:"private,omitempty"`
+	// Task — служебный запрос чата (класс из X-OpenWebUI-Task у запроса
+	// доверенной службы: заголовок разговора, метки, продолжения) ушёл к
+	// локальной модели маршрута, а не к его модели, и в счёт предела не шёл
+	// (DECISIONS п. 108). Нет — не служебный, или у маршрута локальной
+	// модели нет (служебный на маршруте local к ней и шёл).
+	Task     bool   `json:"task,omitempty"`
+	SHA256   string `json:"sha256"`
+	Unparsed bool   `json:"unparsed,omitempty"` // тело не разобрано: ушло как есть, в квитанции только размер и хэш
 }
 
 // responseBody — тело квитанции ответа.
@@ -1187,6 +1213,17 @@ func sessionOf(h http.Header) string {
 func classOf(h http.Header) string {
 	if c := token(h.Get(headerClass)); c != "" {
 		return c
+	}
+	return token(h.Get(headerWebUITask))
+}
+
+// chatTask — служебный запрос Open WebUI (title_generation, tags_generation,
+// follow_up_generation…) из X-OpenWebUI-Task, когда класс запроса — его
+// (classOf): "" — запрос не служебный. Чей это запрос (доверенной службы или
+// нет), решает тот, кто зовёт.
+func chatTask(h http.Header) string {
+	if token(h.Get(headerClass)) != "" {
+		return ""
 	}
 	return token(h.Get(headerWebUITask))
 }
