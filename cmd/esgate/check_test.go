@@ -149,7 +149,7 @@ func TestCheckWarnsOfAnUnusedPrivateSection(t *testing.T) {
 }
 
 // -check называет доверенные службы списка, которых пускает шлюз (DECISIONS
-// п. 103): в каком заголовке служба называет человека и с каких адресов.
+// п. 105): в каком заголовке служба называет человека и с каких адресов.
 // Службу, которой в шлюз нельзя, не называет.
 func TestCheckNamesTheServicesThatVouch(t *testing.T) {
 	dir, path := checkBench(t, nil)

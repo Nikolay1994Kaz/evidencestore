@@ -286,7 +286,7 @@ func TestUsersCommandErrors(t *testing.T) {
 	}
 }
 
-// ⭐ Доверенная служба (DECISIONS п. 102): add -vouches заводит службу — её
+// ⭐ Доверенная служба (DECISIONS п. 104): add -vouches заводит службу — её
 // токен в stdout, в stderr — что он в настройки службы, а не человеку;
 // человек — с -email; list показывает email и заголовок; служба называет
 // человека по email; renew сохраняет заголовок. Служба с отделом или email,

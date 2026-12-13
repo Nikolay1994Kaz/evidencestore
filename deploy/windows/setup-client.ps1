@@ -26,11 +26,25 @@
   stays as config.toml.bak), and the token in the machine's environment
   variable ES_TOKEN, which a new Codex reads at its start.
 
+  -Mcp: the MCP servers of the office server (install-mcp.ps1) for this
+  employee's agents, each as name:port, such as pg-shop:8444,1c-trade:8445;
+  they are at the gateway's name, over TLS. Claude Code gets them in the same
+  managed settings file (managedMcpServers, Claude Code 2.1.259 or later:
+  next to the servers the person adds, with the token in the Authorization
+  header), Codex as [mcp_servers.<name>] tables that take the token from
+  ES_TOKEN. Named again, the list replaces the previous one; a run without
+  -Mcp takes the servers out of Claude Code's file and leaves Codex's tables
+  alone. A server installed with -Loopback is not for this parameter: Claude
+  Code takes only https addresses here, so add it by hand (claude mcp add).
+
   The token is the machine's: whoever works on it sends as that person.
   -Remove takes all of it away.
 
 .EXAMPLE
   .\setup-client.ps1 -Gateway https://gate.office.example:8443 -Token estk_... -CaCert office-ca.crt
+
+.EXAMPLE
+  .\setup-client.ps1 -Gateway https://gate.office.example:8443 -Token estk_... -CaCert office-ca.crt -Mcp pg-shop:8444,1c-trade:8445
 
 .EXAMPLE
   .\setup-client.ps1 -Remove
@@ -45,6 +59,8 @@ param(
     # The employee's personal token (esgate users add prints it).
     [string] $Token = "",
     [string] $CaCert = "",
+    # The MCP servers of the office server for the agents: name:port of each.
+    [string[]] $Mcp = @(),
     # The Windows profile whose Codex gets the provider.
     [string] $UserHome = $env:USERPROFILE,
     # /chatgpt for a ChatGPT sign-in in Codex, /openai for an API key.
@@ -95,6 +111,31 @@ function WithoutOurs([string[]] $lines, [bool] $any) {
     return ,$out.ToArray()
 }
 
+# WithoutMcp — строки config.toml без таблиц [mcp_servers.<имя>], которые
+# берут токен из ES_TOKEN: их пишет этот скрипт (и так же советует писать
+# справка). Серверы человека с другим входом остаются.
+function WithoutMcp([string[]] $lines) {
+    $out = New-Object Collections.Generic.List[string]
+    $block = New-Object Collections.Generic.List[string]
+    $inMcp = $false
+    $ours = $false
+    # Последняя строка — заглушка-таблица: она закрывает предыдущую и сама в
+    # вывод не идёт.
+    foreach ($l in (@($lines) + "[end]")) {
+        if ($l -match '^\s*\[\[?\s*([^\[\]]+?)\s*\]\]?\s*(#.*)?$') {
+            $name = ($matches[1] -replace '[\s"'']', '')
+            if (-not ($inMcp -and $ours)) { $out.AddRange($block) }
+            $block.Clear()
+            $inMcp = $name -match '^mcp_servers\.[^.]+$'
+            $ours = $false
+        } elseif ($inMcp -and $l -match '^\s*bearer_token_env_var\s*=\s*["'']ES_TOKEN["'']\s*(#.*)?$') {
+            $ours = $true
+        }
+        $block.Add($l)
+    }
+    return ,$out.ToArray()
+}
+
 # Lines — текст из строк: без пустых строк в конце, с переводом строки.
 function Lines([string[]] $lines) {
     $n = $lines.Count
@@ -123,10 +164,12 @@ if ($Remove) {
     }
     if (Test-Path $codexFile) {
         $lines = @([IO.File]::ReadAllLines($codexFile, [Text.Encoding]::UTF8))
-        $left = WithoutOurs $lines $false
+        # Серверы MCP с токеном из ES_TOKEN уходят с ним: без переменной
+        # они не соединятся.
+        $left = WithoutMcp (WithoutOurs $lines $false)
         if ($left.Count -ne $lines.Count) {
             WriteText $codexFile (Lines $left)
-            Say "removed the provider $provider from $codexFile"
+            Say "removed the provider $provider and the MCP servers of ES_TOKEN from $codexFile"
         }
     }
     # Только корни, которые положил этот скрипт: у них его имя.
@@ -148,6 +191,16 @@ $base = $u.GetLeftPart([UriPartial]::Authority)
 # Токен идёт в заголовок: ничего, кроме знаков токена (перевод строки добавил
 # бы заголовок).
 if ($Token -cnotmatch '^estk_[A-Za-z0-9_-]{43}$') { throw "-Token: the person's token, estk_ and 43 letters, digits, '-' and '_' (esgate users add prints it)" }
+
+# Серверы MCP: имя:порт; адрес — имя шлюза. Запуск через -File передаёт
+# список одной строкой с запятыми.
+$servers = [ordered]@{}
+foreach ($m in @($Mcp | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+    if ($m -cnotmatch '^([a-z0-9][a-z0-9_-]{0,47}):(\d{1,5})$' -or [int] $matches[2] -lt 1 -or [int] $matches[2] -gt 65535) {
+        throw "-Mcp ${m}: the server's name and port, as install-mcp.ps1 installed it, such as pg-shop:8444"
+    }
+    $servers[$matches[1]] = "https://$($u.Host):$($matches[2])/mcp"
+}
 
 if ($CaCert) {
     if (-not (Test-Path $CaCert -PathType Leaf)) { throw "no file $CaCert" }
@@ -176,8 +229,19 @@ if (-not $NoClaudeCode) {
             CLAUDE_CODE_GATEWAY_HINT_HEADERS = "1"
         }
     }
-    WriteText $ccFile (($settings | ConvertTo-Json -Depth 4) + "`n")
+    if ($servers.Count -gt 0) {
+        # Серверы организации рядом с теми, что человек добавил сам
+        # (managedMcpServers, Claude Code 2.1.259 и новее): только https, и
+        # значения — как есть, без переменных окружения.
+        $managed = [ordered]@{}
+        foreach ($n in $servers.Keys) {
+            $managed[$n] = [ordered]@{ type = "http"; url = $servers[$n]; headers = [ordered]@{ Authorization = "Bearer $Token" } }
+        }
+        $settings["managedMcpServers"] = $managed
+    }
+    WriteText $ccFile (($settings | ConvertTo-Json -Depth 6) + "`n")
     Say "Claude Code: $ccFile"
+    if ($servers.Count -gt 0) { Say "Claude Code: the MCP servers $(@($servers.Keys) -join ', ') (Claude Code 2.1.259 or later; /mcp lists them under Managed MCPs)" }
 }
 
 if (-not $NoCodex) {
@@ -189,6 +253,14 @@ if (-not $NoCodex) {
         $lines = @([IO.File]::ReadAllLines($codexFile, [Text.Encoding]::UTF8))
     }
     $left = WithoutOurs $lines $true
+    $tables = ""
+    if ($servers.Count -gt 0) {
+        # Прежние серверы с токеном из ES_TOKEN заменяются названными.
+        $left = WithoutMcp $left
+        foreach ($n in $servers.Keys) {
+            $tables += "`n" + (Lines @("[mcp_servers.$n]", "url = `"$($servers[$n])`"", "bearer_token_env_var = `"ES_TOKEN`""))
+        }
+    }
     # model_provider — ключ верхнего уровня: до первой таблицы.
     $table = Lines @(
         "[model_providers.$provider]",
@@ -198,9 +270,12 @@ if (-not $NoCodex) {
         "requires_openai_auth = true",
         "env_http_headers = { `"x-es-token`" = `"ES_TOKEN`" }"
     )
-    WriteText $codexFile ("model_provider = `"$provider`"`n" + (Lines $left) + "`n" + $table)
+    # Таблицы серверов — перед таблицей провайдера: запуск без -Mcp, который
+    # их не трогает, пишет тогда тот же файл.
+    WriteText $codexFile ("model_provider = `"$provider`"`n" + (Lines $left) + $tables + "`n" + $table)
     [Environment]::SetEnvironmentVariable("ES_TOKEN", $Token, "Machine")
     Say "Codex: $codexFile, and ES_TOKEN in the machine's environment (for programs started from now on)"
+    if ($servers.Count -gt 0) { Say "Codex: the MCP servers $(@($servers.Keys) -join ', ')" }
 }
 
 # Проба: шлюз отвечает по TLS этой машине. Токен она не проверяет: его
@@ -211,4 +286,14 @@ try {
     Say "the gateway answers: $(([string]$r.Content).Trim())"
 } catch {
     Write-Warning "the gateway did not answer over TLS at $base/healthz: $($_.Exception.Message). If the certificate is the reason, pass the CA that issued it with -CaCert."
+}
+# То же для серверов MCP: отвечает ли каждый этой машине по TLS.
+foreach ($n in $servers.Keys) {
+    $health = $servers[$n] -replace '/mcp$', '/healthz'
+    try {
+        $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 $health
+        Say "the MCP server $n answers: $(([string]$r.Content).Trim())"
+    } catch {
+        Write-Warning "the MCP server $n did not answer over TLS at ${health}: $($_.Exception.Message). Its port may be closed in the server's firewall, or it listens on a loopback address (-Loopback)."
+    }
 }

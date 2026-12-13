@@ -4,7 +4,7 @@
     "./cmd/esgate/"
   ],
   "run": "^Test(Vouched|FromOnTheList|VouchesAndEmail|UsersAddAServiceThatVouches|UsersIssueWithEmail|UsersAddRenewRevoke|UsersIssueFromCSV|UsersIssueFromExcelCSV|UsersCommandErrors|TokensHaveATerm|FileEditing|WhoNames|LoadRefuses)",
-  "note": "Доверенная служба (DECISIONS п. 102, этап 2 подключения Open WebUI): vouches — заголовок, в котором служба называет человека; email — по нему, без учёта регистра; пускают двое — служба и человек, у обоих доступ и срок; служба без отдела, sees и email; занятые заголовки; журнал о службах; esgate users add -vouches/-email, list, issue со столбцом email. С 12.12 (п. 103): from — адреса сервера службы, обязателен, сверяется первым (F1–F21).",
+  "note": "Доверенная служба (DECISIONS п. 104, этап 2 подключения Open WebUI): vouches — заголовок, в котором служба называет человека; email — по нему, без учёта регистра; пускают двое — служба и человек, у обоих доступ и срок; служба без отдела, sees и email; занятые заголовки; журнал о службах; esgate users add -vouches/-email, list, issue со столбцом email. С 12.12 (п. 105): from — адреса сервера службы, обязателен, сверяется первым (F1–F21).",
   "mutations": [
     {
       "name": "V1 токен человека ручается, как служба",

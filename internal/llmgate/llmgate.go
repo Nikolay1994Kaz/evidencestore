@@ -92,7 +92,7 @@ const (
 	// сеанса (проверка клиентами, 01.12).
 	headerCodexSession    = "Session-Id"
 	headerCodexSessionOld = "Session_id"
-	// Open WebUI (DECISIONS п. 103): номер разговора — при
+	// Open WebUI (DECISIONS п. 105): номер разговора — при
 	// ENABLE_FORWARD_USER_INFO_HEADERS; что за служебный запрос (название
 	// разговора, теги, подсказки) — свой заголовок подключения с {{TASK}}.
 	headerWebUIChat = "X-OpenWebUI-Chat-Id"

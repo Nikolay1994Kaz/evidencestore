@@ -4,7 +4,7 @@
     "./cmd/esgate/"
   ],
   "run": "^Test(ServiceNamesTheSender|ServiceRefusals|ServiceOwnHeaderIsDropped|PeopleOfAServiceHoldTheirOwnShare|TokenNamesTheSender|NoUsersListKeepsTheNameHeader|ExpiredTokenIsRefused|MetricsCountRequestsRefusalsAndReceipts|CheckNamesTheServicesThatVouch|StreamPassesThroughAndIsRecorded|ClientHeadersAreNotTrusted)$",
-  "note": "Этап 3 подключения Open WebUI (12.12, DECISIONS п. 103): токен доверенной службы называет человека из её заголовка (с адреса из from), via в квитанции, счёт через службу и отказов ей, X-OpenWebUI-* и свой заголовок службы не уходят к модели, номер разговора — сеанс, служебный запрос Open WebUI — класс; -check называет службы.",
+  "note": "Этап 3 подключения Open WebUI (12.12, DECISIONS п. 105): токен доверенной службы называет человека из её заголовка (с адреса из from), via в квитанции, счёт через службу и отказов ей, X-OpenWebUI-* и свой заголовок службы не уходят к модели, номер разговора — сеанс, служебный запрос Open WebUI — класс; -check называет службы.",
   "mutations": [
     {
       "name": "W1 токен службы называет её саму",
