@@ -116,6 +116,29 @@ func TestPolicyCanChatGroups(t *testing.T) {
 	}
 }
 
+// Человека без записи пускает служба: у policy can, как у шлюза, решают её
+// access и срок, а не его — своих у него нет.
+func TestPolicyCanUnlistedNeedsTheService(t *testing.T) {
+	for _, c := range []struct{ entry, out string }{
+		{`"access": ["pg-shop"]`, "webui may not use llm (access on the users list): the gateway refuses them before the rules\n"},
+		{`"access": ["llm"], "expires": "2020-01-01"`, "webui: the term of their token ended at 2020-01-02 00:00: the gateway refuses them before the rules\n"},
+	} {
+		path, _ := groupsBench(t)
+		dir := filepath.Dir(path)
+		raw, err := os.ReadFile(filepath.Join(dir, "users.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		list := strings.Replace(string(raw), `"access": ["llm"], "vouches"`, c.entry+`, "vouches"`, 1)
+		if err := os.WriteFile(filepath.Join(dir, "users.json"), []byte(list), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, out, errs := policyRun("can", "-config", path, "-name", "friend@office.kz", "-group", "Сотрудники"); code != 1 || out != c.out || errs != "" {
+			t.Errorf("%s: %d\n%s%s\nwant\n%s", c.entry, code, out, errs, c.out)
+		}
+	}
+}
+
 // -check называет и domain службы, и заголовки её групп.
 func TestCheckNamesDomainAndGroups(t *testing.T) {
 	path, _ := groupsBench(t)

@@ -5,7 +5,7 @@
   "./internal/llmgate/",
   "./cmd/esgate/"
  ],
- "run": "^Test(NamedGroups|ValidGroupName|VouchedNamesPeopleOfTheDomain|DomainAndGroupsOnTheList|UsersAddDomainAndGroups|PolicyCanChatGroups|CheckNamesDomainAndGroups|Groups|PeopleOfTheDomainRefused|DecideByServiceGroups|ParseErrors|Decide|Chat)",
+ "run": "^Test(NamedGroups|ValidGroupName|VouchedNamesPeopleOfTheDomain|DomainAndGroupsOnTheList|UsersAddDomainAndGroups|PolicyCanChatGroups|PolicyCanUnlistedNeedsTheService|CheckNamesDomainAndGroups|Groups|PeopleOfTheDomainRefused|DecideByServiceGroups|ParseErrors|Decide|Chat)",
  "note": "Люди из чата и группы Open WebUI (DECISIONS п. 107, этап 3): раскодирование заголовков групп (users.NamedGroups) и что не принимается; люди без записи по domain службы (имя из почты, чужой домен, плохое и занятое имя); domain, groups и group_ids в списке; service_groups в правилах; группы в шлюзе только от службы, их заголовки дальше шлюза не идут, непринятые — строка журнала; почта человека без записи в квитанции; команды users add, policy can -group, -check.",
  "mutations": [
   {
@@ -72,7 +72,7 @@
    "name": "N11 байт раскрывается без младшей половины",
    "file": "internal/users/groups.go",
    "old": "\t\tb = append(b, hi<<4|lo)",
-   "new": "\t\tb = append(b, hi<<4)"
+   "new": "\t\tb = append(b, hi<<4|lo>>4)"
   },
   {
    "name": "U1 люди без записи не пускаются и с domain",
@@ -144,7 +144,7 @@
    "name": "P1 группы службы не дают членства",
    "file": "internal/policy/policy.go",
    "old": "\t\tif g.named[n] {",
-   "new": "\t\tif false {"
+   "new": "\t\tif g.named[n] && n == \"\" {"
   },
   {
    "name": "P2 название группы службы не проверяется",
@@ -210,7 +210,7 @@
    "name": "K3 users add теряет -domain",
    "file": "cmd/esgate/users.go",
    "old": "Domain: *domain, Groups: *groups, GroupIDs: *groupIDs,",
-   "new": "Groups: *groups, GroupIDs: *groupIDs,"
+   "new": "Domain: (*domain)[:0], Groups: *groups, GroupIDs: *groupIDs,"
   },
   {
    "name": "K4 -check не называет domain службы",
