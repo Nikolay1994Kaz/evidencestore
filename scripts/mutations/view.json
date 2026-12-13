@@ -254,14 +254,14 @@
   {
    "name": "V42 запрос, ушедший по маршруту, без маршрута: квитанции без upstream и облако — «неизвестно»",
    "file": "internal/view/read.go",
-   "old": "e.Route, e.Upstream, e.Local, e.Found, e.Sticky = \"cloud\", b.Upstream",
-   "new": "e.Route, e.Upstream, e.Local, e.Found, e.Sticky = \"\", b.Upstream"
+   "old": "e.Route, e.Upstream, e.Local, e.Found, e.Sticky, e.Policy = \"cloud\", b.Upstream",
+   "new": "e.Route, e.Upstream, e.Local, e.Found, e.Sticky, e.Policy = \"\", b.Upstream"
   },
   {
    "name": "V43 база: ответ без квитанции запроса — «в облако»",
    "file": "internal/view/pg.go",
-   "old": "\"local = '' AND request IS NOT NULL\")",
-   "new": "\"local = ''\")"
+   "old": "\"local = '' AND request IS NOT NULL AND refused = '' AND error <> \"+lit(refusedError))",
+   "new": "\"local = '' AND refused = '' AND error <> \"+lit(refusedError))"
   },
   {
    "name": "V44 база: отбор «к локальной модели» не действует",
@@ -278,8 +278,8 @@
   {
    "name": "V46 база: сводка путает облако и локальную модель",
    "file": "internal/view/pg.go",
-   "old": "count(*) FILTER (WHERE local = '' AND request IS NOT NULL), count(*) FILTER (WHERE local <> '')",
-   "new": "count(*) FILTER (WHERE local <> ''), count(*) FILTER (WHERE local = '' AND request IS NOT NULL)"
+   "old": "count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused'), count(*) FILTER (WHERE local <> '')",
+   "new": "count(*) FILTER (WHERE local <> ''), count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused')"
   },
   {
    "name": "V47 база: причины в сводке — по всей таблице, мимо отбора сотрудника и дат",
@@ -296,26 +296,26 @@
   {
    "name": "V49 перенос версии 1: local не заполнен — ушедшие к локальной модели «не целы» и в облаке",
    "file": "internal/view/pg.go",
-   "old": "\t\t\tif e.Local != \"\" {\n\t\t\t\tvals = append(vals,",
+   "old": "\t\t\tif e.Local != \"\" || e.refusedBy() != \"\" {\n\t\t\t\tvals = append(vals,",
    "new": "\t\t\tif false {\n\t\t\t\tvals = append(vals,"
   },
   {
    "name": "V50 перенос версии 1: версия не сдвинута — перенос при каждом запуске",
    "file": "internal/view/pg.go",
-   "old": "UPDATE %s.state SET version = %d\", p.s, pgSchemaVersion)",
-   "new": "UPDATE %s.state SET version = %d\", p.s, 1)"
+   "old": "UPDATE %[1]s.state SET version = %[3]d`, p.s, lit(refusedError), pgSchemaVersion))",
+   "new": "UPDATE %[1]s.state SET version = %[3]d`, p.s, lit(refusedError), 1))"
   },
   {
    "name": "V51 причина сеанса в памяти: второй запрос по сеансу показывает причиной первый такой же",
    "file": "internal/view/index.go",
-   "old": "c.Local == \"\" || c.Sticky {",
-   "new": "c.Local == \"\" {"
+   "old": "c.Local == \"\" || c.Local == localRoute || c.Sticky {",
+   "new": "c.Local == \"\" || c.Local == localRoute {"
   },
   {
    "name": "V52 причина сеанса в базе: второй запрос по сеансу показывает причиной первый такой же",
    "file": "internal/view/pg.go",
-   "old": "AND local <> '' AND local <> 'sticky' AND req",
-   "new": "AND local <> '' AND req"
+   "old": "AND local <> '' AND local <> 'sticky' AND local <> 'route' AND req",
+   "new": "AND local <> '' AND local <> 'route' AND req"
   },
   {
    "name": "V53 причина в отборе — любая строка",

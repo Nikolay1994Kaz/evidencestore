@@ -1,0 +1,372 @@
+// Package policy — файл правил (DECISIONS, п. 106): кто и как может
+// пользоваться службами сверх списка сотрудников.
+//
+// Список сотрудников (internal/users) называет людей и даёт им службы
+// (access). Правила только сужают: какие маршруты шлюза человеку можно,
+// сколько запросов в сутки, что делать с личным. Без файла правил служба
+// работает, как раньше: кому список дал службу, тому можно всё.
+//
+// Файл общий для служб: у каждого правила своя служба (service). В первой
+// версии правила читает только esgate (служба "llm"); правила других служб он
+// пропускает, проверив только имя службы и группу. Формат — JSON, слова
+// фиксированы, лишнее слово и повтор ключа — ошибка:
+//
+//	{
+//	  "groups": [
+//	    {"name": "pilots", "people": ["nikolay", "petrova"]},
+//	    {"name": "sales", "departments": ["Продажи"]}
+//	  ],
+//	  "rules": [
+//	    {"service": "llm", "who": "pilots", "route": "/cloud", "limit": "50/day", "private": "local"},
+//	    {"service": "llm", "who": "*", "route": "/local"}
+//	  ]
+//	}
+//
+// Решает первое подошедшее правило своей службы: человек — в группе who
+// («*» — каждый, кого список пускает в службу), маршрут — route («*» —
+// любой). Не подошло ни одно — нельзя. Номер правила — его место в файле,
+// с 1, среди правил всех служб: он и отпечаток файла (Version) идут в
+// квитанцию.
+package policy
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
+)
+
+// All — «каждый»: в who — все, кого список пускает в службу; в route —
+// любой маршрут.
+const All = "*"
+
+// PrivateLocal — значение private: найденное личное идёт к локальной модели
+// (п. 60). Других значений в первой версии нет: отказа по содержанию шлюз не
+// делает.
+const PrivateLocal = "local"
+
+// MaxFile — предел файла правил: он читается целиком при каждой замене.
+const MaxFile = 1 << 20
+
+// MaxPerDay — предел limit: больше — опечатка, а не предел.
+const MaxPerDay = 1000000
+
+// Group — группа людей: по имени из списка сотрудников и по отделу.
+type Group struct {
+	Name        string   `json:"name"`
+	People      []string `json:"people,omitempty"`
+	Departments []string `json:"departments,omitempty"`
+}
+
+// Rule — правило шлюза (служба "llm"), как в файле.
+type Rule struct {
+	Service string `json:"service"`
+	Who     string `json:"who"`
+	Route   string `json:"route"`
+	// Limit — сколько запросов в сутки этот человек может отправить по
+	// маршруту: "50/day". Пусто — без предела.
+	Limit string `json:"limit,omitempty"`
+	// Private — "local": маршрут обязан проверять личное и уводить
+	// найденное к локальной модели. Пусто — как решает маршрут.
+	Private string `json:"private,omitempty"`
+}
+
+// Numbered — правило своей службы и его номер в файле.
+type Numbered struct {
+	N int
+	Rule
+	PerDay int // Limit числом; 0 — без предела
+}
+
+// Rules — проверенная версия файла правил одной службы.
+type Rules struct {
+	service string
+	sum     [sha256.Size]byte
+	groups  []Group
+	members map[string]group
+	own     []Numbered
+	others  int // правил других служб
+}
+
+type group struct {
+	people map[string]bool
+	depts  map[string]bool
+}
+
+// Decision — что правила решили о запросе.
+type Decision struct {
+	// Rule — номер решившего правила; 0 — ни одно не подошло: нельзя.
+	Rule int
+	// PerDay — предел в сутки этого правила; 0 — без предела.
+	PerDay int
+	// Private — правило требует проверки личного.
+	Private bool
+}
+
+// Version — отпечаток файла: SHA-256 его байтов, hex. Он идёт в квитанцию:
+// по нему файл той версии узнаётся (sha256sum).
+func (r *Rules) Version() string { return hex.EncodeToString(r.sum[:]) }
+
+// Short — начало отпечатка: для журнала и команд.
+func (r *Rules) Short() string { return r.Version()[:12] }
+
+// Service — чьи правила.
+func (r *Rules) Service() string { return r.service }
+
+// Own — правила своей службы по порядку, с номерами.
+func (r *Rules) Own() []Numbered { return append([]Numbered(nil), r.own...) }
+
+// Groups — группы файла.
+func (r *Rules) Groups() []Group { return append([]Group(nil), r.groups...) }
+
+// Others — сколько в файле правил других служб.
+func (r *Rules) Others() int { return r.others }
+
+// Decide — что можно человеку name из отдела dept на маршруте route:
+// первое подошедшее правило своей службы. dept == "" — отдела нет: группы
+// по отделам его не включают.
+func (r *Rules) Decide(name, dept, route string) Decision {
+	for _, x := range r.own {
+		if r.in(x.Who, name, dept) && (x.Route == All || x.Route == route) {
+			return Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}
+		}
+	}
+	return Decision{}
+}
+
+// In — входит ли человек в группу who («*» — входит каждый).
+func (r *Rules) In(who, name, dept string) bool { return r.in(who, name, dept) }
+
+func (r *Rules) in(who, name, dept string) bool {
+	if who == All {
+		return true
+	}
+	// Отдела "" в группе не бывает (Parse его не пускает): человек без
+	// отдела в группу по отделу не входит.
+	g, ok := r.members[who]
+	return ok && (g.people[name] || g.depts[dept])
+}
+
+// Parse разбирает и проверяет файл правил службы service.
+func Parse(raw []byte, service string) (*Rules, error) {
+	if !users.ValidService(service) {
+		return nil, fmt.Errorf("service name %q: 1 to 64 letters, digits and . _ -", service)
+	}
+	if len(raw) > MaxFile {
+		return nil, fmt.Errorf("larger than %d bytes", MaxFile)
+	}
+	sum := sha256.Sum256(raw)
+	text, err := utf8file.Text(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := noRepeatedKeys(text); err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(text))
+	dec.DisallowUnknownFields()
+	var f struct {
+		Groups []Group           `json:"groups"`
+		Rules  []json.RawMessage `json:"rules"`
+	}
+	if err := dec.Decode(&f); err != nil {
+		return nil, err
+	}
+	// Не dec.More(): лишние «}» или «]» после правил он не видит.
+	if rest := bytes.Trim(text[dec.InputOffset():], " \t\r\n"); len(rest) > 0 {
+		return nil, errors.New("text after the rules")
+	}
+	if f.Rules == nil {
+		return nil, errors.New(`no "rules" list`)
+	}
+	r := &Rules{service: service, sum: sum, groups: f.Groups, members: map[string]group{}}
+	var errs []error
+	for i, g := range f.Groups {
+		if err := r.addGroup(g); err != nil {
+			errs = append(errs, fmt.Errorf("groups[%d]: %w", i, err))
+		}
+	}
+	for i, raw := range f.Rules {
+		if err := r.addRule(i+1, raw); err != nil {
+			errs = append(errs, fmt.Errorf("rule %d: %w", i+1, err))
+		}
+	}
+	if len(errs) == 0 && len(r.own) == 0 {
+		errs = append(errs, fmt.Errorf("no rules for the service %s: nobody could use it (to close it, take %s out of access on the users list)", service, service))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (r *Rules) addGroup(g Group) error {
+	if !validGroup(g.Name) {
+		return fmt.Errorf("name %q: 1 to 64 letters, digits and . _ - (and not %q)", g.Name, All)
+	}
+	if _, dup := r.members[g.Name]; dup {
+		return fmt.Errorf("the group %s is named twice", g.Name)
+	}
+	if len(g.People) == 0 && len(g.Departments) == 0 {
+		return fmt.Errorf("the group %s has nobody: name people or departments", g.Name)
+	}
+	m := group{people: map[string]bool{}, depts: map[string]bool{}}
+	for _, p := range g.People {
+		if !users.ValidName(p) {
+			return fmt.Errorf("group %s: person %q: a name as on the users list (1 to 128 letters, digits and . _ @ -)", g.Name, p)
+		}
+		if m.people[p] {
+			return fmt.Errorf("group %s: %s is named twice", g.Name, p)
+		}
+		m.people[p] = true
+	}
+	for _, d := range g.Departments {
+		if !users.ValidDepartment(d) {
+			return fmt.Errorf("group %s: department %q: a department as on the users list", g.Name, d)
+		}
+		if m.depts[d] {
+			return fmt.Errorf("group %s: the department %s is named twice", g.Name, d)
+		}
+		m.depts[d] = true
+	}
+	r.members[g.Name] = m
+	return nil
+}
+
+// addRule проверяет правило номер n. Чужое (другой службы) — только имя
+// службы и группа: его слова знает своя служба.
+func (r *Rules) addRule(n int, raw json.RawMessage) error {
+	var head struct {
+		Service *string `json:"service"`
+		Who     *string `json:"who"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return err
+	}
+	switch {
+	case head.Service == nil:
+		return errors.New(`no "service": whose rule it is (the gateway's is "llm")`)
+	case !users.ValidService(*head.Service):
+		return fmt.Errorf("service %q: 1 to 64 letters, digits and . _ -", *head.Service)
+	case head.Who == nil:
+		return errors.New(`no "who": a group or "*"`)
+	case *head.Who != All && !r.known(*head.Who):
+		return fmt.Errorf("who %q: no such group", *head.Who)
+	}
+	if *head.Service != r.service {
+		r.others++
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var x Rule
+	if err := dec.Decode(&x); err != nil {
+		return err
+	}
+	if x.Route != All && !validRoute(x.Route) {
+		return fmt.Errorf("route %q: a route of the gateway (/local: a slash and 1 to 64 lowercase letters, digits and . _ -) or %q", x.Route, All)
+	}
+	perDay, err := perDay(x.Limit)
+	if err != nil {
+		return err
+	}
+	if x.Private != "" && x.Private != PrivateLocal {
+		return fmt.Errorf("private %q: only %q (what is found goes to the local model)", x.Private, PrivateLocal)
+	}
+	r.own = append(r.own, Numbered{N: n, Rule: x, PerDay: perDay})
+	return nil
+}
+
+func (r *Rules) known(name string) bool {
+	_, ok := r.members[name]
+	return ok
+}
+
+// perDay — limit числом: "50/day" → 50; "" → 0.
+func perDay(s string) (int, error) {
+	if s == "" {
+		return 0, nil
+	}
+	n, ok := strings.CutSuffix(s, "/day")
+	v, err := strconv.Atoi(n)
+	if !ok || err != nil || v < 1 || v > MaxPerDay || n != strconv.Itoa(v) {
+		return 0, fmt.Errorf("limit %q: requests a day, from 1 to %d: \"50/day\"", s, MaxPerDay)
+	}
+	return v, nil
+}
+
+// validGroup — имя группы: 1–64 знака из латиницы, цифр и . _ -.
+func validGroup(s string) bool { return s != All && users.ValidService(s) }
+
+// validRoute — маршрут шлюза: «/» и 1–64 знака из строчной латиницы, цифр и
+// . _ - (как llmgate.validRoutePath).
+func validRoute(s string) bool {
+	if len(s) < 2 || len(s) > 65 || s[0] != '/' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return s != "/." && s != "/.."
+}
+
+// noRepeatedKeys — ни в одном объекте файла ключ не повторён: Go берёт
+// последний, и повтор «who» молча расширил бы правило.
+func noRepeatedKeys(text []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(text))
+	dec.UseNumber()
+	var walk func() error
+	walk = func() error {
+		t, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch t {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for dec.More() {
+				k, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				key, _ := k.(string)
+				if seen[key] {
+					return fmt.Errorf("the key %q is repeated in one object", key)
+				}
+				seen[key] = true
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token() // }
+			return err
+		case json.Delim('['):
+			for dec.More() {
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token() // ]
+			return err
+		}
+		return nil
+	}
+	if err := walk(); err != nil {
+		if errors.Is(err, io.EOF) {
+			return errors.New("the file is empty")
+		}
+		return err
+	}
+	return nil
+}

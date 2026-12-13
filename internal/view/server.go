@@ -241,6 +241,9 @@ func (s *Server) requests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.src.ListRequests(q)
+	for i := range rows {
+		rows[i].Route = rows[i].RouteOf()
+	}
 	s.answer(w, rows, err)
 }
 
@@ -397,6 +400,7 @@ func (s *Server) detail(w http.ResponseWriter, r *http.Request) {
 	if !s.viewed(w, ViewEvent{Viewer: v.name, What: "request", Req: d.Req, User: d.User}, false) {
 		return
 	}
+	d.Route = d.RouteOf()
 	s.json(w, d)
 }
 

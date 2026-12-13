@@ -2,11 +2,12 @@
 // Сотрудник в Open WebUI — настоящим браузером: Chrome без окна, протокол
 // отладки (CDP) через WebSocket из Node, без пакетов.
 //
-//   node browser.mjs ask   ФАЙЛ_ВХОДА "вопрос" [--chat ID] [--wait-tasks С]
+//   node browser.mjs ask   ФАЙЛ_ВХОДА "вопрос" [--chat ID] [--model ИМЯ] [--wait-tasks С]
 //   node browser.mjs shot  АДРЕС ФАЙЛ.png [--token ФАЙЛ] [--wait С]
 //
 // ФАЙЛ_ВХОДА — две строки: почта и пароль (как ~/es-test-chat/user-*.txt).
-// ask входит через страницу входа, открывает новый разговор (или --chat),
+// ask входит через страницу входа, открывает новый разговор (или --chat; в
+// новом — модель --model, через ?models= в адресе, как ссылка Open WebUI),
 // пишет вопрос в поле и жмёт Enter, ждёт ответ, затем — служебные запросы
 // Open WebUI (заголовок, метки, продолжения) до --wait-tasks секунд, и печатает
 // JSON: номер разговора, ответ, заголовок, метки, текст ошибок на экране.
@@ -113,7 +114,7 @@ async function ask(loginFile, text, opts) {
   const b = await launch();
   try {
     await signIn(b, email, password);
-    await go(b, opts.chat ? `${CHAT}/c/${opts.chat}` : `${CHAT}/`);
+    await go(b, opts.chat ? `${CHAT}/c/${opts.chat}` : opts.model ? `${CHAT}/?models=${encodeURIComponent(opts.model)}` : `${CHAT}/`);
     await waitFor(b, "!!document.querySelector('#chat-input')", 60, "поле вопроса");
     await sleep(1500); // список моделей
     const model = await evaluate(b, `(() => { const x = document.querySelector('#model-selector-0-button, [aria-label="Select a model"]'); return x ? x.innerText.trim() : ''; })()`);

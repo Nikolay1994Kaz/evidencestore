@@ -72,6 +72,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/policy"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
@@ -164,6 +165,14 @@ type Config struct {
 	// 429 с Retry-After, без квитанции. Иначе один сотрудник занимал все
 	// места, не читая ответов. 0 — без предела на человека.
 	MaxPerPerson int
+	// Rules — файл правил (internal/policy, rules.go): какие маршруты кому
+	// можно и сколько в сутки. Нужен список сотрудников (Users): правила
+	// говорят о людях из него. nil — правил нет, кому список дал шлюз, тому
+	// можно всё.
+	Rules *policy.File
+	// Location — часы, по которым считаются сутки предела правил; nil —
+	// часы машины (time.Local).
+	Location *time.Location
 }
 
 // Gateway — обработчик HTTP шлюза.
@@ -205,6 +214,10 @@ type Gateway struct {
 	// strangers — строки журнала о тех, кого шлюз не знает (busy.go).
 	strangers quietLog
 	stats     stats
+	// counts — счёт запросов под пределом правил (rules.go); loc — часы
+	// суток предела.
+	counts dayCounts
+	loc    *time.Location
 	// Идущие запросы: остановка ждёт их квитанций ответа (Wait).
 	inflight sync.WaitGroup
 }
@@ -289,6 +302,17 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	case cfg.RotateBytes > 0 && cfg.HeadPath == "":
 		return nil, errors.New("llmgate: rotating the receipts file needs the head of the chain: without it the new file would start a new chain")
 	}
+	if cfg.Rules != nil {
+		if cfg.Users == nil {
+			return nil, errors.New("llmgate: rules need a users list: they speak of the people on it, and without it a name is only the client's word")
+		}
+		if err := RulesCheck(cfg.Routes)(cfg.Rules.Rules()); err != nil {
+			return nil, fmt.Errorf("llmgate: rules %s: %w", cfg.Rules.Path(), err)
+		}
+	}
+	if cfg.Location == nil {
+		cfg.Location = time.Local
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -298,7 +322,7 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	if cfg.Transport == nil {
 		cfg.Transport = NewTransport()
 	}
-	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}, perPerson: map[string]int{}}
+	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}, perPerson: map[string]int{}, loc: cfg.Location}
 	if cfg.MaxRequests > 0 {
 		g.slots = make(chan struct{}, cfg.MaxRequests)
 	}
@@ -332,6 +356,15 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		ModifyResponse: g.observe,
 		ErrorHandler:   g.upstreamFailed,
 		ErrorLog:       slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+	if cfg.Rules != nil {
+		n, err := g.restoreCounts()
+		if err != nil {
+			return nil, fmt.Errorf("llmgate: the counts of the rules' limits for today were not read from the receipts: %w", err)
+		}
+		if n > 0 {
+			log.Info("the counts of the rules' limits for today are read from the receipts", "day", g.dayOf(cfg.Now()), "people_routes", n)
+		}
 	}
 	return g, nil
 }
@@ -385,10 +418,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.models(w, r, t)
 		return
 	}
-	user, tokenID, via, ok := g.sender(w, r)
+	who, ok := g.sender(w, r)
 	if !ok {
 		return
 	}
+	user, tokenID, via := who.name, who.tokenID, who.via
 	// Место — до тела: тело до 40 МиБ ложится в память, и предел держит
 	// память шлюза, а не только число соединений.
 	if why := g.take(user); why != "" {
@@ -429,10 +463,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ex.stream = parsed.Stream
 	session := sessionOf(r.Header)
 	upstream := t.route.Upstream.Host
+	// Правила — до квитанции запроса, она называет решившее правило. Запрос,
+	// который правила не пускают, личного не проверяет: он никуда не уходит.
+	pol, d := g.rulesFor(who, &t)
+	allowed := pol == nil || pol.Refused == ""
+	checked := false
 	// Личное — к локальной модели: решается до квитанции запроса, она
 	// называет, куда запрос ушёл и почему.
-	if g.privacy != nil && t.route.Private != nil {
+	if allowed && g.privacy != nil && t.route.Private != nil {
+		checked = true
 		if ex.private, ex.echo = g.privacy.decide(body, enc, session, ex.start); ex.private != nil {
+			checked = false
 			upstream = t.route.Private.Host
 			text := parsed.Text
 			if parsed.TextCut {
@@ -444,8 +485,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			parsed.Text, parsed.TextCut = g.privacy.sc.redactClip(text, parsed.TextCut, g.cfg.MaxText, ex.echo)
 		}
 	}
+	// Предел в сутки — у запроса, который уходит к модели маршрута: увела
+	// проверка личного к локальной — в счёт не идёт.
+	day := ""
+	if allowed && d.PerDay > 0 && ex.private == nil {
+		if n, ok := g.counts.take(g.dayOf(ex.start), user, t.route.Path, d.PerDay); ok {
+			pol.Count, day = n, g.dayOf(ex.start)
+		} else {
+			pol.Refused = refusedLimit
+		}
+	}
 	rb := requestBody{
-		Req: ex.req, TokenID: tokenID, Via: via, API: t.route.API, Upstream: upstream, Path: t.ep.path,
+		Req: ex.req, TokenID: tokenID, Via: via, Route: t.route.Path, Local: t.route.Local, Checked: checked, Policy: pol,
+		API: t.route.API, Upstream: upstream, Path: t.ep.path,
 		Model: parsed.Model, Stream: parsed.Stream,
 		Session:  session,
 		Class:    classOf(r.Header),
@@ -462,9 +514,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rb.ToolResults = &sizeCount{N: parsed.ToolResults, Bytes: parsed.ToolResultBytes}
 	}
 	ex.model = parsed.Model
+	if pol != nil && pol.Refused != "" {
+		g.refuseByRules(w, ex, rb, who, pol)
+		return
+	}
 
 	// Квитанция запроса — до того, как он уйдёт: не легла — не уходит.
 	if written, err := g.receipt(user, StepRequest, ex.start, rb); err != nil {
+		if day != "" {
+			g.counts.undo(day, user, t.route.Path)
+		}
 		g.stats.add(&g.stats.refused, whyReceipt)
 		g.stats.add(&g.stats.unwritten, StepRequest)
 		if written {
@@ -485,16 +544,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	to := "cloud"
-	if ex.private != nil {
+	if ex.private != nil || t.route.Local {
 		to = "local"
 	}
 	g.stats.forward(t.route.Path, to)
 	if via != "" {
 		g.stats.add(&g.stats.vouched, via)
 	}
-
-	// Место правил: отказ или другой адресат — здесь, после квитанции запроса
-	// и до передачи (их исход — в квитанции ответа).
 
 	ctx := context.WithValue(context.WithValue(r.Context(), exchangeKey{}, ex), targetKey{}, &t)
 	out := r.Clone(ctx)
@@ -523,6 +579,29 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request, t target) {
 	g.proxy.ServeHTTP(w, r.Clone(context.WithValue(r.Context(), targetKey{}, &t)))
 }
 
+// refuseByRules — запрос, который правила не пускают: квитанция запроса (с
+// решением правил и текстом — что человек пытался отправить), квитанция
+// ответа с исходом refused и отказ клиенту. Квитанция не легла — отказ всё
+// равно: запрос никуда не уходит.
+func (g *Gateway) refuseByRules(w http.ResponseWriter, ex *exchange, rb requestBody, who person, pol *PolicyNote) {
+	why := whyRule
+	if pol.Refused == refusedLimit {
+		why = whyLimit
+	}
+	g.stats.add(&g.stats.refused, why)
+	written, err := g.receipt(who.name, StepRequest, ex.start, rb)
+	if err != nil {
+		g.log.Error("the receipt of a request the rules refused was not written in full", "user", who.name, "req", ex.req, "err", err)
+	}
+	if written {
+		ex.failure = "refused"
+		ex.finish()
+	}
+	g.log.Warn("a request is refused by the rules", "user", who.name, "via", who.via, "route", ex.route, "why", pol.Refused,
+		"rule", pol.Rule, "limit", pol.Limit, "version", pol.Version[:12], "req", ex.req)
+	refuse(w, http.StatusForbidden, "permission_error", refusalText(who, ex.route, pol, g.dayOf(ex.start)))
+}
+
 // sender — имя отправителя. Со списком сотрудников — по личному токену,
 // tokenID — его след для квитанции; без списка — из UserHeader, со слов
 // клиента. Токен доверенной службы (Open WebUI) называет не её, а человека из
@@ -532,16 +611,16 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request, t target) {
 // Отказ — 403 и без квитанции: запрос наружу не ушёл, а писать на диск по
 // слову любого, кто дотянулся до порта, — дать ему заполнить журнал. Не 401:
 // 401 клиент примет за отказ своего входа в облако.
-func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (user, tokenID, via string, ok bool) {
+func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (who person, ok bool) {
 	if g.cfg.Users == nil {
-		if user = r.Header.Get(g.cfg.UserHeader); validUser(user) {
-			return user, "", "", true
+		if user := r.Header.Get(g.cfg.UserHeader); validUser(user) {
+			return person{name: user}, true
 		}
 		g.stats.add(&g.stats.refused, whySender)
 		g.strangers.warn(g, "a request without a sender name is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"this gateway needs the sender's name in the "+g.cfg.UserHeader+" header (1 to 128 letters, digits and . _ @ -): ask your administrator for the settings of your AI client")
-		return "", "", "", false
+		return person{}, false
 	}
 	token := r.Header.Get(g.cfg.TokenHeader)
 	p, found := g.cfg.Users.Person(token)
@@ -549,7 +628,7 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (user, tokenID,
 	case found && p.Vouches != "":
 		return g.vouched(w, r, token, p)
 	case found && p.Allowed:
-		return p.Name, users.ID(token), "", true
+		return person{name: p.Name, department: p.Department, tokenID: users.ID(token)}, true
 	case token == "":
 		g.strangers.warn(g, "a request without a personal token is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
@@ -567,7 +646,13 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (user, tokenID,
 		refuse(w, http.StatusForbidden, "permission_error", p.Name+" may not use this gateway: ask your administrator")
 	}
 	g.stats.add(&g.stats.refused, whySender)
-	return "", "", "", false
+	return person{}, false
+}
+
+// person — отправитель запроса: имя, отдел из списка сотрудников (для групп
+// правил), след токена и доверенная служба, назвавшая человека.
+type person struct {
+	name, department, tokenID, via string
 }
 
 // vouched — отправитель запроса доверенной службы svc: человек, которого она
@@ -576,23 +661,23 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (user, tokenID,
 // назвал отправителя. Отказ — 403 с причиной, без квитанции. Токен службы с
 // чужого адреса — в журнал как незнакомец (strangers): держатель копии токена
 // не служба, и строка на каждый его запрос заполнила бы журнал.
-func (g *Gateway) vouched(w http.ResponseWriter, r *http.Request, token string, svc users.Entry) (user, tokenID, via string, ok bool) {
+func (g *Gateway) vouched(w http.ResponseWriter, r *http.Request, token string, svc users.Entry) (who person, ok bool) {
 	p, via, err := g.cfg.Users.Vouched(token, r.Header.Get(svc.Vouches), r.RemoteAddr)
 	if err == nil {
-		return p.Name, users.ID(token), via, true
+		return person{name: p.Name, department: p.Department, tokenID: users.ID(token), via: via}, true
 	}
 	g.stats.add(&g.stats.refused, whyVouch)
-	var named, person string
+	var named, whom string
 	if ve := (*users.VouchError)(nil); errors.As(err, &ve) {
-		named, person = ve.Named, ve.Person
+		named, whom = ve.Named, ve.Person
 	}
 	if errors.Is(err, users.ErrNotFrom) {
 		g.strangers.warn(g, "the token of a service that vouches for people came from an address not on its from list: whoever holds it is not the service", "service", svc.Name, "remote", r.RemoteAddr, "path", r.URL.Path)
 	} else {
-		g.log.Warn("a request a service vouched for is refused", "service", svc.Name, "named", named, "user", person, "why", err.Error(), "remote", r.RemoteAddr, "path", r.URL.Path)
+		g.log.Warn("a request a service vouched for is refused", "service", svc.Name, "named", named, "user", whom, "why", err.Error(), "remote", r.RemoteAddr, "path", r.URL.Path)
 	}
 	refuse(w, http.StatusForbidden, "permission_error", err.Error()+": ask your administrator")
-	return "", "", "", false
+	return person{}, false
 }
 
 // nameOf — имя отправителя для журнала, без отказа: список моделей шлюз
@@ -952,22 +1037,33 @@ type requestBody struct {
 	TokenID string `json:"token_id,omitempty"`
 	// Via — отправителя назвала доверенная служба (Open WebUI) с токеном
 	// TokenID: её имя в списке сотрудников.
-	Via         string     `json:"via,omitempty"`
-	API         API        `json:"api"`      // формат: anthropic, openai
-	Upstream    string     `json:"upstream"` // куда ушёл запрос: хост API
-	Path        string     `json:"path"`     // путь у API
-	Model       string     `json:"model,omitempty"`
-	Stream      bool       `json:"stream,omitempty"`
-	Session     string     `json:"session,omitempty"`   // сеанс клиента — со слов клиента
-	Class       string     `json:"class,omitempty"`     // main, subagent, compaction, auxiliary… — со слов клиента
-	PromptID    string     `json:"prompt_id,omitempty"` // запросы одного вопроса человека
-	AgentID     string     `json:"agent_id,omitempty"`
-	Prompt      string     `json:"prompt,omitempty"` // новый текст отправителя
-	PromptCut   bool       `json:"prompt_cut,omitempty"`
-	ToolResults *sizeCount `json:"tool_results,omitempty"` // результаты инструментов: число и размер, без содержимого
-	Messages    int        `json:"messages,omitempty"`
-	Encoding    string     `json:"encoding,omitempty"` // тело сжато (Content-Encoding) и не разбиралось
-	Bytes       int64      `json:"bytes"`
+	Via string `json:"via,omitempty"`
+	// Route — маршрут шлюза: "/local". Local — его модель на своём сервере
+	// (Route.Local): запрос из офиса не выходил.
+	Route string `json:"route"`
+	Local bool   `json:"local,omitempty"`
+	// Checked — маршрут проверил запрос на личное и не нашёл: в облако ушло
+	// проверенное (или запрос упёрся в предел правил — проверка идёт до
+	// него). Нет — проверки не было (у маршрута её нет, или ни одно правило
+	// запрос не пустило), или найденное ушло к локальной модели (Private).
+	Checked bool `json:"checked,omitempty"`
+	// Policy — что решили правила (rules.go); нет — шлюз без правил.
+	Policy      *PolicyNote `json:"policy,omitempty"`
+	API         API         `json:"api"`      // формат: anthropic, openai
+	Upstream    string      `json:"upstream"` // куда ушёл запрос: хост API
+	Path        string      `json:"path"`     // путь у API
+	Model       string      `json:"model,omitempty"`
+	Stream      bool        `json:"stream,omitempty"`
+	Session     string      `json:"session,omitempty"`   // сеанс клиента — со слов клиента
+	Class       string      `json:"class,omitempty"`     // main, subagent, compaction, auxiliary… — со слов клиента
+	PromptID    string      `json:"prompt_id,omitempty"` // запросы одного вопроса человека
+	AgentID     string      `json:"agent_id,omitempty"`
+	Prompt      string      `json:"prompt,omitempty"` // новый текст отправителя
+	PromptCut   bool        `json:"prompt_cut,omitempty"`
+	ToolResults *sizeCount  `json:"tool_results,omitempty"` // результаты инструментов: число и размер, без содержимого
+	Messages    int         `json:"messages,omitempty"`
+	Encoding    string      `json:"encoding,omitempty"` // тело сжато (Content-Encoding) и не разбиралось
+	Bytes       int64       `json:"bytes"`
 	// Private — запрос ушёл к локальной модели: что нашлось (вид и число, не
 	// значение) или что его сеанс уже уходил туда.
 	Private  *PrivateNote `json:"private,omitempty"`

@@ -1,0 +1,268 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./internal/view/"
+ ],
+ "run": "^Test(Rules|NoRules|PolicyNote|StreamPassesThroughAndIsRecorded|PrivateGoesToTheLocalModel|Routes|PGMovesVersion|ServerRoutes|RefusalIsNoError|ServerSaysRefused|Tidy)",
+ "note": "Правила в шлюзе и на странице (DECISIONS п. 106): отказ без правила и по пределу — 403 с квитанциями запроса и ответа (refused), без передачи; предел — по человеку и маршруту за сутки по часам шлюза, увод личного к локальной модели не в счёт; счёт восстанавливается из квитанций этих суток (и из повёрнутых сегодня — их чистка под правилами держит до конца суток); отдел — из списка, и у тех, кого назвала служба; маршрут local — в квитанции и на странице «Локально» (route), отказ — «Отказ» вне облака и счёта и не ошибка сотрудника, в API страницы route — refused, в Postgres — столбец refused (схема 3). Для мутаций страницы в Postgres нужен ESVIEW_TEST_DSN.",
+ "mutations": [
+  {
+   "name": "G1 отказ правил не применяется",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif pol != nil && pol.Refused != \"\" {\n\t\tg.refuseByRules(w, ex, rb, who, pol)",
+   "new": "\tif false {\n\t\tg.refuseByRules(w, ex, rb, who, pol)"
+  },
+  {
+   "name": "G2 предел не считается",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if allowed && d.PerDay > 0 && ex.private == nil {",
+   "new": "if false && allowed && d.PerDay > 0 && ex.private == nil {"
+  },
+  {
+   "name": "G3 увод к локальной модели идёт в счёт",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if allowed && d.PerDay > 0 && ex.private == nil {",
+   "new": "if allowed && d.PerDay > 0 {"
+  },
+  {
+   "name": "G4 запрос без правила проверяется на личное",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if allowed && g.privacy != nil && t.route.Private != nil {",
+   "new": "if g.privacy != nil && t.route.Private != nil {"
+  },
+  {
+   "name": "G5 уведённый к локальной модели — «проверен»",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\tchecked = false\n\t\t\tupstream = t.route.Private.Host",
+   "new": "\t\t\tupstream = t.route.Private.Host"
+  },
+  {
+   "name": "G6 маршрут local не в квитанции",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "Route: t.route.Path, Local: t.route.Local, Checked: checked, Policy: pol,",
+   "new": "Route: t.route.Path, Local: false, Checked: checked, Policy: pol,"
+  },
+  {
+   "name": "G7 показатель: запрос к своей модели — в облако",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if ex.private != nil || t.route.Local {",
+   "new": "if ex.private != nil {"
+  },
+  {
+   "name": "G8 правила без списка сотрудников принимаются",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tif cfg.Users == nil {\n\t\t\treturn nil, errors.New(\"llmgate: rules need a users list",
+   "new": "\t\tif false {\n\t\t\treturn nil, errors.New(\"llmgate: rules need a users list"
+  },
+  {
+   "name": "G9 отказ правил без квитанций",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\twritten, err := g.receipt(who.name, StepRequest, ex.start, rb)",
+   "new": "\twritten, err := false, error(nil)"
+  },
+  {
+   "name": "G10 отдел человека со своим токеном не доходит до правил",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "return person{name: p.Name, department: p.Department, tokenID: users.ID(token)}, true",
+   "new": "return person{name: p.Name, tokenID: users.ID(token)}, true"
+  },
+  {
+   "name": "G11 отдел человека, названного службой, не доходит до правил",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "return person{name: p.Name, department: p.Department, tokenID: users.ID(token), via: via}, true",
+   "new": "return person{name: p.Name, tokenID: users.ID(token), via: via}, true"
+  },
+  {
+   "name": "G12 счёт не восстанавливается из квитанций",
+   "file": "internal/llmgate/rules.go",
+   "old": "if b.Policy.Count > g.counts.n[k] {",
+   "new": "if false && b.Policy.Count > g.counts.n[k] {"
+  },
+  {
+   "name": "G13 повёрнутые сегодня файлы не читаются",
+   "file": "internal/llmgate/rules.go",
+   "old": "\t\t\tif at, ok := rotatedAt(base, e.Name()); ok && !at.Before(start) {\n\t\t\t\tfiles = append(files, filepath.Join(dir, e.Name()))",
+   "new": "\t\t\tif at, ok := rotatedAt(base, e.Name()); ok && !at.Before(start) {\n\t\t\t\t_ = filepath.Join(dir, e.Name())"
+  },
+  {
+   "name": "G14 сутки — по UTC, а не по часам шлюза",
+   "file": "internal/llmgate/rules.go",
+   "old": "return t.In(g.loc).Format(time.DateOnly)",
+   "new": "return t.UTC().Format(time.DateOnly)"
+  },
+  {
+   "name": "G15 вчерашние квитанции идут в счёт",
+   "file": "internal/llmgate/rules.go",
+   "old": "if err != nil || r.Step != StepRequest || r.Time.Before(start) || r.Time.After(now) {",
+   "new": "if err != nil || r.Step != StepRequest || r.Time.After(now) {"
+  },
+  {
+   "name": "G16 предел пропускает лишний запрос",
+   "file": "internal/llmgate/rules.go",
+   "old": "\tif c.n[k] >= perDay {",
+   "new": "\tif c.n[k] > perDay {"
+  },
+  {
+   "name": "G17 новые сутки не обнуляют счёт",
+   "file": "internal/llmgate/rules.go",
+   "old": "if c.day != day || c.n == nil {",
+   "new": "if c.n == nil {"
+  },
+  {
+   "name": "G18 правила без отдела",
+   "file": "internal/llmgate/rules.go",
+   "old": "d := rs.Decide(who.name, who.department, t.route.Path)",
+   "new": "d := rs.Decide(who.name, \"\", t.route.Path)"
+  },
+  {
+   "name": "G19 private у маршрута без локальной модели принимается",
+   "file": "internal/llmgate/rules.go",
+   "old": "if r.Private == nil && !r.Local {",
+   "new": "if r.Private == nil && !r.Local && false {"
+  },
+  {
+   "name": "G20 маршрут, которого нет у шлюза, принимается",
+   "file": "internal/llmgate/rules.go",
+   "old": "} else if r, ok := byPath[x.Route]; ok {",
+   "new": "} else if r, ok := byPath[x.Route]; ok || true {"
+  },
+  {
+   "name": "G21 Local с Private принимается",
+   "file": "internal/llmgate/route.go",
+   "old": "\t\t\tif r.Local {\n\t\t\t\treturn nil, fmt.Errorf(\"llmgate: route %s: a local route needs no private upstream",
+   "new": "\t\t\tif false {\n\t\t\t\treturn nil, fmt.Errorf(\"llmgate: route %s: a local route needs no private upstream"
+  },
+  {
+   "name": "W1 маршрут local на странице — «Облако»",
+   "file": "internal/view/read.go",
+   "old": "\tif b.Local && b.Private == nil {",
+   "new": "\tif false && b.Local && b.Private == nil {"
+  },
+  {
+   "name": "W2 отказ по квитанции запроса не узнаётся",
+   "file": "internal/view/index.go",
+   "old": "\tif e.Error == refusedError || e.refusedBy() != \"\" {",
+   "new": "\tif e.Error == refusedError {"
+  },
+  {
+   "name": "W3 отказ по исходу не узнаётся",
+   "file": "internal/view/index.go",
+   "old": "\tif e.Error == refusedError || e.refusedBy() != \"\" {",
+   "new": "\tif e.refusedBy() != \"\" {"
+  },
+  {
+   "name": "W4 решение правил не доходит до страницы",
+   "file": "internal/view/read.go",
+   "old": "\t\te.Policy = &p\n",
+   "new": "\t\t_ = p\n"
+  },
+  {
+   "name": "W5 маршрут шлюза и проверка не доходят до страницы",
+   "file": "internal/view/read.go",
+   "old": "\te.GateRoute, e.Checked = b.Route, b.Checked",
+   "new": "\te.GateRoute, e.Checked = \"\", false"
+  },
+  {
+   "name": "W6 запрос к своей модели — причина сеанса (в памяти)",
+   "file": "internal/view/index.go",
+   "old": " || c.Local == localRoute || c.Sticky {",
+   "new": " || c.Sticky {"
+  },
+  {
+   "name": "W7 запрос к своей модели — причина сеанса (Postgres)",
+   "file": "internal/view/pg.go",
+   "old": "AND local <> 'sticky' AND local <> 'route' AND req <>",
+   "new": "AND local <> 'sticky' AND req <>"
+  },
+  {
+   "name": "W8 отбор «облако» в Postgres берёт отказ",
+   "file": "internal/view/pg.go",
+   "old": "where = append(where, \"local = '' AND request IS NOT NULL AND refused = '' AND error <> \"+lit(refusedError))",
+   "new": "where = append(where, \"local = '' AND request IS NOT NULL\")"
+  },
+  {
+   "name": "W9 счёт «облако» в Postgres берёт отказ",
+   "file": "internal/view/pg.go",
+   "old": "count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused')",
+   "new": "count(*) FILTER (WHERE local = '' AND request IS NOT NULL)"
+  },
+  {
+   "name": "W10 столбец refused не пишется",
+   "file": "internal/view/pg.go",
+   "old": "\t\t\tlit(e.Local), lit(e.refusedBy()))",
+   "new": "\t\t\tlit(e.Local), lit(\"\"))"
+  },
+  {
+   "name": "W11 столбец refused не сверяется с квитанцией",
+   "file": "internal/view/pg.go",
+   "old": "\t\t{\"refused\", cols.refusedBy() == pgText(e.refusedBy())},",
+   "new": "\t\t{\"refused\", true},"
+  },
+  {
+   "name": "W12 перенос таблиц версии 2 не заполняет local и refused",
+   "file": "internal/view/pg.go",
+   "old": "\t\t\tif e.Local != \"\" || e.refusedBy() != \"\" {",
+   "new": "\t\t\tif e.Local != \"\" && false {"
+  },
+  {
+   "name": "W13 таблицы версии 2 не переносятся",
+   "file": "internal/view/pg.go",
+   "old": "\tcase 1, 2:\n\t\tif err := p.migrate(c); err != nil {",
+   "new": "\tcase 1:\n\t\tif err := p.migrate(c); err != nil {"
+  },
+  {
+   "name": "W14 отказ — ошибка сотрудника (в памяти)",
+   "file": "internal/view/read.go",
+   "old": "\treturn b.Error != refusedError && (b.Error != \"\" || b.Status >= 400)",
+   "new": "\treturn b.Error != \"\" || b.Status >= 400"
+  },
+  {
+   "name": "W15 сбой модели — не ошибка сотрудника (в памяти)",
+   "file": "internal/view/read.go",
+   "old": "\treturn b.Error != refusedError && (b.Error != \"\" || b.Status >= 400)",
+   "new": "\treturn b.Error != refusedError && b.Error == \"\" && b.Status >= 400"
+  },
+  {
+   "name": "W16 отказ — ошибка сотрудника (Postgres)",
+   "file": "internal/view/pg.go",
+   "old": "(t.error <> %[2]s AND (t.error <> '' OR t.status >= 400)) AS failed",
+   "new": "(t.error = %[2]s OR (t.error <> '' OR t.status >= 400)) AS failed"
+  },
+  {
+   "name": "W17 перенос не вычитает отказы, посчитанные ошибками",
+   "file": "internal/view/pg.go",
+   "old": "SET errors = GREATEST(u.errors - r.n, 0)",
+   "new": "SET errors = GREATEST(u.errors - 0*r.n, 0)"
+  },
+  {
+   "name": "W18 список API: отказ — route cloud",
+   "file": "internal/view/server.go",
+   "old": "\t\trows[i].Route = rows[i].RouteOf()",
+   "new": "\t\t_ = rows[i].RouteOf()"
+  },
+  {
+   "name": "W19 открытый запрос API: отказ — route cloud",
+   "file": "internal/view/server.go",
+   "old": "\td.Route = d.RouteOf()",
+   "new": "\t_ = d.RouteOf()"
+  },
+  {
+   "name": "G22 под правилами чистка удаляет повёрнутые сегодня",
+   "file": "internal/llmgate/rotate.go",
+   "old": "g.cfg.Rules != nil && !at.Before(today) {",
+   "new": "g.cfg.Rules != nil && at.Before(today.Add(-24*time.Hour)) {"
+  },
+  {
+   "name": "G23 под правилами чистка не удаляет и вчерашние",
+   "file": "internal/llmgate/rotate.go",
+   "old": "g.cfg.Rules != nil && !at.Before(today) {",
+   "new": "g.cfg.Rules != nil && !at.Before(today.Add(-48*time.Hour)) {"
+  },
+  {
+   "name": "G24 начало суток — по UTC, а не по часам шлюза",
+   "file": "internal/llmgate/rules.go",
+   "old": "\treturn time.Date(y, m, d, 0, 0, 0, 0, g.loc)",
+   "new": "\treturn time.Date(y, m, d, 0, 0, 0, 0, time.UTC)"
+  }
+ ]
+}

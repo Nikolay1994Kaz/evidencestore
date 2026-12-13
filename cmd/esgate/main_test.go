@@ -114,7 +114,7 @@ func TestConfigMaxRequestsPerPerson(t *testing.T) {
 			t.Errorf("%s: %v", body, err)
 			continue
 		}
-		if g := gateConfig(c, nil, nil); c.MaxRequestsPerPerson != want || g.MaxPerPerson != want || g.MaxRequests != c.MaxRequests {
+		if g := gateConfig(c, nil, nil, nil); c.MaxRequestsPerPerson != want || g.MaxPerPerson != want || g.MaxRequests != c.MaxRequests {
 			t.Errorf("%s: max_requests_per_person %d, to the gateway %d of %d", body, c.MaxRequestsPerPerson, g.MaxPerPerson, g.MaxRequests)
 		}
 	}

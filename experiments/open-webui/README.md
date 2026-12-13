@@ -1,24 +1,44 @@
 # Стенд: живой Open WebUI против шлюза
 
-Проверка того, что шлюз узнаёт сотрудника чата (`docs/dev/DECISIONS.md`,
-п. 104 и 105), на настоящем Open WebUI, а не по его исходникам. Находки —
-`docs/dev/FINDINGS.md`, раздел «Живой Open WebUI против шлюза — 13.12».
+Проверка на настоящем Open WebUI, а не по его исходникам: шлюз узнаёт
+сотрудника чата (`docs/dev/DECISIONS.md`, п. 104 и 105) и решает по файлу
+правил (п. 106). Находки — `docs/dev/FINDINGS.md`, разделы «Живой Open WebUI
+против шлюза — 13.12» и «Файл правил на стенде — 13.12».
 
 ```
-браузер → Open WebUI (:3000) → esgate (127.0.0.1:8787) → hdrlog.py (:11435) → Ollama (:11434)
-                                  └─ квитанции → esview (127.0.0.1:8097)
+браузер → Open WebUI (:3000) → hdrlog.py front (:8786) → esgate (127.0.0.1:8787)
+   /local (local: true) → hdrlog.py (:11435) → Ollama (:11434)
+   /cloud → fakecloud.py (:11436, подставное облако, модель cloud-gpt)
+      личное (private) → hdrlog.py (:11437, подменяет модель, как LiteLLM) → Ollama
+   квитанции → esview (127.0.0.1:8097)
 ```
 
 - `esgate` — со списком сотрудников: служба `webui` (`vouches
-  X-OpenWebUI-User-Email`, `from 127.0.0.1`), люди `nikolay` и `tkp` с почтой,
-  руководитель `director` (страница, `sees *`). У `friend@example.com` записи
-  нет — на нём проверяется отказ.
-- Open WebUI ходит в шлюз токеном службы. Токен и класс служебного запроса —
-  свои заголовки подключения, заданные через `OPENAI_API_CONFIGS`
-  (`{"0": {"headers": {"x-es-token": "…", "X-OpenWebUI-Task": "{{TASK}}"}}}`).
-  Служебные запросы (заголовок, метки, продолжения) включены.
-- `hdrlog.py` пишет в `log/headers.jsonl`, какие заголовки дошли до модели.
-  Значения `Authorization` и `x-es-token` не пишутся — только то, что они были.
+  X-OpenWebUI-User-Email`, `from 127.0.0.1`), люди `nikolay` (Разработка),
+  `tkp` (Продажи) и `ivan` (Склад) с почтой, руководитель `director`
+  (страница, `sees *`). У `friend@example.com` записи нет — на нём
+  проверяется отказ. У `ivan` нет учётной записи Open WebUI: его запросы шлёт
+  `ask.sh` с токеном службы, как Open WebUI.
+- Правила — `rules.json`, пример из справки (`docs/llm-gateway.md`, Rules):
+  `pilots` (nikolay, petrova) — `/cloud` 50 в сутки, `sales` (отдел Продажи) —
+  `/cloud` 10 в сутки, личное — к локальной модели; все из списка — `/local`
+  без предела. Файл заводится при первом `up` и дальше не трогается: его
+  правят руками. `RULES=0 ./stand.sh up` — без правил.
+- `fakecloud.py` стоит на месте облачной модели: отвечает «Ответ подставного
+  облака №N» и пишет в `log/cloud.jsonl`, что до него дошло. Настоящего ключа
+  и расходов нет.
+- Open WebUI ходит в шлюз токеном службы, двумя подключениями: `/local`
+  (`qwen3:4b-instruct`) и `/cloud` (`cloud-gpt`). Токен, класс служебного
+  запроса и группы человека (названия и идентификаторы) — свои заголовки
+  подключения, заданные через `OPENAI_API_CONFIGS` (`"headers":
+  {"x-es-token": "…", "X-OpenWebUI-Task": "{{TASK}}",
+  "X-OpenWebUI-User-Groups": "{{USER_GROUPS}}", "X-OpenWebUI-User-Group-Ids":
+  "{{USER_GROUP_IDS}}"}`). Служебные
+  запросы (заголовок, метки, продолжения) включены и идут к модели разговора.
+- `hdrlog.py` пишет, какие заголовки прошли: перед моделью
+  (`log/headers.jsonl`) — что дошло до неё, перед шлюзом (`log/front.jsonl`) —
+  что шлёт сам Open WebUI. Значения `Authorization` и `x-es-token` не
+  пишутся — только то, что они были.
 - `browser.mjs` — сотрудник в настоящем Chrome без окна, через протокол
   отладки из Node (24+, пакеты не нужны).
 
@@ -31,13 +51,15 @@
 пароль.
 
 ```sh
-./stand.sh up        # собрать esgate, esview, esreceipt из дерева, завести список, запустить всё
+./stand.sh up        # собрать esgate, esview, esreceipt из дерева, завести список и правила, запустить всё
 ./stand.sh status
 ./stand.sh down      # данные остаются: ~/es-test-chat/owui и том es-test-chat
 ```
 
-Токены — в `~/es-test-chat/owui/tokens/`, по одному на файл. Квитанции — в
-`receipts/gate.jsonl`, журнал шлюза — в `log/esgate.log`.
+`DIR=…` — другая папка стенда (этап 2 гонялся в `~/es-test-chat/rules`).
+Токены — в `$DIR/tokens/`, по одному на файл. Квитанции — в
+`receipts/gate.jsonl`, журнал шлюза — в `log/esgate.log`, показатели —
+`http://127.0.0.1:9787/metrics`.
 
 ## Проверки
 
@@ -63,3 +85,31 @@ node browser.mjs shot http://127.0.0.1:8097/ page.png --token ~/es-test-chat/owu
 
 `ask` печатает JSON: номер разговора, ответ или ошибку, заголовок, метки,
 продолжения и текст на экране. Первый ответ модели на GTX 1650 — около 40 с.
+
+## Правила (этап 2)
+
+```sh
+D=~/es-test-chat/rules
+$D/bin/esgate policy show -config $D/gate.json          # версия, группы, правила
+$D/bin/esgate policy can  -config $D/gate.json -name tkp
+
+# предел sales — 10 в сутки: одиннадцатый запрос tkp — 403 со словами отказа
+for i in $(seq 11); do DIR=$D ./ask.sh tkp@example.com /cloud cloud-gpt "вопрос $i"; done
+# с личным — к локальной модели, в счёт не идёт (и сверх предела)
+DIR=$D ./ask.sh tkp@example.com /cloud cloud-gpt "Позвони по номеру +7 701 123 45 67"
+# правила на облако у склада нет; своя модель — всем
+DIR=$D ./ask.sh ivan@example.com /cloud cloud-gpt "Сколько на складе?"
+DIR=$D ./ask.sh ivan@example.com /local qwen3:4b-instruct "Привет"
+
+# в браузере: модель нового разговора — --model
+node browser.mjs ask ~/es-test-chat/user-nikolay.txt "План встречи" --model cloud-gpt --wait-tasks 40
+
+# что дошло до облака; какие группы назвал Open WebUI
+python3 -c 'import json; [print(json.loads(l)["n"], json.loads(l)["question"][:60]) for l in open("'$D'/log/cloud.jsonl")]'
+grep -o '"X-OpenWebUI-User-Groups": "[^"]*"' $D/log/front.jsonl | sort | uniq -c
+```
+
+Новая версия правил подхватывается при запросе не раньше чем через 10 с после
+прошлой сверки; битая — в журнале строкой `rules not reloaded`, в работе
+прежняя. Счёт пределов переживает перезапуск шлюза: он читается из квитанций
+этих суток.

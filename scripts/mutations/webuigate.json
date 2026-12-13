@@ -39,8 +39,8 @@
     {
       "name": "W6 отказ отправителю со списком не считается",
       "file": "internal/llmgate/llmgate.go",
-      "old": "\tg.stats.add(&g.stats.refused, whySender)\n\treturn \"\", \"\", \"\", false\n}",
-      "new": "\treturn \"\", \"\", \"\", false\n}"
+      "old": "\tg.stats.add(&g.stats.refused, whySender)\n\treturn person{}, false\n}",
+      "new": "\treturn person{}, false\n}"
     },
     {
       "name": "W7 отказ отправителю без списка не считается",

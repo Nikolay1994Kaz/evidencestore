@@ -37,6 +37,17 @@ func isRotated(base, name string) bool {
 	return ok && rotatedTail.MatchString(tail)
 }
 
+// rotatedAt — время поворота (UTC) из имени name файла, повёрнутого шлюзом
+// из файла base; ok == false — файл не такой.
+func rotatedAt(base, name string) (at time.Time, ok bool) {
+	tail, ok := strings.CutPrefix(name, base+".")
+	if !ok || !rotatedTail.MatchString(tail) {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(rotatedStamp, tail[:len(rotatedStamp)])
+	return at, err == nil
+}
+
 // rotatedName — свободное имя для файла path, повёрнутого в at.
 func rotatedName(path string, at time.Time) (string, error) {
 	stamp := path + "." + at.UTC().Format(rotatedStamp)
@@ -137,7 +148,17 @@ func (g *Gateway) Tidy() {
 		g.tidySay(d, "", nil)
 		spools = append(spools, s)
 	}
+	// Под правилами повёрнутые в эти сутки файлы ждут их конца, хотя бы
+	// сборщики их уже отправили: из них при запуске восстанавливается счёт
+	// пределов (restoreCounts).
+	var today time.Time
+	if g.cfg.Rules != nil {
+		today = g.dayStart(g.cfg.Now())
+	}
 	for _, path := range rotated {
+		if at, _ := rotatedAt(base, filepath.Base(path)); g.cfg.Rules != nil && !at.Before(today) {
+			continue
+		}
 		if g.tidyFile(path, spools) {
 			left--
 		}

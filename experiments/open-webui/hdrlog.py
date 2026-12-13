@@ -7,8 +7,16 @@
 запроса (значения Authorization и x-es-token не пишутся — только что они
 были). Ответ модели идёт клиенту как есть, потоком.
 
-    python3 hdrlog.py LISTEN UPSTREAM LOG
+С MODEL прослойка ещё и подменяет модель в теле запроса, как LiteLLM перед
+локальной моделью: запрос, который шлюз увёл с облачного маршрута по
+`private`, приходит с именем облачной модели, а Ollama знает только свои.
+
+Та же прослойка перед шлюзом (UPSTREAM — адрес esgate) пишет, какие заголовки
+шлёт сам Open WebUI: так проверяется, во что он разворачивает {{USER_GROUPS}}.
+
+    python3 hdrlog.py LISTEN UPSTREAM LOG [MODEL]
     python3 hdrlog.py 127.0.0.1:11435 http://127.0.0.1:11434 headers.jsonl
+    python3 hdrlog.py 127.0.0.1:11437 http://127.0.0.1:11434 private.jsonl qwen3:4b-instruct
 """
 import http.client
 import http.server
@@ -24,6 +32,7 @@ SECRET = {"authorization", "x-es-token"}
 
 def main():
     listen, upstream, log = sys.argv[1], sys.argv[2], sys.argv[3]
+    model = sys.argv[4] if len(sys.argv) > 4 else ""
     host, port = listen.rsplit(":", 1)
     up = urllib.parse.urlsplit(upstream)
     lock = threading.Lock()
@@ -40,11 +49,21 @@ def main():
             heads = {}
             for k, v in self.headers.items():
                 heads[k] = "<есть>" if k.lower() in SECRET else v
+            line = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "method": self.command,
+                    "path": self.path, "headers": heads}
+            if model and body:
+                try:
+                    req = json.loads(body)
+                    line["model"] = req.get("model")
+                    req["model"] = model
+                    body = json.dumps(req, ensure_ascii=False).encode()
+                except ValueError:
+                    pass
             with lock, open(log, "a", encoding="utf-8") as f:
-                f.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "method": self.command,
-                                    "path": self.path, "headers": heads}, ensure_ascii=False) + "\n")
+                f.write(json.dumps(line, ensure_ascii=False) + "\n")
             conn = http.client.HTTPConnection(up.hostname, up.port or 80, timeout=600)
-            fwd = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
+            fwd = {k: v for k, v in self.headers.items() if k.lower() not in HOP and k.lower() != "content-length"}
+            fwd["Content-Length"] = str(len(body))
             conn.request(self.command, self.path, body=body, headers=fwd)
             resp = conn.getresponse()
             self.send_response(resp.status, resp.reason)

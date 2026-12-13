@@ -45,6 +45,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/policy"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
@@ -75,6 +76,11 @@ type Config struct {
 	UsersFile string `json:"users_file"`
 	// Service — имя шлюза в access списка сотрудников; по умолчанию "llm".
 	Service string `json:"service"`
+	// Policy — файл правил (internal/policy, DECISIONS, п. 106): какие
+	// маршруты кому можно и сколько в сутки. Нужен users_file. Файл
+	// перечитывается без перезапуска; битый — в работе остаётся прежняя
+	// версия. Пусто — правил нет.
+	Policy string `json:"policy"`
 	// TokenHeader — заголовок с личным токеном; по умолчанию x-es-token.
 	// Шлюз снимает его до пересылки, со списком и без.
 	TokenHeader string `json:"token_header"`
@@ -150,6 +156,9 @@ type RouteConfig struct {
 	// "http://127.0.0.1:4000" у anthropic, "http://127.0.0.1:4000/v1" у
 	// openai. Есть — маршрут проверяет личное и с ним идёт туда.
 	Private string `json:"private"`
+	// Local — модель маршрута стоит на своём сервере (LiteLLM, Ollama на
+	// машине офиса): в квитанции и на странице — «Локально».
+	Local bool `json:"local"`
 }
 
 const (
@@ -219,6 +228,10 @@ func loadConfig(path string) (*Config, error) {
 		errs = append(errs, fmt.Errorf("service %q: 1 to 64 letters, digits and . _ -: the name of this gateway in the access lists of the users file", c.Service))
 	}
 	rel(&c.UsersFile)
+	rel(&c.Policy)
+	if c.Policy != "" && c.UsersFile == "" {
+		errs = append(errs, errors.New("policy without users_file: the rules speak of the people on the users list, and without it a name is only the client's word"))
+	}
 	if c.UsersFile == "" && c.Listen != "" && !loopbackAddr(c.Listen) {
 		errs = append(errs, fmt.Errorf("listen %q without users_file: the sender's name would be the client's word, from the %s header, so anyone on the network could sign as anyone; the gateway takes names from the header on a loopback address only, for a trial", c.Listen, c.UserHeader))
 	}
@@ -325,7 +338,7 @@ func parseRoutes(rc []RouteConfig) ([]llmgate.Route, error) {
 			errs = append(errs, fmt.Errorf("%s: upstream %q: plain HTTP only to a loopback address; requests carry prompts and the client's credentials", name, r.Upstream))
 			continue
 		}
-		route := llmgate.Route{Path: r.Path, API: llmgate.API(r.API), Upstream: u}
+		route := llmgate.Route{Path: r.Path, API: llmgate.API(r.API), Upstream: u, Local: r.Local}
 		if r.Private != "" {
 			pu, err := url.Parse(r.Private)
 			switch {
@@ -371,6 +384,11 @@ func main() {
 	// esgate users … — правка файла сотрудников, не шлюз (users.go).
 	if len(os.Args) > 1 && os.Args[1] == "users" {
 		os.Exit(usersCmd(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, time.Now))
+	}
+	// esgate policy … — правила шлюза: показать, что можно человеку
+	// (policy.go).
+	if len(os.Args) > 1 && os.Args[1] == "policy" {
+		os.Exit(policyCmd(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	// esgate cert … — сертификат сервера для офиса без своего УЦ (cert.go).
 	if len(os.Args) > 1 && os.Args[1] == "cert" {
@@ -428,17 +446,20 @@ func main() {
 		return
 	}
 	if *checkOnly {
-		warnings, services, err := check(cfg, *path)
+		warnings, lines, err := check(cfg, *path)
 		fail(err)
 		fmt.Println("ok: the gateway starts with these settings")
 		for _, r := range cfg.routes {
 			line := "route " + r.Path + " -> " + r.Upstream.String()
+			if r.Local {
+				line += " (a model on the office's own server)"
+			}
 			if r.Private != nil {
 				line += ", private requests -> " + r.Private.String()
 			}
 			fmt.Println(line)
 		}
-		for _, line := range services {
+		for _, line := range lines {
 			fmt.Println(line)
 		}
 		fmt.Print(warnings)
@@ -483,8 +504,12 @@ func main() {
 	} else {
 		log.Warn("no users file: the sender's name is the client's word, from the "+cfg.UserHeader+" header", "config", *path)
 	}
+	// Правила — тоже до того, как шлюз начнёт слушать, и их замену он берёт
+	// на тех же условиях, что при запуске.
+	rules, err := loadRules(cfg, cfg.Policy, log)
+	fail(err)
 
-	g, err := llmgate.New(gateConfig(cfg, people, key), log)
+	g, err := llmgate.New(gateConfig(cfg, people, rules, key), log)
 	fail(err)
 	if privateUnused(cfg) {
 		log.Warn(privateUnusedNote, "config", *path)
@@ -514,7 +539,6 @@ func startMetrics(addr string, collect func() []metrics.Family) (stop func(), bo
 	return func() { _ = srv.Close() }, ln.Addr().String(), nil
 }
 
-// gateConfig — настройки шлюза из файла настроек, список сотрудников и ключ.
 // privateUnused — в настройках есть раздел private (что искать, слова
 // компании), а ни один маршрут не называет локальную модель: запросы никто не
 // проверяет, и все идут в облако. Шлюз раньше запускался с этим молча, а
@@ -557,12 +581,13 @@ const receiptsWhy = "whoever reads it reads every request to the models and ever
 // заголовка, которое шлюз не берёт, — ключ печатался, а служба не вставала,
 // и под Windows о ней было видно только «не запустилась» (P-736).
 //
-// services — доверенные службы списка, которых пускает шлюз (Open WebUI): в
-// каком заголовке каждая называет человека и с каких адресов.
+// lines — доверенные службы списка, которых пускает шлюз (Open WebUI): в
+// каком заголовке каждая называет человека и с каких адресов; затем правила
+// (п. 106): версия файла и каждое правило шлюза.
 //
 // Чего check не видит: прав учётной записи службы (его запускает
 // администратор, а читает файлы служба) и занятого порта.
-func check(cfg *Config, path string) (warnings string, services []string, err error) {
+func check(cfg *Config, path string) (warnings string, lines []string, err error) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	if err := winacl.CheckConfig(path); err != nil {
@@ -607,15 +632,22 @@ func check(cfg *Config, path string) (warnings string, services []string, err er
 	} else {
 		log.Warn("no users file: the sender's name is the client's word, from the "+cfg.UserHeader+" header", "config", path)
 	}
-	if _, err := llmgate.New(gateConfig(cfg, people, key), log); err != nil {
+	rules, err := loadRules(cfg, cfg.Policy, log)
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := llmgate.New(gateConfig(cfg, people, rules, key), log); err != nil {
 		return "", nil, err
 	}
 	if people != nil {
 		for _, p := range people.People() {
 			if p.Vouches != "" && p.Allowed {
-				services = append(services, "service "+p.Name+" names the person by email in "+p.Vouches+", from "+fromText(p.From))
+				lines = append(lines, "service "+p.Name+" names the person by email in "+p.Vouches+", from "+fromText(p.From))
 			}
 		}
+	}
+	if rules != nil {
+		lines = append(lines, rulesText(rules.Rules(), rules.Path())...)
 	}
 	if privateUnused(cfg) {
 		log.Warn(privateUnusedNote, "config", path)
@@ -623,7 +655,7 @@ func check(cfg *Config, path string) (warnings string, services []string, err er
 	if len(cfg.CollectorSpools) == 0 {
 		log.Warn("collector_spools names no collector: the gateway rotates its receipts file and keeps the rotated files until they are deleted by hand", "rotate_mb", cfg.RotateMB)
 	}
-	return buf.String(), services, nil
+	return buf.String(), lines, nil
 }
 
 func exists(path string) bool {
@@ -631,9 +663,11 @@ func exists(path string) bool {
 	return err == nil
 }
 
-func gateConfig(cfg *Config, people *users.List, key ed25519.PrivateKey) llmgate.Config {
+// gateConfig — настройки шлюза из файла настроек, список сотрудников, правила
+// и ключ.
+func gateConfig(cfg *Config, people *users.List, rules *policy.File, key ed25519.PrivateKey) llmgate.Config {
 	return llmgate.Config{
-		Routes: cfg.routes, UserHeader: cfg.UserHeader, Users: people, TokenHeader: cfg.TokenHeader,
+		Routes: cfg.routes, UserHeader: cfg.UserHeader, Users: people, Rules: rules, TokenHeader: cfg.TokenHeader,
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
 		MaxText: cfg.MaxText, Private: cfg.private,
 		RotateBytes: int64(cfg.RotateMB) << 20, Collectors: cfg.CollectorSpools, MaxRequests: cfg.MaxRequests, MaxPerPerson: cfg.MaxRequestsPerPerson,

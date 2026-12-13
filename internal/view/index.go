@@ -76,11 +76,22 @@ type Entry struct {
 	// ещё и столбец: по нему отбор и счёт (схема 2). Route — local, cloud
 	// (квитанция запроса есть, к локальной модели он не уходил; у квитанций
 	// шлюза до 01.12 нет и upstream) или "": квитанции запроса нет.
+	//
+	// Маршрут шлюза, чья модель стоит на своём сервере (llmgate Route.Local,
+	// п. 106), — тоже local, с причиной route: запрос из офиса не выходил.
+	// Наружу (API страницы) Route уходит как RouteOf: отказ правил —
+	// refused.
 	Route    string `json:"route,omitempty"`
 	Upstream string `json:"upstream,omitempty"`
 	Local    string `json:"local,omitempty"`
 	Found    []Find `json:"found,omitempty"`
 	Sticky   bool   `json:"sticky,omitempty"`
+	// Policy — что решили правила шлюза (п. 106); nil — шлюз без правил.
+	// GateRoute — маршрут шлюза ("/cloud"; у квитанций до 13.12 — нет),
+	// Checked — маршрут проверил запрос на личное и не нашёл.
+	Policy    *Policy `json:"policy,omitempty"`
+	GateRoute string  `json:"gate_route,omitempty"`
+	Checked   bool    `json:"checked,omitempty"`
 
 	Answered   bool      `json:"answered"` // квитанция ответа есть
 	AnswerTime time.Time `json:"answer_time,omitzero"`
@@ -168,6 +179,26 @@ func previewCalls(calls []ToolCall, n int) []ToolCall {
 	}
 	return out
 }
+
+// Policy — что решили правила шлюза о запросе (llmgate PolicyNote): номер
+// правила, каким по счёту в сутки был запрос под пределом и сам предел,
+// почему запрос не передан (no-rule, limit); Version — отпечаток файла
+// правил.
+type Policy struct {
+	Version string `json:"version"`
+	Rule    int    `json:"rule,omitempty"`
+	Count   int    `json:"count,omitempty"`
+	Limit   int    `json:"limit,omitempty"`
+	Refused string `json:"refused,omitempty"`
+}
+
+// localRoute — причина в Local у запроса по маршруту к модели на своём
+// сервере: он к локальной модели не уводился, он к ней шёл.
+const localRoute = "route"
+
+// refusedError — исход запроса, который правила шлюза не пустили (llmgate
+// refuseByRules).
+const refusedError = "refused"
 
 // Find — вид находки и сколько раз он нашёлся в запросе.
 type Find struct {
@@ -490,8 +521,26 @@ type Query struct {
 	Only map[string]bool
 }
 
-// RouteOf — куда ушёл запрос: local, cloud или "" — квитанции запроса нет.
-func (e *Entry) RouteOf() string { return e.Route }
+// RouteOf — куда ушёл запрос: local, cloud, refused — никуда, правила шлюза
+// его не пустили, или "" — квитанции запроса нет. Отказ узнаётся по
+// квитанции запроса (Policy, в Postgres — столбец refused) и по исходу
+// (Error): квитанции ответа могло не лечь, квитанции запроса — не
+// прочитаться.
+func (e *Entry) RouteOf() string {
+	if e.Error == refusedError || e.refusedBy() != "" {
+		return "refused"
+	}
+	return e.Route
+}
+
+// refusedBy — почему правила шлюза не пустили запрос (по квитанции
+// запроса); "" — пустили, или шлюз без правил. В Postgres — столбец refused.
+func (e *Entry) refusedBy() string {
+	if e.Policy == nil {
+		return ""
+	}
+	return e.Policy.Refused
+}
 
 // reasons — причины, по которым запрос ушёл к локальной модели.
 func (e *Entry) reasons() []string {
@@ -687,7 +736,7 @@ func (ix *Index) cause(e Entry) *Cause {
 		// Разговор — одного человека: запрос другого сотрудника с тем же
 		// номером сеанса (его даёт клиент) причиной не будет — его могут
 		// не показывать тому, кто смотрит (шаг 2.3).
-		if c.Session != e.Session || c.User != e.User || c.Req == e.Req || c.Time.After(e.Time) || c.Local == "" || c.Sticky {
+		if c.Session != e.Session || c.User != e.User || c.Req == e.Req || c.Time.After(e.Time) || c.Local == "" || c.Local == localRoute || c.Sticky {
 			continue
 		}
 		return &Cause{Req: c.Req, Time: c.Time, Local: c.Local, Text: clip(c.Text, causeLen)}
@@ -737,10 +786,14 @@ type requestBody struct {
 	Encoding string `json:"encoding"`
 	Unparsed bool   `json:"unparsed"`
 	Upstream string `json:"upstream"`
+	Route    string `json:"route"`
+	Local    bool   `json:"local"`
+	Checked  bool   `json:"checked"`
 	Private  *struct {
 		Found  []Find `json:"found"`
 		Sticky bool   `json:"sticky"`
 	} `json:"private"`
+	Policy *Policy `json:"policy"`
 }
 
 type responseBody struct {

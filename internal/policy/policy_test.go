@@ -1,0 +1,179 @@
+package policy
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+	"testing"
+)
+
+// example — пример из описания пакета, с правилом другой службы между
+// правилами шлюза.
+const example = `{
+  "groups": [
+    {"name": "pilots", "people": ["nikolay", "petrova"]},
+    {"name": "sales", "departments": ["Продажи"]}
+  ],
+  "rules": [
+    {"service": "llm", "who": "pilots", "route": "/cloud", "limit": "50/day", "private": "local"},
+    {"service": "pg-shop", "who": "sales", "tables": ["orders"], "mode": "read"},
+    {"service": "llm", "who": "sales", "route": "/cloud", "limit": "10/day", "private": "local"},
+    {"service": "llm", "who": "*", "route": "/local"}
+  ]
+}`
+
+// ⭐ Решает первое подошедшее правило своей службы; номер правила — место в
+// файле среди правил всех служб; не подошло ни одно — нельзя. Группа по
+// отделу не берёт человека без отдела.
+func TestDecide(t *testing.T) {
+	r, err := Parse([]byte(example), "llm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, dept, route string
+		want              Decision
+	}{
+		{"nikolay", "Разработка", "/cloud", Decision{Rule: 1, PerDay: 50, Private: true}},
+		{"petrova", "Продажи", "/cloud", Decision{Rule: 1, PerDay: 50, Private: true}}, // первое подошедшее
+		{"tkp", "Продажи", "/cloud", Decision{Rule: 3, PerDay: 10, Private: true}},
+		{"tkp", "Продажи", "/local", Decision{Rule: 4}},
+		{"ivanov", "", "/cloud", Decision{}},
+		{"ivanov", "", "/local", Decision{Rule: 4}},
+		{"ivanov", "", "/anthropic", Decision{}},
+		{"Nikolay", "", "/cloud", Decision{}}, // имя — как в списке, с регистром
+	} {
+		if got := r.Decide(c.name, c.dept, c.route); got != c.want {
+			t.Errorf("%s (%q) %s: %+v; want %+v", c.name, c.dept, c.route, got, c.want)
+		}
+	}
+	if r.Others() != 1 || len(r.Own()) != 3 || r.Own()[2].N != 4 || r.Service() != "llm" {
+		t.Errorf("others %d, own %+v", r.Others(), r.Own())
+	}
+	sum := sha256.Sum256([]byte(example))
+	if r.Version() != hex.EncodeToString(sum[:]) || r.Short() != r.Version()[:12] {
+		t.Errorf("version %s", r.Version())
+	}
+	// Правило «*» на любом маршруте.
+	every, err := Parse([]byte(`{"rules": [{"service": "llm", "who": "*", "route": "*", "limit": "3/day"}]}`), "llm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := every.Decide("x", "", "/whatever"); got != (Decision{Rule: 1, PerDay: 3}) {
+		t.Errorf("*: %+v", got)
+	}
+}
+
+// Ошибки файла: что не так и где. Лишнее слово, повтор ключа, правило без
+// службы или с чужой группой — файл не принимается целиком.
+func TestParseErrors(t *testing.T) {
+	rule := func(s string) string { return `{"rules": [` + s + `]}` }
+	for _, c := range []struct{ file, err string }{
+		{``, "the file is empty"},
+		{`   `, "the file is empty"},
+		{`{}`, `no "rules" list`},
+		{`{"rules": []}`, "no rules for the service llm"},
+		{`{"rules": [], "rule": []}`, `unknown field "rule"`},
+		{`{"rules": []} {}`, "text after the rules"},
+		{`{"rules": [{"service": "llm", "who": "*", "route": "/local"}]}}`, "text after the rules"},
+		{`{"rules": [{"service": "llm", "who": "*", "route": "/local"}]}]` + "\n", "text after the rules"},
+		{`[]`, "cannot unmarshal array"},
+		{`{"rules": [{"service": "llm", "who": "*", "route": "/a", "who": "x"}]}`, `the key "who" is repeated in one object`},
+		{`{"groups": [{"name": "a", "people": ["x"], "people": ["y"]}], "rules": []}`, `the key "people" is repeated`},
+		{rule(`{"who": "*", "route": "/a"}`), `rule 1: no "service"`},
+		{rule(`{"service": "", "who": "*", "route": "/a"}`), `rule 1: service ""`},
+		{rule(`{"service": "llm", "route": "/a"}`), `rule 1: no "who"`},
+		{rule(`{"service": "llm", "who": "pilots", "route": "/a"}`), `rule 1: who "pilots": no such group`},
+		{rule(`{"service": "pg-shop", "who": "pilots"}`), `who "pilots": no such group`}, // и у чужого правила
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "mode": "read"}`), `unknown field "mode"`},
+		{rule(`{"service": "llm", "who": "*"}`), `route ""`},
+		{rule(`{"service": "llm", "who": "*", "route": "cloud"}`), `route "cloud"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/Cloud"}`), `route "/Cloud"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a/b"}`), `route "/a/b"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/."}`), `route "/."`},
+		{rule(`{"service": "llm", "who": "*", "route": "/.."}`), `route "/.."`},
+		{rule(`{"service": "llm", "who": "*", "route": "/` + strings.Repeat("a", 65) + `"}`), `route "/aaa`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": "50"}`), `limit "50"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": "0/day"}`), `limit "0/day"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": "-1/day"}`), `limit "-1/day"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": "+5/day"}`), `limit "+5/day"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": "050/day"}`), `limit "050/day"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": "50/week"}`), `limit "50/week"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": "1000001/day"}`), `limit "1000001/day"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "private": "refuse"}`), `private "refuse": only "local"`},
+		{rule(`{"service": "llm", "who": "*", "route": "/a", "limit": 50}`), "cannot unmarshal number"},
+		{`{"groups": [{"name": "*", "people": ["x"]}], "rules": []}`, `groups[0]: name "*"`},
+		{`{"groups": [{"name": "a b", "people": ["x"]}], "rules": []}`, `groups[0]: name "a b"`},
+		{`{"groups": [{"name": "a"}], "rules": []}`, "the group a has nobody"},
+		{`{"groups": [{"name": "a", "people": ["x"]}, {"name": "a", "people": ["y"]}], "rules": []}`, "groups[1]: the group a is named twice"},
+		{`{"groups": [{"name": "a", "people": ["x", "x"]}], "rules": []}`, "group a: x is named twice"},
+		{`{"groups": [{"name": "a", "people": ["x y"]}], "rules": []}`, `group a: person "x y"`},
+		{`{"groups": [{"name": "a", "departments": [""]}], "rules": []}`, `group a: department ""`},
+		{`{"groups": [{"name": "a", "departments": ["Продажи", "Продажи"]}], "rules": []}`, "the department Продажи is named twice"},
+		{`{"groups": [{"name": "a", "people": ["x"], "email": "x@y"}], "rules": []}`, `unknown field "email"`},
+		{"{\"rules\": [{\"service\": \"llm\", \"who\": \"*\", \"route\": \"/a\xff\"}]}", "UTF-8"},
+	} {
+		_, err := Parse([]byte(c.file), "llm")
+		if err == nil || !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s\n  err %v\n  want %q", c.file, err, c.err)
+		}
+	}
+	if _, err := Parse([]byte(`{"rules": []}`), "bad name"); err == nil {
+		t.Error("a bad service name is taken")
+	}
+	big := `{"rules": [{"service": "llm", "who": "*", "route": "/a"}], "groups": [` + strings.Repeat(`{"name": "g", "people": ["x"]},`, MaxFile/30) + `]}`
+	if _, err := Parse([]byte(big), "llm"); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("a file over MaxFile: %v", err)
+	}
+}
+
+// Ошибок в файле несколько — названы все, а не первая: правка за один
+// заход.
+func TestParseNamesEveryError(t *testing.T) {
+	_, err := Parse([]byte(`{"groups": [{"name": "a"}], "rules": [
+	  {"service": "llm", "who": "*", "route": "cloud"},
+	  {"service": "llm", "who": "*", "route": "/a", "limit": "5"}]}`), "llm")
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, want := range []string{"groups[0]: the group a has nobody", `rule 1: route "cloud"`, `rule 2: limit "5"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%v\n  no %q", err, want)
+		}
+	}
+}
+
+// Правила другой службы шлюз не читает: их слова — её дело (в файле может
+// быть правило для базы со своими словами), но имя службы и группа
+// проверяются. Файл без правил своей службы — ошибка: службой не смог бы
+// пользоваться никто.
+func TestOtherServices(t *testing.T) {
+	file := `{"groups": [{"name": "sales", "departments": ["Продажи"]}], "rules": [
+	  {"service": "pg-shop", "who": "sales", "tables": ["orders"], "mode": "read", "anything": {"deep": [1, 2]}},
+	  {"service": "view", "who": "*", "sees": "own-department"}]}`
+	if _, err := Parse([]byte(file), "llm"); err == nil || !strings.Contains(err.Error(), "no rules for the service llm") {
+		t.Fatalf("no own rules: %v", err)
+	}
+	withOwn := strings.Replace(file, `"rules": [`, `"rules": [{"service": "llm", "who": "sales", "route": "/cloud"},`, 1)
+	r, err := Parse([]byte(withOwn), "llm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Others() != 2 || len(r.Own()) != 1 || r.Own()[0].N != 1 {
+		t.Errorf("others %d, own %+v", r.Others(), r.Own())
+	}
+}
+
+// BOM в начале (Блокнот Windows) не мешает; отпечаток — по байтам файла как
+// есть: по нему файл той версии узнаётся sha256sum.
+func TestBOM(t *testing.T) {
+	raw := "\ufeff" + `{"rules": [{"service": "llm", "who": "*", "route": "/local"}]}`
+	r, err := Parse([]byte(raw), "llm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(raw))
+	if r.Version() != hex.EncodeToString(sum[:]) {
+		t.Errorf("version %s", r.Version())
+	}
+}

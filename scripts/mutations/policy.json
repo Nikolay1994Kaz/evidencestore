@@ -1,0 +1,256 @@
+{
+ "packages": [
+  "./internal/policy/",
+  "./cmd/esgate/"
+ ],
+ "run": "^Test(Decide|Parse|ParseErrors|ParseNamesEveryError|OtherServices|BOM|FileReload|FileCheck|LoadFails|FileConcurrent|PolicyShow|PolicyCan|PolicyUsage|PolicyNeedsUsersFile|GateConfigCarriesRules|Check)",
+ "note": "Файл правил (DECISIONS п. 106): разбор и проверка (повтор ключа, лишнее слово, группы, маршрут, предел, private), решение — первое подошедшее правило своей службы, номер — место в файле, отпечаток — по байтам файла; подхват без перезапуска: не чаще Every, битая версия оставляет прежнюю и пишется в журнал одной строкой; esgate: policy в настройках (только со списком сотрудников), -check, esgate policy show|can.",
+ "mutations": [
+  {
+   "name": "P1 решает последнее подошедшее правило, а не первое",
+   "file": "internal/policy/policy.go",
+   "old": "\tfor _, x := range r.own {\n\t\tif r.in(x.Who, name, dept) && (x.Route == All || x.Route == route) {\n\t\t\treturn Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}\n\t\t}\n\t}\n\treturn Decision{}",
+   "new": "\tvar d Decision\n\tfor _, x := range r.own {\n\t\tif r.in(x.Who, name, dept) && (x.Route == All || x.Route == route) {\n\t\t\td = Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}\n\t\t}\n\t}\n\treturn d"
+  },
+  {
+   "name": "P2 кто — не проверяется",
+   "file": "internal/policy/policy.go",
+   "old": "if r.in(x.Who, name, dept) && (x.Route == All || x.Route == route) {",
+   "new": "if (x.Route == All || x.Route == route) {"
+  },
+  {
+   "name": "P3 маршрут «*» не подходит к любому",
+   "file": "internal/policy/policy.go",
+   "old": "if r.in(x.Who, name, dept) && (x.Route == All || x.Route == route) {",
+   "new": "if r.in(x.Who, name, dept) && (x.Route == route) {"
+  },
+  {
+   "name": "P4 предел правила не доходит до решения",
+   "file": "internal/policy/policy.go",
+   "old": "return Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}",
+   "new": "return Decision{Rule: x.N, PerDay: 0, Private: x.Private == PrivateLocal}"
+  },
+  {
+   "name": "P5 private правила не доходит до решения",
+   "file": "internal/policy/policy.go",
+   "old": "return Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}",
+   "new": "return Decision{Rule: x.N, PerDay: x.PerDay, Private: false}"
+  },
+  {
+   "name": "P6 группа по людям не берёт людей",
+   "file": "internal/policy/policy.go",
+   "old": "return ok && (g.people[name] || g.depts[dept])",
+   "new": "return ok && (g.depts[dept])"
+  },
+  {
+   "name": "P7 группа по отделу не берёт отдел",
+   "file": "internal/policy/policy.go",
+   "old": "return ok && (g.people[name] || g.depts[dept])",
+   "new": "return ok && (g.people[name])"
+  },
+  {
+   "name": "P8 повтор ключа не проверяется",
+   "file": "internal/policy/policy.go",
+   "old": "if err := noRepeatedKeys(text); err != nil {",
+   "new": "if err := noRepeatedKeys(text); false && err != nil {"
+  },
+  {
+   "name": "P9 лишнее слово верхнего уровня принимается",
+   "file": "internal/policy/policy.go",
+   "old": "dec := json.NewDecoder(bytes.NewReader(text))\n\tdec.DisallowUnknownFields()",
+   "new": "dec := json.NewDecoder(bytes.NewReader(text))"
+  },
+  {
+   "name": "P10 лишнее слово своего правила принимается",
+   "file": "internal/policy/policy.go",
+   "old": "dec := json.NewDecoder(bytes.NewReader(raw))\n\tdec.DisallowUnknownFields()",
+   "new": "dec := json.NewDecoder(bytes.NewReader(raw))"
+  },
+  {
+   "name": "P11 текст после правил принимается",
+   "file": "internal/policy/policy.go",
+   "old": "\tif rest := bytes.Trim(text[dec.InputOffset():], \" \\t\\r\\n\"); len(rest) > 0 {",
+   "new": "\tif rest := bytes.Trim(text[dec.InputOffset():], \" \\t\\r\\n}]\"); len(rest) > 0 {"
+  },
+  {
+   "name": "P12 предел размера файла не проверяется",
+   "file": "internal/policy/policy.go",
+   "old": "if len(raw) > MaxFile {",
+   "new": "if false && len(raw) > MaxFile {"
+  },
+  {
+   "name": "P13 отпечаток — по тексту без BOM, а не по байтам файла",
+   "file": "internal/policy/policy.go",
+   "old": "sum := sha256.Sum256(raw)",
+   "new": "sum := sha256.Sum256(bytes.TrimPrefix(raw, []byte(\"\\xef\\xbb\\xbf\")))"
+  },
+  {
+   "name": "P14 файл без правил своей службы принимается",
+   "file": "internal/policy/policy.go",
+   "old": "if len(errs) == 0 && len(r.own) == 0 {",
+   "new": "if false && len(errs) == 0 && len(r.own) == 0 {"
+  },
+  {
+   "name": "P15 группа чужого правила не проверяется",
+   "file": "internal/policy/policy.go",
+   "old": "case *head.Who != All && !r.known(*head.Who):",
+   "new": "case *head.Who != All && !r.known(*head.Who) && *head.Service == r.service:"
+  },
+  {
+   "name": "P16 неизвестная группа в who принимается",
+   "file": "internal/policy/policy.go",
+   "old": "case *head.Who != All && !r.known(*head.Who):",
+   "new": "case false && *head.Who != All && !r.known(*head.Who):"
+  },
+  {
+   "name": "P17 маршрут правила не проверяется",
+   "file": "internal/policy/policy.go",
+   "old": "if x.Route != All && !validRoute(x.Route) {",
+   "new": "if false && x.Route != All && !validRoute(x.Route) {"
+  },
+  {
+   "name": "P18 маршруты «/.» и «/..» принимаются",
+   "file": "internal/policy/policy.go",
+   "old": "return s != \"/.\" && s != \"/..\"",
+   "new": "return true"
+  },
+  {
+   "name": "P19 предел с ведущим нулём принимается",
+   "file": "internal/policy/policy.go",
+   "old": "if !ok || err != nil || v < 1 || v > MaxPerDay || n != strconv.Itoa(v) {",
+   "new": "if !ok || err != nil || v < 1 || v > MaxPerDay {"
+  },
+  {
+   "name": "P20 предел больше MaxPerDay принимается",
+   "file": "internal/policy/policy.go",
+   "old": "if !ok || err != nil || v < 1 || v > MaxPerDay || n != strconv.Itoa(v) {",
+   "new": "if !ok || err != nil || v < 1 || n != strconv.Itoa(v) {"
+  },
+  {
+   "name": "P21 private кроме local принимается",
+   "file": "internal/policy/policy.go",
+   "old": "if x.Private != \"\" && x.Private != PrivateLocal {",
+   "new": "if false && x.Private != \"\" && x.Private != PrivateLocal {"
+  },
+  {
+   "name": "P22 группа без людей и отделов принимается",
+   "file": "internal/policy/policy.go",
+   "old": "if len(g.People) == 0 && len(g.Departments) == 0 {",
+   "new": "if false && len(g.People) == 0 && len(g.Departments) == 0 {"
+  },
+  {
+   "name": "P23 группа, названная дважды, принимается",
+   "file": "internal/policy/policy.go",
+   "old": "if _, dup := r.members[g.Name]; dup {",
+   "new": "if _, dup := r.members[g.Name]; false && dup {"
+  },
+  {
+   "name": "P24 имя группы не проверяется",
+   "file": "internal/policy/policy.go",
+   "old": "if !validGroup(g.Name) {",
+   "new": "if false && !validGroup(g.Name) {"
+  },
+  {
+   "name": "F1 файл сверяется при каждом вопросе, а не раз в Every",
+   "file": "internal/policy/file.go",
+   "old": "\tif now.Before(f.next) {\n\t\treturn\n\t}",
+   "new": "\tif false && now.Before(f.next) {\n\t\treturn\n\t}"
+  },
+  {
+   "name": "F2 следующая сверка не откладывается на Every",
+   "file": "internal/policy/file.go",
+   "old": "\tf.next = now.Add(Every)\n\told := f.cur.Load()",
+   "new": "\told := f.cur.Load()"
+  },
+  {
+   "name": "F3 проверка службы не идёт",
+   "file": "internal/policy/file.go",
+   "old": "if f.opts.Check != nil {",
+   "new": "if f.opts.Check != nil && false {"
+  },
+  {
+   "name": "F4 причина битой версии — в журнал на каждой сверке",
+   "file": "internal/policy/file.go",
+   "old": "if err.Error() != f.lastErr {",
+   "new": "if true {"
+  },
+  {
+   "name": "F5 новая версия не идёт в работу",
+   "file": "internal/policy/file.go",
+   "old": "\t\tf.cur.Store(r)\n\t\tf.opts.Log.Info(\"rules changed\"",
+   "new": "\t\tf.opts.Log.Info(\"rules changed\""
+  },
+  {
+   "name": "E1 правила без списка сотрудников принимаются",
+   "file": "cmd/esgate/main.go",
+   "old": "if c.Policy != \"\" && c.UsersFile == \"\" {",
+   "new": "if false && c.Policy != \"\" && c.UsersFile == \"\" {"
+  },
+  {
+   "name": "E2 путь правил — не от файла настроек",
+   "file": "cmd/esgate/main.go",
+   "old": "\trel(&c.Policy)\n",
+   "new": "\trel(new(string))\n"
+  },
+  {
+   "name": "E3 правила не доходят до шлюза",
+   "file": "cmd/esgate/main.go",
+   "old": "Users: people, Rules: rules, TokenHeader: cfg.TokenHeader,",
+   "new": "Users: people, TokenHeader: cfg.TokenHeader,"
+  },
+  {
+   "name": "E4 -check не читает правила",
+   "file": "cmd/esgate/main.go",
+   "old": "\trules, err := loadRules(cfg, cfg.Policy, log)\n\tif err != nil {\n\t\treturn \"\", nil, err\n\t}",
+   "new": "\trules, err := loadRules(cfg, \"\", log)\n\tif err != nil {\n\t\treturn \"\", nil, err\n\t}"
+  },
+  {
+   "name": "E5 -check не печатает правила",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tlines = append(lines, rulesText(rules.Rules(), rules.Path())...)",
+   "new": "\t\t_ = rules"
+  },
+  {
+   "name": "E6 policy can без отдела человека",
+   "file": "cmd/esgate/policy.go",
+   "old": "d := rs.Decide(p.Name, p.Department, r.Path)",
+   "new": "d := rs.Decide(p.Name, \"\", r.Path)"
+  },
+  {
+   "name": "E7 почта — с учётом регистра",
+   "file": "cmd/esgate/policy.go",
+   "old": "strings.EqualFold(p.Email, strings.TrimSpace(name))",
+   "new": "p.Email == name"
+  },
+  {
+   "name": "E8 -file не заменяет файл из настроек",
+   "file": "cmd/esgate/policy.go",
+   "old": "\tif *file != \"\" {\n\t\trulesFile = *file",
+   "new": "\tif false {\n\t\trulesFile = *file"
+  },
+  {
+   "name": "E9 «нельзя ничего» — код 0",
+   "file": "cmd/esgate/policy.go",
+   "old": "\tif !some {\n\t\treturn 1\n\t}",
+   "new": "\tif !some && false {\n\t\treturn 1\n\t}"
+  },
+  {
+   "name": "E10 проверка маршрутов не идёт в policy show",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\t\treturn routes(r)",
+   "new": "\t\t\t_ = routes\n\t\t\treturn nil"
+  },
+  {
+   "name": "E11 can: личное по маршруту не названо",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\tcase r.Private != nil:\n\t\t\tline += \", what is found private goes to the local model\"",
+   "new": "\t\tcase r.Private != nil && d.Private:\n\t\t\tline += \", what is found private goes to the local model\""
+  },
+  {
+   "name": "E12 can: своя модель не названа",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\tcase r.Local:\n\t\t\tline += \", the model on the office's own server\"",
+   "new": "\t\tcase r.Local && false:\n\t\t\tline += \", the model on the office's own server\""
+  }
+ ]
+}

@@ -39,6 +39,7 @@ const KINDS = {
   unreadable: ["нечитаемый запрос", "запрос не читается"],
   sticky: ["тот же разговор", "разговор уже у локальной модели"],
   private: ["личное", "личное"],
+  route: ["свой сервер", "модель на своём сервере"],
 };
 // own — значение словаря по ключу из квитанции: только своё. У объекта есть
 // и чужие — «constructor», «toString», — и слово из квитанции, совпавшее с
@@ -86,7 +87,24 @@ function num(n) { return (n || 0).toLocaleString("ru-RU"); }
 
 // Куда ушёл запрос (route с сервера): local, cloud или "" — квитанции
 // запроса нет. reasons — почему к локальной модели.
-const routeOf = (e) => e.route || "";
+// routeOf — куда ушёл запрос: local, cloud, refused — никуда, правила шлюза
+// его не пустили (п. 106), или "" — квитанции запроса нет.
+const routeOf = (e) => (e.error === "refused" || (e.policy && e.policy.refused) ? "refused" : e.route || "");
+// ruleText — что решили правила шлюза о пропущенном запросе: «правило 1,
+// 12-й из 50 за сутки»; "" — шлюз без правил.
+function ruleText(d) {
+  const p = d.policy;
+  if (!p || !p.rule) return "";
+  return "правило " + p.rule + (p.limit ? (p.count ? ", " + p.count + "-й из " + p.limit + " за сутки" : ", предел " + p.limit + " в сутки") : "");
+}
+// refusalText — почему правила не пустили запрос.
+function refusalText(d) {
+  const p = d.policy || {};
+  const where = d.gate_route ? " на маршруте " + d.gate_route : "";
+  if (p.refused === "limit") return "Шлюз не отправил запрос: " + d.user + " уже отправил за сутки столько запросов" + where + ", сколько позволяет правило " + p.rule + " (" + p.limit + "). Счёт начнётся заново в полночь по часам шлюза.";
+  if (p.refused === "no-rule") return "Шлюз не отправил запрос: ни одно правило не позволяет " + d.user + where + ".";
+  return "Шлюз не отправил запрос: его не пропустили правила.";
+}
 const reasons = (e) => (e.local ? e.local.split(",") : []);
 const reasonsText = (local) => (local || "").split(",").filter(Boolean).map(kindShort).join(", ");
 function times(e, kind) {
@@ -184,6 +202,7 @@ const ERRORS = {
   "client-gone": "клиент не дождался ответа",
   "no-response": "ответа не было",
   "not-forwarded": "запрос не отправлен",
+  "refused": "не пропущен",
 };
 
 // errorOf — ошибка запроса словами; "" — ошибки нет. raw — как она записана:
@@ -292,7 +311,8 @@ function row(e) {
   const route = routeOf(e);
   const badge = route === "local" ? el("span", { class: "badge local", text: "Локально" })
     : route === "cloud" ? el("span", { class: "badge cloud", text: "Облако" })
-      : el("span", { class: "badge unknown", text: "неизвестно" });
+      : route === "refused" ? el("span", { class: "badge refused", text: "Отказ" })
+        : el("span", { class: "badge unknown", text: "неизвестно" });
   if (e.upstream) badge.title = e.upstream;
   const where = el("div", { class: "route" }, badge, e.model ? el("div", { class: "model", text: e.model }) : null);
   if (route === "local") {
@@ -432,7 +452,7 @@ function tasksOf(rows) {
 // просила модель за эти шаги и чем кончилось.
 function stepsLine(t, open) {
   const names = new Map(), shell = [], rest = []; // команды оболочки — первыми: их ищут глазами
-  let errors = 0, cut = 0;
+  let errors = 0, refused = 0, cut = 0;
   for (const e of t.steps) {
     const calls = e.tool_calls && e.tool_calls.length ? e.tool_calls : (e.tool_uses || []).map((name) => ({ name }));
     for (const c of calls) {
@@ -443,7 +463,8 @@ function stepsLine(t, open) {
     // при запуске) работе человека не помешал: он виден в раскрытых шагах
     // (P-760).
     if (e.class === "auxiliary") continue;
-    if (e.error || e.status >= 400) errors++;
+    if (e.error === "refused") refused++; // правила не пустили: не ошибка, свой счёт
+    else if (e.error || e.status >= 400) errors++;
     else if (e.answered && !e.complete) cut++;
   }
   const n = t.steps.length, word = n % 10 === 1 && n % 100 !== 11 ? "шаг" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? "шага" : "шагов";
@@ -468,6 +489,7 @@ function stepsLine(t, open) {
   if (went.local) box.append(el("span", { class: "badge local", text: "Локально: " + went.local + (why.size ? " · " + [...why].join(", ") : "") }));
   if (went.cloud) box.append(el("span", { class: "badge cloud", text: "Облако: " + went.cloud }));
   if (errors) box.append(el("span", { class: "badmark", text: "ошибок: " + errors }));
+  if (refused) box.append(el("span", { class: "badmark", text: "не пропущено правилами: " + refused }));
   if (cut) box.append(el("span", { class: "warnmark", text: "ответов оборвано: " + cut }));
   const cmds = shell.concat(rest);
   if (cmds.length) box.append(el("div", { class: "calls", title: cmds.join("\n"), text: "→ " + cmds.join("; ") }));
@@ -720,7 +742,10 @@ async function showDetail(req) {
   }
   const dl = el("dl");
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
-  kv("Куда ушёл", (routeOf(d) === "local" ? "локальная модель " : routeOf(d) === "cloud" ? "облако " : "") + (d.upstream || ""));
+  kv("Куда ушёл", routeOf(d) === "refused" ? "никуда: не пропущен правилами шлюза"
+    : (routeOf(d) === "local" ? "локальная модель " : routeOf(d) === "cloud" ? "облако " : "") + (d.upstream || ""));
+  kv("Маршрут шлюза", d.gate_route);
+  kv("Правила шлюза", d.policy ? (ruleText(d) || "ни одно правило не подошло") + " · версия " + d.policy.version.slice(0, 12) : "");
   kv("Модель", d.model); kv("Путь", (d.api || "") + " " + (d.path || "")); kv("Сеанс", d.session); kv("Класс", d.class);
   kv("Инструменты (просила модель)", (d.tool_uses || []).join(", ")); kv("Результатов инструментов", d.tool_results);
   kv("Сообщений в разговоре", d.messages); kv("Токенов вход / выход", d.tokens_in || d.tokens_out ? num(d.tokens_in) + " / " + num(d.tokens_out) : "");
@@ -740,9 +765,11 @@ const finds = (d) => (d.found || []).filter((f) => !NOREAD.includes(f.kind)).sor
 // gateNote — что шлюз сделал с запросом, коротко: подпись под «шлюз».
 function gateNote(d) {
   const route = routeOf(d);
-  if (route === "cloud") return "пропустил";
+  if (route === "refused") return d.policy && d.policy.refused === "limit" ? "не пропустил: предел в сутки" : "не пропустил: нет правила";
+  if (route === "cloud") return "пропустил" + (ruleText(d) ? ": " + ruleText(d) : "");
   if (route !== "local") return "";
   const parts = [];
+  if (reasons(d).includes("route")) parts.push("к своей модели" + (ruleText(d) ? ", " + ruleText(d) : ""));
   const f = finds(d);
   if (f.length) parts.push("нашёл: " + f.map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", "));
   if (reasons(d).some((k) => NOREAD.includes(k))) parts.push("не прочёл запрос");
@@ -755,7 +782,9 @@ function pathOf(d) {
   const p = el("div", { class: "path" },
     el("span", { class: "node", text: d.user }), arrow(),
     el("span", { class: "node" }, "шлюз", el("small", { text: gateNote(d) })), arrow());
-  if (route === "local") {
+  if (route === "refused") {
+    p.append(el("span", { class: "node refused", text: "не отправлен" }));
+  } else if (route === "local") {
     p.append(el("span", { class: "node local" }, "локальная модель", el("small", { text: d.upstream || "" })),
       el("span", { class: "node skipped", text: "облако" }));
   } else if (route === "cloud") {
@@ -771,14 +800,24 @@ function pathOf(d) {
 // разговор держится у локальной модели.
 function whyOf(d) {
   const route = routeOf(d);
+  if (route === "refused") {
+    const box = el("div", { class: "why-box refused" }, el("p", { text: refusalText(d) }));
+    box.append(el("p", { text: "Текст ниже — что сотрудник пытался отправить; к модели он не ушёл." }));
+    return box;
+  }
   if (route === "cloud") {
-    return el("div", { class: "why-box cloud" }, el("p", {
-      text: d.upstream ? "Шлюз не перенаправил запрос к локальной модели: проверка личного ничего не нашла или на этом маршруте не включена."
-        : "Квитанция шлюза до 01.12: проверки личного тогда не было, запрос ушёл по своему маршруту.",
+    const box = el("div", { class: "why-box cloud" }, el("p", {
+      text: d.checked ? "Шлюз проверил запрос на личное и ничего не нашёл — запрос ушёл в облако."
+        : d.gate_route ? "На этом маршруте шлюза проверки личного нет: запрос ушёл в облако непроверенным."
+        : d.upstream ? "Шлюз не перенаправил запрос к локальной модели: проверка личного ничего не нашла или на этом маршруте не включена."
+          : "Квитанция шлюза до 01.12: проверки личного тогда не было, запрос ушёл по своему маршруту.",
     }));
+    if (ruleText(d)) box.append(el("p", { text: "Пропустили правила шлюза: " + ruleText(d) + "." }));
+    return box;
   }
   if (route !== "local") return null;
   const box = el("div", { class: "why-box local" });
+  if (reasons(d).includes("route")) box.append(el("p", { text: "Маршрут ведёт к модели на своём сервере: запрос из офиса не выходил." + (ruleText(d) ? " Пропустили правила шлюза: " + ruleText(d) + "." : "") }));
   const f = finds(d);
   if (f.length) {
     box.append(el("p", { text: "Шлюз нашёл в запросе личное — поэтому запрос ушёл к локальной модели и в облако не попал:" }));
