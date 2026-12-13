@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Стенд: живой Open WebUI против шлюза — доверенная служба с привязкой к адресу
-# (DECISIONS п. 104, 105) и файл правил (п. 106).
+# (DECISIONS п. 104, 105), файл правил (п. 106), группы чата и люди без записи
+# (п. 107, CHAT_GROUPS=1).
 #
 #   браузер → Open WebUI (порт 3000) → hdrlog.py (127.0.0.1:8786, пишет
 #   заголовки, которые шлёт Open WebUI) → esgate (127.0.0.1:8787, токен службы
@@ -33,13 +34,26 @@
 # sales (отдел Продажи) — /cloud 10 в сутки, личное — к локальной модели;
 # все из списка — /local без предела. RULES=0 — без файла правил.
 #
+# CHAT_GROUPS=1 — права по группам Open WebUI (п. 107): служба webui называет
+# и людей не из списка с почтой example.com и группы человека (заголовки
+# X-OpenWebUI-User-Groups и -Group-Ids); правила — группа чата «Сотрудники» —
+# /cloud 50 в сутки, личное — к локальной модели, остальные — /local;
+# BYPASS_MODEL_ACCESS_CONTROL=False: модели в Open WebUI видны по доступу,
+# заданному owui.py (model-access), — облачная только группе «Сотрудники».
+# Каталог по умолчанию — ~/es-test-chat/groups.
+#
 #   DIR=~/es-test-chat/owui  MODEL=qwen3:4b-instruct  ES_BIN=<готовые бинарники>
 set -euo pipefail
 umask 077
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 
-DIR=${DIR:-$HOME/es-test-chat/owui}
+CHAT_GROUPS=${CHAT_GROUPS:-0}
+if [ "$CHAT_GROUPS" = 1 ]; then
+	DIR=${DIR:-$HOME/es-test-chat/groups}
+else
+	DIR=${DIR:-$HOME/es-test-chat/owui}
+fi
 MODEL=${MODEL:-qwen3:4b-instruct}
 CHAT_PORT=${CHAT_PORT:-3000}
 GATE_PORT=${GATE_PORT:-8787}
@@ -95,7 +109,12 @@ add() { # имя, файл токена, параметры esgate users add
 users() {
 	mkdir -p "$DIR/tokens"
 	[ -f "$DIR/users.json" ] || printf '{"users": []}\n' >"$DIR/users.json"
-	add webui webui.txt -access llm -vouches X-OpenWebUI-User-Email -from 127.0.0.1
+	if [ "$CHAT_GROUPS" = 1 ]; then
+		add webui webui.txt -access llm -vouches X-OpenWebUI-User-Email -from 127.0.0.1 \
+			-domain example.com -groups X-OpenWebUI-User-Groups -group-ids X-OpenWebUI-User-Group-Ids
+	else
+		add webui webui.txt -access llm -vouches X-OpenWebUI-User-Email -from 127.0.0.1
+	fi
 	add nikolay nikolay.txt -access llm -email nikolay@example.com -department Разработка
 	add tkp tkp.txt -access llm -email tkp@example.com -department Продажи
 	add ivan ivan.txt -access llm -email ivan@example.com -department Склад
@@ -104,6 +123,21 @@ users() {
 
 rules() {
 	[ -f "$DIR/rules.json" ] && return
+	if [ "$CHAT_GROUPS" = 1 ]; then
+		cat >"$DIR/rules.json" <<'EOF'
+{
+  "groups": [
+    {"name": "staff", "service_groups": ["Сотрудники"]}
+  ],
+  "rules": [
+    {"service": "llm", "who": "staff", "route": "/cloud", "limit": "50/day", "private": "local"},
+    {"service": "llm", "who": "*", "route": "/local"}
+  ]
+}
+EOF
+		say "правила: $DIR/rules.json (группы чата)"
+		return
+	fi
 	cat >"$DIR/rules.json" <<'EOF'
 {
   "groups": [
@@ -185,11 +219,13 @@ EOF
 	# /cloud (подставное облако). Ключ модели — в Authorization (Ollama и
 	# подставное облако его не смотрят), токен службы, класс служебного запроса
 	# и группы человека в Open WebUI (названия и идентификаторы) — своими
-	# заголовками подключения; группы шлюз пока не читает (этап 3), прослойка
+	# заголовками подключения; шлюз читает группы при CHAT_GROUPS=1, прослойка
 	# front пишет, во что Open WebUI разворачивает {{USER_GROUPS}} и
 	# {{USER_GROUP_IDS}}. Служебные запросы (заголовок, метки,
 	# продолжения) включены и идут к модели разговора: на /cloud они в счёт
 	# предела.
+	local bypass=True
+	[ "$CHAT_GROUPS" = 1 ] && bypass=False
 	local configs
 	configs=$(python3 -c 'import json,sys; h={"x-es-token": open(sys.argv[1]).read().strip(), "X-OpenWebUI-Task": "{{TASK}}", "X-OpenWebUI-User-Groups": "{{USER_GROUPS}}", "X-OpenWebUI-User-Group-Ids": "{{USER_GROUP_IDS}}"}; print(json.dumps({"0": {"enable": True, "headers": h}, "1": {"enable": True, "headers": h}}))' "$DIR/tokens/webui.txt")
 	docker rm -f "$NAME" >/dev/null 2>&1 || true
@@ -205,7 +241,7 @@ EOF
 		-e OPENAI_API_KEYS="local;cloud" \
 		-e ENABLE_FORWARD_USER_INFO_HEADERS=True \
 		-e DEFAULT_MODELS="$MODEL" \
-		-e BYPASS_MODEL_ACCESS_CONTROL=True \
+		-e BYPASS_MODEL_ACCESS_CONTROL=$bypass \
 		"$IMAGE" >/dev/null
 	for _ in $(seq 120); do
 		curl -fsS "http://127.0.0.1:$CHAT_PORT/health" >/dev/null 2>&1 && break

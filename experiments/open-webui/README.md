@@ -2,8 +2,10 @@
 
 Проверка на настоящем Open WebUI, а не по его исходникам: шлюз узнаёт
 сотрудника чата (`docs/dev/DECISIONS.md`, п. 104 и 105) и решает по файлу
-правил (п. 106). Находки — `docs/dev/FINDINGS.md`, разделы «Живой Open WebUI
-против шлюза — 13.12» и «Файл правил на стенде — 13.12».
+правил (п. 106), а с `CHAT_GROUPS=1` — пускает людей из чата без записи и
+даёт права по группам Open WebUI (п. 107). Находки — `docs/dev/FINDINGS.md`,
+разделы «Живой Open WebUI против шлюза — 13.12», «Файл правил на стенде —
+13.12» и «Группы чата и люди без записи на стенде — 13.12».
 
 ```
 браузер → Open WebUI (:3000) → hdrlog.py front (:8786) → esgate (127.0.0.1:8787)
@@ -113,3 +115,46 @@ grep -o '"X-OpenWebUI-User-Groups": "[^"]*"' $D/log/front.jsonl | sort | uniq -c
 прошлой сверки; битая — в журнале строкой `rules not reloaded`, в работе
 прежняя. Счёт пределов переживает перезапуск шлюза: он читается из квитанций
 этих суток.
+
+## Группы чата и люди без записи (этап 3)
+
+`CHAT_GROUPS=1 ./stand.sh up` — отдельная папка `~/es-test-chat/groups`.
+Служба `webui` — с `-domain example.com` и заголовками групп; правила —
+группа чата «Сотрудники» — `/cloud` 50 в сутки, личное — к локальной модели,
+остальные — `/local`. Open WebUI — с `BYPASS_MODEL_ACCESS_CONTROL=False`:
+модель видна только тем, кому администратор дал доступ, поэтому после
+первого `up` доступ задаётся руками (P-793). Группы и люди — `owui.py`
+(администратор Open WebUI, только стандартная библиотека Python).
+
+```sh
+D=~/es-test-chat/groups; A=~/es-test-chat/admin.txt
+python3 owui.py $A model-access qwen3:4b-instruct '*'     # своя модель — всем
+python3 owui.py $A model-access cloud-gpt Сотрудники      # облачная — группе
+python3 owui.py $A group-add Сотрудники tkp@example.com    # группа и люди
+python3 owui.py $A groups                                  # группы, номера, люди
+
+# новый человек: пока pending — 401 Open WebUI; одобрен — своя модель;
+# в группе «Сотрудники» — и облако. В файле — почта первой строкой; пароля нет —
+# заводится и дописывается в файл
+printf 'petrova@example.com\n' > ~/es-test-chat/user-petrova.txt
+python3 owui.py $A user-add ~/es-test-chat/user-petrova.txt "Петрова"
+python3 owui.py $A user-role petrova@example.com user
+node browser.mjs ask ~/es-test-chat/user-petrova.txt "Привет" --wait-tasks 0
+python3 owui.py $A group-add Сотрудники petrova@example.com
+node browser.mjs ask ~/es-test-chat/user-petrova.txt "План встречи" --model cloud-gpt --wait-tasks 0
+
+# запятая или «%» в названии группы: группы не приняты, человек — как без групп
+python3 owui.py $A group-rename "Продажи опт" "Продажи, опт"
+grep "groups a service named" $D/log/esgate.log | tail -2
+
+# что можно человеку без записи с этими группами — до вопроса
+$D/bin/esgate policy can -config $D/gate.json -name friend@example.com -group Склад -group Сотрудники
+
+# чужой домен и занятое имя — 403 шлюза, без квитанции
+DIR=$D ./ask.sh guest@other.org /local qwen3:4b-instruct "Привет"
+```
+
+`ask.sh` шлёт запрос с токеном службы без заголовков групп — так шлюз видит
+человека без групп даже из «Сотрудников»: облако ему закрыто правилами, не
+только скрыто в Open WebUI. Группы в квитанции — поля `groups` и
+`group_ids`, у людей без записи ещё `email`.
