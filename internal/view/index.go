@@ -110,13 +110,17 @@ type Entry struct {
 	// AnswerUnparsed — шлюз ответ не разобрал: в квитанции его размер
 	// (AnswerBytes) и хэш, а текста нет, и пустой ответ — не «модель
 	// промолчала» (P-439).
-	AnswerUnparsed bool   `json:"answer_unparsed,omitempty"`
-	AnswerBytes    int64  `json:"answer_bytes,omitempty"`
-	Stop           string `json:"stop,omitempty"`
-	TokensIn       int64  `json:"tokens_in,omitempty"`
-	TokensOut      int64  `json:"tokens_out,omitempty"`
-	Millis         int64  `json:"ms,omitempty"`
-	Complete       bool   `json:"complete,omitempty"`
+	AnswerUnparsed bool  `json:"answer_unparsed,omitempty"`
+	AnswerBytes    int64 `json:"answer_bytes,omitempty"`
+	// AnswerNote — шлюз дописал в конец ответа пометку «ответила наша
+	// модель» (P-795): сотрудник видел ответ с ней, а в квитанции — ответ
+	// модели, как он пришёл.
+	AnswerNote bool   `json:"answer_note,omitempty"`
+	Stop       string `json:"stop,omitempty"`
+	TokensIn   int64  `json:"tokens_in,omitempty"`
+	TokensOut  int64  `json:"tokens_out,omitempty"`
+	Millis     int64  `json:"ms,omitempty"`
+	Complete   bool   `json:"complete,omitempty"`
 
 	// Intact — подписи и сцепка обеих квитанций целы.
 	Intact  bool   `json:"intact"`
@@ -827,6 +831,7 @@ type responseBody struct {
 	Complete bool  `json:"complete"`
 	Unparsed bool  `json:"unparsed"`
 	Bytes    int64 `json:"bytes"`
+	Note     bool  `json:"note"`
 }
 
 // serviceBlock — блоки, которые клиенты кладут рядом с текстом человека:
