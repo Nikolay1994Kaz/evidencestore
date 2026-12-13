@@ -1,0 +1,9 @@
+{
+  "groups": [
+    {"name": "staff", "service_groups": ["Сотрудники"]}
+  ],
+  "rules": [
+    {"service": "llm", "who": "staff", "route": "/cloud", "limit": "50/day", "private": "local"},
+    {"service": "llm", "who": "*", "route": "/local"}
+  ]
+}

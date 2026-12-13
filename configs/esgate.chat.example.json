@@ -1,0 +1,17 @@
+{
+  "listen": "0.0.0.0:8443",
+  "tls_cert": "/etc/esgate/tls.crt",
+  "tls_key": "/etc/esgate/tls.key",
+  "routes": [
+    {"path": "/local", "api": "openai", "upstream": "http://127.0.0.1:4000/v1", "local": true},
+    {"path": "/cloud", "api": "openai", "upstream": "https://api.openai.com/v1", "private": "http://127.0.0.1:4000/v1"}
+  ],
+  "private": {"key": "/etc/esgate/litellm.key", "terms": ["Romashka LLP"]},
+  "users_file": "/etc/evidencestore/users.json",
+  "policy": "/etc/evidencestore/rules.json",
+  "receipts": "/var/lib/esgate/receipts/esgate.jsonl",
+  "key": "/etc/esgate/esgate.key",
+  "gateway": "esgate",
+  "rotate_mb": 64,
+  "collector_spools": ["/var/lib/escollect/esgate"]
+}
