@@ -208,7 +208,7 @@ func (g *Gateway) rulesFor(who person, t *target) (*PolicyNote, policy.Decision)
 		return nil, policy.Decision{}
 	}
 	rs := g.cfg.Rules.Rules()
-	d := rs.Decide(who.name, who.department, t.route.Path)
+	d := rs.Decide(policy.Person{Name: who.name, Department: who.department, Groups: who.groups}, t.route.Path)
 	note := &PolicyNote{Version: rs.Version(), Rule: d.Rule, Limit: d.PerDay}
 	if d.Rule == 0 {
 		note.Refused = refusedNoRule

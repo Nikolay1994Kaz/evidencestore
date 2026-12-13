@@ -78,7 +78,7 @@ func TestPolicyShow(t *testing.T) {
 		"group sales: departments Продажи",
 		"rule 1: group pilots -> /cloud, 50 requests a day each, private -> the local model",
 		"rule 3: group sales -> /cloud, 10 requests a day each, private -> the local model",
-		"rule 4: everyone the users list lets in -> /local",
+		"rule 4: everyone the gateway lets in -> /local",
 		"a request no rule lets through is refused",
 	}
 	cfg, err := loadConfig(path)

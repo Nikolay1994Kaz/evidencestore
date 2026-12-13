@@ -27,8 +27,8 @@
     {
       "name": "V4 пробелы по краям email не снимаются",
       "file": "internal/users/users.go",
-      "old": "\tnamed = strings.TrimSpace(named)",
-      "new": "\tnamed = strings.TrimSuffix(named, \"\")"
+      "old": "\tnamed = strings.TrimSpace(named)\n\tif !ValidEmail(named) {",
+      "new": "\tnamed = strings.TrimSuffix(named, \"\")\n\tif !ValidEmail(named) {"
     },
     {
       "name": "V5 не email ищется, как email",
@@ -69,8 +69,8 @@
     {
       "name": "V11 via — не имя службы",
       "file": "internal/users/users.go",
-      "old": "\t\treturn p, svc.Name, nil",
-      "new": "\t\treturn p, p.Name, nil"
+      "old": "\t\tp.Sees = slices.Clone(p.Sees)\n\t\treturn p, svc.Name, nil",
+      "new": "\t\tp.Sees = slices.Clone(p.Sees)\n\t\treturn p, p.Name, nil"
     },
     {
       "name": "V12 срок — до мига включительно",
@@ -303,8 +303,8 @@
     {
       "name": "V50 list: email и заголовок местами",
       "file": "cmd/esgate/users.go",
-      "old": "exp, p.Email, p.Vouches, strings.Join(p.From, \",\"))",
-      "new": "exp, p.Vouches, p.Email, strings.Join(p.From, \",\"))"
+      "old": "exp, p.Email, p.Vouches, strings.Join(p.From, \",\"), p.Domain, groups)",
+      "new": "exp, p.Vouches, p.Email, strings.Join(p.From, \",\"), p.Domain, groups)"
     },
     {
       "name": "V51 столбец email не узнаётся",
@@ -339,8 +339,8 @@
     {
       "name": "F4 from у человека",
       "file": "internal/users/users.go",
-      "old": "\t\t} else if len(p.From) > 0 {",
-      "new": "\t\t} else if false {"
+      "old": "\t\t} else {\n\t\t\tif len(p.From) > 0 {",
+      "new": "\t\t} else {\n\t\t\tif false {"
     },
     {
       "name": "F5 неверный from пропускается",
@@ -441,8 +441,8 @@
     {
       "name": "F21 list: без from",
       "file": "cmd/esgate/users.go",
-      "old": "exp, p.Email, p.Vouches, strings.Join(p.From, \",\"))",
-      "new": "exp, p.Email, p.Vouches, \"\")"
+      "old": "exp, p.Email, p.Vouches, strings.Join(p.From, \",\"), p.Domain, groups)",
+      "new": "exp, p.Email, p.Vouches, \"\", p.Domain, groups)"
     }
   ]
 }

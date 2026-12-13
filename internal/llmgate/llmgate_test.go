@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -298,7 +299,7 @@ func TestStreamPassesThroughAndIsRecorded(t *testing.T) {
 		t.Errorf("tool results in the request receipt: %+v, want %+v", q.ToolResults, wantQ.ToolResults)
 	}
 	q.ToolResults, wantQ.ToolResults = nil, nil
-	if len(q.Req) != 16 || q != wantQ {
+	if len(q.Req) != 16 || !reflect.DeepEqual(q, wantQ) {
 		t.Errorf("request receipt:\n got %+v\nwant %+v", q, wantQ)
 	}
 	if a.Req != q.Req || a.Status != 200 || a.Answer != "Привет, мир" || a.Stop != "tool_use" ||

@@ -14,13 +14,19 @@
 //	{
 //	  "groups": [
 //	    {"name": "pilots", "people": ["nikolay", "petrova"]},
-//	    {"name": "sales", "departments": ["Продажи"]}
+//	    {"name": "sales", "departments": ["Продажи"]},
+//	    {"name": "staff", "service_groups": ["Сотрудники"]}
 //	  ],
 //	  "rules": [
 //	    {"service": "llm", "who": "pilots", "route": "/cloud", "limit": "50/day", "private": "local"},
+//	    {"service": "llm", "who": "staff", "route": "/cloud", "limit": "50/day", "private": "local"},
 //	    {"service": "llm", "who": "*", "route": "/local"}
 //	  ]
 //	}
+//
+// Человек в группе — по имени (people), по отделу из списка (departments)
+// или по группе, которой его назвала доверенная служба (service_groups:
+// группы Open WebUI, DECISIONS п. 107; users.NamedGroups).
 //
 // Решает первое подошедшее правило своей службы: человек — в группе who
 // («*» — каждый, кого список пускает в службу), маршрут — route («*» —
@@ -59,11 +65,13 @@ const MaxFile = 1 << 20
 // MaxPerDay — предел limit: больше — опечатка, а не предел.
 const MaxPerDay = 1000000
 
-// Group — группа людей: по имени из списка сотрудников и по отделу.
+// Group — группа людей: по имени из списка сотрудников, по отделу и по
+// группе доверенной службы.
 type Group struct {
-	Name        string   `json:"name"`
-	People      []string `json:"people,omitempty"`
-	Departments []string `json:"departments,omitempty"`
+	Name          string   `json:"name"`
+	People        []string `json:"people,omitempty"`
+	Departments   []string `json:"departments,omitempty"`
+	ServiceGroups []string `json:"service_groups,omitempty"`
 }
 
 // Rule — правило шлюза (служба "llm"), как в файле.
@@ -99,6 +107,15 @@ type Rules struct {
 type group struct {
 	people map[string]bool
 	depts  map[string]bool
+	named  map[string]bool // группы службы
+}
+
+// Person — о ком спрашивают: имя и отдел из списка сотрудников (у человека
+// без записи отдела нет) и группы, которыми его назвала доверенная служба
+// (nil — не назвала).
+type Person struct {
+	Name, Department string
+	Groups           []string
 }
 
 // Decision — что правила решили о запросе.
@@ -130,12 +147,12 @@ func (r *Rules) Groups() []Group { return append([]Group(nil), r.groups...) }
 // Others — сколько в файле правил других служб.
 func (r *Rules) Others() int { return r.others }
 
-// Decide — что можно человеку name из отдела dept на маршруте route:
-// первое подошедшее правило своей службы. dept == "" — отдела нет: группы
-// по отделам его не включают.
-func (r *Rules) Decide(name, dept, route string) Decision {
+// Decide — что можно человеку p на маршруте route: первое подошедшее правило
+// своей службы. Отдела нет — группы по отделам его не включают; групп
+// службы нет — группы по ним.
+func (r *Rules) Decide(p Person, route string) Decision {
 	for _, x := range r.own {
-		if r.in(x.Who, name, dept) && (x.Route == All || x.Route == route) {
+		if r.in(x.Who, p) && (x.Route == All || x.Route == route) {
 			return Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}
 		}
 	}
@@ -143,16 +160,27 @@ func (r *Rules) Decide(name, dept, route string) Decision {
 }
 
 // In — входит ли человек в группу who («*» — входит каждый).
-func (r *Rules) In(who, name, dept string) bool { return r.in(who, name, dept) }
+func (r *Rules) In(who string, p Person) bool { return r.in(who, p) }
 
-func (r *Rules) in(who, name, dept string) bool {
+func (r *Rules) in(who string, p Person) bool {
 	if who == All {
 		return true
 	}
 	// Отдела "" в группе не бывает (Parse его не пускает): человек без
 	// отдела в группу по отделу не входит.
 	g, ok := r.members[who]
-	return ok && (g.people[name] || g.depts[dept])
+	if !ok {
+		return false
+	}
+	if g.people[p.Name] || g.depts[p.Department] {
+		return true
+	}
+	for _, n := range p.Groups {
+		if g.named[n] {
+			return true
+		}
+	}
+	return false
 }
 
 // Parse разбирает и проверяет файл правил службы service.
@@ -215,10 +243,10 @@ func (r *Rules) addGroup(g Group) error {
 	if _, dup := r.members[g.Name]; dup {
 		return fmt.Errorf("the group %s is named twice", g.Name)
 	}
-	if len(g.People) == 0 && len(g.Departments) == 0 {
-		return fmt.Errorf("the group %s has nobody: name people or departments", g.Name)
+	if len(g.People) == 0 && len(g.Departments) == 0 && len(g.ServiceGroups) == 0 {
+		return fmt.Errorf("the group %s has nobody: name people, departments or groups of the service", g.Name)
 	}
-	m := group{people: map[string]bool{}, depts: map[string]bool{}}
+	m := group{people: map[string]bool{}, depts: map[string]bool{}, named: map[string]bool{}}
 	for _, p := range g.People {
 		if !users.ValidName(p) {
 			return fmt.Errorf("group %s: person %q: a name as on the users list (1 to 128 letters, digits and . _ @ -)", g.Name, p)
@@ -236,6 +264,15 @@ func (r *Rules) addGroup(g Group) error {
 			return fmt.Errorf("group %s: the department %s is named twice", g.Name, d)
 		}
 		m.depts[d] = true
+	}
+	for _, n := range g.ServiceGroups {
+		if !users.ValidGroupName(n) {
+			return fmt.Errorf("group %s: group of the service %q: 1 to 128 characters, without control characters, spaces at the ends, a comma or %% (a comma cannot be told from two groups, %% from the encoding)", g.Name, n)
+		}
+		if m.named[n] {
+			return fmt.Errorf("group %s: the group of the service %s is named twice", g.Name, n)
+		}
+		m.named[n] = true
 	}
 	r.members[g.Name] = m
 	return nil

@@ -9,20 +9,20 @@
   {
    "name": "P1 решает последнее подошедшее правило, а не первое",
    "file": "internal/policy/policy.go",
-   "old": "\tfor _, x := range r.own {\n\t\tif r.in(x.Who, name, dept) && (x.Route == All || x.Route == route) {\n\t\t\treturn Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}\n\t\t}\n\t}\n\treturn Decision{}",
-   "new": "\tvar d Decision\n\tfor _, x := range r.own {\n\t\tif r.in(x.Who, name, dept) && (x.Route == All || x.Route == route) {\n\t\t\td = Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}\n\t\t}\n\t}\n\treturn d"
+   "old": "\tfor _, x := range r.own {\n\t\tif r.in(x.Who, p) && (x.Route == All || x.Route == route) {\n\t\t\treturn Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}\n\t\t}\n\t}\n\treturn Decision{}",
+   "new": "\tvar d Decision\n\tfor _, x := range r.own {\n\t\tif r.in(x.Who, p) && (x.Route == All || x.Route == route) {\n\t\t\td = Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}\n\t\t}\n\t}\n\treturn d"
   },
   {
    "name": "P2 кто — не проверяется",
    "file": "internal/policy/policy.go",
-   "old": "if r.in(x.Who, name, dept) && (x.Route == All || x.Route == route) {",
+   "old": "if r.in(x.Who, p) && (x.Route == All || x.Route == route) {",
    "new": "if (x.Route == All || x.Route == route) {"
   },
   {
    "name": "P3 маршрут «*» не подходит к любому",
    "file": "internal/policy/policy.go",
-   "old": "if r.in(x.Who, name, dept) && (x.Route == All || x.Route == route) {",
-   "new": "if r.in(x.Who, name, dept) && (x.Route == route) {"
+   "old": "if r.in(x.Who, p) && (x.Route == All || x.Route == route) {",
+   "new": "if r.in(x.Who, p) && (x.Route == route) {"
   },
   {
    "name": "P4 предел правила не доходит до решения",
@@ -39,14 +39,14 @@
   {
    "name": "P6 группа по людям не берёт людей",
    "file": "internal/policy/policy.go",
-   "old": "return ok && (g.people[name] || g.depts[dept])",
-   "new": "return ok && (g.depts[dept])"
+   "old": "if g.people[p.Name] || g.depts[p.Department] {",
+   "new": "if g.depts[p.Department] {"
   },
   {
    "name": "P7 группа по отделу не берёт отдел",
    "file": "internal/policy/policy.go",
-   "old": "return ok && (g.people[name] || g.depts[dept])",
-   "new": "return ok && (g.people[name])"
+   "old": "if g.people[p.Name] || g.depts[p.Department] {",
+   "new": "if g.people[p.Name] {"
   },
   {
    "name": "P8 повтор ключа не проверяется",
@@ -135,8 +135,8 @@
   {
    "name": "P22 группа без людей и отделов принимается",
    "file": "internal/policy/policy.go",
-   "old": "if len(g.People) == 0 && len(g.Departments) == 0 {",
-   "new": "if false && len(g.People) == 0 && len(g.Departments) == 0 {"
+   "old": "if len(g.People) == 0 && len(g.Departments) == 0 && len(g.ServiceGroups) == 0 {",
+   "new": "if false && len(g.People) == 0 && len(g.Departments) == 0 && len(g.ServiceGroups) == 0 {"
   },
   {
    "name": "P23 группа, названная дважды, принимается",
@@ -213,8 +213,8 @@
   {
    "name": "E6 policy can без отдела человека",
    "file": "cmd/esgate/policy.go",
-   "old": "d := rs.Decide(p.Name, p.Department, r.Path)",
-   "new": "d := rs.Decide(p.Name, \"\", r.Path)"
+   "old": "d := rs.Decide(policy.Person{Name: p.Name, Department: p.Department, Groups: groups}, r.Path)",
+   "new": "d := rs.Decide(policy.Person{Name: p.Name, Groups: groups}, r.Path)"
   },
   {
    "name": "E7 почта — с учётом регистра",

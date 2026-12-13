@@ -69,8 +69,8 @@
   {
    "name": "G11 отдел человека, названного службой, не доходит до правил",
    "file": "internal/llmgate/llmgate.go",
-   "old": "return person{name: p.Name, department: p.Department, tokenID: users.ID(token), via: via}, true",
-   "new": "return person{name: p.Name, tokenID: users.ID(token), via: via}, true"
+   "old": "who = person{name: p.Name, department: p.Department, tokenID: users.ID(token), via: via}",
+   "new": "who = person{name: p.Name, tokenID: users.ID(token), via: via}"
   },
   {
    "name": "G12 счёт не восстанавливается из квитанций",
@@ -111,8 +111,8 @@
   {
    "name": "G18 правила без отдела",
    "file": "internal/llmgate/rules.go",
-   "old": "d := rs.Decide(who.name, who.department, t.route.Path)",
-   "new": "d := rs.Decide(who.name, \"\", t.route.Path)"
+   "old": "d := rs.Decide(policy.Person{Name: who.name, Department: who.department, Groups: who.groups}, t.route.Path)",
+   "new": "d := rs.Decide(policy.Person{Name: who.name, Groups: who.groups}, t.route.Path)"
   },
   {
    "name": "G19 private у маршрута без локальной модели принимается",
