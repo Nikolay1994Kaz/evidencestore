@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Стенд: живой Open WebUI против шлюза — доверенная служба с привязкой к адресу
-# (DECISIONS п. 104, 105).
+# (DECISIONS п. 104, 105) и файл правил (п. 106).
 #
-#   браузер → Open WebUI (порт 3000) → esgate (127.0.0.1:8787, токен службы
-#   webui, from 127.0.0.1) → hdrlog.py (127.0.0.1:11435, пишет заголовки,
-#   дошедшие до модели) → Ollama (127.0.0.1:11434)
+#   браузер → Open WebUI (порт 3000) → hdrlog.py (127.0.0.1:8786, пишет
+#   заголовки, которые шлёт Open WebUI) → esgate (127.0.0.1:8787, токен службы
+#   webui, from 127.0.0.1)
+#     /local (local: true) → hdrlog.py (127.0.0.1:11435, пишет заголовки,
+#       дошедшие до модели) → Ollama (127.0.0.1:11434)
+#     /cloud → fakecloud.py (127.0.0.1:11436, подставное облако: модель
+#       cloud-gpt); личное — по private → hdrlog.py (127.0.0.1:11437, подменяет
+#       модель, как LiteLLM) → Ollama
 #   страница руководителя — esview (127.0.0.1:8097)
 #
 #   ./stand.sh up       собрать из дерева, завести список, запустить всё
@@ -16,9 +21,17 @@
 # nikolay, tkp @example.com, пароли — в ~/es-test-chat/*.txt. Шлюз, страница
 # и список — в $DIR, отдельно от прежнего стенда: его квитанции не трогаются.
 #
-# Список сотрудников (заводится при первом up): служба webui; nikolay и tkp с
-# почтой; руководитель director (страница). friend@example.com в списке нет —
-# на нём проверяется отказ «такого email нет».
+# Список сотрудников (заводится при первом up): служба webui; nikolay
+# (Разработка), tkp (Продажи) и ivan (Склад) с почтой — у ivan учётной записи
+# Open WebUI нет, его запросы шлёт curl с токеном службы; руководитель director
+# (страница). friend@example.com в списке нет — на нём проверяется отказ
+# «такого email нет».
+#
+# Правила — rules.json (заводится при первом up, дальше не трогается: его
+# правят руками и смотрят, как шлюз подхватывает версию) — пример из справки
+# (docs/llm-gateway.md, Rules): pilots (nikolay, petrova) — /cloud 50 в сутки,
+# sales (отдел Продажи) — /cloud 10 в сутки, личное — к локальной модели;
+# все из списка — /local без предела. RULES=0 — без файла правил.
 #
 #   DIR=~/es-test-chat/owui  MODEL=qwen3:4b-instruct  ES_BIN=<готовые бинарники>
 set -euo pipefail
@@ -32,6 +45,11 @@ CHAT_PORT=${CHAT_PORT:-3000}
 GATE_PORT=${GATE_PORT:-8787}
 VIEW_PORT=${VIEW_PORT:-8097}
 HDR_PORT=${HDR_PORT:-11435}
+FRONT_PORT=${FRONT_PORT:-8786}
+CLOUD_PORT=${CLOUD_PORT:-11436}
+PRIV_PORT=${PRIV_PORT:-11437}
+CLOUD_MODEL=${CLOUD_MODEL:-cloud-gpt}
+RULES=${RULES:-1}
 OLLAMA=${OLLAMA:-http://127.0.0.1:11434}
 IMAGE=${IMAGE:-ghcr.io/open-webui/open-webui:main}
 SECRET=${SECRET:-$HOME/es-test-chat/webui.secret}
@@ -80,7 +98,26 @@ users() {
 	add webui webui.txt -access llm -vouches X-OpenWebUI-User-Email -from 127.0.0.1
 	add nikolay nikolay.txt -access llm -email nikolay@example.com -department Разработка
 	add tkp tkp.txt -access llm -email tkp@example.com -department Продажи
+	add ivan ivan.txt -access llm -email ivan@example.com -department Склад
 	add director director.txt -access view -sees '*'
+}
+
+rules() {
+	[ -f "$DIR/rules.json" ] && return
+	cat >"$DIR/rules.json" <<'EOF'
+{
+  "groups": [
+    {"name": "pilots", "people": ["nikolay", "petrova"]},
+    {"name": "sales", "departments": ["Продажи"]}
+  ],
+  "rules": [
+    {"service": "llm", "who": "pilots", "route": "/cloud", "limit": "50/day", "private": "local"},
+    {"service": "llm", "who": "sales", "route": "/cloud", "limit": "10/day", "private": "local"},
+    {"service": "llm", "who": "*", "route": "/local"}
+  ]
+}
+EOF
+	say "правила: $DIR/rules.json"
 }
 
 up() {
@@ -95,15 +132,26 @@ up() {
 	build
 	[ -f "$DIR/keys/gate.key" ] || "$BIN/esreceipt" keygen -key "$DIR/keys/gate.key" >/dev/null
 	users
+	local policy=""
+	if [ "$RULES" = 1 ]; then
+		rules
+		policy='"policy": "rules.json",'
+	fi
 
 	cat >"$DIR/gate.json" <<EOF
 {
   "listen": "127.0.0.1:$GATE_PORT",
-  "routes": [{"path": "/local", "api": "openai", "upstream": "http://127.0.0.1:$HDR_PORT/v1"}],
+  "routes": [
+    {"path": "/local", "api": "openai", "upstream": "http://127.0.0.1:$HDR_PORT/v1", "local": true},
+    {"path": "/cloud", "api": "openai", "upstream": "http://127.0.0.1:$CLOUD_PORT/v1", "private": "http://127.0.0.1:$PRIV_PORT/v1"}
+  ],
+  "private": {"terms": ["Ромашка"]},
   "users_file": "users.json",
+  $policy
   "receipts": "receipts/gate.jsonl",
   "key": "keys/gate.key",
-  "log": "log/esgate.log"
+  "log": "log/esgate.log",
+  "metrics_listen": "127.0.0.1:9787"
 }
 EOF
 	(cd "$DIR" && "$BIN/esgate" -config gate.json -check) || die "esgate -check"
@@ -121,6 +169,9 @@ EOF
 EOF
 
 	running "$DIR/hdrlog.pid" python3 || background hdrlog python3 "$HERE/hdrlog.py" "127.0.0.1:$HDR_PORT" "$OLLAMA" "$DIR/log/headers.jsonl"
+	running "$DIR/private.pid" python3 || background private python3 "$HERE/hdrlog.py" "127.0.0.1:$PRIV_PORT" "$OLLAMA" "$DIR/log/private.jsonl" "$MODEL"
+	running "$DIR/cloud.pid" python3 || background cloud python3 "$HERE/fakecloud.py" "127.0.0.1:$CLOUD_PORT" "$CLOUD_MODEL" "$DIR/log/cloud.jsonl"
+	running "$DIR/front.pid" python3 || background front python3 "$HERE/hdrlog.py" "127.0.0.1:$FRONT_PORT" "http://127.0.0.1:$GATE_PORT" "$DIR/log/front.jsonl"
 	running "$DIR/esgate.pid" esgate || background esgate "$BIN/esgate" -config gate.json
 	running "$DIR/esview.pid" esview || background esview "$BIN/esview" -config view.json
 	for _ in $(seq 40); do
@@ -130,12 +181,17 @@ EOF
 	running "$DIR/esgate.pid" esgate || { tail -n 5 "$DIR/log/esgate.log" >&2; die "шлюз не запустился"; }
 	say "шлюз http://127.0.0.1:$GATE_PORT, страница http://127.0.0.1:$VIEW_PORT (токен руководителя — $DIR/tokens/director.txt)"
 
-	# Подключение к шлюзу: ключ модели — в Authorization (Ollama его не
-	# смотрит), токен службы и класс служебного запроса — своими заголовками
-	# подключения. Служебные запросы (заголовок, метки, продолжения) включены:
-	# стенд проверяет, что на странице они не выглядят вопросами.
+	# Два подключения к шлюзу через прослойку front: /local (своя модель) и
+	# /cloud (подставное облако). Ключ модели — в Authorization (Ollama и
+	# подставное облако его не смотрят), токен службы, класс служебного запроса
+	# и группы человека в Open WebUI (названия и идентификаторы) — своими
+	# заголовками подключения; группы шлюз пока не читает (этап 3), прослойка
+	# front пишет, во что Open WebUI разворачивает {{USER_GROUPS}} и
+	# {{USER_GROUP_IDS}}. Служебные запросы (заголовок, метки,
+	# продолжения) включены и идут к модели разговора: на /cloud они в счёт
+	# предела.
 	local configs
-	configs=$(python3 -c 'import json,sys; print(json.dumps({"0": {"enable": True, "headers": {"x-es-token": open(sys.argv[1]).read().strip(), "X-OpenWebUI-Task": "{{TASK}}"}}}))' "$DIR/tokens/webui.txt")
+	configs=$(python3 -c 'import json,sys; h={"x-es-token": open(sys.argv[1]).read().strip(), "X-OpenWebUI-Task": "{{TASK}}", "X-OpenWebUI-User-Groups": "{{USER_GROUPS}}", "X-OpenWebUI-User-Group-Ids": "{{USER_GROUP_IDS}}"}; print(json.dumps({"0": {"enable": True, "headers": h}, "1": {"enable": True, "headers": h}}))' "$DIR/tokens/webui.txt")
 	docker rm -f "$NAME" >/dev/null 2>&1 || true
 	OPENAI_API_CONFIGS=$configs WEBUI_SECRET_KEY=$(cat "$SECRET") \
 		docker run -d --name "$NAME" --network=host \
@@ -145,8 +201,8 @@ EOF
 		-e ENABLE_PERSISTENT_CONFIG=False \
 		-e ENABLE_SIGNUP=False \
 		-e ENABLE_OLLAMA_API=False \
-		-e OPENAI_API_BASE_URL="http://127.0.0.1:$GATE_PORT/local" \
-		-e OPENAI_API_KEY=local \
+		-e OPENAI_API_BASE_URLS="http://127.0.0.1:$FRONT_PORT/local;http://127.0.0.1:$FRONT_PORT/cloud" \
+		-e OPENAI_API_KEYS="local;cloud" \
 		-e ENABLE_FORWARD_USER_INFO_HEADERS=True \
 		-e DEFAULT_MODELS="$MODEL" \
 		-e BYPASS_MODEL_ACCESS_CONTROL=True \
@@ -165,8 +221,10 @@ down() {
 		if running "$DIR/$p.pid" "$p"; then kill "$(cat "$DIR/$p.pid")"; fi
 		rm -f "$DIR/$p.pid"
 	done
-	if running "$DIR/hdrlog.pid" python3; then kill "$(cat "$DIR/hdrlog.pid")"; fi
-	rm -f "$DIR/hdrlog.pid"
+	for p in hdrlog private cloud front; do
+		if running "$DIR/$p.pid" python3; then kill "$(cat "$DIR/$p.pid")"; fi
+		rm -f "$DIR/$p.pid"
+	done
 	say "остановлено; данные — в $DIR и в томе es-test-chat"
 }
 
@@ -174,7 +232,9 @@ status() {
 	for p in esgate esview; do
 		if running "$DIR/$p.pid" "$p"; then say "$p: работает"; else say "$p: нет"; fi
 	done
-	if running "$DIR/hdrlog.pid" python3; then say "hdrlog: работает"; else say "hdrlog: нет"; fi
+	for p in hdrlog private cloud front; do
+		if running "$DIR/$p.pid" python3; then say "$p: работает"; else say "$p: нет"; fi
+	done
 	docker ps --format '{{.Names}} {{.Status}}' | grep -E "^$NAME " || say "Open WebUI: нет"
 }
 
