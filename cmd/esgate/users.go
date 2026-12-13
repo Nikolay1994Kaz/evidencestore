@@ -14,12 +14,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/clientsetup"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
@@ -34,6 +36,16 @@ const usersUsage = `esgate users — the users file of the gateway, the manager'
 
 A token is printed once, on stdout; the file keeps its SHA-256. The services
 that read the file take a change within 10 seconds, without a restart.
+
+For the person's Windows machine, add and renew write the employee's file of
+essetup.exe as well, and issue writes one for each person:
+
+  esgate users add   ... -setup ivanov.essetup -gateway https://gate.office.example:8443 [-ca office-ca.crt] [-mcp pg-shop:8444] [-codex-route openai]
+  esgate users issue ... -setup-dir people -gateway https://gate.office.example:8443 [-ca office-ca.crt]
+
+The file holds the gateway's address, the person's token and the CA of the
+gateway's certificate: next to essetup.exe on the person's machine, a double
+click on the program sets up Claude Code and Codex. Delete it afterwards.
 
 -vouches makes the entry a service that signs people in itself, such as Open
 WebUI: it names the person behind each request in that header, by their email
@@ -68,22 +80,33 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	domain := fs.String("domain", "", "with -vouches: the service names people who are not on the list too, by an email of this domain (office.kz); their name is the email before @")
 	groups := fs.String("groups", "", "with -vouches: the header in which the service names the person's groups (X-OpenWebUI-User-Groups); goes with -group-ids")
 	groupIDs := fs.String("group-ids", "", "with -vouches: the header in which the service names the numbers of those groups (X-OpenWebUI-User-Group-Ids)")
+	setup := fs.String("setup", "", "add, renew: write the employee's file of essetup.exe for the person's Windows machine here (ivanov.essetup); needs -gateway")
+	setupDir := fs.String("setup-dir", "", "issue: write the employee's file of essetup.exe for each person into this folder (NAME.essetup); needs -gateway")
+	gateway := fs.String("gateway", "", "with -setup or -setup-dir: the gateway's address as the employees' machines call it, without a path: https://gate.office.example:8443")
+	ca := fs.String("ca", "", "with -setup or -setup-dir: the CA certificate (PEM or DER) that issued the gateway's certificate (office-ca.crt of esgate cert); leave it out when the machines trust that CA already")
+	mcp := fs.String("mcp", "", "with -setup or -setup-dir: the MCP servers of the office server for the person's agents, name:port of each, comma-separated")
+	codexRoute := fs.String("codex-route", "", "with -setup or -setup-dir: chatgpt (a ChatGPT sign-in in Codex, the default) or openai (an API key)")
+	// Настройка машин: общее для всех (адрес, сертификат, серверы) и куда
+	// писать файлы. Собирается после разбора параметров.
+	var machines *machineSetup
 	var run func(*users.File, string) error
 	switch args[0] {
 	case "add":
 		run = func(f *users.File, exp string) error {
 			return usersAdd(f, users.Person{Name: *name, Access: split(*access), Email: *email, Vouches: *vouches, From: split(*from),
 				Domain: *domain, Groups: *groups, GroupIDs: *groupIDs,
-				Department: *department, Sees: splitDepartments(*sees), Expires: exp}, stdout, stderr)
+				Department: *department, Sees: splitDepartments(*sees), Expires: exp}, machines, stdout, stderr)
 		}
 	case "renew":
 		run = func(f *users.File, exp string) error {
-			return usersRenew(f, *name, exp, *expires != "", now, stdout, stderr)
+			return usersRenew(f, *name, exp, *expires != "", now, machines, stdout, stderr)
 		}
 	case "revoke":
 		run = func(f *users.File, _ string) error { return usersRevoke(f, *name, stderr) }
 	case "issue":
-		run = func(f *users.File, exp string) error { return usersIssue(f, *csvPath, exp, stdin, stdout, stderr, now) }
+		run = func(f *users.File, exp string) error {
+			return usersIssue(f, *csvPath, exp, machines, stdin, stdout, stderr, now)
+		}
 	case "list":
 		run = func(f *users.File, _ string) error { return usersList(f, stdout, now) }
 	default:
@@ -102,6 +125,9 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 		return 2
 	}
 	exp, err := expiresOf(*expires, now)
+	if err == nil {
+		machines, err = machineSetupOf(args[0], *setup, *setupDir, *gateway, *ca, *mcp, *codexRoute)
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
@@ -156,6 +182,68 @@ func splitDepartments(s string) []string {
 	return out
 }
 
+// machineSetup — файлы сотрудников для essetup.exe (настройка их машин с
+// Windows, cmd/essetup): общее для всех — адрес шлюза, сертификат УЦ,
+// серверы MCP — и куда писать: file — файл одного человека (add, renew), dir
+// — папка с файлом на каждого (issue).
+type machineSetup struct {
+	common    clientsetup.Setup
+	file, dir string
+}
+
+// machineSetupOf — настройка машин из параметров команды cmd; nil — файлы не
+// просили. Всё, что можно проверить до выпуска токена, проверяется здесь:
+// токен, выпущенный до отказа, пришлось бы выпускать заново.
+func machineSetupOf(cmd, file, dir, gateway, ca, mcp, route string) (*machineSetup, error) {
+	if file == "" && dir == "" {
+		if gateway != "" || ca != "" || mcp != "" || route != "" {
+			return nil, errors.New("-gateway, -ca, -mcp and -codex-route go with -setup (add, renew) or -setup-dir (issue)")
+		}
+		return nil, nil
+	}
+	switch {
+	case file != "" && cmd != "add" && cmd != "renew":
+		return nil, fmt.Errorf("-setup goes with add and renew; %s does not issue one person's token", cmd)
+	case dir != "" && cmd != "issue":
+		return nil, fmt.Errorf("-setup-dir goes with issue; for one person, %s -setup FILE", cmd)
+	case gateway == "":
+		return nil, errors.New("-gateway: the gateway's address as the employees' machines call it, such as https://gate.office.example:8443")
+	}
+	m := &machineSetup{common: clientsetup.Setup{Gateway: gateway, CodexRoute: route, Mcp: split(mcp)}, file: file, dir: dir}
+	if ca != "" {
+		raw, err := os.ReadFile(ca)
+		if err != nil {
+			return nil, err
+		}
+		if m.common.CA, err = clientsetup.CertPEM(raw); err != nil {
+			return nil, fmt.Errorf("-ca %s: %w", ca, err)
+		}
+	}
+	// Проверка всего, кроме токена: его ещё нет.
+	probe := m.common
+	probe.Token = users.TokenPrefix + strings.Repeat("A", 43)
+	if err := probe.Check(); err != nil {
+		return nil, err
+	}
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// write — файл человека name с его токеном; путь файла.
+func (m *machineSetup) write(name, token string) (string, error) {
+	path := m.file
+	if m.dir != "" {
+		path = filepath.Join(m.dir, name+clientsetup.Ext)
+	}
+	s := m.common
+	s.Name, s.Token = name, token
+	return path, s.Write(path)
+}
+
 // printToken печатает токен человека: в stdout — сам токен, в stderr — что с
 // ним делать. Токен доверенной службы (vouches) — не человеку, а в её
 // настройки: с ним она назовёт любого, у кого в списке есть email.
@@ -174,9 +262,12 @@ func printToken(stdout, stderr io.Writer, name, token, expires, vouches string) 
 
 // usersAdd — человек или доверенная служба p (без токена: его выпускает
 // команда).
-func usersAdd(f *users.File, p users.Person, stdout, stderr io.Writer) error {
+func usersAdd(f *users.File, p users.Person, m *machineSetup, stdout, stderr io.Writer) error {
 	if p.Name == "" || len(p.Access) == 0 {
 		return errors.New("add: -name and -access are required")
+	}
+	if m != nil && p.Vouches != "" {
+		return errors.New("add: -setup is for a person's machine; the token of a service that vouches (-vouches) goes into that service's settings")
 	}
 	if f.Find(p.Name) >= 0 {
 		return fmt.Errorf("add: %s is already on the list: esgate users renew gives them a new token", p.Name)
@@ -188,12 +279,27 @@ func usersAdd(f *users.File, p users.Person, stdout, stderr io.Writer) error {
 		return err
 	}
 	printToken(stdout, stderr, p.Name, token, p.Expires, p.Vouches)
+	return writeSetup(m, stderr, p.Name, token)
+}
+
+// writeSetup пишет файл сотрудника для essetup.exe, если его просили. Отказ
+// здесь — уже после выпуска токена: человек в списке, токен напечатан, и
+// сказано, как получить файл.
+func writeSetup(m *machineSetup, stderr io.Writer, name, token string) error {
+	if m == nil {
+		return nil
+	}
+	path, err := m.write(name, token)
+	if err != nil {
+		return fmt.Errorf("%s is on the list and their token is printed, but the employee's file is not written: %w (esgate users renew -setup makes a new token and the file)", name, err)
+	}
+	fmt.Fprintf(stderr, "the employee's file %s holds the token of %s: put it next to essetup.exe on their Windows machine (a double click on the program sets up Claude Code and Codex), then delete it\n", path, name)
 	return nil
 }
 
 // usersRenew — новый токен человеку: прежний перестаёт подходить. Срок —
 // новый, если назван; иначе прежний, если он ещё не вышел.
-func usersRenew(f *users.File, name, expires string, newTerm bool, now func() time.Time, stdout, stderr io.Writer) error {
+func usersRenew(f *users.File, name, expires string, newTerm bool, now func() time.Time, m *machineSetup, stdout, stderr io.Writer) error {
 	if name == "" {
 		return errors.New("renew: -name is required")
 	}
@@ -202,6 +308,9 @@ func usersRenew(f *users.File, name, expires string, newTerm bool, now func() ti
 		return fmt.Errorf("renew: %s is not on the list: esgate users add puts them there", name)
 	}
 	p := &f.People[i]
+	if m != nil && p.Vouches != "" {
+		return fmt.Errorf("renew: -setup is for a person's machine; %s is a service that vouches, and its token goes into that service's settings", name)
+	}
 	if !newTerm {
 		expires = p.Expires
 		if t, err := users.ParseExpires(p.Expires); p.Expires != "" && err == nil && !now().Before(t) {
@@ -214,7 +323,7 @@ func usersRenew(f *users.File, name, expires string, newTerm bool, now func() ti
 		return err
 	}
 	printToken(stdout, stderr, name, token, expires, p.Vouches)
-	return nil
+	return writeSetup(m, stderr, name, token)
 }
 
 func usersRevoke(f *users.File, name string, stderr io.Writer) error {
@@ -235,7 +344,7 @@ func usersRevoke(f *users.File, name string, stderr io.Writer) error {
 
 // usersIssue — токены списком из CSV: все люди — или никто. В stdout — CSV
 // с именами, токенами и сроками: его отдают людям и удаляют.
-func usersIssue(f *users.File, path, expires string, stdin io.Reader, stdout, stderr io.Writer, now func() time.Time) error {
+func usersIssue(f *users.File, path, expires string, m *machineSetup, stdin io.Reader, stdout, stderr io.Writer, now func() time.Time) error {
 	if path == "" {
 		return errors.New("issue: -csv names the CSV of people (- for stdin)")
 	}
@@ -335,7 +444,18 @@ func usersIssue(f *users.File, path, expires string, stdin io.Reader, stdout, st
 	}
 	w.Flush()
 	fmt.Fprintf(stderr, "%d people are on the list; their tokens are on stdout, shown only now: give each person theirs and delete the file\n", len(out))
-	return w.Error()
+	if err := w.Error(); err != nil {
+		return err
+	}
+	if m != nil {
+		for _, o := range out {
+			if _, err := m.write(o.name, o.token); err != nil {
+				return fmt.Errorf("issue: the people are on the list and their tokens are printed, but the employee's file of %s is not written: %w", o.name, err)
+			}
+		}
+		fmt.Fprintf(stderr, "the employees' files are in %s, one for each person (NAME%s): put a person's file next to essetup.exe on their Windows machine (a double click on the program sets up Claude Code and Codex), then delete it\n", m.dir, clientsetup.Ext)
+	}
+	return nil
 }
 
 func usersList(f *users.File, stdout io.Writer, now func() time.Time) error {
