@@ -17,16 +17,25 @@
   and the administrators, and grants each service only the folders it needs.
   It makes the gateway's key, the settings of the services, one users file
   for the gateway and the page, and, with -Manager, the first manager, whose
-  token it prints once. The services start at boot and again a minute after
-  a stop on an error; the two ports are opened in the firewall for -Allow.
+  token it prints once. With -LocalModel it writes the routes and the private
+  check, so that private requests go to the office's local model. Before the
+  services start it checks the gateway's settings as a start does (esgate
+  -check) and stops with the reason if they are wrong. The services start at
+  boot and again a minute after a stop on an error; the two ports are opened
+  in the firewall for -Allow.
 
   Run again, it updates the programs and keeps the key, the users file and
-  the settings (-Force writes the settings anew; -TlsCert and -TlsKey replace
-  the certificate). -Remove deletes the services, the firewall rules and the
-  programs, and keeps the data.
+  the settings (-Force writes the settings anew and keeps the servers of
+  install-mcp.ps1 on the page; -TlsCert and -TlsKey replace the certificate;
+  -LocalModel, -LocalModelKey and -Terms change only the local model's part
+  of the gateway's settings). -Remove deletes the services, the firewall
+  rules and the programs, and keeps the data.
 
 .EXAMPLE
   .\install-server.ps1 -TlsCert gate.crt -TlsKey gate.key -Collector llm-gate.tgz -Manager director
+
+.EXAMPLE
+  .\install-server.ps1 -TlsCert gate.crt -TlsKey gate.key -Manager director -LocalModel http://127.0.0.1:4000 -LocalModelKey litellm.key -Terms "Romashka LLP", "Project North"
 
 .EXAMPLE
   .\install-server.ps1 -Remove
@@ -54,6 +63,16 @@ param(
     [string] $Allow = "LocalSubnet",
     # The first manager on the users file: sees every department.
     [string] $Manager = "",
+    # The office's local model for private requests (LiteLLM in front of
+    # Ollama): its address without a path, such as http://127.0.0.1:4000.
+    # Every route of the gateway then checks its requests and sends those with
+    # something private there instead of the cloud.
+    [string] $LocalModel = "",
+    # The file with the local model's key, one line (LITELLM_MASTER_KEY).
+    [string] $LocalModelKey = "",
+    # The company's words that make a request private: names of clients,
+    # code names.
+    [string[]] $Terms = @(),
     [switch] $Force,
     [switch] $Remove
 )
@@ -92,6 +111,45 @@ function WriteJson([string] $path, $value) { WriteText $path (($value | ConvertT
 
 # Slash — путь с прямыми косыми: так его пишут в настройках.
 function Slash([string] $path) { return $path -replace '\\', '/' }
+
+# SetProp — свойство name настроек, прочитанных из файла: заменить или добавить.
+function SetProp($object, [string] $name, $value) {
+    $object.PSObject.Properties.Remove($name)
+    $object | Add-Member -NotePropertyName $name -NotePropertyValue $value
+}
+
+# LocalRoutes — маршруты шлюза с адресом локальной модели ($local) у каждого:
+# прежние ($routes), а нет их — три обычных (те, что шлюз обслуживает без
+# "routes": llmgate.DefaultRoutes). У формата anthropic адрес — сам $local, у
+# openai — $local/v1: так их отдаёт LiteLLM.
+function LocalRoutes($routes) {
+    if (-not $routes) {
+        $routes = @(
+            [ordered]@{ path = "/anthropic"; api = "anthropic"; upstream = "https://api.anthropic.com" },
+            [ordered]@{ path = "/openai"; api = "openai"; upstream = "https://api.openai.com/v1" },
+            [ordered]@{ path = "/chatgpt"; api = "openai"; upstream = "https://chatgpt.com/backend-api/codex" })
+    }
+    $out = @()
+    foreach ($r in @($routes)) {
+        $o = [ordered]@{}
+        if ($r -is [Collections.IDictionary]) { foreach ($k in $r.Keys) { $o[$k] = $r[$k] } }
+        else { foreach ($p in $r.PSObject.Properties) { $o[$p.Name] = $p.Value } }
+        $o["private"] = if ($o["api"] -eq "anthropic") { $local } else { "$local/v1" }
+        $out += $o
+    }
+    return , $out
+}
+
+# LocalPrivate — раздел "private" настроек шлюза: прежний ($private), в
+# котором заменено только названное параметрами — ключ локальной модели и
+# слова компании.
+function LocalPrivate($private) {
+    $o = [ordered]@{}
+    if ($private) { foreach ($p in $private.PSObject.Properties) { $o[$p.Name] = $p.Value } }
+    if ($LocalModelKey) { $o["key"] = "keys/local-model.key" }
+    if ($Terms.Count -gt 0) { $o["terms"] = @($Terms) }
+    return $o
+}
 
 # Program — программа name из -Bin: name.exe или имя из выпуска. Обе, и они
 # разные, — отказ: обновление, распакованное в папку прошлого, молча
@@ -185,6 +243,7 @@ $tlsDir = Join-Path $Data "tls"
 $users = Join-Path $Data "users.json"
 $receipts = Join-Path $gateDir "receipts\gate.jsonl"
 $key = Join-Path $gateDir "keys\gate.key"
+$localKey = Join-Path $gateDir "keys\local-model.key"
 $gateConf = Join-Path $gateDir "gate.json"
 $viewConf = Join-Path $viewDir "view.json"
 
@@ -194,6 +253,29 @@ if ($TlsCert) {
     foreach ($f in @($TlsCert, $TlsKey)) { if (-not (Test-Path $f -PathType Leaf)) { throw "no file $f" } }
 } elseif (-not (Test-Path (Join-Path $tlsDir "tls.key"))) {
     throw "-TlsCert and -TlsKey: the certificate (PEM) of this server's name from a CA the office's machines trust, and its key"
+}
+
+# Локальная модель: адрес без пути. По открытому HTTP — только на адресе
+# петли (так решает и шлюз): в запросе, который туда идёт, — личное.
+$local = ""
+if ($LocalModel) {
+    $lu = $null
+    if (-not [Uri]::TryCreate($LocalModel, [UriKind]::Absolute, [ref] $lu) -or ($lu.Scheme -ne "http" -and $lu.Scheme -ne "https") -or $lu.AbsolutePath -ne "/" -or $lu.Query -or $lu.UserInfo) {
+        throw "-LocalModel: the local model's address without a path, such as http://127.0.0.1:4000"
+    }
+    if ($lu.Scheme -eq "http" -and -not $lu.IsLoopback) {
+        throw "-LocalModel ${LocalModel}: plain HTTP only to a loopback address (127.0.0.1, localhost): private requests go there. A model on another machine needs https, or a tunnel to this one"
+    }
+    $local = $lu.GetLeftPart([UriPartial]::Authority)
+    if ($LocalModelKey) {
+        if (-not (Test-Path $LocalModelKey -PathType Leaf)) { throw "no file $LocalModelKey" }
+        # Одна строка с ключом: иное шлюз не примет, а службы к тому времени
+        # уже остановлены.
+        $one = [IO.File]::ReadAllText((Resolve-Path $LocalModelKey).ProviderPath).Trim([char[]] @(0xFEFF, 32, 9, 13, 10))
+        if ($one -eq "" -or $one -match "[`r`n]") { throw "-LocalModelKey ${LocalModelKey}: one line with the local model's key is expected" }
+    }
+} elseif ($LocalModelKey -or $Terms.Count -gt 0) {
+    throw "-LocalModelKey and -Terms go with -LocalModel, the local model's address"
 }
 
 # Набор сборщика: .tgz от add-collector или папка, распакованная из него.
@@ -239,7 +321,7 @@ foreach ($e in $need) {
 
 # До любой записи: папка данных и всё, что установщик в ней тронет, — свои.
 $ours = @($Data, $gateDir, "$gateDir\keys", "$gateDir\receipts", "$gateDir\log", $viewDir, "$viewDir\log", $tlsDir,
-    (Join-Path $tlsDir "tls.crt"), (Join-Path $tlsDir "tls.key"), $users, $key, (Join-Path $gateDir "gate.json"), (Join-Path $viewDir "view.json"))
+    (Join-Path $tlsDir "tls.crt"), (Join-Path $tlsDir "tls.key"), $users, $key, $localKey, (Join-Path $gateDir "gate.json"), (Join-Path $viewDir "view.json"))
 if ($source) {
     $ours += @((Join-Path $Data "escollect"), (Join-Path $Data "escollect\$source"), (Join-Path $Data "escollect\$source\spool"),
         (Join-Path $Data "escollect\$source\log"), (Join-Path $Data "escollect\$source\collector.json"))
@@ -278,6 +360,10 @@ if (-not (Test-Path $key)) {
     $null = Run (Join-Path $Programs "esreceipt.exe") @("keygen", "-key", $key)
     Say "the gateway's key $key"
 }
+if ($LocalModelKey -and (Resolve-Path $LocalModelKey).ProviderPath -ne $localKey) {
+    # Копия — в папке ключей шлюза: права она берёт у папки.
+    Copy-Item -Force $LocalModelKey $localKey
+}
 
 $spool = ""
 if ($source) {
@@ -299,7 +385,8 @@ if ($source) {
     }
 }
 
-if ($Force -or -not (Test-Path $gateConf)) {
+$fresh = $Force -or -not (Test-Path $gateConf)
+if ($fresh) {
     $g = [ordered]@{
         listen         = "0.0.0.0:$GatewayPort"
         tls_cert       = Slash (Join-Path $tlsDir "tls.crt")
@@ -311,6 +398,11 @@ if ($Force -or -not (Test-Path $gateConf)) {
         metrics_listen = "127.0.0.1:9466"
     }
     if ($spool) { $g["collector_spools"] = @(Slash $spool) }
+    if ($local) {
+        $g["routes"] = LocalRoutes $null
+        $p = LocalPrivate $null
+        if ($p.Count -gt 0) { $g["private"] = $p }
+    }
     WriteJson $gateConf $g
     Say "the gateway's settings $gateConf"
 } elseif ($spool) {
@@ -326,10 +418,31 @@ if ($Force -or -not (Test-Path $gateConf)) {
         Say "collector_spools of $gateConf names the collector of $source"
     }
 }
+if ($local -and -not $fresh) {
+    # Прежние настройки остаются: меняется только адрес локальной модели у
+    # маршрутов и названное параметрами в разделе private.
+    $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
+    $routes = if ($g.PSObject.Properties["routes"]) { $g.routes } else { $null }
+    $private = if ($g.PSObject.Properties["private"]) { $g.private } else { $null }
+    SetProp $g "routes" (LocalRoutes $routes)
+    $p = LocalPrivate $private
+    if ($p.Count -gt 0) { SetProp $g "private" $p }
+    WriteJson $gateConf $g
+}
+if ($local) { Say "private requests go to the local model at $local (routes and private of $gateConf)" }
 
 $pub = ([string](Run $esgate @("-config", $gateConf, "-pubkey") | Select-Object -Last 1)).Trim()
 
 if ($Force -or -not (Test-Path $viewConf)) {
+    # Серверы действий на странице вписал install-mcp.ps1: -Force пишет
+    # заново то, что пишет этот скрипт, а их оставляет.
+    $actions = @()
+    if (Test-Path $viewConf) {
+        try {
+            $old = [IO.File]::ReadAllText($viewConf) | ConvertFrom-Json
+            if ($old.PSObject.Properties["actions"] -and $old.actions) { $actions = @($old.actions) }
+        } catch { Write-Warning "${viewConf} is not read (it is written anew): $($_.Exception.Message)" }
+    }
     $v = [ordered]@{
         listen         = "0.0.0.0:$ViewPort"
         tls_cert       = Slash (Join-Path $tlsDir "tls.crt")
@@ -341,6 +454,7 @@ if ($Force -or -not (Test-Path $viewConf)) {
         log            = "log/esview.log"
         metrics_listen = "127.0.0.1:9467"
     }
+    if ($actions.Count -gt 0) { $v["actions"] = $actions }
     WriteJson $viewConf $v
     Say "the page's settings $viewConf"
 }
@@ -405,6 +519,18 @@ if ($source) {
     Grant $spool "NT SERVICE\esgate" "(OI)(CI)RX"
 }
 
+# Настройки шлюза — тем же, чем их проверяет запуск (esgate -check): отказ —
+# здесь, с причиной на экране, а не в журнале службы, которая не поднялась.
+Say "the gateway's settings, checked as at a start (esgate -check)"
+$eap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    $checked = @(& $esgate -config $gateConf -check 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+} finally { $ErrorActionPreference = $eap }
+$checked | ForEach-Object { Write-Host "   $_" }
+if ($code -ne 0) { throw "the gateway does not start with ${gateConf}: correct what is named above and run this script again (the services are not started)" }
+
 Say "firewall: ports $GatewayPort and $ViewPort for $Allow"
 foreach ($r in @(@{ Name = $rules[0]; Port = $GatewayPort }, @{ Name = $rules[1]; Port = $ViewPort })) {
     Get-NetFirewallRule -DisplayName $r.Name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
@@ -441,6 +567,7 @@ Write-Host "Manager's page:   https://<this server's name>:$ViewPort   log: $vie
 Write-Host "Metrics:          http://127.0.0.1:9466/metrics, http://127.0.0.1:9467/metrics"
 Write-Host "An employee:      & `"$esgate`" users add -file `"$users`" -name ivanov -access llm -department Sales"
 Write-Host "Their machine:    setup-client.ps1 -Gateway https://<this server's name>:$GatewayPort -Token <their token>"
+Write-Host "A database, 1C:   install-mcp.ps1 -Name pg-shop -Settings pg-shop.json   (agents' actions with limits and undo)"
 Write-Host "The gateway's key:  $pub"
 if ($source) {
     Write-Host "At the store, the source ${source}: {`"content_type`": `"receipt/v2`", `"gateway_key`": `"$pub`", `"subject_field`": `"action`"}"

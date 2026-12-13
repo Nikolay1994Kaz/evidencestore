@@ -15,7 +15,11 @@
 # руководителю на странице с ответом; журнал просмотров и показатели;
 # повторный запуск сохраняет настройки и добавляет сборщик, который доходит
 # до первого обращения к хранилищу (хранилища под Windows нет, оно и не
-# отвечает); -Remove обоих скриптов.
+# отвечает); параметры локальной модели пишут маршруты и раздел private, и
+# запрос со словом компании идёт к локальной модели с её ключом; настройки,
+# с которыми шлюз не запустится, — отказ до запуска служб; install-mcp.ps1
+# ставит сервер esmcp службой и вписывает его на вкладку действий страницы;
+# -Remove всех скриптов.
 param([Parameter(Mandatory = $true)] [string] $Bin)
 
 $ErrorActionPreference = "Stop"
@@ -24,6 +28,7 @@ Set-StrictMode -Version 3
 $root = Split-Path $PSScriptRoot
 $install = Join-Path $root "deploy\windows\install-server.ps1"
 $client = Join-Path $root "deploy\windows\setup-client.ps1"
+$mcp = Join-Path $root "deploy\windows\install-mcp.ps1"
 $Bin = (Resolve-Path $Bin).ProviderPath
 $work = Join-Path ([IO.Path]::GetTempPath()) "es-windows-check"
 $data = Join-Path $env:ProgramData "evidencestore"
@@ -80,6 +85,19 @@ function Dump {
     $up = Join-Path $work "upstream.log"
     if (Test-Path $up) { Write-Host "==== upstream"; Get-Content -Encoding UTF8 $up | ForEach-Object { Write-Host "  $_" } }
     if (Test-Path $modelErr) { Write-Host "==== the model's errors"; Get-Content $modelErr | ForEach-Object { Write-Host "  $_" } }
+}
+
+# Windows PowerShell 5.1 читает скрипт без метки порядка байтов как ANSI:
+# буква вне ASCII в строке кода стала бы другими знаками, а иные из них —
+# кавычками. Вне ASCII — только комментарии.
+foreach ($s in @($install, $client, $mcp)) {
+    $tokens = $null
+    $errors = $null
+    $null = [System.Management.Automation.Language.Parser]::ParseFile($s, [ref] $tokens, [ref] $errors)
+    $odd = @($tokens | Where-Object { $_.Kind -ne "Comment" -and $_.Text -match '[^\x00-\x7f]' })
+    foreach ($e in @($errors)) { Write-Host "     $($e.Extent.StartLineNumber): $($e.Message)" }
+    foreach ($t in $odd) { Write-Host "     $($t.Extent.StartLineNumber): $($t.Text)" }
+    Check (@($errors).Count -eq 0 -and $odd.Count -eq 0) "$(Split-Path -Leaf $s) parses, and has no letters outside ASCII but in comments"
 }
 
 # УЦ проверки, сертификат сервера (localhost, 127.0.0.1) и сборщика — ECDSA
@@ -186,6 +204,10 @@ try {
     # 1. Первая установка — под Windows PowerShell 5.1, без сборщика.
     $r = Script "powershell.exe" $install @("-TlsCert", (Join-Path $work "server.crt"), "-TlsKey", (Join-Path $work "server.key"), "-Bin", $Bin, "-Manager", "director")
     Check ($r.Code -eq 0) "install-server.ps1 under Windows PowerShell 5.1 exits with 0"
+    Check ($r.Text -match 'ok: the gateway starts with these settings') "the installer checks the gateway's settings before the services start"
+    # Маршруты шлюза без "routes" — их и пишет -LocalModel (шаг 5c).
+    $defaults = @(& (Join-Path $programs "esgate.exe") -config (Join-Path $data "esgate\gate.json") -check | Where-Object { $_ -like "route *" })
+    Check ($defaults.Count -eq 3) "esgate -check names the three routes of a gateway without routes"
     $director = ([regex]::Match($r.Text, 'estk_[A-Za-z0-9_-]{43}')).Value
     Check ($director -ne "") "the manager's token is printed"
     Check ((Running "esgate") -and (Running "esview")) "esgate and esview run"
@@ -226,6 +248,34 @@ try {
     Check ([Environment]::GetEnvironmentVariable("ES_TOKEN", "Machine") -eq $ivanov) "ES_TOKEN is in the machine's environment"
     $again = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2)
     Check ($again.Code -eq 0 -and [IO.File]::ReadAllText($codex) -eq $toml) "setup-client.ps1 run again leaves config.toml as it was"
+
+    # 2a. -Mcp: серверы MCP офисного сервера — Claude Code и Codex, без
+    # claude mcp add руками. В config.toml уже есть сервер человека со своим
+    # входом (остаётся) и прежний сервер с токеном из ES_TOKEN (заменяется).
+    # Серверов на этих портах ещё нет: проба предупреждает, код выхода 0.
+    [IO.File]::AppendAllText($codex, "`n[mcp_servers.own]`nurl = `"https://own.example/mcp`"`nbearer_token_env_var = `"OWN_TOKEN`"`n`n[mcp_servers.old]`nurl = `"https://old.example:8444/mcp`"`nbearer_token_env_var = `"ES_TOKEN`"`n", [Text.UTF8Encoding]::new($false))
+    $r = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2, "-Mcp", "pg-shop:8444,1c-trade:8445")
+    Check ($r.Code -eq 0 -and $r.Text -match 'the MCP servers pg-shop, 1c-trade') "setup-client.ps1 -Mcp exits with 0 and names the servers"
+    $ccText = [IO.File]::ReadAllText($ccFile)
+    $cc = $ccText | ConvertFrom-Json
+    $one = $cc.managedMcpServers.'pg-shop'
+    $two = $cc.managedMcpServers.'1c-trade'
+    Check ($one.type -eq "http" -and $one.url -eq "https://localhost:8444/mcp" -and $one.headers.Authorization -eq "Bearer $ivanov" -and
+        $two.url -eq "https://localhost:8445/mcp" -and $two.headers.Authorization -eq "Bearer $ivanov") "Claude Code's managed settings provide both servers, with the token in the Authorization header"
+    Check ($cc.env.ANTHROPIC_BASE_URL -eq "https://localhost:8443/anthropic" -and $ccText -match '"allowedProviders":\s*\[\s*"customEndpoint"\s*\]') "and keep the gateway and the list of providers"
+    $toml2 = [IO.File]::ReadAllText($codex)
+    Check ($toml2 -match '(?s)\[mcp_servers\.pg-shop\]\s*url = "https://localhost:8444/mcp"\s*bearer_token_env_var = "ES_TOKEN"' -and
+        $toml2 -match '(?s)\[mcp_servers\.1c-trade\]\s*url = "https://localhost:8445/mcp"\s*bearer_token_env_var = "ES_TOKEN"') "Codex: a table for each server, with the token from ES_TOKEN"
+    Check ($toml2 -match '(?s)\[mcp_servers\.own\]\s*url = "https://own.example/mcp"\s*bearer_token_env_var = "OWN_TOKEN"' -and $toml2 -notmatch 'old\.example' -and
+        $toml2.Contains("# мой файл") -and ([regex]::Matches($toml2, '\[model_providers\.esgate\]')).Count -eq 1) "Codex: the person's own server stays, the previous server of ES_TOKEN is replaced"
+    $again = Script "pwsh" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2, "-Mcp", "pg-shop:8444,1c-trade:8445")
+    # Отступы JSON у двух PowerShell разные: настройки Claude Code сравниваются по содержанию.
+    $ccAgain = [IO.File]::ReadAllText($ccFile) | ConvertFrom-Json | ConvertTo-Json -Depth 6 -Compress
+    Check ($again.Code -eq 0 -and [IO.File]::ReadAllText($codex) -eq $toml2 -and $ccAgain -eq ($cc | ConvertTo-Json -Depth 6 -Compress)) "setup-client.ps1 -Mcp run again under PowerShell 7 writes the same settings"
+    $bad = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2, "-Mcp", "pg-shop")
+    Check ($bad.Code -ne 0 -and $bad.Text -match 'name and port' -and [IO.File]::ReadAllText($codex) -eq $toml2) "-Mcp without a port is refused, the files untouched"
+    $plain = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $ivanov, "-UserHome", $home2)
+    Check ($plain.Code -eq 0 -and [IO.File]::ReadAllText($codex) -eq $toml2 -and -not ([IO.File]::ReadAllText($ccFile) | ConvertFrom-Json).PSObject.Properties["managedMcpServers"]) "a run without -Mcp leaves Codex's servers and takes them out of Claude Code's file"
 
     # 3. Запрос сотрудника: маршрут /openai — к модели проверки.
     $gateConf = Join-Path $data "esgate\gate.json"
@@ -290,6 +340,133 @@ try {
     }
     Check ($list.Text.Contains('"user":"ivanov"')) "the page still shows the request after the restarts"
 
+    # 5a. Настройки, с которыми шлюз не запустится (список сотрудников — не
+    # JSON): отказ до запуска служб, с причиной на экране.
+    $usersText = [IO.File]::ReadAllText($users)
+    [IO.File]::WriteAllText($users, "{", [Text.UTF8Encoding]::new($false))
+    $r = Script "powershell.exe" $install @("-Bin", $Bin)
+    Check ($r.Code -ne 0 -and $r.Text -match 'the gateway does not start with' -and $r.Text -match 'users\.json' -and -not (Running "esgate")) "settings the gateway would not start with are refused before the services start"
+    [IO.File]::WriteAllText($users, $usersText, [Text.UTF8Encoding]::new($false))
+    # Ключ локальной модели не в одну строку — отказ до всего.
+    $badKey = Join-Path $work "bad.key"
+    [IO.File]::WriteAllText($badKey, "one`ntwo`n")
+    $before = [IO.File]::ReadAllText($gateConf)
+    $r = Script "powershell.exe" $install @("-Bin", $Bin, "-LocalModel", "http://127.0.0.1:18080", "-LocalModelKey", $badKey)
+    Check ($r.Code -ne 0 -and $r.Text -match 'one line with the local model' -and [IO.File]::ReadAllText($gateConf) -eq $before) "a local model's key of two lines is refused, the settings untouched"
+    $r = Script "powershell.exe" $install @("-Bin", $Bin, "-LocalModel", "http://10.0.0.7:4000")
+    Check ($r.Code -ne 0 -and $r.Text -match 'plain HTTP only to a loopback address' -and [IO.File]::ReadAllText($gateConf) -eq $before) "a local model over plain HTTP on another machine is refused"
+    $r = Script "powershell.exe" $install @("-Bin", $Bin, "-Terms", "Romashka")
+    Check ($r.Code -ne 0 -and $r.Text -match 'go with -LocalModel') "-Terms without -LocalModel is refused"
+
+    # 5b. Локальная модель — к прежним настройкам, под Windows PowerShell 5.1:
+    # маршрут остаётся, у него появляется адрес локальной модели; ключ и
+    # слово компании (кириллицей) — в разделе private. Модель проверки —
+    # та же, что облачная: локальную выдаёт её ключ в запросе.
+    $localKey = Join-Path $work "litellm.key"
+    [IO.File]::WriteAllText($localKey, "sk-local-check`r`n")
+    $term = "Ромашка Лтд"
+    $r = Script "powershell.exe" $install @("-Bin", $Bin, "-LocalModel", "http://127.0.0.1:18080", "-LocalModelKey", $localKey, "-Terms", $term)
+    Check ($r.Text -match 'private requests go to the local model at http://127\.0\.0\.1:18080' -and $r.Text -match 'route /openai -> http://127\.0\.0\.1:18080/v1, private requests -> http://127\.0\.0\.1:18080/v1') "-LocalModel on an installed server: the check names the route and its local model"
+    Check ((Running "esgate") -and (Running "esview")) "esgate and esview run with the local model in the settings"
+    $gateText = [IO.File]::ReadAllText($gateConf)
+    $g = $gateText | ConvertFrom-Json
+    Check (@($g.routes).Count -eq 1 -and $g.routes[0].upstream -eq "http://127.0.0.1:18080/v1" -and $g.routes[0].private -eq "http://127.0.0.1:18080/v1") "the route keeps its upstream and gets the local model's address"
+    Check ($g.private.key -eq "keys/local-model.key" -and (@($g.private.terms) -join "|") -eq $term -and $gateText -match '"terms":\s*\[') "private names the key file and the company's word, as a list, in UTF-8"
+    Check ((@($g.collector_spools) -join ",") -eq "C:/ProgramData/evidencestore/escollect/llm-gate/spool" -and $g.listen -eq "0.0.0.0:8443") "the rest of gate.json is kept"
+    $body = [Text.Encoding]::UTF8.GetBytes('{"model":"gpt-check","messages":[{"role":"user","content":"договор с Ромашка Лтд, проверь"}]}')
+    $answer = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8443/openai/chat/completions" -ContentType "application/json" -Body $body `
+        -Headers @{ "x-es-token" = $ivanov; "Authorization" = "Bearer sk-check" }
+    Check ($answer.StatusCode -eq 200) "a request with the company's word is answered"
+    $seen = Shared $upstreamLog
+    $last = $seen.Substring($seen.LastIndexOf("POST /v1/chat/completions"))
+    Check ($last.Contains("Bearer sk-local-check") -and -not $last.Contains("Bearer sk-check") -and $last.Contains("Ромашка Лтд")) "it went to the local model, with the local model's key and not the client's"
+    $body = [Text.Encoding]::UTF8.GetBytes('{"model":"gpt-check","messages":[{"role":"user","content":"what is a mutex"}]}')
+    $answer = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8443/openai/chat/completions" -ContentType "application/json" -Body $body `
+        -Headers @{ "x-es-token" = $ivanov; "Authorization" = "Bearer sk-check"; "x-claude-code-session-id" = "another-session" }
+    $seen = Shared $upstreamLog
+    $last = $seen.Substring($seen.LastIndexOf("POST /v1/chat/completions"))
+    Check ($answer.StatusCode -eq 200 -and $last.Contains("Bearer sk-check") -and $last.Contains("what is a mutex")) "an ordinary request goes to the model API with the client's key"
+
+    # 5c. install-mcp.ps1: сервер esmcp службой, одной командой, под Windows
+    # PowerShell 5.1. Базы нет (порт 9): сервер слушает и без неё. Сотрудник
+    # с именем сервера в access входит своим токеном шлюза.
+    $petrov = (& $esgate users add -file $users -name petrov -access "llm,pg-shop" -department Sales | Select-Object -Last 1).Trim()
+    Check ($LASTEXITCODE -eq 0 -and $petrov -cmatch '^estk_[A-Za-z0-9_-]{43}$') "an employee with the server in their access"
+    $pgSettings = Join-Path $work "pg-shop.json"
+    [IO.File]::WriteAllText($pgSettings, '{"dsn": "host=127.0.0.1 port=9 user=esmcp_bot dbname=shop sslmode=disable", "action_row_limit": 500, "listen": "127.0.0.1:1"}', [Text.UTF8Encoding]::new($false))
+    $title = "Склад (PostgreSQL)"
+    $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Settings", $pgSettings, "-Title", $title, "-Bin", $Bin)
+    Check ($r.Code -eq 0) "install-mcp.ps1 under Windows PowerShell 5.1 exits with 0"
+    Check ($r.Text -match 'the script sets itself: listen' -and $r.Text -match 'database is unreachable') "it says what it set itself, and shows that the server did not reach the database"
+    $svc = Get-CimInstance Win32_Service -Filter "Name='esmcp-pg-shop'"
+    Check ((Running "esmcp-pg-shop") -and $svc.StartName -eq "NT SERVICE\esmcp-pg-shop" -and $svc.StartMode -eq "Auto") "esmcp-pg-shop runs as its own account and starts at boot"
+    $mcpConf = Join-Path $data "esmcp\pg-shop\mcp.json"
+    $mc = [IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json
+    Check ($mc.listen -eq "0.0.0.0:8444" -and $mc.service -eq "pg-shop" -and $mc.users_file -eq "C:/ProgramData/evidencestore/users.json" -and
+        $mc.tls_key -eq "C:/ProgramData/evidencestore/tls/tls.key" -and $mc.action_row_limit -eq 500 -and $mc.dsn -like "host=127.0.0.1 port=9 *") "its settings: the office's part as given, the rest from the script"
+    Check ((Fetch "https://localhost:8444/healthz").Text.Trim() -eq "ok") "the server answers over TLS with the server's certificate"
+    # Машина сотрудника: тот же сервер — параметром setup-client.ps1; проба
+    # достаёт до него по TLS.
+    $r = Script "powershell.exe" $client @("-Gateway", "https://localhost:8443", "-Token", $petrov, "-UserHome", $home2, "-Mcp", "pg-shop:8444")
+    Check ($r.Code -eq 0 -and $r.Text -match 'the MCP server pg-shop answers: ok') "setup-client.ps1 -Mcp reaches the installed server from the employee's machine"
+    $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}'
+    $accept = "application/json, text/event-stream"
+    $r1 = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8444/mcp" -ContentType "application/json" -Body $init -Headers @{ Authorization = "Bearer $petrov"; Accept = $accept }
+    Check ($r1.StatusCode -eq 200 -and ([string]$r1.Content).Contains('"serverInfo"')) "the employee's personal token opens an MCP session"
+    $r2 = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8444/mcp" -ContentType "application/json" -Body $init -Headers @{ Authorization = "Bearer $ivanov"; Accept = $accept }
+    Check ($r2.StatusCode -eq 401) "an employee without the server in their access gets 401"
+    Check (@(Get-NetFirewallRule -DisplayName "evidencestore esmcp-pg-shop" -ErrorAction SilentlyContinue).Count -eq 1) "the server's port is open in the firewall"
+    $viewConf = Join-Path $data "esview\view.json"
+    $viewText = [IO.File]::ReadAllText($viewConf)
+    $v = $viewText | ConvertFrom-Json
+    $pubMcp = (& (Join-Path $programs "esmcp.exe") -config $mcpConf -pubkey | Select-Object -Last 1).Trim()
+    Check (@($v.actions).Count -eq 1 -and $v.actions[0].name -eq $title -and (@($v.actions[0].receipts) -join "|") -eq "C:/ProgramData/evidencestore/esmcp/pg-shop/receipts/receipts.jsonl*" -and
+        $v.actions[0].gateway_key -eq $pubMcp -and $viewText -match '"actions":\s*\[' -and $viewText -match '"receipts":\s*\[') "the page's settings name the server, its receipts and its key"
+    $me = $null
+    for ($i = 0; $i -lt 30; $i++) {
+        try { $me = Fetch "https://localhost:8096/api/me" $auth } catch { $me = $null }
+        if ($me -and $me.Status -eq 200) { break }
+        Start-Sleep -Seconds 1
+    }
+    Check ((Running "esview") -and $me.Text -match '"actions":\s*true') "the page runs and has the tab of actions"
+    # Ещё раз, без -Settings, под PowerShell 7: настройки те же, страница не тронута.
+    $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Bin", $Bin)
+    Check ($r.Code -eq 0 -and [IO.File]::ReadAllText($viewConf) -eq $viewText -and ([IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json).listen -eq "0.0.0.0:8444" -and (Running "esmcp-pg-shop")) "run again without -Settings, it keeps the settings and the page"
+    $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Bin", $Bin, "-Port", "8450")
+    Check ($r.Code -ne 0 -and $r.Text -match 'together with -Settings') "-Port without -Settings is refused"
+    # Второй сервер — 1С, на адресе петли: первый при этом работает.
+    $onecSettings = Join-Path $work "1c-trade.json"
+    [IO.File]::WriteAllText($onecSettings, '{"system": "1c", "1c": {"url": "http://127.0.0.1:9/trade/hs/es", "user": "esmcp", "password": "x"}}', [Text.UTF8Encoding]::new($false))
+    $r = Script "powershell.exe" $mcp @("-Name", "1c-trade", "-Settings", $onecSettings, "-Port", "8445", "-Loopback", "-Bin", $Bin)
+    Check ($r.Code -eq 0 -and (Running "esmcp-1c-trade") -and (Running "esmcp-pg-shop")) "a second server, for 1C, is installed next to the first"
+    Check ((Fetch "http://127.0.0.1:8445/healthz").Text.Trim() -eq "ok" -and @(Get-NetFirewallRule -DisplayName "evidencestore esmcp-1c-trade" -ErrorAction SilentlyContinue).Count -eq 0) "-Loopback: it listens on 127.0.0.1 without TLS, and no port is opened"
+    $v = [IO.File]::ReadAllText($viewConf) | ConvertFrom-Json
+    Check (@($v.actions).Count -eq 2 -and $v.actions[0].name -eq $title -and $v.actions[1].name -eq "1c-trade" -and (Running "esview")) "the page has both servers"
+    $r = Script "powershell.exe" $mcp @("-Name", "pg-copy", "-Settings", $pgSettings, "-Port", "8446", "-Title", "1c-trade", "-Bin", $Bin)
+    Check ($r.Code -ne 0 -and $r.Text -match 'already has a server called' -and -not (Get-Service -Name "esmcp-pg-copy" -ErrorAction SilentlyContinue) -and
+        -not (Test-Path (Join-Path $data "esmcp\pg-copy"))) "a name the page already has is refused before anything is written"
+
+    # 5d. -Force с локальной моделью, под PowerShell 7: настройки заново, три
+    # обычных маршрута с адресом локальной модели; серверы действий на
+    # странице остаются.
+    $r = Script "pwsh" $install @("-Bin", $Bin, "-Force", "-LocalModel", "http://localhost:18080/")
+    $routes = @($r.Text -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -like "route *" })
+    $want = @($defaults | ForEach-Object { if ($_ -like "route /anthropic *") { "$_, private requests -> http://localhost:18080" } else { "$_, private requests -> http://localhost:18080/v1" } })
+    Check ($routes.Count -eq 3 -and ($routes -join "`n") -eq ($want -join "`n")) "-LocalModel on new settings: the three routes of the gateway, each with the local model"
+    $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
+    Check (-not $g.PSObject.Properties["private"]) "without a key and words there is no private section"
+    $v = [IO.File]::ReadAllText($viewConf) | ConvertFrom-Json
+    Check (@($v.actions).Count -eq 2 -and $v.actions[0].name -eq $title -and (Running "esgate") -and (Running "esview")) "-Force keeps the servers of install-mcp.ps1 on the page"
+
+    # 5e. Удаление серверов.
+    foreach ($n in @("pg-shop", "1c-trade")) {
+        $r = Script "powershell.exe" $mcp @("-Name", $n, "-Remove")
+        Check ($r.Code -eq 0) "install-mcp.ps1 -Name $n -Remove exits with 0"
+    }
+    for ($i = 0; $i -lt 30 -and @(Get-Service -Name "esmcp-*" -ErrorAction SilentlyContinue).Count -gt 0; $i++) { Start-Sleep -Seconds 1 }
+    Check (@(Get-Service -Name "esmcp-*" -ErrorAction SilentlyContinue).Count -eq 0 -and @(Get-NetFirewallRule -DisplayName "evidencestore esmcp-*" -ErrorAction SilentlyContinue).Count -eq 0) "the servers' services and firewall rules are gone"
+    Check ((Test-Path $mcpConf) -and -not (Test-Path (Join-Path $programs "esmcp.exe"))) "their data stays, the program is removed with the last of them"
+
     # 6. Удаление.
     $r = Script "powershell.exe" $install @("-Remove")
     Check ($r.Code -eq 0) "install-server.ps1 -Remove exits with 0"
@@ -303,6 +480,7 @@ try {
     Check (@(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Thumbprint -eq $officeCA.Thumbprint }).Count -eq 0) "and the CA it added"
     $toml = [IO.File]::ReadAllText($codex)
     Check ($toml -notmatch 'esgate' -and $toml.Contains("[profiles.fast]") -and $toml.Contains("# мой файл")) "config.toml keeps everything but the provider"
+    Check ($toml -notmatch 'mcp_servers\.pg-shop' -and $toml -notmatch 'ES_TOKEN' -and $toml -match '(?s)\[mcp_servers\.own\]\s*url = "https://own.example/mcp"') "and but the MCP servers of ES_TOKEN; the person's own server stays"
 
     # 7. esmcp службой — командами docs/postgres.md («On Windows»). Базы нет:
     # сервер слушает и без неё (роль проверяется при соединении).
