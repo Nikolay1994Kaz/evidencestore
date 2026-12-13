@@ -5,7 +5,8 @@
 #
 #   pwsh scripts/windows-check.ps1 -Bin dist
 #
-# -Bin — папка с esgate.exe, esview.exe, esreceipt.exe и escollect.exe.
+# -Bin — папка с esgate.exe, esview.exe, esreceipt.exe, escollect.exe и
+# essetup.exe.
 # Нужен PowerShell 7 (PEM — средствами .NET 8); установщик идёт под
 # Windows PowerShell 5.1 (так его запустит администратор офиса) и под 7.
 #
@@ -19,7 +20,9 @@
 # запрос со словом компании идёт к локальной модели с её ключом; настройки,
 # с которыми шлюз не запустится, — отказ до запуска служб; install-mcp.ps1
 # ставит сервер esmcp службой и вписывает его на вкладку действий страницы;
-# -Remove всех скриптов.
+# essetup.exe настраивает машину сотрудника по его файлу так же, как
+# setup-client.ps1, и каждый из двоих убирает сделанное другим; -Remove всех
+# скриптов.
 param([Parameter(Mandatory = $true)] [string] $Bin)
 
 $ErrorActionPreference = "Stop"
@@ -54,6 +57,21 @@ function Script([string] $shell, [string] $path, [string[]] $arguments) {
         $out = & $shell -NoProfile -ExecutionPolicy Bypass -File $path @arguments 2>&1 | ForEach-Object { "$_" }
         $code = $LASTEXITCODE
     } finally { $env:PSModulePath = $modules }
+    $out | ForEach-Object { Write-Host "     $_" }
+    return [pscustomobject]@{ Code = $code; Text = ($out -join "`n") }
+}
+
+# Exe — программа в отдельном процессе: вывод — на экран и в ответ, с кодом
+# выхода. Её stderr — текст, а не ошибка скрипта. На вход ей — пустая строка:
+# программа, которая вдруг ждёт клавишу, не остановит проверку.
+function Exe([string] $path, [string[]] $arguments) {
+    Write-Host "---- $(Split-Path -Leaf $path) $($arguments -join ' ')"
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $out = "" | & $path @arguments 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $eap }
     $out | ForEach-Object { Write-Host "     $_" }
     return [pscustomobject]@{ Code = $code; Text = ($out -join "`n") }
 }
@@ -466,6 +484,64 @@ try {
     for ($i = 0; $i -lt 30 -and @(Get-Service -Name "esmcp-*" -ErrorAction SilentlyContinue).Count -gt 0; $i++) { Start-Sleep -Seconds 1 }
     Check (@(Get-Service -Name "esmcp-*" -ErrorAction SilentlyContinue).Count -eq 0 -and @(Get-NetFirewallRule -DisplayName "evidencestore esmcp-*" -ErrorAction SilentlyContinue).Count -eq 0) "the servers' services and firewall rules are gone"
     Check ((Test-Path $mcpConf) -and -not (Test-Path (Join-Path $programs "esmcp.exe"))) "their data stays, the program is removed with the last of them"
+
+    # 5f. essetup.exe — та же настройка машины сотрудника одной программой
+    # (cmd/essetup): файл сотрудника пишет esgate users add -setup, программа
+    # берёт его из своей папки. Проверка идёт от администратора: прав она не
+    # просит и клавишу в конце не ждёт.
+    $kimDir = Join-Path $work "kim"
+    $home3 = Join-Path $work "home3"
+    $null = New-Item -ItemType Directory $kimDir, (Join-Path $home3 ".codex")
+    $codex3 = Join-Path $home3 ".codex\config.toml"
+    $own3 = "# мой файл`nmodel_provider = `"openai`"`n`n[mcp_servers.own]`nurl = `"https://own.example/mcp`"`nbearer_token_env_var = `"OWN_TOKEN`"`n"
+    [IO.File]::WriteAllText($codex3, $own3, [Text.UTF8Encoding]::new($false))
+    Copy-Item (Join-Path $Bin "essetup.exe") $kimDir
+    $essetup = Join-Path $kimDir "essetup.exe"
+    $kimFile = Join-Path $kimDir "kim.essetup"
+    $kim = (& $esgate users add -file $users -name kim -access llm -department Sales -setup $kimFile -gateway https://localhost:8443 -ca (Join-Path $office "office-ca.crt") | Select-Object -Last 1).Trim()
+    Check ($LASTEXITCODE -eq 0 -and $kim -cmatch '^estk_[A-Za-z0-9_-]{43}$' -and (Test-Path $kimFile)) "esgate users add -setup prints the token and writes the employee's file"
+    # Машина сейчас настроена скриптом (ivanov): программа убирает сделанное им.
+    $r = Exe $essetup @("-remove", "-user-home", $home3)
+    Check ($r.Code -eq 0 -and -not (Test-Path $ccFile) -and -not [Environment]::GetEnvironmentVariable("ES_TOKEN", "Machine")) "essetup.exe -remove takes away the settings and the token the script put"
+    Check (@(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Thumbprint -eq $officeCA.Thumbprint }).Count -eq 0 -and $r.Text -match 'removed the CA') "and the CA the script added"
+    Check ([IO.File]::ReadAllText($codex3) -eq $own3) "a config.toml without the provider is left as it was"
+    # Двойной щелчок: программа без параметров, файл сотрудника рядом.
+    $r = Exe $essetup @()
+    Check ($r.Code -eq 0 -and $r.Text -match 'as kim' -and -not $r.Text.Contains($kim)) "essetup.exe with the employee's file next to it exits with 0 and does not show the token"
+    Check ($r.Text -match 'the gateway answers: ok') "it reaches the gateway over TLS with the CA from the file, which it added itself"
+    Check ($r.Text -notmatch 'Press Enter') "started from a window that stays, it does not wait for a key"
+    $root3 = @(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Thumbprint -eq $officeCA.Thumbprint })
+    Check ($root3.Count -eq 1 -and $root3[0].FriendlyName -eq "evidencestore gateway CA") "the CA is among the machine's trusted roots, under the same name the script gives"
+    $cc3 = [IO.File]::ReadAllText($ccFile) | ConvertFrom-Json
+    Check ($cc3.env.ANTHROPIC_BASE_URL -eq "https://localhost:8443/anthropic" -and $cc3.env.ANTHROPIC_CUSTOM_HEADERS -eq "x-es-token: $kim" -and
+        $cc3.env.CLAUDE_CODE_GATEWAY_HINT_HEADERS -eq "1" -and (@($cc3.allowedProviders) -join ",") -eq "customEndpoint" -and
+        -not $cc3.PSObject.Properties["managedMcpServers"]) "Claude Code's managed settings name the gateway and the token of the file"
+    Check ([IO.File]::ReadAllBytes($ccFile)[0] -eq [byte][char]'{') "the managed settings file has no byte order mark"
+    Check ([Environment]::GetEnvironmentVariable("ES_TOKEN", "Machine") -eq $kim) "ES_TOKEN is in the machine's environment"
+    # Профиль — того, кто запустил: здесь это учётная запись проверки.
+    $codexMine = Join-Path $env:USERPROFILE ".codex\config.toml"
+    $tomlMine = [IO.File]::ReadAllText($codexMine)
+    Check ($tomlMine.StartsWith("model_provider = `"esgate`"`n") -and $tomlMine -match 'base_url = "https://localhost:8443/chatgpt"') "Codex of whoever started the program gets the provider"
+    # Тот же файл — в названный профиль, с серверами MCP параметрами.
+    $r = Exe $essetup @("-gateway", "https://localhost:8443", "-token", $kim, "-ca-cert", (Join-Path $office "office-ca.crt"), "-user-home", $home3, "-mcp", "pg-shop:8444", "-codex-route", "openai", "-no-pause")
+    $toml3 = [IO.File]::ReadAllText($codex3)
+    Check ($r.Code -eq 0 -and $toml3.StartsWith("model_provider = `"esgate`"`n# мой файл`n") -and $toml3 -match 'base_url = "https://localhost:8443/openai"' -and
+        $toml3 -match '(?s)\[mcp_servers\.pg-shop\]\s*url = "https://localhost:8444/mcp"\s*bearer_token_env_var = "ES_TOKEN"' -and
+        $toml3 -match '(?s)\[mcp_servers\.own\]\s*url = "https://own.example/mcp"\s*bearer_token_env_var = "OWN_TOKEN"') "with parameters: the named profile, the route and the MCP server; the person's own server stays, in UTF-8"
+    Check ($r.Text -match 'warning: the MCP server pg-shop did not answer') "a server that does not answer is a warning, not a refusal"
+    Check ([IO.File]::ReadAllText("$codex3.bak") -eq $own3) "the previous config.toml stays next to it"
+    $cc3 = [IO.File]::ReadAllText($ccFile) | ConvertFrom-Json
+    Check ($cc3.managedMcpServers."pg-shop".url -eq "https://localhost:8444/mcp" -and $cc3.managedMcpServers."pg-shop".headers.Authorization -eq "Bearer $kim") "Claude Code gets the server with the token"
+    $again = Exe $essetup @("-gateway", "https://localhost:8443", "-token", $kim, "-ca-cert", (Join-Path $office "office-ca.crt"), "-user-home", $home3, "-mcp", "pg-shop:8444", "-codex-route", "openai", "-no-pause")
+    Check ($again.Code -eq 0 -and [IO.File]::ReadAllText($codex3) -eq $toml3 -and $again.Text -match 'among the trusted roots already') "essetup.exe run again leaves config.toml as it was"
+    $r = Exe $essetup @("-remove", "-user-home", $home3)
+    # Прежний model_provider человека — в config.toml.bak: настройка его заменила.
+    Check ($r.Code -eq 0 -and [IO.File]::ReadAllText($codex3) -eq $own3.Replace("model_provider = `"openai`"`n", "")) "essetup.exe -remove leaves in config.toml what the person had"
+    $r = Exe $essetup @("-remove")
+    Check ($r.Code -eq 0 -and [IO.File]::ReadAllText($codexMine) -notmatch 'esgate') "and takes the provider out of the profile of whoever started it"
+    # Дальше — удаление скриптом: оно убирает то, что положила программа.
+    $r = Exe $essetup @("-user-home", $home3)
+    Check ($r.Code -eq 0 -and (Test-Path $ccFile) -and [Environment]::GetEnvironmentVariable("ES_TOKEN", "Machine") -eq $kim) "the machine is set up by the program again"
 
     # 6. Удаление.
     $r = Script "powershell.exe" $install @("-Remove")

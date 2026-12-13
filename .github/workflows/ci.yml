@@ -193,7 +193,7 @@ jobs:
         with:
           go-version-file: go.mod
       - shell: bash
-        run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/escollect ./cmd/esmcp
+        run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/escollect ./cmd/esmcp ./cmd/essetup
       - shell: pwsh
         run: scripts/windows-check.ps1 -Bin dist
 
@@ -251,6 +251,7 @@ jobs:
             dist/esundo-*
             dist/esgate-*
             dist/esview-*
+            dist/essetup-*
             dist/*.ps1
             dist/*.sh
       # Образ — из тех же бинарников dist/, без сборки: release.Dockerfile.
