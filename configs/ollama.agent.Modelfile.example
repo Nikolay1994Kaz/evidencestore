@@ -1,0 +1,24 @@
+# The office's model for the agents (Claude Code, Codex): Ollama's model with
+# a window and an answer's limit of its own (docs/llm-gateway.md, "Private
+# requests to a local model"):
+#
+#   ollama create qwen3-4b-agent -f ollama.agent.Modelfile
+#   ollama ps          (after a request: how much of the model sits on the GPU)
+#
+# The window has to be larger than an agent's request: the first request of
+# Claude Code is about 34,000 tokens (instructions and tools). Ollama cuts a
+# longer one without an error, and the model answers what is left — in a
+# window of 4,096 that is little more than the client's own instructions,
+# and pieces of them, with the person's account in them, came back as the
+# answer. The window's cache takes memory besides the model: what does not
+# fit on the GPU runs on the CPU, many times slower. Take the largest window
+# the memory holds, and check a question with an IIN from Claude Code before
+# a demonstration.
+FROM qwen3:4b-instruct
+PARAMETER num_ctx 40960
+# The limit of an answer: the agents' own (dropped by LiteLLM) let a small
+# model write for half an hour.
+PARAMETER num_predict 2048
+PARAMETER repeat_penalty 1.1
+PARAMETER temperature 0.7
+PARAMETER top_p 0.8
