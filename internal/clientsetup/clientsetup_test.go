@@ -220,7 +220,7 @@ bearer_token_env_var = "ES_TOKEN"
 // пишет тот же файл.
 func TestCodexConfig(t *testing.T) {
 	s := good()
-	fresh := CodexConfig("", s)
+	fresh := CodexConfig("", s, false)
 	want := `model_provider = "esgate"
 
 [model_providers.esgate]
@@ -233,11 +233,11 @@ env_http_headers = { "x-es-token" = "ES_TOKEN" }
 	if fresh != want {
 		t.Fatalf("a new file:\n%s\nwant:\n%s", fresh, want)
 	}
-	if again := CodexConfig(fresh, s); again != fresh {
+	if again := CodexConfig(fresh, s, false); again != fresh {
 		t.Fatalf("a second run changes the file:\n%s", again)
 	}
 
-	got := CodexConfig(personsToml, s)
+	got := CodexConfig(personsToml, s, false)
 	if !strings.HasPrefix(got, "model_provider = \"esgate\"\n# мой файл\nmodel = \"gpt-5.2\"\n\n[profiles.fast]\nmodel_provider = \"openai\"\n") {
 		t.Fatalf("the top of the file:\n%s", got)
 	}
@@ -248,14 +248,14 @@ env_http_headers = { "x-es-token" = "ES_TOKEN" }
 	if !strings.Contains(got, "[mcp_servers.own]") || !strings.Contains(got, "[mcp_servers.old]") {
 		t.Fatalf("a run without servers took a server away:\n%s", got)
 	}
-	if again := CodexConfig(got, s); again != got {
+	if again := CodexConfig(got, s, false); again != got {
 		t.Fatalf("a second run changes the person's file:\n%s", again)
 	}
 
 	// С серверами: прежний сервер с ES_TOKEN заменён названными, сервер
 	// человека со своим входом остаётся.
 	s.Mcp, s.CodexRoute = []string{"pg-shop:8444", "1c-trade:8445"}, "openai"
-	with := CodexConfig(got, s)
+	with := CodexConfig(got, s, false)
 	for _, want := range []string{
 		"[mcp_servers.pg-shop]\nurl = \"https://gate.office.example:8444/mcp\"\nbearer_token_env_var = \"ES_TOKEN\"\n",
 		"[mcp_servers.1c-trade]\nurl = \"https://gate.office.example:8445/mcp\"\nbearer_token_env_var = \"ES_TOKEN\"\n",
@@ -270,12 +270,12 @@ env_http_headers = { "x-es-token" = "ES_TOKEN" }
 	if strings.Contains(with, "mcp_servers.old") || strings.Count(with, "[model_providers.esgate]") != 1 {
 		t.Fatalf("the previous server of ES_TOKEN stays, or the provider is there twice:\n%s", with)
 	}
-	if again := CodexConfig(with, s); again != with {
+	if again := CodexConfig(with, s, false); again != with {
 		t.Fatalf("a second run with servers changes the file:\n%s", again)
 	}
 	// Таблица поставщика — последняя: запуск без серверов пишет тот же файл.
 	s.Mcp = nil
-	if plain := CodexConfig(with, s); plain != with {
+	if plain := CodexConfig(with, s, false); plain != with {
 		t.Fatalf("a run without servers after one with them changes the file:\n%s", plain)
 	}
 }
@@ -284,7 +284,7 @@ env_http_headers = { "x-es-token" = "ES_TOKEN" }
 // кавычки и пробелы в заголовке таблицы, подтаблица поставщика.
 func TestCodexConfigWindowsFile(t *testing.T) {
 	old := "\xef\xbb\xbfmodel_provider = 'esgate'\r\nmodel = \"gpt-5.2\"\r\n\r\n[ model_providers.\"esgate\" ]\r\nname = \"esgate\"\r\nbase_url = \"https://old.example/chatgpt\"\r\n\r\n[model_providers.esgate.query_params]\r\na = \"1\"\r\n\r\n[profiles.fast]\r\nmodel = \"gpt-5.2-mini\"\r\n"
-	got := CodexConfig(old, good())
+	got := CodexConfig(old, good(), false)
 	if strings.Contains(got, "\r") || strings.Contains(got, "\xef\xbb\xbf") {
 		t.Fatalf("CR or a byte order mark stays:\n%q", got)
 	}
@@ -302,7 +302,7 @@ func TestCodexConfigWindowsFile(t *testing.T) {
 func TestCodexWithout(t *testing.T) {
 	s := good()
 	s.Mcp = []string{"pg-shop:8444"}
-	set := CodexConfig(personsToml, s)
+	set := CodexConfig(personsToml, s, false)
 	got, changed := CodexWithout(set)
 	if !changed {
 		t.Fatal("nothing to remove from a file that was set up")
@@ -322,5 +322,55 @@ func TestCodexWithout(t *testing.T) {
 	other := "model_provider = \"azure\"\n\n[model_providers.azure]\nname = \"azure\"\n"
 	if text, changed := CodexWithout(other); changed || text != other {
 		t.Fatalf("a file without ours is changed:\n%s", text)
+	}
+}
+
+// ⭐ Токен в самом файле (Linux, п. 115): заголовок поставщика и заголовок
+// каждого сервера несут токен, ES_TOKEN не упоминается; повторный вызов даёт
+// тот же текст; новый токен заменяет прежний везде, а без серверов прежние
+// свои таблицы уходят (в них старый токен). Сервер человека с чужим токеном в
+// таком же заголовке остаётся — и при настройке, и при удалении.
+func TestCodexConfigWithTheTokenInTheFile(t *testing.T) {
+	s := good()
+	s.Mcp = []string{"pg-shop:8444", "1c-trade:8445"}
+	mine := "[mcp_servers.mine]\nurl = \"https://mcp.example/mcp\"\nhttp_headers = { \"Authorization\" = \"Bearer sk-other\" }\n"
+	got := CodexConfig(mine, s, true)
+	for _, want := range []string{
+		"model_provider = \"esgate\"\n",
+		`http_headers = { "x-es-token" = "` + s.Token + `" }`,
+		"[mcp_servers.pg-shop]\nurl = \"https://gate.office.example:8444/mcp\"\nhttp_headers = { \"Authorization\" = \"Bearer " + s.Token + "\" }\n",
+		"[mcp_servers.1c-trade]\n",
+		mine,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("no %q in\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, TokenEnv) || strings.Contains(got, "env_http_headers") {
+		t.Fatalf("the file reads the token from the environment:\n%s", got)
+	}
+	if again := CodexConfig(got, s, true); again != got {
+		t.Fatalf("a second call changed the file:\n%s", again)
+	}
+
+	next := *s
+	next.Token = strings.Replace(s.Token, "A", "B", 1)
+	next.Mcp = nil
+	renewed := CodexConfig(got, &next, true)
+	if strings.Contains(renewed, s.Token) || strings.Contains(renewed, "pg-shop") || strings.Contains(renewed, "1c-trade") || !strings.Contains(renewed, mine) || !strings.Contains(renewed, next.Token) {
+		t.Fatalf("after a new token without servers:\n%s", renewed)
+	}
+	// Из переменной — в файл и обратно: таблицы прежнего способа заменяются.
+	env := CodexConfig(mine, s, false)
+	if moved := CodexConfig(env, s, true); moved != got {
+		t.Fatalf("from the environment to the file:\n%s\nwant\n%s", moved, got)
+	}
+	if back := CodexConfig(got, s, false); back != env {
+		t.Fatalf("from the file to the environment:\n%s\nwant\n%s", back, env)
+	}
+
+	left, changed := CodexWithout(got)
+	if !changed || left != mine {
+		t.Fatalf("CodexWithout: %v\n%s", changed, left)
 	}
 }

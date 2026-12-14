@@ -2,7 +2,9 @@ package llmgate
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -236,5 +238,132 @@ func TestChatPrivateIsRedirectedNotRefused(t *testing.T) {
 		if q.Private.Reasons() != w.private || p.Count != w.count || p.Refused != w.refused || q.Task {
 			t.Errorf("request %d: private %q policy %+v task %v; want %+v", i+1, q.Private.Reasons(), p, q.Task, w)
 		}
+	}
+}
+
+// ⭐ Локальная модель, которая отвечает только на свои имена (Ollama без
+// LiteLLM перед ней): то, что шлюз уводит к ней с маршрута облака, — личное
+// и служебный запрос чата — уходит под её именем (PrivateModel маршрута),
+// остальное тело — байт в байт. В квитанции — и имя, которое назвал клиент,
+// и имя, под которым ушло. В облако тело идёт как есть; сжатое тело и тело
+// без имени модели — тоже как есть (DECISIONS п. 116).
+func TestPrivateModelNamesTheLocalModel(t *testing.T) {
+	rb := newRulesBenchWebUI(t, groupsRules, webuiGroups, func(c *Config) { c.Routes[0].PrivateModel = "qwen3:4b" })
+	sent := func(p *atomic.Pointer[[]byte]) string {
+		if b := p.Load(); b != nil {
+			return string(*b)
+		}
+		return ""
+	}
+	// Вопрос без личного — в облако, как есть.
+	if c, raw := rb.askChat("friend@office.kz", "chat-1", "", "/cloud", chatAsk); c != http.StatusOK {
+		t.Fatalf("the question: %d %s", c, raw)
+	}
+	if rb.hits.Load() != 1 || sent(&rb.upBody) != chatAsk {
+		t.Fatalf("the cloud got %d requests, the last %s", rb.hits.Load(), sent(&rb.upBody))
+	}
+	// Служебный запрос чата — к локальной модели под её именем.
+	if c, raw := rb.askChat("friend@office.kz", "chat-1", "title_generation", "/cloud", chatAsk); c != http.StatusOK {
+		t.Fatalf("the title: %d %s", c, raw)
+	}
+	if want := strings.Replace(chatAsk, `"qwen"`, `"qwen3:4b"`, 1); sent(&rb.privBody) != want {
+		t.Fatalf("the title at the local model: %s", sent(&rb.privBody))
+	}
+	// Личное: имя модели — не первым ключом и с пробелами; слово "model" в
+	// тексте вопроса и во вложенном объекте — не имя модели.
+	private := `{ "messages":[{"role":"user","content":"ИИН 900101300017, \"model\":\"x\""}], "metadata":{"model":"inner"},` + "\n" + ` "model" : "gpt-cloud" , "stream":false }`
+	if c, raw := rb.askChat("friend@office.kz", "chat-2", "", "/cloud", private); c != http.StatusOK {
+		t.Fatalf("the private question: %d %s", c, raw)
+	}
+	if want := strings.Replace(private, `"gpt-cloud"`, `"qwen3:4b"`, 1); sent(&rb.privBody) != want {
+		t.Fatalf("the private question at the local model: %s", sent(&rb.privBody))
+	}
+	// Сжатое тело шлюз не разбирает: к локальной модели — как есть.
+	h := asWebUI(rb.tk.webui, "friend@office.kz", encStaff, idStaff)
+	h["X-OpenWebUI-Chat-Id"], h["Content-Encoding"] = "chat-3", "zstd"
+	const packed = "\x28\xb5\x2f\xfd-сжато"
+	if resp, raw := rb.post("/cloud/chat/completions", packed, h); resp.StatusCode != http.StatusOK || sent(&rb.privBody) != packed {
+		t.Fatalf("the compressed request: %d %s; the local model got %q", resp.StatusCode, raw, sent(&rb.privBody))
+	}
+	// Тело без имени модели — как есть.
+	const nameless = `{"messages":[{"role":"user","content":"ИИН 900101300017"}]}`
+	if c, raw := rb.askChat("friend@office.kz", "chat-4", "", "/cloud", nameless); c != http.StatusOK || sent(&rb.privBody) != nameless {
+		t.Fatalf("the request without a model: %d %s; the local model got %s", c, raw, sent(&rb.privBody))
+	}
+	if rb.hits.Load() != 1 || rb.priv.Load() != 4 {
+		t.Fatalf("cloud %d, local %d; want 1 and 4", rb.hits.Load(), rb.priv.Load())
+	}
+
+	reqs := requests(rb.chain())
+	if len(reqs) != 5 {
+		t.Fatalf("%d request receipts", len(reqs))
+	}
+	type want struct{ model, sent, upstream string }
+	cloud := rb.upHost()
+	for i, w := range []want{
+		{"qwen", "", cloud},
+		{"qwen", "qwen3:4b", rb.privHost},
+		{"gpt-cloud", "qwen3:4b", rb.privHost},
+		{"", "", rb.privHost},
+		{"", "", rb.privHost},
+	} {
+		if q := reqs[i].Request; q.Model != w.model || q.ModelSent != w.sent || q.Upstream != w.upstream {
+			t.Errorf("request %d: model %q, sent as %q, to %s; want %+v", i+1, q.Model, q.ModelSent, q.Upstream, w)
+		}
+	}
+	// Хэш в квитанции — тела, которое прислал клиент.
+	if q := reqs[2].Request; q.SHA256 != sum([]byte(private)) || q.Bytes != int64(len(private)) {
+		t.Errorf("the private request's receipt: sha256 %s, %d bytes", q.SHA256, q.Bytes)
+	}
+}
+
+// Имя модели локальной модели без её адреса — ошибка настроек, как и имя,
+// которое нельзя послать.
+func TestPrivateModelNeedsThePrivateUpstream(t *testing.T) {
+	u, _ := url.Parse("https://api.example/v1")
+	l, _ := url.Parse("http://127.0.0.1:11434/v1")
+	for _, c := range []struct {
+		r    Route
+		want string
+	}{
+		{Route{Path: "/cloud", API: APIOpenAI, Upstream: u, PrivateModel: "qwen3:4b"}, "a private model without a private upstream"},
+		{Route{Path: "/cloud", API: APIOpenAI, Upstream: u, Private: l, PrivateModel: " qwen3"}, "the model's name at the local model"},
+		{Route{Path: "/cloud", API: APIOpenAI, Upstream: u, Private: l, PrivateModel: "qwen\n3"}, "the model's name at the local model"},
+		{Route{Path: "/cloud", API: APIOpenAI, Upstream: u, Private: l, PrivateModel: strings.Repeat("m", 201)}, "the model's name at the local model"},
+	} {
+		if _, err := CheckRoutes([]Route{c.r}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%+v: %v; want %q", c.r.PrivateModel, err, c.want)
+		}
+	}
+	if _, err := CheckRoutes([]Route{{Path: "/cloud", API: APIOpenAI, Upstream: u, Private: l, PrivateModel: "hf.co/org/Модель-7B:Q4_K_M"}}); err != nil {
+		t.Errorf("a usual name: %v", err)
+	}
+}
+
+// withModel меняет значение ключа "model" верхнего объекта и больше ничего.
+func TestWithModel(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`{"model":"a"}`, `{"model":"NEW"}`},
+		{`{"model":"a","stream":true}`, `{"model":"NEW","stream":true}`},
+		{"{\n  \"x\": 1,\n  \"model\" :\t\"a\\\"b\\u0041\" ,\n  \"y\": [ {\"model\":\"in\"} ]\n}\n", "{\n  \"x\": 1,\n  \"model\" :\t\"NEW\" ,\n  \"y\": [ {\"model\":\"in\"} ]\n}\n"},
+		{`{"messages":[{"content":"\"model\":\"a\""}],"model":"a"}`, `{"messages":[{"content":"\"model\":\"a\""}],"model":"NEW"}`},
+		{`{"model":null,"n":1}`, `{"model":"NEW","n":1}`},
+		{`{"model":17}`, `{"model":"NEW"}`},
+		{`{"model":{"id":"a"},"n":[1,2]}`, `{"model":"NEW","n":[1,2]}`},
+		{`{"model":"a","n":1,"model":"b"}`, `{"model":"NEW","n":1,"model":"NEW"}`},
+		{`{"model":"a"}`, `{"model":"NEW"}`},
+	} {
+		if got, ok := withModel([]byte(c.in), "NEW"); !ok || string(got) != c.want {
+			t.Errorf("%s: %s, %v; want %s", c.in, got, ok, c.want)
+		}
+	}
+	for _, in := range []string{``, `[]`, `["model","a"]`, `"model"`, `{"n":1}`, `{"Model":"a"}`, `{"model":"a"`, `{"model":"a"} {"model":"b"}`, `{"model":"a"}x`, `{"model":}`, `{"n":{"model":"a"}}`} {
+		if got, ok := withModel([]byte(in), "NEW"); ok {
+			t.Errorf("%s: changed to %s", in, got)
+		}
+	}
+	// Имя с кавычкой и не латиницей уходит строкой JSON.
+	if got, _ := withModel([]byte(`{"model":"a"}`), `м"1`); string(got) != `{"model":"м\"1"}` {
+		t.Errorf("a name with a quote: %s", got)
 	}
 }

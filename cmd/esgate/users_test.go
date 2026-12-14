@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/csv"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -417,7 +418,7 @@ func usersCA(t *testing.T, dir string) string {
 	return path
 }
 
-// ⭐ Файл сотрудника для essetup.exe: add и renew пишут его вместе с выпуском
+// ⭐ Файл сотрудника для essetup: add и renew пишут его вместе с выпуском
 // токена — адрес шлюза, сертификат УЦ, серверы и тот самый токен, с которым
 // служба пускает человека; читать файл может только тот, кто его сделал.
 // renew заменяет файл: прежний токен не подходит.
@@ -428,7 +429,7 @@ func TestUsersSetupFile(t *testing.T) {
 	file := filepath.Join(dir, "ivanov.essetup")
 	code, out, errs := usersRun(t, "", "add", "-file", path, "-name", "ivanov", "-access", "llm,pg-shop",
 		"-setup", file, "-gateway", "https://gate.office.example:8443", "-ca", ca, "-mcp", "pg-shop:8444", "-codex-route", "openai")
-	if code != 0 || !strings.Contains(errs, "next to essetup.exe") {
+	if code != 0 || !strings.Contains(errs, "a double click on essetup.exe; Linux: sudo ./essetup") {
 		t.Fatalf("add -setup: %d %s", code, errs)
 	}
 	token := strings.TrimSpace(out)
@@ -534,5 +535,159 @@ func TestUsersIssueSetupDir(t *testing.T) {
 	}
 	if found, _ := filepath.Glob(filepath.Join(people, "*")); len(found) != 2 {
 		t.Fatalf("the folder has %v", found)
+	}
+}
+
+// serverJSON пишет файл сервера (как установщик на Linux) и подставляет его
+// путь команде на время теста.
+func serverJSON(t *testing.T, dir, text string) string {
+	t.Helper()
+	path := filepath.Join(dir, "server.json")
+	if text != "" {
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := serverFile
+	serverFile = path
+	t.Cleanup(func() { serverFile = old })
+	return path
+}
+
+// ⭐ Файл сервера (п. 113): на машине, которую ставил install-server.sh,
+// команде не называют ни список, ни адрес шлюза, ни сертификат УЦ — они из
+// /etc/evidencestore/server.json. Названное в команде главнее: другой список,
+// другой адрес, -ca "" — без сертификата.
+func TestUsersTakeTheServerFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "users.json")
+	if err := os.WriteFile(path, []byte(`{"users": []}`+"\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	ca := usersCA(t, dir)
+	raw, _ := json.Marshal(map[string]any{"users_file": path, "gateway": "https://gate.office.example:8443", "ca": ca,
+		"names": []string{"gate.office.example"}, "tls": "own"})
+	serverJSON(t, dir, string(raw))
+	file := filepath.Join(dir, "ivanov.essetup")
+
+	code, out, errs := usersRun(t, "", "add", "-name", "ivanov", "-access", "llm", "-setup", file)
+	if code != 0 {
+		t.Fatalf("add without -file, -gateway and -ca: %d %s", code, errs)
+	}
+	s, err := clientsetup.Read(file)
+	pem, _ := os.ReadFile(ca)
+	if err != nil || s.Gateway != "https://gate.office.example:8443" || s.CA != string(pem) || s.Token != strings.TrimSpace(out) {
+		t.Fatalf("the employee's file: %+v, %v", s, err)
+	}
+	if name, ok := who(t, path, "llm", s.Token); name != "ivanov" || !ok {
+		t.Fatalf("the person is not on the server's users file: %q %v", name, ok)
+	}
+	if code, out, _ := usersRun(t, "", "list"); code != 0 || !strings.Contains(out, "ivanov") {
+		t.Fatalf("list without -file: %d %s", code, out)
+	}
+
+	// Названное в команде главнее файла сервера.
+	code, _, errs = usersRun(t, "", "renew", "-name", "ivanov", "-setup", file, "-gateway", "https://10.0.0.5:9443", "-ca", "")
+	s, err = clientsetup.Read(file)
+	if code != 0 || err != nil || s.Gateway != "https://10.0.0.5:9443" || s.CA != "" {
+		t.Fatalf("renew with -gateway and -ca \"\": %d %s; %+v, %v", code, errs, s, err)
+	}
+	// Названо одно из двух — второе из файла сервера: свой адрес с
+	// сертификатом сервера; адрес сервера без сертификата.
+	code, _, errs = usersRun(t, "", "renew", "-name", "ivanov", "-setup", file, "-gateway", "https://10.0.0.5:9443")
+	s, err = clientsetup.Read(file)
+	if code != 0 || err != nil || s.Gateway != "https://10.0.0.5:9443" || s.CA != string(pem) {
+		t.Fatalf("renew with -gateway alone: %d %s; %+v, %v", code, errs, s, err)
+	}
+	code, _, errs = usersRun(t, "", "renew", "-name", "ivanov", "-setup", file, "-ca", "")
+	s, err = clientsetup.Read(file)
+	if code != 0 || err != nil || s.Gateway != "https://gate.office.example:8443" || s.CA != "" {
+		t.Fatalf("renew with -ca \"\" alone: %d %s; %+v, %v", code, errs, s, err)
+	}
+	// Свой список в команде остаётся своим и тогда, когда адрес шлюза для
+	// файла сотрудника берётся из файла сервера.
+	other, hers := filepath.Join(dir, "other.json"), filepath.Join(dir, "petrova.essetup")
+	if code, _, errs := usersRun(t, "", "add", "-file", other, "-name", "petrova", "-access", "llm", "-setup", hers); code != 0 {
+		t.Fatalf("add -file -setup: %d %s", code, errs)
+	}
+	if s, err = clientsetup.Read(hers); err != nil || s.Gateway != "https://gate.office.example:8443" || s.CA != string(pem) {
+		t.Fatalf("the employee's file of a person on another list: %+v, %v", s, err)
+	}
+	if code, out, _ := usersRun(t, "", "list", "-file", other); code != 0 || !strings.Contains(out, "petrova") || strings.Contains(out, "ivanov") {
+		t.Fatalf("list -file other: %d %s", code, out)
+	}
+	if code, out, _ := usersRun(t, "", "list"); code != 0 || strings.Contains(out, "petrova") {
+		t.Fatalf("the person of another list is on the server's: %d %s", code, out)
+	}
+	// Файлы на каждого (issue -setup-dir) берут адрес и сертификат оттуда же.
+	people := filepath.Join(dir, "people")
+	if code, _, errs := usersRun(t, "name,access,department\na.kim,llm,Sales\n", "issue", "-csv", "-", "-setup-dir", people); code != 0 {
+		t.Fatalf("issue -setup-dir without -gateway: %d %s", code, errs)
+	}
+	if s, err = clientsetup.Read(filepath.Join(people, "a.kim.essetup")); err != nil || s.Gateway != "https://gate.office.example:8443" || s.CA != string(pem) {
+		t.Fatalf("the file of a person of issue: %+v, %v", s, err)
+	}
+	// Без -setup адрес и сертификат из файла сервера команде не нужны: их
+	// отсутствие в команде — не «-gateway без -setup».
+	if code, _, errs := usersRun(t, "", "renew", "-name", "ivanov"); code != 0 {
+		t.Fatalf("renew without -setup: %d %s", code, errs)
+	}
+}
+
+// ⭐ Файл сервера, с которым команду не выполнить: без адреса шлюза (сервер
+// ставили без --name) — отказ с подсказкой, до выпуска токена; сертификата УЦ
+// по названному им пути нет — отказ называет файл сервера; сам файл не JSON —
+// отказ, а не «назовите -file»; файла нет — как прежде.
+func TestUsersServerFileErrors(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "users.json")
+	file := filepath.Join(dir, "ivanov.essetup")
+	server := serverJSON(t, dir, "")
+	write := func(v map[string]any) {
+		raw, _ := json.Marshal(v)
+		if err := os.WriteFile(server, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, _, errs := usersRun(t, "", "add", "-name", "x", "-access", "llm"); code != 2 || !strings.Contains(errs, "-file names the users file") {
+		t.Fatalf("no server file: %d %s", code, errs)
+	}
+	write(map[string]any{"users_file": path})
+	code, _, errs := usersRun(t, "", "add", "-name", "ivanov", "-access", "llm", "-setup", file)
+	if code != 1 || !strings.Contains(errs, "-gateway: the gateway's address") || !strings.Contains(errs, "install-server.sh --name NAME records it in "+server) {
+		t.Fatalf("a server file without the gateway: %d %s", code, errs)
+	}
+	write(map[string]any{"users_file": path, "gateway": "https://gate.office.example:8443", "ca": filepath.Join(dir, "gone.crt")})
+	code, _, errs = usersRun(t, "", "add", "-name", "ivanov", "-access", "llm", "-setup", file)
+	if code != 1 || !strings.Contains(errs, "gone.crt") || !strings.Contains(errs, server+" names this CA; -ca names another") {
+		t.Fatalf("a server file with a CA that is not there: %d %s", code, errs)
+	}
+	// Сертификат назван в команде — файл сервера в отказе ни при чём.
+	code, _, errs = usersRun(t, "", "add", "-name", "ivanov", "-access", "llm", "-setup", file, "-ca", filepath.Join(dir, "mine.crt"))
+	if code != 1 || !strings.Contains(errs, "mine.crt") || strings.Contains(errs, "names this CA") {
+		t.Fatalf("a CA of the command that is not there: %d %s", code, errs)
+	}
+	if err := os.WriteFile(server, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := usersRun(t, "", "list"); code != 1 || !strings.Contains(errs, "server.json") {
+		t.Fatalf("a server file that is not JSON: %d %s", code, errs)
+	}
+	// Файл сервера есть, но не читается (здесь — папка на его месте): отказ,
+	// а не «файла нет».
+	if err := os.Remove(server); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(server, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := usersRun(t, "", "list"); code != 1 || !strings.Contains(errs, "server.json") {
+		t.Fatalf("a server file that cannot be read: %d %s", code, errs)
+	}
+	for _, f := range []string{path, file} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("a refused command wrote %s", f)
+		}
 	}
 }

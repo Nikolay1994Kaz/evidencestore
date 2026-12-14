@@ -546,11 +546,21 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			pol.Refused = refusedLimit
 		}
 	}
+	// К локальной модели маршрута — под её именем (Route.PrivateModel): клиент
+	// назвал модель облака, которой у локальной нет. Меняется одно значение
+	// "model"; сжатое и неразобранное тело уходит как есть. Запрос, который
+	// правила не пустили, никуда не уходит — и замены у него нет.
+	send, modelSent := body, ""
+	if allowed && (ex.private != nil || ex.task) && t.route.PrivateModel != "" && enc == "" {
+		if b, ok := withModel(body, t.route.PrivateModel); ok {
+			send, modelSent = b, t.route.PrivateModel
+		}
+	}
 	rb := requestBody{
 		Req: ex.req, TokenID: tokenID, Via: via, Email: who.email, Groups: who.groups, GroupIDs: who.groupIDs,
 		Route: t.route.Path, Local: t.route.Local, Checked: checked, Policy: pol,
 		API: t.route.API, Upstream: upstream, Path: t.ep.path,
-		Model: parsed.Model, Stream: parsed.Stream,
+		Model: parsed.Model, ModelSent: modelSent, Stream: parsed.Stream,
 		Session:  session,
 		Class:    classOf(r.Header),
 		PromptID: token(r.Header.Get(headerPromptID)),
@@ -607,8 +617,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ctx := context.WithValue(context.WithValue(r.Context(), exchangeKey{}, ex), targetKey{}, &t)
 	out := r.Clone(ctx)
-	out.Body = io.NopCloser(bytes.NewReader(body))
-	out.ContentLength = int64(len(body))
+	out.Body = io.NopCloser(bytes.NewReader(send))
+	out.ContentLength = int64(len(send))
 	out.TransferEncoding = nil
 	// Исход ложится и тогда, когда передача оборвалась паникой (ReverseProxy
 	// так обрывает соединение клиента, если поток ответа порвался).
@@ -1192,6 +1202,11 @@ type requestBody struct {
 	Task     bool   `json:"task,omitempty"`
 	SHA256   string `json:"sha256"`
 	Unparsed bool   `json:"unparsed,omitempty"` // тело не разобрано: ушло как есть, в квитанции только размер и хэш
+	// ModelSent — под каким именем модели запрос ушёл к локальной модели,
+	// когда шлюз заменил названное клиентом (Route.PrivateModel): ушло тело
+	// с этим именем, а sha256 — хэш тела, которое прислал клиент. Нет — тело
+	// ушло как есть.
+	ModelSent string `json:"model_sent,omitempty"`
 }
 
 // responseBody — тело квитанции ответа.

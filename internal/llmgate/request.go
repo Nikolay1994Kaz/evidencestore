@@ -3,13 +3,16 @@ package llmgate
 // Разбор тела запроса — только ради квитанции: какая модель, сколько
 // сообщений и что нового сказал отправитель. Дальше идут те же байты, что
 // пришли: разбор ничего не меняет, а тело, которое не разобралось, уходит как
-// есть (в квитанции — unparsed, размер и хэш). Здесь — формат Anthropic
-// Messages и общее; форматы OpenAI — в openai.go.
+// есть (в квитанции — unparsed, размер и хэш). Одно исключение — имя модели у
+// запроса, который уходит к локальной модели маршрута под её именем
+// (withModel, в квитанции — model_sent). Здесь — формат Anthropic Messages и
+// общее; форматы OpenAI — в openai.go.
 
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"unicode/utf8"
 )
 
@@ -365,4 +368,51 @@ func clipUTF8(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// withModel — тело запроса с другим именем модели: меняется значение ключа
+// "model" верхнего объекта (каждого, если ключ назван не раз), остальное —
+// байт в байт. ok нет — тело не объект JSON или ключа в нём нет: оно уходит
+// как есть. Так запрос уходит к локальной модели маршрута под её именем
+// (Route.PrivateModel).
+func withModel(body []byte, model string) (out []byte, ok bool) {
+	name, err := json.Marshal(model)
+	if err != nil {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, false
+	}
+	last := 0
+	for dec.More() {
+		k, err := dec.Token()
+		if err != nil {
+			return nil, false
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, false
+		}
+		// Значение кончается там, где остановился разбор; его начало — на
+		// длину значения раньше (пробелы и двоеточие перед ним в v не входят).
+		end := int(dec.InputOffset())
+		start := end - len(v)
+		if key, _ := k.(string); key != "model" {
+			continue
+		}
+		if start < last || end > len(body) || !bytes.Equal(body[start:end], v) {
+			return nil, false
+		}
+		out = append(append(out, body[last:start]...), name...)
+		last, ok = end, true
+	}
+	// Скобка объекта — и после неё ничего, кроме пробелов.
+	if _, err := dec.Token(); err != nil || !ok {
+		return nil, false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, false
+	}
+	return append(out, body[last:]...), true
 }

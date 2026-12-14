@@ -14,16 +14,37 @@ systemd service under its own user.
 Run it as root in the folder with the programs from a release: esgate, esview
 and esreceipt, named either esgate or esgate-linux-amd64 (or -arm64).
 
-  ./install-server.sh --tls-cert gate.crt --tls-key gate.key --manager director
-  ./install-server.sh --tls-cert gate.crt --tls-key gate.key --manager director \
+  ./install-server.sh --name gate.office.example --manager director
+  ./install-server.sh --letsencrypt gate.office.example --manager director
+  ./install-server.sh --tls-cert gate.crt --tls-key gate.key --name gate.office.example --manager director
+  ./install-server.sh --name gate.office.example --manager director \
       --local-model http://127.0.0.1:4000 --local-model-key litellm.key --term "Romashka LLP"
   ./install-server.sh --remove
 
+The first run needs a certificate for the gateway and the page, one of three:
+
+  --name NAME
+        how the office's machines call this server: its DNS name or its
+        address; give it once for each name they use. With nothing else about
+        a certificate, the script makes one for these names itself, as esgate
+        cert does: with a CA of its own, whose certificate reaches the
+        employees' machines inside their files (esgate users add -setup).
+        The first name is the one in the addresses the script prints and
+        records for esgate users.
+  --letsencrypt NAME
+        the certificate certbot keeps in /etc/letsencrypt/live/NAME, from
+        Let's Encrypt or another public CA: the machines trust it already.
+        Each renewal is handed to the services by a hook the script writes
+        (/etc/letsencrypt/renewal-hooks/deploy/evidencestore); they take it
+        without a restart. Without --name, NAME is the server's name.
   --tls-cert FILE, --tls-key FILE
-        the certificate (PEM) of this server's name, issued by a CA the
-        office's machines trust, and its key; the gateway and the page both
-        use them. Needed at the first run. An office without a CA of its own
-        makes them with: ./esgate cert -name gate.office.example
+        a certificate (PEM) of this server's name from a CA the office's
+        machines trust already, and its key.
+  --new-cert
+        with --name: make a new certificate although one is installed. It
+        comes with a new CA, which every employee's machine has to be given
+        again (a new employee's file).
+
   --manager NAME
         the first manager on the users file: sees every department. The
         script prints their token once.
@@ -51,18 +72,28 @@ key, the receipts and the view log to /var/lib/evidencestore; the logs go to
 the journal (journalctl -u esgate). Before the services start, the script
 checks the gateway's settings as a start does (esgate -check, as the service's
 user) and stops with the reason if they are wrong. Run again, it updates the
-programs and keeps the key, the users file and the settings. It does not open
-ports in a firewall.
+programs and keeps the key, the users file, the certificate and the
+settings. What esgate users needs in every command on this machine (the users
+file, the gateway's address, the CA) the script records in
+/etc/evidencestore/server.json. It does not open ports in a firewall.
 EOF
 }
 
 say() { printf '== %s\n' "$*"; }
+# list — слова через запятую: «gate.office.example, 10.0.0.5».
+list() {
+	local out="" w
+	for w in "$@"; do out="${out:+$out, }$w"; done
+	printf '%s' "$out"
+}
 die() {
 	printf 'install-server.sh: %s\n' "$*" >&2
 	exit 1
 }
 
 tls_cert="" tls_key="" manager="" local_model="" local_key="" force=0 remove=0
+letsencrypt="" new_cert=0
+names=()
 gateway_port=8443 view_port=8096
 bin=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 terms=()
@@ -71,6 +102,9 @@ while [ $# -gt 0 ]; do
 	case $1 in
 	--tls-cert) need "$@"; tls_cert=$2; shift 2 ;;
 	--tls-key) need "$@"; tls_key=$2; shift 2 ;;
+	--name) need "$@"; names+=("$2"); shift 2 ;;
+	--letsencrypt) need "$@"; letsencrypt=$2; shift 2 ;;
+	--new-cert) new_cert=1; shift ;;
 	--manager) need "$@"; manager=$2; shift 2 ;;
 	--local-model) need "$@"; local_model=$2; shift 2 ;;
 	--local-model-key) need "$@"; local_key=$2; shift 2 ;;
@@ -99,6 +133,12 @@ gate_conf=$etc/esgate/gate.json
 view_conf=$etc/esview/view.json
 key=$var/esgate/keys/gate.key
 receipts=$var/esgate/receipts/gate.jsonl
+# Файл сервера: что эта установка знает о себе и что esgate users берёт,
+# когда в команде этого нет (cmd/esgate/serverfile.go; DECISIONS, п. 113).
+server=$etc/server.json
+office_ca=$etc/tls/office-ca.crt
+# Крючок certbot: после продления сертификата кладёт новый службам.
+hook=/etc/letsencrypt/renewal-hooks/deploy/evidencestore
 
 if [ "$remove" -eq 1 ]; then
 	for s in esgate esview; do
@@ -110,6 +150,10 @@ if [ "$remove" -eq 1 ]; then
 	done
 	systemctl daemon-reload
 	rm -f "$programs/esgate" "$programs/esview" "$programs/esreceipt"
+	if [ -e "$hook" ]; then
+		rm -f "$hook"
+		say "the renewal hook $hook deleted"
+	fi
 	say "the data stays in $etc and $var, and the users esgate and esview with it"
 	exit 0
 fi
@@ -130,7 +174,7 @@ as_user() {
 py=$(mktemp)
 trap 'rm -f "$py"' EXIT
 cat >"$py" <<'PY'
-import json, os, sys
+import ipaddress, json, os, re, socket, ssl, sys, time
 from urllib.parse import urlsplit
 
 def load(path):
@@ -164,6 +208,12 @@ def with_local(g, base, key_file, terms):
     # обычных. У формата anthropic — сам адрес, у openai — адрес/v1 (LiteLLM).
     routes = g.get("routes") or [dict(r) for r in DEFAULT_ROUTES]
     for r in routes:
+        # Маршрут к своей модели (local, его пишет install-chat.sh) личного не
+        # проверяет: адрес локальной модели у него — ошибка настроек шлюза.
+        # Маршрут, чья локальная модель названа по имени (private_model, чат),
+        # остаётся при своей: имя — модели по тому адресу.
+        if r.get("local") or r.get("private_model"):
+            continue
         r["private"] = base if r.get("api") == "anthropic" else base + "/v1"
     g["routes"] = routes
     private = dict(g.get("private") or {})
@@ -174,8 +224,135 @@ def with_local(g, base, key_file, terms):
     if private:
         g["private"] = private
 
+DNS = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+
+def host(name):
+    # Имя или адрес сервера, как он стоит в адресе: адрес IPv6 — в скобках.
+    try:
+        ip = ipaddress.ip_address(name)
+    except ValueError:
+        if not DNS.match(name):
+            sys.exit("--name %s: the server's DNS name or address alone, without a scheme, a port or a path, such as gate.office.example or 10.0.0.5" % name)
+        return name
+    return "[%s]" % name if ip.version == 6 else name
+
+def port(conf, default):
+    # Порт из listen настроек: при повторном запуске он тот, что в файле.
+    try:
+        return load(conf)["listen"].rsplit(":", 1)[1]
+    except (OSError, ValueError, KeyError, IndexError, AttributeError):
+        return default
+
+def state(path):
+    try:
+        v = load(path)
+    except (OSError, ValueError):
+        return {}
+    return v if isinstance(v, dict) else {}
+
+def served(port):
+    # Сертификат, который служба отдаёт на этой машине (PEM), без проверки.
+    # Служба только что запущена: порт она открывает не сразу.
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    for left in range(15, -1, -1):
+        try:
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=10) as raw:
+                with ctx.wrap_socket(raw) as s:
+                    return ssl.DER_cert_to_PEM_cert(s.getpeercert(binary_form=True))
+        except ConnectionRefusedError:
+            if left == 0:
+                raise
+            time.sleep(1)
+
+def probe(port, tls, ca, names):
+    # Сертификат шлюза глазами клиента. Имена сервера — каждое против
+    # сертификата: корнем здесь он сам, так что отказ — только из-за имени или
+    # срока, каким бы УЦ он ни был выпущен. Потом — кем выпущен: свой — УЦ
+    # установки, иначе — корнями этой машины (не знает их — замечание: машины
+    # офиса могут знать). 0 — годится, 1 — машины офиса его не примут, 2 —
+    # проверить не вышло.
+    try:
+        leaf = served(port)
+    except OSError as e:
+        print("   no answer over TLS on port %s: %s" % (port, e))
+        return 2
+    worst = 0
+    for name in names:
+        ctx = ssl.create_default_context(cadata=leaf)
+        ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        try:
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=10) as raw:
+                with ctx.wrap_socket(raw, server_hostname=name) as c:
+                    print("   %s: the certificate names it and is good until %s" % (name, c.getpeercert().get("notAfter", "?")))
+        except ssl.SSLCertVerificationError as e:
+            if e.verify_code in (62, 63, 64):  # имя, почта или адрес не те
+                print("   %s: the certificate does NOT name it: a machine that calls the server %s will refuse it" % (name, name))
+                worst = max(worst, 1)
+            elif e.verify_code in (9, 10):
+                print("   %s: the certificate is out of its term: %s" % (name, e.verify_message))
+                worst = max(worst, 1)
+            else:
+                print("   %s: the certificate is not checked: %s" % (name, e.verify_message))
+                worst = max(worst, 2)
+        except OSError as e:
+            print("   %s: no answer over TLS on port %s: %s" % (name, port, e))
+            worst = max(worst, 2)
+    ctx = ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
+    ctx.check_hostname = False
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=10) as raw:
+            with ctx.wrap_socket(raw) as c:
+                issuer = dict(x[0] for x in c.getpeercert().get("issuer", ()))
+        if not ca:
+            print("   issued by %s, a CA this machine trusts" % (issuer.get("organizationName") or issuer.get("commonName") or "?"))
+    except ssl.SSLCertVerificationError as e:
+        if ca:
+            print("   the certificate is NOT from the CA of this installation (%s): %s" % (ca, e.verify_message))
+            worst = max(worst, 1)
+        else:
+            print("   note: this machine does not trust the CA that issued it (%s); the office's machines must, or they refuse the server" % e.verify_message)
+    except OSError as e:
+        print("   no answer over TLS on port %s: %s" % (port, e))
+        worst = max(worst, 2)
+    return worst
+
 cmd = sys.argv[1]
-if cmd == "check-local":
+if cmd == "names":
+    for n in sys.argv[2:]:
+        host(n)
+elif cmd == "state":
+    # Что записал прошлый запуск: names — по строке на имя, tls — слово.
+    v = state(sys.argv[2]).get(sys.argv[3])
+    for line in (v if isinstance(v, list) else [v] if isinstance(v, str) and v else []):
+        print(line)
+elif cmd == "server":
+    path, users, gate_conf, view_conf, tls, ca, lineage = sys.argv[2:9]
+    names = sys.argv[9:]
+    v = {"names": names, "tls": tls, "users_file": users}
+    if names:
+        v["gateway"] = "https://%s:%s" % (host(names[0]), port(gate_conf, "8443"))
+        v["view"] = "https://%s:%s" % (host(names[0]), port(view_conf, "8096"))
+    if ca:
+        v["ca"] = ca
+    if lineage:
+        v["letsencrypt"] = lineage
+    # Чужие ключи файла (их пишет install-chat.sh) остаются.
+    old = state(path)
+    for k in old:
+        if k not in ("names", "tls", "users_file", "gateway", "view", "ca", "letsencrypt"):
+            v[k] = old[k]
+    if not os.path.exists(path):
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o644))
+    save(path, v)
+    print(v.get("gateway", ""))
+    print(v.get("view", ""))
+    print(port(gate_conf, "8443"))
+    print(port(view_conf, "8096"))
+elif cmd == "probe":
+    sys.exit(probe(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]))
+elif cmd == "check-local":
     print(local_model(sys.argv[2]))
 elif cmd == "gate":
     path, fresh, listen, cert, tlskey, users, receipts, key, base, key_file = sys.argv[2:12]
@@ -210,11 +387,45 @@ PY
 if { [ -n "$tls_cert" ] && [ -z "$tls_key" ]; } || { [ -z "$tls_cert" ] && [ -n "$tls_key" ]; }; then
 	die "--tls-cert and --tls-key go together"
 fi
+python3 "$py" names ${names[@]+"${names[@]}"} || exit 1
+# Что о сертификате записал прошлый запуск: имена сервера и откуда сертификат.
+prev_names=()
+while IFS= read -r line; do prev_names+=("$line"); done < <(python3 "$py" state "$server" names)
+prev_tls=$(python3 "$py" state "$server" tls)
+# Откуда сертификат в этот раз: files — названные файлы, letsencrypt — от
+# certbot, own — скрипт делает сам (свой УЦ), keep — остаётся установленный.
+lineage=""
 if [ -n "$tls_cert" ]; then
+	[ -z "$letsencrypt" ] && [ "$new_cert" -eq 0 ] || die "--tls-cert and --tls-key name the certificate: they do not go with --letsencrypt or --new-cert"
 	for f in "$tls_cert" "$tls_key"; do [ -f "$f" ] || die "no file $f"; done
-elif [ ! -e "$etc/tls/tls.key" ]; then
-	die "--tls-cert and --tls-key: the certificate (PEM) of this server's name from a CA the office's machines trust, and its key (./esgate cert -name NAME makes them)"
+	tls=files
+elif [ -n "$letsencrypt" ]; then
+	[ "$new_cert" -eq 0 ] || die "--new-cert makes a certificate here: it does not go with --letsencrypt"
+	case $letsencrypt in */* | .*) die "--letsencrypt $letsencrypt: the name of the certificate as certbot keeps it, such as gate.office.example (certbot certificates lists them)" ;; esac
+	lineage=/etc/letsencrypt/live/$letsencrypt
+	for f in "$lineage/fullchain.pem" "$lineage/privkey.pem"; do
+		[ -f "$f" ] || die "no $f: get the certificate with certbot first (certbot certonly ... -d $letsencrypt; docs/llm-gateway.md, A certificate from Let's Encrypt), then run this script again"
+	done
+	[ ${#names[@]} -gt 0 ] || names=("$letsencrypt")
+	python3 "$py" names "${names[@]}" || exit 1
+	tls=letsencrypt
+elif [ ! -e "$etc/tls/tls.key" ] || [ "$new_cert" -eq 1 ]; then
+	if [ ${#names[@]} -eq 0 ] && [ "$new_cert" -eq 1 ]; then names=(${prev_names[@]+"${prev_names[@]}"}); fi
+	[ ${#names[@]} -gt 0 ] || die "a certificate for the gateway and the page is needed, one of three: --name NAME (how the office's machines call this server: the script makes the certificate itself), --letsencrypt NAME (the certificate certbot keeps), or --tls-cert FILE --tls-key FILE (from the office's own CA)"
+	tls=own
+else
+	tls=keep
+	# Свой сертификат сделан на имена прошлого запуска: новое имя он не
+	# назовёт, и клиент, зовущий сервер этим именем, получит отказ.
+	if [ "$prev_tls" = own ]; then
+		for n in ${names[@]+"${names[@]}"}; do
+			known=0
+			for p in ${prev_names[@]+"${prev_names[@]}"}; do if [ "$n" = "$p" ]; then known=1; fi; done
+			[ "$known" -eq 1 ] || die "--name $n: the certificate in $etc/tls was made for $(list ${prev_names[@]+"${prev_names[@]}"}), and $n is not among them. --new-cert makes a new one for the names given; it comes with a new CA, which every employee's machine has to be given again (a new employee's file)"
+		done
+	fi
 fi
+[ ${#names[@]} -gt 0 ] || names=(${prev_names[@]+"${prev_names[@]}"})
 for p in "$gateway_port" "$view_port"; do
 	case $p in '' | *[!0-9]*) die "a port is a number: $p" ;; esac
 	[ "$p" -ge 1 ] && [ "$p" -le 65535 ] || die "a port is 1 to 65535: $p"
@@ -250,6 +461,17 @@ program() {
 src_esgate=$(program esgate)
 src_esview=$(program esview)
 src_esreceipt=$(program esreceipt)
+
+# Свой сертификат — до остановки служб: имя, которое в сертификат не идёт,
+# — отказ, пока ничего не тронуто. Ключ своего УЦ программа не сохраняет.
+made=""
+if [ "$tls" = own ]; then
+	made=$(mktemp -d)
+	trap 'rm -rf "$py" "$made"' EXIT
+	name_args=()
+	for n in "${names[@]}"; do name_args+=(-name "$n"); done
+	"$src_esgate" cert "${name_args[@]}" -dir "$made" >/dev/null || die "the certificate for $(list "${names[@]}") is not made (the reason is above)"
+fi
 
 # Службы прежней установки останавливаются: программы меняются.
 for s in esview esgate; do
@@ -288,11 +510,68 @@ install -d -o esgate -g esgate -m 0700 "$var/esgate/keys"
 install -d -o esgate -g esview -m 2750 "$var/esgate/receipts"
 install -d -o esview -g esview -m 0700 "$var/esview"
 
-if [ -n "$tls_cert" ]; then
-	install -o root -g evidencestore -m 0640 "$tls_cert" "$etc/tls/tls.crt"
-	install -o root -g evidencestore -m 0640 "$tls_key" "$etc/tls/tls.key"
+# Сертификат и ключ ложатся парой: сперва рядом, потом на место. Службы,
+# которые работают (серверы MCP), берут новую пару сами.
+cert_changed=0
+put_cert() { # сертификат, ключ
+	cert_changed=1
+	install -o root -g evidencestore -m 0640 "$1" "$etc/tls/tls.crt.new"
+	install -o root -g evidencestore -m 0640 "$2" "$etc/tls/tls.key.new"
+	mv -f "$etc/tls/tls.key.new" "$etc/tls/tls.key"
+	mv -f "$etc/tls/tls.crt.new" "$etc/tls/tls.crt"
+}
+case $tls in
+files)
+	put_cert "$tls_cert" "$tls_key"
+	rm -f "$office_ca"
 	say "the certificate in $etc/tls"
+	;;
+letsencrypt)
+	put_cert "$lineage/fullchain.pem" "$lineage/privkey.pem"
+	rm -f "$office_ca"
+	say "the certificate of $lineage in $etc/tls"
+	;;
+own)
+	put_cert "$made/gate.crt" "$made/gate.key"
+	install -o root -g evidencestore -m 0644 "$made/office-ca.crt" "$office_ca"
+	say "a certificate for $(list "${names[@]}") in $etc/tls, made here; its CA is $office_ca"
+	;;
+keep)
+	# Установка до файла сервера: сертификат дали файлами.
+	tls=${prev_tls:-files}
+	if [ "$tls" = letsencrypt ]; then lineage=$(python3 "$py" state "$server" letsencrypt); fi
+	;;
+esac
+# Крючок продления — только при сертификате от certbot: с другим он клал бы
+# службам сертификат, от которого установка ушла.
+if [ "$tls" = letsencrypt ] && [ -n "$lineage" ]; then
+	install -d -o root -g root -m 0755 "$(dirname "$hook")"
+	cat >"$hook" <<EOF
+#!/bin/sh
+# Written by install-server.sh of evidencestore; its next run writes it anew.
+# certbot runs it after each renewal: the new certificate of this server goes
+# to $etc/tls, where the gateway, the manager's page and the MCP servers read
+# it within seconds, without a restart. Run by hand, it does the same with the
+# certificate certbot holds now.
+set -eu
+lineage=$lineage
+[ "\${RENEWED_LINEAGE:-\$lineage}" = "\$lineage" ] || exit 0
+tls=$etc/tls
+install -o root -g evidencestore -m 0640 "\$lineage/fullchain.pem" "\$tls/tls.crt.new"
+install -o root -g evidencestore -m 0640 "\$lineage/privkey.pem" "\$tls/tls.key.new"
+mv -f "\$tls/tls.key.new" "\$tls/tls.key"
+mv -f "\$tls/tls.crt.new" "\$tls/tls.crt"
+# The chat (install-chat.sh) reads the certificate at a start only.
+systemctl try-restart eschat.service 2>/dev/null || true
+EOF
+	chmod 0755 "$hook"
+	say "the renewal hook $hook: certbot hands each new certificate to the services"
+elif [ -e "$hook" ]; then
+	rm -f "$hook"
+	say "the renewal hook $hook deleted: the certificate is not certbot's any more"
 fi
+ca=""
+if [ "$tls" = own ] && [ -f "$office_ca" ]; then ca=$office_ca; fi
 if [ ! -e "$users" ]; then
 	printf '{"users": []}\n' >"$users"
 	say "the users file $users"
@@ -327,6 +606,15 @@ if [ "$force" -eq 1 ] || [ ! -e "$view_conf" ]; then
 		"$users" "$receipts*" "$pub" "$var/esview/views.jsonl"
 	say "the page's settings $view_conf"
 fi
+
+# Файл сервера — после настроек: порты в его адресах — из них.
+addr=$(python3 "$py" server "$server" "$users" "$gate_conf" "$view_conf" "$tls" "$ca" "$lineage" ${names[@]+"${names[@]}"})
+chown root:root "$server"
+chmod 0644 "$server"
+gateway_url=$(printf '%s\n' "$addr" | sed -n 1p)
+view_url=$(printf '%s\n' "$addr" | sed -n 2p)
+gateway_port=$(printf '%s\n' "$addr" | sed -n 3p)
+view_port=$(printf '%s\n' "$addr" | sed -n 4p)
 
 if [ -n "$manager" ]; then
 	if python3 "$py" listed "$users" "$manager"; then
@@ -404,14 +692,59 @@ for s in esgate esview; do
 	fi
 done
 
+# Чат (install-chat.sh) читает сертификат только при запуске.
+if [ "$cert_changed" -eq 1 ] && systemctl is-active --quiet eschat 2>/dev/null; then
+	say "restarting eschat: the chat reads the certificate at a start only"
+	systemctl restart eschat || true
+fi
+
+# Сертификат глазами машин офиса: каждое имя сервера — против того, что шлюз
+# отдаёт. Имя, которого сертификат не называет, — отказ у каждого клиента.
+cert_bad=0
+if [ ${#names[@]} -gt 0 ] && [ -z "$failed" ]; then
+	say "the gateway's certificate, as the office's machines will see it"
+	rc=0
+	python3 "$py" probe "$gateway_port" "$tls" "$ca" "${names[@]}" || rc=$?
+	if [ "$rc" -eq 1 ]; then cert_bad=1; fi
+fi
+
+case $tls in
+own) cert_line="made here for $(list "${names[@]}"); its CA ($office_ca) reaches each machine inside the employee's file" ;;
+letsencrypt) cert_line="certbot's, $lineage; each renewal reaches the services through $hook" ;;
+*) cert_line="the files given; --tls-cert and --tls-key on a next run replace them" ;;
+esac
+if [ -n "$gateway_url" ]; then
+	employee="esgate users add -name ivanov -access llm -department Sales -setup ivanov.essetup
+                  then, on their machine, next to ivanov.essetup: essetup.exe (Windows, a double click) or sudo ./essetup (Linux)"
+else
+	employee="esgate users add -name ivanov -access llm -department Sales
+                  (--name NAME on a next run records how the machines call this server; -setup FILE then writes the employee's file for essetup)"
+fi
+# Чат: стоит — его адрес; настройки шлюза писались заново (--force) — его
+# маршрутов и правил в них нет, пока install-chat.sh не запущен снова.
+chat_line="./install-chat.sh --admin admin@office.example --local-model http://127.0.0.1:11434   (Open WebUI for the employees, through this gateway)"
+if [ -e "$etc/chat/chat.json" ]; then
+	chat_line="$(python3 "$py" state "$server" chat)   (./install-chat.sh changes it; --remove deletes it)"
+	if [ "$fresh" -eq 1 ]; then
+		chat_line="the gateway's settings were written anew, without the chat's routes and rules: run ./install-chat.sh (it remembers its parameters) to put them back"
+	fi
+fi
+gateway_shown=$gateway_url view_shown=$view_url
+if [ -z "$gateway_url" ]; then
+	gateway_shown="https://<this server's name>:$gateway_port"
+	view_shown="https://<this server's name>:$view_port"
+fi
 cat <<EOF
 
-Gateway:          https://<this server's name>:$gateway_port   log: journalctl -u esgate
-Manager's page:   https://<this server's name>:$view_port   log: journalctl -u esview
+Gateway:          $gateway_shown   log: journalctl -u esgate
+Manager's page:   $view_shown   log: journalctl -u esview
+Certificate:      $cert_line
 Metrics:          http://127.0.0.1:9466/metrics, http://127.0.0.1:9467/metrics
-An employee:      esgate users add -file $users -name ivanov -access llm -department Sales
+An employee:      $employee
+The chat:         $chat_line
 A database, 1C:   ./install-mcp.sh --name pg-shop --settings pg-shop.json   (agents' actions with limits and undo)
 The gateway's key:  $pub
 The firewall is not touched: open the ports $gateway_port and $view_port to the office's machines.
 EOF
 [ -z "$failed" ] || die "not running:$failed. The reason is in the journal: journalctl -u NAME"
+[ "$cert_bad" -eq 0 ] || die "the services run, but the certificate does not fit what is named above: the machines will refuse the server. A certificate for these names: --new-cert with --name (made here), --letsencrypt, or --tls-cert and --tls-key"

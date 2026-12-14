@@ -1,0 +1,384 @@
+{
+ "packages": [
+  "./cmd/esgate/",
+  "./internal/clientsetup/",
+  "./cmd/essetup/",
+  "./internal/llmgate/"
+ ],
+ "run": "^(TestUsers|TestCodex|TestSetup|TestRemove$|TestTheTokenInTheFileOfCodex|TestRootsOfTheSystem|TestTheStoreIsNotRebuilt|TestFilesOfTheProfile|TestPrivateModel|TestWithModel|TestConfigPrivate|TestChatTask|TestPrivateGoes)",
+ "note": "Офис на Linux одним запуском (DECISIONS, п. 113–116): файл сервера у esgate users (cmd/esgate/serverfile.go, users.go), токен в самом config.toml у Codex (internal/clientsetup/codex.go), ход essetup на машине с Linux — владельцы файлов, корни системы (cmd/essetup/main.go, machine_linux.go; набор идёт только под Linux), имя своей модели у запроса, уведённого к локальной (internal/llmgate: withModel, private_model). Не покрыто мутациями: запрос прав через sudo, профиль по SUDO_USER, владелец и права файла настроек Claude Code (ForOwner требует root), настоящие update-ca-certificates и update-ca-trust, строка esgate -check о private_model, установщики install-server.sh и install-chat.sh — их проверяет scripts/linux-check.py от root (шаги 4a и 5g, в CI — задание linux-install).",
+ "mutations": [
+  {
+   "name": "S1 файл сервера не JSON — как будто его нет",
+   "file": "cmd/esgate/serverfile.go",
+   "old": "if err := json.Unmarshal(raw, &d); err != nil {",
+   "new": "if err := json.Unmarshal(raw, &d); false && err != nil {"
+  },
+  {
+   "name": "S2 файл сервера не читается — как будто его нет",
+   "file": "cmd/esgate/serverfile.go",
+   "old": "if err != nil {\n\t\treturn nil, err\n\t}\n\tvar d serverDefaults",
+   "new": "if err != nil {\n\t\treturn nil, nil\n\t}\n\tvar d serverDefaults"
+  },
+  {
+   "name": "S3 список из команды уступает списку из файла сервера",
+   "file": "cmd/esgate/users.go",
+   "old": "if *file == \"\" {\n\t\t\t\t*file = d.UsersFile",
+   "new": "{\n\t\t\t\t*file = d.UsersFile"
+  },
+  {
+   "name": "S4 адрес шлюза из команды уступает файлу сервера",
+   "file": "cmd/esgate/users.go",
+   "old": "if forMachines && !named[\"gateway\"] {",
+   "new": "if forMachines {"
+  },
+  {
+   "name": "S5 -ca \"\" в команде уступает файлу сервера",
+   "file": "cmd/esgate/users.go",
+   "old": "if forMachines && !named[\"ca\"] && d.CA != \"\" {",
+   "new": "if forMachines && d.CA != \"\" {"
+  },
+  {
+   "name": "S6 адрес и сертификат берутся из файла сервера и без -setup",
+   "file": "cmd/esgate/users.go",
+   "old": "forMachines := *setup != \"\" || *setupDir != \"\"",
+   "new": "forMachines := true"
+  },
+  {
+   "name": "S7 issue -setup-dir не берёт адрес из файла сервера",
+   "file": "cmd/esgate/users.go",
+   "old": "forMachines := *setup != \"\" || *setupDir != \"\"",
+   "new": "forMachines := *setup != \"\""
+  },
+  {
+   "name": "S8 отказ о сертификате из файла сервера не называет этот файл",
+   "file": "cmd/esgate/users.go",
+   "old": "if caFrom != \"\" && errors.As(err, &bad) {",
+   "new": "if false && errors.As(err, &bad) {"
+  },
+  {
+   "name": "S9 отказ о сертификате из команды называет файл сервера",
+   "file": "cmd/esgate/users.go",
+   "old": "if caFrom != \"\" && errors.As(err, &bad) {",
+   "new": "if errors.As(err, &bad) {"
+  },
+  {
+   "name": "S10 отказ без адреса шлюза не подсказывает --name",
+   "file": "cmd/esgate/users.go",
+   "old": "if serverFile != \"\" {\n\t\t\thint = ",
+   "new": "if false {\n\t\t\thint = "
+  },
+  {
+   "name": "S11 файл сотрудника без сертификата из файла сервера",
+   "file": "cmd/esgate/users.go",
+   "old": "*ca, caFrom = d.CA, serverFile",
+   "new": "caFrom = serverFile"
+  },
+  {
+   "name": "S12 список из файла сервера не берётся",
+   "file": "cmd/esgate/users.go",
+   "old": "*file = d.UsersFile",
+   "new": "*file = \"\""
+  },
+  {
+   "name": "I1 токен поставщика — из переменной, хотя просили в файл",
+   "file": "internal/clientsetup/codex.go",
+   "old": "if inline {\n\t\theader = ",
+   "new": "if false {\n\t\theader = "
+  },
+  {
+   "name": "I2 токен сервера MCP — из переменной, хотя просили в файл",
+   "file": "internal/clientsetup/codex.go",
+   "old": "if inline {\n\t\t\t\tauth = ",
+   "new": "if false {\n\t\t\t\tauth = "
+  },
+  {
+   "name": "I3 без серверов прежние таблицы со старым токеном остаются",
+   "file": "internal/clientsetup/codex.go",
+   "old": "if len(servers) > 0 || inline {",
+   "new": "if len(servers) > 0 {"
+  },
+  {
+   "name": "I4 сервер с токеном шлюза в заголовке не считается своим",
+   "file": "internal/clientsetup/codex.go",
+   "old": "return ourTokenRe.MatchString(line) || ourInlineRe.MatchString(line)",
+   "new": "return ourTokenRe.MatchString(line)"
+  },
+  {
+   "name": "I5 сервер человека с чужим токеном в Authorization считается своим",
+   "file": "internal/clientsetup/codex.go",
+   "old": "[\"']Bearer ` + tokenPrefix + `[A-Za-z0-9_-]+",
+   "new": "[\"']Bearer [A-Za-z0-9_-]+"
+  },
+  {
+   "name": "E1 файл настроек Claude Code не закрывается от чужих учётных записей",
+   "file": "cmd/essetup/main.go",
+   "old": "if err := e.m.ForOwner(path, o.userHome); err != nil {",
+   "new": "if err := error(nil); err != nil {"
+  },
+  {
+   "name": "E2 файлы Codex остаются у администратора",
+   "file": "cmd/essetup/main.go",
+   "old": "err = e.m.Private(f, o.userHome)",
+   "new": "err, _ = nil, f"
+  },
+  {
+   "name": "E3 новая папка .codex остаётся у администратора",
+   "file": "cmd/essetup/main.go",
+   "old": "if _, err := os.Stat(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {",
+   "new": "if _, err := os.Stat(filepath.Dir(path)); false && errors.Is(err, os.ErrNotExist) {"
+  },
+  {
+   "name": "E4 копия прежнего config.toml остаётся у администратора",
+   "file": "cmd/essetup/main.go",
+   "old": "mine = append(mine, path+\".bak\")",
+   "new": "_ = path + \".bak\""
+  },
+  {
+   "name": "E5 токен пишется и в среду машины, хотя лежит в файле",
+   "file": "cmd/essetup/main.go",
+   "old": "if err == nil && !inline {",
+   "new": "if err == nil {"
+  },
+  {
+   "name": "E6 замечание о чужом профиле не печатается",
+   "file": "cmd/essetup/main.go",
+   "old": "if note := e.m.ProfileNote(o.userHome); note != \"\" {",
+   "new": "if note := e.m.ProfileNote(o.userHome); false {"
+  },
+  {
+   "name": "E7 config.toml берёт токен из переменной, которой на машине нет",
+   "file": "cmd/essetup/main.go",
+   "old": "inline := e.m.InlineToken()",
+   "new": "inline := false && e.m.InlineToken()"
+  },
+  {
+   "name": "E8 удаление называет переменную, которой на машине нет",
+   "file": "cmd/essetup/main.go",
+   "old": "if e.m.InlineToken() {\n\t\t\t\twhose = ",
+   "new": "if false {\n\t\t\t\twhose = "
+  },
+  {
+   "name": "L1 корень кладётся под чужим именем — удаление его не найдёт",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "fmt.Sprintf(\"%s%x.crt\", rootPrefix, sum[:6])",
+   "new": "fmt.Sprintf(\"%s%x.crt\", \"ca-\", sum[:6])"
+  },
+  {
+   "name": "L2 удаление убирает все корни папки, а не только свои",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "filepath.Join(s.dir, rootPrefix+\"*.crt\")",
+   "new": "filepath.Join(s.dir, \"*.crt\")"
+  },
+  {
+   "name": "L3 после удаления набор собирается без --fresh",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "return removed, s.rebuild(true)",
+   "new": "return removed, s.rebuild(false)"
+  },
+  {
+   "name": "L4 корень уже лежит — набор не собирается",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "return false, s.rebuild(false)",
+   "new": "return false, nil"
+  },
+  {
+   "name": "L5 ошибка сборки набора проглочена",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "return true, s.rebuild(false)",
+   "new": "return true, nil"
+  },
+  {
+   "name": "L6 пустой сертификат принят",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "if len(der) == 0 {",
+   "new": "if false {"
+  },
+  {
+   "name": "L7 корень закрыт от программ машины",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "if err := os.Chmod(path, 0o644); err != nil {",
+   "new": "if err := os.Chmod(path, 0o600); err != nil {"
+  },
+  {
+   "name": "L8 файл профиля с токеном читают другие",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "mode := os.FileMode(0o600)",
+   "new": "mode := os.FileMode(0o644)"
+  },
+  {
+   "name": "L9 папка профиля открыта другим",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "mode = 0o700",
+   "new": "mode = 0o755"
+  },
+  {
+   "name": "L10 настройка пишется через ссылку",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "if fi.Mode()&os.ModeSymlink != 0 {",
+   "new": "if false {"
+  },
+  {
+   "name": "L11 ссылка не замечена: Stat вместо Lstat",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "fi, err := os.Lstat(path)",
+   "new": "fi, err := os.Stat(path)"
+  },
+  {
+   "name": "L12 папка корней, которой нет, не пропускается",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "if fi, err := os.Stat(s.dir); err != nil || !fi.IsDir() {",
+   "new": "if fi, err := os.Stat(s.dir); false && (err != nil || !fi.IsDir()) {"
+  },
+  {
+   "name": "L13 профиль человека принят за профиль root",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "if err != nil || uid != 0 {",
+   "new": "if err != nil || uid == 0 {"
+  },
+  {
+   "name": "L14 удаление без известного места корней — ошибка",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "// Некуда было класть — нечего и убирать.\n\t\treturn nil, nil",
+   "new": "// Некуда было класть — нечего и убирать.\n\t\treturn nil, err"
+  },
+  {
+   "name": "L15 набор собирается заново при каждой сборке",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "if fresh && s.fresh != \"\" {",
+   "new": "if s.fresh != \"\" {"
+  },
+  {
+   "name": "L16 набор собирается без параметров программы",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "args := s.update[1:]",
+   "new": "args := s.update[:0]"
+  },
+  {
+   "name": "L17 профиль без владельца принят",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "return 0, 0, fmt.Errorf(\"the profile %s: %w\", home, err)",
+   "new": "return 0, 0, nil"
+  },
+  {
+   "name": "M1 имя модели меняется и у запроса в облако",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if allowed && (ex.private != nil || ex.task) && t.route.PrivateModel != \"\" && enc == \"\" {",
+   "new": "if allowed && t.route.PrivateModel != \"\" && enc == \"\" {"
+  },
+  {
+   "name": "M2 служебный запрос чата уходит с именем модели облака",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if allowed && (ex.private != nil || ex.task) && t.route.PrivateModel",
+   "new": "if allowed && (ex.private != nil) && t.route.PrivateModel"
+  },
+  {
+   "name": "M3 личное уходит с именем модели облака",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if allowed && (ex.private != nil || ex.task) && t.route.PrivateModel",
+   "new": "if allowed && (ex.task) && t.route.PrivateModel"
+  },
+  {
+   "name": "M4 квитанция не называет имя, под которым ушёл запрос",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "send, modelSent = b, t.route.PrivateModel",
+   "new": "send = b"
+  },
+  {
+   "name": "M5 квитанция говорит о замене, а тело ушло прежним",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "send, modelSent = b, t.route.PrivateModel",
+   "new": "_, modelSent = b, t.route.PrivateModel"
+  },
+  {
+   "name": "M6 длина запроса — тела клиента, а не отправленного",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "out.ContentLength = int64(len(send))",
+   "new": "out.ContentLength = int64(len(body))"
+  },
+  {
+   "name": "W1 ключ Model принят за model",
+   "file": "internal/llmgate/request.go",
+   "old": "if key, _ := k.(string); key != \"model\" {",
+   "new": "if key, _ := k.(string); key != \"model\" && key != \"Model\" {"
+  },
+  {
+   "name": "W2 мусор после объекта не мешает замене",
+   "file": "internal/llmgate/request.go",
+   "old": "if _, err := dec.Token(); err != io.EOF {",
+   "new": "if _, err := dec.Token(); false && err != io.EOF {"
+  },
+  {
+   "name": "W3 тело без model считается изменённым",
+   "file": "internal/llmgate/request.go",
+   "old": "if _, err := dec.Token(); err != nil || !ok {",
+   "new": "if _, err := dec.Token(); err != nil {"
+  },
+  {
+   "name": "W4 имя модели вставляется не строкой JSON",
+   "file": "internal/llmgate/request.go",
+   "old": "name, err := json.Marshal(model)",
+   "new": "name, err := []byte(\"\\\"\"+model+\"\\\"\"), error(nil)"
+  },
+  {
+   "name": "W5 меняется только первое значение model",
+   "file": "internal/llmgate/request.go",
+   "old": "last, ok = end, true\n\t}",
+   "new": "last, ok = end, true\n\t\tbreak\n\t}"
+  },
+  {
+   "name": "W6 текст до значения model теряется",
+   "file": "internal/llmgate/request.go",
+   "old": "out = append(append(out, body[last:start]...), name...)",
+   "new": "out = append(out, name...)"
+  },
+  {
+   "name": "W7 не объект принят",
+   "file": "internal/llmgate/request.go",
+   "old": "if t, err := dec.Token(); err != nil || t != json.Delim('{') {",
+   "new": "if _, err := dec.Token(); err != nil {"
+  },
+  {
+   "name": "R1 имя своей модели без её адреса принято",
+   "file": "internal/llmgate/route.go",
+   "old": "if r.Private == nil {\n\t\t\t\treturn nil, fmt.Errorf(\"llmgate: route %s: a private model",
+   "new": "if false {\n\t\t\t\treturn nil, fmt.Errorf(\"llmgate: route %s: a private model"
+  },
+  {
+   "name": "R2 имя модели с пробелом по краю принято",
+   "file": "internal/llmgate/route.go",
+   "old": "strings.TrimSpace(s) != s || ",
+   "new": ""
+  },
+  {
+   "name": "R3 имя модели длиннее 200 принято",
+   "file": "internal/llmgate/route.go",
+   "old": "len(s) > 200 || ",
+   "new": ""
+  },
+  {
+   "name": "R4 непечатный знак в имени модели принят",
+   "file": "internal/llmgate/route.go",
+   "old": "if !unicode.IsPrint(r) {",
+   "new": "if !unicode.IsPrint(r) && false {"
+  },
+  {
+   "name": "R5 негодное имя модели принято",
+   "file": "internal/llmgate/route.go",
+   "old": "if !validModelName(r.PrivateModel) {",
+   "new": "if false {"
+  },
+  {
+   "name": "G1 private_model из настроек не доходит до маршрута",
+   "file": "cmd/esgate/main.go",
+   "old": "route.PrivateModel = r.PrivateModel",
+   "new": "route.PrivateModel = \"\""
+  },
+  {
+   "name": "G2 private_model без private не отвергнут разбором настроек",
+   "file": "cmd/esgate/main.go",
+   "old": "if r.PrivateModel != \"\" && r.Private == \"\" {",
+   "new": "if false {"
+  }
+ ]
+}

@@ -17,10 +17,46 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/clientsetup"
 )
 
+const usage = `essetup sets up an employee's Windows machine for the evidencestore gateway:
+the machine trusts the gateway's certificate, and Claude Code and Codex send
+their requests through the gateway with the employee's personal token.
+
+  essetup                         with the employee's file (NAME.essetup) in the same folder: a double click is enough
+  essetup -file ivanov.essetup
+  essetup -gateway https://gate.office.example:8443 -token estk_... [-ca-cert office-ca.crt] [-mcp pg-shop:8444,1c-trade:8445]
+  essetup -remove
+
+The employee's file is made on the office server, with the person's token:
+esgate users add ... -setup ivanov.essetup -gateway https://gate.office.example:8443 -ca office-ca.crt
+
+The program needs administrator rights and asks Windows for them itself.
+Started from a window that has them already (a script), it asks nothing and
+does not wait for a key at the end.
+
+`
+
 // winMachine — эта машина с Windows.
 type winMachine struct{}
 
 func newMachine() (machine, error) { return winMachine{}, nil }
+
+// userHome — профиль того, кто запустил программу.
+func userHome() string {
+	home, _ := os.UserHomeDir()
+	return home
+}
+
+func (winMachine) Rights() (ask, refused string) {
+	return "Administrator rights are needed: the settings go where a user of the machine cannot change them. Windows asks for them now.",
+		"administrator rights were not given (%v): start the program again and answer Yes, or ask your administrator to start it"
+}
+
+// Токен на Windows — в переменной среды машины (SetToken); файлы профиля и
+// так принадлежат профилю, а папка управляемых настроек — администраторам.
+func (winMachine) InlineToken() bool                { return false }
+func (winMachine) Private(path, home string) error  { return nil }
+func (winMachine) ForOwner(path, home string) error { return nil }
+func (winMachine) ProfileNote(home string) string   { return "" }
 
 var (
 	crypt32  = windows.NewLazySystemDLL("crypt32.dll")

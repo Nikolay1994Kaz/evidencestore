@@ -60,8 +60,11 @@ type Setup struct {
 // Server — сервер MCP: имя и адрес.
 type Server struct{ Name, URL string }
 
+// tokenPrefix — начало личного токена шлюза (users.TokenPrefix).
+const tokenPrefix = "estk_"
+
 var (
-	tokenRe  = regexp.MustCompile(`^estk_[A-Za-z0-9_-]{43}$`)
+	tokenRe  = regexp.MustCompile(`^` + tokenPrefix + `[A-Za-z0-9_-]{43}$`)
 	serverRe = regexp.MustCompile(`^([a-z0-9][a-z0-9_-]{0,47}):(\d{1,5})$`)
 )
 

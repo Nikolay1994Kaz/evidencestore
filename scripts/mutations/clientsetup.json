@@ -34,8 +34,8 @@
   {
    "name": "C5 токен с хвостом принят: перевод строки добавил бы заголовок",
    "file": "internal/clientsetup/clientsetup.go",
-   "old": "`^estk_[A-Za-z0-9_-]{43}$`",
-   "new": "`^estk_[A-Za-z0-9_-]{43}`"
+   "old": "`[A-Za-z0-9_-]{43}$`)",
+   "new": "`[A-Za-z0-9_-]{43}`)"
   },
   {
    "name": "C6 маршрут Codex не проверяется",
@@ -148,7 +148,7 @@
   {
    "name": "X5 сервер MCP человека со своим входом уходит",
    "file": "internal/clientsetup/codex.go",
-   "old": "} else if inMcp && ourTokenRe.MatchString(l) {",
+   "old": "} else if inMcp && oursServer(l) {",
    "new": "} else if inMcp {"
   },
   {
@@ -286,8 +286,8 @@
   {
    "name": "M17 отказ в правах — код 0",
    "file": "cmd/essetup/main.go",
-   "old": "return fail(\"administrator rights were not given (%v): start the program again and answer Yes, or ask your administrator to start it\", err)",
-   "new": "fail(\"administrator rights were not given (%v): start the program again and answer Yes, or ask your administrator to start it\", err)\n\t\t\treturn 0"
+   "old": "return fail(refused, err)",
+   "new": "fail(refused, err)\n\t\t\treturn 0"
   },
   {
    "name": "U1 адрес и сертификат проверяются после выпуска токена",

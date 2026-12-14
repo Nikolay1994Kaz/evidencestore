@@ -167,6 +167,11 @@ type RouteConfig struct {
 	// "http://127.0.0.1:4000" у anthropic, "http://127.0.0.1:4000/v1" у
 	// openai. Есть — маршрут проверяет личное и с ним идёт туда.
 	Private string `json:"private"`
+	// PrivateModel — имя модели у локальной модели: под ним уходит запрос,
+	// который идёт к private. Нужно, когда она отвечает только на свои имена
+	// (Ollama без LiteLLM). Нет — запрос уходит с именем, которое назвал
+	// клиент.
+	PrivateModel string `json:"private_model"`
 	// Local — модель маршрута стоит на своём сервере (LiteLLM, Ollama на
 	// машине офиса): в квитанции и на странице — «Локально».
 	Local bool `json:"local"`
@@ -368,6 +373,11 @@ func parseRoutes(rc []RouteConfig) ([]llmgate.Route, error) {
 			}
 			route.Private = pu
 		}
+		if r.PrivateModel != "" && r.Private == "" {
+			errs = append(errs, fmt.Errorf("%s: private_model %q without private: it is the model's name at the local model, whose address private gives", name, r.PrivateModel))
+			continue
+		}
+		route.PrivateModel = r.PrivateModel
 		routes = append(routes, route)
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -470,6 +480,9 @@ func main() {
 			}
 			if r.Private != nil {
 				line += ", private requests -> " + r.Private.String()
+				if r.PrivateModel != "" {
+					line += " as " + r.PrivateModel
+				}
 			}
 			fmt.Println(line)
 		}
