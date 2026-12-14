@@ -18,7 +18,9 @@ and esreceipt, named either esgate or esgate-linux-amd64 (or -arm64).
   ./install-server.sh --letsencrypt gate.office.example --manager director
   ./install-server.sh --tls-cert gate.crt --tls-key gate.key --name gate.office.example --manager director
   ./install-server.sh --name gate.office.example --manager director \
-      --local-model http://127.0.0.1:4000 --local-model-key litellm.key --term "Romashka LLP"
+      --local-model http://127.0.0.1:11434 --private-model qwen3:8b --term "Romashka LLP"
+  ./install-server.sh --name gate.office.example --manager director \
+      --local-model http://127.0.0.1:4000 --local-model-key litellm.key
   ./install-server.sh --remove
 
 The first run needs a certificate for the gateway and the page, one of three:
@@ -49,10 +51,20 @@ The first run needs a certificate for the gateway and the page, one of three:
         the first manager on the users file: sees every department. The
         script prints their token once.
   --local-model URL
-        the office's local model for private requests (LiteLLM in front of
-        Ollama): its address without a path, such as http://127.0.0.1:4000.
-        Every route of the gateway then checks its requests and sends those
-        with something private there instead of the cloud.
+        the office's local model for private requests: its address without a
+        path, such as http://127.0.0.1:11434 (Ollama) or http://127.0.0.1:4000
+        (LiteLLM). The routes of the agents (Claude Code, Codex) then check
+        their requests and send those with something private there instead of
+        the cloud. Without it they check nothing, and the script says so at
+        its end.
+  --private-model ID
+        with --local-model: the model that answers what is private, by its
+        name at the local model, such as qwen3:8b. The gateway sends a private
+        request there under this name instead of the cloud model's name the
+        agent gave. A local model that answers only to its own names needs it:
+        Ollama does. Without it the request leaves under the agent's name,
+        which fits LiteLLM set to take every name. A run with --local-model
+        and without --private-model takes the name off the routes.
   --local-model-key FILE
         the file with the local model's key, one line.
   --term WORD
@@ -91,7 +103,7 @@ die() {
 	exit 1
 }
 
-tls_cert="" tls_key="" manager="" local_model="" local_key="" force=0 remove=0
+tls_cert="" tls_key="" manager="" local_model="" local_key="" private_model="" force=0 remove=0
 letsencrypt="" new_cert=0
 names=()
 gateway_port=8443 view_port=8096
@@ -108,6 +120,7 @@ while [ $# -gt 0 ]; do
 	--manager) need "$@"; manager=$2; shift 2 ;;
 	--local-model) need "$@"; local_model=$2; shift 2 ;;
 	--local-model-key) need "$@"; local_key=$2; shift 2 ;;
+	--private-model) need "$@"; private_model=$2; shift 2 ;;
 	--term) need "$@"; terms+=("$2"); shift 2 ;;
 	--gateway-port) need "$@"; gateway_port=$2; shift 2 ;;
 	--view-port) need "$@"; view_port=$2; shift 2 ;;
@@ -174,7 +187,7 @@ as_user() {
 py=$(mktemp)
 trap 'rm -f "$py"' EXIT
 cat >"$py" <<'PY'
-import ipaddress, json, os, re, socket, ssl, sys, time
+import ipaddress, json, os, re, socket, ssl, sys, time, urllib.request
 from urllib.parse import urlsplit
 
 def load(path):
@@ -203,18 +216,29 @@ DEFAULT_ROUTES = [
     {"path": "/chatgpt", "api": "openai", "upstream": "https://chatgpt.com/backend-api/codex"},
 ]
 
-def with_local(g, base, key_file, terms):
-    # Адрес локальной модели — у каждого маршрута: прежних, а нет их — трёх
-    # обычных. У формата anthropic — сам адрес, у openai — адрес/v1 (LiteLLM).
+# Маршруты чата — их пишет install-chat.sh (OURS там): у них своя локальная
+# модель и своё имя для неё, этот скрипт их не трогает.
+CHAT_ROUTES = ("/local", "/cloud")
+
+def agents(routes):
+    # Маршруты, которым этот скрипт задаёт локальную модель: все, кроме
+    # маршрутов чата и маршрутов к своей модели (local): те личного не
+    # проверяют, адрес локальной модели у них — ошибка настроек шлюза.
+    return [r for r in routes if r.get("path") not in CHAT_ROUTES and not r.get("local")]
+
+def with_local(g, base, key_file, terms, model):
+    # Адрес локальной модели — у каждого маршрута агентов: прежних, а нет их
+    # — трёх обычных. У формата anthropic — сам адрес, у openai — адрес/v1
+    # (так слушают и LiteLLM, и Ollama). Имя модели — то, что названо в этот
+    # раз: не названо — прежнее снимается, иначе оно ушло бы по новому адресу,
+    # где такой модели может не быть (DECISIONS, п. 117).
     routes = g.get("routes") or [dict(r) for r in DEFAULT_ROUTES]
-    for r in routes:
-        # Маршрут к своей модели (local, его пишет install-chat.sh) личного не
-        # проверяет: адрес локальной модели у него — ошибка настроек шлюза.
-        # Маршрут, чья локальная модель названа по имени (private_model, чат),
-        # остаётся при своей: имя — модели по тому адресу.
-        if r.get("local") or r.get("private_model"):
-            continue
+    for r in agents(routes):
         r["private"] = base if r.get("api") == "anthropic" else base + "/v1"
+        if model:
+            r["private_model"] = model
+        else:
+            r.pop("private_model", None)
     g["routes"] = routes
     private = dict(g.get("private") or {})
     if key_file:
@@ -223,6 +247,64 @@ def with_local(g, base, key_file, terms):
         private["terms"] = terms
     if private:
         g["private"] = private
+
+def model_name(m):
+    # Правило шлюза (llmgate.validModelName): одна строка печатных знаков.
+    return m != "" and m.strip() == m and len(m) <= 200 and m.isprintable()
+
+def model_check(base, key_file, model):
+    # Имя модели сверяется со списком локальной (GET /v1/models), пока ничего
+    # не тронуто: модель, которая отвечает только на свои имена (Ollama), на
+    # чужое отвечает 404 — и каждый личный запрос кончался бы ошибкой. Списка
+    # нет — имя не проверено, и это сказано; запись с «*» (LiteLLM, которому
+    # велено брать любое имя) — годится любое.
+    if model and not model_name(model):
+        sys.exit("--private-model %r: the model's name as the local model lists it, such as qwen3:8b" % model)
+    ids, why = None, ""
+    try:
+        req = urllib.request.Request(base + "/v1/models")
+        if key_file:
+            with open(key_file, encoding="utf-8-sig") as f:
+                req.add_header("Authorization", "Bearer " + f.read().strip())
+        with urllib.request.urlopen(req, timeout=20) as r:
+            ids = [str(m.get("id", "")) for m in json.loads(r.read().decode("utf-8")).get("data", [])]
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        why = str(e)
+    if ids is None:
+        if model:
+            print("the local model at %s does not give its list (%s): the name %s is not checked" % (base, why, model))
+        else:
+            print("the local model at %s does not give its list (%s)" % (base, why))
+        return
+    lists = ", ".join(ids) or "nothing"
+    anything = any("*" in i for i in ids)
+    if model:
+        if model not in ids and not anything:
+            sys.exit("--private-model %s: the local model at %s has no model of this name. It lists: %s." % (model, base, lists))
+    elif not anything:
+        print("note: the local model at %s lists %s. A private request of an agent reaches it under the name of the cloud's model the agent asked for; a local model that answers only to its own names (Ollama does) refuses it. --private-model ID sends such a request under the name given" % (base, lists))
+
+def private_line(path):
+    # Строка итога: проверяют ли маршруты агентов личное и куда оно уходит.
+    # По настройкам, как они записаны, а не по параметрам этого запуска.
+    routes = agents(state(path).get("routes") or [dict(r) for r in DEFAULT_ROUTES])
+    off = [str(r.get("path")) for r in routes if not r.get("private")]
+    on = [r for r in routes if r.get("private")]
+    how = "--local-model URL --private-model ID on a next run turns the check on (--help; docs/llm-gateway.md, Private requests to a local model)"
+    if not routes:
+        return "the gateway has no route for the agents"
+    if not on:
+        return "NOT checked: what an agent (Claude Code, Codex) sends on %s goes to the cloud as it is, an IIN or a password in it too. %s" % (", ".join(off), how)
+    to = []
+    for r in on:
+        u = urlsplit(str(r["private"]))
+        w = "%s://%s" % (u.scheme, u.netloc) + (" as %s" % r["private_model"] if r.get("private_model") else "")
+        if w not in to:
+            to.append(w)
+    line = "the agents' requests are checked; what is private goes to the local model at %s instead of the cloud" % ", ".join(to)
+    if off:
+        line += ". NOT checked: %s" % ", ".join(off)
+    return line
 
 DNS = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 
@@ -354,16 +436,20 @@ elif cmd == "probe":
     sys.exit(probe(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]))
 elif cmd == "check-local":
     print(local_model(sys.argv[2]))
+elif cmd == "check-model":
+    model_check(sys.argv[2], sys.argv[3], sys.argv[4])
+elif cmd == "private-line":
+    print(private_line(sys.argv[2]))
 elif cmd == "gate":
-    path, fresh, listen, cert, tlskey, users, receipts, key, base, key_file = sys.argv[2:12]
-    terms = sys.argv[12:]
+    path, fresh, listen, cert, tlskey, users, receipts, key, base, key_file, model = sys.argv[2:13]
+    terms = sys.argv[13:]
     if fresh == "1":
         g = {"listen": listen, "tls_cert": cert, "tls_key": tlskey, "users_file": users,
              "receipts": receipts, "key": key, "metrics_listen": "127.0.0.1:9466"}
     else:
         g = load(path)
     if base:
-        with_local(g, base, key_file, terms)
+        with_local(g, base, key_file, terms, model)
     save(path, g)
 elif cmd == "view":
     path, listen, cert, tlskey, users, mask, pub, view_log = sys.argv[2:10]
@@ -439,8 +525,12 @@ if [ -n "$local_model" ]; then
 		# уже остановлены.
 		[ "$(grep -c . "$local_key")" -eq 1 ] || die "--local-model-key $local_key: one line with the local model's key is expected"
 	fi
-elif [ -n "$local_key" ] || [ ${#terms[@]} -gt 0 ]; then
-	die "--local-model-key and --term go with --local-model, the local model's address"
+	# Имя модели — против списка локальной: имя, которого у неё нет, — отказ
+	# здесь, а не ошибка в каждом личном запросе потом.
+	model_note=$(python3 "$py" check-model "$base" "$local_key" "$private_model") || exit 1
+	if [ -n "$model_note" ]; then printf '   %s\n' "$model_note"; fi
+elif [ -n "$local_key" ] || [ -n "$private_model" ] || [ ${#terms[@]} -gt 0 ]; then
+	die "--local-model-key, --private-model and --term go with --local-model, the local model's address"
 fi
 
 # Программы: NAME или имя из выпуска; обе, и они разные, — отказ.
@@ -593,9 +683,9 @@ if [ "$force" -eq 1 ] || [ ! -e "$gate_conf" ]; then fresh=1; fi
 if [ "$fresh" -eq 1 ] || [ -n "$base" ]; then
 	[ -e "$gate_conf" ] || install -o root -g esgate -m 0640 /dev/null "$gate_conf"
 	python3 "$py" gate "$gate_conf" "$fresh" "0.0.0.0:$gateway_port" "$etc/tls/tls.crt" "$etc/tls/tls.key" \
-		"$users" "$receipts" "$key" "$base" "$local_key_file" ${terms[@]+"${terms[@]}"}
+		"$users" "$receipts" "$key" "$base" "$local_key_file" "$private_model" ${terms[@]+"${terms[@]}"}
 	if [ "$fresh" -eq 1 ]; then say "the gateway's settings $gate_conf"; fi
-	if [ -n "$base" ]; then say "private requests go to the local model at $base (routes and private of $gate_conf)"; fi
+	if [ -n "$base" ]; then say "private requests go to the local model at $base${private_model:+ as $private_model} (routes and private of $gate_conf)"; fi
 fi
 
 pub=$(as_user esgate "$programs/esgate" -config "$gate_conf" -pubkey | tail -n 1)
@@ -729,6 +819,9 @@ if [ -e "$etc/chat/chat.json" ]; then
 		chat_line="the gateway's settings were written anew, without the chat's routes and rules: run ./install-chat.sh (it remembers its parameters) to put them back"
 	fi
 fi
+# Личное в запросах агентов: по настройкам, как они записаны. Без локальной
+# модели маршруты агентов его не проверяют — это сказано здесь (P-830).
+private_line=$(python3 "$py" private-line "$gate_conf")
 gateway_shown=$gateway_url view_shown=$view_url
 if [ -z "$gateway_url" ]; then
 	gateway_shown="https://<this server's name>:$gateway_port"
@@ -741,6 +834,7 @@ Manager's page:   $view_shown   log: journalctl -u esview
 Certificate:      $cert_line
 Metrics:          http://127.0.0.1:9466/metrics, http://127.0.0.1:9467/metrics
 An employee:      $employee
+Private data:     $private_line
 The chat:         $chat_line
 A database, 1C:   ./install-mcp.sh --name pg-shop --settings pg-shop.json   (agents' actions with limits and undo)
 The gateway's key:  $pub

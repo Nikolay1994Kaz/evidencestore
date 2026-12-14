@@ -10,7 +10,9 @@ scripts/windows-check.ps1 проверяет на Windows: службы под �
 пользователями стартуют на правах, которые дал установщик; запрос сотрудника
 через шлюз доходит до модели без его токена и виден руководителю с ответом;
 параметры локальной модели пишут маршруты и раздел private, и запрос со словом
-компании идёт к локальной модели с её ключом; настройки, с которыми шлюз не
+компании идёт к локальной модели с её ключом, а с --private-model — под её
+именем; без локальной модели установщик в конце говорит, что запросы агентов
+на личное не проверяются (P-830); настройки, с которыми шлюз не
 запустится, — отказ до запуска служб; install-mcp.sh ставит сервер esmcp
 службой и вписывает его на вкладку действий страницы; удаление.
 
@@ -294,6 +296,8 @@ TLS = ssl.create_default_context(cafile=CA)
 director = (re.search(r"estk_[A-Za-z0-9_-]{43}", text) or [""])[0]
 check(director != "", "the manager's token is printed")
 check("ok: the gateway starts with these settings" in text, "the installer checks the gateway's settings before the services start")
+check("Private data:     NOT checked: what an agent (Claude Code, Codex) sends on /anthropic, /openai, /chatgpt goes to the cloud as it is" in text and
+      "--local-model URL --private-model ID" in text, "without a local model the installer says at its end that the agents' requests are not checked for what is private")
 check(active("esgate") and active("esview"), "esgate and esview run")
 check(mode(USERS) == "root:evidencestore 0640" and mode(GATE) == "root:esgate 0640" and mode(VIEW) == "root:esview 0640",
       "the users file and the settings are root's, readable by the services' groups only")
@@ -423,7 +427,12 @@ for args, want, what in (
         (["--local-model", "http://127.0.0.1:18080", "--local-model-key", bad], "one line with the local model", "a local model's key of two lines is refused, the settings untouched"),
         (["--local-model", "http://10.0.0.7:4000"], "plain HTTP only to a loopback address", "a local model over plain HTTP on another machine is refused"),
         (["--local-model", "http://127.0.0.1:4000/v1"], "without a path", "a local model's address with a path is refused"),
-        (["--term", "Romashka"], "go with --local-model", "--term without --local-model is refused")):
+        (["--term", "Romashka"], "go with --local-model", "--term without --local-model is refused"),
+        (["--private-model", "office-model"], "go with --local-model", "--private-model without --local-model is refused"),
+        (["--local-model", "http://127.0.0.1:18080", "--private-model", "nope"], "has no model of this name. It lists: gpt-check, office-model.",
+         "a private model the local model does not list is refused, with its list, the settings untouched"),
+        (["--local-model", "http://127.0.0.1:18080", "--private-model", " office-model"], "the model's name as the local model lists it",
+         "a private model's name with a space at its end is refused")):
     code, text = run(install, *args)
     check(code != 0 and want in text and read(GATE) == before, what)
 
@@ -435,6 +444,7 @@ local_key = work + "/litellm.key"
 write(local_key, "sk-local-check\n")
 term = "Ромашка Лтд"
 code, text = run(install, "--local-model", "http://127.0.0.1:18080", "--local-model-key", local_key, "--term", term)
+text0 = text
 check(code == 0 and "private requests go to the local model at http://127.0.0.1:18080" in text and
       "route /openai -> http://127.0.0.1:18080/v1, private requests -> http://127.0.0.1:18080/v1" in text,
       "--local-model on an installed server: the check names the route and its local model")
@@ -451,6 +461,32 @@ check(code == 200 and SEEN[-1]["auth"] == "Bearer sk-local-check" and "Рома�
 code, _ = ask("what is a mutex", extra={"x-claude-code-session-id": "another-session"})
 check(code == 200 and SEEN[-1]["auth"] == "Bearer sk-check" and "what is a mutex" in SEEN[-1]["body"],
       "an ordinary request goes to the model API with the client's key")
+check("note: the local model at http://127.0.0.1:18080 lists gpt-check, office-model." in text0 and "--private-model ID sends such a request under the name given" in text0,
+      "a local model that lists its own names only, given without --private-model: the installer says what a private request will meet there")
+
+# 5b1. Имя модели (--private-model, P-830): личное уходит к локальной модели
+# под её именем, а не под именем модели облака, которое назвал агент; ключ и
+# слово компании из прежнего запуска остаются. Без имени в следующем запуске
+# оно с маршрута снимается.
+code, text = run(install, "--local-model", "http://127.0.0.1:18080", "--private-model", "office-model")
+check(code == 0 and "private requests go to the local model at http://127.0.0.1:18080 as office-model" in text and
+      "route /openai -> http://127.0.0.1:18080/v1, private requests -> http://127.0.0.1:18080/v1 as office-model" in text,
+      "--private-model: the check names the route, its local model and the model's name there")
+check("Private data:     the agents' requests are checked; what is private goes to the local model at http://127.0.0.1:18080 as office-model instead of the cloud" in text,
+      "and the installer's last lines say where what is private goes")
+g = json.loads(read(GATE))
+check(g["routes"] == [{"path": "/openai", "api": "openai", "upstream": "http://127.0.0.1:18080/v1", "private": "http://127.0.0.1:18080/v1", "private_model": "office-model"}] and
+      g["private"] == {"key": ETC + "/esgate/local-model.key", "terms": [term]}, "the route gets the model's name; the key and the company's word of the run before stay")
+check(fetch("https://localhost:8443/healthz", tries=30)[0] == 200, "the gateway answers with the model's name on the route")
+code, _ = ask("договор с Ромашка Лтд, ещё раз", extra={"x-claude-code-session-id": "a-private-session"})
+check(code == 200 and SEEN[-1]["auth"] == "Bearer sk-local-check" and json.loads(SEEN[-1]["body"])["model"] == "office-model" and "Ромашка Лтд" in SEEN[-1]["body"],
+      "a request with the company's word reaches the local model under the local model's name, not the one the client asked for")
+code, _ = ask("what is a semaphore", extra={"x-claude-code-session-id": "one-more-session"})
+check(code == 200 and SEEN[-1]["auth"] == "Bearer sk-check" and json.loads(SEEN[-1]["body"])["model"] == "gpt-check",
+      "an ordinary request goes to the model API under the name the client asked for")
+code, text = run(install, "--local-model", "http://127.0.0.1:18080")
+check(code == 0 and json.loads(read(GATE))["routes"] == [{"path": "/openai", "api": "openai", "upstream": "http://127.0.0.1:18080/v1", "private": "http://127.0.0.1:18080/v1"}],
+      "a run with --local-model and without --private-model takes the model's name off the route")
 
 # 5c. install-mcp.sh: сервер esmcp службой, одной командой. Базы нет (порт 9):
 # сервер слушает и без неё. Сотрудник с именем сервера в access входит своим
@@ -516,6 +552,11 @@ routes = [line.strip() for line in text.splitlines() if line.strip().startswith(
 want = [d + ", private requests -> http://localhost:18080" + ("" if d.startswith("route /anthropic ") else "/v1") for d in defaults]
 check(code == 0 and routes == want, "--local-model on new settings: the three routes of the gateway, each with the local model")
 check("private" not in json.loads(read(GATE)), "without a key and words there is no private section")
+code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "office-model")
+routes = [line.strip() for line in text.splitlines() if line.strip().startswith("route ")]
+check(code == 0 and routes == [w + " as office-model" for w in want] and
+      [r.get("private_model") for r in json.loads(read(GATE))["routes"]] == ["office-model"] * 3,
+      "--private-model on the three routes of the gateway: each sends what is private under the local model's name")
 v = json.loads(read(VIEW))
 check([a["name"] for a in v["actions"]] == [title, "1c-trade"] and active("esgate") and active("esview"),
       "--force keeps the servers of install-mcp.sh on the page")
@@ -685,11 +726,14 @@ else:
           "shown only now" not in text and active("eschat"), "a run without parameters keeps the gateway's settings, the rules and the service's token; the gateway is not restarted")
     # Локальная модель установщиком сервера — после чата: маршруты чата
     # остаются, как их записал его установщик.
-    code, text = run(install, "--local-model", "http://localhost:18080/")
+    code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check")
     by_path = {r["path"]: r for r in json.loads(read(GATE))["routes"]}
     check(code == 0 and by_path["/local"] == {"path": "/local", "api": "openai", "upstream": "http://127.0.0.1:18080/v1", "local": True} and
           by_path["/cloud"]["private"] == "http://127.0.0.1:18080/v1" and by_path["/cloud"]["private_model"] == "office-model" and active("esgate"),
           "install-server.sh --local-model leaves the chat's routes as the chat's installer wrote them")
+    check([by_path[p].get("private_model") for p in ("/anthropic", "/openai", "/chatgpt")] == ["gpt-check"] * 3 and
+          by_path["/chatgpt"]["private"] == "http://localhost:18080/v1",
+          "and names its own model on the agents' routes, whatever the chat's routes name")
     check("The chat:         " + CHAT in text, "and its last lines name the chat's address")
     code, text = run(chat, "--remove")
     _, names = run("docker", "ps", "-a", "--format", "{{.Names}}", quiet=True)
