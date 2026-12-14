@@ -32,7 +32,11 @@ The first run needs a certificate for the gateway and the page, one of three:
         cert does: with a CA of its own, whose certificate reaches the
         employees' machines inside their files (esgate users add -setup).
         The first name is the one in the addresses the script prints and
-        records for esgate users.
+        records for esgate users: the address in each employee's file. Put
+        first a name or address every machine of the office reaches; the
+        script warns when it is this machine's own name (localhost, a
+        loopback address), a name without a domain or one this server cannot
+        resolve, and esgate users add -gateway URL then names another.
   --letsencrypt NAME
         the certificate certbot keeps in /etc/letsencrypt/live/NAME, from
         Let's Encrypt or another public CA: the machines trust it already.
@@ -64,7 +68,11 @@ The first run needs a certificate for the gateway and the page, one of three:
         agent gave. A local model that answers only to its own names needs it:
         Ollama does. Without it the request leaves under the agent's name,
         which fits LiteLLM set to take every name. A run with --local-model
-        and without --private-model takes the name off the routes.
+        and without --private-model takes the name off the routes. LiteLLM
+        for the agents: configs/litellm.local.example.yaml (it drops what
+        the local model does not take, such as Claude Code's thinking); the
+        model's window, larger than an agent's request, and its answer's
+        limit: configs/ollama.agent.Modelfile.example.
   --local-model-key FILE
         the file with the local model's key, one line.
   --term WORD
@@ -187,7 +195,7 @@ as_user() {
 py=$(mktemp)
 trap 'rm -f "$py"' EXIT
 cat >"$py" <<'PY'
-import ipaddress, json, os, re, socket, ssl, sys, time, urllib.request
+import ipaddress, json, os, re, socket, ssl, sys, threading, time, urllib.request
 from urllib.parse import urlsplit
 
 def load(path):
@@ -318,6 +326,54 @@ def host(name):
         return name
     return "[%s]" % name if ip.version == 6 else name
 
+def reach(gport, names):
+    # Адрес шлюза в файлах сотрудников — по первому --name (P-835). Машины
+    # офиса его не найдут, если это имя самой машины (localhost, адрес
+    # 127.x), имя без домена (его знают только DNS офиса или hosts каждой
+    # машины) или имя, которого не знает и этот сервер: пусто — годится;
+    # иначе почему и адрес для -gateway (адрес из других --name, если есть).
+    first = names[0]
+    def addrs(name):
+        # Ждать DNS не дольше 5 с: офис без сети не должен вешать установку.
+        out = []
+        t = threading.Thread(target=lambda: out.extend(resolve(name)), daemon=True)
+        t.start()
+        t.join(5)
+        return set(out)
+    def resolve(name):
+        try:
+            return [a[4][0].split("%")[0] for a in socket.getaddrinfo(name, None)]
+        except (OSError, UnicodeError):
+            return []
+    why = ""
+    try:
+        if ipaddress.ip_address(first).is_loopback:
+            why = "a loopback address: each machine calls itself so"
+    except ValueError:
+        found = addrs(first)
+        if not found:
+            why = "a name this server cannot resolve: only the office's DNS can make the machines find it"
+        elif all(ipaddress.ip_address(a).is_loopback for a in found):
+            why = "a name of this machine alone (here it is %s): each machine calls itself so" % ", ".join(sorted(found))
+        elif "." not in first:
+            why = "a name without a domain: only the office's DNS or each machine's hosts file finds it"
+    if not why:
+        return "", ""
+    ips = []
+    for n in names[1:]:
+        try:
+            if not ipaddress.ip_address(n).is_loopback:
+                ips.append(n)
+        except ValueError:
+            pass
+    if ips:
+        url = "https://%s:%s" % (host(ips[0]), gport)
+        return ("the employees' files name the gateway by the first --name, %s, %s. Put --name %s first on a next run, "
+                "or give each file the address: esgate users add ... -gateway %s" % (first, why, ips[0], url)), url
+    url = "https://ADDRESS:%s" % gport
+    return ("the employees' files name the gateway by the first --name, %s, %s. Give each file an address the machines reach: "
+            "esgate users add ... -gateway %s, or put that name or address first with --name on a next run" % (first, why, url)), url
+
 def port(conf, default):
     # Порт из listen настроек: при повторном запуске он тот, что в файле.
     try:
@@ -440,6 +496,12 @@ elif cmd == "check-model":
     model_check(sys.argv[2], sys.argv[3], sys.argv[4])
 elif cmd == "private-line":
     print(private_line(sys.argv[2]))
+elif cmd == "reach":
+    # Строка 1 — почему адрес сотрудников не годится (пусто — годится),
+    # строка 2 — адрес для -gateway.
+    why, url = reach(sys.argv[2], sys.argv[3:])
+    print(why)
+    print(url)
 elif cmd == "gate":
     path, fresh, listen, cert, tlskey, users, receipts, key, base, key_file, model = sys.argv[2:13]
     terms = sys.argv[13:]
@@ -705,6 +767,15 @@ gateway_url=$(printf '%s\n' "$addr" | sed -n 1p)
 view_url=$(printf '%s\n' "$addr" | sed -n 2p)
 gateway_port=$(printf '%s\n' "$addr" | sed -n 3p)
 view_port=$(printf '%s\n' "$addr" | sed -n 4p)
+# Адрес шлюза, который получат файлы сотрудников (первое --name), машины
+# офиса могут не найти (P-835): сказать здесь и в подсказке ниже.
+reach_why="" reach_url=""
+if [ ${#names[@]} -gt 0 ]; then
+	reach=$(python3 "$py" reach "$gateway_port" "${names[@]}")
+	reach_why=$(printf '%s\n' "$reach" | sed -n 1p)
+	reach_url=$(printf '%s\n' "$reach" | sed -n 2p)
+	[ -z "$reach_why" ] || say "WARNING: $reach_why"
+fi
 
 if [ -n "$manager" ]; then
 	if python3 "$py" listed "$users" "$manager"; then
@@ -803,8 +874,13 @@ own) cert_line="made here for $(list "${names[@]}"); its CA ($office_ca) reaches
 letsencrypt) cert_line="certbot's, $lineage; each renewal reaches the services through $hook" ;;
 *) cert_line="the files given; --tls-cert and --tls-key on a next run replace them" ;;
 esac
-if [ -n "$gateway_url" ]; then
+if [ -n "$reach_why" ]; then
+	employee="esgate users add -name ivanov -access llm -department Sales -setup ivanov.essetup -gateway $reach_url
+                  (without -gateway the file names $gateway_url, which the machines may not find: see the WARNING above)
+                  then, on their machine, next to ivanov.essetup: essetup.exe (Windows, a double click) or sudo ./essetup (Linux)"
+elif [ -n "$gateway_url" ]; then
 	employee="esgate users add -name ivanov -access llm -department Sales -setup ivanov.essetup
+                  (the file names the gateway $gateway_url; -gateway URL names another)
                   then, on their machine, next to ivanov.essetup: essetup.exe (Windows, a double click) or sudo ./essetup (Linux)"
 else
 	employee="esgate users add -name ivanov -access llm -department Sales

@@ -288,6 +288,11 @@ code, text = run(install, "--name", "localhost", "--name", "127.0.0.1", "--manag
 check(code == 0, "install-server.sh exits with 0")
 check("localhost: the certificate names it and is good until" in text and "127.0.0.1: the certificate names it" in text,
       "the installer checks the gateway's certificate against each name of the server")
+# Первое имя — адрес шлюза в файлах сотрудников; localhost машины офиса не
+# найдут: предупреждение и -gateway в подсказке (P-835).
+check("WARNING: the employees' files name the gateway by the first --name, localhost, a name of this machine alone" in text and
+      "-setup ivanov.essetup -gateway https://ADDRESS:8443" in text,
+      "the installer warns that localhost, the first name, is no address for the employees' machines")
 check(sorted(os.listdir(ETC + "/tls")) == ["office-ca.crt", "tls.crt", "tls.key"] and mode(CA) == "root:evidencestore 0644",
       "the certificate is made by the installer; its CA's certificate is kept, the CA's key is not")
 check(json.loads(read(SERVER)) == {"names": ["localhost", "127.0.0.1"], "tls": "own", "users_file": USERS,
