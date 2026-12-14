@@ -37,15 +37,22 @@ const usersUsage = `esgate users — the users file of the gateway, the manager'
 A token is printed once, on stdout; the file keeps its SHA-256. The services
 that read the file take a change within 10 seconds, without a restart.
 
-For the person's Windows machine, add and renew write the employee's file of
-essetup.exe as well, and issue writes one for each person:
+For the person's machine, add and renew write the employee's file of essetup
+as well, and issue writes one for each person:
 
   esgate users add   ... -setup ivanov.essetup -gateway https://gate.office.example:8443 [-ca office-ca.crt] [-mcp pg-shop:8444] [-codex-route openai]
   esgate users issue ... -setup-dir people -gateway https://gate.office.example:8443 [-ca office-ca.crt]
 
 The file holds the gateway's address, the person's token and the CA of the
-gateway's certificate: next to essetup.exe on the person's machine, a double
-click on the program sets up Claude Code and Codex. Delete it afterwards.
+gateway's certificate. On the person's machine, next to the program, it sets
+up Claude Code and Codex: on Windows a double click on essetup.exe, on Linux
+sudo ./essetup. Delete it afterwards.
+
+On a server that install-server.sh set up (Linux), -file, -gateway and -ca
+may be left out: they are taken from /etc/evidencestore/server.json, where
+the installer wrote the users file, the gateway's address and the CA.
+
+  esgate users add -name ivanov -access llm -department Sales -setup ivanov.essetup
 
 -vouches makes the entry a service that signs people in itself, such as Open
 WebUI: it names the person behind each request in that header, by their email
@@ -67,7 +74,7 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	}
 	fs := flag.NewFlagSet("esgate users "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	file := fs.String("file", "", "the users file")
+	file := fs.String("file", "", "the users file; without it, the one install-server.sh named in /etc/evidencestore/server.json (Linux)")
 	name := fs.String("name", "", "the person's name: 1 to 128 Latin letters, digits and . _ @ -")
 	access := fs.String("access", "", "the services the person may use, comma-separated: llm (this gateway), view (the manager's page), the name of an esmcp")
 	department := fs.String("department", "", "the person's department")
@@ -80,10 +87,10 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	domain := fs.String("domain", "", "with -vouches: the service names people who are not on the list too, by an email of this domain (office.kz); their name is the email before @")
 	groups := fs.String("groups", "", "with -vouches: the header in which the service names the person's groups (X-OpenWebUI-User-Groups); goes with -group-ids")
 	groupIDs := fs.String("group-ids", "", "with -vouches: the header in which the service names the numbers of those groups (X-OpenWebUI-User-Group-Ids)")
-	setup := fs.String("setup", "", "add, renew: write the employee's file of essetup.exe for the person's Windows machine here (ivanov.essetup); needs -gateway")
-	setupDir := fs.String("setup-dir", "", "issue: write the employee's file of essetup.exe for each person into this folder (NAME.essetup); needs -gateway")
-	gateway := fs.String("gateway", "", "with -setup or -setup-dir: the gateway's address as the employees' machines call it, without a path: https://gate.office.example:8443")
-	ca := fs.String("ca", "", "with -setup or -setup-dir: the CA certificate (PEM or DER) that issued the gateway's certificate (office-ca.crt of esgate cert); leave it out when the machines trust that CA already")
+	setup := fs.String("setup", "", "add, renew: write the employee's file of essetup for the person's machine here (ivanov.essetup); needs the gateway's address")
+	setupDir := fs.String("setup-dir", "", "issue: write the employee's file of essetup for each person into this folder (NAME.essetup); needs the gateway's address")
+	gateway := fs.String("gateway", "", "with -setup or -setup-dir: the gateway's address as the employees' machines call it, without a path: https://gate.office.example:8443; without it, the one in /etc/evidencestore/server.json (Linux)")
+	ca := fs.String("ca", "", "with -setup or -setup-dir: the CA certificate (PEM or DER) that issued the gateway's certificate (office-ca.crt of esgate cert); leave it out when the machines trust that CA already; without it, the one in /etc/evidencestore/server.json (Linux)")
 	mcp := fs.String("mcp", "", "with -setup or -setup-dir: the MCP servers of the office server for the person's agents, name:port of each, comma-separated")
 	codexRoute := fs.String("codex-route", "", "with -setup or -setup-dir: chatgpt (a ChatGPT sign-in in Codex, the default) or openai (an API key)")
 	// Настройка машин: общее для всех (адрес, сертификат, серверы) и куда
@@ -120,6 +127,30 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 		fmt.Fprintf(stderr, "esgate users %s: unexpected %q\n", args[0], fs.Arg(0))
 		return 2
 	}
+	// Чего в команде нет — из файла сервера (serverfile.go): названное в
+	// команде главнее, и -ca "" — без сертификата УЦ, хотя файл его называет.
+	named := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { named[f.Name] = true })
+	forMachines := *setup != "" || *setupDir != ""
+	caFrom := ""
+	if *file == "" || (forMachines && (!named["gateway"] || !named["ca"])) {
+		d, err := readServerDefaults(serverFile)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		if d != nil {
+			if *file == "" {
+				*file = d.UsersFile
+			}
+			if forMachines && !named["gateway"] {
+				*gateway = d.Gateway
+			}
+			if forMachines && !named["ca"] && d.CA != "" {
+				*ca, caFrom = d.CA, serverFile
+			}
+		}
+	}
 	if *file == "" {
 		fmt.Fprintln(stderr, "esgate users: -file names the users file")
 		return 2
@@ -127,6 +158,10 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	exp, err := expiresOf(*expires, now)
 	if err == nil {
 		machines, err = machineSetupOf(args[0], *setup, *setupDir, *gateway, *ca, *mcp, *codexRoute)
+		var bad caError
+		if caFrom != "" && errors.As(err, &bad) {
+			err = fmt.Errorf("%w (%s names this CA; -ca names another)", err, caFrom)
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
@@ -182,8 +217,8 @@ func splitDepartments(s string) []string {
 	return out
 }
 
-// machineSetup — файлы сотрудников для essetup.exe (настройка их машин с
-// Windows, cmd/essetup): общее для всех — адрес шлюза, сертификат УЦ,
+// machineSetup — файлы сотрудников для essetup (настройка их машин,
+// cmd/essetup): общее для всех — адрес шлюза, сертификат УЦ,
 // серверы MCP — и куда писать: file — файл одного человека (add, renew), dir
 // — папка с файлом на каждого (issue).
 type machineSetup struct {
@@ -207,16 +242,20 @@ func machineSetupOf(cmd, file, dir, gateway, ca, mcp, route string) (*machineSet
 	case dir != "" && cmd != "issue":
 		return nil, fmt.Errorf("-setup-dir goes with issue; for one person, %s -setup FILE", cmd)
 	case gateway == "":
-		return nil, errors.New("-gateway: the gateway's address as the employees' machines call it, such as https://gate.office.example:8443")
+		hint := ""
+		if serverFile != "" {
+			hint = " (install-server.sh --name NAME records it in " + serverFile + " for this command)"
+		}
+		return nil, errors.New("-gateway: the gateway's address as the employees' machines call it, such as https://gate.office.example:8443" + hint)
 	}
 	m := &machineSetup{common: clientsetup.Setup{Gateway: gateway, CodexRoute: route, Mcp: split(mcp)}, file: file, dir: dir}
 	if ca != "" {
 		raw, err := os.ReadFile(ca)
 		if err != nil {
-			return nil, err
+			return nil, caError{fmt.Errorf("-ca: %w", err)}
 		}
 		if m.common.CA, err = clientsetup.CertPEM(raw); err != nil {
-			return nil, fmt.Errorf("-ca %s: %w", ca, err)
+			return nil, caError{fmt.Errorf("-ca %s: %w", ca, err)}
 		}
 	}
 	// Проверка всего, кроме токена: его ещё нет.
@@ -232,6 +271,15 @@ func machineSetupOf(cmd, file, dir, gateway, ca, mcp, route string) (*machineSet
 	}
 	return m, nil
 }
+
+// caError — отказ из-за файла сертификата УЦ: команда добавляет к нему, кто
+// назвал файл, если не она сама.
+type caError struct{ error }
+
+func (e caError) Unwrap() error { return e.error }
+
+// forMachine — что делать с файлом сотрудника на его машине.
+const forMachine = "on their machine, put it next to the program and start it (Windows: a double click on essetup.exe; Linux: sudo ./essetup), which sets up Claude Code and Codex; then delete it"
 
 // write — файл человека name с его токеном; путь файла.
 func (m *machineSetup) write(name, token string) (string, error) {
@@ -282,7 +330,7 @@ func usersAdd(f *users.File, p users.Person, m *machineSetup, stdout, stderr io.
 	return writeSetup(m, stderr, p.Name, token)
 }
 
-// writeSetup пишет файл сотрудника для essetup.exe, если его просили. Отказ
+// writeSetup пишет файл сотрудника для essetup, если его просили. Отказ
 // здесь — уже после выпуска токена: человек в списке, токен напечатан, и
 // сказано, как получить файл.
 func writeSetup(m *machineSetup, stderr io.Writer, name, token string) error {
@@ -293,7 +341,7 @@ func writeSetup(m *machineSetup, stderr io.Writer, name, token string) error {
 	if err != nil {
 		return fmt.Errorf("%s is on the list and their token is printed, but the employee's file is not written: %w (esgate users renew -setup makes a new token and the file)", name, err)
 	}
-	fmt.Fprintf(stderr, "the employee's file %s holds the token of %s: put it next to essetup.exe on their Windows machine (a double click on the program sets up Claude Code and Codex), then delete it\n", path, name)
+	fmt.Fprintf(stderr, "the employee's file %s holds the token of %s: %s\n", path, name, forMachine)
 	return nil
 }
 
@@ -453,7 +501,7 @@ func usersIssue(f *users.File, path, expires string, m *machineSetup, stdin io.R
 				return fmt.Errorf("issue: the people are on the list and their tokens are printed, but the employee's file of %s is not written: %w", o.name, err)
 			}
 		}
-		fmt.Fprintf(stderr, "the employees' files are in %s, one for each person (NAME%s): put a person's file next to essetup.exe on their Windows machine (a double click on the program sets up Claude Code and Codex), then delete it\n", m.dir, clientsetup.Ext)
+		fmt.Fprintf(stderr, "the employees' files are in %s, one for each person (NAME%s). A person's file: %s\n", m.dir, clientsetup.Ext, forMachine)
 	}
 	return nil
 }
