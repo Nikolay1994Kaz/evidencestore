@@ -2,8 +2,8 @@
 .SYNOPSIS
   Installs an MCP server of evidencestore (esmcp) on the office server in one
   run: the gateway between the employees' agents and one PostgreSQL database
-  or one 1C base, with limits, receipts and undo, as a Windows service under
-  its own virtual account. It also puts the server on the tab of the
+  or one 1C base, with rules, limits, receipts and undo, as a Windows service
+  under its own virtual account. It also puts the server on the tab of the
   manager's page that shows what agents did in the databases.
 
 .DESCRIPTION
@@ -12,23 +12,33 @@
   folder with esmcp from a release (esmcp.exe or esmcp-windows-amd64.exe).
 
   -Settings names a file with what only the office knows: the database
-  ("dsn") or 1C ("system": "1c" and the section "1c"), and the limits. A
-  database with three limits is this much:
+  ("dsn") or 1C ("system": "1c" and the section "1c"). A database is this
+  much:
 
-    {"dsn": "host=127.0.0.1 user=esmcp_bot password=... dbname=shop sslmode=disable",
-     "action_row_limit": 500, "actions_per_minute": 30}
+    {"dsn": "host=127.0.0.1 user=esmcp_bot password=... dbname=shop sslmode=disable"}
 
   The script adds the rest: the address to listen on (-Port), the server's
   certificate and users file (those of install-server.ps1), "service" (-Name:
-  the name employees get in their access), the receipts file, the key and the
-  log. It keeps everything in C:\ProgramData\evidencestore\esmcp\<Name>,
-  closed to all but SYSTEM, the administrators and the service, opens the
-  port in the firewall for -Allow, names the server in "actions" of the
-  page's settings and restarts the page.
+  the name employees get in their access), "policy" (the rules file), the
+  receipts file, the key and the log. It keeps everything in
+  C:\ProgramData\evidencestore\esmcp\<Name>, closed to all but SYSTEM, the
+  administrators and the service, opens the port in the firewall for -Allow,
+  names the server in "actions" of the page's settings and restarts the page.
 
   Employees come in with the personal tokens they have for the gateway: give
   a person the server's name in their access (esgate users add ... -access
-  "llm,<Name>").
+  "llm,<Name>"). What each of them may do there is in the rules file: the
+  gateway's (policy of its settings), or C:\ProgramData\evidencestore\rules.json.
+  When it has no rule of <Name> yet, the script adds two: the people of
+  -Writers may change data, 100 rows an action, 1000 rows an hour, 10 actions
+  a minute (the group <Name>-writers); everyone the server lets in may read,
+  200 rows a read. Without -Writers everyone only reads. Rules of <Name>
+  already there are kept: change them in the file. The server takes a change
+  of the file within 10 seconds, without a restart; check a new version
+  first with esmcp.exe -config <its mcp.json> -check -rules <the new file>.
+  The limits an earlier version kept in the settings (action_row_limit,
+  window_rows, window, actions_per_minute, max_rows) go to the rules the
+  script adds, or are dropped when the rules are there.
 
   Run again without -Settings, it updates the program and keeps the settings;
   with -Settings it writes them anew from the file (-Port and -Loopback are
@@ -38,7 +48,7 @@
   its own copy.
 
 .EXAMPLE
-  .\install-mcp.ps1 -Name pg-shop -Settings pg-shop.json -Title "Warehouse (PostgreSQL)"
+  .\install-mcp.ps1 -Name pg-shop -Settings pg-shop.json -Title "Warehouse (PostgreSQL)" -Writers ivanov,petrova
 
 .EXAMPLE
   .\install-mcp.ps1 -Name 1c-trade -Settings 1c-trade.json -Port 8445 -Title "1C Trade"
@@ -63,6 +73,9 @@ param(
     # How the manager's page calls the server, 1 to 64 characters; -Name by
     # default.
     [string] $Title = "",
+    # Who may change data through the server, by their names on the users
+    # file: written to the rules when the rules file has none of -Name yet.
+    [string[]] $Writers = @(),
     # Listen on 127.0.0.1 only, without TLS and without a firewall rule: for
     # a trial with the agents on this same machine.
     [switch] $Loopback,
@@ -158,6 +171,11 @@ $tlsDir = Join-Path $Data "tls"
 $viewConf = Join-Path $Data "esview\view.json"
 $esmcp = Join-Path $Programs "esmcp.exe"
 $esreceipt = Join-Path $Programs "esreceipt.exe"
+$gateConf = Join-Path $Data "esgate\gate.json"
+$defaultRules = Join-Path $Data "rules.json"
+# Пределы, которые прежние версии держали в настройках сервера: теперь они в
+# правилах (п. 118).
+$movedLimits = @("action_row_limit", "window_rows", "window", "actions_per_minute", "max_rows")
 
 if ($Remove) {
     if (@(Servers) -contains $service) {
@@ -188,6 +206,10 @@ if ($Settings) {
 }
 if ($Title -and ($Title.Trim() -ne $Title -or $Title.Length -gt 64 -or $Title -match '[\x00-\x1f\x7f]')) {
     throw "-Title: how the manager's page calls the server, 1 to 64 characters"
+}
+$Writers = @($Writers | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
+foreach ($w in $Writers) {
+    if ($w -cnotmatch '^[A-Za-z0-9._@-]{1,128}$') { throw "-Writers ${w}: names on the users file, such as ivanov,petrova (letters, digits and . _ @ -)" }
 }
 
 # Программа: esmcp.exe или имя из выпуска; обе, и они разные, — отказ (P-751).
@@ -241,8 +263,24 @@ if (Test-Path $viewConf -PathType Leaf) {
     }
 }
 
+# Файл правил (п. 118): тот же, что у шлюза. Прежний — у настроек сервера
+# (запуск без -Settings), а нет — у шлюза, а нет и его — общий по
+# умолчанию; путь в настройках — от их папки.
+function PolicyOf([string] $file) {
+    if (-not (Test-Path $file -PathType Leaf)) { return "" }
+    $c = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+    if (-not $c.PSObject.Properties["policy"] -or -not $c.policy) { return "" }
+    $p = [string] $c.policy
+    if (-not [IO.Path]::IsPathRooted($p)) { $p = Join-Path (Split-Path $file) $p }
+    return [IO.Path]::GetFullPath($p)
+}
+$rulesFile = ""
+if (-not $Settings) { $rulesFile = PolicyOf $conf }
+if (-not $rulesFile) { $rulesFile = PolicyOf $gateConf }
+if (-not $rulesFile) { $rulesFile = $defaultRules }
+
 # До любой записи: всё, что скрипт тронет в папке данных, — своё.
-foreach ($p in @($Data, (Join-Path $Data "esmcp"), $dir, "$dir\keys", "$dir\receipts", "$dir\log", $conf, $key)) { Owned $p }
+foreach ($p in @($Data, (Join-Path $Data "esmcp"), $dir, "$dir\keys", "$dir\receipts", "$dir\log", $conf, $key, $rulesFile)) { Owned $p }
 
 # Программа у всех серверов этой установки одна: когда она меняется,
 # останавливаются все и все потом запускаются.
@@ -269,12 +307,22 @@ if (-not (Test-Path $key)) {
     Say "the server's key $key"
 }
 
+# Moved — прежние пределы из настроек c: их значения, а из c они убраны.
+function Moved($c) {
+    $old = [ordered]@{}
+    foreach ($k in $movedLimits) {
+        if ($c.PSObject.Properties[$k]) { $old[$k] = $c.$k; $c.PSObject.Properties.Remove($k) }
+    }
+    return $old
+}
+$old = [ordered]@{}
 if ($m) {
     # Своё скрипт пишет всегда; остальное — как в файле офиса.
-    $ours = @("listen", "tls_cert", "tls_key", "users_file", "service", "receipts", "key", "log")
+    $ours = @("listen", "tls_cert", "tls_key", "users_file", "service", "policy", "receipts", "key", "log")
     $replaced = @($ours | Where-Object { $m.PSObject.Properties[$_] })
     if ($replaced.Count -gt 0) { Say "from ${Settings}, the script sets itself: $($replaced -join ', ')" }
     foreach ($p in $ours) { $m.PSObject.Properties.Remove($p) }
+    $old = Moved $m
     if ($Loopback) {
         SetProp $m "listen" "127.0.0.1:$port"
     } else {
@@ -284,11 +332,77 @@ if ($m) {
     }
     SetProp $m "users_file" (Slash $users)
     SetProp $m "service" $Name
+    SetProp $m "policy" (Slash $rulesFile)
     SetProp $m "receipts" "receipts/receipts.jsonl"
     SetProp $m "key" "keys/esmcp.key"
     SetProp $m "log" "log/esmcp.log"
     WriteJson $conf $m
     Say "the server's settings $conf"
+} else {
+    # Прежние настройки: файл правил и имя службы, если их нет; пределы — в
+    # правила.
+    $c = [IO.File]::ReadAllText($conf) | ConvertFrom-Json
+    $old = Moved $c
+    $changed = $old.Count -gt 0
+    if (-not $c.PSObject.Properties["policy"]) { SetProp $c "policy" (Slash $rulesFile); $changed = $true }
+    if (-not $c.PSObject.Properties["service"]) { SetProp $c "service" $Name; $changed = $true }
+    if ($changed) { WriteJson $conf $c; Say "the server's settings $conf: the rules file $rulesFile" }
+}
+
+# Правила службы: нет в файле правил этого сервера — дописываются: -Writers
+# меняют (группа <Name>-writers), остальные читают; чужие правила остаются.
+# Версия, которую сервер не примет, возвращается к прежней.
+$rulesBefore = $null
+if (Test-Path $rulesFile -PathType Leaf) { $rulesBefore = [IO.File]::ReadAllText($rulesFile) }
+$r = if ($rulesBefore -and $rulesBefore.Trim()) { $rulesBefore.TrimStart([char] 0xFEFF) | ConvertFrom-Json } else { [pscustomobject]@{} }
+$have = @()
+if ($r.PSObject.Properties["rules"] -and $r.rules) { $have = @($r.rules) }
+$said = (@($old.Keys | ForEach-Object { "$_ $($old[$_] | ConvertTo-Json -Compress)" }) -join ", ")
+if (@($have | Where-Object { $_.PSObject.Properties["service"] -and $_.service -ceq $Name }).Count -gt 0) {
+    if ($old.Count -gt 0) { Say "the limits of the server's earlier settings ($said) are dropped: its rules in $rulesFile are there already" }
+    Say "the rules of $Name in $rulesFile are kept: change them there"
+} else {
+    if ($old.Count -gt 0) { Say "the limits of the server's earlier settings ($said) go to the rules of $Name" }
+    $groups = @()
+    if ($r.PSObject.Properties["groups"] -and $r.groups) { $groups = @($r.groups) }
+    $add = @()
+    $limit = { param($k, $def) if ($old.Contains($k) -and $old[$k]) { $old[$k] } else { $def } }
+    if ($Writers.Count -gt 0) {
+        $gname = "$Name-writers"
+        $same = @($groups | Where-Object { $_.name -ceq $gname })
+        if ($same.Count -gt 0) {
+            $people = @()
+            if ($same[0].PSObject.Properties["people"] -and $same[0].people) { $people = @($same[0].people) }
+            SetProp $same[0] "people" @(@($people) + $Writers | Select-Object -Unique)
+        } else {
+            $groups += [pscustomobject][ordered]@{ name = $gname; people = @($Writers) }
+        }
+        $wr = [ordered]@{ service = $Name; who = $gname; access = "write"; row_limit = (& $limit "action_row_limit" 100); window_rows = (& $limit "window_rows" 1000)
+            # Прежнее окно по умолчанию — 10 минут.
+            window = (& $limit "window" $(if ($old.Contains("window_rows") -and $old["window_rows"]) { "10m" } else { "1h" })); actions_per_minute = (& $limit "actions_per_minute" 10) }
+        if ($old.Contains("max_rows") -and $old["max_rows"]) { $wr["max_rows"] = $old["max_rows"] }
+        $add += [pscustomobject] $wr
+    }
+    $rd = [ordered]@{ service = $Name; who = "*"; access = "read" }
+    if ($old.Contains("max_rows") -and $old["max_rows"]) { $rd["max_rows"] = $old["max_rows"] }
+    $add += [pscustomobject] $rd
+    $out = [ordered]@{}
+    if ($groups.Count -gt 0 -or $r.PSObject.Properties["groups"]) { $out["groups"] = @($groups) }
+    foreach ($p in $r.PSObject.Properties) { if ($p.Name -ne "groups" -and $p.Name -ne "rules") { $out[$p.Name] = $p.Value } }
+    $out["rules"] = @(@($have) + $add)
+    WriteJson $rulesFile ([pscustomobject] $out)
+    $whoWrites = if ($Writers.Count -gt 0) { "; $($Writers -join ', ') change data (the group $Name-writers)" } else { "" }
+    Say "the rules of $Name in ${rulesFile}: everyone the server lets in reads$whoWrites"
+}
+# Сервер читает настройки и правила, как при запуске (права на файл служба
+# получает ниже, когда она есть).
+$eap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try { $check = & $esmcp -config $conf -check 2>&1 | ForEach-Object { [string] $_ } } finally { $ErrorActionPreference = $eap }
+if ($LASTEXITCODE -ne 0) {
+    if ($null -ne $rulesBefore) { WriteText $rulesFile $rulesBefore } else { Remove-Item -Force -ErrorAction SilentlyContinue $rulesFile }
+    $check | ForEach-Object { Write-Host "   $_" }
+    throw "the server does not take the rules in $rulesFile (above): the file is as it was"
 }
 
 # Открытый ключ сервера; заодно сервер читает настройки и говорит, что в них
@@ -321,6 +435,10 @@ Grant $users $account "R"
 if (-not $local) { Grant $tlsDir $account "(OI)(CI)RX" }
 Grant $dir $account "(OI)(CI)RX"
 foreach ($d in @("keys", "receipts", "log")) { Grant (Join-Path $dir $d) $account "(OI)(CI)M" }
+# Файл правил читают серверы баз и шлюз; остальным он закрыт, как папка
+# данных.
+Grant $rulesFile $account "R"
+if (Get-Service -Name "esgate" -ErrorAction SilentlyContinue) { Grant $rulesFile "NT SERVICE\esgate" "R" }
 # Ключ esreceipt создаёт со своим списком доступа, без наследования.
 Grant $key $account "R"
 
@@ -400,6 +518,8 @@ $address = if ($local) { "http://127.0.0.1:$port/mcp" } else { "https://<this se
 Write-Host ""
 Write-Host "MCP server:       $address   log: $log"
 Write-Host "An employee:      & `"$(Join-Path $Programs 'esgate.exe')`" users add -file `"$users`" -name ivanov -access `"llm,$Name`" -department Sales"
+Write-Host "The rules:        $rulesFile (esmcp.exe -config `"$conf`" -check prints those of this server):"
+$check | ForEach-Object { Write-Host "                  $_" }
 if (-not $local) { Write-Host "Their machine:    add -Mcp ${Name}:$port to the command of setup-client.ps1 (Claude Code and Codex at once), or by hand:" }
 Write-Host "Claude Code:      claude mcp add --transport http $Name $address --header `"Authorization: Bearer <their token>`""
 Write-Host "Codex:            [mcp_servers.$Name] in config.toml: url = `"$address`", bearer_token_env_var = `"ES_TOKEN`""

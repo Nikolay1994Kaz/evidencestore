@@ -216,11 +216,20 @@ func TestConfigChatExample(t *testing.T) {
 	if g := gateConfig(c, nil, nil, nil); g.ChatLanguage != "ru" || g.ChatContact != "IT, ext. 204" || !g.ChatNote {
 		t.Errorf("the chat's words do not reach the gateway: %+v", g)
 	}
+	// Общий файл с правилами баз (configs/rules.example.json, п. 118)
+	// шлюз читает так же: правила баз он пропускает.
+	shared, err := os.ReadFile("../../configs/rules.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs, err := policy.Parse(shared, defaultService, policy.LLM); err != nil || llmgate.RulesCheck(c.routes)(rs) != nil || rs.Others() != 4 {
+		t.Fatalf("configs/rules.example.json: %v", err)
+	}
 	rulesRaw, err := os.ReadFile("../../configs/rules.chat.example.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs, err := policy.Parse(rulesRaw, defaultService)
+	rs, err := policy.Parse(rulesRaw, defaultService, policy.LLM)
 	if err != nil {
 		t.Fatal(err)
 	}

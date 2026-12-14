@@ -145,7 +145,7 @@ func (c *Core) fold(raw json.RawMessage, r gateway.Receipt) (json.RawMessage, er
 			s.Open = slices.Delete(s.Open, i, i+1)
 		}
 		u := s.of(a.Agent)
-		if action && a.Cause != CauseRate && a.Cause != CauseRole {
+		if action && a.Cause != CauseRate && a.Cause != CauseRole && !ByRules(a.Cause) {
 			rows := 0
 			if a.Outcome == "committed" || a.Outcome == "unknown" {
 				rows = a.Rows
@@ -166,9 +166,16 @@ func (c *Core) fold(raw json.RawMessage, r gateway.Receipt) (json.RawMessage, er
 	}
 	// Срок — у агента этого ядра свой; чужого агента (сборка заново по
 	// файлу, где квитанции всех агентов шлюза) — тот же, пока его ядро не
-	// запишет своего: настройки у агентов одного сервера общие.
+	// запишет своего: без правил настройки у агентов одного сервера общие.
+	// С правилами (п. 118) окно у каждого своё и здесь его не знать: чужой
+	// расход помнится самое долгое окно правил, пока его ядро не запишет
+	// своего, — короче было бы забыть расход раньше его окна.
 	if u := s.Agents[a.Agent]; u != nil && (a.Agent == st.Agent || u.Keep == 0) {
-		u.Keep = keepOf(st.Limits).Milliseconds()
+		keep := keepOf(st.Limits)
+		if _, rules := c.Grant(); rules && a.Agent != st.Agent {
+			keep = maxKeep
+		}
+		u.Keep = keep.Milliseconds()
 	}
 	s.prune(r.Time)
 	return json.Marshal(s)
@@ -181,6 +188,10 @@ func actionTime(s string, written time.Time) time.Time {
 	}
 	return written
 }
+
+// maxKeep — сколько помнить расход чужого агента при правилах: самое
+// длинное окно, какое правило может дать (policy.MaxWindow).
+const maxKeep = 24 * time.Hour
 
 // keepOf — сколько помнить расход: самое длинное окно, не меньше минуты
 // (частота).

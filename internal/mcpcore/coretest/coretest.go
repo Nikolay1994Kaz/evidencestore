@@ -393,6 +393,9 @@ func (a careless) Settings() mcpcore.Settings { return a.settings }
 func (careless) Tools() []map[string]any      { return nil }
 func (careless) Idle() bool                   { return true }
 func (careless) Close()                       {}
+func (careless) Refusal(string, json.RawMessage) mcpcore.Body {
+	return &body{}
+}
 func (careless) Call(context.Context, string, json.RawMessage) (string, error) {
 	return "", mcpcore.UnknownTool("")
 }

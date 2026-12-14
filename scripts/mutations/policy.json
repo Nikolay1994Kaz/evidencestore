@@ -63,8 +63,8 @@
   {
    "name": "P10 лишнее слово своего правила принимается",
    "file": "internal/policy/policy.go",
-   "old": "dec := json.NewDecoder(bytes.NewReader(raw))\n\tdec.DisallowUnknownFields()",
-   "new": "dec := json.NewDecoder(bytes.NewReader(raw))"
+   "old": "dec := json.NewDecoder(bytes.NewReader(raw))\n\tdec.DisallowUnknownFields()\n\tvar x struct {\n\t\tService string `json:\"service\"`",
+   "new": "dec := json.NewDecoder(bytes.NewReader(raw))\n\tvar x struct {\n\t\tService string `json:\"service\"`"
   },
   {
    "name": "P11 текст после правил принимается",
@@ -207,7 +207,7 @@
   {
    "name": "E5 -check не печатает правила",
    "file": "cmd/esgate/main.go",
-   "old": "\t\tlines = append(lines, rulesText(rules.Rules(), rules.Path())...)",
+   "old": "\t\tlines = append(lines, rules.Rules().Text(rules.Path())...)",
    "new": "\t\t_ = rules"
   },
   {

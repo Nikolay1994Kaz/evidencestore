@@ -83,8 +83,8 @@
   {
    "name": "R13 отказы по роли — в счёте частоты",
    "file": "internal/mcpcore/state.go",
-   "old": "if action && a.Cause != CauseRate && a.Cause != CauseRole {",
-   "new": "if action && a.Cause != CauseRate {"
+   "old": "if action && a.Cause != CauseRate && a.Cause != CauseRole && !ByRules(a.Cause) {",
+   "new": "if action && a.Cause != CauseRate && !ByRules(a.Cause) {"
   },
   {
    "name": "R14 длинный SQL отказа по роли — целиком",

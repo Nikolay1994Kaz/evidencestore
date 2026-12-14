@@ -103,6 +103,10 @@ type Action struct {
 	Changes     []ActionChange `json:"changes,omitempty"`
 	ChangesMore int            `json:"changes_more,omitempty"`
 	Client      string         `json:"client,omitempty"` // клиент MCP: имя и версия
+	// Policy — правила, по которым сервер пустил или не пустил вызов
+	// (п. 118): версия файла и номер решившего правила (0 — ни одно не
+	// подошло); nil — квитанция сервера без правил.
+	Policy *gateway.PolicyRef `json:"policy,omitempty"`
 
 	// Intact — подписи и сцепка обеих квитанций целы.
 	Intact  bool   `json:"intact"`
@@ -331,6 +335,8 @@ type actionBody struct {
 	Error       string          `json:"error"`
 	Undoes      string          `json:"undoes"`
 	Client      json.RawMessage `json:"client"`
+	// Policy — gateway.Action.Policy: версия правил и номер правила.
+	Policy *gateway.PolicyRef `json:"policy"`
 
 	SQL     string   `json:"sql"`
 	XID     string   `json:"xid"`
@@ -481,6 +487,9 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 	}
 	if b.User1C != "" {
 		e.User1C = clip(b.User1C, maxActionWord)
+	}
+	if b.Policy != nil && b.Policy.Version != "" {
+		e.Policy = &gateway.PolicyRef{Version: clip(b.Policy.Version, 64), Rule: max(b.Policy.Rule, 0)}
 	}
 	// Текст действия целиком — в намерении; исход, в который он не
 	// поместился, несёт его хэш (sql_sha256, ops_sha256) и текста не стирает.

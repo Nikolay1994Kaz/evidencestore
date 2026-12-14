@@ -546,7 +546,7 @@ func TestRulesMustFitTheGateway(t *testing.T) {
 		{`{"rules": [{"service": "llm", "who": "*", "route": "/cloud", "private": "local"}]}`, `rule 1: private "local", but the route /cloud has no private upstream`},
 		{`{"rules": [{"service": "llm", "who": "*", "route": "*", "private": "local"}]}`, "the route /cloud has no private upstream"},
 	} {
-		rs, err := policy.Parse([]byte(c.rules), "llm")
+		rs, err := policy.Parse([]byte(c.rules), "llm", policy.LLM)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -555,7 +555,7 @@ func TestRulesMustFitTheGateway(t *testing.T) {
 		}
 	}
 	// К маршруту со своей моделью private подходит: личное и так не выходит.
-	rs, _ := policy.Parse([]byte(`{"rules": [{"service": "llm", "who": "*", "route": "/local", "private": "local"}]}`), "llm")
+	rs, _ := policy.Parse([]byte(`{"rules": [{"service": "llm", "who": "*", "route": "/local", "private": "local"}]}`), "llm", policy.LLM)
 	if err := check(rs); err != nil {
 		t.Errorf("local route: %v", err)
 	}

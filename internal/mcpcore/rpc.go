@@ -119,6 +119,12 @@ func (c *Core) HandleContext(ctx context.Context, line []byte) (out []byte) {
 			out = c.failed(req, p)
 		}
 	}()
+	// Правила — раз на запрос: весь вызов идёт по одному ответу (п. 118).
+	if c.cfg.Rules != nil {
+		g := c.cfg.Rules()
+		c.grant = &g
+		defer func() { c.grant = nil }()
+	}
 	if err := json.Unmarshal(line, &req); err != nil || req.JSONRPC != "2.0" || req.Method == "" {
 		return reply(nil, nil, &rpcError{Code: -32700, Message: "parse error: expected one JSON-RPC 2.0 message per line"})
 	}
@@ -231,9 +237,14 @@ func (c *Core) dispatch(ctx context.Context, req request, modern bool) (map[stri
 		}
 		return map[string]any{}, nil
 	case "tools/list":
-		res := map[string]any{"tools": c.adapter.Tools()}
+		res := map[string]any{"tools": c.tools()}
 		if modern {
 			res["ttlMs"], res["cacheScope"] = 3_600_000, "public"
+			if c.cfg.Rules != nil {
+				// Список — по правилу агента: у каждого свой, и правка файла
+				// правил меняет его без перезапуска.
+				res["ttlMs"], res["cacheScope"] = 60_000, "private"
+			}
 		}
 		return res, nil
 	case "tools/call":
@@ -243,6 +254,9 @@ func (c *Core) dispatch(ctx context.Context, req request, modern bool) (map[stri
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil || p.Name == "" {
 			return nil, &rpcError{Code: -32602, Message: "tools/call: params need a tool name"}
+		}
+		if why := c.gate(p.Name, p.Arguments); why != nil {
+			return map[string]any{"content": []map[string]string{{"type": "text", "text": why.Error()}}, "isError": true}, nil
 		}
 		text, err := c.adapter.Call(ctx, p.Name, p.Arguments)
 		if errors.Is(err, ErrCancelled) {
@@ -283,4 +297,68 @@ func clientInfo(raw json.RawMessage) json.RawMessage {
 	}
 	out, _ := json.Marshal(map[string]string{"name": cut(c.Name), "version": cut(c.Version)})
 	return out
+}
+
+// tools — инструменты адаптера, которые правило даёт агенту (п. 118): без
+// правила — ни одного; с access read — без инструментов записи; без undo —
+// без отката.
+func (c *Core) tools() []map[string]any {
+	all := c.adapter.Tools()
+	g, ok := c.Grant()
+	if !ok {
+		return all
+	}
+	out := []map[string]any{}
+	for _, t := range all {
+		name, _ := t["name"].(string)
+		if c.refusal(g, name) == "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// refusal — почему правило g не даёт инструмент tool: CauseNoRule,
+// CauseReadOnly, CauseNoUndo; "" — даёт.
+func (c *Core) refusal(g Grant, tool string) string {
+	info := c.adapter.Info()
+	switch {
+	case g.Rule == 0:
+		return CauseNoRule
+	case slices.Contains(info.WriteTools, tool) && !g.Write:
+		return CauseReadOnly
+	case slices.Contains(info.UndoTools, tool) && !g.Undo:
+		return CauseNoUndo
+	}
+	return ""
+}
+
+// gate — пускает ли правило агента к инструменту tool (п. 118). Нет —
+// квитанция отказа (что агент пытался сделать — из args, Adapter.Refusal) и
+// ответ агенту: вызов не идёт. nil — пускает, правил нет или инструмента у
+// адаптера нет (на это ответит сам адаптер: UnknownTool).
+func (c *Core) gate(tool string, args json.RawMessage) error {
+	g, ok := c.Grant()
+	if !ok {
+		return nil
+	}
+	cause := c.refusal(g, tool)
+	if cause == "" || !slices.ContainsFunc(c.adapter.Tools(), func(t map[string]any) bool { return t["name"] == tool }) {
+		return nil
+	}
+	agent := c.adapter.Settings().Agent
+	var why error
+	switch cause {
+	case CauseNoRule:
+		why = fmt.Errorf("refused: no rule of the rules file lets %s use this server, so nothing was done. Ask your administrator for access; do not retry", agent)
+	case CauseReadOnly:
+		why = fmt.Errorf("refused: rule %d lets %s only read here, and %s changes data, so nothing was done. Ask your administrator if a change is needed; do not retry", g.Rule, agent, tool)
+	default:
+		why = fmt.Errorf("refused: rule %d does not let %s undo actions, so nothing was done. Ask a person to undo it; do not retry", g.Rule, agent)
+	}
+	b := c.adapter.Refusal(tool, args)
+	a := b.Common()
+	a.Outcome, a.Cause = "refused", cause
+	c.Note(tool, b, why)
+	return why
 }

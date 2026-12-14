@@ -213,6 +213,7 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 	a := b.Common()
 	a.ActionID = c.cfg.NewID()
 	a.Agent, a.Tool, a.Client, a.Outcome = c.adapter.Settings().Agent, tool, c.client, "failed"
+	a.Policy = c.policyRef()
 	unlock, err := c.ActionLock(ctx)
 	if err != nil {
 		return &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageLock, Err: err}
@@ -332,6 +333,7 @@ func (c *Core) Note(tool string, b Body, err error) {
 	a := b.Common()
 	a.ActionID, a.Time = c.cfg.NewID(), c.now().UTC().Format(time.RFC3339Nano)
 	a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client
+	a.Policy = c.policyRef()
 	if err != nil {
 		a.Error = err.Error()
 	}

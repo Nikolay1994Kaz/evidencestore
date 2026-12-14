@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -15,6 +17,8 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpserver"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/policy"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
@@ -29,7 +33,12 @@ func write(t *testing.T, body string) string {
 	return path
 }
 
-const common = `"dsn": "host=db user=esmcp_bot dbname=shop", "receipts": "r/receipts.jsonl", "key": "k/esmcp.key"`
+// common — настройки PostgreSQL; base — они же без имени службы и файла
+// правил.
+const (
+	base   = `"dsn": "host=db user=esmcp_bot dbname=shop", "receipts": "r/receipts.jsonl", "key": "k/esmcp.key"`
+	common = base + `, "service": "pg-shop", "policy": "rules.json"`
+)
 
 var hashA = strings.Repeat("a", 64)
 
@@ -43,7 +52,7 @@ func TestConfigStdioAsBefore(t *testing.T) {
 	}
 	// Поля сетевого режима без listen — ошибка: иначе их молча не было бы.
 	for _, extra := range []string{`"tls_cert": "c.pem", "tls_key": "k.pem"`, `"agents": [{"name": "a", "token_sha256": "` + hashA + `"}]`,
-		`"allowed_origins": ["https://x.example"]`, `"idle_close": "1m"`, `"users_file": "users.json", "service": "pg-shop"`} {
+		`"allowed_origins": ["https://x.example"]`, `"idle_close": "1m"`, `"users_file": "users.json"`} {
 		if _, err := loadConfig(write(t, `{`+common+`, "agent": "support-bot", `+extra+`}`)); err == nil || !strings.Contains(err.Error(), "network mode") {
 			t.Errorf("%s without listen: %v", extra, err)
 		}
@@ -132,9 +141,6 @@ func TestConfigNetwork(t *testing.T) {
 		"a negative idle_close":              `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}], "idle_close": "-1s"`,
 		"no port":                            `"listen": "127.0.0.1", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}]`,
 		"the hash of an empty token":         `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]`,
-		"users_file without a service":       `"listen": "127.0.0.1:8444", "users_file": "users.json"`,
-		"a service without users_file":       `"listen": "127.0.0.1:8444", "service": "pg-shop", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}]`,
-		"a service name with a space":        `"listen": "127.0.0.1:8444", "users_file": "users.json", "service": "pg shop"`,
 	} {
 		if _, err := loadConfig(write(t, `{`+common+`, `+body+`}`)); err == nil {
 			t.Errorf("%s: taken", name)
@@ -145,7 +151,7 @@ func TestConfigNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Только список сотрудников, без agents; путь — от каталога настроек.
-	u, err := loadConfig(write(t, `{`+common+`, "listen": "127.0.0.1:8444", "users_file": "users.json", "service": "pg-shop"}`))
+	u, err := loadConfig(write(t, `{`+common+`, "listen": "127.0.0.1:8444", "users_file": "users.json"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +163,7 @@ func TestConfigNetwork(t *testing.T) {
 // Человек, которого сервер пускает, не носит имени агента из agents и не
 // держит его токена: иначе два клиента шли бы одним агентом (п. 71).
 func TestUsersAreNotAgents(t *testing.T) {
-	path := write(t, `{`+common+`, "listen": "127.0.0.1:8444", "users_file": "users.json", "service": "pg-shop",
+	path := write(t, `{`+common+`, "listen": "127.0.0.1:8444", "users_file": "users.json",
 		"agents": [{"name": "bot", "token_sha256": "`+hashA+`"}]}`)
 	// Файл списка есть: под Windows проверка списка смотрит и его права.
 	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "users.json"), []byte(`{"users": []}`), 0o600); err != nil {
@@ -194,7 +200,7 @@ func bytesOf(h string) []byte {
 }
 
 // common1C — настройки 1С: раздел 1c вместо dsn.
-const common1C = `"system": "1c", "receipts": "r/receipts.jsonl", "key": "k/esmcp.key"`
+const common1C = `"system": "1c", "receipts": "r/receipts.jsonl", "key": "k/esmcp.key", "service": "1c-buh", "policy": "rules.json"`
 
 func TestConfig1C(t *testing.T) {
 	t.Setenv("ESMCP_1C_PASSWORD", "from-env")
@@ -243,6 +249,9 @@ func (a *slowAdapter) Tools() []map[string]any {
 }
 func (a *slowAdapter) Idle() bool { return true }
 func (a *slowAdapter) Close()     {}
+func (a *slowAdapter) Refusal(string, json.RawMessage) mcpcore.Body {
+	return &mcpserver.Receipt{}
+}
 func (a *slowAdapter) Call(context.Context, string, json.RawMessage) (string, error) {
 	close(a.started)
 	<-a.release
@@ -314,4 +323,183 @@ func TestStdioStopWaitsForTheCall(t *testing.T) {
 			t.Fatal("the server waited past its grace")
 		}
 	})
+}
+
+// Имя службы и файл правил обязательны в обоих режимах; прежние пределы в
+// настройках — отказ запуска с подсказкой, куда их перенести (п. 118).
+func TestConfigRules(t *testing.T) {
+	path := write(t, `{`+common+`, "agent": "support-bot"}`)
+	c, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Service != "pg-shop" || c.Policy != filepath.Join(filepath.Dir(path), "rules.json") {
+		t.Fatalf("service %q, policy %q", c.Service, c.Policy)
+	}
+	for name, c := range map[string]struct{ body, want string }{
+		"no service":            {`"policy": "rules.json", "agent": "a"`, "service"},
+		"a service with spaces": {`"policy": "rules.json", "service": "pg shop", "agent": "a"`, "service"},
+		"no rules file":         {`"service": "pg-shop", "agent": "a"`, "policy"},
+	} {
+		if _, err := loadConfig(write(t, `{`+base+`, `+c.body+`}`)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, old := range []string{`"max_rows": 200`, `"action_row_limit": 100`, `"actions_per_minute": 10`, `"window_rows": 1000`, `"window": "1h"`} {
+		_, err := loadConfig(write(t, `{`+common+`, "agent": "a", `+old+`}`))
+		field := old[1 : strings.Index(old[1:], `"`)+1]
+		if err == nil || !strings.Contains(err.Error(), field+": the limits are in the rules file now") || !strings.Contains(err.Error(), `{"service": "pg-shop"`) {
+			t.Errorf("%s: %v", old, err)
+		}
+	}
+	if _, err := loadConfig(write(t, `{`+common1C+`, "agent": "a", "window": "1h", "1c": {"url": "https://h/s/hs/es", "user": "u"}}`)); err == nil ||
+		!strings.Contains(err.Error(), `{"service": "1c-buh"`) {
+		t.Errorf("1C with window: %v", err)
+	}
+}
+
+// rulesForTest — файл правил шлюза, базы и 1С; правила pg-shop: группа devs
+// (отдел Разработка и бот ci-bot) меняет, остальные читают.
+const rulesForTest = `{
+	"groups": [{"name": "devs", "people": ["ci-bot"], "departments": ["Разработка"]}],
+	"rules": [
+		{"service": "llm", "who": "*", "route": "*"},
+		{"service": "pg-shop", "who": "devs", "access": "write", "row_limit": 5, "window_rows": 20, "window": "30m", "actions_per_minute": 3, "undo": true},
+		{"service": "pg-shop", "who": "*", "access": "read", "max_rows": 50},
+		{"service": "1c-buh", "who": "devs", "access": "read"}
+	]
+}`
+
+// Права агента — по правилам на каждом запросе: человеку из списка — по
+// имени и отделу, агенту из agents — по имени; замена файла действует без
+// перезапуска.
+func TestGrantFor(t *testing.T) {
+	dir := t.TempDir()
+	rulesPath, usersPath := filepath.Join(dir, "rules.json"), filepath.Join(dir, "users.json")
+	if err := os.WriteFile(rulesPath, []byte(rulesForTest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	if err := os.WriteFile(usersPath, []byte(`{"users": [
+		{"name": "petrova", "token_sha256": "`+sum("t-p")+`", "access": ["pg-shop"], "department": "Разработка"},
+		{"name": "kim", "token_sha256": "`+sum("t-k")+`", "access": ["pg-shop"]},
+		{"name": "ops-bot", "token_sha256": "`+sum("t-o")+`", "access": ["llm"], "department": "Разработка"}
+	]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	clock := func() time.Time { return now }
+	rules, err := policy.Load(rulesPath, policy.Options{Service: "pg-shop", Kind: policy.DB, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	people, err := users.Load(usersPath, users.Options{Service: "pg-shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := []mcpcore.HTTPAgent{{Name: "ci-bot"}, {Name: "ops-bot"}}
+	for name, want := range map[string]string{
+		// Номер правила — его место в файле, среди правил всех служб.
+		"petrova": "rule 2 write undo 5/20/30m0s/3 max 200",
+		"kim":     "rule 3 read max 50",
+		"ci-bot":  "rule 2 write undo 5/20/30m0s/3 max 200",
+		// Агент из agents — по имени: отдел той же записи в списке для шлюза
+		// ему не даёт ничего.
+		"ops-bot": "rule 3 read max 50",
+	} {
+		g := grantFor(rules, people, agents, name)()
+		got := fmt.Sprintf("rule %d read max %d", g.Rule, g.Limits.MaxRows)
+		if g.Write {
+			got = fmt.Sprintf("rule %d write undo %d/%d/%s/%d max %d", g.Rule, g.Limits.RowLimit, g.Limits.WindowRows, g.Limits.Window, g.Limits.ActionsPerMinute, g.Limits.MaxRows)
+			if !g.Undo {
+				got = strings.Replace(got, " undo", "", 1)
+			}
+		}
+		if got != want || g.Version != rules.Rules().Version() {
+			t.Errorf("%s: %s (version %s), want %s", name, got, g.Version, want)
+		}
+	}
+	// stdio: людей нет, агент — по имени.
+	if g := grantFor(rules, nil, nil, "ci-bot")(); g.Rule != 2 || !g.Write {
+		t.Errorf("stdio ci-bot: %+v", g)
+	}
+	// Новая версия файла: kim больше не читает — правило «всем» убрано.
+	if err := os.WriteFile(rulesPath, []byte(strings.Replace(rulesForTest, `{"service": "pg-shop", "who": "*", "access": "read", "max_rows": 50},`, "", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(policy.Every)
+	if g := grantFor(rules, people, agents, "kim")(); g.Rule != 0 || g.Write || g.Version == "" {
+		t.Errorf("kim after the change: %+v", g)
+	}
+}
+
+// esmcp -check: правила этого сервера строками и код 0; файл с ошибкой — 1
+// и что не так.
+func TestCheckRules(t *testing.T) {
+	path := write(t, `{`+common+`, "agent": "a"}`)
+	c, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.Policy, []byte(rulesForTest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := checkRules(c, "", &out, &errb); code != 0 || errb.Len() != 0 {
+		t.Fatalf("code %d: %s", code, errb.String())
+	}
+	for _, want := range []string{"2 rules of pg-shop (and 2 of other services, which this server skips)",
+		"rule 2: group devs -> write: 5 rows an action, 20 rows in 30m, 3 actions a minute, reads of up to 200 rows, undo of their actions",
+		"rule 3: everyone the server lets in -> read: reads of up to 50 rows", "a call no rule lets through is refused"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in:\n%s", want, out.String())
+		}
+	}
+	bad := filepath.Join(t.TempDir(), "new.json")
+	if err := os.WriteFile(bad, []byte(strings.Replace(rulesForTest, `"row_limit": 5, `, "", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := checkRules(c, bad, &out, &errb); code != 1 || !strings.Contains(errb.String(), "needs row_limit") || out.Len() != 0 {
+		t.Fatalf("code %d, out %q, err %q", code, out.String(), errb.String())
+	}
+}
+
+// Пример общего файла правил (configs/rules.example.json, п. 118): правила
+// чата, базы pg-shop и 1С в одном файле. Каждая служба читает свои: база —
+// Разработка меняет с откатом, остальные читают; 1С — Бухгалтерия меняет,
+// остальные читают меньше.
+func TestRulesExample(t *testing.T) {
+	raw, err := os.ReadFile("../../configs/rules.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		service, dept string
+		want          string
+	}{
+		{"pg-shop", "Разработка", "rule 3, write: 100 rows an action, 1000 rows in 1h, 10 actions a minute, reads of up to 200 rows, undo of their actions"},
+		{"pg-shop", "Бухгалтерия", "rule 4, read: reads of up to 200 rows"},
+		{"1c-buh", "Бухгалтерия", "rule 5, write: 20 rows an action, 200 rows in 1h, 10 actions a minute, reads of up to 200 rows"},
+		{"1c-buh", "", "rule 6, read: reads of up to 100 rows"},
+	} {
+		rs, err := policy.Parse(raw, c.service, policy.DB)
+		if err != nil {
+			t.Fatalf("%s: %v", c.service, err)
+		}
+		g := rs.Grant(policy.Person{Name: "x", Department: c.dept})
+		if got := fmt.Sprintf("rule %d, %s", g.Rule, policy.GrantText(g)); got != c.want {
+			t.Errorf("%s, %q: %s, want %s", c.service, c.dept, got, c.want)
+		}
+	}
+	// Пример сетевых настроек называет файл правил.
+	ex, err := os.ReadFile("../../configs/esmcp-network.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(ex, &m); err != nil || m["policy"] == nil || m["service"] != "pg-shop" || m["action_row_limit"] != nil {
+		t.Errorf("configs/esmcp-network.example.json: %v %v", err, m)
+	}
 }

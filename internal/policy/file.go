@@ -19,6 +19,8 @@ const Every = 10 * time.Second
 type Options struct {
 	// Service — чьи правила читаются: имя службы в access и в service правил.
 	Service string
+	// Kind — вид службы: какие слова у её правил; пусто — LLM (шлюз).
+	Kind Kind
 	// Check — проверка версии сверх общей, при загрузке и при каждой замене:
 	// у шлюза — что маршруты правил у него есть и что маршрут правила с
 	// private умеет уводить личное к локальной модели. Версия, её не
@@ -55,6 +57,9 @@ func Load(path string, opts Options) (*File, error) {
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.Kind == "" {
+		opts.Kind = LLM
 	}
 	f := &File{path: path, opts: opts}
 	r, err := f.load()
@@ -113,17 +118,16 @@ func (f *File) attrs(r *Rules) []any {
 		"other_services_rules", r.others, "own", string(own), "groups", string(groups)}
 }
 
-// ownRules — правила своей службы с номерами, для журнала.
+// ownRules — правила своей службы с номерами, для журнала: слова, как в
+// файле (заданные), без службы.
 func ownRules(r *Rules) []map[string]any {
 	out := make([]map[string]any, 0, len(r.own))
 	for _, x := range r.own {
-		m := map[string]any{"n": x.N, "who": x.Who, "route": x.Route}
-		if x.Limit != "" {
-			m["limit"] = x.Limit
-		}
-		if x.Private != "" {
-			m["private"] = x.Private
-		}
+		m := map[string]any{}
+		raw, _ := json.Marshal(x.Rule)
+		json.Unmarshal(raw, &m)
+		delete(m, "service")
+		m["n"] = x.N
 		out = append(out, m)
 	}
 	return out
@@ -139,7 +143,7 @@ func (f *File) load() (*Rules, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := Parse(raw, f.opts.Service)
+	r, err := Parse(raw, f.opts.Service, f.opts.Kind)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", f.path, err)
 	}

@@ -716,7 +716,7 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 		}
 	}
 	if rules != nil {
-		lines = append(lines, rulesText(rules.Rules(), rules.Path())...)
+		lines = append(lines, rules.Rules().Text(rules.Path())...)
 	}
 	lines = append(lines, chatText(cfg)...)
 	if cfg.ChatNote && !privateUsed(cfg) {

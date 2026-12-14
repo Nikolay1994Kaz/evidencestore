@@ -79,7 +79,10 @@ EOF
   touch mcp/receipts.jsonl undo/receipts.jsonl
 }
 
-# mcp_config ФАЙЛ ПОРТ ТАЙМАУТ [pooler]: настройки esmcp на этот адрес.
+# mcp_config ФАЙЛ ПОРТ ТАЙМАУТ [pooler]: настройки esmcp на этот адрес. Пределы
+# агента — в файле правил рядом (DECISIONS, п. 118): до 500 строк одним
+# действием; окна и частоты по сути нет — наибольшие значения, какие правила
+# позволяют (под нагрузкой агент делает несколько действий в секунду).
 mcp_config() {
   local pooler=
   [ -z "${4:-}" ] || pooler='"pooler": true,'
@@ -88,8 +91,11 @@ mcp_config() {
   "dsn": "host=127.0.0.1 port=$2 user=esmcp_bot dbname=shop password=$PGHA_PASSWORD",
   $pooler
   "agent": "support-bot", "receipts": "mcp/receipts.jsonl", "key": "mcp/esmcp.key", "head": "mcp-head/esmcp.head",
-  "pg_source": "pg-agent", "action_row_limit": 500, "statement_timeout": "$3", "lock_timeout": "2s"
+  "pg_source": "pg-agent", "service": "pg-shop", "policy": "rules.json", "statement_timeout": "$3", "lock_timeout": "2s"
 }
+EOF
+  cat >"$(dirname "$1")/rules.json" <<'EOF'
+{"rules": [{"service": "pg-shop", "who": "*", "access": "write", "row_limit": 500, "window_rows": 100000000, "window": "24h", "actions_per_minute": 1000}]}
 EOF
 }
 

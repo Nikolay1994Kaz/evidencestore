@@ -158,7 +158,11 @@ step "сервер агента esmcp: 1С по HTTP, свои квитанци�
 cat >"$WORK/mcp.json" <<EOF
 {"system": "1c", "agent": "support-bot", "receipts": "r/receipts.jsonl", "key": "k/esmcp.key", "gateway": "esmcp-1c",
  "1c": {"url": "$HS", "user": "esmcp", "source": "1c-journal"},
- "action_row_limit": 6, "window_rows": 60, "window": "10m", "actions_per_minute": 30}
+ "service": "1c-buh", "policy": "rules.json"}
+EOF
+# Пределы агента — в файле правил (DECISIONS, п. 118): тот же файл читает шлюз.
+cat >"$WORK/rules.json" <<'EOF'
+{"rules": [{"service": "1c-buh", "who": "*", "access": "write", "row_limit": 6, "window_rows": 60, "window": "10m", "actions_per_minute": 30}]}
 EOF
 "$ONEC" web >/dev/null
 for _ in $(seq 120); do # первая публикация базы поднимается несколько секунд

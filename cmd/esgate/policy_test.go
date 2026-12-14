@@ -9,12 +9,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/policy"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
 // policyRules — правила из примера справки: pilots — в облако 50 раз в сутки,
-// sales — 10, личное — к локальной модели; правило базы шлюз пропускает;
-// каждый — к своей модели.
+// sales — 10, личное — к локальной модели; каждый — к своей модели. Правила
+// базы pg-shop (п. 118) шлюз пропускает: sales в ней читают, pilots меняют.
 const policyRules = `{
   "groups": [
     {"name": "pilots", "people": ["nikolay"]},
@@ -22,9 +23,10 @@ const policyRules = `{
   ],
   "rules": [
     {"service": "llm", "who": "pilots", "route": "/cloud", "limit": "50/day", "private": "local"},
-    {"service": "pg-shop", "who": "sales", "tables": ["orders"], "mode": "read"},
+    {"service": "pg-shop", "who": "sales", "access": "read"},
     {"service": "llm", "who": "sales", "route": "/cloud", "limit": "10/day", "private": "local"},
-    {"service": "llm", "who": "*", "route": "/local"}
+    {"service": "llm", "who": "*", "route": "/local"},
+    {"service": "pg-shop", "who": "pilots", "access": "write", "row_limit": 10, "window_rows": 100, "window": "1h", "undo": true}
   ]
 }`
 
@@ -45,8 +47,8 @@ func policyBench(t *testing.T) (dir, path string) {
 	_, sumO := users.NewToken()
 	_, sumI := users.NewToken()
 	list := `{"users": [{"name": "webui", "token_sha256": "` + sumW + `", "access": ["llm"], "vouches": "X-OpenWebUI-User-Email", "from": ["10.0.0.5"]},` +
-		`{"name": "nikolay", "token_sha256": "` + sumN + `", "access": ["llm"], "email": "nikolay@office.kz", "department": "Разработка"},` +
-		`{"name": "tkp", "token_sha256": "` + sumT + `", "access": ["llm"], "email": "tkp@office.kz", "department": "Продажи"},` +
+		`{"name": "nikolay", "token_sha256": "` + sumN + `", "access": ["llm", "pg-shop"], "email": "nikolay@office.kz", "department": "Разработка"},` +
+		`{"name": "tkp", "token_sha256": "` + sumT + `", "access": ["llm", "pg-shop"], "email": "tkp@office.kz", "department": "Продажи"},` +
 		`{"name": "ivan", "token_sha256": "` + sumI + `", "access": ["llm"], "department": "Склад"},` +
 		`{"name": "base", "token_sha256": "` + sumB + `", "access": ["pg-shop"]},` +
 		`{"name": "old", "token_sha256": "` + sumO + `", "access": ["llm"], "expires": "2020-01-01"}]}`
@@ -67,13 +69,14 @@ func policyRun(args ...string) (code int, stdout, stderr string) {
 
 // ⭐ -check и esgate policy show печатают правила, которые шлюз читает:
 // версию файла (SHA-256 — sha256sum его узнает), группы и каждое правило
-// шлюза с номером по месту в файле; правило другой службы — только счётом.
+// шлюза с номером по месту в файле; правила другой службы -check — только
+// счётом, а show — и их, как их прочтёт сервер базы (п. 118).
 func TestPolicyShow(t *testing.T) {
 	dir, path := policyBench(t)
 	sum := sha256.Sum256([]byte(policyRules))
 	rulesPath := filepath.Join(dir, "rules.json")
 	want := []string{
-		"rules " + rulesPath + ", version " + hex.EncodeToString(sum[:]) + ": 3 rules of llm (and 1 of other services, which the gateway skips)",
+		"rules " + rulesPath + ", version " + hex.EncodeToString(sum[:]) + ": 3 rules of llm (and 2 of other services, which the gateway skips)",
 		"group pilots: people nikolay",
 		"group sales: departments Продажи",
 		"rule 1: group pilots -> /cloud, 50 requests a day each, private -> the local model",
@@ -95,9 +98,25 @@ func TestPolicyShow(t *testing.T) {
 	if got := strings.Join(lines[len(lines)-len(want):], "\n"); got != strings.Join(want, "\n") {
 		t.Errorf("-check:\n%s\nwant:\n%s", got, strings.Join(want, "\n"))
 	}
+	db := []string{
+		"rules of pg-shop (a database server, esmcp):",
+		"rule 2: group sales -> read: reads of up to 200 rows",
+		"rule 5: group pilots -> write: 10 rows an action, 100 rows in 1h, 10 actions a minute, reads of up to 200 rows, undo of their actions",
+		"a call no rule lets through is refused",
+	}
 	code, out, errs := policyRun("show", "-config", path)
-	if code != 0 || out != strings.Join(want, "\n")+"\n" || errs != "" {
+	if code != 0 || out != strings.Join(append(want, db...), "\n")+"\n" || errs != "" {
 		t.Errorf("show: %d\n%s\n%s", code, out, errs)
+	}
+	// Ошибка в правилах базы шлюз не останавливает (их он пропускает), а
+	// show говорит о ней и кончается кодом 1: сервер базы такую версию не
+	// возьмёт.
+	broken := filepath.Join(dir, "rules-broken.json")
+	os.WriteFile(broken, []byte(strings.Replace(policyRules, `"row_limit": 10, `, ``, 1)), 0o600)
+	code, out, errs = policyRun("show", "-config", path, "-file", broken)
+	if code != 1 || !strings.Contains(out, "rule 4: everyone the gateway lets in -> /local") || strings.Contains(out, "rules of pg-shop") ||
+		!strings.Contains(errs, "error: the rules of pg-shop (its server keeps the version it read before): ") || !strings.Contains(errs, "needs row_limit") {
+		t.Errorf("show with a broken rule of the database: %d\n%s\n%s", code, out, errs)
 	}
 
 	// -file: новая версия проверяется теми же маршрутами до того, как
@@ -133,16 +152,23 @@ func TestPolicyCan(t *testing.T) {
 	}{
 		{"nikolay", 0, "nikolay (department Разработка), rules version %s:\n" +
 			"  /cloud: rule 1, 50 requests a day, what is found private goes to the local model\n" +
-			"  /local: rule 4, the model on the office's own server\n"},
+			"  /local: rule 4, the model on the office's own server\n" +
+			"  pg-shop: rule 5, write: 10 rows an action, 100 rows in 1h, 10 actions a minute, reads of up to 200 rows, undo of their actions\n"},
 		{"TKP@office.kz", 0, "tkp (department Продажи), rules version %s:\n" +
 			"  /cloud: rule 3, 10 requests a day, what is found private goes to the local model\n" +
-			"  /local: rule 4, the model on the office's own server\n"},
+			"  /local: rule 4, the model on the office's own server\n" +
+			"  pg-shop: rule 2, read: reads of up to 200 rows\n"},
 		{"ivan", 0, "ivan (department Склад), rules version %s:\n" +
 			"  /cloud: refused: no rule lets ivan use it\n" +
-			"  /local: rule 4, the model on the office's own server\n"},
+			"  /local: rule 4, the model on the office's own server\n" +
+			"  pg-shop: refused before the rules: pg-shop is not in the access of ivan on the users list\n"},
 		{"webui", 1, "webui is a service that names people (X-OpenWebUI-User-Email): the rules apply to the people it names, not to it\n"},
 		{"stranger", 1, "stranger is not on the users list %u: the gateway refuses them before the rules\n"},
-		{"base", 1, "base may not use llm (access on the users list): the gateway refuses them before the rules\n"},
+		// Шлюз base не пускает, а база пускает — но ни одно правило базы не
+		// для него.
+		{"base", 1, "base (no department), rules version %s:\n" +
+			"  llm: refused before the rules: llm is not in the access of base on the users list\n" +
+			"  pg-shop: refused: no rule lets base use it\n"},
 		{"old", 1, "old: the term of their token ended at 2020-01-02 00:00: the gateway refuses them before the rules\n"}, // срок 2020-01-01 — до конца того дня
 	} {
 		code, out, errs := policyRun("can", "-config", path, "-name", c.name)
@@ -220,5 +246,31 @@ func TestGateConfigCarriesRules(t *testing.T) {
 	}
 	if r, err := loadRules(cfg, "", nil); r != nil || err != nil {
 		t.Errorf("no rules file: %v %v", r, err)
+	}
+}
+
+// Правила других служб берутся из той же версии файла, что и правила шлюза:
+// файл сменился между двумя чтениями — ошибка «запустите ещё раз», а не
+// правила двух разных версий под одним отпечатком (п. 118).
+func TestPolicyOtherServicesOfOneVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.json")
+	v1 := `{"rules": [{"service": "llm", "who": "*", "route": "*"}, {"service": "pg-shop", "who": "*", "access": "read"}]}`
+	if err := os.WriteFile(path, []byte(v1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := policy.Parse([]byte(v1), "llm", policy.LLM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	others, err := otherServices(rs, path)
+	if err != nil || len(others) != 1 || others[0].service != "pg-shop" || others[0].err != nil || others[0].rules.Kind() != policy.DB {
+		t.Fatalf("the rules of pg-shop: %+v, %v", others, err)
+	}
+	v2 := strings.Replace(v1, `"access": "read"`, `"access": "read", "max_rows": 10`, 1)
+	if err := os.WriteFile(path, []byte(v2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if others, err := otherServices(rs, path); err == nil || !strings.Contains(err.Error(), "changed while it was read") {
+		t.Fatalf("a file changed after the gateway's rules were read: %+v, %v", others, err)
 	}
 }

@@ -114,7 +114,7 @@
   {
    "name": "M7 отказ за частоту и по роли — в счёте окна (P-522)",
    "file": "internal/mcpcore/state.go",
-   "old": "if action && a.Cause != CauseRate && a.Cause != CauseRole {",
+   "old": "if action && a.Cause != CauseRate && a.Cause != CauseRole && !ByRules(a.Cause) {",
    "new": "if action {"
   },
   {

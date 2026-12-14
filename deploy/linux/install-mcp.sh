@@ -9,14 +9,14 @@ usage() {
 	cat <<'EOF'
 Installs an MCP server of evidencestore (esmcp) on the office server in one
 run: the gateway between the employees' agents and one PostgreSQL database or
-one 1C base, with limits, receipts and undo, as a systemd service under its
-own user. It also puts the server on the tab of the manager's page that shows
-what agents did in the databases.
+one 1C base, with rules, limits, receipts and undo, as a systemd service under
+its own user. It also puts the server on the tab of the manager's page that
+shows what agents did in the databases.
 
 Run it as root on the machine where install-server.sh has run, in the folder
 with esmcp from a release (esmcp or esmcp-linux-amd64).
 
-  ./install-mcp.sh --name pg-shop --settings pg-shop.json --title "Warehouse (PostgreSQL)"
+  ./install-mcp.sh --name pg-shop --settings pg-shop.json --title "Warehouse (PostgreSQL)" --writers ivanov,petrova
   ./install-mcp.sh --name 1c-trade --settings 1c-trade.json --port 8445 --title "1C Trade"
   ./install-mcp.sh --name pg-shop --remove
 
@@ -26,11 +26,19 @@ with esmcp from a release (esmcp or esmcp-linux-amd64).
         digits, '-' and '_', up to 26.
   --settings FILE
         a file with what only the office knows (JSON, UTF-8): the database
-        ("dsn") or 1C ("system": "1c" and the section "1c"), and the limits:
-          {"dsn": "host=127.0.0.1 user=esmcp_bot password=... dbname=shop sslmode=disable",
-           "action_row_limit": 500, "actions_per_minute": 30}
+        ("dsn") or 1C ("system": "1c" and the section "1c"):
+          {"dsn": "host=127.0.0.1 user=esmcp_bot password=... dbname=shop sslmode=disable"}
         The script adds the rest: listen, the server's certificate and users
-        file (those of install-server.sh), "service" (NAME), receipts, key.
+        file (those of install-server.sh), "service" (NAME), "policy" (the
+        rules file), receipts, key.
+  --writers NAMES
+        who may change data through this server: their names on the users
+        file, separated by commas. When the rules file has no rule of NAME
+        yet, the script adds two: these people may change data, 100 rows an
+        action, 1000 rows an hour, 10 actions a minute (the group
+        NAME-writers); everyone the server lets in may read, 200 rows a read.
+        Without --writers everyone only reads. Rules of NAME already in the
+        file are kept: change them there.
   --port N
         the port employees' agents connect to, https://<server>:N/mcp; 8444
         by default, each server its own.
@@ -46,11 +54,19 @@ with esmcp from a release (esmcp or esmcp-linux-amd64).
 
 Employees come in with the personal tokens they have for the gateway: give a
 person the server's name in their access (esgate users add ... -access
-llm,NAME). Run again without --settings, the script updates the program and
-keeps the settings; with --settings it writes them anew from the file (--port
-and --loopback are read then). Delete the --settings file once the server
-runs: it holds the password, and the script keeps its own copy. The log goes
-to the journal (journalctl -u esmcp-NAME). The firewall is not touched.
+llm,NAME). What each of them may do there is in the rules file of the gateway
+(/etc/evidencestore/rules.json, or the one the gateway's settings name): who
+reads, who changes and with what limits. The server takes a change of the file
+within 10 seconds, without a restart; check a new version first with
+esmcp -config /etc/evidencestore/esmcp/NAME/mcp.json -check -rules NEW-FILE.
+Run again without --settings, the script updates the program and keeps the
+settings; with --settings it writes them anew from the file (--port and
+--loopback are read then). The limits an earlier version kept in the settings
+(action_row_limit, window_rows, window, actions_per_minute, max_rows) go to
+the rules the script adds, or are dropped when the rules are there. Delete the
+--settings file once the server runs: it holds the password, and the script
+keeps its own copy. The log goes to the journal (journalctl -u esmcp-NAME).
+The firewall is not touched.
 EOF
 }
 
@@ -60,7 +76,7 @@ die() {
 	exit 1
 }
 
-name="" settings="" port="" title="" loopback=0 remove=0
+name="" settings="" port="" title="" writers="" loopback=0 remove=0
 bin=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 need() { [ $# -ge 2 ] || die "$1 needs a value"; }
 while [ $# -gt 0 ]; do
@@ -69,6 +85,7 @@ while [ $# -gt 0 ]; do
 	--settings) need "$@"; settings=$2; shift 2 ;;
 	--port) need "$@"; port=$2; shift 2 ;;
 	--title) need "$@"; title=$2; shift 2 ;;
+	--writers) need "$@"; writers=$2; shift 2 ;;
 	--bin) need "$@"; bin=$2; shift 2 ;;
 	--loopback) loopback=1; shift ;;
 	--remove) remove=1; shift ;;
@@ -97,6 +114,8 @@ data=$var/esmcp/$name
 key=$data/keys/esmcp.key
 receipts=$data/receipts/receipts.jsonl
 view_conf=$etc/esview/view.json
+gate_conf=$etc/esgate/gate.json
+default_rules=$etc/rules.json
 
 if [ "$remove" -eq 1 ]; then
 	if [ -e "$units/$service.service" ]; then
@@ -129,6 +148,10 @@ if [ -n "$port" ]; then
 	case $port in *[!0-9]*) die "--port is a number: $port" ;; esac
 	[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "--port is 1 to 65535: $port"
 fi
+writers=$(printf '%s' "$writers" | tr -d ' ')
+if [ -n "$writers" ] && ! printf '%s' "$writers" | grep -Eq '^[A-Za-z0-9._@-]+(,[A-Za-z0-9._@-]+)*$'; then
+	die "--writers: names on the users file separated by commas, such as ivanov,petrova (letters, digits and . _ @ -)"
+fi
 
 case $(uname -m) in
 x86_64) arch=amd64 ;;
@@ -157,7 +180,7 @@ as_user() {
 py=$(mktemp)
 trap 'rm -f "$py"' EXIT
 cat >"$py" <<'PY'
-import json, re, sys
+import json, os, re, sys
 
 def load(path):
     with open(path, "rb") as f:
@@ -178,7 +201,25 @@ def save(path, value):
     with open(path, "w", encoding="utf-8") as f:
         f.write(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
 
-OURS = ["listen", "tls_cert", "tls_key", "users_file", "service", "receipts", "key", "log"]
+OURS = ["listen", "tls_cert", "tls_key", "users_file", "service", "policy", "receipts", "key", "log"]
+# Пределы, которые прежние версии держали в настройках сервера: теперь они
+# в правилах (п. 118).
+MOVED = ["action_row_limit", "window_rows", "window", "actions_per_minute", "max_rows"]
+
+def moved(m, oldfile):
+    # Прежние пределы уходят из настроек; что с ними — решает шаг правил.
+    old = {k: m.pop(k) for k in MOVED if k in m}
+    with open(oldfile, "w", encoding="utf-8") as f:
+        json.dump(old, f)
+
+def loaded(path):
+    # Файл правил, только что созданный пустым, — пустые правила.
+    if os.path.getsize(path) == 0:
+        return {}
+    v = load(path)
+    if not isinstance(v, dict):
+        sys.exit('%s: a JSON object is expected, such as {"rules": [...]}' % path)
+    return v
 
 def mine(entry, files):
     return any(r in files for r in entry.get("receipts") or [])
@@ -192,7 +233,7 @@ if cmd == "port":
     except SystemExit:
         print("")
 elif cmd == "mcp":
-    src, dst, listen, cert, tlskey, users, service, receipts, key = sys.argv[2:11]
+    src, dst, listen, cert, tlskey, users, service, receipts, key, rules, oldfile = sys.argv[2:13]
     m = load(src)
     if not isinstance(m, dict):
         sys.exit('%s: a JSON object is expected, such as {"dsn": "..."}' % src)
@@ -201,11 +242,77 @@ elif cmd == "mcp":
         print("== from %s, the script sets itself: %s" % (src, ", ".join(replaced)))
     for k in OURS:
         m.pop(k, None)
+    moved(m, oldfile)
     m["listen"] = listen
     if cert:
         m["tls_cert"], m["tls_key"] = cert, tlskey
-    m.update({"users_file": users, "service": service, "receipts": receipts, "key": key})
+    m.update({"users_file": users, "service": service, "policy": rules, "receipts": receipts, "key": key})
     save(dst, m)
+elif cmd == "upgrade":
+    # Прежние настройки (запуск без --settings): файл правил и имя службы,
+    # если их нет; пределы — в правила.
+    conf, rules, service, oldfile = sys.argv[2:6]
+    m = load(conf)
+    before = json.dumps(m, sort_keys=True)
+    moved(m, oldfile)
+    m.setdefault("policy", rules)
+    m.setdefault("service", service)
+    if json.dumps(m, sort_keys=True) != before:
+        save(conf, m)
+elif cmd == "rulespath":
+    # Файл правил сервера: прежний его настроек (запуск без --settings), а
+    # нет — тот, что у шлюза, а нет и его — общий по умолчанию.
+    # Путь в настройках — от их каталога, как его читают esmcp и esgate.
+    conf, gate, default, keep = sys.argv[2:6]
+    path = ""
+    for f in ([conf] if keep == "1" else []) + [gate]:
+        if not path and os.path.exists(f):
+            p = load(f).get("policy") or ""
+            path = os.path.join(os.path.dirname(f), p) if p else ""
+    print(os.path.normpath(path or default))
+elif cmd == "rules":
+    # Правила службы, когда их в файле нет: --writers меняют (группа
+    # NAME-writers), остальные читают; правила других служб — как были.
+    # exit 3 — правила службы уже есть.
+    path, service, writers, oldfile = sys.argv[2:6]
+    v = loaded(path)
+    rules = v.get("rules") or []
+    old = load(oldfile) if os.path.getsize(oldfile) else {}
+    said = ", ".join("%s %s" % (k, json.dumps(x)) for k, x in old.items())
+    if any(isinstance(r, dict) and r.get("service") == service for r in rules):
+        if old:
+            print("== the limits of the server's earlier settings (%s) are dropped: its rules in %s are there already" % (said, path))
+        sys.exit(3)
+    if old:
+        where = "the rules of %s" % service if writers.strip() else "the rule to read (without --writers nobody changes data)"
+        print("== the limits of the server's earlier settings (%s) go to %s" % (said, where))
+    groups = v.get("groups") or []
+    names = list(dict.fromkeys(w.strip() for w in writers.split(",") if w.strip()))
+    add = []
+    if names:
+        name = service + "-writers"
+        same = [g for g in groups if isinstance(g, dict) and g.get("name") == name]
+        if same:
+            same[0]["people"] = list(dict.fromkeys((same[0].get("people") or []) + names))
+        else:
+            groups.append({"name": name, "people": names})
+        w = {"service": service, "who": name, "access": "write",
+             "row_limit": old.get("action_row_limit") or 100,
+             "window_rows": old.get("window_rows") or 1000,
+             # Прежнее окно по умолчанию — 10 минут.
+             "window": old.get("window") or ("10m" if old.get("window_rows") else "1h"),
+             "actions_per_minute": old.get("actions_per_minute") or 10}
+        if old.get("max_rows"):
+            w["max_rows"] = old["max_rows"]
+        add.append(w)
+    r = {"service": service, "who": "*", "access": "read"}
+    if old.get("max_rows"):
+        r["max_rows"] = old["max_rows"]
+    add.append(r)
+    if groups or "groups" in v:
+        v["groups"] = groups
+    v["rules"] = rules + add
+    save(path, v)
 elif cmd == "object":
     if not isinstance(load(sys.argv[2]), dict):
         sys.exit('%s: a JSON object is expected, such as {"dsn": "..."}' % sys.argv[2])
@@ -245,6 +352,11 @@ tab=""
 if [ -f "$view_conf" ]; then
 	tab=$(python3 "$py" tab "$view_conf" "$title" "$name" "$receipts*" "$receipts") || exit 1
 fi
+# Файл правил (п. 118): тот же, что у шлюза.
+keep=1
+[ -z "$settings" ] || keep=0
+rules=$(python3 "$py" rulespath "$conf" "$gate_conf" "$default_rules" "$keep") || exit 1
+case $rules in /*) ;; *) die "the rules file $rules: an absolute path is expected (policy of $gate_conf or $conf)" ;; esac
 
 # Программа у всех серверов этой установки одна: когда она меняется,
 # останавливаются все и все потом запускаются.
@@ -285,16 +397,48 @@ if [ ! -e "$key" ]; then
 	say "the server's key $key"
 fi
 
+old=$(mktemp)
 if [ -n "$settings" ]; then
 	# В настройках пароль роли или пользователя 1С: читают служба и root.
 	[ -e "$conf" ] || install -o root -g "$service" -m 0640 /dev/null "$conf"
 	if [ "$loopback" -eq 1 ]; then
-		python3 "$py" mcp "$settings" "$conf" "127.0.0.1:$port" "" "" "$users" "$name" "$receipts" "$key"
+		python3 "$py" mcp "$settings" "$conf" "127.0.0.1:$port" "" "" "$users" "$name" "$receipts" "$key" "$rules" "$old"
 	else
-		python3 "$py" mcp "$settings" "$conf" "0.0.0.0:$port" "$etc/tls/tls.crt" "$etc/tls/tls.key" "$users" "$name" "$receipts" "$key"
+		python3 "$py" mcp "$settings" "$conf" "0.0.0.0:$port" "$etc/tls/tls.crt" "$etc/tls/tls.key" "$users" "$name" "$receipts" "$key" "$rules" "$old"
 	fi
 	say "the server's settings $conf"
+else
+	python3 "$py" upgrade "$conf" "$rules" "$name" "$old"
 fi
+
+# Правила службы: файл — общий с шлюзом, его читают все службы установки
+# (группа evidencestore). Нет в нём правил этого сервера — дописываются:
+# --writers меняют, остальные читают; чужие правила остаются. Версия, которую
+# сервер не примет, возвращается к прежней.
+if [ ! -e "$rules" ]; then
+	install -o root -g evidencestore -m 0640 /dev/null "$rules"
+	say "the rules file $rules"
+elif [ "$rules" = "$default_rules" ]; then
+	chown root:evidencestore "$rules"
+	chmod 0640 "$rules"
+fi
+rules_before=$(mktemp)
+cp -p "$rules" "$rules_before"
+rc=0
+python3 "$py" rules "$rules" "$name" "$writers" "$old" || rc=$?
+case $rc in
+0) say "the rules of $name in $rules: everyone the server lets in reads${writers:+; $writers change data (the group $name-writers)}" ;;
+3) say "the rules of $name in $rules are kept${writers:+ (--writers adds nothing to them)}: change them there" ;;
+*) rm -f "$old" "$rules_before"; exit 1 ;;
+esac
+rm -f "$old"
+if ! check=$(as_user "$service" "$programs/esmcp" -config "$conf" -check 2>&1); then
+	cat "$rules_before" >"$rules"
+	rm -f "$rules_before"
+	printf '%s\n' "$check" | sed 's/^/   /' >&2
+	die "the server does not take the rules in $rules (above): the file is as it was. The service $service is installed and not started"
+fi
+rm -f "$rules_before"
 
 # Открытый ключ сервера; заодно сервер читает настройки и говорит, что в них
 # не так, до запуска службы.
@@ -409,6 +553,8 @@ cat <<EOF
 
 MCP server:       $address   log: journalctl -u $service
 An employee:      esgate users add -file $users -name ivanov -access llm,$name -department Sales
+The rules:        $rules (esmcp -config $conf -check prints those of this server):
+$(printf '%s\n' "$check" | sed 's/^/                  /')
 Claude Code:      claude mcp add --transport http $name $address --header "Authorization: Bearer <their token>"
 Codex:            [mcp_servers.$name] in config.toml: url = "$address", bearer_token_env_var = "ES_TOKEN"
 The server's key: $pub

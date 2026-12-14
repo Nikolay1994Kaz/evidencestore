@@ -201,7 +201,7 @@
   {
    "name": "M34 предел строк query не применяется",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "if limit <= 0 || limit > s.cfg.MaxRows {",
+   "old": "if limit <= 0 || limit > s.lim().MaxRows {",
    "new": "if limit <= 0 {"
   },
   {

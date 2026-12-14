@@ -12,10 +12,7 @@
   "key": "/etc/esmcp/esmcp.key",
   "head": "/var/lib/esmcp/head/esmcp.head",
   "pg_source": "pg-agent",
-  "action_row_limit": 500,
-  "window_rows": 5000,
-  "window": "10m",
-  "actions_per_minute": 30,
+  "policy": "/etc/evidencestore/rules.json",
   "statement_timeout": "1m",
   "lock_timeout": "10s"
 }

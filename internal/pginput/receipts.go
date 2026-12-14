@@ -1384,6 +1384,12 @@ func (r *receipts) outcome(act pgtap.Intent, outcome, cause string, rows, limit,
 		detail = fmt.Sprintf("the MCP server cancelled an action that ran longer than %s: it was rolled back, nothing changed", timeout)
 	case outcome != "refused":
 		return false, nil
+	case cause == "no-rule" || cause == "read-only" || cause == "no-undo":
+		// Отказ по правилам (mcpcore.ByRules, п. 118): ни одно правило не
+		// пускает, правило — только читать, правило без отката. Так решил
+		// тот, кто пишет правила, — не событие для людей, как и отказ шлюза к
+		// моделям: он в квитанциях и на странице руководителя.
+		return false, nil
 	case cause == "row-limit":
 		detail = fmt.Sprintf("the MCP server stopped an action that would change %d rows (the limit for one action is %d): it was rolled back, nothing changed", rows, limit)
 	case cause == "window-rows":

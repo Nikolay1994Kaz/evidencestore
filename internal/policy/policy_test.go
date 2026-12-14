@@ -26,7 +26,7 @@ const example = `{
 // файле среди правил всех служб; не подошло ни одно — нельзя. Группа по
 // отделу не берёт человека без отдела.
 func TestDecide(t *testing.T) {
-	r, err := Parse([]byte(example), "llm")
+	r, err := Parse([]byte(example), "llm", LLM)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestDecide(t *testing.T) {
 		t.Errorf("version %s", r.Version())
 	}
 	// Правило «*» на любом маршруте.
-	every, err := Parse([]byte(`{"rules": [{"service": "llm", "who": "*", "route": "*", "limit": "3/day"}]}`), "llm")
+	every, err := Parse([]byte(`{"rules": [{"service": "llm", "who": "*", "route": "*", "limit": "3/day"}]}`), "llm", LLM)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestDecideByServiceGroups(t *testing.T) {
 	    {"service": "llm", "who": "staff", "route": "/cloud", "limit": "50/day", "private": "local"},
 	    {"service": "llm", "who": "sales", "route": "/cloud", "limit": "10/day"},
 	    {"service": "llm", "who": "*", "route": "/local"}
-	  ]}`), "llm")
+	  ]}`), "llm", LLM)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,16 +167,16 @@ func TestParseErrors(t *testing.T) {
 		{`{"groups": [{"name": "a", "service_groups": []}], "rules": []}`, "the group a has nobody: name people, departments or groups of the service"},
 		{"{\"rules\": [{\"service\": \"llm\", \"who\": \"*\", \"route\": \"/a\xff\"}]}", "UTF-8"},
 	} {
-		_, err := Parse([]byte(c.file), "llm")
+		_, err := Parse([]byte(c.file), "llm", LLM)
 		if err == nil || !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s\n  err %v\n  want %q", c.file, err, c.err)
 		}
 	}
-	if _, err := Parse([]byte(`{"rules": []}`), "bad name"); err == nil {
+	if _, err := Parse([]byte(`{"rules": []}`), "bad name", LLM); err == nil {
 		t.Error("a bad service name is taken")
 	}
 	big := `{"rules": [{"service": "llm", "who": "*", "route": "/a"}], "groups": [` + strings.Repeat(`{"name": "g", "people": ["x"]},`, MaxFile/30) + `]}`
-	if _, err := Parse([]byte(big), "llm"); err == nil || !strings.Contains(err.Error(), "larger than") {
+	if _, err := Parse([]byte(big), "llm", LLM); err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Errorf("a file over MaxFile: %v", err)
 	}
 }
@@ -186,7 +186,7 @@ func TestParseErrors(t *testing.T) {
 func TestParseNamesEveryError(t *testing.T) {
 	_, err := Parse([]byte(`{"groups": [{"name": "a"}], "rules": [
 	  {"service": "llm", "who": "*", "route": "cloud"},
-	  {"service": "llm", "who": "*", "route": "/a", "limit": "5"}]}`), "llm")
+	  {"service": "llm", "who": "*", "route": "/a", "limit": "5"}]}`), "llm", LLM)
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -205,11 +205,11 @@ func TestOtherServices(t *testing.T) {
 	file := `{"groups": [{"name": "sales", "departments": ["Продажи"]}], "rules": [
 	  {"service": "pg-shop", "who": "sales", "tables": ["orders"], "mode": "read", "anything": {"deep": [1, 2]}},
 	  {"service": "view", "who": "*", "sees": "own-department"}]}`
-	if _, err := Parse([]byte(file), "llm"); err == nil || !strings.Contains(err.Error(), "no rules for the service llm") {
+	if _, err := Parse([]byte(file), "llm", LLM); err == nil || !strings.Contains(err.Error(), "no rules for the service llm") {
 		t.Fatalf("no own rules: %v", err)
 	}
 	withOwn := strings.Replace(file, `"rules": [`, `"rules": [{"service": "llm", "who": "sales", "route": "/cloud"},`, 1)
-	r, err := Parse([]byte(withOwn), "llm")
+	r, err := Parse([]byte(withOwn), "llm", LLM)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestOtherServices(t *testing.T) {
 // есть: по нему файл той версии узнаётся sha256sum.
 func TestBOM(t *testing.T) {
 	raw := "\ufeff" + `{"rules": [{"service": "llm", "who": "*", "route": "/local"}]}`
-	r, err := Parse([]byte(raw), "llm")
+	r, err := Parse([]byte(raw), "llm", LLM)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,6 +35,16 @@
 // DECISIONS, п. 73): вместо dsn — раздел "1c" с адресом HTTP-сервиса
 // расширения «Улики» и пользователем 1С сервера. Квитанции, пределы, токены и
 // сетевой режим — те же.
+//
+// Кто что может (п. 118) — в файле правил (policy; тот же, что у шлюза к
+// моделям, internal/policy): правила службы service говорят, кому только
+// читать, кому и менять, с какими пределами и можно ли откатывать. Решает
+// первое подошедшее правило по человеку — его имени и отделу из списка
+// сотрудников; агент из agents и агент stdio — по имени. Не подошло ни
+// одно — нельзя ничего. Правило спрашивается на каждый вызов: правка файла
+// действует со следующего вызова, без перезапуска.
+//
+//	esmcp -config mcp.json -check [-rules new-rules.json]   # проверить настройки и правила до замены
 package main
 
 import (
@@ -71,6 +81,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpserver"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/policy"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
@@ -116,7 +127,8 @@ type Config struct {
 	// же, что у шлюза к моделям. Имя агента — имя человека. Файл
 	// перечитывается без перезапуска. Имена и токены не те же, что в Agents.
 	UsersFile string `json:"users_file"`
-	// Service — имя этого сервера в access списка сотрудников: "pg-shop".
+	// Service — имя этого сервера в правилах (policy) и в access списка
+	// сотрудников: "pg-shop".
 	Service string `json:"service"`
 	// AllowedOrigins — значения заголовка Origin, с которыми запрос
 	// принимается (клиент в браузере). Пусто — запрос с Origin отвергается.
@@ -146,19 +158,18 @@ type Config struct {
 	// ({"source": pg_source, "subject": xid}). По умолчанию "postgres"; то же
 	// имя — в receipts.source у сборщика.
 	PGSource string `json:"pg_source"`
-	// MaxRows — сколько строк отдавать агенту на один запрос чтения; 0 — 200.
-	MaxRows int `json:"max_rows"`
-	// ActionRowLimit — предохранитель: сколько строк может изменить одно
-	// действие execute. Больше — действие откатывается до фиксации, агент
-	// получает отказ, сборщик поднимает тревогу refused. 0 — без предела.
-	ActionRowLimit int `json:"action_row_limit"`
-	// ActionsPerMinute — сколько действий execute агент может сделать за
-	// минуту; WindowRows — сколько строк изменить за Window (по умолчанию
-	// 10m). Счёт — по журналу квитанций, общий для всех сеансов агента. 0 —
-	// без предела.
-	ActionsPerMinute int             `json:"actions_per_minute"`
-	WindowRows       int             `json:"window_rows"`
-	Window           config.Duration `json:"window"`
+	// Policy — файл правил (internal/policy, DECISIONS, п. 118), тот же, что
+	// у шлюза: правила службы Service говорят, кому читать, кому менять и с
+	// какими пределами. Обязателен: без правил сервер не работает.
+	Policy string `json:"policy"`
+	// Прежние пределы (max_rows, action_row_limit, actions_per_minute,
+	// window_rows, window) — теперь в правилах; в настройках — отказ запуска
+	// с подсказкой, куда их перенести.
+	MaxRows          json.RawMessage `json:"max_rows"`
+	ActionRowLimit   json.RawMessage `json:"action_row_limit"`
+	ActionsPerMinute json.RawMessage `json:"actions_per_minute"`
+	WindowRows       json.RawMessage `json:"window_rows"`
+	Window           json.RawMessage `json:"window"`
 	// StatementTimeout — сколько может идти SQL агента: дольше — запрос
 	// отменяется на сервере базы, действие откатывается. По умолчанию 1m.
 	// LockTimeout — сколько оператор агента ждёт чужую блокировку; по
@@ -214,6 +225,22 @@ type AgentToken struct {
 	TokenSHA256 string `json:"token_sha256"`
 }
 
+// moved — прежние поля пределов, которые есть в настройках: теперь они в
+// правилах (п. 118).
+func (c *Config) moved() []string {
+	var out []string
+	for _, f := range []struct {
+		name string
+		v    json.RawMessage
+	}{{"max_rows", c.MaxRows}, {"action_row_limit", c.ActionRowLimit}, {"actions_per_minute", c.ActionsPerMinute},
+		{"window_rows", c.WindowRows}, {"window", c.Window}} {
+		if f.v != nil {
+			out = append(out, f.name)
+		}
+	}
+	return out
+}
+
 // replyMargin — на столько предел ожидания ответа базы на свои запросы
 // сервера по умолчанию длиннее statement_timeout: база обрывает их сама через
 // statement_timeout + 5 с, и предел сервера срабатывает, только когда она
@@ -254,17 +281,31 @@ func loadConfig(path string) (*Config, error) {
 	default:
 		errs = append(errs, fmt.Errorf(`system %q: "postgres" or "1c"`, c.System))
 	}
-	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile, &c.Log} {
+	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile, &c.Log, &c.Policy} {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(dir, *p)
 		}
 	}
+	if !users.ValidService(c.Service) {
+		errs = append(errs, fmt.Errorf("service %q: the name of this server in the rules file (and in the access lists of users_file), 1 to 64 letters, digits and . _ - (such as pg-shop)", c.Service))
+	}
+	if c.Policy == "" {
+		errs = append(errs, errors.New("policy: name the rules file (the gateway's, such as /etc/evidencestore/rules.json): its rules of this server say who may read, who may change and with what limits"))
+	}
+	if moved := c.moved(); len(moved) > 0 {
+		svc := c.Service
+		if svc == "" {
+			svc = "pg-shop"
+		}
+		errs = append(errs, fmt.Errorf(`%s: the limits are in the rules file now (policy): move them to the rules of the service %s, such as {"service": %q, "who": "devs", "access": "write", "row_limit": 100, "window_rows": 1000, "window": "1h", "actions_per_minute": 10} for a group devs of the file and {"service": %q, "who": "*", "access": "read", "max_rows": 200} for everyone else (action_row_limit is row_limit there), and take them out of %s`,
+			strings.Join(moved, ", "), svc, svc, svc, path))
+	}
 	if c.Listen == "" {
 		if c.Agent == "" {
-			errs = append(errs, errors.New("agent: name the agent (it goes into every receipt)"))
+			errs = append(errs, errors.New("agent: name the agent (it goes into every receipt, and the rules know it by this name)"))
 		}
-		if c.TLSCert != "" || c.TLSKey != "" || len(c.Agents) > 0 || c.UsersFile != "" || c.Service != "" || len(c.AllowedOrigins) > 0 || c.IdleClose != nil {
-			errs = append(errs, errors.New("tls_cert, tls_key, agents, users_file, service, allowed_origins and idle_close are for the network mode: set listen, or leave them out"))
+		if c.TLSCert != "" || c.TLSKey != "" || len(c.Agents) > 0 || c.UsersFile != "" || len(c.AllowedOrigins) > 0 || c.IdleClose != nil {
+			errs = append(errs, errors.New("tls_cert, tls_key, agents, users_file, allowed_origins and idle_close are for the network mode: set listen, or leave them out"))
 		}
 	} else {
 		errs = append(errs, c.network()...)
@@ -293,18 +334,6 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if c.PGSource == "" && c.System != "1c" {
 		c.PGSource = "postgres"
-	}
-	if c.MaxRows < 0 {
-		errs = append(errs, errors.New("max_rows is negative"))
-	}
-	if c.ActionRowLimit < 0 || c.ActionsPerMinute < 0 || c.WindowRows < 0 {
-		errs = append(errs, errors.New("action_row_limit, actions_per_minute and window_rows must not be negative"))
-	}
-	if c.Window == 0 {
-		c.Window = config.Duration(10 * time.Minute)
-	}
-	if c.Window.D() < time.Minute || c.Window.D() > 24*time.Hour {
-		errs = append(errs, fmt.Errorf("window %v: from 1m to 24h", c.Window.D()))
 	}
 	if c.System == "1c" {
 		if err := errors.Join(errs...); err != nil {
@@ -416,12 +445,7 @@ func (c *Config) network() []error {
 	case c.TLSCert == "" && !loopback(host):
 		errs = append(errs, fmt.Errorf("listen %s is not a loopback address: the agents' tokens, their SQL and the rows of the database go over it, so it needs tls_cert and tls_key", c.Listen))
 	}
-	switch {
-	case c.UsersFile != "" && !users.ValidService(c.Service):
-		errs = append(errs, fmt.Errorf("service %q: the name of this server in the access lists of users_file, 1 to 64 letters, digits and . _ - (such as pg-shop)", c.Service))
-	case c.UsersFile == "" && c.Service != "":
-		errs = append(errs, errors.New("service names this server in the access lists of users_file: set users_file, or leave service out"))
-	case len(c.Agents) == 0 && c.UsersFile == "":
+	if len(c.Agents) == 0 && c.UsersFile == "" {
 		errs = append(errs, errors.New("agents: name at least one agent and the SHA-256 of its token (esmcp -new-token prints a token and its hash), or give users_file"))
 	}
 	seen := map[string]bool{}
@@ -485,6 +509,8 @@ func main() {
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
 	showPub := flag.Bool("pubkey", false, "print the gateway's public key (64 hex) and exit: it goes to gateway_keys of the collector and gateway_key of the store")
 	newToken := flag.Bool("new-token", false, "print a new token for an agent of the network mode and its SHA-256 for agents[].token_sha256, and exit")
+	check := flag.Bool("check", false, "check the rules file of the config (policy) as this server reads it, print its rules of this server and exit: 0 - it is good, 1 - not")
+	rulesFile := flag.String("rules", "", "with -check: the rules file to check instead of the one in the config, before it replaces the old one")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.String("esmcp"))
@@ -512,6 +538,12 @@ func main() {
 		fmt.Println(hex.EncodeToString(key.Public().(ed25519.PublicKey)))
 		return
 	}
+	if *check || *rulesFile != "" {
+		if !*check {
+			fail(errors.New("-rules goes with -check"))
+		}
+		os.Exit(checkRules(cfg, *rulesFile, os.Stdout, os.Stderr))
+	}
 	log, err := openLog(serviceLog(service, cfg.Log, *path))
 	fail(err)
 	// Настройки (в них пароль базы или 1С) и каталог с ними, открытые всем, —
@@ -523,8 +555,19 @@ func main() {
 	key, err := gateway.LoadKey(cfg.Key)
 	fail(err)
 	fail(prepareFiles(cfg))
+	// Правила (п. 118) и список сотрудников — до того, как сервер начнёт
+	// принимать вызовы: без правил он не работает, а отдел человека правила
+	// берут из списка. Замену обоих сервер берёт на тех же условиях.
+	rules, err := loadRules(cfg.Policy, cfg.Service, log)
+	fail(err)
+	if len(rules.Rules().Own()) == 0 {
+		log.Warn("no rule of the rules file is for this server: every call is refused until one is added", "file", cfg.Policy, "service", cfg.Service)
+	}
+	people, err := loadPeople(cfg, log)
+	fail(err)
+	grant := func(agent string) func() mcpcore.Grant { return grantFor(rules, people, cfg.agents, agent) }
 	if cfg.System == "1c" {
-		serve1C(cfg, key, log)
+		serve1C(cfg, key, people, grant, log)
 		return
 	}
 	dsn, err := pgwire.ParseDSN(cfg.DSN)
@@ -538,8 +581,7 @@ func main() {
 			d.AppName = "esmcp/" + agent
 		}
 		mc := mcpserver.Config{
-			Agent: agent, MaxRows: cfg.MaxRows, RowLimit: cfg.ActionRowLimit, ActionsPerMinute: cfg.ActionsPerMinute,
-			WindowRows: cfg.WindowRows, Window: cfg.Window.D(), StatementTimeout: cfg.StatementTimeout.D(), LockTimeout: cfg.LockTimeout.D(),
+			Agent: agent, Rules: grant(agent), StatementTimeout: cfg.StatementTimeout.D(), LockTimeout: cfg.LockTimeout.D(),
 			ReplyTimeout: cfg.ReplyTimeout.D(),
 			Pooler:       cfg.Pooler, AppName: d.AppName,
 			ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, PGSource: cfg.PGSource, Version: version.String("esmcp"),
@@ -589,7 +631,7 @@ func main() {
 	}
 	srv.Close()
 	serveNetwork(func(ctx context.Context) error {
-		return serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log)
+		return serveHTTP(ctx, cfg, people, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log)
 	}, grace)
 }
 
@@ -606,14 +648,13 @@ func serveNetwork(run func(context.Context) error, grace time.Duration) {
 	fail(run(ctx))
 }
 
-// serve1C — сервер для 1С (System "1c"): по stdio или в сетевом режиме.
-func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
+// serve1C — сервер для 1С (System "1c"): по stdio или в сетевом режиме;
+// people — список сотрудников (nil — нет), grant — что правила дают агенту.
+func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func(agent string) func() mcpcore.Grant, log *slog.Logger) {
 	o := cfg.OneC
 	hc, err := o.client()
 	fail(err)
 	mc := mcp1c.Config{URL: o.URL, User: o.User, Password: o.Password, HTTP: hc,
-		MaxRows: cfg.MaxRows, RowLimit: cfg.ActionRowLimit, ActionsPerMinute: cfg.ActionsPerMinute,
-		WindowRows: cfg.WindowRows, Window: cfg.Window.D(),
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, Source: o.Source, Version: version.String("esmcp")}
 	if o.ActionTimeout != nil {
 		mc.ActionTimeout = o.ActionTimeout.D()
@@ -623,7 +664,7 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
 	}
 	server := func(agent string) *mcp1c.Server {
 		c := mc
-		c.Agent = agent
+		c.Agent, c.Rules = agent, grant(agent)
 		return mcp1c.New(c, log)
 	}
 	first := cfg.Agent
@@ -666,7 +707,7 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, log *slog.Logger) {
 	}
 	srv.Close()
 	serveNetwork(func(ctx context.Context) error {
-		return serveHTTP(ctx, cfg, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log)
+		return serveHTTP(ctx, cfg, people, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log)
 	}, grace)
 }
 
@@ -806,7 +847,7 @@ func (t turnReader) Read(p []byte) (int, error) {
 // serveHTTP — сетевой режим: принимает клиентов MCP, пока ctx жив. При
 // остановке ждёт вызовы, которые идут (действие должно дописать исход), не
 // дольше, чем может идти одно действие, и закрывает соединения с базой.
-func serveHTTP(ctx context.Context, cfg *Config, core func(string) *mcpcore.Core, grace time.Duration, log *slog.Logger) error {
+func serveHTTP(ctx context.Context, cfg *Config, people *users.List, core func(string) *mcpcore.Core, grace time.Duration, log *slog.Logger) error {
 	var cert *tlsreload.Cert
 	if cfg.TLSCert != "" {
 		var err error
@@ -814,15 +855,6 @@ func serveHTTP(ctx context.Context, cfg *Config, core func(string) *mcpcore.Core
 		// файла его не закрывают.
 		check := func(*tls.Certificate) error { return winacl.Check(cfg.TLSKey, tlsKeyWhy) }
 		if cert, err = tlsreload.Load(cfg.TLSCert, cfg.TLSKey, tlsreload.Options{Check: check, Log: log}); err != nil {
-			return err
-		}
-	}
-	// Список сотрудников — до того, как сервер начнёт слушать; его замену
-	// сервер берёт на тех же условиях, что при запуске.
-	var people *users.List
-	if cfg.UsersFile != "" {
-		var err error
-		if people, err = users.Load(cfg.UsersFile, users.Options{Service: cfg.Service, Check: cfg.notAnAgent, Log: log}); err != nil {
 			return err
 		}
 	}
@@ -879,6 +911,67 @@ wait:
 	err = hs.Shutdown(sctx)
 	h.Close()
 	return err
+}
+
+// loadRules — правила службы service из файла path (п. 118): вид — база
+// (policy.DB). Замену файла сервер берёт без перезапуска, на тех же
+// условиях. Файл, открытый под Windows другим пользователям, — отказ, как
+// настройки: кто может его менять, тот раздаёт права в базе (под Unix права
+// не проверяются, как у файла настроек).
+func loadRules(path, service string, log *slog.Logger) (*policy.File, error) {
+	return policy.Load(path, policy.Options{Service: service, Kind: policy.DB,
+		Check: func(*policy.Rules) error { return winacl.CheckConfig(path) }, Log: log})
+}
+
+// loadPeople — список сотрудников сетевого режима (users_file); nil — его
+// нет. Его замену сервер берёт на тех же условиях, что при запуске.
+func loadPeople(cfg *Config, log *slog.Logger) (*users.List, error) {
+	if cfg.UsersFile == "" {
+		return nil, nil
+	}
+	return users.Load(cfg.UsersFile, users.Options{Service: cfg.Service, Check: cfg.notAnAgent, Log: log})
+}
+
+// grantFor — что правила дают агенту name сейчас (mcpcore.Config.Rules):
+// человеку из списка сотрудников — по имени и отделу из списка, агенту из
+// agents и агенту stdio — по имени (его называет people группы правил).
+// Ядро спрашивает на каждом запросе: новая версия правил или списка
+// действует с первого запроса после того, как сервер её прочёл.
+func grantFor(rules *policy.File, people *users.List, agents []mcpcore.HTTPAgent, name string) func() mcpcore.Grant {
+	agent := slices.ContainsFunc(agents, func(a mcpcore.HTTPAgent) bool { return a.Name == name })
+	return func() mcpcore.Grant {
+		rs := rules.Rules()
+		p := policy.Person{Name: name}
+		if people != nil && !agent {
+			for _, e := range people.People() {
+				if e.Name == name && e.Vouches == "" {
+					p.Department = e.Department
+					break
+				}
+			}
+		}
+		g := rs.Grant(p)
+		return mcpcore.Grant{Version: rs.Version(), Rule: g.Rule, Write: g.Write, Undo: g.Undo, Limits: mcpcore.Limits{
+			MaxRows: g.MaxRows, RowLimit: g.RowLimit, WindowRows: g.WindowRows, Window: g.Window, ActionsPerMinute: g.ActionsPerMinute}}
+	}
+}
+
+// checkRules — esmcp -check: правила этого сервера из файла (file, а пусто
+// — policy настроек) строками, как их прочтёт сервер. Код выхода: 0 — файл
+// годится, 1 — нет (что не так — в stderr).
+func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
+	if file == "" {
+		file = cfg.Policy
+	}
+	f, err := loadRules(file, cfg.Service, nil)
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
+	for _, line := range f.Rules().Text(file) {
+		fmt.Fprintln(stdout, line)
+	}
+	return 0
 }
 
 // notAnAgent — проверка списка сотрудников (users.Options.Check): человек,
