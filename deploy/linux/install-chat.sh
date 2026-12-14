@@ -1,0 +1,798 @@
+#!/usr/bin/env bash
+# Чат сотрудников на офисном сервере evidencestore (Linux) за один запуск:
+# Open WebUI контейнером Docker под systemd, каждый его запрос — через шлюз
+# (esgate) к своей модели офиса и, для группы с пределом в сутки, к облаку.
+# Скрипт делает всё, что справка описывает по шагам (docs/llm-gateway.md,
+# «Open WebUI»): службу чата в списке сотрудников, маршруты /local и /cloud,
+# файл правил, слова для сотрудника, настройки Open WebUI и его запуск по
+# HTTPS с сертификатом сервера. Ставится после install-server.sh, на той же
+# машине. Справка — install-chat.sh --help; решения — DECISIONS, п. 114.
+set -euo pipefail
+
+usage() {
+	cat <<'EOF'
+Installs the employees' chat on the office server of evidencestore in one run:
+Open WebUI as a Docker container under systemd, with every request of it going
+through the gateway (esgate) to the office's own model and, for a group with a
+limit a day, to a model in the cloud.
+
+Run it as root on the machine where install-server.sh has run (with --name or
+--letsencrypt: the chat calls the gateway by the name in its certificate).
+The machine needs Docker.
+
+  ./install-chat.sh --admin admin@office.example --local-model http://127.0.0.1:11434
+  ./install-chat.sh --cloud https://api.openai.com/v1 --cloud-key openai.key --cloud-model gpt-5.2 \
+      --private-model qwen3:8b --cloud-group Staff --cloud-limit 50
+  ./install-chat.sh --remove
+
+  --admin EMAIL
+        the chat's first administrator; needed at the first run. The script
+        makes the account and prints its password once. An administrator of
+        the chat can speak for any of its people: give the role only to those
+        who administer the gateway.
+  --local-model URL
+        the office's own model, which speaks Chat Completions: its address
+        without a path, such as http://127.0.0.1:11434 (Ollama) or
+        http://127.0.0.1:4000 (LiteLLM). Needed at the first run. Plain HTTP
+        only to a loopback address.
+  --local-model-key FILE
+        the file with the local model's key, one line, if it asks for one.
+  --cloud URL
+        a model API in the cloud that speaks Chat Completions, with its path:
+        https://api.openai.com/v1 (or a proxy to it on this machine, such as
+        LiteLLM: http://127.0.0.1:4000/v1). Without it the chat has the
+        office's model only.
+  --cloud-key FILE
+        the file with the cloud API's key, one line.
+  --cloud-model ID
+        a model of the cloud to show in the chat; give it once for each.
+        Without it the chat shows every model the API lists.
+  --private-model ID
+        the office's model that answers instead of the cloud: what is private
+        in a question to the cloud, and the titles Open WebUI writes for the
+        conversations there. Its name as the local model lists it, such as
+        qwen3:8b. Needed with --cloud.
+  --cloud-group NAME
+        the group of Open WebUI whose people may ask the cloud ("cloud" by
+        default): make a group of this name in the chat and put people in it.
+  --cloud-limit N
+        questions a day to the cloud for each of them (50). What is private in
+        a question goes to the office's model instead and is not counted.
+  --term WORD
+        a word of the company that makes a question private; give it once for
+        each word.
+  --domain DOMAIN
+        the domain of the people's emails: the chat names its people to the
+        gateway by email, and those of this domain need no line on the users
+        file. The domain of --admin's email by default.
+  --name NAME
+        how the browsers call the chat, a name of the server's certificate;
+        the server's first name by default.
+  --port N
+        the chat's HTTPS port (443).
+  --language en|ru
+        the language of the sentences a refused employee reads (en).
+  --contact TEXT
+        whom those sentences tell the employee to ask: "IT, ext. 204".
+  --signup
+        people register themselves and wait for an administrator's approval;
+        without it an administrator makes every account. --no-signup undoes it.
+  --image IMAGE
+        the Open WebUI image; the version the gateway was checked against by
+        default.
+  --force
+        a new token for the chat's service and the rules file written anew.
+  --remove
+        delete the chat's service and container; its data, its settings and
+        what it added to the gateway stay.
+
+Given again, a parameter replaces what the previous run recorded; left out, it
+stays. The chat's data is in /var/lib/evidencestore/chat, its settings in
+/etc/evidencestore/chat: open-webui.env is written anew by each run, extra.env
+is the administrator's own and is never touched. The log is in the journal
+(journalctl -u eschat). The script opens no port in a firewall.
+EOF
+}
+
+say() { printf '== %s\n' "$*"; }
+die() {
+	printf 'install-chat.sh: %s\n' "$*" >&2
+	exit 1
+}
+
+# Параметры идут в план словами «ключ=значение»; списки — «ключ+=значение».
+plan_args=()
+local_key="" cloud_key="" force=0 remove=0
+need() { [ $# -ge 2 ] || die "$1 needs a value"; }
+while [ $# -gt 0 ]; do
+	case $1 in
+	--admin) need "$@"; plan_args+=("admin=$2"); shift 2 ;;
+	--local-model) need "$@"; plan_args+=("local_model=$2"); shift 2 ;;
+	--local-model-key) need "$@"; local_key=$2; shift 2 ;;
+	--cloud) need "$@"; plan_args+=("cloud=$2"); shift 2 ;;
+	--cloud-key) need "$@"; cloud_key=$2; shift 2 ;;
+	--cloud-model) need "$@"; plan_args+=("cloud_models+=$2"); shift 2 ;;
+	--private-model) need "$@"; plan_args+=("private_model=$2"); shift 2 ;;
+	--cloud-group) need "$@"; plan_args+=("cloud_group=$2"); shift 2 ;;
+	--cloud-limit) need "$@"; plan_args+=("cloud_limit=$2"); shift 2 ;;
+	--term) need "$@"; plan_args+=("terms+=$2"); shift 2 ;;
+	--domain) need "$@"; plan_args+=("domain=$2"); shift 2 ;;
+	--name) need "$@"; plan_args+=("name=$2"); shift 2 ;;
+	--port) need "$@"; plan_args+=("port=$2"); shift 2 ;;
+	--language) need "$@"; plan_args+=("language=$2"); shift 2 ;;
+	--contact) need "$@"; plan_args+=("contact=$2"); shift 2 ;;
+	--signup) plan_args+=("signup=1"); shift ;;
+	--no-signup) plan_args+=("signup=0"); shift ;;
+	--image) need "$@"; plan_args+=("image=$2"); shift 2 ;;
+	--force) force=1; shift ;;
+	--remove) remove=1; shift ;;
+	-h | --help) usage; exit 0 ;;
+	*) die "unknown argument $1 (see --help)" ;;
+	esac
+done
+
+[ "$(id -u)" -eq 0 ] || die "run this script as root"
+for tool in systemctl install python3; do
+	command -v "$tool" >/dev/null || die "no $tool on this machine: the script needs systemd and python3"
+done
+
+programs=/usr/local/bin
+etc=/etc/evidencestore
+var=/var/lib/evidencestore
+units=/etc/systemd/system
+server=$etc/server.json
+users=$etc/users.json
+gate_conf=$etc/esgate/gate.json
+rules=$etc/rules.json
+chat_etc=$etc/chat
+chat_json=$chat_etc/chat.json
+env_file=$chat_etc/open-webui.env
+extra_env=$chat_etc/extra.env
+runner=$chat_etc/run.sh
+data=$var/chat
+unit=eschat
+container=evidencestore-chat
+# Имя службы чата в списке сотрудников: под ним чат входит в шлюз.
+service=webui
+
+if [ "$remove" -eq 1 ]; then
+	if [ -e "$units/$unit.service" ]; then
+		systemctl disable --now "$unit" >/dev/null 2>&1 || true
+		rm -f "$units/$unit.service"
+		systemctl daemon-reload
+		say "service $unit deleted"
+	fi
+	if command -v docker >/dev/null; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
+	say "the chat's data stays in $data and its settings in $chat_etc"
+	say "the gateway keeps the routes /local and /cloud, the rules ($rules) and the service $service on the users file: esgate users revoke -name $service takes its token away"
+	exit 0
+fi
+
+[ -f "$server" ] && [ -f "$gate_conf" ] && [ -x "$programs/esgate" ] ||
+	die "no $server, $gate_conf or $programs/esgate: run install-server.sh on this machine first. The chat sends every request through its gateway"
+command -v docker >/dev/null || die "no docker on this machine: the chat is Open WebUI, which comes as a container image. Install Docker (Debian, Ubuntu: apt install docker.io) and run this script again"
+docker info >/dev/null 2>&1 || die "docker does not answer (docker info): start it (systemctl start docker) and run this script again"
+
+as_user() {
+	local user=$1
+	shift
+	if command -v runuser >/dev/null; then
+		runuser -u "$user" -- "$@"
+	else
+		setpriv --reuid "$user" --regid "$user" --init-groups "$@"
+	fi
+}
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+py=$tmp/helper.py
+cat >"$py" <<'PY'
+import hashlib, ipaddress, json, os, re, socket, ssl, sys, time
+import urllib.error, urllib.request
+from urllib.parse import urlsplit
+
+# Версия Open WebUI, с которой шлюз проверен (docs/testing.md).
+IMAGE = "ghcr.io/open-webui/open-webui:v0.14.0"
+DNS = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+EMAIL = re.compile(r"^[A-Za-z0-9._-]{1,128}@([A-Za-z0-9-]+\.)+[A-Za-z0-9-]{2,}$")
+# Три обычных маршрута шлюза — те, что он обслуживает без "routes"
+# (llmgate.DefaultRoutes): с маршрутами чата их приходится назвать.
+DEFAULT_ROUTES = [
+    {"path": "/anthropic", "api": "anthropic", "upstream": "https://api.anthropic.com"},
+    {"path": "/openai", "api": "openai", "upstream": "https://api.openai.com/v1"},
+    {"path": "/chatgpt", "api": "openai", "upstream": "https://chatgpt.com/backend-api/codex"},
+]
+OURS = ("/local", "/cloud")
+
+def load(path):
+    with open(path, encoding="utf-8-sig") as f:
+        return json.load(f)
+
+def save(path, value):
+    # На месте: владелец и права файла остаются.
+    text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+def one_line(path):
+    with open(path, encoding="utf-8-sig") as f:
+        return f.read().strip()
+
+def bad(text):
+    sys.exit("install-chat.sh: " + text)
+
+def host(name, what):
+    try:
+        ip = ipaddress.ip_address(name)
+    except ValueError:
+        if not DNS.match(name):
+            bad("%s %s: a DNS name or an address alone, without a scheme, a port or a path, such as chat.office.example" % (what, name))
+        return name
+    return "[%s]" % name if ip.version == 6 else name
+
+def local_model(url):
+    u = urlsplit(url)
+    if u.scheme not in ("http", "https") or not u.hostname or u.path not in ("", "/") or u.query or u.fragment or u.username:
+        bad("--local-model %s: the local model's address without a path, such as http://127.0.0.1:11434" % url)
+    if u.scheme == "http" and u.hostname not in ("localhost", "::1") and not u.hostname.startswith("127."):
+        bad("--local-model %s: plain HTTP only to a loopback address (127.0.0.1, localhost): every question goes there. A model on another machine needs https, or a tunnel to this one" % url)
+    return "%s://%s" % (u.scheme, u.netloc)
+
+def number(text, what, low, high):
+    if not text.isdigit() or not low <= int(text) <= high:
+        bad("%s %s: a number from %d to %d" % (what, text, low, high))
+
+def plan(old_path, new_path, server_path, pairs):
+    # План установки: записанное прошлым запуском, поверх — названное сейчас.
+    p = load(old_path) if os.path.exists(old_path) else {}
+    lists = {}
+    for pair in pairs:
+        k, v = pair.split("=", 1)
+        if k.endswith("+"):
+            lists.setdefault(k[:-1], []).append(v)
+        else:
+            p[k] = v
+    p.update(lists)
+    srv = load(server_path)
+    if not srv.get("gateway") or not srv.get("names"):
+        bad("%s names no address of the gateway: run install-server.sh --name NAME (or --letsencrypt NAME) first. The chat calls the gateway by the name in its certificate" % server_path)
+    p.setdefault("image", IMAGE)
+    p.setdefault("port", "443")
+    p.setdefault("cloud_group", "cloud")
+    p.setdefault("cloud_limit", "50")
+    p.setdefault("language", "en")
+    p.setdefault("signup", "0")
+    p.setdefault("name", srv["names"][0])
+    host(p["name"], "--name")
+    if not p.get("admin"):
+        bad("--admin EMAIL: the chat's first administrator, such as admin@office.example (the script makes the account and prints its password)")
+    if not EMAIL.match(p["admin"]):
+        bad("--admin %s: an email such as admin@office.example" % p["admin"])
+    p["admin"] = p["admin"].lower()
+    p.setdefault("domain", p["admin"].split("@", 1)[1])
+    if not DNS.match(p["domain"]) or "." not in p["domain"]:
+        bad("--domain %s: the domain of the people's emails, such as office.example" % p["domain"])
+    if not p.get("local_model"):
+        bad("--local-model URL: the office's own model, such as http://127.0.0.1:11434 (Ollama)")
+    p["local_model"] = local_model(p["local_model"])
+    if p.get("cloud"):
+        u = urlsplit(p["cloud"])
+        if u.scheme not in ("http", "https") or not u.hostname or u.query or u.fragment or u.username:
+            bad("--cloud %s: the address of a model API with its path, such as https://api.openai.com/v1" % p["cloud"])
+        if u.scheme == "http" and u.hostname not in ("localhost", "::1") and not u.hostname.startswith("127."):
+            bad("--cloud %s: plain HTTP only to a loopback address (a proxy to the cloud on this machine, such as LiteLLM); a model API on the network needs https" % p["cloud"])
+        p["cloud"] = p["cloud"].rstrip("/")
+        if not p["cloud_group"] or "," in p["cloud_group"] or "%" in p["cloud_group"]:
+            bad("--cloud-group %s: the group's name as in Open WebUI, without a comma or a %%" % p["cloud_group"])
+        number(p["cloud_limit"], "--cloud-limit", 1, 1000000)
+        m = p.get("private_model", "")
+        if m and (m.strip() != m or len(m) > 200 or not m.isprintable()):
+            bad("--private-model %r: the model's name as the local model lists it, such as qwen3:8b" % m)
+    elif "cloud_models" in lists or any(pair.split("=", 1)[0] in ("cloud_group", "cloud_limit", "private_model") for pair in pairs):
+        bad("--cloud-model, --private-model, --cloud-group and --cloud-limit go with --cloud, the address of a model API")
+    number(p["port"], "--port", 1, 65535)
+    if p["language"] not in ("en", "ru"):
+        bad("--language %s: en or ru" % p["language"])
+    save(new_path, p)
+
+def private_model(plan_path, key_file):
+    # Под каким именем шлюз шлёт своей модели то, что увёл от облака (личное,
+    # служебные запросы чата): модель, которая отвечает только на свои имена
+    # (Ollama), имени модели облака не знает. Имя сверяется с её списком.
+    p = load(plan_path)
+    base, name = p["local_model"], p.get("private_model", "")
+    ids, why = None, ""
+    try:
+        req = urllib.request.Request(base + "/v1/models")
+        if key_file:
+            req.add_header("Authorization", "Bearer " + one_line(key_file))
+        with urllib.request.urlopen(req, timeout=20) as r:
+            ids = [str(m.get("id", "")) for m in json.loads(r.read().decode("utf-8")).get("data", [])]
+    except (OSError, ValueError, AttributeError) as e:
+        why = str(e)
+    lists = "" if ids is None else " The model at %s lists: %s." % (base, ", ".join(ids) or "nothing")
+    if not name:
+        bad("--private-model ID: the office's model that answers instead of the cloud (what is private in a question to the cloud, and the titles of the conversations there), by its name at the local model." + lists)
+    if ids is None:
+        print("   the office's model at %s does not give its list (%s): the name %s is not checked" % (base, why, name))
+    elif name not in ids and not any("*" in i for i in ids):
+        bad("--private-model %s: the office's model at %s has no model of this name.%s" % (name, base, lists))
+
+def get(path, key):
+    v = load(path).get(key, "")
+    for line in (v if isinstance(v, list) else [v] if v != "" else []):
+        print(line)
+
+def gateway_host(server_path):
+    return urlsplit(load(server_path)["gateway"]).hostname
+
+def sha(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+def write_rules(path, plan_path, gate_conf):
+    # Правила: своя модель — всем, кого шлюз пускает; облако — группе чата, с
+    # пределом в сутки, личное — к своей модели. Прочие маршруты шлюза (Claude
+    # Code, Codex) — всем, как было без файла правил.
+    p = load(plan_path)
+    groups, out = [], []
+    if p.get("cloud"):
+        groups.append({"name": "cloud", "service_groups": [p["cloud_group"]]})
+        out.append({"service": "llm", "who": "cloud", "route": "/cloud", "limit": "%s/day" % p["cloud_limit"], "private": "local"})
+    out.append({"service": "llm", "who": "*", "route": "/local"})
+    for r in load(gate_conf).get("routes") or DEFAULT_ROUTES:
+        if r.get("path") not in OURS:
+            out.append({"service": "llm", "who": "*", "route": r["path"]})
+    save(path, {"groups": groups, "rules": out})
+
+def gate(path, plan_path, rules_path, key_file):
+    p = load(plan_path)
+    g = load(path)
+    base = p["local_model"]
+    routes = [r for r in (g.get("routes") or [dict(r) for r in DEFAULT_ROUTES]) if r.get("path") not in OURS]
+    routes.append({"path": "/local", "api": "openai", "upstream": base + "/v1", "local": True})
+    if p.get("cloud"):
+        routes.append({"path": "/cloud", "api": "openai", "upstream": p["cloud"], "private": base + "/v1", "private_model": p["private_model"]})
+    g["routes"] = routes
+    private = dict(g.get("private") or {})
+    if key_file:
+        private["key"] = key_file
+    if p.get("terms"):
+        private["terms"] = p["terms"]
+    if private:
+        g["private"] = private
+    g.setdefault("policy", rules_path)
+    g["chat_language"] = p["language"]
+    if p.get("contact"):
+        g["chat_contact"] = p["contact"]
+    if any(r.get("private") for r in routes):
+        g["chat_note"] = True
+    save(path, g)
+    print(g["policy"])
+
+def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, local_key_file, bundle, password):
+    # Настройки Open WebUI. ENABLE_PERSISTENT_CONFIG=False: подключения к
+    # шлюзу (адрес, токен службы, заголовки) при каждом запуске берутся
+    # отсюда, а не из базы, где их оставил прошлый запуск.
+    p, srv = load(plan_path), load(server_path)
+    gw = srv["gateway"]
+    headers = {"x-es-token": one_line(token_file), "X-OpenWebUI-Task": "{{TASK}}",
+               "X-OpenWebUI-User-Groups": "{{USER_GROUPS}}", "X-OpenWebUI-User-Group-Ids": "{{USER_GROUP_IDS}}"}
+    urls, keys = [gw + "/local"], [one_line(local_key_file) if local_key_file else "none"]
+    configs = {"0": {"enable": True, "headers": headers}}
+    if p.get("cloud"):
+        urls.append(gw + "/cloud")
+        keys.append(one_line(cloud_key_file))
+        configs["1"] = {"enable": True, "headers": headers}
+        if p.get("cloud_models"):
+            configs["1"]["model_ids"] = p["cloud_models"]
+    for k in keys:
+        if not k or ";" in k or any(c.isspace() for c in k):
+            bad("a key of a model: one line without spaces and ';' is expected")
+    url = "https://" + host(p["name"], "--name") + ("" if p["port"] == "443" else ":" + p["port"])
+    lines = [
+        "# Written by install-chat.sh of evidencestore; its next run writes it anew.",
+        "# Your own settings of Open WebUI go into extra.env next to it.",
+        "HOST=0.0.0.0",
+        "PORT=" + p["port"],
+        "WEBUI_URL=" + url,
+        "WEBUI_SECRET_KEY=" + one_line(session_file),
+        "ENABLE_PERSISTENT_CONFIG=False",
+        "ENABLE_SIGNUP=" + ("True" if p["signup"] == "1" else "False"),
+        "DEFAULT_USER_ROLE=pending",
+        "ENABLE_OLLAMA_API=False",
+        "ENABLE_OPENAI_API=True",
+        "OPENAI_API_BASE_URLS=" + ";".join(urls),
+        "OPENAI_API_KEYS=" + ";".join(keys),
+        "OPENAI_API_CONFIGS=" + json.dumps(configs, ensure_ascii=False, separators=(",", ":")),
+        "ENABLE_FORWARD_USER_INFO_HEADERS=True",
+        "BYPASS_MODEL_ACCESS_CONTROL=True",
+        "AIOHTTP_CLIENT_SSL_CERT_FILE=" + bundle,
+        "WEBUI_ADMIN_EMAIL=" + p["admin"],
+        "WEBUI_ADMIN_NAME=Administrator",
+    ]
+    if password:
+        lines.append("WEBUI_ADMIN_PASSWORD=" + password)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    print(url)
+
+def no_password(path):
+    with open(path, encoding="utf-8") as f:
+        lines = [line for line in f if not line.startswith("WEBUI_ADMIN_PASSWORD=")]
+    with open(path, "w", encoding="utf-8") as f:
+        f.writelines(lines)
+
+def unverified():
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+def call(port, path, body=None, token=""):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request("https://127.0.0.1:%s%s" % (port, path), headers=headers,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    with urllib.request.urlopen(req, context=unverified(), timeout=60) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+def health(port, seconds):
+    # Open WebUI отвечает по HTTPS: первый запуск заводит базу и идёт дольше.
+    last = ""
+    for _ in range(int(seconds)):
+        try:
+            if call(port, "/health").get("status"):
+                return 0
+        except (OSError, ValueError) as e:
+            last = str(e)
+        time.sleep(1)
+    print(last)
+    return 1
+
+def names_it(port, name):
+    # Сертификат, который чат отдаёт, против имени, которым его зовут
+    # браузеры: корнем — он сам, так что отказ — только из-за имени или срока.
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=10) as raw:
+            with unverified().wrap_socket(raw) as c:
+                leaf = ssl.DER_cert_to_PEM_cert(c.getpeercert(binary_form=True))
+        ctx = ssl.create_default_context(cadata=leaf)
+        ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=10) as raw:
+            with ctx.wrap_socket(raw, server_hostname=name) as c:
+                print("   %s: the certificate names it and is good until %s" % (name, c.getpeercert().get("notAfter", "?")))
+        return 0
+    except ssl.SSLCertVerificationError as e:
+        if e.verify_code in (62, 63, 64):
+            print("   %s: the server's certificate does NOT name it: a browser that opens the chat as %s will warn and refuse" % (name, name))
+            return 1
+        print("   %s: the certificate is not checked: %s" % (name, e.verify_message))
+        return 2
+    except OSError as e:
+        print("   %s: no answer over TLS on port %s: %s" % (name, port, e))
+        return 2
+
+def models(port, email, password):
+    # Вход администратором и список моделей: его чат получает через шлюз —
+    # токен службы, адрес, имя шлюза и сертификат проверены разом.
+    try:
+        token = call(port, "/api/v1/auths/signin", {"email": email, "password": password})["token"]
+        ids = [m.get("id", "?") for m in call(port, "/api/models", token=token).get("data", [])]
+    except (OSError, ValueError, KeyError) as e:
+        print("   the chat's list of models is not read: %s" % e)
+        return 2
+    if not ids:
+        print("   the chat got NO models through the gateway: journalctl -u esgate and journalctl -u eschat say why")
+        return 1
+    print("   the chat sees through the gateway: " + ", ".join(ids))
+    return 0
+
+def busy(port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.bind(("0.0.0.0", int(port)))
+    except OSError:
+        return 0
+    finally:
+        s.close()
+    return 1
+
+def note(server_path, url):
+    v = load(server_path)
+    v["chat"] = url
+    save(server_path, v)
+
+def listed(users_path, name):
+    return 0 if name in [u.get("name") for u in load(users_path).get("users", [])] else 1
+
+a = sys.argv[2:]
+cmd = sys.argv[1]
+if cmd == "plan":
+    plan(a[0], a[1], a[2], a[3:])
+elif cmd == "get":
+    get(a[0], a[1])
+elif cmd == "private-model":
+    private_model(a[0], a[1])
+elif cmd == "gateway-host":
+    print(gateway_host(a[0]))
+elif cmd == "is-ip":
+    try:
+        ipaddress.ip_address(a[0])
+    except ValueError:
+        sys.exit(1)
+elif cmd == "sha":
+    print(sha(a[0]))
+elif cmd == "rules":
+    write_rules(*a)
+elif cmd == "gate":
+    gate(*a)
+elif cmd == "env":
+    env(*a)
+elif cmd == "no-password":
+    no_password(a[0])
+elif cmd == "health":
+    sys.exit(health(*a))
+elif cmd == "names-it":
+    sys.exit(names_it(*a))
+elif cmd == "models":
+    sys.exit(models(*a))
+elif cmd == "busy":
+    sys.exit(busy(a[0]))
+elif cmd == "note":
+    note(*a)
+elif cmd == "listed":
+    sys.exit(listed(*a))
+elif cmd == "set":
+    v = load(a[0])
+    v[a[1]] = a[2]
+    save(a[0], v)
+PY
+
+# План — до любой записи: записанное прошлым запуском и названное сейчас.
+plan=$tmp/chat.json
+python3 "$py" plan "$chat_json" "$plan" "$server" ${plan_args[@]+"${plan_args[@]}"} || exit 1
+val() { python3 "$py" get "$plan" "$1"; }
+name=$(val name) port=$(val port) image=$(val image) domain=$(val domain) admin=$(val admin)
+cloud=$(val cloud) cloud_group=$(val cloud_group) cloud_limit=$(val cloud_limit)
+
+for f in "$local_key" "$cloud_key"; do
+	if [ -n "$f" ]; then
+		[ -f "$f" ] || die "no file $f"
+		[ "$(grep -c . "$f")" -eq 1 ] || die "$f: one line with the key is expected"
+	fi
+done
+if [ -n "$cloud" ] && [ -z "$cloud_key" ] && [ ! -f "$chat_etc/cloud.key" ]; then
+	die "--cloud-key FILE: the file with the key of $cloud, one line"
+fi
+if [ -z "$cloud" ] && [ -n "$cloud_key" ]; then die "--cloud-key goes with --cloud, the address of a model API"; fi
+if [ -n "$cloud" ]; then
+	known_key=$local_key
+	if [ -z "$known_key" ] && [ -f "$chat_etc/local-model.key" ]; then known_key=$chat_etc/local-model.key; fi
+	python3 "$py" private-model "$plan" "$known_key" || exit 1
+fi
+if ! systemctl is-active --quiet "$unit" 2>/dev/null && python3 "$py" busy "$port"; then
+	die "the port $port is taken on this machine: --port N names another for the chat"
+fi
+
+# Шлюз чат зовёт именем из сертификата, а соединение идёт с адреса петли:
+# по нему шлюз и узнаёт службу (from). Адресов петли два: имя localhost в
+# контейнере ведёт и на ::1. Имя — адрес самой машины: соединение придёт с
+# него.
+gateway_name=$(python3 "$py" gateway-host "$server")
+from=127.0.0.1,::1
+add_host=(--add-host "$gateway_name:127.0.0.1")
+if python3 "$py" is-ip "$gateway_name"; then
+	add_host=()
+	case $gateway_name in 127.* | ::1 | '[::1]') ;; *) from="$from,$gateway_name" ;; esac
+fi
+
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+	say "pulling $image (Open WebUI: a download of more than a gigabyte)"
+	docker pull "$image" || die "the image $image is not pulled: the machine needs a way to its registry, or load the image by hand (docker load) and run this script again"
+fi
+
+say "the chat's settings in $chat_etc, its data in $data"
+install -d -o root -g root -m 0700 "$chat_etc" "$chat_etc/ca" "$data"
+if [ ! -e "$chat_etc/session.key" ]; then
+	(umask 077 && python3 -c 'import secrets; print(secrets.token_urlsafe(48))' >"$chat_etc/session.key")
+fi
+if [ -n "$cloud_key" ]; then install -o root -g root -m 0600 "$cloud_key" "$chat_etc/cloud.key"; fi
+local_key_file=""
+if [ -n "$local_key" ]; then
+	install -o root -g esgate -m 0640 "$local_key" "$etc/esgate/local-model.key"
+	install -o root -g root -m 0600 "$local_key" "$chat_etc/local-model.key"
+fi
+if [ -f "$chat_etc/local-model.key" ]; then local_key_file=$chat_etc/local-model.key; fi
+if [ ! -e "$extra_env" ]; then
+	printf '%s\n' "# Your own settings of Open WebUI, one NAME=value a line; they win over open-webui.env." \
+		"# install-chat.sh never touches this file. After a change: systemctl restart $unit" >"$extra_env"
+	chmod 0600 "$extra_env"
+fi
+
+# Служба чата в списке сотрудников: называет шлюзу человека по его email и
+# его группы, и только с этой машины.
+token_file=$chat_etc/service.token
+if [ "$force" -eq 1 ] || [ ! -s "$token_file" ] || ! python3 "$py" listed "$users" "$service" ||
+	[ "$domain" != "$(python3 "$py" get "$chat_json" domain 2>/dev/null || true)" ]; then
+	if python3 "$py" listed "$users" "$service"; then
+		"$programs/esgate" users revoke -file "$users" -name "$service" 2>/dev/null
+	fi
+	if ! (umask 077 && "$programs/esgate" users add -file "$users" -name "$service" -access llm \
+		-vouches X-OpenWebUI-User-Email -from "$from" -domain "$domain" \
+		-groups X-OpenWebUI-User-Groups -group-ids X-OpenWebUI-User-Group-Ids >"$token_file" 2>"$tmp/err"); then
+		cat "$tmp/err" >&2
+		die "the chat's service is not added to $users"
+	fi
+	chown root:evidencestore "$users"
+	chmod 0640 "$users"
+	say "the chat's service $service on the users file: it names people by an email of $domain, and only from this machine ($from)"
+fi
+
+# Настройки шлюза: маршруты, правила, слова для сотрудника. Прежний файл
+# остаётся рядом, и с настройками, которые шлюз не примет, возвращается.
+cp -p "$gate_conf" "$tmp/gate.before"
+policy=$(python3 "$py" gate "$gate_conf" "$plan" "$rules" "${local_key:+$etc/esgate/local-model.key}")
+if [ "$policy" != "$rules" ]; then
+	say "the gateway's settings name a rules file of their own ($policy): it is kept. It needs a rule that lets the chat's people use /local${cloud:+ and /cloud}"
+else
+	# Файл правил, который писал этот скрипт и никто не правил, пишется
+	# заново; правленый руками остаётся.
+	if [ "$force" -eq 1 ] || [ ! -e "$rules" ] || [ "$(python3 "$py" sha "$rules")" = "$(python3 "$py" get "$chat_json" rules_sha256 2>/dev/null || true)" ]; then
+		[ -e "$rules" ] || install -o root -g esgate -m 0640 /dev/null "$rules"
+		python3 "$py" rules "$rules" "$plan" "$gate_conf"
+		say "the rules $rules: the office's model for everyone the chat names${cloud:+, the cloud for the group \"$cloud_group\" of the chat, $cloud_limit questions a day each}"
+	else
+		say "the rules $rules were changed by hand and are kept (--force writes them anew). They need a rule that lets the chat's people use /local${cloud:+ and /cloud}"
+	fi
+	python3 "$py" set "$plan" rules_sha256 "$(python3 "$py" sha "$rules")"
+fi
+if ! cmp -s "$gate_conf" "$tmp/gate.before"; then
+	say "the gateway's settings $gate_conf, checked as at a start (esgate -check)"
+	if ! as_user esgate "$programs/esgate" -config "$gate_conf" -check >"$tmp/check" 2>&1; then
+		sed 's/^/   /' "$tmp/check"
+		cat "$tmp/gate.before" >"$gate_conf"
+		die "the gateway does not start with the chat's routes (the reason is above): $gate_conf is as it was, and nothing is restarted"
+	fi
+	grep -E '^(route|ok)' "$tmp/check" | sed 's/^/   /' || true
+	say "restarting esgate: its routes changed"
+	systemctl restart esgate
+	sleep 2
+	systemctl is-active --quiet esgate || die "esgate does not run with the new settings: journalctl -u esgate"
+fi
+
+# Первый запуск на пустых данных заводит администратора: пароль — отсюда,
+# показывается один раз и в настройках не остаётся.
+password=""
+if [ ! -e "$data/webui.db" ]; then
+	password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(12))')
+fi
+bundle=/etc/evidencestore-chat-ca/bundle.crt
+[ -e "$env_file" ] || install -o root -g root -m 0600 /dev/null "$env_file"
+url=$(python3 "$py" env "$env_file" "$plan" "$server" "$token_file" "$chat_etc/session.key" "$chat_etc/cloud.key" "$local_key_file" "$bundle" "$password")
+install -o root -g root -m 0600 "$plan" "$chat_json"
+
+# Запуск контейнера — скриптом: перед каждым запуском он собирает корни,
+# которым чат верит (корни машины и УЦ установки, если сертификат свой).
+docker_bin=$(command -v docker)
+{
+	cat <<EOF
+#!/bin/sh
+# Written by install-chat.sh of evidencestore; its next run writes it anew.
+# Starts Open WebUI, the employees' chat: systemctl start $unit.
+set -eu
+# The CAs the chat trusts when it calls the gateway: the machine's own and,
+# when the server's certificate was made by install-server.sh, its CA.
+: >$chat_etc/ca/bundle.crt
+for f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt $etc/tls/office-ca.crt; do
+	if [ -f "\$f" ]; then cat "\$f" >>$chat_etc/ca/bundle.crt; fi
+done
+# Without any, Open WebUI keeps the CAs it comes with.
+[ -s $chat_etc/ca/bundle.crt ] || rm -f $chat_etc/ca/bundle.crt
+$docker_bin rm -f $container >/dev/null 2>&1 || true
+exec $docker_bin run --rm --name $container --network host \\
+EOF
+	if [ ${#add_host[@]} -gt 0 ]; then printf '\t%s %s \\\n' "${add_host[@]}"; fi
+	cat <<EOF
+	--env-file $env_file --env-file $extra_env \\
+	-v $data:/app/backend/data \\
+	-v $etc/tls:/etc/evidencestore/tls:ro \\
+	-v $chat_etc/ca:/etc/evidencestore-chat-ca:ro \\
+	$image bash start.sh --ssl-certfile /etc/evidencestore/tls/tls.crt --ssl-keyfile /etc/evidencestore/tls/tls.key \\
+	--workers 1 --ws-per-message-deflate true
+EOF
+} >"$runner"
+chmod 0700 "$runner"
+
+cat >"$units/$unit.service" <<EOF
+# Написано deploy/linux/install-chat.sh; при следующем запуске пишется заново.
+[Unit]
+Description=eschat: Open WebUI, the employees' chat of evidencestore
+Documentation=https://github.com/Nikolay1994Kaz/evidencestore
+After=docker.service esgate.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+ExecStart=$runner
+ExecStop=$docker_bin stop -t 20 $container
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=40s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable "$unit" >/dev/null 2>&1
+
+say "starting $unit (Open WebUI; a first start takes a minute or two)"
+systemctl reset-failed "$unit" 2>/dev/null || true
+systemctl restart "$unit" || true
+# Ждём ответа по HTTPS до пяти минут; служба, которая упала или запускается
+# уже который раз, — отказ сразу, с её журналом.
+failed=1
+for _ in $(seq 100); do
+	if python3 "$py" health "$port" 3 >"$tmp/health"; then
+		failed=0
+		break
+	fi
+	case $(systemctl is-active "$unit" 2>/dev/null || true) in failed | inactive) break ;; esac
+	restarts=$(systemctl show -p NRestarts --value "$unit" 2>/dev/null || true)
+	case $restarts in '' | 0 | 1) ;; *) break ;; esac
+done
+if [ "$failed" -eq 1 ]; then
+	printf '   %s does not answer on port %s: %s\n' "$unit" "$port" "$(cat "$tmp/health")"
+	journalctl -u "$unit" -n 15 --no-pager 2>/dev/null | sed 's/^/     /' || true
+	# Пароль администратора этот запуск не оставляет и не показывает: учётной
+	# записи нет, следующий запуск заведёт её с новым.
+	python3 "$py" no-password "$env_file"
+	die "$unit does not run: the reason is above and in the journal (journalctl -u $unit). The settings are written: correct what is named and run this script again"
+fi
+printf '   %-10s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || true)"
+
+cert_bad=0 wired=0
+say "the chat's certificate, as the browsers will see it"
+rc=0
+python3 "$py" names-it "$port" "$name" || rc=$?
+if [ "$rc" -eq 1 ]; then cert_bad=1; fi
+if [ -n "$password" ]; then
+	say "the chat's way to the models, through the gateway"
+	rc=0
+	python3 "$py" models "$port" "$admin" "$password" || rc=$?
+	if [ "$rc" -eq 1 ]; then wired=1; fi
+fi
+# Пароль администратора нужен только первому запуску: в настройках, которые
+# читает следующий, его нет.
+python3 "$py" no-password "$env_file"
+python3 "$py" note "$server" "$url"
+
+models_line="the office's own at $(val local_model)"
+people_line="Admin Panel > Users: add the people (their emails end with @$domain)"
+if [ "$(val signup)" = 1 ]; then
+	people_line="people register themselves with an email of @$domain; Admin Panel > Users: approve each (pending > user)"
+fi
+if [ -n "$cloud" ]; then
+	models_line="$models_line; the cloud at $cloud for the chat's group \"$cloud_group\", $cloud_limit questions a day each (what is private in a question goes to the office's $(val private_model) instead)"
+	people_line="$people_line; Groups: make the group \"$cloud_group\" and put there those who may ask the cloud"
+fi
+if [ -n "$password" ]; then
+	admin_line="$admin, password (shown only now; change it after the first sign-in): $password"
+else
+	admin_line="$admin (the account of the first run)"
+fi
+cat <<EOF
+
+The chat:          $url   log: journalctl -u $unit
+Its administrator: $admin_line
+The models:        $models_line
+In the chat:       $people_line
+The manager's page shows the chat's questions under the people's names. An administrator of the chat can speak for any of them.
+The firewall is not touched: open the port $port to the office's machines.
+EOF
+[ "$cert_bad" -eq 0 ] || die "the chat runs, but the server's certificate does not name $name: --name names one it has, or install-server.sh --new-cert --name ... makes a certificate with this name too"
+[ "$wired" -eq 0 ] || die "the chat runs, but it got no models through the gateway (see above)"

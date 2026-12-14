@@ -3,9 +3,9 @@
 с systemd, от начала до конца. Только на одноразовой машине (CI: ubuntu): скрипт
 заводит пользователей и службы и пишет в /etc и /var/lib.
 
-    sudo python3 scripts/linux-check.py dist
+    sudo python3 scripts/linux-check.py dist [--chat] [--wipe]
 
-dist — папка с esgate, esview, esreceipt и esmcp. То же, что
+dist — папка с esgate, esview, esreceipt, esmcp и essetup. То же, что
 scripts/windows-check.ps1 проверяет на Windows: службы под своими
 пользователями стартуют на правах, которые дал установщик; запрос сотрудника
 через шлюз доходит до модели без его токена и виден руководителю с ответом;
@@ -13,6 +13,24 @@ scripts/windows-check.ps1 проверяет на Windows: службы под �
 компании идёт к локальной модели с её ключом; настройки, с которыми шлюз не
 запустится, — отказ до запуска служб; install-mcp.sh ставит сервер esmcp
 службой и вписывает его на вкладку действий страницы; удаление.
+
+Сертификат (DECISIONS, п. 113): по имени сервера (--name) установщик делает
+его сам и записывает о себе файл сервера, из которого esgate users берёт
+список, адрес шлюза и сертификат УЦ; имя, которого сертификат не называет, —
+отказ; сертификат от certbot (--letsencrypt) берётся из его папки, а
+продлённый доходит до служб крючком, без перезапуска. Настоящего certbot и
+Let's Encrypt здесь нет: его папку проверка складывает сама.
+
+Машина сотрудника (п. 115): essetup, запущенный обычным пользователем рядом
+с файлом сотрудника, через sudo кладёт корень УЦ в хранилище системы и пишет
+настройки Claude Code и Codex; -remove убирает их.
+
+Чат (п. 114): install-chat.sh ставит Open WebUI контейнером — здесь его
+заглушку (scripts/chat-stub: те же переменные, запуск и адреса API) или образ
+из ES_CHAT_IMAGE, чтобы пройти то же с настоящим Open WebUI. Вопрос человека
+из чата доходит до своей модели и до облака под его именем; группа, предел в
+сутки и личное — как пишет установщик. Нужен Docker: без него шаг
+пропускается, а с --chat это отказ.
 """
 import grp
 import json
@@ -20,6 +38,7 @@ import os
 import pwd
 import re
 import shutil
+import socket
 import ssl
 import stat
 import subprocess
@@ -35,6 +54,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ETC, VAR, UNITS = "/etc/evidencestore", "/var/lib/evidencestore", "/etc/systemd/system"
 USERS = ETC + "/users.json"
 GATE, VIEW = ETC + "/esgate/gate.json", ETC + "/esview/view.json"
+SERVER, CA = ETC + "/server.json", ETC + "/tls/office-ca.crt"
+LE = "/etc/letsencrypt"
+HOOK = LE + "/renewal-hooks/deploy/evidencestore"
+# Сотрудник проверки (essetup): обычный пользователь этой машины; куда
+# essetup кладёт корень УЦ (Debian, Ubuntu) и настройки Claude Code.
+DEV = "es-check-dev"
+ROOTS = "/usr/local/share/ca-certificates"
+CLAUDE = "/etc/claude-code/managed-settings.d/evidencestore.json"
 
 
 def check(ok, what):
@@ -62,7 +89,7 @@ def active(name):
 
 def dump():
     for u in sorted(os.listdir(UNITS)) if os.path.isdir(UNITS) else []:
-        if u.startswith(("esgate", "esview", "esmcp-")) and u.endswith(".service"):
+        if u.startswith(("esgate", "esview", "esmcp-", "eschat")) and u.endswith(".service"):
             print("==== journal of " + u)
             run("journalctl", "-u", u[:-8], "-n", "30", "--no-pager")
     print("==== the model saw")
@@ -87,8 +114,9 @@ def mode(path):
 
 
 # Модель — на 127.0.0.1:18080: отвечает как Chat Completions и помнит, что к
-# ней пришло.
+# ней пришло. Вторая, на 18081, — облако чата: свой список моделей и ответ.
 SEEN = []
+MODELS = {18080: (["gpt-check", "office-model"], "hello from the check"), 18081: (["cloud-check"], "hello from the cloud")}
 
 
 class Model(BaseHTTPRequestHandler):
@@ -96,15 +124,21 @@ class Model(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        answer = b""
+        if self.path.endswith("/models"):
+            answer = json.dumps({"object": "list", "data": [{"id": m, "object": "model"} for m in MODELS[self.server.server_port][0]]}).encode()
         self.send_response(200)
-        self.send_header("Content-Length", "0")
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(answer)))
         self.end_headers()
+        self.wfile.write(answer)
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("utf-8")
-        SEEN.append({"path": self.path, "auth": self.headers.get("Authorization", ""), "headers": str(self.headers), "body": body})
+        SEEN.append({"path": self.path, "auth": self.headers.get("Authorization", ""), "headers": str(self.headers), "body": body,
+                     "port": self.server.server_port})
         answer = json.dumps({"id": "chatcmpl-check", "object": "chat.completion", "created": 1, "model": "gpt-check",
-                             "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello from the check"}, "finish_reason": "stop"}],
+                             "choices": [{"index": 0, "message": {"role": "assistant", "content": MODELS[self.server.server_port][1]}, "finish_reason": "stop"}],
                              "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -113,13 +147,57 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(answer)
 
 
-def fetch(url, headers=None, body=None, tries=1):
-    """Ответ по HTTP(S): код и текст. Корень — office-ca.crt проверки."""
+def served(port=8443):
+    """Сертификат, который служба отдаёт на этой машине (PEM), без проверки."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as raw:
+            with ctx.wrap_socket(raw) as s:
+                return ssl.DER_cert_to_PEM_cert(s.getpeercert(binary_form=True))
+    except OSError as e:
+        return str(e)
+
+
+def pem(path):
+    """Сертификат из файла в том же виде, что у served."""
+    return ssl.DER_cert_to_PEM_cert(ssl.PEM_cert_to_DER_cert(read(path).strip()))
+
+
+def serves(path, port=8443):
+    """Отдаёт ли служба сертификат из файла; ждёт, пока она его перечитает."""
+    for _ in range(40):
+        if served(port) == pem(path):
+            return True
+        time.sleep(1)
+    return False
+
+
+def pid(unit):
+    return run("systemctl", "show", "-p", "MainPID", "--value", unit, quiet=True)[1].strip()
+
+
+def certbot(n, src):
+    """Сертификат le.example, как его хранит certbot: версия n в archive, ссылки на неё в live."""
+    arch, live = LE + "/archive/le.example", LE + "/live/le.example"
+    os.makedirs(arch, exist_ok=True)
+    os.makedirs(live, exist_ok=True)
+    for name, file in (("fullchain", "gate.crt"), ("privkey", "gate.key")):
+        shutil.copy(src + "/" + file, "%s/%s%d.pem" % (arch, name, n))
+        link = "%s/%s.pem" % (live, name)
+        if os.path.lexists(link):
+            os.remove(link)
+        os.symlink("../../archive/le.example/%s%d.pem" % (name, n), link)
+
+
+def fetch(url, headers=None, body=None, tries=1, ctx=None):
+    """Ответ по HTTP(S): код и текст. Корень — УЦ установки (TLS) или ctx."""
     last = None
     for _ in range(tries):
         req = urllib.request.Request(url, data=body.encode("utf-8") if body is not None else None, headers=headers or {})
         try:
-            with urllib.request.urlopen(req, context=TLS if url.startswith("https") else None, timeout=20) as r:
+            with urllib.request.urlopen(req, context=(ctx or TLS) if url.startswith("https") else None, timeout=60) as r:
                 return r.status, r.read().decode("utf-8")
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode("utf-8", "replace")
@@ -133,12 +211,16 @@ def wipe():
     """Следы прежнего прогона: только с --wipe, на своей одноразовой машине."""
     units = [u[:-8] for u in os.listdir(UNITS)] if os.path.isdir(UNITS) else []
     for u in units:
-        if u in ("esgate", "esview") or u.startswith("esmcp-"):
+        if u in ("esgate", "esview", "eschat") or u.startswith("esmcp-"):
             subprocess.run(["systemctl", "disable", "--now", u], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             os.remove("%s/%s.service" % (UNITS, u))
     subprocess.run(["systemctl", "daemon-reload"])
     shutil.rmtree(ETC, ignore_errors=True)
     shutil.rmtree(VAR, ignore_errors=True)
+    for d in (LE + "/live/le.example", LE + "/archive/le.example"):
+        shutil.rmtree(d, ignore_errors=True)
+    if os.path.exists(HOOK):
+        os.remove(HOOK)
     for p in pwd.getpwall():
         if p.pw_name in ("esgate", "esview") or p.pw_name.startswith("esmcp-"):
             subprocess.run(["userdel", p.pw_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -149,10 +231,28 @@ def wipe():
             os.remove("/usr/local/bin/" + f)
         except FileNotFoundError:
             pass
+    if shutil.which("docker"):
+        subprocess.run(["docker", "rm", "-f", "evidencestore-chat"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    no_dev()
+
+
+def no_dev():
+    """Убрать сотрудника проверки и то, что essetup положил на машину."""
+    subprocess.run(["userdel", "-r", DEV], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for f in ["/etc/sudoers.d/" + DEV, CLAUDE] + [ROOTS + "/" + f for f in roots()]:
+        if os.path.exists(f):
+            os.remove(f)
+    if shutil.which("update-ca-certificates"):
+        subprocess.run(["update-ca-certificates", "--fresh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def roots():
+    """Корни, которые essetup положил в хранилище системы."""
+    return sorted(f for f in os.listdir(ROOTS) if f.startswith("evidencestore-gateway-ca-")) if os.path.isdir(ROOTS) else []
 
 
 if len(sys.argv) < 2 or os.geteuid() != 0:
-    sys.exit("usage: sudo python3 scripts/linux-check.py DIST [--wipe]")
+    sys.exit("usage: sudo python3 scripts/linux-check.py DIST [--chat] [--wipe]")
 if "--wipe" in sys.argv:
     wipe()
 if os.path.exists(ETC) or os.path.exists(VAR):
@@ -162,24 +262,35 @@ work = tempfile.mkdtemp(prefix="es-linux-check-")
 os.chmod(work, 0o755)
 dist = os.path.join(work, "dist")
 os.mkdir(dist)
-for f in ("esgate", "esview", "esreceipt", "esmcp"):
+for f in ("esgate", "esview", "esreceipt", "esmcp", "essetup"):
     shutil.copy2(os.path.join(sys.argv[1], f), dist)
-for f in ("install-server.sh", "install-mcp.sh"):
+for f in ("install-server.sh", "install-mcp.sh", "install-chat.sh"):
     shutil.copy2(os.path.join(ROOT, "deploy/linux", f), dist)
-install, mcp = dist + "/install-server.sh", dist + "/install-mcp.sh"
+install, mcp, chat = dist + "/install-server.sh", dist + "/install-mcp.sh", dist + "/install-chat.sh"
 
-# Сертификат сервера — как его сделает офис без своего УЦ: esgate cert.
-office = work + "/office"
-code, _ = run(dist + "/esgate", "cert", "-name", "localhost", "-name", "127.0.0.1", "-dir", office)
-check(code == 0 and sorted(os.listdir(office)) == ["gate.crt", "gate.key", "office-ca.crt"], "esgate cert makes the server's certificate and its CA")
-TLS = ssl.create_default_context(cafile=office + "/office-ca.crt")
-cert = ["--tls-cert", office + "/gate.crt", "--tls-key", office + "/gate.key"]
+for port in MODELS:
+    threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), Model).serve_forever, daemon=True).start()
 
-threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", 18080), Model).serve_forever, daemon=True).start()
+# 0. Без имени сервера и без сертификата ставить нечего: отказ до любой записи.
+for args, want, what in (
+        ([], "a certificate for the gateway and the page is needed", "a first run without a name and without a certificate is refused"),
+        (["--name", "https://gate.office.example:8443"], "DNS name or address alone", "a name with a scheme and a port is refused"),
+        (["--letsencrypt", "gate.office.example"], "no /etc/letsencrypt/live/gate.office.example/fullchain.pem", "--letsencrypt without certbot's certificate is refused"),
+        (["--name", "localhost", "--tls-cert", work + "/none.crt", "--tls-key", work + "/none.key"], "no file", "certificate files that are not there are refused")):
+    code, text = run(install, *args)
+    check(code != 0 and want in text and not os.path.exists(ETC) and not os.path.exists(VAR), what + ", nothing written")
 
-# 1. Первая установка.
-code, text = run(install, *cert, "--manager", "director")
+# 1. Первая установка: сертификат на имена сервера делает сам установщик.
+code, text = run(install, "--name", "localhost", "--name", "127.0.0.1", "--manager", "director")
 check(code == 0, "install-server.sh exits with 0")
+check("localhost: the certificate names it and is good until" in text and "127.0.0.1: the certificate names it" in text,
+      "the installer checks the gateway's certificate against each name of the server")
+check(sorted(os.listdir(ETC + "/tls")) == ["office-ca.crt", "tls.crt", "tls.key"] and mode(CA) == "root:evidencestore 0644",
+      "the certificate is made by the installer; its CA's certificate is kept, the CA's key is not")
+check(json.loads(read(SERVER)) == {"names": ["localhost", "127.0.0.1"], "tls": "own", "users_file": USERS,
+                                   "gateway": "https://localhost:8443", "view": "https://localhost:8096", "ca": CA} and
+      mode(SERVER) == "root:root 0644", "the server file names the users file, the gateway's address and the CA")
+TLS = ssl.create_default_context(cafile=CA)
 director = (re.search(r"estk_[A-Za-z0-9_-]{43}", text) or [""])[0]
 check(director != "", "the manager's token is printed")
 check("ok: the gateway starts with these settings" in text, "the installer checks the gateway's settings before the services start")
@@ -193,10 +304,14 @@ _, out = run("runuser", "-u", "esgate", "--", "/usr/local/bin/esgate", "-config"
 defaults = [line for line in out.splitlines() if line.startswith("route ")]
 check(len(defaults) == 3, "esgate -check names the three routes of a gateway without routes")
 
-# 2. Сотрудник; маршрут /openai — к модели проверки.
-code, out = run("/usr/local/bin/esgate", "users", "add", "-file", USERS, "-name", "ivanov", "-access", "llm", "-department", "Sales", quiet=True)
-ivanov = out.strip().splitlines()[-1] if out.strip() else ""
-check(code == 0 and re.fullmatch(r"estk_[A-Za-z0-9_-]{43}", ivanov) is not None, "esgate users add prints the employee's token")
+# 2. Сотрудник: ни списка, ни адреса шлюза, ни сертификата УЦ команде не
+# называют — они в файле сервера. Маршрут /openai — к модели проверки.
+setup_file = work + "/ivanov.essetup"
+code, out = run("/usr/local/bin/esgate", "users", "add", "-name", "ivanov", "-access", "llm", "-department", "Sales", "-setup", setup_file, quiet=True)
+ivanov = (re.search(r"^estk_[A-Za-z0-9_-]{43}$", out, re.M) or [""])[0]
+check(code == 0 and ivanov != "", "esgate users add prints the employee's token; the users file is the server file's")
+check(json.loads(read(setup_file)) == {"gateway": "https://localhost:8443", "name": "ivanov", "token": ivanov, "ca": read(CA)} and
+      mode(setup_file) == "root:root 0600", "the employee's file has the gateway's address and the CA of the server file, and the token")
 check(mode(USERS) == "root:evidencestore 0640", "the users file keeps its owner and mode after a command")
 g = json.loads(read(GATE))
 g["routes"] = [{"path": "/openai", "api": "openai", "upstream": "http://127.0.0.1:18080/v1"}]
@@ -238,10 +353,61 @@ check(mode(VAR + "/esgate/receipts/gate.jsonl") == "esgate:esview 0640" and mode
 views = VAR + "/esview/views.jsonl"
 check(os.path.exists(views) and '"viewer":"director"' in read(views), "the view log names the manager")
 
-# 5. Ещё раз, без параметров: настройки те же.
+# 4a. Машина сотрудника на Linux (DECISIONS, п. 115): здесь она та же, что
+# сервер. Сотрудник — обычный пользователь; программу рядом с файлом
+# сотрудника запускает он, права root она берёт сама, через sudo (нет sudo на
+# машине — её запускает root, как это сделал бы sudo).
+no_dev()
+home = "/home/" + DEV
+check(run("useradd", "-m", "-s", "/bin/bash", DEV, quiet=True)[0] == 0, "an ordinary user for the employee's machine")
+for src, name in ((dist + "/essetup", "essetup"), (setup_file, "ivanov.essetup")):
+    shutil.copy2(src, home + "/" + name)
+    shutil.chown(home + "/" + name, DEV, DEV)
+with_sudo = shutil.which("sudo") is not None and os.path.isdir("/etc/sudoers.d")
+if with_sudo:
+    write("/etc/sudoers.d/" + DEV, DEV + " ALL=(ALL) NOPASSWD:ALL\n")
+    os.chmod("/etc/sudoers.d/" + DEV, 0o440)
+
+
+def essetup(*args):
+    line = "cd %s && ./essetup %s </dev/null" % (home, " ".join(args))
+    if with_sudo:
+        return run("runuser", "-u", DEV, "--", "sh", "-c", line)
+    return run("env", "SUDO_USER=" + DEV, "sh", "-c", line)
+
+
+code, text = essetup()
+check(code == 0 and "send their requests through the gateway as ivanov" in text and "the gateway answers: ok" in text,
+      "essetup next to the employee's file sets the machine up" + (", started by an ordinary user through sudo" if with_sudo else ""))
+check(len(roots()) == 1 and pem(ROOTS + "/" + roots()[0]) == pem(CA), "the CA of the employee's file is in the system's store")
+check(fetch("https://localhost:8443/healthz", ctx=ssl.create_default_context())[0] == 200, "a program that trusts the system's store trusts the gateway now")
+c = json.loads(read(CLAUDE))
+check(mode(CLAUDE) == "root:%s 0640" % DEV and c["env"]["ANTHROPIC_BASE_URL"] == "https://localhost:8443/anthropic" and
+      c["env"]["ANTHROPIC_CUSTOM_HEADERS"] == "x-es-token: " + ivanov, "Claude Code's managed settings: the gateway's address and the token, readable by root and the employee only")
+toml = read(home + "/.codex/config.toml")
+check(mode(home + "/.codex/config.toml") == "%s:%s 0600" % (DEV, DEV) and mode(home + "/.codex") == "%s:%s 0700" % (DEV, DEV) and
+      'base_url = "https://localhost:8443/chatgpt"' in toml and 'http_headers = { "x-es-token" = "%s" }' % ivanov in toml,
+      "Codex's config.toml: the gateway's address and the token, the employee's alone")
+code, text = fetch("https://localhost:8443/openai/chat/completions",
+                   {"Content-Type": "application/json", "Authorization": "Bearer sk-check", "x-es-token": re.search(r"estk_[A-Za-z0-9_-]{43}", toml)[0]},
+                   json.dumps({"model": "gpt-check", "messages": [{"role": "user", "content": "from the employee's machine"}]}), ctx=ssl.create_default_context())
+check(code == 200 and "hello from the check" in text, "with the system's store and the token of config.toml a request goes through the gateway")
+code, text = essetup()
+check(code == 0 and len(roots()) == 1 and read(home + "/.codex/config.toml") == toml and json.loads(read(CLAUDE)) == c,
+      "run again, essetup leaves one CA and the same settings")
+code, text = essetup("-remove")
+check(code == 0 and not os.path.exists(CLAUDE) and roots() == [] and "estk_" not in read(home + "/.codex/config.toml") and
+      "esgate" not in read(home + "/.codex/config.toml"), "essetup -remove takes the settings and the CA off the machine")
+check(fetch("https://localhost:8443/healthz", ctx=ssl.create_default_context())[0] == 0, "and the system's store does not trust the gateway any more")
+no_dev()
+
+# 5. Ещё раз, без параметров: настройки, сертификат и файл сервера те же.
 before = read(GATE)
+server_text, crt = read(SERVER), read(ETC + "/tls/tls.crt")
 code, text = run(install)
 check(code == 0 and read(GATE) == before and active("esgate") and active("esview"), "a second run keeps the settings, and the services run")
+check(read(SERVER) == server_text and read(ETC + "/tls/tls.crt") == crt and "localhost: the certificate names it" in text,
+      "it keeps the certificate and the server file, and checks the certificate again")
 
 # 5a. Настройки, с которыми шлюз не запустится (список сотрудников — не JSON):
 # отказ до запуска служб, с причиной на экране.
@@ -354,6 +520,205 @@ v = json.loads(read(VIEW))
 check([a["name"] for a in v["actions"]] == [title, "1c-trade"] and active("esgate") and active("esview"),
       "--force keeps the servers of install-mcp.sh on the page")
 
+# 5g. Чат (DECISIONS, п. 114): install-chat.sh ставит Open WebUI контейнером
+# за шлюзом. Образ — заглушка (scripts/chat-stub) или названный в
+# ES_CHAT_IMAGE настоящий. Своя модель чата — модель проверки (18080), облако —
+# вторая (18081).
+RULES = ETC + "/rules.json"
+CHAT = "https://localhost:8447"
+if shutil.which("docker") is None or subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+    check("--chat" not in sys.argv, "docker is on this machine: the chat's installer needs it")
+    print("skip the chat's installer: no docker on this machine", flush=True)
+else:
+    image = os.environ.get("ES_CHAT_IMAGE", "")
+    if image == "":
+        image = "es-check-chat:1"
+        check(run("docker", "build", "-q", "-t", image, ROOT + "/scripts/chat-stub")[0] == 0, "the stub of Open WebUI is built")
+    first = ["--local-model", "http://127.0.0.1:18080", "--image", image, "--port", "8447", "--language", "ru", "--contact", "ИТ, вн. 204"]
+    gate_text = read(GATE)
+    code, text = run(chat, *first)
+    check(code != 0 and "--admin EMAIL" in text and not os.path.exists(ETC + "/chat") and read(GATE) == gate_text,
+          "the chat's installer without the first administrator is refused, nothing written")
+    code, text = run(chat, "--admin", "admin@office.example", *first)
+    password = (re.search(r"change it after the first sign-in\): (\S+)", text) or ["", ""])[1]
+    check(code == 0 and password != "", "install-chat.sh exits with 0 and prints the administrator's password")
+    listed = (re.search(r"the chat sees through the gateway: (.+)", text) or ["", ""])[1]
+    check(sorted(listed.split(", ")) == ["gpt-check", "office-model"] and "localhost: the certificate names it" in text,
+          "it checks that the chat serves the server's certificate and sees the office's models through the gateway")
+    check(active("eschat") and active("esgate") and json.loads(read(SERVER))["chat"] == CHAT, "eschat and esgate run; the server file names the chat")
+    env_text = read(ETC + "/chat/open-webui.env")
+    check("WEBUI_ADMIN_PASSWORD" not in env_text and password not in env_text and mode(ETC + "/chat/open-webui.env") == "root:root 0600" and
+          mode(ETC + "/chat") == "root:root 0700", "the password does not stay in the chat's settings, and they are root's alone")
+    g = json.loads(read(GATE))
+    check(g["routes"][:-1] == json.loads(gate_text)["routes"] and g["routes"][-1] == {"path": "/local", "api": "openai", "upstream": "http://127.0.0.1:18080/v1", "local": True} and
+          g["policy"] == RULES and g["chat_language"] == "ru" and g["chat_contact"] == "ИТ, вн. 204" and mode(GATE) == "root:esgate 0640",
+          "the gateway keeps its routes and gets /local, the rules file and the chat's words")
+    service = [u for u in json.loads(read(USERS))["users"] if u["name"] == "webui"]
+    check(len(service) == 1 and service[0]["vouches"] == "X-OpenWebUI-User-Email" and service[0]["from"] == ["127.0.0.1", "::1"] and
+          service[0]["domain"] == "office.example" and mode(USERS) == "root:evidencestore 0640",
+          "the chat's service is on the users file: it names people of its domain, from this machine only")
+    check(json.loads(read(RULES))["rules"][0] == {"service": "llm", "who": "*", "route": "/local"} and mode(RULES) == "root:esgate 0640",
+          "the rules let everyone the gateway lets in use the office's model")
+
+    def chat_call(path, token="", body=None):
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        return fetch(CHAT + path, headers, json.dumps(body, ensure_ascii=False) if body is not None else None, tries=30)
+
+    def signin(email, secret):
+        code, text = chat_call("/api/v1/auths/signin", body={"email": email, "password": secret})
+        return json.loads(text).get("token", "") if code == 200 else ""
+
+    def person(admin, name, role, domain="office.example"):
+        chat_call("/api/v1/auths/add", admin, {"name": name, "email": "%s@%s" % (name, domain), "password": "Check-%s-1" % name, "role": role})
+        return signin("%s@%s" % (name, domain), "Check-%s-1" % name)
+
+    def chat_ask(token, model, content):
+        return chat_call("/api/chat/completions", token, {"model": model, "messages": [{"role": "user", "content": content}], "stream": False})
+
+    admin = signin("admin@office.example", password)
+    check(admin != "", "the administrator signs in with the password the installer printed")
+    sidorova, waiting, stranger = person(admin, "sidorova", "user"), person(admin, "waiting", "pending"), person(admin, "stranger", "user", "other.example")
+    code, text = chat_ask(sidorova, "gpt-check", "привет из чата")
+    check(code == 200 and "hello from the check" in text and SEEN[-1]["port"] == 18080 and "привет из чата" in SEEN[-1]["body"],
+          "an employee's question in the chat is answered by the office's model")
+    check("estk_" not in SEEN[-1]["headers"] and "openwebui" not in SEEN[-1]["headers"].lower() and "sidorova" not in SEEN[-1]["headers"],
+          "the model gets neither the chat's token nor the person's email")
+    check(chat_ask(waiting, "gpt-check", "вопрос до одобрения")[0] in (401, 403), "an account that waits for approval asks nothing")
+    code, text = chat_ask(stranger, "gpt-check", "вопрос чужого домена")
+    check(code == 403 and "ИТ, вн. 204" in text and "вопрос чужого домена" not in SEEN[-1]["body"],
+          "a person of another domain is refused by the gateway, in the chat's language and with the contact")
+    text = ""
+    for _ in range(30):
+        code, text = fetch("https://localhost:8096/api/requests", auth)
+        if code == 200 and "привет из чата" in text:
+            break
+        time.sleep(1)
+    check('"user":"sidorova"' in text and '"via":"webui"' in text and "привет из чата" in text,
+          "the manager's page shows the chat's question under the person's name")
+
+    # Облако: группе чата, с пределом в сутки; личное — своей модели, под её
+    # именем (п. 116).
+    cloud_key = work + "/cloud.key"
+    write(cloud_key, "sk-cloud-check\n")
+    cloud = ["--cloud", "http://127.0.0.1:18081/v1", "--cloud-key", cloud_key, "--cloud-model", "cloud-check", "--cloud-group", "Сотрудники", "--cloud-limit", "2"]
+    gate_text = read(GATE)
+    code, text = run(chat, *cloud)
+    check(code != 0 and "--private-model ID" in text and "lists: gpt-check, office-model" in text and read(GATE) == gate_text,
+          "the cloud without the office's model that answers what is private is refused, with the local model's list")
+    code, text = run(chat, *cloud, "--private-model", "nope")
+    check(code != 0 and "has no model of this name" in text and read(GATE) == gate_text, "a name the local model does not list is refused")
+    code, text = run(chat, *cloud, "--private-model", "office-model")
+    check(code == 0 and "route /cloud -> http://127.0.0.1:18081/v1, private requests -> http://127.0.0.1:18080/v1 as office-model" in text and
+          "shown only now" not in text, "the cloud is added by a second run; the administrator's password is not made again")
+    r = json.loads(read(RULES))
+    check(r["groups"] == [{"name": "cloud", "service_groups": ["Сотрудники"]}] and
+          r["rules"][0] == {"service": "llm", "who": "cloud", "route": "/cloud", "limit": "2/day", "private": "local"},
+          "the rules: the cloud for the chat's group, with the limit, what is private to the office's model")
+    admin = signin("admin@office.example", password)
+    check(admin != "", "the chat's data stays: the administrator signs in as before")
+    code, text = chat_call("/api/models", admin)
+    check(code == 200 and sorted(m["id"] for m in json.loads(text)["data"]) == ["cloud-check", "gpt-check", "office-model"],
+          "the chat lists the office's models and the cloud's one")
+    code, text = chat_call("/api/v1/groups/create", admin, {"name": "Сотрудники", "description": "check"})
+    group = json.loads(text)["id"]
+    people = json.loads(chat_call("/api/v1/users/all", admin)[1])
+    people = people["users"] if isinstance(people, dict) else people
+    chat_call("/api/v1/groups/id/%s/users/add" % group, admin, {"user_ids": [u["id"] for u in people if u["email"] == "sidorova@office.example"]})
+    sidorova, kozlov = signin("sidorova@office.example", "Check-sidorova-1"), person(admin, "kozlov", "user")
+    code, text = chat_ask(sidorova, "cloud-check", "вопрос в облако")
+    check(code == 200 and "hello from the cloud" in text and SEEN[-1]["port"] == 18081 and SEEN[-1]["auth"] == "Bearer sk-cloud-check",
+          "a person of the chat's group asks the cloud, with the cloud's key")
+    code, text = chat_ask(kozlov, "cloud-check", "вопрос не из группы")
+    check(code == 403 and "ИТ, вн. 204" in text and "вопрос не из группы" not in SEEN[-1]["body"], "a person outside the group is refused")
+    check(chat_ask(kozlov, "gpt-check", "вопрос своей модели")[0] == 200 and SEEN[-1]["port"] == 18080, "and still asks the office's model")
+    code, text = chat_ask(sidorova, "cloud-check", "позвони по номеру +7 701 123 45 67")
+    check(code == 200 and SEEN[-1]["port"] == 18080 and json.loads(SEEN[-1]["body"])["model"] == "office-model" and SEEN[-1]["auth"] == "",
+          "what is private in a question to the cloud goes to the office's model, under its name and without the cloud's key")
+    check(chat_ask(sidorova, "cloud-check", "второй вопрос в облако")[0] == 200 and SEEN[-1]["port"] == 18081, "what is private is not counted: the second question reaches the cloud")
+    code, text = chat_ask(sidorova, "cloud-check", "третий вопрос в облако")
+    check(code == 403 and "третий вопрос" not in SEEN[-1]["body"], "a question over the day's limit is refused")
+
+    # Ещё раз без параметров: шлюз не трогается, чат перезапускается.
+    gate_pid, gate_text, rules_text, users_text = pid("esgate"), read(GATE), read(RULES), read(USERS)
+    code, text = run(chat)
+    check(code == 0 and pid("esgate") == gate_pid and read(GATE) == gate_text and read(RULES) == rules_text and read(USERS) == users_text and
+          "shown only now" not in text and active("eschat"), "a run without parameters keeps the gateway's settings, the rules and the service's token; the gateway is not restarted")
+    # Локальная модель установщиком сервера — после чата: маршруты чата
+    # остаются, как их записал его установщик.
+    code, text = run(install, "--local-model", "http://localhost:18080/")
+    by_path = {r["path"]: r for r in json.loads(read(GATE))["routes"]}
+    check(code == 0 and by_path["/local"] == {"path": "/local", "api": "openai", "upstream": "http://127.0.0.1:18080/v1", "local": True} and
+          by_path["/cloud"]["private"] == "http://127.0.0.1:18080/v1" and by_path["/cloud"]["private_model"] == "office-model" and active("esgate"),
+          "install-server.sh --local-model leaves the chat's routes as the chat's installer wrote them")
+    check("The chat:         " + CHAT in text, "and its last lines name the chat's address")
+    code, text = run(chat, "--remove")
+    _, names = run("docker", "ps", "-a", "--format", "{{.Names}}", quiet=True)
+    check(code == 0 and not active("eschat") and not os.path.exists(UNITS + "/eschat.service") and "evidencestore-chat" not in names and
+          os.path.exists(VAR + "/chat/webui.db") and os.path.exists(ETC + "/chat/chat.json"), "install-chat.sh --remove deletes the service and the container; the data and the settings stay")
+    if image == "es-check-chat:1":
+        run("docker", "rmi", image, quiet=True)
+
+# 5f. Сертификат. Имя, которого установленный сертификат не называет, —
+# отказ, пока службы работают; --new-cert делает новый, с новым УЦ.
+server_text, old_ca = read(SERVER), read(CA)
+code, text = run(install, "--name", "gate.office.example")
+check(code != 0 and "was made for localhost, 127.0.0.1" in text and "--new-cert" in text and read(SERVER) == server_text and active("esgate"),
+      "a name the installed certificate does not have is refused, the services untouched")
+code, text = run(install, "--name", "gate.office.example", "--name", "localhost", "--new-cert")
+check(code == 0 and "gate.office.example: the certificate names it" in text and read(CA) != old_ca,
+      "--new-cert makes a certificate for the names given, with a new CA")
+s = json.loads(read(SERVER))
+check(s["names"] == ["gate.office.example", "localhost"] and s["gateway"] == "https://gate.office.example:8443" and s["ca"] == CA,
+      "the server file has the new names and the gateway's new address")
+TLS = ssl.create_default_context(cafile=CA)
+check(fetch("https://localhost:8443/healthz", tries=30)[0] == 200 and serves(ETC + "/tls/tls.crt", 8444),
+      "the gateway answers with the new certificate, and the MCP server that was running takes it without a restart")
+code, out = run("/usr/local/bin/esgate", "users", "renew", "-name", "ivanov", "-setup", setup_file, quiet=True)
+e = json.loads(read(setup_file))
+check(code == 0 and e["gateway"] == "https://gate.office.example:8443" and e["ca"] == read(CA) and e["token"] != ivanov,
+      "a new employee's file carries the new address and the new CA")
+
+# Сертификат файлами, который имени сервера не называет: службы работают, а
+# скрипт кончается отказом — клиенты такой сервер не примут.
+other, le1, le2 = work + "/other", work + "/le1", work + "/le2"
+for d, n in ((other, "other.example"), (le1, "le.example"), (le2, "le.example")):
+    run(dist + "/esgate", "cert", "-name", n, "-dir", d, quiet=True)
+code, text = run(install, "--tls-cert", other + "/gate.crt", "--tls-key", other + "/gate.key", "--name", "localhost")
+check(code != 0 and "localhost: the certificate does NOT name it" in text and "the certificate does not fit" in text and
+      active("esgate") and active("esview"), "a certificate that does not name the server: the script says so and exits with an error")
+s = json.loads(read(SERVER))
+check(s["tls"] == "files" and "ca" not in s and not os.path.exists(CA), "with a certificate given as files the server file names no CA, and the previous CA is gone")
+
+# Сертификат от certbot: из его папки; имя сервера — имя сертификата.
+certbot(1, le1)
+code, text = run(install, "--letsencrypt", "le.example")
+check(code == 0 and "le.example: the certificate names it" in text and "note: this machine does not trust the CA" in text,
+      "--letsencrypt takes the certificate certbot keeps; a CA this machine does not know is a note, not an error")
+s = json.loads(read(SERVER))
+check(s["tls"] == "letsencrypt" and s["letsencrypt"] == LE + "/live/le.example" and s["names"] == ["le.example"] and
+      s["gateway"] == "https://le.example:8443" and "ca" not in s, "the server file names certbot's certificate, and no CA for the employees' files")
+check(mode(HOOK) == "root:root 0755" and served() == pem(le1 + "/gate.crt"), "the renewal hook is written, and the gateway serves certbot's certificate")
+# Продление: certbot кладёт новую версию и зовёт крючок.
+gate_pid = pid("esgate")
+certbot(2, le2)
+code, _ = run("env", "RENEWED_LINEAGE=" + LE + "/live/other.example", HOOK)
+check(code == 0 and read(ETC + "/tls/tls.crt") == read(le1 + "/gate.crt"), "the hook leaves the renewal of another certificate alone")
+code, _ = run("env", "RENEWED_LINEAGE=" + LE + "/live/le.example", "RENEWED_DOMAINS=le.example", HOOK)
+check(code == 0 and read(ETC + "/tls/tls.crt") == read(le2 + "/gate.crt") and read(ETC + "/tls/tls.key") == read(le2 + "/gate.key") and
+      mode(ETC + "/tls/tls.crt") == "root:evidencestore 0640" and mode(ETC + "/tls/tls.key") == "root:evidencestore 0640" and
+      sorted(os.listdir(ETC + "/tls")) == ["tls.crt", "tls.key"], "after a renewal the hook puts the new certificate and key where the services read them, with the same rights")
+check(serves(le2 + "/gate.crt") and serves(le2 + "/gate.crt", 8096) and serves(le2 + "/gate.crt", 8444) and pid("esgate") == gate_pid,
+      "the gateway, the page and the MCP server serve the renewed certificate without a restart")
+# Сертификат больше не от certbot — крючок убирается; снова от него — пишется.
+code, text = run(install, "--tls-cert", le2 + "/gate.crt", "--tls-key", le2 + "/gate.key")
+check(code == 0 and not os.path.exists(HOOK) and json.loads(read(SERVER))["tls"] == "files", "with a certificate that is not certbot's the hook is deleted")
+code, text = run(install, "--letsencrypt", "le.example")
+check(code == 0 and os.path.exists(HOOK), "and written again with certbot's")
+code, text = run(install)
+check(code == 0 and os.path.exists(HOOK) and json.loads(read(SERVER)) == s, "a run without parameters keeps certbot's certificate, the hook and the server file")
+
 # 5e. Удаление.
 for n in ("pg-shop", "1c-trade"):
     code, _ = run(mcp, "--name", n, "--remove")
@@ -362,6 +727,9 @@ check(os.path.exists(mconf) and not os.path.exists("/usr/local/bin/esmcp"), "the
 code, _ = run(install, "--remove")
 check(code == 0 and not active("esgate") and not active("esview") and not os.path.exists(UNITS + "/esgate.service") and
       not os.path.exists("/usr/local/bin/esgate"), "install-server.sh --remove deletes the services and the programs")
-check(os.path.exists(USERS) and os.path.exists(VAR + "/esgate/keys/gate.key"), "the data stays")
+check(os.path.exists(USERS) and os.path.exists(VAR + "/esgate/keys/gate.key") and os.path.exists(SERVER), "the data stays")
+check(not os.path.exists(HOOK), "the renewal hook is deleted with the services")
+for d in (LE + "/live/le.example", LE + "/archive/le.example"):
+    shutil.rmtree(d, ignore_errors=True)
 shutil.rmtree(work, ignore_errors=True)
 print("linux-check: all checks passed")
