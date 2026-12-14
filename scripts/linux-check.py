@@ -640,6 +640,44 @@ else:
     code, text = chat_ask(sidorova, "cloud-check", "третий вопрос в облако")
     check(code == 403 and "третий вопрос" not in SEEN[-1]["body"], "a question over the day's limit is refused")
 
+    # Какие модели своей чат показывает и с какой начинается новый разговор
+    # (P-825, P-826): без --model — весь список своей модели, служебные тоже.
+    env_text = read(ETC + "/chat/open-webui.env")
+    check("DEFAULT_MODELS" not in env_text, "without --model the chat's settings name no default model")
+    loader = read(ETC + "/chat/loader.js")
+    check("setAttribute('translate', 'no')" in loader and "notranslate" in loader and mode(ETC + "/chat/loader.js") == "root:root 0644" and
+          "-v /etc/evidencestore/chat/loader.js:/app/build/static/loader.js:ro" in read(ETC + "/chat/run.sh"),
+          "the chat's page is kept from the browser's translation: loader.js in place of Open WebUI's empty one (P-828)")
+    if image != "es-check-chat:1":
+        code, text = fetch(CHAT + "/static/loader.js", tries=30)
+        check(code == 200 and "notranslate" in text, "and the chat serves it")
+    check("\nUSER_PERMISSIONS_CHAT_MULTIPLE_MODELS=False\n" in env_text,
+          "an employee asks one model at a time: no Compare in the chat's list of models (P-827)")
+    chat_text = read(ETC + "/chat/chat.json")
+    code, text = run(chat, "--model", "nope")
+    check(code != 0 and "--model nope: the office's model at http://127.0.0.1:18080 has no model of this name" in text and
+          "lists: gpt-check, office-model" in text and read(ETC + "/chat/chat.json") == chat_text,
+          "a model to show that the local model does not list is refused, with its list, nothing written")
+    code, text = run(chat, "--model", "office-model", "--default-model", "gpt-check")
+    check(code != 0 and "--default-model gpt-check: not a model the chat shows; it shows office-model, cloud-check" in text and
+          read(ETC + "/chat/chat.json") == chat_text, "a default model the chat does not show is refused")
+    code, text = run(chat, "--default-model", "a,b")
+    check(code != 0 and "one model, without a comma" in text, "a default model with a comma is refused")
+    code, text = run(chat, "--model", "office-model")
+    env_text = read(ETC + "/chat/open-webui.env")
+    configs = json.loads((re.search(r"^OPENAI_API_CONFIGS=(.*)$", env_text, re.M) or ["", "{}"])[1])
+    check(code == 0 and configs.get("0", {}).get("model_ids") == ["office-model"] and configs.get("1", {}).get("model_ids") == ["cloud-check"] and
+          "\nDEFAULT_MODELS=office-model\n" in env_text and "(the chat shows office-model)" in text and
+          "a new conversation starts with office-model" in text, "--model narrows the office's models, and the first is the default of a new conversation")
+    admin = signin("admin@office.example", password)
+    code, text = chat_call("/api/models", admin)
+    check(code == 200 and sorted(m["id"] for m in json.loads(text)["data"]) == ["cloud-check", "office-model"],
+          "the chat lists the office's model named and the cloud's one, not the rest of the local list")
+    code, text = run(chat, "--default-model", "cloud-check")
+    env_text = read(ETC + "/chat/open-webui.env")
+    check(code == 0 and "\nDEFAULT_MODELS=cloud-check\n" in env_text and '"model_ids":["office-model"]' in env_text,
+          "--default-model may name the cloud's model; the models to show stay as the previous run named them")
+
     # Ещё раз без параметров: шлюз не трогается, чат перезапускается.
     gate_pid, gate_text, rules_text, users_text = pid("esgate"), read(GATE), read(RULES), read(USERS)
     code, text = run(chat)

@@ -37,6 +37,16 @@ The machine needs Docker.
         only to a loopback address.
   --local-model-key FILE
         the file with the local model's key, one line, if it asks for one.
+  --model ID
+        a model of the office's own to show in the chat; give it once for
+        each. Without it the chat shows every model the local model lists,
+        those that cannot chat too (Ollama lists its embedding models, such
+        as bge-m3 and nomic-embed-text).
+  --default-model ID
+        the model a new conversation starts with, one of those the chat
+        shows: the first --model by default. Open WebUI keeps no choice made
+        on a new conversation's page: a person keeps another model with "Set
+        as default" under its name.
   --cloud URL
         a model API in the cloud that speaks Chat Completions, with its path:
         https://api.openai.com/v1 (or a proxy to it on this machine, such as
@@ -109,6 +119,8 @@ while [ $# -gt 0 ]; do
 	--admin) need "$@"; plan_args+=("admin=$2"); shift 2 ;;
 	--local-model) need "$@"; plan_args+=("local_model=$2"); shift 2 ;;
 	--local-model-key) need "$@"; local_key=$2; shift 2 ;;
+	--model) need "$@"; plan_args+=("models+=$2"); shift 2 ;;
+	--default-model) need "$@"; plan_args+=("default_model=$2"); shift 2 ;;
 	--cloud) need "$@"; plan_args+=("cloud=$2"); shift 2 ;;
 	--cloud-key) need "$@"; cloud_key=$2; shift 2 ;;
 	--cloud-model) need "$@"; plan_args+=("cloud_models+=$2"); shift 2 ;;
@@ -238,6 +250,13 @@ def local_model(url):
         bad("--local-model %s: plain HTTP only to a loopback address (127.0.0.1, localhost): every question goes there. A model on another machine needs https, or a tunnel to this one" % url)
     return "%s://%s" % (u.scheme, u.netloc)
 
+def model_name(m):
+    # Пусто — не названо; названное — одной строкой, как его пишет API.
+    return m == "" or (m.strip() == m and len(m) <= 200 and m.isprintable())
+
+def default_model(p):
+    return p.get("default_model") or (p.get("models") or [""])[0]
+
 def number(text, what, low, high):
     if not text.isdigit() or not low <= int(text) <= high:
         bad("%s %s: a number from %d to %d" % (what, text, low, high))
@@ -285,22 +304,32 @@ def plan(old_path, new_path, server_path, pairs):
         if not p["cloud_group"] or "," in p["cloud_group"] or "%" in p["cloud_group"]:
             bad("--cloud-group %s: the group's name as in Open WebUI, without a comma or a %%" % p["cloud_group"])
         number(p["cloud_limit"], "--cloud-limit", 1, 1000000)
-        m = p.get("private_model", "")
-        if m and (m.strip() != m or len(m) > 200 or not m.isprintable()):
-            bad("--private-model %r: the model's name as the local model lists it, such as qwen3:8b" % m)
+        if not model_name(p.get("private_model", "")):
+            bad("--private-model %r: the model's name as the local model lists it, such as qwen3:8b" % p["private_model"])
     elif "cloud_models" in lists or any(pair.split("=", 1)[0] in ("cloud_group", "cloud_limit", "private_model") for pair in pairs):
         bad("--cloud-model, --private-model, --cloud-group and --cloud-limit go with --cloud, the address of a model API")
+    for what, names in (("--model", p.get("models", [])), ("--cloud-model", p.get("cloud_models", [])), ("--default-model", [p.get("default_model", "")])):
+        for m in names:
+            if not model_name(m):
+                bad("%s %r: a model's name as its API lists it, such as qwen3:8b" % (what, m))
+    if "," in p.get("default_model", ""):
+        bad("--default-model %s: one model, without a comma" % p["default_model"])
     number(p["port"], "--port", 1, 65535)
     if p["language"] not in ("en", "ru"):
         bad("--language %s: en or ru" % p["language"])
     save(new_path, p)
 
-def private_model(plan_path, key_file):
-    # Под каким именем шлюз шлёт своей модели то, что увёл от облака (личное,
-    # служебные запросы чата): модель, которая отвечает только на свои имена
-    # (Ollama), имени модели облака не знает. Имя сверяется с её списком.
+def models_check(plan_path, key_file):
+    # Имена моделей сверяются со списком своей модели: под каким именем шлюз
+    # шлёт ей то, что увёл от облака (--private-model: личное, служебные
+    # запросы чата; модель, которая отвечает только на свои имена, как Ollama,
+    # имени модели облака не знает), какие из её моделей чат показывает
+    # (--model) и с какой начинается новый разговор (--default-model).
     p = load(plan_path)
-    base, name = p["local_model"], p.get("private_model", "")
+    base, cloud = p["local_model"], p.get("cloud", "")
+    private, shown, default = p.get("private_model", ""), p.get("models", []), p.get("default_model", "")
+    if not (cloud or shown or default):
+        return
     ids, why = None, ""
     try:
         req = urllib.request.Request(base + "/v1/models")
@@ -311,12 +340,28 @@ def private_model(plan_path, key_file):
     except (OSError, ValueError, AttributeError) as e:
         why = str(e)
     lists = "" if ids is None else " The model at %s lists: %s." % (base, ", ".join(ids) or "nothing")
-    if not name:
+    if cloud and not private:
         bad("--private-model ID: the office's model that answers instead of the cloud (what is private in a question to the cloud, and the titles of the conversations there), by its name at the local model." + lists)
+    named = ([private] if cloud else []) + shown
     if ids is None:
-        print("   the office's model at %s does not give its list (%s): the name %s is not checked" % (base, why, name))
-    elif name not in ids and not any("*" in i for i in ids):
-        bad("--private-model %s: the office's model at %s has no model of this name.%s" % (name, base, lists))
+        if named or default:
+            print("   the office's model at %s does not give its list (%s): the names %s are not checked" % (base, why, ", ".join(named + [default] if default else named)))
+        return
+    anything = any("*" in i for i in ids)
+    for what, name in [("--private-model", private)] * bool(cloud) + [("--model", m) for m in shown]:
+        if name not in ids and not anything:
+            bad("%s %s: the office's model at %s has no model of this name.%s" % (what, name, base, lists))
+    if default:
+        local = shown or ids
+        if default in local or (not shown and anything):
+            return
+        if cloud and default in p.get("cloud_models", []):
+            return
+        if cloud and not p.get("cloud_models") and default not in ids:
+            print("   --default-model %s: not a model of the office's own; the chat shows it if the cloud lists it, which is not checked here" % default)
+            return
+        shows = ", ".join(local + p.get("cloud_models", [])) if cloud else ", ".join(local)
+        bad("--default-model %s: not a model the chat shows; it shows %s" % (default, shows))
 
 def get(path, key):
     v = load(path).get(key, "")
@@ -380,6 +425,8 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
                "X-OpenWebUI-User-Groups": "{{USER_GROUPS}}", "X-OpenWebUI-User-Group-Ids": "{{USER_GROUP_IDS}}"}
     urls, keys = [gw + "/local"], [one_line(local_key_file) if local_key_file else "none"]
     configs = {"0": {"enable": True, "headers": headers}}
+    if p.get("models"):
+        configs["0"]["model_ids"] = p["models"]
     if p.get("cloud"):
         urls.append(gw + "/cloud")
         keys.append(one_line(cloud_key_file))
@@ -407,10 +454,22 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
         "OPENAI_API_CONFIGS=" + json.dumps(configs, ensure_ascii=False, separators=(",", ":")),
         "ENABLE_FORWARD_USER_INFO_HEADERS=True",
         "BYPASS_MODEL_ACCESS_CONTROL=True",
+        # Сотруднику — одна модель в разговоре (P-827): в режиме «Compare»
+        # списка моделей щелчок добавляет модель, а не заменяет, и на вопрос
+        # отвечают обе — вопрос идёт и в облако. У администратора режим
+        # остаётся; группа с правом chat.multiple_models вернёт его своим.
+        "USER_PERMISSIONS_CHAT_MULTIPLE_MODELS=False",
         "AIOHTTP_CLIENT_SSL_CERT_FILE=" + bundle,
         "WEBUI_ADMIN_EMAIL=" + p["admin"],
         "WEBUI_ADMIN_NAME=Administrator",
     ]
+    # Модель нового разговора. Выбор человека на странице нового разговора
+    # Open WebUI не хранит (только «Set as default» и выбор внутри
+    # разговора), и без DEFAULT_MODELS после обновления страницы стоит первая
+    # модель списка, какая бы ни была.
+    default = default_model(p)
+    if default:
+        lines.append("DEFAULT_MODELS=" + default)
     if password:
         lines.append("WEBUI_ADMIN_PASSWORD=" + password)
     with open(path, "w", encoding="utf-8") as f:
@@ -514,8 +573,10 @@ if cmd == "plan":
     plan(a[0], a[1], a[2], a[3:])
 elif cmd == "get":
     get(a[0], a[1])
-elif cmd == "private-model":
-    private_model(a[0], a[1])
+elif cmd == "default-model":
+    print(default_model(load(a[0])))
+elif cmd == "models-check":
+    models_check(a[0], a[1])
 elif cmd == "gateway-host":
     print(gateway_host(a[0]))
 elif cmd == "is-ip":
@@ -568,11 +629,9 @@ if [ -n "$cloud" ] && [ -z "$cloud_key" ] && [ ! -f "$chat_etc/cloud.key" ]; the
 	die "--cloud-key FILE: the file with the key of $cloud, one line"
 fi
 if [ -z "$cloud" ] && [ -n "$cloud_key" ]; then die "--cloud-key goes with --cloud, the address of a model API"; fi
-if [ -n "$cloud" ]; then
-	known_key=$local_key
-	if [ -z "$known_key" ] && [ -f "$chat_etc/local-model.key" ]; then known_key=$chat_etc/local-model.key; fi
-	python3 "$py" private-model "$plan" "$known_key" || exit 1
-fi
+known_key=$local_key
+if [ -z "$known_key" ] && [ -f "$chat_etc/local-model.key" ]; then known_key=$chat_etc/local-model.key; fi
+python3 "$py" models-check "$plan" "$known_key" || exit 1
 if ! systemctl is-active --quiet "$unit" 2>/dev/null && python3 "$py" busy "$port"; then
 	die "the port $port is taken on this machine: --port N names another for the chat"
 fi
@@ -674,6 +733,29 @@ bundle=/etc/evidencestore-chat-ca/bundle.crt
 url=$(python3 "$py" env "$env_file" "$plan" "$server" "$token_file" "$chat_etc/session.key" "$chat_etc/cloud.key" "$local_key_file" "$bundle" "$password")
 install -o root -g root -m 0600 "$plan" "$chat_json"
 
+# Запрет автоперевода страницы чата (P-828): Open WebUI отдаёт её с
+# lang="en", и браузер, который переводит с английского, переводит её, а
+# подменённые переводчиком надписи страница больше не меняет — на кнопке одна
+# модель, выбрана другая. index.html подключает /static/loader.js (в образе —
+# пустая заготовка): установщик кладёт туда свой.
+cat >"$chat_etc/loader.js" <<'EOF'
+// Written by install-chat.sh of evidencestore; its next run writes it anew.
+// Keeps the browser from translating the chat's page: a translated page stops
+// showing what changes on it, such as the model chosen.
+(function () {
+	var d = document.documentElement;
+	d.setAttribute('translate', 'no');
+	d.classList.add('notranslate');
+	if (!document.querySelector('meta[name="google"]')) {
+		var m = document.createElement('meta');
+		m.name = 'google';
+		m.content = 'notranslate';
+		document.head.appendChild(m);
+	}
+})();
+EOF
+chmod 0644 "$chat_etc/loader.js"
+
 # Запуск контейнера — скриптом: перед каждым запуском он собирает корни,
 # которым чат верит (корни машины и УЦ установки, если сертификат свой).
 docker_bin=$(command -v docker)
@@ -700,6 +782,7 @@ EOF
 	-v $data:/app/backend/data \\
 	-v $etc/tls:/etc/evidencestore/tls:ro \\
 	-v $chat_etc/ca:/etc/evidencestore-chat-ca:ro \\
+	-v $chat_etc/loader.js:/app/build/static/loader.js:ro \\
 	$image bash start.sh --ssl-certfile /etc/evidencestore/tls/tls.crt --ssl-keyfile /etc/evidencestore/tls/tls.key \\
 	--workers 1 --ws-per-message-deflate true
 EOF
@@ -772,6 +855,8 @@ python3 "$py" no-password "$env_file"
 python3 "$py" note "$server" "$url"
 
 models_line="the office's own at $(val local_model)"
+shown=$(val models | paste -sd , - | sed 's/,/, /g')
+[ -z "$shown" ] || models_line="$models_line (the chat shows $shown)"
 people_line="Admin Panel > Users: add the people (their emails end with @$domain)"
 if [ "$(val signup)" = 1 ]; then
 	people_line="people register themselves with an email of @$domain; Admin Panel > Users: approve each (pending > user)"
@@ -780,6 +865,8 @@ if [ -n "$cloud" ]; then
 	models_line="$models_line; the cloud at $cloud for the chat's group \"$cloud_group\", $cloud_limit questions a day each (what is private in a question goes to the office's $(val private_model) instead)"
 	people_line="$people_line; Groups: make the group \"$cloud_group\" and put there those who may ask the cloud"
 fi
+default=$(python3 "$py" default-model "$plan")
+[ -z "$default" ] || models_line="$models_line; a new conversation starts with $default"
 if [ -n "$password" ]; then
 	admin_line="$admin, password (shown only now; change it after the first sign-in): $password"
 else
