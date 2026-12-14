@@ -8,7 +8,13 @@
 # (проверяющему не обязательно сидеть на Linux), сборщик (п. 51), шлюз перед
 # API модели с esreceipt и страница руководителя (пп. 54, 55), MCP-сервер
 # esmcp (п. 88): у заказчика журналы, сервер 1С и ПК сотрудников — на
-# Windows. Под macOS — esverify и esreceipt.
+# Windows. Под macOS — esverify и esreceipt. Программа настройки машины
+# сотрудника essetup — под Windows и Linux (п. 115).
+#
+# Офисный сервер на Linux — ещё и одним архивом на процессор
+# (evidencestore-office-linux-amd64.tar.gz, п. 113): папка evidencestore-office
+# с программами сервера под своими именами, тремя установщиками и essetup для
+# машин сотрудников (Linux того же процессора и essetup.exe).
 # Версию и коммит go build кладёт в бинарник сам (evidencestore version,
 # esverify -version).
 set -euo pipefail
@@ -23,7 +29,7 @@ build() { # ос арх команда
 }
 
 for arch in amd64 arm64; do
-	for cmd in evidencestore escollect eswitness esverify esreceipt esmcp esundo esgate esview; do
+	for cmd in evidencestore escollect eswitness esverify esreceipt esmcp esundo esgate esview essetup; do
 		build linux "$arch" "$cmd"
 	done
 done
@@ -32,7 +38,6 @@ for cmd in esverify esreceipt; do
 	build darwin amd64 "$cmd"
 	build darwin arm64 "$cmd"
 done
-# essetup — программа настройки машины сотрудника: только под Windows.
 for cmd in esverify escollect esgate esview esreceipt esmcp essetup; do
 	build windows amd64 "$cmd" # dist/esgate-windows-amd64.exe и т.д.
 done
@@ -40,14 +45,30 @@ done
 # бинарниками под Windows: их суммы — в SHA256SUMS, происхождение — в
 # attestation, как у бинарников.
 cp deploy/windows/install-server.ps1 deploy/windows/install-mcp.ps1 deploy/windows/setup-client.ps1 "$out/"
-# То же для Linux: установщик офисного сервера и сервера MCP.
-cp deploy/linux/install-server.sh deploy/linux/install-mcp.sh "$out/"
+# То же для Linux: установщики офисного сервера, сервера MCP и чата.
+cp deploy/linux/install-server.sh deploy/linux/install-mcp.sh deploy/linux/install-chat.sh "$out/"
+
+# Архив офисного сервера: те же файлы, что лежат рядом, — программы без
+# суффикса (установщики ищут их в своей папке). Один и тот же архив из одних
+# и тех же файлов: имена по порядку, без времени и владельца сборки.
+for arch in amd64 arm64; do
+	stage=$(mktemp -d)
+	mkdir "$stage/evidencestore-office"
+	for cmd in esgate esview esreceipt esmcp essetup; do
+		cp "$out/$cmd-linux-$arch" "$stage/evidencestore-office/$cmd"
+	done
+	cp "$out/essetup-windows-amd64.exe" "$stage/evidencestore-office/essetup.exe"
+	cp "$out/install-server.sh" "$out/install-mcp.sh" "$out/install-chat.sh" "$stage/evidencestore-office/"
+	tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner --mode=0755 -C "$stage" -cf - evidencestore-office |
+		gzip -n >"$out/evidencestore-office-linux-$arch.tar.gz"
+	rm -rf "$stage"
+done
 
 # Бинарник из изменённого дерева помечен +dirty (vcs.modified): релиз
 # обязан быть ровно коммитом тега. На GitHub Actions это отказ, локально —
 # предупреждение.
 for f in "$out"/*; do
-	case $f in *.ps1 | *.sh) continue ;; esac
+	case $f in *.ps1 | *.sh | *.tar.gz) continue ;; esac
 	if go version -m "$f" | grep -q 'vcs.modified=true'; then
 		echo "release.sh: $f собран из изменённого дерева (+dirty)" >&2
 		[ -z "${GITHUB_ACTIONS:-}" ] || exit 1
