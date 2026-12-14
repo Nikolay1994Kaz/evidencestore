@@ -346,7 +346,7 @@ if ($m) {
     $changed = $old.Count -gt 0
     if (-not $c.PSObject.Properties["policy"]) { SetProp $c "policy" (Slash $rulesFile); $changed = $true }
     if (-not $c.PSObject.Properties["service"]) { SetProp $c "service" $Name; $changed = $true }
-    if ($changed) { WriteJson $conf $c; Say "the server's settings $conf: the rules file $rulesFile" }
+    if ($changed) { WriteJson $conf $c; Say "the server's settings ${conf}: the rules file $rulesFile" }
 }
 
 # Правила службы: нет в файле правил этого сервера — дописываются: -Writers

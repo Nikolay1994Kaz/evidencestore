@@ -608,8 +608,10 @@ broken = json.loads(good)
 del broken["rules"][0]["row_limit"]
 write(RULES, json.dumps(broken, ensure_ascii=False, indent=2) + "\n")
 log = lambda: subprocess.run(["journalctl", "-u", "esmcp-pg-shop", "--no-pager", "-o", "cat"], capture_output=True, text=True).stdout
-check(waits(lambda: "rules not reloaded: the previous version stays in use" in log() and "needs row_limit" in log()) and
-      tools(sidorov) == ["actions", "execute", "query"], "a version with an error stays out of use, and the log says why")
+# Файл служба перечитывает при вызове (не чаще раза в 10 с): ждать — вызывая.
+check(waits(lambda: tools(sidorov) == ["actions", "execute", "query"] and
+            "rules not reloaded: the previous version stays in use" in log() and "needs row_limit" in log()),
+      "a version with an error stays out of use, and the log says why")
 code, text = run("runuser", "-u", "esmcp-pg-shop", "--", "/usr/local/bin/esmcp", "-config", mconf, "-check", quiet=True)
 check(code == 1 and "needs row_limit" in text, "esmcp -check says what is wrong in a version")
 write(RULES, good)
