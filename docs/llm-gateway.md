@@ -19,7 +19,7 @@ It is new and has run against a stand-in for the model APIs and, briefly, agains
 ## What it promises
 
 - **A request is recorded before it leaves.** The `request` receipt is on disk (fsync) before the request is forwarded. If it cannot be written, the request is refused with `503` and nothing is sent.
-- **The client and the model see each other's bytes.** The request body, the credentials (`authorization`, `x-api-key`, `chatgpt-account-id`), the `anthropic-*` and `openai-*` headers, the response stream, its headers and the bodies of errors pass through as they are. The one exception is the note `chat_note` adds to the end of the local model's answer to a question of the chat ([What the chat's people are told](#what-the-chats-people-are-told)); its receipt keeps the answer as the model gave it. The gateway removes its own sender header and `Accept-Encoding` from the request (it reads the answer as it passes and asks for it uncompressed), and no `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host` or `X-Forwarded-Proto` header leaves the office (what a proxy in front of the gateway adds under other names, `X-Forwarded-Port`, `X-Real-IP`, `Via`, passes). The path that leaves is the one from the route's table, not the one the client sent.
+- **The client and the model see each other's bytes.** The request body, the credentials (`authorization`, `x-api-key`, `chatgpt-account-id`), the `anthropic-*` and `openai-*` headers, the response stream, its headers and the bodies of errors pass through as they are. There are two exceptions, both at the office's own model and both set by the administrator: the note `chat_note` adds to the end of the local model's answer to a question of the chat ([What the chat's people are told](#what-the-chats-people-are-told)), whose receipt keeps the answer as the model gave it; and the model's name in a request that goes to the local model of a route with `private_model` ([Private requests to a local model](#private-requests-to-a-local-model)), whose receipt keeps the name the client asked for. What goes to a model API in the cloud is never changed. The gateway removes its own sender header and `Accept-Encoding` from the request (it reads the answer as it passes and asks for it uncompressed), and no `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host` or `X-Forwarded-Proto` header leaves the office (what a proxy in front of the gateway adds under other names, `X-Forwarded-Port`, `X-Real-IP`, `Via`, passes). The path that leaves is the one from the route's table, not the one the client sent.
 - **The answer is streamed, not held.** Each event reaches the client as it arrives.
 - **Every answer has an outcome on record.** The `response` receipt is written when the answer ends, breaks off or never comes, and says which.
 - **One employee, one bundle.** The receipts' action is the sender's name: a bundle for one subject opens everything one person asked, through every route, and nothing of anyone else's.
@@ -170,9 +170,11 @@ A prototype, run on one machine only: see [What was checked](#what-was-checked).
 "private": {"key": "litellm.key", "terms": ["Romashka LLP"], "sticky_hours": 24}
 ```
 
-On Windows, `install-server.ps1 -LocalModel http://127.0.0.1:4000 -LocalModelKey litellm.key -Terms "Romashka LLP"` writes both parts ([In one run](#in-one-run)).
+On Windows, `install-server.ps1 -LocalModel http://127.0.0.1:4000 -LocalModelKey litellm.key -Terms "Romashka LLP"` writes both parts ([In one run](#in-one-run)); on Linux, `install-server.sh --local-model http://127.0.0.1:4000 --local-model-key litellm.key --term "Romashka LLP"` ([On Linux](#on-linux)).
 
 `private` of a route is the base URL of a local model that speaks the route's format; [LiteLLM](https://docs.litellm.ai) in front of Ollama speaks all three (Anthropic Messages, Chat Completions, Responses). Set LiteLLM to send every model name to the local model (`model_name: "*"`), so the gateway forwards the body unchanged.
+
+A local model that answers only to the names of its own models, such as Ollama without LiteLLM in front, does not know the cloud model the client asked for. For it, name its model on the route: `"private_model": "qwen3:8b"` next to `private`. What the gateway sends to `private` then leaves under that name: the value of `"model"` at the top of the body is replaced, and every other byte stays. A compressed body and a body without a model's name go as they came. The request receipt keeps the name the client asked for in `model` and has the name the request left with in `model_sent`; its `sha256` is of the body the client sent.
 
 What counts as private, without a model of its own and with checksums where there are any:
 
@@ -238,11 +240,13 @@ esgate policy can  -config gate.json -name ivanov@office.kz -group Сотруд�
 
 The machines must trust the gateway's certificate. Each person's client sends their token in `x-es-token`: a gateway on the network always has a users file. In a trial on a loopback address without one, the client sends the sender's name in `x-es-user`, 1 to 128 Latin letters, digits and `. _ @ -`. A request without it is refused with `403` and a message saying which header is missing.
 
-On Windows, `essetup.exe` sets up a machine for Claude Code and Codex with a double click. On the office server, issue the person's token together with their file for the program:
+One program, `essetup`, sets up a machine for Claude Code and Codex: on Windows with a double click on `essetup.exe`, on Linux with `sudo ./essetup` ([An employee's Linux machine](#an-employees-linux-machine)). On the office server, issue the person's token together with their file for the program:
 
 ```
 esgate users add -file users.json -name ivanov -access llm -department Sales -setup ivanov.essetup -gateway https://gate.office.example:8443 -ca office-ca.crt
 ```
+
+On a server that `install-server.sh --name` or `--letsencrypt` installed ([On Linux](#on-linux)) the command needs none of the three: `esgate users add -name ivanov -access llm -department Sales -setup ivanov.essetup` takes the users file, the gateway's address and the CA from the server file.
 
 Put `ivanov.essetup` and `essetup.exe` (`essetup-windows-amd64.exe` of a release) into one folder on the person's machine, on its own disk and not on a network drive, and start the program. It asks Windows for administrator rights, puts the CA among the machine's trusted roots, writes the settings of Claude Code and Codex, checks that the gateway answers this machine over TLS, and says what it did; the window stays until Enter. There is no PowerShell window, no execution policy and nothing to type.
 
@@ -252,6 +256,24 @@ Put `ivanov.essetup` and `essetup.exe` (`essetup-windows-amd64.exe` of a release
 - Started from a window that has administrator rights already (a script, a remote session), the program asks nothing and does not wait for a key; `-no-pause` never waits.
 - The program is not signed. For a file that came from the internet Windows may show «Windows protected your PC» (More info, Run anyway), and an antivirus may hold an unknown program: check the file as the other binaries ([On Windows](#on-windows)) before you let it through.
 - It writes the same files as `setup-client.ps1` below, and either removes what the other did: `essetup -remove`, `setup-client.ps1 -Remove`. `-no-claude-code` and `-no-codex` leave one of the two alone.
+
+### An employee's Linux machine
+
+Put `essetup` (`essetup-linux-amd64` or `-arm64` of a release after v0.8.0, or the one in the office server's archive) and the person's file into one folder on their machine and run, as the person who works there:
+
+```sh
+sudo ./essetup
+```
+
+Started without `sudo`, the program starts itself again through it, and `sudo` asks for the password. It does what the Windows program does, in the places Linux has for it:
+
+- The CA of the employee's file goes into the system's store of trusted CAs: `/usr/local/share/ca-certificates` with `update-ca-certificates` on Debian and Ubuntu, and the folders of `update-ca-trust` or `update-ca-certificates` on Fedora and RHEL, Arch and openSUSE. Claude Code (its native installer, or npm with Node 22.15 or later) and Codex read that store, and so do `curl` and Python. Browsers on Linux as a rule do not: Firefox keeps a store in its profile, Chrome and Chromium in `~/.pki/nssdb`. Whoever opens the manager's page or the chat from a browser on Linux, with a certificate the installer made, adds `office-ca.crt` in the browser's settings; with a certificate from Let's Encrypt there is nothing to add. The agents are not concerned.
+- Claude Code gets the managed settings of [Claude Code](#claude-code) as `/etc/claude-code/managed-settings.d/evidencestore.json`, which belongs to root and can be read by root and by the person's group only: it holds the token, and a person cannot change it.
+- Codex gets the provider of [Codex](#codex) in `~/.codex/config.toml` of the person who ran `sudo` (`-user-home` names another profile), with the token in the file itself, as `http_headers`: Linux has no variable of the whole machine that every program started from the desktop reads, as `ES_TOKEN` is on Windows. The file is the person's alone (mode `0600`, its folder `0700`); the previous one stays as `config.toml.bak`, as closed. The MCP servers of `-mcp` get the token the same way.
+- Started by root itself, without `sudo`, it sets up root's profile and says so.
+- It checks that the gateway answers this machine over TLS with the system's store, and says what it did. `sudo ./essetup -remove` takes the settings away and the CA it put there.
+
+The token belongs to the person's account here, not to the machine: another account of the machine reads neither file.
 
 `setup-client.ps1` (next to [`install-server.ps1`](#in-one-run)) does the same from PowerShell, as the sections below describe for Claude Code and Codex on one machine. In PowerShell as administrator, with the person's token from `esgate users add`:
 
@@ -318,6 +340,8 @@ Give the client `https://gate.office.example:8443/openai` where it had `https://
 ## Open WebUI
 
 [Open WebUI](https://github.com/open-webui/open-webui) is a chat in the browser that runs on a server of the office: employees sign in to it, and it sends their requests to a model with a token of its own. On the users list it is a service that vouches for people: with each request it names, in a header, the employee it sends for, and the receipt is under that employee's name — the same login as for their personal token — with `"via": "webui"`. Nothing is installed on the employees' machines.
+
+On Linux, `install-chat.sh` installs Open WebUI next to the gateway and does everything this section describes in one run ([The chat in one run](#the-chat-in-one-run)). The parts, for an installation by hand or on another machine:
 
 On the users list, the service and each person it may name:
 
@@ -467,24 +491,90 @@ Not checked: a live Open WebUI with these words — how a refusal, the note, the
 
 ## On Linux
 
-`install-server.sh` installs the gateway and the manager's page as systemd services in one run. It is in [`deploy/linux/`](../deploy/linux) of the repository and comes with the releases after v0.8.0, next to the binaries. As root, in the folder with `esgate`, `esview` and `esreceipt` (under these names or as in a release, `esgate-linux-amd64`):
+Three scripts install the office server, one run each: `install-server.sh` the gateway and the manager's page as systemd services, `install-chat.sh` the employees' chat, `install-mcp.sh` an MCP server for a database or for 1C. They are in [`deploy/linux/`](../deploy/linux) of the repository and come with the releases after v0.8.0, next to the binaries and in one archive for each processor, `evidencestore-office-linux-amd64.tar.gz` and `-arm64`: the folder `evidencestore-office` with the server's programs, the three scripts and `essetup` for the employees' machines (for Linux, and `essetup.exe` for Windows). On the server:
 
 ```sh
-./esgate cert -name gate.office.example -name 10.0.0.5        # only for an office without a CA of its own
-./install-server.sh --tls-cert gate.crt --tls-key gate.key --manager director
+tar xzf evidencestore-office-linux-amd64.tar.gz && cd evidencestore-office
+sudo ./install-server.sh --name gate.office.example --manager director
 ```
 
-- `--tls-cert` and `--tls-key`: the certificate of the server's name and its key, in PEM; `esgate cert` makes them, with `office-ca.crt` for the employees' machines, as [on Windows](#in-one-run). `--manager` is the first manager on the users file; the script prints their token once.
-- `--local-model http://127.0.0.1:4000`, `--local-model-key litellm.key` and `--term "Romashka LLP"` (once for each word) write the routes and the private check ([Private requests to a local model](#private-requests-to-a-local-model)): the three routes of the gateway, or those the settings already have, each with the local model's address. Plain `http` is taken for a loopback address only. Given on a later run, they change the local model's part of the settings and leave the rest.
+The scripts take the programs from their own folder, under their names or as in a release (`esgate-linux-amd64`); `--bin` names another folder.
+
+- `--name` is how the office's machines call the server: its DNS name or its address, alone, without a scheme or a port. Give it once for each name they use, because a client refuses a server it reached by a name its certificate does not have. The script makes the certificate for these names itself, as `esgate cert` does ([In one run](#in-one-run)): good for two years, from a CA made for it, whose key is not kept and whose certificate stays as `/etc/evidencestore/tls/office-ca.crt` and goes into every employee's file. On a later run the certificate stays; a name it does not have is refused before anything is touched, and `--new-cert` with every `--name` makes a new one. A new certificate has a new CA: the employees' machines need new files (`esgate users renew -setup`).
+- `--letsencrypt gate.office.example` takes the certificate certbot keeps for that name instead ([A certificate from Let's Encrypt](#a-certificate-from-lets-encrypt)); `--tls-cert` and `--tls-key` take a certificate and its key from files, in PEM, for an office whose machines trust its own CA already.
+- `--manager` is the first manager on the users file; the script prints their token once.
+- `--local-model http://127.0.0.1:4000`, `--local-model-key litellm.key` and `--term "Romashka LLP"` (once for each word) write the routes and the private check ([Private requests to a local model](#private-requests-to-a-local-model)): the three routes of the gateway, or those the settings already have, each with the local model's address. Plain `http` is taken for a loopback address only. Given on a later run, they change the local model's part of the settings and leave the rest; the chat's routes stay as `install-chat.sh` wrote them.
 - `--gateway-port` (8443), `--view-port` (8096); `--force` writes the settings anew and keeps the servers `install-mcp.sh` put on the page; `--remove` deletes the services and the programs and keeps the data and the users.
+
+The script records what it installed in `/etc/evidencestore/server.json`: the server's names, where the certificate comes from, the users file, the addresses of the gateway and of the page as the machines call them, and the CA of a certificate it made. `esgate users` on that machine reads it, so the commands name neither the users file nor, for an employee's file, the gateway's address and the CA:
+
+```sh
+sudo esgate users add -name ivanov -access llm -department Sales -setup ivanov.essetup
+```
+
+What a command names itself comes first: `-file`, `-gateway`, `-ca` (`-ca ""` for a file without a CA). The file `ivanov.essetup` then goes to the person's machine with `essetup` ([On the developers' machines](#on-the-developers-machines)).
 
 The programs go to `/usr/local/bin`. The services run as the users `esgate` and `esview`, which the script makes. The settings are root's: `/etc/evidencestore/esgate/gate.json` and `/etc/evidencestore/esview/view.json`, each readable by its service's group; `users.json` and `tls/`, readable by the group `evidencestore`, which holds the users of the services and nobody else. The gateway's key, its receipts and the page's view log are in `/var/lib/evidencestore`: the key is the gateway's user's alone, and the receipts folder belongs to the page's group, so the page reads the receipts and no other user does. The units give each service a read-only system and one folder to write to. The logs go to the journal: `journalctl -u esgate`.
 
-Before it starts the services, the script checks the gateway's settings as a start does (`esgate -check`), as the gateway's user, and prints the result; settings the gateway would not start with stop the script there, with the reason on the screen. Run again, it updates the programs and keeps the key, the users file and the settings. Employees are added with `esgate users add -file /etc/evidencestore/users.json …` ([Who sent it](#who-sent-it-personal-tokens)), as root.
+Before it starts the services, the script checks the gateway's settings as a start does (`esgate -check`), as the gateway's user, and prints the result; settings the gateway would not start with stop the script there, with the reason on the screen. Once they run, it asks the gateway for the certificate it serves and checks it against every name of the server. A name the certificate does not have, or a certificate past its term, ends the script with an error while the services run: every client would refuse such a server. A CA this machine does not know, as with a certificate of the office's own CA given as files, is a note. Run again without parameters, the script updates the programs and keeps the key, the users file, the settings and the certificate.
 
 `install-mcp.sh` installs an MCP server for a database or for 1C on the same machine, one run for each ([PostgreSQL: on Linux in one run](postgres.md#on-linux-in-one-run)), and puts it on the page's tab of [actions in the databases](#what-agents-did-in-the-databases).
 
-What the scripts do not do: they open no port in a firewall; they do not install the collector that sends the receipts to the store ([To the store](#to-the-store)), so rotated receipts files stay until one is set up; they do not set up an employee's Linux machine, which is done by hand ([On the developers' machines](#on-the-developers-machines)). They need systemd, `useradd` and `python3`.
+What the scripts do not do: they open no port in a firewall; they do not get a certificate from Let's Encrypt, which is certbot's work; they do not install the collector that sends the receipts to the store ([To the store](#to-the-store)), so rotated receipts files stay until one is set up. They need systemd, `useradd` and `python3`; the chat needs Docker.
+
+### A certificate from Let's Encrypt
+
+For a server with a public DNS name, a name under a domain the office owns, such as `gate.office.example`. Every system and browser trusts such a certificate, so the employees' machines are given no CA, and the employees' files carry none. The server does not have to be reachable from the internet: with the DNS challenge, the domain is proved by a TXT record. Inside the office the name has to lead to the server's address, by a record in the office's DNS or by an A record with the private address in the public zone. Let's Encrypt issues nothing for `localhost`, for an address of a private network or for a name such as `server.local`: those take `--name`.
+
+certbot gets the certificate, on the server:
+
+```sh
+sudo apt install certbot
+sudo certbot certonly --manual --preferred-challenges dns -d gate.office.example
+sudo ./install-server.sh --letsencrypt gate.office.example --manager director
+```
+
+certbot names a TXT record, `_acme-challenge.gate.office.example`, to add at whoever keeps the domain's DNS, and waits. The installer then takes `fullchain.pem` and `privkey.pem` from `/etc/letsencrypt/live/gate.office.example`, copies them to `/etc/evidencestore/tls` for the services' group, and writes certbot's deploy hook, `/etc/letsencrypt/renewal-hooks/deploy/evidencestore`. After each renewal certbot runs the hook: it copies the new pair, the gateway, the page and the MCP servers take it within about 10 seconds without a restart, and the chat, which reads the certificate at a start only, is restarted. A certificate that is not certbot's any more (`--tls-cert`, `--new-cert`) deletes the hook.
+
+The certificate is good for 90 days, and certbot's timer renews it after 60. **A certificate got with `--manual` is not renewed by itself**: certbot cannot put the TXT record there again. There are three ways:
+
+- the DNS provider has an API and certbot a plugin for it (`certbot-dns-cloudflare`, `certbot-dns-route53` and others): get the certificate with `certbot certonly --dns-<provider> …` instead, and renewals need nobody;
+- `_acme-challenge.gate.office.example` is delegated, by one CNAME record, to a zone that has such an API (acme-dns, or a zone at another provider), with the same result;
+- someone repeats the manual command and the TXT record every two months. `install-server.sh`, run again, names the last day of the certificate the gateway serves.
+
+This was checked without Let's Encrypt itself: the check lays out certbot's folder as certbot keeps it and calls the hook the way certbot does ([What was checked](#what-was-checked)).
+
+### The chat in one run
+
+`install-chat.sh` installs [Open WebUI](#open-webui) on the machine of the gateway, after `install-server.sh`, and connects it to the gateway. The machine needs Docker. The office's own model has to speak Chat Completions at an address this machine reaches: Ollama, LiteLLM, vLLM.
+
+```sh
+sudo ./install-chat.sh --admin admin@office.example --local-model http://127.0.0.1:11434
+```
+
+After it, the employees open `https://gate.office.example` in a browser, sign in, and ask the office's model; the manager's page shows their questions under their names. Nothing is installed on their machines. Their browsers have to trust the server's certificate: with [Let's Encrypt](#a-certificate-from-lets-encrypt) they do; with a certificate the installer made, a machine set up by `essetup` has its CA among the system's roots, which browsers on Windows read, and any other machine is given `office-ca.crt`. What the script does:
+
+- Open WebUI runs as a container under systemd, the service `eschat`, from the image of the version the gateway was checked with (0.14.0; `--image` names another). It serves HTTPS itself, with the server's certificate, on port 443 (`--port`), under the server's first name (`--name` picks another name of the certificate). Its data is in `/var/lib/evidencestore/chat`; its log is in the journal, `journalctl -u eschat`.
+- `--admin` is the email of the chat's first administrator. The account is made at the first start, on empty data; the script prints its password once and takes it out of the settings. An administrator of the chat can speak for any of its people ([Open WebUI](#open-webui)): give the role only to those who administer the gateway.
+- On the users file, the chat becomes the service `webui`, which names people by email, from this machine only, with the `domain` of the administrator's email (`--domain` names another) and the headers of the groups ([People without an entry, and groups of Open WebUI](#people-without-an-entry-and-groups-of-open-webui)): every person of the chat with an email of that domain is let in without a line of their own.
+- The gateway gets the route `/local` to the office's model, the rules file `/etc/evidencestore/rules.json` with the office's model for everyone the gateway lets in, and the words for the chat's people: `--language en|ru` and `--contact "IT, ext. 204"` ([What the chat's people are told](#what-the-chats-people-are-told)). The routes the gateway had stay, each open to everyone as before. The script checks the new settings with `esgate -check` and restarts the gateway only when they changed; settings the gateway would refuse are taken back, and nothing is restarted. A rules file changed by hand afterwards is kept on later runs; `--force` writes it anew.
+- Open WebUI's settings are written to `/etc/evidencestore/chat/open-webui.env` on every run: the connections to the gateway, by its name, with the service's token and the headers. Open WebUI reads them from there at every start and not from its database (`ENABLE_PERSISTENT_CONFIG=False`), so a connection changed in its Admin Panel lasts until a restart. Accounts are made by an administrator; with `--signup` people register themselves and wait for approval. Every user of the chat sees every model (`BYPASS_MODEL_ACCESS_CONTROL=True`): who may ask which is the gateway's rules, and a person they do not let through reads the gateway's sentence. `extra.env` next to it is for the administrator's own settings of Open WebUI; the script never touches it, and it wins.
+
+The cloud is added by a second run, or given at the first:
+
+```sh
+sudo ./install-chat.sh --cloud https://api.openai.com/v1 --cloud-key openai.key --cloud-model gpt-5.2 \
+    --private-model qwen3:8b --cloud-group Staff --cloud-limit 50
+```
+
+- `--cloud` is a model API that speaks Chat Completions, with its path, and `--cloud-key` the file with its key; `--cloud-model`, once for each, names the models to show, and without it the chat shows all the API lists. The gateway gets the route `/cloud`, and the rules give it to the people of the chat's group `--cloud-group` (`cloud` by default), `--cloud-limit` questions a day each (50): [The cloud for the chat](#the-cloud-for-the-chat). In the chat, make a group of that name and put people into it.
+- `--private-model` is the office's model that answers instead of the cloud: what is private in a question to the cloud, and the titles Open WebUI writes for the conversations there. It is the model's name as the local model lists it; the script checks it against that list and names the list when it is not there. The gateway sends such requests under that name (`private_model` of the route, [Private requests to a local model](#private-requests-to-a-local-model)), so Ollama needs no LiteLLM in front. `--term`, once for each, adds a word of the company that makes a question private.
+
+Given again, a parameter replaces what the previous run recorded; left out, it stays (`/etc/evidencestore/chat/chat.json`). Every run restarts the chat, which takes it away from its people for a minute. At the end the script waits for the chat to answer, checks that its certificate names the chat's name, and at the first run signs in as the administrator and asks for the list of models: that list comes through the gateway, so the service's token, the gateway's name and the certificate are checked in one request. A chat that does not start, a name the certificate does not have or an empty list ends the script with an error that says which.
+
+`--remove` deletes the service and the container. The chat's data and settings stay, and so do the gateway's routes, the rules and the service on the users file: `esgate users revoke -name webui` takes its token away. `install-server.sh --force` writes the gateway's settings anew, without the chat's routes and rules, and says so: run `install-chat.sh` again, without parameters, to put them back.
+
+What it does not do: the chat and the gateway are on one machine, since the gateway takes the chat's token from that machine only; it installs neither Docker nor the local model; it makes no group and no account but the first administrator; it does not let the chat's people see the manager's page.
 
 ## In Docker
 
@@ -724,7 +814,7 @@ Two per request, both under the action that is the sender's name, tied by `req` 
          "usage":{"in":5000,"out":200,"cache_read":4096},"bytes":4310,"sha256":"bb2a8a89…","ms":7607,"complete":true},"jws":"…"}
 ```
 
-**`request`**: `token_id` (with a users file: the start of the `token_sha256` of the token that named the sender), `via` (a [service that vouches for people](#open-webui) named the sender: its name on the users list, and `token_id` is its token's), `route` (the gateway's route), `local` (the route's model is on the office's own server), `checked` (the route checked the request for private data and found nothing), `task` (a service request of Open WebUI that the gateway sent to the route's local model instead of its model, uncounted: [The cloud for the chat](#the-cloud-for-the-chat)), `policy` (what the [rules](#rules) decided), `api` (the route's format), `upstream` (the host the request went to; for a request the rules refused, the host it would have gone to), `path` (at that API), `model`, `stream`, `session` (Claude Code's `x-claude-code-session-id`, Codex's `Session-Id`, or `session_id` from versions before 0.172, Open WebUI's `X-OpenWebUI-Chat-Id`), Claude Code's `class`, `prompt_id` and `agent_id` when it sends them (Open WebUI's `class` is its `X-OpenWebUI-Task`), `prompt` (the sender's new text, cut to `max_text`, with `prompt_cut`), `tool_results` (how many tool results the new part carries and their size, never their content), `messages` (how many messages or items the conversation holds), and `bytes` and `sha256` of the whole request body. `encoding` marks a compressed body and `unparsed` one the gateway could not read or would not: more than 100,000 items in the arrays it reads (messages or conversation items, and the content parts of the messages it takes text from), which no real conversation holds. Either was forwarded as it was.
+**`request`**: `token_id` (with a users file: the start of the `token_sha256` of the token that named the sender), `via` (a [service that vouches for people](#open-webui) named the sender: its name on the users list, and `token_id` is its token's), `route` (the gateway's route), `local` (the route's model is on the office's own server), `checked` (the route checked the request for private data and found nothing), `task` (a service request of Open WebUI that the gateway sent to the route's local model instead of its model, uncounted: [The cloud for the chat](#the-cloud-for-the-chat)), `policy` (what the [rules](#rules) decided), `api` (the route's format), `upstream` (the host the request went to; for a request the rules refused, the host it would have gone to), `path` (at that API), `model`, `model_sent` (the name the request left with, when the gateway sent it to the route's local model under that model's own name: `private_model`), `stream`, `session` (Claude Code's `x-claude-code-session-id`, Codex's `Session-Id`, or `session_id` from versions before 0.172, Open WebUI's `X-OpenWebUI-Chat-Id`), Claude Code's `class`, `prompt_id` and `agent_id` when it sends them (Open WebUI's `class` is its `X-OpenWebUI-Task`), `prompt` (the sender's new text, cut to `max_text`, with `prompt_cut`), `tool_results` (how many tool results the new part carries and their size, never their content), `messages` (how many messages or items the conversation holds), and `bytes` and `sha256` of the whole request body. `encoding` marks a compressed body and `unparsed` one the gateway could not read or would not: more than 100,000 items in the arrays it reads (messages or conversation items, and the content parts of the messages it takes text from), which no real conversation holds. Either was forwarded as it was.
 
 What is new is, for Anthropic, the sender's last message; for OpenAI, everything after the model's last message, item or tool call: the text of the user's messages and the tool results (`tool` messages, `*_output` items). Instructions (`system`, `developer`) are the client's, not the sender's.
 
@@ -795,5 +885,6 @@ On 30 November 2026, against a stand-in for the model APIs:
   - From the store, bundles of each employee's requests, of each action, of an action with its transaction (`-linked`) and of the undo with its transaction were `VERIFIED` by `esverify` on Linux and by `esverify.exe` on Windows, with no private value in their bodies.
   - The run found that a task of Claude Code 2.1.340 showed as two rows on the page and that the local model's answer kept a password it repeated without its connection string (P-706, P-704); both are fixed, see below.
 - the fixes of that run (10 December), on Linux. The gateway's tests, with the race detector: the password of a connection string, a password on a YAML line of a file the agent read and an IIN, each repeated in the question's text, in the local model's answer, in an answer cut off in the middle of the value and in the arguments of a tool the local model asks for, were replaced by their kind; a password of four characters was left to the rules; a request with nothing private kept no values, and the limits held against more values than they allow. A stand-in for the local model answered with the question's password, whole and cut off, and asked for a tool with it in the arguments: the receipts held `[secret]` in each place and nothing of the password. Of the bugs injected into this code, all 22 made a test fail: the 11 new ones (`private.json` A86–A96) and the 11 older ones rewritten for it (A3, A6–A10, A18, A19, `toolargs.json` T12, T14, T15). The page's folding, run in Node over the receipts of the live run, showed each task of Claude Code 2.1.340 as one row: 6 rows in place of 9.
+- the office on Linux in one run (14 December; DECISIONS items 113–116 and FINDINGS P-813–P-824, in Russian), on a clean Ubuntu 24.04 with systemd and Docker. `scripts/linux-check.py`, as root, 123 checks: `install-server.sh` with `--name`, a name the certificate does not have, `--new-cert`, and certbot's folder laid out as certbot keeps it, with the renewal hook called as certbot calls it; `esgate users` without `-file`, `-gateway` and `-ca`; `essetup` started by an ordinary user through `sudo`; `install-chat.sh` with the office's model and then with the cloud, with people's questions through the chat, the refusals and the day's limit. CI runs it on every push with a stand-in for Open WebUI; the same run passed with the image of Open WebUI 0.14.0. By hand on that machine, with Open WebUI 0.14.0, Ollama with `qwen3:4b-instruct` and a stand-in for the cloud: `install-chat.sh` finished in 47 seconds, with the chat answering over HTTPS; a question with an IIN to a cloud model, and the title of its conversation, were answered by the office's model once the route named it (`private_model`; before that, Ollama answered `404` to the cloud model's name); Claude Code 2.1.282 and Codex 0.172.0, set up by `essetup` and given stand-in keys, reached the gateway under the person's name, and `essetup -remove` took everything away. The details are in [How it was tested](testing.md).
 
-Not checked: the real APIs with an API key, for Claude Code or Codex; either client with a subscription beyond a few dozen requests, and their VS Code extensions; Claude Code with the managed settings above against the real API; long sessions and compaction; the load of an office; a Windows server and the service under the service manager; a people file saved by Excel itself.
+Not checked: the real APIs with an API key, for Claude Code or Codex; either client with a subscription beyond a few dozen requests, and their VS Code extensions; Claude Code with the managed settings above against the real API; long sessions and compaction; the load of an office; a Windows server and the service under the service manager; a people file saved by Excel itself; a certificate from Let's Encrypt itself, its issue and its renewal; the chat of `install-chat.sh` in a browser, and with a real cloud; `essetup` on Fedora, RHEL, Arch and openSUSE.
