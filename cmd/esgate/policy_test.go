@@ -334,13 +334,11 @@ func TestPolicyWithoutGatewayRules(t *testing.T) {
 		!strings.Contains(out, "rule 2: everyone the server lets in -> read") || errs != "error: "+own+", the gateway's rules file, has no rules for llm\n" {
 		t.Errorf("show of the gateway's file: %d\n%s\n%s", code, out, errs)
 	}
-	// Тот же файл, названный по-другому (-file с относительным путём), — тоже он.
-	wd, _ := os.Getwd()
-	rel, err := filepath.Rel(wd, own)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code, _, errs := policyRun("show", "-config", path, "-file", rel); code != 1 || !strings.Contains(errs, "the gateway's rules file, has no rules for llm") {
+	// Тот же файл, названный по-другому (-file с относительным путём), — тоже
+	// он. Не filepath.Rel от рабочего каталога: под Windows временный
+	// каталог бывает на другом диске.
+	t.Chdir(dir)
+	if code, _, errs := policyRun("show", "-config", path, "-file", "rules.json"); code != 1 || !strings.Contains(errs, "the gateway's rules file, has no rules for llm") {
 		t.Errorf("show -file of the gateway's file by another path: %d %s", code, errs)
 	}
 	code, out, errs = policyRun("can", "-config", path, "-name", "tkp")
