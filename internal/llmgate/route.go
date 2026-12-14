@@ -22,6 +22,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // API — формат запросов и ответов маршрута.
@@ -49,6 +51,12 @@ type Route struct {
 	// туда уходит запрос, в котором нашлось личное (private.go). nil —
 	// маршрут личного не проверяет.
 	Private *url.URL
+	// PrivateModel — под каким именем модели запрос уходит к Private: шлюз
+	// меняет "model" в теле (withModel), остальное — байт в байт. Нужно
+	// локальной модели, которая отвечает только на свои имена (Ollama без
+	// LiteLLM): клиент назвал модель облака. "" — тело уходит как есть
+	// (DECISIONS, п. 116).
+	PrivateModel string
 	// Local — модель маршрута стоит на своём сервере: запросы не выходят из
 	// офиса (DECISIONS, п. 106). В квитанции — local, на странице —
 	// «Локально». Проверки личного такому маршруту не нужно: Private с ним —
@@ -144,9 +152,31 @@ func CheckRoutes(routes []Route) ([]Route, error) {
 				return nil, err
 			}
 		}
+		if r.PrivateModel != "" {
+			if r.Private == nil {
+				return nil, fmt.Errorf("llmgate: route %s: a private model without a private upstream: it names the model of the local one, where private requests go", r.Path)
+			}
+			if !validModelName(r.PrivateModel) {
+				return nil, fmt.Errorf("llmgate: route %s: private model %q: the model's name at the local model, 1 to 200 printable characters without spaces at its ends", r.Path, r.PrivateModel)
+			}
+		}
 		out[i] = r
 	}
 	return out, nil
+}
+
+// validModelName — имя модели, каким его можно послать: печатные знаки,
+// без пробелов по краям.
+func validModelName(s string) bool {
+	if s == "" || len(s) > 200 || strings.TrimSpace(s) != s || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // checkUpstream — базовый адрес без косой черты в конце.

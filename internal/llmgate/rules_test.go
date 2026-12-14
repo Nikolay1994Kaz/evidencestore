@@ -57,10 +57,13 @@ type rulesBench struct {
 	priv, loc atomic.Int64
 	log       *logLines
 	upHeaders atomic.Pointer[http.Header] // заголовки последнего запроса, дошедшего до облака
+	upBody    atomic.Pointer[[]byte]      // и его тело
 	// privHeaders — заголовки последнего запроса, дошедшего до локальной
 	// модели маршрута /cloud; privHost — её адрес (хост квитанции).
 	privHeaders atomic.Pointer[http.Header]
 	privHost    string
+	// privBody — тело того же запроса.
+	privBody atomic.Pointer[[]byte]
 }
 
 // sampleRules — правила из примера справки (docs/llm-gateway.md): pilots —
@@ -96,6 +99,7 @@ func newRulesBenchWebUI(t *testing.T, rules, webuiExtra string, opts ...func(*Co
 			if hdr != nil {
 				h := r.Header.Clone()
 				hdr.Store(&h)
+				rb.privBody.Store(&body)
 			}
 			n.Add(1)
 			if bytes.Contains(body, []byte(`"stream":true`)) {
@@ -138,7 +142,8 @@ func newRulesBenchWebUI(t *testing.T, rules, webuiExtra string, opts ...func(*Co
 		t.Fatal(err)
 	}
 	rb.bench = newBench(t, func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body)
+		body, _ := io.ReadAll(r.Body)
+		rb.upBody.Store(&body)
 		h := r.Header.Clone()
 		rb.upHeaders.Store(&h)
 		w.Header().Set("Content-Type", "application/json")

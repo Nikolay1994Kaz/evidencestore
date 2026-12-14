@@ -358,13 +358,25 @@ func TestConfigPrivate(t *testing.T) {
 		t.Errorf("private: %+v", p)
 	}
 	for name, body := range map[string]string{
-		"plain HTTP away": `{` + paths + `, "routes": [{"path": "/a", "api": "anthropic", "upstream": "https://api.anthropic.com", "private": "http://10.0.0.5:4000"}]}`,
-		"no key file":     `{` + paths + `, "private": {"key": "nope.key"}}`,
-		"unknown field":   `{` + paths + `, "private": {"keys": "x"}}`,
+		"plain HTTP away":                    `{` + paths + `, "routes": [{"path": "/a", "api": "anthropic", "upstream": "https://api.anthropic.com", "private": "http://10.0.0.5:4000"}]}`,
+		"no key file":                        `{` + paths + `, "private": {"key": "nope.key"}}`,
+		"unknown field":                      `{` + paths + `, "private": {"keys": "x"}}`,
+		"a model's name without the address": `{` + paths + `, "routes": [{"path": "/a", "api": "openai", "upstream": "https://api.openai.com/v1", "private_model": "qwen3:4b"}]}`,
+		"a model's name that cannot be sent": `{` + paths + `, "routes": [{"path": "/a", "api": "openai", "upstream": "https://api.openai.com/v1", "private": "http://127.0.0.1:11434/v1", "private_model": " qwen3"}]}`,
 	} {
 		if _, err := loadConfig(writeConfig(t, body)); err == nil {
 			t.Errorf("%s: taken", name)
 		}
+	}
+	// Отказ называет ключ настроек, а не поле маршрута шлюза.
+	_, err = loadConfig(writeConfig(t, `{`+paths+`, "routes": [{"path": "/a", "api": "openai", "upstream": "https://api.openai.com/v1", "private_model": "qwen3:4b"}]}`))
+	if err == nil || !strings.Contains(err.Error(), "private_model") {
+		t.Errorf("a model's name without the address: %v", err)
+	}
+	// Имя модели у локальной модели (п. 116): под ним к ней уходит запрос.
+	c, err = loadConfig(writeConfig(t, `{`+paths+`, "routes": [{"path": "/cloud", "api": "openai", "upstream": "https://api.openai.com/v1", "private": "http://127.0.0.1:11434/v1", "private_model": "qwen3:4b"}]}`))
+	if err != nil || c.routes[0].PrivateModel != "qwen3:4b" {
+		t.Errorf("private_model: %v %+v", err, c)
 	}
 }
 
