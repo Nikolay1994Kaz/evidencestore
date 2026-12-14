@@ -96,6 +96,11 @@ func TestBucketsKeepTheTimeOfTheirLastAction(t *testing.T) {
 // через цепочку: строки в файле мимо неё (обрывок, копия, подпись тем же
 // ключом, но не через голову) счёта не трогают, а поворот файла
 // (copytruncate) его не обнуляет (R2-9 второго захода, P-648).
+//
+// Часы — свои (clock): счёт и записи исходов идут по ним. По настоящим
+// тест зависел от того, сколько сам шёл: под детектором гонок три тысячи
+// подписей — десятки секунд, и на занятой машине действие «10 секунд назад»
+// успевало уйти из минуты, а строки «9 минут назад» — из окна (P-812).
 func TestUsageComesFromTheStateOfTheGateway(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
 	now := time.Now().UTC()
@@ -119,10 +124,11 @@ func TestUsageComesFromTheStateOfTheGateway(t *testing.T) {
 	lim := Limits{ActionsPerMinute: 10, WindowRows: 1000, Window: 10 * time.Minute}
 	var logs bytes.Buffer
 	settings := Settings{Agent: "support-bot", Receipts: Receipts{Path: path, Head: path + ".head", Key: testKey, Gateway: "esmcp"}, Limits: lim}
-	s := New(Config{Log: slog.New(slog.NewTextHandler(&logs, nil))}, &fakeAdapter{settings: settings})
+	clock := now.Add(time.Second)
+	s := New(Config{Log: slog.New(slog.NewTextHandler(&logs, nil)), Now: func() time.Time { return clock }}, &fakeAdapter{settings: settings})
 	usage := func(what string, wantActions, wantRows int) {
 		t.Helper()
-		if actions, rows, _, err := s.Usage(time.Now(), ""); err != nil || actions != wantActions || rows != wantRows {
+		if actions, rows, _, err := s.Usage(clock, ""); err != nil || actions != wantActions || rows != wantRows {
 			t.Fatalf("%s: %d actions, %d rows, want %d and %d (%v)", what, actions, rows, wantActions, wantRows, err)
 		}
 	}
@@ -134,10 +140,13 @@ func TestUsageComesFromTheStateOfTheGateway(t *testing.T) {
 	if err != nil || len(head) > 2048 {
 		t.Fatalf("the head keeps %d bytes (%v): %s", len(head), err, head)
 	}
+	// Исход пишет другой сеанс — своё ядро над тем же файлом, секундой позже.
 	keep := func(rows int) {
 		t.Helper()
-		b := &sqlBody{Action: gateway.Action{ActionID: "k", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: rows}}
-		if err := coreOn(t, path, lim).Keep(b); err != nil {
+		clock = clock.Add(time.Second)
+		b := &sqlBody{Action: gateway.Action{ActionID: "k", Time: clock.Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: rows}}
+		other := New(Config{Now: func() time.Time { return clock }}, &fakeAdapter{settings: settings})
+		if err := other.Keep(b); err != nil {
 			t.Fatal(err)
 		}
 	}
