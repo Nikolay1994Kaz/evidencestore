@@ -1,13 +1,15 @@
 // Command essetup — настройка машины сотрудника под шлюз evidencestore
-// (Windows): машина доверяет сертификату шлюза, Claude Code и Codex шлют
-// запросы через шлюз с личным токеном сотрудника. Делает то же, что
-// deploy/windows/setup-client.ps1, одной программой: двойной щелчок рядом с
-// файлом сотрудника (*.essetup — его пишет esgate users add -setup), ответ
-// «Да» на запрос Windows о правах администратора — и машина настроена.
-// Окна PowerShell, разрешения на запуск скриптов и набора команды нет.
+// (Windows и Linux): машина доверяет сертификату шлюза, Claude Code и Codex
+// шлют запросы через шлюз с личным токеном сотрудника. На Windows делает то
+// же, что deploy/windows/setup-client.ps1, одной программой: двойной щелчок
+// рядом с файлом сотрудника (*.essetup — его пишет esgate users add -setup),
+// ответ «Да» на запрос Windows о правах администратора — и машина настроена.
+// Окна PowerShell, разрешения на запуск скриптов и набора команды нет. На
+// Linux — одна команда: sudo ./essetup рядом с тем же файлом (п. 115).
 //
 // Что и куда кладётся — internal/clientsetup; саму машину (доверенные корни,
-// переменная среды, права администратора) трогает machine (machine_windows.go).
+// переменная среды, права администратора, владельцы файлов) трогает machine
+// (machine_windows.go, machine_linux.go).
 package main
 
 import (
@@ -26,24 +28,6 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/clientsetup"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 )
-
-const usage = `essetup sets up an employee's Windows machine for the evidencestore gateway:
-the machine trusts the gateway's certificate, and Claude Code and Codex send
-their requests through the gateway with the employee's personal token.
-
-  essetup                         with the employee's file (NAME.essetup) in the same folder: a double click is enough
-  essetup -file ivanov.essetup
-  essetup -gateway https://gate.office.example:8443 -token estk_... [-ca-cert office-ca.crt] [-mcp pg-shop:8444,1c-trade:8445]
-  essetup -remove
-
-The employee's file is made on the office server, with the person's token:
-esgate users add ... -setup ivanov.essetup -gateway https://gate.office.example:8443 -ca office-ca.crt
-
-The program needs administrator rights and asks Windows for them itself.
-Started from a window that has them already (a script), it asks nothing and
-does not wait for a key at the end.
-
-`
 
 // machine — машина, которую настраивают: то, чего нет в обычных файлах.
 type machine interface {
@@ -66,6 +50,23 @@ type machine interface {
 	// OwnConsole — окно консоли открыто только для этой программы (двойной
 	// щелчок): оно закроется вместе с ней.
 	OwnConsole() bool
+	// Rights — что сказать перед запросом прав администратора и чем
+	// кончить, если их не дали (%v — причина).
+	Rights() (ask, refused string)
+	// InlineToken — токен пишется в сам config.toml у Codex, а не в среду
+	// машины (clientsetup.CodexConfig, inline).
+	InlineToken() bool
+	// Private отдаёт файл или папку профиля home его владельцу и закрывает
+	// от остальных: программа идёт от администратора, а в файле токен. Там,
+	// где файл и так принадлежит профилю, — ничего.
+	Private(path, home string) error
+	// ForOwner оставляет файл управляемых настроек у администратора и даёт
+	// читать его только владельцу профиля home: в нём токен. Там, где этого
+	// не сделать, — ничего.
+	ForOwner(path, home string) error
+	// ProfileNote — замечание о профиле home, если с ним настройка дойдёт не
+	// до того человека; "" — замечаний нет.
+	ProfileNote(home string) string
 }
 
 // env — всё, что программа берёт снаружи.
@@ -94,8 +95,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "essetup:", err)
 		os.Exit(1)
 	}
-	home, _ := os.UserHomeDir()
-	os.Exit(run(os.Args[1:], env{m: m, dir: filepath.Dir(exe), home: home, stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, probe: probe}))
+	os.Exit(run(os.Args[1:], env{m: m, dir: filepath.Dir(exe), home: userHome(), stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, probe: probe}))
 }
 
 // probe — ответ службы на GET: её /healthz этой машине по TLS, с корнями,
@@ -127,7 +127,7 @@ func run(args []string, e env) int {
 	fs.StringVar(&o.caCert, "ca-cert", "", "with -gateway: the CA certificate (PEM or DER) that issued the gateway's certificate; leave it out when the machines trust that CA already")
 	fs.StringVar(&o.mcp, "mcp", "", "with -gateway: the MCP servers of the office server, name:port of each, comma-separated")
 	fs.StringVar(&o.codexRoute, "codex-route", "", "with -gateway: chatgpt (a ChatGPT sign-in in Codex, the default) or openai (an API key)")
-	fs.StringVar(&o.userHome, "user-home", e.home, "the Windows profile whose Codex gets the provider")
+	fs.StringVar(&o.userHome, "user-home", e.home, "the profile (home folder) of the person whose Codex gets the provider")
 	fs.BoolVar(&o.noClaude, "no-claude-code", false, "leave Claude Code alone")
 	fs.BoolVar(&o.noCodex, "no-codex", false, "leave Codex alone")
 	fs.BoolVar(&o.remove, "remove", false, "take all of it away")
@@ -162,7 +162,7 @@ func run(args []string, e env) int {
 		return 2
 	}
 	if o.userHome == "" {
-		return fail("-user-home: the Windows profile whose Codex gets the provider")
+		return fail("-user-home: the profile (home folder) of the person whose Codex gets the provider")
 	}
 
 	var s *clientsetup.Setup
@@ -174,11 +174,13 @@ func run(args []string, e env) int {
 	}
 
 	if !e.m.Elevated() {
-		fmt.Fprintln(e.stdout, "Administrator rights are needed: the settings go where a user of the machine cannot change them. Windows asks for them now.")
+		ask, refused := e.m.Rights()
+		fmt.Fprintln(e.stdout, ask)
 		if err := e.m.Elevate(elevatedArgs(&o)); err != nil {
-			return fail("administrator rights were not given (%v): start the program again and answer Yes, or ask your administrator to start it", err)
+			return fail(refused, err)
 		}
-		// Дальше — копия с правами, в своём окне.
+		// Дальше — копия с правами: на Windows в своём окне, на Linux — вместо
+		// этой программы (сюда она не возвращается).
 		return 0
 	}
 
@@ -189,6 +191,9 @@ func run(args []string, e env) int {
 		}
 		fmt.Fprintln(e.stdout, "\nDone: the gateway's settings are off this machine.")
 		return end(0)
+	}
+	if note := e.m.ProfileNote(o.userHome); note != "" {
+		fmt.Fprintln(e.stderr, "warning: "+note)
 	}
 	warned, err := setup(&o, s, e, say)
 	if err != nil {
@@ -343,6 +348,9 @@ func setup(o *options, s *clientsetup.Setup, e env, say func(string, ...any)) (w
 		if err := writeFile(path, clientsetup.ClaudeSettings(s)); err != nil {
 			return false, fmt.Errorf("Claude Code: %w", err)
 		}
+		if err := e.m.ForOwner(path, o.userHome); err != nil {
+			return false, fmt.Errorf("Claude Code: %w", err)
+		}
 		say("Claude Code: %s", path)
 		if len(servers) > 0 {
 			say("Claude Code: the MCP servers %s (Claude Code 2.1.259 or later; /mcp lists them under Managed MCPs)", strings.Join(names, ", "))
@@ -350,23 +358,40 @@ func setup(o *options, s *clientsetup.Setup, e env, say func(string, ...any)) (w
 	}
 	if !o.noCodex {
 		path := codexFile(o)
+		inline := e.m.InlineToken()
+		// Папку и файлы в профиле человека программа заводит от
+		// администратора: потом они отдаются владельцу профиля.
+		mine := []string{path}
+		if _, err := os.Stat(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
+			mine = append(mine, filepath.Dir(path))
+		}
 		old, err := os.ReadFile(path)
 		if err == nil {
 			// Прежний файл остаётся рядом: в нём мог быть свой поставщик.
 			err = writeFile(path+".bak", old)
+			mine = append(mine, path+".bak")
 		} else if errors.Is(err, os.ErrNotExist) {
 			err = nil
 		}
 		if err == nil {
-			err = writeFile(path, []byte(clientsetup.CodexConfig(string(old), s)))
+			err = writeFile(path, []byte(clientsetup.CodexConfig(string(old), s, inline)))
 		}
-		if err == nil {
+		for _, f := range mine {
+			if err == nil {
+				err = e.m.Private(f, o.userHome)
+			}
+		}
+		if err == nil && !inline {
 			err = e.m.SetToken(s.Token)
 		}
 		if err != nil {
 			return false, fmt.Errorf("Codex: %w", err)
 		}
-		say("Codex: %s, and %s in the machine's environment (for programs started from now on)", path, clientsetup.TokenEnv)
+		if inline {
+			say("Codex: %s, with the token in it: only the owner of the profile reads the file", path)
+		} else {
+			say("Codex: %s, and %s in the machine's environment (for programs started from now on)", path, clientsetup.TokenEnv)
+		}
 		if len(servers) > 0 {
 			say("Codex: the MCP servers %s", strings.Join(names, ", "))
 		}
@@ -414,7 +439,13 @@ func remove(o *options, e env, say func(string, ...any)) error {
 			if err := writeFile(codex, []byte(text)); err != nil {
 				return err
 			}
-			say("removed the provider %s and the MCP servers of %s from %s", clientsetup.Provider, clientsetup.TokenEnv, codex)
+			// Чьи серверы MCP убраны: там, где токен лежит в самом файле,
+			// переменной с ним нет.
+			whose := "of " + clientsetup.TokenEnv
+			if e.m.InlineToken() {
+				whose = "with the gateway's token"
+			}
+			say("removed the provider %s and the MCP servers %s from %s", clientsetup.Provider, whose, codex)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err

@@ -1,11 +1,25 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package main
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
 
-// На Linux и macOS машину сотрудника настраивают по справке: общего места
-// для доверенных корней и для управляемых настроек там нет.
+const usage = `essetup sets up an employee's Windows or Linux machine for the evidencestore
+gateway. On this system the machine is set up by hand: see
+docs/llm-gateway.md, On the developers' machines.
+
+`
+
+// На macOS машину сотрудника настраивают по справке: программа собрана
+// только затем, чтобы пакет собирался под все системы.
 func newMachine() (machine, error) {
-	return nil, errors.New("this program sets up a Windows machine; on Linux and macOS, see docs/llm-gateway.md, On the developers' machines")
+	return nil, errors.New("this program sets up a Windows or a Linux machine; on macOS, see docs/llm-gateway.md, On the developers' machines")
+}
+
+func userHome() string {
+	home, _ := os.UserHomeDir()
+	return home
 }

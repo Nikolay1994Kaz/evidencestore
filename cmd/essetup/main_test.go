@@ -32,6 +32,11 @@ type fakeMachine struct {
 	roots      map[string]bool // DER → положен настройкой
 	token      string
 	own        bool
+	// Как на Linux: токен — в config.toml, файлы профиля отдаются владельцу.
+	inline   bool
+	private  []string
+	forOwner []string
+	note     string
 }
 
 func (m *fakeMachine) Elevated() bool { return m.elevated }
@@ -63,6 +68,20 @@ func (m *fakeMachine) RemoveRoots() ([]string, error) {
 func (m *fakeMachine) HasToken() bool              { return m.token != "" }
 func (m *fakeMachine) SetToken(token string) error { m.token = token; return nil }
 func (m *fakeMachine) OwnConsole() bool            { return m.own }
+func (m *fakeMachine) Rights() (string, string) {
+	return "Administrator rights are needed: the settings go where a user of the machine cannot change them. Windows asks for them now.",
+		"administrator rights were not given (%v): start the program again and answer Yes, or ask your administrator to start it"
+}
+func (m *fakeMachine) InlineToken() bool { return m.inline }
+func (m *fakeMachine) Private(path, home string) error {
+	m.private = append(m.private, path)
+	return nil
+}
+func (m *fakeMachine) ForOwner(path, home string) error {
+	m.forOwner = append(m.forOwner, path)
+	return nil
+}
+func (m *fakeMachine) ProfileNote(home string) string { return m.note }
 
 // stand — папка программы, профиль сотрудника и машина с правами
 // администратора.
@@ -364,5 +383,73 @@ func TestTheGatewayDoesNotAnswerAndTheWindowWaits(t *testing.T) {
 	os.Remove(filepath.Join(s.dir, "ivanov.essetup"))
 	if code, out, _ := s.run(); code != 1 || !strings.Contains(out, "Press Enter") {
 		t.Fatalf("an error in a window of its own: %d %q", code, out)
+	}
+}
+
+// ⭐ Как на Linux (п. 115): токен — в самом config.toml у Codex, в заголовке
+// поставщика и в заголовке каждого сервера MCP, а не в среде машины; файлы,
+// заведённые в профиле человека, отдаются ему, файл Claude Code — читать ему
+// одному. Новый токен без серверов убирает прежние таблицы серверов: в них
+// токен, который больше не подходит. Удаление убирает своё и с таким токеном.
+func TestTheTokenInTheFileOfCodex(t *testing.T) {
+	s := newStand(t)
+	s.m.inline = true
+	s.m.note = "the profile is root's own"
+	s.file("ivanov", "pg-shop:8444")
+	codex := filepath.Join(s.home, ".codex", "config.toml")
+
+	code, out, errs := s.run()
+	if code != 0 || !strings.Contains(errs, "warning: the profile is root's own") {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
+	}
+	toml := s.read(codex)
+	for _, want := range []string{`http_headers = { "x-es-token" = "` + testToken + `" }`, "[mcp_servers.pg-shop]", `http_headers = { "Authorization" = "Bearer ` + testToken + `" }`} {
+		if !strings.Contains(toml, want) {
+			t.Fatalf("no %q in config.toml:\n%s", want, toml)
+		}
+	}
+	if strings.Contains(toml, clientsetup.TokenEnv) || s.m.token != "" {
+		t.Fatalf("the token went to the environment (%q) or the file reads it from there:\n%s", s.m.token, toml)
+	}
+	if strings.Contains(out, testToken) || !strings.Contains(out, "with the token in it") {
+		t.Fatalf("the screen:\n%s", out)
+	}
+	// Папки .codex не было: и она, и файл — владельцу профиля; прежнего файла
+	// не было — нет и копии.
+	if !slices.Equal(s.m.private, []string{codex, filepath.Dir(codex)}) || !slices.Equal(s.m.forOwner, []string{s.m.claude}) {
+		t.Fatalf("given to the owner: %v; for the owner to read: %v", s.m.private, s.m.forOwner)
+	}
+
+	// Новый токен, серверов в файле сотрудника нет: прежняя таблица сервера
+	// ушла, свой сервер человека с чужим токеном остался, копия — владельцу.
+	own := "\n[mcp_servers.mine]\nurl = \"https://mcp.example/mcp\"\nhttp_headers = { \"Authorization\" = \"Bearer other-token\" }\n"
+	os.WriteFile(codex, []byte(toml+own), 0o600)
+	os.Remove(filepath.Join(s.dir, "ivanov.essetup"))
+	next := strings.Replace(testToken, "0123", "9999", 1)
+	set := clientsetup.Setup{Gateway: "https://gate.office.example:8443", Name: "ivanov", Token: next}
+	if err := set.Write(filepath.Join(s.dir, "ivanov.essetup")); err != nil {
+		t.Fatal(err)
+	}
+	s.m.private = nil
+	if code, out, errs = s.run(); code != 0 {
+		t.Fatalf("a new token: %d\n%s\n%s", code, out, errs)
+	}
+	toml = s.read(codex)
+	if strings.Contains(toml, testToken) || strings.Contains(toml, "pg-shop") || !strings.Contains(toml, `"x-es-token" = "`+next+`"`) || !strings.Contains(toml, "[mcp_servers.mine]") || !strings.Contains(toml, "other-token") {
+		t.Fatalf("config.toml after a new token:\n%s", toml)
+	}
+	if !slices.Equal(s.m.private, []string{codex, codex + ".bak"}) {
+		t.Fatalf("given to the owner: %v", s.m.private)
+	}
+
+	if code, out, errs = s.run("-remove"); code != 0 {
+		t.Fatalf("-remove: %d\n%s\n%s", code, out, errs)
+	}
+	if toml = s.read(codex); strings.Contains(toml, "esgate") || strings.Contains(toml, next) || !strings.Contains(toml, "[mcp_servers.mine]") {
+		t.Fatalf("config.toml after -remove:\n%s", toml)
+	}
+	// Переменной с токеном на такой машине нет — и экран её не называет.
+	if !strings.Contains(out, "with the gateway's token") || strings.Contains(out, clientsetup.TokenEnv) {
+		t.Fatalf("the screen of -remove:\n%s", out)
 	}
 }
