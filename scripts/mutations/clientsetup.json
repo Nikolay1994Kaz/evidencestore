@@ -1,0 +1,347 @@
+{
+ "packages": [
+  "./internal/clientsetup/",
+  "./cmd/essetup/",
+  "./cmd/esgate/"
+ ],
+ "run": "^(TestSetup|TestCertPEM|TestClaude|TestCodex|TestAsks|TestWhichFile|TestRemove$|TestOneOfTheTwo|TestTheGateway|TestUsersSetup|TestUsersIssueSetupDir)",
+ "note": "Машина сотрудника под шлюз (DECISIONS, п. 112): файл сотрудника и его проверки, тексты настроек Claude Code и правка config.toml у Codex (internal/clientsetup), ход программы essetup на подставной машине (cmd/essetup), запись файла сотрудника командами esgate users (cmd/esgate). Не покрыто мутациями: machine_windows.go — хранилище сертификатов, реестр и запрос прав собираются только под Windows и проверяются шагом 5f scripts/windows-check.ps1 в CI.",
+ "mutations": [
+  {
+   "name": "C1 адрес шлюза по http принят",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "err != nil || u.Scheme != \"https\" || u.Host == \"\"",
+   "new": "err != nil || u.Scheme == \"\" || u.Host == \"\""
+  },
+  {
+   "name": "C2 адрес шлюза с путём принят",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "(u.Path != \"\" && u.Path != \"/\") || ",
+   "new": ""
+  },
+  {
+   "name": "C3 адрес шлюза с запросом принят",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "u.RawQuery != \"\" || ",
+   "new": ""
+  },
+  {
+   "name": "C4 адрес шлюза с логином принят",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "u.Fragment != \"\" || u.User != nil {",
+   "new": "u.Fragment != \"\" {"
+  },
+  {
+   "name": "C5 токен с хвостом принят: перевод строки добавил бы заголовок",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "`^estk_[A-Za-z0-9_-]{43}$`",
+   "new": "`^estk_[A-Za-z0-9_-]{43}`"
+  },
+  {
+   "name": "C6 маршрут Codex не проверяется",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "case \"\", \"chatgpt\", \"openai\":",
+   "new": "case \"\", \"chatgpt\", \"openai\", \"anthropic\":"
+  },
+  {
+   "name": "C7 порт сервера больше 65535 принят",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "port > 65535",
+   "new": "port > 99999"
+  },
+  {
+   "name": "C8 сервер назван дважды — принят",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "if seen[g[1]] {",
+   "new": "if false && seen[g[1]] {"
+  },
+  {
+   "name": "C9 мусор после сертификата принят",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "if len(out) == 0 || len(bytes.TrimSpace(rest)) > 0 {",
+   "new": "if len(out) == 0 {"
+  },
+  {
+   "name": "C10 лишний ключ в файле сотрудника принят",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "\td.DisallowUnknownFields()\n",
+   "new": ""
+  },
+  {
+   "name": "C11 второе значение после настроек принято",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "if d.More() {",
+   "new": "if false && d.More() {"
+  },
+  {
+   "name": "C12 файл сотрудника читается без проверки",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "\tif err := s.Check(); err != nil {\n\t\treturn nil, fmt.Errorf(\"%s: %w\", path, err)\n\t}\n\treturn &s, nil",
+   "new": "\treturn &s, nil"
+  },
+  {
+   "name": "C13 файл с токеном читают все",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)",
+   "new": "os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)"
+  },
+  {
+   "name": "C14 прежний файл сотрудника не заменяется",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "\tif err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {\n\t\treturn err\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "C15 адрес Claude Code без /anthropic",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "s.Base() + \"/anthropic\"",
+   "new": "s.Base()"
+  },
+  {
+   "name": "C16 токен в заголовке не том",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "\"x-es-token: \" + s.Token",
+   "new": "\"x-es-user: \" + s.Token"
+  },
+  {
+   "name": "C17 шлюз — не единственный поставщик Claude Code",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "[]string{\"customEndpoint\"}",
+   "new": "[]string{}"
+  },
+  {
+   "name": "C18 сервер MCP у Claude Code без Bearer",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "\"Authorization\": \"Bearer \" + s.Token",
+   "new": "\"Authorization\": s.Token"
+  },
+  {
+   "name": "C19 сервер MCP на порту шлюза",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "\"https://\" + host + \":\" + g[2] + \"/mcp\"",
+   "new": "\"https://\" + u.Host + \"/mcp\""
+  },
+  {
+   "name": "X1 удаление убирает чужого поставщика",
+   "file": "internal/clientsetup/codex.go",
+   "old": "withoutServers(withoutProvider(lines, false))",
+   "new": "withoutServers(withoutProvider(lines, true))"
+  },
+  {
+   "name": "X2 прежний model_provider верхнего уровня остаётся",
+   "file": "internal/clientsetup/codex.go",
+   "old": "withoutProvider(split(old), true)",
+   "new": "withoutProvider(split(old), false)"
+  },
+  {
+   "name": "X3 подтаблица поставщика остаётся",
+   "file": "internal/clientsetup/codex.go",
+   "old": " || strings.HasPrefix(name, \"model_providers.\"+Provider+\".\")",
+   "new": ""
+  },
+  {
+   "name": "X4 model_provider внутри таблицы человека уходит",
+   "file": "internal/clientsetup/codex.go",
+   "old": "inTables = true",
+   "new": "inTables = false"
+  },
+  {
+   "name": "X5 сервер MCP человека со своим входом уходит",
+   "file": "internal/clientsetup/codex.go",
+   "old": "} else if inMcp && ourTokenRe.MatchString(l) {",
+   "new": "} else if inMcp {"
+  },
+  {
+   "name": "X6 прежние серверы с ES_TOKEN не заменяются названными",
+   "file": "internal/clientsetup/codex.go",
+   "old": "\t\tleft = withoutServers(left)\n",
+   "new": ""
+  },
+  {
+   "name": "X7 таблицы серверов после таблицы поставщика: запуск без серверов пишет другой файл",
+   "file": "internal/clientsetup/codex.go",
+   "old": "join(left) + tables + \"\\n\" + table",
+   "new": "join(left) + \"\\n\" + table + tables"
+  },
+  {
+   "name": "X8 CR остаётся в файле",
+   "file": "internal/clientsetup/codex.go",
+   "old": "regexp.MustCompile(`\\r\\n|\\n|\\r`)",
+   "new": "regexp.MustCompile(`\\n`)"
+  },
+  {
+   "name": "X9 метка порядка байтов остаётся в config.toml",
+   "file": "internal/clientsetup/codex.go",
+   "old": "\ttext = strings.TrimPrefix(text, \"\\xef\\xbb\\xbf\")\n",
+   "new": ""
+  },
+  {
+   "name": "X10 пустые строки в конце остаются",
+   "file": "internal/clientsetup/codex.go",
+   "old": "for n > 0 && strings.TrimSpace(lines[n-1]) == \"\" {",
+   "new": "for false && n > 0 && strings.TrimSpace(lines[n-1]) == \"\" {"
+  },
+  {
+   "name": "X11 файл без своего считается изменённым",
+   "file": "internal/clientsetup/codex.go",
+   "old": "if len(left) == len(lines) {",
+   "new": "if false && len(left) == len(lines) {"
+  },
+  {
+   "name": "M1 без прав администратора программа пишет сама",
+   "file": "cmd/essetup/main.go",
+   "old": "if !e.m.Elevated() {",
+   "new": "if false && !e.m.Elevated() {"
+  },
+  {
+   "name": "M2 копия с правами не знает профиль сотрудника",
+   "file": "cmd/essetup/main.go",
+   "old": "args := []string{\"-user-home\", o.userHome}",
+   "new": "args := []string{}"
+  },
+  {
+   "name": "M3 из двух файлов берётся первый",
+   "file": "cmd/essetup/main.go",
+   "old": "switch len(found) {",
+   "new": "switch min(len(found), 1) {"
+  },
+  {
+   "name": "M4 файл и параметры вместе приняты",
+   "file": "cmd/essetup/main.go",
+   "old": "\t\tif o.file != \"\" {\n\t\t\treturn nil, errors.New(\"-file, or -gateway and -token: not both\")\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "M5 серверы параметром при файле приняты",
+   "file": "cmd/essetup/main.go",
+   "old": "if o.caCert != \"\" || o.mcp != \"\" || o.codexRoute != \"\" {",
+   "new": "if false && (o.caCert != \"\" || o.mcp != \"\" || o.codexRoute != \"\") {"
+  },
+  {
+   "name": "M6 -no-pause ждёт клавишу",
+   "file": "cmd/essetup/main.go",
+   "old": "if !o.noPause && e.m.OwnConsole() {",
+   "new": "if e.m.OwnConsole() {"
+  },
+  {
+   "name": "M7 окно, которое было до программы, ждёт клавишу",
+   "file": "cmd/essetup/main.go",
+   "old": "if !o.noPause && e.m.OwnConsole() {",
+   "new": "if !o.noPause {"
+  },
+  {
+   "name": "M8 токен не кладётся в среду машины",
+   "file": "cmd/essetup/main.go",
+   "old": "err = e.m.SetToken(s.Token)",
+   "new": "err = e.m.SetToken(\"\")"
+  },
+  {
+   "name": "M9 прежний config.toml не сохраняется",
+   "file": "cmd/essetup/main.go",
+   "old": "err = writeFile(path+\".bak\", old)",
+   "new": "err = nil"
+  },
+  {
+   "name": "M10 -no-codex не слушается",
+   "file": "cmd/essetup/main.go",
+   "old": "if !o.noCodex {\n\t\tpath := codexFile(o)",
+   "new": "if true {\n\t\tpath := codexFile(o)"
+  },
+  {
+   "name": "M11 -no-claude-code не слушается",
+   "file": "cmd/essetup/main.go",
+   "old": "if !o.noClaude {\n\t\tpath := e.m.ClaudeFile()",
+   "new": "if true {\n\t\tpath := e.m.ClaudeFile()"
+  },
+  {
+   "name": "M12 удаление оставляет настройки Claude Code",
+   "file": "cmd/essetup/main.go",
+   "old": "if err := os.Remove(path); err == nil {",
+   "new": "if err := error(nil); err == nil {"
+  },
+  {
+   "name": "M13 удаление оставляет токен в среде",
+   "file": "cmd/essetup/main.go",
+   "old": "if err := e.m.SetToken(\"\"); err != nil {",
+   "new": "if err := error(nil); err != nil {"
+  },
+  {
+   "name": "M14 удаление оставляет корень",
+   "file": "cmd/essetup/main.go",
+   "old": "subjects, err := e.m.RemoveRoots()",
+   "new": "subjects, err := []string(nil), error(nil)"
+  },
+  {
+   "name": "M15 шлюз не ответил — в итоге об этом ни слова",
+   "file": "cmd/essetup/main.go",
+   "old": "warned = true\n\t\tfmt.Fprintf(e.stderr, \"warning: the gateway did not answer",
+   "new": "fmt.Fprintf(e.stderr, \"warning: the gateway did not answer"
+  },
+  {
+   "name": "M16 корень не кладётся в доверенные",
+   "file": "cmd/essetup/main.go",
+   "old": "added, err := e.m.AddRoot(r.DER)",
+   "new": "added, err := false, error(nil)"
+  },
+  {
+   "name": "M17 отказ в правах — код 0",
+   "file": "cmd/essetup/main.go",
+   "old": "return fail(\"administrator rights were not given (%v): start the program again and answer Yes, or ask your administrator to start it\", err)",
+   "new": "fail(\"administrator rights were not given (%v): start the program again and answer Yes, or ask your administrator to start it\", err)\n\t\t\treturn 0"
+  },
+  {
+   "name": "U1 адрес и сертификат проверяются после выпуска токена",
+   "file": "cmd/esgate/users.go",
+   "old": "\tif err := probe.Check(); err != nil {\n\t\treturn nil, err\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "U2 доверенная служба получает файл сотрудника",
+   "file": "cmd/esgate/users.go",
+   "old": "if m != nil && p.Vouches != \"\" {\n\t\treturn errors.New(\"add:",
+   "new": "if false && m != nil && p.Vouches != \"\" {\n\t\treturn errors.New(\"add:"
+  },
+  {
+   "name": "U3 -setup принят не той командой",
+   "file": "cmd/esgate/users.go",
+   "old": "case file != \"\" && cmd != \"add\" && cmd != \"renew\":",
+   "new": "case false && file != \"\":"
+  },
+  {
+   "name": "U4 -setup-dir принят не той командой",
+   "file": "cmd/esgate/users.go",
+   "old": "case dir != \"\" && cmd != \"issue\":",
+   "new": "case false && dir != \"\":"
+  },
+  {
+   "name": "U5 в файле сотрудника не тот токен",
+   "file": "cmd/esgate/users.go",
+   "old": "s.Name, s.Token = name, token",
+   "new": "s.Name, s.Token = name, users.TokenPrefix+strings.Repeat(\"B\", 43)"
+  },
+  {
+   "name": "U6 renew не пишет файл сотрудника",
+   "file": "cmd/esgate/users.go",
+   "old": "printToken(stdout, stderr, name, token, expires, p.Vouches)\n\treturn writeSetup(m, stderr, name, token)",
+   "new": "printToken(stdout, stderr, name, token, expires, p.Vouches)\n\treturn nil"
+  },
+  {
+   "name": "U7 issue не пишет файлы сотрудников",
+   "file": "cmd/esgate/users.go",
+   "old": "if m != nil {\n\t\tfor _, o := range out {",
+   "new": "if false && m != nil {\n\t\tfor _, o := range out {"
+  },
+  {
+   "name": "U8 адрес шлюза без -setup принят молча",
+   "file": "cmd/esgate/users.go",
+   "old": "if gateway != \"\" || ca != \"\" || mcp != \"\" || route != \"\" {",
+   "new": "if false && gateway != \"\" {"
+  },
+  {
+   "name": "U9 сертификат УЦ не попадает в файл",
+   "file": "cmd/esgate/users.go",
+   "old": "if m.common.CA, err = clientsetup.CertPEM(raw); err != nil {",
+   "new": "if _, err = clientsetup.CertPEM(raw); err != nil {"
+  }
+ ]
+}

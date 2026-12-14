@@ -238,7 +238,22 @@ esgate policy can  -config gate.json -name ivanov@office.kz -group Сотруд�
 
 The machines must trust the gateway's certificate. Each person's client sends their token in `x-es-token`: a gateway on the network always has a users file. In a trial on a loopback address without one, the client sends the sender's name in `x-es-user`, 1 to 128 Latin letters, digits and `. _ @ -`. A request without it is refused with `403` and a message saying which header is missing.
 
-On Windows, `setup-client.ps1` (next to [`install-server.ps1`](#in-one-run)) does what the sections below describe for Claude Code and Codex on one machine. In PowerShell as administrator, with the person's token from `esgate users add`:
+On Windows, `essetup.exe` sets up a machine for Claude Code and Codex with a double click. On the office server, issue the person's token together with their file for the program:
+
+```
+esgate users add -file users.json -name ivanov -access llm -department Sales -setup ivanov.essetup -gateway https://gate.office.example:8443 -ca office-ca.crt
+```
+
+Put `ivanov.essetup` and `essetup.exe` (`essetup-windows-amd64.exe` of a release) into one folder on the person's machine, on its own disk and not on a network drive, and start the program. It asks Windows for administrator rights, puts the CA among the machine's trusted roots, writes the settings of Claude Code and Codex, checks that the gateway answers this machine over TLS, and says what it did; the window stays until Enter. There is no PowerShell window, no execution policy and nothing to type.
+
+- The employee's file holds the gateway's address as the machines call it (`-gateway`), the person's token and the CA of the gateway's certificate (`-ca`; leave it out when the machines trust that CA already); `-mcp pg-shop:8444` and `-codex-route openai` go into it too. On Linux only its maker can read it; on Windows, whoever can read its folder. Delete it once the machine is set up: it holds the token. `esgate users renew -setup` writes a new file with a new token, and `esgate users issue -setup-dir people` one for each person of the CSV.
+- With several files in the folder the program stops and names them: keep the one for this machine, or name it with `-file`. Without a file, the same goes as parameters: `essetup -gateway https://gate.office.example:8443 -token estk_… -ca-cert office-ca.crt -mcp pg-shop:8444`.
+- A person who is not an administrator of the machine is asked by Windows for an administrator's password. Codex is then set up in the profile of the person who started the program, not the administrator's (`-user-home` names another).
+- Started from a window that has administrator rights already (a script, a remote session), the program asks nothing and does not wait for a key; `-no-pause` never waits.
+- The program is not signed. For a file that came from the internet Windows may show «Windows protected your PC» (More info, Run anyway), and an antivirus may hold an unknown program: check the file as the other binaries ([On Windows](#on-windows)) before you let it through.
+- It writes the same files as `setup-client.ps1` below, and either removes what the other did: `essetup -remove`, `setup-client.ps1 -Remove`. `-no-claude-code` and `-no-codex` leave one of the two alone.
+
+`setup-client.ps1` (next to [`install-server.ps1`](#in-one-run)) does the same from PowerShell, as the sections below describe for Claude Code and Codex on one machine. In PowerShell as administrator, with the person's token from `esgate users add`:
 
 ```powershell
 .\setup-client.ps1 -Gateway https://gate.office.example:8443 -Token estk_… -CaCert office-ca.crt

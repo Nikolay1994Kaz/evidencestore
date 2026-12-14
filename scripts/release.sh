@@ -32,7 +32,8 @@ for cmd in esverify esreceipt; do
 	build darwin amd64 "$cmd"
 	build darwin arm64 "$cmd"
 done
-for cmd in esverify escollect esgate esview esreceipt esmcp; do
+# essetup — программа настройки машины сотрудника: только под Windows.
+for cmd in esverify escollect esgate esview esreceipt esmcp essetup; do
 	build windows amd64 "$cmd" # dist/esgate-windows-amd64.exe и т.д.
 done
 # Установщик офисного сервера и скрипт машины сотрудника — рядом с

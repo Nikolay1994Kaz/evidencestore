@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"encoding/csv"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/clientsetup"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
@@ -400,5 +404,135 @@ func TestUsersIssueWithEmail(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
 		t.Fatal("a refused issue changed the file")
+	}
+}
+
+// usersCA — сертификат УЦ в файле: PEM, как его пишет esgate cert.
+func usersCA(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "office-ca.crt")
+	if code := certCmd([]string{"-name", "gate.office.example", "-dir", dir}, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("esgate cert: %d", code)
+	}
+	return path
+}
+
+// ⭐ Файл сотрудника для essetup.exe: add и renew пишут его вместе с выпуском
+// токена — адрес шлюза, сертификат УЦ, серверы и тот самый токен, с которым
+// служба пускает человека; читать файл может только тот, кто его сделал.
+// renew заменяет файл: прежний токен не подходит.
+func TestUsersSetupFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "users.json")
+	ca := usersCA(t, dir)
+	file := filepath.Join(dir, "ivanov.essetup")
+	code, out, errs := usersRun(t, "", "add", "-file", path, "-name", "ivanov", "-access", "llm,pg-shop",
+		"-setup", file, "-gateway", "https://gate.office.example:8443", "-ca", ca, "-mcp", "pg-shop:8444", "-codex-route", "openai")
+	if code != 0 || !strings.Contains(errs, "next to essetup.exe") {
+		t.Fatalf("add -setup: %d %s", code, errs)
+	}
+	token := strings.TrimSpace(out)
+	s, err := clientsetup.Read(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pem, _ := os.ReadFile(ca)
+	if s.Name != "ivanov" || s.Token != token || s.Gateway != "https://gate.office.example:8443" || s.CA != string(pem) || s.CodexRoute != "openai" || len(s.Mcp) != 1 || s.Mcp[0] != "pg-shop:8444" {
+		t.Fatalf("the employee's file: %+v", s)
+	}
+	if name, ok := who(t, path, "llm", s.Token); name != "ivanov" || !ok {
+		t.Fatalf("the gateway does not let in the token of the file: %q %v", name, ok)
+	}
+	if runtime.GOOS != "windows" {
+		if fi, _ := os.Stat(file); fi.Mode().Perm() != 0o600 {
+			t.Fatalf("the file with the token is %v, want 0600", fi.Mode().Perm())
+		}
+	}
+
+	code, out, errs = usersRun(t, "", "renew", "-file", path, "-name", "ivanov", "-setup", file, "-gateway", "https://gate.office.example:8443")
+	if code != 0 {
+		t.Fatalf("renew -setup: %d %s", code, errs)
+	}
+	s2, err := clientsetup.Read(file)
+	if err != nil || s2.Token != strings.TrimSpace(out) || s2.Token == token || s2.CA != "" {
+		t.Fatalf("the file after renew: %+v, %v", s2, err)
+	}
+	if _, ok := who(t, path, "llm", token); ok {
+		t.Fatal("the previous token still lets in")
+	}
+}
+
+// ⭐ Отказ — до выпуска токена: без адреса шлюза, с адресом не https, с
+// сертификатом, который не сертификат, с параметрами не той команды человек
+// в список не попадает (иначе его токен пришлось бы выпускать заново), и
+// файла нет.
+func TestUsersSetupFileErrors(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "users.json")
+	if code, _, errs := usersRun(t, "", "add", "-file", path, "-name", "director", "-access", "view", "-sees", "*"); code != 0 {
+		t.Fatal(errs)
+	}
+	before, _ := os.ReadFile(path)
+	junk := filepath.Join(dir, "junk.crt")
+	os.WriteFile(junk, []byte("not a certificate"), 0o644)
+	file := filepath.Join(dir, "ivanov.essetup")
+	add := []string{"add", "-file", path, "-name", "ivanov", "-access", "llm"}
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"no gateway":           {append(slices.Clone(add), "-setup", file), "-gateway"},
+		"http":                 {append(slices.Clone(add), "-setup", file, "-gateway", "http://gate.office.example:8443"), "https"},
+		"a path":               {append(slices.Clone(add), "-setup", file, "-gateway", "https://gate.office.example:8443/anthropic"), "without a path"},
+		"junk for a CA":        {append(slices.Clone(add), "-setup", file, "-gateway", "https://gate.office.example:8443", "-ca", junk), "certificate"},
+		"no such CA":           {append(slices.Clone(add), "-setup", file, "-gateway", "https://gate.office.example:8443", "-ca", filepath.Join(dir, "no.crt")), "no.crt"},
+		"a server":             {append(slices.Clone(add), "-setup", file, "-gateway", "https://gate.office.example:8443", "-mcp", "pg-shop"), "mcp"},
+		"a route":              {append(slices.Clone(add), "-setup", file, "-gateway", "https://gate.office.example:8443", "-codex-route", "anthropic"), "codex_route"},
+		"a gateway, no -setup": {append(slices.Clone(add), "-gateway", "https://gate.office.example:8443"), "go with -setup"},
+		"-setup-dir with add":  {append(slices.Clone(add), "-setup-dir", dir, "-gateway", "https://gate.office.example:8443"), "-setup-dir goes with issue"},
+		"-setup with revoke":   {[]string{"revoke", "-file", path, "-name", "director", "-setup", file, "-gateway", "https://gate.office.example:8443"}, "-setup goes with add and renew"},
+		"-setup with issue":    {[]string{"issue", "-file", path, "-csv", "-", "-setup", file, "-gateway", "https://gate.office.example:8443"}, "-setup goes with add and renew"},
+		"a service that vouches": {[]string{"add", "-file", path, "-name", "webui", "-access", "llm", "-vouches", "X-OpenWebUI-User-Email", "-from", "10.0.0.5",
+			"-setup", file, "-gateway", "https://gate.office.example:8443"}, "service that vouches"},
+	} {
+		code, out, errs := usersRun(t, "name,access\nkim,llm\n", tc.args...)
+		if code != 1 || out != "" || !strings.Contains(errs, tc.want) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want an error naming %q", name, code, out, errs, tc.want)
+		}
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatalf("a refused command changed the users file:\n%s", after)
+	}
+	if _, err := os.Stat(file); err == nil {
+		t.Fatal("a refused command wrote the employee's file")
+	}
+}
+
+// ⭐ issue -setup-dir: файл на каждого человека списка, каждый — с его
+// токеном из CSV на stdout.
+func TestUsersIssueSetupDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "users.json")
+	people := filepath.Join(dir, "people")
+	code, out, errs := usersRun(t, "name,access,department\nivanov,llm,Sales\na.kim,llm,Sales\n", "issue", "-file", path, "-csv", "-",
+		"-setup-dir", people, "-gateway", "https://10.0.0.5:8443")
+	if code != 0 || !strings.Contains(errs, "one for each person") {
+		t.Fatalf("issue -setup-dir: %d %s", code, errs)
+	}
+	rows, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("the tokens on stdout: %v, %v", rows, err)
+	}
+	for _, row := range rows[1:] {
+		s, err := clientsetup.Read(filepath.Join(people, row[0]+".essetup"))
+		if err != nil || s.Name != row[0] || s.Token != row[1] || s.Gateway != "https://10.0.0.5:8443" {
+			t.Fatalf("the file of %s: %+v, %v", row[0], s, err)
+		}
+		if name, ok := who(t, path, "llm", s.Token); name != row[0] || !ok {
+			t.Fatalf("the gateway does not let in the token of the file of %s", row[0])
+		}
+	}
+	if found, _ := filepath.Glob(filepath.Join(people, "*")); len(found) != 2 {
+		t.Fatalf("the folder has %v", found)
 	}
 }
