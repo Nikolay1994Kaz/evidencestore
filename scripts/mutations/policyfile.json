@@ -52,13 +52,13 @@
    "name": "F8 один файл — по одному существованию",
    "file": "cmd/esgate/policy.go",
    "old": "\treturn err == nil && os.SameFile(fa, fb)",
-   "new": "\treturn err == nil && fa != nil"
+   "new": "\treturn err == nil && fa != nil && fb != nil"
   },
   {
    "name": "F9 один файл — по строке пути",
    "file": "cmd/esgate/policy.go",
    "old": "\treturn err == nil && os.SameFile(fa, fb)",
-   "new": "\treturn err == nil && a == b"
+   "new": "\treturn err == nil && fa != nil && fb != nil && a == b"
   },
   {
    "name": "F10 show: файл шлюза без правил — код 0",
