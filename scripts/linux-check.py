@@ -615,12 +615,18 @@ check(waits(lambda: tools(sidorov) == ["actions", "execute", "query"] and
 code, text = run("runuser", "-u", "esmcp-pg-shop", "--", "/usr/local/bin/esmcp", "-config", mconf, "-check", quiet=True)
 check(code == 1 and "needs row_limit" in text, "esmcp -check says what is wrong in a version")
 write(RULES, good)
-# Шлюз правил ещё не читает (их ему даст установщик чата): -file.
-code, text = run("/usr/local/bin/esgate", "policy", "show", "-config", GATE, "-file", RULES, quiet=True)
-check(code == 0 and "rules of pg-shop (a database server, esmcp):" in text and "rule 2: everyone the server lets in -> read: reads of up to 200 rows" in text and
-      "rules of 1c-trade" in text, "esgate policy show prints the rules of the database servers")
-code, text = run("/usr/local/bin/esgate", "policy", "can", "-config", GATE, "-file", RULES, "-name", "sidorov", quiet=True)
-check(code == 0 and "pg-shop: rule 1, write: 500 rows an action" in text and "1c-trade: refused before the rules" in text,
+# Шлюз правил ещё не читает (их ему даст установщик чата), а файл без правил
+# шлюза esgate не берёт (P-841): -file — версия с правилом шлюза впереди.
+trial = work + "/rules-trial.json"
+t = json.loads(good)
+t["rules"].insert(0, {"service": "llm", "who": "*", "route": "*"})
+write(trial, json.dumps(t, ensure_ascii=False, indent=2) + "\n")
+code, text = run("/usr/local/bin/esgate", "policy", "show", "-config", GATE, "-file", trial, quiet=True)
+check(code == 0 and "rules of pg-shop (a database server, esmcp):" in text and "rule 3: everyone the server lets in -> read: reads of up to 200 rows" in text and
+      "rules of 1c-trade (a database server, esmcp):" in text and "rule 4: everyone the server lets in -> read" in text,
+      "esgate policy show prints the rules of the database servers")
+code, text = run("/usr/local/bin/esgate", "policy", "can", "-config", GATE, "-file", trial, "-name", "sidorov", quiet=True)
+check(code == 0 and "pg-shop: rule 2, write: 500 rows an action" in text and "1c-trade: refused before the rules" in text,
       "esgate policy can says what sidorov may do in each database")
 
 
@@ -744,9 +750,11 @@ else:
     check(code == 0 and "route /cloud -> http://127.0.0.1:18081/v1, private requests -> http://127.0.0.1:18080/v1 as office-model" in text and
           "shown only now" not in text, "the cloud is added by a second run; the administrator's password is not made again")
     r = json.loads(read(RULES))
-    check(r["groups"] == [{"name": "cloud", "service_groups": ["Сотрудники"]}] and
-          r["rules"][0] == {"service": "llm", "who": "cloud", "route": "/cloud", "limit": "2/day", "private": "local"},
-          "the rules: the cloud for the chat's group, with the limit, what is private to the office's model")
+    # Группа cloud — впереди, группы серверов баз (п. 118) остаются за ней.
+    check(r["groups"] == [{"name": "cloud", "service_groups": ["Сотрудники"]}] + json.loads(good)["groups"] and
+          r["rules"][0] == {"service": "llm", "who": "cloud", "route": "/cloud", "limit": "2/day", "private": "local"} and
+          [x for x in r["rules"] if x["service"] != "llm"] == json.loads(good)["rules"],
+          "the rules: the cloud for the chat's group, with the limit, what is private to the office's model; those of the database servers stay")
     admin = signin("admin@office.example", password)
     check(admin != "", "the chat's data stays: the administrator signs in as before")
     code, text = chat_call("/api/models", admin)
