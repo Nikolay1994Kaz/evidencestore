@@ -282,6 +282,21 @@ func (r *Rules) in(who string, p Person) bool {
 	return false
 }
 
+// NoRulesError — в файле нет правил службы, которая его читает, а других
+// ошибок нет (P-841): служба с ним не запустится, а правила других служб в
+// нём годны — их называет Others, по порядку первого правила; Version —
+// SHA-256 файла. Так выглядит файл правил баз, пока установщик чата не
+// дописал в него правила шлюза: esgate policy показывает их по Others.
+type NoRulesError struct {
+	Service string
+	Version string
+	Others  []string
+}
+
+func (e *NoRulesError) Error() string {
+	return fmt.Sprintf("no rules for the service %s: nobody could use it (to close it, take %s out of access on the users list)", e.Service, e.Service)
+}
+
 // Parse разбирает и проверяет файл правил службы service вида kind.
 func Parse(raw []byte, service string, kind Kind) (*Rules, error) {
 	if !users.ValidService(service) {
@@ -330,7 +345,7 @@ func Parse(raw []byte, service string, kind Kind) (*Rules, error) {
 		}
 	}
 	if len(errs) == 0 && len(r.own) == 0 {
-		errs = append(errs, fmt.Errorf("no rules for the service %s: nobody could use it (to close it, take %s out of access on the users list)", service, service))
+		errs = append(errs, &NoRulesError{Service: service, Version: r.Version(), Others: r.names})
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err

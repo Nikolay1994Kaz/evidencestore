@@ -615,18 +615,16 @@ check(waits(lambda: tools(sidorov) == ["actions", "execute", "query"] and
 code, text = run("runuser", "-u", "esmcp-pg-shop", "--", "/usr/local/bin/esmcp", "-config", mconf, "-check", quiet=True)
 check(code == 1 and "needs row_limit" in text, "esmcp -check says what is wrong in a version")
 write(RULES, good)
-# Шлюз правил ещё не читает (их ему даст установщик чата), а файл без правил
-# шлюза esgate не берёт (P-841): -file — версия с правилом шлюза впереди.
-trial = work + "/rules-trial.json"
-t = json.loads(good)
-t["rules"].insert(0, {"service": "llm", "who": "*", "route": "*"})
-write(trial, json.dumps(t, ensure_ascii=False, indent=2) + "\n")
-code, text = run("/usr/local/bin/esgate", "policy", "show", "-config", GATE, "-file", trial, quiet=True)
-check(code == 0 and "rules of pg-shop (a database server, esmcp):" in text and "rule 3: everyone the server lets in -> read: reads of up to 200 rows" in text and
-      "rules of 1c-trade (a database server, esmcp):" in text and "rule 4: everyone the server lets in -> read" in text,
-      "esgate policy show prints the rules of the database servers")
-code, text = run("/usr/local/bin/esgate", "policy", "can", "-config", GATE, "-file", trial, "-name", "sidorov", quiet=True)
-check(code == 0 and "pg-shop: rule 2, write: 500 rows an action" in text and "1c-trade: refused before the rules" in text,
+# Шлюз правил ещё не читает (их ему даст установщик чата): в файле правил
+# шлюза нет, а esgate policy показывает правила баз и что шлюз с таким файлом
+# не запустится; код 0 — файл не его (P-841).
+code, text = run("/usr/local/bin/esgate", "policy", "show", "-config", GATE, "-file", RULES, quiet=True)
+check(code == 0 and "no rule is for llm: the gateway does not start with this file as its rules (policy)" in text and
+      "rules of pg-shop (a database server, esmcp):" in text and "rule 2: everyone the server lets in -> read: reads of up to 200 rows" in text and
+      "rules of 1c-trade (a database server, esmcp):" in text and "rule 3: everyone the server lets in -> read" in text,
+      "esgate policy show prints the rules of the database servers of a file without the gateway's")
+code, text = run("/usr/local/bin/esgate", "policy", "can", "-config", GATE, "-file", RULES, "-name", "sidorov", quiet=True)
+check(code == 0 and "pg-shop: rule 1, write: 500 rows an action" in text and "1c-trade: refused before the rules" in text,
       "esgate policy can says what sidorov may do in each database")
 
 

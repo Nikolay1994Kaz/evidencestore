@@ -262,8 +262,8 @@
   {
    "name": "S1 policy show без правил баз",
    "file": "cmd/esgate/policy.go",
-   "old": "\tcode := 0\n\tfor _, o := range others {",
-   "new": "\tcode := 0\n\tfor _, o := range others[:0] {"
+   "old": "\tfor _, o := range others {\n\t\tif o.err != nil {\n\t\t\tfmt.Fprintf(stderr, \"error: the rules of %s",
+   "new": "\tfor _, o := range others[:0] {\n\t\tif o.err != nil {\n\t\t\tfmt.Fprintf(stderr, \"error: the rules of %s"
   },
   {
    "name": "S2 policy can без баз",
@@ -292,14 +292,14 @@
   {
    "name": "S6 policy can: человек без access к шлюзу молча пропущен",
    "file": "cmd/esgate/policy.go",
-   "old": "\tcase !gate.Allowed && len(dbs) == 0:",
+   "old": "\tcase !entry.Allowed && len(dbs) == 0:",
    "new": "\tcase len(dbs) == 0 && false:"
   },
   {
    "name": "S7 policy: файл сменился между чтениями — не замечено",
    "file": "cmd/esgate/policy.go",
-   "old": "if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != rs.Version() {",
-   "new": "if sum := sha256.Sum256(raw); false && hex.EncodeToString(sum[:]) != rs.Version() {"
+   "old": "if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != version {",
+   "new": "if sum := sha256.Sum256(raw); false && hex.EncodeToString(sum[:]) != version {"
   },
   {
    "name": "I1 отказ по правилам поднимает тревогу",

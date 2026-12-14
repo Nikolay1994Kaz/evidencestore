@@ -45,6 +45,12 @@ The gateway and the database servers take a change of the rules file within
 10 seconds, without a restart; a version with an error stays out of use,
 and the log says why. show exits with 1 when the rules of any service have
 an error.
+
+A file with rules of database servers only (as install-mcp.sh and
+install-mcp.ps1 make it, before the chat's installer adds the gateway's) is
+shown all the same: its rules of the databases, and that the gateway does
+not start with it. That is an error, exit code 1, only when the config names
+this file as the gateway's rules (policy).
 `
 
 // policyCmd выполняет esgate policy …; код выхода: 0 — сделано, 1 — файл
@@ -101,26 +107,73 @@ func policyCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %s names no users file (users_file): the rules speak of the people on it\n", *path)
 		return 1
 	}
+	// Файл без правил шлюза (P-841) — правила баз в нём всё равно видны:
+	// gate.rs == nil, а службы и версию называет ошибка разбора.
+	var gate gateRules
 	rules, err := loadRules(cfg, rulesFile, nil)
-	if err != nil {
+	var none *policy.NoRulesError
+	switch {
+	case errors.As(err, &none):
+		if err := winacl.CheckConfig(rulesFile); err != nil { // как у шлюза и серверов баз
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		gate = gateRules{service: none.Service, version: none.Version, others: none.Others, own: sameFile(rulesFile, cfg.Policy)}
+	case err != nil:
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
+	default:
+		rs := rules.Rules()
+		gate = gateRules{rs: rs, service: rs.Service(), version: rs.Version(), others: rs.OtherServices()}
 	}
-	rs := rules.Rules()
-	others, err := otherServices(rs, rules.Path())
+	others, err := otherServices(gate.others, gate.version, rulesFile)
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
 	}
 	if args[0] == "show" {
-		return policyShow(rs, rules.Path(), others, stdout, stderr)
+		return policyShow(gate, rulesFile, others, stdout, stderr)
 	}
 	people, err := users.Load(cfg.UsersFile, users.Options{Service: cfg.Service})
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
 	}
-	return policyCan(cfg, rs, others, people.People(), *name, groups, time.Now(), stdout)
+	return policyCan(cfg, gate, others, people.People(), *name, groups, time.Now(), stdout, stderr)
+}
+
+// gateRules — правила шлюза из файла: rs; nil — их в файле нет (P-841), и
+// шлюз с этим файлом не запустится. own — файл назван в настройках
+// (policy): шлюз его и читает, тогда это ошибка. service, version, others
+// — имя шлюза, SHA-256 файла и другие службы его правил.
+type gateRules struct {
+	rs      *policy.Rules
+	service string
+	version string
+	others  []string
+	own     bool
+}
+
+// noGateText — строка о файле без правил шлюза.
+func (g gateRules) noGateText() string {
+	if g.own {
+		return fmt.Sprintf("no rule is for %s: the gateway keeps the rules it read before and does not start with this file", g.service)
+	}
+	return fmt.Sprintf("no rule is for %s: the gateway does not start with this file as its rules (policy); the database servers read theirs from it", g.service)
+}
+
+// sameFile — a и b — один файл (пути бывают относительными, ссылками);
+// не открылся какой-то — нет.
+func sameFile(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
 }
 
 // otherRules — правила другой службы файла (п. 118): rules — как их читает
@@ -132,12 +185,11 @@ type otherRules struct {
 	err     error
 }
 
-// otherServices — правила других служб файла той же версии, что у шлюза
-// (rs): каждая — как база (её читает esmcp); не годится как база, но годится
-// как шлюз — второй шлюз. Ошибка — у той, что не годится ни так, ни так:
-// такую, как её скажет сервер базы.
-func otherServices(rs *policy.Rules, path string) ([]otherRules, error) {
-	names := rs.OtherServices()
+// otherServices — правила других служб файла (names) той же версии, что
+// прочитал шлюз (version): каждая — как база (её читает esmcp); не годится
+// как база, но годится как шлюз — второй шлюз. Ошибка — у той, что не
+// годится ни так, ни так: такую, как её скажет сервер базы.
+func otherServices(names []string, version, path string) ([]otherRules, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
@@ -145,7 +197,7 @@ func otherServices(rs *policy.Rules, path string) ([]otherRules, error) {
 	if err != nil {
 		return nil, err
 	}
-	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != rs.Version() {
+	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != version {
 		return nil, fmt.Errorf("%s changed while it was read: run the command again", path)
 	}
 	var out []otherRules
@@ -162,12 +214,35 @@ func otherServices(rs *policy.Rules, path string) ([]otherRules, error) {
 }
 
 // policyShow печатает правила шлюза, затем правила каждой другой службы
-// файла; код 1 — в правилах какой-то службы ошибка.
-func policyShow(rs *policy.Rules, path string, others []otherRules, stdout, stderr io.Writer) int {
-	for _, line := range rs.Text(path) {
-		fmt.Fprintln(stdout, line)
-	}
+// файла; код 1 — в правилах какой-то службы ошибка. Правил шлюза нет
+// (P-841) — строка о том и группы, а код 1 — когда файл его (own) или
+// других правил в нём тоже нет.
+func policyShow(gate gateRules, path string, others []otherRules, stdout, stderr io.Writer) int {
 	code := 0
+	if rs := gate.rs; rs != nil {
+		for _, line := range rs.Text(path) {
+			fmt.Fprintln(stdout, line)
+		}
+	} else {
+		fmt.Fprintf(stdout, "rules %s, version %s: no rule of %s, %d of other services\n", path, gate.version, gate.service, len(others))
+		for _, o := range others {
+			if o.err == nil { // группы — общие на файл: их знает любая служба
+				for _, line := range o.rules.GroupsText() {
+					fmt.Fprintln(stdout, line)
+				}
+				break
+			}
+		}
+		fmt.Fprintln(stdout, gate.noGateText())
+		if gate.own {
+			fmt.Fprintf(stderr, "error: %s, the gateway's rules file, has no rules for %s\n", path, gate.service)
+			code = 1
+		}
+		if len(others) == 0 {
+			fmt.Fprintf(stderr, "error: %s has no rules of any service\n", path)
+			code = 1
+		}
+	}
 	for _, o := range others {
 		if o.err != nil {
 			fmt.Fprintf(stderr, "error: the rules of %s (its server keeps the version it read before): %v\n", o.service, o.err)
@@ -187,17 +262,19 @@ func policyShow(rs *policy.Rules, path string, others []otherRules, stdout, stde
 	return code
 }
 
-// policyCan печатает, что правила rs позволяют человеку name на каждом
-// маршруте шлюза, а правила баз из others (п. 118) — в каждой базе;
-// groups — группы службы, которыми его назвали бы (п. 107): они — только
-// для шлюза. Нет в списке — человек без записи, если его почту назовёт
-// служба со своим domain (users.Unlisted). Код 0 — можно хоть что-то.
-func policyCan(cfg *Config, rs *policy.Rules, others []otherRules, people []users.Entry, name string, groups []string, now time.Time, stdout io.Writer) int {
+// policyCan печатает, что правила шлюза позволяют человеку name на каждом
+// маршруте, а правила баз из others (п. 118) — в каждой базе; groups —
+// группы службы, которыми его назвали бы (п. 107): они — только для шлюза.
+// Нет в списке — человек без записи, если его почту назовёт служба со
+// своим domain (users.Unlisted). Код 0 — можно хоть что-то; правил шлюза в
+// файле нет (P-841) — строка о том вместо маршрутов, а файл шлюза — код 1.
+func policyCan(cfg *Config, gate gateRules, others []otherRules, people []users.Entry, name string, groups []string, now time.Time, stdout, stderr io.Writer) int {
+	rs, service := gate.rs, gate.service
 	p, found := findPerson(people, name)
 	var via users.Entry // служба, которая назовёт человека без записи
 	if !found {
 		var err error
-		if p, via, err = unlistedPerson(people, name, rs.Service()); err != nil {
+		if p, via, err = unlistedPerson(people, name, service); err != nil {
 			fmt.Fprintf(stdout, "%s: the gateway refuses them before the rules\n", err)
 			return 1
 		}
@@ -207,9 +284,9 @@ func policyCan(cfg *Config, rs *policy.Rules, others []otherRules, people []user
 		}
 	}
 	// Человека без записи пускает служба: её срок и access.
-	gate := p
+	entry := p
 	if via.Name != "" {
-		gate = via
+		entry = via
 	}
 	var dbs []otherRules
 	for _, o := range others {
@@ -221,11 +298,11 @@ func policyCan(cfg *Config, rs *policy.Rules, others []otherRules, people []user
 	case p.Vouches != "":
 		fmt.Fprintf(stdout, "%s is a service that names people (%s): the rules apply to the people it names, not to it\n", p.Name, p.Vouches)
 		return 1
-	case !gate.Expires.IsZero() && !now.Before(gate.Expires):
-		fmt.Fprintf(stdout, "%s: the term of their token ended at %s: the gateway refuses them before the rules\n", gate.Name, gate.Expires.Format("2006-01-02 15:04"))
+	case !entry.Expires.IsZero() && !now.Before(entry.Expires):
+		fmt.Fprintf(stdout, "%s: the term of their token ended at %s: the gateway refuses them before the rules\n", entry.Name, entry.Expires.Format("2006-01-02 15:04"))
 		return 1
-	case !gate.Allowed && len(dbs) == 0:
-		fmt.Fprintf(stdout, "%s may not use %s (access on the users list): the gateway refuses them before the rules\n", gate.Name, rs.Service())
+	case !entry.Allowed && len(dbs) == 0:
+		fmt.Fprintf(stdout, "%s may not use %s (access on the users list): the gateway refuses them before the rules\n", entry.Name, service)
 		return 1
 	}
 	about := "no department"
@@ -238,13 +315,16 @@ func policyCan(cfg *Config, rs *policy.Rules, others []otherRules, people []user
 	if len(groups) > 0 {
 		about += "; groups of the service " + strings.Join(groups, ", ")
 	}
-	fmt.Fprintf(stdout, "%s (%s), rules version %s:\n", p.Name, about, rs.Short())
+	fmt.Fprintf(stdout, "%s (%s), rules version %s:\n", p.Name, about, gate.version[:12])
 	some := false
-	if !gate.Allowed {
-		fmt.Fprintf(stdout, "  %s: refused before the rules: %s is not in the access of %s on the users list\n", rs.Service(), rs.Service(), gate.Name)
+	switch {
+	case !entry.Allowed:
+		fmt.Fprintf(stdout, "  %s: refused before the rules: %s is not in the access of %s on the users list\n", service, service, entry.Name)
+	case rs == nil:
+		fmt.Fprintf(stdout, "  %s: %s\n", service, gate.noGateText())
 	}
 	for _, r := range cfg.routes {
-		if !gate.Allowed {
+		if !entry.Allowed || rs == nil {
 			break
 		}
 		d := rs.Decide(policy.Person{Name: p.Name, Department: p.Department, Groups: groups}, r.Path)
@@ -271,6 +351,10 @@ func policyCan(cfg *Config, rs *policy.Rules, others []otherRules, people []user
 		if canDB(cfg.UsersFile, o, p, via, stdout) {
 			some = true
 		}
+	}
+	if rs == nil && gate.own {
+		fmt.Fprintf(stderr, "error: the gateway's rules file has no rules for %s\n", service)
+		return 1
 	}
 	if !some {
 		return 1
