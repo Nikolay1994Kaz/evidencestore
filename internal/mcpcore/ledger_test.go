@@ -429,3 +429,54 @@ func TestTwoIntentsOfOneActionCountOnce(t *testing.T) {
 		}
 	}
 }
+
+// otherSystem — адаптер другой системы над той же цепочкой квитанций.
+type otherSystem struct{ *fakeAdapter }
+
+func (o otherSystem) Info() Info {
+	i := o.fakeAdapter.Info()
+	i.Name = "other-server"
+	return i
+}
+
+// ⭐ Цепочка квитанций — одной системы (P-675): сервер другой системы на том
+// же файле получает отказ при запуске (CheckChain), на записи квитанции и на
+// счёте пределов, со словами, что делать; свой сервер работает дальше. Новая
+// цепочка — ничья.
+func TestTheChainOfAnotherSystemIsRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	settings := Settings{Agent: "support-bot", Receipts: Receipts{Path: path, Head: path + ".head", Key: testKey, Gateway: "esmcp"},
+		Limits: Limits{ActionsPerMinute: 10, WindowRows: 1000, Window: 10 * time.Minute}}
+	clock := time.Now().UTC()
+	mine := New(Config{Now: func() time.Time { return clock }}, &fakeAdapter{settings: settings})
+	other := New(Config{Now: func() time.Time { return clock }}, otherSystem{&fakeAdapter{settings: settings}})
+	if err := other.CheckChain(); err != nil {
+		t.Fatalf("a new chain is nobody's: %v", err)
+	}
+	b := &sqlBody{Action: gateway.Action{ActionID: "k", Time: clock.Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed", Rows: 5}}
+	if err := mine.Keep(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := mine.CheckChain(); err != nil {
+		t.Fatalf("its own chain: %v", err)
+	}
+	err := other.CheckChain()
+	if !errors.Is(err, ErrForeignChain) || !strings.Contains(err.Error(), "test-server") || !strings.Contains(err.Error(), "a receipts file of its own") {
+		t.Fatalf("the server of another system at start: %v", err)
+	}
+	b2 := *b
+	b2.Action.ActionID = "k2"
+	if err := other.Keep(&b2); !errors.Is(err, ErrForeignChain) {
+		t.Fatalf("its receipt: %v", err)
+	}
+	if _, _, _, err := other.Usage(clock, ""); !errors.Is(err, ErrForeignChain) {
+		t.Fatalf("its limits: %v", err)
+	}
+	if actions, rows, _, err := mine.Usage(clock, ""); err != nil || actions != 1 || rows != 5 {
+		t.Fatalf("its own server counts %d actions, %d rows (%v)", actions, rows, err)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Count(string(raw), "\n") != 1 {
+		t.Fatalf("the refused receipt is in the file:\n%s", raw)
+	}
+}

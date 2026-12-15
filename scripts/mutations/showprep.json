@@ -1,0 +1,70 @@
+{
+ "packages": [
+  "./internal/users/",
+  "./internal/mcpcore/"
+ ],
+ "run": "^Test(ARefusedEditStillRevokes|CheckGuardsLoadAndReload|ReloadTakesAChangeAfterEvery|ReloadKeepsTheListInUseOnABadFile|TheChainOfAnotherSystemIsRefused|UsageComesFromTheStateOfTheGateway)$",
+ "note": "Исправления перед показом 15.12 (FINDINGS P-659, P-675): правка списка сотрудников, которую служба отвергает своей проверкой, сужает список в работе — кого она убрала или чью строку поменяла, служба не пускает сразу, срок токена — более ранний, сужается последний проверенный список, а тот же файл, что был, после сужения снова берётся целиком; цепочка квитанций ведётся одной системой — сервер другой системы получает отказ при запуске, на записи и на счёте пределов. Не покрыто здесь: вызов CheckChain при запуске esmcp (одна строка, по чтению); установщики (P-875, P-876) — их проверяет scripts/linux-check.py.",
+ "mutations": [
+  {
+   "name": "S1 отвергнутая правка списка не сужает его: отозванный токен работает (P-659)",
+   "file": "internal/users/users.go",
+   "old": "\tcase errors.As(err, &refused):",
+   "new": "\tcase false && errors.As(err, &refused):"
+  },
+  {
+   "name": "S2 строка с новым токеном считается той же",
+   "file": "internal/users/users.go",
+   "old": "\treturn a.Name == b.Name && a.Token == b.Token && a.Allowed == b.Allowed",
+   "new": "\treturn a.Name == b.Name && a.Allowed == b.Allowed"
+  },
+  {
+   "name": "S3 строка с другим отделом считается той же",
+   "file": "internal/users/users.go",
+   "old": "a.Allowed == b.Allowed && a.Department == b.Department && slices.Equal(a.Sees, b.Sees)",
+   "new": "a.Allowed == b.Allowed && slices.Equal(a.Sees, b.Sees)"
+  },
+  {
+   "name": "S4 более ранний срок отвергнутой правки не действует",
+   "file": "internal/users/users.go",
+   "old": "\t\t\tif !c.Expires.IsZero() && (e.Expires.IsZero() || c.Expires.Before(e.Expires)) {",
+   "new": "\t\t\tif false && !c.Expires.IsZero() && (e.Expires.IsZero() || c.Expires.Before(e.Expires)) {"
+  },
+  {
+   "name": "S5 после суженного тот же файл, что был, не берётся",
+   "file": "internal/users/users.go",
+   "old": "\tcase s.sum != old.sum || old.narrowed:",
+   "new": "\tcase s.sum != old.sum:"
+  },
+  {
+   "name": "S6 сужается уже суженный список, а не последний проверенный",
+   "file": "internal/users/users.go",
+   "old": "\t\tn, off := narrow(l.good, refused.people)",
+   "new": "\t\tn, off := narrow(old, refused.people)"
+  },
+  {
+   "name": "C1 счёт пределов не сверяет систему цепочки (P-675)",
+   "file": "internal/mcpcore/state.go",
+   "old": "\tif err := c.ownChain(s); err != nil {\n\t\treturn state{}, err\n\t}",
+   "new": "\tif err := c.ownChain(s); false && err != nil {\n\t\treturn state{}, err\n\t}"
+  },
+  {
+   "name": "C2 запись квитанции не сверяет систему цепочки",
+   "file": "internal/mcpcore/state.go",
+   "old": "\tif err := c.ownChain(s); err != nil {\n\t\treturn nil, err\n\t}",
+   "new": "\tif err := c.ownChain(s); false && err != nil {\n\t\treturn nil, err\n\t}"
+  },
+  {
+   "name": "C3 цепочка не помечается системой, которая её ведёт",
+   "file": "internal/mcpcore/state.go",
+   "old": "\ts.System = info.Name\n",
+   "new": "\t_ = info.Name\n"
+  },
+  {
+   "name": "C4 проверка при запуске молчит о чужой цепочке",
+   "file": "internal/mcpcore/state.go",
+   "old": "\tif _, err := c.load(); errors.Is(err, ErrForeignChain) {\n\t\treturn err\n\t}",
+   "new": "\tif _, err := c.load(); false && errors.Is(err, ErrForeignChain) {\n\t\treturn err\n\t}"
+  }
+ ]
+}

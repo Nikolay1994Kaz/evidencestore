@@ -206,12 +206,44 @@ as_user() {
 }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# Пароль первого администратора, ещё не показанный. Остановится запуск после
+# того, как чат мог завести учётную запись (не дождался чата, Ctrl-C), —
+# пароль на экране: иначе его не узнать никогда, следующий запуск видит базу
+# чата и администратора не заводит (P-875).
+password="" password_shown=0
+first_admin_note() {
+	if [ -n "$password" ] && [ "$password_shown" -eq 0 ] && [ -e "${data:-}/webui.db" ]; then
+		printf '   the chat may have made its first administrator %s already: the password is %s (shown only now; change it after the first sign-in)\n' "${admin:-}" "$password" >&2
+	fi
+}
+trap 'first_admin_note; rm -rf "$tmp"' EXIT
 py=$tmp/helper.py
 cat >"$py" <<'PY'
 import hashlib, ipaddress, json, os, re, socket, ssl, sys, time
 import urllib.error, urllib.request
 from urllib.parse import urlsplit
+
+def local_host(host):
+    # Адрес этой машины: имя localhost или адрес петли.
+    h = (host or "").lower().rstrip(".")
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(h.split("%")[0]).is_loopback
+    except ValueError:
+        return False
+
+def open_url(req, timeout, context=None):
+    # К адресу этой машины — мимо прокси окружения (http_proxy, https_proxy):
+    # иначе запрос с ключом локальной модели ушёл бы прокси офиса открытым
+    # текстом, а ожидание чата — к прокси, который этой машины не знает
+    # (P-876). К прочим адресам — как велит окружение.
+    handlers = []
+    if local_host(urlsplit(req.full_url).hostname):
+        handlers.append(urllib.request.ProxyHandler({}))
+    if context is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
 
 # Версия Open WebUI, с которой шлюз проверен (docs/testing.md).
 IMAGE = "ghcr.io/open-webui/open-webui:v0.14.0"
@@ -363,7 +395,7 @@ def models_check(plan_path, key_file):
         req = urllib.request.Request(base + "/v1/models")
         if key_file:
             req.add_header("Authorization", "Bearer " + one_line(key_file))
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with open_url(req, 20) as r:
             ids = [str(m.get("id", "")) for m in json.loads(r.read().decode("utf-8")).get("data", [])]
     except (OSError, ValueError, AttributeError) as e:
         why = str(e)
@@ -626,7 +658,7 @@ def call(port, path, body=None, token=""):
         headers["Authorization"] = "Bearer " + token
     req = urllib.request.Request("https://127.0.0.1:%s%s" % (port, path), headers=headers,
                                  data=json.dumps(body).encode() if body is not None else None)
-    with urllib.request.urlopen(req, context=unverified(), timeout=60) as r:
+    with open_url(req, 60, unverified()) as r:
         return json.loads(r.read().decode("utf-8"))
 
 def health(port, seconds):
@@ -953,7 +985,6 @@ fi
 
 # Первый запуск на пустых данных заводит администратора: пароль — отсюда,
 # показывается один раз и в настройках не остаётся.
-password=""
 if [ ! -e "$data/webui.db" ]; then
 	password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(12))')
 fi
@@ -1060,8 +1091,9 @@ done
 if [ "$failed" -eq 1 ]; then
 	printf '   %s does not answer on port %s: %s\n' "$unit" "$port" "$(cat "$tmp/health")"
 	journalctl -u "$unit" -n 15 --no-pager 2>/dev/null | sed 's/^/     /' || true
-	# Пароль администратора этот запуск не оставляет и не показывает: учётной
-	# записи нет, следующий запуск заведёт её с новым.
+	# Пароль администратора в настройках не остаётся. Базы чата нет — нет и
+	# учётной записи, следующий запуск заведёт её с новым паролем; есть — чат
+	# мог её завести, и пароль покажет first_admin_note на выходе.
 	python3 "$py" no-password "$env_file"
 	die "$unit does not run: the reason is above and in the journal (journalctl -u $unit). The settings are written: correct what is named and run this script again"
 fi
@@ -1098,6 +1130,7 @@ default=$(python3 "$py" default-model "$plan")
 [ -z "$default" ] || models_line="$models_line; a new conversation starts with $default"
 if [ -n "$password" ]; then
 	admin_line="$admin, password (shown only now; change it after the first sign-in): $password"
+	password_shown=1
 else
 	admin_line="$admin (the account of the first run)"
 fi

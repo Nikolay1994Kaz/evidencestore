@@ -208,6 +208,28 @@ cat >"$py" <<'PY'
 import ipaddress, json, os, re, socket, ssl, sys, threading, time, urllib.request
 from urllib.parse import urlsplit
 
+def local_host(host):
+    # Адрес этой машины: имя localhost или адрес петли.
+    h = (host or "").lower().rstrip(".")
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(h.split("%")[0]).is_loopback
+    except ValueError:
+        return False
+
+def open_url(req, timeout, context=None):
+    # К адресу этой машины — мимо прокси окружения (http_proxy, https_proxy):
+    # иначе запрос с ключом локальной модели ушёл бы прокси офиса открытым
+    # текстом, а ожидание чата — к прокси, который этой машины не знает
+    # (P-876). К прочим адресам — как велит окружение.
+    handlers = []
+    if local_host(urlsplit(req.full_url).hostname):
+        handlers.append(urllib.request.ProxyHandler({}))
+    if context is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
+
 def load(path):
     with open(path, encoding="utf-8-sig") as f:
         return json.load(f)
@@ -379,7 +401,7 @@ def model_check(base, key_file, model):
         if key_file:
             with open(key_file, encoding="utf-8-sig") as f:
                 req.add_header("Authorization", "Bearer " + f.read().strip())
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with open_url(req, 20) as r:
             ids = [str(m.get("id", "")) for m in json.loads(r.read().decode("utf-8")).get("data", [])]
     except (OSError, ValueError, AttributeError, TypeError) as e:
         why = str(e)

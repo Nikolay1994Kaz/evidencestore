@@ -150,14 +150,17 @@ type Options struct {
 
 // List — список из файла. Токен сверяется со списком, прочитанным последним
 // удачно. Не чаще раза в Every файл читается снова; изменился — новый список
-// проверяется, как при загрузке, и идёт в работу. Файл не прочитался, список
-// с ошибкой, проверка не пройдена — в работе остаётся прежний, причина — в
-// журнал (строка на каждую новую причину), попытка — при следующей сверке.
+// проверяется, как при загрузке, и идёт в работу. Файл не прочитался или
+// список с ошибкой — в работе остаётся прежний; список не прошёл проверки
+// службы (Options.Check) — в работе прежний без тех, чьи строки новый убрал
+// или поменял (narrow, P-659). Причина — в журнал (строка на каждую новую),
+// попытка — при следующей сверке.
 type List struct {
 	path string
 	opts Options
 
-	cur atomic.Pointer[snapshot] // список в работе
+	cur  atomic.Pointer[snapshot] // список в работе
+	good *snapshot                // последний, прошедший проверку (под mu)
 
 	mu      sync.Mutex // сверка: её ведёт одна проверка токена
 	next    time.Time  // следующая сверка — не раньше
@@ -168,7 +171,21 @@ type List struct {
 type snapshot struct {
 	sum    [sha256.Size]byte // хэш файла
 	people []Entry
+	// narrowed — не файл, а последний проверенный список без того, что новый,
+	// не прошедший проверки, убрал или поменял: любой список, который
+	// проверку пройдёт, заменяет его, даже тот же, что был до правки.
+	narrowed bool
 }
+
+// checkError — новый список разобран, но проверки службы (Options.Check) не
+// прошёл; people — каким он был.
+type checkError struct {
+	err    error
+	people []Entry
+}
+
+func (e *checkError) Error() string { return e.err.Error() }
+func (e *checkError) Unwrap() error { return e.err }
 
 // Load читает и проверяет список; ошибка — служба не запускается.
 func Load(path string, opts Options) (*List, error) {
@@ -187,6 +204,7 @@ func Load(path string, opts Options) (*List, error) {
 		return nil, err
 	}
 	l.cur.Store(s)
+	l.good = s
 	l.next = opts.Now().Add(Every)
 	n := allowed(s)
 	if n == 0 {
@@ -570,15 +588,29 @@ func (l *List) sweep() {
 	l.next = now.Add(Every)
 	old := l.cur.Load()
 	s, err := l.load()
+	var refused *checkError
 	switch {
+	case errors.As(err, &refused):
+		// Отзыв токена, снятый доступ, другой отдел — и тогда, когда правку в
+		// целом служба не приняла: иначе отозванный ею токен работал бы до
+		// исправления списка, а esgate users revoke обещает «за 10 с во
+		// всех службах» (P-659).
+		n, off := narrow(l.good, refused.people)
+		l.cur.Store(n)
+		if err.Error() != l.lastErr {
+			l.opts.Log.Error("users list not taken into use: it fails this service's check. Until it is corrected, whoever it takes off or changes does not get in, and whoever it adds waits",
+				"file", l.path, "err", err, "not_let_in", off)
+		}
+		l.lastErr = err.Error()
 	case err != nil:
 		if err.Error() != l.lastErr {
 			l.opts.Log.Error("users list not reloaded: the previous one stays in use, and whoever was taken off it still gets in", "file", l.path, "err", err)
 		}
 		l.lastErr = err.Error()
-	case s.sum != old.sum:
+	case s.sum != old.sum || old.narrowed:
 		l.lastErr = ""
 		l.cur.Store(s)
+		l.good = s
 		in, out := changes(old, s)
 		l.opts.Log.Info("users list reloaded", "file", l.path, "service", l.opts.Service, "people", len(s.people), "allowed", allowed(s), "now_allowed", in, "no_longer_allowed", out)
 		if allowed(s) == 0 {
@@ -614,10 +646,41 @@ func (l *List) load() (*snapshot, error) {
 	}
 	if l.opts.Check != nil {
 		if err := l.opts.Check(people); err != nil {
-			return nil, err
+			return nil, &checkError{err: err, people: people}
 		}
 	}
 	return &snapshot{sum: sha256.Sum256(raw), people: people}, nil
+}
+
+// narrow — список в работе, пока новый не проходит проверки службы:
+// последний проверенный (good) без тех, чьи строки новый убрал или поменял, —
+// они не входят сразу; кого новый добавил, тот ждёт исправления. Срок токена
+// — более ранний из двух. off — кого служба пускала и теперь не пускает.
+func narrow(good *snapshot, now []Entry) (n *snapshot, off []string) {
+	byName := make(map[string]Entry, len(now))
+	for _, e := range now {
+		byName[e.Name] = e
+	}
+	n = &snapshot{sum: good.sum, narrowed: true}
+	for _, e := range good.people {
+		if c, ok := byName[e.Name]; ok && sameLine(e, c) {
+			if !c.Expires.IsZero() && (e.Expires.IsZero() || c.Expires.Before(e.Expires)) {
+				e.Expires = c.Expires
+			}
+			n.people = append(n.people, e)
+			continue
+		}
+		if e.Allowed {
+			off = append(off, e.Name)
+		}
+	}
+	return n, off
+}
+
+// sameLine — строка списка та же, кроме срока токена.
+func sameLine(a, b Entry) bool {
+	return a.Name == b.Name && a.Token == b.Token && a.Allowed == b.Allowed && a.Department == b.Department && slices.Equal(a.Sees, b.Sees) &&
+		a.Vouches == b.Vouches && a.Email == b.Email && slices.Equal(a.From, b.From) && a.Domain == b.Domain && a.Groups == b.Groups && a.GroupIDs == b.GroupIDs
 }
 
 // Person — строка файла.

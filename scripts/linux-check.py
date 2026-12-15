@@ -981,6 +981,17 @@ else:
     svc = next(x for x in json.loads(read(USERS))["users"] if x["name"] == "webui")
     check(code == 0 and svc["from"] == ["127.0.0.0/8", "::1", "10.0.0.5"] and "comes from" not in text,
           "addresses added by hand that let the chat in stay")
+
+    # Прокси в окружении (P-876): помощники установщиков идут к адресам этой
+    # машины мимо него — прокси на неработающем порту им не мешает, и ключ
+    # локальной модели ему не уходит.
+    proxies = ["env", "-u", "no_proxy", "-u", "NO_PROXY", "http_proxy=http://127.0.0.1:9", "https_proxy=http://127.0.0.1:9",
+               "HTTP_PROXY=http://127.0.0.1:9", "HTTPS_PROXY=http://127.0.0.1:9"]
+    code, text = run(*proxies, install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check")
+    check(code == 0 and "does not give its list" not in text,
+          "install-server.sh reaches the local model on this machine past a proxy of the environment")
+    code, text = run(*proxies, chat)
+    check(code == 0 and "does not answer" not in text, "install-chat.sh reaches the chat on this machine past a proxy of the environment")
     admin = signin("admin@office.example", password)
     check(chat_ask(admin, "office-model", "вопрос после смены адреса")[0] == 200, "and the chat asks through the gateway again")
     code, text = run(chat, "--remove")
