@@ -84,7 +84,7 @@
    "name": "X13 папка администратора с чужими файлами отдаётся владельцу: пустота не проверяется",
    "file": "cmd/essetup/files.go",
    "old": "\t\tif !m.Fresh(fi, profile) || len(names) > 0 || rerr != io.EOF {",
-   "new": "\t\tif !m.Fresh(fi, profile) {"
+   "new": "\t\tif !m.Fresh(fi, profile) || false && (len(names) > 0 || rerr != io.EOF) {"
   },
   {
    "name": "X14 папка не владельца профиля берётся без проверки",
@@ -96,7 +96,7 @@
    "name": "X15 Fresh не сверяет устройство: точка монтирования отдаётся",
    "file": "cmd/essetup/machine_linux.go",
    "old": "return ok && pok && int(st.Uid) == os.Geteuid() && st.Dev == ps.Dev",
-   "new": "return ok && pok && int(st.Uid) == os.Geteuid()"
+   "new": "return ok && pok && int(st.Uid) == os.Geteuid() && (st.Dev == ps.Dev || true)"
   },
   {
    "name": "X16 Fresh не сверяет владельца папки",
@@ -108,7 +108,7 @@
    "name": "X17 пустая папка другого человека отдаётся владельцу профиля",
    "file": "cmd/essetup/files.go",
    "old": "\t\tif !m.Fresh(fi, profile) || len(names) > 0 || rerr != io.EOF {",
-   "new": "\t\tif len(names) > 0 || rerr != io.EOF {"
+   "new": "\t\tif !m.Fresh(fi, profile) && false || len(names) > 0 || rerr != io.EOF {"
   },
   {
    "name": "X18 папка .codex, подменённая между проверкой и открытием, не замечается",
@@ -168,7 +168,7 @@
    "name": "X27 Owns не сверяет владельца папки",
    "file": "cmd/essetup/machine_linux.go",
    "old": "return ok && o.known && int(st.Uid) == o.uid",
-   "new": "return ok && o.known"
+   "new": "return ok && o.known && (int(st.Uid) == o.uid || true)"
   }
  ]
 }
