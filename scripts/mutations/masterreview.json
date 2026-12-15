@@ -5,7 +5,7 @@
   "./internal/mcpserver/",
   "./internal/view/"
  ],
- "run": "^Test(LinksInTheProfileAsRoot|WrongProfileWritesNothing|FilesOfTheProfile|AProfileThatIsNotThereChangesNothing|TheNewSettingsAreANewFile|SetupFromTheFileNextToTheProgram|OneOfTheTwo|Linux|Admits|Vouch|HTTPServiceTokenOnlyFromItsAddresses|HTTPUsersFromTheList|ServiceTokenOnlyFromItsAddresses)",
+ "run": "^Test(LinksInTheProfileAsRoot|WrongProfileWritesNothing|FilesOfTheProfile|AProfileThatIsNotThereChangesNothing|TheNewSettingsAreANewFile|SetupFromTheFileNextToTheProgram|OneOfTheTwo|TheTokenInTheFileOfCodex|Linux|Admits|Vouch|HTTPServiceTokenOnlyFromItsAddresses|HTTPUsersFromTheList|ServiceTokenOnlyFromItsAddresses)",
  "note": "Находки проверки слитого в master 13–14.12 (P-864, P-866, P-869, P-870): essetup пишет профиль внутри os.Root, только в настоящую папку и не через ссылку, прежний файл читает, только если он владельца профиля, а новый пишет рядом с правами сразу и ставит переименованием; профиль сверяется до любой перемены на машине; токен доверенной службы списка esmcp и страница принимают только с адресов её from. Не покрыто здесь: установщики (P-865, P-867, P-868) — их проверяет scripts/linux-check.py; слой Windows essetup — TestWindowsLinksInTheProfile в CI под Windows. Тесты TestLinksInTheProfileAsRoot идут от root: набор гонять от root.",
  "mutations": [
   {
@@ -35,8 +35,8 @@
   {
    "name": "X5 новый файл пишется на месте прежнего, а не рядом",
    "file": "cmd/essetup/files.go",
-   "old": "\t\ttmp = \".\" + name + \".essetup-\" + hex.EncodeToString(b[:])\n",
-   "new": "\t\ttmp = name\n\t\tdir.Remove(name)\n\t\t_ = b\n"
+   "old": "\t\tif f, err = dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {\n",
+   "new": "\t\tif f, err = dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600); err == nil {\n\t\t\ttmp = name\n"
   },
   {
    "name": "X6 файлы профиля — 0644",

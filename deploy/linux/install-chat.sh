@@ -70,7 +70,9 @@ The machine needs Docker.
         a question goes to the office's model instead and is not counted.
   --term WORD
         a word of the company that makes a question private; give it once for
-        each word.
+        each word. These words take the place of the ones this script was
+        given before; the words of install-server.sh and words written into
+        the gateway's settings by hand stay.
   --domain DOMAIN
         the domain of the people's emails: the chat names its people to the
         gateway by email, and those of this domain need no line on the users

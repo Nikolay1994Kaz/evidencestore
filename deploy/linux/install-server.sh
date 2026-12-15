@@ -77,7 +77,9 @@ The first run needs a certificate for the gateway and the page, one of three:
         the file with the local model's key, one line.
   --term WORD
         a word of the company that makes a request private; give it once for
-        each word.
+        each word. These words take the place of the ones this script was
+        given before; the chat's words (install-chat.sh) and words written into
+        the gateway's settings by hand stay.
   --gateway-port N (8443), --view-port N (8096)
   --bin DIR
         the folder with the programs; the folder of this script by default.
