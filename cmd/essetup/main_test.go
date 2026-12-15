@@ -9,9 +9,12 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +38,7 @@ type fakeMachine struct {
 	// Как на Linux: токен — в config.toml, файлы профиля отдаются владельцу.
 	inline   bool
 	private  []string
+	modes    map[string]os.FileMode
 	forOwner []string
 	note     string
 }
@@ -73,15 +77,30 @@ func (m *fakeMachine) Rights() (string, string) {
 		"administrator rights were not given (%v): start the program again and answer Yes, or ask your administrator to start it"
 }
 func (m *fakeMachine) InlineToken() bool { return m.inline }
-func (m *fakeMachine) Private(path, home string) error {
-	m.private = append(m.private, path)
+func (m *fakeMachine) Owner(home string) (owner, error) {
+	fi, err := os.Stat(home)
+	if err != nil {
+		return owner{}, fmt.Errorf("the profile %s: %w", home, err)
+	}
+	if !fi.IsDir() {
+		return owner{}, fmt.Errorf("the profile %s is not a folder", home)
+	}
+	return owner{}, nil
+}
+func (m *fakeMachine) Give(f *os.File, name string, o owner, mode os.FileMode) error {
+	m.private = append(m.private, name)
+	if m.modes == nil {
+		m.modes = map[string]os.FileMode{}
+	}
+	m.modes[name] = mode
 	return nil
 }
-func (m *fakeMachine) ForOwner(path, home string) error {
-	m.forOwner = append(m.forOwner, path)
+func (m *fakeMachine) ForOwner(f *os.File, name string, o owner) error {
+	m.forOwner = append(m.forOwner, name)
 	return nil
 }
-func (m *fakeMachine) ProfileNote(home string) string { return m.note }
+func (m *fakeMachine) Readable(fi os.FileInfo, o owner) bool { return fi.Mode().IsRegular() }
+func (m *fakeMachine) ProfileNote(home string) string        { return m.note }
 
 // stand — папка программы, профиль сотрудника и машина с правами
 // администратора.
@@ -345,6 +364,15 @@ func TestOneOfTheTwo(t *testing.T) {
 		t.Fatal("-no-codex touched Codex")
 	}
 	os.Remove(s.m.claude)
+	// Профиля, которого нет, программа не заводит: это опечатка в
+	// -user-home, и ничего не пишется (P-869).
+	if code, _, errs := s.run("-no-claude-code", "-user-home", filepath.Join(s.home, "other")); code == 0 || !strings.Contains(errs, "the profile") {
+		t.Fatalf("a profile that is not there: %d %s", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(s.home, "other")); err == nil {
+		t.Fatal("a profile that was not there is made")
+	}
+	os.Mkdir(filepath.Join(s.home, "other"), 0o755)
 	if code, _, errs := s.run("-no-claude-code", "-user-home", filepath.Join(s.home, "other")); code != 0 {
 		t.Fatal(errs)
 	}
@@ -416,8 +444,12 @@ func TestTheTokenInTheFileOfCodex(t *testing.T) {
 	}
 	// Папки .codex не было: и она, и файл — владельцу профиля; прежнего файла
 	// не было — нет и копии.
-	if !slices.Equal(s.m.private, []string{codex, filepath.Dir(codex)}) || !slices.Equal(s.m.forOwner, []string{s.m.claude}) {
+	if !slices.Equal(s.m.private, []string{filepath.Dir(codex), codex}) || !slices.Equal(s.m.forOwner, []string{s.m.claude}) {
 		t.Fatalf("given to the owner: %v; for the owner to read: %v", s.m.private, s.m.forOwner)
+	}
+	// Папка — 0700, файл с токеном — 0600: так лежит и auth.json самого Codex.
+	if s.m.modes[filepath.Dir(codex)] != 0o700 || s.m.modes[codex] != 0o600 {
+		t.Fatalf("the rights given: %v", s.m.modes)
 	}
 
 	// Новый токен, серверов в файле сотрудника нет: прежняя таблица сервера
@@ -438,7 +470,7 @@ func TestTheTokenInTheFileOfCodex(t *testing.T) {
 	if strings.Contains(toml, testToken) || strings.Contains(toml, "pg-shop") || !strings.Contains(toml, `"x-es-token" = "`+next+`"`) || !strings.Contains(toml, "[mcp_servers.mine]") || !strings.Contains(toml, "other-token") {
 		t.Fatalf("config.toml after a new token:\n%s", toml)
 	}
-	if !slices.Equal(s.m.private, []string{codex, codex + ".bak"}) {
+	if !slices.Equal(s.m.private, []string{codex + ".bak", codex}) {
 		t.Fatalf("given to the owner: %v", s.m.private)
 	}
 
@@ -451,5 +483,60 @@ func TestTheTokenInTheFileOfCodex(t *testing.T) {
 	// Переменной с токеном на такой машине нет — и экран её не называет.
 	if !strings.Contains(out, "with the gateway's token") || strings.Contains(out, clientsetup.TokenEnv) {
 		t.Fatalf("the screen of -remove:\n%s", out)
+	}
+}
+
+// ⭐ Профиль, которого нет (опечатка в -user-home), — отказ до любой
+// перемены на машине: ни корня УЦ, ни файла Claude Code, ни переменной с
+// токеном (P-869).
+func TestAProfileThatIsNotThereChangesNothing(t *testing.T) {
+	s := newStand(t)
+	s.file("ivanov")
+	code, out, errs := s.run("-user-home", filepath.Join(s.home, "ivnaov"))
+	if code == 0 || !strings.Contains(errs, "the profile") {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
+	}
+	if len(s.m.roots) != 0 || s.m.token != "" || len(s.m.forOwner) != 0 {
+		t.Fatalf("the machine is changed for a profile that is not there: roots %d, token %q, files %v", len(s.m.roots), s.m.token, s.m.forOwner)
+	}
+	if _, err := os.Lstat(s.m.claude); err == nil {
+		t.Fatal("the settings of Claude Code are written")
+	}
+}
+
+// ⭐ Новый config.toml — новый файл, а не прежний, переписанный на месте
+// (P-870): кто держал прежний открытым, нового токена через него не
+// прочтёт. Рядом не остаётся недописанных файлов. На Windows открытый файл не
+// дал бы его заменить — проверка только там, где замена идёт.
+func TestTheNewSettingsAreANewFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("an open file is not replaced on Windows")
+	}
+	s := newStand(t)
+	s.file("ivanov")
+	codex := filepath.Join(s.home, ".codex", "config.toml")
+	os.MkdirAll(filepath.Dir(codex), 0o700)
+	os.WriteFile(codex, []byte("# mine\n"), 0o644)
+	held, err := os.Open(codex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	s.m.inline = true
+	if code, out, errs := s.run(); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
+	}
+	raw, _ := io.ReadAll(held)
+	if strings.Contains(string(raw), testToken) {
+		t.Fatalf("the token is read through the file held open before:\n%s", raw)
+	}
+	if now := s.read(codex); !strings.Contains(now, testToken) {
+		t.Fatalf("config.toml has no token:\n%s", now)
+	}
+	left, _ := os.ReadDir(filepath.Dir(codex))
+	for _, e := range left {
+		if strings.Contains(e.Name(), ".essetup-") {
+			t.Fatalf("a file being written is left: %s", e.Name())
+		}
 	}
 }

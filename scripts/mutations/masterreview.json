@@ -1,0 +1,84 @@
+{
+ "packages": [
+  "./cmd/essetup/",
+  "./internal/users/",
+  "./internal/mcpserver/",
+  "./internal/view/"
+ ],
+ "run": "^Test(LinksInTheProfileAsRoot|WrongProfileWritesNothing|FilesOfTheProfile|AProfileThatIsNotThereChangesNothing|TheNewSettingsAreANewFile|SetupFromTheFileNextToTheProgram|OneOfTheTwo|Linux|Admits|Vouch|HTTPServiceTokenOnlyFromItsAddresses|HTTPUsersFromTheList|ServiceTokenOnlyFromItsAddresses)",
+ "note": "Находки проверки слитого в master 13–14.12 (P-864, P-866, P-869, P-870): essetup пишет профиль внутри os.Root, только в настоящую папку и не через ссылку, прежний файл читает, только если он владельца профиля, а новый пишет рядом с правами сразу и ставит переименованием; профиль сверяется до любой перемены на машине; токен доверенной службы списка esmcp и страница принимают только с адресов её from. Не покрыто здесь: установщики (P-865, P-867, P-868) — их проверяет scripts/linux-check.py; слой Windows essetup — TestWindowsLinksInTheProfile в CI под Windows. Тесты TestLinksInTheProfileAsRoot идут от root: набор гонять от root.",
+ "mutations": [
+  {
+   "name": "X1 .codex — ссылка или не папка: проверки нет",
+   "file": "cmd/essetup/files.go",
+   "old": "\tif fi.Mode().Type() != fs.ModeDir {\n\t\treturn fmt.Errorf(\"%s is a link or not a folder",
+   "new": "\tif false && fi.Mode().Type() != fs.ModeDir {\n\t\treturn fmt.Errorf(\"%s is a link or not a folder"
+  },
+  {
+   "name": "X2 прежний файл — не обычный: проверки до открытия нет",
+   "file": "cmd/essetup/files.go",
+   "old": "\tif !fi.Mode().IsRegular() {\n\t\treturn \"\", false, fmt.Errorf(\"%s is a link or not a plain file",
+   "new": "\tif false && !fi.Mode().IsRegular() {\n\t\treturn \"\", false, fmt.Errorf(\"%s is a link or not a plain file"
+  },
+  {
+   "name": "X3 чужой файл (жёсткая ссылка) читается",
+   "file": "cmd/essetup/files.go",
+   "old": "\tcase !m.Readable(got, own):",
+   "new": "\tcase false && !m.Readable(got, own):"
+  },
+  {
+   "name": "X4 файл root со второй ссылкой — читается",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "(st.Uid == 0 && st.Nlink == 1)",
+   "new": "(st.Uid == 0)"
+  },
+  {
+   "name": "X5 новый файл пишется на месте прежнего, а не рядом",
+   "file": "cmd/essetup/files.go",
+   "old": "\t\ttmp = \".\" + name + \".essetup-\" + hex.EncodeToString(b[:])\n",
+   "new": "\t\ttmp = name\n\t\tdir.Remove(name)\n\t\t_ = b\n"
+  },
+  {
+   "name": "X6 файлы профиля — 0644",
+   "file": "cmd/essetup/files.go",
+   "old": "return func(f *os.File) error { return m.Give(f, name, own, 0o600) }",
+   "new": "return func(f *os.File) error { return m.Give(f, name, own, 0o644) }"
+  },
+  {
+   "name": "X7 файл Claude Code читают все",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "\treturn f.Chmod(0o640)\n",
+   "new": "\treturn f.Chmod(0o644)\n"
+  },
+  {
+   "name": "X8 профиль сверяется не до перемен на машине",
+   "file": "cmd/essetup/main.go",
+   "old": "\town, err := e.m.Owner(o.userHome)\n\tif err != nil {\n\t\treturn false, err\n\t}\n\tif s.CA != \"\" {",
+   "new": "\town, _ := e.m.Owner(o.userHome)\n\tif s.CA != \"\" {"
+  },
+  {
+   "name": "X9 папку .codex, заведённую программой, владельцу не отдают",
+   "file": "cmd/essetup/files.go",
+   "old": "\tif made {\n\t\tf, err := dir.Open(\".\")",
+   "new": "\tif false && made {\n\t\tf, err := dir.Open(\".\")"
+  },
+  {
+   "name": "X10 esmcp: from службы не сверяется (P-866)",
+   "file": "internal/mcpcore/http.go",
+   "old": "\t\tcase ok && p.Allowed && !p.Admits(remote):",
+   "new": "\t\tcase false && ok && p.Allowed && !p.Admits(remote):"
+  },
+  {
+   "name": "X11 Admits пускает службу откуда угодно",
+   "file": "internal/users/users.go",
+   "old": "\tif e.Vouches == \"\" {\n\t\treturn true\n\t}\n\ta, ok := addrOf(remote)",
+   "new": "\tif true {\n\t\treturn true\n\t}\n\ta, ok := addrOf(remote)"
+  },
+  {
+   "name": "X12 страница: from службы не сверяется",
+   "file": "internal/view/server.go",
+   "old": "case ok && found && p.Allowed && p.Admits(r.RemoteAddr):",
+   "new": "case ok && found && p.Allowed:"
+  }
+ ]
+}

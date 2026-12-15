@@ -141,7 +141,8 @@ func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 		if s.users != nil {
 			p, found := s.users.Person(tok)
 			switch {
-			case ok && found && p.Allowed:
+			// Токен доверенной службы — только с адресов её from (P-866).
+			case ok && found && p.Allowed && p.Admits(r.RemoteAddr):
 				v = newViewer(p, s.users.People())
 			case ok && found && p.Expired:
 				s.log.Warn("a manager's token is past its term", "viewer", p.Name, "ended", p.Expires.Format(time.RFC3339))

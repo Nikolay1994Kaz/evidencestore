@@ -234,7 +234,30 @@ def agents(routes):
     # проверяют, адрес локальной модели у них — ошибка настроек шлюза.
     return [r for r in routes if r.get("path") not in CHAT_ROUTES and not r.get("local")]
 
-def with_local(g, base, key_file, terms, model):
+def merge_terms(current, before, now, others):
+    # Слова компании в настройках шлюза — одни на всех, кто их пишет: этот
+    # скрипт, install-chat.sh и администратор руками. Скрипт убирает только
+    # свои слова прошлого запуска (before), которых нет ни среди своих теперь
+    # (now), ни у другого установщика (others), и дописывает свои; остальные
+    # остаются. Прежде каждый установщик писал список целиком, и слова другого
+    # молча пропадали: запрос с ними уходил в облако (P-865).
+    key = lambda w: w.strip().lower()
+    gone = {key(w) for w in before} - {key(w) for w in now} - {key(w) for w in others}
+    out, seen = [], set()
+    for w in list(current) + list(now):
+        if key(w) in gone or key(w) in seen:
+            continue
+        seen.add(key(w))
+        out.append(w)
+    return out
+
+def terms_of(path):
+    # Свои слова установщика из его файла (server-terms.json, chat.json);
+    # нет файла, слов или файл не читается — никаких.
+    v = state(path)
+    return [w for w in (v.get("terms") or []) if isinstance(w, str)]
+
+def with_local(g, base, key_file, terms, model, state_path, chat_path):
     # Адрес локальной модели — у каждого маршрута агентов: прежних, а нет их
     # — трёх обычных. У формата anthropic — сам адрес, у openai — адрес/v1
     # (так слушают и LiteLLM, и Ollama). Имя модели — то, что названо в этот
@@ -251,10 +274,28 @@ def with_local(g, base, key_file, terms, model):
     private = dict(g.get("private") or {})
     if key_file:
         private["key"] = key_file
-    if terms:
-        private["terms"] = terms
+    # Свои слова — названные теперь (--term), а не названы — прежние свои,
+    # из server-terms.json (root, 0600: слова компании не всем на машине);
+    # там же они и запоминаются.
+    before = terms_of(state_path)
+    now = list(terms) if terms else before
+    merged = merge_terms(private.get("terms") or [], before, now, terms_of(chat_path))
+    if merged:
+        private["terms"] = merged
+    else:
+        private.pop("terms", None)
     if private:
         g["private"] = private
+    else:
+        g.pop("private", None)
+    if now:
+        if not os.path.exists(state_path):
+            os.close(os.open(state_path, os.O_WRONLY | os.O_CREAT, 0o600))
+        save(state_path, {"terms": now})
+    elif os.path.exists(state_path):
+        os.unlink(state_path)
+    if merged:
+        print("== the private check looks for the words %s (this script's, install-chat.sh's and those written by hand)" % ", ".join(merged), file=sys.stderr)
 
 def model_name(m):
     # Правило шлюза (llmgate.validModelName): одна строка печатных знаков.
@@ -503,15 +544,15 @@ elif cmd == "reach":
     print(why)
     print(url)
 elif cmd == "gate":
-    path, fresh, listen, cert, tlskey, users, receipts, key, base, key_file, model = sys.argv[2:13]
-    terms = sys.argv[13:]
+    path, fresh, listen, cert, tlskey, users, receipts, key, base, key_file, model, state_path, chat_path = sys.argv[2:15]
+    terms = sys.argv[15:]
     if fresh == "1":
         g = {"listen": listen, "tls_cert": cert, "tls_key": tlskey, "users_file": users,
              "receipts": receipts, "key": key, "metrics_listen": "127.0.0.1:9466"}
     else:
         g = load(path)
     if base:
-        with_local(g, base, key_file, terms, model)
+        with_local(g, base, key_file, terms, model, state_path, chat_path)
     save(path, g)
 elif cmd == "view":
     path, listen, cert, tlskey, users, mask, pub, view_log = sys.argv[2:10]
@@ -737,6 +778,11 @@ fi
 local_key_file=""
 if [ -n "$local_key" ]; then
 	local_key_file=$etc/esgate/local-model.key
+	# Ключ локальной модели у шлюза один: его получает каждый запрос с личным,
+	# и запросы чата (install-chat.sh --local-model-key) тоже (P-865).
+	if [ -f "$local_key_file" ] && ! cmp -s "$local_key" "$local_key_file"; then
+		say "the local model's key $local_key_file is replaced: the gateway sends it with every private request, of the chat's routes too"
+	fi
 	install -o root -g esgate -m 0640 "$local_key" "$local_key_file"
 fi
 
@@ -745,7 +791,7 @@ if [ "$force" -eq 1 ] || [ ! -e "$gate_conf" ]; then fresh=1; fi
 if [ "$fresh" -eq 1 ] || [ -n "$base" ]; then
 	[ -e "$gate_conf" ] || install -o root -g esgate -m 0640 /dev/null "$gate_conf"
 	python3 "$py" gate "$gate_conf" "$fresh" "0.0.0.0:$gateway_port" "$etc/tls/tls.crt" "$etc/tls/tls.key" \
-		"$users" "$receipts" "$key" "$base" "$local_key_file" "$private_model" ${terms[@]+"${terms[@]}"}
+		"$users" "$receipts" "$key" "$base" "$local_key_file" "$private_model" "$etc/server-terms.json" "$etc/chat/chat.json" ${terms[@]+"${terms[@]}"}
 	if [ "$fresh" -eq 1 ]; then say "the gateway's settings $gate_conf"; fi
 	if [ -n "$base" ]; then say "private requests go to the local model at $base${private_model:+ as $private_model} (routes and private of $gate_conf)"; fi
 fi

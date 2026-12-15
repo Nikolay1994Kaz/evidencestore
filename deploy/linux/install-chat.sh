@@ -427,7 +427,33 @@ def write_rules(path, plan_path, gate_conf):
     out += [r for r in v.get("rules") or [] if not mine(r)]
     save(path, {"groups": groups, "rules": out})
 
-def gate(path, plan_path, rules_path, key_file):
+def merge_terms(current, before, now, others):
+    # Слова компании в настройках шлюза — одни на всех, кто их пишет: этот
+    # скрипт, install-server.sh и администратор руками. Скрипт убирает только
+    # свои слова прошлого запуска (before), которых нет ни среди своих теперь
+    # (now), ни у другого установщика (others), и дописывает свои; остальные
+    # остаются. Прежде каждый установщик писал список целиком, и слова другого
+    # молча пропадали: запрос с ними уходил в облако (P-865).
+    key = lambda w: w.strip().lower()
+    gone = {key(w) for w in before} - {key(w) for w in now} - {key(w) for w in others}
+    out, seen = [], set()
+    for w in list(current) + list(now):
+        if key(w) in gone or key(w) in seen:
+            continue
+        seen.add(key(w))
+        out.append(w)
+    return out
+
+def terms_of(path):
+    # Свои слова установщика из его файла (chat.json, server-terms.json у
+    # install-server.sh); нет файла, слов или файл не читается — никаких.
+    try:
+        v = load(path)
+    except (OSError, ValueError, SystemExit):
+        return []
+    return [w for w in (v.get("terms") or []) if isinstance(w, str)] if isinstance(v, dict) else []
+
+def gate(path, plan_path, rules_path, key_file, before_path, others_path):
     p = load(plan_path)
     g = load(path)
     base = p["local_model"]
@@ -439,10 +465,17 @@ def gate(path, plan_path, rules_path, key_file):
     private = dict(g.get("private") or {})
     if key_file:
         private["key"] = key_file
-    if p.get("terms"):
-        private["terms"] = p["terms"]
+    terms = merge_terms(private.get("terms") or [], terms_of(before_path), p.get("terms") or [], terms_of(others_path))
+    if terms:
+        private["terms"] = terms
+    else:
+        private.pop("terms", None)
     if private:
         g["private"] = private
+    else:
+        g.pop("private", None)
+    if terms:
+        print("== the private check looks for the words %s (this script's, install-server.sh's and those written by hand)" % ", ".join(terms), file=sys.stderr)
     g.setdefault("policy", rules_path)
     g["chat_language"] = p["language"]
     if p.get("contact"):
@@ -452,7 +485,11 @@ def gate(path, plan_path, rules_path, key_file):
     save(path, g)
     print(g["policy"])
 
-def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, local_key_file, bundle, password):
+def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, local_key_file, bundle):
+    # Пароль первого администратора — из среды, а не из аргументов: их видит
+    # любой пользователь машины (ps, /proc/PID/cmdline), среду — только
+    # root (P-867).
+    password = os.environ.get("ES_CHAT_PASSWORD", "")
     # Настройки Open WebUI. ENABLE_PERSISTENT_CONFIG=False: подключения к
     # шлюзу (адрес, токен службы, заголовки) при каждом запуске берутся
     # отсюда, а не из базы, где их оставил прошлый запуск.
@@ -570,9 +607,11 @@ def names_it(port, name):
         print("   %s: no answer over TLS on port %s: %s" % (name, port, e))
         return 2
 
-def models(port, email, password):
+def models(port, email):
     # Вход администратором и список моделей: его чат получает через шлюз —
-    # токен службы, адрес, имя шлюза и сертификат проверены разом.
+    # токен службы, адрес, имя шлюза и сертификат проверены разом. Пароль —
+    # из среды (P-867).
+    password = os.environ.get("ES_CHAT_PASSWORD", "")
     try:
         token = call(port, "/api/v1/auths/signin", {"email": email, "password": password})["token"]
         ids = [m.get("id", "?") for m in call(port, "/api/models", token=token).get("data", [])]
@@ -603,6 +642,59 @@ def note(server_path, url):
 
 def listed(users_path, name):
     return 0 if name in [u.get("name") for u in load(users_path).get("users", [])] else 1
+
+def norm_from(items):
+    # Адреса from для сравнения: адрес — как подсеть из него одного, IPv4 в
+    # записи IPv6 — как IPv4 (так их читает шлюз, users.ParseFrom).
+    out = set()
+    for x in items:
+        x = str(x).strip()
+        try:
+            n = ipaddress.ip_network(x, strict=False)
+        except ValueError:
+            out.add(x)
+            continue
+        if n.version == 6 and n.network_address.ipv4_mapped is not None and n.prefixlen >= 96:
+            n = ipaddress.ip_network("%s/%d" % (n.network_address.ipv4_mapped, n.prefixlen - 96), strict=False)
+        out.add(str(n))
+    return out
+
+def service_from(users_path, name, want):
+    # Адреса службы чата в списке сотрудников (from) — те, с которых чат
+    # придёт к шлюзу теперь: адрес шлюза сменился (первое --name сервера) —
+    # и чат ходит к нему с другого адреса. Прежде запись службы с прежним
+    # from оставалась, и шлюз отказывал чату на каждый вопрос (P-868). Токен
+    # службы не меняется; список пишется новым файлом и встаёт на место
+    # переименованием (шлюз перечитывает его на ходу). exit 3 — менять нечего.
+    v = load(users_path)
+    people = v.get("users") if isinstance(v, dict) else None
+    if not isinstance(people, list):
+        bad("%s: no list of users" % users_path)
+    want = [w for w in want.split(",") if w]
+    for u in people:
+        if isinstance(u, dict) and u.get("name") == name:
+            if norm_from(u.get("from") or []) == norm_from(want):
+                return 3
+            u["from"] = want
+            break
+    else:
+        return 3
+    st = os.stat(users_path)
+    tmp = "%s.tmp-%d" % (users_path, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(v, ensure_ascii=False, indent=2) + "\n")
+            f.flush()
+            os.fchown(f.fileno(), st.st_uid, st.st_gid)
+            os.fchmod(f.fileno(), st.st_mode & 0o777)
+            os.fsync(f.fileno())
+        os.replace(tmp, users_path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    return 0
 
 a = sys.argv[2:]
 cmd = sys.argv[1]
@@ -645,6 +737,8 @@ elif cmd == "busy":
     sys.exit(busy(a[0]))
 elif cmd == "note":
     note(*a)
+elif cmd == "service-from":
+    sys.exit(service_from(*a))
 elif cmd == "listed":
     sys.exit(listed(*a))
 elif cmd == "set":
@@ -702,6 +796,11 @@ fi
 if [ -n "$cloud_key" ]; then install -o root -g root -m 0600 "$cloud_key" "$chat_etc/cloud.key"; fi
 local_key_file=""
 if [ -n "$local_key" ]; then
+	# Ключ локальной модели у шлюза один: его получает каждый запрос с личным,
+	# и запросы агентов (install-server.sh --local-model-key) тоже (P-865).
+	if [ -f "$etc/esgate/local-model.key" ] && ! cmp -s "$local_key" "$etc/esgate/local-model.key"; then
+		say "the local model's key $etc/esgate/local-model.key is replaced: the gateway sends it with every private request, of the agents' routes too"
+	fi
 	install -o root -g esgate -m 0640 "$local_key" "$etc/esgate/local-model.key"
 	install -o root -g root -m 0600 "$local_key" "$chat_etc/local-model.key"
 fi
@@ -729,12 +828,22 @@ if [ "$force" -eq 1 ] || [ ! -s "$token_file" ] || ! python3 "$py" listed "$user
 	chown root:evidencestore "$users"
 	chmod 0640 "$users"
 	say "the chat's service $service on the users file: it names people by an email of $domain, and only from this machine ($from)"
+else
+	# Адрес шлюза сменился — чат придёт к нему с другого адреса: from службы
+	# — нынешний, иначе шлюз отказывал бы ей на каждый вопрос (P-868).
+	rc=0
+	python3 "$py" service-from "$users" "$service" "$from" || rc=$?
+	case $rc in
+	0) say "the chat's service $service on the users file comes from $from now: the gateway's address changed" ;;
+	3) ;;
+	*) die "the addresses of the chat's service $service on $users are not updated (the reason is above)" ;;
+	esac
 fi
 
 # Настройки шлюза: маршруты, правила, слова для сотрудника. Прежний файл
 # остаётся рядом, и с настройками, которые шлюз не примет, возвращается.
 cp -p "$gate_conf" "$tmp/gate.before"
-policy=$(python3 "$py" gate "$gate_conf" "$plan" "$rules" "${local_key:+$etc/esgate/local-model.key}")
+policy=$(python3 "$py" gate "$gate_conf" "$plan" "$rules" "${local_key:+$etc/esgate/local-model.key}" "$chat_json" "$etc/server-terms.json")
 if [ "$policy" != "$rules" ]; then
 	say "the gateway's settings name a rules file of their own ($policy): it is kept. It needs a rule that lets the chat's people use /local${cloud:+ and /cloud}"
 else
@@ -781,7 +890,7 @@ if [ ! -e "$data/webui.db" ]; then
 fi
 bundle=/etc/evidencestore-chat-ca/bundle.crt
 [ -e "$env_file" ] || install -o root -g root -m 0600 /dev/null "$env_file"
-url=$(python3 "$py" env "$env_file" "$plan" "$server" "$token_file" "$chat_etc/session.key" "$chat_etc/cloud.key" "$local_key_file" "$bundle" "$password")
+url=$(ES_CHAT_PASSWORD=$password python3 "$py" env "$env_file" "$plan" "$server" "$token_file" "$chat_etc/session.key" "$chat_etc/cloud.key" "$local_key_file" "$bundle")
 install -o root -g root -m 0600 "$plan" "$chat_json"
 
 # Запрет автоперевода страницы чата (P-828): Open WebUI отдаёт её с
@@ -897,7 +1006,7 @@ if [ "$rc" -eq 1 ]; then cert_bad=1; fi
 if [ -n "$password" ]; then
 	say "the chat's way to the models, through the gateway"
 	rc=0
-	python3 "$py" models "$port" "$admin" "$password" || rc=$?
+	ES_CHAT_PASSWORD=$password python3 "$py" models "$port" "$admin" || rc=$?
 	if [ "$rc" -eq 1 ]; then wired=1; fi
 fi
 # Пароль администратора нужен только первому запуску: в настройках, которые

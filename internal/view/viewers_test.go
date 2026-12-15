@@ -382,3 +382,24 @@ func TestIndexKeepsARequestFromAForgedLine(t *testing.T) {
 		t.Errorf("not intact: %d, want 2", st.NotIntact)
 	}
 }
+
+// ⭐ Токен доверенной службы (vouches) страница принимает только с адресов
+// её from (P-866): копия токена с другой машины — 401. Отделов у службы
+// нет, и с верного адреса она ничего не видит.
+func TestServiceTokenOnlyFromItsAddresses(t *testing.T) {
+	o := newOffice(t)
+	for from, want := range map[string]int{"10.0.0.5": http.StatusUnauthorized, "127.0.0.1": http.StatusOK} {
+		body := `{"users": [{"name": "webui", "token_sha256": "` + hexSum("tok-webui") + `", "access": ["llm", "view"], "vouches": "X-OpenWebUI-User-Email", "from": ["` + from + `"]}]}`
+		if err := os.WriteFile(o.usersFile, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		get, _ := o.serve(t, o.g.index())
+		var list []Entry
+		if code := get("/api/requests", "tok-webui", &list); code != want {
+			t.Fatalf("the service's token, its from %s, from 127.0.0.1: %d, want %d", from, code, want)
+		}
+		if want == http.StatusOK && len(list) != 0 {
+			t.Fatalf("the service sees the requests %v", reqs(list))
+		}
+	}
+}

@@ -911,6 +911,38 @@ else:
           by_path["/chatgpt"]["private"] == "http://localhost:18080/v1",
           "and names its own model on the agents' routes, whatever the chat's routes name")
     check("The chat:         " + CHAT in text, "and its last lines name the chat's address")
+
+    # Слова компании — общие для обоих установщиков (P-865): ни один не
+    # стирает слов другого, убираются только свои прежние; запрос агента со
+    # словом сервера после установщика чата идёт к локальной модели.
+    def terms():
+        return json.loads(read(GATE)).get("private", {}).get("terms")
+
+    code, text = run(chat, "--term", "Проект Север")
+    check(code == 0 and terms() == [term, "Проект Север"] and "the private check looks for the words " + term + ", Проект Север" in text,
+          "the chat's word is added to the server's, not put in its place")
+    code, _ = ask("договор с " + term + " после чата", extra={"x-claude-code-session-id": "words-session"})
+    check(code == 200 and SEEN[-1]["auth"] == "Bearer sk-local-check", "an agent's request with the server's word still goes to the local model")
+    code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check", "--term", "Romashka LLP")
+    check(code == 0 and terms() == ["Проект Север", "Romashka LLP"] and mode(ETC + "/server-terms.json") == "root:root 0600",
+          "the server's new word takes the place of its own old one, the chat's word stays; the server's words are root's alone")
+    code, text = run(chat)
+    check(code == 0 and terms() == ["Проект Север", "Romashka LLP"], "a run of the chat's installer without words keeps the server's")
+
+    # Адреса службы чата — те, с которых чат приходит к шлюзу (P-868): запись
+    # с прежними (адрес шлюза сменился) повторный запуск исправляет, токен
+    # службы тот же, и чат снова ходит через шлюз.
+    u = json.loads(read(USERS))
+    svc = next(x for x in u["users"] if x["name"] == "webui")
+    token_sum = svc["token_sha256"]
+    svc["from"] = ["10.9.9.9"]
+    write(USERS, json.dumps(u, ensure_ascii=False, indent=2) + "\n")
+    code, text = run(chat)
+    svc = next(x for x in json.loads(read(USERS))["users"] if x["name"] == "webui")
+    check(code == 0 and svc["from"] == ["127.0.0.1", "::1"] and svc["token_sha256"] == token_sum and mode(USERS) == "root:evidencestore 0640" and
+          "comes from 127.0.0.1,::1 now" in text, "a run again puts the chat's service back to the addresses it comes from, with its token")
+    admin = signin("admin@office.example", password)
+    check(chat_ask(admin, "office-model", "вопрос после смены адреса")[0] == 200, "and the chat asks through the gateway again")
     code, text = run(chat, "--remove")
     _, names = run("docker", "ps", "-a", "--format", "{{.Names}}", quiet=True)
     check(code == 0 and not active("eschat") and not os.path.exists(UNITS + "/eschat.service") and "evidencestore-chat" not in names and

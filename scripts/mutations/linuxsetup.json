@@ -5,7 +5,7 @@
   "./cmd/essetup/",
   "./internal/llmgate/"
  ],
- "run": "^(TestUsers|TestCodex|TestSetup|TestRemove$|TestTheTokenInTheFileOfCodex|TestRootsOfTheSystem|TestTheStoreIsNotRebuilt|TestFilesOfTheProfile|TestPrivateModel|TestWithModel|TestConfigPrivate|TestChatTask|TestPrivateGoes)",
+ "run": "^(TestUsers|TestCodex|TestSetup|TestRemove$|TestTheTokenInTheFileOfCodex|TestRootsOfTheSystem|TestTheStoreIsNotRebuilt|TestFilesOfTheProfile|TestLinksInTheProfileAsRoot|TestWrongProfileWritesNothing|TestAProfileThatIsNotThereChangesNothing|TestTheNewSettingsAreANewFile|TestPrivateModel|TestWithModel|TestConfigPrivate|TestChatTask|TestPrivateGoes)",
  "note": "Офис на Linux одним запуском (DECISIONS, п. 113–116): файл сервера у esgate users (cmd/esgate/serverfile.go, users.go), токен в самом config.toml у Codex (internal/clientsetup/codex.go), ход essetup на машине с Linux — владельцы файлов, корни системы (cmd/essetup/main.go, machine_linux.go; набор идёт только под Linux), имя своей модели у запроса, уведённого к локальной (internal/llmgate: withModel, private_model). Не покрыто мутациями: запрос прав через sudo, профиль по SUDO_USER, владелец и права файла настроек Claude Code (ForOwner требует root), настоящие update-ca-certificates и update-ca-trust, строка esgate -check о private_model, установщики install-server.sh и install-chat.sh — их проверяет scripts/linux-check.py от root (шаги 4a и 5g, в CI — задание linux-install).",
  "mutations": [
   {
@@ -112,27 +112,27 @@
   },
   {
    "name": "E1 файл настроек Claude Code не закрывается от чужих учётных записей",
-   "file": "cmd/essetup/main.go",
-   "old": "if err := e.m.ForOwner(path, o.userHome); err != nil {",
-   "new": "if err := error(nil); err != nil {"
+   "file": "cmd/essetup/files.go",
+   "old": "data, func(f *os.File) error { return m.ForOwner(f, path, own) })",
+   "new": "data, func(f *os.File) error { return nil })"
   },
   {
    "name": "E2 файлы Codex остаются у администратора",
-   "file": "cmd/essetup/main.go",
-   "old": "err = e.m.Private(f, o.userHome)",
-   "new": "err, _ = nil, f"
+   "file": "cmd/essetup/files.go",
+   "old": "return func(f *os.File) error { return m.Give(f, name, own, 0o600) }",
+   "new": "return func(f *os.File) error { return nil }"
   },
   {
    "name": "E3 новая папка .codex остаётся у администратора",
-   "file": "cmd/essetup/main.go",
-   "old": "if _, err := os.Stat(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {",
-   "new": "if _, err := os.Stat(filepath.Dir(path)); false && errors.Is(err, os.ErrNotExist) {"
+   "file": "cmd/essetup/files.go",
+   "old": "\tif made {\n\t\tf, err := dir.Open(\".\")",
+   "new": "\tif false && made {\n\t\tf, err := dir.Open(\".\")"
   },
   {
    "name": "E4 копия прежнего config.toml остаётся у администратора",
-   "file": "cmd/essetup/main.go",
-   "old": "mine = append(mine, path+\".bak\")",
-   "new": "_ = path + \".bak\""
+   "file": "cmd/essetup/files.go",
+   "old": "[]byte(old), give(path+\".bak\"))",
+   "new": "[]byte(old), func(*os.File) error { return nil })"
   },
   {
    "name": "E5 токен пишется и в среду машины, хотя лежит в файле",
@@ -203,26 +203,26 @@
   {
    "name": "L8 файл профиля с токеном читают другие",
    "file": "cmd/essetup/machine_linux.go",
-   "old": "mode := os.FileMode(0o600)",
-   "new": "mode := os.FileMode(0o644)"
+   "old": "\tif err := f.Chown(o.uid, o.gid); err != nil {\n\t\treturn err\n\t}\n\treturn f.Chmod(mode)",
+   "new": "\tif err := f.Chown(o.uid, o.gid); err != nil {\n\t\treturn err\n\t}\n\treturn f.Chmod(mode | 0o044)"
   },
   {
    "name": "L9 папка профиля открыта другим",
-   "file": "cmd/essetup/machine_linux.go",
-   "old": "mode = 0o700",
-   "new": "mode = 0o755"
+   "file": "cmd/essetup/files.go",
+   "old": "err = m.Give(f, folder, own, 0o700)",
+   "new": "err = m.Give(f, folder, own, 0o755)"
   },
   {
    "name": "L10 настройка пишется через ссылку",
-   "file": "cmd/essetup/machine_linux.go",
-   "old": "if fi.Mode()&os.ModeSymlink != 0 {",
-   "new": "if false {"
+   "file": "cmd/essetup/files.go",
+   "old": "\tif !fi.Mode().IsRegular() {\n\t\treturn \"\", false, fmt.Errorf(\"%s is a link or not a plain file",
+   "new": "\tif false && !fi.Mode().IsRegular() {\n\t\treturn \"\", false, fmt.Errorf(\"%s is a link or not a plain file"
   },
   {
    "name": "L11 ссылка не замечена: Stat вместо Lstat",
-   "file": "cmd/essetup/machine_linux.go",
-   "old": "fi, err := os.Lstat(path)",
-   "new": "fi, err := os.Stat(path)"
+   "file": "cmd/essetup/files.go",
+   "old": "\tfi, err := dir.Lstat(name)\n\tif err != nil {\n\t\treturn err",
+   "new": "\tfi, err := dir.Stat(name)\n\tif err != nil {\n\t\treturn err"
   },
   {
    "name": "L12 папка корней, которой нет, не пропускается",

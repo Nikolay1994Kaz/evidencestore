@@ -382,7 +382,7 @@ func (l *List) Vouched(token, named, remote string) (person Entry, via string, e
 		return Entry{}, "", &VouchError{Kind: ErrNotVouching, Service: l.opts.Service}
 	}
 	e := &VouchError{Service: l.opts.Service, Via: svc.Name, Header: svc.Vouches}
-	if a, ok := addrOf(remote); !ok || !slices.ContainsFunc(svc.From, func(n netip.Prefix) bool { return n.Contains(a) }) {
+	if !svc.Admits(remote) {
 		e.Kind, e.Remote = ErrNotFrom, clip(remote, 64)
 		return Entry{}, "", e
 	}
@@ -473,6 +473,19 @@ func Unlisted(people []Entry, svc Entry, named, service string) (Entry, error) {
 		return Entry{}, e
 	}
 	return unlisted(people, svc, named, e)
+}
+
+// Admits — запрос этой записи с адреса remote (RemoteAddr: «10.0.0.5:51234»
+// или голый адрес) принимается: у доверенной службы — только с адресов её
+// from, у человека — откуда угодно. Токен службы с другой машины — копия,
+// а не служба (п. 105): так его сверяют все, кто пускает службу, и те, кто
+// пускает её как её саму, без человека из заголовка (esmcp, P-866).
+func (e Entry) Admits(remote string) bool {
+	if e.Vouches == "" {
+		return true
+	}
+	a, ok := addrOf(remote)
+	return ok && slices.ContainsFunc(e.From, func(n netip.Prefix) bool { return n.Contains(a) })
 }
 
 // termEnded — срок записи вышел к мигу now.

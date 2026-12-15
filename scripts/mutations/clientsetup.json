@@ -237,9 +237,9 @@
   },
   {
    "name": "M9 прежний config.toml не сохраняется",
-   "file": "cmd/essetup/main.go",
-   "old": "err = writeFile(path+\".bak\", old)",
-   "new": "err = nil"
+   "file": "cmd/essetup/files.go",
+   "old": "\tif had && keep {",
+   "new": "\tif false && had && keep {"
   },
   {
    "name": "M10 -no-codex не слушается",

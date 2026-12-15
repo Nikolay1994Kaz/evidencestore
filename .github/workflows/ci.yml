@@ -170,7 +170,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go build ./cmd/esgate ./cmd/esreceipt ./cmd/esverify ./cmd/esview ./cmd/escollect ./cmd/esmcp
-      - run: go test -count=1 -v -run '^TestWindows' ./internal/gateway/ ./internal/winacl/ ./cmd/esgate/ ./cmd/esview/ ./cmd/escollect/ ./internal/mcpcore/ ./cmd/esmcp/
+      - run: go test -count=1 -v -run '^TestWindows' ./internal/gateway/ ./internal/winacl/ ./cmd/esgate/ ./cmd/esview/ ./cmd/escollect/ ./internal/mcpcore/ ./cmd/esmcp/ ./cmd/essetup/
       - run: go test -count=1 ./internal/winacl/ ./internal/gateway/ ./internal/llmgate/ ./cmd/esgate/ ./cmd/esreceipt/ ./internal/view/ ./cmd/esview/ ./internal/tlsreload/ ./internal/collector/progress/ ./cmd/escollect/
       # esmcp под Windows (DECISIONS, п. 88): замок действий агента и счёт
       # пределов (ledger_windows.go), сервер для PostgreSQL и для 1С, служба.

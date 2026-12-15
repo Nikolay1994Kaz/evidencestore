@@ -833,3 +833,23 @@ func TestFromOnTheList(t *testing.T) {
 		}
 	}
 }
+
+// ⭐ Admits: человек — с любого адреса; доверенная служба — только с адресов
+// своего from, IPv4 в записи IPv6 — как IPv4; адрес, который не разобрать, —
+// отказ (P-866).
+func TestAdmits(t *testing.T) {
+	person := Entry{Name: "ivanov"}
+	svc := Entry{Name: "webui", Vouches: "X-OpenWebUI-User-Email", From: []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32"), netip.MustParsePrefix("fd00::/64")}}
+	for remote, want := range map[string]bool{"10.0.0.5:51234": true, "[::ffff:10.0.0.5]:1": true, "10.0.0.5": true, "[fd00::7]:443": true,
+		"10.0.0.6:51234": false, "192.0.2.1:1234": false, "": false, "not an address": false, "[fe80::1%eth0]:1": false} {
+		if got := svc.Admits(remote); got != want {
+			t.Errorf("the service from %q: %v, want %v", remote, got, want)
+		}
+		if !person.Admits(remote) {
+			t.Errorf("a person from %q is refused", remote)
+		}
+	}
+	if (Entry{Name: "webui", Vouches: "X-OpenWebUI-User-Email"}).Admits("127.0.0.1:1") {
+		t.Error("a service without from is let in")
+	}
+}

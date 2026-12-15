@@ -56,14 +56,22 @@ type machine interface {
 	// InlineToken — токен пишется в сам config.toml у Codex, а не в среду
 	// машины (clientsetup.CodexConfig, inline).
 	InlineToken() bool
-	// Private отдаёт файл или папку профиля home его владельцу и закрывает
-	// от остальных: программа идёт от администратора, а в файле токен. Там,
-	// где файл и так принадлежит профилю, — ничего.
-	Private(path, home string) error
-	// ForOwner оставляет файл управляемых настроек у администратора и даёт
-	// читать его только владельцу профиля home: в нём токен. Там, где этого
-	// не сделать, — ничего.
-	ForOwner(path, home string) error
+	// Owner — владелец профиля home, которому отдаются его файлы. Профиля нет
+	// — ошибка: она — до любой записи (P-869).
+	Owner(home string) (owner, error)
+	// Give отдаёт только что созданный файл или папку профиля (f, путь name —
+	// для слов ошибки) владельцу o с правами mode: программа идёт от
+	// администратора, а в файле токен. Там, где файлы профиля и так его, —
+	// ничего.
+	Give(f *os.File, name string, o owner, mode os.FileMode) error
+	// ForOwner оставляет только что созданный файл управляемых настроек у
+	// администратора и даёт читать его только владельцу профиля o: в нём
+	// токен. Там, где этого не сделать, — ничего.
+	ForOwner(f *os.File, name string, o owner) error
+	// Readable — прежний файл профиля fi программа может читать от
+	// администратора: он такой, какой владелец профиля o прочёл бы и сам, а
+	// не чужой файл, подложенный жёсткой ссылкой (P-864).
+	Readable(fi os.FileInfo, o owner) bool
 	// ProfileNote — замечание о профиле home, если с ним настройка дойдёт не
 	// до того человека; "" — замечаний нет.
 	ProfileNote(home string) string
@@ -308,19 +316,19 @@ func elevatedArgs(o *options) []string {
 	return args
 }
 
-// writeFile — файл настроек: UTF-8 без метки порядка байтов (Claude Code и
-// Codex её не ждут), папка создаётся.
-func writeFile(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0o644)
-}
-
 func codexFile(o *options) string { return filepath.Join(o.userHome, ".codex", "config.toml") }
 
 // setup настраивает машину; warned — служба не ответила этой машине.
+// Файлы настроек — UTF-8 без метки порядка байтов (Claude Code и Codex её не
+// ждут), пишутся через files.go.
 func setup(o *options, s *clientsetup.Setup, e env, say func(string, ...any)) (warned bool, err error) {
+	// Профиль — до всякой записи: с неверным профилем (опечатка в
+	// -user-home) не остаётся ни файла с токеном, открытого всем, ни
+	// полунастроенной машины (P-869).
+	own, err := e.m.Owner(o.userHome)
+	if err != nil {
+		return false, err
+	}
 	if s.CA != "" {
 		roots, err := s.Roots()
 		if err != nil {
@@ -345,10 +353,7 @@ func setup(o *options, s *clientsetup.Setup, e env, say func(string, ...any)) (w
 	}
 	if !o.noClaude {
 		path := e.m.ClaudeFile()
-		if err := writeFile(path, clientsetup.ClaudeSettings(s)); err != nil {
-			return false, fmt.Errorf("Claude Code: %w", err)
-		}
-		if err := e.m.ForOwner(path, o.userHome); err != nil {
+		if err := writeClaude(path, clientsetup.ClaudeSettings(s), e.m, own); err != nil {
 			return false, fmt.Errorf("Claude Code: %w", err)
 		}
 		say("Claude Code: %s", path)
@@ -360,27 +365,10 @@ func setup(o *options, s *clientsetup.Setup, e env, say func(string, ...any)) (w
 		path := codexFile(o)
 		inline := e.m.InlineToken()
 		// Папку и файлы в профиле человека программа заводит от
-		// администратора: потом они отдаются владельцу профиля.
-		mine := []string{path}
-		if _, err := os.Stat(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
-			mine = append(mine, filepath.Dir(path))
-		}
-		old, err := os.ReadFile(path)
-		if err == nil {
-			// Прежний файл остаётся рядом: в нём мог быть свой поставщик.
-			err = writeFile(path+".bak", old)
-			mine = append(mine, path+".bak")
-		} else if errors.Is(err, os.ErrNotExist) {
-			err = nil
-		}
-		if err == nil {
-			err = writeFile(path, []byte(clientsetup.CodexConfig(string(old), s, inline)))
-		}
-		for _, f := range mine {
-			if err == nil {
-				err = e.m.Private(f, o.userHome)
-			}
-		}
+		// администратора: они отдаются владельцу профиля (files.go).
+		_, err := editCodex(o, e.m, own, true, func(old string, _ bool) (string, bool) {
+			return clientsetup.CodexConfig(old, s, inline), true
+		})
 		if err == nil && !inline {
 			err = e.m.SetToken(s.Token)
 		}
@@ -434,11 +422,19 @@ func remove(o *options, e env, say func(string, ...any)) error {
 		say("removed the environment variable %s", clientsetup.TokenEnv)
 	}
 	codex := codexFile(o)
-	if old, err := os.ReadFile(codex); err == nil {
-		if text, changed := clientsetup.CodexWithout(string(old)); changed {
-			if err := writeFile(codex, []byte(text)); err != nil {
-				return err
+	// Профиля нет — нет и его config.toml. Есть — файл меняется так же, как
+	// при настройке: внутри профиля и не через ссылку (P-864).
+	if own, err := e.m.Owner(o.userHome); err == nil {
+		changed, err := editCodex(o, e.m, own, false, func(old string, had bool) (string, bool) {
+			if !had {
+				return "", false
 			}
+			return clientsetup.CodexWithout(old)
+		})
+		if err != nil {
+			return fmt.Errorf("Codex: %w", err)
+		}
+		if changed {
 			// Чьи серверы MCP убраны: там, где токен лежит в самом файле,
 			// переменной с ним нет.
 			whose := "of " + clientsetup.TokenEnv
@@ -447,7 +443,7 @@ func remove(o *options, e env, say func(string, ...any)) error {
 			}
 			say("removed the provider %s and the MCP servers %s from %s", clientsetup.Provider, whose, codex)
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if _, serr := os.Stat(o.userHome); !errors.Is(serr, os.ErrNotExist) {
 		return err
 	}
 	// Только корни, которые положила настройка: у них её имя.
