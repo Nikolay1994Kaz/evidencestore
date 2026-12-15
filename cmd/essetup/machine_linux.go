@@ -261,15 +261,17 @@ func (linuxMachine) ForOwner(f *os.File, name string, o owner) error {
 }
 
 // Readable — прежний файл профиля можно читать от root: он принадлежит
-// владельцу профиля, или root, и тогда на него нет второй ссылки. Чужой файл
-// (/etc/shadow, config.toml коллеги), подложенный жёсткой ссылкой там, где
-// ядро это разрешает (fs.protected_hardlinks = 0), под это не подходит.
+// владельцу профиля, и тот прочёл бы его и сам. Чужой файл (/etc/shadow,
+// config.toml коллеги), подложенный жёсткой ссылкой там, где ядро это
+// разрешает (fs.protected_hardlinks = 0), или файл root, который человек
+// перенёс к себе в .codex (папка его — и переименовать в ней он может любой
+// файл), под это не подходят.
 func (linuxMachine) Readable(fi os.FileInfo, o owner) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok || !o.known || !fi.Mode().IsRegular() {
 		return false
 	}
-	return int(st.Uid) == o.uid || (st.Uid == 0 && st.Nlink == 1)
+	return int(st.Uid) == o.uid
 }
 
 // ProfileNote — профиль самого root: программу запустили не через sudo, и

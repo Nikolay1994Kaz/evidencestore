@@ -110,9 +110,9 @@ func TestTheStoreIsNotRebuilt(t *testing.T) {
 
 // ⭐ Файлы профиля — владельцу профиля и никому больше: файл 0600, папка 0700
 // (как auth.json у Codex), по дескриптору; профиль, которого нет, — отказ.
-// Прежний файл читается, только если он владельца профиля или root без второй
-// ссылки (P-864). Передачу другому пользователю проверяет
-// scripts/linux-check.py и TestLinksInTheProfileAsRoot: она требует root.
+// Прежний файл читается, только если он владельца профиля (P-864). Передачу
+// другому пользователю проверяют scripts/linux-check.py и
+// TestLinksInTheProfileAsRoot: она требует root.
 func TestFilesOfTheProfile(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, ".codex")
@@ -205,6 +205,11 @@ func TestLinksInTheProfileAsRoot(t *testing.T) {
 				t.Skipf("no hard link here: %v", err)
 			}
 		}, "does not belong to the owner of the profile"},
+		{"config.toml is a file of root moved into .codex", func(t *testing.T, codex, sys string) {
+			// Папка — человека, и переименовать в неё он может любой файл,
+			// до которого дотянется: здесь — файл root без второй ссылки.
+			os.WriteFile(filepath.Join(codex, "config.toml"), []byte(secret), 0o600)
+		}, "does not belong to the owner of the profile"},
 		{".codex -> a folder of root", func(t *testing.T, codex, sys string) {
 			os.Remove(codex)
 			os.Symlink(filepath.Join(sys, "containerd"), codex)
@@ -267,7 +272,8 @@ func TestLinksInTheProfileAsRoot(t *testing.T) {
 					return nil
 				}
 				raw, _ := os.ReadFile(p)
-				if strings.Contains(string(raw), "hash-of-the-root-password") && c.name != "config.toml -> a hard link to a file of root" {
+				planted := c.why == "does not belong to the owner of the profile" && p == filepath.Join(home, ".codex", "config.toml")
+				if strings.Contains(string(raw), "hash-of-the-root-password") && !planted {
 					t.Errorf("a copy of the file of root is in the profile: %s", p)
 				}
 				if fi, _ := os.Lstat(p); fi.Mode().IsRegular() && filepath.Base(p) != "config.toml" || c.why == "" {

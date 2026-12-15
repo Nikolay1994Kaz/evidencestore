@@ -123,7 +123,7 @@ func readOwn(dir *os.Root, name, shown string, m machine, own owner) (text strin
 	case !got.Mode().IsRegular() || !os.SameFile(fi, got):
 		return "", false, fmt.Errorf("%s changed while it was read: run the program again", shown)
 	case !m.Readable(got, own):
-		return "", false, fmt.Errorf("%s does not belong to the owner of the profile: it is not read and not changed", shown)
+		return "", false, fmt.Errorf("%s does not belong to the owner of the profile: it is not read and not changed (give it to the owner, or take it away)", shown)
 	case got.Size() > maxProfileFile:
 		return "", false, fmt.Errorf("%s is larger than %d bytes: it is not a settings file of Codex", shown, maxProfileFile)
 	}

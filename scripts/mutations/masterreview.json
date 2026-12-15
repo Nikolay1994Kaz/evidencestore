@@ -27,10 +27,10 @@
    "new": "\tcase false && !m.Readable(got, own):"
   },
   {
-   "name": "X4 файл root со второй ссылкой — читается",
+   "name": "X4 файл другого владельца — читается",
    "file": "cmd/essetup/machine_linux.go",
-   "old": "(st.Uid == 0 && st.Nlink == 1)",
-   "new": "(st.Uid == 0)"
+   "old": "\treturn int(st.Uid) == o.uid\n}",
+   "new": "\treturn int(st.Uid) == o.uid || st.Uid == 0\n}"
   },
   {
    "name": "X5 новый файл пишется на месте прежнего, а не рядом",
