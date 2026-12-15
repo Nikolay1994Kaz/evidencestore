@@ -33,7 +33,7 @@ func TestWindowsLinksInTheProfile(t *testing.T) {
 	}
 	o := &options{userHome: home}
 	edit := func(old string, had bool) (string, bool) { return old + "model_provider = \"esgate\"\n", true }
-	if _, err := editCodex(o, winMachine{}, owner{}, true, edit); err == nil || !strings.Contains(err.Error(), "is a link or not a folder") {
+	if _, err := editCodex(o, winMachine{}, owner{}, codexSetup, edit); err == nil || !strings.Contains(err.Error(), "is not a folder of the profile") {
 		t.Fatalf("a junction in place of .codex: %v", err)
 	}
 	if raw, _ := os.ReadFile(filepath.Join(outside, "config.toml")); string(raw) != theirs {
@@ -52,7 +52,7 @@ func TestWindowsLinksInTheProfile(t *testing.T) {
 	target := filepath.Join(outside, "target.txt")
 	os.WriteFile(target, []byte(theirs), 0o644)
 	linked := os.Symlink(target, filepath.Join(codex, "config.toml.bak")) == nil
-	changed, err := editCodex(o, winMachine{}, owner{}, true, edit)
+	changed, err := editCodex(o, winMachine{}, owner{}, codexSetup, edit)
 	if raw, _ := os.ReadFile(target); string(raw) != theirs {
 		t.Fatalf("the file behind the link is changed:\n%s", raw)
 	}

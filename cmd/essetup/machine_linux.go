@@ -266,6 +266,21 @@ func (linuxMachine) ForOwner(f *os.File, name string, o owner) error {
 // разрешает (fs.protected_hardlinks = 0), или файл root, который человек
 // перенёс к себе в .codex (папка его — и переименовать в ней он может любой
 // файл), под это не подходят.
+// Owns — папка профиля принадлежит его владельцу.
+func (linuxMachine) Owns(fi os.FileInfo, o owner) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && o.known && int(st.Uid) == o.uid
+}
+
+// Fresh — папка root (её завела программа, она идёт от root) на том же
+// устройстве, что профиль: точку монтирования внутри профиля программа
+// владельцу не отдаёт.
+func (linuxMachine) Fresh(fi, profile os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	ps, pok := profile.Sys().(*syscall.Stat_t)
+	return ok && pok && int(st.Uid) == os.Geteuid() && st.Dev == ps.Dev
+}
+
 func (linuxMachine) Readable(fi os.FileInfo, o owner) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok || !o.known || !fi.Mode().IsRegular() {

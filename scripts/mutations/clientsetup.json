@@ -238,8 +238,8 @@
   {
    "name": "M9 прежний config.toml не сохраняется",
    "file": "cmd/essetup/files.go",
-   "old": "\tif had && keep {",
-   "new": "\tif false && had && keep {"
+   "old": "\tif keep {\n\t\t// Прежний файл остаётся рядом: в нём мог быть свой поставщик.",
+   "new": "\tif false && keep {\n\t\t// Прежний файл остаётся рядом: в нём мог быть свой поставщик."
   },
   {
    "name": "M10 -no-codex не слушается",

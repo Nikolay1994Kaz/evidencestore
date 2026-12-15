@@ -77,6 +77,13 @@ func (winMachine) Owner(home string) (owner, error) {
 // соединения отсекает os.Root и проверка файла (files.go).
 func (winMachine) Readable(fi os.FileInfo, o owner) bool { return fi.Mode().IsRegular() }
 
+// Owns — на Windows папки профиля и так его (права папки), а ссылку и точку
+// соединения из профиля отсекает os.Root.
+func (winMachine) Owns(fi os.FileInfo, o owner) bool { return true }
+
+// Fresh — отдавать папку владельцу на Windows не нужно.
+func (winMachine) Fresh(fi, profile os.FileInfo) bool { return false }
+
 var (
 	crypt32  = windows.NewLazySystemDLL("crypt32.dll")
 	user32   = windows.NewLazySystemDLL("user32.dll")

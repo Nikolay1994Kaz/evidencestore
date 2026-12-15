@@ -434,6 +434,9 @@ for args, want, what in (
         (["--local-model", "http://10.0.0.7:4000"], "plain HTTP only to a loopback address", "a local model over plain HTTP on another machine is refused"),
         (["--local-model", "http://127.0.0.1:4000/v1"], "without a path", "a local model's address with a path is refused"),
         (["--term", "Romashka"], "go with --local-model", "--term without --local-model is refused"),
+        (["--local-model", "http://127.0.0.1:18080", "--term", " ab "], "at least 3 letters",
+         "a word of two letters is refused before anything is touched, as the gateway would refuse it (P-874)"),
+        (["--local-model", "http://127.0.0.1:18080", "--term", "Romashka", "--no-term"], "--term and --no-term together", "--term with --no-term is refused"),
         (["--private-model", "office-model"], "go with --local-model", "--private-model without --local-model is refused"),
         (["--local-model", "http://127.0.0.1:18080", "--private-model", "nope"], "has no model of this name. It lists: gpt-check, office-model.",
          "a private model the local model does not list is refused, with its list, the settings untouched"),
@@ -711,7 +714,8 @@ code, text = run(install, "--force", "--local-model", "http://localhost:18080/")
 routes = [line.strip() for line in text.splitlines() if line.strip().startswith("route ")]
 want = [d + ", private requests -> http://localhost:18080" + ("" if d.startswith("route /anthropic ") else "/v1") for d in defaults]
 check(code == 0 and routes == want, "--local-model on new settings: the three routes of the gateway, each with the local model")
-check("private" not in json.loads(read(GATE)), "without a key and words there is no private section")
+check(json.loads(read(GATE)).get("private") == {"terms": [term]},
+      "--force keeps the words this script was given (server-terms.json); without --local-model-key there is no key")
 code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "office-model")
 routes = [line.strip() for line in text.splitlines() if line.strip().startswith("route ")]
 check(code == 0 and routes == [w + " as office-model" for w in want] and
@@ -919,15 +923,43 @@ else:
         return json.loads(read(GATE)).get("private", {}).get("terms")
 
     code, text = run(chat, "--term", "Проект Север")
-    check(code == 0 and terms() == [term, "Проект Север"] and "the private check looks for the words " + term + ", Проект Север" in text,
-          "the chat's word is added to the server's, not put in its place")
+    check(code == 0 and terms() == [term, "Проект Север"] and
+          "the private check looks for the words %s, Проект Север (this script's: Проект Север; install-server.sh's: %s)" % (term, term) in text,
+          "the chat's word is added to the server's, not put in its place, and the line says whose each word is")
+    # Маршруты агентов после --force (5d) — облака настоящие и отсюда
+    # недоступны: ответ 200 только от локальной модели (18080), под её именем.
     code, _ = ask("договор с " + term + " после чата", extra={"x-claude-code-session-id": "words-session"})
-    check(code == 200 and SEEN[-1]["auth"] == "Bearer sk-local-check", "an agent's request with the server's word still goes to the local model")
+    check(code == 200 and SEEN[-1]["port"] == 18080 and json.loads(SEEN[-1]["body"])["model"] == "gpt-check" and term in SEEN[-1]["body"],
+          "an agent's request with the server's word still goes to the local model")
     code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check", "--term", "Romashka LLP")
     check(code == 0 and terms() == ["Проект Север", "Romashka LLP"] and mode(ETC + "/server-terms.json") == "root:root 0600",
           "the server's new word takes the place of its own old one, the chat's word stays; the server's words are root's alone")
     code, text = run(chat)
     check(code == 0 and terms() == ["Проект Север", "Romashka LLP"], "a run of the chat's installer without words keeps the server's")
+    code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check", "--no-term")
+    check(code == 0 and terms() == ["Проект Север"] and json.loads(read(ETC + "/server-terms.json")) == {"terms": []},
+          "install-server.sh --no-term takes off its own words, the chat's stay")
+
+    # Установка прежними скриптами: server-terms.json не было, а слово сервера
+    # есть и в списке чата. Чат его не снимает и говорит почему; первый запуск
+    # сервера берёт слова проверки себе, --term даёт его список.
+    os.remove(ETC + "/server-terms.json")
+    g = json.loads(read(GATE))
+    g["private"]["terms"] = ["Проект Север", "Romashka LLP"]
+    write(GATE, json.dumps(g, ensure_ascii=False, indent=2) + "\n")
+    c = json.loads(read(ETC + "/chat/chat.json"))
+    c["terms"] = ["Проект Север", "Romashka LLP"]
+    write(ETC + "/chat/chat.json", json.dumps(c, ensure_ascii=False, indent=2) + "\n")
+    code, text = run(chat, "--term", "Проект Север")
+    check(code == 0 and terms() == ["Проект Север", "Romashka LLP"] and "install-server.sh has not recorded its own words on this machine yet" in text,
+          "an installation older than server-terms.json: the chat takes off no word that may be the server's, and says so")
+    code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check")
+    check(code == 0 and json.loads(read(ETC + "/server-terms.json")) == {"terms": ["Проект Север", "Romashka LLP"]} and
+          mode(ETC + "/server-terms.json") == "root:root 0600" and "are kept as this script's words" in text,
+          "the server's next run keeps the words of the check as its own, and says so")
+    code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check", "--term", "Romashka LLP")
+    check(code == 0 and terms() == ["Проект Север", "Romashka LLP"] and json.loads(read(ETC + "/server-terms.json")) == {"terms": ["Romashka LLP"]},
+          "its run with --term gives its list, and the chat's word stays")
 
     # Адреса службы чата — те, с которых чат приходит к шлюзу (P-868): запись
     # с прежними (адрес шлюза сменился) повторный запуск исправляет, токен
@@ -940,7 +972,15 @@ else:
     code, text = run(chat)
     svc = next(x for x in json.loads(read(USERS))["users"] if x["name"] == "webui")
     check(code == 0 and svc["from"] == ["127.0.0.1", "::1"] and svc["token_sha256"] == token_sum and mode(USERS) == "root:evidencestore 0640" and
-          "comes from 127.0.0.1,::1 now" in text, "a run again puts the chat's service back to the addresses it comes from, with its token")
+          "comes from 127.0.0.1,::1 now, in place of 10.9.9.9" in text, "a run again puts the chat's service back to the addresses it comes from, with its token")
+    # Список, расширенный руками и пускающий адреса чата, остаётся.
+    u = json.loads(read(USERS))
+    next(x for x in u["users"] if x["name"] == "webui")["from"] = ["127.0.0.0/8", "::1", "10.0.0.5"]
+    write(USERS, json.dumps(u, ensure_ascii=False, indent=2) + "\n")
+    code, text = run(chat)
+    svc = next(x for x in json.loads(read(USERS))["users"] if x["name"] == "webui")
+    check(code == 0 and svc["from"] == ["127.0.0.0/8", "::1", "10.0.0.5"] and "comes from" not in text,
+          "addresses added by hand that let the chat in stay")
     admin = signin("admin@office.example", password)
     check(chat_ask(admin, "office-model", "вопрос после смены адреса")[0] == 200, "and the chat asks through the gateway again")
     code, text = run(chat, "--remove")

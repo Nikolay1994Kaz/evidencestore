@@ -72,6 +72,14 @@ type machine interface {
 	// администратора: он такой, какой владелец профиля o прочёл бы и сам, а
 	// не чужой файл, подложенный жёсткой ссылкой (P-864).
 	Readable(fi os.FileInfo, o owner) bool
+	// Owns — папка fi в профиле принадлежит владельцу профиля o: в неё
+	// программа пишет. Там, где файлы профиля и так его, — всегда.
+	Owns(fi os.FileInfo, o owner) bool
+	// Fresh — папка fi в профиле — администратора (её завела программа) и на
+	// том же диске, что профиль profile, а не точка монтирования: пустую
+	// такую программа может отдать владельцу. Там, где отдавать нечего, —
+	// никогда.
+	Fresh(fi, profile os.FileInfo) bool
 	// ProfileNote — замечание о профиле home, если с ним настройка дойдёт не
 	// до того человека; "" — замечаний нет.
 	ProfileNote(home string) string
@@ -329,6 +337,14 @@ func setup(o *options, s *clientsetup.Setup, e env, say func(string, ...any)) (w
 	if err != nil {
 		return false, err
 	}
+	// И сторона Codex — до корней и файла Claude Code: отказ по .codex (ссылка
+	// из профиля, чужая папка или файл) не оставляет машину настроенной
+	// наполовину.
+	if !o.noCodex {
+		if _, err := editCodex(o, e.m, own, codexCheck, nil); err != nil {
+			return false, fmt.Errorf("Codex: %w", err)
+		}
+	}
 	if s.CA != "" {
 		roots, err := s.Roots()
 		if err != nil {
@@ -366,7 +382,7 @@ func setup(o *options, s *clientsetup.Setup, e env, say func(string, ...any)) (w
 		inline := e.m.InlineToken()
 		// Папку и файлы в профиле человека программа заводит от
 		// администратора: они отдаются владельцу профиля (files.go).
-		_, err := editCodex(o, e.m, own, true, func(old string, _ bool) (string, bool) {
+		_, err := editCodex(o, e.m, own, codexSetup, func(old string, _ bool) (string, bool) {
 			return clientsetup.CodexConfig(old, s, inline), true
 		})
 		if err == nil && !inline {
@@ -407,34 +423,37 @@ func setup(o *options, s *clientsetup.Setup, e env, say func(string, ...any)) (w
 
 // remove убирает с машины всё, что положила настройка (эта программа или
 // setup-client.ps1): файл Claude Code, переменную с токеном, своё в
-// config.toml и корни со своим именем.
+// config.toml и корни со своим именем. Что не убралось, не мешает убрать
+// остальное: ошибки — все вместе в конце.
 func remove(o *options, e env, say func(string, ...any)) error {
+	var errs []error
 	path := e.m.ClaudeFile()
 	if err := os.Remove(path); err == nil {
 		say("removed %s", path)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		errs = append(errs, err)
 	}
 	if e.m.HasToken() {
 		if err := e.m.SetToken(""); err != nil {
-			return err
+			errs = append(errs, err)
+		} else {
+			say("removed the environment variable %s", clientsetup.TokenEnv)
 		}
-		say("removed the environment variable %s", clientsetup.TokenEnv)
 	}
 	codex := codexFile(o)
-	// Профиля нет — нет и его config.toml. Есть — файл меняется так же, как
-	// при настройке: внутри профиля и не через ссылку (P-864).
+	// Профиля или .codex нет — нет и config.toml, и ничего не заводится. Есть
+	// — файл меняется так же, как при настройке: внутри профиля и не через
+	// ссылку (P-864).
 	if own, err := e.m.Owner(o.userHome); err == nil {
-		changed, err := editCodex(o, e.m, own, false, func(old string, had bool) (string, bool) {
+		changed, err := editCodex(o, e.m, own, codexRemove, func(old string, had bool) (string, bool) {
 			if !had {
 				return "", false
 			}
 			return clientsetup.CodexWithout(old)
 		})
 		if err != nil {
-			return fmt.Errorf("Codex: %w", err)
-		}
-		if changed {
+			errs = append(errs, fmt.Errorf("Codex: %w", err))
+		} else if changed {
 			// Чьи серверы MCP убраны: там, где токен лежит в самом файле,
 			// переменной с ним нет.
 			whose := "of " + clientsetup.TokenEnv
@@ -444,12 +463,15 @@ func remove(o *options, e env, say func(string, ...any)) error {
 			say("removed the provider %s and the MCP servers %s from %s", clientsetup.Provider, whose, codex)
 		}
 	} else if _, serr := os.Stat(o.userHome); !errors.Is(serr, os.ErrNotExist) {
-		return err
+		errs = append(errs, err)
 	}
 	// Только корни, которые положила настройка: у них её имя.
 	subjects, err := e.m.RemoveRoots()
 	for _, s := range subjects {
 		say("removed the CA %s from the trusted roots", s)
 	}
-	return err
+	if err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }

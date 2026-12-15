@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // fakeStore — папка корней и «программа сборки набора», которая пишет, с чем
@@ -213,7 +214,7 @@ func TestLinksInTheProfileAsRoot(t *testing.T) {
 		{".codex -> a folder of root", func(t *testing.T, codex, sys string) {
 			os.Remove(codex)
 			os.Symlink(filepath.Join(sys, "containerd"), codex)
-		}, "is a link or not a folder"},
+		}, "is not a folder of the profile"},
 		{"config.toml is a pipe", func(t *testing.T, codex, sys string) {
 			if err := syscall.Mkfifo(filepath.Join(codex, "config.toml"), 0o600); err != nil {
 				t.Skipf("no pipe here: %v", err)
@@ -320,3 +321,173 @@ type claudeAt struct {
 
 func (c claudeAt) ClaudeFile() string { return c.path }
 func (claudeAt) Elevated() bool       { return true }
+
+// ⭐ Папка .codex при настройке от root: своя папка человека — и по ссылке
+// внутри профиля (dotfiles) — годится; пустая папка root, оставленная прошлым
+// запуском, отдаётся ему; папка root с чужими файлами — и по ссылке внутри
+// профиля (.cache/pip после sudo pip) — не отдаётся и не пишется; канал на
+// месте папки или за ссылкой — отказ сразу, а не ожидание. Отказ — до файла
+// Claude Code (P-869).
+func TestCodexFolderAsRoot(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root, as essetup runs on Linux")
+	}
+	const uid, gid = 4242, 4242
+	for _, c := range []struct {
+		name  string
+		plant func(t *testing.T, home string)
+		why   string
+		after func(t *testing.T, home string)
+	}{
+		{"a link to the person's own folder", func(t *testing.T, home string) {
+			own := filepath.Join(home, "dotfiles", "codex")
+			os.MkdirAll(own, 0o700)
+			for _, d := range []string{filepath.Dir(own), own} {
+				os.Chown(d, uid, gid)
+			}
+			os.Symlink(filepath.Join("dotfiles", "codex"), filepath.Join(home, ".codex"))
+		}, "", func(t *testing.T, home string) {
+			fi, err := os.Stat(filepath.Join(home, "dotfiles", "codex", "config.toml"))
+			if err != nil || fi.Sys().(*syscall.Stat_t).Uid != uid || fi.Mode().Perm() != 0o600 {
+				t.Fatalf("config.toml in the folder of the link: %v %v", fi, err)
+			}
+		}},
+		{"an empty folder of root left by an earlier run", func(t *testing.T, home string) {
+			os.Mkdir(filepath.Join(home, ".codex"), 0o755)
+		}, "", func(t *testing.T, home string) {
+			fi, _ := os.Stat(filepath.Join(home, ".codex"))
+			if st := fi.Sys().(*syscall.Stat_t); st.Uid != uid || fi.Mode().Perm() != 0o700 {
+				t.Fatalf(".codex is uid %d %v", st.Uid, fi.Mode().Perm())
+			}
+		}},
+		{"a link to a folder of root with root's files", func(t *testing.T, home string) {
+			pip := filepath.Join(home, ".cache", "pip")
+			os.MkdirAll(pip, 0o755)
+			os.Chown(filepath.Join(home, ".cache"), uid, gid)
+			os.WriteFile(filepath.Join(pip, "selfcheck.json"), []byte("{}"), 0o644)
+			os.Symlink(filepath.Join(".cache", "pip"), filepath.Join(home, ".codex"))
+		}, "does not belong to the owner of the profile", func(t *testing.T, home string) {
+			pip := filepath.Join(home, ".cache", "pip")
+			fi, _ := os.Stat(pip)
+			if fi.Sys().(*syscall.Stat_t).Uid != 0 || fi.Mode().Perm() != 0o755 {
+				t.Fatal("the folder of root is given to the person")
+			}
+			if names, _ := os.ReadDir(pip); len(names) != 1 {
+				t.Fatalf("written into the folder of root: %v", names)
+			}
+		}},
+		{"an empty folder of another person", func(t *testing.T, home string) {
+			os.Mkdir(filepath.Join(home, ".codex"), 0o700)
+			os.Chown(filepath.Join(home, ".codex"), 4243, 4243)
+		}, "does not belong to the owner of the profile", func(t *testing.T, home string) {
+			if fi, _ := os.Stat(filepath.Join(home, ".codex")); fi.Sys().(*syscall.Stat_t).Uid != 4243 {
+				t.Fatal("the folder of another person is given away")
+			}
+		}},
+		{"a folder of root with root's files", func(t *testing.T, home string) {
+			os.Mkdir(filepath.Join(home, ".codex"), 0o700)
+			os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte("# root's\n"), 0o600)
+		}, "does not belong to the owner of the profile", nil},
+		{"a pipe in place of .codex", func(t *testing.T, home string) {
+			if err := syscall.Mkfifo(filepath.Join(home, ".codex"), 0o600); err != nil {
+				t.Skipf("no pipe here: %v", err)
+			}
+		}, "is not a folder of the profile", nil},
+		{"a link to a pipe in the profile", func(t *testing.T, home string) {
+			if err := syscall.Mkfifo(filepath.Join(home, "pipe"), 0o600); err != nil {
+				t.Skipf("no pipe here: %v", err)
+			}
+			os.Symlink("pipe", filepath.Join(home, ".codex"))
+		}, "is not a folder of the profile", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			base := t.TempDir()
+			os.Chmod(base, 0o755)
+			home := filepath.Join(base, "home", "kim")
+			os.MkdirAll(home, 0o700)
+			os.Chown(home, uid, gid)
+			c.plant(t, home)
+			claude := filepath.Join(base, "claude", "managed-settings.d", "evidencestore.json")
+			var out bytes.Buffer
+			done := make(chan int, 1)
+			go func() {
+				done <- run([]string{"-gateway", "https://127.0.0.1:1", "-token", testToken, "-user-home", home, "-no-pause"},
+					env{m: claudeAt{path: claude}, dir: base, home: base, stdin: strings.NewReader(""), stdout: &out, stderr: &out,
+						probe: func(string) (string, error) { return "", errors.New("not in the test") }})
+			}()
+			var code int
+			select {
+			case code = <-done:
+			case <-time.After(20 * time.Second):
+				t.Fatal("essetup waits")
+			}
+			t.Logf("essetup: exit %d\n%s", code, out.String())
+			if c.why == "" && code != 0 || c.why != "" && (code == 0 || !strings.Contains(out.String(), c.why)) {
+				t.Fatalf("want %q", c.why)
+			}
+			if _, err := os.Lstat(claude); (err == nil) != (c.why == "") {
+				t.Errorf("the settings of Claude Code: %v (a refusal comes before them)", err)
+			}
+			if c.after != nil {
+				c.after(t, home)
+			}
+		})
+	}
+}
+
+// statInfo — FileInfo с заданными uid и устройством.
+type statInfo struct {
+	os.FileInfo
+	st syscall.Stat_t
+}
+
+func (s statInfo) Sys() any { return &s.st }
+
+// ⭐ Отдать владельцу можно только папку root на диске профиля: точку
+// монтирования (другое устройство) — нет, папку другого пользователя — нет.
+func TestFreshOnlyOnTheProfilesDisk(t *testing.T) {
+	m := linuxMachine{}
+	me := uint32(os.Geteuid())
+	profile := statInfo{st: syscall.Stat_t{Dev: 7}}
+	for _, c := range []struct {
+		dir  syscall.Stat_t
+		want bool
+	}{
+		{syscall.Stat_t{Uid: me, Dev: 7}, true},
+		{syscall.Stat_t{Uid: me, Dev: 8}, false},
+		{syscall.Stat_t{Uid: me + 1, Dev: 7}, false},
+	} {
+		if got := m.Fresh(statInfo{st: c.dir}, profile); got != c.want {
+			t.Errorf("uid %d device %d: %v, want %v", c.dir.Uid, c.dir.Dev, got, c.want)
+		}
+	}
+	if !m.Owns(statInfo{st: syscall.Stat_t{Uid: 4242}}, owner{uid: 4242, known: true}) ||
+		m.Owns(statInfo{st: syscall.Stat_t{Uid: 4242}}, owner{uid: 4243, known: true}) ||
+		m.Owns(statInfo{st: syscall.Stat_t{Uid: 4242}}, owner{uid: 4242}) {
+		t.Fatal("Owns: the owner of the profile only, when known")
+	}
+}
+
+// ⭐ Папки файла Claude Code — 0755 и под umask 027 (sudo с umask CIS):
+// иначе человек не дошёл бы до файла, и Claude Code молча пошёл бы мимо
+// шлюза. Папку, которая уже есть, программа не трогает.
+func TestClaudeFoldersUnderUmask027(t *testing.T) {
+	old := syscall.Umask(0o027)
+	defer syscall.Umask(old)
+	base := t.TempDir()
+	kept := filepath.Join(base, "etc")
+	os.Mkdir(kept, 0o750)
+	path := filepath.Join(kept, "claude-code", "managed-settings.d", "evidencestore.json")
+	m := &fakeMachine{}
+	if err := writeClaude(path, []byte("{}"), m, owner{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{filepath.Join(kept, "claude-code"), filepath.Dir(path)} {
+		if fi, _ := os.Stat(d); fi.Mode().Perm() != 0o755 {
+			t.Errorf("%s is %v, want 0755", d, fi.Mode().Perm())
+		}
+	}
+	if fi, _ := os.Stat(kept); fi.Mode().Perm() != 0o750 {
+		t.Errorf("the folder that was there is changed: %v", fi.Mode().Perm())
+	}
+}

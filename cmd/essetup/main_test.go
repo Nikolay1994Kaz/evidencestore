@@ -41,6 +41,7 @@ type fakeMachine struct {
 	modes    map[string]os.FileMode
 	forOwner []string
 	note     string
+	home     string // профиль последней настройки (Owner)
 }
 
 func (m *fakeMachine) Elevated() bool { return m.elevated }
@@ -78,6 +79,7 @@ func (m *fakeMachine) Rights() (string, string) {
 }
 func (m *fakeMachine) InlineToken() bool { return m.inline }
 func (m *fakeMachine) Owner(home string) (owner, error) {
+	m.home = home
 	fi, err := os.Stat(home)
 	if err != nil {
 		return owner{}, fmt.Errorf("the profile %s: %w", home, err)
@@ -100,7 +102,18 @@ func (m *fakeMachine) ForOwner(f *os.File, name string, o owner) error {
 	return nil
 }
 func (m *fakeMachine) Readable(fi os.FileInfo, o owner) bool { return fi.Mode().IsRegular() }
-func (m *fakeMachine) ProfileNote(home string) string        { return m.note }
+
+// Owns — как от root на Linux: пустая .codex, которую программа только что
+// завела, — администратора, и её надо отдать; остальное — владельца.
+func (m *fakeMachine) Owns(fi os.FileInfo, o owner) bool {
+	if !fi.IsDir() {
+		return true
+	}
+	entries, err := os.ReadDir(filepath.Join(m.home, ".codex"))
+	return err != nil || len(entries) > 0
+}
+func (m *fakeMachine) Fresh(fi, profile os.FileInfo) bool { return true }
+func (m *fakeMachine) ProfileNote(home string) string     { return m.note }
 
 // stand — папка программы, профиль сотрудника и машина с правами
 // администратора.
@@ -474,8 +487,13 @@ func TestTheTokenInTheFileOfCodex(t *testing.T) {
 		t.Fatalf("given to the owner: %v", s.m.private)
 	}
 
+	bak := s.read(codex + ".bak")
 	if code, out, errs = s.run("-remove"); code != 0 {
 		t.Fatalf("-remove: %d\n%s\n%s", code, out, errs)
+	}
+	// -remove копии не пишет: в ней был бы файл с токеном.
+	if s.read(codex+".bak") != bak {
+		t.Fatal("-remove wrote config.toml.bak")
 	}
 	if toml = s.read(codex); strings.Contains(toml, "esgate") || strings.Contains(toml, next) || !strings.Contains(toml, "[mcp_servers.mine]") {
 		t.Fatalf("config.toml after -remove:\n%s", toml)
@@ -501,6 +519,14 @@ func TestAProfileThatIsNotThereChangesNothing(t *testing.T) {
 	}
 	if _, err := os.Lstat(s.m.claude); err == nil {
 		t.Fatal("the settings of Claude Code are written")
+	}
+	// И без Codex: профиль сверяется сам, а не только при записи в него.
+	code, out, errs = s.run("-no-codex", "-user-home", filepath.Join(s.home, "ivnaov"))
+	if code == 0 || !strings.Contains(errs, "the profile") || len(s.m.roots) != 0 {
+		t.Fatalf("-no-codex: exit %d, roots %d\n%s\n%s", code, len(s.m.roots), out, errs)
+	}
+	if _, err := os.Lstat(s.m.claude); err == nil {
+		t.Fatal("the settings of Claude Code are written with -no-codex")
 	}
 }
 
@@ -538,5 +564,188 @@ func TestTheNewSettingsAreANewFile(t *testing.T) {
 		if strings.Contains(e.Name(), ".essetup-") {
 			t.Fatalf("a file being written is left: %s", e.Name())
 		}
+	}
+}
+
+// ⭐ Отказ по .codex — до любой перемены на машине (P-869): ни корня УЦ, ни
+// файла Claude Code, ни переменной с токеном. Здесь — config.toml.bak,
+// который оказался папкой: прежний файл некуда положить, и сказано, что
+// сделать.
+func TestACodexRefusalChangesNothing(t *testing.T) {
+	s := newStand(t)
+	s.file("ivanov")
+	codex := filepath.Join(s.home, ".codex", "config.toml")
+	os.MkdirAll(codex+".bak", 0o700)
+	os.WriteFile(codex, []byte("# mine\n"), 0o600)
+	code, out, errs := s.run()
+	if code == 0 || !strings.Contains(errs, "config.toml.bak is a folder") || !strings.Contains(errs, "take the folder away") {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
+	}
+	if len(s.m.roots) != 0 || s.m.token != "" || len(s.m.forOwner) != 0 {
+		t.Fatalf("the machine is changed before the refusal: roots %d, token %q, files %v", len(s.m.roots), s.m.token, s.m.forOwner)
+	}
+	if _, err := os.Lstat(s.m.claude); err == nil {
+		t.Fatal("the settings of Claude Code are written before the refusal")
+	}
+	if s.read(codex) != "# mine\n" {
+		t.Fatal("config.toml is changed")
+	}
+}
+
+// ⭐ -remove убирает всё, что может: отказ по .codex (ссылка из профиля) не
+// оставляет корень УЦ и файл Claude Code на месте, а называется в конце. И
+// папки .codex, которой не было, -remove не заводит.
+func TestRemoveGoesOnAfterACodexRefusal(t *testing.T) {
+	s := newStand(t)
+	_, der := s.file("ivanov")
+	if code, _, errs := s.run(); code != 0 {
+		t.Fatal(errs)
+	}
+	codex := filepath.Join(s.home, ".codex")
+	outside := filepath.Join(filepath.Dir(s.home), "elsewhere")
+	os.MkdirAll(outside, 0o700)
+	os.RemoveAll(codex)
+	if err := os.Symlink(outside, codex); err != nil {
+		t.Skipf("no symbolic link here: %v", err)
+	}
+	code, out, errs := s.run("-remove")
+	if code == 0 || !strings.Contains(errs, "Codex: ") || !strings.Contains(errs, "is not a folder of the profile") {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
+	}
+	if _, there := s.m.roots[string(der)]; there {
+		t.Fatal("the CA stays among the trusted roots after a refusal about Codex")
+	}
+	if _, err := os.Lstat(s.m.claude); err == nil || s.m.token != "" {
+		t.Fatal("the settings of Claude Code or the token stay")
+	}
+	if !strings.Contains(out, "removed the CA office CA") {
+		t.Fatalf("the screen:\n%s", out)
+	}
+
+	s = newStand(t)
+	s.file("ivanov")
+	if code, out, errs := s.run("-remove"); code != 0 {
+		t.Fatalf("-remove on a clean profile: %d\n%s\n%s", code, out, errs)
+	}
+	if _, err := os.Lstat(filepath.Join(s.home, ".codex")); err == nil {
+		t.Fatal("-remove made .codex")
+	}
+}
+
+// ⭐ Прежний config.toml, подменённый между проверкой и чтением, не читается
+// (P-864): тот ли это файл, сверяется по открытому.
+func TestTheOldFileChangedWhileRead(t *testing.T) {
+	s := newStand(t)
+	s.file("ivanov")
+	s.m.inline = true
+	codex := filepath.Join(s.home, ".codex", "config.toml")
+	os.MkdirAll(filepath.Dir(codex), 0o700)
+	os.WriteFile(codex, []byte("# mine\n"), 0o600)
+	other := filepath.Join(s.home, "other.toml")
+	beforeOpen = func(name string) {
+		if name != "config.toml" {
+			return
+		}
+		os.WriteFile(other, []byte("# another file\n"), 0o600)
+		if err := os.Rename(other, codex); err != nil {
+			t.Error(err)
+		}
+	}
+	defer func() { beforeOpen = nil }()
+	code, out, errs := s.run()
+	if code == 0 || !strings.Contains(errs, "changed while it was read") {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
+	}
+	if now := s.read(codex); now != "# another file\n" {
+		t.Fatalf("config.toml is written:\n%s", now)
+	}
+}
+
+// ⭐ Прежний config.toml больше 4 МиБ — не файл настроек Codex: не читается
+// и не меняется.
+func TestTooLargeAnOldFile(t *testing.T) {
+	s := newStand(t)
+	s.file("ivanov")
+	codex := filepath.Join(s.home, ".codex", "config.toml")
+	os.MkdirAll(filepath.Dir(codex), 0o700)
+	big := strings.Repeat("#", maxProfileFile+1)
+	os.WriteFile(codex, []byte(big), 0o600)
+	code, out, errs := s.run()
+	if code == 0 || !strings.Contains(errs, "is larger than") {
+		t.Fatalf("exit %d\n%s", code, errs)
+	}
+	if s.read(codex) != big {
+		t.Fatal("config.toml is changed")
+	}
+	_ = out
+	// Ровно 4 МиБ — ещё файл настроек.
+	os.WriteFile(codex, []byte(big[1:]), 0o600)
+	if code, _, errs := s.run(); code != 0 {
+		t.Fatalf("a file of 4 MiB exactly: %s", errs)
+	}
+}
+
+// ⭐ .codex — ссылка на свою папку внутри профиля (dotfiles: stow делает
+// .codex -> dotfiles/codex): настройка и удаление идут в ту папку, ссылка
+// остаётся.
+func TestCodexLinkedInsideTheProfile(t *testing.T) {
+	s := newStand(t)
+	s.file("ivanov")
+	s.m.inline = true
+	target := filepath.Join(s.home, "dotfiles", "codex")
+	os.MkdirAll(target, 0o700)
+	os.WriteFile(filepath.Join(target, "config.toml"), []byte("# mine\n"), 0o600)
+	if err := os.Symlink(filepath.Join("dotfiles", "codex"), filepath.Join(s.home, ".codex")); err != nil {
+		t.Skipf("no symbolic link here: %v", err)
+	}
+	if code, out, errs := s.run(); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
+	}
+	if now := s.read(filepath.Join(target, "config.toml")); !strings.Contains(now, testToken) || !strings.Contains(now, "# mine\n") {
+		t.Fatalf("config.toml in the folder of the link:\n%s", now)
+	}
+	if fi, err := os.Lstat(filepath.Join(s.home, ".codex")); err != nil || fi.Mode().Type() != os.ModeSymlink {
+		t.Fatal("the link is gone")
+	}
+	if code, out, errs := s.run("-remove"); code != 0 {
+		t.Fatalf("-remove: %d\n%s\n%s", code, out, errs)
+	}
+	if now := s.read(filepath.Join(target, "config.toml")); strings.Contains(now, testToken) {
+		t.Fatalf("config.toml after -remove:\n%s", now)
+	}
+}
+
+// ⭐ Папка .codex, подменённая между проверкой и открытием, не берётся: всё
+// пишется через открытую папку, и та ли она, сверяется (P-864). На Windows
+// открытую папку не переименовать — проверка там, где подмена идёт.
+func TestCodexFolderChangedWhileOpened(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("an open folder is not renamed on Windows")
+	}
+	s := newStand(t)
+	s.file("ivanov")
+	s.m.inline = true
+	codex := filepath.Join(s.home, ".codex")
+	os.MkdirAll(codex, 0o700)
+	os.WriteFile(filepath.Join(codex, "config.toml"), []byte("# mine\n"), 0o600)
+	other := filepath.Join(s.home, "other")
+	os.MkdirAll(other, 0o700)
+	os.WriteFile(filepath.Join(other, "config.toml"), []byte("# another folder\n"), 0o600)
+	beforeOpen = func(name string) {
+		if name != ".codex" {
+			return
+		}
+		os.Rename(codex, filepath.Join(s.home, "was"))
+		if err := os.Rename(other, codex); err != nil {
+			t.Error(err)
+		}
+	}
+	defer func() { beforeOpen = nil }()
+	code, out, errs := s.run()
+	if code == 0 || !strings.Contains(errs, "changed while it was opened") {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
+	}
+	if now := s.read(filepath.Join(codex, "config.toml")); now != "# another folder\n" {
+		t.Fatalf("written into the folder put in place:\n%s", now)
 	}
 }

@@ -69,10 +69,13 @@ The machine needs Docker.
         questions a day to the cloud for each of them (50). What is private in
         a question goes to the office's model instead and is not counted.
   --term WORD
-        a word of the company that makes a question private; give it once for
-        each word. These words take the place of the ones this script was
-        given before; the words of install-server.sh and words written into
-        the gateway's settings by hand stay.
+        a word of the company that makes a question private, at least 3
+        letters; give it once for each word. These words take the place of
+        the ones this script was given before; the words of install-server.sh
+        and words written into the gateway's settings by hand stay.
+  --no-term
+        takes off the words this script was given before; the words of
+        install-server.sh and those written by hand stay.
   --domain DOMAIN
         the domain of the people's emails: the chat names its people to the
         gateway by email, and those of this domain need no line on the users
@@ -115,7 +118,7 @@ die() {
 
 # Параметры идут в план словами «ключ=значение»; списки — «ключ+=значение».
 plan_args=()
-local_key="" cloud_key="" force=0 remove=0
+local_key="" cloud_key="" force=0 remove=0 term_given=0 no_term=0
 need() { [ $# -ge 2 ] || die "$1 needs a value"; }
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -130,7 +133,8 @@ while [ $# -gt 0 ]; do
 	--private-model) need "$@"; plan_args+=("private_model=$2"); shift 2 ;;
 	--cloud-group) need "$@"; plan_args+=("cloud_group=$2"); shift 2 ;;
 	--cloud-limit) need "$@"; plan_args+=("cloud_limit=$2"); shift 2 ;;
-	--term) need "$@"; plan_args+=("terms+=$2"); shift 2 ;;
+	--term) need "$@"; plan_args+=("terms+=$2"); term_given=1; shift 2 ;;
+	--no-term) plan_args+=("no_terms=1"); no_term=1; shift ;;
 	--domain) need "$@"; plan_args+=("domain=$2"); shift 2 ;;
 	--name) need "$@"; plan_args+=("name=$2"); shift 2 ;;
 	--port) need "$@"; plan_args+=("port=$2"); shift 2 ;;
@@ -146,6 +150,9 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+if [ "$no_term" -eq 1 ] && [ "$term_given" -eq 1 ]; then
+	die "--term and --no-term together: --term gives this script's words, --no-term takes them off"
+fi
 [ "$(id -u)" -eq 0 ] || die "run this script as root"
 for tool in systemctl install python3; do
 	command -v "$tool" >/dev/null || die "no $tool on this machine: the script needs systemd and python3"
@@ -288,6 +295,11 @@ def plan(old_path, new_path, server_path, pairs):
         else:
             p[k] = v
     p.update(lists)
+    if p.pop("no_terms", None):
+        p["terms"] = []
+    for w in p.get("terms") or []:
+        if len(w.strip()) < 3:
+            bad("--term %r: at least 3 letters" % w)
     srv = load(server_path)
     if not srv.get("gateway") or not srv.get("names"):
         bad("%s names no address of the gateway: run install-server.sh --name NAME (or --letsencrypt NAME) first. The chat calls the gateway by the name in its certificate" % server_path)
@@ -429,17 +441,24 @@ def write_rules(path, plan_path, gate_conf):
     out += [r for r in v.get("rules") or [] if not mine(r)]
     save(path, {"groups": groups, "rules": out})
 
+def term_key(w):
+    # Слова сравниваются так же, как их ищет шлюз: без пробелов по краям и
+    # без учёта регистра (llmgate, newScanner).
+    return w.strip().lower()
+
 def merge_terms(current, before, now, others):
     # Слова компании в настройках шлюза — одни на всех, кто их пишет: этот
     # скрипт, install-server.sh и администратор руками. Скрипт убирает только
     # свои слова прошлого запуска (before), которых нет ни среди своих теперь
-    # (now), ни у другого установщика (others), и дописывает свои; остальные
-    # остаются. Прежде каждый установщик писал список целиком, и слова другого
-    # молча пропадали: запрос с ними уходил в облако (P-865).
-    key = lambda w: w.strip().lower()
+    # (now), ни у другого установщика (others), и дописывает свои; записанные
+    # слова другого установщика возвращаются, если их в настройках нет
+    # (install-server.sh --force); остальные остаются. Прежде каждый
+    # установщик писал список целиком, и слова другого молча пропадали: запрос
+    # с ними уходил в облако (P-865).
+    key = term_key
     gone = {key(w) for w in before} - {key(w) for w in now} - {key(w) for w in others}
     out, seen = [], set()
-    for w in list(current) + list(now):
+    for w in list(current) + list(others) + list(now):
         if key(w) in gone or key(w) in seen:
             continue
         seen.add(key(w))
@@ -449,11 +468,32 @@ def merge_terms(current, before, now, others):
 def terms_of(path):
     # Свои слова установщика из его файла (chat.json, server-terms.json у
     # install-server.sh); нет файла, слов или файл не читается — никаких.
+    # Слово короче трёх букв шлюз не примет: такое не берётся и в чужом
+    # списке, иначе один неверный файл остановил бы шлюз.
     try:
         v = load(path)
     except (OSError, ValueError, SystemExit):
         return []
-    return [w for w in (v.get("terms") or []) if isinstance(w, str)] if isinstance(v, dict) else []
+    return [w for w in (v.get("terms") or []) if isinstance(w, str) and len(w.strip()) >= 3] if isinstance(v, dict) else []
+
+def say_terms(words, mine, others, before, other):
+    # Строка о словах проверки — чьи они на самом деле: этого скрипта, другого
+    # установщика (other) или прочие в настройках (руками, прежней версией).
+    # Своё слово, которое скрипт снял, а другой установщик держит, остаётся —
+    # и это сказано.
+    key = term_key
+    m, o = {key(w) for w in mine}, {key(w) for w in others}
+    parts = []
+    for label, part in (("this script's", [w for w in words if key(w) in m]),
+                        (other + "'s", [w for w in words if key(w) in o and key(w) not in m]),
+                        ("others in the gateway's settings", [w for w in words if key(w) not in m and key(w) not in o])):
+        if part:
+            parts.append("%s: %s" % (label, ", ".join(part)))
+    if words:
+        print("== the private check looks for the words %s (%s)" % (", ".join(words), "; ".join(parts)), file=sys.stderr)
+    kept = [w for w in before if key(w) not in m and key(w) in o]
+    if kept:
+        print("== %s: taken off this script's words, but %s has them too, and they stay in the check" % (", ".join(kept), other), file=sys.stderr)
 
 def gate(path, plan_path, rules_path, key_file, before_path, others_path):
     p = load(plan_path)
@@ -467,7 +507,21 @@ def gate(path, plan_path, rules_path, key_file, before_path, others_path):
     private = dict(g.get("private") or {})
     if key_file:
         private["key"] = key_file
-    terms = merge_terms(private.get("terms") or [], terms_of(before_path), p.get("terms") or [], terms_of(others_path))
+    current = list(private.get("terms") or [])
+    before, now = terms_of(before_path), list(p.get("terms") or [])
+    held = []
+    if os.path.exists(others_path):
+        others = terms_of(others_path)
+    else:
+        # install-server.sh своих слов на этой машине ещё не записал
+        # (установка старше server-terms.json): любое слово проверки может
+        # быть и его — прежние установщики писали список целиком, и слово
+        # сервера могло быть и в списке чата. Ни одно не убирается: иначе
+        # запрос с ним ушёл бы в облако (P-865).
+        others = []
+        mine = {term_key(w) for w in now}
+        held = [w for w in current if term_key(w) not in mine]
+    terms = merge_terms(current, before, now, others + held)
     if terms:
         private["terms"] = terms
     else:
@@ -476,8 +530,10 @@ def gate(path, plan_path, rules_path, key_file, before_path, others_path):
         g["private"] = private
     else:
         g.pop("private", None)
-    if terms:
-        print("== the private check looks for the words %s (this script's, install-server.sh's and those written by hand)" % ", ".join(terms), file=sys.stderr)
+    say_terms(terms, now, others, before, "install-server.sh")
+    left = [w for w in before if term_key(w) in {term_key(x) for x in held}]
+    if left:
+        print("== %s: taken off this script's words, but they stay in the check: install-server.sh has not recorded its own words on this machine yet, and they may be among them. Its run with --term (its list) or --no-term takes off those that are not its" % ", ".join(left), file=sys.stderr)
     g.setdefault("policy", rules_path)
     g["chat_language"] = p["language"]
     if p.get("contact"):
@@ -645,29 +701,37 @@ def note(server_path, url):
 def listed(users_path, name):
     return 0 if name in [u.get("name") for u in load(users_path).get("users", [])] else 1
 
-def norm_from(items):
-    # Адреса from для сравнения: адрес — как подсеть из него одного, IPv4 в
-    # записи IPv6 — как IPv4 (так их читает шлюз, users.ParseFrom).
-    out = set()
+def nets_of(items):
+    # Адреса from как подсети: адрес — подсеть из него одного, IPv4 в записи
+    # IPv6 — как IPv4 (так их читает шлюз, users.ParseFrom). Чего не
+    # разобрать, того нет.
+    out = []
     for x in items:
-        x = str(x).strip()
         try:
-            n = ipaddress.ip_network(x, strict=False)
+            n = ipaddress.ip_network(str(x).strip(), strict=False)
         except ValueError:
-            out.add(x)
             continue
         if n.version == 6 and n.network_address.ipv4_mapped is not None and n.prefixlen >= 96:
             n = ipaddress.ip_network("%s/%d" % (n.network_address.ipv4_mapped, n.prefixlen - 96), strict=False)
-        out.add(str(n))
+        out.append(n)
     return out
+
+def covers(have, want):
+    # Каждый адрес want пускает список have: он в нём или в его подсети.
+    nets = nets_of(have)
+    return all(any(w.version == n.version and w.subnet_of(n) for n in nets) for w in nets_of(want))
 
 def service_from(users_path, name, want):
     # Адреса службы чата в списке сотрудников (from) — те, с которых чат
     # придёт к шлюзу теперь: адрес шлюза сменился (первое --name сервера) —
     # и чат ходит к нему с другого адреса. Прежде запись службы с прежним
-    # from оставалась, и шлюз отказывал чату на каждый вопрос (P-868). Токен
-    # службы не меняется; список пишется новым файлом и встаёт на место
-    # переименованием (шлюз перечитывает его на ходу). exit 3 — менять нечего.
+    # from оставалась, и шлюз отказывал чату на каждый вопрос (P-868).
+    # Список, который эти адреса и так пускает (расширенный руками: подсеть,
+    # адрес моста Docker), остаётся как есть; иной заменяется, и прежний
+    # печатается. Токен службы не меняется; список пишется новым файлом и
+    # встаёт на место переименованием (шлюз перечитывает его на ходу), а если
+    # users.json — ссылка, то на место файла, на который она ведёт. exit 3 —
+    # менять нечего.
     v = load(users_path)
     people = v.get("users") if isinstance(v, dict) else None
     if not isinstance(people, list):
@@ -675,12 +739,15 @@ def service_from(users_path, name, want):
     want = [w for w in want.split(",") if w]
     for u in people:
         if isinstance(u, dict) and u.get("name") == name:
-            if norm_from(u.get("from") or []) == norm_from(want):
+            old = u.get("from") or []
+            if covers(old, want):
                 return 3
             u["from"] = want
+            print(",".join(str(x) for x in old) or "none")
             break
     else:
         return 3
+    users_path = os.path.realpath(users_path)
     st = os.stat(users_path)
     tmp = "%s.tmp-%d" % (users_path, os.getpid())
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -834,9 +901,9 @@ else
 	# Адрес шлюза сменился — чат придёт к нему с другого адреса: from службы
 	# — нынешний, иначе шлюз отказывал бы ей на каждый вопрос (P-868).
 	rc=0
-	python3 "$py" service-from "$users" "$service" "$from" || rc=$?
+	was=$(python3 "$py" service-from "$users" "$service" "$from") || rc=$?
 	case $rc in
-	0) say "the chat's service $service on the users file comes from $from now: the gateway's address changed" ;;
+	0) say "the chat's service $service on the users file comes from $from now, in place of $was: the chat reaches the gateway from these addresses (addresses added by hand are kept only while they let these in)" ;;
 	3) ;;
 	*) die "the addresses of the chat's service $service on $users are not updated (the reason is above)" ;;
 	esac

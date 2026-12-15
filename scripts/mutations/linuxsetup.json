@@ -125,8 +125,8 @@
   {
    "name": "E3 новая папка .codex остаётся у администратора",
    "file": "cmd/essetup/files.go",
-   "old": "\tif made {\n\t\tf, err := dir.Open(\".\")",
-   "new": "\tif false && made {\n\t\tf, err := dir.Open(\".\")"
+   "old": "\t\tif mode != codexCheck {\n\t\t\tif err := m.Give(f, folder, own, 0o700); err != nil {",
+   "new": "\t\tif false && mode != codexCheck {\n\t\t\tif err := m.Give(f, folder, own, 0o700); err != nil {"
   },
   {
    "name": "E4 копия прежнего config.toml остаётся у администратора",
@@ -209,8 +209,8 @@
   {
    "name": "L9 папка профиля открыта другим",
    "file": "cmd/essetup/files.go",
-   "old": "err = m.Give(f, folder, own, 0o700)",
-   "new": "err = m.Give(f, folder, own, 0o755)"
+   "old": "if err := m.Give(f, folder, own, 0o700); err != nil {",
+   "new": "if err := m.Give(f, folder, own, 0o755); err != nil {"
   },
   {
    "name": "L10 настройка пишется через ссылку",
@@ -219,10 +219,10 @@
    "new": "\tif false && !fi.Mode().IsRegular() {\n\t\treturn \"\", false, fmt.Errorf(\"%s is a link or not a plain file"
   },
   {
-   "name": "L11 ссылка не замечена: Stat вместо Lstat",
+   "name": "L11 ссылка на месте config.toml не замечена: Stat вместо Lstat",
    "file": "cmd/essetup/files.go",
-   "old": "\tfi, err := dir.Lstat(name)\n\tif err != nil {\n\t\treturn err",
-   "new": "\tfi, err := dir.Stat(name)\n\tif err != nil {\n\t\treturn err"
+   "old": "\tfi, err := dir.Lstat(name)\n\tif errors.Is(err, fs.ErrNotExist) {",
+   "new": "\tfi, err := dir.Stat(name)\n\tif errors.Is(err, fs.ErrNotExist) {"
   },
   {
    "name": "L12 папка корней, которой нет, не пропускается",

@@ -5,14 +5,14 @@
   "./internal/mcpserver/",
   "./internal/view/"
  ],
- "run": "^Test(LinksInTheProfileAsRoot|WrongProfileWritesNothing|FilesOfTheProfile|AProfileThatIsNotThereChangesNothing|TheNewSettingsAreANewFile|SetupFromTheFileNextToTheProgram|OneOfTheTwo|TheTokenInTheFileOfCodex|Linux|Admits|Vouch|HTTPServiceTokenOnlyFromItsAddresses|HTTPUsersFromTheList|ServiceTokenOnlyFromItsAddresses)",
- "note": "Находки проверки слитого в master 13–14.12 (P-864, P-866, P-869, P-870): essetup пишет профиль внутри os.Root, только в настоящую папку и не через ссылку, прежний файл читает, только если он владельца профиля, а новый пишет рядом с правами сразу и ставит переименованием; профиль сверяется до любой перемены на машине; токен доверенной службы списка esmcp и страница принимают только с адресов её from. Не покрыто здесь: установщики (P-865, P-867, P-868) — их проверяет scripts/linux-check.py; слой Windows essetup — TestWindowsLinksInTheProfile в CI под Windows. Тесты TestLinksInTheProfileAsRoot идут от root: набор гонять от root.",
+ "run": "^Test(LinksInTheProfileAsRoot|WrongProfileWritesNothing|FilesOfTheProfile|AProfileThatIsNotThereChangesNothing|TheNewSettingsAreANewFile|SetupFromTheFileNextToTheProgram|OneOfTheTwo|TheTokenInTheFileOfCodex|Linux|Admits|Vouch|HTTPServiceTokenOnlyFromItsAddresses|HTTPUsersFromTheList|ServiceTokenOnlyFromItsAddresses|CodexFolderAsRoot|FreshOnlyOnTheProfilesDisk|ClaudeFoldersUnderUmask027|ACodexRefusalChangesNothing|RemoveGoesOnAfterACodexRefusal|TheOldFileChangedWhileRead|TooLargeAnOldFile|CodexLinkedInsideTheProfile|CodexFolderChangedWhileOpened)",
+ "note": "Находки проверки слитого в master 13–14.12 (P-864, P-866, P-869, P-870) и второго круга по исправлениям (P-881…): essetup пишет профиль внутри os.Root; .codex — папка владельца профиля (и по ссылке внутри профиля) или пустая папка администратора на диске профиля, которую программа отдаёт владельцу; открывается без ожидания (канал — отказ) и сверяется с открытой; прежний файл читается, только если он владельца профиля, тот же, что проверен, и не больше 4 МиБ; новый пишется рядом с правами сразу и ставится переименованием; профиль и сторона Codex сверяются до любой перемены на машине; -remove убирает всё, что может, и не заводит .codex; папки файла Claude Code — 0755 при любой umask; токен доверенной службы списка esmcp и страница принимают только с адресов её from. Не покрыто здесь: установщики (P-865, P-867, P-868, P-882…) — их проверяет scripts/linux-check.py; слой Windows essetup — TestWindowsLinksInTheProfile в CI под Windows. Тесты TestLinksInTheProfileAsRoot и TestCodexFolderAsRoot идут от root: набор гонять от root. X1 ловится ожиданием теста (20 с).",
  "mutations": [
   {
-   "name": "X1 .codex — ссылка или не папка: проверки нет",
+   "name": "X1 .codex открывается без O_DIRECTORY и O_NONBLOCK: канал на её месте вешает программу",
    "file": "cmd/essetup/files.go",
-   "old": "\tif fi.Mode().Type() != fs.ModeDir {\n\t\treturn fmt.Errorf(\"%s is a link or not a folder",
-   "new": "\tif false && fi.Mode().Type() != fs.ModeDir {\n\t\treturn fmt.Errorf(\"%s is a link or not a folder"
+   "old": "f, err := home.OpenFile(\".codex\", os.O_RDONLY|openDir, 0)",
+   "new": "f, err := home.OpenFile(\".codex\", os.O_RDONLY, 0)"
   },
   {
    "name": "X2 прежний файл — не обычный: проверки до открытия нет",
@@ -53,14 +53,14 @@
   {
    "name": "X8 профиль сверяется не до перемен на машине",
    "file": "cmd/essetup/main.go",
-   "old": "\town, err := e.m.Owner(o.userHome)\n\tif err != nil {\n\t\treturn false, err\n\t}\n\tif s.CA != \"\" {",
-   "new": "\town, _ := e.m.Owner(o.userHome)\n\tif s.CA != \"\" {"
+   "old": "\town, err := e.m.Owner(o.userHome)\n\tif err != nil {\n\t\treturn false, err\n\t}\n\t// И сторона Codex",
+   "new": "\town, _ := e.m.Owner(o.userHome)\n\t// И сторона Codex"
   },
   {
    "name": "X9 папку .codex, заведённую программой, владельцу не отдают",
    "file": "cmd/essetup/files.go",
-   "old": "\tif made {\n\t\tf, err := dir.Open(\".\")",
-   "new": "\tif false && made {\n\t\tf, err := dir.Open(\".\")"
+   "old": "\t\tif mode != codexCheck {\n\t\t\tif err := m.Give(f, folder, own, 0o700); err != nil {",
+   "new": "\t\tif false && mode != codexCheck {\n\t\t\tif err := m.Give(f, folder, own, 0o700); err != nil {"
   },
   {
    "name": "X10 esmcp: from службы не сверяется (P-866)",
@@ -79,6 +79,96 @@
    "file": "internal/view/server.go",
    "old": "case ok && found && p.Allowed && p.Admits(r.RemoteAddr):",
    "new": "case ok && found && p.Allowed:"
+  },
+  {
+   "name": "X13 папка администратора с чужими файлами отдаётся владельцу: пустота не проверяется",
+   "file": "cmd/essetup/files.go",
+   "old": "\t\tif !m.Fresh(fi, profile) || len(names) > 0 || rerr != io.EOF {",
+   "new": "\t\tif !m.Fresh(fi, profile) {"
+  },
+  {
+   "name": "X14 папка не владельца профиля берётся без проверки",
+   "file": "cmd/essetup/files.go",
+   "old": "\tif !m.Owns(fi, own) {\n\t\tprofile, err := home.Stat(\".\")",
+   "new": "\tif false && !m.Owns(fi, own) {\n\t\tprofile, err := home.Stat(\".\")"
+  },
+  {
+   "name": "X15 Fresh не сверяет устройство: точка монтирования отдаётся",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "return ok && pok && int(st.Uid) == os.Geteuid() && st.Dev == ps.Dev",
+   "new": "return ok && pok && int(st.Uid) == os.Geteuid()"
+  },
+  {
+   "name": "X16 Fresh не сверяет владельца папки",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "return ok && pok && int(st.Uid) == os.Geteuid() && st.Dev == ps.Dev",
+   "new": "return ok && pok && st.Dev == ps.Dev"
+  },
+  {
+   "name": "X17 пустая папка другого человека отдаётся владельцу профиля",
+   "file": "cmd/essetup/files.go",
+   "old": "\t\tif !m.Fresh(fi, profile) || len(names) > 0 || rerr != io.EOF {",
+   "new": "\t\tif len(names) > 0 || rerr != io.EOF {"
+  },
+  {
+   "name": "X18 папка .codex, подменённая между проверкой и открытием, не замечается",
+   "file": "cmd/essetup/files.go",
+   "old": "\tif err == nil && !os.SameFile(fi, got) {",
+   "new": "\tif false && err == nil && !os.SameFile(fi, got) {"
+  },
+  {
+   "name": "X19 прежний файл, подменённый между проверкой и чтением, читается",
+   "file": "cmd/essetup/files.go",
+   "old": "\tcase !os.SameFile(fi, got):",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "X20 прежний файл больше 4 МиБ читается",
+   "file": "cmd/essetup/files.go",
+   "old": "\tif len(raw) > maxProfileFile {",
+   "new": "\tif false && len(raw) > maxProfileFile {"
+  },
+  {
+   "name": "X21 config.toml.bak — папка: отказа со словами нет",
+   "file": "cmd/essetup/files.go",
+   "old": "if fi, err := dir.Lstat(\"config.toml.bak\"); err == nil && fi.IsDir() {",
+   "new": "if fi, err := dir.Lstat(\"config.toml.bak\"); false && err == nil && fi.IsDir() {"
+  },
+  {
+   "name": "X22 сторона Codex не проверяется до корней и файла Claude Code",
+   "file": "cmd/essetup/main.go",
+   "old": "\tif !o.noCodex {\n\t\tif _, err := editCodex(o, e.m, own, codexCheck, nil); err != nil {",
+   "new": "\tif false && !o.noCodex {\n\t\tif _, err := editCodex(o, e.m, own, codexCheck, nil); err != nil {"
+  },
+  {
+   "name": "X23 -remove обрывается на отказе по Codex: корни остаются",
+   "file": "cmd/essetup/main.go",
+   "old": "\t\tif err != nil {\n\t\t\terrs = append(errs, fmt.Errorf(\"Codex: %w\", err))\n\t\t} else if changed {",
+   "new": "\t\tif err != nil {\n\t\t\treturn fmt.Errorf(\"Codex: %w\", err)\n\t\t} else if changed {"
+  },
+  {
+   "name": "X24 -remove заводит папку .codex",
+   "file": "cmd/essetup/main.go",
+   "old": "editCodex(o, e.m, own, codexRemove,",
+   "new": "editCodex(o, e.m, own, codexSetup,"
+  },
+  {
+   "name": "X25 -remove пишет config.toml.bak с токеном",
+   "file": "cmd/essetup/files.go",
+   "old": "\tkeep := mode != codexRemove && had",
+   "new": "\tkeep := had"
+  },
+  {
+   "name": "X26 папки файла Claude Code — по umask",
+   "file": "cmd/essetup/files.go",
+   "old": "\treturn os.Chmod(folder, 0o755)\n}",
+   "new": "\treturn nil\n}"
+  },
+  {
+   "name": "X27 Owns не сверяет владельца папки",
+   "file": "cmd/essetup/machine_linux.go",
+   "old": "return ok && o.known && int(st.Uid) == o.uid",
+   "new": "return ok && o.known"
   }
  ]
 }
