@@ -260,12 +260,6 @@ func (linuxMachine) ForOwner(f *os.File, name string, o owner) error {
 	return f.Chmod(0o640)
 }
 
-// Readable — прежний файл профиля можно читать от root: он принадлежит
-// владельцу профиля, и тот прочёл бы его и сам. Чужой файл (/etc/shadow,
-// config.toml коллеги), подложенный жёсткой ссылкой там, где ядро это
-// разрешает (fs.protected_hardlinks = 0), или файл root, который человек
-// перенёс к себе в .codex (папка его — и переименовать в ней он может любой
-// файл), под это не подходят.
 // Owns — папка профиля принадлежит его владельцу.
 func (linuxMachine) Owns(fi os.FileInfo, o owner) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
@@ -281,6 +275,12 @@ func (linuxMachine) Fresh(fi, profile os.FileInfo) bool {
 	return ok && pok && int(st.Uid) == os.Geteuid() && st.Dev == ps.Dev
 }
 
+// Readable — прежний файл профиля можно читать от root: он принадлежит
+// владельцу профиля, и тот прочёл бы его и сам. Чужой файл (/etc/shadow,
+// config.toml коллеги), подложенный жёсткой ссылкой там, где ядро это
+// разрешает (fs.protected_hardlinks = 0), или файл root, который человек
+// перенёс к себе в .codex (папка его — и переименовать в ней он может любой
+// файл), под это не подходят.
 func (linuxMachine) Readable(fi os.FileInfo, o owner) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok || !o.known || !fi.Mode().IsRegular() {

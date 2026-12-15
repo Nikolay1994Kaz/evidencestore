@@ -344,13 +344,17 @@ func TestQueueSendsEachAlertOnce(t *testing.T) {
 	}
 	// Курсор пишется после доставки, с fsync: на медленном диске CI — не за
 	// 60 мс (P-895). Ждём его, а не паузу.
-	var data []byte
 	fi, _ := os.Stat(filepath.Join(dir, "alerts.jsonl"))
-	waitFor(t, "the cursor at the end of the file", func() bool {
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(2 * time.Millisecond) {
 		var c cursorFile
-		data, _ = os.ReadFile(filepath.Join(dir, "notify-slack.json"))
-		return json.Unmarshal(data, &c) == nil && c.Offset == fi.Size()
-	})
+		data, _ := os.ReadFile(filepath.Join(dir, "notify-slack.json"))
+		if json.Unmarshal(data, &c) == nil && c.Offset == fi.Size() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("cursor %s, the file is %d bytes", data, fi.Size())
+		}
+	}
 	if n := len(h.calls()); n != 3 {
 		t.Fatalf("%d deliveries, want 3", n)
 	}
