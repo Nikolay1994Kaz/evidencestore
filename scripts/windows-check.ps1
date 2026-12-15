@@ -477,6 +477,68 @@ try {
     Check ($r.Code -ne 0 -and $r.Text -match 'already has a server called' -and -not (Get-Service -Name "esmcp-pg-copy" -ErrorAction SilentlyContinue) -and
         -not (Test-Path (Join-Path $data "esmcp\pg-copy"))) "a name the page already has is refused before anything is written"
 
+    # Убрать правила базы — закрыть её (P-852): повторный запуск их не
+    # возвращает. Файл правил с ключом дважды (P-858) — отказ, и настройки
+    # сервера — как были, с прежним пределом (P-857); файл исправлен — предел
+    # уходит в правила. Длинные сообщения об ошибке Windows PowerShell
+    # переносит по ширине: они сверяются без пробелов и переводов строк.
+    $rulesGood = [IO.File]::ReadAllText($rulesPath)
+    $rf = $rulesGood | ConvertFrom-Json
+    $rf.rules = @($rf.rules | Where-Object { $_.service -ne "pg-shop" })
+    $closed = ($rf | ConvertTo-Json -Depth 8) + "`n"
+    [IO.File]::WriteAllText($rulesPath, $closed, [Text.UTF8Encoding]::new($false))
+    $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Bin", $Bin)
+    Check ($r.Code -eq 0 -and $r.Text -match 'no rules of pg-shop in' -and [IO.File]::ReadAllText($rulesPath) -eq $closed -and (Running "esmcp-pg-shop")) "install-mcp.ps1 run again does not put back the rules taken out"
+    $mcText = [IO.File]::ReadAllText($mcpConf)
+    $oldStyle = $mcText | ConvertFrom-Json
+    $oldStyle.PSObject.Properties.Remove("policy")
+    $oldStyle.PSObject.Properties.Remove("service")
+    $oldStyle | Add-Member -NotePropertyName "action_row_limit" -NotePropertyValue 700
+    [IO.File]::WriteAllText($mcpConf, ($oldStyle | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+    $twice = $closed.Replace('"access": "read"', '"access": "read", "access": "write"')
+    [IO.File]::WriteAllText($rulesPath, $twice, [Text.UTF8Encoding]::new($false))
+    $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Bin", $Bin)
+    $mc = [IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json
+    Check ($r.Code -ne 0 -and ($r.Text -replace '\s+', '') -match 'thekeys"access"and"access"inoneobjectareonekey' -and [IO.File]::ReadAllText($rulesPath) -eq $twice -and
+        $mc.PSObject.Properties["action_row_limit"] -and $mc.action_row_limit -eq 700 -and -not $mc.PSObject.Properties["policy"]) "a rules file with a key twice is refused, and the server's settings stay as they were, with their limit"
+    [IO.File]::WriteAllText($rulesPath, $closed, [Text.UTF8Encoding]::new($false))
+    $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Bin", $Bin, "-Writers", "petrov")
+    $w = @(([IO.File]::ReadAllText($rulesPath) | ConvertFrom-Json).rules | Where-Object { $_.service -eq "pg-shop" })
+    Check ($r.Code -eq 0 -and $w.Count -eq 2 -and $w[0].row_limit -eq 700 -and $w[0].window_rows -eq 1000 -and
+        -not ([IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json).PSObject.Properties["action_row_limit"] -and (Running "esmcp-pg-shop")) "with the file fixed, a run again puts the limit in the rule of those who change"
+    [IO.File]::WriteAllText($rulesPath, $rulesGood, [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($mcpConf, $mcText, [Text.UTF8Encoding]::new($false))
+
+    # Программа сменилась, а у другого сервера настройки прежнего вида, без
+    # файла правил (P-856): установщик одного сервера переводит в правила и
+    # их, и оба после него работают. Другая программа — на месте
+    # установленной; работающую Windows не даёт заменить, но даёт
+    # переименовать.
+    $onecConf = Join-Path $data "esmcp\1c-trade\mcp.json"
+    $onecText = [IO.File]::ReadAllText($onecConf)
+    $o = $onecText | ConvertFrom-Json
+    $o.PSObject.Properties.Remove("policy")
+    $o.PSObject.Properties.Remove("service")
+    $o | Add-Member -NotePropertyName "action_row_limit" -NotePropertyValue 50
+    [IO.File]::WriteAllText($onecConf, ($o | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+    $rf = $rulesGood | ConvertFrom-Json
+    $rf.rules = @($rf.rules | Where-Object { $_.service -ne "1c-trade" })
+    [IO.File]::WriteAllText($rulesPath, ($rf | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+    $esmcpExe = Join-Path $programs "esmcp.exe"
+    Rename-Item -LiteralPath $esmcpExe "esmcp.old.exe"
+    Copy-Item (Join-Path $Bin "esmcp.exe") $esmcpExe
+    [IO.File]::AppendAllText($esmcpExe, "x")
+    $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Bin", $Bin)
+    $o = [IO.File]::ReadAllText($onecConf) | ConvertFrom-Json
+    $rf = [IO.File]::ReadAllText($rulesPath) | ConvertFrom-Json
+    Check ($r.Code -eq 0 -and $r.Text -match 'the program to' -and ($r.Text -replace '\s+', '') -match 'esmcp-1c-trade:itssettingsnametherulesfile' -and
+        $o.PSObject.Properties["policy"] -and $o.service -eq "1c-trade" -and -not $o.PSObject.Properties["action_row_limit"] -and
+        @($rf.rules | Where-Object { $_.service -eq "1c-trade" -and $_.who -eq "*" -and $_.access -eq "read" }).Count -eq 1 -and
+        (Running "esmcp-1c-trade") -and (Running "esmcp-pg-shop") -and (Get-FileHash $esmcpExe).Hash -eq (Get-FileHash (Join-Path $Bin "esmcp.exe")).Hash) "a new program: the other server's earlier settings move to the rules, and both servers run"
+    Remove-Item -Force (Join-Path $programs "esmcp.old.exe")
+    [IO.File]::WriteAllText($rulesPath, $rulesGood, [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($onecConf, $onecText, [Text.UTF8Encoding]::new($false))
+
     # 5d. -Force с локальной моделью, под PowerShell 7: настройки заново, три
     # обычных маршрута с адресом локальной модели; серверы действий на
     # странице остаются.

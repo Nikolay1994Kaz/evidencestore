@@ -27,8 +27,8 @@
   {
    "name": "F4 NoRulesError и при другой ошибке файла",
    "file": "internal/policy/policy.go",
-   "old": "\tif len(errs) == 0 && len(r.own) == 0 {\n\t\terrs = append(errs, &NoRulesError",
-   "new": "\tif len(r.own) == 0 {\n\t\terrs = append(errs, &NoRulesError"
+   "old": "\tif len(errs) == 0 && len(r.own) == 0 && kind == LLM {\n\t\terrs = append(errs, &NoRulesError",
+   "new": "\tif len(r.own) == 0 && kind == LLM {\n\t\terrs = append(errs, &NoRulesError"
   },
   {
    "name": "F5 файл без правил шлюза — ошибка, как раньше",

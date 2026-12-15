@@ -219,7 +219,20 @@ OURS = ("/local", "/cloud")
 
 def load(path):
     with open(path, encoding="utf-8-sig") as f:
-        return json.load(f)
+        return json.load(f, object_pairs_hook=lambda pairs: unique(pairs, path))
+
+def unique(pairs, path):
+    # Повтор ключа в объекте (и другим регистром: «who» и «WHO») читатели
+    # JSON берут последним, и правило стало бы шире (P-858). Такой файл шлюз
+    # и серверы баз не примут — и скрипт его не переписывает молча, без
+    # повтора.
+    seen = {}
+    for k, _ in pairs:
+        f = k.upper().lower()
+        if f in seen:
+            sys.exit("%s: the keys %s and %s in one object are one key for the gateway and the database servers, which take the last: keep one of them" % (path, json.dumps(seen[f], ensure_ascii=False), json.dumps(k, ensure_ascii=False)))
+        seen[f] = k
+    return dict(pairs)
 
 def save(path, value):
     # На месте: владелец и права файла остаются.
@@ -736,12 +749,15 @@ else
 		[ -e "$rules" ] || install -o root -g evidencestore -m 0640 /dev/null "$rules"
 		python3 "$py" rules "$rules" "$plan" "$gate_conf"
 		say "the rules $rules: the office's model for everyone the chat names${cloud:+, the cloud for the group \"$cloud_group\" of the chat, $cloud_limit questions a day each}"
+		# Отпечаток — только своих правил, которые скрипт сейчас написал: у
+		# правленых руками остаётся прежний, и они остаются и на следующих
+		# запусках (P-853), а не только на первом после правки.
+		python3 "$py" set "$plan" rules_llm_sha256 "$(python3 "$py" rules-sha "$rules")"
 	else
 		say "the gateway's rules in $rules were changed by hand and are kept (--force writes them anew). They need a rule that lets the chat's people use /local${cloud:+ and /cloud}"
 	fi
 	chown root:evidencestore "$rules"
 	chmod 0640 "$rules"
-	python3 "$py" set "$plan" rules_llm_sha256 "$(python3 "$py" rules-sha "$rules")"
 fi
 if ! cmp -s "$gate_conf" "$tmp/gate.before"; then
 	say "the gateway's settings $gate_conf, checked as at a start (esgate -check)"

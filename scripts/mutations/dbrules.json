@@ -207,8 +207,8 @@
   {
    "name": "A6 1С: отказ без операций",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "rc.Query, rc.Ops = a.Text, a.Ops",
-   "new": "rc.Query = a.Text"
+   "old": "\t\trc.Ops = a.Ops\n",
+   "new": "\t\t_ = a.Ops\n"
   },
   {
    "name": "A7 1С: execute — не запись",

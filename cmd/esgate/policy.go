@@ -296,8 +296,24 @@ func policyCan(cfg *Config, gate gateRules, others []otherRules, people []users.
 	}
 	switch {
 	case p.Vouches != "":
-		fmt.Fprintf(stdout, "%s is a service that names people (%s): the rules apply to the people it names, not to it\n", p.Name, p.Vouches)
-		return 1
+		// Шлюзу служба называет людей, и его правила — о них, а не о ней.
+		// Серверы баз её заголовка не читают: её токен они пускают как её
+		// саму, и их правила — к ней (P-859).
+		fmt.Fprintf(stdout, "%s is a service that names people (%s): the gateway's rules apply to the people it names, not to it\n", p.Name, p.Vouches)
+		if len(dbs) == 0 {
+			return 1
+		}
+		fmt.Fprintf(stdout, "the database servers let its token in as %s itself (they do not read its header):\n", p.Name)
+		some := false
+		for _, o := range dbs {
+			if canDB(cfg.UsersFile, o, p, users.Entry{}, stdout) {
+				some = true
+			}
+		}
+		if !some {
+			return 1
+		}
+		return 0
 	case !entry.Expires.IsZero() && !now.Before(entry.Expires):
 		fmt.Fprintf(stdout, "%s: the term of their token ended at %s: the gateway refuses them before the rules\n", entry.Name, entry.Expires.Format("2006-01-02 15:04"))
 		return 1

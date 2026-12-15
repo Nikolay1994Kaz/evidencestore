@@ -162,7 +162,11 @@ func TestPolicyCan(t *testing.T) {
 			"  /cloud: refused: no rule lets ivan use it\n" +
 			"  /local: rule 4, the model on the office's own server\n" +
 			"  pg-shop: refused before the rules: pg-shop is not in the access of ivan on the users list\n"},
-		{"webui", 1, "webui is a service that names people (X-OpenWebUI-User-Email): the rules apply to the people it names, not to it\n"},
+		// Серверы баз пускают токен службы как её саму (P-859): их правила —
+		// к ней; базы у webui в доступе нет.
+		{"webui", 1, "webui is a service that names people (X-OpenWebUI-User-Email): the gateway's rules apply to the people it names, not to it\n" +
+			"the database servers let its token in as webui itself (they do not read its header):\n" +
+			"  pg-shop: refused before the rules: pg-shop is not in the access of webui on the users list\n"},
 		{"stranger", 1, "stranger is not on the users list %u: the gateway refuses them before the rules\n"},
 		// Шлюз base не пускает, а база пускает — но ни одно правило базы не
 		// для него.
@@ -363,5 +367,40 @@ func TestPolicyWithoutGatewayRules(t *testing.T) {
 	os.WriteFile(bad, []byte(`{"rules": [`), 0o600)
 	if code, out, errs := policyRun("show", "-config", path, "-file", bad); code != 1 || out != "" || !strings.HasPrefix(errs, "error: "+bad+": ") {
 		t.Errorf("show of a file that is not JSON: %d\n%s\n%s", code, out, errs)
+	}
+}
+
+// ⭐ Служба чата с базой в доступе (P-859): сервер базы пускает её токен как
+// её саму и даёт ей правило «всем» — can так и говорит, а не «правила — к
+// людям, которых она называет».
+func TestPolicyCanServiceInTheDatabases(t *testing.T) {
+	dir, path := policyBench(t)
+	raw, err := os.ReadFile(filepath.Join(dir, "users.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = []byte(strings.Replace(string(raw), `"access": ["llm"], "vouches"`, `"access": ["llm", "pg-shop"], "vouches"`, 1))
+	if err := os.WriteFile(filepath.Join(dir, "users.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rules := strings.Replace(policyRules, `{"service": "pg-shop", "who": "sales", "access": "read"},`, `{"service": "pg-shop", "who": "*", "access": "read"},`, 1)
+	if err := os.WriteFile(filepath.Join(dir, "rules.json"), []byte(rules), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := policyRun("can", "-config", path, "-name", "webui")
+	want := "webui is a service that names people (X-OpenWebUI-User-Email): the gateway's rules apply to the people it names, not to it\n" +
+		"the database servers let its token in as webui itself (they do not read its header):\n" +
+		"  pg-shop: rule 2, read: reads of up to 200 rows\n"
+	if code != 0 || out != want || errs != "" {
+		t.Errorf("can webui: %d\n%s\nwant\n%s\n%s", code, out, want, errs)
+	}
+	// Правил баз в файле нет — пускать службу некуда: код 1.
+	gateOnly := `{"groups": [{"name": "pilots", "people": ["nikolay"]}], "rules": [{"service": "llm", "who": "pilots", "route": "/cloud", "limit": "50/day", "private": "local"}, {"service": "llm", "who": "*", "route": "/local"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "rules.json"), []byte(gateOnly), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = policyRun("can", "-config", path, "-name", "webui")
+	if want := "webui is a service that names people (X-OpenWebUI-User-Email): the gateway's rules apply to the people it names, not to it\n"; code != 1 || out != want || errs != "" {
+		t.Errorf("can webui without the rules of the databases: %d\n%s\nwant\n%s\n%s", code, out, want, errs)
 	}
 }

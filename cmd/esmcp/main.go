@@ -971,6 +971,11 @@ func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
 	for _, line := range f.Rules().Text(file) {
 		fmt.Fprintln(stdout, line)
 	}
+	if len(f.Rules().Own()) == 0 {
+		// Годный файл без правил этой службы (P-852): сервер с ним
+		// запускается и отказывает на каждый вызов.
+		fmt.Fprintf(stdout, "no rule is for %s: the server refuses every call until one is added\n", cfg.Service)
+	}
 	return 0
 }
 

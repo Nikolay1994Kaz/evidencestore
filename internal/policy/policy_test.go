@@ -264,3 +264,37 @@ func TestNoRulesErrorNamesOtherServices(t *testing.T) {
 		t.Errorf("a file with the rules: %v", err)
 	}
 }
+
+// Ключи, которые разнятся только регистром, — тот же повтор (P-858):
+// encoding/json берёт их за одно поле, последнее значение побеждает, и
+// правило «читать для auditors» стало бы «писать всем».
+func TestCaseVariantKeysAreRepeated(t *testing.T) {
+	for name, file := range map[string]string{
+		"who and Who":          `{"groups": [{"name": "auditors", "people": ["kim"]}], "rules": [{"service": "pg-shop", "who": "auditors", "access": "read", "Who": "*"}]}`,
+		"access and ACCESS":    `{"rules": [{"service": "pg-shop", "who": "*", "access": "read", "ACCESS": "write", "row_limit": 1, "window_rows": 1, "window": "1h", "actions_per_minute": 1}]}`,
+		"rules and Rules":      `{"rules": [{"service": "pg-shop", "who": "*", "access": "read"}], "Rules": [{"service": "pg-shop", "who": "*", "access": "read"}]}`,
+		"service and ſervice":  `{"rules": [{"service": "llm", "who": "*", "route": "/local", "ſervice": "pg-shop"}]}`,
+		"the same key, folded": `{"rules": [{"service": "pg-shop", "who": "*", "access": "read", "acceſs": "read"}]}`,
+	} {
+		for _, kind := range []Kind{DB, LLM} {
+			service := "pg-shop"
+			if kind == LLM {
+				service = "llm"
+			}
+			if _, err := Parse([]byte(file), service, kind); err == nil || !strings.Contains(err.Error(), "differ only in case") {
+				t.Errorf("%s (%s): %v", name, kind, err)
+			}
+		}
+	}
+	if _, err := Parse([]byte(`{"rules": [{"service": "pg-shop", "who": "*", "access": "read"}, {"service": "pg-shop", "who": "*", "access": "read"}]}`), "pg-shop", DB); err != nil {
+		t.Errorf("the same keys in two objects are no repeat: %v", err)
+	}
+	for _, c := range [][2]string{{"who", "WHO"}, {"service", "ſervice"}, {"kelvin", "\u212aelvin"}, {"Ab", "aB"}} {
+		if foldKey(c[0]) != foldKey(c[1]) {
+			t.Errorf("foldKey(%q) != foldKey(%q)", c[0], c[1])
+		}
+	}
+	if foldKey("who") == foldKey("whom") || foldKey("а") == foldKey("a") {
+		t.Error("foldKey takes different keys for one")
+	}
+}

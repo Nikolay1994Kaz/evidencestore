@@ -350,6 +350,12 @@ type actionBody struct {
 	ChangesMore int             `json:"changes_more"`
 }
 
+// refusedByRules — причина отказа по правилам файла правил (п. 118):
+// mcpcore.CauseNoRule, CauseReadOnly, CauseNoUndo.
+func refusedByRules(cause string) bool {
+	return cause == "no-rule" || cause == "read-only" || cause == "no-undo"
+}
+
 // what — что агент попросил выполнить и какого оно вида.
 func (b *actionBody) what() (kind, text string) {
 	switch {
@@ -473,7 +479,12 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 		// Откат называет своё действие один раз. Откат из не целой
 		// квитанции показан своей строкой, а у действия — нет (undoOf).
 		e.Undoes = clip(b.Undoes, maxActionWord)
-		if list := a.undos[e.Undoes]; len(list) < maxUndosOfOne {
+		// Отказ по правилам (P-855) — своей строкой, а у действия его нет:
+		// номер действия в нём — со слов агента, которому откатывать не
+		// дали, и в счёт частоты такие отказы не идут — ими можно было бы
+		// занять все maxUndosOfOne мест у чужого действия и спрятать
+		// настоящий откат.
+		if list := a.undos[e.Undoes]; len(list) < maxUndosOfOne && !refusedByRules(b.Cause) {
 			a.undos[e.Undoes] = append(list, e)
 		}
 	}

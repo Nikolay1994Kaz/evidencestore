@@ -643,6 +643,68 @@ def refusal():
 check(waits(lambda: refusal() is not None) and refusal()["policy"]["rule"] == 2 and len(refusal()["policy"]["version"]) == 64 and
       refusal()["outcome"] == "refused", "the manager's page shows the refusal with the rule and the version of the rules")
 
+# Убрать все правила базы — закрыть её (P-852): версия без них действует со
+# следующего прочтения, а не остаётся прежняя с правом записи; повторный
+# запуск установщика их не возвращает. Потом — как было.
+closed = json.loads(good)
+closed["rules"] = [x for x in closed["rules"] if x["service"] != "pg-shop"]
+write(RULES, json.dumps(closed, ensure_ascii=False, indent=2) + "\n")
+check(waits(lambda: tools(sidorov) == []), "a version without rules of pg-shop closes it: sidorov, who changed, sees no tools")
+code, text = run(mcp, "--name", "pg-shop")
+check(code == 0 and "no rules of pg-shop in " + RULES in text and not [x for x in json.loads(read(RULES))["rules"] if x["service"] == "pg-shop"] and
+      waits(lambda: tools(sidorov) == []), "install-mcp.sh run again does not put back the rules taken out")
+write(RULES, good)
+check(waits(lambda: tools(sidorov) == ["actions", "execute", "query"]), "the rules back, sidorov changes again")
+
+# Шаг правил не прошёл (ключ дважды, P-858) — настройки сервера как были, с
+# прежним пределом, а не без него (P-857). Файл исправлен — предел уходит в
+# правила.
+pg_text = read(mconf)
+old_style = {k: x for k, x in json.loads(pg_text).items() if k not in ("policy", "service")}
+old_style["action_row_limit"] = 700
+write(mconf, json.dumps(old_style, ensure_ascii=False, indent=2) + "\n")
+r = json.loads(good)
+r["rules"] = [x for x in r["rules"] if x["service"] != "pg-shop"]
+twice = json.dumps(r, ensure_ascii=False, indent=2).replace('"access": "read"', '"access": "read", "ACCESS": "write"', 1) + "\n"
+write(RULES, twice)
+code, text = run(mcp, "--name", "pg-shop")
+m = json.loads(read(mconf))
+check(code != 0 and 'the keys "access" and "ACCESS" in one object are one key' in text and read(RULES) == twice and
+      m.get("action_row_limit") == 700 and "policy" not in m, "a rules file with a key twice is refused, and the server's settings stay as they were, with their limit")
+write(RULES, json.dumps(r, ensure_ascii=False, indent=2) + "\n")
+code, text = run(mcp, "--name", "pg-shop", "--writers", "sidorov")
+w = [x for x in json.loads(read(RULES))["rules"] if x["service"] == "pg-shop"]
+check(code == 0 and w[0]["row_limit"] == 700 and w[0]["window_rows"] == 1000 and "action_row_limit" not in json.loads(read(mconf)) and
+      active("esmcp-pg-shop"), "with the file fixed, a run again puts the limit in the rule of those who change")
+write(RULES, good)
+write(mconf, pg_text)
+
+# Программа сменилась, а у другого сервера настройки прежнего вида, без
+# файла правил (P-856): установщик одного сервера переводит в правила и их,
+# и тот запускается с новой программой, а не падает.
+onec_conf = ETC + "/esmcp/1c-trade/mcp.json"
+onec_text = read(onec_conf)
+old_style = {k: x for k, x in json.loads(onec_text).items() if k not in ("policy", "service")}
+old_style["action_row_limit"] = 50
+write(onec_conf, json.dumps(old_style, ensure_ascii=False, indent=2) + "\n")
+r = json.loads(good)
+r["rules"] = [x for x in r["rules"] if x["service"] != "1c-trade"]
+write(RULES, json.dumps(r, ensure_ascii=False, indent=2) + "\n")
+other = work + "/esmcp-other"
+shutil.copy(dist + "/esmcp", other)
+with open(other, "ab") as f:
+    f.write(b"\0")  # другая программа на месте установленной: установщик поставит свою
+os.replace(other, "/usr/local/bin/esmcp")
+code, text = run(mcp, "--name", "pg-shop")
+m = json.loads(read(onec_conf))
+check(code == 0 and "the program to /usr/local/bin" in text and "esmcp-1c-trade: its settings name the rules file " + RULES in text and
+      m.get("policy") == RULES and m.get("service") == "1c-trade" and "action_row_limit" not in m and
+      {"service": "1c-trade", "who": "*", "access": "read"} in json.loads(read(RULES))["rules"] and
+      waits(lambda: active("esmcp-1c-trade") and active("esmcp-pg-shop")),
+      "a new program: the other server's earlier settings move to the rules, and both servers run")
+write(RULES, good)
+write(onec_conf, onec_text)
+
 # 5d. --force с локальной моделью: настройки заново, три обычных маршрута с
 # адресом локальной модели; серверы действий на странице остаются.
 code, text = run(install, "--force", "--local-model", "http://localhost:18080/")
@@ -781,6 +843,19 @@ else:
     check(chat_ask(sidorova, "cloud-check", "второй вопрос в облако")[0] == 200 and SEEN[-1]["port"] == 18081, "what is private is not counted: the second question reaches the cloud")
     code, text = chat_ask(sidorova, "cloud-check", "третий вопрос в облако")
     check(code == 403 and "третий вопрос" not in SEEN[-1]["body"], "a question over the day's limit is refused")
+
+    # Правила шлюза, правленые руками, остаются и на втором повторном
+    # запуске (P-853): отпечаток своих правил скрипт пишет, только когда
+    # пишет их сам. Потом — как было, и правила снова его.
+    own_rules = read(RULES)
+    r = json.loads(own_rules)
+    r["rules"][0]["limit"] = "1/day"
+    write(RULES, json.dumps(r, ensure_ascii=False, indent=2) + "\n")
+    for n in (1, 2):
+        code, text = run(chat)
+        check(code == 0 and "changed by hand and are kept" in text and json.loads(read(RULES))["rules"][0]["limit"] == "1/day",
+              "a hand edit of the gateway's rules stays after run %d of the chat's installer" % n)
+    write(RULES, own_rules)
 
     # Какие модели своей чат показывает и с какой начинается новый разговор
     # (P-825, P-826): без --model — весь список своей модели, служебные тоже.
