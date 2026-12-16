@@ -162,7 +162,11 @@ func TestPolicyCan(t *testing.T) {
 			"  /cloud: refused: no rule lets ivan use it\n" +
 			"  /local: rule 4, the model on the office's own server\n" +
 			"  pg-shop: refused before the rules: pg-shop is not in the access of ivan on the users list\n"},
-		{"webui", 1, "webui is a service that names people (X-OpenWebUI-User-Email): the rules apply to the people it names, not to it\n"},
+		// Серверы баз пускают токен службы как её саму (P-859): их правила —
+		// к ней; базы у webui в доступе нет.
+		{"webui", 1, "webui is a service that names people (X-OpenWebUI-User-Email): the gateway's rules apply to the people it names, not to it\n" +
+			"the database servers let its token in as webui itself (they do not read its header):\n" +
+			"  pg-shop: refused before the rules: pg-shop is not in the access of webui on the users list\n"},
 		{"stranger", 1, "stranger is not on the users list %u: the gateway refuses them before the rules\n"},
 		// Шлюз base не пускает, а база пускает — но ни одно правило базы не
 		// для него.
@@ -262,7 +266,7 @@ func TestPolicyOtherServicesOfOneVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	others, err := otherServices(rs, path)
+	others, err := otherServices(rs.OtherServices(), rs.Version(), path)
 	if err != nil || len(others) != 1 || others[0].service != "pg-shop" || others[0].err != nil || others[0].rules.Kind() != policy.DB {
 		t.Fatalf("the rules of pg-shop: %+v, %v", others, err)
 	}
@@ -270,7 +274,133 @@ func TestPolicyOtherServicesOfOneVersion(t *testing.T) {
 	if err := os.WriteFile(path, []byte(v2), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if others, err := otherServices(rs, path); err == nil || !strings.Contains(err.Error(), "changed while it was read") {
+	if others, err := otherServices(rs.OtherServices(), rs.Version(), path); err == nil || !strings.Contains(err.Error(), "changed while it was read") {
 		t.Fatalf("a file changed after the gateway's rules were read: %+v, %v", others, err)
+	}
+}
+
+// dbOnlyRules — файл правил, каким его заводит install-mcp.sh (п. 118):
+// правила одной базы, правил шлюза нет — их дописывает установщик чата.
+const dbOnlyRules = `{
+  "groups": [{"name": "pg-shop-writers", "people": ["nikolay"]}],
+  "rules": [
+    {"service": "pg-shop", "who": "pg-shop-writers", "access": "write", "row_limit": 100, "window_rows": 1000, "window": "1h", "actions_per_minute": 10},
+    {"service": "pg-shop", "who": "*", "access": "read"}
+  ]
+}`
+
+// ⭐ Файл без правил шлюза (P-841): show и can показывают правила баз и
+// говорят, что шлюз с ним не запустится. Ошибка (код 1) — только когда
+// этот файл шлюза: policy его настроек; -file с другим файлом — код 0.
+func TestPolicyWithoutGatewayRules(t *testing.T) {
+	dir, path := policyBench(t)
+	file := filepath.Join(dir, "db-rules.json")
+	if err := os.WriteFile(file, []byte(dbOnlyRules), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(dbOnlyRules))
+	version := hex.EncodeToString(sum[:])
+	db := []string{
+		"group pg-shop-writers: people nikolay",
+		"no rule is for llm: the gateway does not start with this file as its rules (policy); the database servers read theirs from it",
+		"rules of pg-shop (a database server, esmcp):",
+		"rule 1: group pg-shop-writers -> write: 100 rows an action, 1000 rows in 1h, 10 actions a minute, reads of up to 200 rows",
+		"rule 2: everyone the server lets in -> read: reads of up to 200 rows",
+		"a call no rule lets through is refused",
+	}
+	want := "rules " + file + ", version " + version + ": no rule of llm, 1 of other services\n" + strings.Join(db, "\n") + "\n"
+	if code, out, errs := policyRun("show", "-config", path, "-file", file); code != 0 || out != want || errs != "" {
+		t.Errorf("show -file:  %d\n%s\nwant\n%s\n%s", code, out, want, errs)
+	}
+	code, out, errs := policyRun("can", "-config", path, "-file", file, "-name", "tkp")
+	wantCan := "tkp (department Продажи), rules version " + version[:12] + ":\n" +
+		"  llm: no rule is for llm: the gateway does not start with this file as its rules (policy); the database servers read theirs from it\n" +
+		"  pg-shop: rule 2, read: reads of up to 200 rows\n"
+	if code != 0 || out != wantCan || errs != "" {
+		t.Errorf("can -file: %d\n%s\nwant\n%s\n%s", code, out, wantCan, errs)
+	}
+	if code, out, _ := policyRun("can", "-config", path, "-file", file, "-name", "nikolay"); code != 0 || !strings.Contains(out, "  pg-shop: rule 1, write: 100 rows an action") {
+		t.Errorf("can nikolay: %d\n%s", code, out)
+	}
+	// ivan в доступе только llm: базе он не виден, шлюзу правил нет — нельзя ничего.
+	if code, out, _ := policyRun("can", "-config", path, "-file", file, "-name", "ivan"); code != 1 || !strings.Contains(out, "  pg-shop: refused before the rules: pg-shop is not in the access of ivan") {
+		t.Errorf("can ivan: %d\n%s", code, out)
+	}
+
+	// Тот же файл — файл шлюза: правила баз видны, но это ошибка.
+	if err := os.WriteFile(filepath.Join(dir, "rules.json"), []byte(dbOnlyRules), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(dir, "rules.json")
+	code, out, errs = policyRun("show", "-config", path)
+	if code != 1 || !strings.Contains(out, "rules "+own+", version "+version+": no rule of llm, 1 of other services\n") ||
+		!strings.Contains(out, "no rule is for llm: the gateway keeps the rules it read before and does not start with this file\n") ||
+		!strings.Contains(out, "rule 2: everyone the server lets in -> read") || errs != "error: "+own+", the gateway's rules file, has no rules for llm\n" {
+		t.Errorf("show of the gateway's file: %d\n%s\n%s", code, out, errs)
+	}
+	// Тот же файл, названный по-другому (-file с относительным путём), — тоже
+	// он. Не filepath.Rel от рабочего каталога: под Windows временный
+	// каталог бывает на другом диске.
+	t.Chdir(dir)
+	if code, _, errs := policyRun("show", "-config", path, "-file", "rules.json"); code != 1 || !strings.Contains(errs, "the gateway's rules file, has no rules for llm") {
+		t.Errorf("show -file of the gateway's file by another path: %d %s", code, errs)
+	}
+	code, out, errs = policyRun("can", "-config", path, "-name", "tkp")
+	if code != 1 || !strings.Contains(out, "  pg-shop: rule 2, read") || errs != "error: the gateway's rules file has no rules for llm\n" {
+		t.Errorf("can with the gateway's file: %d\n%s\n%s", code, out, errs)
+	}
+
+	// Правил нет ни у кого — показывать нечего.
+	empty := filepath.Join(dir, "empty.json")
+	os.WriteFile(empty, []byte(`{"rules": []}`), 0o600)
+	if code, out, errs := policyRun("show", "-config", path, "-file", empty); code != 1 || !strings.Contains(out, "no rule of llm, 0 of other services") || !strings.Contains(errs, "has no rules of any service") {
+		t.Errorf("show of an empty file: %d\n%s\n%s", code, out, errs)
+	}
+	// Ошибка в правиле базы — как и с правилами шлюза: код 1 и что не так.
+	broken := filepath.Join(dir, "db-broken.json")
+	os.WriteFile(broken, []byte(strings.Replace(dbOnlyRules, `"row_limit": 100, `, ``, 1)), 0o600)
+	if code, _, errs := policyRun("show", "-config", path, "-file", broken); code != 1 || !strings.Contains(errs, "error: the rules of pg-shop (its server keeps the version it read before): ") || !strings.Contains(errs, "needs row_limit") {
+		t.Errorf("show of a broken rule of the database: %d\n%s", code, errs)
+	}
+	// Ошибка в самом файле (не JSON) — прежняя ошибка, правил не показать.
+	bad := filepath.Join(dir, "bad.json")
+	os.WriteFile(bad, []byte(`{"rules": [`), 0o600)
+	if code, out, errs := policyRun("show", "-config", path, "-file", bad); code != 1 || out != "" || !strings.HasPrefix(errs, "error: "+bad+": ") {
+		t.Errorf("show of a file that is not JSON: %d\n%s\n%s", code, out, errs)
+	}
+}
+
+// ⭐ Служба чата с базой в доступе (P-859): сервер базы пускает её токен как
+// её саму и даёт ей правило «всем» — can так и говорит, а не «правила — к
+// людям, которых она называет».
+func TestPolicyCanServiceInTheDatabases(t *testing.T) {
+	dir, path := policyBench(t)
+	raw, err := os.ReadFile(filepath.Join(dir, "users.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = []byte(strings.Replace(string(raw), `"access": ["llm"], "vouches"`, `"access": ["llm", "pg-shop"], "vouches"`, 1))
+	if err := os.WriteFile(filepath.Join(dir, "users.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rules := strings.Replace(policyRules, `{"service": "pg-shop", "who": "sales", "access": "read"},`, `{"service": "pg-shop", "who": "*", "access": "read"},`, 1)
+	if err := os.WriteFile(filepath.Join(dir, "rules.json"), []byte(rules), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := policyRun("can", "-config", path, "-name", "webui")
+	want := "webui is a service that names people (X-OpenWebUI-User-Email): the gateway's rules apply to the people it names, not to it\n" +
+		"the database servers let its token in as webui itself (they do not read its header):\n" +
+		"  pg-shop: rule 2, read: reads of up to 200 rows\n"
+	if code != 0 || out != want || errs != "" {
+		t.Errorf("can webui: %d\n%s\nwant\n%s\n%s", code, out, want, errs)
+	}
+	// Правил баз в файле нет — пускать службу некуда: код 1.
+	gateOnly := `{"groups": [{"name": "pilots", "people": ["nikolay"]}], "rules": [{"service": "llm", "who": "pilots", "route": "/cloud", "limit": "50/day", "private": "local"}, {"service": "llm", "who": "*", "route": "/local"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "rules.json"), []byte(gateOnly), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = policyRun("can", "-config", path, "-name", "webui")
+	if want := "webui is a service that names people (X-OpenWebUI-User-Email): the gateway's rules apply to the people it names, not to it\n"; code != 1 || out != want || errs != "" {
+		t.Errorf("can webui without the rules of the databases: %d\n%s\nwant\n%s\n%s", code, out, want, errs)
 	}
 }

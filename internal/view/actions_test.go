@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
@@ -742,5 +743,35 @@ func TestActionsKeepLongTextOutOfTheList(t *testing.T) {
 	e.Tags[0], e.Changes[0].Op = "x", "x"
 	if again := a.List(ActionQuery{})[0]; again.Tags[0] != "UPDATE 0" || again.Changes[0].Op != "create" {
 		t.Errorf("the list hands out its own slices: %+v", again.Tags[0])
+	}
+}
+
+// P-855: отказы по правилам в откате (номер действия — со слов агента, в
+// счёт частоты они не идут) не занимают мест откатов у действия: настоящий
+// откат после сотни таких отказов — у действия. Сами отказы — своими
+// строками.
+func TestActionsRefusedUndosByRulesDoNotHideTheUndo(t *testing.T) {
+	dir := t.TempDir()
+	pg := newMCP(t, dir, "pg", "esmcp", 3)
+	done := pg.act("ivanov", "execute", "первое", "update t set a = 1", map[string]any{"outcome": "committed", "rows": 1})
+	for i := 0; i < 2*maxUndosOfOne; i++ {
+		pg.write(fmt.Sprintf("refused-%d", i), stepOutcome, map[string]any{"agent": "intruder", "tool": "undo_apply", "outcome": "refused", "cause": "no-undo", "undoes": done})
+	}
+	u, b := pg.intent("ivanov", "undo_apply", "верни", "", map[string]any{"undoes": done})
+	pg.settle(u, b, map[string]any{"outcome": "committed", "rows": 1})
+	a := actionsOf(t, pg.source())
+	if e := a.List(ActionQuery{Text: "первое"}); len(e) != 1 || e[0].Undo == nil || e[0].Undo.ID != u || e[0].Undo.Outcome != "committed" {
+		t.Errorf("the undo after refusals by rules: %+v", e)
+	}
+	if n := len(a.undos[done]); n != 1 {
+		t.Errorf("undos of the action remembered: %d, want 1", n)
+	}
+	if e := a.List(ActionQuery{User: "intruder", Limit: 1000}); len(e) != 2*maxUndosOfOne {
+		t.Errorf("the refusals themselves: %d rows", len(e))
+	}
+	for cause, want := range map[string]bool{mcpcore.CauseNoRule: true, mcpcore.CauseReadOnly: true, mcpcore.CauseNoUndo: true, mcpcore.CauseRate: false, mcpcore.CauseRole: false} {
+		if refusedByRules(cause) != want {
+			t.Errorf("refusedByRules(%q) != %v: the page's words differ from the core's", cause, want)
+		}
 	}
 }

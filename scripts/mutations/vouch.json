@@ -3,7 +3,7 @@
     "./internal/users/",
     "./cmd/esgate/"
   ],
-  "run": "^Test(Vouched|FromOnTheList|VouchesAndEmail|UsersAddAServiceThatVouches|UsersIssueWithEmail|UsersAddRenewRevoke|UsersIssueFromCSV|UsersIssueFromExcelCSV|UsersCommandErrors|TokensHaveATerm|FileEditing|WhoNames|LoadRefuses)",
+  "run": "^Test(Vouched|FromOnTheList|VouchesAndEmail|UsersAddAServiceThatVouches|UsersIssueWithEmail|UsersAddRenewRevoke|UsersIssueFromCSV|UsersIssueFromExcelCSV|UsersCommandErrors|TokensHaveATerm|FileEditing|WhoNames|LoadRefuses|Admits)",
   "note": "Доверенная служба (DECISIONS п. 104, этап 2 подключения Open WebUI): vouches — заголовок, в котором служба называет человека; email — по нему, без учёта регистра; пускают двое — служба и человек, у обоих доступ и срок; служба без отдела, sees и email; занятые заголовки; журнал о службах; esgate users add -vouches/-email, list, issue со столбцом email. С 12.12 (п. 105): from — адреса сервера службы, обязателен, сверяется первым (F1–F21).",
   "mutations": [
     {
@@ -321,14 +321,14 @@
     {
       "name": "F1 адрес не сверяется",
       "file": "internal/users/users.go",
-      "old": "\tif a, ok := addrOf(remote); !ok || !slices.ContainsFunc(svc.From, func(n netip.Prefix) bool { return n.Contains(a) }) {",
-      "new": "\tif a, ok := addrOf(remote); false && (!ok || !slices.ContainsFunc(svc.From, func(n netip.Prefix) bool { return n.Contains(a) })) {"
+      "old": "\tif !svc.Admits(remote) {",
+      "new": "\tif false && !svc.Admits(remote) {"
     },
     {
       "name": "F2 неразобранный адрес пускает",
       "file": "internal/users/users.go",
-      "old": "\tif a, ok := addrOf(remote); !ok || !slices.ContainsFunc(",
-      "new": "\tif a, ok := addrOf(remote); ok && !slices.ContainsFunc("
+      "old": "\treturn ok && slices.ContainsFunc(e.From, func(n netip.Prefix) bool { return n.Contains(a) })",
+      "new": "\treturn !ok || slices.ContainsFunc(e.From, func(n netip.Prefix) bool { return n.Contains(a) })"
     },
     {
       "name": "F3 служба без from",

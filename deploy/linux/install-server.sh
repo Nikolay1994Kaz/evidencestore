@@ -32,7 +32,11 @@ The first run needs a certificate for the gateway and the page, one of three:
         cert does: with a CA of its own, whose certificate reaches the
         employees' machines inside their files (esgate users add -setup).
         The first name is the one in the addresses the script prints and
-        records for esgate users.
+        records for esgate users: the address in each employee's file. Put
+        first a name or address every machine of the office reaches; the
+        script warns when it is this machine's own name (localhost, a
+        loopback address), a name without a domain or one this server cannot
+        resolve, and esgate users add -gateway URL then names another.
   --letsencrypt NAME
         the certificate certbot keeps in /etc/letsencrypt/live/NAME, from
         Let's Encrypt or another public CA: the machines trust it already.
@@ -64,18 +68,31 @@ The first run needs a certificate for the gateway and the page, one of three:
         agent gave. A local model that answers only to its own names needs it:
         Ollama does. Without it the request leaves under the agent's name,
         which fits LiteLLM set to take every name. A run with --local-model
-        and without --private-model takes the name off the routes.
+        and without --private-model takes the name off the routes. LiteLLM
+        for the agents: configs/litellm.local.example.yaml (it drops what
+        the local model does not take, such as Claude Code's thinking); the
+        model's window, larger than an agent's request, and its answer's
+        limit: configs/ollama.agent.Modelfile.example.
   --local-model-key FILE
         the file with the local model's key, one line.
   --term WORD
-        a word of the company that makes a request private; give it once for
-        each word.
+        a word of the company that makes a request private, at least 3
+        letters; give it once for each word. These words take the place of
+        the ones this script was given before; the chat's words
+        (install-chat.sh) and words written into the gateway's settings by
+        hand stay. Without --term the words given before stay, after --force
+        too: the script keeps them in /etc/evidencestore/server-terms.json.
+  --no-term
+        takes off the words this script was given before; the chat's words
+        and those written by hand stay.
   --gateway-port N (8443), --view-port N (8096)
   --bin DIR
         the folder with the programs; the folder of this script by default.
   --force
-        write the settings anew (the servers install-mcp.sh put on the page
-        stay).
+        write the settings anew, as this run names them: the local model, its
+        key and its model's name are given again. The words of --term given
+        before, the chat's words and the servers install-mcp.sh put on the
+        page stay; the chat's routes come back with a run of install-chat.sh.
   --remove
         delete the services and the programs; the data and the users stay.
 
@@ -103,7 +120,7 @@ die() {
 	exit 1
 }
 
-tls_cert="" tls_key="" manager="" local_model="" local_key="" private_model="" force=0 remove=0
+tls_cert="" tls_key="" manager="" local_model="" local_key="" private_model="" force=0 remove=0 no_term=0
 letsencrypt="" new_cert=0
 names=()
 gateway_port=8443 view_port=8096
@@ -122,6 +139,7 @@ while [ $# -gt 0 ]; do
 	--local-model-key) need "$@"; local_key=$2; shift 2 ;;
 	--private-model) need "$@"; private_model=$2; shift 2 ;;
 	--term) need "$@"; terms+=("$2"); shift 2 ;;
+	--no-term) no_term=1; shift ;;
 	--gateway-port) need "$@"; gateway_port=$2; shift 2 ;;
 	--view-port) need "$@"; view_port=$2; shift 2 ;;
 	--bin) need "$@"; bin=$2; shift 2 ;;
@@ -187,8 +205,30 @@ as_user() {
 py=$(mktemp)
 trap 'rm -f "$py"' EXIT
 cat >"$py" <<'PY'
-import ipaddress, json, os, re, socket, ssl, sys, time, urllib.request
+import ipaddress, json, os, re, socket, ssl, sys, threading, time, urllib.request
 from urllib.parse import urlsplit
+
+def local_host(host):
+    # Адрес этой машины: имя localhost или адрес петли.
+    h = (host or "").lower().rstrip(".")
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(h.split("%")[0]).is_loopback
+    except ValueError:
+        return False
+
+def open_url(req, timeout, context=None):
+    # К адресу этой машины — мимо прокси окружения (http_proxy, https_proxy):
+    # иначе запрос с ключом локальной модели ушёл бы прокси офиса открытым
+    # текстом, а ожидание чата — к прокси, который этой машины не знает
+    # (P-876). К прочим адресам — как велит окружение.
+    handlers = []
+    if local_host(urlsplit(req.full_url).hostname):
+        handlers.append(urllib.request.ProxyHandler({}))
+    if context is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
 
 def load(path):
     with open(path, encoding="utf-8-sig") as f:
@@ -226,7 +266,66 @@ def agents(routes):
     # проверяют, адрес локальной модели у них — ошибка настроек шлюза.
     return [r for r in routes if r.get("path") not in CHAT_ROUTES and not r.get("local")]
 
-def with_local(g, base, key_file, terms, model):
+def term_key(w):
+    # Слова сравниваются так же, как их ищет шлюз: без пробелов по краям и
+    # без учёта регистра (llmgate, newScanner).
+    return w.strip().lower()
+
+def merge_terms(current, before, now, others):
+    # Слова компании в настройках шлюза — одни на всех, кто их пишет: этот
+    # скрипт, install-chat.sh и администратор руками. Скрипт убирает только
+    # свои слова прошлого запуска (before), которых нет ни среди своих теперь
+    # (now), ни у другого установщика (others), и дописывает свои; записанные
+    # слова другого установщика возвращаются, если их в настройках нет
+    # (настройки писались заново, --force); остальные остаются. Прежде каждый
+    # установщик писал список целиком, и слова другого молча пропадали: запрос
+    # с ними уходил в облако (P-865).
+    key = term_key
+    gone = {key(w) for w in before} - {key(w) for w in now} - {key(w) for w in others}
+    out, seen = [], set()
+    for w in list(current) + list(others) + list(now):
+        if key(w) in gone or key(w) in seen:
+            continue
+        seen.add(key(w))
+        out.append(w)
+    return out
+
+def terms_of(path):
+    # Свои слова установщика из его файла (server-terms.json, chat.json);
+    # нет файла, слов или файл не читается — никаких.
+    # Слово короче трёх букв шлюз не примет (check_terms): такое не берётся
+    # и в чужом списке, иначе один неверный файл остановил бы шлюз.
+    v = state(path)
+    return [w for w in (v.get("terms") or []) if isinstance(w, str) and len(w.strip()) >= 3]
+
+def say_terms(words, mine, others, before, other):
+    # Строка о словах проверки — чьи они на самом деле: этого скрипта, другого
+    # установщика (other) или прочие в настройках (руками, прежней версией).
+    # Своё слово, которое скрипт снял, а другой установщик держит, остаётся —
+    # и это сказано.
+    key = term_key
+    m, o = {key(w) for w in mine}, {key(w) for w in others}
+    parts = []
+    for label, part in (("this script's", [w for w in words if key(w) in m]),
+                        (other + "'s", [w for w in words if key(w) in o and key(w) not in m]),
+                        ("others in the gateway's settings", [w for w in words if key(w) not in m and key(w) not in o])):
+        if part:
+            parts.append("%s: %s" % (label, ", ".join(part)))
+    if words:
+        print("== the private check looks for the words %s (%s)" % (", ".join(words), "; ".join(parts)), file=sys.stderr)
+    kept = [w for w in before if key(w) not in m and key(w) in o]
+    if kept:
+        print("== %s: taken off this script's words, but %s has them too, and they stay in the check" % (", ".join(kept), other), file=sys.stderr)
+
+def check_terms(terms):
+    # Слова — по правилу шлюза (llmgate: не меньше трёх букв без пробелов по
+    # краям) — до остановки служб: иначе -check откажет, когда службы уже
+    # стоят (P-874).
+    for w in terms:
+        if len(w.strip()) < 3:
+            sys.exit("--term %r: at least 3 letters" % w)
+
+def with_local(g, base, key_file, terms, clear, model, state_path, chat_path):
     # Адрес локальной модели — у каждого маршрута агентов: прежних, а нет их
     # — трёх обычных. У формата anthropic — сам адрес, у openai — адрес/v1
     # (так слушают и LiteLLM, и Ollama). Имя модели — то, что названо в этот
@@ -243,10 +342,46 @@ def with_local(g, base, key_file, terms, model):
     private = dict(g.get("private") or {})
     if key_file:
         private["key"] = key_file
-    if terms:
-        private["terms"] = terms
+    # Свои слова — названные теперь (--term; --no-term — никаких), а не
+    # названы — прежние свои, из server-terms.json (root, 0600: слова компании
+    # не всем на машине); там же они и запоминаются. Слова install-chat.sh
+    # (chat.json) остаются и после --force.
+    before = terms_of(state_path)
+    now = [] if clear else (list(terms) if terms else before)
+    others = terms_of(chat_path)
+    merged = merge_terms(private.get("terms") or [], before, now, others)
+    if merged:
+        private["terms"] = merged
+    else:
+        private.pop("terms", None)
     if private:
         g["private"] = private
+    else:
+        g.pop("private", None)
+    # Файл пишется и без слов: есть файл — install-chat.sh знает, что слов
+    # этого скрипта нет, и убирает свои (P-865).
+    if not os.path.exists(state_path):
+        os.close(os.open(state_path, os.O_WRONLY | os.O_CREAT, 0o600))
+    save(state_path, {"terms": now})
+    say_terms(merged, now, others, before, "install-chat.sh")
+
+def adopt_terms(gate_path, state_path):
+    # server-terms.json ещё нет: установка старше него, или первая. Чьи слова
+    # уже стоят в настройках шлюза, неизвестно — прежние установщики писали
+    # список целиком, и слово сервера могло быть и в списке чата. Они
+    # записываются как слова этого скрипта: иначе install-chat.sh снял бы
+    # слово сервера вместе со своим, и запрос с ним ушёл бы в облако. --term
+    # даёт новый список, --no-term снимает их.
+    words = []
+    if os.path.exists(gate_path) and os.path.getsize(gate_path) > 0:
+        v = state(gate_path)
+        private = v.get("private") if isinstance(v.get("private"), dict) else {}
+        words = [w for w in (private.get("terms") or []) if isinstance(w, str)]
+    fd = os.open(state_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    save(state_path, {"terms": words})
+    if words:
+        print("== the words of the private check (%s) are kept as this script's words in %s: it had not recorded its own before. --term gives its list, --no-term takes them off" % (", ".join(words), state_path), file=sys.stderr)
 
 def model_name(m):
     # Правило шлюза (llmgate.validModelName): одна строка печатных знаков.
@@ -266,7 +401,7 @@ def model_check(base, key_file, model):
         if key_file:
             with open(key_file, encoding="utf-8-sig") as f:
                 req.add_header("Authorization", "Bearer " + f.read().strip())
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with open_url(req, 20) as r:
             ids = [str(m.get("id", "")) for m in json.loads(r.read().decode("utf-8")).get("data", [])]
     except (OSError, ValueError, AttributeError, TypeError) as e:
         why = str(e)
@@ -317,6 +452,54 @@ def host(name):
             sys.exit("--name %s: the server's DNS name or address alone, without a scheme, a port or a path, such as gate.office.example or 10.0.0.5" % name)
         return name
     return "[%s]" % name if ip.version == 6 else name
+
+def reach(gport, names):
+    # Адрес шлюза в файлах сотрудников — по первому --name (P-835). Машины
+    # офиса его не найдут, если это имя самой машины (localhost, адрес
+    # 127.x), имя без домена (его знают только DNS офиса или hosts каждой
+    # машины) или имя, которого не знает и этот сервер: пусто — годится;
+    # иначе почему и адрес для -gateway (адрес из других --name, если есть).
+    first = names[0]
+    def addrs(name):
+        # Ждать DNS не дольше 5 с: офис без сети не должен вешать установку.
+        out = []
+        t = threading.Thread(target=lambda: out.extend(resolve(name)), daemon=True)
+        t.start()
+        t.join(5)
+        return set(out)
+    def resolve(name):
+        try:
+            return [a[4][0].split("%")[0] for a in socket.getaddrinfo(name, None)]
+        except (OSError, UnicodeError):
+            return []
+    why = ""
+    try:
+        if ipaddress.ip_address(first).is_loopback:
+            why = "a loopback address: each machine calls itself so"
+    except ValueError:
+        found = addrs(first)
+        if not found:
+            why = "a name this server cannot resolve: only the office's DNS can make the machines find it"
+        elif all(ipaddress.ip_address(a).is_loopback for a in found):
+            why = "a name of this machine alone (here it is %s): each machine calls itself so" % ", ".join(sorted(found))
+        elif "." not in first:
+            why = "a name without a domain: only the office's DNS or each machine's hosts file finds it"
+    if not why:
+        return "", ""
+    ips = []
+    for n in names[1:]:
+        try:
+            if not ipaddress.ip_address(n).is_loopback:
+                ips.append(n)
+        except ValueError:
+            pass
+    if ips:
+        url = "https://%s:%s" % (host(ips[0]), gport)
+        return ("the employees' files name the gateway by the first --name, %s, %s. Put --name %s first on a next run, "
+                "or give each file the address: esgate users add ... -gateway %s" % (first, why, ips[0], url)), url
+    url = "https://ADDRESS:%s" % gport
+    return ("the employees' files name the gateway by the first --name, %s, %s. Give each file an address the machines reach: "
+            "esgate users add ... -gateway %s, or put that name or address first with --name on a next run" % (first, why, url)), url
 
 def port(conf, default):
     # Порт из listen настроек: при повторном запуске он тот, что в файле.
@@ -440,16 +623,26 @@ elif cmd == "check-model":
     model_check(sys.argv[2], sys.argv[3], sys.argv[4])
 elif cmd == "private-line":
     print(private_line(sys.argv[2]))
+elif cmd == "reach":
+    # Строка 1 — почему адрес сотрудников не годится (пусто — годится),
+    # строка 2 — адрес для -gateway.
+    why, url = reach(sys.argv[2], sys.argv[3:])
+    print(why)
+    print(url)
+elif cmd == "check-terms":
+    check_terms(sys.argv[2:])
+elif cmd == "adopt-terms":
+    adopt_terms(sys.argv[2], sys.argv[3])
 elif cmd == "gate":
-    path, fresh, listen, cert, tlskey, users, receipts, key, base, key_file, model = sys.argv[2:13]
-    terms = sys.argv[13:]
+    path, fresh, listen, cert, tlskey, users, receipts, key, base, key_file, model, state_path, chat_path, clear = sys.argv[2:16]
+    terms = sys.argv[16:]
     if fresh == "1":
         g = {"listen": listen, "tls_cert": cert, "tls_key": tlskey, "users_file": users,
              "receipts": receipts, "key": key, "metrics_listen": "127.0.0.1:9466"}
     else:
         g = load(path)
     if base:
-        with_local(g, base, key_file, terms, model)
+        with_local(g, base, key_file, terms, clear == "1", model, state_path, chat_path)
     save(path, g)
 elif cmd == "view":
     path, listen, cert, tlskey, users, mask, pub, view_log = sys.argv[2:10]
@@ -529,9 +722,15 @@ if [ -n "$local_model" ]; then
 	# здесь, а не ошибка в каждом личном запросе потом.
 	model_note=$(python3 "$py" check-model "$base" "$local_key" "$private_model") || exit 1
 	if [ -n "$model_note" ]; then printf '   %s\n' "$model_note"; fi
-elif [ -n "$local_key" ] || [ -n "$private_model" ] || [ ${#terms[@]} -gt 0 ]; then
-	die "--local-model-key, --private-model and --term go with --local-model, the local model's address"
+elif [ -n "$local_key" ] || [ -n "$private_model" ] || [ ${#terms[@]} -gt 0 ] || [ "$no_term" -eq 1 ]; then
+	die "--local-model-key, --private-model, --term and --no-term go with --local-model, the local model's address"
 fi
+# Слова — до остановки служб: слово, которого шлюз не примет, — отказ, пока
+# ничего не тронуто (P-874).
+if [ "$no_term" -eq 1 ] && [ ${#terms[@]} -gt 0 ]; then
+	die "--term and --no-term together: --term gives this script's words, --no-term takes them off"
+fi
+python3 "$py" check-terms ${terms[@]+"${terms[@]}"} || exit 1
 
 # Программы: NAME или имя из выпуска; обе, и они разные, — отказ.
 case $(uname -m) in
@@ -675,15 +874,26 @@ fi
 local_key_file=""
 if [ -n "$local_key" ]; then
 	local_key_file=$etc/esgate/local-model.key
+	# Ключ локальной модели у шлюза один: его получает каждый запрос с личным,
+	# и запросы чата (install-chat.sh --local-model-key) тоже (P-865).
+	if [ -f "$local_key_file" ] && ! cmp -s "$local_key" "$local_key_file"; then
+		say "the local model's key $local_key_file is replaced: the gateway sends it with every private request, of the chat's routes too"
+	fi
 	install -o root -g esgate -m 0640 "$local_key" "$local_key_file"
 fi
 
+# Свои слова этот скрипт помнит в server-terms.json. Файла нет — установка
+# старше него (или первая): слова, что уже стоят в настройках шлюза, теперь
+# его, иначе install-chat.sh снял бы слово сервера вместе со своим (P-865).
+if [ ! -e "$etc/server-terms.json" ]; then
+	python3 "$py" adopt-terms "$gate_conf" "$etc/server-terms.json"
+fi
 fresh=0
 if [ "$force" -eq 1 ] || [ ! -e "$gate_conf" ]; then fresh=1; fi
 if [ "$fresh" -eq 1 ] || [ -n "$base" ]; then
 	[ -e "$gate_conf" ] || install -o root -g esgate -m 0640 /dev/null "$gate_conf"
 	python3 "$py" gate "$gate_conf" "$fresh" "0.0.0.0:$gateway_port" "$etc/tls/tls.crt" "$etc/tls/tls.key" \
-		"$users" "$receipts" "$key" "$base" "$local_key_file" "$private_model" ${terms[@]+"${terms[@]}"}
+		"$users" "$receipts" "$key" "$base" "$local_key_file" "$private_model" "$etc/server-terms.json" "$etc/chat/chat.json" "$no_term" ${terms[@]+"${terms[@]}"}
 	if [ "$fresh" -eq 1 ]; then say "the gateway's settings $gate_conf"; fi
 	if [ -n "$base" ]; then say "private requests go to the local model at $base${private_model:+ as $private_model} (routes and private of $gate_conf)"; fi
 fi
@@ -705,6 +915,15 @@ gateway_url=$(printf '%s\n' "$addr" | sed -n 1p)
 view_url=$(printf '%s\n' "$addr" | sed -n 2p)
 gateway_port=$(printf '%s\n' "$addr" | sed -n 3p)
 view_port=$(printf '%s\n' "$addr" | sed -n 4p)
+# Адрес шлюза, который получат файлы сотрудников (первое --name), машины
+# офиса могут не найти (P-835): сказать здесь и в подсказке ниже.
+reach_why="" reach_url=""
+if [ ${#names[@]} -gt 0 ]; then
+	reach=$(python3 "$py" reach "$gateway_port" "${names[@]}")
+	reach_why=$(printf '%s\n' "$reach" | sed -n 1p)
+	reach_url=$(printf '%s\n' "$reach" | sed -n 2p)
+	[ -z "$reach_why" ] || say "WARNING: $reach_why"
+fi
 
 if [ -n "$manager" ]; then
 	if python3 "$py" listed "$users" "$manager"; then
@@ -803,8 +1022,13 @@ own) cert_line="made here for $(list "${names[@]}"); its CA ($office_ca) reaches
 letsencrypt) cert_line="certbot's, $lineage; each renewal reaches the services through $hook" ;;
 *) cert_line="the files given; --tls-cert and --tls-key on a next run replace them" ;;
 esac
-if [ -n "$gateway_url" ]; then
+if [ -n "$reach_why" ]; then
+	employee="esgate users add -name ivanov -access llm -department Sales -setup ivanov.essetup -gateway $reach_url
+                  (without -gateway the file names $gateway_url, which the machines may not find: see the WARNING above)
+                  then, on their machine, next to ivanov.essetup: essetup.exe (Windows, a double click) or sudo ./essetup (Linux)"
+elif [ -n "$gateway_url" ]; then
 	employee="esgate users add -name ivanov -access llm -department Sales -setup ivanov.essetup
+                  (the file names the gateway $gateway_url; -gateway URL names another)
                   then, on their machine, next to ivanov.essetup: essetup.exe (Windows, a double click) or sudo ./essetup (Linux)"
 else
 	employee="esgate users add -name ivanov -access llm -department Sales

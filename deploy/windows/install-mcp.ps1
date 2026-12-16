@@ -282,6 +282,139 @@ if (-not $rulesFile) { $rulesFile = $defaultRules }
 # До любой записи: всё, что скрипт тронет в папке данных, — своё.
 foreach ($p in @($Data, (Join-Path $Data "esmcp"), $dir, "$dir\keys", "$dir\receipts", "$dir\log", $conf, $key, $rulesFile)) { Owned $p }
 
+# Правила по умолчанию — серверу, у которого их ещё не было: новому или с
+# прежними настройками без файла правил; с -Writers — по просьбе. Правила,
+# убранные потом, остаются убранными: так базу и закрывают (P-852).
+$first = $true
+try { if (PolicyOf $conf) { $first = $false } } catch { }
+
+# RepeatedKey — ключ, повторённый в одном объекте JSON (и другим регистром:
+# «who» и «WHO»), парой @(первый, повтор), или $null. Из точного повтора
+# ConvertFrom-Json берёт последний, и правило «читать» стало бы «писать»
+# (P-858): такой файл шлюз и серверы баз не примут, и скрипт не переписывает
+# его молча, без повтора. Файл не JSON — $null: о нём скажет ConvertFrom-Json.
+function RepeatedKey([string] $text) {
+    $objects = New-Object System.Collections.Generic.List[object]
+    $isKey = $false
+    $i = 0
+    try {
+        while ($i -lt $text.Length) {
+            $ch = $text[$i]
+            if ($ch -ceq '"') {
+                $sb = New-Object Text.StringBuilder
+                $i++
+                while ($i -lt $text.Length -and $text[$i] -cne '"') {
+                    if ($text[$i] -ceq '\') {
+                        $e = $text[$i + 1]
+                        if ($e -ceq 'u') { $null = $sb.Append([char] ([Convert]::ToInt32($text.Substring($i + 2, 4), 16))); $i += 6; continue }
+                        $j = "bfnrt".IndexOf($e)
+                        if ($j -ge 0) { $null = $sb.Append([char] (@(8, 12, 10, 13, 9)[$j])) } else { $null = $sb.Append($e) }
+                        $i += 2
+                        continue
+                    }
+                    $null = $sb.Append($text[$i])
+                    $i++
+                }
+                if ($isKey) {
+                    $k = $sb.ToString()
+                    $fold = $k.ToUpperInvariant().ToLowerInvariant()
+                    $seen = $objects[$objects.Count - 1]
+                    if ($seen.ContainsKey($fold)) { return @($seen[$fold], $k) }
+                    $seen[$fold] = $k
+                    $isKey = $false
+                }
+            } elseif ($ch -ceq '{') {
+                $objects.Add((New-Object 'System.Collections.Generic.Dictionary[string,string]'))
+                $isKey = $true
+            } elseif ($ch -ceq '[') {
+                $objects.Add($null)
+            } elseif ($ch -ceq '}' -or $ch -ceq ']') {
+                $objects.RemoveAt($objects.Count - 1)
+                $isKey = $false
+            } elseif ($ch -ceq ',') {
+                $isKey = $null -ne $objects[$objects.Count - 1]
+            }
+            $i++
+        }
+    } catch { return $null }
+    return $null
+}
+
+# Moved — прежние пределы из настроек c: их значения, а из c они убраны.
+function Moved($c) {
+    $old = [ordered]@{}
+    foreach ($k in $movedLimits) {
+        if ($c.PSObject.Properties[$k]) { $old[$k] = $c.$k; $c.PSObject.Properties.Remove($k) }
+    }
+    return $old
+}
+
+# AddRules — правила службы name в файле правил file, когда их там нет:
+# writers меняют (группа <name>-writers), остальные читают; правила других
+# служб — как были. Правила службы есть — остаются. Их нет, а сервер уже
+# работал по файлу правил (first — нет) и writers нет: их убрали, так базу и
+# закрывают (P-852), — скрипт их не возвращает.
+function AddRules([string] $file, [string] $name, [string[]] $writers, $old, [bool] $first) {
+    $text = if (Test-Path $file -PathType Leaf) { [IO.File]::ReadAllText($file).TrimStart([char] 0xFEFF) } else { "" }
+    $twice = RepeatedKey $text
+    if ($twice) {
+        throw "${file}: the keys `"$($twice[0])`" and `"$($twice[1])`" in one object are one key for the gateway and the database servers, which take the last: keep one of them"
+    }
+    $r = if ($text.Trim()) { $text | ConvertFrom-Json } else { [pscustomobject]@{} }
+    if ($r -isnot [Management.Automation.PSCustomObject]) { throw "${file}: a JSON object is expected, such as {`"rules`": [...]}" }
+    $have = @()
+    if ($r.PSObject.Properties["rules"] -and $r.rules) { $have = @($r.rules) }
+    $said = (@($old.Keys | ForEach-Object { "$_ $($old[$_] | ConvertTo-Json -Compress)" }) -join ", ")
+    if (@($have | Where-Object { $_.PSObject.Properties["service"] -and $_.service -ceq $name }).Count -gt 0) {
+        if ($old.Count -gt 0) { Say "the limits of the server's earlier settings ($said) are dropped: its rules in $file are there already" }
+        Say "the rules of $name in $file are kept: change them there"
+        return
+    }
+    if (-not $first -and $writers.Count -eq 0) {
+        Say "no rules of $name in ${file}: the server refuses every call until one is added there (the script writes its rules on the first install only, or with -Writers)"
+        return
+    }
+    if ($old.Count -gt 0) {
+        $where = if ($writers.Count -gt 0) { "the rules of $name" } else { "the rule to read (without -Writers nobody changes data)" }
+        Say "the limits of the server's earlier settings ($said) go to $where"
+    }
+    $groups = @()
+    if ($r.PSObject.Properties["groups"] -and $r.groups) { $groups = @($r.groups) }
+    $add = @()
+    $limit = { param($k, $def) if ($old.Contains($k) -and $old[$k]) { $old[$k] } else { $def } }
+    if ($writers.Count -gt 0) {
+        $gname = "$name-writers"
+        $same = @($groups | Where-Object { $_.name -ceq $gname })
+        if ($same.Count -gt 0) {
+            $people = @()
+            if ($same[0].PSObject.Properties["people"] -and $same[0].people) { $people = @($same[0].people) }
+            SetProp $same[0] "people" @(@($people) + $writers | Select-Object -Unique)
+        } else {
+            $groups += [pscustomobject][ordered]@{ name = $gname; people = @($writers) }
+        }
+        $rows = & $limit "action_row_limit" 100
+        # Окна в прежних настройках могло не быть, а строк действия — больше
+        # 1000: окно не меньше действия, иначе правило не годно и запуск не
+        # проходит (P-857).
+        $wr = [ordered]@{ service = $name; who = $gname; access = "write"; row_limit = $rows
+            window_rows = (& $limit "window_rows" ([Math]::Max([long] 1000, [long] (& $limit "action_row_limit" 0))))
+            # Прежнее окно по умолчанию — 10 минут.
+            window = (& $limit "window" $(if ($old.Contains("window_rows") -and $old["window_rows"]) { "10m" } else { "1h" })); actions_per_minute = (& $limit "actions_per_minute" 10) }
+        if ($old.Contains("max_rows") -and $old["max_rows"]) { $wr["max_rows"] = $old["max_rows"] }
+        $add += [pscustomobject] $wr
+    }
+    $rd = [ordered]@{ service = $name; who = "*"; access = "read" }
+    if ($old.Contains("max_rows") -and $old["max_rows"]) { $rd["max_rows"] = $old["max_rows"] }
+    $add += [pscustomobject] $rd
+    $out = [ordered]@{}
+    if ($groups.Count -gt 0 -or $r.PSObject.Properties["groups"]) { $out["groups"] = @($groups) }
+    foreach ($p in $r.PSObject.Properties) { if ($p.Name -ne "groups" -and $p.Name -ne "rules") { $out[$p.Name] = $p.Value } }
+    $out["rules"] = @(@($have) + $add)
+    WriteJson $file ([pscustomobject] $out)
+    $whoWrites = if ($writers.Count -gt 0) { "; $($writers -join ', ') change data (the group $name-writers)" } else { "" }
+    Say "the rules of $name in ${file}: everyone the server lets in reads$whoWrites"
+}
+
 # Программа у всех серверов этой установки одна: когда она меняется,
 # останавливаются все и все потом запускаются.
 $all = @(Servers)
@@ -300,6 +433,61 @@ if ($new) {
     Copy-Item -Force $found[0] $esmcp
 }
 
+# StartOthers — установка этого сервера не дошла до запуска: другие серверы,
+# остановленные ради программы, снова запущены, а не остаются стоять (P-857).
+function StartOthers {
+    $again = @($stopped | Where-Object { $_ -ne $service })
+    foreach ($s in $again) {
+        try { Start-Service -Name $s } catch { Write-Warning "${s}: $($_.Exception.Message)" }
+    }
+    if ($again.Count -gt 0) { Say "started again: $($again -join ', ')" }
+}
+
+# Программа сменилась: настройки других серверов прежнего вида (без policy)
+# новая не примет (п. 118), и они не запустились бы. Их пределы уходят в
+# правила, как у этого сервера, — правила, если у той службы их нет: читают
+# все, меняет никто, пока в правилах нет правила записи (P-856). Запускаются
+# потом те, что скрипт остановил.
+function UpgradeOther([string] $n, [string] $c) {
+    $text = [IO.File]::ReadAllText($c)
+    $rf = ""
+    $existed = $true
+    $rText = $null
+    try {
+        $rf = PolicyOf $gateConf
+        if (-not $rf) { $rf = $defaultRules }
+        $existed = Test-Path $rf -PathType Leaf
+        Owned $rf
+        if ($existed) { $rText = [IO.File]::ReadAllText($rf) }
+        $cc = $text.TrimStart([char] 0xFEFF) | ConvertFrom-Json
+        $o = Moved $cc
+        SetProp $cc "policy" (Slash $rf)
+        if (-not $cc.PSObject.Properties["service"]) { SetProp $cc "service" $n }
+        WriteJson $c $cc
+        AddRules $rf $n @() $o $true
+        $eap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try { $null = & $esmcp -config $c -check 2>&1 } finally { $ErrorActionPreference = $eap }
+        if ($LASTEXITCODE -ne 0) { throw "esmcp.exe -config $c -check: exit code $LASTEXITCODE" }
+        Grant $rf "NT SERVICE\esmcp-$n" "R"
+        Say "esmcp-${n}: its settings name the rules file $rf now, its limits are there; everyone it lets in reads, and nobody changes data until a rule to write is added there"
+    } catch {
+        WriteText $c $text
+        if ($null -ne $rText) { WriteText $rf $rText } elseif ($rf -and -not $existed) { Remove-Item -Force -ErrorAction SilentlyContinue $rf }
+        Write-Warning "esmcp-${n}: its earlier settings could not move to the rules file ($($_.Exception.Message)), and the new program does not take them: run .\install-mcp.ps1 -Name $n"
+    }
+}
+if ($new) {
+    foreach ($s in $all) {
+        $n = $s.Substring("esmcp-".Length)
+        $c = Join-Path $Data "esmcp\$n\mcp.json"
+        if ($s -eq $service -or -not (Test-Path $c -PathType Leaf)) { continue }
+        $had = $false
+        try { $had = [bool] (PolicyOf $c) } catch { continue }
+        if (-not $had) { UpgradeOther $n $c }
+    }
+}
+
 Say "data in $dir, closed to all but SYSTEM, the administrators and the service"
 foreach ($d in @("$dir\keys", "$dir\receipts", "$dir\log")) { $null = New-Item -ItemType Directory -Force $d }
 if (-not (Test-Path $key)) {
@@ -307,102 +495,64 @@ if (-not (Test-Path $key)) {
     Say "the server's key $key"
 }
 
-# Moved — прежние пределы из настроек c: их значения, а из c они убраны.
-function Moved($c) {
+# Настройки и правила до этого запуска: шаг настроек или правил не прошёл —
+# они возвращаются как были, настройки — с прежними пределами (P-857), а
+# другие серверы снова запущены.
+$confBefore = if (Test-Path $conf -PathType Leaf) { [IO.File]::ReadAllText($conf) } else { $null }
+$rulesBefore = if (Test-Path $rulesFile -PathType Leaf) { [IO.File]::ReadAllText($rulesFile) } else { $null }
+try {
     $old = [ordered]@{}
-    foreach ($k in $movedLimits) {
-        if ($c.PSObject.Properties[$k]) { $old[$k] = $c.$k; $c.PSObject.Properties.Remove($k) }
-    }
-    return $old
-}
-$old = [ordered]@{}
-if ($m) {
-    # Своё скрипт пишет всегда; остальное — как в файле офиса.
-    $ours = @("listen", "tls_cert", "tls_key", "users_file", "service", "policy", "receipts", "key", "log")
-    $replaced = @($ours | Where-Object { $m.PSObject.Properties[$_] })
-    if ($replaced.Count -gt 0) { Say "from ${Settings}, the script sets itself: $($replaced -join ', ')" }
-    foreach ($p in $ours) { $m.PSObject.Properties.Remove($p) }
-    $old = Moved $m
-    if ($Loopback) {
-        SetProp $m "listen" "127.0.0.1:$port"
-    } else {
-        SetProp $m "listen" "0.0.0.0:$port"
-        SetProp $m "tls_cert" (Slash (Join-Path $tlsDir "tls.crt"))
-        SetProp $m "tls_key" (Slash (Join-Path $tlsDir "tls.key"))
-    }
-    SetProp $m "users_file" (Slash $users)
-    SetProp $m "service" $Name
-    SetProp $m "policy" (Slash $rulesFile)
-    SetProp $m "receipts" "receipts/receipts.jsonl"
-    SetProp $m "key" "keys/esmcp.key"
-    SetProp $m "log" "log/esmcp.log"
-    WriteJson $conf $m
-    Say "the server's settings $conf"
-} else {
-    # Прежние настройки: файл правил и имя службы, если их нет; пределы — в
-    # правила.
-    $c = [IO.File]::ReadAllText($conf) | ConvertFrom-Json
-    $old = Moved $c
-    $changed = $old.Count -gt 0
-    if (-not $c.PSObject.Properties["policy"]) { SetProp $c "policy" (Slash $rulesFile); $changed = $true }
-    if (-not $c.PSObject.Properties["service"]) { SetProp $c "service" $Name; $changed = $true }
-    if ($changed) { WriteJson $conf $c; Say "the server's settings ${conf}: the rules file $rulesFile" }
-}
-
-# Правила службы: нет в файле правил этого сервера — дописываются: -Writers
-# меняют (группа <Name>-writers), остальные читают; чужие правила остаются.
-# Версия, которую сервер не примет, возвращается к прежней.
-$rulesBefore = $null
-if (Test-Path $rulesFile -PathType Leaf) { $rulesBefore = [IO.File]::ReadAllText($rulesFile) }
-$r = if ($rulesBefore -and $rulesBefore.Trim()) { $rulesBefore.TrimStart([char] 0xFEFF) | ConvertFrom-Json } else { [pscustomobject]@{} }
-$have = @()
-if ($r.PSObject.Properties["rules"] -and $r.rules) { $have = @($r.rules) }
-$said = (@($old.Keys | ForEach-Object { "$_ $($old[$_] | ConvertTo-Json -Compress)" }) -join ", ")
-if (@($have | Where-Object { $_.PSObject.Properties["service"] -and $_.service -ceq $Name }).Count -gt 0) {
-    if ($old.Count -gt 0) { Say "the limits of the server's earlier settings ($said) are dropped: its rules in $rulesFile are there already" }
-    Say "the rules of $Name in $rulesFile are kept: change them there"
-} else {
-    if ($old.Count -gt 0) { Say "the limits of the server's earlier settings ($said) go to the rules of $Name" }
-    $groups = @()
-    if ($r.PSObject.Properties["groups"] -and $r.groups) { $groups = @($r.groups) }
-    $add = @()
-    $limit = { param($k, $def) if ($old.Contains($k) -and $old[$k]) { $old[$k] } else { $def } }
-    if ($Writers.Count -gt 0) {
-        $gname = "$Name-writers"
-        $same = @($groups | Where-Object { $_.name -ceq $gname })
-        if ($same.Count -gt 0) {
-            $people = @()
-            if ($same[0].PSObject.Properties["people"] -and $same[0].people) { $people = @($same[0].people) }
-            SetProp $same[0] "people" @(@($people) + $Writers | Select-Object -Unique)
+    if ($m) {
+        # Своё скрипт пишет всегда; остальное — как в файле офиса.
+        $ours = @("listen", "tls_cert", "tls_key", "users_file", "service", "policy", "receipts", "key", "log")
+        $replaced = @($ours | Where-Object { $m.PSObject.Properties[$_] })
+        if ($replaced.Count -gt 0) { Say "from ${Settings}, the script sets itself: $($replaced -join ', ')" }
+        foreach ($p in $ours) { $m.PSObject.Properties.Remove($p) }
+        $old = Moved $m
+        if ($Loopback) {
+            SetProp $m "listen" "127.0.0.1:$port"
         } else {
-            $groups += [pscustomobject][ordered]@{ name = $gname; people = @($Writers) }
+            SetProp $m "listen" "0.0.0.0:$port"
+            SetProp $m "tls_cert" (Slash (Join-Path $tlsDir "tls.crt"))
+            SetProp $m "tls_key" (Slash (Join-Path $tlsDir "tls.key"))
         }
-        $wr = [ordered]@{ service = $Name; who = $gname; access = "write"; row_limit = (& $limit "action_row_limit" 100); window_rows = (& $limit "window_rows" 1000)
-            # Прежнее окно по умолчанию — 10 минут.
-            window = (& $limit "window" $(if ($old.Contains("window_rows") -and $old["window_rows"]) { "10m" } else { "1h" })); actions_per_minute = (& $limit "actions_per_minute" 10) }
-        if ($old.Contains("max_rows") -and $old["max_rows"]) { $wr["max_rows"] = $old["max_rows"] }
-        $add += [pscustomobject] $wr
+        SetProp $m "users_file" (Slash $users)
+        SetProp $m "service" $Name
+        SetProp $m "policy" (Slash $rulesFile)
+        SetProp $m "receipts" "receipts/receipts.jsonl"
+        SetProp $m "key" "keys/esmcp.key"
+        SetProp $m "log" "log/esmcp.log"
+        WriteJson $conf $m
+        Say "the server's settings $conf"
+    } else {
+        # Прежние настройки: файл правил и имя службы, если их нет; пределы — в
+        # правила.
+        $c = [IO.File]::ReadAllText($conf) | ConvertFrom-Json
+        $old = Moved $c
+        $changed = $old.Count -gt 0
+        if (-not $c.PSObject.Properties["policy"]) { SetProp $c "policy" (Slash $rulesFile); $changed = $true }
+        if (-not $c.PSObject.Properties["service"]) { SetProp $c "service" $Name; $changed = $true }
+        if ($changed) { WriteJson $conf $c; Say "the server's settings ${conf}: the rules file $rulesFile" }
     }
-    $rd = [ordered]@{ service = $Name; who = "*"; access = "read" }
-    if ($old.Contains("max_rows") -and $old["max_rows"]) { $rd["max_rows"] = $old["max_rows"] }
-    $add += [pscustomobject] $rd
-    $out = [ordered]@{}
-    if ($groups.Count -gt 0 -or $r.PSObject.Properties["groups"]) { $out["groups"] = @($groups) }
-    foreach ($p in $r.PSObject.Properties) { if ($p.Name -ne "groups" -and $p.Name -ne "rules") { $out[$p.Name] = $p.Value } }
-    $out["rules"] = @(@($have) + $add)
-    WriteJson $rulesFile ([pscustomobject] $out)
-    $whoWrites = if ($Writers.Count -gt 0) { "; $($Writers -join ', ') change data (the group $Name-writers)" } else { "" }
-    Say "the rules of $Name in ${rulesFile}: everyone the server lets in reads$whoWrites"
-}
-# Сервер читает настройки и правила, как при запуске (права на файл служба
-# получает ниже, когда она есть).
-$eap = $ErrorActionPreference
-$ErrorActionPreference = "Continue"
-try { $check = & $esmcp -config $conf -check 2>&1 | ForEach-Object { [string] $_ } } finally { $ErrorActionPreference = $eap }
-if ($LASTEXITCODE -ne 0) {
+
+    # Правила службы: нет в файле правил этого сервера — дописываются: -Writers
+    # меняют (группа <Name>-writers), остальные читают; чужие правила остаются.
+    # Версия, которую сервер не примет, возвращается к прежней.
+    AddRules $rulesFile $Name $Writers $old $first
+    # Сервер читает настройки и правила, как при запуске (права на файл служба
+    # получает ниже, когда она есть).
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { $check = & $esmcp -config $conf -check 2>&1 | ForEach-Object { [string] $_ } } finally { $ErrorActionPreference = $eap }
+    if ($LASTEXITCODE -ne 0) {
+        $check | ForEach-Object { Write-Host "   $_" }
+        throw "the server does not take the rules in $rulesFile (above): the file and the server's settings are as they were"
+    }
+} catch {
     if ($null -ne $rulesBefore) { WriteText $rulesFile $rulesBefore } else { Remove-Item -Force -ErrorAction SilentlyContinue $rulesFile }
-    $check | ForEach-Object { Write-Host "   $_" }
-    throw "the server does not take the rules in $rulesFile (above): the file is as it was"
+    if ($null -ne $confBefore) { WriteText $conf $confBefore } else { Remove-Item -Force -ErrorAction SilentlyContinue $conf }
+    StartOthers
+    throw
 }
 
 # Открытый ключ сервера; заодно сервер читает настройки и говорит, что в них
@@ -467,6 +617,7 @@ if ($v) {
                 # как были, и она запускается с ними.
                 WriteText $viewConf $before
                 try { Start-Service -Name "esview" } catch { Write-Warning "esview: $($_.Exception.Message)" }
+                StartOthers
                 throw "the manager's page did not start with the server `"$tab`" in its settings: $viewConf is as it was, and the reason is in $(Join-Path $Data 'esview\log\esview.log'). The service $service is installed and not started"
             }
         }

@@ -288,6 +288,11 @@ code, text = run(install, "--name", "localhost", "--name", "127.0.0.1", "--manag
 check(code == 0, "install-server.sh exits with 0")
 check("localhost: the certificate names it and is good until" in text and "127.0.0.1: the certificate names it" in text,
       "the installer checks the gateway's certificate against each name of the server")
+# Первое имя — адрес шлюза в файлах сотрудников; localhost машины офиса не
+# найдут: предупреждение и -gateway в подсказке (P-835).
+check("WARNING: the employees' files name the gateway by the first --name, localhost, a name of this machine alone" in text and
+      "-setup ivanov.essetup -gateway https://ADDRESS:8443" in text,
+      "the installer warns that localhost, the first name, is no address for the employees' machines")
 check(sorted(os.listdir(ETC + "/tls")) == ["office-ca.crt", "tls.crt", "tls.key"] and mode(CA) == "root:evidencestore 0644",
       "the certificate is made by the installer; its CA's certificate is kept, the CA's key is not")
 check(json.loads(read(SERVER)) == {"names": ["localhost", "127.0.0.1"], "tls": "own", "users_file": USERS,
@@ -429,6 +434,9 @@ for args, want, what in (
         (["--local-model", "http://10.0.0.7:4000"], "plain HTTP only to a loopback address", "a local model over plain HTTP on another machine is refused"),
         (["--local-model", "http://127.0.0.1:4000/v1"], "without a path", "a local model's address with a path is refused"),
         (["--term", "Romashka"], "go with --local-model", "--term without --local-model is refused"),
+        (["--local-model", "http://127.0.0.1:18080", "--term", " ab "], "at least 3 letters",
+         "a word of two letters is refused before anything is touched, as the gateway would refuse it (P-874)"),
+        (["--local-model", "http://127.0.0.1:18080", "--term", "Romashka", "--no-term"], "--term and --no-term together", "--term with --no-term is refused"),
         (["--private-model", "office-model"], "go with --local-model", "--private-model without --local-model is refused"),
         (["--local-model", "http://127.0.0.1:18080", "--private-model", "nope"], "has no model of this name. It lists: gpt-check, office-model.",
          "a private model the local model does not list is refused, with its list, the settings untouched"),
@@ -615,18 +623,16 @@ check(waits(lambda: tools(sidorov) == ["actions", "execute", "query"] and
 code, text = run("runuser", "-u", "esmcp-pg-shop", "--", "/usr/local/bin/esmcp", "-config", mconf, "-check", quiet=True)
 check(code == 1 and "needs row_limit" in text, "esmcp -check says what is wrong in a version")
 write(RULES, good)
-# Шлюз правил ещё не читает (их ему даст установщик чата), а файл без правил
-# шлюза esgate не берёт (P-841): -file — версия с правилом шлюза впереди.
-trial = work + "/rules-trial.json"
-t = json.loads(good)
-t["rules"].insert(0, {"service": "llm", "who": "*", "route": "*"})
-write(trial, json.dumps(t, ensure_ascii=False, indent=2) + "\n")
-code, text = run("/usr/local/bin/esgate", "policy", "show", "-config", GATE, "-file", trial, quiet=True)
-check(code == 0 and "rules of pg-shop (a database server, esmcp):" in text and "rule 3: everyone the server lets in -> read: reads of up to 200 rows" in text and
-      "rules of 1c-trade (a database server, esmcp):" in text and "rule 4: everyone the server lets in -> read" in text,
-      "esgate policy show prints the rules of the database servers")
-code, text = run("/usr/local/bin/esgate", "policy", "can", "-config", GATE, "-file", trial, "-name", "sidorov", quiet=True)
-check(code == 0 and "pg-shop: rule 2, write: 500 rows an action" in text and "1c-trade: refused before the rules" in text,
+# Шлюз правил ещё не читает (их ему даст установщик чата): в файле правил
+# шлюза нет, а esgate policy показывает правила баз и что шлюз с таким файлом
+# не запустится; код 0 — файл не его (P-841).
+code, text = run("/usr/local/bin/esgate", "policy", "show", "-config", GATE, "-file", RULES, quiet=True)
+check(code == 0 and "no rule is for llm: the gateway does not start with this file as its rules (policy)" in text and
+      "rules of pg-shop (a database server, esmcp):" in text and "rule 2: everyone the server lets in -> read: reads of up to 200 rows" in text and
+      "rules of 1c-trade (a database server, esmcp):" in text and "rule 3: everyone the server lets in -> read" in text,
+      "esgate policy show prints the rules of the database servers of a file without the gateway's")
+code, text = run("/usr/local/bin/esgate", "policy", "can", "-config", GATE, "-file", RULES, "-name", "sidorov", quiet=True)
+check(code == 0 and "pg-shop: rule 1, write: 500 rows an action" in text and "1c-trade: refused before the rules" in text,
       "esgate policy can says what sidorov may do in each database")
 
 
@@ -640,13 +646,76 @@ def refusal():
 check(waits(lambda: refusal() is not None) and refusal()["policy"]["rule"] == 2 and len(refusal()["policy"]["version"]) == 64 and
       refusal()["outcome"] == "refused", "the manager's page shows the refusal with the rule and the version of the rules")
 
+# Убрать все правила базы — закрыть её (P-852): версия без них действует со
+# следующего прочтения, а не остаётся прежняя с правом записи; повторный
+# запуск установщика их не возвращает. Потом — как было.
+closed = json.loads(good)
+closed["rules"] = [x for x in closed["rules"] if x["service"] != "pg-shop"]
+write(RULES, json.dumps(closed, ensure_ascii=False, indent=2) + "\n")
+check(waits(lambda: tools(sidorov) == []), "a version without rules of pg-shop closes it: sidorov, who changed, sees no tools")
+code, text = run(mcp, "--name", "pg-shop")
+check(code == 0 and "no rules of pg-shop in " + RULES in text and not [x for x in json.loads(read(RULES))["rules"] if x["service"] == "pg-shop"] and
+      waits(lambda: tools(sidorov) == []), "install-mcp.sh run again does not put back the rules taken out")
+write(RULES, good)
+check(waits(lambda: tools(sidorov) == ["actions", "execute", "query"]), "the rules back, sidorov changes again")
+
+# Шаг правил не прошёл (ключ дважды, P-858) — настройки сервера как были, с
+# прежним пределом, а не без него (P-857). Файл исправлен — предел уходит в
+# правила.
+pg_text = read(mconf)
+old_style = {k: x for k, x in json.loads(pg_text).items() if k not in ("policy", "service")}
+old_style["action_row_limit"] = 700
+write(mconf, json.dumps(old_style, ensure_ascii=False, indent=2) + "\n")
+r = json.loads(good)
+r["rules"] = [x for x in r["rules"] if x["service"] != "pg-shop"]
+twice = json.dumps(r, ensure_ascii=False, indent=2).replace('"access": "read"', '"access": "read", "ACCESS": "write"', 1) + "\n"
+write(RULES, twice)
+code, text = run(mcp, "--name", "pg-shop")
+m = json.loads(read(mconf))
+check(code != 0 and 'the keys "access" and "ACCESS" in one object are one key' in text and read(RULES) == twice and
+      m.get("action_row_limit") == 700 and "policy" not in m, "a rules file with a key twice is refused, and the server's settings stay as they were, with their limit")
+write(RULES, json.dumps(r, ensure_ascii=False, indent=2) + "\n")
+code, text = run(mcp, "--name", "pg-shop", "--writers", "sidorov")
+w = [x for x in json.loads(read(RULES))["rules"] if x["service"] == "pg-shop"]
+check(code == 0 and w[0]["row_limit"] == 700 and w[0]["window_rows"] == 1000 and "action_row_limit" not in json.loads(read(mconf)) and
+      active("esmcp-pg-shop"), "with the file fixed, a run again puts the limit in the rule of those who change")
+write(RULES, good)
+write(mconf, pg_text)
+
+# Программа сменилась, а у другого сервера настройки прежнего вида, без
+# файла правил (P-856): установщик одного сервера переводит в правила и их,
+# и тот запускается с новой программой, а не падает.
+onec_conf = ETC + "/esmcp/1c-trade/mcp.json"
+onec_text = read(onec_conf)
+old_style = {k: x for k, x in json.loads(onec_text).items() if k not in ("policy", "service")}
+old_style["action_row_limit"] = 50
+write(onec_conf, json.dumps(old_style, ensure_ascii=False, indent=2) + "\n")
+r = json.loads(good)
+r["rules"] = [x for x in r["rules"] if x["service"] != "1c-trade"]
+write(RULES, json.dumps(r, ensure_ascii=False, indent=2) + "\n")
+other = work + "/esmcp-other"
+shutil.copy(dist + "/esmcp", other)
+with open(other, "ab") as f:
+    f.write(b"\0")  # другая программа на месте установленной: установщик поставит свою
+os.replace(other, "/usr/local/bin/esmcp")
+code, text = run(mcp, "--name", "pg-shop")
+m = json.loads(read(onec_conf))
+check(code == 0 and "the program to /usr/local/bin" in text and "esmcp-1c-trade: its settings name the rules file " + RULES in text and
+      m.get("policy") == RULES and m.get("service") == "1c-trade" and "action_row_limit" not in m and
+      {"service": "1c-trade", "who": "*", "access": "read"} in json.loads(read(RULES))["rules"] and
+      waits(lambda: active("esmcp-1c-trade") and active("esmcp-pg-shop")),
+      "a new program: the other server's earlier settings move to the rules, and both servers run")
+write(RULES, good)
+write(onec_conf, onec_text)
+
 # 5d. --force с локальной моделью: настройки заново, три обычных маршрута с
 # адресом локальной модели; серверы действий на странице остаются.
 code, text = run(install, "--force", "--local-model", "http://localhost:18080/")
 routes = [line.strip() for line in text.splitlines() if line.strip().startswith("route ")]
 want = [d + ", private requests -> http://localhost:18080" + ("" if d.startswith("route /anthropic ") else "/v1") for d in defaults]
 check(code == 0 and routes == want, "--local-model on new settings: the three routes of the gateway, each with the local model")
-check("private" not in json.loads(read(GATE)), "without a key and words there is no private section")
+check(json.loads(read(GATE)).get("private") == {"terms": [term]},
+      "--force keeps the words this script was given (server-terms.json); without --local-model-key there is no key")
 code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "office-model")
 routes = [line.strip() for line in text.splitlines() if line.strip().startswith("route ")]
 check(code == 0 and routes == [w + " as office-model" for w in want] and
@@ -779,6 +848,19 @@ else:
     code, text = chat_ask(sidorova, "cloud-check", "третий вопрос в облако")
     check(code == 403 and "третий вопрос" not in SEEN[-1]["body"], "a question over the day's limit is refused")
 
+    # Правила шлюза, правленые руками, остаются и на втором повторном
+    # запуске (P-853): отпечаток своих правил скрипт пишет, только когда
+    # пишет их сам. Потом — как было, и правила снова его.
+    own_rules = read(RULES)
+    r = json.loads(own_rules)
+    r["rules"][0]["limit"] = "1/day"
+    write(RULES, json.dumps(r, ensure_ascii=False, indent=2) + "\n")
+    for n in (1, 2):
+        code, text = run(chat)
+        check(code == 0 and "changed by hand and are kept" in text and json.loads(read(RULES))["rules"][0]["limit"] == "1/day",
+              "a hand edit of the gateway's rules stays after run %d of the chat's installer" % n)
+    write(RULES, own_rules)
+
     # Какие модели своей чат показывает и с какой начинается новый разговор
     # (P-825, P-826): без --model — весь список своей модели, служебные тоже.
     env_text = read(ETC + "/chat/open-webui.env")
@@ -833,6 +915,85 @@ else:
           by_path["/chatgpt"]["private"] == "http://localhost:18080/v1",
           "and names its own model on the agents' routes, whatever the chat's routes name")
     check("The chat:         " + CHAT in text, "and its last lines name the chat's address")
+
+    # Слова компании — общие для обоих установщиков (P-865): ни один не
+    # стирает слов другого, убираются только свои прежние; запрос агента со
+    # словом сервера после установщика чата идёт к локальной модели.
+    def terms():
+        return json.loads(read(GATE)).get("private", {}).get("terms")
+
+    code, text = run(chat, "--term", "Проект Север")
+    check(code == 0 and terms() == [term, "Проект Север"] and
+          "the private check looks for the words %s, Проект Север (this script's: Проект Север; install-server.sh's: %s)" % (term, term) in text,
+          "the chat's word is added to the server's, not put in its place, and the line says whose each word is")
+    # Маршруты агентов после --force (5d) — облака настоящие и отсюда
+    # недоступны: ответ 200 только от локальной модели (18080), под её именем.
+    code, _ = ask("договор с " + term + " после чата", extra={"x-claude-code-session-id": "words-session"})
+    check(code == 200 and SEEN[-1]["port"] == 18080 and json.loads(SEEN[-1]["body"])["model"] == "gpt-check" and term in SEEN[-1]["body"],
+          "an agent's request with the server's word still goes to the local model")
+    code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check", "--term", "Romashka LLP")
+    check(code == 0 and terms() == ["Проект Север", "Romashka LLP"] and mode(ETC + "/server-terms.json") == "root:root 0600",
+          "the server's new word takes the place of its own old one, the chat's word stays; the server's words are root's alone")
+    code, text = run(chat)
+    check(code == 0 and terms() == ["Проект Север", "Romashka LLP"], "a run of the chat's installer without words keeps the server's")
+    code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check", "--no-term")
+    check(code == 0 and terms() == ["Проект Север"] and json.loads(read(ETC + "/server-terms.json")) == {"terms": []},
+          "install-server.sh --no-term takes off its own words, the chat's stay")
+
+    # Установка прежними скриптами: server-terms.json не было, а слово сервера
+    # есть и в списке чата. Чат его не снимает и говорит почему; первый запуск
+    # сервера берёт слова проверки себе, --term даёт его список.
+    os.remove(ETC + "/server-terms.json")
+    g = json.loads(read(GATE))
+    g["private"]["terms"] = ["Проект Север", "Romashka LLP"]
+    write(GATE, json.dumps(g, ensure_ascii=False, indent=2) + "\n")
+    c = json.loads(read(ETC + "/chat/chat.json"))
+    c["terms"] = ["Проект Север", "Romashka LLP"]
+    write(ETC + "/chat/chat.json", json.dumps(c, ensure_ascii=False, indent=2) + "\n")
+    code, text = run(chat, "--term", "Проект Север")
+    check(code == 0 and terms() == ["Проект Север", "Romashka LLP"] and "install-server.sh has not recorded its own words on this machine yet" in text,
+          "an installation older than server-terms.json: the chat takes off no word that may be the server's, and says so")
+    code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check")
+    check(code == 0 and json.loads(read(ETC + "/server-terms.json")) == {"terms": ["Проект Север", "Romashka LLP"]} and
+          mode(ETC + "/server-terms.json") == "root:root 0600" and "are kept as this script's words" in text,
+          "the server's next run keeps the words of the check as its own, and says so")
+    code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check", "--term", "Romashka LLP")
+    check(code == 0 and terms() == ["Проект Север", "Romashka LLP"] and json.loads(read(ETC + "/server-terms.json")) == {"terms": ["Romashka LLP"]},
+          "its run with --term gives its list, and the chat's word stays")
+
+    # Адреса службы чата — те, с которых чат приходит к шлюзу (P-868): запись
+    # с прежними (адрес шлюза сменился) повторный запуск исправляет, токен
+    # службы тот же, и чат снова ходит через шлюз.
+    u = json.loads(read(USERS))
+    svc = next(x for x in u["users"] if x["name"] == "webui")
+    token_sum = svc["token_sha256"]
+    svc["from"] = ["10.9.9.9"]
+    write(USERS, json.dumps(u, ensure_ascii=False, indent=2) + "\n")
+    code, text = run(chat)
+    svc = next(x for x in json.loads(read(USERS))["users"] if x["name"] == "webui")
+    check(code == 0 and svc["from"] == ["127.0.0.1", "::1"] and svc["token_sha256"] == token_sum and mode(USERS) == "root:evidencestore 0640" and
+          "comes from 127.0.0.1,::1 now, in place of 10.9.9.9" in text, "a run again puts the chat's service back to the addresses it comes from, with its token")
+    # Список, расширенный руками и пускающий адреса чата, остаётся.
+    u = json.loads(read(USERS))
+    next(x for x in u["users"] if x["name"] == "webui")["from"] = ["127.0.0.0/8", "::1", "10.0.0.5"]
+    write(USERS, json.dumps(u, ensure_ascii=False, indent=2) + "\n")
+    code, text = run(chat)
+    svc = next(x for x in json.loads(read(USERS))["users"] if x["name"] == "webui")
+    check(code == 0 and svc["from"] == ["127.0.0.0/8", "::1", "10.0.0.5"] and "comes from" not in text,
+          "addresses added by hand that let the chat in stay")
+
+    # Прокси в окружении (P-876): помощники установщиков идут к адресам этой
+    # машины мимо него — прокси на неработающем порту им не мешает, и ключ
+    # локальной модели ему не уходит.
+    proxies = ["env", "-u", "no_proxy", "-u", "NO_PROXY", "http_proxy=http://127.0.0.1:9", "https_proxy=http://127.0.0.1:9",
+               "HTTP_PROXY=http://127.0.0.1:9", "HTTPS_PROXY=http://127.0.0.1:9"]
+    code, text = run(*proxies, install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check")
+    check(code == 0 and "does not give its list" not in text,
+          "install-server.sh reaches the local model on this machine past a proxy of the environment")
+    code, text = run(*proxies, chat)
+    check(code == 0 and "does not answer" not in text, "install-chat.sh reaches the chat on this machine past a proxy of the environment")
+    admin = signin("admin@office.example", password)
+    check(chat_ask(admin, "office-model", "вопрос после смены адреса")[0] == 200, "and the chat asks through the gateway again")
     code, text = run(chat, "--remove")
     _, names = run("docker", "ps", "-a", "--format", "{{.Names}}", quiet=True)
     check(code == 0 and not active("eschat") and not os.path.exists(UNITS + "/eschat.service") and "evidencestore-chat" not in names and

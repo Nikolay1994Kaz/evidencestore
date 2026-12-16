@@ -431,6 +431,17 @@ func TestGrantFor(t *testing.T) {
 	if g := grantFor(rules, people, agents, "kim")(); g.Rule != 0 || g.Write || g.Version == "" {
 		t.Errorf("kim after the change: %+v", g)
 	}
+	// Правил pg-shop не осталось вовсе — сервер закрыт для всех (P-852), а
+	// не работает по прежней версии с правом записи.
+	if err := os.WriteFile(rulesPath, []byte(`{"rules": [{"service": "llm", "who": "*", "route": "/local"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(policy.Every)
+	for _, name := range []string{"petrova", "ci-bot", "kim"} {
+		if g := grantFor(rules, people, agents, name)(); g.Rule != 0 || g.Write {
+			t.Errorf("%s with no rules of pg-shop: %+v", name, g)
+		}
+	}
 }
 
 // esmcp -check: правила этого сервера строками и код 0; файл с ошибкой — 1
@@ -454,6 +465,17 @@ func TestCheckRules(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in:\n%s", want, out.String())
 		}
+	}
+	// Файл без правил этого сервера годен (P-852): сервер отказывает на
+	// каждый вызов, и -check так и говорит.
+	none := filepath.Join(t.TempDir(), "none.json")
+	if err := os.WriteFile(none, []byte(`{"rules": [{"service": "llm", "who": "*", "route": "/local"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := checkRules(c, none, &out, &errb); code != 0 || errb.Len() != 0 ||
+		!strings.Contains(out.String(), "no rule is for pg-shop: the server refuses every call until one is added") {
+		t.Errorf("a file without rules of pg-shop: code %d\n%s%s", code, out.String(), errb.String())
 	}
 	bad := filepath.Join(t.TempDir(), "new.json")
 	if err := os.WriteFile(bad, []byte(strings.Replace(rulesForTest, `"row_limit": 5, `, "", 1)), 0o600); err != nil {

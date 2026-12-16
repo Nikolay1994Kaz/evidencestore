@@ -1,0 +1,40 @@
+# LiteLLM in front of Ollama: the local model behind the gateway's routes
+# ("private" of a route, install-server.sh --local-model http://127.0.0.1:4000;
+# docs/llm-gateway.md, "Private requests to a local model"). LiteLLM speaks
+# all three formats the agents and the chat use: Anthropic Messages (Claude
+# Code), Responses (Codex) and Chat Completions (Open WebUI).
+#
+#   ollama create qwen3-4b-agent -f ollama.agent.Modelfile   (configs/ollama.agent.Modelfile.example)
+#   LITELLM_MASTER_KEY=sk-… litellm --config litellm.yaml --port 4000
+#
+# The key goes into the file of install-server.sh --local-model-key (the
+# gateway's "private": {"key": …}).
+#
+# Checked on the stands: the parameters dropped below and the limits of the
+# Modelfile (docs/dev/FINDINGS.md, P-435, P-443, P-839). This file as a whole
+# was not run.
+
+model_list:
+  # Every name the agents send (claude-…, gpt-…) goes to the local model, so
+  # the gateway forwards the body unchanged.
+  - model_name: "*"
+    litellm_params:
+      model: ollama_chat/qwen3-4b-agent
+      api_base: http://127.0.0.1:11434
+      # What the agents ask and the local model does not take: Claude Code's
+      # "thinking" gets 400 "does not support thinking" from it; the answer's
+      # limit the agents ask (32,000 tokens for Claude Code) let a turn run
+      # for 27 minutes. The limit of an answer is the model's: num_predict
+      # of the Modelfile.
+      additional_drop_params: ["thinking", "reasoning_effort", "reasoning", "max_tokens", "max_completion_tokens", "max_output_tokens"]
+  # The same model by its own name. LiteLLM lists only the names written
+  # here (not "*"): install-server.sh --private-model and install-chat.sh
+  # check theirs against this list.
+  - model_name: qwen3-4b-agent
+    litellm_params:
+      model: ollama_chat/qwen3-4b-agent
+      api_base: http://127.0.0.1:11434
+      additional_drop_params: ["thinking", "reasoning_effort", "reasoning", "max_tokens", "max_completion_tokens", "max_output_tokens"]
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

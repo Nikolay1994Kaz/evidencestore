@@ -1,0 +1,106 @@
+{
+ "packages": [
+  "./internal/policy/",
+  "./cmd/esgate/"
+ ],
+ "run": "^Test(PolicyWithoutGatewayRules|NoRulesError|PolicyShow|PolicyCan|PolicyOtherServices|Parse)",
+ "note": "Файл правил без правил шлюза (P-841): разбор отдаёт NoRulesError с другими службами файла и его версией; esgate policy show и can показывают правила баз и строку о том, что шлюз с таким файлом не запустится; ошибка и код 1 — только когда файл назван в настройках шлюза (policy), это тот же файл и по другому пути. Не покрыто: проверка прав на файл под Windows (winacl) в этой ветке — под Linux она ничего не делает.",
+ "mutations": [
+  {
+   "name": "F1 нет правил службы — прежняя ошибка без служб файла",
+   "file": "internal/policy/policy.go",
+   "old": "\t\terrs = append(errs, &NoRulesError{Service: service, Version: r.Version(), Others: r.names})",
+   "new": "\t\terrs = append(errs, errors.New(\"no rules for the service \"+service+\": nobody could use it\"))"
+  },
+  {
+   "name": "F2 ошибка без других служб файла",
+   "file": "internal/policy/policy.go",
+   "old": "Version: r.Version(), Others: r.names})",
+   "new": "Version: r.Version()})"
+  },
+  {
+   "name": "F3 ошибка без версии файла",
+   "file": "internal/policy/policy.go",
+   "old": "&NoRulesError{Service: service, Version: r.Version(),",
+   "new": "&NoRulesError{Service: service, Version: \"\","
+  },
+  {
+   "name": "F4 NoRulesError и при другой ошибке файла",
+   "file": "internal/policy/policy.go",
+   "old": "\tif len(errs) == 0 && len(r.own) == 0 && kind == LLM {\n\t\terrs = append(errs, &NoRulesError",
+   "new": "\tif len(r.own) == 0 && kind == LLM {\n\t\terrs = append(errs, &NoRulesError"
+  },
+  {
+   "name": "F5 файл без правил шлюза — ошибка, как раньше",
+   "file": "cmd/esgate/policy.go",
+   "old": "\tcase errors.As(err, &none):\n",
+   "new": "\tcase false:\n"
+  },
+  {
+   "name": "F6 файл шлюза не узнаётся",
+   "file": "cmd/esgate/policy.go",
+   "old": "own: sameFile(rulesFile, cfg.Policy)}",
+   "new": "own: false}"
+  },
+  {
+   "name": "F7 любой файл — файл шлюза",
+   "file": "cmd/esgate/policy.go",
+   "old": "own: sameFile(rulesFile, cfg.Policy)}",
+   "new": "own: true}"
+  },
+  {
+   "name": "F8 один файл — по одному существованию",
+   "file": "cmd/esgate/policy.go",
+   "old": "\treturn err == nil && os.SameFile(fa, fb)",
+   "new": "\treturn err == nil && fa != nil && fb != nil"
+  },
+  {
+   "name": "F9 один файл — по строке пути",
+   "file": "cmd/esgate/policy.go",
+   "old": "\treturn err == nil && os.SameFile(fa, fb)",
+   "new": "\treturn err == nil && fa != nil && fb != nil && a == b"
+  },
+  {
+   "name": "F10 show: файл шлюза без правил — код 0",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\t\tfmt.Fprintf(stderr, \"error: %s, the gateway's rules file, has no rules for %s\\n\", path, gate.service)\n\t\t\tcode = 1",
+   "new": "\t\t\tfmt.Fprintf(stderr, \"error: %s, the gateway's rules file, has no rules for %s\\n\", path, gate.service)"
+  },
+  {
+   "name": "F11 show: файл без правил вовсе — код 0",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\tif len(others) == 0 {\n\t\t\tfmt.Fprintf(stderr, \"error: %s has no rules of any service\\n\", path)",
+   "new": "\t\tif false {\n\t\t\tfmt.Fprintf(stderr, \"error: %s has no rules of any service\\n\", path)"
+  },
+  {
+   "name": "F12 слова о файле шлюза и о чужом перепутаны",
+   "file": "cmd/esgate/policy.go",
+   "old": "func (g gateRules) noGateText() string {\n\tif g.own {",
+   "new": "func (g gateRules) noGateText() string {\n\tif !g.own {"
+  },
+  {
+   "name": "F13 show: групп файла нет",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\t\tif o.err == nil { // группы — общие на файл: их знает любая служба",
+   "new": "\t\t\tif false { // группы — общие на файл: их знает любая служба"
+  },
+  {
+   "name": "F14 can: строки о шлюзе без правил нет",
+   "file": "cmd/esgate/policy.go",
+   "old": "\tcase rs == nil:\n\t\tfmt.Fprintf(stdout, \"  %s: %s\\n\", service, gate.noGateText())",
+   "new": "\tcase false:\n\t\tfmt.Fprintf(stdout, \"  %s: %s\\n\", service, gate.noGateText())"
+  },
+  {
+   "name": "F15 can: файл шлюза без правил — код 0",
+   "file": "cmd/esgate/policy.go",
+   "old": "\tif rs == nil && gate.own {\n\t\tfmt.Fprintf(stderr, \"error: the gateway's rules file has no rules for %s\\n\", service)\n\t\treturn 1",
+   "new": "\tif rs == nil && gate.own {\n\t\tfmt.Fprintf(stderr, \"error: the gateway's rules file has no rules for %s\\n\", service)"
+  },
+  {
+   "name": "F16 can: маршруты и без правил шлюза",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\tif !entry.Allowed || rs == nil {\n\t\t\tbreak",
+   "new": "\t\tif !entry.Allowed {\n\t\t\tbreak"
+  }
+ ]
+}

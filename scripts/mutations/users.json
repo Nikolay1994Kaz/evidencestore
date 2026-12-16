@@ -31,20 +31,20 @@
   {
    "name": "U4 та же ошибка перечитывания — в журнал каждый раз",
    "file": "internal/users/users.go",
-   "old": "\t\tl.lastErr = err.Error()\n\tcase s.sum != old.sum:",
-   "new": "\tcase s.sum != old.sum:"
+   "old": "\t\tl.lastErr = err.Error()\n\tcase s.sum != old.sum || old.narrowed:",
+   "new": "\tcase s.sum != old.sum || old.narrowed:"
   },
   {
    "name": "U5 изменённый файл не берётся",
    "file": "internal/users/users.go",
-   "old": "\tcase s.sum != old.sum:\n\t\tl.lastErr = \"\"",
+   "old": "\tcase s.sum != old.sum || old.narrowed:\n\t\tl.lastErr = \"\"",
    "new": "\tcase false:\n\t\tl.lastErr = \"\""
   },
   {
    "name": "U6 новый список не идёт в работу",
    "file": "internal/users/users.go",
-   "old": "\t\tl.cur.Store(s)\n\t\tin, out := changes(old, s)",
-   "new": "\t\tin, out := changes(old, s)"
+   "old": "\t\tl.cur.Store(s)\n\t\tl.good = s\n\t\tin, out := changes(old, s)",
+   "new": "\t\tl.good = s\n\t\tin, out := changes(old, s)"
   },
   {
    "name": "U7 в журнале пришедшие и ушедшие перепутаны",

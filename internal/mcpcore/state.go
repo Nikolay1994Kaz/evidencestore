@@ -11,6 +11,7 @@ package mcpcore
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -22,6 +23,12 @@ import (
 // state — состояние шлюза у ядра MCP (gateway.Head.State): у цепочки шлюза
 // одно на всех его агентов.
 type state struct {
+	// System — чей адаптер складывает состояние (Info.Name): цепочка — одной
+	// системы. Сервер другой системы на той же цепочке складывал бы чужие
+	// квитанции своим адаптером — у оборванных действий не было бы ключа
+	// выяснения, а окна пределов сбивались бы (P-675); он получает отказ.
+	// Пусто — голова прежней версии: её берёт первый, кто запишет.
+	System string `json:"system,omitempty"`
 	// Open — действия без исхода (намерение есть, исхода нет), по порядку
 	// цепочки: оборвались — или идут у другого сеанса.
 	Open []Cut `json:"open,omitempty"`
@@ -119,11 +126,15 @@ func (c *Core) fold(raw json.RawMessage, r gateway.Receipt) (json.RawMessage, er
 			return nil, fmt.Errorf("the state of the gateway: %w", err)
 		}
 	}
+	info, st := c.adapter.Info(), c.adapter.Settings()
+	if err := c.ownChain(s); err != nil {
+		return nil, err
+	}
+	s.System = info.Name
 	var a gateway.Action
 	if json.Unmarshal(r.Body, &a) != nil || a.ActionID != r.Action || a.Agent == "" {
 		return raw, nil
 	}
-	info, st := c.adapter.Info(), c.adapter.Settings()
 	action := slices.Contains(info.ActionTools, a.Tool)
 	at := actionTime(a.Time, r.Time)
 	switch r.Step {
@@ -281,7 +292,39 @@ func (c *Core) load() (state, error) {
 			return state{}, fmt.Errorf("the state of the gateway: %w", err)
 		}
 	}
+	if err := c.ownChain(s); err != nil {
+		return state{}, err
+	}
 	return s, nil
+}
+
+// ErrForeignChain — состояние цепочки квитанций складывает сервер другой
+// системы (P-675).
+var ErrForeignChain = errors.New("the receipts file is kept by a server of another system")
+
+// ownChain — состояние цепочки складывает адаптер этой же системы (или ещё
+// ничей: голова прежней версии). Иначе — отказ со словами, что делать: два
+// сервера разных систем на одном файле квитанций (P-675).
+func (c *Core) ownChain(s state) error {
+	if name := c.adapter.Info().Name; s.System != "" && s.System != name {
+		return fmt.Errorf("%w (%s), and this one is %s: give each server a receipts file of its own (%s)",
+			ErrForeignChain, s.System, name, c.adapter.Settings().Receipts.Path)
+	}
+	return nil
+}
+
+// CheckChain — цепочка квитанций этого сервера ему годится: её состояние
+// не ведёт сервер другой системы (P-675). esmcp зовёт при запуске: отказ —
+// до первого вызова агента, а не на его действии. Прочие ошибки состояния —
+// не здесь: они, как и прежде, — на первом действии.
+func (c *Core) CheckChain() error {
+	if c.adapter.Settings().Receipts.Path == "" {
+		return nil
+	}
+	if _, err := c.load(); errors.Is(err, ErrForeignChain) {
+		return err
+	}
+	return nil
 }
 
 func (c *Core) rebuiltWarn() {

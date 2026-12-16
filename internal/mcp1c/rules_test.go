@@ -2,6 +2,8 @@ package mcp1c
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -99,5 +101,60 @@ func TestRulesInTheAdapter(t *testing.T) {
 	rs = e.receipts(t)
 	if last := rs[len(rs)-1].body; last.Outcome != "committed" || last.Policy == nil || last.Policy.Rule != 2 || last.Policy.Version != g.Version {
 		t.Fatalf("the receipt of the action: %s", rs[len(rs)-1].Body)
+	}
+}
+
+// ⭐ Отказ по правилам пишет в квитанцию только то, что инструмент читает
+// (P-854): у execute — операции, не поле text; длинный текст запроса у
+// отказа в query — его SHA-256. Иначе агент, которому отказано, писал бы
+// сколько угодно своего текста в квитанции (отказы по правилам не идут в
+// счёт частоты), а страница показывала бы отказ в изменении безобидным
+// запросом.
+func TestRefusalTakesOnlyWhatTheToolReads(t *testing.T) {
+	g := mcpcore.Grant{Version: strings.Repeat("ab", 32), Rule: 4, Limits: mcpcore.Limits{MaxRows: 2}}
+	e := newEnv(t, Config{Rules: func() mcpcore.Grant { return g }})
+	args := `{"ops":[{"op":"delete","type":"Справочник.Товары","ref":"00000000-0000-0000-0000-000000000001"}],"reason":"cleanup","text":"ВЫБРАТЬ 1 -- just reading"}`
+	if text, isErr, _ := e.call(t, context.Background(), "execute", args); !isErr || !strings.Contains(text, "only read here") {
+		t.Fatalf("not refused: %s", text)
+	}
+	rs := e.receipts(t)
+	if b := rs[len(rs)-1].body; b.Query != "" || !strings.Contains(string(b.Ops), `"delete"`) || b.Reason != "cleanup" {
+		t.Errorf("the refusal of execute: %s", rs[len(rs)-1].Body)
+	}
+	// Отказ в execute с огромным text — квитанция маленькая.
+	big := strings.Repeat("x", 900<<10)
+	if _, isErr, _ := e.call(t, context.Background(), "execute", `{"ops":[{"op":"delete","type":"Справочник.Товары","ref":"00000000-0000-0000-0000-000000000002"}],"reason":"r","text":"`+big+`"}`); !isErr {
+		t.Fatal("not refused")
+	}
+	rs = e.receipts(t)
+	if n := len(rs[len(rs)-1].Body); n > 8<<10 {
+		t.Errorf("a refusal of execute wrote %d bytes of the agent's text", n)
+	}
+	// Без правила — отказ и в query: длинный текст — его хэш.
+	g = mcpcore.Grant{Version: strings.Repeat("ab", 32)}
+	long := "ВЫБРАТЬ " + strings.Repeat("Наименование, ", 1000) + "Код ИЗ Справочник.Товары"
+	if text, isErr, _ := e.call(t, context.Background(), "query", `{"text":"`+long+`"}`); !isErr || !strings.Contains(text, "no rule") {
+		t.Fatalf("query without a rule: %s", text)
+	}
+	rs = e.receipts(t)
+	var b struct {
+		Query       string `json:"query"`
+		QuerySHA256 string `json:"query_sha256"`
+		Cause       string `json:"cause"`
+	}
+	json.Unmarshal(rs[len(rs)-1].Body, &b)
+	sum := sha256.Sum256([]byte(long))
+	if b.Query != "" || b.QuerySHA256 != hex.EncodeToString(sum[:]) || b.Cause != mcpcore.CauseNoRule {
+		t.Errorf("the refusal of a long query: %+v", b)
+	}
+	// Короткий запрос — как есть.
+	if _, isErr, _ := e.call(t, context.Background(), "query", `{"text":"ВЫБРАТЬ 1"}`); !isErr {
+		t.Fatal("not refused")
+	}
+	rs = e.receipts(t)
+	b.Query, b.QuerySHA256 = "", ""
+	json.Unmarshal(rs[len(rs)-1].Body, &b)
+	if b.Query != "ВЫБРАТЬ 1" || b.QuerySHA256 != "" {
+		t.Errorf("the refusal of a short query: %+v", b)
 	}
 }

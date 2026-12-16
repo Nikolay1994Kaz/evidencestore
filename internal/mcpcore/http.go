@@ -190,7 +190,7 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed: send each JSON-RPC message as a POST", http.StatusMethodNotAllowed)
 		return
 	}
-	agent, ok := h.agentOf(r.Header.Get("Authorization"))
+	agent, ok := h.agentOf(r.Header.Get("Authorization"), r.RemoteAddr)
 	if !ok {
 		h.log.Warn("a request without a valid token was refused", "peer", r.RemoteAddr)
 		w.Header().Set("WWW-Authenticate", `Bearer realm="esmcp"`)
@@ -289,8 +289,10 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // agentOf — агент по заголовку Authorization: Bearer <токен>: из Agents, а
 // нет там — человек из списка сотрудников, кого этот сервер пускает. Сверяются
 // все записи, без раннего выхода: время ответа не говорит, близок ли токен к
-// чьему-то.
-func (h *HTTP) agentOf(header string) (string, bool) {
+// чьему-то. Доверенная служба списка (vouches, Open WebUI) — только с адресов
+// её from (remote — RemoteAddr): её токен с другой машины — копия, а не служба
+// (P-866).
+func (h *HTTP) agentOf(header, remote string) (string, bool) {
 	// Заголовок без пробелов по краям, и пробел в нём есть: после него —
 	// хотя бы один знак, токен не пустой.
 	scheme, token, ok := strings.Cut(strings.TrimSpace(header), " ")
@@ -308,6 +310,8 @@ func (h *HTTP) agentOf(header string) (string, bool) {
 	if found == 0 && h.cfg.Users != nil {
 		p, ok := h.cfg.Users.Person(token)
 		switch {
+		case ok && p.Allowed && !p.Admits(remote):
+			h.log.Warn("the token of a service that vouches for people came from an address not on its from list: whoever holds it is not the service", "service", p.Name, "peer", remote)
 		case ok && p.Allowed:
 			return p.Name, true
 		case ok && p.Expired:

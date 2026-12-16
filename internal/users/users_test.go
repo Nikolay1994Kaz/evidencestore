@@ -220,11 +220,92 @@ func TestCheckGuardsLoadAndReload(t *testing.T) {
 	}
 	write(t, path, list(entry("kim", "tok-k"), entry("bot", "tok-b", "llm")))
 	clk.add(Every)
-	if _, allowed := l.Who("tok-k"); !allowed {
+	if _, allowed := l.Who("tok-b"); allowed {
 		t.Error("a list that failed the check went to work")
+	}
+	// Доступ, который правка сняла, снят и так (P-659).
+	if _, allowed := l.Who("tok-k"); allowed {
+		t.Error("access the refused edit took off still lets in")
 	}
 	if _, err := Load(path, Options{Service: "llm", Check: check}); !errors.Is(err, bot) {
 		t.Errorf("Load with a failing check: %v", err)
+	}
+}
+
+// ⭐ Правка, которую служба отвергает своей проверкой (у esmcp — человек с
+// именем агента), не держит отозванных (P-659): кого она убрала или чью
+// строку поменяла (токен, отдел), служба перестаёт пускать сразу, срок токена
+// — более ранний; кого добавила — пускает после исправления; прочих — как
+// пускала. Исправленный список идёт в работу целиком, и тот же, что был до
+// правки, — тоже.
+func TestARefusedEditStillRevokes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	dept := func(e, d string) string { return strings.TrimSuffix(e, "}") + `, "department": "` + d + `"}` }
+	good := list(entry("kim", "tok-k", "llm"), entry("lee", "tok-l", "llm"), dept(entry("max", "tok-m", "llm"), "sales"), entry("ann", "tok-a", "llm"))
+	write(t, path, good)
+	clk := &clock{t: time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)}
+	check := func(people []Entry) error {
+		for _, p := range people {
+			if p.Name == "bot" {
+				return errors.New("bot is also an agent in agents")
+			}
+		}
+		return nil
+	}
+	var log logBuf
+	l, err := Load(path, Options{Service: "llm", Now: clk.now, Check: check, Log: slog.New(slog.NewTextHandler(&log, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	soon := clk.now().Add(time.Hour).Format(time.RFC3339)
+	// kim отозвана, у lee новый токен, max — в другом отделе, у ann — срок,
+	// и тут же — человек с именем агента.
+	write(t, path, list(entry("lee", "tok-l2", "llm"), dept(entry("max", "tok-m", "llm"), "support"),
+		strings.TrimSuffix(entry("ann", "tok-a", "llm"), "}")+`, "expires": "`+soon+`"}`, entry("bot", "tok-b", "llm"), entry("neo", "tok-n", "llm")))
+	clk.add(Every)
+	for _, c := range []struct {
+		token string
+		want  bool
+	}{{"tok-k", false}, {"tok-l", false}, {"tok-l2", false}, {"tok-m", false}, {"tok-a", true}, {"tok-b", false}, {"tok-n", false}} {
+		if _, allowed := l.Who(c.token); allowed != c.want {
+			t.Errorf("%s: let in %v, want %v", c.token, allowed, c.want)
+		}
+	}
+	if !strings.Contains(log.String(), "fails this service's check") || !strings.Contains(log.String(), "not_let_in") || !strings.Contains(log.String(), "kim") {
+		t.Fatalf("the log:\n%s", log.String())
+	}
+	clk.add(2 * time.Hour)
+	if _, allowed := l.Who("tok-a"); allowed {
+		t.Error("the earlier term of the refused edit does not hold")
+	}
+	// Ещё одна отвергнутая правка возвращает kim как была: она снова входит —
+	// сужается последний проверенный список, а не уже суженный.
+	write(t, path, list(entry("kim", "tok-k", "llm"), entry("bot", "tok-b", "llm")))
+	clk.add(Every)
+	if _, allowed := l.Who("tok-k"); !allowed {
+		t.Error("a line the next refused edit leaves as it was does not let in")
+	}
+	// Исправлено: агента в списке нет — список целиком в работе.
+	corrected := list(entry("lee", "tok-l2", "llm"), dept(entry("max", "tok-m", "llm"), "support"), entry("neo", "tok-n", "llm"))
+	write(t, path, corrected)
+	clk.add(Every)
+	if _, allowed := l.Who("tok-n"); !allowed {
+		t.Error("the corrected list is not taken")
+	}
+	if e, ok := l.Person("tok-m"); !ok || !e.Allowed || e.Department != "support" {
+		t.Errorf("max after the correction: %v %+v", ok, e)
+	}
+	// Снова отвергнутая правка (neo убран), потом тот же исправленный файл
+	// байт в байт — он снова в работе целиком.
+	write(t, path, list(entry("lee", "tok-l2", "llm"), entry("bot", "tok-b", "llm")))
+	clk.add(Every)
+	if _, allowed := l.Who("tok-n"); allowed {
+		t.Error("whom the refused edit took off still gets in")
+	}
+	write(t, path, corrected)
+	clk.add(Every)
+	if _, allowed := l.Who("tok-n"); !allowed {
+		t.Error("the list from before the refused edit, back byte for byte, is not taken")
 	}
 }
 
@@ -831,5 +912,25 @@ func TestFromOnTheList(t *testing.T) {
 		if p, err := ParseFrom(in); err != nil || p.String() != want {
 			t.Errorf("ParseFrom(%q) = %v %v; want %s", in, p, err, want)
 		}
+	}
+}
+
+// ⭐ Admits: человек — с любого адреса; доверенная служба — только с адресов
+// своего from, IPv4 в записи IPv6 — как IPv4; адрес, который не разобрать, —
+// отказ (P-866).
+func TestAdmits(t *testing.T) {
+	person := Entry{Name: "ivanov"}
+	svc := Entry{Name: "webui", Vouches: "X-OpenWebUI-User-Email", From: []netip.Prefix{netip.MustParsePrefix("10.0.0.5/32"), netip.MustParsePrefix("fd00::/64")}}
+	for remote, want := range map[string]bool{"10.0.0.5:51234": true, "[::ffff:10.0.0.5]:1": true, "10.0.0.5": true, "[fd00::7]:443": true,
+		"10.0.0.6:51234": false, "192.0.2.1:1234": false, "": false, "not an address": false, "[fe80::1%eth0]:1": false} {
+		if got := svc.Admits(remote); got != want {
+			t.Errorf("the service from %q: %v, want %v", remote, got, want)
+		}
+		if !person.Admits(remote) {
+			t.Errorf("a person from %q is refused", remote)
+		}
+	}
+	if (Entry{Name: "webui", Vouches: "X-OpenWebUI-User-Email"}).Admits("127.0.0.1:1") {
+		t.Error("a service without from is let in")
 	}
 }

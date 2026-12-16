@@ -117,6 +117,10 @@ type Receipt struct {
 	Query     string          `json:"query,omitempty"`
 	Ops       json.RawMessage `json:"ops,omitempty"`
 	OpsSHA256 string          `json:"ops_sha256,omitempty"`
+	// QuerySHA256 — у квитанции исхода, в которую текст запроса не поместился
+	// (отказ: по пользователю или по правилам, P-854): его SHA-256. Иначе
+	// агент, которому отказано, писал бы в квитанции сколько угодно текста.
+	QuerySHA256 string `json:"query_sha256,omitempty"`
 	// User — пользователь 1С, от имени которого шёл вызов.
 	User string `json:"user_1c,omitempty"`
 	// Changes — что действие изменило (по ответу 1С); ChangesMore — сколько
@@ -135,6 +139,10 @@ func (rc *Receipt) JSON(outcome bool) json.RawMessage {
 	if len(c.Ops) > maxOpsInOutcome {
 		sum := sha256.Sum256(c.Ops)
 		c.Ops, c.OpsSHA256 = nil, hex.EncodeToString(sum[:])
+	}
+	if len(c.Query) > maxOpsInOutcome {
+		sum := sha256.Sum256([]byte(c.Query))
+		c.Query, c.QuerySHA256 = "", hex.EncodeToString(sum[:])
 	}
 	if n := len(c.Changes); n > maxChangesInOutcome {
 		c.Changes, c.ChangesMore = c.Changes[:maxChangesInOutcome], n-maxChangesInOutcome
@@ -226,8 +234,12 @@ func (s *Server) lim() mcpcore.Limits {
 }
 
 // Refusal — тело квитанции вызова, который правило не пустило
-// (mcpcore.Adapter): текст запроса или операции и причина из аргументов.
-// Аргументы не читаются — тело без них: отказ записан всё равно.
+// (mcpcore.Adapter): текст запроса — у query, операции — у execute, и
+// причина из аргументов (P-854): поле, которое инструмент не читает, в
+// квитанцию не идёт — иначе отказ в execute выглядел бы на странице
+// безобидным запросом из text. Длинные текст и операции в квитанции — их
+// SHA-256 (JSON). Аргументы не читаются — тело без них: отказ записан всё
+// равно.
 func (s *Server) Refusal(tool string, args json.RawMessage) mcpcore.Body {
 	var a struct {
 		Text   string          `json:"text"`
@@ -238,7 +250,12 @@ func (s *Server) Refusal(tool string, args json.RawMessage) mcpcore.Body {
 	if len(args) == 0 || json.Unmarshal(args, &a) != nil {
 		return rc
 	}
-	rc.Query, rc.Ops = a.Text, a.Ops
+	switch tool {
+	case "query":
+		rc.Query = a.Text
+	case "execute":
+		rc.Ops = a.Ops
+	}
 	for len(a.Reason) > maxReason {
 		_, w := utf8.DecodeLastRuneInString(a.Reason)
 		a.Reason = a.Reason[:len(a.Reason)-w]

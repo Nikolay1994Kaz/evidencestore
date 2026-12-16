@@ -155,8 +155,44 @@ func TestParseDBErrors(t *testing.T) {
 	if _, err := Parse([]byte(rule(`{"service": "pg-shop", "who": "*", "access": "read"}`)), "pg-shop", "web"); err == nil || !strings.Contains(err.Error(), `kind of the service "web"`) {
 		t.Errorf("an unknown kind: %v", err)
 	}
-	if _, err := Parse([]byte(rule(`{"service": "llm", "who": "*", "route": "/local"}`)), "pg-shop", DB); err == nil || !strings.Contains(err.Error(), "no rules for the service pg-shop") {
+	// Правил базы нет — файл годен, и никому ничего (P-852): так базу и
+	// закрывают, убрав её правила.
+	none, err := Parse([]byte(rule(`{"service": "llm", "who": "*", "route": "/local"}`)), "pg-shop", DB)
+	if err != nil || len(none.Own()) != 0 || none.Grant(Person{Name: "nikolay"}).Rule != 0 || none.Grant(Person{Name: "nikolay"}).Write {
 		t.Errorf("no rules of the database: %v", err)
+	}
+	if empty, err := Parse([]byte(`{"rules": []}`), "pg-shop", DB); err != nil || empty.Grant(Person{Name: "nikolay"}).Rule != 0 {
+		t.Errorf("an empty file for a database: %v", err)
+	}
+}
+
+// ⭐ Убрать все правила базы — закрыть её (P-852): версия без них действует
+// со следующего прочтения, прежняя с правом записи не остаётся.
+func TestFileDBWithoutItsRulesCloses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.json")
+	write := func(s string) {
+		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"groups": [{"name": "bots", "people": ["nightly"]}], "rules": [{"service": "llm", "who": "*", "route": "/local"}, {"service": "pg-shop", "who": "bots", "access": "write", "row_limit": 100, "window_rows": 1000, "window": "1h", "actions_per_minute": 10}]}`)
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	f, err := Load(path, Options{Service: "pg-shop", Kind: DB, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := f.Rules().Grant(Person{Name: "nightly"}); !g.Write {
+		t.Fatalf("before: %+v", g)
+	}
+	write(`{"groups": [{"name": "bots", "people": ["nightly"]}], "rules": [{"service": "llm", "who": "*", "route": "/local"}]}`)
+	now = now.Add(Every + time.Second)
+	if g := f.Rules().Grant(Person{Name: "nightly"}); g.Rule != 0 || g.Write {
+		t.Errorf("the rules of pg-shop are gone, and nightly still has %+v", g)
+	}
+	// И сервер с таким файлом запускается: правило можно дописать без
+	// перезапуска.
+	if _, err := Load(path, Options{Service: "pg-shop", Kind: DB}); err != nil {
+		t.Errorf("a database server does not start without rules of its own: %v", err)
 	}
 }
 

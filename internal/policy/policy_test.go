@@ -3,6 +3,9 @@ package policy
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -229,5 +232,69 @@ func TestBOM(t *testing.T) {
 	sum := sha256.Sum256([]byte(raw))
 	if r.Version() != hex.EncodeToString(sum[:]) {
 		t.Errorf("version %s", r.Version())
+	}
+}
+
+// Файл без правил службы, которая его читает, а в остальном годный
+// (P-841): ошибка — NoRulesError с другими службами файла и его версией,
+// и через Load тоже; с другой ошибкой в файле — не она.
+func TestNoRulesErrorNamesOtherServices(t *testing.T) {
+	file := `{"rules": [{"service": "pg-shop", "who": "*", "access": "read"}, {"service": "1c-buh", "who": "*", "access": "read"}, {"service": "pg-shop", "who": "*", "access": "read"}]}`
+	_, err := Parse([]byte(file), "llm", LLM)
+	var none *NoRulesError
+	sum := sha256.Sum256([]byte(file))
+	if !errors.As(err, &none) || none.Service != "llm" || none.Version != hex.EncodeToString(sum[:]) || strings.Join(none.Others, ",") != "pg-shop,1c-buh" {
+		t.Fatalf("%v: %+v", err, none)
+	}
+	if err.Error() != "no rules for the service llm: nobody could use it (to close it, take llm out of access on the users list)" {
+		t.Errorf("the words changed: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "rules.json")
+	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path, Options{Service: "llm"}); !errors.As(err, &none) || !strings.HasPrefix(err.Error(), path+": no rules for the service llm") {
+		t.Errorf("Load: %v", err)
+	}
+	withError := strings.Replace(file, `"who": "*", "access": "read"}, {"service": "1c-buh"`, `"who": "nobody", "access": "read"}, {"service": "1c-buh"`, 1)
+	if _, err := Parse([]byte(withError), "llm", LLM); err == nil || errors.As(err, &none) {
+		t.Errorf("a file with an error is not just a file without rules: %v", err)
+	}
+	if _, err := Parse([]byte(`{"rules": [{"service": "llm", "who": "*", "route": "*"}]}`), "llm", LLM); errors.As(err, &none) {
+		t.Errorf("a file with the rules: %v", err)
+	}
+}
+
+// Ключи, которые разнятся только регистром, — тот же повтор (P-858):
+// encoding/json берёт их за одно поле, последнее значение побеждает, и
+// правило «читать для auditors» стало бы «писать всем».
+func TestCaseVariantKeysAreRepeated(t *testing.T) {
+	for name, file := range map[string]string{
+		"who and Who":          `{"groups": [{"name": "auditors", "people": ["kim"]}], "rules": [{"service": "pg-shop", "who": "auditors", "access": "read", "Who": "*"}]}`,
+		"access and ACCESS":    `{"rules": [{"service": "pg-shop", "who": "*", "access": "read", "ACCESS": "write", "row_limit": 1, "window_rows": 1, "window": "1h", "actions_per_minute": 1}]}`,
+		"rules and Rules":      `{"rules": [{"service": "pg-shop", "who": "*", "access": "read"}], "Rules": [{"service": "pg-shop", "who": "*", "access": "read"}]}`,
+		"service and ſervice":  `{"rules": [{"service": "llm", "who": "*", "route": "/local", "ſervice": "pg-shop"}]}`,
+		"the same key, folded": `{"rules": [{"service": "pg-shop", "who": "*", "access": "read", "acceſs": "read"}]}`,
+	} {
+		for _, kind := range []Kind{DB, LLM} {
+			service := "pg-shop"
+			if kind == LLM {
+				service = "llm"
+			}
+			if _, err := Parse([]byte(file), service, kind); err == nil || !strings.Contains(err.Error(), "differ only in case") {
+				t.Errorf("%s (%s): %v", name, kind, err)
+			}
+		}
+	}
+	if _, err := Parse([]byte(`{"rules": [{"service": "pg-shop", "who": "*", "access": "read"}, {"service": "pg-shop", "who": "*", "access": "read"}]}`), "pg-shop", DB); err != nil {
+		t.Errorf("the same keys in two objects are no repeat: %v", err)
+	}
+	for _, c := range [][2]string{{"who", "WHO"}, {"service", "ſervice"}, {"kelvin", "\u212aelvin"}, {"Ab", "aB"}} {
+		if foldKey(c[0]) != foldKey(c[1]) {
+			t.Errorf("foldKey(%q) != foldKey(%q)", c[0], c[1])
+		}
+	}
+	if foldKey("who") == foldKey("whom") || foldKey("а") == foldKey("a") {
+		t.Error("foldKey takes different keys for one")
 	}
 }

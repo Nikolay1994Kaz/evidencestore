@@ -210,8 +210,8 @@ func (linuxMachine) SetToken(token string) error { return nil }
 // OwnConsole — своего окна у программы нет: её запускают из терминала.
 func (linuxMachine) OwnConsole() bool { return false }
 
-// owner — владелец профиля home.
-func owner(home string) (uid, gid int, err error) {
+// homeOwner — владелец профиля home.
+func homeOwner(home string) (uid, gid int, err error) {
 	fi, err := os.Stat(home)
 	if err != nil {
 		return 0, 0, fmt.Errorf("the profile %s: %w", home, err)
@@ -223,49 +223,76 @@ func owner(home string) (uid, gid int, err error) {
 	return int(st.Uid), int(st.Gid), nil
 }
 
-// Private отдаёт файл или папку владельцу профиля и закрывает от остальных:
-// так лежит и auth.json самого Codex.
-func (linuxMachine) Private(path, home string) error {
-	uid, gid, err := owner(home)
+// Owner — владелец папки профиля: ему отдаются файлы профиля, его группе —
+// чтение файла управляемых настроек.
+func (linuxMachine) Owner(home string) (owner, error) {
+	uid, gid, err := homeOwner(home)
 	if err != nil {
+		return owner{}, err
+	}
+	return owner{uid: uid, gid: gid, known: true}, nil
+}
+
+// Give отдаёт файл или папку владельцу профиля и закрывает от остальных: так
+// лежит и auth.json самого Codex. По дескриптору (fchown, fchmod), а не по
+// пути: путь в профиле во власти его владельца.
+func (linuxMachine) Give(f *os.File, name string, o owner, mode os.FileMode) error {
+	if !o.known {
+		return fmt.Errorf("%s: the owner of the profile is not known", name)
+	}
+	if err := f.Chown(o.uid, o.gid); err != nil {
 		return err
 	}
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%s is a link: the settings are not written through it", path)
-	}
-	mode := os.FileMode(0o600)
-	if fi.IsDir() {
-		mode = 0o700
-	}
-	if err := os.Chown(path, uid, gid); err != nil {
-		return err
-	}
-	return os.Chmod(path, mode)
+	return f.Chmod(mode)
 }
 
 // ForOwner — файл управляемых настроек остаётся у root, читает его только
 // группа владельца профиля: в файле токен человека, а другие учётные записи
 // машины с ним ходили бы под его именем. Учётная запись, которая файл не
 // читает, идёт без этих настроек — мимо шлюза.
-func (linuxMachine) ForOwner(path, home string) error {
-	_, gid, err := owner(home)
-	if err != nil {
+func (linuxMachine) ForOwner(f *os.File, name string, o owner) error {
+	if !o.known {
+		return fmt.Errorf("%s: the owner of the profile is not known", name)
+	}
+	if err := f.Chown(0, o.gid); err != nil {
 		return err
 	}
-	if err := os.Chown(path, 0, gid); err != nil {
-		return err
+	return f.Chmod(0o640)
+}
+
+// Owns — папка профиля принадлежит его владельцу.
+func (linuxMachine) Owns(fi os.FileInfo, o owner) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && o.known && int(st.Uid) == o.uid
+}
+
+// Fresh — папка root (её завела программа, она идёт от root) на том же
+// устройстве, что профиль: точку монтирования внутри профиля программа
+// владельцу не отдаёт.
+func (linuxMachine) Fresh(fi, profile os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	ps, pok := profile.Sys().(*syscall.Stat_t)
+	return ok && pok && int(st.Uid) == os.Geteuid() && st.Dev == ps.Dev
+}
+
+// Readable — прежний файл профиля можно читать от root: он принадлежит
+// владельцу профиля, и тот прочёл бы его и сам. Чужой файл (/etc/shadow,
+// config.toml коллеги), подложенный жёсткой ссылкой там, где ядро это
+// разрешает (fs.protected_hardlinks = 0), или файл root, который человек
+// перенёс к себе в .codex (папка его — и переименовать в ней он может любой
+// файл), под это не подходят.
+func (linuxMachine) Readable(fi os.FileInfo, o owner) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || !o.known || !fi.Mode().IsRegular() {
+		return false
 	}
-	return os.Chmod(path, 0o640)
+	return int(st.Uid) == o.uid
 }
 
 // ProfileNote — профиль самого root: программу запустили не через sudo, и
 // настройка дойдёт до root, а не до человека.
 func (linuxMachine) ProfileNote(home string) string {
-	uid, _, err := owner(home)
+	uid, _, err := homeOwner(home)
 	if err != nil || uid != 0 {
 		return ""
 	}

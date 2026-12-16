@@ -192,9 +192,22 @@ def load(path):
     except UnicodeDecodeError:
         sys.exit("%s is not UTF-8: save it as UTF-8" % path)
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=lambda pairs: unique(pairs, path))
     except ValueError as e:
         sys.exit("%s: not JSON: %s" % (path, e))
+
+def unique(pairs, path):
+    # Повтор ключа в объекте (и другим регистром: «who» и «WHO») читатели
+    # JSON берут последним, и правило «читать» стало бы «писать всем»
+    # (P-858). Такой файл шлюз и серверы баз не примут — и скрипт его не
+    # переписывает молча, без повтора.
+    seen = {}
+    for k, _ in pairs:
+        f = k.upper().lower()
+        if f in seen:
+            sys.exit("%s: the keys %s and %s in one object are one key for the gateway and the database servers, which take the last: keep one of them" % (path, json.dumps(seen[f], ensure_ascii=False), json.dumps(k, ensure_ascii=False)))
+        seen[f] = k
+    return dict(pairs)
 
 def save(path, value):
     # На месте: владелец и права файла остаются.
@@ -259,6 +272,10 @@ elif cmd == "upgrade":
     m.setdefault("service", service)
     if json.dumps(m, sort_keys=True) != before:
         save(conf, m)
+elif cmd == "has-policy":
+    # exit 0 — в настройках сервера уже назван файл правил (п. 118): его
+    # правила скрипт уже писал.
+    sys.exit(0 if load(sys.argv[2]).get("policy") else 1)
 elif cmd == "rulespath":
     # Файл правил сервера: прежний его настроек (запуск без --settings), а
     # нет — тот, что у шлюза, а нет и его — общий по умолчанию.
@@ -273,8 +290,10 @@ elif cmd == "rulespath":
 elif cmd == "rules":
     # Правила службы, когда их в файле нет: --writers меняют (группа
     # NAME-writers), остальные читают; правила других служб — как были.
-    # exit 3 — правила службы уже есть.
-    path, service, writers, oldfile = sys.argv[2:6]
+    # exit 3 — правила службы уже есть; exit 4 — их нет, а сервер уже
+    # работал по файлу правил (first не 1) и --writers нет: их убрали, так
+    # базу и закрывают (P-852), — скрипт их не возвращает.
+    path, service, writers, oldfile, first = sys.argv[2:7]
     v = loaded(path)
     rules = v.get("rules") or []
     old = load(oldfile) if os.path.getsize(oldfile) else {}
@@ -283,6 +302,8 @@ elif cmd == "rules":
         if old:
             print("== the limits of the server's earlier settings (%s) are dropped: its rules in %s are there already" % (said, path))
         sys.exit(3)
+    if first != "1" and not writers.strip():
+        sys.exit(4)
     if old:
         where = "the rules of %s" % service if writers.strip() else "the rule to read (without --writers nobody changes data)"
         print("== the limits of the server's earlier settings (%s) go to %s" % (said, where))
@@ -298,7 +319,10 @@ elif cmd == "rules":
             groups.append({"name": name, "people": names})
         w = {"service": service, "who": name, "access": "write",
              "row_limit": old.get("action_row_limit") or 100,
-             "window_rows": old.get("window_rows") or 1000,
+             # Окна в прежних настройках могло не быть, а строк действия —
+             # больше 1000: окно не меньше действия, иначе правило не годно
+             # и запуск не проходит (P-857).
+             "window_rows": old.get("window_rows") or max(1000, old.get("action_row_limit") or 0),
              # Прежнее окно по умолчанию — 10 минут.
              "window": old.get("window") or ("10m" if old.get("window_rows") else "1h"),
              "actions_per_minute": old.get("actions_per_minute") or 10}
@@ -377,6 +401,42 @@ if [ "$new" -eq 1 ]; then
 	install -m 0755 "$src" "$programs/esmcp"
 fi
 
+# Программа сменилась: настройки других серверов прежнего вида (без policy)
+# новая не примет (п. 118), и они не запустились бы. Их пределы уходят в
+# правила, как у этого сервера, — правила, если у той службы их нет: читают
+# все, меняет никто, пока в правилах нет правила записи (P-856). Запускаются
+# потом те, что скрипт остановил.
+upgrade_other() {
+	local n=$1 c=$2 r o cb rb rc=0
+	r=$(python3 "$py" rulespath "$c" "$gate_conf" "$default_rules" 1) || return 1
+	o=$(mktemp) cb=$(mktemp) rb=$(mktemp)
+	cp -p "$c" "$cb"
+	[ -e "$r" ] || install -o root -g evidencestore -m 0640 /dev/null "$r"
+	cp -p "$r" "$rb"
+	python3 "$py" upgrade "$c" "$r" "$n" "$o" && python3 "$py" rules "$r" "$n" "" "$o" 1 || rc=$?
+	if { [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; } && as_user "esmcp-$n" "$programs/esmcp" -config "$c" -check >/dev/null 2>&1; then
+		say "esmcp-$n: its settings name the rules file $r now, its limits are there; everyone it lets in reads, and nobody changes data until a rule to write is added there"
+		rm -f "$o" "$cb" "$rb"
+		return 0
+	fi
+	cat "$cb" >"$c"
+	cat "$rb" >"$r"
+	rm -f "$o" "$cb" "$rb"
+	say "esmcp-$n: its earlier settings could not move to the rules file, and the new program does not take them: run ./install-mcp.sh --name $n"
+	return 1
+}
+if [ "$new" -eq 1 ]; then
+	for u in "$units"/esmcp-*.service; do
+		[ -e "$u" ] || continue
+		s=$(basename "$u" .service)
+		n=${s#esmcp-}
+		c=$etc/esmcp/$n/mcp.json
+		{ [ "$s" != "$service" ] && [ -e "$c" ]; } || continue
+		python3 "$py" has-policy "$c" 2>/dev/null && continue
+		upgrade_other "$n" "$c" || true
+	done
+fi
+
 if ! getent passwd "$service" >/dev/null; then
 	useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$service"
 	say "user $service"
@@ -397,18 +457,49 @@ if [ ! -e "$key" ]; then
 	say "the server's key $key"
 fi
 
+# Правила по умолчанию — серверу, у которого их ещё не было: новому или с
+# прежними настройками без файла правил; с --writers — по просьбе. Правила,
+# убранные потом, остаются убранными: так базу и закрывают (P-852).
+first=1
+if [ -e "$conf" ] && python3 "$py" has-policy "$conf" 2>/dev/null; then first=0; fi
+# Настройки до этого запуска: шаг правил не прошёл — они возвращаются как
+# были, с прежними пределами (P-857).
+conf_before=$(mktemp) conf_new=0
+if [ -e "$conf" ]; then cp -p "$conf" "$conf_before"; else conf_new=1; fi
+# start_others — установка этого сервера не дошла до запуска: другие серверы,
+# остановленные ради программы, снова запущены, а не остаются стоять.
+start_others() {
+	local s again=()
+	for s in ${stopped[@]+"${stopped[@]}"}; do
+		[ "$s" = "$service" ] || again+=("$s")
+	done
+	if [ ${#again[@]} -gt 0 ]; then
+		systemctl restart "${again[@]}" || true
+		say "started again: ${again[*]}"
+	fi
+}
+# fail_back — шаг настроек или правил не прошёл: настройки сервера — как
+# были (новых, которых не было, нет), другие серверы снова запущены.
+fail_back() {
+	if [ -s "$conf_before" ]; then cat "$conf_before" >"$conf"; elif [ "$conf_new" -eq 1 ]; then rm -f "$conf"; fi
+	rm -f "$conf_before"
+	start_others
+	die "$@"
+}
 old=$(mktemp)
 if [ -n "$settings" ]; then
 	# В настройках пароль роли или пользователя 1С: читают служба и root.
 	[ -e "$conf" ] || install -o root -g "$service" -m 0640 /dev/null "$conf"
 	if [ "$loopback" -eq 1 ]; then
-		python3 "$py" mcp "$settings" "$conf" "127.0.0.1:$port" "" "" "$users" "$name" "$receipts" "$key" "$rules" "$old"
+		python3 "$py" mcp "$settings" "$conf" "127.0.0.1:$port" "" "" "$users" "$name" "$receipts" "$key" "$rules" "$old" ||
+			fail_back "the server's settings were not written (above): they are as they were"
 	else
-		python3 "$py" mcp "$settings" "$conf" "0.0.0.0:$port" "$etc/tls/tls.crt" "$etc/tls/tls.key" "$users" "$name" "$receipts" "$key" "$rules" "$old"
+		python3 "$py" mcp "$settings" "$conf" "0.0.0.0:$port" "$etc/tls/tls.crt" "$etc/tls/tls.key" "$users" "$name" "$receipts" "$key" "$rules" "$old" ||
+			fail_back "the server's settings were not written (above): they are as they were"
 	fi
 	say "the server's settings $conf"
 else
-	python3 "$py" upgrade "$conf" "$rules" "$name" "$old"
+	python3 "$py" upgrade "$conf" "$rules" "$name" "$old" || fail_back "the server's settings were not written (above): they are as they were"
 fi
 
 # Правила службы: файл — общий с шлюзом, его читают все службы установки
@@ -425,20 +516,21 @@ fi
 rules_before=$(mktemp)
 cp -p "$rules" "$rules_before"
 rc=0
-python3 "$py" rules "$rules" "$name" "$writers" "$old" || rc=$?
+python3 "$py" rules "$rules" "$name" "$writers" "$old" "$first" || rc=$?
 case $rc in
 0) say "the rules of $name in $rules: everyone the server lets in reads${writers:+; $writers change data (the group $name-writers)}" ;;
 3) say "the rules of $name in $rules are kept${writers:+ (--writers adds nothing to them)}: change them there" ;;
-*) rm -f "$old" "$rules_before"; exit 1 ;;
+4) say "no rules of $name in $rules: the server refuses every call until one is added there (the script writes its rules on the first install only, or with --writers)" ;;
+*) rm -f "$old" "$rules_before"; fail_back "the rules step failed (above): $rules and the server's settings are as they were" ;;
 esac
 rm -f "$old"
 if ! check=$(as_user "$service" "$programs/esmcp" -config "$conf" -check 2>&1); then
 	cat "$rules_before" >"$rules"
 	rm -f "$rules_before"
 	printf '%s\n' "$check" | sed 's/^/   /' >&2
-	die "the server does not take the rules in $rules (above): the file is as it was. The service $service is installed and not started"
+	fail_back "the server does not take the rules in $rules (above): the file and the server's settings are as they were. The service $service is installed and not started"
 fi
-rm -f "$rules_before"
+rm -f "$rules_before" "$conf_before"
 
 # Открытый ключ сервера; заодно сервер читает настройки и говорит, что в них
 # не так, до запуска службы.
@@ -510,11 +602,13 @@ if [ -n "$tab" ]; then
 				rm -f "$before"
 				systemctl reset-failed esview 2>/dev/null || true
 				systemctl restart esview || true
+				start_others
 				die "the manager's page did not start with the server \"$tab\" in its settings: $view_conf is as it was, and the reason is in journalctl -u esview. The service $service is installed and not started"
 			fi
 		fi
 	elif [ "$rc" -ne 3 ]; then
 		rm -f "$before"
+		start_others
 		exit 1
 	fi
 	rm -f "$before"

@@ -52,11 +52,37 @@ func (winMachine) Rights() (ask, refused string) {
 }
 
 // Токен на Windows — в переменной среды машины (SetToken); файлы профиля и
-// так принадлежат профилю, а папка управляемых настроек — администраторам.
-func (winMachine) InlineToken() bool                { return false }
-func (winMachine) Private(path, home string) error  { return nil }
-func (winMachine) ForOwner(path, home string) error { return nil }
-func (winMachine) ProfileNote(home string) string   { return "" }
+// так принадлежат профилю (права его папки), а папка управляемых настроек —
+// администраторам.
+func (winMachine) InlineToken() bool                                             { return false }
+func (winMachine) Give(f *os.File, name string, o owner, mode os.FileMode) error { return nil }
+func (winMachine) ForOwner(f *os.File, name string, o owner) error               { return nil }
+func (winMachine) ProfileNote(home string) string                                { return "" }
+
+// Owner — профиль есть и это папка; владельца у файла на Windows отдавать не
+// нужно.
+func (winMachine) Owner(home string) (owner, error) {
+	fi, err := os.Stat(home)
+	if err != nil {
+		return owner{}, fmt.Errorf("the profile %s: %w", home, err)
+	}
+	if !fi.IsDir() {
+		return owner{}, fmt.Errorf("the profile %s is not a folder", home)
+	}
+	return owner{}, nil
+}
+
+// Readable — прежний файл профиля обычный. Жёсткую ссылку на файл, который
+// писать нельзя, обычный пользователь Windows не сделает; ссылки и точки
+// соединения отсекает os.Root и проверка файла (files.go).
+func (winMachine) Readable(fi os.FileInfo, o owner) bool { return fi.Mode().IsRegular() }
+
+// Owns — на Windows папки профиля и так его (права папки), а ссылку и точку
+// соединения из профиля отсекает os.Root.
+func (winMachine) Owns(fi os.FileInfo, o owner) bool { return true }
+
+// Fresh — отдавать папку владельцу на Windows не нужно.
+func (winMachine) Fresh(fi, profile os.FileInfo) bool { return false }
 
 var (
 	crypt32  = windows.NewLazySystemDLL("crypt32.dll")

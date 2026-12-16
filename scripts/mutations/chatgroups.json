@@ -203,8 +203,8 @@
   {
    "name": "K2 policy can: человека без записи пускает он сам, а не служба",
    "file": "cmd/esgate/policy.go",
-   "old": "\tgate := p\n\tif via.Name != \"\" {\n\t\tgate = via\n\t}",
-   "new": "\tgate := p"
+   "old": "\tentry := p\n\tif via.Name != \"\" {\n\t\tentry = via\n\t}",
+   "new": "\tentry := p"
   },
   {
    "name": "K3 users add теряет -domain",

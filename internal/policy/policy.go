@@ -54,6 +54,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
@@ -282,6 +283,23 @@ func (r *Rules) in(who string, p Person) bool {
 	return false
 }
 
+// NoRulesError — в файле нет правил шлюза (вид LLM), который его читает, а
+// других ошибок нет (P-841): шлюз с ним не запустится, а правила других
+// служб в нём годны — их называет Others, по порядку первого правила;
+// Version — SHA-256 файла. Так выглядит файл правил баз, пока установщик
+// чата не дописал в него правила шлюза: esgate policy показывает их по
+// Others. У сервера базы (DB) такой ошибки нет: файл без его правил годен,
+// и сервер отказывает на каждый вызов (P-852).
+type NoRulesError struct {
+	Service string
+	Version string
+	Others  []string
+}
+
+func (e *NoRulesError) Error() string {
+	return fmt.Sprintf("no rules for the service %s: nobody could use it (to close it, take %s out of access on the users list)", e.Service, e.Service)
+}
+
 // Parse разбирает и проверяет файл правил службы service вида kind.
 func Parse(raw []byte, service string, kind Kind) (*Rules, error) {
 	if !users.ValidService(service) {
@@ -329,8 +347,12 @@ func Parse(raw []byte, service string, kind Kind) (*Rules, error) {
 			errs = append(errs, fmt.Errorf("rule %d: %w", i+1, err))
 		}
 	}
-	if len(errs) == 0 && len(r.own) == 0 {
-		errs = append(errs, fmt.Errorf("no rules for the service %s: nobody could use it (to close it, take %s out of access on the users list)", service, service))
+	// Без правил своей службы шлюз — ошибка (пускать некого, закрывают его
+	// в access списка), а сервер базы — годный файл: отказ на каждый вызов
+	// (п. 118, P-852). Так администратор и закрывает базу, убрав её правила:
+	// версия без них действует, а не остаётся прежняя с записью.
+	if len(errs) == 0 && len(r.own) == 0 && kind == LLM {
+		errs = append(errs, &NoRulesError{Service: service, Version: r.Version(), Others: r.names})
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -576,7 +598,9 @@ func validRoute(s string) bool {
 }
 
 // noRepeatedKeys — ни в одном объекте файла ключ не повторён: Go берёт
-// последний, и повтор «who» молча расширил бы правило.
+// последний, и повтор «who» молча расширил бы правило. Ключи, которые
+// разнятся только регистром («who» и «WHO», «service» и «ſervice»), — тоже
+// повтор (P-858): encoding/json сопоставляет поля без учёта регистра.
 func noRepeatedKeys(text []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(text))
 	dec.UseNumber()
@@ -588,17 +612,20 @@ func noRepeatedKeys(text []byte) error {
 		}
 		switch t {
 		case json.Delim('{'):
-			seen := map[string]bool{}
+			seen := map[string]string{} // ключ без регистра → как он записан
 			for dec.More() {
 				k, err := dec.Token()
 				if err != nil {
 					return err
 				}
 				key, _ := k.(string)
-				if seen[key] {
+				switch first, ok := seen[foldKey(key)]; {
+				case ok && first == key:
 					return fmt.Errorf("the key %q is repeated in one object", key)
+				case ok:
+					return fmt.Errorf("the keys %q and %q differ only in case, and a reader takes them for one key: keep one of them", first, key)
 				}
-				seen[key] = true
+				seen[foldKey(key)] = key
 				if err := walk(); err != nil {
 					return err
 				}
@@ -623,4 +650,20 @@ func noRepeatedKeys(text []byte) error {
 		return err
 	}
 	return nil
+}
+
+// foldKey — ключ без регистра, как поля сопоставляет encoding/json
+// (strings.EqualFold, простое сворачивание Unicode): каждый знак — наименьший
+// в своей орбите unicode.SimpleFold. «Who», «WHO» и «who» — одно, «ſ» — то же,
+// что «s».
+func foldKey(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		m := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			m = min(m, f)
+		}
+		b.WriteRune(m)
+	}
+	return b.String()
 }

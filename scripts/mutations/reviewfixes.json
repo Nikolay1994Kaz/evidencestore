@@ -1,0 +1,85 @@
+{
+ "packages": [
+  "./internal/policy/",
+  "./cmd/esmcp/",
+  "./internal/mcp1c/",
+  "./internal/view/",
+  "./cmd/esgate/"
+ ],
+ "run": "^Test(FileDB|ParseDBErrors|CaseVariantKeysAreRepeated|ParseErrors|GrantFor|CheckRules|ConfigRules|RefusalTakesOnlyWhatTheToolReads|RulesInTheAdapter|ActionsRefusedUndosByRulesDoNotHideTheUndo|PolicyCan)",
+ "note": "Находки проверки ветки тремя агентами (P-852, P-854, P-855, P-858, P-859): файл правил базы без её правил годен и закрывает её (а не оставляет прежнюю версию), и esmcp -check об этом говорит; ключи, которые разнятся только регистром (и «ſ» и «s»), — повтор; отказ 1С берёт из аргументов только то, что читает инструмент, а длинный текст — отпечатком; отказы по правилам не занимают места откатов действия на странице; esgate policy can для службы, которая называет людей, показывает, что ей дают базы. Не покрыто здесь: установщики (P-853, P-856, P-857, P-858 в скриптах) — их проверяют scripts/linux-check.py и scripts/windows-check.ps1.",
+ "mutations": [
+  {
+   "name": "R1 файл базы без её правил — снова ошибка, и действует прежняя версия (P-852)",
+   "file": "internal/policy/policy.go",
+   "old": "if len(errs) == 0 && len(r.own) == 0 && kind == LLM {",
+   "new": "if len(errs) == 0 && len(r.own) == 0 {"
+  },
+  {
+   "name": "R2 esmcp -check молчит, что базу закрыли",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tif len(f.Rules().Own()) == 0 {\n\t\t// Годный файл без правил этой службы",
+   "new": "\tif false && len(f.Rules().Own()) == 0 {\n\t\t// Годный файл без правил этой службы"
+  },
+  {
+   "name": "R3 ключ не сворачивается: «who» и «WHO» — разные (P-858)",
+   "file": "internal/policy/policy.go",
+   "old": "\t\t\tm = min(m, f)\n",
+   "new": "\t\t\tm = r\n"
+  },
+  {
+   "name": "R4 свёртка без орбиты: «ſ» не то же, что «s»",
+   "file": "internal/policy/policy.go",
+   "old": "\t\tb.WriteRune(m)\n",
+   "new": "\t\tb.WriteRune(unicode.ToLower(r) + 0*m)\n"
+  },
+  {
+   "name": "R5 повтор другим регистром — словами точного повтора",
+   "file": "internal/policy/policy.go",
+   "old": "\t\t\t\tcase ok && first == key:\n",
+   "new": "\t\t\t\tcase ok:\n"
+  },
+  {
+   "name": "R6 отказ 1С берёт текст у любого инструмента (P-854)",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "\tswitch tool {\n\tcase \"query\":\n\t\trc.Query = a.Text\n",
+   "new": "\trc.Query = a.Text\n\tswitch tool {\n\tcase \"query\":\n"
+  },
+  {
+   "name": "R7 длинный текст отказа — целиком в квитанции",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "\tif len(c.Query) > maxOpsInOutcome {",
+   "new": "\tif false && len(c.Query) > maxOpsInOutcome {"
+  },
+  {
+   "name": "R8 отказы по правилам занимают места откатов действия (P-855)",
+   "file": "internal/view/actions.go",
+   "old": "len(list) < maxUndosOfOne && !refusedByRules(b.Cause) {",
+   "new": "len(list) < maxUndosOfOne {"
+  },
+  {
+   "name": "R9 отказ «нет правила» — не по правилам",
+   "file": "internal/view/actions.go",
+   "old": "return cause == \"no-rule\" || cause == \"read-only\"",
+   "new": "return cause == \"read-only\""
+  },
+  {
+   "name": "R10 служба, которая называет людей, — без строк баз (P-859)",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\tfor _, o := range dbs {\n\t\t\tif canDB(cfg.UsersFile, o, p, users.Entry{}, stdout) {",
+   "new": "\t\tfor _, o := range dbs[:0] {\n\t\t\tif canDB(cfg.UsersFile, o, p, users.Entry{}, stdout) {"
+  },
+  {
+   "name": "R11 служба: код 1, когда база её пускает",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\tif !some {\n\t\t\treturn 1\n\t\t}\n\t\treturn 0\n",
+   "new": "\t\tif some {\n\t\t\treturn 1\n\t\t}\n\t\treturn 0\n"
+  },
+  {
+   "name": "R12 служба без правил баз: код 0",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\tif len(dbs) == 0 {\n\t\t\treturn 1\n\t\t}\n\t\tfmt.Fprintf(stdout, \"the database servers let its token in",
+   "new": "\t\tif len(dbs) == 0 {\n\t\t\treturn 0\n\t\t}\n\t\tfmt.Fprintf(stdout, \"the database servers let its token in"
+  }
+ ]
+}

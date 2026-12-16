@@ -606,6 +606,9 @@ func main() {
 		}
 	}
 	srv := server(first)
+	// Цепочка квитанций — этой системы: сервер 1С на том же файле — отказ
+	// при запуске, а не на действии агента (P-675).
+	fail(srv.Core().CheckChain())
 	// Роль сервера — только его (DECISIONS, п. 39): иначе не начинать. База
 	// недоступна — проверка при следующем запуске, а соединяться сервер будет
 	// по первому вызову, как всегда.
@@ -675,6 +678,9 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func
 		}
 	}
 	srv := server(first)
+	// Цепочка квитанций — этой системы: сервер PostgreSQL на том же файле —
+	// отказ при запуске, а не на действии агента (P-675).
+	fail(srv.Core().CheckChain())
 	// Пользователь 1С — только сервера: без прав администратора и без входа в
 	// клиент (как роль PostgreSQL, п. 39); журнал базы пишет события
 	// действий (P-609). 1С недоступна — проверка на первом вызове и потом раз
@@ -970,6 +976,11 @@ func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
 	}
 	for _, line := range f.Rules().Text(file) {
 		fmt.Fprintln(stdout, line)
+	}
+	if len(f.Rules().Own()) == 0 {
+		// Годный файл без правил этой службы (P-852): сервер с ним
+		// запускается и отказывает на каждый вызов.
+		fmt.Fprintf(stdout, "no rule is for %s: the server refuses every call until one is added\n", cfg.Service)
 	}
 	return 0
 }

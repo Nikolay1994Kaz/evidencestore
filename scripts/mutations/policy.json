@@ -87,8 +87,8 @@
   {
    "name": "P14 файл без правил своей службы принимается",
    "file": "internal/policy/policy.go",
-   "old": "if len(errs) == 0 && len(r.own) == 0 {",
-   "new": "if false && len(errs) == 0 && len(r.own) == 0 {"
+   "old": "if len(errs) == 0 && len(r.own) == 0 && kind == LLM {",
+   "new": "if false && len(errs) == 0 && len(r.own) == 0 && kind == LLM {"
   },
   {
    "name": "P15 группа чужого правила не проверяется",
