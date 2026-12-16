@@ -413,15 +413,24 @@ try {
     $pgSettings = Join-Path $work "pg-shop.json"
     [IO.File]::WriteAllText($pgSettings, '{"dsn": "host=127.0.0.1 port=9 user=esmcp_bot dbname=shop sslmode=disable", "action_row_limit": 500, "listen": "127.0.0.1:1"}', [Text.UTF8Encoding]::new($false))
     $title = "Склад (PostgreSQL)"
-    $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Settings", $pgSettings, "-Title", $title, "-Bin", $Bin)
+    $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Settings", $pgSettings, "-Title", $title, "-Writers", "petrov", "-Bin", $Bin)
     Check ($r.Code -eq 0) "install-mcp.ps1 under Windows PowerShell 5.1 exits with 0"
     Check ($r.Text -match 'the script sets itself: listen' -and $r.Text -match 'database is unreachable') "it says what it set itself, and shows that the server did not reach the database"
+    # Правила (п. 118): файла не было — он заведён с правилами pg-shop;
+    # прежний предел из настроек — в правиле тех, кто меняет.
+    $rulesPath = Join-Path $data "rules.json"
+    $rf = [IO.File]::ReadAllText($rulesPath) | ConvertFrom-Json
+    $own = @($rf.rules | Where-Object { $_.service -eq "pg-shop" })
+    Check ($own.Count -eq 2 -and $own[0].who -eq "pg-shop-writers" -and $own[0].access -eq "write" -and $own[0].row_limit -eq 500 -and $own[0].window_rows -eq 1000 -and
+        $own[0].window -eq "1h" -and $own[1].who -eq "*" -and $own[1].access -eq "read" -and @($rf.groups | Where-Object { $_.name -eq "pg-shop-writers" -and @($_.people) -contains "petrov" }).Count -eq 1 -and
+        $r.Text -match 'action_row_limit 500\) go to the rules of pg-shop' -and $r.Text -match 'rule 1: group pg-shop-writers -> write: 500 rows an action') "the rules file gets the server's rules: petrov changes, everyone reads, the limit of the settings in the rule"
     $svc = Get-CimInstance Win32_Service -Filter "Name='esmcp-pg-shop'"
     Check ((Running "esmcp-pg-shop") -and $svc.StartName -eq "NT SERVICE\esmcp-pg-shop" -and $svc.StartMode -eq "Auto") "esmcp-pg-shop runs as its own account and starts at boot"
     $mcpConf = Join-Path $data "esmcp\pg-shop\mcp.json"
     $mc = [IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json
     Check ($mc.listen -eq "0.0.0.0:8444" -and $mc.service -eq "pg-shop" -and $mc.users_file -eq "C:/ProgramData/evidencestore/users.json" -and
-        $mc.tls_key -eq "C:/ProgramData/evidencestore/tls/tls.key" -and $mc.action_row_limit -eq 500 -and $mc.dsn -like "host=127.0.0.1 port=9 *") "its settings: the office's part as given, the rest from the script"
+        $mc.tls_key -eq "C:/ProgramData/evidencestore/tls/tls.key" -and $mc.policy -eq "C:/ProgramData/evidencestore/rules.json" -and
+        -not $mc.PSObject.Properties["action_row_limit"] -and $mc.dsn -like "host=127.0.0.1 port=9 *") "its settings: the office's part as given, the rest from the script, the limit gone to the rules"
     Check ((Fetch "https://localhost:8444/healthz").Text.Trim() -eq "ok") "the server answers over TLS with the server's certificate"
     # Машина сотрудника: тот же сервер — параметром setup-client.ps1; проба
     # достаёт до него по TLS.
@@ -448,8 +457,10 @@ try {
     }
     Check ((Running "esview") -and $me.Text -match '"actions":\s*true') "the page runs and has the tab of actions"
     # Ещё раз, без -Settings, под PowerShell 7: настройки те же, страница не тронута.
-    $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Bin", $Bin)
+    $rulesText = [IO.File]::ReadAllText($rulesPath)
+    $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Bin", $Bin, "-Writers", "ivanov")
     Check ($r.Code -eq 0 -and [IO.File]::ReadAllText($viewConf) -eq $viewText -and ([IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json).listen -eq "0.0.0.0:8444" -and (Running "esmcp-pg-shop")) "run again without -Settings, it keeps the settings and the page"
+    Check ([IO.File]::ReadAllText($rulesPath) -eq $rulesText -and $r.Text -match 'the rules of pg-shop in .+ are kept') "and the rules of the server, -Writers or not"
     $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Bin", $Bin, "-Port", "8450")
     Check ($r.Code -ne 0 -and $r.Text -match 'together with -Settings') "-Port without -Settings is refused"
     # Второй сервер — 1С, на адресе петли: первый при этом работает.
@@ -457,6 +468,8 @@ try {
     [IO.File]::WriteAllText($onecSettings, '{"system": "1c", "1c": {"url": "http://127.0.0.1:9/trade/hs/es", "user": "esmcp", "password": "x"}}', [Text.UTF8Encoding]::new($false))
     $r = Script "powershell.exe" $mcp @("-Name", "1c-trade", "-Settings", $onecSettings, "-Port", "8445", "-Loopback", "-Bin", $Bin)
     Check ($r.Code -eq 0 -and (Running "esmcp-1c-trade") -and (Running "esmcp-pg-shop")) "a second server, for 1C, is installed next to the first"
+    $rf = [IO.File]::ReadAllText($rulesPath) | ConvertFrom-Json
+    Check (@($rf.rules).Count -eq 3 -and $rf.rules[2].service -eq "1c-trade" -and $rf.rules[2].access -eq "read" -and @($rf.rules | Where-Object { $_.service -eq "pg-shop" }).Count -eq 2) "its rules go after those of the first: everyone reads"
     Check ((Fetch "http://127.0.0.1:8445/healthz").Text.Trim() -eq "ok" -and @(Get-NetFirewallRule -DisplayName "evidencestore esmcp-1c-trade" -ErrorAction SilentlyContinue).Count -eq 0) "-Loopback: it listens on 127.0.0.1 without TLS, and no port is opened"
     $v = [IO.File]::ReadAllText($viewConf) | ConvertFrom-Json
     Check (@($v.actions).Count -eq 2 -and $v.actions[0].name -eq $title -and $v.actions[1].name -eq "1c-trade" -and (Running "esview")) "the page has both servers"
@@ -574,13 +587,17 @@ try {
     [IO.File]::WriteAllText("$md\mcp.json", (@{
                 dsn = "host=127.0.0.1 port=9 user=esmcp_bot dbname=shop sslmode=disable"; listen = "127.0.0.1:8444"
                 agents = @(@{ name = "nightly-report"; token_sha256 = $botSum })
+                service = "pg-shop"; policy = "rules.json"
                 receipts = "receipts/receipts.jsonl"; key = "keys/esmcp.key"; log = "log/esmcp.log"
             } | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText("$md\rules.json", '{"rules": [{"service": "pg-shop", "who": "*", "access": "read"}]}', [Text.UTF8Encoding]::new($false))
+    $chk = (& "$mp\esmcp.exe" -config "$md\mcp.json" -check | Out-String)
+    Check ($LASTEXITCODE -eq 0 -and $chk -match 'rule 1: everyone the server lets in -> read: reads of up to 200 rows') "esmcp -check prints the rules of the server"
     $null = New-Service esmcp -BinaryPathName "`"$mp\esmcp.exe`" -config `"$md\mcp.json`"" -StartupType Automatic
     & sc.exe config esmcp obj= "NT SERVICE\esmcp" | Out-Null
     & sc.exe failure esmcp reset= 86400 actions= restart/60000/restart/60000/restart/60000 | Out-Null
     & sc.exe failureflag esmcp 1 | Out-Null
-    foreach ($g2 in @(@($md, "RX"), @("$md\mcp.json", "R"), @("$md\keys", "(OI)(CI)M"), @("$md\keys\esmcp.key", "R"),
+    foreach ($g2 in @(@($md, "RX"), @("$md\mcp.json", "R"), @("$md\rules.json", "R"), @("$md\keys", "(OI)(CI)M"), @("$md\keys\esmcp.key", "R"),
             @("$md\receipts", "(OI)(CI)M"), @("$md\log", "(OI)(CI)M"), @("$md\tls", "(OI)(CI)RX"))) {
         & icacls.exe $g2[0] /grant "NT SERVICE\esmcp:$($g2[1])" | Out-Null
         Check ($LASTEXITCODE -eq 0) "icacls $($g2[0]) $($g2[1])"

@@ -33,6 +33,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
@@ -56,6 +57,11 @@ type Config struct {
 	// справочника, документ) или запись регистра, которую делает проведение.
 	RowLimit, ActionsPerMinute, WindowRows int
 	Window                                 time.Duration
+	// Rules — что правила (internal/policy, DECISIONS, п. 118) дают агенту
+	// сейчас: права и пределы — вместо MaxRows, RowLimit, ActionsPerMinute,
+	// WindowRows и Window (mcpcore.Config.Rules). nil — правил нет: можно
+	// всё, пределы — эти поля (тесты).
+	Rules func() mcpcore.Grant
 	// ActionTimeout — сколько ждать ответа 1С на действие (оно идёт целиком в
 	// 1С); ReplyTimeout — на прочие вызовы (self, query, schema, fence).
 	// 0 — 2 минуты и 1 минута.
@@ -182,7 +188,7 @@ func New(cfg Config, log *slog.Logger) *Server {
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s := &Server{cfg: cfg, log: log, now: time.Now,
 		c: client{base: strings.TrimRight(cfg.URL, "/"), user: cfg.User, password: cfg.Password, http: hc}}
-	s.core = mcpcore.New(mcpcore.Config{Log: log, Now: func() time.Time { return s.now() }}, s)
+	s.core = mcpcore.New(mcpcore.Config{Log: log, Now: func() time.Time { return s.now() }, Rules: cfg.Rules}, s)
 	return s
 }
 
@@ -192,16 +198,53 @@ func (s *Server) Core() *mcpcore.Core { return s.core }
 // Info — имя сервера, версия, инструкция модели и инструменты-действия.
 func (s *Server) Info() mcpcore.Info {
 	return mcpcore.Info{Name: "evidencestore-esmcp-1c", Version: s.cfg.Version, Instructions: instructions,
-		ActionTools: []string{"execute"}}
+		ActionTools: []string{"execute"}, WriteTools: []string{"execute"}}
 }
 
 // Settings — агент, квитанции и пределы для ядра. Одно действие идёт не
 // дольше ответа 1С на него и закрытия номера после потерянного ответа.
 func (s *Server) Settings() mcpcore.Settings {
+	lim := mcpcore.Limits{MaxRows: s.cfg.MaxRows, ActionsPerMinute: s.cfg.ActionsPerMinute, RowLimit: s.cfg.RowLimit,
+		WindowRows: s.cfg.WindowRows, Window: s.cfg.Window, ActionTime: s.cfg.ActionTimeout + 2*s.cfg.ReplyTimeout}
+	if s.core != nil {
+		// С правилами (Config.Rules) — пределы правила агента на этот вызов.
+		lim = s.core.Limits(lim)
+	}
 	return mcpcore.Settings{Agent: s.cfg.Agent,
 		Receipts: mcpcore.Receipts{Path: s.cfg.ReceiptsPath, Head: s.cfg.HeadPath, Key: s.cfg.Key, Gateway: s.cfg.Gateway},
-		Limits: mcpcore.Limits{ActionsPerMinute: s.cfg.ActionsPerMinute, RowLimit: s.cfg.RowLimit,
-			WindowRows: s.cfg.WindowRows, Window: s.cfg.Window, ActionTime: s.cfg.ActionTimeout + 2*s.cfg.ReplyTimeout}}
+		Limits:   lim}
+}
+
+// lim — пределы этого вызова: правила агента или настроек сервера
+// (Settings).
+func (s *Server) lim() mcpcore.Limits {
+	l := s.Settings().Limits
+	if l.MaxRows <= 0 {
+		l.MaxRows = s.cfg.MaxRows
+	}
+	return l
+}
+
+// Refusal — тело квитанции вызова, который правило не пустило
+// (mcpcore.Adapter): текст запроса или операции и причина из аргументов.
+// Аргументы не читаются — тело без них: отказ записан всё равно.
+func (s *Server) Refusal(tool string, args json.RawMessage) mcpcore.Body {
+	var a struct {
+		Text   string          `json:"text"`
+		Ops    json.RawMessage `json:"ops"`
+		Reason string          `json:"reason"`
+	}
+	rc := &Receipt{User: s.cfg.User}
+	if len(args) == 0 || json.Unmarshal(args, &a) != nil {
+		return rc
+	}
+	rc.Query, rc.Ops = a.Text, a.Ops
+	for len(a.Reason) > maxReason {
+		_, w := utf8.DecodeLastRuneInString(a.Reason)
+		a.Reason = a.Reason[:len(a.Reason)-w]
+	}
+	rc.Reason = a.Reason
+	return rc
 }
 
 // Idle — постоянного соединения с 1С у сервера нет: каждый вызов — свой
@@ -359,8 +402,8 @@ func (s *Server) query(text string, params json.RawMessage, limit int) (string, 
 	if strings.TrimSpace(text) == "" {
 		return "", errors.New("text is empty: give the text of a query in the 1C query language")
 	}
-	if limit <= 0 || limit > s.cfg.MaxRows {
-		limit = s.cfg.MaxRows
+	if limit <= 0 || limit > s.lim().MaxRows {
+		limit = s.lim().MaxRows
 	}
 	rc := Receipt{Query: text}
 	return s.read("query", &rc, func() (string, error) {
@@ -504,15 +547,15 @@ func (s *Server) act(st *mcpcore.Step, rc *Receipt) error {
 		return fmt.Errorf("1C: %s", ans.Error)
 	}
 	st.Changed(ans.Rows)
-	lim := s.cfg.RowLimit
+	lim := s.lim().RowLimit
 	if lim > 0 && ans.Rows > lim {
 		return st.Refuse(mcpcore.CauseRowLimit, map[string]any{"rows": ans.Rows, "limit": lim},
 			fmt.Errorf("it changes more than %d rows, and one action may change at most %d. Do not split it into smaller actions: ask a person to do it or to raise the limit",
 				lim, lim))
 	}
-	return st.Refuse(mcpcore.CauseWindowRows, map[string]any{"rows": ans.Rows, "budget": budget, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
+	return st.Refuse(mcpcore.CauseWindowRows, map[string]any{"rows": ans.Rows, "budget": budget, "limit": s.lim().WindowRows, "window": s.lim().Window.String()},
 		fmt.Errorf("with it the agent would change more than %d rows in the last %s. Do not go on in smaller actions: ask a person to do it or to raise the limit",
-			s.cfg.WindowRows, s.cfg.Window))
+			s.lim().WindowRows, s.lim().Window))
 }
 
 // resolve — ответа 1С на действие нет (или он непонятен): номер закрывается
@@ -613,20 +656,27 @@ func urlQuery(v string) string {
 func (s *Server) Tools() []map[string]any {
 	list := slices.Clone(tools)
 	var limits string
-	if s.cfg.RowLimit > 0 {
+	if s.lim().RowLimit > 0 {
 		limits += fmt.Sprintf(" One action may change at most %d rows (objects and register records): a larger one is rolled back, and nothing changes. "+
-			"Do not split such a change into smaller actions; ask a person.", s.cfg.RowLimit)
+			"Do not split such a change into smaller actions; ask a person.", s.lim().RowLimit)
 	}
-	if s.cfg.WindowRows > 0 {
-		limits += fmt.Sprintf(" All actions together may change at most %d rows in %s.", s.cfg.WindowRows, s.cfg.Window)
+	if s.lim().WindowRows > 0 {
+		limits += fmt.Sprintf(" All actions together may change at most %d rows in %s.", s.lim().WindowRows, s.lim().Window)
 	}
-	if s.cfg.ActionsPerMinute > 0 {
-		limits += fmt.Sprintf(" At most %d actions a minute: do not retry a refused action in a loop.", s.cfg.ActionsPerMinute)
+	if s.lim().ActionsPerMinute > 0 {
+		limits += fmt.Sprintf(" At most %d actions a minute: do not retry a refused action in a loop.", s.lim().ActionsPerMinute)
 	}
+	// Предел чтения — правила агента или настроек: агент просит меньше сам.
+	read := fmt.Sprintf(" At most %d rows come back from one query: ask for fewer (ПЕРВЫЕ, a narrower ГДЕ) rather than for more.", s.lim().MaxRows)
 	for i, t := range list {
-		if t["name"] == "execute" && limits != "" {
+		switch {
+		case t["name"] == "execute" && limits != "":
 			t = maps.Clone(t)
 			t["description"] = t["description"].(string) + limits
+			list[i] = t
+		case t["name"] == "query":
+			t = maps.Clone(t)
+			t["description"] = t["description"].(string) + read
 			list[i] = t
 		}
 	}

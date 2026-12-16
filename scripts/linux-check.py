@@ -56,6 +56,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ETC, VAR, UNITS = "/etc/evidencestore", "/var/lib/evidencestore", "/etc/systemd/system"
 USERS = ETC + "/users.json"
 GATE, VIEW = ETC + "/esgate/gate.json", ETC + "/esview/view.json"
+RULES = ETC + "/rules.json"
 SERVER, CA = ETC + "/server.json", ETC + "/tls/office-ca.crt"
 LE = "/etc/letsencrypt"
 HOOK = LE + "/renewal-hooks/deploy/evidencestore"
@@ -497,17 +498,27 @@ check(code == 0 and petrov.startswith("estk_"), "an employee with the server in 
 pg = work + "/pg-shop.json"
 write(pg, '{"dsn": "host=127.0.0.1 port=9 user=esmcp_bot dbname=shop sslmode=disable", "action_row_limit": 500, "listen": "127.0.0.1:1"}')
 title = "Склад (PostgreSQL)"
-code, text = run(mcp, "--name", "pg-shop", "--settings", pg, "--title", title)
+code, text = run(mcp, "--name", "pg-shop", "--settings", pg, "--title", title, "--writers", "petrov")
 check(code == 0, "install-mcp.sh exits with 0")
 check("the script sets itself: listen" in text and "database is unreachable" in text,
       "it says what it set itself, and shows that the server did not reach the database")
+# Правила (п. 118): файла не было — он заведён, его читают все службы
+# установки; петров меняет, остальные читают; прежний предел из настроек — в
+# правиле тех, кто меняет.
+r = json.loads(read(RULES))
+check(mode(RULES) == "root:evidencestore 0640" and r.get("groups") == [{"name": "pg-shop-writers", "people": ["petrov"]}] and
+      r["rules"] == [{"service": "pg-shop", "who": "pg-shop-writers", "access": "write", "row_limit": 500, "window_rows": 1000, "window": "1h", "actions_per_minute": 10},
+                     {"service": "pg-shop", "who": "*", "access": "read"}] and "(action_row_limit 500) go to the rules of pg-shop" in text and
+      "rule 1: group pg-shop-writers -> write: 500 rows an action, 1000 rows in 1h, 10 actions a minute" in text,
+      "the rules file gets the server's rules, readable by the services: petrov changes, everyone reads, the limit of the settings in the rule")
 mconf = ETC + "/esmcp/pg-shop/mcp.json"
 mdata = VAR + "/esmcp/pg-shop"
 check(active("esmcp-pg-shop") and mode(mconf) == "root:esmcp-pg-shop 0640" and mode(mdata + "/receipts") == "esmcp-pg-shop:esview 2750",
       "esmcp-pg-shop runs as its own user; its settings are closed, its receipts readable by the page's group")
 m = json.loads(read(mconf))
 check(m["listen"] == "0.0.0.0:8444" and m["service"] == "pg-shop" and m["users_file"] == USERS and m["tls_key"] == ETC + "/tls/tls.key" and
-      m["action_row_limit"] == 500 and m["dsn"].startswith("host=127.0.0.1 port=9 "), "its settings: the office's part as given, the rest from the script")
+      m["policy"] == RULES and "action_row_limit" not in m and m["dsn"].startswith("host=127.0.0.1 port=9 "),
+      "its settings: the office's part as given, the rest from the script, the limit gone to the rules")
 check(fetch("https://localhost:8444/healthz", tries=10) == (200, "ok\n") or fetch("https://localhost:8444/healthz")[1].strip() == "ok",
       "the server answers over TLS with the server's certificate")
 init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}'
@@ -520,6 +531,33 @@ def session(token):
 
 code, text = session(petrov)
 check(code == 200 and '"serverInfo"' in text, "the employee's personal token opens an MCP session")
+
+
+def rpc(token, method, params=None, port=8444):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
+    code, text = fetch("https://localhost:%d/mcp" % port, {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                                                           "Authorization": "Bearer " + token}, body)
+    try:
+        return code, json.loads(text)
+    except ValueError:
+        return code, {}
+
+
+def tools(token):
+    code, v = rpc(token, "tools/list")
+    return sorted(t["name"] for t in v["result"]["tools"]) if code == 200 and "result" in v else None
+
+
+def waits(cond, seconds=20):
+    # Файлы правил и сотрудников служба сверяет раз в 10 секунд.
+    for _ in range(seconds):
+        if cond():
+            return True
+        time.sleep(1)
+    return cond()
+
+
+check(tools(petrov) == ["actions", "execute", "query"], "petrov, who changes by the rules, sees the tool that changes")
 check(session(ivanov)[0] == 401, "an employee without the server in their access gets 401")
 _, out = run("runuser", "-u", "esmcp-pg-shop", "--", "/usr/local/bin/esmcp", "-config", mconf, "-pubkey", quiet=True)
 view_text = read(VIEW)
@@ -541,9 +579,66 @@ check(code == 0 and active("esmcp-1c-trade") and active("esmcp-pg-shop"), "a sec
 check(fetch("http://127.0.0.1:8445/healthz", tries=10)[1].strip() == "ok", "--loopback: it listens on 127.0.0.1 without TLS")
 v = json.loads(read(VIEW))
 check([a["name"] for a in v["actions"]] == [title, "1c-trade"] and active("esview"), "the page has both servers")
+r = json.loads(read(RULES))
+check([x["service"] for x in r["rules"]] == ["pg-shop", "pg-shop", "1c-trade"] and r["rules"][2] == {"service": "1c-trade", "who": "*", "access": "read"},
+      "the second server's rules go after those of the first: everyone reads")
+rules_text = read(RULES)
 code, text = run(mcp, "--name", "pg-copy", "--settings", pg, "--port", "8446", "--title", "1c-trade")
-check(code != 0 and "already has a server called" in text and not os.path.exists(ETC + "/esmcp/pg-copy") and
+check(code != 0 and "already has a server called" in text and not os.path.exists(ETC + "/esmcp/pg-copy") and read(RULES) == rules_text and
       "esmcp-pg-copy" not in [p.pw_name for p in pwd.getpwall()], "a name the page already has is refused before anything is written")
+
+# 5c1. Правила вживую (п. 118). Сидоров читает: инструмента, который меняет,
+# у него нет, а вызов его — отказ по правилу с квитанцией, до базы. Правка
+# файла действует без перезапуска; версия с ошибкой в работу не идёт.
+code, out = run("/usr/local/bin/esgate", "users", "add", "-file", USERS, "-name", "sidorov", "-access", "pg-shop", quiet=True)
+sidorov = out.strip().splitlines()[-1] if out.strip() else ""
+check(code == 0 and waits(lambda: tools(sidorov) == ["actions", "query"]), "sidorov, who reads by the rules, sees no tool that changes")
+code, v = rpc(sidorov, "tools/call", {"name": "execute", "arguments": {"sql": "delete from orders", "reason": "check"}})
+said = (v.get("result", {}).get("content") or [{}])[0].get("text", "")
+check(code == 200 and v.get("result", {}).get("isError") and "refused: rule 2 lets sidorov only read here" in said,
+      "his call that changes is refused by rule 2, and nothing runs")
+esmcp_pid = pid("esmcp-pg-shop")
+r = json.loads(rules_text)
+r["groups"][0]["people"].append("sidorov")
+write(RULES, json.dumps(r, ensure_ascii=False, indent=2) + "\n")
+check(waits(lambda: tools(sidorov) == ["actions", "execute", "query"]) and pid("esmcp-pg-shop") == esmcp_pid,
+      "a change of the rules file: sidorov may change too, without a restart of the server")
+good = read(RULES)
+broken = json.loads(good)
+del broken["rules"][0]["row_limit"]
+write(RULES, json.dumps(broken, ensure_ascii=False, indent=2) + "\n")
+log = lambda: subprocess.run(["journalctl", "-u", "esmcp-pg-shop", "--no-pager", "-o", "cat"], capture_output=True, text=True).stdout
+# Файл служба перечитывает при вызове (не чаще раза в 10 с): ждать — вызывая.
+check(waits(lambda: tools(sidorov) == ["actions", "execute", "query"] and
+            "rules not reloaded: the previous version stays in use" in log() and "needs row_limit" in log()),
+      "a version with an error stays out of use, and the log says why")
+code, text = run("runuser", "-u", "esmcp-pg-shop", "--", "/usr/local/bin/esmcp", "-config", mconf, "-check", quiet=True)
+check(code == 1 and "needs row_limit" in text, "esmcp -check says what is wrong in a version")
+write(RULES, good)
+# Шлюз правил ещё не читает (их ему даст установщик чата), а файл без правил
+# шлюза esgate не берёт (P-841): -file — версия с правилом шлюза впереди.
+trial = work + "/rules-trial.json"
+t = json.loads(good)
+t["rules"].insert(0, {"service": "llm", "who": "*", "route": "*"})
+write(trial, json.dumps(t, ensure_ascii=False, indent=2) + "\n")
+code, text = run("/usr/local/bin/esgate", "policy", "show", "-config", GATE, "-file", trial, quiet=True)
+check(code == 0 and "rules of pg-shop (a database server, esmcp):" in text and "rule 3: everyone the server lets in -> read: reads of up to 200 rows" in text and
+      "rules of 1c-trade (a database server, esmcp):" in text and "rule 4: everyone the server lets in -> read" in text,
+      "esgate policy show prints the rules of the database servers")
+code, text = run("/usr/local/bin/esgate", "policy", "can", "-config", GATE, "-file", trial, "-name", "sidorov", quiet=True)
+check(code == 0 and "pg-shop: rule 2, write: 500 rows an action" in text and "1c-trade: refused before the rules" in text,
+      "esgate policy can says what sidorov may do in each database")
+
+
+def refusal():
+    code, text = fetch("https://localhost:8096/api/actions?user=sidorov", auth)
+    if code != 200:
+        return None
+    return next((a for a in json.loads(text).get("actions") or [] if a.get("cause") == "read-only"), None)
+
+
+check(waits(lambda: refusal() is not None) and refusal()["policy"]["rule"] == 2 and len(refusal()["policy"]["version"]) == 64 and
+      refusal()["outcome"] == "refused", "the manager's page shows the refusal with the rule and the version of the rules")
 
 # 5d. --force с локальной моделью: настройки заново, три обычных маршрута с
 # адресом локальной модели; серверы действий на странице остаются.
@@ -565,7 +660,6 @@ check([a["name"] for a in v["actions"]] == [title, "1c-trade"] and active("esgat
 # за шлюзом. Образ — заглушка (scripts/chat-stub) или названный в
 # ES_CHAT_IMAGE настоящий. Своя модель чата — модель проверки (18080), облако —
 # вторая (18081).
-RULES = ETC + "/rules.json"
 CHAT = "https://localhost:8447"
 if shutil.which("docker") is None or subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
     check("--chat" not in sys.argv, "docker is on this machine: the chat's installer needs it")
@@ -598,8 +692,10 @@ else:
     check(len(service) == 1 and service[0]["vouches"] == "X-OpenWebUI-User-Email" and service[0]["from"] == ["127.0.0.1", "::1"] and
           service[0]["domain"] == "office.example" and mode(USERS) == "root:evidencestore 0640",
           "the chat's service is on the users file: it names people of its domain, from this machine only")
-    check(json.loads(read(RULES))["rules"][0] == {"service": "llm", "who": "*", "route": "/local"} and mode(RULES) == "root:esgate 0640",
-          "the rules let everyone the gateway lets in use the office's model")
+    r = json.loads(read(RULES))
+    check(r["rules"][0] == {"service": "llm", "who": "*", "route": "/local"} and mode(RULES) == "root:evidencestore 0640" and
+          [x for x in r["rules"] if x["service"] != "llm"] == json.loads(good)["rules"] and active("esmcp-pg-shop"),
+          "the rules let everyone the gateway lets in use the office's model; those of the database servers stay")
 
     def chat_call(path, token="", body=None):
         headers = {"Content-Type": "application/json"}
@@ -654,9 +750,11 @@ else:
     check(code == 0 and "route /cloud -> http://127.0.0.1:18081/v1, private requests -> http://127.0.0.1:18080/v1 as office-model" in text and
           "shown only now" not in text, "the cloud is added by a second run; the administrator's password is not made again")
     r = json.loads(read(RULES))
-    check(r["groups"] == [{"name": "cloud", "service_groups": ["Сотрудники"]}] and
-          r["rules"][0] == {"service": "llm", "who": "cloud", "route": "/cloud", "limit": "2/day", "private": "local"},
-          "the rules: the cloud for the chat's group, with the limit, what is private to the office's model")
+    # Группа cloud — впереди, группы серверов баз (п. 118) остаются за ней.
+    check(r["groups"] == [{"name": "cloud", "service_groups": ["Сотрудники"]}] + json.loads(good)["groups"] and
+          r["rules"][0] == {"service": "llm", "who": "cloud", "route": "/cloud", "limit": "2/day", "private": "local"} and
+          [x for x in r["rules"] if x["service"] != "llm"] == json.loads(good)["rules"],
+          "the rules: the cloud for the chat's group, with the limit, what is private to the office's model; those of the database servers stay")
     admin = signin("admin@office.example", password)
     check(admin != "", "the chat's data stays: the administrator signs in as before")
     code, text = chat_call("/api/models", admin)

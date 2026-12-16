@@ -52,7 +52,7 @@ docker compose exec store esundo apply -config /state/store/undo.json -plan undo
 
 ## The MCP server: esmcp
 
-Tools: `query` (read; at most `max_rows` rows, 200 by default, and at most 16 MB of them: the rest of the answer is not kept, and the result says `truncated`), `execute` (one statement in `sql`, or up to 100 in `statements`, run in order as one transaction), `actions` (the agent's latest actions from its receipts, made in any of its sessions, undos and refused reads among them, with their transaction ids and outcomes), and `undo_preview` and `undo_apply` when the config has an `undo` section.
+Tools: `query` (read; at most `max_rows` rows of the agent's rule, 200 by default, and at most 16 MB of them: the rest of the answer is not kept, and the result says `truncated`), `execute` (one statement in `sql`, or up to 100 in `statements`, run in order as one transaction), `actions` (the agent's latest actions from its receipts, made in any of its sessions, undos and refused reads among them, with their transaction ids and outcomes), and `undo_preview` and `undo_apply` when the config has an `undo` section. Which of them an agent gets, and with what limits, says [its rule](#who-may-do-what-the-rules).
 
 The server runs the transaction, and nothing is committed before its `COMMIT`. Each statement goes to the database wrapped in `PREPARE` over the extended protocol, so the database's own parser lets only `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` and `VALUES` through: `BEGIN`, `COMMIT`, `SET`, `DO`, `CALL`, `COPY` and schema changes are refused before anything runs. One statement that creates a table does pass that parser, `SELECT … INTO`: the server knows it by the database's answer (the tag `SELECT` with no description of rows) and rolls the action back, with the outcome `failed`. Every call starts with `DISCARD ALL`.
 
@@ -63,9 +63,8 @@ The server runs the transaction, and nothing is committed before its `COMMIT`. E
   "receipts": "/var/lib/esmcp/receipts.jsonl",
   "key": "/etc/esmcp/esmcp.key",
   "pg_source": "pg-agent",
-  "action_row_limit": 500,
-  "window_rows": 5000, "window": "10m",
-  "actions_per_minute": 30,
+  "service": "pg-shop",
+  "policy": "/etc/evidencestore/rules.json",
   "statement_timeout": "1m",
   "lock_timeout": "10s",
   "reply_timeout": "75s"
@@ -74,9 +73,9 @@ The server runs the transaction, and nothing is committed before its `COMMIT`. E
 
 | Limit | What it stops | What happens |
 |---|---|---|
-| `action_row_limit` | one action changes too many rows | rolled back before commit |
-| `window_rows` per `window` | the agent splits a large change into parts within one window | the part that overflows the window is rolled back before commit |
-| `actions_per_minute` | an agent in a loop | refused before the action reaches the database |
+| `row_limit` of the rule | one action changes too many rows | rolled back before commit |
+| `window_rows` per `window` of the rule | the agent splits a large change into parts within one window | the part that overflows the window is rolled back before commit |
+| `actions_per_minute` of the rule | an agent in a loop | refused before the action reaches the database |
 | `statement_timeout` | a query that hangs or waits on a lock | cancelled on the database server, the connection closed |
 | `reply_timeout` | a database that stops answering without closing the connection (a frozen machine, a `COMMIT` that waits for a synchronous replica) | the connection closed; on `COMMIT` the outcome is `unknown`: `may have been committed`, people get `commit-unknown` |
 
@@ -87,6 +86,43 @@ In each case the agent is told not to split or retry and to call a person, the r
 A manager sees the actions, with their reasons, limits and undos, on the [manager's page](llm-gateway.md#what-agents-did-in-the-databases), when the server's receipts are named in the settings of `esview`.
 
 The limits bound how much an agent changes and how fast, not what it sets out to do. An agent that splits a task into actions within the limit of one action, and waits for the window to free up before the next part, is refused nothing, though it is told not to split: in a live run on 8 December, Codex did so with 15 products under a limit of 10, while Claude Code asked a person. Each part is an action with its own receipt and reason. If a smaller pace is what you want, lower `window_rows` or lengthen `window`.
+
+### Who may do what: the rules
+
+`service` is the server's name and `policy` the rules file: the same file the gateway `esgate` reads for its routes ([Rules](llm-gateway.md#rules), [One file for the gateway and the databases](llm-gateway.md#one-file-for-the-gateway-and-the-databases)), one for the whole office. The rules of this server say who may only read, who may change data and with what limits:
+
+```json
+{
+  "groups": [
+    {"name": "devs", "departments": ["Разработка"]},
+    {"name": "bots", "people": ["nightly-report"]}
+  ],
+  "rules": [
+    {"service": "llm", "who": "*", "route": "/local"},
+    {"service": "pg-shop", "who": "devs", "access": "write", "row_limit": 100, "window_rows": 1000, "window": "1h", "actions_per_minute": 5, "undo": true},
+    {"service": "pg-shop", "who": "bots", "access": "read", "max_rows": 1000},
+    {"service": "pg-shop", "who": "*", "access": "read"}
+  ]
+}
+```
+
+| Word | Meaning | Default |
+|---|---|---|
+| `access` | `read`: `query` and `actions` only; `write`: `execute` and the undo preview too | required |
+| `max_rows` | rows one read gives, 1 to 100,000 | 200 |
+| `row_limit` | rows one action may change, 1 to 1,000,000 | required with `write` |
+| `window_rows`, `window` | rows all actions of the agent may change in the window, which is 1m to 24h | required with `write` |
+| `actions_per_minute` | actions a minute, 1 to 1,000 | 10 with `write` |
+| `undo` | the agent may undo its own actions (`undo_apply`) | `false` |
+
+- Nothing is allowed by default. The first rule of this server whose group (`who`) holds the agent decides; `"*"` holds everyone the server lets in. An agent no rule names is refused every call. Rule numbers are places in the file, counted over all services from 1, as for the gateway.
+- A rule to write without `row_limit`, `window_rows` or `window` is an error of the file, and so is a word to write in a rule to read: the server does not start with such a file.
+- Whom a group holds: a person by name (`people`), by the department on the [users list](llm-gateway.md#who-sent-it-personal-tokens) (`departments`), or by the group the chat names them in (`service_groups`, for the gateway only). Agents of the config (`agents`) are known by name only; over stdio, the agent is the one the config names (`agent`).
+- The tools an agent sees are those of its rule: with `read` the list has no `execute` and no undo tools, without `undo` no `undo_apply`, and the descriptions carry the limits of its rule. A call its rule does not allow is refused before it reaches the database. The refusal is a receipt with the cause `no-rule`, `read-only` or `no-undo` and what the agent tried, it raises no alert, and it is not counted against the limits.
+- The receipt of every call names the rule that decided and the version of the file (`policy`: `rule`, `version`, the SHA-256 of the file's bytes); the [manager's page](llm-gateway.md#what-agents-did-in-the-databases) shows them next to the action.
+- The file is read again without a restart, at a call, at most every 10 seconds, and the rule is looked up again at every call. A version with an error is not used: the previous one stays, and the server's log says what is wrong. `esmcp -config FILE -check` prints the rules of this server as it reads them (exit code 0 when the file is good, 1 when not); `-check -rules NEW` checks a new file before it replaces the old one. `esgate policy show` prints the rules of every service in the file, and `esgate policy can -name NAME` what one person may do in each of them, once the file has rules of the gateway too (`install-chat.sh` writes them); until then `esmcp -check` is the way to see them.
+- The rights of the server's role in the database stay the second lock: which tables can be changed at all is the role's, the rules only narrow what an agent may do through it.
+- The limits of earlier versions in the config (`action_row_limit`, `window_rows`, `window`, `actions_per_minute`, `max_rows`) are refused at start, with the rule to write in their place; the installers move them to the rules file themselves.
 
 ### The fence of the transaction id
 
@@ -133,6 +169,7 @@ By default the MCP client starts `esmcp` itself, on the agent's computer, so the
   "listen": "0.0.0.0:8444",
   "tls_cert": "/etc/esmcp/tls.crt", "tls_key": "/etc/esmcp/tls.key",
   "users_file": "/etc/evidencestore/users.json", "service": "pg-shop",
+  "policy": "/etc/evidencestore/rules.json",
   "agents": [
     {"name": "nightly-report", "token_sha256": "<esmcp -new-token>"}
   ],
@@ -142,7 +179,7 @@ By default the MCP client starts `esmcp` itself, on the agent's computer, so the
 
 - Employees come in with their personal tokens from the [users file](llm-gateway.md#who-sent-it-personal-tokens), the one the gateway `esgate` reads: those whose `access` names this server's `service` (`pg-shop` here). The token that names a person to the gateway names them here too, so what they asked a model and what their agent then did in the database are under one name. The list is read again without a restart, at a call, at most every 10 seconds: a person taken off it, or this service taken off their `access`, gets `401` within 10 seconds. A person this server does not let in gets `401`, as a token nobody holds does, and the log names them.
 - `agents` holds the clients that are not people, such as a nightly report: `esmcp -new-token` prints a token and its SHA-256 for `agents`, and the config holds only the hash; such a token is revoked by removing its line and restarting the service. A server without `users_file` lets in `agents` only. The name of an agent and its token belong to it alone: a users file that gives either to a person this server lets in, or the token to anyone under another name, is refused (at start, the server does not start; later, the previous list stays in use). A bot may be on the list under its own name and token, to reach the gateway.
-- Whose an action is comes from the token, not from what the client says about itself: the name goes into the receipts, the limits and the alerts. The clients of one employee (Claude Code, Codex, two windows of either) share the token, so here they are one agent: one connection to the database, one queue, one set of limits.
+- Whose an action is comes from the token, not from what the client says about itself: the name goes into the receipts, the rules, the limits and the alerts; the department of the person, for the rules, comes from the users file. The clients of one employee (Claude Code, Codex, two windows of either) share the token, so here they are one agent: one connection to the database, one queue, one set of limits.
 - Outside a loopback address `listen` needs `tls_cert` and `tls_key`: tokens, SQL and rows of the database go over it. A renewed certificate is taken without a restart. Issue it from the office CA, as for [`esgate`](llm-gateway.md), and keep the service reachable from the office network or a VPN only: the cloud model never calls it, the client on the employee's computer does.
 - The endpoint is `/mcp`; `/healthz` answers `ok` without a token. Both eras of MCP are served, as over stdio: `2026-07-28` (every request carries its version, and `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` must match the body, or the answer is `400` with `-32020`) and `2024-11-05` … `2025-11-25` (with `initialize`, which issues an `Mcp-Session-Id`: it only scopes a cancel to its own session, and the server keeps no state behind it). Answers are single JSON objects; `GET` and `DELETE` get `405`. A request with an `Origin` header is refused (`403`) unless `allowed_origins` names it: command-line clients send none, and a browser does, so a web page open on an employee's computer is refused.
 - Agents work at once, each with its own connection to the database; the calls of one agent go one at a time, as in one stdio session. At most 16 calls of one agent are on the server at once (being read, waiting or running): one more gets `429` without its body being read, so an agent cannot fill the service's memory with its own queue. The text of a database error is kept to its first 8 KiB per field: PostgreSQL repeats in an error what it was given. What is not bounded: an answer of `query` waits for a client that reads slowly with no time limit, so an agent with a token can hold memory that way (up to 16 answers at once). On stop, calls waiting in a queue get `503` and do not start; calls in progress run to their end. A connection idle for `idle_close` (5 minutes by default) is closed, and the next call opens a new one and checks the role again. All agents of the service keep one chain of receipts, with the agent named in every receipt; the limits are counted per agent, as before.
@@ -177,7 +214,8 @@ On the office server that [`install-server.sh`](llm-gateway.md#on-linux) set up,
 ./install-mcp.sh --name 1c-trade --settings 1c-trade.json --port 8445 --title "1С Торговля"
 ```
 
-- `--settings` is a file with what only the office knows, in UTF-8: the database (`dsn`) or 1C (`"system": "1c"` and the section `1c`), and the limits, such as `{"dsn": "host=127.0.0.1 user=esmcp_bot password=… dbname=shop sslmode=disable", "action_row_limit": 500, "actions_per_minute": 30}`. The script adds `listen` (`--port`, 8444 by default; each server its own), the certificate and the users file of the office server, `service`, `receipts` and `key`, and says which of these it replaced if the file had them. Delete the file once the server runs: it holds the password, and the script keeps its own copy, `/etc/evidencestore/esmcp/<name>/mcp.json`, readable by root and the service only.
+- `--settings` is a file with what only the office knows, in UTF-8: the database (`dsn`) or 1C (`"system": "1c"` and the section `1c`), such as `{"dsn": "host=127.0.0.1 user=esmcp_bot password=… dbname=shop sslmode=disable"}`. The script adds `listen` (`--port`, 8444 by default; each server its own), the certificate and the users file of the office server, `service`, `policy`, `receipts` and `key`, and says which of these it replaced if the file had them. Delete the file once the server runs: it holds the password, and the script keeps its own copy, `/etc/evidencestore/esmcp/<name>/mcp.json`, readable by root and the service only.
+- The rules: `policy` is the rules file of the gateway (`/etc/evidencestore/rules.json` if the gateway has none, which the script creates). If the file has no rule of this server yet, the script adds two at its end: the people named by `--writers` (a comma-separated list, a group `<name>-writers` in the file) may change data with 100 rows an action, 1000 rows an hour and 10 actions a minute, and everyone else the server lets in may read. The rules of other services, and rules of this server that are already there, are never changed: edit them by hand ([Who may do what](#who-may-do-what-the-rules)). Limits of an earlier version in the settings go to the rule to write. The script checks the result with `esmcp -check`, puts the previous file back if the server does not take it, and prints the server's rules at the end.
 - `--name` is the server's name in the `access` of the users file, in the service and its user (`esmcp-<name>`) and in its folders: lowercase letters, digits, `-` and `_`, up to 26. Employees come in with the personal tokens they have for the gateway: `esgate users add … -access llm,pg-shop`.
 - `--title` is how the manager's page calls the server, the name by default. The script names the server in `actions` of the page's settings and restarts `esview`; the receipts folder, `/var/lib/evidencestore/esmcp/<name>/receipts`, belongs to the page's group. A title the page already has for another server is refused before anything is written, and a page that does not start with the new server gets its settings back.
 - `--loopback`: listen on `127.0.0.1` without TLS, for a trial with the agents on the same machine.
@@ -197,7 +235,8 @@ On the office server that [`install-server.ps1`](llm-gateway.md#in-one-run) set 
 .\install-mcp.ps1 -Name 1c-trade -Settings 1c-trade.json -Port 8445 -Title "1С Торговля"
 ```
 
-- `-Settings` is a file with what only the office knows, in UTF-8: the database (`dsn`) or 1C (`"system": "1c"` and the section `1c`), and the limits, such as `{"dsn": "host=127.0.0.1 user=esmcp_bot password=… dbname=shop sslmode=disable", "action_row_limit": 500, "actions_per_minute": 30}`. The script adds `listen` (`-Port`, 8444 by default; each server its own), the certificate and the users file of the office server, `service`, `receipts`, `key` and `log`, and says which of these it replaced if the file had them. Delete the file once the server runs: it holds the password, and the script keeps its own copy, readable by the service and the administrators only.
+- `-Settings` is a file with what only the office knows, in UTF-8: the database (`dsn`) or 1C (`"system": "1c"` and the section `1c`), such as `{"dsn": "host=127.0.0.1 user=esmcp_bot password=… dbname=shop sslmode=disable"}`. The script adds `listen` (`-Port`, 8444 by default; each server its own), the certificate and the users file of the office server, `service`, `policy`, `receipts`, `key` and `log`, and says which of these it replaced if the file had them. Delete the file once the server runs: it holds the password, and the script keeps its own copy, readable by the service and the administrators only.
+- The rules, as on Linux: the rules file of the gateway, or `C:\ProgramData\evidencestore\rules.json`, gets a rule to write for the people named by `-Writers` (with the same default limits) and a rule to read for everyone else, unless it already has rules of this server; the service and the gateway are granted read on it. The script checks the result with `esmcp -check`, puts the previous file back if the server does not take it, and prints the server's rules at the end.
 - `-Name` is the server's name in the `access` of the users file, in the service (`esmcp-<Name>`, under `NT SERVICE\esmcp-<Name>`) and in its folder, `C:\ProgramData\evidencestore\esmcp\<Name>`: lowercase letters, digits, `-` and `_`. Employees come in with the personal tokens they have for the gateway: `esgate users add … -access "llm,pg-shop"`.
 - `-Title` is how the manager's page calls the server, `-Name` by default. The script names the server in `actions` of the page's settings, grants the page's account the receipts folder and restarts `esview`; a title the page already has for another server is refused before anything is written, and a page that does not start with the new server gets its settings back.
 - `-Loopback`: listen on `127.0.0.1` without TLS and without a firewall rule, for a trial with the agents on the same machine. Otherwise the port is opened for `-Allow` (`LocalSubnet` by default).
@@ -214,13 +253,16 @@ New-Item -ItemType Directory -Force "$d\keys", "$d\receipts", "$d\log", "$d\tls"
 Copy-Item esmcp.exe, esreceipt.exe $p
 & "$p\esreceipt.exe" keygen -key "$d\keys\esmcp.key"
 # mcp.json in $d: "listen", "tls_cert" and "tls_key" (in $d\tls), "receipts": "receipts/receipts.jsonl",
-# "key": "keys/esmcp.key", "log": "log/esmcp.log", the agents or the users file, and dsn or the section 1c
+# "key": "keys/esmcp.key", "log": "log/esmcp.log", "service", "policy": "rules.json",
+# the agents or the users file, and dsn or the section 1c; rules.json in $d (above)
+& "$p\esmcp.exe" -config "$d\mcp.json" -check
 New-Service esmcp -BinaryPathName "`"$p\esmcp.exe`" -config `"$d\mcp.json`"" -StartupType Automatic | Out-Null
 sc.exe config esmcp obj= "NT SERVICE\esmcp"
 sc.exe failure esmcp reset= 86400 actions= restart/60000/restart/60000/restart/60000
 sc.exe failureflag esmcp 1
 icacls $d /grant "NT SERVICE\esmcp:RX"
 icacls "$d\mcp.json" /grant "NT SERVICE\esmcp:R"
+icacls "$d\rules.json" /grant "NT SERVICE\esmcp:R"
 icacls "$d\keys" /grant "NT SERVICE\esmcp:(OI)(CI)M"
 icacls "$d\keys\esmcp.key" /grant "NT SERVICE\esmcp:R"
 icacls "$d\receipts" /grant "NT SERVICE\esmcp:(OI)(CI)M"
@@ -259,7 +301,7 @@ esundo apply -config undo.json -plan undo-749.json -by alice -reason "deleted by
 }
 ```
 
-The same section, under `undo`, gives the agent `undo_preview` and `undo_apply` in `esmcp`; then the agent can undo only actions from its own server's receipts.
+The same section, under `undo`, gives the agent `undo_preview` and `undo_apply` in `esmcp`; then the agent can undo only actions from its own server's receipts, and only if its rule says `"undo": true`.
 
 ## The collector's postgres input
 
@@ -368,6 +410,7 @@ The collector's `/metrics` (`metrics_listen`) shows every source, the slot, the 
 
 The most important ones; all of them, with their causes, are in [experiments/pg-undo](../experiments/pg-undo/README.md) (in Russian), and those of the store in [Known limitations](limitations.md).
 
+- The rules know a person by the name of their token and their department on the users list: a person moved to another department on the list gets the rule of the new one within 10 seconds. A refusal by the rules raises no alert: a manager sees it on the page.
 - The limits stop only actions through `esmcp`. The agent's own role only reads; a write right granted to it after `-setup-sql` is a fingerprint and, with `require_gateway`, an alert after commit. The rate lock works on one machine: in the network mode all agents go through one.
 - Over stdio a client that gives up on a call does not stop it: the call runs to its end within `statement_timeout`, and an action may commit; `actions` shows its outcome. Over the network it is cancelled up to `COMMIT` ([Over the network](#over-the-network)). Either way set the client's tool timeout longer than `statement_timeout` (Codex: `tool_timeout_sec`), or long actions are given up. On SIGTERM or Ctrl+C the stdio server lets the call in progress finish and write its outcome, then exits (an MCP client closes the input and then sends SIGTERM).
 - The agent named in the receipts is whoever holds the token: a personal token given to a colleague or copied from an employee's computer names the employee ([personal tokens](llm-gateway.md#limits)).

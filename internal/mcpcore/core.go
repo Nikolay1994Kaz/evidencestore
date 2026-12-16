@@ -24,6 +24,8 @@ import (
 	"log/slog"
 	"sync/atomic"
 	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 )
 
 // Adapter — система, в которую агент ходит через ядро.
@@ -45,6 +47,11 @@ type Adapter interface {
 	Idle() bool
 	// Close закрывает соединение с системой; следующий вызов откроет новое.
 	Close()
+	// Refusal — тело квитанции вызова инструмента tool с аргументами args
+	// (как их прислал клиент), который правило не пустило (Config.Rules):
+	// то, что агент пытался сделать, — в квитанции отказа, как у вызова,
+	// который шёл. Ядро ставит в нём общие поля и исход refused.
+	Refusal(tool string, args json.RawMessage) Body
 }
 
 // Info — сведения адаптера о себе.
@@ -55,6 +62,11 @@ type Info struct {
 	// когда агенту он не выдан (у PostgreSQL — undo_apply без хранилища), иначе
 	// его действия из окна перестали бы считаться.
 	ActionTools []string
+	// WriteTools — инструменты, которые меняют систему или готовят изменение
+	// (у PostgreSQL — execute, undo_preview, undo_apply): правило с access
+	// read их не даёт. UndoTools — откат своего действия агентом (undo_apply):
+	// нужно ещё undo в правиле. Прочие инструменты — чтение (п. 118).
+	WriteTools, UndoTools []string
 }
 
 // Settings — агент, его квитанции и пределы, как их задаёт адаптер.
@@ -86,6 +98,9 @@ type Receipts struct {
 // Limits — пределы агента, числами: что они значат в системе, ядро не знает.
 // 0 — без предела.
 type Limits struct {
+	// MaxRows — строк одного чтения: его держит адаптер; 0 — его значение
+	// по умолчанию.
+	MaxRows          int
 	ActionsPerMinute int // действий в минуту
 	RowLimit         int // строк одного действия
 	// WindowRows — строк всех действий агента за Window.
@@ -97,9 +112,27 @@ type Limits struct {
 	ActionTime time.Duration
 }
 
+// Grant — что правила (internal/policy, DECISIONS, п. 118) дают агенту на
+// один вызов: правило, права и пределы.
+type Grant struct {
+	// Version — отпечаток файла правил; Rule — номер решившего правила, 0 —
+	// ни одно не подошло: нельзя ничего. Оба — в квитанцию.
+	Version string
+	Rule    int
+	// Write — можно инструменты Info.WriteTools; Undo — и Info.UndoTools.
+	Write, Undo bool
+	// Limits — пределы правила; ActionTime — у адаптера.
+	Limits Limits
+}
+
 // Config — настройки самого ядра.
 type Config struct {
 	Log *slog.Logger // журнал сервера; nil — никуда
+	// Rules — что правила дают агенту сейчас (Grant). Ядро спрашивает их
+	// раз на запрос, и весь запрос идёт по этому ответу: правка файла правил
+	// действует со следующего вызова, а не посреди действия. nil — правил
+	// нет: можно всё, пределы — адаптера (тесты).
+	Rules func() Grant
 	// Now — часы: время действия, конверта квитанции, счёта. nil — time.Now.
 	Now func() time.Time
 	// NewID — номер нового действия. nil — время UTC и 6 случайных байт.
@@ -120,6 +153,9 @@ type Core struct {
 	// незаписанная квитанция исхода оставляют намерение без исхода — и
 	// снимают отметку.
 	settled atomic.Bool
+	// grant — ответ правил на запрос, который идёт (HandleContext); nil —
+	// запроса нет.
+	grant *Grant
 }
 
 // New собирает ядро над адаптером a.
@@ -153,3 +189,38 @@ func (c *Core) Close() { c.adapter.Close() }
 
 // now — часы ядра (Config.Now).
 func (c *Core) now() time.Time { return c.cfg.Now() }
+
+// Grant — что правила дают агенту: в запросе — тот ответ, по которому он
+// идёт, вне запроса — свежий. ok == false — правил нет (Config.Rules nil):
+// можно всё, пределы — адаптера.
+func (c *Core) Grant() (g Grant, ok bool) {
+	if c.cfg.Rules == nil {
+		return Grant{}, false
+	}
+	if c.grant != nil {
+		return *c.grant, true
+	}
+	return c.cfg.Rules(), true
+}
+
+// Limits — пределы агента для вызова: по правилу, когда правила есть, иначе
+// own — пределы адаптера. Время действия (ActionTime) — всегда адаптера.
+// Адаптер зовёт его из Settings.
+func (c *Core) Limits(own Limits) Limits {
+	g, ok := c.Grant()
+	if !ok {
+		return own
+	}
+	lim := g.Limits
+	lim.ActionTime = own.ActionTime
+	return lim
+}
+
+// policyRef — правило вызова для квитанции; nil — правил нет.
+func (c *Core) policyRef() *gateway.PolicyRef {
+	g, ok := c.Grant()
+	if !ok {
+		return nil
+	}
+	return &gateway.PolicyRef{Version: g.Version, Rule: g.Rule}
+}

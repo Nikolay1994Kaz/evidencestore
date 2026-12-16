@@ -91,7 +91,8 @@ The machine needs Docker.
         the Open WebUI image; the version the gateway was checked against by
         default.
   --force
-        a new token for the chat's service and the rules file written anew.
+        a new token for the chat's service and the gateway's rules written
+        anew (the rules of the database servers in the file stay).
   --remove
         delete the chat's service and container; its data, its settings and
         what it added to the gateway stay.
@@ -375,10 +376,30 @@ def sha(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
 
+def rules_of(path):
+    # Файл правил, только что созданный пустым, — пустые правила.
+    return {} if os.path.getsize(path) == 0 else load(path)
+
+def mine(x):
+    # Своё у этого скрипта в файле правил: правила шлюза (служба llm) и
+    # группа cloud. Правила других служб (серверов баз, п. 118) и их группы
+    # пишут не здесь.
+    return isinstance(x, dict) and (x.get("service") == "llm" if "service" in x else x.get("name") == "cloud")
+
+def rules_sha(path):
+    # Отпечаток своего в файле: правка чужих правил его не меняет.
+    v = rules_of(path)
+    own = {"groups": [g for g in v.get("groups") or [] if mine(g)], "rules": [r for r in v.get("rules") or [] if mine(r)]}
+    return hashlib.sha256(json.dumps(own, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+def has_llm(path):
+    return any(mine(r) for r in rules_of(path).get("rules") or [])
+
 def write_rules(path, plan_path, gate_conf):
     # Правила: своя модель — всем, кого шлюз пускает; облако — группе чата, с
     # пределом в сутки, личное — к своей модели. Прочие маршруты шлюза (Claude
-    # Code, Codex) — всем, как было без файла правил.
+    # Code, Codex) — всем, как было без файла правил. Правила других служб и
+    # их группы остаются, как были, после правил шлюза.
     p = load(plan_path)
     groups, out = [], []
     if p.get("cloud"):
@@ -388,6 +409,9 @@ def write_rules(path, plan_path, gate_conf):
     for r in load(gate_conf).get("routes") or DEFAULT_ROUTES:
         if r.get("path") not in OURS:
             out.append({"service": "llm", "who": "*", "route": r["path"]})
+    v = rules_of(path)
+    groups += [g for g in v.get("groups") or [] if not mine(g)]
+    out += [r for r in v.get("rules") or [] if not mine(r)]
     save(path, {"groups": groups, "rules": out})
 
 def gate(path, plan_path, rules_path, key_file):
@@ -586,6 +610,10 @@ elif cmd == "is-ip":
         sys.exit(1)
 elif cmd == "sha":
     print(sha(a[0]))
+elif cmd == "rules-sha":
+    print(rules_sha(a[0]))
+elif cmd == "has-llm":
+    sys.exit(0 if has_llm(a[0]) else 1)
 elif cmd == "rules":
     write_rules(*a)
 elif cmd == "gate":
@@ -697,16 +725,23 @@ policy=$(python3 "$py" gate "$gate_conf" "$plan" "$rules" "${local_key:+$etc/esg
 if [ "$policy" != "$rules" ]; then
 	say "the gateway's settings name a rules file of their own ($policy): it is kept. It needs a rule that lets the chat's people use /local${cloud:+ and /cloud}"
 else
-	# Файл правил, который писал этот скрипт и никто не правил, пишется
-	# заново; правленый руками остаётся.
-	if [ "$force" -eq 1 ] || [ ! -e "$rules" ] || [ "$(python3 "$py" sha "$rules")" = "$(python3 "$py" get "$chat_json" rules_sha256 2>/dev/null || true)" ]; then
-		[ -e "$rules" ] || install -o root -g esgate -m 0640 /dev/null "$rules"
+	# Правила шлюза, которые писал этот скрипт и никто не правил, пишутся
+	# заново, а правленые руками остаются; правил шлюза в файле нет (файл
+	# завёл установщик сервера базы) — дописываются. Правила других служб
+	# остаются всегда. Файл читают все службы установки (группа evidencestore):
+	# шлюз и серверы баз. Прежний отпечаток (rules_sha256) — всего файла.
+	if [ "$force" -eq 1 ] || [ ! -e "$rules" ] || ! python3 "$py" has-llm "$rules" ||
+		[ "$(python3 "$py" sha "$rules")" = "$(python3 "$py" get "$chat_json" rules_sha256 2>/dev/null || true)" ] ||
+		[ "$(python3 "$py" rules-sha "$rules")" = "$(python3 "$py" get "$chat_json" rules_llm_sha256 2>/dev/null || true)" ]; then
+		[ -e "$rules" ] || install -o root -g evidencestore -m 0640 /dev/null "$rules"
 		python3 "$py" rules "$rules" "$plan" "$gate_conf"
 		say "the rules $rules: the office's model for everyone the chat names${cloud:+, the cloud for the group \"$cloud_group\" of the chat, $cloud_limit questions a day each}"
 	else
-		say "the rules $rules were changed by hand and are kept (--force writes them anew). They need a rule that lets the chat's people use /local${cloud:+ and /cloud}"
+		say "the gateway's rules in $rules were changed by hand and are kept (--force writes them anew). They need a rule that lets the chat's people use /local${cloud:+ and /cloud}"
 	fi
-	python3 "$py" set "$plan" rules_sha256 "$(python3 "$py" sha "$rules")"
+	chown root:evidencestore "$rules"
+	chmod 0640 "$rules"
+	python3 "$py" set "$plan" rules_llm_sha256 "$(python3 "$py" rules-sha "$rules")"
 fi
 if ! cmp -s "$gate_conf" "$tmp/gate.before"; then
 	say "the gateway's settings $gate_conf, checked as at a start (esgate -check)"

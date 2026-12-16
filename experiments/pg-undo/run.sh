@@ -293,7 +293,8 @@ cat >"$WORK/mcp.json" <<EOF
   "key": "mcp/esmcp.key",
   "head": "mcp-head/esmcp.head",
   "pg_source": "$SRC",
-  "action_row_limit": $ROWS,
+  "service": "pg-shop",
+  "policy": "rules.json",
   "undo": {
     "index": "pg-index/index.jsonl",
     "stamp": ["$BIN/evidencestore", "stamp", "-config", "$CFG"],
@@ -313,12 +314,25 @@ cat >"$WORK/mcp-strict.json" <<EOF
   "key": "mcp/esmcp.key",
   "head": "mcp-head/esmcp.head",
   "pg_source": "$SRC",
-  "statement_timeout": "1s",
-  "actions_per_minute": 4,
-  "window_rows": 50,
-  "window": "10m"
+  "service": "pg-shop",
+  "policy": "rules.json",
+  "statement_timeout": "1s"
 }
 EOF
+# Пределы агентов — в файле правил (DECISIONS, п. 118). support-bot меняет до
+# ROWS строк одним действием и откатывает свои ошибки сам (undo); окна и
+# частоты у него, как раньше, по сути нет — наибольшие значения, какие правила
+# позволяют. batch-bot — со строгими пределами (таймер запроса — в его настройках).
+cat >"$WORK/rules.json" <<EOF
+{
+  "groups": [{"name": "support", "people": ["support-bot"]}, {"name": "batch", "people": ["batch-bot"]}],
+  "rules": [
+    {"service": "pg-shop", "who": "support", "access": "write", "row_limit": $ROWS, "window_rows": 100000000, "window": "24h", "actions_per_minute": 1000, "undo": true},
+    {"service": "pg-shop", "who": "batch", "access": "write", "row_limit": 50, "window_rows": 50, "window": "10m", "actions_per_minute": 4}
+  ]
+}
+EOF
+"$BIN/esmcp" -config "$WORK/mcp.json" -check >/dev/null || die "esmcp не принял правила: $("$BIN/esmcp" -config "$WORK/mcp.json" -check 2>&1)"
 mcp_strict() { python3 -I "$HERE/mcp_call.py" "$BIN/esmcp" "$WORK/mcp-strict.json" "$1" "$2" 2>>"$WORK/mcp.log"; }
 # Настройки оператора для esundo: база, то, как достать записи из хранилища, и
 # квитанции отката — свой файл и свой ключ. Оператор откатывает ролью отката:

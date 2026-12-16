@@ -1,0 +1,323 @@
+{
+ "packages": [
+  "./internal/policy/",
+  "./internal/mcpcore/",
+  "./internal/mcpserver/",
+  "./internal/mcp1c/",
+  "./cmd/esmcp/",
+  "./cmd/esgate/",
+  "./internal/pginput/",
+  "./internal/view/"
+ ],
+ "run": "^Test(Grant|ParseDB|FileDB|DBText|Rules|ConfigRules|GrantFor|CheckRules|RulesExample|PolicyShow|PolicyCan|PolicyOtherServices|PolicyRefusals|ActionsShowTheRules)",
+ "note": "Общие правила для баз (DECISIONS п. 118): разбор правил вида db (access, max_rows, row_limit, window_rows, window, actions_per_minute, undo), решение — первое подошедшее, номер — место в файле; ядро MCP пускает к инструментам по правилу агента, отказ — квитанция с причиной no-rule, read-only или no-undo, номером правила и отпечатком файла, без расхода пределов и без тревоги; пределы — правила на каждый вызов; esmcp: policy обязателен, старые пределы в настройках — ошибка, люди — по списку с отделом, агенты — по имени, -check; esgate policy show|can — и базы; страница руководителя показывает правило.",
+ "mutations": [
+  {
+   "name": "D1 решает последнее подошедшее правило базы",
+   "file": "internal/policy/policy.go",
+   "old": "\tfor _, x := range r.own {\n\t\tif r.in(x.Who, p) {\n\t\t\treturn x.Grant\n\t\t}\n\t}\n\treturn Grant{}",
+   "new": "\tvar g Grant\n\tfor _, x := range r.own {\n\t\tif r.in(x.Who, p) {\n\t\t\tg = x.Grant\n\t\t}\n\t}\n\treturn g"
+  },
+  {
+   "name": "D2 правило базы — каждому, без группы",
+   "file": "internal/policy/policy.go",
+   "old": "\t\tif r.in(x.Who, p) {\n\t\t\treturn x.Grant",
+   "new": "\t\tif true {\n\t\t\treturn x.Grant"
+  },
+  {
+   "name": "D3 access write не даёт записи",
+   "file": "internal/policy/policy.go",
+   "old": "case *x.Access == AccessWrite:\n\t\tg.Write = true",
+   "new": "case *x.Access == AccessWrite:"
+  },
+  {
+   "name": "D4 номер правила — не место в файле",
+   "file": "internal/policy/policy.go",
+   "old": "g := Grant{Rule: n, MaxRows: DefaultMaxRows}",
+   "new": "g := Grant{Rule: 1, MaxRows: DefaultMaxRows}"
+  },
+  {
+   "name": "D5 max_rows по умолчанию — не 200",
+   "file": "internal/policy/policy.go",
+   "old": "g := Grant{Rule: n, MaxRows: DefaultMaxRows}",
+   "new": "g := Grant{Rule: n}"
+  },
+  {
+   "name": "D6 запись без row_limit принимается",
+   "file": "internal/policy/policy.go",
+   "old": "errs = append(errs, fmt.Sprintf(`\"access\": %q needs row_limit: how many rows one action may change`, AccessWrite))",
+   "new": "_ = AccessWrite"
+  },
+  {
+   "name": "D7 запись без окна принимается",
+   "file": "internal/policy/policy.go",
+   "old": "if x.WindowRows == nil || x.Window == nil {",
+   "new": "if false {"
+  },
+  {
+   "name": "D8 window_rows меньше row_limit принимается",
+   "file": "internal/policy/policy.go",
+   "old": "case x.RowLimit != nil && *x.WindowRows < *x.RowLimit:",
+   "new": "case false:"
+  },
+  {
+   "name": "D9 окно вне 1m–24h принимается",
+   "file": "internal/policy/policy.go",
+   "old": "if err != nil || d < MinWindow || d > MaxWindow {",
+   "new": "if err != nil {"
+  },
+  {
+   "name": "D10 частота по умолчанию — без предела",
+   "file": "internal/policy/policy.go",
+   "old": "\tg.ActionsPerMinute = DefaultActionsPerMinute\n",
+   "new": ""
+  },
+  {
+   "name": "D11 undo правила не даёт отката",
+   "file": "internal/policy/policy.go",
+   "old": "rule.Undo, g.Undo = *x.Undo, *x.Undo",
+   "new": "rule.Undo = *x.Undo"
+  },
+  {
+   "name": "D12 правило чтения принимает слова записи",
+   "file": "internal/policy/policy.go",
+   "old": "\t\tif len(extra) > 0 {\n\t\t\terrs = append(errs, fmt.Sprintf(`%s: for \"access\": %q only",
+   "new": "\t\tif false {\n\t\t\terrs = append(errs, fmt.Sprintf(`%s: for \"access\": %q only"
+  },
+  {
+   "name": "G1 правила не останавливают вызов",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "cause := c.refusal(g, tool)\n\tif cause == \"\" ||",
+   "new": "cause := c.refusal(g, tool)\n\tif true ||"
+  },
+  {
+   "name": "G2 без правила — можно",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\tcase g.Rule == 0:\n\t\treturn CauseNoRule",
+   "new": "\tcase false:\n\t\treturn CauseNoRule"
+  },
+  {
+   "name": "G3 правило чтения даёт запись",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\tcase slices.Contains(info.WriteTools, tool) && !g.Write:",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "G4 откат без undo в правиле",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\tcase slices.Contains(info.UndoTools, tool) && !g.Undo:",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "G5 список инструментов не по правилу",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\t\tif c.refusal(g, name) == \"\" {\n\t\t\tout = append(out, t)",
+   "new": "\t\tif c.refusal(g, name) == \"\" || name != \"\" {\n\t\t\tout = append(out, t)"
+  },
+  {
+   "name": "G6 список с правилами — общий и на час",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "res[\"ttlMs\"], res[\"cacheScope\"] = 60_000, \"private\"",
+   "new": "res[\"ttlMs\"], res[\"cacheScope\"] = 3_600_000, \"public\""
+  },
+  {
+   "name": "G7 правило читается не раз на запрос",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\t\tc.grant = &g\n\t\tdefer func() { c.grant = nil }()",
+   "new": "\t\t_ = g"
+  },
+  {
+   "name": "G9 пределы — настроек, а не правила",
+   "file": "internal/mcpcore/core.go",
+   "old": "\tlim := g.Limits\n\tlim.ActionTime = own.ActionTime\n\treturn lim",
+   "new": "\t_ = g\n\treturn own"
+  },
+  {
+   "name": "G10 время действия — из правила (ноль)",
+   "file": "internal/mcpcore/core.go",
+   "old": "\tlim.ActionTime = own.ActionTime\n",
+   "new": ""
+  },
+  {
+   "name": "G11 в квитанции нет номера правила",
+   "file": "internal/mcpcore/core.go",
+   "old": "return &gateway.PolicyRef{Version: g.Version, Rule: g.Rule}",
+   "new": "return &gateway.PolicyRef{Version: g.Version}"
+  },
+  {
+   "name": "G12 квитанция действия без правила",
+   "file": "internal/mcpcore/act.go",
+   "old": "a.Agent, a.Tool, a.Client, a.Outcome = c.adapter.Settings().Agent, tool, c.client, \"failed\"\n\ta.Policy = c.policyRef()",
+   "new": "a.Agent, a.Tool, a.Client, a.Outcome = c.adapter.Settings().Agent, tool, c.client, \"failed\""
+  },
+  {
+   "name": "G13 квитанция без исхода действия (Note) без правила",
+   "file": "internal/mcpcore/act.go",
+   "old": "a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client\n\ta.Policy = c.policyRef()",
+   "new": "a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client"
+  },
+  {
+   "name": "G14 отказы по правилам — в счёте пределов",
+   "file": "internal/mcpcore/state.go",
+   "old": "if action && a.Cause != CauseRate && a.Cause != CauseRole && !ByRules(a.Cause) {",
+   "new": "if action && a.Cause != CauseRate && a.Cause != CauseRole {"
+  },
+  {
+   "name": "G15 расход чужого агента при правилах — по своему окну",
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\t\tkeep = maxKeep\n",
+   "new": ""
+  },
+  {
+   "name": "G16 no-undo — не отказ по правилам",
+   "file": "internal/mcpcore/ledger.go",
+   "old": "return cause == CauseNoRule || cause == CauseReadOnly || cause == CauseNoUndo",
+   "new": "return cause == CauseNoRule || cause == CauseReadOnly"
+  },
+  {
+   "name": "A1 PostgreSQL: пределы правила не применяются",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\tlim = s.core.Limits(lim)",
+   "new": "\t\t_ = lim"
+  },
+  {
+   "name": "A2 PostgreSQL: в описании query нет предела строк",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "case t[\"name\"] == \"query\":\n\t\t\tt = maps.Clone(t)\n\t\t\tt[\"description\"] = t[\"description\"].(string) + read",
+   "new": "case t[\"name\"] == \"query-\":\n\t\t\tt = maps.Clone(t)\n\t\t\tt[\"description\"] = t[\"description\"].(string) + read"
+  },
+  {
+   "name": "A3 PostgreSQL: отказ без SQL",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tcase len(a.Statements) == 0:\n\t\trc.SQL = a.SQL",
+   "new": "\tcase len(a.Statements) == 0:"
+  },
+  {
+   "name": "A4 PostgreSQL: execute — не запись",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "WriteTools:  []string{\"execute\", \"undo_preview\", \"undo_apply\"}",
+   "new": "WriteTools:  []string{\"undo_preview\", \"undo_apply\"}"
+  },
+  {
+   "name": "A5 1С: пределы правила не применяются",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "\t\tlim = s.core.Limits(lim)",
+   "new": "\t\t_ = lim"
+  },
+  {
+   "name": "A6 1С: отказ без операций",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "rc.Query, rc.Ops = a.Text, a.Ops",
+   "new": "rc.Query = a.Text"
+  },
+  {
+   "name": "A7 1С: execute — не запись",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "ActionTools: []string{\"execute\"}, WriteTools: []string{\"execute\"}}",
+   "new": "ActionTools: []string{\"execute\"}}"
+  },
+  {
+   "name": "A8 1С: в описании query нет предела строк",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "case t[\"name\"] == \"query\":\n\t\t\tt = maps.Clone(t)\n\t\t\tt[\"description\"] = t[\"description\"].(string) + read",
+   "new": "case t[\"name\"] == \"query-\":\n\t\t\tt = maps.Clone(t)\n\t\t\tt[\"description\"] = t[\"description\"].(string) + read"
+  },
+  {
+   "name": "E1 агенту — отдел человека с тем же именем",
+   "file": "cmd/esmcp/main.go",
+   "old": "if people != nil && !agent {",
+   "new": "if people != nil && (!agent || name != \"\") {"
+  },
+  
+  {
+   "name": "E3 -check: плохой файл — код 0",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tfmt.Fprintln(stderr, \"error:\", err)\n\t\treturn 1",
+   "new": "\t\tfmt.Fprintln(stderr, \"error:\", err)\n\t\treturn 0"
+  },
+  {
+   "name": "E4 -check -rules проверяет файл настроек",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tif file == \"\" {\n\t\tfile = cfg.Policy\n\t}",
+   "new": "\tfile = cfg.Policy"
+  },
+  {
+   "name": "E5 старые пределы в настройках принимаются",
+   "file": "cmd/esmcp/main.go",
+   "old": "if moved := c.moved(); len(moved) > 0 {",
+   "new": "if moved := c.moved(); false && len(moved) > 0 {"
+  },
+  {
+   "name": "E6 без policy — запуск",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tif c.Policy == \"\" {\n\t\terrs = append(errs, errors.New(\"policy: name the rules file",
+   "new": "\tif false {\n\t\terrs = append(errs, errors.New(\"policy: name the rules file"
+  },
+  {
+   "name": "E7 версия правил — не отпечаток файла",
+   "file": "cmd/esmcp/main.go",
+   "old": "return mcpcore.Grant{Version: rs.Version(), Rule: g.Rule,",
+   "new": "return mcpcore.Grant{Version: \"\", Rule: g.Rule,"
+  },
+  {
+   "name": "S1 policy show без правил баз",
+   "file": "cmd/esgate/policy.go",
+   "old": "\tcode := 0\n\tfor _, o := range others {",
+   "new": "\tcode := 0\n\tfor _, o := range others[:0] {"
+  },
+  {
+   "name": "S2 policy can без баз",
+   "file": "cmd/esgate/policy.go",
+   "old": "\tfor _, o := range dbs {\n\t\tif canDB(",
+   "new": "\tfor _, o := range dbs[:0] {\n\t\tif canDB("
+  },
+  {
+   "name": "S3 policy can: человек без access к базе проходит",
+   "file": "cmd/esgate/policy.go",
+   "old": "if e, _ := findPerson(list.People(), p.Name); !e.Allowed {",
+   "new": "if e, _ := findPerson(list.People(), p.Name); false && !e.Allowed {"
+  },
+  {
+   "name": "S4 policy can: без правила — можно",
+   "file": "cmd/esgate/policy.go",
+   "old": "\tif g.Rule == 0 {\n\t\tfmt.Fprintf(stdout, \"  %s: refused: no rule lets %s use it\\n\"",
+   "new": "\tif false {\n\t\tfmt.Fprintf(stdout, \"  %s: refused: no rule lets %s use it\\n\""
+  },
+  {
+   "name": "S5 policy show: ошибка правил базы — код 0",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\t\tcode = 1\n\t\t\tcontinue",
+   "new": "\t\t\tcontinue"
+  },
+  {
+   "name": "S6 policy can: человек без access к шлюзу молча пропущен",
+   "file": "cmd/esgate/policy.go",
+   "old": "\tcase !gate.Allowed && len(dbs) == 0:",
+   "new": "\tcase len(dbs) == 0 && false:"
+  },
+  {
+   "name": "S7 policy: файл сменился между чтениями — не замечено",
+   "file": "cmd/esgate/policy.go",
+   "old": "if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != rs.Version() {",
+   "new": "if sum := sha256.Sum256(raw); false && hex.EncodeToString(sum[:]) != rs.Version() {"
+  },
+  {
+   "name": "I1 отказ по правилам поднимает тревогу",
+   "file": "internal/pginput/receipts.go",
+   "old": "\tcase cause == \"no-rule\" || cause == \"read-only\" || cause == \"no-undo\":",
+   "new": "\tcase cause == \"no-rule-\":"
+  },
+  {
+   "name": "V1 правило действия не на странице",
+   "file": "internal/view/actions.go",
+   "old": "if b.Policy != nil && b.Policy.Version != \"\" {",
+   "new": "if false {"
+  },
+  {
+   "name": "V2 номер правила без проверки знака",
+   "file": "internal/view/actions.go",
+   "old": "Rule: max(b.Policy.Rule, 0)}",
+   "new": "Rule: b.Policy.Rule}"
+  }
+ ]
+}

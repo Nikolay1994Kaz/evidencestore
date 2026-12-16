@@ -42,11 +42,23 @@ type Action struct {
 	Error   string          `json:"error,omitempty"`
 	Undoes  string          `json:"undoes,omitempty"` // у отката: какое действие он возвращает
 	Client  json.RawMessage `json:"client,omitempty"` // клиент MCP: имя и версия (clientInfo)
+	// Policy — по какому правилу шёл вызов (internal/policy, DECISIONS,
+	// п. 118): отпечаток файла правил и номер правила; у отказа без правила —
+	// только отпечаток. Нет поля — сервер без правил.
+	Policy *PolicyRef `json:"policy,omitempty"`
 	// Info — подробности отказа для тревоги людям (предел, окно, таймаут):
 	// своего поля в теле у них нет, они лежат в нём рядом с полями выше, не
 	// поверх (mcpcore.BodyOf). По ним сборщик поднимает тревогу (pginput
 	// читает их своими полями). Здесь — пока тело собирается.
 	Info map[string]any `json:"-"`
+}
+
+// PolicyRef — правило вызова в квитанции: версия файла правил (SHA-256 его
+// байтов, hex — по ней файл той версии узнаётся sha256sum) и номер правила
+// в нём; 0 (нет поля) — ни одно правило не подошло.
+type PolicyRef struct {
+	Version string `json:"version"`
+	Rule    int    `json:"rule,omitempty"`
 }
 
 // Common — сами общие поля: через него их видит тот, кому тело известно

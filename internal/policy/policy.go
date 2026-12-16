@@ -1,15 +1,20 @@
-// Package policy — файл правил (DECISIONS, п. 106): кто и как может
+// Package policy — файл правил (DECISIONS, пп. 106, 118): кто и как может
 // пользоваться службами сверх списка сотрудников.
 //
 // Список сотрудников (internal/users) называет людей и даёт им службы
 // (access). Правила только сужают: какие маршруты шлюза человеку можно,
-// сколько запросов в сутки, что делать с личным. Без файла правил служба
-// работает, как раньше: кому список дал службу, тому можно всё.
+// сколько запросов в сутки, что делать с личным; в какой базе ему можно
+// только читать, а в какой и менять — и с какими пределами. Без файла правил
+// шлюз работает, как раньше: кому список дал службу, тому можно всё. Сервер
+// MCP (esmcp) без файла правил не работает (п. 118).
 //
-// Файл общий для служб: у каждого правила своя служба (service). В первой
-// версии правила читает только esgate (служба "llm"); правила других служб он
-// пропускает, проверив только имя службы и группу. Формат — JSON, слова
-// фиксированы, лишнее слово и повтор ключа — ошибка:
+// Файл общий для служб: у каждого правила своя служба (service). Слова
+// правила — по виду службы (Kind): у шлюза к моделям (LLM) — route, limit,
+// private; у сервера MCP к базе или 1С (DB) — access, max_rows, row_limit,
+// window_rows, window, actions_per_minute, undo. Служба читает свои правила
+// целиком, а у правил других служб проверяет только имя службы и группу: их
+// слова — дело той службы. Формат — JSON, слова фиксированы, лишнее слово и
+// повтор ключа — ошибка:
 //
 //	{
 //	  "groups": [
@@ -20,7 +25,9 @@
 //	  "rules": [
 //	    {"service": "llm", "who": "pilots", "route": "/cloud", "limit": "50/day", "private": "local"},
 //	    {"service": "llm", "who": "staff", "route": "/cloud", "limit": "50/day", "private": "local"},
-//	    {"service": "llm", "who": "*", "route": "/local"}
+//	    {"service": "llm", "who": "*", "route": "/local"},
+//	    {"service": "pg-shop", "who": "pilots", "access": "write", "row_limit": 100, "window_rows": 1000, "window": "1h"},
+//	    {"service": "pg-shop", "who": "*", "access": "read"}
 //	  ]
 //	}
 //
@@ -29,10 +36,10 @@
 // группы Open WebUI, DECISIONS п. 107; users.NamedGroups).
 //
 // Решает первое подошедшее правило своей службы: человек — в группе who
-// («*» — каждый, кого список пускает в службу), маршрут — route («*» —
-// любой). Не подошло ни одно — нельзя. Номер правила — его место в файле,
-// с 1, среди правил всех служб: он и отпечаток файла (Version) идут в
-// квитанцию.
+// («*» — каждый, кого список пускает в службу), у шлюза ещё и маршрут —
+// route («*» — любой). Не подошло ни одно — нельзя. Номер правила — его
+// место в файле, с 1, среди правил всех служб: он и отпечаток файла
+// (Version) идут в квитанцию.
 package policy
 
 import (
@@ -43,8 +50,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
@@ -54,16 +63,46 @@ import (
 // любой маршрут.
 const All = "*"
 
+// Kind — вид службы: какие слова у её правил.
+type Kind string
+
+const (
+	// LLM — шлюз к моделям (esgate): route, limit, private.
+	LLM Kind = "llm"
+	// DB — сервер MCP к базе или 1С (esmcp): access, max_rows, row_limit,
+	// window_rows, window, actions_per_minute, undo.
+	DB Kind = "db"
+)
+
 // PrivateLocal — значение private: найденное личное идёт к локальной модели
 // (п. 60). Других значений в первой версии нет: отказа по содержанию шлюз не
 // делает.
 const PrivateLocal = "local"
+
+// Значения access у правила базы.
+const (
+	AccessRead  = "read"  // только читать: query (и что ничего не меняет)
+	AccessWrite = "write" // и менять: execute, предпросмотр отката
+)
 
 // MaxFile — предел файла правил: он читается целиком при каждой замене.
 const MaxFile = 1 << 20
 
 // MaxPerDay — предел limit: больше — опечатка, а не предел.
 const MaxPerDay = 1000000
+
+// Пределы правила базы: по умолчанию и наибольшие — больше — опечатка, а не
+// предел.
+const (
+	DefaultMaxRows          = 200 // строк одного чтения, когда max_rows не задан
+	DefaultActionsPerMinute = 10  // действий в минуту у записи, когда не задано
+	MaxMaxRows              = 100000
+	MaxRowLimit             = 1000000
+	MaxWindowRows           = 100000000
+	MaxActionsPerMinute     = 1000
+	MinWindow               = time.Minute
+	MaxWindow               = 24 * time.Hour
+)
 
 // Group — группа людей: по имени из списка сотрудников, по отделу и по
 // группе доверенной службы.
@@ -74,34 +113,52 @@ type Group struct {
 	ServiceGroups []string `json:"service_groups,omitempty"`
 }
 
-// Rule — правило шлюза (служба "llm"), как в файле.
+// Rule — правило, как в файле: общие слова и слова вида своей службы.
 type Rule struct {
 	Service string `json:"service"`
 	Who     string `json:"who"`
-	Route   string `json:"route"`
+	// Слова шлюза (LLM). Route — маршрут шлюза или «*».
+	Route string `json:"route,omitempty"`
 	// Limit — сколько запросов в сутки этот человек может отправить по
 	// маршруту: "50/day". Пусто — без предела.
 	Limit string `json:"limit,omitempty"`
 	// Private — "local": маршрут обязан проверять личное и уводить
 	// найденное к локальной модели. Пусто — как решает маршрут.
 	Private string `json:"private,omitempty"`
+	// Слова базы (DB). Access — read или write.
+	Access string `json:"access,omitempty"`
+	// MaxRows — строк одного чтения; 0 (не задано) — DefaultMaxRows.
+	MaxRows int `json:"max_rows,omitempty"`
+	// RowLimit — строк одного действия; WindowRows — строк всех действий за
+	// Window ("1h"); ActionsPerMinute — действий в минуту (0 —
+	// DefaultActionsPerMinute). Только у write, там RowLimit, WindowRows и
+	// Window обязательны.
+	RowLimit         int    `json:"row_limit,omitempty"`
+	WindowRows       int    `json:"window_rows,omitempty"`
+	Window           string `json:"window,omitempty"`
+	ActionsPerMinute int    `json:"actions_per_minute,omitempty"`
+	// Undo — можно откатывать свои действия (undo_apply). Только у write.
+	Undo bool `json:"undo,omitempty"`
 }
 
 // Numbered — правило своей службы и его номер в файле.
 type Numbered struct {
 	N int
 	Rule
-	PerDay int // Limit числом; 0 — без предела
+	PerDay int   // у шлюза: Limit числом; 0 — без предела
+	Grant  Grant // у базы: правило числами, с пределами по умолчанию
 }
 
 // Rules — проверенная версия файла правил одной службы.
 type Rules struct {
 	service string
+	kind    Kind
 	sum     [sha256.Size]byte
 	groups  []Group
 	members map[string]group
 	own     []Numbered
-	others  int // правил других служб
+	others  int      // правил других служб
+	names   []string // другие службы файла по порядку первого правила
 }
 
 type group struct {
@@ -118,7 +175,7 @@ type Person struct {
 	Groups           []string
 }
 
-// Decision — что правила решили о запросе.
+// Decision — что правила решили о запросе к шлюзу (LLM).
 type Decision struct {
 	// Rule — номер решившего правила; 0 — ни одно не подошло: нельзя.
 	Rule int
@@ -126,6 +183,23 @@ type Decision struct {
 	PerDay int
 	// Private — правило требует проверки личного.
 	Private bool
+}
+
+// Grant — что правило базы (DB) даёт человеку: права и пределы числами.
+type Grant struct {
+	// Rule — номер решившего правила; 0 — ни одно не подошло: нельзя ничего.
+	Rule int
+	// Write — можно менять (access write); иначе — только читать.
+	Write bool
+	// Undo — можно откатывать свои действия (undo_apply).
+	Undo bool
+	// MaxRows — строк одного чтения.
+	MaxRows int
+	// RowLimit — строк одного действия; WindowRows — строк всех действий за
+	// Window; ActionsPerMinute — действий в минуту. У чтения — нули: менять
+	// нечего.
+	RowLimit, WindowRows, ActionsPerMinute int
+	Window                                 time.Duration
 }
 
 // Version — отпечаток файла: SHA-256 его байтов, hex. Он идёт в квитанцию:
@@ -138,6 +212,14 @@ func (r *Rules) Short() string { return r.Version()[:12] }
 // Service — чьи правила.
 func (r *Rules) Service() string { return r.service }
 
+// Kind — вид службы: какие слова у её правил.
+func (r *Rules) Kind() Kind { return r.kind }
+
+// OtherServices — другие службы файла, по порядку их первого правила: их
+// правила здесь проверены только именем службы и группой (Parse каждой —
+// целиком).
+func (r *Rules) OtherServices() []string { return append([]string(nil), r.names...) }
+
 // Own — правила своей службы по порядку, с номерами.
 func (r *Rules) Own() []Numbered { return append([]Numbered(nil), r.own...) }
 
@@ -147,16 +229,33 @@ func (r *Rules) Groups() []Group { return append([]Group(nil), r.groups...) }
 // Others — сколько в файле правил других служб.
 func (r *Rules) Others() int { return r.others }
 
-// Decide — что можно человеку p на маршруте route: первое подошедшее правило
-// своей службы. Отдела нет — группы по отделам его не включают; групп
-// службы нет — группы по ним.
+// Decide — что можно человеку p на маршруте route шлюза (LLM): первое
+// подошедшее правило своей службы. Отдела нет — группы по отделам его не
+// включают; групп службы нет — группы по ним.
 func (r *Rules) Decide(p Person, route string) Decision {
+	if r.kind != LLM {
+		return Decision{}
+	}
 	for _, x := range r.own {
 		if r.in(x.Who, p) && (x.Route == All || x.Route == route) {
 			return Decision{Rule: x.N, PerDay: x.PerDay, Private: x.Private == PrivateLocal}
 		}
 	}
 	return Decision{}
+}
+
+// Grant — что можно человеку p в базе (DB): первое подошедшее правило своей
+// службы. Не подошло ни одно — Grant{}: нельзя ничего.
+func (r *Rules) Grant(p Person) Grant {
+	if r.kind != DB {
+		return Grant{}
+	}
+	for _, x := range r.own {
+		if r.in(x.Who, p) {
+			return x.Grant
+		}
+	}
+	return Grant{}
 }
 
 // In — входит ли человек в группу who («*» — входит каждый).
@@ -183,10 +282,13 @@ func (r *Rules) in(who string, p Person) bool {
 	return false
 }
 
-// Parse разбирает и проверяет файл правил службы service.
-func Parse(raw []byte, service string) (*Rules, error) {
+// Parse разбирает и проверяет файл правил службы service вида kind.
+func Parse(raw []byte, service string, kind Kind) (*Rules, error) {
 	if !users.ValidService(service) {
 		return nil, fmt.Errorf("service name %q: 1 to 64 letters, digits and . _ -", service)
+	}
+	if kind != LLM && kind != DB {
+		return nil, fmt.Errorf("kind of the service %q: %q or %q", kind, LLM, DB)
 	}
 	if len(raw) > MaxFile {
 		return nil, fmt.Errorf("larger than %d bytes", MaxFile)
@@ -215,7 +317,7 @@ func Parse(raw []byte, service string) (*Rules, error) {
 	if f.Rules == nil {
 		return nil, errors.New(`no "rules" list`)
 	}
-	r := &Rules{service: service, sum: sum, groups: f.Groups, members: map[string]group{}}
+	r := &Rules{service: service, kind: kind, sum: sum, groups: f.Groups, members: map[string]group{}}
 	var errs []error
 	for i, g := range f.Groups {
 		if err := r.addGroup(g); err != nil {
@@ -290,7 +392,7 @@ func (r *Rules) addRule(n int, raw json.RawMessage) error {
 	}
 	switch {
 	case head.Service == nil:
-		return errors.New(`no "service": whose rule it is (the gateway's is "llm")`)
+		return errors.New(`no "service": whose rule it is (the gateway's is "llm", a database server's is its name, such as "pg-shop")`)
 	case !users.ValidService(*head.Service):
 		return fmt.Errorf("service %q: 1 to 64 letters, digits and . _ -", *head.Service)
 	case head.Who == nil:
@@ -300,11 +402,23 @@ func (r *Rules) addRule(n int, raw json.RawMessage) error {
 	}
 	if *head.Service != r.service {
 		r.others++
+		if !slices.Contains(r.names, *head.Service) {
+			r.names = append(r.names, *head.Service)
+		}
 		return nil
+	}
+	if r.kind == DB {
+		return r.addDB(n, raw)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	var x Rule
+	var x struct {
+		Service string `json:"service"`
+		Who     string `json:"who"`
+		Route   string `json:"route"`
+		Limit   string `json:"limit"`
+		Private string `json:"private"`
+	}
 	if err := dec.Decode(&x); err != nil {
 		return err
 	}
@@ -318,7 +432,110 @@ func (r *Rules) addRule(n int, raw json.RawMessage) error {
 	if x.Private != "" && x.Private != PrivateLocal {
 		return fmt.Errorf("private %q: only %q (what is found goes to the local model)", x.Private, PrivateLocal)
 	}
-	r.own = append(r.own, Numbered{N: n, Rule: x, PerDay: perDay})
+	r.own = append(r.own, Numbered{N: n, Rule: Rule{Service: x.Service, Who: x.Who, Route: x.Route, Limit: x.Limit, Private: x.Private}, PerDay: perDay})
+	return nil
+}
+
+// addDB проверяет правило базы номер n: права и пределы. Чтение — без
+// пределов изменений; запись — только с пределом одного действия и окна:
+// запись без них — ошибка файла (п. 118).
+func (r *Rules) addDB(n int, raw json.RawMessage) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var x struct {
+		Service          string  `json:"service"`
+		Who              string  `json:"who"`
+		Access           *string `json:"access"`
+		MaxRows          *int    `json:"max_rows"`
+		RowLimit         *int    `json:"row_limit"`
+		WindowRows       *int    `json:"window_rows"`
+		Window           *string `json:"window"`
+		ActionsPerMinute *int    `json:"actions_per_minute"`
+		Undo             *bool   `json:"undo"`
+	}
+	if err := dec.Decode(&x); err != nil {
+		return err
+	}
+	rule := Rule{Service: x.Service, Who: x.Who}
+	g := Grant{Rule: n, MaxRows: DefaultMaxRows}
+	var errs []string
+	switch {
+	case x.Access == nil:
+		return fmt.Errorf(`no "access": %q (to read only) or %q (to read and change)`, AccessRead, AccessWrite)
+	case *x.Access == AccessWrite:
+		g.Write = true
+	case *x.Access != AccessRead:
+		return fmt.Errorf(`access %q: %q (to read only) or %q (to read and change)`, *x.Access, AccessRead, AccessWrite)
+	}
+	rule.Access = *x.Access
+	if x.MaxRows != nil {
+		if *x.MaxRows < 1 || *x.MaxRows > MaxMaxRows {
+			errs = append(errs, fmt.Sprintf("max_rows %d: the rows one read gives, from 1 to %d", *x.MaxRows, MaxMaxRows))
+		}
+		rule.MaxRows, g.MaxRows = *x.MaxRows, *x.MaxRows
+	}
+	if !g.Write {
+		var extra []string
+		for _, w := range []struct {
+			name string
+			set  bool
+		}{{"row_limit", x.RowLimit != nil}, {"window_rows", x.WindowRows != nil}, {"window", x.Window != nil},
+			{"actions_per_minute", x.ActionsPerMinute != nil}, {"undo", x.Undo != nil}} {
+			if w.set {
+				extra = append(extra, w.name)
+			}
+		}
+		if len(extra) > 0 {
+			errs = append(errs, fmt.Sprintf(`%s: for "access": %q only: a rule to read changes nothing`, strings.Join(extra, ", "), AccessWrite))
+		}
+		if len(errs) > 0 {
+			return errors.New(strings.Join(errs, "; "))
+		}
+		r.own = append(r.own, Numbered{N: n, Rule: rule, Grant: g})
+		return nil
+	}
+	if x.RowLimit == nil {
+		errs = append(errs, fmt.Sprintf(`"access": %q needs row_limit: how many rows one action may change`, AccessWrite))
+	} else if *x.RowLimit < 1 || *x.RowLimit > MaxRowLimit {
+		errs = append(errs, fmt.Sprintf("row_limit %d: the rows one action may change, from 1 to %d", *x.RowLimit, MaxRowLimit))
+	} else {
+		rule.RowLimit, g.RowLimit = *x.RowLimit, *x.RowLimit
+	}
+	if x.WindowRows == nil || x.Window == nil {
+		errs = append(errs, fmt.Sprintf(`"access": %q needs window_rows and window: how many rows all actions may change in how long, such as "window_rows": 1000, "window": "1h"`, AccessWrite))
+	}
+	if x.WindowRows != nil {
+		switch {
+		case *x.WindowRows < 1 || *x.WindowRows > MaxWindowRows:
+			errs = append(errs, fmt.Sprintf("window_rows %d: the rows all actions may change in the window, from 1 to %d", *x.WindowRows, MaxWindowRows))
+		case x.RowLimit != nil && *x.WindowRows < *x.RowLimit:
+			errs = append(errs, fmt.Sprintf("window_rows %d is less than row_limit %d: one action could never change as many rows as row_limit lets it", *x.WindowRows, *x.RowLimit))
+		default:
+			rule.WindowRows, g.WindowRows = *x.WindowRows, *x.WindowRows
+		}
+	}
+	if x.Window != nil {
+		d, err := time.ParseDuration(*x.Window)
+		if err != nil || d < MinWindow || d > MaxWindow {
+			errs = append(errs, fmt.Sprintf("window %q: from 1m to 24h, such as \"1h\" or \"30m\"", *x.Window))
+		} else {
+			rule.Window, g.Window = *x.Window, d
+		}
+	}
+	g.ActionsPerMinute = DefaultActionsPerMinute
+	if x.ActionsPerMinute != nil {
+		if *x.ActionsPerMinute < 1 || *x.ActionsPerMinute > MaxActionsPerMinute {
+			errs = append(errs, fmt.Sprintf("actions_per_minute %d: from 1 to %d", *x.ActionsPerMinute, MaxActionsPerMinute))
+		}
+		rule.ActionsPerMinute, g.ActionsPerMinute = *x.ActionsPerMinute, *x.ActionsPerMinute
+	}
+	if x.Undo != nil {
+		rule.Undo, g.Undo = *x.Undo, *x.Undo
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	r.own = append(r.own, Numbered{N: n, Rule: rule, Grant: g})
 	return nil
 }
 

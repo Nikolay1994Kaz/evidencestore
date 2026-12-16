@@ -75,14 +75,14 @@
   {
    "name": "K12 чтение держит весь ответ базы",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "keep := b.keep(pgwire.Keep{Rows: s.cfg.MaxRows, Bytes: maxResultBytes})",
+   "old": "keep := b.keep(pgwire.Keep{Rows: s.lim().MaxRows, Bytes: maxResultBytes})",
    "new": "keep := b.keep(pgwire.KeepAll)"
   },
   {
    "name": "K13 у чтения нет предела байт",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "keep := b.keep(pgwire.Keep{Rows: s.cfg.MaxRows, Bytes: maxResultBytes})",
-   "new": "keep := b.keep(pgwire.Keep{Rows: s.cfg.MaxRows, Bytes: -1})"
+   "old": "keep := b.keep(pgwire.Keep{Rows: s.lim().MaxRows, Bytes: maxResultBytes})",
+   "new": "keep := b.keep(pgwire.Keep{Rows: s.lim().MaxRows, Bytes: -1})"
   },
   {
    "name": "K14 обрезанный ответ не помечен truncated",

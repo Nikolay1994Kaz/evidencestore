@@ -245,22 +245,16 @@
    "new": "\t\tc.TokenHeader = \"x-es-key\""
   },
   {
-   "name": "M1 users_file без имени службы",
+   "name": "M1 без имени службы (service)",
    "file": "cmd/esmcp/main.go",
-   "old": "\tcase c.UsersFile != \"\" && !users.ValidService(c.Service):",
-   "new": "\tcase false:"
-  },
-  {
-   "name": "M2 service без users_file молча не действует",
-   "file": "cmd/esmcp/main.go",
-   "old": "\tcase c.UsersFile == \"\" && c.Service != \"\":",
-   "new": "\tcase false:"
+   "old": "\tif !users.ValidService(c.Service) {",
+   "new": "\tif false {"
   },
   {
    "name": "M3 сетевой режим без agents и без users_file",
    "file": "cmd/esmcp/main.go",
-   "old": "\tcase len(c.Agents) == 0 && c.UsersFile == \"\":",
-   "new": "\tcase false:"
+   "old": "\tif len(c.Agents) == 0 && c.UsersFile == \"\" {",
+   "new": "\tif false {"
   },
   {
    "name": "M4 человек с именем агента",
@@ -287,16 +281,16 @@
    "new": "p.Allowed"
   },
   {
-   "name": "M7 users_file и service без listen молча не действуют",
+   "name": "M7 users_file без listen молча не действует",
    "file": "cmd/esmcp/main.go",
-   "old": " || c.UsersFile != \"\" || c.Service != \"\"",
-   "new": ""
+   "old": " || c.UsersFile != \"\" || len(c.AllowedOrigins) > 0",
+   "new": " || len(c.AllowedOrigins) > 0"
   },
   {
    "name": "M8 users_file не от каталога настроек",
    "file": "cmd/esmcp/main.go",
-   "old": "[]*string{&c.TLSCert, &c.TLSKey, &c.UsersFile, &c.Log}",
-   "new": "[]*string{&c.TLSCert, &c.TLSKey, &c.Log}"
+   "old": "[]*string{&c.TLSCert, &c.TLSKey, &c.UsersFile, &c.Log, &c.Policy}",
+   "new": "[]*string{&c.TLSCert, &c.TLSKey, &c.Log, &c.Policy}"
   },
   {
    "name": "H1 человек без доступа к этому серверу проходит",

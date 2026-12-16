@@ -1,16 +1,20 @@
 package main
 
-// esgate policy — правила шлюза (internal/policy, DECISIONS, п. 106): показать
-// правила файла и что по ним можно человеку. Шлюз читает файл правил сам и
-// берёт его замену без перезапуска; команды только читают — новую версию
+// esgate policy — правила (internal/policy, DECISIONS, пп. 106, 118):
+// показать правила файла — шлюза и других служб (серверов баз esmcp) — и
+// что по ним можно человеку. Шлюз и серверы баз читают файл правил сами и
+// берут его замену без перезапуска; команды только читают — новую версию
 // файла можно проверить ими до того, как она заменит старую (-file).
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -20,23 +24,27 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
 
-const policyUsage = `esgate policy — the rules of the gateway
+const policyUsage = `esgate policy — the rules of the gateway and of the database servers
 
   esgate policy show [-config gate.json] [-file rules.json]
   esgate policy can  [-config gate.json] [-file rules.json] -name NAME [-group GROUP]...
 
-show prints the rules the gateway reads: the version of the file (its
-SHA-256), the groups and every rule of the gateway with its number. can
-prints what the rules let a person do on each route of the gateway (NAME:
-their name or email on the users list, or the email of a person a service
-such as Open WebUI names without an entry, by its domain). -group names a
-group of the service the person is in (Open WebUI's groups), once for each:
-those count only for the requests that service sends.
+show prints the rules of the file: its version (its SHA-256), the groups,
+every rule of the gateway with its number, then the rules of each other
+service of the file (a database server, esmcp), as that server reads them.
+can prints what the rules let a person do on each route of the gateway and
+in each database of the file, with the limits (NAME: their name or email on
+the users list, or the email of a person a service such as Open WebUI names
+without an entry, by its domain). -group names a group of the service the
+person is in (Open WebUI's groups), once for each: those count only for the
+requests that service sends to the gateway.
 
 -file reads that file instead of the one in the config, against the same
 routes and users list: check a new version before it replaces the old one.
-The gateway takes a change of its rules file within 10 seconds, without a
-restart; a version with an error stays out of use, and the log says why.
+The gateway and the database servers take a change of the rules file within
+10 seconds, without a restart; a version with an error stays out of use,
+and the log says why. show exits with 1 when the rules of any service have
+an error.
 `
 
 // policyCmd выполняет esgate policy …; код выхода: 0 — сделано, 1 — файл
@@ -98,25 +106,93 @@ func policyCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
 	}
+	rs := rules.Rules()
+	others, err := otherServices(rs, rules.Path())
+	if err != nil {
+		fmt.Fprintln(stderr, "error:", err)
+		return 1
+	}
 	if args[0] == "show" {
-		for _, line := range rulesText(rules.Rules(), rules.Path()) {
-			fmt.Fprintln(stdout, line)
-		}
-		return 0
+		return policyShow(rs, rules.Path(), others, stdout, stderr)
 	}
 	people, err := users.Load(cfg.UsersFile, users.Options{Service: cfg.Service})
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
 	}
-	return policyCan(cfg, rules.Rules(), people.People(), *name, groups, time.Now(), stdout)
+	return policyCan(cfg, rs, others, people.People(), *name, groups, time.Now(), stdout)
+}
+
+// otherRules — правила другой службы файла (п. 118): rules — как их читает
+// она сама, err — ошибка в них (её сервер держит версию, прочитанную до
+// неё, а не запущен — не запустится).
+type otherRules struct {
+	service string
+	rules   *policy.Rules
+	err     error
+}
+
+// otherServices — правила других служб файла той же версии, что у шлюза
+// (rs): каждая — как база (её читает esmcp); не годится как база, но годится
+// как шлюз — второй шлюз. Ошибка — у той, что не годится ни так, ни так:
+// такую, как её скажет сервер базы.
+func otherServices(rs *policy.Rules, path string) ([]otherRules, error) {
+	names := rs.OtherServices()
+	if len(names) == 0 {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != rs.Version() {
+		return nil, fmt.Errorf("%s changed while it was read: run the command again", path)
+	}
+	var out []otherRules
+	for _, svc := range names {
+		r, err := policy.Parse(raw, svc, policy.DB)
+		if err != nil {
+			if l, lerr := policy.Parse(raw, svc, policy.LLM); lerr == nil {
+				r, err = l, nil
+			}
+		}
+		out = append(out, otherRules{service: svc, rules: r, err: err})
+	}
+	return out, nil
+}
+
+// policyShow печатает правила шлюза, затем правила каждой другой службы
+// файла; код 1 — в правилах какой-то службы ошибка.
+func policyShow(rs *policy.Rules, path string, others []otherRules, stdout, stderr io.Writer) int {
+	for _, line := range rs.Text(path) {
+		fmt.Fprintln(stdout, line)
+	}
+	code := 0
+	for _, o := range others {
+		if o.err != nil {
+			fmt.Fprintf(stderr, "error: the rules of %s (its server keeps the version it read before): %v\n", o.service, o.err)
+			code = 1
+			continue
+		}
+		what := "a database server, esmcp"
+		if o.rules.Kind() == policy.LLM {
+			what = "another gateway"
+		}
+		fmt.Fprintf(stdout, "rules of %s (%s):\n", o.service, what)
+		for _, line := range o.rules.RulesText() {
+			fmt.Fprintln(stdout, line)
+		}
+		fmt.Fprintln(stdout, o.rules.RefusedText())
+	}
+	return code
 }
 
 // policyCan печатает, что правила rs позволяют человеку name на каждом
-// маршруте шлюза; groups — группы службы, которыми его назвали бы
-// (п. 107). Нет в списке — человек без записи, если его почту назовёт
-// служба со своим domain (users.Unlisted).
-func policyCan(cfg *Config, rs *policy.Rules, people []users.Entry, name string, groups []string, now time.Time, stdout io.Writer) int {
+// маршруте шлюза, а правила баз из others (п. 118) — в каждой базе;
+// groups — группы службы, которыми его назвали бы (п. 107): они — только
+// для шлюза. Нет в списке — человек без записи, если его почту назовёт
+// служба со своим domain (users.Unlisted). Код 0 — можно хоть что-то.
+func policyCan(cfg *Config, rs *policy.Rules, others []otherRules, people []users.Entry, name string, groups []string, now time.Time, stdout io.Writer) int {
 	p, found := findPerson(people, name)
 	var via users.Entry // служба, которая назовёт человека без записи
 	if !found {
@@ -135,6 +211,12 @@ func policyCan(cfg *Config, rs *policy.Rules, people []users.Entry, name string,
 	if via.Name != "" {
 		gate = via
 	}
+	var dbs []otherRules
+	for _, o := range others {
+		if o.err != nil || o.rules.Kind() == policy.DB {
+			dbs = append(dbs, o)
+		}
+	}
 	switch {
 	case p.Vouches != "":
 		fmt.Fprintf(stdout, "%s is a service that names people (%s): the rules apply to the people it names, not to it\n", p.Name, p.Vouches)
@@ -142,7 +224,7 @@ func policyCan(cfg *Config, rs *policy.Rules, people []users.Entry, name string,
 	case !gate.Expires.IsZero() && !now.Before(gate.Expires):
 		fmt.Fprintf(stdout, "%s: the term of their token ended at %s: the gateway refuses them before the rules\n", gate.Name, gate.Expires.Format("2006-01-02 15:04"))
 		return 1
-	case !gate.Allowed:
+	case !gate.Allowed && len(dbs) == 0:
 		fmt.Fprintf(stdout, "%s may not use %s (access on the users list): the gateway refuses them before the rules\n", gate.Name, rs.Service())
 		return 1
 	}
@@ -158,7 +240,13 @@ func policyCan(cfg *Config, rs *policy.Rules, people []users.Entry, name string,
 	}
 	fmt.Fprintf(stdout, "%s (%s), rules version %s:\n", p.Name, about, rs.Short())
 	some := false
+	if !gate.Allowed {
+		fmt.Fprintf(stdout, "  %s: refused before the rules: %s is not in the access of %s on the users list\n", rs.Service(), rs.Service(), gate.Name)
+	}
 	for _, r := range cfg.routes {
+		if !gate.Allowed {
+			break
+		}
 		d := rs.Decide(policy.Person{Name: p.Name, Department: p.Department, Groups: groups}, r.Path)
 		if d.Rule == 0 {
 			fmt.Fprintf(stdout, "  %s: refused: no rule lets %s use it\n", r.Path, p.Name)
@@ -179,10 +267,46 @@ func policyCan(cfg *Config, rs *policy.Rules, people []users.Entry, name string,
 		}
 		fmt.Fprintln(stdout, line)
 	}
+	for _, o := range dbs {
+		if canDB(cfg.UsersFile, o, p, via, stdout) {
+			some = true
+		}
+	}
 	if !some {
 		return 1
 	}
 	return 0
+}
+
+// canDB печатает, что правила базы o позволяют человеку p: права и
+// пределы правила, которое решит. Сервер базы знает только людей из
+// списка сотрудников (и своих агентов): человека без записи (via) он не
+// пускает. true — можно хоть читать.
+func canDB(usersFile string, o otherRules, p, via users.Entry, stdout io.Writer) bool {
+	if o.err != nil {
+		fmt.Fprintf(stdout, "  %s: its rules have an error (its server keeps the version it read before): %v\n", o.service, o.err)
+		return false
+	}
+	if via.Name != "" {
+		fmt.Fprintf(stdout, "  %s: refused before the rules: its server knows only the people on the users list\n", o.service)
+		return false
+	}
+	list, err := users.Load(usersFile, users.Options{Service: o.service})
+	if err != nil {
+		fmt.Fprintf(stdout, "  %s: the users list: %v\n", o.service, err)
+		return false
+	}
+	if e, _ := findPerson(list.People(), p.Name); !e.Allowed {
+		fmt.Fprintf(stdout, "  %s: refused before the rules: %s is not in the access of %s on the users list\n", o.service, o.service, p.Name)
+		return false
+	}
+	g := o.rules.Grant(policy.Person{Name: p.Name, Department: p.Department})
+	if g.Rule == 0 {
+		fmt.Fprintf(stdout, "  %s: refused: no rule lets %s use it\n", o.service, p.Name)
+		return false
+	}
+	fmt.Fprintf(stdout, "  %s: rule %d, %s\n", o.service, g.Rule, policy.GrantText(g))
+	return true
 }
 
 // findPerson — запись списка по имени, а нет такого имени — по почте
@@ -237,50 +361,4 @@ func loadRules(cfg *Config, file string, log *slog.Logger) (*policy.File, error)
 		},
 		Log: log,
 	})
-}
-
-// rulesText — правила шлюза строками: файл и версия, группы, каждое правило.
-func rulesText(rs *policy.Rules, path string) []string {
-	lines := []string{fmt.Sprintf("rules %s, version %s: %d rules of %s", path, rs.Version(), len(rs.Own()), rs.Service())}
-	if n := rs.Others(); n > 0 {
-		lines[0] += fmt.Sprintf(" (and %d of other services, which the gateway skips)", n)
-	}
-	for _, g := range rs.Groups() {
-		var who []string
-		if len(g.People) > 0 {
-			who = append(who, "people "+strings.Join(g.People, ", "))
-		}
-		if len(g.Departments) > 0 {
-			who = append(who, "departments "+strings.Join(g.Departments, ", "))
-		}
-		if len(g.ServiceGroups) > 0 {
-			who = append(who, "groups of the service "+strings.Join(g.ServiceGroups, ", "))
-		}
-		lines = append(lines, "group "+g.Name+": "+strings.Join(who, "; "))
-	}
-	for _, x := range rs.Own() {
-		lines = append(lines, ruleText(x))
-	}
-	return append(lines, "a request no rule lets through is refused")
-}
-
-// ruleText — правило строкой: «rule 1: group pilots -> /cloud, 50 requests
-// a day each, private -> the local model».
-func ruleText(x policy.Numbered) string {
-	who := "group " + x.Who
-	if x.Who == policy.All {
-		who = "everyone the gateway lets in"
-	}
-	route := x.Route
-	if route == policy.All {
-		route = "every route"
-	}
-	line := fmt.Sprintf("rule %d: %s -> %s", x.N, who, route)
-	if x.PerDay > 0 {
-		line += fmt.Sprintf(", %d requests a day each", x.PerDay)
-	}
-	if x.Private == policy.PrivateLocal {
-		line += ", private -> the local model"
-	}
-	return line
 }

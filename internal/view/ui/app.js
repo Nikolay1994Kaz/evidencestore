@@ -933,7 +933,15 @@ const CAUSES = {
   "role": "учётная запись сервера в базе не своя",
   "escaped": "SQL агента сам закрыл транзакцию сервера",
   "no-intent": "выполнено без квитанции намерения",
+  "no-rule": "ни одно правило не пускает этого сотрудника к базе",
+  "read-only": "по правилу сотруднику здесь можно только читать",
+  "no-undo": "правило не даёт сотруднику откатывать действия",
 };
+// BY_RULES — отказы по правилам (п. 118): сервер ничего не выполнял.
+const BY_RULES = new Set(["no-rule", "read-only", "no-undo"]);
+// policyOf — по каким правилам сервер пустил вызов: «правило 2 · версия
+// 1a2b3c4d5e6f»; у сервера без правил — "".
+const policyOf = (e) => !e.policy ? "" : (e.policy.rule ? "правило " + e.policy.rule : "ни одно правило не подошло") + " · версия " + e.policy.version.slice(0, 12);
 const outcomeOf = (e) => own(OUTCOMES, e.outcome) || [e.outcome || "исхода нет", "muted"];
 const causeOf = (e) => (e.cause ? own(CAUSES, e.cause) || e.cause : "");
 const opOf = (op) => own(OPS, op) || op;
@@ -1009,7 +1017,7 @@ function actionRow(e, fresh) {
   tr.append(
     el("td", { text: when(e.time) }),
     el("td", {}, el("div", { text: e.agent || "—" }), el("small", { text: e.client || "" })),
-    el("td", {}, el("span", { class: "tag", text: e.source }), el("small", { text: e.tool + (e.xid ? " · транзакция " + e.xid : "") })),
+    el("td", {}, el("span", { class: "tag", text: e.source }), el("small", { text: e.tool + (e.xid ? " · транзакция " + e.xid : "") + (e.policy && e.policy.rule ? " · правило " + e.policy.rule : "") })),
     what,
     el("td", { text: rowsOf(e) }),
     out);
@@ -1144,6 +1152,7 @@ async function showAction(id) {
   const box = el("div", { class: "why-box " + kind });
   const cause = causeOf(d);
   box.append(el("p", { text: d.outcome === "committed" ? "Действие выполнено и зафиксировано в базе." + (d.rows ? " Изменено строк: " + num(d.rows) + "." : "")
+    : d.outcome === "refused" && BY_RULES.has(d.cause) ? "Сервер не выполнял вызов: так решили правила. В базе ничего не изменилось. Причина: " + cause + "."
     : d.outcome === "refused" ? "Сервер остановил действие до фиксации: в базе ничего не изменилось." + (cause ? " Причина: " + cause + "." : "")
     : d.outcome === "failed" ? "Действие не выполнено и отменено: в базе ничего не изменилось." + (cause ? " Причина: " + cause + "." : "")
     : d.outcome === "unknown" ? "Чем кончилось действие, сервер не знает" + (cause ? ": " + cause : "") + ". Проверьте транзакцию в базе."
@@ -1179,7 +1188,7 @@ async function showAction(id) {
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
   kv("Где", d.source); kv("Инструмент", d.tool); kv("Исход", word + (own(OUTCOMES, d.outcome) ? " (" + d.outcome + ")" : ""));
   kv("Причина остановки", cause && cause + " (" + d.cause + ")"); kv(d.kind === "sql" || d.xid ? "Строк" : "Объектов", rowsOf(d)); kv("Транзакция", d.xid);
-  kv("Пользователь 1С", d.user_1c); kv("Клиент агента", d.client); kv("Начато", when(d.time)); kv("Исход записан", d.settled ? when(d.ended) : "");
+  kv("Пользователь 1С", d.user_1c); kv("Клиент агента", d.client); kv("Правила", policyOf(d)); kv("Начато", when(d.time)); kv("Исход записан", d.settled ? when(d.ended) : "");
   kv("Цепочка квитанций", d.gateway); kv("Номер действия", d.id); kv("Примечание", d.note);
   if (!d.intact) kv("Проверка (как записана)", d.problem);
   body.append(el("h3", { text: "Подробности" }), dl);

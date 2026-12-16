@@ -30,6 +30,9 @@ func newGate() *gate { return &gate{in: make(chan struct{}), out: make(chan stru
 type fakeAdapter struct {
 	gate     *gate
 	settings Settings
+	// extra — инструменты сверх query, execute и actions (в списке; Call
+	// их не знает).
+	extra []string
 
 	mu    sync.Mutex
 	open  bool
@@ -37,13 +40,23 @@ type fakeAdapter struct {
 }
 
 func (a *fakeAdapter) Info() Info {
-	return Info{Name: "test-server", Version: "test", Instructions: "A test system.", ActionTools: []string{"execute", "undo_apply"}}
+	return Info{Name: "test-server", Version: "test", Instructions: "A test system.", ActionTools: []string{"execute", "undo_apply"},
+		WriteTools: []string{"execute", "undo_apply"}, UndoTools: []string{"undo_apply"}}
+}
+
+// Refusal — тело квитанции отказа: аргументы — как SQL.
+func (a *fakeAdapter) Refusal(_ string, args json.RawMessage) Body {
+	return &sqlBody{SQL: string(args)}
 }
 
 func (a *fakeAdapter) Settings() Settings { return a.settings }
 
 func (a *fakeAdapter) Tools() []map[string]any {
-	return []map[string]any{{"name": "query"}, {"name": "execute"}, {"name": "actions"}}
+	list := []map[string]any{{"name": "query"}, {"name": "execute"}, {"name": "actions"}}
+	for _, n := range a.extra {
+		list = append(list, map[string]any{"name": n})
+	}
+	return list
 }
 
 func (a *fakeAdapter) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {

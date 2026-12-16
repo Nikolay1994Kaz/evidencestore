@@ -55,6 +55,34 @@ upgrade() {
 		cat "$S/mcp/mcp.json.new" >"$S/mcp/mcp.json" # тот же файл: владелец и права — прежние
 		rm -f "$S/mcp/mcp.json.new"
 	fi
+	# Правила сервера (п. 118, 2026-12): без файла правил и имени службы
+	# сервер не запускается. Нет их — агенту опыта даётся то, что он делал и
+	# раньше: менять, в пределах правила.
+	if [ -f "$S/mcp/mcp.json" ] && ! grep -q '"policy"' "$S/mcp/mcp.json"; then
+		add='\n  "policy": "/state/mcp/rules.json",'
+		grep -q '"service"' "$S/mcp/mcp.json" || add="$add"'\n  "service": "pg-shop",'
+		awk -v add="$add" 'done != 1 && /\{/ { sub(/\{/, "{" add); done = 1 } { print }' "$S/mcp/mcp.json" >"$S/mcp/mcp.json.new"
+		cat "$S/mcp/mcp.json.new" >"$S/mcp/mcp.json"
+		rm -f "$S/mcp/mcp.json.new"
+	fi
+	if [ -d "$S/mcp" ] && [ ! -f "$S/mcp/rules.json" ]; then
+		rules >"$S/mcp/rules.json"
+		chown "$UID_ES:$UID_ES" "$S/mcp/rules.json"
+		chmod 600 "$S/mcp/rules.json"
+	fi
+}
+
+# rules — правила MCP-сервера опыта (п. 118): агент agent меняет данные в
+# пределах правила; другого агента сервер не пускает ни к чему.
+rules() {
+	cat <<'EOF'
+{
+  "groups": [{"name": "agents", "people": ["agent"]}],
+  "rules": [
+    {"service": "pg-shop", "who": "agents", "access": "write", "row_limit": 100, "window_rows": 1000, "window": "1h", "actions_per_minute": 10}
+  ]
+}
+EOF
 }
 
 if [ -f "$S/.done" ]; then
@@ -149,6 +177,8 @@ cat >"$S/mcp/mcp.json" <<EOF
 {
   "dsn": "host=db user=esmcp_bot dbname=shop password=$PW_MCP",
   "agent": "agent",
+  "service": "pg-shop",
+  "policy": "/state/mcp/rules.json",
   "receipts": "/state/receipts/receipts.jsonl",
   "key": "/state/mcp/esmcp.key",
   "head": "/state/mcp-head/esmcp.head",
@@ -170,6 +200,9 @@ cat >"$S/store/undo.json" <<EOF
   "pg_source": "pg-agent"
 }
 EOF
+
+rules >"$S/mcp/rules.json"
+chmod 600 "$S/mcp/rules.json"
 
 printf 'host=db user=agent_bot dbname=shop password=%s\n' "$PW_AGENT" >"$S/agent.txt"
 

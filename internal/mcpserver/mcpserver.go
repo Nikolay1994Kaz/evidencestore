@@ -58,6 +58,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
@@ -111,6 +112,11 @@ type Config struct {
 	ActionsPerMinute int
 	WindowRows       int
 	Window           time.Duration
+	// Rules — что правила (internal/policy, DECISIONS, п. 118) дают агенту
+	// сейчас: права и пределы — вместо MaxRows, RowLimit, ActionsPerMinute,
+	// WindowRows и Window (mcpcore.Config.Rules). nil — правил нет: можно
+	// всё, пределы — эти поля (тесты).
+	Rules func() mcpcore.Grant
 	// Dial открывает соединение ролью сервера с параметрами входа params
 	// (pgwire.Config.Params) — их задаёт сервер (sessionParams), и Dial обязан
 	// их передать. Зовётся при первом запросе и заново после обрыва.
@@ -226,6 +232,7 @@ func New(cfg Config, log *slog.Logger) *Server {
 	s.core = mcpcore.New(mcpcore.Config{Log: log,
 		Now:   func() time.Time { return s.now() },
 		NewID: func() string { return s.newID() },
+		Rules: cfg.Rules,
 	}, s)
 	return s
 }
@@ -254,7 +261,8 @@ func (s *Server) HandleContext(ctx context.Context, line []byte) []byte {
 // считаться после перезапуска без него.
 func (s *Server) Info() mcpcore.Info {
 	return mcpcore.Info{Name: "evidencestore-esmcp", Version: s.cfg.Version, Instructions: instructions,
-		ActionTools: []string{"execute", "undo_apply"}}
+		ActionTools: []string{"execute", "undo_apply"},
+		WriteTools:  []string{"execute", "undo_preview", "undo_apply"}, UndoTools: []string{"undo_apply"}}
 }
 
 // Settings — агент, квитанции и пределы для ядра (mcpcore.Adapter): из
@@ -265,10 +273,25 @@ func (s *Server) Settings() mcpcore.Settings {
 	if s.cfg.StatementTimeout > 0 {
 		act = s.cfg.StatementTimeout + dbBackstop
 	}
+	lim := mcpcore.Limits{MaxRows: s.cfg.MaxRows, ActionsPerMinute: s.cfg.ActionsPerMinute, RowLimit: s.cfg.RowLimit,
+		WindowRows: s.cfg.WindowRows, Window: s.cfg.Window, ActionTime: act}
+	if s.core != nil {
+		// С правилами (Config.Rules) — пределы правила агента на этот вызов.
+		lim = s.core.Limits(lim)
+	}
 	return mcpcore.Settings{Agent: s.cfg.Agent,
 		Receipts: mcpcore.Receipts{Path: s.cfg.ReceiptsPath, Head: s.cfg.HeadPath, Key: s.cfg.Key, Gateway: s.cfg.Gateway},
-		Limits: mcpcore.Limits{ActionsPerMinute: s.cfg.ActionsPerMinute, RowLimit: s.cfg.RowLimit,
-			WindowRows: s.cfg.WindowRows, Window: s.cfg.Window, ActionTime: act}}
+		Limits:   lim}
+}
+
+// lim — пределы этого вызова: правила агента или настроек сервера
+// (Settings).
+func (s *Server) lim() mcpcore.Limits {
+	l := s.Settings().Limits
+	if l.MaxRows <= 0 {
+		l.MaxRows = s.cfg.MaxRows
+	}
+	return l
 }
 
 // Idle — соединений с базой нет (mcpcore.Adapter): дверь не закрывает того,
@@ -315,26 +338,31 @@ func (s *Server) Tools() []map[string]any {
 	list := slices.Clone(tools)
 	// Агент должен знать о пределах заранее, а не из отказа.
 	var limits string
-	if s.cfg.RowLimit > 0 {
+	if s.lim().RowLimit > 0 {
 		limits += fmt.Sprintf(" One action may change at most %d rows: a larger one is rolled back, nothing changes, "+
-			"and the operators are alerted. Do not split such a change into smaller actions; ask a person.", s.cfg.RowLimit)
+			"and the operators are alerted. Do not split such a change into smaller actions; ask a person.", s.lim().RowLimit)
 	}
-	if s.cfg.WindowRows > 0 {
-		limits += fmt.Sprintf(" All actions together may change at most %d rows in %s.", s.cfg.WindowRows, s.cfg.Window)
+	if s.lim().WindowRows > 0 {
+		limits += fmt.Sprintf(" All actions together may change at most %d rows in %s.", s.lim().WindowRows, s.lim().Window)
 	}
-	if s.cfg.ActionsPerMinute > 0 {
-		limits += fmt.Sprintf(" At most %d actions a minute: do not retry a refused action in a loop.", s.cfg.ActionsPerMinute)
+	if s.lim().ActionsPerMinute > 0 {
+		limits += fmt.Sprintf(" At most %d actions a minute: do not retry a refused action in a loop.", s.lim().ActionsPerMinute)
 	}
 	if s.cfg.StatementTimeout > 0 {
 		limits += fmt.Sprintf(" A statement that runs longer than %s is cancelled and the action is rolled back.", s.cfg.StatementTimeout)
 	}
-	if limits != "" {
-		for i, t := range list {
-			if t["name"] == "execute" {
-				t = maps.Clone(t)
-				t["description"] = t["description"].(string) + limits
-				list[i] = t
-			}
+	// Предел чтения — правила агента или настроек: агент просит меньше сам.
+	read := fmt.Sprintf(" At most %d rows come back from one read: ask for fewer (LIMIT, a narrower WHERE) rather than for more.", s.lim().MaxRows)
+	for i, t := range list {
+		switch {
+		case t["name"] == "execute" && limits != "":
+			t = maps.Clone(t)
+			t["description"] = t["description"].(string) + limits
+			list[i] = t
+		case t["name"] == "query":
+			t = maps.Clone(t)
+			t["description"] = t["description"].(string) + read
+			list[i] = t
 		}
 	}
 	if s.cfg.Fetch == nil {
@@ -428,6 +456,46 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 		return s.undo(a.ActionID, a.Reason, name == "undo_apply")
 	}
 	return "", mcpcore.UnknownTool(name)
+}
+
+// Refusal — тело квитанции вызова, который правило не пустило
+// (mcpcore.Adapter): SQL, причина и откатываемое действие из аргументов, как
+// у вызова, который шёл бы. Аргументы не читаются — тело без них: отказ
+// записан всё равно.
+func (s *Server) Refusal(tool string, args json.RawMessage) mcpcore.Body {
+	var a struct {
+		SQL        string   `json:"sql"`
+		Statements []string `json:"statements"`
+		Reason     string   `json:"reason"`
+		ActionID   string   `json:"action_id"`
+	}
+	rc := &Receipt{}
+	if len(args) == 0 || json.Unmarshal(args, &a) != nil {
+		return rc
+	}
+	rc.Reason = cutTo(a.Reason, maxReason)
+	if tool == "undo_preview" || tool == "undo_apply" {
+		rc.Undoes = cutTo(a.ActionID, maxReason)
+	}
+	switch {
+	case len(a.Statements) > 0 && len(a.Statements) <= maxStatements:
+		rc.SQL = strings.Join(a.Statements, ";\n")
+		if len(a.Statements) > 1 {
+			rc.Statements = a.Statements
+		}
+	case len(a.Statements) == 0:
+		rc.SQL = a.SQL
+	}
+	return rc
+}
+
+// cutTo — s не длиннее n байт, по границе знака.
+func cutTo(s string, n int) string {
+	for len(s) > n {
+		_, w := utf8.DecodeLastRuneInString(s)
+		s = s[:len(s)-w]
+	}
+	return s
 }
 
 // JSON — тело квитанции (mcpcore.Body): целиком — с подробностями отказа
@@ -559,35 +627,35 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 			rc.Rows = info["rows"].(int)
 			return st.Refuse(cause, info, why)
 		}
-		if s.cfg.RowLimit > 0 && c.ok > s.cfg.RowLimit {
-			return refuse(CauseRowLimit, map[string]any{"rows": c.ok, "limit": s.cfg.RowLimit},
-				fmt.Errorf("it would change %d rows, and one action may change at most %d: ask a person to undo it", c.ok, s.cfg.RowLimit))
+		if s.lim().RowLimit > 0 && c.ok > s.lim().RowLimit {
+			return refuse(CauseRowLimit, map[string]any{"rows": c.ok, "limit": s.lim().RowLimit},
+				fmt.Errorf("it would change %d rows, and one action may change at most %d: ask a person to undo it", c.ok, s.lim().RowLimit))
 		}
-		if s.cfg.WindowRows > 0 {
+		if s.lim().WindowRows > 0 {
 			_, before, _, err := s.usage(s.now(), rc.ActionID)
 			if err != nil {
-				return st.NotStarted(fmt.Errorf("the receipts journal could not be read, so the limit of %d rows in %s cannot be checked: %w", s.cfg.WindowRows, s.cfg.Window, err))
+				return st.NotStarted(fmt.Errorf("the receipts journal could not be read, so the limit of %d rows in %s cannot be checked: %w", s.lim().WindowRows, s.lim().Window, err))
 			}
-			if before+c.ok > s.cfg.WindowRows {
-				return refuse(CauseWindowRows, map[string]any{"rows": c.ok, "window_rows": before, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
+			if before+c.ok > s.lim().WindowRows {
+				return refuse(CauseWindowRows, map[string]any{"rows": c.ok, "window_rows": before, "limit": s.lim().WindowRows, "window": s.lim().Window.String()},
 					fmt.Errorf("with its %d rows the agent would have changed %d rows in the last %s, and the limit is %d: ask a person to undo it",
-						c.ok, before+c.ok, s.cfg.Window, s.cfg.WindowRows))
+						c.ok, before+c.ok, s.lim().Window, s.lim().WindowRows))
 			}
 		}
 		c.plan.LimitRows(func(rows int) error {
-			if s.cfg.RowLimit > 0 && rows > s.cfg.RowLimit {
-				return &undoLimit{CauseRowLimit, map[string]any{"rows": rows, "limit": s.cfg.RowLimit},
-					fmt.Errorf("it changed %d rows (with what triggers and cascades changed), and one action may change at most %d: ask a person to undo it", rows, s.cfg.RowLimit)}
+			if s.lim().RowLimit > 0 && rows > s.lim().RowLimit {
+				return &undoLimit{CauseRowLimit, map[string]any{"rows": rows, "limit": s.lim().RowLimit},
+					fmt.Errorf("it changed %d rows (with what triggers and cascades changed), and one action may change at most %d: ask a person to undo it", rows, s.lim().RowLimit)}
 			}
-			if s.cfg.WindowRows > 0 {
+			if s.lim().WindowRows > 0 {
 				_, before, _, err := s.usage(s.now(), rc.ActionID)
 				if err != nil {
 					return err
 				}
-				if before+rows > s.cfg.WindowRows {
-					return &undoLimit{CauseWindowRows, map[string]any{"rows": rows, "window_rows": before, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
+				if before+rows > s.lim().WindowRows {
+					return &undoLimit{CauseWindowRows, map[string]any{"rows": rows, "window_rows": before, "limit": s.lim().WindowRows, "window": s.lim().Window.String()},
 						fmt.Errorf("with its %d rows the agent would have changed %d rows in the last %s, and the limit is %d: ask a person to undo it",
-							rows, before+rows, s.cfg.Window, s.cfg.WindowRows)}
+							rows, before+rows, s.lim().Window, s.lim().WindowRows)}
 				}
 			}
 			return nil
@@ -876,7 +944,7 @@ func (s *Server) query(sql string) (string, error) {
 	b := newBatch([]string{sql}, false, s.ownSettings(), s.guards())
 	// Из ответа базы в память идёт не больше, чем уйдёт агенту: раньше он
 	// читался весь, и лишнее отрезалось уже потом (P-462).
-	keep := b.keep(pgwire.Keep{Rows: s.cfg.MaxRows, Bytes: maxResultBytes})
+	keep := b.keep(pgwire.Keep{Rows: s.lim().MaxRows, Bytes: maxResultBytes})
 	all, err := s.timed(func() ([]pgwire.Result, error) { return s.pipe(b.sqls, keep) })
 	res := b.agent(all)
 	if s.db != nil && s.leftReadOnly(res) {
@@ -960,7 +1028,7 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 	// (changed): тем же запросом, без лишнего обмена с базой. Номер — 32
 	// бита, как в журнале базы, справочнике, хранилище и тревогах; полный
 	// (с эпохой) — рядом (P-247).
-	counting := s.cfg.RowLimit > 0 || s.cfg.WindowRows > 0
+	counting := s.lim().RowLimit > 0 || s.lim().WindowRows > 0
 	ask := "SELECT pg_current_xact_id()::xid::text, pg_current_xact_id()::text, " + pgundo.StartedSQL
 	if counting {
 		ask += ", " + xactRows
@@ -1052,7 +1120,7 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 				i+1, len(stmts)))
 		}
 	}
-	if s.cfg.RowLimit > 0 || s.cfg.WindowRows > 0 {
+	if s.lim().RowLimit > 0 || s.lim().WindowRows > 0 {
 		// Предохранитель: до фиксации известно, сколько строк действие изменило.
 		// Не сосчитать — не фиксировать: предел, который молча не работает, хуже
 		// его отсутствия.
@@ -1067,20 +1135,20 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 			s.run("ROLLBACK")
 			return st.Refuse(cause, info, why)
 		}
-		if s.cfg.RowLimit > 0 && rows > s.cfg.RowLimit {
-			return refuse(CauseRowLimit, map[string]any{"rows": rows, "limit": s.cfg.RowLimit},
+		if s.lim().RowLimit > 0 && rows > s.lim().RowLimit {
+			return refuse(CauseRowLimit, map[string]any{"rows": rows, "limit": s.lim().RowLimit},
 				fmt.Errorf("it would change %d rows, and one action may change at most %d. Do not split it into smaller actions: ask a person to do it or to raise the limit",
-					rows, s.cfg.RowLimit))
+					rows, s.lim().RowLimit))
 		}
-		if s.cfg.WindowRows > 0 {
+		if s.lim().WindowRows > 0 {
 			_, before, _, err := s.usage(s.now(), rc.ActionID)
 			if err != nil {
-				return fail(fmt.Errorf("the receipts journal could not be read, so the limit of %d rows in %s cannot be checked: %w", s.cfg.WindowRows, s.cfg.Window, err))
+				return fail(fmt.Errorf("the receipts journal could not be read, so the limit of %d rows in %s cannot be checked: %w", s.lim().WindowRows, s.lim().Window, err))
 			}
-			if before+rows > s.cfg.WindowRows {
-				return refuse(CauseWindowRows, map[string]any{"rows": rows, "window_rows": before, "limit": s.cfg.WindowRows, "window": s.cfg.Window.String()},
+			if before+rows > s.lim().WindowRows {
+				return refuse(CauseWindowRows, map[string]any{"rows": rows, "window_rows": before, "limit": s.lim().WindowRows, "window": s.lim().Window.String()},
 					fmt.Errorf("with its %d rows the agent would have changed %d rows in the last %s, and the limit is %d. Do not go on in smaller actions: ask a person to do it or to raise the limit",
-						rows, before+rows, s.cfg.Window, s.cfg.WindowRows))
+						rows, before+rows, s.lim().Window, s.lim().WindowRows))
 			}
 		}
 	}

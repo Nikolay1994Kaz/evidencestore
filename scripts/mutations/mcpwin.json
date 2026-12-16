@@ -53,8 +53,8 @@
     {
       "name": "E10 путь log не от файла настроек",
       "file": "cmd/esmcp/main.go",
-      "old": "\tfor _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile, &c.Log} {",
-      "new": "\tfor _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile} {"
+      "old": "\tfor _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile, &c.Log, &c.Policy} {",
+      "new": "\tfor _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile, &c.Policy} {"
     },
     {
       "name": "E11 журнал в файле не запоминается для отказа",
