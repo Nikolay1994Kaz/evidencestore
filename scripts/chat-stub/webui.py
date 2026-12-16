@@ -8,16 +8,28 @@ WEBUI_ADMIN_PASSWORD; ходит к моделям по адресам OPENAI_AP
 ключами OPENAI_API_KEYS и заголовками OPENAI_API_CONFIGS, называя человека в
 X-OpenWebUI-User-Email и его группы — в заголовках с {{USER_GROUPS}} и
 {{USER_GROUP_IDS}}; сертификат шлюза сверяет с корнями из
-AIOHTTP_CLIENT_SSL_CERT_FILE.
+AIOHTTP_CLIENT_SSL_CERT_FILE. К вопросу, как из браузера (с session_id),
+добавляет описания своих инструментов, если их не выключают
+DEFAULT_MODEL_METADATA и DEFAULT_MODEL_PARAMS, а документы вопроса и базы
+знаний помощника кладёт в вопрос текстом, только если они это велят: как
+настоящий, без слов о том, что модель чего-то не получила. Регистрирует при
+ENABLE_SIGNUP, с любой почтой.
 
   GET  /health
   POST /api/v1/auths/signin                {email, password} -> {token}
+  POST /api/v1/auths/signup                {name, email, password} -> {token, role}
   POST /api/v1/auths/add                   администратор: {name, email, password, role}
   GET  /api/v1/users/all                   администратор
+  POST /api/v1/users/ID/update             администратор: {role, …}
   GET  /api/v1/groups/                     администратор
   POST /api/v1/groups/create               администратор: {name}
   POST /api/v1/groups/id/ID/users/add      администратор: {user_ids}
-  GET  /api/models                         модели всех подключений
+  POST /api/v1/files/                      документ, формой (multipart) -> {id}
+  GET  /api/v1/files/ID                    обработан ли: {data: {status}}
+  POST /api/v1/knowledge/create            администратор: {name} -> {id}
+  POST /api/v1/knowledge/ID/file/add       администратор: {file_id}
+  POST /api/v1/models/create               помощник: {id, base_model_id, meta, params}
+  GET  /api/models                         модели всех подключений и помощники
   POST /api/chat/completions               вопрос к модели, от имени вошедшего
 
 Данные — /app/backend/data/webui.db (JSON). Только стандартная библиотека.
@@ -25,6 +37,7 @@ AIOHTTP_CLIENT_SSL_CERT_FILE.
 import json
 import os
 import secrets
+import signal
 import ssl
 import sys
 import threading
@@ -59,6 +72,25 @@ def connections():
     keys = os.environ.get("OPENAI_API_KEYS", "").split(";")
     configs = json.loads(os.environ.get("OPENAI_API_CONFIGS", "{}") or "{}")
     return [(u, keys[i] if i < len(keys) else "", configs.get(str(i), {})) for i, u in enumerate(urls)]
+
+
+def prepare(body, own, db):
+    """Что Open WebUI 0.14 добавляет к вопросу: свои инструменты и текст документов.
+
+    Умолчания установки — из среды, настройки самого помощника (own) главнее.
+    """
+    caps = dict(json.loads(os.environ.get("DEFAULT_MODEL_METADATA", "") or "{}").get("capabilities") or {}, **own.get("meta", {}).get("capabilities") or {})
+    params = dict(json.loads(os.environ.get("DEFAULT_MODEL_PARAMS", "") or "{}"), **own.get("params") or {})
+    legacy, browser, files = params.get("function_calling") == "legacy", body.pop("session_id", None), body.pop("files", None) or []
+    if legacy:
+        files = files + (own.get("meta", {}).get("knowledge") or [])
+    if browser and not legacy and caps.get("builtin_tools", True):
+        body["tools"] = [{"type": "function", "function": {"name": n, "description": "a tool of the chat's own", "parameters": {"type": "object", "properties": {}}}}
+                         for n in ("get_current_timestamp", "search_chats", "search_notes")]
+    if files and caps.get("file_context", legacy or not browser):
+        ids = [i for f in files for i in (db["knowledge"][f["id"]] if f["type"] == "collection" else [f["id"]])]
+        last = body["messages"][-1]
+        last["content"] = "<context>\n%s\n</context>\n\n%s" % ("\n".join(db["files"][i] for i in ids), last["content"])
 
 
 def upstream(url, key, config, user, groups, body=None):
@@ -127,20 +159,51 @@ class Chat(BaseHTTPRequestHandler):
             return self.reply(200, {"status": True})
         if self.path == "/api/models":
             if self.who(db):
-                self.reply(200, {"data": [{"id": m} for m in models()]})
+                self.reply(200, {"data": [{"id": m} for m in [*models(), *db["models"]]]})
         elif self.path == "/api/v1/users/all":
             if self.who(db, admin=True):
                 self.reply(200, {"users": [{k: u[k] for k in ("id", "name", "email", "role")} for u in db["users"]]})
         elif self.path == "/api/v1/groups/":
             if self.who(db, admin=True):
                 self.reply(200, db["groups"])
+        elif self.path.startswith("/api/v1/files/"):
+            if self.who(db):
+                self.reply(200, {"id": self.path.split("/")[4], "data": {"status": "completed"}})
         else:
             self.reply(404, {"detail": "Not Found"})
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        form = self.headers.get("Content-Type", "").startswith("multipart/")
+        body = {} if form else json.loads(raw or b"{}")
         with LOCK:
             db = load()
+            if self.path == "/api/v1/files/" and form:
+                if self.who(db):
+                    f = str(uuid.uuid4())  # в форме — один документ
+                    db["files"][f] = raw.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0].decode()
+                    save(db)
+                    self.reply(200, {"id": f})
+                return
+            if self.path == "/api/v1/knowledge/create":
+                if self.who(db, admin=True):
+                    k = str(uuid.uuid4())
+                    db["knowledge"][k] = []
+                    save(db)
+                    self.reply(200, {"id": k, "name": body["name"]})
+                return
+            if self.path.startswith("/api/v1/knowledge/") and self.path.endswith("/file/add"):
+                if self.who(db, admin=True):
+                    db["knowledge"][self.path.split("/")[4]].append(body["file_id"])
+                    save(db)
+                    self.reply(200, {"id": self.path.split("/")[4]})
+                return
+            if self.path == "/api/v1/models/create":
+                if self.who(db, admin=True):
+                    db["models"][body["id"]] = body
+                    save(db)
+                    self.reply(200, body)
+                return
             if self.path == "/api/v1/auths/signin":
                 user = next((u for u in db["users"] if u["email"] == str(body.get("email", "")).lower() and u["password"] == body.get("password")), None)
                 if user is None:
@@ -148,6 +211,25 @@ class Chat(BaseHTTPRequestHandler):
                 token = secrets.token_urlsafe(24)
                 TOKENS[token] = user["email"]
                 return self.reply(200, {"token": token, "id": user["id"], "email": user["email"], "role": user["role"]})
+            if self.path == "/api/v1/auths/signup":
+                if os.environ.get("ENABLE_SIGNUP", "").lower() != "true":
+                    return self.reply(403, {"detail": "You do not have permission to access this resource."})
+                email = str(body.get("email", "")).lower()
+                if any(u["email"] == email for u in db["users"]):
+                    return self.reply(400, {"detail": "This email is already registered."})
+                user = {"id": str(uuid.uuid4()), "name": body["name"], "email": email, "password": body["password"], "role": os.environ.get("DEFAULT_USER_ROLE", "pending")}
+                db["users"].append(user)
+                save(db)
+                token = secrets.token_urlsafe(24)
+                TOKENS[token] = email
+                return self.reply(200, {"token": token, "id": user["id"], "email": email, "role": user["role"]})
+            if self.path.startswith("/api/v1/users/") and self.path.endswith("/update"):
+                if self.who(db, admin=True):
+                    user = next(u for u in db["users"] if u["id"] == self.path.split("/")[4])
+                    user["role"] = body["role"]
+                    save(db)
+                    self.reply(200, {k: user[k] for k in ("id", "name", "email", "role")})
+                return
             if self.path == "/api/v1/auths/add":
                 if self.who(db, admin=True):
                     user = {"id": str(uuid.uuid4()), "name": body["name"], "email": body["email"].lower(), "password": body["password"], "role": body.get("role", "pending")}
@@ -174,9 +256,12 @@ class Chat(BaseHTTPRequestHandler):
             return self.reply(404, {"detail": "Not Found"})
         if user is None:
             return
-        i = models().get(body.get("model"))
+        own = db["models"].get(body.get("model"), {})
+        body["model"] = own.get("base_model_id") or body.get("model")
+        i = models().get(body["model"])
         if i is None:
             return self.reply(404, {"detail": "Model not found"})
+        prepare(body, own, db)
         url, key, config = connections()[i]
         groups = [g for g in db["groups"] if user["id"] in g["user_ids"]]
         code, raw = upstream(url + "/chat/completions", key, config, user, groups, json.dumps(body, ensure_ascii=False).encode())
@@ -184,9 +269,12 @@ class Chat(BaseHTTPRequestHandler):
 
 
 def main():
+    # Первый процесс контейнера сам по себе SIGTERM не слышит, и docker stop
+    # ждал бы весь свой срок; настоящий чат останавливается сразу.
+    signal.signal(signal.SIGTERM, lambda *a: os._exit(0))
     os.makedirs(os.path.dirname(DB), exist_ok=True)
     if not os.path.exists(DB):
-        db = {"users": [], "groups": []}
+        db = {"users": [], "groups": [], "files": {}, "knowledge": {}, "models": {}}
         # Как настоящий: администратор заводится, только пока людей нет.
         if os.environ.get("WEBUI_ADMIN_EMAIL") and os.environ.get("WEBUI_ADMIN_PASSWORD"):
             db["users"].append({"id": str(uuid.uuid4()), "name": os.environ.get("WEBUI_ADMIN_NAME", "Admin"), "email": os.environ["WEBUI_ADMIN_EMAIL"].lower(),

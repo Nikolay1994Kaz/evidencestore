@@ -93,6 +93,21 @@ func TestOpenWebUIChatEnvExample(t *testing.T) {
 			t.Errorf("%s=%q, want %q", k, env[k], want)
 		}
 	}
+	// Свои инструменты чата выключены: их описания занимают всё окно малой
+	// модели (P-907). Документы и знания тогда кладёт в вопрос сам чат: без
+	// file_context и legacy они до модели не доходят, и никто об этом не скажет.
+	var meta struct {
+		Capabilities map[string]bool `json:"capabilities"`
+	}
+	if err := json.Unmarshal([]byte(env["DEFAULT_MODEL_METADATA"]), &meta); err != nil {
+		t.Errorf("DEFAULT_MODEL_METADATA: %v", err)
+	} else if on, named := meta.Capabilities["builtin_tools"]; !named || on || !meta.Capabilities["file_context"] {
+		t.Errorf("DEFAULT_MODEL_METADATA=%s, want builtin_tools off and file_context on", env["DEFAULT_MODEL_METADATA"])
+	}
+	var params map[string]string
+	if err := json.Unmarshal([]byte(env["DEFAULT_MODEL_PARAMS"]), &params); err != nil || params["function_calling"] != "legacy" {
+		t.Errorf("DEFAULT_MODEL_PARAMS=%s (%v), want function_calling legacy", env["DEFAULT_MODEL_PARAMS"], err)
+	}
 	urls, keys := strings.Split(env["OPENAI_API_BASE_URLS"], ";"), strings.Split(env["OPENAI_API_KEYS"], ";")
 	var configs map[string]struct {
 		Enable  bool              `json:"enable"`
