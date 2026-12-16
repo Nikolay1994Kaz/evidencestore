@@ -401,28 +401,40 @@ if [ "$new" -eq 1 ]; then
 	install -m 0755 "$src" "$programs/esmcp"
 fi
 
+# Файл правил по умолчанию читают все службы установки (группа evidencestore):
+# шлюз и серверы баз. install-chat.sh до общих правил (п. 118) отдавал его
+# группе esgate, и сервер базы такого файла не прочтёт (P-906).
+shared_rules() {
+	[ "$1" = "$default_rules" ] || return 0
+	chown root:evidencestore "$1"
+	chmod 0640 "$1"
+}
+
 # Программа сменилась: настройки других серверов прежнего вида (без policy)
 # новая не примет (п. 118), и они не запустились бы. Их пределы уходят в
 # правила, как у этого сервера, — правила, если у той службы их нет: читают
 # все, меняет никто, пока в правилах нет правила записи (P-856). Запускаются
 # потом те, что скрипт остановил.
 upgrade_other() {
-	local n=$1 c=$2 r o cb rb rc=0
+	local n=$1 c=$2 r o cb rb why rc=0
 	r=$(python3 "$py" rulespath "$c" "$gate_conf" "$default_rules" 1) || return 1
 	o=$(mktemp) cb=$(mktemp) rb=$(mktemp)
 	cp -p "$c" "$cb"
-	[ -e "$r" ] || install -o root -g evidencestore -m 0640 /dev/null "$r"
+	if [ -e "$r" ]; then shared_rules "$r"; else install -o root -g evidencestore -m 0640 /dev/null "$r"; fi
 	cp -p "$r" "$rb"
 	python3 "$py" upgrade "$c" "$r" "$n" "$o" && python3 "$py" rules "$r" "$n" "" "$o" 1 || rc=$?
-	if { [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; } && as_user "esmcp-$n" "$programs/esmcp" -config "$c" -check >/dev/null 2>&1; then
-		say "esmcp-$n: its settings name the rules file $r now, its limits are there; everyone it lets in reads, and nobody changes data until a rule to write is added there"
-		rm -f "$o" "$cb" "$rb"
-		return 0
+	if [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; then
+		if why=$(as_user "esmcp-$n" "$programs/esmcp" -config "$c" -check 2>&1); then
+			say "esmcp-$n: its settings name the rules file $r now, its limits are there; everyone it lets in reads, and nobody changes data until a rule to write is added there"
+			rm -f "$o" "$cb" "$rb"
+			return 0
+		fi
+		printf '%s\n' "$why" | sed 's/^/   /' >&2
 	fi
 	cat "$cb" >"$c"
 	cat "$rb" >"$r"
 	rm -f "$o" "$cb" "$rb"
-	say "esmcp-$n: its earlier settings could not move to the rules file, and the new program does not take them: run ./install-mcp.sh --name $n"
+	say "esmcp-$n: its earlier settings could not move to the rules file (the reason is above), and the new program does not take them: run ./install-mcp.sh --name $n"
 	return 1
 }
 if [ "$new" -eq 1 ]; then
@@ -509,9 +521,8 @@ fi
 if [ ! -e "$rules" ]; then
 	install -o root -g evidencestore -m 0640 /dev/null "$rules"
 	say "the rules file $rules"
-elif [ "$rules" = "$default_rules" ]; then
-	chown root:evidencestore "$rules"
-	chmod 0640 "$rules"
+else
+	shared_rules "$rules"
 fi
 rules_before=$(mktemp)
 cp -p "$rules" "$rules_before"

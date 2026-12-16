@@ -91,7 +91,18 @@ The machine needs Docker.
         whom those sentences tell the employee to ask: "IT, ext. 204".
   --signup
         people register themselves and wait for an administrator's approval;
-        without it an administrator makes every account. --no-signup undoes it.
+        without it an administrator makes every account. Open WebUI takes any
+        email and does not check whose it is: approve only those who told you
+        themselves that they registered. --no-signup undoes it.
+  --builtin-tools
+        Open WebUI offers the models its own tools: notes, past conversations,
+        knowledge bases, the time and others. It describes them to the model
+        in every question asked in a browser, about 4,000 tokens: only for
+        models with a large window. Without it they are off: in the window of
+        a small model (4,096 tokens in Ollama by default) they push the
+        question itself out. Documents and knowledge bases reach the model
+        either way: without the tools, as text in the question.
+        --no-builtin-tools undoes it.
   --image IMAGE
         the Open WebUI image; the version the gateway was checked against by
         default.
@@ -142,6 +153,8 @@ while [ $# -gt 0 ]; do
 	--contact) need "$@"; plan_args+=("contact=$2"); shift 2 ;;
 	--signup) plan_args+=("signup=1"); shift ;;
 	--no-signup) plan_args+=("signup=0"); shift ;;
+	--builtin-tools) plan_args+=("builtin_tools=1"); shift ;;
+	--no-builtin-tools) plan_args+=("builtin_tools=0"); shift ;;
 	--image) need "$@"; plan_args+=("image=$2"); shift 2 ;;
 	--force) force=1; shift ;;
 	--remove) remove=1; shift ;;
@@ -341,6 +354,7 @@ def plan(old_path, new_path, server_path, pairs):
     p.setdefault("cloud_limit", "50")
     p.setdefault("language", "en")
     p.setdefault("signup", "0")
+    p.setdefault("builtin_tools", "0")
     p.setdefault("name", srv["names"][0])
     host(p["name"], "--name")
     if not p.get("admin"):
@@ -634,6 +648,19 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
     default = default_model(p)
     if default:
         lines.append("DEFAULT_MODELS=" + default)
+    # Свои инструменты (заметки, прошлые разговоры, базы знаний, время…) Open
+    # WebUI 0.14 описывает модели в каждом вопросе из браузера — около 4000
+    # токенов. Окно малой модели (у Ollama по умолчанию — 4096) описания
+    # занимают целиком и вытесняют сам вопрос (P-907): выключены, пока о них не
+    # просят. Но ими же модель читает документы, и без них одних чат молча
+    # оставил бы её без приложенного файла и без знаний помощника. Поэтому
+    # найденное в них он кладёт в вопрос сам: file_context — документы, legacy
+    # — ещё и базы знаний помощников. file_context нужен и при legacy: для
+    # модели, которой в чате поставили Native (подключения к базам). Настройки
+    # самой модели главнее обеих строк.
+    if p["builtin_tools"] != "1":
+        lines.append('DEFAULT_MODEL_METADATA={"capabilities":{"builtin_tools":false,"file_context":true}}')
+        lines.append('DEFAULT_MODEL_PARAMS={"function_calling":"legacy"}')
     if password:
         lines.append("WEBUI_ADMIN_PASSWORD=" + password)
     with open(path, "w", encoding="utf-8") as f:
@@ -992,6 +1019,11 @@ bundle=/etc/evidencestore-chat-ca/bundle.crt
 [ -e "$env_file" ] || install -o root -g root -m 0600 /dev/null "$env_file"
 url=$(ES_CHAT_PASSWORD=$password python3 "$py" env "$env_file" "$plan" "$server" "$token_file" "$chat_etc/session.key" "$chat_etc/cloud.key" "$local_key_file" "$bundle")
 install -o root -g root -m 0600 "$plan" "$chat_json"
+if [ "$(val builtin_tools)" = 1 ]; then
+	say "Open WebUI offers the models its own tools (--builtin-tools): they need models with a large window; --no-builtin-tools turns them off"
+else
+	say "Open WebUI's own tools (notes, past conversations, the time and others) are off: in a small model's window they push the question out. Documents and knowledge bases reach the model as text in the question. --builtin-tools offers the tools to the models"
+fi
 
 # Запрет автоперевода страницы чата (P-828): Open WebUI отдаёт её с
 # lang="en", и браузер, который переводит с английского, переводит её, а
@@ -1118,13 +1150,17 @@ python3 "$py" note "$server" "$url"
 models_line="the office's own at $(val local_model)"
 shown=$(val models | paste -sd , - | sed 's/,/, /g')
 [ -z "$shown" ] || models_line="$models_line (the chat shows $shown)"
-people_line="Admin Panel > Users: add the people (their emails end with @$domain)"
+# Страницы администратора в Open WebUI 0.14 — в Settings. Чья почта у того,
+# кто зарегистрировался сам, чат не проверяет (P-911): об этом — строкой рядом.
+people_line="Settings > Users: add the people (their emails end with @$domain)" approve_line=""
 if [ "$(val signup)" = 1 ]; then
-	people_line="people register themselves with an email of @$domain; Admin Panel > Users: approve each (pending > user)"
+	people_line="people register themselves and wait for approval: Settings > Users, press the role of the new one (pending > user)"
+	approve_line="
+Before approving:  Open WebUI takes any email and does not check whose it is: approve only those who told you themselves that they registered. The gateway refuses an email that is neither of @$domain nor on the users file"
 fi
 if [ -n "$cloud" ]; then
 	models_line="$models_line; the cloud at $cloud for the chat's group \"$cloud_group\", $cloud_limit questions a day each (what is private in a question goes to the office's $(val private_model) instead)"
-	people_line="$people_line; Groups: make the group \"$cloud_group\" and put there those who may ask the cloud"
+	people_line="$people_line; Settings > Groups: make the group \"$cloud_group\" and put there those who may ask the cloud"
 fi
 default=$(python3 "$py" default-model "$plan")
 [ -z "$default" ] || models_line="$models_line; a new conversation starts with $default"
@@ -1139,7 +1175,7 @@ cat <<EOF
 The chat:          $url   log: journalctl -u $unit
 Its administrator: $admin_line
 The models:        $models_line
-In the chat:       $people_line
+In the chat:       $people_line$approve_line
 The manager's page shows the chat's questions under the people's names. An administrator of the chat can speak for any of them.
 The firewall is not touched: open the port $port to the office's machines.
 EOF

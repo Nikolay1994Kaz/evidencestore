@@ -31,8 +31,10 @@ Let's Encrypt здесь нет: его папку проверка склады
 заглушку (scripts/chat-stub: те же переменные, запуск и адреса API) или образ
 из ES_CHAT_IMAGE, чтобы пройти то же с настоящим Open WebUI. Вопрос человека
 из чата доходит до своей модели и до облака под его именем; группа, предел в
-сутки и личное — как пишет установщик. Нужен Docker: без него шаг
-пропускается, а с --chat это отказ.
+сутки и личное — как пишет установщик; своих инструментов чат модели не
+описывает, пока их не попросят, но приложенный документ и база знаний
+помощника до неё доходят; кто зарегистрировался сам, ждёт одобрения. Нужен
+Docker: без него шаг пропускается, а с --chat это отказ.
 """
 import grp
 import json
@@ -684,29 +686,51 @@ write(mconf, pg_text)
 
 # Программа сменилась, а у другого сервера настройки прежнего вида, без
 # файла правил (P-856): установщик одного сервера переводит в правила и их,
-# и тот запускается с новой программой, а не падает.
+# и тот запускается с новой программой, а не падает. Файл правил при этом —
+# группы esgate, как его оставлял install-chat.sh до общих правил: читать его
+# службам баз даётся до проверки другого сервера, а не после (P-906).
 onec_conf = ETC + "/esmcp/1c-trade/mcp.json"
 onec_text = read(onec_conf)
 old_style = {k: x for k, x in json.loads(onec_text).items() if k not in ("policy", "service")}
 old_style["action_row_limit"] = 50
-write(onec_conf, json.dumps(old_style, ensure_ascii=False, indent=2) + "\n")
 r = json.loads(good)
 r["rules"] = [x for x in r["rules"] if x["service"] != "1c-trade"]
-write(RULES, json.dumps(r, ensure_ascii=False, indent=2) + "\n")
-other = work + "/esmcp-other"
-shutil.copy(dist + "/esmcp", other)
-with open(other, "ab") as f:
-    f.write(b"\0")  # другая программа на месте установленной: установщик поставит свою
-os.replace(other, "/usr/local/bin/esmcp")
+without_1c = json.dumps(r, ensure_ascii=False, indent=2) + "\n"
+
+
+def earlier_install(settings):
+    """Прежняя установка: другая программа (установщик поставит свою), настройки 1c-trade без файла правил, правила — без её правил и с группой esgate."""
+    write(onec_conf, settings)
+    write(RULES, without_1c)
+    shutil.chown(RULES, "root", "esgate")
+    other = work + "/esmcp-other"
+    shutil.copy(dist + "/esmcp", other)
+    with open(other, "ab") as f:
+        f.write(b"\0")
+    os.replace(other, "/usr/local/bin/esmcp")
+
+
+earlier_install(json.dumps(old_style, ensure_ascii=False, indent=2) + "\n")
 code, text = run(mcp, "--name", "pg-shop")
 m = json.loads(read(onec_conf))
 check(code == 0 and "the program to /usr/local/bin" in text and "esmcp-1c-trade: its settings name the rules file " + RULES in text and
       m.get("policy") == RULES and m.get("service") == "1c-trade" and "action_row_limit" not in m and
       {"service": "1c-trade", "who": "*", "access": "read"} in json.loads(read(RULES))["rules"] and
-      waits(lambda: active("esmcp-1c-trade") and active("esmcp-pg-shop")),
-      "a new program: the other server's earlier settings move to the rules, and both servers run")
+      mode(RULES) == "root:evidencestore 0640" and waits(lambda: active("esmcp-1c-trade") and active("esmcp-pg-shop")),
+      "a new program: the other server's earlier settings move to the rules, which it may read now, and both servers run")
+# Настройки другого сервера, которых новая программа не берёт: причина — на
+# экране, файлы — как были, а названный сервер работает.
+broken = json.dumps(dict(old_style, no_such_setting=1), ensure_ascii=False, indent=2) + "\n"
+earlier_install(broken)
+code, text = run(mcp, "--name", "pg-shop")
+check(code != 0 and 'unknown field "no_such_setting"' in text and "could not move to the rules file (the reason is above)" in text and
+      "not running: esmcp-1c-trade" in text and read(onec_conf) == broken and read(RULES) == without_1c and active("esmcp-pg-shop"),
+      "earlier settings the new program does not take: the reason is on the screen, the files are as they were, and the server named runs")
 write(RULES, good)
 write(onec_conf, onec_text)
+run("systemctl", "reset-failed", "esmcp-1c-trade", quiet=True)
+run("systemctl", "restart", "esmcp-1c-trade", quiet=True)
+check(waits(lambda: active("esmcp-1c-trade") and active("esmcp-pg-shop")), "with its settings corrected, the other server runs again")
 
 # 5d. --force с локальной моделью: настройки заново, три обычных маршрута с
 # адресом локальной модели; серверы действий на странице остаются.
@@ -780,8 +804,26 @@ else:
         chat_call("/api/v1/auths/add", admin, {"name": name, "email": "%s@%s" % (name, domain), "password": "Check-%s-1" % name, "role": role})
         return signin("%s@%s" % (name, domain), "Check-%s-1" % name)
 
-    def chat_ask(token, model, content):
-        return chat_call("/api/chat/completions", token, {"model": model, "messages": [{"role": "user", "content": content}], "stream": False})
+    def chat_ask(token, model, content, **more):
+        return chat_call("/api/chat/completions", token, {"model": model, "messages": [{"role": "user", "content": content}], "stream": False, **more})
+
+    def browser_tools(token, model, content, **more):
+        """Вопрос, как из браузера (с session_id): сколько инструментов чат описал модели; None — вопрос до неё не дошёл."""
+        code, _ = chat_ask(token, model, content, session_id="es-check", **more)
+        return len(json.loads(SEEN[-1]["body"]).get("tools") or []) if code == 200 and content in SEEN[-1]["body"] else None
+
+    def document(token, name, words):
+        """Документ в чате: загружен и обработан (настоящий чат разбирает его не сразу)."""
+        form = "--es-check\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s.txt\"\r\nContent-Type: text/plain\r\n\r\n%s\n\r\n--es-check--\r\n" % (name, words)
+        auth = {"Authorization": "Bearer " + token}
+        code, text = fetch(CHAT + "/api/v1/files/", dict(auth, **{"Content-Type": "multipart/form-data; boundary=es-check"}), form, tries=30)
+        f = json.loads(text)["id"] if code == 200 else ""
+        ready = f != "" and waits(lambda: (json.loads(fetch(CHAT + "/api/v1/files/" + f, auth)[1]).get("data") or {}).get("status") == "completed", 60)
+        return {"type": "file", "id": f, "name": name + ".txt", "url": f} if ready else {}
+
+    def signup(name, domain="office.example"):
+        code, text = chat_call("/api/v1/auths/signup", body={"name": name, "email": "%s@%s" % (name, domain), "password": "Check-%s-1" % name})
+        return code, json.loads(text) if code == 200 else {}
 
     admin = signin("admin@office.example", password)
     check(admin != "", "the administrator signs in with the password the installer printed")
@@ -791,6 +833,11 @@ else:
           "an employee's question in the chat is answered by the office's model")
     check("estk_" not in SEEN[-1]["headers"] and "openwebui" not in SEEN[-1]["headers"].lower() and "sidorova" not in SEEN[-1]["headers"],
           "the model gets neither the chat's token nor the person's email")
+    check(browser_tools(sidorova, "gpt-check", "вопрос из браузера") == 0,
+          "a question asked in a browser reaches the model without the descriptions of the chat's own tools (P-907)")
+    paper = document(sidorova, "pereezd", "Переезд склада. Кодовое слово: ПОЛЯРНИК.")
+    check(browser_tools(sidorova, "gpt-check", "какое кодовое слово у переезда?", files=[paper]) == 0 and "ПОЛЯРНИК" in SEEN[-1]["body"],
+          "a document attached to a question reaches the model as text in it, without those tools")
     check(chat_ask(waiting, "gpt-check", "вопрос до одобрения")[0] in (401, 403), "an account that waits for approval asks nothing")
     code, text = chat_ask(stranger, "gpt-check", "вопрос чужого домена")
     check(code == 403 and "ИТ, вн. 204" in text and "вопрос чужого домена" not in SEEN[-1]["body"],
@@ -844,6 +891,9 @@ else:
     code, text = chat_ask(sidorova, "cloud-check", "позвони по номеру +7 701 123 45 67")
     check(code == 200 and SEEN[-1]["port"] == 18080 and json.loads(SEEN[-1]["body"])["model"] == "office-model" and SEEN[-1]["auth"] == "",
           "what is private in a question to the cloud goes to the office's model, under its name and without the cloud's key")
+    paper = document(sidorova, "klient", "Карточка клиента: Иванов, телефон +7 701 123 45 67.")
+    check(browser_tools(sidorova, "cloud-check", "напиши этому клиенту письмо", files=[paper]) == 0 and "+7 701 123 45 67" in SEEN[-1]["body"] and SEEN[-1]["port"] == 18080,
+          "what is private in a document attached to a question to the cloud goes to the office's model too")
     check(chat_ask(sidorova, "cloud-check", "второй вопрос в облако")[0] == 200 and SEEN[-1]["port"] == 18081, "what is private is not counted: the second question reaches the cloud")
     code, text = chat_ask(sidorova, "cloud-check", "третий вопрос в облако")
     check(code == 403 and "третий вопрос" not in SEEN[-1]["body"], "a question over the day's limit is refused")
@@ -899,11 +949,63 @@ else:
     check(code == 0 and "\nDEFAULT_MODELS=cloud-check\n" in env_text and '"model_ids":["office-model"]' in env_text,
           "--default-model may name the cloud's model; the models to show stay as the previous run named them")
 
+    # Инструменты самого чата (P-907) и регистрация — по просьбе. Почту того,
+    # кто зарегистрировался, чат не проверяет, и чужого домена тоже: итог
+    # говорит, кого одобрять (P-911).
+    code, text = run(chat, "--builtin-tools", "--signup")
+    env_text = read(ETC + "/chat/open-webui.env")
+    admin, sidorova = signin("admin@office.example", password), signin("sidorova@office.example", "Check-sidorova-1")
+    check(code == 0 and "DEFAULT_MODEL_METADATA" not in env_text and "Open WebUI offers the models its own tools" in text and
+          (browser_tools(sidorova, "office-model", "вопрос из браузера с инструментами") or 0) > 0, "--builtin-tools: the chat describes its own tools to the model")
+    check("\nENABLE_SIGNUP=True\n" in env_text and "approve only those who told you themselves that they registered" in text and
+          "neither of @office.example nor on the users file" in text and "Settings > Users, press the role of the new one" in text,
+          "--signup: the last lines say where to approve people, and whom")
+    code, new = signup("novikova")
+    _, alien = signup("visitor", "mail.example")
+    check(code == 200 and new.get("role") == "pending" and alien.get("role") == "pending" and
+          chat_ask(new["token"], "office-model", "вопрос до одобрения")[0] in (401, 403) and "вопрос до одобрения" not in SEEN[-1]["body"],
+          "people who register themselves wait for approval, whatever their email, and ask nothing until then")
+    chat_call("/api/v1/users/%s/update" % new["id"], admin, {"role": "user", "name": "novikova", "email": "novikova@office.example", "profile_image_url": "/user.png"})
+    novikova = signin("novikova@office.example", "Check-novikova-1")
+    check(chat_ask(novikova, "office-model", "вопрос после одобрения")[0] == 200 and "вопрос после одобрения" in SEEN[-1]["body"],
+          "approved, a person who registered themselves asks the office's model")
+
     # Ещё раз без параметров: шлюз не трогается, чат перезапускается.
     gate_pid, gate_text, rules_text, users_text = pid("esgate"), read(GATE), read(RULES), read(USERS)
     code, text = run(chat)
     check(code == 0 and pid("esgate") == gate_pid and read(GATE) == gate_text and read(RULES) == rules_text and read(USERS) == users_text and
           "shown only now" not in text and active("eschat"), "a run without parameters keeps the gateway's settings, the rules and the service's token; the gateway is not restarted")
+    check(read(ETC + "/chat/open-webui.env") == env_text, "and the chat's settings, with the registration and the tools as the previous run named them")
+    code, text = run(chat, "--no-builtin-tools", "--no-signup")
+    env_text = read(ETC + "/chat/open-webui.env")
+    sidorova = signin("sidorova@office.example", "Check-sidorova-1")
+    check(code == 0 and "\nENABLE_SIGNUP=False\n" in env_text and
+          browser_tools(sidorova, "office-model", "снова без инструментов") == 0 and signup("latecomer")[0] == 403 and
+          "Settings > Users: add the people" in text and "Before approving" not in text,
+          "--no-builtin-tools and --no-signup: neither the tools nor the registration")
+    # Помощник с базой знаний: без инструментов модель получает найденное в
+    # базе текстом вопроса. Помощник с Native (так подключают базы данных) —
+    # тоже без них, и документ при нём. Возможности помощника — как их
+    # сохраняет редактор чата: его умолчания, поверх — умолчания установки.
+    admin = signin("admin@office.example", password)
+    everyone = [{"principal_type": "user", "principal_id": "*", "permission": "read"}]
+    base = json.loads(chat_call("/api/v1/knowledge/create", admin, {"name": "Склад", "description": "check", "access_grants": everyone})[1])["id"]
+    chat_call("/api/v1/knowledge/%s/file/add" % base, admin, {"file_id": document(admin, "sklad", "Правила склада. Дежурный по складу: СЕВЕРОВ.")["id"]})
+
+    defaults = json.loads((re.search(r"^DEFAULT_MODEL_METADATA=(.*)$", env_text, re.M) or ["", "{}"])[1])
+
+    def assistant(name, params, knowledge):
+        meta = {"capabilities": dict({"file_upload": True, "builtin_tools": True}, **defaults.get("capabilities", {})), "knowledge": knowledge}
+        chat_call("/api/v1/models/create", admin, {"id": name, "base_model_id": "office-model", "name": name, "meta": meta, "params": params, "access_grants": everyone, "is_active": True})
+        chat_call("/api/models", admin)
+
+    assistant("sklad", {}, [{"type": "collection", "id": base, "name": "Склад"}])
+    check(browser_tools(sidorova, "sklad", "кто дежурный по складу?") == 0 and "СЕВЕРОВ" in SEEN[-1]["body"],
+          "an assistant with a knowledge base gets what is found there as text in the question")
+    assistant("bazy", {"function_calling": "native"}, [])
+    paper = document(sidorova, "pereezd", "Переезд склада. Кодовое слово: ПОЛЯРНИК.")
+    check(browser_tools(sidorova, "bazy", "какое кодовое слово у переезда?", files=[paper]) == 0 and "ПОЛЯРНИК" in SEEN[-1]["body"],
+          "an assistant set to Native, as for a database, gets the document too, and no tools of the chat's own")
     # Локальная модель установщиком сервера — после чата: маршруты чата
     # остаются, как их записал его установщик.
     code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check")
