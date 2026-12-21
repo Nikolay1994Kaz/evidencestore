@@ -103,6 +103,11 @@ type Entry struct {
 	Seen      string `json:"seen,omitempty"`
 	SeenFound []Find `json:"seen_found,omitempty"`
 	Calls     int    `json:"calls,omitempty"`
+	// SeenBy — чем шлюз видел запрос мимо себя: telemetry (журнал клиента) или
+	// browser (расширение браузера, п. 123: Seen — сайт и версия расширения).
+	SeenBy string `json:"seen_by,omitempty"`
+	// Files — файлы, которые человек приложил на сайте (из браузера).
+	Files []File `json:"files,omitempty"`
 
 	Answered   bool      `json:"answered"` // квитанция ответа есть
 	AnswerTime time.Time `json:"answer_time,omitzero"`
@@ -822,12 +827,24 @@ type requestBody struct {
 	Task   bool      `json:"task"`
 	Policy *Policy   `json:"policy"`
 	Seen   *seenNote `json:"seen"`
+	Files  []File    `json:"files"`
+}
+
+// File — файл, приложенный на сайте ИИ (квитанция из браузера): имя,
+// найденное в котором скрыто, вид, размер, хэш; Read — его текст проверен.
+type File struct {
+	Name   string `json:"name"`
+	Type   string `json:"type,omitempty"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256,omitempty"`
+	Read   bool   `json:"read,omitempty"`
 }
 
 // seenNote — запрос шёл мимо шлюза, и шлюз знает о нём по телеметрии клиента
-// (llmgate, telemetry.go, п. 119): кто клиент и что нашлось в том, что он
-// отправил модели.
+// (llmgate, telemetry.go, п. 119) или по расширению браузера (browser.go,
+// п. 123): кто клиент и что нашлось в том, что он отправил модели.
 type seenNote struct {
+	By      string `json:"by"`
 	Client  string `json:"client"`
 	Version string `json:"version"`
 	Found   []Find `json:"found"`

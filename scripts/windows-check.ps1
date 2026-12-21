@@ -705,6 +705,64 @@ try {
     Check ($code -eq 5) "the person does not read someone else's file"
     Remove-SmbShare -Name 'escheck$' -Force
 
+    # 5h. Расширение браузера (п. 123): шлюз с ключом расширения раздаёт его
+    # (updates.xml и CRX); essetup -user называет host native messaging
+    # браузерам в реестре человека (HKCU) и кладёт копию себя в его профиль;
+    # копия отвечает расширению адресом шлюза и токеном так, как спрашивает
+    # Chrome; -user -remove убирает всё. Сама установка расширения политикой —
+    # в задаче browser (Linux): Chrome под Windows ставит расширение не из
+    # магазина только на машине домена.
+    $browserKey = Join-Path $data "esgate\keys\browser.pem"
+    $r = Exe $esgate @("browser", "-key", $browserKey, "-new", "-gateway", "https://localhost:8443")
+    $extId = ([regex]::Match($r.Text, 'extension ID: ([a-p]{32})')).Groups[1].Value
+    Check ($r.Code -eq 0 -and $extId -ne "" -and $r.Text.Contains("$extId;https://localhost:8443/browser/updates.xml")) "esgate browser creates the extension's key and names the line of the group policy"
+    $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
+    $g | Add-Member -Force -NotePropertyName browser_key -NotePropertyValue $browserKey
+    [IO.File]::WriteAllText($gateConf, ($g | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+    Restart-Service esgate
+    $up = $null
+    for ($i = 0; $i -lt 30; $i++) {
+        $up = Fetch "https://localhost:8443/browser/updates.xml"
+        if ($up.Status -eq 200) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    Check ($up.Status -eq 200 -and $up.Text.Contains("appid='$extId'") -and $up.Text.Contains("codebase='https://localhost:8443/browser/extension.crx'")) "the gateway serves updates.xml of its extension"
+    $crx = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck "https://localhost:8443/browser/extension.crx"
+    Check ($crx.StatusCode -eq 200 -and [Text.Encoding]::ASCII.GetString($crx.RawContentStream.ToArray(), 0, 4) -eq "Cr24") "and the CRX"
+    $brSetup = Join-Path $work "brivanov.essetup"
+    $null = & $esgate users add -file $users -name brivanov -access llm -setup $brSetup -gateway https://localhost:8443
+    $r = Exe $essetup @("-user", "-file", $brSetup, "-no-claude-code", "-no-codex", "-no-pause")
+    $chromeKey = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\evidencestore.browser"
+    $edgeKey = "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\evidencestore.browser"
+    $hostManifest = if (Test-Path $chromeKey) { (Get-Item $chromeKey).GetValue("") } else { "" }
+    Check ($r.Code -eq 0 -and $r.Text.Contains("the browser: the extension $extId") -and $hostManifest -ne "" -and (Test-Path $edgeKey) -and
+        (Get-Item $edgeKey).GetValue("") -eq $hostManifest) "essetup -user names the host to Chrome and Edge in the person's registry"
+    $hm = [IO.File]::ReadAllText($hostManifest) | ConvertFrom-Json
+    Check ($hm.path -eq (Join-Path $env:LOCALAPPDATA "evidencestore\essetup.exe") -and (Test-Path $hm.path) -and @($hm.allowed_origins)[0] -eq "chrome-extension://$extId/") "the host is a copy of essetup in the person's profile, for this extension only"
+    function AskHost([string] $origin) {
+        $psi = [Diagnostics.ProcessStartInfo]::new($hm.path, "$origin --parent-window=0")
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.UseShellExecute = $false
+        $p = [Diagnostics.Process]::Start($psi)
+        $q = [Text.Encoding]::UTF8.GetBytes('{"get":"config"}')
+        $p.StandardInput.BaseStream.Write([BitConverter]::GetBytes([uint32]$q.Length), 0, 4)
+        $p.StandardInput.BaseStream.Write($q, 0, $q.Length)
+        $p.StandardInput.Close()
+        $ms = [IO.MemoryStream]::new()
+        $p.StandardOutput.BaseStream.CopyTo($ms)
+        $p.WaitForExit()
+        $out = $ms.ToArray()
+        if ($out.Length -lt 4 -or [BitConverter]::ToUInt32($out, 0) -ne $out.Length - 4) { return $null }
+        return [Text.Encoding]::UTF8.GetString($out, 4, $out.Length - 4) | ConvertFrom-Json
+    }
+    $reply = AskHost "chrome-extension://$extId/"
+    Check ($null -ne $reply -and $reply.gateway -eq "https://localhost:8443" -and $reply.token -cmatch '^estk_') "the host answers the extension with the gateway's address and the person's token"
+    $reply = AskHost "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
+    Check ($null -ne $reply -and -not $reply.PSObject.Properties["token"] -and $reply.error) "and another extension with a refusal"
+    $r = Exe $essetup @("-user", "-remove", "-no-pause")
+    Check ($r.Code -eq 0 -and -not (Test-Path $chromeKey) -and -not (Test-Path $edgeKey) -and -not (Test-Path (Join-Path $env:LOCALAPPDATA "evidencestore\browser.json"))) "essetup -user -remove takes the host and the token away"
+
     # 6. Удаление.
     $r = Script "powershell.exe" $install @("-Remove")
     Check ($r.Code -eq 0) "install-server.ps1 -Remove exits with 0"

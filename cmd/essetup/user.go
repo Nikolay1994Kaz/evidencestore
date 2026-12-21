@@ -117,6 +117,15 @@ func userSetup(o *options, s *clientsetup.Setup, e env, say func(string, ...any)
 		fmt.Fprintf(e.stderr, "warning: the gateway did not answer over TLS at %s/healthz: %v\n", base, err)
 	} else {
 		say("the gateway answers: %s", body)
+		// Расширение браузера — после ответа шлюза: ID расширения даёт он.
+		// Не вышло — замечание: настройка клиентов уже записана, а сценарий
+		// входа повторит и браузер при следующем входе.
+		if !o.noBrowser && e.fetch != nil {
+			if err := browserSetup(o, s, e, say); err != nil {
+				warned = true
+				fmt.Fprintf(e.stderr, "warning: the browser is not set up: %v\n", err)
+			}
+		}
 	}
 	return warned, nil
 }
@@ -156,6 +165,9 @@ func userRemove(o *options, e env, say func(string, ...any)) error {
 		errs = append(errs, fmt.Errorf("Codex: %w", err))
 	} else if changed {
 		say("removed the provider %s, the telemetry table [otel] and the MCP servers with the gateway's token from %s (what is there of them)", clientsetup.Provider, codexFile(o))
+	}
+	if err := browserRemove(o.userHome, say); err != nil {
+		errs = append(errs, fmt.Errorf("the browser: %w", err))
 	}
 	return errors.Join(errs...)
 }

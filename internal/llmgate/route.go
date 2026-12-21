@@ -138,6 +138,9 @@ func CheckRoutes(routes []Route) ([]Route, error) {
 		if r.Path == TelemetryRoute {
 			return nil, fmt.Errorf("llmgate: route %s: the path where the gateway takes the clients' telemetry", r.Path)
 		}
+		if r.Path == BrowserRoute {
+			return nil, fmt.Errorf("llmgate: route %s: the path where the gateway takes what the browser extension saw", r.Path)
+		}
 		seen[r.Path] = true
 		if _, ok := endpoints[r.API]; !ok {
 			return nil, fmt.Errorf("llmgate: route %s: api %q: %q or %q", r.Path, r.API, APIAnthropic, APIOpenAI)

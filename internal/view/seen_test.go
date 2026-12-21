@@ -38,3 +38,26 @@ func TestSeenByTelemetry(t *testing.T) {
 		t.Fatalf("a request through the gateway is marked as seen: %+v", plain)
 	}
 }
+
+// Отправленное на сайте ИИ из браузера (п. 123) — строка «Облако» с
+// пометкой browser: сайт и версия расширения, приложенные файлы; ответа нет.
+func TestSeenByBrowser(t *testing.T) {
+	g := newGate(t)
+	g.write("ivanov", stepRequest, map[string]any{"req": "br1", "route": "/browser", "api": "", "path": "/c/1",
+		"prompt": "договор клиента, ИИН [iin]", "bytes": 40, "sha256": strings.Repeat("2", 64),
+		"files": []map[string]any{{"name": "Иванов [iin].pdf", "type": "application/pdf", "size": 48213, "sha256": strings.Repeat("a", 64)}},
+		"seen":  map[string]any{"by": "browser", "client": "chatgpt.com", "version": "0.1.0", "found": []map[string]any{{"kind": "iin", "n": 2}}}})
+	g.write("ivanov", stepResponse, map[string]any{"req": "br1", "status": 200, "complete": true,
+		"seen": map[string]any{"by": "browser", "client": "chatgpt.com", "version": "0.1.0", "found": []map[string]any{{"kind": "iin", "n": 2}}}})
+	rows := g.index().Requests(Query{})
+	if len(rows) != 1 {
+		t.Fatalf("%d rows", len(rows))
+	}
+	e := rows[0]
+	if e.SeenBy != "browser" || e.Seen != "chatgpt.com 0.1.0" || e.Route != "cloud" || e.GateRoute != "/browser" || e.Answer != "" || !e.Answered || !e.Intact {
+		t.Fatalf("browser entry: %+v", e)
+	}
+	if len(e.Files) != 1 || e.Files[0].Name != "Иванов [iin].pdf" || e.Files[0].Size != 48213 {
+		t.Fatalf("files: %+v", e.Files)
+	}
+}

@@ -93,14 +93,25 @@ type env struct {
 	stdin          io.Reader
 	stdout, stderr io.Writer
 	probe          func(url string) (string, error)
+	// fetch — тело ответа на GET (statusError — ответ не 200); nil — без
+	// расширения браузера.
+	fetch func(url string) ([]byte, error)
+	// exe — сама программа: её копию запускает браузер (browser.go).
+	exe string
 }
 
 type options struct {
 	file, gateway, token, caCert, mcp, codexRoute, userHome string
 	noClaude, noCodex, remove, noPause, observe, user       bool
+	noBrowser                                               bool
 }
 
 func main() {
+	// Браузер спрашивает адрес шлюза и токен для расширения (browser.go): до
+	// всего остального — ни прав, ни окна, ни слов.
+	if hostLaunch(os.Args[1:]) {
+		os.Exit(host(os.Args[1], os.Stdin, os.Stdout, userHome()))
+	}
 	m, err := newMachine()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "essetup:", err)
@@ -111,7 +122,27 @@ func main() {
 		fmt.Fprintln(os.Stderr, "essetup:", err)
 		os.Exit(1)
 	}
-	os.Exit(run(os.Args[1:], env{m: m, dir: filepath.Dir(exe), home: userHome(), stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, probe: probe}))
+	os.Exit(run(os.Args[1:], env{m: m, dir: filepath.Dir(exe), home: userHome(), stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, probe: probe, fetch: fetch, exe: exe}))
+}
+
+// statusError — служба ответила не 200.
+type statusError struct{ code int }
+
+func (e statusError) Error() string { return fmt.Sprintf("status %d", e.code) }
+
+// fetch — тело ответа службы на GET (до 64 КиБ), по TLS с корнями, которым
+// машина доверяет.
+func fetch(url string) ([]byte, error) {
+	c := &http.Client{Timeout: 15 * time.Second}
+	resp, err := c.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, statusError{resp.StatusCode}
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 }
 
 // probe — ответ службы на GET: её /healthz этой машине по TLS, с корнями,
@@ -146,6 +177,7 @@ func run(args []string, e env) int {
 	fs.StringVar(&o.userHome, "user-home", e.home, "the profile (home folder) of the person whose Codex gets the provider")
 	fs.BoolVar(&o.noClaude, "no-claude-code", false, "leave Claude Code alone")
 	fs.BoolVar(&o.noCodex, "no-codex", false, "leave Codex alone")
+	fs.BoolVar(&o.noBrowser, "no-browser", false, "with -user: leave the browser alone (the browser extension gets the gateway's address and the token from this program)")
 	fs.BoolVar(&o.observe, "observe", false, "observation only: Claude Code and Codex go to their models themselves and send their log to the gateway; when the gateway is down they keep working, without the log (the employee's file can say so itself)")
 	fs.BoolVar(&o.user, "user", false, "without administrator rights, for a logon script of a group policy: only the settings in this person's own profile (~/.claude/settings.json, ~/.codex/config.toml), which they can change; no CA, nothing of the machine's, no MCP servers for Claude Code")
 	fs.BoolVar(&o.remove, "remove", false, "take all of it away (with -user: what -user put into the profile)")

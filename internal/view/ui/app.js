@@ -325,7 +325,8 @@ function row(e) {
   }
   if (e.seen && finds(e).length) {
     const rs = el("div", { class: "reasons" });
-    for (const x of finds(e)) rs.append(el("span", { class: "chip seen", title: "нашлось в том, что клиент отправил модели; запрос ушёл в облако мимо шлюза", text: kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "") }));
+    const title = byBrowser(e) ? "нашлось в том, что сотрудник отправил на сайте ИИ из браузера; запрос ушёл туда мимо шлюза" : "нашлось в том, что клиент отправил модели; запрос ушёл в облако мимо шлюза";
+    for (const x of finds(e)) rs.append(el("span", { class: "chip seen", title, text: kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "") }));
     where.append(rs);
   }
   const tr = el("tr", { class: route, "data-req": e.req },
@@ -349,13 +350,22 @@ function viaMark(e) {
 
 // seenMark — подпись «мимо шлюза»: запрос ушёл в облако сам, шлюз знает о
 // нём по телеметрии клиента (режим наблюдения, п. 119); клиент — в подсказке.
+// Отправленное на сайте ИИ из браузера (п. 123) — «через браузер».
 function seenMark(e) {
+  if (byBrowser(e)) return el("div", { class: "via seen", title: "отправлено на сайте " + siteOf(e) + "; шлюз знает о нём по расширению браузера", text: "через браузер" });
   return e.seen ? el("div", { class: "via seen", title: "запрос шёл мимо шлюза; шлюз знает о нём по телеметрии клиента " + e.seen, text: "мимо шлюза" }) : null;
 }
 
+// byBrowser — запрос отправлен на сайте ИИ из браузера, шлюз знает о нём по
+// расширению; siteOf — сайт, extOf — версия расширения.
+const byBrowser = (d) => d.seen_by === "browser";
+const siteOf = (d) => (d.seen || "").split(" ")[0];
+const extOf = (d) => (d.seen || "").split(" ").slice(1).join(" ");
+const sizeOf = (n) => (n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " МБ" : n >= 1024 ? Math.round(n / 1024) + " КБ" : n + " Б");
+
 // sig — что из строки видно в списке: изменилось (ответ пришёл позже
 // запроса, строку поправили в базе) — строка рисуется заново.
-const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_found, e.calls]);
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files]);
 
 function renderAll() {
   const tb = $("rows");
@@ -811,7 +821,10 @@ async function showDetail(req) {
   kv("Куда ушёл", routeOf(d) === "refused" ? "никуда: не пропущен правилами шлюза"
     : (routeOf(d) === "local" ? "локальная модель " : routeOf(d) === "cloud" ? "облако " : "") + (d.upstream || ""));
   kv("Маршрут шлюза", d.gate_route);
-  kv("Через", d.via ? "чат: сотрудника назвала служба " + d.via : d.seen ? "мимо шлюза: шлюз знает о запросе по телеметрии клиента (" + d.seen + ")" : "");
+  kv("Через", d.via ? "чат: сотрудника назвала служба " + d.via
+    : byBrowser(d) ? "браузер: сайт " + siteOf(d) + (extOf(d) ? ", расширение " + extOf(d) : "")
+    : d.seen ? "мимо шлюза: шлюз знает о запросе по телеметрии клиента (" + d.seen + ")" : "");
+  kv("Файлы", (d.files || []).map((f) => f.name + " (" + sizeOf(f.size) + (f.type ? ", " + f.type : "") + (f.read ? ", текст проверен" : "") + ")").join("; "));
   kv("Запросов к модели за вопрос", d.calls);
   kv("Правила шлюза", d.policy ? (ruleText(d) || "ни одно правило не подошло") + " · версия " + d.policy.version.slice(0, 12) : "");
   kv("Модель", d.model); kv("Путь", (d.api || "") + " " + (d.path || "")); kv("Сеанс", d.session); kv("Класс", d.class);
@@ -844,7 +857,7 @@ function gateNote(d) {
   if (route === "refused") return d.policy && d.policy.refused === "limit" ? "не пропустил: предел в сутки" : "не пропустил: нет правила";
   if (d.seen) {
     const f = finds(d);
-    return "не на пути: записал по телеметрии клиента" + (f.length ? "; нашёл: " + f.map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", ") : "");
+    return "не на пути: записал по " + (byBrowser(d) ? "расширению браузера" : "телеметрии клиента") + (f.length ? "; нашёл: " + f.map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", ") : "");
   }
   if (route === "cloud") return "пропустил" + (ruleText(d) ? ": " + ruleText(d) : "");
   if (route !== "local") return "";
@@ -870,7 +883,7 @@ function pathOf(d) {
       el("span", { class: "node skipped", text: "облако" }));
   } else if (route === "cloud" && d.seen) {
     p.replaceChildren(el("span", { class: "node", text: d.user }), arrow(),
-      el("span", { class: "node cloud" }, "облако", el("small", { text: "напрямую, мимо шлюза" })),
+      el("span", { class: "node cloud" }, byBrowser(d) ? "сайт ИИ" : "облако", el("small", { text: byBrowser(d) ? siteOf(d) + ", из браузера, мимо шлюза" : "напрямую, мимо шлюза" })),
       el("span", { class: "node skipped" }, "шлюз", el("small", { text: gateNote(d) })));
   } else if (route === "cloud") {
     p.append(el("span", { class: "node cloud" }, "облако", el("small", { text: d.upstream || "" })));
@@ -892,17 +905,19 @@ function whyOf(d) {
   }
   if (route === "cloud" && d.seen) {
     const box = el("div", { class: "why-box cloud" }, el("p", {
-      text: "Запрос ушёл в облако напрямую, мимо шлюза: машина сотрудника настроена в режиме наблюдения, и шлюз знает о запросе по телеметрии клиента (" + d.seen + "). Остановить такой запрос или увести к своей модели шлюз не может — только записать.",
+      text: byBrowser(d)
+        ? "Сотрудник отправил это на сайте ИИ (" + siteOf(d) + ") из браузера. Расширение браузера передало шлюзу текст и приложенные файлы в миг отправки. Остановить такой запрос или увести к своей модели шлюз не может — только записать."
+        : "Запрос ушёл в облако напрямую, мимо шлюза: машина сотрудника настроена в режиме наблюдения, и шлюз знает о запросе по телеметрии клиента (" + d.seen + "). Остановить такой запрос или увести к своей модели шлюз не может — только записать.",
     }));
     const f = finds(d);
     if (f.length) {
-      box.append(el("p", { text: "В том, что клиент отправил модели за этот вопрос (текст вопроса, прочитанные файлы, аргументы инструментов), шлюз нашёл:" }));
+      box.append(el("p", { text: byBrowser(d) ? "В тексте и файлах, которые сотрудник отправил, шлюз нашёл:" : "В том, что клиент отправил модели за этот вопрос (текст вопроса, прочитанные файлы, аргументы инструментов), шлюз нашёл:" }));
       const fs = el("div", { class: "finds" });
       for (const x of f) fs.append(el("span", { class: "chip seen", text: kindLong(x.kind) + (x.n > 1 ? " × " + x.n : "") }));
       box.append(fs);
       box.append(el("p", { text: "В тексте ниже найденное — под плашкой «скрыто»: само значение в квитанцию не попало." }));
     } else {
-      box.append(el("p", { text: "Проверка личного в том, что клиент отправил модели, ничего не нашла." }));
+      box.append(el("p", { text: byBrowser(d) ? "Проверка личного в тексте и файлах, которые сотрудник отправил, ничего не нашла." : "Проверка личного в том, что клиент отправил модели, ничего не нашла." }));
     }
     return box;
   }

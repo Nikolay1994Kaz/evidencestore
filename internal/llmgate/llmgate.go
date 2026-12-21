@@ -1213,6 +1213,9 @@ type requestBody struct {
 	// (telemetry.go): Route — TelemetryRoute, Upstream пуст, Bytes и SHA256 —
 	// текста вопроса, каким его прислал клиент.
 	Seen *SeenNote `json:"seen,omitempty"`
+	// Files — файлы, которые человек приложил на сайте (browser.go): имя,
+	// вид, размер, хэш; содержимого нет.
+	Files []FileNote `json:"files,omitempty"`
 	// ModelSent — под каким именем модели запрос ушёл к локальной модели,
 	// когда шлюз заменил названное клиентом (Route.PrivateModel): ушло тело
 	// с этим именем, а sha256 — хэш тела, которое прислал клиент. Нет — тело
