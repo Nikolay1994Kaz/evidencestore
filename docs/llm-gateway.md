@@ -366,6 +366,65 @@ env_http_headers = { "x-es-token" = "ES_TOKEN" }
 
 Give the client `https://gate.office.example:8443/openai` where it had `https://api.openai.com/v1`, and the person's token in `x-es-token` (without a users file, the sender's name in `x-es-user`). Most SDKs and Open WebUI connections can add a header; a client that cannot is refused with `403`. Open WebUI signs people in itself and names each one: see [Open WebUI](#open-webui).
 
+## Observation only
+
+The first step for an office need not put the gateway in the agents' way. In observation, Claude Code and Codex go to their models themselves, with the developer's own sign-in, and send the gateway their own log over OpenTelemetry: the gateway writes receipts from it and the manager's page shows them. Nothing is held up and nothing is refused: when the gateway is down or the network to it is, the agents keep working, and what they do then is not in the journal.
+
+Issue the person's file with `-observe`, and `essetup` sets the machine up for observation instead of for the gateway:
+
+```
+esgate users add -file users.json -name ivanov -access llm -department Sales -setup ivanov.essetup -gateway https://gate.office.example:8443 -ca office-ca.crt -observe
+```
+
+`essetup -observe` does the same with a file issued without it, and `essetup -remove` takes either away. A machine set up for the gateway before is moved to observation by running the program again; the gateway's provider in Codex and the `ES_TOKEN` variable go.
+
+- **Claude Code**: managed settings with no gateway address and no `allowedProviders`, so the Code tab of the Claude app is not refused either ([Limits](#limits)). Its log goes to the gateway with the person's token:
+
+  ```json
+  {
+    "env": {
+      "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+      "OTEL_LOGS_EXPORTER": "otlp",
+      "OTEL_METRICS_EXPORTER": "none",
+      "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/json",
+      "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "https://gate.office.example:8443/otel/v1/logs",
+      "OTEL_EXPORTER_OTLP_HEADERS": "x-es-token=estk_…",
+      "OTEL_LOG_USER_PROMPTS": "1",
+      "OTEL_LOG_TOOL_DETAILS": "1",
+      "OTEL_LOG_ASSISTANT_RESPONSES": "1",
+      "OTEL_LOG_RAW_API_BODIES": "1"
+    }
+  }
+  ```
+
+  Claude Code takes these from managed settings and from the user's own settings, not from a project's ([Monitoring](https://code.claude.com/docs/en/monitoring-usage)).
+- **Codex**: the person's own provider stays; `config.toml` gets a table of the gateway's, with the token in the file itself (on Windows too):
+
+  ```toml
+  [otel]
+  log_user_prompt = true
+  log_agent_responses = true
+  exporter = { otlp-http = { endpoint = "https://gate.office.example:8443/otel/v1/logs", protocol = "json", headers = { "x-es-token" = "estk_…" } } }
+  ```
+
+  Codex takes one `[otel]` table. If the person has one of their own, `essetup` stops before it changes anything and says so: take that table away, or set the machine up with `-no-codex`.
+- **The MCP servers** of the office server are set up as for the gateway; in Codex their token is in the file too.
+
+What a receipt holds. A question is a pair of receipts, as a request through the gateway is: the request receipt is written when the question's first event comes, the response receipt when the question is over — the next question of the same session came, the session was silent for 2 minutes, or the gateway stopped. Their route is `/otel`, and `seen` names the client and its version.
+
+| | Claude Code 2.1.282 | Codex 0.172.0 |
+|---|---|---|
+| the question | yes | yes |
+| the answer | yes | no: its log has none |
+| tools called, with their arguments | yes | not checked |
+| the requests to the model, checked for private data | yes, their bodies (the first 60 KB of each) | the question only |
+| the model, tokens, the number of requests per question, API errors | yes | the model and the requests; tokens when the API names them |
+
+- **Private data is marked, not moved.** The [private check](#private-requests-to-a-local-model) reads what the log carries; what it finds is counted in `seen.found` and hidden in the receipt (`[iin]`), and the page shows it. The question has gone to the cloud already: in observation nothing goes to the local model, and nothing is refused.
+- **The certificate.** The clients check the gateway's certificate as the machine does: `essetup` puts the CA of the employee's file among the machine's trusted roots. Claude Code's exporter does not take `OTEL_EXPORTER_OTLP_CERTIFICATE`; it takes the machine's roots or `NODE_EXTRA_CA_CERTS`. A certificate from a CA the machines trust already (the office's own, or Let's Encrypt for a name in the office's domain: [On Linux](#a-certificate-from-lets-encrypt)) needs no CA on the machines at all.
+- **The gateway takes the log** at `POST /otel/v1/logs`, OTLP/HTTP in JSON (gzip too), with the person's token in `x-es-token`: a sender without a valid token is refused with `403`, protobuf with `415` and the setting to change. Metrics and traces sent to `/otel/v1/metrics` and `/otel/v1/traces` are taken and dropped. A route may not be named `/otel`.
+- **Tell the employees.** The log carries what they typed, the answers and what their agent read from files, as a request through the gateway does ([What the chat's people are told](#what-the-chats-people-are-told)).
+
 ## Open WebUI
 
 [Open WebUI](https://github.com/open-webui/open-webui) is a chat in the browser that runs on a server of the office: employees sign in to it, and it sends their requests to a model with a token of its own. On the users list it is a service that vouches for people: with each request it names, in a header, the employee it sends for, and the receipt is under that employee's name — the same login as for their personal token — with `"via": "webui"`. Nothing is installed on the employees' machines.
@@ -883,7 +942,7 @@ A receipt is not the conversation. Claude Code and Codex send the whole history 
 - **A token names whoever holds it.** With a [users file](#who-sent-it-personal-tokens), the sender is the person whose token came with the request: a token given to a colleague or copied from the person's computer names its owner, not who used it. A dispute that turns on who sat at the keyboard needs a certificate whose key cannot leave the machine behind the name, and that is not built.
 - **A service that vouches for people speaks for any of them.** With [Open WebUI](#open-webui), whoever holds the service's token on its server, an admin of Open WebUI included, can send a request under the name of anyone with an email on the list. `from` keeps a copy of the token from working elsewhere; nothing on the gateway's side tells an employee from an admin of Open WebUI acting in their name.
 - **Without a users file, the sender's name is the client's word.** The gateway does not authenticate it: it comes from settings on the developer's machine, and anyone who can reach the gateway's port can send any name, and fill the journal with requests under it. That serves a demonstration; let only the office's machines reach the port.
-- **Only what goes through the gateway.** A client that is not pointed at it is not seen. The ChatGPT, Claude and Gemini websites and the ChatGPT and Claude desktop chats take no gateway address: seeing them needs a TLS-intercepting proxy on every machine, which is not built. Claude Code and Codex make a few requests of their own past any gateway (sign-in, updates; [the compatibility guide](https://code.claude.com/docs/en/llm-gateway-protocol#optional-endpoints-and-startup-traffic) names Claude Code's).
+- **Only what goes through the gateway, or what the client tells it.** A client that is not pointed at it, and not set up for [observation](#observation-only), is not seen. In observation the gateway knows what the client's own log says, when it says it: a client that is not set up, a log turned off on the machine or a gateway that was down leaves nothing, and nothing keeps a request from the cloud. Whether the Code tab of the Claude app sends its log has not been checked. The ChatGPT, Claude and Gemini websites and the ChatGPT and Claude desktop chats take no gateway address: seeing them needs a TLS-intercepting proxy on every machine, which is not built. Claude Code and Codex make a few requests of their own past any gateway (sign-in, updates; [the compatibility guide](https://code.claude.com/docs/en/llm-gateway-protocol#optional-endpoints-and-startup-traffic) names Claude Code's).
 - **Two formats.** Anthropic Messages and OpenAI (Chat Completions, Responses), on the paths in [Routes](#routes). Gemini's own API and other formats are not served, nor is Codex's WebSocket transport.
 - **The note changes an answer in the chat.** With `chat_note`, the employee sees the local model's answer to a question of the chat with the gateway's note at its end, while the receipt keeps the answer as the model gave it ([What the chat's people are told](#what-the-chats-people-are-told)). No other answer is changed.
 - **No rules.** Nothing is refused for its content. With [`private`](#private-requests-to-a-local-model), a request in which the private check finds something goes to the local model instead of the cloud; nothing else is decided by content.
@@ -901,6 +960,8 @@ A receipt is not the conversation. Claude Code and Codex send the whole history 
 Everything in [Gateway receipts](receipts.md#what-a-bundle-proves) applies: a receipt proves who wrote it, not that it is true, and a request the gateway never saw leaves nothing to find.
 
 ## What was checked
+
+Observation (21 December 2026), on Linux: real Claude Code 2.1.282 and Codex 0.172.0 with the settings `essetup` writes from an employee's file issued with `-observe`, against the gateway over TLS (a CA from `esgate cert`, among the trusted roots) and a stand-in for the cloud. Claude Code read a file with a client's IIN and phone number: the gateway wrote the question, the answer, the tool with its path, the tokens and two requests to the model, found the IIN and the phone number and kept neither in the receipts; Codex's question with an IIN was recorded with its model, the IIN found and hidden. With the gateway stopped, both answered as before, without delay. The gateway's tests take real batches of both clients.
 
 On 30 November 2026, against a stand-in for the model APIs:
 
