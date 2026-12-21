@@ -216,7 +216,8 @@ func readOwn(dir *os.Root, name, shown string, m machine, own owner) (text strin
 // прежний текст (had — был ли файл) и отдаёт новый; change == false — файл не
 // трогается. С codexSetup прежний файл остаётся рядом, в config.toml.bak, а
 // папку .codex, которой не было, программа заводит и отдаёт владельцу; с
-// codexCheck — только проверяет, что всё это сможет (edit не зовётся).
+// codexCheck — только проверяет, что всё это сможет (edit, если он есть,
+// видит прежний текст, но его ответ не пишется).
 func editCodex(o *options, m machine, own owner, mode codexMode, edit func(old string, had bool) (string, bool)) (changed bool, err error) {
 	home, err := os.OpenRoot(o.userHome)
 	if err != nil {
@@ -242,6 +243,11 @@ func editCodex(o *options, m machine, own owner, mode codexMode, edit func(old s
 		}
 	}
 	if mode == codexCheck {
+		// edit здесь — только взгляд на прежний текст (свой отказ он уносит
+		// сам): записи нет.
+		if edit != nil {
+			edit(old, had)
+		}
 		return false, nil
 	}
 	text, change := edit(old, had)

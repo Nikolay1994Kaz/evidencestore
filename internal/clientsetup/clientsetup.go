@@ -39,6 +39,22 @@ const TokenEnv = "ES_TOKEN"
 // удаление убирает только свои.
 const RootName = "evidencestore gateway CA"
 
+// Режимы настройки (Setup.Mode).
+const (
+	// ModeGateway — запросы Claude Code и Codex идут через шлюз: он пишет
+	// каждый, проверяет личное и может увести к своей модели; шлюз лежит —
+	// запросы не идут.
+	ModeGateway = "gateway"
+	// ModeObserve — только наблюдение (DECISIONS п. 119): клиенты ходят к
+	// модели сами, а шлюзу шлют свой журнал по OpenTelemetry; шлюз лежит —
+	// работа идёт, без записи. Ограничения поставщиков (allowedProviders)
+	// нет: и вкладка Code приложения Claude работает.
+	ModeObserve = "observe"
+)
+
+// TelemetryPath — путь приёма журнала клиентов у шлюза (llmgate.TelemetryLogs).
+const TelemetryPath = "/otel/v1/logs"
+
 // Setup — файл сотрудника: всё, что нужно его машине.
 type Setup struct {
 	// Gateway — адрес шлюза без пути: https://gate.office.example:8443.
@@ -55,7 +71,15 @@ type Setup struct {
 	CodexRoute string `json:"codex_route,omitempty"`
 	// Mcp — серверы MCP офисного сервера: имя:порт каждого.
 	Mcp []string `json:"mcp,omitempty"`
+	// Mode — ModeGateway или ModeObserve; пусто — ModeGateway.
+	Mode string `json:"mode,omitempty"`
 }
+
+// Observe — настройка только наблюдения (ModeObserve).
+func (s *Setup) Observe() bool { return s.Mode == ModeObserve }
+
+// Telemetry — адрес, куда клиенты шлют журнал в режиме наблюдения.
+func (s *Setup) Telemetry() string { return s.Base() + TelemetryPath }
 
 // Server — сервер MCP: имя и адрес.
 type Server struct{ Name, URL string }
@@ -82,6 +106,11 @@ func (s *Setup) Check() error {
 	case "", "chatgpt", "openai":
 	default:
 		return fmt.Errorf("codex_route %q: chatgpt (a ChatGPT sign-in in Codex) or openai (an API key)", s.CodexRoute)
+	}
+	switch s.Mode {
+	case "", ModeGateway, ModeObserve:
+	default:
+		return fmt.Errorf("mode %q: %s (requests go through the gateway) or %s (the clients go to the model themselves and send their log to the gateway)", s.Mode, ModeGateway, ModeObserve)
 	}
 	seen := map[string]bool{}
 	for _, m := range s.Mcp {
@@ -231,6 +260,12 @@ func (s *Setup) Write(path string) error {
 // заголовке x-es-token, шлюз — единственный поставщик (allowedProviders,
 // Claude Code 2.1.285 и новее). Серверы MCP организации — managedMcpServers
 // (2.1.259 и новее): только https, значения как есть.
+//
+// В режиме наблюдения (ModeObserve) — ни адреса шлюза, ни allowedProviders:
+// Claude Code ходит к модели сам, а журнал OpenTelemetry шлёт шлюзу (OTLP/HTTP
+// в JSON, токен в заголовке x-es-token): вопросы, вызовы инструментов с
+// аргументами, ответы и тела запросов к модели — по ним шлюз проверяет личное.
+// Набор переменных проверен на Claude Code 2.1.282 (21.12).
 func ClaudeSettings(s *Setup) []byte {
 	type server struct {
 		Type    string            `json:"type"`
@@ -242,13 +277,31 @@ func ClaudeSettings(s *Setup) []byte {
 		Headers string `json:"ANTHROPIC_CUSTOM_HEADERS"`
 		Hints   string `json:"CLAUDE_CODE_GATEWAY_HINT_HEADERS"`
 	}
+	type observeEnv struct {
+		Telemetry string `json:"CLAUDE_CODE_ENABLE_TELEMETRY"`
+		Logs      string `json:"OTEL_LOGS_EXPORTER"`
+		Metrics   string `json:"OTEL_METRICS_EXPORTER"`
+		Protocol  string `json:"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"`
+		Endpoint  string `json:"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"`
+		Headers   string `json:"OTEL_EXPORTER_OTLP_HEADERS"`
+		Prompts   string `json:"OTEL_LOG_USER_PROMPTS"`
+		Tools     string `json:"OTEL_LOG_TOOL_DETAILS"`
+		Answers   string `json:"OTEL_LOG_ASSISTANT_RESPONSES"`
+		Bodies    string `json:"OTEL_LOG_RAW_API_BODIES"`
+	}
 	v := struct {
-		AllowedProviders []string `json:"allowedProviders"`
-		Env              env      `json:"env"`
+		AllowedProviders []string `json:"allowedProviders,omitempty"`
+		Env              any      `json:"env"`
 		Managed          any      `json:"managedMcpServers,omitempty"`
 	}{
 		AllowedProviders: []string{"customEndpoint"},
 		Env:              env{BaseURL: s.Base() + "/anthropic", Headers: "x-es-token: " + s.Token, Hints: "1"},
+	}
+	if s.Observe() {
+		v.AllowedProviders = nil
+		v.Env = observeEnv{Telemetry: "1", Logs: "otlp", Metrics: "none", Protocol: "http/json",
+			Endpoint: s.Telemetry(), Headers: "x-es-token=" + s.Token,
+			Prompts: "1", Tools: "1", Answers: "1", Bodies: "1"}
 	}
 	if servers := s.Servers(); len(servers) > 0 {
 		// Порядок серверов в файле — как назван: объект собирается руками.

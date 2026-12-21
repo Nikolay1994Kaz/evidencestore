@@ -463,6 +463,30 @@ func TestUsersSetupFile(t *testing.T) {
 	}
 }
 
+// -observe пишет в файл сотрудника режим наблюдения; без -setup он — отказ,
+// и человек в список не попадает.
+func TestUsersSetupFileObserve(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "users.json")
+	file := filepath.Join(dir, "petrov.essetup")
+	code, _, errs := usersRun(t, "", "add", "-file", path, "-name", "petrov", "-access", "llm",
+		"-setup", file, "-gateway", "https://gate.office.example:8443", "-observe")
+	if code != 0 {
+		t.Fatalf("add -setup -observe: %d %s", code, errs)
+	}
+	s, err := clientsetup.Read(file)
+	if err != nil || s.Mode != clientsetup.ModeObserve || !s.Observe() {
+		t.Fatalf("the employee's file: %+v, %v", s, err)
+	}
+	code, _, errs = usersRun(t, "", "add", "-file", path, "-name", "sidorov", "-access", "llm", "-observe")
+	if code == 0 || !strings.Contains(errs, "-observe go with -setup") {
+		t.Fatalf("-observe without -setup: %d %s", code, errs)
+	}
+	if name, _ := who(t, path, "llm", "estk_"+strings.Repeat("A", 43)); name == "sidorov" {
+		t.Fatal("sidorov is on the list")
+	}
+}
+
 // ⭐ Отказ — до выпуска токена: без адреса шлюза, с адресом не https, с
 // сертификатом, который не сертификат, с параметрами не той команды человек
 // в список не попадает (иначе его токен пришлось бы выпускать заново), и

@@ -135,6 +135,9 @@ func CheckRoutes(routes []Route) ([]Route, error) {
 		if seen[r.Path] {
 			return nil, fmt.Errorf("llmgate: route %s is named twice", r.Path)
 		}
+		if r.Path == TelemetryRoute {
+			return nil, fmt.Errorf("llmgate: route %s: the path where the gateway takes the clients' telemetry", r.Path)
+		}
 		seen[r.Path] = true
 		if _, ok := endpoints[r.API]; !ok {
 			return nil, fmt.Errorf("llmgate: route %s: api %q: %q or %q", r.Path, r.API, APIAnthropic, APIOpenAI)

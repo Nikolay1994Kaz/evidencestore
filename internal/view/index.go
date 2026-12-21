@@ -95,6 +95,14 @@ type Entry struct {
 	Policy    *Policy `json:"policy,omitempty"`
 	GateRoute string  `json:"gate_route,omitempty"`
 	Checked   bool    `json:"checked,omitempty"`
+	// Seen — запрос шёл мимо шлюза (режим наблюдения, п. 119): клиент и его
+	// версия, со слов клиента; шлюз знает о запросе по его телеметрии. Found
+	// — что нашлось в вопросе, SeenFound — во всём, что клиент отправил
+	// модели за вопрос (из квитанции ответа), Calls — сколько запросов к
+	// модели он сделал.
+	Seen      string `json:"seen,omitempty"`
+	SeenFound []Find `json:"seen_found,omitempty"`
+	Calls     int    `json:"calls,omitempty"`
 
 	Answered   bool      `json:"answered"` // квитанция ответа есть
 	AnswerTime time.Time `json:"answer_time,omitzero"`
@@ -811,8 +819,19 @@ type requestBody struct {
 		Found  []Find `json:"found"`
 		Sticky bool   `json:"sticky"`
 	} `json:"private"`
-	Task   bool    `json:"task"`
-	Policy *Policy `json:"policy"`
+	Task   bool      `json:"task"`
+	Policy *Policy   `json:"policy"`
+	Seen   *seenNote `json:"seen"`
+}
+
+// seenNote — запрос шёл мимо шлюза, и шлюз знает о нём по телеметрии клиента
+// (llmgate, telemetry.go, п. 119): кто клиент и что нашлось в том, что он
+// отправил модели.
+type seenNote struct {
+	Client  string `json:"client"`
+	Version string `json:"version"`
+	Found   []Find `json:"found"`
+	Calls   int    `json:"calls"`
 }
 
 type responseBody struct {
@@ -827,11 +846,12 @@ type responseBody struct {
 		In  int64 `json:"in"`
 		Out int64 `json:"out"`
 	} `json:"usage"`
-	Millis   int64 `json:"ms"`
-	Complete bool  `json:"complete"`
-	Unparsed bool  `json:"unparsed"`
-	Bytes    int64 `json:"bytes"`
-	Note     bool  `json:"note"`
+	Millis   int64     `json:"ms"`
+	Complete bool      `json:"complete"`
+	Unparsed bool      `json:"unparsed"`
+	Bytes    int64     `json:"bytes"`
+	Note     bool      `json:"note"`
+	Seen     *seenNote `json:"seen"`
 }
 
 // serviceBlock — блоки, которые клиенты кладут рядом с текстом человека:

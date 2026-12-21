@@ -26,6 +26,7 @@ var (
 	ourTokenRe    = regexp.MustCompile(`^\s*bearer_token_env_var\s*=\s*["']` + TokenEnv + `["']\s*(#.*)?$`)
 	ourInlineRe   = regexp.MustCompile(`^\s*http_headers\s*=\s*\{\s*["']?Authorization["']?\s*=\s*["']Bearer ` + tokenPrefix + `[A-Za-z0-9_-]+["']\s*\}\s*(#.*)?$`)
 	lineEndRe     = regexp.MustCompile(`\r\n|\n|\r`)
+	ourOtelRe     = regexp.MustCompile(`["']?x-es-token["']?\s*=`)
 )
 
 // tableName — имя таблицы из её заголовка, без пробелов и кавычек.
@@ -126,6 +127,46 @@ func withoutServers(lines []string) []string {
 	return out
 }
 
+// splitOtel — строки без таблицы [otel] (с подтаблицами [otel.*]) и сами её
+// строки. ours — таблица своя: в ней заголовок x-es-token (её пишет режим
+// наблюдения); чужая таблица [otel] — настройка телеметрии самого человека.
+func splitOtel(lines []string) (rest, otel []string, ours bool) {
+	in := false
+	for _, l := range lines {
+		if name, ok := tableName(l); ok {
+			in = name == "otel" || strings.HasPrefix(name, "otel.")
+		}
+		if in {
+			otel = append(otel, l)
+			if ourOtelRe.MatchString(l) {
+				ours = true
+			}
+			continue
+		}
+		rest = append(rest, l)
+	}
+	return rest, otel, ours
+}
+
+// CodexForeignOtel — в config.toml есть своя таблица [otel] человека: режим
+// наблюдения её не заменяет (Codex берёт одну), настройка отказывает.
+func CodexForeignOtel(old string) bool {
+	_, otel, ours := splitOtel(split(old))
+	return len(otel) > 0 && !ours
+}
+
+// otelTable — таблица [otel] режима наблюдения: журнал Codex (вопросы,
+// запросы к модели, вызовы инструментов) уходит шлюзу по OTLP/HTTP в JSON с
+// личным токеном в заголовке. Проверено на Codex 0.172.0 (21.12).
+func otelTable(s *Setup) string {
+	return join([]string{
+		"[otel]",
+		"log_user_prompt = true",
+		"log_agent_responses = true",
+		`exporter = { otlp-http = { endpoint = "` + s.Telemetry() + `", protocol = "json", headers = { "x-es-token" = "` + s.Token + `" } } }`,
+	})
+}
+
 // CodexConfig — config.toml с поставщиком esgate: прежний текст old, в
 // котором заменено только своё. Серверы MCP с токеном из ES_TOKEN заменяются
 // названными в s; без серверов в s прежние остаются. Повторный вызов на своём
@@ -134,8 +175,22 @@ func withoutServers(lines []string) []string {
 // inline — токен пишется в сам файл (Linux), а не берётся из ES_TOKEN. Тогда
 // свои серверы убираются и без серверов в s: в их таблицах прежний токен, и
 // после выпуска нового они бы с ним не соединились.
+//
+// В режиме наблюдения (s.Observe) поставщик не меняется: Codex ходит к модели
+// сам. Свой поставщик esgate прежней настройки убирается, а вместо него —
+// таблица [otel] со своим заголовком (otelTable); токен — в самом файле, и у
+// серверов MCP тоже (inline): переменная среды ES_TOKEN не нужна. Чужая
+// таблица [otel] остаётся — настройка до вызова проверяет CodexForeignOtel.
 func CodexConfig(old string, s *Setup, inline bool) string {
-	left := withoutProvider(split(old), true)
+	if s.Observe() {
+		return codexObserve(old, s)
+	}
+	// Своя таблица [otel] прежнего режима наблюдения уходит, чужая остаётся.
+	left := split(old)
+	if rest, _, ours := splitOtel(left); ours {
+		left = rest
+	}
+	left = withoutProvider(left, true)
 	servers := s.Servers()
 	tables := ""
 	if len(servers) > 0 || inline {
@@ -170,13 +225,42 @@ func CodexConfig(old string, s *Setup, inline bool) string {
 	return `model_provider = "` + Provider + `"` + "\n" + join(left) + tables + "\n" + table
 }
 
-// CodexWithout — config.toml без своего: поставщика esgate и серверов MCP с
+// codexObserve — CodexConfig режима наблюдения.
+func codexObserve(old string, s *Setup) string {
+	left, otel, ours := splitOtel(split(old))
+	left = withoutProvider(left, false)
+	if !ours {
+		left = append(left, otel...)
+	}
+	// Свои серверы MCP — заново и с токеном в файле: в прежних мог быть
+	// прежний токен или ES_TOKEN режима через шлюз. Части — через пустую
+	// строку.
+	left = withoutServers(left)
+	var parts []string
+	if text := join(left); text != "" {
+		parts = append(parts, text)
+	}
+	for _, m := range s.Servers() {
+		parts = append(parts, join([]string{
+			"[mcp_servers." + m.Name + "]",
+			`url = "` + m.URL + `"`,
+			`http_headers = { "Authorization" = "Bearer ` + s.Token + `" }`,
+		}))
+	}
+	return strings.Join(append(parts, otelTable(s)), "\n")
+}
+
+// CodexWithout — config.toml без своего: поставщика esgate, таблицы [otel]
+// режима наблюдения и серверов MCP с
 // токеном из ES_TOKEN (без переменной они не соединятся) или с личным токеном
 // шлюза в заголовке. changed — было ли
 // что убирать.
 func CodexWithout(old string) (text string, changed bool) {
 	lines := split(old)
 	left := withoutServers(withoutProvider(lines, false))
+	if rest, _, ours := splitOtel(left); ours {
+		left = rest
+	}
 	if len(left) == len(lines) {
 		return old, false
 	}

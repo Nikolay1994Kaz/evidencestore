@@ -239,6 +239,9 @@ type Gateway struct {
 	chat, noteWords *chatWords
 	// Идущие запросы: остановка ждёт их квитанций ответа (Wait).
 	inflight sync.WaitGroup
+	// tel — вопросы, о которых шлюз знает по телеметрии клиента
+	// (telemetry.go): запрос шёл мимо шлюза.
+	tel telemetry
 }
 
 // owedOutcome — квитанция ответа, которая не легла в файл.
@@ -259,6 +262,9 @@ const maxOwed = 64 << 20
 // Зовётся после остановки сервера: новых запросов уже нет.
 func (g *Gateway) Wait() {
 	g.inflight.Wait()
+	// Вопросы, о которых шлюз знает по телеметрии, кончаются здесь: ответ на
+	// них уже пришёл клиенту мимо шлюза.
+	g.closeAll()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.payOwed()
@@ -362,6 +368,7 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		names = append(names, r.Path)
 	}
 	g.routeList = strings.Join(names, ", ")
+	g.tel.turns, g.tel.stop = map[string]*telTurn{}, make(chan struct{})
 	var p Private
 	if cfg.Private != nil {
 		p = *cfg.Private
@@ -1202,6 +1209,10 @@ type requestBody struct {
 	Task     bool   `json:"task,omitempty"`
 	SHA256   string `json:"sha256"`
 	Unparsed bool   `json:"unparsed,omitempty"` // тело не разобрано: ушло как есть, в квитанции только размер и хэш
+	// Seen — запрос шёл мимо шлюза, и шлюз знает о нём по телеметрии клиента
+	// (telemetry.go): Route — TelemetryRoute, Upstream пуст, Bytes и SHA256 —
+	// текста вопроса, каким его прислал клиент.
+	Seen *SeenNote `json:"seen,omitempty"`
 	// ModelSent — под каким именем модели запрос ушёл к локальной модели,
 	// когда шлюз заменил названное клиентом (Route.PrivateModel): ушло тело
 	// с этим именем, а sha256 — хэш тела, которое прислал клиент. Нет — тело
@@ -1230,6 +1241,11 @@ type responseBody struct {
 	// модель» (ChatNote, п. 109). Answer, Bytes и SHA256 — ответа модели, без
 	// неё.
 	Note bool `json:"note,omitempty"`
+	// Seen — ответ на вопрос, о котором шлюз знает по телеметрии клиента
+	// (telemetry.go): Answer — ответы модели за весь вопрос, ToolCalls —
+	// вызванные инструменты, Bytes и SHA256 — ответов, каким их прислал
+	// клиент.
+	Seen *SeenNote `json:"seen,omitempty"`
 }
 
 type sizeCount struct {

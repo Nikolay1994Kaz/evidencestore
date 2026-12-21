@@ -44,7 +44,9 @@ as well, and issue writes one for each person:
   esgate users issue ... -setup-dir people -gateway https://gate.office.example:8443 [-ca office-ca.crt]
 
 The file holds the gateway's address, the person's token and the CA of the
-gateway's certificate. On the person's machine, next to the program, it sets
+gateway's certificate. With -observe the file sets up observation only:
+Claude Code and Codex go to their models themselves and send their log to the
+gateway, so a gateway that is down stops nothing (and records nothing). On the person's machine, next to the program, it sets
 up Claude Code and Codex: on Windows a double click on essetup.exe, on Linux
 sudo ./essetup. Delete it afterwards.
 
@@ -93,6 +95,7 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	ca := fs.String("ca", "", "with -setup or -setup-dir: the CA certificate (PEM or DER) that issued the gateway's certificate (office-ca.crt of esgate cert); leave it out when the machines trust that CA already; without it, the one in /etc/evidencestore/server.json (Linux)")
 	mcp := fs.String("mcp", "", "with -setup or -setup-dir: the MCP servers of the office server for the person's agents, name:port of each, comma-separated")
 	codexRoute := fs.String("codex-route", "", "with -setup or -setup-dir: chatgpt (a ChatGPT sign-in in Codex, the default) or openai (an API key)")
+	observe := fs.Bool("observe", false, "with -setup or -setup-dir: observation only — Claude Code and Codex go to their models themselves and send their log to the gateway; when the gateway is down they keep working, without the log")
 	// Настройка машин: общее для всех (адрес, сертификат, серверы) и куда
 	// писать файлы. Собирается после разбора параметров.
 	var machines *machineSetup
@@ -157,7 +160,7 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	}
 	exp, err := expiresOf(*expires, now)
 	if err == nil {
-		machines, err = machineSetupOf(args[0], *setup, *setupDir, *gateway, *ca, *mcp, *codexRoute)
+		machines, err = machineSetupOf(args[0], *setup, *setupDir, *gateway, *ca, *mcp, *codexRoute, *observe)
 		var bad caError
 		if caFrom != "" && errors.As(err, &bad) {
 			err = fmt.Errorf("%w (%s names this CA; -ca names another)", err, caFrom)
@@ -229,10 +232,10 @@ type machineSetup struct {
 // machineSetupOf — настройка машин из параметров команды cmd; nil — файлы не
 // просили. Всё, что можно проверить до выпуска токена, проверяется здесь:
 // токен, выпущенный до отказа, пришлось бы выпускать заново.
-func machineSetupOf(cmd, file, dir, gateway, ca, mcp, route string) (*machineSetup, error) {
+func machineSetupOf(cmd, file, dir, gateway, ca, mcp, route string, observe bool) (*machineSetup, error) {
 	if file == "" && dir == "" {
-		if gateway != "" || ca != "" || mcp != "" || route != "" {
-			return nil, errors.New("-gateway, -ca, -mcp and -codex-route go with -setup (add, renew) or -setup-dir (issue)")
+		if gateway != "" || ca != "" || mcp != "" || route != "" || observe {
+			return nil, errors.New("-gateway, -ca, -mcp, -codex-route and -observe go with -setup (add, renew) or -setup-dir (issue)")
 		}
 		return nil, nil
 	}
@@ -249,6 +252,9 @@ func machineSetupOf(cmd, file, dir, gateway, ca, mcp, route string) (*machineSet
 		return nil, errors.New("-gateway: the gateway's address as the employees' machines call it, such as https://gate.office.example:8443" + hint)
 	}
 	m := &machineSetup{common: clientsetup.Setup{Gateway: gateway, CodexRoute: route, Mcp: split(mcp)}, file: file, dir: dir}
+	if observe {
+		m.common.Mode = clientsetup.ModeObserve
+	}
 	if ca != "" {
 		raw, err := os.ReadFile(ca)
 		if err != nil {
