@@ -12,8 +12,6 @@ A developer keeps their own login, API key or subscription, and the gateway forw
 
 On this page: [what it promises](#what-it-promises), [routes](#routes), a [trial on one machine](#try-it-on-one-machine), the [settings](#settings), [personal tokens](#who-sent-it-personal-tokens), [private requests to a local model](#private-requests-to-a-local-model), the [rules](#rules), the [employees' machines](#on-the-developers-machines), [Open WebUI](#open-webui), [Docker](#in-docker) and [Windows](#on-windows), the receipts' way [to the store](#to-the-store), the [manager's page](#for-a-manager) with [what agents did in the databases](#what-agents-did-in-the-databases), [the receipts](#the-receipts), the [limits](#limits) and [what was checked](#what-was-checked).
 
-The binaries of v0.8.0 are older than this page: [On master since v0.8.0](releases/unreleased.md).
-
 It is new and has run against a stand-in for the model APIs and, briefly, against real ones (Codex signed in with ChatGPT, Claude Code with a Claude subscription, Gemini with an API key): see [What was checked](#what-was-checked) before a pilot.
 
 ## What it promises
@@ -290,7 +288,7 @@ Put `ivanov.essetup` and `essetup.exe` (`essetup-windows-amd64.exe` of a release
 
 ### An employee's Linux machine
 
-Put `essetup` (`essetup-linux-amd64` or `-arm64` of a release after v0.8.0, or the one in the office server's archive) and the person's file into one folder on their machine and run, as the person who works there:
+Put `essetup` (`essetup-linux-amd64` or `-arm64` of v0.9.0 or later, or the one in the office server's archive) and the person's file into one folder on their machine and run, as the person who works there:
 
 ```sh
 sudo ./essetup
@@ -523,7 +521,7 @@ Not checked: a live Open WebUI with these words — how a refusal, the note, the
 
 ## On Linux
 
-Three scripts install the office server, one run each: `install-server.sh` the gateway and the manager's page as systemd services, `install-chat.sh` the employees' chat, `install-mcp.sh` an MCP server for a database or for 1C. They are in [`deploy/linux/`](../deploy/linux) of the repository and come with the releases after v0.8.0, next to the binaries and in one archive for each processor, `evidencestore-office-linux-amd64.tar.gz` and `-arm64`: the folder `evidencestore-office` with the server's programs, the three scripts and `essetup` for the employees' machines (for Linux, and `essetup.exe` for Windows). On the server:
+Three scripts install the office server, one run each: `install-server.sh` the gateway and the manager's page as systemd services, `install-chat.sh` the employees' chat, `install-mcp.sh` an MCP server for a database or for 1C. They are in [`deploy/linux/`](../deploy/linux) of the repository and come with the releases from v0.9.0, next to the binaries and in one archive for each processor, `evidencestore-office-linux-amd64.tar.gz` and `-arm64`: the folder `evidencestore-office` with the server's programs, the three scripts and `essetup` for the employees' machines (for Linux, and `essetup.exe` for Windows). On the server:
 
 ```sh
 tar xzf evidencestore-office-linux-amd64.tar.gz && cd evidencestore-office
@@ -634,7 +632,7 @@ Open WebUI calls MCP servers, so a model of the chat can work with the databases
 
 ## In Docker
 
-The image `ghcr.io/nikolay1994kaz/evidencestore` holds `esgate` and `esview` from the releases after v0.8.0; an image built from the repository's `Dockerfile` holds them too. The settings, the key, the certificate and the receipts stay on the host, in a folder only its root can read:
+The image `ghcr.io/nikolay1994kaz/evidencestore` holds `esgate` and `esview` from v0.9.0; an image built from the repository's `Dockerfile` holds them too. The settings, the key, the certificate and the receipts stay on the host, in a folder only its root can read:
 
 ```sh
 docker run -d --name esgate --restart unless-stopped -p 8443:8443 -v /srv/esgate:/srv/esgate \
@@ -658,7 +656,7 @@ Without `gh`, compare `(Get-FileHash FILE).Hash` with the file's line in `SHA256
 
 ### In one run
 
-`install-server.ps1` installs the gateway, the manager's page and the collector of the receipts as services in one run. It comes with the releases after v0.8.0, next to the Windows binaries, and is in [`deploy/windows/`](../deploy/windows) of the repository. In PowerShell (Windows PowerShell 5.1 or PowerShell 7) as administrator, in the folder with the binaries:
+`install-server.ps1` installs the gateway, the manager's page and the collector of the receipts as services in one run. It comes with the releases from v0.9.0, next to the Windows binaries, and is in [`deploy/windows/`](../deploy/windows) of the repository. In PowerShell (Windows PowerShell 5.1 or PowerShell 7) as administrator, in the folder with the binaries:
 
 ```powershell
 .\install-server.ps1 -TlsCert gate.crt -TlsKey gate.key -Manager director -Collector llm-gate.tgz
