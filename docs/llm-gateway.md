@@ -480,6 +480,46 @@ and leaves what it said in `%LOCALAPPDATA%\evidencestore\essetup.log`. A person 
 
 The person can change these settings. That suits observation, which holds up nothing anyway; for settings a person cannot change, the machine is set up by `essetup` as an administrator. Windows runs logon scripts five minutes after the sign-in by default (Computer Configuration > Administrative Templates > System > Group Policy > Configure Logon Script Delay), so a Claude Code or Codex started earlier at the first sign-in works without them until it is started again.
 
+## The browser: what is sent on AI sites
+
+What people type into ChatGPT, Claude, Gemini, DeepSeek or Copilot in Chrome or Edge never passes the gateway. The gateway's browser extension sees it on the page at the moment it is sent, with the files attached to it, and passes it to the gateway with the person's token; the gateway writes a pair of receipts, as in [Observation only](#observation-only), and the manager's page marks the row «через браузер» (in the browser). Nothing is held up, nothing is refused, and nothing shows on the page.
+
+The extension works on `chatgpt.com`, `chat.openai.com`, `claude.ai`, `gemini.google.com`, `chat.deepseek.com`, `copilot.microsoft.com` and `m365.cloud.microsoft`. A message counts as sent when the person presses Enter in the message box, or a button, and the site empties the box right after; files are those picked, dropped or pasted since the last message.
+
+On the office server, make the extension's key once and put it in the gateway's config:
+
+```
+esgate browser -key keys/browser.pem -new -gateway https://gate.office.example:8443
+```
+
+```
+extension ID: hgkmjjaimdkblcgiplfigdncbcmipfgl
+version:      1.0.0
+gateway config: "browser_key": "keys/browser.pem"
+group policy for Chrome and Edge, ExtensionInstallForcelist:
+  hgkmjjaimdkblcgiplfigdncbcmipfgl;https://gate.office.example:8443/browser/updates.xml
+```
+
+With `"browser_key"` in its config, the gateway signs the extension with that key and serves it at `/browser/updates.xml` and `/browser/extension.crx`, with no token: the extension holds no secret. The key is the extension's ID on every machine: keep it with the gateway's other keys, and a new key is a new extension. `esgate -check` names the ID and the line of the policy. `-unpacked DIR` writes the extension unpacked too, to load it by hand or to publish it in a store.
+
+Then, in a group policy linked to the employees' machines or to the employees:
+
+- **Chrome**: Administrative Templates > Google > Google Chrome > Extensions > Configure the list of force-installed apps and extensions: the line `ID;https://gate.office.example:8443/browser/updates.xml`. (the policy templates of Chrome, ADMX, come from Google).
+- **Edge**: Administrative Templates > Microsoft Edge > Extensions > Control which extensions are installed silently: the same line.
+
+The browsers install the extension, keep it up to date from the gateway, and do not let the person turn it off. On Windows they install an extension that is not from a store only on a machine joined to a domain (or managed otherwise), and they fetch it only if the machine trusts the gateway's certificate ([A certificate the machines trust already](#a-certificate-the-machines-trust-already)). Private windows run no extensions: turn them off by policy (Chrome: Incognito mode availability, "Incognito mode disabled"; Edge: Configure InPrivate mode availability, "InPrivate mode disabled").
+
+The extension takes the gateway's address and the person's token from `essetup` on the machine, over the browsers' native messaging. The logon script sets that up with the rest ([The settings: a logon script](#the-settings-a-logon-script)): `essetup -user` asks the gateway for the extension's ID, copies itself to `%LOCALAPPDATA%\evidencestore\essetup.exe` (on Linux `~/.local/share/evidencestore`), keeps the address and the token in `browser.json` next to it, and names that copy to Chrome, Edge and Chromium in the person's registry (on Linux, in their profiles), for this extension only. A gateway without `"browser_key"` leaves the browser alone; `-no-browser` does too, and `essetup -user -remove` takes it away. Where AppLocker allows no programs in the profile, allow that copy of `essetup.exe`.
+
+What a receipt holds: the route `/browser`; `seen` with `by: "browser"`, the site and the extension's version; the conversation's path on the site, without its query; the text, with what the [private check](#private-requests-to-a-local-model) finds counted in `seen.found` and hidden (`[iin]`), and the company's lists and templates among it when they are set; and each file's name (what is found in it hidden), type, size and SHA-256. The text of plain text files (`.txt`, `.csv`, `.md`, `.json` and the like) and of `.docx`, `.xlsx` and `.pptx`, up to 256 KB, is checked too and is not kept; a PDF or a picture goes by name, size and hash. The site's answer is not in the receipt.
+
+Limits:
+
+- Chrome and Edge on Windows and Linux; not Firefox, Safari, the sites' desktop or phone apps, or a site not on the list.
+- A file attached and taken away again before sending is counted with the next message; a message the site refused to send after emptying the box is counted as sent.
+- When the gateway does not answer, what was sent waits in the browser's memory and is sent again every minute, until the browser closes.
+- A person with another browser of their own is not seen: let the policy allow only the managed ones.
+
 ## Open WebUI
 
 [Open WebUI](https://github.com/open-webui/open-webui) is a chat in the browser that runs on a server of the office: employees sign in to it, and it sends their requests to a model with a token of its own. On the users list it is a service that vouches for people: with each request it names, in a header, the employee it sends for, and the receipt is under that employee's name — the same login as for their personal token — with `"via": "webui"`. Nothing is installed on the employees' machines.

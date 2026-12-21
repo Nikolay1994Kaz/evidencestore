@@ -217,9 +217,29 @@ jobs:
       # есть); образ — заглушка Open WebUI из scripts/chat-stub.
       - run: sudo python3 scripts/linux-check.py dist --chat
 
+  # Расширение браузера целиком (scripts/browser-check.sh): Chrome ставит его
+  # по групповой политике с updates.xml шлюза (ExtensionInstallForcelist),
+  # essetup -user даёт ему адрес шлюза и токен, квитанции шлюза — о том, что
+  # отправлено на подставных сайтах ИИ: текст, файлы, найденное скрыто.
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: sudo apt-get install -y --no-install-recommends libnss3-tools && google-chrome --version
+      - run: MODE=policy CHROME=google-chrome scripts/browser-check.sh
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, collector-os, esgate-windows, windows-install, linux-install, docker, docker-pg, vuln]
+    needs: [test, collector-os, esgate-windows, windows-install, linux-install, browser, docker, docker-pg, vuln]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

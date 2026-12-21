@@ -125,6 +125,9 @@ type stand struct {
 	probed   []string
 	probeErr error
 	stdin    string
+	// fetch и exe — расширение браузера (browser.go); fetch nil — без него.
+	fetch func(url string) ([]byte, error)
+	exe   string
 }
 
 func newStand(t *testing.T) *stand {
@@ -146,7 +149,7 @@ func (s *stand) run(args ...string) (int, string, string) {
 		probe: func(url string) (string, error) {
 			s.probed = append(s.probed, url)
 			return "ok", s.probeErr
-		}})
+		}, fetch: s.fetch, exe: s.exe})
 	return code, out.String(), errb.String()
 }
 

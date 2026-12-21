@@ -43,6 +43,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/browserext"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
@@ -133,9 +134,15 @@ type Config struct {
 	// Private — проверка личного у маршрутов с адресом локальной модели
 	// ("private" маршрута): что ищется и ключ локальной модели.
 	Private *PrivateConfig `json:"private"`
+	// BrowserKey — ключ расширения браузера (esgate browser -key FILE -new
+	// создаёт его): им шлюз подписывает своё расширение и раздаёт его машинам
+	// офиса по адресу /browser/updates.xml (DECISIONS, п. 123). Пусто — не
+	// раздаёт; что расширение увидело, шлюз принимает и без ключа.
+	BrowserKey string `json:"browser_key"`
 
 	routes  []llmgate.Route
 	private *llmgate.Private
+	browser *browserext.Built
 }
 
 // PrivateConfig — проверка личного в настройках (DECISIONS, п. 60).
@@ -267,6 +274,16 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if !gateway.ValidName(c.Gateway) {
 		errs = append(errs, fmt.Errorf("gateway %q: 1 to %d letters, digits and . _ : -", c.Gateway, gateway.MaxGatewayName))
+	}
+	rel(&c.BrowserKey)
+	if c.BrowserKey != "" {
+		key, err := browserext.LoadKey(c.BrowserKey)
+		if err == nil {
+			c.browser, err = browserext.Build(key)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("browser_key: %w", err))
+		}
 	}
 	rel(&c.Head)
 	if c.Head == "" && c.Key != "" && c.Receipts != "" {
@@ -417,6 +434,10 @@ func main() {
 	// esgate cert … — сертификат сервера для офиса без своего УЦ (cert.go).
 	if len(os.Args) > 1 && os.Args[1] == "cert" {
 		os.Exit(certCmd(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	// esgate browser … — ключ и ID расширения браузера (browser.go).
+	if len(os.Args) > 1 && os.Args[1] == "browser" {
+		os.Exit(browserCmd(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	path := flag.String("config", "gate.json", "gateway config")
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
@@ -671,6 +692,11 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 			return "", nil, err
 		}
 	}
+	if cfg.BrowserKey != "" {
+		if err := winacl.Check(cfg.BrowserKey, browserKeyWhy); err != nil {
+			return "", nil, err
+		}
+	}
 	if err := gateway.CheckHead(cfg.Head, cfg.Receipts); err != nil {
 		return "", nil, err
 	}
@@ -719,6 +745,7 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 		lines = append(lines, rules.Rules().Text(rules.Path())...)
 	}
 	lines = append(lines, chatText(cfg)...)
+	lines = append(lines, browserText(cfg)...)
 	if cfg.ChatNote && !privateUsed(cfg) {
 		log.Warn(chatNoteUnusedNote, "config", path)
 	}
@@ -775,6 +802,8 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Ga
 	// Журнал клиентов в режиме наблюдения (OTLP/HTTP, п. 119): запросы идут
 	// мимо шлюза, а их события — сюда.
 	mux.HandleFunc(llmgate.TelemetryPrefix, g.Telemetry)
+	mux.HandleFunc(llmgate.BrowserPrefix, g.Browser)
+	browserHandlers(mux, cfg.browser)
 	// Проба живости для мониторинга: ничего не говорит и ничего не пишет.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
 	tc := &tls.Config{MinVersion: tls.VersionTLS12}
@@ -879,7 +908,12 @@ func prepareFiles(cfg *Config) error {
 		return err
 	}
 	if cfg.TLSKey != "" {
-		return winacl.Check(cfg.TLSKey, tlsKeyWhy)
+		if err := winacl.Check(cfg.TLSKey, tlsKeyWhy); err != nil {
+			return err
+		}
+	}
+	if cfg.BrowserKey != "" {
+		return winacl.Check(cfg.BrowserKey, browserKeyWhy)
 	}
 	return nil
 }

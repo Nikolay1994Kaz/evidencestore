@@ -203,13 +203,17 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	}
 	// Запрос шёл мимо шлюза (п. 119): ушёл в облако сам, шлюз знает о нём по
 	// телеметрии клиента.
-	e.Seen = ""
+	e.Seen, e.SeenBy, e.Files = "", "", nil
 	if s := b.Seen; s != nil {
 		e.Seen = strings.TrimSpace(s.Client + " " + s.Version)
 		if e.Seen == "" {
 			e.Seen = "telemetry"
 		}
+		e.SeenBy = s.By
 		e.Found = append([]Find(nil), s.Found...)
+	}
+	if len(b.Files) > 0 {
+		e.Files = append([]File(nil), b.Files...)
 	}
 }
 
