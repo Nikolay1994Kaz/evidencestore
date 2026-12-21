@@ -34,6 +34,8 @@ const KINDS = {
   email: ["почта", "адрес почты"],
   marker: ["гриф", "гриф («конфиденциально», «коммерческая тайна»…)"],
   term: ["слово компании", "слово из списка компании"],
+  listed: ["из списка компании", "имя или номер из списков компании (клиент, договор…)"],
+  template: ["шаблон компании", "текст шаблона компании (ТКП, прайс…)"],
   attachment: ["вложение", "вложение (картинка или файл)"],
   compressed: ["сжатый запрос", "запрос сжат"],
   unreadable: ["нечитаемый запрос", "запрос не читается"],
@@ -115,7 +117,7 @@ function times(e, kind) {
 
 // withHidden — текст с плашками на месте меток шлюза [iin], [card]…: в
 // квитанции на этом месте стояло то, что проверка личного нашла и заменила.
-const HIDDEN = /\[(secret|iin|card|iban|phone|doc|email|marker|term|attachment)\]/g;
+const HIDDEN = /\[(secret|iin|card|iban|phone|doc|email|marker|term|listed|template|attachment)\]/g;
 function withHidden(parent, text) {
   let at = 0;
   for (const m of text.matchAll(HIDDEN)) {

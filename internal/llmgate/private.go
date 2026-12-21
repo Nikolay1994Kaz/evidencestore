@@ -45,6 +45,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/fingerprint"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
@@ -59,6 +60,10 @@ const (
 	FindEmail  = "email"  // адрес почты; по умолчанию выключен: он в каждом системном промпте
 	FindMarker = "marker" // пометки документа: «конфиденциально», «коммерческая тайна»…
 	FindTerm   = "term"   // слова компании из настроек
+	// FindListed и FindTemplate — отпечатки компании (fingerprint): значение
+	// её списков (клиент, договор) и отрезки её шаблонов (ТКП, прайс).
+	FindListed   = fingerprint.KindListed
+	FindTemplate = fingerprint.KindTemplate
 	// FindAttachment — вложение base64 (картинка, PDF, файл): что в нём,
 	// шлюзу не прочесть. По умолчанию выключен: с ним к локальной модели идёт
 	// каждый запрос с картинкой, а она картинок может и не понимать.
@@ -70,7 +75,7 @@ const (
 )
 
 // DefaultFinds — что ищется, когда настройки не называют.
-var DefaultFinds = []string{FindSecret, FindIIN, FindCard, FindIBAN, FindPhone, FindDoc, FindMarker, FindTerm}
+var DefaultFinds = []string{FindSecret, FindIIN, FindCard, FindIBAN, FindPhone, FindDoc, FindMarker, FindTerm, FindListed, FindTemplate}
 
 // DefaultMarkers — пометки документа, которые ищутся всегда, когда включён
 // FindMarker (без учёта регистра).
@@ -93,6 +98,8 @@ type Private struct {
 	Terms []string
 	// Markers — пометки документа сверх DefaultMarkers.
 	Markers []string
+	// Prints — отпечатки списков и шаблонов компании; nil — нет.
+	Prints *fingerprint.Set
 	// Key — ключ локальной модели: уходит ей в Authorization вместо учётных
 	// данных клиента. Пусто — без Authorization.
 	Key string
@@ -133,8 +140,9 @@ func (n *PrivateNote) Reasons() string {
 
 // scanner — проверка личного: регулярные выражения и проверки их находок.
 type scanner struct {
-	on    map[string]bool
-	words []watchWord // пометки и слова компании, в нижнем регистре
+	on     map[string]bool
+	words  []watchWord // пометки и слова компании, в нижнем регистре
+	prints *fingerprint.Set
 }
 
 type watchWord struct {
@@ -510,7 +518,7 @@ func newScanner(p Private) (*scanner, error) {
 	}
 	s := &scanner{on: map[string]bool{}}
 	known := map[string]bool{FindSecret: true, FindIIN: true, FindCard: true, FindIBAN: true, FindPhone: true,
-		FindDoc: true, FindEmail: true, FindMarker: true, FindTerm: true, FindAttachment: true}
+		FindDoc: true, FindEmail: true, FindMarker: true, FindTerm: true, FindAttachment: true, FindListed: true, FindTemplate: true}
 	for _, f := range finds {
 		if !known[f] {
 			return nil, fmt.Errorf("llmgate: private: unknown find %q; known: %s", f, strings.Join(sortedKeys(known), ", "))
@@ -539,6 +547,9 @@ func newScanner(p Private) (*scanner, error) {
 		if err := add(FindTerm, p.Terms, false); err != nil {
 			return nil, err
 		}
+	}
+	if s.on[FindListed] || s.on[FindTemplate] {
+		s.prints = p.Prints
 	}
 	return s, nil
 }
@@ -627,6 +638,9 @@ func (s *scanner) rawSpansAt(str string, depth int) []span {
 				}
 			}
 		}
+	}
+	for _, m := range s.prints.Find(str, s.on[FindListed], s.on[FindTemplate]) {
+		out = append(out, span{kind: m.Kind, start: m.Start, end: m.End})
 	}
 	// Текст в тексте: то же — в раскрытом виде строки, находки — на местах
 	// исходной (P-731).
