@@ -645,14 +645,53 @@ try {
     $share = Get-SmbShare -Name 'escheck$'
     Check ($share.Path -eq $gpoDir -and "$($share.FolderEnumerationMode)" -eq "AccessBased") "the share, with access-based enumeration"
     # Сценарий входа — от имени человека, через общую папку, как его запустит
-    # Windows при входе.
-    $cred = New-Object Management.Automation.PSCredential ("$env:COMPUTERNAME\$gpoUser", $gpoPass)
+    # Windows при входе: заданием планировщика с его паролем (вход пакетным
+    # заданием — право, которое ему даётся здесь же; прав администратора у
+    # него нет). Планировщик загружает его профиль, как вход в Windows.
+    $plain = [Net.NetworkCredential]::new("", $gpoPass).Password
+    $rights = Join-Path $work "rights.inf"
+    & secedit.exe /export /cfg $rights /areas USER_RIGHTS | Out-Null
+    $inf = Get-Content -LiteralPath $rights
+    if ($inf -match '^SeBatchLogonRight') {
+        $inf = $inf -replace '^(SeBatchLogonRight\s*=.*)$', "`$1,*$gpoSid"
+    } else {
+        $inf = $inf -replace '^\[Privilege Rights\]$', "[Privilege Rights]`r`nSeBatchLogonRight = *$gpoSid"
+    }
+    Set-Content -LiteralPath $rights -Value $inf -Encoding Unicode
+    $sec = & secedit.exe /configure /db (Join-Path $work "rights.sdb") /cfg $rights /areas USER_RIGHTS 2>&1
+    if ($LASTEXITCODE -ne 0) { $sec | ForEach-Object { Write-Host "     $_" } }
+    Check ($LASTEXITCODE -eq 0) "the person may log on as a batch job (secedit)"
+    function AsPerson([string] $command) {
+        $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c $command" -WorkingDirectory $env:SystemRoot
+        $null = Register-ScheduledTask -TaskName "es-gpo-check" -Action $action -User "$env:COMPUTERNAME\$gpoUser" -Password $plain -RunLevel Limited -Force
+        Start-ScheduledTask -TaskName "es-gpo-check"
+        $code = 267011
+        for ($i = 0; $i -lt 240; $i++) {
+            Start-Sleep -Milliseconds 500
+            $info = Get-ScheduledTaskInfo -TaskName "es-gpo-check"
+            $code = $info.LastTaskResult
+            if ((Get-ScheduledTask -TaskName "es-gpo-check").State -ne "Running" -and $code -ne 267011 -and $code -ne 267009) { break }
+        }
+        Unregister-ScheduledTask -TaskName "es-gpo-check" -Confirm:$false
+        Write-Host "     as $gpoUser`: cmd /c $command -> $code"
+        return $code
+    }
     $unc = "\\localhost\escheck$"
-    $p = Start-Process -FilePath "cmd.exe" -ArgumentList @("/c", "`"$unc\essetup-logon.cmd`"") -Credential $cred -LoadUserProfile -WorkingDirectory $env:SystemRoot -PassThru -Wait
-    $gpoHome = (Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $gpoSid }).LocalPath
+    $code = AsPerson "`"$unc\essetup-logon.cmd`""
+    $gpoProfile = Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $gpoSid }
+    $gpoHome = if ($gpoProfile) { $gpoProfile.LocalPath } else { Join-Path (Split-Path $env:USERPROFILE) $gpoUser }
     $gpoLog = Join-Path $gpoHome "AppData\Local\evidencestore\essetup.log"
-    if (Test-Path $gpoLog) { Get-Content -Encoding UTF8 $gpoLog | ForEach-Object { Write-Host "     $_" } }
-    Check ($p.ExitCode -eq 0 -and (Test-Path $gpoLog)) "essetup-logon.cmd run as the person from the share exits with 0 and leaves its log"
+    if (Test-Path $gpoLog) {
+        Get-Content -Encoding UTF8 $gpoLog | ForEach-Object { Write-Host "     $_" }
+    } else {
+        # Что видит человек: для разбора отказа.
+        $diag = Join-Path $env:SystemDrive "es-gpo-diag"
+        $null = New-Item -ItemType Directory -Force $diag
+        & icacls.exe $diag /grant "*S-1-5-11:(OI)(CI)M" | Out-Null
+        $null = AsPerson "(whoami & echo %USERPROFILE% %LOCALAPPDATA% & dir $unc & if exist `"$unc\$gpoUser.essetup`" echo the file is there) > `"$diag\out.txt`" 2>&1"
+        if (Test-Path "$diag\out.txt") { Get-Content "$diag\out.txt" | ForEach-Object { Write-Host "     diag: $_" } }
+    }
+    Check ($code -eq 0 -and (Test-Path $gpoLog)) "essetup-logon.cmd run as the person from the share exits with 0 and leaves its log"
     $gpoText = [IO.File]::ReadAllText($gpoLog)
     Check ($gpoText -match 'the gateway answers: ok' -and $gpoText -match 'go to their models themselves' -and -not $gpoText.Contains($gpoToken)) "the log: observation is set up, the gateway answers, no token on the screen"
     $ccUser = [IO.File]::ReadAllText((Join-Path $gpoHome ".claude\settings.json")) | ConvertFrom-Json
@@ -662,8 +701,8 @@ try {
     Check ($tomlUser.Contains("[otel]") -and $tomlUser.Contains("`"x-es-token`" = `"$gpoToken`"")) "the person's own config.toml: the [otel] table with their token"
     Check ([Environment]::GetEnvironmentVariable("ES_TOKEN", "Machine") -eq $kim) "nothing of the machine's changes: ES_TOKEN is as it was"
     # Чужой файл человек не читает и через общую папку.
-    $p = Start-Process -FilePath "cmd.exe" -ArgumentList @("/c", "type `"$unc\nobodyhere.essetup`" >nul 2>nul && exit 0 || exit 5") -Credential $cred -WorkingDirectory $env:SystemRoot -PassThru -Wait
-    Check ($p.ExitCode -eq 5) "the person does not read someone else's file"
+    $code = AsPerson "type `"$unc\nobodyhere.essetup`" >nul 2>nul && exit 0 || exit 5"
+    Check ($code -eq 5) "the person does not read someone else's file"
     Remove-SmbShare -Name 'escheck$' -Force
 
     # 6. Удаление.
