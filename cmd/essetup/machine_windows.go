@@ -33,6 +33,12 @@ The program needs administrator rights and asks Windows for them itself.
 Started from a window that has them already (a script), it asks nothing and
 does not wait for a key at the end.
 
+  essetup -user -file \\fileserver\essetup$\ivanov.essetup -no-pause
+
+-user needs no administrator rights: it writes only the settings in the
+person's own profile, which they can change, and is for a logon script of a
+group policy (essetup-logon.cmd; docs/llm-gateway.md, Many machines).
+
 `
 
 // winMachine — эта машина с Windows.
