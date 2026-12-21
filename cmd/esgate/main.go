@@ -43,6 +43,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/fingerprint"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
@@ -150,6 +151,9 @@ type PrivateConfig struct {
 	Terms []string `json:"terms"`
 	// Markers — пометки документа сверх обычных («конфиденциально»…).
 	Markers []string `json:"markers"`
+	// Fingerprints — файл отпечатков списков и шаблонов компании (esgate
+	// fingerprint): клиенты, договоры, ТКП; читается при запуске.
+	Fingerprints string `json:"fingerprints"`
 	// StickyHours — сколько часов разговор, ушедший к локальной модели, туда
 	// и ходит; 0 — 24.
 	StickyHours float64 `json:"sticky_hours"`
@@ -312,6 +316,14 @@ func loadConfig(path string) (*Config, error) {
 			errs = append(errs, errors.New("private: sticky_hours is negative"))
 		}
 		p.Sticky = time.Duration(pc.StickyHours * float64(time.Hour))
+		rel(&pc.Fingerprints)
+		if pc.Fingerprints != "" {
+			if set, err := fingerprint.Load(pc.Fingerprints); err != nil {
+				errs = append(errs, fmt.Errorf("private: fingerprints: %w", err))
+			} else {
+				p.Prints = set
+			}
+		}
 		rel(&pc.Key)
 		if pc.Key != "" {
 			if b, err := os.ReadFile(pc.Key); err != nil {
@@ -417,6 +429,11 @@ func main() {
 	// esgate cert … — сертификат сервера для офиса без своего УЦ (cert.go).
 	if len(os.Args) > 1 && os.Args[1] == "cert" {
 		os.Exit(certCmd(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	// esgate fingerprint … — отпечатки списков и шаблонов компании
+	// (fingerprint.go).
+	if len(os.Args) > 1 && os.Args[1] == "fingerprint" {
+		os.Exit(fingerprintCmd(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	path := flag.String("config", "gate.json", "gateway config")
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
@@ -719,6 +736,10 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 		lines = append(lines, rules.Rules().Text(rules.Path())...)
 	}
 	lines = append(lines, chatText(cfg)...)
+	if cfg.private != nil && cfg.private.Prints != nil {
+		values, docs := cfg.private.Prints.Counts()
+		lines = append(lines, fmt.Sprintf("private: fingerprints %s: %s of the company's lists, %s", cfg.Private.Fingerprints, count(values, "value"), count(docs, "template")))
+	}
 	if cfg.ChatNote && !privateUsed(cfg) {
 		log.Warn(chatNoteUnusedNote, "config", path)
 	}
@@ -729,6 +750,14 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 		log.Warn("collector_spools names no collector: the gateway rotates its receipts file and keeps the rotated files until they are deleted by hand", "rotate_mb", cfg.RotateMB)
 	}
 	return buf.String(), lines, nil
+}
+
+// count — «1 value», «5 values».
+func count(n int, one string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %ss", n, one)
 }
 
 func exists(path string) bool {
