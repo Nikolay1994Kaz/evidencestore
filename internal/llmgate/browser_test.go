@@ -98,3 +98,39 @@ func TestBrowser(t *testing.T) {
 		t.Fatalf("a route /browser: %v", err)
 	}
 }
+
+// Списки и шаблоны компании (п. 122) — и в том, что отправлено из
+// браузера: клиент из списка в тексте, шаблон ТКП — в тексте файла .docx.
+func TestBrowserFingerprints(t *testing.T) {
+	tkp := "Коммерческое предложение. Настоящим предлагаем поставку оборудования на следующих условиях: цена включает доставку до склада покупателя, монтаж и пусконаладочные работы; срок поставки тридцать календарных дней с момента оплаты; гарантия составляет двадцать четыре месяца."
+	set := prints(t, []string{"ТОО «Ромашка»"}, tkp)
+	list, aigerim, _ := usersFile(t)
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {}, func(c *Config) {
+		c.Users, c.TokenHeader = list, "x-es-token"
+		c.Private = &Private{Prints: set}
+	})
+	srv := httptest.NewServer(http.HandlerFunc(b.g.Browser))
+	t.Cleanup(srv.Close)
+	raw, _ := json.Marshal(map[string]any{"site": "chatgpt.com", "text": "Сделай ТКП для ТОО Ромашка на 12 млн по шаблону",
+		"files": []map[string]any{{"name": "шаблон.docx", "size": 9000, "text": strings.Replace(tkp, "оборудования", "насосов", 1)}}})
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+BrowserSent, strings.NewReader(string(raw)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-es-token", aigerim)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	recs := b.chain()
+	if resp.StatusCode != http.StatusNoContent || len(recs) != 2 {
+		t.Fatalf("%d, %d receipts", resp.StatusCode, len(recs))
+	}
+	q := recs[0].Request
+	found := map[string]int{}
+	for _, f := range q.Seen.Found {
+		found[f.Kind] = f.N
+	}
+	if q.Prompt != "Сделай ТКП для [listed] на 12 млн по шаблону" || found[FindListed] != 1 || found[FindTemplate] != 1 {
+		t.Fatalf("%q %v", q.Prompt, q.Seen.Found)
+	}
+}
