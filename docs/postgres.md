@@ -228,7 +228,7 @@ A server on a machine of its own is set up by hand with [`configs/systemd/esmcp.
 
 ### On Windows
 
-`esmcp` also runs on Windows, from the releases after v0.8.0 (`esmcp-windows-amd64.exe`): on the Windows server of 1C ([1C:Enterprise](1c.md)), or next to a PostgreSQL that runs on Windows. Over stdio the MCP client starts it as on Linux; on a server it runs in the network mode as a service under its own virtual account.
+`esmcp` also runs on Windows, from v0.9.0 (`esmcp-windows-amd64.exe`): on the Windows server of 1C ([1C:Enterprise](1c.md)), or next to a PostgreSQL that runs on Windows. Over stdio the MCP client starts it as on Linux; on a server it runs in the network mode as a service under its own virtual account.
 
 On the office server that [`install-server.ps1`](llm-gateway.md#in-one-run) set up, `install-mcp.ps1` (next to it in [`deploy/windows/`](../deploy/windows)) installs a server in one run. In PowerShell as administrator, in the folder with `esmcp-windows-amd64.exe`:
 

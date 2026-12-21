@@ -82,8 +82,6 @@ On a Linux server, as root, `./install-server.sh --name gate.office.example --ma
 
 What it does not do: it sees only the clients pointed at it, not the ChatGPT or Claude websites; a token names whoever holds it; the page shows receipts, and only the store proves that the server's own administrator did not rewrite them. The rest: [Limits](docs/llm-gateway.md#limits).
 
-**v0.8.0 does not have all of this.** The Windows and Linux installers, the chat, the script and the program (`essetup`) for an employee's machine, `esgate users` and `esgate cert`, departments and folded tasks on the page, the tab of database actions and `esmcp` for Windows are on master and come with the next release: [On master since v0.8.0](docs/releases/unreleased.md). Until then, build them from master ([Install](#install)).
-
 ## Features
 
 - **Deleted lines come back.** The store keeps every line byte for byte on another machine, and a verified bundle gives it back exactly as the source sent it.
@@ -103,7 +101,7 @@ What it does not do: it sees only the clients pointed at it, not the ChatGPT or 
 In Docker, on the store's host:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.8.0/deploy/docker/store/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.9.0/deploy/docker/store/compose.yaml
 ES_HOST=logs.example.com docker compose up -d
 docker compose exec -T store add-collector web1 > web1.tgz
 ```
@@ -111,7 +109,7 @@ docker compose exec -T store add-collector web1 > web1.tgz
 Then on each host with a log, with its bundle copied there: `tar -xzf web1.tgz && cd web1 && docker compose up -d`. The details: [In Docker](docs/install.md#in-docker).
 
 - **On hosts with systemd**: [Installing on hosts](docs/install.md).
-- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, `esreceipt` and `esverify`; for macOS `esverify` and `esreceipt`. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`. From the release after v0.8.0 the Windows set also has the MCP server `esmcp`, the installer of the office server and the script for an employee's machine ([On Windows](docs/llm-gateway.md#in-one-run)).
+- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); with the office server's archive (the programs and the installers, [On Linux](docs/llm-gateway.md#on-linux)); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, the MCP server `esmcp`, the program for an employee's machine `essetup`, `esreceipt`, `esverify` and the installers ([On Windows](docs/llm-gateway.md#in-one-run)); for macOS `esverify` and `esreceipt`. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`.
 - **With Go** 1.26.12 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest` for the latest release, `…@master` for what is on master. For Windows from another system: `scripts/release.sh dist` in a clone builds every program and copies the two scripts from [`deploy/windows/`](deploy/windows) next to them.
 
 ## Run it yourself
@@ -152,7 +150,7 @@ About forty, each with its cause: [docs/limitations.md](docs/limitations.md). Be
 - [Installing](docs/install.md) (in Docker, on hosts) · [Configuration](docs/configuration.md) · [Monitoring](docs/monitoring.md)
 - [Keys and retention](docs/keys.md) · [Copy, restore and the witness](docs/copy-and-witness.md) · [Bundles over a window of time](docs/bundles.md)
 - [Gateway receipts](docs/receipts.md) · [Pipelock](docs/pipelock.md) · [Purchases made by AI agents](docs/purchases.md) · [PostgreSQL and an MCP server](docs/postgres.md) · [1C:Enterprise](docs/1c.md) · [A gateway in front of the model API](docs/llm-gateway.md)
-- [Known limitations](docs/limitations.md) · [How it was tested](docs/testing.md) · [Development](docs/development.md) · [Release notes](docs/releases/) · [On master since v0.8.0](docs/releases/unreleased.md)
+- [Known limitations](docs/limitations.md) · [How it was tested](docs/testing.md) · [Development](docs/development.md) · [Release notes](docs/releases/) · [On master since v0.9.0](docs/releases/unreleased.md)
 
 ## License
 
