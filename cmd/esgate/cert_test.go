@@ -88,6 +88,17 @@ func TestCertForAnOfficeWithoutACA(t *testing.T) {
 		t.Error("the certificate is taken for a name it was not issued for")
 	}
 
+	// Центр ручается только за имя сервера (ограничение имён, критичное) и не
+	// ограничивает адреса: Claude Code не принимает центр с ограничением по
+	// адресам. Сертификат на другое имя, выпущенный этим центром, клиент не
+	// примет — проверка цепочки тем же центром с другим листом.
+	if !ca.PermittedDNSDomainsCritical || strings.Join(ca.PermittedDNSDomains, ",") != "gate.office.example" || len(ca.PermittedIPRanges) != 0 || len(ca.ExcludedIPRanges) != 0 {
+		t.Fatalf("the CA's name constraint: dns %v (critical %v), ip %v / %v", ca.PermittedDNSDomains, ca.PermittedDNSDomainsCritical, ca.PermittedIPRanges, ca.ExcludedIPRanges)
+	}
+	if !strings.Contains(out, "The CA vouches for gate.office.example only") {
+		t.Errorf("the output does not name the constraint:\n%s", out)
+	}
+
 	// Второй запуск файлы не трогает.
 	before, _ := os.ReadFile(filepath.Join(dir, "gate.key"))
 	if code, _, errs := certRun("-name", "gate.office.example", "-dir", dir); code != 1 || !strings.Contains(errs, "is there already") {
@@ -95,6 +106,33 @@ func TestCertForAnOfficeWithoutACA(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(filepath.Join(dir, "gate.key")); !bytes.Equal(before, after) {
 		t.Error("a second run changed the key")
+	}
+}
+
+// Сервер только по адресу: центр не ручается ни за одно имя сайта
+// (ограничение доменом .invalid), а сертификат на адрес клиент принимает.
+func TestCertForAnAddressOnly(t *testing.T) {
+	dir := t.TempDir()
+	code, out, errs := certRun("-name", "192.168.10.11", "-dir", dir)
+	if code != 0 {
+		t.Fatalf("cert: %d %s", code, errs)
+	}
+	if !strings.Contains(out, "vouches for no site's name at all") {
+		t.Errorf("the output does not say the CA vouches for no name:\n%s", out)
+	}
+	caPEM, _ := os.ReadFile(filepath.Join(dir, "office-ca.crt"))
+	block, _ := pem.Decode(caPEM)
+	ca, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || strings.Join(ca.PermittedDNSDomains, ",") != "invalid" || !ca.PermittedDNSDomainsCritical {
+		t.Fatalf("the CA: %v, dns %v", err, ca.PermittedDNSDomains)
+	}
+	leafPEM, _ := os.ReadFile(filepath.Join(dir, "gate.crt"))
+	lb, _ := pem.Decode(leafPEM)
+	leaf, _ := x509.ParseCertificate(lb.Bytes)
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "192.168.10.11"}); err != nil {
+		t.Fatalf("the server's certificate for its address: %v", err)
 	}
 }
 

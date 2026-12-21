@@ -29,7 +29,28 @@ type CA struct {
 }
 
 // NewCA заводит самоподписанный УЦ.
-func NewCA(name string) (*CA, error) {
+func NewCA(name string) (*CA, error) { return newCA(name, nil) }
+
+// NoNames — домен, на который ограничен центр без имён (NewCAFor с одними
+// адресами): зарезервированный .invalid (RFC 6761), ни один сайт так не
+// называется.
+const NoNames = "invalid"
+
+// NewCAFor — центр, который ручается только за имена dns и их поддомены:
+// ограничение имён (RFC 5280, критичное), и машина, которой дали его корень,
+// не поверит ему ни про один другой сайт, даже если ключ центра попадёт не в
+// те руки. Адресов IP ограничение не касается: Claude Code 2.1.282 не
+// принимает центр с ограничением по адресам (проверено 21.12), а Codex
+// принимает. dns пуст (сервер зовут только по адресу) — центр ограничен
+// доменом NoNames: имён сайтов он не подтвердит никаких.
+func NewCAFor(name string, dns []string) (*CA, error) {
+	if len(dns) == 0 {
+		dns = []string{NoNames}
+	}
+	return newCA(name, dns)
+}
+
+func newCA(name string, dns []string) (*CA, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
@@ -42,6 +63,9 @@ func NewCA(name string) (*CA, error) {
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
+	}
+	if len(dns) > 0 {
+		tmpl.PermittedDNSDomains, tmpl.PermittedDNSDomainsCritical = dns, true
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
