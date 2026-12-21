@@ -21,8 +21,9 @@
 # с которыми шлюз не запустится, — отказ до запуска служб; install-mcp.ps1
 # ставит сервер esmcp службой и вписывает его на вкладку действий страницы;
 # essetup.exe настраивает машину сотрудника по его файлу так же, как
-# setup-client.ps1, и каждый из двоих убирает сделанное другим; -Remove всех
-# скриптов.
+# setup-client.ps1, и каждый из двоих убирает сделанное другим; общая папка
+# групповой политики (gpo-share.ps1) и сценарий входа essetup-logon.cmd от
+# имени человека без прав администратора; -Remove всех скриптов.
 param([Parameter(Mandatory = $true)] [string] $Bin)
 
 $ErrorActionPreference = "Stop"
@@ -617,6 +618,92 @@ try {
     # Дальше — удаление скриптом: оно убирает то, что положила программа.
     $r = Exe $essetup @("-user-home", $home3)
     Check ($r.Code -eq 0 -and (Test-Path $ccFile) -and [Environment]::GetEnvironmentVariable("ES_TOKEN", "Machine") -eq $kim) "the machine is set up by the program again"
+
+    # 5g. Групповая политика: папка с файлами сотрудников (gpo-share.ps1) и
+    # сценарий входа essetup-logon.cmd, который идёт от имени самого человека
+    # и без прав администратора (essetup.exe -user). Человек — учётная запись
+    # машины без прав администратора; его файл читает только он, чужой — нет.
+    $gpoDir = Join-Path $env:SystemDrive "es-gpo-check"
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $gpoDir
+    $null = New-Item -ItemType Directory $gpoDir
+    Copy-Item (Join-Path $Bin "essetup.exe"), (Join-Path $root "deploy\windows\essetup-logon.cmd") $gpoDir
+    $gpoUser = "esgpo"
+    $gpoPass = ConvertTo-SecureString ("Es-" + [guid]::NewGuid().ToString("N") + "-a1") -AsPlainText -Force
+    $null = New-LocalUser -Name $gpoUser -Password $gpoPass -AccountNeverExpires -PasswordNeverExpires
+    Add-LocalGroupMember -SID "S-1-5-32-545" -Member $gpoUser
+    $gpoSid = (Get-LocalUser $gpoUser).SID.Value
+    $gpoToken = (& $esgate users add -file $users -name $gpoUser -access llm -setup (Join-Path $gpoDir "$gpoUser.essetup") -gateway https://localhost:8443 -observe | Select-Object -Last 1).Trim()
+    Check ($LASTEXITCODE -eq 0 -and $gpoToken -cmatch '^estk_') "esgate users add -setup -observe writes the file of the person into the shared folder"
+    $null = & $esgate users add -file $users -name nobodyhere -access llm -setup (Join-Path $gpoDir "nobodyhere.essetup") -gateway https://localhost:8443
+    $r = Script "powershell.exe" (Join-Path $root "deploy\windows\gpo-share.ps1") @("-Folder", $gpoDir, "-Domain", $env:COMPUTERNAME, "-Share", 'escheck$')
+    Check ($r.Code -eq 0 -and $r.Text -match "esgpo\.essetup: read by .*\\esgpo only" -and $r.Text -match 'nobodyhere\.essetup: .*nobodyhere is not an account' -and
+        $r.Text -match '1 of 2 employees') "gpo-share.ps1 gives each file to its account and names the file without one"
+    $sidsOf = { param($path) @((Get-Acl -LiteralPath $path).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique) -join "," }
+    Check ((& $sidsOf (Join-Path $gpoDir "esgpo.essetup")) -eq ((@("S-1-5-18", "S-1-5-32-544", $gpoSid) | Sort-Object) -join ",")) "the person's file: SYSTEM, administrators and the person only"
+    Check ((& $sidsOf (Join-Path $gpoDir "nobodyhere.essetup")) -eq "S-1-5-18,S-1-5-32-544") "a file without an account: SYSTEM and administrators only"
+    Check ((& $sidsOf (Join-Path $gpoDir "essetup.exe")) -eq "S-1-5-11,S-1-5-18,S-1-5-32-544") "essetup.exe: everyone who signs in reads it"
+    $share = Get-SmbShare -Name 'escheck$'
+    Check ($share.Path -eq $gpoDir -and "$($share.FolderEnumerationMode)" -eq "AccessBased") "the share, with access-based enumeration"
+    # Сценарий входа — от имени человека, через общую папку, как его запустит
+    # Windows при входе: заданием планировщика с его паролем (вход пакетным
+    # заданием — право, которое ему даётся здесь же; прав администратора у
+    # него нет). Планировщик загружает его профиль, как вход в Windows.
+    $plain = [Net.NetworkCredential]::new("", $gpoPass).Password
+    $rights = Join-Path $work "rights.inf"
+    & secedit.exe /export /cfg $rights /areas USER_RIGHTS | Out-Null
+    $inf = Get-Content -LiteralPath $rights
+    if ($inf -match '^SeBatchLogonRight') {
+        $inf = $inf -replace '^(SeBatchLogonRight\s*=.*)$', "`$1,*$gpoSid"
+    } else {
+        $inf = $inf -replace '^\[Privilege Rights\]$', "[Privilege Rights]`r`nSeBatchLogonRight = *$gpoSid"
+    }
+    Set-Content -LiteralPath $rights -Value $inf -Encoding Unicode
+    $sec = & secedit.exe /configure /db (Join-Path $work "rights.sdb") /cfg $rights /areas USER_RIGHTS 2>&1
+    if ($LASTEXITCODE -ne 0) { $sec | ForEach-Object { Write-Host "     $_" } }
+    Check ($LASTEXITCODE -eq 0) "the person may log on as a batch job (secedit)"
+    function AsPerson([string] $command) {
+        $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c $command" -WorkingDirectory $env:SystemRoot
+        $null = Register-ScheduledTask -TaskName "es-gpo-check" -Action $action -User "$env:COMPUTERNAME\$gpoUser" -Password $plain -RunLevel Limited -Force
+        Start-ScheduledTask -TaskName "es-gpo-check"
+        $code = 267011
+        for ($i = 0; $i -lt 240; $i++) {
+            Start-Sleep -Milliseconds 500
+            $info = Get-ScheduledTaskInfo -TaskName "es-gpo-check"
+            $code = $info.LastTaskResult
+            if ((Get-ScheduledTask -TaskName "es-gpo-check").State -ne "Running" -and $code -ne 267011 -and $code -ne 267009) { break }
+        }
+        Unregister-ScheduledTask -TaskName "es-gpo-check" -Confirm:$false
+        Write-Host "     as $gpoUser`: cmd /c $command -> $code"
+        return $code
+    }
+    $unc = "\\localhost\escheck$"
+    $code = AsPerson "`"$unc\essetup-logon.cmd`""
+    $gpoProfile = Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $gpoSid }
+    $gpoHome = if ($gpoProfile) { $gpoProfile.LocalPath } else { Join-Path (Split-Path $env:USERPROFILE) $gpoUser }
+    $gpoLog = Join-Path $gpoHome "AppData\Local\evidencestore\essetup.log"
+    if (Test-Path $gpoLog) {
+        Get-Content -Encoding UTF8 $gpoLog | ForEach-Object { Write-Host "     $_" }
+    } else {
+        # Что видит человек: для разбора отказа.
+        $diag = Join-Path $env:SystemDrive "es-gpo-diag"
+        $null = New-Item -ItemType Directory -Force $diag
+        & icacls.exe $diag /grant "*S-1-5-11:(OI)(CI)M" | Out-Null
+        $null = AsPerson "(whoami & echo %USERPROFILE% %LOCALAPPDATA% & dir $unc & if exist `"$unc\$gpoUser.essetup`" echo the file is there) > `"$diag\out.txt`" 2>&1"
+        if (Test-Path "$diag\out.txt") { Get-Content "$diag\out.txt" | ForEach-Object { Write-Host "     diag: $_" } }
+    }
+    Check ($code -eq 0 -and (Test-Path $gpoLog)) "essetup-logon.cmd run as the person from the share exits with 0 and leaves its log"
+    $gpoText = [IO.File]::ReadAllText($gpoLog)
+    Check ($gpoText -match 'the gateway answers: ok' -and $gpoText -match 'go to their models themselves' -and -not $gpoText.Contains($gpoToken)) "the log: observation is set up, the gateway answers, no token on the screen"
+    $ccUser = [IO.File]::ReadAllText((Join-Path $gpoHome ".claude\settings.json")) | ConvertFrom-Json
+    Check ($ccUser.env.OTEL_EXPORTER_OTLP_HEADERS -eq "x-es-token=$gpoToken" -and $ccUser.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT -eq "https://localhost:8443/otel/v1/logs" -and
+        -not $ccUser.PSObject.Properties["allowedProviders"]) "the person's own Claude Code settings: observation with their token"
+    $tomlUser = [IO.File]::ReadAllText((Join-Path $gpoHome ".codex\config.toml"))
+    Check ($tomlUser.Contains("[otel]") -and $tomlUser.Contains("`"x-es-token`" = `"$gpoToken`"")) "the person's own config.toml: the [otel] table with their token"
+    Check ([Environment]::GetEnvironmentVariable("ES_TOKEN", "Machine") -eq $kim) "nothing of the machine's changes: ES_TOKEN is as it was"
+    # Чужой файл человек не читает и через общую папку.
+    $code = AsPerson "type `"$unc\nobodyhere.essetup`" >nul 2>nul && exit 0 || exit 5"
+    Check ($code -eq 5) "the person does not read someone else's file"
+    Remove-SmbShare -Name 'escheck$' -Force
 
     # 6. Удаление.
     $r = Script "powershell.exe" $install @("-Remove")

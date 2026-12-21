@@ -33,6 +33,12 @@ The program needs root rights: started without them, it starts itself again
 through sudo. It sets up the account that ran sudo; -user-home names the
 profile of another.
 
+  ./essetup -user -file ivanov.essetup
+
+-user needs no root rights: it writes only the settings in the person's own
+profile (~/.claude/settings.json, ~/.codex/config.toml), which they can
+change.
+
 `
 
 // linuxMachine — эта машина с Linux (DECISIONS, п. 115).

@@ -97,7 +97,7 @@ type env struct {
 
 type options struct {
 	file, gateway, token, caCert, mcp, codexRoute, userHome string
-	noClaude, noCodex, remove, noPause, observe             bool
+	noClaude, noCodex, remove, noPause, observe, user       bool
 }
 
 func main() {
@@ -147,7 +147,8 @@ func run(args []string, e env) int {
 	fs.BoolVar(&o.noClaude, "no-claude-code", false, "leave Claude Code alone")
 	fs.BoolVar(&o.noCodex, "no-codex", false, "leave Codex alone")
 	fs.BoolVar(&o.observe, "observe", false, "observation only: Claude Code and Codex go to their models themselves and send their log to the gateway; when the gateway is down they keep working, without the log (the employee's file can say so itself)")
-	fs.BoolVar(&o.remove, "remove", false, "take all of it away")
+	fs.BoolVar(&o.user, "user", false, "without administrator rights, for a logon script of a group policy: only the settings in this person's own profile (~/.claude/settings.json, ~/.codex/config.toml), which they can change; no CA, nothing of the machine's, no MCP servers for Claude Code")
+	fs.BoolVar(&o.remove, "remove", false, "take all of it away (with -user: what -user put into the profile)")
 	fs.BoolVar(&o.noPause, "no-pause", false, "do not wait for Enter at the end")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -190,6 +191,10 @@ func run(args []string, e env) int {
 		}
 	}
 
+	say := func(format string, a ...any) { fmt.Fprintf(e.stdout, "== "+format+"\n", a...) }
+	if o.user {
+		return end(runUser(&o, s, e, say))
+	}
 	if !e.m.Elevated() {
 		ask, refused := e.m.Rights()
 		fmt.Fprintln(e.stdout, ask)
@@ -201,7 +206,6 @@ func run(args []string, e env) int {
 		return 0
 	}
 
-	say := func(format string, a ...any) { fmt.Fprintf(e.stdout, "== "+format+"\n", a...) }
 	if o.remove {
 		if err := remove(&o, e, say); err != nil {
 			return fail("%v", err)
