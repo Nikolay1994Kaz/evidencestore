@@ -103,6 +103,14 @@ The machine needs Docker.
         question itself out. Documents and knowledge bases reach the model
         either way: without the tools, as text in the question.
         --no-builtin-tools undoes it.
+  --embeddings MODEL
+        the model that reads documents and knowledge bases: an embedding model
+        of Ollama, such as bge-m3, which reads Russian and Kazakh; without it,
+        the small English model the image comes with. --no-embeddings undoes
+        it. A change makes the knowledge bases need reindexing (Admin Panel,
+        Settings, Documents).
+  --embeddings-url URL
+        the address of that Ollama, http://127.0.0.1:11434 by default.
   --image IMAGE
         the Open WebUI image; the version the gateway was checked against by
         default.
@@ -155,6 +163,9 @@ while [ $# -gt 0 ]; do
 	--no-signup) plan_args+=("signup=0"); shift ;;
 	--builtin-tools) plan_args+=("builtin_tools=1"); shift ;;
 	--no-builtin-tools) plan_args+=("builtin_tools=0"); shift ;;
+	--embeddings) need "$@"; plan_args+=("embeddings=$2"); shift 2 ;;
+	--embeddings-url) need "$@"; plan_args+=("embeddings_url=$2"); shift 2 ;;
+	--no-embeddings) plan_args+=("embeddings=" "embeddings_url="); shift ;;
 	--image) need "$@"; plan_args+=("image=$2"); shift 2 ;;
 	--force) force=1; shift ;;
 	--remove) remove=1; shift ;;
@@ -310,12 +321,12 @@ def host(name, what):
         return name
     return "[%s]" % name if ip.version == 6 else name
 
-def local_model(url):
+def local_model(url, what="--local-model"):
     u = urlsplit(url)
     if u.scheme not in ("http", "https") or not u.hostname or u.path not in ("", "/") or u.query or u.fragment or u.username:
-        bad("--local-model %s: the local model's address without a path, such as http://127.0.0.1:11434" % url)
+        bad("%s %s: the local model's address without a path, such as http://127.0.0.1:11434" % (what, url))
     if u.scheme == "http" and u.hostname not in ("localhost", "::1") and not u.hostname.startswith("127."):
-        bad("--local-model %s: plain HTTP only to a loopback address (127.0.0.1, localhost): every question goes there. A model on another machine needs https, or a tunnel to this one" % url)
+        bad("%s %s: plain HTTP only to a loopback address (127.0.0.1, localhost): every question goes there. A model on another machine needs https, or a tunnel to this one" % (what, url))
     return "%s://%s" % (u.scheme, u.netloc)
 
 def model_name(m):
@@ -367,6 +378,12 @@ def plan(old_path, new_path, server_path, pairs):
         bad("--domain %s: the domain of the people's emails, such as office.example" % p["domain"])
     if not p.get("local_model"):
         bad("--local-model URL: the office's own model, such as http://127.0.0.1:11434 (Ollama)")
+    if p.get("embeddings_url") and not p.get("embeddings"):
+        bad("--embeddings-url goes with --embeddings MODEL")
+    if p.get("embeddings"):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", p["embeddings"]):
+            bad("--embeddings %s: the name of an embedding model of Ollama, such as bge-m3" % p["embeddings"])
+        p["embeddings_url"] = local_model(p.get("embeddings_url") or "http://127.0.0.1:11434", "--embeddings-url")
     p["local_model"] = local_model(p["local_model"])
     if p.get("cloud"):
         u = urlsplit(p["cloud"])
@@ -640,7 +657,27 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
         "AIOHTTP_CLIENT_SSL_CERT_FILE=" + bundle,
         "WEBUI_ADMIN_EMAIL=" + p["admin"],
         "WEBUI_ADMIN_NAME=Administrator",
+        # Наружу чат не ходит: модель чтения документов — из папки данных (её
+        # туда кладёт этот скрипт из образа), без проверки новых версий и без
+        # каталога расширений (P-913).
+        "OFFLINE_MODE=True",
+        # Вопрос с документом должен войти в окно своей модели — 4096 токенов
+        # у Ollama по умолчанию, а иначе начало отрезается, и модель отвечает,
+        # не видя его (P-920). Документ короче порога чат кладёт в вопрос
+        # целиком (у Open WebUI порог — 50 000 знаков, около 15 000 токенов):
+        # длиннее 8000 знаков — только найденные куски, и их пять, а не десять
+        # (десять по 1024 знака — около 3500 токенов).
+        "RAG_FULL_TEXT_THRESHOLD=8000",
+        "RAG_TOP_K=5",
+        # Слова для поиска — сам вопрос: без лишнего запроса к модели перед
+        # каждым вопросом с документом (P-923).
+        "ENABLE_RETRIEVAL_QUERY_GENERATION=False",
     ]
+    # Модель векторов — у Ollama (--embeddings): встроенная модель образа
+    # знает английский, а русский и казахский читает плохо.
+    if p.get("embeddings"):
+        lines += ["RAG_EMBEDDING_ENGINE=ollama", "RAG_EMBEDDING_MODEL=" + p["embeddings"],
+                  "RAG_OLLAMA_BASE_URL=" + p["embeddings_url"]]
     # Модель нового разговора. Выбор человека на странице нового разговора
     # Open WebUI не хранит (только «Set as default» и выбор внутри
     # разговора), и без DEFAULT_MODELS после обновления страницы стоит первая
@@ -918,6 +955,20 @@ fi
 
 say "the chat's settings in $chat_etc, its data in $data"
 install -d -o root -g root -m 0700 "$chat_etc" "$chat_etc/ca" "$data"
+# Модели, которыми чат читает документы и распознаёт речь, лежат в образе, в
+# /app/backend/data/cache, а папка данных встаёт на их место: с папкой без них
+# чат при первом запуске качал бы модель с huggingface.co, а без интернета не
+# читал бы документов вовсе (P-913). Папка данных без них получает то, что в
+# образе (своё в ней не заменяется); наружу за моделью чат больше не ходит
+# (OFFLINE_MODE).
+if [ ! -d "$data/cache/embedding" ]; then
+	seeded=$(docker run --rm --network none --entrypoint sh -v "$data:/seed" "$image" -c \
+		'[ -d /app/backend/data/cache ] || exit 0; mkdir -p /seed/cache && cp -an /app/backend/data/cache/. /seed/cache/ && echo copied') ||
+		die "the models the image $image keeps in /app/backend/data/cache are not copied into $data (the reason is above)"
+	if [ "$seeded" = copied ]; then
+		say "the chat's data folder $data gets the models the image keeps, the one that reads documents among them: the chat downloads nothing"
+	fi
+fi
 if [ ! -e "$chat_etc/session.key" ]; then
 	(umask 077 && python3 -c 'import secrets; print(secrets.token_urlsafe(48))' >"$chat_etc/session.key")
 fi

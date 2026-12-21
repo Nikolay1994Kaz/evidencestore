@@ -777,6 +777,9 @@ else:
     env_text = read(ETC + "/chat/open-webui.env")
     check("WEBUI_ADMIN_PASSWORD" not in env_text and password not in env_text and mode(ETC + "/chat/open-webui.env") == "root:root 0600" and
           mode(ETC + "/chat") == "root:root 0700", "the password does not stay in the chat's settings, and they are root's alone")
+    check("\nOFFLINE_MODE=True\n" in env_text and "\nRAG_FULL_TEXT_THRESHOLD=8000\nRAG_TOP_K=5\nENABLE_RETRIEVAL_QUERY_GENERATION=False\n" in env_text and "RAG_EMBEDDING_ENGINE" not in env_text and
+          read(VAR + "/chat/cache/embedding/model.txt").strip() == "stub",
+          "the chat goes nowhere for its models: the image's model that reads documents is in its data folder (P-913); a question with a document fits a small window (P-920) and costs one request (P-923)")
     g = json.loads(read(GATE))
     check(g["routes"][:-1] == json.loads(gate_text)["routes"] and g["routes"][-1] == {"path": "/local", "api": "openai", "upstream": "http://127.0.0.1:18080/v1", "local": True} and
           g["policy"] == RULES and g["chat_language"] == "ru" and g["chat_contact"] == "ИТ, вн. 204" and mode(GATE) == "root:esgate 0640",
@@ -948,6 +951,19 @@ else:
     env_text = read(ETC + "/chat/open-webui.env")
     check(code == 0 and "\nDEFAULT_MODELS=cloud-check\n" in env_text and '"model_ids":["office-model"]' in env_text,
           "--default-model may name the cloud's model; the models to show stay as the previous run named them")
+
+    # Модель векторов у Ollama (--embeddings): по-русски встроенная читает
+    # плохо. Адрес по HTTP — только петля; --no-embeddings возвращает
+    # встроенную.
+    code, text = run(chat, "--embeddings", "bge-m3", "--embeddings-url", "http://10.0.0.5:11434")
+    check(code != 0 and "plain HTTP only to a loopback address" in text and "RAG_EMBEDDING_ENGINE" not in read(ETC + "/chat/open-webui.env"),
+          "--embeddings-url over plain HTTP to another machine is refused")
+    code, text = run(chat, "--embeddings", "bge-m3")
+    env_text = read(ETC + "/chat/open-webui.env")
+    check(code == 0 and "\nRAG_EMBEDDING_ENGINE=ollama\nRAG_EMBEDDING_MODEL=bge-m3\nRAG_OLLAMA_BASE_URL=http://127.0.0.1:11434\n" in env_text,
+          "--embeddings names an embedding model of Ollama for documents, at Ollama of this machine by default")
+    code, text = run(chat, "--no-embeddings")
+    check(code == 0 and "RAG_EMBEDDING" not in read(ETC + "/chat/open-webui.env"), "--no-embeddings returns the image's own model")
 
     # Инструменты самого чата (P-907) и регистрация — по просьбе. Почту того,
     # кто зарегистрировался, чат не проверяет, и чужого домена тоже: итог
