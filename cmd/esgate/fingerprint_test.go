@@ -73,10 +73,27 @@ func TestFingerprint(t *testing.T) {
 	}
 
 	// Без колонки: значения — все ячейки; «12» и короткое — не берутся, и
-	// команда это говорит.
+	// команда это говорит. Строка заголовков — не значения (P-930): иначе
+	// «Наименование» с заглавной находилось бы в каждой таблице.
 	out.Reset()
-	if code := fingerprintCmd([]string{"-values", csv, "-out", fp}, &out, &errb); code != 0 || !strings.Contains(out.String(), `"12": a number shorter than 6 digits`) {
+	if code := fingerprintCmd([]string{"-values", csv, "-out", fp}, &out, &errb); code != 0 || !strings.Contains(out.String(), `"12": a number shorter than 6 digits`) ||
+		!strings.Contains(out.String(), "the first line is headings (Наименование, БИН, Город)") {
 		t.Fatalf("exit %d\n%s", code, out.String())
+	}
+	cfg, err = loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := []byte(`{"messages":[{"role":"user","content":"Наименование товара;Город;Цена"}]}`)
+	if found, _, err := llmgate.ScanFindings(*cfg.private, table); err != nil || len(found) != 0 {
+		t.Fatalf("the headings are values: %v %v", found, err)
+	}
+	// Первая строка — данные, а не заголовки: берётся.
+	plain := filepath.Join(dir, "plain.csv")
+	os.WriteFile(plain, []byte("ТОО Компания Альфа;Караганда\nТОО Бета;Алматы\n"), 0o600)
+	out.Reset()
+	if code := fingerprintCmd([]string{"-values", plain, "-out", fp}, &out, &errb); code != 0 || strings.Contains(out.String(), "headings") || !strings.Contains(out.String(), "4 values") {
+		t.Fatalf("a CSV without headings: exit %d\n%s", code, out.String())
 	}
 	// Файла нет или он чужой — шлюз не запускается.
 	os.WriteFile(fp, []byte(`{"format": "x"}`), 0o600)

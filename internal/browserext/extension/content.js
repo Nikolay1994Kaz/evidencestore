@@ -18,6 +18,10 @@
   const TEXT_NAME = /\.(txt|csv|tsv|md|json|xml|ya?ml|sql|log|ini|conf|cfg|html?|css|js|ts|py|go|java|cs|php|rb|sh|ps1|bat)$/i;
   const TEXT_TYPE = /^(text\/|application\/(json|xml|csv|sql|x-yaml|yaml|javascript|x-sh))/;
   const OFFICE_NAME = /\.(docx|xlsx|pptx)$/i;
+  // The parts of a .docx, .xlsx or .pptx that hold its text: the body, headers,
+  // footers, notes and comments; the words of a workbook and its sheets, where
+  // a number typed as a number (an IIN, a phone) is kept; slides and their notes.
+  const OFFICE_PART = /^(word\/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml|xl\/sharedStrings\.xml|xl\/worksheets\/sheet\d+\.xml|ppt\/(slides\/slide|notesSlides\/notesSlide)\d+\.xml)$/;
   const SEND = /send|submit|отправ|жібер/i;
   const BOX = "textarea, [contenteditable='true'], [contenteditable=''], [role='textbox']";
 
@@ -124,28 +128,77 @@
     n.sha256 = hex(await crypto.subtle.digest("SHA-256", buf));
     let text = "";
     if (OFFICE_NAME.test(n.name)) text = await officeText(new Uint8Array(buf));
-    else if (TEXT_TYPE.test(n.type) || TEXT_NAME.test(n.name)) text = new TextDecoder().decode(buf.slice(0, 4 * MAX_FILE_TEXT));
+    else if (TEXT_TYPE.test(n.type) || TEXT_NAME.test(n.name)) text = decodeText(new Uint8Array(buf, 0, Math.min(buf.byteLength, 4 * MAX_FILE_TEXT)));
     if (text) n.text = text.slice(0, MAX_FILE_TEXT);
     return n;
   }
 
+  // decodeText — the text of a plain text file as Windows programs save it:
+  // UTF-8, UTF-16 with a BOM or without (Excel's «Unicode text»), and what is
+  // not UTF-8 as Windows-1251 (1C, older Excel, Notepad). Read as UTF-8 alone,
+  // a Windows-1251 CSV was all question marks and UTF-16 had a zero after every
+  // letter: nothing in them was found, and the file was marked as read.
+  function decodeText(b) {
+    if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return new TextDecoder("utf-8").decode(b.subarray(3));
+    if (b[0] === 0xff && b[1] === 0xfe) return new TextDecoder("utf-16le").decode(b.subarray(2));
+    if (b[0] === 0xfe && b[1] === 0xff) return new TextDecoder("utf-16be").decode(b.subarray(2));
+    let even = 0, odd = 0;
+    const head = Math.min(b.length, 4096);
+    for (let i = 0; i < head; i++) if (b[i] === 0) i % 2 ? odd++ : even++;
+    if (odd > head / 8 && even * 8 < odd) return new TextDecoder("utf-16le").decode(b);
+    if (even > head / 8 && odd * 8 < even) return new TextDecoder("utf-16be").decode(b);
+    try {
+      // stream: a letter cut in two at the end of what is read is no error
+      return new TextDecoder("utf-8", { fatal: true }).decode(b, { stream: true });
+    } catch (e) {
+      return new TextDecoder("windows-1251").decode(b);
+    }
+  }
+
   const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
 
-  // officeText — the text of a .docx (word/document.xml), .xlsx
-  // (xl/sharedStrings.xml) or .pptx (ppt/slides/*.xml).
+  // officeText — the text of a .docx, .xlsx or .pptx (OFFICE_PART).
   async function officeText(zip) {
-    const parts = await unzip(zip, (name) => name === "word/document.xml" || name === "xl/sharedStrings.xml" || /^ppt\/slides\/slide\d+\.xml$/.test(name));
     let out = "";
-    for (const xml of parts) {
-      out += xml.replace(/<\/(w:p|a:p|si)>/g, "\n").replace(/<w:tab\/>/g, "\t").replace(/<[^>]+>/g, "")
-        .replace(/&(lt|gt|amp|quot|apos|#\d+|#x[0-9a-f]+);/gi, (m, e) => ({ lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" })[e] ||
-          String.fromCodePoint(e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)));
+    for (const { name, xml } of await unzip(zip, (name) => OFFICE_PART.test(name))) {
+      out += (name.startsWith("xl/worksheets/") ? sheetValues(xml) : xmlText(xml)) + "\n";
       if (out.length > MAX_FILE_TEXT) break;
     }
     return out;
   }
 
-  // unzip — texts of the parts of a ZIP archive whose names want() takes.
+  // xmlText — the text of an XML part: a paragraph a line.
+  function xmlText(xml) {
+    return xml.replace(/<\/(w:p|a:p|si)>/g, "\n").replace(/<w:tab\/>/g, "\t").replace(/<[^>]+>/g, "")
+      .replace(/&(lt|gt|amp|quot|apos|#\d+|#x[0-9a-f]+);/gi, (m, e) => {
+        const named = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" }[e.toLowerCase()];
+        if (named) return named;
+        const c = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+        return c <= 0x10ffff ? String.fromCodePoint(c) : "";
+      });
+  }
+
+  // sheetValues — the values of a sheet that are not in xl/sharedStrings.xml:
+  // numbers, results of formulas, inline texts; a row a line, a tab between
+  // cells. A shared string's cell (t="s") holds only its number in the list.
+  function sheetValues(xml) {
+    let out = "";
+    for (const row of xml.split("</row>")) {
+      const cells = [];
+      for (const m of row.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+        const t = (/\bt="(\w+)"/.exec(m[1]) || [])[1] || "n";
+        if (t === "s" || t === "b" || t === "e" || !m[2]) continue;
+        const v = t === "inlineStr" ? m[2] : (/<v>([^<]*)<\/v>/.exec(m[2]) || [])[1];
+        if (v) cells.push(xmlText(v).trim());
+      }
+      if (cells.length) out += cells.join("\t") + "\n";
+      if (out.length > MAX_FILE_TEXT) break;
+    }
+    return out;
+  }
+
+  // unzip — names and texts of the parts of a ZIP archive whose names want()
+  // takes.
   async function unzip(zip, want) {
     const v = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
     let end = -1;
@@ -168,8 +221,8 @@
       if (!want(name) || full > MAX_PART || local + 30 > zip.length || v.getUint32(local, true) !== 0x04034b50) continue;
       const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
       const data = zip.subarray(start, start + size);
-      if (method === 0) out.push(new TextDecoder().decode(data));
-      else if (method === 8) out.push(await inflate(data));
+      if (method === 0) out.push({ name, xml: new TextDecoder().decode(data) });
+      else if (method === 8) out.push({ name, xml: await inflate(data) });
     }
     return out;
   }

@@ -2,6 +2,7 @@ package llmgate
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -102,7 +103,7 @@ func TestBrowser(t *testing.T) {
 // Списки и шаблоны компании (п. 122) — и в том, что отправлено из
 // браузера: клиент из списка в тексте, шаблон ТКП — в тексте файла .docx.
 func TestBrowserFingerprints(t *testing.T) {
-	tkp := "Коммерческое предложение. Настоящим предлагаем поставку оборудования на следующих условиях: цена включает доставку до склада покупателя, монтаж и пусконаладочные работы; срок поставки тридцать календарных дней с момента оплаты; гарантия составляет двадцать четыре месяца."
+	tkp := "Коммерческое предложение. Настоящим предлагаем поставку оборудования на следующих условиях: цена включает доставку до склада покупателя, монтаж и пусконаладочные работы; срок поставки тридцать календарных дней с момента оплаты; гарантия на оборудование составляет двадцать четыре месяца; оплата производится в тенге по курсу Национального банка на день платежа; предложение действительно в течение четырнадцати дней."
 	set := prints(t, []string{"ТОО «Ромашка»"}, tkp)
 	list, aigerim, _ := usersFile(t)
 	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {}, func(c *Config) {
@@ -132,5 +133,37 @@ func TestBrowserFingerprints(t *testing.T) {
 	}
 	if q.Prompt != "Сделай ТКП для [listed] на 12 млн по шаблону" || found[FindListed] != 1 || found[FindTemplate] != 1 {
 		t.Fatalf("%q %v", q.Prompt, q.Seen.Found)
+	}
+}
+
+// Событие из тысяч пустых объектов — отказ по числу лексем до разбора (P-926);
+// найденное в пути страницы скрыто, как в имени файла.
+func TestBrowserTokensAndPage(t *testing.T) {
+	tb := newTelBench(t)
+	srv := httptest.NewServer(http.HandlerFunc(tb.g.Browser))
+	t.Cleanup(srv.Close)
+	post := func(body string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+BrowserSent, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-es-token", tb.aigerim)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(raw)
+	}
+	empties := `{"site":"chatgpt.com","text":"x","files":[` + strings.TrimSuffix(strings.Repeat("{},", 200000), ",") + `]}`
+	if code, raw := post(empties); code != http.StatusBadRequest || !strings.Contains(raw, "JSON tokens") {
+		t.Fatalf("an event of empty objects: %d %s", code, raw)
+	}
+	if code, raw := post(`{"site":"chatgpt.com","page":"/c/ИИН 900101300017/x","text":"вопрос"}`); code != http.StatusNoContent {
+		t.Fatalf("%d %s", code, raw)
+	}
+	recs := tb.chain()
+	if len(recs) != 2 || recs[0].Request.Path != "/c/ИИН [iin]/x" {
+		t.Fatalf("%d receipts, the page %q", len(recs), recs[0].Request.Path)
 	}
 }

@@ -10,7 +10,6 @@ package llmgate
 // только записать и отметить найденное.
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -36,6 +35,9 @@ const (
 	maxBrowserBody = 8 << 20
 	// maxBrowserFiles — файлов в событии не больше.
 	maxBrowserFiles = 20
+	// maxBrowserTokens — лексем JSON в событии не больше: у настоящего —
+	// десяток полей и до 20 файлов по семь, меньше четырёхсот.
+	maxBrowserTokens = 1024
 	// maxFileText — начало текстового файла, которое шлюз проверяет.
 	maxFileText = 256 << 10
 )
@@ -112,6 +114,13 @@ func (g *Gateway) Browser(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusUnsupportedMediaType, "invalid_request_error", "the event is JSON")
 		return
 	}
+	// Место — до тела: событие до 8 МиБ и его проверка держат память и
+	// процессор (readSlots).
+	if !g.reads.take(who.name) {
+		g.refuseReading(w, "the extension sends this event again in a minute")
+		return
+	}
+	defer g.reads.release(who.name)
 	ev, err := g.browserEvent(w, r)
 	if err != nil {
 		g.log.Warn("an event of the browser extension was not taken", "user", who.name, "remote", r.RemoteAddr, "why", err.Error())
@@ -133,6 +142,12 @@ func (g *Gateway) browserEvent(w http.ResponseWriter, r *http.Request) (*browser
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBrowserBody))
 	if err != nil {
+		return nil, fmt.Errorf("the event: %w", err)
+	}
+	// Лексемы — до разбора: восемь мебибайт пустых объектов ("files":
+	// [{},{},…]) разбор держал бы в памяти в сотни мегабайт, и предел
+	// maxBrowserFiles отказывал бы только после него (P-926).
+	if err := jsonTokensWithin(raw, maxBrowserTokens); err != nil {
 		return nil, fmt.Errorf("the event: %w", err)
 	}
 	var ev browserEvent
@@ -227,15 +242,17 @@ func (g *Gateway) browserSent(who person, ev *browserEvent, now time.Time) error
 		name, _ := g.args.redactClip(f.Name, false, 255, nil)
 		files = append(files, FileNote{Name: name, Type: f.Type, Size: f.Size, SHA256: f.SHA256, Read: f.Text != ""})
 	}
-	text, cut := g.args.redactClip(ev.Text, false, g.cfg.MaxText, nil)
-	sum := sha256.Sum256([]byte(ev.Text))
+	text, cut, sum := g.args.redactSum(ev.Text, g.cfg.MaxText)
 	req := newRequestID()
 	seen := &SeenNote{By: SeenByBrowser, Client: ev.Site, Version: ev.Version, At: ev.At, Found: findCounts(found)}
+	// Путь страницы — тоже текст сайта: найденное в нём скрыто, как в имени
+	// файла.
+	page, _ := g.args.redactClip(ev.Page, false, 512, nil)
 	rb := requestBody{
 		Req: req, TokenID: who.tokenID, Via: who.via, Email: who.email,
-		Route: BrowserRoute, Path: ev.Page,
+		Route: BrowserRoute, Path: page,
 		Prompt: text, PromptCut: cut, Files: files,
-		Bytes: int64(len(ev.Text)), SHA256: hex.EncodeToString(sum[:]),
+		Bytes: int64(len(ev.Text)), SHA256: sum,
 		Seen: seen,
 	}
 	if written, err := g.receipt(who.name, StepRequest, now, rb); err != nil || !written {

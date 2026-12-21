@@ -41,7 +41,8 @@ bin/esgate browser -key browser.pem -new -gateway "$GATE" -unpacked ext | tee br
 ID=$(sed -n 's/^extension ID: //p' browser.txt)
 cat >gate.json <<J
 {"listen": "127.0.0.1:$GW", "tls_cert": "tls/gate.crt", "tls_key": "tls/gate.key", "users_file": "users.json",
- "receipts": "receipts/gate.jsonl", "key": "gate.sign", "browser_key": "browser.pem", "collector_spools": ["spool"]}
+ "receipts": "receipts/gate.jsonl", "key": "gate.sign", "browser_key": "browser.pem", "collector_spools": ["spool"],
+ "private": {"terms": ["Василёк"]}}
 J
 bin/esgate -config gate.json >gate.log 2>&1 &
 PIDS+=($!)
@@ -78,6 +79,18 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("word/document.xml", x)
 P
 head -c 3000 /dev/urandom >files/scan.pdf
+# Как их сохраняют 1С, Excel и Блокнот: Windows-1251, UTF-16 с BOM, книга
+# Excel с ИИН, набранным числом (он лежит в листе, а не в общих строках).
+printf 'ТОО Василёк;Караганда\n' | iconv -f UTF-8 -t WINDOWS-1251 >files/clients-1251.csv
+{ printf '\xff\xfe'; printf 'Сидоров;ИИН 900101300017\n' | iconv -f UTF-8 -t UTF-16LE; } >files/ids-utf16.txt
+python3 - files/ids.xlsx <<'P'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types/>')
+    z.writestr("xl/sharedStrings.xml", '<?xml version="1.0" encoding="UTF-8"?><sst><si><t>Сидоров</t></si></sst>')
+    z.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0" encoding="UTF-8"?><worksheet><sheetData>'
+               '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>900101300017</v></c></row></sheetData></worksheet>')
+P
 
 ARGS=(--headless=new --no-first-run --no-default-browser-check --disable-gpu --remote-debugging-port=0
 	--user-data-dir="$UDD" --ignore-certificate-errors --enable-unsafe-extension-debugging
@@ -96,7 +109,8 @@ echo "== $CHROME ($MODE)"
 PIDS+=($!)
 for _ in $(seq 100); do [ -s "$UDD/DevToolsActivePort" ] && break; sleep 0.2; done
 WS="ws://127.0.0.1:$(sed -n 1p "$UDD/DevToolsActivePort")$(sed -n 2p "$UDD/DevToolsActivePort")"
-node "$ROOT/scripts/browser-check.mjs" "$WS" "$ID" "$T/files/clients.txt" "$T/files/template.docx" "$T/files/scan.pdf" ||
+node "$ROOT/scripts/browser-check.mjs" "$WS" "$ID" "$T/files/clients.txt" "$T/files/template.docx" "$T/files/scan.pdf" \
+	"$T/files/clients-1251.csv" "$T/files/ids-utf16.txt" "$T/files/ids.xlsx" ||
 	{ echo "--- gate.log"; tail -20 gate.log; echo "--- chrome.log"; tail -20 chrome.log; exit 1; }
 sleep 1
 
@@ -122,11 +136,12 @@ if len(asks) == 4:
     want(gpt["seen"]["client"] == "chatgpt.com" and gpt["path"] == "/c/6761-abc", "chatgpt.com, the conversation's path without the query")
     want(gpt["prompt"] == "Проверь договор клиента, ИИН [iin]", "the IIN found and hidden in the text")
     names = [f["name"] for f in files.get("files", [])]
-    want(names == ["clients.txt", "template.docx", "scan.pdf"], "three files: two from the page's input, one from an input kept out of the page")
+    want(names == ["clients.txt", "template.docx", "scan.pdf", "clients-1251.csv", "ids-utf16.txt", "ids.xlsx"], "six files: two from the page's input, four from an input kept out of the page")
     reads = {f["name"]: f.get("read", False) for f in files.get("files", [])}
-    want(reads.get("clients.txt") and reads.get("template.docx") and not reads.get("scan.pdf"), "the text of .txt and .docx checked, the PDF by name, size and hash")
+    want(all(reads.get(n) for n in names if n != "scan.pdf") and not reads.get("scan.pdf"), "the text of .txt, .csv, .docx and .xlsx checked, the PDF by name, size and hash")
     found = {f["kind"]: f["n"] for f in files["seen"].get("found", [])}
-    want(found.get("iin", 0) >= 2 and found.get("phone", 0) >= 1, "the IINs in both files and the phone found")
+    want(found.get("iin", 0) >= 4 and found.get("phone", 0) >= 1, "the IINs in the files (UTF-8, .docx, UTF-16, a number in .xlsx) and the phone found")
+    want(found.get("term", 0) >= 1, "the company's word in a Windows-1251 CSV found")
     want(all(len(f.get("sha256", "")) == 64 for f in files["files"]), "the hash of each file")
     want(claude["seen"]["client"] == "claude.ai" and claude["prompt"] == "Позвони клиенту: [phone]", "claude.ai, the phone hidden")
     want(late["prompt"] == "Сообщение, пока шлюз молчал" and late["seen"]["client"] == "claude.ai", "what was sent while the gateway was silent came when it answered")

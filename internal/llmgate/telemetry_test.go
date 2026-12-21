@@ -186,7 +186,8 @@ func promptBatch(session, promptID, prompt string, seq int) []byte {
 }
 
 // Следующий вопрос того же сеанса закрывает прежний сразу; молчание сеанса —
-// через telemetryIdle; остановка — все, что открыты.
+// через telemetryIdlePrompt (у Claude Code есть номер вопроса); остановка —
+// все, что открыты.
 func TestTelemetryTurnsClose(t *testing.T) {
 	tb := newTelBench(t)
 	tb.logs(promptBatch("s1", "p1", "первый", 1))
@@ -201,7 +202,7 @@ func TestTelemetryTurnsClose(t *testing.T) {
 	// Повтор той же пачки (экспортёр не дождался ответа) — не новый вопрос и
 	// не новый счёт.
 	tb.logs(promptBatch("s1", "p2", "второй", 3))
-	now := tb.advance(telemetryIdle - time.Second)
+	now := tb.advance(telemetryIdlePrompt - time.Second)
 	tb.g.closeIdle(now)
 	if n := tb.lines(); n != 4 {
 		t.Fatalf("%d receipts before the idle time, want 4", n)
