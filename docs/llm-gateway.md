@@ -445,6 +445,61 @@ What a receipt holds. A question is a pair of receipts, as a request through the
 - **The gateway takes the log** at `POST /otel/v1/logs`, OTLP/HTTP in JSON (gzip too), with the person's token in `x-es-token`: a sender without a valid token is refused with `403`, protobuf with `415` and the setting to change. Metrics and traces sent to `/otel/v1/metrics` and `/otel/v1/traces` are taken and dropped. A route may not be named `/otel`.
 - **Tell the employees.** The log carries what they typed, the answers and what their agent read from files, as a request through the gateway does ([What the chat's people are told](#what-the-chats-people-are-told)).
 
+## Many machines: a group policy
+
+In a Windows domain the domain sets the employees' machines up: the certificate needs nothing on them, or a policy gives them the CA, and each person's settings are written by a logon script that runs as the person, with no administrator rights and no window.
+
+### A certificate the machines trust already
+
+The machines have to trust the gateway's certificate. Nothing goes onto them for it when the certificate comes from a CA they trust already:
+
+- **The company's own CA** (Active Directory Certificate Services): the domain's machines trust it. Request from it a certificate for the gateway's DNS name (the Web Server template, with the name as a subject alternative name), export it with its key as `gate.pfx`, and give the installer PEM files:
+
+  ```sh
+  openssl pkcs12 -in gate.pfx -nodes -nocerts -out gate.key
+  openssl pkcs12 -in gate.pfx -nokeys -out gate.crt
+  sudo ./install-server.sh --tls-cert gate.crt --tls-key gate.key --manager director
+  ```
+
+  On Windows, `install-server.ps1 -TlsCert gate.crt -TlsKey gate.key`. Where the company's CA has more than one level, `gate.crt` holds the gateway's certificate first and then the CAs between it and the root.
+- **Let's Encrypt**, for a name in a domain the company owns: every machine trusts it ([A certificate from Let's Encrypt](#a-certificate-from-lets-encrypt)).
+- **The gateway's own CA** (`esgate cert`, or `install-server.sh --name`): a policy puts `office-ca.crt` among the trusted roots of the domain's machines, under Computer Configuration > Policies > Windows Settings > Security Settings > Public Key Policies > Trusted Root Certification Authorities > Import. That CA can vouch only for the names of the gateway (a critical name constraint), so a machine that trusts it trusts no other site through it. Name the gateway by a DNS name of the company's domain: for a server known only by its IP address the CA vouches for no name at all, and Claude Code refuses a CA constrained by IP addresses.
+
+With the first two, issue the employees' files without `-ca`.
+
+### The settings: a logon script
+
+Each person gets their own file, named as they sign in to Windows (the `sAMAccountName`, `ivanov` of `CORP\ivanov`): the logon script takes `%USERNAME%.essetup`. On the office server, the users file's names are those sign-in names:
+
+```
+esgate users issue -file users.json -csv people.csv -setup-dir people -gateway https://gate.office.example:8443 -observe
+```
+
+Put the files of `people` into a folder on a file server, with `essetup.exe` and `essetup-logon.cmd` (both come with a release, and in the office server's archive), and run there, in PowerShell as administrator:
+
+```powershell
+.\gpo-share.ps1 -Folder C:\Shares\essetup -Domain CORP -Share 'essetup$'
+```
+
+It gives each `NAME.essetup` to the account `CORP\NAME` alone (and to the administrators and SYSTEM), lets everyone who signs in read the two programs and open the folder, and shares it with access-based enumeration, so a person sees only the files they may read. A file whose name is no account of the domain stays the administrators' alone, and the script names it. Run it again after new files are added.
+
+Then, in a group policy linked to the employees' organizational unit: User Configuration > Policies > Windows Settings > Scripts (Logon/Logoff) > Logon > Add: `\\fileserver\essetup$\essetup-logon.cmd`, without parameters. At each sign-in it runs, as the person:
+
+```
+essetup.exe -user -file \\fileserver\essetup$\%USERNAME%.essetup -no-pause
+```
+
+and leaves what it said in `%LOCALAPPDATA%\evidencestore\essetup.log`. A person without a file is passed over.
+
+`essetup -user` writes only into the person's own profile, which needs no administrator rights:
+
+- Claude Code: the keys of [Claude Code](#claude-code) or of [Observation only](#observation-only) go into the `env` of `%USERPROFILE%\.claude\settings.json`, next to the person's own keys, which stay; the previous file stays as `settings.json.bak`. A file that is not a JSON object is refused before anything changes.
+- Codex: `config.toml` as with the administrator's setup, with the token in the file itself.
+- It adds no CA, writes no managed settings and no machine variable, and does not give Claude Code the MCP servers, which it takes from managed settings only. A CA in the person's file is passed over with a word.
+- Run again it changes nothing that is as it should be, so a logon script can run it at every sign-in. `essetup -user -remove` takes out of the profile what it put there and leaves the rest.
+
+The person can change these settings. That suits observation, which holds up nothing anyway; for settings a person cannot change, the machine is set up by `essetup` as an administrator. Windows runs logon scripts five minutes after the sign-in by default (Computer Configuration > Administrative Templates > System > Group Policy > Configure Logon Script Delay), so a Claude Code or Codex started earlier at the first sign-in works without them until it is started again.
+
 ## Open WebUI
 
 [Open WebUI](https://github.com/open-webui/open-webui) is a chat in the browser that runs on a server of the office: employees sign in to it, and it sends their requests to a model with a token of its own. On the users list it is a service that vouches for people: with each request it names, in a header, the employee it sends for, and the receipt is under that employee's name — the same login as for their personal token — with `"via": "webui"`. Nothing is installed on the employees' machines.

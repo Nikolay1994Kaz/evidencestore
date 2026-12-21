@@ -45,6 +45,8 @@ done
 # бинарниками под Windows: их суммы — в SHA256SUMS, происхождение — в
 # attestation, как у бинарников.
 cp deploy/windows/install-server.ps1 deploy/windows/install-mcp.ps1 deploy/windows/setup-client.ps1 "$out/"
+# Групповая политика: общая папка с файлами сотрудников и сценарий входа.
+cp deploy/windows/gpo-share.ps1 deploy/windows/essetup-logon.cmd "$out/"
 # То же для Linux: установщики офисного сервера, сервера MCP и чата.
 cp deploy/linux/install-server.sh deploy/linux/install-mcp.sh deploy/linux/install-chat.sh "$out/"
 
@@ -58,6 +60,7 @@ for arch in amd64 arm64; do
 		cp "$out/$cmd-linux-$arch" "$stage/evidencestore-office/$cmd"
 	done
 	cp "$out/essetup-windows-amd64.exe" "$stage/evidencestore-office/essetup.exe"
+	cp "$out/gpo-share.ps1" "$out/essetup-logon.cmd" "$stage/evidencestore-office/"
 	cp "$out/install-server.sh" "$out/install-mcp.sh" "$out/install-chat.sh" "$stage/evidencestore-office/"
 	tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner --mode=0755 -C "$stage" -cf - evidencestore-office |
 		gzip -n >"$out/evidencestore-office-linux-$arch.tar.gz"
@@ -68,7 +71,7 @@ done
 # обязан быть ровно коммитом тега. На GitHub Actions это отказ, локально —
 # предупреждение.
 for f in "$out"/*; do
-	case $f in *.ps1 | *.sh | *.tar.gz) continue ;; esac
+	case $f in *.ps1 | *.cmd | *.sh | *.tar.gz) continue ;; esac
 	if go version -m "$f" | grep -q 'vcs.modified=true'; then
 		echo "release.sh: $f собран из изменённого дерева (+dirty)" >&2
 		[ -z "${GITHUB_ACTIONS:-}" ] || exit 1

@@ -29,7 +29,7 @@ import (
 )
 
 // beforeOpen (только тесты) зовётся между проверкой и открытием: в readOwn —
-// с именем файла, в codexDir — с ".codex". Так тест подменяет файл или папку
+// с именем файла, в profileDir — с именем папки (".codex"). Так тест подменяет файл или папку
 // в этот миг.
 var beforeOpen func(name string)
 
@@ -101,21 +101,22 @@ const (
 	codexRemove
 )
 
-// codexDir открывает ~/.codex профиля home. Годится папка владельца профиля
+// profileDir открывает папку name профиля home (~/.codex, ~/.claude; folder —
+// её полный путь, для слов ошибки). Годится папка владельца профиля
 // — и по ссылке внутри профиля (dotfiles: .codex -> dotfiles/codex) — или
 // пустая папка администратора на диске профиля: её программа завела сейчас
 // или прошлым запуском, и она отдаётся владельцу. Иное — отказ: папку root с
 // чужими файлами или точку монтирования внутри профиля программа владельцу не
 // отдаёт. Папки нет и она не заводится (проверка, удаление) — (nil, nil).
-func codexDir(home *os.Root, folder string, m machine, own owner, mode codexMode) (*os.Root, error) {
+func profileDir(home *os.Root, name, folder string, m machine, own owner, mode codexMode) (*os.Root, error) {
 	if mode == codexSetup {
-		if err := home.Mkdir(".codex", 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err := home.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, err
 		}
 	}
 	// Ссылка проходится, только пока ведёт внутри профиля (os.Root); канал на
 	// месте папки — сразу отказ, а не ожидание (openDir).
-	f, err := home.OpenFile(".codex", os.O_RDONLY|openDir, 0)
+	f, err := home.OpenFile(name, os.O_RDONLY|openDir, 0)
 	if errors.Is(err, fs.ErrNotExist) && mode != codexSetup {
 		return nil, nil
 	}
@@ -148,9 +149,9 @@ func codexDir(home *os.Root, folder string, m machine, own owner, mode codexMode
 	// Дальше всё — через папку, открытую заново: та ли это папка, что
 	// проверена, а не подставленная в этот миг другая.
 	if beforeOpen != nil {
-		beforeOpen(".codex")
+		beforeOpen(name)
 	}
-	dir, err := home.OpenRoot(".codex")
+	dir, err := home.OpenRoot(name)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +226,7 @@ func editCodex(o *options, m machine, own owner, mode codexMode, edit func(old s
 	}
 	defer home.Close()
 	path := codexFile(o)
-	dir, err := codexDir(home, filepath.Dir(path), m, own, mode)
+	dir, err := profileDir(home, ".codex", filepath.Dir(path), m, own, mode)
 	if err != nil || dir == nil {
 		return false, err
 	}
