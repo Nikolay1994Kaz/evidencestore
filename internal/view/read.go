@@ -201,6 +201,16 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 		}
 		e.Found, e.Sticky = p.Found, p.Sticky
 	}
+	// Запрос шёл мимо шлюза (п. 119): ушёл в облако сам, шлюз знает о нём по
+	// телеметрии клиента.
+	e.Seen = ""
+	if s := b.Seen; s != nil {
+		e.Seen = strings.TrimSpace(s.Client + " " + s.Version)
+		if e.Seen == "" {
+			e.Seen = "telemetry"
+		}
+		e.Found = append([]Find(nil), s.Found...)
+	}
 }
 
 // setResponse — поля ответа из его квитанции, текст целиком.
@@ -212,6 +222,10 @@ func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {
 	e.TokensIn, e.TokensOut = 0, 0
 	if b.Usage != nil {
 		e.TokensIn, e.TokensOut = b.Usage.In, b.Usage.Out
+	}
+	e.SeenFound, e.Calls = nil, 0
+	if s := b.Seen; s != nil {
+		e.SeenFound, e.Calls = append([]Find(nil), s.Found...), s.Calls
 	}
 }
 

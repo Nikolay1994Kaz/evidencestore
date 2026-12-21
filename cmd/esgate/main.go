@@ -772,6 +772,9 @@ func tidyLoop(ctx context.Context, g *llmgate.Gateway) {
 func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Gateway, log *slog.Logger) error {
 	mux := http.NewServeMux()
 	mux.Handle("/", g)
+	// Журнал клиентов в режиме наблюдения (OTLP/HTTP, п. 119): запросы идут
+	// мимо шлюза, а их события — сюда.
+	mux.HandleFunc(llmgate.TelemetryPrefix, g.Telemetry)
 	// Проба живости для мониторинга: ничего не говорит и ничего не пишет.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
 	tc := &tls.Config{MinVersion: tls.VersionTLS12}

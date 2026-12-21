@@ -97,7 +97,7 @@ type env struct {
 
 type options struct {
 	file, gateway, token, caCert, mcp, codexRoute, userHome string
-	noClaude, noCodex, remove, noPause                      bool
+	noClaude, noCodex, remove, noPause, observe             bool
 }
 
 func main() {
@@ -146,6 +146,7 @@ func run(args []string, e env) int {
 	fs.StringVar(&o.userHome, "user-home", e.home, "the profile (home folder) of the person whose Codex gets the provider")
 	fs.BoolVar(&o.noClaude, "no-claude-code", false, "leave Claude Code alone")
 	fs.BoolVar(&o.noCodex, "no-codex", false, "leave Codex alone")
+	fs.BoolVar(&o.observe, "observe", false, "observation only: Claude Code and Codex go to their models themselves and send their log to the gateway; when the gateway is down they keep working, without the log (the employee's file can say so itself)")
 	fs.BoolVar(&o.remove, "remove", false, "take all of it away")
 	fs.BoolVar(&o.noPause, "no-pause", false, "do not wait for Enter at the end")
 	showVersion := fs.Bool("version", false, "print the version and exit")
@@ -219,13 +220,22 @@ func run(args []string, e env) int {
 	if s.Name != "" {
 		who = s.Name
 	}
-	fmt.Fprintf(e.stdout, "\nDone: Claude Code and Codex on this machine send their requests through the gateway as %s.\n", who)
+	if s.Observe() {
+		fmt.Fprintf(e.stdout, "\nDone: Claude Code and Codex on this machine go to their models themselves and send their log to the gateway as %s.\n", who)
+		fmt.Fprintln(e.stdout, "When the gateway does not answer, they keep working, and what they do then is not in the journal.")
+	} else {
+		fmt.Fprintf(e.stdout, "\nDone: Claude Code and Codex on this machine send their requests through the gateway as %s.\n", who)
+	}
 	fmt.Fprintln(e.stdout, "Close their windows that are open now and start them again: a program started before does not see the new settings.")
 	if o.file != "" {
 		fmt.Fprintf(e.stdout, "Delete %s: it holds the token.\n", o.file)
 	}
 	if warned {
-		fmt.Fprintln(e.stdout, "A service did not answer (see the warning above): the settings are written, and requests will not go through until it does.")
+		if s.Observe() {
+			fmt.Fprintln(e.stdout, "A service did not answer (see the warning above): the settings are written, and until it does, the agents work without the journal.")
+		} else {
+			fmt.Fprintln(e.stdout, "A service did not answer (see the warning above): the settings are written, and requests will not go through until it does.")
+		}
 	}
 	return end(0)
 }
@@ -249,6 +259,9 @@ func setupOf(o *options, dir string) (*clientsetup.Setup, error) {
 			if s.CA, err = clientsetup.CertPEM(raw); err != nil {
 				return nil, fmt.Errorf("-ca-cert %s: %w", o.caCert, err)
 			}
+		}
+		if o.observe {
+			s.Mode = clientsetup.ModeObserve
 		}
 		if err := s.Check(); err != nil {
 			return nil, err
@@ -275,7 +288,12 @@ func setupOf(o *options, dir string) (*clientsetup.Setup, error) {
 		return nil, err
 	}
 	o.file = abs
-	return clientsetup.Read(o.file)
+	s, err := clientsetup.Read(o.file)
+	if err == nil && o.observe {
+		// Файл, выпущенный для работы через шлюз, ставится и наблюдением.
+		s.Mode = clientsetup.ModeObserve
+	}
+	return s, err
 }
 
 func baseNames(paths []string) []string {
@@ -312,6 +330,9 @@ func elevatedArgs(o *options) []string {
 			args = append(args, "-codex-route", o.codexRoute)
 		}
 	}
+	if o.observe && !o.remove {
+		args = append(args, "-observe")
+	}
 	if o.noClaude {
 		args = append(args, "-no-claude-code")
 	}
@@ -341,8 +362,20 @@ func setup(o *options, s *clientsetup.Setup, e env, say func(string, ...any)) (w
 	// из профиля, чужая папка или файл) не оставляет машину настроенной
 	// наполовину.
 	if !o.noCodex {
-		if _, err := editCodex(o, e.m, own, codexCheck, nil); err != nil {
+		// Наблюдение пишет в config.toml свою таблицу [otel], а Codex берёт
+		// одну: чужая (телеметрия самого человека) — отказ до всякой записи.
+		var foreign error
+		look := func(old string, _ bool) (string, bool) {
+			if s.Observe() && clientsetup.CodexForeignOtel(old) {
+				foreign = fmt.Errorf("%s has an [otel] table of its own (its telemetry goes elsewhere), and observation needs its own one there: take that table away, or set the machine up with -no-codex", codexFile(o))
+			}
+			return "", false
+		}
+		if _, err := editCodex(o, e.m, own, codexCheck, look); err != nil {
 			return false, fmt.Errorf("Codex: %w", err)
+		}
+		if foreign != nil {
+			return false, fmt.Errorf("Codex: %w", foreign)
 		}
 	}
 	if s.CA != "" {
@@ -372,28 +405,44 @@ func setup(o *options, s *clientsetup.Setup, e env, say func(string, ...any)) (w
 		if err := writeClaude(path, clientsetup.ClaudeSettings(s), e.m, own); err != nil {
 			return false, fmt.Errorf("Claude Code: %w", err)
 		}
-		say("Claude Code: %s", path)
+		if s.Observe() {
+			say("Claude Code: %s (observation: it goes to its model itself and sends its log to %s)", path, s.Telemetry())
+		} else {
+			say("Claude Code: %s", path)
+		}
 		if len(servers) > 0 {
 			say("Claude Code: the MCP servers %s (Claude Code 2.1.259 or later; /mcp lists them under Managed MCPs)", strings.Join(names, ", "))
 		}
 	}
 	if !o.noCodex {
 		path := codexFile(o)
-		inline := e.m.InlineToken()
+		// В режиме наблюдения токен — в самом config.toml везде: в заголовке
+		// [otel] переменную среды не подставить.
+		inline := e.m.InlineToken() || s.Observe()
 		// Папку и файлы в профиле человека программа заводит от
 		// администратора: они отдаются владельцу профиля (files.go).
 		_, err := editCodex(o, e.m, own, codexSetup, func(old string, _ bool) (string, bool) {
 			return clientsetup.CodexConfig(old, s, inline), true
 		})
-		if err == nil && !inline {
+		switch {
+		case err != nil:
+		case !inline:
 			err = e.m.SetToken(s.Token)
+		case e.m.HasToken():
+			// Переменная прежней настройки через шлюз больше не нужна.
+			if err = e.m.SetToken(""); err == nil {
+				say("removed the environment variable %s: the token is in the file now", clientsetup.TokenEnv)
+			}
 		}
 		if err != nil {
 			return false, fmt.Errorf("Codex: %w", err)
 		}
-		if inline {
+		switch {
+		case s.Observe():
+			say("Codex: %s, with the token in it (observation: it goes to its model itself and sends its log to %s)", path, s.Telemetry())
+		case inline:
 			say("Codex: %s, with the token in it: only the owner of the profile reads the file", path)
-		} else {
+		default:
 			say("Codex: %s, and %s in the machine's environment (for programs started from now on)", path, clientsetup.TokenEnv)
 		}
 		if len(servers) > 0 {
@@ -406,6 +455,9 @@ func setup(o *options, s *clientsetup.Setup, e env, say func(string, ...any)) (w
 	if body, err := e.probe(base + "/healthz"); err != nil {
 		warned = true
 		fmt.Fprintf(e.stderr, "warning: the gateway did not answer over TLS at %s/healthz: %v. If the certificate is the reason, the employee's file needs the CA that issued it (esgate users add -setup ... -ca).\n", base, err)
+		if s.Observe() {
+			fmt.Fprintln(e.stderr, "warning: in observation the agents work without the gateway, so nothing stops them: only the journal misses what they do.")
+		}
 	} else {
 		say("the gateway answers: %s", body)
 	}
@@ -460,7 +512,7 @@ func remove(o *options, e env, say func(string, ...any)) error {
 			if e.m.InlineToken() {
 				whose = "with the gateway's token"
 			}
-			say("removed the provider %s and the MCP servers %s from %s", clientsetup.Provider, whose, codex)
+			say("removed the provider %s, the telemetry table [otel] and the MCP servers %s from %s (what is there of them)", clientsetup.Provider, whose, codex)
 		}
 	} else if _, serr := os.Stat(o.userHome); !errors.Is(serr, os.ErrNotExist) {
 		errs = append(errs, err)

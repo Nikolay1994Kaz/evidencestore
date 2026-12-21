@@ -30,7 +30,9 @@ const certUsage = `esgate cert — a certificate for the gateway and the manager
   esgate cert -name gate.office.example [-name 10.0.0.5] [-dir DIR]
 
 -name is how the office's machines call the server: its DNS name or its
-address; give every one they use. The command writes three files to DIR:
+address; give every one they use. The CA vouches for those DNS names only
+(a name constraint), so the machines that trust it trust it for no other
+site. The command writes three files to DIR:
 
   gate.crt, gate.key   the server's certificate and key:  install-server.ps1 -TlsCert gate.crt -TlsKey gate.key
   office-ca.crt        the CA that issued it, for every employee's machine:  setup-client.ps1 -CaCert office-ca.crt
@@ -85,7 +87,17 @@ func certIssue(hosts []string, dir string, stdout io.Writer) error {
 			return err
 		}
 	}
-	center, err := pki.NewCA("evidencestore office CA for " + hosts[0])
+	// Центр ручается только за имена сервера (ограничение имён): корень,
+	// который ушёл в доверенные машин офиса, не годится ни для какого другого
+	// сайта. Адреса IP не ограничиваются: Claude Code не принимает такой
+	// центр (pki.NewCAFor).
+	var dns []string
+	for _, h := range hosts {
+		if net.ParseIP(h) == nil {
+			dns = append(dns, strings.ToLower(h))
+		}
+	}
+	center, err := pki.NewCAFor("evidencestore office CA for "+hosts[0], dns)
 	if err != nil {
 		return err
 	}
@@ -112,6 +124,11 @@ The employees' machines must call the server by one of these names: a request to
 Delete gate.key from this folder once the server is installed: the installer keeps its own copy, closed to all but the services.
 The CA's key is not kept: a new certificate comes with a new CA, to be given to the machines again.
 `, strings.Join(hosts, ", "), server.Cert.NotAfter.Format("2006-01-02"), crt, key, ca)
+	if len(dns) > 0 {
+		fmt.Fprintf(stdout, "The CA vouches for %s only (a name constraint): the machines that trust it trust it for no other site.\n", strings.Join(dns, ", "))
+	} else {
+		fmt.Fprintln(stdout, "The server has no DNS name here, so the CA vouches for no site's name at all (a name constraint), only for addresses. Better: give the server a DNS name in the office's domain and make the certificate for it.")
+	}
 	return nil
 }
 

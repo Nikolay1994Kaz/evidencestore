@@ -24,6 +24,8 @@ aside li.on { background:#e8eefc; }
 aside .name { font-weight:600; }
 aside .meta { color:var(--muted); font-size:12px; }
 td .via { color:var(--muted); font-size:12px; }
+td .via.seen { color:var(--cloud-text); }
+.chip.seen { background:#fff4e5; color:#8a4b00; border:1px solid #f0c27a; }
 .list { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; }
 .routes { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-bottom:12px; }
 .rcard { display:grid; grid-template-columns:1fr auto; align-items:baseline; gap:0 8px; text-align:left; padding:10px 12px; border-radius:8px; border:2px solid transparent; cursor:pointer; font:inherit; }
