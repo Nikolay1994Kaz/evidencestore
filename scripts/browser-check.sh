@@ -83,8 +83,11 @@ ARGS=(--headless=new --no-first-run --no-default-browser-check --disable-gpu --r
 	--user-data-dir="$UDD" --ignore-certificate-errors --enable-unsafe-extension-debugging
 	"--host-resolver-rules=MAP chatgpt.com:443 127.0.0.1:$MOCK, MAP claude.ai:443 127.0.0.1:$MOCK")
 if [ "$MODE" = policy ]; then
+	# DeveloperToolsAvailability 1 — только для проверки: без неё Chrome не пускает
+	# DevTools к расширению из политики («Not allowed»), и фазу «шлюз молчал» не пройти.
+	# В офисе её не ставить: запрет по умолчанию не даёт сотруднику лезть в расширение.
 	sudo mkdir -p /etc/opt/chrome/policies/managed
-	echo "{\"ExtensionInstallForcelist\": [\"$ID;$GATE/browser/updates.xml\"]}" | sudo tee /etc/opt/chrome/policies/managed/evidencestore-check.json >/dev/null
+	echo "{\"ExtensionInstallForcelist\": [\"$ID;$GATE/browser/updates.xml\"], \"DeveloperToolsAvailability\": 1}" | sudo tee /etc/opt/chrome/policies/managed/evidencestore-check.json >/dev/null
 else
 	ARGS+=(--load-extension="$T/ext" --disable-extensions-except="$T/ext")
 fi
