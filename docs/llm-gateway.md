@@ -539,6 +539,7 @@ Limits:
 - A file attached and taken away again before sending is counted with the next message; a message the site refused to send after emptying the box is counted as sent.
 - When the gateway does not answer, what was sent waits in the browser's memory and is sent again every minute, until the browser closes.
 - A person with another browser of their own is not seen: let the policy allow only the managed ones.
+- The extension records what is sent; it does not stop a person who sets out to get around it: with the browser's developer tools on the site's page, a message can be sent past it. Where people do not need the developer tools, the policy `DeveloperToolsAvailability` set to 2 turns them off; by default (0) they are off only for the extensions a policy installed.
 
 ## Open WebUI
 
