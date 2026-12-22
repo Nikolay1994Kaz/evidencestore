@@ -223,6 +223,71 @@ func TestActionsFromTheServersReceipts(t *testing.T) {
 	}
 }
 
+// Система с HTTP API: изменение записи — «было → станет», что показала запись
+// после, и чем выяснен исход, когда ответа не было. Поля целиком — в карточке, и
+// тогда, когда в исход они не поместились.
+func TestActionsOfARecord(t *testing.T) {
+	dir := t.TempDir()
+	crm := newMCP(t, dir, "CRM", "esmcp-crm", 6)
+	change := json.RawMessage(`{"system":"amocrm","description":"ab","record":{"id":9007199254740993},"before":{"price":1000.00,"status_id":142,"note":null},"after":{"price":2500,"status_id":143,"note":"Привет"}}`)
+	write := func(id string, outcome map[string]any) {
+		t.Helper()
+		body := map[string]any{"action_id": id, "time": crm.at.Format(time.RFC3339Nano), "agent": "aigerim", "tool": "update_lead", "reason": "оплачено", "outcome": "pending", "change": change}
+		crm.write(id, stepIntent, body)
+		delete(body, "change")
+		body["change_sha256"], body["rows"] = strings.Repeat("a", 64), 1
+		for k, v := range outcome {
+			body[k] = v
+		}
+		crm.write(id, stepOutcome, body)
+	}
+	write("a-1", map[string]any{"outcome": "committed", "seen": "new"})
+	write("a-2", map[string]any{"outcome": "committed", "seen": "other", "now": map[string]any{"price": nil, "status_id": json.Number("9007199254740993")}})
+	write("a-3", map[string]any{"outcome": "committed", "seen": "new", "settled": "by reading the record back"})
+	crm.write("a-4", stepOutcome, map[string]any{"action_id": "a-4", "agent": "aigerim", "tool": "update_lead", "outcome": "refused", "cause": "read-only",
+		"change": map[string]any{"system": "amocrm", "record": map[string]any{"id": 5}, "after": map[string]any{"price": 7}}})
+
+	a := actionsOf(t, crm.source())
+	rows := a.List(ActionQuery{})
+	if len(rows) != 4 {
+		t.Fatalf("%d actions, want 4", len(rows))
+	}
+	const what = "id 9007199254740993: note — → Привет; price 1000.00 → 2500; status_id 142 → 143"
+	if e := rows[3]; e.Kind != "change" || e.What != what || e.WhatLen != len(what) || e.Seen != "new" || e.SettledBy != "" || e.Outcome != "committed" {
+		t.Errorf("a change: %+v", e)
+	}
+	if e := rows[1]; e.SettledBy != "by reading the record back" || e.Seen != "new" {
+		t.Errorf("a change settled by the record: %+v", e)
+	}
+	if got := ids(a.List(ActionQuery{Text: "привет"})); got != "a-3 a-2 a-1" {
+		t.Errorf("the search by a new value: %q", got)
+	}
+	d, ok := a.Detail("0.a-2")
+	if !ok || d.Full != what || d.Change == nil || d.Change.System != "amocrm" || d.Change.Record != "id 9007199254740993" || len(d.Change.Fields) != 3 || d.Note != "" {
+		t.Fatalf("the card: %v %+v %+v", ok, d.Action, d.Change)
+	}
+	if f := d.Change.Fields[0]; f.Name != "note" || f.Before != nil || *f.After != "Привет" {
+		t.Errorf("a field: %+v", f)
+	}
+	if now := d.Change.Now; len(now) != 2 || now[0].Name != "price" || now[0].Value != nil || now[1].Name != "status_id" || *now[1].Value != "9007199254740993" {
+		t.Errorf("what is there now: %+v", now)
+	}
+	if d, _ := a.Detail("0.a-1"); d.Change == nil || d.Change.Now != nil {
+		t.Errorf("a change that is there as asked: %+v", d.Change)
+	}
+	// Отказ по правилам: систему не спрашивали, прежнего нет.
+	if d, _ := a.Detail("0.a-4"); d.Change == nil || d.Change.Record != "id 5" || len(d.Change.Fields) != 1 || d.Change.Fields[0].Before != nil || d.Kind != "change" {
+		t.Errorf("a refused change: %+v", d)
+	}
+	// Файла нет — в карточке остаётся строка списка и сказано почему.
+	if err := os.Remove(crm.path); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := a.Detail("0.a-1"); d.Change != nil || d.Full != what || d.Kind != "change" {
+		t.Errorf("the card without the file: %+v %+v", d, d.Change)
+	}
+}
+
 // 1С: операции и запрос вместо SQL, пользователь 1С, изменения объектов;
 // изменений в строке списка — не больше maxActionChanges, в карточке — все.
 func TestActionsOf1C(t *testing.T) {

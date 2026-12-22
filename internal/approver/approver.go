@@ -186,8 +186,18 @@ type Detail struct {
 	Sum string `json:"sum"`
 	// Parts — команды SQL по порядку или операции 1С одним текстом.
 	Parts []string `json:"parts"`
+	// Change — изменение записи в системе с HTTP API (п. 130): «было → станет».
+	Change *RecordChange `json:"change,omitempty"`
 	// Undone — у отката: действие, чьи строки он вернёт.
 	Undone *Undone `json:"undone,omitempty"`
+}
+
+// RecordChange — запись и её поля: прежние значения сервер прочёл, когда
+// остановил действие; если с тех пор запись поправят, одобрение не подойдёт.
+type RecordChange struct {
+	System string                 `json:"system"`
+	Record string                 `json:"record"`
+	Fields []gateway.ChangedField `json:"fields"`
 }
 
 // Undone — откатываемое действие.
@@ -322,34 +332,41 @@ func (s *Server) find(w http.ResponseWriter, r *http.Request, p *person) (view.A
 // shown — то, что выполнится, из квитанции действия a, и отпечаток этого. Он
 // обязан быть тем же, что записал esmcp: иначе человек решал бы об одном, а
 // выполнилось бы другое.
-func (s *Server) shown(a view.Action) (parts []string, sum string, err error) {
+func (s *Server) shown(a view.Action) (parts []string, change *RecordChange, sum string, err error) {
 	body, err := s.cfg.Actions.Asked(a.Ref)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	if sum, err = approval.Sum(body); err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	if sum != a.Ask.Sum {
-		return nil, "", errors.New("the text of the action is not the one its server asks to approve")
+		return nil, nil, "", errors.New("the text of the action is not the one its server asks to approve")
 	}
 	var b struct {
 		SQL        string          `json:"sql"`
 		Statements []string        `json:"statements"`
 		Ops        json.RawMessage `json:"ops"`
+		Change     json.RawMessage `json:"change"`
 	}
 	if err := json.Unmarshal(body, &b); err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	switch {
 	case len(b.Statements) > 0:
-		return b.Statements, sum, nil
+		return b.Statements, nil, sum, nil
 	case b.SQL != "":
-		return []string{b.SQL}, sum, nil
+		return []string{b.SQL}, nil, sum, nil
 	case len(b.Ops) > 0 && string(b.Ops) != "null":
-		return []string{string(b.Ops)}, sum, nil
+		return []string{string(b.Ops)}, nil, sum, nil
+	case len(b.Change) > 0 && string(b.Change) != "null":
+		c, err := gateway.ParseChange(b.Change)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		return []string{}, &RecordChange{System: c.System, Record: c.RecordText(), Fields: c.Fields()}, sum, nil
 	}
-	return []string{}, sum, nil // откат: что он вернёт, говорит Undone
+	return []string{}, nil, sum, nil // откат: что он вернёт, говорит Undone
 }
 
 // open — запрос целиком.
@@ -359,7 +376,7 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request, p *person) {
 		return
 	}
 	d := Detail{Request: s.request(a, p, users.Departments(s.cfg.Users.People()), s.cfg.Now(), s.askedAgain(a)), Parts: []string{}}
-	parts, sum, err := s.shown(a)
+	parts, change, sum, err := s.shown(a)
 	if err != nil {
 		// Без текста решать не о чем: страница покажет почему, кнопок не будет.
 		s.cfg.Log.Warn("a request cannot be shown whole", "action", a.ID, "err", err)
@@ -367,7 +384,7 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request, p *person) {
 		s.json(w, d)
 		return
 	}
-	d.Parts, d.Sum = parts, sum
+	d.Parts, d.Change, d.Sum = parts, change, sum
 	if a.UndoesRef != "" {
 		if t, ok := s.cfg.Actions.Detail(a.UndoesRef); ok && p.sees(t.Agent) {
 			d.Undone = &Undone{ID: t.ID, Agent: t.Agent, Time: t.Time, Rows: t.Rows, What: t.Full}
@@ -406,7 +423,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, p *person) {
 		s.fail(w, http.StatusForbidden, "this is a change of your own agent: another person must decide")
 		return
 	}
-	_, sum, err := s.shown(a)
+	_, _, sum, err := s.shown(a)
 	if err != nil {
 		s.fail(w, http.StatusConflict, "the request cannot be decided on: "+err.Error())
 		return

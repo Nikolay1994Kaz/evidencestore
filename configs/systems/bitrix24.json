@@ -1,0 +1,62 @@
+{
+  "name": "bitrix24",
+  "about": "The deals of Bitrix24. A stage is a code such as NEW or C2:WON: list_stages names them.",
+  "error": "/error_description",
+  "refused": {"/error": ["QUERY_LIMIT_EXCEEDED", "OPERATION_TIME_LIMIT"]},
+  "tools": {
+    "get_deal": {
+      "kind": "read",
+      "about": "Read a deal by its number.",
+      "args": {"id": "integer"},
+      "request": {"method": "POST", "path": "crm.deal.get", "body": {"id": "{id}"}},
+      "result": "/result",
+      "show": ["ID", "TITLE", "STAGE_ID", "CATEGORY_ID", "OPPORTUNITY", "CURRENCY_ID", "ASSIGNED_BY_ID", "CONTACT_ID", "COMPANY_ID", "BEGINDATE", "CLOSEDATE", "CLOSED", "DATE_CREATE", "DATE_MODIFY"]
+    },
+    "find_deals": {
+      "kind": "read",
+      "about": "Find deals by a part of the title, by the stage or by the responsible person: give one of them or several. The newest come first, 50 at a time.",
+      "args": {
+        "title": {"type": "string", "optional": true},
+        "stage": {"type": "string", "optional": true},
+        "responsible": {"type": "integer", "optional": true},
+        "start": {"type": "integer", "optional": true, "about": "Skip this many: 50, 100 and so on."}
+      },
+      "request": {
+        "method": "POST", "path": "crm.deal.list",
+        "body": {
+          "filter": {"%TITLE": "{title}", "=STAGE_ID": "{stage}", "=ASSIGNED_BY_ID": "{responsible}"},
+          "select": ["ID", "TITLE", "STAGE_ID", "OPPORTUNITY", "CURRENCY_ID", "ASSIGNED_BY_ID"],
+          "order": {"ID": "DESC"},
+          "start": "{start}"
+        }
+      },
+      "result": "/result",
+      "show": ["ID", "TITLE", "STAGE_ID", "OPPORTUNITY", "CURRENCY_ID", "ASSIGNED_BY_ID"]
+    },
+    "list_stages": {
+      "kind": "read",
+      "about": "The stages of deals: their codes (STATUS_ID) and names.",
+      "args": {"entity": {"type": "string", "pattern": "DEAL_STAGE(_[0-9]+)?", "about": "DEAL_STAGE for the main funnel, DEAL_STAGE_2 for the funnel (CATEGORY_ID) 2."}},
+      "request": {"method": "POST", "path": "crm.status.list", "body": {"filter": {"ENTITY_ID": "{entity}"}, "order": {"SORT": "ASC"}}},
+      "result": "/result",
+      "show": ["STATUS_ID", "NAME"]
+    },
+    "update_deal": {
+      "kind": "update",
+      "about": "Change a deal: its title, stage, sum, planned closing date or responsible person.",
+      "read": "get_deal",
+      "args": {
+        "id": "integer",
+        "fields": {
+          "TITLE": "string",
+          "STAGE_ID": "string",
+          "OPPORTUNITY": {"type": "number", "about": "The sum. A deal with products counts its sum from them, and this one is then ignored."},
+          "CLOSEDATE": {"type": "date", "about": "When the deal is planned to be closed."},
+          "ASSIGNED_BY_ID": {"type": "integer", "about": "The number of the responsible user."}
+        }
+      },
+      "request": {"method": "POST", "path": "crm.deal.update", "body": {"id": "{id}", "fields": "{fields}"}},
+      "ok": {"/result": true}
+    }
+  }
+}

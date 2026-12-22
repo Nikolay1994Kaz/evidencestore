@@ -75,7 +75,8 @@ type Action struct {
 	Tool   string `json:"tool"`
 	Reason string `json:"reason,omitempty"`
 	// Kind — что в What: sql (PostgreSQL), query (запрос 1С), ops (операции
-	// 1С) или "" — в квитанции ничего из этого нет (откат).
+	// 1С), change (изменение записи в системе с HTTP API: «было → станет») или
+	// "" — в квитанции ничего из этого нет (откат).
 	Kind string `json:"kind,omitempty"`
 	// What — начало того, что агент попросил выполнить (у операций 1С — их
 	// перечень: opsSummary); WhatLen — длина целого. Целиком — в карточке.
@@ -101,7 +102,12 @@ type Action struct {
 	Tags []string `json:"tags,omitempty"`
 	// User1C — пользователь 1С вызова; Changes — что действие изменило в 1С
 	// (не больше maxActionChanges, ещё ChangesMore).
-	User1C      string         `json:"user_1c,omitempty"`
+	User1C string `json:"user_1c,omitempty"`
+	// Seen — у изменения записи: что она показала, прочтённая после него (new,
+	// old, other, unread; mcphttp.Receipt.Seen). SettledBy — исход выяснен не
+	// ответом системы, а после: чем (подробность settled квитанции исхода).
+	Seen        string         `json:"seen,omitempty"`
+	SettledBy   string         `json:"settled_by,omitempty"`
 	Changes     []ActionChange `json:"changes,omitempty"`
 	ChangesMore int            `json:"changes_more,omitempty"`
 	Client      string         `json:"client,omitempty"` // клиент MCP: имя и версия
@@ -159,6 +165,24 @@ type ActionDetail struct {
 	Action
 	Full string `json:"full"`           // весь SQL, запрос или операции
 	Note string `json:"note,omitempty"` // почему целого текста нет
+	// Change — у изменения записи: поля целиком.
+	Change *RecordChange `json:"change,omitempty"`
+}
+
+// RecordChange — изменение записи в системе с HTTP API (gateway.Change).
+type RecordChange struct {
+	System string                 `json:"system"`
+	Record string                 `json:"record"` // чем названа запись: «id 410»
+	Fields []gateway.ChangedField `json:"fields"`
+	// Now — поля, где после изменения стоит не то, что просил агент (Seen
+	// other), и что там было при проверке.
+	Now []FieldNow `json:"now,omitempty"`
+}
+
+// FieldNow — значение поля текстом; nil — пусто.
+type FieldNow struct {
+	Name  string  `json:"name"`
+	Value *string `json:"value"`
 }
 
 // Пределы полей строки списка: квитанцию пишет сервер, но текст в ней —
@@ -370,6 +394,12 @@ type actionBody struct {
 	User1C      string          `json:"user_1c"`
 	Changes     []ActionChange  `json:"changes"`
 	ChangesMore int             `json:"changes_more"`
+
+	// Изменение записи в системе с HTTP API (mcphttp.Receipt).
+	Change  json.RawMessage `json:"change"`
+	Seen    string          `json:"seen"`
+	Now     json.RawMessage `json:"now"`
+	Settled string          `json:"settled"`
 }
 
 // refusedByRules — причина отказа по правилам файла правил (п. 118):
@@ -387,8 +417,41 @@ func (b *actionBody) what() (kind, text string) {
 		return "query", b.Query
 	case len(b.Ops) > 0 && string(b.Ops) != "null":
 		return "ops", string(b.Ops)
+	case len(b.Change) > 0 && string(b.Change) != "null":
+		if c, err := gateway.ParseChange(b.Change); err == nil {
+			return "change", c.Text()
+		}
+		return "change", string(b.Change)
 	}
 	return "", ""
+}
+
+// recordChange — изменение записи с полями; nil — в теле его нет.
+func (b *actionBody) recordChange() *RecordChange {
+	if len(b.Change) == 0 {
+		return nil
+	}
+	c, err := gateway.ParseChange(b.Change)
+	if err != nil {
+		return nil
+	}
+	return &RecordChange{System: c.System, Record: c.RecordText(), Fields: c.Fields()}
+}
+
+// nowFields — поля, где после изменения стоит иное, и что там.
+func (b *actionBody) nowFields() []FieldNow {
+	if len(b.Now) == 0 {
+		return nil
+	}
+	c, err := gateway.ParseChange(json.RawMessage(`{"after":` + string(b.Now) + `}`))
+	if err != nil {
+		return nil
+	}
+	var out []FieldNow
+	for _, f := range c.Fields() {
+		out = append(out, FieldNow{Name: f.Name, Value: f.After})
+	}
+	return out
 }
 
 // opsSummary — операции 1С одной строкой для списка: «update
@@ -563,6 +626,7 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 	e.Settled, e.Outcome, e.Cause, e.Ended = true, clip(b.Outcome, 64), clip(b.Cause, 64), r.Time
 	e.Error = clip(b.Error, maxActionText)
 	e.Rows, e.RowsUnknown = b.Rows, b.RowsUnknown
+	e.Seen, e.SettledBy = clip(b.Seen, 64), clip(b.Settled, maxActionWord)
 	e.Tags, e.Changes, e.ChangesMore = clipTags(b.Tags), nil, b.ChangesMore
 	for i, ch := range b.Changes {
 		if i == maxActionChanges {
@@ -875,11 +939,12 @@ func (a *Actions) Detail(ref string) (ActionDetail, bool) {
 		if _, text := b.what(); text != "" {
 			d.Full = text
 		}
+		d.Change = b.recordChange()
 	}
 	// Что строка списка держит обрезанным — из квитанции исхода целиком:
 	// изменения 1С, ответы базы, ошибка. Только у строки из целой квитанции:
 	// у не целой в файле по этому месту может лежать что угодно.
-	if outcomePath != "" && d.Intact && (d.ChangesMore > 0 || len(d.Error) >= maxActionText || len(d.Tags) >= maxActionTags) {
+	if outcomePath != "" && d.Intact && (d.ChangesMore > 0 || len(d.Error) >= maxActionText || len(d.Tags) >= maxActionTags || d.Change != nil && d.Seen == "other") {
 		if r, err := readAt(d.outcomeAt, outcomePath); err == nil {
 			var b actionBody
 			_ = json.Unmarshal(r.Body, &b)
@@ -891,6 +956,9 @@ func (a *Actions) Detail(ref string) (ActionDetail, bool) {
 			}
 			if len(b.Tags) > 0 {
 				d.Tags = b.Tags
+			}
+			if d.Change != nil {
+				d.Change.Now = b.nowFields()
 			}
 		}
 	}

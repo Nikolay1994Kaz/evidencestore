@@ -58,7 +58,9 @@ function forms(n, one, few, many) {
 }
 const rowsText = (r) => (r.more ? "не меньше " + num(r.rows) + " " + forms(r.rows, "строки", "строк", "строк") : num(r.rows) + " " + forms(r.rows, "строку", "строки", "строк"));
 const isUndo = (r) => r.tool === "undo_apply";
-const headline = (r) => (isUndo(r) ? "Откатит " : "Изменит ") + rowsText(r);
+// isRecord — изменение одной записи в системе с HTTP API: «было → станет».
+const isRecord = (r) => r.kind === "change";
+const headline = (r) => isRecord(r) ? "Изменит одну запись" : (isUndo(r) ? "Откатит " : "Изменит ") + rowsText(r);
 const limitText = (r) => (r.over > 0 ? "без одобрения — до " + num(r.over) + " " + forms(r.over, "строки", "строк", "строк") : "каждое изменение — с одобрением");
 const whoText = (r, dept) => r.agent + (dept ? " (" + dept + ")" : "") + (r.client ? " · " + r.client : "");
 
@@ -277,7 +279,7 @@ function content(d, said) {
     c.append(el("div", { class: "box bad" }, el("p", { text: "Показать запрос целиком нельзя, и решать по нему тоже: " + d.problem }), el("p", { text: "Покажите это администратору." })));
     return c;
   }
-  c.append(el("h3", { text: d.kind === "ops" ? "Операции 1С" : isUndo(d) ? "Что вернётся" : "Что выполнится" }));
+  c.append(el("h3", { text: d.kind === "ops" ? "Операции 1С" : isUndo(d) ? "Что вернётся" : isRecord(d) ? "Что изменится" : "Что выполнится" }));
   const found = { odd: 0, mixed: 0 };
   const put2 = (parent, text) => { const f = reveal(parent, text); found.odd += f.odd; found.mixed += f.mixed; };
   const box = el("div");
@@ -286,6 +288,7 @@ function content(d, said) {
     put2(pre, d.kind === "ops" ? pretty(p) : p);
     box.append(el("div", { class: "part" }, d.parts.length > 1 ? el("small", { text: "Команда " + (i + 1) + " из " + d.parts.length }) : null, pre));
   });
+  if (d.change) box.append(record(d.change, put2));
   if (isUndo(d)) {
     box.append(el("p", { text: "Строки, которые изменило действие " + d.undoes + ", получат прежние значения." }));
     if (d.undone) {
@@ -295,15 +298,36 @@ function content(d, said) {
     }
   }
   if (found.odd) c.append(el("div", { class: "box bad", text: "В тексте есть невидимые знаки: они показаны красными метками. Если не ясно, зачем они там, — запретите." }));
-  if (found.mixed) c.append(el("div", { class: "box warn", text: "Есть слова из букв двух алфавитов (подчёркнуты): такое имя выглядит знакомым, а таблица за ним может быть другая." }));
+  if (found.mixed) c.append(el("div", { class: "box warn", text: "Есть слова из букв двух алфавитов (подчёркнуты): " + (isRecord(d) ? "такое слово выглядит знакомым, а для системы оно другое." : "такое имя выглядит знакомым, а таблица за ним может быть другая.") }));
   c.append(box);
   if (undecided(d)) {
-    c.append(el("p", { class: "muted", text: (d.more ? "1С считает строки только до предела, поэтому известно лишь «не меньше». " : "Агент уже пробовал: база посчитала строки и всё откатила. ") +
+    c.append(el("p", { class: "muted", text: isRecord(d) ? "Прежние значения сервер прочитал в системе, когда остановил агента: туда ещё ничего не отправлено. Если запись до повтора поправят, агент спросит снова. Отменить отправленное сервер не сможет."
+      : (d.more ? "1С считает строки только до предела, поэтому известно лишь «не меньше». " : "Агент уже пробовал: база посчитала строки и всё откатила. ") +
       "Сейчас ничего не изменено." + (d.more ? "" : " Если к повтору строк станет больше, агент спросит снова.") }));
   }
   const next = outcome(d);
   if (next) c.append(next);
   return c;
+}
+
+// record — изменение записи: где она, чем названа, и каждое поле — что стоит и
+// что станет. put — вставить текст с метками невидимого.
+function record(ch, put) {
+  const cell = (cls, v) => {
+    const td = el("td", { class: cls });
+    if (v === null || v === "") td.append(el("span", { class: "none", text: "пусто" })); else put(td, v);
+    return td;
+  };
+  const name = el("p", { class: "rec" });
+  put(name, ch.system + (ch.record ? ": " + ch.record : ""));
+  const body = el("tbody");
+  for (const f of ch.fields) {
+    const th = el("th", { scope: "row" });
+    put(th, f.name);
+    body.append(el("tr", null, th, cell("was", f.before), cell("will", f.after)));
+  }
+  return el("div", null, name, el("table", { class: "record" },
+    el("thead", null, el("tr", null, el("th", { scope: "col", text: "Поле" }), el("th", { scope: "col", text: "Было" }), el("th", { scope: "col", text: "Станет" }))), body));
 }
 
 // outcome — что решено и что делать дальше.
@@ -319,7 +343,7 @@ function outcome(d) {
   }
   case "used":
     return box("ok", "Разрешение — " + d.by + ", " + stamp(d.at) + ". " + (d.ran && d.ran.outcome === "committed" ? "Действие выполнено: " + d.ran.id + ", " + stamp(d.ran.time) + "." :
-      d.ran && d.ran.outcome === "pending" ? "Агент повторил вызов, исхода ещё нет: действие " + d.ran.id + "." : "Чем кончилось действие " + (d.ran ? d.ran.id : "") + ", неизвестно: проверьте в базе."));
+      d.ran && d.ran.outcome === "pending" ? "Агент повторил вызов, исхода ещё нет: действие " + d.ran.id + "." : "Чем кончилось действие " + (d.ran ? d.ran.id : "") + ", неизвестно: проверьте " + (isRecord(d) ? "запись в системе." : "в базе.")));
   case "denied": return box("bad", "Запретил(а) " + d.by + ", " + stamp(d.at) + ". Агент это действие не выполнит.", ...words);
   case "expired": return box("warn", d.by + " разрешал(а) в " + clock(d.at) + ", но агент за " + state.me.valid_minutes + " минут не повторил вызов. Можно разрешить снова.");
   case "again": return box("plain", (d.by ? d.by + " разрешал(а) " + stamp(d.at) + ", но агент не успел повторить вызов. " : "") + "Агент спросил о том же заново: решать — о новом запросе.");

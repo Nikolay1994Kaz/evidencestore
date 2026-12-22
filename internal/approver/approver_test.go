@@ -25,6 +25,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcp1c"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcphttp"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/view"
 )
@@ -623,6 +624,98 @@ func TestApprovalEndToEnd(t *testing.T) {
 	}
 	if fmt.Sprint(sent) != "[2 100]" {
 		t.Errorf("1C got the budgets %v", sent)
+	}
+}
+
+// ⭐ То же с системой с HTTP API (п. 130): человек видит «было → станет» и
+// решает раньше, чем в систему что-то ушло. Запись поправили после решения —
+// одобрение не подходит, и на странице появляется новый запрос.
+func TestApprovalOfARecordEndToEnd(t *testing.T) {
+	b := newBench(t)
+	var mu sync.Mutex
+	stage, sent := `"<Новая>"`, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPatch {
+			var f struct {
+				Stage json.RawMessage `json:"stage"`
+			}
+			json.NewDecoder(r.Body).Decode(&f)
+			stage = string(f.Stage)
+			sent++
+		}
+		fmt.Fprintf(w, `{"id": 410, "stage": %s, "sum": 9007199254740993.10}`, stage)
+	}))
+	defer srv.Close()
+	d, err := mcphttp.Parse([]byte(`{"name": "crm", "tools": {
+	 "get_deal": {"kind": "read", "args": {"id": "integer"}, "request": {"method": "GET", "path": "deals/{id}"}, "show": ["stage", "sum"]},
+	 "update_deal": {"kind": "update", "read": "get_deal", "args": {"id": "integer", "fields": {"stage": "string", "sum": "number"}},
+	  "request": {"method": "PATCH", "path": "deals/{id}", "body": "{fields}"}, "ok": {"/id": "{id}"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := mcphttp.New(mcphttp.Config{Agent: "ivanov", Description: d, Address: mcphttp.Address{BaseURL: srv.URL}, ReceiptsPath: b.chain.Path, HeadPath: b.chain.Head, Key: b.key, Gateway: "esmcp",
+		Rules: func() mcpcore.Grant {
+			return mcpcore.Grant{Version: "v", Rule: 1, Write: true, Limits: mcpcore.Limits{RowLimit: 1, WindowRows: 50, Window: time.Hour, Approve: true}}
+		},
+		Approvals: &mcpcore.Approvals{Source: approval.Source{Path: b.own.Path, Keys: gateway.OneKey(b.own.Key.Public().(ed25519.PublicKey)), Gateway: "esapprove"}, URL: "https://approve.example.com/"}}, nil)
+	update := func(by string) string {
+		t.Helper()
+		args := `{"id":410,"fields":{"stage":"Оплачено & \"закрыто\""},"reason":"клиент оплатил","approval":"` + by + `"}`
+		return string(agent.Core().HandleContext(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update_deal","arguments":`+args+`}}`)))
+	}
+	ask := func() string {
+		t.Helper()
+		first := update("")
+		m := regexp.MustCompile(`https://approve\.example\.com/#(\S+) `).FindStringSubmatch(first)
+		if m == nil {
+			t.Fatalf("no link to the request: %s", first)
+		}
+		b.now = time.Now()
+		b.poll()
+		return m[1]
+	}
+	id := ask()
+	list := b.requests("t-petrova")
+	if len(list) != 1 || list[0].ID != id || list[0].Kind != "change" || list[0].Rows != 1 || list[0].What != `id 410: stage <Новая> → Оплачено & "закрыто"` {
+		t.Fatalf("the list: %+v", list)
+	}
+	var shown Detail
+	if code := b.call("t-petrova", "GET", "/api/requests/"+list[0].Ref, nil, &shown); code != 200 || shown.Problem != "" || shown.Change == nil || shown.Change.System != "crm" || shown.Change.Record != "id 410" ||
+		len(shown.Change.Fields) != 1 || *shown.Change.Fields[0].Before != "<Новая>" || *shown.Change.Fields[0].After != `Оплачено & "закрыто"` || len(shown.Parts) != 0 {
+		t.Fatalf("the request: %d %+v %+v", code, shown.Request, shown.Change)
+	}
+	if code, why := b.decide("t-petrova", list[0].Ref, true, ""); code != 200 {
+		t.Fatalf("%d %s", code, why)
+	}
+	// Пока человек думал, запись поправили: одобрено другое «было».
+	mu.Lock()
+	stage = `"Переговоры"`
+	mu.Unlock()
+	if out := update(id); !strings.Contains(out, "the record has changed since the person saw it") || sent != 0 {
+		t.Fatalf("the record has changed: %s; sent %d", out, sent)
+	}
+	again := ask()
+	if again == id {
+		t.Fatal("the change of another record is the same request")
+	}
+	b.poll()
+	for _, r := range b.requests("t-petrova") {
+		if r.ID == again {
+			if code, why := b.decide("t-petrova", r.Ref, true, ""); code != 200 {
+				t.Fatalf("%d %s", code, why)
+			}
+		}
+	}
+	if out := update(again); !strings.Contains(out, `\"outcome\":\"committed\"`) || sent != 1 {
+		t.Fatalf("after the decision: %s; sent %d", out, sent)
+	}
+	b.poll()
+	for _, r := range b.requests("t-petrova") {
+		if r.ID == again && (r.Status != Used || r.Ran == nil || r.Ran.Outcome != "committed") {
+			t.Fatalf("on the page: %+v", r)
+		}
 	}
 }
 

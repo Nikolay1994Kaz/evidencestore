@@ -1,0 +1,65 @@
+{
+  "name": "kaspi",
+  "about": "The orders of the shop on Kaspi.kz. There is no test shop: every change is seen by a real buyer, so each one should wait for a person (approve_over 0).",
+  "headers": {"X-Auth-Token": "{token}", "Content-Type": "application/vnd.api+json", "Accept": "application/vnd.api+json"},
+  "error": "/errors/0/title",
+  "tools": {
+    "get_order": {
+      "kind": "read",
+      "about": "Read an order by its number (code).",
+      "args": {"code": {"type": "string", "pattern": "[0-9]{1,20}"}},
+      "request": {"method": "GET", "path": "orders", "query": {"filter[orders][code]": "{code}"}},
+      "result": "/data/0",
+      "show": {
+        "id": "/id", "code": "/attributes/code", "status": "/attributes/status", "state": "/attributes/state", "totalPrice": "/attributes/totalPrice",
+        "creationDate": "/attributes/creationDate", "deliveryMode": "/attributes/deliveryMode", "plannedDeliveryDate": "/attributes/plannedDeliveryDate"
+      }
+    },
+    "list_orders": {
+      "kind": "read",
+      "about": "The orders in a state created since a moment, 100 on a page.",
+      "args": {
+        "state": {"type": "string", "enum": ["NEW", "SIGN_REQUIRED", "PICKUP", "DELIVERY", "KASPI_DELIVERY", "ARCHIVE"]},
+        "since": {"type": "integer", "about": "Unix time in milliseconds."},
+        "page": {"type": "integer", "about": "From 0."}
+      },
+      "request": {
+        "method": "GET", "path": "orders",
+        "query": {"page[number]": "{page}", "page[size]": "100", "filter[orders][state]": "{state}", "filter[orders][creationDate][$ge]": "{since}"}
+      },
+      "result": "/data",
+      "show": {"id": "/id", "code": "/attributes/code", "status": "/attributes/status", "state": "/attributes/state", "totalPrice": "/attributes/totalPrice", "creationDate": "/attributes/creationDate"}
+    },
+    "accept_order": {
+      "kind": "update",
+      "about": "Accept a new order (its status is APPROVED_BY_BANK): the shop promises the buyer to deliver it.",
+      "read": "get_order",
+      "args": {
+        "id": {"type": "string", "pattern": "[A-Za-z0-9+/=]{1,60}", "about": "The id of the order from get_order, not its code."},
+        "code": {"type": "string", "pattern": "[0-9]{1,20}"},
+        "fields": {"status": {"type": "string", "enum": ["ACCEPTED_BY_MERCHANT"]}}
+      },
+      "request": {
+        "method": "POST", "path": "orders",
+        "body": {"data": {"type": "orders", "id": "{id}", "attributes": {"code": "{code}", "status": "{fields.status}"}}}
+      },
+      "ok": {"/data/id": "{id}"}
+    },
+    "cancel_order": {
+      "kind": "update",
+      "about": "Cancel an order. It cannot be taken back. Kaspi may show CANCELLING for a while before CANCELLED.",
+      "read": "get_order",
+      "args": {
+        "id": {"type": "string", "pattern": "[A-Za-z0-9+/=]{1,60}", "about": "The id of the order from get_order, not its code."},
+        "code": {"type": "string", "pattern": "[0-9]{1,20}"},
+        "why": {"type": "string", "enum": ["BUYER_CANCELLATION_BY_MERCHANT", "BUYER_NOT_REACHABLE", "MERCHANT_OUT_OF_STOCK"], "about": "What Kaspi and the buyer are told."},
+        "fields": {"status": {"type": "string", "enum": ["CANCELLED"]}}
+      },
+      "request": {
+        "method": "POST", "path": "orders",
+        "body": {"data": {"type": "orders", "id": "{id}", "attributes": {"code": "{code}", "status": "{fields.status}", "cancellationReason": "{why}"}}}
+      },
+      "ok": {"/data/id": "{id}"}
+    }
+  }
+}

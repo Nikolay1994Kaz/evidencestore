@@ -1,0 +1,64 @@
+{
+  "name": "jira",
+  "about": "The issues of Jira Cloud. A status is changed with move_issue by a transition: list_transitions names those the issue has now.",
+  "headers": {"Authorization": "Basic {login}"},
+  "tools": {
+    "get_issue": {
+      "kind": "read",
+      "about": "Read an issue by its key.",
+      "args": {"key": {"type": "string", "pattern": "[A-Z][A-Z0-9_]+-[0-9]+", "about": "Such as SUP-15."}},
+      "request": {"method": "GET", "path": "rest/api/3/issue/{key}", "query": {"fields": "summary,status,assignee,priority,duedate,updated"}},
+      "show": {
+        "key": "/key", "summary": "/fields/summary", "status": "/fields/status/name", "assignee": "/fields/assignee/accountId", "assignee_name": "/fields/assignee/displayName",
+        "priority": "/fields/priority/name", "duedate": "/fields/duedate", "updated": "/fields/updated"
+      }
+    },
+    "find_issues": {
+      "kind": "read",
+      "about": "Find issues with a JQL query, 50 at most.",
+      "args": {"jql": {"type": "string", "about": "Such as project = SUP AND statusCategory != Done ORDER BY updated DESC."}},
+      "request": {"method": "GET", "path": "rest/api/3/search/jql", "query": {"jql": "{jql}", "fields": "summary,status,assignee", "maxResults": "50"}},
+      "result": "/issues",
+      "show": {"key": "/key", "summary": "/fields/summary", "status": "/fields/status/name", "assignee_name": "/fields/assignee/displayName"}
+    },
+    "list_transitions": {
+      "kind": "read",
+      "about": "The transitions the issue has now: the id of each and the status it leads to.",
+      "args": {"key": {"type": "string", "pattern": "[A-Z][A-Z0-9_]+-[0-9]+"}},
+      "request": {"method": "GET", "path": "rest/api/3/issue/{key}/transitions"},
+      "result": "/transitions",
+      "show": {"transition": "/id", "name": "/name", "status": "/to/name"}
+    },
+    "update_issue": {
+      "kind": "update",
+      "about": "Change the summary, the assignee, the priority or the due date of an issue.",
+      "read": "get_issue",
+      "args": {
+        "key": {"type": "string", "pattern": "[A-Z][A-Z0-9_]+-[0-9]+"},
+        "fields": {
+          "summary": "string",
+          "assignee": {"type": "string", "about": "The accountId of the person."},
+          "priority": {"type": "string", "about": "The name of the priority, such as High."},
+          "duedate": "date"
+        }
+      },
+      "request": {
+        "method": "PUT", "path": "rest/api/3/issue/{key}",
+        "body": {"fields": {"summary": "{fields.summary}", "assignee": {"id": "{fields.assignee}"}, "priority": {"name": "{fields.priority}"}, "duedate": "{fields.duedate}"}}
+      },
+      "ok": {"status": 204}
+    },
+    "move_issue": {
+      "kind": "update",
+      "about": "Move an issue to another status by a transition from list_transitions.",
+      "read": "get_issue",
+      "args": {
+        "key": {"type": "string", "pattern": "[A-Z][A-Z0-9_]+-[0-9]+"},
+        "transition": {"type": "string", "pattern": "[0-9]{1,10}", "about": "The id of the transition."},
+        "fields": {"status": {"type": "string", "expect": true, "about": "The name of the status the transition leads to: the issue must have it afterwards."}}
+      },
+      "request": {"method": "POST", "path": "rest/api/3/issue/{key}/transitions", "body": {"transition": {"id": "{transition}"}}},
+      "ok": {"status": 204}
+    }
+  }
+}

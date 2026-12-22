@@ -211,6 +211,12 @@ tbody tr.a-warn td:first-child { box-shadow:inset 3px 0 0 #b7791f; }
 .why-box.bad { background:#fdecea; color:#8c2a20; }
 .why-box.warn { background:#fdf3dc; color:#7a5312; }
 .why-box.muted { background:var(--bg); color:var(--muted); }
+.rec { margin:0 0 6px; font-weight:600; overflow-wrap:anywhere; }
+table.record { display:table; font-size:13px; } .record thead { display:table-header-group; } .record tbody { display:table-row-group; }
+.record tr { display:table-row; cursor:default; } .record tbody tr:hover { background:none; }
+.record th, .record td, .record th:nth-child(n) { display:table-cell; width:auto; border:1px solid var(--line); padding:6px 8px; text-align:left; vertical-align:top; white-space:pre-wrap; overflow-wrap:anywhere; }
+.record tbody th { color:var(--text); font-size:13px; } .record .was { background:var(--bg); } .record .now { background:#fdf3dc; font-weight:600; }
+.record .none { color:var(--muted); font-style:italic; font-weight:400; }
 .changes { margin:0; padding-left:18px; font-size:13px; }
 .changes li { overflow-wrap:anywhere; }
 .linklike { border:none; background:none; color:var(--accent); padding:0; cursor:pointer; font:inherit; font-size:13px; text-align:left; }

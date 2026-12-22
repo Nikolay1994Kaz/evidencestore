@@ -1271,7 +1271,7 @@ function actLine(a) {
     el("span", { class: kind === "ok" ? "okmark" : kind === "bad" ? "badmark" : kind === "warn" ? "warnmark" : "tag", text: (kind === "ok" ? "✓ " : "") + word }),
     el("span", { class: "tag", text: a.source }),
     el("span", { text: a.reason || (a.undoes ? "откат действия" : "причина не названа") }),
-    el("small", { text: [when(a.time), a.agent, rowsOf(a) ? "строк: " + rowsOf(a) : "", causeOf(a), approvalOf(a), a.undo && a.undo.outcome === "committed" ? "отменено" : ""].filter(Boolean).join(" · ") }),
+    el("small", { text: [when(a.time), a.agent, !isRecord(a) && rowsOf(a) ? "строк: " + rowsOf(a) : "", checkedOf(a), causeOf(a), approvalOf(a), a.undo && a.undo.outcome === "committed" ? "отменено" : ""].filter(Boolean).join(" · ") }),
     a.what ? el("small", { class: "calls", text: a.what }) : null);
   b.onclick = () => showAction(a.ref);
   return b;
@@ -1299,8 +1299,8 @@ function askedFor(d) {
   return box;
 }
 
-// ДЕЙСТВИЯ В БАЗАХ (вкладка): что агенты сделали в PostgreSQL и 1С через
-// серверы esmcp, по их квитанциям (/api/actions). Строка — действие: кто,
+// ДЕЙСТВИЯ В БАЗАХ (вкладка): что агенты сделали в PostgreSQL, 1С и системах с
+// HTTP API через серверы esmcp, по их квитанциям (/api/actions). Строка — действие: кто,
 // где, причина со слов агента, что выполнялось, сколько строк и чем
 // кончилось. Вкладка есть, когда у esview названы источники ("actions").
 
@@ -1337,8 +1337,12 @@ const BY_RULES = new Set(["no-rule", "read-only", "no-undo"]);
 // policyOf — по каким правилам сервер пустил вызов: «правило 2 · версия
 // 1a2b3c4d5e6f»; у сервера без правил — "".
 const policyOf = (e) => !e.policy ? "" : (e.policy.rule ? "правило " + e.policy.rule : "ни одно правило не подошло") + " · версия " + e.policy.version.slice(0, 12);
-const outcomeOf = (e) => own(OUTCOMES, e.outcome) || [e.outcome || "исхода нет", "muted"];
-const causeOf = (e) => (e.cause ? own(CAUSES, e.cause) || e.cause : "");
+// isRecord — изменение одной записи в системе с HTTP API: строк в нём нет, а
+// откатить посланное нельзя, и слова об исходе у него свои (RECORD).
+const isRecord = (e) => e.kind === "change";
+const RECORD = { "window-rows": "превышен предел записей за окно времени", "unknown": "ясного ответа системы нет: могло выполниться" };
+const outcomeOf = (e) => (isRecord(e) && e.outcome === "failed" ? ["не сделано", "bad"] : own(OUTCOMES, e.outcome) || [e.outcome || "исхода нет", "muted"]);
+const causeOf = (e) => (e.cause ? (isRecord(e) && own(RECORD, e.cause)) || own(CAUSES, e.cause) || e.cause : "");
 const opOf = (op) => own(OPS, op) || op;
 const OPS = { create: "создано", update: "изменено", mark: "помечено", delete: "удалено", post: "проведено", unpost: "распроведено" };
 
@@ -1358,6 +1362,15 @@ function rowsOf(e) {
   if (e.outcome === "committed" || e.outcome === "pending") return n;
   if (e.outcome === "refused" || e.outcome === "failed") return n + " (не изменены)";
   return n + " (изменены ли — неизвестно)";
+}
+
+// checkedOf — что показала запись, прочтённая после изменения, когда это не
+// просто «сделано».
+function checkedOf(e) {
+  if (!isRecord(e)) return "";
+  if (e.seen === "other") return e.outcome === "committed" ? "сейчас в записи стоит иное" : "в записи стоит иное";
+  if (e.seen === "unread") return "запись после изменения не прочиталась";
+  return e.outcome === "committed" && e.settled_by ? "ответа не было: выяснено по записи" : "";
 }
 
 // changesOf — изменения 1С одной строкой: «создано 2, проведено 1».
@@ -1417,8 +1430,7 @@ function actionRow(e, fresh) {
   if (ch) what.append(el("span", { class: "sub", text: ch }));
   const mark = el("span", { class: kind === "ok" ? "okmark" : kind === "bad" ? "badmark" : kind === "warn" ? "warnmark" : "tag", text: (kind === "ok" ? "✓ " : "") + word });
   const out = el("td", {}, mark);
-  const cause = causeOf(e);
-  if (cause) out.append(el("small", { text: cause }));
+  for (const cause of [causeOf(e), checkedOf(e)]) if (cause) out.append(el("small", { text: cause }));
   for (const later of [approvalOf(e), undoneOf(e)]) if (later) out.append(el("span", { class: "undone", text: later }));
   if (!e.intact) out.append(el("small", { class: "problem", text: "⚠ квитанция не цела" }));
   tr.append(
@@ -1426,7 +1438,7 @@ function actionRow(e, fresh) {
     el("td", {}, el("div", { text: e.agent || "—" }), e.owner ? el("small", { text: "агент, отвечает " + e.owner }) : null, el("small", { text: e.client || "" })),
     el("td", {}, el("span", { class: "tag", text: e.source }), el("small", { text: e.tool + (e.xid ? " · транзакция " + e.xid : "") + (e.policy && e.policy.rule ? " · правило " + e.policy.rule : "") })),
     what,
-    el("td", { text: rowsOf(e) }),
+    el("td", { text: isRecord(e) ? "1 запись" : rowsOf(e) }),
     out);
   tr.onclick = () => showAction(e.ref);
   return tr;
@@ -1558,7 +1570,7 @@ async function showAction(id) {
     el("span", { class: "node" + (kind === "ok" ? " local" : "") }, d.source, el("small", { text: word }))));
   const box = el("div", { class: "why-box " + kind });
   const cause = causeOf(d);
-  box.append(el("p", { text: d.outcome === "committed" ? "Действие выполнено и зафиксировано в базе." + (d.rows ? " Изменено строк: " + num(d.rows) + "." : "")
+  box.append(el("p", { text: isRecord(d) ? recordStory(d, cause) : d.outcome === "committed" ? "Действие выполнено и зафиксировано в базе." + (d.rows ? " Изменено строк: " + num(d.rows) + "." : "")
     : d.outcome === "refused" && BY_RULES.has(d.cause) ? "Сервер не выполнял вызов: так решили правила. В базе ничего не изменилось. Причина: " + cause + "."
     : d.outcome === "refused" ? "Сервер остановил действие до фиксации: в базе ничего не изменилось." + (cause ? " Причина: " + cause + "." : "")
     : d.outcome === "failed" ? "Действие не выполнено и отменено: в базе ничего не изменилось." + (cause ? " Причина: " + cause + "." : "")
@@ -1594,8 +1606,9 @@ async function showAction(id) {
   }
   if (!person) body.append(askedFor(d));
   body.append(el("h3", { text: person ? "Причина (со слов человека)" : "Причина (со слов агента)" }), el("pre", { text: d.reason || "не названа" }));
-  if (d.full) {
-    body.append(el("h3", { text: d.kind === "sql" ? "SQL" : d.kind === "query" ? "Запрос 1С" : "Операции 1С" }), el("pre", { text: pretty(d.kind, d.full) }));
+  if (d.change) body.append(el("h3", { text: "Изменение записи" }), recordTable(d));
+  else if (d.full) {
+    body.append(el("h3", { text: d.kind === "sql" ? "SQL" : d.kind === "query" ? "Запрос 1С" : isRecord(d) ? "Изменение записи" : "Операции 1С" }), el("pre", { text: pretty(d.kind, d.full) }));
   }
   if (d.tags && d.tags.length) body.append(el("h3", { text: "Ответ базы по командам" }), el("pre", { text: d.tags.join("\n") }));
   if (d.changes && d.changes.length) {
@@ -1607,13 +1620,47 @@ async function showAction(id) {
   const dl = el("dl");
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
   kv("Где", d.source); kv("Инструмент", d.tool); kv("Исход", word + (own(OUTCOMES, d.outcome) ? " (" + d.outcome + ")" : ""));
-  kv("Причина остановки", cause && cause + " (" + d.cause + ")"); kv(d.kind === "sql" || d.xid ? "Строк" : "Объектов", rowsOf(d)); kv("Транзакция", d.xid);
+  kv("Причина остановки", cause && cause + " (" + d.cause + ")"); if (!isRecord(d)) kv(d.kind === "sql" || d.xid ? "Строк" : "Объектов", rowsOf(d)); kv("Транзакция", d.xid);
   kv("Пользователь 1С", d.user_1c); kv("Клиент агента (с его слов)", d.client); kv("За агента отвечает", d.owner); kv("Правила", policyOf(d)); kv("Начато", when(d.time)); kv("Исход записан", d.settled ? when(d.ended) : "");
   kv("Цепочка квитанций", d.gateway); kv("Номер действия", d.id); kv("Примечание", d.note);
   if (!d.intact) kv("Проверка (как записана)", d.problem);
   body.append(el("h3", { text: "Подробности" }), dl);
   $("detail").hidden = false;
   $("detail").querySelector(".card").scrollTop = 0;
+}
+
+// recordStory — чем кончилось изменение записи в системе с HTTP API: не
+// транзакция — ничего не откатывается, и «в базе» тут ни при чём.
+function recordStory(d, cause) {
+  const why = cause ? " Причина: " + cause + "." : "";
+  switch (d.outcome) {
+  case "committed":
+    if (d.settled_by) return "Изменение сделано. Ответа системы не было, и сервер выяснил это по записи: новые значения на месте.";
+    return d.seen === "other" ? "Система ответила, что изменение сделано, но в записи стоит иное (ниже): так решила её автоматика или человек, или эти поля она серверу не дала изменить."
+      : d.seen === "unread" ? "Система ответила, что изменение сделано. Прочитать запись снова не вышло, и с ней это не сверено."
+      : "Изменение сделано: система ответила «сделано», и сервер увидел новые значения в записи.";
+  case "refused": return BY_RULES.has(d.cause) ? "Сервер не выполнял вызов: так решили правила. В систему ничего не ушло." + why
+    : "Сервер остановил изменение до отправки: в системе ничего не изменилось." + why;
+  case "failed": return "Изменение не сделано: в системе всё как было." + why;
+  case "unknown": return "Сделано ли изменение, сервер не знает" + (cause ? ": " + cause : "") + ". Проверьте запись в системе; повторять изменение нельзя.";
+  case "pending": return "Квитанции исхода нет: сервер остановился посреди изменения или оно ещё идёт.";
+  }
+  return "Исход: " + d.outcome + (cause ? " (" + cause + ")" : "") + ".";
+}
+
+// recordTable — поля записи: что было, что просил агент и, если после
+// изменения стоит иное, — что там оказалось.
+function recordTable(d) {
+  const ch = d.change, now = new Map((ch.now || []).map((f) => [f.name, f.value]));
+  const cell = (cls, v) => el("td", { class: cls }, v === null || v === undefined || v === "" ? el("span", { class: "none", text: "пусто" }) : v);
+  // До системы дело не дошло — прежних значений никто не читал.
+  const read = d.outcome !== "refused" || !BY_RULES.has(d.cause);
+  const head = el("tr", {}, el("th", { text: "Поле" }), read ? el("th", { text: "Было" }) : null, el("th", { text: d.outcome === "committed" && !now.size ? "Стало" : "Просил агент" }), now.size ? el("th", { text: "Оказалось" }) : null);
+  const rows = el("tbody", {});
+  for (const f of ch.fields) {
+    rows.append(el("tr", {}, el("th", { text: f.name }), read ? cell("was", f.before) : null, cell("will", f.after), now.size ? (now.has(f.name) ? cell("now", now.get(f.name)) : el("td", { text: "то же" })) : null));
+  }
+  return el("div", {}, el("p", { class: "rec", text: ch.system + (ch.record ? ": " + ch.record : "") }), ch.fields.length ? el("table", { class: "record" }, el("thead", {}, head), rows) : null);
 }
 
 // pretty — операции 1С отступами; SQL и запрос — как записаны.
