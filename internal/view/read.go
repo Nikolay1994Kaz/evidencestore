@@ -219,8 +219,12 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	// Программа и субагент — со слов клиента; у запроса мимо шлюза программу
 	// называет телеметрия (у отправленного с сайта программы нет: там сайт).
 	e.Client, e.ClientVersion, e.AgentID, e.Owner = "", "", b.AgentID, b.Owner
-	if e.Ticket = nil; b.Ticket != nil && b.Ticket.ID != "" {
+	if e.Ticket = nil; b.Ticket != nil && b.Ticket.ID != "" && len(b.Ticket.ID) <= maxTicketID {
 		e.Ticket = b.Ticket
+	}
+	e.Actions = nil
+	if b.ToolResults != nil {
+		e.Actions = actionNumbers(b.ToolResults.Actions)
 	}
 	switch {
 	case b.Client != nil:
@@ -240,9 +244,9 @@ func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {
 	e.Answer, e.AnswerLen = b.Answer, len(b.Answer)
 	e.ToolUses, e.ToolCalls, e.Stop, e.Millis, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.Complete
 	e.AnswerUnparsed, e.AnswerBytes, e.AnswerNote = b.Unparsed, b.Bytes, b.Note
-	e.TokensIn, e.TokensOut = 0, 0
+	e.TokensIn, e.TokensOut, e.TokensCache = 0, 0, 0
 	if b.Usage != nil {
-		e.TokensIn, e.TokensOut = b.Usage.In, b.Usage.Out
+		e.TokensIn, e.TokensOut, e.TokensCache = b.Usage.In, b.Usage.Out, b.Usage.CacheRead+b.Usage.CacheWrite
 	}
 	e.SeenFound, e.Calls = nil, 0
 	if s := b.Seen; s != nil {

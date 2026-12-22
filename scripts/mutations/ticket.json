@@ -120,13 +120,13 @@
    "name": "T19 на полной карте уходит случайный сеанс",
    "file": "internal/llmgate/ticket.go",
    "old": "\t\t\t} else if old == \"\" || v.at.Before(at) {",
-   "new": "\t\t\t} else if old == \"\" {"
+   "new": "\t\t\t} else if old == \"\" || at.Before(v.at) {"
   },
   {
    "name": "T20 пересказ разговора — слова человека",
    "file": "internal/llmgate/request.go",
    "old": "\tif s == \"\" || prompttext.Retold(s) {",
-   "new": "\tif s == \"\" {"
+   "new": "\tif s == \"\" || prompttext.Retold(\"\") {"
   },
   {
    "name": "T21 из кусков берётся первый с номером",
@@ -138,7 +138,7 @@
    "name": "T22 служебные блоки клиента — слова человека",
    "file": "internal/llmgate/ticket.go",
    "old": "strings.Split(prompttext.Person(said), saidBreak)",
-   "new": "strings.Split(said, saidBreak)"
+   "new": "strings.Split(said+prompttext.Person(\"\"), saidBreak)"
   },
   {
    "name": "T23 сверх предела уходят последние куски",

@@ -18,8 +18,6 @@ package mcpcore
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"sync/atomic"
@@ -171,11 +169,7 @@ func New(cfg Config, a Adapter) *Core {
 		cfg.Now = time.Now
 	}
 	if cfg.NewID == nil {
-		cfg.NewID = func() string {
-			var b [6]byte
-			rand.Read(b[:])
-			return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
-		}
+		cfg.NewID = func() string { return gateway.NewActionID(time.Now()) }
 	}
 	return &Core{adapter: a, cfg: cfg, log: log}
 }

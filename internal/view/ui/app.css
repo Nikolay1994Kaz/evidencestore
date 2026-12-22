@@ -83,6 +83,35 @@ mark.hide { background:var(--hide-bg); color:var(--hide-text); border-radius:4px
 .ticket { margin-bottom:2px; }
 .ticket small { color:var(--muted); font-size:11px; margin-left:6px; }
 .chip.task { background:var(--bg); color:var(--text); border-color:var(--line); font-weight:600; padding:0 8px; }
+.chip.task:hover { border-color:var(--accent); color:var(--accent); }
+.links { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; margin:6px 0; }
+.links small { color:var(--muted); font-size:12px; }
+.tnote { margin:0 0 8px; }
+.ttable th:nth-child(1) { width:140px; } .ttable th:nth-child(2) { width:auto; } .ttable th:nth-child(3), .ttable th:nth-child(4) { width:80px; }
+.ttable th:nth-child(5) { width:170px; } .ttable th:nth-child(6) { width:150px; } .ttable th:nth-child(7) { width:120px; }
+.ttable td { overflow-wrap:anywhere; }
+.ticketpage .ttitle { font-size:20px; text-transform:none; letter-spacing:0; color:var(--text); margin:6px 0 2px; }
+.ticketpage h3 { margin:16px 0 6px; font-size:14px; }
+.tiles { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+.tile { display:grid; gap:0; padding:8px 14px; border:1px solid var(--line); border-radius:8px; background:var(--bg); text-align:left; font:inherit; min-width:110px; }
+.tile b { font-size:20px; font-variant-numeric:tabular-nums; }
+.tile span { color:var(--muted); font-size:12px; }
+button.tile { border-color:var(--refused); cursor:pointer; } button.tile b { color:var(--refused-text); }
+.parts { display:grid; grid-template-columns:1fr 1fr; gap:0 16px; }
+.part { min-width:0; }
+.ptable th { width:auto; } .ptable th:nth-child(1) { width:34%; } .ptable th:nth-child(2) { width:80px; } .ptable th:nth-child(3) { width:auto; } .ptable th:nth-child(6) { width:auto; }
+.ptable tr { cursor:default; }
+.ptable small { display:block; color:var(--muted); font-size:12px; }
+.ptable td { overflow-wrap:anywhere; }
+.sessions .ptable tr { cursor:pointer; } .sessions .ptable tr.plain { cursor:default; }
+.sessions .ptable th:nth-child(1) { width:120px; } .sessions .ptable th:nth-child(2) { width:130px; } .sessions .ptable th:nth-child(4) { width:80px; }
+.sessions .ptable th:nth-child(5) { width:160px; } .sessions .ptable th:nth-child(6) { width:150px; }
+.sessions .ptable tr.on td { background:#e8eefc; }
+.actline { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; width:100%; text-align:left; margin:0 0 6px; padding:8px 10px; border:1px solid var(--line); border-left:3px solid var(--line); background:var(--card); font:inherit; font-size:13px; cursor:pointer; }
+.actline:hover { background:var(--bg); }
+.actline small { color:var(--muted); font-size:12px; flex:1 1 100%; margin:0; }
+.actline.a-ok { border-left-color:var(--ok); } .actline.a-bad { border-left-color:var(--bad); } .actline.a-warn { border-left-color:#b7791f; }
+.from p { margin:6px 0 0; }
 tbody tr.step .ticket.held { display:none; }
 .tag { display:inline-block; padding:0 6px; border-radius:10px; font-size:12px; background:var(--bg); color:var(--muted); }
 .calls { margin-top:4px; font:12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color:var(--muted); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-word; }
@@ -94,7 +123,7 @@ tbody tr.step .ticket.held { display:none; }
 .steps-label { font-weight:600; }
 tbody tr.step td { background:var(--bg); }
 tbody tr.step td:nth-child(4) { padding-left:22px; }
-tbody tr.orphan td:nth-child(4) .clip::before { content:"продолжение задачи · "; color:var(--muted); }
+tbody tr.orphan td:nth-child(4) .clip::before { content:"продолжение · "; color:var(--muted); }
 .okmark { color:var(--ok); } .badmark { color:var(--bad); font-weight:600; overflow-wrap:anywhere; }
 button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; background:var(--card); cursor:pointer; }
 #more { margin:12px auto 0; display:block; }
@@ -145,6 +174,9 @@ button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; back
   tbody tr.local td:first-child, tbody tr.cloud td:first-child, tbody tr.refused td:first-child { box-shadow:none; }
   td { border:none; padding:2px 0; }
   .rcard .rnum { font-size:22px; }
+  .parts { grid-template-columns:1fr; }
+  .ptable td[data-label]:not(:first-child)::before, .ttable td[data-label]:not(:first-child)::before { content:attr(data-label) ": "; color:var(--muted); font-size:12px; }
+  .ptable td .clip { display:inline; }
   .detail .card { padding:16px; }
   .detail dl { grid-template-columns:1fr; }
 }

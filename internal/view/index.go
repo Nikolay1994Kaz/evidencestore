@@ -120,6 +120,9 @@ type Entry struct {
 	Owner string `json:"owner,omitempty"`
 	// Ticket — номер задачи учёта (п. 125) со слов человека; nil — не назван.
 	Ticket *Ticket `json:"ticket,omitempty"`
+	// Actions — номера действий в базах, результаты которых этот запрос принёс
+	// модели (п. 126): действия, которые просила прошлым ответом она же.
+	Actions []string `json:"actions,omitempty"`
 
 	Answered   bool      `json:"answered"` // квитанция ответа есть
 	AnswerTime time.Time `json:"answer_time,omitzero"`
@@ -144,8 +147,11 @@ type Entry struct {
 	Stop       string `json:"stop,omitempty"`
 	TokensIn   int64  `json:"tokens_in,omitempty"`
 	TokensOut  int64  `json:"tokens_out,omitempty"`
-	Millis     int64  `json:"ms,omitempty"`
-	Complete   bool   `json:"complete,omitempty"`
+	// TokensCache — токены входа, прочитанные из кэша модели и записанные в
+	// него. У Anthropic в TokensIn их нет, у OpenAI — уже есть.
+	TokensCache int64 `json:"tokens_cache,omitempty"`
+	Millis      int64 `json:"ms,omitempty"`
+	Complete    bool  `json:"complete,omitempty"`
 
 	// Intact — подписи и сцепка обеих квитанций целы.
 	Intact  bool   `json:"intact"`
@@ -194,6 +200,9 @@ type Detail struct {
 	// Cause — у запроса, ушедшего к локальной модели по сеансу (sticky):
 	// последний запрос того же сеанса до него, где личное нашлось.
 	Cause *Cause `json:"cause,omitempty"`
+	// Acts — действия в базах по номерам Actions, те, чьи квитанции страница
+	// прочла и смотрящему видны (ставит сервер).
+	Acts []Action `json:"acts,omitempty"`
 }
 
 // ToolCall — вызов инструмента, который попросила модель: имя и аргументы
@@ -308,18 +317,25 @@ type Status struct {
 	Last      time.Time `json:"last,omitempty"`
 	Read      time.Time `json:"read"`
 	Problems  []Problem `json:"problems,omitempty"`
+	// Tickets — в списке есть запросы с номером задачи: по нему страница
+	// показывает вкладку задач.
+	Tickets bool `json:"tickets,omitempty"`
 }
 
 // Index — запросы из файлов шлюза. Poll дочитывает новое.
 type Index struct {
 	cfg Config
 
-	mu        sync.RWMutex
-	files     []*fileState
-	tracker   *gateway.ReceiptTracker
-	byReq     map[string]*Entry
-	entries   []*Entry
-	users     map[string]*UserStats
+	mu      sync.RWMutex
+	files   []*fileState
+	tracker *gateway.ReceiptTracker
+	byReq   map[string]*Entry
+	entries []*Entry
+	users   map[string]*UserStats
+	// carried — номер действия в базе → запрос, который первым принёс модели
+	// его результат; ticketed — сколько запросов списка с номером задачи.
+	carried   map[string]*Entry
+	ticketed  int
 	receipts  int
 	notIntact int
 	problems  []Problem
@@ -341,7 +357,7 @@ func New(cfg Config) (*Index, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Index{cfg: cfg, tracker: gateway.NewReceiptTracker(cfg.Keys), byReq: map[string]*Entry{}, users: map[string]*UserStats{}}, nil
+	return &Index{cfg: cfg, tracker: gateway.NewReceiptTracker(cfg.Keys), byReq: map[string]*Entry{}, users: map[string]*UserStats{}, carried: map[string]*Entry{}}, nil
 }
 
 // Poll дочитывает файлы: новые строки, новые файлы. Файлы читаются от
@@ -453,7 +469,9 @@ func (ix *Index) take(line []byte, at place) {
 			ix.entries = append(ix.entries, e)
 			ix.trim()
 		}
+		ix.unlink(e)
 		e.setRequest(r, b)
+		ix.link(e)
 		e.Text = clip(e.Text, previewLen)
 		e.reqAt, e.reqOK = at, c.intact
 		mark(e, c)
@@ -520,6 +538,7 @@ func (ix *Index) trim() {
 	if extra := len(ix.entries) - ix.cfg.MaxEntries; extra > 0 {
 		for _, e := range ix.entries[:extra] {
 			delete(ix.byReq, e.Req)
+			ix.unlink(e)
 		}
 		clear(ix.entries[:extra])
 		ix.entries = ix.entries[extra:]
@@ -566,6 +585,11 @@ type Query struct {
 	// модели по этой причине (вид находки, sticky, route, task).
 	Route string
 	Why   string
+	// Session — запросы одного сеанса (его номер даёт клиент, и у двух
+	// сотрудников он может совпасть: страница называет и сотрудника); Ticket —
+	// запросы одной задачи.
+	Session string
+	Ticket  string
 	// Only — чьи запросы видит тот, кто смотрит (шаг 2.3): nil — всех,
 	// иначе только этих сотрудников (пустой — ничьих). Ставит сервер по
 	// отделам из списка сотрудников, не адрес запроса.
@@ -607,6 +631,8 @@ func (e *Entry) matches(q Query, text string, route bool) bool {
 	switch {
 	case q.Only != nil && !q.Only[e.User],
 		q.User != "" && e.User != q.User,
+		q.Session != "" && e.Session != q.Session,
+		q.Ticket != "" && e.ticketID() != q.Ticket,
 		!q.From.IsZero() && e.Time.Before(q.From),
 		!q.To.IsZero() && !e.Time.Before(q.To),
 		text != "" && !strings.Contains(strings.ToLower(e.Text), text) && !strings.Contains(strings.ToLower(e.Answer), text) && !e.called(text):
@@ -728,7 +754,7 @@ func (ix *Index) Users() []UserStats {
 func (ix *Index) Status() Status {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	s := Status{Receipts: ix.receipts, Requests: len(ix.entries), NotIntact: ix.notIntact, Last: ix.last, Read: ix.read,
+	s := Status{Receipts: ix.receipts, Requests: len(ix.entries), NotIntact: ix.notIntact, Last: ix.last, Read: ix.read, Tickets: ix.ticketed > 0,
 		Problems: append([]Problem(nil), ix.problems...), Store: "memory"}
 	for _, f := range ix.files {
 		s.Files = append(s.Files, f.Path)
@@ -834,7 +860,8 @@ type requestBody struct {
 	Prompt      string `json:"prompt"`
 	PromptCut   bool   `json:"prompt_cut"`
 	ToolResults *struct {
-		N int `json:"n"`
+		N       int      `json:"n"`
+		Actions []string `json:"actions"`
 	} `json:"tool_results"`
 	Messages int    `json:"messages"`
 	Encoding string `json:"encoding"`
@@ -890,8 +917,10 @@ type responseBody struct {
 	ToolCalls []ToolCall `json:"tool_calls"`
 	Stop      string     `json:"stop"`
 	Usage     *struct {
-		In  int64 `json:"in"`
-		Out int64 `json:"out"`
+		In         int64 `json:"in"`
+		Out        int64 `json:"out"`
+		CacheRead  int64 `json:"cache_read"`
+		CacheWrite int64 `json:"cache_write"`
 	} `json:"usage"`
 	Millis   int64     `json:"ms"`
 	Complete bool      `json:"complete"`
@@ -920,6 +949,12 @@ type Source interface {
 	ListUsers() ([]UserStats, error)
 	Summary() (Status, error)
 	Open(req string) (Detail, bool, error)
+	// Задачи (tickets.go): список, одна задача целиком и запросы, которые
+	// принесли модели результаты действий в базах ids.
+	ListTickets(q Query) ([]TicketRow, error)
+	OpenTicket(q Query) (TicketPage, bool, error)
+	ListCarriers(ids []string) (map[string]Carrier, error)
+	Question(c Carrier) (*Question, error)
 }
 
 func (ix *Index) ListRequests(q Query) ([]Entry, error) { return ix.Requests(q), nil }

@@ -36,7 +36,7 @@ func TestCheckTickets(t *testing.T) {
 		"a number":          {[]string{"PAY-142"}, "letters, digits and _"},
 		"a regexp":          {[]string{".*"}, "letters, digits and _"},
 		"too long":          {[]string{strings.Repeat("A", maxTicketPrefix+1)}, "1 to 32 characters"},
-		"twice":             {[]string{"PAY", "CRM", "pay"}, "named twice"},
+		"twice":             {[]string{"pay", "CRM", "PAY"}, "named twice"},
 		"not UTF-8":         {[]string{"PA\xff"}, "tickets"},
 		"too many prefixes": {many, "at most 200"},
 	} {
@@ -205,6 +205,7 @@ func TestTicketIsKeptForTheSession(t *testing.T) {
 	}
 	tb.want("a subagent by its id alone", tb.ask("ivanov", "s1", "проверь CRM-5", headerAgentID, "a1b2"), "PAY-142", ticketBySession, named)
 	tb.want("another session", tb.ask("ivanov", "s2", "привет"), "", "", "")
+	tb.want("a subagent of a session without a number", tb.ask("ivanov", "s2", "проверь CRM-5", headerAgentID, "a1b2"), "", "", "")
 	tb.want("another person, the same session", tb.ask("petrova", "s1", "привет"), "", "", "")
 	tb.want("the next number", tb.ask("ivanov", "s1", "готово, теперь CRM-8"), "CRM-8", ticketByText, "")
 	next := tb.req
@@ -336,10 +337,22 @@ func TestTicketsSurviveARestart(t *testing.T) {
 	if got := tb.g.tickets.held["ivanov\x00s2"]; got.req != named.req || !got.at.Equal(named.at) {
 		t.Errorf("s2 after a restart: %+v, want %+v", got, named)
 	}
-	// Месяц спустя прежние сеансы не поднимаются.
+	// Месяц спустя прежние сеансы не поднимаются — ни из повёрнутых файлов,
+	// ни из текущего.
 	tb.clock.add(ticketKeep)
 	if log := tb.restart(); strings.Contains(log, "task numbers") || len(tb.g.tickets.held) != 0 {
 		t.Errorf("a month later: %v, log %s", tb.g.tickets.held, log)
+	}
+	one := newTicketBench(t)
+	one.ask("ivanov", "s1", "PAY-1")
+	one.clock.add(ticketKeep - time.Hour)
+	one.ask("ivanov", "s2", "PAY-2")
+	if one.restart(); len(one.g.tickets.held) != 2 {
+		t.Errorf("from one file: %v", one.g.tickets.held)
+	}
+	one.clock.add(time.Hour)
+	if one.restart(); len(one.g.tickets.held) != 1 || one.g.tickets.held["ivanov\x00s2"].id != "PAY-2" {
+		t.Errorf("from one file a month later: %v", one.g.tickets.held)
 	}
 }
 

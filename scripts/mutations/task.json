@@ -1,0 +1,217 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./internal/mcpserver/",
+  "./internal/mcp1c/",
+  "./internal/view/",
+  "./internal/gateway/"
+ ],
+ "run": "^Test(ActionID|ActionsInAToolResult|ReceiptNamesTheActions|GatewayFindsTheActionNumber|Ticket|Tickets|RequestsOfATicket|Carriers|PGMovesVersion4|PGSeesAChangedTicket|ServerTickets|EntryNamesTheTicket)",
+ "note": "Страница задачи и связь запроса с действием в базе (DECISIONS, п. 126): номер действия из результата инструмента, отбор по сеансу и задаче, счёт задачи в памяти и в Postgres, кому что видно. Тестам PG нужен живой Postgres (ESVIEW_TEST_DSN): без него мутанты K20–K30 выживают.",
+ "mutations": [
+  {
+   "name": "K1 номер из списка прежних действий — действие запроса",
+   "file": "internal/llmgate/actionids.go",
+   "old": "\t\t\treturn bytes.HasPrefix(next, []byte(\"outcome\")) || bytes.HasPrefix(next, []byte(\"changes\"))",
+   "new": "\t\t\treturn len(next) > 0"
+  },
+  {
+   "name": "K2 у отката берётся номер возвращённого действия",
+   "file": "internal/llmgate/actionids.go",
+   "old": "\t\tcase bytes.HasSuffix(key, []byte(\"undo_action_id\")):\n\t\t\treturn true",
+   "new": "\t\tcase bytes.HasSuffix(key, []byte(\"undo_action_id\")):\n\t\t\treturn false"
+  },
+  {
+   "name": "K3 номер отказанного действия теряется",
+   "file": "internal/llmgate/actionids.go",
+   "old": "\" was refused\", ",
+   "new": ""
+  },
+  {
+   "name": "K4 действие, которое не откатили, — действие запроса",
+   "file": "internal/llmgate/actionids.go",
+   "old": "\tif !ok || bytes.HasSuffix(lead, []byte(\" of \")) || bytes.HasSuffix(lead, []byte(\" the \")) {",
+   "new": "\tif !ok {"
+  },
+  {
+   "name": "K5 один номер дважды",
+   "file": "internal/llmgate/actionids.go",
+   "old": " && !slices.Contains(ids, id) {",
+   "new": " {"
+  },
+  {
+   "name": "K6 номеров на квитанцию без предела",
+   "file": "internal/llmgate/actionids.go",
+   "old": "\tfor off := 0; len(ids) < maxActions; {",
+   "new": "\tfor off := 0; ; {"
+  },
+  {
+   "name": "K7 номера из прежних результатов разговора (OpenAI)",
+   "file": "internal/llmgate/openai.go",
+   "old": "\tp.ToolResults, p.ToolResultBytes, p.Actions = nw.tools, nw.bytes, nw.acts\n",
+   "new": "\tp.ToolResults, p.ToolResultBytes, p.Actions = nw.tools, nw.bytes, nil\n"
+  },
+  {
+   "name": "K8 за номер действия сходит любая строка",
+   "file": "internal/gateway/actionid.go",
+   "old": "\t\tdefault:\n\t\t\treturn false\n",
+   "new": "\t\tdefault:\n"
+  },
+  {
+   "name": "K9 действие принёс последний запрос, а не первый",
+   "file": "internal/view/tickets.go",
+   "old": "was == nil || e.Time.Before(was.Time) {",
+   "new": "was == nil || e.Time.After(was.Time) {"
+  },
+  {
+   "name": "K10 ушедший запрос держит номер",
+   "file": "internal/view/tickets.go",
+   "old": "\t\t\tdelete(ix.carried, id)\n",
+   "new": ""
+  },
+  {
+   "name": "K11 кэш OpenAI прибавлен к входу",
+   "file": "internal/view/tickets.go",
+   "old": "\tif e.API == anthropicAPI {\n\t\ts.TokensCache += e.TokensCache\n\t}",
+   "new": "\ts.TokensCache += e.TokensCache"
+  },
+  {
+   "name": "K12 сбой служебного запроса — сбой работы",
+   "file": "internal/view/tickets.go",
+   "old": " && slices.Contains(workClasses, e.Class)\n}",
+   "new": "\n}"
+  },
+  {
+   "name": "K13 отказ по правилам — сбой",
+   "file": "internal/view/tickets.go",
+   "old": "\treturn e.Error != refusedError && (e.Error != \"\" ||",
+   "new": "\treturn (e.Error != \"\" ||"
+  },
+  {
+   "name": "K14 вопрос субагента — вопрос человека",
+   "file": "internal/view/tickets.go",
+   "old": "\treturn e.AgentID == \"\" && (e.Class",
+   "new": "\treturn (e.Class"
+  },
+  {
+   "name": "K15 вопрос — из чужого сеанса с тем же номером",
+   "file": "internal/view/tickets.go",
+   "old": "e.Session == c.Session && e.User == c.User && ",
+   "new": "e.Session == c.Session && "
+  },
+  {
+   "name": "K16 страница задачи показывает и невидимое",
+   "file": "internal/view/tickets.go",
+   "old": "\tq = Query{User: q.User, From: q.From, To: q.To, Only: q.Only, Ticket: q.Ticket}",
+   "new": "\tq = Query{User: q.User, From: q.From, To: q.To, Ticket: q.Ticket}"
+  },
+  {
+   "name": "K17 список задач считает и невидимое",
+   "file": "internal/view/tickets.go",
+   "old": "\tq = Query{User: q.User, From: q.From, To: q.To, Only: q.Only}\n\ttype sums",
+   "new": "\tq = Query{User: q.User, From: q.From, To: q.To}\n\ttype sums"
+  },
+  {
+   "name": "K18 отбор по сеансу не отбирает",
+   "file": "internal/view/index.go",
+   "old": "\t\tq.Session != \"\" && e.Session != q.Session,\n",
+   "new": ""
+  },
+  {
+   "name": "K19 отбор по задаче не отбирает",
+   "file": "internal/view/index.go",
+   "old": "\t\tq.Ticket != \"\" && e.ticketID() != q.Ticket,\n",
+   "new": ""
+  },
+  {
+   "name": "K20 база: отбор по задаче не отбирает",
+   "file": "internal/view/pg.go",
+   "old": "\t\twhere = append(where, \"ticket <> '' AND ticket = \"+lit(q.Ticket))\n",
+   "new": ""
+  },
+  {
+   "name": "K21 база: действие, которое раньше принёс другой запрос, — и этого",
+   "file": "internal/view/pgtickets.go",
+   "old": " AND (e.asked_at, e.req) < (r.asked_at, r.req)",
+   "new": " AND false"
+  },
+  {
+   "name": "K22 база: действие принёс последний запрос",
+   "file": "internal/view/pgtickets.go",
+   "old": "ORDER BY a.id, r.asked_at, r.req`",
+   "new": "ORDER BY a.id, r.asked_at DESC, r.req`"
+  },
+  {
+   "name": "K23 база: вопрос субагента — вопрос человека",
+   "file": "internal/view/pgtickets.go",
+   "old": "(request IS NOT NULL AND agent_id = '' AND class",
+   "new": "(request IS NOT NULL AND class"
+  },
+  {
+   "name": "K24 база: сбой служебного запроса — сбой работы",
+   "file": "internal/view/pgtickets.go",
+   "old": " AND class = ANY(\" + textArray(workClasses) + \"))\"",
+   "new": ")\""
+  },
+  {
+   "name": "K25 база: кэш OpenAI прибавлен к входу",
+   "file": "internal/view/pgtickets.go",
+   "old": "sqlTotal(\"CASE WHEN api = \"+lit(anthropicAPI)+\" THEN tokens_cache ELSE 0 END\")",
+   "new": "sqlTotal(\"tokens_cache\")"
+  },
+  {
+   "name": "K26 база: перенос версии 4 не заполняет задачу",
+   "file": "internal/view/pg.go",
+   "old": "fresh := []string{`\"agent_id\":`, `\"client\":`, `\"ticket\":`, `\"actions\":`}",
+   "new": "fresh := []string{`\"nothing\":`}"
+  },
+  {
+   "name": "K27 база: перенос не заполняет кэш",
+   "file": "internal/view/pg.go",
+   "old": "\t\treturn strconv.FormatInt(e.TokensCache, 10)",
+   "new": "\t\treturn \"\""
+  },
+  {
+   "name": "K28 база: чужая задача в столбце — строка цела",
+   "file": "internal/view/pg.go",
+   "old": "\t\t{\"ticket\", cols.ticketID() == pgText(e.ticketID())},\n",
+   "new": ""
+  },
+  {
+   "name": "K29 база: чужие действия в столбце — строка цела",
+   "file": "internal/view/pg.go",
+   "old": "\t\t{\"actions\", sameStrings(cols.Actions, e.Actions)},\n",
+   "new": ""
+  },
+  {
+   "name": "K30 база: таблицы версии 4 не переносятся",
+   "file": "internal/view/pg.go",
+   "old": "\tcase 1, 2, 3, 4:\n",
+   "new": "\tcase 1, 2, 3:\n"
+  },
+  {
+   "name": "K31 действие называет запрос, которого смотрящему не видно",
+   "file": "internal/view/server.go",
+   "old": "ok && v.sees(c.User) {",
+   "new": "ok {"
+  },
+  {
+   "name": "K32 просмотр задачи не пишется",
+   "file": "internal/view/server.go",
+   "old": "\tif !s.viewed(w, ViewEvent{Viewer: v.name, What: \"ticket\", Query: seen}, true) {\n\t\treturn\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "K33 в карточке запроса — действие, которого смотрящему не видно",
+   "file": "internal/view/server.go",
+   "old": "d.Acts = s.acts.ByIDs(d.Actions, v.sees)",
+   "new": "d.Acts = s.acts.ByIDs(d.Actions, func(string) bool { return true })"
+  },
+  {
+   "name": "K34 задача не говорит о действиях, которых не показать",
+   "file": "internal/view/server.go",
+   "old": "\tp.Unread = max(0, len(p.carried)-len(p.Actions))\n",
+   "new": ""
+  }
+ ]
+}

@@ -37,6 +37,8 @@ type parsedRequest struct {
 	// содержимого в теле. Само содержимое в квитанцию не идёт.
 	ToolResults     int
 	ToolResultBytes int64
+	// Actions — номера действий esmcp в этих результатах (actionids.go).
+	Actions []string
 }
 
 // parseRequest разбирает тело запроса вида k.
@@ -337,6 +339,7 @@ func parseMessages(body []byte, maxText int) parsedRequest {
 				case "tool_result":
 					p.ToolResults++
 					p.ToolResultBytes += int64(len(b.Content))
+					p.Actions = addActions(p.Actions, b.Content)
 				}
 			})
 			if errors.Is(err, errTooMany) {

@@ -602,7 +602,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Task:     ex.task,
 	}
 	if parsed.ToolResults > 0 {
-		rb.ToolResults = &sizeCount{N: parsed.ToolResults, Bytes: parsed.ToolResultBytes}
+		rb.ToolResults = &sizeCount{N: parsed.ToolResults, Bytes: parsed.ToolResultBytes, Actions: parsed.Actions}
 	}
 	ex.model = parsed.Model
 	if pol != nil && pol.Refused != "" {
@@ -1287,9 +1287,12 @@ type responseBody struct {
 	Seen *SeenNote `json:"seen,omitempty"`
 }
 
+// sizeCount — результаты инструментов запроса: сколько их, размер и номера
+// действий, которые сделал в них сервер esmcp (actionids.go).
 type sizeCount struct {
-	N     int   `json:"n"`
-	Bytes int64 `json:"bytes"`
+	N       int      `json:"n"`
+	Bytes   int64    `json:"bytes"`
+	Actions []string `json:"actions,omitempty"`
 }
 
 // toolCallOut — вызов инструмента в квитанции ответа: имя и аргументы, как

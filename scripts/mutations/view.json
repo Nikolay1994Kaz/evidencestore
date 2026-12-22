@@ -225,8 +225,8 @@
   {
    "name": "V37 ушедшая запись находится по имени",
    "file": "internal/view/index.go",
-   "old": "\t\tfor _, e := range ix.entries[:extra] {\n\t\t\tdelete(ix.byReq, e.Req)\n\t\t}\n\t\tclear",
-   "new": "\t\tclear"
+   "old": "\t\tfor _, e := range ix.entries[:extra] {\n\t\t\tdelete(ix.byReq, e.Req)\n",
+   "new": "\t\tfor _, e := range ix.entries[:extra] {\n"
   },
   {
    "name": "V38 список не обрезается",
@@ -297,8 +297,8 @@
   {
    "name": "V49 перенос версии 1: local не заполнен — ушедшие к локальной модели «не целы» и в облаке",
    "file": "internal/view/pg.go",
-   "old": "\t\t\tif e.Local != \"\" || e.refusedBy() != \"\" {\n\t\t\t\tvals = append(vals,",
-   "new": "\t\t\tif false {\n\t\t\t\tvals = append(vals,"
+   "old": "\t\t\tif e.Local == \"\" && e.refusedBy() == \"\" && e.Client == \"\"",
+   "new": "\t\t\tif from == 1 && e.Client == \"\""
   },
   {
    "name": "V50 перенос версии 1: версия не сдвинута — перенос при каждом запуске",

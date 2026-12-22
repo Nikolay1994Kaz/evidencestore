@@ -31,6 +31,7 @@ type mcp struct {
 	key     ed25519.PrivateKey
 	at      time.Time
 	n       int
+	real    bool // номера действий — вида, в каком их пишет esmcp
 }
 
 func newMCP(t *testing.T, dir, name, gw string, seed byte) *mcp {
@@ -62,6 +63,9 @@ func (m *mcp) intent(agent, tool, reason, sql string, more map[string]any) (stri
 	m.t.Helper()
 	m.n++
 	id := fmt.Sprintf("%s-a%03d", m.gateway, m.n)
+	if m.real {
+		id = fmt.Sprintf("%s-%012x", m.at.Format("20060102T150405Z"), m.n)
+	}
 	body := map[string]any{"action_id": id, "time": m.at.Add(500 * time.Millisecond).Format(time.RFC3339Nano), "agent": agent, "tool": tool, "reason": reason,
 		"outcome": "pending", "client": map[string]string{"name": "claude-code", "version": "2.1"}, "sql": sql, "xid": fmt.Sprint(700 + m.n)}
 	for k, v := range more {

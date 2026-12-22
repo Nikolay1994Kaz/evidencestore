@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
@@ -137,4 +140,42 @@ func TestReceiptsNameTheOwner(t *testing.T) {
 			t.Errorf("receipt %d: %s; want the agent nightly and its owner ivanov", i, r.Body)
 		}
 	}
+}
+
+// ⭐ П. 126: номер действия из ответа сервера — успешного, отказанного и
+// сломавшегося, действия и отката — находит шлюз перед моделью
+// (llmgate.ActionsIn) и только его: ни список прежних действий, ни сверка
+// отката, ни прочитанные строки за действие не сойдут. Поменяются слова
+// ответа — упадёт здесь, а не потеряется связь запроса с базой.
+func TestGatewayFindsTheActionNumber(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	db := &fakeDB{answers: undoAnswers, fail: map[string]error{"DELETE FROM nope": errors.New("no such table")}}
+	s := serverOn(t, db, path, nil)
+	n := 0
+	id := func(i int) string { return fmt.Sprintf("20261222T101530Z-%012x", i) }
+	s.newID = func() string { n++; return id(n) }
+	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLineOf(id(1))}, nil }
+	look := func(name, args string, refused bool, want ...string) string {
+		t.Helper()
+		text, isErr := callText(t, s, name, args)
+		raw, _ := json.Marshal(text)
+		if got := llmgate.ActionsIn(raw); isErr != refused || !slices.Equal(got, want) {
+			t.Errorf("%s %s: error %v, the gateway finds %q, want %q\n%s", name, args, isErr, got, want, text)
+		}
+		return text
+	}
+	look("execute", `{"sql":"UPDATE accounts SET note = 'b'"}`, false, id(1))
+	look("execute", `{"sql":"DELETE FROM nope"}`, true, id(2))
+	if list := look("actions", `{}`, false); !strings.Contains(list, id(1)) {
+		t.Errorf("the list does not name the action: %s", list)
+	}
+	if pv := look("undo_preview", `{"action_id":"`+id(1)+`"}`, false); !strings.Contains(pv, id(1)) {
+		t.Errorf("the preview does not name the action: %s", pv)
+	}
+	look("undo_apply", `{"action_id":"`+id(1)+`"}`, false, id(3))
+	s.cfg.RowLimit = 1
+	look("undo_apply", `{"action_id":"`+id(1)+`"}`, true, id(4))
+	s.cfg.ActionsPerMinute = 1
+	look("execute", `{"sql":"UPDATE accounts SET note = 'c'"}`, true, id(5))
+	look("undo_apply", `{"action_id":"`+id(1)+`"}`, true, id(6))
 }

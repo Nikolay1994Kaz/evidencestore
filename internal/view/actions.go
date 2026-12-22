@@ -109,6 +109,9 @@ type Action struct {
 	// (п. 118): версия файла и номер решившего правила (0 — ни одно не
 	// подошло); nil — квитанция сервера без правил.
 	Policy *gateway.PolicyRef `json:"policy,omitempty"`
+	// From — запрос, который принёс модели результат этого действия (п. 126);
+	// ставит сервер. nil — агент ходил мимо шлюза, или запроса не видно.
+	From *Carrier `json:"from,omitempty"`
 
 	// Intact — подписи и сцепка обеих квитанций целы.
 	Intact  bool   `json:"intact"`
@@ -709,6 +712,22 @@ func (a *Actions) List(q ActionQuery) []Action {
 			break
 		}
 		out = append(out, a.out(e))
+	}
+	return out
+}
+
+// ByIDs — действия с номерами ids, по порядку номеров: те, чьего агента видит
+// смотрящий. Номер у двух источников — два действия (P-714): отдаются оба.
+func (a *Actions) ByIDs(ids []string, sees func(agent string) bool) []Action {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	out := []Action{}
+	for _, id := range ids {
+		for _, s := range a.sources {
+			if e := s.byID[id]; e != nil && sees(e.Agent) {
+				out = append(out, a.out(e))
+			}
+		}
 	}
 	return out
 }

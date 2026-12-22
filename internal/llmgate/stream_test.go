@@ -2,6 +2,7 @@ package llmgate
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -166,7 +167,7 @@ func TestParseRequest(t *testing.T) {
 	} {
 		got := parseRequest(kindMessages, []byte(c.body), 1<<10)
 		got.Said = "" // TestSaid
-		if got != c.want {
+		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s:\n got %+v\nwant %+v", c.name, got, c.want)
 		}
 	}

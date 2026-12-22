@@ -32,6 +32,7 @@ type news struct {
 	said  saidText // parsedRequest.Said
 	tools int
 	bytes int64
+	acts  []string // parsedRequest.Actions
 }
 
 func freshNews(maxText int) news {
@@ -40,7 +41,14 @@ func freshNews(maxText int) news {
 
 func (nw *news) to(p *parsedRequest) {
 	p.Text, p.TextCut, p.Said = nw.text.String(), nw.text.cut, nw.said.String()
-	p.ToolResults, p.ToolResultBytes = nw.tools, nw.bytes
+	p.ToolResults, p.ToolResultBytes, p.Actions = nw.tools, nw.bytes, nw.acts
+}
+
+// tool — результат инструмента raw.
+func (nw *news) tool(raw json.RawMessage) {
+	nw.tools++
+	nw.bytes += int64(len(raw))
+	nw.acts = addActions(nw.acts, raw)
 }
 
 // user — сообщение отправителя с содержимым raw: его текст (куски видов
@@ -86,8 +94,7 @@ func parseChat(body []byte, maxText int) parsedRequest {
 		case "user":
 			bad = nw.user(&wk, m.Content, "text")
 		case "tool", "function":
-			nw.tools++
-			nw.bytes += int64(len(m.Content))
+			nw.tool(m.Content)
 		}
 	})
 	if err != nil || bad != nil {
@@ -135,8 +142,7 @@ func parseResponses(body []byte, maxText int) parsedRequest {
 		case fromModel(string(it.Type), string(it.Role)):
 			nw = freshNews(maxText)
 		case strings.HasSuffix(string(it.Type), "_output"): // function_call_output, custom_tool_call_output…
-			nw.tools++
-			nw.bytes += int64(len(it.Output))
+			nw.tool(it.Output)
 		case (it.Type == "" || it.Type == "message") && it.Role == "user":
 			bad = nw.user(&wk, it.Content, "input_text", "text")
 		}

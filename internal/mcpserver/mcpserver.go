@@ -45,7 +45,6 @@ package mcpserver
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -222,11 +221,7 @@ func New(cfg Config, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	s := &Server{cfg: cfg, log: log, now: time.Now, cancelGrace: dbBackstop, newID: func() string {
-		var b [6]byte
-		rand.Read(b[:])
-		return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
-	}}
+	s := &Server{cfg: cfg, log: log, now: time.Now, cancelGrace: dbBackstop, newID: func() string { return gateway.NewActionID(time.Now()) }}
 	// Часы и номера действий у ядра — эти же: тесты подставляют свои
 	// (s.now, s.newID), и ядро идёт по ним.
 	s.core = mcpcore.New(mcpcore.Config{Log: log,
