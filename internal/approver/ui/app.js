@@ -270,6 +270,7 @@ function content(d, said) {
   put("Кто просит", whoText(d, d.department));
   put("Отвечает за агента", d.owner);
   put("Где", d.source);
+  if (isRecord(d)) put("Чем", d.tool);
   put("Когда", stamp(d.time));
   put("Правило", limitText(d));
   put("Зачем, словами агента", d.reason);
@@ -342,6 +343,9 @@ function outcome(d) {
       el("p", { text: "Сам агент о решении не узнает. Передайте это тому, кто с ним работает, — пусть вставит агенту:" }), el("div", { class: "say" }, el("code", { text: say }), copy));
   }
   case "used":
+    if (d.ran && d.ran.outcome === "committed" && d.ran.seen === "other") {
+      return box("warn", "Разрешение — " + d.by + ", " + stamp(d.at) + ". Система сказала, что изменение сделано: " + d.ran.id + ", " + stamp(d.ran.time) + ". Но в записи после него стояло не то, что вы разрешили: её дальше двинул робот или человек, или система не дала изменить поле. Посмотрите запись.");
+    }
     return box("ok", "Разрешение — " + d.by + ", " + stamp(d.at) + ". " + (d.ran && d.ran.outcome === "committed" ? "Действие выполнено: " + d.ran.id + ", " + stamp(d.ran.time) + "." :
       d.ran && d.ran.outcome === "pending" ? "Агент повторил вызов, исхода ещё нет: действие " + d.ran.id + "." : "Чем кончилось действие " + (d.ran ? d.ran.id : "") + ", неизвестно: проверьте " + (isRecord(d) ? "запись в системе." : "в базе.")));
   case "denied": return box("bad", "Запретил(а) " + d.by + ", " + stamp(d.at) + ". Агент это действие не выполнит.", ...words);

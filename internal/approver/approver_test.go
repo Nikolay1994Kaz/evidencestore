@@ -633,7 +633,7 @@ func TestApprovalEndToEnd(t *testing.T) {
 func TestApprovalOfARecordEndToEnd(t *testing.T) {
 	b := newBench(t)
 	var mu sync.Mutex
-	stage, sent := `"<Новая>"`, 0
+	stage, sent, robot := `"<Новая>"`, 0, false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -642,7 +642,9 @@ func TestApprovalOfARecordEndToEnd(t *testing.T) {
 				Stage json.RawMessage `json:"stage"`
 			}
 			json.NewDecoder(r.Body).Decode(&f)
-			stage = string(f.Stage)
+			if stage = string(f.Stage); robot {
+				stage = `"Доставка"`
+			}
 			sent++
 		}
 		fmt.Fprintf(w, `{"id": 410, "stage": %s, "sum": 9007199254740993.10}`, stage)
@@ -713,8 +715,28 @@ func TestApprovalOfARecordEndToEnd(t *testing.T) {
 	}
 	b.poll()
 	for _, r := range b.requests("t-petrova") {
-		if r.ID == again && (r.Status != Used || r.Ran == nil || r.Ran.Outcome != "committed") {
+		if r.ID == again && (r.Status != Used || r.Ran == nil || r.Ran.Outcome != "committed" || r.Ran.Seen != "new") {
 			t.Fatalf("on the page: %+v", r)
+		}
+	}
+	// Разрешённое сделано, а робот системы тут же двинул запись дальше: страница
+	// знает, что стоит в ней не то, что разрешили.
+	mu.Lock()
+	stage, robot = `"Новая"`, true
+	mu.Unlock()
+	id = ask()
+	for _, r := range b.requests("t-petrova") {
+		if r.ID == id {
+			b.decide("t-petrova", r.Ref, true, "")
+		}
+	}
+	if out := update(id); !strings.Contains(out, `\"now\":{\"stage\":\"Доставка\"}`) {
+		t.Fatalf("the record is moved on: %s", out)
+	}
+	b.poll()
+	for _, r := range b.requests("t-petrova") {
+		if r.ID == id && (r.Status != Used || r.Ran.Outcome != "committed" || r.Ran.Seen != "other") {
+			t.Fatalf("on the page: %+v", r.Ran)
 		}
 	}
 }

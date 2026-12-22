@@ -150,6 +150,8 @@ type UndoRef struct {
 	Tool    string    `json:"tool"`
 	Time    time.Time `json:"time"`
 	Outcome string    `json:"outcome"`
+	// Seen — у изменения записи: что она показала после него (Action.Seen).
+	Seen string `json:"seen,omitempty"`
 }
 
 // ActionChange — изменение объекта 1С (mcp1c.Change).
@@ -733,7 +735,7 @@ func (a *Actions) out(e *Action) Action {
 
 // refTo — действие u одной строкой у другого действия.
 func refTo(u *Action) *UndoRef {
-	return &UndoRef{Ref: u.Ref, ID: u.ID, Source: u.Source, Agent: u.Agent, Tool: u.Tool, Time: u.Time, Outcome: u.Outcome}
+	return &UndoRef{Ref: u.Ref, ID: u.ID, Source: u.Source, Agent: u.Agent, Tool: u.Tool, Time: u.Time, Outcome: u.Outcome, Seen: u.Seen}
 }
 
 // Asked — тело квитанции, по которому человек решает о действии ref: его
