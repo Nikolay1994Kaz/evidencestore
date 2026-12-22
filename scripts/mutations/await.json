@@ -1,6 +1,7 @@
 {
  "packages": [
   "./internal/mcpcore/",
+  "./internal/mcphttp/",
   "./cmd/esmcp/",
   "./internal/clientsetup/"
  ],
@@ -16,8 +17,8 @@
   {
    "name": "A3 потраченное ждёт",
    "file": "internal/mcpcore/await.go",
-   "old": "if q == nil || q.Used != \"\" || q.Sum != sum {",
-   "new": "if q == nil || q.Sum != sum {"
+   "old": "if q == nil || q.Used != \"\" || cmp.Or(q.Call, q.Sum) != sum {",
+   "new": "if q == nil || cmp.Or(q.Call, q.Sum) != sum {"
   },
   {
    "name": "A4 решений не прочесть — ждёт",
@@ -300,6 +301,36 @@
    "file": "internal/clientsetup/codex.go",
    "old": "[\"']\\d+[\"']\\s*)?\\}",
    "new": "[\"']\\d+[\"']\\s*)\\}"
+  },
+  {
+   "name": "C1 вызов с другим изменением ждёт",
+   "file": "internal/mcpcore/await.go",
+   "old": "cmp.Or(q.Call, q.Sum) != sum {",
+   "new": "cmp.Or(q.Call, q.Sum) != sum && false {"
+  },
+  {
+   "name": "C2 система с HTTP API: вызов не узнаёт своего запроса",
+   "file": "internal/mcpcore/await.go",
+   "old": "cmp.Or(q.Call, q.Sum) != sum {",
+   "new": "q.Sum != sum {"
+  },
+  {
+   "name": "C3 система с HTTP API: отпечаток вызова не помнится",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "More: q.More, Call: q.Call})",
+   "new": "More: q.More})"
+  },
+  {
+   "name": "C4 система с HTTP API: отпечаток вызова не снят",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "if b, ok := st.b.(AsCalled); ok {",
+   "new": "if b, ok := st.b.(AsCalled); ok && false {"
+  },
+  {
+   "name": "C5 система с HTTP API: в отпечатке вызова — прежние значения",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "\tc.Before = nil\n\tcalled := ",
+   "new": "\tcalled := "
   }
  ]
 }

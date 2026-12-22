@@ -21,7 +21,7 @@ import (
 // вызове их нет. Разрешили — изменение уходит само и один раз; запись поправили,
 // пока человек думал, — его решение к ней уже не годится; агент зовёт другое —
 // ждать ему нечего.
-func TestTheCallWaitsForTheDecision(t *testing.T) {
+func TestAwaitTheDecision(t *testing.T) {
 	desk := approvaltest.New(t)
 	lim := limits
 	lim.Approve = true
