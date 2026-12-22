@@ -98,7 +98,7 @@
    "name": "D16 признак успеха с чужой подстановкой — можно",
    "file": "internal/mcphttp/desc.go",
    "old": "if q := t.param(name); !own && (q == nil || name == argFields) {",
-   "new": "if false {"
+   "new": "if q := t.param(name); !own && (q == nil || name == argFields) && false {"
   },
   {
    "name": "D17 признак успеха — объект",
