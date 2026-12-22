@@ -15,7 +15,7 @@ const state = {
   me: null, // кто смотрит и какие отделы ему видны (/api/me)
   rows: [], trs: new Map(), more: false,
   timer: null, busy: false, gen: 0, // gen — номер отбора: ответ на прежний не применяется
-  receipts: -1, counts: null, users: [], usersAt: 0, trail: [], since: "",
+  receipts: "", counts: null, users: [], usersAt: 0, trail: [], since: "",
   tasks: 0, open: new Set(), steps: new Map(), // задачи списка: сколько их, какие раскрыты, сколько шагов было у каждой
   tab: "requests", // вкладка: requests — запросы к моделям, actions — действия в базах
   acts: { rows: [], known: null, sig: "", more: false, source: "", outcome: "" },
@@ -402,7 +402,7 @@ function row(e) {
   }
   const tr = el("tr", { class: route, "data-req": e.req },
     el("td", { text: when(e.time) }),
-    el("td", {}, e.user, viaMark(e), seenMark(e)),
+    el("td", {}, el("span", { class: "person", text: e.user }), viaMark(e), seenMark(e)),
     el("td", {}, where),
     el("td", {}, withHidden(el("div", { class: "clip" }), questionOf(e))),
     el("td", {}, withHidden(el("div", { class: "clip" }), e.answer || ""), callsLine(e)),
@@ -823,6 +823,11 @@ function renderUsers(users) {
 function renderStatus(s) {
   const box = $("status");
   box.textContent = "";
+  // Свой журнал: о чужих квитанциях и файлах сервера ему не говорят.
+  if (state.me && state.me.own) {
+    box.append("Ваших запросов: " + num(s.requests) + (state.since ? " · первый: " + when(s.since) : "") + " · последний: " + when(s.last));
+    return;
+  }
   box.append("Квитанций: " + num(s.receipts) + " · запросов: " + num(s.requests) + " · ");
   box.append(s.not_intact ? el("span", { class: "bad", text: "при чтении файлов не целы: " + num(s.not_intact) })
     : el("span", { class: "ok", text: "при чтении файлов все целы" }));
@@ -849,13 +854,16 @@ async function refresh(full) {
   try {
     const st = await api("/api/status");
     if (gen !== state.gen) return;
-    const moved = full || st.receipts !== state.receipts;
+    // seen — прочитано ли новое: у своего журнала счёта квитанций нет, его
+    // меняют число его запросов и время последнего.
+    const seen = [st.receipts, st.requests, st.last].join("|");
+    const moved = full || seen !== state.receipts;
     const [rows, routes, users] = await Promise.all([
       api("/api/requests?" + params(false)),
       moved ? api("/api/routes?" + params(true)) : null,
       moved ? api("/api/users") : null]);
     if (gen !== state.gen) return;
-    state.receipts = st.receipts;
+    state.receipts = seen;
     state.since = st.since && !st.since.startsWith("0001") ? st.since : "";
     // Сотрудники — заново, когда пришли, и раз в полминуты: «N мин назад»
     // идёт, а чаще перерисовка только мешала бы нажать.
@@ -954,6 +962,12 @@ async function showDetail(req) {
   body.append(pathOf(d));
   const why = whyOf(d);
   if (why) body.append(why);
+  const again = resumeOf(d);
+  if (again) {
+    const copy = el("button", { type: "button", class: "linklike", text: "скопировать" });
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(again); copy.textContent = "скопировано"; } catch (e) { copy.textContent = "выделите и скопируйте"; } };
+    body.append(el("p", { class: "resume" }, "Продолжить этот разговор в терминале: ", el("code", { text: again }), " ", copy));
+  }
   body.append(el("h3", { text: "Вопрос" }), withHidden(el("pre"), questionOf(d)));
   body.append(el("details", {}, el("summary", { text: "Весь текст запроса, как его записал шлюз (со служебными блоками клиента)" }),
     withHidden(el("pre"), d.prompt || "")));
@@ -1002,6 +1016,16 @@ async function showDetail(req) {
   body.append(el("h3", { text: "Подробности" }), dl);
   $("detail").hidden = false;
   $("detail").querySelector(".card").scrollTop = 0;
+}
+
+// resumeOf — команда, которой человек продолжит этот разговор у себя: номер
+// сеанса в журнале — тот же, по которому его знает программа. Только в своём
+// запросе: чужой разговор лежит на чужой машине. "" — продолжить нечем (чат,
+// сайт, служебный запрос, программа своего сеанса не назвала).
+function resumeOf(d) {
+  if (!state.me || d.user !== state.me.viewer || d.via || byBrowser(d) || d.class === "auxiliary") return "";
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(d.session || "")) return "";
+  return d.api === "anthropic" ? "claude --resume " + d.session : d.api === "openai" ? "codex resume " + d.session : "";
 }
 
 const arrow = () => el("span", { class: "arrow", text: "→" });
@@ -1326,6 +1350,7 @@ function renderActionChips(st) {
 function renderActionsStatus(st) {
   const box = $("status");
   box.textContent = "";
+  if (state.me && state.me.own) { box.append("Действия вашего агента в базах"); return; }
   box.append("Серверов: " + num(st.sources.length) + " · квитанций: " + num(st.receipts) + " · действий: " + num(st.actions) + " · ");
   box.append(st.not_intact ? el("span", { class: "bad", text: "при чтении файлов не целы: " + num(st.not_intact) })
     : el("span", { class: "ok", text: "при чтении файлов все целы" }));
@@ -1458,13 +1483,13 @@ function setTab(tab) {
   $("tab-actions").setAttribute("aria-pressed", String(acts));
   $("routes").hidden = acts; $("who").hidden = acts; $("requests").hidden = acts; $("actions").hidden = !acts;
   if (acts) $("more").hidden = true;
-  $("q").placeholder = acts ? "Поиск по причине, SQL, операциям, ошибке, номеру транзакции" : "Поиск по вопросам, ответам и командам";
-  state.receipts = -1; // сводка запросов — заново, когда к ним вернутся
+  $("q").placeholder = acts ? "Поиск по причине, SQL, операциям, ошибке, номеру транзакции" : state.me && state.me.own ? "Поиск по своим вопросам, ответам и командам" : "Поиск по вопросам, ответам и командам";
+  state.receipts = ""; // сводка запросов — заново, когда к ним вернутся
   refresh(true);
 }
 
 function showLogin(msg) {
-  $("app").hidden = true; $("login").hidden = false; $("live").hidden = true;
+  $("app").hidden = true; $("login").hidden = false; $("live").hidden = true; $("me").hidden = true;
   if (msg) { $("login-error").textContent = msg; $("login-error").hidden = false; }
   clearInterval(state.timer);
 }
@@ -1475,7 +1500,14 @@ function showLogin(msg) {
 async function whoami() {
   try { state.me = await api("/api/me"); } catch (e) { return; }
   const me = $("me");
-  me.textContent = "Вы: " + state.me.viewer + (state.me.all ? " · видите всех" : " · видите: " + (state.me.departments.join(", ") || "никого"));
+  const own = state.me.own;
+  document.body.classList.toggle("own", own);
+  $("title").textContent = own ? "Мои запросы к ИИ" : "Запросы сотрудников к ИИ";
+  document.title = $("title").textContent + " — esview";
+  $("th-who").textContent = own ? "Откуда" : "Сотрудник";
+  if (state.tab === "requests") $("q").placeholder = own ? "Поиск по своим вопросам, ответам и командам" : "Поиск по вопросам, ответам и командам";
+  me.textContent = "Вы: " + state.me.viewer + (own ? " · здесь только ваши запросы — то же, что видит о них ваш руководитель"
+    : state.me.all ? " · видите всех" : " · видите: " + state.me.departments.join(", ") + " и свои запросы");
   me.hidden = false;
   const sel = $("dept");
   sel.textContent = "";
@@ -1490,9 +1522,27 @@ async function whoami() {
   if (!state.me.actions && state.tab === "actions") setTab("requests");
 }
 
-function start() {
-  $("login").hidden = true; $("app").hidden = false; $("live").hidden = false;
-  whoami();
+// enter — вход по ссылке с одноразовым билетом (#ticket=…): её открывает
+// программа, у которой есть токен этого человека (essetup -journal). Билет
+// страница меняет на токен и из адреса убирает.
+async function enter() {
+  const m = /^#ticket=([0-9A-Za-z_-]{16,128})$/.exec(location.hash);
+  if (!m) { if (token()) start(); else showLogin(); return; }
+  history.replaceState(null, "", location.pathname + location.search);
+  try {
+    const r = await fetch("/api/tickets/redeem", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ticket: m[1] }) });
+    if (!r.ok) { showLogin(r.status === 410 ? "Ссылка для входа уже сработала или устарела: она действует минуту и один раз. Откройте журнал той же командой ещё раз." : "Войти по ссылке не вышло: " + r.status); return; }
+    sessionStorage.setItem("esview-token", (await r.json()).token);
+  } catch (e) { showLogin("Войти по ссылке не вышло: " + e.message); return; }
+  start();
+}
+
+async function start() {
+  $("login").hidden = true; $("live").hidden = false;
+  // Чей это журнал — до первой отрисовки: свой выглядит иначе.
+  await whoami();
+  if (!token() || !$("login").hidden) return; // токен не подошёл
+  $("app").hidden = false;
   refresh(true);
   clearInterval(state.timer);
   state.timer = setInterval(() => { if (!document.hidden) refresh(false); }, POLL);
@@ -1517,7 +1567,7 @@ $("more").onclick = () => loadMore();
 $("close").onclick = closeDetail;
 $("detail").onclick = (ev) => { if (ev.target === $("detail")) closeDetail(); };
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeDetail(); });
-window.addEventListener("hashchange", () => { if (token()) openHash(); });
+window.addEventListener("hashchange", () => { if (/^#ticket=/.test(location.hash)) enter(); else if (token()) openHash(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && token()) refresh(false); });
 
-if (token()) start(); else showLogin();
+enter();

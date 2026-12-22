@@ -4,7 +4,7 @@
   "./internal/view/",
   "./cmd/esview/"
  ],
- "run": "^Test(Silent|AccessToOther|PeopleKnow|ConfigUsersFile|ARefusedEdit|Departments|Viewers|Server)",
+ "run": "^Test(Silent|AccessToOther|PeopleKnow|ConfigUsersFile|ARefusedEdit|Departments|Viewers|Server|RunOwnJournal)",
  "note": "Кто молчит (DECISIONS п. 126): люди с доступом к шлюзу, от которых запросов нет ни одного или давно; видимость по отделам, срок токена, начало журнала, показатели, настройки. S15 нужен ESVIEW_TEST_DSN.",
  "mutations": [
   {

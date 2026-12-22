@@ -83,6 +83,10 @@ type Config struct {
 	// от 1 до 365.
 	GatewayService string `json:"gateway_service"`
 	SilentDays     int    `json:"silent_days"`
+	// OwnJournal — страницу открывает и личный токен любого, кому можно к
+	// шлюзу, и показывает ему только его запросы (п. 127). Без неё страница —
+	// тех, у кого в access есть Service.
+	OwnJournal bool `json:"own_journal"`
 	// ViewLog — журнал просмотров: кто что смотрел, строка JSON на просмотр
 	// (view.ViewLog); пусто — строки идут в журнал esview.
 	ViewLog string `json:"view_log"`
@@ -220,7 +224,7 @@ func main() {
 		list = withActions{list, acts}
 	}
 	srv, err := view.NewServerWith(list, view.ServerConfig{TokenSHA256: cfg.TokenSHA256, Users: people, Views: views, Log: log, MaxRequests: cfg.MaxRequests, Actions: acts,
-		GatewayService: cfg.GatewayService, SilentDays: cfg.SilentDays})
+		GatewayService: cfg.GatewayService, SilentDays: cfg.SilentDays, OwnJournal: cfg.OwnJournal})
 	if err != nil {
 		fail(err)
 	}
@@ -437,6 +441,8 @@ func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 		}
 	case c.GatewayService != "" || c.SilentDays != 0:
 		errs = append(errs, errors.New("gateway_service and silent_days say who on the users file is expected to send requests: they need users_file"))
+	case c.OwnJournal:
+		errs = append(errs, errors.New("own_journal opens the page to the people on the users file, each with their own requests: it needs users_file"))
 	case c.Service != "":
 		errs = append(errs, errors.New("service is the name of the page in the users file: it needs users_file"))
 	case len(c.TokenSHA256) != 64:

@@ -9,7 +9,7 @@
 </head>
 <body>
 <header>
-  <h1>Запросы сотрудников к ИИ</h1>
+  <h1 id="title">Запросы сотрудников к ИИ</h1>
   <div id="live" class="live off" hidden><span class="pulse"></span><span id="live-text">подключение…</span></div>
   <div id="status" class="status">…</div>
   <div id="me" class="me" hidden></div>
@@ -64,7 +64,7 @@
     </form>
     <div id="who" class="who"></div>
     <table id="requests">
-      <thead><tr><th>Время</th><th>Сотрудник</th><th>Куда ушёл</th><th>Вопрос</th><th>Ответ</th><th>Исход</th></tr></thead>
+      <thead><tr><th>Время</th><th id="th-who">Сотрудник</th><th>Куда ушёл</th><th>Вопрос</th><th>Ответ</th><th>Исход</th></tr></thead>
       <tbody id="rows"></tbody>
     </table>
     <button id="more" type="button" hidden>Показать ещё</button>

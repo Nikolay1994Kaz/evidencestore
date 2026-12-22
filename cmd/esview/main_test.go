@@ -108,13 +108,14 @@ func TestConfigUsersFile(t *testing.T) {
 		`,"users_file":"users.json","gateway_service":"a b"`:    `gateway_service "a b"`,
 		`,"users_file":"users.json","silent_days":-1`:           "silent_days -1: from 1 to 365",
 		`,"users_file":"users.json","silent_days":366`:          "silent_days 366: from 1 to 365",
+		`,"token_sha256":"` + tok + `","own_journal":true`:      "own_journal opens the page to the people on the users file",
 	} {
 		if _, _, got := loadConfig(writeConfig(t, `{`+base+body+`}`)); got == nil || !strings.Contains(got.Error(), err) {
 			t.Errorf("%s: %v, want an error naming %q", body, got, err)
 		}
 	}
-	if cfg, _, err := loadConfig(writeConfig(t, `{`+base+`,"users_file":"users.json","gateway_service":"models","silent_days":30}`)); err != nil || cfg.GatewayService != "models" || cfg.SilentDays != 30 {
-		t.Errorf("gateway_service and silent_days: %v, %+v", err, cfg)
+	if cfg, _, err := loadConfig(writeConfig(t, `{`+base+`,"users_file":"users.json","gateway_service":"models","silent_days":30,"own_journal":true}`)); err != nil || cfg.GatewayService != "models" || cfg.SilentDays != 30 || !cfg.OwnJournal {
+		t.Errorf("gateway_service, silent_days and own_journal: %v, %+v", err, cfg)
 	}
 	p := writeConfig(t, `{`+base+`,"users_file":"users.json","view_log":"log/views.jsonl"}`)
 	cfg, _, err := loadConfig(p)

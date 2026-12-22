@@ -3,8 +3,9 @@ package view
 // КТО СМОТРИТ И ЧТО ЕМУ ВИДНО (шаг 2.3, DECISIONS, п. 81). Со списком
 // сотрудников (Users) страница пускает по личному токену того, у кого в
 // access есть её служба, и показывает ему запросы только тех сотрудников,
-// чей отдел (department) есть в его sees; «*» — все, и люди без отдела, и
-// имена, которых в списке нет (агенты, ушедшие). Без списка — по одному
+// чей отдел (department) есть в его sees, и его собственные; «*» — все, и люди
+// без отдела, и имена, которых в списке нет (агенты, ушедшие). Кому открыты
+// только свои — own.go. Без списка — по одному
 // общему токену, как раньше: кто с ним, видит всех.
 //
 // Кто что смотрел, пишется: открытие запроса — всегда, отбор списка (и
@@ -28,10 +29,12 @@ import (
 )
 
 // viewer — кто смотрит. all — видит всех; иначе only — чьи запросы видит
-// (имена сотрудников его отделов), depts — эти отделы.
+// (он сам и сотрудники его отделов), depts — эти отделы. own — отделов нет: он
+// видит только себя.
 type viewer struct {
 	name  string
 	all   bool
+	own   bool
 	only  map[string]bool
 	depts []string
 }
@@ -59,13 +62,14 @@ func newViewer(p users.Entry, people []users.Entry) *viewer {
 		slices.Sort(v.depts)
 		return v
 	}
-	v.only = map[string]bool{}
+	v.only = map[string]bool{p.Name: true}
 	for _, d := range p.Sees {
 		if !slices.Contains(v.depts, d) {
 			v.depts = append(v.depts, d)
 		}
 	}
 	slices.Sort(v.depts)
+	v.own = len(v.depts) == 0
 	for _, q := range people {
 		if q.Department != "" && slices.Contains(v.depts, q.Department) {
 			v.only[q.Name] = true

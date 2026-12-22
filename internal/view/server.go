@@ -48,7 +48,11 @@ type Server struct {
 	// дней без запросов — молчание (silent.go).
 	gateway    string
 	silentDays int
-	now        func() time.Time
+	// own — страницу открывает и тот, кому можно только к шлюзу: он видит
+	// свои запросы (own.go). tickets — одноразовые билеты входа.
+	own     bool
+	tickets tickets
+	now     func() time.Time
 
 	// slots — места для запросов API (MaxRequests); nil — без предела.
 	slots chan struct{}
@@ -86,6 +90,9 @@ type ServerConfig struct {
 	// без запросов — уже молчание; 0 — DefaultSilentDays.
 	GatewayService string
 	SilentDays     int
+	// OwnJournal — страницу открывает личный токен любого, кому можно к шлюзу
+	// (GatewayService): показывает ему его запросы и больше ничьи (own.go).
+	OwnJournal bool
 }
 
 // NewServer — сервер над списком src с общим токеном; tokenSHA256 — его
@@ -97,13 +104,15 @@ func NewServer(src Source, tokenSHA256 string, log *slog.Logger) (*Server, error
 // NewServerWith — сервер над списком src по настройкам cfg.
 func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 	s := &Server{src: src, acts: cfg.Actions, users: cfg.Users, views: cfg.Views, log: cfg.Log, mux: http.NewServeMux(),
-		gateway: cfg.GatewayService, silentDays: cfg.SilentDays, now: time.Now}
+		gateway: cfg.GatewayService, silentDays: cfg.SilentDays, own: cfg.OwnJournal, now: time.Now}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
 	switch {
 	case s.gateway != "" && cfg.Users == nil:
 		return nil, errors.New("view: who is silent is known with a users file only")
+	case s.own && s.gateway == "":
+		return nil, errors.New("view: a journal of one's own is for those who may use the gateway: its name on the users list is needed")
 	case s.silentDays == 0:
 		s.silentDays = DefaultSilentDays
 	case s.silentDays < 0 || s.silentDays > MaxSilentDays:
@@ -130,10 +139,7 @@ func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 		return nil, err
 	}
 	s.mux.Handle("GET /", http.FileServerFS(static))
-	s.mux.HandleFunc("GET /api/status", s.auth("status", func(w http.ResponseWriter, r *http.Request) {
-		st, err := s.src.Summary()
-		s.answer(w, st, err)
-	}))
+	s.mux.HandleFunc("GET /api/status", s.auth("status", s.status))
 	s.mux.HandleFunc("GET /api/me", s.auth("me", s.me))
 	s.mux.HandleFunc("GET /api/users", s.auth("users", s.listUsers))
 	s.mux.HandleFunc("GET /api/requests", s.auth("requests", s.requests))
@@ -141,6 +147,8 @@ func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 	s.mux.HandleFunc("GET /api/requests/{req}", s.auth("request", s.detail))
 	s.mux.HandleFunc("GET /api/actions", s.auth("actions", s.actions))
 	s.mux.HandleFunc("GET /api/actions/{ref}", s.auth("action", s.action))
+	s.mux.HandleFunc("POST /api/tickets", s.auth("ticket", s.issueTicket))
+	s.mux.HandleFunc("POST /api/tickets/redeem", s.redeemTicket)
 	return s, nil
 }
 
@@ -157,8 +165,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		tok = strings.TrimSpace(tok)
+		tok := bearer(r)
+		ok := tok != ""
 		var v *viewer
 		if s.users != nil {
 			p, found := s.users.Person(tok)
@@ -166,6 +174,8 @@ func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 			// Токен доверенной службы — только с адресов её from (P-866).
 			case ok && found && p.Allowed && p.Admits(r.RemoteAddr):
 				v = newViewer(p, s.users.People())
+			case ok && found && s.own && !p.Expired && p.Can(s.gateway):
+				v = ownViewer(p)
 			case ok && found && p.Expired:
 				s.log.Warn("a manager's token is past its term", "viewer", p.Name, "ended", p.Expires.Format(time.RFC3339))
 			}
@@ -202,6 +212,15 @@ func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// bearer — токен из заголовка Authorization; "" — его нет.
+func bearer(r *http.Request) string {
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(tok)
+}
+
 // people — список сотрудников в работе; без него — пусто.
 func (s *Server) people() []users.Entry {
 	if s.users == nil {
@@ -217,7 +236,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	if depts == nil {
 		depts = []string{}
 	}
-	me := map[string]any{"viewer": v.name, "all": v.all, "departments": depts, "actions": s.acts != nil}
+	me := map[string]any{"viewer": v.name, "all": v.all, "own": v.own, "departments": depts, "actions": s.acts != nil}
 	if s.gateway != "" {
 		me["silent_days"] = s.silentDays
 	}
@@ -377,7 +396,7 @@ func (s *Server) actions(w http.ResponseWriter, r *http.Request) {
 	if !s.viewed(w, ViewEvent{Viewer: viewer.name, What: "actions", Query: query}, true) {
 		return
 	}
-	s.json(w, map[string]any{"status": s.acts.Status(), "actions": s.acts.List(q)})
+	s.json(w, map[string]any{"status": s.actionsStatus(viewer), "actions": s.acts.List(q)})
 }
 
 // action — действие целиком. Действие агента, которого смотрящему не видно,
