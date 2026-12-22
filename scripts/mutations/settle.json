@@ -29,10 +29,10 @@
    "new": "if false {"
   },
   {
-   "name": "S6 система не ответила — а отметка settled ставится, ошибка теряется",
+   "name": "S6 система не ответила — а ошибка теряется",
    "file": "internal/mcpcore/settle.go",
-   "old": "\tif len(errs) > 0 {\n\t\treturn done, errors.Join(errs...)\n\t}",
-   "new": "\tif len(errs) > 0 && false {\n\t\treturn done, errors.Join(errs...)\n\t}"
+   "old": "\treturn done, errors.Join(errs...)\n",
+   "new": "\treturn done, nil\n"
   },
   {
    "name": "S7 rows_unknown в счёте окна — как ноль",
