@@ -77,6 +77,9 @@ type usage struct {
 	// Asks — запросы на одобрение, по порядку: ждут решения человека или уже
 	// потрачены (approvals.go).
 	Asks []ask `json:"asks,omitempty"`
+	// Doubts — недавние изменения, которые второй раз не посылаются, по порядку
+	// (repeat.go).
+	Doubts []Doubt `json:"doubts,omitempty"`
 }
 
 // spend — действие с исходом в счёте агента: когда (время действия, мс),
@@ -159,10 +162,14 @@ func (c *Core) fold(raw json.RawMessage, r gateway.Receipt) (json.RawMessage, er
 			s.Open = append(s.Open, cut)
 		}
 	case alert.StepOutcome:
+		u := s.of(a.Agent)
+		var cut *Cut
 		if i := s.find(a.Agent, a.ActionID); i >= 0 {
+			open := s.Open[i]
+			cut = &open
 			s.Open = slices.Delete(s.Open, i, i+1)
 		}
-		u := s.of(a.Agent)
+		u.doubted(c.adapter, cut, a, r, r.Time)
 		if action && a.Cause != CauseRate && a.Cause != CauseRole && !ByRules(a.Cause) {
 			rows := 0
 			if a.Outcome == "committed" || a.Outcome == "unknown" {
@@ -262,7 +269,8 @@ func (s *state) prune(now time.Time) {
 			}
 		}
 		u.Asks = slices.DeleteFunc(u.Asks, func(q ask) bool { return ms-q.At > askKeep.Milliseconds() })
-		if len(u.Spent) == 0 && len(u.Alerted) == 0 && len(u.Asks) == 0 {
+		u.Doubts = slices.DeleteFunc(u.Doubts, func(d Doubt) bool { return ms-d.At > RepeatKeep.Milliseconds() })
+		if len(u.Spent) == 0 && len(u.Alerted) == 0 && len(u.Asks) == 0 && len(u.Doubts) == 0 {
 			delete(s.Agents, name)
 		}
 	}

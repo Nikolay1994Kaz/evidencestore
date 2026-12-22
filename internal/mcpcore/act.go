@@ -200,6 +200,11 @@ func (st *Step) NotStarted(err error) error {
 	return err
 }
 
+// slowAnswer — действие, которое шло дольше, клиент мог и не дождаться: у
+// иных предел на вызов — десятки секунд, а у самых нетерпеливых и десять (в
+// тестах — меньше).
+var slowAnswer = 10 * time.Second
+
 // Act ведёт одно действие агента — инструмент tool, тело b — в том же
 // порядке, что раньше execute у PostgreSQL:
 //
@@ -219,6 +224,7 @@ func (st *Step) NotStarted(err error) error {
 //
 // fn вернула NotStarted — квитанции исхода нет, ответ — её ошибка как есть.
 func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) error) error {
+	began := time.Now() // не часы ядра: сколько ждёт клиент
 	a := b.Common()
 	a.ActionID = c.cfg.NewID()
 	a.Agent, a.Tool, a.Client, a.Outcome = c.adapter.Settings().Agent, tool, c.client, "failed"
@@ -236,8 +242,10 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 	// Действия агента, оборвавшиеся посреди (сервер убит, паника, квитанция
 	// исхода не записалась), — их исходы у системы, раньше этого: пока
 	// исхода нет, они в счёте окна худшим случаем. Не вышло — действие идёт,
-	// следующее спросит снова.
-	if !c.settled.Load() {
+	// следующее спросит снова. Оборвать могло и другой сеанс того же агента,
+	// пока этот работал: под замком идущих действий нет, и открытое — оборвано
+	// (P-957).
+	if !c.settled.Load() || c.cutIn() {
 		sctx := ctx
 		if sctx == nil {
 			sctx = context.Background()
@@ -265,6 +273,11 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 	if err != nil {
 		a.Error = err.Error()
 	}
+	// Агент мог не узнать, чем действие кончилось: клиент отказался, когда оно
+	// уже шло, или молча перестал ждать — по stdio об этом не сказано никак, и
+	// судить остаётся по времени. То же — об отказе, который рассказал агенту о
+	// первом таком же изменении (repeat.go).
+	a.Unheard = c.mindsRepeats() && (st.intent || a.Cause == CauseRepeated) && (Stopped(ctx) != nil || time.Since(began) >= slowAnswer)
 	if a.Outcome == "committed" && !st.intent {
 		c.log.Error("an action was committed without its intent: the collector keeps its change as a fingerprint, not as the agent's action",
 			"action", a.ActionID, "tool", tool)

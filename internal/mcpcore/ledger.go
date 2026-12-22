@@ -44,6 +44,10 @@ const (
 	CauseNeedsApproval = "needs-approval" // строк больше, чем правило даёт без человека: ждёт решения (Action.Ask), людям — тревога
 	CauseNotApproved   = "not-approved"   // агент назвал одобрение, которого нет или которое сюда не годится
 	CauseDenied        = "denied"         // человек запретил
+	// CauseRepeated — то же изменение агент уже посылал, и чем оно кончилось,
+	// он мог не узнать (repeat.go): второй раз не послано, номер первого — в
+	// Action.Repeats.
+	CauseRepeated = "repeated"
 )
 
 // ByRules — отказ по правилам: причина cause — одна из CauseNoRule,

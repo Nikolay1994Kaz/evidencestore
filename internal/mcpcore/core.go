@@ -20,6 +20,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -167,6 +168,11 @@ type Core struct {
 	// незаписанная квитанция исхода оставляют намерение без исхода — и
 	// снимают отметку.
 	settled atomic.Bool
+	// held — действия без исхода, о которых это ядро уже спросило зря (паника
+	// адаптера, чужое действие): их выясняет следующий запуск, а не каждый
+	// вызов (settle.go).
+	held   map[string]bool
+	heldMu sync.Mutex
 	// grant — ответ правил на запрос, который идёт (HandleContext); nil —
 	// запроса нет.
 	grant *Grant

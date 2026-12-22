@@ -112,8 +112,9 @@ func (c *Core) LatestSettled(ctx context.Context, n int) ([]Entry, error) {
 	return c.Latest(n)
 }
 
-// cutIn — у агента есть действия без исхода (состояние шлюза). Состояния не
-// прочесть — да: выяснение скажет почему.
+// cutIn — у агента есть действия без исхода (состояние шлюза), кроме тех, о
+// которых это ядро уже спросило зря (held). Состояния не прочесть — да:
+// выяснение скажет почему.
 func (c *Core) cutIn() bool {
 	if c.adapter.Settings().Receipts.Path == "" {
 		return false
@@ -123,7 +124,23 @@ func (c *Core) cutIn() bool {
 		return true
 	}
 	agent := c.adapter.Settings().Agent
-	return slices.ContainsFunc(s.Open, func(o Cut) bool { return o.Agent == agent })
+	return slices.ContainsFunc(s.Open, func(o Cut) bool { return o.Agent == agent && !c.isHeld(o.ActionID) })
+}
+
+// hold — действие id это ядро больше не выясняет: его спросит следующий запуск.
+func (c *Core) hold(id string) {
+	c.heldMu.Lock()
+	defer c.heldMu.Unlock()
+	if c.held == nil {
+		c.held = map[string]bool{}
+	}
+	c.held[id] = true
+}
+
+func (c *Core) isHeld(id string) bool {
+	c.heldMu.Lock()
+	defer c.heldMu.Unlock()
+	return c.held[id]
 }
 
 // readLockWait — сколько чтение actions ждёт замок действий агента, чтобы
@@ -168,7 +185,7 @@ func (c *Core) settle(ctx context.Context) (int, error) {
 	agent := c.adapter.Settings().Agent
 	var list []Cut
 	for _, o := range s.Open {
-		if o.Agent == agent {
+		if o.Agent == agent && !c.isHeld(o.ActionID) {
 			list = append(list, o)
 		}
 	}
@@ -180,12 +197,14 @@ pass:
 		b, err := c.fate(ctx, f, o)
 		switch {
 		case errors.Is(err, errInside):
+			c.hold(id)
 			continue // ERROR со стеком — в fate
 		case errors.Is(err, ErrCannotTell):
 			// Система не скажет и потом (P-631): исход unknown со своей
 			// причиной — людям тревога сборщика, в счёте окна худший случай, и
 			// перед каждым действием о нём больше не спрашивают.
 			if b = c.untold(f, o, err); b == nil {
+				c.hold(id)
 				continue
 			}
 		case err != nil:
@@ -198,6 +217,7 @@ pass:
 			}
 			break pass
 		case b == nil:
+			c.hold(id)
 			continue // не этой системы
 		}
 		a := b.Common()
@@ -205,6 +225,7 @@ pass:
 			errs = append(errs, fmt.Errorf("the action %s: the adapter gave the outcome %q of action %q", id, a.Outcome, a.ActionID))
 			continue
 		}
+		a.Unheard = c.mindsRepeats()
 		if a.Info == nil {
 			a.Info = map[string]any{}
 		}

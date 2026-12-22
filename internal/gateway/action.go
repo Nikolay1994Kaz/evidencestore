@@ -42,9 +42,17 @@ type Action struct {
 	Cause string `json:"cause,omitempty"`
 	// Alerted — об этом отказе за частоту или по роли людям ушла тревога (об
 	// остальных в ту же минуту — нет).
-	Alerted bool            `json:"alerted,omitempty"`
-	Error   string          `json:"error,omitempty"`
-	Undoes  string          `json:"undoes,omitempty"` // у отката: какое действие он возвращает
+	Alerted bool   `json:"alerted,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Undoes  string `json:"undoes,omitempty"` // у отката: какое действие он возвращает
+	// Unheard — агент мог не узнать исхода: клиент MCP перестал ждать, когда
+	// действие уже шло, ответ шёл дольше, чем иные клиенты ждут, или исход
+	// выяснен уже после остановки сервера. Только у систем, где повтор опасен
+	// (mcpcore.Repeater).
+	Unheard bool `json:"unheard,omitempty"`
+	// Repeats — у отказа с причиной repeated: номер действия, которым то же
+	// самое уже послано.
+	Repeats string          `json:"repeats,omitempty"`
 	Client  json.RawMessage `json:"client,omitempty"` // клиент MCP: имя и версия (clientInfo)
 	// Policy — по какому правилу шёл вызов (internal/policy, DECISIONS,
 	// п. 118): отпечаток файла правил и номер правила; у отказа без правила —
