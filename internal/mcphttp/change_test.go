@@ -416,16 +416,20 @@ func TestRefusedButMade(t *testing.T) {
 			t.Errorf("the record has %q: %s; seen %s", a, text, o.Seen)
 		}
 	}
-	// До системы запрос не дошёл — и спрашивать не о чем.
+	// До системы запрос не дошёл — и спрашивать не о чем, хоть она и поднялась, и
+	// то же самое в записи успел поставить человек.
 	c := newCRM(t, nil)
 	r := newReceipts(t)
 	s := c.server(r, limits, nil)
-	s.beforeSend = c.srv.Close
-	if text, isErr := callTool(t, s, "update_deal", `{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"r"}`); !isErr || !strings.Contains(text, "could not be reached, so nothing was sent") {
-		t.Errorf("%v %s", isErr, text)
+	up := s.c.addr.BaseURL
+	s.beforeSend = func() { s.c.addr.BaseURL = "http://127.0.0.1:1" }
+	s.afterSend = func() { s.c.addr.BaseURL = up; c.set("STAGE_ID", "WON") }
+	text, isErr := callTool(t, s, "update_deal", `{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"r"}`)
+	if o := readReceipts(t, r)[1]; !isErr || !strings.Contains(text, "could not be reached, so nothing was sent") || o.Outcome != "failed" || o.Rows != 0 {
+		t.Errorf("%v %s; the receipt: %+v", isErr, text, o.Receipt)
 	}
-	if reads, _ := c.count(); reads != 1 {
-		t.Errorf("%d reads of a system that is down", reads)
+	if reads, updates := c.count(); reads != 1 || updates != 0 {
+		t.Errorf("%d reads and %d changes", reads, updates)
 	}
 }
 
