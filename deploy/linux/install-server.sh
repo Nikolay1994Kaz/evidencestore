@@ -422,12 +422,18 @@ def model_check(base, key_file, model):
 def private_line(path):
     # Строка итога: проверяют ли маршруты агентов личное и куда оно уходит.
     # По настройкам, как они записаны, а не по параметрам этого запуска.
-    routes = agents(state(path).get("routes") or [dict(r) for r in DEFAULT_ROUTES])
+    conf = state(path)
+    routes = agents(conf.get("routes") or [dict(r) for r in DEFAULT_ROUTES])
     off = [str(r.get("path")) for r in routes if not r.get("private")]
+    # Без локальной модели шлюз личное находит и помечает, а запрос уходит
+    # (DECISIONS, п. 125); "mark": false в разделе private выключает и это.
+    marks = (conf.get("private") or {}).get("mark") is not False
     on = [r for r in routes if r.get("private")]
-    how = "--local-model URL --private-model ID on a next run turns the check on (--help; docs/llm-gateway.md, Private requests to a local model)"
+    how = "--local-model URL --private-model ID on a next run keeps it in the office (--help; docs/llm-gateway.md, Private requests to a local model)"
     if not routes:
         return "the gateway has no route for the agents"
+    if not on and marks:
+        return "marked, NOT stopped: what an agent (Claude Code, Codex) sends on %s goes to the cloud as it is; an IIN or a password in it is hidden in the receipts and shown on the manager's page. %s" % (", ".join(off), how)
     if not on:
         return "NOT checked: what an agent (Claude Code, Codex) sends on %s goes to the cloud as it is, an IIN or a password in it too. %s" % (", ".join(off), how)
     to = []
@@ -438,7 +444,7 @@ def private_line(path):
             to.append(w)
     line = "the agents' requests are checked; what is private goes to the local model at %s instead of the cloud" % ", ".join(to)
     if off:
-        line += ". NOT checked: %s" % ", ".join(off)
+        line += ". %s: %s" % ("Marked, NOT stopped" if marks else "NOT checked", ", ".join(off))
     return line
 
 DNS = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
@@ -1044,7 +1050,7 @@ if [ -e "$etc/chat/chat.json" ]; then
 	fi
 fi
 # Личное в запросах агентов: по настройкам, как они записаны. Без локальной
-# модели маршруты агентов его не проверяют — это сказано здесь (P-830).
+# модели оно уходит в облако, только помеченное, — это сказано здесь (P-830).
 private_line=$(python3 "$py" private-line "$gate_conf")
 gateway_shown=$gateway_url view_shown=$view_url
 if [ -z "$gateway_url" ]; then

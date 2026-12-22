@@ -246,6 +246,10 @@ func (g *Gateway) browserSent(who person, ev *browserEvent, now time.Time) error
 		return err
 	}
 	g.stats.forward(BrowserRoute, "cloud")
+	for k := range found {
+		g.stats.add(&g.stats.exposed, k)
+	}
+	g.expose(Exposure{At: now, Req: req, User: who.name, Department: who.department, Client: ev.Site, Found: findCounts(found)}, ev.Site+ev.Page)
 	g.outcome(&exchange{g: g, req: req, user: who.name}, now, responseBody{
 		Req: req, Status: http.StatusOK, Complete: true,
 		Seen: &SeenNote{By: SeenByBrowser, Client: ev.Site, Version: ev.Version, Found: findCounts(found)},

@@ -38,8 +38,10 @@ const (
 	// столбец refused (правила шлюза не пустили запрос) и local = route у
 	// маршрута к модели на своём сервере. 4 (13.12, п. 108) — local = task у
 	// служебного запроса чата, который шлюз отправил к локальной модели
-	// маршрута. Таблицы версий 1–3 переносятся при запуске (migrate).
-	pgSchemaVersion = 4
+	// маршрута. 5 (22.12, п. 125) — столбцы exposed и exposed_after: личное,
+	// ушедшее в облако, по квитанции запроса и ответа. Таблицы версий 1–4
+	// переносятся при запуске (migrate).
+	pgSchemaVersion = 5
 	// migrateBatch — по сколько строк переносятся таблицы прежних версий.
 	migrateBatch = 1000
 	// pgChunk — сколько байт файла квитанций пишется одной транзакцией.
@@ -258,7 +260,7 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	}
 	switch version {
 	case pgSchemaVersion:
-	case 1, 2, 3:
+	case 1, 2, 3, 4:
 		if err := p.migrate(c, version); err != nil {
 			return nil, nil, fmt.Errorf("moving the tables in schema %s to version %d: %w", p.cfg.Schema, pgSchemaVersion, err)
 		}
@@ -280,8 +282,8 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	return files, chains, nil
 }
 
-// migrate — таблицы версий 1–3 в версию 4. Столбцы local (у версии 1) и
-// refused schemaSQL уже добавил, пустыми; здесь они заполняются из квитанций
+// migrate — таблицы прежних версий в нынешнюю. Столбцы, которых у версии не
+// было, schemaSQL уже добавил, пустыми; здесь они заполняются из квитанций
 // запросов, что лежат в базе, тем же разбором, что при чтении файла
 // (setRequest), — иначе каждая строка, ушедшая к локальной модели или не
 // пропущенная правилами, разошлась бы с квитанцией (differs) и была бы «не
@@ -296,7 +298,73 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 // local у них пуст. Перечитываются строки, где в квитанции есть "task":true
 // (лишняя — не беда: разбор даст то, что в ней и есть); отказы версия 3 уже
 // не считала ошибками — вычитать нечего.
+//
+// Столбцы exposed и exposed_after (версия 5) — у всех прежних версий: личное,
+// ушедшее мимо шлюза, лежало в квитанциях и до них (seen.found, п. 119).
 func (p *PG) migrate(c *pgwire.Conn, from int) error {
+	if from < 4 {
+		if err := p.fillRoutes(c, from); err != nil {
+			return err
+		}
+	}
+	if err := p.fillExposed(c); err != nil {
+		return err
+	}
+	// Несколько команд одного простого запроса Postgres исполняет одной
+	// транзакцией: вычтено — значит, и версия поставлена.
+	sub := ""
+	if from < 3 {
+		sub = fmt.Sprintf(`UPDATE %[1]s.users AS u SET errors = GREATEST(u.errors - r.n, 0)
+	FROM (SELECT user_name, count(*) AS n FROM %[1]s.requests WHERE error = %[2]s GROUP BY user_name) AS r WHERE u.user_name = r.user_name;
+`, p.s, lit(refusedError))
+	}
+	_, err := c.Query(sub + fmt.Sprintf("UPDATE %s.state SET version = %d", p.s, pgSchemaVersion))
+	return err
+}
+
+// fillExposed — столбцы exposed и exposed_after из квитанций, что в базе.
+func (p *PG) fillExposed(c *pgwire.Conn) error {
+	after := ""
+	for {
+		res, err := c.Query(fmt.Sprintf(`SELECT req, request, response FROM %s.requests
+WHERE (strpos(request, '"found":') > 0 OR strpos(request, '"exposed":') > 0 OR strpos(response, '"found":') > 0 OR strpos(response, '"exposed":') > 0) AND req > %s ORDER BY req LIMIT %d`,
+			p.s, lit(after), migrateBatch))
+		if err != nil {
+			return err
+		}
+		if len(res[0].Rows) == 0 {
+			return nil
+		}
+		var vals []string
+		for _, row := range res[0].Rows {
+			after = str(row[0])
+			var e Entry
+			if r, err := gateway.ParseReceipt([]byte(str(row[1]))); err == nil {
+				if b, ok := requestOf(r); ok {
+					e.setRequest(r, b)
+				}
+			}
+			if r, err := gateway.ParseReceipt([]byte(str(row[2]))); err == nil {
+				if b, ok := responseOf(r); ok {
+					e.setResponse(r, b)
+				}
+			}
+			if e.Exposed != "" {
+				vals = append(vals, "("+lit(after)+", "+lit(e.exposedAsk)+", "+lit(e.exposedAll)+")")
+			}
+		}
+		if len(vals) == 0 {
+			continue
+		}
+		if _, err := c.Query(fmt.Sprintf("UPDATE %s.requests AS t SET exposed = v.ask, exposed_after = v.whole FROM (VALUES %s) AS v(req, ask, whole) WHERE t.req = v.req",
+			p.s, strings.Join(vals, ", "))); err != nil {
+			return err
+		}
+	}
+}
+
+// fillRoutes — столбцы local и refused у таблиц версий 1–3.
+func (p *PG) fillRoutes(c *pgwire.Conn, from int) error {
 	only := ""
 	if from == 3 {
 		only = ` AND local = '' AND strpos(request, '"task":true') > 0`
@@ -309,7 +377,7 @@ func (p *PG) migrate(c *pgwire.Conn, from int) error {
 			return err
 		}
 		if len(res[0].Rows) == 0 {
-			break
+			return nil
 		}
 		var vals []string
 		for _, row := range res[0].Rows {
@@ -332,16 +400,6 @@ func (p *PG) migrate(c *pgwire.Conn, from int) error {
 			}
 		}
 	}
-	// Несколько команд одного простого запроса Postgres исполняет одной
-	// транзакцией: вычтено — значит, и версия поставлена.
-	sub := ""
-	if from < 3 {
-		sub = fmt.Sprintf(`UPDATE %[1]s.users AS u SET errors = GREATEST(u.errors - r.n, 0)
-	FROM (SELECT user_name, count(*) AS n FROM %[1]s.requests WHERE error = %[2]s GROUP BY user_name) AS r WHERE u.user_name = r.user_name;
-`, p.s, lit(refusedError))
-	}
-	_, err := c.Query(sub + fmt.Sprintf("UPDATE %s.state SET version = %d", p.s, pgSchemaVersion))
-	return err
 }
 
 // verdicts — последние квитанции цепочек из строк таблицы chains.
@@ -423,6 +481,8 @@ CREATE TABLE IF NOT EXISTS %[1]s.requests (
 	response_problem text NOT NULL DEFAULT '',
 	local text NOT NULL DEFAULT '',
 	refused text NOT NULL DEFAULT '',
+	exposed text NOT NULL DEFAULT '',
+	exposed_after text NOT NULL DEFAULT '',
 	search tsvector GENERATED ALWAYS AS (to_tsvector('pg_catalog.russian'::regconfig, left(question, %[3]d) || ' ' || left(answer, %[3]d))) STORED
 );
 CREATE INDEX IF NOT EXISTS requests_asked ON %[1]s.requests (asked_at DESC, req DESC);
@@ -431,6 +491,9 @@ CREATE INDEX IF NOT EXISTS requests_search ON %[1]s.requests USING gin (search);
 ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS local text NOT NULL DEFAULT '';
 ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS refused text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS requests_local ON %[1]s.requests (asked_at DESC, req DESC) WHERE local <> '';
+ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS exposed text NOT NULL DEFAULT '';
+ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS exposed_after text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS requests_exposed ON %[1]s.requests (asked_at DESC, req DESC) WHERE exposed <> '' OR exposed_after <> '';
 CREATE TABLE IF NOT EXISTS %[1]s.users (
 	user_name text PRIMARY KEY,
 	requests bigint NOT NULL DEFAULT 0,
@@ -779,17 +842,17 @@ COMMIT;`, p.s, lit(st.ID), lit(st.Head), lit(st.Path), done, ts(p.cfg.Now()))
 func (p *PG) requestsSQL(q *strings.Builder, rows []pgRow) {
 	fmt.Fprintf(q, `WITH up AS (
 INSERT INTO %s.requests AS t (req, user_name, asked_at, gateway, api, path, model, session, class, question, question_len, prompt_cut,
-	tool_results, messages, unparsed, encoding, request, request_hash, request_problem, local, refused)
+	tool_results, messages, unparsed, encoding, request, request_hash, request_problem, local, refused, exposed)
 VALUES `, p.s)
 	for i, r := range rows {
 		if i > 0 {
 			q.WriteString(",\n")
 		}
 		e := r.e
-		fmt.Fprintf(q, "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %t, %d, %d, %t, %s, %s, %s, %s, %s, %s)",
+		fmt.Fprintf(q, "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %t, %d, %d, %t, %s, %s, %s, %s, %s, %s, %s)",
 			lit(e.Req), lit(e.User), ts(e.Time), lit(e.Gateway), lit(e.API), lit(e.Path), lit(e.Model), lit(e.Session), lit(e.Class),
 			lit(e.Text), e.TextLen, e.PromptCut, e.ToolResults, e.Messages, e.Unparsed, lit(e.Encoding), lit(r.line), lit(r.hash), lit(r.problem),
-			lit(e.Local), lit(e.refusedBy()))
+			lit(e.Local), lit(e.refusedBy()), lit(e.exposedAsk))
 	}
 	fmt.Fprintf(q, `
 ON CONFLICT (req) DO UPDATE SET user_name = EXCLUDED.user_name, asked_at = EXCLUDED.asked_at, gateway = EXCLUDED.gateway,
@@ -797,7 +860,7 @@ ON CONFLICT (req) DO UPDATE SET user_name = EXCLUDED.user_name, asked_at = EXCLU
 	question = EXCLUDED.question, question_len = EXCLUDED.question_len, prompt_cut = EXCLUDED.prompt_cut,
 	tool_results = EXCLUDED.tool_results, messages = EXCLUDED.messages, unparsed = EXCLUDED.unparsed, encoding = EXCLUDED.encoding,
 	request = EXCLUDED.request, request_hash = EXCLUDED.request_hash, request_problem = EXCLUDED.request_problem, local = EXCLUDED.local,
-	refused = EXCLUDED.refused
+	refused = EXCLUDED.refused, exposed = EXCLUDED.exposed
 WHERE t.request_hash IS DISTINCT FROM EXCLUDED.request_hash
 RETURNING t.user_name, t.asked_at, t.model, (t.xmax = 0) AS inserted
 ), us AS (
@@ -819,22 +882,24 @@ UPDATE %[1]s.state SET requests = requests + (SELECT count(*) FROM up WHERE inse
 func (p *PG) responsesSQL(q *strings.Builder, rows []pgRow) {
 	fmt.Fprintf(q, `WITH up AS (
 INSERT INTO %s.requests AS t (req, user_name, asked_at, gateway, answered, answered_at, status, error, answer, answer_len, tool_uses,
-	stop, tokens_in, tokens_out, ms, complete, response, response_hash, response_problem)
+	stop, tokens_in, tokens_out, ms, complete, response, response_hash, response_problem, exposed_after)
 VALUES `, p.s)
 	for i, r := range rows {
 		if i > 0 {
 			q.WriteString(",\n")
 		}
 		e := r.e
-		fmt.Fprintf(q, "(%s, %s, %s, %s, true, %s, %d, %s, %s, %d, %s, %s, %d, %d, %d, %t, %s, %s, %s)",
+		fmt.Fprintf(q, "(%s, %s, %s, %s, true, %s, %d, %s, %s, %d, %s, %s, %d, %d, %d, %t, %s, %s, %s, %s)",
 			lit(e.Req), lit(e.User), ts(e.Time), lit(e.Gateway), ts(e.AnswerTime), e.Status, lit(e.Error), lit(e.Answer), e.AnswerLen,
-			textArray(e.ToolUses), lit(e.Stop), e.TokensIn, e.TokensOut, e.Millis, e.Complete, lit(r.line), lit(r.hash), lit(r.problem))
+			textArray(e.ToolUses), lit(e.Stop), e.TokensIn, e.TokensOut, e.Millis, e.Complete, lit(r.line), lit(r.hash), lit(r.problem),
+			lit(e.exposedAll))
 	}
 	fmt.Fprintf(q, `
 ON CONFLICT (req) DO UPDATE SET answered = true, answered_at = EXCLUDED.answered_at, status = EXCLUDED.status, error = EXCLUDED.error,
 	answer = EXCLUDED.answer, answer_len = EXCLUDED.answer_len, tool_uses = EXCLUDED.tool_uses, stop = EXCLUDED.stop,
 	tokens_in = EXCLUDED.tokens_in, tokens_out = EXCLUDED.tokens_out, ms = EXCLUDED.ms, complete = EXCLUDED.complete,
-	response = EXCLUDED.response, response_hash = EXCLUDED.response_hash, response_problem = EXCLUDED.response_problem
+	response = EXCLUDED.response, response_hash = EXCLUDED.response_hash, response_problem = EXCLUDED.response_problem,
+	exposed_after = EXCLUDED.exposed_after
 WHERE t.response_hash IS DISTINCT FROM EXCLUDED.response_hash
 RETURNING t.user_name, t.answered_at, t.tokens_in, t.tokens_out, (t.error <> %[2]s AND (t.error <> '' OR t.status >= 400)) AS failed, (t.xmax = 0) AS inserted
 ), us AS (
@@ -931,7 +996,7 @@ func (p *PG) query(sql string) ([]pgwire.Result, error) {
 const rowCols = `req, user_name, (extract(epoch from asked_at)*1000000)::bigint, gateway, api, path, model, session, class,
 	question, question_len, prompt_cut, tool_results, messages, unparsed, encoding,
 	answered, (extract(epoch from answered_at)*1000000)::bigint, status, error, answer, answer_len, array_to_json(tool_uses)::text,
-	stop, tokens_in, tokens_out, ms, complete, request, response, request_problem, response_problem, local, refused`
+	stop, tokens_in, tokens_out, ms, complete, request, response, request_problem, response_problem, local, refused, exposed, exposed_after`
 
 // ListRequests — запросы по отбору, новые первыми. Text — слова вопроса или
 // ответа с русской морфологией (websearch_to_tsquery: «договор» найдёт и
@@ -1000,13 +1065,22 @@ func (p *PG) where(q Query, route bool) []string {
 			where = append(where, "local = '' AND request IS NOT NULL AND refused = '' AND error <> "+lit(refusedError))
 		case "refused": // как RouteOf: по квитанции запроса или по исходу
 			where = append(where, "(refused <> '' OR error = "+lit(refusedError)+")")
+		case routeExposed:
+			where = append(where, exposedSQL)
 		}
-		if q.Why != "" {
+		switch {
+		case q.Why == "":
+		case q.Route == routeExposed:
+			where = append(where, "string_to_array(exposed || ',' || exposed_after, ',') @> ARRAY["+lit(q.Why)+"]")
+		default:
 			where = append(where, "string_to_array(local, ',') @> ARRAY["+lit(q.Why)+"]")
 		}
 	}
 	return where
 }
+
+// exposedSQL — запрос ушёл в облако с личным: то же, что Entry.leaked.
+const exposedSQL = `(exposed <> '' OR exposed_after <> '') AND local = '' AND request IS NOT NULL AND refused = '' AND error NOT IN ('refused', 'upstream-unreachable', 'not-forwarded')`
 
 // ListRoutes — куда ушли запросы отбора q (без Route и Why) и почему.
 func (p *PG) ListRoutes(q Query) (Routes, error) {
@@ -1015,21 +1089,26 @@ func (p *PG) ListRoutes(q Query) (Routes, error) {
 		cond = " AND " + strings.Join(w, " AND ")
 	}
 	res, err := p.query(fmt.Sprintf(`SELECT count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND refused = '' AND error <> 'refused'), count(*) FILTER (WHERE local <> ''),
-	count(*) FILTER (WHERE refused <> '' OR error = 'refused')
+	count(*) FILTER (WHERE refused <> '' OR error = 'refused'), count(*) FILTER (WHERE %[3]s)
 FROM %[1]s.requests WHERE true%[2]s;
-SELECT k, count(*) FROM %[1]s.requests, unnest(string_to_array(local, ',')) AS k WHERE local <> ''%[2]s GROUP BY k`, p.s, cond))
+SELECT k, count(*) FROM %[1]s.requests, unnest(string_to_array(local, ',')) AS k WHERE local <> ''%[2]s GROUP BY k;
+SELECT k, count(DISTINCT req) FROM %[1]s.requests, unnest(string_to_array(exposed || ',' || exposed_after, ',')) AS k WHERE k <> '' AND %[3]s%[2]s GROUP BY k`, p.s, cond, exposedSQL))
 	if err != nil {
 		return Routes{}, dbError{err}
 	}
-	if len(res) != 2 || len(res[0].Rows) != 1 {
+	if len(res) != 3 || len(res[0].Rows) != 1 {
 		return Routes{}, dbError{errors.New("the count of routes came back without its row")}
 	}
-	r := Routes{Cloud: int(num(res[0].Rows[0][0])), Local: int(num(res[0].Rows[0][1])), Refused: int(num(res[0].Rows[0][2]))}
-	why := map[string]int{}
-	for _, row := range res[1].Rows {
-		why[str(row[0])] = int(num(row[1]))
+	all := res[0].Rows[0]
+	r := Routes{Cloud: int(num(all[0])), Local: int(num(all[1])), Refused: int(num(all[2])), Exposed: int(num(all[3]))}
+	kinds := func(rows [][]*string) []Find {
+		m := map[string]int{}
+		for _, row := range rows {
+			m[str(row[0])] = int(num(row[1]))
+		}
+		return sortedFinds(m)
 	}
-	r.Why = sortedFinds(why)
+	r.Why, r.ExposedWhy = kinds(res[1].Rows), kinds(res[2].Rows)
 	return r, nil
 }
 
@@ -1125,7 +1204,8 @@ func columns(row []*string) Entry {
 		PromptCut: flag(row[11]), ToolResults: int(num(row[12])), Messages: int(num(row[13])), Unparsed: flag(row[14]),
 		Encoding: str(row[15]), Answered: flag(row[16]), AnswerTime: micros(row[17]), Status: int(num(row[18])), Error: str(row[19]),
 		Answer: str(row[20]), AnswerLen: int(num(row[21])), Stop: str(row[23]), TokensIn: num(row[24]), TokensOut: num(row[25]),
-		Millis: num(row[26]), Complete: flag(row[27]), Local: str(row[32])}
+		Millis: num(row[26]), Complete: flag(row[27]), Local: str(row[32]), exposedAsk: str(row[34]), exposedAll: str(row[35])}
+	e.setExposed()
 	if r := str(row[33]); r != "" {
 		e.Policy = &Policy{Refused: r}
 	}
@@ -1180,6 +1260,8 @@ func differs(cols, e Entry) string {
 		{"complete", cols.Complete == e.Complete},
 		{"local", cols.Local == pgText(e.Local)},
 		{"refused", cols.refusedBy() == pgText(e.refusedBy())},
+		{"exposed", cols.exposedAsk == pgText(e.exposedAsk)},
+		{"exposed_after", cols.exposedAll == pgText(e.exposedAll)},
 	} {
 		if !c.ok {
 			return c.name

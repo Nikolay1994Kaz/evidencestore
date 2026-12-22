@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -118,6 +119,13 @@ type Entry struct {
 	Sandbox   string `json:"sandbox,omitempty"`
 	ToolsMore int    `json:"tools_more,omitempty"`
 	Continues string `json:"continues,omitempty"`
+	// Exposed — какие виды личного ушли с запросом в облако, через запятую
+	// (п. 125): у маршрута нет своей модели, или запрос шёл мимо шлюза. Сколько
+	// — в Found (в вопросе) и SeenFound (во всём запросе, с прошлыми ходами и
+	// прочитанными файлами). exposedAsk и exposedAll — те же виды по квитанции
+	// запроса и ответа порознь: столбцы Postgres.
+	Exposed                string `json:"exposed,omitempty"`
+	exposedAsk, exposedAll string
 	// Files — файлы, которые человек приложил на сайте (из браузера).
 	Files []File `json:"files,omitempty"`
 
@@ -275,12 +283,15 @@ type Cause struct {
 // Routes — сколько запросов отбора ушло в облако и сколько к локальной
 // модели, сколько не пропустили правила шлюза (п. 106: никуда не ушли);
 // Why — по каким причинам ушли к локальной (запрос с двумя видами находок —
-// в счёте обоих), чаще первыми.
+// в счёте обоих), чаще первыми. Exposed — сколько из ушедших в облако ушло с
+// личным, ExposedWhy — с каким (п. 125).
 type Routes struct {
-	Cloud   int    `json:"cloud"`
-	Local   int    `json:"local"`
-	Refused int    `json:"refused"`
-	Why     []Find `json:"why"`
+	Cloud      int    `json:"cloud"`
+	Local      int    `json:"local"`
+	Refused    int    `json:"refused"`
+	Why        []Find `json:"why"`
+	Exposed    int    `json:"exposed"`
+	ExposedWhy []Find `json:"exposed_why"`
 }
 
 // UserStats — сотрудник за всё прочитанное.
@@ -571,8 +582,9 @@ type Query struct {
 	Before string // req: запросы раньше этого (страницы)
 	Limit  int
 	// Route — local: ушедшие к локальной модели, cloud: в облако, refused:
-	// не пропущенные правилами шлюза; "" — все. Why — ушедшие к локальной
-	// модели по этой причине (вид находки, sticky, route, task).
+	// не пропущенные правилами шлюза, exposed: ушедшие в облако с личным; "" —
+	// все. Why — ушедшие к локальной модели по этой причине (вид находки,
+	// sticky, route, task), а при exposed — ушедшие с этим видом личного.
 	Route string
 	Why   string
 	// Only — чьи запросы видит тот, кто смотрит (шаг 2.3): nil — всех,
@@ -602,6 +614,44 @@ func (e *Entry) refusedBy() string {
 	return e.Policy.Refused
 }
 
+// routeExposed — значение Query.Route: ушли в облако с личным.
+const routeExposed = "exposed"
+
+// leaked — виды личного, с которыми запрос ушёл в облако; nil — без него или
+// не ушёл: до модели не дошли, или квитанция не легла на диск.
+func (e *Entry) leaked() []string {
+	if e.Exposed == "" || e.RouteOf() != "cloud" || slices.Contains(neverLeft, e.Error) {
+		return nil
+	}
+	return strings.Split(e.Exposed, ",")
+}
+
+// neverLeft — исходы, при которых запрос до модели не дошёл (llmgate).
+var neverLeft = []string{"upstream-unreachable", "not-forwarded"}
+
+// setExposed — виды личного, ушедшего в облако, из обеих квитанций.
+func (e *Entry) setExposed() {
+	kinds := map[string]bool{}
+	for _, s := range []string{e.exposedAsk, e.exposedAll} {
+		for _, k := range strings.Split(s, ",") {
+			if k != "" {
+				kinds[k] = true
+			}
+		}
+	}
+	e.Exposed = strings.Join(slices.Sorted(maps.Keys(kinds)), ",")
+}
+
+// kindsOf — виды находок через запятую, по алфавиту.
+func kindsOf(found []Find) string {
+	var s []string
+	for _, f := range found {
+		s = append(s, f.Kind)
+	}
+	slices.Sort(s)
+	return strings.Join(slices.Compact(s), ",")
+}
+
 // reasons — причины, по которым запрос ушёл к локальной модели.
 func (e *Entry) reasons() []string {
 	if e.Local == "" {
@@ -623,6 +673,10 @@ func (e *Entry) matches(q Query, text string, route bool) bool {
 	}
 	if !route {
 		return true
+	}
+	if q.Route == routeExposed {
+		kinds := e.leaked()
+		return len(kinds) > 0 && (q.Why == "" || slices.Contains(kinds, q.Why))
 	}
 	if q.Route != "" && e.RouteOf() != q.Route {
 		return false
@@ -680,7 +734,7 @@ func (ix *Index) Routes(q Query) Routes {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	var r Routes
-	why := map[string]int{}
+	why, exposed := map[string]int{}, map[string]int{}
 	for _, e := range ix.entries {
 		if !e.matches(q, text, false) {
 			continue
@@ -693,11 +747,17 @@ func (ix *Index) Routes(q Query) Routes {
 			}
 		case "cloud":
 			r.Cloud++
+			if kinds := e.leaked(); len(kinds) > 0 {
+				r.Exposed++
+				for _, k := range kinds {
+					exposed[k]++
+				}
+			}
 		case "refused":
 			r.Refused++
 		}
 	}
-	r.Why = sortedFinds(why)
+	r.Why, r.ExposedWhy = sortedFinds(why), sortedFinds(exposed)
 	return r
 }
 
@@ -860,6 +920,8 @@ type requestBody struct {
 	Policy *Policy   `json:"policy"`
 	Seen   *seenNote `json:"seen"`
 	Files  []File    `json:"files"`
+	// Exposed — личное в новом тексте запроса, ушедшего в облако как есть.
+	Exposed []Find `json:"exposed"`
 }
 
 // File — файл, приложенный на сайте ИИ (квитанция из браузера): имя,
@@ -907,6 +969,10 @@ type responseBody struct {
 	Bytes    int64     `json:"bytes"`
 	Note     bool      `json:"note"`
 	Seen     *seenNote `json:"seen"`
+	// Exposed — личное во всём теле запроса, ушедшего в облако как есть;
+	// Checked — тело проверено, и личного в нём нет.
+	Exposed []Find `json:"exposed"`
+	Checked bool   `json:"checked"`
 }
 
 // serviceBlock — блоки, которые клиенты кладут рядом с текстом человека:

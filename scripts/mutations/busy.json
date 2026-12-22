@@ -53,8 +53,8 @@
     {
       "name": "B8 место не проверяется перед телом",
       "file": "internal/llmgate/llmgate.go",
-      "old": "\tif why := g.take(user); why != \"\" {\n\t\tg.refuseBusy(w, why, user, r)\n\t\treturn\n\t}\n\tdefer g.release(user)\n",
-      "new": ""
+      "old": "\tif why := g.take(user); why != \"\" {\n\t\tg.refuseBusy(w, why, user, r)\n\t\treturn\n\t}\n",
+      "new": "\tif why := g.take(user); why != \"\" {\n\t\t_ = why\n\t}\n"
     },
     {
       "name": "B9 страница: мест нет — отвечает всё равно",

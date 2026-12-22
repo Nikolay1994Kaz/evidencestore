@@ -160,6 +160,7 @@ type telemetry struct {
 // telTurn — вопрос человека, от квитанции запроса до квитанции ответа.
 type telTurn struct {
 	key, req, user, client, version string
+	department                      string
 	session, promptID, model        string
 	api                             API
 	seq                             int64     // наибольший номер события, что взят
@@ -176,6 +177,7 @@ type telTurn struct {
 	approval, sandbox               string
 	waits                           bool // модель ждёт инструмента: вопрос не кончен
 	found                           map[string]int
+	told                            int // о скольких видах находок уже сказано (expose)
 }
 
 // idle — сколько молчания значит, что вопрос кончился.
@@ -534,6 +536,7 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 			return
 		}
 	}
+	defer g.exposeTurn(t, now)
 	t.last = now
 	t.seq = max(t.seq, rec.seq)
 	if rec.at.After(t.at) {
@@ -608,6 +611,16 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 			}
 		}
 	}
+}
+
+// exposeTurn — тревога о виде находки, которого в вопросе ещё не было: по ходу
+// вопроса, а не в его конце — агент работает и час. Под g.tel.mu.
+func (g *Gateway) exposeTurn(t *telTurn, now time.Time) {
+	if len(t.found) <= t.told {
+		return
+	}
+	t.told = len(t.found)
+	g.expose(Exposure{At: now, Req: t.req, User: t.user, Department: t.department, Client: clientName(t.client, t.version), Found: findCounts(t.found)}, t.session)
 }
 
 // codexTitle — начало запроса, которым Codex придумывает заголовок разговора:
@@ -842,7 +855,7 @@ func findCounts(m map[string]int) []FindCount {
 // вопроса нет (nil): квитанция ответа без запроса ничего бы не сказала.
 func (g *Gateway) openTurn(who person, rec *telRecord, key string, at, now time.Time) *telTurn {
 	t := &telTurn{
-		key: key, req: newRequestID(), user: who.name, client: rec.client, version: rec.version,
+		key: key, req: newRequestID(), user: who.name, department: who.department, client: rec.client, version: rec.version,
 		session: rec.session, promptID: rec.promptID, start: now, last: now,
 		toolRoom: maxToolArgsTotal, toolAt: map[string]int{}, found: map[string]int{},
 	}
@@ -897,6 +910,9 @@ func (g *Gateway) openTurn(who person, rec *telRecord, key string, at, now time.
 // closeTurn — квитанция ответа вопроса, и вопрос закрыт. Под g.tel.mu.
 func (g *Gateway) closeTurn(t *telTurn, now time.Time) {
 	delete(g.tel.turns, t.key)
+	for k := range t.found {
+		g.stats.add(&g.stats.exposed, k)
+	}
 	g.tel.keep(t.key, telTalk{approval: t.approval, sandbox: t.sandbox, req: t.req, promptID: t.promptID, at: now})
 	answer := strings.Join(t.answers, "\n\n")
 	text, cut := g.args.redactClip(answer, false, g.cfg.MaxText, nil)

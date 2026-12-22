@@ -392,9 +392,11 @@ function row(e) {
     for (const k of reasons(e)) rs.append(el("span", { class: "chip local", text: kindShort(k) + times(e, k) }));
     where.append(rs);
   }
-  if (e.seen && finds(e).length) {
+  if (route === "cloud" && finds(e).length) {
     const rs = el("div", { class: "reasons" });
-    const title = byBrowser(e) ? "нашлось в том, что сотрудник отправил на сайте ИИ из браузера; запрос ушёл туда мимо шлюза" : "нашлось в том, что клиент отправил модели; запрос ушёл в облако мимо шлюза";
+    const title = byBrowser(e) ? "нашлось в том, что сотрудник отправил на сайте ИИ из браузера; запрос ушёл туда мимо шлюза"
+      : e.seen ? "нашлось в том, что клиент отправил модели; запрос ушёл в облако мимо шлюза"
+        : "нашлось в запросе; своей модели у маршрута нет, и запрос ушёл в облако как есть";
     for (const x of finds(e)) rs.append(el("span", { class: "chip seen", title, text: kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "") }));
     where.append(rs);
   }
@@ -438,7 +440,7 @@ const sizeOf = (n) => (n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " МБ" : n >
 
 // sig — что из строки видно в списке: изменилось (ответ пришёл позже
 // запроса, строку поправили в базе) — строка рисуется заново.
-const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files, e.approval, e.sandbox, e.continues, e.seen_model]);
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files, e.approval, e.sandbox, e.continues, e.seen_model, e.exposed, e.found]);
 
 function renderAll() {
   const tb = $("rows");
@@ -628,6 +630,11 @@ function stepsLine(t, open) {
   }
   if (went.local) box.append(el("span", { class: "badge local", text: "Локально: " + went.local + (why.size ? " · " + [...why].join(", ") : "") }));
   if (went.cloud) box.append(el("span", { class: "badge cloud", text: "Облако: " + went.cloud }));
+  // Личное, которое ушло в облако с шагом, а не с вопросом: агент прочёл файл,
+  // и дальше оно едет в каждом запросе. Под вопросом без него оно не видно.
+  const leaked = new Set();
+  for (const e of t.steps) if (routeOf(e) === "cloud") for (const x of finds(e)) leaked.add(kindShort(x.kind));
+  if (leaked.size) box.append(el("span", { class: "chip seen", title: "нашлось в шагах агента; эти запросы ушли в облако", text: "личное в облако: " + [...leaked].join(", ") }));
   if (errors) box.append(el("span", { class: "badmark", text: "ошибок: " + errors }));
   if (refused) box.append(el("span", { class: "badmark", text: "не пропущено правилами: " + refused }));
   if (cut) box.append(el("span", { class: "warnmark", text: "ответов оборвано: " + cut }));
@@ -688,7 +695,7 @@ function fold() {
 function total() {
   const c = state.counts;
   if (!c) return null;
-  if (state.why) { const f = c.why.find((x) => x.kind === state.why); return f ? f.n : 0; }
+  if (state.why) { const f = (state.route === "exposed" ? c.exposed_why || [] : c.why).find((x) => x.kind === state.why); return f ? f.n : 0; }
   if (state.route) return c[state.route];
   return null;
 }
@@ -701,6 +708,7 @@ function after() {
   if (state.user) who.append("Сотрудник: " + state.user + ".");
   if (state.route) {
     const what = state.route === "cloud" ? "ушедшие в облако" : state.route === "refused" ? "не пропущенные правилами шлюза"
+      : state.route === "exposed" ? "ушедшие в облако с личным" + (state.why ? ": " + kindLong(state.why) : "")
       : state.why ? "ушедшие к локальной модели, причина — " + kindLong(state.why) : "ушедшие к локальной модели";
     const clear = el("button", { type: "button", class: "clear", text: "показать все" });
     clear.onclick = () => { state.route = ""; state.why = ""; refresh(true); };
@@ -725,6 +733,7 @@ function renderRoutes(r) {
   bump("n-cloud", "r-cloud", r.cloud, prev ? prev.cloud : undefined);
   bump("n-local", "r-local", r.local, prev ? prev.local : undefined);
   bump("n-refused", "r-refused", r.refused || 0, prev ? prev.refused || 0 : undefined);
+  bump("n-exposed", "r-exposed", r.exposed || 0, prev ? prev.exposed || 0 : undefined);
   const all = r.cloud + r.local;
   // Ширина — свойством стиля (CSSOM): атрибут style запрещён CSP страницы.
   $("bar-cloud").style.width = all ? (100 * r.cloud / all).toFixed(1) + "%" : "0";
@@ -738,6 +747,15 @@ function renderRoutes(r) {
     b.onclick = () => pickWhy(f.kind);
     box.append(b);
   }
+  const out = $("exposed-chips");
+  out.textContent = "";
+  for (const f of r.exposed_why || []) {
+    const b = el("button", { type: "button", class: "chip seen", "data-kind": f.kind, title: kindLong(f.kind) + " — показать запросы, с которыми это ушло в облако" },
+      kindShort(f.kind) + " ", el("span", { class: "n", text: num(f.n) }));
+    b.onclick = () => pickWhy(f.kind, "exposed");
+    out.append(b);
+  }
+  $("exposed-line").hidden = !(r.exposed_why || []).length;
   pressed();
 }
 
@@ -746,7 +764,10 @@ function pressed() {
   $("r-cloud").setAttribute("aria-pressed", String(state.route === "cloud"));
   $("r-local").setAttribute("aria-pressed", String(state.route === "local" && !state.why));
   $("r-refused").setAttribute("aria-pressed", String(state.route === "refused"));
-  for (const b of $("why-chips").querySelectorAll("button")) b.setAttribute("aria-pressed", String(state.why === b.dataset.kind));
+  $("r-exposed").setAttribute("aria-pressed", String(state.route === "exposed" && !state.why));
+  for (const [box, on] of [["why-chips", state.route !== "exposed"], ["exposed-chips", state.route === "exposed"]]) {
+    for (const b of $(box).querySelectorAll("button")) b.setAttribute("aria-pressed", String(on && state.why === b.dataset.kind));
+  }
 }
 
 function renderUsers(users) {
@@ -846,25 +867,50 @@ function pickRoute(route) {
   state.why = "";
   refresh(true);
 }
-// pickWhy — причина из сводки: второе нажатие снимает отбор.
-function pickWhy(kind) {
-  if (state.why === kind) { state.why = ""; state.route = ""; } else { state.why = kind; state.route = "local"; }
+// pickWhy — причина из сводки: второе нажатие снимает отбор. route — local:
+// почему к локальной модели, exposed: какое личное ушло в облако.
+function pickWhy(kind, route = "local") {
+  if (state.why === kind && state.route === route) { state.why = ""; state.route = ""; } else { state.why = kind; state.route = route; }
   refresh(true);
 }
 // showWhy — причина из карточки: список — все запросы с ней.
-function showWhy(kind) {
-  $("detail").hidden = true;
-  state.why = kind; state.route = "local";
+function showWhy(kind, route = "local") {
+  closeDetail();
+  state.why = kind; state.route = route;
   refresh(true);
+}
+
+// Адрес страницы с #req=… открывает карточку запроса: такую ссылку несёт
+// тревога шлюза, и её же можно взять из адресной строки. Чужой запрос по ней не
+// откроется: сервер отвечает 404, как на незнакомый.
+const hashReq = () => (/^#req=([0-9A-Za-z_.:-]{1,128})$/.exec(location.hash) || [])[1] || "";
+function openHash() {
+  const req = hashReq();
+  if (!req) return;
+  state.trail = [];
+  showDetail(req);
+}
+function closeDetail() {
+  $("detail").hidden = true;
+  if (hashReq()) history.replaceState(null, "", location.pathname + location.search);
 }
 
 // Карточка запроса: путь (сотрудник → шлюз → куда), почему туда, тексты с
 // плашками и подробности.
 async function showDetail(req) {
   let d;
-  try { d = await api("/api/requests/" + encodeURIComponent(req)); } catch (e) { return; }
+  try { d = await api("/api/requests/" + encodeURIComponent(req)); } catch (e) {
+    // По ссылке: страница иначе промолчала бы, и человек искал бы карточку сам.
+    if (e.message !== "unauthorized" && hashReq() === req) {
+      $("detail-body").replaceChildren(el("h2", { text: "Запрос не открылся" }),
+        el("p", { text: "Запроса " + req + " среди прочитанных нет, или он не из ваших отделов." }));
+      $("detail").hidden = false;
+    }
+    return;
+  }
   const body = $("detail-body");
   body.textContent = "";
+  history.replaceState(null, "", "#req=" + encodeURIComponent(d.req));
   if (state.trail.length) {
     const back = el("button", { type: "button", class: "back", text: "← назад к запросу" });
     back.onclick = () => showDetail(state.trail.pop());
@@ -926,11 +972,12 @@ async function showDetail(req) {
 }
 
 const arrow = () => el("span", { class: "arrow", text: "→" });
-// finds — находки запроса (без «не прочёл»), чаще — первыми. У запроса мимо
-// шлюза — ещё и найденное во всём вопросе (seen_found), у вида — большее.
+// finds — находки запроса (без «не прочёл»), чаще — первыми. У запроса,
+// ушедшего с личным в облако, — ещё и найденное во всём, что ушло
+// (seen_found): в прошлых ходах, в прочитанных файлах; у вида — большее.
 function finds(d) {
   const m = new Map();
-  for (const f of [...(d.found || []), ...(d.seen ? d.seen_found || [] : [])]) {
+  for (const f of [...(d.found || []), ...(routeOf(d) === "cloud" ? d.seen_found || [] : [])]) {
     if (!NOREAD.includes(f.kind)) m.set(f.kind, Math.max(m.get(f.kind) || 0, f.n));
   }
   return [...m].map(([kind, n]) => ({ kind, n })).sort((a, b) => b.n - a.n);
@@ -944,7 +991,10 @@ function gateNote(d) {
     const f = finds(d);
     return "не на пути: записал по " + (byBrowser(d) ? "расширению браузера" : "телеметрии клиента") + (f.length ? "; нашёл: " + f.map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", ") : "");
   }
-  if (route === "cloud") return "пропустил" + (ruleText(d) ? ": " + ruleText(d) : "");
+  if (route === "cloud") {
+    const f = finds(d);
+    return "пропустил" + (ruleText(d) ? ": " + ruleText(d) : "") + (f.length ? "; нашёл: " + f.map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", ") : "");
+  }
   if (route !== "local") return "";
   const parts = [];
   if (reasons(d).includes("route")) parts.push("к своей модели" + (ruleText(d) ? ", " + ruleText(d) : ""));
@@ -954,6 +1004,18 @@ function gateNote(d) {
   if (reasons(d).some((k) => NOREAD.includes(k))) parts.push("не прочёл запрос");
   if (d.sticky) parts.push("тот же разговор");
   return parts.join("; ") || "нашёл личное";
+}
+
+// exposedChips — какое личное ушло в облако; нажатие — список всех запросов, с
+// которыми ушло такое же.
+function exposedChips(d) {
+  const fs = el("div", { class: "finds" });
+  for (const x of finds(d)) {
+    const b = el("button", { type: "button", class: "chip seen", title: "показать все запросы, с которыми это ушло в облако" }, kindLong(x.kind) + (x.n > 1 ? " × " + x.n : ""));
+    b.onclick = () => showWhy(x.kind, "exposed");
+    fs.append(b);
+  }
+  return fs;
 }
 
 function pathOf(d) {
@@ -989,7 +1051,7 @@ function whyOf(d) {
     return box;
   }
   if (route === "cloud" && d.seen) {
-    const box = el("div", { class: "why-box cloud" }, el("p", {
+    const box = el("div", { class: "why-box " + (finds(d).length ? "exposed" : "cloud") }, el("p", {
       text: byBrowser(d)
         ? "Сотрудник отправил это на сайте ИИ (" + siteOf(d) + ") из браузера. Расширение браузера передало шлюзу текст и приложенные файлы в миг отправки. Остановить такой запрос или увести к своей модели шлюз не может — только записать."
         : "Запрос ушёл в облако напрямую, мимо шлюза: машина сотрудника настроена в режиме наблюдения, и шлюз знает о запросе по телеметрии клиента (" + d.seen + "). Остановить такой запрос или увести к своей модели шлюз не может — только записать.",
@@ -997,19 +1059,26 @@ function whyOf(d) {
     const f = finds(d);
     if (f.length) {
       box.append(el("p", { text: byBrowser(d) ? "В тексте и файлах, которые сотрудник отправил, шлюз нашёл:" : "В том, что клиент отправил модели за этот вопрос (текст вопроса, прочитанные файлы, аргументы инструментов), шлюз нашёл:" }));
-      const fs = el("div", { class: "finds" });
-      for (const x of f) fs.append(el("span", { class: "chip seen", text: kindLong(x.kind) + (x.n > 1 ? " × " + x.n : "") }));
-      box.append(fs);
+      box.append(exposedChips(d));
       box.append(el("p", { text: "В тексте ниже найденное — под плашкой «скрыто»: само значение в квитанцию не попало." }));
     } else {
       box.append(el("p", { text: byBrowser(d) ? "Проверка личного в тексте и файлах, которые сотрудник отправил, ничего не нашла." : "Проверка личного в том, что клиент отправил модели, ничего не нашла." }));
     }
     return box;
   }
+  if (route === "cloud" && finds(d).length) {
+    const box = el("div", { class: "why-box exposed" }, el("p", {
+      text: "Запрос ушёл в облако с личным: шлюз нашёл его, но своей модели у этого маршрута нет, и увести запрос было некуда. Шлюз передал его как есть и записал, что в нём было — в вопросе, в прошлых ходах разговора и в том, что прочитал агент:",
+    }));
+    box.append(exposedChips(d), el("p", { text: "В тексте ниже найденное — под плашкой «скрыто»: само значение в квитанцию не попало." }));
+    if (ruleText(d)) box.append(el("p", { text: "Пропустили правила шлюза: " + ruleText(d) + "." }));
+    return box;
+  }
   if (route === "cloud") {
     const box = el("div", { class: "why-box cloud" }, el("p", {
       text: d.checked ? "Шлюз проверил запрос на личное и ничего не нашёл — запрос ушёл в облако."
-        : d.gate_route ? "На этом маршруте шлюза проверки личного нет: запрос ушёл в облако непроверенным."
+        : d.gate_route && !d.answered ? "Запрос ушёл в облако, ответа ещё нет. Шлюз проверяет его на личное целиком, пока модель отвечает, и что нашлось — скажет вместе с ответом."
+        : d.gate_route ? "Этот запрос шлюз на личное не проверил: проверка выключена, тело пришло сжатым или не прочиталось. Он ушёл в облако как есть."
         : d.upstream ? "Шлюз не перенаправил запрос к локальной модели: проверка личного ничего не нашла или на этом маршруте не включена."
           : "Квитанция шлюза до 01.12: проверки личного тогда не было, запрос ушёл по своему маршруту.",
     }));
@@ -1394,6 +1463,7 @@ function start() {
   refresh(true);
   clearInterval(state.timer);
   state.timer = setInterval(() => { if (!document.hidden) refresh(false); }, POLL);
+  openHash();
 }
 
 $("login-form").onsubmit = (ev) => { ev.preventDefault(); sessionStorage.setItem("esview-token", $("token").value.trim()); start(); };
@@ -1409,10 +1479,12 @@ $("a-more").onclick = () => moreActions();
 $("r-cloud").onclick = () => pickRoute("cloud");
 $("r-local").onclick = () => pickRoute("local");
 $("r-refused").onclick = () => pickRoute("refused");
+$("r-exposed").onclick = () => pickRoute("exposed");
 $("more").onclick = () => loadMore();
-$("close").onclick = () => { $("detail").hidden = true; };
-$("detail").onclick = (ev) => { if (ev.target === $("detail")) $("detail").hidden = true; };
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") $("detail").hidden = true; });
+$("close").onclick = closeDetail;
+$("detail").onclick = (ev) => { if (ev.target === $("detail")) closeDetail(); };
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeDetail(); });
+window.addEventListener("hashchange", () => { if (token()) openHash(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && token()) refresh(false); });
 
 if (token()) start(); else showLogin();

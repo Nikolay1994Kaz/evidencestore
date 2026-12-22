@@ -37,6 +37,9 @@
       <button type="button" id="r-cloud" class="rcard cloud" aria-pressed="false">
         <span class="rlabel">В облако</span><span class="rnum" id="n-cloud">0</span><span class="rnote">закрытые модели</span>
       </button>
+      <button type="button" id="r-exposed" class="rcard exposed" aria-pressed="false">
+        <span class="rlabel">Личное ушло в облако</span><span class="rnum" id="n-exposed">0</span><span class="rnote">из ушедших туда</span>
+      </button>
       <button type="button" id="r-local" class="rcard local" aria-pressed="false">
         <span class="rlabel">К локальной модели</span><span class="rnum" id="n-local">0</span><span class="rnote">в облако не ушли</span>
       </button>
@@ -44,6 +47,7 @@
         <span class="rlabel">Отказано</span><span class="rnum" id="n-refused">0</span><span class="rnote">правила шлюза не пропустили</span>
       </button>
       <div class="rbar" aria-hidden="true"><span id="bar-cloud" class="cloud"></span><span id="bar-local" class="local"></span></div>
+      <div id="exposed-line" class="why" hidden><span class="why-label">Что личного ушло:</span><span id="exposed-chips" class="why-chips"></span></div>
       <div class="why"><span class="why-label">Почему к локальной:</span><span id="why-chips" class="why-chips"></span></div>
     </div>
     <form id="filters" class="filters">

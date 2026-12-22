@@ -100,7 +100,7 @@ func checkChat(t *testing.T, src Source, d chatData) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Routes{Cloud: 3, Local: 3, Refused: 1, Why: []Find{{"task", 2}, {"sticky", 1}}}); !reflect.DeepEqual(r, want) {
+	if want := (Routes{Cloud: 3, Local: 3, Refused: 1, Why: []Find{{"task", 2}, {"sticky", 1}}, ExposedWhy: []Find{}}); !reflect.DeepEqual(r, want) {
 		t.Errorf("routes: %+v, want %+v", r, want)
 	}
 	rows, err := src.ListRequests(Query{})

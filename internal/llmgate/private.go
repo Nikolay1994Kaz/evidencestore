@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -77,6 +78,11 @@ const (
 // DefaultFinds — что ищется, когда настройки не называют.
 var DefaultFinds = []string{FindSecret, FindIIN, FindCard, FindIBAN, FindPhone, FindDoc, FindMarker, FindTerm, FindListed, FindTemplate}
 
+// allFinds — все виды находок, по алфавиту.
+var allFinds = []string{FindAttachment, FindCard, FindDoc, FindEmail, FindIBAN, FindIIN, FindListed, FindMarker, FindPhone, FindSecret, FindTemplate, FindTerm}
+
+func validFind(kind string) bool { return slices.Contains(allFinds, kind) }
+
 // DefaultMarkers — пометки документа, которые ищутся всегда, когда включён
 // FindMarker (без учёта регистра).
 var DefaultMarkers = []string{
@@ -105,6 +111,10 @@ type Private struct {
 	Key string
 	// Sticky — сколько помнить сеанс, ушедший к локальной модели; 0 — сутки.
 	Sticky time.Duration
+	// NoMark — запросы маршрутов без локальной модели не проверяются
+	// (exposed.go): личное в них уходит в облако незамеченным и ложится в
+	// квитанции как есть.
+	NoMark bool
 }
 
 // PrivateNote — что квитанция запроса говорит о личном.
@@ -517,11 +527,9 @@ func newScanner(p Private) (*scanner, error) {
 		finds = DefaultFinds
 	}
 	s := &scanner{on: map[string]bool{}}
-	known := map[string]bool{FindSecret: true, FindIIN: true, FindCard: true, FindIBAN: true, FindPhone: true,
-		FindDoc: true, FindEmail: true, FindMarker: true, FindTerm: true, FindAttachment: true, FindListed: true, FindTemplate: true}
 	for _, f := range finds {
-		if !known[f] {
-			return nil, fmt.Errorf("llmgate: private: unknown find %q; known: %s", f, strings.Join(sortedKeys(known), ", "))
+		if !validFind(f) {
+			return nil, fmt.Errorf("llmgate: private: unknown find %q; known: %s", f, strings.Join(allFinds, ", "))
 		}
 		s.on[f] = true
 	}
@@ -552,15 +560,6 @@ func newScanner(p Private) (*scanner, error) {
 		s.prints = p.Prints
 	}
 	return s, nil
-}
-
-func sortedKeys(m map[string]bool) []string {
-	var k []string
-	for s := range m {
-		k = append(k, s)
-	}
-	sort.Strings(k)
-	return k
 }
 
 // span — найденное в строке: вид и границы (байты).

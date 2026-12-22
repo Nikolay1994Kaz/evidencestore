@@ -97,7 +97,7 @@ func checkRules(t *testing.T, src Source, d rulesData) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Routes{Cloud: 1, Local: 2, Refused: 3, Why: []Find{{"route", 1}, {"sticky", 1}}}); !reflect.DeepEqual(r, want) {
+	if want := (Routes{Cloud: 1, Local: 2, Refused: 3, Why: []Find{{"route", 1}, {"sticky", 1}}, ExposedWhy: []Find{}}); !reflect.DeepEqual(r, want) {
 		t.Errorf("routes: %+v, want %+v", r, want)
 	}
 	open := func(req string) Detail {

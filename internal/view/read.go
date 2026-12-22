@@ -215,6 +215,16 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	if len(b.Files) > 0 {
 		e.Files = append([]File(nil), b.Files...)
 	}
+	// Личное ушло в облако (п. 125): мимо шлюза — всё, что нашлось в вопросе,
+	// через шлюз — найденное на маршруте без своей модели.
+	e.exposedAsk = ""
+	if len(b.Exposed) > 0 {
+		e.Found = append([]Find(nil), b.Exposed...)
+		e.exposedAsk = kindsOf(e.Found)
+	} else if b.Seen != nil {
+		e.exposedAsk = kindsOf(e.Found)
+	}
+	e.setExposed()
 }
 
 // setResponse — поля ответа из его квитанции, текст целиком.
@@ -232,6 +242,12 @@ func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {
 		e.SeenFound, e.Calls, e.SeenModel = append([]Find(nil), s.Found...), s.Calls, s.Model
 		e.Approval, e.Sandbox, e.ToolsMore = s.Approval, s.Sandbox, s.ToolsMore
 	}
+	if len(b.Exposed) > 0 {
+		e.SeenFound = append([]Find(nil), b.Exposed...)
+	}
+	e.exposedAll = kindsOf(e.SeenFound)
+	e.setExposed()
+	e.Checked = e.Checked || b.Checked
 }
 
 // failed — запрос кончился ошибкой: так считает сводка по сотрудникам.

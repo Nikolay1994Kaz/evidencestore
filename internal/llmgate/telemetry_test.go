@@ -25,7 +25,7 @@ type telBench struct {
 	now     time.Time
 }
 
-func newTelBench(t *testing.T) *telBench {
+func newTelBench(t *testing.T, opts ...func(*Config)) *telBench {
 	t.Helper()
 	list, aigerim, _ := usersFile(t)
 	tb := &telBench{aigerim: aigerim, now: time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)}
@@ -34,6 +34,9 @@ func newTelBench(t *testing.T) *telBench {
 	}, func(c *Config) {
 		c.Users, c.TokenHeader = list, "x-es-token"
 		c.Now = tb.clock
+		for _, o := range opts {
+			o(c)
+		}
 	})
 	tb.tel = httptest.NewServer(http.HandlerFunc(tb.g.Telemetry))
 	t.Cleanup(tb.tel.Close)

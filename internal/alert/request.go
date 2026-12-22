@@ -1,0 +1,226 @@
+package alert
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"unicode/utf8"
+)
+
+// Тревоги шлюза перед моделями (esgate, DECISIONS, п. 125): личное ушло в
+// облако. Событие — о запросе сотрудника, а не о транзакции, и читает его
+// руководитель, поэтому слова — на языке из настроек (TextOptions.Language).
+
+// KindPrivateToCloud — в запросе к модели в облаке нашлось личное: увести его
+// было некуда.
+const KindPrivateToCloud = "private-to-cloud"
+
+// KindTest — проверка настроек: сообщение послал человек (esgate -notify-test).
+const KindTest = "test"
+
+// Request — запрос сотрудника к модели, о котором тревога.
+type Request struct {
+	ID         string `json:"id"` // req в квитанциях шлюза
+	User       string `json:"user"`
+	Department string `json:"department,omitempty"`
+	// Client — чем он пользовался: «claude-code 2.1.354», «chatgpt.com», у
+	// запроса через шлюз — маршрут.
+	Client string `json:"client,omitempty"`
+	// Found — виды личного и сколько раз; самих значений в тревоге нет.
+	Found []Found `json:"found"`
+	// More — разговоров этого человека с личным, о которых с прошлой тревоги
+	// не сказано.
+	More int `json:"more,omitempty"`
+}
+
+// Found — вид личного и сколько раз он нашёлся.
+type Found struct {
+	Kind string `json:"kind"`
+	N    int    `json:"n"`
+}
+
+// requestWords — слова тревоги о запросе.
+type requestWords struct {
+	title, found, more, stop, digest, each, test string
+	kinds                                        map[string]string
+	conversations                                func(n int) string
+	times                                        func(n int) string
+}
+
+// Languages — языки тревог о запросах; "" — английский.
+var Languages = []string{"en", "ru"}
+
+var requestLanguages = map[string]requestWords{
+	"en": {
+		title:  "private data went to the cloud",
+		found:  "found: ",
+		more:   "since the last alert about this person, not named here: ",
+		stop:   "The request has left already: the gateway only records it.",
+		digest: "%d alerts about private data in the cloud were waiting for this channel, from %s to %s",
+		each:   "each of them is in the alerts file of the gateway; the latest ones follow",
+		test:   "this is a test of the alerts: they reach this channel",
+		kinds: map[string]string{
+			"secret": "a key or a password", "iin": "IIN", "card": "a card number", "iban": "IBAN", "phone": "a phone number", "doc": "a passport number",
+			"email": "an email address", "marker": "a confidentiality marking", "term": "a word of the company", "listed": "a name or a number of the company's lists",
+			"template": "a template of the company", "attachment": "an attachment",
+		},
+		conversations: func(n int) string {
+			if n == 1 {
+				return "1 more conversation"
+			}
+			return fmt.Sprintf("%d more conversations", n)
+		},
+		times: func(n int) string {
+			if n == 1 {
+				return "1 alert"
+			}
+			return fmt.Sprintf("%d alerts", n)
+		},
+	},
+	"ru": {
+		title:  "личное ушло в облако",
+		found:  "нашлось: ",
+		more:   "с прошлой тревоги об этом сотруднике ещё: ",
+		stop:   "Запрос уже ушёл: шлюз его только записал.",
+		digest: "этот канал ждали тревоги о личном, ушедшем в облако: %d, с %s по %s",
+		each:   "каждая — в файле тревог шлюза; последние — следом",
+		test:   "это проверка тревог: до этого канала они доходят",
+		kinds: map[string]string{
+			"secret": "ключ или пароль", "iin": "ИИН", "card": "номер карты", "iban": "IBAN", "phone": "номер телефона", "doc": "номер паспорта",
+			"email": "адрес почты", "marker": "гриф документа", "term": "слово из списка компании", "listed": "имя или номер из списков компании",
+			"template": "шаблон компании", "attachment": "вложение",
+		},
+		conversations: func(n int) string {
+			switch {
+			case n%10 == 1 && n%100 != 11:
+				return fmt.Sprintf("%d разговор", n)
+			case n%10 >= 2 && n%10 <= 4 && (n%100 < 12 || n%100 > 14):
+				return fmt.Sprintf("%d разговора", n)
+			}
+			return fmt.Sprintf("%d разговоров", n)
+		},
+		times: func(n int) string { return fmt.Sprintf("тревог: %d", n) },
+	},
+}
+
+// wordsOf — слова на языке lang; незнакомый — английский (настройки проверяют
+// язык раньше).
+func wordsOf(lang string) requestWords {
+	if w, ok := requestLanguages[lang]; ok {
+		return w
+	}
+	return requestLanguages["en"]
+}
+
+// head — первая строка: «evidencestore, esgate: личное ушло в облако».
+func (w requestWords) head(o TextOptions, what string) string {
+	title := o.Title
+	if title == "" {
+		title = "gateway"
+	}
+	return "evidencestore, " + title + ": " + what
+}
+
+func (w requestWords) kind(k string) string {
+	if s, ok := w.kinds[k]; ok {
+		return s
+	}
+	return field(k)
+}
+
+// person — «ivanov (Продажи)».
+func person(r *Request) string {
+	if r.Department == "" {
+		return field(r.User)
+	}
+	return field(r.User) + " (" + field(r.Department) + ")"
+}
+
+// requestText — тревога о запросе: кто, чем пользовался, что нашлось и где
+// открыть. Самих значений и текста вопроса в ней нет: она идёт через чужой
+// мессенджер.
+func requestText(e Event, o TextOptions) string {
+	w, r := wordsOf(o.Language), e.Request
+	var b strings.Builder
+	b.WriteString(w.head(o, w.title))
+	b.WriteString("\n" + person(r))
+	if r.Client != "" {
+		b.WriteString(", " + field(r.Client))
+	}
+	var found []string
+	for _, f := range r.Found {
+		s := w.kind(f.Kind)
+		if f.N > 1 {
+			s += fmt.Sprintf(" ×%d", f.N)
+		}
+		found = append(found, s)
+	}
+	b.WriteString("\n" + w.found + strings.Join(found, ", "))
+	if r.More > 0 {
+		b.WriteString("\n" + w.more + w.conversations(r.More))
+	}
+	b.WriteString("\n" + w.stop)
+	return b.String() + pageLink(o, r.ID)
+}
+
+// pageLink — ссылка на карточку запроса на странице руководителя; "" — адрес
+// страницы не назван.
+func pageLink(o TextOptions, id string) string {
+	if o.Page == "" {
+		return ""
+	}
+	link := "\n" + strings.TrimRight(o.Page, "/") + "/"
+	if id != "" {
+		link += "#req=" + field(id)
+	}
+	return link
+}
+
+// requestDigest — одно сообщение вместо многих: кто и с чем, чаще первыми.
+func requestDigest(events []Event, o TextOptions) string {
+	w := wordsOf(o.Language)
+	type who struct {
+		name  string
+		n     int
+		kinds map[string]bool
+	}
+	people := map[string]*who{}
+	var list []*who
+	for _, e := range events {
+		p := people[e.Request.User]
+		if p == nil {
+			p = &who{name: person(e.Request), kinds: map[string]bool{}}
+			people[e.Request.User] = p
+			list = append(list, p)
+		}
+		p.n++
+		for _, f := range e.Request.Found {
+			p.kinds[w.kind(f.Kind)] = true
+		}
+	}
+	sort.SliceStable(list, func(i, j int) bool { return list[i].n > list[j].n })
+	var b strings.Builder
+	b.WriteString(w.head(o, fmt.Sprintf(w.digest, len(events), events[0].Time, events[len(events)-1].Time)))
+	tail := "\n" + w.each + pageLink(o, "")
+	room := maxText - utf8.RuneCountInString(tail)
+	for i, p := range list {
+		var kinds []string
+		for k := range p.kinds {
+			kinds = append(kinds, k)
+		}
+		sort.Strings(kinds)
+		line := "\n" + p.name + " — " + strings.Join(kinds, ", ") + " (" + w.times(p.n) + ")"
+		if utf8.RuneCountInString(b.String())+utf8.RuneCountInString(line) > room-8 {
+			fmt.Fprintf(&b, "\n… +%d", len(list)-i)
+			break
+		}
+		b.WriteString(line)
+	}
+	return b.String() + tail
+}
+
+// TestText — сообщение проверки настроек (KindTest).
+func TestText(o TextOptions) string {
+	w := wordsOf(o.Language)
+	return w.head(o, w.test) + pageLink(o, "")
+}
