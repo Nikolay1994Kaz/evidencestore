@@ -155,6 +155,16 @@ func transport(field, path string) (*http.Transport, error) {
 	return tr, nil
 }
 
+// timeouts ставит серверу сроки из настроек; которых в них нет, те — обычные
+// (mcphttp).
+func (h *HTTPSystem) timeouts(mc *mcphttp.Config) {
+	for to, from := range map[*time.Duration]*config.Duration{&mc.ReplyTimeout: h.ReplyTimeout, &mc.ActionTimeout: h.ActionTimeout, &mc.SettleWait: h.SettleWait} {
+		if from != nil {
+			*to = from.D()
+		}
+	}
+}
+
 // serveHTTPSystem — сервер для системы с HTTP API (System "http"): по stdio или
 // в сетевом режиме; people — список сотрудников (nil — нет), grant — что
 // правила дают агенту, approvals — где решения людей (nil — одобрений нет),
@@ -166,11 +176,7 @@ func serveHTTPSystem(cfg *Config, key ed25519.PrivateKey, people *users.List, gr
 	fail(err)
 	mc := mcphttp.Config{Description: h.description, Address: h.address(), Transport: tr, Approvals: approvals, Kept: bell.kept(cfg),
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, Version: version.String("esmcp")}
-	for to, from := range map[*time.Duration]*config.Duration{&mc.ReplyTimeout: h.ReplyTimeout, &mc.ActionTimeout: h.ActionTimeout, &mc.SettleWait: h.SettleWait} {
-		if from != nil {
-			*to = from.D()
-		}
-	}
+	h.timeouts(&mc)
 	server := func(agent string) *mcphttp.Server {
 		c := mc
 		c.Agent, c.Rules = agent, grant(agent)
