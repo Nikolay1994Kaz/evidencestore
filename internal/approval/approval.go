@@ -83,21 +83,24 @@ func (d Decision) Draft(action string, allow bool, at time.Time) gateway.Draft {
 }
 
 // Sum — отпечаток того, что агент просит выполнить, по телу квитанции его
-// действия: инструмент и команды SQL по порядку, или операции 1С, или номер
-// откатываемого действия. Его считают обе стороны из одного и того же вида —
+// действия: инструмент и команды SQL по порядку, или операции 1С, или изменение
+// записи в системе с HTTP API, или номер откатываемого действия. Его считают обе стороны из одного и того же вида —
 // тела квитанции: esapprove — из намерения, которое показывает человеку, esmcp —
 // из того, что агент прислал сейчас. Причина (reason) в него не идёт: это
 // слова агента, а не то, что выполнится.
 //
 // Операции 1С берутся как записаны, без пробелов между ними: порядок ключей и
 // повтор ключа — тоже их часть, иначе одобренное и посланное в 1С могли бы
-// прочесться по-разному.
+// прочесться по-разному. Изменение записи (gateway.Change) — так же, и прежние
+// значения — его часть: человек решает по «было → станет», и у записи, которую
+// с тех пор поправили, это уже другое изменение (п. 130).
 func Sum(body json.RawMessage) (string, error) {
 	var b struct {
 		Tool       string          `json:"tool"`
 		SQL        string          `json:"sql"`
 		Statements []string        `json:"statements"`
 		Ops        json.RawMessage `json:"ops"`
+		Change     json.RawMessage `json:"change"`
 		Undoes     string          `json:"undoes"`
 	}
 	if err := json.Unmarshal(body, &b); err != nil {
@@ -107,6 +110,7 @@ func Sum(body json.RawMessage) (string, error) {
 		Tool       string   `json:"tool"`
 		Statements []string `json:"statements,omitempty"`
 		Ops        string   `json:"ops,omitempty"`
+		Change     string   `json:"change,omitempty"`
 		Undoes     string   `json:"undoes,omitempty"`
 	}{Tool: b.Tool, Statements: b.Statements, Undoes: b.Undoes}
 	if len(b.Statements) == 0 && b.SQL != "" {
@@ -119,7 +123,14 @@ func Sum(body json.RawMessage) (string, error) {
 		}
 		what.Ops = ops.String()
 	}
-	if what.Tool == "" || len(what.Statements) == 0 && what.Ops == "" && what.Undoes == "" {
+	if len(b.Change) > 0 && string(b.Change) != "null" {
+		var change bytes.Buffer
+		if err := json.Compact(&change, b.Change); err != nil {
+			return "", fmt.Errorf("approval: the change of the action: %w", err)
+		}
+		what.Change = change.String()
+	}
+	if what.Tool == "" || len(what.Statements) == 0 && what.Ops == "" && what.Change == "" && what.Undoes == "" {
 		return "", errors.New("approval: the receipt does not say what the action does")
 	}
 	raw, err := json.Marshal(what)

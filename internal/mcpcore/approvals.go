@@ -88,7 +88,7 @@ func Approvable(t map[string]any, lim Limits) map[string]any {
 		over = fmt.Sprintf("A change of more than %d rows needs", lim.ApproveOver)
 	}
 	t, schema := maps.Clone(t), maps.Clone(t["inputSchema"].(map[string]any))
-	t["description"] = fmt.Sprintf("%s %s a person's approval: it is rolled back, nothing changes, and the answer has the number of the action that waits. "+
+	t["description"] = fmt.Sprintf("%s %s a person's approval: it is stopped, nothing changes, and the answer has the number of the action that waits. "+
 		"Tell the person that number and stop; when they say that it is allowed, call `%s` again with exactly the same arguments and `approval` set to that number. "+
 		"An approval is good for %s and for one run.", t["description"], over, t["name"], minutes(approval.Valid))
 	props := maps.Clone(schema["properties"].(map[string]any))
@@ -137,12 +137,16 @@ func (st *Step) Ask(rows int, more bool) error {
 	if lim.ApproveOver > 0 {
 		over = fmt.Sprintf("a change of more than %d needs", lim.ApproveOver)
 	}
-	what := fmt.Sprintf("it would change %d rows, and %s a person's approval", rows, over)
+	n := fmt.Sprintf("%d rows", rows)
+	if rows == 1 {
+		n = "1 row"
+	}
+	what := fmt.Sprintf("it would change %s, and %s a person's approval", n, over)
 	if more {
-		what = fmt.Sprintf("it would change at least %d rows, and %s a person's approval", rows, over)
+		what = fmt.Sprintf("it would change at least %s, and %s a person's approval", n, over)
 	}
 	if d := st.decision; d != nil {
-		what = fmt.Sprintf("it would now change %d rows, and %s allowed %d", rows, d.By, d.Rows)
+		what = fmt.Sprintf("it would now change %s, and %s allowed %d", n, d.By, d.Rows)
 	}
 	a.Ask = &gateway.Ask{Sum: sum, Rows: rows, More: more, Over: lim.ApproveOver}
 	info := map[string]any{"rows": rows, "approve_over": lim.ApproveOver}
@@ -177,6 +181,11 @@ func (st *Step) Ask(rows int, more bool) error {
 	a.Ask.Same = q.ID
 	return st.Refuse(CauseNeedsApproval, info, fmt.Errorf("%s. %s has allowed it as action %s: %s", what, d.By, q.ID, again(q.ID)))
 }
+
+// ErrOtherChange — в ошибке UseApproval: человек решал о другом изменении. У
+// системы, где в изменение входят прежние значения (internal/mcphttp), так
+// бывает и без вины агента: запись с тех пор поправили.
+var ErrOtherChange = errors.New("another change")
 
 // UseApproval — агент приложил к вызову одобрение id (пусто — не приложил):
 // сверить его до первого обращения к системе. Годится — действие идёт по нему
@@ -221,7 +230,7 @@ func (st *Step) UseApproval(id string) error {
 		return err
 	}
 	if sum != q.Sum {
-		return no(CauseNotApproved, "action %s asked for another change, and the approval is only for exactly what the person was shown. Repeat that call as it was, or call without `approval` to ask about this one", id)
+		return no(CauseNotApproved, "action %s asked for %w, and the approval is only for exactly what the person was shown. Repeat that call as it was, or call without `approval` to ask about this one", id, ErrOtherChange)
 	}
 	d, err := c.decision(*q)
 	switch {

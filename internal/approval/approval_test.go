@@ -57,6 +57,14 @@ func TestSum(t *testing.T) {
 		// 0.1 и 0.10, как и большие числа, не проходят через float64.
 		`{"tool":"execute","ops":[{"n":9007199254740993}]}`,
 		`{"tool":"execute","ops":[{"n":9007199254740992}]}`,
+		// Изменение записи: система, её описание, запись, было и станет.
+		`{"tool":"update_deal","change":{"system":"crm","description":"a","record":{"id":410},"before":{"S":"NEW"},"after":{"S":"WON"}}}`,
+		`{"tool":"update_deal","change":{"system":"crm","description":"a","record":{"id":410},"before":{"S":"OLD"},"after":{"S":"WON"}}}`,
+		`{"tool":"update_deal","change":{"system":"crm","description":"a","record":{"id":410},"before":{"S":"NEW"},"after":{"S":"LOSE"}}}`,
+		`{"tool":"update_deal","change":{"system":"crm","description":"a","record":{"id":411},"before":{"S":"NEW"},"after":{"S":"WON"}}}`,
+		`{"tool":"update_deal","change":{"system":"crm","description":"b","record":{"id":410},"before":{"S":"NEW"},"after":{"S":"WON"}}}`,
+		`{"tool":"update_deal","change":{"system":"shop","description":"a","record":{"id":410},"before":{"S":"NEW"},"after":{"S":"WON"}}}`,
+		`{"tool":"update_lead","change":{"system":"crm","description":"a","record":{"id":410},"before":{"S":"NEW"},"after":{"S":"WON"}}}`,
 	} {
 		s := sum(other)
 		if was, ok := seen[s]; ok {
@@ -68,7 +76,7 @@ func TestSum(t *testing.T) {
 		t.Error("spaces between the operations change the sum")
 	}
 	// Квитанция не говорит, что меняется, — отпечатка нет: одобрять нечего.
-	for _, empty := range []string{`{}`, `{"tool":"execute"}`, `{"sql":"UPDATE t SET a = 1"}`, `{"tool":"execute","sql":""}`, `{"tool":"execute","ops":null}`, `[]`, `{"tool":1}`} {
+	for _, empty := range []string{`{}`, `{"tool":"execute"}`, `{"sql":"UPDATE t SET a = 1"}`, `{"tool":"execute","sql":""}`, `{"tool":"execute","ops":null}`, `{"tool":"update_deal","change":null}`, `[]`, `{"tool":1}`} {
 		if s, err := approval.Sum(json.RawMessage(empty)); err == nil {
 			t.Errorf("%s: a sum %s of nothing", empty, s)
 		}
@@ -82,6 +90,8 @@ func TestSumOfAReceipt(t *testing.T) {
 	for _, v := range []any{
 		map[string]any{"tool": "execute", "sql": "UPDATE t SET a = '<b>&\u2028\"Ж' WHERE x <> 1 AND y >= 2"},
 		map[string]any{"tool": "execute", "ops": json.RawMessage(`[ {"op":"update", "fields":{"Имя":"A&B <c>","Число":9007199254740993,"u":"\u0416\u2028"}} ]`)},
+		map[string]any{"tool": "update_deal", "change": gateway.Change{System: "crm", Record: map[string]any{"id": json.Number("9007199254740993")},
+			Before: map[string]any{"TITLE": "A&B <c>\u2028", "SUM": "1000.00"}, After: map[string]any{"TITLE": "Ж > 1", "SUM": json.Number("0.10")}}},
 	} {
 		body, err := json.Marshal(v)
 		if err != nil {

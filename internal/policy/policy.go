@@ -49,13 +49,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/strictjson"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
 )
@@ -324,7 +323,7 @@ func Parse(raw []byte, service string, kind Kind) (*Rules, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := noRepeatedKeys(text); err != nil {
+	if err := strictjson.NoRepeatedKeys(text); err != nil {
 		return nil, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(text))
@@ -614,75 +613,4 @@ func validRoute(s string) bool {
 		}
 	}
 	return s != "/." && s != "/.."
-}
-
-// noRepeatedKeys — ни в одном объекте файла ключ не повторён: Go берёт
-// последний, и повтор «who» молча расширил бы правило. Ключи, которые
-// разнятся только регистром («who» и «WHO», «service» и «ſervice»), — тоже
-// повтор (P-858): encoding/json сопоставляет поля без учёта регистра.
-func noRepeatedKeys(text []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(text))
-	dec.UseNumber()
-	var walk func() error
-	walk = func() error {
-		t, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		switch t {
-		case json.Delim('{'):
-			seen := map[string]string{} // ключ без регистра → как он записан
-			for dec.More() {
-				k, err := dec.Token()
-				if err != nil {
-					return err
-				}
-				key, _ := k.(string)
-				switch first, ok := seen[foldKey(key)]; {
-				case ok && first == key:
-					return fmt.Errorf("the key %q is repeated in one object", key)
-				case ok:
-					return fmt.Errorf("the keys %q and %q differ only in case, and a reader takes them for one key: keep one of them", first, key)
-				}
-				seen[foldKey(key)] = key
-				if err := walk(); err != nil {
-					return err
-				}
-			}
-			_, err = dec.Token() // }
-			return err
-		case json.Delim('['):
-			for dec.More() {
-				if err := walk(); err != nil {
-					return err
-				}
-			}
-			_, err = dec.Token() // ]
-			return err
-		}
-		return nil
-	}
-	if err := walk(); err != nil {
-		if errors.Is(err, io.EOF) {
-			return errors.New("the file is empty")
-		}
-		return err
-	}
-	return nil
-}
-
-// foldKey — ключ без регистра, как поля сопоставляет encoding/json
-// (strings.EqualFold, простое сворачивание Unicode): каждый знак — наименьший
-// в своей орбите unicode.SimpleFold. «Who», «WHO» и «who» — одно, «ſ» — то же,
-// что «s».
-func foldKey(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		m := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			m = min(m, f)
-		}
-		b.WriteRune(m)
-	}
-	return b.String()
 }

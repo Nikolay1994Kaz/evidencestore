@@ -53,17 +53,19 @@ type Entry struct {
 }
 
 // BodyOf — тело квитанции: поля v (JSON-объект) и подробности отказа info
-// рядом с ними, не поверх.
+// рядом с ними, не поверх. Сами поля остаются как были, байт в байт: через any
+// числа операций 1С и значений записи округлялись бы до float64, а отпечаток
+// для одобрения, посчитанный по такому телу, был бы другим (P-950).
 func BodyOf(v any, info map[string]any) json.RawMessage {
 	data, _ := json.Marshal(v)
 	if len(info) == 0 {
 		return data
 	}
-	var m map[string]any
+	var m map[string]json.RawMessage
 	json.Unmarshal(data, &m)
 	for k, v := range info {
 		if _, taken := m[k]; !taken {
-			m[k] = v
+			m[k], _ = json.Marshal(v)
 		}
 	}
 	data, _ = json.Marshal(m)
@@ -240,6 +242,9 @@ func (c *Core) Keep(b Body) error {
 	}
 	app, err := c.chain().Append(gateway.Draft{Time: c.now(), Action: a.ActionID, Step: alert.StepOutcome, Body: b.JSON(true)})
 	c.appended(app, r.Path)
+	if err == nil && c.cfg.Kept != nil {
+		c.cfg.Kept(Entry{Action: *a, Step: alert.StepOutcome, Body: app.Receipt.Body, Written: app.Receipt.Time}, app.Receipt)
+	}
 	return err
 }
 

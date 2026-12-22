@@ -1,6 +1,7 @@
 package mcpcore
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -47,5 +48,26 @@ func TestUnreadableReceiptsAreAnErrorNotAnEmptyHistory(t *testing.T) {
 	readLines = gateway.ReadLines
 	if list, err := c.Latest(10); err != nil || len(list) != 1 || list[0].ActionID+":"+list[0].Outcome != "a-1:committed" {
 		t.Fatalf("actions after the read works again: %v %v", list, err)
+	}
+}
+
+// P-950: подробности отказа ложатся рядом с полями тела, а сами поля остаются
+// как были: числа не проходят через float64, порядок ключей внутри — тот же, и
+// поле тела подробностью не затирается.
+func TestBodyOfKeepsTheFieldsAsTheyAre(t *testing.T) {
+	const ops = `[{"op":"update","n":9007199254740993,"price":60.10,"b":1,"a":2}]`
+	v := struct {
+		Tool string          `json:"tool"`
+		Ops  json.RawMessage `json:"ops"`
+	}{"execute", json.RawMessage(ops)}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(BodyOf(v, map[string]any{"rows": 5, "tool": "other"}), &got); err != nil {
+		t.Fatal(err)
+	}
+	if string(got["ops"]) != ops || string(got["tool"]) != `"execute"` || string(got["rows"]) != "5" {
+		t.Errorf("the body: %s", got)
+	}
+	if string(BodyOf(v, nil)) != `{"tool":"execute","ops":`+ops+`}` {
+		t.Errorf("a body without details: %s", BodyOf(v, nil))
 	}
 }
