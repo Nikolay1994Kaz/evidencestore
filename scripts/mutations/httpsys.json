@@ -431,6 +431,24 @@
    "new": "\t\t_ = out\n"
   },
   {
+   "name": "V35 поле, которое запрос меняет сам, можно не назвать",
+   "file": "internal/mcphttp/value.go",
+   "old": "for _, name := range t.musts() {",
+   "new": "for _, name := range t.musts()[:0] {"
+  },
+  {
+   "name": "V36 поле, по которому ищут, можно не назвать",
+   "file": "internal/mcphttp/value.go",
+   "old": "return !t.fields[name].expect && (t.find == nil ||",
+   "new": "return !t.fields[name].expect && (true || t.find == nil ||"
+  },
+  {
+   "name": "V37 ожидаемое поле можно не назвать",
+   "file": "internal/mcphttp/value.go",
+   "old": "return !t.fields[name].expect && (t.find == nil ||",
+   "new": "return true && (t.find == nil ||"
+  },
+  {
    "name": "V24 косая черта в значении пути",
    "file": "internal/mcphttp/value.go",
    "old": "`^[\\p{L}\\p{N}_.~@+=-]{1,200}$`",
@@ -947,6 +965,12 @@
    "new": "d, err := st.Repeated(s.key(t, rc.Change))\n\t\tif err != nil && false {"
   },
   {
+   "name": "A47 не нашлось — названы и чужие поля",
+   "file": "internal/mcphttp/change.go",
+   "old": "strings.HasPrefix(f.by[name], argFields+\".\") == byField &&",
+   "new": "(byField || !byField) &&"
+  },
+  {
    "name": "M1 список без предела",
    "file": "internal/mcphttp/mcphttp.go",
    "old": "len(list) > limit {",
@@ -1191,6 +1215,12 @@
    "file": "internal/mcphttp/tools.go",
    "old": "if r.body != nil {",
    "new": "if false {"
+  },
+  {
+   "name": "T6 в схеме не сказано, какое поле обязательно",
+   "file": "internal/mcphttp/tools.go",
+   "old": "if must := t.musts(); len(must) > 0 {",
+   "new": "if must := t.musts(); len(must) < 0 {"
   },
   {
    "name": "D45 ожидаемое поле ни с чем не связано — можно",

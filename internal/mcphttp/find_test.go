@@ -3,6 +3,7 @@ package mcphttp
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,5 +137,48 @@ func TestFindByAnArgument(t *testing.T) {
 	}
 	if text, isErr := callTool(t, s, "move", `{"key":"SUP-15","name":"A-1","fields":{"status":"Done"},"reason":"r"}`); isErr || sent != `{"status":"Done","way":7}` {
 		t.Errorf("%v %s; sent %s", isErr, text, sent)
+	}
+}
+
+// ⭐ Поле, которое запрос меняет и тогда, когда агент о нём молчит, называют
+// всегда: с одной заметкой сервер взял бы единственный переход, какой есть, и
+// закрыл бы задачу, а человек разрешал бы заметку.
+func TestWhatChangesInAnyCase(t *testing.T) {
+	note := `"fields":{"note":"string","status":{"type":"string","expect":true}}`
+	alone := strings.NewReplacer(`"fields":{"status":{"type":"string","expect":true}}`, note, `"show":["key","status"]`, `"show":["key","status","note"]`,
+		`"body":{"way":"{found}"}`, `"body":{"way":"{found}","note":"{fields.note}"}`).Replace(moving)
+	for name, file := range map[string]string{
+		"what is expected and found": alone,
+		"what is sent and found by":  strings.NewReplacer(`"status":{"type":"string","expect":true}`, `"status":"string"`, `"note":"{fields.note}"}`, `"note":"{fields.note}","status":"{fields.status}"}`).Replace(alone),
+		"what the request says itself": strings.NewReplacer(`{"type":"string","expect":true}`, `{"type":"string","expect":true,"enum":["Done"]}`, `"name":{"type":"string","optional":true},`, "",
+			`"find":{"in":"ways","by":{"status":"{fields.status}","name":"{name}"},"take":"way"},`, "", `{found}`, `31`).Replace(alone),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var asked []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.Method+" "+r.URL.Path)
+				if strings.HasSuffix(r.URL.Path, "/ways") {
+					reply(w, 200, map[string]any{"way": "31", "ways": []any{map[string]any{"way": "31", "name": "Close", "status": "Done"}}})
+					return
+				}
+				reply(w, 200, map[string]any{"key": "SUP-15", "status": "To Do", "note": ""})
+			}))
+			defer srv.Close()
+			s := New(quick(Config{Agent: "bot", Description: parse(t, file), Address: Address{BaseURL: srv.URL}, Limits: limits}), nil)
+			text, isErr := callTool(t, s, "move", `{"key":"SUP-15","fields":{"note":"look"},"reason":"r"}`)
+			if !isErr || !strings.Contains(text, "fields.status is missing: move changes it in any case, so say what it is to become") || len(asked) != 0 {
+				t.Errorf("%v %s; asked %v", isErr, text, asked)
+			}
+			// Модели это сказано и в схеме; поле, которое можно не менять, — нет.
+			for _, tool := range s.Tools() {
+				if tool["name"] != "move" {
+					continue
+				}
+				fields := tool["inputSchema"].(map[string]any)["properties"].(map[string]any)["fields"].(map[string]any)
+				if must, _ := fields["required"].([]string); !slices.Equal(must, []string{"status"}) {
+					t.Errorf("the schema requires %v", fields["required"])
+				}
+			}
+		})
 	}
 }

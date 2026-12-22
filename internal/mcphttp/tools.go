@@ -74,8 +74,12 @@ func (t *tool) schema() map[string]any {
 		for name, f := range t.fields {
 			fields[name] = f.schema()
 		}
-		props[argFields] = map[string]any{"type": "object", "properties": fields, "additionalProperties": false, "minProperties": 1,
+		of := map[string]any{"type": "object", "properties": fields, "additionalProperties": false, "minProperties": 1,
 			"description": "The new values, by the names of the fields: only those that must change."}
+		if must := t.musts(); len(must) > 0 {
+			of["required"] = must
+		}
+		props[argFields] = of
 		props[argReason] = map[string]any{"type": "string", "description": "Why the change is made, in a sentence. Kept with the action."}
 		required = append(required, argFields, argReason)
 	}

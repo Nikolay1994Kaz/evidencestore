@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"net/url"
 	"regexp"
@@ -283,6 +284,11 @@ func (t *tool) input(a map[string]any) (input, error) {
 		}
 		in.fields[name] = fields[name]
 	}
+	for _, name := range t.musts() {
+		if _, ok := in.fields[name]; !ok {
+			return in, fmt.Errorf("fields.%s is missing: %s changes it in any case, so say what it is to become", name, t.name)
+		}
+	}
 	// Чтения, которые сервер сделает ради изменения, держат и свои пределы: у
 	// них значение может стоять внутри условия, а у изменения — где угодно.
 	for _, r := range t.lookups() {
@@ -295,6 +301,16 @@ func (t *tool) input(a map[string]any) (input, error) {
 		}
 	}
 	return in, nil
+}
+
+// musts — поля, которые запрос изменит и тогда, когда агент о них промолчит: не
+// посылаемые (expect) и те, по которым сервер ищет, что послать, — без них он
+// взял бы единственный переход, какой нашёлся. Человек, который разрешает
+// изменение, видит только названное, поэтому назвать их надо всегда.
+func (t *tool) musts() []string {
+	return slices.DeleteFunc(sortedKeys(t.fields), func(name string) bool {
+		return !t.fields[name].expect && (t.find == nil || !slices.Contains(slices.Collect(maps.Values(t.find.by)), argFields+"."+name))
+	})
 }
 
 // lookups — чтения, которые сервер делает ради изменения.
