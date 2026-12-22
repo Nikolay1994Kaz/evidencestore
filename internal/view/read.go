@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/prompttext"
 )
 
 // headLen — сколько байт начала файла узнают его вместе с номером файла в
@@ -163,7 +164,7 @@ func responseOf(r gateway.Receipt) (responseBody, bool) {
 
 // setRequest — поля запроса из его квитанции, тексты целиком.
 func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
-	text := personText(b.Prompt)
+	text := prompttext.Person(b.Prompt)
 	e.Req, e.User, e.Gateway, e.Time = b.Req, r.Action, r.Gateway, r.Time
 	e.API, e.Path, e.Model, e.Session, e.Class, e.Via = b.API, b.Path, b.Model, b.Session, b.Class, b.Via
 	e.Text, e.TextLen, e.PromptCut = text, len(text), b.PromptCut
@@ -215,7 +216,27 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	if len(b.Files) > 0 {
 		e.Files = append([]File(nil), b.Files...)
 	}
+	// Программа и субагент — со слов клиента; у запроса мимо шлюза программу
+	// называет телеметрия (у отправленного с сайта программы нет: там сайт).
+	e.Client, e.ClientVersion, e.AgentID, e.Owner = "", "", b.AgentID, b.Owner
+	if e.Ticket = nil; b.Ticket != nil && b.Ticket.ID != "" && len(b.Ticket.ID) <= maxTicketID {
+		e.Ticket = b.Ticket
+	}
+	e.Actions = nil
+	if b.ToolResults != nil {
+		e.Actions = actionNumbers(b.ToolResults.Actions)
+	}
+	switch {
+	case b.Client != nil:
+		e.Client, e.ClientVersion = b.Client.Name, b.Client.Version
+	case b.Seen != nil && b.Seen.By != seenByBrowser:
+		e.Client, e.ClientVersion = b.Seen.Client, b.Seen.Version
+	}
 }
+
+// seenByBrowser — seenNote.By у отправленного на сайте ИИ из браузера
+// (llmgate.SeenByBrowser).
+const seenByBrowser = "browser"
 
 // setResponse — поля ответа из его квитанции, текст целиком.
 func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {
@@ -223,9 +244,9 @@ func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {
 	e.Answer, e.AnswerLen = b.Answer, len(b.Answer)
 	e.ToolUses, e.ToolCalls, e.Stop, e.Millis, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.Complete
 	e.AnswerUnparsed, e.AnswerBytes, e.AnswerNote = b.Unparsed, b.Bytes, b.Note
-	e.TokensIn, e.TokensOut = 0, 0
+	e.TokensIn, e.TokensOut, e.TokensCache = 0, 0, 0
 	if b.Usage != nil {
-		e.TokensIn, e.TokensOut = b.Usage.In, b.Usage.Out
+		e.TokensIn, e.TokensOut, e.TokensCache = b.Usage.In, b.Usage.Out, b.Usage.CacheRead+b.Usage.CacheWrite
 	}
 	e.SeenFound, e.Calls = nil, 0
 	if s := b.Seen; s != nil {

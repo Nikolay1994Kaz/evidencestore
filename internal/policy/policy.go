@@ -11,7 +11,7 @@
 // Файл общий для служб: у каждого правила своя служба (service). Слова
 // правила — по виду службы (Kind): у шлюза к моделям (LLM) — route, limit,
 // private; у сервера MCP к базе или 1С (DB) — access, max_rows, row_limit,
-// window_rows, window, actions_per_minute, undo. Служба читает свои правила
+// approve_over, window_rows, window, actions_per_minute, undo. Служба читает свои правила
 // целиком, а у правил других служб проверяет только имя службы и группу: их
 // слова — дело той службы. Формат — JSON, слова фиксированы, лишнее слово и
 // повтор ключа — ошибка:
@@ -49,13 +49,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/strictjson"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
 )
@@ -71,7 +70,7 @@ const (
 	// LLM — шлюз к моделям (esgate): route, limit, private.
 	LLM Kind = "llm"
 	// DB — сервер MCP к базе или 1С (esmcp): access, max_rows, row_limit,
-	// window_rows, window, actions_per_minute, undo.
+	// approve_over, window_rows, window, actions_per_minute, undo.
 	DB Kind = "db"
 )
 
@@ -134,7 +133,11 @@ type Rule struct {
 	// Window ("1h"); ActionsPerMinute — действий в минуту (0 —
 	// DefaultActionsPerMinute). Только у write, там RowLimit, WindowRows и
 	// Window обязательны.
-	RowLimit         int    `json:"row_limit,omitempty"`
+	RowLimit int `json:"row_limit,omitempty"`
+	// ApproveOver — сколько строк действие может изменить без человека:
+	// больше (но не больше RowLimit) — только с его одобрением (п. 127); 0 —
+	// каждое изменение с одобрением. nil — одобрений нет. Только у write.
+	ApproveOver      *int   `json:"approve_over,omitempty"`
 	WindowRows       int    `json:"window_rows,omitempty"`
 	Window           string `json:"window,omitempty"`
 	ActionsPerMinute int    `json:"actions_per_minute,omitempty"`
@@ -201,6 +204,10 @@ type Grant struct {
 	// нечего.
 	RowLimit, WindowRows, ActionsPerMinute int
 	Window                                 time.Duration
+	// Approve — действие больше ApproveOver строк идёт только с одобрением
+	// человека; иначе ApproveOver ничего не значит.
+	Approve     bool
+	ApproveOver int
 }
 
 // Version — отпечаток файла: SHA-256 его байтов, hex. Он идёт в квитанцию:
@@ -316,7 +323,7 @@ func Parse(raw []byte, service string, kind Kind) (*Rules, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := noRepeatedKeys(text); err != nil {
+	if err := strictjson.NoRepeatedKeys(text); err != nil {
 		return nil, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(text))
@@ -470,6 +477,7 @@ func (r *Rules) addDB(n int, raw json.RawMessage) error {
 		Access           *string `json:"access"`
 		MaxRows          *int    `json:"max_rows"`
 		RowLimit         *int    `json:"row_limit"`
+		ApproveOver      *int    `json:"approve_over"`
 		WindowRows       *int    `json:"window_rows"`
 		Window           *string `json:"window"`
 		ActionsPerMinute *int    `json:"actions_per_minute"`
@@ -501,7 +509,7 @@ func (r *Rules) addDB(n int, raw json.RawMessage) error {
 		for _, w := range []struct {
 			name string
 			set  bool
-		}{{"row_limit", x.RowLimit != nil}, {"window_rows", x.WindowRows != nil}, {"window", x.Window != nil},
+		}{{"row_limit", x.RowLimit != nil}, {"approve_over", x.ApproveOver != nil}, {"window_rows", x.WindowRows != nil}, {"window", x.Window != nil},
 			{"actions_per_minute", x.ActionsPerMinute != nil}, {"undo", x.Undo != nil}} {
 			if w.set {
 				extra = append(extra, w.name)
@@ -522,6 +530,16 @@ func (r *Rules) addDB(n int, raw json.RawMessage) error {
 		errs = append(errs, fmt.Sprintf("row_limit %d: the rows one action may change, from 1 to %d", *x.RowLimit, MaxRowLimit))
 	} else {
 		rule.RowLimit, g.RowLimit = *x.RowLimit, *x.RowLimit
+	}
+	if n := x.ApproveOver; n != nil {
+		switch {
+		case *n < 0:
+			errs = append(errs, fmt.Sprintf("approve_over %d: how many rows an action may change without a person's approval, 0 for none", *n))
+		case x.RowLimit != nil && *n >= *x.RowLimit:
+			errs = append(errs, fmt.Sprintf("approve_over %d is not less than row_limit %d: an action over row_limit is refused whatever a person says, so nothing would ever be put for approval", *n, *x.RowLimit))
+		default:
+			rule.ApproveOver, g.Approve, g.ApproveOver = n, true, *n
+		}
 	}
 	if x.WindowRows == nil || x.Window == nil {
 		errs = append(errs, fmt.Sprintf(`"access": %q needs window_rows and window: how many rows all actions may change in how long, such as "window_rows": 1000, "window": "1h"`, AccessWrite))
@@ -595,75 +613,4 @@ func validRoute(s string) bool {
 		}
 	}
 	return s != "/." && s != "/.."
-}
-
-// noRepeatedKeys — ни в одном объекте файла ключ не повторён: Go берёт
-// последний, и повтор «who» молча расширил бы правило. Ключи, которые
-// разнятся только регистром («who» и «WHO», «service» и «ſervice»), — тоже
-// повтор (P-858): encoding/json сопоставляет поля без учёта регистра.
-func noRepeatedKeys(text []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(text))
-	dec.UseNumber()
-	var walk func() error
-	walk = func() error {
-		t, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		switch t {
-		case json.Delim('{'):
-			seen := map[string]string{} // ключ без регистра → как он записан
-			for dec.More() {
-				k, err := dec.Token()
-				if err != nil {
-					return err
-				}
-				key, _ := k.(string)
-				switch first, ok := seen[foldKey(key)]; {
-				case ok && first == key:
-					return fmt.Errorf("the key %q is repeated in one object", key)
-				case ok:
-					return fmt.Errorf("the keys %q and %q differ only in case, and a reader takes them for one key: keep one of them", first, key)
-				}
-				seen[foldKey(key)] = key
-				if err := walk(); err != nil {
-					return err
-				}
-			}
-			_, err = dec.Token() // }
-			return err
-		case json.Delim('['):
-			for dec.More() {
-				if err := walk(); err != nil {
-					return err
-				}
-			}
-			_, err = dec.Token() // ]
-			return err
-		}
-		return nil
-	}
-	if err := walk(); err != nil {
-		if errors.Is(err, io.EOF) {
-			return errors.New("the file is empty")
-		}
-		return err
-	}
-	return nil
-}
-
-// foldKey — ключ без регистра, как поля сопоставляет encoding/json
-// (strings.EqualFold, простое сворачивание Unicode): каждый знак — наименьший
-// в своей орбите unicode.SimpleFold. «Who», «WHO» и «who» — одно, «ſ» — то же,
-// что «s».
-func foldKey(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		m := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			m = min(m, f)
-		}
-		b.WriteRune(m)
-	}
-	return b.String()
 }

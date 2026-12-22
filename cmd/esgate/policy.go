@@ -314,6 +314,9 @@ func policyCan(cfg *Config, gate gateRules, others []otherRules, people []users.
 			return 1
 		}
 		return 0
+	case p.Orphan:
+		fmt.Fprintf(stdout, "nobody answers for %s: its owner %s is not a person on the users list, so every service refuses it before the rules (esgate users owner names another)\n", p.Name, p.Owner)
+		return 1
 	case !entry.Expires.IsZero() && !now.Before(entry.Expires):
 		fmt.Fprintf(stdout, "%s: the term of their token ended at %s: the gateway refuses them before the rules\n", entry.Name, entry.Expires.Format("2006-01-02 15:04"))
 		return 1
@@ -324,6 +327,9 @@ func policyCan(cfg *Config, gate gateRules, others []otherRules, people []users.
 	about := "no department"
 	if p.Department != "" {
 		about = "department " + p.Department
+	}
+	if p.Owner != "" {
+		about = "an agent, " + p.Owner + " answers for it; " + about
 	}
 	if via.Name != "" {
 		about = fmt.Sprintf("%s, not on the users list: %s names them by the domain %s; %s", p.Email, via.Name, via.Domain, about)

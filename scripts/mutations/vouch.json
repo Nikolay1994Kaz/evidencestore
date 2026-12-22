@@ -279,14 +279,14 @@
     {
       "name": "V46 токен службы — как человеку",
       "file": "cmd/esgate/users.go",
-      "old": "\tif vouches != \"\" {\n\t\tfmt.Fprintf(stderr, \"the token of the service",
-      "new": "\tif false {\n\t\tfmt.Fprintf(stderr, \"the token of the service"
+      "old": "\tcase p.Vouches != \"\":\n\t\tfmt.Fprintf(stderr, \"the token of the service",
+      "new": "\tcase false:\n\t\tfmt.Fprintf(stderr, \"the token of the service"
     },
     {
       "name": "V47 renew забывает, что это служба",
       "file": "cmd/esgate/users.go",
-      "old": "\tprintToken(stdout, stderr, name, token, expires, p.Vouches)",
-      "new": "\tprintToken(stdout, stderr, name, token, expires, \"\")"
+      "old": "\tprintToken(stdout, stderr, *p, token)",
+      "new": "\tprintToken(stdout, stderr, users.Person{Name: name, Expires: expires}, token)"
     },
     {
       "name": "V48 issue: email не берётся из CSV",
@@ -303,14 +303,14 @@
     {
       "name": "V50 list: email и заголовок местами",
       "file": "cmd/esgate/users.go",
-      "old": "exp, p.Email, p.Vouches, strings.Join(p.From, \",\"), p.Domain, groups)",
-      "new": "exp, p.Vouches, p.Email, strings.Join(p.From, \",\"), p.Domain, groups)"
+      "old": "exp, p.Email, p.Vouches, strings.Join(p.From, \",\"), p.Domain, groups, owner)",
+      "new": "exp, p.Vouches, p.Email, strings.Join(p.From, \",\"), p.Domain, groups, owner)"
     },
     {
       "name": "V51 столбец email не узнаётся",
       "file": "cmd/esgate/peoplecsv.go",
-      "old": "\tcase \"name\", \"access\", \"department\", \"sees\", \"expires\", \"email\":",
-      "new": "\tcase \"name\", \"access\", \"department\", \"sees\", \"expires\":"
+      "old": "\tcase \"name\", \"access\", \"department\", \"sees\", \"expires\", \"email\", \"owner\":",
+      "new": "\tcase \"name\", \"access\", \"department\", \"sees\", \"expires\", \"owner\":"
     },
     {
       "name": "V52 столбцы «почта» и e-mail не узнаются",
@@ -441,8 +441,8 @@
     {
       "name": "F21 list: без from",
       "file": "cmd/esgate/users.go",
-      "old": "exp, p.Email, p.Vouches, strings.Join(p.From, \",\"), p.Domain, groups)",
-      "new": "exp, p.Email, p.Vouches, \"\", p.Domain, groups)"
+      "old": "exp, p.Email, p.Vouches, strings.Join(p.From, \",\"), p.Domain, groups, owner)",
+      "new": "exp, p.Email, p.Vouches, \"\", p.Domain, groups, owner)"
     }
   ]
 }

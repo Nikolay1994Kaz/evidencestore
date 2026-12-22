@@ -18,8 +18,12 @@ type Action struct {
 	// Time — когда действие пошло: у квитанций сервера MCP — после замка
 	// действий агента (по нему считается частота). Не время записи строки:
 	// оно — у конверта квитанции (Receipt.Time).
-	Time   string `json:"time"`
-	Agent  string `json:"agent"`
+	Time  string `json:"time"`
+	Agent string `json:"agent"`
+	// Owner — у агента без человека (ночной скрипт): кто за него отвечает по
+	// списку сотрудников или по настройкам сервера (DECISIONS, п. 124). Нет —
+	// за агентом человек, чей это токен, или ответственного не назвали.
+	Owner  string `json:"owner,omitempty"`
 	Tool   string `json:"tool"`
 	Reason string `json:"reason,omitempty"`
 	// Outcome — committed, failed, refused (остановлено пределом), unknown
@@ -38,19 +42,53 @@ type Action struct {
 	Cause string `json:"cause,omitempty"`
 	// Alerted — об этом отказе за частоту или по роли людям ушла тревога (об
 	// остальных в ту же минуту — нет).
-	Alerted bool            `json:"alerted,omitempty"`
-	Error   string          `json:"error,omitempty"`
-	Undoes  string          `json:"undoes,omitempty"` // у отката: какое действие он возвращает
+	Alerted bool   `json:"alerted,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Undoes  string `json:"undoes,omitempty"` // у отката: какое действие он возвращает
+	// Unheard — агент мог не узнать исхода: клиент MCP перестал ждать, когда
+	// действие уже шло, ответ шёл дольше, чем иные клиенты ждут, или исход
+	// выяснен уже после остановки сервера. Только у систем, где повтор опасен
+	// (mcpcore.Repeater).
+	Unheard bool `json:"unheard,omitempty"`
+	// Repeats — у отказа с причиной repeated: номер действия, которым то же
+	// самое уже послано.
+	Repeats string          `json:"repeats,omitempty"`
 	Client  json.RawMessage `json:"client,omitempty"` // клиент MCP: имя и версия (clientInfo)
 	// Policy — по какому правилу шёл вызов (internal/policy, DECISIONS,
 	// п. 118): отпечаток файла правил и номер правила; у отказа без правила —
 	// только отпечаток. Нет поля — сервер без правил.
 	Policy *PolicyRef `json:"policy,omitempty"`
+	// Ask — действие остановлено до фиксации: строк в нём больше, чем правило
+	// даёт без человека (approve_over, DECISIONS, п. 127). Что одобрять.
+	Ask *Ask `json:"ask,omitempty"`
+	// Approved — действие пошло по одобрению человека. Само решение, строка
+	// квитанции esapprove, — в поле approval конверта намерения.
+	Approved *Approved `json:"approved,omitempty"`
 	// Info — подробности отказа для тревоги людям (предел, окно, таймаут):
 	// своего поля в теле у них нет, они лежат в нём рядом с полями выше, не
 	// поверх (mcpcore.BodyOf). По ним сборщик поднимает тревогу (pginput
 	// читает их своими полями). Здесь — пока тело собирается.
 	Info map[string]any `json:"-"`
+}
+
+// Ask — что человеку одобрить, чтобы действие прошло: отпечаток того, что
+// агент просил выполнить (approval.Sum), и сколько строк оно меняет. More —
+// не меньше Rows: 1С считает строки только до предела и дальше не идёт. Over —
+// approve_over правила. Same — то же самое уже ждёт решения под этим номером:
+// решать — о нём, это действие отдельного решения не просит.
+type Ask struct {
+	Sum  string `json:"sum"`
+	Rows int    `json:"rows"`
+	More bool   `json:"more,omitempty"`
+	Over int    `json:"over"`
+	Same string `json:"same,omitempty"`
+}
+
+// Approved — по какому решению пошло действие: номер действия, которое
+// человек одобрил (Ask), и кто он.
+type Approved struct {
+	ID string `json:"id"`
+	By string `json:"by"`
 }
 
 // PolicyRef — правило вызова в квитанции: версия файла правил (SHA-256 его

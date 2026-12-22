@@ -62,6 +62,12 @@ type Config struct {
 	// WindowRows и Window (mcpcore.Config.Rules). nil — правил нет: можно
 	// всё, пределы — эти поля (тесты).
 	Rules func() mcpcore.Grant
+	// Approvals — где решения людей об одобрении действий (mcpcore.Approvals,
+	// п. 127); nil — одобрять некому.
+	Approvals *mcpcore.Approvals
+	// Kept — кому сказать о каждой записанной квитанции исхода
+	// (mcpcore.Config.Kept): по ним esmcp зовёт людей (P-636). nil — некому.
+	Kept func(mcpcore.Entry, gateway.Receipt)
 	// ActionTimeout — сколько ждать ответа 1С на действие (оно идёт целиком в
 	// 1С); ReplyTimeout — на прочие вызовы (self, query, schema, fence).
 	// 0 — 2 минуты и 1 минута.
@@ -196,7 +202,7 @@ func New(cfg Config, log *slog.Logger) *Server {
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s := &Server{cfg: cfg, log: log, now: time.Now,
 		c: client{base: strings.TrimRight(cfg.URL, "/"), user: cfg.User, password: cfg.Password, http: hc}}
-	s.core = mcpcore.New(mcpcore.Config{Log: log, Now: func() time.Time { return s.now() }, Rules: cfg.Rules}, s)
+	s.core = mcpcore.New(mcpcore.Config{Log: log, Now: func() time.Time { return s.now() }, Rules: cfg.Rules, Approvals: cfg.Approvals, Kept: cfg.Kept}, s)
 	return s
 }
 
@@ -349,6 +355,8 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 		Type   string          `json:"type"`
 		Ops    json.RawMessage `json:"ops"`
 		Reason string          `json:"reason"`
+		// Approval — номер действия, которое одобрил человек.
+		Approval string `json:"approval"`
 	}
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &a); err != nil {
@@ -367,7 +375,7 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 	case "schema":
 		return s.schema(a.Type)
 	case "execute":
-		return s.execute(a.Ops, a.Reason)
+		return s.execute(a.Ops, a.Reason, a.Approval)
 	case "actions":
 		n := a.Limit
 		if n <= 0 || n > 50 {
@@ -463,14 +471,20 @@ func (s *Server) schema(typ string) (string, error) {
 	})
 }
 
-// execute — действие агента: операции ops одной транзакцией 1С.
-func (s *Server) execute(ops json.RawMessage, reason string) (string, error) {
+// execute — действие агента: операции ops одной транзакцией 1С. approval —
+// номер действия, которое одобрил человек (mcpcore.Step.UseApproval).
+func (s *Server) execute(ops json.RawMessage, reason, approval string) (string, error) {
 	var list []map[string]any
 	if err := json.Unmarshal(ops, &list); err != nil || len(list) == 0 {
 		return "", errors.New("ops: give a non-empty array of operations, such as [{\"op\": \"update\", \"type\": \"Справочник.Товары\", \"ref\": \"<uuid>\", \"fields\": {\"Цена\": 60}}]")
 	}
 	rc := Receipt{Action: gateway.Action{Reason: reason}, Ops: ops, User: s.cfg.User}
-	err := s.core.Act(s.ctx, "execute", &rc, func(st *mcpcore.Step) error { return s.act(st, &rc) })
+	err := s.core.Act(s.ctx, "execute", &rc, func(st *mcpcore.Step) error {
+		if err := st.UseApproval(approval); err != nil {
+			return err
+		}
+		return s.act(st, &rc)
+	})
 	if err != nil {
 		return "", err
 	}
@@ -490,9 +504,16 @@ func (s *Server) act(st *mcpcore.Step, rc *Receipt) error {
 	case err != nil:
 		return fmt.Errorf("the 1C user of the server could not be checked, so the action did not run: %w", err)
 	}
-	budget, err := st.Budget()
+	limits, err := st.Budget()
 	if err != nil {
 		return err
+	}
+	// 1С считает строки сама и на первой лишней откатывает всё: без одобрения
+	// лишняя — уже та, о которой надо спросить человека. Сколько строк в
+	// действии всего, она не говорит: спрошенное — «не меньше» (Ask).
+	budget := limits
+	if n := st.Unasked(); n >= 0 && (budget < 0 || n < budget) {
+		budget = n
 	}
 	// Намерение — раньше, чем действие уйдёт в 1С: по нему сборщик берёт
 	// транзакцию 1С с этим номером как действие агента (DECISIONS, п. 42).
@@ -570,6 +591,9 @@ func (s *Server) act(st *mcpcore.Step, rc *Receipt) error {
 			fmt.Errorf("it changes more than %d rows, and one action may change at most %d. Do not split it into smaller actions: ask a person to do it or to raise the limit",
 				lim, lim))
 	}
+	if (limits < 0 || ans.Rows <= limits) && st.Over(ans.Rows) {
+		return st.Ask(ans.Rows, true)
+	}
 	return st.Refuse(mcpcore.CauseWindowRows, map[string]any{"rows": ans.Rows, "budget": budget, "limit": s.lim().WindowRows, "window": s.lim().Window.String()},
 		fmt.Errorf("with it the agent would change more than %d rows in the last %s. Do not go on in smaller actions: ask a person to do it or to raise the limit",
 			s.lim().WindowRows, s.lim().Window))
@@ -595,9 +619,10 @@ func (s *Server) resolve(st *mcpcore.Step, rc *Receipt, budget int, why error) e
 
 // unknown — чем кончилось действие, 1С не сказала (why — что было с ответом
 // на действие, fence — что с закрытием номера): исход unknown, ERROR в журнал
-// сервера, агенту — не повторять и позвать человека. Тревоги людям нет: вход
-// сборщика для 1С квитанций шлюза не читает (P-636), и агенту её не обещаем. В счёт окна — весь бюджет действия: столько 1С
-// могла зафиксировать (больше она откатывает сама). Раньше шло 0 строк, и
+// сервера, агенту — не повторять и позвать человека. Тревогу людям esmcp
+// поднимает по квитанции исхода, если в настройках есть notify (P-636); есть ли
+// он, адаптер не знает, и агенту её не обещает. В счёт окна — весь бюджет
+// действия: столько 1С могла зафиксировать (больше она откатывает сама). Раньше шло 0 строк, и
 // следующее действие получало окно целиком (разбор 06.12).
 func (s *Server) unknown(st *mcpcore.Step, rc *Receipt, budget int, why, fence error) error {
 	s.log.Error("the outcome of an action in 1C is unknown", "action", rc.ActionID, "answer", why, "fence", fence)
@@ -687,10 +712,10 @@ func (s *Server) Tools() []map[string]any {
 	read := fmt.Sprintf(" At most %d rows come back from one query: ask for fewer (ПЕРВЫЕ, a narrower ГДЕ) rather than for more.", s.lim().MaxRows)
 	for i, t := range list {
 		switch {
-		case t["name"] == "execute" && limits != "":
+		case t["name"] == "execute":
 			t = maps.Clone(t)
 			t["description"] = t["description"].(string) + limits
-			list[i] = t
+			list[i] = mcpcore.Approvable(t, s.lim())
 		case t["name"] == "query":
 			t = maps.Clone(t)
 			t["description"] = t["description"].(string) + read

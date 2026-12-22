@@ -1,0 +1,92 @@
+{
+ "packages": [
+  "./internal/users/",
+  "./internal/llmgate/",
+  "./cmd/esgate/",
+  "./cmd/esmcp/",
+  "./internal/mcpserver/",
+  "./internal/view/"
+ ],
+ "run": "^Test(Agent|Owner|ReceiptNames|ReceiptsName|UsersAgent|UsersIssueWithOwner|GrantNames|EntryNames|ClientOf|Client)",
+ "note": "Агент как участник (DECISIONS, п. 124): программа из User-Agent в квитанции, агент без человека с ответственным в списке сотрудников, их показ на странице.",
+ "mutations": [
+  {
+   "name": "A1 агента без ответственного пускают",
+   "file": "internal/users/users.go",
+   "old": "\t\t\te.Orphan, e.Allowed = true, false",
+   "new": "\t\t\te.Orphan = true"
+  },
+  {
+   "name": "A2 за агента отвечает и другой агент",
+   "file": "internal/users/users.go",
+   "old": "\t\tif p.Owner == \"\" && p.Vouches == \"\" {\n\t\t\tperson[p.Name] = true",
+   "new": "\t\tif p.Vouches == \"\" {\n\t\t\tperson[p.Name] = true"
+  },
+  {
+   "name": "A3 за агента отвечает и служба",
+   "file": "internal/users/users.go",
+   "old": "\t\tif p.Owner == \"\" && p.Vouches == \"\" {\n\t\t\tperson[p.Name] = true",
+   "new": "\t\tif p.Owner == \"\" {\n\t\t\tperson[p.Name] = true"
+  },
+  {
+   "name": "A4 у агента может быть почта (служба назовёт его человеком)",
+   "file": "internal/users/users.go",
+   "old": "\tif p.Email != \"\" {\n\t\terrs = append(errs, fmt.Errorf(\"%s: an agent with an owner has no email",
+   "new": "\tif false {\n\t\terrs = append(errs, fmt.Errorf(\"%s: an agent with an owner has no email"
+  },
+  {
+   "name": "A5 ответственного нет в квитанции запроса",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "tokenID: users.ID(token), owner: p.Owner}, true",
+   "new": "tokenID: users.ID(token)}, true"
+  },
+  {
+   "name": "A6 программы нет в квитанции запроса",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "clientOfAgent(",
+   "new": "(func(string) *ClientNote { return nil })("
+  },
+  {
+   "name": "A7 версия SDK — язык, на котором он написан",
+   "file": "internal/llmgate/client.go",
+   "old": "\t\tcase ok && !hasDigit(version):",
+   "new": "\t\tcase false:"
+  },
+  {
+   "name": "A8 программа на движке браузера — сам движок",
+   "file": "internal/llmgate/client.go",
+   "old": "\t\tif browser && engines[strings.ToLower(name)] {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "A9 отзыв человека молчит о его агентах",
+   "file": "cmd/esgate/users.go",
+   "old": "\tif left := agentsOf(f, name); len(left) > 0 {",
+   "new": "\tif left := agentsOf(f, name); false {"
+  },
+  {
+   "name": "A10 ответственным назначают кого угодно",
+   "file": "cmd/esgate/users.go",
+   "old": "\tcase i < 0:\n\t\treturn fmt.Errorf(\"-owner %s is not on the list",
+   "new": "\tcase false:\n\t\treturn fmt.Errorf(\"-owner %s is not on the list"
+  },
+  {
+   "name": "A11 ответственный из agents не доходит до квитанций",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\t\towner = agents[at].Owner",
+   "new": "\t\t\towner = \"\""
+  },
+  {
+   "name": "A12 ответственный из списка не доходит до квитанций",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\t\t\t\tp.Department, owner = e.Department, e.Owner",
+   "new": "\t\t\t\t\tp.Department = e.Department"
+  },
+  {
+   "name": "A14 страница: программа телеметрии и у сайта из браузера",
+   "file": "internal/view/read.go",
+   "old": "\tcase b.Seen != nil && b.Seen.By != seenByBrowser:",
+   "new": "\tcase b.Seen != nil:"
+  }
+ ]
+}

@@ -37,7 +37,7 @@ Nov 24 09:14:37 web-1 sshd[840]: Accepted password for root from 203.0.113.7 por
 NOT VERIFIED
 ```
 
-The same store stands behind what people and AI agents in an office do with AI: a gateway records who asked the models what, an MCP server bounds and records what an agent changes in PostgreSQL or 1C:Enterprise, and a manager sees both on one page ([For an office](#for-an-office)).
+The same store stands behind what people and AI agents in an office do with AI: a gateway records who asked the models what, an MCP server bounds and records what an agent changes in PostgreSQL, 1C:Enterprise or a system with an HTTP API such as a CRM, and a manager sees both on one page ([For an office](#for-an-office)).
 
 **[Quick start](docs/quick-start.md)** · **[For an office](#for-an-office)** · **[Install](#install)** · **[What is proven](#what-is-proven-and-what-is-not)** · **[How it works](docs/how-it-works.md)** · **[Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases)**
 
@@ -62,7 +62,9 @@ One server in the office, Windows or Linux, stands between the employees' AI cli
 | `esgate`, a gateway in front of the model APIs | Claude Code, Codex and other clients of the OpenAI API go through it with their own logins and subscriptions. Every request and its answer, with the commands the model asked to run, is recorded under the sender's personal token. | A few requests with Claude Code and Codex against the real APIs; load against a stand-in for them; the Windows services in CI |
 | Private requests, on a route of the gateway | A request that holds a key or a password, an IIN, a card number, an IBAN, a document marking or a word of the company goes to the office's own model instead of the cloud, and its receipt keeps the kind of what was found, not the value. | A prototype: patterns and checksums, no understanding of the text. Nothing is refused for its content |
 | `esmcp` for PostgreSQL | An MCP server between an agent and a database: limits on rows and pace, schema changes refused, a signed intent before each change and its outcome after. An operator undoes an agent's transaction with `esundo` from the rows the store holds. | Live tests against PostgreSQL 16; a trial of the whole chain in Docker |
-| `esmcp` for 1C:Enterprise | The same receipts, limits and tokens for a 1C base, through an HTTP service of a small configuration extension. | The training version of the platform only; no undo and no alerts to people yet |
+| `esmcp` for 1C:Enterprise | The same receipts, limits and tokens for a 1C base, through an HTTP service of a small configuration extension. | The training version of the platform only; no undo yet |
+| `esmcp` for a system with an HTTP API | A CRM, orders, an issue tracker: a file says which fields an agent sees and which it may change, and the record is read before and after each change. Ready files for amoCRM, Bitrix24, МойСклад, Kaspi, Ozon, Jira and Yandex Tracker. | New on master; stand-ins for the systems only, no live one yet; it changes records and does not create them |
+| `esapprove`, approval by a person | A change of an agent larger than its rule lets it make alone is rolled back and put before a person, who sees the exact SQL and allows or denies it; the decision is signed, good for one run and 15 minutes, and nobody decides for their own agent. | New on master; tried live with Claude Code and a stand-in for the model on PostgreSQL 16, not yet with 1C or on Windows |
 | `esview`, the manager's page | Who asked the models what and where each request went; an agent's task folded into one row with its steps; what agents did in the databases, with the limit that stopped an action and the undo that reverted it. Each manager sees their departments, and who looked at what is logged. | The list in memory or in Postgres; the tab of database actions is new and has not run next to a live 1C |
 
 On Windows, in PowerShell as administrator, in the folder with the programs:
@@ -91,6 +93,7 @@ What it does not do: it sees only the clients pointed at it, not the ChatGPT or 
 - **Time from a third party.** RFC 3161 time-stamps from before and after every line, from any service: DigiCert, the NCA of Kazakhstan.
 - **Forgetting on schedule.** Destroying a month's key makes that month's lines unreadable in every copy, while the proofs that they existed stay valid ([Keys and retention](docs/keys.md)).
 - **Undo for an AI agent on PostgreSQL.** The agent works through an MCP server with limits; the collector reads the database's own log, keeps the agent's transactions whole, and an operator undoes one in two commands ([PostgreSQL](docs/postgres.md)).
+- **An AI agent in a CRM or a tracker.** For a system with an HTTP API there is no transaction to roll back, so the server reads the record, writes what was there and what will be there, sends the change once and reads the record again; an answer that was lost is «unknown», not a guess, and a person is called ([A system with an HTTP API](docs/http.md)).
 - **An AI agent in 1C:Enterprise.** The same MCP server, receipts and limits for a 1C base, through an HTTP service of a configuration extension; the collector reads the base's event log, and the records of one action come out together with its receipts ([1C:Enterprise](docs/1c.md)).
 - **What employees ask the models.** A gateway in front of the model APIs records every request of Claude Code, Codex and other clients of the OpenAI API, and its answer, under the sender's personal token; a request with something private in it can go to a local model instead of the cloud ([A gateway in front of the model API](docs/llm-gateway.md)).
 - **One page for a manager.** Requests to the models and agents' actions in the databases, live, by department, each receipt checked against its signature and its chain ([For a manager](docs/llm-gateway.md#for-a-manager)).
@@ -109,7 +112,7 @@ docker compose exec -T store add-collector web1 > web1.tgz
 Then on each host with a log, with its bundle copied there: `tar -xzf web1.tgz && cd web1 && docker compose up -d`. The details: [In Docker](docs/install.md#in-docker).
 
 - **On hosts with systemd**: [Installing on hosts](docs/install.md).
-- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); with the office server's archive (the programs and the installers, [On Linux](docs/llm-gateway.md#on-linux)); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, the MCP server `esmcp`, the program for an employee's machine `essetup`, `esreceipt`, `esverify` and the installers ([On Windows](docs/llm-gateway.md#in-one-run)); for macOS `esverify` and `esreceipt`. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`.
+- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); with the office server's archive (the programs and the installers, [On Linux](docs/llm-gateway.md#on-linux)); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, the approvals page `esapprove` (from the release after v0.9.0), the MCP server `esmcp`, the program for an employee's machine `essetup`, `esreceipt`, `esverify` and the installers ([On Windows](docs/llm-gateway.md#in-one-run)); for macOS `esverify` and `esreceipt`. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`.
 - **With Go** 1.26.12 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest` for the latest release, `…@master` for what is on master. For Windows from another system: `scripts/release.sh dist` in a clone builds every program and copies the two scripts from [`deploy/windows/`](deploy/windows) next to them.
 
 ## Run it yourself
@@ -149,7 +152,7 @@ About forty, each with its cause: [docs/limitations.md](docs/limitations.md). Be
 - [Quick start](docs/quick-start.md) · [How it works](docs/how-it-works.md) · [What is proven](docs/what-is-proven.md)
 - [Installing](docs/install.md) (in Docker, on hosts) · [Configuration](docs/configuration.md) · [Monitoring](docs/monitoring.md)
 - [Keys and retention](docs/keys.md) · [Copy, restore and the witness](docs/copy-and-witness.md) · [Bundles over a window of time](docs/bundles.md)
-- [Gateway receipts](docs/receipts.md) · [Pipelock](docs/pipelock.md) · [Purchases made by AI agents](docs/purchases.md) · [PostgreSQL and an MCP server](docs/postgres.md) · [1C:Enterprise](docs/1c.md) · [A gateway in front of the model API](docs/llm-gateway.md)
+- [Gateway receipts](docs/receipts.md) · [Pipelock](docs/pipelock.md) · [Purchases made by AI agents](docs/purchases.md) · [PostgreSQL and an MCP server](docs/postgres.md) · [1C:Enterprise](docs/1c.md) · [A system with an HTTP API](docs/http.md) · [A gateway in front of the model API](docs/llm-gateway.md)
 - [Known limitations](docs/limitations.md) · [How it was tested](docs/testing.md) · [Development](docs/development.md) · [Release notes](docs/releases/) · [On master since v0.9.0](docs/releases/unreleased.md)
 
 ## License

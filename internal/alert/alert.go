@@ -64,6 +64,7 @@ const (
 	KindEscaped       = "escaped"        // SQL агента сам закрыл транзакцию MCP-сервера
 	KindUnknown       = "commit-unknown" // связь MCP-сервера с базой оборвалась на COMMIT: действие могло зафиксироваться
 	KindRoleNotOwn    = "role-not-own"   // роль MCP-сервера не своя: он отказывает агенту во всех вызовах
+	KindNeedsApproval = "needs-approval" // действие агента ждёт одобрения человека (esapprove)
 	KindDBDown        = "db-down"        // нет связи с базой дольше порога
 	KindDBUp          = "db-up"          // связь с базой вернулась
 	KindGap           = "gap"            // записи потеряны: слот удалён, сдвинут или его журнал стёрт
@@ -214,6 +215,32 @@ func OpenLog(path string) (*Log, error) {
 	return &Log{f: f, path: path}, nil
 }
 
+// OpenShared — OpenLog для файла, в который пишут несколько процессов разом
+// (сеансы esmcp по stdio). Оборванный хвост здесь не отрезается: строку может
+// в этот миг дописывать другой, и вместе с «обрывком» пропала бы его тревога.
+// Настоящий обрывок закроет Append.
+func OpenShared(path string) (*Log, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	return &Log{f: f, path: path}, nil
+}
+
+// torn — файл кончается не концом строки: место кончилось посреди тревоги или
+// писавшего убили.
+func (l *Log) torn() (bool, error) {
+	fi, err := l.f.Stat()
+	if err != nil || fi.Size() == 0 {
+		return false, err
+	}
+	last := make([]byte, 1)
+	if _, err := l.f.ReadAt(last, fi.Size()-1); err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	return last[0] != '\n', nil
+}
+
 // Path — путь файла.
 func (l *Log) Path() string { return l.path }
 
@@ -236,9 +263,20 @@ func (l *Log) Append(e Event) error {
 	if err != nil {
 		return err
 	}
+	line = append(line, '\n')
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if _, err := l.f.Write(append(line, '\n')); err != nil {
+	// Обрывок прежней тревоги (кончилось место) закрывается: иначе эта
+	// приклеилась бы к нему, и не прочёл бы её никто — а Append ответил бы, что
+	// она записана (P-958).
+	torn, err := l.torn()
+	if err != nil {
+		return err
+	}
+	if torn {
+		line = append([]byte{'\n'}, line...)
+	}
+	if _, err := l.f.Write(line); err != nil {
 		return err
 	}
 	if err := l.f.Sync(); err != nil {
@@ -261,6 +299,9 @@ func (l *Log) Close() error {
 type TextOptions struct {
 	// Title — о какой базе речь: "database shop".
 	Title string
+	// Where — где лежат все тревоги, для сводки и обрезанной; пусто —
+	// "alerts.jsonl on the collector host".
+	Where string
 	// UndoHint — команда, которой оператор смотрит откат транзакции; {xid}
 	// заменяется её номером. Пусто — без подсказки.
 	UndoHint string
@@ -365,19 +406,25 @@ func Text(e Event, o TextOptions) string {
 			fmt.Fprintf(&tail, "\nundo preview: %s", short(strings.ReplaceAll(o.UndoHint, "{xid}", strconv.FormatUint(uint64(e.XID), 10))))
 		}
 	}
-	return clip(b.String(), maxText-utf8.RuneCountInString(tail.String())) + tail.String()
+	return o.clip(b.String(), maxText-utf8.RuneCountInString(tail.String())) + tail.String()
 }
 
-// cutNote — пометка в конце обрезанного сообщения.
-const cutNote = "\n… (cut: the whole alert is in alerts.jsonl on the collector host)"
+// where — где лежат все тревоги.
+func (o TextOptions) where() string {
+	if o.Where != "" {
+		return o.Where
+	}
+	return "alerts.jsonl on the collector host"
+}
 
 // clip обрезает текст до limit знаков вместе с пометкой об обрезке.
-func clip(s string, limit int) string {
+func (o TextOptions) clip(s string, limit int) string {
 	if utf8.RuneCountInString(s) <= limit {
 		return s
 	}
+	note := "\n… (cut: the whole alert is in " + o.where() + ")"
 	r := []rune(s)
-	return string(r[:max(limit-utf8.RuneCountInString(cutNote), 0)]) + cutNote
+	return string(r[:max(limit-utf8.RuneCountInString(note), 0)]) + note
 }
 
 func describeAction(a *Action) string {
@@ -440,8 +487,13 @@ func Digest(events []Event, o TextOptions) string {
 	}
 	counts := map[string]int{}
 	var kinds []string
-	var xids []string
+	var xids, actions []string
 	for _, e := range events {
+		// Действие без транзакции (1С, система с HTTP API) человек найдёт
+		// только по номеру: в том числе то, что ждёт его решения.
+		if e.XID == 0 && e.Action != nil && e.Action.ID != "" && len(actions) < 20 {
+			actions = append(actions, field(e.Action.ID)+" ("+strings.Join(e.Kinds(), ", ")+")")
+		}
 		for _, s := range e.Signals {
 			if counts[s.Kind] == 0 {
 				kinds = append(kinds, s.Kind)
@@ -465,6 +517,12 @@ func Digest(events []Event, o TextOptions) string {
 			b.WriteString(", …")
 		}
 	}
-	b.WriteString("\neach of them is in alerts.jsonl on the collector host; the latest ones follow")
-	return clip(b.String(), maxText)
+	if len(actions) > 0 {
+		fmt.Fprintf(&b, "\nactions: %s", strings.Join(actions, ", "))
+		if len(actions) == 20 {
+			b.WriteString(", …")
+		}
+	}
+	b.WriteString("\neach of them is in " + o.where() + "; the latest ones follow")
+	return o.clip(b.String(), maxText)
 }

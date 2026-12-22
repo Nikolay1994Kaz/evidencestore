@@ -112,8 +112,9 @@ func (c *Core) LatestSettled(ctx context.Context, n int) ([]Entry, error) {
 	return c.Latest(n)
 }
 
-// cutIn — у агента есть действия без исхода (состояние шлюза). Состояния не
-// прочесть — да: выяснение скажет почему.
+// cutIn — у агента есть действия без исхода (состояние шлюза), кроме тех, о
+// которых это ядро уже спросило зря (skips). Состояния не прочесть — да:
+// выяснение скажет почему.
 func (c *Core) cutIn() bool {
 	if c.adapter.Settings().Receipts.Path == "" {
 		return false
@@ -123,7 +124,23 @@ func (c *Core) cutIn() bool {
 		return true
 	}
 	agent := c.adapter.Settings().Agent
-	return slices.ContainsFunc(s.Open, func(o Cut) bool { return o.Agent == agent })
+	return slices.ContainsFunc(s.Open, func(o Cut) bool { return o.Agent == agent && !c.isSkipped(o.ActionID) })
+}
+
+// skip — действие id это ядро больше не выясняет: его спросит следующий запуск.
+func (c *Core) skip(id string) {
+	c.skipsMu.Lock()
+	defer c.skipsMu.Unlock()
+	if c.skips == nil {
+		c.skips = map[string]bool{}
+	}
+	c.skips[id] = true
+}
+
+func (c *Core) isSkipped(id string) bool {
+	c.skipsMu.Lock()
+	defer c.skipsMu.Unlock()
+	return c.skips[id]
 }
 
 // readLockWait — сколько чтение actions ждёт замок действий агента, чтобы
@@ -153,12 +170,11 @@ func (c *Core) CutOff() ([]string, error) {
 	return names, nil
 }
 
-// settle — Settle под взятым замком. Без ошибок — выяснять больше нечего до
-// следующей паники или незаписанной квитанции исхода (c.settled).
+// settle — Settle под взятым замком. Ошибка — кто-то остался без исхода, и
+// следующее действие спросит снова.
 func (c *Core) settle(ctx context.Context) (int, error) {
 	f, ok := c.adapter.(Settler)
 	if !ok || c.adapter.Settings().Receipts.Path == "" {
-		c.settled.Store(true)
 		return 0, nil
 	}
 	s, err := c.load()
@@ -168,7 +184,7 @@ func (c *Core) settle(ctx context.Context) (int, error) {
 	agent := c.adapter.Settings().Agent
 	var list []Cut
 	for _, o := range s.Open {
-		if o.Agent == agent {
+		if o.Agent == agent && !c.isSkipped(o.ActionID) {
 			list = append(list, o)
 		}
 	}
@@ -180,12 +196,14 @@ pass:
 		b, err := c.fate(ctx, f, o)
 		switch {
 		case errors.Is(err, errInside):
+			c.skip(id)
 			continue // ERROR со стеком — в fate
 		case errors.Is(err, ErrCannotTell):
 			// Система не скажет и потом (P-631): исход unknown со своей
 			// причиной — людям тревога сборщика, в счёте окна худший случай, и
 			// перед каждым действием о нём больше не спрашивают.
 			if b = c.untold(f, o, err); b == nil {
+				c.skip(id)
 				continue
 			}
 		case err != nil:
@@ -198,6 +216,7 @@ pass:
 			}
 			break pass
 		case b == nil:
+			c.skip(id)
 			continue // не этой системы
 		}
 		a := b.Common()
@@ -205,6 +224,7 @@ pass:
 			errs = append(errs, fmt.Errorf("the action %s: the adapter gave the outcome %q of action %q", id, a.Outcome, a.ActionID))
 			continue
 		}
+		a.Unheard = c.mindsRepeats()
 		if a.Info == nil {
 			a.Info = map[string]any{}
 		}
@@ -226,11 +246,7 @@ pass:
 		c.log.Warn("an action was cut off in the middle (a stop of the server, a panic or a lost receipt): its outcome is settled by the system",
 			"action", id, "outcome", a.Outcome, "rows", a.Rows, "rows_unknown", a.RowsUnknown)
 	}
-	if len(errs) > 0 {
-		return done, errors.Join(errs...)
-	}
-	c.settled.Store(true)
-	return done, nil
+	return done, errors.Join(errs...)
 }
 
 // untold — тело исхода unknown с причиной CauseCannotTell для действия o,

@@ -101,8 +101,15 @@ func GrantText(g Grant) string {
 	if !g.Write {
 		return fmt.Sprintf("read: reads of up to %d rows", g.MaxRows)
 	}
-	s := fmt.Sprintf("write: %d rows an action, %d rows in %s, %d actions a minute, reads of up to %d rows",
-		g.RowLimit, g.WindowRows, windowText(g), g.ActionsPerMinute, g.MaxRows)
+	approve := ""
+	switch {
+	case g.Approve && g.ApproveOver == 0:
+		approve = " and each with a person's approval"
+	case g.Approve:
+		approve = fmt.Sprintf(" and more than %d with a person's approval", g.ApproveOver)
+	}
+	s := fmt.Sprintf("write: %d rows an action%s, %d rows in %s, %d actions a minute, reads of up to %d rows",
+		g.RowLimit, approve, g.WindowRows, windowText(g), g.ActionsPerMinute, g.MaxRows)
 	if g.Undo {
 		s += ", undo of their actions"
 	}

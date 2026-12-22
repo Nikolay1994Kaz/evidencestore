@@ -18,11 +18,9 @@ package mcpcore
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"log/slog"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
@@ -106,6 +104,10 @@ type Limits struct {
 	// WindowRows — строк всех действий агента за Window.
 	WindowRows int
 	Window     time.Duration
+	// Approve — действие больше ApproveOver строк идёт только с одобрением
+	// человека (approvals.go); иначе ApproveOver ничего не значит.
+	Approve     bool
+	ApproveOver int
 	// ActionTime — сколько может идти одно действие: замок действий агента
 	// ждут столько и ещё lockWait (дольше — другое действие зависло). 0 — не
 	// задано: только lockWait.
@@ -123,6 +125,9 @@ type Grant struct {
 	Write, Undo bool
 	// Limits — пределы правила; ActionTime — у адаптера.
 	Limits Limits
+	// Owner — кто отвечает за агента без человека (п. 124): в квитанцию; ""
+	// — не назван или за агентом сам человек.
+	Owner string
 }
 
 // Config — настройки самого ядра.
@@ -133,10 +138,19 @@ type Config struct {
 	// действует со следующего вызова, а не посреди действия. nil — правил
 	// нет: можно всё, пределы — адаптера (тесты).
 	Rules func() Grant
+	// Approvals — где решения людей об одобрении действий (approvals.go);
+	// nil — одобрять некому, и действие, которому одобрение нужно, не идёт.
+	Approvals *Approvals
 	// Now — часы: время действия, конверта квитанции, счёта. nil — time.Now.
 	Now func() time.Time
 	// NewID — номер нового действия. nil — время UTC и 6 случайных байт.
 	NewID func() string
+	// Kept — квитанция исхода записана в файл: e — что в ней, r — она сама.
+	// По нему esmcp зовёт людей о действиях систем, чьих квитанций сборщик ради
+	// тревог не читает (1С, HTTP API: P-636, п. 130). Зовётся под замком
+	// действий агента: дольше записи строки в файл он занимать не должен. nil —
+	// некому.
+	Kept func(e Entry, r gateway.Receipt)
 }
 
 // Core — ядро одного агента.
@@ -148,11 +162,11 @@ type Core struct {
 	client json.RawMessage
 	// recent — квитанции сеанса, когда файла квитанций нет: последние 50.
 	recent []Entry
-	// settled — исходы оборвавшихся действий агента выяснены (settle.go):
-	// до того каждое действие сначала выясняет их. Паника посреди вызова и
-	// незаписанная квитанция исхода оставляют намерение без исхода — и
-	// снимают отметку.
-	settled atomic.Bool
+	// skips — действия без исхода, о которых это ядро уже спросило зря (паника
+	// адаптера, чужое действие): их выясняет следующий запуск, а не каждый
+	// вызов (settle.go).
+	skips   map[string]bool
+	skipsMu sync.Mutex
 	// grant — ответ правил на запрос, который идёт (HandleContext); nil —
 	// запроса нет.
 	grant *Grant
@@ -168,11 +182,7 @@ func New(cfg Config, a Adapter) *Core {
 		cfg.Now = time.Now
 	}
 	if cfg.NewID == nil {
-		cfg.NewID = func() string {
-			var b [6]byte
-			rand.Read(b[:])
-			return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
-		}
+		cfg.NewID = func() string { return gateway.NewActionID(time.Now()) }
 	}
 	return &Core{adapter: a, cfg: cfg, log: log}
 }
@@ -223,4 +233,11 @@ func (c *Core) policyRef() *gateway.PolicyRef {
 		return nil
 	}
 	return &gateway.PolicyRef{Version: g.Version, Rule: g.Rule}
+}
+
+// owner — кто отвечает за агента вызова (Grant.Owner); "" — правил нет или
+// не назван.
+func (c *Core) owner() string {
+	g, _ := c.Grant()
+	return g.Owner
 }

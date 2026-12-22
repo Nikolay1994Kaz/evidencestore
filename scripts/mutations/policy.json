@@ -51,8 +51,8 @@
   {
    "name": "P8 повтор ключа не проверяется",
    "file": "internal/policy/policy.go",
-   "old": "if err := noRepeatedKeys(text); err != nil {",
-   "new": "if err := noRepeatedKeys(text); false && err != nil {"
+   "old": "if err := strictjson.NoRepeatedKeys(text); err != nil {",
+   "new": "if err := strictjson.NoRepeatedKeys(text); false && err != nil {"
   },
   {
    "name": "P9 лишнее слово верхнего уровня принимается",

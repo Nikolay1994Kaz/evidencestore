@@ -14,7 +14,8 @@ scripts/windows-check.ps1 проверяет на Windows: службы под �
 именем; без локальной модели установщик в конце говорит, что запросы агентов
 на личное не проверяются (P-830); настройки, с которыми шлюз не
 запустится, — отказ до запуска служб; install-mcp.sh ставит сервер esmcp
-службой и вписывает его на вкладку действий страницы; удаление.
+службой и вписывает его на вкладку действий страницы, а системе с HTTP API
+(п. 130) кладёт рядом описание и ключ; удаление.
 
 Сертификат (DECISIONS, п. 113): по имени сервера (--name) установщик делает
 его сам и записывает о себе файл сервера, из которого esgate users берёт
@@ -1119,6 +1120,90 @@ else:
     if image == "es-check-chat:1":
         run("docker", "rmi", image, quiet=True)
 
+# 5h. Система с HTTP API (DECISIONS, п. 130): тот же install-mcp.sh. Описание —
+# готовое, из configs/systems; система — подставная amoCRM на 18082. Описание и
+# ключ установщик кладёт рядом с настройками сервера, на их правах; предел по
+# умолчанию — запись за действие и 50 в час.
+LEAD = {"id": 410, "name": "Окна", "price": 1000, "status_id": 142001, "pipeline_id": 7, "responsible_user_id": 1}
+CRM_KEYS = []
+
+
+class CRM(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def answer(self, code, v):
+        CRM_KEYS.append(self.headers.get("Authorization"))
+        body = json.dumps(v).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.answer(*((200, LEAD) if self.path == "/api/v4/leads/410" else (404, {"title": "Not Found"})))
+
+    def do_PATCH(self):
+        LEAD.update(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.answer(200, {"id": 410})
+
+
+threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", 18082), CRM).serve_forever, daemon=True).start()
+crm, crm_etc = work + "/crm", ETC + "/esmcp/crm"
+os.makedirs(crm + "/from")
+shutil.copy(ROOT + "/configs/systems/amocrm.json", crm + "/from")
+write(crm + "/from/token.txt", "first-key-of-the-check\n")
+write(crm + "/mcp.json", json.dumps({"system": "http", "http": {"description": "from/amocrm.json", "base_url": "http://127.0.0.1:18082", "secrets": {"token": "from/token.txt"}}}))
+code, out = run("/usr/local/bin/esgate", "users", "add", "-file", USERS, "-name", "kim", "-access", "crm", "-department", "Sales", quiet=True)
+kim = out.strip().splitlines()[-1] if out.strip() else ""
+code, text = run(mcp, "--name", "crm", "--settings", crm + "/mcp.json", "--port", "8446", "--loopback", "--title", "amoCRM", "--writers", "kim")
+h = json.loads(read(crm_etc + "/mcp.json"))["http"] if code == 0 else {}
+check(code == 0 and active("esmcp-crm") and h.get("description") == "system.json" and h.get("secrets") == {"token": "token.key"} and
+      all(mode(crm_etc + "/" + f) == "root:esmcp-crm 0640" for f in ("mcp.json", "system.json", "token.key")) and
+      read(crm_etc + "/system.json") == read(ROOT + "/configs/systems/amocrm.json") and "first-key" not in text,
+      "a server for a system with an HTTP API: its description and key lie next to its settings, closed like them, and the key is not printed")
+w = [x for x in json.loads(read(RULES))["rules"] if x["service"] == "crm"]
+check(w == [{"service": "crm", "who": "crm-writers", "access": "write", "row_limit": 1, "window_rows": 50, "window": "1h", "actions_per_minute": 10},
+            {"service": "crm", "who": "*", "access": "read"}], "its rules: one record an action, 50 an hour")
+
+
+def crm_call(name, args):
+    code, text = fetch("http://127.0.0.1:8446/mcp", {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "Authorization": "Bearer " + kim},
+                       json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}), tries=10)
+    r = json.loads(text)["result"]
+    return not r.get("isError"), r["content"][0]["text"]
+
+
+ok, said = crm_call("update_lead", {"id": 410, "fields": {"price": 1500}, "reason": "доплата"})
+check(ok and json.loads(said)["outcome"] == "committed" and LEAD["price"] == 1500 and CRM_KEYS[-1] == "Bearer first-key-of-the-check", "a change goes to the system with the key of the file, once, and is read back")
+
+
+def crm_action():
+    code, text = fetch("https://localhost:8096/api/actions?user=kim", auth)
+    return next(iter(json.loads(text).get("actions") or []), None) if code == 200 else None
+
+
+check(waits(lambda: crm_action() is not None) and crm_action()["outcome"] == "committed" and
+      crm_action()["what"] == "id 410: price 1000 → 1500" and crm_action()["source"] == "amoCRM", "the manager's page shows what was there and what is there now")
+write(crm_etc + "/token.key", "second-key-of-the-check")
+crm_pid = pid("esmcp-crm")
+check(crm_call("get_lead", {"id": 410})[0] and CRM_KEYS[-1] == "Bearer second-key-of-the-check" and pid("esmcp-crm") == crm_pid,
+      "a new key written into its file goes with the next request, without a restart")
+# Описание, которого сервер не примет: файлы — как были, а не новые наполовину.
+files = {f: read(crm_etc + "/" + f) for f in sorted(os.listdir(crm_etc))}
+write(crm + "/from/amocrm.json", read(crm + "/from/amocrm.json").replace('"kind": "update"', '"kind": "delete"'))
+write(crm + "/from/token.txt", "third-key-of-the-check")
+code, text = run(mcp, "--name", "crm", "--settings", crm + "/mcp.json")
+check(code != 0 and "tools.update_lead.kind" in text and {f: read(crm_etc + "/" + f) for f in sorted(os.listdir(crm_etc))} == files and
+      mode(crm_etc) == "root:esmcp-crm 0750" and mode(crm_etc + "/token.key") == "root:esmcp-crm 0640",
+      "a description the server does not take: what is wrong is on the screen, and the settings, the description and the key are as they were")
+os.remove(crm + "/from/token.txt")
+code, text = run(mcp, "--name", "crm", "--settings", crm + "/mcp.json")
+check(code != 0 and "from/token.txt" in text and {f: read(crm_etc + "/" + f) for f in sorted(os.listdir(crm_etc))} == files, "a file with a key that is not there is refused, nothing written")
+code, text = run(mcp, "--name", "crm")
+check(code == 0 and active("esmcp-crm") and crm_call("get_lead", {"id": 410})[0], "run again without --settings, the server runs with what it had")
+
 # 5f. Сертификат. Имя, которого установленный сертификат не называет, —
 # отказ, пока службы работают; --new-cert делает новый, с новым УЦ.
 server_text, old_ca = read(SERVER), read(CA)
@@ -1179,7 +1264,7 @@ code, text = run(install)
 check(code == 0 and os.path.exists(HOOK) and json.loads(read(SERVER)) == s, "a run without parameters keeps certbot's certificate, the hook and the server file")
 
 # 5e. Удаление.
-for n in ("pg-shop", "1c-trade"):
+for n in ("pg-shop", "1c-trade", "crm"):
     code, _ = run(mcp, "--name", n, "--remove")
     check(code == 0 and not active("esmcp-" + n) and not os.path.exists("%s/esmcp-%s.service" % (UNITS, n)), "install-mcp.sh --name %s --remove deletes the service" % n)
 check(os.path.exists(mconf) and not os.path.exists("/usr/local/bin/esmcp"), "their data stays, the program is removed with the last of them")

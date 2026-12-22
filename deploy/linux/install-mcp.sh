@@ -8,10 +8,11 @@ set -euo pipefail
 usage() {
 	cat <<'EOF'
 Installs an MCP server of evidencestore (esmcp) on the office server in one
-run: the gateway between the employees' agents and one PostgreSQL database or
-one 1C base, with rules, limits, receipts and undo, as a systemd service under
-its own user. It also puts the server on the tab of the manager's page that
-shows what agents did in the databases.
+run: the gateway between the employees' agents and one PostgreSQL database, one
+1C base or one system with an HTTP API (a CRM, an issue tracker), with rules,
+limits, receipts and undo, as a systemd service under its own user. It also
+puts the server on the tab of the manager's page that shows what agents did in
+the databases.
 
 Run it as root on the machine where install-server.sh has run, in the folder
 with esmcp from a release (esmcp or esmcp-linux-amd64).
@@ -26,8 +27,16 @@ with esmcp from a release (esmcp or esmcp-linux-amd64).
         digits, '-' and '_', up to 26.
   --settings FILE
         a file with what only the office knows (JSON, UTF-8): the database
-        ("dsn") or 1C ("system": "1c" and the section "1c"):
+        ("dsn"), 1C ("system": "1c" and the section "1c") or a system with an
+        HTTP API ("system": "http" and the section "http", docs/http.md):
           {"dsn": "host=127.0.0.1 user=esmcp_bot password=... dbname=shop sslmode=disable"}
+          {"system": "http", "http": {"description": "amocrm.json",
+            "base_url": "https://example.amocrm.ru", "secrets": {"token": "token.txt"}}}
+        The files the section http names (their paths are taken from this
+        file) are copied next to the server's settings, where only the service
+        and root read them: the description as system.json, the key token as
+        token.key. A new key goes into that file; the server reads it at every
+        request.
         The script adds the rest: listen, the server's certificate and users
         file (those of install-server.sh), "service" (NAME), "policy" (the
         rules file), receipts, key.
@@ -36,7 +45,9 @@ with esmcp from a release (esmcp or esmcp-linux-amd64).
         file, separated by commas. When the rules file has no rule of NAME
         yet, the script adds two: these people may change data, 100 rows an
         action, 1000 rows an hour, 10 actions a minute (the group
-        NAME-writers); everyone the server lets in may read, 200 rows a read.
+        NAME-writers; in a system with an HTTP API, a record an action and 50
+        records an hour); everyone the server lets in may read, 200 rows a
+        read.
         Without --writers everyone only reads. Rules of NAME already in the
         file are kept: change them there.
   --port N
@@ -64,8 +75,9 @@ settings; with --settings it writes them anew from the file (--port and
 --loopback are read then). The limits an earlier version kept in the settings
 (action_row_limit, window_rows, window, actions_per_minute, max_rows) go to
 the rules the script adds, or are dropped when the rules are there. Delete the
---settings file once the server runs: it holds the password, and the script
-keeps its own copy. The log goes to the journal (journalctl -u esmcp-NAME).
+--settings file, and the files with keys it names, once the server runs: they
+hold the password and the keys, and the script keeps its own copies. The log
+goes to the journal (journalctl -u esmcp-NAME).
 The firewall is not touched.
 EOF
 }
@@ -140,7 +152,7 @@ if [ -n "$settings" ]; then
 		die "no certificate in $etc/tls: run install-server.sh --tls-cert ... --tls-key ... on this machine first"
 	fi
 elif [ ! -f "$conf" ]; then
-	die "--settings: the file with the database (\"dsn\") or 1C (\"system\": \"1c\" and \"1c\") and the limits; docs/postgres.md and docs/1c.md describe it"
+	die "--settings: the file with the database (\"dsn\"), 1C (\"system\": \"1c\" and \"1c\") or a system with an HTTP API (\"system\": \"http\" and \"http\"); docs/postgres.md, docs/1c.md and docs/http.md describe it"
 elif [ "$loopback" -eq 1 ] || [ -n "$port" ]; then
 	die "--port and --loopback are written to the server's settings together with --settings: name the file again"
 fi
@@ -177,8 +189,8 @@ as_user() {
 	fi
 }
 
-py=$(mktemp)
-trap 'rm -f "$py"' EXIT
+py=$(mktemp) was=""
+trap 'rm -rf "$py" ${was:+"$was"}' EXIT
 cat >"$py" <<'PY'
 import json, os, re, sys
 
@@ -225,6 +237,37 @@ def moved(m, oldfile):
     with open(oldfile, "w", encoding="utf-8") as f:
         json.dump(old, f)
 
+def beside(m, src, dst):
+    # Система с HTTP API (п. 130): описание, ключи и сертификаты центра —
+    # копией рядом с настройками сервера, на их правах: читает служба, а не
+    # каждый, кому видна папка офиса. Пути — от файла офиса. Сперва читаются
+    # все: нет одного — не пишется ничего.
+    h = m.get("http")
+    if m.get("system") != "http" or not isinstance(h, dict):
+        return
+    keys = h.get("secrets") if isinstance(h.get("secrets"), dict) else {}
+    found = []
+    for holder, k, name in [(h, "description", "system.json"), (h, "ca", "ca.pem")] + [(keys, k, k + ".key") for k in keys]:
+        if not isinstance(holder.get(k), str) or not holder[k]:
+            continue # что не так, скажет esmcp -check
+        if holder is keys and not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", k):
+            sys.exit("%s: http.secrets.%s: a name is small letters, digits and _" % (src, k))
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(src)), holder[k]), "rb") as f:
+                found.append((name, f.read()))
+        except OSError as e:
+            sys.exit("%s: http: %s: %s" % (src, holder[k], e.strerror))
+        holder[k] = name
+    st = os.stat(dst)
+    for name, data in found:
+        fd = os.open(os.path.join(os.path.dirname(dst), name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            os.fchown(fd, st.st_uid, st.st_gid)
+            os.fchmod(fd, 0o640)
+            f.write(data)
+    if found:
+        print("== the files of the system next to the server's settings: %s" % ", ".join(name for name, _ in found))
+
 def loaded(path):
     # Файл правил, только что созданный пустым, — пустые правила.
     if os.path.getsize(path) == 0:
@@ -260,6 +303,7 @@ elif cmd == "mcp":
     if cert:
         m["tls_cert"], m["tls_key"] = cert, tlskey
     m.update({"users_file": users, "service": service, "policy": rules, "receipts": receipts, "key": key})
+    beside(m, src, dst)
     save(dst, m)
 elif cmd == "upgrade":
     # Прежние настройки (запуск без --settings): файл правил и имя службы,
@@ -293,8 +337,11 @@ elif cmd == "rules":
     # exit 3 — правила службы уже есть; exit 4 — их нет, а сервер уже
     # работал по файлу правил (first не 1) и --writers нет: их убрали, так
     # базу и закрывают (P-852), — скрипт их не возвращает.
-    path, service, writers, oldfile, first = sys.argv[2:7]
+    path, service, writers, oldfile, first, conf = sys.argv[2:8]
     v = loaded(path)
+    # Система с HTTP API: действие меняет одну запись, и каждую человек потом
+    # может проверить только сам, — предел окна другой (п. 130).
+    http = load(conf).get("system") == "http"
     rules = v.get("rules") or []
     old = load(oldfile) if os.path.getsize(oldfile) else {}
     said = ", ".join("%s %s" % (k, json.dumps(x)) for k, x in old.items())
@@ -318,11 +365,11 @@ elif cmd == "rules":
         else:
             groups.append({"name": name, "people": names})
         w = {"service": service, "who": name, "access": "write",
-             "row_limit": old.get("action_row_limit") or 100,
+             "row_limit": old.get("action_row_limit") or (1 if http else 100),
              # Окна в прежних настройках могло не быть, а строк действия —
              # больше 1000: окно не меньше действия, иначе правило не годно
              # и запуск не проходит (P-857).
-             "window_rows": old.get("window_rows") or max(1000, old.get("action_row_limit") or 0),
+             "window_rows": old.get("window_rows") or max(50 if http else 1000, old.get("action_row_limit") or 0),
              # Прежнее окно по умолчанию — 10 минут.
              "window": old.get("window") or ("10m" if old.get("window_rows") else "1h"),
              "actions_per_minute": old.get("actions_per_minute") or 10}
@@ -422,7 +469,7 @@ upgrade_other() {
 	cp -p "$c" "$cb"
 	if [ -e "$r" ]; then shared_rules "$r"; else install -o root -g evidencestore -m 0640 /dev/null "$r"; fi
 	cp -p "$r" "$rb"
-	python3 "$py" upgrade "$c" "$r" "$n" "$o" && python3 "$py" rules "$r" "$n" "" "$o" 1 || rc=$?
+	python3 "$py" upgrade "$c" "$r" "$n" "$o" && python3 "$py" rules "$r" "$n" "" "$o" 1 "$c" || rc=$?
 	if [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; then
 		if why=$(as_user "esmcp-$n" "$programs/esmcp" -config "$c" -check 2>&1); then
 			say "esmcp-$n: its settings name the rules file $r now, its limits are there; everyone it lets in reads, and nobody changes data until a rule to write is added there"
@@ -474,10 +521,11 @@ fi
 # убранные потом, остаются убранными: так базу и закрывают (P-852).
 first=1
 if [ -e "$conf" ] && python3 "$py" has-policy "$conf" 2>/dev/null; then first=0; fi
-# Настройки до этого запуска: шаг правил не прошёл — они возвращаются как
-# были, с прежними пределами (P-857).
-conf_before=$(mktemp) conf_new=0
-if [ -e "$conf" ]; then cp -p "$conf" "$conf_before"; else conf_new=1; fi
+# Папка настроек до этого запуска, с описанием и ключами системы с HTTP API:
+# шаг правил не прошёл — всё в ней возвращается как было, с прежними пределами
+# (P-857).
+was=$(mktemp -d)
+cp -a "$etc/esmcp/$name" "$was/conf"
 # start_others — установка этого сервера не дошла до запуска: другие серверы,
 # остановленные ради программы, снова запущены, а не остаются стоять.
 start_others() {
@@ -493,8 +541,8 @@ start_others() {
 # fail_back — шаг настроек или правил не прошёл: настройки сервера — как
 # были (новых, которых не было, нет), другие серверы снова запущены.
 fail_back() {
-	if [ -s "$conf_before" ]; then cat "$conf_before" >"$conf"; elif [ "$conf_new" -eq 1 ]; then rm -f "$conf"; fi
-	rm -f "$conf_before"
+	find "$etc/esmcp/$name" -mindepth 1 -delete
+	cp -a "$was/conf/." "$etc/esmcp/$name/"
 	start_others
 	die "$@"
 }
@@ -527,7 +575,7 @@ fi
 rules_before=$(mktemp)
 cp -p "$rules" "$rules_before"
 rc=0
-python3 "$py" rules "$rules" "$name" "$writers" "$old" "$first" || rc=$?
+python3 "$py" rules "$rules" "$name" "$writers" "$old" "$first" "$conf" || rc=$?
 case $rc in
 0) say "the rules of $name in $rules: everyone the server lets in reads${writers:+; $writers change data (the group $name-writers)}" ;;
 3) say "the rules of $name in $rules are kept${writers:+ (--writers adds nothing to them)}: change them there" ;;
@@ -541,7 +589,7 @@ if ! check=$(as_user "$service" "$programs/esmcp" -config "$conf" -check 2>&1); 
 	printf '%s\n' "$check" | sed 's/^/   /' >&2
 	fail_back "the server does not take the rules in $rules (above): the file and the server's settings are as they were. The service $service is installed and not started"
 fi
-rm -f "$rules_before" "$conf_before"
+rm -f "$rules_before"
 
 # Открытый ключ сервера; заодно сервер читает настройки и говорит, что в них
 # не так, до запуска службы.
@@ -665,6 +713,6 @@ Codex:            [mcp_servers.$name] in config.toml: url = "$address", bearer_t
 The server's key: $pub
 EOF
 if [ -n "$tab" ]; then printf 'Manager'"'"'s page:   the tab of actions in the databases, the server "%s"\n' "$tab"; fi
-if [ -n "$settings" ]; then printf 'Delete %s: it holds the password, and the server keeps its own copy in %s\n' "$settings" "$conf"; fi
+if [ -n "$settings" ]; then printf 'Delete %s, and the files with keys it names: the server keeps its own copies in %s\n' "$settings" "$etc/esmcp/$name"; fi
 case $address in https:*) printf 'The firewall is not touched: open the port %s to the office'"'"'s machines.\n' "$port" ;; esac
 [ -z "$failed" ] || die "not running:$failed. The reason is in the journal: journalctl -u NAME"

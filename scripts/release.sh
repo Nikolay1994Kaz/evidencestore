@@ -13,8 +13,9 @@
 #
 # Офисный сервер на Linux — ещё и одним архивом на процессор
 # (evidencestore-office-linux-amd64.tar.gz, п. 113): папка evidencestore-office
-# с программами сервера под своими именами, тремя установщиками и essetup для
-# машин сотрудников (Linux того же процессора и essetup.exe).
+# с программами сервера под своими именами, тремя установщиками, essetup для
+# машин сотрудников (Linux того же процессора и essetup.exe) и описаниями
+# систем с HTTP API (systems).
 # Версию и коммит go build кладёт в бинарник сам (evidencestore version,
 # esverify -version).
 set -euo pipefail
@@ -29,7 +30,7 @@ build() { # ос арх команда
 }
 
 for arch in amd64 arm64; do
-	for cmd in evidencestore escollect eswitness esverify esreceipt esmcp esundo esgate esview essetup; do
+	for cmd in evidencestore escollect eswitness esverify esreceipt esmcp esundo esgate esview esapprove essetup; do
 		build linux "$arch" "$cmd"
 	done
 done
@@ -38,7 +39,7 @@ for cmd in esverify esreceipt; do
 	build darwin amd64 "$cmd"
 	build darwin arm64 "$cmd"
 done
-for cmd in esverify escollect esgate esview esreceipt esmcp essetup; do
+for cmd in esverify escollect esgate esview esapprove esreceipt esmcp essetup; do
 	build windows amd64 "$cmd" # dist/esgate-windows-amd64.exe и т.д.
 done
 # Установщик офисного сервера и скрипт машины сотрудника — рядом с
@@ -62,6 +63,9 @@ for arch in amd64 arm64; do
 	cp "$out/essetup-windows-amd64.exe" "$stage/evidencestore-office/essetup.exe"
 	cp "$out/gpo-share.ps1" "$out/essetup-logon.cmd" "$stage/evidencestore-office/"
 	cp "$out/install-server.sh" "$out/install-mcp.sh" "$out/install-chat.sh" "$stage/evidencestore-office/"
+	# Описания систем с HTTP API для install-mcp.sh (п. 130).
+	mkdir "$stage/evidencestore-office/systems"
+	cp configs/systems/*.json "$stage/evidencestore-office/systems/"
 	tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner --mode=0755 -C "$stage" -cf - evidencestore-office |
 		gzip -n >"$out/evidencestore-office-linux-$arch.tar.gz"
 	rm -rf "$stage"

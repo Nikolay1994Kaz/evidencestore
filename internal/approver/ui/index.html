@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Одобрения — esapprove</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1>Одобрения</h1>
+  <div id="live" class="live off" hidden><span class="pulse"></span><span id="live-text">подключение…</span></div>
+  <div id="me" class="me" hidden></div>
+</header>
+<section id="login" hidden>
+  <form id="login-form">
+    <label for="token">Токен доступа</label>
+    <input id="token" type="password" autocomplete="off" required>
+    <button type="submit" class="main">Войти</button>
+    <p class="hint">Личный токен выдаёт администратор. Он хранится только в этой вкладке.</p>
+    <p id="login-error" class="error" hidden></p>
+  </form>
+</section>
+<main id="app" hidden>
+  <p id="problem" class="box bad" hidden></p>
+  <h2>Ждут решения <span id="n-waiting" class="n"></span></h2>
+  <div id="waiting" class="cards"></div>
+  <p id="nothing" class="empty" hidden>Сейчас решать нечего. Когда агент попросит изменить больше, чем ему можно без человека, запрос появится здесь.</p>
+  <h2 id="done-head" hidden>Решено</h2>
+  <div id="done" class="rows"></div>
+</main>
+<div id="detail" class="detail" hidden>
+  <div class="card" role="dialog" aria-modal="true" aria-labelledby="d-title">
+    <button id="close" type="button" class="close" aria-label="Закрыть">×</button>
+    <div id="detail-body"></div>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

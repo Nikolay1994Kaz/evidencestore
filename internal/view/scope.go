@@ -4,8 +4,10 @@ package view
 // сотрудников (Users) страница пускает по личному токену того, у кого в
 // access есть её служба, и показывает ему запросы только тех сотрудников,
 // чей отдел (department) есть в его sees; «*» — все, и люди без отдела, и
-// имена, которых в списке нет (агенты, ушедшие). Без списка — по одному
-// общему токену, как раньше: кто с ним, видит всех.
+// имена, которых в списке нет (агенты, ушедшие). Агент без человека (owner,
+// п. 124) без своего отдела — из отдела того, кто за него отвечает
+// (users.Departments). Без списка — по одному общему токену, как раньше: кто
+// с ним, видит всех.
 //
 // Кто что смотрел, пишется: открытие запроса — всегда, отбор списка (и
 // счёт маршрутов, и список сотрудников) — когда он новый для этого человека
@@ -66,9 +68,9 @@ func newViewer(p users.Entry, people []users.Entry) *viewer {
 		}
 	}
 	slices.Sort(v.depts)
-	for _, q := range people {
-		if q.Department != "" && slices.Contains(v.depts, q.Department) {
-			v.only[q.Name] = true
+	for name, d := range users.Departments(people) {
+		if d != "" && slices.Contains(v.depts, d) {
+			v.only[name] = true
 		}
 	}
 	return v
@@ -87,9 +89,9 @@ func (v *viewer) scope(dept string, people []users.Entry) map[string]bool {
 	if !v.all && !slices.Contains(v.depts, dept) {
 		return out // чужой отдел — ничьих
 	}
-	for _, p := range people {
-		if p.Department == dept {
-			out[p.Name] = true
+	for name, d := range users.Departments(people) {
+		if d == dept {
+			out[name] = true
 		}
 	}
 	return out
@@ -97,6 +99,12 @@ func (v *viewer) scope(dept string, people []users.Entry) map[string]bool {
 
 // sees — видит ли зритель запросы сотрудника user.
 func (v *viewer) sees(user string) bool { return v.all || v.only[user] }
+
+// Sees — чьи запросы и действия видит человек p из списка people: по его sees,
+// как на странице руководителя.
+func Sees(p users.Entry, people []users.Entry) func(user string) bool {
+	return newViewer(p, people).sees
+}
 
 // viewRepeat — тот же отбор того же человека пишется в журнал просмотров не
 // чаще: страница повторяет его каждые 3 с, пока открыта.
@@ -142,7 +150,7 @@ func (v *ViewLog) Close() error {
 type ViewEvent struct {
 	Time   time.Time  `json:"time"`
 	Viewer string     `json:"viewer"`
-	What   string     `json:"what"`           // request, requests, routes, users, action, actions
+	What   string     `json:"what"`           // request, requests, routes, users, ticket, tickets, action, actions
 	Req    string     `json:"req,omitempty"`  // открытый запрос или действие
 	User   string     `json:"user,omitempty"` // чей он
 	Query  *ViewQuery `json:"query,omitempty"`
@@ -157,6 +165,9 @@ type ViewQuery struct {
 	Text       string `json:"q,omitempty"`
 	Route      string `json:"route,omitempty"`
 	Why        string `json:"why,omitempty"`
+	// Session, Ticket — один сеанс и одна задача (у страницы задачи — она).
+	Session string `json:"session,omitempty"`
+	Ticket  string `json:"ticket,omitempty"`
 	// Source, Outcome — у отбора действий в базах.
 	Source  string `json:"source,omitempty"`
 	Outcome string `json:"outcome,omitempty"`
@@ -164,6 +175,10 @@ type ViewQuery struct {
 
 // errViewLog — строка журнала просмотров не легла.
 var errViewLog = errors.New("the view log cannot be written")
+
+// Record пишет просмотр ev в журнал: для esapprove, у которой своя страница.
+// again — повтор того же в пределах viewRepeat не пишется.
+func (v *ViewLog) Record(ev ViewEvent, again bool) error { return v.record(ev, again) }
 
 // record пишет просмотр ev; again — отбор, повтор которого в пределах
 // viewRepeat не пишется (открытие запроса пишется всегда).

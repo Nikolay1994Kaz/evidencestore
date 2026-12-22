@@ -31,7 +31,8 @@
   <section class="list">
     <nav id="tabs" class="tabs" hidden>
       <button type="button" id="tab-requests" aria-pressed="true">Запросы к моделям</button>
-      <button type="button" id="tab-actions" aria-pressed="false">Действия в базах <span id="n-actions" class="n"></span></button>
+      <button type="button" id="tab-tickets" aria-pressed="false" hidden>Задачи</button>
+      <button type="button" id="tab-actions" aria-pressed="false" hidden>Действия в базах <span id="n-actions" class="n"></span></button>
     </nav>
     <div id="routes" class="routes">
       <button type="button" id="r-cloud" class="rcard cloud" aria-pressed="false">
@@ -53,6 +54,15 @@
       <label>по <input id="to" type="date"></label>
       <button type="button" id="reset">Сбросить</button>
     </form>
+    <div id="tickets" hidden>
+      <p class="hint tnote">Номер задачи шлюз берёт из текста, который написал сотрудник, и держит до конца сеанса или до следующего номера: сотрудник мог ошибиться номером или не назвать новую задачу.</p>
+      <table class="ttable">
+        <thead><tr><th>Задача</th><th>Кто работал</th><th>Сеансов</th><th>Запросов</th><th>Токены: вход / выход</th><th>Отказы и сбои</th><th>Последний запрос</th></tr></thead>
+        <tbody id="t-rows"></tbody>
+      </table>
+      <p id="t-empty" class="aempty" hidden></p>
+    </div>
+    <div id="ticket" class="ticketpage" hidden></div>
     <div id="who" class="who"></div>
     <table id="requests">
       <thead><tr><th>Время</th><th>Сотрудник</th><th>Куда ушёл</th><th>Вопрос</th><th>Ответ</th><th>Исход</th></tr></thead>

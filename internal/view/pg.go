@@ -38,8 +38,10 @@ const (
 	// столбец refused (правила шлюза не пустили запрос) и local = route у
 	// маршрута к модели на своём сервере. 4 (13.12, п. 108) — local = task у
 	// служебного запроса чата, который шлюз отправил к локальной модели
-	// маршрута. Таблицы версий 1–3 переносятся при запуске (migrate).
-	pgSchemaVersion = 4
+	// маршрута. 5 (22.12, п. 124–126) — столбцы client, agent_id, ticket,
+	// actions и tokens_cache: страница задачи. Таблицы версий 1–4 переносятся
+	// при запуске (migrate).
+	pgSchemaVersion = 5
 	// migrateBatch — по сколько строк переносятся таблицы прежних версий.
 	migrateBatch = 1000
 	// pgChunk — сколько байт файла квитанций пишется одной транзакцией.
@@ -258,7 +260,7 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	}
 	switch version {
 	case pgSchemaVersion:
-	case 1, 2, 3:
+	case 1, 2, 3, 4:
 		if err := p.migrate(c, version); err != nil {
 			return nil, nil, fmt.Errorf("moving the tables in schema %s to version %d: %w", p.cfg.Schema, pgSchemaVersion, err)
 		}
@@ -280,8 +282,10 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	return files, chains, nil
 }
 
-// migrate — таблицы версий 1–3 в версию 4. Столбцы local (у версии 1) и
-// refused schemaSQL уже добавил, пустыми; здесь они заполняются из квитанций
+// migrate — таблицы версий 1–4 в версию 5. Столбцы, которых в них не было
+// (local — у версии 1, refused — у 1 и 2, client, agent_id, ticket, actions и
+// tokens_cache — у всех), schemaSQL уже добавил, пустыми; здесь они
+// заполняются из квитанций
 // запросов, что лежат в базе, тем же разбором, что при чтении файла
 // (setRequest), — иначе каждая строка, ушедшая к локальной модели или не
 // пропущенная правилами, разошлась бы с квитанцией (differs) и была бы «не
@@ -296,41 +300,52 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 // local у них пуст. Перечитываются строки, где в квитанции есть "task":true
 // (лишняя — не беда: разбор даст то, что в ней и есть); отказы версия 3 уже
 // не считала ошибками — вычитать нечего.
+//
+// Столбцы версии 5 пусты у всех прежних: перечитываются строки, где в
+// квитанции запроса есть слова о субагенте, программе, задаче или действии, а
+// в квитанции ответа — о кэше. У больших таблиц это минуты при первом запуске.
 func (p *PG) migrate(c *pgwire.Conn, from int) error {
 	only := ""
-	if from == 3 {
-		only = ` AND local = '' AND strpos(request, '"task":true') > 0`
+	if from >= 3 {
+		fresh := []string{`"agent_id":`, `"client":`, `"ticket":`, `"actions":`}
+		if from == 3 {
+			fresh = append(fresh, `"task":true`)
+		}
+		for i, w := range fresh {
+			fresh[i] = "strpos(request, " + lit(w) + ") > 0"
+		}
+		only = " AND (" + strings.Join(fresh, " OR ") + ")"
 	}
-	after := ""
-	for {
-		res, err := c.Query(fmt.Sprintf("SELECT req, request FROM %s.requests WHERE request IS NOT NULL%s AND req > %s ORDER BY req LIMIT %d",
-			p.s, only, lit(after), migrateBatch))
-		if err != nil {
-			return err
-		}
-		if len(res[0].Rows) == 0 {
-			break
-		}
-		var vals []string
-		for _, row := range res[0].Rows {
-			after = str(row[0])
-			r, err := gateway.ParseReceipt([]byte(str(row[1])))
+	if err := p.refill(c, "request", only, "local = v.local, refused = v.refused, client = v.client, agent_id = v.agent_id, ticket = v.ticket, actions = v.actions",
+		"local, refused, client, agent_id, ticket, actions", func(line string) string {
+			r, err := gateway.ParseReceipt([]byte(line))
 			b, ok := requestOf(r)
 			if err != nil || !ok {
-				continue // строка не цела и так (rebuild), local и refused у неё пусты
+				return "" // строка не цела и так (rebuild), столбцы у неё пусты
 			}
 			var e Entry
 			e.setRequest(r, b)
-			if e.Local != "" || e.refusedBy() != "" {
-				vals = append(vals, "("+lit(after)+", "+lit(e.Local)+", "+lit(e.refusedBy())+")")
+			if e.Local == "" && e.refusedBy() == "" && e.Client == "" && e.AgentID == "" && e.ticketID() == "" && len(e.Actions) == 0 {
+				return ""
 			}
+			return strings.Join([]string{lit(e.Local), lit(e.refusedBy()), lit(e.Client), lit(e.AgentID), lit(e.ticketID()), textArray(e.Actions)}, ", ")
+		}); err != nil {
+		return err
+	}
+	if err := p.refill(c, "response", ` AND strpos(response, '"cache_') > 0`, "tokens_cache = v.tokens_cache", "tokens_cache", func(line string) string {
+		r, err := gateway.ParseReceipt([]byte(line))
+		b, ok := responseOf(r)
+		if err != nil || !ok {
+			return ""
 		}
-		if len(vals) > 0 {
-			if _, err := c.Query(fmt.Sprintf("UPDATE %s.requests AS t SET local = v.local, refused = v.refused FROM (VALUES %s) AS v(req, local, refused) WHERE t.req = v.req",
-				p.s, strings.Join(vals, ", "))); err != nil {
-				return err
-			}
+		var e Entry
+		e.setResponse(r, b)
+		if e.TokensCache == 0 {
+			return ""
 		}
+		return strconv.FormatInt(e.TokensCache, 10)
+	}); err != nil {
+		return err
 	}
 	// Несколько команд одного простого запроса Postgres исполняет одной
 	// транзакцией: вычтено — значит, и версия поставлена.
@@ -342,6 +357,35 @@ func (p *PG) migrate(c *pgwire.Conn, from int) error {
 	}
 	_, err := c.Query(sub + fmt.Sprintf("UPDATE %s.state SET version = %d", p.s, pgSchemaVersion))
 	return err
+}
+
+// refill заполняет столбцы cols строк, у которых есть квитанция в столбце
+// line (и подходит only), по migrateBatch строк за раз: vals — их значения из
+// этой квитанции через запятую, "" — строка остаётся как есть.
+func (p *PG) refill(c *pgwire.Conn, line, only, set, cols string, vals func(line string) string) error {
+	for after := ""; ; {
+		res, err := c.Query(fmt.Sprintf("SELECT req, %[2]s FROM %[1]s.requests WHERE %[2]s IS NOT NULL%[3]s AND req > %[4]s ORDER BY req LIMIT %[5]d",
+			p.s, line, only, lit(after), migrateBatch))
+		if err != nil {
+			return err
+		}
+		if len(res[0].Rows) == 0 {
+			return nil
+		}
+		var rows []string
+		for _, row := range res[0].Rows {
+			after = str(row[0])
+			if v := vals(str(row[1])); v != "" {
+				rows = append(rows, "("+lit(after)+", "+v+")")
+			}
+		}
+		if len(rows) > 0 {
+			if _, err := c.Query(fmt.Sprintf("UPDATE %s.requests AS t SET %s FROM (VALUES %s) AS v(req, %s) WHERE t.req = v.req",
+				p.s, set, strings.Join(rows, ", "), cols)); err != nil {
+				return err
+			}
+		}
+	}
 }
 
 // verdicts — последние квитанции цепочек из строк таблицы chains.
@@ -423,6 +467,11 @@ CREATE TABLE IF NOT EXISTS %[1]s.requests (
 	response_problem text NOT NULL DEFAULT '',
 	local text NOT NULL DEFAULT '',
 	refused text NOT NULL DEFAULT '',
+	client text NOT NULL DEFAULT '',
+	agent_id text NOT NULL DEFAULT '',
+	ticket text NOT NULL DEFAULT '',
+	actions text[] NOT NULL DEFAULT '{}',
+	tokens_cache bigint NOT NULL DEFAULT 0,
 	search tsvector GENERATED ALWAYS AS (to_tsvector('pg_catalog.russian'::regconfig, left(question, %[3]d) || ' ' || left(answer, %[3]d))) STORED
 );
 CREATE INDEX IF NOT EXISTS requests_asked ON %[1]s.requests (asked_at DESC, req DESC);
@@ -430,7 +479,15 @@ CREATE INDEX IF NOT EXISTS requests_user ON %[1]s.requests (user_name, asked_at 
 CREATE INDEX IF NOT EXISTS requests_search ON %[1]s.requests USING gin (search);
 ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS local text NOT NULL DEFAULT '';
 ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS refused text NOT NULL DEFAULT '';
+ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS client text NOT NULL DEFAULT '';
+ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS agent_id text NOT NULL DEFAULT '';
+ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS ticket text NOT NULL DEFAULT '';
+ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS actions text[] NOT NULL DEFAULT '{}';
+ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS tokens_cache bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS requests_local ON %[1]s.requests (asked_at DESC, req DESC) WHERE local <> '';
+CREATE INDEX IF NOT EXISTS requests_ticket ON %[1]s.requests (ticket, asked_at DESC, req DESC) WHERE ticket <> '';
+CREATE INDEX IF NOT EXISTS requests_session ON %[1]s.requests (session, asked_at DESC, req DESC) WHERE session <> '';
+CREATE INDEX IF NOT EXISTS requests_actions ON %[1]s.requests USING gin (actions) WHERE actions <> '{}';
 CREATE TABLE IF NOT EXISTS %[1]s.users (
 	user_name text PRIMARY KEY,
 	requests bigint NOT NULL DEFAULT 0,
@@ -674,6 +731,8 @@ func unfit(e Entry) string {
 		return fmt.Sprintf("the request's name is longer than %d bytes", pgKey)
 	case len(e.Model) > pgKey:
 		return fmt.Sprintf("the model's name is longer than %d bytes", pgKey)
+	case len(e.Session) > pgKey: // сеанс — в индексе с 22.12 (версия 5)
+		return fmt.Sprintf("the session's name is longer than %d bytes", pgKey)
 	case !pgTime(e.Time): // у квитанции ответа время ответа — оно же
 		return "it has no time, or a time before year 1"
 	}
@@ -779,17 +838,17 @@ COMMIT;`, p.s, lit(st.ID), lit(st.Head), lit(st.Path), done, ts(p.cfg.Now()))
 func (p *PG) requestsSQL(q *strings.Builder, rows []pgRow) {
 	fmt.Fprintf(q, `WITH up AS (
 INSERT INTO %s.requests AS t (req, user_name, asked_at, gateway, api, path, model, session, class, question, question_len, prompt_cut,
-	tool_results, messages, unparsed, encoding, request, request_hash, request_problem, local, refused)
+	tool_results, messages, unparsed, encoding, request, request_hash, request_problem, local, refused, client, agent_id, ticket, actions)
 VALUES `, p.s)
 	for i, r := range rows {
 		if i > 0 {
 			q.WriteString(",\n")
 		}
 		e := r.e
-		fmt.Fprintf(q, "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %t, %d, %d, %t, %s, %s, %s, %s, %s, %s)",
+		fmt.Fprintf(q, "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %d, %t, %d, %d, %t, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
 			lit(e.Req), lit(e.User), ts(e.Time), lit(e.Gateway), lit(e.API), lit(e.Path), lit(e.Model), lit(e.Session), lit(e.Class),
 			lit(e.Text), e.TextLen, e.PromptCut, e.ToolResults, e.Messages, e.Unparsed, lit(e.Encoding), lit(r.line), lit(r.hash), lit(r.problem),
-			lit(e.Local), lit(e.refusedBy()))
+			lit(e.Local), lit(e.refusedBy()), lit(e.Client), lit(e.AgentID), lit(e.ticketID()), textArray(e.Actions))
 	}
 	fmt.Fprintf(q, `
 ON CONFLICT (req) DO UPDATE SET user_name = EXCLUDED.user_name, asked_at = EXCLUDED.asked_at, gateway = EXCLUDED.gateway,
@@ -797,7 +856,7 @@ ON CONFLICT (req) DO UPDATE SET user_name = EXCLUDED.user_name, asked_at = EXCLU
 	question = EXCLUDED.question, question_len = EXCLUDED.question_len, prompt_cut = EXCLUDED.prompt_cut,
 	tool_results = EXCLUDED.tool_results, messages = EXCLUDED.messages, unparsed = EXCLUDED.unparsed, encoding = EXCLUDED.encoding,
 	request = EXCLUDED.request, request_hash = EXCLUDED.request_hash, request_problem = EXCLUDED.request_problem, local = EXCLUDED.local,
-	refused = EXCLUDED.refused
+	refused = EXCLUDED.refused, client = EXCLUDED.client, agent_id = EXCLUDED.agent_id, ticket = EXCLUDED.ticket, actions = EXCLUDED.actions
 WHERE t.request_hash IS DISTINCT FROM EXCLUDED.request_hash
 RETURNING t.user_name, t.asked_at, t.model, (t.xmax = 0) AS inserted
 ), us AS (
@@ -819,21 +878,21 @@ UPDATE %[1]s.state SET requests = requests + (SELECT count(*) FROM up WHERE inse
 func (p *PG) responsesSQL(q *strings.Builder, rows []pgRow) {
 	fmt.Fprintf(q, `WITH up AS (
 INSERT INTO %s.requests AS t (req, user_name, asked_at, gateway, answered, answered_at, status, error, answer, answer_len, tool_uses,
-	stop, tokens_in, tokens_out, ms, complete, response, response_hash, response_problem)
+	stop, tokens_in, tokens_out, tokens_cache, ms, complete, response, response_hash, response_problem)
 VALUES `, p.s)
 	for i, r := range rows {
 		if i > 0 {
 			q.WriteString(",\n")
 		}
 		e := r.e
-		fmt.Fprintf(q, "(%s, %s, %s, %s, true, %s, %d, %s, %s, %d, %s, %s, %d, %d, %d, %t, %s, %s, %s)",
+		fmt.Fprintf(q, "(%s, %s, %s, %s, true, %s, %d, %s, %s, %d, %s, %s, %d, %d, %d, %d, %t, %s, %s, %s)",
 			lit(e.Req), lit(e.User), ts(e.Time), lit(e.Gateway), ts(e.AnswerTime), e.Status, lit(e.Error), lit(e.Answer), e.AnswerLen,
-			textArray(e.ToolUses), lit(e.Stop), e.TokensIn, e.TokensOut, e.Millis, e.Complete, lit(r.line), lit(r.hash), lit(r.problem))
+			textArray(e.ToolUses), lit(e.Stop), e.TokensIn, e.TokensOut, e.TokensCache, e.Millis, e.Complete, lit(r.line), lit(r.hash), lit(r.problem))
 	}
 	fmt.Fprintf(q, `
 ON CONFLICT (req) DO UPDATE SET answered = true, answered_at = EXCLUDED.answered_at, status = EXCLUDED.status, error = EXCLUDED.error,
 	answer = EXCLUDED.answer, answer_len = EXCLUDED.answer_len, tool_uses = EXCLUDED.tool_uses, stop = EXCLUDED.stop,
-	tokens_in = EXCLUDED.tokens_in, tokens_out = EXCLUDED.tokens_out, ms = EXCLUDED.ms, complete = EXCLUDED.complete,
+	tokens_in = EXCLUDED.tokens_in, tokens_out = EXCLUDED.tokens_out, tokens_cache = EXCLUDED.tokens_cache, ms = EXCLUDED.ms, complete = EXCLUDED.complete,
 	response = EXCLUDED.response, response_hash = EXCLUDED.response_hash, response_problem = EXCLUDED.response_problem
 WHERE t.response_hash IS DISTINCT FROM EXCLUDED.response_hash
 RETURNING t.user_name, t.answered_at, t.tokens_in, t.tokens_out, (t.error <> %[2]s AND (t.error <> '' OR t.status >= 400)) AS failed, (t.xmax = 0) AS inserted
@@ -931,7 +990,8 @@ func (p *PG) query(sql string) ([]pgwire.Result, error) {
 const rowCols = `req, user_name, (extract(epoch from asked_at)*1000000)::bigint, gateway, api, path, model, session, class,
 	question, question_len, prompt_cut, tool_results, messages, unparsed, encoding,
 	answered, (extract(epoch from answered_at)*1000000)::bigint, status, error, answer, answer_len, array_to_json(tool_uses)::text,
-	stop, tokens_in, tokens_out, ms, complete, request, response, request_problem, response_problem, local, refused`
+	stop, tokens_in, tokens_out, ms, complete, request, response, request_problem, response_problem, local, refused,
+	client, agent_id, ticket, array_to_json(actions)::text, tokens_cache`
 
 // ListRequests — запросы по отбору, новые первыми. Text — слова вопроса или
 // ответа с русской морфологией (websearch_to_tsquery: «договор» найдёт и
@@ -982,6 +1042,12 @@ func (p *PG) where(q Query, route bool) []string {
 	}
 	if q.User != "" {
 		where = append(where, "user_name = "+lit(q.User))
+	}
+	if q.Session != "" {
+		where = append(where, "session <> '' AND session = "+lit(q.Session)) // первое — ради индекса: он — по непустым
+	}
+	if q.Ticket != "" {
+		where = append(where, "ticket <> '' AND ticket = "+lit(q.Ticket))
 	}
 	if !q.From.IsZero() {
 		where = append(where, "asked_at >= "+ts(q.From))
@@ -1129,6 +1195,11 @@ func columns(row []*string) Entry {
 	if r := str(row[33]); r != "" {
 		e.Policy = &Policy{Refused: r}
 	}
+	e.Client, e.AgentID, e.TokensCache = str(row[34]), str(row[35]), num(row[38])
+	if id := str(row[36]); id != "" {
+		e.Ticket = &Ticket{ID: id}
+	}
+	_ = json.Unmarshal([]byte(str(row[37])), &e.Actions)
 	_ = json.Unmarshal([]byte(str(row[22])), &e.ToolUses)
 	switch { // как отбор where: по столбцу local и квитанции запроса
 	case e.Local != "":
@@ -1180,6 +1251,11 @@ func differs(cols, e Entry) string {
 		{"complete", cols.Complete == e.Complete},
 		{"local", cols.Local == pgText(e.Local)},
 		{"refused", cols.refusedBy() == pgText(e.refusedBy())},
+		{"client", cols.Client == pgText(e.Client)},
+		{"agent_id", cols.AgentID == pgText(e.AgentID)},
+		{"ticket", cols.ticketID() == pgText(e.ticketID())},
+		{"actions", sameStrings(cols.Actions, e.Actions)},
+		{"tokens_cache", cols.TokensCache == e.TokensCache},
 	} {
 		if !c.ok {
 			return c.name
@@ -1222,7 +1298,7 @@ FROM %[1]s.users u ORDER BY u.last_at DESC NULLS LAST, u.user_name`, p.s))
 // Summary — сводка из базы: сколько прочитано, сколько не цело, последние
 // сбои.
 func (p *PG) Summary() (Status, error) {
-	res, err := p.query(fmt.Sprintf(`SELECT receipts, requests, not_intact, (extract(epoch from last_at)*1000000)::bigint FROM %[1]s.state;
+	res, err := p.query(fmt.Sprintf(`SELECT receipts, requests, not_intact, (extract(epoch from last_at)*1000000)::bigint, EXISTS (SELECT 1 FROM %[1]s.requests WHERE ticket <> '') FROM %[1]s.state;
 SELECT file, seq, gateway, (extract(epoch from seen)*1000000)::bigint, what
 FROM (SELECT * FROM %[1]s.problems ORDER BY id DESC LIMIT %[2]d) x ORDER BY id`, p.s, maxProblems))
 	if err != nil {
@@ -1232,7 +1308,7 @@ FROM (SELECT * FROM %[1]s.problems ORDER BY id DESC LIMIT %[2]d) x ORDER BY id`,
 		return Status{}, dbError{errors.New("no state row: esview has not written to this database yet")}
 	}
 	r := res[0].Rows[0]
-	s := Status{Receipts: int(num(r[0])), Requests: int(num(r[1])), NotIntact: int(num(r[2])), Last: micros(r[3]), Store: "postgres"}
+	s := Status{Receipts: int(num(r[0])), Requests: int(num(r[1])), NotIntact: int(num(r[2])), Last: micros(r[3]), Tickets: flag(r[4]), Store: "postgres"}
 	for _, r := range res[1].Rows {
 		s.Problems = append(s.Problems, Problem{File: str(r[0]), Seq: uint64(num(r[1])), Gateway: str(r[2]), Seen: micros(r[3]), What: str(r[4])})
 	}

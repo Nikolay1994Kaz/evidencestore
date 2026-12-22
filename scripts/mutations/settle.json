@@ -11,18 +11,6 @@
  "note": "Исходы действий, оборвавшихся без квитанции исхода (DECISIONS п. 78; P-604, P-621): обход намерений агента в ядре (mcpcore.Settle), отметка settled и её снятие паникой и незаписанной квитанцией, откат — тоже действие, вызовы-не-действия не спрашиваются, исход только committed/failed того же действия; rows_unknown в счёте окна худшим случаем; у PostgreSQL (Fate) — номер транзакции только при той же базе (запуск, линия времени, запуск в намерении), идущая транзакция не исход, чужая база не спрашивается, вопрос — со своими настройками сервера; договор ядра — случай действия без квитанции исхода; при запуске esmcp — в фоне, у каждого агента запуска; исход, который система не скажет и потом (ErrCannotTell: база перезапускалась, другая линия времени, транзакции не знает, в намерении нет запуска базы или номер не число), — исход unknown с причиной cannot-tell и rows_unknown (P-631), WARN, не ошибка, и о нём больше не спрашивают; номер, которого база ещё не давала, — ответ базы «in the future» (22023), а не граница снимка: идущая транзакция — «спросить снова», не «не скажет»; копия намерения после исхода — не оборванное действие; система не ответила — об остальных в этот раз не спрашивают; паника в Fate и в фоновом выяснении — не падение, и действие остаётся без исхода до следующего запуска. С 08.12 (DECISIONS п. 91) список оборванных — состояние шлюза в голове, а не файл квитанций: копия намерения после исхода не идёт в него и при сборке заново. P-644 (08.12): actions выясняет оборванные среди последних действий под свободным замком (занятый — не дольше readLockWait, список как есть; система молчит — список как есть) и показывает выясненное; запуск в сетевом режиме выясняет и всех, чьи действия оборваны в файле квитанций (CutOff: действие с исходом, копия намерения после исхода, вызов-не-действие и другой шлюз имени не дают; паника при чтении файла — не падение).",
  "mutations": [
   {
-   "name": "S1 паника не снимает отметку settled — оборванное посреди действие не выясняется",
-   "file": "internal/mcpcore/rpc.go",
-   "old": "\tc.settled.Store(false)\n\treturn reply(req.ID, nil, &rpcError{Code: -32603",
-   "new": "\treturn reply(req.ID, nil, &rpcError{Code: -32603"
-  },
-  {
-   "name": "S2 незаписанная квитанция исхода не снимает отметку settled",
-   "file": "internal/mcpcore/act.go",
-   "old": "\t\tc.settled.Store(false)\n\t\tc.log.Error(\"receipt not written\"",
-   "new": "\t\tc.log.Error(\"receipt not written\""
-  },
-  {
    "name": "S3 откат (шаг undo) не выясняется",
    "file": "internal/mcpcore/state.go",
    "old": "\tcase alert.StepIntent, alert.StepUndo:\n\t\tif !action {",
@@ -41,10 +29,10 @@
    "new": "if false {"
   },
   {
-   "name": "S6 система не ответила — а отметка settled ставится, ошибка теряется",
+   "name": "S6 система не ответила — а ошибка теряется",
    "file": "internal/mcpcore/settle.go",
-   "old": "\tif len(errs) > 0 {\n\t\treturn done, errors.Join(errs...)\n\t}",
-   "new": "\tif len(errs) > 0 && false {\n\t\treturn done, errors.Join(errs...)\n\t}"
+   "old": "\treturn done, errors.Join(errs...)\n",
+   "new": "\treturn done, nil\n"
   },
   {
    "name": "S7 rows_unknown в счёте окна — как ноль",
@@ -199,8 +187,8 @@
   {
    "name": "S34 cutIn берёт и квитанции исхода — список без оборванных ждёт замок",
    "file": "internal/mcpcore/settle.go",
-   "old": "return slices.ContainsFunc(s.Open, func(o Cut) bool { return o.Agent == agent })",
-   "new": "return true || slices.ContainsFunc(s.Open, func(o Cut) bool { return o.Agent == agent })"
+   "old": "return slices.ContainsFunc(s.Open, func(o Cut) bool { return o.Agent == agent && !c.isSkipped(o.ActionID) })",
+   "new": "return true || slices.ContainsFunc(s.Open, func(o Cut) bool { return o.Agent == agent && !c.isSkipped(o.ActionID) })"
   },
   {
    "name": "S35 CutOff не снимает имя исходом",

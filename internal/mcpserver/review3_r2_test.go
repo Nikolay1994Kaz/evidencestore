@@ -24,11 +24,11 @@ func TestR2Rev8NewSessionAfterRotationResetsTheLimits(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
 	a := serverOn(t, &fakeDB{}, path, func(c *Config) { c.ActionsPerMinute = 2 })
 	for i := 0; i < 2; i++ {
-		if _, err := a.execute([]string{r2rev8SQL}, ""); err != nil {
+		if _, err := a.execute([]string{r2rev8SQL}, "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := a.execute([]string{r2rev8SQL}, ""); err == nil {
+	if _, err := a.execute([]string{r2rev8SQL}, "", ""); err == nil {
 		t.Fatal("the third action in a minute passed before the rotation")
 	}
 	if err := os.Rename(path, path+".1"); err != nil { // logrotate create
@@ -37,7 +37,7 @@ func TestR2Rev8NewSessionAfterRotationResetsTheLimits(t *testing.T) {
 	b := serverOn(t, &fakeDB{}, path, func(c *Config) { c.ActionsPerMinute = 2 }) // новый сеанс агента
 	passed := 0
 	for i := 0; i < 5; i++ {
-		if _, err := b.execute([]string{r2rev8SQL}, ""); err == nil {
+		if _, err := b.execute([]string{r2rev8SQL}, "", ""); err == nil {
 			passed++
 		}
 	}
@@ -57,7 +57,7 @@ func TestR2Rev8CopytruncateRegrownSkipsTheNewHead(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
 	limit := func(c *Config) { c.ActionsPerMinute = 3 }
 	a := serverOn(t, &fakeDB{}, path, limit)
-	if _, err := a.execute([]string{r2rev8SQL}, ""); err != nil {
+	if _, err := a.execute([]string{r2rev8SQL}, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	// logrotate copytruncate: копия рядом, сам файл — в ноль.
@@ -74,7 +74,7 @@ func TestR2Rev8CopytruncateRegrownSkipsTheNewHead(t *testing.T) {
 	b := serverOn(t, &fakeDB{}, path, limit)
 	b.newID = func() func() string { n := 100; return func() string { n++; return "b-" + itoa(n) } }()
 	for i := 0; i < 2; i++ {
-		if _, err := b.execute([]string{r2rev8SQL}, ""); err != nil {
+		if _, err := b.execute([]string{r2rev8SQL}, "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -83,7 +83,7 @@ func TestR2Rev8CopytruncateRegrownSkipsTheNewHead(t *testing.T) {
 	if err != nil || actions != 3 {
 		t.Errorf("after copytruncate and regrowth session a counts %d of 3 actions of the agent in the minute (%v): the head of the new file is skipped", actions, err)
 	}
-	if _, err := a.execute([]string{r2rev8SQL}, ""); err == nil {
+	if _, err := a.execute([]string{r2rev8SQL}, "", ""); err == nil {
 		t.Errorf("the 4th action in a minute passed with a limit of 3")
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpserver"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/policy"
@@ -140,6 +142,8 @@ func TestConfigNetwork(t *testing.T) {
 		"any origin":                         `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}], "allowed_origins": ["*"]`,
 		"a negative idle_close":              `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}], "idle_close": "-1s"`,
 		"no port":                            `"listen": "127.0.0.1", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}]`,
+		"an agent that owns itself":          `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "` + hashA + `", "owner": "a"}]`,
+		"an owner with a newline":            `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "` + hashA + `", "owner": "b\nc"}]`,
 		"the hash of an empty token":         `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]`,
 	} {
 		if _, err := loadConfig(write(t, `{`+common+`, `+body+`}`)); err == nil {
@@ -444,6 +448,126 @@ func TestGrantFor(t *testing.T) {
 	}
 }
 
+// ⭐ П. 127: раздел approvals — чьим решениям сервер верит. Чей агент, он
+// обязан знать: без имени человека не отличить чужое одобрение от своего.
+func TestConfigApprovals(t *testing.T) {
+	const key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+	const ok = `"approvals": {"receipts": "approve.jsonl", "gateway_key": "` + key + `", "url": "https://approve.example.com/"}`
+	path := write(t, `{`+common+`, "agent": "claude-ivanov", "owner": "ivanov", `+ok+`}`)
+	c, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, own, _ := ed25519.GenerateKey(nil)
+	a, err := c.decisions(own)
+	if err != nil || a.URL != "https://approve.example.com/" || a.Source.Gateway != "esapprove" || a.Source.Path != filepath.Join(filepath.Dir(path), "approve.jsonl") || a.Source.Keys.Len() != 1 {
+		t.Fatalf("%+v, %v", a, err)
+	}
+	// Файл решений — каталог: сказать при запуске, а не агенту.
+	if err := os.Mkdir(a.Source.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.decisions(own); err == nil || !strings.Contains(err.Error(), "the decisions could not be read") {
+		t.Errorf("unreadable decisions: %v", err)
+	}
+	// Ключ esapprove — ключ самого сервера: он одобрял бы сам себе.
+	c.Approvals.keys = gateway.OneKey(own.Public().(ed25519.PublicKey))
+	if _, err := c.decisions(own); err == nil || !strings.Contains(err.Error(), "this server's own") {
+		t.Errorf("its own key: %v", err)
+	}
+	plain, err := loadConfig(write(t, `{`+common+`, "agent": "a"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err := plain.decisions(own); a != nil || err != nil {
+		t.Errorf("no approvals: %+v, %v", a, err)
+	}
+
+	stdio := `{` + common + `, "agent": "claude-ivanov", "owner": "ivanov", "approvals": `
+	net := func(agent, more string) string {
+		return `{` + common + `, "listen": "127.0.0.1:0", "agents": [{"name": "nightly", "token_sha256": "` + hashA + `"` + agent + `}], ` + ok + more + `}`
+	}
+	for _, c := range []struct{ config, want string }{
+		{`{` + common + `, "agent": "claude-ivanov", ` + ok + `}`, "owner: with approvals, name the person this agent acts for"},
+		{`{` + common + `, "agent": "ivanov", "owner": "ivanov", ` + ok + `}`, `owner "ivanov": the name of the person who answers for the agent`},
+		{`{` + common + `, "agent": "a", "owner": "ivanov\n", ` + ok + `}`, "the name of the person who answers for the agent"},
+		{net("", ""), "agents[0] (nightly): owner: with approvals, name the person who answers for the agent"},
+		{net(`, "owner": "petrova"`, `, "owner": "ivanov"`), "owner is for stdio"},
+		{stdio + `{}}`, "approvals.receipts: name the receipts file of esapprove"},
+		{stdio + `{}}`, "approvals.gateway_key: the public key of esapprove"},
+		{stdio + `{"receipts": "a", "gateway_key": "` + key + `", "gateway_keys": ["` + key + `"]}}`, "one or the other"},
+		{stdio + `{"receipts": "a", "gateway_key": "abc"}}`, "64 hex"},
+		{stdio + `{"receipts": "a", "gateway_key": "` + key + `", "gateway": "a b"}}`, `approvals.gateway "a b"`},
+		{stdio + `{"receipts": "a", "gateway_key": "` + key + `", "url": "approve.example.com"}}`, `approvals.url "approve.example.com"`},
+		{stdio + `{"receipts": "a", "gateway_key": "` + key + `", "url": "https://a.example.com/ now"}}`, "approvals.url"},
+		{stdio + `{"receipts": "a", "gateway_key": "` + key + `", "url": "https://a.example.com/#x"}}`, "without #"},
+		{stdio + `{"receipts": "a", "gateway_key": "` + key + `", "wait": "1h"}}`, `unknown field "wait"`},
+	} {
+		if _, err := loadConfig(write(t, c.config)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s\n  %v\n  want %q", c.config, err, c.want)
+		}
+	}
+	if _, err := loadConfig(write(t, net(`, "owner": "petrova"`, ""))); err != nil {
+		t.Errorf("an agent with an owner: %v", err)
+	}
+}
+
+// Правило с approve_over у сервера без раздела approvals — ошибка файла: такое
+// действие ждало бы решения, которого взять негде. И при замене файла тоже.
+func TestRulesWithApprovalsNeedTheirSection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.json")
+	if err := os.WriteFile(path, []byte(strings.Replace(rulesForTest, `"row_limit": 5, `, `"row_limit": 5, "approve_over": 2, `, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadRules(path, "pg-shop", false, nil); err == nil || !strings.Contains(err.Error(), "rule 2: approve_over needs the section approvals in the config of pg-shop") {
+		t.Errorf("without the section: %v", err)
+	}
+	rules, err := loadRules(path, "pg-shop", true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := grantFor(rules, nil, []mcpcore.HTTPAgent{{Name: "ci-bot", Owner: "ivanov"}}, "ci-bot")(); !g.Limits.Approve || g.Limits.ApproveOver != 2 || g.Owner != "ivanov" {
+		t.Errorf("the limits of the rule: %+v", g)
+	}
+}
+
+// ⭐ П. 124: вместе с правами ядро узнаёт, кто отвечает за агента без
+// человека, — из списка сотрудников или из agents настроек; у человека — никто
+// другой.
+func TestGrantNamesTheOwner(t *testing.T) {
+	dir := t.TempDir()
+	rulesPath, usersPath := filepath.Join(dir, "rules.json"), filepath.Join(dir, "users.json")
+	if err := os.WriteFile(rulesPath, []byte(rulesForTest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	if err := os.WriteFile(usersPath, []byte(`{"users": [
+		{"name": "petrova", "token_sha256": "`+sum("t-p")+`", "access": ["pg-shop"], "department": "Разработка"},
+		{"name": "nightly", "token_sha256": "`+sum("t-n")+`", "access": ["pg-shop"], "owner": "petrova"}
+	]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := policy.Load(rulesPath, policy.Options{Service: "pg-shop", Kind: policy.DB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	people, err := users.Load(usersPath, users.Options{Service: "pg-shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := []mcpcore.HTTPAgent{{Name: "ci-bot", Owner: "petrova"}, {Name: "old-bot"}}
+	for name, want := range map[string]string{"petrova": "", "nightly": "petrova", "ci-bot": "petrova", "old-bot": ""} {
+		if g := grantFor(rules, people, agents, name)(); g.Owner != want {
+			t.Errorf("%s: owner %q, want %q", name, g.Owner, want)
+		}
+	}
+	// Отдел ответственного правам его агента не достаётся: petrova меняет по
+	// правилу отдела, её ночной скрипт — по правилу «всем», только читает.
+	if p, n := grantFor(rules, people, agents, "petrova")(), grantFor(rules, people, agents, "nightly")(); !p.Write || n.Write {
+		t.Errorf("petrova writes: %v, her agent writes: %v; the rights of a department are not its agents'", p.Write, n.Write)
+	}
+}
+
 // esmcp -check: правила этого сервера строками и код 0; файл с ошибкой — 1
 // и что не так.
 func TestCheckRules(t *testing.T) {
@@ -484,6 +608,13 @@ func TestCheckRules(t *testing.T) {
 	out.Reset()
 	errb.Reset()
 	if code := checkRules(c, bad, &out, &errb); code != 1 || !strings.Contains(errb.String(), "needs row_limit") || out.Len() != 0 {
+		t.Fatalf("code %d, out %q, err %q", code, out.String(), errb.String())
+	}
+	// Откуда решения людей — рядом с правилами (п. 127).
+	c.Approvals = &Approvals{Receipts: "/var/lib/esapprove/receipts.jsonl", Gateway: "esapprove"}
+	out.Reset()
+	errb.Reset()
+	if code := checkRules(c, "", &out, &errb); code != 0 || !strings.Contains(out.String(), "approvals: the decisions of esapprove are read from /var/lib/esapprove/receipts.jsonl") {
 		t.Fatalf("code %d, out %q, err %q", code, out.String(), errb.String())
 	}
 }

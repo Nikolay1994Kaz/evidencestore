@@ -17,8 +17,12 @@ const state = {
   timer: null, busy: false, gen: 0, // gen — номер отбора: ответ на прежний не применяется
   receipts: -1, counts: null, users: [], usersAt: 0, trail: [],
   tasks: 0, open: new Set(), steps: new Map(), // задачи списка: сколько их, какие раскрыты, сколько шагов было у каждой
-  tab: "requests", // вкладка: requests — запросы к моделям, actions — действия в базах
+  tab: "requests", // вкладка: requests — запросы к моделям, tickets — задачи, actions — действия в базах
   acts: { rows: [], known: null, sig: "", more: false, source: "", outcome: "" },
+  session: null, // отбор одного сеанса: { user, session }
+  ticket: "", // открытая страница задачи; back — отбор, с которым её открыли
+  back: null,
+  tix: { any: false, sig: "", at: 0 }, // есть ли в квитанциях задачи; что нарисовано и когда спрошено
 };
 const $ = (id) => document.getElementById(id);
 
@@ -294,13 +298,21 @@ function dayStart(value, days) {
   return isNaN(t) ? value : t.toISOString();
 }
 
-function params(base, before) {
+// common — отбор, общий для всех вкладок: отдел, сотрудник, даты и слова.
+function common(words) {
   const p = new URLSearchParams();
   if (state.dept) p.set("department", state.dept);
   if (state.user) p.set("user", state.user);
-  if ($("q").value.trim()) p.set("q", $("q").value.trim());
+  if (words && $("q").value.trim()) p.set("q", $("q").value.trim());
   if ($("from").value) p.set("from", dayStart($("from").value, 0));
   if ($("to").value) p.set("to", dayStart($("to").value, 1));
+  return p;
+}
+
+function params(base, before) {
+  const p = common(true);
+  if (state.ticket) p.set("ticket", state.ticket);
+  if (state.session) { p.set("session", state.session.session); p.set("user", state.session.user); }
   if (!base && state.route) p.set("route", state.route);
   if (!base && state.why) p.set("why", state.why);
   if (before) p.set("before", before);
@@ -331,9 +343,9 @@ function row(e) {
   }
   const tr = el("tr", { class: route, "data-req": e.req },
     el("td", { text: when(e.time) }),
-    el("td", {}, e.user, viaMark(e), seenMark(e)),
+    el("td", {}, e.user, ownerMark(e), programMark(e), viaMark(e), seenMark(e)),
     el("td", {}, where),
-    el("td", {}, withHidden(el("div", { class: "clip" }), questionOf(e))),
+    el("td", {}, ticketMark(e), withHidden(el("div", { class: "clip" }), questionOf(e))),
     el("td", {}, withHidden(el("div", { class: "clip" }), e.answer || ""), callsLine(e)),
     el("td", {}, outcome(e), e.intact ? null : el("div", { class: "badmark", text: "⚠ не цела" })));
   tr.onclick = () => { state.trail = []; showDetail(e.req); };
@@ -341,6 +353,47 @@ function row(e) {
   state.trs.set(e.req, tr);
   return tr;
 }
+
+// PROGRAMS — программы, как их знают люди: имя из User-Agent или из журнала
+// клиента → название. Чего здесь нет — как назвалось.
+// У Codex имя своё у каждой оболочки (codex_cli_rs, codex-tui, codex_vscode…).
+const PROGRAMS = { "claude-cli": "Claude Code", "claude-code": "Claude Code" };
+const programName = (name) => own(PROGRAMS, name) || (/^codex([ _-]|$)/i.test(name || "") ? "Codex" : name) || "";
+const programOf = (e) => programName(e.client);
+const programRaw = (e) => [e.client, e.client_version].filter(Boolean).join(" ");
+
+// programMark — чем сделан запрос: «Claude Code · субагент» под сотрудником
+// (п. 124). Это слова клиента (User-Agent, X-Claude-Code-Agent-Id), а не
+// доказательство: так и сказано в подсказке. У запроса из чата программа —
+// сам чат, и о нём говорит viaMark.
+function programMark(e) {
+  const what = [e.via ? "" : programOf(e), e.agent_id ? "субагент" : ""].filter(Boolean).join(" · ");
+  return what ? el("div", { class: "via program", title: "со слов клиента, не доказательство: " + [programRaw(e), e.agent_id ? "субагент " + e.agent_id : ""].filter(Boolean).join(", "), text: what }) : null;
+}
+
+// ownerMark — отправитель — агент без человека (ночной скрипт): кто за него
+// отвечает по списку сотрудников.
+function ownerMark(e) {
+  return e.owner ? el("div", { class: "via", title: "за этим агентом никто не сидит: за него отвечает " + e.owner, text: "агент, отвечает " + e.owner }) : null;
+}
+
+// ticketMark — номер задачи над вопросом (п. 125). Это слова человека, а не
+// учёта задач: так на метке и сказано. Шаг, чей номер назван раньше в сеансе,
+// его не повторяет (app.css): он — у вопроса. На странице самой задачи номер
+// у каждой строки один, и его нет.
+function ticketMark(e) {
+  if (!e.ticket || e.ticket.id === state.ticket) return null;
+  const named = e.ticket.by === "text";
+  return el("div", { class: "ticket" + (named ? "" : " held"), title: ticketNote(e) },
+    taskChip(e.ticket.id), el("small", { text: named ? "по тексту запроса" : "раньше в сеансе" }));
+}
+// taskChip — номер задачи; нажатый открывает её страницу.
+function taskChip(id, title) {
+  const b = el("button", { type: "button", class: "chip task", title: (title ? title + " · " : "") + "открыть страницу задачи", text: id });
+  b.onclick = (ev) => { ev.stopPropagation(); openTask(id); };
+  return b;
+}
+const ticketNote = (e) => (e.ticket.by === "text" ? "номер — из текста этого запроса" : "номер назван раньше в этом сеансе, в тексте запроса") + ": сотрудник мог ошибиться";
 
 // viaMark — подпись «через чат» под сотрудником: его назвала доверенная
 // служба (Open WebUI, п. 104), а не личный токен; служба — в подсказке.
@@ -365,7 +418,7 @@ const sizeOf = (n) => (n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " МБ" : n >
 
 // sig — что из строки видно в списке: изменилось (ответ пришёл позже
 // запроса, строку поправили в базе) — строка рисуется заново.
-const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files]);
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files, e.client, e.agent_id, e.owner, e.ticket, e.actions]);
 
 function renderAll() {
   const tb = $("rows");
@@ -412,7 +465,8 @@ function merge(first) {
   after();
 }
 
-// Задача — вопрос человека и шаги агента за ним. Агент на один вопрос шлёт
+// Задача здесь — вопрос человека и шаги агента за ним (не задача учёта: у той
+// номер, ticket). Агент на один вопрос шлёт
 // модели десятки запросов: каждый вызов инструмента — новый запрос, где
 // «вопрос» — результат прошлого вызова; у подчинённых агентов, сжатия истории
 // и служебных запросов клиента (заголовок разговора) текст пишет не человек.
@@ -435,7 +489,9 @@ function merge(first) {
 // текст не прячется под шагами.
 const CLIENT_NOTES = new Set(["Tool loaded."]);
 const personWrote = (e) => !!e.text && e.text.split("\n").some((l) => l.trim() !== "" && !CLIENT_NOTES.has(l.trim()));
-const isMain = (e) => !e.class || e.class === "main";
+// Субагента (agent_id) Claude Code называет и без подсказок о классе запроса
+// (CLAUDE_CODE_GATEWAY_HINT_HEADERS): его текст пишет не человек.
+const isMain = (e) => !e.agent_id && (!e.class || e.class === "main");
 const isStep = (e) => !isMain(e) || (!personWrote(e) && !e.unparsed && e.tool_results > 0);
 const GAP = 15 * 60 * 1000;
 // chatOf — запрос разговора в чате (п. 108): его прислала доверенная служба
@@ -541,6 +597,15 @@ function stepsLine(t, open) {
     fold();
   };
   const box = el("div", { class: "steps" }, btn);
+  // Сколько субагентов работало над задачей: их шаги — здесь же.
+  const subs = new Set(t.steps.map((e) => e.agent_id).filter(Boolean));
+  if (subs.size) box.append(el("span", { class: "steps-tools", text: "субагентов: " + subs.size }));
+  // Задачи, названные посреди разговора, у его первого вопроса не видны.
+  const others = new Set(t.steps.map((e) => (e.ticket ? e.ticket.id : "")).filter((id) => id && !(t.head.ticket && t.head.ticket.id === id)));
+  for (const id of others) if (id !== state.ticket) box.append(taskChip(id, "названа дальше в этом разговоре: по тексту запроса, сотрудник мог ошибиться"));
+  // Что шаги сделали в базах: номера действий шлюз записал из ответов esmcp.
+  const did = new Set([t.head, ...t.steps].flatMap((e) => e.actions || []));
+  if (did.size) box.append(el("span", { class: "steps-tools", title: "результаты этих действий принесли модели шаги задачи; какие они — в карточке шага", text: "действий в базах: " + did.size }));
   if (names.size) box.append(el("span", { class: "steps-tools", text: [...names].map(([k, v]) => (v > 1 ? k + " ×" + v : k)).join(", ") }));
   // Метка слева — у первого запроса задачи. Шаг, который ушёл не туда же —
   // агент прочитал личное, и дальше отвечала локальная модель, — под ней не
@@ -625,6 +690,11 @@ function after() {
   const who = $("who");
   who.textContent = "";
   if (state.user) who.append("Сотрудник: " + state.user + ".");
+  if (state.session) {
+    const clear = el("button", { type: "button", class: "clear", text: state.ticket ? "все сеансы задачи" : "показать все" });
+    clear.onclick = () => { state.session = null; refresh(true); };
+    who.append("Только один сеанс, сотрудник " + state.session.user + ".", clear);
+  }
   if (state.route) {
     const what = state.route === "cloud" ? "ушедшие в облако" : state.route === "refused" ? "не пропущенные правилами шлюза"
       : state.why ? "ушедшие к локальной модели, причина — " + kindLong(state.why) : "ушедшие к локальной модели";
@@ -634,7 +704,7 @@ function after() {
   }
   const t = total();
   const n = state.rows.length;
-  who.append(state.tasks < n ? "Показано: задач " + num(state.tasks) + ", запросов в них " + num(n) : "Показано: " + num(n) + (t !== null && t > n ? " из " + num(t) : ""));
+  who.append(state.tasks < n ? "Показано: вопросов " + num(state.tasks) + ", запросов в них " + num(n) : "Показано: " + num(n) + (t !== null && t > n ? " из " + num(t) : ""));
 }
 
 function renderRoutes(r) {
@@ -685,6 +755,7 @@ function renderUsers(users) {
     if (state.dept && u.department !== state.dept) continue;
     const li = el("li", { class: state.user === u.user ? "on" : "" },
       el("div", { class: "name", text: u.user }),
+      u.owner ? el("div", { class: "meta", text: "агент, отвечает " + u.owner }) : null,
       el("div", { class: "meta", text: (u.department ? u.department + " · " : "") + num(u.requests) + " запр. · " + ago(u.last) + (u.errors ? " · ошибок " + u.errors : "") }));
     li.onclick = () => pick(u.user);
     ul.append(li);
@@ -715,6 +786,7 @@ function live(ok, err) {
 // по всей таблице, открытой вкладке незачем гонять его раз в 3 с.
 async function refresh(full) {
   if (state.tab === "actions") return refreshActions(full);
+  if (state.tab === "tickets" && !state.ticket) return refreshTickets(full);
   if (full) { state.gen++; pressed(); } // нажатое — сразу, список — когда придёт
   else if (state.busy) return;
   const gen = state.gen;
@@ -723,12 +795,18 @@ async function refresh(full) {
     const st = await api("/api/status");
     if (gen !== state.gen) return;
     const moved = full || st.receipts !== state.receipts;
-    const [rows, routes, users] = await Promise.all([
+    // Страница задачи — и раз в полминуты: исход действия в базе приходит из
+    // квитанций другого сервера, и счёт квитанций шлюза от него не сдвинется.
+    const task = state.ticket && (moved || Date.now() - state.tix.at > 30000);
+    const [rows, routes, users, page] = await Promise.all([
       api("/api/requests?" + params(false)),
-      moved ? api("/api/routes?" + params(true)) : null,
-      moved ? api("/api/users") : null]);
+      moved && !state.ticket ? api("/api/routes?" + params(true)) : null,
+      moved ? api("/api/users") : null,
+      task ? api("/api/tickets/" + encodeURIComponent(state.ticket) + "?" + common(false)).catch((e) => { if (e.message === "unauthorized") throw e; return { gone: true }; }) : null]);
     if (gen !== state.gen) return;
     state.receipts = st.receipts;
+    showTabs(st);
+    if (page) { renderTask(page); state.tix.at = Date.now(); }
     // Сотрудники — заново, когда пришли, и раз в полминуты: «N мин назад»
     // идёт, а чаще перерисовка только мешала бы нажать.
     if (users || Date.now() - state.usersAt > 30000) {
@@ -796,7 +874,15 @@ async function showDetail(req) {
     back.onclick = () => showDetail(state.trail.pop());
     body.append(back);
   }
-  body.append(el("h2", { text: d.user + " · " + when(d.time) }));
+  body.append(el("h2", { text: [d.user, d.via ? "" : programOf(d), d.agent_id ? "субагент" : "", when(d.time)].filter(Boolean).join(" · ") }));
+  const links = el("div", { class: "links" });
+  if (d.ticket) links.append(taskChip(d.ticket.id), el("small", { text: ticketNote(d) }));
+  if (d.session) {
+    const all = el("button", { type: "button", class: "linklike", text: "показать весь сеанс" });
+    all.onclick = () => showSession(d.user, d.session);
+    links.append(all);
+  }
+  if (links.children.length) body.append(links);
   if (!d.intact) body.append(el("p", { class: "problem", text: "⚠ Квитанция не цела: " + problemRu(d.problem) }));
   body.append(pathOf(d));
   const why = whyOf(d);
@@ -816,11 +902,21 @@ async function showDetail(req) {
       body.append(call);
     }
   }
+  if (d.actions && d.actions.length) {
+    body.append(el("h3", { text: "Действия в базах: их результаты принёс модели этот запрос" }));
+    for (const a of d.acts || []) body.append(actLine(a));
+    const known = new Set((d.acts || []).map((a) => a.id)), rest = d.actions.filter((id) => !known.has(id));
+    if (rest.length) body.append(el("p", { class: "hint", text: "Квитанций " + (rest.length > 1 ? "этих действий" : "этого действия") + " среди видимых нет: " + rest.join(", ") }));
+  }
   const dl = el("dl");
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
   kv("Куда ушёл", routeOf(d) === "refused" ? "никуда: не пропущен правилами шлюза"
     : (routeOf(d) === "local" ? "локальная модель " : routeOf(d) === "cloud" ? "облако " : "") + (d.upstream || ""));
   kv("Маршрут шлюза", d.gate_route);
+  kv("Программа (со слов клиента)", d.client ? programOf(d) + (programRaw(d) !== programOf(d) ? " (" + programRaw(d) + ")" : "") : "");
+  kv("Субагент (со слов клиента)", d.agent_id);
+  kv("За агента отвечает", d.owner);
+  kv("Задача (по тексту запроса)", d.ticket ? d.ticket.id + (d.ticket.req ? ", назвал её запрос " + d.ticket.req : "") : "");
   kv("Через", d.via ? "чат: сотрудника назвала служба " + d.via
     : byBrowser(d) ? "браузер: сайт " + siteOf(d) + (extOf(d) ? ", расширение " + extOf(d) : "")
     : d.seen ? "мимо шлюза: шлюз знает о запросе по телеметрии клиента (" + d.seen + ")" : "");
@@ -830,6 +926,7 @@ async function showDetail(req) {
   kv("Модель", d.model); kv("Путь", (d.api || "") + " " + (d.path || "")); kv("Сеанс", d.session); kv("Класс", d.class);
   kv("Инструменты (просила модель)", (d.tool_uses || []).join(", ")); kv("Результатов инструментов", d.tool_results);
   kv("Сообщений в разговоре", d.messages); kv("Токенов вход / выход", d.tokens_in || d.tokens_out ? num(d.tokens_in) + " / " + num(d.tokens_out) : "");
+  kv("Токенов через кэш модели", d.tokens_cache ? num(d.tokens_cache) + (d.api === "anthropic" ? " (сверх входа)" : " (в счёте входа)") : "");
   kv("Время ответа, мс", d.ms); kv("Статус", d.status); kv("Ошибка", errorOf(d).text && errorOf(d).text + " (" + errorOf(d).raw + ")"); kv("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");
   kv("Размер ответа, байт", d.answer_bytes ? num(d.answer_bytes) : ""); kv("Ответ не разобран шлюзом", d.answer_unparsed ? "да" : "");
   kv("Пометка в ответе", d.answer_note ? "да: шлюз дописал сотруднику, что ответила своя модель; выше — ответ модели без пометки" : "");
@@ -967,8 +1064,243 @@ function whyOf(d) {
   return box;
 }
 
-// ДЕЙСТВИЯ В БАЗАХ (вкладка): что агенты сделали в PostgreSQL и 1С через
-// серверы esmcp, по их квитанциям (/api/actions). Строка — действие: кто,
+// ЗАДАЧИ (вкладка, п. 126): список задач, названных в запросах, и страница
+// одной — кто над ней работал, какие модели и сколько токенов, сеансы, отказы,
+// что агенты сделали в базах, — а под ней лента её запросов. Номер — со слов
+// человека, и об этом страница говорит.
+
+// tok — токены коротко: 850, 12 тыс., 3,4 млн.
+function tok(n) {
+  n = n || 0;
+  if (n < 10000) return num(n);
+  if (n < 1e6) return num(Math.round(n / 1000)) + " тыс.";
+  return (n / 1e6).toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + " млн";
+}
+// tokens — «вход / выход». Вход — весь, вместе с тем, что модель взяла из
+// кэша: у Claude Code это почти весь вход, а API считает его отдельно.
+const tokensIn = (s) => (s.tokens_in || 0) + (s.tokens_cache || 0);
+const tokens = (s) => tok(tokensIn(s)) + " / " + tok(s.tokens_out);
+const tokensNote = (s) => "вход " + num(tokensIn(s)) + (s.tokens_cache ? ", из них через кэш модели " + num(s.tokens_cache) : "") + "; выход " + num(s.tokens_out);
+
+// troubles — отказы и сбои счёта s одной строкой; нет их — пусто.
+function troubles(s) {
+  const box = el("span", {});
+  if (s.refused) box.append(el("span", { class: "badmark", text: "отказов: " + num(s.refused) }));
+  if (s.refused && s.errors) box.append(" · ");
+  if (s.errors) box.append(el("span", { class: "warnmark", text: "сбоев: " + num(s.errors) }));
+  return box;
+}
+
+// Страница задачи — по адресу «#task=PAY-142»: ссылку на неё можно положить в
+// саму задачу, а «назад» браузера её закрывает.
+function taskOfHash() {
+  const m = /^#task=(.+)$/.exec(location.hash);
+  try { return m ? decodeURIComponent(m[1]) : ""; } catch (e) { return ""; }
+}
+function openTask(id) {
+  if (taskOfHash() === id) showTask(id); else location.hash = "task=" + encodeURIComponent(id);
+}
+
+// showTask — страница задачи id; "" — назад, к тому, откуда её открыли.
+// Страница — вся задача: прежний отбор на это время снят и возвращается.
+function showTask(id) {
+  $("detail").hidden = true;
+  if (id) {
+    if (!state.ticket) {
+      state.back = { tab: state.tab, user: state.user, route: state.route, why: state.why, dept: state.dept, session: state.session, q: $("q").value, from: $("from").value, to: $("to").value };
+    }
+    Object.assign(state, { tab: "tickets", ticket: id, user: "", route: "", why: "", dept: "", session: null });
+    $("q").value = ""; $("from").value = ""; $("to").value = "";
+  } else {
+    if (!state.ticket) return;
+    const b = state.back || { tab: "tickets", user: "", route: "", why: "", dept: "", session: null, q: "", from: "", to: "" };
+    Object.assign(state, { ticket: "", back: null, tab: b.tab, user: b.user, route: b.route, why: b.why, dept: b.dept, session: b.session });
+    $("q").value = b.q; $("from").value = b.from; $("to").value = b.to;
+  }
+  $("dept").value = state.dept;
+  $("ticket").textContent = "";
+  state.usersAt = 0;
+  arrange();
+  showTabs();
+  refresh(true);
+}
+
+// showSession — лента одного сеанса (номер сеанса даёт клиент, поэтому с ним —
+// и сотрудник). На странице задачи — его запросы по этой задаче.
+function showSession(user, session) {
+  $("detail").hidden = true;
+  state.session = { user, session };
+  if (state.tab !== "requests" && !state.ticket) { state.tab = "requests"; arrange(); }
+  state.route = ""; state.why = ""; $("q").value = "";
+  refresh(true);
+}
+
+// refreshTickets — опрос списка задач: счёт — по всем запросам с номерами (на
+// полумиллионе запросов в базе — почти секунда), поэтому заново — когда
+// прочитано новое, и не чаще раза в четверть минуты.
+async function refreshTickets(full) {
+  if (full) state.gen++;
+  else if (state.busy) return;
+  const gen = state.gen;
+  state.busy = true;
+  try {
+    const st = await api("/api/status");
+    if (gen !== state.gen) return;
+    if (full || (st.receipts !== state.receipts && Date.now() - state.tix.at > 15000)) {
+      const [rows, users] = await Promise.all([api("/api/tickets?" + common(true)), api("/api/users")]);
+      if (gen !== state.gen) return;
+      state.receipts = st.receipts; state.tix.at = Date.now();
+      state.users = users; state.usersAt = Date.now();
+      renderUsers(users);
+      renderTickets(rows);
+    }
+    showTabs(st);
+    renderStatus(st);
+    live(true);
+  } catch (e) {
+    if (e.message !== "unauthorized") live(false, e);
+  } finally {
+    if (gen === state.gen) state.busy = false;
+  }
+}
+
+function renderTickets(rows) {
+  const sig = JSON.stringify(rows);
+  if (sig === state.tix.sig) return;
+  state.tix.sig = sig;
+  const tb = $("t-rows");
+  tb.textContent = "";
+  for (const t of rows) {
+    const who = t.people.slice(0, 5).join(", ") + (t.people.length > 5 ? " и ещё " + (t.people.length - 5) : "");
+    const tr = el("tr", {}, el("td", {}, el("b", { text: t.ticket })), el("td", { title: t.people.join(", "), text: who }), el("td", { text: t.sessions ? num(t.sessions) : "—" }), el("td", { text: num(t.requests) }),
+      el("td", { title: tokensNote(t), text: tokens(t) }), el("td", {}, troubles(t)), el("td", { text: when(t.last) }));
+    tr.onclick = () => openTask(t.ticket);
+    tb.append(labelled(tr, ["Задача", "Кто работал", "Сеансов", "Запросов", "Токены: вход / выход", "Отказы и сбои", "Последний запрос"]));
+  }
+  const filtered = state.user || state.dept || $("q").value.trim() || $("from").value || $("to").value;
+  $("t-empty").hidden = rows.length > 0;
+  $("t-empty").textContent = filtered ? "Под этот отбор задач нет."
+    : state.me && !state.me.all ? "В запросах сотрудников ваших отделов номеров задач нет."
+    : "Номеров задач в запросах пока нет.";
+}
+
+// labelled — ячейки строки с именами своих столбцов: на узком экране шапки
+// таблицы нет, и числа без имени ничего не говорят (app.css).
+function labelled(tr, head) {
+  [...tr.children].forEach((td, i) => { if (td.textContent) td.dataset.label = head[i]; });
+  return tr;
+}
+
+// renderTask — сводка задачи над лентой её запросов.
+function renderTask(p) {
+  const sig = JSON.stringify([p, state.session]);
+  if (sig === state.tix.sig) return;
+  state.tix.sig = sig;
+  const box = $("ticket");
+  box.textContent = "";
+  const back = el("button", { type: "button", class: "linklike", text: state.back && state.back.tab !== "tickets" ? "← назад" : "← все задачи" });
+  back.onclick = () => { location.hash = ""; };
+  box.append(back, el("h2", { class: "ttitle", text: "Задача " + state.ticket }));
+  if (p.gone) {
+    box.append(el("p", { class: "aempty", text: $("from").value || $("to").value || state.user || state.dept ? "Под этот отбор запросов по задаче нет." : "Запросов с таким номером среди видимых вам нет." }));
+    return;
+  }
+  box.append(el("p", { class: "hint", text: "По тексту запросов: номер назвал сотрудник, и он мог ошибиться или взяться за новую задачу, не назвав её."
+    + (state.me && !state.me.all ? " Показаны только сотрудники ваших отделов." : "") }));
+
+  const tiles = el("div", { class: "tiles" });
+  const tile = (n, what, note, click) => {
+    const t = el(click ? "button" : "div", { class: "tile", title: note || "" }, el("b", { text: n }), el("span", { text: what }));
+    if (click) { t.type = "button"; t.onclick = click; }
+    tiles.append(t);
+  };
+  tile(num(p.requests), plural(p.requests, "запрос", "запроса", "запросов"), "в облако " + num(p.cloud) + ", к локальной модели " + num(p.local) + ", не пропущено " + num(p.refused));
+  const talks = p.sessions.filter((s) => s.session).length + (p.more_sessions || 0);
+  tile(num(talks), plural(talks, "сеанс", "сеанса", "сеансов"));
+  tile(tok(tokensIn(p)), "токенов на входе", tokensNote(p));
+  tile(tok(p.tokens_out), "токенов на выходе", tokensNote(p));
+  tile(num(p.refused), plural(p.refused, "отказ шлюза", "отказа шлюза", "отказов шлюза"), p.refused ? "показать запросы, которые не пропустили правила" : "", p.refused ? () => { state.session = null; state.route = state.route === "refused" ? "" : "refused"; refresh(true); } : null);
+  if (p.errors) tile(num(p.errors), plural(p.errors, "сбой", "сбоя", "сбоев"));
+  const acts = p.actions.length + (p.more_actions || 0) + (p.unread_actions || 0);
+  const stopped = p.actions.filter((a) => a.outcome === "refused").length;
+  if (acts) tile(num(acts), plural(acts, "действие", "действия", "действий") + " в базах" + (stopped ? ", остановлено " + num(stopped) : ""), "сервер баз (esmcp) остановил действие до фиксации: предел строк, правило");
+  box.append(tiles);
+
+  const table = (title, head, rows) => el("div", { class: "part" }, el("h3", { text: title }),
+    el("table", { class: "ptable" }, el("thead", {}, el("tr", {}, ...head.map((h) => el("th", { text: h })))), el("tbody", {}, ...rows.map((tr) => labelled(tr, head)))));
+  box.append(el("div", { class: "parts" },
+    table("Кто работал", ["Сотрудник", "Запросов", "Токены: вход / выход", "Отказы и сбои"], p.people.map((u) => el("tr", {},
+      el("td", {}, u.user, u.owner ? el("small", { text: "агент, отвечает " + u.owner }) : u.department ? el("small", { text: u.department }) : null),
+      el("td", { text: num(u.requests) }), el("td", { title: tokensNote(u), text: tokens(u) }), el("td", {}, troubles(u))))),
+    table("Модели", ["Модель", "Запросов", "Токены: вход / выход", "Отказы и сбои"], p.models.map((m) => el("tr", {},
+      el("td", { text: m.model }), el("td", { text: num(m.requests) }), el("td", { title: tokensNote(m), text: tokens(m) }), el("td", {}, troubles(m)))))));
+
+  const on = (s) => state.session && state.session.user === s.user && state.session.session === s.session;
+  const sessions = table("Сеансы", ["Начало", "Сотрудник", "Первый вопрос по задаче", "Запросов", "Токены: вход / выход", "Отказы и сбои"], p.sessions.map((s) => {
+    const tr = el("tr", { class: on(s) ? "on" : "" },
+      el("td", { text: when(s.first) }),
+      el("td", {}, s.user, s.client ? el("small", { title: "со слов клиента, не доказательство", text: programName(s.client) }) : null),
+      el("td", {}, withHidden(el("div", { class: "clip" }), s.text || (s.session ? "вопроса среди запросов задачи нет" : "без сеанса")), s.questions > 1 ? el("small", { text: "и ещё " + (s.questions - 1) + " " + plural(s.questions - 1, "вопрос", "вопроса", "вопросов") }) : null),
+      el("td", { text: num(s.requests) }), el("td", { title: tokensNote(s), text: tokens(s) }), el("td", {}, troubles(s)));
+    if (s.session) {
+      tr.title = on(s) ? "показать все сеансы задачи" : "показать запросы этого сеанса";
+      tr.onclick = () => { if (on(s)) { state.session = null; refresh(true); } else showSession(s.user, s.session); };
+    } else {
+      tr.className = "plain";
+    }
+    return tr;
+  }));
+  sessions.classList.add("sessions");
+  if (p.more_sessions) sessions.append(el("p", { class: "hint", text: "И ещё сеансов: " + num(p.more_sessions) + " — выберите даты или сотрудника." }));
+  box.append(sessions);
+
+  if (acts) {
+    const did = el("div", { class: "part" }, el("h3", { text: "Действия в базах" }), ...p.actions.map(actLine));
+    if (p.more_actions) did.append(el("p", { class: "hint", text: "И ещё действий: " + num(p.more_actions) + " — раньше показанных." }));
+    if (p.unread_actions) did.append(el("p", { class: "hint", text: "Действий, чьих квитанций среди видимых нет: " + num(p.unread_actions) + "." }));
+    box.append(did);
+  }
+  box.append(el("h3", { text: "Лента запросов" }));
+}
+
+// actLine — действие в базе одной строкой: исход, где, зачем, что и сколько
+// строк; нажатое открывает карточку действия.
+function actLine(a) {
+  const [word, kind] = outcomeOf(a);
+  const b = el("button", { type: "button", class: "actline a-" + (kind === "muted" ? "none" : kind) },
+    el("span", { class: kind === "ok" ? "okmark" : kind === "bad" ? "badmark" : kind === "warn" ? "warnmark" : "tag", text: (kind === "ok" ? "✓ " : "") + word }),
+    el("span", { class: "tag", text: a.source }),
+    el("span", { text: a.reason || (a.undoes ? "откат действия" : "причина не названа") }),
+    el("small", { text: [when(a.time), a.agent, !isRecord(a) && rowsOf(a) ? "строк: " + rowsOf(a) : "", checkedOf(a), causeOf(a), approvalOf(a), a.undo && a.undo.outcome === "committed" ? "отменено" : ""].filter(Boolean).join(" · ") }),
+    a.what ? el("small", { class: "calls", text: a.what }) : null);
+  b.onclick = () => showAction(a.ref);
+  return b;
+}
+
+// askedFor — за каким вопросом человека шло действие: номер действия шлюз
+// записал в квитанцию запроса, который принёс модели его результат.
+function askedFor(d) {
+  const box = el("div", { class: "from" }, el("h3", { text: "Запрос сотрудника, за которым шло действие" }));
+  const f = d.from;
+  if (!f) {
+    box.append(el("p", { class: "hint", text: "Среди видимых его нет: агент обращался к модели мимо шлюза, или запрос раньше прочитанных квитанций." }));
+    return box;
+  }
+  if (f.ticket) box.append(el("div", { class: "ticket" }, taskChip(f.ticket), el("small", { text: "по тексту запроса" })));
+  if (f.question) {
+    const q = el("button", { type: "button", class: "cause" },
+      el("span", { class: "when", text: f.user + ", " + when(f.question.time) + " · открыть" }), withHidden(el("span", { class: "ctext" }), f.question.text));
+    q.onclick = () => { state.trail = []; showDetail(f.question.req); };
+    box.append(q);
+  }
+  const c = el("button", { type: "button", class: "linklike", text: (f.question ? "Шаг" : "Запрос") + ", который принёс модели результат действия: " + when(f.time) + " · открыть" });
+  c.onclick = () => { state.trail = []; showDetail(f.req); };
+  box.append(el("p", {}, c));
+  return box;
+}
+
+// ДЕЙСТВИЯ В БАЗАХ (вкладка): что агенты сделали в PostgreSQL, 1С и системах с
+// HTTP API через серверы esmcp, по их квитанциям (/api/actions). Строка — действие: кто,
 // где, причина со слов агента, что выполнялось, сколько строк и чем
 // кончилось. Вкладка есть, когда у esview названы источники ("actions").
 
@@ -996,14 +1328,22 @@ const CAUSES = {
   "no-rule": "ни одно правило не пускает этого сотрудника к базе",
   "read-only": "по правилу сотруднику здесь можно только читать",
   "no-undo": "правило не даёт сотруднику откатывать действия",
+  "needs-approval": "нужно одобрение человека",
+  "not-approved": "одобрение, которое назвал агент, не годится",
+  "denied": "человек запретил",
+  "repeated": "такое же изменение уже послано, и чем оно кончилось, агент мог не узнать",
 };
 // BY_RULES — отказы по правилам (п. 118): сервер ничего не выполнял.
 const BY_RULES = new Set(["no-rule", "read-only", "no-undo"]);
 // policyOf — по каким правилам сервер пустил вызов: «правило 2 · версия
 // 1a2b3c4d5e6f»; у сервера без правил — "".
 const policyOf = (e) => !e.policy ? "" : (e.policy.rule ? "правило " + e.policy.rule : "ни одно правило не подошло") + " · версия " + e.policy.version.slice(0, 12);
-const outcomeOf = (e) => own(OUTCOMES, e.outcome) || [e.outcome || "исхода нет", "muted"];
-const causeOf = (e) => (e.cause ? own(CAUSES, e.cause) || e.cause : "");
+// isRecord — изменение одной записи в системе с HTTP API: строк в нём нет, а
+// откатить посланное нельзя, и слова об исходе у него свои (RECORD).
+const isRecord = (e) => e.kind === "change";
+const RECORD = { "window-rows": "превышен предел записей за окно времени", "unknown": "ясного ответа системы нет: могло выполниться" };
+const outcomeOf = (e) => (isRecord(e) && e.outcome === "failed" ? ["не сделано", "bad"] : own(OUTCOMES, e.outcome) || [e.outcome || "исхода нет", "muted"]);
+const causeOf = (e) => (e.cause ? (isRecord(e) && own(RECORD, e.cause)) || own(CAUSES, e.cause) || e.cause : "");
 const opOf = (op) => own(OPS, op) || op;
 const OPS = { create: "создано", update: "изменено", mark: "помечено", delete: "удалено", post: "проведено", unpost: "распроведено" };
 
@@ -1023,6 +1363,15 @@ function rowsOf(e) {
   if (e.outcome === "committed" || e.outcome === "pending") return n;
   if (e.outcome === "refused" || e.outcome === "failed") return n + " (не изменены)";
   return n + " (изменены ли — неизвестно)";
+}
+
+// checkedOf — что показала запись, прочтённая после изменения, когда это не
+// просто «сделано».
+function checkedOf(e) {
+  if (!isRecord(e)) return "";
+  if (e.seen === "other") return e.outcome === "committed" ? "сейчас в записи стоит иное" : "в записи стоит иное";
+  if (e.seen === "unread") return "запись после изменения не прочиталась";
+  return e.outcome === "committed" && e.settled_by ? "ответа не было: выяснено по записи" : "";
 }
 
 // changesOf — изменения 1С одной строкой: «создано 2, проведено 1».
@@ -1045,6 +1394,16 @@ function undoneOf(e) {
   return "↩ откат не прошёл (" + outcomeOf(u)[0] + "): " + who + ", " + when(u.time);
 }
 
+// approvalOf — одобрение человеком (п. 127) одной строкой: кто разрешил — у
+// действия, которое по нему пошло; чем кончилось — у остановленного до
+// решения. Решают на странице esapprove, и сами решения здесь не видны.
+function approvalOf(e) {
+  if (e.approved) return (e.outcome === "refused" || e.outcome === "failed" ? "шло по одобрению — " : "одобрение — ") + e.approved.by;
+  if (!e.ask) return "";
+  if (e.ran) return "→ одобрено, " + when(e.ran.time) + ": " + outcomeOf(e.ran)[0];
+  return e.ask.same ? "то же самое уже ждёт решения" : "";
+}
+
 function aparams(before) {
   const p = new URLSearchParams();
   if (state.dept) p.set("department", state.dept);
@@ -1063,23 +1422,24 @@ function actionRow(e, fresh) {
   const [word, kind] = outcomeOf(e);
   const tr = el("tr", { class: "a-" + (kind === "muted" ? "none" : kind) + (fresh ? " fresh" : "") });
   const what = el("td", {}, el("div", { class: "reason" + (e.reason ? "" : " none"), text: e.reason || (e.undoes ? "откат действия" : "причина не названа") }));
-  if (e.what) what.append(el("div", { class: "calls", title: e.what, text: e.what + (e.kind !== "ops" && e.what_len > e.what.length ? " …" : "") }));
+  if (e.from && e.from.ticket) what.prepend(el("div", { class: "ticket" }, taskChip(e.from.ticket, "задача — по тексту запроса, за которым шло действие")));
+  // Длина целого — в байтах: с длиной строки её не сравнить, и целый SQL с
+  // русскими словами выглядел обрезанным (P-927).
+  if (e.what) what.append(el("div", { class: "calls", title: e.what, text: e.what + (e.kind !== "ops" && e.what_len > new TextEncoder().encode(e.what).length ? " …" : "") }));
   if (e.undoes) what.append(el("span", { class: "sub", text: "↩ возвращает действие " + e.undoes }));
   const ch = changesOf(e);
   if (ch) what.append(el("span", { class: "sub", text: ch }));
   const mark = el("span", { class: kind === "ok" ? "okmark" : kind === "bad" ? "badmark" : kind === "warn" ? "warnmark" : "tag", text: (kind === "ok" ? "✓ " : "") + word });
   const out = el("td", {}, mark);
-  const cause = causeOf(e);
-  if (cause) out.append(el("small", { text: cause }));
-  const undone = undoneOf(e);
-  if (undone) out.append(el("span", { class: "undone", text: undone }));
+  for (const cause of [causeOf(e), checkedOf(e)]) if (cause) out.append(el("small", { text: cause }));
+  for (const later of [approvalOf(e), undoneOf(e)]) if (later) out.append(el("span", { class: "undone", text: later }));
   if (!e.intact) out.append(el("small", { class: "problem", text: "⚠ квитанция не цела" }));
   tr.append(
     el("td", { text: when(e.time) }),
-    el("td", {}, el("div", { text: e.agent || "—" }), el("small", { text: e.client || "" })),
+    el("td", {}, el("div", { text: e.agent || "—" }), e.owner ? el("small", { text: "агент, отвечает " + e.owner }) : null, el("small", { text: e.client || "" })),
     el("td", {}, el("span", { class: "tag", text: e.source }), el("small", { text: e.tool + (e.xid ? " · транзакция " + e.xid : "") + (e.policy && e.policy.rule ? " · правило " + e.policy.rule : "") })),
     what,
-    el("td", { text: rowsOf(e) }),
+    el("td", { text: isRecord(e) ? "1 запись" : rowsOf(e) }),
     out);
   tr.onclick = () => showAction(e.ref);
   return tr;
@@ -1209,9 +1569,9 @@ async function showAction(id) {
     el("span", { class: "node" }, d.agent || "—", el("small", { text: person ? "человек" : d.client || "агент" })), arrow(),
     el("span", { class: "node" }, person ? "esundo" : "сервер esmcp", el("small", { text: person ? "откат" : d.tool })), arrow(),
     el("span", { class: "node" + (kind === "ok" ? " local" : "") }, d.source, el("small", { text: word }))));
-  const box = el("div", { class: "why-box " + kind });
+  const box = el("div", { class: "why-box " + (isRecord(d) && d.outcome === "committed" && d.seen !== "new" ? "warn" : kind) });
   const cause = causeOf(d);
-  box.append(el("p", { text: d.outcome === "committed" ? "Действие выполнено и зафиксировано в базе." + (d.rows ? " Изменено строк: " + num(d.rows) + "." : "")
+  box.append(el("p", { text: isRecord(d) ? recordStory(d, cause) : d.outcome === "committed" ? "Действие выполнено и зафиксировано в базе." + (d.rows ? " Изменено строк: " + num(d.rows) + "." : "")
     : d.outcome === "refused" && BY_RULES.has(d.cause) ? "Сервер не выполнял вызов: так решили правила. В базе ничего не изменилось. Причина: " + cause + "."
     : d.outcome === "refused" ? "Сервер остановил действие до фиксации: в базе ничего не изменилось." + (cause ? " Причина: " + cause + "." : "")
     : d.outcome === "failed" ? "Действие не выполнено и отменено: в базе ничего не изменилось." + (cause ? " Причина: " + cause + "." : "")
@@ -1226,6 +1586,18 @@ async function showAction(id) {
     b.onclick = () => showAction(d.undo.ref);
     body.append(el("p", {}, b));
   }
+  // Остановленное до решения и пошедшее по нему — два действия: из каждого
+  // видно другое.
+  const other = (text, ref) => {
+    if (!ref) { body.append(el("p", { class: "hint", text })); return; }
+    const b = el("button", { type: "button", class: "linklike", text: text + " · открыть" });
+    b.onclick = () => showAction(ref);
+    body.append(el("p", {}, b));
+  };
+  if (d.approved) other("Действие одобрил человек: " + d.approved.by + ". До решения оно было остановлено под номером " + d.approved.id, d.approved_ref);
+  if (d.ask && d.ran) other("Человек одобрил, и агент повторил: действие " + d.ran.id + ", " + outcomeOf(d.ran)[0], d.ran.ref);
+  else if (d.ask && d.ask.same) other("То же самое уже ждало решения под номером " + d.ask.same);
+  else if (d.ask) other("Решают на странице одобрений: без человека по этому правилу можно изменить строк — " + num(d.ask.over));
   if (d.undoes && d.undoes_ref) {
     const b = el("button", { type: "button", class: "linklike", text: "↩ Это откат действия " + d.undoes + " · открыть" });
     b.onclick = () => showAction(d.undoes_ref);
@@ -1233,9 +1605,11 @@ async function showAction(id) {
   } else if (d.undoes) {
     body.append(el("p", { class: "hint", text: "↩ Это откат действия " + d.undoes + " (его квитанций среди прочитанного нет)" }));
   }
+  if (!person) body.append(askedFor(d));
   body.append(el("h3", { text: person ? "Причина (со слов человека)" : "Причина (со слов агента)" }), el("pre", { text: d.reason || "не названа" }));
-  if (d.full) {
-    body.append(el("h3", { text: d.kind === "sql" ? "SQL" : d.kind === "query" ? "Запрос 1С" : "Операции 1С" }), el("pre", { text: pretty(d.kind, d.full) }));
+  if (d.change) body.append(el("h3", { text: "Изменение записи" }), recordTable(d));
+  else if (d.full) {
+    body.append(el("h3", { text: d.kind === "sql" ? "SQL" : d.kind === "query" ? "Запрос 1С" : isRecord(d) ? "Изменение записи" : "Операции 1С" }), el("pre", { text: pretty(d.kind, d.full) }));
   }
   if (d.tags && d.tags.length) body.append(el("h3", { text: "Ответ базы по командам" }), el("pre", { text: d.tags.join("\n") }));
   if (d.changes && d.changes.length) {
@@ -1247,13 +1621,47 @@ async function showAction(id) {
   const dl = el("dl");
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
   kv("Где", d.source); kv("Инструмент", d.tool); kv("Исход", word + (own(OUTCOMES, d.outcome) ? " (" + d.outcome + ")" : ""));
-  kv("Причина остановки", cause && cause + " (" + d.cause + ")"); kv(d.kind === "sql" || d.xid ? "Строк" : "Объектов", rowsOf(d)); kv("Транзакция", d.xid);
-  kv("Пользователь 1С", d.user_1c); kv("Клиент агента", d.client); kv("Правила", policyOf(d)); kv("Начато", when(d.time)); kv("Исход записан", d.settled ? when(d.ended) : "");
+  kv("Причина остановки", cause && cause + " (" + d.cause + ")"); if (!isRecord(d)) kv(d.kind === "sql" || d.xid ? "Строк" : "Объектов", rowsOf(d)); kv("Транзакция", d.xid);
+  kv("Пользователь 1С", d.user_1c); kv("Клиент агента (с его слов)", d.client); kv("За агента отвечает", d.owner); kv("Правила", policyOf(d)); kv("Начато", when(d.time)); kv("Исход записан", d.settled ? when(d.ended) : "");
   kv("Цепочка квитанций", d.gateway); kv("Номер действия", d.id); kv("Примечание", d.note);
   if (!d.intact) kv("Проверка (как записана)", d.problem);
   body.append(el("h3", { text: "Подробности" }), dl);
   $("detail").hidden = false;
   $("detail").querySelector(".card").scrollTop = 0;
+}
+
+// recordStory — чем кончилось изменение записи в системе с HTTP API: не
+// транзакция — ничего не откатывается, и «в базе» тут ни при чём.
+function recordStory(d, cause) {
+  const why = cause ? " Причина: " + cause + "." : "";
+  switch (d.outcome) {
+  case "committed":
+    if (d.settled_by) return "Изменение сделано. Ответа системы не было, и сервер выяснил это по записи: новые значения на месте.";
+    return d.seen === "other" ? "Система ответила, что изменение сделано, но в записи стоит иное (ниже): так решила её автоматика или человек, или эти поля она серверу не дала изменить."
+      : d.seen === "unread" ? "Система ответила, что изменение сделано. Прочитать запись снова не вышло, и с ней это не сверено."
+      : "Изменение сделано: система ответила «сделано», и сервер увидел новые значения в записи.";
+  case "refused": return BY_RULES.has(d.cause) ? "Сервер не выполнял вызов: так решили правила. В систему ничего не ушло." + why
+    : "Сервер остановил изменение до отправки: в системе ничего не изменилось." + why;
+  case "failed": return "Изменение не сделано: в системе всё как было." + why;
+  case "unknown": return "Сделано ли изменение, сервер не знает" + (cause ? ": " + cause : "") + ". Проверьте запись в системе; повторять изменение нельзя.";
+  case "pending": return "Квитанции исхода нет: сервер остановился посреди изменения или оно ещё идёт.";
+  }
+  return "Исход: " + d.outcome + (cause ? " (" + cause + ")" : "") + ".";
+}
+
+// recordTable — поля записи: что было, что просил агент и, если после
+// изменения стоит иное, — что там оказалось.
+function recordTable(d) {
+  const ch = d.change, now = new Map((ch.now || []).map((f) => [f.name, f.value]));
+  const cell = (cls, v) => el("td", { class: cls }, v === null || v === undefined || v === "" ? el("span", { class: "none", text: "пусто" }) : v);
+  // До системы дело не дошло — прежних значений никто не читал.
+  const read = d.outcome !== "refused" || !BY_RULES.has(d.cause);
+  const head = el("tr", {}, el("th", { text: "Поле" }), read ? el("th", { text: "Было" }) : null, el("th", { text: d.outcome === "committed" && !now.size ? "Стало" : "Просил агент" }), now.size ? el("th", { text: "Оказалось" }) : null);
+  const rows = el("tbody", {});
+  for (const f of ch.fields) {
+    rows.append(el("tr", {}, el("th", { text: f.name }), read ? cell("was", f.before) : null, cell("will", f.after), now.size ? (now.has(f.name) ? cell("now", now.get(f.name)) : el("td", { text: "то же" })) : null));
+  }
+  return el("div", {}, el("p", { class: "rec", text: ch.system + (ch.record ? ": " + ch.record : "") }), ch.fields.length ? el("table", { class: "record" }, el("thead", {}, head), rows) : null);
 }
 
 // pretty — операции 1С отступами; SQL и запрос — как записаны.
@@ -1262,18 +1670,42 @@ function pretty(kind, text) {
   try { return JSON.stringify(JSON.parse(text), null, 2); } catch (e) { return text; }
 }
 
-// setTab — вкладка: запросы к моделям или действия в базах. Отбор по
+// setTab — вкладка: запросы к моделям, задачи или действия в базах. Отбор по
 // сотруднику, отделу, словам и датам — общий.
 function setTab(tab) {
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search); // страница задачи закрыта
+  state.ticket = ""; state.back = null;
   state.tab = tab;
-  const acts = tab === "actions";
-  $("tab-requests").setAttribute("aria-pressed", String(!acts));
-  $("tab-actions").setAttribute("aria-pressed", String(acts));
-  $("routes").hidden = acts; $("who").hidden = acts; $("requests").hidden = acts; $("actions").hidden = !acts;
-  if (acts) $("more").hidden = true;
-  $("q").placeholder = acts ? "Поиск по причине, SQL, операциям, ошибке, номеру транзакции" : "Поиск по вопросам, ответам и командам";
-  state.receipts = -1; // сводка запросов — заново, когда к ним вернутся
+  if (tab !== "requests") state.session = null;
+  arrange();
   refresh(true);
+}
+
+// arrange — что на экране при этой вкладке. Страница задачи — сводка по ней и
+// под ней та же лента запросов.
+function arrange() {
+  const tab = state.tab, feed = tab === "requests" || !!state.ticket;
+  for (const t of ["requests", "tickets", "actions"]) $("tab-" + t).setAttribute("aria-pressed", String(t === tab));
+  $("routes").hidden = tab !== "requests";
+  $("who").hidden = !feed; $("requests").hidden = !feed;
+  $("tickets").hidden = tab !== "tickets" || !!state.ticket;
+  $("ticket").hidden = !state.ticket;
+  $("actions").hidden = tab !== "actions";
+  if (!feed) $("more").hidden = true;
+  $("q").placeholder = tab === "actions" ? "Поиск по причине, SQL, операциям, ошибке, номеру транзакции"
+    : tab === "tickets" && !state.ticket ? "Поиск по номеру задачи" : "Поиск по вопросам, ответам и командам";
+  state.receipts = -1; // сводка — заново, когда к ней вернутся
+  state.tix.sig = "";
+}
+
+// showTabs — вкладки: задачи — когда в квитанциях есть номера, действия —
+// когда у esview названы их источники. Выбирать не из чего — вкладок нет.
+function showTabs(st) {
+  if (st) state.tix.any = !!st.tickets;
+  const acts = !!(state.me && state.me.actions);
+  $("tab-actions").hidden = !acts;
+  $("tab-tickets").hidden = !state.tix.any && state.tab !== "tickets";
+  $("tabs").hidden = !acts && $("tab-tickets").hidden;
 }
 
 function showLogin(msg) {
@@ -1298,15 +1730,14 @@ async function whoami() {
   // Отбор — когда есть из чего выбрать: всем видно хоть один отдел, или
   // своих отделов больше одного.
   sel.hidden = state.me.departments.length === 0 || (!state.me.all && state.me.departments.length < 2);
-  // Вкладка действий — когда у esview названы их источники.
-  $("tabs").hidden = !state.me.actions;
+  showTabs();
   if (!state.me.actions && state.tab === "actions") setTab("requests");
 }
 
 function start() {
   $("login").hidden = true; $("app").hidden = false; $("live").hidden = false;
   whoami();
-  refresh(true);
+  if (taskOfHash()) { state.tab = "tickets"; showTask(taskOfHash()); } else refresh(true); // по ссылке: «назад» — к списку задач
   clearInterval(state.timer);
   state.timer = setInterval(() => { if (!document.hidden) refresh(false); }, POLL);
 }
@@ -1317,9 +1748,11 @@ $("q").oninput = () => { clearTimeout(state.qt); state.qt = setTimeout(() => ref
 $("from").onchange = () => refresh(true);
 $("dept").onchange = () => { state.dept = $("dept").value; state.user = ""; state.usersAt = 0; refresh(true); };
 $("to").onchange = () => refresh(true);
-$("reset").onclick = () => { $("q").value = ""; $("from").value = ""; $("to").value = ""; state.user = ""; state.route = ""; state.why = ""; state.dept = ""; $("dept").value = ""; state.acts.source = ""; state.acts.outcome = ""; refresh(true); };
+$("reset").onclick = () => { $("q").value = ""; $("from").value = ""; $("to").value = ""; state.user = ""; state.route = ""; state.why = ""; state.session = null; state.dept = ""; $("dept").value = ""; state.acts.source = ""; state.acts.outcome = ""; refresh(true); };
 $("tab-requests").onclick = () => setTab("requests");
+$("tab-tickets").onclick = () => setTab("tickets");
 $("tab-actions").onclick = () => setTab("actions");
+window.addEventListener("hashchange", () => { if (token()) showTask(taskOfHash()); });
 $("a-more").onclick = () => moreActions();
 $("r-cloud").onclick = () => pickRoute("cloud");
 $("r-local").onclick = () => pickRoute("local");

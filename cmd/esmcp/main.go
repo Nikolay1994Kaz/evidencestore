@@ -36,6 +36,15 @@
 // расширения «Улики» и пользователем 1С сервера. Квитанции, пределы, токены и
 // сетевой режим — те же.
 //
+// "system": "http" — система с HTTP API: CRM, учёт, трекер задач
+// (internal/mcphttp, DECISIONS, п. 130). Раздел "http" называет файл описания —
+// что есть у агента, — адрес системы и файлы с ключами (httpsys.go).
+//
+// Раздел "notify" (1С и HTTP) — кому сказать о действии, исход которого
+// неизвестен или которое ждёт решения человека (notify.go).
+//
+//	esmcp -config mcp.json -notify-test   # каждому получателю — сообщение проверки
+//
 // Кто что может (п. 118) — в файле правил (policy; тот же, что у шлюза к
 // моделям, internal/policy): правила службы service говорят, кому только
 // читать, кому и менять, с какими пределами и можно ли откатывать. Решает
@@ -52,7 +61,6 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -74,6 +82,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/approval"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/config"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcp1c"
@@ -91,11 +100,13 @@ import (
 
 // Config — настройки сервера.
 type Config struct {
-	// System — куда ходит агент: "postgres" (по умолчанию) или "1c" (раздел
-	// OneC вместо DSN).
+	// System — куда ходит агент: "postgres" (по умолчанию), "1c" (раздел OneC
+	// вместо DSN) или "http" (раздел HTTP).
 	System string `json:"system"`
 	// OneC — 1С:Предприятие (System "1c").
 	OneC *OneC `json:"1c"`
+	// HTTP — система с HTTP API (System "http").
+	HTTP *HTTPSystem `json:"http"`
 	// DSN — подключение ролью сервера: "host=db user=esmcp_bot dbname=shop
 	// sslmode=verify-full". Пароль — здесь или в PGPASSWORD.
 	DSN string `json:"dsn"`
@@ -110,6 +121,11 @@ type Config struct {
 	// Agent — имя агента в квитанциях (stdio). В сетевом режиме его нет:
 	// имя каждого агента — в agents.
 	Agent string `json:"agent"`
+	// Owner — кто отвечает за этого агента (stdio): имя человека, как в списке
+	// сотрудников; в квитанции каждого вызова. С approvals обязателен: себе
+	// одобрения не дают, и сервер должен знать, чей это агент. В сетевом
+	// режиме — owner в agents и в списке сотрудников.
+	Owner string `json:"owner"`
 
 	// Сетевой режим (DECISIONS, п. 67). Listen — адрес, на котором сервер
 	// принимает клиентов MCP (HTTPS, точка /mcp); пусто — stdio.
@@ -162,6 +178,12 @@ type Config struct {
 	// у шлюза: правила службы Service говорят, кому читать, кому менять и с
 	// какими пределами. Обязателен: без правил сервер не работает.
 	Policy string `json:"policy"`
+	// Approvals — где решения людей об одобрении действий (esapprove,
+	// DECISIONS, п. 127): без раздела правило с approve_over — ошибка.
+	Approvals *Approvals `json:"approvals"`
+	// Notify — кому сказать о действиях, за которыми должен прийти человек
+	// (1С и HTTP; о PostgreSQL говорит сборщик). Нет раздела — никому.
+	Notify *Notify `json:"notify"`
 	// Прежние пределы (max_rows, action_row_limit, actions_per_minute,
 	// window_rows, window) — теперь в правилах; в настройках — отказ запуска
 	// с подсказкой, куда их перенести.
@@ -196,6 +218,24 @@ type Config struct {
 	agents []mcpcore.HTTPAgent // Agents, разобранные
 }
 
+// Approvals — раздел "approvals": служба одобрений esapprove, чьим решениям
+// сервер верит.
+type Approvals struct {
+	// Receipts — файл квитанций esapprove: в нём решения. Серверу — на чтение.
+	Receipts string `json:"receipts"`
+	// GatewayKey — открытый ключ esapprove (esapprove -pubkey); GatewayKeys —
+	// ключи со сроками (смена ключа), как у источника хранилища. Одно из двух.
+	GatewayKey  string             `json:"gateway_key"`
+	GatewayKeys []gateway.KeyEntry `json:"gateway_keys"`
+	// Gateway — имя цепочки esapprove; по умолчанию "esapprove".
+	Gateway string `json:"gateway"`
+	// URL — адрес страницы esapprove: агент называет его человеку, он же — в
+	// тревоге. Пусто — без адреса.
+	URL string `json:"url"`
+
+	keys *gateway.KeySet // ключи, разобранные
+}
+
 // OneC — раздел "1c": HTTP-сервис расширения «Улики» в публикации базы и
 // пользователь 1С сервера.
 type OneC struct {
@@ -219,10 +259,13 @@ type OneC struct {
 	ReplyTimeout  *config.Duration `json:"reply_timeout"`
 }
 
-// AgentToken — агент сетевого режима и SHA-256 его токена.
+// AgentToken — агент сетевого режима и SHA-256 его токена. Owner — кто за
+// него отвечает: имя человека, как в списке сотрудников; в квитанции каждого
+// его вызова. Пусто — не назван.
 type AgentToken struct {
 	Name        string `json:"name"`
 	TokenSHA256 string `json:"token_sha256"`
+	Owner       string `json:"owner"`
 }
 
 // moved — прежние поля пределов, которые есть в настройках: теперь они в
@@ -278,8 +321,13 @@ func loadConfig(path string) (*Config, error) {
 		}
 	case "1c":
 		errs = append(errs, c.oneC(dir)...)
+	case "http":
+		errs = append(errs, c.httpSystem(dir)...)
 	default:
-		errs = append(errs, fmt.Errorf(`system %q: "postgres" or "1c"`, c.System))
+		errs = append(errs, fmt.Errorf(`system %q: "postgres", "1c" or "http"`, c.System))
+	}
+	if c.HTTP != nil && c.System != "http" {
+		errs = append(errs, errors.New(`http is for "system": "http"`))
 	}
 	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile, &c.Log, &c.Policy} {
 		if *p != "" && !filepath.IsAbs(*p) {
@@ -300,7 +348,13 @@ func loadConfig(path string) (*Config, error) {
 		errs = append(errs, fmt.Errorf(`%s: the limits are in the rules file now (policy): move them to the rules of the service %s, such as {"service": %q, "who": "devs", "access": "write", "row_limit": 100, "window_rows": 1000, "window": "1h", "actions_per_minute": 10} for a group devs of the file and {"service": %q, "who": "*", "access": "read", "max_rows": 200} for everyone else (action_row_limit is row_limit there), and take them out of %s`,
 			strings.Join(moved, ", "), svc, svc, svc, path))
 	}
+	if c.Approvals != nil {
+		errs = append(errs, c.approvals(dir)...)
+	}
 	if c.Listen == "" {
+		if c.Owner != "" && (!users.ValidName(c.Owner) || c.Owner == c.Agent) {
+			errs = append(errs, fmt.Errorf("owner %q: the name of the person who answers for the agent, as on the users list", c.Owner))
+		}
 		if c.Agent == "" {
 			errs = append(errs, errors.New("agent: name the agent (it goes into every receipt, and the rules know it by this name)"))
 		}
@@ -332,10 +386,13 @@ func loadConfig(path string) (*Config, error) {
 	if !gateway.ValidName(c.Gateway) {
 		errs = append(errs, fmt.Errorf("gateway %q: 1 to %d letters, digits and . _ : -", c.Gateway, gateway.MaxGatewayName))
 	}
-	if c.PGSource == "" && c.System != "1c" {
+	if c.Notify != nil {
+		errs = append(errs, c.notify(dir)...)
+	}
+	if c.PGSource == "" && c.System == "postgres" {
 		c.PGSource = "postgres"
 	}
-	if c.System == "1c" {
+	if c.System != "postgres" {
 		if err := errors.Join(errs...); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
@@ -372,6 +429,74 @@ func loadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &c, nil
+}
+
+// approvals проверяет раздел approvals. Чей агент, сервер обязан знать: без
+// имени человека он не отличит чужое одобрение от данного самому себе.
+func (c *Config) approvals(dir string) []error {
+	a := c.Approvals
+	var errs []error
+	switch {
+	case a.Receipts == "":
+		errs = append(errs, errors.New("approvals.receipts: name the receipts file of esapprove: the decisions are in it"))
+	case !filepath.IsAbs(a.Receipts):
+		a.Receipts = filepath.Join(dir, a.Receipts)
+	}
+	entries := a.GatewayKeys
+	switch {
+	case a.GatewayKey != "" && len(entries) > 0:
+		errs = append(errs, errors.New("approvals: gateway_key and gateway_keys: one or the other"))
+	case a.GatewayKey != "":
+		entries = []gateway.KeyEntry{{Key: a.GatewayKey}}
+	case len(entries) == 0:
+		errs = append(errs, errors.New("approvals.gateway_key: the public key of esapprove (esapprove -pubkey), to check its decisions"))
+	}
+	if len(entries) > 0 {
+		keys, err := gateway.ParseKeySet(entries)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("approvals: %w", err))
+		}
+		a.keys = keys
+	}
+	if a.Gateway == "" {
+		a.Gateway = approval.DefaultGateway
+	}
+	if !gateway.ValidName(a.Gateway) {
+		errs = append(errs, fmt.Errorf("approvals.gateway %q: 1 to %d letters, digits and . _ : -", a.Gateway, gateway.MaxGatewayName))
+	}
+	if a.URL != "" {
+		if u, err := url.Parse(a.URL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.Contains(a.URL, "#") || strings.ContainsFunc(a.URL, unicode.IsSpace) {
+			errs = append(errs, fmt.Errorf("approvals.url %q: the address of the page of esapprove, without #, such as https://approve.example.com/", a.URL))
+		}
+	}
+	if c.Listen == "" && c.Owner == "" {
+		errs = append(errs, errors.New("owner: with approvals, name the person this agent acts for, as on the users list: nobody approves the changes of their own agent"))
+	}
+	for i, x := range c.Agents {
+		if c.Listen != "" && x.Owner == "" {
+			errs = append(errs, fmt.Errorf("agents[%d] (%s): owner: with approvals, name the person who answers for the agent, as on the users list: nobody approves the changes of their own agent", i, x.Name))
+		}
+	}
+	return errs
+}
+
+// decisions — где ядру брать решения людей; nil — раздела approvals нет. key —
+// ключ этого сервера: решения, подписанные им, были бы одобрением самому себе.
+func (c *Config) decisions(key ed25519.PrivateKey) (*mcpcore.Approvals, error) {
+	a := c.Approvals
+	if a == nil {
+		return nil, nil
+	}
+	for _, k := range a.keys.Keys() {
+		if k.Pub.Equal(key.Public()) {
+			return nil, errors.New("approvals: the key is this server's own: give esapprove a key of its own (esreceipt keygen)")
+		}
+	}
+	src := approval.Source{Path: a.Receipts, Keys: a.keys, Gateway: a.Gateway}
+	if _, err := src.Find(gateway.NewActionID(time.Now())); err != nil {
+		return nil, fmt.Errorf("approvals: the decisions could not be read: %w", err)
+	}
+	return &mcpcore.Approvals{Source: src, URL: a.URL}, nil
 }
 
 // oneC проверяет настройки 1С (System "1c"): раздел 1c есть, настроек
@@ -415,17 +540,9 @@ func (c *Config) oneC(dir string) []error {
 // client — клиент к веб-серверу 1С: свои сертификаты центров (CA), если
 // заданы.
 func (o *OneC) client() (*http.Client, error) {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	if o.CA != "" {
-		pem, err := os.ReadFile(o.CA)
-		if err != nil {
-			return nil, fmt.Errorf("1c.ca: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("1c.ca %s: no certificates in it", o.CA)
-		}
-		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
+	tr, err := transport("1c.ca", o.CA)
+	if err != nil {
+		return nil, err
 	}
 	return &http.Client{Transport: tr}, nil
 }
@@ -435,6 +552,9 @@ func (c *Config) network() []error {
 	var errs []error
 	if c.Agent != "" {
 		errs = append(errs, errors.New("agent is for stdio: in the network mode each entry of agents names its agent"))
+	}
+	if c.Owner != "" {
+		errs = append(errs, errors.New("owner is for stdio: in the network mode the owner of an agent is in its entry of agents or on the users list"))
 	}
 	host, _, err := net.SplitHostPort(c.Listen)
 	switch {
@@ -458,6 +578,9 @@ func (c *Config) network() []error {
 			errs = append(errs, fmt.Errorf("agents[%d] (%s): token_sha256 must be 64 hex characters (esmcp -new-token prints one)", i, a.Name))
 			continue
 		}
+		if a.Owner != "" && (!users.ValidName(a.Owner) || a.Owner == a.Name) {
+			errs = append(errs, fmt.Errorf("agents[%d] (%s): owner %q: the name of the person who answers for the agent, as on the users list", i, a.Name, a.Owner))
+		}
 		if seen[string(h)] {
 			errs = append(errs, fmt.Errorf("agents[%d] (%s): the same token as an earlier agent: each agent needs a token of its own", i, a.Name))
 		}
@@ -467,7 +590,7 @@ func (c *Config) network() []error {
 		seen[string(h)] = true
 		var sum [sha256.Size]byte
 		copy(sum[:], h)
-		c.agents = append(c.agents, mcpcore.HTTPAgent{Name: a.Name, Token: sum})
+		c.agents = append(c.agents, mcpcore.HTTPAgent{Name: a.Name, Token: sum, Owner: a.Owner})
 	}
 	for _, o := range c.AllowedOrigins {
 		if o == "" || o == "*" || strings.ContainsAny(o, " \t") {
@@ -511,6 +634,7 @@ func main() {
 	newToken := flag.Bool("new-token", false, "print a new token for an agent of the network mode and its SHA-256 for agents[].token_sha256, and exit")
 	check := flag.Bool("check", false, "check the rules file of the config (policy) as this server reads it, print its rules of this server and exit: 0 - it is good, 1 - not")
 	rulesFile := flag.String("rules", "", "with -check: the rules file to check instead of the one in the config, before it replaces the old one")
+	tryNotify := flag.Bool("notify-test", false, "send a test message to every target of notify, say which did not take it, and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.String("esmcp"))
@@ -544,6 +668,9 @@ func main() {
 		}
 		os.Exit(checkRules(cfg, *rulesFile, os.Stdout, os.Stderr))
 	}
+	if *tryNotify {
+		os.Exit(notifyTest(cfg, os.Stdout, os.Stderr))
+	}
 	log, err := openLog(serviceLog(service, cfg.Log, *path))
 	fail(err)
 	// Настройки (в них пароль базы или 1С) и каталог с ними, открытые всем, —
@@ -558,16 +685,38 @@ func main() {
 	// Правила (п. 118) и список сотрудников — до того, как сервер начнёт
 	// принимать вызовы: без правил он не работает, а отдел человека правила
 	// берут из списка. Замену обоих сервер берёт на тех же условиях.
-	rules, err := loadRules(cfg.Policy, cfg.Service, log)
+	rules, err := loadRules(cfg.Policy, cfg.Service, cfg.Approvals != nil, log)
+	fail(err)
+	approvals, err := cfg.decisions(key)
 	fail(err)
 	if len(rules.Rules().Own()) == 0 {
 		log.Warn("no rule of the rules file is for this server: every call is refused until one is added", "file", cfg.Policy, "service", cfg.Service)
 	}
 	people, err := loadPeople(cfg, log)
 	fail(err)
-	grant := func(agent string) func() mcpcore.Grant { return grantFor(rules, people, cfg.agents, agent) }
-	if cfg.System == "1c" {
-		serve1C(cfg, key, people, grant, log)
+	if approvals != nil && people != nil {
+		for _, a := range cfg.agents {
+			if !slices.ContainsFunc(people.People(), func(p users.Entry) bool { return p.Name == a.Owner }) {
+				log.Warn("the owner of an agent is not on the users list: if the name is misspelt, that person could approve the changes of their own agent", "agent", a.Name, "owner", a.Owner)
+			}
+		}
+	}
+	agents := cfg.agents
+	if cfg.Listen == "" {
+		agents = []mcpcore.HTTPAgent{{Name: cfg.Agent, Owner: cfg.Owner}}
+	}
+	grant := func(agent string) func() mcpcore.Grant { return grantFor(rules, people, agents, agent) }
+	for _, w := range uselessWords(cfg, rules.Rules()) {
+		log.Warn(w)
+	}
+	bell, err := openAlerts(cfg, log)
+	fail(err)
+	switch cfg.System {
+	case "1c":
+		serve1C(cfg, key, people, grant, approvals, bell, log)
+		return
+	case "http":
+		serveHTTPSystem(cfg, key, people, grant, approvals, bell, log)
 		return
 	}
 	dsn, err := pgwire.ParseDSN(cfg.DSN)
@@ -581,7 +730,7 @@ func main() {
 			d.AppName = "esmcp/" + agent
 		}
 		mc := mcpserver.Config{
-			Agent: agent, Rules: grant(agent), StatementTimeout: cfg.StatementTimeout.D(), LockTimeout: cfg.LockTimeout.D(),
+			Agent: agent, Rules: grant(agent), Approvals: approvals, StatementTimeout: cfg.StatementTimeout.D(), LockTimeout: cfg.LockTimeout.D(),
 			ReplyTimeout: cfg.ReplyTimeout.D(),
 			Pooler:       cfg.Pooler, AppName: d.AppName,
 			ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, PGSource: cfg.PGSource, Version: version.String("esmcp"),
@@ -618,14 +767,14 @@ func main() {
 		fail(err)
 	} else if err != nil {
 		log.Warn("the database is unreachable: the role of the server is checked when a connection is made", "err", err)
-	} else {
-		// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или
-		// упал посреди действия), — их исходы у базы (P-621): в фоне.
-		settleAtStart(startAgents(cfg, first), cutOff(cfg, func() *mcpcore.Core { return server(first).Core() }), func(name string) (*mcpcore.Core, func()) {
-			s := server(name)
-			return s.Core(), s.Close
-		}, log)
 	}
+	// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или упал
+	// посреди действия), — их исходы у базы (P-621): в фоне. База недоступна —
+	// спросит, когда поднимется (P-957).
+	settleAtStart(startAgents(cfg, first), cutOff(cfg, func() *mcpcore.Core { return server(first).Core() }), func(name string) (*mcpcore.Core, func()) {
+		s := server(name)
+		return s.Core(), s.Close
+	}, log)
 	// Остановка ждёт идущие вызовы: SQL агента, ответ базы, откат.
 	grace := 2*cfg.StatementTimeout.D() + cfg.ReplyTimeout.D() + 30*time.Second
 	if cfg.Listen == "" {
@@ -646,18 +795,20 @@ func serveNetwork(run func(context.Context) error, grace time.Duration) {
 		fail(runService(run, grace))
 		return
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), stopWith()...)
 	defer stop()
 	fail(run(ctx))
 }
 
 // serve1C — сервер для 1С (System "1c"): по stdio или в сетевом режиме;
-// people — список сотрудников (nil — нет), grant — что правила дают агенту.
-func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func(agent string) func() mcpcore.Grant, log *slog.Logger) {
+// people — список сотрудников (nil — нет), grant — что правила дают агенту,
+// approvals — где решения людей (nil — одобрений нет), bell — тревоги людям
+// (nil — нет).
+func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func(agent string) func() mcpcore.Grant, approvals *mcpcore.Approvals, bell *alerts, log *slog.Logger) {
 	o := cfg.OneC
 	hc, err := o.client()
 	fail(err)
-	mc := mcp1c.Config{URL: o.URL, User: o.User, Password: o.Password, HTTP: hc,
+	mc := mcp1c.Config{URL: o.URL, User: o.User, Password: o.Password, HTTP: hc, Kept: bell.kept(cfg),
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, Source: o.Source, Version: version.String("esmcp")}
 	if o.ActionTimeout != nil {
 		mc.ActionTimeout = o.ActionTimeout.D()
@@ -667,7 +818,7 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func
 	}
 	server := func(agent string) *mcp1c.Server {
 		c := mc
-		c.Agent, c.Rules = agent, grant(agent)
+		c.Agent, c.Rules, c.Approvals = agent, grant(agent), approvals
 		return mcp1c.New(c, log)
 	}
 	first := cfg.Agent
@@ -691,14 +842,14 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func
 		fail(err)
 	case err != nil:
 		log.Warn("1C is unreachable: the 1C user of the server is checked on the first call", "err", err)
-	default:
-		// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или
-		// упал посреди действия), — их исходы у 1С (P-604): в фоне.
-		settleAtStart(startAgents(cfg, first), cutOff(cfg, func() *mcpcore.Core { return server(first).Core() }), func(name string) (*mcpcore.Core, func()) {
-			s := server(name)
-			return s.Core(), s.Close
-		}, log)
 	}
+	// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или упал
+	// посреди действия), — их исходы у 1С (P-604): в фоне. 1С недоступна —
+	// спросит, когда поднимется (P-957).
+	settleAtStart(startAgents(cfg, first), cutOff(cfg, func() *mcpcore.Core { return server(first).Core() }), func(name string) (*mcpcore.Core, func()) {
+		s := server(name)
+		return s.Core(), s.Close
+	}, log)
 	act, reply := mc.ActionTimeout, mc.ReplyTimeout
 	if act == 0 {
 		act = 2 * time.Minute
@@ -708,11 +859,14 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func
 	}
 	grace := act + 2*reply + 30*time.Second
 	if cfg.Listen == "" {
-		fail(serveStdio(srv.Core(), os.Stdin, os.Stdout, stopSignals(), grace, os.Exit, log))
+		err := serveStdio(srv.Core(), os.Stdin, os.Stdout, stopSignals(), grace, bell.exit, log)
+		bell.Close()
+		fail(err)
 		return
 	}
 	srv.Close()
 	serveNetwork(func(ctx context.Context) error {
+		defer bell.Close()
 		return serveHTTP(ctx, cfg, people, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log)
 	}, grace)
 }
@@ -749,8 +903,11 @@ func cutOff(cfg *Config, core func() *mcpcore.Core) func() ([]string, error) {
 // может идти до её срока ответа на каждое действие; замок действий агента и
 // так ставит его перед первым действием агента. У каждого агента — свой
 // экземпляр сервера (core; done закрывает его соединение): работающий держит
-// свою память сеанса, а выяснение идёт рядом с его вызовами. Не вышло —
-// выяснит первое действие агента или его actions.
+// свою память сеанса, а выяснение идёт рядом с его вызовами. Не вышло
+// (система ещё не поднялась) — спрашивает снова, всё реже (settleRetry), пока
+// не ответит: иначе до следующего вызова агента, хоть через неделю, людей об
+// оборванном не позвал бы никто (P-957). Раньше ответит — первое действие
+// агента или его actions.
 func settleAtStart(names []string, more func() ([]string, error), core func(agent string) (*mcpcore.Core, func()), log *slog.Logger) {
 	go func() {
 		if more != nil {
@@ -776,16 +933,31 @@ func settleAtStart(names []string, more func() ([]string, error), core func(agen
 							"agent", name, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
 					}
 				}()
-				c, done := core(name)
-				defer done()
-				if _, err := c.Settle(context.Background()); err != nil {
-					log.Warn("the outcomes of actions cut off without their outcome receipt are not settled at start: the first action of the agent settles them",
-						"agent", name, "err", err)
+				once := func() error {
+					c, done := core(name)
+					defer done()
+					_, err := c.Settle(context.Background())
+					return err
+				}
+				for i, pause := 0, settleRetry; ; i, pause = i+1, min(2*pause, settleRetryMax) {
+					err := once()
+					if err == nil {
+						return
+					}
+					if i == 0 {
+						log.Warn("the outcomes of actions cut off without their outcome receipt are not settled at start: the server asks again in the background, and the first action of the agent settles them too",
+							"agent", name, "err", err)
+					}
+					time.Sleep(pause)
 				}
 			}()
 		}
 	}()
 }
+
+// settleRetry, settleRetryMax — через сколько settleAtStart спрашивает снова в
+// первый раз и сколько ждёт самое большее (в тестах — меньше).
+var settleRetry, settleRetryMax = 5 * time.Second, 5 * time.Minute
 
 // listCutOff — more(), а паника в нём — ошибка: запуск она не роняет.
 func listCutOff(more func() ([]string, error), log *slog.Logger) (names []string, err error) {
@@ -799,10 +971,24 @@ func listCutOff(more func() ([]string, error), log *slog.Logger) (names []string
 	return more()
 }
 
-// stopSignals — сигналы остановки сервера: SIGTERM и Ctrl+C.
+// stopWith — сигналы остановки сервера: SIGTERM, Ctrl+C и закрытое окно
+// терминала (SIGHUP; запущенному через nohup он не указ).
+func stopWith() []os.Signal {
+	list := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		list = append(list, syscall.SIGHUP)
+	}
+	return list
+}
+
+// stopSignals — сигналы остановки (stopWith) для сервера по stdio. Клиент,
+// который запустил его, может и умереть, а трубы закроются: запись в закрытую —
+// ошибка записи, а не смерть от SIGPIPE посреди действия, без квитанции исхода
+// и без тревоги (P-959).
 func stopSignals() <-chan os.Signal {
+	signal.Ignore(syscall.SIGPIPE)
 	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sig, stopWith()...)
 	return sig
 }
 
@@ -923,10 +1109,19 @@ wait:
 // (policy.DB). Замену файла сервер берёт без перезапуска, на тех же
 // условиях. Файл, открытый под Windows другим пользователям, — отказ, как
 // настройки: кто может его менять, тот раздаёт права в базе (под Unix права
-// не проверяются, как у файла настроек).
-func loadRules(path, service string, log *slog.Logger) (*policy.File, error) {
-	return policy.Load(path, policy.Options{Service: service, Kind: policy.DB,
-		Check: func(*policy.Rules) error { return winacl.CheckConfig(path) }, Log: log})
+// не проверяются, как у файла настроек). approvals — в настройках есть
+// раздел approvals: без него правило с approve_over остановило бы каждое
+// такое действие навсегда — версия файла с ним не берётся.
+func loadRules(path, service string, approvals bool, log *slog.Logger) (*policy.File, error) {
+	check := func(r *policy.Rules) error {
+		for _, x := range r.Own() {
+			if x.Grant.Approve && !approvals {
+				return fmt.Errorf("rule %d: approve_over needs the section approvals in the config of %s: where the decisions of people are (esapprove)", x.N, service)
+			}
+		}
+		return winacl.CheckConfig(path)
+	}
+	return policy.Load(path, policy.Options{Service: service, Kind: policy.DB, Check: check, Log: log})
 }
 
 // loadPeople — список сотрудников сетевого режима (users_file); nil — его
@@ -942,23 +1137,28 @@ func loadPeople(cfg *Config, log *slog.Logger) (*users.List, error) {
 // человеку из списка сотрудников — по имени и отделу из списка, агенту из
 // agents и агенту stdio — по имени (его называет people группы правил).
 // Ядро спрашивает на каждом запросе: новая версия правил или списка
-// действует с первого запроса после того, как сервер её прочёл.
+// действует с первого запроса после того, как сервер её прочёл. Там же — кто
+// отвечает за агента без человека (owner списка или agents): в квитанцию.
 func grantFor(rules *policy.File, people *users.List, agents []mcpcore.HTTPAgent, name string) func() mcpcore.Grant {
-	agent := slices.ContainsFunc(agents, func(a mcpcore.HTTPAgent) bool { return a.Name == name })
+	at := slices.IndexFunc(agents, func(a mcpcore.HTTPAgent) bool { return a.Name == name })
 	return func() mcpcore.Grant {
 		rs := rules.Rules()
-		p := policy.Person{Name: name}
-		if people != nil && !agent {
+		p, owner := policy.Person{Name: name}, ""
+		switch {
+		case at >= 0:
+			owner = agents[at].Owner
+		case people != nil:
 			for _, e := range people.People() {
 				if e.Name == name && e.Vouches == "" {
-					p.Department = e.Department
+					p.Department, owner = e.Department, e.Owner
 					break
 				}
 			}
 		}
 		g := rs.Grant(p)
-		return mcpcore.Grant{Version: rs.Version(), Rule: g.Rule, Write: g.Write, Undo: g.Undo, Limits: mcpcore.Limits{
-			MaxRows: g.MaxRows, RowLimit: g.RowLimit, WindowRows: g.WindowRows, Window: g.Window, ActionsPerMinute: g.ActionsPerMinute}}
+		return mcpcore.Grant{Version: rs.Version(), Rule: g.Rule, Write: g.Write, Undo: g.Undo, Owner: owner, Limits: mcpcore.Limits{
+			MaxRows: g.MaxRows, RowLimit: g.RowLimit, WindowRows: g.WindowRows, Window: g.Window, ActionsPerMinute: g.ActionsPerMinute,
+			Approve: g.Approve, ApproveOver: g.ApproveOver}}
 	}
 }
 
@@ -969,7 +1169,7 @@ func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
 	if file == "" {
 		file = cfg.Policy
 	}
-	f, err := loadRules(file, cfg.Service, nil)
+	f, err := loadRules(file, cfg.Service, cfg.Approvals != nil, nil)
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
@@ -977,10 +1177,22 @@ func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
 	for _, line := range f.Rules().Text(file) {
 		fmt.Fprintln(stdout, line)
 	}
+	for _, w := range uselessWords(cfg, f.Rules()) {
+		fmt.Fprintln(stdout, "note:", w)
+	}
 	if len(f.Rules().Own()) == 0 {
 		// Годный файл без правил этой службы (P-852): сервер с ним
 		// запускается и отказывает на каждый вызов.
 		fmt.Fprintf(stdout, "no rule is for %s: the server refuses every call until one is added\n", cfg.Service)
+	}
+	if a := cfg.Approvals; a != nil {
+		fmt.Fprintf(stdout, "approvals: the decisions of %s are read from %s\n", a.Gateway, a.Receipts)
+	}
+	for _, line := range notifyText(cfg) {
+		fmt.Fprintln(stdout, line)
+	}
+	if cfg.System == "http" {
+		return checkHTTPSystem(cfg, stdout, stderr)
 	}
 	return 0
 }

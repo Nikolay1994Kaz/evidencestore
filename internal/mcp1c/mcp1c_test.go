@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -644,6 +646,41 @@ func TestAnswersNotTaken(t *testing.T) {
 			t.Fatalf("%+v", o.Action)
 		}
 	})
+}
+
+// TestSwitchingProtocols — на ответ 101 net/http отдаёт само соединение, и срок
+// запроса на его чтение не действует: вызов висел бы вечно, держа замок
+// действий агента. Это не ответ 1С: исход выясняет fence, как при обрыве.
+func TestSwitchingProtocols(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.Read(make([]byte, 64<<10))
+		io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		io.Copy(io.Discard, conn)
+	}()
+	c := &client{base: "http://" + ln.Addr().String(), http: &http.Client{}}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.call(context.Background(), time.Second, http.MethodPost, "/execute", map[string]any{}, nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if lost := new(lostError); !errors.As(err, &lost) || !strings.Contains(err.Error(), "1C answered 101") {
+			t.Errorf("%v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the call hangs")
+	}
 }
 
 // TestFencedID — номер закрыт fence раньше, чем дошёл запрос действия: 409 с

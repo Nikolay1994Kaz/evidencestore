@@ -256,7 +256,7 @@ func TestParallelSessionsKeepTheRateLimit(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, "parallel"); err == nil {
+			if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, "parallel", ""); err == nil {
 				mu.Lock()
 				passed++
 				mu.Unlock()
@@ -353,7 +353,7 @@ func TestQueuedActionsAreCountedWhenTheyRun(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := s.execute([]string{"UPDATE accounts SET note = 'q' WHERE id = 1"}, "queued"); err == nil {
+			if _, err := s.execute([]string{"UPDATE accounts SET note = 'q' WHERE id = 1"}, "queued", ""); err == nil {
 				pm.Lock()
 				passed++
 				pm.Unlock()
