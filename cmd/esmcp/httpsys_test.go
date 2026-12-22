@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/config"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcphttp"
 )
@@ -73,6 +74,14 @@ func TestConfigHTTP(t *testing.T) {
 	if h := c.HTTP; h.description == nil || h.description.Name != "crm" || h.Secrets["webhook"] != filepath.Join(dir, "crm.webhook") || h.Description != filepath.Join(dir, "crm.json") ||
 		c.PGSource != "" || h.SettleWait.D() != time.Second {
 		t.Fatalf("%+v", c.HTTP)
+	}
+	// Сроки настроек доходят до сервера; не названные остаются обычными.
+	h := *c.HTTP
+	settle := config.Duration(7 * time.Second)
+	h.ActionTimeout, h.SettleWait = nil, &settle
+	mc := mcphttp.Config{ActionTimeout: time.Hour}
+	if h.timeouts(&mc); mc.ReplyTimeout != 5*time.Second || mc.ActionTimeout != time.Hour || mc.SettleWait != 7*time.Second {
+		t.Errorf("the times of the server: %v, %v, %v", mc.ReplyTimeout, mc.ActionTimeout, mc.SettleWait)
 	}
 	good, err := os.ReadFile(path)
 	if err != nil {

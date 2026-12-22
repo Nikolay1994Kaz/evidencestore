@@ -85,6 +85,23 @@ func TestAlertOf(t *testing.T) {
 			}
 		}
 	}
+	// Запись называется, пока название короткое: длинное — текст, который агент
+	// написал в аргумент, и чужому мессенджеру он ни к чему. Название из исхода,
+	// выясненного позже, — так же.
+	long := strings.Repeat("9", 97)
+	for body, want := range map[string]string{
+		`{"change":{"system":"crm","record":{"id":"` + long + `"},"after":{"a":1}}}`:  "id " + long,
+		`{"change":{"system":"crm","record":{"id":"` + long + `9"},"after":{"a":1}}}`: "",
+		`{"record":"id 410"}`:            "id 410",
+		`{"record":"id ` + long + `9"}`:  "",
+		`{"record":"id 410\n<a>"}`:       `id 410\u000a<a>`,
+		`{"change":5,"record":"id 410"}`: "", // изменение не прочесть — и записи за ним не видно
+		`{`:                              "",
+	} {
+		if got := recordOf(json.RawMessage(body)); got != want {
+			t.Errorf("%s: %q, not %q", body, got, want)
+		}
+	}
 }
 
 // notifying — настройки с одним получателем url и очередью в каталоге dir.
@@ -142,6 +159,19 @@ func TestSessionsDeliverOnce(t *testing.T) {
 // кончился: на выходе он доставляет её сам — следующего запуска могло бы и не
 // быть.
 func TestTheLastSessionDelivers(t *testing.T) {
+	t.Run("stdin is closed", func(t *testing.T) { lastSessionDelivers(t, (*alerts).Close) })
+	t.Run("a signal", func(t *testing.T) {
+		left := -1
+		defer func(was func(int)) { osExit = was }(osExit)
+		osExit = func(code int) { left = code }
+		lastSessionDelivers(t, func(a *alerts) { a.exit(3) })
+		if left != 3 {
+			t.Errorf("the server left with %d", left)
+		}
+	})
+}
+
+func lastSessionDelivers(t *testing.T, leave func(*alerts)) {
 	people := newTarget(t)
 	dir, log := t.TempDir(), slog.New(slog.DiscardHandler)
 	open := func() *alerts {
@@ -159,7 +189,7 @@ func TestTheLastSessionDelivers(t *testing.T) {
 	if err := second.queue.Append(ev); err != nil {
 		t.Fatal(err)
 	}
-	second.Close()
+	leave(second)
 	if got := people.wait(t, 0); len(got) != 1 || !strings.Contains(got[0], "waits for a decision") {
 		t.Errorf("both sessions have ended, and the target got %q", got)
 	}

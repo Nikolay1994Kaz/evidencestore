@@ -170,12 +170,11 @@ func (c *Core) CutOff() ([]string, error) {
 	return names, nil
 }
 
-// settle — Settle под взятым замком. Без ошибок — выяснять больше нечего до
-// следующей паники или незаписанной квитанции исхода (c.settled).
+// settle — Settle под взятым замком. Ошибка — кто-то остался без исхода, и
+// следующее действие спросит снова.
 func (c *Core) settle(ctx context.Context) (int, error) {
 	f, ok := c.adapter.(Settler)
 	if !ok || c.adapter.Settings().Receipts.Path == "" {
-		c.settled.Store(true)
 		return 0, nil
 	}
 	s, err := c.load()
@@ -247,11 +246,7 @@ pass:
 		c.log.Warn("an action was cut off in the middle (a stop of the server, a panic or a lost receipt): its outcome is settled by the system",
 			"action", id, "outcome", a.Outcome, "rows", a.Rows, "rows_unknown", a.RowsUnknown)
 	}
-	if len(errs) > 0 {
-		return done, errors.Join(errs...)
-	}
-	c.settled.Store(true)
-	return done, nil
+	return done, errors.Join(errs...)
 }
 
 // untold — тело исхода unknown с причиной CauseCannotTell для действия o,

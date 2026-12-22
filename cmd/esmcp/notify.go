@@ -184,8 +184,11 @@ func (a *alerts) Close() {
 // exit — выход по сигналу (serveStdio): сперва дослать тревоги.
 func (a *alerts) exit(code int) {
 	a.Close()
-	os.Exit(code)
+	osExit(code)
 }
+
+// osExit — os.Exit; в тестах — своё.
+var osExit = os.Exit
 
 // kept — что ядро зовёт на каждую записанную квитанцию исхода; nil — тревог
 // нет.

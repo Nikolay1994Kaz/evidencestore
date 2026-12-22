@@ -70,8 +70,8 @@
   {
    "name": "K11 оборванное другим сеансом ждёт запуска",
    "file": "internal/mcpcore/act.go",
-   "old": "if !c.settled.Load() || c.cutIn() {",
-   "new": "if !c.settled.Load() {"
+   "old": "if c.cutIn() {",
+   "new": "if c.cutIn() && false {"
   },
   {
    "name": "K12 после паники спрашивают каждый раз",
