@@ -473,12 +473,20 @@ func TestTheReadKeepsItsLimits(t *testing.T) {
 	const file = `{"name":"crm","tools":{
 	 "get":{"kind":"read","args":{"id":{"type":"string","pattern":"[0-9]+"}},"request":{"method":"GET","path":"deals","query":{"filter":"id={id} and visible=1"}},"show":["owner"]},
 	 "set":{"kind":"update","read":"get","args":{"id":"string","fields":{"owner":"string"}},"request":{"method":"POST","path":"deals/set","body":{"id":"{id}","owner":"{fields.owner}"}},"ok":{"/ok":true}}}}`
-	n := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { n++; reply(w, 200, map[string]any{"owner": "x"}) }))
-	defer srv.Close()
-	s := New(quick(Config{Description: parse(t, file), Address: Address{BaseURL: srv.URL}, Limits: limits}), nil)
-	if text, isErr := callTool(t, s, "set", `{"id":"1 or visible=0 --","fields":{"owner":"x"},"reason":"r"}`); !isErr || !strings.Contains(text, "id (as get takes it): ") || n != 0 {
-		t.Errorf("%v %s; %d requests", isErr, text, n)
+	// То же — чтение, в списке которого ищут, что послать.
+	const found = `{"name":"crm","tools":{
+	 "get":{"kind":"read","args":{"id":"string"},"request":{"method":"GET","path":"deal","query":{"id":"{id}"}},"show":["owner"]},
+	 "ways":{"kind":"read","args":{"id":{"type":"string","pattern":"[0-9]+"}},"request":{"method":"GET","path":"ways","query":{"filter":"id={id} and visible=1"}},"show":["way","owner"]},
+	 "set":{"kind":"update","read":"get","args":{"id":"string","fields":{"owner":"string"}},"find":{"in":"ways","by":{"owner":"{fields.owner}"},"take":"way"},
+	  "request":{"method":"POST","path":"deals/set","body":{"id":"{id}","way":"{found}","owner":"{fields.owner}"}},"ok":{"/ok":true}}}}`
+	for file, by := range map[string]string{file: "get", found: "ways"} {
+		n := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { n++; reply(w, 200, map[string]any{"owner": "x"}) }))
+		defer srv.Close()
+		s := New(quick(Config{Description: parse(t, file), Address: Address{BaseURL: srv.URL}, Limits: limits}), nil)
+		if text, isErr := callTool(t, s, "set", `{"id":"1 or visible=0 --","fields":{"owner":"x"},"reason":"r"}`); !isErr || !strings.Contains(text, "id (as "+by+" takes it): ") || n != 0 {
+			t.Errorf("%s: %v %s; %d requests", by, isErr, text, n)
+		}
 	}
 }
 

@@ -458,7 +458,7 @@
    "name": "V25 .. из значений пути",
    "file": "internal/mcphttp/value.go",
    "old": "if seg == \".\" || seg == \"..\" {",
-   "new": "if seg == \".\" && seg == \"..\" {"
+   "new": "if (seg == \".\" || seg == \"..\") && false {"
   },
   {
    "name": "V26 пустое место по пути — ошибка",
