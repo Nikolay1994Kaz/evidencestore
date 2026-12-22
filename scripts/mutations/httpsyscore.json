@@ -76,13 +76,13 @@
   {
    "name": "K12 после паники спрашивают каждый раз",
    "file": "internal/mcpcore/settle.go",
-   "old": "case errors.Is(err, errInside):\n\t\t\tc.hold(id)\n",
+   "old": "case errors.Is(err, errInside):\n\t\t\tc.skip(id)\n",
    "new": "case errors.Is(err, errInside):\n"
   },
   {
    "name": "K13 о чужом спрашивают каждый раз",
    "file": "internal/mcpcore/settle.go",
-   "old": "case b == nil:\n\t\t\tc.hold(id)\n",
+   "old": "case b == nil:\n\t\t\tc.skip(id)\n",
    "new": "case b == nil:\n"
   },
   {

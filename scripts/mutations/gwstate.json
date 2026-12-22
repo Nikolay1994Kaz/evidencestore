@@ -150,7 +150,7 @@
   {
    "name": "T4 выясняются действия всех агентов шлюза, а не своего",
    "file": "internal/mcpcore/settle.go",
-   "old": "\t\tif o.Agent == agent && !c.isHeld(o.ActionID) {\n\t\t\tlist = append(list, o)\n\t\t}\n",
+   "old": "\t\tif o.Agent == agent && !c.isSkipped(o.ActionID) {\n\t\t\tlist = append(list, o)\n\t\t}\n",
    "new": "\t\tlist = append(list, o)\n"
   },
   {

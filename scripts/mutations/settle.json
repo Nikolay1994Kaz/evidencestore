@@ -199,8 +199,8 @@
   {
    "name": "S34 cutIn берёт и квитанции исхода — список без оборванных ждёт замок",
    "file": "internal/mcpcore/settle.go",
-   "old": "return slices.ContainsFunc(s.Open, func(o Cut) bool { return o.Agent == agent && !c.isHeld(o.ActionID) })",
-   "new": "return true || slices.ContainsFunc(s.Open, func(o Cut) bool { return o.Agent == agent && !c.isHeld(o.ActionID) })"
+   "old": "return slices.ContainsFunc(s.Open, func(o Cut) bool { return o.Agent == agent && !c.isSkipped(o.ActionID) })",
+   "new": "return true || slices.ContainsFunc(s.Open, func(o Cut) bool { return o.Agent == agent && !c.isSkipped(o.ActionID) })"
   },
   {
    "name": "S35 CutOff не снимает имя исходом",
