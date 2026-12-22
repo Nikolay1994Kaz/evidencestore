@@ -70,7 +70,9 @@ const STATUS = {
 };
 // OUTCOMES — чем кончилось действие, которое пошло по одобрению.
 const OUTCOMES = { committed: "разрешено и выполнено", pending: "разрешено, выполняется", unknown: "разрешено, чем кончилось — неизвестно" };
-const statusText = (r) => (r.status === "used" && r.ran ? OUTCOMES[r.ran.outcome] || "разрешено, исход: " + r.ran.outcome : STATUS[r.status] || r.status);
+// movedOn — разрешённое сделано, а в записи после него стояло иное (view.Action.Seen).
+const movedOn = (r) => Boolean(r.status === "used" && r.ran && r.ran.outcome === "committed" && r.ran.seen === "other");
+const statusText = (r) => (movedOn(r) ? "разрешено, а в записи иное" : r.status === "used" && r.ran ? OUTCOMES[r.ran.outcome] || "разрешено, исход: " + r.ran.outcome : STATUS[r.status] || r.status);
 
 // --- текст, как он есть ---
 
@@ -167,7 +169,7 @@ function row(r) {
   const b = button("row", "", () => openRequest(r.ref));
   b.append(el("span", { class: "muted", text: stamp(r.time) }),
     plainly("span", "what", whoText(r) + " — " + headline(r).toLowerCase() + ", " + r.source + (r.by ? " · " + r.by : "")),
-    el("span", { class: "badge " + r.status, text: statusText(r) }));
+    el("span", { class: "badge " + (movedOn(r) ? "moved" : r.status), text: statusText(r) }));
   return b;
 }
 
@@ -263,7 +265,7 @@ async function openRequest(ref, said) {
 
 function content(d, said) {
   const c = el("div", { class: "content" });
-  c.append(el("h2", { id: "d-title", text: headline(d) }), el("span", { class: "badge " + d.status, text: statusText(d) }));
+  c.append(el("h2", { id: "d-title", text: headline(d) }), el("span", { class: "badge " + (movedOn(d) ? "moved" : d.status), text: statusText(d) }));
   if (said) c.append(el("div", { class: "box bad", text: said }));
   const dl = el("dl");
   const put = (k, v) => { if (v) dl.append(el("dt", { text: k }), plainly("dd", "", v)); };
@@ -343,7 +345,7 @@ function outcome(d) {
       el("p", { text: "Сам агент о решении не узнает. Передайте это тому, кто с ним работает, — пусть вставит агенту:" }), el("div", { class: "say" }, el("code", { text: say }), copy));
   }
   case "used":
-    if (d.ran && d.ran.outcome === "committed" && d.ran.seen === "other") {
+    if (movedOn(d)) {
       return box("warn", "Разрешение — " + d.by + ", " + stamp(d.at) + ". Система сказала, что изменение сделано: " + d.ran.id + ", " + stamp(d.ran.time) + ". Но в записи после него стояло не то, что вы разрешили: её дальше двинул робот или человек, или система не дала изменить поле. Посмотрите запись.");
     }
     return box("ok", "Разрешение — " + d.by + ", " + stamp(d.at) + ". " + (d.ran && d.ran.outcome === "committed" ? "Действие выполнено: " + d.ran.id + ", " + stamp(d.ran.time) + "." :

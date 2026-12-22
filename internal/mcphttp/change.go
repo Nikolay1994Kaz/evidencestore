@@ -209,7 +209,7 @@ func (s *Server) change(st *mcpcore.Step, rc *Receipt, t *tool, in input, approv
 // repeated — слова агенту: то же изменение уже послано действием d.
 func repeated(d *mcpcore.Doubt) error {
 	head := fmt.Sprintf("the same change was sent already, at %s UTC (action %s), and ", d.Time().Format(time.DateTime), d.ActionID)
-	again := fmt.Sprintf("If a person has looked at the record and wants this change again, the server takes it %s after the first one", mcpcore.RepeatKeep)
+	again := fmt.Sprintf("If a person has looked at the record and wants this change again, the server takes it %d minutes after the first one", int(mcpcore.RepeatKeep/time.Minute))
 	switch {
 	case d.Outcome == "unknown":
 		return errors.New(head + "nobody knows whether it is made: it may still come. Do not repeat it: ask a person to check the record. " + again)
@@ -230,6 +230,9 @@ func (s *Server) find(ctx context.Context, t *tool, in input) (any, error) {
 	if !isList {
 		list = []any{v}
 	}
+	// Что назвать, когда не нашлось: значения поля, по которому искали; а если
+	// искали только по аргументам — их.
+	byField := slices.ContainsFunc(sortedKeys(f.by), func(name string) bool { return strings.HasPrefix(f.by[name], argFields+".") })
 	var found []any
 	var others []string
 	for _, x := range list {
@@ -240,7 +243,7 @@ func (s *Server) find(ctx context.Context, t *tool, in input) (any, error) {
 			if given && !t.param(f.by[name]).same(want, got) {
 				fits = false
 			}
-			if s, isScalar := text(got); isScalar && strings.HasPrefix(f.by[name], argFields+".") && !slices.Contains(others, s) {
+			if s, isScalar := text(got); isScalar && strings.HasPrefix(f.by[name], argFields+".") == byField && !slices.Contains(others, s) {
 				others = append(others, s)
 			}
 		}
@@ -259,6 +262,8 @@ func (s *Server) find(ctx context.Context, t *tool, in input) (any, error) {
 		}
 	}
 	switch what := strings.Join(asked, ", "); {
+	case len(found) == 0 && len(others) == 0:
+		return nil, fmt.Errorf("%s has nothing with %s now", f.in.name, what)
 	case len(found) == 0:
 		return nil, fmt.Errorf("%s has nothing with %s now; it has: %s", f.in.name, what, short(strings.Join(others, ", "), maxErrorText))
 	case len(found) > 1:
