@@ -308,7 +308,7 @@
    "name": "G5 свободный текст в названии записи — без кавычек",
    "file": "internal/gateway/change.go",
    "old": "return r == ',' || r == '\"' || unicode.IsSpace(r) || !unicode.IsPrint(r) }) {",
-   "new": "return false }) {"
+   "new": "return false && unicode.IsSpace(r) }) {"
   },
   {
    "name": "W5 страница одобрений не знает, что в записи иное",
