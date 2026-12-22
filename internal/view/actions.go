@@ -75,11 +75,11 @@ type Action struct {
 	Tool   string `json:"tool"`
 	Reason string `json:"reason,omitempty"`
 	// Kind — что в What: sql (PostgreSQL), query (запрос 1С), ops (операции
-	// 1С), change (изменение записи в системе с HTTP API: «было → станет») или
-	// "" — в квитанции ничего из этого нет (откат).
+	// 1С) или "" — в квитанции ничего из этого нет (откат).
 	Kind string `json:"kind,omitempty"`
 	// What — начало того, что агент попросил выполнить (у операций 1С — их
-	// перечень: opsSummary); WhatLen — длина целого. Целиком — в карточке.
+	// перечень: opsSummary; у изменения записи в системе с HTTP API, Kind
+	// change, — «было → станет»); WhatLen — длина целого. Целиком — в карточке.
 	What    string `json:"what"`
 	WhatLen int    `json:"what_len"`
 	// Settled — квитанция исхода есть. Outcome — committed, failed, refused,
@@ -389,17 +389,17 @@ type actionBody struct {
 	FullXID string   `json:"xid8"`
 	Tags    []string `json:"tags"`
 
-	Query       string          `json:"query"`
-	Ops         json.RawMessage `json:"ops"`
-	User1C      string          `json:"user_1c"`
-	Changes     []ActionChange  `json:"changes"`
-	ChangesMore int             `json:"changes_more"`
-
 	// Изменение записи в системе с HTTP API (mcphttp.Receipt).
 	Change  json.RawMessage `json:"change"`
 	Seen    string          `json:"seen"`
 	Now     json.RawMessage `json:"now"`
 	Settled string          `json:"settled"`
+
+	Query       string          `json:"query"`
+	Ops         json.RawMessage `json:"ops"`
+	User1C      string          `json:"user_1c"`
+	Changes     []ActionChange  `json:"changes"`
+	ChangesMore int             `json:"changes_more"`
 }
 
 // refusedByRules — причина отказа по правилам файла правил (п. 118):
@@ -413,15 +413,15 @@ func (b *actionBody) what() (kind, text string) {
 	switch {
 	case b.SQL != "":
 		return "sql", b.SQL
-	case b.Query != "":
-		return "query", b.Query
-	case len(b.Ops) > 0 && string(b.Ops) != "null":
-		return "ops", string(b.Ops)
 	case len(b.Change) > 0 && string(b.Change) != "null":
 		if c, err := gateway.ParseChange(b.Change); err == nil {
 			return "change", c.Text()
 		}
 		return "change", string(b.Change)
+	case b.Query != "":
+		return "query", b.Query
+	case len(b.Ops) > 0 && string(b.Ops) != "null":
+		return "ops", string(b.Ops)
 	}
 	return "", ""
 }
@@ -936,10 +936,10 @@ func (a *Actions) Detail(ref string) (ActionDetail, bool) {
 	} else {
 		var b actionBody
 		_ = json.Unmarshal(r.Body, &b)
+		d.Change = b.recordChange()
 		if _, text := b.what(); text != "" {
 			d.Full = text
 		}
-		d.Change = b.recordChange()
 	}
 	// Что строка списка держит обрезанным — из квитанции исхода целиком:
 	// изменения 1С, ответы базы, ошибка. Только у строки из целой квитанции:
