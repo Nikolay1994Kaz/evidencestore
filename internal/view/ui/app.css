@@ -144,6 +144,17 @@ button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; back
   .detail .card { padding:16px; }
   .detail dl { grid-template-columns:1fr; }
 }
+.marks { display:flex; flex-wrap:wrap; gap:3px; margin-top:3px; }
+.marks .chip { padding:0 6px; font-size:11px; }
+.chip.denied { background:var(--refused-bg); color:var(--refused-text); }
+.chip.unbound { background:#fdf3dc; color:#7a5312; border-color:#e3c27a; }
+.calls s.denied { color:var(--refused-text); }
+.call.denied pre { background:var(--refused-bg); border-color:var(--refused); }
+.verdict { display:inline-block; padding:0 8px; border-radius:10px; font-size:12px; }
+.verdict.yes { background:var(--local-bg); color:var(--local-text); font-weight:600; }
+.verdict.no { background:var(--refused-bg); color:var(--refused-text); font-weight:600; }
+.verdict.auto { background:var(--bg); color:var(--muted); border:1px solid var(--line); }
+.note { color:var(--muted); font-size:12px; margin:0 0 6px; }
 @media (prefers-reduced-motion: reduce) {
   .live .pulse, tbody tr.fresh, tbody tr.changed, .rcard.bump .rnum { animation:none; }
   .rbar span { transition:none; }

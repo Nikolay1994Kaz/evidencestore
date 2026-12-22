@@ -254,6 +254,9 @@ type usageOut struct {
 	Out        int64 `json:"out"`
 	CacheRead  int64 `json:"cache_read,omitempty"`
 	CacheWrite int64 `json:"cache_write,omitempty"`
+	// CostMicros — во что вопрос обошёлся, в миллионных доллара США, по
+	// подсчёту клиента (telemetry.go): при подписке — цена того же через API.
+	CostMicros int64 `json:"cost_usd_micros,omitempty"`
 }
 
 func (u *usage) report() *usageOut {

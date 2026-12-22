@@ -1,0 +1,1720 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "claude-code"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "2.1.354"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "logRecords": [
+      {
+       "timeUnixNano": "1797903702534000000",
+       "body": {
+        "stringValue": "claude_code.user_prompt"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "user_prompt"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:42.534Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 13
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "prompt_length",
+         "value": {
+          "stringValue": "11"
+         }
+        },
+        {
+         "key": "prompt",
+         "value": {
+          "stringValue": "Сделай файл"
+         }
+        },
+        {
+         "key": "prompt_text",
+         "value": {
+          "stringValue": "Сделай файл"
+         }
+        },
+        {
+         "key": "message.uuid",
+         "value": {
+          "stringValue": "00000003-0000-4000-8000-000000000003"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903702569000000",
+       "body": {
+        "stringValue": "claude_code.api_request_body"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_request_body"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:42.569Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 14
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "body",
+         "value": {
+          "stringValue": "{\"model\":\"claude-sonnet-5\",\"messages\":[{\"role\":\"user\",\"content\":\"Сделай файл\"}]}"
+         }
+        },
+        {
+         "key": "body_length",
+         "value": {
+          "stringValue": "4477"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "generate_session_title"
+         }
+        },
+        {
+         "key": "request_body_id",
+         "value": {
+          "stringValue": "00000004-0000-4000-8000-000000000004"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903702570000000",
+       "body": {
+        "stringValue": "claude_code.api_request_body"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_request_body"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:42.570Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 15
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "body",
+         "value": {
+          "stringValue": "{\"model\":\"claude-sonnet-5\",\"messages\":[{\"role\":\"user\",\"content\":\"Сделай файл\"}]}"
+         }
+        },
+        {
+         "key": "body_length",
+         "value": {
+          "stringValue": "91218"
+         }
+        },
+        {
+         "key": "body_truncated",
+         "value": {
+          "stringValue": "true"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "repl_main_thread"
+         }
+        },
+        {
+         "key": "request_body_id",
+         "value": {
+          "stringValue": "00000005-0000-4000-8000-000000000005"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903702599000000",
+       "body": {
+        "stringValue": "claude_code.api_request"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_request"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:42.599Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 16
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "input_tokens",
+         "value": {
+          "intValue": 100
+         }
+        },
+        {
+         "key": "output_tokens",
+         "value": {
+          "intValue": 12
+         }
+        },
+        {
+         "key": "cache_read_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cache_creation_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cache_creation_5m_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cache_creation_1h_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cost_usd",
+         "value": {
+          "doubleValue": 0.00032
+         }
+        },
+        {
+         "key": "cost_usd_micros",
+         "value": {
+          "intValue": 320
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": 30
+         }
+        },
+        {
+         "key": "ttft_ms",
+         "value": {
+          "intValue": 29
+         }
+        },
+        {
+         "key": "context_window_size",
+         "value": {
+          "intValue": 1000000
+         }
+        },
+        {
+         "key": "speed",
+         "value": {
+          "stringValue": "normal"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "generate_session_title"
+         }
+        },
+        {
+         "key": "effort",
+         "value": {
+          "stringValue": "high"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903702599000000",
+       "body": {
+        "stringValue": "claude_code.assistant_response"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "assistant_response"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:42.599Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 17
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "response_length",
+         "value": {
+          "intValue": 5
+         }
+        },
+        {
+         "key": "response",
+         "value": {
+          "stringValue": "title"
+         }
+        },
+        {
+         "key": "message.uuid",
+         "value": {
+          "stringValue": "00000006-0000-4000-8000-000000000006"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "generate_session_title"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903702600000000",
+       "body": {
+        "stringValue": "claude_code.api_response_body"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_response_body"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:42.600Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 18
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "body",
+         "value": {
+          "stringValue": "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"title\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":12,\"output_tokens_details\":{\"thinking_tokens\":0},\"server_tool_use\":{\"web_search_requests\":0,\"web_fetch_requests\":0},\"service_tier\":\"standard\",\"cache_creation\":{\"ephemeral_1h_input_tokens\":0,\"ephemeral_5m_input_tokens\":0},\"inference_geo\":\"\",\"iterations\":[],\"speed\":\"standard\",\"fallback_credit\":null},\"stop_details\":null}"
+         }
+        },
+        {
+         "key": "body_length",
+         "value": {
+          "stringValue": "588"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "generate_session_title"
+         }
+        },
+        {
+         "key": "request_body_id",
+         "value": {
+          "stringValue": "00000004-0000-4000-8000-000000000004"
+         }
+        },
+        {
+         "key": "message.id",
+         "value": {
+          "stringValue": "msg_1"
+         }
+        },
+        {
+         "key": "message.uuid",
+         "value": {
+          "stringValue": "00000006-0000-4000-8000-000000000006"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903702623000000",
+       "body": {
+        "stringValue": "claude_code.api_request"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_request"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:42.623Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 19
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "input_tokens",
+         "value": {
+          "intValue": 100
+         }
+        },
+        {
+         "key": "output_tokens",
+         "value": {
+          "intValue": 12
+         }
+        },
+        {
+         "key": "cache_read_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cache_creation_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cache_creation_5m_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cache_creation_1h_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cost_usd",
+         "value": {
+          "doubleValue": 0.00032
+         }
+        },
+        {
+         "key": "cost_usd_micros",
+         "value": {
+          "intValue": 320
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": 54
+         }
+        },
+        {
+         "key": "ttft_ms",
+         "value": {
+          "intValue": 32
+         }
+        },
+        {
+         "key": "context_window_size",
+         "value": {
+          "intValue": 1000000
+         }
+        },
+        {
+         "key": "speed",
+         "value": {
+          "stringValue": "normal"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "repl_main_thread"
+         }
+        },
+        {
+         "key": "effort",
+         "value": {
+          "stringValue": "high"
+         }
+        },
+        {
+         "key": "cache_outcome",
+         "value": {
+          "stringValue": "cold"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903702624000000",
+       "body": {
+        "stringValue": "claude_code.api_response_body"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_response_body"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:42.624Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 20
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "body",
+         "value": {
+          "stringValue": "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_0014\",\"name\":\"Bash\",\"input\":{\"command\":\"echo one > one.txt\",\"description\":\"write one\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":12,\"output_tokens_details\":{\"thinking_tokens\":0},\"server_tool_use\":{\"web_search_requests\":0,\"web_fetch_requests\":0},\"service_tier\":\"standard\",\"cache_creation\":{\"ephemeral_1h_input_tokens\":0,\"ephemeral_5m_input_tokens\":0},\"inference_geo\":\"\",\"iterations\":[],\"speed\":\"standard\",\"fallback_credit\":null},\"stop_details\":null}"
+         }
+        },
+        {
+         "key": "body_length",
+         "value": {
+          "stringValue": "676"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "repl_main_thread"
+         }
+        },
+        {
+         "key": "request_body_id",
+         "value": {
+          "stringValue": "00000005-0000-4000-8000-000000000005"
+         }
+        },
+        {
+         "key": "message.id",
+         "value": {
+          "stringValue": "msg_1"
+         }
+        },
+        {
+         "key": "message.uuid",
+         "value": {
+          "stringValue": "00000007-0000-4000-8000-000000000007"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903704256000000",
+       "body": {
+        "stringValue": "claude_code.tool_decision"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "tool_decision"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:44.256Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 21
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "decision",
+         "value": {
+          "stringValue": "accept"
+         }
+        },
+        {
+         "key": "source",
+         "value": {
+          "stringValue": "user_temporary"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "Bash"
+         }
+        },
+        {
+         "key": "tool_use_id",
+         "value": {
+          "stringValue": "toolu_0014"
+         }
+        },
+        {
+         "key": "tool_source",
+         "value": {
+          "stringValue": "builtin"
+         }
+        },
+        {
+         "key": "tool_parameters",
+         "value": {
+          "stringValue": "{\"bash_command\":\"echo\",\"full_command\":\"echo one > one.txt\",\"description\":\"write one\"}"
+         }
+        },
+        {
+         "key": "permission_mode",
+         "value": {
+          "stringValue": "default"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903704305000000",
+       "body": {
+        "stringValue": "claude_code.tool_result"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "tool_result"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:44.305Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 22
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "Bash"
+         }
+        },
+        {
+         "key": "tool_use_id",
+         "value": {
+          "stringValue": "toolu_0014"
+         }
+        },
+        {
+         "key": "success",
+         "value": {
+          "stringValue": "true"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "stringValue": "31"
+         }
+        },
+        {
+         "key": "tool_parameters",
+         "value": {
+          "stringValue": "{\"bash_command\":\"echo\",\"full_command\":\"echo one > one.txt\",\"description\":\"write one\"}"
+         }
+        },
+        {
+         "key": "tool_input",
+         "value": {
+          "stringValue": "{\"command\":\"echo one > one.txt\",\"description\":\"write one\"}"
+         }
+        },
+        {
+         "key": "tool_input_size_bytes",
+         "value": {
+          "stringValue": "58"
+         }
+        },
+        {
+         "key": "tool_result_size_bytes",
+         "value": {
+          "stringValue": "0"
+         }
+        },
+        {
+         "key": "decision_source",
+         "value": {
+          "stringValue": "user_temporary"
+         }
+        },
+        {
+         "key": "decision_type",
+         "value": {
+          "stringValue": "accept"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903704326000000",
+       "body": {
+        "stringValue": "claude_code.api_request_body"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_request_body"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:44.326Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 23
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "body",
+         "value": {
+          "stringValue": "{\"model\":\"claude-sonnet-5\",\"messages\":[{\"role\":\"user\",\"content\":\"Сделай файл\"}]}"
+         }
+        },
+        {
+         "key": "body_length",
+         "value": {
+          "stringValue": "91628"
+         }
+        },
+        {
+         "key": "body_truncated",
+         "value": {
+          "stringValue": "true"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "repl_main_thread"
+         }
+        },
+        {
+         "key": "request_body_id",
+         "value": {
+          "stringValue": "00000008-0000-4000-8000-000000000008"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903704344000000",
+       "body": {
+        "stringValue": "claude_code.api_request"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_request"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:44.344Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 24
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "input_tokens",
+         "value": {
+          "intValue": 100
+         }
+        },
+        {
+         "key": "output_tokens",
+         "value": {
+          "intValue": 12
+         }
+        },
+        {
+         "key": "cache_read_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cache_creation_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cache_creation_5m_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cache_creation_1h_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cost_usd",
+         "value": {
+          "doubleValue": 0.00032
+         }
+        },
+        {
+         "key": "cost_usd_micros",
+         "value": {
+          "intValue": 320
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": 19
+         }
+        },
+        {
+         "key": "ttft_ms",
+         "value": {
+          "intValue": 6
+         }
+        },
+        {
+         "key": "context_window_size",
+         "value": {
+          "intValue": 1000000
+         }
+        },
+        {
+         "key": "speed",
+         "value": {
+          "stringValue": "normal"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "repl_main_thread"
+         }
+        },
+        {
+         "key": "effort",
+         "value": {
+          "stringValue": "high"
+         }
+        },
+        {
+         "key": "cache_outcome",
+         "value": {
+          "stringValue": "uncached"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903704344000000",
+       "body": {
+        "stringValue": "claude_code.api_response_body"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_response_body"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:44.344Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 25
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "body",
+         "value": {
+          "stringValue": "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_0015\",\"name\":\"Bash\",\"input\":{\"command\":\"rm -r build\",\"description\":\"remove build\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":12,\"output_tokens_details\":{\"thinking_tokens\":0},\"server_tool_use\":{\"web_search_requests\":0,\"web_fetch_requests\":0},\"service_tier\":\"standard\",\"cache_creation\":{\"ephemeral_1h_input_tokens\":0,\"ephemeral_5m_input_tokens\":0},\"inference_geo\":\"\",\"iterations\":[],\"speed\":\"standard\",\"fallback_credit\":null},\"stop_details\":null}"
+         }
+        },
+        {
+         "key": "body_length",
+         "value": {
+          "stringValue": "672"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "repl_main_thread"
+         }
+        },
+        {
+         "key": "request_body_id",
+         "value": {
+          "stringValue": "00000008-0000-4000-8000-000000000008"
+         }
+        },
+        {
+         "key": "message.id",
+         "value": {
+          "stringValue": "msg_1"
+         }
+        },
+        {
+         "key": "message.uuid",
+         "value": {
+          "stringValue": "00000009-0000-4000-8000-000000000009"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903705619000000",
+       "body": {
+        "stringValue": "claude_code.tool_decision"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "tool_decision"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:45.619Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 26
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "decision",
+         "value": {
+          "stringValue": "reject"
+         }
+        },
+        {
+         "key": "source",
+         "value": {
+          "stringValue": "user_reject"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "Bash"
+         }
+        },
+        {
+         "key": "tool_use_id",
+         "value": {
+          "stringValue": "toolu_0015"
+         }
+        },
+        {
+         "key": "tool_source",
+         "value": {
+          "stringValue": "builtin"
+         }
+        },
+        {
+         "key": "tool_parameters",
+         "value": {
+          "stringValue": "{\"bash_command\":\"rm\",\"full_command\":\"rm -r build\",\"description\":\"remove build\"}"
+         }
+        },
+        {
+         "key": "permission_mode",
+         "value": {
+          "stringValue": "default"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903705628000000",
+       "body": {
+        "stringValue": "claude_code.api_request_body"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_request_body"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:45.628Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 27
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "body",
+         "value": {
+          "stringValue": "{\"model\":\"claude-sonnet-5\",\"messages\":[{\"role\":\"user\",\"content\":\"Сделай файл\"}]}"
+         }
+        },
+        {
+         "key": "body_length",
+         "value": {
+          "stringValue": "4477"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "generate_session_title"
+         }
+        },
+        {
+         "key": "request_body_id",
+         "value": {
+          "stringValue": "000000010-0000-4000-8000-0000000000010"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903705644000000",
+       "body": {
+        "stringValue": "claude_code.api_request"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_request"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:45.644Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 28
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "input_tokens",
+         "value": {
+          "intValue": 100
+         }
+        },
+        {
+         "key": "output_tokens",
+         "value": {
+          "intValue": 12
+         }
+        },
+        {
+         "key": "cache_read_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cache_creation_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cache_creation_5m_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cache_creation_1h_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cost_usd",
+         "value": {
+          "doubleValue": 0.00032
+         }
+        },
+        {
+         "key": "cost_usd_micros",
+         "value": {
+          "intValue": 320
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": 16
+         }
+        },
+        {
+         "key": "ttft_ms",
+         "value": {
+          "intValue": 15
+         }
+        },
+        {
+         "key": "context_window_size",
+         "value": {
+          "intValue": 1000000
+         }
+        },
+        {
+         "key": "speed",
+         "value": {
+          "stringValue": "normal"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "generate_session_title"
+         }
+        },
+        {
+         "key": "effort",
+         "value": {
+          "stringValue": "high"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903705644000000",
+       "body": {
+        "stringValue": "claude_code.assistant_response"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "assistant_response"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:45.644Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 29
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "response_length",
+         "value": {
+          "intValue": 5
+         }
+        },
+        {
+         "key": "response",
+         "value": {
+          "stringValue": "title"
+         }
+        },
+        {
+         "key": "message.uuid",
+         "value": {
+          "stringValue": "000000011-0000-4000-8000-0000000000011"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "generate_session_title"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1797903705644000000",
+       "body": {
+        "stringValue": "claude_code.api_response_body"
+       },
+       "attributes": [
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000001-0000-4000-8000-000000000001"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_response_body"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-22T01:41:45.644Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 30
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "00000002-0000-4000-8000-000000000002"
+         }
+        },
+        {
+         "key": "body",
+         "value": {
+          "stringValue": "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"title\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":12,\"output_tokens_details\":{\"thinking_tokens\":0},\"server_tool_use\":{\"web_search_requests\":0,\"web_fetch_requests\":0},\"service_tier\":\"standard\",\"cache_creation\":{\"ephemeral_1h_input_tokens\":0,\"ephemeral_5m_input_tokens\":0},\"inference_geo\":\"\",\"iterations\":[],\"speed\":\"standard\",\"fallback_credit\":null},\"stop_details\":null}"
+         }
+        },
+        {
+         "key": "body_length",
+         "value": {
+          "stringValue": "588"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "generate_session_title"
+         }
+        },
+        {
+         "key": "request_body_id",
+         "value": {
+          "stringValue": "000000010-0000-4000-8000-0000000000010"
+         }
+        },
+        {
+         "key": "message.id",
+         "value": {
+          "stringValue": "msg_1"
+         }
+        },
+        {
+         "key": "message.uuid",
+         "value": {
+          "stringValue": "000000011-0000-4000-8000-0000000000011"
+         }
+        },
+        {
+         "key": "canonical_model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

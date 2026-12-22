@@ -312,8 +312,8 @@ func TestStreamPassesThroughAndIsRecorded(t *testing.T) {
 	}
 	// Вызов инструмента — с аргументами: руководитель видит команду (шаг
 	// 2.1; до него в квитанцию шло одно имя).
-	if fmt.Sprint(a.ToolCalls) != `[{Bash {"command":"rm -rf /tmp/x"} false}]` {
-		t.Errorf("tool calls: %+v", a.ToolCalls)
+	if got := callsOf(a.ToolCalls); got != `Bash {"command":"rm -rf /tmp/x"}` {
+		t.Errorf("tool calls: %s", got)
 	}
 
 	// В файл квитанций не попало то, что ему не положено: токен входа,
@@ -1048,7 +1048,8 @@ func TestLargestReceiptFitsARecord(t *testing.T) {
 			Encoding: strings.Repeat("e", 128), Bytes: 1 << 40, SHA256: strings.Repeat("0", 64)},
 		responseBody{Req: strings.Repeat("f", 16), Status: 599, Error: strings.Repeat("e", 64),
 			Answer: worst, AnswerCut: true, ToolUses: slicesRepeat(strings.Repeat("\x01", 128), maxTools), ToolCalls: worstCalls(), Stop: strings.Repeat("s", 64),
-			Usage: &usageOut{1 << 50, 1 << 50, 1 << 50, 1 << 50}, Bytes: 1 << 40, SHA256: strings.Repeat("0", 64), Millis: 1 << 40, Complete: true, Unparsed: true},
+			Usage: &usageOut{1 << 50, 1 << 50, 1 << 50, 1 << 50, 1 << 50}, Bytes: 1 << 40, SHA256: strings.Repeat("0", 64), Millis: 1 << 40, Complete: true, Unparsed: true},
+		worstTurn(worst),
 	} {
 		raw, err := json.Marshal(body)
 		if err != nil {
@@ -1059,6 +1060,21 @@ func TestLargestReceiptFitsARecord(t *testing.T) {
 			t.Errorf("%T: the largest body is %d bytes, %d short of a record", body, len(raw), room)
 		}
 	}
+}
+
+// callsOf — вызовы из ответа, прошедшего через шлюз: имя и аргументы. Решения
+// и исхода у них нет — шлюз их не видел (п. 124), — и если они появились, это
+// видно в строке.
+func callsOf(calls []toolCallOut) string {
+	var out []string
+	for _, c := range calls {
+		s := strings.TrimSpace(c.Name + " " + c.Args)
+		if c.ArgsCut || c.Verdict != nil || c.OK != nil || c.Error != "" {
+			s = fmt.Sprintf("%s (%+v)", s, c)
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, "; ")
 }
 
 // worstCalls — вызовы инструментов предельной длины: maxTools имён по 128
@@ -1072,6 +1088,28 @@ func worstCalls() []toolCallOut {
 		out[i] = toolCallOut{Name: strings.Repeat("\x01", 128), Args: strings.Repeat("\x01", n), ArgsCut: true}
 	}
 	return out
+}
+
+// worstTurn — ответ на вопрос, о котором шлюз знает по телеметрии: вызовов
+// maxTurnTools, у каждого — решение клиента, исход и вид ошибки предельной
+// длины (clientWord), аргументы всех вместе — maxToolArgsTotal.
+func worstTurn(answer string) responseBody {
+	word, failed := strings.Repeat("w", 64), false
+	calls := make([]toolCallOut, maxTurnTools)
+	names := make([]string, maxTurnTools)
+	room := maxToolArgsTotal
+	for i := range calls {
+		n := min(maxToolArgs, room)
+		room -= n
+		names[i] = strings.Repeat("n", 128)
+		calls[i] = toolCallOut{Name: names[i], Args: strings.Repeat("\x01", n), ArgsCut: true, OK: &failed, Error: word,
+			Verdict: &toolVerdict{Decision: "allowed", By: byReviewer, Keep: "session", Mode: word, Said: word + " " + word + " " + word}}
+	}
+	return responseBody{Req: strings.Repeat("f", 16), Status: 599, Error: strings.Repeat("e", 200), Answer: answer, AnswerCut: true,
+		ToolUses: names, ToolCalls: calls, Usage: &usageOut{In: 1 << 50, Out: 1 << 50, CostMicros: 1 << 50}, Bytes: 1 << 40,
+		SHA256: strings.Repeat("0", 64), Millis: 1 << 40,
+		Seen: &SeenNote{By: seenBy, Client: word, Version: word, Calls: 1 << 30, Approval: word, Sandbox: word, ToolsMore: 1 << 30,
+			Found: findCounts(map[string]int{"iin": 1 << 30, "secret": 1 << 30, "card": 1 << 30, "phone": 1 << 30})}}
 }
 
 func slicesRepeat(s string, n int) []string {

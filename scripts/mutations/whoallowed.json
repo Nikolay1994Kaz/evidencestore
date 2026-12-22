@@ -1,0 +1,160 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./internal/view/"
+ ],
+ "run": "^Test(Telemetry|Verdict|Micros|Seen|PGSeen)",
+ "note": "Кто разрешил действие агента (DECISIONS п. 124): решение клиента у каждого вызова, запрещённый вызов в квитанции, слова клиентов, исход, счёт сверх предела; вопрос ждёт человека 30 минут, продолжение называет свой вопрос; продолженный разговор (P-926), служебные запросы программ, стоимость, настройки Codex; страница — в памяти и в Postgres (PGSeen — с ESVIEW_TEST_DSN).",
+ "mutations": [
+  {
+   "name": "W1 событие решения не берётся: запрещённого вызова в квитанции нет",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\t\"tool_decision\", \"tool_result\", \"sse_event\",",
+   "new": "\t\t\"tool_result\", \"sse_event\","
+  },
+  {
+   "name": "W2 решение и результат одного вызова — две строки",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\tat, known := t.toolAt[id]\n",
+   "new": "\tat, known := t.toolAt[id+\"\\x00\"]\n"
+  },
+  {
+   "name": "W3 запрещённое человеком записано разрешённым",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\tcase said == \"reject\", strings.HasPrefix(said, \"denied\"), said == \"timed_out\", said == \"abort\":\n\t\treturn \"denied\"",
+   "new": "\tcase said == \"reject\", strings.HasPrefix(said, \"denied\"), said == \"timed_out\", said == \"abort\":\n\t\treturn \"allowed\""
+  },
+  {
+   "name": "W4 незнакомое слово клиента толкуется как запрет",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\treturn \"denied\"\n\t}\n\treturn \"\"\n}",
+   "new": "\t\treturn \"denied\"\n\t}\n\treturn \"denied\"\n}"
+  },
+  {
+   "name": "W5 решение настроек приписано человеку",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\tv.By = bySettings\n",
+   "new": "\t\tv.By = byPerson\n"
+  },
+  {
+   "name": "W6 проверка режима auto не отличается от настроек",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\tif verdict != \"\" {\n\t\t\tv.By = byReviewer\n\t\t}",
+   "new": "\t\tif verdict == \"\\x00\" {\n\t\t\tv.By = byReviewer\n\t\t}"
+  },
+  {
+   "name": "W7 «всегда» человека потеряно",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\tif s == \"user_permanent\" {\n\t\t\tv.Keep = \"always\"\n\t\t}",
+   "new": "\t\tif s == \"\\x00\" {\n\t\t\tv.Keep = \"always\"\n\t\t}"
+  },
+  {
+   "name": "W8 слова клиента не сохраняются",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "Said: strings.Join(strings.Fields(decision+\" \"+source+\" \"+verdict), \" \")}",
+   "new": "Said: \"\"}"
+  },
+  {
+   "name": "W9 решение из результата затирает решение из его события",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\t\tif c.Verdict == nil {\n",
+   "new": "\t\t\tif true {\n"
+  },
+  {
+   "name": "W10 неудача вызова не записана",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\t\t\tc.OK = &ok\n",
+   "new": "\t\t\t\tok = true\n\t\t\t\tc.OK = &ok\n"
+  },
+  {
+   "name": "W11 вызовы сверх предела пропадают молча",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\t\tt.toolsMore++\n",
+   "new": "\t\t\tt.toolsMore += 0\n"
+  },
+  {
+   "name": "W12 вызов сверх предела считается дважды: по решению и по результату",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\tif id != \"\" && len(t.toolAt) < maxTurnToolIDs {",
+   "new": "\t\tif id != \"\" && at >= 0 {"
+  },
+  {
+   "name": "W13 продолженный разговор теряет первые вопросы (P-926)",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\tif !rec.at.After(t.at) {\n",
+   "new": "\t\tif true {\n"
+  },
+  {
+   "name": "W14 повтор пачки считается дважды",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\tif !rec.at.After(t.at) {\n",
+   "new": "\t\tif false {\n"
+  },
+  {
+   "name": "W15 вопрос, который ждёт человека, закрывается через две минуты",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\treturn telemetryAsk\n",
+   "new": "\t\treturn telemetryIdle\n"
+  },
+  {
+   "name": "W16 отказ человека не кончает хода",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\t\tt.waits = false // «нет» человека",
+   "new": "\t\t\tt.waits = t.waits // «нет» человека"
+  },
+  {
+   "name": "W17 заголовок разговора снимает ожидание",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\tif !clientsOwn[rec.attrs[\"query_source\"]] {\n\t\t\tt.waits = asksTool(rec.attrs[\"body\"])\n\t\t}",
+   "new": "\t\tt.waits = asksTool(rec.attrs[\"body\"])"
+  },
+  {
+   "name": "W18 продолжение не называет свой вопрос",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\tcontinues = talk.req\n",
+   "new": "\t\t_ = talk.req\n"
+  },
+  {
+   "name": "W19 хвост закрытого вопроса открывает новую пару",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\tif t == nil && (rec.event == \"api_response_body\" || rec.event == \"turn_cost\") {",
+   "new": "\tif t == nil && rec.event == \"\\x00\" {"
+  },
+  {
+   "name": "W20 заголовок разговора — ответ человеку",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "t.answerBytes < g.cfg.MaxText && !clientsOwn[rec.attrs[\"query_source\"]] {",
+   "new": "t.answerBytes < g.cfg.MaxText {"
+  },
+  {
+   "name": "W21 разговор Codex о заголовке — вопрос человека",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\t\tclass = classAuxiliary\n",
+   "new": "\t\t\tclass = \"\"\n"
+  },
+  {
+   "name": "W22 стоимость не считается",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\tt.cost += micros(rec.attrs[\"cost_usd\"])\n",
+   "new": "\t\tt.cost += 0 * micros(rec.attrs[\"cost_usd\"])\n"
+  },
+  {
+   "name": "W23 настройки разговора Codex потеряны",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\tt.approval, t.sandbox = talk.approval, talk.sandbox\n",
+   "new": "\t_, _ = talk.approval, talk.sandbox\n"
+  },
+  {
+   "name": "W24 страница не знает, чей вопрос продолжается",
+   "file": "internal/view/read.go",
+   "old": "\t\te.SeenBy, e.Continues = s.By, s.Continues\n",
+   "new": "\t\te.SeenBy = s.By\n"
+  },
+  {
+   "name": "W25 страница теряет настройки Codex и счёт вызовов",
+   "file": "internal/view/read.go",
+   "old": "\t\te.Approval, e.Sandbox, e.ToolsMore = s.Approval, s.Sandbox, s.ToolsMore\n",
+   "new": "\t\t_ = s.Approval\n"
+  }
+ ]
+}

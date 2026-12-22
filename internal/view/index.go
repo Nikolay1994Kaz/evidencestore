@@ -103,9 +103,21 @@ type Entry struct {
 	Seen      string `json:"seen,omitempty"`
 	SeenFound []Find `json:"seen_found,omitempty"`
 	Calls     int    `json:"calls,omitempty"`
+	// SeenModel — модель из квитанции ответа: с вопросом Claude Code её не
+	// называет (Model).
+	SeenModel string `json:"seen_model,omitempty"`
 	// SeenBy — чем шлюз видел запрос мимо себя: telemetry (журнал клиента) или
 	// browser (расширение браузера, п. 123: Seen — сайт и версия расширения).
 	SeenBy string `json:"seen_by,omitempty"`
+	// Approval, Sandbox — как Codex был настроен в начале разговора: когда
+	// спрашивать человека и что позволено команде без него (п. 124).
+	// ToolsMore — вызовов инструментов сверх ToolCalls. Continues — запрос
+	// (req), чей вопрос здесь продолжается: человек ответил программе, когда
+	// квитанция ответа уже легла.
+	Approval  string `json:"approval,omitempty"`
+	Sandbox   string `json:"sandbox,omitempty"`
+	ToolsMore int    `json:"tools_more,omitempty"`
+	Continues string `json:"continues,omitempty"`
 	// Files — файлы, которые человек приложил на сайте (из браузера).
 	Files []File `json:"files,omitempty"`
 
@@ -132,8 +144,11 @@ type Entry struct {
 	Stop       string `json:"stop,omitempty"`
 	TokensIn   int64  `json:"tokens_in,omitempty"`
 	TokensOut  int64  `json:"tokens_out,omitempty"`
-	Millis     int64  `json:"ms,omitempty"`
-	Complete   bool   `json:"complete,omitempty"`
+	// CostMicros — во что запрос обошёлся, в миллионных доллара США, по
+	// подсчёту клиента (только у запросов мимо шлюза).
+	CostMicros int64 `json:"cost_usd_micros,omitempty"`
+	Millis     int64 `json:"ms,omitempty"`
+	Complete   bool  `json:"complete,omitempty"`
 
 	// Intact — подписи и сцепка обеих квитанций целы.
 	Intact  bool   `json:"intact"`
@@ -176,11 +191,28 @@ type Detail struct {
 }
 
 // ToolCall — вызов инструмента, который попросила модель: имя и аргументы
-// (JSON у функций); ArgsCut — шлюз их обрезал.
+// (JSON у функций); ArgsCut — шлюз их обрезал. Verdict — кто вызов пропустил
+// или запретил, OK — удался ли он, Error — вид ошибки: со слов клиента, у
+// запросов мимо шлюза (п. 124); нет — шлюз этого не видел.
 type ToolCall struct {
-	Name    string `json:"name"`
-	Args    string `json:"args,omitempty"`
-	ArgsCut bool   `json:"args_cut,omitempty"`
+	Name    string   `json:"name"`
+	Args    string   `json:"args,omitempty"`
+	ArgsCut bool     `json:"args_cut,omitempty"`
+	Verdict *Verdict `json:"verdict,omitempty"`
+	OK      *bool    `json:"ok,omitempty"`
+	Error   string   `json:"error,omitempty"`
+}
+
+// Verdict — решение, выполнять ли вызов (llmgate toolVerdict): Decision —
+// allowed или denied, By — кто решил: person, settings, reviewer, hook; Keep —
+// и на следующие вызовы: session, always; Mode — режим разрешений Claude Code;
+// Said — словами клиента.
+type Verdict struct {
+	Decision string `json:"decision,omitempty"`
+	By       string `json:"by,omitempty"`
+	Keep     string `json:"keep,omitempty"`
+	Mode     string `json:"mode,omitempty"`
+	Said     string `json:"said,omitempty"`
 }
 
 // previewCalls — вызовы для строки списка: аргументы всех вместе не длиннее
@@ -844,11 +876,16 @@ type File struct {
 // (llmgate, telemetry.go, п. 119) или по расширению браузера (browser.go,
 // п. 123): кто клиент и что нашлось в том, что он отправил модели.
 type seenNote struct {
-	By      string `json:"by"`
-	Client  string `json:"client"`
-	Version string `json:"version"`
-	Found   []Find `json:"found"`
-	Calls   int    `json:"calls"`
+	By        string `json:"by"`
+	Client    string `json:"client"`
+	Version   string `json:"version"`
+	Found     []Find `json:"found"`
+	Calls     int    `json:"calls"`
+	Model     string `json:"model"`
+	Approval  string `json:"approval"`
+	Sandbox   string `json:"sandbox"`
+	ToolsMore int    `json:"tools_more"`
+	Continues string `json:"continues"`
 }
 
 type responseBody struct {
@@ -860,8 +897,9 @@ type responseBody struct {
 	ToolCalls []ToolCall `json:"tool_calls"`
 	Stop      string     `json:"stop"`
 	Usage     *struct {
-		In  int64 `json:"in"`
-		Out int64 `json:"out"`
+		In   int64 `json:"in"`
+		Out  int64 `json:"out"`
+		Cost int64 `json:"cost_usd_micros"`
 	} `json:"usage"`
 	Millis   int64     `json:"ms"`
 	Complete bool      `json:"complete"`

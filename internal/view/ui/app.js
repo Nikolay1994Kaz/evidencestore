@@ -130,17 +130,19 @@ function withHidden(parent, text) {
 }
 
 // commandOf — команда из аргументов вызова инструмента: поле command
-// (строка или список, как у оболочки Claude Code и Codex) или cmd. Аргументы,
-// которые шлюз или список обрезал, — уже не JSON: команда берётся из начала.
+// (строка или список, как у оболочки Claude Code и Codex), cmd или
+// full_command (так её называет журнал Claude Code: до 22.12 у запросов мимо
+// шлюза на месте команды стояло одно «Bash»). Аргументы, которые шлюз или
+// список обрезал, — уже не JSON: команда берётся из начала.
 function commandOf(args) {
   try {
     const a = JSON.parse(args);
-    const c = a && typeof a === "object" ? (a.command ?? a.cmd) : undefined;
+    const c = a && typeof a === "object" ? (a.command ?? a.cmd ?? a.full_command) : undefined;
     if (Array.isArray(c)) return c.join(" ");
     if (typeof c === "string") return c;
     return "";
   } catch (err) {
-    const m = /"(?:command|cmd)"\s*:\s*(\[[^\]]*\]?|"(?:[^"\\]|\\.)*"?)/.exec(args || "");
+    const m = /"(?:command|cmd|full_command)"\s*:\s*(\[[^\]]*\]?|"(?:[^"\\]|\\.)*"?)/.exec(args || "");
     if (!m) return "";
     for (const tail of ["", "\"", "\"]", "]"]) {
       try { return [].concat(JSON.parse(m[1] + tail)).join(" "); } catch (e2) { /* обрезано: закрыть иначе */ }
@@ -172,6 +174,55 @@ function callOf(c) {
   const what = commandOf(args) || targetOf(args) || (/^\s*[{[]/.test(args) ? "" : args.replace(/\s+/g, " ").trim());
   return what ? c.name + ": " + what : c.name;
 }
+
+// denied — вызов программа не выполнила: запретил человек, её настройки или
+// проверка (у запросов мимо шлюза, п. 124).
+const denied = (c) => !!c.verdict && c.verdict.decision === "denied";
+
+// verdictText — кто решил о вызове, словами: «разрешил человек», «без вопроса:
+// режим auto». Всё — со слов программы сотрудника; чего она не сказала, того
+// нет и здесь.
+const MODES = {
+  bypassPermissions: "проверка разрешений выключена",
+  acceptEdits: "режим «принимать правки»",
+  auto: "режим auto",
+  plan: "режим плана",
+  dontAsk: "режим «не спрашивать»",
+};
+function verdictText(v) {
+  if (!v) return "";
+  if (!v.decision) return "решение программы: " + v.said;
+  if (v.decision === "denied") {
+    if (/(^| )user_abort( |$)/.test(v.said)) return "не выполнено: человек закрыл вопрос, не ответив";
+    if (/ (no_verdict|unavailable)$/.test(v.said) || /^timed_out/.test(v.said)) return "не выполнено: проверка программы не ответила";
+    return { person: "запретил человек", settings: "запретили настройки программы", reviewer: "запретила проверка программы", hook: "запретил скрипт из настроек (hook)" }[v.by] || "не выполнено";
+  }
+  if (v.by === "person") return "разрешил человек" + (v.keep === "always" ? " — и впредь без вопроса" : v.keep === "session" ? " — до конца сеанса без вопроса" : "");
+  if (v.by === "reviewer") return "без вопроса: проверила сама программа";
+  if (v.by === "hook") return "разрешил скрипт из настроек (hook)";
+  if (v.by === "settings") return "без вопроса: " + (own(MODES, v.mode) || "по настройкам программы");
+  return "разрешено";
+}
+
+// APPROVALS, SANDBOXES — как Codex был настроен в начале разговора: когда он
+// спрашивает человека и что может без него.
+const APPROVALS = {
+  "never": "человека не спрашивает",
+  "on-request": "спрашивает человека, когда нужно больше прав",
+  "on-failure": "спрашивает человека, когда команда не удалась в песочнице",
+  "untrusted": "спрашивает человека обо всём, кроме заведомо безвредного",
+};
+const SANDBOXES = {
+  "read-only": "сам может только читать",
+  "workspace-write": "сам может писать в папке проекта",
+  "danger-full-access": "сам может всё: песочницы нет",
+  "external-sandbox": "песочница внешняя",
+};
+
+// unbound — программа выполняла команды без вопросов и без песочницы: режим
+// bypassPermissions у Claude Code, never вместе с полным доступом у Codex.
+const unbound = (e) => (e.tool_calls || []).some((c) => c.verdict && c.verdict.decision === "allowed" && c.verdict.mode === "bypassPermissions")
+  || (e.approval === "never" && e.sandbox === "danger-full-access" && (e.tool_calls || []).length > 0);
 
 // callsText — вызовы инструментов запроса. У квитанций до 08.12 аргументов
 // нет — только имена.
@@ -241,10 +292,28 @@ function answerOf(d) {
 // строк, а она — главное, что руководитель ищет глазами.
 function callsLine(e) {
   const calls = callsText(e);
-  return calls ? el("div", { class: "calls", title: calls, text: "→ " + calls }) : null;
+  if (!calls) return null;
+  const line = el("div", { class: "calls", title: calls });
+  if (!(e.tool_calls || []).some(denied)) {
+    line.append("→ " + calls);
+  } else {
+    // Запрещённое — зачёркнуто: в одной строке с выполненным «rm -rf»
+    // читался бы как сделанное.
+    line.append("→ ");
+    e.tool_calls.forEach((c, i) => line.append(i ? "; " : "", denied(c) ? el("s", { class: "denied", title: verdictText(c.verdict), text: callOf(c) }) : callOf(c)));
+  }
+  const marks = [];
+  for (const [by, what] of [["person", "запретил человек"], ["", "запретила программа"]]) {
+    const n = (e.tool_calls || []).filter((c) => denied(c) && (c.verdict.by === "person") === (by === "person")).length;
+    if (n) marks.push(el("span", { class: "chip denied", text: what + (n > 1 ? " ×" + n : "") }));
+  }
+  if (unbound(e)) marks.push(el("span", { class: "chip unbound", title: "программа сотрудника выполняла команды, ни о чём не спрашивая и без песочницы", text: "без ограничений" }));
+  return marks.length ? el("div", {}, line, el("div", { class: "marks" }, ...marks)) : line;
 }
 
 function questionOf(e) {
+  if (e.continues) return "[продолжение вопроса: программа ждала дольше, чем шлюз]";
+  if (e.seen && e.class === "auxiliary") return "[служебный запрос самой программы] " + e.text;
   if (e.unparsed) return e.encoding ? "сжатое тело (" + e.encoding + "), текст не прочитан" : "тело не разобрано";
   if (e.text) return e.text;
   if (e.tool_results) return "[результаты инструментов: " + e.tool_results + "]";
@@ -317,7 +386,7 @@ function row(e) {
       : route === "refused" ? el("span", { class: "badge refused", text: "Отказ" })
         : el("span", { class: "badge unknown", text: "неизвестно" });
   if (e.upstream) badge.title = e.upstream;
-  const where = el("div", { class: "route" }, badge, e.model ? el("div", { class: "model", text: e.model }) : null);
+  const where = el("div", { class: "route" }, badge, modelOf(e) ? el("div", { class: "model", text: modelOf(e) }) : null);
   if (route === "local") {
     const rs = el("div", { class: "reasons" });
     for (const k of reasons(e)) rs.append(el("span", { class: "chip local", text: kindShort(k) + times(e, k) }));
@@ -356,6 +425,10 @@ function seenMark(e) {
   return e.seen ? el("div", { class: "via seen", title: "запрос шёл мимо шлюза; шлюз знает о нём по телеметрии клиента " + e.seen, text: "мимо шлюза" }) : null;
 }
 
+// modelOf — модель: из квитанции запроса, а у вопроса Claude Code мимо шлюза —
+// из квитанции ответа.
+const modelOf = (e) => e.model || e.seen_model || "";
+
 // byBrowser — запрос отправлен на сайте ИИ из браузера, шлюз знает о нём по
 // расширению; siteOf — сайт, extOf — версия расширения.
 const byBrowser = (d) => d.seen_by === "browser";
@@ -365,7 +438,7 @@ const sizeOf = (n) => (n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " МБ" : n >
 
 // sig — что из строки видно в списке: изменилось (ответ пришёл позже
 // запроса, строку поправили в базе) — строка рисуется заново.
-const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files]);
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files, e.approval, e.sandbox, e.continues, e.seen_model]);
 
 function renderAll() {
   const tb = $("rows");
@@ -423,7 +496,8 @@ function merge(first) {
 //
 // Шаг — запрос не основного класса (класс называет клиент: Claude Code с
 // CLAUDE_CODE_GATEWAY_HINT_HEADERS) или запрос без текста человека, с одними
-// результатами инструментов. Задачи одного сеанса идут друг за другом; у
+// результатами инструментов, или продолжение вопроса мимо шлюза (continues).
+// Задачи одного сеанса идут друг за другом; у
 // клиента без сеанса шаг — продолжение прошлого запроса того же сотрудника,
 // если между ними не больше четверти часа.
 //
@@ -436,7 +510,7 @@ function merge(first) {
 const CLIENT_NOTES = new Set(["Tool loaded."]);
 const personWrote = (e) => !!e.text && e.text.split("\n").some((l) => l.trim() !== "" && !CLIENT_NOTES.has(l.trim()));
 const isMain = (e) => !e.class || e.class === "main";
-const isStep = (e) => !isMain(e) || (!personWrote(e) && !e.unparsed && e.tool_results > 0);
+const isStep = (e) => !isMain(e) || !!e.continues || (!personWrote(e) && !e.unparsed && e.tool_results > 0);
 const GAP = 15 * 60 * 1000;
 // chatOf — запрос разговора в чате (п. 108): его прислала доверенная служба
 // (Open WebUI) с номером разговора. Все запросы одного разговора — вопросы
@@ -806,15 +880,23 @@ async function showDetail(req) {
     withHidden(el("pre"), d.prompt || "")));
   body.append(el("h3", { text: "Ответ модели" }), withHidden(el("pre"), answerOf(d)));
   // Что модель попросила выполнить: команда оболочки, правка файла — с
-  // аргументами, личное в них шлюз заменил плашкой.
+  // аргументами, личное в них шлюз заменил плашкой. У запроса мимо шлюза — ещё
+  // и кто разрешил и чем кончилось.
   if (d.tool_calls && d.tool_calls.length) {
+    const told = d.tool_calls.some((c) => c.verdict);
     body.append(el("h3", { text: "Вызовы инструментов (просила модель)" }));
+    if (told) body.append(el("p", { class: "note", text: "Кто разрешил вызов и удался ли он — со слов программы сотрудника (" + d.seen + "): шлюз при этом не присутствовал." }));
+    else if (!d.seen) body.append(el("p", { class: "note", text: "Разрешил ли сотрудник вызов и удался ли он, шлюз не видит: это знает программа на его машине и сообщает в режиме наблюдения." }));
     for (const c of d.tool_calls) {
-      const call = el("div", { class: "call" }, el("b", { text: c.name }));
+      const call = el("div", { class: "call" + (denied(c) ? " denied" : "") }, el("b", { text: c.name }));
+      if (c.verdict) call.append(" ", el("span", { class: "verdict " + (denied(c) ? "no" : c.verdict.by === "person" ? "yes" : "auto"), title: "словами программы: " + c.verdict.said + (c.verdict.mode ? ", режим " + c.verdict.mode : ""), text: verdictText(c.verdict) }));
+      if (c.ok === true) call.append(" ", el("span", { class: "okmark", text: "✓ удался" }));
+      if (c.ok === false) call.append(" ", el("span", { class: "badmark", text: "ошибка" + (c.error ? ": " + c.error : "") }));
       if (c.args) call.append(withHidden(el("pre"), c.args + (c.args_cut ? " …" : "")));
       if (c.args_cut) call.append(el("small", { text: "аргументы обрезаны шлюзом" }));
       body.append(call);
     }
+    if (d.tools_more) body.append(el("p", { class: "note", text: "И ещё вызовов: " + num(d.tools_more) + " — в квитанции перечислены первые " + num(d.tool_calls.length) + "." }));
   }
   const dl = el("dl");
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
@@ -826,8 +908,11 @@ async function showDetail(req) {
     : d.seen ? "мимо шлюза: шлюз знает о запросе по телеметрии клиента (" + d.seen + ")" : "");
   kv("Файлы", (d.files || []).map((f) => f.name + " (" + sizeOf(f.size) + (f.type ? ", " + f.type : "") + (f.read ? ", текст проверен" : "") + ")").join("; "));
   kv("Запросов к модели за вопрос", d.calls);
+  kv("Стоимость, по подсчёту программы", d.cost_usd_micros ? "≈ $" + (d.cost_usd_micros / 1e6).toLocaleString("ru-RU", { maximumSignificantDigits: 3 }) + " по ценам API" : "");
+  kv("Codex в начале разговора", [own(APPROVALS, d.approval) || d.approval, own(SANDBOXES, d.sandbox) || d.sandbox].filter(Boolean).join("; "));
+  kv("Продолжает запрос", d.continues);
   kv("Правила шлюза", d.policy ? (ruleText(d) || "ни одно правило не подошло") + " · версия " + d.policy.version.slice(0, 12) : "");
-  kv("Модель", d.model); kv("Путь", (d.api || "") + " " + (d.path || "")); kv("Сеанс", d.session); kv("Класс", d.class);
+  kv("Модель", modelOf(d)); kv("Путь", (d.api || "") + " " + (d.path || "")); kv("Сеанс", d.session); kv("Класс", d.class);
   kv("Инструменты (просила модель)", (d.tool_uses || []).join(", ")); kv("Результатов инструментов", d.tool_results);
   kv("Сообщений в разговоре", d.messages); kv("Токенов вход / выход", d.tokens_in || d.tokens_out ? num(d.tokens_in) + " / " + num(d.tokens_out) : "");
   kv("Время ответа, мс", d.ms); kv("Статус", d.status); kv("Ошибка", errorOf(d).text && errorOf(d).text + " (" + errorOf(d).raw + ")"); kv("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");

@@ -368,7 +368,7 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		names = append(names, r.Path)
 	}
 	g.routeList = strings.Join(names, ", ")
-	g.tel.turns, g.tel.stop = map[string]*telTurn{}, make(chan struct{})
+	g.tel.turns, g.tel.talks, g.tel.stop = map[string]*telTurn{}, map[string]telTalk{}, make(chan struct{})
 	var p Private
 	if cfg.Private != nil {
 		p = *cfg.Private
@@ -1263,6 +1263,13 @@ type toolCallOut struct {
 	Name    string `json:"name"`
 	Args    string `json:"args,omitempty"`
 	ArgsCut bool   `json:"args_cut,omitempty"`
+	// Verdict — кто пропустил или запретил вызов, OK — удался ли он, Error —
+	// вид ошибки: со слов клиента, у вопроса мимо шлюза (telemetry.go). Через
+	// шлюз видно только то, о чём модель попросила; нет OK — не выполнялся
+	// или клиент не сказал.
+	Verdict *toolVerdict `json:"verdict,omitempty"`
+	OK      *bool        `json:"ok,omitempty"`
+	Error   string       `json:"error,omitempty"`
 }
 
 // refuse — отказ самого шлюза, в форме ошибки API модели: клиент покажет

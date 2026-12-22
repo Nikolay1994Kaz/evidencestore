@@ -203,13 +203,13 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	}
 	// Запрос шёл мимо шлюза (п. 119): ушёл в облако сам, шлюз знает о нём по
 	// телеметрии клиента.
-	e.Seen, e.SeenBy, e.Files = "", "", nil
+	e.Seen, e.SeenBy, e.Files, e.Continues = "", "", nil, ""
 	if s := b.Seen; s != nil {
 		e.Seen = strings.TrimSpace(s.Client + " " + s.Version)
 		if e.Seen == "" {
 			e.Seen = "telemetry"
 		}
-		e.SeenBy = s.By
+		e.SeenBy, e.Continues = s.By, s.Continues
 		e.Found = append([]Find(nil), s.Found...)
 	}
 	if len(b.Files) > 0 {
@@ -223,13 +223,14 @@ func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {
 	e.Answer, e.AnswerLen = b.Answer, len(b.Answer)
 	e.ToolUses, e.ToolCalls, e.Stop, e.Millis, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.Complete
 	e.AnswerUnparsed, e.AnswerBytes, e.AnswerNote = b.Unparsed, b.Bytes, b.Note
-	e.TokensIn, e.TokensOut = 0, 0
+	e.TokensIn, e.TokensOut, e.CostMicros = 0, 0, 0
 	if b.Usage != nil {
-		e.TokensIn, e.TokensOut = b.Usage.In, b.Usage.Out
+		e.TokensIn, e.TokensOut, e.CostMicros = b.Usage.In, b.Usage.Out, b.Usage.Cost
 	}
-	e.SeenFound, e.Calls = nil, 0
+	e.SeenFound, e.Calls, e.SeenModel, e.Approval, e.Sandbox, e.ToolsMore = nil, 0, "", "", "", 0
 	if s := b.Seen; s != nil {
-		e.SeenFound, e.Calls = append([]Find(nil), s.Found...), s.Calls
+		e.SeenFound, e.Calls, e.SeenModel = append([]Find(nil), s.Found...), s.Calls, s.Model
+		e.Approval, e.Sandbox, e.ToolsMore = s.Approval, s.Sandbox, s.ToolsMore
 	}
 }
 

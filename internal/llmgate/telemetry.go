@@ -15,9 +15,12 @@ package llmgate
 // (user_prompt), с его текстом. «response» — когда вопрос кончился: пришёл
 // следующий вопрос того же сеанса, сеанс молчал telemetryIdle или шлюз
 // останавливается (Wait): ответы модели, вызванные инструменты, модель,
-// токены, число запросов к модели. В теле обеих — seen: запрос шёл мимо шлюза,
-// и шлюз знает о нём со слов клиента. Квитанция не говорит «ушло»: оно ушло
-// до того, как шлюз узнал.
+// токены, число запросов к модели. Пока модель ждёт инструмента — а программа,
+// может быть, ответа человека на «выполнить?» — вопрос не кончен, и сеансу
+// позволено молчать telemetryAsk. Что пришло по вопросу уже после его
+// квитанции ответа — новая пара с continues: продолжение. В теле обеих —
+// seen: запрос шёл мимо шлюза, и шлюз знает о нём со слов клиента. Квитанция
+// не говорит «ушло»: оно ушло до того, как шлюз узнал.
 //
 // ЛИЧНОЕ. Текст вопроса, ответа и аргументы инструментов проверяются, как
 // аргументы вызовов в ответе модели (Gateway.args): найденное заменяется видом
@@ -25,6 +28,14 @@ package llmgate
 // проверяются и не хранятся: найденное в них — в счёт seen.found. Так видно и
 // то, что агент прочёл из файла и отправил модели. Отказать или увести к
 // своей модели наблюдение не может.
+//
+// КТО РАЗРЕШИЛ (п. 124). У каждого вызова инструмента — кто его пропустил:
+// человек в окне программы, её настройки или скрипт (hook), и удался ли он
+// (toolVerdict). Вызов, который не пропустили, у клиента результата не имеет —
+// он в квитанции по событию решения (tool_decision), иначе запрещённое «rm -rf»
+// из журнала пропадало бы вместе с запретом. У Codex — ещё и то, как он был
+// настроен спрашивать в начале разговора (conversation_starts). Всё это — со
+// слов клиента: шлюз решения не видел.
 //
 // ЧЕГО НЕ ВИДНО. Codex тел запросов не шлёт: прочитанное им из файлов в
 // проверку не попадает. Клиент без этих настроек (приложение Claude по
@@ -40,6 +51,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"sort"
@@ -69,14 +81,22 @@ const (
 	maxTelemetryBody = 32 << 20
 	// telemetryIdle — столько молчания сеанса, и вопрос считается кончившимся.
 	telemetryIdle = 2 * time.Minute
+	// telemetryAsk — столько молчания у вопроса, где модель попросила
+	// инструмент и ещё не получила ответа: программа спросила человека, можно
+	// ли, или команда идёт долго. Два вызова, разрешённые через пять минут,
+	// — тот же вопрос, а не чужая строка без начала.
+	telemetryAsk = 30 * time.Minute
 	// telemetrySweep — как часто шлюз ищет такие вопросы.
 	telemetrySweep = 30 * time.Second
 	// maxTurns — открытых вопросов не больше: сверх — первым закрывается
 	// давнее всех молчащий.
 	maxTurns = 10000
 	// maxTurnTools — вызовов инструментов в квитанции одного вопроса не
-	// больше (аргументы — ещё и не больше maxToolArgsTotal вместе).
-	maxTurnTools = 200
+	// больше (аргументы — ещё и не больше maxToolArgsTotal вместе); сверх —
+	// счётом (SeenNote.ToolsMore), и номеров вызовов вопрос помнит не больше
+	// maxTurnToolIDs.
+	maxTurnTools   = 200
+	maxTurnToolIDs = 10000
 	// maxSeenText — предел строки события, которую шлюз проверяет: тело
 	// запроса у Claude Code и так обрезано до 60 КиБ.
 	maxSeenText = 256 << 10
@@ -103,6 +123,22 @@ type SeenNote struct {
 	// Calls — сколько запросов к модели клиент сделал за вопрос (только в
 	// квитанции ответа).
 	Calls int `json:"calls,omitempty"`
+	// Model — модель последнего из них (только в квитанции ответа): Claude
+	// Code называет её у каждого запроса, а с вопросом — нет.
+	Model string `json:"model,omitempty"`
+	// Approval, Sandbox — как Codex был настроен в начале разговора: когда
+	// спрашивать человека (approval_policy: untrusted, on-request, never…) и
+	// что позволено команде без него (sandbox_policy: read-only,
+	// workspace-write, danger-full-access). Нет — клиент не Codex, или начала
+	// разговора шлюз не видел. В самом разговоре человек мог это сменить.
+	Approval string `json:"approval,omitempty"`
+	Sandbox  string `json:"sandbox,omitempty"`
+	// ToolsMore — вызовов инструментов сверх тех, что перечислены в
+	// tool_calls (maxTurnTools).
+	ToolsMore int `json:"tools_more,omitempty"`
+	// Continues — продолжение вопроса: req пары, чья квитанция ответа легла,
+	// пока он ещё шёл (только в квитанции запроса; своего текста у неё нет).
+	Continues string `json:"continues,omitempty"`
 }
 
 // seenBy — значение SeenNote.By.
@@ -112,6 +148,8 @@ const seenBy = "telemetry"
 type telemetry struct {
 	mu    sync.Mutex
 	turns map[string]*telTurn
+	// talks — что шлюз помнит о разговоре между вопросами.
+	talks map[string]telTalk
 	// once — фоновая проверка молчащих сеансов запускается с первой пачкой;
 	// stop останавливает её (Wait).
 	once     sync.Once
@@ -124,16 +162,37 @@ type telTurn struct {
 	key, req, user, client, version string
 	session, promptID, model        string
 	api                             API
-	seq                             int64 // наибольший номер события сеанса, что взят
+	seq                             int64     // наибольший номер события, что взят
+	at                              time.Time // и наибольшее их время, по часам клиента
 	start, last                     time.Time
 	answers                         []string
 	answerBytes                     int
 	tools                           []toolCallOut
-	toolRoom                        int
-	in, out                         int64
+	toolAt                          map[string]int // место вызова в tools по его номеру у клиента
+	toolRoom, toolsMore             int
+	in, out, cost                   int64
 	calls, errs, status             int
 	errText                         string
+	approval, sandbox               string
+	waits                           bool // модель ждёт инструмента: вопрос не кончен
 	found                           map[string]int
+}
+
+// idle — сколько молчания значит, что вопрос кончился.
+func (t *telTurn) idle() time.Duration {
+	if t.waits {
+		return telemetryAsk
+	}
+	return telemetryIdle
+}
+
+// telTalk — разговор между вопросами: как Codex настроен спрашивать человека
+// (событие начала разговора приходит раньше вопроса) и последний вопрос с
+// квитанцией ответа — продолжение называет его.
+type telTalk struct {
+	approval, sandbox string
+	req, promptID     string
+	at                time.Time
 }
 
 // telRecord — событие журнала клиента.
@@ -388,12 +447,12 @@ func (t *telemetry) start(g *Gateway) {
 	})
 }
 
-// closeIdle закрывает вопросы, сеанс которых молчит дольше telemetryIdle.
+// closeIdle закрывает вопросы, сеанс которых молчит дольше положенного (idle).
 func (g *Gateway) closeIdle(now time.Time) {
 	g.tel.mu.Lock()
 	defer g.tel.mu.Unlock()
 	for _, t := range g.tel.turns {
-		if now.Sub(t.last) >= telemetryIdle {
+		if now.Sub(t.last) >= t.idle() {
 			g.closeTurn(t, now)
 		}
 	}
@@ -422,7 +481,8 @@ func (g *Gateway) observeRecords(who person, recs []telRecord, now time.Time) {
 // observe1 — одно событие. Под g.tel.mu.
 func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 	switch rec.event {
-	case "user_prompt", "api_request_body", "api_request", "api_error", "assistant_response", "agent_response", "tool_result", "sse_event", "conversation_starts":
+	case "user_prompt", "api_request_body", "api_response_body", "api_request", "api_error", "assistant_response", "agent_response",
+		"tool_decision", "tool_result", "sse_event", "turn_cost", "conversation_starts":
 	default:
 		return
 	}
@@ -433,11 +493,18 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 	key := who.name + "\x00" + rec.client + "\x00" + rec.session
 	t := g.tel.turns[key]
 	// Повтор: экспортёр шлёт пачку снова, если не дождался ответа шлюза. У
-	// Claude Code события сеанса пронумерованы (event.sequence): номер не
-	// больше уже взятого — событие уже в счёте. У Codex номеров нет, и повтор
-	// пачки считается дважды.
+	// Claude Code события пронумерованы (event.sequence): номер не больше уже
+	// взятого — событие уже в счёте. Но номера — у процесса, а не у разговора:
+	// продолженный (claude -c) считает их с нуля, и до 22.12 его первые вопросы
+	// в журнал не попадали, пока прежний вопрос был открыт (P-926). Повтор
+	// узнаётся ещё и по времени события: оно не позже уже взятых. У Codex
+	// номеров нет, и повтор пачки считается дважды — кроме вызовов
+	// инструментов: у них свои номера.
 	if t != nil && rec.seq > 0 && rec.seq <= t.seq {
-		return
+		if !rec.at.After(t.at) {
+			return
+		}
+		t.seq = 0
 	}
 	// Новый вопрос — у Claude Code свой prompt.id у каждого вопроса; у Codex
 	// номера вопроса нет, и новый начинается с user_prompt.
@@ -448,7 +515,14 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 		t = nil
 	}
 	if rec.event == "conversation_starts" {
-		// Codex называет модель в начале разговора, до вопроса.
+		// Codex называет модель и свои разрешения в начале разговора, до
+		// вопроса: вопроса это событие не открывает.
+		g.tel.begin(key, clientWord(rec.attrs["approval_policy"]), clientWord(rec.attrs["sandbox_policy"]), now)
+		return
+	}
+	if t == nil && (rec.event == "api_response_body" || rec.event == "turn_cost") {
+		// Хвост вопроса, у которого уже есть квитанция ответа: продолжения
+		// он не открывает.
 		return
 	}
 	if t == nil {
@@ -462,15 +536,22 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 	}
 	t.last = now
 	t.seq = max(t.seq, rec.seq)
+	if rec.at.After(t.at) {
+		t.at = rec.at
+	}
 	if t.client == "codex" && t.model == "" {
 		t.model = clip(token(rec.attrs["model"]), 128)
 	}
 	switch rec.event {
 	case "api_request_body":
 		g.foundIn(t.found, rec.attrs["body"], true)
+	case "api_response_body":
+		if !clientsOwn[rec.attrs["query_source"]] {
+			t.waits = asksTool(rec.attrs["body"])
+		}
 	case "api_request":
 		t.calls++
-		if m := clip(token(rec.attrs["model"]), 128); m != "" {
+		if m := clip(token(rec.attrs["model"]), 128); m != "" && !clientsOwn[rec.attrs["query_source"]] {
 			t.model = m
 		}
 		if s, err := strconv.Atoi(rec.attrs["http.response.status_code"]); err == nil {
@@ -483,6 +564,9 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 		}
 		t.in += num(rec.attrs["input_tokens"]) + num(rec.attrs["cache_read_tokens"]) + num(rec.attrs["cache_creation_tokens"])
 		t.out += num(rec.attrs["output_tokens"])
+		t.cost += micros(rec.attrs["cost_usd"])
+	case "turn_cost":
+		t.cost += micros(rec.attrs["usage.estimated_usd"])
 	case "api_error":
 		t.errs++
 		if s, err := strconv.Atoi(firstOf(rec.attrs, "status_code", "http.response.status_code")); err == nil {
@@ -496,21 +580,218 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 		}
 	case "assistant_response", "agent_response":
 		text := firstOf(rec.attrs, "response", "message", "text")
-		if text != "" && t.answerBytes < g.cfg.MaxText {
+		if text != "" && t.answerBytes < g.cfg.MaxText && !clientsOwn[rec.attrs["query_source"]] {
 			t.answers = append(t.answers, text)
 			t.answerBytes += len(text)
 		}
 		g.foundIn(t.found, text, false)
+	case "tool_decision":
+		v := verdictOf(rec.attrs["decision"], rec.attrs["source"], rec.attrs)
+		if c := g.toolSeen(t, rec); c != nil {
+			c.Verdict = v
+		}
+		if v != nil && v.Decision == "denied" && v.By == byPerson {
+			t.waits = false // «нет» человека кончает ход: дальше — его слово
+		}
 	case "tool_result":
-		name := clip(token(firstOf(rec.attrs, "tool_name", "tool.name")), 128)
-		args := firstOf(rec.attrs, "tool_parameters", "tool_input", "arguments")
-		g.foundIn(t.found, args, false)
-		if name != "" && len(t.tools) < maxTurnTools {
-			a, cut := g.args.redactClip(args, false, min(maxToolArgs, t.toolRoom), nil)
-			t.toolRoom -= len(a)
-			t.tools = append(t.tools, toolCallOut{Name: name, Args: a, ArgsCut: cut})
+		if c := g.toolSeen(t, rec); c != nil {
+			// Событие решения могло не дойти, а у результата Claude Code
+			// решение названо ещё раз.
+			if c.Verdict == nil {
+				c.Verdict = verdictOf(rec.attrs["decision_type"], rec.attrs["decision_source"], rec.attrs)
+			}
+			if ok, err := strconv.ParseBool(rec.attrs["success"]); err == nil {
+				c.OK = &ok
+				if !ok {
+					c.Error = clientWord(rec.attrs["error_type"])
+				}
+			}
 		}
 	}
+}
+
+// codexTitle — начало запроса, которым Codex придумывает заголовок разговора:
+// отдельным разговором, с вопросом человека внутри, и в его журнале это такой
+// же user_prompt. Он остаётся в квитанциях, но с классом служебного: человек
+// этого не писал.
+const (
+	codexTitle     = "Generate a concise, single-line task title"
+	classAuxiliary = "auxiliary" // так служебные запросы называет и Claude Code
+)
+
+// clientsOwn — запросы, которые Claude Code делает для себя (query_source):
+// заголовок разговора и проверки ключа. Ответ на них — не ответ человеку, и в
+// его вопрос не идёт; в счёт запросов, токенов и стоимости — идёт.
+var clientsOwn = map[string]bool{
+	"generate_session_title": true,
+	"model_validation":       true,
+	"quota_check":            true,
+	"verify_api_key":         true,
+}
+
+// toolSeen — вызов инструмента, о котором событие: прежний, если его номер у
+// клиента уже был (решение, потом результат; повтор пачки), или новый. nil —
+// без имени или сверх maxTurnTools.
+func (g *Gateway) toolSeen(t *telTurn, rec *telRecord) *toolCallOut {
+	name := clip(token(firstOf(rec.attrs, "tool_name", "tool.name")), 128)
+	args := firstOf(rec.attrs, "tool_parameters", "tool_input", "arguments")
+	g.foundIn(t.found, args, false)
+	if name == "" {
+		return nil
+	}
+	id := token(firstOf(rec.attrs, "tool_use_id", "call_id"))
+	at, known := t.toolAt[id]
+	if !known {
+		at = len(t.tools)
+		if at >= maxTurnTools {
+			at = -1
+			t.toolsMore++
+		} else {
+			t.tools = append(t.tools, toolCallOut{Name: name})
+		}
+		if id != "" && len(t.toolAt) < maxTurnToolIDs {
+			t.toolAt[id] = at
+		}
+	}
+	if at < 0 {
+		return nil
+	}
+	c := &t.tools[at]
+	if c.Args == "" && args != "" {
+		c.Args, c.ArgsCut = g.args.redactClip(args, false, min(maxToolArgs, t.toolRoom), nil)
+		t.toolRoom -= len(c.Args)
+	}
+	return c
+}
+
+// toolVerdict — чем кончилась у клиента проверка, можно ли выполнить вызов.
+// Со слов клиента: Claude Code и Codex пишут это в свой журнал.
+type toolVerdict struct {
+	// Decision — allowed: вызов пропущен, denied: запрещён, и клиент его не
+	// выполнял. Нет — клиент сказал словом, которого шлюз не знает (Said):
+	// толковать его шлюз не берётся.
+	Decision string `json:"decision,omitempty"`
+	// By — кто решил: person — человек, в ответ на вопрос программы;
+	// settings — её настройки или режим, человека не спрашивали; reviewer —
+	// автоматическая проверка самой программы; hook — скрипт из её настроек.
+	// Нет — как у Decision.
+	By string `json:"by,omitempty"`
+	// Keep — ответ человека и на следующие такие вызовы: session — до конца
+	// сеанса, always — насовсем. Нет — на этот раз или клиент не сказал.
+	Keep string `json:"keep,omitempty"`
+	// Mode — режим разрешений Claude Code в этот миг: default, acceptEdits,
+	// plan, auto, dontAsk, bypassPermissions.
+	Mode string `json:"mode,omitempty"`
+	// Said — решение и его источник словами клиента: «reject user_abort».
+	Said string `json:"said"`
+}
+
+// Кто решил (toolVerdict.By).
+const (
+	byPerson   = "person"
+	bySettings = "settings"
+	byReviewer = "reviewer"
+	byHook     = "hook"
+)
+
+// decisionOf — «можно» или «нельзя» по слову клиента: accept и reject у Claude
+// Code; approved…, denied…, timed_out, abort у Codex.
+func decisionOf(said string) string {
+	switch {
+	case said == "accept", strings.HasPrefix(said, "approved"):
+		return "allowed"
+	case said == "reject", strings.HasPrefix(said, "denied"), said == "timed_out", said == "abort":
+		return "denied"
+	}
+	return ""
+}
+
+// verdictOf — решение клиента: decision и source из его события. nil —
+// клиент решения не назвал. Claude Code: accept или reject; config, hook,
+// user_permanent, user_temporary, user_abort, user_reject, а у проверки
+// режима auto — ещё и classifier_verdict. Codex: approved…, denied, timed_out,
+// abort; Config, User, AutomatedReviewer (в справке — строчными).
+func verdictOf(decision, source string, attrs map[string]string) *toolVerdict {
+	decision, source = clientWord(decision), clientWord(source)
+	if decision == "" {
+		return nil
+	}
+	verdict := clientWord(attrs["classifier_verdict"])
+	v := &toolVerdict{Decision: decisionOf(decision), Mode: clientWord(attrs["permission_mode"]), Said: strings.Join(strings.Fields(decision+" "+source+" "+verdict), " ")}
+	switch s := strings.ToLower(source); s {
+	case "user", "user_temporary", "user_permanent", "user_reject", "user_abort":
+		v.By = byPerson
+		if s == "user_permanent" {
+			v.Keep = "always"
+		}
+	case "config":
+		v.By = bySettings
+		if verdict != "" {
+			v.By = byReviewer
+		}
+	case "hook":
+		v.By = byHook
+	case "automatedreviewer", "automated_reviewer":
+		v.By = byReviewer
+	}
+	if v.By == byPerson {
+		switch decision {
+		case "approved_for_session":
+			v.Keep = "session"
+		case "approved_with_amendment", "approved_mcp_policy_amendment", "approved_with_network_policy_allow", "denied_with_network_policy_deny":
+			v.Keep = "always"
+		}
+	}
+	return v
+}
+
+// asksTool — ответ модели просит инструмент: ход не кончен, за ним — решение,
+// выполнение и следующий запрос. Тело длинного ответа клиент обрезает, и
+// stop_reason в конце может не дойти: тогда — по самому вызову в начале.
+func asksTool(body string) bool {
+	var m struct {
+		Stop string `json:"stop_reason"`
+	}
+	if json.Unmarshal([]byte(body), &m) == nil {
+		return m.Stop == "tool_use"
+	}
+	return strings.Contains(body, `"type":"tool_use"`)
+}
+
+// begin запоминает, как настроен начатый разговор. Под tel.mu.
+func (t *telemetry) begin(key, approval, sandbox string, now time.Time) {
+	if open := t.turns[key]; open != nil {
+		open.approval, open.sandbox = approval, sandbox
+	}
+	t.keep(key, telTalk{approval: approval, sandbox: sandbox, at: now})
+}
+
+// keep запоминает разговор; их не больше maxTurns: сверх — забывается самый
+// давний. Под tel.mu.
+func (t *telemetry) keep(key string, talk telTalk) {
+	if _, ok := t.talks[key]; !ok && len(t.talks) >= maxTurns {
+		oldest := ""
+		for k, o := range t.talks {
+			if oldest == "" || o.at.Before(t.talks[oldest].at) {
+				oldest = k
+			}
+		}
+		delete(t.talks, oldest)
+	}
+	t.talks[key] = talk
+}
+
+// clientWord — слово клиента (режим, решение, вид ошибки) для квитанции: до 64
+// знаков имени; прочее — пусто.
+func clientWord(s string) string { return token(clip(s, 64)) }
+
+// micros — доллары США в миллионных: дробей в квитанциях нет. Не число — 0.
+func micros(usd string) int64 {
+	v, err := strconv.ParseFloat(usd, 64)
+	if err != nil || !(v > 0 && v < 1e6) {
+		return 0
+	}
+	return int64(math.Round(v * 1e6))
 }
 
 // num — число из атрибута; не число — 0.
@@ -563,15 +844,23 @@ func (g *Gateway) openTurn(who person, rec *telRecord, key string, at, now time.
 	t := &telTurn{
 		key: key, req: newRequestID(), user: who.name, client: rec.client, version: rec.version,
 		session: rec.session, promptID: rec.promptID, start: now, last: now,
-		toolRoom: maxToolArgsTotal, found: map[string]int{},
+		toolRoom: maxToolArgsTotal, toolAt: map[string]int{}, found: map[string]int{},
 	}
+	talk := g.tel.talks[key]
+	t.approval, t.sandbox = talk.approval, talk.sandbox
 	t.api = APIOpenAI
 	if rec.client == "claude-code" {
 		t.api = APIAnthropic
 	}
-	prompt := ""
+	prompt, continues, class := "", "", ""
 	if rec.event == "user_prompt" {
 		prompt = rec.attrs["prompt"]
+		if rec.client == "codex" && strings.HasPrefix(prompt, codexTitle) {
+			class = classAuxiliary
+		}
+	} else if rec.session != "" && talk.promptID == rec.promptID {
+		// Не с вопроса: у вопроса этого разговора уже есть квитанция ответа.
+		continues = talk.req
 	}
 	asked := map[string]int{}
 	g.foundIn(asked, prompt, false)
@@ -588,10 +877,10 @@ func (g *Gateway) openTurn(who person, rec *telRecord, key string, at, now time.
 	rb := requestBody{
 		Req: t.req, TokenID: who.tokenID, Via: who.via, Email: who.email,
 		Route: TelemetryRoute, API: t.api, Model: model,
-		Session: t.session, PromptID: t.promptID,
+		Session: t.session, PromptID: t.promptID, Class: class,
 		Prompt: text, PromptCut: cut,
 		Bytes: int64(len(prompt)), SHA256: hex.EncodeToString(sum[:]),
-		Seen: &SeenNote{By: seenBy, Client: t.client, Version: t.version, At: at, Found: findCounts(asked)},
+		Seen: &SeenNote{By: seenBy, Client: t.client, Version: t.version, At: at, Found: findCounts(asked), Continues: continues},
 	}
 	if written, err := g.receipt(t.user, StepRequest, now, rb); err != nil || !written {
 		if err == nil {
@@ -608,6 +897,7 @@ func (g *Gateway) openTurn(who person, rec *telRecord, key string, at, now time.
 // closeTurn — квитанция ответа вопроса, и вопрос закрыт. Под g.tel.mu.
 func (g *Gateway) closeTurn(t *telTurn, now time.Time) {
 	delete(g.tel.turns, t.key)
+	g.tel.keep(t.key, telTalk{approval: t.approval, sandbox: t.sandbox, req: t.req, promptID: t.promptID, at: now})
 	answer := strings.Join(t.answers, "\n\n")
 	text, cut := g.args.redactClip(answer, false, g.cfg.MaxText, nil)
 	sum := sha256.Sum256([]byte(answer))
@@ -625,10 +915,11 @@ func (g *Gateway) closeTurn(t *telTurn, now time.Time) {
 		Bytes: int64(len(answer)), SHA256: hex.EncodeToString(sum[:]),
 		Millis:   t.last.Sub(t.start).Milliseconds(),
 		Complete: t.errs == 0,
-		Seen:     &SeenNote{By: seenBy, Client: t.client, Version: t.version, Found: findCounts(t.found), Calls: t.calls},
+		Seen: &SeenNote{By: seenBy, Client: t.client, Version: t.version, Found: findCounts(t.found), Calls: t.calls, Model: t.model,
+			Approval: t.approval, Sandbox: t.sandbox, ToolsMore: t.toolsMore},
 	}
-	if t.in > 0 || t.out > 0 {
-		rb.Usage = &usageOut{In: t.in, Out: t.out}
+	if t.in > 0 || t.out > 0 || t.cost > 0 {
+		rb.Usage = &usageOut{In: t.in, Out: t.out, CostMicros: t.cost}
 	}
 	if rb.Error == "" && t.errs > 0 {
 		rb.Error = "api_error"
