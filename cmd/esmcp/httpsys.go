@@ -235,7 +235,11 @@ func checkHTTPSystem(cfg *Config, stdout, stderr io.Writer) int {
 	for _, line := range h.description.Text() {
 		fmt.Fprintln(stdout, line)
 	}
-	fmt.Fprintf(stdout, "  address %s\n", h.BaseURL)
+	addr, raw := h.address().Text()
+	fmt.Fprintf(stdout, "  address %s\n", addr)
+	if raw {
+		fmt.Fprintln(stdout, "note: http.base_url has something like a key written right in it: put the key into a file, name the file in http.secrets, and write {its name} here instead")
+	}
 	for _, name := range slices.Sorted(maps.Keys(h.Values)) {
 		fmt.Fprintf(stdout, "  %s is %s\n", name, h.Values[name])
 	}

@@ -74,14 +74,23 @@ type alerts struct {
 	log   *slog.Logger
 	queue *alert.Log
 	opts  alert.Options
+	now   func() time.Time
 
 	stop, done chan struct{}
 	once       sync.Once
+
+	mu   sync.Mutex
+	told map[string]time.Time // агент и предел → когда о нём сказано (limited)
 }
 
 // retake — как часто сеанс, чью очередь доставляет другой, смотрит, не
 // кончился ли тот.
 const retake = 5 * time.Second
+
+// limitQuiet — о пределе, который останавливает действия агента одно за
+// другим, людям говорится не чаще: агент в цикле утопил бы в этих словах
+// тревогу о неизвестном исходе или о действии, которое ждёт решения.
+const limitQuiet = 10 * time.Minute
 
 // alertsWhy — чем опасен каталог тревог, открытый всем.
 const alertsWhy = "whoever reads it sees what the agents asked for, and a line added there is sent as an alert"
@@ -102,12 +111,13 @@ func openAlerts(cfg *Config, log *slog.Logger) (*alerts, error) {
 	if err := winacl.Check(dir, alertsWhy); err != nil {
 		return nil, err
 	}
-	queue, err := alert.OpenLog(file)
+	queue, err := alert.OpenShared(file)
 	if err != nil {
 		return nil, fmt.Errorf("notify: %w", err)
 	}
-	a := &alerts{log: log, queue: queue, stop: make(chan struct{}), done: make(chan struct{}),
-		opts: alert.Options{File: file, Dir: dir, Targets: cfg.Notify.To, Text: alert.TextOptions{Title: cfg.title()}}}
+	a := &alerts{log: log, queue: queue, now: time.Now, told: map[string]time.Time{}, stop: make(chan struct{}), done: make(chan struct{}),
+		opts: alert.Options{File: file, Dir: dir, Targets: cfg.Notify.To,
+			Text: alert.TextOptions{Title: cfg.title(), Where: filepath.Base(file) + " on the host of the MCP server"}}}
 	// Первый раз — до первого вызова агента: новый получатель начинает с конца
 	// очереди, и тревога, поднятая раньше, чем он завёлся, ему не ушла бы.
 	n, release, err := a.take()
@@ -135,17 +145,22 @@ func (a *alerts) take() (*alert.Notifier, func(), error) {
 }
 
 // deliver держит доставку до Close; пока её держит другой, ждёт своей очереди.
+// При выходе — последняя попытка: тот, другой, мог кончиться только что, и
+// тревога этого сеанса ждала бы следующего запуска.
 func (a *alerts) deliver(n *alert.Notifier, release func()) {
 	defer close(a.done)
-	for n == nil {
+	for stopping := false; n == nil; {
 		select {
 		case <-a.stop:
-			return
+			stopping = true
 		case <-time.After(retake):
 		}
 		var err error
 		if n, release, err = a.take(); err != nil {
 			a.log.Error("alerts are not delivered by this session", "err", err)
+		}
+		if n == nil && stopping {
+			return
 		}
 	}
 	<-a.stop
@@ -180,7 +195,7 @@ func (a *alerts) kept(cfg *Config) keptBy {
 	}
 	return func(e mcpcore.Entry, r gateway.Receipt) {
 		ev, ok := alertOf(cfg, e, r)
-		if !ok {
+		if !ok || a.said(e) {
 			return
 		}
 		if err := a.queue.Append(ev); err != nil {
@@ -189,13 +204,29 @@ func (a *alerts) kept(cfg *Config) keptBy {
 	}
 }
 
+// said — об этом пределе этого агента людям уже сказано меньше limitQuiet
+// назад; нет — сказано будет сейчас.
+func (a *alerts) said(e mcpcore.Entry) bool {
+	if e.Outcome != "refused" || e.Cause != mcpcore.CauseWindowRows && e.Cause != mcpcore.CauseRowLimit {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	key, now := e.Agent+"\n"+e.Cause, a.now()
+	if last, ok := a.told[key]; ok && now.Sub(last) < limitQuiet {
+		return true
+	}
+	a.told[key] = now
+	return false
+}
+
 // alertOf — тревога по исходу e; false — звать некого. Случаи — те же, что у
 // сборщика (pginput.receipts.outcome и asked): действие ждёт решения; исход
-// неизвестен; остановлено пределом (о частоте — раз в минуту); вызовы не идут
-// совсем, потому что учётная запись сервера не своя. Отказ по правилам, запрет
-// человека и ошибка системы — не тревога: их знает тот, кто решал, а все они —
-// в квитанциях. Значений записи в тексте нет: сообщение идёт через чужой
-// мессенджер.
+// неизвестен; остановлено пределом (о частоте — раз в минуту, о прочих — said);
+// вызовы не идут совсем, потому что учётная запись сервера не своя. Отказ по
+// правилам, запрет человека, повтор и ошибка системы — не тревога: их знает
+// тот, кто решал, а все они — в квитанциях. Значений записи в тексте нет:
+// сообщение идёт через чужой мессенджер.
 func alertOf(cfg *Config, e mcpcore.Entry, r gateway.Receipt) (alert.Event, bool) {
 	ev := alert.Event{Action: &alert.Action{ID: e.ActionID, Gateway: r.Gateway, Seq: r.Seq, Hash: r.Hash, Step: r.Step, Time: e.Time,
 		Agent: e.Agent, Tool: e.Tool, Reason: e.Reason, Undoes: e.Undoes}}
@@ -250,23 +281,26 @@ func alertOf(cfg *Config, e mcpcore.Entry, r gateway.Receipt) (alert.Event, bool
 			over = fmt.Sprintf("a change of more than %d needs", e.Ask.Over)
 		}
 		return add(alert.KindNeedsApproval, "an action of agent %q waits for a person's decision%s (%s): it would change %s %s, and %s an approval; %s", e.Agent, at, where, n, plural(n, unit), over, undone)
-	case mcpcore.CauseNotApproved, mcpcore.CauseDenied:
-		return ev, false
+	case mcpcore.CauseNotApproved, mcpcore.CauseDenied, mcpcore.CauseRepeated:
+		return ev, false // о том, чем кончилось первое такое же, людям уже сказано
 	case mcpcore.CauseRate:
 		if !e.Alerted {
 			return ev, false
 		}
 		return add(alert.KindRefused, "the MCP server refuses the agent's actions: %s in the last minute (the limit is %s). This is reported once a minute at most; every refusal is in the receipts", info("actions"), info("limit"))
 	case mcpcore.CauseRowLimit:
-		return add(alert.KindRefused, "the MCP server stopped an action that would change more than %s %s, the limit for one action (%s): %s", info("limit"), unit, where, undone)
+		return add(alert.KindRefused, "the MCP server stopped an action that would change more than %s %s, the limit for one action (%s): %s. %s", info("limit"), unit, where, undone, limitOnce)
 	case mcpcore.CauseWindowRows:
-		return add(alert.KindRefused, "the MCP server stopped an action (%s): with it the agent would have changed more than %s %s in %s, and that is the limit; %s", where, info("limit"), unit, info("window"), undone)
+		return add(alert.KindRefused, "the MCP server stopped an action (%s): with it the agent would have changed more than %s %s in %s, and that is the limit; %s. %s", where, info("limit"), unit, info("window"), undone, limitOnce)
 	}
 	if mcpcore.ByRules(e.Cause) {
 		return ev, false
 	}
 	return add(alert.KindRefused, "the MCP server stopped an action (%s, %s): %s", where, alert.Field(e.Cause), undone)
 }
+
+// limitOnce — слова тревоги о пределе (said).
+const limitOnce = "This is reported once in ten minutes at most; every refusal is in the receipts"
 
 func plural(n, unit string) string {
 	if n == "1" {

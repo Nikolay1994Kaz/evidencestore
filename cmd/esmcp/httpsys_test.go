@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,9 +12,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -126,7 +130,7 @@ func TestCheckHTTP(t *testing.T) {
 	}
 	for _, want := range []string{
 		"system crm, sha256 " + c.HTTP.description.Sum(),
-		"update_deal (id integer): changes stage string, sum number with PATCH deals/{id}; made when /id is {id}; checked with get_deal",
+		"update_deal (id integer): changes stage string, sum number with PATCH deals/{id} \"{fields}\"; made when /id is {id}; checked with get_deal",
 		"address https://crm.example.com/rest/{webhook}", "webhook is read from " + c.HTTP.Secrets["webhook"],
 		"note: rule 1: approve_over 5 asks nobody here: one call changes one record. Set approve_over to 0",
 		"note: rule 1: undo does nothing here",
@@ -138,6 +142,18 @@ func TestCheckHTTP(t *testing.T) {
 	}
 	if strings.Contains(out.String()+errs.String(), crmKey) || strings.Contains(out.String(), "secret-path") {
 		t.Errorf("a key is told: %s%s", out.String(), errs.String())
+	}
+	if strings.Contains(out.String(), "http.base_url has something like a key") {
+		t.Errorf("a key in a file is taken for one in the address: %s", out.String())
+	}
+	// Адрес вебхука, каким его даёт Битрикс24, — с ключом внутри: работает, но
+	// закрыт, и сказано, где ключу место.
+	raw := *c.HTTP
+	raw.BaseURL, raw.Secrets = "https://example.bitrix24.kz/rest/1/k7f0a1b2c3d4e5f6/", nil
+	out.Reset()
+	if code := checkHTTPSystem(&Config{HTTP: &raw}, &out, &errs); code != 0 || !strings.Contains(out.String(), "address https://example.bitrix24.kz/rest/1/[hidden: the server's key]/\n") ||
+		!strings.Contains(out.String(), "note: http.base_url has something like a key written right in it") || strings.Contains(out.String(), "k7f0a1") {
+		t.Errorf("a key in the address: %d %s%s", code, out.String(), errs.String())
 	}
 	if err := os.WriteFile(c.HTTP.Secrets["webhook"], []byte("short"), 0o600); err != nil {
 		t.Fatal(err)
@@ -210,6 +226,7 @@ func TestHelperRunMain(t *testing.T) {
 		t.Skip("run by the tests of the program")
 	}
 	os.Args = append([]string{"esmcp"}, strings.Split(args, "\n")...)
+	settleRetry = 200 * time.Millisecond
 	main()
 	os.Exit(0)
 }
@@ -430,6 +447,173 @@ func TestTheProgramOverHTTP(t *testing.T) {
 	}
 }
 
+// cutOff — изменение, которое CRM не запишет, ушло, и держит его она; отдаёт,
+// чем её отпустить.
+func (d *deals) cutOff(p *process, stage string) (release func()) {
+	hold := make(chan struct{})
+	d.mu.Lock()
+	d.hold, d.ignore = hold, true
+	d.mu.Unlock()
+	p.send("tools/call", `{"name":"update_deal","arguments":{"id":410,"fields":{"stage":"`+stage+`"},"reason":"cut off"}}`)
+	<-d.reached
+	return func() {
+		close(hold)
+		d.mu.Lock()
+		d.hold = nil
+		d.mu.Unlock()
+	}
+}
+
+// ⭐ Система за HTTPS, которая умеет HTTP/2, — любой облачный сервис. Свой
+// центр сертификатов — из настроек или из системных.
+func TestTheProgramAndHTTP2(t *testing.T) {
+	for _, ca := range []string{"http.ca", "SSL_CERT_FILE"} {
+		t.Run(ca, func(t *testing.T) {
+			if ca == "SSL_CERT_FILE" && runtime.GOOS != "linux" {
+				t.Skip("the certificates of the system are not taken from a file here")
+			}
+			var mu sync.Mutex
+			got, stage := map[string]int{}, "NEW"
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				got[r.Method+" "+r.Proto]++
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPatch {
+					stage = "WON"
+				}
+				fmt.Fprintf(w, `{"id": 410, "stage": %q, "sum": 1}`, stage)
+			}))
+			srv.EnableHTTP2 = true
+			srv.StartTLS()
+			defer srv.Close()
+			file := filepath.Join(t.TempDir(), "ca.pem")
+			if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			config := httpConfig(t, srv.URL, writeRule, "")
+			if ca == "http.ca" {
+				text, _ := os.ReadFile(config)
+				name, _ := json.Marshal(file)
+				os.WriteFile(config, bytes.Replace(text, []byte(`"description": "crm.json"`), []byte(`"description": "crm.json", "ca": `+string(name)), 1), 0o600)
+			} else {
+				t.Setenv(ca, file)
+			}
+			p := start(t, config)
+			if text := p.call("update_deal", `{"id":410,"fields":{"stage":"WON"},"reason":"paid"}`); !strings.Contains(text, `"outcome":"committed"`) {
+				t.Errorf("the change: %s", text)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if got["PATCH HTTP/1.1"] != 1 || got["GET HTTP/1.1"] != 2 || len(got) != 2 {
+				t.Errorf("the requests: %v", got)
+			}
+		})
+	}
+}
+
+// ⭐ Сервер убит посреди изменения и поднялся раньше системы (пропадало питание
+// или сеть): он спрашивает её снова сам, пока не ответит, и людей зовёт — а не
+// ждёт, пока тот же агент придёт с новым вызовом.
+func TestTheSystemIsDownAtStart(t *testing.T) {
+	crm, people := newDeals(t), newTarget(t)
+	var down atomic.Bool
+	h := crm.srv.Config.Handler
+	crm.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			w.WriteHeader(503)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+	config := httpConfig(t, crm.srv.URL, writeRule, `, "notify": {"to": [{"type": "json", "url": "`+people.srv.URL+`"}]}`)
+	p := start(t, config)
+	release := crm.cutOff(p, "LOSE")
+	p.cmd.Process.Kill()
+	p.cmd.Wait()
+	release()
+	down.Store(true)
+	p = start(t, config)
+	for until := time.Now().Add(10 * time.Second); !strings.Contains(p.logs.String(), "the server asks again in the background"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatalf("the log: %s", p.logs)
+		}
+	}
+	if got := outcomes(t, config); strings.Join(got, ", ") != "intent pending" {
+		t.Fatalf("receipts while the system is down: %v", got)
+	}
+	down.Store(false)
+	if got := people.wait(t, 1); len(got) != 1 || !strings.Contains(got[0], "commit-unknown") || !strings.Contains(got[0], "cut off in the middle of an action (crm, id 410)") {
+		t.Errorf("the alerts: %q", got)
+	}
+	if n := strings.Count(p.logs.String(), "are not settled at start"); n != 1 {
+		t.Errorf("the log says it %d times: %s", n, p.logs)
+	}
+}
+
+// ⭐ Клиент агента умер посреди изменения, и трубы закрылись: сервер ждёт ответа
+// системы, пишет исход и зовёт людей, а не умирает от SIGPIPE на первой же
+// строке журнала. Закрытое окно терминала (SIGHUP) — то же самое.
+func TestTheClientDies(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("there are no such signals here")
+	}
+	for _, how := range []string{"the pipes are closed", "the terminal is closed"} {
+		t.Run(how, func(t *testing.T) {
+			crm, people := newDeals(t), newTarget(t)
+			config := httpConfig(t, crm.srv.URL, writeRule, `, "notify": {"to": [{"type": "json", "url": "`+people.srv.URL+`"}]}`)
+			cmd := program(t, "-config", config)
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ends []*os.File
+			for _, to := range []*io.Writer{&cmd.Stdout, &cmd.Stderr} {
+				r, w, err := os.Pipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				*to = w
+				defer w.Close()
+				defer r.Close()
+				ends = append(ends, r)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer cmd.Process.Kill()
+			for _, w := range []io.Writer{cmd.Stdout, cmd.Stderr} {
+				w.(*os.File).Close() // теперь пишет в них только сервер
+			}
+			release := crm.cutOff(&process{t: t, cmd: cmd, in: in}, "LOSE")
+			if how == "the terminal is closed" {
+				if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			in.Close()
+			for _, r := range ends {
+				r.Close()
+			}
+			release()
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			select {
+			case <-done:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the server goes on after its client has died")
+			}
+			if got := outcomes(t, config); strings.Join(got, ", ") != "intent pending, outcome unknown" {
+				t.Errorf("receipts: %v", got)
+			}
+			if got := people.wait(t, 1); len(got) != 1 || !strings.Contains(got[0], "commit-unknown") {
+				t.Errorf("the alerts: %q", got)
+			}
+		})
+	}
+}
+
 // Файл с описанием, которого нет, и файл квитанций другой системы — отказ при
 // запуске со словами, а не на первом действии агента.
 func TestTheProgramDoesNotStart(t *testing.T) {
@@ -477,7 +661,7 @@ func TestHTTPExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.HTTP.description.Name != "amocrm" || c.Approvals == nil || c.Notify.To[0].Type != "telegram" || c.HTTP.SettleWait.D() != 20*time.Second {
+	if c.HTTP.description.Name != "amocrm" || c.Approvals == nil || c.Notify.To[0].Type != "telegram" || c.HTTP.SettleWait.D() != 15*time.Second {
 		t.Errorf("%+v", c)
 	}
 }

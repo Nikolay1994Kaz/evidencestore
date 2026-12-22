@@ -767,14 +767,14 @@ func main() {
 		fail(err)
 	} else if err != nil {
 		log.Warn("the database is unreachable: the role of the server is checked when a connection is made", "err", err)
-	} else {
-		// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или
-		// упал посреди действия), — их исходы у базы (P-621): в фоне.
-		settleAtStart(startAgents(cfg, first), cutOff(cfg, func() *mcpcore.Core { return server(first).Core() }), func(name string) (*mcpcore.Core, func()) {
-			s := server(name)
-			return s.Core(), s.Close
-		}, log)
 	}
+	// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или упал
+	// посреди действия), — их исходы у базы (P-621): в фоне. База недоступна —
+	// спросит, когда поднимется (P-957).
+	settleAtStart(startAgents(cfg, first), cutOff(cfg, func() *mcpcore.Core { return server(first).Core() }), func(name string) (*mcpcore.Core, func()) {
+		s := server(name)
+		return s.Core(), s.Close
+	}, log)
 	// Остановка ждёт идущие вызовы: SQL агента, ответ базы, откат.
 	grace := 2*cfg.StatementTimeout.D() + cfg.ReplyTimeout.D() + 30*time.Second
 	if cfg.Listen == "" {
@@ -795,7 +795,7 @@ func serveNetwork(run func(context.Context) error, grace time.Duration) {
 		fail(runService(run, grace))
 		return
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), stopWith()...)
 	defer stop()
 	fail(run(ctx))
 }
@@ -842,14 +842,14 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func
 		fail(err)
 	case err != nil:
 		log.Warn("1C is unreachable: the 1C user of the server is checked on the first call", "err", err)
-	default:
-		// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или
-		// упал посреди действия), — их исходы у 1С (P-604): в фоне.
-		settleAtStart(startAgents(cfg, first), cutOff(cfg, func() *mcpcore.Core { return server(first).Core() }), func(name string) (*mcpcore.Core, func()) {
-			s := server(name)
-			return s.Core(), s.Close
-		}, log)
 	}
+	// Действия, оборвавшиеся без квитанции исхода (прежний запуск убит или упал
+	// посреди действия), — их исходы у 1С (P-604): в фоне. 1С недоступна —
+	// спросит, когда поднимется (P-957).
+	settleAtStart(startAgents(cfg, first), cutOff(cfg, func() *mcpcore.Core { return server(first).Core() }), func(name string) (*mcpcore.Core, func()) {
+		s := server(name)
+		return s.Core(), s.Close
+	}, log)
 	act, reply := mc.ActionTimeout, mc.ReplyTimeout
 	if act == 0 {
 		act = 2 * time.Minute
@@ -903,8 +903,11 @@ func cutOff(cfg *Config, core func() *mcpcore.Core) func() ([]string, error) {
 // может идти до её срока ответа на каждое действие; замок действий агента и
 // так ставит его перед первым действием агента. У каждого агента — свой
 // экземпляр сервера (core; done закрывает его соединение): работающий держит
-// свою память сеанса, а выяснение идёт рядом с его вызовами. Не вышло —
-// выяснит первое действие агента или его actions.
+// свою память сеанса, а выяснение идёт рядом с его вызовами. Не вышло
+// (система ещё не поднялась) — спрашивает снова, всё реже (settleRetry), пока
+// не ответит: иначе до следующего вызова агента, хоть через неделю, людей об
+// оборванном не позвал бы никто (P-957). Раньше ответит — первое действие
+// агента или его actions.
 func settleAtStart(names []string, more func() ([]string, error), core func(agent string) (*mcpcore.Core, func()), log *slog.Logger) {
 	go func() {
 		if more != nil {
@@ -930,16 +933,31 @@ func settleAtStart(names []string, more func() ([]string, error), core func(agen
 							"agent", name, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
 					}
 				}()
-				c, done := core(name)
-				defer done()
-				if _, err := c.Settle(context.Background()); err != nil {
-					log.Warn("the outcomes of actions cut off without their outcome receipt are not settled at start: the first action of the agent settles them",
-						"agent", name, "err", err)
+				once := func() error {
+					c, done := core(name)
+					defer done()
+					_, err := c.Settle(context.Background())
+					return err
+				}
+				for i, pause := 0, settleRetry; ; i, pause = i+1, min(2*pause, settleRetryMax) {
+					err := once()
+					if err == nil {
+						return
+					}
+					if i == 0 {
+						log.Warn("the outcomes of actions cut off without their outcome receipt are not settled at start: the server asks again in the background, and the first action of the agent settles them too",
+							"agent", name, "err", err)
+					}
+					time.Sleep(pause)
 				}
 			}()
 		}
 	}()
 }
+
+// settleRetry, settleRetryMax — через сколько settleAtStart спрашивает снова в
+// первый раз и сколько ждёт самое большее (в тестах — меньше).
+var settleRetry, settleRetryMax = 5 * time.Second, 5 * time.Minute
 
 // listCutOff — more(), а паника в нём — ошибка: запуск она не роняет.
 func listCutOff(more func() ([]string, error), log *slog.Logger) (names []string, err error) {
@@ -953,10 +971,24 @@ func listCutOff(more func() ([]string, error), log *slog.Logger) (names []string
 	return more()
 }
 
-// stopSignals — сигналы остановки сервера: SIGTERM и Ctrl+C.
+// stopWith — сигналы остановки сервера: SIGTERM, Ctrl+C и закрытое окно
+// терминала (SIGHUP; запущенному через nohup он не указ).
+func stopWith() []os.Signal {
+	list := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		list = append(list, syscall.SIGHUP)
+	}
+	return list
+}
+
+// stopSignals — сигналы остановки (stopWith) для сервера по stdio. Клиент,
+// который запустил его, может и умереть, а трубы закроются: запись в закрытую —
+// ошибка записи, а не смерть от SIGPIPE посреди действия, без квитанции исхода
+// и без тревоги (P-959).
 func stopSignals() <-chan os.Signal {
+	signal.Ignore(syscall.SIGPIPE)
 	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sig, stopWith()...)
 	return sig
 }
 

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,6 +49,7 @@ func TestAlertOf(t *testing.T) {
 		{"too many wait", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseNeedsApproval}, "", nil},
 		{"denied by a person", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseDenied}, "", nil},
 		{"with another approval", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseNotApproved}, "", nil},
+		{"sent already", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseRepeated, Repeats: "a"}, "", nil},
 		{"no rule", crm, gateway.Action{Outcome: "refused", Cause: "no-rule"}, "", nil},
 		{"read only", crm, gateway.Action{Outcome: "refused", Cause: "read-only"}, "", nil},
 		{"the window", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseWindowRows, Info: map[string]any{"limit": 50, "window": "1h0m0s"}}, alert.KindRefused,
@@ -133,6 +135,75 @@ func TestSessionsDeliverOnce(t *testing.T) {
 	none.Close()
 	if none.kept(&Config{}) != nil {
 		t.Error("without notify the core is told to call somebody")
+	}
+}
+
+// Доставлявший сеанс кончился, а другой сразу после него поднял тревогу и тоже
+// кончился: на выходе он доставляет её сам — следующего запуска могло бы и не
+// быть.
+func TestTheLastSessionDelivers(t *testing.T) {
+	people := newTarget(t)
+	dir, log := t.TempDir(), slog.New(slog.DiscardHandler)
+	open := func() *alerts {
+		t.Helper()
+		a, err := openAlerts(notifying(dir, people.srv.URL), log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	first, second := open(), open()
+	first.Close()
+	ev := alert.Event{}
+	ev.Add(alert.KindNeedsApproval, "waits for a decision")
+	if err := second.queue.Append(ev); err != nil {
+		t.Fatal(err)
+	}
+	second.Close()
+	if got := people.wait(t, 0); len(got) != 1 || !strings.Contains(got[0], "waits for a decision") {
+		t.Errorf("both sessions have ended, and the target got %q", got)
+	}
+}
+
+// ⭐ Агент в цикле у предела: людям об этом — раз в десять минут, а не на каждый
+// отказ, иначе тревога о неизвестном исходе утонула бы в них. Остальные тревоги
+// идут все.
+func TestALimitIsToldOnce(t *testing.T) {
+	now := time.Now()
+	path := filepath.Join(t.TempDir(), "alerts.jsonl")
+	queue, err := alert.OpenShared(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.Close()
+	a := &alerts{queue: queue, now: func() time.Time { return now }, told: map[string]time.Time{}}
+	told := a.kept(&Config{System: "1c", Service: "1c"})
+	lines := func() int { data, _ := os.ReadFile(path); return bytes.Count(data, []byte("\n")) }
+	refuse := func(agent, cause string) {
+		told(mcpcore.Entry{Action: gateway.Action{ActionID: "x", Agent: agent, Outcome: "refused", Cause: cause, Info: map[string]any{"limit": 5, "window": "1h"}}}, gateway.Receipt{Step: "outcome"})
+	}
+	for i, step := range []struct {
+		do   func()
+		want int
+	}{
+		{func() { refuse("bot", mcpcore.CauseWindowRows) }, 1},
+		{func() { refuse("bot", mcpcore.CauseWindowRows) }, 1},
+		{func() { now = now.Add(limitQuiet - time.Second); refuse("bot", mcpcore.CauseWindowRows) }, 1},
+		{func() { refuse("bot", mcpcore.CauseRowLimit) }, 2},     // другой предел
+		{func() { refuse("other", mcpcore.CauseWindowRows) }, 3}, // другой агент
+		{func() {
+			for range 2 { // исход неизвестен — каждый раз
+				told(mcpcore.Entry{Action: gateway.Action{ActionID: "y", Agent: "bot", Outcome: "unknown", Cause: mcpcore.CauseUnknown}}, gateway.Receipt{})
+			}
+		}, 5},
+		{func() { now = now.Add(2 * time.Second); refuse("bot", mcpcore.CauseWindowRows) }, 6},
+	} {
+		if step.do(); lines() != step.want {
+			t.Errorf("step %d: %d alerts in the queue, want %d", i, lines(), step.want)
+		}
+	}
+	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "This is reported once in ten minutes at most; every refusal is in the receipts") {
+		t.Errorf("it does not say how often: %s", data)
 	}
 }
 
