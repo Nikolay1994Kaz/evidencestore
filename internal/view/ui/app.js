@@ -331,7 +331,7 @@ function row(e) {
   }
   const tr = el("tr", { class: route, "data-req": e.req },
     el("td", { text: when(e.time) }),
-    el("td", {}, e.user, viaMark(e), seenMark(e)),
+    el("td", {}, e.user, ownerMark(e), programMark(e), viaMark(e), seenMark(e)),
     el("td", {}, where),
     el("td", {}, withHidden(el("div", { class: "clip" }), questionOf(e))),
     el("td", {}, withHidden(el("div", { class: "clip" }), e.answer || ""), callsLine(e)),
@@ -340,6 +340,30 @@ function row(e) {
   tr.addEventListener("animationend", () => tr.classList.remove("fresh", "changed"));
   state.trs.set(e.req, tr);
   return tr;
+}
+
+// PROGRAMS — программы, как их знают люди: имя из User-Agent или из журнала
+// клиента → название. Чего здесь нет — как назвалось.
+const PROGRAMS = {
+  "claude-cli": "Claude Code", "claude-code": "Claude Code",
+  "codex": "Codex", "codex_cli_rs": "Codex", "codex-tui": "Codex", "codex_exec": "Codex", "codex_vscode": "Codex", "Codex Desktop": "Codex",
+};
+const programOf = (e) => own(PROGRAMS, e.client) || e.client || "";
+const programRaw = (e) => [e.client, e.client_version].filter(Boolean).join(" ");
+
+// programMark — чем сделан запрос: «Claude Code · субагент» под сотрудником
+// (п. 124). Это слова клиента (User-Agent, X-Claude-Code-Agent-Id), а не
+// доказательство: так и сказано в подсказке. У запроса из чата программа —
+// сам чат, и о нём говорит viaMark.
+function programMark(e) {
+  const what = [e.via ? "" : programOf(e), e.agent_id ? "субагент" : ""].filter(Boolean).join(" · ");
+  return what ? el("div", { class: "via program", title: "со слов клиента, не доказательство: " + [programRaw(e), e.agent_id ? "субагент " + e.agent_id : ""].filter(Boolean).join(", "), text: what }) : null;
+}
+
+// ownerMark — отправитель — агент без человека (ночной скрипт): кто за него
+// отвечает по списку сотрудников.
+function ownerMark(e) {
+  return e.owner ? el("div", { class: "via", title: "за этим агентом никто не сидит: за него отвечает " + e.owner, text: "агент, отвечает " + e.owner }) : null;
 }
 
 // viaMark — подпись «через чат» под сотрудником: его назвала доверенная
@@ -365,7 +389,7 @@ const sizeOf = (n) => (n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " МБ" : n >
 
 // sig — что из строки видно в списке: изменилось (ответ пришёл позже
 // запроса, строку поправили в базе) — строка рисуется заново.
-const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files]);
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files, e.client, e.agent_id, e.owner]);
 
 function renderAll() {
   const tb = $("rows");
@@ -435,7 +459,9 @@ function merge(first) {
 // текст не прячется под шагами.
 const CLIENT_NOTES = new Set(["Tool loaded."]);
 const personWrote = (e) => !!e.text && e.text.split("\n").some((l) => l.trim() !== "" && !CLIENT_NOTES.has(l.trim()));
-const isMain = (e) => !e.class || e.class === "main";
+// Субагента (agent_id) Claude Code называет и без подсказок о классе запроса
+// (CLAUDE_CODE_GATEWAY_HINT_HEADERS): его текст пишет не человек.
+const isMain = (e) => !e.agent_id && (!e.class || e.class === "main");
 const isStep = (e) => !isMain(e) || (!personWrote(e) && !e.unparsed && e.tool_results > 0);
 const GAP = 15 * 60 * 1000;
 // chatOf — запрос разговора в чате (п. 108): его прислала доверенная служба
@@ -541,6 +567,9 @@ function stepsLine(t, open) {
     fold();
   };
   const box = el("div", { class: "steps" }, btn);
+  // Сколько субагентов работало над задачей: их шаги — здесь же.
+  const subs = new Set(t.steps.map((e) => e.agent_id).filter(Boolean));
+  if (subs.size) box.append(el("span", { class: "steps-tools", text: "субагентов: " + subs.size }));
   if (names.size) box.append(el("span", { class: "steps-tools", text: [...names].map(([k, v]) => (v > 1 ? k + " ×" + v : k)).join(", ") }));
   // Метка слева — у первого запроса задачи. Шаг, который ушёл не туда же —
   // агент прочитал личное, и дальше отвечала локальная модель, — под ней не
@@ -685,6 +714,7 @@ function renderUsers(users) {
     if (state.dept && u.department !== state.dept) continue;
     const li = el("li", { class: state.user === u.user ? "on" : "" },
       el("div", { class: "name", text: u.user }),
+      u.owner ? el("div", { class: "meta", text: "агент, отвечает " + u.owner }) : null,
       el("div", { class: "meta", text: (u.department ? u.department + " · " : "") + num(u.requests) + " запр. · " + ago(u.last) + (u.errors ? " · ошибок " + u.errors : "") }));
     li.onclick = () => pick(u.user);
     ul.append(li);
@@ -796,7 +826,7 @@ async function showDetail(req) {
     back.onclick = () => showDetail(state.trail.pop());
     body.append(back);
   }
-  body.append(el("h2", { text: d.user + " · " + when(d.time) }));
+  body.append(el("h2", { text: [d.user, d.via ? "" : programOf(d), d.agent_id ? "субагент" : "", when(d.time)].filter(Boolean).join(" · ") }));
   if (!d.intact) body.append(el("p", { class: "problem", text: "⚠ Квитанция не цела: " + problemRu(d.problem) }));
   body.append(pathOf(d));
   const why = whyOf(d);
@@ -821,6 +851,9 @@ async function showDetail(req) {
   kv("Куда ушёл", routeOf(d) === "refused" ? "никуда: не пропущен правилами шлюза"
     : (routeOf(d) === "local" ? "локальная модель " : routeOf(d) === "cloud" ? "облако " : "") + (d.upstream || ""));
   kv("Маршрут шлюза", d.gate_route);
+  kv("Программа (со слов клиента)", d.client ? programOf(d) + (programRaw(d) !== programOf(d) ? " (" + programRaw(d) + ")" : "") : "");
+  kv("Субагент (со слов клиента)", d.agent_id);
+  kv("За агента отвечает", d.owner);
   kv("Через", d.via ? "чат: сотрудника назвала служба " + d.via
     : byBrowser(d) ? "браузер: сайт " + siteOf(d) + (extOf(d) ? ", расширение " + extOf(d) : "")
     : d.seen ? "мимо шлюза: шлюз знает о запросе по телеметрии клиента (" + d.seen + ")" : "");
@@ -1076,7 +1109,7 @@ function actionRow(e, fresh) {
   if (!e.intact) out.append(el("small", { class: "problem", text: "⚠ квитанция не цела" }));
   tr.append(
     el("td", { text: when(e.time) }),
-    el("td", {}, el("div", { text: e.agent || "—" }), el("small", { text: e.client || "" })),
+    el("td", {}, el("div", { text: e.agent || "—" }), e.owner ? el("small", { text: "агент, отвечает " + e.owner }) : null, el("small", { text: e.client || "" })),
     el("td", {}, el("span", { class: "tag", text: e.source }), el("small", { text: e.tool + (e.xid ? " · транзакция " + e.xid : "") + (e.policy && e.policy.rule ? " · правило " + e.policy.rule : "") })),
     what,
     el("td", { text: rowsOf(e) }),
@@ -1248,7 +1281,7 @@ async function showAction(id) {
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
   kv("Где", d.source); kv("Инструмент", d.tool); kv("Исход", word + (own(OUTCOMES, d.outcome) ? " (" + d.outcome + ")" : ""));
   kv("Причина остановки", cause && cause + " (" + d.cause + ")"); kv(d.kind === "sql" || d.xid ? "Строк" : "Объектов", rowsOf(d)); kv("Транзакция", d.xid);
-  kv("Пользователь 1С", d.user_1c); kv("Клиент агента", d.client); kv("Правила", policyOf(d)); kv("Начато", when(d.time)); kv("Исход записан", d.settled ? when(d.ended) : "");
+  kv("Пользователь 1С", d.user_1c); kv("Клиент агента (с его слов)", d.client); kv("За агента отвечает", d.owner); kv("Правила", policyOf(d)); kv("Начато", when(d.time)); kv("Исход записан", d.settled ? when(d.ended) : "");
   kv("Цепочка квитанций", d.gateway); kv("Номер действия", d.id); kv("Примечание", d.note);
   if (!d.intact) kv("Проверка (как записана)", d.problem);
   body.append(el("h3", { text: "Подробности" }), dl);

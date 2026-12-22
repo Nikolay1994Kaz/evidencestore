@@ -18,8 +18,12 @@ type Action struct {
 	// Time — когда действие пошло: у квитанций сервера MCP — после замка
 	// действий агента (по нему считается частота). Не время записи строки:
 	// оно — у конверта квитанции (Receipt.Time).
-	Time   string `json:"time"`
-	Agent  string `json:"agent"`
+	Time  string `json:"time"`
+	Agent string `json:"agent"`
+	// Owner — у агента без человека (ночной скрипт): кто за него отвечает по
+	// списку сотрудников или по настройкам сервера (DECISIONS, п. 124). Нет —
+	// за агентом человек, чей это токен, или ответственного не назвали.
+	Owner  string `json:"owner,omitempty"`
 	Tool   string `json:"tool"`
 	Reason string `json:"reason,omitempty"`
 	// Outcome — committed, failed, refused (остановлено пределом), unknown

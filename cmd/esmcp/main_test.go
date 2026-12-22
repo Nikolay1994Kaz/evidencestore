@@ -444,6 +444,43 @@ func TestGrantFor(t *testing.T) {
 	}
 }
 
+// ⭐ П. 124: вместе с правами ядро узнаёт, кто отвечает за агента без
+// человека, — из списка сотрудников или из agents настроек; у человека — никто
+// другой.
+func TestGrantNamesTheOwner(t *testing.T) {
+	dir := t.TempDir()
+	rulesPath, usersPath := filepath.Join(dir, "rules.json"), filepath.Join(dir, "users.json")
+	if err := os.WriteFile(rulesPath, []byte(rulesForTest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	if err := os.WriteFile(usersPath, []byte(`{"users": [
+		{"name": "petrova", "token_sha256": "`+sum("t-p")+`", "access": ["pg-shop"], "department": "Разработка"},
+		{"name": "nightly", "token_sha256": "`+sum("t-n")+`", "access": ["pg-shop"], "owner": "petrova"}
+	]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := policy.Load(rulesPath, policy.Options{Service: "pg-shop", Kind: policy.DB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	people, err := users.Load(usersPath, users.Options{Service: "pg-shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := []mcpcore.HTTPAgent{{Name: "ci-bot", Owner: "petrova"}, {Name: "old-bot"}}
+	for name, want := range map[string]string{"petrova": "", "nightly": "petrova", "ci-bot": "petrova", "old-bot": ""} {
+		if g := grantFor(rules, people, agents, name)(); g.Owner != want {
+			t.Errorf("%s: owner %q, want %q", name, g.Owner, want)
+		}
+	}
+	// Отдел ответственного правам его агента не достаётся: petrova меняет по
+	// правилу отдела, её ночной скрипт — по правилу «всем», только читает.
+	if p, n := grantFor(rules, people, agents, "petrova")(), grantFor(rules, people, agents, "nightly")(); !p.Write || n.Write {
+		t.Errorf("petrova writes: %v, her agent writes: %v; the rights of a department are not its agents'", p.Write, n.Write)
+	}
+}
+
 // esmcp -check: правила этого сервера строками и код 0; файл с ошибкой — 1
 // и что не так.
 func TestCheckRules(t *testing.T) {

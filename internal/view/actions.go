@@ -70,8 +70,10 @@ type Action struct {
 	Gateway string    `json:"gateway"`
 	Time    time.Time `json:"time"`
 	Agent   string    `json:"agent"`
-	Tool    string    `json:"tool"`
-	Reason  string    `json:"reason,omitempty"`
+	// Owner — кто отвечает за агента без человека (п. 124).
+	Owner  string `json:"owner,omitempty"`
+	Tool   string `json:"tool"`
+	Reason string `json:"reason,omitempty"`
 	// Kind — что в What: sql (PostgreSQL), query (запрос 1С), ops (операции
 	// 1С) или "" — в квитанции ничего из этого нет (откат).
 	Kind string `json:"kind,omitempty"`
@@ -326,6 +328,7 @@ func (a *Actions) pollFile(s *actionSource, path string) error {
 type actionBody struct {
 	Time        string          `json:"time"`
 	Agent       string          `json:"agent"`
+	Owner       string          `json:"owner"`
 	Tool        string          `json:"tool"`
 	Reason      string          `json:"reason"`
 	Outcome     string          `json:"outcome"`
@@ -465,6 +468,9 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 	// действия, чьё намерение раньше окна чтения, других и нет.
 	if b.Agent != "" {
 		e.Agent = clip(b.Agent, maxActionWord)
+	}
+	if b.Owner != "" {
+		e.Owner = clip(b.Owner, maxActionWord)
 	}
 	if b.Tool != "" {
 		e.Tool = clip(b.Tool, maxActionWord)

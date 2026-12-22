@@ -4,8 +4,10 @@ package view
 // сотрудников (Users) страница пускает по личному токену того, у кого в
 // access есть её служба, и показывает ему запросы только тех сотрудников,
 // чей отдел (department) есть в его sees; «*» — все, и люди без отдела, и
-// имена, которых в списке нет (агенты, ушедшие). Без списка — по одному
-// общему токену, как раньше: кто с ним, видит всех.
+// имена, которых в списке нет (агенты, ушедшие). Агент без человека (owner,
+// п. 124) без своего отдела — из отдела того, кто за него отвечает
+// (users.Departments). Без списка — по одному общему токену, как раньше: кто
+// с ним, видит всех.
 //
 // Кто что смотрел, пишется: открытие запроса — всегда, отбор списка (и
 // счёт маршрутов, и список сотрудников) — когда он новый для этого человека
@@ -66,9 +68,9 @@ func newViewer(p users.Entry, people []users.Entry) *viewer {
 		}
 	}
 	slices.Sort(v.depts)
-	for _, q := range people {
-		if q.Department != "" && slices.Contains(v.depts, q.Department) {
-			v.only[q.Name] = true
+	for name, d := range users.Departments(people) {
+		if d != "" && slices.Contains(v.depts, d) {
+			v.only[name] = true
 		}
 	}
 	return v
@@ -87,9 +89,9 @@ func (v *viewer) scope(dept string, people []users.Entry) map[string]bool {
 	if !v.all && !slices.Contains(v.depts, dept) {
 		return out // чужой отдел — ничьих
 	}
-	for _, p := range people {
-		if p.Department == dept {
-			out[p.Name] = true
+	for name, d := range users.Departments(people) {
+		if d == dept {
+			out[name] = true
 		}
 	}
 	return out

@@ -219,10 +219,13 @@ type OneC struct {
 	ReplyTimeout  *config.Duration `json:"reply_timeout"`
 }
 
-// AgentToken — агент сетевого режима и SHA-256 его токена.
+// AgentToken — агент сетевого режима и SHA-256 его токена. Owner — кто за
+// него отвечает: имя человека, как в списке сотрудников; в квитанции каждого
+// его вызова. Пусто — не назван.
 type AgentToken struct {
 	Name        string `json:"name"`
 	TokenSHA256 string `json:"token_sha256"`
+	Owner       string `json:"owner"`
 }
 
 // moved — прежние поля пределов, которые есть в настройках: теперь они в
@@ -458,6 +461,9 @@ func (c *Config) network() []error {
 			errs = append(errs, fmt.Errorf("agents[%d] (%s): token_sha256 must be 64 hex characters (esmcp -new-token prints one)", i, a.Name))
 			continue
 		}
+		if a.Owner != "" && (!users.ValidName(a.Owner) || a.Owner == a.Name) {
+			errs = append(errs, fmt.Errorf("agents[%d] (%s): owner %q: the name of the person who answers for the agent, as on the users list", i, a.Name, a.Owner))
+		}
 		if seen[string(h)] {
 			errs = append(errs, fmt.Errorf("agents[%d] (%s): the same token as an earlier agent: each agent needs a token of its own", i, a.Name))
 		}
@@ -467,7 +473,7 @@ func (c *Config) network() []error {
 		seen[string(h)] = true
 		var sum [sha256.Size]byte
 		copy(sum[:], h)
-		c.agents = append(c.agents, mcpcore.HTTPAgent{Name: a.Name, Token: sum})
+		c.agents = append(c.agents, mcpcore.HTTPAgent{Name: a.Name, Token: sum, Owner: a.Owner})
 	}
 	for _, o := range c.AllowedOrigins {
 		if o == "" || o == "*" || strings.ContainsAny(o, " \t") {
@@ -942,22 +948,26 @@ func loadPeople(cfg *Config, log *slog.Logger) (*users.List, error) {
 // человеку из списка сотрудников — по имени и отделу из списка, агенту из
 // agents и агенту stdio — по имени (его называет people группы правил).
 // Ядро спрашивает на каждом запросе: новая версия правил или списка
-// действует с первого запроса после того, как сервер её прочёл.
+// действует с первого запроса после того, как сервер её прочёл. Там же — кто
+// отвечает за агента без человека (owner списка или agents): в квитанцию.
 func grantFor(rules *policy.File, people *users.List, agents []mcpcore.HTTPAgent, name string) func() mcpcore.Grant {
-	agent := slices.ContainsFunc(agents, func(a mcpcore.HTTPAgent) bool { return a.Name == name })
+	at := slices.IndexFunc(agents, func(a mcpcore.HTTPAgent) bool { return a.Name == name })
 	return func() mcpcore.Grant {
 		rs := rules.Rules()
-		p := policy.Person{Name: name}
-		if people != nil && !agent {
+		p, owner := policy.Person{Name: name}, ""
+		switch {
+		case at >= 0:
+			owner = agents[at].Owner
+		case people != nil:
 			for _, e := range people.People() {
 				if e.Name == name && e.Vouches == "" {
-					p.Department = e.Department
+					p.Department, owner = e.Department, e.Owner
 					break
 				}
 			}
 		}
 		g := rs.Grant(p)
-		return mcpcore.Grant{Version: rs.Version(), Rule: g.Rule, Write: g.Write, Undo: g.Undo, Limits: mcpcore.Limits{
+		return mcpcore.Grant{Version: rs.Version(), Rule: g.Rule, Write: g.Write, Undo: g.Undo, Owner: owner, Limits: mcpcore.Limits{
 			MaxRows: g.MaxRows, RowLimit: g.RowLimit, WindowRows: g.WindowRows, Window: g.Window, ActionsPerMinute: g.ActionsPerMinute}}
 	}
 }

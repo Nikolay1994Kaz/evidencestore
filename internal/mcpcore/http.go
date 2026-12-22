@@ -65,11 +65,12 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
-// HTTPAgent — агент сетевого режима: имя (в квитанциях и в счёте пределов) и
-// SHA-256 его токена.
+// HTTPAgent — агент сетевого режима: имя (в квитанциях и в счёте пределов),
+// SHA-256 его токена и, если назван, кто за него отвечает (п. 124).
 type HTTPAgent struct {
 	Name  string
 	Token [sha256.Size]byte
+	Owner string
 }
 
 // HTTPConfig — настройки сетевого режима.
@@ -316,6 +317,8 @@ func (h *HTTP) agentOf(header, remote string) (string, bool) {
 			return p.Name, true
 		case ok && p.Expired:
 			h.log.Warn("a person whose token is past its term was refused", "user", p.Name, "ended", p.Expires.Format(time.RFC3339))
+		case ok && p.Orphan:
+			h.log.Warn("an agent nobody answers for was refused: its owner is not a person on the users list", "user", p.Name, "owner", p.Owner)
 		case ok:
 			h.log.Warn("a person without access to this server was refused", "user", p.Name)
 		}

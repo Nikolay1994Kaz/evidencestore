@@ -206,14 +206,14 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 		s.answer(w, nil, err)
 		return
 	}
-	dept := map[string]string{}
+	dept, owner := users.Departments(s.people()), map[string]string{}
 	for _, p := range s.people() {
-		dept[p.Name] = p.Department
+		owner[p.Name] = p.Owner
 	}
 	out := make([]UserStats, 0, len(list))
 	for _, u := range list {
 		if v.sees(u.User) {
-			u.Department = dept[u.User]
+			u.Department, u.Owner = dept[u.User], owner[u.User]
 			out = append(out, u)
 		}
 	}

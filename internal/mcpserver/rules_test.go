@@ -109,3 +109,32 @@ func TestRulesInTheAdapter(t *testing.T) {
 		t.Fatalf("the description of query: %q", d)
 	}
 }
+
+// ⭐ П. 124: за агентом без человека — тот, кто за него отвечает, и он в
+// каждой квитанции: намерения, исхода и отказа по правилам.
+func TestReceiptsNameTheOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	g := mcpcore.Grant{Version: strings.Repeat("ab", 32), Rule: 2, Write: true, Owner: "ivanov", Limits: mcpcore.Limits{MaxRows: 9}}
+	cfg := Config{Agent: "nightly", Version: "test",
+		Dial:  func(map[string]string) (DB, error) { return &fakeDB{}, nil },
+		Rules: func() mcpcore.Grant { return g }}
+	gatewayOn(&cfg, path)
+	s := New(cfg, nil)
+	if text, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'x' WHERE id = 1"}`); isErr {
+		t.Fatal(text)
+	}
+	g.Write = false
+	if text, isErr := callText(t, s, "execute", `{"sql":"DELETE FROM docs"}`); !isErr {
+		t.Fatal(text)
+	}
+	rs := chain(t, path)
+	if len(rs) != 3 {
+		t.Fatalf("%d receipts, want an intent, its outcome and a refusal", len(rs))
+	}
+	for i, r := range rs {
+		var b Receipt
+		if err := json.Unmarshal(r.Body, &b); err != nil || b.Agent != "nightly" || b.Owner != "ivanov" {
+			t.Errorf("receipt %d: %s; want the agent nightly and its owner ivanov", i, r.Body)
+		}
+	}
+}

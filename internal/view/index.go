@@ -108,6 +108,16 @@ type Entry struct {
 	SeenBy string `json:"seen_by,omitempty"`
 	// Files — файлы, которые человек приложил на сайте (из браузера).
 	Files []File `json:"files,omitempty"`
+	// Client, ClientVersion — программа отправителя (п. 124): из User-Agent
+	// запроса или, у запроса мимо шлюза, из телеметрии. Слова клиента, а не
+	// доказательство: так страница и пишет. AgentID — субагент Claude Code (у
+	// основного разговора пусто), тоже со слов клиента.
+	Client        string `json:"client,omitempty"`
+	ClientVersion string `json:"client_version,omitempty"`
+	AgentID       string `json:"agent_id,omitempty"`
+	// Owner — отправитель — агент без человека, и это тот, кто за него
+	// отвечает по списку сотрудников на миг запроса.
+	Owner string `json:"owner,omitempty"`
 
 	Answered   bool      `json:"answered"` // квитанция ответа есть
 	AnswerTime time.Time `json:"answer_time,omitzero"`
@@ -255,8 +265,10 @@ type Routes struct {
 type UserStats struct {
 	User string `json:"user"`
 	// Department — отдел из списка сотрудников (ставит сервер); "" — без
-	// отдела или без списка.
+	// отдела или без списка. Owner — кто отвечает за агента без человека, по
+	// списку сейчас (тоже сервер).
 	Department string         `json:"department,omitempty"`
+	Owner      string         `json:"owner,omitempty"`
 	Requests   int            `json:"requests"`
 	Errors     int            `json:"errors"`
 	TokensIn   int64          `json:"tokens_in"`
@@ -824,10 +836,16 @@ type requestBody struct {
 		Found  []Find `json:"found"`
 		Sticky bool   `json:"sticky"`
 	} `json:"private"`
-	Task   bool      `json:"task"`
-	Policy *Policy   `json:"policy"`
-	Seen   *seenNote `json:"seen"`
-	Files  []File    `json:"files"`
+	Task    bool      `json:"task"`
+	Policy  *Policy   `json:"policy"`
+	Seen    *seenNote `json:"seen"`
+	Files   []File    `json:"files"`
+	AgentID string    `json:"agent_id"`
+	Owner   string    `json:"owner"`
+	Client  *struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"client"`
 }
 
 // File — файл, приложенный на сайте ИИ (квитанция из браузера): имя,

@@ -565,6 +565,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	rb := requestBody{
 		Req: ex.req, TokenID: tokenID, Via: via, Email: who.email, Groups: who.groups, GroupIDs: who.groupIDs,
+		Owner: who.owner, Client: clientOfAgent(r.Header.Get("User-Agent")),
 		Route: t.route.Path, Local: t.route.Local, Checked: checked, Policy: pol,
 		API: t.route.API, Upstream: upstream, Path: t.ep.path,
 		Model: parsed.Model, ModelSent: modelSent, Stream: parsed.Stream,
@@ -705,7 +706,7 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (who person, ok
 	case found && p.Vouches != "":
 		return g.vouched(w, r, token, p)
 	case found && p.Allowed:
-		return person{name: p.Name, department: p.Department, tokenID: users.ID(token)}, true
+		return person{name: p.Name, department: p.Department, tokenID: users.ID(token), owner: p.Owner}, true
 	case token == "":
 		g.strangers.warn(g, "a request without a personal token is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
@@ -718,6 +719,11 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (who person, ok
 		g.log.Warn("a request with a token past its term is refused", "user", p.Name, "ended", p.Expires.Format(time.RFC3339), "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"the personal token of "+p.Name+" ended at "+p.Expires.Format("2006-01-02 15:04")+": ask your administrator for a new one")
+	case p.Orphan:
+		// Агент без человека, за которого никто не отвечает (п. 124).
+		g.log.Warn("an agent nobody answers for is refused: its owner is not a person on the users list", "user", p.Name, "owner", p.Owner, "remote", r.RemoteAddr, "path", r.URL.Path)
+		refuse(w, http.StatusForbidden, "permission_error",
+			"nobody answers for the agent "+p.Name+": its owner "+p.Owner+" is not on the users list of this gateway: ask your administrator to name another")
 	default:
 		g.log.Warn("a person without access to this gateway is refused", "user", p.Name, "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error", p.Name+" may not use this gateway: ask your administrator")
@@ -729,10 +735,10 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (who person, ok
 // person — отправитель запроса: имя, отдел из списка сотрудников (для групп
 // правил), след токена и доверенная служба, назвавшая человека; у человека
 // не из списка — почта, которой она его назвала; группы, которыми она его
-// назвала, и их номера.
+// назвала, и их номера; у агента без человека — кто за него отвечает (owner).
 type person struct {
-	name, department, tokenID, via, email string
-	groups, groupIDs                      []string
+	name, department, tokenID, via, email, owner string
+	groups, groupIDs                             []string
 }
 
 // vouched — отправитель запроса доверенной службы svc: человек, которого она
@@ -1172,6 +1178,13 @@ type requestBody struct {
 	// приняли: причина в журнале, человек — как без групп.
 	Groups   []string `json:"groups,omitempty"`
 	GroupIDs []string `json:"group_ids,omitempty"`
+	// Owner — отправитель — агент без человека (ночной скрипт), и это тот,
+	// кто за него отвечает по списку сотрудников (п. 124). Нет — человек.
+	Owner string `json:"owner,omitempty"`
+	// Client — программа отправителя и её версия из User-Agent (client.go):
+	// слова клиента, а не доказательство. Нет — запрос без User-Agent или
+	// имени в нём не разобрать; у запроса мимо шлюза программа — в Seen.
+	Client *ClientNote `json:"client,omitempty"`
 	// Route — маршрут шлюза: "/local". Local — его модель на своём сервере
 	// (Route.Local): запрос из офиса не выходил.
 	Route string `json:"route"`
@@ -1191,8 +1204,8 @@ type requestBody struct {
 	Session     string      `json:"session,omitempty"`   // сеанс клиента — со слов клиента
 	Class       string      `json:"class,omitempty"`     // main, subagent, compaction, auxiliary… — со слов клиента
 	PromptID    string      `json:"prompt_id,omitempty"` // запросы одного вопроса человека
-	AgentID     string      `json:"agent_id,omitempty"`
-	Prompt      string      `json:"prompt,omitempty"` // новый текст отправителя
+	AgentID     string      `json:"agent_id,omitempty"`  // субагент Claude Code: у основного разговора его нет — со слов клиента
+	Prompt      string      `json:"prompt,omitempty"`    // новый текст отправителя
 	PromptCut   bool        `json:"prompt_cut,omitempty"`
 	ToolResults *sizeCount  `json:"tool_results,omitempty"` // результаты инструментов: число и размер, без содержимого
 	Messages    int         `json:"messages,omitempty"`

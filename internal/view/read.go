@@ -215,7 +215,20 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	if len(b.Files) > 0 {
 		e.Files = append([]File(nil), b.Files...)
 	}
+	// Программа и субагент — со слов клиента; у запроса мимо шлюза программу
+	// называет телеметрия (у отправленного с сайта программы нет: там сайт).
+	e.Client, e.ClientVersion, e.AgentID, e.Owner = "", "", b.AgentID, b.Owner
+	switch {
+	case b.Client != nil:
+		e.Client, e.ClientVersion = b.Client.Name, b.Client.Version
+	case b.Seen != nil && b.Seen.By != seenByBrowser:
+		e.Client, e.ClientVersion = b.Seen.Client, b.Seen.Version
+	}
 }
+
+// seenByBrowser — seenNote.By у отправленного на сайте ИИ из браузера
+// (llmgate.SeenByBrowser).
+const seenByBrowser = "browser"
 
 // setResponse — поля ответа из его квитанции, текст целиком.
 func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {

@@ -123,6 +123,9 @@ type Grant struct {
 	Write, Undo bool
 	// Limits — пределы правила; ActionTime — у адаптера.
 	Limits Limits
+	// Owner — кто отвечает за агента без человека (п. 124): в квитанцию; ""
+	// — не назван или за агентом сам человек.
+	Owner string
 }
 
 // Config — настройки самого ядра.
@@ -223,4 +226,11 @@ func (c *Core) policyRef() *gateway.PolicyRef {
 		return nil
 	}
 	return &gateway.PolicyRef{Version: g.Version, Rule: g.Rule}
+}
+
+// owner — кто отвечает за агента вызова (Grant.Owner); "" — правил нет или
+// не назван.
+func (c *Core) owner() string {
+	g, _ := c.Grant()
+	return g.Owner
 }

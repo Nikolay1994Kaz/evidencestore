@@ -29,9 +29,11 @@ const usersUsage = `esgate users — the users file of the gateway, the manager'
 
   esgate users add    -file users.json -name NAME -access llm[,pg-shop] [-email E] [-department D] [-sees D1,D2|*] [-expires 2027-06-30|90d]
   esgate users add    -file users.json -name SERVICE -access llm[,pg-shop] -vouches HEADER -from ADDRESS[,SUBNET] [-domain D] [-groups HEADER -group-ids HEADER] [-expires 2027-06-30|90d]
+  esgate users add    -file users.json -name AGENT -access llm[,pg-shop] -owner NAME [-department D] [-expires 2027-06-30|90d]
+  esgate users owner  -file users.json -name AGENT -owner NAME
   esgate users renew  -file users.json -name NAME [-expires 2027-06-30|90d]
   esgate users revoke -file users.json -name NAME
-  esgate users issue  -file users.json -csv people.csv [-expires 2027-06-30|90d]   (CSV as Excel saves it: name,access,department,sees,expires,email)
+  esgate users issue  -file users.json -csv people.csv [-expires 2027-06-30|90d]   (CSV as Excel saves it: name,access,department,sees,expires,email,owner)
   esgate users list   -file users.json
 
 A token is printed once, on stdout; the file keeps its SHA-256. The services
@@ -55,6 +57,11 @@ may be left out: they are taken from /etc/evidencestore/server.json, where
 the installer wrote the users file, the gateway's address and the CA.
 
   esgate users add -name ivanov -access llm -department Sales -setup ivanov.essetup
+
+-owner makes the entry an agent nobody sits behind, such as a script that runs
+at night: it has a token of its own, its name goes into the receipts, and the
+person named by -owner answers for it. Take that person off the list, and no
+service lets the agent in until another owner is named (owner).
 
 -vouches makes the entry a service that signs people in itself, such as Open
 WebUI: it names the person behind each request in that header, by their email
@@ -82,7 +89,8 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	department := fs.String("department", "", "the person's department")
 	sees := fs.String("sees", "", "whose departments the person sees on the manager's page, comma-separated; * for all")
 	expires := fs.String("expires", "", "the term of the token: a date (2027-06-30: to the end of that day), a time (RFC 3339) or a number of days (90d); without it the token has no term")
-	csvPath := fs.String("csv", "", "issue: the CSV of people (- for stdin), as Excel saves it; its first line names the columns: name, access, department, sees, expires, email")
+	csvPath := fs.String("csv", "", "issue: the CSV of people (- for stdin), as Excel saves it; its first line names the columns: name, access, department, sees, expires, email, owner")
+	owner := fs.String("owner", "", "add, owner: the entry is an agent nobody sits behind (a script that runs at night), and this person on the list answers for it")
 	email := fs.String("email", "", "the person's email: a service that vouches for people (-vouches) names them by it; without it no service names them")
 	vouches := fs.String("vouches", "", "the entry is a service that signs people in itself (Open WebUI) and names the person behind each request in this header, by email: X-OpenWebUI-User-Email")
 	from := fs.String("from", "", "with -vouches: the addresses or subnets of the service's server, comma-separated (10.0.0.5, 10.0.0.0/24); its token from anywhere else is refused")
@@ -104,13 +112,15 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	case "add":
 		run = func(f *users.File, exp string) error {
 			return usersAdd(f, users.Person{Name: *name, Access: split(*access), Email: *email, Vouches: *vouches, From: split(*from),
-				Domain: *domain, Groups: *groups, GroupIDs: *groupIDs,
+				Domain: *domain, Groups: *groups, GroupIDs: *groupIDs, Owner: *owner,
 				Department: *department, Sees: splitDepartments(*sees), Expires: exp}, machines, stdout, stderr)
 		}
 	case "renew":
 		run = func(f *users.File, exp string) error {
 			return usersRenew(f, *name, exp, *expires != "", now, machines, stdout, stderr)
 		}
+	case "owner":
+		run = func(f *users.File, _ string) error { return usersOwner(f, *name, *owner, stderr) }
 	case "revoke":
 		run = func(f *users.File, _ string) error { return usersRevoke(f, *name, stderr) }
 	case "issue":
@@ -298,20 +308,75 @@ func (m *machineSetup) write(name, token string) (string, error) {
 	return path, s.Write(path)
 }
 
-// printToken печатает токен человека: в stdout — сам токен, в stderr — что с
+// printToken печатает токен записи p: в stdout — сам токен, в stderr — что с
 // ним делать. Токен доверенной службы (vouches) — не человеку, а в её
-// настройки: с ним она назовёт любого, у кого в списке есть email.
-func printToken(stdout, stderr io.Writer, name, token, expires, vouches string) {
+// настройки: с ним она назовёт любого, у кого в списке есть email. Токен
+// агента (owner) — в настройки программы: у человека токен свой.
+func printToken(stdout, stderr io.Writer, p users.Person, token string) {
 	term := "no term"
-	if expires != "" {
-		term = "expires " + expires
+	if p.Expires != "" {
+		term = "expires " + p.Expires
 	}
-	if vouches != "" {
-		fmt.Fprintf(stderr, "the token of the service %s (%s) is shown only now: put it in that service's settings and nowhere else — whoever holds it can speak for anyone with an email on the list, naming them in %s\n", name, term, vouches)
-	} else {
-		fmt.Fprintf(stderr, "the token of %s (%s) is shown only now: give it to the person\n", name, term)
+	switch {
+	case p.Vouches != "":
+		fmt.Fprintf(stderr, "the token of the service %s (%s) is shown only now: put it in that service's settings and nowhere else — whoever holds it can speak for anyone with an email on the list, naming them in %s\n", p.Name, term, p.Vouches)
+	case p.Owner != "":
+		fmt.Fprintf(stderr, "the token of the agent %s (%s) is shown only now: put it in the agent's settings and nowhere else; %s answers for what is done with it\n", p.Name, term, p.Owner)
+	default:
+		fmt.Fprintf(stderr, "the token of %s (%s) is shown only now: give it to the person\n", p.Name, term)
 	}
 	fmt.Fprintln(stdout, token)
+}
+
+// ownerOf — человек name из списка, который ответит за агента: службы и
+// другие агенты не отвечают ни за кого. Файл с таким owner службы прочли бы,
+// но агента не пустили бы (users.Entry.Orphan) — команда говорит об этом
+// сразу.
+func ownerOf(f *users.File, name string) error {
+	i := f.Find(name)
+	switch {
+	case i < 0:
+		return fmt.Errorf("-owner %s is not on the list: a person on it answers for the agent", name)
+	case f.People[i].Vouches != "" || f.People[i].Owner != "":
+		return fmt.Errorf("-owner %s is not a person: a person answers for the agent", name)
+	}
+	return nil
+}
+
+// agentsOf — агенты, за которых отвечает человек name.
+func agentsOf(f *users.File, name string) []string {
+	var out []string
+	for _, p := range f.People {
+		if p.Owner == name {
+			out = append(out, p.Name)
+		}
+	}
+	return out
+}
+
+// usersOwner — другой ответственный у агента name: токен и имя те же.
+func usersOwner(f *users.File, name, owner string, stderr io.Writer) error {
+	if name == "" || owner == "" {
+		return errors.New("owner: -name (the agent) and -owner (the person who answers for it) are required")
+	}
+	i := f.Find(name)
+	if i < 0 {
+		return fmt.Errorf("owner: %s is not on the list", name)
+	}
+	p := &f.People[i]
+	if p.Owner == "" {
+		return fmt.Errorf("owner: %s is not an agent with an owner: a person answers for themselves (esgate users add -owner puts an agent on the list)", name)
+	}
+	if err := ownerOf(f, owner); err != nil {
+		return fmt.Errorf("owner: %w", err)
+	}
+	was := p.Owner
+	p.Owner = owner
+	if err := save(f); err != nil {
+		return err
+	}
+	fmt.Fprintf(stderr, "%s answers for %s now (it was %s); its token is the same\n", owner, name, was)
+	return nil
 }
 
 // usersAdd — человек или доверенная служба p (без токена: его выпускает
@@ -326,13 +391,18 @@ func usersAdd(f *users.File, p users.Person, m *machineSetup, stdout, stderr io.
 	if f.Find(p.Name) >= 0 {
 		return fmt.Errorf("add: %s is already on the list: esgate users renew gives them a new token", p.Name)
 	}
+	if p.Owner != "" {
+		if err := ownerOf(f, p.Owner); err != nil {
+			return fmt.Errorf("add: %w", err)
+		}
+	}
 	token, sum := users.NewToken()
 	p.Token = sum
 	f.People = append(f.People, p)
 	if err := save(f); err != nil {
 		return err
 	}
-	printToken(stdout, stderr, p.Name, token, p.Expires, p.Vouches)
+	printToken(stdout, stderr, p, token)
 	return writeSetup(m, stderr, p.Name, token)
 }
 
@@ -376,7 +446,7 @@ func usersRenew(f *users.File, name, expires string, newTerm bool, now func() ti
 	if err := save(f); err != nil {
 		return err
 	}
-	printToken(stdout, stderr, name, token, expires, p.Vouches)
+	printToken(stdout, stderr, *p, token)
 	return writeSetup(m, stderr, name, token)
 }
 
@@ -393,6 +463,9 @@ func usersRevoke(f *users.File, name string, stderr io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stderr, "%s is off the list: their token stops working within %s in every service that reads %s\n", name, users.Every, f.Path)
+	if left := agentsOf(f, name); len(left) > 0 {
+		fmt.Fprintf(stderr, "nobody answers for %s now: no service lets it in until another owner is named (esgate users owner -name %s -owner NAME) or it is revoked too\n", strings.Join(left, ", "), left[0])
+	}
 	return nil
 }
 
@@ -427,7 +500,7 @@ func usersIssue(f *users.File, path, expires string, m *machineSetup, stdin io.R
 	for i, h := range rows[0] {
 		h, ok := peopleColumn(h)
 		if !ok {
-			return fmt.Errorf("issue: %s: column %q: the columns are name, access, department, sees, expires, email", path, h)
+			return fmt.Errorf("issue: %s: column %q: the columns are name, access, department, sees, expires, email, owner", path, h)
 		}
 		if _, twice := col[h]; twice {
 			return fmt.Errorf("issue: %s: column %q twice", path, h)
@@ -448,6 +521,11 @@ func usersIssue(f *users.File, path, expires string, m *machineSetup, stdin io.R
 	}
 	type issued struct{ name, token, expires string }
 	var out []issued
+	type owned struct {
+		line  int
+		owner string
+	}
+	var owners []owned
 	seen := map[string]int{}
 	for n, row := range rows[1:] {
 		line := sheet.lines[n+1]
@@ -477,6 +555,9 @@ func usersIssue(f *users.File, path, expires string, m *machineSetup, stdin io.R
 		if f.Find(name) >= 0 {
 			return fmt.Errorf("issue: %s line %d: %s is already on the list: esgate users renew gives them a new token", path, line, name)
 		}
+		if o := get(row, "owner"); o != "" {
+			owners = append(owners, owned{line, o})
+		}
 		exp := expires
 		if e := get(row, "expires"); e != "" {
 			if exp, err = expiresOf(e, now); err != nil {
@@ -484,8 +565,15 @@ func usersIssue(f *users.File, path, expires string, m *machineSetup, stdin io.R
 			}
 		}
 		token, sum := users.NewToken()
-		f.People = append(f.People, users.Person{Name: name, Token: sum, Access: split(get(row, "access")), Email: get(row, "email"), Department: get(row, "department"), Sees: splitDepartments(get(row, "sees")), Expires: exp})
+		f.People = append(f.People, users.Person{Name: name, Token: sum, Access: split(get(row, "access")), Email: get(row, "email"), Owner: get(row, "owner"), Department: get(row, "department"), Sees: splitDepartments(get(row, "sees")), Expires: exp})
 		out = append(out, issued{name, token, exp})
+	}
+	// Ответственный может стоять в таблице и ниже своего агента: сверяется,
+	// когда прочтены все.
+	for _, o := range owners {
+		if err := ownerOf(f, o.owner); err != nil {
+			return fmt.Errorf("issue: %s line %d: %w", path, o.line, err)
+		}
 	}
 	if err := save(f); err != nil {
 		return err
@@ -514,7 +602,7 @@ func usersIssue(f *users.File, path, expires string, m *machineSetup, stdin io.R
 
 func usersList(f *users.File, stdout io.Writer, now func() time.Time) error {
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tACCESS\tDEPARTMENT\tSEES\tEXPIRES\tEMAIL\tVOUCHES\tFROM\tDOMAIN\tGROUPS")
+	fmt.Fprintln(tw, "NAME\tACCESS\tDEPARTMENT\tSEES\tEXPIRES\tEMAIL\tVOUCHES\tFROM\tDOMAIN\tGROUPS\tOWNER")
 	for _, p := range f.People {
 		exp := p.Expires
 		if t, err := users.ParseExpires(p.Expires); p.Expires != "" && err == nil && !now().Before(t) {
@@ -524,7 +612,11 @@ func usersList(f *users.File, stdout io.Writer, now func() time.Time) error {
 		if p.GroupIDs != "" {
 			groups += "," + p.GroupIDs
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, strings.Join(p.Access, ","), p.Department, strings.Join(p.Sees, ","), exp, p.Email, p.Vouches, strings.Join(p.From, ","), p.Domain, groups)
+		owner := p.Owner
+		if owner != "" && ownerOf(f, owner) != nil {
+			owner += " (not a person on the list: nobody lets it in)"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, strings.Join(p.Access, ","), p.Department, strings.Join(p.Sees, ","), exp, p.Email, p.Vouches, strings.Join(p.From, ","), p.Domain, groups, owner)
 	}
 	return tw.Flush()
 }

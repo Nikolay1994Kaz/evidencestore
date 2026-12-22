@@ -232,7 +232,7 @@ func (g *Gateway) browserSent(who person, ev *browserEvent, now time.Time) error
 	req := newRequestID()
 	seen := &SeenNote{By: SeenByBrowser, Client: ev.Site, Version: ev.Version, At: ev.At, Found: findCounts(found)}
 	rb := requestBody{
-		Req: req, TokenID: who.tokenID, Via: who.via, Email: who.email,
+		Req: req, TokenID: who.tokenID, Via: who.via, Email: who.email, Owner: who.owner,
 		Route: BrowserRoute, Path: ev.Page,
 		Prompt: text, PromptCut: cut, Files: files,
 		Bytes: int64(len(ev.Text)), SHA256: hex.EncodeToString(sum[:]),

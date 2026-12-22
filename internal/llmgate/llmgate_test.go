@@ -294,6 +294,7 @@ func TestStreamPassesThroughAndIsRecorded(t *testing.T) {
 		Session: askHeaders["X-Claude-Code-Session-Id"], Class: "main", PromptID: askHeaders["X-Claude-Code-Prompt-Id"],
 		Prompt: "удали заказ 15", ToolResults: &sizeCount{N: 1, Bytes: int64(len(`"СОДЕРЖИМОЕ-ФАЙЛА-С-ПАРОЛЕМ"`))},
 		Messages: 3, Bytes: int64(len(askBody)), SHA256: sum([]byte(askBody)),
+		Client: &ClientNote{Name: "Go-http-client", Version: "1.1"},
 	}
 	if q.ToolResults == nil || *q.ToolResults != *wantQ.ToolResults {
 		t.Errorf("tool results in the request receipt: %+v, want %+v", q.ToolResults, wantQ.ToolResults)
@@ -1044,6 +1045,7 @@ func TestLargestReceiptFitsARecord(t *testing.T) {
 		requestBody{Req: strings.Repeat("f", 16), API: APIAnthropic, Upstream: strings.Repeat("h", 260), Path: "/v1/messages/count_tokens",
 			Model: strings.Repeat("m", 256), Session: strings.Repeat("s", 128),
 			Class: strings.Repeat("c", 128), PromptID: strings.Repeat("p", 128), AgentID: strings.Repeat("a", 128),
+			Owner: strings.Repeat("o", 128), Client: &ClientNote{Name: strings.Repeat("n", maxClientName), Version: strings.Repeat("9", maxClientVersion)},
 			Prompt: worst, PromptCut: true, ToolResults: &sizeCount{N: 1 << 30, Bytes: 1 << 40}, Messages: 1 << 30,
 			Encoding: strings.Repeat("e", 128), Bytes: 1 << 40, SHA256: strings.Repeat("0", 64)},
 		responseBody{Req: strings.Repeat("f", 16), Status: 599, Error: strings.Repeat("e", 64),

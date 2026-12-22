@@ -586,7 +586,7 @@ func (g *Gateway) openTurn(who person, rec *telRecord, key string, at, now time.
 		t.model = model
 	}
 	rb := requestBody{
-		Req: t.req, TokenID: who.tokenID, Via: who.via, Email: who.email,
+		Req: t.req, TokenID: who.tokenID, Via: who.via, Email: who.email, Owner: who.owner,
 		Route: TelemetryRoute, API: t.api, Model: model,
 		Session: t.session, PromptID: t.promptID,
 		Prompt: text, PromptCut: cut,
