@@ -469,3 +469,15 @@ func TestTheProgramDoesNotStart(t *testing.T) {
 		t.Errorf("on the receipts of another system: %s", out)
 	}
 }
+
+// Пример настроек (configs/esmcp-http.example.json) сервер берёт — вместе с
+// описанием, которое он называет.
+func TestHTTPExample(t *testing.T) {
+	c, err := loadConfig("../../configs/esmcp-http.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.HTTP.description.Name != "amocrm" || c.Approvals == nil || c.Notify.To[0].Type != "telegram" || c.HTTP.SettleWait.D() != 20*time.Second {
+		t.Errorf("%+v", c)
+	}
+}

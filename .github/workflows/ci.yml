@@ -176,7 +176,7 @@ jobs:
       # esmcp под Windows (DECISIONS, п. 88): замок действий агента и счёт
       # пределов (ledger_windows.go), сервер для PostgreSQL и для 1С, служба.
       # Одобрения (п. 127): решения и служба esapprove.
-      - run: go test -count=1 ./internal/mcpcore/ ./internal/mcpserver/ ./internal/mcp1c/ ./cmd/esmcp/ ./internal/approval/ ./internal/approver/ ./cmd/esapprove/
+      - run: go test -count=1 ./internal/mcpcore/ ./internal/mcpserver/ ./internal/mcp1c/ ./internal/mcphttp/ ./internal/strictjson/ ./cmd/esmcp/ ./internal/approval/ ./internal/approver/ ./cmd/esapprove/
 
   # Установщик сервера и скрипт машины сотрудника (deploy/windows/) на чистой
   # Windows от начала до конца: службы под виртуальными учётками, запрос

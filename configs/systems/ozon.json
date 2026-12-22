@@ -22,8 +22,9 @@
     },
     "set_price": {
       "kind": "update",
-      "about": "Set the prices of a product: buyers see them.",
+      "about": "Set the prices of a product, in the currency they have now: buyers see them.",
       "read": "get_price",
+      "version": "/price/currency_code",
       "args": {
         "product_id": "integer",
         "fields": {
@@ -34,7 +35,7 @@
       },
       "request": {
         "method": "POST", "path": "v1/product/import/prices",
-        "body": {"prices": [{"product_id": "{product_id}", "price": "{fields.price}", "old_price": "{fields.old_price}", "min_price": "{fields.min_price}"}]}
+        "body": {"prices": [{"product_id": "{product_id}", "price": "{fields.price}", "old_price": "{fields.old_price}", "min_price": "{fields.min_price}", "currency_code": "{version}"}]}
       },
       "error": "/result/0/errors/0/message",
       "ok": {"/result/0/updated": true}

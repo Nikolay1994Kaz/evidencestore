@@ -150,7 +150,9 @@ type tool struct {
 	result string
 	show   map[string]string
 	// read — чтение, которым запись читается до и после изменения; version —
-	// где в записи её версия ("" и hasVersion — нет).
+	// где в записи значение, которое система ждёт назад вместе с изменением
+	// ("" и hasVersion — нет): версия, по которой она откажет в правке
+	// устаревшего, или валюта цены (Ozon).
 	read       *tool
 	version    string
 	hasVersion bool

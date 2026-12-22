@@ -1,6 +1,7 @@
 package mcphttp
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -37,6 +38,14 @@ type siteCall struct {
 	sent       string
 	left       string
 }
+
+// gzipped — ответ, сжатый для клиента, который сжатие попросил.
+type gzipped struct {
+	http.ResponseWriter
+	gz *gzip.Writer
+}
+
+func (w gzipped) Write(b []byte) (int, error) { return w.gz.Write(b) }
 
 func obj(v any, keys ...string) map[string]any {
 	for _, k := range keys {
@@ -141,6 +150,14 @@ var sites = []site{
 				w.WriteHeader(415)
 				return true
 			}
+			gz := gzip.NewWriter(w)
+			defer gz.Close()
+			w.Header().Set("Content-Encoding", "gzip")
+			w = gzipped{w, gz}
+			if r.Header.Get("Accept") != "application/json;charset=utf-8" { // другого значения не берёт
+				reply(w, 400, map[string]any{"errors": []any{map[string]any{"error": "Неверное значение заголовка 'Accept'", "code": 1062}}})
+				return true
+			}
 			switch r.Method + " " + r.URL.Path {
 			case "GET /entity/customerorder/7944ef04-f831-11e5-7a69-971500188b19":
 				reply(w, 200, rec)
@@ -223,6 +240,12 @@ var sites = []site{
 					reply(w, 400, map[string]any{"code": 3, "message": "invalid value for string type: price"})
 					return true
 				}
+				// Без валюты цена становится рублёвой, какой бы ни была валюта
+				// договора.
+				obj(rec, "price")["currency_code"] = "RUB"
+				if c, ok := p["currency_code"]; ok {
+					obj(rec, "price")["currency_code"] = c
+				}
 				if price == "1" {
 					res["updated"], res["errors"] = false, []any{map[string]any{"code": "price_too_low", "message": "price is too low"}}
 				} else {
@@ -242,7 +265,7 @@ var sites = []site{
 			{tool: "get_price", args: `{"product_id":1179304145}`, want: `"price":"1450.0000"`, sent: `POST /v5/product/info/prices {"filter":{"product_id":[1179304145],"visibility":"ALL"},"limit":1}`},
 			{tool: "find_price", args: `{"offer_id":"143210610"}`, want: `"product_id":1179304145`},
 			{tool: "set_price", args: `{"product_id":1179304145,"fields":{"price":1300,"old_price":1600}}`, want: "committed",
-				sent: `POST /v1/product/import/prices {"prices":[{"old_price":"1600","price":"1300","product_id":1179304145}]}`, left: `"price":"1300.0000"`},
+				sent: `POST /v1/product/import/prices {"prices":[{"currency_code":"KZT","old_price":"1600","price":"1300","product_id":1179304145}]}`, left: `"currency_code":"KZT","min_price":"0.0000","old_price":"1600.0000","price":"1300.0000"`},
 			{tool: "set_price", args: `{"product_id":1179304145,"fields":{"price":1}}`, want: "refused the change (200): price is too low", left: `"price":"1300.0000"`},
 		}},
 	{file: "jira.json", secrets: map[string]string{"login": "Zm9vQGV4YW1wbGUuY29tOnRva2Vu"}, header: [2]string{"Authorization", "Basic Zm9vQGV4YW1wbGUuY29tOnRva2Vu"},
@@ -427,5 +450,25 @@ func TestReadySystems(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Пример описания в руководстве (docs/http.md) сервер берёт.
+func TestGuideExample(t *testing.T) {
+	text, err := os.ReadFile(filepath.Join("..", "..", "docs", "http.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(text), "## A description\n\n```json\n")
+	block, _, ends := strings.Cut(rest, "\n```\n")
+	if !ok || !ends {
+		t.Fatal("no example under «A description»")
+	}
+	d, err := Parse([]byte(block))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Needs(); len(got) != 1 || got[0] != "token" || d.Name != "crm" {
+		t.Errorf("%q needs %q", d.Name, got)
 	}
 }

@@ -1,7 +1,7 @@
 {
   "name": "moysklad",
   "about": "The customer orders of МойСклад. Sums are in hundredths: 150000 is 1500.00. A state is an address (href): list_order_states names them.",
-  "headers": {"Authorization": "Bearer {token}"},
+  "headers": {"Authorization": "Bearer {token}", "Accept": "application/json;charset=utf-8"},
   "error": "/errors/0/error",
   "tools": {
     "get_order": {
