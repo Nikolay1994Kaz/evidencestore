@@ -125,22 +125,25 @@ func contains(err error, text string) bool {
 // или выяснили уже после остановки. Отказ, который рассказал о первом, тоже
 // может не дойти — тогда он скажет снова.
 func TestUnheard(t *testing.T) {
+	// Долгим ответ делает предел, а не ожидание: на занятой машине и быстрое
+	// действие идёт дольше любого малого срока.
 	defer func(d time.Duration) { slowAnswer = d }(slowAnswer)
-	slowAnswer = 60 * time.Millisecond
+	const quick, slow = time.Hour, 0
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
 	a, c := repeatCore(t, path)
-	slow := func(st *Step) error { time.Sleep(slowAnswer); return made(st) }
 	for _, tc := range []struct {
-		sql  string
-		do   func(*Step) error
-		want bool
-	}{{"quick", made, false}, {"slow", slow, true}} {
-		act(c, t.Context(), tc.sql, tc.do)
+		sql   string
+		limit time.Duration
+		want  bool
+	}{{"quick", quick, false}, {"slow", slow, true}} {
+		slowAnswer = tc.limit
+		act(c, t.Context(), tc.sql, made)
 		outs := outcomesIn(t, path)
 		if got := outs[len(outs)-1]["unheard"] == true; got != tc.want {
 			t.Errorf("%s: unheard %v", tc.sql, got)
 		}
 	}
+	slowAnswer = quick
 	// Отказ, которого тоже не дождались.
 	gone, cancel := context.WithCancel(t.Context())
 	b := &sqlBody{SQL: "slow"}
@@ -166,11 +169,12 @@ func TestUnheard(t *testing.T) {
 	// Адаптер, которому повтор не опасен (PostgreSQL, 1С), ничего этого не
 	// пишет и не помнит.
 	fa, fc, fpath := fateCore(t, nil)
+	slowAnswer = slow
 	fc.Act(t.Context(), "execute", &sqlBody{SQL: "slow"}, func(st *Step) error {
 		if err := st.Intent(); err != nil {
 			return err
 		}
-		return slow(st)
+		return made(st)
 	})
 	if o := outcomesIn(t, fpath)[0]; o["unheard"] != nil {
 		t.Errorf("the receipt of another system: %v", o)
