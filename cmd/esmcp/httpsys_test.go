@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -596,6 +597,10 @@ func TestTheClientDies(t *testing.T) {
 			}
 			release := crm.cutOff(&process{t: t, cmd: cmd, in: in}, "LOSE")
 			if how == "the terminal is closed" {
+				if signal.Ignored(syscall.SIGHUP) {
+					release()
+					t.Skip("the tests run under nohup, and the server has nothing to be told by SIGHUP")
+				}
 				if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
 					t.Fatal(err)
 				}
