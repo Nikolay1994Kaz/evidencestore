@@ -206,9 +206,9 @@ A manager sees each change on the [manager's page](llm-gateway.md#what-agents-di
 
 ## Approval by a person
 
-With `"approve_over": 0` in the rule and the section `approvals` in the settings, every change waits for a person: the server reads the record, sends nothing, and gives the agent the number of the request. On the page of `esapprove` the person sees the record, each field, its present value and the new one, and allows or denies it. The agent repeats the call with that number, and the server reads the record again: if somebody has changed these fields since, the approval no longer fits, and the change is asked about anew. [How it works and how to set it up](postgres.md#approval-by-a-person).
+With `"approve_over": 0` in the rule and the section `approvals` in the settings, every change waits for a person: the server reads the record, sends nothing, and gives the agent the number of the request. On the page of `esapprove` the person sees the record, each field, its present value and the new one, and allows or denies it. The agent repeats the call with that number, and the call [waits for the decision](postgres.md#how-long-a-call-waits) as it does for the databases. When it is allowed, the server reads the record again: if somebody has changed these fields since, the approval no longer fits, and the change is asked about anew. [How it works](postgres.md#approval-by-a-person).
 
-A number above 0 asks nobody here, since one call changes one record; `-check` says so.
+On Linux one run sets it up, with the page where people decide, for a new server or for one that is there: `./install-mcp.sh --name crm --approve-over 0 --approvers petrova`. Only 0 is taken: one call changes one record, so a larger number would never ask anybody, and `-check` says so of a rule written by hand.
 
 ## Alerts
 

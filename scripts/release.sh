@@ -57,7 +57,7 @@ cp deploy/linux/install-server.sh deploy/linux/install-mcp.sh deploy/linux/insta
 for arch in amd64 arm64; do
 	stage=$(mktemp -d)
 	mkdir "$stage/evidencestore-office"
-	for cmd in esgate esview esreceipt esmcp essetup; do
+	for cmd in esgate esview esreceipt esmcp esapprove essetup; do
 		cp "$out/$cmd-linux-$arch" "$stage/evidencestore-office/$cmd"
 	done
 	cp "$out/essetup-windows-amd64.exe" "$stage/evidencestore-office/essetup.exe"

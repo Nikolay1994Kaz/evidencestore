@@ -33,6 +33,8 @@ type bench struct {
 	owner string
 	// lose — фиксация обрывается (исход unknown); fail — система отвергает.
 	lose, fail bool
+	readOnly   bool                      // правило агента даёт только читать
+	mu         sync.Mutex                // ran, asked и решения — когда вызовы идут из другого потока (await_test.go)
 	ran        int                       // сколько раз действие дошло до системы
 	asked      map[string]gateway.Action // остановленные до решения, по номеру
 }
@@ -663,18 +665,27 @@ func TestApprovable(t *testing.T) {
 	tool := map[string]any{"name": "execute", "description": "Changes rows.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"sql": map[string]any{"type": "string"}}}}
 	was := fmt.Sprint(tool)
-	if got := Approvable(tool, Limits{RowLimit: 10}); fmt.Sprint(got) != was {
+	b := newBench(t)
+	approvable := func(lim Limits, wait time.Duration) map[string]any {
+		b.lim, b.core.cfg.Approvals.Wait = lim, wait
+		return b.core.Approvable(tool)
+	}
+	if got := approvable(Limits{RowLimit: 10}, time.Hour); fmt.Sprint(got) != was {
 		t.Errorf("without approvals: %v", got)
 	}
-	got := Approvable(tool, Limits{Approve: true, ApproveOver: 50})
+	got := approvable(Limits{Approve: true, ApproveOver: 50}, 0)
 	d := got["description"].(string)
 	props := got["inputSchema"].(map[string]any)["properties"].(map[string]any)
 	if !strings.HasPrefix(d, "Changes rows. A change of more than 50 rows needs a person's approval") || !strings.Contains(d, "call `execute` again") ||
 		!strings.Contains(d, "good for 15 minutes and for one run") || props["approval"] == nil || props["sql"] == nil {
 		t.Errorf("with approvals: %v", got)
 	}
-	if d := Approvable(tool, Limits{Approve: true})["description"].(string); !strings.Contains(d, "Every change needs a person's approval") {
-		t.Errorf("approve_over 0: %s", d)
+	if strings.Contains(d, "waits for the decision") || !strings.Contains(d, "that number and stop") {
+		t.Errorf("a call that does not wait: %s", d)
+	}
+	d = approvable(Limits{Approve: true}, time.Hour)["description"].(string)
+	if !strings.Contains(d, "Every change needs a person's approval") || !strings.Contains(d, "again at once") || !strings.Contains(d, "the call waits for the decision") || strings.Contains(d, "and stop") {
+		t.Errorf("approve_over 0, and a call waits: %s", d)
 	}
 	if fmt.Sprint(tool) != was {
 		t.Errorf("the tool of the other agents changed: %v", tool)

@@ -446,8 +446,8 @@
   },
   {
    "name": "S4 stdio: замок не отпускается, пока ждём строку",
-   "file": "cmd/esmcp/main.go",
-   "old": "\tt.mu.Unlock()\n\tdefer t.mu.Lock()\n\treturn t.r.Read(p)",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\tt.turn.Unlock()\n\tdefer t.turn.Lock()\n\treturn t.r.Read(p)",
    "new": "\treturn t.r.Read(p)"
   },
   {

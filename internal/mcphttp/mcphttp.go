@@ -261,6 +261,16 @@ func (s *Server) Refusal(tool string, args json.RawMessage) mcpcore.Body {
 	return rc
 }
 
+// AsCalled — тело изменения, каким его назвал агент (mcpcore.AsCalled): без
+// прежних значений, которые прочёл сервер. То же тело у Refusal.
+func (rc *Receipt) AsCalled() json.RawMessage {
+	c := *rc.Change
+	c.Before = nil
+	called := &Receipt{Change: &c}
+	called.Tool = rc.Tool
+	return called.JSON(false)
+}
+
 func (s *Server) newChange() *gateway.Change {
 	return &gateway.Change{System: s.d.Name, Description: s.d.sum}
 }

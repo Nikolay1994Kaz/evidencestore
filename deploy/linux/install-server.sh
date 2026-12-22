@@ -657,6 +657,17 @@ elif cmd == "view":
     if actions:
         v["actions"] = actions
     save(path, v)
+elif cmd == "links":
+    # Серверы баз, чьи агенты дают людям ссылку на страницу одобрений этой
+    # машины (install-mcp.sh --approve-over) не по первому её имени: по
+    # строке на имя сервера.
+    decisions, first = sys.argv[2:4]
+    for conf in sys.argv[4:]:
+        a = state(conf).get("approvals")
+        if isinstance(a, dict) and a.get("receipts") == decisions:
+            h = urlsplit(a.get("url") or "").hostname
+            if h and h not in (first.lower(), "127.0.0.1"):
+                print(os.path.basename(os.path.dirname(conf)))
 elif cmd == "listed":
     names = [u.get("name") for u in load(sys.argv[2]).get("users", [])]
     sys.exit(0 if sys.argv[3] in names else 1)
@@ -923,6 +934,10 @@ if [ ${#names[@]} -gt 0 ]; then
 	reach_why=$(printf '%s\n' "$reach" | sed -n 1p)
 	reach_url=$(printf '%s\n' "$reach" | sed -n 2p)
 	[ -z "$reach_why" ] || say "WARNING: $reach_why"
+	stale=$(python3 "$py" links "$var/esapprove/receipts/decisions.jsonl" "${names[0]}" "$etc"/esmcp/*/mcp.json)
+	if [ -n "$stale" ]; then
+		say "WARNING: agents send people to the page of approvals by this server's earlier name. To give them the new one, run again:$(printf ' ./install-mcp.sh --name %s;' $stale | sed 's/;$//')"
+	fi
 fi
 
 if [ -n "$manager" ]; then

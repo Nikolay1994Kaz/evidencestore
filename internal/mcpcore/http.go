@@ -24,9 +24,10 @@ package mcpcore
 // -32020 (HeaderMismatch): по заголовкам может решать посредник, а исполняет
 // сервер тело. Прежние ревизии (2025-03-26 … 2025-11-25) — с initialize:
 // сеанс сервер не заводит (Mcp-Session-Id не шлёт), а версию из
-// MCP-Protocol-Version, если она есть, сверяет со своими. Ответ — один JSON,
-// без потока SSE: уведомлений по ходу вызова сервер не шлёт. GET и DELETE —
-// 405: потока для сообщений сервера у него нет.
+// MCP-Protocol-Version, если она есть, сверяет со своими. Ответ — один JSON;
+// потоком SSE отвечает только вызов, который ждёт решения человека (await.go,
+// п. 128): в нём уведомления о ходе и в конце сам ответ. GET и DELETE — 405:
+// потока для сообщений сервера у него нет.
 //
 // Отмена (п. 68). Клиент, которому ответ больше не нужен, — обрывает
 // соединение (ревизия 2026-07-28: только так, и сервер обязан считать обрыв
@@ -58,8 +59,10 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
@@ -136,6 +139,9 @@ type agentSession struct {
 	slots chan struct{}
 	core  *Core
 	used  time.Time // конец последнего вызова (под turn)
+	// waiting — сколько вызовов агента ждут решения человека (hold), вне
+	// очереди; не больше maxHeld.
+	waiting atomic.Int32
 
 	mu    sync.Mutex
 	calls map[string][]*pendingCall // id запроса (как в JSON) → его ждущие и идущий вызовы
@@ -147,6 +153,10 @@ type pendingCall struct{ cancel context.CancelCauseFunc }
 
 // errClientGone — клиент оборвал соединение, не дождавшись ответа.
 var errClientGone = errors.New("the client closed the connection")
+
+// errAccess — пока вызов ждал решения человека, его токен перестал годиться:
+// ждать можно час, а человека за это время могли убрать из списка.
+var errAccess = errors.New("unauthorized: the access of this token ended while the call waited for a person's decision; nothing was done")
 
 // NewHTTP собирает обработчик.
 func NewHTTP(cfg HTTPConfig) *HTTP {
@@ -254,27 +264,58 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.track(sid, msg.ID, cancel)()
 	start := h.now()
 	var out []byte
-	select {
-	case s.turn <- struct{}{}:
-		if h.draining() {
-			<-s.turn
-			writeRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: "the server is shutting down"}))
+	// stream — ответ начат потоком: вызов ждал решения человека, и всё, что
+	// клиенту ещё скажут, идёт туда же.
+	var stream *sse
+	answer := func(status int, msg []byte) {
+		if stream != nil {
+			stream.send(msg)
 			return
 		}
+		writeRPC(w, status, msg)
+	}
+	err = h.take(ctx, s)
+	if err == nil {
+		if q := s.hold(body); q != nil {
+			if stream, err = h.await(ctx, w, r, s, agent, q); err == nil {
+				// Решили, или срок ожидания вышел: вызов идёт, как только что
+				// пришедший, — и токен его сверяется заново.
+				if name, ok := h.agentOf(r.Header.Get("Authorization"), r.RemoteAddr); !ok || name != agent {
+					err = errAccess
+				} else {
+					err = h.take(ctx, s)
+				}
+				ctx = withWaited(ctx, h.now().Sub(start))
+			}
+		}
+	}
+	switch {
+	case err == nil:
 		out = s.handle(ctx, body, h.now)
-	case <-ctx.Done():
-		// Отказ, пока вызов ждал очереди: он и не начинался.
-	case <-h.drain:
-		// Служба останавливается: вызов из очереди не начинается (P-528).
-		writeRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: "the server is shutting down"}))
+	case errors.Is(err, errStopping):
+		why := "the server is shutting down"
+		if stream != nil {
+			why = err.Error()
+		}
+		answer(http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: why}))
+		return
+	case errors.Is(err, errAccess):
+		h.log.Warn("a call that waited for a person's decision was refused: its token is not good any more", "agent", agent, "tool", msg.Params.Name, "peer", r.RemoteAddr)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="esmcp"`)
+		answer(http.StatusUnauthorized, reply(msg.ID, nil, &rpcError{Code: -32600, Message: err.Error()}))
 		return
 	}
+	// Прочие ошибки — клиент отказался, пока вызов ждал очереди или решения:
+	// вызов и не начинался (out пуст).
 	if out == nil {
 		h.log.Info("call cancelled", "agent", agent, "method", msg.Method, "tool", msg.Params.Name, "why", context.Cause(ctx),
 			"ms", h.now().Sub(start).Milliseconds(), "peer", r.RemoteAddr)
 		// На отменённый вызов не отвечают; 202 без тела — клиенту, который
-		// прислал notifications/cancelled и ждёт на этом соединении.
-		w.WriteHeader(http.StatusAccepted)
+		// прислал notifications/cancelled и ждёт на этом соединении. Начатый
+		// поток просто кончается.
+		if stream == nil {
+			w.WriteHeader(http.StatusAccepted)
+		}
 		return
 	}
 	status := statusOf(out, modern)
@@ -284,7 +325,111 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if msg.Method == "tools/call" {
 		h.log.Info("call", "agent", agent, "tool", msg.Params.Name, "status", status, "ms", h.now().Sub(start).Milliseconds(), "peer", r.RemoteAddr)
 	}
-	writeRPC(w, status, out)
+	answer(status, out)
+}
+
+// take берёт очередь агента. Ошибка — вызов не начнётся: клиент отказался,
+// пока вызов ждал (причина отмены ctx), или служба останавливается
+// (errStopping) — вызов из очереди тогда не начинается (P-528).
+func (h *HTTP) take(ctx context.Context, s *agentSession) error {
+	select {
+	case s.turn <- struct{}{}:
+		if h.draining() {
+			<-s.turn
+			return errStopping
+		}
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-h.drain:
+		return errStopping
+	}
+}
+
+// hold — вызов, чья очередь взята, ждёт решения человека (Core.hold): очередь
+// он освобождает, место среди ждущих занимает (его вернёт await). nil — ждать
+// нечего или ждущих уже много, и очередь по-прежнему за вызовом.
+func (s *agentSession) hold(body []byte) *held {
+	q := s.core.hold(body)
+	if q == nil {
+		return nil
+	}
+	if s.waiting.Add(1) > maxHeld {
+		s.waiting.Add(-1)
+		return nil
+	}
+	<-s.turn
+	return q
+}
+
+// await ждёт решения человека о вызове q агента agent; очередь агента
+// свободна. nil — решено или срок ожидания вышел. Клиенту, который берёт
+// потоки, ответ начинается сразу, потоком SSE с уведомлениями о ходе: начала
+// ответа Claude Code ждёт минуту, а вызов, о котором пять минут ничего не
+// слышно, бросает. Поток — первым результатом: в него пойдёт и ответ.
+func (h *HTTP) await(ctx context.Context, w http.ResponseWriter, r *http.Request, s *agentSession, agent string, q *held) (stream *sse, err error) {
+	defer s.waiting.Add(-1)
+	streams := strings.Contains(strings.Join(r.Header.Values("Accept"), ","), "text/event-stream")
+	switch sec, err := strconv.Atoi(strings.TrimSpace(r.Header.Get(WaitHeader))); {
+	case err == nil && sec >= 0 && sec < 1<<31:
+		q.patient(time.Duration(sec) * time.Second)
+	case streams && q.token != nil && (q.client == claudeCode || strings.HasPrefix(r.UserAgent(), claudeCode+"/")):
+		q.patient(-1)
+	}
+	if q.limit <= 0 {
+		return nil, nil
+	}
+	h.log.Info("a call waits for a person's decision", "agent", agent, "action", q.q.ID, "up_to", q.limit.String(), "peer", r.RemoteAddr)
+	n := 0
+	err = q.wait(ctx, h.drain, func() error {
+		if !streams {
+			return nil
+		}
+		if stream == nil {
+			stream = openSSE(w)
+		}
+		n++
+		if err := stream.beat(q.progress(n)); err != nil {
+			return errClientGone
+		}
+		return nil
+	})
+	return stream, err
+}
+
+// sse — ответ на запрос потоком (Streamable HTTP): уведомления о ходе вызова,
+// в конце — сам ответ.
+type sse struct {
+	w  http.ResponseWriter
+	rc *http.ResponseController
+}
+
+func openSSE(w http.ResponseWriter) *sse {
+	hdr := w.Header()
+	hdr.Set("Content-Type", "text/event-stream")
+	hdr.Set("Cache-Control", "no-store")
+	hdr.Set("X-Accel-Buffering", "no") // посреднику (nginx) — отдавать события сразу
+	w.WriteHeader(http.StatusOK)
+	return &sse{w: w, rc: http.NewResponseController(w)}
+}
+
+// send — сообщение JSON-RPC событием потока.
+func (s *sse) send(msg []byte) error { return s.write("event: message\ndata: " + string(msg) + "\n\n") }
+
+// beat — знак, что вызов жив: уведомление о ходе, а клиенту, который о нём не
+// просил (progress пуст), — комментарий: он держит соединение у посредников.
+func (s *sse) beat(progress []byte) error {
+	if progress == nil {
+		return s.write(": waiting\n\n")
+	}
+	return s.send(progress)
+}
+
+func (s *sse) write(text string) error {
+	if _, err := io.WriteString(s.w, text); err != nil {
+		return err
+	}
+	return s.rc.Flush()
 }
 
 // agentOf — агент по заголовку Authorization: Bearer <токен>: из Agents, а

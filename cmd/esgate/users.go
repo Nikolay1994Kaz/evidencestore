@@ -1,13 +1,14 @@
 package main
 
 // esgate users — правка файла сотрудников (шаг 3.4 плана для офиса,
-// DECISIONS, п. 86): добавить человека с новым токеном, выпустить ему новый
-// токен, убрать его из списка, выпустить токены списком из CSV, показать
+// DECISIONS, п. 86): добавить человека с новым токеном, сменить ему права,
+// выпустить новый токен, убрать его из списка, выпустить токены списком из CSV, показать
 // список. Токен печатается один раз, в stdout; в файл ложится его SHA-256.
 // Службы, что читают файл (шлюз, страница руководителя, esmcp), берут
 // изменение без перезапуска, в пределах users.Every.
 
 import (
+	"cmp"
 	"encoding/csv"
 	"errors"
 	"flag"
@@ -30,6 +31,7 @@ const usersUsage = `esgate users — the users file of the gateway, the manager'
   esgate users add    -file users.json -name NAME -access llm[,pg-shop] [-email E] [-department D] [-sees D1,D2|*] [-expires 2027-06-30|90d]
   esgate users add    -file users.json -name SERVICE -access llm[,pg-shop] -vouches HEADER -from ADDRESS[,SUBNET] [-domain D] [-groups HEADER -group-ids HEADER] [-expires 2027-06-30|90d]
   esgate users add    -file users.json -name AGENT -access llm[,pg-shop] -owner NAME [-department D] [-expires 2027-06-30|90d]
+  esgate users access -file users.json -name NAME [-access llm,approve] [-sees D1,D2|*]
   esgate users owner  -file users.json -name AGENT -owner NAME
   esgate users renew  -file users.json -name NAME [-expires 2027-06-30|90d]
   esgate users revoke -file users.json -name NAME
@@ -38,6 +40,9 @@ const usersUsage = `esgate users — the users file of the gateway, the manager'
 
 A token is printed once, on stdout; the file keeps its SHA-256. The services
 that read the file take a change within 10 seconds, without a restart.
+
+access changes what a person may use (-access, the whole list) and whose
+departments they see (-sees), with the same token; what is not named stays.
 
 For the person's machine, add and renew write the employee's file of essetup
 as well, and issue writes one for each person:
@@ -85,9 +90,9 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	fs.SetOutput(stderr)
 	file := fs.String("file", "", "the users file; without it, the one install-server.sh named in /etc/evidencestore/server.json (Linux)")
 	name := fs.String("name", "", "the person's name: 1 to 128 Latin letters, digits and . _ @ -")
-	access := fs.String("access", "", "the services the person may use, comma-separated: llm (this gateway), view (the manager's page), approve (the page of esapprove), the name of an esmcp")
+	access := fs.String("access", "", "add, access: the services the person may use, comma-separated: llm (this gateway), view (the manager's page), approve (the page of esapprove), the name of an esmcp")
 	department := fs.String("department", "", "the person's department")
-	sees := fs.String("sees", "", "whose departments the person sees on the manager's page, comma-separated; * for all")
+	sees := fs.String("sees", "", "add, access: whose departments the person sees on the manager's page, and whose agents' changes they decide on, comma-separated; * for all")
 	expires := fs.String("expires", "", "the term of the token: a date (2027-06-30: to the end of that day), a time (RFC 3339) or a number of days (90d); without it the token has no term")
 	csvPath := fs.String("csv", "", "issue: the CSV of people (- for stdin), as Excel saves it; its first line names the columns: name, access, department, sees, expires, email, owner")
 	owner := fs.String("owner", "", "add, owner: the entry is an agent nobody sits behind (a script that runs at night), and this person on the list answers for it")
@@ -107,6 +112,7 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	// Настройка машин: общее для всех (адрес, сертификат, серверы) и куда
 	// писать файлы. Собирается после разбора параметров.
 	var machines *machineSetup
+	named := map[string]bool{} // что названо в команде; заполняется после разбора
 	var run func(*users.File, string) error
 	switch args[0] {
 	case "add":
@@ -118,6 +124,19 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	case "renew":
 		run = func(f *users.File, exp string) error {
 			return usersRenew(f, *name, exp, *expires != "", now, machines, stdout, stderr)
+		}
+	case "access":
+		run = func(f *users.File, _ string) error {
+			var a, s *[]string
+			if named["access"] {
+				v := split(*access)
+				a = &v
+			}
+			if named["sees"] {
+				v := splitDepartments(*sees)
+				s = &v
+			}
+			return usersAccess(f, *name, a, s, stderr)
 		}
 	case "owner":
 		run = func(f *users.File, _ string) error { return usersOwner(f, *name, *owner, stderr) }
@@ -142,7 +161,6 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	}
 	// Чего в команде нет — из файла сервера (serverfile.go): названное в
 	// команде главнее, и -ca "" — без сертификата УЦ, хотя файл его называет.
-	named := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { named[f.Name] = true })
 	forMachines := *setup != "" || *setupDir != ""
 	caFrom := ""
@@ -352,6 +370,38 @@ func agentsOf(f *users.File, name string) []string {
 		}
 	}
 	return out
+}
+
+// usersAccess — другие права записи name: что она может звать (access — весь
+// список) и чьи отделы видит (sees); nil — как было. Токен и остальное те же.
+func usersAccess(f *users.File, name string, access, sees *[]string, stderr io.Writer) error {
+	if name == "" || access == nil && sees == nil {
+		return errors.New("access: -name and what to change are required: -access (the whole list of services), -sees or both")
+	}
+	if access != nil && len(*access) == 0 {
+		return errors.New("access: -access names no service: esgate users revoke takes a person off the list")
+	}
+	i := f.Find(name)
+	if i < 0 {
+		return fmt.Errorf("access: %s is not on the list", name)
+	}
+	p := &f.People[i]
+	was, saw := strings.Join(p.Access, ","), strings.Join(p.Sees, ",")
+	if access != nil {
+		p.Access = *access
+	}
+	if sees != nil {
+		p.Sees = *sees
+	}
+	if err := save(f); err != nil {
+		return err
+	}
+	fmt.Fprintf(stderr, "%s may use %s now (it was %s)", name, strings.Join(p.Access, ","), was)
+	if sees != nil {
+		fmt.Fprintf(stderr, " and sees %s (it was %s)", cmp.Or(strings.Join(p.Sees, ","), "nobody"), cmp.Or(saw, "nobody"))
+	}
+	fmt.Fprintln(stderr, "; the token is the same")
+	return nil
 }
 
 // usersOwner — другой ответственный у агента name: токен и имя те же.

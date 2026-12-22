@@ -40,10 +40,25 @@
   window_rows, window, actions_per_minute, max_rows) go to the rules the
   script adds, or are dropped when the rules are there.
 
+  With -ApproveOver N a change of more than N rows waits for a person's
+  approval: up to N rows an agent changes by itself, up to the row_limit of
+  its rule with an approval, more not at all. The script writes approve_over
+  to the rules of <Name> that let people change data and have none (rules it
+  adds itself get a row_limit of 1000 then, not 100), and sets up the page
+  where people decide: esapprove, one for all the servers of this machine, a
+  service with a key and a virtual account of its own (esapprove\ in the same
+  folder). It needs esapprove.exe in the folder with esmcp. -Approvers are the
+  people who decide: they get "approve" in their access, and those who see
+  nobody's requests see all departments; a name that is not on the users file
+  is added to it, and the token is printed once. Nobody decides about their
+  own agent. A server set up for approvals stays so on later runs; to stop
+  asking people, take approve_over out of its rule.
+
   Run again without -Settings, it updates the program and keeps the settings;
   with -Settings it writes them anew from the file (-Port and -Loopback are
   read then). -Remove deletes the service and the firewall rule, and keeps
-  the data and the tab. Delete the -Settings file once the server runs: it
+  the data and the tab; with the last server the page of approvals is deleted
+  too, and its key and the decisions stay. Delete the -Settings file once the server runs: it
   holds the password of the database or of the 1C user, and the script keeps
   its own copy.
 
@@ -52,6 +67,9 @@
 
 .EXAMPLE
   .\install-mcp.ps1 -Name 1c-trade -Settings 1c-trade.json -Port 8445 -Title "1C Trade"
+
+.EXAMPLE
+  .\install-mcp.ps1 -Name pg-shop -ApproveOver 50 -Approvers petrova
 
 .EXAMPLE
   .\install-mcp.ps1 -Name pg-shop -Remove
@@ -76,6 +94,16 @@ param(
     # Who may change data through the server, by their names on the users
     # file: written to the rules when the rules file has none of -Name yet.
     [string[]] $Writers = @(),
+    # A change of more than this many rows waits for a person's approval on
+    # the page of esapprove, which the script sets up.
+    [ValidateRange(0, 999999999)] [int] $ApproveOver = 0,
+    # Who decides there, by their names on the users file.
+    [string[]] $Approvers = @(),
+    # The port of that page: https://<server>:<ApprovePort>/; 8097 by default.
+    [ValidateRange(1, 65535)] [int] $ApprovePort = 8097,
+    # How the office's machines call this server, for the link to that page
+    # that agents give people: the first name of the certificate by default.
+    [string] $ServerName = "",
     # Listen on 127.0.0.1 only, without TLS and without a firewall rule: for
     # a trial with the agents on this same machine.
     [switch] $Loopback,
@@ -151,6 +179,206 @@ function Servers {
         } | ForEach-Object { $_.Name })
 }
 
+# Has — у объекта JSON есть непустое свойство name.
+function Has($object, [string] $name) {
+    return [bool] ($null -ne $object -and $object.PSObject.Properties[$name] -and $object.$name)
+}
+
+# ReadJson — объект из файла JSON; файла нет или он пуст — пустой объект.
+function ReadJson([string] $file) {
+    $text = if (Test-Path $file -PathType Leaf) { [IO.File]::ReadAllText($file).TrimStart([char] 0xFEFF) } else { "" }
+    if (-not $text.Trim()) { return [pscustomobject]@{} }
+    return ($text | ConvertFrom-Json)
+}
+
+# IsLocal — адрес петли.
+function IsLocal([string] $name) { return $name -eq "localhost" -or $name -eq "[::1]" -or $name -like "127.*" }
+
+# InstallService — служба name под своей виртуальной учётной записью: программа
+# exe с настройками file, запуск вместе с машиной и снова через минуту после
+# остановки.
+function InstallService([string] $name, [string] $exe, [string] $file) {
+    $path = "`"$exe`" -config `"$file`""
+    $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
+    if (-not $svc) {
+        $null = New-Service -Name $name -BinaryPathName $path -StartupType Automatic
+    } elseif ($svc.PathName -ne $path) {
+        $changed = Invoke-CimMethod -InputObject $svc -MethodName Change -Arguments @{ PathName = $path }
+        if ($changed.ReturnValue -ne 0) { throw "service ${name}: its path is not changed (Win32_Service.Change: $($changed.ReturnValue))" }
+    }
+    $null = Run "sc.exe" @("config", $name, "obj=", "NT SERVICE\$name", "start=", "auto")
+    $null = Run "sc.exe" @("failure", $name, "reset=", "86400", "actions=", "restart/60000/restart/60000/restart/60000")
+    $null = Run "sc.exe" @("failureflag", $name, "1")
+}
+
+# Страница одобрений (esapprove; DECISIONS, п. 127 и 129) — одна на машину.
+
+# PageService — служба esapprove этой машины; нет её — ничего.
+function PageService { return Get-CimInstance Win32_Service -Filter "Name='esapprove'" }
+
+# PageOurs — её поставил этот скрипт: программа — в $Programs. Поставленную
+# руками (docs/postgres.md) он не трогает.
+function PageOurs {
+    $s = PageService
+    return [bool] ($s -and $s.PathName -and $s.PathName.StartsWith('"' + $esapprove + '"', [StringComparison]::OrdinalIgnoreCase))
+}
+
+# KindOf — чьим решениям верит сервер с настройками c: "" — раздела approvals
+# нет, ours — страницы этой установки, other — другой, её скрипт не трогает.
+function KindOf($c) {
+    if (-not (Has $c "approvals")) { return "" }
+    if ((Has $c.approvals "receipts") -and (Slash ([string] $c.approvals.receipts)) -eq (Slash $decisions)) { return "ours" }
+    return "other"
+}
+
+# KeysOf — открытые ключи раздела: gateway_key или gateway_keys (со сроками).
+function KeysOf($entry) {
+    if (Has $entry "gateway_keys") {
+        foreach ($k in @($entry.gateway_keys)) { if ($k -is [string]) { $k } elseif (Has $k "key") { [string] $k.key } }
+    } elseif (Has $entry "gateway_key") {
+        [string] $entry.gateway_key
+    }
+}
+
+# MineIn — раздел страницы (actions, servers) — об этом сервере: читает его
+# файл квитанций, по маске или по имени.
+function MineIn($entry) {
+    if (-not (Has $entry "receipts")) { return $false }
+    return @(@($entry.receipts) | Where-Object { @($mask, (Slash $receipts)) -contains (Slash ([string] $_)) }).Count -gt 0
+}
+
+# WritesHere — правило, по которому через службу name меняют данные.
+function WritesHere($rule, [string] $name) {
+    return (Has $rule "service") -and $rule.service -ceq $name -and (Has $rule "access") -and $rule.access -ceq "write"
+}
+
+function LimitOf($rule) {
+    if (Has $rule "row_limit") { return [long] $rule.row_limit }
+    return [long] 0
+}
+
+# CertName — первое имя сертификата службы; маска (*.office.example) — не имя.
+function CertName {
+    try {
+        $crt = New-Object Security.Cryptography.X509Certificates.X509Certificate2 (Join-Path $tlsDir "tls.crt")
+        $n = $crt.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::DnsName, $false)
+        if ($n -and -not $n.Contains("*")) { return $n }
+    } catch { }
+    return ""
+}
+
+# PageUrl — адрес страницы, каким его зовут люди: по -ServerName, а нет его —
+# по имени прежней ссылки или сертификата; на петле — сама эта машина. Имени
+# нет — пусто.
+function PageUrl([string] $at, [int] $p, [bool] $tls) {
+    if (IsLocal $at) {
+        $scheme = if ($tls) { "https" } else { "http" }
+        return "${scheme}://127.0.0.1:$p/"
+    }
+    $n = $ServerName
+    if (-not $n -and (KindOf $confWas) -eq "ours" -and (Has $confWas.approvals "url")) {
+        $u = [Uri] ([string] $confWas.approvals.url)
+        if (-not $u.IsLoopback) { $n = $u.Host }
+    }
+    if (-not $n) { $n = CertName }
+    if (-not $n) { return "" }
+    if ($n.Contains(":") -and -not $n.StartsWith("[")) { $n = "[$n]" }
+    return "https://${n}:$p/"
+}
+
+# SetApprovals — раздел approvals настроек сервера file: решения этой страницы,
+# её ключ и адрес; прочее в нём (wait) — как было.
+function SetApprovals([string] $file, [string] $key, [string] $url) {
+    $c = ReadJson $file
+    $a = [ordered]@{}
+    if (Has $c "approvals") { foreach ($p in $c.approvals.PSObject.Properties) { $a[$p.Name] = $p.Value } }
+    $was = [pscustomobject] $a | ConvertTo-Json -Depth 8 -Compress
+    $a["receipts"] = Slash $decisions
+    if (@(KeysOf ([pscustomobject] $a)) -cnotcontains $key) {
+        $a.Remove("gateway_keys")
+        $a["gateway_key"] = $key
+    }
+    if ($url) { $a["url"] = $url }
+    if (([pscustomobject] $a | ConvertTo-Json -Depth 8 -Compress) -ceq $was) { return }
+    SetProp $c "approvals" ([pscustomobject] $a)
+    WriteJson $file $c
+    Say "the server follows the decisions of the page of approvals (approvals in $file)"
+}
+
+# ApproveRules — approve_over n — в правила записи службы name, где его ещё нет;
+# правило со своим остаётся: скрипт пределов агента не расширяет.
+function ApproveRules([string] $file, [string] $name, [int] $n) {
+    $r = ReadJson $file
+    $changed = $false
+    $took = $false
+    $rules = @(foreach ($x in @($r.rules)) {
+            if (-not (WritesHere $x $name)) { $x; continue }
+            $who = if (Has $x "who") { $x.who } else { "" }
+            if ($x.PSObject.Properties["approve_over"]) {
+                Say "the rule of $name for $who has approve_over $($x.approve_over) already, and it is kept: change it in $file"
+                $took = $true
+                $x
+            } elseif ((LimitOf $x) -gt $n) {
+                $y = [ordered]@{}
+                foreach ($p in $x.PSObject.Properties) {
+                    $y[$p.Name] = $p.Value
+                    if ($p.Name -eq "row_limit") { $y["approve_over"] = $n }
+                }
+                Say "the rule of $name for ${who}: up to $n rows an agent changes by itself, up to $(LimitOf $x) with a person's approval (approve_over, row_limit in $file)"
+                $took = $true
+                $changed = $true
+                [pscustomobject] $y
+            } else {
+                Say "the rule of $name for $who stays without approve_over: its row_limit $(LimitOf $x) is not more than $n"
+                $x
+            }
+        })
+    if (-not $took) { throw "no rule of $name in $file takes approve_over $n" }
+    if ($changed) {
+        SetProp $r "rules" $rules
+        WriteJson $file $r
+    }
+}
+
+# Person — запись списка сотрудников; нет её — ничего.
+function Person([string] $name) {
+    $list = ReadJson $users
+    if (Has $list "users") { return (@($list.users) | Where-Object { $_.name -ceq $name } | Select-Object -First 1) }
+}
+
+# GiveApprovers — те, кто решает: "approve" в их access, а кто не видит ничьих
+# запросов — видит все отделы. Человека не из списка скрипт добавляет и печатает
+# его токен.
+function GiveApprovers {
+    $esgate = Join-Path $Programs "esgate.exe"
+    foreach ($a in $Approvers) {
+        $u = Person $a
+        if (-not $u) {
+            $token = Run $esgate @("users", "add", "-file", $users, "-name", $a, "-access", "approve", "-sees", "*")
+            Write-Host ""
+            Write-Host "The token of $a for the page of approvals, shown only now:"
+            Write-Output $token
+            Write-Host ""
+            continue
+        }
+        $access = @(if (Has $u "access") { @($u.access) })
+        $change = @()
+        if ($access -cnotcontains "approve") { $change += @("-access", ((@($access) + "approve") -join ",")) }
+        if (-not (Has $u "sees")) { $change += @("-sees", "*") }
+        if ($change.Count -gt 0) {
+            try {
+                $null = Run $esgate (@("users", "access", "-file", $users, "-name", $a) + $change)
+            } catch {
+                throw "-Approvers: the access of $a is not changed ($($_.Exception.Message)). When the reason above is the command itself, $esgate is of an earlier release: run install-server.ps1 of this one first"
+            }
+        }
+        $works = @($access | Where-Object { $_ -cne "approve" -and $_ -cne "view" }) -join ","
+        if ($works) {
+            Say "NOTE: the token of $a opens $works too. An agent that holds it could decide for $a on other people's requests (never on its own). To rule that out, give the agent an entry of its own: esgate.exe users add -name $a-agent -access `"$works`" -owner $a"
+        }
+    }
+}
+
 $id = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not ([Security.Principal.WindowsPrincipal] $id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw "run this script in PowerShell as administrator"
@@ -173,6 +401,13 @@ $esmcp = Join-Path $Programs "esmcp.exe"
 $esreceipt = Join-Path $Programs "esreceipt.exe"
 $gateConf = Join-Path $Data "esgate\gate.json"
 $defaultRules = Join-Path $Data "rules.json"
+$esapprove = Join-Path $Programs "esapprove.exe"
+$pageDir = Join-Path $Data "esapprove"
+$pageConf = Join-Path $pageDir "approve.json"
+$pageKey = Join-Path $pageDir "keys\esapprove.key"
+$decisions = Join-Path $pageDir "receipts\decisions.jsonl"
+$pageLog = Join-Path $pageDir "log\esapprove.log"
+$pageRule = "evidencestore esapprove"
 # Пределы, которые прежние версии держали в настройках сервера: теперь они в
 # правилах (п. 118).
 $movedLimits = @("action_row_limit", "window_rows", "window", "actions_per_minute", "max_rows")
@@ -186,7 +421,17 @@ if ($Remove) {
         Say "no service $service of this installation"
     }
     Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    if (@(Servers).Count -eq 0) { Remove-Item -Force -ErrorAction SilentlyContinue $esmcp }
+    if (@(Servers).Count -eq 0) {
+        Remove-Item -Force -ErrorAction SilentlyContinue $esmcp
+        # Одобрять больше нечего: серверов на машине не осталось.
+        if (PageOurs) {
+            if ((Get-Service -Name "esapprove").Status -ne "Stopped") { Say "stopping esapprove"; Stop-Service -Name "esapprove" }
+            $null = Run "sc.exe" @("delete", "esapprove")
+            Get-NetFirewallRule -DisplayName $pageRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+            Remove-Item -Force -ErrorAction SilentlyContinue $esapprove
+            Say "service esapprove deleted: no server is left whose changes people approve; its key and the decisions stay in $pageDir"
+        }
+    }
     Say "the data stays in $dir, and the manager's page goes on showing what the agents did"
     return
 }
@@ -211,6 +456,13 @@ $Writers = @($Writers | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.T
 foreach ($w in $Writers) {
     if ($w -cnotmatch '^[A-Za-z0-9._@-]{1,128}$') { throw "-Writers ${w}: names on the users file, such as ivanov,petrova (letters, digits and . _ @ -)" }
 }
+$Approvers = @($Approvers | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
+foreach ($a in $Approvers) {
+    if ($a -cnotmatch '^[A-Za-z0-9._@-]{1,128}$') { throw "-Approvers ${a}: names on the users file, such as ivanov,petrova (letters, digits and . _ @ -)" }
+}
+if ($ServerName -and $ServerName -notmatch '^[A-Za-z0-9.:-]{1,253}$') {
+    throw "-ServerName ${ServerName}: the DNS name or address of this server alone, such as gate.office.example"
+}
 
 # Программа: esmcp.exe или имя из выпуска; обе, и они разные, — отказ (P-751).
 $found = @("esmcp.exe", "esmcp-windows-amd64.exe" | ForEach-Object { Join-Path $Bin $_ } | Where-Object { Test-Path $_ -PathType Leaf })
@@ -219,6 +471,10 @@ if ($found.Count -gt 1 -and (Get-FileHash $found[0]).Hash -ne (Get-FileHash $fou
 }
 if ($found.Count -eq 0 -and -not (Test-Path $esmcp -PathType Leaf)) {
     throw "no esmcp.exe (or esmcp-windows-amd64.exe) in ${Bin}: -Bin names the folder with the program"
+}
+$foundPage = @("esapprove.exe", "esapprove-windows-amd64.exe" | ForEach-Object { Join-Path $Bin $_ } | Where-Object { Test-Path $_ -PathType Leaf })
+if ($foundPage.Count -gt 1 -and (Get-FileHash $foundPage[0]).Hash -ne (Get-FileHash $foundPage[1]).Hash) {
+    throw "esapprove.exe and esapprove-windows-amd64.exe in $Bin are two different programs: keep the one to install"
 }
 
 # Настройки: файл офиса, в котором скрипт пишет своё. Читается как UTF-8, и
@@ -288,6 +544,61 @@ foreach ($p in @($Data, (Join-Path $Data "esmcp"), $dir, "$dir\keys", "$dir\rece
 $first = $true
 try { if (PolicyOf $conf) { $first = $false } } catch { }
 
+# Одобрения (п. 127, 129): чьим решениям сервер верит — по файлу офиса, а нет
+# там раздела approvals — по прежним настройкам. Решения не этой страницы
+# (other) скрипт не трогает: approve_over тогда — только в правила.
+$approve = $PSBoundParameters.ContainsKey("ApproveOver")
+$confWas = $null
+# Прежние настройки, которых не прочесть, -Settings пишет заново.
+try { $confWas = ReadJson $conf } catch { if (-not $Settings) { throw } }
+$kind = KindOf $m
+if (-not $kind) { $kind = KindOf $confWas }
+$page = $kind -eq "ours" -or ($approve -and -not $kind)
+if (-not $page -and ($Approvers.Count -gt 0 -or $ServerName -or $PSBoundParameters.ContainsKey("ApprovePort"))) {
+    if ($kind -eq "other") {
+        throw "-Approvers, -ApprovePort and -ServerName are for the page this script sets up, and this server follows the decisions of another one (approvals in its settings)"
+    }
+    throw "-Approvers, -ApprovePort and -ServerName go with -ApproveOver N: changes of more than N rows wait for a person"
+}
+if ($approve) {
+    # Есть ли правило, которому approve_over по силам. Нет ни правила записи,
+    # ни -Writers — одобрять было бы нечего.
+    $rulesNow = ReadJson $rulesFile
+    $have = @(if (Has $rulesNow "rules") { @($rulesNow.rules) | Where-Object { (Has $_ "service") -and $_.service -ceq $Name } })
+    $ws = @($have | Where-Object { WritesHere $_ $Name })
+    if (@($ws | Where-Object { $_.PSObject.Properties["approve_over"] }).Count -eq 0) {
+        if ($ws.Count -eq 0 -and ($have.Count -gt 0 -or $Writers.Count -eq 0)) {
+            $how = if ($have.Count -gt 0) { "add a rule to write to $rulesFile" } else { "name those who may with -Writers" }
+            throw "-ApproveOver: by the rules nobody changes data through $Name, so there is nothing to approve: $how"
+        }
+        $top = [long] 1000
+        if ($ws.Count -gt 0) { $top = [long] ($ws | ForEach-Object { LimitOf $_ } | Measure-Object -Maximum).Maximum }
+        if ($ApproveOver -ge $top) {
+            $how = if ($ws.Count -gt 0) { "raise row_limit in $rulesFile, or name a smaller number" } else { "name a smaller number" }
+            throw "-ApproveOver ${ApproveOver}: the rule of $Name allows up to $top rows an action (row_limit), and over that an action is refused whatever a person says: $how"
+        }
+    }
+}
+$net = -not $Loopback
+if (-not $Settings -and (Has $confWas "listen") -and $confWas.listen -match '^(.+):\d+$') { $net = -not (IsLocal $matches[1]) }
+if ($page) {
+    if ((PageService) -and -not (PageOurs)) {
+        throw "a service esapprove that this script did not set up is on this machine. Add this server to its settings by hand (docs/postgres.md, Approval by a person), or delete that service and run this script again"
+    }
+    if ($foundPage.Count -eq 0 -and -not (Test-Path $esapprove -PathType Leaf)) {
+        throw "no esapprove.exe (or esapprove-windows-amd64.exe) in ${Bin}: it is the page where people approve, from the same release as esmcp"
+    }
+    if ($net -and -not (Test-Path (Join-Path $tlsDir "tls.key") -PathType Leaf)) {
+        throw "no certificate in $tlsDir for the page of approvals: run install-server.ps1 -TlsCert ... -TlsKey ... on this machine first"
+    }
+    foreach ($p in @($pageDir, "$pageDir\keys", "$pageDir\receipts", "$pageDir\log", $pageConf, $pageKey)) { Owned $p }
+    foreach ($a in $Approvers) {
+        $u = Person $a
+        if ((Has $u "owner") -or (Has $u "vouches")) { throw "-Approvers: $a on the users file is an agent or a service, not a person: a person decides" }
+    }
+    GiveApprovers
+}
+
 # RepeatedKey — ключ, повторённый в одном объекте JSON (и другим регистром:
 # «who» и «WHO»), парой @(первый, повтор), или $null. Из точного повтора
 # ConvertFrom-Json берёт последний, и правило «читать» стало бы «писать»
@@ -354,7 +665,9 @@ function Moved($c) {
 # служб — как были. Правила службы есть — остаются. Их нет, а сервер уже
 # работал по файлу правил (first — нет) и writers нет: их убрали, так базу и
 # закрывают (P-852), — скрипт их не возвращает.
-function AddRules([string] $file, [string] $name, [string[]] $writers, $old, [bool] $first) {
+# top — предел строк действия в новом правиле записи: с одобрением больше
+# approve_over решает человек, и он выше — до окна в час.
+function AddRules([string] $file, [string] $name, [string[]] $writers, $old, [bool] $first, [int] $top = 100) {
     $text = if (Test-Path $file -PathType Leaf) { [IO.File]::ReadAllText($file).TrimStart([char] 0xFEFF) } else { "" }
     $twice = RepeatedKey $text
     if ($twice) {
@@ -392,7 +705,7 @@ function AddRules([string] $file, [string] $name, [string[]] $writers, $old, [bo
         } else {
             $groups += [pscustomobject][ordered]@{ name = $gname; people = @($writers) }
         }
-        $rows = & $limit "action_row_limit" 100
+        $rows = & $limit "action_row_limit" $top
         # Окна в прежних настройках могло не быть, а строк действия — больше
         # 1000: окно не меньше действия, иначе правило не годно и запуск не
         # проходит (P-857).
@@ -433,10 +746,29 @@ if ($new) {
     Copy-Item -Force $found[0] $esmcp
 }
 
+# Страница одобрений — того же выпуска, что серверы: стоит она — обновляется с
+# ними, и без -ApproveOver.
+$pageRestart = $false
+$pageStopped = $false
+if (($page -or (PageOurs)) -and $foundPage.Count -gt 0 -and
+    (-not (Test-Path $esapprove) -or (Get-FileHash $foundPage[0]).Hash -ne (Get-FileHash $esapprove).Hash)) {
+    if ((PageOurs) -and (Get-Service -Name "esapprove").Status -ne "Stopped") {
+        Say "stopping esapprove"
+        Stop-Service -Name "esapprove"
+        $pageStopped = $true
+    }
+    Say "the program of the page of approvals to $Programs"
+    $null = New-Item -ItemType Directory -Force $Programs
+    Copy-Item -Force $foundPage[0] $esapprove
+    $pageRestart = $true
+}
+
 # StartOthers — установка этого сервера не дошла до запуска: другие серверы,
 # остановленные ради программы, снова запущены, а не остаются стоять (P-857).
-function StartOthers {
-    $again = @($stopped | Where-Object { $_ -ne $service })
+# all — и сам этот сервер, если он работал: его настройки — прежние (P-928).
+function StartOthers([bool] $all = $false) {
+    $again = @($stopped | Where-Object { $all -or $_ -ne $service })
+    if ($pageStopped) { $again += "esapprove" }
     foreach ($s in $again) {
         try { Start-Service -Name $s } catch { Write-Warning "${s}: $($_.Exception.Message)" }
     }
@@ -500,6 +832,11 @@ if (-not (Test-Path $key)) {
 # другие серверы снова запущены.
 $confBefore = if (Test-Path $conf -PathType Leaf) { [IO.File]::ReadAllText($conf) } else { $null }
 $rulesBefore = if (Test-Path $rulesFile -PathType Leaf) { [IO.File]::ReadAllText($rulesFile) } else { $null }
+$pageBefore = if (Test-Path $pageConf -PathType Leaf) { [IO.File]::ReadAllText($pageConf) } else { $null }
+$pageUrl = ""
+$pageNet = $false
+$pagePort = 8097
+$pageCheck = @()
 try {
     $old = [ordered]@{}
     if ($m) {
@@ -508,6 +845,10 @@ try {
         $replaced = @($ours | Where-Object { $m.PSObject.Properties[$_] })
         if ($replaced.Count -gt 0) { Say "from ${Settings}, the script sets itself: $($replaced -join ', ')" }
         foreach ($p in $ours) { $m.PSObject.Properties.Remove($p) }
+        # Одобрения — не из файла офиса: их настроил прежний запуск, и
+        # настройки, написанные заново, их не теряют (правило с approve_over
+        # без них не годно).
+        if (-not (Has $m "approvals") -and (Has $confWas "approvals")) { SetProp $m "approvals" $confWas.approvals }
         $old = Moved $m
         if ($Loopback) {
             SetProp $m "listen" "127.0.0.1:$port"
@@ -535,10 +876,64 @@ try {
         if ($changed) { WriteJson $conf $c; Say "the server's settings ${conf}: the rules file $rulesFile" }
     }
 
+    # Страница одобрений: каталоги, ключ и настройки — свои. Права службам
+    # даются ниже, когда они есть.
+    if ($page) {
+        foreach ($d in @("$pageDir\keys", "$pageDir\receipts", "$pageDir\log")) { $null = New-Item -ItemType Directory -Force $d }
+        if (-not (Test-Path $pageKey)) {
+            $null = Run $esreceipt @("keygen", "-key", $pageKey)
+            Say "the key of the page of approvals $pageKey"
+        }
+        $pagePub = ([string] (Run $esreceipt @("pubkey", "-key", $pageKey) | Select-Object -Last 1)).Trim()
+        $serverPub = ([string] (Run $esreceipt @("pubkey", "-key", $key) | Select-Object -Last 1)).Trim()
+        $pc = ReadJson $pageConf
+        $out = [ordered]@{}
+        foreach ($p in $pc.PSObject.Properties) { $out[$p.Name] = $p.Value }
+        $at = if ($net) { "0.0.0.0" } else { "127.0.0.1" }
+        if ((Has $pc "listen") -and $pc.listen -match '^(.+):(\d+)$') {
+            $was = $matches[1]
+            $pagePort = [int] $matches[2]
+            # Страница, поставленная для пробы на петле, выходит в сеть с
+            # первым сервером, который в сети, — с TLS.
+            if (-not ($net -and (IsLocal $was) -and -not (Has $pc "tls_cert"))) { $at = $was }
+        }
+        if ($PSBoundParameters.ContainsKey("ApprovePort")) { $pagePort = $ApprovePort }
+        $pageNet = -not (IsLocal $at)
+        $out["listen"] = "${at}:$pagePort"
+        if ($pageNet -and -not (Has $pc "tls_cert")) {
+            $out["tls_cert"] = Slash (Join-Path $tlsDir "tls.crt")
+            $out["tls_key"] = Slash (Join-Path $tlsDir "tls.key")
+        }
+        $defaults = [ordered]@{ users_file = (Slash $users); service = "approve"; key = "keys/esapprove.key"
+            receipts = "receipts/decisions.jsonl"; view_log = "log/views.jsonl"; log = "log/esapprove.log" }
+        foreach ($k in @($defaults.Keys)) { if (-not $out.Contains($k)) { $out[$k] = $defaults[$k] } }
+        $asked = @(if (Has $pc "servers") { @($pc.servers) })
+        $own = @($asked | Where-Object { MineIn $_ })
+        $entry = [ordered]@{}
+        if ($own.Count -gt 0) { foreach ($p in $own[0].PSObject.Properties) { $entry[$p.Name] = $p.Value } }
+        $entry["name"] = if ($tab) { $tab } else { $Name }
+        if (-not $entry.Contains("receipts")) { $entry["receipts"] = @($mask) }
+        if (@(KeysOf ([pscustomobject] $entry)) -cnotcontains $serverPub) {
+            $entry.Remove("gateway_keys")
+            $entry["gateway_key"] = $serverPub
+        }
+        $out["servers"] = @(foreach ($s in $asked) { if (MineIn $s) { [pscustomobject] $entry } else { $s } })
+        if ($own.Count -eq 0) { $out["servers"] = @($asked) + [pscustomobject] $entry }
+        $text = ([pscustomobject] $out | ConvertTo-Json -Depth 8) + "`n"
+        if ($null -eq $pageBefore -or $text -cne $pageBefore) {
+            WriteText $pageConf $text
+            $pageRestart = $true
+            Say "the settings of the page of approvals $pageConf"
+        }
+        $pageUrl = PageUrl $at $pagePort ([bool] $out.Contains("tls_cert"))
+        SetApprovals $conf $pagePub $pageUrl
+    }
+
     # Правила службы: нет в файле правил этого сервера — дописываются: -Writers
     # меняют (группа <Name>-writers), остальные читают; чужие правила остаются.
     # Версия, которую сервер не примет, возвращается к прежней.
-    AddRules $rulesFile $Name $Writers $old $first
+    AddRules $rulesFile $Name $Writers $old $first $(if ($approve) { 1000 } else { 100 })
+    if ($approve) { ApproveRules $rulesFile $Name $ApproveOver }
     # Сервер читает настройки и правила, как при запуске (права на файл служба
     # получает ниже, когда она есть).
     $eap = $ErrorActionPreference
@@ -548,10 +943,21 @@ try {
         $check | ForEach-Object { Write-Host "   $_" }
         throw "the server does not take the rules in $rulesFile (above): the file and the server's settings are as they were"
     }
+    # Страница — тем же, чем её проверяет запуск; кто решает, она говорит здесь.
+    if ($page) {
+        $eap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try { $pageCheck = @(& $esapprove -config $pageConf -check 2>&1 | ForEach-Object { [string] $_ }) } finally { $ErrorActionPreference = $eap }
+        if ($LASTEXITCODE -ne 0) {
+            $pageCheck | ForEach-Object { Write-Host "   $_" }
+            throw "the page of approvals does not take its settings (above): $rulesFile, the server's settings and the page's are as they were"
+        }
+    }
 } catch {
     if ($null -ne $rulesBefore) { WriteText $rulesFile $rulesBefore } else { Remove-Item -Force -ErrorAction SilentlyContinue $rulesFile }
     if ($null -ne $confBefore) { WriteText $conf $confBefore } else { Remove-Item -Force -ErrorAction SilentlyContinue $conf }
-    StartOthers
+    if ($null -ne $pageBefore) { WriteText $pageConf $pageBefore } else { Remove-Item -Force -ErrorAction SilentlyContinue $pageConf }
+    StartOthers ($null -ne $confBefore)
     throw
 }
 
@@ -565,18 +971,8 @@ $port = [int] $matches[2]
 $local = $matches[1] -eq "127.0.0.1" -or $matches[1] -eq "localhost" -or $matches[1] -eq "[::1]"
 
 Say "service $service"
-$path = "`"$esmcp`" -config `"$conf`""
-$svc = Get-CimInstance Win32_Service -Filter "Name='$service'"
-if (-not $svc) {
-    $null = New-Service -Name $service -BinaryPathName $path -StartupType Automatic
-} elseif ($svc.PathName -ne $path) {
-    $changed = Invoke-CimMethod -InputObject $svc -MethodName Change -Arguments @{ PathName = $path }
-    if ($changed.ReturnValue -ne 0) { throw "service ${service}: its path is not changed (Win32_Service.Change: $($changed.ReturnValue))" }
-}
+InstallService $service $esmcp $conf
 $account = "NT SERVICE\$service"
-$null = Run "sc.exe" @("config", $service, "obj=", $account, "start=", "auto")
-$null = Run "sc.exe" @("failure", $service, "reset=", "86400", "actions=", "restart/60000/restart/60000/restart/60000")
-$null = Run "sc.exe" @("failureflag", $service, "1")
 
 # Служба читает свои настройки (в них пароль роли или пользователя 1С),
 # список сотрудников и сертификат, пишет только в свои папки.
@@ -596,6 +992,44 @@ Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue | Remove-Ne
 if (-not $local) {
     Say "firewall: port $port for $Allow"
     $null = New-NetFirewallRule -DisplayName $rule -Direction Inbound -Protocol TCP -LocalPort $port -RemoteAddress $Allow -Action Allow
+}
+
+# Страница одобрений: пишет только в свои папки, читает квитанции серверов, а
+# серверы — её решения.
+if ($page) {
+    if (-not (PageOurs)) { Say "service esapprove"; $pageRestart = $true }
+    InstallService "esapprove" $esapprove $pageConf
+    $pageAccount = "NT SERVICE\esapprove"
+    Grant $Data $pageAccount "RX"
+    Grant $users $pageAccount "R"
+    if ($pageNet) { Grant $tlsDir $pageAccount "(OI)(CI)RX" }
+    Grant $pageDir $pageAccount "(OI)(CI)RX"
+    foreach ($d in @("keys", "receipts", "log")) { Grant (Join-Path $pageDir $d) $pageAccount "(OI)(CI)M" }
+    Grant $pageKey $pageAccount "R"
+    Grant (Join-Path $dir "receipts") $pageAccount "(OI)(CI)RX"
+    Grant (Join-Path $pageDir "receipts") $account "(OI)(CI)RX"
+    Get-NetFirewallRule -DisplayName $pageRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    if ($pageNet) {
+        Say "firewall: port $pagePort for $Allow (the page of approvals)"
+        $null = New-NetFirewallRule -DisplayName $pageRule -Direction Inbound -Protocol TCP -LocalPort $pagePort -RemoteAddress $Allow -Action Allow
+    }
+    # Адрес страницы сменился (порт, имя сервера) — ссылку в нём дают агентам и
+    # другие её серверы.
+    foreach ($d in @(Get-ChildItem -LiteralPath (Join-Path $Data "esmcp") -Directory)) {
+        $c = Join-Path $d.FullName "mcp.json"
+        if (-not $pageUrl -or $d.Name -eq $Name -or -not (Test-Path $c -PathType Leaf)) { continue }
+        $o = $null
+        try { $o = ReadJson $c } catch { continue }
+        if ((KindOf $o) -ne "ours" -or ((Has $o.approvals "url") -and $o.approvals.url -ceq $pageUrl)) { continue }
+        SetProp $o.approvals "url" $pageUrl
+        WriteJson $c $o
+        $s = "esmcp-$($d.Name)"
+        Say "${s}: the page of approvals is at $pageUrl now"
+        if (@(Servers) -contains $s -and (Get-Service -Name $s).Status -ne "Stopped") {
+            Stop-Service -Name $s
+            $stopped += $s
+        }
+    }
 }
 
 # Вкладка действий страницы руководителя: сервер — источник в "actions" её
@@ -638,7 +1072,12 @@ function ReadFrom([string] $path, [long] $offset) {
 }
 
 $start = @(@($stopped) + $service | Select-Object -Unique)
+if ((PageOurs) -and ($pageRestart -or (Get-Service -Name "esapprove").Status -ne "Running")) {
+    if ((Get-Service -Name "esapprove").Status -ne "Stopped") { Say "stopping esapprove"; Stop-Service -Name "esapprove" }
+    $start = @("esapprove") + $start
+}
 $logged = if (Test-Path $log) { (Get-Item -LiteralPath $log).Length } else { 0 }
+$pageLogged = if (Test-Path $pageLog) { (Get-Item -LiteralPath $pageLog).Length } else { 0 }
 Say "starting $($start -join ', ')"
 foreach ($s in $start) {
     try { Start-Service -Name $s } catch { Write-Warning "${s}: $($_.Exception.Message)" }
@@ -656,6 +1095,9 @@ foreach ($s in $start) {
     $status = (Get-Service -Name $s).Status
     Write-Host ("   {0,-28} {1}" -f $s, $status)
     if ($status -ne "Running") { $failed += $s }
+    if ($status -ne "Running" -and $s -eq "esapprove") {
+        @((ReadFrom $pageLog $pageLogged) -split "`r?`n" | Where-Object { $_ } | Select-Object -Last 5) | ForEach-Object { Write-Host "     $_" }
+    }
 }
 # Что сервер записал в журнал с этого запуска: не поднялся — там причина;
 # поднялся — достал ли он до базы или до 1С.
@@ -673,7 +1115,20 @@ Write-Host "The rules:        $rulesFile (esmcp.exe -config `"$conf`" -check pri
 $check | ForEach-Object { Write-Host "                  $_" }
 if (-not $local) { Write-Host "Their machine:    add -Mcp ${Name}:$port to the command of setup-client.ps1 (Claude Code and Codex at once), or by hand:" }
 Write-Host "Claude Code:      claude mcp add --transport http $Name $address --header `"Authorization: Bearer <their token>`""
-Write-Host "Codex:            [mcp_servers.$Name] in config.toml: url = `"$address`", bearer_token_env_var = `"ES_TOKEN`""
+# Codex бросает вызов через минуту, если ему не сказать иначе, а вызов с
+# номером одобрения ждёт человека (п. 128).
+$codex = if ($page -or $kind -eq "other") { ", http_headers = { `"x-es-wait`" = `"600`" }, tool_timeout_sec = 900" } else { "" }
+Write-Host "Codex:            [mcp_servers.$Name] in config.toml: url = `"$address`", bearer_token_env_var = `"ES_TOKEN`"$codex"
+if ($page) {
+    Write-Host "Approvals:        $(if ($pageUrl) { $pageUrl } else { "port $pagePort of this server" })   log: $pageLog"
+    $pageCheck | Where-Object { $_ -notlike "server *" -and $_ -notlike "*nobody on the users list may use*" } | ForEach-Object { Write-Host "                  $_" }
+    if (-not $pageUrl) {
+        Write-Warning "the agents cannot name this page to people: the certificate names no server. Run this script again with -ServerName, how the office's machines call this server"
+    }
+    if (($pageCheck -join "`n") -like "*nobody decides yet*") {
+        Write-Warning "a change that waits for a person has nobody to decide on it: run this script again with -Approvers"
+    }
+}
 if ($tab) { Write-Host "Manager's page:   the tab of actions in the databases, the server `"$tab`"" }
 Write-Host "The server's key: $pub"
 if ($Settings) { Write-Host "Delete ${Settings}: it holds the password, and the server keeps its own copy in $conf" }

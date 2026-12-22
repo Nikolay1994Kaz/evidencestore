@@ -6,6 +6,7 @@
 //
 //	esapprove -config approve.json
 //	esapprove -config approve.json -pubkey   открытый ключ — в approvals.gateway_key у esmcp
+//	esapprove -config approve.json -check    прочесть всё, что читает запуск, и сказать, кто решает
 package main
 
 import (
@@ -18,12 +19,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -93,6 +96,7 @@ type Server struct {
 func main() {
 	configPath := flag.String("config", "approve.json", "esapprove config")
 	showPub := flag.Bool("pubkey", false, "print the public key of the service (64 hex) and exit: it goes to approvals.gateway_key of esmcp and to gateway_key of the store")
+	check := flag.Bool("check", false, "read the settings, the key, the users file and the receipts of the servers as a start does, print the servers and who decides, and exit (code 0 when they are good, 1 when not)")
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
 	flag.Parse()
 	if *showVersion {
@@ -113,6 +117,10 @@ func main() {
 		key, err := gateway.LoadKey(cfg.Key)
 		fail(err)
 		fmt.Println(hex.EncodeToString(key.Public().(ed25519.PublicKey)))
+		return
+	}
+	if *check {
+		fail(checkSettings(*configPath, cfg, os.Stdout))
 		return
 	}
 	logPath := cfg.Log
@@ -150,30 +158,15 @@ func newServer(cfg *Config, log *slog.Logger) (http.Handler, *view.Actions, func
 		return nil, nil, nil, err
 	}
 	pub := key.Public().(ed25519.PublicKey)
-	for _, s := range cfg.servers {
-		for _, k := range s.Keys.Keys() {
-			if k.Pub.Equal(pub) {
-				return nil, nil, nil, fmt.Errorf("key: it is the key of the server %q too: give esapprove a key of its own (esreceipt keygen), or the server could approve for people", s.Name)
-			}
-		}
+	if err := notServers(cfg, pub); err != nil {
+		return nil, nil, nil, err
 	}
 	people, err := users.Load(cfg.UsersFile, users.Options{Service: cfg.Service, Log: log,
 		Check: func([]users.Entry) error { return winacl.CheckConfig(cfg.UsersFile) }})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	who := 0
-	for _, p := range people.People() {
-		switch {
-		case p.Allowed && (p.Owner != "" || p.Vouches != ""):
-			log.Warn("access has this service, but the entry is not a person's: its token cannot decide", "name", p.Name, "service", cfg.Service)
-		case p.Allowed && len(p.Sees) == 0:
-			log.Warn("a person may decide, but sees nobody's requests: name departments in sees of the users list", "name", p.Name)
-		case p.Allowed:
-			who++
-		}
-	}
-	if who == 0 {
+	if len(deciders(people.People(), cfg.Service, log)) == 0 {
 		log.Warn("nobody can decide: give people the service in access and departments in sees of the users list", "service", cfg.Service, "file", cfg.UsersFile)
 	}
 	acts, err := view.NewActions(view.ActionsConfig{Sources: cfg.servers})
@@ -191,6 +184,93 @@ func newServer(cfg *Config, log *slog.Logger) (http.Handler, *view.Actions, func
 		return nil, nil, nil, err
 	}
 	return srv, acts, func() { views.Close() }, nil
+}
+
+// deciders — люди списка, чьи решения служба примет: она есть в их access, и
+// они видят хоть чьих-то агентов. Кому то или другое дано зря — в log.
+func deciders(people []users.Entry, service string, log *slog.Logger) []users.Entry {
+	var out []users.Entry
+	for _, p := range people {
+		switch {
+		case p.Allowed && (p.Owner != "" || p.Vouches != ""):
+			log.Warn("access has this service, but the entry is not a person's: its token cannot decide", "name", p.Name, "service", service)
+		case p.Allowed && len(p.Sees) == 0:
+			log.Warn("a person may decide, but sees nobody's requests: name departments in sees of the users list", "name", p.Name)
+		case p.Allowed:
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// checkSettings — -check: всё, что читает запуск, прочитано так же и тем же
+// пользователем, а серверы и те, кто решает, — в out. Установщики зовут её до
+// запуска службы: отказ — на экране, а не в журнале.
+func checkSettings(configPath string, cfg *Config, out io.Writer) error {
+	log := slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelWarn, ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}}))
+	if err := checkFiles(configPath, cfg); err != nil {
+		return err
+	}
+	if cfg.TLSCert != "" {
+		if _, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey); err != nil {
+			return fmt.Errorf("tls_cert, tls_key: %w", err)
+		}
+	}
+	if err := ownKey(cfg); err != nil {
+		return err
+	}
+	people, err := users.Load(cfg.UsersFile, users.Options{Service: cfg.Service, Log: log,
+		Check: func([]users.Entry) error { return winacl.CheckConfig(cfg.UsersFile) }})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, s := range cfg.servers {
+		n, err := s.Readable()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the receipts of the server %q cannot be read: %w", s.Name, err))
+			continue
+		}
+		fmt.Fprintf(out, "server %q: files of receipts: %d\n", s.Name, n)
+	}
+	who := deciders(people.People(), cfg.Service, log)
+	for _, p := range who {
+		about := "the agents of " + strings.Join(p.Sees, ", ")
+		if slices.Contains(p.Sees, "*") {
+			about = "all agents"
+		}
+		fmt.Fprintf(out, "%s decides about %s\n", p.Name, about)
+	}
+	if len(who) == 0 {
+		fmt.Fprintf(out, "nobody decides yet: a person needs %s in access and departments (or \"*\") in sees of %s\n", cfg.Service, cfg.UsersFile)
+	}
+	return errors.Join(errs...)
+}
+
+// ownKey — ключ службы читается, и он не ключ одного из серверов: иначе сервер
+// мог бы одобрять за людей.
+func ownKey(cfg *Config) error {
+	key, err := gateway.LoadKey(cfg.Key)
+	if err != nil {
+		return err
+	}
+	return notServers(cfg, key.Public().(ed25519.PublicKey))
+}
+
+func notServers(cfg *Config, pub ed25519.PublicKey) error {
+	for _, s := range cfg.servers {
+		for _, k := range s.Keys.Keys() {
+			if k.Pub.Equal(pub) {
+				return fmt.Errorf("key: it is the key of the server %q too: give esapprove a key of its own (esreceipt keygen), or the server could approve for people", s.Name)
+			}
+		}
+	}
+	return nil
 }
 
 // checkFiles — настройки и ключ TLS закрыты от других пользователей машины
