@@ -357,7 +357,7 @@
   {
    "name": "E10 неизвестная система принята",
    "file": "cmd/esmcp/main.go",
-   "old": "\t\terrs = append(errs, fmt.Errorf(`system %q: \"postgres\" or \"1c\"`, c.System))\n",
+   "old": "\t\terrs = append(errs, fmt.Errorf(`system %q: \"postgres\", \"1c\" or \"http\"`, c.System))\n",
    "new": ""
   },
   {

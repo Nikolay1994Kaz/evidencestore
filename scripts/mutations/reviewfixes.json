@@ -23,19 +23,19 @@
   },
   {
    "name": "R3 ключ не сворачивается: «who» и «WHO» — разные (P-858)",
-   "file": "internal/policy/policy.go",
+   "file": "internal/strictjson/strictjson.go",
    "old": "\t\t\tm = min(m, f)\n",
    "new": "\t\t\tm = r\n"
   },
   {
    "name": "R4 свёртка без орбиты: «ſ» не то же, что «s»",
-   "file": "internal/policy/policy.go",
+   "file": "internal/strictjson/strictjson.go",
    "old": "\t\tb.WriteRune(m)\n",
    "new": "\t\tb.WriteRune(unicode.ToLower(r) + 0*m)\n"
   },
   {
    "name": "R5 повтор другим регистром — словами точного повтора",
-   "file": "internal/policy/policy.go",
+   "file": "internal/strictjson/strictjson.go",
    "old": "\t\t\t\tcase ok && first == key:\n",
    "new": "\t\t\t\tcase ok:\n"
   },

@@ -36,6 +36,15 @@
 // расширения «Улики» и пользователем 1С сервера. Квитанции, пределы, токены и
 // сетевой режим — те же.
 //
+// "system": "http" — система с HTTP API: CRM, учёт, трекер задач
+// (internal/mcphttp, DECISIONS, п. 130). Раздел "http" называет файл описания —
+// что есть у агента, — адрес системы и файлы с ключами (httpsys.go).
+//
+// Раздел "notify" (1С и HTTP) — кому сказать о действии, исход которого
+// неизвестен или которое ждёт решения человека (notify.go).
+//
+//	esmcp -config mcp.json -notify-test   # каждому получателю — сообщение проверки
+//
 // Кто что может (п. 118) — в файле правил (policy; тот же, что у шлюза к
 // моделям, internal/policy): правила службы service говорят, кому только
 // читать, кому и менять, с какими пределами и можно ли откатывать. Решает
@@ -52,7 +61,6 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -92,11 +100,13 @@ import (
 
 // Config — настройки сервера.
 type Config struct {
-	// System — куда ходит агент: "postgres" (по умолчанию) или "1c" (раздел
-	// OneC вместо DSN).
+	// System — куда ходит агент: "postgres" (по умолчанию), "1c" (раздел OneC
+	// вместо DSN) или "http" (раздел HTTP).
 	System string `json:"system"`
 	// OneC — 1С:Предприятие (System "1c").
 	OneC *OneC `json:"1c"`
+	// HTTP — система с HTTP API (System "http").
+	HTTP *HTTPSystem `json:"http"`
 	// DSN — подключение ролью сервера: "host=db user=esmcp_bot dbname=shop
 	// sslmode=verify-full". Пароль — здесь или в PGPASSWORD.
 	DSN string `json:"dsn"`
@@ -171,6 +181,9 @@ type Config struct {
 	// Approvals — где решения людей об одобрении действий (esapprove,
 	// DECISIONS, п. 127): без раздела правило с approve_over — ошибка.
 	Approvals *Approvals `json:"approvals"`
+	// Notify — кому сказать о действиях, за которыми должен прийти человек
+	// (1С и HTTP; о PostgreSQL говорит сборщик). Нет раздела — никому.
+	Notify *Notify `json:"notify"`
 	// Прежние пределы (max_rows, action_row_limit, actions_per_minute,
 	// window_rows, window) — теперь в правилах; в настройках — отказ запуска
 	// с подсказкой, куда их перенести.
@@ -308,8 +321,13 @@ func loadConfig(path string) (*Config, error) {
 		}
 	case "1c":
 		errs = append(errs, c.oneC(dir)...)
+	case "http":
+		errs = append(errs, c.httpSystem(dir)...)
 	default:
-		errs = append(errs, fmt.Errorf(`system %q: "postgres" or "1c"`, c.System))
+		errs = append(errs, fmt.Errorf(`system %q: "postgres", "1c" or "http"`, c.System))
+	}
+	if c.HTTP != nil && c.System != "http" {
+		errs = append(errs, errors.New(`http is for "system": "http"`))
 	}
 	for _, p := range []*string{&c.TLSCert, &c.TLSKey, &c.UsersFile, &c.Log, &c.Policy} {
 		if *p != "" && !filepath.IsAbs(*p) {
@@ -368,10 +386,13 @@ func loadConfig(path string) (*Config, error) {
 	if !gateway.ValidName(c.Gateway) {
 		errs = append(errs, fmt.Errorf("gateway %q: 1 to %d letters, digits and . _ : -", c.Gateway, gateway.MaxGatewayName))
 	}
-	if c.PGSource == "" && c.System != "1c" {
+	if c.Notify != nil {
+		errs = append(errs, c.notify(dir)...)
+	}
+	if c.PGSource == "" && c.System == "postgres" {
 		c.PGSource = "postgres"
 	}
-	if c.System == "1c" {
+	if c.System != "postgres" {
 		if err := errors.Join(errs...); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
@@ -519,17 +540,9 @@ func (c *Config) oneC(dir string) []error {
 // client — клиент к веб-серверу 1С: свои сертификаты центров (CA), если
 // заданы.
 func (o *OneC) client() (*http.Client, error) {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	if o.CA != "" {
-		pem, err := os.ReadFile(o.CA)
-		if err != nil {
-			return nil, fmt.Errorf("1c.ca: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("1c.ca %s: no certificates in it", o.CA)
-		}
-		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
+	tr, err := transport("1c.ca", o.CA)
+	if err != nil {
+		return nil, err
 	}
 	return &http.Client{Transport: tr}, nil
 }
@@ -621,6 +634,7 @@ func main() {
 	newToken := flag.Bool("new-token", false, "print a new token for an agent of the network mode and its SHA-256 for agents[].token_sha256, and exit")
 	check := flag.Bool("check", false, "check the rules file of the config (policy) as this server reads it, print its rules of this server and exit: 0 - it is good, 1 - not")
 	rulesFile := flag.String("rules", "", "with -check: the rules file to check instead of the one in the config, before it replaces the old one")
+	tryNotify := flag.Bool("notify-test", false, "send a test message to every target of notify, say which did not take it, and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.String("esmcp"))
@@ -653,6 +667,9 @@ func main() {
 			fail(errors.New("-rules goes with -check"))
 		}
 		os.Exit(checkRules(cfg, *rulesFile, os.Stdout, os.Stderr))
+	}
+	if *tryNotify {
+		os.Exit(notifyTest(cfg, os.Stdout, os.Stderr))
 	}
 	log, err := openLog(serviceLog(service, cfg.Log, *path))
 	fail(err)
@@ -689,8 +706,17 @@ func main() {
 		agents = []mcpcore.HTTPAgent{{Name: cfg.Agent, Owner: cfg.Owner}}
 	}
 	grant := func(agent string) func() mcpcore.Grant { return grantFor(rules, people, agents, agent) }
-	if cfg.System == "1c" {
-		serve1C(cfg, key, people, grant, approvals, log)
+	for _, w := range uselessWords(cfg, rules.Rules()) {
+		log.Warn(w)
+	}
+	bell, err := openAlerts(cfg, log)
+	fail(err)
+	switch cfg.System {
+	case "1c":
+		serve1C(cfg, key, people, grant, approvals, bell, log)
+		return
+	case "http":
+		serveHTTPSystem(cfg, key, people, grant, approvals, bell, log)
 		return
 	}
 	dsn, err := pgwire.ParseDSN(cfg.DSN)
@@ -776,12 +802,13 @@ func serveNetwork(run func(context.Context) error, grace time.Duration) {
 
 // serve1C — сервер для 1С (System "1c"): по stdio или в сетевом режиме;
 // people — список сотрудников (nil — нет), grant — что правила дают агенту,
-// approvals — где решения людей (nil — одобрений нет).
-func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func(agent string) func() mcpcore.Grant, approvals *mcpcore.Approvals, log *slog.Logger) {
+// approvals — где решения людей (nil — одобрений нет), bell — тревоги людям
+// (nil — нет).
+func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func(agent string) func() mcpcore.Grant, approvals *mcpcore.Approvals, bell *alerts, log *slog.Logger) {
 	o := cfg.OneC
 	hc, err := o.client()
 	fail(err)
-	mc := mcp1c.Config{URL: o.URL, User: o.User, Password: o.Password, HTTP: hc,
+	mc := mcp1c.Config{URL: o.URL, User: o.User, Password: o.Password, HTTP: hc, Kept: bell.kept(cfg),
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, Source: o.Source, Version: version.String("esmcp")}
 	if o.ActionTimeout != nil {
 		mc.ActionTimeout = o.ActionTimeout.D()
@@ -832,11 +859,14 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func
 	}
 	grace := act + 2*reply + 30*time.Second
 	if cfg.Listen == "" {
-		fail(serveStdio(srv.Core(), os.Stdin, os.Stdout, stopSignals(), grace, os.Exit, log))
+		err := serveStdio(srv.Core(), os.Stdin, os.Stdout, stopSignals(), grace, bell.exit, log)
+		bell.Close()
+		fail(err)
 		return
 	}
 	srv.Close()
 	serveNetwork(func(ctx context.Context) error {
+		defer bell.Close()
 		return serveHTTP(ctx, cfg, people, func(agent string) *mcpcore.Core { return server(agent).Core() }, grace, log)
 	}, grace)
 }
@@ -1115,6 +1145,9 @@ func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
 	for _, line := range f.Rules().Text(file) {
 		fmt.Fprintln(stdout, line)
 	}
+	for _, w := range uselessWords(cfg, f.Rules()) {
+		fmt.Fprintln(stdout, "note:", w)
+	}
 	if len(f.Rules().Own()) == 0 {
 		// Годный файл без правил этой службы (P-852): сервер с ним
 		// запускается и отказывает на каждый вызов.
@@ -1122,6 +1155,12 @@ func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
 	}
 	if a := cfg.Approvals; a != nil {
 		fmt.Fprintf(stdout, "approvals: the decisions of %s are read from %s\n", a.Gateway, a.Receipts)
+	}
+	for _, line := range notifyText(cfg) {
+		fmt.Fprintln(stdout, line)
+	}
+	if cfg.System == "http" {
+		return checkHTTPSystem(cfg, stdout, stderr)
 	}
 	return 0
 }

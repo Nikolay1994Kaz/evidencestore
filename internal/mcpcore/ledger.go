@@ -202,3 +202,19 @@ func (c *Core) lockFor(ctx context.Context, wait time.Duration) (func(), error) 
 
 // lockWait — сколько ждать замок сверх времени одного действия (в тестах — меньше).
 var lockWait = 10 * time.Second
+
+// TryLock берёт замок на файле path (заводит его), не дожидаясь: ok false —
+// его держит другой процесс. release отпускает; отпускает его и конец
+// процесса. По нему сеансы одного сервера, запущенные рядом (stdio), решают,
+// кто из них делает общее дело: доставляет тревоги esmcp.
+func TryLock(path string) (release func(), ok bool, err error) {
+	f, err := openLock(path)
+	if err != nil {
+		return nil, false, err
+	}
+	if ok, err = tryLock(f); err != nil || !ok {
+		f.Close()
+		return nil, false, err
+	}
+	return func() { unlock(f); f.Close() }, true, nil
+}

@@ -246,9 +246,9 @@ func (t *tool) raw(in input, name string) (any, bool) {
 }
 
 // settle читает запись после изменения и говорит, что в ней (Seen, Now): пока
-// нового нет, смотрит снова каждые SettleEvery, не дольше SettleWait. said —
-// что ответила система: о сделанном иное значение — уже ответ, но один раз
-// посмотреть ещё стоит, список мог отстать от записи.
+// нового нет, смотрит снова каждые SettleEvery, последний раз — когда выйдет
+// SettleWait. said — что ответила система: о сделанном иное значение — уже
+// ответ, но один раз посмотреть ещё стоит, чтение могло отстать от записи.
 func (s *Server) settle(ctx context.Context, t *tool, in input, c *gateway.Change, said verdict) (seen string, now map[string]any) {
 	until := time.Now().Add(s.cfg.SettleWait)
 	for look := 1; ; look++ {
@@ -259,10 +259,11 @@ func (s *Server) settle(ctx context.Context, t *tool, in input, c *gateway.Chang
 		} else {
 			seen, now = t.compare(rec, c)
 		}
-		if seen == seenNew || seen == seenOther && said == made && look > 1 || time.Now().Add(s.cfg.SettleEvery).After(until) {
+		left := time.Until(until)
+		if seen == seenNew || seen == seenOther && said == made && look > 1 || left <= 0 {
 			return seen, now
 		}
-		time.Sleep(s.cfg.SettleEvery)
+		time.Sleep(min(s.cfg.SettleEvery, left))
 	}
 }
 

@@ -65,6 +65,9 @@ type Config struct {
 	// Approvals — где решения людей об одобрении действий (mcpcore.Approvals,
 	// п. 127); nil — одобрять некому.
 	Approvals *mcpcore.Approvals
+	// Kept — кому сказать о каждой записанной квитанции исхода
+	// (mcpcore.Config.Kept): по ним esmcp зовёт людей (P-636). nil — некому.
+	Kept func(mcpcore.Entry, gateway.Receipt)
 	// ActionTimeout — сколько ждать ответа 1С на действие (оно идёт целиком в
 	// 1С); ReplyTimeout — на прочие вызовы (self, query, schema, fence).
 	// 0 — 2 минуты и 1 минута.
@@ -199,7 +202,7 @@ func New(cfg Config, log *slog.Logger) *Server {
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s := &Server{cfg: cfg, log: log, now: time.Now,
 		c: client{base: strings.TrimRight(cfg.URL, "/"), user: cfg.User, password: cfg.Password, http: hc}}
-	s.core = mcpcore.New(mcpcore.Config{Log: log, Now: func() time.Time { return s.now() }, Rules: cfg.Rules, Approvals: cfg.Approvals}, s)
+	s.core = mcpcore.New(mcpcore.Config{Log: log, Now: func() time.Time { return s.now() }, Rules: cfg.Rules, Approvals: cfg.Approvals, Kept: cfg.Kept}, s)
 	return s
 }
 
@@ -616,9 +619,10 @@ func (s *Server) resolve(st *mcpcore.Step, rc *Receipt, budget int, why error) e
 
 // unknown — чем кончилось действие, 1С не сказала (why — что было с ответом
 // на действие, fence — что с закрытием номера): исход unknown, ERROR в журнал
-// сервера, агенту — не повторять и позвать человека. Тревоги людям нет: вход
-// сборщика для 1С квитанций шлюза не читает (P-636), и агенту её не обещаем. В счёт окна — весь бюджет действия: столько 1С
-// могла зафиксировать (больше она откатывает сама). Раньше шло 0 строк, и
+// сервера, агенту — не повторять и позвать человека. Тревогу людям esmcp
+// поднимает по квитанции исхода, если в настройках есть notify (P-636); есть ли
+// он, адаптер не знает, и агенту её не обещает. В счёт окна — весь бюджет
+// действия: столько 1С могла зафиксировать (больше она откатывает сама). Раньше шло 0 строк, и
 // следующее действие получало окно целиком (разбор 06.12).
 func (s *Server) unknown(st *mcpcore.Step, rc *Receipt, budget int, why, fence error) error {
 	s.log.Error("the outcome of an action in 1C is unknown", "action", rc.ActionID, "answer", why, "fence", fence)

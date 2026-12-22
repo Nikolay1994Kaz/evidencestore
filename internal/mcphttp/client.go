@@ -131,6 +131,13 @@ func readSecret(path string) (string, error) {
 	return s, nil
 }
 
+// CheckSecret — годится ли файл с ключом: читается, не пуст, не короче, чем
+// нужно, чтобы вычеркнуть ключ из чужого текста. Самого ключа в ошибке нет.
+func CheckSecret(path string) error {
+	_, err := readSecret(path)
+	return err
+}
+
 // client — запросы к одной системе.
 type client struct {
 	addr  Address

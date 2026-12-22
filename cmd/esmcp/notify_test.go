@@ -1,0 +1,165 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcphttp"
+)
+
+// О чём сервер зовёт людей сам и о чём молчит: случаи те же, что у сборщика, а
+// слова — о своей системе. Значений записи в тексте нет.
+func TestAlertOf(t *testing.T) {
+	d, err := mcphttp.Parse([]byte(crmDescription))
+	if err != nil {
+		t.Fatal(err)
+	}
+	crm := &Config{System: "http", Service: "crm", HTTP: &HTTPSystem{description: d}}
+	onec := &Config{System: "1c", Service: "1c-trade"}
+	const change = `{"change":{"system":"crm","record":{"id":410},"before":{"stage":"NEW"},"after":{"stage":"Секрет"}}}`
+	ask := &gateway.Ask{Sum: "x", Rows: 1}
+	for _, tc := range []struct {
+		name string
+		cfg  *Config
+		a    gateway.Action
+		kind string // "" — тревоги нет
+		want []string
+	}{
+		{"made", crm, gateway.Action{Outcome: "committed", Rows: 1}, "", nil},
+		{"refused by the system", crm, gateway.Action{Outcome: "failed", Error: "403"}, "", nil},
+		{"unknown", crm, gateway.Action{Outcome: "unknown", Cause: mcpcore.CauseUnknown, Error: "the answer was lost"}, alert.KindUnknown,
+			[]string{"the outcome of an action is not known (crm, id 410): it may have been made", "the answer was lost"}},
+		{"cut off", crm, gateway.Action{Outcome: "unknown", Cause: mcpcore.CauseCannotTell, Error: "no trace"}, alert.KindUnknown,
+			[]string{"cut off in the middle of an action (crm, id 410), and its outcome cannot be told", "no trace"}},
+		{"waits for a person", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseNeedsApproval, Ask: ask, Info: map[string]any{"url": "https://approve.example/#1"}}, alert.KindNeedsApproval,
+			[]string{`an action of agent "bot" waits for a person's decision at https://approve.example/#1 (crm, id 410): it would change 1 record, and every change needs an approval; it was not sent, nothing changed`}},
+		{"waits already", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseNeedsApproval, Ask: &gateway.Ask{Sum: "x", Rows: 1, Same: "a"}}, "", nil},
+		{"too many wait", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseNeedsApproval}, "", nil},
+		{"denied by a person", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseDenied}, "", nil},
+		{"with another approval", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseNotApproved}, "", nil},
+		{"no rule", crm, gateway.Action{Outcome: "refused", Cause: "no-rule"}, "", nil},
+		{"read only", crm, gateway.Action{Outcome: "refused", Cause: "read-only"}, "", nil},
+		{"the window", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseWindowRows, Info: map[string]any{"limit": 50, "window": "1h0m0s"}}, alert.KindRefused,
+			[]string{"with it the agent would have changed more than 50 records in 1h0m0s, and that is the limit; it was not sent, nothing changed"}},
+		{"the rate, told of", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseRate, Alerted: true, Info: map[string]any{"limit": 10, "actions": 11}}, alert.KindRefused,
+			[]string{"refuses the agent's actions: 11 in the last minute (the limit is 10)"}},
+		{"the rate again", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseRate}, "", nil},
+		{"1C: waits for a person", onec, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseNeedsApproval, Ask: &gateway.Ask{Sum: "x", Rows: 21, More: true, Over: 20}}, alert.KindNeedsApproval,
+			[]string{"waits for a person's decision (1C): it would change at least 21 rows, and a change of more than 20 needs an approval; it was rolled back, nothing changed"}},
+		{"1C: unknown", onec, gateway.Action{Outcome: "unknown", Cause: mcpcore.CauseUnknown, Error: "no answer\nof 1C"}, alert.KindUnknown, []string{"not known (1C)", `no answer\u000aof 1C`}},
+		{"1C: the user is not the server's", onec, gateway.Action{Outcome: "failed", Cause: mcpcore.CauseRole, Alerted: true, Error: "it has administrative rights"}, alert.KindRoleNotOwn,
+			[]string{"refuses every call of agent \"bot\", reads too: it has administrative rights"}},
+		{"1C: the same, told of", onec, gateway.Action{Outcome: "failed", Cause: mcpcore.CauseRole}, "", nil},
+		{"1C: too many rows", onec, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseRowLimit, Info: map[string]any{"limit": 100, "rows": 101}}, alert.KindRefused, []string{"would change more than 100 rows, the limit for one action (1C): it was rolled back"}},
+	} {
+		tc.a.ActionID, tc.a.Agent, tc.a.Reason = "20261222T100000Z-aabbccddeeff", "bot", "the client asked"
+		e := mcpcore.Entry{Action: tc.a, Body: json.RawMessage(change)}
+		ev, ok := alertOf(tc.cfg, e, gateway.Receipt{Gateway: "esmcp", Seq: 7, Step: "outcome"})
+		if ok != (tc.kind != "") {
+			t.Errorf("%s: an alert %v: %+v", tc.name, ok, ev)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		text := alert.Text(ev, alert.TextOptions{Title: tc.cfg.title()})
+		if len(ev.Signals) != 1 || ev.Signals[0].Kind != tc.kind || !strings.Contains(text, "evidencestore, MCP server "+tc.cfg.Service) || !strings.Contains(text, "agent bot (receipt 7 of gateway esmcp)") || strings.Contains(text, "Секрет") {
+			t.Errorf("%s: %s", tc.name, text)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: no %q in\n%s", tc.name, want, text)
+			}
+		}
+	}
+}
+
+// notifying — настройки с одним получателем url и очередью в каталоге dir.
+func notifying(dir, url string) *Config {
+	return &Config{System: "http", Service: "crm", Notify: &Notify{To: []alert.Target{{Name: "json", Type: "json", URL: url}}, File: filepath.Join(dir, "alerts.jsonl")}}
+}
+
+// По stdio у агента по процессу esmcp на сеанс. Тревогу каждого сеанса
+// получатель получает один раз — доставляет один из них, — а когда он
+// кончился, доставку берёт другой.
+func TestSessionsDeliverOnce(t *testing.T) {
+	people := newTarget(t)
+	dir, log := t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil))
+	open := func() *alerts {
+		t.Helper()
+		a, err := openAlerts(notifying(dir, people.srv.URL), log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(a.Close)
+		return a
+	}
+	raise := func(a *alerts, what string) {
+		t.Helper()
+		ev := alert.Event{}
+		ev.Add(alert.KindUnknown, what)
+		if err := a.queue.Append(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := open(), open()
+	raise(second, "from the second session")
+	raise(first, "from the first session")
+	if got := people.wait(t, 2); len(got) != 2 || !strings.Contains(strings.Join(got, "\n"), "the second session") || !strings.Contains(strings.Join(got, "\n"), "the first session") {
+		t.Fatalf("the target got %q", got)
+	}
+	first.Close()
+	raise(second, "after the first has ended")
+	if got := people.wait(t, 3); len(got) != 3 || !strings.Contains(got[2], "after the first has ended") {
+		t.Fatalf("the target got %q", got)
+	}
+	time.Sleep(200 * time.Millisecond) // лишнее успело бы прийти
+	if got := people.wait(t, 0); len(got) != 3 {
+		t.Fatalf("the target got more than was raised: %q", got)
+	}
+	first.Close() // второй раз — ничего
+	var none *alerts
+	none.Close()
+	if none.kept(&Config{}) != nil {
+		t.Error("without notify the core is told to call somebody")
+	}
+}
+
+// esmcp -notify-test: каждому получателю — сообщение, и сказано, кто его не
+// принял и почему. Очереди настоящих тревог проверка не трогает.
+func TestNotifyTest(t *testing.T) {
+	good := newTarget(t)
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) }))
+	defer bad.Close()
+	dir := t.TempDir()
+	cfg := notifying(dir, good.srv.URL)
+	var out, errs bytes.Buffer
+	if code := notifyTest(cfg, &out, &errs); code != 0 || !strings.Contains(out.String(), "json: the target took the message") {
+		t.Errorf("code %d: %s%s", code, out.String(), errs.String())
+	}
+	if got := good.wait(t, 1); len(got) != 1 || !strings.Contains(got[0], "evidencestore, MCP server crm") || !strings.Contains(got[0], "nothing has happened") {
+		t.Errorf("the message: %q", got)
+	}
+	cfg.Notify.To = append(cfg.Notify.To, alert.Target{Name: "wrong", Type: "slack", URL: bad.URL + "/secret-hook"})
+	out.Reset()
+	if code := notifyTest(cfg, &out, &errs); code != 1 || !strings.Contains(errs.String(), "wrong: not delivered: the target answered 403") || !strings.Contains(out.String(), "json: the target took") || strings.Contains(errs.String(), "secret-hook") {
+		t.Errorf("code %d: %s%s", code, out.String(), errs.String())
+	}
+	if files, _ := filepath.Glob(filepath.Join(dir, "*")); len(files) != 0 {
+		t.Errorf("the test left files in the place of the queue: %v", files)
+	}
+	if code := notifyTest(&Config{}, &out, &errs); code != 1 || !strings.Contains(errs.String(), "there is nobody to tell") {
+		t.Errorf("without notify: %d %s", code, errs.String())
+	}
+}
