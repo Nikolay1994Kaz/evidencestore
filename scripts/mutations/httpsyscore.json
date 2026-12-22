@@ -47,7 +47,7 @@
    "name": "K7 долгий ответ услышан",
    "file": "internal/mcpcore/act.go",
    "old": "(Stopped(ctx) != nil || time.Since(began) >= slowAnswer)",
-   "new": "Stopped(ctx) != nil"
+   "new": "(Stopped(ctx) != nil || time.Since(began) >= slowAnswer && false)"
   },
   {
    "name": "K8 ушедший клиент услышал",
