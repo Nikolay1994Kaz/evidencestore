@@ -589,6 +589,7 @@ func (g *Gateway) openTurn(who person, rec *telRecord, key string, at, now time.
 		Req: t.req, TokenID: who.tokenID, Via: who.via, Email: who.email, Owner: who.owner,
 		Route: TelemetryRoute, API: t.api, Model: model,
 		Session: t.session, PromptID: t.promptID,
+		Ticket: g.tickets.of(t.user, t.session, t.req, prompt, askedPerson, now),
 		Prompt: text, PromptCut: cut,
 		Bytes: int64(len(prompt)), SHA256: hex.EncodeToString(sum[:]),
 		Seen: &SeenNote{By: seenBy, Client: t.client, Version: t.version, At: at, Found: findCounts(asked)},

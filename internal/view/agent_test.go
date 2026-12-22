@@ -3,6 +3,7 @@ package view
 import (
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -81,4 +82,38 @@ func TestAgentIsSeenWithItsOwner(t *testing.T) {
 	if get("/api/requests?department=%D0%A1%D0%BA%D0%BB%D0%B0%D0%B4", "tok-director", &rows); strings.Join(reqs(rows), ",") != strings.Join(sorted(o.sidorov, stock), ",") {
 		t.Errorf("the department of the stock: %v; want its person and its agent", reqs(rows))
 	}
+}
+
+// ⭐ П. 125: номер задачи — в строке списка и в карточке, как его записал
+// шлюз: откуда он и каким запросом назван. Из памяти и из базы — одно.
+func TestEntryNamesTheTicket(t *testing.T) {
+	g := newGate(t)
+	req := func(id string, ticket map[string]any) {
+		body := map[string]any{"req": id, "route": "/anthropic", "api": "anthropic", "session": "s1", "prompt": "вопрос", "bytes": 1, "sha256": strings.Repeat("0", 64)}
+		if ticket != nil {
+			body["ticket"] = ticket
+		}
+		g.write("ivanov", stepRequest, body)
+	}
+	req("named", map[string]any{"id": "PAY-142", "by": "text"})
+	req("held", map[string]any{"id": "PAY-142", "by": "session", "req": "named"})
+	req("none", nil)
+	req("empty", map[string]any{"by": "text"}) // не от шлюза: номера в нём нет
+	want := map[string]*Ticket{"named": {ID: "PAY-142", By: "text"}, "held": {ID: "PAY-142", By: "session", Req: "named"}, "none": nil, "empty": nil}
+	look := func(t *testing.T, src Source) {
+		rows, err := src.ListRequests(Query{})
+		if err != nil || len(rows) != len(want) {
+			t.Fatalf("%d rows, %v", len(rows), err)
+		}
+		for _, e := range rows {
+			if !reflect.DeepEqual(e.Ticket, want[e.Req]) {
+				t.Errorf("%s: %+v, want %+v", e.Req, e.Ticket, want[e.Req])
+			}
+			if d, ok, err := src.Open(e.Req); err != nil || !ok || !d.Intact || !reflect.DeepEqual(d.Ticket, want[e.Req]) {
+				t.Errorf("%s, opened: %+v %v %v", e.Req, d.Ticket, ok, err)
+			}
+		}
+	}
+	t.Run("memory", func(t *testing.T) { look(t, g.index()) })
+	t.Run("postgres", func(t *testing.T) { look(t, pgList(t, g)) })
 }

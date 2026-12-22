@@ -180,6 +180,10 @@ type Config struct {
 	// подробные слова по-английски. ChatContact — к кому идти: «IT, вн. 204»
 	// встаёт после «обратитесь к администратору».
 	ChatLanguage, ChatContact string
+	// Tickets — приставки номеров задач (ticket.go, п. 125): PAY, CRM. Номер
+	// из текста вопроса идёт в квитанции этого запроса и следующих запросов
+	// сеанса. Пусто — номеров шлюз не ищет.
+	Tickets []string
 	// ChatNote — вопрос из чата, который шлюз увёл к локальной модели по
 	// личному или по сеансу, получает в конце ответа пометку «ответила наша
 	// модель» на языке ChatLanguage (нет — по-английски); квитанция ответа —
@@ -201,6 +205,8 @@ type Gateway struct {
 	// перед квитанцией: у каждого ответа, куда бы ни ушёл запрос (настройки
 	// Config.Private, без них — DefaultFinds).
 	args *scanner
+	// tickets — номера задач (ticket.go); nil — приставок в настройках нет.
+	tickets *tickets
 
 	// Квитанции пишутся по одной: AppendHead держит замок файла, но голову
 	// цепочки двум записям одного процесса вести незачем.
@@ -393,6 +399,18 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		ErrorHandler:   g.upstreamFailed,
 		ErrorLog:       slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
+	if err := CheckTickets(cfg.Tickets); err != nil {
+		return nil, fmt.Errorf("llmgate: %w", err)
+	}
+	if g.tickets = newTickets(cfg.Tickets); g.tickets != nil {
+		n, err := g.restoreTickets()
+		if err != nil {
+			return nil, fmt.Errorf("llmgate: the task numbers of the sessions were not read from the receipts: %w", err)
+		}
+		if n > 0 {
+			log.Info("the task numbers of the sessions are read from the receipts", "sessions", n)
+		}
+	}
 	if cfg.Rules != nil {
 		n, err := g.restoreCounts()
 		if err != nil {
@@ -531,6 +549,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// ушло в облако, а текст вопроса, не пропущенного пределом, уходил бы туда
 	// в запросе заголовка (Open WebUI шлёт его вместе с вопросом, P-789).
 	task := via != "" && chatTask(r.Header) != ""
+	class, agent := classOf(r.Header), token(r.Header.Get(headerAgentID))
 	if allowed && task && ex.private == nil && t.route.Private != nil {
 		ex.task = true
 		upstream = t.route.Private.Host
@@ -570,9 +589,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		API: t.route.API, Upstream: upstream, Path: t.ep.path,
 		Model: parsed.Model, ModelSent: modelSent, Stream: parsed.Stream,
 		Session:  session,
-		Class:    classOf(r.Header),
+		Class:    class,
 		PromptID: token(r.Header.Get(headerPromptID)),
-		AgentID:  token(r.Header.Get(headerAgentID)),
+		AgentID:  agent,
+		Ticket:   g.tickets.of(user, session, ex.req, parsed.Said, askerOf(class, agent, task), ex.start),
 		Prompt:   parsed.Text, PromptCut: parsed.TextCut,
 		Messages: parsed.Messages,
 		Encoding: enc,
@@ -1195,17 +1215,20 @@ type requestBody struct {
 	// запрос не пустило), или найденное ушло к локальной модели (Private).
 	Checked bool `json:"checked,omitempty"`
 	// Policy — что решили правила (rules.go); нет — шлюз без правил.
-	Policy      *PolicyNote `json:"policy,omitempty"`
-	API         API         `json:"api"`      // формат: anthropic, openai
-	Upstream    string      `json:"upstream"` // куда ушёл запрос: хост API
-	Path        string      `json:"path"`     // путь у API
-	Model       string      `json:"model,omitempty"`
-	Stream      bool        `json:"stream,omitempty"`
-	Session     string      `json:"session,omitempty"`   // сеанс клиента — со слов клиента
-	Class       string      `json:"class,omitempty"`     // main, subagent, compaction, auxiliary… — со слов клиента
-	PromptID    string      `json:"prompt_id,omitempty"` // запросы одного вопроса человека
-	AgentID     string      `json:"agent_id,omitempty"`  // субагент Claude Code: у основного разговора его нет — со слов клиента
-	Prompt      string      `json:"prompt,omitempty"`    // новый текст отправителя
+	Policy   *PolicyNote `json:"policy,omitempty"`
+	API      API         `json:"api"`      // формат: anthropic, openai
+	Upstream string      `json:"upstream"` // куда ушёл запрос: хост API
+	Path     string      `json:"path"`     // путь у API
+	Model    string      `json:"model,omitempty"`
+	Stream   bool        `json:"stream,omitempty"`
+	Session  string      `json:"session,omitempty"`   // сеанс клиента — со слов клиента
+	Class    string      `json:"class,omitempty"`     // main, subagent, compaction, auxiliary… — со слов клиента
+	PromptID string      `json:"prompt_id,omitempty"` // запросы одного вопроса человека
+	AgentID  string      `json:"agent_id,omitempty"`  // субагент Claude Code: у основного разговора его нет — со слов клиента
+	// Ticket — номер задачи, к которой относится запрос (ticket.go): со слов
+	// человека, а не учёта задач. Нет — не назван, или шлюз номеров не ищет.
+	Ticket      *TicketNote `json:"ticket,omitempty"`
+	Prompt      string      `json:"prompt,omitempty"` // новый текст отправителя
 	PromptCut   bool        `json:"prompt_cut,omitempty"`
 	ToolResults *sizeCount  `json:"tool_results,omitempty"` // результаты инструментов: число и размер, без содержимого
 	Messages    int         `json:"messages,omitempty"`

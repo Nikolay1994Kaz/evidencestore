@@ -333,7 +333,7 @@ function row(e) {
     el("td", { text: when(e.time) }),
     el("td", {}, e.user, ownerMark(e), programMark(e), viaMark(e), seenMark(e)),
     el("td", {}, where),
-    el("td", {}, withHidden(el("div", { class: "clip" }), questionOf(e))),
+    el("td", {}, ticketMark(e), withHidden(el("div", { class: "clip" }), questionOf(e))),
     el("td", {}, withHidden(el("div", { class: "clip" }), e.answer || ""), callsLine(e)),
     el("td", {}, outcome(e), e.intact ? null : el("div", { class: "badmark", text: "⚠ не цела" })));
   tr.onclick = () => { state.trail = []; showDetail(e.req); };
@@ -366,6 +366,17 @@ function ownerMark(e) {
   return e.owner ? el("div", { class: "via", title: "за этим агентом никто не сидит: за него отвечает " + e.owner, text: "агент, отвечает " + e.owner }) : null;
 }
 
+// ticketMark — номер задачи над вопросом (п. 125). Это слова человека, а не
+// учёта задач: так на метке и сказано. Шаг, чей номер назван раньше в сеансе,
+// его не повторяет (app.css): он — у вопроса.
+function ticketMark(e) {
+  if (!e.ticket) return null;
+  const named = e.ticket.by === "text";
+  return el("div", { class: "ticket" + (named ? "" : " held"), title: ticketNote(e) },
+    el("span", { class: "chip task", text: e.ticket.id }), el("small", { text: named ? "по тексту запроса" : "раньше в сеансе" }));
+}
+const ticketNote = (e) => (e.ticket.by === "text" ? "номер — из текста этого запроса" : "номер назван раньше в этом сеансе, в тексте запроса") + ": сотрудник мог ошибиться";
+
 // viaMark — подпись «через чат» под сотрудником: его назвала доверенная
 // служба (Open WebUI, п. 104), а не личный токен; служба — в подсказке.
 function viaMark(e) {
@@ -389,7 +400,7 @@ const sizeOf = (n) => (n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " МБ" : n >
 
 // sig — что из строки видно в списке: изменилось (ответ пришёл позже
 // запроса, строку поправили в базе) — строка рисуется заново.
-const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files, e.client, e.agent_id, e.owner]);
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files, e.client, e.agent_id, e.owner, e.ticket]);
 
 function renderAll() {
   const tb = $("rows");
@@ -570,6 +581,9 @@ function stepsLine(t, open) {
   // Сколько субагентов работало над задачей: их шаги — здесь же.
   const subs = new Set(t.steps.map((e) => e.agent_id).filter(Boolean));
   if (subs.size) box.append(el("span", { class: "steps-tools", text: "субагентов: " + subs.size }));
+  // Задачи, названные посреди разговора, у его первого вопроса не видны.
+  const others = new Set(t.steps.map((e) => (e.ticket ? e.ticket.id : "")).filter((id) => id && !(t.head.ticket && t.head.ticket.id === id)));
+  for (const id of others) box.append(el("span", { class: "chip task", title: "названа дальше в этом разговоре: по тексту запроса, сотрудник мог ошибиться", text: id }));
   if (names.size) box.append(el("span", { class: "steps-tools", text: [...names].map(([k, v]) => (v > 1 ? k + " ×" + v : k)).join(", ") }));
   // Метка слева — у первого запроса задачи. Шаг, который ушёл не туда же —
   // агент прочитал личное, и дальше отвечала локальная модель, — под ней не
@@ -854,6 +868,7 @@ async function showDetail(req) {
   kv("Программа (со слов клиента)", d.client ? programOf(d) + (programRaw(d) !== programOf(d) ? " (" + programRaw(d) + ")" : "") : "");
   kv("Субагент (со слов клиента)", d.agent_id);
   kv("За агента отвечает", d.owner);
+  kv("Задача (по тексту запроса)", d.ticket ? d.ticket.id + " — " + ticketNote(d) + (d.ticket.req ? " (запрос " + d.ticket.req + ")" : "") : "");
   kv("Через", d.via ? "чат: сотрудника назвала служба " + d.via
     : byBrowser(d) ? "браузер: сайт " + siteOf(d) + (extOf(d) ? ", расширение " + extOf(d) : "")
     : d.seen ? "мимо шлюза: шлюз знает о запросе по телеметрии клиента (" + d.seen + ")" : "");

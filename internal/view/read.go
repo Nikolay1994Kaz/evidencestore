@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/prompttext"
 )
 
 // headLen — сколько байт начала файла узнают его вместе с номером файла в
@@ -163,7 +164,7 @@ func responseOf(r gateway.Receipt) (responseBody, bool) {
 
 // setRequest — поля запроса из его квитанции, тексты целиком.
 func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
-	text := personText(b.Prompt)
+	text := prompttext.Person(b.Prompt)
 	e.Req, e.User, e.Gateway, e.Time = b.Req, r.Action, r.Gateway, r.Time
 	e.API, e.Path, e.Model, e.Session, e.Class, e.Via = b.API, b.Path, b.Model, b.Session, b.Class, b.Via
 	e.Text, e.TextLen, e.PromptCut = text, len(text), b.PromptCut
@@ -218,6 +219,9 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	// Программа и субагент — со слов клиента; у запроса мимо шлюза программу
 	// называет телеметрия (у отправленного с сайта программы нет: там сайт).
 	e.Client, e.ClientVersion, e.AgentID, e.Owner = "", "", b.AgentID, b.Owner
+	if e.Ticket = nil; b.Ticket != nil && b.Ticket.ID != "" {
+		e.Ticket = b.Ticket
+	}
 	switch {
 	case b.Client != nil:
 		e.Client, e.ClientVersion = b.Client.Name, b.Client.Version

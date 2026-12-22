@@ -147,14 +147,14 @@
   {
    "name": "G12 квитанция действия без правила",
    "file": "internal/mcpcore/act.go",
-   "old": "a.Agent, a.Tool, a.Client, a.Outcome = c.adapter.Settings().Agent, tool, c.client, \"failed\"\n\ta.Policy = c.policyRef()",
-   "new": "a.Agent, a.Tool, a.Client, a.Outcome = c.adapter.Settings().Agent, tool, c.client, \"failed\""
+   "old": "c.client, \"failed\"\n\ta.Policy, a.Owner = c.policyRef(), c.owner()",
+   "new": "c.client, \"failed\"\n\ta.Owner = c.owner()"
   },
   {
    "name": "G13 квитанция без исхода действия (Note) без правила",
    "file": "internal/mcpcore/act.go",
-   "old": "a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client\n\ta.Policy = c.policyRef()",
-   "new": "a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client"
+   "old": "a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client\n\ta.Policy, a.Owner = c.policyRef(), c.owner()",
+   "new": "a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client\n\ta.Owner = c.owner()"
   },
   {
    "name": "G14 отказы по правилам — в счёте пределов",
@@ -225,8 +225,8 @@
   {
    "name": "E1 агенту — отдел человека с тем же именем",
    "file": "cmd/esmcp/main.go",
-   "old": "if people != nil && !agent {",
-   "new": "if people != nil && (!agent || name != \"\") {"
+   "old": "\t\tcase at >= 0:\n\t\t\towner = agents[at].Owner\n\t\tcase people != nil:",
+   "new": "\t\tcase at >= 0 && people == nil:\n\t\t\towner = agents[at].Owner\n\t\tcase people != nil:"
   },
   
   {

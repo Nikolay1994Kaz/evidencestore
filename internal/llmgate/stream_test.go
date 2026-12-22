@@ -164,7 +164,9 @@ func TestParseRequest(t *testing.T) {
 		{"not JSON", `nope`, parsedRequest{}},
 		{"messages of another type", `{"messages":"all"}`, parsedRequest{}},
 	} {
-		if got := parseRequest(kindMessages, []byte(c.body), 1<<10); got != c.want {
+		got := parseRequest(kindMessages, []byte(c.body), 1<<10)
+		got.Said = "" // TestSaid
+		if got != c.want {
 			t.Errorf("%s:\n got %+v\nwant %+v", c.name, got, c.want)
 		}
 	}

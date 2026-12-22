@@ -13,7 +13,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"unicode/utf8"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/prompttext"
 )
 
 // parsedRequest — что шлюз понял из тела запроса.
@@ -26,6 +29,10 @@ type parsedRequest struct {
 	// TextCut — текст обрезан.
 	Text    string
 	TextCut bool
+	// Said — он же для поиска номера задачи (tickets.find): куски — сообщения
+	// и блоки — через saidBreak, без пересказа прежнего разговора. В квитанцию
+	// не идёт.
+	Said string
 	// ToolResults — результаты инструментов среди нового: число и размер их
 	// содержимого в теле. Само содержимое в квитанцию не идёт.
 	ToolResults     int
@@ -305,9 +312,10 @@ func parseMessages(body []byte, maxText int) parsedRequest {
 		if json.Unmarshal(last[i%lookBack], &m) != nil || m.Role != "user" {
 			continue
 		}
-		text := limited{max: maxText}
+		text, said := limited{max: maxText}, saidText{max: maxText}
 		if s, ok := textOf(m.Content, maxText); ok {
 			text.add(s)
+			said.add(s)
 		} else {
 			_, err := wk.items(m.Content, func(el json.RawMessage) {
 				var b struct {
@@ -325,6 +333,7 @@ func parseMessages(body []byte, maxText int) parsedRequest {
 					}
 					s, _ := textOf(b.Text, maxText)
 					text.add(s)
+					said.add(s)
 				case "tool_result":
 					p.ToolResults++
 					p.ToolResultBytes += int64(len(b.Content))
@@ -335,7 +344,7 @@ func parseMessages(body []byte, maxText int) parsedRequest {
 			}
 			// Содержимое другого вида — не текст.
 		}
-		p.Text, p.TextCut = text.String(), text.cut
+		p.Text, p.TextCut, p.Said = text.String(), text.cut, said.String()
 		break
 	}
 	return p
@@ -356,6 +365,35 @@ func (l *limited) add(s string) {
 	}
 	l.b = append(l.b, s...)
 }
+
+// saidText — слова отправителя, кусок за куском (parsedRequest.Said). Кусков
+// несколько у вопроса, посланного вслед прерванному, и у Codex после сжатия
+// разговора: прежние вопросы лежат перед новым. Нужнее последние: сверх max
+// байт уходят первые.
+type saidText struct {
+	parts  []string
+	n, max int
+}
+
+// saidBreak разделяет куски. Он — пробельный знак для prompttext.Person:
+// предупреждение о команде, которую Claude Code выполнил сам, и сама команда
+// лежат в соседних блоках.
+const saidBreak = "\f"
+
+// add добавляет кусок, если он — не пересказ прежнего разговора: его после
+// сжатия истории клиент кладёт сообщением человека, а писала модель.
+func (t *saidText) add(s string) {
+	if s == "" || prompttext.Retold(s) {
+		return
+	}
+	s = clip(s, t.max)
+	t.parts = append(t.parts, s)
+	for t.n += len(s); t.n > t.max; t.parts = t.parts[1:] {
+		t.n -= len(t.parts[0])
+	}
+}
+
+func (t *saidText) String() string { return strings.Join(t.parts, saidBreak) }
 
 func (l *limited) String() string { return string(l.b) }
 

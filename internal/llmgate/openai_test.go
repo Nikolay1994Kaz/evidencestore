@@ -527,7 +527,9 @@ func TestParseOpenAIRequests(t *testing.T) {
 		{"responses: input of another type", kindResponses, `{"input":7}`, parsedRequest{}},
 		{"responses: not JSON", kindResponses, `nope`, parsedRequest{}},
 	} {
-		if got := parseRequest(c.k, []byte(c.body), 1<<10); got != c.want {
+		got := parseRequest(c.k, []byte(c.body), 1<<10)
+		got.Said = "" // TestSaid
+		if got != c.want {
 			t.Errorf("%s:\n got %+v\nwant %+v", c.name, got, c.want)
 		}
 	}

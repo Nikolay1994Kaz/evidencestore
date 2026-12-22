@@ -63,8 +63,8 @@
   {
    "name": "G10 отдел человека со своим токеном не доходит до правил",
    "file": "internal/llmgate/llmgate.go",
-   "old": "return person{name: p.Name, department: p.Department, tokenID: users.ID(token)}, true",
-   "new": "return person{name: p.Name, tokenID: users.ID(token)}, true"
+   "old": "return person{name: p.Name, department: p.Department, tokenID: users.ID(token), owner: p.Owner}, true",
+   "new": "return person{name: p.Name, tokenID: users.ID(token), owner: p.Owner}, true"
   },
   {
    "name": "G11 отдел человека, названного службой, не доходит до правил",

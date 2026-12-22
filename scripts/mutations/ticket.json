@@ -1,0 +1,192 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./internal/prompttext/",
+  "./internal/view/",
+  "./cmd/esgate/"
+ ],
+ "run": "^Test(Ticket|CheckTickets|NoTickets|Said|Person|Retold|EntryNames|ConfigTickets|ParseOpenAI)",
+ "note": "Номер задачи (DECISIONS, п. 125): поиск в словах человека с приставками из настроек, память сеанса, восстановление из квитанций.",
+ "mutations": [
+  {
+   "name": "T1 номер внутри чужого слова (XPAY-142)",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\t\tif m[0] > 0 && wordRune(before) {",
+   "new": "\t\tif false && wordRune(before) {"
+  },
+  {
+   "name": "T2 номер с буквой или цифрой следом (PAY-142а)",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\t\tif unicode.IsLetter(after) || unicode.IsDigit(after) {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "T3 дата и версия — номера (CRM-2026-12-22)",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\t\tif after == '-' || after == '.' { // дата",
+   "new": "\t\tif false { // дата"
+  },
+  {
+   "name": "T4 номер — как набран, а не как в настройках",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\t\t\treturn p + \"-\" + text[m[4]:m[5]]",
+   "new": "\t\t\t_ = p\n\t\t\treturn text[m[2]:m[3]] + \"-\" + text[m[4]:m[5]]"
+  },
+  {
+   "name": "T5 длинный ряд цифр — номер",
+   "file": "internal/llmgate/ticket.go",
+   "old": "([0-9]{1,9})`",
+   "new": "([0-9]+)`"
+  },
+  {
+   "name": "T6 чужой с тем же сеансом получает номер",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\tkey := user + \"\\x00\" + session\n\tt.mu.Lock()",
+   "new": "\tkey := \"\\x00\" + session\n\tt.mu.Lock()"
+  },
+  {
+   "name": "T7 служебный запрос держит номер за сеансом",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\tif named != \"\" && who == askedPerson {",
+   "new": "\tif named != \"\" {"
+  },
+  {
+   "name": "T8 номер ищется и у субагента",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\tif who != askedNobody {",
+   "new": "\tif true {"
+  },
+  {
+   "name": "T9 следующий номер не заменяет прежний",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\tif named != \"\" && who == askedPerson {",
+   "new": "\tif _, ok := t.held[key]; !ok && named != \"\" && who == askedPerson {"
+  },
+  {
+   "name": "T10 номер сеанса не забывается",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\tif h, ok := t.held[key]; ok && now.Sub(h.at) < ticketKeep {",
+   "new": "\tif h, ok := t.held[key]; ok {"
+  },
+  {
+   "name": "T11 сеанс, который спрашивает, стареет",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\t\th.at = now\n",
+   "new": ""
+  },
+  {
+   "name": "T12 квитанция не говорит, каким запросом назван номер",
+   "file": "internal/llmgate/ticket.go",
+   "old": "By: ticketBySession, Req: h.req}",
+   "new": "By: ticketBySession}"
+  },
+  {
+   "name": "T13 после перезапуска сеанс держит и номер служебного запроса",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\t\t\tif askerOf(b.Class, b.AgentID, b.Task) != askedPerson {",
+   "new": "\t\t\tif false {"
+  },
+  {
+   "name": "T14 после перезапуска номер — самый ранний",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\t\tif h, ok := t.held[key]; ok && r.Time.Before(h.at) {",
+   "new": "\t\tif _, ok := t.held[key]; ok {"
+  },
+  {
+   "name": "T15 после перезапуска поднимаются и забытые сеансы",
+   "file": "internal/llmgate/ticket.go",
+   "old": " || now.Sub(r.Time) >= ticketKeep {",
+   "new": " {"
+  },
+  {
+   "name": "T16 повёрнутые файлы после перезапуска не читаются",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\tfiles = append(files, file{path: g.cfg.ReceiptsPath})",
+   "new": "\tfiles = []file{{path: g.cfg.ReceiptsPath}}"
+  },
+  {
+   "name": "T17 повёрнутые в одну секунду читаются не по порядку",
+   "file": "internal/llmgate/ticket.go",
+   "old": "cmp.Compare(len(a.path), len(b.path)), ",
+   "new": ""
+  },
+  {
+   "name": "T18 память сеансов без предела",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\t\tif len(t.held) >= t.max {\n\t\t\tdelete(t.held, old)\n\t\t}",
+   "new": ""
+  },
+  {
+   "name": "T19 на полной карте уходит случайный сеанс",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\t\t\t} else if old == \"\" || v.at.Before(at) {",
+   "new": "\t\t\t} else if old == \"\" {"
+  },
+  {
+   "name": "T20 пересказ разговора — слова человека",
+   "file": "internal/llmgate/request.go",
+   "old": "\tif s == \"\" || prompttext.Retold(s) {",
+   "new": "\tif s == \"\" {"
+  },
+  {
+   "name": "T21 из кусков берётся первый с номером",
+   "file": "internal/llmgate/ticket.go",
+   "old": "slices.Backward(strings.Split(",
+   "new": "slices.All(strings.Split("
+  },
+  {
+   "name": "T22 служебные блоки клиента — слова человека",
+   "file": "internal/llmgate/ticket.go",
+   "old": "strings.Split(prompttext.Person(said), saidBreak)",
+   "new": "strings.Split(said, saidBreak)"
+  },
+  {
+   "name": "T23 сверх предела уходят последние куски",
+   "file": "internal/llmgate/request.go",
+   "old": "\tfor t.n += len(s); t.n > t.max; t.parts = t.parts[1:] {\n\t\tt.n -= len(t.parts[0])\n\t}",
+   "new": "\tfor t.n += len(s); t.n > t.max; t.parts = t.parts[:len(t.parts)-1] {\n\t\tt.n -= len(t.parts[len(t.parts)-1])\n\t}"
+  },
+  {
+   "name": "T24 приставка с дефисом принята",
+   "file": "internal/llmgate/ticket.go",
+   "old": "!unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {",
+   "new": "false {"
+  },
+  {
+   "name": "T25 одна приставка дважды",
+   "file": "internal/llmgate/ticket.go",
+   "old": "\t\tif seen[foldTicket(p)] {",
+   "new": "\t\tif seen[p] {"
+  },
+  {
+   "name": "T26 приставки не доходят до шлюза",
+   "file": "cmd/esgate/main.go",
+   "old": "Tickets: cfg.Tickets, ",
+   "new": ""
+  },
+  {
+   "name": "T27 вопрос из телеметрии номера не держит",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "g.tickets.of(t.user, t.session, t.req, prompt, askedPerson, now)",
+   "new": "g.tickets.of(t.user, \"\", t.req, prompt, askedPerson, now)"
+  },
+  {
+   "name": "T28 правила проекта Codex: заголовок с каталогом остаётся",
+   "file": "internal/prompttext/prompttext.go",
+   "old": "\t`# AGENTS\\.md instructions[^\\n]*\\s+<INSTRUCTIONS>.*?</INSTRUCTIONS>`,\n",
+   "new": ""
+  },
+  {
+   "name": "T29 метка без вида клиента вырезает слова человека",
+   "file": "internal/prompttext/prompttext.go",
+   "old": "\t`<skill>\\s*<name>.*?</skill>`,",
+   "new": "\t`<skill>.*?</skill>`,"
+  },
+  {
+   "name": "T30 номера нет в строке страницы",
+   "file": "internal/view/read.go",
+   "old": "\t\te.Ticket = b.Ticket\n",
+   "new": "\t\te.Ticket = nil\n"
+  }
+ ]
+}

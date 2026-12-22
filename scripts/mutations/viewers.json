@@ -58,14 +58,14 @@
     {
       "name": "W9 отбор по отделу не сужает (весь видимый)",
       "file": "internal/view/scope.go",
-      "old": "\tfor _, p := range people {\n\t\tif p.Department == dept {\n\t\t\tout[p.Name] = true",
-      "new": "\tfor _, p := range people {\n\t\tif p.Department == dept || true {\n\t\t\tout[p.Name] = true"
+      "old": "\t\tif d == dept {\n\t\t\tout[name] = true",
+      "new": "\t\tif d == dept || true {\n\t\t\tout[name] = true"
     },
     {
       "name": "W10 видимое — не по отделам, а все из списка",
       "file": "internal/view/scope.go",
-      "old": "\t\tif q.Department != \"\" && slices.Contains(v.depts, q.Department) {\n\t\t\tv.only[q.Name] = true",
-      "new": "\t\tif q.Department != \"\" || true {\n\t\t\tv.only[q.Name] = true"
+      "old": "\t\tif d != \"\" && slices.Contains(v.depts, d) {\n\t\t\tv.only[name] = true",
+      "new": "\t\tif d != \"\" || true {\n\t\t\tv.only[name] = true"
     },
     {
       "name": "W11 повтор отбора пишется каждый раз (журнал засыпан опросом)",

@@ -234,6 +234,8 @@ func (g *Gateway) browserSent(who person, ev *browserEvent, now time.Time) error
 	rb := requestBody{
 		Req: req, TokenID: who.tokenID, Via: who.via, Email: who.email, Owner: who.owner,
 		Route: BrowserRoute, Path: ev.Page,
+		// Сеанса у сайта шлюз не знает: номер — только из самого текста.
+		Ticket: g.tickets.of(who.name, "", req, ev.Text, askedPerson, now),
 		Prompt: text, PromptCut: cut, Files: files,
 		Bytes: int64(len(ev.Text)), SHA256: hex.EncodeToString(sum[:]),
 		Seen: seen,

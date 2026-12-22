@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/prompttext"
 )
 
 // Шаги квитанций шлюза (llmgate.StepRequest, llmgate.StepResponse).
@@ -118,6 +118,8 @@ type Entry struct {
 	// Owner — отправитель — агент без человека, и это тот, кто за него
 	// отвечает по списку сотрудников на миг запроса.
 	Owner string `json:"owner,omitempty"`
+	// Ticket — номер задачи учёта (п. 125) со слов человека; nil — не назван.
+	Ticket *Ticket `json:"ticket,omitempty"`
 
 	Answered   bool      `json:"answered"` // квитанция ответа есть
 	AnswerTime time.Time `json:"answer_time,omitzero"`
@@ -153,6 +155,15 @@ type Entry struct {
 	// reqOK, respOK — квитанция запроса и ответа, что в строке, цела: не
 	// целая её больше не заменяет (P-715).
 	reqOK, respOK bool
+}
+
+// Ticket — номер задачи запроса, как его записал шлюз (llmgate.TicketNote): By
+// — text (назван в самом запросе) или session (раньше в том же сеансе, запросом
+// Req). Это слова человека, а не учёта задач: так страница и пишет.
+type Ticket struct {
+	ID  string `json:"id"`
+	By  string `json:"by"`
+	Req string `json:"req,omitempty"`
 }
 
 // place — где в файле лежит строка квитанции: целиком текст читается
@@ -748,7 +759,7 @@ func (ix *Index) Detail(req string) (Detail, bool) {
 		var b requestBody
 		_ = json.Unmarshal(r.Body, &b)
 		d.Prompt = b.Prompt
-		d.Text = personText(b.Prompt)
+		d.Text = prompttext.Person(b.Prompt)
 	}
 	if d.Answered {
 		if r, err := readAt(d.respAt, respPath); err != nil {
@@ -842,6 +853,7 @@ type requestBody struct {
 	Files   []File    `json:"files"`
 	AgentID string    `json:"agent_id"`
 	Owner   string    `json:"owner"`
+	Ticket  *Ticket   `json:"ticket"`
 	Client  *struct {
 		Name    string `json:"name"`
 		Version string `json:"version"`
@@ -887,30 +899,6 @@ type responseBody struct {
 	Bytes    int64     `json:"bytes"`
 	Note     bool      `json:"note"`
 	Seen     *seenNote `json:"seen"`
-}
-
-// serviceBlock — блоки, которые клиенты кладут рядом с текстом человека:
-// напоминания Claude Code, окружение и инструкции Codex, вывод команд,
-// выполненных в самом Claude Code. В квитанции они остаются
-// (docs/llm-gateway.md, Limits), а руководителю нужен вопрос.
-var serviceBlock = regexp.MustCompile(`(?s)<(` + serviceTags + `)>.*?</(` + serviceTags + `)>`)
-
-const serviceTags = `system-reminder|environment_context|user_instructions|permissions instructions|INSTRUCTIONS|local-command-stdout|local-command-stderr|bash-input|bash-stdout|bash-stderr|command-message`
-
-// localCommand — команда, которую Claude Code выполнил сам (/model, /clear):
-// к модели она едет вместе со следующим вопросом, с предупреждением впереди,
-// и вопросом не является (P-759). Команда без предупреждения — навык или
-// заготовка (/review): её человек и набрал, от неё убираются только метки.
-var (
-	localCommand = regexp.MustCompile(`(?s)<local-command-caveat>.*?</local-command-caveat>(\s*<command-(name|message|args)>.*?</command-(name|message|args)>)*`)
-	commandTag   = regexp.MustCompile(`</?command-(name|args)>`)
-)
-
-// personText — текст человека: запрос без служебных блоков клиента.
-func personText(prompt string) string {
-	prompt = localCommand.ReplaceAllString(prompt, "")
-	prompt = serviceBlock.ReplaceAllString(prompt, "")
-	return strings.TrimSpace(commandTag.ReplaceAllString(prompt, ""))
 }
 
 // clip — начало строки не длиннее n байт, без половины знака на конце.

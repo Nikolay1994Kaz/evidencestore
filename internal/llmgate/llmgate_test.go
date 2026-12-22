@@ -1046,6 +1046,7 @@ func TestLargestReceiptFitsARecord(t *testing.T) {
 			Model: strings.Repeat("m", 256), Session: strings.Repeat("s", 128),
 			Class: strings.Repeat("c", 128), PromptID: strings.Repeat("p", 128), AgentID: strings.Repeat("a", 128),
 			Owner: strings.Repeat("o", 128), Client: &ClientNote{Name: strings.Repeat("n", maxClientName), Version: strings.Repeat("9", maxClientVersion)},
+			Ticket: &TicketNote{ID: strings.Repeat("Ж", maxTicketPrefix) + "-" + strings.Repeat("9", 9), By: ticketBySession, Req: strings.Repeat("f", 16)},
 			Prompt: worst, PromptCut: true, ToolResults: &sizeCount{N: 1 << 30, Bytes: 1 << 40}, Messages: 1 << 30,
 			Encoding: strings.Repeat("e", 128), Bytes: 1 << 40, SHA256: strings.Repeat("0", 64)},
 		responseBody{Req: strings.Repeat("f", 16), Status: 599, Error: strings.Repeat("e", 64),

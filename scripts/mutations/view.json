@@ -1,8 +1,9 @@
 {
  "packages": [
-  "./internal/view/"
+  "./internal/view/",
+  "./internal/prompttext/"
  ],
- "run": "^Test(PG|Refused|Index|Routes|ServerRoutes|PersonText)",
+ "run": "^Test(PG|Refused|Index|Routes|ServerRoutes|Person)",
  "note": "Список esview: строки, которые база не берёт (P-454), строка длиннее куска (P-472), обрезка списка в памяти (P-463); куда ушёл запрос и почему (V39–V53): отбор, сводка, причина сеанса, перенос версии 1, столбец local. Тестам PG нужен живой Postgres (ESVIEW_TEST_DSN): без него они пропускаются, и мутанты V1–V30, V34, V43–V50, V52 выживают.",
  "mutations": [
   {
@@ -349,19 +350,19 @@
   },
   {
    "name": "V58 команда, выполненная в самом Claude Code, остаётся в вопросе (P-759)",
-   "file": "internal/view/index.go",
+   "file": "internal/prompttext/prompttext.go",
    "old": "\tprompt = localCommand.ReplaceAllString(prompt, \"\")\n",
    "new": ""
   },
   {
    "name": "V59 вывод команды Claude Code остаётся в вопросе (P-759)",
-   "file": "internal/view/index.go",
+   "file": "internal/prompttext/prompttext.go",
    "old": "|INSTRUCTIONS|local-command-stdout|local-command-stderr|",
    "new": "|INSTRUCTIONS|"
   },
   {
    "name": "V60 у навыка остаются метки (P-759)",
-   "file": "internal/view/index.go",
+   "file": "internal/prompttext/prompttext.go",
    "old": "strings.TrimSpace(commandTag.ReplaceAllString(prompt, \"\"))",
    "new": "strings.TrimSpace(prompt)"
   }

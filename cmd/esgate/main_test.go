@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -250,6 +251,37 @@ func TestConfigChatExample(t *testing.T) {
 	} {
 		if d := rs.Decide(w.who, w.route); d.Rule != w.rule || d.PerDay != w.perDay {
 			t.Errorf("%s %v on %s: %+v, want rule %d, %d a day", w.who.Name, w.who.Groups, w.route, d, w.rule, w.perDay)
+		}
+	}
+}
+
+// Приставки номеров задач (п. 125) доходят до шлюза, ошибка в них — ошибка
+// настроек, а -check говорит, что ищет шлюз.
+func TestConfigTickets(t *testing.T) {
+	const base = `{"listen": "127.0.0.1:8787", "receipts": "receipts/r.jsonl", "key": "keys/k"`
+	c, err := loadConfig(writeConfig(t, base+`, "tickets": ["PAY", "CRM"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := gateConfig(c, nil, nil, nil); !slices.Equal(g.Tickets, []string{"PAY", "CRM"}) {
+		t.Errorf("tickets do not reach the gateway: %q", g.Tickets)
+	}
+	if err := os.MkdirAll(filepath.Dir(c.Key), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateway.GenerateKey(c.Key); err != nil {
+		t.Fatal(err)
+	}
+	_, lines, err := check(c, filepath.Join(filepath.Dir(filepath.Dir(c.Key)), "gate.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(lines, "\n"); !strings.Contains(got, "such as PAY-142") || !strings.Contains(got, "prefixes PAY, CRM") {
+		t.Errorf("-check: %s", got)
+	}
+	for _, bad := range []string{`["PAY-"]`, `[""]`, `["PAY", "pay"]`, `"PAY"`} {
+		if _, err := loadConfig(writeConfig(t, base+`, "tickets": `+bad+`}`)); err == nil || !strings.Contains(err.Error(), "tickets") {
+			t.Errorf("tickets %s: %v", bad, err)
 		}
 	}
 }
