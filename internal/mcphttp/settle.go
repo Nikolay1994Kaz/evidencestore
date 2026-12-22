@@ -20,13 +20,17 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 )
 
-var _ mcpcore.Settler = (*Server)(nil)
+var (
+	_ mcpcore.Settler  = (*Server)(nil)
+	_ mcpcore.Repeater = (*Server)(nil)
+)
 
-// settleKey — что нужно из намерения, чтобы потом спросить о записи: каким
-// описанием она названа, её аргументы и отпечатки новых значений. Самих
-// значений нет: состояние шлюза переписывается на каждую квитанцию и держит
-// его, пока действие открыто.
+// settleKey — что нужно из намерения, чтобы потом спросить о записи: у какой
+// системы (отпечаток адреса) и каким описанием она названа, её аргументы и
+// отпечатки новых значений. Самих значений нет: состояние шлюза переписывается
+// на каждую квитанцию и держит его, пока действие открыто.
 type settleKey struct {
+	Where       string            `json:"w"`
 	Description string            `json:"d"`
 	Record      map[string]any    `json:"r"`
 	After       map[string]string `json:"a"`
@@ -45,7 +49,13 @@ func (s *Server) SettleKey(intent mcpcore.Entry) json.RawMessage {
 	if err != nil {
 		return nil
 	}
-	k := settleKey{Description: c.Description, Record: map[string]any{}, After: map[string]string{}}
+	return s.key(t, c)
+}
+
+// key — ключ изменения c инструментом t: по нему его и выясняют, и узнают
+// повтор (mcpcore.Step.Repeated).
+func (s *Server) key(t *tool, c *gateway.Change) json.RawMessage {
+	k := settleKey{Where: s.where, Description: c.Description, Record: map[string]any{}, After: map[string]string{}}
 	for name, v := range c.Record {
 		if _, reads := t.read.args[name]; reads {
 			k.Record[name] = v
@@ -58,6 +68,18 @@ func (s *Server) SettleKey(intent mcpcore.Entry) json.RawMessage {
 	}
 	out, _ := json.Marshal(k)
 	return out
+}
+
+// Doubtful — такое же изменение, как в исходе e, в ближайшие минуты второй раз
+// не посылается (mcpcore.Repeater): чем оно кончилось, неизвестно; или
+// неизвестно агенту; или в записи после него стоит иное — робот или человек уже
+// двинули её дальше, и повтор вернул бы назад.
+func (s *Server) Doubtful(e mcpcore.Entry) bool {
+	var b struct {
+		Seen string `json:"seen"`
+	}
+	_ = json.Unmarshal(e.Body, &b)
+	return e.Outcome == "unknown" || e.Outcome == "committed" && (e.Unheard || b.Seen == seenOther)
 }
 
 // fingerprint — отпечаток значения: один у значений, которые для этого типа
@@ -93,6 +115,9 @@ func (s *Server) Settle(ctx context.Context) (int, error) { return s.core.Settle
 func (s *Server) Fate(ctx context.Context, cut mcpcore.Cut) (mcpcore.Body, error) {
 	k, ok := settleKeyOf(cut)
 	t := s.d.tools[cut.Tool]
+	if ok && k.Where != s.where {
+		return nil, fmt.Errorf("the address of the system in the server's settings has changed since: %w", mcpcore.ErrCannotTell)
+	}
 	if !ok || t == nil || t.kind != kindUpdate || k.Description != s.d.sum {
 		return nil, fmt.Errorf("the description of the system has changed since, and the record cannot be looked up as it was named: %w", mcpcore.ErrCannotTell)
 	}

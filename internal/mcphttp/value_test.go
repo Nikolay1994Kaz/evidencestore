@@ -134,20 +134,22 @@ func TestFillPath(t *testing.T) {
 func TestFill(t *testing.T) {
 	d := parse(t, `{"name":"x","tools":{
 	 "get":{"kind":"read","args":{"id":"integer"},"request":{"method":"GET","path":"v1/{id}"},"show":["price","name","state","tags","due"]},
-	 "set":{"kind":"update","read":"get","ok":{"status":204},"args":{"id":"integer","note":{"type":"string","optional":true},"fields":{"price":{"type":"number","as":"string"},"name":"string","state":{"type":"string","expect":true},"due":"date"}},
+	 "set":{"kind":"update","read":"get","ok":{"status":204},"args":{"id":"integer","note":{"type":"string","optional":true},"why":{"type":"string","optional":"part"},"fields":{"price":{"type":"number","as":"string"},"name":"string","state":{"type":"string","expect":true,"enum":["Done"]},"due":"date"}},
 	  "request":{"method":"POST","path":"v1/set","query":{"n":"{note}","about":"item {id}"},
-	   "body":{"n":12345678901234567890,"kind":"order","deep":{"meta":{"name":"{fields.name}"}},"list":[{"id":"{id}","price":"{fields.price}"},{"due":"{fields.due}"}],"all":"{fields}","text":"order {id} of {fields.due}"}}}}}`)
+	   "body":{"n":12345678901234567890,"kind":"order","deep":{"meta":{"name":"{fields.name}"}},"list":[{"id":"{id}","price":"{fields.price}"},{"due":"{fields.due}"}],"all":"{fields}","text":"order {id} of {fields.due}",
+	    "options":{"notify_client":false,"comment":"{note}"},"journal":{"by":"agent","comment":"{why}"},"tags":["{note}"],"empty":{}}}}}}`)
 	tool := d.tools["set"]
 	body := func(in input) string {
-		v, _, _ := tool.fill(tool.request.body, in)
-		return jsonText(v)
+		return jsonText(tool.fill(tool.request.body, in))
 	}
-	full := input{args: map[string]any{"id": num("7")}, fields: map[string]any{"price": num("1300.50"), "name": "А & Б", "state": "Done", "due": "2026-12-25"}}
-	if got, want := body(full), `{"all":{"due":"2026-12-25","name":"А & Б","price":"1300.50"},"deep":{"meta":{"name":"А & Б"}},"kind":"order","list":[{"id":7,"price":"1300.50"},{"due":"2026-12-25"}],"n":12345678901234567890,"text":"order 7 of 2026-12-25"}`; got != want {
+	full := input{args: map[string]any{"id": num("7"), "note": "спасибо", "why": "просьба"}, fields: map[string]any{"price": num("1300.50"), "name": "А & Б", "state": "Done", "due": "2026-12-25"}}
+	if got, want := body(full), `{"all":{"due":"2026-12-25","name":"А & Б","price":"1300.50"},"deep":{"meta":{"name":"А & Б"}},"empty":{},"journal":{"by":"agent","comment":"просьба"},"kind":"order","list":[{"id":7,"price":"1300.50"},{"due":"2026-12-25"}],"n":12345678901234567890,"options":{"comment":"спасибо","notify_client":false},"tags":["спасибо"],"text":"order 7 of 2026-12-25"}`; got != want {
 		t.Errorf("the whole body\n%s\nwant\n%s", got, want)
 	}
 	only := input{args: map[string]any{"id": num("7")}, fields: map[string]any{"price": num("5")}}
-	want := `{"all":{"price":"5"},"kind":"order","list":[{"id":7,"price":"5"}],"n":12345678901234567890}`
+	// Необязательный аргумент не дан: постоянное рядом с ним остаётся, а с
+	// "optional": "part" уходит весь объект.
+	want := `{"all":{"price":"5"},"empty":{},"kind":"order","list":[{"id":7,"price":"5"}],"n":12345678901234567890,"options":{"notify_client":false}}`
 	for range 2 {
 		if got := body(only); got != want {
 			t.Errorf("the body with one field\n%s\nwant\n%s", got, want)
@@ -156,9 +158,8 @@ func TestFill(t *testing.T) {
 	if got := body(full); !strings.Contains(got, "А & Б") {
 		t.Errorf("the pattern of the body is spoilt by the calls before: %s", got)
 	}
-	for text, want := range map[string]string{"{note}": " 1 false", "item {id}": "item 7 1 true", "no holes": "no holes 0 true"} {
-		out, n, ok := tool.fillText(text, only)
-		if got := fmt.Sprint(out, " ", n, " ", ok); ok && got != want || !ok && !strings.HasSuffix(want, "false") {
+	for text, want := range map[string]string{"{note}": "", "about {note} of {id}": "", "item {id}": "item 7", "no holes": "no holes"} {
+		if got, ok := tool.fillText(text, only); ok != (want != "") || ok && got != want {
 			t.Errorf("%s: %s; want %s", text, got, want)
 		}
 	}

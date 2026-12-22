@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -88,7 +89,8 @@ func TestReadSecret(t *testing.T) {
 func TestTheKeyDoesNotLeak(t *testing.T) {
 	const key = "s3cr3t/k3y+with=signs"
 	file := `{"name":"crm","headers":{"Authorization":"Bearer {token}"},"error":"/error","tools":{"get":{"kind":"read","args":{"id":"integer"},"request":{"method":"GET","path":"deals/{id}"},"show":["A","B"]}}}`
-	forms := []string{key, url.PathEscape(key), url.QueryEscape(key), "s3cr3t", "k3y+with"}
+	lower := strings.NewReplacer("/", "%2f", "+", "%2b", "=", "%3d").Replace(key)
+	forms := []string{key, url.PathEscape(key), url.QueryEscape(key), lower, "s3cr3t", "k3y+with"}
 	var mode atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.EscapedPath(), "/"+url.PathEscape(key)+"/deals/") || r.Header.Get("Authorization") != "Bearer "+key {
@@ -99,6 +101,10 @@ func TestTheKeyDoesNotLeak(t *testing.T) {
 			reply(w, 200, map[string]any{"A": "token " + key, "B": []any{map[string]any{"link": "https://x/" + url.PathEscape(key) + "/a", key: "a name"}}})
 		case "echo in an error":
 			reply(w, 403, map[string]any{"error": "the token " + key + " has no right"})
+		case "echo in small letters": // так адрес пишет не только Go
+			reply(w, 403, map[string]any{"error": "GET /x?t=" + lower})
+		case "echo as a name":
+			reply(w, 403, map[string]any{"error": map[string]any{"Bearer " + key: "expired"}})
 		case "echo in a page":
 			w.WriteHeader(500)
 			fmt.Fprintf(w, "<pre>GET %s?t=%s</pre>", r.URL.Path, url.QueryEscape(key))
@@ -120,7 +126,7 @@ func TestTheKeyDoesNotLeak(t *testing.T) {
 	at := secretFile(t, key)
 	s := New(Config{Description: parse(t, file), Address: Address{BaseURL: srv.URL + "/{hook}", Secrets: map[string]string{"token": at, "hook": at}}, ReplyTimeout: 300 * time.Millisecond},
 		slog.New(slog.NewTextHandler(&logs, nil)))
-	for _, m := range []string{"echo in a record", "echo in an error", "echo in a page", "echo at the edge", "echo that is not HTTP", "cut", "slow", "down"} {
+	for _, m := range []string{"echo in a record", "echo in an error", "echo in small letters", "echo as a name", "echo in a page", "echo at the edge", "echo that is not HTTP", "cut", "slow", "down"} {
 		mode.Store(m)
 		if m == "down" {
 			srv.Close()
@@ -135,6 +141,62 @@ func TestTheKeyDoesNotLeak(t *testing.T) {
 				t.Errorf("%s: %q is told: %s\nthe log: %s", m, f, text, logs.String())
 			}
 		}
+	}
+}
+
+// Ключ бывает и числом, и началом другого ключа, и вписан прямо в адрес —
+// Битрикс24 так его и выдаёт: из ответов вычеркнут каждый и целиком.
+func TestKeysOfOtherKinds(t *testing.T) {
+	const short, long, inURL = "998877665544", "998877665544332211", "k7f0a1b2c3d4e5f6"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"r":{"A":[%s,%s,12],"B":"%s and %s of %s"}}`, short, long, long, short, r.URL.Path)
+	}))
+	defer srv.Close()
+	file := strings.Replace(small, `{"X-Key":"{token}"}`, `{"X-Key":"{token}","X-Old":"{old}"}`, 1)
+	addr := Address{BaseURL: srv.URL + "/rest/1/" + inURL, Secrets: map[string]string{"old": secretFile(t, short), "token": secretFile(t, long)}}
+	text, isErr := callTool(t, New(Config{Description: parse(t, file), Address: addr}, nil), "get", `{"id":1}`)
+	if want := `{"A":["` + hidden + `","` + hidden + `",12],"B":"` + hidden + ` and ` + hidden + ` of /rest/1/` + hidden + `/deals/1"}`; isErr || text != want {
+		t.Errorf("%v %s\nwant %s", isErr, text, want)
+	}
+	if text, raw := addr.Text(); !raw || text != srv.URL+"/rest/1/"+hidden {
+		t.Errorf("the address in words: %v %s", raw, text)
+	}
+	// Обычный путь — не ключ, а ключ по имени — на своём месте.
+	for _, plain := range []string{"https://api.moysklad.ru/api/remap/1.2", "https://example.bitrix24.kz/rest/1/{webhook}", "https://example.atlassian.net", "https://x.kz/accounts/administration"} {
+		if text, raw := (Address{BaseURL: plain}).Text(); raw || text != plain {
+			t.Errorf("%s: %v %s", plain, raw, text)
+		}
+	}
+}
+
+// Ответ, который не прочесть, наружу не идёт ни буквой: в нём может быть вся
+// запись, с полями, которых агенту не показывают, — и так же отказ без слов по
+// месту error.
+func TestFieldsOutsideShow(t *testing.T) {
+	const deal = `{"r":{"A":"Ромашка","PHONE":"+7 700 123 45 67"}}`
+	for name, tc := range map[string]struct {
+		code   int
+		answer string
+		want   string
+	}{
+		"a warning after the JSON":        {200, deal + "\n<b>Warning</b>: Undefined index", "crm answered 200 with something that is not JSON (N bytes)"},
+		"a warning before the JSON":       {200, "<b>Deprecated</b>\n" + deal, "something that is not JSON (N bytes)"},
+		"a cut answer":                    {200, deal[:len(deal)-2], "something that is not JSON (N bytes)"},
+		"a refusal with the record":       {500, deal, "crm answered 500: Internal Server Error"},
+		"a refusal that is a page":        {403, "<pre>" + deal, "crm answered 403: Forbidden, with something that is not JSON (N bytes)"},
+		"no such record, says the record": {404, deal, "crm has no such record (404): Not Found"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.code)
+			io.WriteString(w, tc.answer)
+		}))
+		s := New(Config{Description: parse(t, small), Address: Address{BaseURL: srv.URL, Secrets: map[string]string{"token": secretFile(t, "the key of the CRM")}}}, nil)
+		tc.want = strings.Replace(tc.want, "N bytes", fmt.Sprint(len(tc.answer), " bytes"), 1)
+		if text, isErr := callTool(t, s, "get", `{"id":1}`); !isErr || !strings.HasSuffix(text, tc.want) || strings.Contains(text, "700") || strings.Contains(text, "Ромашка") {
+			t.Errorf("%s: %v %s; want %s", name, isErr, text, tc.want)
+		}
+		srv.Close()
 	}
 }
 
@@ -245,12 +307,12 @@ func TestStrangeAnswers(t *testing.T) {
 		answer func(http.ResponseWriter)
 		want   string
 	}{
-		"a page":              {text("<html>\n<b>Login</b>"), "crm answered 200 without JSON: <html> <b>Login</b>"},
-		"JSON and a tail":     {text(`{"r":{"A":1}} Notice: undefined`), "without JSON"},
+		"a page":              {text("<html>\n<b>Login</b>"), "crm answered 200 with something that is not JSON (19 bytes)"},
+		"JSON and a tail":     {text(`{"r":{"A":1}} Notice: undefined`), "something that is not JSON (31 bytes)"},
 		"nothing":             {text(""), "crm has no such record: its answer (200) is empty"},
 		"no record":           {text(`{"r":null}`), `crm has no such record: its answer has nothing at "/r"`},
 		"no place":            {text(`{"x":1}`), `its answer has nothing at "/r"`},
-		"a word for a record": {text(`{"r":"none"}`), `the answer of crm has no record at "/r", but "none"`},
+		"a word for a record": {text(`{"r":"none"}`), `the answer of crm has no record at "/r", but a word`},
 		"an error with 200":   {text(`{"r":null,"error":"No\u0000 access"}`), "crm: No access"},
 		"too long": {func(w http.ResponseWriter) {
 			chunk := strings.Repeat("x", 1<<20)
@@ -270,6 +332,123 @@ func TestStrangeAnswers(t *testing.T) {
 	answer = text("\ufeff {\"r\":{\"A\":1,\"C\":2}}\r\n")
 	if got, isErr := callTool(t, s, "get", `{"id":1}`); isErr || got != `{"A":1}` {
 		t.Errorf("a BOM and spaces around: %v %s", isErr, got)
+	}
+}
+
+// ⭐ Система, которая умеет HTTP/2, — а в облаке такие почти все: адаптер
+// говорит с ней по HTTP/1.1 и предлагает только его. Список протоколов TLS,
+// который приносит обычный транспорт Go, вёл к ответу кадрами HTTP/2, и ни один
+// вызов не проходил.
+func TestASystemThatSpeaksHTTP2(t *testing.T) {
+	var mu sync.Mutex
+	got := map[string]int{}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		got[r.Method+" "+r.Proto]++
+		if r.Method == http.MethodPatch {
+			reply(w, 200, map[string]any{"id": 1})
+			return
+		}
+		reply(w, 200, map[string]any{"r": map[string]any{"A": map[bool]string{false: "old", true: "new"}[got["PATCH HTTP/1.1"] > 0]}})
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	// Тот транспорт, которым с нею говорит сам Go: по HTTP/2.
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	resp, err := (&http.Client{Transport: tr}).Get(srv.URL)
+	if err != nil || resp.ProtoMajor != 2 {
+		t.Fatalf("the system of the test does not speak HTTP/2: %v", err)
+	}
+	resp.Body.Close()
+	s := New(quick(Config{Description: parse(t, small), Address: Address{BaseURL: srv.URL, Secrets: map[string]string{"token": secretFile(t, "the key of the CRM")}}, Transport: tr, Limits: limits}), nil)
+	if text, isErr := callTool(t, s, "set", `{"id":1,"fields":{"A":"new"},"reason":"r"}`); isErr || !strings.Contains(text, `"committed"`) {
+		t.Errorf("a change: %v %s", isErr, text)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got["PATCH HTTP/1.1"] != 1 || got["GET HTTP/1.1"] != 2 || len(got) != 3 { // третий — «GET HTTP/2.0» самого теста
+		t.Errorf("the requests: %v", got)
+	}
+	if p := transport(nil).Transport.(*http.Transport).TLSClientConfig.NextProtos; len(p) != 1 || p[0] != "http/1.1" {
+		t.Errorf("without settings of its own the adapter offers %v", p)
+	}
+}
+
+// ⭐ На ответ 101 net/http отдаёт само соединение, и срок запроса на его чтение
+// не действует: система молчала бы — и вызов висел бы вечно, а с ним замок
+// действий агента и остановка сервера.
+func TestSwitchingProtocols(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				buf := make([]byte, 64<<10)
+				n, _ := conn.Read(buf)
+				if strings.HasPrefix(string(buf[:n]), "GET /deals/1 ") {
+					io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"r\":{\"A\":\"x\"}}")
+					return
+				}
+				io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+				io.Copy(io.Discard, conn) // молчим, пока клиент не закроет
+			}()
+		}
+	}()
+	r := newReceipts(t)
+	s := New(quick(Config{Agent: "bot", Description: parse(t, small), Address: Address{BaseURL: "http://" + ln.Addr().String(), Secrets: map[string]string{"token": secretFile(t, "the key of the CRM")}},
+		Limits: limits, ReceiptsPath: r.Path, HeadPath: r.Head, Key: r.Key, Gateway: r.Gateway}), nil)
+	done := make(chan string, 2)
+	go func() {
+		for _, c := range [][2]string{{"get", `{"id":2}`}, {"set", `{"id":1,"fields":{"A":"y"},"reason":"r"}`}} {
+			text, _ := callTool(t, s, c[0], c[1])
+			done <- text
+		}
+	}()
+	for _, want := range []string{"crm did not answer: it answered 101", "Do not repeat it: ask a person to check the record"} {
+		select {
+		case text := <-done:
+			if !strings.Contains(text, want) {
+				t.Errorf("%s; want %s", text, want)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("the call hangs")
+		}
+	}
+	if rs := readReceipts(t, r); len(rs) != 2 || rs[1].Outcome != "unknown" {
+		t.Errorf("receipts: %+v", rs)
+	}
+}
+
+// Мелкие значения в памяти занимают в десятки раз больше своего текста, а ответ
+// бывает и сжат: счёт значений — до разбора.
+func TestTooManyValues(t *testing.T) {
+	for text, want := range map[string]int{`1`: 1, `[1,2]`: 3, `{"a":[1,2,{"b":"x,[{\",{"}]}`: 6, `"a,b"`: 1, ``: 1} {
+		if n := values([]byte(text)); n != want {
+			t.Errorf("%s: %d values, want %d", text, n, want)
+		}
+	}
+	n := maxValues - 5
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"r":{"A":[0`+strings.Repeat(",0", n)+`]}}`)
+	}))
+	defer srv.Close()
+	s := New(Config{Description: parse(t, small), Address: Address{BaseURL: srv.URL, Secrets: map[string]string{"token": secretFile(t, "the key of the CRM")}}}, nil)
+	if text, isErr := callTool(t, s, "get", `{"id":1}`); isErr {
+		t.Errorf("%d values: %.200s", n+4, text)
+	}
+	n = maxValues
+	if text, isErr := callTool(t, s, "get", `{"id":1}`); !isErr || !strings.Contains(text, "and at most 100000 are taken") {
+		t.Errorf("%d values: %v %.200s", n+4, isErr, text)
 	}
 }
 

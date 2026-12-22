@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Change — что меняет действие агента в системе с HTTP API (internal/mcphttp,
@@ -65,11 +67,17 @@ func (c *Change) Fields() []ChangedField {
 	return out
 }
 
-// RecordText — чем названа запись, одной строкой: «id 410».
+// RecordText — чем названа запись, одной строкой: «id 410». Значение, в котором
+// есть пробел или запятая, — в кавычках: словами «спасибо, id 501» агент иначе
+// назвал бы человеку другую запись.
 func (c *Change) RecordText() string {
 	var parts []string
 	for _, n := range slices.Sorted(maps.Keys(c.Record)) {
-		parts = append(parts, n+" "+shown(valueText(c.Record[n])))
+		s := shown(valueText(c.Record[n]))
+		if strings.ContainsFunc(s, func(r rune) bool { return r == ',' || r == '"' || unicode.IsSpace(r) || !unicode.IsPrint(r) }) {
+			s = strconv.Quote(s)
+		}
+		parts = append(parts, n+" "+s)
 	}
 	return strings.Join(parts, ", ")
 }

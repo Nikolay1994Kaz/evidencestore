@@ -11,6 +11,9 @@ package mcphttp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +23,7 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -29,8 +33,12 @@ import (
 
 const (
 	// maxAnswer — больше стольких байт ответа сервер не читает: ответ без
-	// предела — память сервера.
+	// предела — память сервера. maxValues — и столько значений в нём, не
+	// больше: мелкие поля в памяти занимают в десятки раз больше своего
+	// текста, и ответ в пять мегабайт занял бы сотни (сжатый — и в шесть
+	// килобайт).
 	maxAnswer = 4 << 20
+	maxValues = 100_000
 	// minSecret — ключ короче не берётся: его не вычеркнуть из ответа, не
 	// испортив в нём обычных чисел и слов.
 	minSecret = 8
@@ -98,6 +106,41 @@ func (a Address) Check(d *Description) error {
 	return errors.Join(errs...)
 }
 
+// keyLike — часть пути base_url похожа на ключ: длинная, из букв и цифр
+// вперемешку. Ключ, вписанный в адрес прямо, а не именем из secrets, сервер
+// работать заставит, но показывать его не станет.
+func keyLike(part string) bool {
+	return len(part) >= 12 && strings.ContainsFunc(part, unicode.IsDigit) && strings.ContainsFunc(part, unicode.IsLetter)
+}
+
+// rawKeys — ключи, вписанные прямо в base_url.
+func (a Address) rawKeys() []string {
+	_, rest, _ := strings.Cut(a.BaseURL, "://")
+	parts := strings.Split(rest, "/")
+	return slices.DeleteFunc(parts[1:], func(p string) bool { return !keyLike(p) || hole.MatchString(p) })
+}
+
+// Text — адрес для -check: ключ, вписанный прямо в него, закрыт. raw — он там
+// есть, и место ему — в файле.
+func (a Address) Text() (text string, raw bool) {
+	text = a.BaseURL
+	for _, k := range a.rawKeys() {
+		text, raw = strings.ReplaceAll(text, "/"+k, "/"+hidden), true
+	}
+	return text, raw
+}
+
+// fingerprint — отпечаток того, какая это система: адрес и значения, не ключи.
+// По нему оборванное изменение не выясняют у другого портала (settle.go).
+func (a Address) fingerprint() string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%q", strings.TrimRight(a.BaseURL, "/"))
+	for _, name := range sortedKeys(a.Values) {
+		fmt.Fprintf(h, " %q %q", name, a.Values[name])
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
 func loopback(host string) bool {
 	ip := net.ParseIP(host)
 	return host == "localhost" || ip != nil && ip.IsLoopback()
@@ -146,7 +189,8 @@ type client struct {
 	d     *Description
 
 	mu    sync.Mutex
-	known []string // ключи, которые сервер читал: их и вычёркивает clean
+	known []string          // ключи, которые сервер читал, в каждом виде (forms)
+	hide  *strings.Replacer // вычёркивает их (clean); nil — ключей ещё не было
 }
 
 // transport — соединения к системе: своё на каждый запрос и только HTTP/1.1 —
@@ -161,6 +205,13 @@ func transport(tr *http.Transport) *http.Client {
 	tr.ForceAttemptHTTP2 = false
 	tr.Protocols = new(http.Protocols)
 	tr.Protocols.SetHTTP1(true)
+	// Clone приносит и список протоколов TLS, а в нём h2: сервер, который
+	// HTTP/2 умеет, выбрал бы его, и на запрос по HTTP/1.1 пришёл бы ответ
+	// кадрами HTTP/2. Умеют его почти все облачные системы.
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = new(tls.Config)
+	}
+	tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	return &http.Client{Transport: tr,
 		// Перенаправление — не ответ системы: идти за ним — значит унести ключ
 		// и изменение туда, куда настройки не велели.
@@ -179,11 +230,7 @@ func (c *client) values() (map[string]string, error) {
 			return nil, fmt.Errorf("the key of the system (secrets.%s) could not be read: %w", name, err)
 		}
 		out[name] = s
-		c.mu.Lock()
-		if !slices.Contains(c.known, s) {
-			c.known = append(c.known, s)
-		}
-		c.mu.Unlock()
+		c.remember(s)
 	}
 	return out, nil
 }
@@ -191,30 +238,67 @@ func (c *client) values() (map[string]string, error) {
 // hidden — на месте ключа в чужом тексте.
 const hidden = "[hidden: the server's key]"
 
+// remember запоминает ключ, чтобы вычёркивать его из всего, что пришло от
+// системы, — и после того, как его сменили: система может помнить прежний.
+func (c *client) remember(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if slices.Contains(c.known, key) {
+		return
+	}
+	for _, form := range []string{key, url.PathEscape(key), url.QueryEscape(key)} {
+		for _, f := range []string{form, lowerEscapes(form)} {
+			if !slices.Contains(c.known, f) {
+				c.known = append(c.known, f)
+			}
+		}
+	}
+	// Длинный — раньше: у ключа, который начинается с другого, иначе остался бы
+	// хвост.
+	slices.SortStableFunc(c.known, func(a, b string) int { return len(b) - len(a) })
+	var pairs []string
+	for _, f := range c.known {
+		pairs = append(pairs, f, hidden)
+	}
+	c.hide = strings.NewReplacer(pairs...)
+}
+
+// lowerEscapes — %2F строчными: %2f; так адреса пишет не только Go.
+var escapeRE = regexp.MustCompile(`%[0-9A-F]{2}`)
+
+func lowerEscapes(s string) string { return escapeRE.ReplaceAllStringFunc(s, strings.ToLower) }
+
 // clean вычёркивает из текста системы или net/http ключи сервера, в том числе
 // записанные как в адресе.
 func (c *client) clean(s string) string {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, k := range c.known {
-		for _, form := range []string{k, url.PathEscape(k), url.QueryEscape(k)} {
-			s = strings.ReplaceAll(s, form, hidden)
-		}
+	hide := c.hide
+	c.mu.Unlock()
+	if hide == nil {
+		return s
 	}
-	return s
+	return hide.Replace(s)
 }
 
-// cleanAll — clean для каждой строки ответа, имён полей тоже.
+// cleanAll — clean для каждого значения ответа: строки, имени поля и числа
+// (ключ бывает и из одних цифр).
 func (c *client) cleanAll(v any) any {
 	switch x := v.(type) {
 	case string:
 		return c.clean(x)
-	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k := range x {
-			out[c.clean(k)] = c.cleanAll(x[k])
+	case json.Number:
+		if s := c.clean(x.String()); s != x.String() {
+			return s
 		}
-		return out
+	case map[string]any:
+		for k, part := range x {
+			part = c.cleanAll(part)
+			if name := c.clean(k); name != k {
+				delete(x, k)
+				k = name
+			}
+			x[k] = part
+		}
 	case []any:
 		for i := range x {
 			x[i] = c.cleanAll(x[i])
@@ -223,12 +307,14 @@ func (c *client) cleanAll(v any) any {
 	return v
 }
 
-// answer — ответ системы: код и разобранный JSON. body == nil и пустой text —
-// тела нет; text — начало тела, которое не JSON.
+// answer — ответ системы: код и разобранный JSON. notJSON — сколько байт в
+// теле, которое не JSON; само оно никуда не идёт: в странице или в оборванном
+// ответе может быть и вся запись, с полями, которых агенту не показывают, и
+// ключ в любом виде. body == nil и notJSON == 0 — тела нет.
 type answer struct {
-	code int
-	body any
-	text string
+	code    int
+	body    any
+	notJSON int
 }
 
 // notSentError — запрос не ушёл: соединения не было, и система о нём не знает.
@@ -261,6 +347,12 @@ func (c *client) do(ctx context.Context, timeout time.Duration, t *tool, in inpu
 		return answer{}, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		// Вместо тела net/http отдаёт само соединение, и срок запроса на его
+		// чтение не действует: молчащая система держала бы вызов вечно, а с ним
+		// замок действий агента и остановку сервера.
+		return answer{}, errors.New("it answered 101 and went over to another protocol, which is no answer")
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	if err != nil {
 		return answer{}, fmt.Errorf("the answer (%d) broke off: %s", resp.StatusCode, c.clean(cause(err)))
@@ -273,16 +365,34 @@ func (c *client) do(ctx context.Context, timeout time.Duration, t *tool, in inpu
 	if len(data) == 0 {
 		return a, nil
 	}
+	if n := values(data); n > maxValues {
+		return answer{}, fmt.Errorf("the answer (%d) has %d values or more, and at most %d are taken", resp.StatusCode, n, maxValues)
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	if err := dec.Decode(&a.body); err != nil || dec.InputOffset() != int64(len(data)) {
-		// Сперва вычеркнуть ключ, потом укоротить: иначе обрезанный посередине
-		// ключ остался бы в тексте.
-		a.body, a.text = nil, oneLine(c.clean(strings.ToValidUTF8(string(data), "\ufffd")))
+		a.body, a.notJSON = nil, len(data)
 		return a, nil
 	}
 	a.body = c.cleanAll(a.body)
 	return a, nil
+}
+
+// values — сколько значений в тексте JSON, до разбора: запятые и открытые
+// скобки вне строк.
+func values(data []byte) int {
+	n, inString := 1, false
+	for i := 0; i < len(data); i++ {
+		switch c := data[i]; {
+		case inString && c == '\\':
+			i++
+		case c == '"':
+			inString = !inString
+		case !inString && (c == ',' || c == '[' || c == '{'):
+			n++
+		}
+	}
+	return n
 }
 
 // cause — почему нет ответа, без адреса: *url.Error кладёт его в текст
@@ -311,7 +421,7 @@ func (c *client) request(ctx context.Context, t *tool, in input) (*http.Request,
 	}
 	q := url.Values{}
 	for k, v := range t.request.query {
-		if s, _, ok := t.fillText(v, in); ok {
+		if s, ok := t.fillText(v, in); ok {
 			q.Set(k, s)
 		}
 	}
@@ -322,11 +432,10 @@ func (c *client) request(ctx context.Context, t *tool, in input) (*http.Request,
 	}
 	var body io.Reader = http.NoBody
 	if t.request.body != nil {
-		filled, _, _ := t.fill(t.request.body, in)
 		var b bytes.Buffer
 		enc := json.NewEncoder(&b)
 		enc.SetEscapeHTML(false)
-		if err := enc.Encode(filled); err != nil {
+		if err := enc.Encode(t.fill(t.request.body, in)); err != nil {
 			return nil, fmt.Errorf("the body of the request: %w", err)
 		}
 		body = &b

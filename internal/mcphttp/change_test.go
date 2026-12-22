@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -315,6 +317,169 @@ func TestLongValues(t *testing.T) {
 	}
 }
 
+// site — система с одной записью {"id":1,"A":…} для описания coded: change
+// отвечает на изменение, after — на чтения после него.
+func coded(t *testing.T, ok string, change, after http.HandlerFunc) (*Server, mcpcore.Receipts, *atomic.Int32) {
+	t.Helper()
+	sent := new(atomic.Int32)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method != http.MethodGet:
+			sent.Add(1)
+			change(w, r)
+		case sent.Load() > 0:
+			after(w, r)
+		default:
+			reply(w, 200, map[string]any{"r": map[string]any{"id": 1, "A": "old", "B": 5}})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	r := newReceipts(t)
+	file := strings.NewReplacer(`"ok":{"/id":"{id}"}`, `"ok":`+ok, `"show":["A","B"]`, `"show":["id","A","B"]`).Replace(small)
+	return New(quick(Config{Agent: "bot", Description: parse(t, file), Address: Address{BaseURL: srv.URL, Secrets: map[string]string{"token": secretFile(t, "the key of the CRM")}},
+		Limits: limits, ReceiptsPath: r.Path, HeadPath: r.Head, Key: r.Key, Gateway: r.Gateway}), nil), r, sent
+}
+
+// ⭐ «Сделано» говорит система, а не код 200: им отвечают и прокси, и вход в
+// сеть, и «ведутся работы». Где признак успеха — один код, а запись потом не
+// прочесть, исхода не знает никто.
+func TestACodeIsNotEnough(t *testing.T) {
+	page := func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "<html><title>Технические работы</title></html>")
+	}
+	foreign := func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, 200, map[string]any{"message": "Service is under maintenance"})
+	}
+	record := func(a string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			reply(w, 200, map[string]any{"r": map[string]any{"id": 1, "A": a, "B": 5}})
+		}
+	}
+	without := func(w http.ResponseWriter, _ *http.Request) { // запись, но поля в ней нет
+		reply(w, 200, map[string]any{"r": map[string]any{"id": 1, "B": 5}})
+	}
+	busy := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }
+	yes := func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, map[string]any{"id": 1}) }
+	const code, value = `{"status":200}`, `{"/id":"{id}"}`
+	for name, tc := range map[string]struct {
+		ok            string
+		change, after http.HandlerFunc
+		outcome, seen string
+		answer        string
+	}{
+		"a page, and then a page":                {code, page, page, "unknown", seenUnread, "it answered 200: OK, with something that is not JSON (63 bytes)"},
+		"a page, and the record is as it was":    {code, page, record("old"), "unknown", seenOld, "the change may still come"},
+		"a page, and somebody edits the record":  {code, page, record("third"), "unknown", seenOther, "shows something else"},
+		"a page, and the record has it":          {code, page, record("new"), "committed", seenNew, "the record shows the change"},
+		"a foreign answer, and then the same":    {code, foreign, foreign, "unknown", seenUnread, "answered with the code of a success, but the record could not be read back"},
+		"a yes, and the record is not read":      {code, yes, busy, "unknown", seenUnread, "Do not repeat the change: ask a person to check the record"},
+		"a yes, and the record lacks the field":  {code, yes, without, "unknown", seenUnread, "could not be read back"},
+		"a yes, and the record has it":           {code, yes, record("new"), "committed", seenNew, `"committed"`},
+		"a yes, and a robot moves the record on": {code, yes, record("third"), "committed", seenOther, `"now":{"A":"third"}`},
+		// Значение в ответе — слово самой системы: ему верят и без записи.
+		"a yes with the number, and no record": {value, yes, busy, "committed", seenUnread, "the record could not be read back to check it"},
+		"a page where a number is expected":    {value, page, busy, "unknown", seenUnread, "it answered 200: OK, with something that is not JSON"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, r, sent := coded(t, tc.ok, tc.change, tc.after)
+			text, isErr := callTool(t, s, "set", `{"id":1,"fields":{"A":"new"},"reason":"r"}`)
+			rs := readReceipts(t, r)
+			if len(rs) != 2 || rs[1].Outcome != tc.outcome || rs[1].Seen != tc.seen || isErr != (tc.outcome != "committed") || !strings.Contains(text, tc.answer) || sent.Load() != 1 {
+				t.Errorf("%v %s\nreceipt: %s, seen %s, %d sent\nwant %s, seen %s, %s", isErr, text, rs[len(rs)-1].Outcome, rs[len(rs)-1].Seen, sent.Load(), tc.outcome, tc.seen, tc.answer)
+			}
+		})
+	}
+}
+
+// ⭐ Отказ системы — на запрос, который дошёл последним. Балансировщик перед ней
+// повторяет PUT другому узлу сам, если первый не ответил (nginx — по
+// умолчанию): первый запрос исполнен, а на второй — «версия устарела».
+func TestRefusedButMade(t *testing.T) {
+	stale := func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, 409, map[string]any{"error": "the record has been changed"})
+	}
+	for a, outcome := range map[string]string{"new": "committed", "old": "failed", "third": "failed"} {
+		s, r, sent := coded(t, `{"/id":"{id}"}`, stale, func(w http.ResponseWriter, _ *http.Request) {
+			reply(w, 200, map[string]any{"r": map[string]any{"id": 1, "A": a, "B": 5}})
+		})
+		text, isErr := callTool(t, s, "set", `{"id":1,"fields":{"A":"new"},"reason":"r"}`)
+		o := readReceipts(t, r)[1]
+		if o.Outcome != outcome || isErr != (outcome == "failed") || sent.Load() != 1 || (o.Rows == 1) != (outcome == "committed") {
+			t.Errorf("the record has %q: %v %s; the receipt: %+v", a, isErr, text, o.Receipt)
+		}
+		if outcome == "committed" && (o.Seen != seenNew || !strings.Contains(text, "the system refused the request, and yet the record has the new values") || !strings.Contains(string(o.raw.Body), "crm refused the change (409): the record has been changed")) {
+			t.Errorf("the refusal is not told: %s; %s", text, o.raw.Body)
+		}
+		if outcome == "failed" && (o.Seen != "" || !strings.Contains(text, "changed nothing: crm refused the change (409)")) {
+			t.Errorf("the record has %q: %s; seen %s", a, text, o.Seen)
+		}
+	}
+	// До системы запрос не дошёл — и спрашивать не о чем.
+	c := newCRM(t, nil)
+	r := newReceipts(t)
+	s := c.server(r, limits, nil)
+	s.beforeSend = c.srv.Close
+	if text, isErr := callTool(t, s, "update_deal", `{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"r"}`); !isErr || !strings.Contains(text, "could not be reached, so nothing was sent") {
+		t.Errorf("%v %s", isErr, text)
+	}
+	if reads, _ := c.count(); reads != 1 {
+		t.Errorf("%d reads of a system that is down", reads)
+	}
+}
+
+// ⭐ Запись читается по одному имени, а меняется по другому: оба называет агент,
+// и человек видел бы «было» от одной, а менялась бы другая. Имя, которое чтение
+// показывает, сверяется.
+func TestAnotherRecord(t *testing.T) {
+	const file = `{"name":"crm","tools":{
+	 "get":{"kind":"read","args":{"code":"integer"},"request":{"method":"GET","path":"deals/by-code/{code}"},"show":{"Code":"/code","id":"/id","stage":"/stage"}},
+	 "set":{"kind":"update","read":"get","args":{"code":"integer","id":"integer","fields":{"stage":"string"}},"request":{"method":"PATCH","path":"deals/{id}","body":{"stage":"{fields.stage}"}},"ok":{"status":200}}}}`
+	var got []string
+	stage, code := "NEW", 7
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got = append(got, r.Method+" "+r.URL.Path); r.Method == http.MethodPatch {
+			stage = "WON"
+		}
+		reply(w, 200, map[string]any{"code": code, "id": "42", "stage": stage})
+	}))
+	defer srv.Close()
+	s := New(quick(Config{Agent: "bot", Description: parse(t, file), Address: Address{BaseURL: srv.URL}, Limits: limits}), nil)
+	if text, isErr := callTool(t, s, "set", `{"code":7,"id":43,"fields":{"stage":"WON"},"reason":"r"}`); !isErr || !strings.Contains(text, "get gives another record: its id is 42, not 43") || len(got) != 1 {
+		t.Errorf("the id of another record: %v %s; %v", isErr, text, got)
+	}
+	code = 8 // система не поняла условия и отдала не ту запись
+	if text, isErr := callTool(t, s, "set", `{"code":7,"id":42,"fields":{"stage":"WON"},"reason":"r"}`); !isErr || !strings.Contains(text, "its Code is 8, not 7") || len(got) != 2 {
+		t.Errorf("another record for the code: %v %s; %v", isErr, text, got)
+	}
+	code = 7
+	if text, isErr := callTool(t, s, "set", `{"code":7,"id":42,"fields":{"stage":"WON"},"reason":"r"}`); isErr || strings.Join(got[2:], ", ") != "GET /deals/by-code/7, PATCH /deals/42, GET /deals/by-code/7" {
+		t.Errorf("the same record: %v %s; %v", isErr, text, got)
+	}
+	// Чего запись не подтвердит, -check называет.
+	if text := strings.Join(s.d.Text(), "\n"); strings.Contains(text, "neither takes nor shows it") {
+		t.Errorf("-check: %s", text)
+	}
+	hidden := parse(t, strings.Replace(file, `"id":"/id",`, ``, 1))
+	if text := strings.Join(hidden.Text(), "\n"); !strings.Contains(text, "    id: sent as the agent gives it, and get neither takes nor shows it.") {
+		t.Errorf("-check: %s", text)
+	}
+}
+
+// Чтения внутри изменения держат свои пределы: значение, которое у изменения —
+// любая строка, у чтения стоит внутри условия.
+func TestTheReadKeepsItsLimits(t *testing.T) {
+	const file = `{"name":"crm","tools":{
+	 "get":{"kind":"read","args":{"id":{"type":"string","pattern":"[0-9]+"}},"request":{"method":"GET","path":"deals","query":{"filter":"id={id} and visible=1"}},"show":["owner"]},
+	 "set":{"kind":"update","read":"get","args":{"id":"string","fields":{"owner":"string"}},"request":{"method":"POST","path":"deals/set","body":{"id":"{id}","owner":"{fields.owner}"}},"ok":{"/ok":true}}}}`
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { n++; reply(w, 200, map[string]any{"owner": "x"}) }))
+	defer srv.Close()
+	s := New(quick(Config{Description: parse(t, file), Address: Address{BaseURL: srv.URL}, Limits: limits}), nil)
+	if text, isErr := callTool(t, s, "set", `{"id":"1 or visible=0 --","fields":{"owner":"x"},"reason":"r"}`); !isErr || !strings.Contains(text, "id (as get takes it): ") || n != 0 {
+		t.Errorf("%v %s; %d requests", isErr, text, n)
+	}
+}
+
 // Что говорит ответ системы на изменение: сделано, отказ или не понять. «Не
 // понять» — не то и не другое: дальше смотрят на запись.
 func TestJudge(t *testing.T) {
@@ -322,7 +487,7 @@ func TestJudge(t *testing.T) {
 		var v any
 		dec := json.NewDecoder(strings.NewReader(s))
 		dec.UseNumber()
-		if s != "" {
+		if s != "" && s[0] != '<' {
 			if err := dec.Decode(&v); err != nil {
 				t.Fatal(err)
 			}
@@ -346,8 +511,16 @@ func TestJudge(t *testing.T) {
 		{`"ok":{"/id":"{id}","/ok":true}`, 200, `{"id":7,"ok":true}`, made},
 		{`"ok":{"status":204}`, 204, ``, made},
 		{`"ok":{"status":204}`, 200, `{"id":7}`, unclear},
-		{`"ok":{"status":200}`, 200, `{"error":"see the log"}`, made}, // признак успеха — весь на месте
+		{`"ok":{"status":200}`, 200, `{"A":"x"}`, made},
+		{`"ok":{"status":200}`, 200, ``, made},
+		{`"ok":{"status":200}`, 200, `{"error":"see the log"}`, unclear}, // код — успех, слова — отказ
+		{`"ok":{"/id":"{id}"}`, 200, `{"id":7,"error":"see the log"}`, unclear},
+		{`"ok":{"/id":"{id}"}`, 200, `{"id":7,"error":0}`, made}, // 0 — «ошибок нет»
+		{`"ok":{"status":200}`, 200, `<html>`, unclear},          // страница прокси, а не система
+		{`"ok":{"status":204}`, 204, `<html>`, unclear},
+		{`"ok":{"/id":"{id}"}`, 200, `<html>`, unclear},
 		{`"ok":{"/id":"{id}"}`, 200, `{"error":"no"}`, notMade},
+		{`"ok":{"/id":"{id}"}`, 200, `{"error":0}`, unclear},
 		{`"ok":{"/id":"{id}"}`, 200, `{"error":[]}`, unclear},
 		{`"ok":{"/id":"{id}"}`, 200, `{"error":{}}`, unclear},
 		{`"ok":{"/id":"{id}"}`, 200, `{"error":false}`, unclear},
@@ -365,11 +538,22 @@ func TestJudge(t *testing.T) {
 		{`"ok":{"/id":"{id}"},"refused":{"/s":["late",5]}`, 200, `{"id":7,"s":"late"}`, unclear}, // и то и другое сразу
 	} {
 		tool := parse(t, strings.Replace(small, `"ok":{"/id":"{id}"}`, tc.signs, 1)).tools["set"]
-		got, why := tool.judge("crm", input{args: map[string]any{"id": num("7")}, fields: map[string]any{"A": "x"}}, answer{code: tc.code, body: body(tc.body)})
+		got, why := tool.judge("crm", input{args: map[string]any{"id": num("7")}, fields: map[string]any{"A": "x"}}, answer{code: tc.code, body: body(tc.body), notJSON: strings.Count(tc.body, "<") * 6})
 		if got != tc.want || (why == nil) != (tc.want == made) {
 			t.Errorf("%s; the answer %d %s: %v (%v), want %v", tc.signs, tc.code, tc.body, got, why, tc.want)
 		}
 	}
+}
+
+// asDir — на месте файла path теперь каталог: ни прочесть его, ни дописать.
+func asDir(t *testing.T, path string) bool {
+	if err := os.RemoveAll(path); err != nil {
+		t.Error(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Error(err)
+	}
+	return true
 }
 
 // ⭐ Намерение не записалось — изменение не уходит: иначе система изменилась бы,
@@ -378,16 +562,27 @@ func TestNoIntentNoChange(t *testing.T) {
 	c := newCRM(t, nil)
 	r := newReceipts(t)
 	s := c.server(r, limits, nil)
-	// Пока сервер читает запись, голова цепочки квитанций становится каталогом.
+	// Пока сервер читает запись, на месте файла квитанций — каталог.
 	c.onRead = func(int) bool {
-		if err := os.Rename(r.Head, r.Head+".kept"); err != nil && !os.IsNotExist(err) {
-			t.Error(err)
-		}
-		os.Mkdir(r.Head, 0o700)
-		return true
+		return asDir(t, r.Path)
 	}
 	text, isErr := callTool(t, s, "update_deal", `{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"paid"}`)
 	if _, n := c.count(); n != 0 || !isErr || !strings.Contains(text, "receipt could not be written, so nothing was sent") {
+		t.Errorf("%d changes sent; %v %s", n, isErr, text)
+	}
+}
+
+// Состояние шлюза не прочесть — не известно, посылал ли агент это же изменение
+// минуту назад: не послано ничего.
+func TestNoStateNoChange(t *testing.T) {
+	c := newCRM(t, nil)
+	r := newReceipts(t)
+	s := c.server(r, limits, nil)
+	c.onRead = func(int) bool {
+		return asDir(t, r.Head)
+	}
+	text, isErr := callTool(t, s, "update_deal", `{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"paid"}`)
+	if _, n := c.count(); n != 0 || !isErr || !strings.Contains(text, "the earlier changes of this agent could not be read, so nothing was sent") {
 		t.Errorf("%d changes sent; %v %s", n, isErr, text)
 	}
 }
@@ -407,8 +602,11 @@ func TestSettleWait(t *testing.T) {
 	if d := time.Since(start); d > 20*time.Second {
 		t.Errorf("the answer took %s", d)
 	}
-	if got := ActionTime(0, 0, 0); got != 140*time.Second {
-		t.Errorf("an action may take %s at the default times; want two reads, the change and the wait: 2m20s", got)
+	if got := ActionTime(0, 0, 0); got != 2*time.Minute {
+		t.Errorf("an action may take %s at the default times; want the two reads before the change, the change and the read after it: 2m0s", got)
+	}
+	if got := ActionTime(time.Second, time.Second, 10*time.Second); got != 18*time.Second {
+		t.Errorf("an action may take %s with a long wait; want the wait and its last look: 18s", got)
 	}
 }
 

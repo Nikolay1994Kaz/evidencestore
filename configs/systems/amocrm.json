@@ -2,6 +2,7 @@
   "name": "amocrm",
   "about": "The deals (leads) of amoCRM. A price is a whole number in the currency of the account. A stage is a pair of status_id and pipeline_id: list_pipelines names them; 142 is won and 143 is lost in every pipeline.",
   "headers": {"Authorization": "Bearer {token}"},
+  "error": ["/title", "/detail", "/validation-errors"],
   "tools": {
     "get_lead": {
       "kind": "read",
@@ -40,7 +41,7 @@
         }
       },
       "request": {"method": "PATCH", "path": "api/v4/leads/{id}", "body": "{fields}"},
-      "ok": {"status": 200}
+      "ok": {"/id": "{id}"}
     }
   }
 }

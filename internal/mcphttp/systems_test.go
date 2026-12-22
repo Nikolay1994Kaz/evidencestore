@@ -201,6 +201,10 @@ var sites = []site{
 				reply(w, 200, map[string]any{"data": []any{}})
 			case r.Method == "POST":
 				at := obj(body, "data", "attributes")
+				if obj(body, "data")["id"] != rec["id"] { // заказ называет id, а не код
+					reply(w, 404, map[string]any{"errors": []any{map[string]any{"title": "Order not found"}}})
+					return true
+				}
 				if at["status"] == "CANCELLED" {
 					if at["cancellationReason"] == nil {
 						reply(w, 400, map[string]any{"errors": []any{map[string]any{"title": "cancellationReason is required"}}})
@@ -218,10 +222,13 @@ var sites = []site{
 			{tool: "get_order", args: `{"code":"1"}`, want: "has no such record"},
 			{tool: "list_orders", args: `{"state":"NEW","since":1766300000000,"page":0}`, want: `"code":"98765"`,
 				sent: "GET /orders?filter%5Borders%5D%5BcreationDate%5D%5B%24ge%5D=1766300000000&filter%5Borders%5D%5Bstate%5D=NEW&page%5Bnumber%5D=0&page%5Bsize%5D=100"},
-			{tool: "accept_order", args: `{"id":"MTIzNA==","code":"98765","fields":{"status":"ACCEPTED_BY_MERCHANT"}}`, want: "committed",
+			// id заказа сервер берёт из записи: агент, взявший его от соседнего
+			// заказа, отменил бы не тот, который видел человек.
+			{tool: "accept_order", args: `{"id":"MTIzNA==","code":"98765","fields":{"status":"ACCEPTED_BY_MERCHANT"}}`, want: "id: accept_order has no such argument", left: "APPROVED_BY_BANK"},
+			{tool: "accept_order", args: `{"code":"98765","fields":{"status":"ACCEPTED_BY_MERCHANT"}}`, want: "committed",
 				sent: `POST /orders {"data":{"attributes":{"code":"98765","status":"ACCEPTED_BY_MERCHANT"},"id":"MTIzNA==","type":"orders"}}`, left: `"status":"ACCEPTED_BY_MERCHANT"`},
-			{tool: "accept_order", args: `{"id":"MTIzNA==","code":"98765","fields":{"status":"COMPLETED"}}`, want: "is not one of", left: "ACCEPTED_BY_MERCHANT"},
-			{tool: "cancel_order", args: `{"id":"MTIzNA==","code":"98765","why":"MERCHANT_OUT_OF_STOCK","fields":{"status":"CANCELLED"}}`, want: `"now":{"status":"CANCELLING"}`, left: `"status":"CANCELLING"`},
+			{tool: "accept_order", args: `{"code":"98765","fields":{"status":"COMPLETED"}}`, want: "is not one of", left: "ACCEPTED_BY_MERCHANT"},
+			{tool: "cancel_order", args: `{"code":"98765","why":"MERCHANT_OUT_OF_STOCK","fields":{"status":"CANCELLED"}}`, want: `"now":{"status":"CANCELLING"}`, left: `"status":"CANCELLING"`},
 		}},
 	{file: "ozon.json", secrets: map[string]string{"key": "0296d4f2-70a1-4c09-b507-904fd05567b9"}, values: map[string]string{"client": "836"}, header: [2]string{"Api-Key", "0296d4f2-70a1-4c09-b507-904fd05567b9"},
 		rec: `{"product_id":1179304145,"offer_id":"143210610","price":{"price":"1450.0000","old_price":"1600.0000","min_price":"0.0000","currency_code":"KZT"}}`,
@@ -278,7 +285,11 @@ var sites = []site{
 			case "GET /rest/api/3/search/jql":
 				reply(w, 200, map[string]any{"issues": []any{rec}, "isLast": true})
 			case "GET /rest/api/3/issue/SUP-15/transitions":
-				reply(w, 200, map[string]any{"transitions": []any{map[string]any{"id": "31", "name": "Готово", "to": map[string]any{"name": "Done"}}}})
+				list := []any{}
+				for _, x := range [][3]string{{"11", "В работу", "In Progress"}, {"12", "Вернуть в работу", "In Progress"}, {"31", "Готово", "Done"}, {"41", "Отклонить", "Rejected"}} {
+					list = append(list, map[string]any{"id": x[0], "name": x[1], "to": map[string]any{"name": x[2]}})
+				}
+				reply(w, 200, map[string]any{"transitions": list})
 			case "PUT /rest/api/3/issue/SUP-15":
 				for k, v := range obj(body, "fields") {
 					switch k {
@@ -291,11 +302,12 @@ var sites = []site{
 				}
 				w.WriteHeader(204)
 			case "POST /rest/api/3/issue/SUP-15/transitions":
-				if obj(body, "transition")["id"] != "31" {
-					reply(w, 400, map[string]any{"errorMessages": []any{}, "errors": map[string]any{"transition": "Transition is not valid for this issue"}})
+				to := map[any]string{"11": "In Progress", "12": "In Progress", "31": "Done"}[obj(body, "transition")["id"]]
+				if to == "" { // правила перехода не дали
+					reply(w, 400, map[string]any{"errorMessages": []any{}, "errors": map[string]any{"resolution": "A resolution is required"}})
 					return true
 				}
-				fields["status"] = map[string]any{"name": "Done"}
+				fields["status"] = map[string]any{"name": to}
 				w.WriteHeader(204)
 			default:
 				return false
@@ -306,12 +318,18 @@ var sites = []site{
 			{tool: "get_issue", args: `{"key":"SUP-15"}`, want: `"assignee":null`, sent: "GET /rest/api/3/issue/SUP-15?fields=summary%2Cstatus%2Cassignee%2Cpriority%2Cduedate%2Cupdated"},
 			{tool: "find_issues", args: `{"jql":"project = SUP"}`, want: `"status":"To Do"`},
 			{tool: "list_transitions", args: `{"key":"SUP-15"}`, want: `{"name":"Готово","status":"Done","transition":"31"}`},
+			// Куда ведёт переход, сервер смотрит сам: статус, который назвал
+			// агент, — то, что видит и разрешает человек.
+			{tool: "move_issue", args: `{"key":"SUP-15","fields":{"status":"Closed"}}`, want: "list_transitions has nothing with status Closed now; it has: In Progress, Done, Rejected, so nothing was sent", left: `"name":"To Do"`},
+			{tool: "move_issue", args: `{"key":"SUP-15","transition":"41","fields":{"status":"Done"}}`, want: "list_transitions has nothing with status Done, transition 41 now", left: `"name":"To Do"`},
+			{tool: "move_issue", args: `{"key":"SUP-15","fields":{"status":"In Progress"}}`, want: "list_transitions has 2 of them with status In Progress, and which one to use is not said", left: `"name":"To Do"`},
+			{tool: "move_issue", args: `{"key":"SUP-15","transition":"12","fields":{"status":"In Progress"}}`, want: "committed", sent: `POST /rest/api/3/issue/SUP-15/transitions {"transition":{"id":"12"}}`, left: `"name":"In Progress"`},
+			{tool: "move_issue", args: `{"key":"SUP-15","fields":{"status":"Rejected"}}`, want: `jira refused the change (400): {"resolution":"A resolution is required"}`, left: `"name":"In Progress"`},
 			{tool: "update_issue", args: `{"key":"SUP-15","fields":{"assignee":"5b10a2844c20165700ede21g"}}`, want: "committed",
 				sent: `PUT /rest/api/3/issue/SUP-15 {"fields":{"assignee":{"id":"5b10a2844c20165700ede21g"}}}`, left: "5b10a2844c20165700ede21g"},
 			{tool: "update_issue", args: `{"key":"SUP-15","fields":{"duedate":"2027-01-31"}}`, want: "it may ignore these fields", left: `"duedate":null`},
-			{tool: "move_issue", args: `{"key":"SUP-15","transition":"31","fields":{"status":"Done"}}`, want: "committed", sent: `POST /rest/api/3/issue/SUP-15/transitions {"transition":{"id":"31"}}`, left: `"name":"Done"`},
-			{tool: "move_issue", args: `{"key":"SUP-15","transition":"99","fields":{"status":"Closed"}}`, want: "Transition is not valid for this issue", left: `"name":"Done"`},
-			{tool: "move_issue", args: `{"key":"SUP-15","transition":"31","fields":{"status":"Done"}}`, want: `"outcome":"unchanged"`, left: `"name":"Done"`},
+			{tool: "move_issue", args: `{"key":"SUP-15","fields":{"status":"Done"}}`, want: "committed", sent: `POST /rest/api/3/issue/SUP-15/transitions {"transition":{"id":"31"}}`, left: `"name":"Done"`},
+			{tool: "move_issue", args: `{"key":"SUP-15","fields":{"status":"Done"}}`, want: `"outcome":"unchanged"`, left: `"name":"Done"`},
 		}},
 	{file: "yandex-tracker.json", secrets: map[string]string{"token": "y0_AgAAAAAtoken"}, values: map[string]string{"org": "1234567"}, header: [2]string{"Authorization", "OAuth y0_AgAAAAAtoken"},
 		rec: `{"key":"SUP-15","version":7,"summary":"Печать","priority":{"id":"2","key":"minor","display":"Низкий"},"status":{"id":"1","key":"open","display":"Открыт"},"updatedAt":"2026-12-20T10:00:00.000+0000"}`,
@@ -350,7 +368,8 @@ var sites = []site{
 			{tool: "list_transitions", args: `{"key":"SUP-15"}`, want: `{"name":"Закрыть","status":"closed","transition":"close"}`},
 			{tool: "update_issue", args: `{"key":"SUP-15","fields":{"priority":"critical","assignee":"1130000000000001","deadline":"2027-01-31"}}`, want: "committed",
 				sent: `PATCH /v3/issues/SUP-15?version=7 {"assignee":{"id":"1130000000000001"},"deadline":"2027-01-31","priority":{"key":"critical"}}`, left: `"key":"critical"`},
-			{tool: "move_issue", args: `{"key":"SUP-15","transition":"close","fields":{"status":"closed"}}`, want: "committed", sent: "POST /v3/issues/SUP-15/transitions/close/_execute {}", left: `"key":"closed"`},
+			{tool: "move_issue", args: `{"key":"SUP-15","transition":"reopen","fields":{"status":"closed"}}`, want: "list_transitions has nothing with status closed, transition reopen now; it has: closed", left: `"key":"open"`},
+			{tool: "move_issue", args: `{"key":"SUP-15","fields":{"status":"closed"}}`, want: "committed", sent: "POST /v3/issues/SUP-15/transitions/close/_execute {}", left: `"key":"closed"`},
 		}},
 }
 

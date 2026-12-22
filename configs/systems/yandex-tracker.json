@@ -1,8 +1,8 @@
 {
   "name": "yandex-tracker",
-  "about": "The issues of Yandex Tracker. A status is changed with move_issue by a transition: list_transitions names those the issue has now.",
+  "about": "The issues of Yandex Tracker. A status is changed with move_issue: list_transitions names the statuses an issue can go to now.",
   "headers": {"Authorization": "OAuth {token}", "X-Org-ID": "{org}"},
-  "error": "/errorMessages/0",
+  "error": ["/errorMessages", "/errors"],
   "tools": {
     "get_issue": {
       "kind": "read",
@@ -49,18 +49,19 @@
           "summary": "{fields.summary}", "description": "{fields.description}", "priority": {"key": "{fields.priority}"}, "assignee": {"id": "{fields.assignee}"}, "deadline": "{fields.deadline}"
         }
       },
-      "ok": {"status": 200}
+      "ok": {"/key": "{key}"}
     },
     "move_issue": {
       "kind": "update",
-      "about": "Move an issue to another status by a transition from list_transitions.",
+      "about": "Move an issue to another status. The server finds the transition that leads there by itself.",
       "read": "get_issue",
       "args": {
         "key": {"type": "string", "pattern": "[A-Z][A-Z0-9]*-[0-9]+"},
-        "transition": {"type": "string", "pattern": "[A-Za-z0-9_-]{1,60}", "about": "The id of the transition."},
-        "fields": {"status": {"type": "string", "expect": true, "about": "The key of the status the transition leads to: the issue must have it afterwards."}}
+        "transition": {"type": "string", "pattern": "[A-Za-z0-9_-]{1,60}", "optional": true, "about": "Only when several transitions lead to this status: which of them, by its id from list_transitions."},
+        "fields": {"status": {"type": "string", "expect": true, "about": "The key of the new status, as list_transitions shows it."}}
       },
-      "request": {"method": "POST", "path": "v3/issues/{key}/transitions/{transition}/_execute", "body": {}},
+      "find": {"in": "list_transitions", "by": {"status": "{fields.status}", "transition": "{transition}"}, "take": "transition"},
+      "request": {"method": "POST", "path": "v3/issues/{key}/transitions/{found}/_execute", "body": {}},
       "ok": {"status": 200}
     }
   }

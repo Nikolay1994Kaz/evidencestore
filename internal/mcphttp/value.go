@@ -42,8 +42,10 @@ type param struct {
 	about   string
 	enum    []any          // только эти значения
 	pattern *regexp.Regexp // строка целиком такого вида
-	// optional — аргумента может не быть: тогда не уходит и то, что его ждёт.
-	optional bool
+	// optional — аргумента может не быть: тогда не уходит он один, а постоянное
+	// рядом с ним остаётся. part ("optional": "part") — не уходит и то, где он
+	// стоит: объект, элемент списка или текст без него ничего не значат.
+	optional, part bool
 	// text — число уходит строкой ("as": "string"): Ozon так берёт цены.
 	text bool
 	// expect — поле не посылается: таким его должна показать запись после
@@ -66,7 +68,7 @@ func newParam(p problems, raw json.RawMessage, field bool) *param {
 			return &param{kind: typeString}
 		}
 	}
-	q := &param{kind: f.Type, about: f.About, optional: f.Optional, text: f.As != "", expect: f.Expect, absent: f.Absent}
+	q := &param{kind: f.Type, about: f.About, optional: f.Optional != "", part: f.Optional == optionalPart, text: f.As != "", expect: f.Expect, absent: f.Absent}
 	if !slices.Contains(types, f.Type) {
 		p.add("the type %q is not one of %s", f.Type, strings.Join(types, ", "))
 		q.kind = typeString
@@ -75,7 +77,7 @@ func newParam(p problems, raw json.RawMessage, field bool) *param {
 	if f.As != "" && (f.As != typeString || f.Type != typeInteger && f.Type != typeNumber) {
 		p.add(`as: only "string", and only for a number: the system takes the number as text`)
 	}
-	if field && f.Optional {
+	if field && q.optional {
 		p.add("optional: every field is; the model names those it changes")
 	}
 	if !field && (f.Expect || f.Absent) {
@@ -235,11 +237,11 @@ func short(s string, n int) string {
 	return s
 }
 
-// input — что прислал агент, проверенное по описанию (tool.input), и версия
-// записи, которую сервер прочёл сам.
+// input — что прислал агент, проверенное по описанию (tool.input), и то, что
+// сервер прочёл сам: версия записи и найденное (find).
 type input struct {
-	args, fields map[string]any
-	version      any // nil — у записи её нет или она не нужна
+	args, fields   map[string]any
+	version, found any // nil — не нужны
 }
 
 // input проверяет аргументы вызова: только названные в описании, нужного типа.
@@ -281,7 +283,27 @@ func (t *tool) input(a map[string]any) (input, error) {
 		}
 		in.fields[name] = fields[name]
 	}
+	// Чтения, которые сервер сделает ради изменения, держат и свои пределы: у
+	// них значение может стоять внутри условия, а у изменения — где угодно.
+	for _, r := range t.lookups() {
+		for _, name := range sortedKeys(r.args) {
+			if v, ok := in.args[name]; ok {
+				if err := r.args[name].check(v); err != nil {
+					return in, fmt.Errorf("%s (as %s takes it): %w", name, r.name, err)
+				}
+			}
+		}
+	}
 	return in, nil
+}
+
+// lookups — чтения, которые сервер делает ради изменения.
+func (t *tool) lookups() []*tool {
+	out := []*tool{t.read}
+	if t.find != nil {
+		out = append(out, t.find.in)
+	}
+	return out
 }
 
 // takes — имена аргументов инструмента: слова модели.
@@ -311,6 +333,8 @@ func (t *tool) value(in input, name string) (any, bool) {
 	switch {
 	case name == argVersion:
 		return in.version, in.version != nil
+	case name == argFound:
+		return in.found, in.found != nil
 	case name == argFields:
 		out := map[string]any{}
 		for f, v := range in.fields {
@@ -334,54 +358,101 @@ func (t *tool) value(in input, name string) (any, bool) {
 	return nil, false
 }
 
-// fill — тело запроса по образцу v. Образец не меняется. Ключ или элемент, под
-// которым не нашлось ни одного значения, не посылается: иначе поле, которого
-// агент не называл, ушло бы пустым и стёрло прежнее. Отдаёт ещё, сколько в
-// части подстановок и сколько из них нашлось.
-func (t *tool) fill(v any, in input) (out any, all, found int) {
+// fill — тело запроса по образцу v. Образец не меняется. Чего агент не дал, то
+// не посылается: пустым оно стёрло бы прежнее. Необязательный аргумент уходит из
+// тела один, а постоянное рядом с ним остаётся — условие «только открытые»
+// действует и тогда, когда агент не назвал стадию. Поле, которого он не меняет
+// (и аргумент с "optional": "part"), уходит вместе с объектом или элементом
+// списка, в котором стоит, если там больше ничего не дано: {"href": …, "type":
+// "state"} без адреса состояния — не значение. Опустевшее не посылается.
+func (t *tool) fill(v any, in input) any {
 	switch x := v.(type) {
-	case string:
-		name, whole := wholeHole(x)
-		if !whole {
-			s, n, ok := t.fillText(x, in)
-			if n > 0 && !ok {
-				return nil, n, 0
-			}
-			return s, n, n
-		}
-		if val, ok := t.value(in, name); ok {
-			return val, 1, 1
-		}
-		return nil, 1, 0
-	case map[string]any:
+	case map[string]any: // само тело посылается всегда
 		m := make(map[string]any, len(x))
-		for k, part := range x {
-			val, n, f := t.fill(part, in)
-			all, found = all+n, found+f
-			if n == 0 || f > 0 {
+		for k, p := range x {
+			if val, sent, _, _ := t.fillPart(p, in); sent {
 				m[k] = val
 			}
 		}
-		return m, all, found
+		return m
 	case []any:
 		list := make([]any, 0, len(x))
-		for _, part := range x {
-			val, n, f := t.fill(part, in)
-			all, found = all+n, found+f
-			if n == 0 || f > 0 {
+		for _, p := range x {
+			if val, sent, _, _ := t.fillPart(p, in); sent {
 				list = append(list, val)
 			}
 		}
-		return list, all, found
+		return list
 	}
-	return v, 0, 0
+	out, _, _, _ := t.fillPart(v, in)
+	return out
 }
 
-// fillText — строка с подстановками: сколько их и все ли нашлись.
-func (t *tool) fillText(s string, in input) (out string, n int, ok bool) {
+// fillPart — часть тела: посылается ли она (sent), не хватает ли в ней того, без
+// чего не нужен и объект, где она стоит (lost), и сколько в ней данного (found).
+func (t *tool) fillPart(v any, in input) (out any, sent, lost bool, found int) {
+	size, left := 0, 0
+	add := func(p any, put func(any)) {
+		val, ok, l, f := t.fillPart(p, in)
+		if lost, found, size = lost || l, found+f, size+1; ok {
+			put(val)
+			left++
+		}
+	}
+	switch x := v.(type) {
+	case string:
+		return t.fillLeaf(x, in)
+	case map[string]any:
+		m := make(map[string]any, len(x))
+		for k, p := range x {
+			add(p, func(val any) { m[k] = val })
+		}
+		out = m
+	case []any:
+		list := make([]any, 0, len(x))
+		for _, p := range x {
+			add(p, func(val any) { list = append(list, val) })
+		}
+		out = list
+	default:
+		return v, true, false, 0
+	}
+	if lost && found == 0 || left == 0 && size > 0 {
+		return nil, false, false, 0 // выше об этом знать незачем
+	}
+	return out, true, false, found
+}
+
+// fillLeaf — строка образца (fillPart): постоянная, подстановка целиком или
+// текст с подстановками.
+func (t *tool) fillLeaf(s string, in input) (out any, sent, lost bool, found int) {
+	names := holes(s)
+	if len(names) == 0 {
+		return s, true, false, 0
+	}
+	sent = true
+	for _, name := range names {
+		if _, given := t.value(in, name); !given {
+			q := t.args[name]
+			sent, lost = false, lost || q == nil || q.part // q == nil — поле
+		}
+	}
+	if !sent {
+		return nil, false, lost, 0
+	}
+	if name, whole := wholeHole(s); whole {
+		out, _ = t.value(in, name)
+		return out, true, false, 1
+	}
+	out, _ = t.fillText(s, in)
+	return out, true, false, 1
+}
+
+// fillText — строка с подстановками; false — для какой-то из них агент ничего
+// не дал.
+func (t *tool) fillText(s string, in input) (out string, ok bool) {
 	ok = true
 	out = hole.ReplaceAllStringFunc(s, func(h string) string {
-		n++
 		v, found := t.value(in, h[1:len(h)-1])
 		if !found {
 			ok = false
@@ -390,7 +461,7 @@ func (t *tool) fillText(s string, in input) (out string, n int, ok bool) {
 		val, _ := text(v)
 		return val
 	})
-	return out, n, ok
+	return out, ok
 }
 
 // pathValueRE — значение в пути: одна часть пути и ничего, что система могла

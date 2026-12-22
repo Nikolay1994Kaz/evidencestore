@@ -110,7 +110,7 @@ func (d *Description) Text() []string {
 	for _, name := range d.names {
 		t := d.tools[name]
 		if t.kind == kindRead {
-			out = append(out, fmt.Sprintf("  %s (%s): reads %s %s, and the agent sees %s", name, list(kinds(t.args)), t.request.method, t.request.path, list(sortedKeys(t.show))))
+			out = append(out, fmt.Sprintf("  %s (%s): reads %s, and the agent sees %s", name, list(kinds(t.args)), t.request.text(), list(t.seen())))
 			continue
 		}
 		var signs []string
@@ -125,10 +125,68 @@ func (d *Description) Text() []string {
 			}
 		}
 		slices.Sort(signs)
-		out = append(out, fmt.Sprintf("  %s (%s): changes %s with %s %s; made when %s; checked with %s", name, list(kinds(t.args)), list(kinds(t.fields)),
-			t.request.method, t.request.path, strings.Join(signs, " and "), t.read.name))
+		line := fmt.Sprintf("  %s (%s): changes %s with %s; made when %s; checked with %s", name, list(kinds(t.args)), list(kinds(t.fields)),
+			t.request.text(), strings.Join(signs, " and "), t.read.name)
+		if f := t.find; f != nil {
+			line += fmt.Sprintf("; {found} is %s of %s, where %s", f.take, f.in.name, strings.Join(f.where(), " and "))
+		}
+		out = append(out, line)
+		if own := t.unchecked(); len(own) > 0 {
+			out = append(out, fmt.Sprintf("    %s: sent as the agent gives it, and %s neither takes nor shows it. If it names the record, the agent could read one record and change another: add it to the show of %s",
+				strings.Join(own, ", "), t.read.name, t.read.name))
+		}
 	}
 	return out
+}
+
+// text — запрос, каким его задаёт описание: метод, путь, параметры, тело.
+func (r request) text() string {
+	out := r.method + " " + r.path
+	var query []string
+	for _, k := range sortedKeys(r.query) {
+		query = append(query, k+"="+r.query[k])
+	}
+	if len(query) > 0 {
+		out += "?" + strings.Join(query, "&")
+	}
+	if r.body != nil {
+		out += " " + short(jsonText(r.body), maxErrorText)
+	}
+	return out
+}
+
+// seen — что агент видит в ответе: имена полей и места тех, чьё место — не то
+// же имя.
+func (t *tool) seen() []string {
+	out := sortedKeys(t.show)
+	for i, name := range out {
+		switch place := t.show[name]; {
+		case place == "":
+			out[i] += " (the whole record)"
+		case place != "/"+name:
+			out[i] += " (" + place + ")"
+		}
+	}
+	return out
+}
+
+// where — чему равны поля списка у того, что ищет сервер.
+func (f *finder) where() []string {
+	out := sortedKeys(f.by)
+	for i, name := range out {
+		out[i] = name + " is {" + f.by[name] + "}"
+	}
+	return out
+}
+
+// unchecked — аргументы изменения, которых запись не подтвердит: чтение их не
+// берёт и не показывает, и перечня у них нет.
+func (t *tool) unchecked() []string {
+	return slices.DeleteFunc(sortedKeys(t.args), func(name string) bool {
+		_, takes := t.read.args[name]
+		_, shows := t.read.shows(name)
+		return takes || shows || len(t.args[name].enum) > 0 || !t.used[name]
+	})
 }
 
 func list(names []string) string {
@@ -145,6 +203,9 @@ func kinds(m map[string]*param) []string {
 		out[i] += " " + m[name].kind
 		if m[name].expect {
 			out[i] += " (expected, not sent)"
+		}
+		if m[name].optional {
+			out[i] += " (may be left out)"
 		}
 	}
 	return out

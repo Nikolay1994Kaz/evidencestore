@@ -27,6 +27,10 @@ func TestChange(t *testing.T) {
 		`{"system": "crm", "record": {"id": 5}}`:                      "id 5",
 		`{"system": "crm", "after": {"TAGS": ["a", "<b>"]}}`:          `TAGS — → ["a","<b>"]`,
 		`{"system": "crm"}`: "",
+		// Свободный текст рядом с номером — в кавычках: другого номера из него
+		// не прочесть.
+		`{"system": "crm", "record": {"id": 5, "note": "спасибо, id 501", "way": "https://x/a:b"}}`: `id 5, note "спасибо, id 501", way https://x/a:b`,
+		`{"system": "crm", "record": {"a": "x\"y", "b": "x\u200by", "c": "two words", "d": null}}`:  `a "x\"y", b "x\u200by", c "two words", d —`,
 	} {
 		c, err := ParseChange(json.RawMessage(raw))
 		if err != nil || c.Text() != want {

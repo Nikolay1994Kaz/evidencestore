@@ -61,7 +61,8 @@ type Config struct {
 	// ReplyTimeout — сколько ждать ответа на чтение; ActionTimeout — на само
 	// изменение. SettleWait — сколько после изменения, о котором нет ясного
 	// ответа, смотреть, не появилось ли оно в записи; SettleEvery — как часто.
-	// 0 — 30 с, 1 минута, 20 с и 2 с.
+	// 0 — 30 с, 30 с, 15 с и 2 с: с ними и потерянный ответ агент узнаёт раньше,
+	// чем через минуту, — дольше многие клиенты MCP не ждут.
 	ReplyTimeout, ActionTimeout, SettleWait, SettleEvery time.Duration
 	// Свои квитанции шлюза (mcpcore.Receipts).
 	ReceiptsPath, HeadPath string
@@ -73,10 +74,12 @@ type Config struct {
 // Значения по умолчанию.
 const (
 	DefaultReplyTimeout  = 30 * time.Second
-	DefaultActionTimeout = time.Minute
-	DefaultSettleWait    = 20 * time.Second
+	DefaultActionTimeout = 30 * time.Second
+	DefaultSettleWait    = 15 * time.Second
 	defaultSettleEvery   = 2 * time.Second
 	defaultMaxRows       = 200
+	// lastLook — сколько ждать последнего чтения после изменения.
+	lastLook = 5 * time.Second
 
 	// maxReason — сколько байт причины действия берётся (как у PostgreSQL).
 	maxReason = 2000
@@ -113,6 +116,8 @@ type Receipt struct {
 	// поля, где не то, что просил агент, и что там сейчас.
 	Seen string         `json:"seen,omitempty"`
 	Now  map[string]any `json:"now,omitempty"`
+	// Found — что сервер нашёл в системе и послал ({found}): номер перехода.
+	Found any `json:"found,omitempty"`
 }
 
 // JSON — тело квитанции (mcpcore.Body). В исходе длинное изменение — его
@@ -142,6 +147,8 @@ type Server struct {
 	c    *client
 	core *mcpcore.Core
 	now  func() time.Time
+	// where — отпечаток адреса системы (Address.fingerprint).
+	where string
 	// ctx — вызов, который идёт (Call); вне вызова — nil.
 	ctx context.Context
 
@@ -163,8 +170,11 @@ func New(cfg Config, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	s := &Server{cfg: cfg, log: log, d: cfg.Description, now: time.Now,
+	s := &Server{cfg: cfg, log: log, d: cfg.Description, now: time.Now, where: cfg.Address.fingerprint(),
 		c: &client{addr: cfg.Address, http: transport(cfg.Transport), agent: "evidencestore-esmcp", d: cfg.Description}}
+	for _, k := range cfg.Address.rawKeys() {
+		s.c.remember(k)
+	}
 	s.core = mcpcore.New(mcpcore.Config{Log: log, Now: func() time.Time { return s.now() }, Rules: cfg.Rules, Approvals: cfg.Approvals, Kept: cfg.Kept}, s)
 	return s
 }
@@ -207,7 +217,8 @@ func (s *Server) Settings() mcpcore.Settings {
 }
 
 // ActionTime — сколько самое большее может идти одно изменение при этих сроках
-// (Config; 0 — срок по умолчанию).
+// (Config; 0 — срок по умолчанию): чтение до него, поиск (find), само
+// изменение, ожидание с последним чтением — или чтение после отказа.
 func ActionTime(reply, action, wait time.Duration) time.Duration {
 	or := func(d, def time.Duration) time.Duration {
 		if d <= 0 {
@@ -215,7 +226,7 @@ func ActionTime(reply, action, wait time.Duration) time.Duration {
 		}
 		return d
 	}
-	return 2*or(reply, DefaultReplyTimeout) + or(action, DefaultActionTimeout) + or(wait, DefaultSettleWait)
+	return 2*or(reply, DefaultReplyTimeout) + or(action, DefaultActionTimeout) + max(or(reply, DefaultReplyTimeout), or(wait, DefaultSettleWait)+lastLook)
 }
 
 func (s *Server) lim() mcpcore.Limits {
@@ -411,10 +422,10 @@ func (s *Server) fetch(ctx context.Context, t *tool, in input) (any, error) {
 	case a.code/100 != 2:
 		final := a.code/100 == 4 && a.code != http.StatusForbidden && a.code != http.StatusRequestTimeout && a.code != http.StatusTooManyRequests
 		return fail(final, "%s answered %d: %s", s.d.Name, a.code, t.why(a))
-	case a.body == nil && a.text == "":
+	case a.body == nil && a.notJSON == 0:
 		return fail(true, "%s has no such record: its answer (%d) is empty", s.d.Name, a.code)
 	case a.body == nil:
-		return fail(false, "%s answered %d without JSON: %s", s.d.Name, a.code, a.text)
+		return fail(false, "%s answered %d with something that is not JSON (%d bytes)", s.d.Name, a.code, a.notJSON)
 	}
 	v, ok := at(a.body, t.result)
 	switch v.(type) {
@@ -429,10 +440,16 @@ func (s *Server) fetch(ctx context.Context, t *tool, in input) (any, error) {
 	if !ok || v == nil {
 		return fail(true, "%s has no such record: its answer has nothing at %q", s.d.Name, t.result)
 	}
-	return fail(true, "the answer of %s has no record at %q, but %s", s.d.Name, t.result, short(jsonText(v), 60))
+	return fail(true, "the answer of %s has no record at %q, but %s", s.d.Name, t.result, map[bool]string{true: "a word", false: "a number or a flag"}[isText(v)])
 }
 
-// record — одна запись: чтение до и после изменения.
+func isText(v any) bool { _, ok := v.(string); return ok }
+
+// record — одна запись: чтение до и после изменения. Аргументы, которые запись
+// показывает под тем же именем (id и ID — одно), в ней те же: иначе прочтена не
+// та запись — система не поняла условия, или номер и код, которые назвал агент,
+// от разных, — и «было» человек видел бы от одной, а менялась бы другая.
+// in.args — все аргументы изменения, а не только те, что берёт чтение.
 func (s *Server) record(ctx context.Context, t *tool, in input) (map[string]any, error) {
 	v, err := s.fetch(ctx, t, in)
 	if err != nil {
@@ -442,35 +459,73 @@ func (s *Server) record(ctx context.Context, t *tool, in input) (map[string]any,
 	if !ok {
 		return nil, &readError{final: true, err: fmt.Errorf("%s gives a list of %d, and a change needs one record: its description should name one (result, such as /0)", t.name, len(v.([]any)))}
 	}
+	for _, name := range sortedKeys(in.args) {
+		as, shown := t.shows(name)
+		if !shown {
+			continue
+		}
+		q := t.args[name]
+		if q == nil {
+			q = &param{kind: typeString}
+		}
+		if got, ok := at(rec, t.show[as]); !ok || !q.same(in.args[name], got) {
+			has := "nothing"
+			if s, isScalar := text(got); ok && isScalar {
+				has = short(s, 60)
+			}
+			said, _ := text(in.args[name])
+			return nil, &readError{final: true, err: fmt.Errorf("%s gives another record: its %s is %s, not %s", t.name, as, has, short(said, 60))}
+		}
+	}
 	return rec, nil
 }
 
-// said — слова системы об отказе по месту error; false — там ничего нет.
-func (t *tool) said(a answer) (string, bool) {
-	if !t.hasError {
-		return "", false
+// shows — под каким именем чтение показывает аргумент name: под тем же или под
+// ним же другими буквами (id и ID).
+func (t *tool) shows(name string) (string, bool) {
+	if _, ok := t.show[name]; ok {
+		return name, true
 	}
-	v, ok := at(a.body, t.errorAt)
-	if !ok || v == nil {
-		return "", false
+	for _, as := range sortedKeys(t.show) {
+		if strings.EqualFold(as, name) {
+			return as, true
+		}
 	}
-	s, _ := text(v)
-	s = oneLine(s)
-	return s, s != "" && s != "[]" && s != "{}" && s != "false"
+	return "", false
 }
 
-// why — почему система отказала: её слова, иначе начало ответа.
+// said — слова системы об отказе по местам error; false — там ничего нет.
+func (t *tool) said(a answer) (string, bool) {
+	var words []string
+	for _, place := range t.errorAt {
+		v, ok := at(a.body, place)
+		if !ok || v == nil {
+			continue
+		}
+		s, _ := text(v)
+		// Пустое, 0 и false — «ошибки нет»: так пишут её код.
+		if s = strings.TrimSpace(s); s != "" && s != "[]" && s != "{}" && s != "false" && s != "0" {
+			words = append(words, s)
+		}
+	}
+	return oneLine(strings.Join(words, "; ")), len(words) > 0
+}
+
+// why — почему система отказала: её слова по местам error, а нет их — код
+// ответа словами. Самого ответа здесь нет: в нём может быть вся запись, с
+// полями, которых описание агенту не показывает.
 func (t *tool) why(a answer) string {
 	if s, ok := t.said(a); ok {
 		return s
 	}
-	switch {
-	case a.body != nil:
-		return oneLine(jsonText(a.body))
-	case a.text != "":
-		return a.text
+	s := http.StatusText(a.code)
+	if s == "" {
+		s = "no words"
 	}
-	return http.StatusText(a.code)
+	if a.notJSON > 0 {
+		s += fmt.Sprintf(", with something that is not JSON (%d bytes)", a.notJSON)
+	}
+	return s
 }
 
 // oneLine — слова системы одной строкой, не длиннее maxErrorText: они идут в

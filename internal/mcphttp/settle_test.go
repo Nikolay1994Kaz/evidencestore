@@ -77,6 +77,61 @@ func TestSettle(t *testing.T) {
 	}
 }
 
+// ⭐ Адрес в настройках сменили (или два портала пишут в один файл квитанций):
+// оборванное изменение первого портала по записи второго не выясняют — сделка
+// 410 там чужая.
+func TestSettleAtAnotherAddress(t *testing.T) {
+	first, second := newCRM(t, nil), newCRM(t, nil)
+	second.set("STAGE_ID", "WON")
+	r := newReceipts(t)
+	s := first.server(r, limits, nil)
+	s.beforeSend = func() { panic("kill -9") }
+	s.Core().HandleContext(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update_deal","arguments":{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"paid"}}}`))
+	if n, err := second.server(r, limits, nil).Settle(t.Context()); n != 1 || err != nil {
+		t.Fatalf("settled %d: %v", n, err)
+	}
+	if o := readReceipts(t, r)[1]; o.Outcome != "unknown" || o.Cause != mcpcore.CauseCannotTell || !strings.Contains(o.Error, "the address of the system in the server's settings has changed since") {
+		t.Errorf("the outcome: %+v", o.Receipt)
+	}
+	if reads, _ := second.count(); reads != 0 {
+		t.Errorf("%d reads of a record of another portal", reads)
+	}
+	// Отпечаток — у адреса и значений, а не у ключа: ключ меняют, а система та
+	// же. Самого адреса в состоянии нет.
+	a := Address{BaseURL: "https://x.kz/api/", Values: map[string]string{"org": "1"}, Secrets: map[string]string{"token": "a"}}
+	same := Address{BaseURL: "https://x.kz/api", Values: map[string]string{"org": "1"}, Secrets: map[string]string{"token": "b"}}
+	if a.fingerprint() != same.fingerprint() || len(a.fingerprint()) != 32 {
+		t.Errorf("%s and %s", a.fingerprint(), same.fingerprint())
+	}
+	for _, b := range []Address{{BaseURL: "https://y.kz/api", Values: a.Values}, {BaseURL: a.BaseURL, Values: map[string]string{"org": "2"}}, {BaseURL: a.BaseURL}} {
+		if b.fingerprint() == a.fingerprint() {
+			t.Errorf("%+v is taken for %+v", b, a)
+		}
+	}
+}
+
+// Два сеанса одного агента на одном файле: один убит посреди изменения, другой
+// работает дальше — и следующим же своим изменением выясняет, чем оно
+// кончилось, а не ждёт, пока кто-нибудь запустит третий.
+func TestAnotherSessionIsCutOff(t *testing.T) {
+	c := newCRM(t, nil)
+	r := newReceipts(t)
+	a, b := c.server(r, limits, nil), c.server(r, limits, nil)
+	if text, isErr := callTool(t, b, "update_deal", `{"id":410,"fields":{"TITLE":"first"},"reason":"r"}`); isErr {
+		t.Fatal(text)
+	}
+	a.beforeSend = func() { panic("kill -9") }
+	a.Core().HandleContext(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update_deal","arguments":{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"paid"}}}`))
+	if text, isErr := callTool(t, b, "update_deal", `{"id":410,"fields":{"TITLE":"second"},"reason":"r"}`); isErr {
+		t.Fatal(text)
+	}
+	rs := readReceipts(t, r)
+	cut := rs[2]
+	if len(rs) != 6 || cut.step != "intent" || rs[3].ActionID != cut.ActionID || rs[3].step != "outcome" || rs[3].Outcome != "unknown" || rs[4].step != "intent" {
+		t.Fatalf("receipts: %+v", rs)
+	}
+}
+
 // В состоянии шлюза — отпечатки значений, а не они сами; номер записи длиннее
 // 2^53 остаётся собой.
 func TestSettleKey(t *testing.T) {

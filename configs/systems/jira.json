@@ -1,7 +1,8 @@
 {
   "name": "jira",
-  "about": "The issues of Jira Cloud. A status is changed with move_issue by a transition: list_transitions names those the issue has now.",
+  "about": "The issues of Jira Cloud. A status is changed with move_issue: list_transitions names the statuses an issue can go to now.",
   "headers": {"Authorization": "Basic {login}"},
+  "error": ["/errorMessages", "/errors"],
   "tools": {
     "get_issue": {
       "kind": "read",
@@ -50,14 +51,15 @@
     },
     "move_issue": {
       "kind": "update",
-      "about": "Move an issue to another status by a transition from list_transitions.",
+      "about": "Move an issue to another status. The server finds the transition that leads there by itself.",
       "read": "get_issue",
       "args": {
         "key": {"type": "string", "pattern": "[A-Z][A-Z0-9_]+-[0-9]+"},
-        "transition": {"type": "string", "pattern": "[0-9]{1,10}", "about": "The id of the transition."},
-        "fields": {"status": {"type": "string", "expect": true, "about": "The name of the status the transition leads to: the issue must have it afterwards."}}
+        "transition": {"type": "string", "pattern": "[0-9]{1,10}", "optional": true, "about": "Only when several transitions lead to this status: which of them, by its id from list_transitions."},
+        "fields": {"status": {"type": "string", "expect": true, "about": "The name of the new status, as list_transitions shows it."}}
       },
-      "request": {"method": "POST", "path": "rest/api/3/issue/{key}/transitions", "body": {"transition": {"id": "{transition}"}}},
+      "find": {"in": "list_transitions", "by": {"status": "{fields.status}", "transition": "{transition}"}, "take": "transition"},
+      "request": {"method": "POST", "path": "rest/api/3/issue/{key}/transitions", "body": {"transition": {"id": "{found}"}}},
       "ok": {"status": 204}
     }
   }

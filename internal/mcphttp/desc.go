@@ -62,12 +62,14 @@ const (
 )
 
 // Имена аргументов, которые держит сервер: причину и одобрение он берёт себе,
-// {version} — версия записи, fields — новые значения.
+// {version} — значение из прочитанной записи (её версия), {found} — то, что он
+// сам нашёл в системе (find), fields — новые значения.
 const (
 	argReason   = "reason"
 	argApproval = "approval"
 	argFields   = "fields"
 	argVersion  = "version"
+	argFound    = "found"
 )
 
 // ownTools — инструменты ядра и других адаптеров: описание их не занимает.
@@ -89,9 +91,28 @@ type fileDesc struct {
 	Name    string              `json:"name"`
 	About   string              `json:"about"`
 	Headers map[string]string   `json:"headers"`
-	Error   string              `json:"error"`
+	Error   places              `json:"error"`
 	Refused map[string][]any    `json:"refused"`
 	Tools   map[string]fileTool `json:"tools"`
+}
+
+// places — место в ответе или несколько: "/message" или ["/title", "/detail"].
+type places []string
+
+func (p *places) UnmarshalJSON(raw []byte) error {
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		if *p = nil; one != "" {
+			*p = places{one}
+		}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return errors.New(`error: a place in the answer, such as "/message", or a list of them`)
+	}
+	*p = list
+	return nil
 }
 
 type fileTool struct {
@@ -108,21 +129,50 @@ type fileTool struct {
 	Result  *string          `json:"result"`
 	Show    json.RawMessage  `json:"show"`
 	Read    string           `json:"read"`
+	Find    *fileFind        `json:"find"`
 	Version *string          `json:"version"`
 	OK      map[string]any   `json:"ok"`
-	Error   *string          `json:"error"`
+	Error   *places          `json:"error"`
 	Refused map[string][]any `json:"refused"`
 }
 
+type fileFind struct {
+	In   string            `json:"in"`
+	By   map[string]string `json:"by"`
+	Take string            `json:"take"`
+}
+
 type fileParam struct {
-	Type     string `json:"type"`
-	About    string `json:"about"`
-	Enum     []any  `json:"enum"`
-	Pattern  string `json:"pattern"`
-	Optional bool   `json:"optional"`
-	As       string `json:"as"`
-	Expect   bool   `json:"expect"`
-	Absent   bool   `json:"absent_when_empty"`
+	Type     string   `json:"type"`
+	About    string   `json:"about"`
+	Enum     []any    `json:"enum"`
+	Pattern  string   `json:"pattern"`
+	Optional optional `json:"optional"`
+	As       string   `json:"as"`
+	Expect   bool     `json:"expect"`
+	Absent   bool     `json:"absent_when_empty"`
+}
+
+// optional — слово optional: true, false или "part" (param.part).
+type optional string
+
+const (
+	optionalAlone optional = "alone"
+	optionalPart  optional = "part"
+)
+
+func (o *optional) UnmarshalJSON(raw []byte) error {
+	switch string(raw) {
+	case "true":
+		*o = optionalAlone
+	case "false":
+		*o = ""
+	case `"part"`:
+		*o = optionalPart
+	default:
+		return errors.New(`optional: true, or "part" if the part of the request the argument stands in means nothing without it`)
+	}
+	return nil
 }
 
 // Description — система по её файлу описания, разобранному и проверенному
@@ -156,14 +206,28 @@ type tool struct {
 	read       *tool
 	version    string
 	hasVersion bool
+	// find — что сервер ищет в системе сам перед изменением: {found}; nil —
+	// ничего.
+	find *finder
 	// ok — признак успеха: все сразу; refused — признак отказа при любом коде
-	// ответа: любой; errorAt — где в ответе слова об отказе (hasError).
-	ok       []sign
-	refused  []sign
-	errorAt  string
-	hasError bool
+	// ответа: любой; errorAt — где в ответе слова об отказе.
+	ok      []sign
+	refused []sign
+	errorAt places
 	// used — подстановки, которые есть в запросе (link).
 	used map[string]bool
+}
+
+// finder — поиск {found}: в списке, который отдаёт чтение in, — строка, где
+// поля by (имя в show) равны значениям подстановок; из неё — поле take. Так
+// идёт переход Jira: агент называет статус, а номер перехода, который туда
+// ведёт, сервер находит сам, — и человек, который разрешает «To Do → Done»,
+// разрешает именно это, а не номер, о котором агент сказал, что он ведёт в
+// Done.
+type finder struct {
+	in   *tool
+	by   map[string]string
+	take string
 }
 
 type request struct {
@@ -223,7 +287,7 @@ func Parse(raw []byte) (*Description, error) {
 	checkAbout(p, f.About)
 	needs := map[string]bool{}
 	checkHeaders(p.in("headers"), f.Headers, false, needs)
-	checkPointer(p.in("error"), f.Error)
+	f.Error.check(p.in("error"))
 	common := refusedSigns(p.in("refused"), f.Refused)
 	if len(f.Tools) == 0 {
 		p.in("tools").add("describe at least one tool to read with")
@@ -253,19 +317,27 @@ func checkAbout(p problems, s string) {
 	}
 }
 
+func (l places) check(p problems) {
+	for _, ptr := range l {
+		if checkPointer(p, ptr); ptr == "" {
+			p.add("an empty place: the whole answer is not the words of a refusal")
+		}
+	}
+}
+
 // newTool — инструмент name по файлу f, кроме связи изменения с его чтением
 // (link: она — когда разобраны все). errorAt и refused — общие для файла.
-func newTool(p problems, name string, f fileTool, errorAt string, refused []sign, needs map[string]bool) *tool {
+func newTool(p problems, name string, f fileTool, errorAt places, refused []sign, needs map[string]bool) *tool {
 	t := &tool{name: name, kind: f.Kind, about: f.About, args: map[string]*param{}, fields: map[string]*param{},
 		request: request{method: f.Request.Method, path: f.Request.Path, query: f.Request.Query, headers: f.Request.Headers, body: f.Request.Body},
-		errorAt: errorAt, hasError: errorAt != "", refused: refused}
+		errorAt: errorAt, refused: refused}
 	if !toolRE.MatchString(name) || slices.Contains(ownTools, name) {
 		p.add("the name of a tool is small letters, digits and _, and not one of %s", strings.Join(ownTools, ", "))
 	}
 	checkAbout(p, f.About)
 	if f.Error != nil {
-		checkPointer(p.in(".error"), *f.Error)
-		t.errorAt, t.hasError = *f.Error, *f.Error != ""
+		f.Error.check(p.in(".error"))
+		t.errorAt = *f.Error
 	}
 	t.params(p, f.Args)
 	switch f.Kind {
@@ -309,7 +381,7 @@ func (t *tool) params(p problems, args map[string]json.RawMessage) {
 			continue
 		}
 		switch {
-		case name == argReason || name == argApproval || name == argVersion:
+		case name == argReason || name == argApproval || name == argVersion || name == argFound:
 			at.add("the name is the server's own: give the argument another one")
 		case !argRE.MatchString(name):
 			at.add("a name of an argument is 1 to 64 Latin letters, digits and _ -")
@@ -320,8 +392,8 @@ func (t *tool) params(p problems, args map[string]json.RawMessage) {
 
 // reads — слова чтения: где запись и что из неё видно.
 func (t *tool) reads(p problems, f fileTool) {
-	if f.Read != "" || f.Version != nil || len(f.OK) > 0 || len(f.Refused) > 0 {
-		p.add("read, version, ok and refused are for a tool that changes a record (update)")
+	if f.Read != "" || f.Find != nil || f.Version != nil || len(f.OK) > 0 || len(f.Refused) > 0 {
+		p.add("read, find, version, ok and refused are for a tool that changes a record (update)")
 	}
 	if len(t.fields) > 0 || f.Args[argFields] != nil {
 		p.in(".args.fields").add("a tool that reads changes no fields")
@@ -370,6 +442,9 @@ func (t *tool) changes(p problems, f fileTool) {
 		checkPointer(p.in(".version"), *f.Version)
 		t.version, t.hasVersion = *f.Version, true
 	}
+	if f.Find != nil {
+		t.find = &finder{by: map[string]string{}, take: f.Find.Take}
+	}
 	if f.Refused != nil {
 		t.refused = refusedSigns(p.in(".refused"), f.Refused)
 	}
@@ -391,7 +466,8 @@ func (t *tool) changes(p problems, f fileTool) {
 		checkPointer(at.in("."+k), k)
 		if text, ok := want.(string); ok {
 			if name, whole := wholeHole(text); whole {
-				if q := t.param(name); q == nil || name == argFields {
+				own := name == argVersion && t.hasVersion || name == argFound && t.find != nil
+				if q := t.param(name); !own && (q == nil || name == argFields) {
 					at.in("."+k).add("{%s} is neither an argument nor a field of the tool", name)
 				}
 				s.ref, s.want = name, nil
@@ -486,6 +562,9 @@ func (t *tool) checkRequest(p problems, needs map[string]bool) {
 	if t.hasVersion && !used[argVersion] {
 		p.add("version is read, and {version} is not sent: put it where the system takes the version of the record")
 	}
+	if t.find != nil && !used[argFound] {
+		p.add("find looks for {found}, and it is not sent: put it where the system takes what is found")
+	}
 	t.used = used
 }
 
@@ -512,6 +591,7 @@ func (t *tool) checkPath(p problems, used map[string]bool) {
 	for _, name := range holes(path) {
 		q := t.args[name]
 		switch {
+		case name == argFound && t.find != nil:
 		case q == nil:
 			p.add("{%s} is not an argument of the tool", name)
 		case q.optional:
@@ -530,15 +610,21 @@ func (t *tool) checkText(p problems, s string, used map[string]bool) {
 		used[name] = true
 		q := t.param(name)
 		switch {
-		case name == argVersion && t.hasVersion:
+		case name == argVersion && t.hasVersion, name == argFound && t.find != nil:
 		case name == argVersion:
 			p.add("{version} is sent, and version does not say where the record has it")
+		case name == argFound:
+			p.add("{found} is sent, and find does not say what to look for")
 		case name == argFields:
 			p.add("{fields} is a set of values: it goes into the body")
 		case q == nil:
 			p.add("{%s} is neither an argument nor a field of the tool", name)
 		case !whole && !q.plain():
 			p.add("{%s} is free text of the model inside other text, and it could change the meaning of the rest: give it a value of its own, or limit it with enum or pattern", name)
+		case !whole && q.optional && !q.part:
+			// Текста без одного из значений нет, и условие «только открытые»,
+			// которое стоит в нём же, пропало бы, не назови его агент.
+			p.add(`the model may leave {%s} out, and all the text around it would go with it: give it a value of its own, make the argument required, or say "optional": "part" if the text means nothing without it`, name)
 		}
 	}
 }
@@ -576,6 +662,36 @@ func (t *tool) link(p problems, f fileTool, tools map[string]*tool) {
 		return
 	}
 	t.read = r
+	t.takesFor(p, r)
+	finds := map[string]bool{} // подстановки поиска: они пошли в дело
+	if f.Find != nil {
+		t.links(p.in(".find"), *f.Find, tools, finds)
+		if t.find.in != nil {
+			t.takesFor(p, t.find.in)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(t.args)) {
+		if _, read := r.args[name]; t.used != nil && !t.used[name] && !read && !finds[name] {
+			p.add("the argument %s goes nowhere: use {%s} in path, query or body, or take it out of args", name, name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(t.fields)) {
+		if _, ok := r.show[name]; !ok && len(r.show) > 0 {
+			p.in(".args.fields."+name).add("%s does not show it, so the change could not be checked: add %s to its show", r.name, name)
+		}
+		// Поле, которое не посылается, — слова модели о том, что будет: человек,
+		// который разрешает изменение, видел бы их, а ушло бы иное. Верны они,
+		// только если сервер по ним же и ищет, что послать, или выбора у
+		// модели нет.
+		if q := t.fields[name]; q.expect && !finds[argFields+"."+name] && len(q.enum) != 1 {
+			p.in(".args.fields." + name).add("it is only expected (expect), and nothing ties it to what is sent: name it in find, or give it an enum of the one value the request leads to")
+		}
+	}
+}
+
+// takesFor — чтению r, которое сервер зовёт ради изменения, хватает аргументов
+// изменения, и они того же типа.
+func (t *tool) takesFor(p problems, r *tool) {
 	for _, name := range slices.Sorted(maps.Keys(r.args)) {
 		mine := t.args[name]
 		switch {
@@ -587,22 +703,46 @@ func (t *tool) link(p problems, f fileTool, tools map[string]*tool) {
 			p.in(".args."+name).add("%s needs it to read the record, so it cannot be optional here", r.name)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(t.args)) {
-		if _, read := r.args[name]; t.used != nil && !t.used[name] && !read {
-			p.add("the argument %s goes nowhere: use {%s} in path, query or body, or take it out of args", name, name)
-		}
+}
+
+// links связывает поиск с чтением, где он ищет; used — какие подстановки
+// изменения он взял.
+func (t *tool) links(p problems, f fileFind, tools map[string]*tool, used map[string]bool) {
+	r := tools[f.In]
+	if r == nil || r.kind != kindRead {
+		p.in(".in").add("%q: name the tool of the kind read whose list has what to look for", f.In)
+		return
 	}
-	for _, name := range slices.Sorted(maps.Keys(t.fields)) {
-		if _, ok := r.show[name]; !ok && len(r.show) > 0 {
-			p.in(".args.fields."+name).add("%s does not show it, so the change could not be checked: add %s to its show", r.name, name)
+	t.find.in = r
+	if _, ok := r.show[f.Take]; !ok {
+		p.in(".take").add("%q: name the field %s shows that goes into the request as {found}", f.Take, r.name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.By)) {
+		at := p.in(".by." + name)
+		if _, ok := r.show[name]; !ok {
+			at.add("%s does not show it", r.name)
 		}
+		what, whole := wholeHole(f.By[name])
+		if q := t.param(what); !whole || q == nil {
+			at.add("%q: an argument or a field of the tool, such as {fields.status}", f.By[name])
+			continue
+		}
+		t.find.by[name] = what
+		used[what] = true
+	}
+	if !slices.ContainsFunc(slices.Collect(maps.Values(t.find.by)), func(what string) bool {
+		return strings.HasPrefix(what, argFields+".") || !t.args[what].optional
+	}) {
+		p.in(".by").add("name at least one field, or an argument that is not optional, to find it by")
 	}
 }
 
-// forbidden — заголовки, которых описание не ставит: их ведёт net/http, а
-// Idempotency-Key разрешил бы ему повторять изменение самому.
+// forbidden — заголовки, которых описание не ставит: их ведёт net/http;
+// Idempotency-Key разрешил бы ему повторять изменение самому; а с заголовком,
+// который подменяет метод, чтение удаляло бы записи.
 var forbidden = []string{"Host", "Content-Length", "Transfer-Encoding", "Connection", "Upgrade", "Te", "Trailer",
-	"Accept-Encoding", "Content-Encoding", "Expect", "Idempotency-Key", "X-Idempotency-Key"}
+	"Accept-Encoding", "Content-Encoding", "Expect", "Idempotency-Key", "X-Idempotency-Key",
+	"X-Http-Method-Override", "X-Http-Method", "X-Method-Override"}
 
 // checkHeaders — заголовки: имена и подстановки из настроек сервера ({token})
 // и, где у записи есть версия, {version}. Значений агента в заголовках нет.

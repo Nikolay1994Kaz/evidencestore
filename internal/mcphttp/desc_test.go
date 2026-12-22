@@ -56,6 +56,7 @@ func TestParseErrors(t *testing.T) {
 		"no fields":                       {`"fields":{"A":"string","B":"number"}`, `"fields":{}`, "tools.set.args.fields: name the fields that may be changed"},
 		"fields are a type":               {`"fields":{"A":"string","B":"number"}`, `"fields":"object"`, "tools.set.args.fields: the fields that may be changed, such as"},
 		"optional for a field":            {`"B":"number"}`, `"B":{"type":"number","optional":true}}`, "tools.set.args.fields.B: optional: every field is"},
+		"optional is a word of no kind":   {`"id":"integer"},"request":{"method":"GET"`, `"id":{"type":"integer","optional":"yes"}},"request":{"method":"GET"`, `optional: true, or "part" if the part of the request the argument stands in means nothing without it`},
 		"expect for an argument":          {`"id":"integer"},"request":{"method":"GET"`, `"id":{"type":"integer","expect":true}},"request":{"method":"GET"`, "tools.get.args.id: expect and absent_when_empty are for fields"},
 		"a bad pattern":                   {`"A":"string"`, `"A":{"type":"string","pattern":"("}`, "tools.set.args.fields.A: pattern: error parsing regexp"},
 		"a pattern for a number":          {`"B":"number"}`, `"B":{"type":"number","pattern":"1"}}`, "pattern: only for a string"},
@@ -81,7 +82,7 @@ func TestParseErrors(t *testing.T) {
 		"a sign that is an object":       {`"ok":{"/id":"{id}"}`, `"ok":{"/id":{}}`, "tools.set.ok./id: a string, a number, true or false"},
 		"a sign without a slash":         {`"ok":{"/id":"{id}"}`, `"ok":{"id":"{id}"}`, `tools.set.ok.id: "id": a place in the answer starts with a slash`},
 		"a place with a stray tilde":     {`"result":"/r"`, `"result":"/a~b"`, "~ is written ~0"},
-		"ok for a read":                  {`"result":"/r"`, `"result":"/r","ok":{"/a":1}`, "tools.get: read, version, ok and refused are for a tool that changes"},
+		"ok for a read":                  {`"result":"/r"`, `"result":"/r","ok":{"/a":1}`, "tools.get: read, find, version, ok and refused are for a tool that changes"},
 		"show for a change":              {`"ok":{"/id":"{id}"}`, `"ok":{"/id":"{id}"},"show":["A"]`, "tools.set: result and show are for a tool that reads"},
 		"refused without values":         {`"ok":{"/id":"{id}"}`, `"ok":{"/id":"{id}"},"refused":{"/error":[]}`, "tools.set.refused./error: the values that mean"},
 		"refused is null":                {`"ok":{"/id":"{id}"}`, `"ok":{"/id":"{id}"},"refused":{"/error":[null]}`, "tools.set.refused./error: <nil>: a string, a number, true or false"},
@@ -89,16 +90,30 @@ func TestParseErrors(t *testing.T) {
  "get":{"kind":"read","args":{"shop":"string"},"request":{"method":"GET","path":"deal","query":{"shop":"{shop}"}},"show":["A"]},
  "set":{"kind":"update","read":"get","args":{"shop":{"type":"string","optional":true},"fields":{"A":"string"}},"request":{"method":"PATCH","path":"deal","body":{"shop":"{shop}","a":"{fields.A}"}},"ok":{"status":200}}}}`,
 			"tools.set.args.shop: get needs it to read the record, so it cannot be optional here"},
-		"a version that is not sent":  {`"ok":{"/id":"{id}"}`, `"ok":{"/id":"{id}"},"version":"/v"`, "tools.set.request: version is read, and {version} is not sent"},
-		"a version from nowhere":      {`"b":"{fields.B}"`, `"b":"{fields.B}","v":"{version}"`, "{version} is sent, and version does not say where the record has it"},
-		"a body for a GET":            {`"path":"deals/{id}"},"result"`, `"path":"deals/{id}","body":{}},"result"`, "tools.get.request.body: a GET request has no body"},
-		"free text inside a query":    {`"path":"deals/{id}"},"result"`, `"path":"deals/{id}","query":{"filter":"group=sales;name={name}"}},"result"`, "{name} is neither an argument"},
-		"a value for a name of a key": {`"b":"{fields.B}"`, `"{fields.B}":1`, "tools.set.request.body.{fields.B}: a value goes into the value of a key"},
-		"all fields inside a text":    {`"b":"{fields.B}"`, `"b":"{fields.B}","c":"all {fields}"`, "{fields} is a set of values"},
-		"a header of the model":       {`"X-Key":"{token}"`, `"X-Key":"{ID}"`, "headers.X-Key: {ID}: a header takes the names of secrets"},
-		"a header of net/http":        {`"X-Key":"{token}"`, `"content-length":"5"`, "headers.content-length: this header is not set by a description"},
-		"an idempotency key":          {`"path":"deals/{id}","body"`, `"path":"deals/{id}","headers":{"Idempotency-Key":"1"},"body"`, "tools.set.request.headers.Idempotency-Key: this header is not set"},
-		"a header with a line break":  {`"X-Key":"{token}"`, `"X-Key":"a\r\nHost: evil"`, "the value of a header is printable ASCII"},
+		"a version that is not sent":                 {`"ok":{"/id":"{id}"}`, `"ok":{"/id":"{id}"},"version":"/v"`, "tools.set.request: version is read, and {version} is not sent"},
+		"a version from nowhere":                     {`"b":"{fields.B}"`, `"b":"{fields.B}","v":"{version}"`, "{version} is sent, and version does not say where the record has it"},
+		"a body for a GET":                           {`"path":"deals/{id}"},"result"`, `"path":"deals/{id}","body":{}},"result"`, "tools.get.request.body: a GET request has no body"},
+		"free text inside a query":                   {`"path":"deals/{id}"},"result"`, `"path":"deals/{id}","query":{"filter":"group=sales;name={name}"}},"result"`, "{name} is neither an argument"},
+		"a value for a name of a key":                {`"b":"{fields.B}"`, `"{fields.B}":1`, "tools.set.request.body.{fields.B}: a value goes into the value of a key"},
+		"all fields inside a text":                   {`"b":"{fields.B}"`, `"b":"{fields.B}","c":"all {fields}"`, "{fields} is a set of values"},
+		"a header of the model":                      {`"X-Key":"{token}"`, `"X-Key":"{ID}"`, "headers.X-Key: {ID}: a header takes the names of secrets"},
+		"a header of net/http":                       {`"X-Key":"{token}"`, `"content-length":"5"`, "headers.content-length: this header is not set by a description"},
+		"an idempotency key":                         {`"path":"deals/{id}","body"`, `"path":"deals/{id}","headers":{"Idempotency-Key":"1"},"body"`, "tools.set.request.headers.Idempotency-Key: this header is not set"},
+		"a header that turns a read into a deletion": {`"X-Key":"{token}"`, `"X-HTTP-Method-Override":"DELETE"`, "headers.X-HTTP-Method-Override: this header is not set by a description"},
+		"a version in ok from nowhere":               {`"ok":{"/id":"{id}"}`, `"ok":{"/id":"{version}"}`, "tools.set.ok./id: {version} is neither an argument nor a field of the tool"},
+		"error is a number":                          {`"error":"/error"`, `"error":5`, "error: a place in the answer, such as"},
+		"error without a slash":                      {`"error":"/error"`, `"error":["/error","detail"]`, `error: "detail": a place in the answer starts with a slash`},
+		"error is the whole answer":                  {`"error":"/error"`, `"error":["/error",""]`, "error: an empty place: the whole answer is not the words of a refusal"},
+		"found from nowhere":                         {`"b":"{fields.B}"`, `"b":"{fields.B}","w":"{found}"`, "{found} is sent, and find does not say what to look for"},
+		"found as an argument":                       {`"args":{"id":"integer"},"request"`, `"args":{"id":"integer","found":"string"},"request"`, "tools.get.args.found: the name is the server's own"},
+		"found in the path from nowhere":             {`"path":"deals/{id}","body"`, `"path":"deals/{id}/{found}","body"`, "{found} is not an argument of the tool"},
+		"find for a read":                            {`"result":"/r"`, `"result":"/r","find":{"in":"get"}`, "tools.get: read, find, version, ok and refused are for a tool that changes"},
+		// Поле, которое не посылается, — слова модели: человек разрешил бы одно,
+		// а ушло бы другое.
+		"what is only expected is tied to nothing": {`"fields":{"A":"string","B":"number"}`, `"way":"string","fields":{"A":{"type":"string","expect":true}}`,
+			"tools.set.args.fields.A: it is only expected (expect), and nothing ties it to what is sent: name it in find, or give it an enum of the one value the request leads to"},
+		"two values are expected":    {`"B":"number"}`, `"B":{"type":"number","expect":true,"enum":[1,2]}}`, "tools.set.args.fields.B: it is only expected"},
+		"a header with a line break": {`"X-Key":"{token}"`, `"X-Key":"a\r\nHost: evil"`, "the value of a header is printable ASCII"},
 	} {
 		if n := strings.Count(small, tc.old); n != 1 {
 			t.Errorf("%s: the test finds its place %d times", name, n)
@@ -122,6 +137,103 @@ func TestParseErrors(t *testing.T) {
 	}
 	if _, err := Parse(append([]byte("\xef\xbb\xbf"), small...)); err != nil {
 		t.Errorf("a file saved by Notepad: %v", err)
+	}
+}
+
+// Поиск (find): где искать, по чему и что взять, — названо, есть в том чтении и
+// пригодится.
+func TestFindErrors(t *testing.T) {
+	parse(t, moving)
+	for name, tc := range map[string]struct{ old, new, want string }{
+		"no such tool":                 {`"in":"ways"`, `"in":"way"`, `tools.move.find.in: "way": name the tool of the kind read whose list has what to look for`},
+		"in a tool that changes":       {`"in":"ways"`, `"in":"move"`, `tools.move.find.in: "move": name the tool of the kind read`},
+		"takes what is not shown":      {`"take":"way"`, `"take":"id"`, `tools.move.find.take: "id": name the field ways shows that goes into the request as {found}`},
+		"takes nothing":                {`,"take":"way"`, ``, `tools.move.find.take: ""`},
+		"by what is not shown":         {`"by":{"status":`, `"by":{"to":"{fields.status}","status":`, "tools.move.find.by.to: ways does not show it"},
+		"by a constant":                {`"name":"{name}"`, `"name":"Close"`, `tools.move.find.by.name: "Close": an argument or a field of the tool`},
+		"by a part of a text":          {`"name":"{name}"`, `"name":"to {name}"`, `tools.move.find.by.name: "to {name}": an argument or a field`},
+		"by what is not there":         {`"name":"{name}"`, `"name":"{title}"`, `tools.move.find.by.name: "{title}": an argument or a field`},
+		"by all the fields":            {`"name":"{name}"`, `"name":"{fields}"`, `tools.move.find.by.name: "{fields}": an argument or a field`},
+		"by what may be left out only": {`"status":"{fields.status}","name"`, `"name"`, "tools.move.find.by: name at least one field, or an argument that is not optional, to find it by"},
+		"by nothing":                   {`"by":{"status":"{fields.status}","name":"{name}"},`, ``, "tools.move.find.by: name at least one field"},
+		"found is not sent":            {`"body":{"way":"{found}"}},"ok":{"/way":"{found}"}`, `"body":{}},"ok":{"status":200}`, "find looks for {found}, and it is not sent"},
+		"the list needs more": {`"ways":{"kind":"read","args":{"key":"string"},"request":{"method":"GET","path":"issue/{key}/ways"}`,
+			`"ways":{"kind":"read","args":{"key":"string","lang":"string"},"request":{"method":"GET","path":"issue/{key}/ways/{lang}"}`, "tools.move.args: ways needs the argument lang to read the record"},
+		"an argument for nothing": {`"name":"{name}"},`, `"status":"{fields.status}"},`, `the key "status" is repeated`},
+	} {
+		if n := strings.Count(moving, tc.old); n != 1 {
+			t.Errorf("%s: the test finds its place %d times", name, n)
+			continue
+		}
+		_, err := Parse([]byte(strings.Replace(moving, tc.old, tc.new, 1)))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s:\n  %v\nwant\n  %s", name, err, tc.want)
+		}
+	}
+	// Аргумент, который нужен только поиску, — в деле; без поиска — нет.
+	if _, err := Parse([]byte(strings.Replace(moving, `,"name":"{name}"}`, `}`, 1))); err == nil || !strings.Contains(err.Error(), "tools.move: the argument name goes nowhere") {
+		t.Errorf("an argument for nothing: %v", err)
+	}
+	// Значение, к которому запрос ведёт всегда, можно и не искать.
+	if _, err := Parse([]byte(strings.NewReplacer(`"status":{"type":"string","expect":true}`, `"status":{"type":"string","expect":true,"enum":["Done"]}`,
+		`"find":{"in":"ways","by":{"status":"{fields.status}","name":"{name}"},"take":"way"},`, ``, `,"name":{"type":"string","optional":true}`, ``,
+		`{"way":"{found}"}},"ok":{"/way":"{found}"}`, `{"way":"31"}},"ok":{"/way":"31"}`).Replace(moving))); err != nil {
+		t.Errorf("a request that always leads to one value: %v", err)
+	}
+	if text := strings.Join(parse(t, moving).Text(), "\n"); !strings.Contains(text, `with POST issue/{key}/ways {"way":"{found}"}; made when /way is {found}; checked with get; {found} is way of ways, where name is {name} and status is {fields.status}`) {
+		t.Errorf("in words:\n%s", text)
+	}
+}
+
+// ⭐ Постоянное условие описания не пропадает оттого, что агент не назвал
+// необязательного рядом: иначе вместо открытых сделок он прочёл бы все.
+func TestConstantsStay(t *testing.T) {
+	file := func(optional, request string) string {
+		return `{"name":"crm","tools":{"find":{"kind":"read","args":{"stage":{"type":"string","optional":` + optional + `},"n":{"type":"integer","optional":` + optional + `},"id":"integer"},"request":` + request + `,"show":["ID"]}}}`
+	}
+	sent := func(file string, args map[string]any) string {
+		t.Helper()
+		tool := parse(t, file).tools["find"]
+		a := map[string]any{"id": num("7")}
+		for k, v := range args {
+			a[k] = v
+		}
+		in, err := tool.input(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return jsonText(tool.fill(tool.request.body, in))
+	}
+	const flat = `{"method":"POST","path":"list/{id}","body":{"filter":{"CLOSED":"N","STAGE":"{stage}","deep":{"x":["{n}"]}},"start":"{n}"}}`
+	const list = `{"method":"POST","path":"list/{id}","body":{"filter":[{"field":"CLOSED","value":"N"},{"field":"STAGE","op":"=","value":"{stage}"}],"order":[["ID","{n}"]]}}`
+	stage := map[string]any{"stage": "WON"}
+	for name, tc := range map[string]struct {
+		file string
+		args map[string]any
+		want string
+	}{
+		"nothing is named":          {file(`true`, flat), nil, `{"filter":{"CLOSED":"N"}}`},
+		"a stage is":                {file(`true`, flat), stage, `{"filter":{"CLOSED":"N","STAGE":"WON"}}`},
+		"a condition of its own":    {file(`"part"`, list), nil, `{"filter":[{"field":"CLOSED","value":"N"}]}`},
+		"the same, named":           {file(`"part"`, list), stage, `{"filter":[{"field":"CLOSED","value":"N"},{"field":"STAGE","op":"=","value":"WON"}]}`},
+		"a condition without a way": {file(`true`, list), nil, `{"filter":[{"field":"CLOSED","value":"N"},{"field":"STAGE","op":"="}],"order":[["ID"]]}`},
+	} {
+		if got := sent(tc.file, tc.args); got != tc.want {
+			t.Errorf("%s: %s\nwant %s", name, got, tc.want)
+		}
+	}
+	// Части текста не отнять: текст без одного из значений не посылается весь, и
+	// с ним ушло бы условие, которое в нём стоит.
+	for at, request := range map[string]string{
+		"request.query.filter": `{"method":"GET","path":"list","query":{"filter":"closed=N;id={id};n={n}","s":"{stage}"}}`,
+		"request.body.q":       `{"method":"POST","path":"list","body":{"q":"closed=N;n={n}","s":"{stage}","id":"{id}"}}`,
+	} {
+		if _, err := Parse([]byte(file(`true`, request))); err == nil || !strings.Contains(err.Error(), "tools.find."+at+": the model may leave {n} out, and all the text around it would go with it") {
+			t.Errorf("%s: %v", at, err)
+		}
+		if _, err := Parse([]byte(file(`"part"`, request))); err != nil {
+			t.Errorf("%s, said to be of the argument: %v", at, err)
+		}
 	}
 }
 
@@ -170,7 +282,7 @@ func TestTools(t *testing.T) {
 	if info := s.Info(); info.Name != "evidencestore-esmcp-http/crm" || strings.Join(info.ActionTools, " ") != "set" || strings.Join(info.WriteTools, " ") != "set" {
 		t.Errorf("the server: %+v", info)
 	}
-	if text := strings.Join(s.d.Text(), "\n"); !strings.Contains(text, "set (id integer): changes A string, B date with PATCH deals/{id}; made when /id is {id}; checked with get") ||
+	if text := strings.Join(s.d.Text(), "\n"); !strings.Contains(text, `set (id integer): changes A string, B date with PATCH deals/{id} {"a":"{fields.A}","b":"{fields.B}"}; made when /id is {id}; checked with get`) ||
 		!strings.Contains(text, "get (id integer): reads GET deals/{id}, and the agent sees A, B") || !strings.Contains(text, s.d.Sum()) {
 		t.Errorf("the description in words:\n%s", text)
 	}
