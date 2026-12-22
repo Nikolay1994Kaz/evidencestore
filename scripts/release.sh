@@ -43,6 +43,8 @@ done
 for cmd in esverify escollect esgate esview esreceipt esmcp essetup esme; do
 	build windows amd64 "$cmd" # dist/esgate-windows-amd64.exe и т.д.
 done
+# Страница проверки доказательства в браузере (п. 129): одна на все системы.
+go run ./scripts/verifypage -o "$out/esverify.html"
 # Установщик офисного сервера и скрипт машины сотрудника — рядом с
 # бинарниками под Windows: их суммы — в SHA256SUMS, происхождение — в
 # attestation, как у бинарников.
@@ -73,7 +75,7 @@ done
 # обязан быть ровно коммитом тега. На GitHub Actions это отказ, локально —
 # предупреждение.
 for f in "$out"/*; do
-	case $f in *.ps1 | *.cmd | *.sh | *.tar.gz) continue ;; esac
+	case $f in *.ps1 | *.cmd | *.sh | *.tar.gz | *.html) continue ;; esac
 	if go version -m "$f" | grep -q 'vcs.modified=true'; then
 		echo "release.sh: $f собран из изменённого дерева (+dirty)" >&2
 		[ -z "${GITHUB_ACTIONS:-}" ] || exit 1

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{csp}}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>evidencestore</title>
+<style>{{style}}</style>
+</head>
+<body>
+<header>
+  <span class="brand">evidencestore</span>
+  <button type="button" id="lang" class="small"></button>
+</header>
+<main>
+  <h1 id="title"></h1>
+  <p id="lead" class="lead"></p>
+  <div id="drop" class="drop">
+    <strong id="drop-text"></strong> <span id="or"></span>
+    <button type="button" id="pick"></button>
+    <input type="file" id="files" multiple hidden>
+  </div>
+  <ol class="need">
+    <li id="s-proof"><b id="l-proof"></b><span id="h-proof"></span></li>
+    <li id="s-key"><b><label for="key" id="l-key"></label></b><span id="h-key"></span>
+      <input id="key" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" size="46"><span id="key-bad" class="warn" hidden></span></li>
+    <li id="s-tsa"><b id="l-tsa"></b><span id="h-tsa"></span></li>
+  </ol>
+  <div id="said" role="status"></div>
+  <div id="result" aria-live="polite"></div>
+  <button type="button" id="clear" class="small" hidden></button>
+</main>
+<footer>
+  <p><span id="f-page"></span> <span id="f-more"></span></p>
+  <p><a id="f-releases" href="https://github.com/Nikolay1994Kaz/evidencestore/releases" rel="noreferrer"></a> · <span id="version"></span></p>
+</footer>
+<script type="application/json" id="roots">{{roots}}</script>
+<script type="application/json" id="checks">{{checks}}</script>
+<script type="application/json" id="notes">{{notes}}</script>
+<script type="text/plain" id="program">{{program}}</script>
+<script>{{engine}}</script>
+<script>{{glue}}</script>
+<script>{{app}}</script>
+</body>
+</html>
