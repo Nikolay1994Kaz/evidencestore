@@ -130,7 +130,7 @@ func TestCheckHTTP(t *testing.T) {
 		"address https://crm.example.com/rest/{webhook}", "webhook is read from " + c.HTTP.Secrets["webhook"],
 		"note: rule 1: approve_over 5 asks nobody here: one call changes one record. Set approve_over to 0",
 		"note: rule 1: undo does nothing here",
-		"alerts: to json, the queue is " + filepath.Join(filepath.Dir(path), "receipts", "alerts.jsonl"),
+		"alerts: to json, the queue is " + filepath.Join(filepath.Dir(path), "receipts", "receipts.alerts", "alerts.jsonl"),
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in\n%s", want, out.String())

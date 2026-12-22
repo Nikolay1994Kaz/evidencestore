@@ -196,7 +196,7 @@ No collector reads this system, so the server tells people itself, through the s
 | `needs-approval` | a change waits for a decision, with the link to it; once for each request |
 | `refused` | the server stopped the agent at a limit; about the rate, once a minute at most |
 
-An alert names the system, the record by its number, the agent and its reason, not the values before and after. It is written to `alerts.jsonl` next to the receipts (`notify.file` names another place) and sent from there, so a messenger that is down gets it later. Over stdio there are as many servers as sessions, and one of them sends. A refusal by the rules, a denial by a person and an error of the system raise no alert: they are in the receipts.
+An alert names the system, the record by its number, the agent and its reason, not the values before and after. It is written to a file next to the receipts, `receipts.alerts/alerts.jsonl` for `receipts.jsonl` (`notify.file` names another place, one for each server), and sent from there, so a messenger that is down gets it later. Over stdio there are as many servers as sessions, and one of them sends. A refusal by the rules, a denial by a person and an error of the system raise no alert: they are in the receipts.
 
 ## Limits
 

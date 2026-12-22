@@ -163,3 +163,27 @@ func TestNotifyTest(t *testing.T) {
 		t.Errorf("without notify: %d %s", code, errs.String())
 	}
 }
+
+// Очередь по умолчанию — своя у каждого сервера, и когда квитанции двух лежат
+// в одной папке: с общей очередью, замком и курсорами один доставлял бы тревоги
+// другого своим получателям.
+func TestAlertsPlace(t *testing.T) {
+	dir := t.TempDir()
+	at := func(receipts, file string) string {
+		c := &Config{System: "http", Receipts: receipts, Notify: &Notify{File: file, To: []alert.Target{{Name: "json", Type: "json", URL: "https://x.example/"}}}}
+		if errs := c.notify(dir); len(errs) > 0 {
+			t.Fatal(errs)
+		}
+		return c.Notify.File
+	}
+	for _, tc := range [][3]string{
+		{filepath.Join(dir, "crm.jsonl"), "", filepath.Join(dir, "crm.alerts", "alerts.jsonl")},
+		{filepath.Join(dir, "1c.jsonl"), "", filepath.Join(dir, "1c.alerts", "alerts.jsonl")},
+		{"receipts/receipts.jsonl", "", filepath.Join(dir, "receipts", "receipts.alerts", "alerts.jsonl")},
+		{filepath.Join(dir, "crm.jsonl"), "mine.jsonl", filepath.Join(dir, "mine.jsonl")},
+	} {
+		if got := at(tc[0], tc[1]); got != tc[2] {
+			t.Errorf("receipts %s, file %q: %s, want %s", tc[0], tc[1], got, tc[2])
+		}
+	}
+}

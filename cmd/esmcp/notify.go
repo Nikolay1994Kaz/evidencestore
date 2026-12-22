@@ -33,8 +33,10 @@ type Notify struct {
 	// To — получатели: type telegram (token, chat), slack (url), json (url);
 	// name — имя, если их несколько одного вида.
 	To []alert.Target `json:"to"`
-	// File — очередь тревог; по умолчанию alerts.jsonl рядом с файлом
-	// квитанций. Рядом с ней — курсоры получателей.
+	// File — очередь тревог; по умолчанию alerts.jsonl в своём каталоге рядом с
+	// файлом квитанций (receipts.jsonl → receipts.alerts). Рядом с ней — её
+	// замок и курсоры получателей: у двух серверов они свои, иначе один
+	// доставлял бы тревоги другого и считал их своими.
 	File string `json:"file"`
 }
 
@@ -53,7 +55,7 @@ func (c *Config) notify(dir string) []error {
 	}
 	switch {
 	case n.File == "" && c.Receipts != "":
-		n.File = filepath.Join(filepath.Dir(c.Receipts), "alerts.jsonl")
+		n.File = filepath.Join(strings.TrimSuffix(c.Receipts, filepath.Ext(c.Receipts))+".alerts", "alerts.jsonl")
 		if !filepath.IsAbs(n.File) {
 			n.File = filepath.Join(dir, n.File)
 		}
