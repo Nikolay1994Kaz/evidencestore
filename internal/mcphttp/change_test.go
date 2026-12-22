@@ -66,6 +66,7 @@ func TestWhereAChangeBreaks(t *testing.T) {
 		{"redirect", "unknown", seenOld, "it answered 307", false},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel() // каждый случай ждёт своего срока
 			c := newCRM(t, nil)
 			c.mode = tc.mode
 			r := newReceipts(t)
@@ -381,6 +382,7 @@ func TestACodeIsNotEnough(t *testing.T) {
 		"a page where a number is expected":    {value, page, busy, "unknown", seenUnread, "it answered 200: OK, with something that is not JSON"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s, r, sent := coded(t, tc.ok, tc.change, tc.after)
 			text, isErr := callTool(t, s, "set", `{"id":1,"fields":{"A":"new"},"reason":"r"}`)
 			rs := readReceipts(t, r)

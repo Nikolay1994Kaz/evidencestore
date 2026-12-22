@@ -7,7 +7,7 @@
   "./internal/view/",
   "./internal/approver/"
  ],
- "run": "(HTTP|Notify|Alert|Change|Sum|Kept|TryLock|BodyOf|Record|Approv|Settle)",
+ "run": "(HTTP|Notify|Alert|Change|Sum|Kept|TryLock|BodyOf|Record|Approv|Settle|Session|Limit|Down|Client|Program)",
  "note": "Вокруг системы с HTTP API (п. 130): настройки esmcp и тревоги из него самого, изменение записи в отпечатке одобрения и на страницах, квитанция исхода байт в байт (P-950).",
  "mutations": [
   {
@@ -32,7 +32,7 @@
    "name": "N4 доставляют все сеансы",
    "file": "cmd/esmcp/notify.go",
    "old": "if err != nil || !ok {\n\t\treturn nil, nil, err",
-   "new": "if err != nil {\n\t\treturn nil, nil, err"
+   "new": "if err != nil || !ok && false {\n\t\treturn nil, nil, err"
   },
   {
    "name": "N5 неизвестный исход — не тревога",
@@ -61,8 +61,8 @@
   {
    "name": "N9 отказ человека — тревога",
    "file": "cmd/esmcp/notify.go",
-   "old": "case mcpcore.CauseNotApproved, mcpcore.CauseDenied:\n\t\treturn ev, false",
-   "new": "case mcpcore.CauseNotApproved, mcpcore.CauseDenied:"
+   "old": "case mcpcore.CauseNotApproved, mcpcore.CauseDenied, mcpcore.CauseRepeated:\n\t\treturn ev, false",
+   "new": "case mcpcore.CauseNotApproved, mcpcore.CauseDenied, mcpcore.CauseRepeated:\n\t\t_ = ev"
   },
   {
    "name": "N10 о частоте — каждый раз",
@@ -261,6 +261,60 @@
    "file": "internal/approver/approver.go",
    "old": "d.Parts, d.Change, d.Sum = parts, change, sum",
    "new": "d.Parts, d.Sum = parts, sum\n\t_ = change"
+  },
+  {
+   "name": "N18 о пределе — на каждый отказ",
+   "file": "cmd/esmcp/notify.go",
+   "old": "ok && now.Sub(last) < limitQuiet {",
+   "new": "ok && now.Sub(last) < 0 {"
+  },
+  {
+   "name": "N19 предел одного агента глушит другого",
+   "file": "cmd/esmcp/notify.go",
+   "old": "key, now := e.Agent+\"\\n\"+e.Cause, a.now()",
+   "new": "key, now := e.Cause, a.now()"
+  },
+  {
+   "name": "N20 последний сеанс уходит, не доставив",
+   "file": "cmd/esmcp/notify.go",
+   "old": "\t\t\tstopping = true\n",
+   "new": "\t\t\treturn\n"
+  },
+  {
+   "name": "E1 при запуске спрашивают один раз",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\t\t\t\ttime.Sleep(pause)\n",
+   "new": "\t\t\t\t\tif pause > 0 {\n\t\t\t\t\t\treturn\n\t\t\t\t\t}\n"
+  },
+  {
+   "name": "E2 закрытая труба убивает сервер",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tsignal.Ignore(syscall.SIGPIPE)\n",
+   "new": ""
+  },
+  {
+   "name": "E3 закрытое окно убивает сервер",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tlist = append(list, syscall.SIGHUP)\n",
+   "new": "\t\t_ = list\n"
+  },
+  {
+   "name": "E4 ключ из адреса показан в -check",
+   "file": "cmd/esmcp/httpsys.go",
+   "old": "addr, raw := h.address().Text()",
+   "new": "_, raw := h.address().Text()\n\taddr := h.BaseURL"
+  },
+  {
+   "name": "G5 свободный текст в названии записи — без кавычек",
+   "file": "internal/gateway/change.go",
+   "old": "return r == ',' || r == '\"' || unicode.IsSpace(r) || !unicode.IsPrint(r) }) {",
+   "new": "return false }) {"
+  },
+  {
+   "name": "W5 страница одобрений не знает, что в записи иное",
+   "file": "internal/view/actions.go",
+   "old": "Outcome: u.Outcome, Seen: u.Seen}",
+   "new": "Outcome: u.Outcome}"
   }
  ]
 }

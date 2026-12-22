@@ -1,0 +1,149 @@
+{
+ "packages": [
+  "./internal/mcpcore/",
+  "./internal/alert/",
+  "./internal/mcp1c/"
+ ],
+ "run": "(Repeated|Unheard|Doubts|AnotherSession|APanicInFate|TestSettle|Shared|Close|Digest|Target|Switching|Torn)",
+ "note": "Ядро и тревоги ради системы без транзакций (п. 130, заход 23.12): повтор изменения, о котором агент мог не узнать, оборванное другим сеансом, общая очередь тревог, ответ 101.",
+ "mutations": [
+  {
+   "name": "K1 повтор другим инструментом — повтор",
+   "file": "internal/mcpcore/repeat.go",
+   "old": "if d.Tool == st.b.Common().Tool && now",
+   "new": "if now"
+  },
+  {
+   "name": "K2 помнится дольше срока",
+   "file": "internal/mcpcore/repeat.go",
+   "old": "now.Sub(d.Time()) <= RepeatKeep && ",
+   "new": ""
+  },
+  {
+   "name": "K3 рассказанное помнится",
+   "file": "internal/mcpcore/repeat.go",
+   "old": "if !a.Unheard {\n\t\t\tu.Doubts",
+   "new": "if false {\n\t\t\tu.Doubts"
+  },
+  {
+   "name": "K4 отказ, которого не дождались, — рассказ",
+   "file": "internal/mcpcore/repeat.go",
+   "old": "if !a.Unheard {\n\t\t\tu.Doubts",
+   "new": "if true {\n\t\t\tu.Doubts"
+  },
+  {
+   "name": "K5 неизвестный исход забыт после рассказа",
+   "file": "internal/mcpcore/repeat.go",
+   "old": "d.ActionID == a.Repeats && d.Unheard })",
+   "new": "d.ActionID == a.Repeats })"
+  },
+  {
+   "name": "K6 помнится сколько угодно",
+   "file": "internal/mcpcore/repeat.go",
+   "old": "n > 0 {\n\t\tu.Doubts = slices.Delete",
+   "new": "n > 0 && false {\n\t\tu.Doubts = slices.Delete"
+  },
+  {
+   "name": "K7 долгий ответ услышан",
+   "file": "internal/mcpcore/act.go",
+   "old": "(Stopped(ctx) != nil || time.Since(began) >= slowAnswer)",
+   "new": "Stopped(ctx) != nil"
+  },
+  {
+   "name": "K8 ушедший клиент услышал",
+   "file": "internal/mcpcore/act.go",
+   "old": "(Stopped(ctx) != nil || time.Since(began) >= slowAnswer)",
+   "new": "time.Since(began) >= slowAnswer"
+  },
+  {
+   "name": "K9 не услышал и отказа — не сказано",
+   "file": "internal/mcpcore/act.go",
+   "old": "(st.intent || a.Cause == CauseRepeated) && ",
+   "new": "st.intent && "
+  },
+  {
+   "name": "K10 помета у систем, где она не нужна",
+   "file": "internal/mcpcore/act.go",
+   "old": "a.Unheard = c.mindsRepeats() && ",
+   "new": "a.Unheard = "
+  },
+  {
+   "name": "K11 оборванное другим сеансом ждёт запуска",
+   "file": "internal/mcpcore/act.go",
+   "old": "if !c.settled.Load() || c.cutIn() {",
+   "new": "if !c.settled.Load() {"
+  },
+  {
+   "name": "K12 после паники спрашивают каждый раз",
+   "file": "internal/mcpcore/settle.go",
+   "old": "case errors.Is(err, errInside):\n\t\t\tc.hold(id)\n",
+   "new": "case errors.Is(err, errInside):\n"
+  },
+  {
+   "name": "K13 о чужом спрашивают каждый раз",
+   "file": "internal/mcpcore/settle.go",
+   "old": "case b == nil:\n\t\t\tc.hold(id)\n",
+   "new": "case b == nil:\n"
+  },
+  {
+   "name": "K14 выясненное после остановки услышано",
+   "file": "internal/mcpcore/settle.go",
+   "old": "a.Unheard = c.mindsRepeats()",
+   "new": "a.Unheard = false"
+  },
+  {
+   "name": "K15 исход не запоминается",
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\tu.doubted(c.adapter, cut, a, r, r.Time)\n",
+   "new": "\t\t_ = cut\n"
+  },
+  {
+   "name": "K16 состояние не чистится",
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\tu.Doubts = slices.DeleteFunc(u.Doubts, func(d Doubt) bool { return ms-d.At > RepeatKeep.Milliseconds() })\n",
+   "new": ""
+  },
+  {
+   "name": "L1 открытие очереди режет чужую строку",
+   "file": "internal/alert/alert.go",
+   "old": "func OpenShared(path string) (*Log, error) {\n\tf, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)",
+   "new": "func OpenShared(path string) (*Log, error) {\n\tf, err := OpenLines(path)"
+  },
+  {
+   "name": "L2 тревога приклеивается к обрывку",
+   "file": "internal/alert/alert.go",
+   "old": "\tif torn {\n",
+   "new": "\tif torn && false {\n"
+  },
+  {
+   "name": "L3 на выходе в очередь не смотрят",
+   "file": "internal/alert/notify.go",
+   "old": "if items, err = s.pending(); err != nil || len(items) == 0 {\n\t\t\t\t\treturn",
+   "new": "if true {\n\t\t\t\t\treturn"
+  },
+  {
+   "name": "L4 ответ 101 получателя читается",
+   "file": "internal/alert/notify.go",
+   "old": "if resp.StatusCode == http.StatusSwitchingProtocols {",
+   "new": "if false {"
+  },
+  {
+   "name": "L5 действия в сводке не названы",
+   "file": "internal/alert/alert.go",
+   "old": "if e.XID == 0 && e.Action != nil && e.Action.ID != \"\" && len(actions) < 20 {",
+   "new": "if false {"
+  },
+  {
+   "name": "L6 о пустой строке очереди — предупреждение",
+   "file": "internal/alert/notify.go",
+   "old": "if len(line) > 1 {",
+   "new": "if len(line) > 0 {"
+  },
+  {
+   "name": "Q1 ответ 101 от 1С читается",
+   "file": "internal/mcp1c/client.go",
+   "old": "if resp.StatusCode == http.StatusSwitchingProtocols {",
+   "new": "if false {"
+  }
+ ]
+}
