@@ -159,6 +159,19 @@ func TestSessionsDeliverOnce(t *testing.T) {
 // кончился: на выходе он доставляет её сам — следующего запуска могло бы и не
 // быть.
 func TestTheLastSessionDelivers(t *testing.T) {
+	t.Run("stdin is closed", func(t *testing.T) { lastSessionDelivers(t, (*alerts).Close) })
+	t.Run("a signal", func(t *testing.T) {
+		left := -1
+		defer func(was func(int)) { osExit = was }(osExit)
+		osExit = func(code int) { left = code }
+		lastSessionDelivers(t, func(a *alerts) { a.exit(3) })
+		if left != 3 {
+			t.Errorf("the server left with %d", left)
+		}
+	})
+}
+
+func lastSessionDelivers(t *testing.T, leave func(*alerts)) {
 	people := newTarget(t)
 	dir, log := t.TempDir(), slog.New(slog.DiscardHandler)
 	open := func() *alerts {
@@ -176,7 +189,7 @@ func TestTheLastSessionDelivers(t *testing.T) {
 	if err := second.queue.Append(ev); err != nil {
 		t.Fatal(err)
 	}
-	second.Close()
+	leave(second)
 	if got := people.wait(t, 0); len(got) != 1 || !strings.Contains(got[0], "waits for a decision") {
 		t.Errorf("both sessions have ended, and the target got %q", got)
 	}

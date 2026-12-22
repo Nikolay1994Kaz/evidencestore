@@ -103,8 +103,8 @@
   {
    "name": "N16 перед выходом не дослано",
    "file": "cmd/esmcp/notify.go",
-   "old": "\ta.Close()\n\tos.Exit(code)",
-   "new": "\tos.Exit(code)"
+   "old": "\ta.Close()\n\tosExit(code)",
+   "new": "\tosExit(code)"
   },
   {
    "name": "N17 проба всегда удачна",

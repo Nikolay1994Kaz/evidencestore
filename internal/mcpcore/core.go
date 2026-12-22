@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
@@ -163,11 +162,6 @@ type Core struct {
 	client json.RawMessage
 	// recent — квитанции сеанса, когда файла квитанций нет: последние 50.
 	recent []Entry
-	// settled — исходы оборвавшихся действий агента выяснены (settle.go):
-	// до того каждое действие сначала выясняет их. Паника посреди вызова и
-	// незаписанная квитанция исхода оставляют намерение без исхода — и
-	// снимают отметку.
-	settled atomic.Bool
 	// skips — действия без исхода, о которых это ядро уже спросило зря (паника
 	// адаптера, чужое действие): их выясняет следующий запуск, а не каждый
 	// вызов (settle.go).

@@ -240,12 +240,11 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 		return &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageStopped, Err: err}
 	}
 	// Действия агента, оборвавшиеся посреди (сервер убит, паника, квитанция
-	// исхода не записалась), — их исходы у системы, раньше этого: пока
-	// исхода нет, они в счёте окна худшим случаем. Не вышло — действие идёт,
-	// следующее спросит снова. Оборвать могло и другой сеанс того же агента,
-	// пока этот работал: под замком идущих действий нет, и открытое — оборвано
-	// (P-957).
-	if !c.settled.Load() || c.cutIn() {
+	// исхода не записалась, убит другой сеанс того же агента; P-957), — их
+	// исходы у системы, раньше этого: под замком идущих действий нет, и
+	// открытое — оборвано. Пока исхода нет, они в счёте окна худшим случаем. Не
+	// вышло — действие идёт, следующее спросит снова.
+	if c.cutIn() {
 		sctx := ctx
 		if sctx == nil {
 			sctx = context.Background()
@@ -287,7 +286,6 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 		// Действие без квитанции — дыра в учёте: о ней должен узнать и агент, и
 		// оператор. Намерение осталось без исхода: следующее действие спросит
 		// систему, чем это кончилось (Settle).
-		c.settled.Store(false)
 		c.log.Error("receipt not written", "action", a.ActionID, "outcome", a.Outcome, "err", werr)
 		return &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Cause: a.Cause, Stage: stage, Err: err, Lost: werr}
 	}

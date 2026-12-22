@@ -513,7 +513,7 @@
   {
    "name": "T5 действие не выясняет оборванные прежде себя",
    "file": "internal/mcpcore/act.go",
-   "old": "\tif !c.settled.Load() || c.cutIn() {",
+   "old": "\tif c.cutIn() {",
    "new": "\tif false {"
   },
   {
