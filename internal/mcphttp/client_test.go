@@ -91,12 +91,12 @@ func TestTheKeyDoesNotLeak(t *testing.T) {
 	forms := []string{key, url.PathEscape(key), url.QueryEscape(key), "s3cr3t", "k3y+with"}
 	var mode atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.URL.Path, key) || r.Header.Get("Authorization") != "Bearer "+key {
+		if !strings.HasPrefix(r.URL.EscapedPath(), "/"+url.PathEscape(key)+"/deals/") || r.Header.Get("Authorization") != "Bearer "+key {
 			t.Errorf("the system got no key: %s %s", r.URL, r.Header)
 		}
 		switch mode.Load() {
 		case "echo in a record":
-			reply(w, 200, map[string]any{"A": "token " + key, "B": []any{map[string]any{"link": "https://x/" + url.PathEscape(key) + "/a"}}})
+			reply(w, 200, map[string]any{"A": "token " + key, "B": []any{map[string]any{"link": "https://x/" + url.PathEscape(key) + "/a", key: "a name"}}})
 		case "echo in an error":
 			reply(w, 403, map[string]any{"error": "the token " + key + " has no right"})
 		case "echo in a page":
@@ -105,6 +105,10 @@ func TestTheKeyDoesNotLeak(t *testing.T) {
 		case "echo at the edge": // ключ — там, где текст ошибки кончается
 			w.WriteHeader(500)
 			fmt.Fprint(w, strings.Repeat("x", maxErrorText-10)+" "+key)
+		case "echo that is not HTTP": // net/http повторяет в ошибке то, чего не понял
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			fmt.Fprintf(conn, "%s\r\n\r\n", key)
+			conn.Close()
 		case "cut":
 			cut(w)
 		case "slow":
@@ -116,13 +120,14 @@ func TestTheKeyDoesNotLeak(t *testing.T) {
 	at := secretFile(t, key)
 	s := New(Config{Description: parse(t, file), Address: Address{BaseURL: srv.URL + "/{hook}", Secrets: map[string]string{"token": at, "hook": at}}, ReplyTimeout: 300 * time.Millisecond},
 		slog.New(slog.NewTextHandler(&logs, nil)))
-	for _, m := range []string{"echo in a record", "echo in an error", "echo in a page", "echo at the edge", "cut", "slow", "down"} {
+	for _, m := range []string{"echo in a record", "echo in an error", "echo in a page", "echo at the edge", "echo that is not HTTP", "cut", "slow", "down"} {
 		mode.Store(m)
 		if m == "down" {
 			srv.Close()
 		}
 		text, isErr := callTool(t, s, "get", `{"id":1}`)
-		if isErr == (m == "echo in a record") {
+		// И адреса системы в ошибке нет: он — в настройках сервера.
+		if isErr == (m == "echo in a record") || strings.Contains(text, srv.URL) {
 			t.Errorf("%s: %v %s", m, isErr, text)
 		}
 		for _, f := range forms {
@@ -138,14 +143,15 @@ func TestTheKeyIsReadAnew(t *testing.T) {
 	var got atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.Store(r.Header.Get("X-Key"))
-		reply(w, 200, map[string]any{"r": map[string]any{"A": "x"}})
+		reply(w, 200, map[string]any{"r": map[string]any{"A": "x", "B": "it was the first key"}})
 	}))
 	defer srv.Close()
 	path := secretFile(t, "the first key")
 	s := New(Config{Description: parse(t, small), Address: Address{BaseURL: srv.URL, Secrets: map[string]string{"token": path}}}, nil)
 	for _, key := range []string{"the first key", "the second key"} {
 		os.WriteFile(path, []byte(key), 0o600)
-		if text, isErr := callTool(t, s, "get", `{"id":1}`); isErr || got.Load() != key {
+		// Прежний ключ после смены — тоже тайна: система может помнить его.
+		if text, isErr := callTool(t, s, "get", `{"id":1}`); isErr || got.Load() != key || strings.Contains(text, "the first key") {
 			t.Errorf("%s: the system got %v; %s", key, got.Load(), text)
 		}
 	}

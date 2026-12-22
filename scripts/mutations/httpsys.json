@@ -194,7 +194,7 @@
    "name": "D32 свободный текст модели внутри чужого — можно",
    "file": "internal/mcphttp/desc.go",
    "old": "case !whole && !q.plain():",
-   "new": "case false:"
+   "new": "case !whole && !q.plain() && false:"
   },
   {
    "name": "D33 подстановка в имени ключа тела — можно",
@@ -320,7 +320,7 @@
    "name": "V9 числа сравниваются по буквам",
    "file": "internal/mcphttp/value.go",
    "old": "return \"n:\" + r.RatString()",
-   "new": "return \"n:\" + n"
+   "new": "_ = r\n\t\t\t\treturn \"n:\" + n"
   },
   {
    "name": "V10 Y — не true",
@@ -404,7 +404,7 @@
    "name": "V23 текст с ненайденной подстановкой уходит",
    "file": "internal/mcphttp/value.go",
    "old": "if n > 0 && !ok {",
-   "new": "if false {"
+   "new": "if n > 0 && !ok && false {"
   },
   {
    "name": "V24 косая черта в значении пути",
@@ -416,7 +416,7 @@
    "name": "V25 .. из значений пути",
    "file": "internal/mcphttp/value.go",
    "old": "if seg == \".\" || seg == \"..\" {",
-   "new": "if false {"
+   "new": "if seg == \".\" && seg == \"..\" {"
   },
   {
    "name": "V26 пустое место по пути — ошибка",
@@ -500,13 +500,13 @@
    "name": "C9 потерянный ответ — не ушло",
    "file": "internal/mcphttp/client.go",
    "old": "err = errors.New(c.clean(cause(err))); !connected {",
-   "new": "err = errors.New(c.clean(cause(err))); true {"
+   "new": "err = errors.New(c.clean(cause(err))); !connected || true {"
   },
   {
    "name": "C10 не соединились — могло уйти",
    "file": "internal/mcphttp/client.go",
    "old": "err = errors.New(c.clean(cause(err))); !connected {",
-   "new": "err = errors.New(c.clean(cause(err))); false {"
+   "new": "err = errors.New(c.clean(cause(err))); !connected && false {"
   },
   {
    "name": "C11 хвост после JSON — можно",
@@ -587,6 +587,12 @@
    "new": "return own[h[1:len(h)-1]] })"
   },
   {
+   "name": "C24 ключ в имени поля остаётся",
+   "file": "internal/mcphttp/client.go",
+   "old": "out[c.clean(k)] = c.cleanAll(x[k])",
+   "new": "out[k] = c.cleanAll(x[k])"
+  },
+  {
    "name": "A1 успех — любой из признаков",
    "file": "internal/mcphttp/change.go",
    "old": "done = done && k.shows(t, in, a)",
@@ -596,13 +602,13 @@
    "name": "A2 признак отказа не читается",
    "file": "internal/mcphttp/change.go",
    "old": "refused = refused || k.shows(t, in, a)",
-   "new": "refused = refused || false"
+   "new": "refused = refused && k.shows(t, in, a)"
   },
   {
    "name": "A3 408 — отказ",
    "file": "internal/mcphttp/change.go",
    "old": "a.code/100 == 4 && a.code != http.StatusRequestTimeout,",
-   "new": "a.code/100 == 4,"
+   "new": "a.code/100 == 4 && a.code != http.StatusGatewayTimeout,"
   },
   {
    "name": "A4 5xx — отказ",
@@ -680,7 +686,7 @@
    "name": "A16 поле, которого в записи нет, — пусто",
    "file": "internal/mcphttp/change.go",
    "old": "if !ok && !t.fields[name].absent {",
-   "new": "if false {"
+   "new": "if !ok && !t.fields[name].absent && false {"
   },
   {
    "name": "A17 изменение любой длины",
@@ -734,7 +740,7 @@
    "name": "A25 прежнего значения нет в квитанции",
    "file": "internal/mcphttp/change.go",
    "old": "rc.Change.Before[name] = v",
-   "new": "rc.Change.Before[name] = nil"
+   "new": "rc.Change.Before[name], _ = nil, v"
   },
   {
    "name": "A26 версия не уходит",
@@ -758,7 +764,7 @@
    "name": "A29 запись без версии посылается",
    "file": "internal/mcphttp/change.go",
    "old": "if _, isScalar := text(v); !ok || v == nil || !isScalar {",
-   "new": "if _, isScalar := text(v); false && !isScalar {"
+   "new": "if _, isScalar := text(v); (!ok || v == nil || !isScalar) && false {"
   },
   {
    "name": "A30 причина слов «rolled back» остаётся",
@@ -854,7 +860,7 @@
    "name": "M14 причина не строкой — можно",
    "file": "internal/mcphttp/mcphttp.go",
    "old": "if given && !ok {",
-   "new": "if false {"
+   "new": "if given && !ok && false {"
   },
   {
    "name": "M15 в отказе правил нет того, что просили",
@@ -890,7 +896,7 @@
    "name": "S2 новых значений нет — сделано",
    "file": "internal/mcphttp/settle.go",
    "old": "t.fields[name].fingerprint(v) != want {",
-   "new": "false {"
+   "new": "t.fields[name].fingerprint(v) != want && false {"
   },
   {
    "name": "S3 записи нет — спросить снова",

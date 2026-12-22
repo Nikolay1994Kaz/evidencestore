@@ -27,7 +27,13 @@ func TestSettle(t *testing.T) {
 		{"the record is gone", func(c *crm) { c.set("ID", "5") }, "", "unknown", mcpcore.CauseCannotTell, "Not found"},
 		{"the description has changed", func(c *crm) { c.apply(map[string]any{"STAGE_ID": "WON", "OPPORTUNITY": json.Number("2500")}) },
 			strings.Replace(crmFile, "The stage", "The stage of the deal", 1), "unknown", mcpcore.CauseCannotTell, "the description of the system has changed since"},
+		{"no such record", func(c *crm) { c.getCode = 404 }, "", "unknown", mcpcore.CauseCannotTell, "crm has no such record (404): no deal for you"},
+		{"the request is wrong", func(c *crm) { c.getCode = 422 }, "", "unknown", mcpcore.CauseCannotTell, "crm answered 422"},
 		{"the system does not answer", func(c *crm) { c.srv.Close() }, "", "", "", "did not answer"},
+		{"the system is busy", func(c *crm) { c.getCode = 429 }, "", "", "", "crm answered 429"},
+		{"the system is broken", func(c *crm) { c.getCode = 502 }, "", "", "", "crm answered 502"},
+		{"the key is refused", func(c *crm) { c.getCode = 401 }, "", "", "", "did not accept the key"},
+		{"the key has no right", func(c *crm) { c.getCode = 403 }, "", "", "", "crm answered 403"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCRM(t, nil)
@@ -59,6 +65,9 @@ func TestSettle(t *testing.T) {
 			if o.ActionID != rs[0].ActionID || o.Outcome != tc.outcome || o.Cause != tc.cause || !strings.Contains(o.Error, tc.why) || !strings.Contains(string(o.raw.Body), `"settled"`) ||
 				(tc.outcome == "committed") != (o.Rows == 1) || (tc.outcome == "unknown") != o.RowsUnknown || o.Record != "id 410" || o.Change != nil {
 				t.Errorf("the outcome: %+v", o.Receipt)
+			}
+			if tc.outcome == "committed" && !strings.Contains(string(o.raw.Body), `"settled":"by reading the record back, after the action ended without its outcome receipt"`) {
+				t.Errorf("the outcome does not say how it was found out: %s", o.raw.Body)
 			}
 			// Ни одного изменения выяснение не послало.
 			if _, sent := c.count(); sent != 0 {
@@ -96,5 +105,23 @@ func TestSettleKey(t *testing.T) {
 		if key := s.SettleKey(e); key != nil {
 			t.Errorf("%s: a key %s", tool, key)
 		}
+	}
+}
+
+// Номер записи длиннее 2^53 после перезапуска — тот же номер: по округлённому
+// выяснили бы чужую запись.
+func TestSettleLongNumber(t *testing.T) {
+	const id = "9007199254740993"
+	c := newCRM(t, nil)
+	c.set("ID", id)
+	r := newReceipts(t)
+	s := c.server(r, limits, nil)
+	s.beforeSend = func() { c.set("STAGE_ID", "WON"); panic("kill -9") }
+	s.Core().HandleContext(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update_deal","arguments":{"id":`+id+`,"fields":{"STAGE_ID":"WON"},"reason":"r"}}}`))
+	if n, err := c.server(r, limits, nil).Settle(t.Context()); n != 1 || err != nil {
+		t.Fatalf("settled %d: %v", n, err)
+	}
+	if rs := readReceipts(t, r); rs[1].Outcome != "committed" || rs[1].Record != "id "+id {
+		t.Errorf("the outcome: %+v", rs[1].Receipt)
 	}
 }

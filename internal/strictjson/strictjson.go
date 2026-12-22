@@ -82,13 +82,21 @@ func NoRepeatedKeys(text []byte) error {
 		return nil
 	}
 	switch err := walk(); {
-	case errors.Is(err, io.EOF) && len(bytes.TrimSpace(text)) == 0:
+	case err == nil:
+		return nil
+	case len(bytes.TrimSpace(text)) == 0:
 		return errors.New("the file is empty")
-	case errors.Is(err, io.EOF):
-		return errors.New("the JSON is cut short: a bracket or a value is missing at its end")
+	case cutShort(err):
+		return errors.New("the JSON is cut short: a bracket, a quote or a value is missing at its end")
 	default:
 		return err
 	}
+}
+
+// cutShort — текст кончился раньше, чем JSON. Каким словом encoding/json это
+// называет, зависит от места обрыва и от версии Go.
+func cutShort(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(err.Error(), "unexpected end of JSON input") || strings.Contains(err.Error(), "unexpected EOF")
 }
 
 // foldKey — ключ без регистра, как поля сопоставляет encoding/json

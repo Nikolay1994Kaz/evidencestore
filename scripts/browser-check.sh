@@ -23,7 +23,10 @@ cleanup() {
 	for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
 	wait 2>/dev/null || true
 	if [ "$MODE" = policy ]; then sudo rm -f /etc/opt/chrome/policies/managed/evidencestore-check.json; fi
-	[ -n "${KEEP:-}" ] && echo "kept: $T" || rm -rf "$T"
+	if [ -n "${KEEP:-}" ]; then echo "kept: $T"; return; fi
+	# Браузер ещё дописывает свой профиль, когда проверка уже кончилась: папка,
+	# которая сразу не удалилась, — не её провал.
+	rm -rf "$T" 2>/dev/null || { sleep 3; rm -rf "$T"; } || true
 }
 trap cleanup EXIT
 port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }

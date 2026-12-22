@@ -61,6 +61,7 @@ type crm struct {
 	mu      sync.Mutex
 	deal    map[string]any
 	mode    string
+	getCode int                   // чем ответить на чтение вместо записи; 0 — записью
 	updates int                   // сколько изменений пришло
 	reads   int                   // сколько чтений
 	bodies  []string              // тела изменений, как пришли
@@ -151,6 +152,10 @@ func (c *crm) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		if c.getCode != 0 {
+			reply(w, c.getCode, map[string]any{"error": "", "error_description": "no deal for you"})
+			return
+		}
 		if fmt.Sprint(body["id"]) != fmt.Sprint(c.deal["ID"]) {
 			reply(w, 400, map[string]any{"error": "", "error_description": "Not found"})
 			return
@@ -230,6 +235,16 @@ func (c *crm) update(w http.ResponseWriter, r *http.Request, mode string, fields
 	case "lagging": // успех, а запись меняется чуть позже
 		go func() { time.Sleep(250 * time.Millisecond); c.apply(fields) }()
 		reply(w, 200, done)
+		return
+	case "one by one": // успех, а поля ложатся в запись по одному
+		sum := fields["OPPORTUNITY"]
+		delete(fields, "OPPORTUNITY")
+		c.apply(fields)
+		go func() { time.Sleep(20 * time.Millisecond); c.apply(map[string]any{"OPPORTUNITY": sum}) }()
+		reply(w, 200, done)
+		return
+	case "done and refused": // и признак успеха, и признак отказа
+		reply(w, 200, map[string]any{"result": true, "error": "QUERY_LIMIT_EXCEEDED"})
 		return
 	case "robot": // робот CRM сразу двинул стадию дальше
 		c.apply(fields)

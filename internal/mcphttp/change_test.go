@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore/coretest"
@@ -52,6 +54,8 @@ func TestWhereAChangeBreaks(t *testing.T) {
 		{"408 after", "committed", seenNew, "the record shows the change", true},
 		{"ignored", "unknown", seenOld, "it may ignore these fields or apply them later. Do not repeat it", false},
 		{"lagging", "committed", seenNew, `"outcome":"committed"`, true},
+		{"one by one", "committed", seenNew, `"outcome":"committed"`, true},
+		{"done and refused", "unknown", seenOld, "it answered 200", false},
 		{"robot", "committed", seenOther, `"now":{"STAGE_ID":"PREPARATION"}`, true},
 		{"partly", "committed", seenOther, `"now":{"OPPORTUNITY":"1000.00"}`, true},
 		{"robot, drop", "unknown", seenOther, "the record shows something else: the change may still come", true},
@@ -308,5 +312,136 @@ func TestLongValues(t *testing.T) {
 	}
 	if _, n := c.count(); n != 1 {
 		t.Errorf("%d changes sent", n)
+	}
+}
+
+// Что говорит ответ системы на изменение: сделано, отказ или не понять. «Не
+// понять» — не то и не другое: дальше смотрят на запись.
+func TestJudge(t *testing.T) {
+	body := func(s string) any {
+		var v any
+		dec := json.NewDecoder(strings.NewReader(s))
+		dec.UseNumber()
+		if s != "" {
+			if err := dec.Decode(&v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return v
+	}
+	for _, tc := range []struct {
+		signs string // слова изменения в описании
+		code  int
+		body  string
+		want  verdict
+	}{
+		{`"ok":{"/id":"{id}"}`, 200, `{"id":7}`, made},
+		{`"ok":{"/id":"{id}"}`, 201, `{"id":"7"}`, made},
+		{`"ok":{"/id":"{id}"}`, 200, `{"id":8}`, unclear}, // ответ о другой записи
+		{`"ok":{"/id":"{id}"}`, 200, `{}`, unclear},
+		{`"ok":{"/id":"{id}"}`, 200, ``, unclear},
+		{`"ok":{"/a":"{fields.A}"}`, 200, `{"a":"x"}`, made},
+		{`"ok":{"/b":"{fields.B}"}`, 200, `{"b":1}`, unclear}, // поля, которого агент не называл, ответ не подтверждает
+		{`"ok":{"/id":"{id}","/ok":true}`, 200, `{"id":7}`, unclear},
+		{`"ok":{"/id":"{id}","/ok":true}`, 200, `{"id":7,"ok":true}`, made},
+		{`"ok":{"status":204}`, 204, ``, made},
+		{`"ok":{"status":204}`, 200, `{"id":7}`, unclear},
+		{`"ok":{"status":200}`, 200, `{"error":"see the log"}`, made}, // признак успеха — весь на месте
+		{`"ok":{"/id":"{id}"}`, 200, `{"error":"no"}`, notMade},
+		{`"ok":{"/id":"{id}"}`, 200, `{"error":[]}`, unclear},
+		{`"ok":{"/id":"{id}"}`, 200, `{"error":{}}`, unclear},
+		{`"ok":{"/id":"{id}"}`, 200, `{"error":false}`, unclear},
+		{`"ok":{"/id":"{id}"}`, 200, `{"error":" "}`, unclear},
+		{`"ok":{"/id":"{id}"}`, 400, `{"id":7}`, notMade},
+		{`"ok":{"/id":"{id}"}`, 404, ``, notMade},
+		{`"ok":{"/id":"{id}"}`, 408, ``, unclear},
+		{`"ok":{"/id":"{id}"}`, 429, ``, notMade},
+		{`"ok":{"/id":"{id}"}`, 500, `{"error":"no"}`, unclear},
+		{`"ok":{"/id":"{id}"}`, 503, ``, unclear},
+		{`"ok":{"/id":"{id}"}`, 302, ``, unclear},
+		{`"ok":{"/id":"{id}"},"refused":{"/s":["late",5]}`, 503, `{"s":"late"}`, notMade},
+		{`"ok":{"/id":"{id}"},"refused":{"/s":["late",5]}`, 503, `{"s":5}`, notMade},
+		{`"ok":{"/id":"{id}"},"refused":{"/s":["late",5]}`, 503, `{"s":"later"}`, unclear},
+		{`"ok":{"/id":"{id}"},"refused":{"/s":["late",5]}`, 200, `{"id":7,"s":"late"}`, unclear}, // и то и другое сразу
+	} {
+		tool := parse(t, strings.Replace(small, `"ok":{"/id":"{id}"}`, tc.signs, 1)).tools["set"]
+		got, why := tool.judge("crm", input{args: map[string]any{"id": num("7")}, fields: map[string]any{"A": "x"}}, answer{code: tc.code, body: body(tc.body)})
+		if got != tc.want || (why == nil) != (tc.want == made) {
+			t.Errorf("%s; the answer %d %s: %v (%v), want %v", tc.signs, tc.code, tc.body, got, why, tc.want)
+		}
+	}
+}
+
+// ⭐ Намерение не записалось — изменение не уходит: иначе система изменилась бы,
+// а квитанции об этом не было.
+func TestNoIntentNoChange(t *testing.T) {
+	c := newCRM(t, nil)
+	r := newReceipts(t)
+	s := c.server(r, limits, nil)
+	// Пока сервер читает запись, голова цепочки квитанций становится каталогом.
+	c.onRead = func(int) bool {
+		if err := os.Rename(r.Head, r.Head+".kept"); err != nil && !os.IsNotExist(err) {
+			t.Error(err)
+		}
+		os.Mkdir(r.Head, 0o700)
+		return true
+	}
+	text, isErr := callTool(t, s, "update_deal", `{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"paid"}`)
+	if _, n := c.count(); n != 0 || !isErr || !strings.Contains(text, "receipt could not be written, so nothing was sent") {
+		t.Errorf("%d changes sent; %v %s", n, isErr, text)
+	}
+}
+
+// Ожидание после изменения не длиннее settle_wait, как бы редко ни смотрели, и
+// в конце его на запись смотрят ещё раз.
+func TestSettleWait(t *testing.T) {
+	c := newCRM(t, nil)
+	c.mode = "late"
+	cfg := quick(Config{Agent: "sales-bot", Description: parse(t, crmFile), Address: c.address(), Limits: limits})
+	cfg.SettleWait, cfg.SettleEvery = 600*time.Millisecond, time.Minute
+	start := time.Now()
+	text, isErr := callTool(t, New(cfg, nil), "update_deal", `{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"paid"}`)
+	if isErr || !strings.Contains(text, "the record shows the change") {
+		t.Errorf("a change that came late: %v %s", isErr, text)
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("the answer took %s", d)
+	}
+	if got := ActionTime(0, 0, 0); got != 140*time.Second {
+		t.Errorf("an action may take %s at the default times; want two reads, the change and the wait: 2m20s", got)
+	}
+}
+
+// Чтение, которое отдаёт список, — не запись: какую из них менять, неизвестно.
+func TestAListIsNotARecord(t *testing.T) {
+	sent := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			sent++
+		}
+		reply(w, 200, map[string]any{"id": 1, "r": []any{map[string]any{"A": "x", "B": 1}}})
+	}))
+	defer srv.Close()
+	s := New(quick(Config{Description: parse(t, small), Address: Address{BaseURL: srv.URL, Secrets: map[string]string{"token": secretFile(t, "the key of the CRM")}}, Limits: limits}), nil)
+	if text, isErr := callTool(t, s, "set", `{"id":1,"fields":{"A":"y"},"reason":"r"}`); !isErr || !strings.Contains(text, "get gives a list of 1, and a change needs one record") || sent != 0 {
+		t.Errorf("%v %s; %d sent", isErr, text, sent)
+	}
+}
+
+// Вызов, который правило не пустило: в квитанции — что агент хотел изменить, в
+// какой записи и зачем; система о нём не узнала.
+func TestRefusedByTheRules(t *testing.T) {
+	c := newCRM(t, nil)
+	r := newReceipts(t)
+	s := New(quick(Config{Agent: "sales-bot", Description: parse(t, crmFile), Address: c.address(),
+		Rules:        func() mcpcore.Grant { return mcpcore.Grant{Version: "v", Rule: 2, Limits: limits} },
+		ReceiptsPath: r.Path, HeadPath: r.Head, Key: r.Key, Gateway: r.Gateway}), nil)
+	text, isErr := callTool(t, s, "update_deal", `{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"paid","approval":"x"}`)
+	if reads, n := c.count(); !isErr || reads+n != 0 {
+		t.Fatalf("%v %s; the system got %d reads and %d changes", isErr, text, reads, n)
+	}
+	rs := readReceipts(t, r)
+	if len(rs) != 1 || rs[0].Outcome != "refused" || rs[0].Cause != mcpcore.CauseReadOnly || rs[0].Reason != "paid" || rs[0].Change.Text() != "id 410: STAGE_ID — → WON" || len(rs[0].Change.Record) != 1 {
+		t.Errorf("the receipt: %+v, %+v", rs[0].Receipt, rs[0].Change)
 	}
 }

@@ -33,8 +33,11 @@ func TestDecode(t *testing.T) {
 		`{"in": {"x": {"valeu": 1}}}`:         `unknown field "valeu"`,
 		`{"name": "a"}}`:                      "text after the end",
 		`{"name": "a"} {"name": "b"}`:         "text after the end",
-		`{"name": "a"`:                        "unexpected",
+		`{"name": "a"`:                        "cut short",
 		`{"name":`:                            "cut short",
+		`{"name": "a`:                         "cut short",
+		`{"in": {"x": {}}`:                    "cut short",
+		`{"in": [1, 2`:                        "cut short",
 		" \n":                                 "the file is empty",
 		"{\"name\": \"a\"} // a comment here": "text after the end",
 	} {

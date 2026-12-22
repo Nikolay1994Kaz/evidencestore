@@ -204,15 +204,17 @@ func (c *client) clean(s string) string {
 	return s
 }
 
-// cleanAll — clean для каждой строки ответа.
+// cleanAll — clean для каждой строки ответа, имён полей тоже.
 func (c *client) cleanAll(v any) any {
 	switch x := v.(type) {
 	case string:
 		return c.clean(x)
 	case map[string]any:
+		out := make(map[string]any, len(x))
 		for k := range x {
-			x[k] = c.cleanAll(x[k])
+			out[c.clean(k)] = c.cleanAll(x[k])
 		}
+		return out
 	case []any:
 		for i := range x {
 			x[i] = c.cleanAll(x[i])
