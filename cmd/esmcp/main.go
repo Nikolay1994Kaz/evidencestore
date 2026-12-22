@@ -219,6 +219,11 @@ type Approvals struct {
 	// URL — адрес страницы esapprove: агент называет его человеку, он же — в
 	// тревоге. Пусто — без адреса.
 	URL string `json:"url"`
+	// Wait — сколько самое большее вызов с номером одобрения ждёт решения,
+	// пока его нет (DECISIONS, п. 128): решили — он сам выполняет изменение. По
+	// умолчанию defaultWait; "0s" — не ждёт. С клиентом, который ждёт ответа
+	// меньше (Codex — минуту), сервер ждёт меньше: mcpcore.WaitHeader.
+	Wait *config.Duration `json:"wait"`
 
 	keys *gateway.KeySet // ключи, разобранные
 }
@@ -280,6 +285,11 @@ const replyMargin = 15 * time.Second
 // defaultIdleClose — через сколько без вызовов закрывается соединение агента
 // с базой в сетевом режиме.
 const defaultIdleClose = 5 * time.Minute
+
+// defaultWait — сколько вызов с номером одобрения ждёт решения человека
+// (approvals.wait): Claude Code уводит такой вызов в фон, и час ожидания
+// работе не мешает.
+const defaultWait = time.Hour
 
 func loadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
@@ -448,6 +458,13 @@ func (c *Config) approvals(dir string) []error {
 			errs = append(errs, fmt.Errorf("approvals.url %q: the address of the page of esapprove, without #, such as https://approve.example.com/", a.URL))
 		}
 	}
+	if a.Wait == nil {
+		d := config.Duration(defaultWait)
+		a.Wait = &d
+	}
+	if w := a.Wait.D(); w < 0 || w > approval.Wait {
+		errs = append(errs, fmt.Errorf("approvals.wait %s: how long a call waits for a person's decision, from 0s (it does not wait) to %s", w, approval.Wait))
+	}
 	if c.Listen == "" && c.Owner == "" {
 		errs = append(errs, errors.New("owner: with approvals, name the person this agent acts for, as on the users list: nobody approves the changes of their own agent"))
 	}
@@ -475,7 +492,7 @@ func (c *Config) decisions(key ed25519.PrivateKey) (*mcpcore.Approvals, error) {
 	if _, err := src.Find(gateway.NewActionID(time.Now())); err != nil {
 		return nil, fmt.Errorf("approvals: the decisions could not be read: %w", err)
 	}
-	return &mcpcore.Approvals{Source: src, URL: a.URL}, nil
+	return &mcpcore.Approvals{Source: src, URL: a.URL, Wait: a.Wait.D()}, nil
 }
 
 // oneC проверяет настройки 1С (System "1c"): раздел 1c есть, настроек
@@ -957,21 +974,7 @@ func serveStdio(core *mcpcore.Core, in io.Reader, out io.Writer, stop <-chan os.
 			exit(1)
 		}
 	}()
-	return core.Serve(turnReader{in, turn}, out)
-}
-
-// turnReader — ввод stdio-сервера: пока сервер ждёт строку, замок свободен;
-// пока строка (вызов) обрабатывается и ответ пишется — занят: core.Serve
-// читает снова только после ответа.
-type turnReader struct {
-	r  io.Reader
-	mu *sync.Mutex
-}
-
-func (t turnReader) Read(p []byte) (int, error) {
-	t.mu.Unlock()
-	defer t.mu.Lock()
-	return t.r.Read(p)
+	return core.ServeTurn(in, out, turn)
 }
 
 // serveHTTP — сетевой режим: принимает клиентов MCP, пока ctx жив. При
@@ -1121,7 +1124,11 @@ func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "no rule is for %s: the server refuses every call until one is added\n", cfg.Service)
 	}
 	if a := cfg.Approvals; a != nil {
-		fmt.Fprintf(stdout, "approvals: the decisions of %s are read from %s\n", a.Gateway, a.Receipts)
+		waits := "a call does not wait for a decision"
+		if w := a.Wait.D(); w > 0 {
+			waits = fmt.Sprintf("a call waits for a decision up to %s", w)
+		}
+		fmt.Fprintf(stdout, "approvals: the decisions of %s are read from %s; %s\n", a.Gateway, a.Receipts, waits)
 	}
 	return 0
 }

@@ -711,7 +711,7 @@ func (s *Server) Tools() []map[string]any {
 		case t["name"] == "execute":
 			t = maps.Clone(t)
 			t["description"] = t["description"].(string) + limits
-			list[i] = mcpcore.Approvable(t, s.lim())
+			list[i] = s.core.Approvable(t)
 		case t["name"] == "query":
 			t = maps.Clone(t)
 			t["description"] = t["description"].(string) + read

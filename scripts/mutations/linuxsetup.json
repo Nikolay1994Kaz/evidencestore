@@ -89,8 +89,8 @@
   {
    "name": "I2 токен сервера MCP — из переменной, хотя просили в файл",
    "file": "internal/clientsetup/codex.go",
-   "old": "if inline {\n\t\t\t\tauth = ",
-   "new": "if false {\n\t\t\t\tauth = "
+   "old": "\tif inline {\n\t\tlines = append(lines, `http_headers",
+   "new": "\tif false {\n\t\tlines = append(lines, `http_headers"
   },
   {
    "name": "I3 без серверов прежние таблицы со старым токеном остаются",

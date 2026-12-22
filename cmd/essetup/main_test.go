@@ -447,7 +447,7 @@ func TestTheTokenInTheFileOfCodex(t *testing.T) {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
 	}
 	toml := s.read(codex)
-	for _, want := range []string{`http_headers = { "x-es-token" = "` + testToken + `" }`, "[mcp_servers.pg-shop]", `http_headers = { "Authorization" = "Bearer ` + testToken + `" }`} {
+	for _, want := range []string{`http_headers = { "x-es-token" = "` + testToken + `" }`, "[mcp_servers.pg-shop]", `http_headers = { "Authorization" = "Bearer ` + testToken + `", "x-es-wait" = "600" }`, "tool_timeout_sec = 900"} {
 		if !strings.Contains(toml, want) {
 			t.Fatalf("no %q in config.toml:\n%s", want, toml)
 		}

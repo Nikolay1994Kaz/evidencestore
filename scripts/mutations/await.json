@@ -1,0 +1,305 @@
+{
+ "packages": [
+  "./internal/mcpcore/",
+  "./cmd/esmcp/",
+  "./internal/clientsetup/"
+ ],
+ "run": "(Await|Approv|ConfigApprovals|Codex)",
+ "note": "Вызов с номером одобрения ждёт решения человека (DECISIONS, п. 128): чего и сколько ждать, что тем временем идёт, чем ожидание кончается — по сети и по stdio; слова агенту; предел вызова у Codex. Мутанта «сервер ждёт уже решённого» нет: такое ожидание кончается сразу же.",
+ "mutations": [
+  {
+   "name": "A1 сервер ждать не велит, а вызов ждёт",
+   "file": "internal/mcpcore/await.go",
+   "old": "\tif !c.waits() {\n\t\treturn nil\n\t}\n\tdefer func() {",
+   "new": "\tdefer func() {"
+  },
+  {
+   "name": "A3 потраченное ждёт",
+   "file": "internal/mcpcore/await.go",
+   "old": "if q == nil || q.Used != \"\" || q.Sum != sum {",
+   "new": "if q == nil || q.Sum != sum {"
+  },
+  {
+   "name": "A4 решений не прочесть — ждёт",
+   "file": "internal/mcpcore/await.go",
+   "old": "if d, err := c.decision(*q); d != nil || err != nil {",
+   "new": "if d, _ := c.decision(*q); d != nil {"
+  },
+  {
+   "name": "A5 правило только читать, а вызов ждёт",
+   "file": "internal/mcpcore/await.go",
+   "old": "\t\tif c.refusal(g, call.Name) != \"\" {\n\t\t\treturn nil\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "A6 правило одобрений не требует, а вызов ждёт",
+   "file": "internal/mcpcore/await.go",
+   "old": "\tif !st.Limits.Approve {\n\t\treturn nil\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "A7 паника до ожидания роняет вызов",
+   "file": "internal/mcpcore/await.go",
+   "old": "\t\tif p := recover(); p != nil {\n\t\t\tc.log.Error(\"a call with an approval",
+   "new": "\t\tif p := any(nil); p != nil {\n\t\t\tc.log.Error(\"a call with an approval"
+  },
+  {
+   "name": "A8 не сказавший, сколько ждёт, ждёт, сколько велит сервер",
+   "file": "internal/mcpcore/await.go",
+   "old": "limit: min(shortWait, c.cfg.Approvals.Wait)}",
+   "new": "limit: c.cfg.Approvals.Wait}"
+  },
+  {
+   "name": "A9 ожидание длиннее настройки",
+   "file": "internal/mcpcore/await.go",
+   "old": "\t\th.limit = min(said, h.p.Wait)",
+   "new": "\t\th.limit = said"
+  },
+  {
+   "name": "A10 знака клиенту сразу нет",
+   "file": "internal/mcpcore/await.go",
+   "old": "for next := time.Now(); ; {",
+   "new": "for next := time.Now().Add(beat); ; {"
+  },
+  {
+   "name": "A11 знак клиенту один",
+   "file": "internal/mcpcore/await.go",
+   "old": "\t\t\tnext = now.Add(beat)",
+   "new": "\t\t\tnext = now.Add(1000*time.Hour + beat)"
+  },
+  {
+   "name": "A12 клиент ушёл, а вызов ждёт",
+   "file": "internal/mcpcore/await.go",
+   "old": "\t\tcase <-ctx.Done():\n\t\t\treturn context.Cause(ctx)\n\t\tcase <-stop:",
+   "new": "\t\tcase <-stop:"
+  },
+  {
+   "name": "A13 остановка сервера ждёт решений",
+   "file": "internal/mcpcore/await.go",
+   "old": "\t\tcase <-stop:\n\t\t\treturn errStopping\n",
+   "new": ""
+  },
+  {
+   "name": "A14 срок вышел — вызов отменён",
+   "file": "internal/mcpcore/await.go",
+   "old": "\t\tcase <-over.C:\n\t\t\treturn nil",
+   "new": "\t\tcase <-over.C:\n\t\t\treturn errClientGone"
+  },
+  {
+   "name": "A15 файл решений читается один раз",
+   "file": "internal/mcpcore/await.go",
+   "old": "if err != nil || h.seen != nil && os.SameFile(fi, h.seen) && fi.Size() == h.seen.Size() && fi.ModTime().Equal(h.seen.ModTime()) {",
+   "new": "if err != nil || h.seen != nil {"
+  },
+  {
+   "name": "A16 решение о другом кончает ожидание",
+   "file": "internal/mcpcore/await.go",
+   "old": "return d != nil && h.q.decidedBy(d, h.st)",
+   "new": "return d != nil"
+  },
+  {
+   "name": "A17 уведомление без просьбы клиента",
+   "file": "internal/mcpcore/await.go",
+   "old": "\tif h.token == nil {\n\t\treturn nil\n\t}\n\tmsg",
+   "new": "\tmsg"
+  },
+  {
+   "name": "A18 сколько ждали, не сказано",
+   "file": "internal/mcpcore/await.go",
+   "old": "\tcase d <= 0:\n\t\treturn \"\"\n",
+   "new": "\tcase d <= time.Hour:\n\t\treturn \"\"\n"
+  },
+  {
+   "name": "H1 токен после ожидания не сверяется",
+   "file": "internal/mcpcore/http.go",
+   "old": "!ok || name != agent {\n\t\t\t\t\terr = errAccess",
+   "new": "false && (!ok || name != agent) {\n\t\t\t\t\terr = errAccess"
+  },
+  {
+   "name": "H2 ждущих сколько угодно",
+   "file": "internal/mcpcore/http.go",
+   "old": "if s.waiting.Add(1) > maxHeld {",
+   "new": "if s.waiting.Add(1) > 1000*maxHeld {"
+  },
+  {
+   "name": "H3 место ждущего не возвращается",
+   "file": "internal/mcpcore/http.go",
+   "old": "\tdefer s.waiting.Add(-1)\n\tstreams",
+   "new": "\tstreams"
+  },
+  {
+   "name": "H4 ждущий держит очередь агента",
+   "file": "internal/mcpcore/http.go",
+   "old": "\t\treturn nil\n\t}\n\t<-s.turn\n\treturn q\n}",
+   "new": "\t\treturn nil\n\t}\n\treturn q\n}"
+  },
+  {
+   "name": "H5 поток клиенту, который его не берёт",
+   "file": "internal/mcpcore/http.go",
+   "old": "\t\tif !streams {\n\t\t\treturn nil\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "H6 ход не растёт",
+   "file": "internal/mcpcore/http.go",
+   "old": "\t\tn++\n\t\tif err := stream.beat(q.progress(n))",
+   "new": "\t\tif err := stream.beat(q.progress(n))"
+  },
+  {
+   "name": "H7 посредник копит события",
+   "file": "internal/mcpcore/http.go",
+   "old": "\thdr.Set(\"X-Accel-Buffering\", \"no\") // посреднику (nginx) — отдавать события сразу\n",
+   "new": ""
+  },
+  {
+   "name": "H8 сколько клиент ждёт, не спрошено",
+   "file": "internal/mcpcore/http.go",
+   "old": "\t\tq.patient(time.Duration(sec) * time.Second)\n",
+   "new": "\t\t_ = sec\n"
+  },
+  {
+   "name": "H9 Claude Code — как всякий клиент",
+   "file": "internal/mcpcore/http.go",
+   "old": "\t\tq.patient(-1)\n",
+   "new": "\t\t_ = sec\n"
+  },
+  {
+   "name": "H10 Claude Code без уведомлений ждёт, сколько велит сервер",
+   "file": "internal/mcpcore/http.go",
+   "old": "\tcase streams && q.token != nil && (",
+   "new": "\tcase streams && ("
+  },
+  {
+   "name": "H11 Claude Code без потока ждёт, сколько велит сервер",
+   "file": "internal/mcpcore/http.go",
+   "old": "\tcase streams && q.token != nil && (",
+   "new": "\tcase q.token != nil && ("
+  },
+  {
+   "name": "H12 новая ревизия: Claude Code не узнан",
+   "file": "internal/mcpcore/http.go",
+   "old": "(q.client == claudeCode || strings.HasPrefix(r.UserAgent(), claudeCode+\"/\"))",
+   "new": "strings.HasPrefix(r.UserAgent(), claudeCode+\"/\")"
+  },
+  {
+   "name": "H13 клиент не ждёт, а поток начат",
+   "file": "internal/mcpcore/http.go",
+   "old": "\tif q.limit <= 0 {\n\t\treturn nil, nil\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "H14 вызов забыл, сколько ждал",
+   "file": "internal/mcpcore/http.go",
+   "old": "\t\t\t\tctx = withWaited(ctx, h.now().Sub(start))\n",
+   "new": ""
+  },
+  {
+   "name": "S1 stdio: отмена ждущего вызова не слышна",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\t\t\t\tw.cancelled(line)\n",
+   "new": ""
+  },
+  {
+   "name": "S2 stdio: ввод закрыт, а вызов ждёт",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\t\tcancel()\n\t\tturn.Unlock()\n\t\tw.running.Wait()\n\t\tturn.Lock()\n",
+   "new": "\t\tturn.Unlock()\n\t\tw.running.Wait()\n\t\tturn.Lock()\n\t\tcancel()\n"
+  },
+  {
+   "name": "S3 stdio: отменённый вызов идёт",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\t\tif err != nil || ctx.Err() != nil {\n\t\t\treturn // клиент",
+   "new": "\t\tif err != nil && ctx.Err() == nil {\n\t\t\treturn // клиент"
+  },
+  {
+   "name": "S4 stdio: ждущих сколько угодно",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "full := len(w.calls) >= maxHeld",
+   "new": "full := len(w.calls) >= 1000*maxHeld"
+  },
+  {
+   "name": "S5 stdio: два вызова с одним id ждут",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\tif same || full {\n\t\tcancel(nil)\n\t\treturn false\n\t}\n",
+   "new": "\tif full {\n\t\tcancel(nil)\n\t\treturn false\n\t}\n"
+  },
+  {
+   "name": "S6 stdio: Claude Code — как всякий клиент",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\tif name == claudeCode && h.token != nil {",
+   "new": "\tif name == \"\" && h.token != nil {"
+  },
+  {
+   "name": "S7 stdio: всякий клиент — как Claude Code",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\tif name == claudeCode && h.token != nil {",
+   "new": "\tif name != \"?\" && h.token != nil {"
+  },
+  {
+   "name": "S8 stdio: о ходе не сказано",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\t\t\t\treturn w.write(msg)\n\t\t\t}\n\t\t\treturn nil\n",
+   "new": "\t\t\t\t_ = msg\n\t\t\t}\n\t\t\treturn nil\n"
+  },
+  {
+   "name": "T1 агенту велено остановиться, хотя вызов ждёт",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\tcase q == nil && waits:\n",
+   "new": "\tcase q == nil && waits && more:\n"
+  },
+  {
+   "name": "T2 «уже ждёт» — без совета ждать",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\tcase d == nil && waits:\n",
+   "new": "\tcase d == nil && waits && more:\n"
+  },
+  {
+   "name": "T3 «ещё не решено» — как без ожидания",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\tcase d == nil && c.waits():\n",
+   "new": "\tcase d == nil && c.waits() && id == \"\":\n"
+  },
+  {
+   "name": "T4 описание инструмента — как без ожидания",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\tif c.waits() {\n\t\tnext = ",
+   "new": "\tif !c.waits() && lim.Approve {\n\t\tnext = "
+  },
+  {
+   "name": "M1 без настройки вызов не ждёт",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\td := config.Duration(defaultWait)\n",
+   "new": "\t\td := config.Duration(0)\n"
+  },
+  {
+   "name": "M2 ждать можно дольше суток",
+   "file": "cmd/esmcp/main.go",
+   "old": "w < 0 || w > approval.Wait {",
+   "new": "w < 0 {"
+  },
+  {
+   "name": "M3 настройка до ядра не доходит",
+   "file": "cmd/esmcp/main.go",
+   "old": "URL: a.URL, Wait: a.Wait.D()}",
+   "new": "URL: a.URL, Wait: defaultWait}"
+  },
+  {
+   "name": "X1 Codex: серверу не сказано, сколько ждать",
+   "file": "internal/clientsetup/codex.go",
+   "old": "`http_headers = { `+wait+` }`)",
+   "new": "`http_headers = { }`)"
+  },
+  {
+   "name": "X2 Codex: предел вызова прежний",
+   "file": "internal/clientsetup/codex.go",
+   "old": "\treturn join(append(lines, \"tool_timeout_sec = \"+toolTimeout))",
+   "new": "\treturn join(lines)"
+  },
+  {
+   "name": "X3 Codex: таблицы прежней версии — чужие",
+   "file": "internal/clientsetup/codex.go",
+   "old": "[\"']\\d+[\"']\\s*)?\\}",
+   "new": "[\"']\\d+[\"']\\s*)\\}"
+  }
+ ]
+}

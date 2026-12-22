@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/config"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpserver"
@@ -460,7 +461,8 @@ func TestConfigApprovals(t *testing.T) {
 	}
 	_, own, _ := ed25519.GenerateKey(nil)
 	a, err := c.decisions(own)
-	if err != nil || a.URL != "https://approve.example.com/" || a.Source.Gateway != "esapprove" || a.Source.Path != filepath.Join(filepath.Dir(path), "approve.jsonl") || a.Source.Keys.Len() != 1 {
+	if err != nil || a.URL != "https://approve.example.com/" || a.Source.Gateway != "esapprove" || a.Source.Path != filepath.Join(filepath.Dir(path), "approve.jsonl") || a.Source.Keys.Len() != 1 ||
+		a.Wait != time.Hour {
 		t.Fatalf("%+v, %v", a, err)
 	}
 	// Файл решений — каталог: сказать при запуске, а не агенту.
@@ -501,7 +503,9 @@ func TestConfigApprovals(t *testing.T) {
 		{stdio + `{"receipts": "a", "gateway_key": "` + key + `", "url": "approve.example.com"}}`, `approvals.url "approve.example.com"`},
 		{stdio + `{"receipts": "a", "gateway_key": "` + key + `", "url": "https://a.example.com/ now"}}`, "approvals.url"},
 		{stdio + `{"receipts": "a", "gateway_key": "` + key + `", "url": "https://a.example.com/#x"}}`, "without #"},
-		{stdio + `{"receipts": "a", "gateway_key": "` + key + `", "wait": "1h"}}`, `unknown field "wait"`},
+		{stdio + `{"receipts": "a", "gateway_key": "` + key + `", "wait": "25h"}}`, "approvals.wait 25h0m0s: how long a call waits for a person's decision, from 0s (it does not wait) to 24h0m0s"},
+		{stdio + `{"receipts": "a", "gateway_key": "` + key + `", "wait": "-1s"}}`, "approvals.wait -1s"},
+		{stdio + `{"receipts": "a", "gateway_key": "` + key + `", "waits": "1h"}}`, `unknown field "waits"`},
 	} {
 		if _, err := loadConfig(write(t, c.config)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s\n  %v\n  want %q", c.config, err, c.want)
@@ -509,6 +513,14 @@ func TestConfigApprovals(t *testing.T) {
 	}
 	if _, err := loadConfig(write(t, net(`, "owner": "petrova"`, ""))); err != nil {
 		t.Errorf("an agent with an owner: %v", err)
+	}
+	// Ждать ли решения и сколько (п. 128): "0s" — не ждать.
+	c, err = loadConfig(write(t, stdio+`{"receipts": "a", "gateway_key": "`+key+`", "wait": "0s"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err := c.decisions(own); err != nil || a.Wait != 0 {
+		t.Errorf("a server whose calls do not wait: %+v, %v", a, err)
 	}
 }
 
@@ -611,11 +623,14 @@ func TestCheckRules(t *testing.T) {
 		t.Fatalf("code %d, out %q, err %q", code, out.String(), errb.String())
 	}
 	// Откуда решения людей — рядом с правилами (п. 127).
-	c.Approvals = &Approvals{Receipts: "/var/lib/esapprove/receipts.jsonl", Gateway: "esapprove"}
-	out.Reset()
-	errb.Reset()
-	if code := checkRules(c, "", &out, &errb); code != 0 || !strings.Contains(out.String(), "approvals: the decisions of esapprove are read from /var/lib/esapprove/receipts.jsonl") {
-		t.Fatalf("code %d, out %q, err %q", code, out.String(), errb.String())
+	for wait, want := range map[time.Duration]string{time.Hour: "a call waits for a decision up to 1h0m0s", 0: "a call does not wait for a decision"} {
+		d := config.Duration(wait)
+		c.Approvals = &Approvals{Receipts: "/var/lib/esapprove/receipts.jsonl", Gateway: "esapprove", Wait: &d}
+		out.Reset()
+		errb.Reset()
+		if code := checkRules(c, "", &out, &errb); code != 0 || !strings.Contains(out.String(), "approvals: the decisions of esapprove are read from /var/lib/esapprove/receipts.jsonl; "+want+"\n") {
+			t.Fatalf("code %d, out %q, err %q", code, out.String(), errb.String())
+		}
 	}
 }
 

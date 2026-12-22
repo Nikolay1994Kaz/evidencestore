@@ -10,7 +10,8 @@
 const POLL = 3000;
 // open — ref открытого запроса, shown — что о нём показано; lost — номер из
 // адреса, которого среди видимых запросов нет (сказать об этом один раз).
-const state = { rows: [], me: null, open: "", shown: null, lost: "", timer: null, busy: false, sig: "" };
+// first — когда разрешённый запрос показан впервые (outcome).
+const state = { rows: [], me: null, open: "", shown: null, lost: "", timer: null, busy: false, sig: "", first: {} };
 const $ = (id) => document.getElementById(id);
 
 function token() { return sessionStorage.getItem("esapprove-token") || ""; }
@@ -63,7 +64,7 @@ const limitText = (r) => (r.over > 0 ? "без одобрения — до " + n
 const whoText = (r, dept) => r.agent + (dept ? " (" + dept + ")" : "") + (r.client ? " · " + r.client : "");
 
 const STATUS = {
-  waiting: "ждёт решения", allowed: "разрешено, агент ещё не повторил", used: "разрешено и выполнено",
+  waiting: "ждёт решения", allowed: "разрешено, агент ещё не выполнил", used: "разрешено и выполнено",
   denied: "запрещено", expired: "разрешение прошло", again: "агент спросил заново", late: "никто не решил",
 };
 // OUTCOMES — чем кончилось действие, которое пошло по одобрению.
@@ -306,6 +307,20 @@ function content(d, said) {
   return c;
 }
 
+// SOON — агент, чей вызов ждёт решения, узнаёт о нём за секунду и выполняет
+// изменение сам; за столько страница это увидит. Не увидела — он не ждал, и
+// решение ему надо передать.
+const SOON = 15000;
+
+// expected — ещё рано говорить, что агент решения не ждал. Часы человека могут
+// отставать, поэтому считается и время от первого показа.
+function expected(d) {
+  const first = state.first[d.ref] ??= performance.now();
+  const left = Math.min(SOON - (Date.now() - new Date(d.at).getTime()), SOON - (performance.now() - first));
+  if (left > 0) setTimeout(() => { if (state.shown && state.shown.ref === d.ref && state.shown.status === "allowed") openRequest(d.ref); }, left + 100);
+  return left > 0;
+}
+
 // outcome — что решено и что делать дальше.
 function outcome(d) {
   const box = (cls, ...lines) => el("div", { class: "box " + cls }, ...lines.map((l) => (typeof l === "string" ? el("p", { text: l }) : l)));
@@ -314,8 +329,10 @@ function outcome(d) {
   case "allowed": {
     const say = "Одобрено. Повтори вызов " + d.tool + " с теми же аргументами и \"approval\": \"" + d.id + "\".";
     const copy = button("", "Скопировать", async () => { try { await navigator.clipboard.writeText(say); copy.textContent = "Скопировано"; } catch { copy.textContent = "Не вышло"; } });
-    return box("ok", "Разрешено до " + clock(d.until) + ", решение — " + d.by + ". Годится на один раз.",
-      el("p", { text: "Сам агент о решении не узнает. Передайте это тому, кто с ним работает, — пусть вставит агенту:" }), el("div", { class: "say" }, el("code", { text: say }), copy));
+    const until = "Разрешено до " + clock(d.until) + ", решение — " + d.by + ". Годится на один раз.";
+    if (expected(d)) return box("ok", until, "Агент, который ждёт решения, выполнит изменение сам за несколько секунд.");
+    return box("ok", until, el("p", { text: "Агент решения не дождался и сам о нём не узнает. Передайте это тому, кто с ним работает, — пусть вставит агенту:" }),
+      el("div", { class: "say" }, el("code", { text: say }), copy));
   }
   case "used":
     return box("ok", "Разрешение — " + d.by + ", " + stamp(d.at) + ". " + (d.ran && d.ran.outcome === "committed" ? "Действие выполнено: " + d.ran.id + ", " + stamp(d.ran.time) + "." :
