@@ -71,7 +71,7 @@ func say(err error) error {
 	case "refused":
 		return fmt.Errorf("action %s was refused, nothing was sent and nothing changed: %w", e.ActionID, e.Err)
 	case "failed":
-		return fmt.Errorf("action %s did not run, nothing changed: %w", e.ActionID, e.Err)
+		return fmt.Errorf("action %s changed nothing: %w", e.ActionID, e.Err)
 	}
 	return err
 }

@@ -83,6 +83,8 @@ const (
 	// maxChangeInOutcome — изменение длиннее не повторяется в квитанции
 	// исхода: там его SHA-256, а само оно — в намерении того же действия.
 	maxChangeInOutcome = 4096
+	// maxRecord — знаков в Record.
+	maxRecord = 200
 	// maxChange — изменение длиннее не берётся вовсе: квитанция — одна запись
 	// хранилища, и в неё идут ещё причина и решение человека.
 	maxChange = gateway.MaxReceiptLen / 2
@@ -104,6 +106,9 @@ type Receipt struct {
 	// исхода, в которую изменение не поместилось: само оно — в намерении.
 	Change       *gateway.Change `json:"change,omitempty"`
 	ChangeSHA256 string          `json:"change_sha256,omitempty"`
+	// Record — чем названа запись («id 410»), когда самого изменения в
+	// квитанции исхода нет: по нему человек, которого позвали, её найдёт.
+	Record string `json:"record,omitempty"`
 	// Seen — что показала запись, прочтённая после изменения; Now — у other:
 	// поля, где не то, что просил агент, и что там сейчас.
 	Seen string         `json:"seen,omitempty"`
@@ -120,7 +125,7 @@ func (rc *Receipt) JSON(outcome bool) json.RawMessage {
 	c := *rc
 	if text, _ := json.Marshal(rc.Change); len(text) > maxChangeInOutcome {
 		sum := sha256.Sum256(text)
-		c.Change, c.ChangeSHA256 = nil, hex.EncodeToString(sum[:])
+		c.Change, c.ChangeSHA256, c.Record = nil, hex.EncodeToString(sum[:]), short(rc.Change.RecordText(), maxRecord)
 	}
 	if text, _ := json.Marshal(rc.Now); len(text) > maxChangeInOutcome {
 		c.Now = nil

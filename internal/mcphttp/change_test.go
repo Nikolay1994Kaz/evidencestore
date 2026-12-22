@@ -46,7 +46,7 @@ func TestWhereAChangeBreaks(t *testing.T) {
 		{"slow", "committed", seenNew, "the record shows the change", true},
 		{"500 before", "unknown", seenOld, "it answered 502", false},
 		{"500 after", "committed", seenNew, "the record shows the change", true},
-		{"refused", "failed", "", "did not run, nothing changed: crm refused the change (403): Access denied", false},
+		{"refused", "failed", "", "changed nothing: crm refused the change (403): Access denied", false},
 		{"refused with 200", "failed", "", "crm refused the change (200): The amount is wrong", false},
 		{"limit", "failed", "", "crm refused the change (503): Too many requests", false},
 		{"408 after", "committed", seenNew, "the record shows the change", true},
@@ -296,7 +296,7 @@ func TestLongValues(t *testing.T) {
 		t.Fatal(text)
 	}
 	rs := readReceipts(t, r)
-	if rs[0].Change.After["COMMENTS"] != long || rs[1].Change != nil || len(rs[1].ChangeSHA256) != 64 || rs[1].Outcome != "committed" {
+	if rs[0].Change.After["COMMENTS"] != long || rs[1].Change != nil || len(rs[1].ChangeSHA256) != 64 || rs[1].Record != "id 410" || rs[1].Outcome != "committed" {
 		t.Errorf("the intent has %d bytes, the outcome: %+v", len(rs[0].raw.Body), rs[1].Receipt)
 	}
 	if text, isErr := callTool(t, s, "update_deal", `{"id":410,"fields":{"COMMENTS":"`+strings.Repeat("x", maxText+1)+`"},"reason":"r"}`); !isErr || !strings.Contains(text, "at most 65536 are taken") {

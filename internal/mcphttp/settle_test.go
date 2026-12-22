@@ -57,7 +57,7 @@ func TestSettle(t *testing.T) {
 			}
 			o := rs[1]
 			if o.ActionID != rs[0].ActionID || o.Outcome != tc.outcome || o.Cause != tc.cause || !strings.Contains(o.Error, tc.why) || !strings.Contains(string(o.raw.Body), `"settled"`) ||
-				(tc.outcome == "committed") != (o.Rows == 1) || (tc.outcome == "unknown") != o.RowsUnknown {
+				(tc.outcome == "committed") != (o.Rows == 1) || (tc.outcome == "unknown") != o.RowsUnknown || o.Record != "id 410" || o.Change != nil {
 				t.Errorf("the outcome: %+v", o.Receipt)
 			}
 			// Ни одного изменения выяснение не послало.

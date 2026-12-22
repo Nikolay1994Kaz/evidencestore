@@ -38,8 +38,8 @@ func TestAlertOf(t *testing.T) {
 	}{
 		{"made", crm, gateway.Action{Outcome: "committed", Rows: 1}, "", nil},
 		{"refused by the system", crm, gateway.Action{Outcome: "failed", Error: "403"}, "", nil},
-		{"unknown", crm, gateway.Action{Outcome: "unknown", Cause: mcpcore.CauseUnknown, Error: "the answer was lost"}, alert.KindUnknown,
-			[]string{"the outcome of an action is not known (crm, id 410): it may have been made", "the answer was lost"}},
+		{"unknown", crm, gateway.Action{Outcome: "unknown", Cause: mcpcore.CauseUnknown, Error: "the answer was lost. Do not repeat it: ask a person"}, alert.KindUnknown,
+			[]string{"the outcome of an action is not known (crm, id 410): check it there, it may have been made. The agent was told not to repeat it. What the server saw: the answer was lost\n"}},
 		{"cut off", crm, gateway.Action{Outcome: "unknown", Cause: mcpcore.CauseCannotTell, Error: "no trace"}, alert.KindUnknown,
 			[]string{"cut off in the middle of an action (crm, id 410), and its outcome cannot be told", "no trace"}},
 		{"waits for a person", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseNeedsApproval, Ask: ask, Info: map[string]any{"url": "https://approve.example/#1"}}, alert.KindNeedsApproval,

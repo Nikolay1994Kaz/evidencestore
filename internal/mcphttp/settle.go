@@ -67,9 +67,23 @@ func (q *param) fingerprint(v any) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// OutcomeOf — тело исхода действия cut (mcpcore.Settler): общие поля;
-// изменения нет — оно в намерении.
-func (s *Server) OutcomeOf(cut mcpcore.Cut) mcpcore.Body { return &Receipt{Action: cut.Common()} }
+// OutcomeOf — тело исхода действия cut (mcpcore.Settler): общие поля и чем
+// названа запись; самого изменения нет — оно в намерении.
+func (s *Server) OutcomeOf(cut mcpcore.Cut) mcpcore.Body {
+	rc := &Receipt{Action: cut.Common()}
+	if k, ok := settleKeyOf(cut); ok {
+		rc.Record = short((&gateway.Change{Record: k.Record}).RecordText(), maxRecord)
+	}
+	return rc
+}
+
+// settleKeyOf — ключ выяснения действия cut; числа — как записаны: номер
+// записи длиннее 2^53 — тот же номер.
+func settleKeyOf(cut mcpcore.Cut) (k settleKey, ok bool) {
+	dec := json.NewDecoder(bytes.NewReader(cut.Key))
+	dec.UseNumber()
+	return k, dec.Decode(&k) == nil && len(k.After) > 0
+}
 
 // Settle — исходы изменений агента, оборвавшихся без квитанции исхода
 // (mcpcore.Core.Settle; у системы — Fate). Отдаёт, сколько исходов дописано.
@@ -77,11 +91,9 @@ func (s *Server) Settle(ctx context.Context) (int, error) { return s.core.Settle
 
 // Fate — исход оборванного изменения cut (mcpcore.Settler) по записи.
 func (s *Server) Fate(ctx context.Context, cut mcpcore.Cut) (mcpcore.Body, error) {
-	var k settleKey
-	dec := json.NewDecoder(bytes.NewReader(cut.Key))
-	dec.UseNumber() // номер записи длиннее 2^53 — тот же номер
+	k, ok := settleKeyOf(cut)
 	t := s.d.tools[cut.Tool]
-	if dec.Decode(&k) != nil || t == nil || t.kind != kindUpdate || k.Description != s.d.sum || len(k.After) == 0 {
+	if !ok || t == nil || t.kind != kindUpdate || k.Description != s.d.sum {
 		return nil, fmt.Errorf("the description of the system has changed since, and the record cannot be looked up as it was named: %w", mcpcore.ErrCannotTell)
 	}
 	rec, err := s.record(ctx, t.read, input{args: k.Record})

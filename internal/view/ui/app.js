@@ -1568,7 +1568,7 @@ async function showAction(id) {
     el("span", { class: "node" }, d.agent || "—", el("small", { text: person ? "человек" : d.client || "агент" })), arrow(),
     el("span", { class: "node" }, person ? "esundo" : "сервер esmcp", el("small", { text: person ? "откат" : d.tool })), arrow(),
     el("span", { class: "node" + (kind === "ok" ? " local" : "") }, d.source, el("small", { text: word }))));
-  const box = el("div", { class: "why-box " + kind });
+  const box = el("div", { class: "why-box " + (isRecord(d) && d.outcome === "committed" && d.seen !== "new" ? "warn" : kind) });
   const cause = causeOf(d);
   box.append(el("p", { text: isRecord(d) ? recordStory(d, cause) : d.outcome === "committed" ? "Действие выполнено и зафиксировано в базе." + (d.rows ? " Изменено строк: " + num(d.rows) + "." : "")
     : d.outcome === "refused" && BY_RULES.has(d.cause) ? "Сервер не выполнял вызов: так решили правила. В базе ничего не изменилось. Причина: " + cause + "."

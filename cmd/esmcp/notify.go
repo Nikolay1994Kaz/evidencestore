@@ -224,7 +224,9 @@ func alertOf(cfg *Config, e mcpcore.Entry, r gateway.Receipt) (alert.Event, bool
 	case e.Outcome == "unknown" && e.Cause == mcpcore.CauseCannotTell:
 		return add(alert.KindUnknown, "the server was cut off in the middle of an action (%s), and its outcome cannot be told: it may have been made. Check it there. %s", where, alert.Field(e.Error))
 	case e.Outcome == "unknown":
-		return add(alert.KindUnknown, "the outcome of an action is not known (%s): it may have been made. The agent was told not to repeat it: check it there. %s", where, alert.Field(e.Error))
+		// Совет не повторять — слова агенту; человеку — только что случилось.
+		why, _, _ := strings.Cut(e.Error, " Do not repeat it")
+		return add(alert.KindUnknown, "the outcome of an action is not known (%s): check it there, it may have been made. The agent was told not to repeat it. What the server saw: %s", where, alert.Field(strings.TrimRight(why, ".")))
 	case e.Outcome != "refused":
 		return ev, false
 	}
@@ -276,15 +278,19 @@ func plural(n, unit string) string {
 func recordOf(body json.RawMessage) string {
 	var b struct {
 		Change json.RawMessage `json:"change"`
+		Record string          `json:"record"`
 	}
-	if json.Unmarshal(body, &b) != nil || len(b.Change) == 0 {
+	if json.Unmarshal(body, &b) != nil {
 		return ""
 	}
-	c, err := gateway.ParseChange(b.Change)
-	if err != nil {
-		return ""
+	rec := alert.Field(b.Record)
+	if len(b.Change) > 0 {
+		c, err := gateway.ParseChange(b.Change)
+		if err != nil {
+			return ""
+		}
+		rec = alert.Field(c.RecordText())
 	}
-	rec := alert.Field(c.RecordText())
 	if len(rec) > 100 {
 		return ""
 	}
