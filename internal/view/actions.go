@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -270,24 +272,48 @@ func NewActions(cfg ActionsConfig) (*Actions, error) {
 	return a, nil
 }
 
+// paths — файлы квитанций источника. Рядом с ними сервер держит файл замка
+// действий агента (receipts.jsonl.<агент>.lock): под маску «receipts.jsonl*» он
+// подходит, квитанций в нём нет, а пишет его и тот, у кого ключа нет.
+func (s *ActionSource) paths() ([]string, error) {
+	all, err := listFiles(s.Files)
+	return slices.DeleteFunc(all, func(p string) bool { return strings.HasSuffix(p, ".lock") }), err
+}
+
+// Readable — сколько у источника файлов квитанций, когда каждый открывается;
+// иначе — чего прочесть нельзя. Каталог обязан быть виден и пустым: у нового
+// сервера квитанций ещё нет, а права на его каталог уже должны быть.
+func (s *ActionSource) Readable() (int, error) {
+	for _, mask := range s.Files {
+		if _, err := os.ReadDir(filepath.Dir(mask)); err != nil {
+			return 0, err
+		}
+	}
+	paths, err := s.paths()
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range paths {
+		f, err := os.Open(p)
+		if err != nil {
+			return 0, err
+		}
+		f.Close()
+	}
+	return len(paths), nil
+}
+
 // Poll дочитывает файлы всех источников. Источник, чьи файлы не читаются,
 // остальным не мешает.
 func (a *Actions) Poll() error {
 	var errs []error
 	for _, s := range a.sources {
-		paths, err := listFiles(s.Files)
+		paths, err := s.paths()
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		for _, p := range paths {
-			// Рядом с квитанциями сервер держит файл замка действий агента
-			// (receipts.jsonl.<агент>.lock): под маску «receipts.jsonl*» он
-			// подходит, квитанций в нём нет, а пишет его и тот, у кого ключа
-			// нет.
-			if strings.HasSuffix(p, ".lock") {
-				continue
-			}
 			if err := a.pollFile(s, p); err != nil {
 				errs = append(errs, err)
 			}

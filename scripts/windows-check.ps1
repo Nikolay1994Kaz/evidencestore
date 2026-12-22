@@ -5,8 +5,8 @@
 #
 #   pwsh scripts/windows-check.ps1 -Bin dist
 #
-# -Bin — папка с esgate.exe, esview.exe, esreceipt.exe, escollect.exe и
-# essetup.exe.
+# -Bin — папка с esgate.exe, esview.exe, esreceipt.exe, escollect.exe,
+# esmcp.exe, esapprove.exe и essetup.exe.
 # Нужен PowerShell 7 (PEM — средствами .NET 8); установщик идёт под
 # Windows PowerShell 5.1 (так его запустит администратор офиса) и под 7.
 #
@@ -19,7 +19,8 @@
 # отвечает); параметры локальной модели пишут маршруты и раздел private, и
 # запрос со словом компании идёт к локальной модели с её ключом; настройки,
 # с которыми шлюз не запустится, — отказ до запуска служб; install-mcp.ps1
-# ставит сервер esmcp службой и вписывает его на вкладку действий страницы;
+# ставит сервер esmcp службой и вписывает его на вкладку действий страницы, а
+# с -ApproveOver — и страницу одобрений (esapprove) своей службой;
 # essetup.exe настраивает машину сотрудника по его файлу так же, как
 # setup-client.ps1, и каждый из двоих убирает сделанное другим; общая папка
 # групповой политики (gpo-share.ps1) и сценарий входа essetup-logon.cmd от
@@ -540,6 +541,57 @@ try {
     [IO.File]::WriteAllText($rulesPath, $rulesGood, [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText($onecConf, $onecText, [Text.UTF8Encoding]::new($false))
 
+    # 5c2. Одобрение человеком (DECISIONS, п. 129): с -ApproveOver тот же
+    # установщик ставит страницу одобрений службой под своей учётной записью и
+    # даёт названным людям право решать. Базы здесь нет: вживую изменение
+    # одобряют в проверке Linux. Отказы — до любой записи.
+    $pageConf = Join-Path $data "esapprove\approve.json"
+    function Texts { return (@($users, $rulesPath, $mcpConf | ForEach-Object { [IO.File]::ReadAllText($_) }) -join "|") }
+    $before = Texts
+    foreach ($bad in @(
+            @(@("-Approvers", "petrova"), "gowith-ApproveOver", "-Approvers without -ApproveOver"),
+            @(@("-ApproveOver", "500"), "allowsupto500rowsanaction", "a number that is not less than the row_limit of the rule"))) {
+        $r = Script "powershell.exe" $mcp (@("-Name", "pg-shop", "-Bin", $Bin) + $bad[0])
+        Check ($r.Code -ne 0 -and ($r.Text -replace '\s+', '') -match $bad[1] -and (Texts) -eq $before -and -not (Test-Path $pageConf) -and
+            -not (Get-Service -Name "esapprove" -ErrorAction SilentlyContinue) -and (Running "esmcp-pg-shop")) "$($bad[2]) is refused, nothing written"
+    }
+    $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Bin", $Bin, "-ApproveOver", "50", "-Approvers", "petrova,ivanov")
+    $petrova = [regex]::Match($r.Text, 'estk_[A-Za-z0-9_-]{43}').Value
+    Check ($r.Code -eq 0 -and $r.Text -match 'The token of petrova for the page of approvals' -and $petrova) "install-mcp.ps1 -ApproveOver sets up the page of approvals and prints the token of a new person"
+    $people = @(([IO.File]::ReadAllText($users) | ConvertFrom-Json).users)
+    $p1 = $people | Where-Object { $_.name -eq "petrova" }
+    $p2 = $people | Where-Object { $_.name -eq "ivanov" }
+    Check ((@($p1.access) -join ",") -eq "approve" -and (@($p1.sees) -join ",") -eq "*" -and @($p2.access) -contains "llm" -and @($p2.access) -contains "approve" -and
+        $r.Text -match 'petrova decides about all agents') "both may decide, and ivanov keeps his access"
+    $svc = Get-CimInstance Win32_Service -Filter "Name='esapprove'"
+    Check ((Running "esapprove") -and $svc.StartName -eq "NT SERVICE\esapprove" -and $svc.StartMode -eq "Auto" -and (Running "esmcp-pg-shop") -and
+        @(Get-NetFirewallRule -DisplayName "evidencestore esapprove" -ErrorAction SilentlyContinue).Count -eq 1) "esapprove runs as its own account, starts at boot, and its port is open in the firewall"
+    $ac = [IO.File]::ReadAllText($pageConf) | ConvertFrom-Json
+    $mc = [IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json
+    $w = @(([IO.File]::ReadAllText($rulesPath) | ConvertFrom-Json).rules | Where-Object { $_.service -eq "pg-shop" })
+    $pagePub = (& (Join-Path $programs "esreceipt.exe") pubkey -key (Join-Path $data "esapprove\keys\esapprove.key") | Select-Object -Last 1).Trim()
+    Check ($ac.listen -eq "0.0.0.0:8097" -and @($ac.servers).Count -eq 1 -and $ac.servers[0].name -eq $title -and $ac.servers[0].gateway_key -eq $pubMcp -and
+        $mc.approvals.receipts -eq "C:/ProgramData/evidencestore/esapprove/receipts/decisions.jsonl" -and $mc.approvals.gateway_key -eq $pagePub -and
+        $mc.approvals.url -eq "https://localhost:8097/" -and $w[0].approve_over -eq 50 -and $w[0].row_limit -eq 500) "the server and the page know each other's receipts and key, and the rule has approve_over"
+    $a1 = $null
+    for ($i = 0; $i -lt 30; $i++) {
+        try { $a1 = Fetch "https://localhost:8097/api/requests" @{ Authorization = "Bearer $petrova" } } catch { $a1 = $null }
+        if ($a1 -and $a1.Status -eq 200) { break }
+        Start-Sleep -Seconds 1
+    }
+    $a2 = Fetch "https://localhost:8097/api/requests" @{ Authorization = "Bearer $petrov" }
+    Check ($a1 -and $a1.Status -eq 200 -and @(401, 403) -contains $a2.Status) "the page lets in a person who decides, and not petrov, who does not"
+    # Ещё раз — без параметров, а потом с настройками, написанными заново:
+    # одобрения остаются.
+    $before = Texts
+    $pageText = [IO.File]::ReadAllText($pageConf)
+    $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Bin", $Bin)
+    Check ($r.Code -eq 0 -and (Texts) -eq $before -and [IO.File]::ReadAllText($pageConf) -eq $pageText -and
+        (Get-CimInstance Win32_Service -Filter "Name='esapprove'").ProcessId -eq $svc.ProcessId -and (Running "esmcp-pg-shop")) "run again without parameters, it keeps the approvals and does not restart the page"
+    $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Settings", $pgSettings, "-Title", $title, "-Bin", $Bin)
+    $mc = [IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json
+    Check ($r.Code -eq 0 -and $mc.approvals.gateway_key -eq $pagePub -and $mc.approvals.url -eq "https://localhost:8097/" -and (Running "esmcp-pg-shop") -and (Running "esapprove")) "settings written anew from the office's file keep the approvals"
+
     # 5d. -Force с локальной моделью, под PowerShell 7: настройки заново, три
     # обычных маршрута с адресом локальной модели; серверы действий на
     # странице остаются.
@@ -560,6 +612,9 @@ try {
     for ($i = 0; $i -lt 30 -and @(Get-Service -Name "esmcp-*" -ErrorAction SilentlyContinue).Count -gt 0; $i++) { Start-Sleep -Seconds 1 }
     Check (@(Get-Service -Name "esmcp-*" -ErrorAction SilentlyContinue).Count -eq 0 -and @(Get-NetFirewallRule -DisplayName "evidencestore esmcp-*" -ErrorAction SilentlyContinue).Count -eq 0) "the servers' services and firewall rules are gone"
     Check ((Test-Path $mcpConf) -and -not (Test-Path (Join-Path $programs "esmcp.exe"))) "their data stays, the program is removed with the last of them"
+    for ($i = 0; $i -lt 30 -and (Get-Service -Name "esapprove" -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+    Check (-not (Get-Service -Name "esapprove" -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $programs "esapprove.exe")) -and (Test-Path $pageConf) -and
+        @(Get-NetFirewallRule -DisplayName "evidencestore esapprove" -ErrorAction SilentlyContinue).Count -eq 0) "the page of approvals goes with the last server, and its data stays"
 
     # 5f. essetup.exe — та же настройка машины сотрудника одной программой
     # (cmd/essetup): файл сотрудника пишет esgate users add -setup, программа

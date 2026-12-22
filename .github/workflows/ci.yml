@@ -195,7 +195,7 @@ jobs:
         with:
           go-version-file: go.mod
       - shell: bash
-        run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/escollect ./cmd/esmcp ./cmd/essetup
+        run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/escollect ./cmd/esmcp ./cmd/esapprove ./cmd/essetup
       - shell: pwsh
         run: scripts/windows-check.ps1 -Bin dist
 
@@ -214,10 +214,11 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/esmcp ./cmd/essetup
+      - run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/esmcp ./cmd/esapprove ./cmd/essetup
       # --chat: установщик чата проверяется обязательно (Docker на машине CI
-      # есть); образ — заглушка Open WebUI из scripts/chat-stub.
-      - run: sudo python3 scripts/linux-check.py dist --chat
+      # есть); образ — заглушка Open WebUI из scripts/chat-stub. --pg: одобрение
+      # живого изменения — тоже (PostgreSQL на машине CI есть).
+      - run: sudo python3 scripts/linux-check.py dist --pg --chat
 
   # Расширение браузера целиком (scripts/browser-check.sh): Chrome ставит его
   # по групповой политике с updates.xml шлюза (ExtensionInstallForcelist),
