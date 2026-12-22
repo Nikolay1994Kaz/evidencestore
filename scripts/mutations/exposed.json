@@ -138,7 +138,7 @@
    "name": "E22 из браузера тревоги нет",
    "file": "internal/llmgate/browser.go",
    "old": "\tg.expose(Exposure{At: now,",
-   "new": "\t_ = (Exposure{At: now,"
+   "new": "\tnew(Gateway).expose(Exposure{At: now,"
   },
   {
    "name": "E23 вопросы мимо шлюза не считаются",

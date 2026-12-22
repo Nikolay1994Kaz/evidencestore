@@ -124,14 +124,14 @@
   },
   {
    "name": "O20 токен уходит за перенаправлением",
-   "file": "cmd/essetup/journal.go",
+   "file": "internal/openurl/ticket.go",
    "old": ", CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}",
    "new": "}"
   },
   {
    "name": "O21 прежний токен в первом файле закрывает вход",
    "file": "cmd/essetup/journal.go",
-   "old": "!errors.Is(err, errNotLetIn) {",
+   "old": "!errors.Is(err, openurl.ErrNotLetIn) {",
    "new": "true {"
   },
   {

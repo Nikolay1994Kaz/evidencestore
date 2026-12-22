@@ -267,7 +267,13 @@ function errorOf(e) {
   return { text: own(ERRORS, e.error) || e.error || "ошибка " + e.status, raw };
 }
 
+// going — вопрос мимо шлюза ещё идёт: его ответ ложится в журнал, когда вопрос
+// кончился (п. 119), а до того «нет ответа» было бы неправдой. Дольше получаса
+// молчать нечему: журнал остановили посреди вопроса.
+const going = (e) => !e.answered && !!e.seen && !byBrowser(e) && Date.now() - new Date(e.time) < 30 * 60 * 1000;
+
 function outcome(e) {
+  if (going(e)) return el("span", { class: "tag", title: "ответ появится здесь, когда программа закончит с этим вопросом", text: "ещё идёт" });
   if (!e.answered) return el("span", { class: "tag", text: "нет ответа" });
   const err = errorOf(e);
   if (err.text) return el("span", { class: "badmark", title: err.raw, text: err.text });
@@ -282,7 +288,7 @@ function outcome(e) {
 // не пустой ответ модели: в квитанции только его размер и хэш (P-439).
 function answerOf(d) {
   if (d.answer_full || d.answer) return d.answer_full || d.answer;
-  if (!d.answered) return "ответа нет";
+  if (!d.answered) return going(d) ? "вопрос ещё идёт: ответ появится, когда программа закончит" : "ответа нет";
   if (d.answer_unparsed) return "ответ не разобран шлюзом: в квитанции только его размер (" + num(d.answer_bytes) + " байт) и хэш, текста нет";
   return "—";
 }
@@ -424,8 +430,14 @@ function viaMark(e) {
 // Отправленное на сайте ИИ из браузера (п. 123) — «через браузер».
 function seenMark(e) {
   if (byBrowser(e)) return el("div", { class: "via seen", title: "отправлено на сайте " + siteOf(e) + "; шлюз знает о нём по расширению браузера", text: "через браузер" });
+  if (solo()) return el("div", { text: progOf(e), title: e.seen });
   return e.seen ? el("div", { class: "via seen", title: "запрос шёл мимо шлюза; шлюз знает о нём по телеметрии клиента " + e.seen, text: "мимо шлюза" }) : null;
 }
+
+// solo — журнал одного человека на его машине (esme, п. 128): шлюза и
+// начальника в нём нет, и слов о них — тоже. progOf — чем спрашивали.
+const solo = () => !!(state.me && state.me.personal);
+const progOf = (e) => own(CLIENTS, (e.seen || "").split(" ")[0]) || e.seen || "";
 
 // modelOf — модель: из квитанции запроса, а у вопроса Claude Code мимо шлюза —
 // из квитанции ответа.
@@ -573,7 +585,17 @@ function tasksOf(rows) {
       tasks.push(t);
     }
   }
-  return tasks;
+  // Заголовок разговора Codex спрашивает отдельным разговором, в тот же миг, что
+  // и человек: одна такая строка — шаг его вопроса, а не ещё одна задача.
+  const title = (t) => !t.steps.length && t.head.class === "auxiliary" && /^codex( |$)/.test(t.head.seen || "");
+  return tasks.filter((t) => {
+    if (!title(t)) return true;
+    const near = tasks.filter((x) => x !== t && !title(x) && x.head.user === t.head.user && /^codex( |$)/.test(x.head.seen || "")
+      && Math.abs(new Date(x.head.time) - new Date(t.head.time)) <= 5000);
+    if (near.length !== 1) return true;
+    near[0].steps.push(t.head);
+    return false;
+  });
 }
 
 // stepsLine — строка под вопросом задачи: кнопка «N шагов агента», что
@@ -969,7 +991,7 @@ async function showDetail(req) {
     body.append(el("p", { class: "resume" }, "Продолжить этот разговор в терминале: ", el("code", { text: again }), " ", copy));
   }
   body.append(el("h3", { text: "Вопрос" }), withHidden(el("pre"), questionOf(d)));
-  body.append(el("details", {}, el("summary", { text: "Весь текст запроса, как его записал шлюз (со служебными блоками клиента)" }),
+  body.append(el("details", {}, el("summary", { text: solo() ? "Весь текст запроса, как он записан" : "Весь текст запроса, как его записал шлюз (со служебными блоками клиента)" }),
     withHidden(el("pre"), d.prompt || "")));
   body.append(el("h3", { text: "Ответ модели" }), withHidden(el("pre"), answerOf(d)));
   // Что модель попросила выполнить: команда оболочки, правка файла — с
@@ -978,7 +1000,8 @@ async function showDetail(req) {
   if (d.tool_calls && d.tool_calls.length) {
     const told = d.tool_calls.some((c) => c.verdict);
     body.append(el("h3", { text: "Вызовы инструментов (просила модель)" }));
-    if (told) body.append(el("p", { class: "note", text: "Кто разрешил вызов и удался ли он — со слов программы сотрудника (" + d.seen + "): шлюз при этом не присутствовал." }));
+    if (told) body.append(el("p", { class: "note", text: solo() ? "Кто разрешил вызов и удался ли он — со слов самой программы (" + d.seen + ")."
+      : "Кто разрешил вызов и удался ли он — со слов программы сотрудника (" + d.seen + "): шлюз при этом не присутствовал." }));
     else if (!d.seen) body.append(el("p", { class: "note", text: "Разрешил ли сотрудник вызов и удался ли он, шлюз не видит: это знает программа на его машине и сообщает в режиме наблюдения." }));
     for (const c of d.tool_calls) {
       const call = el("div", { class: "call" + (denied(c) ? " denied" : "") }, el("b", { text: c.name }));
@@ -995,8 +1018,9 @@ async function showDetail(req) {
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
   kv("Куда ушёл", routeOf(d) === "refused" ? "никуда: не пропущен правилами шлюза"
     : (routeOf(d) === "local" ? "локальная модель " : routeOf(d) === "cloud" ? "облако " : "") + (d.upstream || ""));
-  kv("Маршрут шлюза", d.gate_route);
-  kv("Через", d.via ? "чат: сотрудника назвала служба " + d.via
+  if (solo()) kv("Программа", d.seen);
+  else kv("Маршрут шлюза", d.gate_route);
+  if (!solo()) kv("Через", d.via ? "чат: сотрудника назвала служба " + d.via
     : byBrowser(d) ? "браузер: сайт " + siteOf(d) + (extOf(d) ? ", расширение " + extOf(d) : "")
     : d.seen ? "мимо шлюза: шлюз знает о запросе по телеметрии клиента (" + d.seen + ")" : "");
   kv("Файлы", (d.files || []).map((f) => f.name + " (" + sizeOf(f.size) + (f.type ? ", " + f.type : "") + (f.read ? ", текст проверен" : "") + ")").join("; "));
@@ -1024,8 +1048,13 @@ async function showDetail(req) {
 // сайт, служебный запрос, программа своего сеанса не назвала).
 function resumeOf(d) {
   if (!state.me || d.user !== state.me.viewer || d.via || byBrowser(d) || d.class === "auxiliary") return "";
-  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(d.session || "")) return "";
-  return d.api === "anthropic" ? "claude --resume " + d.session : d.api === "openai" ? "codex resume " + d.session : "";
+  return talkOf(d.api, d.session);
+}
+
+// talkOf — команда, которой программа продолжает разговор session.
+function talkOf(api, session) {
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(session || "")) return "";
+  return api === "anthropic" ? "claude --resume " + session : api === "openai" ? "codex resume " + session : "";
 }
 
 const arrow = () => el("span", { class: "arrow", text: "→" });
@@ -1085,6 +1114,9 @@ function pathOf(d) {
   } else if (route === "local") {
     p.append(el("span", { class: "node local" }, "локальная модель", el("small", { text: d.upstream || "" })),
       el("span", { class: "node skipped", text: "облако" }));
+  } else if (solo()) {
+    p.replaceChildren(el("span", { class: "node", text: d.user }), arrow(), el("span", { class: "node", text: progOf(d) || "программа" }), arrow(),
+      el("span", { class: "node cloud" }, "облако", el("small", { text: modelOf(d) })));
   } else if (route === "cloud" && d.seen) {
     p.replaceChildren(el("span", { class: "node", text: d.user }), arrow(),
       el("span", { class: "node cloud" }, byBrowser(d) ? "сайт ИИ" : "облако", el("small", { text: byBrowser(d) ? siteOf(d) + ", из браузера, мимо шлюза" : "напрямую, мимо шлюза" })),
@@ -1106,6 +1138,11 @@ function whyOf(d) {
     const box = el("div", { class: "why-box refused" }, el("p", { text: refusalText(d) }));
     box.append(el("p", { text: "Текст ниже — что сотрудник пытался отправить; к модели он не ушёл." }));
     return box;
+  }
+  if (solo()) {
+    if (!finds(d).length) return null;
+    return el("div", { class: "why-box exposed" }, el("p", { text: "В том, что программа отправила модели за этот вопрос (сам вопрос, прочитанные файлы, команды), есть личное:" }),
+      exposedChips(d), el("p", { text: "В тексте ниже найденное — под плашкой «скрыто»: само значение журнал не хранит." }));
   }
   if (route === "cloud" && d.seen) {
     const box = el("div", { class: "why-box " + (finds(d).length ? "exposed" : "cloud") }, el("p", {
@@ -1270,7 +1307,74 @@ function aparams(before) {
   return p.toString();
 }
 
+// ФАЙЛЫ (esme, п. 128): что вызов инструмента сделал с файлами человека и чем
+// это вернуть. Строка и карточка — свои: слова о базе здесь не о том.
+const FILE_OPS = { deleted: ["−", "стёрт", "bad"], modified: ["~", "изменён", "warn"], created: ["+", "создан", "ok"] };
+const CLIENTS = { "claude-code": "Claude Code", codex: "Codex" };
+const didCounts = (d) => [["deleted", d.deleted], ["modified", d.modified], ["created", d.created]].filter(([, n]) => n);
+const didWords = (d) => didCounts(d).map(([op, n]) => ({ deleted: "стёрто", modified: "изменено", created: "создано" }[op]) + ": " + num(n)).join(", ") || "служебные файлы git";
+const noEnd = (e) => e.outcome === "unknown";
+function filesRow(e, fresh) {
+  const d = e.did, undone = e.undo && e.undo.outcome === "committed";
+  const tr = el("tr", { class: (noEnd(e) ? "a-warn" : d.deleted ? "a-bad" : "a-none") + (fresh ? " fresh" : "") });
+  const what = el("td", {}, el("div", { class: "calls cmd", title: e.what || e.tool, text: e.what || (e.undoes ? "Возврат файлов" : "Правка файла (" + e.tool + ")") }));
+  const names = d.files.filter((f) => f.op !== "created").concat(d.files.filter((f) => f.op === "created")).slice(0, 4).map((f) => f.path);
+  const more = d.deleted + d.modified + d.created - names.length || 0;
+  what.append(el("span", { class: "sub", text: names.join(", ") + (more > 0 ? " и ещё " + num(more) : "") }));
+  if (e.undoes) what.append(el("span", { class: "sub", text: "↩ возвращает то, что сделало изменение " + e.undoes.replace(/^change-/, "") }));
+  const counts = el("td", {});
+  for (const [op, n] of didCounts(d)) counts.append(el("span", { class: "fcount " + FILE_OPS[op][2], title: FILE_OPS[op][1], text: FILE_OPS[op][0] + num(n) }), " ");
+  const out = el("td", {}, undone ? el("span", { class: "okmark", text: "↩ возвращено" }) : noEnd(e) ? el("span", { class: "warnmark", text: "конец неизвестен" }) : el("span", { class: "tag", text: "сделано" }));
+  if (!e.intact) out.append(el("small", { class: "problem", text: "⚠ квитанция не цела" }));
+  tr.append(el("td", { text: when(e.time) }), el("td", { text: e.undoes ? "вы" : own(CLIENTS, e.client) || e.client || "агент" }), el("td", {}, el("small", { text: d.dir })), what, counts, out);
+  tr.onclick = () => showAction(e.ref);
+  return tr;
+}
+function filesCard(d) {
+  const body = $("detail-body"), did = d.did, undone = d.undo && d.undo.outcome === "committed";
+  body.textContent = "";
+  body.append(el("h2", { text: (d.undoes ? "Возврат файлов" : own(CLIENTS, d.client) || d.client || "Агент") + " · " + when(d.time) }));
+  if (!d.intact) body.append(el("p", { class: "problem", text: "⚠ Квитанция не цела: " + problemRu(d.problem) }));
+  if (d.full) body.append(el("h3", { text: "Команда" }), el("pre", { text: d.full }));
+  else if (!d.undoes) body.append(el("p", { class: "note", text: "Файл правил сам инструмент агента: " + d.tool + "." }));
+  const box = el("div", { class: "why-box " + (undone ? "ok" : noEnd(d) ? "warn" : did.deleted ? "bad" : "muted") });
+  box.append(el("p", { text: "Папка " + did.dir + ". " + didWords(did).replace(/^./, (c) => c.toUpperCase()) + "." }));
+  if (noEnd(d)) box.append(el("p", { text: "Чем кончился вызов, программа не сказала: его прервали, запретили, или он ушёл в фон. В это время файлы могли менять и вы сами." }));
+  if (undone) box.append(el("p", { text: "Файлы уже возвращены: " + when(d.undo.time) + "." }));
+  body.append(box);
+  if (did.how) {
+    const copy = el("button", { type: "button", class: "linklike", text: "скопировать" });
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(did.how); copy.textContent = "скопировано"; } catch (e) { copy.textContent = "выделите и скопируйте"; } };
+    body.append(el("p", { class: "resume" }, d.undoes ? "Отменить этот возврат: " : "Вернуть, как было: ", el("code", { text: did.how }), " ", copy, el("br"), "Команда сначала покажет, что вернётся; файлы, которые с тех пор изменились, она не тронет."));
+  }
+  const talk = talkOf(d.client === "codex" ? "openai" : "anthropic", d.session);
+  if (talk) body.append(el("p", { class: "resume" }, "Разговор, в котором это сделано: ", el("code", { text: talk })));
+  if (d.undoes_ref) {
+    const b = el("button", { type: "button", class: "linklike", text: "↩ Возвращает изменение " + d.undoes.replace(/^change-/, "") + " · открыть" });
+    b.onclick = () => showAction(d.undoes_ref);
+    body.append(el("p", {}, b));
+  }
+  const ul = el("ul", { class: "files" });
+  for (const f of did.files) {
+    const [sign, word, kind] = own(FILE_OPS, f.op) || ["", f.op, ""];
+    ul.append(el("li", {}, el("span", { class: "fcount " + kind, title: word, text: sign }), " ", el("span", { text: f.path }), f.size ? el("small", { text: " " + sizeOf(f.size) }) : null,
+      f.no_copy ? el("small", { class: "problem", text: " копии нет: " + (own(NO_COPY, f.no_copy) || f.no_copy) }) : null));
+  }
+  if (did.more) ul.append(el("li", { text: "… и ещё " + num(did.more) }));
+  body.append(el("h3", { text: "Файлы" }), ul);
+  $("detail").hidden = false;
+  $("detail").querySelector(".card").scrollTop = 0;
+}
+const NO_COPY = {
+  "a folder of dependencies or a cache: it is not copied": "папка зависимостей или кэш — её ставят заново",
+  "over the size limit of one file": "файл больше предела",
+  "it could not be read": "файл не прочитался",
+  "it is on another disk": "на другом диске",
+  "the folder outgrew the limits": "папка переросла пределы",
+};
+
 function actionRow(e, fresh) {
+  if (e.did) return filesRow(e, fresh);
   const [word, kind] = outcomeOf(e);
   const tr = el("tr", { class: "a-" + (kind === "muted" ? "none" : kind) + (fresh ? " fresh" : "") });
   const what = el("td", {}, el("div", { class: "reason" + (e.reason ? "" : " none"), text: e.reason || (e.undoes ? "откат действия" : "причина не названа") }));
@@ -1315,12 +1419,13 @@ function renderActions(rows, full) {
   const filtered = state.user || a.source || a.outcome || $("q").value.trim() || $("from").value || $("to").value || state.dept;
   $("a-empty").hidden = rows.length > 0;
   $("a-empty").textContent = filtered ? "Под этот отбор действий нет."
+    : state.me && state.me.personal ? "Агенты ещё ничего не сделали с вашими файлами. Codex о них говорит, когда вы разрешите ему хуки (он спросит сам, или /hooks)."
     : state.me && !state.me.all ? "Действий сотрудников ваших отделов нет. Агента, которого нет в списке сотрудников, видит тот, кто видит всех."
     : "Действий пока нет: серверы ещё ничего не записали или их файлы квитанций пусты.";
   const who = $("a-who");
   who.textContent = "";
   if (state.user) who.append("Сотрудник: " + state.user + ". ");
-  who.append("Показано действий: " + num(rows.length));
+  who.append((state.me && state.me.personal ? "Показано изменений: " : "Показано действий: ") + num(rows.length));
 }
 
 // Сводка вкладки: источники и исходы — это и отбор.
@@ -1350,7 +1455,7 @@ function renderActionChips(st) {
 function renderActionsStatus(st) {
   const box = $("status");
   box.textContent = "";
-  if (state.me && state.me.own) { box.append("Действия вашего агента в базах"); return; }
+  if (state.me && state.me.own) { box.append(state.me.personal ? "Что агенты сделали с вашими файлами: копии — на этом компьютере" : "Действия вашего агента в базах"); return; }
   box.append("Серверов: " + num(st.sources.length) + " · квитанций: " + num(st.receipts) + " · действий: " + num(st.actions) + " · ");
   box.append(st.not_intact ? el("span", { class: "bad", text: "при чтении файлов не целы: " + num(st.not_intact) })
     : el("span", { class: "ok", text: "при чтении файлов все целы" }));
@@ -1411,6 +1516,7 @@ async function moreActions() {
 async function showAction(id) {
   let d;
   try { d = await api("/api/actions/" + encodeURIComponent(id)); } catch (e) { return; }
+  if (d.did) { filesCard(d); return; }
   const body = $("detail-body");
   body.textContent = "";
   const [word, kind] = outcomeOf(d);
@@ -1483,7 +1589,7 @@ function setTab(tab) {
   $("tab-actions").setAttribute("aria-pressed", String(acts));
   $("routes").hidden = acts; $("who").hidden = acts; $("requests").hidden = acts; $("actions").hidden = !acts;
   if (acts) $("more").hidden = true;
-  $("q").placeholder = acts ? "Поиск по причине, SQL, операциям, ошибке, номеру транзакции" : state.me && state.me.own ? "Поиск по своим вопросам, ответам и командам" : "Поиск по вопросам, ответам и командам";
+  $("q").placeholder = acts && state.me && state.me.personal ? "Поиск по командам и именам файлов" : acts ? "Поиск по причине, SQL, операциям, ошибке, номеру транзакции" : state.me && state.me.own ? "Поиск по своим вопросам, ответам и командам" : "Поиск по вопросам, ответам и командам";
   state.receipts = ""; // сводка запросов — заново, когда к ним вернутся
   refresh(true);
 }
@@ -1492,6 +1598,8 @@ function showLogin(msg) {
   $("app").hidden = true; $("login").hidden = false; $("live").hidden = true; $("me").hidden = true;
   if (msg) { $("login-error").textContent = msg; $("login-error").hidden = false; }
   clearInterval(state.timer);
+  // Журнал одного человека: токена он не вводит — его открывает команда.
+  fetch("/api/me").then((r) => r.json()).then((j) => { if (/command esme/.test(j.error || "")) $("login-hint").textContent = "Это журнал esme. Откройте его командой esme: она входит сама."; }).catch(() => {});
 }
 
 // whoami — кто смотрит: имя в шапке и отбор по видимым отделам. Список
@@ -1502,11 +1610,14 @@ async function whoami() {
   const me = $("me");
   const own = state.me.own;
   document.body.classList.toggle("own", own);
+  document.body.classList.toggle("personal", solo());
   $("title").textContent = own ? "Мои запросы к ИИ" : "Запросы сотрудников к ИИ";
-  document.title = $("title").textContent + " — esview";
+  document.title = $("title").textContent + (solo() ? " — esme" : " — esview");
   $("th-who").textContent = own ? "Откуда" : "Сотрудник";
+  $("tab-actions-name").textContent = state.me.personal ? "Файлы" : "Действия в базах";
+  $("a-chips").hidden = !!state.me.personal;
   if (state.tab === "requests") $("q").placeholder = own ? "Поиск по своим вопросам, ответам и командам" : "Поиск по вопросам, ответам и командам";
-  me.textContent = "Вы: " + state.me.viewer + (own ? " · здесь только ваши запросы — то же, что видит о них ваш руководитель"
+  me.textContent = "Вы: " + state.me.viewer + (state.me.personal ? " · журнал ведётся на этом компьютере и никуда не уходит" : own ? " · здесь только ваши запросы — то же, что видит о них ваш руководитель"
     : state.me.all ? " · видите всех" : " · видите: " + state.me.departments.join(", ") + " и свои запросы");
   me.hidden = false;
   const sel = $("dept");

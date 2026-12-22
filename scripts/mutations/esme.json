@@ -1,0 +1,402 @@
+{
+ "packages": [
+  "./cmd/esme/",
+  "./internal/clientsetup/",
+  "./internal/view/",
+  "./internal/llmgate/"
+ ],
+ "run": "^Test(On|Journal|Undo|Hook|Service|Background|Off|Settings|Status|Main|Whole|Actions|Personal|TelemetryEnds|TelemetryWaits|NewRefuses|Hooks|Reports|Claude|Codex)",
+ "note": "Режим «для себя» (DECISIONS п. 128): кого esme настраивает и кого не трогает, служба и её порт, хуки клиентов, откат словами, страница одного человека, конец вопроса в наблюдении.",
+ "mutations": [
+  {
+   "name": "Q1 шлюз офиса на этой машине заменён",
+   "file": "cmd/esme/clients.go",
+   "old": "\t\treturn \"it already reports to the gateway of an evidencestore, \" + address, nil",
+   "new": "\t\treturn \"\", nil"
+  },
+  {
+   "name": "Q2 своя телеметрия человека заменена",
+   "file": "cmd/esme/clients.go",
+   "old": "\treturn \"it already sends its telemetry to \" + address + \", and it can send it to one place only\", nil",
+   "new": "\treturn \"\", nil"
+  },
+  {
+   "name": "Q3 управляемые настройки не замечены",
+   "file": "cmd/esme/clients.go",
+   "old": "\t\t\tif _, err := os.Lstat(p); err == nil {",
+   "new": "\t\t\tif false {"
+  },
+  {
+   "name": "Q4 прежние настройки не сохранены",
+   "file": "cmd/esme/clients.go",
+   "old": "len(old) > 0 && errors.Is(err, fs.ErrNotExist) {\n\t\tif err := writePrivate(path+\".bak\"",
+   "new": "false && errors.Is(err, fs.ErrNotExist) {\n\t\tif err := writePrivate(path+\".bak\""
+  },
+  {
+   "name": "Q5 свой файл затёр прежний",
+   "file": "cmd/esme/clients.go",
+   "old": "; len(old) > 0 && errors.Is(err, fs.ErrNotExist) {\n\t\tif err := writePrivate(path+\".bak\"",
+   "new": "; len(old) > 0 || err != nil {\n\t\tif err := writePrivate(path+\".bak\""
+  },
+  {
+   "name": "Q6 ссылка на настройки стала файлом",
+   "file": "cmd/esme/clients.go",
+   "old": "\t\tpath = real",
+   "new": "\t\t_ = real"
+  },
+  {
+   "name": "Q7 status правит настройки",
+   "file": "cmd/esme/clients.go",
+   "old": "\tif string(text) == string(old) || !write {",
+   "new": "\tif string(text) == string(old) {"
+  },
+  {
+   "name": "Q8 -no-files оставляет хуки вызовов",
+   "file": "internal/clientsetup/hooks.go",
+   "old": "\t\t\t\tif !files {\n\t\t\t\t\tcontinue\n\t\t\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "Q9 на порту — чужая программа, а принята за свою",
+   "file": "cmd/esme/service.go",
+   "old": " || !hmac.Equal([]byte(h.Proof), []byte(m.proof(nonce))) {",
+   "new": " {"
+  },
+  {
+   "name": "Q10 остановить журнал может любой",
+   "file": "cmd/esme/service.go",
+   "old": "\t\tif r.Header.Get(\"Authorization\") != \"Bearer \"+m.token {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "Q11 папки нет, а служба работает",
+   "file": "cmd/esme/service.go",
+   "old": "errors.Is(err, errOff) || err == nil && now.cfg.Off {",
+   "new": "err == nil && now.cfg.Off {"
+  },
+  {
+   "name": "Q12 порт занят — и журнала нет",
+   "file": "cmd/esme/service.go",
+   "old": "\tif err != nil || !free(m.cfg.Port) {",
+   "new": "\tif err != nil && false {"
+  },
+  {
+   "name": "Q13 служба прежней версии остаётся",
+   "file": "cmd/esme/service.go",
+   "old": "\tif ok && ver == version.String(\"esme\") {",
+   "new": "\tif ok && ver != \"\" {"
+  },
+  {
+   "name": "Q14 вторая служба — отказ",
+   "file": "cmd/esme/service.go",
+   "old": "\t\tif _, ok, _ := m.running(); ok {\n\t\t\treturn nil, nil",
+   "new": "\t\tif _, ok, _ := m.running(); ok && false {\n\t\t\treturn nil, nil"
+  },
+  {
+   "name": "Q15 только показанная правка записана",
+   "file": "cmd/esme/hook.go",
+   "old": "h.Review || ",
+   "new": ""
+  },
+  {
+   "name": "Q16 правка на другой машине записана",
+   "file": "cmd/esme/hook.go",
+   "old": "h.Remote || ",
+   "new": ""
+  },
+  {
+   "name": "Q17 фоновая команда кончилась, не начавшись",
+   "file": "cmd/esme/hook.go",
+   "old": "\t\tif in.Input.Background {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "Q18 после перезагрузки журнала нет",
+   "file": "cmd/esme/hook.go",
+   "old": "\tif !free(m.cfg.Port) {\n\t\treturn nil\n\t}\n\tif err := e.spawn",
+   "new": "\tif true {\n\t\treturn nil\n\t}\n\tif err := e.spawn"
+  },
+  {
+   "name": "Q19 о занятом порте человеку не сказано",
+   "file": "cmd/esme/hook.go",
+   "old": "\t\tif _, _, err := m.running(); err != nil {",
+   "new": "\t\tif _, _, err := m.running(); err != nil && false {"
+  },
+  {
+   "name": "Q20 новое имя в правке не видно",
+   "file": "cmd/esme/hook.go",
+   "old": ", \"*** Move to: \"}",
+   "new": "}"
+  },
+  {
+   "name": "Q21 правка Codex — от чужой папки",
+   "file": "cmd/esme/hook.go",
+   "old": "\t\tif h.Workspace != \"\" {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "Q22 хук без слов открывает журнал",
+   "file": "cmd/esme/main.go",
+   "old": "\tif len(args) == 0 && e.getenv(\"CLAUDE_PROJECT_DIR\") != \"\" && !e.ask {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "Q23 человек в терминале Claude Code — хук",
+   "file": "cmd/esme/main.go",
+   "old": "e.getenv(\"CLAUDE_PROJECT_DIR\") != \"\" && !e.ask {",
+   "new": "e.getenv(\"CLAUDE_PROJECT_DIR\") != \"\" {"
+  },
+  {
+   "name": "Q24 журнал читает любой пользователь машины",
+   "file": "cmd/esme/state.go",
+   "old": "\t\tif err := os.MkdirAll(m.path(d), 0o700); err != nil {",
+   "new": "\t\tif err := os.MkdirAll(m.path(d), 0o755); err != nil {"
+  },
+  {
+   "name": "Q25 сделанное человеком — действие агента",
+   "file": "cmd/esme/state.go",
+   "old": "\tif c.Outside {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "Q26 возврат не говорит, что вернул",
+   "file": "cmd/esme/state.go",
+   "old": "\tif c.Undoes != 0 {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "Q27 разговора в квитанции нет",
+   "file": "cmd/esme/state.go",
+   "old": "\tif c.Session != \"\" {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "Q28 хуки зовут прежнюю программу",
+   "file": "cmd/esme/on.go",
+   "old": "err == nil && string(old) == string(data) {",
+   "new": "err == nil && len(old) > 0 {"
+  },
+  {
+   "name": "Q29 выключенный esme работает",
+   "file": "cmd/esme/on.go",
+   "old": "\tif _, ok, _ := m.running(); ok {\n\t\terrs = append(errs, m.stop())",
+   "new": "\tif _, ok, _ := m.running(); ok && false {\n\t\terrs = append(errs, m.stop())"
+  },
+  {
+   "name": "Q30 off снимает настройку офиса",
+   "file": "cmd/esme/clients.go",
+   "old": "\t\tif !mine {\n\t\t\treturn old, nil\n\t\t}\n",
+   "new": "\t\tif !mine && false {\n\t\t\treturn old, nil\n\t\t}\n"
+  },
+  {
+   "name": "Q31 без терминала — молча",
+   "file": "cmd/esme/undo.go",
+   "old": "\t\tif !e.ask {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "Q32 Enter — согласие",
+   "file": "cmd/esme/undo.go",
+   "old": "\t\tif !slices.Contains([]string{\"y\", \"yes\", \"д\", \"да\"}, ",
+   "new": "\t\tif answer == \"n\\n\" && !slices.Contains([]string{\"y\", \"yes\", \"д\", \"да\"}, "
+  },
+  {
+   "name": "Q33 чужая команда управляет терминалом",
+   "file": "cmd/esme/undo.go",
+   "old": "\t\tcase r < ' ' || r >= 0x7f",
+   "new": "\t\tcase false && r >= 0x7f"
+  },
+  {
+   "name": "Q34 список — из созданных файлов",
+   "file": "cmd/esme/undo.go",
+   "old": "\t\tif !all && (c.Outside || d+mod == 0 && c.Undoes == 0) {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "Q35 возвращённое не отмечено",
+   "file": "cmd/esme/undo.go",
+   "old": "\t\tif c.Undoes != 0 && undone[c.N] == 0 {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "Q36 отменённый возврат отмечен как действующий",
+   "file": "cmd/esme/undo.go",
+   "old": "\t\tif c.Undoes != 0 && undone[c.N] == 0 {",
+   "new": "\t\tif c.Undoes != 0 {"
+  },
+  {
+   "name": "Q37 чужие хуки пропали",
+   "file": "internal/clientsetup/hooks.go",
+   "old": "\t\treturn json.Unmarshal(r, &h) == nil && h.ours()",
+   "new": "\t\treturn json.Unmarshal(r, &h) == nil"
+  },
+  {
+   "name": "Q38 свои хуки не узнаны",
+   "file": "internal/clientsetup/hooks.go",
+   "old": "\t\treturn json.Unmarshal(r, &h) == nil && h.ours()",
+   "new": "\t\treturn json.Unmarshal(r, &h) != nil && h.ours()"
+  },
+  {
+   "name": "Q39 кавычка в пути программы",
+   "file": "internal/clientsetup/hooks.go",
+   "old": "strings.ReplaceAll(program, \"'\", `'\\''`)",
+   "new": "program"
+  },
+  {
+   "name": "Q40 Windows: Claude Code зовёт через оболочку",
+   "file": "internal/clientsetup/hooks.go",
+   "old": "\tcase client == ClaudeCode:",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "Q41 о неудачном вызове не сказано",
+   "file": "internal/clientsetup/hooks.go",
+   "old": ", \"PostToolUseFailure\"}",
+   "new": "}"
+  },
+  {
+   "name": "Q42 своя настройка — как у шлюза офиса",
+   "file": "internal/clientsetup/clientsetup.go",
+   "old": "\tif s.Esme {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "Q43 отменённый возврат на странице",
+   "file": "internal/view/actions.go",
+   "old": "again != nil && again.Outcome == \"committed\" {",
+   "new": "false && again != nil {"
+  },
+  {
+   "name": "Q44 две записи возвращают друг друга без конца",
+   "file": "internal/view/actions.go",
+   "old": "\t\t\tif !u.Time.After(e.Time) {",
+   "new": "\t\t\tif false {"
+  },
+  {
+   "name": "Q45 по имени файла не найти",
+   "file": "internal/view/actions.go",
+   "old": "\t\t\tif strings.Contains(strings.ToLower(f.Path), text) {",
+   "new": "\t\t\tif false && strings.Contains(strings.ToLower(f.Path), text) {"
+  },
+  {
+   "name": "Q46 карточка — с началом списка",
+   "file": "internal/view/actions.go",
+   "old": "\t\t\td.Did = b.Did.short(maxFilesCard)",
+   "new": "\t\t\td.Did = b.Did.short(maxActionChanges)"
+  },
+  {
+   "name": "Q47 страница не знает, что она для себя",
+   "file": "internal/view/server.go",
+   "old": "\t\tme[\"personal\"] = true\n",
+   "new": ""
+  },
+  {
+   "name": "Q48 сколько файлов не показано — неизвестно",
+   "file": "internal/view/actions.go",
+   "old": "\t\t\tc.More += len(d.Files) - n\n",
+   "new": ""
+  },
+  {
+   "name": "Q49 подчинённый агент кончил вопрос",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\t\tt.over = !t.waits && mainThread(src)",
+   "new": "\t\t\tt.over = !t.waits"
+  },
+  {
+   "name": "Q50 последнего слова не видно",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\t\tt.over = !t.waits && mainThread(src)",
+   "new": "\t\t\tt.over = false && mainThread(src)"
+  },
+  {
+   "name": "Q51 новый запрос вопроса не продолжает",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\t\tt.over = false // пошёл следующий запрос: программу заставили продолжать\n",
+   "new": ""
+  },
+  {
+   "name": "Q52 после «нет» человека — две минуты",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\t\tt.waits, t.over = false, true",
+   "new": "\t\t\tt.waits, t.over = false, false"
+  },
+  {
+   "name": "Q53 подчинённый Codex кончил вопрос",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\t\tt.over = rec.attrs[\"agent.type\"] == \"main\"",
+   "new": "\t\t\tt.over = true"
+  },
+  {
+   "name": "Q54 новый вызов вопроса не продолжает",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\tcase \"tool_result\":\n\t\tt.over = false\n",
+   "new": "\tcase \"tool_result\":\n"
+  },
+  {
+   "name": "Q55 журналу нужны маршруты к моделям",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif len(cfg.Routes) > 0 || !cfg.ObserveOnly {",
+   "new": "\tif true {"
+  },
+  {
+   "name": "Q56 плохой маршрут рядом с журналом принят",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif len(cfg.Routes) > 0 || !cfg.ObserveOnly {",
+   "new": "\tif !cfg.ObserveOnly {"
+  },
+  {
+   "name": "Q57 off после офиса оставляет свои хуки",
+   "file": "cmd/esme/clients.go",
+   "old": "\t_, _, mine, err := c.reportsTo()\n\tif err != nil {\n\t\treturn false, err\n\t}\n",
+   "new": "\t_, _, mine, err := c.reportsTo()\n\tif err != nil || !mine {\n\t\treturn false, err\n\t}\n"
+  },
+  {
+   "name": "Q58 после esme off открытый клиент поднимает службу",
+   "file": "cmd/esme/hook.go",
+   "old": "\tif err != nil || m.cfg.Off {",
+   "new": "\tif err != nil {"
+  },
+  {
+   "name": "Q59 служба, запущенная вслед за esme off, работает",
+   "file": "cmd/esme/service.go",
+   "old": "errors.Is(err, errOff) || err == nil && now.cfg.Off {",
+   "new": "errors.Is(err, errOff) || err == nil && now.cfg.Off && false {"
+  },
+  {
+   "name": "Q60 отказ от копий забыт",
+   "file": "cmd/esme/on.go",
+   "old": "\t\t\tnoFiles = !old.cfg.Files\n",
+   "new": "\t\t\t_ = old.cfg.Files\n"
+  },
+  {
+   "name": "Q61 отказ от клиента забыт",
+   "file": "cmd/esme/on.go",
+   "old": "\t\t\t\t*v = slices.Contains(old.cfg.Without, id)\n",
+   "new": "\t\t\t\t_, _ = v, slices.Contains(old.cfg.Without, id)\n"
+  },
+  {
+   "name": "Q62 от клиента отказались, а он в журнале",
+   "file": "cmd/esme/on.go",
+   "old": "\t\tif !c.touched() {\n\t\t\tcontinue\n\t\t}\n",
+   "new": "\t\tif true {\n\t\t\tcontinue\n\t\t}\n"
+  },
+  {
+   "name": "Q63 после -no-files открытый клиент копирует",
+   "file": "cmd/esme/hook.go",
+   "old": "\t\tif !m.cfg.Files {\n",
+   "new": "\t\tif false {\n"
+  },
+  {
+   "name": "Q64 служба кончилась сама, а esme off — с отказом",
+   "file": "cmd/esme/service.go",
+   "old": "\tresp, err := local.Do(req)\n\tif err == nil {\n\t\tresp.Body.Close()\n\t\tif resp.StatusCode != http.StatusOK {\n\t\t\treturn errOther\n",
+   "new": "\tresp, err := local.Do(req)\n\tif err != nil {\n\t\treturn err\n\t}\n\tif err == nil {\n\t\tresp.Body.Close()\n\t\tif resp.StatusCode != http.StatusOK {\n\t\t\treturn errOther\n"
+  },
+  {
+   "name": "Q65 хук не узнаёт своей папки",
+   "file": "cmd/esme/hook.go",
+   "old": "\t\t\te.dir = filepath.Dir(bin)\n",
+   "new": "\t\t\t_ = bin\n"
+  }
+ ]
+}

@@ -509,6 +509,74 @@ func TestTelemetryWaitsForThePerson(t *testing.T) {
 	}
 }
 
+// ⭐ Модель ответила и инструментов не просит — вопрос кончился, и ответ ложится
+// в журнал через telemetryTail, а не через две минуты: человек, открывший
+// страницу сразу, его увидит. Ответ подчинённого агента, сжатие истории и
+// служебный запрос вопроса не кончают, а новый запрос к модели (скрипт
+// заставил программу продолжать) и новый вызов открывают его снова.
+func TestTelemetryEndsWithTheLastWord(t *testing.T) {
+	p := map[string]string{"prompt.id": "p1"}
+	with := func(kv ...string) map[string]string {
+		m := map[string]string{"prompt.id": "p1"}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return m
+	}
+	last := func(seq int, source string) telEvent {
+		return telEvent{"api_response_body", seq, time.Time{}, with("body", `{"stop_reason":"end_turn"}`, "query_source", source)}
+	}
+	said := func(kind string) telEvent {
+		return telEvent{"agent_response", 0, time.Time{}, map[string]string{"response": "Готово.", "agent.type": kind}}
+	}
+	for _, c := range []struct {
+		name, client string
+		events       []telEvent
+		over         bool
+	}{
+		{"the last answer", "claude-code", []telEvent{last(3, "repl_main_thread")}, true},
+		{"the last answer in another style", "claude-code", []telEvent{last(3, "repl_main_thread:outputStyle:custom")}, true},
+		{"the last answer of claude -p", "claude-code", []telEvent{last(3, "sdk"), {"assistant_response", 4, time.Time{}, with("response", "Готово.", "query_source", "sdk")}, last(5, "generate_session_title")}, true},
+		{"a subagent's answer", "claude-code", []telEvent{last(3, "agent:builtin:general-purpose")}, false},
+		{"the history is compacted", "claude-code", []telEvent{last(3, "compact")}, false},
+		{"the title is ready", "claude-code", []telEvent{last(3, "generate_session_title")}, false},
+		{"another request after it", "claude-code", []telEvent{last(3, "repl_main_thread"), {"api_request_body", 4, time.Time{}, with("body", "{}", "query_source", "repl_main_thread")}}, false},
+		{"a title is asked for after it", "claude-code", []telEvent{last(3, "repl_main_thread"), {"api_request_body", 4, time.Time{}, with("body", "{}", "query_source", "generate_session_title")}}, true},
+		{"the person said no", "claude-code", []telEvent{{"tool_decision", 3, time.Time{}, with("tool_name", "Bash", "tool_use_id", "t1", "decision", "reject", "source", "user_reject")}}, true},
+		{"the settings said no", "claude-code", []telEvent{last(3, "repl_main_thread"), {"tool_decision", 4, time.Time{}, with("tool_name", "Bash", "tool_use_id", "t1", "decision", "reject", "source", "config")}}, false},
+		{"a tool after it", "claude-code", []telEvent{last(3, "repl_main_thread"), {"tool_result", 4, time.Time{}, with("tool_name", "Bash", "tool_use_id", "t1", "success", "true")}}, false},
+		{"Codex answered", "codex", []telEvent{said("main")}, true},
+		{"Codex answered, and the count of its tokens came", "codex", []telEvent{said("main"), {"sse_event", 0, time.Time{}, map[string]string{"event.kind": "response.completed", "input_token_count": "5"}}}, true},
+		{"a subagent of Codex answered", "codex", []telEvent{said("subagent")}, false},
+		{"Codex went on", "codex", []telEvent{said("main"), {"tool_decision", 0, time.Time{}, map[string]string{"tool_name": "shell", "call_id": "c1", "decision": "approved", "source": "Config"}}}, false},
+	} {
+		tb := newTelBench(t)
+		ask := []telEvent{{"user_prompt", 1, time.Time{}, with("prompt", "Почисти папку")}, {"api_request", 2, time.Time{}, p}}
+		if c.client == "codex" {
+			ask = []telEvent{{"user_prompt", 0, time.Time{}, map[string]string{"prompt": "Почисти папку"}}}
+		}
+		tb.logs(batchOf(t, c.client, "s1", append(ask, c.events...)...))
+		tb.g.closeIdle(tb.advance(telemetryTail - time.Second))
+		if n := tb.lines(); n != 1 {
+			t.Errorf("%s: %d receipts before the tail has come", c.name, n)
+		}
+		tb.g.closeIdle(tb.advance(time.Second))
+		if got := tb.lines() == 2; got != c.over {
+			t.Errorf("%s: closed after %s of silence: %v, want %v", c.name, telemetryTail, got, c.over)
+		}
+	}
+	// Настоящие программы: Claude Code 2.1.354 ждёт ответа человека, 2.1.282 в
+	// разговоре без человека (claude -p) — ответил.
+	for name, over := range map[string]bool{"otel-claude-code.json": true, "otel-claude-code-asked.json": true} {
+		tb := newTelBench(t)
+		tb.logs(testdata(t, name))
+		tb.g.closeIdle(tb.advance(telemetryTail))
+		if got := tb.lines() == 2; got != over {
+			t.Errorf("%s: closed: %v, want %v", name, got, over)
+		}
+	}
+}
+
 // Человек ответил, когда квитанция ответа уже легла: решение и всё, что после
 // него, — новая пара, и она говорит, чей вопрос продолжает. Хвост вопроса
 // (тело ответа, стоимость) пары не открывает.

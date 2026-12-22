@@ -19,7 +19,7 @@
     <label for="token">Токен доступа</label>
     <input id="token" type="password" autocomplete="off" required>
     <button type="submit">Войти</button>
-    <p class="hint">Токен выдаёт администратор. Он хранится только в этой вкладке.</p>
+    <p id="login-hint" class="hint">Токен выдаёт администратор. Он хранится только в этой вкладке.</p>
     <p id="login-error" class="error" hidden></p>
   </form>
 </section>
@@ -36,7 +36,7 @@
   <section class="list">
     <nav id="tabs" class="tabs" hidden>
       <button type="button" id="tab-requests" aria-pressed="true">Запросы к моделям</button>
-      <button type="button" id="tab-actions" aria-pressed="false">Действия в базах <span id="n-actions" class="n"></span></button>
+      <button type="button" id="tab-actions" aria-pressed="false"><span id="tab-actions-name">Действия в базах</span> <span id="n-actions" class="n"></span></button>
     </nav>
     <div id="routes" class="routes">
       <button type="button" id="r-cloud" class="rcard cloud" aria-pressed="false">
@@ -53,7 +53,7 @@
       </button>
       <div class="rbar" aria-hidden="true"><span id="bar-cloud" class="cloud"></span><span id="bar-local" class="local"></span></div>
       <div id="exposed-line" class="why" hidden><span class="why-label">Что личного ушло:</span><span id="exposed-chips" class="why-chips"></span></div>
-      <div class="why"><span class="why-label">Почему к локальной:</span><span id="why-chips" class="why-chips"></span></div>
+      <div id="local-why" class="why"><span class="why-label">Почему к локальной:</span><span id="why-chips" class="why-chips"></span></div>
     </div>
     <form id="filters" class="filters">
       <select id="dept" hidden aria-label="Отдел"></select>
@@ -71,7 +71,7 @@
     <div id="actions" hidden>
       <div id="a-chips" class="achips"></div>
       <div id="a-who" class="who"></div>
-      <table class="atable">
+      <table id="a-table" class="atable">
         <thead><tr><th>Время</th><th>Кто</th><th>Где</th><th>Что сделано</th><th>Затронуто</th><th>Исход</th></tr></thead>
         <tbody id="a-rows"></tbody>
       </table>

@@ -118,6 +118,9 @@ type Config struct {
 	// Routes — маршруты шлюза (route.go); esgate без маршрутов в настройках
 	// берёт DefaultRoutes.
 	Routes []Route
+	// ObserveOnly — маршрутов может не быть вовсе: шлюз только принимает журнал
+	// клиентов (Telemetry), а к моделям никого не проводит (esme, п. 128).
+	ObserveOnly bool
 	// UserHeader — заголовок с именем отправителя: так шлюз узнаёт его без
 	// списка сотрудников (Users), со слов клиента.
 	UserHeader string
@@ -288,11 +291,12 @@ func (g *Gateway) Wait() {
 
 // New проверяет настройки и собирает шлюз.
 func New(cfg Config, log *slog.Logger) (*Gateway, error) {
-	routes, err := CheckRoutes(cfg.Routes)
-	if err != nil {
-		return nil, err
+	var err error
+	if len(cfg.Routes) > 0 || !cfg.ObserveOnly {
+		if cfg.Routes, err = CheckRoutes(cfg.Routes); err != nil {
+			return nil, err
+		}
 	}
-	cfg.Routes = routes
 	if !validHeaderName(cfg.UserHeader) {
 		return nil, fmt.Errorf("llmgate: user header %q is not a header name", cfg.UserHeader)
 	}

@@ -30,7 +30,7 @@ func TestRequestText(t *testing.T) {
 		t.Errorf("en:\n%s\nwant:\n%s", en, want)
 	}
 	// Имена приходят от клиента: своих строк в тревогу они не добавят.
-	if s := Text(asked("r1", "ivanov\napproved", "", "", 0, Found{"card", 1}), TextOptions{}); strings.Contains(s, "ivanov\napproved") {
+	if s := Text(asked("r1", "ivanov\napproved", "Продажи\napproved", "claude\napproved", 0, Found{"card", 1}), TextOptions{}); strings.Contains(s, "\napproved") {
 		t.Errorf("a line of the sender's own: %q", s)
 	}
 }

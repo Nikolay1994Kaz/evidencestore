@@ -12,9 +12,10 @@ package llmgate
 //
 // ОДИН ВОПРОС — ПАРА КВИТАНЦИЙ, как у запроса через шлюз, и страница
 // руководителя читает их так же. «request» — когда пришёл вопрос
-// (user_prompt), с его текстом. «response» — когда вопрос кончился: пришёл
-// следующий вопрос того же сеанса, сеанс молчал telemetryIdle или шлюз
-// останавливается (Wait): ответы модели, вызванные инструменты, модель,
+// (user_prompt), с его текстом. «response» — когда вопрос кончился: модель
+// ответила и инструментов больше не просит, а сеанс молчит telemetryTail (over);
+// пришёл следующий вопрос того же сеанса; сеанс молчал telemetryIdle; шлюз
+// останавливается (Wait). В ней — ответы модели, вызванные инструменты, модель,
 // токены, число запросов к модели. Пока модель ждёт инструмента — а программа,
 // может быть, ответа человека на «выполнить?» — вопрос не кончен, и сеансу
 // позволено молчать telemetryAsk. Что пришло по вопросу уже после его
@@ -79,7 +80,11 @@ const (
 	// maxTelemetryBody — предел пачки событий: у Claude Code с телами
 	// запросов событие до 60 КиБ, а в пачке их до 512.
 	maxTelemetryBody = 32 << 20
-	// telemetryIdle — столько молчания сеанса, и вопрос считается кончившимся.
+	// telemetryTail — столько молчания после последнего слова модели (over):
+	// клиенты шлют события раз в пять секунд, и хвост вопроса уже дошёл.
+	telemetryTail = 10 * time.Second
+	// telemetryIdle — столько молчания сеанса, и вопрос считается кончившимся,
+	// хотя последнего слова модели шлюз не видел.
 	telemetryIdle = 2 * time.Minute
 	// telemetryAsk — столько молчания у вопроса, где модель попросила
 	// инструмент и ещё не получила ответа: программа спросила человека, можно
@@ -87,7 +92,7 @@ const (
 	// — тот же вопрос, а не чужая строка без начала.
 	telemetryAsk = 30 * time.Minute
 	// telemetrySweep — как часто шлюз ищет такие вопросы.
-	telemetrySweep = 30 * time.Second
+	telemetrySweep = 5 * time.Second
 	// maxTurns — открытых вопросов не больше: сверх — первым закрывается
 	// давнее всех молчащий.
 	maxTurns = 10000
@@ -176,14 +181,18 @@ type telTurn struct {
 	errText                         string
 	approval, sandbox               string
 	waits                           bool // модель ждёт инструмента: вопрос не кончен
+	over                            bool // модель сказала последнее слово: ждать только хвоста
 	found                           map[string]int
 	told                            int // о скольких видах находок уже сказано (expose)
 }
 
 // idle — сколько молчания значит, что вопрос кончился.
 func (t *telTurn) idle() time.Duration {
-	if t.waits {
+	switch {
+	case t.waits:
 		return telemetryAsk
+	case t.over:
+		return telemetryTail
 	}
 	return telemetryIdle
 }
@@ -548,9 +557,13 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 	switch rec.event {
 	case "api_request_body":
 		g.foundIn(t.found, rec.attrs["body"], true)
-	case "api_response_body":
 		if !clientsOwn[rec.attrs["query_source"]] {
+			t.over = false // пошёл следующий запрос: программу заставили продолжать
+		}
+	case "api_response_body":
+		if src := rec.attrs["query_source"]; !clientsOwn[src] {
 			t.waits = asksTool(rec.attrs["body"])
+			t.over = !t.waits && mainThread(src)
 		}
 	case "api_request":
 		t.calls++
@@ -588,15 +601,20 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 			t.answerBytes += len(text)
 		}
 		g.foundIn(t.found, text, false)
+		if rec.event == "agent_response" {
+			t.over = rec.attrs["agent.type"] == "main" // Codex: последний ответ хода
+		}
 	case "tool_decision":
 		v := verdictOf(rec.attrs["decision"], rec.attrs["source"], rec.attrs)
 		if c := g.toolSeen(t, rec); c != nil {
 			c.Verdict = v
 		}
+		t.over = false
 		if v != nil && v.Decision == "denied" && v.By == byPerson {
-			t.waits = false // «нет» человека кончает ход: дальше — его слово
+			t.waits, t.over = false, true // «нет» человека кончает ход: дальше — его слово
 		}
 	case "tool_result":
+		t.over = false
 		if c := g.toolSeen(t, rec); c != nil {
 			// Событие решения могло не дойти, а у результата Claude Code
 			// решение названо ещё раз.
@@ -756,6 +774,12 @@ func verdictOf(decision, source string, attrs map[string]string) *toolVerdict {
 		}
 	}
 	return v
+}
+
+// mainThread — запрос Claude Code самого разговора (query_source), а не
+// подчинённого агента или сжатия истории: его последний ответ кончает ход.
+func mainThread(source string) bool {
+	return source == "sdk" || strings.HasPrefix(source, "repl_main_thread")
 }
 
 // asksTool — ответ модели просит инструмент: ход не кончен, за ним — решение,

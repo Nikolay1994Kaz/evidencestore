@@ -35,6 +35,9 @@ td .via.seen { color:var(--cloud-text); }
 .chip.seen[aria-pressed="true"] { border-color:var(--exposed); font-weight:600; }
 .list { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; }
 .routes { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:10px; margin-bottom:12px; }
+/* Журнал одного человека (esme): своей модели и правил шлюза у него нет. */
+.personal .routes { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+.personal #r-local, .personal #r-refused, .personal #local-why, .personal .rbar { display:none; }
 .rcard { display:grid; grid-template-columns:1fr auto; align-items:baseline; gap:0 8px; text-align:left; padding:10px 12px; border-radius:8px; border:2px solid transparent; cursor:pointer; font:inherit; }
 .rcard .rlabel { font-size:13px; font-weight:600; }
 .rcard .rnum { font-size:26px; font-weight:600; grid-row:span 2; align-self:center; font-variant-numeric:tabular-nums; }
@@ -124,6 +127,7 @@ button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; back
 .path .node.refused { background:var(--refused-bg); border-color:var(--refused); color:var(--refused-text); font-weight:600; }
 .path .arrow { color:var(--muted); }
 .why-box { border-radius:8px; padding:10px 12px; font-size:13px; }
+pre + .why-box { margin-top:10px; }
 .why-box.local { background:var(--local-bg); color:var(--local-text); }
 .why-box.cloud { background:var(--cloud-bg); color:var(--cloud-text); }
 .why-box.refused { background:var(--refused-bg); color:var(--refused-text); }
@@ -177,6 +181,11 @@ button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; back
 /* Свой журнал: людей для выбора нет, и своё имя в каждой строке ни к чему. */
 .own main { grid-template-columns:1fr; } .own aside { display:none; } .own #requests .person { display:none; }
 .resume { font-size:13px; color:var(--muted); }
+.fcount { font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.fcount.bad { color:var(--bad); } .fcount.warn { color:#b7791f; } .fcount.ok { color:var(--ok); }
+.files { list-style:none; margin:0; padding:0; font-size:13px; }
+.files li { overflow-wrap:anywhere; padding:2px 0; } .files small { color:var(--muted); } .files small.problem { color:var(--bad); font-weight:400; }
+.atable .calls.cmd { color:var(--text); font-size:13px; }
 .resume code { display:inline-block; background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:2px 6px; color:var(--text); overflow-wrap:anywhere; }
 .tabs { display:flex; gap:4px; margin-bottom:12px; border-bottom:1px solid var(--line); }
 .tabs button { border:none; background:none; padding:8px 14px; font:inherit; font-weight:600; color:var(--muted); cursor:pointer; border-bottom:3px solid transparent; margin-bottom:-1px; }

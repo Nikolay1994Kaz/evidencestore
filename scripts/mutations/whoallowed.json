@@ -99,14 +99,14 @@
   {
    "name": "W16 отказ человека не кончает хода",
    "file": "internal/llmgate/telemetry.go",
-   "old": "\t\t\tt.waits = false // «нет» человека",
-   "new": "\t\t\tt.waits = t.waits // «нет» человека"
+   "old": "\t\t\tt.waits, t.over = false, true // «нет» человека",
+   "new": "\t\t\tt.over = true // «нет» человека"
   },
   {
    "name": "W17 заголовок разговора снимает ожидание",
    "file": "internal/llmgate/telemetry.go",
-   "old": "\t\tif !clientsOwn[rec.attrs[\"query_source\"]] {\n\t\t\tt.waits = asksTool(rec.attrs[\"body\"])\n\t\t}",
-   "new": "\t\tt.waits = asksTool(rec.attrs[\"body\"])"
+   "old": "\t\tif src := rec.attrs[\"query_source\"]; !clientsOwn[src] {\n\t\t\tt.waits",
+   "new": "\t\tif src := rec.attrs[\"query_source\"]; true {\n\t\t\tt.waits"
   },
   {
    "name": "W18 продолжение не называет свой вопрос",

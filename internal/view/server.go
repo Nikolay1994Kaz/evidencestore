@@ -52,7 +52,9 @@ type Server struct {
 	// свои запросы (own.go). tickets — одноразовые билеты входа.
 	own     bool
 	tickets tickets
-	now     func() time.Time
+	// personal — журнал одного человека на его машине (Personal).
+	personal bool
+	now      func() time.Time
 
 	// slots — места для запросов API (MaxRequests); nil — без предела.
 	slots chan struct{}
@@ -93,6 +95,9 @@ type ServerConfig struct {
 	// OwnJournal — страницу открывает личный токен любого, кому можно к шлюзу
 	// (GatewayService): показывает ему его запросы и больше ничьи (own.go).
 	OwnJournal bool
+	// Personal — журнал одного человека на его собственной машине (esme, п.
+	// 128): слова страницы — о нём, а действия (Actions) — его файлы.
+	Personal bool
 }
 
 // NewServer — сервер над списком src с общим токеном; tokenSHA256 — его
@@ -104,7 +109,7 @@ func NewServer(src Source, tokenSHA256 string, log *slog.Logger) (*Server, error
 // NewServerWith — сервер над списком src по настройкам cfg.
 func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 	s := &Server{src: src, acts: cfg.Actions, users: cfg.Users, views: cfg.Views, log: cfg.Log, mux: http.NewServeMux(),
-		gateway: cfg.GatewayService, silentDays: cfg.SilentDays, own: cfg.OwnJournal, now: time.Now}
+		gateway: cfg.GatewayService, silentDays: cfg.SilentDays, own: cfg.OwnJournal, personal: cfg.Personal, now: time.Now}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
@@ -186,6 +191,10 @@ func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="esview"`)
 			s.log.Warn("a request without a valid token", "remote", r.RemoteAddr, "path", r.URL.Path)
 			s.stats.add(&s.stats.refused, "token")
+			if s.personal {
+				s.fail(w, http.StatusUnauthorized, "open the journal with the command esme: it signs you in")
+				return
+			}
 			s.fail(w, http.StatusUnauthorized, "a valid access token is required")
 			return
 		}
@@ -239,6 +248,9 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	me := map[string]any{"viewer": v.name, "all": v.all, "own": v.own, "departments": depts, "actions": s.acts != nil}
 	if s.gateway != "" {
 		me["silent_days"] = s.silentDays
+	}
+	if s.personal {
+		me["personal"] = true
 	}
 	s.json(w, me)
 }

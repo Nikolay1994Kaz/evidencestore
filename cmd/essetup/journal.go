@@ -8,18 +8,13 @@ package main
 // ничего не меняется.
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/clientsetup"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/openurl"
@@ -52,42 +47,6 @@ func machineTokens(o *options, e env) []string {
 	return out
 }
 
-// errNotLetIn — страница этот токен не пускает.
-var errNotLetIn = errors.New("the page does not let this person in: the page's own_journal is off (view.json on the server), or the token was replaced or is past its term")
-
-// ticketAt — билет входа для токена token у страницы base.
-func ticketAt(base, token string) (string, error) {
-	req, err := http.NewRequest(http.MethodPost, base+"/api/tickets", nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	// Токен — только названной странице: за перенаправлением он не идёт.
-	c := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusUnauthorized:
-		return "", errNotLetIn
-	case http.StatusNotFound, http.StatusMethodNotAllowed:
-		return "", errors.New("this is not the page of evidencestore, or it is older than this program")
-	default:
-		return "", fmt.Errorf("the page answered %d %s", resp.StatusCode, bytes.TrimSpace(body))
-	}
-	var v struct {
-		Ticket string `json:"ticket"`
-	}
-	if err := json.Unmarshal(body, &v); err != nil || v.Ticket == "" {
-		return "", errors.New("the page gave no ticket")
-	}
-	return v.Ticket, nil
-}
-
 // openJournal — код выхода -journal.
 func openJournal(o *options, e env) int {
 	fail := func(err error) int {
@@ -104,7 +63,7 @@ func openJournal(o *options, e env) int {
 	}
 	var ticket string
 	for _, tok := range tokens {
-		if ticket, err = e.ticket(base, tok); !errors.Is(err, errNotLetIn) {
+		if ticket, err = e.ticket(base, tok); !errors.Is(err, openurl.ErrNotLetIn) {
 			break
 		}
 	}

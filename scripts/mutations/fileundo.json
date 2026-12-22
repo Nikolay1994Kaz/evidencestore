@@ -1,0 +1,399 @@
+{
+ "packages": [
+  "./internal/fileundo/"
+ ],
+ "run": "",
+ "note": "Копии файлов и откат (DECISIONS п. 128): что снимается до команды агента, за кем записывается изменение, что вернёт и чего не тронет откат, чистка.",
+ "mutations": [
+  {
+   "name": "F1 файл, правленный вслед за снимком, второй раз не читается",
+   "file": "internal/fileundo/scan.go",
+   "old": "now.stamp() < c.old.taken.Add(-racy).UnixNano()",
+   "new": "true"
+  },
+  {
+   "name": "F2 правка с возвращённым временем файла не видна",
+   "file": "internal/fileundo/scan.go",
+   "old": " || was.ctime != now.ctime",
+   "new": ""
+  },
+  {
+   "name": "F3 папки зависимостей копируются",
+   "file": "internal/fileundo/scan.go",
+   "old": "\t\tcase heavy[path.Base(rel)]:",
+   "new": "\t\tcase false:"
+  },
+  {
+   "name": "F4 кэш с CACHEDIR.TAG копируется",
+   "file": "internal/fileundo/scan.go",
+   "old": "\tif rel != \"\" && isCache(full, list) {",
+   "new": "\tif false && isCache(full, list) {"
+  },
+  {
+   "name": "F5 хранилище копирует само себя",
+   "file": "internal/fileundo/scan.go",
+   "old": "\t\tcase full == c.s.dir: // само хранилище",
+   "new": "\t\tcase false:"
+  },
+  {
+   "name": "F6 предел числа файлов не действует",
+   "file": "internal/fileundo/scan.go",
+   "old": "\tif b.seen++; b.seen > b.files {",
+   "new": "\tif b.seen++; false {"
+  },
+  {
+   "name": "F7 снимок не ограничен временем",
+   "file": "internal/fileundo/scan.go",
+   "old": "\tif b.seen%64 == 0 && c.s.now().After(b.deadline) {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "F8 новое содержимое за раз не ограничено",
+   "file": "internal/fileundo/scan.go",
+   "old": "\tif c.left.total -= n; c.left.total < 0 {",
+   "new": "\tif c.left.total -= n; false {"
+  },
+  {
+   "name": "F9 git add — это «создано» файлов",
+   "file": "internal/fileundo/scan.go",
+   "old": "\t\tif _, ok := a.files[p]; !ok && !store(p, y) {",
+   "new": "\t\tif _, ok := a.files[p]; !ok {"
+  },
+  {
+   "name": "F10 репозиторий пропал, а объекты его — молча",
+   "file": "internal/fileundo/scan.go",
+   "old": "\t\tif store(p, x) && !gone[gitDir(p)] {",
+   "new": "\t\tif store(p, x) {"
+  },
+  {
+   "name": "F11 смена прав — не изменение",
+   "file": "internal/fileundo/scan.go",
+   "old": "\tif a.kind != b.kind || a.mode != b.mode {\n",
+   "new": "\tif a.kind != b.kind {\n"
+  },
+  {
+   "name": "F12 имя не в UTF-8 испорчено",
+   "file": "internal/fileundo/scan.go",
+   "old": "\tif !utf8.ValidString(p) {",
+   "new": "\tif false && !utf8.ValidString(p) {"
+  },
+  {
+   "name": "F13 недописанный список файлов читается как целый",
+   "file": "internal/fileundo/scan.go",
+   "old": "\t\t\treturn nil, errIndex // последняя строка не дописана",
+   "new": "\t\t\tbreak"
+  },
+  {
+   "name": "F14 табуляция в имени рвёт список",
+   "file": "internal/fileundo/scan.go",
+   "old": "\t\tb = append(b, escapes.Replace(p)...)",
+   "new": "\t\tb = append(b, p...)"
+  },
+  {
+   "name": "F15 большая папка вытесняет названный файл",
+   "file": "internal/fileundo/scan.go",
+   "old": "\tfor _, n := range append(files, dirs...) {",
+   "new": "\tfor _, n := range append(dirs, files...) {"
+  },
+  {
+   "name": "F16 недописанная копия считается целой",
+   "file": "internal/fileundo/blob.go",
+   "old": "\treturn err == nil && fi.Mode().IsRegular() && fi.Size() == n",
+   "new": "\treturn err == nil && fi.Mode().IsRegular()"
+  },
+  {
+   "name": "F17 снимок, нужный незаконченному вызову, убран",
+   "file": "internal/fileundo/blob.go",
+   "old": "\t\tif err == nil && k <= last && !used[k] {",
+   "new": "\t\tif err == nil && k <= last {"
+  },
+  {
+   "name": "F18 правка инструмента записана ещё и за человеком",
+   "file": "internal/fileundo/blob.go",
+   "old": "\t\t\terrs = append(errs, s.patchRoot(top, dir, old, cur))",
+   "new": "\t\t\t_ = cur"
+  },
+  {
+   "name": "F19 имя копии в записи — любое",
+   "file": "internal/fileundo/blob.go",
+   "old": "\t\treturn validHash(st.Hash)",
+   "new": "\t\treturn true"
+  },
+  {
+   "name": "F20 чтение тоже снимается",
+   "file": "internal/fileundo/fileundo.go",
+   "old": "\tif c.Command != \"\" && readOnly(c.Command) {",
+   "new": "\tif false && readOnly(c.Command) {"
+  },
+  {
+   "name": "F21 сделанное между командами теряется",
+   "file": "internal/fileundo/fileundo.go",
+   "old": "\t\tif !running {",
+   "new": "\t\tif false && !running {"
+  },
+  {
+   "name": "F22 одно удаление — за двумя командами",
+   "file": "internal/fileundo/fileundo.go",
+   "old": "\t\t\treturn ok && sameState(after, f.After)",
+   "new": "\t\t\treturn false && ok && sameState(after, f.After)"
+  },
+  {
+   "name": "F23 вызов без конца не кончается никогда",
+   "file": "internal/fileundo/fileundo.go",
+   "old": "\tif at.Sub(o.Began) > callMax {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "F24 следующий вопрос прерванный вызов не закрывает",
+   "file": "internal/fileundo/fileundo.go",
+   "old": "\treturn o.Client == now.Client && o.Session != \"\" && o.Session == now.Session && o.Turn != now.Turn",
+   "new": "\treturn false"
+  },
+  {
+   "name": "F25 вызов закрывает вопрос чужого разговора",
+   "file": "internal/fileundo/fileundo.go",
+   "old": "\treturn o.Client == now.Client && o.Session != \"\" && o.Session == now.Session && o.Turn != now.Turn",
+   "new": "\treturn o.Turn != now.Turn"
+  },
+  {
+   "name": "F26 идущая команда закрыта просмотром списка",
+   "file": "internal/fileundo/fileundo.go",
+   "old": "\t\tif s.now().Sub(o.Began) >= young {\n",
+   "new": "\t\tif true {\n"
+  },
+  {
+   "name": "F27 внешняя команда Codex остаётся открытой",
+   "file": "internal/fileundo/fileundo.go",
+   "old": "\t\t_ = os.Remove(s.path(\"calls\", id(c.Parent)+\".json\"))\n",
+   "new": ""
+  },
+  {
+   "name": "F28 папка выросла за пределы, и что стёрто — неизвестно",
+   "file": "internal/fileundo/fileundo.go",
+   "old": "\tcur, err = s.look(root, last)\n",
+   "new": "\tcur, err = last, nil\n"
+  },
+  {
+   "name": "F29 запись называет файл вне папки",
+   "file": "internal/fileundo/undo.go",
+   "old": "\t\t\tif !filepath.IsLocal(filepath.FromSlash(f.name())) {",
+   "new": "\t\t\tif false {"
+  },
+  {
+   "name": "F30 правленное с тех пор затёрто",
+   "file": "internal/fileundo/undo.go",
+   "old": "\tdefault:\n\t\tst.Do, st.Why = Moved, \"it was changed since\"\n\t}\n\treturn nil\n}\n\n// kept",
+   "new": "\tdefault:\n\t\tst.Do = Back\n\t}\n\treturn nil\n}\n\n// kept"
+  },
+  {
+   "name": "F31 новый файл на месте стёртого затёрт",
+   "file": "internal/fileundo/undo.go",
+   "old": "\t\tst.Do, st.Why = Moved, \"another file is in its place now\"",
+   "new": "\t\tst.Do = Back"
+  },
+  {
+   "name": "F32 созданное убирается без просьбы",
+   "file": "internal/fileundo/undo.go",
+   "old": "\t\tcase !created:\n\t\t\tst.Do = Left",
+   "new": "\t\tcase false:\n\t\t\tst.Do = Left"
+  },
+  {
+   "name": "F33 созданное и потом правленное убирается",
+   "file": "internal/fileundo/undo.go",
+   "old": "\t\tcase untouched || force && now.Kind != Dir:",
+   "new": "\t\tcase true:"
+  },
+  {
+   "name": "F34 откат отката оставляет вернувшееся",
+   "file": "internal/fileundo/undo.go",
+   "old": "\tcreated := o.Created || c.Undoes != 0",
+   "new": "\tcreated := o.Created"
+  },
+  {
+   "name": "F35 репозиторий возвращён наполовину",
+   "file": "internal/fileundo/undo.go",
+   "old": "\t\t\tif d := gitDir(out[i].name()); moved[d] && (",
+   "new": "\t\t\tif d := gitDir(out[i].name()); false && moved[d] && ("
+  },
+  {
+   "name": "F36 пропавшая копия обещана",
+   "file": "internal/fileundo/undo.go",
+   "old": "\tif ok, why := s.kept(st.Before); !ok {",
+   "new": "\tif ok, why := s.kept(st.Before); !ok && false {"
+  },
+  {
+   "name": "F37 откат не сохраняет того, что на месте",
+   "file": "internal/fileundo/undo.go",
+   "old": "\t\t\tmaps.Copy(before[st.Root].files, one.files)\n",
+   "new": "\t\t\t_ = one\n"
+  },
+  {
+   "name": "F38 откат числится за человеком",
+   "file": "internal/fileundo/undo.go",
+   "old": "\t\tif err := s.patchRoots([]string{c.Cwd, r}, r, before[r], after); err != nil {\n\t\t\treturn steps, nil, err\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "F39 испорченная копия возвращена",
+   "file": "internal/fileundo/undo.go",
+   "old": "\tif st.Before.Kind == File && hex.EncodeToString(h.Sum(nil)) != st.Before.Hash {",
+   "new": "\tif false && hex.EncodeToString(h.Sum(nil)) != st.Before.Hash {"
+  },
+  {
+   "name": "F40 права не возвращаются",
+   "file": "internal/fileundo/undo.go",
+   "old": "\tif err := r.Chmod(tmp, st.Before.Mode); err != nil {",
+   "new": "\tif err := r.Chmod(tmp, 0o644); err != nil {"
+  },
+  {
+   "name": "F41 время файла не возвращается",
+   "file": "internal/fileundo/undo.go",
+   "old": "\tif !st.Before.Time.IsZero() {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "F42 убрана непустая папка — отказ",
+   "file": "internal/fileundo/undo.go",
+   "old": "\t\t\t\tst.Do, st.Why = Left, \"the folder is not empty\"\n\t\t\t\tcontinue\n",
+   "new": ""
+  },
+  {
+   "name": "F43 с путём ~ снимается вся домашняя папка",
+   "file": "internal/fileundo/words.go",
+   "old": "\t\tif p == s.home || within(p, s.home) || ",
+   "new": "\t\tif "
+  },
+  {
+   "name": "F44 cd в другую папку не замечен",
+   "file": "internal/fileundo/words.go",
+   "old": "\t\treturn cwd\n\t}\n\treturn p\n}\n\nfunc isCd",
+   "new": "\t\treturn cwd\n\t}\n\treturn cwd\n}\n\nfunc isCd"
+  },
+  {
+   "name": "F45 запись через > — чтение",
+   "file": "internal/fileundo/words.go",
+   "old": "\tif writes.MatchString(command) {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "F46 git с ключами — чтение",
+   "file": "internal/fileundo/words.go",
+   "old": "\t\t\t\treturn false // «git» без команды или с ключами перед ней",
+   "new": "\t\t\t\tgit = false"
+  },
+  {
+   "name": "F47 шаблон в команде не раскрыт",
+   "file": "internal/fileundo/words.go",
+   "old": "\t\t\tcase glob:\n",
+   "new": "\t\t\tcase glob && false:\n"
+  },
+  {
+   "name": "F48 папка системы снимается целиком",
+   "file": "internal/fileundo/words.go",
+   "old": "err != nil || fi.IsDir() && system(p) || ",
+   "new": "err != nil || "
+  },
+  {
+   "name": "F49 домашняя папка — проект",
+   "file": "internal/fileundo/words.go",
+   "old": "\tcase within(root, s.home):\n\t\treturn root, \"the whole home folder is not copied\"\n",
+   "new": ""
+  },
+  {
+   "name": "F50 чистка рвёт незаконченный вызов",
+   "file": "internal/fileundo/tidy.go",
+   "old": "out.Bytes+add > k.Bytes && !src.pinned {",
+   "new": "out.Bytes+add > k.Bytes {"
+  },
+  {
+   "name": "F51 старое не убирается",
+   "file": "internal/fileundo/tidy.go",
+   "old": "\t\tif src.at.Before(cut) || out.Bytes",
+   "new": "\t\tif src.at.Before(cut) && false || out.Bytes"
+  },
+  {
+   "name": "F52 копии, на которые никто не указывает, остаются",
+   "file": "internal/fileundo/tidy.go",
+   "old": "\t\tif !used[name] {\n\t\t\terrs",
+   "new": "\t\tif false {\n\t\t\terrs"
+  },
+  {
+   "name": "F53 папка с открытым вызовом устарела",
+   "file": "internal/fileundo/tidy.go",
+   "old": "\t\t\tsrc.at = later(later(i.At, i.BigAt), open[i.Path])",
+   "new": "\t\t\tsrc.at = later(i.At, i.BigAt)"
+  },
+  {
+   "name": "F54 размер — и того, что лежит в самом репозитории",
+   "file": "internal/fileundo/tidy.go",
+   "old": "\t\t\tif links(fi) < 2 {",
+   "new": "\t\t\tif true {"
+  },
+  {
+   "name": "F55 папки, которые целиком не копируются, не названы",
+   "file": "internal/fileundo/tidy.go",
+   "old": "\t\t\tout.Big = append(out.Big, Folder{i.Path, i.Big})",
+   "new": ""
+  },
+  {
+   "name": "F56 снимок начатого вызова убран вызовом рядом",
+   "file": "internal/fileundo/fileundo.go",
+   "old": "\t\terr = s.saveCall(call)\n",
+   "new": ""
+  },
+  {
+   "name": "F57 снимок, общий с другим вызовом, убран",
+   "file": "internal/fileundo/fileundo.go",
+   "old": "s.usedSnaps(p.path, o.ID))",
+   "new": "nil)"
+  },
+  {
+   "name": "F58 снимок вызова пропал — и изменение с ним",
+   "file": "internal/fileundo/fileundo.go",
+   "old": "\t\told = last // снимок вызова пропал: что изменилось с последнего",
+   "new": "\t\treturn nil, nil"
+  },
+  {
+   "name": "F59 папка на месте файла не убрана",
+   "file": "internal/fileundo/undo.go",
+   "old": "\tif err == nil && fi.IsDir() != dir {",
+   "new": "\tif err == nil && fi.IsDir() != dir && false {"
+  },
+  {
+   "name": "F60 обещан файл, на месте которого чужая папка",
+   "file": "internal/fileundo/undo.go",
+   "old": "\t\t\tst.Do, st.Why = Moved, \"there is a folder in its place now\"\n\t\t\treturn fs.SkipAll\n",
+   "new": "\t\t\treturn fs.SkipAll\n"
+  },
+  {
+   "name": "F61 обещан файл, на месте папки которого файл",
+   "file": "internal/fileundo/undo.go",
+   "old": "\t\tif !folder(path.Dir(st.name())) {",
+   "new": "\t\tif !folder(path.Dir(st.name())) && false {"
+  },
+  {
+   "name": "F62 откат смотрит сквозь ссылку на месте папки",
+   "file": "internal/fileundo/undo.go",
+   "old": "\t\tif !fi.IsDir() {\n\t\t\treturn nil, fs.ErrNotExist\n",
+   "new": "\t\tif !fi.IsDir() && false {\n\t\t\treturn nil, fs.ErrNotExist\n"
+  },
+  {
+   "name": "F63 папка, которую завёл откат, не записана",
+   "file": "internal/fileundo/undo.go",
+   "old": "!names[st.Root][name]; name = path.Dir(name) {",
+   "new": "!names[st.Root][name]; name = \".\" {"
+  },
+  {
+   "name": "F64 права папки, заведённой человеком заново, заменены",
+   "file": "internal/fileundo/undo.go",
+   "old": "\tcase force:\n\t\tst.Do = Back\n\tcase st.Op == Deleted:",
+   "new": "\tcase force || st.Before.Kind == Dir:\n\t\tst.Do = Back\n\tcase st.Op == Deleted:"
+  },
+  {
+   "name": "F65 прерванная команда вырастила папку, и что она сделала — неизвестно",
+   "file": "internal/fileundo/fileundo.go",
+   "old": "\tif err != nil || cur == nil {\n\t\treturn big, err\n\t}\n",
+   "new": "\tif err != nil || big != nil {\n\t\treturn big, err\n\t}\n"
+  }
+ ]
+}

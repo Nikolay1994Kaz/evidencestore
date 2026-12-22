@@ -9,7 +9,8 @@
 # API модели с esreceipt и страница руководителя (пп. 54, 55), MCP-сервер
 # esmcp (п. 88): у заказчика журналы, сервер 1С и ПК сотрудников — на
 # Windows. Под macOS — esverify и esreceipt. Программа настройки машины
-# сотрудника essetup — под Windows и Linux (п. 115).
+# сотрудника essetup — под Windows и Linux (п. 115). Журнал для себя esme —
+# под все три (п. 128): он на машине самого человека.
 #
 # Офисный сервер на Linux — ещё и одним архивом на процессор
 # (evidencestore-office-linux-amd64.tar.gz, п. 113): папка evidencestore-office
@@ -29,16 +30,17 @@ build() { # ос арх команда
 }
 
 for arch in amd64 arm64; do
-	for cmd in evidencestore escollect eswitness esverify esreceipt esmcp esundo esgate esview essetup; do
+	for cmd in evidencestore escollect eswitness esverify esreceipt esmcp esundo esgate esview essetup esme; do
 		build linux "$arch" "$cmd"
 	done
 done
-# esverify — у аудитора, esreceipt — у шлюза: оба бывают не на Linux.
-for cmd in esverify esreceipt; do
+# esverify — у аудитора, esreceipt — у шлюза, esme — у человека на его машине:
+# они бывают не на Linux.
+for cmd in esverify esreceipt esme; do
 	build darwin amd64 "$cmd"
 	build darwin arm64 "$cmd"
 done
-for cmd in esverify escollect esgate esview esreceipt esmcp essetup; do
+for cmd in esverify escollect esgate esview esreceipt esmcp essetup esme; do
 	build windows amd64 "$cmd" # dist/esgate-windows-amd64.exe и т.д.
 done
 # Установщик офисного сервера и скрипт машины сотрудника — рядом с

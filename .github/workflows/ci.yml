@@ -1,5 +1,5 @@
-# Гейт — на каждый пуш и PR: тесты, тесты сборщика под Windows и macOS, шлюза и
-# страницы руководителя под Windows, установщик сервера под Windows
+# Гейт — на каждый пуш и PR: тесты, тесты сборщика и журнала для себя (esme) под
+# Windows и macOS, шлюза и страницы руководителя под Windows, установщик сервера под Windows
 # (scripts/windows-check.ps1), установка в Docker
 # (scripts/docker-check.sh), проба Postgres в Docker (scripts/docker-check-pg.sh)
 # и известные уязвимости (govulncheck).
@@ -78,6 +78,11 @@ jobs:
           GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/escollect &&
           GOOS=windows GOARCH=amd64 go vet ./internal/collector/ ./internal/onecinput/ ./cmd/escollect/ &&
           GOOS=darwin GOARCH=arm64 go vet ./internal/collector/ ./internal/onecinput/ ./cmd/escollect/
+      # Журнал для себя (esme, п. 128) — тоже под все три.
+      - run: >-
+          GOOS=windows GOARCH=amd64 go vet ./internal/fileundo/ ./internal/clientsetup/ ./internal/openurl/ ./cmd/esme/ &&
+          GOOS=darwin GOARCH=arm64 go vet ./internal/fileundo/ ./internal/clientsetup/ ./internal/openurl/ ./cmd/esme/ &&
+          GOOS=darwin GOARCH=amd64 go build -o /dev/null ./cmd/esme
 
   # Известные уязвимости Go и зависимостей, до которых код дотягивается
   # (govulncheck смотрит вызовы, а не список модулей). Go — тот, что назван в
@@ -129,6 +134,28 @@ jobs:
       - run: go test -count=1 ./internal/onecinput/
       # Буфер сборщика — evlog: под Windows он переименовывает по-своему.
       - run: go test -count=1 ./internal/evlog/
+
+  # Журнал для себя (esme, DECISIONS, п. 128) на Windows и macOS: копии файлов и
+  # их возврат, хуки клиентов, служба отдельным процессом.
+  esme-os:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: go test -count=1 -v ./internal/fileundo/ ./internal/clientsetup/ ./internal/openurl/ ./cmd/esme/
 
   # Хранилище и сборщик в Docker по шагам docs/install.md: образ из исходников.
   docker:
@@ -239,7 +266,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, collector-os, esgate-windows, windows-install, linux-install, browser, docker, docker-pg, vuln]
+    needs: [test, collector-os, esme-os, esgate-windows, windows-install, linux-install, browser, docker, docker-pg, vuln]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -274,6 +301,7 @@ jobs:
             dist/esgate-*
             dist/esview-*
             dist/essetup-*
+            dist/esme-*
             dist/*.ps1
             dist/*.cmd
             dist/*.sh

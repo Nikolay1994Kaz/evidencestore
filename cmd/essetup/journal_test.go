@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/openurl"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/view"
 )
@@ -27,7 +28,7 @@ func (s *stand) journal(getenv map[string]string, openErr error, args ...string)
 	var o, e bytes.Buffer
 	code = run(args, env{m: s.m, dir: s.dir, home: s.home, stdin: strings.NewReader(""), stdout: &o, stderr: &e,
 		getenv: func(name string) string { return getenv[name] },
-		ticket: ticketAt,
+		ticket: openurl.Ticket,
 		open:   func(a string) error { opened = append(opened, a); return openErr }})
 	return code, o.String(), e.String(), opened
 }

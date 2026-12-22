@@ -130,7 +130,7 @@ func main() {
 		os.Exit(1)
 	}
 	os.Exit(run(os.Args[1:], env{m: m, dir: filepath.Dir(exe), home: userHome(), stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, probe: probe, fetch: fetch, exe: exe,
-		getenv: os.Getenv, ticket: ticketAt, open: openurl.Open}))
+		getenv: os.Getenv, ticket: openurl.Ticket, open: openurl.Open}))
 }
 
 // statusError — служба ответила не 200.
