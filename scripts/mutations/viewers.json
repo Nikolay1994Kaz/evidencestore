@@ -33,9 +33,9 @@
     },
     {
       "name": "W5 сотрудники чужих отделов в списке сотрудников",
-      "file": "internal/view/server.go",
-      "old": "\t\tif v.sees(u.User) {",
-      "new": "\t\tif v.sees(u.User) || true {"
+      "file": "internal/view/silent.go",
+      "old": "\t\tif !v.sees(u.User) {",
+      "new": "\t\tif false && !v.sees(u.User) {"
     },
     {
       "name": "W6 пускается и тот, у кого страницы нет в access",
@@ -124,8 +124,8 @@
     {
       "name": "W20 Person отдаёт список в работе (правка вызывающего меняет его)",
       "file": "internal/users/users.go",
-      "old": "\te.Sees, e.From = slices.Clone(e.Sees), slices.Clone(e.From)\n\treturn e, ok",
-      "new": "\te.From = slices.Clone(e.From)\n\treturn e, ok"
+      "old": "\treturn e.clone(), ok",
+      "new": "\treturn e, ok"
     },
     {
       "name": "W21 неверное sees не ошибка",

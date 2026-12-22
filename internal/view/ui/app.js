@@ -15,7 +15,7 @@ const state = {
   me: null, // кто смотрит и какие отделы ему видны (/api/me)
   rows: [], trs: new Map(), more: false,
   timer: null, busy: false, gen: 0, // gen — номер отбора: ответ на прежний не применяется
-  receipts: -1, counts: null, users: [], usersAt: 0, trail: [],
+  receipts: -1, counts: null, users: [], usersAt: 0, trail: [], since: "",
   tasks: 0, open: new Set(), steps: new Map(), // задачи списка: сколько их, какие раскрыты, сколько шагов было у каждой
   tab: "requests", // вкладка: requests — запросы к моделям, actions — действия в базах
   acts: { rows: [], known: null, sig: "", more: false, source: "", outcome: "" },
@@ -770,14 +770,46 @@ function pressed() {
   }
 }
 
+// silentText — сколько человек молчит: дни, а не «N дн назад», как у тех, кто
+// работает; срок токена вышел — это и есть причина.
+function silentText(u) {
+  const days = Math.floor((Date.now() - new Date(u.last).getTime()) / 86400000);
+  const parts = [u.requests ? "нет " + num(days) + " " + plural(days, "день", "дня", "дней") : "ни одного запроса"];
+  if (u.token_expired) parts.push("срок токена вышел");
+  return parts.join(" · ");
+}
+
+// renderSilent — кому можно к шлюзу, а запросов от них нет (сервер знает это по
+// списку сотрудников): без этого машина, где настройка не встала или снята, на
+// странице не видна ничем.
+function renderSilent(users) {
+  const ul = $("silent-list");
+  ul.textContent = "";
+  for (const u of users) {
+    const li = el("li", { class: (u.requests ? "" : "never") + (state.user === u.user ? " on" : "") },
+      el("div", { class: "name", text: u.user }),
+      el("div", { class: "meta", text: (u.department ? u.department + " · " : "") + silentText(u) }));
+    if (u.requests) li.onclick = () => pick(u.user);
+    ul.append(li);
+  }
+  $("silent").hidden = !users.length;
+  $("n-silent").textContent = "· " + num(users.length);
+  const days = (state.me && state.me.silent_days) || 7;
+  $("silent-hint").textContent = "Им можно к шлюзу, но запросов от них нет: ни одного с начала журнала"
+    + (state.since ? " (" + new Date(state.since).toLocaleDateString("ru-RU") + ")" : "") + " или " + days + " " + plural(days, "день", "дня", "дней")
+    + " и дольше. Так выглядит отпуск — и машина, где настройка не встала или снята: essetup ставит её заново.";
+}
+
 function renderUsers(users) {
+  const shown = users.filter((u) => !state.dept || u.department === state.dept);
+  renderSilent(shown.filter((u) => u.silent));
   const ul = $("users");
   ul.textContent = "";
   const all = el("li", { class: state.user === "" ? "on" : "" }, el("div", { class: "name", text: "Все" }));
   all.onclick = () => pick("");
   ul.append(all);
-  for (const u of users) {
-    if (state.dept && u.department !== state.dept) continue;
+  for (const u of shown) {
+    if (u.silent) continue;
     const li = el("li", { class: state.user === u.user ? "on" : "" },
       el("div", { class: "name", text: u.user }),
       el("div", { class: "meta", text: (u.department ? u.department + " · " : "") + num(u.requests) + " запр. · " + ago(u.last) + (u.errors ? " · ошибок " + u.errors : "") }));
@@ -824,6 +856,7 @@ async function refresh(full) {
       moved ? api("/api/users") : null]);
     if (gen !== state.gen) return;
     state.receipts = st.receipts;
+    state.since = st.since && !st.since.startsWith("0001") ? st.since : "";
     // Сотрудники — заново, когда пришли, и раз в полминуты: «N мин назад»
     // идёт, а чаще перерисовка только мешала бы нажать.
     if (users || Date.now() - state.usersAt > 30000) {

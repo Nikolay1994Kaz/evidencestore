@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -42,6 +43,12 @@ type Server struct {
 	failMu   sync.Mutex
 	failText string
 	failAt   time.Time
+
+	// gateway — имя шлюза в access списка сотрудников, silentDays — сколько
+	// дней без запросов — молчание (silent.go).
+	gateway    string
+	silentDays int
+	now        func() time.Time
 
 	// slots — места для запросов API (MaxRequests); nil — без предела.
 	slots chan struct{}
@@ -73,6 +80,12 @@ type ServerConfig struct {
 	// Actions — действия агентов в базах по квитанциям серверов esmcp
 	// (actions.go); nil — вкладки действий на странице нет.
 	Actions *Actions
+	// GatewayService — имя шлюза в access списка сотрудников: от кого ждать
+	// запросов и кто из них молчит (silent.go); "" — не ждать ни от кого. С
+	// общим токеном списка нет, и молчать некому. SilentDays — сколько дней
+	// без запросов — уже молчание; 0 — DefaultSilentDays.
+	GatewayService string
+	SilentDays     int
 }
 
 // NewServer — сервер над списком src с общим токеном; tokenSHA256 — его
@@ -83,9 +96,18 @@ func NewServer(src Source, tokenSHA256 string, log *slog.Logger) (*Server, error
 
 // NewServerWith — сервер над списком src по настройкам cfg.
 func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
-	s := &Server{src: src, acts: cfg.Actions, users: cfg.Users, views: cfg.Views, log: cfg.Log, mux: http.NewServeMux()}
+	s := &Server{src: src, acts: cfg.Actions, users: cfg.Users, views: cfg.Views, log: cfg.Log, mux: http.NewServeMux(),
+		gateway: cfg.GatewayService, silentDays: cfg.SilentDays, now: time.Now}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
+	}
+	switch {
+	case s.gateway != "" && cfg.Users == nil:
+		return nil, errors.New("view: who is silent is known with a users file only")
+	case s.silentDays == 0:
+		s.silentDays = DefaultSilentDays
+	case s.silentDays < 0 || s.silentDays > MaxSilentDays:
+		return nil, fmt.Errorf("view: silent days %d: from 1 to %d", s.silentDays, MaxSilentDays)
 	}
 	switch {
 	case cfg.MaxRequests < 0:
@@ -195,10 +217,15 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	if depts == nil {
 		depts = []string{}
 	}
-	s.json(w, map[string]any{"viewer": v.name, "all": v.all, "departments": depts, "actions": s.acts != nil})
+	me := map[string]any{"viewer": v.name, "all": v.all, "departments": depts, "actions": s.acts != nil}
+	if s.gateway != "" {
+		me["silent_days"] = s.silentDays
+	}
+	s.json(w, me)
 }
 
-// listUsers — сотрудники со счётом, видимые смотрящему, с их отделами.
+// listUsers — сотрудники со счётом, видимые смотрящему, с их отделами, и те,
+// от кого запросов ждут, а их нет (silent.go).
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	v := viewerOf(r.Context())
 	list, err := s.src.ListUsers()
@@ -206,21 +233,10 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 		s.answer(w, nil, err)
 		return
 	}
-	dept := map[string]string{}
-	for _, p := range s.people() {
-		dept[p.Name] = p.Department
-	}
-	out := make([]UserStats, 0, len(list))
-	for _, u := range list {
-		if v.sees(u.User) {
-			u.Department = dept[u.User]
-			out = append(out, u)
-		}
-	}
 	if !s.viewed(w, ViewEvent{Viewer: v.name, What: "users"}, true) {
 		return
 	}
-	s.json(w, out)
+	s.json(w, s.withSilent(v, list))
 }
 
 // viewed пишет просмотр; false — не лёг, ответ 503 уже ушёл.

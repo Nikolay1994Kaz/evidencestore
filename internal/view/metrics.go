@@ -52,6 +52,11 @@ func (s *Server) Metrics() []metrics.Family {
 	if err != nil {
 		return fams
 	}
+	if expected, silent, ok := s.silence(); ok {
+		fams = append(fams,
+			metrics.One("esview_people", "people on the users list who may use the gateway", metrics.Gauge, float64(expected)),
+			metrics.One("esview_people_silent", "of them, those with no request at all or none for silent_days", metrics.Gauge, float64(silent)))
+	}
 	last := 0.0
 	if !st.Last.IsZero() {
 		last = float64(st.Last.Unix())

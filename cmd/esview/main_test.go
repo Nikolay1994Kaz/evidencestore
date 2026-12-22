@@ -101,10 +101,25 @@ func TestConfigUsersFile(t *testing.T) {
 			t.Errorf("%s: %v, want an error naming %q", name, err, c.err)
 		}
 	}
+	// Кто молчит: имя шлюза в том же списке и срок (п. 126).
+	for body, err := range map[string]string{
+		`,"token_sha256":"` + tok + `","silent_days":3`:         "they need users_file",
+		`,"token_sha256":"` + tok + `","gateway_service":"llm"`: "they need users_file",
+		`,"users_file":"users.json","gateway_service":"a b"`:    `gateway_service "a b"`,
+		`,"users_file":"users.json","silent_days":-1`:           "silent_days -1: from 1 to 365",
+		`,"users_file":"users.json","silent_days":366`:          "silent_days 366: from 1 to 365",
+	} {
+		if _, _, got := loadConfig(writeConfig(t, `{`+base+body+`}`)); got == nil || !strings.Contains(got.Error(), err) {
+			t.Errorf("%s: %v, want an error naming %q", body, got, err)
+		}
+	}
+	if cfg, _, err := loadConfig(writeConfig(t, `{`+base+`,"users_file":"users.json","gateway_service":"models","silent_days":30}`)); err != nil || cfg.GatewayService != "models" || cfg.SilentDays != 30 {
+		t.Errorf("gateway_service and silent_days: %v, %+v", err, cfg)
+	}
 	p := writeConfig(t, `{`+base+`,"users_file":"users.json","view_log":"log/views.jsonl"}`)
 	cfg, _, err := loadConfig(p)
 	dir := filepath.Dir(p)
-	if err != nil || cfg.Service != "view" || cfg.UsersFile != filepath.Join(dir, "users.json") || cfg.ViewLog != filepath.Join(dir, "log", "views.jsonl") {
+	if err != nil || cfg.Service != "view" || cfg.GatewayService != "llm" || cfg.SilentDays != 7 || cfg.UsersFile != filepath.Join(dir, "users.json") || cfg.ViewLog != filepath.Join(dir, "log", "views.jsonl") {
 		t.Fatalf("a good config: %v, %+v", err, cfg)
 	}
 }

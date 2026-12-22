@@ -24,6 +24,11 @@ aside li:hover { background:var(--bg); }
 aside li.on { background:#e8eefc; }
 aside .name { font-weight:600; }
 aside .meta { color:var(--muted); font-size:12px; }
+.silent { margin-top:12px; border-top:1px solid var(--line); padding-top:10px; }
+.silent summary { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--exposed-text); font-weight:600; cursor:pointer; margin-bottom:6px; }
+.silent summary .n { font-variant-numeric:tabular-nums; }
+.silent li.never { cursor:default; } .silent li.never:hover { background:none; }
+.silent .hint { color:var(--muted); font-size:12px; margin:6px 8px 0; }
 td .via { color:var(--muted); font-size:12px; }
 td .via.seen { color:var(--cloud-text); }
 .chip.seen { background:var(--exposed-bg); color:var(--exposed-text); border:1px solid #f0c27a; }

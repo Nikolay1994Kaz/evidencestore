@@ -307,6 +307,12 @@ type UserStats struct {
 	First      time.Time      `json:"first"`
 	Last       time.Time      `json:"last"`
 	Models     map[string]int `json:"models"`
+	// Silent — человеку можно к шлюзу, а запросов от него нет: ни одного
+	// (Requests 0) или столько дней подряд, сколько велят настройки.
+	// TokenExpired — срок его токена вышел: войти ему не с чем. Ставит сервер
+	// по списку сотрудников (silent.go).
+	Silent       bool `json:"silent,omitempty"`
+	TokenExpired bool `json:"token_expired,omitempty"`
 }
 
 // Problem — квитанция, которая не цела.
@@ -325,6 +331,7 @@ type Status struct {
 	Requests  int       `json:"requests"`   // строк списка
 	NotIntact int       `json:"not_intact"` // строк, которые не целы
 	Store     string    `json:"store"`      // где список: memory или postgres
+	Since     time.Time `json:"since"`      // время самого раннего запроса, о котором список знает
 	Last      time.Time `json:"last,omitempty"`
 	Read      time.Time `json:"read"`
 	Problems  []Problem `json:"problems,omitempty"`
@@ -801,6 +808,11 @@ func (ix *Index) Status() Status {
 		Problems: append([]Problem(nil), ix.problems...), Store: "memory"}
 	for _, f := range ix.files {
 		s.Files = append(s.Files, f.Path)
+	}
+	for _, u := range ix.users {
+		if !u.First.IsZero() && (s.Since.IsZero() || u.First.Before(s.Since)) {
+			s.Since = u.First
+		}
 	}
 	return s
 }

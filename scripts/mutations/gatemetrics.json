@@ -125,8 +125,8 @@
     {
       "name": "M20 страница: без сводки — показатели сводки всё равно",
       "file": "internal/view/metrics.go",
-      "old": "\tif err != nil {\n\t\treturn fams\n\t}\n\tlast := 0.0",
-      "new": "\tlast := 0.0"
+      "old": "\tif err != nil {\n\t\treturn fams\n\t}\n\tif expected, silent",
+      "new": "\t_ = err\n\tif expected, silent"
     },
     {
       "name": "M21 страница: ошибки чтения не считаются",

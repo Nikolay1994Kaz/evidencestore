@@ -77,6 +77,7 @@ Also exported: requests forwarded by route and by where they went (`to="cloud"` 
 | `esview_list_up == 0` for 5 minutes | the list does not answer: its database is down, and the page answers `503` |
 | `increase(esview_read_errors_total[10m]) > 0` | the receipts files or the database could not be read; `esview`'s log says why, once for each new reason |
 | `esview_receipts_not_intact > 0` | receipts whose signature or link failed, or that the list could not hold: `/api/status` names them |
+| `esview_people_silent > 0.3 * esview_people` | of the people who may use the gateway, many have sent nothing for `silent_days`: a setup that did not reach the machines, or one a program's update took off. The page names them ([Who is silent](llm-gateway.md#for-a-manager)) |
 | `increase(esview_refused_total{why="view_log"}[10m]) > 0` | the view log cannot be written, and the page shows nothing until it can |
 
 Also exported: API requests by what was asked, refusals for a missing token and over `max_requests`, the receipts read, the requests in the list and the time of the newest receipt. These count the gateway's receipts. The receipts of the MCP servers behind the tab of [agents' actions](llm-gateway.md#what-agents-did-in-the-databases) have no metrics yet: how many were read and how many are not intact is in the header of that tab and in `status` of `GET /api/actions`; a file that cannot be read counts in `esview_read_errors_total`.

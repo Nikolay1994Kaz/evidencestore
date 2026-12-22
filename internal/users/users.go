@@ -104,6 +104,9 @@ type Entry struct {
 	Name    string
 	Token   [sha256.Size]byte // SHA-256 токена
 	Allowed bool              // в access есть эта служба
+	// Access — все службы, куда человеку можно: странице руководителя по ним
+	// видно, от кого шлюзу ждать запросов (п. 126).
+	Access []string
 	// Department — отдел человека; "" — без отдела. Sees — чьи отделы он
 	// видит на странице руководителя (AllDepartments — все).
 	Department string
@@ -278,16 +281,31 @@ func (l *List) Person(token string) (e Entry, ok bool) {
 	if ok && !e.Expires.IsZero() && !l.opts.Now().Before(e.Expires) {
 		e.Expired, e.Allowed = true, false
 	}
-	e.Sees, e.From = slices.Clone(e.Sees), slices.Clone(e.From)
-	return e, ok
+	return e.clone(), ok
 }
 
-// People — список в работе: все люди, с отделами (копия).
+// clone — копия записи: списки внутри неё список в работе больше не держат.
+func (e Entry) clone() Entry {
+	e.Access, e.Sees, e.From = slices.Clone(e.Access), slices.Clone(e.Sees), slices.Clone(e.From)
+	return e
+}
+
+// Can — человеку можно в службу service: она в его access и это не доверенная
+// служба, а человек. Срок токена здесь не в счёт (Expires).
+func (e Entry) Can(service string) bool { return e.Vouches == "" && slices.Contains(e.Access, service) }
+
+// People — список в работе: все люди, с отделами (копия). Expired — срок
+// токена вышел; Allowed при этом — как в access: доступ у человека есть, войти
+// ему не с чем.
 func (l *List) People() []Entry {
 	l.sweep()
 	people := slices.Clone(l.cur.Load().people)
+	now := l.opts.Now()
 	for i := range people {
-		people[i].Sees, people[i].From = slices.Clone(people[i].Sees), slices.Clone(people[i].From)
+		people[i] = people[i].clone()
+		if !people[i].Expires.IsZero() && !now.Before(people[i].Expires) {
+			people[i].Expired = true
+		}
 	}
 	return people
 }
@@ -655,7 +673,8 @@ func (l *List) load() (*snapshot, error) {
 // narrow — список в работе, пока новый не проходит проверки службы:
 // последний проверенный (good) без тех, чьи строки новый убрал или поменял, —
 // они не входят сразу; кого новый добавил, тот ждёт исправления. Срок токена
-// — более ранний из двух. off — кого служба пускала и теперь не пускает.
+// — более ранний из двух, access — общее у двух: снятый доступ к другой службе
+// виден сразу, добавленный ждёт. off — кого служба пускала и теперь не пускает.
 func narrow(good *snapshot, now []Entry) (n *snapshot, off []string) {
 	byName := make(map[string]Entry, len(now))
 	for _, e := range now {
@@ -667,6 +686,7 @@ func narrow(good *snapshot, now []Entry) (n *snapshot, off []string) {
 			if !c.Expires.IsZero() && (e.Expires.IsZero() || c.Expires.Before(e.Expires)) {
 				e.Expires = c.Expires
 			}
+			e.Access = slices.DeleteFunc(slices.Clone(e.Access), func(s string) bool { return !slices.Contains(c.Access, s) })
 			n.people = append(n.people, e)
 			continue
 		}
@@ -819,7 +839,7 @@ func parse(raw []byte, service string) ([]Entry, error) {
 			}
 			e.From = append(e.From, n)
 		}
-		e.Name, e.Allowed = p.Name, slices.Contains(p.Access, service)
+		e.Name, e.Allowed, e.Access = p.Name, slices.Contains(p.Access, service), slices.Clone(p.Access)
 		e.Vouches, e.Email = p.Vouches, p.Email
 		e.Domain, e.Groups, e.GroupIDs = strings.ToLower(p.Domain), p.Groups, p.GroupIDs
 		e.Department, e.Sees = p.Department, slices.Clone(p.Sees)

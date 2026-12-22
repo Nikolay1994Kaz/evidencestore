@@ -1304,7 +1304,8 @@ FROM %[1]s.users u ORDER BY u.last_at DESC NULLS LAST, u.user_name`, p.s))
 // Summary — сводка из базы: сколько прочитано, сколько не цело, последние
 // сбои.
 func (p *PG) Summary() (Status, error) {
-	res, err := p.query(fmt.Sprintf(`SELECT receipts, requests, not_intact, (extract(epoch from last_at)*1000000)::bigint FROM %[1]s.state;
+	res, err := p.query(fmt.Sprintf(`SELECT receipts, requests, not_intact, (extract(epoch from last_at)*1000000)::bigint,
+	(SELECT (extract(epoch from min(first_at))*1000000)::bigint FROM %[1]s.users) FROM %[1]s.state;
 SELECT file, seq, gateway, (extract(epoch from seen)*1000000)::bigint, what
 FROM (SELECT * FROM %[1]s.problems ORDER BY id DESC LIMIT %[2]d) x ORDER BY id`, p.s, maxProblems))
 	if err != nil {
@@ -1314,7 +1315,7 @@ FROM (SELECT * FROM %[1]s.problems ORDER BY id DESC LIMIT %[2]d) x ORDER BY id`,
 		return Status{}, dbError{errors.New("no state row: esview has not written to this database yet")}
 	}
 	r := res[0].Rows[0]
-	s := Status{Receipts: int(num(r[0])), Requests: int(num(r[1])), NotIntact: int(num(r[2])), Last: micros(r[3]), Store: "postgres"}
+	s := Status{Receipts: int(num(r[0])), Requests: int(num(r[1])), NotIntact: int(num(r[2])), Last: micros(r[3]), Since: micros(r[4]), Store: "postgres"}
 	for _, r := range res[1].Rows {
 		s.Problems = append(s.Problems, Problem{File: str(r[0]), Seq: uint64(num(r[1])), Gateway: str(r[2]), Seen: micros(r[3]), What: str(r[4])})
 	}

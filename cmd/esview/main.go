@@ -43,8 +43,12 @@ import (
 
 const defaultLog = "esview.log"
 
-// defaultService — имя страницы в access списка сотрудников.
-const defaultService = "view"
+// defaultService — имя страницы в access списка сотрудников,
+// defaultGatewayService — имя шлюза там же.
+const (
+	defaultService        = "view"
+	defaultGatewayService = "llm"
+)
 
 // defaultMaxRequests, maxMaxRequests — сколько запросов API страница отвечает
 // одновременно (шаг 3.2): по умолчанию и не больше.
@@ -73,6 +77,12 @@ type Config struct {
 	TokenSHA256 string `json:"token_sha256"`
 	UsersFile   string `json:"users_file"`
 	Service     string `json:"service"`
+	// GatewayService — имя шлюза в access того же списка ("llm" по умолчанию,
+	// как у esgate): от кого ждать запросов. SilentDays — сколько дней без
+	// них — уже молчание: такие названы на странице (п. 126); по умолчанию 7,
+	// от 1 до 365.
+	GatewayService string `json:"gateway_service"`
+	SilentDays     int    `json:"silent_days"`
 	// ViewLog — журнал просмотров: кто что смотрел, строка JSON на просмотр
 	// (view.ViewLog); пусто — строки идут в журнал esview.
 	ViewLog string `json:"view_log"`
@@ -209,7 +219,8 @@ func main() {
 		}
 		list = withActions{list, acts}
 	}
-	srv, err := view.NewServerWith(list, view.ServerConfig{TokenSHA256: cfg.TokenSHA256, Users: people, Views: views, Log: log, MaxRequests: cfg.MaxRequests, Actions: acts})
+	srv, err := view.NewServerWith(list, view.ServerConfig{TokenSHA256: cfg.TokenSHA256, Users: people, Views: views, Log: log, MaxRequests: cfg.MaxRequests, Actions: acts,
+		GatewayService: cfg.GatewayService, SilentDays: cfg.SilentDays})
 	if err != nil {
 		fail(err)
 	}
@@ -412,6 +423,20 @@ func loadConfig(path string) (*Config, *gateway.KeySet, error) {
 		if !users.ValidService(c.Service) {
 			errs = append(errs, fmt.Errorf("service %q: 1 to 64 letters, digits and . _ -", c.Service))
 		}
+		if c.GatewayService == "" {
+			c.GatewayService = defaultGatewayService
+		}
+		if !users.ValidService(c.GatewayService) {
+			errs = append(errs, fmt.Errorf("gateway_service %q: 1 to 64 letters, digits and . _ -: the name of the gateway in the access lists of the users file", c.GatewayService))
+		}
+		if c.SilentDays == 0 {
+			c.SilentDays = view.DefaultSilentDays
+		}
+		if c.SilentDays < 1 || c.SilentDays > view.MaxSilentDays {
+			errs = append(errs, fmt.Errorf("silent_days %d: from 1 to %d, after how many days without a request a person is named as silent", c.SilentDays, view.MaxSilentDays))
+		}
+	case c.GatewayService != "" || c.SilentDays != 0:
+		errs = append(errs, errors.New("gateway_service and silent_days say who on the users file is expected to send requests: they need users_file"))
 	case c.Service != "":
 		errs = append(errs, errors.New("service is the name of the page in the users file: it needs users_file"))
 	case len(c.TokenSHA256) != 64:
