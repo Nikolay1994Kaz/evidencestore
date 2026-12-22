@@ -53,12 +53,15 @@ type Cut struct {
 	Seq      uint64          `json:"seq"` // квитанция намерения
 	Refs     []gateway.Ref   `json:"refs,omitempty"`
 	Key      json.RawMessage `json:"key,omitempty"`
+	// Approved — действие пошло по одобрению человека: пока исхода нет, то же
+	// одобрение второму действию не годится.
+	Approved *gateway.Approved `json:"approved,omitempty"`
 }
 
 // Common — общие поля тела квитанции исхода действия cut: с них адаптер
 // начинает тело выясненного исхода (Settler.OutcomeOf).
 func (c Cut) Common() gateway.Action {
-	return gateway.Action{ActionID: c.ActionID, Time: c.Time, Agent: c.Agent, Tool: c.Tool, Reason: c.Reason, Undoes: c.Undoes}
+	return gateway.Action{ActionID: c.ActionID, Time: c.Time, Agent: c.Agent, Tool: c.Tool, Reason: c.Reason, Undoes: c.Undoes, Approved: c.Approved}
 }
 
 // usage — расход агента: действия окна и когда последний раз ушла тревога
@@ -71,6 +74,9 @@ type usage struct {
 	// Alerted — причина (rate, role) → время действия, об отказе которого
 	// последний раз ушла тревога, мс.
 	Alerted map[string]int64 `json:"alerted,omitempty"`
+	// Asks — запросы на одобрение, по порядку: ждут решения человека или уже
+	// потрачены (approvals.go).
+	Asks []ask `json:"asks,omitempty"`
 }
 
 // spend — действие с исходом в счёте агента: когда (время действия, мс),
@@ -113,7 +119,8 @@ func (s *state) of(agent string) *usage {
 //     новый;
 //   - исход — закрывает его и идёт в счёт: строки у зафиксированного и у
 //     неизвестного (rows_unknown — худший случай); отказ за частоту и по роли
-//     — не в счёт (P-522); тревога (alerted) — время;
+//     — не в счёт (P-522); тревога (alerted) — время; действие, которому
+//     нужно одобрение, — запрос (ask), пошедшее по одобрению — тратит его;
 //   - квитанция не действия (чтение — только тревога по роли, чужое тело) —
 //     ничего.
 //
@@ -142,7 +149,7 @@ func (c *Core) fold(raw json.RawMessage, r gateway.Receipt) (json.RawMessage, er
 		if !action {
 			break
 		}
-		cut := Cut{Agent: a.Agent, ActionID: a.ActionID, Tool: a.Tool, Step: r.Step, Time: a.Time, Reason: a.Reason, Undoes: a.Undoes, Seq: r.Seq, Refs: r.Refs}
+		cut := Cut{Agent: a.Agent, ActionID: a.ActionID, Tool: a.Tool, Step: r.Step, Time: a.Time, Reason: a.Reason, Undoes: a.Undoes, Seq: r.Seq, Refs: r.Refs, Approved: a.Approved}
 		if f, ok := c.adapter.(Settler); ok {
 			cut.Key = f.SettleKey(Entry{Action: a, Step: r.Step, Refs: r.Refs, Body: r.Body, Written: r.Time})
 		}
@@ -173,6 +180,9 @@ func (c *Core) fold(raw json.RawMessage, r gateway.Receipt) (json.RawMessage, er
 				u.Alerted = map[string]int64{}
 			}
 			u.Alerted[a.Cause] = at.UnixMilli()
+		}
+		if action {
+			u.asked(a, at)
 		}
 	}
 	// Срок — у агента этого ядра свой; чужого агента (сборка заново по
@@ -251,7 +261,8 @@ func (s *state) prune(now time.Time) {
 				delete(u.Alerted, cause)
 			}
 		}
-		if len(u.Spent) == 0 && len(u.Alerted) == 0 {
+		u.Asks = slices.DeleteFunc(u.Asks, func(q ask) bool { return ms-q.At > askKeep.Milliseconds() })
+		if len(u.Spent) == 0 && len(u.Alerted) == 0 && len(u.Asks) == 0 {
 			delete(s.Agents, name)
 		}
 	}

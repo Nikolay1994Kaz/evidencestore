@@ -109,6 +109,15 @@ type Action struct {
 	// (п. 118): версия файла и номер решившего правила (0 — ни одно не
 	// подошло); nil — квитанция сервера без правил.
 	Policy *gateway.PolicyRef `json:"policy,omitempty"`
+	// Ask — действие остановлено до решения человека (п. 127): что одобрять и
+	// сколько строк. Approved — действие пошло по его одобрению: номер
+	// действия, которое он разрешил, и кто он; ApprovedRef — строка этого
+	// действия, если оно среди прочитанного. Ran — у остановленного: действие,
+	// которое по одобрению пошло. Последние два ставятся при выдаче.
+	Ask         *gateway.Ask      `json:"ask,omitempty"`
+	Approved    *gateway.Approved `json:"approved,omitempty"`
+	ApprovedRef string            `json:"approved_ref,omitempty"`
+	Ran         *UndoRef          `json:"ran,omitempty"`
 	// From — запрос, который принёс модели результат этого действия (п. 126);
 	// ставит сервер. nil — агент ходил мимо шлюза, или запроса не видно.
 	From *Carrier `json:"from,omitempty"`
@@ -124,7 +133,8 @@ type Action struct {
 	verified bool
 }
 
-// UndoRef — откат действия: кто, когда и чем кончился (pending — исхода в
+// UndoRef — другое действие, связанное с этим (откат; пошедшее по
+// одобрению): кто, когда и чем кончилось (pending — исхода в
 // квитанциях нет: у esundo его не бывает).
 type UndoRef struct {
 	Ref     string    `json:"ref"`
@@ -196,6 +206,8 @@ type ActionQuery struct {
 	Outcome string
 	Before  string // Ref: действия раньше этого (страницы)
 	Limit   int
+	// Asks — только запросы на одобрение (Action.Ask, без повторов того же).
+	Asks bool
 	// Only — чьи действия видит тот, кто смотрит: nil — всех (Query.Only).
 	Only map[string]bool
 }
@@ -205,6 +217,7 @@ type actionSource struct {
 	ActionSource
 	n         int // номер источника в настройках: начало Ref
 	byID      map[string]*Action
+	ran       map[string]*Action // номер одобренного действия → действие, которое по одобрению пошло
 	files     []*fileState
 	tracker   *gateway.ReceiptTracker
 	receipts  int
@@ -252,7 +265,7 @@ func NewActions(cfg ActionsConfig) (*Actions, error) {
 			return nil, fmt.Errorf("view: the source of actions %q: no key: without it the receipts' signatures are not checked", s.Name)
 		}
 		seen[s.Name] = true
-		a.sources = append(a.sources, &actionSource{ActionSource: s, n: len(a.sources), byID: map[string]*Action{}, tracker: gateway.NewReceiptTracker(s.Keys)})
+		a.sources = append(a.sources, &actionSource{ActionSource: s, n: len(a.sources), byID: map[string]*Action{}, ran: map[string]*Action{}, tracker: gateway.NewReceiptTracker(s.Keys)})
 	}
 	return a, nil
 }
@@ -343,6 +356,9 @@ type actionBody struct {
 	Client      json.RawMessage `json:"client"`
 	// Policy — gateway.Action.Policy: версия правил и номер правила.
 	Policy *gateway.PolicyRef `json:"policy"`
+	// Ask, Approved — одобрение человеком (п. 127).
+	Ask      *gateway.Ask      `json:"ask"`
+	Approved *gateway.Approved `json:"approved"`
 
 	SQL     string   `json:"sql"`
 	XID     string   `json:"xid"`
@@ -511,6 +527,21 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 	if b.Policy != nil && b.Policy.Version != "" {
 		e.Policy = &gateway.PolicyRef{Version: clip(b.Policy.Version, 64), Rule: max(b.Policy.Rule, 0)}
 	}
+	if p := b.Approved; p != nil && p.ID != "" {
+		e.Approved = &gateway.Approved{ID: clip(p.ID, maxActionWord), By: clip(p.By, maxActionWord)}
+		// Пошло ли действие: намерение есть, а исхода ещё нет, — пошло;
+		// откаченное одобрения не тратит (mcpcore.usage.asked). Строка не
+		// целая о чужом запросе ничего не говорит: иначе дописавший её без
+		// ключа снял бы запрос со страницы одобрений.
+		spent := r.Step != stepOutcome || b.Outcome != "failed" && b.Outcome != "refused"
+		switch id := e.Approved.ID; {
+		case !c.intact:
+		case spent:
+			s.ran[id] = e
+		case s.ran[id] == e:
+			delete(s.ran, id)
+		}
+	}
 	// Текст действия целиком — в намерении; исход, в который он не
 	// поместился, несёт его хэш (sql_sha256, ops_sha256) и текста не стирает.
 	if kind, text := b.what(); text != "" {
@@ -526,6 +557,9 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 		return
 	}
 	e.outcomeAt = at
+	if q := b.Ask; q != nil {
+		e.Ask = &gateway.Ask{Sum: clip(q.Sum, 64), Rows: q.Rows, More: q.More, Over: q.Over, Same: clip(q.Same, maxActionWord)}
+	}
 	e.Settled, e.Outcome, e.Cause, e.Ended = true, clip(b.Outcome, 64), clip(b.Cause, 64), r.Time
 	e.Error = clip(b.Error, maxActionText)
 	e.Rows, e.RowsUnknown = b.Rows, b.RowsUnknown
@@ -558,6 +592,9 @@ func (a *Actions) trim() {
 		for _, e := range a.entries[:extra] {
 			delete(e.src.byID, e.ID)
 			delete(a.undos, e.ID) // откаты ушедшего действия показать некому
+			if p := e.Approved; p != nil && e.src.ran[p.ID] == e {
+				delete(e.src.ran, p.ID)
+			}
 			if e.Undoes != "" {
 				a.undos[e.Undoes] = slices.DeleteFunc(a.undos[e.Undoes], func(u *Action) bool { return u == e })
 				if len(a.undos[e.Undoes]) == 0 {
@@ -585,6 +622,7 @@ func (e *Action) matches(q ActionQuery, text string) bool {
 		q.User != "" && e.Agent != q.User,
 		q.Source != "" && e.Source != q.Source,
 		q.Outcome != "" && e.Outcome != q.Outcome,
+		q.Asks && (e.Ask == nil || e.Ask.Same != ""),
 		!q.From.IsZero() && e.Time.Before(q.From),
 		!q.To.IsZero() && !e.Time.Before(q.To):
 		return false
@@ -611,7 +649,15 @@ func (a *Actions) out(e *Action) Action {
 	c := *e
 	c.Tags, c.Changes = slices.Clone(e.Tags), slices.Clone(e.Changes)
 	if u := a.undoOf(e); u != nil {
-		c.Undo = &UndoRef{Ref: u.Ref, ID: u.ID, Source: u.Source, Agent: u.Agent, Tool: u.Tool, Time: u.Time, Outcome: u.Outcome}
+		c.Undo = refTo(u)
+	}
+	if u := e.src.ran[e.ID]; e.Ask != nil && u != nil {
+		c.Ran = refTo(u)
+	}
+	if p := e.Approved; p != nil {
+		if t := e.src.byID[p.ID]; t != nil {
+			c.ApprovedRef = t.Ref
+		}
 	}
 	if e.Undoes != "" {
 		if t := a.target(e); t != nil {
@@ -619,6 +665,39 @@ func (a *Actions) out(e *Action) Action {
 		}
 	}
 	return c
+}
+
+// refTo — действие u одной строкой у другого действия.
+func refTo(u *Action) *UndoRef {
+	return &UndoRef{Ref: u.Ref, ID: u.ID, Source: u.Source, Agent: u.Agent, Tool: u.Tool, Time: u.Time, Outcome: u.Outcome}
+}
+
+// Asked — тело квитанции, по которому человек решает о действии ref: его
+// намерение (в нём весь текст), а когда намерения не было (отказ раньше
+// транзакции) — исход. Читается из файла и сверяется с хэшем квитанции,
+// чья подпись проверена при чтении. Не целая квитанция — ошибка: по ней
+// решать нельзя.
+func (a *Actions) Asked(ref string) (json.RawMessage, error) {
+	a.mu.RLock()
+	e := a.find(ref)
+	if e == nil {
+		a.mu.RUnlock()
+		return nil, errors.New("no such action among those read")
+	}
+	at := e.intentAt
+	if at.path() == "" {
+		at = e.outcomeAt
+	}
+	path, intact, problem := at.path(), e.Intact, e.Problem
+	a.mu.RUnlock()
+	if !intact {
+		return nil, fmt.Errorf("a receipt of the action is not intact: %s", problem)
+	}
+	r, err := readAt(at, path)
+	if err != nil {
+		return nil, err
+	}
+	return r.Body, nil
 }
 
 // undoOf — откат действия e, который показать: из целых квитанций и тот,

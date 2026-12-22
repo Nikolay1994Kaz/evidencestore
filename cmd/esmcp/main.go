@@ -74,6 +74,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/approval"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/config"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcp1c"
@@ -110,6 +111,11 @@ type Config struct {
 	// Agent — имя агента в квитанциях (stdio). В сетевом режиме его нет:
 	// имя каждого агента — в agents.
 	Agent string `json:"agent"`
+	// Owner — кто отвечает за этого агента (stdio): имя человека, как в списке
+	// сотрудников; в квитанции каждого вызова. С approvals обязателен: себе
+	// одобрения не дают, и сервер должен знать, чей это агент. В сетевом
+	// режиме — owner в agents и в списке сотрудников.
+	Owner string `json:"owner"`
 
 	// Сетевой режим (DECISIONS, п. 67). Listen — адрес, на котором сервер
 	// принимает клиентов MCP (HTTPS, точка /mcp); пусто — stdio.
@@ -162,6 +168,9 @@ type Config struct {
 	// у шлюза: правила службы Service говорят, кому читать, кому менять и с
 	// какими пределами. Обязателен: без правил сервер не работает.
 	Policy string `json:"policy"`
+	// Approvals — где решения людей об одобрении действий (esapprove,
+	// DECISIONS, п. 127): без раздела правило с approve_over — ошибка.
+	Approvals *Approvals `json:"approvals"`
 	// Прежние пределы (max_rows, action_row_limit, actions_per_minute,
 	// window_rows, window) — теперь в правилах; в настройках — отказ запуска
 	// с подсказкой, куда их перенести.
@@ -194,6 +203,24 @@ type Config struct {
 	Log string `json:"log"`
 
 	agents []mcpcore.HTTPAgent // Agents, разобранные
+}
+
+// Approvals — раздел "approvals": служба одобрений esapprove, чьим решениям
+// сервер верит.
+type Approvals struct {
+	// Receipts — файл квитанций esapprove: в нём решения. Серверу — на чтение.
+	Receipts string `json:"receipts"`
+	// GatewayKey — открытый ключ esapprove (esapprove -pubkey); GatewayKeys —
+	// ключи со сроками (смена ключа), как у источника хранилища. Одно из двух.
+	GatewayKey  string             `json:"gateway_key"`
+	GatewayKeys []gateway.KeyEntry `json:"gateway_keys"`
+	// Gateway — имя цепочки esapprove; по умолчанию "esapprove".
+	Gateway string `json:"gateway"`
+	// URL — адрес страницы esapprove: агент называет его человеку, он же — в
+	// тревоге. Пусто — без адреса.
+	URL string `json:"url"`
+
+	keys *gateway.KeySet // ключи, разобранные
 }
 
 // OneC — раздел "1c": HTTP-сервис расширения «Улики» в публикации базы и
@@ -303,7 +330,13 @@ func loadConfig(path string) (*Config, error) {
 		errs = append(errs, fmt.Errorf(`%s: the limits are in the rules file now (policy): move them to the rules of the service %s, such as {"service": %q, "who": "devs", "access": "write", "row_limit": 100, "window_rows": 1000, "window": "1h", "actions_per_minute": 10} for a group devs of the file and {"service": %q, "who": "*", "access": "read", "max_rows": 200} for everyone else (action_row_limit is row_limit there), and take them out of %s`,
 			strings.Join(moved, ", "), svc, svc, svc, path))
 	}
+	if c.Approvals != nil {
+		errs = append(errs, c.approvals(dir)...)
+	}
 	if c.Listen == "" {
+		if c.Owner != "" && (!users.ValidName(c.Owner) || c.Owner == c.Agent) {
+			errs = append(errs, fmt.Errorf("owner %q: the name of the person who answers for the agent, as on the users list", c.Owner))
+		}
 		if c.Agent == "" {
 			errs = append(errs, errors.New("agent: name the agent (it goes into every receipt, and the rules know it by this name)"))
 		}
@@ -377,6 +410,74 @@ func loadConfig(path string) (*Config, error) {
 	return &c, nil
 }
 
+// approvals проверяет раздел approvals. Чей агент, сервер обязан знать: без
+// имени человека он не отличит чужое одобрение от данного самому себе.
+func (c *Config) approvals(dir string) []error {
+	a := c.Approvals
+	var errs []error
+	switch {
+	case a.Receipts == "":
+		errs = append(errs, errors.New("approvals.receipts: name the receipts file of esapprove: the decisions are in it"))
+	case !filepath.IsAbs(a.Receipts):
+		a.Receipts = filepath.Join(dir, a.Receipts)
+	}
+	entries := a.GatewayKeys
+	switch {
+	case a.GatewayKey != "" && len(entries) > 0:
+		errs = append(errs, errors.New("approvals: gateway_key and gateway_keys: one or the other"))
+	case a.GatewayKey != "":
+		entries = []gateway.KeyEntry{{Key: a.GatewayKey}}
+	case len(entries) == 0:
+		errs = append(errs, errors.New("approvals.gateway_key: the public key of esapprove (esapprove -pubkey), to check its decisions"))
+	}
+	if len(entries) > 0 {
+		keys, err := gateway.ParseKeySet(entries)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("approvals: %w", err))
+		}
+		a.keys = keys
+	}
+	if a.Gateway == "" {
+		a.Gateway = approval.DefaultGateway
+	}
+	if !gateway.ValidName(a.Gateway) {
+		errs = append(errs, fmt.Errorf("approvals.gateway %q: 1 to %d letters, digits and . _ : -", a.Gateway, gateway.MaxGatewayName))
+	}
+	if a.URL != "" {
+		if u, err := url.Parse(a.URL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.Contains(a.URL, "#") || strings.ContainsFunc(a.URL, unicode.IsSpace) {
+			errs = append(errs, fmt.Errorf("approvals.url %q: the address of the page of esapprove, without #, such as https://approve.example.com/", a.URL))
+		}
+	}
+	if c.Listen == "" && c.Owner == "" {
+		errs = append(errs, errors.New("owner: with approvals, name the person this agent acts for, as on the users list: nobody approves the changes of their own agent"))
+	}
+	for i, x := range c.Agents {
+		if c.Listen != "" && x.Owner == "" {
+			errs = append(errs, fmt.Errorf("agents[%d] (%s): owner: with approvals, name the person who answers for the agent, as on the users list: nobody approves the changes of their own agent", i, x.Name))
+		}
+	}
+	return errs
+}
+
+// decisions — где ядру брать решения людей; nil — раздела approvals нет. key —
+// ключ этого сервера: решения, подписанные им, были бы одобрением самому себе.
+func (c *Config) decisions(key ed25519.PrivateKey) (*mcpcore.Approvals, error) {
+	a := c.Approvals
+	if a == nil {
+		return nil, nil
+	}
+	for _, k := range a.keys.Keys() {
+		if k.Pub.Equal(key.Public()) {
+			return nil, errors.New("approvals: the key is this server's own: give esapprove a key of its own (esreceipt keygen)")
+		}
+	}
+	src := approval.Source{Path: a.Receipts, Keys: a.keys, Gateway: a.Gateway}
+	if _, err := src.Find(gateway.NewActionID(time.Now())); err != nil {
+		return nil, fmt.Errorf("approvals: the decisions could not be read: %w", err)
+	}
+	return &mcpcore.Approvals{Source: src, URL: a.URL}, nil
+}
+
 // oneC проверяет настройки 1С (System "1c"): раздел 1c есть, настроек
 // PostgreSQL нет.
 func (c *Config) oneC(dir string) []error {
@@ -438,6 +539,9 @@ func (c *Config) network() []error {
 	var errs []error
 	if c.Agent != "" {
 		errs = append(errs, errors.New("agent is for stdio: in the network mode each entry of agents names its agent"))
+	}
+	if c.Owner != "" {
+		errs = append(errs, errors.New("owner is for stdio: in the network mode the owner of an agent is in its entry of agents or on the users list"))
 	}
 	host, _, err := net.SplitHostPort(c.Listen)
 	switch {
@@ -564,16 +668,29 @@ func main() {
 	// Правила (п. 118) и список сотрудников — до того, как сервер начнёт
 	// принимать вызовы: без правил он не работает, а отдел человека правила
 	// берут из списка. Замену обоих сервер берёт на тех же условиях.
-	rules, err := loadRules(cfg.Policy, cfg.Service, log)
+	rules, err := loadRules(cfg.Policy, cfg.Service, cfg.Approvals != nil, log)
+	fail(err)
+	approvals, err := cfg.decisions(key)
 	fail(err)
 	if len(rules.Rules().Own()) == 0 {
 		log.Warn("no rule of the rules file is for this server: every call is refused until one is added", "file", cfg.Policy, "service", cfg.Service)
 	}
 	people, err := loadPeople(cfg, log)
 	fail(err)
-	grant := func(agent string) func() mcpcore.Grant { return grantFor(rules, people, cfg.agents, agent) }
+	if approvals != nil && people != nil {
+		for _, a := range cfg.agents {
+			if !slices.ContainsFunc(people.People(), func(p users.Entry) bool { return p.Name == a.Owner }) {
+				log.Warn("the owner of an agent is not on the users list: if the name is misspelt, that person could approve the changes of their own agent", "agent", a.Name, "owner", a.Owner)
+			}
+		}
+	}
+	agents := cfg.agents
+	if cfg.Listen == "" {
+		agents = []mcpcore.HTTPAgent{{Name: cfg.Agent, Owner: cfg.Owner}}
+	}
+	grant := func(agent string) func() mcpcore.Grant { return grantFor(rules, people, agents, agent) }
 	if cfg.System == "1c" {
-		serve1C(cfg, key, people, grant, log)
+		serve1C(cfg, key, people, grant, approvals, log)
 		return
 	}
 	dsn, err := pgwire.ParseDSN(cfg.DSN)
@@ -587,7 +704,7 @@ func main() {
 			d.AppName = "esmcp/" + agent
 		}
 		mc := mcpserver.Config{
-			Agent: agent, Rules: grant(agent), StatementTimeout: cfg.StatementTimeout.D(), LockTimeout: cfg.LockTimeout.D(),
+			Agent: agent, Rules: grant(agent), Approvals: approvals, StatementTimeout: cfg.StatementTimeout.D(), LockTimeout: cfg.LockTimeout.D(),
 			ReplyTimeout: cfg.ReplyTimeout.D(),
 			Pooler:       cfg.Pooler, AppName: d.AppName,
 			ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, PGSource: cfg.PGSource, Version: version.String("esmcp"),
@@ -658,8 +775,9 @@ func serveNetwork(run func(context.Context) error, grace time.Duration) {
 }
 
 // serve1C — сервер для 1С (System "1c"): по stdio или в сетевом режиме;
-// people — список сотрудников (nil — нет), grant — что правила дают агенту.
-func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func(agent string) func() mcpcore.Grant, log *slog.Logger) {
+// people — список сотрудников (nil — нет), grant — что правила дают агенту,
+// approvals — где решения людей (nil — одобрений нет).
+func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func(agent string) func() mcpcore.Grant, approvals *mcpcore.Approvals, log *slog.Logger) {
 	o := cfg.OneC
 	hc, err := o.client()
 	fail(err)
@@ -673,7 +791,7 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func
 	}
 	server := func(agent string) *mcp1c.Server {
 		c := mc
-		c.Agent, c.Rules = agent, grant(agent)
+		c.Agent, c.Rules, c.Approvals = agent, grant(agent), approvals
 		return mcp1c.New(c, log)
 	}
 	first := cfg.Agent
@@ -929,10 +1047,19 @@ wait:
 // (policy.DB). Замену файла сервер берёт без перезапуска, на тех же
 // условиях. Файл, открытый под Windows другим пользователям, — отказ, как
 // настройки: кто может его менять, тот раздаёт права в базе (под Unix права
-// не проверяются, как у файла настроек).
-func loadRules(path, service string, log *slog.Logger) (*policy.File, error) {
-	return policy.Load(path, policy.Options{Service: service, Kind: policy.DB,
-		Check: func(*policy.Rules) error { return winacl.CheckConfig(path) }, Log: log})
+// не проверяются, как у файла настроек). approvals — в настройках есть
+// раздел approvals: без него правило с approve_over остановило бы каждое
+// такое действие навсегда — версия файла с ним не берётся.
+func loadRules(path, service string, approvals bool, log *slog.Logger) (*policy.File, error) {
+	check := func(r *policy.Rules) error {
+		for _, x := range r.Own() {
+			if x.Grant.Approve && !approvals {
+				return fmt.Errorf("rule %d: approve_over needs the section approvals in the config of %s: where the decisions of people are (esapprove)", x.N, service)
+			}
+		}
+		return winacl.CheckConfig(path)
+	}
+	return policy.Load(path, policy.Options{Service: service, Kind: policy.DB, Check: check, Log: log})
 }
 
 // loadPeople — список сотрудников сетевого режима (users_file); nil — его
@@ -968,7 +1095,8 @@ func grantFor(rules *policy.File, people *users.List, agents []mcpcore.HTTPAgent
 		}
 		g := rs.Grant(p)
 		return mcpcore.Grant{Version: rs.Version(), Rule: g.Rule, Write: g.Write, Undo: g.Undo, Owner: owner, Limits: mcpcore.Limits{
-			MaxRows: g.MaxRows, RowLimit: g.RowLimit, WindowRows: g.WindowRows, Window: g.Window, ActionsPerMinute: g.ActionsPerMinute}}
+			MaxRows: g.MaxRows, RowLimit: g.RowLimit, WindowRows: g.WindowRows, Window: g.Window, ActionsPerMinute: g.ActionsPerMinute,
+			Approve: g.Approve, ApproveOver: g.ApproveOver}}
 	}
 }
 
@@ -979,7 +1107,7 @@ func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
 	if file == "" {
 		file = cfg.Policy
 	}
-	f, err := loadRules(file, cfg.Service, nil)
+	f, err := loadRules(file, cfg.Service, cfg.Approvals != nil, nil)
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
@@ -991,6 +1119,9 @@ func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
 		// Годный файл без правил этой службы (P-852): сервер с ним
 		// запускается и отказывает на каждый вызов.
 		fmt.Fprintf(stdout, "no rule is for %s: the server refuses every call until one is added\n", cfg.Service)
+	}
+	if a := cfg.Approvals; a != nil {
+		fmt.Fprintf(stdout, "approvals: the decisions of %s are read from %s\n", a.Gateway, a.Receipts)
 	}
 	return 0
 }

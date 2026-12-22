@@ -356,11 +356,10 @@ function row(e) {
 
 // PROGRAMS — программы, как их знают люди: имя из User-Agent или из журнала
 // клиента → название. Чего здесь нет — как назвалось.
-const PROGRAMS = {
-  "claude-cli": "Claude Code", "claude-code": "Claude Code",
-  "codex": "Codex", "codex_cli_rs": "Codex", "codex-tui": "Codex", "codex_exec": "Codex", "codex_vscode": "Codex", "Codex Desktop": "Codex",
-};
-const programOf = (e) => own(PROGRAMS, e.client) || e.client || "";
+// У Codex имя своё у каждой оболочки (codex_cli_rs, codex-tui, codex_vscode…).
+const PROGRAMS = { "claude-cli": "Claude Code", "claude-code": "Claude Code" };
+const programName = (name) => own(PROGRAMS, name) || (/^codex([ _-]|$)/i.test(name || "") ? "Codex" : name) || "";
+const programOf = (e) => programName(e.client);
 const programRaw = (e) => [e.client, e.client_version].filter(Boolean).join(" ");
 
 // programMark — чем сделан запрос: «Claude Code · субагент» под сотрудником
@@ -1240,7 +1239,7 @@ function renderTask(p) {
   const sessions = table("Сеансы", ["Начало", "Сотрудник", "Первый вопрос по задаче", "Запросов", "Токены: вход / выход", "Отказы и сбои"], p.sessions.map((s) => {
     const tr = el("tr", { class: on(s) ? "on" : "" },
       el("td", { text: when(s.first) }),
-      el("td", {}, s.user, s.client ? el("small", { title: "со слов клиента, не доказательство", text: own(PROGRAMS, s.client) || s.client }) : null),
+      el("td", {}, s.user, s.client ? el("small", { title: "со слов клиента, не доказательство", text: programName(s.client) }) : null),
       el("td", {}, withHidden(el("div", { class: "clip" }), s.text || (s.session ? "вопроса среди запросов задачи нет" : "без сеанса")), s.questions > 1 ? el("small", { text: "и ещё " + (s.questions - 1) + " " + plural(s.questions - 1, "вопрос", "вопроса", "вопросов") }) : null),
       el("td", { text: num(s.requests) }), el("td", { title: tokensNote(s), text: tokens(s) }), el("td", {}, troubles(s)));
     if (s.session) {
@@ -1272,7 +1271,7 @@ function actLine(a) {
     el("span", { class: kind === "ok" ? "okmark" : kind === "bad" ? "badmark" : kind === "warn" ? "warnmark" : "tag", text: (kind === "ok" ? "✓ " : "") + word }),
     el("span", { class: "tag", text: a.source }),
     el("span", { text: a.reason || (a.undoes ? "откат действия" : "причина не названа") }),
-    el("small", { text: [when(a.time), a.agent, rowsOf(a) ? "строк: " + rowsOf(a) : "", a.undo && a.undo.outcome === "committed" ? "отменено" : ""].filter(Boolean).join(" · ") }),
+    el("small", { text: [when(a.time), a.agent, rowsOf(a) ? "строк: " + rowsOf(a) : "", causeOf(a), approvalOf(a), a.undo && a.undo.outcome === "committed" ? "отменено" : ""].filter(Boolean).join(" · ") }),
     a.what ? el("small", { class: "calls", text: a.what }) : null);
   b.onclick = () => showAction(a.ref);
   return b;
@@ -1329,6 +1328,9 @@ const CAUSES = {
   "no-rule": "ни одно правило не пускает этого сотрудника к базе",
   "read-only": "по правилу сотруднику здесь можно только читать",
   "no-undo": "правило не даёт сотруднику откатывать действия",
+  "needs-approval": "нужно одобрение человека",
+  "not-approved": "одобрение, которое назвал агент, не годится",
+  "denied": "человек запретил",
 };
 // BY_RULES — отказы по правилам (п. 118): сервер ничего не выполнял.
 const BY_RULES = new Set(["no-rule", "read-only", "no-undo"]);
@@ -1378,6 +1380,16 @@ function undoneOf(e) {
   return "↩ откат не прошёл (" + outcomeOf(u)[0] + "): " + who + ", " + when(u.time);
 }
 
+// approvalOf — одобрение человеком (п. 127) одной строкой: кто разрешил — у
+// действия, которое по нему пошло; чем кончилось — у остановленного до
+// решения. Решают на странице esapprove, и сами решения здесь не видны.
+function approvalOf(e) {
+  if (e.approved) return (e.outcome === "refused" || e.outcome === "failed" ? "шло по одобрению — " : "одобрение — ") + e.approved.by;
+  if (!e.ask) return "";
+  if (e.ran) return "→ одобрено, " + when(e.ran.time) + ": " + outcomeOf(e.ran)[0];
+  return e.ask.same ? "то же самое уже ждёт решения" : "";
+}
+
 function aparams(before) {
   const p = new URLSearchParams();
   if (state.dept) p.set("department", state.dept);
@@ -1407,8 +1419,7 @@ function actionRow(e, fresh) {
   const out = el("td", {}, mark);
   const cause = causeOf(e);
   if (cause) out.append(el("small", { text: cause }));
-  const undone = undoneOf(e);
-  if (undone) out.append(el("span", { class: "undone", text: undone }));
+  for (const later of [approvalOf(e), undoneOf(e)]) if (later) out.append(el("span", { class: "undone", text: later }));
   if (!e.intact) out.append(el("small", { class: "problem", text: "⚠ квитанция не цела" }));
   tr.append(
     el("td", { text: when(e.time) }),
@@ -1562,6 +1573,18 @@ async function showAction(id) {
     b.onclick = () => showAction(d.undo.ref);
     body.append(el("p", {}, b));
   }
+  // Остановленное до решения и пошедшее по нему — два действия: из каждого
+  // видно другое.
+  const other = (text, ref) => {
+    if (!ref) { body.append(el("p", { class: "hint", text })); return; }
+    const b = el("button", { type: "button", class: "linklike", text: text + " · открыть" });
+    b.onclick = () => showAction(ref);
+    body.append(el("p", {}, b));
+  };
+  if (d.approved) other("Действие одобрил человек: " + d.approved.by + ". До решения оно было остановлено под номером " + d.approved.id, d.approved_ref);
+  if (d.ask && d.ran) other("Человек одобрил, и агент повторил: действие " + d.ran.id + ", " + outcomeOf(d.ran)[0], d.ran.ref);
+  else if (d.ask && d.ask.same) other("То же самое уже ждало решения под номером " + d.ask.same);
+  else if (d.ask) other("Решают на странице одобрений: без человека по этому правилу можно изменить строк — " + num(d.ask.over));
   if (d.undoes && d.undoes_ref) {
     const b = el("button", { type: "button", class: "linklike", text: "↩ Это откат действия " + d.undoes + " · открыть" });
     b.onclick = () => showAction(d.undoes_ref);

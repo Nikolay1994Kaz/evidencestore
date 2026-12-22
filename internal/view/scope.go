@@ -100,6 +100,12 @@ func (v *viewer) scope(dept string, people []users.Entry) map[string]bool {
 // sees — видит ли зритель запросы сотрудника user.
 func (v *viewer) sees(user string) bool { return v.all || v.only[user] }
 
+// Sees — чьи запросы и действия видит человек p из списка people: по его sees,
+// как на странице руководителя.
+func Sees(p users.Entry, people []users.Entry) func(user string) bool {
+	return newViewer(p, people).sees
+}
+
 // viewRepeat — тот же отбор того же человека пишется в журнал просмотров не
 // чаще: страница повторяет его каждые 3 с, пока открыта.
 const viewRepeat = 10 * time.Minute
@@ -169,6 +175,10 @@ type ViewQuery struct {
 
 // errViewLog — строка журнала просмотров не легла.
 var errViewLog = errors.New("the view log cannot be written")
+
+// Record пишет просмотр ev в журнал: для esapprove, у которой своя страница.
+// again — повтор того же в пределах viewRepeat не пишется.
+func (v *ViewLog) Record(ev ViewEvent, again bool) error { return v.record(ev, again) }
 
 // record пишет просмотр ev; again — отбор, повтор которого в пределах
 // viewRepeat не пишется (открытие запроса пишется всегда).

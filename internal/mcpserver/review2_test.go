@@ -23,7 +23,7 @@ import (
 func TestR2RevRefusedCallsGrowTheReceiptsWithoutBound(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
 	s := serverOn(t, &fakeDB{}, path, func(c *Config) { c.ActionsPerMinute = 1 })
-	if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, "one real action"); err != nil {
+	if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, "one real action", ""); err != nil {
 		t.Fatal(err)
 	}
 	fi, _ := os.Stat(path)
@@ -33,7 +33,7 @@ func TestR2RevRefusedCallsGrowTheReceiptsWithoutBound(t *testing.T) {
 	start := time.Now()
 	refused := 0
 	for i := 0; i < n; i++ {
-		if _, err := s.execute([]string{big}, ""); err != nil && strings.Contains(err.Error(), "actions in the last minute") {
+		if _, err := s.execute([]string{big}, "", ""); err != nil && strings.Contains(err.Error(), "actions in the last minute") {
 			refused++
 		}
 	}
@@ -55,17 +55,17 @@ func TestR2RevRotationResetsTheLimits(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
 	s := serverOn(t, &fakeDB{}, path, func(c *Config) { c.ActionsPerMinute = 2 })
 	for i := 0; i < 2; i++ {
-		if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, ""); err != nil {
+		if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, ""); err == nil {
+	if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, "", ""); err == nil {
 		t.Fatal("the third action in a minute passed before the rotation")
 	}
 	os.Rename(path, path+".1") // logrotate
 	passed := 0
 	for i := 0; i < 5; i++ {
-		if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, ""); err == nil {
+		if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, "", ""); err == nil {
 			passed++
 		}
 	}

@@ -6,7 +6,7 @@
   "./internal/view/",
   "./internal/gateway/"
  ],
- "run": "^Test(ActionID|ActionsInAToolResult|ReceiptNamesTheActions|GatewayFindsTheActionNumber|Ticket|Tickets|RequestsOfATicket|Carriers|PGMovesVersion4|PGSeesAChangedTicket|ServerTickets|EntryNamesTheTicket)",
+ "run": "^Test(ActionID|ActionsInAToolResult|ReceiptNamesTheActions|GatewayFindsTheActionNumber|Ticket|Tickets|TaskTakes|RequestsOfATicket|Carriers|PGMovesVersion4|PGSeesAChangedTicket|ServerTickets|EntryNamesTheTicket)",
  "note": "Страница задачи и связь запроса с действием в базе (DECISIONS, п. 126): номер действия из результата инструмента, отбор по сеансу и задаче, счёт задачи в памяти и в Postgres, кому что видно. Тестам PG нужен живой Postgres (ESVIEW_TEST_DSN): без него мутанты K20–K30 выживают.",
  "mutations": [
   {
@@ -31,13 +31,13 @@
    "name": "K4 действие, которое не откатили, — действие запроса",
    "file": "internal/llmgate/actionids.go",
    "old": "\tif !ok || bytes.HasSuffix(lead, []byte(\" of \")) || bytes.HasSuffix(lead, []byte(\" the \")) {",
-   "new": "\tif !ok {"
+   "new": "\tif !ok || len(lead) > 1<<40 {"
   },
   {
    "name": "K5 один номер дважды",
    "file": "internal/llmgate/actionids.go",
    "old": " && !slices.Contains(ids, id) {",
-   "new": " {"
+   "new": " && len(id) > slices.Index(ids, \"\") {"
   },
   {
    "name": "K6 номеров на квитанцию без предела",

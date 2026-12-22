@@ -1,0 +1,612 @@
+{
+ "packages": [
+  "./internal/approval/",
+  "./internal/mcpcore/",
+  "./internal/policy/",
+  "./internal/mcpserver/",
+  "./internal/mcp1c/",
+  "./internal/approver/",
+  "./internal/view/",
+  "./internal/pginput/",
+  "./cmd/esmcp/",
+  "./cmd/esapprove/"
+ ],
+ "run": "(Approv|Sum|Find|GrantApprove|ParseDBErrors|RulesWithApprovals|ConfigApprovals|Decision|WhoDecides|Statuses|TwoPeople|WaitingStays|Trusted|UndoAndRepeats|ViewLog|KeyOfItsOwn|OutcomesRaiseAlertsOnce|MainServes)",
+ "note": "Одобрение человеком (DECISIONS, п. 127): слово approve_over в правиле, отпечаток действия, решение и его сверка у ядра, запросы в состоянии шлюза, PostgreSQL и 1С, тревога людям, служба esapprove. TestLiveApproval нужен живой PostgreSQL (PGINPUT_TEST_DSN); без него всё пойманное остаётся пойманным. Ошибку чтения посреди обычного файла решений тестом не устроить: мутанта «решений не прочесть — решения нет» в Find (S11) в наборе нет, то же у ядра — C15.",
+ "mutations": [
+  {
+   "name": "R1 approve_over равно row_limit — можно",
+   "file": "internal/policy/policy.go",
+   "old": "*n >= *x.RowLimit:",
+   "new": "*n > *x.RowLimit:"
+  },
+  {
+   "name": "R2 approve_over 0 — одобрений нет",
+   "file": "internal/policy/policy.go",
+   "old": "g.Approve, g.ApproveOver = n, true, *n",
+   "new": "g.Approve, g.ApproveOver = n, *n > 0, *n"
+  },
+  {
+   "name": "R3 approve_over у правила чтения молча пропущен",
+   "file": "internal/policy/policy.go",
+   "old": "{\"approve_over\", x.ApproveOver != nil}, ",
+   "new": ""
+  },
+  {
+   "name": "R4 правило с approve_over без раздела approvals взято",
+   "file": "cmd/esmcp/main.go",
+   "old": "if x.Grant.Approve && !approvals {",
+   "new": "if x.Grant.Approve && approvals && !approvals {"
+  },
+  {
+   "name": "R5 пределы одобрения не доходят до ядра",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\t\tApprove: g.Approve, ApproveOver: g.ApproveOver}}",
+   "new": "\t\t\tApprove: false, ApproveOver: g.ApproveOver}}"
+  },
+  {
+   "name": "R6 чей агент stdio, не спрошено",
+   "file": "cmd/esmcp/main.go",
+   "old": "if c.Listen == \"\" && c.Owner == \"\" {\n\t\terrs = append(errs, errors.New(\"owner: with",
+   "new": "if c.Listen == \"\" && c.Owner == \"-\" {\n\t\terrs = append(errs, errors.New(\"owner: with"
+  },
+  {
+   "name": "R7 агент сети без ответственного взят",
+   "file": "cmd/esmcp/main.go",
+   "old": "if c.Listen != \"\" && x.Owner == \"\" {",
+   "new": "if c.Listen != \"\" && x.Owner == \"-\" {"
+  },
+  {
+   "name": "R8 ключ esapprove — ключ самого сервера",
+   "file": "cmd/esmcp/main.go",
+   "old": "if k.Pub.Equal(key.Public()) {",
+   "new": "if k.Pub.Equal(key) {"
+  },
+  {
+   "name": "S1 отпечаток — без инструмента",
+   "file": "internal/approval/approval.go",
+   "old": "}{Tool: b.Tool, Statements: b.Statements, Undoes: b.Undoes}",
+   "new": "}{Statements: b.Statements, Undoes: b.Undoes, Tool: \"x\"[:min(1, len(b.Tool))]}"
+  },
+  {
+   "name": "S2 отпечаток — только первая команда",
+   "file": "internal/approval/approval.go",
+   "old": "}{Tool: b.Tool, Statements: b.Statements, Undoes: b.Undoes}",
+   "new": "}{Tool: b.Tool, Statements: b.Statements[:min(1, len(b.Statements))], Undoes: b.Undoes}"
+  },
+  {
+   "name": "S3 отпечаток — без операций 1С",
+   "file": "internal/approval/approval.go",
+   "old": "what.Ops = ops.String()",
+   "new": "what.Ops = \"ops\""
+  },
+  {
+   "name": "S4 отпечаток — без откатываемого действия",
+   "file": "internal/approval/approval.go",
+   "old": "Statements: b.Statements, Undoes: b.Undoes}\n",
+   "new": "Statements: b.Statements, Undoes: b.Undoes[:min(1, len(b.Undoes))]}\n"
+  },
+  {
+   "name": "S5 решение с чужой подписью",
+   "file": "internal/approval/approval.go",
+   "old": " || s.Keys.Verify(r, r.Time) != nil {",
+   "new": " {"
+  },
+  {
+   "name": "S6 решение чужой цепочки",
+   "file": "internal/approval/approval.go",
+   "old": "err != nil || r.Gateway != s.Gateway || ",
+   "new": "err != nil || "
+  },
+  {
+   "name": "S7 срок ключа не сверяется",
+   "file": "internal/approval/approval.go",
+   "old": "s.Keys.Verify(r, r.Time)",
+   "new": "s.Keys.Verify(r, time.Time{})"
+  },
+  {
+   "name": "S8 любой шаг — разрешение",
+   "file": "internal/approval/approval.go",
+   "old": "d.Allow, d.Time, d.Line = r.Step == StepAllow,",
+   "new": "d.Allow, d.Time, d.Line = r.Step != \"\","
+  },
+  {
+   "name": "S9 решение — первое, а не последнее",
+   "file": "internal/approval/approval.go",
+   "old": "ok && about == action {\n\t\t\tlast = &d",
+   "new": "ok && about == action && last == nil {\n\t\t\tlast = &d"
+  },
+  {
+   "name": "S10 решение о другом действии",
+   "file": "internal/approval/approval.go",
+   "old": "ok && about == action {",
+   "new": "ok && about != \"\" {"
+  },
+  {
+   "name": "C1 номер — не номер действия",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "if !gateway.IsActionID(id) {",
+   "new": "if !gateway.IsActionID(id) && len(id) < 4 {"
+  },
+  {
+   "name": "C2 потраченное одобрение годится",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "if q.Used != \"\" {",
+   "new": "if q.Used == \"-\" {"
+  },
+  {
+   "name": "C3 оборванное действие одобрения не держит",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "o.Approved != nil && o.Approved.ID == id })",
+   "new": "o.Approved != nil && o.Approved.ID == \"-\" })"
+  },
+  {
+   "name": "C4 одобрение — на любой SQL",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "if sum != q.Sum {",
+   "new": "if sum == \"\" {"
+  },
+  {
+   "name": "C5 решение — о другом сервере",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "d == nil || d.Server != st.Receipts.Gateway || ",
+   "new": "d == nil || "
+  },
+  {
+   "name": "C6 решение — о другом агенте",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "d.Agent != st.Agent || ",
+   "new": ""
+  },
+  {
+   "name": "C7 решение — о другом отпечатке",
+   "file": "internal/mcpcore/approvals.go",
+   "old": " || d.Sum != q.Sum",
+   "new": " "
+  },
+  {
+   "name": "C8 решение — о другом числе строк",
+   "file": "internal/mcpcore/approvals.go",
+   "old": " || d.Rows != q.Rows || d.More != q.More",
+   "new": ""
+  },
+  {
+   "name": "C9 себе — можно",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "if strings.EqualFold(d.By, st.Agent) || strings.EqualFold(d.By, c.owner()) {",
+   "new": "if strings.EqualFold(d.By, c.owner()) {"
+  },
+  {
+   "name": "C10 своему агенту — можно",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "if strings.EqualFold(d.By, st.Agent) || strings.EqualFold(d.By, c.owner()) {",
+   "new": "if strings.EqualFold(d.By, st.Agent) {"
+  },
+  {
+   "name": "C10a своему агенту — можно, если имя с другой буквы",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "if strings.EqualFold(d.By, st.Agent) || strings.EqualFold(d.By, c.owner()) {",
+   "new": "if strings.EqualFold(d.By, st.Agent) || d.By == c.owner() {"
+  },
+  {
+   "name": "C11 разрешение без срока",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\tcase age > approval.Valid:\n",
+   "new": "\tcase age > approval.Wait:\n"
+  },
+  {
+   "name": "C12 разрешение из будущего",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\tcase age < -approval.Skew:\n",
+   "new": "\tcase age < -approval.Wait:\n"
+  },
+  {
+   "name": "C13 запрет проходит со временем",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\tif !d.Allow {\n\t\treturn d, nil\n\t}\n",
+   "new": "\tif !d.Allow {\n\t\tif c.now().Sub(d.Time) > approval.Valid {\n\t\t\treturn nil, nil\n\t\t}\n\t\treturn d, nil\n\t}\n"
+  },
+  {
+   "name": "C14 запрещённое идёт",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\tcase !d.Allow:\n",
+   "new": "\tcase !d.Allow && d.By == \"-\":\n"
+  },
+  {
+   "name": "C15 решения не прочесть — «ещё не решено»",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\t\treturn nil, fmt.Errorf(\"the decisions could not be read: %w\", err)",
+   "new": "\t\treturn nil, nil"
+  },
+  {
+   "name": "C16 ничьё решение",
+   "file": "internal/mcpcore/approvals.go",
+   "old": " || d.By == \"\" {",
+   "new": " {"
+  },
+  {
+   "name": "C17 решение не попадает в намерение",
+   "file": "internal/mcpcore/act.go",
+   "old": "\tif d := st.decision; d != nil {\n\t\tby =",
+   "new": "\tif d := st.decision; d != nil && d.Line == \"\" {\n\t\tby ="
+  },
+  {
+   "name": "C18 кто разрешил, в квитанции не сказано",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "st.decision, a.Approved = d, &gateway.Approved{ID: id, By: d.By}",
+   "new": "st.decision, a.Approved = d, &gateway.Approved{ID: id}"
+  },
+  {
+   "name": "N1 по одобрению — сколько угодно строк",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\t\treturn max(d.Rows, lim.ApproveOver)",
+   "new": "\t\treturn -1"
+  },
+  {
+   "name": "N2 одобрение отнимает то, что правило даёт",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\t\treturn max(d.Rows, lim.ApproveOver)",
+   "new": "\t\treturn d.Rows"
+  },
+  {
+   "name": "N3 ровно approve_over — уже вопрос",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "return n >= 0 && rows > n",
+   "new": "return n >= 0 && rows >= n"
+  },
+  {
+   "name": "N4 одобрение «не меньше» — предел",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "case !lim.Approve || d != nil && d.More:",
+   "new": "case !lim.Approve:"
+  },
+  {
+   "name": "T1 действие по одобрению его не тратит",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\t\t\tu.Asks[i].Used = a.ActionID",
+   "new": "\t\t\tu.Asks[i].Used = \"\""
+  },
+  {
+   "name": "T2 откаченное тратит одобрение",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "a.Outcome != \"failed\" && a.Outcome != \"refused\" {\n\t\tif i",
+   "new": "a.Outcome != \"refused\" {\n\t\tif i"
+  },
+  {
+   "name": "T3 повтор той же просьбы — новый запрос в состоянии",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "q != nil && q.Same == \"\" && a.Cause",
+   "new": "q != nil && a.Cause"
+  },
+  {
+   "name": "T4 запросов в состоянии без предела",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\t\tfor len(u.Asks) > maxAsks {\n",
+   "new": "\t\tfor len(u.Asks) > 100*maxAsks {\n"
+  },
+  {
+   "name": "T4a сделанное вытесняет запрос, который ждёт",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "func(q ask) bool { return q.Used != \"\" }))\n",
+   "new": "func(q ask) bool { return q.ID == \"\" }))\n"
+  },
+  {
+   "name": "T5 запрос помнится вечно",
+   "file": "internal/mcpcore/state.go",
+   "old": "return ms-q.At > askKeep.Milliseconds() })",
+   "new": "return ms-q.At > 1000*askKeep.Milliseconds() })"
+  },
+  {
+   "name": "T6 агент с одними запросами забыт",
+   "file": "internal/mcpcore/state.go",
+   "old": " && len(u.Asks) == 0 {",
+   "new": " {"
+  },
+  {
+   "name": "T7 оборванное действие забыло своё одобрение",
+   "file": "internal/mcpcore/state.go",
+   "old": "Refs: r.Refs, Approved: a.Approved}",
+   "new": "Refs: r.Refs}"
+  },
+  {
+   "name": "T8 выясненный исход не говорит об одобрении",
+   "file": "internal/mcpcore/state.go",
+   "old": "Undoes: c.Undoes, Approved: c.Approved}",
+   "new": "Undoes: c.Undoes}"
+  },
+  {
+   "name": "T9 то же самое спрошено дважды",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\t\tif q.Sum != w.Sum || ",
+   "new": "\t\tif q.Sum != \"\" || "
+  },
+  {
+   "name": "T10 «уже ждёт» — о меньшем числе строк",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "!q.More && (w.More || w.Rows > q.Rows) || ",
+   "new": ""
+  },
+  {
+   "name": "T11 «уже ждёт» — о запрещённом",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "err == nil && (d == nil || d.Allow) {",
+   "new": "err == nil {"
+  },
+  {
+   "name": "T12 ждущих запросов без предела",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "case q == nil && c.crowded():",
+   "new": "case q == nil && c.crowded() && d != nil:"
+  },
+  {
+   "name": "T13 запрещённый запрос занимает место",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\t\t\treturn err == nil && d != nil && !d.Allow\n\t\t})\n\t}\n",
+   "new": "\t\t\treturn err == nil && d != nil && !d.Allow && d.By == \"\"\n\t\t})\n\t}\n"
+  },
+  {
+   "name": "T14 сделанное занимает место",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\t\treturn q.Used != \"\" || now.Sub(time.UnixMilli(q.At)) > approval.Wait\n",
+   "new": "\t\treturn now.Sub(time.UnixMilli(q.At)) > approval.Wait\n"
+  },
+  {
+   "name": "T15 место занято и через сутки",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\t\treturn q.Used != \"\" || now.Sub(time.UnixMilli(q.At)) > approval.Wait\n",
+   "new": "\t\treturn q.Used != \"\"\n"
+  },
+  {
+   "name": "T16 запрос сверх предела — на странице",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\t\ta.Ask = nil // запроса нет: ни в состоянии, ни на странице, ни в тревоге\n",
+   "new": ""
+  },
+  {
+   "name": "G1 одобрение без других пределов строк не считает",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "s.lim().WindowRows > 0 || s.lim().Approve\n",
+   "new": "s.lim().WindowRows > 0\n"
+  },
+  {
+   "name": "G2 человека спрашивают, не откатив",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\t\ts.run(\"ROLLBACK\")\n\t\t\treturn st.Ask(rows, false)",
+   "new": "\t\t\treturn st.Ask(rows, false)"
+  },
+  {
+   "name": "G3 execute не сверяет одобрения",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\tif err := st.UseApproval(approval); err != nil {\n\t\t\treturn err\n\t\t}\n\t\terr := s.transaction",
+   "new": "\t\terr := s.transaction"
+  },
+  {
+   "name": "G4 откат не сверяет одобрения",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\terr := st.UseApproval(approval)\n",
+   "new": "\t\terr := st.UseApproval(\"\")\n"
+  },
+  {
+   "name": "G5 откат: шаги без вопроса",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\tif st.Over(c.ok) {",
+   "new": "\t\tif st.Over(c.ok) && c.ok < 0 {"
+  },
+  {
+   "name": "G6 откат: строки триггеров без вопроса",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\t\tif st.Over(rows) {\n\t\t\t\treturn &undoLimit",
+   "new": "\t\t\tif st.Over(rows) && rows < 0 {\n\t\t\t\treturn &undoLimit"
+  },
+  {
+   "name": "G7 1С: действие без одобрения получает весь предел",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if n := st.Unasked(); n >= 0 && (budget < 0 || n < budget) {",
+   "new": "if n := st.Unasked(); n >= 0 && budget < 0 {"
+  },
+  {
+   "name": "G8 1С: о пределе окна спрашивают человека",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "if (limits < 0 || ans.Rows <= limits) && st.Over(ans.Rows) {",
+   "new": "if st.Over(ans.Rows) || ans.Rows > limits {"
+  },
+  {
+   "name": "G9 1С: число строк выдано за точное",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "return st.Ask(ans.Rows, true)",
+   "new": "return st.Ask(ans.Rows, false)"
+  },
+  {
+   "name": "G10 1С не сверяет одобрения",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "st.UseApproval(approval)",
+   "new": "st.UseApproval(\"\")"
+  },
+  {
+   "name": "L1 людей не зовут",
+   "file": "internal/pginput/receipts.go",
+   "old": "\t\tif body.Cause == \"needs-approval\" {",
+   "new": "\t\tif body.Cause == \"needs-approval\" && body.Ask == nil {"
+  },
+  {
+   "name": "L2 тревога на каждый повтор",
+   "file": "internal/pginput/receipts.go",
+   "old": "if body.Ask == nil || body.Ask.Same != \"\" {",
+   "new": "if body.Ask == nil {"
+  },
+  {
+   "name": "L3 запрет человека — тревога",
+   "file": "internal/pginput/receipts.go",
+   "old": "cause == \"not-approved\" || cause == \"denied\":",
+   "new": "cause == \"not-approved\":"
+  },
+  {
+   "name": "W1 решает агент",
+   "file": "internal/approver/approver.go",
+   "old": "if p.Owner != \"\" || p.Vouches != \"\" {",
+   "new": "if p.Vouches != \"\" {"
+  },
+  {
+   "name": "W2 решает доверенная служба",
+   "file": "internal/approver/approver.go",
+   "old": "if p.Owner != \"\" || p.Vouches != \"\" {",
+   "new": "if p.Owner != \"\" {"
+  },
+  {
+   "name": "W3 решает тот, у кого службы нет",
+   "file": "internal/approver/approver.go",
+   "old": "!found || !p.Allowed || ",
+   "new": "!found || "
+  },
+  {
+   "name": "W4 себе — на странице можно",
+   "file": "internal/approver/approver.go",
+   "old": "return strings.EqualFold(a.Agent, name) || strings.EqualFold(a.Owner, name)",
+   "new": "return strings.EqualFold(a.Owner, name)"
+  },
+  {
+   "name": "W5 своему агенту — на странице можно",
+   "file": "internal/approver/approver.go",
+   "old": "return strings.EqualFold(a.Agent, name) || strings.EqualFold(a.Owner, name)",
+   "new": "return strings.EqualFold(a.Agent, name)"
+  },
+  {
+   "name": "W5a своему агенту на странице — можно, если имя с другой буквы",
+   "file": "internal/approver/approver.go",
+   "old": "return strings.EqualFold(a.Agent, name) || strings.EqualFold(a.Owner, name)",
+   "new": "return strings.EqualFold(a.Agent, name) || a.Owner == name"
+  },
+  {
+   "name": "W5b решённые вытесняют ждущий из списка",
+   "file": "internal/approver/approver.go",
+   "old": "\t\t\tif q.Status == Used || q.Status == Denied || q.Status == Late || q.Status == Again {\n",
+   "new": "\t\t\tif q.Status != \"\" {\n"
+  },
+  {
+   "name": "W5c решённых в списке без предела",
+   "file": "internal/approver/approver.go",
+   "old": "\t\t\t\tif over++; over > maxShown {",
+   "new": "\t\t\t\tif over++; over > 100*maxShown {"
+  },
+  {
+   "name": "W5d спрошенное заново — два запроса об одном",
+   "file": "internal/approver/approver.go",
+   "old": "\tcase again:\n",
+   "new": "\tcase again && d != nil && !d.Allow:\n"
+  },
+  {
+   "name": "W5e «спросил снова» — о другом изменении",
+   "file": "internal/approver/approver.go",
+   "old": "\t\treturn x.Intact && x.Ask.Sum == a.Ask.Sum && (x.Time.After(a.Time) || x.Time.Equal(a.Time) && x.Ref > a.Ref)\n",
+   "new": "\t\treturn x.Intact && (x.Time.After(a.Time) || x.Time.Equal(a.Time) && x.Ref > a.Ref)\n"
+  },
+  {
+   "name": "W5f список: «спросил заново» — о другом изменении",
+   "file": "internal/approver/approver.go",
+   "old": "about := [3]string{a.Source, a.Agent, a.Ask.Sum}",
+   "new": "about := [3]string{a.Source, a.Agent}"
+  },
+  {
+   "name": "W6 чужой отдел решает",
+   "file": "internal/approver/approver.go",
+   "old": "d.Ask.Same != \"\" || !p.sees(d.Agent) {",
+   "new": "d.Ask.Same != \"\" {"
+  },
+  {
+   "name": "W7 чужой отдел видит",
+   "file": "internal/approver/approver.go",
+   "old": "\t\t\tif !p.sees(a.Agent) {\n\t\t\t\tcontinue\n\t\t\t}\n",
+   "new": "\t\t\tif !p.sees(a.Agent) && a.Agent == \"\" {\n\t\t\t\tcontinue\n\t\t\t}\n"
+  },
+  {
+   "name": "W8 решение — не о показанном",
+   "file": "internal/approver/approver.go",
+   "old": "if ask.Sum != sum {",
+   "new": "if ask.Sum == \"\" {"
+  },
+  {
+   "name": "W9 текст квитанции — не тот, что просит сервер",
+   "file": "internal/approver/approver.go",
+   "old": "if sum != a.Ask.Sum {",
+   "new": "if a.Ask.Sum == \"\" {"
+  },
+  {
+   "name": "W10 разрешённое можно разрешить снова",
+   "file": "internal/approver/approver.go",
+   "old": "st == Allowed && !*ask.Allow; !can",
+   "new": "st == Allowed; !can"
+  },
+  {
+   "name": "W11 запрет можно отменить",
+   "file": "internal/approver/approver.go",
+   "old": "if can := st == Waiting || ",
+   "new": "if can := st == Denied || st == Waiting || "
+  },
+  {
+   "name": "W12 решение не записалось, а страница говорит «разрешено»",
+   "file": "internal/approver/approver.go",
+   "old": "\t\ts.fail(w, http.StatusServiceUnavailable, \"the decision could not be written",
+   "new": "\t\ts.decided[a.ID] = d\n\t\ts.fail(w, http.StatusServiceUnavailable, \"the decision could not be written"
+  },
+  {
+   "name": "W14 просмотр запроса не пишется",
+   "file": "internal/approver/approver.go",
+   "old": "What: \"request\", Req: a.Ref, User: a.Agent}, false) {",
+   "new": "What: \"requests\"}, true) {"
+  },
+  {
+   "name": "W15 через сутки ещё можно решить",
+   "file": "internal/approver/approver.go",
+   "old": "\tcase now.After(wait):\n\t\treturn Late, time.Time{}\n",
+   "new": ""
+  },
+  {
+   "name": "W16 разрешение на странице живёт дольше срока",
+   "file": "internal/approver/approver.go",
+   "old": "now.Before(d.Time.Add(approval.Valid)):\n\t\treturn Allowed",
+   "new": "now.Before(d.Time.Add(2 * approval.Valid)):\n\t\treturn Allowed"
+  },
+  {
+   "name": "W17 слова человека — как набраны, с переводами строк",
+   "file": "internal/approver/approver.go",
+   "old": "\tcomment := oneLine(ask.Comment)",
+   "new": "\tcomment := ask.Comment"
+  },
+  {
+   "name": "W18 ключ службы — ключ сервера",
+   "file": "cmd/esapprove/main.go",
+   "old": "if k.Pub.Equal(pub) {",
+   "new": "if k.Pub.Equal(key) {"
+  },
+  {
+   "name": "V1 строка без ключа снимает запрос",
+   "file": "internal/view/actions.go",
+   "old": "\t\tcase !c.intact:\n",
+   "new": "\t\tcase !c.intact && s.n < 0:\n"
+  },
+  {
+   "name": "V2 откаченное по одобрению — пошло",
+   "file": "internal/view/actions.go",
+   "old": "b.Outcome != \"failed\" && b.Outcome != \"refused\"\n\t\tswitch",
+   "new": "b.Outcome != \"refused\"\n\t\tswitch"
+  },
+  {
+   "name": "V3 повтор просьбы — ещё один запрос",
+   "file": "internal/view/actions.go",
+   "old": "q.Asks && (e.Ask == nil || e.Ask.Same != \"\"),",
+   "new": "q.Asks && e.Ask == nil,"
+  },
+  {
+   "name": "V4 решают по не целой квитанции",
+   "file": "internal/view/actions.go",
+   "old": "\tif !intact {\n\t\treturn nil, fmt.Errorf(\"a receipt of the action is not intact",
+   "new": "\tif !intact && path == \"\" {\n\t\treturn nil, fmt.Errorf(\"a receipt of the action is not intact"
+  },
+  {
+   "name": "V5 ушедшие действия держат одобрения в памяти",
+   "file": "internal/view/actions.go",
+   "old": "\t\t\t\tdelete(e.src.ran, p.ID)\n",
+   "new": ""
+  }
+ ]
+}

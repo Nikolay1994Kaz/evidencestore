@@ -1,0 +1,41 @@
+# Служба одобрений (docs/postgres.md, Approval by a person):
+# /etc/systemd/system/esapprove.service. Человек открывает её страницу по
+# HTTPS со своим личным токеном и решает, можно ли агенту выполнить изменение
+# больше approve_over. Пути — как в configs/esapprove.example.json.
+#
+# Две службы читают друг у друга по файлу: esapprove — квитанции esmcp, esmcp —
+# решения esapprove. Ключ у каждой свой и другой недоступен. Чтение — группами:
+#   usermod -aG esmcp esapprove; usermod -aG esapprove esmcp
+#   chmod 750 /var/lib/esmcp/receipts
+# и перезапуск обеих. Список сотрудников служба только читает.
+[Unit]
+Description=esapprove: people approve what AI agents change
+Documentation=https://github.com/Nikolay1994Kaz/evidencestore
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+User=esapprove
+Group=esapprove
+ExecStart=/usr/local/bin/esapprove -config /etc/esapprove/esapprove.json
+Restart=on-failure
+RestartSec=5s
+# Решения и голова их цепочки: /var/lib/esapprove (receipts, head в настройках).
+StateDirectory=esapprove esapprove/receipts esapprove/head
+StateDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

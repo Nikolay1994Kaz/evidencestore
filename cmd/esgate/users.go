@@ -85,7 +85,7 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	fs.SetOutput(stderr)
 	file := fs.String("file", "", "the users file; without it, the one install-server.sh named in /etc/evidencestore/server.json (Linux)")
 	name := fs.String("name", "", "the person's name: 1 to 128 Latin letters, digits and . _ @ -")
-	access := fs.String("access", "", "the services the person may use, comma-separated: llm (this gateway), view (the manager's page), the name of an esmcp")
+	access := fs.String("access", "", "the services the person may use, comma-separated: llm (this gateway), view (the manager's page), approve (the page of esapprove), the name of an esmcp")
 	department := fs.String("department", "", "the person's department")
 	sees := fs.String("sees", "", "whose departments the person sees on the manager's page, comma-separated; * for all")
 	expires := fs.String("expires", "", "the term of the token: a date (2027-06-30: to the end of that day), a time (RFC 3339) or a number of days (90d); without it the token has no term")

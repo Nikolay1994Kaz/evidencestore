@@ -11,7 +11,7 @@
 // Файл общий для служб: у каждого правила своя служба (service). Слова
 // правила — по виду службы (Kind): у шлюза к моделям (LLM) — route, limit,
 // private; у сервера MCP к базе или 1С (DB) — access, max_rows, row_limit,
-// window_rows, window, actions_per_minute, undo. Служба читает свои правила
+// approve_over, window_rows, window, actions_per_minute, undo. Служба читает свои правила
 // целиком, а у правил других служб проверяет только имя службы и группу: их
 // слова — дело той службы. Формат — JSON, слова фиксированы, лишнее слово и
 // повтор ключа — ошибка:
@@ -71,7 +71,7 @@ const (
 	// LLM — шлюз к моделям (esgate): route, limit, private.
 	LLM Kind = "llm"
 	// DB — сервер MCP к базе или 1С (esmcp): access, max_rows, row_limit,
-	// window_rows, window, actions_per_minute, undo.
+	// approve_over, window_rows, window, actions_per_minute, undo.
 	DB Kind = "db"
 )
 
@@ -134,7 +134,11 @@ type Rule struct {
 	// Window ("1h"); ActionsPerMinute — действий в минуту (0 —
 	// DefaultActionsPerMinute). Только у write, там RowLimit, WindowRows и
 	// Window обязательны.
-	RowLimit         int    `json:"row_limit,omitempty"`
+	RowLimit int `json:"row_limit,omitempty"`
+	// ApproveOver — сколько строк действие может изменить без человека:
+	// больше (но не больше RowLimit) — только с его одобрением (п. 127); 0 —
+	// каждое изменение с одобрением. nil — одобрений нет. Только у write.
+	ApproveOver      *int   `json:"approve_over,omitempty"`
 	WindowRows       int    `json:"window_rows,omitempty"`
 	Window           string `json:"window,omitempty"`
 	ActionsPerMinute int    `json:"actions_per_minute,omitempty"`
@@ -201,6 +205,10 @@ type Grant struct {
 	// нечего.
 	RowLimit, WindowRows, ActionsPerMinute int
 	Window                                 time.Duration
+	// Approve — действие больше ApproveOver строк идёт только с одобрением
+	// человека; иначе ApproveOver ничего не значит.
+	Approve     bool
+	ApproveOver int
 }
 
 // Version — отпечаток файла: SHA-256 его байтов, hex. Он идёт в квитанцию:
@@ -470,6 +478,7 @@ func (r *Rules) addDB(n int, raw json.RawMessage) error {
 		Access           *string `json:"access"`
 		MaxRows          *int    `json:"max_rows"`
 		RowLimit         *int    `json:"row_limit"`
+		ApproveOver      *int    `json:"approve_over"`
 		WindowRows       *int    `json:"window_rows"`
 		Window           *string `json:"window"`
 		ActionsPerMinute *int    `json:"actions_per_minute"`
@@ -501,7 +510,7 @@ func (r *Rules) addDB(n int, raw json.RawMessage) error {
 		for _, w := range []struct {
 			name string
 			set  bool
-		}{{"row_limit", x.RowLimit != nil}, {"window_rows", x.WindowRows != nil}, {"window", x.Window != nil},
+		}{{"row_limit", x.RowLimit != nil}, {"approve_over", x.ApproveOver != nil}, {"window_rows", x.WindowRows != nil}, {"window", x.Window != nil},
 			{"actions_per_minute", x.ActionsPerMinute != nil}, {"undo", x.Undo != nil}} {
 			if w.set {
 				extra = append(extra, w.name)
@@ -522,6 +531,16 @@ func (r *Rules) addDB(n int, raw json.RawMessage) error {
 		errs = append(errs, fmt.Sprintf("row_limit %d: the rows one action may change, from 1 to %d", *x.RowLimit, MaxRowLimit))
 	} else {
 		rule.RowLimit, g.RowLimit = *x.RowLimit, *x.RowLimit
+	}
+	if n := x.ApproveOver; n != nil {
+		switch {
+		case *n < 0:
+			errs = append(errs, fmt.Sprintf("approve_over %d: how many rows an action may change without a person's approval, 0 for none", *n))
+		case x.RowLimit != nil && *n >= *x.RowLimit:
+			errs = append(errs, fmt.Sprintf("approve_over %d is not less than row_limit %d: an action over row_limit is refused whatever a person says, so nothing would ever be put for approval", *n, *x.RowLimit))
+		default:
+			rule.ApproveOver, g.Approve, g.ApproveOver = n, true, *n
+		}
 	}
 	if x.WindowRows == nil || x.Window == nil {
 		errs = append(errs, fmt.Sprintf(`"access": %q needs window_rows and window: how many rows all actions may change in how long, such as "window_rows": 1000, "window": "1h"`, AccessWrite))

@@ -29,7 +29,7 @@ build() { # ос арх команда
 }
 
 for arch in amd64 arm64; do
-	for cmd in evidencestore escollect eswitness esverify esreceipt esmcp esundo esgate esview essetup; do
+	for cmd in evidencestore escollect eswitness esverify esreceipt esmcp esundo esgate esview esapprove essetup; do
 		build linux "$arch" "$cmd"
 	done
 done
@@ -38,7 +38,7 @@ for cmd in esverify esreceipt; do
 	build darwin amd64 "$cmd"
 	build darwin arm64 "$cmd"
 done
-for cmd in esverify escollect esgate esview esreceipt esmcp essetup; do
+for cmd in esverify escollect esgate esview esapprove esreceipt esmcp essetup; do
 	build windows amd64 "$cmd" # dist/esgate-windows-amd64.exe и т.д.
 done
 # Установщик офисного сервера и скрипт машины сотрудника — рядом с

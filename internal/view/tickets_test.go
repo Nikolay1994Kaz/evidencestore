@@ -258,6 +258,40 @@ func TestCarriers(t *testing.T) {
 	})
 }
 
+// Действие, которое раньше принёс запрос другой задачи (продолженный сеанс
+// повторил его результат), — той задачи, а не этой. Вопрос субагента —
+// не вопрос человека и тогда, когда клиент не назвал класс запроса.
+func TestTaskTakesOnlyItsOwn(t *testing.T) {
+	g := newGate(t)
+	const act = "20261201T090003Z-0000000000a1"
+	type m = map[string]any
+	ask := func(id, ticket string, more m) {
+		body := m{"req": id, "session": "s1", "class": "main", "ticket": m{"id": ticket, "by": "text"}}
+		for k, v := range more {
+			body[k] = v
+		}
+		g.write("ivanov", stepRequest, body)
+	}
+	ask("own1", "PAY-1", m{"prompt": "PAY-1"})
+	ask("own2", "PAY-1", m{"tool_results": m{"n": 1, "bytes": 1, "actions": []string{act}}})
+	ask("own3", "PAY-2", m{"prompt": "PAY-2", "tool_results": m{"n": 1, "bytes": 1, "actions": []string{act}}})
+	ask("own4", "PAY-2", m{"prompt": "поищи в коде", "class": "", "agent_id": "x1"})
+	both(t, g, func(t *testing.T, src Source) {
+		for ticket, want := range map[string]struct {
+			carried   []string
+			questions int
+		}{"PAY-1": {[]string{act}, 1}, "PAY-2": {nil, 1}} {
+			p, ok, err := src.OpenTicket(Query{Ticket: ticket})
+			if err != nil || !ok || !slices.Equal(p.carried, want.carried) || p.Sessions[0].Questions != want.questions {
+				t.Errorf("%s: %v %v, actions %v, sessions %+v", ticket, ok, err, p.carried, p.Sessions)
+			}
+		}
+		if q, err := src.Question(Carrier{Req: "none", User: "ivanov", Session: "s1", Time: g.at}); err != nil || q == nil || q.Text != "PAY-2" {
+			t.Errorf("the question before an action: %+v %v", q, err)
+		}
+	})
+}
+
 // Запрос, ушедший из списка в памяти, уносит и свои номера: ни действия на
 // него не ссылаются, ни вкладки задач без задач нет.
 func TestTicketsLeaveWithTheirRequests(t *testing.T) {

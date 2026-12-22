@@ -270,7 +270,7 @@ func TestCancelAfterTheLockIsTaken(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(errors.New("gone"))
 	s.ctx = ctx // вызов идёт: так его видит execute
-	if _, err := s.execute([]string{"UPDATE accounts SET note = 'x'"}, ""); !errors.Is(err, errCancelled) {
+	if _, err := s.execute([]string{"UPDATE accounts SET note = 'x'"}, "", ""); !errors.Is(err, errCancelled) {
 		t.Fatal(err)
 	}
 	if len(fake.log) != 0 || len(chain(t, path)) != 0 {

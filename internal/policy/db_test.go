@@ -92,6 +92,39 @@ func TestGrant(t *testing.T) {
 	}
 }
 
+// ⭐ approve_over (п. 127): больше стольких строк — с одобрением человека; 0 —
+// каждое изменение; слова нет — одобрений нет. Человеку правило говорит об
+// этом словами, журналу — как в файле.
+func TestGrantApprove(t *testing.T) {
+	const file = `{"groups": [{"name": "devs", "people": ["dev"]}, {"name": "bots", "people": ["bot"]}], "rules": [
+	  {"service": "pg-shop", "who": "devs", "access": "write", "row_limit": 500, "approve_over": 50, "window_rows": 1000, "window": "1h"},
+	  {"service": "pg-shop", "who": "bots", "access": "write", "row_limit": 500, "approve_over": 0, "window_rows": 1000, "window": "1h"},
+	  {"service": "pg-shop", "who": "*", "access": "write", "row_limit": 5, "window_rows": 1000, "window": "1h"}]}`
+	r, err := Parse([]byte(file), "pg-shop", DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		who   string
+		ask   bool
+		over  int
+		words string
+	}{
+		{"dev", true, 50, "write: 500 rows an action and more than 50 with a person's approval, 1000 rows in 1h, 10 actions a minute, reads of up to 200 rows"},
+		{"bot", true, 0, "write: 500 rows an action and each with a person's approval, 1000 rows in 1h"},
+		{"other", false, 0, "write: 5 rows an action, 1000 rows in 1h"},
+	} {
+		g := r.Grant(Person{Name: c.who})
+		if g.Approve != c.ask || g.ApproveOver != c.over || !strings.HasPrefix(GrantText(g), c.words) {
+			t.Errorf("%s: %+v, %q", c.who, g, GrantText(g))
+		}
+	}
+	own := ownRules(r)
+	if own[0]["approve_over"] != 50.0 || own[1]["approve_over"] != 0.0 || own[2]["approve_over"] != nil {
+		t.Errorf("the rules of the log: %v", own)
+	}
+}
+
 // Ошибки правил базы: что не так и где. Запись без предела одного действия
 // и окна — ошибка файла; у чтения слов записи нет; слова шлюза у базы и
 // слова базы у шлюза — лишние.
@@ -125,6 +158,10 @@ func TestParseDBErrors(t *testing.T) {
 		{rule(`{` + w + `, "row_limit": 5, "window_rows": 20, "window": "1h", "actions_per_minute": 0}`), `actions_per_minute 0: from 1 to 1000`},
 		{rule(`{` + w + `, "row_limit": 5, "window_rows": 20, "window": "1h", "actions_per_minute": 1001}`), `actions_per_minute 1001`},
 		{rule(`{` + w + `, "row_limit": 5, "window_rows": 20, "window": "1h", "undo": "yes"}`), `cannot unmarshal string`},
+		{rule(`{` + w + `, "row_limit": 5, "window_rows": 20, "window": "1h", "approve_over": -1}`), `approve_over -1: how many rows an action may change without a person's approval, 0 for none`},
+		{rule(`{` + w + `, "row_limit": 5, "window_rows": 20, "window": "1h", "approve_over": 5}`), `approve_over 5 is not less than row_limit 5`},
+		{rule(`{` + w + `, "row_limit": 5, "window_rows": 20, "window": "1h", "approve_over": true}`), `cannot unmarshal bool`},
+		{rule(`{"service": "pg-shop", "who": "*", "access": "read", "approve_over": 0}`), `approve_over: for "access": "write" only`},
 		{rule(`{` + w + `, "row_limit": 5, "window_rows": 20, "window": "1h", "route": "/local"}`), `unknown field "route"`},
 		{rule(`{"service": "pg-shop", "who": "*", "access": "read", "tables": ["orders"]}`), `unknown field "tables"`},
 		{rule(`{"service": "pg-shop", "who": "*", "access": "read"}, {"service": "pg-shop", "who": "*", "access": "write", "row_limit": 5}`), `rule 2: "access": "write" needs window_rows`},

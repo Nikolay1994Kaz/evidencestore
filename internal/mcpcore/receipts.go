@@ -205,6 +205,11 @@ func (c *Core) Own(line []byte) (Entry, bool) {
 // Тело — тело действия с исходом pending. Без файла квитанций — ничего:
 // сборщику брать нечего, тесты без системы.
 func (c *Core) Intent(b Body, step string, refs ...gateway.Ref) error {
+	return c.intent(b, step, nil, refs...)
+}
+
+// intent — Intent с одобрением by в конверте квитанции; nil — без него.
+func (c *Core) intent(b Body, step string, by *gateway.Approval, refs ...gateway.Ref) error {
 	r := c.adapter.Settings().Receipts
 	if r.Path == "" {
 		return nil
@@ -214,7 +219,7 @@ func (c *Core) Intent(b Body, step string, refs ...gateway.Ref) error {
 	a.Outcome = OutcomePending
 	body := b.JSON(false)
 	a.Outcome = outcome
-	app, err := c.chain().Append(gateway.Draft{Time: c.now(), Action: a.ActionID, Step: step, Refs: refs, Body: body})
+	app, err := c.chain().Append(gateway.Draft{Time: c.now(), Action: a.ActionID, Step: step, Refs: refs, Approval: by, Body: body})
 	c.appended(app, r.Path)
 	return err
 }

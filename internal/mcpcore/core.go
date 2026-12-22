@@ -104,6 +104,10 @@ type Limits struct {
 	// WindowRows — строк всех действий агента за Window.
 	WindowRows int
 	Window     time.Duration
+	// Approve — действие больше ApproveOver строк идёт только с одобрением
+	// человека (approvals.go); иначе ApproveOver ничего не значит.
+	Approve     bool
+	ApproveOver int
 	// ActionTime — сколько может идти одно действие: замок действий агента
 	// ждут столько и ещё lockWait (дольше — другое действие зависло). 0 — не
 	// задано: только lockWait.
@@ -134,6 +138,9 @@ type Config struct {
 	// действует со следующего вызова, а не посреди действия. nil — правил
 	// нет: можно всё, пределы — адаптера (тесты).
 	Rules func() Grant
+	// Approvals — где решения людей об одобрении действий (approvals.go);
+	// nil — одобрять некому, и действие, которому одобрение нужно, не идёт.
+	Approvals *Approvals
 	// Now — часы: время действия, конверта квитанции, счёта. nil — time.Now.
 	Now func() time.Time
 	// NewID — номер нового действия. nil — время UTC и 6 случайных байт.

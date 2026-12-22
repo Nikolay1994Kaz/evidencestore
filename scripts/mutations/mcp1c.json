@@ -345,8 +345,8 @@
   {
    "name": "E8 адрес не HTTP принят",
    "file": "cmd/esmcp/main.go",
-   "old": "(u.Scheme != \"https\" && u.Scheme != \"http\") || u.Host == \"\"",
-   "new": "u.Host == \"\""
+   "old": "url.Parse(o.URL); err != nil || (u.Scheme != \"https\" && u.Scheme != \"http\") || u.Host == \"\"",
+   "new": "url.Parse(o.URL); err != nil || u.Host == \"\""
   },
   {
    "name": "E9 раздел 1c принят у PostgreSQL",

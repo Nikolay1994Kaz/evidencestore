@@ -430,9 +430,9 @@ func TestBrokenConnectionIsReopened(t *testing.T) {
 	dials := 0
 	s := New(Config{Agent: "a", Dial: func(map[string]string) (DB, error) { dials++; return db, nil }}, nil)
 	s.fdb = &fakeDB{} // второе соединение (забор номера) открыто: счёт — соединениям действий
-	s.execute([]string{"UPDATE t SET a = 1"}, "")
+	s.execute([]string{"UPDATE t SET a = 1"}, "", "")
 	db.fail = nil
-	if _, err := s.execute([]string{"UPDATE t SET a = 1"}, ""); err != nil || dials != 2 {
+	if _, err := s.execute([]string{"UPDATE t SET a = 1"}, "", ""); err != nil || dials != 2 {
 		t.Fatalf("%v, dials %d", err, dials)
 	}
 }

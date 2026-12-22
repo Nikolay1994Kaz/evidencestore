@@ -81,7 +81,7 @@ The server runs the transaction, and nothing is committed before its `COMMIT`. E
 
 `reply_timeout` is how long the server waits for the database to answer the queries it sends itself: `BEGIN`, its settings, the row count, `COMMIT`, the queries of the undo. By default it is `statement_timeout` plus 15 seconds; `"0s"` turns it off, and it is off when `statement_timeout` is `"0s"` and it is not set. The agent's own SQL is under `statement_timeout`: if the database accepts the cancel request and still does not answer, the connection is closed 5 seconds later.
 
-In each case the agent is told not to split or retry and to call a person, the receipts keep the outcome and its cause, and the collector raises `refused` from the outcome receipt, so people learn about what did not happen in the database (an alert about the rate at most once a minute). Rows are counted by the database itself, from the statistics of the transaction, so changes made by triggers, cascades and inside `WITH` count. The limits are counted from the receipts file, shared by all of the agent's sessions.
+Between what an agent may do alone and what it may not do at all there is a third way, [approval by a person](#approval-by-a-person). In each case above the agent is told not to split or retry and to call a person, the receipts keep the outcome and its cause, and the collector raises `refused` from the outcome receipt, so people learn about what did not happen in the database (an alert about the rate at most once a minute). Rows are counted by the database itself, from the statistics of the transaction, so changes made by triggers, cascades and inside `WITH` count. The limits are counted from the receipts file, shared by all of the agent's sessions.
 
 A manager sees the actions, with their reasons, limits and undos, on the [manager's page](llm-gateway.md#what-agents-did-in-the-databases), when the server's receipts are named in the settings of `esview`.
 
@@ -111,6 +111,7 @@ The limits bound how much an agent changes and how fast, not what it sets out to
 | `access` | `read`: `query` and `actions` only; `write`: `execute` and the undo preview too | required |
 | `max_rows` | rows one read gives, 1 to 100,000 | 200 |
 | `row_limit` | rows one action may change, 1 to 1,000,000 | required with `write` |
+| `approve_over` | rows one action may change without a person: more, up to `row_limit`, only with [an approval](#approval-by-a-person); `0` puts every change before a person | no approvals |
 | `window_rows`, `window` | rows all actions of the agent may change in the window, which is 1m to 24h | required with `write` |
 | `actions_per_minute` | actions a minute, 1 to 1,000 | 10 with `write` |
 | `undo` | the agent may undo its own actions (`undo_apply`) | `false` |
@@ -124,6 +125,57 @@ The limits bound how much an agent changes and how fast, not what it sets out to
 - The file is read again without a restart, at a call, at most every 10 seconds, and the rule is looked up again at every call. A version with an error is not used: the previous one stays, and the server's log says what is wrong. `esmcp -config FILE -check` prints the rules of this server as it reads them (exit code 0 when the file is good, 1 when not); `-check -rules NEW` checks a new file before it replaces the old one. `esgate policy show` prints the rules of every service in the file, and `esgate policy can -name NAME` what one person may do in each of them, once the file has rules of the gateway too (`install-chat.sh` writes them); until then `esmcp -check` is the way to see them.
 - The rights of the server's role in the database stay the second lock: which tables can be changed at all is the role's, the rules only narrow what an agent may do through it.
 - The limits of earlier versions in the config (`action_row_limit`, `window_rows`, `window`, `actions_per_minute`, `max_rows`) are refused at start, with the rule to write in their place; the installers move them to the rules file themselves.
+
+### Approval by a person
+
+With `"approve_over": 50` in a rule to write, an agent changes up to 50 rows by itself, up to `row_limit` with a person's approval, and more than that not at all.
+
+1. `esmcp` runs the action as usual, counts its rows with those of triggers and cascades, and rolls it back: `refused`, cause `needs-approval`. No transaction stays open while a person thinks, so nobody waits for its locks. The agent is given a number and a link and told to stop: `action 20261222T144523Z-7c3472e981e2 waits for a decision at https://approve.example.com:8445/#20261222T144523Z-7c3472e981e2`. With [the collector](#the-collectors-postgres-input), people get the same link in the alert `needs-approval`.
+2. A person opens the page of `esapprove` with their personal token. It shows who asks, the reason the agent gave, how many rows the action changes and the exact SQL, statement by statement. What the eye misses is marked: invisible characters and those that reverse the text, hundreds of blank lines, a word with letters of two alphabets. The person presses «Разрешить» (a text longer than the screen has to be scrolled to its end first) or «Запретить», with words for the agent if they like.
+3. The agent does not learn of the decision by itself. The page gives a line to paste to it; the agent then repeats the call with the same arguments and `"approval": "20261222T144523Z-7c3472e981e2"`.
+4. `esmcp` checks the decision before it opens a transaction, runs the action and commits it. The decision, a receipt signed by `esapprove`, goes whole into the `approval` field of the action's intent; who allowed it is in `approved`, and the [manager's page](llm-gateway.md#what-agents-did-in-the-databases) links the two actions.
+
+What an approval is good for:
+
+- **One run within 15 minutes.** An action that was rolled back does not spend it; one that was committed, or may have been, does. A request waits for a decision for 24 hours.
+- **Exactly what the person saw**: the tool and the text of the statements (their SHA-256; the reason is not a part of it), for the agent that asked. If the action would now change more rows than the person was shown, it is rolled back and asked about again.
+- **Not for oneself.** Nobody decides on the change of their own agent: of the agent that uses their token, or of one they answer for (`owner`). `esapprove` does not take such a decision, and `esmcp` would not follow it.
+- A denial is final for its request, and the agent is told the person's words. An approval can be withdrawn until the agent has used it. The same change asked for again while the first request waits is not a second request, and no more than 32 requests of one agent wait at once: the next change is stopped without a request until people decide on some of them. A request the agent has made again (the approval ran out, or the change has grown) gives way on the page to the newer one. What `row_limit` or the window does not allow is refused, not put before a person. `undo_apply` needs an approval by the same rule as `execute`.
+
+Setting it up. `esapprove` is a service of its own with a key of its own; the manager's page only shows, and has no key to decide with ([`configs/esapprove.example.json`](../configs/esapprove.example.json), [`configs/systemd/esapprove.service`](../configs/systemd/esapprove.service)):
+
+```json
+{
+  "listen": "0.0.0.0:8445", "tls_cert": "/etc/esapprove/tls.crt", "tls_key": "/etc/esapprove/tls.key",
+  "users_file": "/etc/evidencestore/users.json", "service": "approve",
+  "key": "/etc/esapprove/esapprove.key", "head": "/var/lib/esapprove/head/esapprove.head",
+  "receipts": "/var/lib/esapprove/receipts/decisions.jsonl", "view_log": "/var/lib/esapprove/views.jsonl",
+  "servers": [
+    {"name": "Магазин (PostgreSQL)", "receipts": ["/var/lib/esmcp/receipts/receipts.jsonl*"], "gateway_key": "<esmcp -pubkey>"}
+  ]
+}
+```
+
+and `esmcp` gets a section that says whose decisions it follows:
+
+```json
+"approvals": {
+  "receipts": "/var/lib/esapprove/receipts/decisions.jsonl",
+  "gateway_key": "<esapprove -config FILE -pubkey>",
+  "url": "https://approve.example.com:8445/"
+}
+```
+
+- Who decides: people of the [users file](llm-gateway.md#who-sent-it-personal-tokens) with `approve` in `access`, about the agents of the departments in their `sees` (`*`: all, also agents not on the list): `esgate users add -name petrova -department "Разработка" -access approve -sees "Разработка"`. The tokens of agents (`owner`) and of services that vouch for people do not decide.
+- If a person who decides also works with an agent, give the agent an entry of its own with the person as its `owner`, without `approve`. An agent that holds the token of a person who decides can press the button itself, for somebody else's request.
+- `esmcp` does not take a rules file with `approve_over` without the section `approvals`. With the section, it must know whose agent each one is: `owner` next to `agent` over stdio, and in every entry of `agents`.
+- Each of the two programs reads the other's receipts, so they run on one machine or share the two folders; neither writes to the other's. `esapprove` refuses a key that is a server's, and `esmcp` its own key in `approvals`.
+- The decisions are [receipts](receipts.md): steps `allow` and `deny`, `action` the number of the request, `body` with the server, the agent, what was shown (`sum`, `rows`), who decided (`by`, `token_id`) and their words. Send them to the store as a source of their own, like the receipts of `esmcp`. Who opened which request is in `view_log`.
+- On Windows `esapprove` runs as a service like `esmcp` (`esapprove-windows-amd64.exe`; its log is `esapprove.log` next to the config by default). The office installers do not set it up yet: it is done by hand.
+
+What it does not do. The person sees the text and the number of rows, not which rows they are. Whoever holds the person's token, or controls the browser they are signed in with, decides for them. A decision cannot be forged without the key of `esapprove`, but whoever can write the file of decisions can take a line out of it: a withdrawal taken out leaves the earlier approval good until its 15 minutes are over, and the chain shows the gap. Keep the folder writable for `esapprove` only.
+
+Checked on 22 December 2026 on PostgreSQL 16: Claude Code 2.1.355, with a stand-in model that asked for the calls, was stopped at 40 rows of 40, a person allowed it on the page in a browser, and Claude Code repeated the call and changed them. In a live test with the collector (`TestLiveApproval`) an action over the limit with its cascades leaves the rows free for others while it waits, raises one alert, and goes into the store whole after the approval. Codex, 1C and Windows have not been tried live.
 
 ### The fence of the transaction id
 
@@ -172,7 +224,7 @@ By default the MCP client starts `esmcp` itself, on the agent's computer, so the
   "users_file": "/etc/evidencestore/users.json", "service": "pg-shop",
   "policy": "/etc/evidencestore/rules.json",
   "agents": [
-    {"name": "nightly-report", "token_sha256": "<esmcp -new-token>"}
+    {"name": "nightly-report", "token_sha256": "<esmcp -new-token>", "owner": "aigerim"}
   ],
   "receipts": "/var/lib/esmcp/receipts/receipts.jsonl", "key": "/etc/esmcp/esmcp.key", …
 }
@@ -398,6 +450,7 @@ One message per transaction, with every cause, a summary of the change and the u
 | `truncate`, `identity` | the transaction cannot be restored whole from the log |
 | `refused` | the MCP server stopped an action: rows, rate or time |
 | `commit-unknown` | the connection of the MCP server to the database broke during `COMMIT` of an action: it may be committed, the agent was told not to repeat it. Also an action cut off in the middle whose outcome the database cannot tell (`cause: cannot-tell`, see [Limits](#limits)): it may be committed too |
+| `needs-approval` | an action of an agent waits for [a person's decision](#approval-by-a-person): what it would change and the link to it. Once for each request |
 | `role-not-own` | the MCP server refuses every call of an agent, reads too: its role can do more than it was granted. On the first refusal, then at most once a minute while the agent keeps calling; the calls go on by themselves once the extra right is revoked |
 | `escaped` | the agent's SQL closed the server's transaction itself: what it changed may have been committed past the limits (a safeguard: `PREPARE` keeps this from happening) |
 | `db-down`, `db-up` | no connection to the database for longer than `down_after`; it is back |

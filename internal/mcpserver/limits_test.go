@@ -704,7 +704,7 @@ func TestLedgerCountsAReceiptCaughtMidWrite(t *testing.T) {
 func TestLedgerCountsACopyOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
 	s := serverOn(t, &fakeDB{}, path, func(c *Config) { c.ActionsPerMinute, c.WindowRows, c.Window = 3, 1000, 10*time.Minute })
-	if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, "one"); err != nil {
+	if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, "one", ""); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(path)
@@ -718,7 +718,7 @@ func TestLedgerCountsACopyOnce(t *testing.T) {
 		t.Fatalf("copies of one action: %d actions, %v", actions, err)
 	}
 	for i := 0; i < 2; i++ {
-		if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, ""); err != nil {
+		if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, "", ""); err != nil {
 			t.Fatalf("action %d of 3 a minute refused after copies of the first: %v", i+2, err)
 		}
 	}
@@ -735,7 +735,7 @@ func TestLimitsAcrossRotation(t *testing.T) {
 	limit := func(n int) func(*Config) { return func(c *Config) { c.ActionsPerMinute = n } }
 	refused := func(t *testing.T, s *Server, n int) {
 		t.Helper()
-		if _, err := s.execute(sql, ""); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d actions in the last minute", n)) {
+		if _, err := s.execute(sql, "", ""); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d actions in the last minute", n)) {
 			t.Fatalf("want a refusal at %d actions: %v", n, err)
 		}
 	}
@@ -743,14 +743,14 @@ func TestLimitsAcrossRotation(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "receipts.jsonl")
 		a := serverOn(t, &fakeDB{}, path, limit(3))
 		for i := 0; i < 2; i++ {
-			if _, err := a.execute(sql, ""); err != nil {
+			if _, err := a.execute(sql, "", ""); err != nil {
 				t.Fatal(err)
 			}
 		}
 		if err := os.Rename(path, path+".1"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := serverOn(t, &fakeDB{}, path, limit(3)).execute(sql, ""); err != nil {
+		if _, err := serverOn(t, &fakeDB{}, path, limit(3)).execute(sql, "", ""); err != nil {
 			t.Fatal(err) // третье — уже в новом файле
 		}
 		refused(t, serverOn(t, &fakeDB{}, path, limit(3)), 3)
@@ -766,14 +766,14 @@ func TestLimitsAcrossRotation(t *testing.T) {
 		}
 		b := serverOn(t, &fakeDB{}, path, limit(4))
 		b.newID = ids("b-")
-		if _, err := b.execute(sql, ""); err != nil {
+		if _, err := b.execute(sql, "", ""); err != nil {
 			t.Fatal(err)
 		}
 		a := serverOn(t, &fakeDB{}, path, limit(4))
-		if _, err := a.execute(sql, ""); err != nil {
+		if _, err := a.execute(sql, "", ""); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := b.execute(sql, ""); err != nil { // в прежнем файле, после места сеанса a
+		if _, err := b.execute(sql, "", ""); err != nil { // в прежнем файле, после места сеанса a
 			t.Fatal(err)
 		}
 		if err := os.Rename(path, filepath.Join(filepath.Dir(path), "zz-old.jsonl")); err != nil {
@@ -781,7 +781,7 @@ func TestLimitsAcrossRotation(t *testing.T) {
 		}
 		c := serverOn(t, &fakeDB{}, path, limit(4))
 		c.newID = ids("c-")
-		if _, err := c.execute(sql, ""); err != nil { // уже в новом файле
+		if _, err := c.execute(sql, "", ""); err != nil { // уже в новом файле
 			t.Fatal(err)
 		}
 		refused(t, a, 4)
@@ -799,7 +799,7 @@ func TestLimitsAcrossRotation(t *testing.T) {
 			b := serverOn(t, &fakeDB{}, path, limit(4))
 			b.newID = func() func() string { n := 0; return func() string { n++; return fmt.Sprint("b-", n) } }()
 			for _, s := range []*Server{b, a, b} {
-				if _, err := s.execute(sql, ""); err != nil {
+				if _, err := s.execute(sql, "", ""); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -823,7 +823,7 @@ func TestLimitsAcrossRotation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := serverOn(t, &fakeDB{}, path, limit(4)).execute(sql, ""); err != nil {
+			if _, err := serverOn(t, &fakeDB{}, path, limit(4)).execute(sql, "", ""); err != nil {
 				t.Fatal(err) // четвёртое — уже в новом файле
 			}
 			refused(t, a, 4)
@@ -833,7 +833,7 @@ func TestLimitsAcrossRotation(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "receipts.jsonl")
 		a := serverOn(t, &fakeDB{}, path, limit(2))
 		for i := 0; i < 2; i++ {
-			if _, err := a.execute(sql, ""); err != nil {
+			if _, err := a.execute(sql, "", ""); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Truncate(path, 0); err != nil { // копия ушла в .1.gz
@@ -846,7 +846,7 @@ func TestLimitsAcrossRotation(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "receipts.jsonl")
 		a := serverOn(t, &fakeDB{}, path, limit(5))
 		for i := 0; i < 2; i++ {
-			if _, err := a.execute(sql, ""); err != nil {
+			if _, err := a.execute(sql, "", ""); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -858,7 +858,7 @@ func TestLimitsAcrossRotation(t *testing.T) {
 		b := serverOn(t, &fakeDB{}, path, limit(5))
 		b.newID = func() func() string { n := 0; return func() string { n++; return fmt.Sprint("b-", n) } }()
 		for i := 0; i < 3; i++ {
-			if _, err := b.execute(sql, ""); err != nil {
+			if _, err := b.execute(sql, "", ""); err != nil {
 				t.Fatal(err)
 			}
 		}

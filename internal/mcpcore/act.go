@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/approval"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 )
 
@@ -96,6 +97,9 @@ type Step struct {
 	// notStarted — функция адаптера сказала: действие не началось
 	// (NotStarted), квитанции исхода не будет.
 	notStarted bool
+	// decision — решение человека, по которому действие идёт (UseApproval);
+	// nil — без одобрения.
+	decision *approval.Decision
 }
 
 // ActionID — номер действия: в квитанциях, в ответе агенту; у системы — ключ
@@ -106,13 +110,18 @@ func (st *Step) ActionID() string { return st.b.Common().ActionID }
 // сборщик берёт изменение целиком как действие агента (DECISIONS, п. 42).
 // refs — на что оно ссылается в системе (у PostgreSQL — транзакция). Шаг —
 // undo, если действие откатывает другое (Undoes), иначе intent. Без файла
-// квитанций — ничего. Не записалось — действия не должно быть.
+// квитанций — ничего. Не записалось — действия не должно быть. Действие идёт
+// по одобрению человека — решение, как его подписал esapprove, в намерении.
 func (st *Step) Intent(refs ...gateway.Ref) error {
 	step := alert.StepIntent
 	if st.b.Common().Undoes != "" {
 		step = alert.StepUndo
 	}
-	if err := st.c.Intent(st.b, step, refs...); err != nil {
+	var by *gateway.Approval
+	if d := st.decision; d != nil {
+		by = &gateway.Approval{Format: approval.Format, Credential: d.Line}
+	}
+	if err := st.c.intent(st.b, step, by, refs...); err != nil {
 		return err
 	}
 	st.intent = true

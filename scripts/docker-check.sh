@@ -28,7 +28,7 @@ echo "$try" | grep -q '^NOT VERIFIED$' || { echo "$try" >&2; echo "docker-check:
 # Все программы выпуска — в образе, и каждая запускается (шлюз и страница
 # руководителя — с выпуска после v0.8.0).
 echo "== the programs of the image"
-for p in evidencestore escollect esverify eswitness esreceipt esmcp esundo esgate esview; do
+for p in evidencestore escollect esverify eswitness esreceipt esmcp esundo esgate esview esapprove; do
 	docker run --rm "$image" "$p" -version >/dev/null || { echo "docker-check: $p does not run in the image" >&2; exit 1; }
 done
 
