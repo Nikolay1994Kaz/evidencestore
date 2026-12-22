@@ -85,6 +85,23 @@ func TestAlertOf(t *testing.T) {
 			}
 		}
 	}
+	// Запись называется, пока название короткое: длинное — текст, который агент
+	// написал в аргумент, и чужому мессенджеру он ни к чему. Название из исхода,
+	// выясненного позже, — так же.
+	long := strings.Repeat("9", 97)
+	for body, want := range map[string]string{
+		`{"change":{"system":"crm","record":{"id":"` + long + `"},"after":{"a":1}}}`:  "id " + long,
+		`{"change":{"system":"crm","record":{"id":"` + long + `9"},"after":{"a":1}}}`: "",
+		`{"record":"id 410"}`:            "id 410",
+		`{"record":"id ` + long + `9"}`:  "",
+		`{"record":"id 410\n<a>"}`:       `id 410\u000a<a>`,
+		`{"change":5,"record":"id 410"}`: "", // изменение не прочесть — и записи за ним не видно
+		`{`:                              "",
+	} {
+		if got := recordOf(json.RawMessage(body)); got != want {
+			t.Errorf("%s: %q, not %q", body, got, want)
+		}
+	}
 }
 
 // notifying — настройки с одним получателем url и очередью в каталоге dir.
