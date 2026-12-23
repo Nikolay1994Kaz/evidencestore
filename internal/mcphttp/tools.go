@@ -19,7 +19,7 @@ func (s *Server) Tools() []map[string]any {
 		t := s.d.tools[name]
 		m := map[string]any{"name": name, "description": t.words(lim), "inputSchema": t.schema()}
 		if t.kind == kindUpdate {
-			m = mcpcore.Approvable(m, lim)
+			m = s.core.Approvable(m)
 		}
 		out = append(out, m)
 	}

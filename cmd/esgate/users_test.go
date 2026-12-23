@@ -765,6 +765,71 @@ func TestUsersAgentWithAnOwner(t *testing.T) {
 	}
 }
 
+// Права меняют командой: токен прежний, не названное в команде — как было, и
+// сказано, что было. Список, который службы не примут, не пишется.
+func TestUsersAccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	_, out, _ := usersRun(t, "", "add", "-file", path, "-name", "petrova", "-access", "llm", "-department", "Склад", "-email", "p@office.kz")
+	token := strings.TrimSpace(out)
+	if code, _, errs := usersRun(t, "", "add", "-file", path, "-name", "nightly", "-access", "llm", "-owner", "petrova"); code != 0 {
+		t.Fatal(errs)
+	}
+	person := func() users.Person {
+		t.Helper()
+		f, err := users.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.People[f.Find("petrova")]
+	}
+	was := person()
+	for _, x := range []struct {
+		args         []string
+		access, sees []string
+		want         string
+	}{
+		{[]string{"-access", "llm,approve", "-sees", "Склад;Отдел продаж"}, []string{"llm", "approve"}, []string{"Склад", "Отдел продаж"},
+			"petrova may use llm,approve now (it was llm) and sees Склад,Отдел продаж (it was nobody); the token is the same"},
+		{[]string{"-access", "approve"}, []string{"approve"}, []string{"Склад", "Отдел продаж"}, "petrova may use approve now (it was llm,approve); the token is the same"},
+		{[]string{"-sees", "*"}, []string{"approve"}, []string{"*"}, "sees * (it was Склад,Отдел продаж)"},
+		{[]string{"-sees", ""}, []string{"approve"}, nil, "sees nobody (it was *)"},
+	} {
+		code, out, errs := usersRun(t, "", append([]string{"access", "-file", path, "-name", "petrova"}, x.args...)...)
+		if code != 0 || out != "" || !strings.Contains(errs, x.want) {
+			t.Fatalf("%q: %d %q %s; want %q", x.args, code, out, errs, x.want)
+		}
+		got := person()
+		if !slices.Equal(got.Access, x.access) || !slices.Equal(got.Sees, x.sees) || got.Token != was.Token || got.Department != was.Department || got.Email != was.Email {
+			t.Fatalf("%q: %+v", x.args, got)
+		}
+	}
+	if _, ok := who(t, path, "llm", token); ok {
+		t.Error("the gateway lets in a person whose access has lost it")
+	}
+	if name, ok := who(t, path, "approve", token); name != "petrova" || !ok {
+		t.Errorf("the page of approvals does not let the person in with the same token: %q %v", name, ok)
+	}
+	before, _ := os.ReadFile(path)
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"nothing to change":  {[]string{"-name", "petrova"}, "-name and what to change are required"},
+		"nobody named":       {[]string{"-access", "llm"}, "-name and what to change are required"},
+		"no service":         {[]string{"-name", "petrova", "-access", ""}, "-access names no service: esgate users revoke"},
+		"not on the list":    {[]string{"-name", "sidorov", "-access", "llm"}, "sidorov is not on the list"},
+		"a wrong service":    {[]string{"-name", "petrova", "-access", "a/b"}, "the list would be wrong"},
+		"an agent with sees": {[]string{"-name", "nightly", "-sees", "*"}, "the list would be wrong"},
+	} {
+		if code, _, errs := usersRun(t, "", append([]string{"access", "-file", path}, c.args...)...); code != 1 || !strings.Contains(errs, c.want) {
+			t.Errorf("%s: %d %s; want an error saying %q", name, code, errs, c.want)
+		}
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Error("a refused command changed the list")
+	}
+}
+
 // Таблицей — тоже: столбец «Ответственный»; тот, кто отвечает, может стоять
 // ниже своего агента, а ответственного не из списка таблица не проносит.
 func TestUsersIssueWithOwner(t *testing.T) {

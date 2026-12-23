@@ -117,14 +117,14 @@
   {
    "name": "K19 вызов в очереди ждёт до конца, хотя от него отказались",
    "file": "internal/mcpcore/http.go",
-   "old": "\tcase <-ctx.Done():\n\t\t// Отказ, пока вызов ждал очереди: он и не начинался.\n\tcase <-h.drain:",
-   "new": "\tcase <-h.drain:"
+   "old": "\tcase <-ctx.Done():\n\t\treturn context.Cause(ctx)\n\tcase <-h.drain:\n",
+   "new": "\tcase <-h.drain:\n"
   },
   {
    "name": "K20 на отменённый вызов — 200, а не 202",
    "file": "internal/mcpcore/http.go",
-   "old": "\t\tw.WriteHeader(http.StatusAccepted)\n\t\treturn\n\t}\n\tstatus := statusOf(out, modern)",
-   "new": "\t\tw.WriteHeader(http.StatusOK)\n\t\treturn\n\t}\n\tstatus := statusOf(out, modern)"
+   "old": "\t\t\tw.WriteHeader(http.StatusAccepted)\n\t\t}\n\t\treturn\n\t}\n\tstatus := statusOf(out, modern)",
+   "new": "\t\t\tw.WriteHeader(http.StatusOK)\n\t\t}\n\t\treturn\n\t}\n\tstatus := statusOf(out, modern)"
   },
   {
    "name": "K21 причина отмены от клиента — без предела длины",

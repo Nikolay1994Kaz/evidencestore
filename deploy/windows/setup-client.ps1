@@ -258,7 +258,11 @@ if (-not $NoCodex) {
         # Прежние серверы с токеном из ES_TOKEN заменяются названными.
         $left = WithoutMcp $left
         foreach ($n in $servers.Keys) {
-            $tables += "`n" + (Lines @("[mcp_servers.$n]", "url = `"$($servers[$n])`"", "bearer_token_env_var = `"ES_TOKEN`""))
+            # Вызов сервера может ждать решения человека (DECISIONS, п. 128):
+            # сколько — говорит серверу x-es-wait, а сам Codex ждёт дольше
+            # (tool_timeout_sec; без него — минуту). То же пишет essetup.
+            $tables += "`n" + (Lines @("[mcp_servers.$n]", "url = `"$($servers[$n])`"", "bearer_token_env_var = `"ES_TOKEN`"",
+                "http_headers = { `"x-es-wait`" = `"600`" }", "tool_timeout_sec = 900"))
         }
     }
     # model_provider — ключ верхнего уровня: до первой таблицы.

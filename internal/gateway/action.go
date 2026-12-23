@@ -82,6 +82,11 @@ type Ask struct {
 	More bool   `json:"more,omitempty"`
 	Over int    `json:"over"`
 	Same string `json:"same,omitempty"`
+	// Call — отпечаток вызова, каким его сделал агент, — когда по вызову Sum не
+	// сосчитать: в него входит и то, что сервер прочёл у системы сам (прежние
+	// значения записи, internal/mcphttp). По нему вызов с номером одобрения
+	// узнаёт свой запрос и ждёт решения (mcpcore, await.go). Пусто — Sum.
+	Call string `json:"call,omitempty"`
 }
 
 // Approved — по какому решению пошло действие: номер действия, которое

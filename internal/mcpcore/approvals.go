@@ -4,10 +4,10 @@ package mcpcore
 // человека ApproveOver строк. Действие больше откатывается, и агент получает
 // номер, с которым его можно повторить, когда человек разрешит (Step.Ask).
 // Человек решает на странице esapprove; решение — квитанция её цепочки. Агент
-// повторяет вызов с номером, и ядро сверяет решение до первого обращения к
-// системе (Step.UseApproval): подпись esapprove, что решено именно это и
-// этому агенту, что решил не он сам, что прошло не больше approval.Valid и
-// что решение не потрачено.
+// повторяет вызов с номером (не решено — вызов ждёт, await.go), и ядро сверяет
+// решение до первого обращения к системе (Step.UseApproval): подпись
+// esapprove, что решено именно это и этому агенту, что решил не он сам, что
+// прошло не больше approval.Valid и что решение не потрачено.
 //
 // О каких номерах идёт речь, говорит состояние шлюза (state.go), а не файл
 // квитанций: запрос попадает в него в миг записи своей квитанции, трата — в
@@ -15,6 +15,7 @@ package mcpcore
 // действий агента: двум сеансам одно одобрение не достанется.
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -32,6 +33,29 @@ type Approvals struct {
 	// URL — страница esapprove, без «#»: с номером действия после него она — в
 	// ответе агенту и в тревоге людям; пусто — без адреса.
 	URL string
+	// Wait — сколько самое большее вызов с номером одобрения ждёт решения,
+	// пока его нет (await.go, п. 128); 0 — не ждёт: ответ сразу.
+	Wait time.Duration
+
+	poll, beat time.Duration // тестам: вместо waitPoll и waitBeat
+}
+
+// page — где решать о действии id: адрес страницы с его номером, по нему она
+// открывает сразу этот запрос; "" — адреса нет.
+func (p *Approvals) page(id string) string {
+	if p == nil || p.URL == "" {
+		return ""
+	}
+	return p.URL + "#" + id
+}
+
+// at — « at <адрес>» для ответа агенту. После адреса — ни точки, ни запятой:
+// агент и человек копируют его вместе с ними.
+func (p *Approvals) at(id string) string {
+	if where := p.page(id); where != "" {
+		return " at " + where
+	}
+	return ""
 }
 
 // ask — запрос на одобрение в состоянии шлюза: действие ID остановлено, что
@@ -44,6 +68,14 @@ type ask struct {
 	Rows int    `json:"r"`
 	More bool   `json:"more,omitempty"`
 	Used string `json:"used,omitempty"`
+	// Call — отпечаток вызова (gateway.Ask.Call); пусто — Sum.
+	Call string `json:"call,omitempty"`
+}
+
+// AsCalled — тело действия, в отпечаток которого входит и прочитанное у системы:
+// AsCalled — оно же, каким его назвал агент (то же, что даёт Adapter.Refusal).
+type AsCalled interface {
+	AsCalled() json.RawMessage
 }
 
 const (
@@ -68,7 +100,7 @@ func (u *usage) asked(a gateway.Action, at time.Time) {
 		}
 	}
 	if q := a.Ask; q != nil && q.Same == "" && a.Cause == CauseNeedsApproval {
-		u.Asks = append(u.Asks, ask{ID: a.ActionID, At: at.UnixMilli(), Sum: q.Sum, Rows: q.Rows, More: q.More})
+		u.Asks = append(u.Asks, ask{ID: a.ActionID, At: at.UnixMilli(), Sum: q.Sum, Rows: q.Rows, More: q.More, Call: q.Call})
 		for len(u.Asks) > maxAsks {
 			i := max(0, slices.IndexFunc(u.Asks, func(q ask) bool { return q.Used != "" }))
 			u.Asks = slices.Delete(u.Asks, i, i+1)
@@ -77,9 +109,10 @@ func (u *usage) asked(a gateway.Action, at time.Time) {
 }
 
 // Approvable — описание инструмента-действия t (tools/list) со словами об
-// одобрении и аргументом approval, когда пределы агента lim его требуют;
-// иначе — t: агент узнаёт об одобрении заранее, а не из отказа.
-func Approvable(t map[string]any, lim Limits) map[string]any {
+// одобрении и аргументом approval, когда пределы агента его требуют; иначе —
+// t: агент узнаёт об одобрении заранее, а не из отказа. Зовёт адаптер.
+func (c *Core) Approvable(t map[string]any) map[string]any {
+	lim := c.adapter.Settings().Limits
 	if !lim.Approve {
 		return t
 	}
@@ -88,12 +121,16 @@ func Approvable(t map[string]any, lim Limits) map[string]any {
 		over = fmt.Sprintf("A change of more than %d rows needs", lim.ApproveOver)
 	}
 	t, schema := maps.Clone(t), maps.Clone(t["inputSchema"].(map[string]any))
-	t["description"] = fmt.Sprintf("%s %s a person's approval: it is stopped, nothing changes, and the answer has the number of the action that waits. "+
-		"Tell the person that number and stop; when they say that it is allowed, call `%s` again with exactly the same arguments and `approval` set to that number. "+
-		"An approval is good for %s and for one run.", t["description"], over, t["name"], minutes(approval.Valid))
+	next := fmt.Sprintf("Tell the person that number and stop; when they say that it is allowed, call `%s` again with exactly the same arguments and `approval` set to that number.", t["name"])
+	if c.waits() {
+		next = fmt.Sprintf("Tell the person that number and where to decide, then call `%s` again at once with exactly the same arguments and `approval` set to that number: "+
+			"the call waits for the decision, makes the change as soon as it is allowed and gives its result.", t["name"])
+	}
+	t["description"] = fmt.Sprintf("%s %s a person's approval: it is stopped, nothing changes, and the answer has the number of the action that waits. %s "+
+		"An approval is good for %s and for one run.", t["description"], over, next, minutes(approval.Valid))
 	props := maps.Clone(schema["properties"].(map[string]any))
 	props["approval"] = map[string]any{"type": "string",
-		"description": "The number of the action that a person has allowed, from the answer that asked for an approval. Leave it out otherwise."}
+		"description": "The number of the action that waits for a person or was allowed by one, from the answer that asked for an approval. Leave it out otherwise."}
 	schema["properties"], t["inputSchema"] = props, schema
 	return t
 }
@@ -149,30 +186,40 @@ func (st *Step) Ask(rows int, more bool) error {
 		what = fmt.Sprintf("it would now change %s, and %s allowed %d", n, d.By, d.Rows)
 	}
 	a.Ask = &gateway.Ask{Sum: sum, Rows: rows, More: more, Over: lim.ApproveOver}
-	info := map[string]any{"rows": rows, "approve_over": lim.ApproveOver}
-	// at — где решать о действии id: адрес страницы с его номером, по нему
-	// она открывает сразу этот запрос.
-	at := func(id string) string {
-		p := c.cfg.Approvals
-		if p == nil || p.URL == "" {
-			return ""
+	if b, ok := st.b.(AsCalled); ok {
+		if a.Ask.Call, err = approval.Sum(b.AsCalled()); err != nil {
+			return err
 		}
-		info["url"] = p.URL + "#" + id
-		return " at " + p.URL + "#" + id
+	}
+	info := map[string]any{"rows": rows, "approve_over": lim.ApproveOver}
+	at := func(id string) string {
+		if where := c.cfg.Approvals.page(id); where != "" {
+			info["url"] = where
+		}
+		return c.cfg.Approvals.at(id)
 	}
 	again := func(id string) string {
 		return fmt.Sprintf("call %s again with exactly the same arguments and \"approval\": %q", a.Tool, id)
 	}
+	waits := c.waits()
 	q, d := c.sameAsk(*a.Ask)
 	switch {
 	case q == nil && c.crowded():
 		a.Ask = nil // запроса нет: ни в состоянии, ни на странице, ни в тревоге
 		return st.Refuse(CauseNeedsApproval, info, fmt.Errorf(
 			"%s. %d changes of this agent already wait for people's decisions, and no more are put to them: stop, and tell the person to decide on those first", what, maxWaiting))
+	case q == nil && waits:
+		return st.Refuse(CauseNeedsApproval, info, fmt.Errorf(
+			"%s. Tell the person that action %s waits for a decision%s and at once %s: that call waits for the decision, makes the change as soon as it is allowed and gives its result. "+
+				"Do not split the change into smaller ones", what, a.ActionID, at(a.ActionID), again(a.ActionID)))
 	case q == nil:
 		return st.Refuse(CauseNeedsApproval, info, fmt.Errorf(
 			"%s. Tell the person that action %s waits for a decision%s and stop: do not split the change into smaller ones and do not retry it in a loop. "+
 				"When they say that it is allowed, %s; the approval is good for %s and for one run", what, a.ActionID, at(a.ActionID), again(a.ActionID), minutes(approval.Valid)))
+	case d == nil && waits:
+		a.Ask.Same = q.ID
+		return st.Refuse(CauseNeedsApproval, info, fmt.Errorf(
+			"%s. The same change already waits for a decision%s as action %s: do not ask again. To wait for that decision, %s", what, at(q.ID), q.ID, again(q.ID)))
 	case d == nil:
 		a.Ask.Same = q.ID
 		return st.Refuse(CauseNeedsApproval, info, fmt.Errorf(
@@ -209,12 +256,7 @@ func (st *Step) UseApproval(id string) error {
 		return fmt.Errorf("the approval of action %s could not be checked, so the action did not run: %w", id, err)
 	}
 	agent := c.adapter.Settings().Agent
-	var q *ask
-	if u := s.Agents[agent]; u != nil {
-		if i := slices.IndexFunc(u.Asks, func(q ask) bool { return q.ID == id }); i >= 0 {
-			q = &u.Asks[i]
-		}
-	}
+	q := s.asked(agent, id)
 	const askAgain = "Call without `approval` to ask again"
 	if q == nil {
 		return no(CauseNotApproved, "no change of this agent waits for a decision as action %s: only its own requests count, and one is kept for %s. %s", id, hours(approval.Wait), askAgain)
@@ -222,8 +264,8 @@ func (st *Step) UseApproval(id string) error {
 	if q.Used != "" {
 		return no(CauseNotApproved, "the approval of action %s is spent: action %s ran with it, and one approval is for one run. %s", id, q.Used, askAgain)
 	}
-	if i := slices.IndexFunc(s.Open, func(o Cut) bool { return o.Agent == agent && o.Approved != nil && o.Approved.ID == id }); i >= 0 {
-		return no(CauseNotApproved, "action %s already went with the approval of action %s, and its outcome is not known. Do not repeat it: ask a person to check it", s.Open[i].ActionID, id)
+	if o := s.runs(agent, id); o != nil {
+		return no(CauseNotApproved, "action %s already went with the approval of action %s, and its outcome is not known. Do not repeat it: ask a person to check it", o.ActionID, id)
 	}
 	sum, err := approval.Sum(st.b.JSON(false))
 	if err != nil {
@@ -242,6 +284,10 @@ func (st *Step) UseApproval(id string) error {
 		return no(CauseNotApproved, "%s allowed action %s, and it is their own agent's: another person must decide", d.By, id)
 	case err != nil:
 		return fmt.Errorf("the decision on action %s could not be checked, so the action did not run: %w", id, err)
+	case d == nil && c.waits():
+		// Вызов уже ждал, сколько мог (await.go), или ждать не стал.
+		return no(CauseNotApproved, "nobody has decided on action %s%s yet. Tell the person that it goes on waiting for a decision%s and stop. When they say that it is allowed, or ask you to wait on, "+
+			"call %s again in the same way", id, waitedFor(st.ctx), c.cfg.Approvals.at(id), a.Tool)
 	case d == nil:
 		return no(CauseNotApproved, "nobody has decided on action %s yet. Do not retry it in a loop: wait until the person says that it is allowed", id)
 	case !d.Allow:
@@ -276,7 +322,7 @@ func (c *Core) decision(q ask) (*approval.Decision, error) {
 		return nil, fmt.Errorf("the decisions could not be read: %w", err)
 	}
 	st := c.adapter.Settings()
-	if d == nil || d.Server != st.Receipts.Gateway || d.Agent != st.Agent || d.Sum != q.Sum || d.Rows != q.Rows || d.More != q.More || d.By == "" {
+	if d == nil || !q.decidedBy(d, st) {
 		return nil, nil
 	}
 	if !d.Allow {
@@ -292,6 +338,31 @@ func (c *Core) decision(q ask) (*approval.Decision, error) {
 		return d, errAhead
 	}
 	return d, nil
+}
+
+// decidedBy — решение d — именно об этом запросе агента st.Agent: тот же
+// сервер, то же самое изменение, то же число строк, и решил кто-то.
+func (q ask) decidedBy(d *approval.Decision, st Settings) bool {
+	return d.Server == st.Receipts.Gateway && d.Agent == st.Agent && d.Sum == q.Sum && d.Rows == q.Rows && d.More == q.More && d.By != ""
+}
+
+// asked — запрос id агента agent в состоянии; nil — нет такого.
+func (s *state) asked(agent, id string) *ask {
+	if u := s.Agents[agent]; u != nil {
+		if i := slices.IndexFunc(u.Asks, func(q ask) bool { return q.ID == id }); i >= 0 {
+			return &u.Asks[i]
+		}
+	}
+	return nil
+}
+
+// runs — действие агента agent, которое пошло по одобрению id и исхода ещё не
+// имеет; nil — нет такого.
+func (s *state) runs(agent, id string) *Cut {
+	if i := slices.IndexFunc(s.Open, func(o Cut) bool { return o.Agent == agent && o.Approved != nil && o.Approved.ID == id }); i >= 0 {
+		return &s.Open[i]
+	}
+	return nil
 }
 
 // sameAsk — запрос агента о том же (w), который ещё ждёт решения (d — nil) или

@@ -149,25 +149,25 @@
   {
    "name": "C5 решение — о другом сервере",
    "file": "internal/mcpcore/approvals.go",
-   "old": "d == nil || d.Server != st.Receipts.Gateway || ",
-   "new": "d == nil || "
+   "old": "return d.Server == st.Receipts.Gateway && ",
+   "new": "return "
   },
   {
    "name": "C6 решение — о другом агенте",
    "file": "internal/mcpcore/approvals.go",
-   "old": "d.Agent != st.Agent || ",
-   "new": ""
+   "old": " && d.Agent == st.Agent && ",
+   "new": " && "
   },
   {
    "name": "C7 решение — о другом отпечатке",
    "file": "internal/mcpcore/approvals.go",
-   "old": " || d.Sum != q.Sum",
-   "new": " "
+   "old": " && d.Sum == q.Sum",
+   "new": ""
   },
   {
    "name": "C8 решение — о другом числе строк",
    "file": "internal/mcpcore/approvals.go",
-   "old": " || d.Rows != q.Rows || d.More != q.More",
+   "old": " && d.Rows == q.Rows && d.More == q.More",
    "new": ""
   },
   {
@@ -221,8 +221,8 @@
   {
    "name": "C16 ничьё решение",
    "file": "internal/mcpcore/approvals.go",
-   "old": " || d.By == \"\" {",
-   "new": " {"
+   "old": " && d.By != \"\"\n",
+   "new": "\n"
   },
   {
    "name": "C17 решение не попадает в намерение",
