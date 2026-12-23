@@ -53,7 +53,7 @@ func TestNamedInACommand(t *testing.T) {
 		"rm ..":                                           "", // домашняя папка целиком
 		"rm -rf / ~ $HOME ~/.store":                       "",
 		"../one --flag":                                   "one",
-		"ls /usr/bin; cat /etc/hostname ../one":           "/etc/hostname one",
+		"ls /usr/bin; cat /etc/hosts ../one":              "/etc/hosts one",
 		"rm ../one\nrm ../docs/a.txt":                     "docs/a.txt one",
 		"for f in ../docs/a.txt ../one; do rm $f; done":   "docs/a.txt one",
 		"(rm ../one)&rm ../docs/a.txt":                    "docs/a.txt one",
