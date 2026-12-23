@@ -73,13 +73,25 @@ type Setup struct {
 	Mcp []string `json:"mcp,omitempty"`
 	// Mode — ModeGateway или ModeObserve; пусто — ModeGateway.
 	Mode string `json:"mode,omitempty"`
+	// Esme — журнал для себя: служба esme на этой же машине (п. 135). Её
+	// журнал лежит под EsmePath: так esme отличает свою настройку от шлюза
+	// офиса, хотя бы и на этой машине.
+	Esme bool `json:"-"`
 }
 
 // Observe — настройка только наблюдения (ModeObserve).
 func (s *Setup) Observe() bool { return s.Mode == ModeObserve }
 
 // Telemetry — адрес, куда клиенты шлют журнал в режиме наблюдения.
-func (s *Setup) Telemetry() string { return s.Base() + TelemetryPath }
+func (s *Setup) Telemetry() string {
+	if s.Esme {
+		return s.Base() + EsmePath + TelemetryPath
+	}
+	return s.Base() + TelemetryPath
+}
+
+// EsmePath — начало адресов службы esme: её журнал клиентов — под ним.
+const EsmePath = "/esme"
 
 // Server — сервер MCP: имя и адрес.
 type Server struct{ Name, URL string }

@@ -6,7 +6,7 @@
   "./internal/view/",
   "./internal/gateway/"
  ],
- "run": "^Test(ActionID|ActionsInAToolResult|ReceiptNamesTheActions|GatewayFindsTheActionNumber|Ticket|Tickets|TaskTakes|RequestsOfATicket|Carriers|PGMovesVersion4|PGSeesAChangedTicket|ServerTickets|EntryNamesTheTicket)",
+ "run": "^Test(ActionID|ActionsInAToolResult|ReceiptNamesTheActions|GatewayFindsTheActionNumber|Ticket|Tickets|TaskTakes|RequestsOfATicket|Carriers|PGMovesVersion|PGSeesAChangedTicket|ServerTickets|EntryNamesTheTicket)",
  "note": "Страница задачи и связь запроса с действием в базе (DECISIONS, п. 126): номер действия из результата инструмента, отбор по сеансу и задаче, счёт задачи в памяти и в Postgres, кому что видно. Тестам PG нужен живой Postgres (ESVIEW_TEST_DSN): без него мутанты K20–K30 выживают.",
  "mutations": [
   {
@@ -162,14 +162,14 @@
   {
    "name": "K26 база: перенос версии 4 не заполняет задачу",
    "file": "internal/view/pg.go",
-   "old": "fresh := []string{`\"agent_id\":`, `\"client\":`, `\"ticket\":`, `\"actions\":`}",
-   "new": "fresh := []string{`\"nothing\":`}"
+   "old": "fresh := []string{`\"agent_id\":`, `\"client\":`, `\"ticket\":`, `\"actions\":`, `\"found\":`",
+   "new": "fresh := []string{`\"found\":`"
   },
   {
    "name": "K27 база: перенос не заполняет кэш",
    "file": "internal/view/pg.go",
-   "old": "\t\treturn strconv.FormatInt(e.TokensCache, 10)",
-   "new": "\t\treturn \"\""
+   "old": "\t\t\treturn strconv.FormatInt(e.TokensCache, 10) + \", \" + lit(e.exposedAll)",
+   "new": "\t\t\treturn \"0, \" + lit(e.exposedAll)"
   },
   {
    "name": "K28 база: чужая задача в столбце — строка цела",
@@ -184,9 +184,9 @@
    "new": ""
   },
   {
-   "name": "K30 база: таблицы версии 4 не переносятся",
+   "name": "K30 база: таблицы версий 4 и 5 не переносятся",
    "file": "internal/view/pg.go",
-   "old": "\tcase 1, 2, 3, 4:\n",
+   "old": "\tcase 1, 2, 3, 4, 5:\n",
    "new": "\tcase 1, 2, 3:\n"
   },
   {
@@ -212,6 +212,24 @@
    "file": "internal/view/server.go",
    "old": "\tp.Unread = max(0, len(p.carried)-len(p.Actions))\n",
    "new": ""
+  },
+  {
+   "name": "K35 модель вопроса мимо шлюза не в счёте моделей задачи",
+   "file": "internal/view/tickets.go",
+   "old": "if model := e.ModelOf(); model",
+   "new": "if model := e.Model; model"
+  },
+  {
+   "name": "K36 база: модель вопроса мимо шлюза не в счёте моделей задачи",
+   "file": "internal/view/pgtickets.go",
+   "old": "\"COALESCE(NULLIF(model, ''), seen_model)\"",
+   "new": "\"model\""
+  },
+  {
+   "name": "K37 база: перенос не заполняет модель вопроса мимо шлюза",
+   "file": "internal/view/pg.go",
+   "old": "+ lit(e.exposedAll) + \", \" + lit(e.SeenModel)",
+   "new": "+ lit(e.exposedAll) + \", ''\""
   }
  ]
 }

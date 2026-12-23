@@ -934,3 +934,68 @@ func TestAdmits(t *testing.T) {
 		t.Error("a service without from is let in")
 	}
 }
+
+// Access — все службы человека, а не только эта (п. 133): по нему страница
+// руководителя знает, от кого шлюзу ждать запросов. Доверенная служба и агент
+// без человека — не люди. Правка, которую служба не приняла, снятый доступ
+// снимает сразу, а новый — нет; копия списка — своя у каждого, кто спросил.
+func TestAccessToOtherServices(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)}
+	path := filepath.Join(t.TempDir(), "users.json")
+	service := `{"name": "webui", "token_sha256": "` + sum("s") + `", "access": ["llm"], "vouches": "X-Named", "from": ["10.0.0.5"]},
+		{"name": "nightly", "token_sha256": "` + sum("n") + `", "access": ["llm", "pg"], "owner": "kim"}`
+	write(t, path, list(entry("kim", "k", "view", "llm"), entry("lee", "l", "view"), service))
+	bad := false
+	l, err := Load(path, Options{Service: "view", Now: c.now, Check: func([]Entry) error {
+		if bad {
+			return errors.New("open to everyone")
+		}
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	can := func() string {
+		var out []string
+		for _, e := range l.People() {
+			out = append(out, fmt.Sprintf("%s view=%v llm=%v pg=%v", e.Name, e.Can("view"), e.Can("llm"), e.Can("pg")))
+		}
+		return strings.Join(out, "; ")
+	}
+	if got, want := can(), "kim view=true llm=true pg=false; lee view=true llm=false pg=false; webui view=false llm=false pg=false; nightly view=false llm=false pg=false"; got != want {
+		t.Fatalf("%s, want %s", got, want)
+	}
+	p, _ := l.Person("k")
+	p.Access[0], l.People()[0].Access[1] = "x", "x"
+	if p, _ := l.Person("k"); !p.Can("view") || !p.Can("llm") {
+		t.Errorf("a copy changed the list in use: %v", p.Access)
+	}
+	bad = true
+	write(t, path, list(entry("kim", "k", "view", "pg"), entry("lee", "l", "view", "llm"), service))
+	c.add(Every)
+	if got, want := can(), "kim view=true llm=false pg=false; lee view=true llm=false pg=false; webui view=false llm=false pg=false; nightly view=false llm=false pg=false"; got != want {
+		t.Errorf("after an edit the service refused: %s, want %s", got, want)
+	}
+}
+
+// People называет вышедший срок: доступ в access у человека есть, а войти ему
+// не с чем.
+func TestPeopleKnowWhoseTermEnded(t *testing.T) {
+	c := &clock{t: time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)}
+	path := filepath.Join(t.TempDir(), "users.json")
+	write(t, path, `{"users": [{"name": "kim", "token_sha256": "`+sum("k")+`", "access": ["llm"], "expires": "2026-12-22T10:00:00Z"}]}`)
+	l, err := Load(path, Options{Service: "llm", Now: c.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := l.People()[0]; p.Expired || !p.Allowed {
+		t.Errorf("before the term: %+v", p)
+	}
+	c.add(time.Hour)
+	if p := l.People()[0]; !p.Expired || !p.Allowed || !p.Can("llm") {
+		t.Errorf("after the term: %+v", p)
+	}
+	if p, _ := l.Person("k"); !p.Expired || p.Allowed {
+		t.Errorf("the token after its term: %+v", p)
+	}
+}

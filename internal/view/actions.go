@@ -77,7 +77,8 @@ type Action struct {
 	Tool   string `json:"tool"`
 	Reason string `json:"reason,omitempty"`
 	// Kind — что в What: sql (PostgreSQL), query (запрос 1С), ops (операции
-	// 1С) или "" — в квитанции ничего из этого нет (откат).
+	// 1С), files (команда, изменившая файлы: Did) или "" — в квитанции ничего
+	// из этого нет (откат).
 	Kind string `json:"kind,omitempty"`
 	// What — начало того, что агент попросил выполнить (у операций 1С — их
 	// перечень: opsSummary; у изменения записи в системе с HTTP API, Kind
@@ -113,6 +114,10 @@ type Action struct {
 	Changes     []ActionChange `json:"changes,omitempty"`
 	ChangesMore int            `json:"changes_more,omitempty"`
 	Client      string         `json:"client,omitempty"` // клиент MCP: имя и версия
+	// Did — что вызов сделал с файлами человека (esme, п. 135): Kind — files;
+	// Session — в каком разговоре.
+	Did     *FilesDid `json:"did,omitempty"`
+	Session string    `json:"session,omitempty"`
 	// Policy — правила, по которым сервер пустил или не пустил вызов
 	// (п. 118): версия файла и номер решившего правила (0 — ни одно не
 	// подошло); nil — квитанция сервера без правил.
@@ -164,6 +169,44 @@ type ActionChange struct {
 	Presentation string `json:"presentation,omitempty"`
 }
 
+// FilesDid — что вызов инструмента сделал с файлами: пишет esme, показывает
+// страница.
+type FilesDid struct {
+	Dir      string       `json:"dir"`
+	Deleted  int          `json:"deleted,omitempty"`
+	Modified int          `json:"modified,omitempty"`
+	Created  int          `json:"created,omitempty"`
+	Files    []ActionFile `json:"files"`
+	More     int          `json:"more,omitempty"`
+	// How — чем вернуть: команда.
+	How string `json:"how,omitempty"`
+}
+
+// ActionFile — один файл: что с ним стало (deleted, modified, created), его
+// размер и SHA-256 до вызова. NoCopy — копии нет, и почему.
+type ActionFile struct {
+	Op     string `json:"op"`
+	Path   string `json:"path"`
+	Size   int64  `json:"size,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
+	NoCopy string `json:"no_copy,omitempty"`
+}
+
+// short — для строки списка: не больше n файлов, слова — в пределах.
+func (d *FilesDid) short(n int) *FilesDid {
+	c := *d
+	c.Dir, c.How = clip(d.Dir, maxActionText), clip(d.How, maxActionWord)
+	c.Files = make([]ActionFile, 0, min(n, len(d.Files)))
+	for i, f := range d.Files {
+		if i == n {
+			c.More += len(d.Files) - n
+			break
+		}
+		c.Files = append(c.Files, ActionFile{Op: clip(f.Op, 64), Path: clip(f.Path, maxActionText), Size: f.Size, SHA256: clip(f.SHA256, 64), NoCopy: clip(f.NoCopy, maxActionWord)})
+	}
+	return &c
+}
+
 // ActionDetail — действие с целым текстом из квитанций.
 type ActionDetail struct {
 	Action
@@ -197,7 +240,8 @@ const (
 	maxActionWord = 200  // агент, инструмент, клиент, вид и имя изменения
 	maxActionTags = 50
 	maxErrorCard  = 64 << 10
-	maxUndosOfOne = 32 // столько откатов и попыток одного действия помнится
+	maxFilesCard  = 1000 // файлов в карточке вызова, изменившего файлы
+	maxUndosOfOne = 32   // столько откатов и попыток одного действия помнится
 )
 
 // ActionSourceStatus — источник в сводке.
@@ -428,6 +472,10 @@ type actionBody struct {
 	User1C      string          `json:"user_1c"`
 	Changes     []ActionChange  `json:"changes"`
 	ChangesMore int             `json:"changes_more"`
+
+	Command string    `json:"command"`
+	Did     *FilesDid `json:"did"`
+	Session string    `json:"session"`
 }
 
 // refusedByRules — причина отказа по правилам файла правил (п. 118):
@@ -450,6 +498,8 @@ func (b *actionBody) what() (kind, text string) {
 		return "query", b.Query
 	case len(b.Ops) > 0 && string(b.Ops) != "null":
 		return "ops", string(b.Ops)
+	case b.Did != nil:
+		return "files", b.Command
 	}
 	return "", ""
 }
@@ -635,6 +685,9 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 	}
 	// Текст действия целиком — в намерении; исход, в который он не
 	// поместился, несёт его хэш (sql_sha256, ops_sha256) и текста не стирает.
+	if b.Did != nil {
+		e.Kind, e.Did, e.Session = "files", b.Did.short(maxActionChanges), clip(b.Session, maxActionWord)
+	}
 	if kind, text := b.what(); text != "" {
 		e.Kind, e.WhatLen = kind, len(text)
 		if kind == "ops" {
@@ -727,6 +780,16 @@ func (e *Action) matches(q ActionQuery, text string) bool {
 			return true
 		}
 	}
+	if e.Did != nil {
+		if strings.Contains(strings.ToLower(e.Did.Dir), text) {
+			return true
+		}
+		for _, f := range e.Did.Files {
+			if strings.Contains(strings.ToLower(f.Path), text) {
+				return true
+			}
+		}
+	}
 	for _, c := range e.Changes {
 		if strings.Contains(strings.ToLower(c.Type), text) || strings.Contains(strings.ToLower(c.Presentation), text) {
 			return true
@@ -814,6 +877,16 @@ func (a *Actions) undoOf(e *Action) *Action {
 	for _, u := range a.undos[e.ID] {
 		if !u.Intact || u == e || a.target(u) != e {
 			continue
+		}
+		// Возврат файлов тоже возвращают, и тогда вызов снова в силе. Возврат —
+		// всегда позже: две записи, которые возвращают друг друга, круга не дают.
+		if u.Did != nil {
+			if !u.Time.After(e.Time) {
+				continue
+			}
+			if again := a.undoOf(u); again != nil && again.Outcome == "committed" {
+				continue
+			}
 		}
 		if best == nil || rank(u) > rank(best) || rank(u) == rank(best) && u.Time.After(best.Time) {
 			best = u
@@ -967,6 +1040,9 @@ func (a *Actions) Detail(ref string) (ActionDetail, bool) {
 		d.Change = b.recordChange()
 		if _, text := b.what(); text != "" {
 			d.Full = text
+		}
+		if b.Did != nil && d.Intact {
+			d.Did = b.Did.short(maxFilesCard)
 		}
 	}
 	// Что строка списка держит обрезанным — из квитанции исхода целиком:

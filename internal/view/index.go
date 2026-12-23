@@ -8,9 +8,11 @@ package view
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -103,9 +105,28 @@ type Entry struct {
 	Seen      string `json:"seen,omitempty"`
 	SeenFound []Find `json:"seen_found,omitempty"`
 	Calls     int    `json:"calls,omitempty"`
+	// SeenModel — модель из квитанции ответа (ModelOf): с вопросом Claude Code её не
+	// называет (Model).
+	SeenModel string `json:"seen_model,omitempty"`
 	// SeenBy — чем шлюз видел запрос мимо себя: telemetry (журнал клиента) или
 	// browser (расширение браузера, п. 123: Seen — сайт и версия расширения).
 	SeenBy string `json:"seen_by,omitempty"`
+	// Approval, Sandbox — как Codex был настроен в начале разговора: когда
+	// спрашивать человека и что позволено команде без него (п. 131).
+	// ToolsMore — вызовов инструментов сверх ToolCalls. Continues — запрос
+	// (req), чей вопрос здесь продолжается: человек ответил программе, когда
+	// квитанция ответа уже легла.
+	Approval  string `json:"approval,omitempty"`
+	Sandbox   string `json:"sandbox,omitempty"`
+	ToolsMore int    `json:"tools_more,omitempty"`
+	Continues string `json:"continues,omitempty"`
+	// Exposed — какие виды личного ушли с запросом в облако, через запятую
+	// (п. 132): у маршрута нет своей модели, или запрос шёл мимо шлюза. Сколько
+	// — в Found (в вопросе) и SeenFound (во всём запросе, с прошлыми ходами и
+	// прочитанными файлами). exposedAsk и exposedAll — те же виды по квитанции
+	// запроса и ответа порознь: столбцы Postgres.
+	Exposed                string `json:"exposed,omitempty"`
+	exposedAsk, exposedAll string
 	// Files — файлы, которые человек приложил на сайте (из браузера).
 	Files []File `json:"files,omitempty"`
 	// Client, ClientVersion — программа отправителя (п. 124): из User-Agent
@@ -150,8 +171,11 @@ type Entry struct {
 	// TokensCache — токены входа, прочитанные из кэша модели и записанные в
 	// него. У Anthropic в TokensIn их нет, у OpenAI — уже есть.
 	TokensCache int64 `json:"tokens_cache,omitempty"`
-	Millis      int64 `json:"ms,omitempty"`
-	Complete    bool  `json:"complete,omitempty"`
+	// CostMicros — во что запрос обошёлся, в миллионных доллара США, по
+	// подсчёту клиента (только у запросов мимо шлюза).
+	CostMicros int64 `json:"cost_usd_micros,omitempty"`
+	Millis     int64 `json:"ms,omitempty"`
+	Complete   bool  `json:"complete,omitempty"`
 
 	// Intact — подписи и сцепка обеих квитанций целы.
 	Intact  bool   `json:"intact"`
@@ -206,11 +230,28 @@ type Detail struct {
 }
 
 // ToolCall — вызов инструмента, который попросила модель: имя и аргументы
-// (JSON у функций); ArgsCut — шлюз их обрезал.
+// (JSON у функций); ArgsCut — шлюз их обрезал. Verdict — кто вызов пропустил
+// или запретил, OK — удался ли он, Error — вид ошибки: со слов клиента, у
+// запросов мимо шлюза (п. 131); нет — шлюз этого не видел.
 type ToolCall struct {
-	Name    string `json:"name"`
-	Args    string `json:"args,omitempty"`
-	ArgsCut bool   `json:"args_cut,omitempty"`
+	Name    string   `json:"name"`
+	Args    string   `json:"args,omitempty"`
+	ArgsCut bool     `json:"args_cut,omitempty"`
+	Verdict *Verdict `json:"verdict,omitempty"`
+	OK      *bool    `json:"ok,omitempty"`
+	Error   string   `json:"error,omitempty"`
+}
+
+// Verdict — решение, выполнять ли вызов (llmgate toolVerdict): Decision —
+// allowed или denied, By — кто решил: person, settings, reviewer, hook; Keep —
+// и на следующие вызовы: session, always; Mode — режим разрешений Claude Code;
+// Said — словами клиента.
+type Verdict struct {
+	Decision string `json:"decision,omitempty"`
+	By       string `json:"by,omitempty"`
+	Keep     string `json:"keep,omitempty"`
+	Mode     string `json:"mode,omitempty"`
+	Said     string `json:"said,omitempty"`
 }
 
 // previewCalls — вызовы для строки списка: аргументы всех вместе не длиннее
@@ -273,12 +314,15 @@ type Cause struct {
 // Routes — сколько запросов отбора ушло в облако и сколько к локальной
 // модели, сколько не пропустили правила шлюза (п. 106: никуда не ушли);
 // Why — по каким причинам ушли к локальной (запрос с двумя видами находок —
-// в счёте обоих), чаще первыми.
+// в счёте обоих), чаще первыми. Exposed — сколько из ушедших в облако ушло с
+// личным, ExposedWhy — с каким (п. 132).
 type Routes struct {
-	Cloud   int    `json:"cloud"`
-	Local   int    `json:"local"`
-	Refused int    `json:"refused"`
-	Why     []Find `json:"why"`
+	Cloud      int    `json:"cloud"`
+	Local      int    `json:"local"`
+	Refused    int    `json:"refused"`
+	Why        []Find `json:"why"`
+	Exposed    int    `json:"exposed"`
+	ExposedWhy []Find `json:"exposed_why"`
 }
 
 // UserStats — сотрудник за всё прочитанное.
@@ -296,6 +340,12 @@ type UserStats struct {
 	First      time.Time      `json:"first"`
 	Last       time.Time      `json:"last"`
 	Models     map[string]int `json:"models"`
+	// Silent — человеку можно к шлюзу, а запросов от него нет: ни одного
+	// (Requests 0) или столько дней подряд, сколько велят настройки.
+	// TokenExpired — срок его токена вышел: войти ему не с чем. Ставит сервер
+	// по списку сотрудников (silent.go).
+	Silent       bool `json:"silent,omitempty"`
+	TokenExpired bool `json:"token_expired,omitempty"`
 }
 
 // Problem — квитанция, которая не цела.
@@ -314,6 +364,7 @@ type Status struct {
 	Requests  int       `json:"requests"`   // строк списка
 	NotIntact int       `json:"not_intact"` // строк, которые не целы
 	Store     string    `json:"store"`      // где список: memory или postgres
+	Since     time.Time `json:"since"`      // время самого раннего запроса, о котором список знает
 	Last      time.Time `json:"last,omitempty"`
 	Read      time.Time `json:"read"`
 	Problems  []Problem `json:"problems,omitempty"`
@@ -581,8 +632,9 @@ type Query struct {
 	Before string // req: запросы раньше этого (страницы)
 	Limit  int
 	// Route — local: ушедшие к локальной модели, cloud: в облако, refused:
-	// не пропущенные правилами шлюза; "" — все. Why — ушедшие к локальной
-	// модели по этой причине (вид находки, sticky, route, task).
+	// не пропущенные правилами шлюза, exposed: ушедшие в облако с личным; "" —
+	// все. Why — ушедшие к локальной модели по этой причине (вид находки,
+	// sticky, route, task), а при exposed — ушедшие с этим видом личного.
 	Route string
 	Why   string
 	// Session — запросы одного сеанса (его номер даёт клиент, и у двух
@@ -608,6 +660,10 @@ func (e *Entry) RouteOf() string {
 	return e.Route
 }
 
+// ModelOf — модель запроса; у вопроса мимо шлюза, где клиент назвал её только в
+// конце, — из квитанции ответа.
+func (e *Entry) ModelOf() string { return cmp.Or(e.Model, e.SeenModel) }
+
 // refusedBy — почему правила шлюза не пустили запрос (по квитанции
 // запроса); "" — пустили, или шлюз без правил. В Postgres — столбец refused.
 func (e *Entry) refusedBy() string {
@@ -615,6 +671,44 @@ func (e *Entry) refusedBy() string {
 		return ""
 	}
 	return e.Policy.Refused
+}
+
+// routeExposed — значение Query.Route: ушли в облако с личным.
+const routeExposed = "exposed"
+
+// leaked — виды личного, с которыми запрос ушёл в облако; nil — без него или
+// не ушёл: до модели не дошли, или квитанция не легла на диск.
+func (e *Entry) leaked() []string {
+	if e.Exposed == "" || e.RouteOf() != "cloud" || slices.Contains(neverLeft, e.Error) {
+		return nil
+	}
+	return strings.Split(e.Exposed, ",")
+}
+
+// neverLeft — исходы, при которых запрос до модели не дошёл (llmgate).
+var neverLeft = []string{"upstream-unreachable", "not-forwarded"}
+
+// setExposed — виды личного, ушедшего в облако, из обеих квитанций.
+func (e *Entry) setExposed() {
+	kinds := map[string]bool{}
+	for _, s := range []string{e.exposedAsk, e.exposedAll} {
+		for _, k := range strings.Split(s, ",") {
+			if k != "" {
+				kinds[k] = true
+			}
+		}
+	}
+	e.Exposed = strings.Join(slices.Sorted(maps.Keys(kinds)), ",")
+}
+
+// kindsOf — виды находок через запятую, по алфавиту.
+func kindsOf(found []Find) string {
+	var s []string
+	for _, f := range found {
+		s = append(s, f.Kind)
+	}
+	slices.Sort(s)
+	return strings.Join(slices.Compact(s), ",")
 }
 
 // reasons — причины, по которым запрос ушёл к локальной модели.
@@ -640,6 +734,10 @@ func (e *Entry) matches(q Query, text string, route bool) bool {
 	}
 	if !route {
 		return true
+	}
+	if q.Route == routeExposed {
+		kinds := e.leaked()
+		return len(kinds) > 0 && (q.Why == "" || slices.Contains(kinds, q.Why))
 	}
 	if q.Route != "" && e.RouteOf() != q.Route {
 		return false
@@ -697,7 +795,7 @@ func (ix *Index) Routes(q Query) Routes {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	var r Routes
-	why := map[string]int{}
+	why, exposed := map[string]int{}, map[string]int{}
 	for _, e := range ix.entries {
 		if !e.matches(q, text, false) {
 			continue
@@ -710,11 +808,17 @@ func (ix *Index) Routes(q Query) Routes {
 			}
 		case "cloud":
 			r.Cloud++
+			if kinds := e.leaked(); len(kinds) > 0 {
+				r.Exposed++
+				for _, k := range kinds {
+					exposed[k]++
+				}
+			}
 		case "refused":
 			r.Refused++
 		}
 	}
-	r.Why = sortedFinds(why)
+	r.Why, r.ExposedWhy = sortedFinds(why), sortedFinds(exposed)
 	return r
 }
 
@@ -758,6 +862,11 @@ func (ix *Index) Status() Status {
 		Problems: append([]Problem(nil), ix.problems...), Store: "memory"}
 	for _, f := range ix.files {
 		s.Files = append(s.Files, f.Path)
+	}
+	for _, u := range ix.users {
+		if !u.First.IsZero() && (s.Since.IsZero() || u.First.Before(s.Since)) {
+			s.Since = u.First
+		}
 	}
 	return s
 }
@@ -874,13 +983,15 @@ type requestBody struct {
 		Found  []Find `json:"found"`
 		Sticky bool   `json:"sticky"`
 	} `json:"private"`
-	Task    bool      `json:"task"`
-	Policy  *Policy   `json:"policy"`
-	Seen    *seenNote `json:"seen"`
-	Files   []File    `json:"files"`
-	AgentID string    `json:"agent_id"`
-	Owner   string    `json:"owner"`
-	Ticket  *Ticket   `json:"ticket"`
+	Task   bool      `json:"task"`
+	Policy *Policy   `json:"policy"`
+	Seen   *seenNote `json:"seen"`
+	Files  []File    `json:"files"`
+	// Exposed — личное в новом тексте запроса, ушедшего в облако как есть.
+	Exposed []Find  `json:"exposed"`
+	AgentID string  `json:"agent_id"`
+	Owner   string  `json:"owner"`
+	Ticket  *Ticket `json:"ticket"`
 	Client  *struct {
 		Name    string `json:"name"`
 		Version string `json:"version"`
@@ -901,11 +1012,16 @@ type File struct {
 // (llmgate, telemetry.go, п. 119) или по расширению браузера (browser.go,
 // п. 123): кто клиент и что нашлось в том, что он отправил модели.
 type seenNote struct {
-	By      string `json:"by"`
-	Client  string `json:"client"`
-	Version string `json:"version"`
-	Found   []Find `json:"found"`
-	Calls   int    `json:"calls"`
+	By        string `json:"by"`
+	Client    string `json:"client"`
+	Version   string `json:"version"`
+	Found     []Find `json:"found"`
+	Calls     int    `json:"calls"`
+	Model     string `json:"model"`
+	Approval  string `json:"approval"`
+	Sandbox   string `json:"sandbox"`
+	ToolsMore int    `json:"tools_more"`
+	Continues string `json:"continues"`
 }
 
 type responseBody struct {
@@ -921,6 +1037,7 @@ type responseBody struct {
 		Out        int64 `json:"out"`
 		CacheRead  int64 `json:"cache_read"`
 		CacheWrite int64 `json:"cache_write"`
+		Cost       int64 `json:"cost_usd_micros"`
 	} `json:"usage"`
 	Millis   int64     `json:"ms"`
 	Complete bool      `json:"complete"`
@@ -928,6 +1045,10 @@ type responseBody struct {
 	Bytes    int64     `json:"bytes"`
 	Note     bool      `json:"note"`
 	Seen     *seenNote `json:"seen"`
+	// Exposed — личное во всём теле запроса, ушедшего в облако как есть;
+	// Checked — тело проверено, и личного в нём нет.
+	Exposed []Find `json:"exposed"`
+	Checked bool   `json:"checked"`
 }
 
 // clip — начало строки не длиннее n байт, без половины знака на конце.

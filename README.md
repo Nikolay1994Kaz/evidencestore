@@ -39,7 +39,7 @@ NOT VERIFIED
 
 The same store stands behind what people and AI agents in an office do with AI: a gateway records who asked the models what, an MCP server bounds and records what an agent changes in PostgreSQL, 1C:Enterprise or a system with an HTTP API such as a CRM, and a manager sees both on one page ([For an office](#for-an-office)).
 
-**[Quick start](docs/quick-start.md)** · **[For an office](#for-an-office)** · **[Install](#install)** · **[What is proven](#what-is-proven-and-what-is-not)** · **[How it works](docs/how-it-works.md)** · **[Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases)**
+**[Quick start](docs/quick-start.md)** · **[For an office](#for-an-office)** · **[For yourself](#for-yourself)** · **[Install](#install)** · **[What is proven](#what-is-proven-and-what-is-not)** · **[How it works](docs/how-it-works.md)** · **[Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases)**
 
 ## Why
 
@@ -84,10 +84,14 @@ On a Linux server, as root, `./install-server.sh --name gate.office.example --ma
 
 What it does not do: it sees only the clients pointed at it, not the ChatGPT or Claude websites; a token names whoever holds it; the page shows receipts, and only the store proves that the server's own administrator did not rewrite them. The rest: [Limits](docs/llm-gateway.md#limits).
 
+## For yourself
+
+`esme` is the same journal for one person at their own computer, in one command. It keeps what your Claude Code and Codex did there — the questions, the answers, the commands and who allowed them — and copies of the files they are about to change: `esme undo` brings back what a command deleted or overwrote, a plain `rm` included. Nothing leaves the computer. [A journal for yourself](docs/esme.md).
+
 ## Features
 
 - **Deleted lines come back.** The store keeps every line byte for byte on another machine, and a verified bundle gives it back exactly as the source sent it.
-- **Proof, not trust.** One changed byte fails the check. The auditor needs the bundle, the store's public key and the root of the time-stamp authority, and no access to the store.
+- **Proof, not trust.** One changed byte fails the check. The auditor needs the bundle, the store's public key and the root of the time-stamp authority, and no access to the store. Someone who does not use a terminal drops the same files on [one page in the browser](docs/check-in-browser.md), which works offline.
 - **Nothing left out.** A bundle over a window of time proves that it holds every line the store received in that window ([Bundles](docs/bundles.md)).
 - **The store's own administrator is checked too.** Signed chain heads go to witnesses out of that administrator's reach, and a rewritten history contradicts what they hold ([Witnesses](docs/copy-and-witness.md)).
 - **Time from a third party.** RFC 3161 time-stamps from before and after every line, from any service: DigiCert, the NCA of Kazakhstan.
@@ -112,7 +116,7 @@ docker compose exec -T store add-collector web1 > web1.tgz
 Then on each host with a log, with its bundle copied there: `tar -xzf web1.tgz && cd web1 && docker compose up -d`. The details: [In Docker](docs/install.md#in-docker).
 
 - **On hosts with systemd**: [Installing on hosts](docs/install.md).
-- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); with the office server's archive (the programs and the installers, [On Linux](docs/llm-gateway.md#on-linux)); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, the approvals page `esapprove` (from the release after v0.9.0), the MCP server `esmcp`, the program for an employee's machine `essetup`, `esreceipt`, `esverify` and the installers ([On Windows](docs/llm-gateway.md#in-one-run)); for macOS `esverify` and `esreceipt`. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`.
+- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); with the office server's archive (the programs and the installers, [On Linux](docs/llm-gateway.md#on-linux)); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, the approvals page `esapprove` (from the release after v0.9.0), the MCP server `esmcp`, the program for an employee's machine `essetup`, `esreceipt`, `esverify` and the installers ([On Windows](docs/llm-gateway.md#in-one-run)); for macOS `esverify` and `esreceipt`; for all three `esme`, the [journal for yourself](docs/esme.md), and for any browser `esverify.html`, the [page that checks a proof](docs/check-in-browser.md), both from the next release on. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`.
 - **With Go** 1.26.12 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest` for the latest release, `…@master` for what is on master. For Windows from another system: `scripts/release.sh dist` in a clone builds every program and copies the two scripts from [`deploy/windows/`](deploy/windows) next to them.
 
 ## Run it yourself
@@ -141,7 +145,7 @@ Every claim with its conditions, and the exit codes of `esverify`: [docs/what-is
 
 ## How it was tested
 
-The test gate with the race detector and the Docker installation run on every push; 650 injected bugs each made a test fail on the code of v0.4.0, a set since grown to 2,363; randomized simulations of crashes, clocks, the collector and a dishonest store owner found no failure. Numbers, dates and commands: [docs/testing.md](docs/testing.md); every finding of the code review: [docs/dev/FINDINGS.md](docs/dev/FINDINGS.md), in Russian.
+The test gate with the race detector and the Docker installation run on every push; 650 injected bugs each made a test fail on the code of v0.4.0, a set since grown to 3,164; randomized simulations of crashes, clocks, the collector and a dishonest store owner found no failure. Numbers, dates and commands: [docs/testing.md](docs/testing.md); every finding of the code review: [docs/dev/FINDINGS.md](docs/dev/FINDINGS.md), in Russian.
 
 ## Known limitations
 
@@ -151,8 +155,8 @@ About forty, each with its cause: [docs/limitations.md](docs/limitations.md). Be
 
 - [Quick start](docs/quick-start.md) · [How it works](docs/how-it-works.md) · [What is proven](docs/what-is-proven.md)
 - [Installing](docs/install.md) (in Docker, on hosts) · [Configuration](docs/configuration.md) · [Monitoring](docs/monitoring.md)
-- [Keys and retention](docs/keys.md) · [Copy, restore and the witness](docs/copy-and-witness.md) · [Bundles over a window of time](docs/bundles.md)
-- [Gateway receipts](docs/receipts.md) · [Pipelock](docs/pipelock.md) · [Purchases made by AI agents](docs/purchases.md) · [PostgreSQL and an MCP server](docs/postgres.md) · [1C:Enterprise](docs/1c.md) · [A system with an HTTP API](docs/http.md) · [A gateway in front of the model API](docs/llm-gateway.md)
+- [Keys and retention](docs/keys.md) · [Copy, restore and the witness](docs/copy-and-witness.md) · [Bundles over a window of time](docs/bundles.md) · [Checking a proof in the browser](docs/check-in-browser.md)
+- [Gateway receipts](docs/receipts.md) · [Pipelock](docs/pipelock.md) · [Purchases made by AI agents](docs/purchases.md) · [PostgreSQL and an MCP server](docs/postgres.md) · [1C:Enterprise](docs/1c.md) · [A system with an HTTP API](docs/http.md) · [A gateway in front of the model API](docs/llm-gateway.md) · [A journal for yourself](docs/esme.md)
 - [Known limitations](docs/limitations.md) · [How it was tested](docs/testing.md) · [Development](docs/development.md) · [Release notes](docs/releases/) · [On master since v0.9.0](docs/releases/unreleased.md)
 
 ## License

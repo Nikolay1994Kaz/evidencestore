@@ -313,8 +313,8 @@ func TestStreamPassesThroughAndIsRecorded(t *testing.T) {
 	}
 	// Вызов инструмента — с аргументами: руководитель видит команду (шаг
 	// 2.1; до него в квитанцию шло одно имя).
-	if fmt.Sprint(a.ToolCalls) != `[{Bash {"command":"rm -rf /tmp/x"} false}]` {
-		t.Errorf("tool calls: %+v", a.ToolCalls)
+	if got := callsOf(a.ToolCalls); got != `Bash {"command":"rm -rf /tmp/x"}` {
+		t.Errorf("tool calls: %s", got)
 	}
 
 	// В файл квитанций не попало то, что ему не положено: токен входа,
@@ -995,39 +995,46 @@ func TestNewRefusesBadSettings(t *testing.T) {
 	if _, err := New(good(), log); err != nil {
 		t.Fatalf("good settings: %v", err)
 	}
+	// Только приём журнала клиентов (esme): маршрутов нет, и это не ошибка.
+	alone := good()
+	alone.Routes, alone.ObserveOnly = nil, true
+	if _, err := New(alone, log); err != nil {
+		t.Errorf("no routes, only the clients' journal: %v", err)
+	}
 	for name, spoil := range map[string]func(*Config){
-		"no routes":              func(c *Config) { c.Routes = nil },
-		"route without a slash":  func(c *Config) { c.Routes[0].Path = "anthropic" },
-		"route of two segments":  func(c *Config) { c.Routes[0].Path = "/a/b" },
-		"route in capitals":      func(c *Config) { c.Routes[0].Path = "/OpenAI" },
-		"route of a slash":       func(c *Config) { c.Routes[0].Path = "/" },
-		"route of dots":          func(c *Config) { c.Routes[0].Path = "/.." },
-		"route named twice":      func(c *Config) { c.Routes[2].Path = c.Routes[1].Path },
-		"unknown api":            func(c *Config) { c.Routes[0].API = "gemini" },
-		"no upstream":            func(c *Config) { c.Routes[0].Upstream = nil },
-		"upstream scheme":        upstream("ftp://api.example.com"),
-		"upstream query":         upstream("https://api.example.com/?key=1"),
-		"upstream empty query":   upstream("https://api.example.com/v1?"),
-		"upstream fragment":      upstream("https://api.example.com/v1#x"),
-		"upstream credentials":   upstream("https://u:p@api.example.com"),
-		"upstream without host":  upstream("https:///v1"),
-		"upstream relative path": func(c *Config) { u, _ := url.Parse("https://api.example.com"); c.Routes[0].Upstream = u.JoinPath("v1") },
-		"header with a space":    func(c *Config) { c.UserHeader = "x es user" },
-		"header authorization":   func(c *Config) { c.UserHeader = "Authorization" },
-		"header x-api-key":       func(c *Config) { c.UserHeader = "x-api-key" },
-		"header anthropic-beta":  func(c *Config) { c.UserHeader = "anthropic-beta" },
-		"header of claude code":  func(c *Config) { c.UserHeader = "x-claude-code-session-id" },
-		"header of the account":  func(c *Config) { c.UserHeader = "ChatGPT-Account-Id" },
-		"header openai-beta":     func(c *Config) { c.UserHeader = "openai-beta" },
-		"header of codex":        func(c *Config) { c.UserHeader = "session_id" },
-		"header of codex 0.172":  func(c *Config) { c.UserHeader = "Session-Id" },
-		"header originator":      func(c *Config) { c.UserHeader = "originator" },
-		"no receipts":            func(c *Config) { c.ReceiptsPath = "" },
-		"no key":                 func(c *Config) { c.Key = nil },
-		"gateway name":           func(c *Config) { c.Gateway = "шлюз" },
-		"max text over a record": func(c *Config) { c.MaxText = maxMaxText + 1 },
-		"negative max text":      func(c *Config) { c.MaxText = -1 },
-		"negative max body":      func(c *Config) { c.MaxBody = -1 },
+		"no routes":                      func(c *Config) { c.Routes = nil },
+		"a bad route beside the journal": func(c *Config) { c.Routes[0].Path, c.ObserveOnly = "anthropic", true },
+		"route without a slash":          func(c *Config) { c.Routes[0].Path = "anthropic" },
+		"route of two segments":          func(c *Config) { c.Routes[0].Path = "/a/b" },
+		"route in capitals":              func(c *Config) { c.Routes[0].Path = "/OpenAI" },
+		"route of a slash":               func(c *Config) { c.Routes[0].Path = "/" },
+		"route of dots":                  func(c *Config) { c.Routes[0].Path = "/.." },
+		"route named twice":              func(c *Config) { c.Routes[2].Path = c.Routes[1].Path },
+		"unknown api":                    func(c *Config) { c.Routes[0].API = "gemini" },
+		"no upstream":                    func(c *Config) { c.Routes[0].Upstream = nil },
+		"upstream scheme":                upstream("ftp://api.example.com"),
+		"upstream query":                 upstream("https://api.example.com/?key=1"),
+		"upstream empty query":           upstream("https://api.example.com/v1?"),
+		"upstream fragment":              upstream("https://api.example.com/v1#x"),
+		"upstream credentials":           upstream("https://u:p@api.example.com"),
+		"upstream without host":          upstream("https:///v1"),
+		"upstream relative path":         func(c *Config) { u, _ := url.Parse("https://api.example.com"); c.Routes[0].Upstream = u.JoinPath("v1") },
+		"header with a space":            func(c *Config) { c.UserHeader = "x es user" },
+		"header authorization":           func(c *Config) { c.UserHeader = "Authorization" },
+		"header x-api-key":               func(c *Config) { c.UserHeader = "x-api-key" },
+		"header anthropic-beta":          func(c *Config) { c.UserHeader = "anthropic-beta" },
+		"header of claude code":          func(c *Config) { c.UserHeader = "x-claude-code-session-id" },
+		"header of the account":          func(c *Config) { c.UserHeader = "ChatGPT-Account-Id" },
+		"header openai-beta":             func(c *Config) { c.UserHeader = "openai-beta" },
+		"header of codex":                func(c *Config) { c.UserHeader = "session_id" },
+		"header of codex 0.172":          func(c *Config) { c.UserHeader = "Session-Id" },
+		"header originator":              func(c *Config) { c.UserHeader = "originator" },
+		"no receipts":                    func(c *Config) { c.ReceiptsPath = "" },
+		"no key":                         func(c *Config) { c.Key = nil },
+		"gateway name":                   func(c *Config) { c.Gateway = "шлюз" },
+		"max text over a record":         func(c *Config) { c.MaxText = maxMaxText + 1 },
+		"negative max text":              func(c *Config) { c.MaxText = -1 },
+		"negative max body":              func(c *Config) { c.MaxBody = -1 },
 	} {
 		c := good()
 		spoil(&c)
@@ -1051,7 +1058,8 @@ func TestLargestReceiptFitsARecord(t *testing.T) {
 			Encoding: strings.Repeat("e", 128), Bytes: 1 << 40, SHA256: strings.Repeat("0", 64)},
 		responseBody{Req: strings.Repeat("f", 16), Status: 599, Error: strings.Repeat("e", 64),
 			Answer: worst, AnswerCut: true, ToolUses: slicesRepeat(strings.Repeat("\x01", 128), maxTools), ToolCalls: worstCalls(), Stop: strings.Repeat("s", 64),
-			Usage: &usageOut{1 << 50, 1 << 50, 1 << 50, 1 << 50}, Bytes: 1 << 40, SHA256: strings.Repeat("0", 64), Millis: 1 << 40, Complete: true, Unparsed: true},
+			Usage: &usageOut{1 << 50, 1 << 50, 1 << 50, 1 << 50, 1 << 50}, Bytes: 1 << 40, SHA256: strings.Repeat("0", 64), Millis: 1 << 40, Complete: true, Unparsed: true},
+		worstTurn(worst),
 	} {
 		raw, err := json.Marshal(body)
 		if err != nil {
@@ -1062,6 +1070,21 @@ func TestLargestReceiptFitsARecord(t *testing.T) {
 			t.Errorf("%T: the largest body is %d bytes, %d short of a record", body, len(raw), room)
 		}
 	}
+}
+
+// callsOf — вызовы из ответа, прошедшего через шлюз: имя и аргументы. Решения
+// и исхода у них нет — шлюз их не видел (п. 131), — и если они появились, это
+// видно в строке.
+func callsOf(calls []toolCallOut) string {
+	var out []string
+	for _, c := range calls {
+		s := strings.TrimSpace(c.Name + " " + c.Args)
+		if c.ArgsCut || c.Verdict != nil || c.OK != nil || c.Error != "" {
+			s = fmt.Sprintf("%s (%+v)", s, c)
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, "; ")
 }
 
 // worstCalls — вызовы инструментов предельной длины: maxTools имён по 128
@@ -1075,6 +1098,28 @@ func worstCalls() []toolCallOut {
 		out[i] = toolCallOut{Name: strings.Repeat("\x01", 128), Args: strings.Repeat("\x01", n), ArgsCut: true}
 	}
 	return out
+}
+
+// worstTurn — ответ на вопрос, о котором шлюз знает по телеметрии: вызовов
+// maxTurnTools, у каждого — решение клиента, исход и вид ошибки предельной
+// длины (clientWord), аргументы всех вместе — maxToolArgsTotal.
+func worstTurn(answer string) responseBody {
+	word, failed := strings.Repeat("w", 64), false
+	calls := make([]toolCallOut, maxTurnTools)
+	names := make([]string, maxTurnTools)
+	room := maxToolArgsTotal
+	for i := range calls {
+		n := min(maxToolArgs, room)
+		room -= n
+		names[i] = strings.Repeat("n", 128)
+		calls[i] = toolCallOut{Name: names[i], Args: strings.Repeat("\x01", n), ArgsCut: true, OK: &failed, Error: word,
+			Verdict: &toolVerdict{Decision: "allowed", By: byReviewer, Keep: "session", Mode: word, Said: word + " " + word + " " + word}}
+	}
+	return responseBody{Req: strings.Repeat("f", 16), Status: 599, Error: strings.Repeat("e", 200), Answer: answer, AnswerCut: true,
+		ToolUses: names, ToolCalls: calls, Usage: &usageOut{In: 1 << 50, Out: 1 << 50, CostMicros: 1 << 50}, Bytes: 1 << 40,
+		SHA256: strings.Repeat("0", 64), Millis: 1 << 40,
+		Seen: &SeenNote{By: seenBy, Client: word, Version: word, Calls: 1 << 30, Approval: word, Sandbox: word, ToolsMore: 1 << 30,
+			Found: findCounts(map[string]int{"iin": 1 << 30, "secret": 1 << 30, "card": 1 << 30, "phone": 1 << 30})}}
 }
 
 func slicesRepeat(s string, n int) []string {

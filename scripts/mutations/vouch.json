@@ -423,14 +423,14 @@
     {
       "name": "F18 Person отдаёт from из списка в работе",
       "file": "internal/users/users.go",
-      "old": "\te.Sees, e.From = slices.Clone(e.Sees), slices.Clone(e.From)",
-      "new": "\te.Sees = slices.Clone(e.Sees)"
+      "old": "slices.Clone(e.Sees), slices.Clone(e.From)\n",
+      "new": "slices.Clone(e.Sees), e.From\n"
     },
     {
       "name": "F19 People отдаёт from из списка в работе",
       "file": "internal/users/users.go",
-      "old": "\t\tpeople[i].Sees, people[i].From = slices.Clone(people[i].Sees), slices.Clone(people[i].From)",
-      "new": "\t\tpeople[i].Sees = slices.Clone(people[i].Sees)"
+      "old": "\t\tpeople[i] = people[i].clone()\n",
+      "new": ""
     },
     {
       "name": "F20 add: -from не ложится в файл",

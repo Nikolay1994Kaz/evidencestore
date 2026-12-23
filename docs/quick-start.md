@@ -78,7 +78,7 @@ evidencestore tsa-root -config store.json -out tsa-root.crt
 esverify -proof proof.json -store-key store.pub -tsa-trust tsa-root.crt
 ```
 
-`esverify` ends with `VERIFIED` (exit code 0), and `evidencestore status -config store.json` shows what the store holds. A real installation also needs certificates from your own PKI, a real TSA, key backups on other disks and the store on another machine than its sources: [Installing on hosts](install.md). To start over, stop the store and remove `~/es-try`.
+`esverify` ends with `VERIFIED` (exit code 0); the same three files can be checked [in the browser](check-in-browser.md) as well. `evidencestore status -config store.json` shows what the store holds. A real installation also needs certificates from your own PKI, a real TSA, key backups on other disks and the store on another machine than its sources: [Installing on hosts](install.md). To start over, stop the store and remove `~/es-try`.
 
 ## Step 3. The store and its collectors on your hosts
 

@@ -2,7 +2,7 @@
 
 [← README](../README.md)
 
-What a bundle that `esverify` reports as VERIFIED proves, which flags add what, and what no bundle proves. The limits of the product as a whole are in [Known limitations](limitations.md).
+What a bundle that `esverify` reports as VERIFIED proves, which flags add what, and what no bundle proves. Whoever does not use a terminal checks the same bundle on [one page in the browser](check-in-browser.md). The limits of the product as a whole are in [Known limitations](limitations.md).
 
 Proven offline:
 

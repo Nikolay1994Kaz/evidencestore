@@ -1,0 +1,137 @@
+{
+ "packages": [
+  "./internal/users/",
+  "./internal/view/",
+  "./cmd/esview/"
+ ],
+ "run": "^Test(Silent|AccessToOther|PeopleKnow|ConfigUsersFile|ARefusedEdit|Departments|Viewers|Server|RunOwnJournal)",
+ "note": "Кто молчит (DECISIONS п. 133): люди с доступом к шлюзу, от которых запросов нет ни одного или давно; видимость по отделам, срок токена, начало журнала, показатели, настройки. S15 нужен ESVIEW_TEST_DSN.",
+ "mutations": [
+  {
+   "name": "S1 кто не прислал ни одного запроса, на странице не виден (P-980)",
+   "file": "internal/view/silent.go",
+   "old": "\t\tif !known[p.Name] && s.expects(p.Can) && v.sees(p.Name) {",
+   "new": "\t\tif false && !known[p.Name] && s.expects(p.Can) && v.sees(p.Name) {"
+  },
+  {
+   "name": "S2 молчащий чужого отдела виден",
+   "file": "internal/view/silent.go",
+   "old": "s.expects(p.Can) && v.sees(p.Name) {",
+   "new": "s.expects(p.Can) {"
+  },
+  {
+   "name": "S3 человек без доступа к шлюзу — молчит",
+   "file": "internal/view/silent.go",
+   "old": "\t\tif !known[p.Name] && s.expects(p.Can) &&",
+   "new": "\t\tif !known[p.Name] && s.gateway != \"\" &&"
+  },
+  {
+   "name": "S4 тот же человек — дважды: с запросами и как молчащий",
+   "file": "internal/view/silent.go",
+   "old": "\t\tif !known[p.Name] && ",
+   "new": "\t\tif "
+  },
+  {
+   "name": "S5 давно не писавший — не молчит",
+   "file": "internal/view/silent.go",
+   "old": "\t\t\t\tu.Silent, u.TokenExpired = u.Last.Before(quiet), p.Expired",
+   "new": "\t\t\t\tu.Silent, u.TokenExpired = u.Last.Before(quiet) && false, p.Expired"
+  },
+  {
+   "name": "S6 срок молчания из настроек не действует",
+   "file": "internal/view/silent.go",
+   "old": "time.Duration(s.silentDays) * 24",
+   "new": "time.Duration(DefaultSilentDays) * 24"
+  },
+  {
+   "name": "S7 срок токена не назван",
+   "file": "internal/view/silent.go",
+   "old": "Silent: true, TokenExpired: p.Expired}",
+   "new": "Silent: true}"
+  },
+  {
+   "name": "S8 запросы невидимого смотрящему — на странице",
+   "file": "internal/view/silent.go",
+   "old": "\t\tif !v.sees(u.User) {\n\t\t\tcontinue\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "S9 без имени шлюза молчат все",
+   "file": "internal/view/silent.go",
+   "old": "\treturn s.gateway != \"\" && can(s.gateway)",
+   "new": "\treturn s.gateway == \"\" || can(s.gateway)"
+  },
+  {
+   "name": "S10 доверенная служба — молчащий человек",
+   "file": "internal/users/users.go",
+   "old": "return e.Vouches == \"\" && e.Owner == \"\" && slices.Contains",
+   "new": "return e.Owner == \"\" && slices.Contains"
+  },
+  {
+   "name": "S11 снятый доступ к другой службе жив, пока правка не принята",
+   "file": "internal/users/users.go",
+   "old": "\t\t\te.Access = slices.DeleteFunc(slices.Clone(e.Access), func(s string) bool { return !slices.Contains(c.Access, s) })\n",
+   "new": ""
+  },
+  {
+   "name": "S12 копия списка правит список в работе",
+   "file": "internal/users/users.go",
+   "old": "\te.Access, e.Sees, e.From = slices.Clone(e.Access), slices.Clone(e.Sees), slices.Clone(e.From)\n",
+   "new": "\te.Sees, e.From = slices.Clone(e.Sees), slices.Clone(e.From)\n"
+  },
+  {
+   "name": "S13 People не знает вышедшего срока",
+   "file": "internal/users/users.go",
+   "old": "\t\t\tpeople[i].Expired = true\n",
+   "new": "\t\t\tpeople[i].Expired = false\n"
+  },
+  {
+   "name": "S14 начало журнала — последний, а не первый запрос",
+   "file": "internal/view/index.go",
+   "old": "u.First.Before(s.Since)",
+   "new": "u.First.After(s.Since)"
+  },
+  {
+   "name": "S15 начало журнала в Postgres — от нового",
+   "file": "internal/view/pg.go",
+   "old": "min(first_at))*1000000)::bigint FROM %[1]s.users",
+   "new": "max(first_at))*1000000)::bigint FROM %[1]s.users"
+  },
+  {
+   "name": "S16 список не ответил — молчат все",
+   "file": "internal/view/silent.go",
+   "old": "\tif err != nil {\n\t\treturn 0, 0, false\n\t}\n",
+   "new": "\t_ = err\n"
+  },
+  {
+   "name": "S17 показатели молчания не отдаются",
+   "file": "internal/view/metrics.go",
+   "old": "\tif expected, silent, ok := s.silence(); ok {",
+   "new": "\tif expected, silent, ok := s.silence(); ok && false {"
+  },
+  {
+   "name": "S18 имя шлюза из настроек до страницы не доходит",
+   "file": "cmd/esview/main.go",
+   "old": "\t\tif c.GatewayService == \"\" {\n\t\t\tc.GatewayService = defaultGatewayService\n",
+   "new": "\t\tif c.GatewayService == \"\" {\n\t\t\tc.GatewayService = c.Service\n"
+  },
+  {
+   "name": "S19 срок больше года принят",
+   "file": "cmd/esview/main.go",
+   "old": "c.SilentDays < 1 || c.SilentDays > view.MaxSilentDays",
+   "new": "c.SilentDays < 1"
+  },
+  {
+   "name": "S20 настройки молчания без списка сотрудников приняты молча",
+   "file": "cmd/esview/main.go",
+   "old": "\tcase c.GatewayService != \"\" || c.SilentDays != 0:\n",
+   "new": "\tcase c.GatewayService != \"\" && c.SilentDays == -99:\n"
+  },
+  {
+   "name": "S21 агент без человека — молчащий человек со своим журналом",
+   "file": "internal/users/users.go",
+   "old": "return e.Vouches == \"\" && e.Owner == \"\" && slices.Contains",
+   "new": "return e.Vouches == \"\" && slices.Contains"
+  }
+ ]
+}

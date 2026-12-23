@@ -1,0 +1,180 @@
+{
+ "packages": [
+  "./internal/view/",
+  "./internal/openurl/",
+  "./cmd/essetup/",
+  "./cmd/esview/"
+ ],
+ "run": "^Test(Own|Pass|Journal|Page|Command|ConfigUsersFile|RunOwnJournal)",
+ "note": "Свой журнал (DECISIONS п. 134): кого и к чему пускает страница, что она говорит о сервере, одноразовый билет входа, essetup -journal.",
+ "mutations": [
+  {
+   "name": "O1 своих запросов на странице не видно (P-981)",
+   "file": "internal/view/scope.go",
+   "old": "\tv.only = map[string]bool{p.Name: true}\n",
+   "new": "\tv.only = map[string]bool{}\n"
+  },
+  {
+   "name": "O2 свой журнал открыт и без настройки",
+   "file": "internal/view/server.go",
+   "old": "\t\t\tcase ok && found && s.own && !p.Expired",
+   "new": "\t\t\tcase ok && found && !p.Expired"
+  },
+  {
+   "name": "O3 свой журнал — и тому, кому к шлюзу нельзя",
+   "file": "internal/view/server.go",
+   "old": " && !p.Expired && p.Can(s.gateway):",
+   "new": " && !p.Expired:"
+  },
+  {
+   "name": "O4 вышедший срок токена не закрывает своего журнала",
+   "file": "internal/view/server.go",
+   "old": "s.own && !p.Expired && p.Can(s.gateway):",
+   "new": "s.own && p.Can(s.gateway):"
+  },
+  {
+   "name": "O5 свой журнал показывает и отделы из sees",
+   "file": "internal/view/server.go",
+   "old": "\t\t\t\tv = ownViewer(p)\n",
+   "new": "\t\t\t\tv = newViewer(p, s.users.People())\n"
+  },
+  {
+   "name": "O6 сводка своего журнала — о всём сервере",
+   "file": "internal/view/own.go",
+   "old": "err == nil && v.own {",
+   "new": "err == nil && v.own && false {"
+  },
+  {
+   "name": "O7 сводка своего журнала — о первом попавшемся",
+   "file": "internal/view/own.go",
+   "old": "\t\t\t\tif u.User == v.name {",
+   "new": "\t\t\t\tif u.User != v.name {"
+  },
+  {
+   "name": "O8 файлы и счёт источников действий видны всем",
+   "file": "internal/view/own.go",
+   "old": "\tif !v.own {\n\t\treturn st\n\t}\n",
+   "new": "\tif v != nil {\n\t\treturn st\n\t}\n"
+  },
+  {
+   "name": "O9 человек без отделов — не «только себя»",
+   "file": "internal/view/scope.go",
+   "old": "\tv.own = len(v.depts) == 0\n",
+   "new": ""
+  },
+  {
+   "name": "O10 билет работает и второй раз",
+   "file": "internal/view/own.go",
+   "old": "\tx, ok := t.m[id]\n\tdelete(t.m, id)\n",
+   "new": "\tx, ok := t.m[id]\n"
+  },
+  {
+   "name": "O11 билет без срока",
+   "file": "internal/view/own.go",
+   "old": "\tif !ok || !now.Before(x.until) {",
+   "new": "\tif !ok {"
+  },
+  {
+   "name": "O12 билеты копятся без предела",
+   "file": "internal/view/own.go",
+   "old": "\tif t.m == nil || len(t.m) >= maxPasses {",
+   "new": "\tif t.m == nil {"
+  },
+  {
+   "name": "O13 вышедшие билеты остаются",
+   "file": "internal/view/own.go",
+   "old": "\t\tif !now.Before(x.until) {\n\t\t\tdelete(t.m, k)\n\t\t}\n",
+   "new": "\t\t_, _ = k, x\n"
+  },
+  {
+   "name": "O14 билет — кому угодно",
+   "file": "internal/view/server.go",
+   "old": "s.auth(\"pass\", s.issuePass)",
+   "new": "http.HandlerFunc(s.issuePass)"
+  },
+  {
+   "name": "O15 отказ билета не считается",
+   "file": "internal/view/own.go",
+   "old": "\t\ts.stats.add(&s.stats.refused, \"pass\")\n",
+   "new": ""
+  },
+  {
+   "name": "O16 токен из билета может остаться в кэше",
+   "file": "internal/view/own.go",
+   "old": "\tw.Header().Set(\"Cache-Control\", \"no-store\")\n\tvar in struct",
+   "new": "\tvar in struct"
+  },
+  {
+   "name": "O17 own_journal без списка сотрудников принят молча",
+   "file": "cmd/esview/main.go",
+   "old": "\tcase c.OwnJournal:\n",
+   "new": "\tcase c.OwnJournal && c.UsersFile != \"\":\n"
+  },
+  {
+   "name": "O18 настройка до страницы не доходит",
+   "file": "cmd/esview/main.go",
+   "old": "SilentDays: cfg.SilentDays, OwnJournal: cfg.OwnJournal})",
+   "new": "SilentDays: cfg.SilentDays, OwnJournal: false})"
+  },
+  {
+   "name": "O19 токен в ссылке вместо билета",
+   "file": "cmd/essetup/journal.go",
+   "old": "\"/#pass=\" + pass",
+   "new": "\"/#pass=\" + pass[:0] + tokens[0]"
+  },
+  {
+   "name": "O20 токен уходит за перенаправлением",
+   "file": "internal/openurl/pass.go",
+   "old": ", CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}",
+   "new": "}"
+  },
+  {
+   "name": "O21 прежний токен в первом файле закрывает вход",
+   "file": "cmd/essetup/journal.go",
+   "old": "!errors.Is(err, openurl.ErrNotLetIn) {",
+   "new": "true {"
+  },
+  {
+   "name": "O22 токен из управляемых настроек не берётся",
+   "file": "cmd/essetup/journal.go",
+   "old": "claudeUserFile(o), codexFile(o), e.m.ClaudeFile(),",
+   "new": "claudeUserFile(o), codexFile(o),"
+  },
+  {
+   "name": "O23 токен из среды машины не берётся",
+   "file": "cmd/essetup/journal.go",
+   "old": "\tadd(e.getenv(clientsetup.TokenEnv))\n",
+   "new": "\t_ = clientsetup.TokenEnv\n"
+  },
+  {
+   "name": "O24 http по сети принят: токен открытым текстом",
+   "file": "internal/openurl/openurl.go",
+   "old": "\tif u.Scheme != \"https\" && !(u.Scheme == \"http\" && local) {",
+   "new": "\tif u.Scheme != \"https\" && u.Scheme != \"http\" || local && false {"
+  },
+  {
+   "name": "O25 -journal просит прав администратора",
+   "file": "cmd/essetup/main.go",
+   "old": "\tif o.journal != \"\" {\n\t\treturn end(openJournal(&o, e))\n\t}\n\n",
+   "new": ""
+  },
+  {
+   "name": "O26 браузер не открылся — и ссылки нет",
+   "file": "cmd/essetup/journal.go",
+   "old": "within a minute; it works once:\\n%s\\n\", strings.TrimSpace(err.Error()), link)",
+   "new": "within a minute; it works once:\\n%s\\n\", strings.TrimSpace(err.Error()), base)"
+  },
+  {
+   "name": "O27 запрос другого по номеру виден",
+   "file": "internal/view/server.go",
+   "old": "\tif !ok || !v.sees(d.User) {",
+   "new": "\tif !ok {"
+  },
+  {
+   "name": "O28 вкладки задач в своём журнале нет",
+   "file": "internal/view/own.go",
+   "old": "Read: st.Read, Tickets: st.Tickets}",
+   "new": "Read: st.Read}"
+  }
+ ]
+}

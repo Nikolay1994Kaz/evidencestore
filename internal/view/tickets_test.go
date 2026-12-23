@@ -2,6 +2,7 @@ package view
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -317,40 +318,105 @@ func TestTicketsLeaveWithTheirRequests(t *testing.T) {
 	}
 }
 
-// Таблицы версии 4: новых столбцов в них нет, а квитанции нового шлюза прежний
-// esview уже мог прочесть. Перенос заполняет столбцы из квитанций: строки целы,
-// задача и действия — на месте.
-func TestPGMovesVersion4Tables(t *testing.T) {
-	l := newLiveDB(t)
+// ⭐ Таблицы версий 4 и 5: новых столбцов в них нет, а квитанции нового шлюза
+// прежний esview уже мог прочесть. Пятых версий две — страница задачи и личное,
+// ушедшее в облако, появились в разных ветках, и каждая звала себя пятой: у
+// одной нет столбцов другой. Перенос заполняет, чего нет, из квитанций: всё,
+// что показывает страница, — то же, что до него.
+func TestPGMovesVersions4And5Tables(t *testing.T) {
+	const (
+		noTask = `DROP INDEX %[1]s.requests_ticket, %[1]s.requests_session, %[1]s.requests_actions;
+ALTER TABLE %[1]s.requests DROP COLUMN client, DROP COLUMN agent_id, DROP COLUMN ticket, DROP COLUMN actions, DROP COLUMN tokens_cache;
+`
+		noExposed = `DROP INDEX %[1]s.requests_exposed; ALTER TABLE %[1]s.requests DROP COLUMN exposed, DROP COLUMN exposed_after;
+`
+	)
+	for name, c := range map[string]struct {
+		version int
+		drop    string
+	}{
+		"version 4":                       {4, noTask + noExposed},
+		"version 5 of the page of a task": {5, noExposed},
+		"version 5 of what went out":      {5, noTask},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLiveDB(t)
+			g := newGate(t)
+			k, d := writeTask(g), writeExposed(g)
+			writeSeenTask(g, "PAY-142")
+			shown := func(p *PG) map[string]any {
+				t.Helper()
+				out := map[string]any{"rows": list(t, p, Query{}), "exposed": list(t, p, Query{Route: "exposed"})}
+				var errs [3]error
+				out["routes"], errs[0] = p.ListRoutes(Query{})
+				out["task"], _, errs[1] = p.OpenTicket(Query{Ticket: "PAY-142"})
+				out["carriers"], errs[2] = p.ListCarriers([]string{k.a1, k.a2, k.a3})
+				if err := errors.Join(errs[:]...); err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			p := l.open(g, PGConfig{})
+			poll(t, p)
+			before := shown(p)
+			if rows := before["exposed"].([]Entry); len(rows) != 3 || rows[2].Req != d.gate {
+				t.Fatalf("exposed before the move: %+v", rows)
+			}
+			p.Close()
+			s := pgwire.Ident(l.schema)
+			l.exec(fmt.Sprintf(c.drop+`ALTER TABLE %[1]s.requests DROP COLUMN seen_model; UPDATE %[1]s.users SET errors = 7 WHERE user_name = 'ivanov'; UPDATE %[1]s.state SET version = %[2]d`, s, c.version))
+			p = l.open(g, PGConfig{})
+			poll(t, p)
+			if v := l.exec(fmt.Sprintf("SELECT version FROM %s.state", s)); *v[0].Rows[0][0] != fmt.Sprint(pgSchemaVersion) {
+				t.Fatalf("version %s", *v[0].Rows[0][0])
+			}
+			checkErrors(t, p, map[string]int{"ivanov": 7}) // отказы версия 4 ошибками не считала: вычитать нечего
+			after := shown(p)
+			for _, e := range after["rows"].([]Entry) {
+				if !e.Intact {
+					t.Errorf("after the move: %+v", e)
+				}
+			}
+			for what := range before {
+				if !reflect.DeepEqual(after[what], before[what]) {
+					t.Errorf("%s after the move: %+v\nwant %+v", what, after[what], before[what])
+				}
+			}
+		})
+	}
+}
+
+// writeSeenTask — вопрос Claude Code мимо шлюза по задаче id: модель клиент
+// назвал только в конце.
+func writeSeenTask(g *gate, id string) {
+	seen := map[string]any{"by": "telemetry", "client": "claude-code", "version": "2.1.355"}
+	g.write("ivanov", stepRequest, map[string]any{"req": "seen0001", "route": "/otel", "api": "anthropic", "session": "s4", "prompt": id + ": проверь", "ticket": map[string]any{"id": id, "by": "text"}, "seen": seen, "bytes": 1, "sha256": ""})
+	after := map[string]any{"model": "claude-opus", "calls": 2}
+	for k, v := range seen {
+		after[k] = v
+	}
+	g.write("ivanov", stepResponse, map[string]any{"req": "seen0001", "status": 200, "answer": "готово", "usage": map[string]int{"in": 7, "out": 3}, "complete": true, "bytes": 1, "seen": after})
+}
+
+// Модель вопроса мимо шлюза — в счёте моделей задачи, как и та, что названа в
+// запросе; поправленная в базе — видна.
+func TestTicketModelsPastTheGateway(t *testing.T) {
 	g := newGate(t)
-	k := writeTask(g)
+	writeSeenTask(g, "PAY-9")
+	g.write("ivanov", stepRequest, map[string]any{"req": "r2", "api": "anthropic", "model": "claude-opus", "prompt": "PAY-9 ещё", "ticket": map[string]any{"id": "PAY-9", "by": "text"}, "bytes": 1, "sha256": ""})
+	g.write("ivanov", stepRequest, map[string]any{"req": "r3", "api": "anthropic", "prompt": "PAY-9 без модели", "ticket": map[string]any{"id": "PAY-9", "by": "text"}, "bytes": 1, "sha256": ""})
+	both(t, g, func(t *testing.T, src Source) {
+		p, ok, err := src.OpenTicket(Query{Ticket: "PAY-9"})
+		if err != nil || !ok || p.Requests != 3 || len(p.Models) != 1 || p.Models[0].Model != "claude-opus" || p.Models[0].Requests != 2 || p.Models[0].TokensIn != 7 {
+			t.Errorf("%v %v: %+v", ok, err, p)
+		}
+	})
+	l := newLiveDB(t)
 	p := l.open(g, PGConfig{})
 	poll(t, p)
-	before, _, err := p.OpenTicket(Query{Ticket: "PAY-142"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.Close()
-	s := pgwire.Ident(l.schema)
-	l.exec(fmt.Sprintf(`DROP INDEX %[1]s.requests_ticket, %[1]s.requests_session, %[1]s.requests_actions;
-ALTER TABLE %[1]s.requests DROP COLUMN client, DROP COLUMN agent_id, DROP COLUMN ticket, DROP COLUMN actions, DROP COLUMN tokens_cache;
-UPDATE %[1]s.users SET errors = 7 WHERE user_name = 'ivanov'; UPDATE %[1]s.state SET version = 4`, s))
-	p = l.open(g, PGConfig{})
-	poll(t, p)
-	if v := l.exec(fmt.Sprintf("SELECT version FROM %s.state", s)); *v[0].Rows[0][0] != fmt.Sprint(pgSchemaVersion) {
-		t.Fatalf("version %s", *v[0].Rows[0][0])
-	}
-	checkErrors(t, p, map[string]int{"ivanov": 7}) // отказы версия 4 ошибками не считала: вычитать нечего
-	for _, e := range list(t, p, Query{}) {
-		if !e.Intact {
-			t.Errorf("after the move: %+v", e)
-		}
-	}
-	if after, _, err := p.OpenTicket(Query{Ticket: "PAY-142"}); err != nil || !reflect.DeepEqual(after, before) {
-		t.Errorf("the task after the move: %+v %v\nwant %+v", after, err, before)
-	}
-	if c, err := p.ListCarriers([]string{k.a1}); err != nil || c[k.a1].Req != k.step {
-		t.Errorf("the action after the move: %+v %v", c, err)
+	l.exec(fmt.Sprintf("UPDATE %s.requests SET seen_model = 'haiku' WHERE req = 'seen0001'", pgwire.Ident(l.schema)))
+	if d, ok, err := p.Open("seen0001"); err != nil || !ok || d.Intact || !strings.Contains(d.Problem, "(seen_model)") || d.SeenModel != "claude-opus" {
+		t.Errorf("a changed model: %v %v %q %q", ok, err, d.Problem, d.SeenModel)
 	}
 }
 

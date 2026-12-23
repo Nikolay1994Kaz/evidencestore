@@ -312,8 +312,8 @@ TLS = ssl.create_default_context(cafile=CA)
 director = (re.search(r"estk_[A-Za-z0-9_-]{43}", text) or [""])[0]
 check(director != "", "the manager's token is printed")
 check("ok: the gateway starts with these settings" in text, "the installer checks the gateway's settings before the services start")
-check("Private data:     NOT checked: what an agent (Claude Code, Codex) sends on /anthropic, /openai, /chatgpt goes to the cloud as it is" in text and
-      "--local-model URL --private-model ID" in text, "without a local model the installer says at its end that the agents' requests are not checked for what is private")
+check("Private data:     marked, NOT stopped: what an agent (Claude Code, Codex) sends on /anthropic, /openai, /chatgpt goes to the cloud as it is" in text and
+      "--local-model URL --private-model ID" in text, "without a local model the installer says at its end that what is private in the agents' requests is marked and goes to the cloud")
 check(active("esgate") and active("esview"), "esgate and esview run")
 check(mode(USERS) == "root:evidencestore 0640" and mode(GATE) == "root:esgate 0640" and mode(VIEW) == "root:esview 0640",
       "the users file and the settings are root's, readable by the services' groups only")
@@ -321,7 +321,9 @@ check(mode(VAR + "/esgate/keys/gate.key").startswith("esgate:esgate 06") and mod
       "the gateway's key is the gateway's user's alone")
 check(mode(ETC + "/tls/tls.key") == "root:evidencestore 0640", "the TLS key is readable by the services' group only")
 _, out = run("runuser", "-u", "esgate", "--", "/usr/local/bin/esgate", "-config", GATE, "-check", quiet=True)
-defaults = [line for line in out.splitlines() if line.startswith("route ")]
+# Без слов о том, что личное на маршруте помечается: у маршрута с локальной
+# моделью (ниже) на их месте — её адрес.
+defaults = [line.split(", private data is marked")[0] for line in out.splitlines() if line.startswith("route ")]
 check(len(defaults) == 3, "esgate -check names the three routes of a gateway without routes")
 
 # 2. Сотрудник: ни списка, ни адреса шлюза, ни сертификата УЦ команде не

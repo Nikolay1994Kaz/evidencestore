@@ -9,7 +9,8 @@
 # API модели с esreceipt и страница руководителя (пп. 54, 55), MCP-сервер
 # esmcp (п. 88): у заказчика журналы, сервер 1С и ПК сотрудников — на
 # Windows. Под macOS — esverify и esreceipt. Программа настройки машины
-# сотрудника essetup — под Windows и Linux (п. 115).
+# сотрудника essetup — под Windows и Linux (п. 115). Журнал для себя esme —
+# под все три (п. 135): он на машине самого человека.
 #
 # Офисный сервер на Linux — ещё и одним архивом на процессор
 # (evidencestore-office-linux-amd64.tar.gz, п. 113): папка evidencestore-office
@@ -30,18 +31,21 @@ build() { # ос арх команда
 }
 
 for arch in amd64 arm64; do
-	for cmd in evidencestore escollect eswitness esverify esreceipt esmcp esundo esgate esview esapprove essetup; do
+	for cmd in evidencestore escollect eswitness esverify esreceipt esmcp esundo esgate esview esapprove essetup esme; do
 		build linux "$arch" "$cmd"
 	done
 done
-# esverify — у аудитора, esreceipt — у шлюза: оба бывают не на Linux.
-for cmd in esverify esreceipt; do
+# esverify — у аудитора, esreceipt — у шлюза, esme — у человека на его машине:
+# они бывают не на Linux.
+for cmd in esverify esreceipt esme; do
 	build darwin amd64 "$cmd"
 	build darwin arm64 "$cmd"
 done
-for cmd in esverify escollect esgate esview esapprove esreceipt esmcp essetup; do
+for cmd in esverify escollect esgate esview esapprove esreceipt esmcp essetup esme; do
 	build windows amd64 "$cmd" # dist/esgate-windows-amd64.exe и т.д.
 done
+# Страница проверки доказательства в браузере (п. 136): одна на все системы.
+go run ./scripts/verifypage -o "$out/esverify.html"
 # Установщик офисного сервера и скрипт машины сотрудника — рядом с
 # бинарниками под Windows: их суммы — в SHA256SUMS, происхождение — в
 # attestation, как у бинарников.
@@ -75,7 +79,7 @@ done
 # обязан быть ровно коммитом тега. На GitHub Actions это отказ, локально —
 # предупреждение.
 for f in "$out"/*; do
-	case $f in *.ps1 | *.cmd | *.sh | *.tar.gz) continue ;; esac
+	case $f in *.ps1 | *.cmd | *.sh | *.tar.gz | *.html) continue ;; esac
 	if go version -m "$f" | grep -q 'vcs.modified=true'; then
 		echo "release.sh: $f собран из изменённого дерева (+dirty)" >&2
 		[ -z "${GITHUB_ACTIONS:-}" ] || exit 1

@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -42,6 +43,18 @@ type Server struct {
 	failMu   sync.Mutex
 	failText string
 	failAt   time.Time
+
+	// gateway — имя шлюза в access списка сотрудников, silentDays — сколько
+	// дней без запросов — молчание (silent.go).
+	gateway    string
+	silentDays int
+	// own — страницу открывает и тот, кому можно только к шлюзу: он видит
+	// свои запросы (own.go). passes — одноразовые билеты входа.
+	own    bool
+	passes passes
+	// personal — журнал одного человека на его машине (Personal).
+	personal bool
+	now      func() time.Time
 
 	// slots — места для запросов API (MaxRequests); nil — без предела.
 	slots chan struct{}
@@ -73,6 +86,18 @@ type ServerConfig struct {
 	// Actions — действия агентов в базах по квитанциям серверов esmcp
 	// (actions.go); nil — вкладки действий на странице нет.
 	Actions *Actions
+	// GatewayService — имя шлюза в access списка сотрудников: от кого ждать
+	// запросов и кто из них молчит (silent.go); "" — не ждать ни от кого. С
+	// общим токеном списка нет, и молчать некому. SilentDays — сколько дней
+	// без запросов — уже молчание; 0 — DefaultSilentDays.
+	GatewayService string
+	SilentDays     int
+	// OwnJournal — страницу открывает личный токен любого, кому можно к шлюзу
+	// (GatewayService): показывает ему его запросы и больше ничьи (own.go).
+	OwnJournal bool
+	// Personal — журнал одного человека на его собственной машине (esme, п.
+	// 128): слова страницы — о нём, а действия (Actions) — его файлы.
+	Personal bool
 }
 
 // NewServer — сервер над списком src с общим токеном; tokenSHA256 — его
@@ -83,9 +108,20 @@ func NewServer(src Source, tokenSHA256 string, log *slog.Logger) (*Server, error
 
 // NewServerWith — сервер над списком src по настройкам cfg.
 func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
-	s := &Server{src: src, acts: cfg.Actions, users: cfg.Users, views: cfg.Views, log: cfg.Log, mux: http.NewServeMux()}
+	s := &Server{src: src, acts: cfg.Actions, users: cfg.Users, views: cfg.Views, log: cfg.Log, mux: http.NewServeMux(),
+		gateway: cfg.GatewayService, silentDays: cfg.SilentDays, own: cfg.OwnJournal, personal: cfg.Personal, now: time.Now}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
+	}
+	switch {
+	case s.gateway != "" && cfg.Users == nil:
+		return nil, errors.New("view: who is silent is known with a users file only")
+	case s.own && s.gateway == "":
+		return nil, errors.New("view: a journal of one's own is for those who may use the gateway: its name on the users list is needed")
+	case s.silentDays == 0:
+		s.silentDays = DefaultSilentDays
+	case s.silentDays < 0 || s.silentDays > MaxSilentDays:
+		return nil, fmt.Errorf("view: silent days %d: from 1 to %d", s.silentDays, MaxSilentDays)
 	}
 	switch {
 	case cfg.MaxRequests < 0:
@@ -108,10 +144,7 @@ func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 		return nil, err
 	}
 	s.mux.Handle("GET /", http.FileServerFS(static))
-	s.mux.HandleFunc("GET /api/status", s.auth("status", func(w http.ResponseWriter, r *http.Request) {
-		st, err := s.src.Summary()
-		s.answer(w, st, err)
-	}))
+	s.mux.HandleFunc("GET /api/status", s.auth("status", s.status))
 	s.mux.HandleFunc("GET /api/me", s.auth("me", s.me))
 	s.mux.HandleFunc("GET /api/users", s.auth("users", s.listUsers))
 	s.mux.HandleFunc("GET /api/requests", s.auth("requests", s.requests))
@@ -121,6 +154,8 @@ func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 	s.mux.HandleFunc("GET /api/tickets/{ticket}", s.auth("ticket", s.ticket))
 	s.mux.HandleFunc("GET /api/actions", s.auth("actions", s.actions))
 	s.mux.HandleFunc("GET /api/actions/{ref}", s.auth("action", s.action))
+	s.mux.HandleFunc("POST /api/passes", s.auth("pass", s.issuePass))
+	s.mux.HandleFunc("POST /api/passes/redeem", s.redeemPass)
 	return s, nil
 }
 
@@ -137,8 +172,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		tok = strings.TrimSpace(tok)
+		tok := bearer(r)
+		ok := tok != ""
 		var v *viewer
 		if s.users != nil {
 			p, found := s.users.Person(tok)
@@ -146,6 +181,8 @@ func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 			// Токен доверенной службы — только с адресов её from (P-866).
 			case ok && found && p.Allowed && p.Admits(r.RemoteAddr):
 				v = newViewer(p, s.users.People())
+			case ok && found && s.own && !p.Expired && p.Can(s.gateway):
+				v = ownViewer(p)
 			case ok && found && p.Expired:
 				s.log.Warn("a manager's token is past its term", "viewer", p.Name, "ended", p.Expires.Format(time.RFC3339))
 			}
@@ -156,6 +193,10 @@ func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="esview"`)
 			s.log.Warn("a request without a valid token", "remote", r.RemoteAddr, "path", r.URL.Path)
 			s.stats.add(&s.stats.refused, "token")
+			if s.personal {
+				s.fail(w, http.StatusUnauthorized, "open the journal with the command esme: it signs you in")
+				return
+			}
 			s.fail(w, http.StatusUnauthorized, "a valid access token is required")
 			return
 		}
@@ -182,6 +223,15 @@ func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// bearer — токен из заголовка Authorization; "" — его нет.
+func bearer(r *http.Request) string {
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(tok)
+}
+
 // people — список сотрудников в работе; без него — пусто.
 func (s *Server) people() []users.Entry {
 	if s.users == nil {
@@ -197,10 +247,18 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	if depts == nil {
 		depts = []string{}
 	}
-	s.json(w, map[string]any{"viewer": v.name, "all": v.all, "departments": depts, "actions": s.acts != nil})
+	me := map[string]any{"viewer": v.name, "all": v.all, "own": v.own, "departments": depts, "actions": s.acts != nil}
+	if s.gateway != "" {
+		me["silent_days"] = s.silentDays
+	}
+	if s.personal {
+		me["personal"] = true
+	}
+	s.json(w, me)
 }
 
-// listUsers — сотрудники со счётом, видимые смотрящему, с их отделами.
+// listUsers — сотрудники со счётом, видимые смотрящему, с их отделами, и те,
+// от кого запросов ждут, а их нет (silent.go).
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	v := viewerOf(r.Context())
 	list, err := s.src.ListUsers()
@@ -208,21 +266,10 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 		s.answer(w, nil, err)
 		return
 	}
-	dept, owner := users.Departments(s.people()), map[string]string{}
-	for _, p := range s.people() {
-		owner[p.Name] = p.Owner
-	}
-	out := make([]UserStats, 0, len(list))
-	for _, u := range list {
-		if v.sees(u.User) {
-			u.Department, u.Owner = dept[u.User], owner[u.User]
-			out = append(out, u)
-		}
-	}
 	if !s.viewed(w, ViewEvent{Viewer: v.name, What: "users"}, true) {
 		return
 	}
-	s.json(w, out)
+	s.json(w, s.withSilent(v, list))
 }
 
 // viewed пишет просмотр; false — не лёг, ответ 503 уже ушёл.
@@ -296,9 +343,11 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) (q Query, ok bool
 		}
 	}
 	// refused — не пропущенные правилами шлюза (п. 106): отбор «Отказано»
-	// страницы (п. 108).
-	if q.Route != "" && q.Route != "local" && q.Route != "cloud" && q.Route != "refused" {
-		s.fail(w, http.StatusBadRequest, "route: local, cloud or refused")
+	// страницы (п. 108); exposed — ушедшие в облако с личным (п. 132).
+	switch q.Route {
+	case "", "local", "cloud", "refused", routeExposed:
+	default:
+		s.fail(w, http.StatusBadRequest, "route: local, cloud, refused or exposed")
 		return q, false
 	}
 	if len(q.Session) > pgKey || len(q.Ticket) > maxTicketID {
@@ -439,7 +488,7 @@ func (s *Server) actions(w http.ResponseWriter, r *http.Request) {
 	if !s.viewed(w, ViewEvent{Viewer: viewer.name, What: "actions", Query: query}, true) {
 		return
 	}
-	s.json(w, map[string]any{"status": s.acts.Status(), "actions": s.withCarriers(viewer, s.acts.List(q))})
+	s.json(w, map[string]any{"status": s.actionsStatus(viewer), "actions": s.withCarriers(viewer, s.acts.List(q))})
 }
 
 // action — действие целиком. Действие агента, которого смотрящему не видно,

@@ -169,22 +169,22 @@
    "new": ""
   },
   {
-   "name": "C1 раздел private без маршрута — без предупреждения (P-735)",
+   "name": "C1 проверка выключена, а предупреждения нет (P-735)",
    "file": "cmd/esgate/main.go",
-   "old": "\t\tif r.Private != nil {\n\t\t\treturn false\n\t\t}\n\t}\n\treturn true\n}",
-   "new": "\t\tif r.Private != nil {\n\t\t\treturn false\n\t\t}\n\t}\n\treturn false\n}"
+   "old": "return !privateUsed(cfg) && !marksPrivate(cfg) }",
+   "new": "return false }"
   },
   {
    "name": "C2 предупреждение и при маршруте с локальной моделью",
    "file": "cmd/esgate/main.go",
-   "old": "\tfor _, r := range cfg.routes {\n\t\tif r.Private != nil {\n\t\t\treturn false\n\t\t}\n\t}\n\treturn true\n}",
-   "new": "\treturn true\n}"
+   "old": "return !privateUsed(cfg) && !marksPrivate(cfg) }",
+   "new": "return !marksPrivate(cfg) }"
   },
   {
-   "name": "C3 предупреждение и без раздела private",
+   "name": "C3 предупреждение и там, где личное помечается",
    "file": "cmd/esgate/main.go",
-   "old": "\tif cfg.private == nil {\n\t\treturn false\n\t}\n\tfor _, r := range cfg.routes {",
-   "new": "\tfor _, r := range cfg.routes {"
+   "old": "return !privateUsed(cfg) && !marksPrivate(cfg) }",
+   "new": "return !privateUsed(cfg) }"
   },
   {
    "name": "C4 ключ локальной модели — с меткой BOM (P-737)",

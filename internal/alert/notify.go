@@ -245,6 +245,12 @@ func (t Target) send(ctx context.Context, client *http.Client, text, title strin
 	return se
 }
 
+// Send отправляет одно сообщение получателю сейчас, мимо очереди: проверка
+// настроек (esgate -notify-test). В тексте ошибки нет адреса получателя.
+func Send(ctx context.Context, t Target, text, title string) error {
+	return t.send(ctx, &http.Client{Timeout: 15 * time.Second}, text, title, []Event{{Time: time.Now().UTC().Format(time.RFC3339Nano), Signals: []Signal{{Kind: KindTest, Detail: text}}}})
+}
+
 // Options — настройки доставки.
 type Options struct {
 	File    string   // alerts.jsonl

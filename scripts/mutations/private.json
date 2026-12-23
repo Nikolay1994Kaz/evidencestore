@@ -547,19 +547,19 @@
   {
    "name": "A92 аргументы вызовов локальной модели без повторов",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\t\t\trb.ToolCalls = g.toolCalls(w.calls, ex.echo)\n",
-   "new": "\t\t\trb.ToolCalls = g.toolCalls(w.calls, nil)\n"
+   "old": "\t\trb.ToolCalls = g.toolCalls(w.calls, values)\n",
+   "new": "\t\trb.ToolCalls = g.toolCalls(w.calls, nil)\n"
   },
   {
    "name": "A93 текст вопроса без повторов значений из прошлых ходов",
    "file": "internal/llmgate/llmgate.go",
-   "old": "redactClip(text, parsed.TextCut, g.cfg.MaxText, ex.echo)",
-   "new": "redactClip(text, parsed.TextCut, g.cfg.MaxText, nil)"
+   "old": "g.privacy.sc.redactClip(text, parsed.TextCut, g.cfg.MaxText, ex.echo)",
+   "new": "g.privacy.sc.redactClip(text, parsed.TextCut, g.cfg.MaxText, nil)"
   },
   {
    "name": "A94 ответ локальной модели без повторов (P-704 как было)",
    "file": "internal/llmgate/llmgate.go",
-   "old": "redactClip(rb.Answer, rb.AnswerCut, g.cfg.MaxText, ex.echo)",
+   "old": "redactClip(rb.Answer, rb.AnswerCut, g.cfg.MaxText, values)",
    "new": "redactClip(rb.Answer, rb.AnswerCut, g.cfg.MaxText, nil)"
   },
   {

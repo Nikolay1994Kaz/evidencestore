@@ -104,18 +104,24 @@ func TestCheckRefusesWhatTheStartRefuses(t *testing.T) {
 	}
 }
 
-// P-735: раздел private без маршрута с локальной моделью — запросы никто не
-// проверяет. Шлюз говорит это при запуске, -check — в предупреждениях.
+// P-735: проверка личного выключена (mark: false), а маршрута с локальной
+// моделью нет — запросы никто не проверяет. Шлюз говорит это при запуске,
+// -check — в предупреждениях. Без mark личное на таком маршруте помечается
+// (п. 132): предупреждать не о чем, и строка маршрута говорит, что с ним будет.
 // P-737: ключ локальной модели, сохранённый с меткой BOM, — без метки.
 func TestCheckWarnsOfAnUnusedPrivateSection(t *testing.T) {
 	private := `"private": {"key": "litellm.key", "terms": ["Ромашка"]}, "listen"`
+	off := strings.Replace(private, `"key"`, `"mark": false, "key"`, 1)
 	routes := `"routes": [{"path": "/anthropic", "api": "anthropic", "upstream": "https://api.anthropic.com"%s}], `
 	for name, c := range map[string]struct {
 		add    string
 		unused bool
 	}{
-		"a private section and no route":     {private, true},
-		"a private section, a route without": {strings.Replace(routes, "%s", "", 1) + private, true},
+		"a private section and no route":     {private, false},
+		"a private section, a route without": {strings.Replace(routes, "%s", "", 1) + private, false},
+		"marking off, no route":              {off, true},
+		"marking off, a route without":       {strings.Replace(routes, "%s", "", 1) + off, true},
+		"marking off, a route with a model":  {strings.Replace(routes, "%s", `, "private": "http://127.0.0.1:4000"`, 1) + off, false},
 		"a private section and its route":    {strings.Replace(routes, "%s", `, "private": "http://127.0.0.1:4000"`, 1) + private, false},
 		"no private section":                 {`"listen"`, false},
 	} {
@@ -133,6 +139,9 @@ func TestCheckWarnsOfAnUnusedPrivateSection(t *testing.T) {
 		}
 		if got := privateUnused(cfg); got != c.unused || strings.Contains(warnings, "requests are not checked") != c.unused {
 			t.Errorf("%s: unused %v, warnings %q", name, got, warnings)
+		}
+		if want := map[bool]string{true: "not checked for private data", false: "is marked and goes there"}[strings.HasPrefix(name, "marking off")]; !strings.Contains(marksText(cfg), want) {
+			t.Errorf("%s: the line of a route says %q, want %q", name, marksText(cfg), want)
 		}
 	}
 	// Без списка сотрудников на своей машине — тоже предупреждение, как при запуске.

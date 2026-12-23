@@ -124,7 +124,7 @@ func TestServeTakesARenewedCertificate(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	errc := make(chan error, 1)
-	go func() { errc <- serve(ctx, cfg, cert, g, slog.New(slog.DiscardHandler)) }()
+	go func() { errc <- serve(ctx, cfg, cert, g, nil, slog.New(slog.DiscardHandler)) }()
 
 	for deadline := time.Now().Add(10 * time.Second); ; {
 		s, err := servedSerial(addr, "", roots)

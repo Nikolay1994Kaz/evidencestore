@@ -15,7 +15,7 @@ const state = {
   me: null, // кто смотрит и какие отделы ему видны (/api/me)
   rows: [], trs: new Map(), more: false,
   timer: null, busy: false, gen: 0, // gen — номер отбора: ответ на прежний не применяется
-  receipts: -1, counts: null, users: [], usersAt: 0, trail: [],
+  receipts: "", counts: null, users: [], usersAt: 0, trail: [], since: "",
   tasks: 0, open: new Set(), steps: new Map(), // задачи списка: сколько их, какие раскрыты, сколько шагов было у каждой
   tab: "requests", // вкладка: requests — запросы к моделям, tickets — задачи, actions — действия в базах
   acts: { rows: [], known: null, sig: "", more: false, source: "", outcome: "" },
@@ -134,17 +134,19 @@ function withHidden(parent, text) {
 }
 
 // commandOf — команда из аргументов вызова инструмента: поле command
-// (строка или список, как у оболочки Claude Code и Codex) или cmd. Аргументы,
-// которые шлюз или список обрезал, — уже не JSON: команда берётся из начала.
+// (строка или список, как у оболочки Claude Code и Codex), cmd или
+// full_command (так её называет журнал Claude Code: до 22.12 у запросов мимо
+// шлюза на месте команды стояло одно «Bash»). Аргументы, которые шлюз или
+// список обрезал, — уже не JSON: команда берётся из начала.
 function commandOf(args) {
   try {
     const a = JSON.parse(args);
-    const c = a && typeof a === "object" ? (a.command ?? a.cmd) : undefined;
+    const c = a && typeof a === "object" ? (a.command ?? a.cmd ?? a.full_command) : undefined;
     if (Array.isArray(c)) return c.join(" ");
     if (typeof c === "string") return c;
     return "";
   } catch (err) {
-    const m = /"(?:command|cmd)"\s*:\s*(\[[^\]]*\]?|"(?:[^"\\]|\\.)*"?)/.exec(args || "");
+    const m = /"(?:command|cmd|full_command)"\s*:\s*(\[[^\]]*\]?|"(?:[^"\\]|\\.)*"?)/.exec(args || "");
     if (!m) return "";
     for (const tail of ["", "\"", "\"]", "]"]) {
       try { return [].concat(JSON.parse(m[1] + tail)).join(" "); } catch (e2) { /* обрезано: закрыть иначе */ }
@@ -176,6 +178,55 @@ function callOf(c) {
   const what = commandOf(args) || targetOf(args) || (/^\s*[{[]/.test(args) ? "" : args.replace(/\s+/g, " ").trim());
   return what ? c.name + ": " + what : c.name;
 }
+
+// denied — вызов программа не выполнила: запретил человек, её настройки или
+// проверка (у запросов мимо шлюза, п. 131).
+const denied = (c) => !!c.verdict && c.verdict.decision === "denied";
+
+// verdictText — кто решил о вызове, словами: «разрешил человек», «без вопроса:
+// режим auto». Всё — со слов программы сотрудника; чего она не сказала, того
+// нет и здесь.
+const MODES = {
+  bypassPermissions: "проверка разрешений выключена",
+  acceptEdits: "режим «принимать правки»",
+  auto: "режим auto",
+  plan: "режим плана",
+  dontAsk: "режим «не спрашивать»",
+};
+function verdictText(v) {
+  if (!v) return "";
+  if (!v.decision) return "решение программы: " + v.said;
+  if (v.decision === "denied") {
+    if (/(^| )user_abort( |$)/.test(v.said)) return "не выполнено: человек закрыл вопрос, не ответив";
+    if (/ (no_verdict|unavailable)$/.test(v.said) || /^timed_out/.test(v.said)) return "не выполнено: проверка программы не ответила";
+    return { person: "запретил человек", settings: "запретили настройки программы", reviewer: "запретила проверка программы", hook: "запретил скрипт из настроек (hook)" }[v.by] || "не выполнено";
+  }
+  if (v.by === "person") return "разрешил человек" + (v.keep === "always" ? " — и впредь без вопроса" : v.keep === "session" ? " — до конца сеанса без вопроса" : "");
+  if (v.by === "reviewer") return "без вопроса: проверила сама программа";
+  if (v.by === "hook") return "разрешил скрипт из настроек (hook)";
+  if (v.by === "settings") return "без вопроса: " + (own(MODES, v.mode) || "по настройкам программы");
+  return "разрешено";
+}
+
+// APPROVALS, SANDBOXES — как Codex был настроен в начале разговора: когда он
+// спрашивает человека и что может без него.
+const APPROVALS = {
+  "never": "человека не спрашивает",
+  "on-request": "спрашивает человека, когда нужно больше прав",
+  "on-failure": "спрашивает человека, когда команда не удалась в песочнице",
+  "untrusted": "спрашивает человека обо всём, кроме заведомо безвредного",
+};
+const SANDBOXES = {
+  "read-only": "сам может только читать",
+  "workspace-write": "сам может писать в папке проекта",
+  "danger-full-access": "сам может всё: песочницы нет",
+  "external-sandbox": "песочница внешняя",
+};
+
+// unbound — программа выполняла команды без вопросов и без песочницы: режим
+// bypassPermissions у Claude Code, never вместе с полным доступом у Codex.
+const unbound = (e) => (e.tool_calls || []).some((c) => c.verdict && c.verdict.decision === "allowed" && c.verdict.mode === "bypassPermissions")
+  || (e.approval === "never" && e.sandbox === "danger-full-access" && (e.tool_calls || []).length > 0);
 
 // callsText — вызовы инструментов запроса. У квитанций до 08.12 аргументов
 // нет — только имена.
@@ -220,7 +271,13 @@ function errorOf(e) {
   return { text: own(ERRORS, e.error) || e.error || "ошибка " + e.status, raw };
 }
 
+// going — вопрос мимо шлюза ещё идёт: его ответ ложится в журнал, когда вопрос
+// кончился (п. 119), а до того «нет ответа» было бы неправдой. Дольше получаса
+// молчать нечему: журнал остановили посреди вопроса.
+const going = (e) => !e.answered && !!e.seen && !byBrowser(e) && Date.now() - new Date(e.time) < 30 * 60 * 1000;
+
 function outcome(e) {
+  if (going(e)) return el("span", { class: "tag", title: "ответ появится здесь, когда программа закончит с этим вопросом", text: "ещё идёт" });
   if (!e.answered) return el("span", { class: "tag", text: "нет ответа" });
   const err = errorOf(e);
   if (err.text) return el("span", { class: "badmark", title: err.raw, text: err.text });
@@ -235,7 +292,7 @@ function outcome(e) {
 // не пустой ответ модели: в квитанции только его размер и хэш (P-439).
 function answerOf(d) {
   if (d.answer_full || d.answer) return d.answer_full || d.answer;
-  if (!d.answered) return "ответа нет";
+  if (!d.answered) return going(d) ? "вопрос ещё идёт: ответ появится, когда программа закончит" : "ответа нет";
   if (d.answer_unparsed) return "ответ не разобран шлюзом: в квитанции только его размер (" + num(d.answer_bytes) + " байт) и хэш, текста нет";
   return "—";
 }
@@ -245,10 +302,28 @@ function answerOf(d) {
 // строк, а она — главное, что руководитель ищет глазами.
 function callsLine(e) {
   const calls = callsText(e);
-  return calls ? el("div", { class: "calls", title: calls, text: "→ " + calls }) : null;
+  if (!calls) return null;
+  const line = el("div", { class: "calls", title: calls });
+  if (!(e.tool_calls || []).some(denied)) {
+    line.append("→ " + calls);
+  } else {
+    // Запрещённое — зачёркнуто: в одной строке с выполненным «rm -rf»
+    // читался бы как сделанное.
+    line.append("→ ");
+    e.tool_calls.forEach((c, i) => line.append(i ? "; " : "", denied(c) ? el("s", { class: "denied", title: verdictText(c.verdict), text: callOf(c) }) : callOf(c)));
+  }
+  const marks = [];
+  for (const [by, what] of [["person", "запретил человек"], ["", "запретила программа"]]) {
+    const n = (e.tool_calls || []).filter((c) => denied(c) && (c.verdict.by === "person") === (by === "person")).length;
+    if (n) marks.push(el("span", { class: "chip denied", text: what + (n > 1 ? " ×" + n : "") }));
+  }
+  if (unbound(e)) marks.push(el("span", { class: "chip unbound", title: "программа сотрудника выполняла команды, ни о чём не спрашивая и без песочницы", text: "без ограничений" }));
+  return marks.length ? el("div", {}, line, el("div", { class: "marks" }, ...marks)) : line;
 }
 
 function questionOf(e) {
+  if (e.continues) return "[продолжение вопроса: программа ждала дольше, чем шлюз]";
+  if (e.seen && e.class === "auxiliary") return "[служебный запрос самой программы] " + e.text;
   if (e.unparsed) return e.encoding ? "сжатое тело (" + e.encoding + "), текст не прочитан" : "тело не разобрано";
   if (e.text) return e.text;
   if (e.tool_results) return "[результаты инструментов: " + e.tool_results + "]";
@@ -329,21 +404,24 @@ function row(e) {
       : route === "refused" ? el("span", { class: "badge refused", text: "Отказ" })
         : el("span", { class: "badge unknown", text: "неизвестно" });
   if (e.upstream) badge.title = e.upstream;
-  const where = el("div", { class: "route" }, badge, e.model ? el("div", { class: "model", text: e.model }) : null);
+  const where = el("div", { class: "route" }, badge, modelOf(e) ? el("div", { class: "model", text: modelOf(e) }) : null);
   if (route === "local") {
     const rs = el("div", { class: "reasons" });
     for (const k of reasons(e)) rs.append(el("span", { class: "chip local", text: kindShort(k) + times(e, k) }));
     where.append(rs);
   }
-  if (e.seen && finds(e).length) {
+  if (route === "cloud" && finds(e).length) {
     const rs = el("div", { class: "reasons" });
-    const title = byBrowser(e) ? "нашлось в том, что сотрудник отправил на сайте ИИ из браузера; запрос ушёл туда мимо шлюза" : "нашлось в том, что клиент отправил модели; запрос ушёл в облако мимо шлюза";
-    for (const x of finds(e)) rs.append(el("span", { class: "chip seen", title, text: kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "") }));
+    const title = neverLeft(e) ? "нашлось в запросе; до модели он не дошёл"
+      : byBrowser(e) ? "нашлось в том, что сотрудник отправил на сайте ИИ из браузера; запрос ушёл туда мимо шлюза"
+      : e.seen ? "нашлось в том, что клиент отправил модели; запрос ушёл в облако мимо шлюза"
+        : "нашлось в запросе; своей модели у маршрута нет, и запрос ушёл в облако как есть";
+    for (const x of finds(e)) rs.append(el("span", { class: neverLeft(e) ? "chip" : "chip seen", title, text: kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "") }));
     where.append(rs);
   }
   const tr = el("tr", { class: route, "data-req": e.req },
     el("td", { text: when(e.time) }),
-    el("td", {}, e.user, ownerMark(e), programMark(e), viaMark(e), seenMark(e)),
+    el("td", {}, el("span", { class: "person", text: e.user }), ownerMark(e), programMark(e), viaMark(e), seenMark(e)),
     el("td", {}, where),
     el("td", {}, ticketMark(e), withHidden(el("div", { class: "clip" }), questionOf(e))),
     el("td", {}, withHidden(el("div", { class: "clip" }), e.answer || ""), callsLine(e)),
@@ -368,6 +446,7 @@ const programRaw = (e) => [e.client, e.client_version].filter(Boolean).join(" ")
 // сам чат, и о нём говорит viaMark.
 function programMark(e) {
   const what = [e.via ? "" : programOf(e), e.agent_id ? "субагент" : ""].filter(Boolean).join(" · ");
+  if (solo()) return null; // там программа — вместо сотрудника (seenMark)
   return what ? el("div", { class: "via program", title: "со слов клиента, не доказательство: " + [programRaw(e), e.agent_id ? "субагент " + e.agent_id : ""].filter(Boolean).join(", "), text: what }) : null;
 }
 
@@ -406,8 +485,18 @@ function viaMark(e) {
 // Отправленное на сайте ИИ из браузера (п. 123) — «через браузер».
 function seenMark(e) {
   if (byBrowser(e)) return el("div", { class: "via seen", title: "отправлено на сайте " + siteOf(e) + "; шлюз знает о нём по расширению браузера", text: "через браузер" });
+  if (solo()) return el("div", { text: progOf(e), title: e.seen });
   return e.seen ? el("div", { class: "via seen", title: "запрос шёл мимо шлюза; шлюз знает о нём по телеметрии клиента " + e.seen, text: "мимо шлюза" }) : null;
 }
+
+// solo — журнал одного человека на его машине (esme, п. 135): шлюза и
+// начальника в нём нет, и слов о них — тоже. progOf — чем спрашивали.
+const solo = () => !!(state.me && state.me.personal);
+const progOf = (e) => programName((e.seen || "").split(" ")[0]);
+
+// modelOf — модель: из квитанции запроса, а у вопроса Claude Code мимо шлюза —
+// из квитанции ответа.
+const modelOf = (e) => e.model || e.seen_model || "";
 
 // byBrowser — запрос отправлен на сайте ИИ из браузера, шлюз знает о нём по
 // расширению; siteOf — сайт, extOf — версия расширения.
@@ -418,7 +507,7 @@ const sizeOf = (n) => (n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " МБ" : n >
 
 // sig — что из строки видно в списке: изменилось (ответ пришёл позже
 // запроса, строку поправили в базе) — строка рисуется заново.
-const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files, e.client, e.agent_id, e.owner, e.ticket, e.actions]);
+const sig = (e) => JSON.stringify([e.answered, e.answer, e.status, e.error, e.intact, e.route, e.local, e.upstream, e.tool_uses, e.tool_calls, e.answer_unparsed, e.complete, e.model, e.text, e.via, e.seen, e.seen_by, e.seen_found, e.calls, e.files, e.approval, e.sandbox, e.continues, e.seen_model, e.exposed, e.found, e.client, e.agent_id, e.owner, e.ticket, e.actions]);
 
 function renderAll() {
   const tb = $("rows");
@@ -477,7 +566,8 @@ function merge(first) {
 //
 // Шаг — запрос не основного класса (класс называет клиент: Claude Code с
 // CLAUDE_CODE_GATEWAY_HINT_HEADERS) или запрос без текста человека, с одними
-// результатами инструментов. Задачи одного сеанса идут друг за другом; у
+// результатами инструментов, или продолжение вопроса мимо шлюза (continues).
+// Задачи одного сеанса идут друг за другом; у
 // клиента без сеанса шаг — продолжение прошлого запроса того же сотрудника,
 // если между ними не больше четверти часа.
 //
@@ -492,7 +582,7 @@ const personWrote = (e) => !!e.text && e.text.split("\n").some((l) => l.trim() !
 // Субагента (agent_id) Claude Code называет и без подсказок о классе запроса
 // (CLAUDE_CODE_GATEWAY_HINT_HEADERS): его текст пишет не человек.
 const isMain = (e) => !e.agent_id && (!e.class || e.class === "main");
-const isStep = (e) => !isMain(e) || (!personWrote(e) && !e.unparsed && e.tool_results > 0);
+const isStep = (e) => !isMain(e) || !!e.continues || (!personWrote(e) && !e.unparsed && e.tool_results > 0);
 const GAP = 15 * 60 * 1000;
 // chatOf — запрос разговора в чате (п. 108): его прислала доверенная служба
 // (Open WebUI) с номером разговора. Все запросы одного разговора — вопросы
@@ -553,7 +643,17 @@ function tasksOf(rows) {
       tasks.push(t);
     }
   }
-  return tasks;
+  // Заголовок разговора Codex спрашивает отдельным разговором, в тот же миг, что
+  // и человек: одна такая строка — шаг его вопроса, а не ещё одна задача.
+  const title = (t) => !t.steps.length && t.head.class === "auxiliary" && /^codex( |$)/.test(t.head.seen || "");
+  return tasks.filter((t) => {
+    if (!title(t)) return true;
+    const near = tasks.filter((x) => x !== t && !title(x) && x.head.user === t.head.user && /^codex( |$)/.test(x.head.seen || "")
+      && Math.abs(new Date(x.head.time) - new Date(t.head.time)) <= 5000);
+    if (near.length !== 1) return true;
+    near[0].steps.push(t.head);
+    return false;
+  });
 }
 
 // stepsLine — строка под вопросом задачи: кнопка «N шагов агента», что
@@ -619,6 +719,11 @@ function stepsLine(t, open) {
   }
   if (went.local) box.append(el("span", { class: "badge local", text: "Локально: " + went.local + (why.size ? " · " + [...why].join(", ") : "") }));
   if (went.cloud) box.append(el("span", { class: "badge cloud", text: "Облако: " + went.cloud }));
+  // Личное, которое ушло в облако с шагом, а не с вопросом: агент прочёл файл,
+  // и дальше оно едет в каждом запросе. Под вопросом без него оно не видно.
+  const leaked = new Set();
+  for (const e of t.steps) if (routeOf(e) === "cloud" && !neverLeft(e)) for (const x of finds(e)) leaked.add(kindShort(x.kind));
+  if (leaked.size) box.append(el("span", { class: "chip seen", title: "нашлось в шагах агента; эти запросы ушли в облако", text: "личное в облако: " + [...leaked].join(", ") }));
   if (errors) box.append(el("span", { class: "badmark", text: "ошибок: " + errors }));
   if (refused) box.append(el("span", { class: "badmark", text: "не пропущено правилами: " + refused }));
   if (cut) box.append(el("span", { class: "warnmark", text: "ответов оборвано: " + cut }));
@@ -679,7 +784,7 @@ function fold() {
 function total() {
   const c = state.counts;
   if (!c) return null;
-  if (state.why) { const f = c.why.find((x) => x.kind === state.why); return f ? f.n : 0; }
+  if (state.why) { const f = (state.route === "exposed" ? c.exposed_why || [] : c.why).find((x) => x.kind === state.why); return f ? f.n : 0; }
   if (state.route) return c[state.route];
   return null;
 }
@@ -697,6 +802,7 @@ function after() {
   }
   if (state.route) {
     const what = state.route === "cloud" ? "ушедшие в облако" : state.route === "refused" ? "не пропущенные правилами шлюза"
+      : state.route === "exposed" ? "ушедшие в облако с личным" + (state.why ? ": " + kindLong(state.why) : "")
       : state.why ? "ушедшие к локальной модели, причина — " + kindLong(state.why) : "ушедшие к локальной модели";
     const clear = el("button", { type: "button", class: "clear", text: "показать все" });
     clear.onclick = () => { state.route = ""; state.why = ""; refresh(true); };
@@ -721,6 +827,7 @@ function renderRoutes(r) {
   bump("n-cloud", "r-cloud", r.cloud, prev ? prev.cloud : undefined);
   bump("n-local", "r-local", r.local, prev ? prev.local : undefined);
   bump("n-refused", "r-refused", r.refused || 0, prev ? prev.refused || 0 : undefined);
+  bump("n-exposed", "r-exposed", r.exposed || 0, prev ? prev.exposed || 0 : undefined);
   const all = r.cloud + r.local;
   // Ширина — свойством стиля (CSSOM): атрибут style запрещён CSP страницы.
   $("bar-cloud").style.width = all ? (100 * r.cloud / all).toFixed(1) + "%" : "0";
@@ -734,6 +841,15 @@ function renderRoutes(r) {
     b.onclick = () => pickWhy(f.kind);
     box.append(b);
   }
+  const out = $("exposed-chips");
+  out.textContent = "";
+  for (const f of r.exposed_why || []) {
+    const b = el("button", { type: "button", class: "chip seen", "data-kind": f.kind, title: kindLong(f.kind) + " — показать запросы, с которыми это ушло в облако" },
+      kindShort(f.kind) + " ", el("span", { class: "n", text: num(f.n) }));
+    b.onclick = () => pickWhy(f.kind, "exposed");
+    out.append(b);
+  }
+  $("exposed-line").hidden = !(r.exposed_why || []).length;
   pressed();
 }
 
@@ -742,17 +858,52 @@ function pressed() {
   $("r-cloud").setAttribute("aria-pressed", String(state.route === "cloud"));
   $("r-local").setAttribute("aria-pressed", String(state.route === "local" && !state.why));
   $("r-refused").setAttribute("aria-pressed", String(state.route === "refused"));
-  for (const b of $("why-chips").querySelectorAll("button")) b.setAttribute("aria-pressed", String(state.why === b.dataset.kind));
+  $("r-exposed").setAttribute("aria-pressed", String(state.route === "exposed" && !state.why));
+  for (const [box, on] of [["why-chips", state.route !== "exposed"], ["exposed-chips", state.route === "exposed"]]) {
+    for (const b of $(box).querySelectorAll("button")) b.setAttribute("aria-pressed", String(on && state.why === b.dataset.kind));
+  }
+}
+
+// silentText — сколько человек молчит: дни, а не «N дн назад», как у тех, кто
+// работает; срок токена вышел — это и есть причина.
+function silentText(u) {
+  const days = Math.floor((Date.now() - new Date(u.last).getTime()) / 86400000);
+  const parts = [u.requests ? "нет " + num(days) + " " + plural(days, "день", "дня", "дней") : "ни одного запроса"];
+  if (u.token_expired) parts.push("срок токена вышел");
+  return parts.join(" · ");
+}
+
+// renderSilent — кому можно к шлюзу, а запросов от них нет (сервер знает это по
+// списку сотрудников): без этого машина, где настройка не встала или снята, на
+// странице не видна ничем.
+function renderSilent(users) {
+  const ul = $("silent-list");
+  ul.textContent = "";
+  for (const u of users) {
+    const li = el("li", { class: (u.requests ? "" : "never") + (state.user === u.user ? " on" : "") },
+      el("div", { class: "name", text: u.user }),
+      el("div", { class: "meta", text: (u.department ? u.department + " · " : "") + silentText(u) }));
+    if (u.requests) li.onclick = () => pick(u.user);
+    ul.append(li);
+  }
+  $("silent").hidden = !users.length;
+  $("n-silent").textContent = "· " + num(users.length);
+  const days = (state.me && state.me.silent_days) || 7;
+  $("silent-hint").textContent = "Им можно к шлюзу, но запросов от них нет: ни одного с начала журнала"
+    + (state.since ? " (" + new Date(state.since).toLocaleDateString("ru-RU") + ")" : "") + " или " + days + " " + plural(days, "день", "дня", "дней")
+    + " и дольше. Так выглядит отпуск — и машина, где настройка не встала или снята: essetup ставит её заново.";
 }
 
 function renderUsers(users) {
+  const shown = users.filter((u) => !state.dept || u.department === state.dept);
+  renderSilent(shown.filter((u) => u.silent));
   const ul = $("users");
   ul.textContent = "";
   const all = el("li", { class: state.user === "" ? "on" : "" }, el("div", { class: "name", text: "Все" }));
   all.onclick = () => pick("");
   ul.append(all);
-  for (const u of users) {
-    if (state.dept && u.department !== state.dept) continue;
+  for (const u of shown) {
+    if (u.silent) continue;
     const li = el("li", { class: state.user === u.user ? "on" : "" },
       el("div", { class: "name", text: u.user }),
       u.owner ? el("div", { class: "meta", text: "агент, отвечает " + u.owner }) : null,
@@ -767,6 +918,11 @@ function renderUsers(users) {
 function renderStatus(s) {
   const box = $("status");
   box.textContent = "";
+  // Свой журнал: о чужих квитанциях и файлах сервера ему не говорят.
+  if (state.me && state.me.own) {
+    box.append("Ваших запросов: " + num(s.requests) + (state.since ? " · первый: " + when(s.since) : "") + " · последний: " + when(s.last));
+    return;
+  }
   box.append("Квитанций: " + num(s.receipts) + " · запросов: " + num(s.requests) + " · ");
   box.append(s.not_intact ? el("span", { class: "bad", text: "при чтении файлов не целы: " + num(s.not_intact) })
     : el("span", { class: "ok", text: "при чтении файлов все целы" }));
@@ -794,7 +950,7 @@ async function refresh(full) {
   try {
     const st = await api("/api/status");
     if (gen !== state.gen) return;
-    const moved = full || st.receipts !== state.receipts;
+    const seen = readSoFar(st), moved = full || seen !== state.receipts;
     // Страница задачи — и раз в полминуты: исход действия в базе приходит из
     // квитанций другого сервера, и счёт квитанций шлюза от него не сдвинется.
     const task = state.ticket && (moved || Date.now() - state.tix.at > 30000);
@@ -804,7 +960,8 @@ async function refresh(full) {
       moved ? api("/api/users") : null,
       task ? api("/api/tickets/" + encodeURIComponent(state.ticket) + "?" + common(false)).catch((e) => { if (e.message === "unauthorized") throw e; return { gone: true }; }) : null]);
     if (gen !== state.gen) return;
-    state.receipts = st.receipts;
+    state.receipts = seen;
+    state.since = st.since && !st.since.startsWith("0001") ? st.since : "";
     showTabs(st);
     if (page) { renderTask(page); state.tix.at = Date.now(); }
     // Сотрудники — заново, когда пришли, и раз в полминуты: «N мин назад»
@@ -850,25 +1007,54 @@ function pickRoute(route) {
   state.why = "";
   refresh(true);
 }
-// pickWhy — причина из сводки: второе нажатие снимает отбор.
-function pickWhy(kind) {
-  if (state.why === kind) { state.why = ""; state.route = ""; } else { state.why = kind; state.route = "local"; }
+// pickWhy — причина из сводки: второе нажатие снимает отбор. route — local:
+// почему к локальной модели, exposed: какое личное ушло в облако.
+function pickWhy(kind, route = "local") {
+  if (state.why === kind && state.route === route) { state.why = ""; state.route = ""; } else { state.why = kind; state.route = route; }
   refresh(true);
 }
 // showWhy — причина из карточки: список — все запросы с ней.
-function showWhy(kind) {
-  $("detail").hidden = true;
-  state.why = kind; state.route = "local";
+function showWhy(kind, route = "local") {
+  closeDetail();
+  if (state.tab !== "requests" && !state.ticket) { state.tab = "requests"; arrange(); }
+  state.why = kind; state.route = route;
   refresh(true);
+}
+
+// Адрес страницы с #req=… открывает карточку запроса: такую ссылку несёт
+// тревога шлюза, и её же можно взять из адресной строки. Чужой запрос по ней не
+// откроется: сервер отвечает 404, как на незнакомый.
+const hashReq = () => (/^#req=([0-9A-Za-z_.:-]{1,128})$/.exec(location.hash) || [])[1] || "";
+function openHash() {
+  const req = hashReq();
+  if (!req) return;
+  state.trail = [];
+  showDetail(req);
+}
+// Карточку закрыли — в адресе снова то, что под ней: страница задачи или
+// ничего. Без этого «← все задачи» после карточки не срабатывала бы: адрес уже
+// пуст, и о его смене браузер не говорит.
+function closeDetail() {
+  $("detail").hidden = true;
+  if (hashReq()) history.replaceState(null, "", location.pathname + location.search + (state.ticket ? "#task=" + encodeURIComponent(state.ticket) : ""));
 }
 
 // Карточка запроса: путь (сотрудник → шлюз → куда), почему туда, тексты с
 // плашками и подробности.
 async function showDetail(req) {
   let d;
-  try { d = await api("/api/requests/" + encodeURIComponent(req)); } catch (e) { return; }
+  try { d = await api("/api/requests/" + encodeURIComponent(req)); } catch (e) {
+    // По ссылке: страница иначе промолчала бы, и человек искал бы карточку сам.
+    if (e.message !== "unauthorized" && hashReq() === req) {
+      $("detail-body").replaceChildren(el("h2", { text: "Запрос не открылся" }),
+        el("p", { text: "Запроса " + req + " среди прочитанных нет, или он не из ваших отделов." }));
+      $("detail").hidden = false;
+    }
+    return;
+  }
   const body = $("detail-body");
   body.textContent = "";
+  history.replaceState(null, "", "#req=" + encodeURIComponent(d.req));
   if (state.trail.length) {
     const back = el("button", { type: "button", class: "back", text: "← назад к запросу" });
     back.onclick = () => showDetail(state.trail.pop());
@@ -887,20 +1073,35 @@ async function showDetail(req) {
   body.append(pathOf(d));
   const why = whyOf(d);
   if (why) body.append(why);
+  const again = resumeOf(d);
+  if (again) {
+    const copy = el("button", { type: "button", class: "linklike", text: "скопировать" });
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(again); copy.textContent = "скопировано"; } catch (e) { copy.textContent = "выделите и скопируйте"; } };
+    body.append(el("p", { class: "resume" }, "Продолжить этот разговор в терминале: ", el("code", { text: again }), " ", copy));
+  }
   body.append(el("h3", { text: "Вопрос" }), withHidden(el("pre"), questionOf(d)));
-  body.append(el("details", {}, el("summary", { text: "Весь текст запроса, как его записал шлюз (со служебными блоками клиента)" }),
+  body.append(el("details", {}, el("summary", { text: solo() ? "Весь текст запроса, как он записан" : "Весь текст запроса, как его записал шлюз (со служебными блоками клиента)" }),
     withHidden(el("pre"), d.prompt || "")));
   body.append(el("h3", { text: "Ответ модели" }), withHidden(el("pre"), answerOf(d)));
   // Что модель попросила выполнить: команда оболочки, правка файла — с
-  // аргументами, личное в них шлюз заменил плашкой.
+  // аргументами, личное в них шлюз заменил плашкой. У запроса мимо шлюза — ещё
+  // и кто разрешил и чем кончилось.
   if (d.tool_calls && d.tool_calls.length) {
+    const told = d.tool_calls.some((c) => c.verdict);
     body.append(el("h3", { text: "Вызовы инструментов (просила модель)" }));
+    if (told) body.append(el("p", { class: "note", text: solo() ? "Кто разрешил вызов и удался ли он — со слов самой программы (" + d.seen + ")."
+      : "Кто разрешил вызов и удался ли он — со слов программы сотрудника (" + d.seen + "): шлюз при этом не присутствовал." }));
+    else if (!d.seen) body.append(el("p", { class: "note", text: "Разрешил ли сотрудник вызов и удался ли он, шлюз не видит: это знает программа на его машине и сообщает в режиме наблюдения." }));
     for (const c of d.tool_calls) {
-      const call = el("div", { class: "call" }, el("b", { text: c.name }));
+      const call = el("div", { class: "call" + (denied(c) ? " denied" : "") }, el("b", { text: c.name }));
+      if (c.verdict) call.append(" ", el("span", { class: "verdict " + (denied(c) ? "no" : c.verdict.by === "person" ? "yes" : "auto"), title: "словами программы: " + c.verdict.said + (c.verdict.mode ? ", режим " + c.verdict.mode : ""), text: verdictText(c.verdict) }));
+      if (c.ok === true) call.append(" ", el("span", { class: "okmark", text: "✓ удался" }));
+      if (c.ok === false) call.append(" ", el("span", { class: "badmark", text: "ошибка" + (c.error ? ": " + c.error : "") }));
       if (c.args) call.append(withHidden(el("pre"), c.args + (c.args_cut ? " …" : "")));
       if (c.args_cut) call.append(el("small", { text: "аргументы обрезаны шлюзом" }));
       body.append(call);
     }
+    if (d.tools_more) body.append(el("p", { class: "note", text: "И ещё вызовов: " + num(d.tools_more) + " — в квитанции перечислены первые " + num(d.tool_calls.length) + "." }));
   }
   if (d.actions && d.actions.length) {
     body.append(el("h3", { text: "Действия в базах: их результаты принёс модели этот запрос" }));
@@ -912,18 +1113,24 @@ async function showDetail(req) {
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
   kv("Куда ушёл", routeOf(d) === "refused" ? "никуда: не пропущен правилами шлюза"
     : (routeOf(d) === "local" ? "локальная модель " : routeOf(d) === "cloud" ? "облако " : "") + (d.upstream || ""));
-  kv("Маршрут шлюза", d.gate_route);
-  kv("Программа (со слов клиента)", d.client ? programOf(d) + (programRaw(d) !== programOf(d) ? " (" + programRaw(d) + ")" : "") : "");
+  if (solo()) kv("Программа", d.seen);
+  else {
+    kv("Маршрут шлюза", d.gate_route);
+    kv("Программа (со слов клиента)", d.client ? programOf(d) + (programRaw(d) !== programOf(d) ? " (" + programRaw(d) + ")" : "") : "");
+  }
   kv("Субагент (со слов клиента)", d.agent_id);
   kv("За агента отвечает", d.owner);
   kv("Задача (по тексту запроса)", d.ticket ? d.ticket.id + (d.ticket.req ? ", назвал её запрос " + d.ticket.req : "") : "");
-  kv("Через", d.via ? "чат: сотрудника назвала служба " + d.via
+  if (!solo()) kv("Через", d.via ? "чат: сотрудника назвала служба " + d.via
     : byBrowser(d) ? "браузер: сайт " + siteOf(d) + (extOf(d) ? ", расширение " + extOf(d) : "")
     : d.seen ? "мимо шлюза: шлюз знает о запросе по телеметрии клиента (" + d.seen + ")" : "");
   kv("Файлы", (d.files || []).map((f) => f.name + " (" + sizeOf(f.size) + (f.type ? ", " + f.type : "") + (f.read ? ", текст проверен" : "") + ")").join("; "));
   kv("Запросов к модели за вопрос", d.calls);
+  kv("Стоимость, по подсчёту программы", d.cost_usd_micros ? "≈ $" + (d.cost_usd_micros / 1e6).toLocaleString("ru-RU", { maximumSignificantDigits: 3 }) + " по ценам API" : "");
+  kv("Codex в начале разговора", [own(APPROVALS, d.approval) || d.approval, own(SANDBOXES, d.sandbox) || d.sandbox].filter(Boolean).join("; "));
+  kv("Продолжает запрос", d.continues);
   kv("Правила шлюза", d.policy ? (ruleText(d) || "ни одно правило не подошло") + " · версия " + d.policy.version.slice(0, 12) : "");
-  kv("Модель", d.model); kv("Путь", (d.api || "") + " " + (d.path || "")); kv("Сеанс", d.session); kv("Класс", d.class);
+  kv("Модель", modelOf(d)); kv("Путь", (d.api || "") + " " + (d.path || "")); kv("Сеанс", d.session); kv("Класс", d.class);
   kv("Инструменты (просила модель)", (d.tool_uses || []).join(", ")); kv("Результатов инструментов", d.tool_results);
   kv("Сообщений в разговоре", d.messages); kv("Токенов вход / выход", d.tokens_in || d.tokens_out ? num(d.tokens_in) + " / " + num(d.tokens_out) : "");
   kv("Токенов через кэш модели", d.tokens_cache ? num(d.tokens_cache) + (d.api === "anthropic" ? " (сверх входа)" : " (в счёте входа)") : "");
@@ -937,16 +1144,36 @@ async function showDetail(req) {
   $("detail").querySelector(".card").scrollTop = 0;
 }
 
+// resumeOf — команда, которой человек продолжит этот разговор у себя: номер
+// сеанса в журнале — тот же, по которому его знает программа. Только в своём
+// запросе: чужой разговор лежит на чужой машине. "" — продолжить нечем (чат,
+// сайт, служебный запрос, программа своего сеанса не назвала).
+function resumeOf(d) {
+  if (!state.me || d.user !== state.me.viewer || d.via || byBrowser(d) || d.class === "auxiliary") return "";
+  return talkOf(d.api, d.session);
+}
+
+// talkOf — команда, которой программа продолжает разговор session.
+function talkOf(api, session) {
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(session || "")) return "";
+  return api === "anthropic" ? "claude --resume " + session : api === "openai" ? "codex resume " + session : "";
+}
+
 const arrow = () => el("span", { class: "arrow", text: "→" });
-// finds — находки запроса (без «не прочёл»), чаще — первыми. У запроса мимо
-// шлюза — ещё и найденное во всём вопросе (seen_found), у вида — большее.
+// finds — находки запроса (без «не прочёл»), чаще — первыми. У запроса,
+// ушедшего с личным в облако, — ещё и найденное во всём, что ушло
+// (seen_found): в прошлых ходах, в прочитанных файлах; у вида — большее.
 function finds(d) {
   const m = new Map();
-  for (const f of [...(d.found || []), ...(d.seen ? d.seen_found || [] : [])]) {
+  for (const f of [...(d.found || []), ...(routeOf(d) === "cloud" ? d.seen_found || [] : [])]) {
     if (!NOREAD.includes(f.kind)) m.set(f.kind, Math.max(m.get(f.kind) || 0, f.n));
   }
   return [...m].map(([kind, n]) => ({ kind, n })).sort((a, b) => b.n - a.n);
 }
+
+// neverLeft — запрос до модели не дошёл: личное в нём нашлось, но в облако не
+// ушло. Так же считает и сервер (neverLeft в index.go).
+const neverLeft = (e) => e.error === "upstream-unreachable" || e.error === "not-forwarded";
 
 // gateNote — что шлюз сделал с запросом, коротко: подпись под «шлюз».
 function gateNote(d) {
@@ -956,7 +1183,10 @@ function gateNote(d) {
     const f = finds(d);
     return "не на пути: записал по " + (byBrowser(d) ? "расширению браузера" : "телеметрии клиента") + (f.length ? "; нашёл: " + f.map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", ") : "");
   }
-  if (route === "cloud") return "пропустил" + (ruleText(d) ? ": " + ruleText(d) : "");
+  if (route === "cloud") {
+    const f = finds(d);
+    return "пропустил" + (ruleText(d) ? ": " + ruleText(d) : "") + (f.length ? "; нашёл: " + f.map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", ") : "");
+  }
   if (route !== "local") return "";
   const parts = [];
   if (reasons(d).includes("route")) parts.push("к своей модели" + (ruleText(d) ? ", " + ruleText(d) : ""));
@@ -966,6 +1196,18 @@ function gateNote(d) {
   if (reasons(d).some((k) => NOREAD.includes(k))) parts.push("не прочёл запрос");
   if (d.sticky) parts.push("тот же разговор");
   return parts.join("; ") || "нашёл личное";
+}
+
+// exposedChips — какое личное ушло в облако; нажатие — список всех запросов, с
+// которыми ушло такое же.
+function exposedChips(d) {
+  const fs = el("div", { class: "finds" });
+  for (const x of finds(d)) {
+    const b = el("button", { type: "button", class: "chip seen", title: "показать все запросы, с которыми это ушло в облако" }, kindLong(x.kind) + (x.n > 1 ? " × " + x.n : ""));
+    b.onclick = () => showWhy(x.kind, "exposed");
+    fs.append(b);
+  }
+  return fs;
 }
 
 function pathOf(d) {
@@ -978,6 +1220,9 @@ function pathOf(d) {
   } else if (route === "local") {
     p.append(el("span", { class: "node local" }, "локальная модель", el("small", { text: d.upstream || "" })),
       el("span", { class: "node skipped", text: "облако" }));
+  } else if (solo()) {
+    p.replaceChildren(el("span", { class: "node", text: d.user }), arrow(), el("span", { class: "node", text: progOf(d) || "программа" }), arrow(),
+      el("span", { class: "node cloud" }, "облако", el("small", { text: modelOf(d) })));
   } else if (route === "cloud" && d.seen) {
     p.replaceChildren(el("span", { class: "node", text: d.user }), arrow(),
       el("span", { class: "node cloud" }, byBrowser(d) ? "сайт ИИ" : "облако", el("small", { text: byBrowser(d) ? siteOf(d) + ", из браузера, мимо шлюза" : "напрямую, мимо шлюза" })),
@@ -1000,8 +1245,13 @@ function whyOf(d) {
     box.append(el("p", { text: "Текст ниже — что сотрудник пытался отправить; к модели он не ушёл." }));
     return box;
   }
+  if (solo()) {
+    if (!finds(d).length) return null;
+    return el("div", { class: "why-box exposed" }, el("p", { text: "В том, что программа отправила модели за этот вопрос (сам вопрос, прочитанные файлы, команды), есть личное:" }),
+      exposedChips(d), el("p", { text: "В тексте ниже найденное — под плашкой «скрыто»: само значение журнал не хранит." }));
+  }
   if (route === "cloud" && d.seen) {
-    const box = el("div", { class: "why-box cloud" }, el("p", {
+    const box = el("div", { class: "why-box " + (finds(d).length ? "exposed" : "cloud") }, el("p", {
       text: byBrowser(d)
         ? "Сотрудник отправил это на сайте ИИ (" + siteOf(d) + ") из браузера. Расширение браузера передало шлюзу текст и приложенные файлы в миг отправки. Остановить такой запрос или увести к своей модели шлюз не может — только записать."
         : "Запрос ушёл в облако напрямую, мимо шлюза: машина сотрудника настроена в режиме наблюдения, и шлюз знает о запросе по телеметрии клиента (" + d.seen + "). Остановить такой запрос или увести к своей модели шлюз не может — только записать.",
@@ -1009,19 +1259,31 @@ function whyOf(d) {
     const f = finds(d);
     if (f.length) {
       box.append(el("p", { text: byBrowser(d) ? "В тексте и файлах, которые сотрудник отправил, шлюз нашёл:" : "В том, что клиент отправил модели за этот вопрос (текст вопроса, прочитанные файлы, аргументы инструментов), шлюз нашёл:" }));
-      const fs = el("div", { class: "finds" });
-      for (const x of f) fs.append(el("span", { class: "chip seen", text: kindLong(x.kind) + (x.n > 1 ? " × " + x.n : "") }));
-      box.append(fs);
+      box.append(exposedChips(d));
       box.append(el("p", { text: "В тексте ниже найденное — под плашкой «скрыто»: само значение в квитанцию не попало." }));
     } else {
       box.append(el("p", { text: byBrowser(d) ? "Проверка личного в тексте и файлах, которые сотрудник отправил, ничего не нашла." : "Проверка личного в том, что клиент отправил модели, ничего не нашла." }));
     }
     return box;
   }
+  if (route === "cloud" && neverLeft(d)) {
+    const f = finds(d), box = el("div", { class: "why-box cloud" }, el("p", { text: "Запрос до модели не дошёл: " + errorOf(d).text + "." + (f.length ? " Личное в нём шлюз нашёл, но в облако оно не ушло:" : "") }));
+    if (f.length) box.append(el("div", { class: "finds" }, ...f.map((x) => el("span", { class: "chip", text: kindLong(x.kind) + (x.n > 1 ? " × " + x.n : "") }))));
+    return box;
+  }
+  if (route === "cloud" && finds(d).length) {
+    const box = el("div", { class: "why-box exposed" }, el("p", {
+      text: "Запрос ушёл в облако с личным: шлюз нашёл его, но своей модели у этого маршрута нет, и увести запрос было некуда. Шлюз передал его как есть и записал, что в нём было — в вопросе, в прошлых ходах разговора и в том, что прочитал агент:",
+    }));
+    box.append(exposedChips(d), el("p", { text: "В тексте ниже найденное — под плашкой «скрыто»: само значение в квитанцию не попало." }));
+    if (ruleText(d)) box.append(el("p", { text: "Пропустили правила шлюза: " + ruleText(d) + "." }));
+    return box;
+  }
   if (route === "cloud") {
     const box = el("div", { class: "why-box cloud" }, el("p", {
       text: d.checked ? "Шлюз проверил запрос на личное и ничего не нашёл — запрос ушёл в облако."
-        : d.gate_route ? "На этом маршруте шлюза проверки личного нет: запрос ушёл в облако непроверенным."
+        : d.gate_route && !d.answered ? "Запрос ушёл в облако, ответа ещё нет. Шлюз проверяет его на личное целиком, пока модель отвечает, и что нашлось — скажет вместе с ответом."
+        : d.gate_route ? "Этот запрос шлюз на личное не проверил: проверка выключена, тело пришло сжатым или не прочиталось. Он ушёл в облако как есть."
         : d.upstream ? "Шлюз не перенаправил запрос к локальной модели: проверка личного ничего не нашла или на этом маршруте не включена."
           : "Квитанция шлюза до 01.12: проверки личного тогда не было, запрос ушёл по своему маршруту.",
     }));
@@ -1128,12 +1390,16 @@ function showTask(id) {
 // showSession — лента одного сеанса (номер сеанса даёт клиент, поэтому с ним —
 // и сотрудник). На странице задачи — его запросы по этой задаче.
 function showSession(user, session) {
-  $("detail").hidden = true;
+  closeDetail();
   state.session = { user, session };
   if (state.tab !== "requests" && !state.ticket) { state.tab = "requests"; arrange(); }
   state.route = ""; state.why = ""; $("q").value = "";
   refresh(true);
 }
+
+// readSoFar — сколько прочитано: сдвинулось — есть новое. У своего журнала
+// счёта квитанций нет: его меняют число своих запросов и время последнего.
+const readSoFar = (st) => [st.receipts, st.requests, st.last].join("|");
 
 // refreshTickets — опрос списка задач: счёт — по всем запросам с номерами (на
 // полумиллионе запросов в базе — почти секунда), поэтому заново — когда
@@ -1146,10 +1412,10 @@ async function refreshTickets(full) {
   try {
     const st = await api("/api/status");
     if (gen !== state.gen) return;
-    if (full || (st.receipts !== state.receipts && Date.now() - state.tix.at > 15000)) {
+    if (full || (readSoFar(st) !== state.receipts && Date.now() - state.tix.at > 15000)) {
       const [rows, users] = await Promise.all([api("/api/tickets?" + common(true)), api("/api/users")]);
       if (gen !== state.gen) return;
-      state.receipts = st.receipts; state.tix.at = Date.now();
+      state.receipts = readSoFar(st); state.tix.at = Date.now();
       state.users = users; state.usersAt = Date.now();
       renderUsers(users);
       renderTickets(rows);
@@ -1180,6 +1446,7 @@ function renderTickets(rows) {
   const filtered = state.user || state.dept || $("q").value.trim() || $("from").value || $("to").value;
   $("t-empty").hidden = rows.length > 0;
   $("t-empty").textContent = filtered ? "Под этот отбор задач нет."
+    : state.me && state.me.own ? "В ваших запросах номеров задач нет."
     : state.me && !state.me.all ? "В запросах сотрудников ваших отделов номеров задач нет."
     : "Номеров задач в запросах пока нет.";
 }
@@ -1206,7 +1473,7 @@ function renderTask(p) {
     return;
   }
   box.append(el("p", { class: "hint", text: "По тексту запросов: номер назвал сотрудник, и он мог ошибиться или взяться за новую задачу, не назвав её."
-    + (state.me && !state.me.all ? " Показаны только сотрудники ваших отделов." : "") }));
+    + (state.me && state.me.own ? " Показаны только ваши запросы." : state.me && !state.me.all ? " Показаны только сотрудники ваших отделов." : "") }));
 
   const tiles = el("div", { class: "tiles" });
   const tile = (n, what, note, click) => {
@@ -1418,7 +1685,73 @@ function aparams(before) {
   return p.toString();
 }
 
+// ФАЙЛЫ (esme, п. 135): что вызов инструмента сделал с файлами человека и чем
+// это вернуть. Строка и карточка — свои: слова о базе здесь не о том.
+const FILE_OPS = { deleted: ["−", "стёрт", "bad"], modified: ["~", "изменён", "warn"], created: ["+", "создан", "ok"] };
+const didCounts = (d) => [["deleted", d.deleted], ["modified", d.modified], ["created", d.created]].filter(([, n]) => n);
+const didWords = (d) => didCounts(d).map(([op, n]) => ({ deleted: "стёрто", modified: "изменено", created: "создано" }[op]) + ": " + num(n)).join(", ") || "служебные файлы git";
+const noEnd = (e) => e.outcome === "unknown";
+function filesRow(e, fresh) {
+  const d = e.did, undone = e.undo && e.undo.outcome === "committed";
+  const tr = el("tr", { class: (noEnd(e) ? "a-warn" : d.deleted ? "a-bad" : "a-none") + (fresh ? " fresh" : "") });
+  const what = el("td", {}, el("div", { class: "calls cmd", title: e.what || e.tool, text: e.what || (e.undoes ? "Возврат файлов" : "Правка файла (" + e.tool + ")") }));
+  const names = d.files.filter((f) => f.op !== "created").concat(d.files.filter((f) => f.op === "created")).slice(0, 4).map((f) => f.path);
+  const more = d.deleted + d.modified + d.created - names.length || 0;
+  what.append(el("span", { class: "sub", text: names.join(", ") + (more > 0 ? " и ещё " + num(more) : "") }));
+  if (e.undoes) what.append(el("span", { class: "sub", text: "↩ возвращает то, что сделало изменение " + e.undoes.replace(/^change-/, "") }));
+  const counts = el("td", {});
+  for (const [op, n] of didCounts(d)) counts.append(el("span", { class: "fcount " + FILE_OPS[op][2], title: FILE_OPS[op][1], text: FILE_OPS[op][0] + num(n) }), " ");
+  const out = el("td", {}, undone ? el("span", { class: "okmark", text: "↩ возвращено" }) : noEnd(e) ? el("span", { class: "warnmark", text: "конец неизвестен" }) : el("span", { class: "tag", text: "сделано" }));
+  if (!e.intact) out.append(el("small", { class: "problem", text: "⚠ квитанция не цела" }));
+  tr.append(el("td", { text: when(e.time) }), el("td", { text: e.undoes ? "вы" : programName(e.client) || "агент" }), el("td", {}, el("small", { text: d.dir })), what, counts, out);
+  tr.onclick = () => showAction(e.ref);
+  return tr;
+}
+function filesCard(d) {
+  const body = $("detail-body"), did = d.did, undone = d.undo && d.undo.outcome === "committed";
+  body.textContent = "";
+  body.append(el("h2", { text: (d.undoes ? "Возврат файлов" : programName(d.client) || "Агент") + " · " + when(d.time) }));
+  if (!d.intact) body.append(el("p", { class: "problem", text: "⚠ Квитанция не цела: " + problemRu(d.problem) }));
+  if (d.full) body.append(el("h3", { text: "Команда" }), el("pre", { text: d.full }));
+  else if (!d.undoes) body.append(el("p", { class: "note", text: "Файл правил сам инструмент агента: " + d.tool + "." }));
+  const box = el("div", { class: "why-box " + (undone ? "ok" : noEnd(d) ? "warn" : did.deleted ? "bad" : "muted") });
+  box.append(el("p", { text: "Папка " + did.dir + ". " + didWords(did).replace(/^./, (c) => c.toUpperCase()) + "." }));
+  if (noEnd(d)) box.append(el("p", { text: "Чем кончился вызов, программа не сказала: его прервали, запретили, или он ушёл в фон. В это время файлы могли менять и вы сами." }));
+  if (undone) box.append(el("p", { text: "Файлы уже возвращены: " + when(d.undo.time) + "." }));
+  body.append(box);
+  if (did.how) {
+    const copy = el("button", { type: "button", class: "linklike", text: "скопировать" });
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(did.how); copy.textContent = "скопировано"; } catch (e) { copy.textContent = "выделите и скопируйте"; } };
+    body.append(el("p", { class: "resume" }, d.undoes ? "Отменить этот возврат: " : "Вернуть, как было: ", el("code", { text: did.how }), " ", copy, el("br"), "Команда сначала покажет, что вернётся; файлы, которые с тех пор изменились, она не тронет."));
+  }
+  const talk = talkOf(d.client === "codex" ? "openai" : "anthropic", d.session);
+  if (talk) body.append(el("p", { class: "resume" }, "Разговор, в котором это сделано: ", el("code", { text: talk })));
+  if (d.undoes_ref) {
+    const b = el("button", { type: "button", class: "linklike", text: "↩ Возвращает изменение " + d.undoes.replace(/^change-/, "") + " · открыть" });
+    b.onclick = () => showAction(d.undoes_ref);
+    body.append(el("p", {}, b));
+  }
+  const ul = el("ul", { class: "files" });
+  for (const f of did.files) {
+    const [sign, word, kind] = own(FILE_OPS, f.op) || ["", f.op, ""];
+    ul.append(el("li", {}, el("span", { class: "fcount " + kind, title: word, text: sign }), " ", el("span", { text: f.path }), f.size ? el("small", { text: " " + sizeOf(f.size) }) : null,
+      f.no_copy ? el("small", { class: "problem", text: " копии нет: " + (own(NO_COPY, f.no_copy) || f.no_copy) }) : null));
+  }
+  if (did.more) ul.append(el("li", { text: "… и ещё " + num(did.more) }));
+  body.append(el("h3", { text: "Файлы" }), ul);
+  $("detail").hidden = false;
+  $("detail").querySelector(".card").scrollTop = 0;
+}
+const NO_COPY = {
+  "a folder of dependencies or a cache: it is not copied": "папка зависимостей или кэш — её ставят заново",
+  "over the size limit of one file": "файл больше предела",
+  "it could not be read": "файл не прочитался",
+  "it is on another disk": "на другом диске",
+  "the folder outgrew the limits": "папка переросла пределы",
+};
+
 function actionRow(e, fresh) {
+  if (e.did) return filesRow(e, fresh);
   const [word, kind] = outcomeOf(e);
   const tr = el("tr", { class: "a-" + (kind === "muted" ? "none" : kind) + (fresh ? " fresh" : "") });
   const what = el("td", {}, el("div", { class: "reason" + (e.reason ? "" : " none"), text: e.reason || (e.undoes ? "откат действия" : "причина не названа") }));
@@ -1464,12 +1797,13 @@ function renderActions(rows, full) {
   const filtered = state.user || a.source || a.outcome || $("q").value.trim() || $("from").value || $("to").value || state.dept;
   $("a-empty").hidden = rows.length > 0;
   $("a-empty").textContent = filtered ? "Под этот отбор действий нет."
+    : state.me && state.me.personal ? "Агенты ещё ничего не сделали с вашими файлами. Codex о них говорит, когда вы разрешите ему хуки (он спросит сам, или /hooks)."
     : state.me && !state.me.all ? "Действий сотрудников ваших отделов нет. Агента, которого нет в списке сотрудников, видит тот, кто видит всех."
     : "Действий пока нет: серверы ещё ничего не записали или их файлы квитанций пусты.";
   const who = $("a-who");
   who.textContent = "";
   if (state.user) who.append("Сотрудник: " + state.user + ". ");
-  who.append("Показано действий: " + num(rows.length));
+  who.append((state.me && state.me.personal ? "Показано изменений: " : "Показано действий: ") + num(rows.length));
 }
 
 // Сводка вкладки: источники и исходы — это и отбор.
@@ -1499,6 +1833,7 @@ function renderActionChips(st) {
 function renderActionsStatus(st) {
   const box = $("status");
   box.textContent = "";
+  if (state.me && state.me.own) { box.append(state.me.personal ? "Что агенты сделали с вашими файлами: копии — на этом компьютере" : "Действия вашего агента в базах"); return; }
   box.append("Серверов: " + num(st.sources.length) + " · квитанций: " + num(st.receipts) + " · действий: " + num(st.actions) + " · ");
   box.append(st.not_intact ? el("span", { class: "bad", text: "при чтении файлов не целы: " + num(st.not_intact) })
     : el("span", { class: "ok", text: "при чтении файлов все целы" }));
@@ -1559,6 +1894,7 @@ async function moreActions() {
 async function showAction(id) {
   let d;
   try { d = await api("/api/actions/" + encodeURIComponent(id)); } catch (e) { return; }
+  if (d.did) { filesCard(d); return; }
   const body = $("detail-body");
   body.textContent = "";
   const [word, kind] = outcomeOf(d);
@@ -1692,9 +2028,10 @@ function arrange() {
   $("ticket").hidden = !state.ticket;
   $("actions").hidden = tab !== "actions";
   if (!feed) $("more").hidden = true;
-  $("q").placeholder = tab === "actions" ? "Поиск по причине, SQL, операциям, ошибке, номеру транзакции"
-    : tab === "tickets" && !state.ticket ? "Поиск по номеру задачи" : "Поиск по вопросам, ответам и командам";
-  state.receipts = -1; // сводка — заново, когда к ней вернутся
+  $("q").placeholder = tab === "actions" ? (solo() ? "Поиск по командам и именам файлов" : "Поиск по причине, SQL, операциям, ошибке, номеру транзакции")
+    : tab === "tickets" && !state.ticket ? "Поиск по номеру задачи"
+    : state.me && state.me.own ? "Поиск по своим вопросам, ответам и командам" : "Поиск по вопросам, ответам и командам";
+  state.receipts = ""; // сводка — заново, когда к ней вернутся
   state.tix.sig = "";
 }
 
@@ -1709,9 +2046,11 @@ function showTabs(st) {
 }
 
 function showLogin(msg) {
-  $("app").hidden = true; $("login").hidden = false; $("live").hidden = true;
+  $("app").hidden = true; $("login").hidden = false; $("live").hidden = true; $("me").hidden = true;
   if (msg) { $("login-error").textContent = msg; $("login-error").hidden = false; }
   clearInterval(state.timer);
+  // Журнал одного человека: токена он не вводит — его открывает команда.
+  fetch("/api/me").then((r) => r.json()).then((j) => { if (/command esme/.test(j.error || "")) $("login-hint").textContent = "Это журнал esme. Откройте его командой esme: она входит сама."; }).catch(() => {});
 }
 
 // whoami — кто смотрит: имя в шапке и отбор по видимым отделам. Список
@@ -1720,7 +2059,16 @@ function showLogin(msg) {
 async function whoami() {
   try { state.me = await api("/api/me"); } catch (e) { return; }
   const me = $("me");
-  me.textContent = "Вы: " + state.me.viewer + (state.me.all ? " · видите всех" : " · видите: " + (state.me.departments.join(", ") || "никого"));
+  const own = state.me.own;
+  document.body.classList.toggle("own", own);
+  document.body.classList.toggle("personal", solo());
+  $("title").textContent = own ? "Мои запросы к ИИ" : "Запросы сотрудников к ИИ";
+  document.title = $("title").textContent + (solo() ? " — esme" : " — esview");
+  $("th-who").textContent = own ? "Откуда" : "Сотрудник";
+  $("tab-actions-name").textContent = state.me.personal ? "Файлы" : "Действия в базах";
+  $("a-chips").hidden = !!state.me.personal;
+  me.textContent = "Вы: " + state.me.viewer + (state.me.personal ? " · журнал ведётся на этом компьютере и никуда не уходит" : own ? " · здесь только ваши запросы — то же, что видит о них ваш руководитель"
+    : state.me.all ? " · видите всех" : " · видите: " + state.me.departments.join(", ") + " и свои запросы");
   me.hidden = false;
   const sel = $("dept");
   sel.textContent = "";
@@ -1730,16 +2078,39 @@ async function whoami() {
   // Отбор — когда есть из чего выбрать: всем видно хоть один отдел, или
   // своих отделов больше одного.
   sel.hidden = state.me.departments.length === 0 || (!state.me.all && state.me.departments.length < 2);
+  arrange(); // подсказка поиска у своего журнала другая
   showTabs();
   if (!state.me.actions && state.tab === "actions") setTab("requests");
 }
 
-function start() {
-  $("login").hidden = true; $("app").hidden = false; $("live").hidden = false;
-  whoami();
+// enter — вход по ссылке с одноразовым билетом (#pass=…): её открывает
+// программа, у которой есть токен этого человека (essetup -journal). Билет
+// страница меняет на токен и из адреса убирает.
+async function enter() {
+  const m = /^#pass=([0-9A-Za-z_-]{16,128})$/.exec(location.hash);
+  if (!m) { if (token()) start(); else showLogin(); return; }
+  history.replaceState(null, "", location.pathname + location.search);
+  try {
+    const r = await fetch("/api/passes/redeem", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pass: m[1] }) });
+    if (!r.ok) { showLogin(r.status === 410 ? "Ссылка для входа уже сработала или устарела: она действует минуту и один раз. Откройте журнал той же командой ещё раз." : "Войти по ссылке не вышло: " + r.status); return; }
+    sessionStorage.setItem("esview-token", (await r.json()).token);
+  } catch (e) { showLogin("Войти по ссылке не вышло: " + e.message); return; }
+  // Ссылку открыли там, где страница уже работала: всё прочитанное ею —
+  // прежнего смотрящего. Начать заново, а не дочищать.
+  if (state.me) { location.reload(); return; }
+  start();
+}
+
+async function start() {
+  $("login").hidden = true; $("live").hidden = false;
+  // Чей это журнал — до первой отрисовки: свой выглядит иначе.
+  await whoami();
+  if (!token() || !$("login").hidden) return; // токен не подошёл
+  $("app").hidden = false;
   if (taskOfHash()) { state.tab = "tickets"; showTask(taskOfHash()); } else refresh(true); // по ссылке: «назад» — к списку задач
   clearInterval(state.timer);
   state.timer = setInterval(() => { if (!document.hidden) refresh(false); }, POLL);
+  openHash();
 }
 
 $("login-form").onsubmit = (ev) => { ev.preventDefault(); sessionStorage.setItem("esview-token", $("token").value.trim()); start(); };
@@ -1752,15 +2123,19 @@ $("reset").onclick = () => { $("q").value = ""; $("from").value = ""; $("to").va
 $("tab-requests").onclick = () => setTab("requests");
 $("tab-tickets").onclick = () => setTab("tickets");
 $("tab-actions").onclick = () => setTab("actions");
-window.addEventListener("hashchange", () => { if (token()) showTask(taskOfHash()); });
 $("a-more").onclick = () => moreActions();
 $("r-cloud").onclick = () => pickRoute("cloud");
 $("r-local").onclick = () => pickRoute("local");
 $("r-refused").onclick = () => pickRoute("refused");
+$("r-exposed").onclick = () => pickRoute("exposed");
 $("more").onclick = () => loadMore();
-$("close").onclick = () => { $("detail").hidden = true; };
-$("detail").onclick = (ev) => { if (ev.target === $("detail")) $("detail").hidden = true; };
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") $("detail").hidden = true; });
+$("close").onclick = closeDetail;
+$("detail").onclick = (ev) => { if (ev.target === $("detail")) closeDetail(); };
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeDetail(); });
+window.addEventListener("hashchange", () => {
+  if (/^#pass=/.test(location.hash)) enter();
+  else if (token()) { showTask(taskOfHash()); openHash(); } // карточка запроса — поверх списка
+});
 document.addEventListener("visibilitychange", () => { if (!document.hidden && token()) refresh(false); });
 
-if (token()) start(); else showLogin();
+enter();

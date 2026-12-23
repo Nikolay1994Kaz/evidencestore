@@ -22,6 +22,7 @@ var (
 		", count(*) FILTER (WHERE " + sqlFailed + "), count(*) FILTER (WHERE " + sqlRefused + ")" +
 		", (extract(epoch from min(asked_at))*1000000)::bigint, (extract(epoch from max(asked_at))*1000000)::bigint"
 	sqlSessions = "count(DISTINCT (user_name, session)) FILTER (WHERE session <> '')"
+	sqlModel    = "COALESCE(NULLIF(model, ''), seen_model)" // как Entry.ModelOf
 )
 
 // sumCols — сколько столбцов даёт sqlSum.
@@ -71,7 +72,7 @@ func (p *PG) OpenTicket(q Query) (TicketPage, bool, error) {
 		"SELECT " + sqlSum + ", count(*) FILTER (WHERE local <> '' AND NOT " + sqlRefused + "), count(*) FILTER (WHERE local = '' AND request IS NOT NULL AND NOT " + sqlRefused + ")," +
 			" (SELECT count(*) FROM (SELECT 1" + from + " GROUP BY user_name, session) AS s)" + from,
 		"SELECT " + sqlSum + ", user_name, count(DISTINCT session) FILTER (WHERE session <> '')" + from + " GROUP BY user_name ORDER BY max(asked_at) DESC, user_name LIMIT 1000",
-		"SELECT " + sqlSum + ", model" + from + " AND model <> '' GROUP BY model ORDER BY sum(" + sqlTokens + ") DESC, model LIMIT 1000",
+		"SELECT " + sqlSum + ", " + sqlModel + from + " AND " + sqlModel + " <> '' GROUP BY " + sqlModel + " ORDER BY sum(" + sqlTokens + ") DESC, " + sqlModel + " LIMIT 1000",
 		"SELECT " + sqlSum + ", user_name, session, count(*) FILTER (WHERE " + sqlAsked + "), " + first("req") + ", " + first(fmt.Sprintf("left(question, %d)", causeLen)) +
 			", (array_agg(client ORDER BY asked_at, req) FILTER (WHERE client <> ''))[1]" + from + fmt.Sprintf(" GROUP BY user_name, session ORDER BY max(asked_at) DESC, user_name, session LIMIT %d", maxTicketParts),
 		// Номер, который раньше принёс модели другой запрос, — его, а не этот.

@@ -18,9 +18,9 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 )
 
-// telEvent — событие Claude Code для пачки: имя, сеанс, номер вопроса и
+// telRec — событие Claude Code для пачки: имя, сеанс, номер вопроса и
 // события, прочие атрибуты строками.
-func telEvent(name, session, promptID string, seq int, attrs ...string) string {
+func telRec(name, session, promptID string, seq int, attrs ...string) string {
 	kv := []string{
 		fmt.Sprintf(`{"key":"event.name","value":{"stringValue":%q}}`, name),
 		fmt.Sprintf(`{"key":"session.id","value":{"stringValue":%q}}`, session),
@@ -98,7 +98,7 @@ func TestReadSlotsRefuse(t *testing.T) {
 			t.Fatal("no place")
 		}
 	}
-	batch := telBatchOf(telEvent("user_prompt", "s", "p1", 1, "prompt", "вопрос"))
+	batch := telBatchOf(telRec("user_prompt", "s", "p1", 1, "prompt", "вопрос"))
 	if code, raw := tb.send(http.MethodPost, TelemetryLogs, "application/json", batch, tok); code != http.StatusServiceUnavailable || !strings.Contains(raw, "at once") {
 		t.Fatalf("a batch over the limit: %d %s", code, raw)
 	}
@@ -131,7 +131,7 @@ func TestTelemetryTurnLimits(t *testing.T) {
 	tb := newTelBench(t)
 	var events []string
 	for i := 0; i < 3*maxNewTurnsPerBatch; i++ {
-		events = append(events, telEvent("user_prompt", "s", fmt.Sprintf("p%d", i), i+1, "prompt", "вопрос"))
+		events = append(events, telRec("user_prompt", "s", fmt.Sprintf("p%d", i), i+1, "prompt", "вопрос"))
 	}
 	tb.logs(telBatchOf(events...))
 	if n := tb.lines(); n > 2*maxNewTurnsPerBatch {
@@ -144,11 +144,11 @@ func TestTelemetryTurnLimits(t *testing.T) {
 		var batch []string
 		for i := 0; i < maxNewTurnsPerBatch; i++ {
 			session++
-			batch = append(batch, telEvent("user_prompt", fmt.Sprintf("s%d", session), "p", 1, "prompt", "вопрос"))
+			batch = append(batch, telRec("user_prompt", fmt.Sprintf("s%d", session), "p", 1, "prompt", "вопрос"))
 		}
 		tb2.logs(telBatchOf(batch...))
 	}
-	tb2.logs(telBatchOf(telEvent("user_prompt", "one-more", "p", 1, "prompt", "ещё вопрос")))
+	tb2.logs(telBatchOf(telRec("user_prompt", "one-more", "p", 1, "prompt", "ещё вопрос")))
 	if n := tb2.g.tel.perUser["aigerim"]; n != maxTurnsPerPerson {
 		t.Fatalf("%d open questions of one person, want %d", n, maxTurnsPerPerson)
 	}
@@ -163,17 +163,17 @@ func TestTelemetryTurnLimits(t *testing.T) {
 func TestTelemetryResumedSession(t *testing.T) {
 	tb := newTelBench(t)
 	first := telBatchOf(
-		telEvent("user_prompt", "s", "p1", 40, "prompt", "первый процесс"),
-		telEvent("assistant_response", "s", "p1", 41, "response", "ответ первому"),
+		telRec("user_prompt", "s", "p1", 40, "prompt", "первый процесс"),
+		telRec("assistant_response", "s", "p1", 41, "response", "ответ первому"),
 	)
 	tb.logs(first)
 	tb.logs(telBatchOf(
-		telEvent("user_prompt", "s", "p2", 2, "prompt", "второй процесс, вопрос 1"),
-		telEvent("assistant_response", "s", "p2", 3, "response", "ответ 1"),
+		telRec("user_prompt", "s", "p2", 2, "prompt", "второй процесс, вопрос 1"),
+		telRec("assistant_response", "s", "p2", 3, "response", "ответ 1"),
 	))
 	tb.logs(telBatchOf(
-		telEvent("user_prompt", "s", "p3", 4, "prompt", "второй процесс, вопрос 2"),
-		telEvent("assistant_response", "s", "p3", 5, "response", "ответ 2"),
+		telRec("user_prompt", "s", "p3", 4, "prompt", "второй процесс, вопрос 2"),
+		telRec("assistant_response", "s", "p3", 5, "response", "ответ 2"),
 	))
 	tb.logs(first) // экспортёр первого процесса повторил пачку
 	recs := tb.chain()
@@ -199,9 +199,9 @@ func TestTelemetryResumedSession(t *testing.T) {
 // вопрос не разрывается надвое — ответ ложится к своему вопросу.
 func TestTelemetryLongSilenceInsideQuestion(t *testing.T) {
 	tb := newTelBench(t)
-	tb.logs(telBatchOf(telEvent("user_prompt", "s", "p1", 1, "prompt", "собери проект и прогони тесты")))
+	tb.logs(telBatchOf(telRec("user_prompt", "s", "p1", 1, "prompt", "собери проект и прогони тесты")))
 	tb.g.closeIdle(tb.advance(10 * time.Minute))
-	tb.logs(telBatchOf(telEvent("assistant_response", "s", "p1", 2, "response", "готово, тесты прошли")))
+	tb.logs(telBatchOf(telRec("assistant_response", "s", "p1", 2, "response", "готово, тесты прошли")))
 	recs := tb.chain()
 	if len(recs) != 2 || recs[0].Request.Prompt != "собери проект и прогони тесты" || recs[1].Response.Answer != "готово, тесты прошли" {
 		for _, r := range recs {
@@ -216,12 +216,12 @@ func TestTelemetryLongSilenceInsideQuestion(t *testing.T) {
 func TestTelemetryRetriedError(t *testing.T) {
 	tb := newTelBench(t)
 	tb.logs(telBatchOf(
-		telEvent("user_prompt", "s", "p1", 1, "prompt", "вопрос"),
-		telEvent("api_error", "s", "p1", 2, "error", "overloaded", "status_code", "529", "attempt", "1"),
-		telEvent("api_request", "s", "p1", 3, "model", "claude-test"),
-		telEvent("assistant_response", "s", "p1", 4, "response", "ответ"),
-		telEvent("user_prompt", "s", "p2", 5, "prompt", "вопрос 2"),
-		telEvent("api_error", "s", "p2", 6, "error", "overloaded", "status_code", "529", "attempt", "10"),
+		telRec("user_prompt", "s", "p1", 1, "prompt", "вопрос"),
+		telRec("api_error", "s", "p1", 2, "error", "overloaded", "status_code", "529", "attempt", "1"),
+		telRec("api_request", "s", "p1", 3, "model", "claude-test"),
+		telRec("assistant_response", "s", "p1", 4, "response", "ответ"),
+		telRec("user_prompt", "s", "p2", 5, "prompt", "вопрос 2"),
+		telRec("api_error", "s", "p2", 6, "error", "overloaded", "status_code", "529", "attempt", "10"),
 	))
 	recs := tb.chain()
 	if len(recs) != 4 {
@@ -242,9 +242,9 @@ func TestTelemetryAnswerHeldWithinMaxText(t *testing.T) {
 	tb := newTelBench(t)
 	long := strings.Repeat("я", 100<<10)
 	tb.logs(telBatchOf(
-		telEvent("user_prompt", "s", "p1", 1, "prompt", "вопрос"),
-		telEvent("assistant_response", "s", "p1", 2, "response", long),
-		telEvent("assistant_response", "s", "p1", 3, "response", long),
+		telRec("user_prompt", "s", "p1", 1, "prompt", "вопрос"),
+		telRec("assistant_response", "s", "p1", 2, "response", long),
+		telRec("assistant_response", "s", "p1", 3, "response", long),
 	))
 	tb.g.tel.mu.Lock()
 	var held int
@@ -267,10 +267,10 @@ func TestHashOnlyOfPlainText(t *testing.T) {
 	}
 	tb := newTelBench(t)
 	tb.logs(telBatchOf(
-		telEvent("user_prompt", "s", "p1", 1, "prompt", "проверь клиента, ИИН 900101300017"),
-		telEvent("assistant_response", "s", "p1", 2, "response", "клиент с ИИН 900101300017 найден"),
-		telEvent("user_prompt", "s", "p2", 3, "prompt", "а теперь без личного"),
-		telEvent("assistant_response", "s", "p2", 4, "response", "хорошо"),
+		telRec("user_prompt", "s", "p1", 1, "prompt", "проверь клиента, ИИН 900101300017"),
+		telRec("assistant_response", "s", "p1", 2, "response", "клиент с ИИН 900101300017 найден"),
+		telRec("user_prompt", "s", "p2", 3, "prompt", "а теперь без личного"),
+		telRec("assistant_response", "s", "p2", 4, "response", "хорошо"),
 	))
 	srv := httptest.NewServer(http.HandlerFunc(tb.g.Browser))
 	t.Cleanup(srv.Close)
@@ -331,7 +331,7 @@ func TestHashOnlyOfPlainText(t *testing.T) {
 // пришлёт пачку снова, и вопрос записывается, когда диск снова пишет (P-932).
 func TestTelemetryUnwrittenQuestionIsRepeated(t *testing.T) {
 	tb := newTelBench(t)
-	batch := telBatchOf(telEvent("user_prompt", "s", "p1", 1, "prompt", "вопрос"), telEvent("assistant_response", "s", "p1", 2, "response", "ответ"))
+	batch := telBatchOf(telRec("user_prompt", "s", "p1", 1, "prompt", "вопрос"), telRec("assistant_response", "s", "p1", 2, "response", "ответ"))
 	tok := map[string]string{"x-es-token": tb.aigerim}
 	appendHead = func(path, head string, key ed25519.PrivateKey, name string, d gateway.Draft) (gateway.Appended, error) {
 		return gateway.Appended{}, errors.New("no space left on device")
@@ -363,10 +363,10 @@ func TestTelemetryKeepsOnlyWhatIsRecorded(t *testing.T) {
 	before := heap()
 	for i := 0; i < 6; i++ {
 		s, p := fmt.Sprintf("s%d", i), fmt.Sprintf("p%d", i)
-		tb.logs(telBatchOf(telEvent("user_prompt", s, p, 1, "prompt", "вопрос"),
-			telEvent("assistant_response", s, p, 2, "response", big),
-			telEvent("tool_result", s, p, 3, "tool_name", "Bash", "tool_parameters", big),
-			telEvent("api_error", s, p, 4, "error", big)))
+		tb.logs(telBatchOf(telRec("user_prompt", s, p, 1, "prompt", "вопрос"),
+			telRec("assistant_response", s, p, 2, "response", big),
+			telRec("tool_result", s, p, 3, "tool_name", "Bash", "tool_parameters", big),
+			telRec("api_error", s, p, 4, "error", big)))
 	}
 	// Строка в 8 МиБ хоть одна на вопрос — 48 МиБ; без копий их три (144).
 	after := heap()
@@ -378,9 +378,9 @@ func TestTelemetryKeepsOnlyWhatIsRecorded(t *testing.T) {
 	args := strings.Repeat("b", 300<<10)
 	before = heap()
 	for n := range 3 {
-		evs := []string{telEvent("user_prompt", "many", "pm", 1, "prompt", "вопрос")}
+		evs := []string{telRec("user_prompt", "many", "pm", 1, "prompt", "вопрос")}
 		for i := range 60 {
-			evs = append(evs, telEvent("tool_result", "many", "pm", 2+n*60+i, "tool_name", "Bash", "tool_parameters", args))
+			evs = append(evs, telRec("tool_result", "many", "pm", 2+n*60+i, "tool_name", "Bash", "tool_parameters", args))
 		}
 		tb.logs(telBatchOf(evs...))
 	}
@@ -393,11 +393,11 @@ func TestTelemetryKeepsOnlyWhatIsRecorded(t *testing.T) {
 // сеанса — по номеру, и ни одно не отброшено как повтор.
 func TestTelemetryInterleavedSessions(t *testing.T) {
 	recs, err := parseOTLPLogs(telBatchOf(
-		telEvent("api_request", "A", "pa", 3, "model", "m"),
-		telEvent("user_prompt", "B", "pb", 1, "prompt", "b"),
-		telEvent("user_prompt", "A", "pa", 1, "prompt", "a"),
-		telEvent("api_request", "B", "pb", 2, "model", "m"),
-		telEvent("assistant_response", "A", "pa", 2, "response", "ra"),
+		telRec("api_request", "A", "pa", 3, "model", "m"),
+		telRec("user_prompt", "B", "pb", 1, "prompt", "b"),
+		telRec("user_prompt", "A", "pa", 1, "prompt", "a"),
+		telRec("api_request", "B", "pb", 2, "model", "m"),
+		telRec("assistant_response", "A", "pa", 2, "response", "ra"),
 	))
 	if err != nil {
 		t.Fatal(err)

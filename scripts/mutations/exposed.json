@@ -1,0 +1,240 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./internal/view/",
+  "./internal/alert/",
+  "./cmd/esgate/"
+ ],
+ "run": "^Test(Expose|PGMoves|ServerExposed|Request|Notify|CheckWarns|Routes)",
+ "note": "Личное ушло в облако (DECISIONS п. 132): маршрут без своей модели проверяется и помечает, запрос проверки не ждёт, место и остановка — ждут; тревога — одна на разговор и вид, не чаще часа о человеке; мимо шлюза и из браузера; отбор и счёт страницы, схема 6 в Postgres; слова тревоги, настройки, -notify-test. Мутантам страницы в Postgres (E28–E30) нужен ESVIEW_TEST_DSN.",
+ "mutations": [
+  {
+   "name": "E1 маршрут без своей модели не проверяется (P-978)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tmarks := allowed && t.route.Private == nil && g.readsBody(&t, enc)",
+   "new": "\tmarks := false && allowed && t.route.Private == nil && g.readsBody(&t, enc)"
+  },
+  {
+   "name": "E2 текст отказанного правилами лежит как набран (P-979)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif marks || !allowed && g.readsBody(&t, enc) {",
+   "new": "\tif marks {"
+  },
+  {
+   "name": "E3 о не пущенном правилами сказано «ушло»",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif pol == nil || pol.Refused == \"\" { // не пущенный",
+   "new": "\tif true { // не пущенный"
+  },
+  {
+   "name": "E4 найденное в новом тексте не названо в квитанции запроса",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\trb.Exposed = exposed\n",
+   "new": "\t\t_ = exposed\n"
+  },
+  {
+   "name": "E5 найденное во всём теле не названо",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\trb.Exposed = ex.scan.found\n",
+   "new": "\t\trb.Exposed = ex.asked\n"
+  },
+  {
+   "name": "E6 «проверено» и там, где нашлось",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\trb.Checked = ex.scan.ok && len(ex.scan.found) == 0 && len(ex.asked) == 0",
+   "new": "\t\trb.Checked = ex.scan.ok"
+  },
+  {
+   "name": "E7 «проверено» и у тела, которое не прочлось",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\trb.Checked = ex.scan.ok && ",
+   "new": "\t\trb.Checked = "
+  },
+  {
+   "name": "E8 ответ, повторивший личное, лежит как есть",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tif ex.private != nil || ex.scan != nil { // ответ мог",
+   "new": "\t\tif ex.private != nil { // ответ мог"
+  },
+  {
+   "name": "E9 тревога и о запросе, который до модели не дошёл",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif len(found) > 0 && ex.failure != \"upstream-unreachable\" && ex.failure != \"not-forwarded\" {",
+   "new": "\tif len(found) > 0 {"
+  },
+  {
+   "name": "E10 место свободно, пока тело ещё в памяти",
+   "file": "internal/llmgate/exposed.go",
+   "old": "\t\t<-s.done\n\t\tg.release(user)\n",
+   "new": "\t\tg.release(user)\n\t\t<-s.done\n"
+  },
+  {
+   "name": "E11 ответ клиенту ждёт проверки",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tif ex.scan.ready(scanGrace) {",
+   "new": "\t\tif ex.scan.ready(time.Hour) {"
+  },
+  {
+   "name": "E12 остановка не ждёт квитанции ответа",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tex.g.inflight.Add(1)\n\t\tgo func() {\n\t\t\tdefer ex.g.inflight.Done()\n",
+   "new": "\t\tgo func() {\n"
+  },
+  {
+   "name": "E13 большие тела проверяются разом",
+   "file": "internal/llmgate/exposed.go",
+   "old": "\t\tplaces = cap(g.scans)\n",
+   "new": "\t\tplaces = 1\n"
+  },
+  {
+   "name": "E14 двое больших запирают друг друга",
+   "file": "internal/llmgate/exposed.go",
+   "old": "\t\t\tg.bigScans.Lock()\n\t\t\tdefer g.bigScans.Unlock()\n",
+   "new": "\t\t\t_ = &g.bigScans\n"
+  },
+  {
+   "name": "E15 тревога на каждый шаг агента",
+   "file": "internal/llmgate/exposed.go",
+   "old": "\t\tif at, ok := s.talks[key]; ok && x.At.Sub(at) < exposedKeep {",
+   "new": "\t\tif at, ok := s.talks[key]; ok && x.At.Sub(at) < 0 {"
+  },
+  {
+   "name": "E16 о человеке — чаще, чем велено",
+   "file": "internal/llmgate/exposed.go",
+   "old": "x.At.Sub(at) >= g.cfg.ExposedEvery {",
+   "new": "x.At.Sub(at) >= 0 {"
+  },
+  {
+   "name": "E17 пропущенные разговоры не названы",
+   "file": "internal/llmgate/exposed.go",
+   "old": "\t\tx.More = s.more[x.User]\n",
+   "new": "\t\tx.More = 0\n"
+  },
+  {
+   "name": "E18 вид не из списка поднимает тревогу",
+   "file": "internal/llmgate/exposed.go",
+   "old": "\tif len(g.cfg.ExposedKinds) > 0 {",
+   "new": "\tif len(g.cfg.ExposedKinds) > 99 {"
+  },
+  {
+   "name": "E19 память о сказанном растёт без предела",
+   "file": "internal/llmgate/exposed.go",
+   "old": "\t\tif len(m) > maxExposed {\n\t\t\tclear(m)\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "E20 мимо шлюза тревоги нет",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\tdefer g.exposeTurn(t, now)\n",
+   "new": ""
+  },
+  {
+   "name": "E21 о виде, прочтённом из файла, не сказано",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\tif len(t.found) <= t.told {",
+   "new": "\tif t.told > 0 || len(t.found) == 0 {"
+  },
+  {
+   "name": "E22 из браузера тревоги нет",
+   "file": "internal/llmgate/browser.go",
+   "old": "\tg.expose(Exposure{At: now,",
+   "new": "\tnew(Gateway).expose(Exposure{At: now,"
+  },
+  {
+   "name": "E23 вопросы мимо шлюза не считаются",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\tg.stats.add(&g.stats.exposed, k)\n",
+   "new": "\t\t_ = k\n"
+  },
+  {
+   "name": "E24 отбор «личное в облаке» берёт и недошедшее",
+   "file": "internal/view/index.go",
+   "old": "slices.Contains(neverLeft, e.Error)",
+   "new": "slices.Contains(neverLeft, \"\")"
+  },
+  {
+   "name": "E25 вид в отборе не действует",
+   "file": "internal/view/index.go",
+   "old": "\t\treturn len(kinds) > 0 && (q.Why == \"\" || slices.Contains(kinds, q.Why))",
+   "new": "\t\treturn len(kinds) > 0"
+  },
+  {
+   "name": "E26 найденное только в файлах в отбор не попадает",
+   "file": "internal/view/read.go",
+   "old": "\te.exposedAll = kindsOf(e.SeenFound)\n",
+   "new": "\te.exposedAll = \"\"\n"
+  },
+  {
+   "name": "E27 найденное в браузере в отбор не попадает",
+   "file": "internal/view/read.go",
+   "old": "\t} else if b.Seen != nil {\n\t\te.exposedAsk = kindsOf(e.Found)\n\t}",
+   "new": "\t}"
+  },
+  {
+   "name": "E28 перенос не заполняет личное из квитанции запроса",
+   "file": "internal/view/pg.go",
+   "old": ", `\"actions\":`, `\"found\":`, `\"exposed\":`}",
+   "new": ", `\"actions\":`}"
+  },
+  {
+   "name": "E29 правленый столбец exposed_after не виден",
+   "file": "internal/view/pg.go",
+   "old": "\t\t{\"exposed_after\", cols.exposedAll == pgText(e.exposedAll)},\n",
+   "new": ""
+  },
+  {
+   "name": "E30 запрос с двумя видами считается дважды и в сумме",
+   "file": "internal/view/pg.go",
+   "old": "SELECT k, count(DISTINCT req) FROM",
+   "new": "SELECT k, 2*count(DISTINCT req) FROM"
+  },
+  {
+   "name": "E31 своя строка в тревоге от имени отправителя",
+   "file": "internal/alert/request.go",
+   "old": "return field(r.User) + \" (\" + strings.Join(of, \"; \") + \")\"",
+   "new": "return r.User + \" (\" + strings.Join(of, \"; \") + \")\""
+  },
+  {
+   "name": "E32 сводка длиннее сообщения",
+   "file": "internal/alert/request.go",
+   "old": " > room-8 {",
+   "new": " > room*99 {"
+  },
+  {
+   "name": "E33 ключ бота в строке -check",
+   "file": "cmd/esgate/notify.go",
+   "old": "\t\ts := t.Name\n",
+   "new": "\t\ts := t.Name + t.Token + t.URL\n"
+  },
+  {
+   "name": "E34 -notify-test молчит об отказе",
+   "file": "cmd/esgate/notify.go",
+   "old": "\t\t\tcode = 1\n\t\t\tcontinue\n",
+   "new": "\t\t\tcontinue\n"
+  },
+  {
+   "name": "E35 виды из настроек не доходят до шлюза",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tkinds, every = cfg.Notify.Kinds, ",
+   "new": "\t\tkinds, every = nil, "
+  },
+  {
+   "name": "E36 «mark»: false не выключает",
+   "file": "cmd/esgate/main.go",
+   "old": "NoMark: pc.Mark != nil && !*pc.Mark}",
+   "new": "NoMark: pc.Mark != nil && false}"
+  },
+  {
+   "name": "E37 перенос не заполняет личное из квитанции ответа",
+   "file": "internal/view/pg.go",
+   "old": "hasAny(\"response\", `\"cache_`, `\"seen\":`, `\"exposed\":`)",
+   "new": "hasAny(\"response\", `\"cache_`)"
+  },
+  {
+   "name": "E38 тревога об агенте не говорит, кто за него отвечает",
+   "file": "internal/alert/request.go",
+   "old": "\tif r.Owner != \"\" {",
+   "new": "\tif false {"
+  }
+ ]
+}

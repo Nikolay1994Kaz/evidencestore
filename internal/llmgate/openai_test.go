@@ -174,8 +174,8 @@ func TestRoutesReachTheirAPIs(t *testing.T) {
 	}
 	// Вызовы, которые попросила модель, — с аргументами (шаг 2.1); вызовы из
 	// истории разговора в запросе (cat secret.txt) — нет.
-	if fmt.Sprint(a.ToolCalls) != `[{shell {"command":["git","push","--force"]} false} {web_search  false}]` {
-		t.Errorf("codex tool calls: %+v", a.ToolCalls)
+	if got := callsOf(a.ToolCalls); got != `shell {"command":["git","push","--force"]}; web_search` {
+		t.Errorf("codex tool calls: %s", got)
 	}
 
 	file, _ := os.ReadFile(b.receipts)

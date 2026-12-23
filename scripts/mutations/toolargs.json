@@ -93,8 +93,8 @@
   {
    "name": "T15 в квитанции вызовы без аргументов (как до шага 2.1)",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\t\t\trb.ToolCalls = g.toolCalls(w.calls, ex.echo)",
-   "new": "\t\t\t_ = g.toolCalls"
+   "old": "\t\trb.ToolCalls = g.toolCalls(w.calls, values)\n",
+   "new": "\t\t_ = g.toolCalls\n"
   },
   {
    "name": "T16 страница: вызовы из квитанции не берутся",

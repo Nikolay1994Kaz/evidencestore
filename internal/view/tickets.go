@@ -290,11 +290,11 @@ func (ix *Index) OpenTicket(q Query) (TicketPage, bool, error) {
 			people[e.User] = who
 		}
 		who.add(e)
-		if e.Model != "" {
-			m := models[e.Model]
+		if model := e.ModelOf(); model != "" {
+			m := models[model]
 			if m == nil {
-				m = &TicketModel{Model: e.Model}
-				models[e.Model] = m
+				m = &TicketModel{Model: model}
+				models[model] = m
 			}
 			m.add(e)
 		}

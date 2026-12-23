@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/clientsetup"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/openurl"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 )
 
@@ -98,12 +99,18 @@ type env struct {
 	fetch func(url string) ([]byte, error)
 	// exe — сама программа: её копию запускает браузер (browser.go).
 	exe string
+	// Свой журнал (journal.go): переменная среды, билет входа у страницы,
+	// адрес — в браузер.
+	getenv func(name string) string
+	pass   func(base, token string) (string, error)
+	open   func(address string) error
 }
 
 type options struct {
 	file, gateway, token, caCert, mcp, codexRoute, userHome string
 	noClaude, noCodex, remove, noPause, observe, user       bool
 	noBrowser                                               bool
+	journal                                                 string
 }
 
 func main() {
@@ -122,7 +129,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "essetup:", err)
 		os.Exit(1)
 	}
-	os.Exit(run(os.Args[1:], env{m: m, dir: filepath.Dir(exe), home: userHome(), stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, probe: probe, fetch: fetch, exe: exe}))
+	os.Exit(run(os.Args[1:], env{m: m, dir: filepath.Dir(exe), home: userHome(), stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, probe: probe, fetch: fetch, exe: exe,
+		getenv: os.Getenv, pass: openurl.Pass, open: openurl.Open}))
 }
 
 // statusError — служба ответила не 200.
@@ -180,6 +188,7 @@ func run(args []string, e env) int {
 	fs.BoolVar(&o.noBrowser, "no-browser", false, "with -user: leave the browser alone (the browser extension gets the gateway's address and the token from this program)")
 	fs.BoolVar(&o.observe, "observe", false, "observation only: Claude Code and Codex go to their models themselves and send their log to the gateway; when the gateway is down they keep working, without the log (the employee's file can say so itself)")
 	fs.BoolVar(&o.user, "user", false, "without administrator rights, for a logon script of a group policy: only the settings in this person's own profile (~/.claude/settings.json, ~/.codex/config.toml), which they can change; no CA, nothing of the machine's, no MCP servers for Claude Code")
+	fs.StringVar(&o.journal, "journal", "", "open this person's own journal in the browser, signed in: the address of the page, https://view.office.example:8096 (the page's own_journal must be on). Changes nothing on the machine")
 	fs.BoolVar(&o.remove, "remove", false, "take all of it away (with -user: what -user put into the profile)")
 	fs.BoolVar(&o.noPause, "no-pause", false, "do not wait for Enter at the end")
 	showVersion := fs.Bool("version", false, "print the version and exit")
@@ -213,6 +222,10 @@ func run(args []string, e env) int {
 	}
 	if o.userHome == "" {
 		return fail("-user-home: the profile (home folder) of the person whose Codex gets the provider")
+	}
+
+	if o.journal != "" {
+		return end(openJournal(&o, e))
 	}
 
 	var s *clientsetup.Setup
@@ -263,6 +276,11 @@ func run(args []string, e env) int {
 		fmt.Fprintf(e.stdout, "\nDone: Claude Code and Codex on this machine send their requests through the gateway as %s.\n", who)
 	}
 	fmt.Fprintln(e.stdout, "Close their windows that are open now and start them again: a program started before does not see the new settings.")
+	if !o.noCodex {
+		// Codex 0.179: окно терминала говорит с фоновым процессом, и тот живёт
+		// с настройками, с которыми запущен (P-975).
+		fmt.Fprintln(e.stdout, "Codex may also keep a process of its own in the background, with the settings it started with: `codex app-server daemon stop` ends it, and so does a restart of the computer.")
+	}
 	if o.file != "" {
 		fmt.Fprintf(e.stdout, "Delete %s: it holds the token.\n", o.file)
 	}

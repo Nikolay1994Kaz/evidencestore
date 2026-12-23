@@ -1,6 +1,7 @@
 :root { --bg:#f6f7f9; --card:#fff; --text:#1d2330; --muted:#6b7385; --line:#e3e6ec; --ok:#1f8a4c; --bad:#c0392b; --accent:#2b5fd9;
   --cloud:#2b5fd9; --cloud-bg:#e8eefc; --cloud-text:#1f4bb3; --local:#1f8a4c; --local-bg:#e4f4ea; --local-text:#17683a;
   --refused:#c0392b; --refused-bg:#fdecea; --refused-text:#8c2a20;
+  --exposed:#c26a00; --exposed-bg:#fff4e5; --exposed-text:#8a4b00;
   --hide-bg:#fcefd2; --hide-text:#7a4d00; --fresh:#fff4c9; }
 * { box-sizing: border-box; }
 [hidden] { display:none !important; }
@@ -23,11 +24,20 @@ aside li:hover { background:var(--bg); }
 aside li.on { background:#e8eefc; }
 aside .name { font-weight:600; }
 aside .meta { color:var(--muted); font-size:12px; }
+.silent { margin-top:12px; border-top:1px solid var(--line); padding-top:10px; }
+.silent summary { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--exposed-text); font-weight:600; cursor:pointer; margin-bottom:6px; }
+.silent summary .n { font-variant-numeric:tabular-nums; }
+.silent li.never { cursor:default; } .silent li.never:hover { background:none; }
+.silent .hint { color:var(--muted); font-size:12px; margin:6px 8px 0; }
 td .via { color:var(--muted); font-size:12px; }
 td .via.seen { color:var(--cloud-text); }
-.chip.seen { background:#fff4e5; color:#8a4b00; border:1px solid #f0c27a; }
+.chip.seen { background:var(--exposed-bg); color:var(--exposed-text); border:1px solid #f0c27a; }
+.chip.seen[aria-pressed="true"] { border-color:var(--exposed); font-weight:600; }
 .list { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; }
-.routes { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-bottom:12px; }
+.routes { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:10px; margin-bottom:12px; }
+/* Журнал одного человека (esme): своей модели и правил шлюза у него нет. */
+.personal .routes { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+.personal #r-local, .personal #r-refused, .personal #local-why, .personal .rbar { display:none; }
 .rcard { display:grid; grid-template-columns:1fr auto; align-items:baseline; gap:0 8px; text-align:left; padding:10px 12px; border-radius:8px; border:2px solid transparent; cursor:pointer; font:inherit; }
 .rcard .rlabel { font-size:13px; font-weight:600; }
 .rcard .rnum { font-size:26px; font-weight:600; grid-row:span 2; align-self:center; font-variant-numeric:tabular-nums; }
@@ -36,6 +46,8 @@ td .via.seen { color:var(--cloud-text); }
 .rcard.local { background:var(--local-bg); color:var(--local-text); }
 .rcard.cloud[aria-pressed="true"] { border-color:var(--cloud); }
 .rcard.local[aria-pressed="true"] { border-color:var(--local); }
+.rcard.exposed { background:var(--exposed-bg); color:var(--exposed-text); }
+.rcard.exposed[aria-pressed="true"] { border-color:var(--exposed); }
 .rcard.refused { background:var(--refused-bg); color:var(--refused-text); }
 .rcard.refused[aria-pressed="true"] { border-color:var(--refused); }
 .rcard.bump .rnum { animation:bump .6s ease-out; }
@@ -148,9 +160,12 @@ button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; back
 .path .node.refused { background:var(--refused-bg); border-color:var(--refused); color:var(--refused-text); font-weight:600; }
 .path .arrow { color:var(--muted); }
 .why-box { border-radius:8px; padding:10px 12px; font-size:13px; }
+pre + .why-box { margin-top:10px; }
 .why-box.local { background:var(--local-bg); color:var(--local-text); }
 .why-box.cloud { background:var(--cloud-bg); color:var(--cloud-text); }
 .why-box.refused { background:var(--refused-bg); color:var(--refused-text); }
+.why-box.exposed { background:var(--exposed-bg); color:var(--exposed-text); }
+.why-box.exposed .finds .chip { color:var(--exposed-text); border-color:var(--exposed); }
 .why-box p { margin:0 0 6px; } .why-box p:last-child { margin:0; }
 .why-box .finds { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 6px; }
 .why-box .finds .chip { background:#fff; color:var(--local-text); border-color:var(--local); }
@@ -173,6 +188,7 @@ button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; back
   tbody tr.refused { border-left-color:var(--refused); }
   tbody tr.local td:first-child, tbody tr.cloud td:first-child, tbody tr.refused td:first-child { box-shadow:none; }
   td { border:none; padding:2px 0; }
+  .routes { grid-template-columns:repeat(2, minmax(0, 1fr)); }
   .rcard .rnum { font-size:22px; }
   .parts { grid-template-columns:1fr; }
   .ptable td[data-label]:not(:first-child)::before, .ttable td[data-label]:not(:first-child)::before { content:attr(data-label) ": "; color:var(--muted); font-size:12px; }
@@ -180,6 +196,17 @@ button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; back
   .detail .card { padding:16px; }
   .detail dl { grid-template-columns:1fr; }
 }
+.marks { display:flex; flex-wrap:wrap; gap:3px; margin-top:3px; }
+.marks .chip { padding:0 6px; font-size:11px; }
+.chip.denied { background:var(--refused-bg); color:var(--refused-text); }
+.chip.unbound { background:#fdf3dc; color:#7a5312; border-color:#e3c27a; }
+.calls s.denied { color:var(--refused-text); }
+.call.denied pre { background:var(--refused-bg); border-color:var(--refused); }
+.verdict { display:inline-block; padding:0 8px; border-radius:10px; font-size:12px; }
+.verdict.yes { background:var(--local-bg); color:var(--local-text); font-weight:600; }
+.verdict.no { background:var(--refused-bg); color:var(--refused-text); font-weight:600; }
+.verdict.auto { background:var(--bg); color:var(--muted); border:1px solid var(--line); }
+.note { color:var(--muted); font-size:12px; margin:0 0 6px; }
 @media (prefers-reduced-motion: reduce) {
   .live .pulse, tbody tr.fresh, tbody tr.changed, .rcard.bump .rnum { animation:none; }
   .rbar span { transition:none; }
@@ -187,6 +214,15 @@ button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; back
 .call { margin:6px 0 10px; }
 .call small { color:var(--muted); display:block; }
 .me { color:var(--muted); font-size:13px; flex-basis:100%; }
+/* Свой журнал: людей для выбора нет, и своё имя в каждой строке ни к чему. */
+.own main { grid-template-columns:1fr; } .own aside { display:none; } .own #requests .person { display:none; }
+.resume { font-size:13px; color:var(--muted); }
+.fcount { font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.fcount.bad { color:var(--bad); } .fcount.warn { color:#b7791f; } .fcount.ok { color:var(--ok); }
+.files { list-style:none; margin:0; padding:0; font-size:13px; }
+.files li { overflow-wrap:anywhere; padding:2px 0; } .files small { color:var(--muted); } .files small.problem { color:var(--bad); font-weight:400; }
+.atable .calls.cmd { color:var(--text); font-size:13px; }
+.resume code { display:inline-block; background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:2px 6px; color:var(--text); overflow-wrap:anywhere; }
 .tabs { display:flex; gap:4px; margin-bottom:12px; border-bottom:1px solid var(--line); }
 .tabs button { border:none; background:none; padding:8px 14px; font:inherit; font-weight:600; color:var(--muted); cursor:pointer; border-bottom:3px solid transparent; margin-bottom:-1px; }
 .tabs button[aria-pressed="true"] { color:var(--accent); border-bottom-color:var(--accent); }

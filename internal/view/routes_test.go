@@ -99,7 +99,7 @@ func checkRoutes(t *testing.T, src Source, d routeData) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Routes{Cloud: 3, Local: 4, Why: []Find{{"sticky", 2}, {"card", 1}, {"iin", 1}, {"marker", 1}}}
+	want := Routes{Cloud: 3, Local: 4, Why: []Find{{"sticky", 2}, {"card", 1}, {"iin", 1}, {"marker", 1}}, ExposedWhy: []Find{}}
 	if !reflect.DeepEqual(r, want) {
 		t.Errorf("routes: %+v, want %+v", r, want)
 	}

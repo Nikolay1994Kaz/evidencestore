@@ -167,8 +167,8 @@
   {
    "name": "T27 вопрос из телеметрии номера не держит",
    "file": "internal/llmgate/telemetry.go",
-   "old": "g.tickets.of(t.user, t.session, t.req, prompt, askedPerson, now)",
-   "new": "g.tickets.of(t.user, \"\", t.req, prompt, askedPerson, now)"
+   "old": "g.tickets.of(t.user, t.session, t.req, prompt, askerOf(class, \"\", false), now)",
+   "new": "g.tickets.of(t.user, \"\", t.req, prompt, askerOf(class, \"\", false), now)"
   },
   {
    "name": "T28 правила проекта Codex: заголовок с каталогом остаётся",

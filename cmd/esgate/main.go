@@ -136,9 +136,15 @@ type Config struct {
 	// Windows — esgate.log рядом с файлом настроек: stderr службы не видит
 	// никто.
 	Log string `json:"log"`
-	// Private — проверка личного у маршрутов с адресом локальной модели
-	// ("private" маршрута): что ищется и ключ локальной модели.
+	// Private — проверка личного: что ищется, ключ локальной модели. У
+	// маршрута с адресом локальной модели ("private" маршрута) найденное
+	// уводит запрос к ней, у прочих в облако — помечается (DECISIONS, п. 132).
+	// Нет раздела — ищется обычное.
 	Private *PrivateConfig `json:"private"`
+	// Notify — тревоги о личном, ушедшем в облако: кому и как часто
+	// (notify.go). Нет раздела — тревог нет: сколько и какого ушло, говорят
+	// страница руководителя и /metrics.
+	Notify *NotifyConfig `json:"notify"`
 	// BrowserKey — ключ расширения браузера (esgate browser -key FILE -new
 	// создаёт его): им шлюз подписывает своё расширение и раздаёт его машинам
 	// офиса по адресу /browser/updates.xml (DECISIONS, п. 123). Пусто — не
@@ -168,6 +174,10 @@ type PrivateConfig struct {
 	// StickyHours — сколько часов разговор, ушедший к локальной модели, туда
 	// и ходит; 0 — 24.
 	StickyHours float64 `json:"sticky_hours"`
+	// Mark — false: запросы маршрутов без локальной модели не проверяются, и
+	// личное в них уходит в облако и ложится в квитанции незамеченным; нет —
+	// проверяются.
+	Mark *bool `json:"mark"`
 }
 
 // RouteConfig — маршрут в настройках.
@@ -335,7 +345,7 @@ func loadConfig(path string) (*Config, error) {
 	rel(&c.Log)
 	if c.Private != nil {
 		pc := c.Private
-		p := &llmgate.Private{Finds: pc.Finds, Terms: pc.Terms, Markers: pc.Markers}
+		p := &llmgate.Private{Finds: pc.Finds, Terms: pc.Terms, Markers: pc.Markers, NoMark: pc.Mark != nil && !*pc.Mark}
 		if pc.StickyHours < 0 {
 			errs = append(errs, errors.New("private: sticky_hours is negative"))
 		}
@@ -357,6 +367,11 @@ func loadConfig(path string) (*Config, error) {
 			}
 		}
 		c.private = p
+	}
+	if c.Notify != nil {
+		if err := checkNotify(c.Notify, c.Receipts, rel); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -468,6 +483,7 @@ func main() {
 	showPub := flag.Bool("pubkey", false, "print the gateway's public key (64 hex) and exit: it goes to gateway_key of the store's source")
 	scan := flag.String("scan", "", "print what the private check of the config finds in a request body (a JSON file) and exit: 1 if it would go to the local model")
 	checkOnly := flag.Bool("check", false, "check the settings the way the gateway does when it starts, print the routes and what it would warn about, and exit: 1 if it would not start")
+	notifyTry := flag.Bool("notify-test", false, "send a test message to every target of the config's \"notify\" and exit: 1 if one did not take it")
 	newToken := flag.Bool("new-token", false, "print a new personal token and its SHA-256 for token_sha256 in the users file, and exit")
 	flag.Parse()
 	if *showVersion {
@@ -490,6 +506,9 @@ func main() {
 		openLog(serviceLog(service, "", *path))
 	}
 	fail(err)
+	if *notifyTry {
+		os.Exit(notifyTest(cfg, os.Stdout, os.Stderr))
+	}
 	if *scan != "" {
 		body, err := os.ReadFile(*scan)
 		fail(err)
@@ -505,8 +524,8 @@ func main() {
 		for _, f := range found {
 			fmt.Printf("%s %d\n", f.Kind, f.N)
 		}
-		if privateUnused(cfg) {
-			fmt.Fprintln(os.Stderr, "note: "+privateUnusedNote)
+		if !privateUsed(cfg) {
+			fmt.Fprintln(os.Stderr, "note: "+noLocalModelNote(cfg))
 		}
 		if !ok || len(found) > 0 {
 			os.Exit(1)
@@ -528,6 +547,8 @@ func main() {
 				if r.PrivateModel != "" {
 					line += " as " + r.PrivateModel
 				}
+			} else if !r.Local {
+				line += marksText(cfg)
 			}
 			fmt.Println(line)
 		}
@@ -581,7 +602,13 @@ func main() {
 	rules, err := loadRules(cfg, cfg.Policy, log)
 	fail(err)
 
-	g, err := llmgate.New(gateConfig(cfg, people, rules, key), log)
+	gc := gateConfig(cfg, people, rules, key)
+	raised, err := openAlerts(cfg, log)
+	fail(err)
+	if raised != nil {
+		gc.Exposed = raised.raise(log)
+	}
+	g, err := llmgate.New(gc, log)
 	fail(err)
 	if privateUnused(cfg) {
 		log.Warn(privateUnusedNote, "config", *path)
@@ -592,7 +619,12 @@ func main() {
 	if len(cfg.CollectorSpools) == 0 {
 		log.Warn("collector_spools names no collector: the gateway rotates its receipts file and keeps the rotated files until they are deleted by hand", "rotate_mb", cfg.RotateMB)
 	}
-	run := func(ctx context.Context) error { return serve(ctx, cfg, cert, g, log) }
+	run := func(ctx context.Context) error {
+		// Тревоги последних запросов поднимает и остановка (Gateway.Wait):
+		// очередь закрывается после неё.
+		defer raised.Close()
+		return serve(ctx, cfg, cert, g, raised, log)
+	}
 	if service {
 		fail(runService(run))
 		return
@@ -614,23 +646,33 @@ func startMetrics(addr string, collect func() []metrics.Family) (stop func(), bo
 	return func() { _ = srv.Close() }, ln.Addr().String(), nil
 }
 
-// privateUnused — в настройках есть раздел private (что искать, слова
-// компании), а ни один маршрут не называет локальную модель: запросы никто не
-// проверяет, и все идут в облако. Шлюз раньше запускался с этим молча, а
-// -scan на тех же настройках отвечал «ушёл бы к локальной модели» (P-735).
-func privateUnused(cfg *Config) bool {
-	if cfg.private == nil {
-		return false
+// privateUnused — проверка личного выключена (mark: false), а ни один маршрут
+// не называет локальную модель: запросы никто не проверяет, и все идут в
+// облако. Шлюз раньше запускался с этим молча, а -scan на тех же настройках
+// отвечал «ушёл бы к локальной модели» (P-735).
+func privateUnused(cfg *Config) bool { return !privateUsed(cfg) && !marksPrivate(cfg) }
+
+// marksPrivate — запросы маршрутов без локальной модели проверяются и
+// помечаются (п. 132).
+func marksPrivate(cfg *Config) bool { return cfg.private == nil || !cfg.private.NoMark }
+
+const privateUnusedNote = `"mark" of the "private" section is false, and no route names a local model ("private" of a route): requests are not checked, and every one goes to the model API of its route`
+
+// noLocalModelNote — что станет с личным в запросе, когда уводить его некуда.
+func noLocalModelNote(cfg *Config) string {
+	if marksPrivate(cfg) {
+		return `no route names a local model ("private" of a route): a request with this in it is marked in its receipts and goes to the model API of its route all the same`
 	}
-	for _, r := range cfg.routes {
-		if r.Private != nil {
-			return false
-		}
-	}
-	return true
+	return privateUnusedNote
 }
 
-const privateUnusedNote = `the settings have a "private" section, but no route names a local model ("private" of a route): requests are not checked, and every one goes to the model API of its route`
+// marksText — конец строки -check о маршруте в облако без локальной модели.
+func marksText(cfg *Config) string {
+	if marksPrivate(cfg) {
+		return ", private data is marked and goes there: no local model"
+	}
+	return ", not checked for private data"
+}
 
 const chatNoteUnusedNote = `chat_note is on, but no route sends a private request to a local model ("private" of a route): no answer gets the note`
 
@@ -721,6 +763,13 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 			return "", nil, err
 		}
 	}
+	if cfg.Notify != nil {
+		if dir := filepath.Dir(cfg.Notify.File); exists(dir) {
+			if err := winacl.Check(dir, alertsWhy); err != nil {
+				return "", nil, err
+			}
+		}
+	}
 	if err := gateway.CheckHead(cfg.Head, cfg.Receipts); err != nil {
 		return "", nil, err
 	}
@@ -776,6 +825,7 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 		values, docs := cfg.private.Prints.Counts()
 		lines = append(lines, fmt.Sprintf("private: fingerprints %s: %s of the company's lists, %s", cfg.Private.Fingerprints, count(values, "value"), count(docs, "template")))
 	}
+	lines = append(lines, notifyText(cfg)...)
 	lines = append(lines, browserText(cfg)...)
 	if cfg.ChatNote && !privateUsed(cfg) {
 		log.Warn(chatNoteUnusedNote, "config", path)
@@ -805,7 +855,13 @@ func exists(path string) bool {
 // gateConfig — настройки шлюза из файла настроек, список сотрудников, правила
 // и ключ.
 func gateConfig(cfg *Config, people *users.List, rules *policy.File, key ed25519.PrivateKey) llmgate.Config {
+	var kinds []string
+	var every time.Duration
+	if cfg.Notify != nil {
+		kinds, every = cfg.Notify.Kinds, time.Duration(cfg.Notify.EveryMinutes*float64(time.Minute))
+	}
 	return llmgate.Config{
+		ExposedKinds: kinds, ExposedEvery: every,
 		Routes: cfg.routes, UserHeader: cfg.UserHeader, Users: people, Rules: rules, TokenHeader: cfg.TokenHeader,
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
 		MaxText: cfg.MaxText, Tickets: cfg.Tickets, Private: cfg.private,
@@ -835,7 +891,7 @@ func tidyLoop(ctx context.Context, g *llmgate.Gateway) {
 // serve слушает клиентов, пока ctx не отменят, и останавливается так, чтобы
 // квитанции ответа идущих запросов легли. cert — сертификат TLS; nil —
 // без TLS.
-func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Gateway, log *slog.Logger) error {
+func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Gateway, raised *alerts, log *slog.Logger) error {
 	mux := http.NewServeMux()
 	mux.Handle("/", g)
 	// Журнал клиентов в режиме наблюдения (OTLP/HTTP, п. 119): запросы идут
@@ -876,7 +932,7 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Ga
 	log.Info("esgate is listening", "addr", cfg.Listen, "tls", cert != nil, "routes", strings.Join(routes, ", "),
 		"gateway", cfg.Gateway, "receipts", cfg.Receipts, "rotate_mb", cfg.RotateMB, "max_requests", cfg.MaxRequests, "max_requests_per_person", cfg.MaxRequestsPerPerson, "version", version.String("esgate"))
 	if cfg.MetricsListen != "" {
-		stopMetrics, addr, err := startMetrics(cfg.MetricsListen, g.Metrics)
+		stopMetrics, addr, err := startMetrics(cfg.MetricsListen, raised.metrics(g.Metrics))
 		if err != nil {
 			_ = srv.Close()
 			return fmt.Errorf("metrics_listen: %w", err)

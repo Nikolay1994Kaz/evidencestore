@@ -204,18 +204,28 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	}
 	// Запрос шёл мимо шлюза (п. 119): ушёл в облако сам, шлюз знает о нём по
 	// телеметрии клиента.
-	e.Seen, e.SeenBy, e.Files = "", "", nil
+	e.Seen, e.SeenBy, e.Files, e.Continues = "", "", nil, ""
 	if s := b.Seen; s != nil {
 		e.Seen = strings.TrimSpace(s.Client + " " + s.Version)
 		if e.Seen == "" {
 			e.Seen = "telemetry"
 		}
-		e.SeenBy = s.By
+		e.SeenBy, e.Continues = s.By, s.Continues
 		e.Found = append([]Find(nil), s.Found...)
 	}
 	if len(b.Files) > 0 {
 		e.Files = append([]File(nil), b.Files...)
 	}
+	// Личное ушло в облако (п. 132): мимо шлюза — всё, что нашлось в вопросе,
+	// через шлюз — найденное на маршруте без своей модели.
+	e.exposedAsk = ""
+	if len(b.Exposed) > 0 {
+		e.Found = append([]Find(nil), b.Exposed...)
+		e.exposedAsk = kindsOf(e.Found)
+	} else if b.Seen != nil {
+		e.exposedAsk = kindsOf(e.Found)
+	}
+	e.setExposed()
 	// Программа и субагент — со слов клиента; у запроса мимо шлюза программу
 	// называет телеметрия (у отправленного с сайта программы нет: там сайт).
 	e.Client, e.ClientVersion, e.AgentID, e.Owner = "", "", b.AgentID, b.Owner
@@ -244,14 +254,21 @@ func (e *Entry) setResponse(r gateway.Receipt, b responseBody) {
 	e.Answer, e.AnswerLen = b.Answer, len(b.Answer)
 	e.ToolUses, e.ToolCalls, e.Stop, e.Millis, e.Complete = b.ToolUses, b.ToolCalls, b.Stop, b.Millis, b.Complete
 	e.AnswerUnparsed, e.AnswerBytes, e.AnswerNote = b.Unparsed, b.Bytes, b.Note
-	e.TokensIn, e.TokensOut, e.TokensCache = 0, 0, 0
+	e.TokensIn, e.TokensOut, e.TokensCache, e.CostMicros = 0, 0, 0, 0
 	if b.Usage != nil {
-		e.TokensIn, e.TokensOut, e.TokensCache = b.Usage.In, b.Usage.Out, b.Usage.CacheRead+b.Usage.CacheWrite
+		e.TokensIn, e.TokensOut, e.TokensCache, e.CostMicros = b.Usage.In, b.Usage.Out, b.Usage.CacheRead+b.Usage.CacheWrite, b.Usage.Cost
 	}
-	e.SeenFound, e.Calls = nil, 0
+	e.SeenFound, e.Calls, e.SeenModel, e.Approval, e.Sandbox, e.ToolsMore = nil, 0, "", "", "", 0
 	if s := b.Seen; s != nil {
-		e.SeenFound, e.Calls = append([]Find(nil), s.Found...), s.Calls
+		e.SeenFound, e.Calls, e.SeenModel = append([]Find(nil), s.Found...), s.Calls, s.Model
+		e.Approval, e.Sandbox, e.ToolsMore = s.Approval, s.Sandbox, s.ToolsMore
 	}
+	if len(b.Exposed) > 0 {
+		e.SeenFound = append([]Find(nil), b.Exposed...)
+	}
+	e.exposedAll = kindsOf(e.SeenFound)
+	e.setExposed()
+	e.Checked = e.Checked || b.Checked
 }
 
 // failed — запрос кончился ошибкой: так считает сводка по сотрудникам.

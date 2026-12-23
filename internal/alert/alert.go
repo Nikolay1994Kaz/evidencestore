@@ -1,5 +1,5 @@
-// Package alert — тревоги сборщика: что случилось, файл-очередь и доставка
-// человеку.
+// Package alert — тревоги сборщика (escollect) и шлюза перед моделями (esgate,
+// request.go): что случилось, файл-очередь и доставка человеку.
 //
 // Тревога — строка alerts.jsonl (Event): всё, что есть сказать об одной
 // транзакции агента (несколько поводов разом и сводка: кто, какое действие,
@@ -105,6 +105,9 @@ type Event struct {
 	// Fingerprint — от транзакции в хранилище только отпечаток (намерения
 	// шлюза нет): откатить её нельзя.
 	Fingerprint bool `json:"fingerprint,omitempty"`
+	// Request — запрос сотрудника к модели, о котором тревога шлюза (esgate);
+	// остальных полей о транзакции у неё нет.
+	Request *Request `json:"request,omitempty"`
 }
 
 // Action — действие шлюза по его квитанции (DECISIONS, п. 42): какой шлюз,
@@ -305,6 +308,10 @@ type TextOptions struct {
 	// UndoHint — команда, которой оператор смотрит откат транзакции; {xid}
 	// заменяется её номером. Пусто — без подсказки.
 	UndoHint string
+	// Language, Page — тревогам о запросах (Event.Request): язык (Languages;
+	// пусто — английский) и адрес страницы руководителя — ссылка на карточку
+	// запроса. Пусто — без ссылки.
+	Language, Page string
 }
 
 // maxText — предел текста одного сообщения в знаках: у Telegram — 4096, запас —
@@ -357,6 +364,9 @@ func Field(s string) string { return field(s) }
 // Text — тревога словами, для человека: что случилось, кто и какое действие,
 // сколько строк и чем посмотреть откат.
 func Text(e Event, o TextOptions) string {
+	if e.Request != nil {
+		return requestText(e, o)
+	}
 	var b strings.Builder
 	title := o.Title
 	if title == "" {
@@ -481,6 +491,9 @@ func describeTables(tables map[string]Counts) string {
 // Digest — одно сообщение вместо многих: получатель был недоступен, и тревог
 // накопилось столько, что по одной они завалили бы его.
 func Digest(events []Event, o TextOptions) string {
+	if !slices.ContainsFunc(events, func(e Event) bool { return e.Request == nil }) {
+		return requestDigest(events, o)
+	}
 	title := o.Title
 	if title == "" {
 		title = "collector"

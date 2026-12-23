@@ -62,8 +62,8 @@
   {
    "name": "R10 начало аргументов держит в памяти всю строку (P-929)",
    "file": "internal/llmgate/telemetry.go",
-   "old": "Args: strings.Clone(a), ArgsCut: cut",
-   "new": "Args: a, ArgsCut: cut"
+   "old": "c.Args, c.ArgsCut = strings.Clone(a), cut",
+   "new": "c.Args, c.ArgsCut = a, cut"
   },
   {
    "name": "R11 квитанция вопроса не легла, а пачка принята (P-932)",
@@ -98,8 +98,8 @@
   {
    "name": "R16 долгая сборка рвёт вопрос надвое (P-937)",
    "file": "internal/llmgate/telemetry.go",
-   "old": "\t\tif t.promptID != \"\" {\n\t\t\tidle = telemetryIdlePrompt",
-   "new": "\t\tif t.promptID != \"\" && false {\n\t\t\tidle = telemetryIdlePrompt"
+   "old": "\tcase t.promptID != \"\":\n\t\treturn telemetryIdlePrompt",
+   "new": "\tcase t.promptID != \"\" && false:\n\t\treturn telemetryIdlePrompt"
   },
   {
    "name": "R17 неудачная попытка — сбой всего вопроса (P-938)",

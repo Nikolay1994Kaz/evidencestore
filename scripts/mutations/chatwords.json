@@ -214,7 +214,7 @@
   {
    "name": "N9 note в квитанции не пишется",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\t\t\trb.Note = ex.noted.Load()\n",
+   "old": "\t\trb.Note = ex.noted.Load()\n",
    "new": ""
   },
   {

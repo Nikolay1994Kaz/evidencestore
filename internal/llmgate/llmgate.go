@@ -118,6 +118,9 @@ type Config struct {
 	// Routes — маршруты шлюза (route.go); esgate без маршрутов в настройках
 	// берёт DefaultRoutes.
 	Routes []Route
+	// ObserveOnly — маршрутов может не быть вовсе: шлюз только принимает журнал
+	// клиентов (Telemetry), а к моделям никого не проводит (esme, п. 135).
+	ObserveOnly bool
 	// UserHeader — заголовок с именем отправителя: так шлюз узнаёт его без
 	// списка сотрудников (Users), со слов клиента.
 	UserHeader string
@@ -146,10 +149,17 @@ type Config struct {
 	Transport http.RoundTripper
 	// Now — часы; nil — time.Now.
 	Now func() time.Time
-	// Private — проверка личного у маршрутов с адресом локальной модели
-	// (Route.Private, private.go); nil при таких маршрутах — настройки по
-	// умолчанию.
+	// Private — проверка личного (private.go): у маршрута с адресом локальной
+	// модели (Route.Private) найденное уводит запрос к ней, у прочих в облако
+	// — помечается (exposed.go); nil — настройки по умолчанию.
 	Private *Private
+	// Exposed — тревога: личное ушло в облако (exposed.go). Зовётся по ходу
+	// запроса и возвращаться должна сразу. nil — тревог нет. ExposedKinds — о
+	// каких видах находок; пусто — обо всех. ExposedEvery — об одном человеке
+	// и виде не чаще; 0 — DefaultExposedEvery.
+	Exposed      func(Exposure)
+	ExposedKinds []string
+	ExposedEvery time.Duration
 	// RotateBytes — до какого размера дорастает файл квитанций, прежде чем
 	// шлюз его повернёт (rotate.go); 0 — не поворачивает. Цепочка после
 	// поворота идёт от головы: без HeadPath поворота нет.
@@ -248,6 +258,12 @@ type Gateway struct {
 	// tel — вопросы, о которых шлюз знает по телеметрии клиента
 	// (telemetry.go): запрос шёл мимо шлюза.
 	tel telemetry
+	// exposed — о каком личном, ушедшем в облако, уже была тревога; scans —
+	// места для проверки тел в стороне, bigScans — большое тело проверяется
+	// одно (exposed.go).
+	exposed  exposures
+	scans    chan struct{}
+	bigScans sync.Mutex
 	// reads — места для тел телеметрии и расширения браузера (readSlots).
 	reads readSlots
 }
@@ -283,11 +299,12 @@ func (g *Gateway) Wait() {
 
 // New проверяет настройки и собирает шлюз.
 func New(cfg Config, log *slog.Logger) (*Gateway, error) {
-	routes, err := CheckRoutes(cfg.Routes)
-	if err != nil {
-		return nil, err
+	var err error
+	if len(cfg.Routes) > 0 || !cfg.ObserveOnly {
+		if cfg.Routes, err = CheckRoutes(cfg.Routes); err != nil {
+			return nil, err
+		}
 	}
-	cfg.Routes = routes
 	if !validHeaderName(cfg.UserHeader) {
 		return nil, fmt.Errorf("llmgate: user header %q is not a header name", cfg.UserHeader)
 	}
@@ -352,13 +369,24 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	for _, k := range cfg.ExposedKinds {
+		if !validFind(k) {
+			return nil, fmt.Errorf("llmgate: an alert about %q: there is no such kind of find (%s)", k, strings.Join(allFinds, ", "))
+		}
+	}
+	if cfg.ExposedEvery < 0 {
+		return nil, errors.New("llmgate: the time between alerts is negative")
+	}
+	if cfg.ExposedEvery == 0 {
+		cfg.ExposedEvery = DefaultExposedEvery
+	}
 	if log == nil {
 		log = slog.Default()
 	}
 	if cfg.Transport == nil {
 		cfg.Transport = NewTransport()
 	}
-	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}, perPerson: map[string]int{}, loc: cfg.Location}
+	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}, perPerson: map[string]int{}, loc: cfg.Location, scans: make(chan struct{}, scanSlots())}
 	g.chat = chatLanguages[cfg.ChatLanguage]
 	if cfg.ChatNote {
 		g.noteWords = g.chat
@@ -376,7 +404,7 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		names = append(names, r.Path)
 	}
 	g.routeList = strings.Join(names, ", ")
-	g.tel.turns, g.tel.perUser, g.tel.stop = map[string]*telTurn{}, map[string]int{}, make(chan struct{})
+	g.tel.turns, g.tel.talks, g.tel.perUser, g.tel.stop = map[string]*telTurn{}, map[string]telTalk{}, map[string]int{}, make(chan struct{})
 	var p Private
 	if cfg.Private != nil {
 		p = *cfg.Private
@@ -485,7 +513,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.refuseBusy(w, why, user, r)
 		return
 	}
-	defer g.release(user)
+	// Тело держит в памяти и его проверка в стороне (exposed.go): место
+	// свободно, когда кончилась и она.
+	var scan *bodyScan
+	defer func() { g.releaseAfter(scan, user) }()
 
 	body, status, msg := g.readBody(w, r)
 	if status != 0 {
@@ -540,6 +571,23 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			parsed.Text, parsed.TextCut = g.privacy.sc.redactClip(text, parsed.TextCut, g.cfg.MaxText, ex.echo)
 		}
+	}
+	// Увести личное некуда — оно уйдёт в облако, и об этом скажет квитанция
+	// (exposed.go). Здесь — только новый текст отправителя. У запроса, который
+	// правила не пустили, личное тоже скрыто: он никуда не ушёл, но в журнале
+	// остаётся.
+	marks := allowed && t.route.Private == nil && g.readsBody(&t, enc)
+	var exposed []FindCount
+	if marks || !allowed && g.readsBody(&t, enc) {
+		text := parsed.Text
+		if parsed.TextCut {
+			text = parseRequest(t.ep.kind, body, g.cfg.MaxText+redactMargin).Text
+		}
+		counts := map[string]int{}
+		ex.echo = &echo{}
+		g.args.count(counts, text, ex.echo)
+		exposed = findCounts(counts)
+		parsed.Text, parsed.TextCut = g.args.redactClip(text, parsed.TextCut, g.cfg.MaxText, ex.echo)
 	}
 	// Служебный запрос чата (DECISIONS п. 108) — заголовок разговора, метки,
 	// продолжения: Open WebUI называет его класс в X-OpenWebUI-Task. Это не
@@ -603,6 +651,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Private:  ex.private,
 		Task:     ex.task,
 	}
+	if pol == nil || pol.Refused == "" { // не пущенный правилами никуда не ушёл
+		rb.Exposed = exposed
+	}
 	if parsed.ToolResults > 0 {
 		rb.ToolResults = &sizeCount{N: parsed.ToolResults, Bytes: parsed.ToolResultBytes, Actions: parsed.Actions}
 	}
@@ -641,6 +692,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		to = "local"
 	}
 	g.stats.forward(t.route.Path, to)
+	if marks {
+		scan = g.scanBehind(body)
+		ex.scan, ex.asked, ex.department, ex.owner, ex.session = scan, exposed, who.department, who.owner, session
+	}
 	if via != "" {
 		g.stats.add(&g.stats.vouched, via)
 	}
@@ -911,9 +966,10 @@ func (g *Gateway) observe(resp *http.Response) error {
 	ex.contentType = clipUTF8(resp.Header.Get("Content-Type"), 128)
 	ex.contentEncoding = clipUTF8(resp.Header.Get("Content-Encoding"), 64)
 	maxText := g.cfg.MaxText
-	if ex.private != nil {
-		// Ответ локальной модели: найденное заменяется раньше обрезки
-		// (finish), поэтому текст берётся с запасом.
+	if ex.private != nil || ex.scan != nil {
+		// Ответ локальной модели и ответ на запрос, который проверяется в
+		// стороне: найденное заменяется раньше обрезки (record), поэтому текст
+		// берётся с запасом.
 		maxText += redactMargin
 	}
 	ex.watch = newWatcher(ex.kind, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding"), ex.stream, maxText)
@@ -1088,8 +1144,15 @@ type exchange struct {
 	note  string
 	noted atomic.Bool
 	// echo — значения, найденные в запросе, ушедшем к локальной модели: их
-	// повтор заменяется в тексте ответа и в аргументах вызовов (P-704).
+	// повтор заменяется в тексте ответа и в аргументах вызовов (P-704). У
+	// запроса, который проверяется в стороне, — найденные в новом тексте;
+	// ответ скрывается по найденным во всём теле (scan.echo).
 	echo *echo
+	// scan — проверка тела в стороне (exposed.go); nil — её нет. asked — что
+	// нашлось в новом тексте; department, owner, session — для тревоги.
+	scan                       *bodyScan
+	asked                      []FindCount
+	department, owner, session string
 
 	status  int      // статус ответа модели; 0 — ответа не было
 	failure string   // почему ответа не было
@@ -1103,39 +1166,73 @@ type exchange struct {
 }
 
 // finish кладёт квитанцию ответа: один раз, когда ответ кончился, оборвался
-// или его не было.
+// или его не было. Проверка тела в стороне ещё идёт — квитанция ложится, когда
+// она кончится: ответ клиенту этого не ждёт (exposed.go).
 func (ex *exchange) finish() {
 	ex.once.Do(func() {
-		g := ex.g
-		now := g.cfg.Now()
-		rb := responseBody{Req: ex.req, Status: ex.status, Error: ex.failure, Millis: now.Sub(ex.start).Milliseconds()}
-		if ex.status == 0 && rb.Error == "" {
-			rb.Error = "no-response"
+		now := ex.g.cfg.Now()
+		if ex.watch != nil {
+			ex.watch.close()
 		}
-		if w := ex.watch; w != nil {
-			w.close()
-			rb.Answer, rb.AnswerCut = w.text.String(), w.text.cut
-			if ex.private != nil { // ответ локальной модели мог повторить личное
-				rb.Answer, rb.AnswerCut = g.privacy.sc.redactClip(rb.Answer, rb.AnswerCut, g.cfg.MaxText, ex.echo)
-			}
-			rb.ToolUses = w.tools
-			rb.ToolCalls = g.toolCalls(w.calls, ex.echo)
-			rb.Stop = w.stop
-			rb.Usage = w.usage.report()
-			rb.Bytes = w.n
-			rb.SHA256 = hex.EncodeToString(w.sum.Sum(nil))
-			rb.Complete = w.complete
-			rb.Unparsed = w.unparsed
-			rb.Note = ex.noted.Load()
-			if rb.Error == "" {
-				rb.Error = w.errType
-			}
+		if ex.scan.ready(scanGrace) {
+			ex.record(now)
+			return
 		}
-		g.outcome(ex, now, rb)
-		g.log.Info("request", "user", ex.user, "route", ex.route, "path", ex.path, "model", ex.model, "status", ex.status,
-			"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(), "task", ex.task,
-			"content_type", ex.contentType, "content_encoding", ex.contentEncoding, "req", ex.req)
+		// Остановку (Wait) держит и этот остаток: счёт идущих здесь ещё не
+		// ноль — запрос не кончился.
+		ex.g.inflight.Add(1)
+		go func() {
+			defer ex.g.inflight.Done()
+			<-ex.scan.done
+			ex.record(now)
+		}()
 	})
+}
+
+// record — квитанция ответа, строка журнала и тревога о личном. now — когда
+// ответ кончился.
+func (ex *exchange) record(now time.Time) {
+	g := ex.g
+	rb := responseBody{Req: ex.req, Status: ex.status, Error: ex.failure, Millis: now.Sub(ex.start).Milliseconds()}
+	if ex.status == 0 && rb.Error == "" {
+		rb.Error = "no-response"
+	}
+	values := ex.echo
+	if ex.scan != nil {
+		values = ex.scan.echo
+		rb.Exposed = ex.scan.found
+		rb.Checked = ex.scan.ok && len(ex.scan.found) == 0 && len(ex.asked) == 0
+	}
+	if w := ex.watch; w != nil {
+		rb.Answer, rb.AnswerCut = w.text.String(), w.text.cut
+		if ex.private != nil || ex.scan != nil { // ответ мог повторить личное из запроса
+			rb.Answer, rb.AnswerCut = g.args.redactClip(rb.Answer, rb.AnswerCut, g.cfg.MaxText, values)
+		}
+		rb.ToolUses = w.tools
+		rb.ToolCalls = g.toolCalls(w.calls, values)
+		rb.Stop = w.stop
+		rb.Usage = w.usage.report()
+		rb.Bytes = w.n
+		rb.SHA256 = hex.EncodeToString(w.sum.Sum(nil))
+		rb.Complete = w.complete
+		rb.Unparsed = w.unparsed
+		rb.Note = ex.noted.Load()
+		if rb.Error == "" {
+			rb.Error = w.errType
+		}
+	}
+	g.outcome(ex, now, rb)
+	found := maxCounts(ex.asked, rb.Exposed)
+	g.log.Info("request", "user", ex.user, "route", ex.route, "path", ex.path, "model", ex.model, "status", ex.status,
+		"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(), "exposed", reasons(found), "task", ex.task,
+		"content_type", ex.contentType, "content_encoding", ex.contentEncoding, "req", ex.req)
+	// Модель, до которой не дошли, личного не получила.
+	if len(found) > 0 && ex.failure != "upstream-unreachable" && ex.failure != "not-forwarded" {
+		for _, f := range found {
+			g.stats.add(&g.stats.exposed, f.Kind)
+		}
+		g.expose(Exposure{At: now, Req: ex.req, User: ex.user, Department: ex.department, Owner: ex.owner, Client: ex.route, Found: found}, ex.session)
+	}
 }
 
 // toolCalls — вызовы инструментов для квитанции ответа: что модель
@@ -1253,6 +1350,10 @@ type requestBody struct {
 	// (telemetry.go): Route — TelemetryRoute, Upstream пуст, Bytes и SHA256 —
 	// текста вопроса, каким его прислал клиент.
 	Seen *SeenNote `json:"seen,omitempty"`
+	// Exposed — личное в новом тексте запроса, который ушёл в облако как есть:
+	// у маршрута нет своей модели, и увести его было некуда (exposed.go). Вид и
+	// число; в Prompt найденное заменено видом.
+	Exposed []FindCount `json:"exposed,omitempty"`
 	// Files — файлы, которые человек приложил на сайте (browser.go): имя,
 	// вид, размер, хэш; содержимого нет.
 	Files []FileNote `json:"files,omitempty"`
@@ -1289,6 +1390,13 @@ type responseBody struct {
 	// вызванные инструменты, Bytes и SHA256 — ответов, каким их прислал
 	// клиент.
 	Seen *SeenNote `json:"seen,omitempty"`
+	// Exposed — личное во всём теле запроса, который ушёл в облако как есть
+	// (exposed.go): и в прошлых ходах разговора, и в том, что прочитал агент.
+	// Checked — тело проверено целиком, и личного в нём нет. Ни того, ни
+	// другого — проверки не было: маршрут к своей модели, сжатое или
+	// неразобранное тело, проверка выключена.
+	Exposed []FindCount `json:"exposed,omitempty"`
+	Checked bool        `json:"checked,omitempty"`
 }
 
 // sizeCount — результаты инструментов запроса: сколько их, размер и номера
@@ -1306,6 +1414,13 @@ type toolCallOut struct {
 	Name    string `json:"name"`
 	Args    string `json:"args,omitempty"`
 	ArgsCut bool   `json:"args_cut,omitempty"`
+	// Verdict — кто пропустил или запретил вызов, OK — удался ли он, Error —
+	// вид ошибки: со слов клиента, у вопроса мимо шлюза (telemetry.go). Через
+	// шлюз видно только то, о чём модель попросила; нет OK — не выполнялся
+	// или клиент не сказал.
+	Verdict *toolVerdict `json:"verdict,omitempty"`
+	OK      *bool        `json:"ok,omitempty"`
+	Error   string       `json:"error,omitempty"`
 }
 
 // refuse — отказ самого шлюза, в форме ошибки API модели: клиент покажет

@@ -35,6 +35,7 @@ type stats struct {
 	upstream  map[string]int64    // маршрут → модель не ответила
 	unwritten map[string]int64    // шаг (request, response) → квитанций не легло
 	vouched   map[string]int64    // доверенная служба → переданных запросов людей, которых она назвала
+	exposed   map[string]int64    // вид находки → запросов, с которыми он ушёл в облако (exposed.go)
 	// inFlight — запросы к модели, которые идут сейчас (между take и
 	// release); rotated — повёрнутых файлов осталось после прохода чистки.
 	inFlight atomic.Int64
@@ -75,9 +76,9 @@ func (g *Gateway) Metrics() []metrics.Family {
 		return out
 	}
 	refused, upstream, unwritten := labeled("why", s.refused), labeled("route", s.upstream), labeled("step", s.unwritten)
-	vouched := labeled("via", s.vouched)
+	vouched, exposed := labeled("via", s.vouched), labeled("kind", s.exposed)
 	s.mu.Unlock()
-	for _, x := range [][]metrics.Sample{fwd, refused, upstream, unwritten, vouched} {
+	for _, x := range [][]metrics.Sample{fwd, refused, upstream, unwritten, vouched, exposed} {
 		sort.Slice(x, func(i, j int) bool { return labelKey(x[i]) < labelKey(x[j]) })
 	}
 	g.mu.Lock()
@@ -88,6 +89,7 @@ func (g *Gateway) Metrics() []metrics.Family {
 		{Name: "esgate_requests_total", Help: "requests to the models forwarded after their request receipt, by route and where they went (cloud or local)", Type: metrics.Counter, Samples: fwd},
 		{Name: "esgate_refused_total", Help: "requests refused before they left, by why: path, sender, vouch (a service that vouches for people named nobody the gateway lets in, or came from another address), busy (over max_requests), person (over max_requests_per_person), body, receipt (the request receipt was not written), rule (no rule of the rules file lets the person use the route), limit (the person has used the requests a day their rule allows); a refusal by rule or limit has its receipts", Type: metrics.Counter, Samples: refused},
 		{Name: "esgate_requests_vouched_total", Help: "requests forwarded for people a service named (Open WebUI), by via: the service; they are in esgate_requests_total too", Type: metrics.Counter, Samples: vouched},
+		{Name: "esgate_private_to_cloud_total", Help: "requests that went to a cloud model with something private in them, by kind (iin, card, phone...): through a route without a local model, past the gateway (telemetry) or from the browser; a request with two kinds is counted in both", Type: metrics.Counter, Samples: exposed},
 		{Name: "esgate_upstream_failures_total", Help: "forwarded requests the model API did not answer, by route", Type: metrics.Counter, Samples: upstream},
 		{Name: "esgate_receipts_unwritten_total", Help: "receipts that could not be written, by step: a request so refused, a response kept in memory or lost", Type: metrics.Counter, Samples: unwritten},
 		metrics.One("esgate_response_receipts_owed", "response receipts held in memory until the receipts file takes them", metrics.Gauge, float64(owed)),

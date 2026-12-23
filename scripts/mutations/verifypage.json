@@ -1,0 +1,118 @@
+{
+ "packages": [
+  "./internal/verifypage/",
+  "./scripts/verifypage/"
+ ],
+ "run": "",
+ "note": "Проверка доказательства в браузере (DECISIONS п. 136): из чего собирается страница, что ей разрешает CSP, диск программы в памяти, перевод пунктов отчёта. Сам вид страницы проверяет scripts/verifypage/check.sh в Chrome.",
+ "mutations": [
+  {
+   "name": "V1 в странице не программа",
+   "file": "internal/verifypage/verifypage.go",
+   "old": "\tif !bytes.HasPrefix(p.Program, []byte(\"\\x00asm\")) {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "V2 страница без служб времени",
+   "file": "internal/verifypage/verifypage.go",
+   "old": "\tif len(p.Roots) == 0 {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "V3 вшит не сертификат",
+   "file": "internal/verifypage/verifypage.go",
+   "old": "x509.ParseCertificate(r.DER); err != nil {",
+   "new": "x509.ParseCertificate(r.DER); err != nil && false {"
+  },
+  {
+   "name": "V4 скрипт кончает свой элемент",
+   "file": "internal/verifypage/verifypage.go",
+   "old": "strings.Contains(low, \"</script\") || ",
+   "new": ""
+  },
+  {
+   "name": "V5 разрешён любой вшитый скрипт",
+   "file": "internal/verifypage/verifypage.go",
+   "old": "script-src 'wasm-unsafe-eval'",
+   "new": "script-src 'unsafe-inline' 'wasm-unsafe-eval'"
+  },
+  {
+   "name": "V6 стиль страницы запрещён",
+   "file": "internal/verifypage/verifypage.go",
+   "old": "\"; style-src \" + hash(style) + \"",
+   "new": "\"; style-src 'none'"
+  },
+  {
+   "name": "V7 данные кончают свой элемент",
+   "file": "internal/verifypage/verifypage.go",
+   "old": "\t\t\tv = strings.ReplaceAll(v, \"<\", `\\u003c`)\n",
+   "new": ""
+  },
+  {
+   "name": "V8 странице разрешены соединения",
+   "file": "internal/verifypage/verifypage.go",
+   "old": "\tcsp := \"default-src 'none'; ",
+   "new": "\tcsp := \"default-src 'none'; connect-src https:; "
+  },
+  {
+   "name": "V9 вызовы идут разом и мешают друг другу",
+   "file": "internal/verifypage/engine.js",
+   "old": "      busy = job.catch(() => undefined);",
+   "new": "      busy = Promise.resolve();"
+  },
+  {
+   "name": "V10 код выхода потерян",
+   "file": "internal/verifypage/engine.js",
+   "old": "      go.exit = (c) => { code = c; };",
+   "new": "      go.exit = () => { code = 0; };"
+  },
+  {
+   "name": "V11 ошибки программы — среди отчёта",
+   "file": "internal/verifypage/engine.js",
+   "old": "std[fd].push(part); return length;",
+   "new": "std[1].push(part); return length;"
+  },
+  {
+   "name": "V12 тела записей не отданы",
+   "file": "internal/verifypage/engine.js",
+   "old": "if (p.startsWith(\"/out/\") && !n.dir)",
+   "new": "if (false && !n.dir)"
+  },
+  {
+   "name": "V13 запись в файл теряет конец",
+   "file": "internal/verifypage/engine.js",
+   "old": "          f.node.data = grown;",
+   "new": "          f.node.data = grown.subarray(0, size - 1);"
+  },
+  {
+   "name": "V14 пункт отчёта без русских слов",
+   "file": "internal/verifypage/checks.ru.json",
+   "old": " \"the record parses\": \"запись читается\",\n",
+   "new": ""
+  },
+  {
+   "name": "V15 слова для пункта, которого нет",
+   "file": "internal/verifypage/checks.ru.json",
+   "old": " \"the record parses\": \"запись читается\",\n",
+   "new": " \"the record parses\": \"запись читается\",\n \"the record is true\": \"запись правдива\",\n"
+  },
+  {
+   "name": "V16 примечание не узнаётся",
+   "file": "internal/verifypage/notes.ru.json",
+   "old": "\"what is proven is that these bytes came",
+   "new": "\"what is proven is that those bytes came"
+  },
+  {
+   "name": "V17 страница что-то отправляет",
+   "file": "internal/verifypage/app.js",
+   "old": "    draw();\n    check();\n  }\n\n  const names",
+   "new": "    draw();\n    check();\n    fetch(\"https://example.com\");\n  }\n\n  const names"
+  },
+  {
+   "name": "V18 служба из configs/tsa не вшита",
+   "file": "scripts/verifypage/main.go",
+   "old": ", {\"nca-kz\", \"НУЦ РК\", \"the NCA of Kazakhstan\"}",
+   "new": ""
+  }
+ ]
+}
