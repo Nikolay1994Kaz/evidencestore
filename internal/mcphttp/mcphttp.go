@@ -388,7 +388,7 @@ func (s *Server) read(t *tool, in input) (string, error) {
 	out := map[string]any{"records": rows}
 	if cut {
 		out["truncated"] = true
-		out["note"] = "the list is cut here, and the system may have more records than these: do not count by it and do not say that nothing else is there; narrow the search or ask for the next ones"
+		out["note"] = "the list is cut here, and the system may have more records than these: do not count by it and do not say that nothing else is there; narrow the search, or take the next page if the tool has pages"
 	}
 	return jsonText(out), nil
 }

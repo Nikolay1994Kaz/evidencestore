@@ -358,7 +358,21 @@ var sites = []site{
 					reply(w, 409, map[string]any{"errors": map[string]any{}, "errorMessages": []any{"Версия задачи устарела"}, "statusCode": 409})
 					return true
 				}
-				set(rec, body)
+				// Исполнитель — строкой (логин или номер), а в записи — объектом;
+				// null очищает поле, и пустого в записи нет вовсе.
+				for k, v := range body {
+					switch who, isText := v.(string); {
+					case v == nil:
+						delete(rec, k)
+					case k == "assignee" && isText:
+						rec[k] = map[string]any{"id": who, "display": "Айгерим"}
+					case k == "assignee":
+						reply(w, 422, map[string]any{"errors": map[string]any{"assignee": "Некорректное значение"}, "errorMessages": []any{}, "statusCode": 422})
+						return true
+					default:
+						set(rec, map[string]any{k: v})
+					}
+				}
 				bump()
 				reply(w, 200, rec)
 			case "POST /v3/issues/SUP-15/transitions/close/_execute":
@@ -375,7 +389,11 @@ var sites = []site{
 			{tool: "find_issues", args: `{"query":"Queue: SUP"}`, want: `{"records":[{"key":"SUP-15"`, sent: `POST /v3/issues/_search?perPage=50 {"query":"Queue: SUP"}`},
 			{tool: "list_transitions", args: `{"key":"SUP-15"}`, want: `{"name":"Закрыть","status":"closed","transition":"close"}`},
 			{tool: "update_issue", args: `{"key":"SUP-15","fields":{"priority":"critical","assignee":"1130000000000001","deadline":"2027-01-31"}}`, want: "committed",
-				sent: `PATCH /v3/issues/SUP-15?version=7 {"assignee":{"id":"1130000000000001"},"deadline":"2027-01-31","priority":{"key":"critical"}}`, left: `"key":"critical"`},
+				sent: `PATCH /v3/issues/SUP-15?version=7 {"assignee":"1130000000000001","deadline":"2027-01-31","priority":{"key":"critical"}}`, left: `"key":"critical"`},
+			{tool: "update_issue", args: `{"key":"SUP-15","fields":{"assignee":null,"deadline":null}}`,
+				want: `"after":{"assignee":null,"deadline":null},"before":{"assignee":"1130000000000001","deadline":"2027-01-31"},"outcome":"committed"`,
+				sent: `PATCH /v3/issues/SUP-15?version=8 {"assignee":null,"deadline":null}`, left: `"version":9`},
+			{tool: "update_issue", args: `{"key":"SUP-15","fields":{"deadline":null}}`, want: `"outcome":"unchanged"`, left: `"version":9`},
 			{tool: "move_issue", args: `{"key":"SUP-15","transition":"reopen","fields":{"status":"closed"}}`, want: "list_transitions has nothing with status closed, transition reopen now; it has: closed", left: `"key":"open"`},
 			{tool: "move_issue", args: `{"key":"SUP-15","fields":{"status":"closed"}}`, want: "committed", sent: "POST /v3/issues/SUP-15/transitions/close/_execute {}", left: `"key":"closed"`},
 		}},

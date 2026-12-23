@@ -564,15 +564,11 @@ def network():
     time.sleep(3)
     check("kill -9, сделано, а ключ к запуску мёртв: исход ждёт", bad and s.last().get("outcome") == "pending", s.last())
     s.put("jira.login", basic)
-    s.srv.kill()
-    s.srv.wait()
-    s.start()
-    s.call("get_issue", key=KEY)
-    for _ in range(60):
+    for _ in range(90):  # сервер спрашивает снова сам: через 5, 10, 20… секунд
         if s.last().get("outcome") != "pending":
             break
         time.sleep(1)
-    check("ключ заменён: исход выяснен: committed", s.last().get("outcome") == "committed" and real("duedate") == want, s.last())
+    check("ключ заменён в файле, без перезапуска: исход выяснен: committed", s.last().get("outcome") == "committed" and real("duedate") == want, s.last())
     s.end()
 
 

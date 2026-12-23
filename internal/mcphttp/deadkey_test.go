@@ -70,11 +70,13 @@ func TestSettleWaitsForANewKey(t *testing.T) {
 	s.Core().HandleContext(t.Context(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update_deal","arguments":{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"paid"}}}`))
 	c.set("STAGE_ID", "WON")
 	c.turnAway("FAILED")
-	if n, err := c.server(r, limits, nil).Settle(t.Context()); n != 0 || err == nil || len(readReceipts(t, r)) != 1 {
+	again := c.server(r, limits, nil)
+	if n, err := again.Settle(t.Context()); n != 0 || err == nil || len(readReceipts(t, r)) != 1 {
 		t.Fatalf("with a dead key: settled %d, %v", n, err)
 	}
+	// Ключ заменили в файле — сервер не перезапускали.
 	c.turnAway("")
-	n, err := c.server(r, limits, nil).Settle(t.Context())
+	n, err := again.Settle(t.Context())
 	if rs := readReceipts(t, r); n != 1 || err != nil || len(rs) != 2 || rs[1].Outcome != "committed" {
 		t.Errorf("with a new key: settled %d, %v; %+v", n, err, rs)
 	}

@@ -40,14 +40,14 @@
           "summary": "string",
           "description": {"type": "string", "absent_when_empty": true},
           "priority": {"type": "string", "about": "The key of the priority, such as critical."},
-          "assignee": {"type": "string", "absent_when_empty": true, "about": "The id of the person, as get_issue shows it."},
-          "deadline": {"type": "date", "absent_when_empty": true}
+          "assignee": {"type": "string", "absent_when_empty": true, "null": true, "about": "The id of the person, as get_issue shows it."},
+          "deadline": {"type": "date", "absent_when_empty": true, "null": true}
         }
       },
       "request": {
         "method": "PATCH", "path": "v3/issues/{key}", "query": {"version": "{version}"},
         "body": {
-          "summary": "{fields.summary}", "description": "{fields.description}", "priority": {"key": "{fields.priority}"}, "assignee": {"id": "{fields.assignee}"}, "deadline": "{fields.deadline}"
+          "summary": "{fields.summary}", "description": "{fields.description}", "priority": {"key": "{fields.priority}"}, "assignee": "{fields.assignee}", "deadline": "{fields.deadline}"
         }
       },
       "ok": {"/key": "{key}"}

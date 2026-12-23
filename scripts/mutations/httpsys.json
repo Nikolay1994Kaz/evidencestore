@@ -1460,13 +1460,13 @@
    "name": "M30 система сказала, что есть ещё, — не замечено",
    "file": "internal/mcphttp/mcphttp.go",
    "old": "\treturn !blank(v)\n",
-   "new": "\treturn false\n"
+   "new": "\treturn !blank(v) && t.page < 0\n"
   },
   {
    "name": "M31 об обрезанном системой списке не сказано",
    "file": "internal/mcphttp/mcphttp.go",
    "old": "return v, t.cut(a, len(x)), nil",
-   "new": "return v, t.cut(a, len(x)) && false, nil"
+   "new": "return v, t.cut(a, len(x)) && len(x) < 0, nil"
   },
   {
    "name": "M32 об обрезанном по правилу списке не сказано",
@@ -1496,7 +1496,7 @@
    "name": "A48 искать в обрезанном списке — можно",
    "file": "internal/mcphttp/change.go",
    "old": "\tif cut {\n",
-   "new": "\tif false {\n"
+   "new": "\tif cut && false {\n"
   },
   {
    "name": "A49 ключ не принят — отказ при любом коде",
