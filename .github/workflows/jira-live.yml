@@ -11,6 +11,10 @@ on:
         description: "Номер задачи, например KAN-1; пусто — самая ранняя за 30 дней"
         required: false
         default: ""
+      deep:
+        description: "Ещё и глубокая проверка: все поля, плохая связь, пределы, одобрение (минут 5)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,7 +24,7 @@ concurrency: jira-live
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,8 +32,15 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - run: mkdir bin && go build -o bin/ ./cmd/esmcp ./cmd/esreceipt
+      - run: mkdir bin && go build -o bin/ ./cmd/esmcp ./cmd/esreceipt ./cmd/esapprove
       - run: python3 -u scripts/jira-live-check.py -bin bin -issue "$ISSUE"
+        env:
+          PYTHONUTF8: "1"
+          ISSUE: ${{ inputs.issue }}
+          JIRA_SITE: ${{ secrets.JIRA_SITE }}
+          JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
+      - if: inputs.deep
+        run: python3 -u scripts/jira-live-deep.py -bin bin -issue "$ISSUE"
         env:
           PYTHONUTF8: "1"
           ISSUE: ${{ inputs.issue }}
