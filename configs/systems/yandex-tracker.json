@@ -19,6 +19,7 @@
       "about": "Find issues with a query in the language of Tracker, 50 at most.",
       "args": {"query": {"type": "string", "about": "Such as Queue: SUP Resolution: empty() \"Sort by\": Updated DESC."}},
       "request": {"method": "POST", "path": "v3/issues/_search", "query": {"perPage": "50"}, "body": {"query": "{query}"}},
+      "more": 50,
       "show": {"key": "/key", "summary": "/summary", "status": "/status/key", "priority": "/priority/key", "assignee_name": "/assignee/display"}
     },
     "list_transitions": {
@@ -39,14 +40,14 @@
           "summary": "string",
           "description": {"type": "string", "absent_when_empty": true},
           "priority": {"type": "string", "about": "The key of the priority, such as critical."},
-          "assignee": {"type": "string", "absent_when_empty": true, "about": "The id of the person, as get_issue shows it."},
-          "deadline": {"type": "date", "absent_when_empty": true}
+          "assignee": {"type": "string", "absent_when_empty": true, "null": true, "about": "The id of the person, as get_issue shows it."},
+          "deadline": {"type": "date", "absent_when_empty": true, "null": true}
         }
       },
       "request": {
         "method": "PATCH", "path": "v3/issues/{key}", "query": {"version": "{version}"},
         "body": {
-          "summary": "{fields.summary}", "description": "{fields.description}", "priority": {"key": "{fields.priority}"}, "assignee": {"id": "{fields.assignee}"}, "deadline": "{fields.deadline}"
+          "summary": "{fields.summary}", "description": "{fields.description}", "priority": {"key": "{fields.priority}"}, "assignee": "{fields.assignee}", "deadline": "{fields.deadline}"
         }
       },
       "ok": {"/key": "{key}"}

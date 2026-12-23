@@ -34,6 +34,8 @@ func TestSettle(t *testing.T) {
 		{"the system is broken", func(c *crm) { c.getCode = 502 }, "", "", "", "crm answered 502"},
 		{"the key is refused", func(c *crm) { c.getCode = 401 }, "", "", "", "did not accept the key"},
 		{"the key has no right", func(c *crm) { c.getCode = 403 }, "", "", "", "crm answered 403"},
+		// «Сделки нет» здесь сказано незнакомцу: исхода ждут до нового ключа.
+		{"the answer is for a stranger", func(c *crm) { c.turnAway("DENIED") }, "", "", "", "did not accept the key of this server (X-Login-Reason: DENIED) and answered as to a stranger (404)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCRM(t, nil)

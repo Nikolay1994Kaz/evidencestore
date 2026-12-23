@@ -6,7 +6,7 @@
 
 Ready descriptions, in [`configs/systems`](../configs/systems): amoCRM, Bitrix24, МойСклад, Kaspi Магазин, Ozon, Jira Cloud and Yandex Tracker.
 
-Status: checked on stand-in servers that answer as the documentation of each system says. **No live system has been tried yet**: before an agent works in yours, [try the description on a record of your own](#setting-it-up). The server reads and changes records; it does not create or delete them, and there is no undo.
+Status: checked on stand-in servers that answer as the documentation of each system says. **Of the live systems only Jira Cloud has been tried** (December 2026), and it answered [an old token](#ready-descriptions) as no stand-in of ours did. So before an agent works in yours, [try the description on a record of your own](#setting-it-up). The server reads and changes records; it does not create or delete them, and there is no undo.
 
 ## What it promises
 
@@ -81,13 +81,15 @@ The key goes only to the system. It is not in the receipts, the log, the alerts 
 | `moysklad.json` | reads and finds customer orders, reads their states; changes the state, the comment and the posting | `https://api.moysklad.ru/api/remap/1.2`; secret `token` | the documentation of JSON API 1.2, December 2026 |
 | `kaspi.json` | reads orders; accepts or cancels one | `https://kaspi.kz/shop/api/v2`; secret `token` | the partner's guide, December 2026 |
 | `ozon.json` | reads prices; sets the price, the price before the discount and the lowest price | `https://api-seller.ozon.ru`; secret `key`, value `client` (Client-Id) | partly from the documentation, partly from the examples of others, December 2026 |
-| `jira.json` | reads and finds issues, reads transitions; changes the summary, assignee, priority and due date; moves an issue to another status | `https://example.atlassian.net`; secret `login` (`email:token` in base64) | the documentation of REST API 3, December 2026 |
+| `jira.json` | reads and finds issues, reads transitions; changes the summary, assignee, priority and due date; moves an issue to another status | `https://example.atlassian.net`; secret `login` (`email:token` in base64) | the documentation of REST API 3, and tried on a live site, December 2026 |
 | `yandex-tracker.json` | the same for Yandex Tracker, and the description of an issue | `https://api.tracker.yandex.net`; secret `token`, value `org` | the documentation of API v3, December 2026 |
 
 - **Kaspi has no test shop**, and a buyer sees every change: give its writers `"approve_over": 0`. Nothing but your rule makes the server ask. An order is named by its code; the id that Kaspi wants with a change the server takes from the order it has just read, so the order a person saw is the one that changes.
 - **Ozon** sets a price in rubles when the request names no currency. The description sends the currency the price has now, so a shop with a contract in tenge keeps its tenge.
 - **Bitrix24** counts the sum of a deal with products from the products, unless the deal is in the mode of a manual sum, and ignores the one sent. The server sees that the record has not changed and says `unknown`, not `committed`. Bitrix24 no longer develops these methods, in favour of its REST 3.0.
 - **Yandex Tracker**: an organization of Yandex Cloud takes the header `X-Cloud-Org-ID` in place of `X-Org-ID`: change the name in the file. The version of the issue goes with the change, so the system itself refuses a change of what somebody has edited meanwhile.
+- **Jira: put the last day of the token into a calendar.** Atlassian gives a token for a year at most, and revokes one that nobody has used for 90 days. After that Jira does not say so plainly: it answers a search with a code of 200 and an empty list, and an issue with «does not exist» (404). The server knows such an answer by its header `X-Seraph-LoginReason` ([`key_refused`](#a-description)) and tells the agent that the key is not accepted; otherwise the agent would tell a person that there are no issues. Take a token without scopes: one with scopes works at another address.
+- **Jira and Tracker**: `null` takes the assignee or the date off an issue.
 - **Jira and Tracker** change a status by a transition. `move_issue` takes the new status, and the server finds the transition that leads there in the list the system gives at that moment. If nothing leads there, it sends nothing and says where the issue can go; if several transitions do, the agent names one of them by its id.
 
 ## A description
@@ -127,7 +129,9 @@ The key goes only to the system. It is not in the receipts, the log, the alerts 
 
 The file is checked whole at start and by `-check`, strictly: an unknown word, a key written twice, a field that is changed and not read back, or an argument that goes nowhere is an error with its place. Places in answers are JSON Pointers (`/data/id`, `/items/0`).
 
-Of the file: `name` (it is in the receipts), `about` (told to the model), `headers` of every request, `error` (where an answer has the words of a refusal: a place, or a list of them), `refused` (below), `tools`. The words at `error` are all that the agent, the receipt and the alert get of a refusal; without them, only the code. Name them, or nobody will know why the system refused.
+Of the file: `name` (it is in the receipts), `about` (told to the model), `headers` of every request, `error` (where an answer has the words of a refusal: a place, or a list of them), `refused` and `key_refused` (below), `tools`. The words at `error` are all that the agent, the receipt and the alert get of a refusal; without them, only the code. Name them, or nobody will know why the system refused.
+
+`key_refused` is for a system that does not answer 401 to a key it does not accept, but goes on as with a stranger: finds nothing, or says that there is no such record. It names the header of the answer that gives this away, and its values: `{"X-Seraph-LoginReason": ["AUTHENTICATED_FAILED"]}`. Such an answer is not read, whatever its code. Try it: put a wrong key into the file and search for something that is there. An empty list with no error means that your system is one of these.
 
 Of every tool:
 
@@ -138,7 +142,7 @@ Of every tool:
 | `args` | the arguments: a name and a type. In `fields` of an `update`, the fields that may be changed |
 | `request` | `method` (`GET` or `POST` to read; `POST`, `PUT` or `PATCH` to change), `path` under `base_url`, `query`, `headers`, `body` |
 
-A type is `string`, `integer`, `number`, `boolean` or `date` (`YYYY-MM-DD`), or an object with `type` and any of: `about`; `enum`, the only values taken; `pattern`, a regular expression for the whole string; `optional`, for an argument; `"as": "string"`, a number sent in quotes. For a field, also: `"absent_when_empty": true`, when the system leaves an empty field out of the record; `"expect": true`, a field that the request does not name but changes, such as the status after a transition. It must be tied to what is sent, by `find` or by an `enum` of one value: otherwise a person would allow the word of the model. The request changes such a field in any case, so every call must name it, as it must the fields `find` looks by: the person sees only what is named. A transition is best a tool of its own, without other fields.
+A type is `string`, `integer`, `number`, `boolean` or `date` (`YYYY-MM-DD`), or an object with `type` and any of: `about`; `enum`, the only values taken; `pattern`, a regular expression for the whole string; `optional`, for an argument; `"as": "string"`, a number sent in quotes. For a field, also: `"null": true`, when it may be emptied: the agent gives `null`, `null` goes where the value would, and the person who allows the change sees an empty new value; `"absent_when_empty": true`, when the system leaves an empty field out of the record; `"expect": true`, a field that the request does not name but changes, such as the status after a transition. It must be tied to what is sent, by `find` or by an `enum` of one value: otherwise a person would allow the word of the model. The request changes such a field in any case, so every call must name it, as it must the fields `find` looks by: the person sees only what is named. A transition is best a tool of its own, without other fields.
 
 `{id}`, `{fields}`, `{fields.stage}` in `path`, `query` and `body` are the values of the model. What it did not give is not sent:
 
@@ -149,6 +153,8 @@ A type is `string`, `integer`, `number`, `boolean` or `date` (`YYYY-MM-DD`), or 
 In a path, a value is one part of it: letters, digits and `_ . ~ @ + = -`. Free text of the model is taken only as a whole value, not as a part of another text, where it could change the meaning of the rest; with `enum` or `pattern` it may be a part. `{token}` in `headers` comes from `secrets` or `values` of the settings.
 
 Of a tool that reads: `result`, where the answer has the record or the list of them (the whole answer without it), and `show`, what the agent sees: names of fields, or names with their places. Of a list, at most `max_rows` records of the agent's rule are given, and the answer says `truncated`.
+
+A system gives a long list in pages, and an agent that got one page would call it everything. `more` says how to tell: the place in the answer that has something when there are more records (`"/next"`, `"/nextPageToken"`), or, where the system does not say, how many records make a full page (`50`). The answer then says `truncated` too, and the agent is told not to count by it. A list cut this way is not good for `find`: nothing is sent.
 
 Of a tool that changes:
 
@@ -173,19 +179,20 @@ A comparison goes by the type: `1000000` and `"1000000.00"` are the same number,
 | the system said so with a value in its answer, and the record could not be read back | `committed`, `seen: unread` | that it was not checked |
 | the system said so with a code alone, and the record could not be read back | `unknown` | not to repeat it; to ask a person |
 | the system said so, and the record still has the previous values after `settle_wait` | `unknown` | not to repeat it; to ask a person |
-| the answer was lost, broke off, or was not clear (a 5xx, a page instead of JSON, a redirect, a timeout, a 200 with both the sign of a success and the words of a refusal), and the record has the new values | `committed`, with `settled` | that the change is made |
+| the answer was lost, broke off, or was not clear (a 5xx, a page instead of JSON, a redirect, a timeout, a 200 with both the sign of a success and the words of a refusal, or a 200 with `key_refused`), and the record has the new values | `committed`, with `settled` | that the change is made |
 | the same, and the record does not have them after `settle_wait` | `unknown` | not to repeat it: it may still come; to ask a person |
 | the system refused: a code of 4xx other than 408, a sign of `refused`, or words at `error` with a 200 and no sign of a success | `failed` | the words of the system |
 | the system refused, and the record has the new values: a proxy before the system may send a request twice, and the refusal is of the second | `committed`, with `settled` and `refused` | that it is made, by this request or by somebody else |
 | the system could not be reached | `failed`: nothing was sent | that nothing was sent |
 | the record already has these values | no receipt | `unchanged`: nothing was sent |
-| the record could not be read before the change | `failed`: nothing was sent | why |
+| the record could not be read before the change: there is none, the system does not answer, or it does not accept the key | `failed`: nothing was sent | why; of the key, to tell the person who runs the server |
 | every change waits for a person (`approve_over: 0`), and there is no approval | `refused`, cause `needs-approval` | the number of the action that waits and where a person decides |
 | the limit of the window | `refused`, cause `window-rows` | not to go on, to ask a person |
 | [the same change](#the-same-change-again) went a short while ago | `refused`, cause `repeated`, `repeats` with its number | what became of the first |
 | the client gave up before the request was sent | `failed`, cause `cancelled` | no answer |
 | the server was killed or crashed between the intent and the outcome, and the record has the new values | `committed`, with `settled`, at the next start or call | nothing new |
 | the same, and the record does not have them | `unknown`, cause `cannot-tell` | nothing new; people get an alert |
+| the same, and the record cannot be read now: the system does not answer, or does not accept the key | none yet: the server asks again, and a new key in the file is taken without a restart | nothing new |
 
 A client that gives up after the request was sent does not stop it: the server waits for the answer, and the receipt says what happened. So it does when the program that started the server over stdio dies, or its window is closed.
 

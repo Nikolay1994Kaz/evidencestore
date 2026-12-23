@@ -112,6 +112,30 @@ func TestFind(t *testing.T) {
 	}
 }
 
+// ⭐ Список, в котором не всё, искать не годится: нужного перехода в нём может не
+// быть, а единственный подходящий — быть не единственным.
+func TestFindInACutList(t *testing.T) {
+	sent := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost:
+			sent++
+			reply(w, 200, map[string]any{"way": "31"})
+		case strings.HasSuffix(r.URL.Path, "/ways"):
+			reply(w, 200, map[string]any{"next": "p2", "ways": []any{map[string]any{"way": "31", "name": "Close", "status": "Done"}}})
+		default:
+			reply(w, 200, map[string]any{"key": "SUP-15", "status": "To Do"})
+		}
+	}))
+	defer srv.Close()
+	file := strings.Replace(moving, `"result":"/ways"`, `"result":"/ways","more":"/next"`, 1)
+	s := New(quick(Config{Agent: "bot", Description: parse(t, file), Address: Address{BaseURL: srv.URL}, Limits: limits}), nil)
+	text, isErr := callTool(t, s, "move", `{"key":"SUP-15","fields":{"status":"Done"},"reason":"r"}`)
+	if !isErr || !strings.Contains(text, "ways gave only a part of its list, and which one to send cannot be told by it: tell the person who runs the server, so nothing was sent") || sent != 0 {
+		t.Errorf("%v %s; %d sent", isErr, text, sent)
+	}
+}
+
 // Искать можно и по аргументу, а не по полю: внутренний номер по артикулу. Не
 // нашлось — названы артикулы, которые есть.
 func TestFindByAnArgument(t *testing.T) {

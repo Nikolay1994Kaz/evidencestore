@@ -370,7 +370,7 @@ func (s *Server) held() context.Context { return context.WithoutCancel(s.ctx) }
 // read — чтение: только поля из show. Записей в списке — не больше предела
 // правила.
 func (s *Server) read(t *tool, in input) (string, error) {
-	v, err := s.fetch(s.held(), t, in)
+	v, cut, err := s.fetch(s.held(), t, in)
 	if err != nil {
 		return "", err
 	}
@@ -378,17 +378,17 @@ func (s *Server) read(t *tool, in input) (string, error) {
 	if !isList {
 		return jsonText(t.shown(v)), nil
 	}
-	more := false
 	if limit := s.lim().MaxRows; len(list) > limit {
-		list, more = list[:limit], true
+		list, cut = list[:limit], true
 	}
 	rows := make([]any, 0, len(list))
 	for _, x := range list {
 		rows = append(rows, t.shown(x))
 	}
 	out := map[string]any{"records": rows}
-	if more {
+	if cut {
 		out["truncated"] = true
+		out["note"] = "the list is cut here, and the system may have more records than these: do not count by it and do not say that nothing else is there; narrow the search, or take the next page if the tool has pages"
 	}
 	return jsonText(out), nil
 }
@@ -415,16 +415,19 @@ type readError struct {
 func (e *readError) Error() string { return e.err.Error() }
 func (e *readError) Unwrap() error { return e.err }
 
-// fetch — ответ на чтение t: то, что лежит по месту result.
-func (s *Server) fetch(ctx context.Context, t *tool, in input) (any, error) {
+// fetch — ответ на чтение t: то, что лежит по месту result; cut — это список, и
+// в нём не всё (tool.cut).
+func (s *Server) fetch(ctx context.Context, t *tool, in input) (v any, cut bool, err error) {
 	a, err := s.c.do(ctx, s.cfg.ReplyTimeout, t, in)
 	if err != nil {
-		return nil, &readError{err: fmt.Errorf("%s did not answer: %w", s.d.Name, err)}
+		return nil, false, &readError{err: fmt.Errorf("%s did not answer: %w", s.d.Name, err)}
 	}
-	fail := func(final bool, format string, args ...any) (any, error) {
-		return nil, &readError{final: final, err: fmt.Errorf(format, args...)}
+	fail := func(final bool, format string, args ...any) (any, bool, error) {
+		return nil, false, &readError{final: final, err: fmt.Errorf(format, args...)}
 	}
 	switch {
+	case a.stranger != "":
+		return fail(false, "%w", a.notAccepted(s.d.Name))
 	case a.code == http.StatusUnauthorized:
 		return fail(false, "%s did not accept the key of this server (401): %s. Tell the person who runs the server", s.d.Name, t.why(a))
 	case a.code == http.StatusNotFound || a.code == http.StatusGone:
@@ -438,9 +441,11 @@ func (s *Server) fetch(ctx context.Context, t *tool, in input) (any, error) {
 		return fail(false, "%s answered %d with something that is not JSON (%d bytes)", s.d.Name, a.code, a.notJSON)
 	}
 	v, ok := at(a.body, t.result)
-	switch v.(type) {
-	case map[string]any, []any:
-		return v, nil
+	switch x := v.(type) {
+	case map[string]any:
+		return v, false, nil
+	case []any:
+		return v, t.cut(a, len(x)), nil
 	}
 	// Записи по месту нет: отказ с кодом 200, пустой список — или описание не
 	// от этой системы.
@@ -455,13 +460,40 @@ func (s *Server) fetch(ctx context.Context, t *tool, in input) (any, error) {
 
 func isText(v any) bool { _, ok := v.(string); return ok }
 
+// cut — у системы есть записи и сверх тех n, что в ответе a: она говорит об этом
+// сама (more) или отдала полную страницу (page).
+func (t *tool) cut(a answer, n int) bool {
+	if t.page > 0 {
+		return n >= t.page
+	}
+	if t.more == "" {
+		return false
+	}
+	v, _ := at(a.body, t.more)
+	return !blank(v)
+}
+
+// blank — по этому месту «ничего»: пусто, 0 и false — так пишут и код ошибки,
+// которой нет, и номер следующей страницы, которой нет.
+func blank(v any) bool {
+	if v == nil {
+		return true
+	}
+	s, _ := text(v)
+	switch strings.TrimSpace(s) {
+	case "", "[]", "{}", "false", "0":
+		return true
+	}
+	return false
+}
+
 // record — одна запись: чтение до и после изменения. Аргументы, которые запись
 // показывает под тем же именем (id и ID — одно), в ней те же: иначе прочтена не
 // та запись — система не поняла условия, или номер и код, которые назвал агент,
 // от разных, — и «было» человек видел бы от одной, а менялась бы другая.
 // in.args — все аргументы изменения, а не только те, что берёт чтение.
 func (s *Server) record(ctx context.Context, t *tool, in input) (map[string]any, error) {
-	v, err := s.fetch(ctx, t, in)
+	v, _, err := s.fetch(ctx, t, in)
 	if err != nil {
 		return nil, err
 	}
@@ -508,14 +540,9 @@ func (t *tool) shows(name string) (string, bool) {
 func (t *tool) said(a answer) (string, bool) {
 	var words []string
 	for _, place := range t.errorAt {
-		v, ok := at(a.body, place)
-		if !ok || v == nil {
-			continue
-		}
-		s, _ := text(v)
-		// Пустое, 0 и false — «ошибки нет»: так пишут её код.
-		if s = strings.TrimSpace(s); s != "" && s != "[]" && s != "{}" && s != "false" && s != "0" {
-			words = append(words, s)
+		if v, _ := at(a.body, place); !blank(v) {
+			s, _ := text(v)
+			words = append(words, strings.TrimSpace(s))
 		}
 	}
 	return oneLine(strings.Join(words, "; ")), len(words) > 0

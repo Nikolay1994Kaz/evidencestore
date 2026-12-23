@@ -311,10 +311,35 @@ func (c *client) cleanAll(v any) any {
 // теле, которое не JSON; само оно никуда не идёт: в странице или в оборванном
 // ответе может быть и вся запись, с полями, которых агенту не показывают, и
 // ключ в любом виде. body == nil и notJSON == 0 — тела нет.
+//
+// stranger — ключ не принят, и система ответила как незнакомцу («заголовок:
+// значение», key_refused): тело тогда не читается. Пустой список и «такой записи
+// нет» в нём значат «тебе её не видно» (P-992).
 type answer struct {
-	code    int
-	body    any
-	notJSON int
+	code     int
+	body     any
+	notJSON  int
+	stranger string
+}
+
+// stranger — каким заголовком ответа h система сказала, что ключ не принят; ""
+// — не сказала.
+func (d *Description) stranger(h http.Header) string {
+	for _, name := range sortedKeys(d.keyRefused) {
+		for _, line := range h.Values(name) {
+			for v := range strings.SplitSeq(line, ",") {
+				if v = strings.TrimSpace(v); slices.ContainsFunc(d.keyRefused[name], func(x string) bool { return strings.EqualFold(x, v) }) {
+					return name + ": " + v
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// notAccepted — слова об ответе незнакомцу (stranger).
+func (a answer) notAccepted(system string) error {
+	return fmt.Errorf("%s did not accept the key of this server (%s) and answered as to a stranger (%d), so what it said means nothing. Tell the person who runs the server", system, a.stranger, a.code)
 }
 
 // notSentError — запрос не ушёл: соединения не было, и система о нём не знает.
@@ -352,6 +377,9 @@ func (c *client) do(ctx context.Context, timeout time.Duration, t *tool, in inpu
 		// чтение не действует: молчащая система держала бы вызов вечно, а с ним
 		// замок действий агента и остановку сервера.
 		return answer{}, errors.New("it answered 101 and went over to another protocol, which is no answer")
+	}
+	if who := c.d.stranger(resp.Header); who != "" {
+		return answer{code: resp.StatusCode, stranger: who}, nil
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	if err != nil {

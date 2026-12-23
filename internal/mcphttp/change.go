@@ -17,6 +17,9 @@ package mcphttp
 //	нет или непонятен              новое               committed, выяснено по записи (settled)
 //	нет или непонятен              всё прочее          unknown: запрос мог задержаться
 //
+// Ключ не принят (key_refused) — отказ, если код ответа 4xx. С иным кодом ответ
+// непонятен: незнакомцу система могла и позволить.
+//
 // Непонятен и ответ 200 не с JSON, и ответ, где признак успеха стоит рядом со
 // словами отказа. Перед тем как сказать «неизвестно», сервер ждёт SettleWait и
 // смотрит ещё. А отказ — ответ на запрос, который дошёл последним: PUT, на
@@ -222,9 +225,12 @@ func repeated(d *mcpcore.Doubt) error {
 // find ищет {found} (finder): по списку, который система отдаёт сейчас.
 func (s *Server) find(ctx context.Context, t *tool, in input) (any, error) {
 	f := t.find
-	v, err := s.fetch(ctx, f.in, in)
+	v, cut, err := s.fetch(ctx, f.in, in)
 	if err != nil {
 		return nil, fmt.Errorf("%s was asked for what to send: %w", f.in.name, err)
+	}
+	if cut {
+		return nil, fmt.Errorf("%s gave only a part of its list, and which one to send cannot be told by it: tell the person who runs the server", f.in.name)
 	}
 	list, isList := v.([]any)
 	if !isList {
@@ -304,6 +310,12 @@ func (t *tool) confirms() bool {
 
 // judge — ответ a на изменение in: сделано, отказ или не понять.
 func (t *tool) judge(system string, in input, a answer) (verdict, error) {
+	if a.stranger != "" {
+		if a.code/100 == 4 && a.code != http.StatusRequestTimeout {
+			return notMade, a.notAccepted(system)
+		}
+		return unclear, a.notAccepted(system)
+	}
 	// Не JSON — отвечала не система: прокси, вход в сеть, «ведутся работы».
 	done := a.code/100 == 2 && a.notJSON == 0
 	for _, k := range t.ok {

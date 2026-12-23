@@ -28,6 +28,7 @@
         "query": {"page[number]": "{page}", "page[size]": "100", "filter[orders][state]": "{state}", "filter[orders][creationDate][$ge]": "{since}"}
       },
       "result": "/data",
+      "more": 100,
       "show": {"id": "/id", "code": "/attributes/code", "status": "/attributes/status", "state": "/attributes/state", "totalPrice": "/attributes/totalPrice", "creationDate": "/attributes/creationDate"}
     },
     "accept_order": {

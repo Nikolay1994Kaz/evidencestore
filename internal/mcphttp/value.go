@@ -57,6 +57,8 @@ type param struct {
 	// слова поле, которого в записи нет, — ошибка описания: сверить изменение
 	// было бы не с чем.
 	absent bool
+	// null — поле можно очистить: агент даёт null, и null уходит в запрос.
+	null bool
 }
 
 // newParam — параметр по файлу: тип словом или {"type": …}. field — поле, а не
@@ -69,7 +71,7 @@ func newParam(p problems, raw json.RawMessage, field bool) *param {
 			return &param{kind: typeString}
 		}
 	}
-	q := &param{kind: f.Type, about: f.About, optional: f.Optional != "", part: f.Optional == optionalPart, text: f.As != "", expect: f.Expect, absent: f.Absent}
+	q := &param{kind: f.Type, about: f.About, optional: f.Optional != "", part: f.Optional == optionalPart, text: f.As != "", expect: f.Expect, absent: f.Absent, null: f.Null}
 	if !slices.Contains(types, f.Type) {
 		p.add("the type %q is not one of %s", f.Type, strings.Join(types, ", "))
 		q.kind = typeString
@@ -81,8 +83,11 @@ func newParam(p problems, raw json.RawMessage, field bool) *param {
 	if field && q.optional {
 		p.add("optional: every field is; the model names those it changes")
 	}
-	if !field && (f.Expect || f.Absent) {
-		p.add("expect and absent_when_empty are for fields, not for arguments")
+	if !field && (f.Expect || f.Absent || f.Null) {
+		p.add("expect, absent_when_empty and null are for fields, not for arguments")
+	}
+	if f.Null && f.Expect {
+		p.add("null: a field that is only expected (expect) is not sent, so it cannot be emptied")
 	}
 	if f.Pattern != "" {
 		re, err := regexp.Compile("^(?:" + f.Pattern + ")$")
@@ -124,6 +129,9 @@ var shownNumberRE = regexp.MustCompile(`^[+-]?[0-9]{1,60}(\.[0-9]{0,60})?([eE][+
 // check — годится ли значение агента: тип, вид, перечень. Ошибка — слова
 // модели.
 func (q *param) check(v any) error {
+	if v == nil && q.null {
+		return nil
+	}
 	switch q.kind {
 	case typeString, typeDate:
 		s, ok := v.(string)
@@ -280,6 +288,9 @@ func (t *tool) input(a map[string]any) (input, error) {
 			return in, fmt.Errorf("the field %s cannot be changed here, and nothing was sent; the fields are %s", short(name, 60), strings.Join(sortedKeys(t.fields), ", "))
 		}
 		if err := q.check(fields[name]); err != nil {
+			if q.null {
+				err = fmt.Errorf("%w; null empties the field", err)
+			}
 			return in, fmt.Errorf("%s: %w", name, err)
 		}
 		in.fields[name] = fields[name]

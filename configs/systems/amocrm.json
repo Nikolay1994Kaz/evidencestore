@@ -17,6 +17,7 @@
       "args": {"words": "string", "page": {"type": "integer", "optional": true, "about": "From 1; 50 deals on a page."}},
       "request": {"method": "GET", "path": "api/v4/leads", "query": {"query": "{words}", "page": "{page}", "limit": "50"}},
       "result": "/_embedded/leads",
+      "more": "/_links/next",
       "show": ["id", "name", "price", "status_id", "pipeline_id", "responsible_user_id"]
     },
     "list_pipelines": {
