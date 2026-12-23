@@ -1,0 +1,37 @@
+# Описание configs/systems/jira.json на живой Jira Cloud — только руками, кнопкой
+# «Run workflow». Нужны секреты репозитория JIRA_SITE (https://имя.atlassian.net) и
+# JIRA_LOGIN (почта:токен без scopes). Журнал запуска видят все: сайт — пробный.
+# Меняется одна задача, срок и статус, и возвращается (scripts/jira-live-check.py).
+name: jira-live
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Номер задачи, например KAN-1; пусто — самая ранняя за 30 дней"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency: jira-live
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: mkdir bin && go build -o bin/ ./cmd/esmcp ./cmd/esreceipt
+      - run: python3 -u scripts/jira-live-check.py -bin bin -issue "$ISSUE"
+        env:
+          PYTHONUTF8: "1"
+          ISSUE: ${{ inputs.issue }}
+          JIRA_SITE: ${{ secrets.JIRA_SITE }}
+          JIRA_LOGIN: ${{ secrets.JIRA_LOGIN }}
