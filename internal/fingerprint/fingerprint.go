@@ -10,7 +10,7 @@
 // узнаётся и без неё. Значение из одного слова с буквами — имя: оно узнаётся,
 // только когда написано с заглавной («Ромашке», но не «о ромашках в поле»).
 // Документ — отрезки по восемь слов подряд: запрос совпадает с ним, если в
-// нём есть достаточно его отрезков.
+// нём есть достаточно разных его отрезков (NeedOf).
 package fingerprint
 
 import (
@@ -56,12 +56,14 @@ type Word struct {
 	Start, End int
 }
 
-// Words — слова текста s.
+// Words — слова текста s. Знак над буквой, разложенный отдельно (й и ё из
+// имён файлов и PDF с macOS), мягкий перенос и знаки нулевой ширины внутри
+// слова слова не режут: «Серге\u0438\u0306», «Сер\u00adгей» — одно слово.
 func Words(s string) []Word {
 	var out []Word
 	start := -1
 	for i, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || start >= 0 && (unicode.Is(unicode.Mn, r) || invisible(r)) {
 			if start < 0 {
 				start = i
 			}
@@ -78,13 +80,73 @@ func Words(s string) []Word {
 	return out
 }
 
-// endings — окончания русских слов, длинные первыми.
-var endings = []string{"ами", "ями", "ого", "его", "ому", "ему", "ыми", "ими", "ой", "ей", "ою", "ею", "ом", "ем", "ам", "ям", "ах", "ях", "ые", "ие", "ый", "ий", "ая", "яя", "ую", "юю", "ы", "и", "а", "я", "у", "ю", "е", "о"}
+// endings — окончания русских слов, длинные первыми. «ым» и «ых» — у
+// фамилий на -ов, -ин и прилагательных («Ивановым», «Северным»); «им» и
+// «их» — только после к, х, н, ж, ш, щ, ч («Карагандинским»), иначе
+// «Максим» и «Ибрагим» теряли бы конец, а «Максима» — нет.
+var endings = []string{"ами", "ями", "ого", "его", "ому", "ему", "ыми", "ими", "ой", "ей", "ою", "ею", "ом", "ем", "ам", "ям", "ах", "ях", "ые", "ие", "ый", "ий", "ая", "яя", "ую", "юю", "ым", "ых", "им", "их", "ы", "и", "а", "я", "у", "ю", "е", "о"}
+
+// softBefore — буквы, после которых «им» и «их» — окончание.
+const softBefore = "кхнжшщч"
+
+// invisible — знак, которого в слове не видно: мягкий перенос, знаки
+// нулевой ширины, BOM.
+func invisible(r rune) bool {
+	return r == '\u00ad' || r >= '\u200b' && r <= '\u200d' || r == '\u2060' || r == '\ufeff'
+}
+
+// unfold — слово без невидимых знаков, с й и ё из разложенных, с латиницей и
+// цифрами обычной ширины вместо полноширинных («Ｒｏｍａｓｈｋａ»).
+func unfold(w string) string {
+	plain := true
+	for _, r := range w {
+		if r > 0x7f && (invisible(r) || unicode.Is(unicode.Mn, r) || r >= 0xff01 && r <= 0xff5e) {
+			plain = false
+			break
+		}
+	}
+	if plain {
+		return w
+	}
+	var b strings.Builder
+	for _, r := range w {
+		switch {
+		case invisible(r):
+		case r == '\u0306' || r == '\u0308':
+			// и + бреве — й, е + диерезис — ё; иначе знак остаётся
+			s := b.String()
+			last, size := utf8.DecodeLastRuneInString(s)
+			var c rune
+			switch {
+			case r == '\u0306' && last == 'и':
+				c = 'й'
+			case r == '\u0306' && last == 'И':
+				c = 'Й'
+			case r == '\u0308' && last == 'е':
+				c = 'ё'
+			case r == '\u0308' && last == 'Е':
+				c = 'Ё'
+			}
+			if c == 0 {
+				b.WriteRune(r)
+				continue
+			}
+			b.Reset()
+			b.WriteString(s[:len(s)-size])
+			b.WriteRune(c)
+		case r >= 0xff01 && r <= 0xff5e:
+			b.WriteRune(r - 0xfee0)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
 
 // norm — слово в нижнем регистре, ё как е; русское слово от пяти букв — без
 // окончания, если от него остаётся не меньше четырёх.
 func norm(w string) string {
-	w = strings.ReplaceAll(strings.ToLower(w), "ё", "е")
+	w = strings.ReplaceAll(strings.ToLower(unfold(w)), "ё", "е")
 	n := utf8.RuneCountInString(w)
 	if n < 5 {
 		return w
@@ -95,17 +157,26 @@ func norm(w string) string {
 		}
 	}
 	for _, e := range endings {
-		if strings.HasSuffix(w, e) && n-utf8.RuneCountInString(e) >= 4 {
-			return strings.TrimSuffix(w, e)
+		if !strings.HasSuffix(w, e) || n-utf8.RuneCountInString(e) < 4 {
+			continue
 		}
+		stem := strings.TrimSuffix(w, e)
+		if e == "им" || e == "их" {
+			if r, _ := utf8.DecodeLastRuneInString(stem); !strings.ContainsRune(softBefore, r) {
+				continue
+			}
+		}
+		return stem
 	}
 	return w
 }
 
-// legalForms — формы собственности: значение узнаётся и без них.
+// legalForms — формы собственности: значение узнаётся и без них. ЖШС, АҚ и
+// ЖК — ТОО, АО и ИП по-казахски.
 var legalForms = map[string]bool{
 	"тоо": true, "ооо": true, "оао": true, "зао": true, "пао": true, "ао": true, "нао": true, "ип": true,
 	"чп": true, "кх": true, "пк": true, "гкп": true, "ргп": true, "тдо": true, "уо": true, "оф": true, "фонд": true,
+	"жшс": true, "ақ": true, "жк": true, "кгп": true, "гккп": true, "ргкп": true, "оюл": true, "чу": true,
 	"llp": true, "llc": true, "ltd": true, "inc": true, "jsc": true, "gmbh": true, "plc": true, "corp": true, "co": true,
 }
 
@@ -210,13 +281,17 @@ func (s *Set) Find(text string, listed, template bool) []Match {
 			keys[i] = x.sum(ws[i : i+Shingle])
 		}
 		for _, d := range s.docs {
+			// Считаются разные отрезки: одна фраза шаблона, повторённая в
+			// запросе, — одна, а не столько, сколько раз её вставили.
 			var hits []int
+			distinct := map[key]struct{}{}
 			for i, k := range keys {
 				if _, ok := d.shingles[k]; ok {
 					hits = append(hits, i)
+					distinct[k] = struct{}{}
 				}
 			}
-			if len(hits) < d.need {
+			if len(distinct) < d.need {
 				continue
 			}
 			for _, i := range hits {
@@ -312,10 +387,23 @@ func (b *Builder) AddDocument(name, text string) (shingles, need int, err error)
 	for i := 0; i+Shingle <= len(ws); i++ {
 		d.shingles[x.sum(ws[i:i+Shingle])] = struct{}{}
 	}
-	d.need = min(max(len(d.shingles)/10, 3), 15, len(d.shingles))
+	d.need = NeedOf(len(d.shingles))
 	b.docs = append(b.docs, d)
 	return len(d.shingles), d.need, nil
 }
+
+// Сколько разных отрезков документа должно быть в запросе: десятая часть,
+// но не меньше MinNeed — около трёх предложений подряд: фраза или две из
+// шаблона в обычном письме не находка, — и не больше MaxNeed — абзац большого
+// документа уже находка. Документ короче MinNeed отрезков узнаётся только
+// целым и без правок.
+const (
+	MinNeed = 30
+	MaxNeed = 60
+)
+
+// NeedOf — сколько отрезков из n должно быть в запросе.
+func NeedOf(n int) int { return min(max(n/10, MinNeed), MaxNeed, n) }
 
 // Values — сколько хэшей значений (с вариантами без формы собственности).
 func (b *Builder) Values() int { return len(b.values) + len(b.names) }
@@ -431,7 +519,9 @@ func Read(raw []byte) (*Set, error) {
 		if d.Need < 1 || d.Need > len(m) {
 			return nil, fmt.Errorf("documents[%d] %s: need %d of %d pieces", i, d.Name, d.Need, len(m))
 		}
-		s.docs = append(s.docs, doc{name: d.Name, need: d.Need, shingles: m})
+		// Файл прежней версии держит прежний порог — от 3 отрезков, фразу
+		// шаблона: берётся не меньше нынешнего.
+		s.docs = append(s.docs, doc{name: d.Name, need: max(d.Need, NeedOf(len(m))), shingles: m})
 	}
 	if len(s.values)+len(s.names) == 0 && len(s.docs) == 0 {
 		return nil, errors.New("no values and no documents")

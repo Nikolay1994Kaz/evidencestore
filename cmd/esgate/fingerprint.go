@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/fingerprint"
 )
@@ -24,7 +25,9 @@ const fingerprintUsage = `esgate fingerprint — fingerprints of the company's l
 -values: a CSV as Excel or 1C saves it (UTF-8, UTF-16 or Windows-1251; a
 comma, a semicolon or a tab between cells), where every cell is a value, or,
 with -column, every cell of the columns with those headings in the first line
-(-column may be given several times, and goes for every CSV); a .txt file
+(-column may be given several times, and goes for every CSV). Without
+-column, a first line of headings only (Наименование, БИН, Телефон…) is
+skipped, and the command says so; a .txt file
 holds one value a line. A value is a name or a number of 1 to 12
 words: "Romashka LLP", "Contract No. 45/2024-K", a BIN. A value with a legal
 form as its first or last word (LLP, LLC, ТОО, ООО, ИП…) is found without it
@@ -34,7 +37,9 @@ digits are not taken: they would be found in any text.
 
 -template: a text file of a template (a commercial offer, a price list),
 UTF-8 or Windows-1251. A request is found to hold it when it has enough of the
-template's runs of 8 words.
+template's different runs of 8 words: a tenth of them, from 30 to 60, about
+three sentences in a row; a sentence or two is not a find. A template of
+fewer runs is found only whole and unchanged.
 
 The file holds salted hashes, not the values; whoever has it can check a
 guess, so keep it as closed as the gateway's settings. In gate.json:
@@ -84,9 +89,12 @@ func fingerprintRun(values, columns, templates []string, out string, stdout io.W
 		return err
 	}
 	for _, path := range values {
-		cells, err := valueCells(path, columns)
+		cells, headings, err := valueCells(path, columns)
 		if err != nil {
 			return fmt.Errorf("%s: %w", path, err)
+		}
+		if len(headings) > 0 {
+			fmt.Fprintf(stdout, "%s: the first line is headings (%s), not values: skipped; -column takes the cells of named columns only\n", path, strings.Join(headings, ", "))
 		}
 		taken, skipped := 0, []string{}
 		for _, c := range cells {
@@ -128,7 +136,11 @@ func fingerprintRun(values, columns, templates []string, out string, stdout io.W
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "%s: %d runs of %d words; a request holds the template with %d of them\n", path, pieces, fingerprint.Shingle, need)
+		fmt.Fprintf(stdout, "%s: %d runs of %d words; a request holds the template with %d of them", path, pieces, fingerprint.Shingle, need)
+		if pieces < fingerprint.MinNeed {
+			fmt.Fprint(stdout, ": a template this short is found only whole and unchanged")
+		}
+		fmt.Fprintln(stdout)
 	}
 	data, err := b.Marshal()
 	if err != nil {
@@ -147,39 +159,48 @@ type cell struct {
 }
 
 // valueCells — значения файла: строки .txt или ячейки CSV (с columns — только
-// этих колонок, первая строка — заголовки).
-func valueCells(path string, columns []string) ([]cell, error) {
+// этих колонок, первая строка — заголовки). headings — первая строка CSV без
+// columns, пропущенная как заголовки (headingRow).
+func valueCells(path string, columns []string) (out []cell, headings []string, err error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if strings.EqualFold(filepath.Ext(path), ".txt") {
 		if len(columns) > 0 {
-			return nil, errors.New("-column goes with a CSV; a .txt holds one value a line")
+			return nil, nil, errors.New("-column goes with a CSV; a .txt holds one value a line")
 		}
 		if len(raw) > peopleMax {
-			return nil, fmt.Errorf("larger than %d MiB", peopleMax>>20)
+			return nil, nil, fmt.Errorf("larger than %d MiB", peopleMax>>20)
 		}
 		text, _, err := csvText(raw)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		var out []cell
 		for i, l := range strings.Split(text, "\n") {
 			out = append(out, cell{strings.TrimSpace(l), i + 1})
 		}
-		return out, nil
+		return out, nil, nil
 	}
 	sheet, err := readPeople(raw)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []cell
 	rows, lines := sheet.rows, sheet.lines
 	cols := map[int]bool{}
+	if len(columns) == 0 && len(rows) > 0 && headingRow(rows[0]) {
+		// Заголовки выгрузки — не значения: «Наименование» с заглавной
+		// узнавалось бы в каждом запросе с таблицей (P-930).
+		for _, h := range rows[0] {
+			if h = strings.TrimSpace(h); h != "" {
+				headings = append(headings, h)
+			}
+		}
+		rows, lines = rows[1:], lines[1:]
+	}
 	if len(columns) > 0 {
 		if len(rows) == 0 {
-			return nil, errors.New("empty")
+			return nil, nil, errors.New("empty")
 		}
 		for _, column := range columns {
 			found := false
@@ -189,7 +210,7 @@ func valueCells(path string, columns []string) ([]cell, error) {
 				}
 			}
 			if !found {
-				return nil, fmt.Errorf("no column %q in the first line (%s)", column, strings.Join(rows[0], ", "))
+				return nil, nil, fmt.Errorf("no column %q in the first line (%s)", column, strings.Join(rows[0], ", "))
 			}
 		}
 		rows, lines = rows[1:], lines[1:]
@@ -202,7 +223,44 @@ func valueCells(path string, columns []string) ([]cell, error) {
 			out = append(out, cell{strings.TrimSpace(c), lines[i]})
 		}
 	}
-	return out, nil
+	return out, headings, nil
+}
+
+// headingWords — слова заголовков выгрузок 1С и таблиц Excel.
+var headingWords = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields(`наименование наим название полное краткое сокращенное контрагент контрагента
+		клиент клиента покупатель покупателя поставщик поставщика компания компании организация организации
+		юрлицо юр лицо контактное фио ф и о имя фамилия отчество иин бин рнн инн кпп огрн иик бик iban банк
+		телефон тел мобильный сотовый для связи email e mail почта эл электронная адрес юридический фактический
+		город страна область регион договор договора номер дата сумма валюта счет счета примечание комментарий
+		атауы аты жөні тегі мекенжай name full short company client customer supplier contact person phone
+		mobile tel address city country contract number no date amount id code bin iin`) {
+		headingWords[w] = true
+	}
+}
+
+// headingRow — первая строка CSV — заголовки: в каждой непустой ячейке
+// только слова заголовков («Наименование», «БИН/ИИН», «Номер договора»), и
+// цифр нет.
+func headingRow(row []string) bool {
+	cells := 0
+	for _, c := range row {
+		words := strings.FieldsFunc(strings.ReplaceAll(strings.ToLower(c), "ё", "е"), func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		})
+		if len(words) == 0 {
+			continue
+		}
+		cells++
+		for _, w := range words {
+			if !headingWords[w] {
+				return false
+			}
+		}
+	}
+	return cells > 0
 }
 
 // writeReplace пишет файл целиком: рядом и переименованием на место.

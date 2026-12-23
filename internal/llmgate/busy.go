@@ -110,6 +110,60 @@ func (g *Gateway) refuseBusy(w http.ResponseWriter, why, user string, r *http.Re
 		fmt.Sprintf("the gateway is handling %d requests at once, its limit; try again in a few seconds", cap(g.slots)))
 }
 
+// Тела, которые шлюз читает целиком и проверяет сам, без модели: пачки
+// телеметрии (telemetry.go, до 32 МиБ разжатыми) и события расширения
+// браузера (browser.go, до 8 МиБ). Их разбор и проверка личного — сотни
+// мегабайт памяти и секунды процессора на одно тело (событие в 7,8 МБ —
+// 16 с процессора и 442 МиБ, P-971), а мест запросов к модели (take) они не
+// занимают. Читается не больше maxReads тел сразу и не больше
+// maxReadsPerPerson — одного человека; сверх — 503 с Retry-After: экспортёры
+// OTLP повторяют такой ответ сами, расширение — через минуту.
+const (
+	maxReads          = 4
+	maxReadsPerPerson = 2
+)
+
+// readSlots — места для таких тел: всего и у каждого человека.
+type readSlots struct {
+	mu  sync.Mutex
+	n   int
+	per map[string]int
+}
+
+// take занимает место для тела человека user; false — мест нет.
+func (s *readSlots) take(user string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.n >= maxReads || s.per[user] >= maxReadsPerPerson {
+		return false
+	}
+	if s.per == nil {
+		s.per = map[string]int{}
+	}
+	s.n++
+	s.per[user]++
+	return true
+}
+
+// release освобождает место, занятое take.
+func (s *readSlots) release(user string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n--
+	if s.per[user]--; s.per[user] <= 0 {
+		delete(s.per, user)
+	}
+}
+
+// refuseReading — отказ за предел readSlots: 503 с Retry-After; again —
+// кто и когда повторит.
+func (g *Gateway) refuseReading(w http.ResponseWriter, again string) {
+	g.stats.add(&g.stats.refused, whyBusy)
+	w.Header().Set("Retry-After", fmt.Sprint(busyRetry))
+	refuse(w, http.StatusServiceUnavailable, "overloaded_error",
+		fmt.Sprintf("the gateway is reading %d bodies of telemetry and of the browser extension at once, its limit (%d of one person); %s", maxReads, maxReadsPerPerson, again))
+}
+
 // quietLog — строки журнала по слову того, кого шлюз не знает: запрос без
 // токена, с чужим токеном, список моделей без имени. Квитанций о них нет
 // намеренно — писать на диск по слову любого, кто дотянулся до порта, значит

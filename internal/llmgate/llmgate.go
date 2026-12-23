@@ -248,6 +248,8 @@ type Gateway struct {
 	// tel — вопросы, о которых шлюз знает по телеметрии клиента
 	// (telemetry.go): запрос шёл мимо шлюза.
 	tel telemetry
+	// reads — места для тел телеметрии и расширения браузера (readSlots).
+	reads readSlots
 }
 
 // owedOutcome — квитанция ответа, которая не легла в файл.
@@ -374,7 +376,7 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		names = append(names, r.Path)
 	}
 	g.routeList = strings.Join(names, ", ")
-	g.tel.turns, g.tel.stop = map[string]*telTurn{}, make(chan struct{})
+	g.tel.turns, g.tel.perUser, g.tel.stop = map[string]*telTurn{}, map[string]int{}, make(chan struct{})
 	var p Private
 	if cfg.Private != nil {
 		p = *cfg.Private
@@ -1242,8 +1244,10 @@ type requestBody struct {
 	// локальной модели маршрута, а не к его модели, и в счёт предела не шёл
 	// (DECISIONS п. 108). Нет — не служебный, или у маршрута локальной
 	// модели нет (служебный на маршруте local к ней и шёл).
-	Task     bool   `json:"task,omitempty"`
-	SHA256   string `json:"sha256"`
+	Task bool `json:"task,omitempty"`
+	// SHA256 — хэш тела запроса; у телеметрии и браузера — текста вопроса, и
+	// его нет, когда в тексте что-то скрыто (redactSum).
+	SHA256   string `json:"sha256,omitempty"`
 	Unparsed bool   `json:"unparsed,omitempty"` // тело не разобрано: ушло как есть, в квитанции только размер и хэш
 	// Seen — запрос шёл мимо шлюза, и шлюз знает о нём по телеметрии клиента
 	// (telemetry.go): Route — TelemetryRoute, Upstream пуст, Bytes и SHA256 —

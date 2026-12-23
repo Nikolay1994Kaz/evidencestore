@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "evidencestore",
   "description": "Records what you send to AI chat sites in your company's evidencestore journal.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minimum_chrome_version": "111",
   "background": { "service_worker": "background.js" },
   "permissions": ["nativeMessaging", "storage", "alarms"],
