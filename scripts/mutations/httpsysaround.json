@@ -259,8 +259,8 @@
   {
    "name": "R1 решающий не видит изменения",
    "file": "internal/approver/approver.go",
-   "old": "d.Parts, d.Change, d.Sum = parts, change, sum",
-   "new": "d.Parts, d.Sum = parts, sum\n\t_ = change"
+   "old": "d.Parts, d.Change, d.Sum, d.Earlier = parts, change, sum, s.earlier(a)",
+   "new": "d.Parts, d.Sum, d.Earlier = parts, sum, s.earlier(a)\n\t_ = change"
   },
   {
    "name": "N18 о пределе — на каждый отказ",

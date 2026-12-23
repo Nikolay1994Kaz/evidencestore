@@ -787,7 +787,7 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (who person, ok
 	case token == "":
 		g.strangers.warn(g, "a request without a personal token is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
-			"this gateway needs your personal token in the "+g.cfg.TokenHeader+" header: ask your administrator for the settings of your AI client")
+			"this gateway needs your personal token in the "+g.cfg.TokenHeader+" header: if this computer has just been set up, restart it; if not, ask your administrator for the settings of your AI client")
 	case !found:
 		g.strangers.warn(g, "a request with a token that is not on the users list is refused", "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",

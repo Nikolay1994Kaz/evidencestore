@@ -1,0 +1,239 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./internal/mcpserver/",
+  "./internal/mcpcore/",
+  "./internal/mcp1c/",
+  "./internal/mcphttp/",
+  "./internal/approver/",
+  "./internal/pginput/",
+  "./cmd/esmcp/",
+  "./cmd/essetup/"
+ ],
+ "run": "^Test(ConfigApprovals|RulesWithApprovalsNeedTheirSection|CheckRules|CheckStart|ALimitIsToldOnce|SetupFromTheFileNextToTheProgram|TheTokenInTheFileOfCodex|UndoAndRepeats|RepeatIsNamed|ActionsInAToolResult|TokenNamesTheSender|Approval|LostAnswer|AConnectionForEachRequest|Ops|ApprovalAfterTheStateIsLost|ApprovalWithoutTheDecisions|ApprovalWithNobodyToAsk|ApprovalsWithNobodyToAsk|ExecuteTellsRowsBeyondItsStatements|StatementArguments|SetupSQL|GatewayFindsTheActionNumber|Unread)$",
+ "note": "Прогон целого офиса 23.12 (DECISIONS, п. 139; FINDINGS P-998…P-1009, P-1014 и P-909, P-914, P-916, P-967): шлюз узнаёт номер действия в ответах всех серверов, строки сверх команд названы, правило с approve_over без раздела approvals взято и останавливает, предел операций 1С до вызова, «не дозвонились» — не unknown, повтор назван человеку, счётчики в правах, слова essetup и -check.",
+ "mutations": [
+  {
+   "name": "A1 системы с HTTP API: номер не узнан (after)",
+   "file": "internal/llmgate/actionids.go",
+   "old": "var ownKeys = []string{\"after\", \"changes\", \"note\", \"outcome\"}",
+   "new": "var ownKeys = []string{\"changes\", \"note\", \"outcome\"}"
+  },
+  {
+   "name": "A2 PostgreSQL с пояснением: номер не узнан (note)",
+   "file": "internal/llmgate/actionids.go",
+   "old": "var ownKeys = []string{\"after\", \"changes\", \"note\", \"outcome\"}",
+   "new": "var ownKeys = []string{\"after\", \"changes\", \"outcome\"}"
+  },
+  {
+   "name": "A3 ключ, который лишь начинается так же, — свой",
+   "file": "internal/llmgate/actionids.go",
+   "old": "return ok && len(rest) > 0 && bytes.IndexByte([]byte(jsonQuotes+\":\"), rest[0]) >= 0",
+   "new": "return ok && len(rest) > 0"
+  },
+  {
+   "name": "A4 «changed nothing» — не слова о действии",
+   "file": "internal/llmgate/actionids.go",
+   "old": "\" did not run\", \" changed nothing\", \" is \"",
+   "new": "\" did not run\", \" is \""
+  },
+  {
+   "name": "A5 перевод строки, записанный как \\n, не пропущен",
+   "file": "internal/llmgate/actionids.go",
+   "old": "case escaped && (c == 'n' || c == 'r' || c == 't'), bytes.IndexByte(",
+   "new": "case escaped && false, bytes.IndexByte("
+  },
+  {
+   "name": "B1 строки сверх команд не названы",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "if own := tagRows(rc.Tags); rc.Rows > own {",
+   "new": "if own := tagRows(rc.Tags); rc.Rows < own {"
+  },
+  {
+   "name": "B2 пояснение и там, где строк столько же",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "if own := tagRows(rc.Tags); rc.Rows > own {",
+   "new": "if own := tagRows(rc.Tags); rc.Rows >= own {"
+  },
+  {
+   "name": "B3 прочитанные строки — за изменённые",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "case \"INSERT\", \"UPDATE\", \"DELETE\", \"MERGE\":\n\t\t\tif k",
+   "new": "case \"SELECT\", \"INSERT\", \"UPDATE\", \"DELETE\", \"MERGE\":\n\t\t\tif k"
+  },
+  {
+   "name": "B4 лишний аргумент execute не назван",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\tstmts, err := statements(a.SQL, a.Statements)\n\t\tif err != nil {\n\t\t\treturn \"\", mcpcore.Unread(err, tools, name, args)",
+   "new": "\t\tstmts, err := statements(a.SQL, a.Statements)\n\t\tif err != nil {\n\t\t\treturn \"\", err"
+  },
+  {
+   "name": "C1 approval назван лишним",
+   "file": "internal/mcpcore/args.go",
+   "old": "if k != \"approval\" && !slices.Contains(takes, k) {",
+   "new": "if !slices.Contains(takes, k) {"
+  },
+  {
+   "name": "C2 названы и те, что инструмент берёт",
+   "file": "internal/mcpcore/args.go",
+   "old": "if k != \"approval\" && !slices.Contains(takes, k) {",
+   "new": "if k != \"approval\" {"
+  },
+  {
+   "name": "C3 лишних не ограничено",
+   "file": "internal/mcpcore/args.go",
+   "old": "if len(extra) > 5 {",
+   "new": "if len(extra) > 5000 {"
+  },
+  {
+   "name": "C4 имя любой длины",
+   "file": "internal/mcpcore/args.go",
+   "old": "fmt.Sprintf(\"%.60q\", k)",
+   "new": "fmt.Sprintf(\"%q\", k)"
+  },
+  {
+   "name": "D1 решать некому, а запрос заведён",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "\tif c.cfg.Approvals == nil {\n\t\t// Правило",
+   "new": "\tif c.cfg.Approvals == nil && rows < 0 {\n\t\t// Правило"
+  },
+  {
+   "name": "D2 людям не сказано, что решать некому",
+   "file": "internal/mcpcore/approvals.go",
+   "old": ", \"nobody\": true}",
+   "new": "}"
+  },
+  {
+   "name": "D3 тревога «решать некому» без предела частоты",
+   "file": "cmd/esmcp/notify.go",
+   "old": " && e.Info[\"nobody\"] == nil {",
+   "new": " {"
+  },
+  {
+   "name": "D4 тревога зовёт решать там, где негде",
+   "file": "cmd/esmcp/notify.go",
+   "old": "\t\tif e.Info[\"nobody\"] != nil {\n",
+   "new": "\t\tif e.Info[\"nobody\"] != nil && e.Cause == \"\" {\n"
+  },
+  {
+   "name": "E1 правило без раздела approvals на ходу не взято",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tif !c.running {\n\t\t\treturn err",
+   "new": "\t\tif !c.running || c.service != \"\" {\n\t\t\treturn err"
+  },
+  {
+   "name": "E2 ERROR на каждом чтении файла",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tif c.said != r.Version() {",
+   "new": "\t\tif c.said != r.Version() || c.running {"
+  },
+  {
+   "name": "E3 -check не смотрит, с чем сервер запустится",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tif whole && !checkStart(cfg, stdout, stderr) {",
+   "new": "\tif whole && cfg == nil && !checkStart(cfg, stdout, stderr) {"
+  },
+  {
+   "name": "E4 -check -rules смотрит и остальное",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tif whole && !checkStart(cfg, stdout, stderr) {",
+   "new": "\tif !checkStart(cfg, stdout, stderr) {"
+  },
+  {
+   "name": "E5 нет файла — ошибка, а не строка",
+   "file": "cmd/esmcp/main.go",
+   "old": "case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):",
+   "new": "case errors.Is(err, fs.ErrPermission):"
+  },
+  {
+   "name": "E6 свой ключ в approvals -check не видит",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tif err == nil && cfg.Approvals != nil {\n\t\ttell(",
+   "new": "\tif err != nil && cfg.Approvals != nil {\n\t\ttell("
+  },
+  {
+   "name": "F1 операций больше предела — в 1С и к человеку",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "limits >= 0 && len(ops) > limits {",
+   "new": "limits < 0 && len(ops) > limits {"
+  },
+  {
+   "name": "F2 операций ровно предел — отказ",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "limits >= 0 && len(ops) > limits {",
+   "new": "limits >= 0 && len(ops) >= limits {"
+  },
+  {
+   "name": "F3 человеку — только строки, что 1С успела счесть",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "st.Ask(max(ans.Rows, len(ops)), true)",
+   "new": "st.Ask(ans.Rows, true)"
+  },
+  {
+   "name": "F4 до 1С не дозвонились — unknown",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "\tif unsent(err) {",
+   "new": "\tif unsent(err) && err == nil {"
+  },
+  {
+   "name": "F5 пустой ops: лишний аргумент не назван",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "return \"\", mcpcore.Unread(errNoOps, tools, name, args)",
+   "new": "return \"\", errNoOps"
+  },
+  {
+   "name": "F6 соединение было — а сказано, что не ушло",
+   "file": "internal/mcp1c/client.go",
+   "old": "err), !connected}",
+   "new": "err), true}"
+  },
+  {
+   "name": "F7 соединение с 1С переиспользуется",
+   "file": "internal/mcp1c/mcp1c.go",
+   "old": "tr.DisableKeepAlives = true",
+   "new": "tr.DisableKeepAlives = false"
+  },
+  {
+   "name": "G1 откаченное — тоже повтор",
+   "file": "internal/approver/approver.go",
+   "old": "if !x.Intact || x.Ran == nil || x.Ask.Sum != a.Ask.Sum {",
+   "new": "if !x.Intact || x.Ask.Sum != a.Ask.Sum {"
+  },
+  {
+   "name": "G2 другое изменение названо повтором",
+   "file": "internal/approver/approver.go",
+   "old": "if !x.Intact || x.Ran == nil || x.Ask.Sum != a.Ask.Sum {",
+   "new": "if !x.Intact || x.Ran == nil {"
+  },
+  {
+   "name": "H1 счётчики не выданы",
+   "file": "internal/pginput/pginput.go",
+   "old": "\tif len(writers) > 0 {\n\t\tp(\"-- Счётчики",
+   "new": "\tif len(writers) > 1000 {\n\t\tp(\"-- Счётчики"
+  },
+  {
+   "name": "H2 счётчик можно и переставить",
+   "file": "internal/pginput/pginput.go",
+   "old": "lit(\"GRANT USAGE ON SEQUENCE %s TO \"",
+   "new": "lit(\"GRANT USAGE, UPDATE ON SEQUENCE %s TO \""
+  },
+  {
+   "name": "I1 Codex: о перезагрузке не сказано",
+   "file": "cmd/essetup/main.go",
+   "old": "if !e.m.InlineToken() && !s.Observe() {",
+   "new": "if e.m.InlineToken() && s.Observe() {"
+  },
+  {
+   "name": "I2 перезагрузка и там, где токен в файле",
+   "file": "cmd/essetup/main.go",
+   "old": "if !e.m.InlineToken() && !s.Observe() {",
+   "new": "if !s.Observe() {"
+  },
+  {
+   "name": "I3 о вкладке Code не сказано",
+   "file": "cmd/essetup/main.go",
+   "old": "\tif !o.noClaude && !s.Observe() {",
+   "new": "\tif o.noClaude && !s.Observe() {"
+  }
+ ]
+}

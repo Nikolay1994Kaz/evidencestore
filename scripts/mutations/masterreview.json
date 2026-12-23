@@ -11,8 +11,8 @@
   {
    "name": "X1 .codex открывается без O_DIRECTORY и O_NONBLOCK: канал на её месте вешает программу",
    "file": "cmd/essetup/files.go",
-   "old": "f, err := home.OpenFile(\".codex\", os.O_RDONLY|openDir, 0)",
-   "new": "f, err := home.OpenFile(\".codex\", os.O_RDONLY, 0)"
+   "old": "f, err := home.OpenFile(name, os.O_RDONLY|openDir, 0)",
+   "new": "f, err := home.OpenFile(name, os.O_RDONLY, 0)"
   },
   {
    "name": "X2 прежний файл — не обычный: проверки до открытия нет",
@@ -137,8 +137,8 @@
   {
    "name": "X22 сторона Codex не проверяется до корней и файла Claude Code",
    "file": "cmd/essetup/main.go",
-   "old": "\tif !o.noCodex {\n\t\tif _, err := editCodex(o, e.m, own, codexCheck, nil); err != nil {",
-   "new": "\tif false && !o.noCodex {\n\t\tif _, err := editCodex(o, e.m, own, codexCheck, nil); err != nil {"
+   "old": "\t\tif _, err := editCodex(o, e.m, own, codexCheck, look); err != nil {",
+   "new": "\t\tif _, err := editCodex(o, e.m, own, codexCheck, look); err != nil && false {"
   },
   {
    "name": "X23 -remove обрывается на отказе по Codex: корни остаются",

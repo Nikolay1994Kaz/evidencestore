@@ -224,6 +224,7 @@ try {
     # 1. Первая установка — под Windows PowerShell 5.1, без сборщика.
     $r = Script "powershell.exe" $install @("-TlsCert", (Join-Path $work "server.crt"), "-TlsKey", (Join-Path $work "server.key"), "-Bin", $Bin, "-Manager", "director")
     Check ($r.Code -eq 0) "install-server.ps1 under Windows PowerShell 5.1 exits with 0"
+    Check ($r.Text -match 'Gateway:\s+https://localhost:8443\s' -and $r.Text -match '-Gateway https://localhost:8443 ' -and -not $r.Text.Contains("<this server")) "its last lines name the server as its certificate does (P-1011)"
     Check ($r.Text -match 'ok: the gateway starts with these settings') "the installer checks the gateway's settings before the services start"
     # Маршруты шлюза без "routes" — их и пишет -LocalModel (шаг 5c).
     # Без слов о том, что личное на маршруте помечается: у маршрута с локальной
@@ -419,6 +420,7 @@ try {
     $title = "Склад (PostgreSQL)"
     $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Settings", $pgSettings, "-Title", $title, "-Writers", "petrov", "-Bin", $Bin)
     Check ($r.Code -eq 0) "install-mcp.ps1 under Windows PowerShell 5.1 exits with 0"
+    Check ($r.Text -match 'MCP server:\s+https://localhost:\d+/mcp' -and $r.Text -match 'pg-shop https://localhost:\d+/mcp' -and -not $r.Text.Contains("<this server")) "its last lines name the server as its certificate does (P-1011)"
     Check ($r.Text -match 'the script sets itself: listen' -and $r.Text -match 'database is unreachable') "it says what it set itself, and shows that the server did not reach the database"
     # Правила (п. 118): файла не было — он заведён с правилами pg-shop;
     # прежний предел из настроек — в правиле тех, кто меняет.

@@ -227,13 +227,18 @@ func TestALimitIsToldOnce(t *testing.T) {
 			}
 		}, 5},
 		{func() { now = now.Add(2 * time.Second); refuse("bot", mcpcore.CauseWindowRows) }, 6},
+		{func() { // решать некому: раздела approvals нет
+			for range 2 {
+				told(mcpcore.Entry{Action: gateway.Action{ActionID: "z", Agent: "bot", Outcome: "refused", Cause: mcpcore.CauseNeedsApproval, Info: map[string]any{"nobody": true}}}, gateway.Receipt{Step: "outcome"})
+			}
+		}, 7},
 	} {
 		if step.do(); lines() != step.want {
 			t.Errorf("step %d: %d alerts in the queue, want %d", i, lines(), step.want)
 		}
 	}
-	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "This is reported once in ten minutes at most; every refusal is in the receipts") {
-		t.Errorf("it does not say how often: %s", data)
+	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "This is reported once in ten minutes at most; every refusal is in the receipts") || !strings.Contains(string(data), "its config has no section approvals") {
+		t.Errorf("it does not say how often, or why nobody can decide: %s", data)
 	}
 }
 

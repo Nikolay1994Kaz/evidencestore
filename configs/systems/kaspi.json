@@ -31,6 +31,25 @@
       "more": 100,
       "show": {"id": "/id", "code": "/attributes/code", "status": "/attributes/status", "state": "/attributes/state", "totalPrice": "/attributes/totalPrice", "creationDate": "/attributes/creationDate"}
     },
+    "list_order_items": {
+      "kind": "read",
+      "about": "What is in an order: the quantity and the price of each item, and the id of its product for get_product. Takes the order's id, not its number.",
+      "args": {"id": {"type": "string", "pattern": "[A-Za-z0-9+/=_-]{1,100}", "about": "The id from get_order or list_orders."}},
+      "request": {"method": "GET", "path": "orders/{id}/entries"},
+      "result": "/data",
+      "show": {
+        "entry": "/attributes/entryNumber", "quantity": "/attributes/quantity", "basePrice": "/attributes/basePrice", "totalPrice": "/attributes/totalPrice",
+        "category": "/attributes/category/title", "product": "/relationships/product/data/id"
+      }
+    },
+    "get_product": {
+      "kind": "read",
+      "about": "The shop's own article (code) and name of a product, by the product from list_order_items.",
+      "args": {"product": {"type": "string", "pattern": "[A-Za-z0-9+/=_-]{1,100}"}},
+      "request": {"method": "GET", "path": "masterproducts/{product}/merchantProduct"},
+      "result": "/data",
+      "show": {"code": "/attributes/code", "name": "/attributes/name", "manufacturer": "/attributes/manufacturer"}
+    },
     "accept_order": {
       "kind": "update",
       "about": "Accept a new order (its status is APPROVED_BY_BANK): the shop promises the buyer to deliver it.",

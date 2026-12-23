@@ -7,11 +7,11 @@
   "tools": {
     "get_issue": {
       "kind": "read",
-      "about": "Read an issue by its key.",
+      "about": "Read an issue by its key, with its text (description).",
       "args": {"key": {"type": "string", "pattern": "[A-Z][A-Z0-9_]+-[0-9]+", "about": "Such as SUP-15."}},
-      "request": {"method": "GET", "path": "rest/api/3/issue/{key}", "query": {"fields": "summary,status,assignee,priority,duedate,updated"}},
+      "request": {"method": "GET", "path": "rest/api/2/issue/{key}", "query": {"fields": "summary,status,assignee,priority,duedate,updated,description"}},
       "show": {
-        "key": "/key", "summary": "/fields/summary", "status": "/fields/status/name", "assignee": "/fields/assignee/accountId", "assignee_name": "/fields/assignee/displayName",
+        "key": "/key", "summary": "/fields/summary", "description": "/fields/description", "status": "/fields/status/name", "assignee": "/fields/assignee/accountId", "assignee_name": "/fields/assignee/displayName",
         "priority": "/fields/priority/name", "duedate": "/fields/duedate", "updated": "/fields/updated"
       }
     },

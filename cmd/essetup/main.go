@@ -276,10 +276,20 @@ func run(args []string, e env) int {
 		fmt.Fprintf(e.stdout, "\nDone: Claude Code and Codex on this machine send their requests through the gateway as %s.\n", who)
 	}
 	fmt.Fprintln(e.stdout, "Close their windows that are open now and start them again: a program started before does not see the new settings.")
+	if !o.noClaude && !s.Observe() {
+		// Приложение, в которое вошли аккаунтом, адреса шлюза не берёт, а
+		// allowedProviders читает: вкладка Code отказывает (P-914).
+		fmt.Fprintln(e.stdout, "The Code tab of the Claude desktop app refuses to work with these settings: use Claude Code in a terminal or in VS Code, or the app's gateway mode with an API key.")
+	}
 	if !o.noCodex {
 		// Codex 0.179: окно терминала говорит с фоновым процессом, и тот живёт
 		// с настройками, с которыми запущен (P-975).
 		fmt.Fprintln(e.stdout, "Codex may also keep a process of its own in the background, with the settings it started with: `codex app-server daemon stop` ends it, and so does a restart of the computer.")
+		if !e.m.InlineToken() && !s.Observe() {
+			// Токен — в среде машины, а Codex, запущенный из окна, открытого
+			// до настройки, её прежней и видит: 12 отказов подряд (P-916).
+			fmt.Fprintln(e.stdout, "Restart the computer before you use Codex: its token is in a variable of this machine, and a program started from what was open before may run without it. The gateway then answers 403, \"this gateway needs your personal token\".")
+		}
 	}
 	if o.file != "" {
 		fmt.Fprintf(e.stdout, "Delete %s: it holds the token.\n", o.file)

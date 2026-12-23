@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"time"
@@ -23,8 +24,12 @@ const maxAnswer = 16 << 20
 
 // lostError — до 1С не дошли или её ответа нет: сеть, тайм-аут, ответ не
 // JSON (обрыв сеанса, перегрузка веб-сервера). Что сделано с посланным,
-// отсюда не известно.
-type lostError struct{ err error }
+// отсюда не известно, кроме одного: unsent — соединения с 1С не было вовсе, и
+// запрос не ушёл.
+type lostError struct {
+	err    error
+	unsent bool
+}
 
 func (e *lostError) Error() string { return e.err.Error() }
 func (e *lostError) Unwrap() error { return e.err }
@@ -64,25 +69,27 @@ func (c *client) call(ctx context.Context, timeout time.Duration, method, path s
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	}
+	connected := false
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected = true }}))
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, &lostError{fmt.Errorf("1C did not answer: %w", err)}
+		return 0, &lostError{fmt.Errorf("1C did not answer: %w", err), !connected}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		// Вместо тела net/http отдаёт само соединение, и срок запроса на его
 		// чтение не действует: вызов висел бы вечно, а с ним — замок действий
 		// агента и остановка сервера (P-955).
-		return resp.StatusCode, &lostError{errors.New("1C answered 101 and went over to another protocol, which is no answer")}
+		return resp.StatusCode, &lostError{err: errors.New("1C answered 101 and went over to another protocol, which is no answer")}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	if err != nil {
-		return resp.StatusCode, &lostError{fmt.Errorf("the answer of 1C broke off: %w", err)}
+		return resp.StatusCode, &lostError{err: fmt.Errorf("the answer of 1C broke off: %w", err)}
 	}
 	if len(data) > maxAnswer {
 		// Ответ не прочитан целиком — это не ответ: о действии он мог
 		// говорить что угодно (разбор 06.12).
-		return resp.StatusCode, &lostError{fmt.Errorf("1C answered more than %d bytes, and the answer was not read", maxAnswer)}
+		return resp.StatusCode, &lostError{err: fmt.Errorf("1C answered more than %d bytes, and the answer was not read", maxAnswer)}
 	}
 	var e struct {
 		Error string `json:"error"`
@@ -94,14 +101,14 @@ func (c *client) call(ctx context.Context, timeout time.Duration, method, path s
 	case !isJSON:
 		// Не JSON — ответил не сервис (веб-сервер, обрыв сеанса 1С, предел
 		// соединений): дошло ли до сервиса посланное, не известно.
-		return resp.StatusCode, &lostError{fmt.Errorf("1C answered %d without the service's JSON: %s", resp.StatusCode, short(data))}
+		return resp.StatusCode, &lostError{err: fmt.Errorf("1C answered %d without the service's JSON: %s", resp.StatusCode, short(data))}
 	case resp.StatusCode/100 != 2 && resp.StatusCode/100 != 4:
 		// 5xx (и 1xx, 3xx) с JSON — тоже не решение сервиса о посланном:
 		// так отвечают API-шлюзы и прокси перед веб-сервером 1С ({"message":
 		// "upstream timeout"}), когда 1С ещё работает, а сам сервис на
 		// действие 5xx не отвечает. Раньше это шло как ошибка 1С — исход
 		// failed без fence, хотя 1С могла зафиксировать (разбор 06.12).
-		return resp.StatusCode, &lostError{fmt.Errorf("1C answered %d: %s", resp.StatusCode, or(e.Error, short(data)))}
+		return resp.StatusCode, &lostError{err: fmt.Errorf("1C answered %d: %s", resp.StatusCode, or(e.Error, short(data)))}
 	case resp.StatusCode == http.StatusForbidden:
 		return resp.StatusCode, fmt.Errorf("1C refused (403): %s", or(e.Error, "the server's user has no right to this"))
 	case resp.StatusCode >= 400 && resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusConflict:
@@ -111,7 +118,7 @@ func (c *client) call(ctx context.Context, timeout time.Duration, method, path s
 		if err := json.Unmarshal(data, out); err != nil {
 			// JSON, но не ответ сервиса (иные поля, иные типы): что с
 			// посланным, из него не узнать.
-			return resp.StatusCode, &lostError{fmt.Errorf("1C answered %d with JSON that is not the service's answer: %v", resp.StatusCode, err)}
+			return resp.StatusCode, &lostError{err: fmt.Errorf("1C answered %d with JSON that is not the service's answer: %v", resp.StatusCode, err)}
 		}
 	}
 	return resp.StatusCode, nil
@@ -200,4 +207,10 @@ func or(s, def string) string {
 func lost(err error) bool {
 	var l *lostError
 	return errors.As(err, &l)
+}
+
+// unsent — соединения с 1С не было, и посланное до неё не дошло (lostError).
+func unsent(err error) bool {
+	var l *lostError
+	return errors.As(err, &l) && l.unsent
 }

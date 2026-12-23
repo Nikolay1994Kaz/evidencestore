@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/pgrole"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
 
@@ -90,6 +91,87 @@ func TestLiveSetupSQLKeepsAnApplicationSchema(t *testing.T) {
 	}
 	if row, _, err := admin.QueryRow("SELECT count(*)::text FROM evidence.cases"); err != nil || *row[0] != "1000" {
 		t.Fatalf("the rows of evidence.cases: %v %v", row, err)
+	}
+}
+
+// ⭐ Ключ serial — самый частый в рабочих базах: номер даёт счётчик, и без права
+// на него база отклоняла каждый INSERT агента («permission denied for
+// sequence»). Право — на счётчики названных таблиц и их секций, и только взять
+// номер: переставить счётчик агент не может, до чужих ему дела нет.
+func TestLiveSetupSQLGrantsTheCounters(t *testing.T) {
+	admin, base := setupAdmin(t, "")
+	tidy := func() {
+		admin.Query("ROLLBACK")
+		admin.Query("SET client_min_messages = warning")
+		admin.Query("DROP PUBLICATION IF EXISTS cnt_pub")
+		admin.Query("DROP TABLE IF EXISTS public.cnt_serial, public.cnt_named, public.cnt_ident, public.cnt_parted, public.cnt_other")
+		admin.Query("DROP SEQUENCE IF EXISTS public.cnt_numbers")
+		admin.Query("DROP SCHEMA IF EXISTS cnt_far CASCADE")
+	}
+	tidy()
+	t.Cleanup(tidy)
+	setupExec(t, admin,
+		"CREATE TABLE public.cnt_serial (id serial PRIMARY KEY, note text)",
+		`CREATE SCHEMA cnt_far; CREATE SEQUENCE cnt_far."Счётчик 50%"`,
+		`CREATE TABLE public.cnt_named (id bigint PRIMARY KEY DEFAULT nextval('cnt_far."Счётчик 50%"'), note text)`,
+		"CREATE TABLE public.cnt_ident (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, note text)",
+		"CREATE TABLE public.cnt_parted (id bigserial, day int, note text, PRIMARY KEY (id, day)) PARTITION BY RANGE (day)",
+		"CREATE TABLE public.cnt_parted_1 PARTITION OF public.cnt_parted FOR VALUES FROM (1) TO (100)",
+		"CREATE TABLE public.cnt_other (id serial PRIMARY KEY)", // в tables не названа
+	)
+	cfg := Config{DSN: base + " user=cnt_tap", Slot: "cnt_slot", Publication: "cnt_pub", Dir: t.TempDir(), MCPRoles: []string{"cnt_mcp"}, Roles: []string{"cnt_agent"},
+		UndoRoles: []string{"cnt_undo"}, Tables: []string{"public.cnt_serial", "public.cnt_named", "public.cnt_ident", "public.cnt_parted"}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	setup, err := SetupSQL(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // скрипт выполняют и повторно
+		if _, err := admin.Query(setup); err != nil {
+			t.Fatalf("setup: %v", err)
+		}
+	}
+	as := func(role string) *pgwire.Conn {
+		t.Helper()
+		c, err := pgwire.ParseDSN(base + " user=" + role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := pgwire.Dial(context.Background(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	}
+	mcp := as("cnt_mcp")
+	setupExec(t, mcp,
+		"INSERT INTO public.cnt_serial (note) VALUES ('a'), ('b')",
+		"INSERT INTO public.cnt_named (note) VALUES ('a')",
+		"INSERT INTO public.cnt_ident (note) VALUES ('a')",
+		"INSERT INTO public.cnt_parted (day, note) VALUES (5, 'a')",
+		"INSERT INTO public.cnt_parted_1 (day, note) VALUES (6, 'a')",
+	)
+	for _, no := range []string{
+		"SELECT setval('public.cnt_serial_id_seq', 1000)",
+		"SELECT nextval('public.cnt_other_id_seq')",
+		"ALTER SEQUENCE public.cnt_serial_id_seq RESTART",
+	} {
+		if _, err := mcp.Query(no); err == nil || !strings.Contains(err.Error(), "permission denied") && !strings.Contains(err.Error(), "must be owner") {
+			t.Errorf("the role of the server can: %s (%v)", no, err)
+		}
+	}
+	for _, role := range []string{"cnt_agent", "cnt_undo"} {
+		if _, err := as(role).Query("SELECT nextval('public.cnt_serial_id_seq')"); err == nil {
+			t.Errorf("%s takes numbers from the counter", role)
+		}
+	}
+	// Проверка роли сервера (esmcp — на каждом соединении) права на счётчик
+	// лишним не считает.
+	if rows, err := mcp.Query(pgrole.Rights("current_user")); err != nil || len(rows) != 1 || len(rows[0].Rows) != 0 {
+		t.Errorf("the check of the role: %+v, %v", rows, err)
 	}
 }
 

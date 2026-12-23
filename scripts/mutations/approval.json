@@ -35,8 +35,8 @@
   {
    "name": "R4 правило с approve_over без раздела approvals взято",
    "file": "cmd/esmcp/main.go",
-   "old": "if x.Grant.Approve && !approvals {",
-   "new": "if x.Grant.Approve && approvals && !approvals {"
+   "old": "if !x.Grant.Approve || c.approvals {",
+   "new": "if !x.Grant.Approve || !c.approvals {"
   },
   {
    "name": "R5 пределы одобрения не доходят до ядра",
@@ -413,8 +413,8 @@
   {
    "name": "G9 1С: число строк выдано за точное",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "return st.Ask(ans.Rows, true)",
-   "new": "return st.Ask(ans.Rows, false)"
+   "old": "return st.Ask(max(ans.Rows, len(ops)), true)",
+   "new": "return st.Ask(max(ans.Rows, len(ops)), false)"
   },
   {
    "name": "G10 1С не сверяет одобрения",

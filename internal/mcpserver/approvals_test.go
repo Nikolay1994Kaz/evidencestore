@@ -89,6 +89,35 @@ func waiting(t *testing.T, text string) string {
 	return m[1]
 }
 
+// Правило стало требовать одобрений, а раздела approvals у сервера нет (файл
+// правил заменили на ходу): больше порога не идёт ничего, меньше — идёт, и
+// запроса, который некому решить, не заводится.
+func TestApprovalsWithNobodyToAsk(t *testing.T) {
+	rows := "120"
+	db := rowsDB(&rows)
+	s, _, path := approving(t, db, 50, nil)
+	s.cfg.Approvals = nil
+	s = New(s.cfg, nil)
+	for _, args := range []string{`{"sql":"UPDATE accounts SET note = 'x'"}`, `{"sql":"UPDATE accounts SET note = 'x'","approval":"20261222T100000Z-aabbccddeeff"}`} {
+		text, isErr := callText(t, s, "execute", args)
+		if !isErr || !strings.Contains(text, "nothing changed: it would change 120 rows") || !strings.Contains(text, "tell the administrator") || strings.Contains(text, "waits for a decision") {
+			t.Fatalf("%s: %v %s", args, isErr, text)
+		}
+	}
+	if slices.Contains(db.log, "COMMIT") {
+		t.Fatalf("committed: %q", db.log)
+	}
+	for _, o := range outcomes(t, path) {
+		if o["outcome"] != "refused" || o["cause"] != mcpcore.CauseNeedsApproval || o["ask"] != nil || o["nobody"] != true {
+			t.Errorf("the receipt: %v", o)
+		}
+	}
+	rows = "50"
+	if text, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'x'"}`); isErr {
+		t.Errorf("a change within approve_over: %s", text)
+	}
+}
+
 // ⭐ execute больше approve_over: транзакция откачена раньше, чем человека
 // спросили, — строки не заблокированы, пока он думает. С одобрением — тот же
 // SQL доходит до COMMIT; другой SQL с тем же номером до базы не доходит.

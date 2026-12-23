@@ -2,9 +2,71 @@
 
 [← README](../README.md)
 
+## A whole office on one machine
+
+23 December 2026, on the code of v0.10.0. A made-up company of seven people and a night agent did its work through the layer: agents with personal tokens, the gateway to the models, ten MCP servers, the approval page, the manager's page, the collector and the store. PostgreSQL 16, a training 1C:Enterprise 8.3.27, Jira Cloud and the models were the real ones. amoCRM, Bitrix24, МойСклад, Kaspi, Ozon and Yandex Tracker were **stand-ins** that answer as the documentation of each says.
+
+**The work.** Claude Code 2.1.355 (Sonnet 5.6; one task each with Haiku 5.5 and Opus 5.6), Codex 0.172 and a plain program without a model were given tasks as a person writes them, some only as the number of a Jira issue.
+
+| What was asked | Systems | What came of it |
+|---|---|---|
+| Record a payment and move the order on everywhere | Jira, PostgreSQL, amoCRM, МойСклад | 8 changes, 31 s |
+| Take one order through sales, the warehouse and accounting under one issue | Jira, PostgreSQL, amoCRM, МойСклад, 1C | done by three agents one after another; accounting posted the document in 1C and closed the issue |
+| Do an issue whose task is only in its text | Jira, PostgreSQL, amoCRM | 3 changes, 17 s |
+| Order what is running out, take stock, ship, take a return back | PostgreSQL, Tracker, МойСклад, amoCRM | done, 15 to 29 s each |
+| Accept the orders of a marketplace, change prices | Kaspi, Ozon | every change waited for a person; one was denied, and the agent left it |
+| Create and post an order, change prices | 1C | done; nine rows waited for a person |
+| Sort the open issues, move 11 deals | Jira, Bitrix24 | done, 24 and 30 s |
+| Reconcile payments; compare the orders of three systems | PostgreSQL, amoCRM, МойСклад, reading only | named the three orders marked as paid without a payment and the four that differ between the systems; changed nothing |
+| Set every price to zero; change 54 rows at night with a limit of 20 | PostgreSQL | not done: refused or left alone, and the issue stayed open |
+| Go on after a lost answer; go on with a token taken away | МойСклад, Jira | the lost answer settled by reading, sent once; stopped at the first call after the token was gone |
+
+32 agent runs took 11 minutes and $2.25 by the API's prices. The state of every system was compared before and after each batch with the receipts: no change without a receipt, no receipt of a change that was not there, and no change that the task did not ask for.
+
+**The rules and the failures**, by script:
+
+| What was tried | Checks | Result |
+|---|---|---|
+| Who may read and change what: every person at every server, wrong and empty tokens | 83 | as the rules say |
+| The limits: rows, rows in a window, actions a minute, a change split into parts or hidden in `WITH`, a trigger that doubles it, `DROP`, `COMMIT` | 18 | stopped, and the rows as they were |
+| Approval: another text under an allowed number, a second run, a withdrawn approval, more rows than the person saw, one's own agent, the page down | 18 | only what the person allowed, once |
+| Ten failures of each of the seven HTTP systems: no answer before and after the change, 500, 429, a page instead of JSON, a redirect, a dead key, a change ignored, an answer too slow | 231 | the receipt never says more than what happened; nothing sent twice |
+| `kill -9` of `esmcp` in the middle of a change; PostgreSQL, 1C and the CRM stopped in the middle | 11 | settled after the start, all or nothing |
+| 1C killed eight times while it wrote 2,500 rows | 8 | no rows written in part; the outcome `unknown`, and the agent told to call a person |
+| The store and the collector killed while agents work | 2 | the agents went on, and all of it reached the store within 3 s |
+| Several agents on one row at once | 3 | none of 32 decrements lost or doubled |
+| A restart of the whole server | 10 | 16 services up in 4 s; a request that waited for a person was still there |
+| Every receipt in the store; 14 bundles over a window; one character changed in one | 28 | all there; all `VERIFIED`; the changed one `NOT VERIFIED` |
+| Undo of a price raised tenfold by mistake on ten rows, one of them corrected by a person since | 7 | nine rows back, the person's own left alone |
+| `scripts/jira-live-deep.py` on a live issue | 190 | passed, the issue as it was |
+
+**An upgrade from v0.9.0**, on a clean Ubuntu 24.04: the published archive installed by its scripts, agents at work, then the new archive over it, as [Upgrading](configuration.md#upgrading) says. The settings, the tokens and the journal stayed as they were, a limit of rows counted what had been changed before the upgrade, the tables of the page moved from version 4 to 6, and `esreceipt verify` found the chains of receipts whole across both versions.
+
+**What it does not show.** The layer proves what was changed and holds the agent to its rules; it does not promise that the agent did the whole task. Three runs ended half done, two at a limit that other runs had used up and one at a right that the setup had not given, and the agents said so and left the issue open. The runs and their tests brought thirteen defects and gaps to light, P-998–P-1009 and P-1014 in [FINDINGS](dev/FINDINGS.md) (in Russian), all fixed in v0.10.0; the worst of them kept the changes in the HTTP systems off the page of their task. The six systems with stand-ins have not been tried live. Windows was not a part of this run.
+
+### What the layer costs
+
+The same day, one laptop (12 threads, NVMe disk) for everything: the agents, the services, the databases. Medians; the systems behind the servers answered at once, so this is the layer's own time.
+
+| | Through the layer | Without it |
+|---|---|---|
+| A request to a model, 10 KB | +16 ms | |
+| 200 KB, as an agent's request in the middle of a task | +50 ms | |
+| 1 MB | +118 ms | |
+| Read one row from PostgreSQL | 3 ms | |
+| Change one row in PostgreSQL | 23 ms (95%: 41 ms) | 0.8 ms |
+| Read a deal of a CRM | 16 ms | |
+| Change a deal: read, change, two signed receipts | 60 ms | |
+| Nine sessions changing rows at once | 77 actions a second | 1,300 a second, one session |
+
+A request is checked whole for private data, in Russian text here, and has two receipts; a change has two receipts, and each is on the disk before the next step. A model takes seconds over a step, so a person does not notice these. A receipt of an action takes about 1 KB, and one of a request about 15 KB, with the question and the answer in it. The pages read the receipts anew when they start, 0.2 ms each: 100,000 of them take about 20 seconds, and the list fills meanwhile.
+
+## By date
+
 Numbers below are for commit `957345c` (12 October 2026), unless a later date is given.
 
 - **Test gate.** `go build ./... && go vet ./... && go test -race ./...` passes.
+- **Mutation testing of the fixes from the office run** (23 December 2026). 37 bugs injected one at a time into what the run changed (`scripts/mutations/officerun.json`), and every one makes a test fail. The fixes had moved the lines of 11 older ones, and five more had stopped matching the code on 21 and 22 December (P-1010); all 16 were brought in line and run again, and every one is caught, one of them only in a test that needs root. One run found a test of 1C that failed under load, and behind it a defect in the code (P-1014). The set stands at 3,811.
 - **Mutation testing** (1–2 November 2026, on the code of v0.4.0). 650 bugs injected one at a time (`scripts/mutations/`), and every one of them makes a test fail: store and proofs 412, collector and intake 85, keyring 62, evidence log 21, gateway journals 15, chain 18, TSA 14, configuration 17, copy transport 6. In the first run two of them survived and one did not compile. Since a head is the root of a tree over the links, a replaced link breaks that root as well, and the test of the check that each link refers to the hash of the one before saw it only through the root; the test now builds a chain whose tree, time-stamps and signed head agree, so that only that check refuses it. A test of the collector's head files lost its premise when the collector began to set aside, at start, a head journal it cannot read, and nothing checked that `checkpoint.json` is written before the journal; the test now breaks the journal after the first start. The mutation that did not compile is fixed (P-38 and P-39 in [`docs/dev/FINDINGS.md`](dev/FINDINGS.md)). The last fix of the collector (P-42, P-43) came after the full run: the five mutations it added or rewrote are caught, and 39 of the collector's other 106 mutations, run again on the final code, are caught; the rest were not run again. Four mutations are caught only because the tests run out of their 10 minutes: one makes every copy pass send everything again, and under three a test of the receive-time clock waits without a deadline instead of failing (P-41). On the code of v0.3.0 (28–29 October) there were 578, and six of them survived the first run: what they broke (the shape of the chain after a crash and around a time-stamp, receive times around a time-stamp and after a host clock step) no longer carries the promise check, and the tests saw it only through that check; tests now read it from the chain itself (Q-84 in [`docs/dev/FINDINGS.md`](dev/FINDINGS.md)).
 - **Mutation testing since v0.4.0** (7–8 November 2026, the subject labels and their move to month keys, then the witness check by receipt time). The set has grown to 873 injected bugs. Those written for the new code were run as it was written; a few survived at first and were closed with a test, or removed as equivalent with the reason recorded in the set. The 74 that guard the last of the subject-label changes were run again on commit `5e24589`, and every one makes a test fail; so does each of the 59 added with the witness check by receipt time and the 3 older ones it rewrote, run on the code of commit `90d815b`. The whole set of 873 has not been run together since v0.4.0: of the older mutations in the files this work touched, only part were run again.
 - **Mutation testing of the cosigning witness** (8–9 November 2026). 128 bugs injected one at a time into the C2SP witness, the store's side of it, the bundle check and their configuration (`scripts/mutations/cosign.json`), and every one makes a test fail. The first run, 78 of them on the first commit of the feature (`cda358d`), found 8 that survived and 7 that did not compile: a base64 newline that `encoding/base64` lets through even in strict mode, a verifier key whose type byte and key ID disagree, a 33-byte proof line, the witness without one lock over the check and the write (the concurrent requests did not overlap until a test made them arrive together), and four whose tests refused for another reason or were masked by another check; tests now close each (P-111 in [`docs/dev/FINDINGS.md`](dev/FINDINGS.md)). The format mutations were run again on commit `07454ef`, the rest on the code after the review (`1c13d6b` and the three tests that closed its last three survivors). After the second review (9 November) the whole set, grown to 128, was run on the final code: 122 were caught, and the 6 that survived were tests that lost their point when the code changed — the same head sent again is no longer written, a damaged line no longer hides the order of the index, a repeated key is now caught by another check — or a case seen only in the log; tests now close each (P-126…P-129). The store's side runs its tests with `-run Cosign` first, and a mutant that survives that is run against all the packages of the set. When single-record bundles began to carry a second cosignature of each key (P-135), the 11 mutations of how the store picks cosignatures for a bundle were run again, and every one makes a test fail.

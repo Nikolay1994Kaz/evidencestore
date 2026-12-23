@@ -524,8 +524,9 @@ func TestConfigApprovals(t *testing.T) {
 	}
 }
 
-// Правило с approve_over у сервера без раздела approvals — ошибка файла: такое
-// действие ждало бы решения, которого взять негде. И при замене файла тоже.
+// Правило с approve_over у сервера без раздела approvals при запуске — ошибка:
+// решать некому. Работающий сервер такую версию берёт и говорит об этом раз:
+// иначе в силе остались бы прежние, более мягкие правила.
 func TestRulesWithApprovalsNeedTheirSection(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rules.json")
 	if err := os.WriteFile(path, []byte(strings.Replace(rulesForTest, `"row_limit": 5, `, `"row_limit": 5, "approve_over": 2, `, 1)), 0o600); err != nil {
@@ -540,6 +541,16 @@ func TestRulesWithApprovalsNeedTheirSection(t *testing.T) {
 	}
 	if g := grantFor(rules, nil, []mcpcore.HTTPAgent{{Name: "ci-bot", Owner: "ivanov"}}, "ci-bot")(); !g.Limits.Approve || g.Limits.ApproveOver != 2 || g.Owner != "ivanov" {
 		t.Errorf("the limits of the rule: %+v", g)
+	}
+	var logged strings.Builder
+	running := &rulesCheck{path: path, service: "pg-shop", log: slog.New(slog.NewTextHandler(&logged, nil)), running: true}
+	for range 3 {
+		if err := running.run(rules.Rules()); err != nil {
+			t.Fatalf("a running server leaves the stricter rules out: %v", err)
+		}
+	}
+	if n := strings.Count(logged.String(), "it refuses every change over approve_over"); n != 1 || !strings.Contains(logged.String(), "rule 2") {
+		t.Errorf("told %d times: %s", n, &logged)
 	}
 }
 
@@ -632,6 +643,79 @@ func TestCheckRules(t *testing.T) {
 			t.Fatalf("code %d, out %q, err %q", code, out.String(), errb.String())
 		}
 	}
+}
+
+// esmcp -check без -rules смотрит и остальное, что прочтёт запуск (P-967):
+// ключ сервера, чей ключ в approvals, список сотрудников. Файла нет — строка,
+// файл плохой — код 1.
+func TestCheckStart(t *testing.T) {
+	path := write(t, `{`+common+`, "listen": "127.0.0.1:8444", "users_file": "users.json"}`)
+	c, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(file, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(c.Policy, rulesForTest)
+	check := func(file string, code int, out, errs []string) {
+		t.Helper()
+		var o, e bytes.Buffer
+		if got := checkRules(c, file, &o, &e); got != code {
+			t.Errorf("code %d, not %d: %s%s", got, code, o.String(), e.String())
+		}
+		for _, w := range out {
+			if !strings.Contains(o.String(), w) {
+				t.Errorf("no %q in %s", w, o.String())
+			}
+		}
+		for _, w := range errs {
+			if !strings.Contains(e.String(), w) {
+				t.Errorf("no %q in %s", w, e.String())
+			}
+		}
+		if len(errs) == 0 && e.Len() != 0 {
+			t.Errorf("errors: %s", e.String())
+		}
+	}
+	check("", 0, []string{"note: key is not checked, and the server does not start until it can read it", "note: users_file is not checked"}, nil)
+
+	if err := os.MkdirAll(filepath.Dir(c.Key), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := gateway.GenerateKey(c.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(c.UsersFile, `{"users": [{"name": "petrova", "department": "Продажи", "token_sha256": "`+hashA+`", "access": ["pg-shop"]}]}`)
+	var o, e bytes.Buffer
+	if code := checkRules(c, "", &o, &e); code != 0 || e.Len() != 0 || strings.Contains(o.String(), "note:") {
+		t.Errorf("good files: %d %s%s", code, o.String(), e.String())
+	}
+
+	put(c.UsersFile, `{"users": [`)
+	check("", 1, nil, []string{"error: users_file: "})
+	check(c.Policy, 0, nil, nil) // новые правила до замены: остальное ни при чём
+
+	if c.Approvals, err = approvalsWith(pub); err != nil {
+		t.Fatal(err)
+	}
+	check("", 1, nil, []string{"error: users_file: ", "error: gateway_key: approvals: the key is this server's own"})
+	put(c.Key, "not a key")
+	check("", 1, nil, []string{"error: key: ", "not a PKCS#8 PEM private key"})
+}
+
+// approvalsWith — раздел approvals с этим ключом страницы.
+func approvalsWith(pub ed25519.PublicKey) (*Approvals, error) {
+	wait := config.Duration(time.Hour)
+	keys, err := gateway.NewKeySet(gateway.Key{Pub: pub})
+	return &Approvals{Receipts: "decisions.jsonl", Gateway: "esapprove", Wait: &wait, keys: keys}, err
 }
 
 // Пример общего файла правил (configs/rules.example.json, п. 118): правила

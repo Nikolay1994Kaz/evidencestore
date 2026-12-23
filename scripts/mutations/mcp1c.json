@@ -69,7 +69,7 @@
   {
    "name": "M11 окно принято за предел действия",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "if lim > 0 && ans.Rows > lim {",
+   "old": "if lim > 0 && rows > lim {",
    "new": "if lim >= 0 {"
   },
   {
@@ -249,19 +249,19 @@
   {
    "name": "C2 ответ не JSON — не потеря",
    "file": "internal/mcp1c/client.go",
-   "old": "return resp.StatusCode, &lostError{fmt.Errorf(\"1C answered %d without the service's JSON: %s\", resp.StatusCode, short(data))}",
+   "old": "return resp.StatusCode, &lostError{err: fmt.Errorf(\"1C answered %d without the service's JSON: %s\", resp.StatusCode, short(data))}",
    "new": "return resp.StatusCode, fmt.Errorf(\"1C answered %d without the service's JSON: %s\", resp.StatusCode, short(data))"
   },
   {
    "name": "C3 обрыв соединения — не потеря",
    "file": "internal/mcp1c/client.go",
-   "old": "return 0, &lostError{fmt.Errorf(\"1C did not answer: %w\", err)}",
-   "new": "return 0, fmt.Errorf(\"1C did not answer: %w\", err)"
+   "old": "return 0, &lostError{fmt.Errorf(\"1C did not answer: %w\", err), !connected}",
+   "new": "_ = connected\n\t\treturn 0, fmt.Errorf(\"1C did not answer: %w\", err)"
   },
   {
    "name": "C4 оборванный ответ — не потеря",
    "file": "internal/mcp1c/client.go",
-   "old": "return resp.StatusCode, &lostError{fmt.Errorf(\"the answer of 1C broke off: %w\", err)}",
+   "old": "return resp.StatusCode, &lostError{err: fmt.Errorf(\"the answer of 1C broke off: %w\", err)}",
    "new": "return resp.StatusCode, fmt.Errorf(\"the answer of 1C broke off: %w\", err)"
   },
   {
@@ -405,13 +405,13 @@
   {
    "name": "R7 ответ больше предела — не потеря",
    "file": "internal/mcp1c/client.go",
-   "old": "return resp.StatusCode, &lostError{fmt.Errorf(\"1C answered more than %d bytes, and the answer was not read\", maxAnswer)}",
+   "old": "return resp.StatusCode, &lostError{err: fmt.Errorf(\"1C answered more than %d bytes, and the answer was not read\", maxAnswer)}",
    "new": "return resp.StatusCode, fmt.Errorf(\"1C answered more than %d bytes, and the answer was not read\", maxAnswer)"
   },
   {
    "name": "R8 JSON не того вида — не потеря",
    "file": "internal/mcp1c/client.go",
-   "old": "return resp.StatusCode, &lostError{fmt.Errorf(\"1C answered %d with JSON that is not the service's answer: %v\", resp.StatusCode, err)}",
+   "old": "return resp.StatusCode, &lostError{err: fmt.Errorf(\"1C answered %d with JSON that is not the service's answer: %v\", resp.StatusCode, err)}",
    "new": "return resp.StatusCode, fmt.Errorf(\"1C answered %d with JSON that is not the service's answer: %v\", resp.StatusCode, err)"
   },
   {

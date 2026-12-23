@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 )
@@ -620,6 +621,45 @@ func limitedFrom(t *testing.T, limit int, before, stat string) (*Server, *fakeDB
 	s, path := newServer(t, db)
 	s.cfg.RowLimit = limit
 	return s, db, path
+}
+
+// Ответ агенту называет, сколько строк изменила транзакция: триггеры и каскады
+// меняют больше, чем видно в тегах, и агент говорил человеку «остальное прежнее».
+func TestExecuteTellsRowsBeyondItsStatements(t *testing.T) {
+	const sql = `{"sql":"UPDATE accounts SET balance = 0 WHERE id < 4","reason":"close"}`
+	for _, c := range []struct {
+		stat string
+		rows any
+		note bool
+	}{
+		{"3", 3.0, false}, // столько же, сколько сказали команды
+		{"6", 6.0, true},  // ещё три строки изменил триггер
+	} {
+		s, _, _ := limited(t, 500, c.stat)
+		s.newID = func() string { return "20261222T101530Z-000000000001" }
+		text, isErr := callText(t, s, "execute", sql)
+		var out map[string]any
+		if isErr || json.Unmarshal([]byte(text), &out) != nil {
+			t.Fatalf("%s: %s", c.stat, text)
+		}
+		note, _ := out["note"].(string)
+		if out["rows"] != c.rows || (note != "") != c.note || c.note && !strings.Contains(note, "changed 6 rows, and the statements report 3") {
+			t.Errorf("%s rows: %s", c.stat, text)
+		}
+		// Шлюз узнаёт номер действия и в ответе с note (п. 126).
+		raw, _ := json.Marshal(text)
+		if ids := llmgate.ActionsIn(raw); len(ids) != 1 || ids[0] != out["action_id"] {
+			t.Errorf("the gateway finds %q in %s", ids, text)
+		}
+	}
+	// Пределов нет — строки не считались, и числа в ответе нет.
+	s, _ := newServer(t, &fakeDB{})
+	if text, isErr := callText(t, s, "execute", sql); isErr || strings.Contains(text, `"rows"`) {
+		t.Errorf("without limits: %s", text)
+	}
+	if n := tagRows([]string{"INSERT 0 3", "UPDATE 2", "DELETE 1", "MERGE 4", "SELECT 50", "SET", ""}); n != 10 {
+		t.Errorf("tagRows: %d", n)
+	}
 }
 
 // Предохранитель: действие, которое меняет больше строк, чем разрешено,

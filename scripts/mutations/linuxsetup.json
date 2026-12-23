@@ -137,8 +137,8 @@
   {
    "name": "E5 токен пишется и в среду машины, хотя лежит в файле",
    "file": "cmd/essetup/main.go",
-   "old": "if err == nil && !inline {",
-   "new": "if err == nil {"
+   "old": "\t\tcase !inline:\n\t\t\terr = e.m.SetToken(s.Token)",
+   "new": "\t\tcase !inline || inline:\n\t\t\terr = e.m.SetToken(s.Token)"
   },
   {
    "name": "E6 замечание о чужом профиле не печатается",

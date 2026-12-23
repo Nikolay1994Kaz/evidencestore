@@ -431,13 +431,13 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 		}
 		stmts, err := statements(a.SQL, nil)
 		if err != nil {
-			return "", err
+			return "", mcpcore.Unread(err, tools, name, args)
 		}
 		return s.query(stmts[0])
 	case "execute":
 		stmts, err := statements(a.SQL, a.Statements)
 		if err != nil {
-			return "", err
+			return "", mcpcore.Unread(err, tools, name, args)
 		}
 		return s.execute(stmts, a.Reason, a.Approval)
 	case "actions":
@@ -456,7 +456,7 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 			break
 		}
 		if a.ActionID == "" {
-			return "", errors.New("action_id is empty")
+			return "", mcpcore.Unread(errors.New("action_id is empty"), undoTools, name, args)
 		}
 		return s.undo(a.ActionID, a.Reason, a.Approval, name == "undo_apply")
 	}
@@ -1023,8 +1023,37 @@ func (s *Server) execute(stmts []string, reason, approval string) (string, error
 	if err != nil {
 		return "", err
 	}
-	out, _ := json.Marshal(map[string]any{"action_id": rc.ActionID, "xid": rc.XID, "outcome": rc.Outcome, "statements": rc.Tags})
+	res := map[string]any{"action_id": rc.ActionID, "xid": rc.XID, "outcome": rc.Outcome, "statements": rc.Tags}
+	// Строки сосчитаны, только когда у агента есть пределы. Их бывает больше,
+	// чем в тегах: остальные изменили триггеры и каскады базы. Без этого числа
+	// агент видел «UPDATE 3» и писал человеку, что связанные данные прежние.
+	if rc.Rows > 0 {
+		res["rows"] = rc.Rows
+		if own := tagRows(rc.Tags); rc.Rows > own {
+			res["note"] = fmt.Sprintf("the transaction changed %d rows, and the statements report %d: the rest was changed by triggers or cascades of the database, or inside WITH. Read the related tables before you say what changed", rc.Rows, own)
+		}
+	}
+	out, _ := json.Marshal(res)
 	return string(out), nil
+}
+
+// tagRows — сколько строк изменили сами команды, по их тегам: «INSERT 0 3»,
+// «UPDATE 3», «DELETE 3», «MERGE 3». «SELECT 3» строк не меняет.
+func tagRows(tags []string) int {
+	n := 0
+	for _, t := range tags {
+		f := strings.Fields(t)
+		if len(f) < 2 {
+			continue
+		}
+		switch f[0] {
+		case "INSERT", "UPDATE", "DELETE", "MERGE":
+			if k, err := strconv.Atoi(f[len(f)-1]); err == nil {
+				n += k
+			}
+		}
+	}
+	return n
 }
 
 // transaction — транзакция действия execute (функция адаптера в

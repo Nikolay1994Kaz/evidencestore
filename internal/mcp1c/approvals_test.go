@@ -76,6 +76,25 @@ func TestApproval(t *testing.T) {
 	if text, isErr = call(`{"ops":` + set + `}`); !isErr || !strings.Contains(text, "at most 20") || strings.Contains(text, "approval") {
 		t.Fatalf("over row_limit: %v %s", isErr, text)
 	}
+	// Операций больше, чем строк в пределе, — в 1С не идёт вовсе (раньше 1С
+	// останавливалась на третьей строке, и человека спрашивали о действии,
+	// которое не прошло бы и с его разрешением).
+	many := func(n int) string { return `[` + strings.Repeat(set[1:len(set)-1]+`,`, n-1) + set[1:] }
+	e.f.rows = 3
+	went := len(e.f.sent())
+	if text, isErr = call(`{"ops":` + many(21) + `}`); !isErr || !strings.Contains(text, "at most 20") || strings.Contains(text, "approval") || len(e.f.sent()) != went {
+		t.Fatalf("21 operations under row_limit 20: %v %s; 1C got %d more", isErr, text, len(e.f.sent())-went)
+	}
+	if o := lastOutcome(t, e); o.Outcome != "refused" || o.Cause != mcpcore.CauseRowLimit || o.Rows != 21 || o.Ask != nil || len(o.Ops) == 0 {
+		t.Fatalf("the receipt of 21 operations: %+v", o)
+	}
+	// Человеку названо не меньше, чем операций: 1С остановилась на третьей.
+	if text, isErr = call(`{"ops":` + many(12) + `}`); !isErr || !strings.Contains(text, "it would change at least 12 rows") {
+		t.Fatalf("12 operations: %v %s", isErr, text)
+	}
+	if o := lastOutcome(t, e); o.Ask == nil || o.Ask.Rows != 12 || !o.Ask.More {
+		t.Fatalf("the request of 12 operations: %+v", o.Ask)
+	}
 	// Маленькое действие идёт само.
 	e.f.rows = 2
 	if text, isErr = call(`{"ops":` + set + `}`); isErr {

@@ -228,7 +228,6 @@
    "old": "\t\tcase at >= 0:\n\t\t\towner = agents[at].Owner\n\t\tcase people != nil:",
    "new": "\t\tcase at >= 0 && people == nil:\n\t\t\towner = agents[at].Owner\n\t\tcase people != nil:"
   },
-  
   {
    "name": "E3 -check: плохой файл — код 0",
    "file": "cmd/esmcp/main.go",
@@ -238,8 +237,8 @@
   {
    "name": "E4 -check -rules проверяет файл настроек",
    "file": "cmd/esmcp/main.go",
-   "old": "\tif file == \"\" {\n\t\tfile = cfg.Policy\n\t}",
-   "new": "\tfile = cfg.Policy"
+   "old": "\twhole := file == \"\"\n\tif whole {\n\t\tfile = cfg.Policy\n\t}",
+   "new": "\twhole := file == \"\"\n\tfile = cfg.Policy"
   },
   {
    "name": "E5 старые пределы в настройках принимаются",

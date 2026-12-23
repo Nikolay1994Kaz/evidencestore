@@ -110,6 +110,8 @@ func TestSetupSQL(t *testing.T) {
 		`CREATE ROLE "agent ""x""" LOGIN;`,
 		`GRANT SELECT, INSERT, UPDATE, DELETE ON "public"."accounts", "sales"."orders" TO "agent ""x""";`,
 		`GRANT USAGE ON SCHEMA "sales" TO "agent ""x""";`,
+		// Счётчики столбцов serial — только серверам: откату и агентам они не нужны.
+		`EXECUTE format('GRANT USAGE ON SEQUENCE %s TO "agent ""x""", "50%% off"', counter);`,
 		`ALTER TABLE "sales"."orders" REPLICA IDENTITY FULL;`,
 		`REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC`,
 		`ALTER ROLE "agent ""x""" SET statement_timeout = '60s';`,

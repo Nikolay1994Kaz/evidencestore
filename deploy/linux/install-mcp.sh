@@ -591,6 +591,11 @@ elif cmd == "page-url":
         print("%s://127.0.0.1:%s/" % ("https" if v.get("tls_cert") else "http", p))
     elif names:
         print("https://%s:%s/" % ("[%s]" % names[0] if ":" in names[0] else names[0], p))
+elif cmd == "server-name":
+    # Каким именем этот сервер зовут люди: первое в server.json; IPv6 — в скобках.
+    names = (load(sys.argv[2]).get("names") or []) if os.path.exists(sys.argv[2]) else []
+    if names:
+        print("[%s]" % names[0] if ":" in names[0] else names[0])
 elif cmd == "page-moved":
     # Другие серверы этой страницы: новый адрес — в их настройки, чтобы агенты
     # давали верную ссылку; их имена — по строке.
@@ -980,7 +985,12 @@ listen=$(python3 "$py" listen "$conf")
 port=${listen##*:}
 case $listen in
 127.0.0.1:* | localhost:* | "[::1]:"*) address="http://127.0.0.1:$port/mcp" ;;
-*) address="https://<this server's name>:$port/mcp" ;;
+*)
+	# Имя сервера записал install-server.sh; без него — место, куда его вписать.
+	shown=$(python3 "$py" server-name "$server") || shown=
+	if [ -z "$shown" ]; then shown="<this server's name>"; fi
+	address="https://$shown:$port/mcp"
+	;;
 esac
 
 say "service $service"

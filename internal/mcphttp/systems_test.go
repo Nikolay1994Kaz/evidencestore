@@ -191,6 +191,16 @@ var sites = []site{
 	{file: "kaspi.json", secrets: map[string]string{"token": "kaspi-token-1"}, header: [2]string{"X-Auth-Token", "kaspi-token-1"},
 		rec: `{"type":"orders","id":"MTIzNA==","attributes":{"code":"98765","status":"APPROVED_BY_BANK","state":"NEW","totalPrice":15000}}`,
 		serve: func(w http.ResponseWriter, r *http.Request, body, rec map[string]any) bool {
+			// Состав заказа и артикул магазина — как в руководстве партнёра (q3203, q3208).
+			switch r.Method + " " + r.URL.EscapedPath() {
+			case "GET /orders/MTIzNA==/entries":
+				reply(w, 200, map[string]any{"data": []any{map[string]any{"type": "orderentries", "id": "ZTE=", "attributes": map[string]any{"entryNumber": 0, "quantity": 2, "basePrice": 7500, "totalPrice": 15000, "category": map[string]any{"code": "Master - Lamps", "title": "Лампы"}},
+					"relationships": map[string]any{"product": map[string]any{"data": map[string]any{"type": "masterproducts", "id": "cDE="}}}}}, "included": []any{}})
+				return true
+			case "GET /masterproducts/cDE=/merchantProduct":
+				reply(w, 200, map[string]any{"data": map[string]any{"type": "merchantproducts", "id": "bTE=", "attributes": map[string]any{"code": "TM-008", "name": "Лампа 8", "manufacturer": "Свет"}}})
+				return true
+			}
 			if r.Header.Get("Content-Type") != "application/vnd.api+json" || r.URL.Path != "/orders" {
 				return false
 			}
@@ -220,6 +230,9 @@ var sites = []site{
 		calls: []siteCall{
 			{tool: "get_order", args: `{"code":"98765"}`, want: `"id":"MTIzNA=="`, sent: "GET /orders?filter%5Borders%5D%5Bcode%5D=98765"},
 			{tool: "get_order", args: `{"code":"1"}`, want: "has no such record"},
+			{tool: "list_order_items", args: `{"id":"MTIzNA=="}`, want: `{"basePrice":7500,"category":"Лампы","entry":0,"product":"cDE=","quantity":2,"totalPrice":15000}`, sent: "GET /orders/MTIzNA==/entries"},
+			{tool: "list_order_items", args: `{"id":"../98765"}`, want: "id: "},
+			{tool: "get_product", args: `{"product":"cDE="}`, want: `{"code":"TM-008","manufacturer":"Свет","name":"Лампа 8"}`, sent: "GET /masterproducts/cDE=/merchantProduct"},
 			{tool: "list_orders", args: `{"state":"NEW","since":1766300000000,"page":0}`, want: `"code":"98765"`,
 				sent: "GET /orders?filter%5Borders%5D%5BcreationDate%5D%5B%24ge%5D=1766300000000&filter%5Borders%5D%5Bstate%5D=NEW&page%5Bnumber%5D=0&page%5Bsize%5D=100"},
 			// id заказа сервер берёт из записи: агент, взявший его от соседнего
@@ -276,11 +289,11 @@ var sites = []site{
 			{tool: "set_price", args: `{"product_id":1179304145,"fields":{"price":1}}`, want: "refused the change (200): price is too low", left: `"price":"1300.0000"`},
 		}},
 	{file: "jira.json", secrets: map[string]string{"login": "Zm9vQGV4YW1wbGUuY29tOnRva2Vu"}, header: [2]string{"Authorization", "Basic Zm9vQGV4YW1wbGUuY29tOnRva2Vu"},
-		rec: `{"key":"SUP-15","fields":{"summary":"Печать","status":{"name":"To Do"},"assignee":null,"priority":{"name":"Medium"},"duedate":null,"updated":"2026-12-20T10:00:00.000+0500"}}`,
+		rec: `{"key":"SUP-15","fields":{"summary":"Печать","status":{"name":"To Do"},"assignee":null,"priority":{"name":"Medium"},"duedate":null,"updated":"2026-12-20T10:00:00.000+0500","description":"Печатает пустые листы.\n\nКабинет 12."}}`,
 		serve: func(w http.ResponseWriter, r *http.Request, body, rec map[string]any) bool {
 			fields := obj(rec, "fields")
 			switch r.Method + " " + r.URL.Path {
-			case "GET /rest/api/3/issue/SUP-15":
+			case "GET /rest/api/2/issue/SUP-15": // вторая версия отдаёт текст задачи строкой, третья — деревом
 				reply(w, 200, rec)
 			case "GET /rest/api/3/search/jql":
 				reply(w, 200, map[string]any{"issues": []any{rec}, "isLast": true})
@@ -319,7 +332,8 @@ var sites = []site{
 			return true
 		},
 		calls: []siteCall{
-			{tool: "get_issue", args: `{"key":"SUP-15"}`, want: `"assignee":null`, sent: "GET /rest/api/3/issue/SUP-15?fields=summary%2Cstatus%2Cassignee%2Cpriority%2Cduedate%2Cupdated"},
+			{tool: "get_issue", args: `{"key":"SUP-15"}`, want: `"assignee":null`, sent: "GET /rest/api/2/issue/SUP-15?fields=summary%2Cstatus%2Cassignee%2Cpriority%2Cduedate%2Cupdated%2Cdescription"},
+			{tool: "get_issue", args: `{"key":"SUP-15"}`, want: `"description":"Печатает пустые листы.\n\nКабинет 12."`},
 			{tool: "find_issues", args: `{"jql":"project = SUP"}`, want: `"status":"To Do"`},
 			{tool: "list_transitions", args: `{"key":"SUP-15"}`, want: `{"name":"Готово","status":"Done","transition":"31"}`},
 			// Куда ведёт переход, сервер смотрит сам: статус, который назвал

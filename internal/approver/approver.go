@@ -190,6 +190,19 @@ type Detail struct {
 	Change *RecordChange `json:"change,omitempty"`
 	// Undone — у отката: действие, чьи строки он вернёт.
 	Undone *Undone `json:"undone,omitempty"`
+	// Earlier — такое же изменение этого агента, которое уже ушло.
+	Earlier *Earlier `json:"earlier,omitempty"`
+}
+
+// Earlier — такое же изменение, которое уже ушло по прежнему разрешению. О
+// повторе решает человек (docs/http.md, «The same change again»), и он должен
+// знать, что это повтор: исход первого бывает неизвестен, а «минус пять»,
+// разрешённое второй раз, — ещё минус пять.
+type Earlier struct {
+	ID      string    `json:"id"`
+	Time    time.Time `json:"time"`
+	By      string    `json:"by,omitempty"`
+	Outcome string    `json:"outcome"` // committed, unknown или pending
 }
 
 // RecordChange — запись и её поля: прежние значения сервер прочёл, когда
@@ -275,6 +288,24 @@ func (s *Server) askedAgain(a view.Action) bool {
 	return slices.ContainsFunc(later, func(x view.Action) bool {
 		return x.Intact && x.Ask.Sum == a.Ask.Sum && (x.Time.After(a.Time) || x.Time.Equal(a.Time) && x.Ref > a.Ref)
 	})
+}
+
+// earlier — последнее за сутки действие, которое пошло по разрешению на такое
+// же изменение этого агента; nil — не было. Откаченное не считается (Ran).
+func (s *Server) earlier(a view.Action) *Earlier {
+	for _, x := range s.cfg.Actions.List(view.ActionQuery{Asks: true, User: a.Agent, Source: a.Source, From: a.Time.Add(-approval.Wait), Before: a.Ref, Limit: 500}) {
+		if !x.Intact || x.Ran == nil || x.Ask.Sum != a.Ask.Sum {
+			continue
+		}
+		e := &Earlier{ID: x.Ran.ID, Time: x.Ran.Time, Outcome: x.Ran.Outcome}
+		s.mu.Lock()
+		if d := s.last(x); d != nil {
+			e.By = d.By
+		}
+		s.mu.Unlock()
+		return e
+	}
+	return nil
 }
 
 // own — запрос агента самого человека: его вызов с его токеном или его агент
@@ -384,7 +415,7 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request, p *person) {
 		s.json(w, d)
 		return
 	}
-	d.Parts, d.Change, d.Sum = parts, change, sum
+	d.Parts, d.Change, d.Sum, d.Earlier = parts, change, sum, s.earlier(a)
 	if a.UndoesRef != "" {
 		if t, ok := s.cfg.Actions.Detail(a.UndoesRef); ok && p.sees(t.Agent) {
 			d.Undone = &Undone{ID: t.ID, Agent: t.Agent, Time: t.Time, Rows: t.Rows, What: t.Full}

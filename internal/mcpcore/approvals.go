@@ -185,6 +185,12 @@ func (st *Step) Ask(rows int, more bool) error {
 	if d := st.decision; d != nil {
 		what = fmt.Sprintf("it would now change %s, and %s allowed %d", n, d.By, d.Rows)
 	}
+	if c.cfg.Approvals == nil {
+		// Правило с approve_over взято на ходу, а раздела approvals у сервера
+		// нет (cmd/esmcp, rulesCheck): решать некому, и запрос не заводится.
+		return st.Refuse(CauseNeedsApproval, map[string]any{"rows": rows, "approve_over": lim.ApproveOver, "nobody": true}, fmt.Errorf(
+			"%s, and this server has nowhere to ask for one: its config has no section approvals. Do not split the change into smaller ones and do not retry it: tell the administrator", what))
+	}
 	a.Ask = &gateway.Ask{Sum: sum, Rows: rows, More: more, Over: lim.ApproveOver}
 	if b, ok := st.b.(AsCalled); ok {
 		if a.Ask.Call, err = approval.Sum(b.AsCalled()); err != nil {
@@ -241,7 +247,7 @@ var ErrOtherChange = errors.New("another change")
 // не нужен и не сверяется.
 func (st *Step) UseApproval(id string) error {
 	c, a := st.c, st.b.Common()
-	if id == "" || !c.adapter.Settings().Limits.Approve {
+	if id == "" || !c.adapter.Settings().Limits.Approve || c.cfg.Approvals == nil { // решений взять негде: остановит Ask
 		return nil
 	}
 	if !gateway.IsActionID(id) {

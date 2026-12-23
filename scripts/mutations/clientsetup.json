@@ -130,8 +130,8 @@
   {
    "name": "X2 прежний model_provider верхнего уровня остаётся",
    "file": "internal/clientsetup/codex.go",
-   "old": "withoutProvider(split(old), true)",
-   "new": "withoutProvider(split(old), false)"
+   "old": "\tleft = withoutProvider(left, true)\n\tservers := s.Servers()",
+   "new": "\tleft = withoutProvider(left, false)\n\tservers := s.Servers()"
   },
   {
    "name": "X3 подтаблица поставщика остаётся",
@@ -334,7 +334,7 @@
   {
    "name": "U8 адрес шлюза без -setup принят молча",
    "file": "cmd/esgate/users.go",
-   "old": "if gateway != \"\" || ca != \"\" || mcp != \"\" || route != \"\" {",
+   "old": "if gateway != \"\" || ca != \"\" || mcp != \"\" || route != \"\" || observe {",
    "new": "if false && gateway != \"\" {"
   },
   {

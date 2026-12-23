@@ -267,6 +267,15 @@ function CertName {
     return ""
 }
 
+# ShownName — как этот сервер зовут люди, для строк итога: -ServerName или имя
+# сертификата, IPv6 — в скобках; имени нет — место, куда его вписать (P-1011).
+function ShownName {
+    $n = if ($ServerName) { $ServerName } else { CertName }
+    if (-not $n) { return "<this server's name>" }
+    if ($n.Contains(":") -and -not $n.StartsWith("[")) { $n = "[$n]" }
+    return $n
+}
+
 # PageUrl — адрес страницы, каким его зовут люди: по -ServerName, а нет его —
 # по имени прежней ссылки или сертификата; на петле — сама эта машина. Имени
 # нет — пусто.
@@ -1107,7 +1116,7 @@ if ($lines.Count -gt 0) {
     $lines | ForEach-Object { Write-Host "     $_" }
 }
 
-$address = if ($local) { "http://127.0.0.1:$port/mcp" } else { "https://<this server's name>:$port/mcp" }
+$address = if ($local) { "http://127.0.0.1:$port/mcp" } else { "https://$(ShownName):$port/mcp" }
 Write-Host ""
 Write-Host "MCP server:       $address   log: $log"
 Write-Host "An employee:      & `"$(Join-Path $Programs 'esgate.exe')`" users add -file `"$users`" -name ivanov -access `"llm,$Name`" -department Sales"
