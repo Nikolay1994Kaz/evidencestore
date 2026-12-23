@@ -1,6 +1,6 @@
 package clientsetup
 
-// Хуки клиентов (DECISIONS, п. 128): Claude Code и Codex зовут программу esme до
+// Хуки клиентов (DECISIONS, п. 135): Claude Code и Codex зовут программу esme до
 // вызова инструмента и после него — с тем, что агент собирается сделать. Формат
 // хуков у них один: у Claude Code они лежат в ~/.claude/settings.json, у Codex —
 // в отдельном ~/.codex/hooks.json. Чужие хуки и прочие ключи остаются как были.

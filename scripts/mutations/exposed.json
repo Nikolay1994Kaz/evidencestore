@@ -6,16 +6,16 @@
   "./cmd/esgate/"
  ],
  "run": "^Test(Expose|PGMoves|ServerExposed|Request|Notify|CheckWarns|Routes)",
- "note": "Личное ушло в облако (DECISIONS п. 125): маршрут без своей модели проверяется и помечает, запрос проверки не ждёт, место и остановка — ждут; тревога — одна на разговор и вид, не чаще часа о человеке; мимо шлюза и из браузера; отбор и счёт страницы, схема 5 в Postgres; слова тревоги, настройки, -notify-test. Мутантам страницы в Postgres (E28–E30) нужен ESVIEW_TEST_DSN.",
+ "note": "Личное ушло в облако (DECISIONS п. 132): маршрут без своей модели проверяется и помечает, запрос проверки не ждёт, место и остановка — ждут; тревога — одна на разговор и вид, не чаще часа о человеке; мимо шлюза и из браузера; отбор и счёт страницы, схема 5 в Postgres; слова тревоги, настройки, -notify-test. Мутантам страницы в Postgres (E28–E30) нужен ESVIEW_TEST_DSN.",
  "mutations": [
   {
-   "name": "E1 маршрут без своей модели не проверяется (P-930)",
+   "name": "E1 маршрут без своей модели не проверяется (P-978)",
    "file": "internal/llmgate/llmgate.go",
    "old": "\tmarks := allowed && t.route.Private == nil && g.reads(&t, enc)",
    "new": "\tmarks := false && allowed && t.route.Private == nil && g.reads(&t, enc)"
   },
   {
-   "name": "E2 текст отказанного правилами лежит как набран (P-931)",
+   "name": "E2 текст отказанного правилами лежит как набран (P-979)",
    "file": "internal/llmgate/llmgate.go",
    "old": "\tif marks || !allowed && g.reads(&t, enc) {",
    "new": "\tif marks {"

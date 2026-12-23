@@ -134,7 +134,7 @@ type Config struct {
 	Log string `json:"log"`
 	// Private — проверка личного: что ищется, ключ локальной модели. У
 	// маршрута с адресом локальной модели ("private" маршрута) найденное
-	// уводит запрос к ней, у прочих в облако — помечается (DECISIONS, п. 125).
+	// уводит запрос к ней, у прочих в облако — помечается (DECISIONS, п. 132).
 	// Нет раздела — ищется обычное.
 	Private *PrivateConfig `json:"private"`
 	// Notify — тревоги о личном, ушедшем в облако: кому и как часто
@@ -646,7 +646,7 @@ func startMetrics(addr string, collect func() []metrics.Family) (stop func(), bo
 func privateUnused(cfg *Config) bool { return !privateUsed(cfg) && !marksPrivate(cfg) }
 
 // marksPrivate — запросы маршрутов без локальной модели проверяются и
-// помечаются (п. 125).
+// помечаются (п. 132).
 func marksPrivate(cfg *Config) bool { return cfg.private == nil || !cfg.private.NoMark }
 
 const privateUnusedNote = `"mark" of the "private" section is false, and no route names a local model ("private" of a route): requests are not checked, and every one goes to the model API of its route`

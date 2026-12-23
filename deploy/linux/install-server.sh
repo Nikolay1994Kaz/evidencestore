@@ -426,7 +426,7 @@ def private_line(path):
     routes = agents(conf.get("routes") or [dict(r) for r in DEFAULT_ROUTES])
     off = [str(r.get("path")) for r in routes if not r.get("private")]
     # Без локальной модели шлюз личное находит и помечает, а запрос уходит
-    # (DECISIONS, п. 125); "mark": false в разделе private выключает и это.
+    # (DECISIONS, п. 132); "mark": false в разделе private выключает и это.
     marks = (conf.get("private") or {}).get("mark") is not False
     on = [r for r in routes if r.get("private")]
     how = "--local-model URL --private-model ID on a next run keeps it in the office (--help; docs/llm-gateway.md, Private requests to a local model)"

@@ -176,7 +176,7 @@ function callOf(c) {
 }
 
 // denied — вызов программа не выполнила: запретил человек, её настройки или
-// проверка (у запросов мимо шлюза, п. 124).
+// проверка (у запросов мимо шлюза, п. 131).
 const denied = (c) => !!c.verdict && c.verdict.decision === "denied";
 
 // verdictText — кто решил о вызове, словами: «разрешил человек», «без вопроса:
@@ -434,7 +434,7 @@ function seenMark(e) {
   return e.seen ? el("div", { class: "via seen", title: "запрос шёл мимо шлюза; шлюз знает о нём по телеметрии клиента " + e.seen, text: "мимо шлюза" }) : null;
 }
 
-// solo — журнал одного человека на его машине (esme, п. 128): шлюза и
+// solo — журнал одного человека на его машине (esme, п. 135): шлюза и
 // начальника в нём нет, и слов о них — тоже. progOf — чем спрашивали.
 const solo = () => !!(state.me && state.me.personal);
 const progOf = (e) => own(CLIENTS, (e.seen || "").split(" ")[0]) || e.seen || "";
@@ -1307,7 +1307,7 @@ function aparams(before) {
   return p.toString();
 }
 
-// ФАЙЛЫ (esme, п. 128): что вызов инструмента сделал с файлами человека и чем
+// ФАЙЛЫ (esme, п. 135): что вызов инструмента сделал с файлами человека и чем
 // это вернуть. Строка и карточка — свои: слова о базе здесь не о том.
 const FILE_OPS = { deleted: ["−", "стёрт", "bad"], modified: ["~", "изменён", "warn"], created: ["+", "создан", "ok"] };
 const CLIENTS = { "claude-code": "Claude Code", codex: "Codex" };

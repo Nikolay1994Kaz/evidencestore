@@ -101,7 +101,7 @@ func TestConfigUsersFile(t *testing.T) {
 			t.Errorf("%s: %v, want an error naming %q", name, err, c.err)
 		}
 	}
-	// Кто молчит: имя шлюза в том же списке и срок (п. 126).
+	// Кто молчит: имя шлюза в том же списке и срок (п. 133).
 	for body, err := range map[string]string{
 		`,"token_sha256":"` + tok + `","silent_days":3`:         "they need users_file",
 		`,"token_sha256":"` + tok + `","gateway_service":"llm"`: "they need users_file",

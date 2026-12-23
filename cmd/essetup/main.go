@@ -278,7 +278,7 @@ func run(args []string, e env) int {
 	fmt.Fprintln(e.stdout, "Close their windows that are open now and start them again: a program started before does not see the new settings.")
 	if !o.noCodex {
 		// Codex 0.179: окно терминала говорит с фоновым процессом, и тот живёт
-		// с настройками, с которыми запущен (P-927).
+		// с настройками, с которыми запущен (P-975).
 		fmt.Fprintln(e.stdout, "Codex may also keep a process of its own in the background, with the settings it started with: `codex app-server daemon stop` ends it, and so does a restart of the computer.")
 	}
 	if o.file != "" {

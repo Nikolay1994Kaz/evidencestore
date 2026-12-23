@@ -78,7 +78,7 @@ jobs:
           GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/escollect &&
           GOOS=windows GOARCH=amd64 go vet ./internal/collector/ ./internal/onecinput/ ./cmd/escollect/ &&
           GOOS=darwin GOARCH=arm64 go vet ./internal/collector/ ./internal/onecinput/ ./cmd/escollect/
-      # Журнал для себя (esme, п. 128) — тоже под все три.
+      # Журнал для себя (esme, п. 135) — тоже под все три.
       - run: >-
           GOOS=windows GOARCH=amd64 go vet ./internal/fileundo/ ./internal/clientsetup/ ./internal/openurl/ ./cmd/esme/ &&
           GOOS=darwin GOARCH=arm64 go vet ./internal/fileundo/ ./internal/clientsetup/ ./internal/openurl/ ./cmd/esme/ &&
@@ -135,7 +135,7 @@ jobs:
       # Буфер сборщика — evlog: под Windows он переименовывает по-своему.
       - run: go test -count=1 ./internal/evlog/
 
-  # Журнал для себя (esme, DECISIONS, п. 128) на Windows и macOS: копии файлов и
+  # Журнал для себя (esme, DECISIONS, п. 135) на Windows и macOS: копии файлов и
   # их возврат, хуки клиентов, служба отдельным процессом.
   esme-os:
     strategy:
@@ -263,7 +263,7 @@ jobs:
           node-version: 22
       - run: sudo apt-get install -y --no-install-recommends libnss3-tools && google-chrome --version
       - run: MODE=policy CHROME=google-chrome scripts/browser-check.sh
-      # Страница проверки доказательства (п. 129): с диска, без сети, файлы — как
+      # Страница проверки доказательства (п. 136): с диска, без сети, файлы — как
       # их положит человек.
       - run: CHROME=google-chrome scripts/verifypage/check.sh
 

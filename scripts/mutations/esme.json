@@ -6,7 +6,7 @@
   "./internal/llmgate/"
  ],
  "run": "^Test(On|Journal|Undo|Hook|Service|Background|Off|Settings|Status|Main|Whole|Actions|Personal|TelemetryEnds|TelemetryWaits|NewRefuses|Hooks|Reports|Claude|Codex)",
- "note": "Режим «для себя» (DECISIONS п. 128): кого esme настраивает и кого не трогает, служба и её порт, хуки клиентов, откат словами, страница одного человека, конец вопроса в наблюдении.",
+ "note": "Режим «для себя» (DECISIONS п. 135): кого esme настраивает и кого не трогает, служба и её порт, хуки клиентов, откат словами, страница одного человека, конец вопроса в наблюдении.",
  "mutations": [
   {
    "name": "Q1 шлюз офиса на этой машине заменён",

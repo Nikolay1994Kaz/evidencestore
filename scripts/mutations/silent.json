@@ -5,10 +5,10 @@
   "./cmd/esview/"
  ],
  "run": "^Test(Silent|AccessToOther|PeopleKnow|ConfigUsersFile|ARefusedEdit|Departments|Viewers|Server|RunOwnJournal)",
- "note": "Кто молчит (DECISIONS п. 126): люди с доступом к шлюзу, от которых запросов нет ни одного или давно; видимость по отделам, срок токена, начало журнала, показатели, настройки. S15 нужен ESVIEW_TEST_DSN.",
+ "note": "Кто молчит (DECISIONS п. 133): люди с доступом к шлюзу, от которых запросов нет ни одного или давно; видимость по отделам, срок токена, начало журнала, показатели, настройки. S15 нужен ESVIEW_TEST_DSN.",
  "mutations": [
   {
-   "name": "S1 кто не прислал ни одного запроса, на странице не виден (P-932)",
+   "name": "S1 кто не прислал ни одного запроса, на странице не виден (P-980)",
    "file": "internal/view/silent.go",
    "old": "\t\tif !known[p.Name] && s.expects(p.Can) && v.sees(p.Name) {",
    "new": "\t\tif false && !known[p.Name] && s.expects(p.Can) && v.sees(p.Name) {"

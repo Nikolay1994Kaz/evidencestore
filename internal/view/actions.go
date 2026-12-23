@@ -104,7 +104,7 @@ type Action struct {
 	Changes     []ActionChange `json:"changes,omitempty"`
 	ChangesMore int            `json:"changes_more,omitempty"`
 	Client      string         `json:"client,omitempty"` // клиент MCP: имя и версия
-	// Did — что вызов сделал с файлами человека (esme, п. 128): Kind — files;
+	// Did — что вызов сделал с файлами человека (esme, п. 135): Kind — files;
 	// Session — в каком разговоре.
 	Did     *FilesDid `json:"did,omitempty"`
 	Session string    `json:"session,omitempty"`

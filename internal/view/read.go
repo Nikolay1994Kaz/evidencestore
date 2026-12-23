@@ -215,7 +215,7 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	if len(b.Files) > 0 {
 		e.Files = append([]File(nil), b.Files...)
 	}
-	// Личное ушло в облако (п. 125): мимо шлюза — всё, что нашлось в вопросе,
+	// Личное ушло в облако (п. 132): мимо шлюза — всё, что нашлось в вопросе,
 	// через шлюз — найденное на маршруте без своей модели.
 	e.exposedAsk = ""
 	if len(b.Exposed) > 0 {

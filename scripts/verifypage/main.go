@@ -1,5 +1,5 @@
 // verifypage собирает страницу проверки доказательства в браузере
-// (internal/verifypage, DECISIONS, п. 129):
+// (internal/verifypage, DECISIONS, п. 136):
 //
 //	go run ./scripts/verifypage -o dist/esverify.html
 //

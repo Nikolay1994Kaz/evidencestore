@@ -6,10 +6,10 @@
   "./cmd/esview/"
  ],
  "run": "^Test(Own|Ticket|Journal|Page|Command|ConfigUsersFile|RunOwnJournal)",
- "note": "Свой журнал (DECISIONS п. 127): кого и к чему пускает страница, что она говорит о сервере, одноразовый билет входа, essetup -journal.",
+ "note": "Свой журнал (DECISIONS п. 134): кого и к чему пускает страница, что она говорит о сервере, одноразовый билет входа, essetup -journal.",
  "mutations": [
   {
-   "name": "O1 своих запросов на странице не видно (P-933)",
+   "name": "O1 своих запросов на странице не видно (P-981)",
    "file": "internal/view/scope.go",
    "old": "\tv.only = map[string]bool{p.Name: true}\n",
    "new": "\tv.only = map[string]bool{}\n"

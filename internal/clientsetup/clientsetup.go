@@ -73,7 +73,7 @@ type Setup struct {
 	Mcp []string `json:"mcp,omitempty"`
 	// Mode — ModeGateway или ModeObserve; пусто — ModeGateway.
 	Mode string `json:"mode,omitempty"`
-	// Esme — журнал для себя: служба esme на этой же машине (п. 128). Её
+	// Esme — журнал для себя: служба esme на этой же машине (п. 135). Её
 	// журнал лежит под EsmePath: так esme отличает свою настройку от шлюза
 	// офиса, хотя бы и на этой машине.
 	Esme bool `json:"-"`

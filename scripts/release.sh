@@ -10,7 +10,7 @@
 # esmcp (п. 88): у заказчика журналы, сервер 1С и ПК сотрудников — на
 # Windows. Под macOS — esverify и esreceipt. Программа настройки машины
 # сотрудника essetup — под Windows и Linux (п. 115). Журнал для себя esme —
-# под все три (п. 128): он на машине самого человека.
+# под все три (п. 135): он на машине самого человека.
 #
 # Офисный сервер на Linux — ещё и одним архивом на процессор
 # (evidencestore-office-linux-amd64.tar.gz, п. 113): папка evidencestore-office
@@ -43,7 +43,7 @@ done
 for cmd in esverify escollect esgate esview esreceipt esmcp essetup esme; do
 	build windows amd64 "$cmd" # dist/esgate-windows-amd64.exe и т.д.
 done
-# Страница проверки доказательства в браузере (п. 129): одна на все системы.
+# Страница проверки доказательства в браузере (п. 136): одна на все системы.
 go run ./scripts/verifypage -o "$out/esverify.html"
 # Установщик офисного сервера и скрипт машины сотрудника — рядом с
 # бинарниками под Windows: их суммы — в SHA256SUMS, происхождение — в
