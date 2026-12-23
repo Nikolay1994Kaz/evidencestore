@@ -8,7 +8,7 @@ The check is `esverify` itself, built for the browser and packed into the page: 
 
 ## What you need
 
-1. **The page**, `esverify.html`, from a [release](https://github.com/Nikolay1994Kaz/evidencestore/releases) of the project (from the next one on; until then `go run ./scripts/verifypage -o esverify.html` in a clone builds it). Check it as any file of a release: `sha256sum -c SHA256SUMS --ignore-missing`, or `gh attestation verify esverify.html --repo Nikolay1994Kaz/evidencestore`. Do not take the page from whoever gives you the proof: a false page says whatever its maker likes.
+1. **The page**, `esverify.html`, from a [release](https://github.com/Nikolay1994Kaz/evidencestore/releases) of the project, from v0.10.0 on (`go run ./scripts/verifypage -o esverify.html` in a clone builds it too). Check it as any file of a release: `sha256sum -c SHA256SUMS --ignore-missing`, or `gh attestation verify esverify.html --repo Nikolay1994Kaz/evidencestore`. Do not take the page from whoever gives you the proof: a false page says whatever its maker likes.
 2. **The proof**, `proof.json`, from whoever proves. With the record's key in it (`evidencestore proof -dek`) the page shows the text of the record; without it, that the closed record is in the store.
 3. **The store's public key**: the file `store.pub`, or its 43 characters. It has to reach you another way than the proof — in a contract, on the organization's website, by phone. Anyone can set up a store of their own and prove with it whatever they wrote there; the key says whose store this is.
 4. **The root of the time-stamp authority.** Those of DigiCert and of the NCA of Kazakhstan are in the page. For another authority, add its root certificate, taken from the authority.

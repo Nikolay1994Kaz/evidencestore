@@ -5,9 +5,11 @@
 `esme` is for one person at their own computer. It keeps a journal of what Claude Code and Codex do there, and it takes back what they did to your files. One program and one command; nothing leaves the computer:
 
 ```sh
-go install github.com/Nikolay1994Kaz/evidencestore/cmd/esme@master   # not in a release yet
+go install github.com/Nikolay1994Kaz/evidencestore/cmd/esme@latest
 esme
 ```
+
+Without Go: `esme` for Linux, macOS and Windows is in every [release](https://github.com/Nikolay1994Kaz/evidencestore/releases) from v0.10.0.
 
 `esme` finds the agents, turns their own log on, starts the journal and opens it in the browser. After that:
 
