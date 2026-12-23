@@ -88,12 +88,15 @@ var (
 
 // fileDesc, fileTool, fileParam — файл, как он записан.
 type fileDesc struct {
-	Name    string              `json:"name"`
-	About   string              `json:"about"`
-	Headers map[string]string   `json:"headers"`
-	Error   places              `json:"error"`
-	Refused map[string][]any    `json:"refused"`
-	Tools   map[string]fileTool `json:"tools"`
+	Name    string            `json:"name"`
+	About   string            `json:"about"`
+	Headers map[string]string `json:"headers"`
+	Error   places            `json:"error"`
+	Refused map[string][]any  `json:"refused"`
+	// KeyRefused — заголовок ответа → значения, которыми система говорит «ключ
+	// не принят», отвечая при этом как незнакомцу: с любым кодом.
+	KeyRefused map[string][]string `json:"key_refused"`
+	Tools      map[string]fileTool `json:"tools"`
 }
 
 // places — место в ответе или несколько: "/message" или ["/title", "/detail"].
@@ -127,6 +130,7 @@ type fileTool struct {
 		Body    any               `json:"body"`
 	} `json:"request"`
 	Result  *string          `json:"result"`
+	More    *fileMore        `json:"more"`
 	Show    json.RawMessage  `json:"show"`
 	Read    string           `json:"read"`
 	Find    *fileFind        `json:"find"`
@@ -134,6 +138,23 @@ type fileTool struct {
 	OK      map[string]any   `json:"ok"`
 	Error   *places          `json:"error"`
 	Refused map[string][]any `json:"refused"`
+}
+
+// fileMore — чем система говорит, что записей у неё больше, чем в ответе: место,
+// где тогда что-то есть ("/next"), или сколько записей на полной странице (50).
+type fileMore struct {
+	place string
+	page  int
+}
+
+func (m *fileMore) UnmarshalJSON(raw []byte) error {
+	if json.Unmarshal(raw, &m.place) == nil && m.place != "" {
+		return nil
+	}
+	if json.Unmarshal(raw, &m.page) == nil && m.page > 0 {
+		return nil
+	}
+	return errors.New(`more: the place in the answer that has something when the system has more records, such as "/next", or how many records make a full page, such as 50`)
 }
 
 type fileFind struct {
@@ -151,6 +172,7 @@ type fileParam struct {
 	As       string   `json:"as"`
 	Expect   bool     `json:"expect"`
 	Absent   bool     `json:"absent_when_empty"`
+	Null     bool     `json:"null"`
 }
 
 // optional — слово optional: true, false или "part" (param.part).
@@ -183,9 +205,11 @@ type Description struct {
 
 	sum     string            // SHA-256 файла, hex: в квитанциях
 	headers map[string]string // у каждого запроса; {token} — из настроек сервера
-	tools   map[string]*tool
-	names   []string // инструменты по порядку имён
-	needs   []string // имена, которые описание ждёт от настроек сервера
+	// keyRefused — заголовок ответа → значения: ключ не принят (stranger).
+	keyRefused map[string][]string
+	tools      map[string]*tool
+	names      []string // инструменты по порядку имён
+	needs      []string // имена, которые описание ждёт от настроек сервера
 }
 
 // tool — инструмент агента: чтение (kindRead) или изменение одной записи
@@ -199,6 +223,11 @@ type tool struct {
 	// видит агент: имя → место в записи.
 	result string
 	show   map[string]string
+	// more, page — как узнать, что записей у системы больше, чем в ответе (cut):
+	// место, где тогда что-то есть, или сколько их на полной странице; "" и 0 —
+	// не сказано.
+	more string
+	page int
 	// read — чтение, которым запись читается до и после изменения; version —
 	// где в записи значение, которое система ждёт назад вместе с изменением
 	// ("" и hasVersion — нет): версия, по которой она откажет в правке
@@ -280,7 +309,7 @@ func Parse(raw []byte) (*Description, error) {
 	}
 	var errs []error
 	p := problems{errs: &errs}
-	d := &Description{Name: f.Name, About: f.About, sum: hex.EncodeToString(sum[:]), headers: f.Headers, tools: map[string]*tool{}}
+	d := &Description{Name: f.Name, About: f.About, sum: hex.EncodeToString(sum[:]), headers: f.Headers, keyRefused: f.KeyRefused, tools: map[string]*tool{}}
 	if !nameRE.MatchString(f.Name) {
 		p.in("name").add("%q: a short name of the system, small letters, digits and . _ -, such as amocrm", f.Name)
 	}
@@ -289,6 +318,7 @@ func Parse(raw []byte) (*Description, error) {
 	checkHeaders(p.in("headers"), f.Headers, false, needs)
 	f.Error.check(p.in("error"))
 	common := refusedSigns(p.in("refused"), f.Refused)
+	checkKeyRefused(p.in("key_refused"), f.KeyRefused)
 	if len(f.Tools) == 0 {
 		p.in("tools").add("describe at least one tool to read with")
 	}
@@ -402,6 +432,10 @@ func (t *tool) reads(p problems, f fileTool) {
 		checkPointer(p.in(".result"), *f.Result)
 		t.result = *f.Result
 	}
+	if f.More != nil {
+		checkPointer(p.in(".more"), f.More.place)
+		t.more, t.page = f.More.place, f.More.page
+	}
 	t.show = map[string]string{}
 	at := p.in(".show")
 	var names []string
@@ -432,8 +466,8 @@ func (t *tool) reads(p problems, f fileTool) {
 
 // changes — слова изменения: признаки успеха и отказа, версия записи.
 func (t *tool) changes(p problems, f fileTool) {
-	if f.Result != nil || f.Show != nil {
-		p.add("result and show are for a tool that reads; what the change leaves in the record is seen with the tool named in read")
+	if f.Result != nil || f.Show != nil || f.More != nil {
+		p.add("result, show and more are for a tool that reads; what the change leaves in the record is seen with the tool named in read")
 	}
 	if len(t.fields) == 0 {
 		p.in(".args.fields").add("name the fields that may be changed and their types")
@@ -470,6 +504,9 @@ func (t *tool) changes(p problems, f fileTool) {
 				if q := t.param(name); !own && (q == nil || name == argFields) {
 					at.in("."+k).add("{%s} is neither an argument nor a field of the tool", name)
 				}
+				if q := t.param(name); q != nil && q.null {
+					at.in("."+k).add("{%s} may be null, and an empty place is no sign of a success: name another one", name)
+				}
 				s.ref, s.want = name, nil
 			}
 		}
@@ -497,6 +534,24 @@ func refusedSigns(p problems, f map[string][]any) []sign {
 		}
 	}
 	return out
+}
+
+// checkKeyRefused — признаки «ключ не принят»: заголовок ответа и его слова.
+func checkKeyRefused(p problems, f map[string][]string) {
+	for _, name := range slices.Sorted(maps.Keys(f)) {
+		at := p.in("." + name)
+		if !headerRE.MatchString(name) {
+			at.add("not a name of a header")
+		}
+		if len(f[name]) == 0 {
+			at.add(`the values that mean "the key is not accepted", such as ["AUTHENTICATED_FAILED"]`)
+		}
+		for _, v := range f[name] {
+			if v == "" || strings.TrimSpace(v) != v || strings.Contains(v, ",") {
+				at.add("%q: one value of the header, without commas and spaces around it", v)
+			}
+		}
+	}
 }
 
 func scalar(v any) bool {
@@ -536,6 +591,11 @@ func (t *tool) checkRequest(p problems, needs map[string]bool) {
 			p.in(".query." + k).add("a value goes into the value of a parameter, not into its name")
 		}
 		t.checkText(p.in(".query."+k), r.query[k], used)
+		for _, name := range holes(r.query[k]) {
+			if q := t.param(name); q != nil && q.null {
+				p.in(".query."+k).add("{%s} may be null, and a parameter has no null: put it into the body", name)
+			}
+		}
 	}
 	checkHeaders(p.in(".headers"), r.headers, t.hasVersion, needs)
 	for _, v := range r.headers {
@@ -619,6 +679,8 @@ func (t *tool) checkText(p problems, s string, used map[string]bool) {
 			p.add("{fields} is a set of values: it goes into the body")
 		case q == nil:
 			p.add("{%s} is neither an argument nor a field of the tool", name)
+		case !whole && q.null:
+			p.add("{%s} may be null, and inside other text it would be the word null: give it a value of its own", name)
 		case !whole && !q.plain():
 			p.add("{%s} is free text of the model inside other text, and it could change the meaning of the rest: give it a value of its own, or limit it with enum or pattern", name)
 		case !whole && q.optional && !q.part:
@@ -726,6 +788,9 @@ func (t *tool) links(p problems, f fileFind, tools map[string]*tool, used map[st
 		if q := t.param(what); !whole || q == nil {
 			at.add("%q: an argument or a field of the tool, such as {fields.status}", f.By[name])
 			continue
+		}
+		if t.param(what).null {
+			at.add("{%s} may be null, and there is nothing to find by it", what)
 		}
 		t.find.by[name] = what
 		used[what] = true

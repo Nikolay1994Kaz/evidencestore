@@ -294,7 +294,11 @@ var sites = []site{
 				for k, v := range obj(body, "fields") {
 					switch k {
 					case "assignee":
-						v = map[string]any{"accountId": obj(v)["id"], "displayName": "Айгерим"}
+						if id := obj(v)["id"]; id != nil {
+							v = map[string]any{"accountId": id, "displayName": "Айгерим"}
+						} else {
+							v = nil
+						}
 					case "duedate": // поля нет на экране правки: 204, а не изменено
 						continue
 					}
@@ -327,6 +331,10 @@ var sites = []site{
 			{tool: "move_issue", args: `{"key":"SUP-15","fields":{"status":"Rejected"}}`, want: `jira refused the change (400): {"resolution":"A resolution is required"}`, left: `"name":"In Progress"`},
 			{tool: "update_issue", args: `{"key":"SUP-15","fields":{"assignee":"5b10a2844c20165700ede21g"}}`, want: "committed",
 				sent: `PUT /rest/api/3/issue/SUP-15 {"fields":{"assignee":{"id":"5b10a2844c20165700ede21g"}}}`, left: "5b10a2844c20165700ede21g"},
+			{tool: "update_issue", args: `{"key":"SUP-15","fields":{"assignee":null}}`, want: `"after":{"assignee":null},"before":{"assignee":"5b10a2844c20165700ede21g"},"outcome":"committed"`,
+				sent: `PUT /rest/api/3/issue/SUP-15 {"fields":{"assignee":{"id":null}}}`, left: `"assignee":null`},
+			{tool: "update_issue", args: `{"key":"SUP-15","fields":{"assignee":null,"duedate":null}}`, want: `"outcome":"unchanged"`, left: `"assignee":null`},
+			{tool: "update_issue", args: `{"key":"SUP-15","fields":{"priority":null}}`, want: "priority: a string is expected, in quotes, not null", left: `"priority":{"name":"Medium"}`},
 			{tool: "update_issue", args: `{"key":"SUP-15","fields":{"duedate":"2027-01-31"}}`, want: "it may ignore these fields", left: `"duedate":null`},
 			{tool: "move_issue", args: `{"key":"SUP-15","fields":{"status":"Done"}}`, want: "committed", sent: `POST /rest/api/3/issue/SUP-15/transitions {"transition":{"id":"31"}}`, left: `"name":"Done"`},
 			{tool: "move_issue", args: `{"key":"SUP-15","fields":{"status":"Done"}}`, want: `"outcome":"unchanged"`, left: `"name":"Done"`},

@@ -102,6 +102,23 @@ def jira(method, path, body=None):
     return 0, None
 
 
+# Вход человека, которого на этом сайте нет: им, а не своей почтой с неверным
+# токеном, проверяется почти всё о мёртвом ключе — подряд неудачные входы Jira
+# считает и может потребовать у человека слово с картинки.
+REASON = "X-Seraph-LoginReason"  # здесь Jira говорит, что вход не принят
+STRANGER = base64.b64encode(b"nobody-" + os.urandom(6).hex().encode() + b"@example.com:ATATTwrongtoken0123456789").decode()
+
+
+def stranger(path, secret):
+    """Ответ самой Jira на неверный вход: код, тело и заголовок, где сказано почему."""
+    req = urllib.request.Request(site + "/rest/api/3/" + path, headers={"Authorization": "Basic " + secret, "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read() or b"null"), r.headers.get(REASON)
+    except urllib.error.HTTPError as e:
+        return e.code, None, e.headers.get(REASON)
+
+
 def real(field=None):
     code, a = jira("GET", f"issue/{KEY}?fields=status,duedate,priority,summary,assignee")
     if code != 200:
@@ -167,12 +184,14 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         h = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "accept-encoding")}
         c.request(self.command, self.path, body, h)
         r = c.getresponse()
-        return r.status, r.getheader("Content-Type"), r.read()
+        return r.status, r.getheader("Content-Type"), r.read(), r.getheader(REASON)
 
-    def answer(self, code, kind, data):
+    def answer(self, code, kind, data, why=None):
         self.send_response(code)
         if kind:
             self.send_header("Content-Type", kind)
+        if why:
+            self.send_header(REASON, why)
         if code != 204:
             self.send_header("Content-Length", str(len(data)))
         self.send_header("Connection", "close")
@@ -235,12 +254,12 @@ everyone = []
 class Esmcp:
     """Один сервер: своя папка, свой ключ, свои правила. start — новый процесс."""
 
-    def __init__(self, base, rule=None, http=None, secret=basic, more=None):
+    def __init__(self, base, rule=None, http=None, secret=basic, more=None, desc=str):
         self.dir = tempfile.mkdtemp()
         os.chmod(self.dir, 0o700)
         os.mkdir(self.p("out"), 0o700)
         with open(os.path.join(root, "configs", "systems", "jira.json"), encoding="utf-8") as f:
-            self.put("jira.json", f.read())
+            self.put("jira.json", desc(f.read()))
         self.put("jira.login", secret)
         self.secret = secret
         self.pub = keygen(self.p("esmcp.key"))
@@ -341,7 +360,7 @@ def committed(name, s, res, **want):
     check(f"{name}: в Jira то же", all(now[f] == v for f, v in want.items()), {f: now[f] for f in want})
     r = s.last()
     check(f"{name}: квитанция сходится", r.get("outcome") == "committed" and
-          all(r.get("change", {}).get("after", {}).get(f) == v for f, v in want.items()),
+          all(f in r.get("change", {}).get("after", {}) and r["change"]["after"][f] == v for f, v in want.items()),
           {k: r.get(k) for k in ("outcome", "seen", "now")})
 
 
@@ -390,9 +409,13 @@ def fields():
     refused("неизвестный приоритет", lambda: s.update(priority="Самый-самый"))
     committed("исполнитель", s, s.update(assignee=me["accountId"]), assignee=me["accountId"])
     refused("неизвестный исполнитель", lambda: s.update(assignee="712020:00000000-0000-0000-0000-000000000000"))
-    bad, a = s.update(assignee=None)
-    note("снять исполнителя (null): " + ("отказ: " if bad else "ответ: ") + str(a)[:300])
+    committed("исполнитель снят (null)", s, s.update(assignee=None), assignee=None)
     committed("срок в прошлом", s, s.update(duedate="2020-02-29"), duedate="2020-02-29")
+    committed("срок убран (null)", s, s.update(duedate=None), duedate=None)
+    n = len(s.receipts())
+    bad, a = s.update(duedate=None, assignee=None)
+    check("убрать то, чего нет: ничего не послано", "unchanged" in str(a) and len(s.receipts()) == n, a)
+    refused("приоритет не очистить: null", lambda: s.update(priority=None))
     for d in ("2026-02-30", "завтра", "31.12.2026"):
         refused(f"срок {d}", lambda: s.update(duedate=d))
     committed("два поля сразу", s, s.update(summary="Два поля", duedate=day(3)), summary="Два поля", duedate=day(3))
@@ -426,7 +449,19 @@ def fields():
     check("неверный JQL: отказ со словами Jira", bad and len(str(a)) > 20, a)
     note("слова Jira о неверном JQL: " + str(a)[:300])
     bad, a = s.call("find_issues", jql=f'project = "{PROJECT}" AND summary ~ "нетакогослова12345"')
-    check("поиск без находок: пустой список, а не ошибка", not bad, a)
+    check("поиск без находок: пустой список, а не ошибка", not bad and a == {"records": []}, a)
+    bad, a = s.call("find_issues", jql=f'project = "{PROJECT}" ORDER BY created ASC')
+    many = len(a["records"]) if not bad else 0
+    # Журнал публичный: чужие задачи проекта в нём не нужны — только их число.
+    check("поиск по проекту: задачи есть, и список целый", 0 < many < 50 and "truncated" not in a, a if bad else many)
+    one = Esmcp(site, desc=lambda t: t.replace('"maxResults": "50"', '"maxResults": "1"'))
+    bad, a = one.call("find_issues", jql=f'project = "{PROJECT}" ORDER BY created ASC')
+    if many > 1:
+        check("в проекте задач больше, чем отдано: так и сказано", not bad and len(a["records"]) == 1 and a.get("truncated") is True,
+              a if bad else {k: v if k != "records" else len(v) for k, v in a.items()})
+    else:
+        note("в проекте одна задача: «есть ещё» проверить не на чем")
+    one.end()
     bad, a = s.call("find_issues", jql=f'project = "{PROJECT}"&fields=*all&expand=names')
     check("добавка в JQL не становится параметром запроса", bad or "description" not in str(a), a)
     t = time.time()
@@ -510,6 +545,36 @@ def network():
               {k: r.get(k) for k in ("outcome", "cause", "settled")})
         s.end()
 
+    s = Esmcp(VIA, http=QUICK)
+    want = day(82)
+    Proxy.hold.clear()
+    Proxy.mode, Proxy.changes[:] = "hold-after", []
+    s.send("tools/call", {"name": "update_issue", "arguments": {"key": KEY, "fields": {"duedate": want}, "reason": "kill"}})
+    for _ in range(100):
+        if Proxy.changes and real("duedate") == want:
+            break
+        time.sleep(0.2)
+    s.srv.kill()
+    s.srv.wait()
+    Proxy.mode = ""
+    Proxy.hold.set()
+    s.put("jira.login", STRANGER)
+    s.start()
+    bad, a = s.call("get_issue", key=KEY)
+    time.sleep(3)
+    check("kill -9, сделано, а ключ к запуску мёртв: исход ждёт", bad and s.last().get("outcome") == "pending", s.last())
+    s.put("jira.login", basic)
+    s.srv.kill()
+    s.srv.wait()
+    s.start()
+    s.call("get_issue", key=KEY)
+    for _ in range(60):
+        if s.last().get("outcome") != "pending":
+            break
+        time.sleep(1)
+    check("ключ заменён: исход выяснен: committed", s.last().get("outcome") == "committed" and real("duedate") == want, s.last())
+    s.end()
+
 
 def limits():
     say("\n6. Правила и ключ")
@@ -533,6 +598,21 @@ def limits():
     s = Esmcp(site, secret=wrong)
     said = refused("отозванный ключ", lambda: s.update(duedate=day(97)))
     note("что агент узнаёт об отозванном ключе: " + said[:300])
+    check("отозванный ключ: назван ключ", "did not accept the key of this server" in said, said)
+    # Сама Jira на такой токен отвечает как незнакомцу: поиску — 200 и пустым
+    # списком. Признак — заголовок; его и читает esmcp (key_refused).
+    q = urllib.parse.urlencode({"jql": f'project = "{PROJECT}"', "fields": "status", "maxResults": 1})
+    code, a, why = stranger("search/jql?" + q, wrong)
+    note(f"Jira на отозванный токен, поиск: код {code}, задач {len((a or {}).get('issues', []))}, {REASON}: {why}")
+    code, a, why = stranger(f"issue/{KEY}", STRANGER)
+    note(f"Jira на чужой вход, задача: код {code}, {REASON}: {why}")
+    bad, a = s.call("find_issues", jql=f'project = "{PROJECT}"')
+    check("отозванный ключ: поиск — отказ, а не «ничего не найдено»", bad and "did not accept the key of this server" in str(a), a)
+    s.put("jira.login", STRANGER)
+    for what, tool, arg in (("поиск", "find_issues", {"jql": f'project = "{PROJECT}"'}), ("чтение", "get_issue", {"key": KEY}),
+                            ("переходы", "list_transitions", {"key": KEY})):
+        bad, a = s.call(tool, **arg)
+        check(f"чужой вход, {what}: отказ, и назван ключ", bad and "did not accept the key of this server" in str(a), a)
     s.put("jira.login", basic)
     committed("ключ заменён в файле, без перезапуска", s, s.update(duedate=day(98)), duedate=day(98))
     s.end()
@@ -630,6 +710,13 @@ def approvals():
         jira("PUT", f"issue/{KEY}", {"fields": {"duedate": day(5)}})
         refused("пока думали, запись поправил человек: спросить заново",
                 lambda: s.call("update_issue", key=KEY, fields={"duedate": day(112)}, reason="x", approval=number))
+        s.update(duedate=None)
+        number = s.last()["action_id"]
+        r = request(number)
+        check("человек видит, что срок станет пустым", r is not None and
+              [f for f in r["change"]["fields"] if f["name"] == "duedate" and f["before"] == day(5) and f["after"] is None], r and r.get("change"))
+        decide(number, True)
+        committed("разрешённая очистка срока", s, s.call("update_issue", key=KEY, fields={"duedate": None}, reason="x", approval=number), duedate=None)
         v = subprocess.run([os.path.join(BIN, "esreceipt"), "verify", "-file", decisions, "-gateway-key", pub], capture_output=True, text=True)
         check("решения подписаны, цепочка цела", v.returncode == 0, (v.stdout + v.stderr)[-300:])
     finally:

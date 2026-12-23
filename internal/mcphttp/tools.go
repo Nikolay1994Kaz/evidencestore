@@ -43,7 +43,7 @@ func (t *tool) words(lim mcpcore.Limits) string {
 		if about == "" {
 			about = "Read a record of the system."
 		}
-		return fmt.Sprintf("%s Changes nothing. The answer has these fields: %s; of a list, at most %d records.", about, strings.Join(sortedKeys(t.show), ", "), lim.MaxRows)
+		return fmt.Sprintf("%s Changes nothing. The answer has these fields: %s; of a list, at most %d records, and `truncated` when there may be more.", about, strings.Join(sortedKeys(t.show), ", "), lim.MaxRows)
 	}
 	if about == "" {
 		about = "Change a record of the system."
@@ -104,6 +104,13 @@ func (q *param) schema() map[string]any {
 	if q.pattern != nil {
 		out["pattern"] = q.pattern.String()
 	}
+	if q.null {
+		out["type"] = []any{out["type"], "null"}
+		out["description"] = strings.TrimSpace(q.about + " null empties the field.")
+		if len(q.enum) > 0 {
+			out["enum"] = append(slices.Clone(q.enum), nil)
+		}
+	}
 	return out
 }
 
@@ -111,10 +118,20 @@ func (q *param) schema() map[string]any {
 // запросы за этим стоят. Адреса и ключей в нём нет.
 func (d *Description) Text() []string {
 	out := []string{fmt.Sprintf("system %s, sha256 %s", d.Name, d.sum)}
+	for _, name := range sortedKeys(d.keyRefused) {
+		out = append(out, fmt.Sprintf("  the key is not accepted when the answer has %s: %s", name, strings.Join(d.keyRefused[name], " or ")))
+	}
 	for _, name := range d.names {
 		t := d.tools[name]
 		if t.kind == kindRead {
-			out = append(out, fmt.Sprintf("  %s (%s): reads %s, and the agent sees %s", name, list(kinds(t.args)), t.request.text(), list(t.seen())))
+			line := fmt.Sprintf("  %s (%s): reads %s, and the agent sees %s", name, list(kinds(t.args)), t.request.text(), list(t.seen()))
+			switch {
+			case t.more != "":
+				line += fmt.Sprintf("; there are more records when %s has something", t.more)
+			case t.page > 0:
+				line += fmt.Sprintf("; there may be more records when it gives %d", t.page)
+			}
+			out = append(out, line)
 			continue
 		}
 		var signs []string
@@ -210,6 +227,9 @@ func kinds(m map[string]*param) []string {
 		}
 		if m[name].optional {
 			out[i] += " (may be left out)"
+		}
+		if m[name].null {
+			out[i] += " (null empties it)"
 		}
 	}
 	return out

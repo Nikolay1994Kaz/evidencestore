@@ -57,7 +57,7 @@ func TestParseErrors(t *testing.T) {
 		"fields are a type":               {`"fields":{"A":"string","B":"number"}`, `"fields":"object"`, "tools.set.args.fields: the fields that may be changed, such as"},
 		"optional for a field":            {`"B":"number"}`, `"B":{"type":"number","optional":true}}`, "tools.set.args.fields.B: optional: every field is"},
 		"optional is a word of no kind":   {`"id":"integer"},"request":{"method":"GET"`, `"id":{"type":"integer","optional":"yes"}},"request":{"method":"GET"`, `optional: true, or "part" if the part of the request the argument stands in means nothing without it`},
-		"expect for an argument":          {`"id":"integer"},"request":{"method":"GET"`, `"id":{"type":"integer","expect":true}},"request":{"method":"GET"`, "tools.get.args.id: expect and absent_when_empty are for fields"},
+		"expect for an argument":          {`"id":"integer"},"request":{"method":"GET"`, `"id":{"type":"integer","expect":true}},"request":{"method":"GET"`, "tools.get.args.id: expect, absent_when_empty and null are for fields, not for arguments"},
 		"a bad pattern":                   {`"A":"string"`, `"A":{"type":"string","pattern":"("}`, "tools.set.args.fields.A: pattern: error parsing regexp"},
 		"a pattern for a number":          {`"B":"number"}`, `"B":{"type":"number","pattern":"1"}}`, "pattern: only for a string"},
 		"an enum of another type":         {`"B":"number"}`, `"B":{"type":"number","enum":["1"]}}`, "tools.set.args.fields.B: enum: a number is expected"},
@@ -83,7 +83,7 @@ func TestParseErrors(t *testing.T) {
 		"a sign without a slash":         {`"ok":{"/id":"{id}"}`, `"ok":{"id":"{id}"}`, `tools.set.ok.id: "id": a place in the answer starts with a slash`},
 		"a place with a stray tilde":     {`"result":"/r"`, `"result":"/a~b"`, "~ is written ~0"},
 		"ok for a read":                  {`"result":"/r"`, `"result":"/r","ok":{"/a":1}`, "tools.get: read, find, version, ok and refused are for a tool that changes"},
-		"show for a change":              {`"ok":{"/id":"{id}"}`, `"ok":{"/id":"{id}"},"show":["A"]`, "tools.set: result and show are for a tool that reads"},
+		"show for a change":              {`"ok":{"/id":"{id}"}`, `"ok":{"/id":"{id}"},"show":["A"]`, "tools.set: result, show and more are for a tool that reads"},
 		"refused without values":         {`"ok":{"/id":"{id}"}`, `"ok":{"/id":"{id}"},"refused":{"/error":[]}`, "tools.set.refused./error: the values that mean"},
 		"refused is null":                {`"ok":{"/id":"{id}"}`, `"ok":{"/id":"{id}"},"refused":{"/error":[null]}`, "tools.set.refused./error: <nil>: a string, a number, true or false"},
 		"the read needs what may be left out": {small, `{"name":"crm","tools":{
@@ -113,6 +113,23 @@ func TestParseErrors(t *testing.T) {
 		"what is only expected is tied to nothing": {`"fields":{"A":"string","B":"number"}`, `"way":"string","fields":{"A":{"type":"string","expect":true}}`,
 			"tools.set.args.fields.A: it is only expected (expect), and nothing ties it to what is sent: name it in find, or give it an enum of the one value the request leads to"},
 		"two values are expected":    {`"B":"number"}`, `"B":{"type":"number","expect":true,"enum":[1,2]}}`, "tools.set.args.fields.B: it is only expected"},
+		"no sign of a dead key":      {`"error":"/error"`, `"error":"/error","key_refused":{"X-Why":[]}`, `key_refused.X-Why: the values that mean "the key is not accepted"`},
+		"an empty sign":              {`"error":"/error"`, `"error":"/error","key_refused":{"X-Why":[""]}`, `key_refused.X-Why: "": one value of the header`},
+		"two signs in one":           {`"error":"/error"`, `"error":"/error","key_refused":{"X-Why":["OUT, FAILED"]}`, `key_refused.X-Why: "OUT, FAILED": one value of the header, without commas and spaces around it`},
+		"a sign with a space":        {`"error":"/error"`, `"error":"/error","key_refused":{"X-Why":["FAILED "]}`, `key_refused.X-Why: "FAILED ": one value`},
+		"a sign in no header":        {`"error":"/error"`, `"error":"/error","key_refused":{"X Why":["FAILED"]}`, "key_refused.X Why: not a name of a header"},
+		"a sign that is a word":      {`"error":"/error"`, `"error":"/error","key_refused":{"X-Why":"FAILED"}`, "key_refused"},
+		"more without a slash":       {`"result":"/r"`, `"result":"/r","more":"next"`, `tools.get.more: "next": a place in the answer starts with a slash`},
+		"more is nothing":            {`"result":"/r"`, `"result":"/r","more":""`, "more: the place in the answer that has something when the system has more records"},
+		"more is no records":         {`"result":"/r"`, `"result":"/r","more":0`, "or how many records make a full page, such as 50"},
+		"more is a half":             {`"result":"/r"`, `"result":"/r","more":2.5`, "or how many records make a full page, such as 50"},
+		"more is true":               {`"result":"/r"`, `"result":"/r","more":true`, "or how many records make a full page, such as 50"},
+		"more for a change":          {`"ok":{"/id":"{id}"}`, `"ok":{"/id":"{id}"},"more":"/next"`, "tools.set: result, show and more are for a tool that reads"},
+		"null for an argument":       {`"id":"integer"},"request":{"method":"GET"`, `"id":{"type":"integer","null":true}},"request":{"method":"GET"`, "tools.get.args.id: expect, absent_when_empty and null are for fields"},
+		"null of what is not sent":   {`"B":"number"}`, `"B":{"type":"number","expect":true,"null":true,"enum":[1]}}`, "tools.set.args.fields.B: null: a field that is only expected (expect) is not sent, so it cannot be emptied"},
+		"null inside a text":         {small, strings.NewReplacer(`"B":"number"}`, `"B":{"type":"number","null":true}}`, `"b":"{fields.B}"`, `"b":"sum {fields.B}"`).Replace(small), "tools.set.request.body.b: {fields.B} may be null, and inside other text it would be the word null"},
+		"null in a query":            {small, strings.NewReplacer(`"B":"number"}`, `"B":{"type":"number","null":true}}`, `"path":"deals/{id}","body"`, `"path":"deals/{id}","query":{"b":"{fields.B}"},"body"`).Replace(small), "tools.set.request.query.b: {fields.B} may be null, and a parameter has no null: put it into the body"},
+		"null as a sign of success":  {small, strings.NewReplacer(`"B":"number"}`, `"B":{"type":"number","null":true}}`, `"ok":{"/id":"{id}"}`, `"ok":{"/b":"{fields.B}"}`).Replace(small), "tools.set.ok./b: {fields.B} may be null, and an empty place is no sign of a success"},
 		"a header with a line break": {`"X-Key":"{token}"`, `"X-Key":"a\r\nHost: evil"`, "the value of a header is printable ASCII"},
 	} {
 		if n := strings.Count(small, tc.old); n != 1 {
@@ -160,6 +177,8 @@ func TestFindErrors(t *testing.T) {
 		"the list needs more": {`"ways":{"kind":"read","args":{"key":"string"},"request":{"method":"GET","path":"issue/{key}/ways"}`,
 			`"ways":{"kind":"read","args":{"key":"string","lang":"string"},"request":{"method":"GET","path":"issue/{key}/ways/{lang}"}`, "tools.move.args: ways needs the argument lang to read the record"},
 		"an argument for nothing": {`"name":"{name}"},`, `"status":"{fields.status}"},`, `the key "status" is repeated`},
+		"by what may be null": {moving, strings.NewReplacer(`"fields":{"status":{"type":"string","expect":true}}`, `"fields":{"status":{"type":"string","null":true}}`, `"body":{"way":"{found}"}`, `"body":{"way":"{found}","status":"{fields.status}"}`).Replace(moving),
+			"tools.move.find.by.status: {fields.status} may be null, and there is nothing to find by it"},
 	} {
 		if n := strings.Count(moving, tc.old); n != 1 {
 			t.Errorf("%s: the test finds its place %d times", name, n)
@@ -265,7 +284,7 @@ func TestTools(t *testing.T) {
 	s := New(Config{Description: parse(t, file), Limits: mcpcore.Limits{MaxRows: 7, WindowRows: 50, Window: limits.Window, ActionsPerMinute: 10}}, nil)
 	got, _ := json.Marshal(s.Tools())
 	for _, want := range []string{
-		`{"description":"Read a record of the system. Changes nothing. The answer has these fields: A, B; of a list, at most 7 records.","inputSchema":{"additionalProperties":false,"properties":{"id":{"type":"integer"}},"required":["id"],"type":"object"},"name":"get"}`,
+		`{"description":"Read a record of the system. Changes nothing. The answer has these fields: A, B; of a list, at most 7 records, and ` + "`truncated`" + ` when there may be more.","inputSchema":{"additionalProperties":false,"properties":{"id":{"type":"integer"}},"required":["id"],"type":"object"},"name":"get"}`,
 		`"fields":{"additionalProperties":false,"description":"The new values, by the names of the fields: only those that must change.","minProperties":1,"properties":{"A":{"description":"The stage","enum":["NEW","WON"],"type":"string"},"B":{"format":"date","type":"string"}},"type":"object"}`,
 		`"required":["id","fields","reason"]`,
 		"the server reads it with `get`, sends the change once and reads it again",

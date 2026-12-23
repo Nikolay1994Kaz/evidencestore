@@ -20,6 +20,7 @@
       "args": {"words": "string"},
       "request": {"method": "GET", "path": "entity/customerorder", "query": {"search": "{words}", "limit": "50", "order": "moment,desc"}},
       "result": "/rows",
+      "more": "/meta/nextHref",
       "show": {"id": "/id", "name": "/name", "moment": "/moment", "sum": "/sum", "state": "/state/meta/href", "description": "/description"}
     },
     "list_order_states": {

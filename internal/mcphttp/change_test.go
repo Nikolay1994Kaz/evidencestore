@@ -64,6 +64,11 @@ func TestWhereAChangeBreaks(t *testing.T) {
 		{"result false", "unknown", seenOld, "it answered 200", false},
 		{"not JSON", "committed", seenNew, "the record shows the change", true},
 		{"redirect", "unknown", seenOld, "it answered 307", false},
+		// Ключ не приняли, а ответили как незнакомцу (P-992).
+		{"the key dies", "failed", "", "changed nothing: crm did not accept the key of this server (X-Login-Reason: FAILED) and answered as to a stranger (404)", false},
+		{"a stranger may", "unknown", seenUnread, "answered as to a stranger (200), so what it said means nothing. Tell the person who runs the server), and the record could not be read back", true},
+		{"a stranger may, once", "committed", seenNew, "the record shows the change", true},
+		{"the key dies, 408", "committed", seenNew, "the record shows the change", true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			t.Parallel() // каждый случай ждёт своего срока
@@ -116,8 +121,10 @@ func TestNothingIsSent(t *testing.T) {
 			os.WriteFile(cfg.Address.Secrets["webhook"], []byte("an old webhook key"), 0o600)
 		}, "crm did not accept the key of this server (401): Wrong authorization data in /rest/1/[hidden: the server's key]/crm.deal.get", false, "failed"},
 		"the key file is gone": {good, func(c *crm, cfg *Config) { os.Remove(cfg.Address.Secrets["webhook"]) }, "secrets.webhook) could not be read", false, "failed"},
-		"no such record":       {`{"id":411,"fields":{"STAGE_ID":"WON"},"reason":"r"}`, nil, "crm answered 400: Not found", false, "failed"},
-		"the answer is cut":    {good, func(c *crm, _ *Config) { c.onRead = func(int) bool { return false } }, "nothing was sent: crm did not answer", false, "failed"},
+		"the key is dead, and the answer is for a stranger": {good, func(c *crm, _ *Config) { c.stranger = "FAILED" },
+			"so nothing was sent: crm did not accept the key of this server (X-Login-Reason: FAILED) and answered as to a stranger (404), so what it said means nothing. Tell the person who runs the server", false, "failed"},
+		"no such record":    {`{"id":411,"fields":{"STAGE_ID":"WON"},"reason":"r"}`, nil, "crm answered 400: Not found", false, "failed"},
+		"the answer is cut": {good, func(c *crm, _ *Config) { c.onRead = func(int) bool { return false } }, "nothing was sent: crm did not answer", false, "failed"},
 		"the record has no such field": {good, func(c *crm, _ *Config) { delete(c.deal, "STAGE_ID") },
 			"the record shows no field STAGE_ID, so the change could not be checked, and nothing was sent", false, "failed"},
 		"the values are there already": {`{"id":410,"fields":{"OPPORTUNITY":1000,"OPENED":false,"CLOSEDATE":"2026-12-25"},"reason":"r"}`, nil,
@@ -201,7 +208,8 @@ func TestRead(t *testing.T) {
 		t.Errorf("a record: %v %s", isErr, text)
 	}
 	text, isErr = callTool(t, s, "list_deals", `{}`)
-	if isErr || strings.Count(text, `"ID"`) != 3 || !strings.Contains(text, `"truncated":true`) || strings.Contains(text, "SECRET") || !strings.Contains(text, "<nil>") {
+	if isErr || strings.Count(text, `"ID"`) != 3 || !strings.Contains(text, `"truncated":true`) || strings.Contains(text, "SECRET") || !strings.Contains(text, "<nil>") ||
+		!strings.Contains(text, `"note":"the list is cut here, and the system may have more records than these`) {
 		t.Errorf("a list without a filter: %v %s", isErr, text)
 	}
 	if text, isErr = callTool(t, s, "list_deals", `{"stage":"WON"}`); isErr || !strings.Contains(text, "map[STAGE_ID:WON]") {

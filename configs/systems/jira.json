@@ -2,6 +2,7 @@
   "name": "jira",
   "about": "The issues of Jira Cloud. A status is changed with move_issue: list_transitions names the statuses an issue can go to now.",
   "headers": {"Authorization": "Basic {login}"},
+  "key_refused": {"X-Seraph-LoginReason": ["AUTHENTICATED_FAILED", "AUTHENTICATION_DENIED"]},
   "error": ["/errorMessages", "/errors"],
   "tools": {
     "get_issue": {
@@ -20,6 +21,7 @@
       "args": {"jql": {"type": "string", "about": "Such as project = SUP AND statusCategory != Done ORDER BY updated DESC."}},
       "request": {"method": "GET", "path": "rest/api/3/search/jql", "query": {"jql": "{jql}", "fields": "summary,status,assignee", "maxResults": "50"}},
       "result": "/issues",
+      "more": "/nextPageToken",
       "show": {"key": "/key", "summary": "/fields/summary", "status": "/fields/status/name", "assignee_name": "/fields/assignee/displayName"}
     },
     "list_transitions": {
@@ -38,9 +40,9 @@
         "key": {"type": "string", "pattern": "[A-Z][A-Z0-9_]+-[0-9]+"},
         "fields": {
           "summary": "string",
-          "assignee": {"type": "string", "about": "The accountId of the person."},
+          "assignee": {"type": "string", "null": true, "about": "The accountId of the person."},
           "priority": {"type": "string", "about": "The name of the priority, such as High."},
-          "duedate": "date"
+          "duedate": {"type": "date", "null": true}
         }
       },
       "request": {

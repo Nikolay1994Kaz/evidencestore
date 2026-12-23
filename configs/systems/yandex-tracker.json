@@ -19,6 +19,7 @@
       "about": "Find issues with a query in the language of Tracker, 50 at most.",
       "args": {"query": {"type": "string", "about": "Such as Queue: SUP Resolution: empty() \"Sort by\": Updated DESC."}},
       "request": {"method": "POST", "path": "v3/issues/_search", "query": {"perPage": "50"}, "body": {"query": "{query}"}},
+      "more": 50,
       "show": {"key": "/key", "summary": "/summary", "status": "/status/key", "priority": "/priority/key", "assignee_name": "/assignee/display"}
     },
     "list_transitions": {

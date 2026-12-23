@@ -28,7 +28,7 @@ const webhook = "s3cr3t+w3bh00k"
 // crmFile — описание подставной CRM.
 const crmFile = `{
   "name": "crm", "about": "Deals of the sales department.", "error": "/error_description",
-  "refused": {"/error": ["QUERY_LIMIT_EXCEEDED"]},
+  "refused": {"/error": ["QUERY_LIMIT_EXCEEDED"]}, "key_refused": {"X-Login-Reason": ["FAILED", "DENIED"]},
   "tools": {
     "get_deal": {
       "kind": "read", "about": "Read a deal by its number", "args": {"id": "integer"},
@@ -38,7 +38,7 @@ const crmFile = `{
     "list_deals": {
       "kind": "read", "args": {"stage": {"type": "string", "optional": true}, "start": {"type": "integer", "optional": true}},
       "request": {"method": "POST", "path": "crm.deal.list", "body": {"filter": {"STAGE_ID": "{stage}"}, "start": "{start}"}},
-      "result": "/result", "show": ["ID", "TITLE"]
+      "result": "/result", "more": "/next", "show": ["ID", "TITLE"]
     },
     "update_deal": {
       "kind": "update", "about": "Change a deal", "read": "get_deal",
@@ -61,11 +61,15 @@ type crm struct {
 	mu      sync.Mutex
 	deal    map[string]any
 	mode    string
-	getCode int                   // чем ответить на чтение вместо записи; 0 — записью
-	updates int                   // сколько изменений пришло
-	reads   int                   // сколько чтений
-	bodies  []string              // тела изменений, как пришли
-	onRead  func(n int) (ok bool) // перед n-м чтением: false — оборвать ответ
+	getCode int // чем ответить на чтение вместо записи; 0 — записью
+	// stranger — заголовок X-Login-Reason каждого ответа. Кроме OK, это «ключ не
+	// принят», и CRM отвечает как незнакомцу: сделки нет, список пуст, код 200.
+	stranger string
+	next     any                   // место next в ответе со списком; nil — его нет
+	updates  int                   // сколько изменений пришло
+	reads    int                   // сколько чтений
+	bodies   []string              // тела изменений, как пришли
+	onRead   func(n int) (ok bool) // перед n-м чтением: false — оборвать ответ
 }
 
 func newCRM(t *testing.T, sys *coretest.System) *crm {
@@ -80,6 +84,14 @@ func (c *crm) set(k string, v any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.deal[k] = v
+}
+
+// turnAway — с этого ответа ключ не принимают (who — слово заголовка); "" и OK —
+// снова принимают.
+func (c *crm) turnAway(who string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stranger = who
 }
 
 func (c *crm) count() (reads, updates int) {
@@ -100,7 +112,7 @@ func (c *crm) apply(fields map[string]any) {
 			f, _ := x.Float64()
 			v = fmt.Sprintf("%.2f", f)
 		}
-		if k == "CLOSEDATE" {
+		if k == "CLOSEDATE" && v != nil {
 			v = fmt.Sprint(v) + "T03:00:00+05:00"
 		}
 		c.deal[k] = v
@@ -140,6 +152,20 @@ func (c *crm) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	body, raw := readBody(r)
 	fields, _ := body["fields"].(map[string]any)
+	c.mu.Lock()
+	who, next := c.stranger, c.next
+	c.mu.Unlock()
+	if who != "" {
+		w.Header().Set("x-login-reason", who)
+	}
+	if who != "" && who != "OK" {
+		if path == "crm.deal.list" {
+			reply(w, 200, map[string]any{"result": []any{}})
+		} else {
+			reply(w, 404, map[string]any{"error": "", "error_description": "the deal does not exist or you may not see it"})
+		}
+		return
+	}
 	switch path {
 	case "crm.deal.get":
 		c.mu.Lock()
@@ -166,7 +192,11 @@ func (c *crm) serve(w http.ResponseWriter, r *http.Request) {
 		for i := range 5 {
 			list = append(list, map[string]any{"ID": fmt.Sprint(i + 1), "TITLE": fmt.Sprintf("deal %d %v", i+1, body["filter"]), "SECRET": "x"})
 		}
-		reply(w, 200, map[string]any{"result": list})
+		out := map[string]any{"result": list}
+		if next != nil {
+			out["next"] = next
+		}
+		reply(w, 200, out)
 	case "crm.deal.update":
 		c.mu.Lock()
 		c.updates++
@@ -267,6 +297,27 @@ func (c *crm) update(w http.ResponseWriter, r *http.Request, mode string, fields
 	case "not JSON":
 		c.apply(fields)
 		fmt.Fprint(w, "<b>Warning</b>: mysqli::query()")
+		return
+	case "the key dies": // ключ отозвали между чтением и изменением
+		c.turnAway("FAILED")
+		w.Header().Set("X-Login-Reason", "FAILED")
+		reply(w, 404, map[string]any{"error": "", "error_description": "the deal does not exist or you may not see it"})
+		return
+	case "a stranger may": // и незнакомцу менять можно: сделано, но не нами
+		c.apply(fields)
+		c.turnAway("FAILED")
+		w.Header().Set("X-Login-Reason", "FAILED")
+		reply(w, 200, done)
+		return
+	case "a stranger may, once": // то же, и следующий запрос ключ принимают
+		c.apply(fields)
+		w.Header().Set("X-Login-Reason", "FAILED")
+		reply(w, 200, done)
+		return
+	case "the key dies, 408": // не дождался сам, а запрос принял
+		c.apply(fields)
+		w.Header().Set("X-Login-Reason", "FAILED")
+		reply(w, 408, map[string]any{"error": "TIMEOUT"})
 		return
 	case "redirect":
 		http.Redirect(w, r, "/rest/1/elsewhere/crm.deal.update", http.StatusTemporaryRedirect)

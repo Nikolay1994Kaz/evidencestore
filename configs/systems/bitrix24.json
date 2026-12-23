@@ -31,6 +31,7 @@
         }
       },
       "result": "/result",
+      "more": "/next",
       "show": ["ID", "TITLE", "STAGE_ID", "OPPORTUNITY", "CURRENCY_ID", "ASSIGNED_BY_ID"]
     },
     "list_stages": {
