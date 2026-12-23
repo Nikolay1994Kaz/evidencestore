@@ -28,7 +28,7 @@ func (s *stand) journal(getenv map[string]string, openErr error, args ...string)
 	var o, e bytes.Buffer
 	code = run(args, env{m: s.m, dir: s.dir, home: s.home, stdin: strings.NewReader(""), stdout: &o, stderr: &e,
 		getenv: func(name string) string { return getenv[name] },
-		ticket: openurl.Ticket,
+		pass:   openurl.Pass,
 		open:   func(a string) error { opened = append(opened, a); return openErr }})
 	return code, o.String(), e.String(), opened
 }
@@ -114,17 +114,17 @@ func TestJournalOpensSignedIn(t *testing.T) {
 			if len(s.m.relaunched) > 0 || tree(t, s.home) != before {
 				t.Error("the program asked for rights or changed the profile")
 			}
-			m := regexp.MustCompile(`^` + regexp.QuoteMeta(ts.URL) + `/#ticket=([A-Za-z0-9_-]{43})$`).FindStringSubmatch(opened[0])
+			m := regexp.MustCompile(`^` + regexp.QuoteMeta(ts.URL) + `/#pass=([A-Za-z0-9_-]{43})$`).FindStringSubmatch(opened[0])
 			if m == nil || strings.Contains(opened[0]+out, testToken) {
 				t.Fatalf("the link %s\n%s", opened[0], out)
 			}
-			resp, err := http.Post(ts.URL+"/api/tickets/redeem", "application/json", strings.NewReader(`{"ticket": "`+m[1]+`"}`))
+			resp, err := http.Post(ts.URL+"/api/passes/redeem", "application/json", strings.NewReader(`{"pass": "`+m[1]+`"}`))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer resp.Body.Close()
 			if body, _ := io.ReadAll(resp.Body); !strings.Contains(string(body), testToken) {
-				t.Errorf("the ticket gives %d %s", resp.StatusCode, body)
+				t.Errorf("the pass gives %d %s", resp.StatusCode, body)
 			}
 		})
 	}

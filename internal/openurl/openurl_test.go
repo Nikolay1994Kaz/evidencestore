@@ -6,7 +6,7 @@ import (
 )
 
 func TestCommand(t *testing.T) {
-	const address = "https://view.office.example:8096/#ticket=a&b"
+	const address = "https://view.office.example:8096/#pass=a&b"
 	for goos, want := range map[string]string{
 		"windows": "rundll32 url.dll,FileProtocolHandler " + address,
 		"darwin":  "open " + address,

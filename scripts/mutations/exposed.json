@@ -6,18 +6,18 @@
   "./cmd/esgate/"
  ],
  "run": "^Test(Expose|PGMoves|ServerExposed|Request|Notify|CheckWarns|Routes)",
- "note": "Личное ушло в облако (DECISIONS п. 132): маршрут без своей модели проверяется и помечает, запрос проверки не ждёт, место и остановка — ждут; тревога — одна на разговор и вид, не чаще часа о человеке; мимо шлюза и из браузера; отбор и счёт страницы, схема 5 в Postgres; слова тревоги, настройки, -notify-test. Мутантам страницы в Postgres (E28–E30) нужен ESVIEW_TEST_DSN.",
+ "note": "Личное ушло в облако (DECISIONS п. 132): маршрут без своей модели проверяется и помечает, запрос проверки не ждёт, место и остановка — ждут; тревога — одна на разговор и вид, не чаще часа о человеке; мимо шлюза и из браузера; отбор и счёт страницы, схема 6 в Postgres; слова тревоги, настройки, -notify-test. Мутантам страницы в Postgres (E28–E30) нужен ESVIEW_TEST_DSN.",
  "mutations": [
   {
    "name": "E1 маршрут без своей модели не проверяется (P-978)",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tmarks := allowed && t.route.Private == nil && g.reads(&t, enc)",
-   "new": "\tmarks := false && allowed && t.route.Private == nil && g.reads(&t, enc)"
+   "old": "\tmarks := allowed && t.route.Private == nil && g.readsBody(&t, enc)",
+   "new": "\tmarks := false && allowed && t.route.Private == nil && g.readsBody(&t, enc)"
   },
   {
    "name": "E2 текст отказанного правилами лежит как набран (P-979)",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tif marks || !allowed && g.reads(&t, enc) {",
+   "old": "\tif marks || !allowed && g.readsBody(&t, enc) {",
    "new": "\tif marks {"
   },
   {
@@ -171,10 +171,10 @@
    "new": "\t}"
   },
   {
-   "name": "E28 перенос версии 4 не заполняет столбцы",
+   "name": "E28 перенос не заполняет личное из квитанции запроса",
    "file": "internal/view/pg.go",
-   "old": "\tif err := p.fillExposed(c); err != nil {\n\t\treturn err\n\t}\n",
-   "new": ""
+   "old": ", `\"actions\":`, `\"found\":`, `\"exposed\":`}",
+   "new": ", `\"actions\":`}"
   },
   {
    "name": "E29 правленый столбец exposed_after не виден",
@@ -191,8 +191,8 @@
   {
    "name": "E31 своя строка в тревоге от имени отправителя",
    "file": "internal/alert/request.go",
-   "old": "\treturn field(r.User) + \" (\" + field(r.Department) + \")\"",
-   "new": "\treturn r.User + \" (\" + r.Department + \")\""
+   "old": "return field(r.User) + \" (\" + strings.Join(of, \"; \") + \")\"",
+   "new": "return r.User + \" (\" + strings.Join(of, \"; \") + \")\""
   },
   {
    "name": "E32 сводка длиннее сообщения",
@@ -223,6 +223,18 @@
    "file": "cmd/esgate/main.go",
    "old": "NoMark: pc.Mark != nil && !*pc.Mark}",
    "new": "NoMark: pc.Mark != nil && false}"
+  },
+  {
+   "name": "E37 перенос не заполняет личное из квитанции ответа",
+   "file": "internal/view/pg.go",
+   "old": "hasAny(\"response\", `\"cache_`, `\"found\":`, `\"exposed\":`)",
+   "new": "hasAny(\"response\", `\"cache_`)"
+  },
+  {
+   "name": "E38 тревога об агенте не говорит, кто за него отвечает",
+   "file": "internal/alert/request.go",
+   "old": "\tif r.Owner != \"\" {",
+   "new": "\tif false {"
   }
  ]
 }

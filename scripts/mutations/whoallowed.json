@@ -79,16 +79,16 @@
    "new": "\t\tif id != \"\" && at >= 0 {"
   },
   {
-   "name": "W13 продолженный разговор теряет первые вопросы (P-974)",
+   "name": "W13 продолженный разговор теряет первые вопросы, где номера вопроса в событии нет (P-974)",
    "file": "internal/llmgate/telemetry.go",
-   "old": "\t\tif !rec.at.After(t.at) {\n",
-   "new": "\t\tif true {\n"
+   "old": "\t\t\tif rec.promptID != \"\" || !rec.at.After(t.at) {",
+   "new": "\t\t\tif true {"
   },
   {
    "name": "W14 повтор пачки считается дважды",
    "file": "internal/llmgate/telemetry.go",
-   "old": "\t\tif !rec.at.After(t.at) {\n",
-   "new": "\t\tif false {\n"
+   "old": "\t\t\tif rec.promptID != \"\" || !rec.at.After(t.at) {",
+   "new": "\t\t\tif false {"
   },
   {
    "name": "W15 вопрос, который ждёт человека, закрывается через две минуты",
@@ -123,8 +123,8 @@
   {
    "name": "W20 заголовок разговора — ответ человеку",
    "file": "internal/llmgate/telemetry.go",
-   "old": "t.answerBytes < g.cfg.MaxText && !clientsOwn[rec.attrs[\"query_source\"]] {",
-   "new": "t.answerBytes < g.cfg.MaxText {"
+   "old": "text != \"\" && room > 0 && !clientsOwn[rec.attrs[\"query_source\"]] {",
+   "new": "text != \"\" && room > 0 {"
   },
   {
    "name": "W21 разговор Codex о заголовке — вопрос человека",

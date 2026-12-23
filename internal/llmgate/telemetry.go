@@ -45,9 +45,8 @@ package llmgate
 // упал, остаётся без квитанции ответа.
 
 import (
+	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -105,6 +104,36 @@ const (
 	// maxSeenText — предел строки события, которую шлюз проверяет: тело
 	// запроса у Claude Code и так обрезано до 60 КиБ.
 	maxSeenText = 256 << 10
+	// maxTelemetryTokens — лексем JSON в пачке не больше. Разбор целиком
+	// выделяет память на каждый объект и массив, и пачка в 32 МиБ из мелких
+	// событий (или пустых объектов) — это миллионы объектов и сотни мегабайт
+	// на одну пачку. У настоящей пачки в 512 событий — около 100 тысяч лексем:
+	// строка, даже тело запроса, — одна лексема.
+	maxTelemetryTokens = 1 << 19
+	// maxTelemetryRecords — событий в пачке не больше: экспортёр шлёт до 512
+	// (OTEL_BLRP_MAX_EXPORT_BATCH_SIZE по умолчанию), запас — вчетверо.
+	maxTelemetryRecords = 2048
+	// maxNewTurnsPerBatch — новых вопросов из одной пачки не больше: каждый —
+	// квитанция с записью на диск под замком телеметрии, и пачка из тысяч
+	// вопросов держала бы замок, а с ним телеметрию всех, минутами. Человек
+	// за секунды между пачками столько не спросит.
+	maxNewTurnsPerBatch = 64
+	// maxTurnsPerPerson — открытых вопросов у человека не больше: сверх —
+	// закрывается его же давний, а не чужой (maxTurns — на всех).
+	maxTurnsPerPerson = 256
+	// telemetryIdlePrompt — молчание сеанса, после которого кончается вопрос
+	// клиента с номером вопроса (prompt.id, Claude Code). Его вопрос
+	// кончается следующим вопросом сеанса, а молчание — только запасной
+	// конец: сборка, тесты или ожидание подтверждения идут дольше
+	// telemetryIdle, и вопрос разрывался надвое.
+	telemetryIdlePrompt = 30 * time.Minute
+	// closedPerSession — сколько последних закрытых вопросов сеанса шлюз
+	// помнит (номер вопроса и наибольший номер события), closedKeep — как
+	// долго: повтор пачки экспортёром не должен открыть закрытый вопрос
+	// заново, а события нового процесса того же сеанса (claude -c, --resume)
+	// с меньшими номерами — пропасть как повтор.
+	closedPerSession = 4
+	closedKeep       = time.Hour
 )
 
 // SeenNote — квитанция о запросе, который шёл мимо шлюза: шлюз знает о нём
@@ -128,6 +157,10 @@ type SeenNote struct {
 	// Calls — сколько запросов к модели клиент сделал за вопрос (только в
 	// квитанции ответа).
 	Calls int `json:"calls,omitempty"`
+	// Errors — сколько из них не удались (только в квитанции ответа). Исход
+	// вопроса — по последнему запросу: клиент повторяет неудачный (529, 429),
+	// и ошибка попытки, за которой пришёл ответ, сбоем вопроса не считается.
+	Errors int `json:"errors,omitempty"`
 	// Model — модель последнего из них (только в квитанции ответа): Claude
 	// Code называет её у каждого запроса, а с вопросом — нет.
 	Model string `json:"model,omitempty"`
@@ -155,6 +188,10 @@ type telemetry struct {
 	turns map[string]*telTurn
 	// talks — что шлюз помнит о разговоре между вопросами.
 	talks map[string]telTalk
+	// perUser — открытых вопросов у человека; closed — последние закрытые
+	// вопросы сеанса (closedPerSession). Под mu.
+	perUser map[string]int
+	closed  map[string][]closedPrompt
 	// once — фоновая проверка молчащих сеансов запускается с первой пачкой;
 	// stop останавливает её (Wait).
 	once     sync.Once
@@ -162,10 +199,69 @@ type telemetry struct {
 	stopOnce sync.Once
 }
 
+// closedPrompt — закрытый вопрос сеанса: номер вопроса, наибольший номер
+// его события, когда закрыт.
+type closedPrompt struct {
+	id  string
+	seq int64
+	at  time.Time
+}
+
+// closedSeq — наибольший номер события закрытого вопроса id сеанса key;
+// false — такого вопроса шлюз не помнит. Под mu.
+func (t *telemetry) closedSeq(key, id string) (int64, bool) {
+	for _, c := range t.closed[key] {
+		if c.id == id {
+			return c.seq, true
+		}
+	}
+	return 0, false
+}
+
+// rememberClosed — вопрос id сеанса key закрыт на номере события seq. Под mu.
+func (t *telemetry) rememberClosed(key, id string, seq int64, now time.Time) {
+	if id == "" {
+		return
+	}
+	if t.closed == nil {
+		t.closed = map[string][]closedPrompt{}
+	}
+	if _, ok := t.closed[key]; !ok && len(t.closed) >= maxTurns {
+		// Сеансов, которые шлюз помнит, не больше maxTurns: сверх —
+		// забывается какой-нибудь, и его повтор посчитается дважды.
+		for k := range t.closed {
+			delete(t.closed, k)
+			break
+		}
+	}
+	list := append(t.closed[key], closedPrompt{id: id, seq: seq, at: now})
+	if len(list) > closedPerSession {
+		list = list[len(list)-closedPerSession:]
+	}
+	t.closed[key] = list
+}
+
+// forgetClosed — закрытые вопросы старше closedKeep забываются. Под mu.
+func (t *telemetry) forgetClosed(now time.Time) {
+	for k, list := range t.closed {
+		keep := list[:0]
+		for _, c := range list {
+			if now.Sub(c.at) < closedKeep {
+				keep = append(keep, c)
+			}
+		}
+		if len(keep) == 0 {
+			delete(t.closed, k)
+			continue
+		}
+		t.closed[k] = keep
+	}
+}
+
 // telTurn — вопрос человека, от квитанции запроса до квитанции ответа.
 type telTurn struct {
 	key, req, user, client, version string
-	department                      string
+	department, owner               string
 	session, promptID, model        string
 	api                             API
 	seq                             int64     // наибольший номер события, что взят
@@ -179,6 +275,7 @@ type telTurn struct {
 	in, out, cost                   int64
 	calls, errs, status             int
 	errText                         string
+	lastErr                         bool // последний запрос к модели не удался: исход вопроса — по нему (SeenNote.Errors)
 	approval, sandbox               string
 	waits                           bool // модель ждёт инструмента: вопрос не кончен
 	over                            bool // модель сказала последнее слово: ждать только хвоста
@@ -193,6 +290,8 @@ func (t *telTurn) idle() time.Duration {
 		return telemetryAsk
 	case t.over:
 		return telemetryTail
+	case t.promptID != "":
+		return telemetryIdlePrompt
 	}
 	return telemetryIdle
 }
@@ -254,6 +353,12 @@ func (g *Gateway) Telemetry(w http.ResponseWriter, r *http.Request) {
 			"this gateway takes OTLP logs as JSON: OTEL_EXPORTER_OTLP_PROTOCOL=http/json for Claude Code, protocol = \"json\" for Codex")
 		return
 	}
+	// Место — до тела: разжатая пачка до 32 МиБ и её разбор держат память.
+	if !g.reads.take(who.name) {
+		g.refuseReading(w, "the exporter repeats this batch in a few seconds")
+		return
+	}
+	defer g.reads.release(who.name)
 	body, err := g.telemetryBody(w, r)
 	if err != nil {
 		g.log.Warn("the client's telemetry was not taken", "user", who.name, "remote", r.RemoteAddr, "why", err.Error())
@@ -267,7 +372,16 @@ func (g *Gateway) Telemetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.closeIdle(now)
-	g.observeRecords(who, recs, now)
+	// Квитанция вопроса не легла (диск полон) — не 200: экспортёр счёл бы
+	// пачку принятой и не прислал бы снова, а в наблюдении она — единственный
+	// след вопроса (P-932). Повтор пачки события, уже взятые, не считает
+	// дважды (event.sequence).
+	if b := g.observeRecords(who, recs, now); b.failed > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(busyRetry))
+		refuse(w, http.StatusServiceUnavailable, "api_error",
+			"the gateway could not record a question of this batch; the exporter repeats it")
+		return
+	}
 	otlpOK(w)
 }
 
@@ -356,7 +470,9 @@ func attrMap(kv []otlpKV) map[string]string {
 	for _, a := range kv {
 		s := a.Value.text()
 		if len(s) > maxSeenText {
-			s = clipUTF8(s, maxSeenText)
+			// Копия: начало строки держало бы в памяти её всю, пока открыт
+			// вопрос, — ответ модели в 30 МиБ ради 256 КиБ (P-929).
+			s = strings.Clone(clipUTF8(s, maxSeenText))
 		}
 		m[a.Key] = s
 	}
@@ -366,11 +482,23 @@ func attrMap(kv []otlpKV) map[string]string {
 // parseOTLPLogs — события пачки в порядке, в каком клиент их записал: по
 // сеансу, номеру события (event.sequence у Claude Code) и порядку в пачке.
 func parseOTLPLogs(body []byte) ([]telRecord, error) {
+	if err := jsonTokensWithin(body, maxTelemetryTokens); err != nil {
+		return nil, err
+	}
 	var l otlpLogs
 	if err := json.Unmarshal(body, &l); err != nil {
 		return nil, err
 	}
-	var out []telRecord
+	n := 0
+	for _, rl := range l.ResourceLogs {
+		for _, sl := range rl.ScopeLogs {
+			n += len(sl.LogRecords)
+		}
+	}
+	if n > maxTelemetryRecords {
+		return nil, fmt.Errorf("%d events in one batch, over %d", n, maxTelemetryRecords)
+	}
+	out := make([]telRecord, 0, n)
 	for _, rl := range l.ResourceLogs {
 		res := attrMap(rl.Resource.Attributes)
 		client, version := clientOf(res["service.name"]), clip(res["service.version"], 64)
@@ -398,10 +526,20 @@ func parseOTLPLogs(body []byte) ([]telRecord, error) {
 			}
 		}
 	}
+	// Сеансы — в порядке их первого события, события сеанса — по номеру.
+	// Сравнение «разные сеансы — по месту в пачке, один — по номеру» не
+	// транзитивно: сеанс, перемешанный с другим, оставался не по порядку, и
+	// его события с меньшим номером отбрасывались как повтор.
+	first := map[string]int{}
+	for _, r := range out {
+		if f, ok := first[r.client+"\x00"+r.session]; !ok || r.order < f {
+			first[r.client+"\x00"+r.session] = r.order
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		if a.session != b.session {
-			return a.order < b.order
+		if fa, fb := first[a.client+"\x00"+a.session], first[b.client+"\x00"+b.session]; fa != fb {
+			return fa < fb
 		}
 		if a.seq != b.seq {
 			return a.seq < b.seq
@@ -409,6 +547,22 @@ func parseOTLPLogs(body []byte) ([]telRecord, error) {
 		return a.order < b.order
 	})
 	return out, nil
+}
+
+// jsonTokensWithin проверяет, что body — JSON не больше чем из limit
+// лексем, не разбирая его в память: лексемы читаются по одной.
+func jsonTokensWithin(body []byte, limit int) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	for n := 0; ; n++ {
+		if n > limit {
+			return fmt.Errorf("over %d JSON tokens", limit)
+		}
+		if _, err := dec.Token(); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
 }
 
 func firstOf(m map[string]string, keys ...string) string {
@@ -435,7 +589,8 @@ func clientOf(service string) string {
 
 func clip(s string, n int) string {
 	if len(s) > n {
-		return clipUTF8(s, n)
+		// Копия: начало длинной строки держало бы её всю (P-929).
+		return strings.Clone(clipUTF8(s, n))
 	}
 	return s
 }
@@ -467,6 +622,7 @@ func (g *Gateway) closeIdle(now time.Time) {
 			g.closeTurn(t, now)
 		}
 	}
+	g.tel.forgetClosed(now)
 }
 
 // closeAll закрывает все открытые вопросы: шлюз останавливается.
@@ -481,16 +637,29 @@ func (g *Gateway) closeAll() {
 }
 
 // observeRecords — события пачки одного отправителя.
-func (g *Gateway) observeRecords(who person, recs []telRecord, now time.Time) {
+func (g *Gateway) observeRecords(who person, recs []telRecord, now time.Time) telBatch {
 	g.tel.mu.Lock()
 	defer g.tel.mu.Unlock()
+	b := telBatch{}
 	for i := range recs {
-		g.observe1(who, &recs[i], now)
+		g.observe1(who, &recs[i], now, &b)
 	}
+	if b.skipped > 0 {
+		g.log.Warn("a telemetry batch has more new questions than one batch may open: the rest are not recorded",
+			"user", who.name, "limit", maxNewTurnsPerBatch, "events_skipped", b.skipped)
+	}
+	return b
+}
+
+// telBatch — счёт одной пачки: сколько вопросов она открыла, сколько
+// событий пропущено за предел maxNewTurnsPerBatch и сколько событий не
+// открыли вопроса, потому что его квитанция не легла (failed).
+type telBatch struct {
+	opened, skipped, failed int
 }
 
 // observe1 — одно событие. Под g.tel.mu.
-func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
+func (g *Gateway) observe1(who person, rec *telRecord, now time.Time, b *telBatch) {
 	switch rec.event {
 	case "user_prompt", "api_request_body", "api_response_body", "api_request", "api_error", "assistant_response", "agent_response",
 		"tool_decision", "tool_result", "sse_event", "turn_cost", "conversation_starts":
@@ -505,17 +674,24 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 	t := g.tel.turns[key]
 	// Повтор: экспортёр шлёт пачку снова, если не дождался ответа шлюза. У
 	// Claude Code события пронумерованы (event.sequence): номер не больше уже
-	// взятого — событие уже в счёте. Но номера — у процесса, а не у разговора:
-	// продолженный (claude -c) считает их с нуля, и до 22.12 его первые вопросы
-	// в журнал не попадали, пока прежний вопрос был открыт (P-974). Повтор
-	// узнаётся ещё и по времени события: оно не позже уже взятых. У Codex
-	// номеров нет, и повтор пачки считается дважды — кроме вызовов
-	// инструментов: у них свои номера.
-	if t != nil && rec.seq > 0 && rec.seq <= t.seq {
-		if !rec.at.After(t.at) {
+	// взятого у того же вопроса — событие уже в счёте. Но номера — у процесса, а
+	// не у разговора: продолженный (claude -c, --resume) считает их с нуля, и
+	// событие другого вопроса с меньшим номером — не повтор, а новый вопрос. Где
+	// номера вопроса в событии нет, повтор узнаётся ещё и по времени: оно не
+	// позже уже взятых. Событие закрытого вопроса с номером не больше взятого —
+	// повтор пачки, где он был. У Codex номеров нет, и повтор пачки считается
+	// дважды — кроме вызовов инструментов: у них свои номера.
+	if t != nil && (rec.promptID == "" || rec.promptID == t.promptID) {
+		if rec.seq > 0 && rec.seq <= t.seq {
+			if rec.promptID != "" || !rec.at.After(t.at) {
+				return
+			}
+			t.seq = 0
+		}
+	} else if rec.promptID != "" {
+		if seq, ok := g.tel.closedSeq(key, rec.promptID); ok && rec.seq <= seq {
 			return
 		}
-		t.seq = 0
 	}
 	// Новый вопрос — у Claude Code свой prompt.id у каждого вопроса; у Codex
 	// номера вопроса нет, и новый начинается с user_prompt.
@@ -537,13 +713,22 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 		return
 	}
 	if t == nil {
+		if b.opened >= maxNewTurnsPerBatch {
+			b.skipped++
+			return
+		}
+		if g.tel.perUser[who.name] >= maxTurnsPerPerson {
+			g.closeOldestOf(who.name, now)
+		}
 		if len(g.tel.turns) >= maxTurns {
 			g.closeOldest(now)
 		}
 		t = g.openTurn(who, rec, key, at, now)
 		if t == nil {
+			b.failed++
 			return
 		}
+		b.opened++
 	}
 	defer g.exposeTurn(t, now)
 	t.last = now
@@ -572,11 +757,13 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 		}
 		if s, err := strconv.Atoi(rec.attrs["http.response.status_code"]); err == nil {
 			t.status = s
-			if s >= 400 {
+			t.lastErr = s >= 400
+			if t.lastErr {
 				t.errs++
 			}
 		} else if rec.client == "claude-code" {
 			t.status = http.StatusOK
+			t.lastErr = false
 		}
 		t.in += num(rec.attrs["input_tokens"]) + num(rec.attrs["cache_read_tokens"]) + num(rec.attrs["cache_creation_tokens"])
 		t.out += num(rec.attrs["output_tokens"])
@@ -585,6 +772,7 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 		t.cost += micros(rec.attrs["usage.estimated_usd"])
 	case "api_error":
 		t.errs++
+		t.lastErr = true
 		if s, err := strconv.Atoi(firstOf(rec.attrs, "status_code", "http.response.status_code")); err == nil {
 			t.status = s
 		}
@@ -596,9 +784,15 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time) {
 		}
 	case "assistant_response", "agent_response":
 		text := firstOf(rec.attrs, "response", "message", "text")
-		if text != "" && t.answerBytes < g.cfg.MaxText && !clientsOwn[rec.attrs["query_source"]] {
-			t.answers = append(t.answers, text)
-			t.answerBytes += len(text)
+		// Служебный запрос самой программы (заголовок разговора) — не ответ
+		// человеку.
+		if room := g.cfg.MaxText - t.answerBytes; text != "" && room > 0 && !clientsOwn[rec.attrs["query_source"]] {
+			kept := text
+			if len(kept) > room {
+				kept = strings.Clone(clipUTF8(kept, room))
+			}
+			t.answers = append(t.answers, kept)
+			t.answerBytes += len(kept)
 		}
 		g.foundIn(t.found, text, false)
 		if rec.event == "agent_response" {
@@ -638,7 +832,7 @@ func (g *Gateway) exposeTurn(t *telTurn, now time.Time) {
 		return
 	}
 	t.told = len(t.found)
-	g.expose(Exposure{At: now, Req: t.req, User: t.user, Department: t.department, Client: clientName(t.client, t.version), Found: findCounts(t.found)}, t.session)
+	g.expose(Exposure{At: now, Req: t.req, User: t.user, Department: t.department, Owner: t.owner, Client: clientName(t.client, t.version), Found: findCounts(t.found)}, t.session)
 }
 
 // codexTitle — начало запроса, которым Codex придумывает заголовок разговора:
@@ -689,8 +883,10 @@ func (g *Gateway) toolSeen(t *telTurn, rec *telRecord) *toolCallOut {
 	}
 	c := &t.tools[at]
 	if c.Args == "" && args != "" {
-		c.Args, c.ArgsCut = g.args.redactClip(args, false, min(maxToolArgs, t.toolRoom), nil)
-		t.toolRoom -= len(c.Args)
+		a, cut := g.args.redactClip(args, false, min(maxToolArgs, t.toolRoom), nil)
+		t.toolRoom -= len(a)
+		// Копия: аргументы — начало строки атрибута (P-929).
+		c.Args, c.ArgsCut = strings.Clone(a), cut
 	}
 	return c
 }
@@ -879,7 +1075,7 @@ func findCounts(m map[string]int) []FindCount {
 // вопроса нет (nil): квитанция ответа без запроса ничего бы не сказала.
 func (g *Gateway) openTurn(who person, rec *telRecord, key string, at, now time.Time) *telTurn {
 	t := &telTurn{
-		key: key, req: newRequestID(), user: who.name, department: who.department, client: rec.client, version: rec.version,
+		key: key, req: newRequestID(), user: who.name, department: who.department, owner: who.owner, client: rec.client, version: rec.version,
 		session: rec.session, promptID: rec.promptID, start: now, last: now,
 		toolRoom: maxToolArgsTotal, toolAt: map[string]int{}, found: map[string]int{},
 	}
@@ -904,19 +1100,19 @@ func (g *Gateway) openTurn(who person, rec *telRecord, key string, at, now time.
 	for k, n := range asked {
 		t.found[k] = n
 	}
-	text, cut := g.args.redactClip(prompt, false, g.cfg.MaxText, nil)
-	sum := sha256.Sum256([]byte(prompt))
+	text, cut, sum := g.args.redactSum(prompt, g.cfg.MaxText)
 	model := ""
 	if rec.client == "codex" {
 		model = clip(token(rec.attrs["model"]), 128)
 		t.model = model
 	}
 	rb := requestBody{
-		Req: t.req, TokenID: who.tokenID, Via: who.via, Email: who.email,
+		Req: t.req, TokenID: who.tokenID, Via: who.via, Email: who.email, Owner: who.owner,
 		Route: TelemetryRoute, API: t.api, Model: model,
 		Session: t.session, PromptID: t.promptID, Class: class,
+		Ticket: g.tickets.of(t.user, t.session, t.req, prompt, askerOf(class, "", false), now),
 		Prompt: text, PromptCut: cut,
-		Bytes: int64(len(prompt)), SHA256: hex.EncodeToString(sum[:]),
+		Bytes: int64(len(prompt)), SHA256: sum,
 		Seen: &SeenNote{By: seenBy, Client: t.client, Version: t.version, At: at, Found: findCounts(asked), Continues: continues},
 	}
 	if written, err := g.receipt(t.user, StepRequest, now, rb); err != nil || !written {
@@ -927,6 +1123,7 @@ func (g *Gateway) openTurn(who person, rec *telRecord, key string, at, now time.
 		return nil
 	}
 	g.tel.turns[key] = t
+	g.tel.perUser[t.user]++
 	g.stats.forward(TelemetryRoute, "cloud")
 	return t
 }
@@ -938,9 +1135,12 @@ func (g *Gateway) closeTurn(t *telTurn, now time.Time) {
 		g.stats.add(&g.stats.exposed, k)
 	}
 	g.tel.keep(t.key, telTalk{approval: t.approval, sandbox: t.sandbox, req: t.req, promptID: t.promptID, at: now})
+	if g.tel.perUser[t.user]--; g.tel.perUser[t.user] <= 0 {
+		delete(g.tel.perUser, t.user)
+	}
+	g.tel.rememberClosed(t.key, t.promptID, t.seq, now)
 	answer := strings.Join(t.answers, "\n\n")
-	text, cut := g.args.redactClip(answer, false, g.cfg.MaxText, nil)
-	sum := sha256.Sum256([]byte(answer))
+	text, cut, sum := g.args.redactSum(answer, g.cfg.MaxText)
 	var uses []string
 	for _, c := range t.tools {
 		uses = append(uses, c.Name)
@@ -950,22 +1150,39 @@ func (g *Gateway) closeTurn(t *telTurn, now time.Time) {
 		status = http.StatusOK
 	}
 	rb := responseBody{
-		Req: t.req, Status: status, Error: t.errText,
+		Req: t.req, Status: status,
 		Answer: text, AnswerCut: cut, ToolUses: uses, ToolCalls: t.tools,
-		Bytes: int64(len(answer)), SHA256: hex.EncodeToString(sum[:]),
+		Bytes: int64(len(answer)), SHA256: sum,
 		Millis:   t.last.Sub(t.start).Milliseconds(),
-		Complete: t.errs == 0,
-		Seen: &SeenNote{By: seenBy, Client: t.client, Version: t.version, Found: findCounts(t.found), Calls: t.calls, Model: t.model,
+		Complete: !t.lastErr,
+		Seen: &SeenNote{By: seenBy, Client: t.client, Version: t.version, Found: findCounts(t.found), Calls: t.calls, Errors: t.errs, Model: t.model,
 			Approval: t.approval, Sandbox: t.sandbox, ToolsMore: t.toolsMore},
 	}
 	if t.in > 0 || t.out > 0 || t.cost > 0 {
 		rb.Usage = &usageOut{In: t.in, Out: t.out, CostMicros: t.cost}
 	}
-	if rb.Error == "" && t.errs > 0 {
-		rb.Error = "api_error"
+	if t.lastErr {
+		rb.Error = t.errText
+		if rb.Error == "" {
+			rb.Error = "api_error"
+		}
 	}
 	ex := &exchange{g: g, req: t.req, user: t.user}
 	g.outcome(ex, now, rb)
+}
+
+// closeOldestOf закрывает вопрос человека user, который молчит дольше всех
+// его вопросов. Под g.tel.mu.
+func (g *Gateway) closeOldestOf(user string, now time.Time) {
+	var old *telTurn
+	for _, t := range g.tel.turns {
+		if t.user == user && (old == nil || t.last.Before(old.last)) {
+			old = t
+		}
+	}
+	if old != nil {
+		g.closeTurn(old, now)
+	}
 }
 
 // closeOldest закрывает вопрос, который молчит дольше всех. Под g.tel.mu.

@@ -102,7 +102,7 @@ type env struct {
 	// Свой журнал (journal.go): переменная среды, билет входа у страницы,
 	// адрес — в браузер.
 	getenv func(name string) string
-	ticket func(base, token string) (string, error)
+	pass   func(base, token string) (string, error)
 	open   func(address string) error
 }
 
@@ -130,7 +130,7 @@ func main() {
 		os.Exit(1)
 	}
 	os.Exit(run(os.Args[1:], env{m: m, dir: filepath.Dir(exe), home: userHome(), stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, probe: probe, fetch: fetch, exe: exe,
-		getenv: os.Getenv, ticket: openurl.Ticket, open: openurl.Open}))
+		getenv: os.Getenv, pass: openurl.Pass, open: openurl.Open}))
 }
 
 // statusError — служба ответила не 200.

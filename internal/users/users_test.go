@@ -936,13 +936,14 @@ func TestAdmits(t *testing.T) {
 }
 
 // Access — все службы человека, а не только эта (п. 133): по нему страница
-// руководителя знает, от кого шлюзу ждать запросов. Доверенная служба — не
-// человек. Правка, которую служба не приняла, снятый доступ снимает сразу, а
-// новый — нет; копия списка — своя у каждого, кто спросил.
+// руководителя знает, от кого шлюзу ждать запросов. Доверенная служба и агент
+// без человека — не люди. Правка, которую служба не приняла, снятый доступ
+// снимает сразу, а новый — нет; копия списка — своя у каждого, кто спросил.
 func TestAccessToOtherServices(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)}
 	path := filepath.Join(t.TempDir(), "users.json")
-	service := `{"name": "webui", "token_sha256": "` + sum("s") + `", "access": ["llm"], "vouches": "X-Named", "from": ["10.0.0.5"]}`
+	service := `{"name": "webui", "token_sha256": "` + sum("s") + `", "access": ["llm"], "vouches": "X-Named", "from": ["10.0.0.5"]},
+		{"name": "nightly", "token_sha256": "` + sum("n") + `", "access": ["llm", "pg"], "owner": "kim"}`
 	write(t, path, list(entry("kim", "k", "view", "llm"), entry("lee", "l", "view"), service))
 	bad := false
 	l, err := Load(path, Options{Service: "view", Now: c.now, Check: func([]Entry) error {
@@ -961,7 +962,7 @@ func TestAccessToOtherServices(t *testing.T) {
 		}
 		return strings.Join(out, "; ")
 	}
-	if got, want := can(), "kim view=true llm=true pg=false; lee view=true llm=false pg=false; webui view=false llm=false pg=false"; got != want {
+	if got, want := can(), "kim view=true llm=true pg=false; lee view=true llm=false pg=false; webui view=false llm=false pg=false; nightly view=false llm=false pg=false"; got != want {
 		t.Fatalf("%s, want %s", got, want)
 	}
 	p, _ := l.Person("k")
@@ -972,7 +973,7 @@ func TestAccessToOtherServices(t *testing.T) {
 	bad = true
 	write(t, path, list(entry("kim", "k", "view", "pg"), entry("lee", "l", "view", "llm"), service))
 	c.add(Every)
-	if got, want := can(), "kim view=true llm=false pg=false; lee view=true llm=false pg=false; webui view=false llm=false pg=false"; got != want {
+	if got, want := can(), "kim view=true llm=false pg=false; lee view=true llm=false pg=false; webui view=false llm=false pg=false; nightly view=false llm=false pg=false"; got != want {
 		t.Errorf("after an edit the service refused: %s, want %s", got, want)
 	}
 }

@@ -23,6 +23,9 @@ type Request struct {
 	ID         string `json:"id"` // req в квитанциях шлюза
 	User       string `json:"user"`
 	Department string `json:"department,omitempty"`
+	// Owner — User — агент без человека (ночной скрипт), и это тот, кто за него
+	// отвечает: по одному имени скрипта получателю не к кому идти.
+	Owner string `json:"owner,omitempty"`
 	// Client — чем он пользовался: «claude-code 2.1.354», «chatgpt.com», у
 	// запроса через шлюз — маршрут.
 	Client string `json:"client,omitempty"`
@@ -41,10 +44,10 @@ type Found struct {
 
 // requestWords — слова тревоги о запросе.
 type requestWords struct {
-	title, found, more, stop, digest, each, test string
-	kinds                                        map[string]string
-	conversations                                func(n int) string
-	times                                        func(n int) string
+	title, agent, found, more, stop, digest, each, test string
+	kinds                                               map[string]string
+	conversations                                       func(n int) string
+	times                                               func(n int) string
 }
 
 // Languages — языки тревог о запросах; "" — английский.
@@ -53,6 +56,7 @@ var Languages = []string{"en", "ru"}
 var requestLanguages = map[string]requestWords{
 	"en": {
 		title:  "private data went to the cloud",
+		agent:  "an agent, %s answers for it",
 		found:  "found: ",
 		more:   "since the last alert about this person, not named here: ",
 		stop:   "The request has left already: the gateway only records it.",
@@ -79,6 +83,7 @@ var requestLanguages = map[string]requestWords{
 	},
 	"ru": {
 		title:  "личное ушло в облако",
+		agent:  "агент, отвечает %s",
 		found:  "нашлось: ",
 		more:   "с прошлой тревоги об этом сотруднике ещё: ",
 		stop:   "Запрос уже ушёл: шлюз его только записал.",
@@ -128,12 +133,19 @@ func (w requestWords) kind(k string) string {
 	return field(k)
 }
 
-// person — «ivanov (Продажи)».
-func person(r *Request) string {
-	if r.Department == "" {
+// person — «ivanov (Продажи)», «nightly (агент, отвечает ivanov)».
+func (w requestWords) person(r *Request) string {
+	var of []string
+	if r.Department != "" {
+		of = append(of, field(r.Department))
+	}
+	if r.Owner != "" {
+		of = append(of, fmt.Sprintf(w.agent, field(r.Owner)))
+	}
+	if len(of) == 0 {
 		return field(r.User)
 	}
-	return field(r.User) + " (" + field(r.Department) + ")"
+	return field(r.User) + " (" + strings.Join(of, "; ") + ")"
 }
 
 // requestText — тревога о запросе: кто, чем пользовался, что нашлось и где
@@ -143,7 +155,7 @@ func requestText(e Event, o TextOptions) string {
 	w, r := wordsOf(o.Language), e.Request
 	var b strings.Builder
 	b.WriteString(w.head(o, w.title))
-	b.WriteString("\n" + person(r))
+	b.WriteString("\n" + w.person(r))
 	if r.Client != "" {
 		b.WriteString(", " + field(r.Client))
 	}
@@ -189,7 +201,7 @@ func requestDigest(events []Event, o TextOptions) string {
 	for _, e := range events {
 		p := people[e.Request.User]
 		if p == nil {
-			p = &who{name: person(e.Request), kinds: map[string]bool{}}
+			p = &who{name: w.person(e.Request), kinds: map[string]bool{}}
 			people[e.Request.User] = p
 			list = append(list, p)
 		}

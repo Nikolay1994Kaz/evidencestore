@@ -26,7 +26,7 @@ func TestR1Rev8ReceiptsLinkTurnsOffTheLimits(t *testing.T) {
 	s := serverOn(t, &fakeDB{}, path, func(c *Config) { c.ActionsPerMinute = 2; c.HeadPath = head })
 	passed := 0
 	for i := 0; i < 10; i++ {
-		if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, ""); err == nil {
+		if _, err := s.execute([]string{"UPDATE accounts SET note = 'x' WHERE id = 1"}, "", ""); err == nil {
 			passed++
 		}
 	}

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 )
 
 const testToken = "estk_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
@@ -257,8 +259,8 @@ env_http_headers = { "x-es-token" = "ES_TOKEN" }
 	s.Mcp, s.CodexRoute = []string{"pg-shop:8444", "1c-trade:8445"}, "openai"
 	with := CodexConfig(got, s, false)
 	for _, want := range []string{
-		"[mcp_servers.pg-shop]\nurl = \"https://gate.office.example:8444/mcp\"\nbearer_token_env_var = \"ES_TOKEN\"\n",
-		"[mcp_servers.1c-trade]\nurl = \"https://gate.office.example:8445/mcp\"\nbearer_token_env_var = \"ES_TOKEN\"\n",
+		"[mcp_servers.pg-shop]\nurl = \"https://gate.office.example:8444/mcp\"\nbearer_token_env_var = \"ES_TOKEN\"\nhttp_headers = { \"x-es-wait\" = \"600\" }\ntool_timeout_sec = 900\n",
+		"[mcp_servers.1c-trade]\nurl = \"https://gate.office.example:8445/mcp\"\nbearer_token_env_var = \"ES_TOKEN\"\nhttp_headers = { \"x-es-wait\" = \"600\" }\ntool_timeout_sec = 900\n",
 		"[mcp_servers.own]\nurl = \"https://own.example/mcp\"\nbearer_token_env_var = \"OWN_TOKEN\"\n",
 		`base_url = "https://gate.office.example:8443/openai"`,
 		"# мой файл",
@@ -338,7 +340,7 @@ func TestCodexConfigWithTheTokenInTheFile(t *testing.T) {
 	for _, want := range []string{
 		"model_provider = \"esgate\"\n",
 		`http_headers = { "x-es-token" = "` + s.Token + `" }`,
-		"[mcp_servers.pg-shop]\nurl = \"https://gate.office.example:8444/mcp\"\nhttp_headers = { \"Authorization\" = \"Bearer " + s.Token + "\" }\n",
+		"[mcp_servers.pg-shop]\nurl = \"https://gate.office.example:8444/mcp\"\nhttp_headers = { \"Authorization\" = \"Bearer " + s.Token + "\", \"x-es-wait\" = \"600\" }\ntool_timeout_sec = 900\n",
 		"[mcp_servers.1c-trade]\n",
 		mine,
 	} {
@@ -351,6 +353,17 @@ func TestCodexConfigWithTheTokenInTheFile(t *testing.T) {
 	}
 	if again := CodexConfig(got, s, true); again != got {
 		t.Fatalf("a second call changed the file:\n%s", again)
+	}
+
+	// Таблицы прежних версий — без x-es-wait и без предела вызова (п. 128) —
+	// тоже свои: их заменяют.
+	before := strings.NewReplacer(`, "x-es-wait" = "600"`, "", "tool_timeout_sec = 900\n", "").Replace(got)
+	if strings.Contains(before, "x-es-wait") || strings.Contains(before, "tool_timeout_sec") || CodexConfig(before, s, true) != got {
+		t.Fatalf("the tables of an earlier version:\n%s", CodexConfig(before, s, true))
+	}
+	// Сколько ждать, сервер узнаёт по этому заголовку, и Codex ждёт дольше.
+	if !strings.EqualFold(waitHeader, mcpcore.WaitHeader) {
+		t.Errorf("the servers read %s, and the file has %s", mcpcore.WaitHeader, waitHeader)
 	}
 
 	next := *s

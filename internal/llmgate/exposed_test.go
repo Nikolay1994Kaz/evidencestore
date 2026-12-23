@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
 const testPhone = "+7 701 234 56 78"
@@ -423,6 +425,53 @@ func TestExposedPastTheGateway(t *testing.T) {
 	}
 	if a, b := gateMetric(tb.g, "esgate_private_to_cloud_total", "phone"), gateMetric(tb.g, "esgate_private_to_cloud_total", "card"); a != 1 || b != 1 {
 		t.Errorf("counters: phone %v, card %v; want 1 and 1", a, b)
+	}
+}
+
+// Агент без человека (п. 124): тревога называет того, кто за него отвечает, —
+// через шлюз, мимо него и из браузера; у человека ответственного нет.
+func TestExposedNamesWhoAnswersForAnAgent(t *testing.T) {
+	path := t.TempDir() + "/users.json"
+	tok := map[string]string{}
+	var lines []string
+	for name, rest := range map[string]string{"ivanov": "", "nightly": `, "owner": "ivanov"`} {
+		token, sum := users.NewToken()
+		tok[name] = token
+		lines = append(lines, `{"name": "`+name+`", "token_sha256": "`+sum+`", "access": ["llm"]`+rest+`}`)
+	}
+	if err := os.WriteFile(path, []byte(`{"users": [`+strings.Join(lines, ",")+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := users.Load(path, users.Options{Service: "llm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, owner := range map[string]string{"ivanov": "", "nightly": "ivanov"} {
+		var w watchExposed
+		b := newBench(t, answerWith("ок"), w.opt, func(c *Config) { c.Users, c.TokenHeader, c.ExposedEvery = list, "x-es-token", time.Nanosecond })
+		send := func(h http.HandlerFunc, path string, body []byte) {
+			t.Helper()
+			r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("x-es-token", tok[name])
+			rw := httptest.NewRecorder()
+			if h(rw, r); rw.Code >= 300 {
+				t.Fatalf("%s: %d %s", path, rw.Code, rw.Body)
+			}
+		}
+		b.post(msgPath, exposedBody, map[string]string{"x-es-token": tok[name]})
+		b.chain() // ответ записан — тревога поднята
+		send(b.g.Telemetry, "/otel/v1/logs", batchOf(t, "claude-code", "s1", telEvent{"user_prompt", 1, time.Time{}, map[string]string{"prompt.id": "p1", "prompt": "ИИН " + testIIN}}))
+		send(b.g.Browser, BrowserSent, []byte(`{"site":"chatgpt.com","page":"/c/1","text":"Карта 4111 1111 1111 1111"}`))
+		x := w.all()
+		if len(x) != 3 {
+			t.Fatalf("%s: alerts %+v", name, x)
+		}
+		for _, e := range x {
+			if e.User != name || e.Owner != owner {
+				t.Errorf("%s through %s: owner %q, want %q", e.User, e.Client, e.Owner, owner)
+			}
+		}
 	}
 }
 

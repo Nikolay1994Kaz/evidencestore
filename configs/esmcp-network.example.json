@@ -6,7 +6,7 @@
   "users_file": "/etc/evidencestore/users.json",
   "service": "pg-shop",
   "agents": [
-    {"name": "nightly-report", "token_sha256": "<esmcp -new-token>"}
+    {"name": "nightly-report", "token_sha256": "<esmcp -new-token>", "owner": "aigerim"}
   ],
   "receipts": "/var/lib/esmcp/receipts/receipts.jsonl",
   "key": "/etc/esmcp/esmcp.key",

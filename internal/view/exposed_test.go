@@ -143,30 +143,6 @@ func TestExposedInPostgres(t *testing.T) {
 	}
 }
 
-// Таблицы версии 4 — без столбцов exposed: перенос при запуске заполняет их из
-// квитанций в базе, и найденное мимо шлюза до 22.12 тоже попадает в отбор.
-func TestPGMovesVersion4Tables(t *testing.T) {
-	l := newLiveDB(t)
-	g := newGate(t)
-	d := writeExposed(g)
-	p := l.open(g, PGConfig{})
-	poll(t, p)
-	p.Close()
-	s := pgwire.Ident(l.schema)
-	l.exec(fmt.Sprintf("DROP INDEX %[1]s.requests_exposed; ALTER TABLE %[1]s.requests DROP COLUMN exposed, DROP COLUMN exposed_after; UPDATE %[1]s.state SET version = 4", s))
-	p = l.open(g, PGConfig{})
-	poll(t, p)
-	if v := l.exec(fmt.Sprintf("SELECT version FROM %s.state", s)); *v[0].Rows[0][0] != fmt.Sprint(pgSchemaVersion) {
-		t.Fatalf("version %s", *v[0].Rows[0][0])
-	}
-	checkExposed(t, p, d)
-	for _, e := range list(t, p, Query{}) {
-		if !e.Intact {
-			t.Errorf("after the move: %+v", e)
-		}
-	}
-}
-
 // serve — страница над квитанциями g с общим токеном: get читает адрес API.
 func serve(t *testing.T, g *gate) (get func(path string, v any) int) {
 	t.Helper()

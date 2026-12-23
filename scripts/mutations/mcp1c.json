@@ -345,8 +345,8 @@
   {
    "name": "E8 адрес не HTTP принят",
    "file": "cmd/esmcp/main.go",
-   "old": "(u.Scheme != \"https\" && u.Scheme != \"http\") || u.Host == \"\"",
-   "new": "u.Host == \"\""
+   "old": "url.Parse(o.URL); err != nil || (u.Scheme != \"https\" && u.Scheme != \"http\") || u.Host == \"\"",
+   "new": "url.Parse(o.URL); err != nil || u.Host == \"\""
   },
   {
    "name": "E9 раздел 1c принят у PostgreSQL",
@@ -357,7 +357,7 @@
   {
    "name": "E10 неизвестная система принята",
    "file": "cmd/esmcp/main.go",
-   "old": "\t\terrs = append(errs, fmt.Errorf(`system %q: \"postgres\" or \"1c\"`, c.System))\n",
+   "old": "\t\terrs = append(errs, fmt.Errorf(`system %q: \"postgres\", \"1c\" or \"http\"`, c.System))\n",
    "new": ""
   },
   {
@@ -446,8 +446,8 @@
   },
   {
    "name": "S4 stdio: замок не отпускается, пока ждём строку",
-   "file": "cmd/esmcp/main.go",
-   "old": "\tt.mu.Unlock()\n\tdefer t.mu.Lock()\n\treturn t.r.Read(p)",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\tt.turn.Unlock()\n\tdefer t.turn.Lock()\n\treturn t.r.Read(p)",
    "new": "\treturn t.r.Read(p)"
   },
   {
@@ -513,7 +513,7 @@
   {
    "name": "T5 действие не выясняет оборванные прежде себя",
    "file": "internal/mcpcore/act.go",
-   "old": "\tif !c.settled.Load() {",
+   "old": "\tif c.cutIn() {",
    "new": "\tif false {"
   },
   {

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -22,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/prompttext"
 )
 
 // Шаги квитанций шлюза (llmgate.StepRequest, llmgate.StepResponse).
@@ -128,6 +128,21 @@ type Entry struct {
 	exposedAsk, exposedAll string
 	// Files — файлы, которые человек приложил на сайте (из браузера).
 	Files []File `json:"files,omitempty"`
+	// Client, ClientVersion — программа отправителя (п. 124): из User-Agent
+	// запроса или, у запроса мимо шлюза, из телеметрии. Слова клиента, а не
+	// доказательство: так страница и пишет. AgentID — субагент Claude Code (у
+	// основного разговора пусто), тоже со слов клиента.
+	Client        string `json:"client,omitempty"`
+	ClientVersion string `json:"client_version,omitempty"`
+	AgentID       string `json:"agent_id,omitempty"`
+	// Owner — отправитель — агент без человека, и это тот, кто за него
+	// отвечает по списку сотрудников на миг запроса.
+	Owner string `json:"owner,omitempty"`
+	// Ticket — номер задачи учёта (п. 125) со слов человека; nil — не назван.
+	Ticket *Ticket `json:"ticket,omitempty"`
+	// Actions — номера действий в базах, результаты которых этот запрос принёс
+	// модели (п. 126): действия, которые просила прошлым ответом она же.
+	Actions []string `json:"actions,omitempty"`
 
 	Answered   bool      `json:"answered"` // квитанция ответа есть
 	AnswerTime time.Time `json:"answer_time,omitzero"`
@@ -152,6 +167,9 @@ type Entry struct {
 	Stop       string `json:"stop,omitempty"`
 	TokensIn   int64  `json:"tokens_in,omitempty"`
 	TokensOut  int64  `json:"tokens_out,omitempty"`
+	// TokensCache — токены входа, прочитанные из кэша модели и записанные в
+	// него. У Anthropic в TokensIn их нет, у OpenAI — уже есть.
+	TokensCache int64 `json:"tokens_cache,omitempty"`
 	// CostMicros — во что запрос обошёлся, в миллионных доллара США, по
 	// подсчёту клиента (только у запросов мимо шлюза).
 	CostMicros int64 `json:"cost_usd_micros,omitempty"`
@@ -166,6 +184,15 @@ type Entry struct {
 	// reqOK, respOK — квитанция запроса и ответа, что в строке, цела: не
 	// целая её больше не заменяет (P-715).
 	reqOK, respOK bool
+}
+
+// Ticket — номер задачи запроса, как его записал шлюз (llmgate.TicketNote): By
+// — text (назван в самом запросе) или session (раньше в том же сеансе, запросом
+// Req). Это слова человека, а не учёта задач: так страница и пишет.
+type Ticket struct {
+	ID  string `json:"id"`
+	By  string `json:"by"`
+	Req string `json:"req,omitempty"`
 }
 
 // place — где в файле лежит строка квитанции: целиком текст читается
@@ -196,6 +223,9 @@ type Detail struct {
 	// Cause — у запроса, ушедшего к локальной модели по сеансу (sticky):
 	// последний запрос того же сеанса до него, где личное нашлось.
 	Cause *Cause `json:"cause,omitempty"`
+	// Acts — действия в базах по номерам Actions, те, чьи квитанции страница
+	// прочла и смотрящему видны (ставит сервер).
+	Acts []Action `json:"acts,omitempty"`
 }
 
 // ToolCall — вызов инструмента, который попросила модель: имя и аргументы
@@ -298,8 +328,10 @@ type Routes struct {
 type UserStats struct {
 	User string `json:"user"`
 	// Department — отдел из списка сотрудников (ставит сервер); "" — без
-	// отдела или без списка.
+	// отдела или без списка. Owner — кто отвечает за агента без человека, по
+	// списку сейчас (тоже сервер).
 	Department string         `json:"department,omitempty"`
+	Owner      string         `json:"owner,omitempty"`
 	Requests   int            `json:"requests"`
 	Errors     int            `json:"errors"`
 	TokensIn   int64          `json:"tokens_in"`
@@ -335,18 +367,25 @@ type Status struct {
 	Last      time.Time `json:"last,omitempty"`
 	Read      time.Time `json:"read"`
 	Problems  []Problem `json:"problems,omitempty"`
+	// Tickets — в списке есть запросы с номером задачи: по нему страница
+	// показывает вкладку задач.
+	Tickets bool `json:"tickets,omitempty"`
 }
 
 // Index — запросы из файлов шлюза. Poll дочитывает новое.
 type Index struct {
 	cfg Config
 
-	mu        sync.RWMutex
-	files     []*fileState
-	tracker   *gateway.ReceiptTracker
-	byReq     map[string]*Entry
-	entries   []*Entry
-	users     map[string]*UserStats
+	mu      sync.RWMutex
+	files   []*fileState
+	tracker *gateway.ReceiptTracker
+	byReq   map[string]*Entry
+	entries []*Entry
+	users   map[string]*UserStats
+	// carried — номер действия в базе → запрос, который первым принёс модели
+	// его результат; ticketed — сколько запросов списка с номером задачи.
+	carried   map[string]*Entry
+	ticketed  int
 	receipts  int
 	notIntact int
 	problems  []Problem
@@ -368,7 +407,7 @@ func New(cfg Config) (*Index, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Index{cfg: cfg, tracker: gateway.NewReceiptTracker(cfg.Keys), byReq: map[string]*Entry{}, users: map[string]*UserStats{}}, nil
+	return &Index{cfg: cfg, tracker: gateway.NewReceiptTracker(cfg.Keys), byReq: map[string]*Entry{}, users: map[string]*UserStats{}, carried: map[string]*Entry{}}, nil
 }
 
 // Poll дочитывает файлы: новые строки, новые файлы. Файлы читаются от
@@ -480,7 +519,9 @@ func (ix *Index) take(line []byte, at place) {
 			ix.entries = append(ix.entries, e)
 			ix.trim()
 		}
+		ix.unlink(e)
 		e.setRequest(r, b)
+		ix.link(e)
 		e.Text = clip(e.Text, previewLen)
 		e.reqAt, e.reqOK = at, c.intact
 		mark(e, c)
@@ -547,6 +588,7 @@ func (ix *Index) trim() {
 	if extra := len(ix.entries) - ix.cfg.MaxEntries; extra > 0 {
 		for _, e := range ix.entries[:extra] {
 			delete(ix.byReq, e.Req)
+			ix.unlink(e)
 		}
 		clear(ix.entries[:extra])
 		ix.entries = ix.entries[extra:]
@@ -594,6 +636,11 @@ type Query struct {
 	// sticky, route, task), а при exposed — ушедшие с этим видом личного.
 	Route string
 	Why   string
+	// Session — запросы одного сеанса (его номер даёт клиент, и у двух
+	// сотрудников он может совпасть: страница называет и сотрудника); Ticket —
+	// запросы одной задачи.
+	Session string
+	Ticket  string
 	// Only — чьи запросы видит тот, кто смотрит (шаг 2.3): nil — всех,
 	// иначе только этих сотрудников (пустой — ничьих). Ставит сервер по
 	// отделам из списка сотрудников, не адрес запроса.
@@ -673,6 +720,8 @@ func (e *Entry) matches(q Query, text string, route bool) bool {
 	switch {
 	case q.Only != nil && !q.Only[e.User],
 		q.User != "" && e.User != q.User,
+		q.Session != "" && e.Session != q.Session,
+		q.Ticket != "" && e.ticketID() != q.Ticket,
 		!q.From.IsZero() && e.Time.Before(q.From),
 		!q.To.IsZero() && !e.Time.Before(q.To),
 		text != "" && !strings.Contains(strings.ToLower(e.Text), text) && !strings.Contains(strings.ToLower(e.Answer), text) && !e.called(text):
@@ -804,7 +853,7 @@ func (ix *Index) Users() []UserStats {
 func (ix *Index) Status() Status {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	s := Status{Receipts: ix.receipts, Requests: len(ix.entries), NotIntact: ix.notIntact, Last: ix.last, Read: ix.read,
+	s := Status{Receipts: ix.receipts, Requests: len(ix.entries), NotIntact: ix.notIntact, Last: ix.last, Read: ix.read, Tickets: ix.ticketed > 0,
 		Problems: append([]Problem(nil), ix.problems...), Store: "memory"}
 	for _, f := range ix.files {
 		s.Files = append(s.Files, f.Path)
@@ -840,7 +889,7 @@ func (ix *Index) Detail(req string) (Detail, bool) {
 		var b requestBody
 		_ = json.Unmarshal(r.Body, &b)
 		d.Prompt = b.Prompt
-		d.Text = personText(b.Prompt)
+		d.Text = prompttext.Person(b.Prompt)
 	}
 	if d.Answered {
 		if r, err := readAt(d.respAt, respPath); err != nil {
@@ -915,7 +964,8 @@ type requestBody struct {
 	Prompt      string `json:"prompt"`
 	PromptCut   bool   `json:"prompt_cut"`
 	ToolResults *struct {
-		N int `json:"n"`
+		N       int      `json:"n"`
+		Actions []string `json:"actions"`
 	} `json:"tool_results"`
 	Messages int    `json:"messages"`
 	Encoding string `json:"encoding"`
@@ -933,7 +983,14 @@ type requestBody struct {
 	Seen   *seenNote `json:"seen"`
 	Files  []File    `json:"files"`
 	// Exposed — личное в новом тексте запроса, ушедшего в облако как есть.
-	Exposed []Find `json:"exposed"`
+	Exposed []Find  `json:"exposed"`
+	AgentID string  `json:"agent_id"`
+	Owner   string  `json:"owner"`
+	Ticket  *Ticket `json:"ticket"`
+	Client  *struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"client"`
 }
 
 // File — файл, приложенный на сайте ИИ (квитанция из браузера): имя,
@@ -971,9 +1028,11 @@ type responseBody struct {
 	ToolCalls []ToolCall `json:"tool_calls"`
 	Stop      string     `json:"stop"`
 	Usage     *struct {
-		In   int64 `json:"in"`
-		Out  int64 `json:"out"`
-		Cost int64 `json:"cost_usd_micros"`
+		In         int64 `json:"in"`
+		Out        int64 `json:"out"`
+		CacheRead  int64 `json:"cache_read"`
+		CacheWrite int64 `json:"cache_write"`
+		Cost       int64 `json:"cost_usd_micros"`
 	} `json:"usage"`
 	Millis   int64     `json:"ms"`
 	Complete bool      `json:"complete"`
@@ -985,30 +1044,6 @@ type responseBody struct {
 	// Checked — тело проверено, и личного в нём нет.
 	Exposed []Find `json:"exposed"`
 	Checked bool   `json:"checked"`
-}
-
-// serviceBlock — блоки, которые клиенты кладут рядом с текстом человека:
-// напоминания Claude Code, окружение и инструкции Codex, вывод команд,
-// выполненных в самом Claude Code. В квитанции они остаются
-// (docs/llm-gateway.md, Limits), а руководителю нужен вопрос.
-var serviceBlock = regexp.MustCompile(`(?s)<(` + serviceTags + `)>.*?</(` + serviceTags + `)>`)
-
-const serviceTags = `system-reminder|environment_context|user_instructions|permissions instructions|INSTRUCTIONS|local-command-stdout|local-command-stderr|bash-input|bash-stdout|bash-stderr|command-message`
-
-// localCommand — команда, которую Claude Code выполнил сам (/model, /clear):
-// к модели она едет вместе со следующим вопросом, с предупреждением впереди,
-// и вопросом не является (P-759). Команда без предупреждения — навык или
-// заготовка (/review): её человек и набрал, от неё убираются только метки.
-var (
-	localCommand = regexp.MustCompile(`(?s)<local-command-caveat>.*?</local-command-caveat>(\s*<command-(name|message|args)>.*?</command-(name|message|args)>)*`)
-	commandTag   = regexp.MustCompile(`</?command-(name|args)>`)
-)
-
-// personText — текст человека: запрос без служебных блоков клиента.
-func personText(prompt string) string {
-	prompt = localCommand.ReplaceAllString(prompt, "")
-	prompt = serviceBlock.ReplaceAllString(prompt, "")
-	return strings.TrimSpace(commandTag.ReplaceAllString(prompt, ""))
 }
 
 // clip — начало строки не длиннее n байт, без половины знака на конце.
@@ -1030,6 +1065,12 @@ type Source interface {
 	ListUsers() ([]UserStats, error)
 	Summary() (Status, error)
 	Open(req string) (Detail, bool, error)
+	// Задачи (tickets.go): список, одна задача целиком и запросы, которые
+	// принесли модели результаты действий в базах ids.
+	ListTickets(q Query) ([]TicketRow, error)
+	OpenTicket(q Query) (TicketPage, bool, error)
+	ListCarriers(ids []string) (map[string]Carrier, error)
+	Question(c Carrier) (*Question, error)
 }
 
 func (ix *Index) ListRequests(q Query) ([]Entry, error) { return ix.Requests(q), nil }

@@ -49,6 +49,18 @@
 //	{"name": "webui", "token_sha256": "…", "access": ["llm"], "vouches": "X-OpenWebUI-User-Email", "from": ["10.0.0.5"],
 //	 "domain": "office.kz", "groups": "X-OpenWebUI-User-Groups", "group_ids": "X-OpenWebUI-User-Group-Ids"}
 //
+// Агент без человека (DECISIONS п. 124) — запись с owner: программа с токеном,
+// за которой никто не сидит (ночной скрипт, проверка по расписанию), и
+// человек из этого же списка, который за неё отвечает:
+//
+//	{"name": "nightly-report", "token_sha256": "…", "access": ["llm", "pg-shop"], "owner": "ivanov"}
+//
+// Имя в квитанциях — её, а не человека: ночной скрипт с токеном Иванова писал
+// бы его действия под Ивановым, которого за машиной не было. Ответственного в
+// списке нет (его убрали) — агента не пускает ни одна служба, пока не назван
+// другой: Entry.Orphan. Отдела у агента может не быть: правилам он тогда без
+// отдела, а странице руководителя — из отдела ответственного (Departments).
+//
 // expires — срок токена (шаг 3.4): дата «2027-06-30» — токен подходит до
 // конца этого дня по часам машины службы, время RFC 3339 — до этого мига.
 // Срок вышел — токен не подходит ни в одной службе, человек остаётся в
@@ -131,6 +143,12 @@ type Entry struct {
 	// Unlisted — человек, которого назвала служба, не из списка: у него
 	// только имя (почта до @) и Email, пускает его служба (Vouched).
 	Unlisted bool
+	// Owner — у агента без человека (owner): кто за него отвечает, имя
+	// человека из списка; "" — запись человека или доверенной службы. Orphan —
+	// такого человека в списке нет: агента не пускает ни одна служба, и
+	// Allowed — false.
+	Owner  string
+	Orphan bool
 }
 
 // AllDepartments — в sees: все отделы и люди без отдела.
@@ -219,6 +237,7 @@ func Load(path string, opts Options) (*List, error) {
 		opts.Log.Info("services on the users list name the person behind each request, in their own header", "file", path, "service", opts.Service, "vouching", v)
 	}
 	l.sayExpired(s)
+	l.sayOrphans(s)
 	return l, nil
 }
 
@@ -249,6 +268,39 @@ func (l *List) sayExpired(s *snapshot) {
 	if len(names) > 0 {
 		l.opts.Log.Warn("tokens past their term: these people do not get in until they are given new ones (esgate users renew)", "file", l.path, "service", l.opts.Service, "people", names)
 	}
+}
+
+// sayOrphans называет в журнале агентов, за которых никто не отвечает:
+// человека из owner в списке нет (при загрузке и при замене списка). Иначе о
+// вставшем ночном скрипте узнали бы утром, а отчего — не узнали бы.
+func (l *List) sayOrphans(s *snapshot) {
+	var names []string
+	for _, e := range s.people {
+		if e.Orphan {
+			names = append(names, e.Name+" ("+e.Owner+")")
+		}
+	}
+	if len(names) > 0 {
+		l.opts.Log.Warn("nobody answers for these agents: the owner is not a person on the list, so no service lets them in until another owner is named (esgate users owner)", "file", l.path, "service", l.opts.Service, "agents", names)
+	}
+}
+
+// Departments — чей отдел у каждого в списке people для страниц руководителя
+// и одобрений: у человека — его, у агента без отдела — отдел ответственного:
+// его запросы и действия видит тот, кто видит ответственного. Правилам
+// (internal/policy) отдел агента — только свой: права по отделу человека его
+// скрипту сами не достаются.
+func Departments(people []Entry) map[string]string {
+	out := make(map[string]string, len(people))
+	for _, p := range people {
+		out[p.Name] = p.Department
+	}
+	for _, p := range people {
+		if p.Owner != "" && p.Department == "" {
+			out[p.Name] = out[p.Owner]
+		}
+	}
+	return out
 }
 
 // Who — чей токен: name == "" — токена нет в списке; allowed — этому
@@ -291,8 +343,11 @@ func (e Entry) clone() Entry {
 }
 
 // Can — человеку можно в службу service: она в его access и это не доверенная
-// служба, а человек. Срок токена здесь не в счёт (Expires).
-func (e Entry) Can(service string) bool { return e.Vouches == "" && slices.Contains(e.Access, service) }
+// служба и не агент без человека (Owner), а человек. Срок токена здесь не в
+// счёт (Expires).
+func (e Entry) Can(service string) bool {
+	return e.Vouches == "" && e.Owner == "" && slices.Contains(e.Access, service)
+}
 
 // People — список в работе: все люди, с отделами (копия). Expired — срок
 // токена вышел; Allowed при этом — как в access: доступ у человека есть, войти
@@ -638,6 +693,7 @@ func (l *List) sweep() {
 			l.opts.Log.Info("the services that name the person behind each request changed", "file", l.path, "service", l.opts.Service, "vouching", v)
 		}
 		l.sayExpired(s)
+		l.sayOrphans(s)
 	case l.lastErr != "":
 		l.lastErr = ""
 		l.opts.Log.Info("users list read again: the list in use did not change", "file", l.path)
@@ -700,7 +756,8 @@ func narrow(good *snapshot, now []Entry) (n *snapshot, off []string) {
 // sameLine — строка списка та же, кроме срока токена.
 func sameLine(a, b Entry) bool {
 	return a.Name == b.Name && a.Token == b.Token && a.Allowed == b.Allowed && a.Department == b.Department && slices.Equal(a.Sees, b.Sees) &&
-		a.Vouches == b.Vouches && a.Email == b.Email && slices.Equal(a.From, b.From) && a.Domain == b.Domain && a.Groups == b.Groups && a.GroupIDs == b.GroupIDs
+		a.Vouches == b.Vouches && a.Email == b.Email && slices.Equal(a.From, b.From) && a.Domain == b.Domain && a.Groups == b.Groups && a.GroupIDs == b.GroupIDs &&
+		a.Owner == b.Owner
 }
 
 // Person — строка файла.
@@ -711,6 +768,7 @@ type Person struct {
 	Vouches    string   `json:"vouches,omitempty"`
 	From       []string `json:"from,omitempty"`
 	Email      string   `json:"email,omitempty"`
+	Owner      string   `json:"owner,omitempty"`
 	Department string   `json:"department,omitempty"`
 	Sees       []string `json:"sees,omitempty"`
 	Expires    string   `json:"expires,omitempty"`
@@ -803,6 +861,9 @@ func parse(raw []byte, service string) ([]Entry, error) {
 				emails[strings.ToLower(p.Email)] = p.Name
 			}
 		}
+		if p.Owner != "" {
+			errs = append(errs, ownerErrors(at, p)...)
+		}
 		if p.Vouches != "" {
 			switch {
 			case !ValidHeader(p.Vouches):
@@ -843,12 +904,55 @@ func parse(raw []byte, service string) ([]Entry, error) {
 		e.Vouches, e.Email = p.Vouches, p.Email
 		e.Domain, e.Groups, e.GroupIDs = strings.ToLower(p.Domain), p.Groups, p.GroupIDs
 		e.Department, e.Sees = p.Department, slices.Clone(p.Sees)
+		e.Owner = p.Owner
 		people = append(people, e)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
+	orphans(people)
 	return people, nil
+}
+
+// ownerErrors — ошибки записи агента без человека (owner): за себя не
+// отвечают, и того, что бывает только у человека или службы, у агента нет.
+func ownerErrors(at string, p Person) []error {
+	var errs []error
+	if !ValidName(p.Owner) {
+		errs = append(errs, fmt.Errorf("%s: owner %q: the name of the person on this list who answers for the agent", at, p.Owner))
+	}
+	if p.Owner == p.Name {
+		errs = append(errs, fmt.Errorf("%s: owner names the agent itself: a person answers for it", at))
+	}
+	if p.Vouches != "" {
+		errs = append(errs, fmt.Errorf("%s: owner is for an agent nobody sits behind; a service that vouches names the person behind each request", at))
+	}
+	if p.Email != "" {
+		errs = append(errs, fmt.Errorf("%s: an agent with an owner has no email: a service that vouches for people may not name a program", at))
+	}
+	if len(p.Sees) > 0 {
+		errs = append(errs, fmt.Errorf("%s: an agent with an owner has no sees: the manager's page is for people", at))
+	}
+	return errs
+}
+
+// orphans отмечает агентов, за которых никто не отвечает: owner — не человек
+// из этого списка (его убрали; или там служба или другой агент). Это не
+// ошибка файла: с ошибкой в работе остался бы прежний список, и токен
+// уволенного, которого из-за его скрипта «не убрать», работал бы дальше.
+// Останавливается скрипт, а не отзыв.
+func orphans(people []Entry) {
+	person := map[string]bool{}
+	for _, p := range people {
+		if p.Owner == "" && p.Vouches == "" {
+			person[p.Name] = true
+		}
+	}
+	for i := range people {
+		if e := &people[i]; e.Owner != "" && !person[e.Owner] {
+			e.Orphan, e.Allowed = true, false
+		}
+	}
 }
 
 // groupHeaders проверяет заголовки групп службы: оба или ни одного (без

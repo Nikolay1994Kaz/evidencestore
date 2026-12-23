@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -70,14 +72,17 @@ type Action struct {
 	Gateway string    `json:"gateway"`
 	Time    time.Time `json:"time"`
 	Agent   string    `json:"agent"`
-	Tool    string    `json:"tool"`
-	Reason  string    `json:"reason,omitempty"`
+	// Owner — кто отвечает за агента без человека (п. 124).
+	Owner  string `json:"owner,omitempty"`
+	Tool   string `json:"tool"`
+	Reason string `json:"reason,omitempty"`
 	// Kind — что в What: sql (PostgreSQL), query (запрос 1С), ops (операции
 	// 1С), files (команда, изменившая файлы: Did) или "" — в квитанции ничего
 	// из этого нет (откат).
 	Kind string `json:"kind,omitempty"`
 	// What — начало того, что агент попросил выполнить (у операций 1С — их
-	// перечень: opsSummary); WhatLen — длина целого. Целиком — в карточке.
+	// перечень: opsSummary; у изменения записи в системе с HTTP API, Kind
+	// change, — «было → станет»); WhatLen — длина целого. Целиком — в карточке.
 	What    string `json:"what"`
 	WhatLen int    `json:"what_len"`
 	// Settled — квитанция исхода есть. Outcome — committed, failed, refused,
@@ -100,7 +105,12 @@ type Action struct {
 	Tags []string `json:"tags,omitempty"`
 	// User1C — пользователь 1С вызова; Changes — что действие изменило в 1С
 	// (не больше maxActionChanges, ещё ChangesMore).
-	User1C      string         `json:"user_1c,omitempty"`
+	User1C string `json:"user_1c,omitempty"`
+	// Seen — у изменения записи: что она показала, прочтённая после него (new,
+	// old, other, unread; mcphttp.Receipt.Seen). SettledBy — исход выяснен не
+	// ответом системы, а после: чем (подробность settled квитанции исхода).
+	Seen        string         `json:"seen,omitempty"`
+	SettledBy   string         `json:"settled_by,omitempty"`
 	Changes     []ActionChange `json:"changes,omitempty"`
 	ChangesMore int            `json:"changes_more,omitempty"`
 	Client      string         `json:"client,omitempty"` // клиент MCP: имя и версия
@@ -112,6 +122,18 @@ type Action struct {
 	// (п. 118): версия файла и номер решившего правила (0 — ни одно не
 	// подошло); nil — квитанция сервера без правил.
 	Policy *gateway.PolicyRef `json:"policy,omitempty"`
+	// Ask — действие остановлено до решения человека (п. 127): что одобрять и
+	// сколько строк. Approved — действие пошло по его одобрению: номер
+	// действия, которое он разрешил, и кто он; ApprovedRef — строка этого
+	// действия, если оно среди прочитанного. Ran — у остановленного: действие,
+	// которое по одобрению пошло. Последние два ставятся при выдаче.
+	Ask         *gateway.Ask      `json:"ask,omitempty"`
+	Approved    *gateway.Approved `json:"approved,omitempty"`
+	ApprovedRef string            `json:"approved_ref,omitempty"`
+	Ran         *UndoRef          `json:"ran,omitempty"`
+	// From — запрос, который принёс модели результат этого действия (п. 126);
+	// ставит сервер. nil — агент ходил мимо шлюза, или запроса не видно.
+	From *Carrier `json:"from,omitempty"`
 
 	// Intact — подписи и сцепка обеих квитанций целы.
 	Intact  bool   `json:"intact"`
@@ -124,7 +146,8 @@ type Action struct {
 	verified bool
 }
 
-// UndoRef — откат действия: кто, когда и чем кончился (pending — исхода в
+// UndoRef — другое действие, связанное с этим (откат; пошедшее по
+// одобрению): кто, когда и чем кончилось (pending — исхода в
 // квитанциях нет: у esundo его не бывает).
 type UndoRef struct {
 	Ref     string    `json:"ref"`
@@ -134,6 +157,8 @@ type UndoRef struct {
 	Tool    string    `json:"tool"`
 	Time    time.Time `json:"time"`
 	Outcome string    `json:"outcome"`
+	// Seen — у изменения записи: что она показала после него (Action.Seen).
+	Seen string `json:"seen,omitempty"`
 }
 
 // ActionChange — изменение объекта 1С (mcp1c.Change).
@@ -187,6 +212,24 @@ type ActionDetail struct {
 	Action
 	Full string `json:"full"`           // весь SQL, запрос или операции
 	Note string `json:"note,omitempty"` // почему целого текста нет
+	// Change — у изменения записи: поля целиком.
+	Change *RecordChange `json:"change,omitempty"`
+}
+
+// RecordChange — изменение записи в системе с HTTP API (gateway.Change).
+type RecordChange struct {
+	System string                 `json:"system"`
+	Record string                 `json:"record"` // чем названа запись: «id 410»
+	Fields []gateway.ChangedField `json:"fields"`
+	// Now — поля, где после изменения стоит не то, что просил агент (Seen
+	// other), и что там было при проверке.
+	Now []FieldNow `json:"now,omitempty"`
+}
+
+// FieldNow — значение поля текстом; nil — пусто.
+type FieldNow struct {
+	Name  string  `json:"name"`
+	Value *string `json:"value"`
 }
 
 // Пределы полей строки списка: квитанцию пишет сервер, но текст в ней —
@@ -235,6 +278,8 @@ type ActionQuery struct {
 	Outcome string
 	Before  string // Ref: действия раньше этого (страницы)
 	Limit   int
+	// Asks — только запросы на одобрение (Action.Ask, без повторов того же).
+	Asks bool
 	// Only — чьи действия видит тот, кто смотрит: nil — всех (Query.Only).
 	Only map[string]bool
 }
@@ -244,6 +289,7 @@ type actionSource struct {
 	ActionSource
 	n         int // номер источника в настройках: начало Ref
 	byID      map[string]*Action
+	ran       map[string]*Action // номер одобренного действия → действие, которое по одобрению пошло
 	files     []*fileState
 	tracker   *gateway.ReceiptTracker
 	receipts  int
@@ -291,9 +337,40 @@ func NewActions(cfg ActionsConfig) (*Actions, error) {
 			return nil, fmt.Errorf("view: the source of actions %q: no key: without it the receipts' signatures are not checked", s.Name)
 		}
 		seen[s.Name] = true
-		a.sources = append(a.sources, &actionSource{ActionSource: s, n: len(a.sources), byID: map[string]*Action{}, tracker: gateway.NewReceiptTracker(s.Keys)})
+		a.sources = append(a.sources, &actionSource{ActionSource: s, n: len(a.sources), byID: map[string]*Action{}, ran: map[string]*Action{}, tracker: gateway.NewReceiptTracker(s.Keys)})
 	}
 	return a, nil
+}
+
+// paths — файлы квитанций источника. Рядом с ними сервер держит файл замка
+// действий агента (receipts.jsonl.<агент>.lock): под маску «receipts.jsonl*» он
+// подходит, квитанций в нём нет, а пишет его и тот, у кого ключа нет.
+func (s *ActionSource) paths() ([]string, error) {
+	all, err := listFiles(s.Files)
+	return slices.DeleteFunc(all, func(p string) bool { return strings.HasSuffix(p, ".lock") }), err
+}
+
+// Readable — сколько у источника файлов квитанций, когда каждый открывается;
+// иначе — чего прочесть нельзя. Каталог обязан быть виден и пустым: у нового
+// сервера квитанций ещё нет, а права на его каталог уже должны быть.
+func (s *ActionSource) Readable() (int, error) {
+	for _, mask := range s.Files {
+		if _, err := os.ReadDir(filepath.Dir(mask)); err != nil {
+			return 0, err
+		}
+	}
+	paths, err := s.paths()
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range paths {
+		f, err := os.Open(p)
+		if err != nil {
+			return 0, err
+		}
+		f.Close()
+	}
+	return len(paths), nil
 }
 
 // Poll дочитывает файлы всех источников. Источник, чьи файлы не читаются,
@@ -301,19 +378,12 @@ func NewActions(cfg ActionsConfig) (*Actions, error) {
 func (a *Actions) Poll() error {
 	var errs []error
 	for _, s := range a.sources {
-		paths, err := listFiles(s.Files)
+		paths, err := s.paths()
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		for _, p := range paths {
-			// Рядом с квитанциями сервер держит файл замка действий агента
-			// (receipts.jsonl.<агент>.lock): под маску «receipts.jsonl*» он
-			// подходит, квитанций в нём нет, а пишет его и тот, у кого ключа
-			// нет.
-			if strings.HasSuffix(p, ".lock") {
-				continue
-			}
 			if err := a.pollFile(s, p); err != nil {
 				errs = append(errs, err)
 			}
@@ -370,6 +440,7 @@ func (a *Actions) pollFile(s *actionSource, path string) error {
 type actionBody struct {
 	Time        string          `json:"time"`
 	Agent       string          `json:"agent"`
+	Owner       string          `json:"owner"`
 	Tool        string          `json:"tool"`
 	Reason      string          `json:"reason"`
 	Outcome     string          `json:"outcome"`
@@ -381,11 +452,20 @@ type actionBody struct {
 	Client      json.RawMessage `json:"client"`
 	// Policy — gateway.Action.Policy: версия правил и номер правила.
 	Policy *gateway.PolicyRef `json:"policy"`
+	// Ask, Approved — одобрение человеком (п. 127).
+	Ask      *gateway.Ask      `json:"ask"`
+	Approved *gateway.Approved `json:"approved"`
 
 	SQL     string   `json:"sql"`
 	XID     string   `json:"xid"`
 	FullXID string   `json:"xid8"`
 	Tags    []string `json:"tags"`
+
+	// Изменение записи в системе с HTTP API (mcphttp.Receipt).
+	Change  json.RawMessage `json:"change"`
+	Seen    string          `json:"seen"`
+	Now     json.RawMessage `json:"now"`
+	Settled string          `json:"settled"`
 
 	Query       string          `json:"query"`
 	Ops         json.RawMessage `json:"ops"`
@@ -409,6 +489,11 @@ func (b *actionBody) what() (kind, text string) {
 	switch {
 	case b.SQL != "":
 		return "sql", b.SQL
+	case len(b.Change) > 0 && string(b.Change) != "null":
+		if c, err := gateway.ParseChange(b.Change); err == nil {
+			return "change", c.Text()
+		}
+		return "change", string(b.Change)
 	case b.Query != "":
 		return "query", b.Query
 	case len(b.Ops) > 0 && string(b.Ops) != "null":
@@ -417,6 +502,34 @@ func (b *actionBody) what() (kind, text string) {
 		return "files", b.Command
 	}
 	return "", ""
+}
+
+// recordChange — изменение записи с полями; nil — в теле его нет.
+func (b *actionBody) recordChange() *RecordChange {
+	if len(b.Change) == 0 {
+		return nil
+	}
+	c, err := gateway.ParseChange(b.Change)
+	if err != nil {
+		return nil
+	}
+	return &RecordChange{System: c.System, Record: c.RecordText(), Fields: c.Fields()}
+}
+
+// nowFields — поля, где после изменения стоит иное, и что там.
+func (b *actionBody) nowFields() []FieldNow {
+	if len(b.Now) == 0 {
+		return nil
+	}
+	c, err := gateway.ParseChange(json.RawMessage(`{"after":` + string(b.Now) + `}`))
+	if err != nil {
+		return nil
+	}
+	var out []FieldNow
+	for _, f := range c.Fields() {
+		out = append(out, FieldNow{Name: f.Name, Value: f.After})
+	}
+	return out
 }
 
 // opsSummary — операции 1С одной строкой для списка: «update
@@ -516,6 +629,9 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 	if b.Agent != "" {
 		e.Agent = clip(b.Agent, maxActionWord)
 	}
+	if b.Owner != "" {
+		e.Owner = clip(b.Owner, maxActionWord)
+	}
 	if b.Tool != "" {
 		e.Tool = clip(b.Tool, maxActionWord)
 	}
@@ -552,6 +668,21 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 	if b.Policy != nil && b.Policy.Version != "" {
 		e.Policy = &gateway.PolicyRef{Version: clip(b.Policy.Version, 64), Rule: max(b.Policy.Rule, 0)}
 	}
+	if p := b.Approved; p != nil && p.ID != "" {
+		e.Approved = &gateway.Approved{ID: clip(p.ID, maxActionWord), By: clip(p.By, maxActionWord)}
+		// Пошло ли действие: намерение есть, а исхода ещё нет, — пошло;
+		// откаченное одобрения не тратит (mcpcore.usage.asked). Строка не
+		// целая о чужом запросе ничего не говорит: иначе дописавший её без
+		// ключа снял бы запрос со страницы одобрений.
+		spent := r.Step != stepOutcome || b.Outcome != "failed" && b.Outcome != "refused"
+		switch id := e.Approved.ID; {
+		case !c.intact:
+		case spent:
+			s.ran[id] = e
+		case s.ran[id] == e:
+			delete(s.ran, id)
+		}
+	}
 	// Текст действия целиком — в намерении; исход, в который он не
 	// поместился, несёт его хэш (sql_sha256, ops_sha256) и текста не стирает.
 	if b.Did != nil {
@@ -570,9 +701,13 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 		return
 	}
 	e.outcomeAt = at
+	if q := b.Ask; q != nil {
+		e.Ask = &gateway.Ask{Sum: clip(q.Sum, 64), Rows: q.Rows, More: q.More, Over: q.Over, Same: clip(q.Same, maxActionWord)}
+	}
 	e.Settled, e.Outcome, e.Cause, e.Ended = true, clip(b.Outcome, 64), clip(b.Cause, 64), r.Time
 	e.Error = clip(b.Error, maxActionText)
 	e.Rows, e.RowsUnknown = b.Rows, b.RowsUnknown
+	e.Seen, e.SettledBy = clip(b.Seen, 64), clip(b.Settled, maxActionWord)
 	e.Tags, e.Changes, e.ChangesMore = clipTags(b.Tags), nil, b.ChangesMore
 	for i, ch := range b.Changes {
 		if i == maxActionChanges {
@@ -602,6 +737,9 @@ func (a *Actions) trim() {
 		for _, e := range a.entries[:extra] {
 			delete(e.src.byID, e.ID)
 			delete(a.undos, e.ID) // откаты ушедшего действия показать некому
+			if p := e.Approved; p != nil && e.src.ran[p.ID] == e {
+				delete(e.src.ran, p.ID)
+			}
 			if e.Undoes != "" {
 				a.undos[e.Undoes] = slices.DeleteFunc(a.undos[e.Undoes], func(u *Action) bool { return u == e })
 				if len(a.undos[e.Undoes]) == 0 {
@@ -629,6 +767,7 @@ func (e *Action) matches(q ActionQuery, text string) bool {
 		q.User != "" && e.Agent != q.User,
 		q.Source != "" && e.Source != q.Source,
 		q.Outcome != "" && e.Outcome != q.Outcome,
+		q.Asks && (e.Ask == nil || e.Ask.Same != ""),
 		!q.From.IsZero() && e.Time.Before(q.From),
 		!q.To.IsZero() && !e.Time.Before(q.To):
 		return false
@@ -665,7 +804,15 @@ func (a *Actions) out(e *Action) Action {
 	c := *e
 	c.Tags, c.Changes = slices.Clone(e.Tags), slices.Clone(e.Changes)
 	if u := a.undoOf(e); u != nil {
-		c.Undo = &UndoRef{Ref: u.Ref, ID: u.ID, Source: u.Source, Agent: u.Agent, Tool: u.Tool, Time: u.Time, Outcome: u.Outcome}
+		c.Undo = refTo(u)
+	}
+	if u := e.src.ran[e.ID]; e.Ask != nil && u != nil {
+		c.Ran = refTo(u)
+	}
+	if p := e.Approved; p != nil {
+		if t := e.src.byID[p.ID]; t != nil {
+			c.ApprovedRef = t.Ref
+		}
 	}
 	if e.Undoes != "" {
 		if t := a.target(e); t != nil {
@@ -673,6 +820,39 @@ func (a *Actions) out(e *Action) Action {
 		}
 	}
 	return c
+}
+
+// refTo — действие u одной строкой у другого действия.
+func refTo(u *Action) *UndoRef {
+	return &UndoRef{Ref: u.Ref, ID: u.ID, Source: u.Source, Agent: u.Agent, Tool: u.Tool, Time: u.Time, Outcome: u.Outcome, Seen: u.Seen}
+}
+
+// Asked — тело квитанции, по которому человек решает о действии ref: его
+// намерение (в нём весь текст), а когда намерения не было (отказ раньше
+// транзакции) — исход. Читается из файла и сверяется с хэшем квитанции,
+// чья подпись проверена при чтении. Не целая квитанция — ошибка: по ней
+// решать нельзя.
+func (a *Actions) Asked(ref string) (json.RawMessage, error) {
+	a.mu.RLock()
+	e := a.find(ref)
+	if e == nil {
+		a.mu.RUnlock()
+		return nil, errors.New("no such action among those read")
+	}
+	at := e.intentAt
+	if at.path() == "" {
+		at = e.outcomeAt
+	}
+	path, intact, problem := at.path(), e.Intact, e.Problem
+	a.mu.RUnlock()
+	if !intact {
+		return nil, fmt.Errorf("a receipt of the action is not intact: %s", problem)
+	}
+	r, err := readAt(at, path)
+	if err != nil {
+		return nil, err
+	}
+	return r.Body, nil
 }
 
 // undoOf — откат действия e, который показать: из целых квитанций и тот,
@@ -780,6 +960,22 @@ func (a *Actions) List(q ActionQuery) []Action {
 	return out
 }
 
+// ByIDs — действия с номерами ids, по порядку номеров: те, чьего агента видит
+// смотрящий. Номер у двух источников — два действия (P-714): отдаются оба.
+func (a *Actions) ByIDs(ids []string, sees func(agent string) bool) []Action {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	out := []Action{}
+	for _, id := range ids {
+		for _, s := range a.sources {
+			if e := s.byID[id]; e != nil && sees(e.Agent) {
+				out = append(out, a.out(e))
+			}
+		}
+	}
+	return out
+}
+
 // Status — сводка по источникам.
 func (a *Actions) Status() ActionsStatus {
 	a.mu.RLock()
@@ -841,6 +1037,7 @@ func (a *Actions) Detail(ref string) (ActionDetail, bool) {
 	} else {
 		var b actionBody
 		_ = json.Unmarshal(r.Body, &b)
+		d.Change = b.recordChange()
 		if _, text := b.what(); text != "" {
 			d.Full = text
 		}
@@ -851,7 +1048,7 @@ func (a *Actions) Detail(ref string) (ActionDetail, bool) {
 	// Что строка списка держит обрезанным — из квитанции исхода целиком:
 	// изменения 1С, ответы базы, ошибка. Только у строки из целой квитанции:
 	// у не целой в файле по этому месту может лежать что угодно.
-	if outcomePath != "" && d.Intact && (d.ChangesMore > 0 || len(d.Error) >= maxActionText || len(d.Tags) >= maxActionTags) {
+	if outcomePath != "" && d.Intact && (d.ChangesMore > 0 || len(d.Error) >= maxActionText || len(d.Tags) >= maxActionTags || d.Change != nil && d.Seen == "other") {
 		if r, err := readAt(d.outcomeAt, outcomePath); err == nil {
 			var b actionBody
 			_ = json.Unmarshal(r.Body, &b)
@@ -863,6 +1060,9 @@ func (a *Actions) Detail(ref string) (ActionDetail, bool) {
 			}
 			if len(b.Tags) > 0 {
 				d.Tags = b.Tags
+			}
+			if d.Change != nil {
+				d.Change.Now = b.nowFields()
 			}
 		}
 	}

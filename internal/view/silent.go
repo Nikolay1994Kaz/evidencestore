@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
 // DefaultSilentDays — сколько дней без запросов — уже молчание; MaxSilentDays
@@ -26,6 +28,7 @@ const (
 // списка, которым можно к шлюзу, а запросов от них нет: в конце, по имени.
 func (s *Server) withSilent(v *viewer, list []UserStats) []UserStats {
 	people := s.people()
+	dept := users.Departments(people)
 	at := make(map[string]int, len(people))
 	for i, p := range people {
 		at[p.Name] = i
@@ -40,7 +43,7 @@ func (s *Server) withSilent(v *viewer, list []UserStats) []UserStats {
 		}
 		if i, ok := at[u.User]; ok {
 			p := people[i]
-			u.Department = p.Department
+			u.Department, u.Owner = dept[u.User], p.Owner
 			if s.expects(p.Can) {
 				u.Silent, u.TokenExpired = u.Last.Before(quiet), p.Expired
 			}
@@ -50,7 +53,7 @@ func (s *Server) withSilent(v *viewer, list []UserStats) []UserStats {
 	n := len(out)
 	for _, p := range people {
 		if !known[p.Name] && s.expects(p.Can) && v.sees(p.Name) {
-			out = append(out, UserStats{User: p.Name, Department: p.Department, Models: map[string]int{}, Silent: true, TokenExpired: p.Expired})
+			out = append(out, UserStats{User: p.Name, Department: dept[p.Name], Models: map[string]int{}, Silent: true, TokenExpired: p.Expired})
 		}
 	}
 	slices.SortFunc(out[n:], func(a, b UserStats) int { return strings.Compare(a.User, b.User) })
@@ -58,7 +61,9 @@ func (s *Server) withSilent(v *viewer, list []UserStats) []UserStats {
 }
 
 // expects — от человека, у которого can говорит о доступе, ждут запросов: имя
-// шлюза в списке сотрудников известно, и он там есть.
+// шлюза в списке сотрудников известно, и он там есть. Агента без человека
+// (owner, п. 124) не ждут (Entry.Can): скрипт, который месяц не запускали, —
+// не машина, где наблюдение снято.
 func (s *Server) expects(can func(service string) bool) bool {
 	return s.gateway != "" && can(s.gateway)
 }

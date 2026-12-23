@@ -23,7 +23,8 @@ import (
 // quietOffice — запросы ivanov (10 дней назад), sidorov и kim (сегодня), бота
 // не из списка (20 дней назад) и список, где ещё есть lena и oleg — от них не
 // пришло ничего, — человек без доступа к шлюзу, доверенная служба, руководитель
-// «Продаж» petrova и director, который видит всех.
+// «Продаж» petrova, director, который видит всех, и два агента без человека, за
+// которых отвечает ivanov: nightly писал 10 дней назад, weekly — ни разу.
 func quietOffice(t *testing.T) (g *gate, people string, now time.Time) {
 	t.Helper()
 	g = newGate(t)
@@ -31,7 +32,7 @@ func quietOffice(t *testing.T) (g *gate, people string, now time.Time) {
 	for _, a := range []struct {
 		user string
 		days int
-	}{{"agent-bot", 20}, {"ivanov", 10}, {"kim", 1}, {"sidorov", 0}} {
+	}{{"agent-bot", 20}, {"nightly", 11}, {"ivanov", 10}, {"kim", 1}, {"sidorov", 0}} {
 		g.at = now.Add(-time.Duration(a.days)*24*time.Hour - time.Hour)
 		g.ask(a.user, "вопрос", "ответ")
 	}
@@ -48,6 +49,8 @@ func quietOffice(t *testing.T) (g *gate, people string, now time.Time) {
 		line("petrova", `"access": ["view"], "department": "Продажи", "sees": ["Продажи"]`),
 		line("director", `"access": ["view"], "sees": ["*"]`),
 		line("webui", `"access": ["llm"], "vouches": "X-Named-By", "from": ["10.0.0.5"]`),
+		line("nightly", `"access": ["llm"], "owner": "ivanov"`),
+		line("weekly", `"access": ["llm"], "owner": "ivanov"`),
 	}, ",") + `]}`
 	if err := os.WriteFile(people, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -83,6 +86,9 @@ func said(list []UserStats) string {
 		if u.TokenExpired {
 			s += " expired"
 		}
+		if u.Owner != "" {
+			s += " of " + u.Owner
+		}
 		if u.Models == nil {
 			s += " no models"
 		}
@@ -99,16 +105,16 @@ func checkSilent(t *testing.T, src Source, people string, now time.Time) {
 	defer ts.Close()
 	get := func(path, token string, v any) { apiGet(t, ts.URL+path, token, v) }
 	// Кому можно к шлюзу и от кого запросов нет: lena и oleg — ни одного,
-	// ivanov — десять дней. Бота, которого в списке нет, не ждут; служба и
-	// люди без доступа к шлюзу — не молчат.
+	// ivanov — десять дней. Бота, которого в списке нет, не ждут; служба,
+	// агенты без человека и люди без доступа к шлюзу — не молчат.
 	var list []UserStats
 	get("/api/users", "tok-director", &list)
-	if want := "sidorov/Склад 1; kim/ 1 expired; ivanov/Продажи 1 silent; agent-bot/ 1; lena/Продажи 0 silent; oleg/Склад 0 silent expired"; said(list) != want {
+	if want := "sidorov/Склад 1; kim/ 1 expired; ivanov/Продажи 1 silent; nightly/Продажи 1 of ivanov; agent-bot/ 1; lena/Продажи 0 silent; oleg/Склад 0 silent expired"; said(list) != want {
 		t.Errorf("the director:\n %s\nwant\n %s", said(list), want)
 	}
-	// Руководителю «Продаж» — только свои.
+	// Руководителю «Продаж» — только свои: и агент того, кто там работает.
 	get("/api/users", "tok-petrova", &list)
-	if want := "ivanov/Продажи 1 silent; lena/Продажи 0 silent"; said(list) != want {
+	if want := "ivanov/Продажи 1 silent; nightly/Продажи 1 of ivanov; lena/Продажи 0 silent"; said(list) != want {
 		t.Errorf("petrova: %s, want %s", said(list), want)
 	}
 	var me struct {
@@ -137,7 +143,7 @@ func checkSilent(t *testing.T, src Source, people string, now time.Time) {
 	tq := httptest.NewServer(quiet)
 	defer tq.Close()
 	apiGet(t, tq.URL+"/api/users", "tok-director", &list)
-	if want := "sidorov/Склад 1; kim/ 1; ivanov/Продажи 1; agent-bot/ 1"; said(list) != want {
+	if want := "sidorov/Склад 1; kim/ 1; ivanov/Продажи 1; nightly/Продажи 1 of ivanov; agent-bot/ 1"; said(list) != want {
 		t.Errorf("without the gateway's name: %s", said(list))
 	}
 	if metricOf(quiet.Metrics(), "esview_people") != -1 {

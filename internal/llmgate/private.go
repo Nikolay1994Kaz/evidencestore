@@ -31,7 +31,9 @@ package llmgate
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -720,6 +722,23 @@ func (s *scanner) redactClip(text string, cut bool, max int, e *echo) (string, b
 		return clipUTF8(text, max), true
 	}
 	return text, cut
+}
+
+// redactSum — redactClip и SHA-256 текста (hex). Хэш — только когда в тексте
+// ничего не скрыто: квитанция телеметрии и расширения браузера держит весь
+// текст, кроме найденного, и хэш подлинника рядом с ним позволяет подобрать
+// скрытое перебором — у ИИН и телефона миллионы вариантов, это минуты
+// (P-972). Через шлюз хэш — всего тела запроса, а не текста квитанции.
+func (s *scanner) redactSum(text string, max int) (kept string, cut bool, sum string) {
+	red := s.redactEcho(text, nil)
+	if red == text {
+		h := sha256.Sum256([]byte(text))
+		sum = hex.EncodeToString(h[:])
+	}
+	if len(red) > max {
+		return clipUTF8(red, max), true, sum
+	}
+	return red, false, sum
 }
 
 // echo — значения, найденные в запросе, который ушёл к локальной модели

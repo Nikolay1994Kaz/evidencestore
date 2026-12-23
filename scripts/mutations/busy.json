@@ -23,14 +23,14 @@
     {
       "name": "B3 отказ без Retry-After",
       "file": "internal/llmgate/busy.go",
-      "old": "\tw.Header().Set(\"Retry-After\", fmt.Sprint(busyRetry))\n",
-      "new": ""
+      "old": "\tw.Header().Set(\"Retry-After\", fmt.Sprint(busyRetry))\n\tif why == whyPerson {\n",
+      "new": "\tif why == whyPerson {\n"
     },
     {
       "name": "B4 отказ — 429 вместо 503 (клиенту — не повторять)",
       "file": "internal/llmgate/busy.go",
-      "old": "\trefuse(w, http.StatusServiceUnavailable, \"overloaded_error\",",
-      "new": "\trefuse(w, http.StatusTooManyRequests, \"overloaded_error\","
+      "old": "\trefuse(w, http.StatusServiceUnavailable, \"overloaded_error\",\n\t\tfmt.Sprintf(\"the gateway is handling",
+      "new": "\trefuse(w, http.StatusTooManyRequests, \"overloaded_error\",\n\t\tfmt.Sprintf(\"the gateway is handling"
     },
     {
       "name": "B5 строка журнала на каждый отказ",

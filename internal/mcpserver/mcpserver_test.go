@@ -430,9 +430,9 @@ func TestBrokenConnectionIsReopened(t *testing.T) {
 	dials := 0
 	s := New(Config{Agent: "a", Dial: func(map[string]string) (DB, error) { dials++; return db, nil }}, nil)
 	s.fdb = &fakeDB{} // второе соединение (забор номера) открыто: счёт — соединениям действий
-	s.execute([]string{"UPDATE t SET a = 1"}, "")
+	s.execute([]string{"UPDATE t SET a = 1"}, "", "")
 	db.fail = nil
-	if _, err := s.execute([]string{"UPDATE t SET a = 1"}, ""); err != nil || dials != 2 {
+	if _, err := s.execute([]string{"UPDATE t SET a = 1"}, "", ""); err != nil || dials != 2 {
 		t.Fatalf("%v, dials %d", err, dials)
 	}
 }
@@ -468,8 +468,11 @@ func TestServeAnswersLineByLine(t *testing.T) {
 
 // journalLine — транзакция 751 одной записью сборщика: строка 6 была "a", стала
 // "b"; сборщик взял её по намерению действия a-1 шлюза esmcp.
-func journalLine() []byte {
-	stream := `{"t":"H","v":2,"xid":751,"action":{"id":"a-1","gateway":"esmcp","seq":1,"hash":"` + strings.Repeat("ab", 32) + `","step":"intent","agent":"support-bot","tool":"execute"}}
+func journalLine() []byte { return journalLineOf("a-1") }
+
+// journalLineOf — она же, взятая по намерению действия id.
+func journalLineOf(id string) []byte {
+	stream := `{"t":"H","v":2,"xid":751,"action":{"id":"` + id + `","gateway":"esmcp","seq":1,"hash":"` + strings.Repeat("ab", 32) + `","step":"intent","agent":"support-bot","tool":"execute"}}
 {"t":"R","id":1,"schema":"public","table":"accounts","identity":"f","columns":["id","note"],"types":["integer","text"],"pk":["id"]}
 {"t":"U","r":1,"old":["6","a"],"new":["6","b"]}
 {"t":"U","r":1,"old":["7","a"],"new":["7","b"]}

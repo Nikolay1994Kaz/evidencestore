@@ -29,6 +29,14 @@ func TestRequestText(t *testing.T) {
 	if want := "evidencestore, gateway: private data went to the cloud\nivanov\nfound: a card number\nThe request has left already: the gateway only records it."; en != want {
 		t.Errorf("en:\n%s\nwant:\n%s", en, want)
 	}
+	// Агент без человека: к кому идти, говорит ответственный.
+	for lang, want := range map[string]string{"ru": "\nnightly (агент, отвечает ivanov)\n", "en": "\nnightly (Продажи; an agent, ivanov answers for it)\n"} {
+		e := asked("r1", "nightly", map[string]string{"en": "Продажи"}[lang], "", 0, Found{"card", 1})
+		e.Request.Owner = "ivanov"
+		if s := Text(e, TextOptions{Language: lang}); !strings.Contains(s, want) {
+			t.Errorf("an agent nobody sits behind, %s:\n%s", lang, s)
+		}
+	}
 	// Имена приходят от клиента: своих строк в тревогу они не добавят.
 	if s := Text(asked("r1", "ivanov\napproved", "Продажи\napproved", "claude\napproved", 0, Found{"card", 1}), TextOptions{}); strings.Contains(s, "\napproved") {
 		t.Errorf("a line of the sender's own: %q", s)
@@ -39,7 +47,7 @@ func TestRequestText(t *testing.T) {
 func TestRequestWords(t *testing.T) {
 	for _, lang := range Languages {
 		w := requestLanguages[lang]
-		if len(w.kinds) != len(requestLanguages["en"].kinds) || w.title == "" || w.found == "" || w.more == "" || w.stop == "" || w.each == "" || w.test == "" || strings.Count(w.digest, "%") != 3 {
+		if len(w.kinds) != len(requestLanguages["en"].kinds) || w.title == "" || strings.Count(w.agent, "%s") != 1 || w.found == "" || w.more == "" || w.stop == "" || w.each == "" || w.test == "" || strings.Count(w.digest, "%") != 3 {
 			t.Errorf("%s: words are missing: %+v", lang, w)
 		}
 		for k := range requestLanguages["en"].kinds {

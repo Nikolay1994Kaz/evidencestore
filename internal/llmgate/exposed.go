@@ -60,6 +60,9 @@ type Exposure struct {
 	At               time.Time
 	Req              string // номер запроса в квитанциях
 	User, Department string
+	// Owner — отправитель — агент без человека (п. 124), и это тот, кто за
+	// него отвечает; "" — человек.
+	Owner string
 	// Client — чем человек пользовался: «claude-code 2.1.354», «chatgpt.com»,
 	// у запроса через шлюз — маршрут («/anthropic»).
 	Client string
@@ -143,9 +146,9 @@ func (s *exposures) prune(now time.Time) {
 	}
 }
 
-// reads — шлюз читает запрос маршрута в облако, чтобы пометить и скрыть личное:
+// readsBody — шлюз читает запрос маршрута в облако, чтобы пометить и скрыть личное:
 // не у маршрута к своей модели, не сжатое тело и не при выключенной проверке.
-func (g *Gateway) reads(t *target, encoding string) bool {
+func (g *Gateway) readsBody(t *target, encoding string) bool {
 	return !t.route.Local && encoding == "" && (g.cfg.Private == nil || !g.cfg.Private.NoMark)
 }
 

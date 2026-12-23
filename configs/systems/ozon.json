@@ -1,0 +1,44 @@
+{
+  "name": "ozon",
+  "about": "The prices of the shop on Ozon, in the currency of the shop.",
+  "headers": {"Client-Id": "{client}", "Api-Key": "{key}"},
+  "error": "/message",
+  "tools": {
+    "get_price": {
+      "kind": "read",
+      "about": "Read the prices of a product by its number in Ozon (product_id).",
+      "args": {"product_id": "integer"},
+      "request": {"method": "POST", "path": "v5/product/info/prices", "body": {"filter": {"product_id": ["{product_id}"], "visibility": "ALL"}, "limit": 1}},
+      "result": "/items/0",
+      "show": {"product_id": "/product_id", "offer_id": "/offer_id", "price": "/price/price", "old_price": "/price/old_price", "min_price": "/price/min_price", "currency": "/price/currency_code"}
+    },
+    "find_price": {
+      "kind": "read",
+      "about": "Read the prices of a product by the article of the shop (offer_id).",
+      "args": {"offer_id": "string"},
+      "request": {"method": "POST", "path": "v5/product/info/prices", "body": {"filter": {"offer_id": ["{offer_id}"], "visibility": "ALL"}, "limit": 1}},
+      "result": "/items/0",
+      "show": {"product_id": "/product_id", "offer_id": "/offer_id", "price": "/price/price", "old_price": "/price/old_price", "min_price": "/price/min_price", "currency": "/price/currency_code"}
+    },
+    "set_price": {
+      "kind": "update",
+      "about": "Set the prices of a product, in the currency they have now: buyers see them.",
+      "read": "get_price",
+      "version": "/price/currency_code",
+      "args": {
+        "product_id": "integer",
+        "fields": {
+          "price": {"type": "number", "as": "string", "about": "What the buyer pays."},
+          "old_price": {"type": "number", "as": "string", "about": "The price before the discount, crossed out; 0 for no discount."},
+          "min_price": {"type": "number", "as": "string", "about": "Ozon's promotions do not go below it."}
+        }
+      },
+      "request": {
+        "method": "POST", "path": "v1/product/import/prices",
+        "body": {"prices": [{"product_id": "{product_id}", "price": "{fields.price}", "old_price": "{fields.old_price}", "min_price": "{fields.min_price}", "currency_code": "{version}"}]}
+      },
+      "error": "/result/0/errors/0/message",
+      "ok": {"/result/0/updated": true}
+    }
+  }
+}

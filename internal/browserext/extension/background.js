@@ -8,6 +8,11 @@
 const HOST = "evidencestore.browser";
 const SENT = "/browser/v1/sent";
 const KEEP = 50; // sendings waiting for the gateway, at most
+// The gateway takes an event of 8 MiB at most (maxBrowserBody) and answers a
+// larger one 400, which is not sent again: what was sent would not be
+// recorded at all. The message alone (1 MiB of characters) fits; its files'
+// texts (20 of 256 Ki characters) may not.
+const MAX_BODY = (8 << 20) - (64 << 10);
 const FRESH = 60 * 60 * 1000; // ms the address and token are taken as they are
 
 async function config(renew) {
@@ -67,18 +72,36 @@ async function retry() {
   for (const ev of queue) await send(ev);
 }
 
+// fit — the event within MAX_BODY: the texts of the largest files go first
+// (each file stays with its name, size and hash, as not read), then the end
+// of the message.
+function fit(ev) {
+  const size = () => new Blob([JSON.stringify(ev)]).size;
+  let n = size();
+  if (n <= MAX_BODY) return ev;
+  for (const f of ev.files.filter((f) => typeof f.text === "string" && f.text).sort((a, b) => b.text.length - a.text.length)) {
+    delete f.text;
+    if ((n = size()) <= MAX_BODY) return ev;
+  }
+  while (n > MAX_BODY && ev.text) {
+    ev.text = ev.text.slice(0, Math.floor((ev.text.length * MAX_BODY) / n * 0.95));
+    n = size();
+  }
+  return ev;
+}
+
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (!msg || msg.kind !== "sent" || !sender.tab || !sender.url) return;
   const url = new URL(sender.url);
-  send({
+  send(fit({
     site: url.hostname,
     page: url.pathname,
     text: typeof msg.text === "string" ? msg.text : "",
-    files: Array.isArray(msg.files) ? msg.files : [],
+    files: Array.isArray(msg.files) ? msg.files.filter((f) => f && typeof f === "object") : [],
     at: msg.at,
     version: chrome.runtime.getManifest().version,
     browser: browserName(),
-  });
+  }));
 });
 
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === "retry") retry(); });

@@ -185,11 +185,11 @@ func (m *me) words(e env, use []client, skipped []string, say func(string, ...an
 
 // browse открывает журнал в браузере, уже со входом.
 func (m *me) browse(e env, say func(string, ...any)) error {
-	ticket, err := openurl.Ticket(m.address(), m.token)
+	pass, err := openurl.Pass(m.address(), m.token)
 	if err != nil {
 		return err
 	}
-	link := m.address() + "/#ticket=" + ticket
+	link := m.address() + "/#pass=" + pass
 	if err := e.open(link); err != nil {
 		say("The browser did not open (%v). Open this link yourself, within a minute; it works once:\n%s", err, link)
 		return nil

@@ -18,7 +18,7 @@ One JSON object per line:
 | `action` | a string of 1 to 256 bytes | the action the step belongs to: a purchase, a change to a database; the store labels the line by it |
 | `step` | 1 to 64 of `A–Z a–z 0–9 . _ : -` | what happened: `mandate`, `cart`, `intent`, `outcome`… |
 | `refs` | optional: up to 64 objects `{"source": S, "subject": V}` | where the same action is recorded in another source of the store: under subject V of source S, such as a database's transaction id or a payment network's reference |
-| `approval` | optional: `{"format": F, "credential": C}` | who allowed the action, exactly as received: a customer's mandate, an operator's confirmation; the store does not parse it |
+| `approval` | optional: `{"format": F, "credential": C}` | who allowed the action, exactly as received: a customer's mandate, an operator's confirmation (`esmcp` puts here the [decision of a person](postgres.md#approval-by-a-person) as `esapprove` signed it, with the format `receipt.v2`); the store does not parse it |
 | `body` | optional: any JSON | what the gateway knows about the step |
 | `jws` | `<protected header>..<signature>`, base64url without padding, the last field | the signature: a JWS with detached content, whose header names the algorithm and the key |
 

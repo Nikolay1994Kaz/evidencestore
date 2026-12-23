@@ -8,7 +8,7 @@ package view
 // историю этого человека.
 //
 // Токена своего человек обычно не видел: его машину настроила программа. Вход
-// для него — ссылка с одноразовым билетом (tickets): программа с токеном берёт
+// для него — ссылка с одноразовым билетом (passes): программа с токеном берёт
 // билет и открывает браузер, страница меняет билет на токен. Самого токена в
 // адресе, а с ним в истории браузера и в списке процессов машины, нет.
 
@@ -29,13 +29,14 @@ func ownViewer(p users.Entry) *viewer {
 }
 
 // status — сводка для смотрящего. Своему журналу — о его запросах: ни файлов
-// сервера, ни счёта и сбоев чужих.
+// сервера, ни счёта и сбоев чужих. Tickets — называют ли в офисе номера задач:
+// вкладка задач есть у каждого, а в ней — только свои.
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	st, err := s.src.Summary()
 	if v := viewerOf(r.Context()); err == nil && v.own {
 		var list []UserStats
 		if list, err = s.src.ListUsers(); err == nil {
-			st = Status{Store: st.Store, Read: st.Read}
+			st = Status{Store: st.Store, Read: st.Read, Tickets: st.Tickets}
 			for _, u := range list {
 				if u.User == v.name {
 					st.Requests, st.Since, st.Last = u.Requests, u.First, u.Last
@@ -61,45 +62,45 @@ func (s *Server) actionsStatus(v *viewer) ActionsStatus {
 }
 
 const (
-	// ticketTTL — сколько живёт билет: браузер открывается сразу за ним.
-	ticketTTL = time.Minute
-	// maxTickets — билетов разом: больше — кто-то берёт их в цикле, и старые
+	// passTTL — сколько живёт билет: браузер открывается сразу за ним.
+	passTTL = time.Minute
+	// maxPasses — билетов разом: больше — кто-то берёт их в цикле, и старые
 	// забываются.
-	maxTickets = 1000
+	maxPasses = 1000
 )
 
-// tickets — одноразовые билеты входа: билет → чей токен и до какого мига.
-type tickets struct {
+// passes — одноразовые билеты входа: билет → чей токен и до какого мига.
+type passes struct {
 	mu sync.Mutex
-	m  map[string]ticket
+	m  map[string]pass
 }
 
-type ticket struct {
+type pass struct {
 	token string
 	until time.Time
 }
 
 // issue — новый билет для token.
-func (t *tickets) issue(token string, now time.Time) string {
+func (t *passes) issue(token string, now time.Time) string {
 	b := make([]byte, 32)
 	rand.Read(b) // не отказывает: без случайности программа останавливается сама
 	id := base64.RawURLEncoding.EncodeToString(b)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.m == nil || len(t.m) >= maxTickets {
-		t.m = map[string]ticket{}
+	if t.m == nil || len(t.m) >= maxPasses {
+		t.m = map[string]pass{}
 	}
 	for k, x := range t.m {
 		if !now.Before(x.until) {
 			delete(t.m, k)
 		}
 	}
-	t.m[id] = ticket{token, now.Add(ticketTTL)}
+	t.m[id] = pass{token, now.Add(passTTL)}
 	return id
 }
 
 // redeem — токен по билету id; второй раз тот же билет не подходит.
-func (t *tickets) redeem(id string, now time.Time) (token string, ok bool) {
+func (t *passes) redeem(id string, now time.Time) (token string, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	x, ok := t.m[id]
@@ -110,26 +111,26 @@ func (t *tickets) redeem(id string, now time.Time) (token string, ok bool) {
 	return x.token, true
 }
 
-// issueTicket — билет входа тому, кто пришёл с токеном: им он откроет страницу
+// issuePass — билет входа тому, кто пришёл с токеном: им он откроет страницу
 // в браузере, не показав в адресе самого токена.
-func (s *Server) issueTicket(w http.ResponseWriter, r *http.Request) {
-	s.json(w, map[string]any{"ticket": s.tickets.issue(bearer(r), s.now()), "seconds": int(ticketTTL / time.Second)})
+func (s *Server) issuePass(w http.ResponseWriter, r *http.Request) {
+	s.json(w, map[string]any{"pass": s.passes.issue(bearer(r), s.now()), "seconds": int(passTTL / time.Second)})
 }
 
-// redeemTicket меняет билет на токен: его зовёт страница, открытая по ссылке с
+// redeemPass меняет билет на токен: его зовёт страница, открытая по ссылке с
 // билетом. Токен после этого проверяется, как любой другой.
-func (s *Server) redeemTicket(w http.ResponseWriter, r *http.Request) {
+func (s *Server) redeemPass(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var in struct {
-		Ticket string `json:"ticket"`
+		Pass string `json:"pass"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&in); err != nil {
-		s.fail(w, http.StatusBadRequest, "a JSON body with the ticket is expected")
+		s.fail(w, http.StatusBadRequest, "a JSON body with the pass is expected")
 		return
 	}
-	token, ok := s.tickets.redeem(in.Ticket, s.now())
+	token, ok := s.passes.redeem(in.Pass, s.now())
 	if !ok {
-		s.stats.add(&s.stats.refused, "ticket")
+		s.stats.add(&s.stats.refused, "pass")
 		s.fail(w, http.StatusGone, "this link has been used or is over a minute old: open the page the same way once more")
 		return
 	}

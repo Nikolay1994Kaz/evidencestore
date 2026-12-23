@@ -64,8 +64,8 @@
   {
    "name": "S10 доверенная служба — молчащий человек",
    "file": "internal/users/users.go",
-   "old": "return e.Vouches == \"\" && slices.Contains",
-   "new": "return slices.Contains"
+   "old": "return e.Vouches == \"\" && e.Owner == \"\" && slices.Contains",
+   "new": "return e.Owner == \"\" && slices.Contains"
   },
   {
    "name": "S11 снятый доступ к другой службе жив, пока правка не принята",
@@ -126,6 +126,12 @@
    "file": "cmd/esview/main.go",
    "old": "\tcase c.GatewayService != \"\" || c.SilentDays != 0:\n",
    "new": "\tcase c.GatewayService != \"\" && c.SilentDays == -99:\n"
+  },
+  {
+   "name": "S21 агент без человека — молчащий человек со своим журналом",
+   "file": "internal/users/users.go",
+   "old": "return e.Vouches == \"\" && e.Owner == \"\" && slices.Contains",
+   "new": "return e.Vouches == \"\" && slices.Contains"
   }
  ]
 }

@@ -109,6 +109,10 @@ type Config struct {
 	// MaxText — сколько байт текста отправителя и текста ответа класть в
 	// квитанцию; по умолчанию 65536, не больше 131072.
 	MaxText int `json:"max_text"`
+	// Tickets — приставки номеров задач компании (["PAY", "CRM"]): номер из
+	// текста вопроса — PAY-142 — идёт в квитанции запросов этого сеанса
+	// (DECISIONS, п. 125). Пусто — номеров шлюз не ищет.
+	Tickets []string `json:"tickets"`
 	// RotateMB — до скольких МиБ дорастает файл квитанций, прежде чем шлюз
 	// его повернёт: переименует в «<файл>.<время UTC>» и пойдёт дальше в
 	// новый (DECISIONS, п. 82); по умолчанию 64, от 1 до 4096.
@@ -305,6 +309,9 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if c.MaxText < 0 {
 		errs = append(errs, errors.New("max_text is negative"))
+	}
+	if err := llmgate.CheckTickets(c.Tickets); err != nil {
+		errs = append(errs, err)
 	}
 	switch {
 	case c.RotateMB == 0:
@@ -810,6 +817,9 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 	if rules != nil {
 		lines = append(lines, rules.Rules().Text(rules.Path())...)
 	}
+	if len(cfg.Tickets) > 0 {
+		lines = append(lines, "tickets: a task number in the person's text, such as "+cfg.Tickets[0]+"-142, goes into the receipts of the requests of the session, until the person names another; prefixes "+strings.Join(cfg.Tickets, ", "))
+	}
 	lines = append(lines, chatText(cfg)...)
 	if cfg.private != nil && cfg.private.Prints != nil {
 		values, docs := cfg.private.Prints.Counts()
@@ -854,7 +864,7 @@ func gateConfig(cfg *Config, people *users.List, rules *policy.File, key ed25519
 		ExposedKinds: kinds, ExposedEvery: every,
 		Routes: cfg.routes, UserHeader: cfg.UserHeader, Users: people, Rules: rules, TokenHeader: cfg.TokenHeader,
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
-		MaxText: cfg.MaxText, Private: cfg.private,
+		MaxText: cfg.MaxText, Tickets: cfg.Tickets, Private: cfg.private,
 		RotateBytes: int64(cfg.RotateMB) << 20, Collectors: cfg.CollectorSpools, MaxRequests: cfg.MaxRequests, MaxPerPerson: cfg.MaxRequestsPerPerson,
 		ChatLanguage: cfg.ChatLanguage, ChatContact: cfg.ChatContact, ChatNote: cfg.ChatNote,
 	}

@@ -68,6 +68,7 @@ jobs:
           GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/esreceipt &&
           GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/esgate &&
           GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/esview &&
+          GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/esapprove &&
           GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/esverify &&
           GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/esreceipt
       # Сборщик — одна программа для Linux, Windows и macOS (DECISIONS п. 51):
@@ -196,12 +197,13 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - run: go build ./cmd/esgate ./cmd/esreceipt ./cmd/esverify ./cmd/esview ./cmd/escollect ./cmd/esmcp
+      - run: go build ./cmd/esgate ./cmd/esreceipt ./cmd/esverify ./cmd/esview ./cmd/escollect ./cmd/esmcp ./cmd/esapprove
       - run: go test -count=1 -v -run '^TestWindows' ./internal/gateway/ ./internal/winacl/ ./cmd/esgate/ ./cmd/esview/ ./cmd/escollect/ ./internal/mcpcore/ ./cmd/esmcp/ ./cmd/essetup/
       - run: go test -count=1 ./internal/winacl/ ./internal/gateway/ ./internal/llmgate/ ./cmd/esgate/ ./cmd/esreceipt/ ./internal/view/ ./cmd/esview/ ./internal/tlsreload/ ./internal/collector/progress/ ./cmd/escollect/
       # esmcp под Windows (DECISIONS, п. 88): замок действий агента и счёт
       # пределов (ledger_windows.go), сервер для PostgreSQL и для 1С, служба.
-      - run: go test -count=1 ./internal/mcpcore/ ./internal/mcpserver/ ./internal/mcp1c/ ./cmd/esmcp/
+      # Одобрения (п. 127): решения и служба esapprove.
+      - run: go test -count=1 ./internal/mcpcore/ ./internal/mcpserver/ ./internal/mcp1c/ ./internal/mcphttp/ ./internal/strictjson/ ./cmd/esmcp/ ./internal/approval/ ./internal/approver/ ./cmd/esapprove/
 
   # Установщик сервера и скрипт машины сотрудника (deploy/windows/) на чистой
   # Windows от начала до конца: службы под виртуальными учётками, запрос
@@ -220,7 +222,7 @@ jobs:
         with:
           go-version-file: go.mod
       - shell: bash
-        run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/escollect ./cmd/esmcp ./cmd/essetup
+        run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/escollect ./cmd/esmcp ./cmd/esapprove ./cmd/essetup
       - shell: pwsh
         run: scripts/windows-check.ps1 -Bin dist
 
@@ -239,10 +241,11 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/esmcp ./cmd/essetup
+      - run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/esmcp ./cmd/esapprove ./cmd/essetup
       # --chat: установщик чата проверяется обязательно (Docker на машине CI
-      # есть); образ — заглушка Open WebUI из scripts/chat-stub.
-      - run: sudo python3 scripts/linux-check.py dist --chat
+      # есть); образ — заглушка Open WebUI из scripts/chat-stub. --pg: одобрение
+      # живого изменения — тоже (PostgreSQL на машине CI есть).
+      - run: sudo python3 scripts/linux-check.py dist --pg --chat
 
   # Расширение браузера целиком (scripts/browser-check.sh): Chrome ставит его
   # по групповой политике с updates.xml шлюза (ExtensionInstallForcelist),
@@ -303,6 +306,7 @@ jobs:
             dist/esundo-*
             dist/esgate-*
             dist/esview-*
+            dist/esapprove-*
             dist/essetup-*
             dist/esme-*
             dist/*.ps1

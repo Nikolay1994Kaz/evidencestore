@@ -59,6 +59,14 @@ func (l *liveDB) open(g *gate, cfg PGConfig) *PG {
 	return p
 }
 
+// pgList — квитанции g, прочитанные в базу; без живой базы тест пропускается.
+func pgList(t *testing.T, g *gate) *PG {
+	t.Helper()
+	p := newLiveDB(t).open(g, PGConfig{})
+	poll(t, p)
+	return p
+}
+
 // exec — команды в базе мимо esview (как администратор базы).
 func (l *liveDB) exec(sql string) []pgwire.Result {
 	l.t.Helper()

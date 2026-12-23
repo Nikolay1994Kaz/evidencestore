@@ -208,6 +208,12 @@ func (t Target) send(ctx context.Context, client *http.Client, text, title strin
 		return &sendError{msg: "request failed: " + err.Error()}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		// Вместо тела net/http отдаёт само соединение, и срок клиента на его
+		// чтение не действует: молчащий получатель держал бы доставку вечно
+		// (P-955).
+		return &sendError{msg: "the target answered " + resp.Status + ", which is no answer"}
+	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	var tg struct {
 		OK          *bool  `json:"ok"`
@@ -466,8 +472,11 @@ func (s *sender) pending() ([]item, error) {
 		at += int64(len(line))
 		var e Event
 		if json.Unmarshal(line, &e) != nil || len(e.Signals) == 0 {
-			// Не тревога (чужая строка): пропустить, но не застрять на ней.
-			s.log.Warn("a line of the alerts file is not an alert: skipped")
+			// Не тревога (чужая строка, обрывок): пропустить, но не застрять на
+			// ней. Пустая — след Log.Append, который закрывал обрывок.
+			if len(line) > 1 {
+				s.log.Warn("a line of the alerts file is not an alert: skipped")
+			}
 			if len(out) == 0 {
 				s.offset = at
 			} else {
@@ -578,7 +587,11 @@ func (s *sender) run(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-s.closing:
-				return // очередь пуста
+				// Последний взгляд: тревогу мог дописать другой процесс, а
+				// он этого не будит.
+				if items, err = s.pending(); err != nil || len(items) == 0 {
+					return
+				}
 			case <-s.wake:
 			case <-time.After(s.o.Poll):
 			}

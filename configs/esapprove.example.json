@@ -1,0 +1,14 @@
+{
+  "listen": "0.0.0.0:8445",
+  "tls_cert": "/etc/esapprove/tls.crt",
+  "tls_key": "/etc/esapprove/tls.key",
+  "users_file": "/etc/evidencestore/users.json",
+  "service": "approve",
+  "key": "/etc/esapprove/esapprove.key",
+  "head": "/var/lib/esapprove/head/esapprove.head",
+  "receipts": "/var/lib/esapprove/receipts/decisions.jsonl",
+  "view_log": "/var/lib/esapprove/views.jsonl",
+  "servers": [
+    {"name": "Магазин (PostgreSQL)", "receipts": ["/var/lib/esmcp/receipts/receipts.jsonl*"], "gateway_key": "<esmcp -pubkey>"}
+  ]
+}

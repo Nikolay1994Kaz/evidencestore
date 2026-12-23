@@ -1,0 +1,47 @@
+{
+  "name": "amocrm",
+  "about": "The deals (leads) of amoCRM. A price is a whole number in the currency of the account. A stage is a pair of status_id and pipeline_id: list_pipelines names them; 142 is won and 143 is lost in every pipeline.",
+  "headers": {"Authorization": "Bearer {token}"},
+  "error": ["/title", "/detail", "/validation-errors"],
+  "tools": {
+    "get_lead": {
+      "kind": "read",
+      "about": "Read a deal by its number.",
+      "args": {"id": "integer"},
+      "request": {"method": "GET", "path": "api/v4/leads/{id}"},
+      "show": ["id", "name", "price", "status_id", "pipeline_id", "responsible_user_id", "loss_reason_id", "created_at", "updated_at", "closed_at"]
+    },
+    "find_leads": {
+      "kind": "read",
+      "about": "Find deals by a word: a part of the name, or of the phone or the name of a contact.",
+      "args": {"words": "string", "page": {"type": "integer", "optional": true, "about": "From 1; 50 deals on a page."}},
+      "request": {"method": "GET", "path": "api/v4/leads", "query": {"query": "{words}", "page": "{page}", "limit": "50"}},
+      "result": "/_embedded/leads",
+      "show": ["id", "name", "price", "status_id", "pipeline_id", "responsible_user_id"]
+    },
+    "list_pipelines": {
+      "kind": "read",
+      "about": "The pipelines of deals and the stages of each, with their numbers.",
+      "request": {"method": "GET", "path": "api/v4/leads/pipelines"},
+      "result": "/_embedded/pipelines",
+      "show": {"id": "/id", "name": "/name", "statuses": "/_embedded/statuses"}
+    },
+    "update_lead": {
+      "kind": "update",
+      "about": "Change a deal: its name, price, stage or responsible person.",
+      "read": "get_lead",
+      "args": {
+        "id": "integer",
+        "fields": {
+          "name": "string",
+          "price": "integer",
+          "status_id": {"type": "integer", "about": "The stage. For a stage of another pipeline give pipeline_id too."},
+          "pipeline_id": "integer",
+          "responsible_user_id": "integer"
+        }
+      },
+      "request": {"method": "PATCH", "path": "api/v4/leads/{id}", "body": "{fields}"},
+      "ok": {"/id": "{id}"}
+    }
+  }
+}

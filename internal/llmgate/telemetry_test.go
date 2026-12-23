@@ -190,7 +190,8 @@ func promptBatch(session, promptID, prompt string, seq int) []byte {
 }
 
 // Следующий вопрос того же сеанса закрывает прежний сразу; молчание сеанса —
-// через telemetryIdle; остановка — все, что открыты.
+// через telemetryIdlePrompt (у Claude Code есть номер вопроса); остановка —
+// все, что открыты.
 func TestTelemetryTurnsClose(t *testing.T) {
 	tb := newTelBench(t)
 	tb.logs(promptBatch("s1", "p1", "первый", 1))
@@ -205,7 +206,7 @@ func TestTelemetryTurnsClose(t *testing.T) {
 	// Повтор той же пачки (экспортёр не дождался ответа) — не новый вопрос и
 	// не новый счёт.
 	tb.logs(promptBatch("s1", "p2", "второй", 3))
-	now := tb.advance(telemetryIdle - time.Second)
+	now := tb.advance(telemetryIdlePrompt - time.Second)
 	tb.g.closeIdle(now)
 	if n := tb.lines(); n != 4 {
 		t.Fatalf("%d receipts before the idle time, want 4", n)
@@ -437,27 +438,33 @@ func TestVerdictOf(t *testing.T) {
 // событий — с нуля. Вопрос человека в журнале есть, хоть прежний ещё открыт;
 // повтор прежней пачки по-прежнему не считается (P-974).
 func TestTelemetryResumedConversation(t *testing.T) {
-	tb := newTelBench(t)
-	at := tb.clock()
-	ask := func(prompt, text string, seq int, at time.Time) []byte {
-		return batchOf(t, "claude-code", "s1",
-			telEvent{"user_prompt", seq, at, map[string]string{"prompt.id": prompt, "prompt": text}},
-			telEvent{"api_request", seq + 1, at.Add(time.Second), map[string]string{"prompt.id": prompt, "input_tokens": "5"}})
-	}
-	first := ask("p1", "первый", 40, at)
-	tb.logs(first)
-	tb.logs(first)
-	tb.logs(ask("p2", "второй", 7, at.Add(time.Minute)))
-	var prompts []string
-	for _, r := range tb.chain() {
-		if r.Step == StepRequest {
-			prompts = append(prompts, r.Request.Prompt)
-		} else if r.Response.Usage == nil || r.Response.Usage.In != 5 {
-			t.Errorf("usage %+v, want 5: a repeated batch is not counted", r.Response.Usage)
-		}
-	}
-	if strings.Join(prompts, ",") != "первый,второй" {
-		t.Fatalf("questions %q, want both", prompts)
+	for name, named := range map[string]bool{"events name their question": true, "events without prompt.id": false} {
+		t.Run(name, func(t *testing.T) {
+			tb := newTelBench(t)
+			at := tb.clock()
+			ask := func(prompt, text string, seq int, at time.Time) []byte {
+				q, r := map[string]string{"prompt": text}, map[string]string{"input_tokens": "5"}
+				if named {
+					q["prompt.id"], r["prompt.id"] = prompt, prompt
+				}
+				return batchOf(t, "claude-code", "s1", telEvent{"user_prompt", seq, at, q}, telEvent{"api_request", seq + 1, at.Add(time.Second), r})
+			}
+			first := ask("p1", "первый", 40, at)
+			tb.logs(first)
+			tb.logs(first)
+			tb.logs(ask("p2", "второй", 7, at.Add(time.Minute)))
+			var prompts []string
+			for _, r := range tb.chain() {
+				if r.Step == StepRequest {
+					prompts = append(prompts, r.Request.Prompt)
+				} else if r.Response.Usage == nil || r.Response.Usage.In != 5 {
+					t.Errorf("usage %+v, want 5: a repeated batch is not counted", r.Response.Usage)
+				}
+			}
+			if strings.Join(prompts, ",") != "первый,второй" {
+				t.Fatalf("questions %q, want both", prompts)
+			}
+		})
 	}
 }
 

@@ -39,6 +39,15 @@ const (
 	CauseNoRule   = "no-rule"   // ни одно правило не пускает агента к серверу
 	CauseReadOnly = "read-only" // правило агента даёт только читать, а инструмент меняет
 	CauseNoUndo   = "no-undo"   // правило агента не даёт откатывать (undo)
+	// Одобрение человеком (approvals.go, п. 127): действие откачено или не
+	// начиналось.
+	CauseNeedsApproval = "needs-approval" // строк больше, чем правило даёт без человека: ждёт решения (Action.Ask), людям — тревога
+	CauseNotApproved   = "not-approved"   // агент назвал одобрение, которого нет или которое сюда не годится
+	CauseDenied        = "denied"         // человек запретил
+	// CauseRepeated — то же изменение агент уже посылал, и чем оно кончилось,
+	// он мог не узнать (repeat.go): второй раз не послано, номер первого — в
+	// Action.Repeats.
+	CauseRepeated = "repeated"
 )
 
 // ByRules — отказ по правилам: причина cause — одна из CauseNoRule,
@@ -57,24 +66,28 @@ func ByRules(cause string) bool {
 // строки считает тот, кто спрашивает; пусто — действие ещё не начато.
 func (c *Core) Usage(now time.Time, self string) (actions, rows int, alerted map[string]time.Time, err error) {
 	st := c.adapter.Settings()
-	if st.Receipts.Path == "" {
-		// Файла квитанций нет (тесты): счёт по памяти этого сеанса — те же
-		// правила (fold) по его исходам.
-		var raw json.RawMessage
-		for _, e := range c.recent {
-			if next, err := c.fold(raw, gateway.Receipt{Action: e.ActionID, Step: alert.StepOutcome, Body: e.Body, Time: now}); err == nil {
-				raw = next
-			}
-		}
-		var s state
-		json.Unmarshal(raw, &s)
-		return s.usage(st, now, self)
-	}
-	s, err := c.load()
+	s, err := c.current(now)
 	if err != nil {
 		return 0, 0, nil, err
 	}
 	return s.usage(st, now, self)
+}
+
+// current — состояние шлюза сейчас. Файла квитанций нет (тесты) — по памяти
+// этого сеанса: те же правила (fold) по его исходам.
+func (c *Core) current(now time.Time) (state, error) {
+	if c.adapter.Settings().Receipts.Path != "" {
+		return c.load()
+	}
+	var raw json.RawMessage
+	for _, e := range c.recent {
+		if next, err := c.fold(raw, gateway.Receipt{Action: e.ActionID, Step: alert.StepOutcome, Body: e.Body, Time: now}); err == nil {
+			raw = next
+		}
+	}
+	var s state
+	json.Unmarshal(raw, &s)
+	return s, nil
 }
 
 // usage — счёт агента st.Agent по состоянию на миг now (Usage).
@@ -193,3 +206,19 @@ func (c *Core) lockFor(ctx context.Context, wait time.Duration) (func(), error) 
 
 // lockWait — сколько ждать замок сверх времени одного действия (в тестах — меньше).
 var lockWait = 10 * time.Second
+
+// TryLock берёт замок на файле path (заводит его), не дожидаясь: ok false —
+// его держит другой процесс. release отпускает; отпускает его и конец
+// процесса. По нему сеансы одного сервера, запущенные рядом (stdio), решают,
+// кто из них делает общее дело: доставляет тревоги esmcp.
+func TryLock(path string) (release func(), ok bool, err error) {
+	f, err := openLock(path)
+	if err != nil {
+		return nil, false, err
+	}
+	if ok, err = tryLock(f); err != nil || !ok {
+		f.Close()
+		return nil, false, err
+	}
+	return func() { unlock(f); f.Close() }, true, nil
+}

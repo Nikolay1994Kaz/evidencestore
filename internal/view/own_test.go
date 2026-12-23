@@ -21,7 +21,8 @@ import (
 
 // ownOffice — запросы четырёх сотрудников и список: ivanov и sidorov — только к
 // шлюзу, boss видит «Продажи», а сам из «Дирекции», petrova — со страницей, но
-// без отделов, lee — без шлюза, kim — срок токена вышел, webui — служба.
+// без отделов, lee — без шлюза, kim — срок токена вышел, webui — служба,
+// nightly — агент без человека, orphan — такой же, но за него никто не отвечает.
 func ownOffice(t *testing.T) (g *gate, people string, req map[string]string) {
 	t.Helper()
 	g = newGate(t)
@@ -42,6 +43,8 @@ func ownOffice(t *testing.T) (g *gate, people string, req map[string]string) {
 		line("lee", `"access": ["pg-shop"], "department": "Продажи"`),
 		line("kim", `"access": ["llm"], "expires": "2026-12-01"`),
 		line("webui", `"access": ["llm"], "vouches": "X-Named-By", "from": ["127.0.0.1"]`),
+		line("nightly", `"access": ["llm"], "owner": "ivanov"`),
+		line("orphan", `"access": ["llm"], "owner": "gone"`),
 	}, ",") + `]}`
 	if err := os.WriteFile(people, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -85,10 +88,14 @@ func checkOwn(t *testing.T, src Source, people string, req map[string]string) {
 		// бы в sees и был отдел: sees — для страницы, а её у него нет.
 		{"ivanov", []string{"401"}, []string{"ivanov"}},
 		{"sidorov", []string{"401"}, []string{"sidorov"}},
-		// Без шлюза, с вышедшим сроком, служба — никогда.
+		// Без шлюза, с вышедшим сроком, служба и агент без человека — никогда:
+		// токен ночного скрипта открывал бы его журнал любому, кто прочёл
+		// скрипт, а сироту не пускает ни одна служба.
 		{"lee", []string{"401"}, []string{"401"}},
 		{"kim", []string{"401"}, []string{"401"}},
 		{"webui", []string{"401"}, []string{"401"}},
+		{"nightly", []string{"401"}, []string{"401"}},
+		{"orphan", []string{"401"}, []string{"401"}},
 		{"nobody", []string{"401"}, []string{"401"}},
 	} {
 		if got := who(shut, c.name); !slices.Equal(got, c.shut) {
@@ -180,6 +187,53 @@ func TestOwnJournalActions(t *testing.T) {
 	}
 }
 
+// Задачи в своём журнале — только свои: в общей задаче видны свои запросы,
+// сеансы и действия, а чужая — как неизвестная.
+func TestOwnJournalTickets(t *testing.T) {
+	g, people, _ := ownOffice(t)
+	k := writeTask(g)
+	pg := newMCP(t, t.TempDir(), "Склад", "esmcp", 3)
+	pg.real = true
+	for id, agent := range map[string]string{k.a1: "ivanov", k.a2: "sidorov"} {
+		body := map[string]any{"action_id": id, "agent": agent, "tool": "execute", "reason": "возврат", "sql": "SELECT 1", "outcome": "pending"}
+		pg.write(id, stepIntent, body)
+		pg.settle(id, body, map[string]any{"outcome": "committed", "rows": 1})
+	}
+	both(t, g, func(t *testing.T, src Source) {
+		ts := httptest.NewServer(quietServer(t, src, people, ownNow, ServerConfig{GatewayService: "llm", OwnJournal: true, Actions: actionsOf(t, pg.source())}))
+		defer ts.Close()
+		for name, want := range map[string]struct {
+			requests, sessions int
+			action             string
+			tasks              []string
+		}{"ivanov": {5, 2, k.a1, []string{"CRM-8", "PAY-142"}}, "sidorov": {4, 1, k.a2, []string{"PAY-142"}}} {
+			var st Status
+			if apiGet(t, ts.URL+"/api/status", "tok-"+name, &st); !st.Tickets || st.Receipts != 0 {
+				t.Errorf("%s, the status: %+v", name, st)
+			}
+			var rows []TicketRow
+			apiGet(t, ts.URL+"/api/tickets", "tok-"+name, &rows)
+			var tasks []string
+			for _, r := range rows {
+				if tasks = append(tasks, r.Ticket); !slices.Equal(r.People, []string{name}) {
+					t.Errorf("%s, the people of %s: %v", name, r.Ticket, r.People)
+				}
+			}
+			if slices.Sort(tasks); !slices.Equal(tasks, want.tasks) {
+				t.Errorf("%s, the tasks: %v, want %v", name, tasks, want.tasks)
+			}
+			var p TicketPage
+			apiGet(t, ts.URL+"/api/tickets/PAY-142", "tok-"+name, &p)
+			if p.Requests != want.requests || len(p.People) != 1 || p.People[0].User != name || p.People[0].Sessions != want.sessions || len(p.Actions) != 1 || p.Actions[0].ID != want.action {
+				t.Errorf("%s, the task: %+v", name, p)
+			}
+		}
+		if code := apiGet(t, ts.URL+"/api/tickets/CRM-8", "tok-sidorov", nil); code != http.StatusNotFound {
+			t.Errorf("another's task: %d", code)
+		}
+	})
+}
+
 // post — POST на адрес с токеном token и телом body: код и ответ.
 func post(t *testing.T, url, token, body string) (int, string) {
 	t.Helper()
@@ -201,7 +255,7 @@ func post(t *testing.T, url, token, body string) (int, string) {
 
 // Билет входа: берётся с токеном, меняется на него один раз и в течение минуты;
 // в самом билете токена нет.
-func TestTickets(t *testing.T) {
+func TestPasses(t *testing.T) {
 	g, people, _ := ownOffice(t)
 	now := ownNow
 	srv := quietServer(t, g.index(), people, now, ServerConfig{GatewayService: "llm", OwnJournal: true})
@@ -210,66 +264,66 @@ func TestTickets(t *testing.T) {
 	defer ts.Close()
 	issue := func() string {
 		t.Helper()
-		code, body := post(t, ts.URL+"/api/tickets", "tok-ivanov", "")
+		code, body := post(t, ts.URL+"/api/passes", "tok-ivanov", "")
 		var v struct {
-			Ticket  string `json:"ticket"`
+			Pass    string `json:"pass"`
 			Seconds int    `json:"seconds"`
 		}
-		if err := json.Unmarshal([]byte(body), &v); code != http.StatusOK || err != nil || len(v.Ticket) < 40 || v.Seconds != 60 || strings.Contains(body, "tok-ivanov") {
-			t.Fatalf("a ticket: %d %s", code, body)
+		if err := json.Unmarshal([]byte(body), &v); code != http.StatusOK || err != nil || len(v.Pass) < 40 || v.Seconds != 60 || strings.Contains(body, "tok-ivanov") {
+			t.Fatalf("a pass: %d %s", code, body)
 		}
-		return v.Ticket
+		return v.Pass
 	}
-	redeem := func(ticket string) (int, string) {
+	redeem := func(pass string) (int, string) {
 		t.Helper()
-		return post(t, ts.URL+"/api/tickets/redeem", "", fmt.Sprintf(`{"ticket": %q}`, ticket))
+		return post(t, ts.URL+"/api/passes/redeem", "", fmt.Sprintf(`{"pass": %q}`, pass))
 	}
 	first := issue()
 	if code, body := redeem(first); code != http.StatusOK || !strings.Contains(body, `"token":"tok-ivanov"`) {
-		t.Fatalf("the ticket: %d %s", code, body)
+		t.Fatalf("the pass: %d %s", code, body)
 	}
 	if code, body := redeem(first); code != http.StatusGone || strings.Contains(body, "tok-") {
-		t.Errorf("the ticket a second time: %d %s", code, body)
+		t.Errorf("the pass a second time: %d %s", code, body)
 	}
 	late := issue()
-	now = now.Add(ticketTTL)
+	now = now.Add(passTTL)
 	if code, _ := redeem(late); code != http.StatusGone {
-		t.Errorf("a ticket after its minute: %d", code)
+		t.Errorf("a pass after its minute: %d", code)
 	}
 	for _, x := range []string{"", "unknown"} {
 		if code, _ := redeem(x); code != http.StatusGone {
-			t.Errorf("ticket %q: %d", x, code)
+			t.Errorf("pass %q: %d", x, code)
 		}
 	}
 	for name, token := range map[string]string{"no token": "", "a token not let in": "tok-lee"} {
-		if code, _ := post(t, ts.URL+"/api/tickets", token, ""); code != http.StatusUnauthorized {
+		if code, _ := post(t, ts.URL+"/api/passes", token, ""); code != http.StatusUnauthorized {
 			t.Errorf("%s: %d", name, code)
 		}
 	}
-	if code, _ := post(t, ts.URL+"/api/tickets/redeem", "", "no JSON"); code != http.StatusBadRequest {
+	if code, _ := post(t, ts.URL+"/api/passes/redeem", "", "no JSON"); code != http.StatusBadRequest {
 		t.Errorf("no JSON: %d", code)
 	}
-	if m := srv.Metrics(); metricOf(m, "esview_refused_total", "why", "ticket") != 4 {
-		t.Errorf("refused tickets: %v", metricOf(m, "esview_refused_total", "why", "ticket"))
+	if m := srv.Metrics(); metricOf(m, "esview_refused_total", "why", "pass") != 4 {
+		t.Errorf("refused passes: %v", metricOf(m, "esview_refused_total", "why", "pass"))
 	}
 }
 
 // Билеты, за которыми никто не пришёл, памяти не занимают.
-func TestTicketsAreBounded(t *testing.T) {
-	var x tickets
+func TestPassesAreBounded(t *testing.T) {
+	var x passes
 	now := ownNow
 	for range 5 {
 		x.issue("t", now)
 	}
-	now = now.Add(ticketTTL)
+	now = now.Add(passTTL)
 	if x.issue("t", now); len(x.m) != 1 {
-		t.Errorf("%d tickets after the old ones ended", len(x.m))
+		t.Errorf("%d passes after the old ones ended", len(x.m))
 	}
-	for range 3 * maxTickets {
+	for range 3 * maxPasses {
 		x.issue("t", now)
 	}
-	if len(x.m) > maxTickets {
-		t.Errorf("%d tickets at once", len(x.m))
+	if len(x.m) > maxPasses {
+		t.Errorf("%d passes at once", len(x.m))
 	}
 }
 

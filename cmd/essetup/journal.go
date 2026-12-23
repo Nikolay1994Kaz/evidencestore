@@ -61,16 +61,16 @@ func openJournal(o *options, e env) int {
 	if len(tokens) == 0 {
 		return fail(errors.New("no token of the gateway in this person's settings: this machine is not set up (essetup sets it up)"))
 	}
-	var ticket string
+	var pass string
 	for _, tok := range tokens {
-		if ticket, err = e.ticket(base, tok); !errors.Is(err, openurl.ErrNotLetIn) {
+		if pass, err = e.pass(base, tok); !errors.Is(err, openurl.ErrNotLetIn) {
 			break
 		}
 	}
 	if err != nil {
 		return fail(fmt.Errorf("%s: %w", base, err))
 	}
-	link := base + "/#ticket=" + ticket
+	link := base + "/#pass=" + pass
 	if err := e.open(link); err != nil {
 		fmt.Fprintf(e.stdout, "The browser did not open (%s). Open this link yourself, within a minute; it works once:\n%s\n", strings.TrimSpace(err.Error()), link)
 		return 0

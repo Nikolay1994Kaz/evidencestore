@@ -83,8 +83,8 @@ func TestBuild(t *testing.T) {
 // останутся со старым. Изменили файлы — поднимите "version" в manifest.json
 // и запишите здесь новые версию и сумму.
 const (
-	extensionVersion = "1.0.0"
-	extensionSum     = "a1908f779f511fb1550a91bfdcf9bfb2998ff2fadb703d8000728b2dd52f00c8"
+	extensionVersion = "1.0.1"
+	extensionSum     = "cf9d991740e3cff281a3c714191bb31234d099d69f3efb0d0c46fbdf2f59619b"
 )
 
 func TestVersionRaised(t *testing.T) {

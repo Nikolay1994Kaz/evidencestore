@@ -49,9 +49,9 @@ type Server struct {
 	gateway    string
 	silentDays int
 	// own — страницу открывает и тот, кому можно только к шлюзу: он видит
-	// свои запросы (own.go). tickets — одноразовые билеты входа.
-	own     bool
-	tickets tickets
+	// свои запросы (own.go). passes — одноразовые билеты входа.
+	own    bool
+	passes passes
 	// personal — журнал одного человека на его машине (Personal).
 	personal bool
 	now      func() time.Time
@@ -150,10 +150,12 @@ func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 	s.mux.HandleFunc("GET /api/requests", s.auth("requests", s.requests))
 	s.mux.HandleFunc("GET /api/routes", s.auth("routes", s.routes))
 	s.mux.HandleFunc("GET /api/requests/{req}", s.auth("request", s.detail))
+	s.mux.HandleFunc("GET /api/tickets", s.auth("tickets", s.tickets))
+	s.mux.HandleFunc("GET /api/tickets/{ticket}", s.auth("ticket", s.ticket))
 	s.mux.HandleFunc("GET /api/actions", s.auth("actions", s.actions))
 	s.mux.HandleFunc("GET /api/actions/{ref}", s.auth("action", s.action))
-	s.mux.HandleFunc("POST /api/tickets", s.auth("ticket", s.issueTicket))
-	s.mux.HandleFunc("POST /api/tickets/redeem", s.redeemTicket)
+	s.mux.HandleFunc("POST /api/passes", s.auth("pass", s.issuePass))
+	s.mux.HandleFunc("POST /api/passes/redeem", s.redeemPass)
 	return s, nil
 }
 
@@ -299,7 +301,7 @@ func (s *Server) requests(w http.ResponseWriter, r *http.Request) {
 func viewQuery(r *http.Request) *ViewQuery {
 	v := r.URL.Query()
 	return &ViewQuery{User: v.Get("user"), Department: v.Get("department"), From: v.Get("from"), To: v.Get("to"),
-		Text: v.Get("q"), Route: v.Get("route"), Why: v.Get("why")}
+		Text: v.Get("q"), Route: v.Get("route"), Why: v.Get("why"), Session: v.Get("session"), Ticket: v.Get("ticket")}
 }
 
 // routes — куда ушли запросы отбора: в облако, к локальной модели и почему.
@@ -323,7 +325,8 @@ var reasonWord = regexp.MustCompile(`^[a-z]{1,32}$`)
 // query — отбор из параметров адреса; ok false — ответ 400 уже ушёл.
 func (s *Server) query(w http.ResponseWriter, r *http.Request) (q Query, ok bool) {
 	v := r.URL.Query()
-	q = Query{User: v.Get("user"), Text: v.Get("q"), Before: v.Get("before"), Route: v.Get("route"), Why: v.Get("why")}
+	q = Query{User: v.Get("user"), Text: v.Get("q"), Before: v.Get("before"), Route: v.Get("route"), Why: v.Get("why"),
+		Session: v.Get("session"), Ticket: v.Get("ticket")}
 	var err error
 	if q.From, err = parseTime(v.Get("from"), false); err != nil {
 		s.fail(w, http.StatusBadRequest, "from: "+err.Error())
@@ -347,6 +350,10 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) (q Query, ok bool
 		s.fail(w, http.StatusBadRequest, "route: local, cloud, refused or exposed")
 		return q, false
 	}
+	if len(q.Session) > pgKey || len(q.Ticket) > maxTicketID {
+		s.fail(w, http.StatusBadRequest, "session, ticket: longer than any the gateway records")
+		return q, false
+	}
 	if q.Why != "" && !reasonWord.MatchString(q.Why) {
 		s.fail(w, http.StatusBadRequest, "why: a kind of find, such as iin, or sticky")
 		return q, false
@@ -358,6 +365,79 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) (q Query, ok bool
 	}
 	q.Only = viewerOf(r.Context()).scope(dept, s.people())
 	return q, true
+}
+
+// tickets — задачи под отбором: сотрудник, отдел, даты; q — часть номера.
+func (s *Server) tickets(w http.ResponseWriter, r *http.Request) {
+	q, ok := s.query(w, r)
+	if !ok {
+		return
+	}
+	if !s.viewed(w, ViewEvent{Viewer: viewerOf(r.Context()).name, What: "tickets", Query: viewQuery(r)}, true) {
+		return
+	}
+	rows, err := s.src.ListTickets(q)
+	s.answer(w, rows, err)
+}
+
+// ticket — страница задачи: то, что в ней видно смотрящему. Задача, в которой
+// ему не видно ничего, — как неизвестная (404); о том, что в видимой есть и
+// невидимое ему, ответ не говорит.
+func (s *Server) ticket(w http.ResponseWriter, r *http.Request) {
+	q, ok := s.query(w, r)
+	if !ok {
+		return
+	}
+	q.Ticket = r.PathValue("ticket")
+	seen := viewQuery(r)
+	seen.Ticket = q.Ticket
+	v := viewerOf(r.Context())
+	p, ok, err := s.src.OpenTicket(q)
+	if err != nil {
+		s.answer(w, nil, err)
+		return
+	}
+	if !ok {
+		s.fail(w, http.StatusNotFound, "no such task among the requests read")
+		return
+	}
+	if !s.viewed(w, ViewEvent{Viewer: v.name, What: "ticket", Query: seen}, true) {
+		return
+	}
+	dept := users.Departments(s.people())
+	owner := map[string]string{}
+	for _, e := range s.people() {
+		owner[e.Name] = e.Owner
+	}
+	for i := range p.People {
+		p.People[i].Department, p.People[i].Owner = dept[p.People[i].User], owner[p.People[i].User]
+	}
+	if s.acts != nil {
+		p.Actions = s.acts.ByIDs(p.carried, v.sees)
+	}
+	p.Unread = max(0, len(p.carried)-len(p.Actions))
+	s.json(w, p)
+}
+
+// withCarriers — у действий — запросы, которые принесли модели их результаты,
+// если смотрящий v их видит. База списка не ответила — действия без них: они —
+// из своих квитанций.
+func (s *Server) withCarriers(v *viewer, acts []Action) []Action {
+	ids := make([]string, len(acts))
+	for i, a := range acts {
+		ids[i] = a.ID
+	}
+	from, err := s.src.ListCarriers(ids)
+	if err != nil {
+		s.logFailure(err)
+		return acts
+	}
+	for i := range acts {
+		if c, ok := from[acts[i].ID]; ok && v.sees(c.User) {
+			acts[i].From = &c
+		}
+	}
+	return acts
 }
 
 // outcomeWord — исход в отборе действий: латинские строчные и дефис.
@@ -408,7 +488,7 @@ func (s *Server) actions(w http.ResponseWriter, r *http.Request) {
 	if !s.viewed(w, ViewEvent{Viewer: viewer.name, What: "actions", Query: query}, true) {
 		return
 	}
-	s.json(w, map[string]any{"status": s.actionsStatus(viewer), "actions": s.acts.List(q)})
+	s.json(w, map[string]any{"status": s.actionsStatus(viewer), "actions": s.withCarriers(viewer, s.acts.List(q))})
 }
 
 // action — действие целиком. Действие агента, которого смотрящему не видно,
@@ -433,6 +513,14 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, "no such action among those read")
 		return
 	}
+	d.Action = s.withCarriers(v, []Action{d.Action})[0]
+	if d.From != nil {
+		q, err := s.src.Question(*d.From)
+		if err != nil {
+			s.logFailure(err)
+		}
+		d.From.Question = q
+	}
 	s.json(w, d)
 }
 
@@ -453,6 +541,9 @@ func (s *Server) detail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Route = d.RouteOf()
+	if s.acts != nil && len(d.Actions) > 0 {
+		d.Acts = s.acts.ByIDs(d.Actions, v.sees)
+	}
 	s.json(w, d)
 }
 

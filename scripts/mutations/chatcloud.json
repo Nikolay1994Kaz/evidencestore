@@ -130,8 +130,8 @@
   {
    "name": "C21 таблицы версии 3 не переносятся",
    "file": "internal/view/pg.go",
-   "old": "\tcase 1, 2, 3, 4:\n\t\tif err := p.migrate(c, version); err != nil {",
-   "new": "\tcase 1, 2, 4:\n\t\tif err := p.migrate(c, version); err != nil {"
+   "old": "\tcase 1, 2, 3, 4, 5:\n\t\tif err := p.migrate(c, version); err != nil {",
+   "new": "\tcase 1, 2, 4, 5:\n\t\tif err := p.migrate(c, version); err != nil {"
   },
   {
    "name": "C22 перенос версии 3 вычитает отказы из ошибок второй раз",
@@ -142,8 +142,8 @@
   {
    "name": "C23 перенос версии 2 перечитывает только строки с task",
    "file": "internal/view/pg.go",
-   "old": "\tif from == 3 {\n\t\tonly = ",
-   "new": "\tif from == 2 {\n\t\tonly = "
+   "old": "\tif from >= 3 {\n\t\tfresh := ",
+   "new": "\tif from >= 2 {\n\t\tfresh := "
   },
   {
    "name": "C24 пример: облако 5 вопросов в сутки, а не 50",

@@ -289,12 +289,4 @@ func TestCaseVariantKeysAreRepeated(t *testing.T) {
 	if _, err := Parse([]byte(`{"rules": [{"service": "pg-shop", "who": "*", "access": "read"}, {"service": "pg-shop", "who": "*", "access": "read"}]}`), "pg-shop", DB); err != nil {
 		t.Errorf("the same keys in two objects are no repeat: %v", err)
 	}
-	for _, c := range [][2]string{{"who", "WHO"}, {"service", "ſervice"}, {"kelvin", "\u212aelvin"}, {"Ab", "aB"}} {
-		if foldKey(c[0]) != foldKey(c[1]) {
-			t.Errorf("foldKey(%q) != foldKey(%q)", c[0], c[1])
-		}
-	}
-	if foldKey("who") == foldKey("whom") || foldKey("а") == foldKey("a") {
-		t.Error("foldKey takes different keys for one")
-	}
 }

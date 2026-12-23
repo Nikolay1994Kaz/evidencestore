@@ -13,11 +13,11 @@ import (
 // ErrNotLetIn — страница этот токен не пускает.
 var ErrNotLetIn = errors.New("the page does not let this person in: the page's own_journal is off (view.json on the server), or the token was replaced or is past its term")
 
-// Ticket — одноразовый билет входа на страницу esview по адресу base для
+// Pass — одноразовый билет входа на страницу esview по адресу base для
 // личного токена token (internal/view/own.go): ссылка с ним открывает страницу
 // со входом, и токена в ней нет.
-func Ticket(base, token string) (string, error) {
-	req, err := http.NewRequest(http.MethodPost, base+"/api/tickets", nil)
+func Pass(base, token string) (string, error) {
+	req, err := http.NewRequest(http.MethodPost, base+"/api/passes", nil)
 	if err != nil {
 		return "", err
 	}
@@ -40,10 +40,10 @@ func Ticket(base, token string) (string, error) {
 		return "", fmt.Errorf("the page answered %d %s", resp.StatusCode, bytes.TrimSpace(body))
 	}
 	var v struct {
-		Ticket string `json:"ticket"`
+		Pass string `json:"pass"`
 	}
-	if err := json.Unmarshal(body, &v); err != nil || v.Ticket == "" {
-		return "", errors.New("the page gave no ticket")
+	if err := json.Unmarshal(body, &v); err != nil || v.Pass == "" {
+		return "", errors.New("the page gave no pass")
 	}
-	return v.Ticket, nil
+	return v.Pass, nil
 }

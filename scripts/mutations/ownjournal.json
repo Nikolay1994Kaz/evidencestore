@@ -5,7 +5,7 @@
   "./cmd/essetup/",
   "./cmd/esview/"
  ],
- "run": "^Test(Own|Ticket|Journal|Page|Command|ConfigUsersFile|RunOwnJournal)",
+ "run": "^Test(Own|Pass|Journal|Page|Command|ConfigUsersFile|RunOwnJournal)",
  "note": "Свой журнал (DECISIONS п. 134): кого и к чему пускает страница, что она говорит о сервере, одноразовый билет входа, essetup -journal.",
  "mutations": [
   {
@@ -77,7 +77,7 @@
   {
    "name": "O12 билеты копятся без предела",
    "file": "internal/view/own.go",
-   "old": "\tif t.m == nil || len(t.m) >= maxTickets {",
+   "old": "\tif t.m == nil || len(t.m) >= maxPasses {",
    "new": "\tif t.m == nil {"
   },
   {
@@ -89,13 +89,13 @@
   {
    "name": "O14 билет — кому угодно",
    "file": "internal/view/server.go",
-   "old": "s.auth(\"ticket\", s.issueTicket)",
-   "new": "http.HandlerFunc(s.issueTicket)"
+   "old": "s.auth(\"pass\", s.issuePass)",
+   "new": "http.HandlerFunc(s.issuePass)"
   },
   {
    "name": "O15 отказ билета не считается",
    "file": "internal/view/own.go",
-   "old": "\t\ts.stats.add(&s.stats.refused, \"ticket\")\n",
+   "old": "\t\ts.stats.add(&s.stats.refused, \"pass\")\n",
    "new": ""
   },
   {
@@ -119,12 +119,12 @@
   {
    "name": "O19 токен в ссылке вместо билета",
    "file": "cmd/essetup/journal.go",
-   "old": "\"/#ticket=\" + ticket",
-   "new": "\"/#ticket=\" + ticket[:0] + tokens[0]"
+   "old": "\"/#pass=\" + pass",
+   "new": "\"/#pass=\" + pass[:0] + tokens[0]"
   },
   {
    "name": "O20 токен уходит за перенаправлением",
-   "file": "internal/openurl/ticket.go",
+   "file": "internal/openurl/pass.go",
    "old": ", CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}",
    "new": "}"
   },
@@ -169,6 +169,12 @@
    "file": "internal/view/server.go",
    "old": "\tif !ok || !v.sees(d.User) {",
    "new": "\tif !ok {"
+  },
+  {
+   "name": "O28 вкладки задач в своём журнале нет",
+   "file": "internal/view/own.go",
+   "old": "Read: st.Read, Tickets: st.Tickets}",
+   "new": "Read: st.Read}"
   }
  ]
 }

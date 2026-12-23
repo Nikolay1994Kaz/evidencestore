@@ -116,7 +116,7 @@ const alertsWhy = "whoever reads it sees whose private data went to the cloud an
 // своим ходом.
 func (a *alerts) raise(log *slog.Logger) func(llmgate.Exposure) {
 	return func(x llmgate.Exposure) {
-		r := &alert.Request{ID: x.Req, User: x.User, Department: x.Department, Client: x.Client, More: x.More}
+		r := &alert.Request{ID: x.Req, User: x.User, Department: x.Department, Owner: x.Owner, Client: x.Client, More: x.More}
 		var names []string
 		for _, f := range x.Found {
 			r.Found = append(r.Found, alert.Found{Kind: f.Kind, N: f.N})

@@ -303,12 +303,12 @@ func TestOn(t *testing.T) {
 	if len(b.opened) != 1 || strings.Contains(b.opened[0], m.token) {
 		t.Fatalf("opened: %q", b.opened)
 	}
-	base, ticket, ok := strings.Cut(b.opened[0], "/#ticket=")
+	base, pass, ok := strings.Cut(b.opened[0], "/#pass=")
 	if !ok || base != m.address() {
 		t.Fatalf("opened: %q", b.opened)
 	}
 	redeem := func() (code int, token string) {
-		resp, err := local.Post(base+"/api/tickets/redeem", "application/json", strings.NewReader(`{"ticket":"`+ticket+`"}`))
+		resp, err := local.Post(base+"/api/passes/redeem", "application/json", strings.NewReader(`{"pass":"`+pass+`"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -318,10 +318,10 @@ func TestOn(t *testing.T) {
 		return resp.StatusCode, v.Token
 	}
 	if code, tok := redeem(); code != 200 || tok != m.token {
-		t.Errorf("the ticket: %d %q", code, tok)
+		t.Errorf("the pass: %d %q", code, tok)
 	}
 	if code, _ := redeem(); code != http.StatusGone {
-		t.Errorf("the ticket for the second time: %d", code)
+		t.Errorf("the pass for the second time: %d", code)
 	}
 	var who struct {
 		Viewer, Token          string
@@ -356,7 +356,7 @@ func TestOn(t *testing.T) {
 	b.opened = b.opened[:2]
 	// Браузера нет: ссылка — в окне.
 	b.openErr = errors.New("no browser here")
-	if out := b.ok(); !regexp.MustCompile(`no browser here.*\n` + regexp.QuoteMeta(m.address()) + `/#ticket=\S+\n`).MatchString(out) {
+	if out := b.ok(); !regexp.MustCompile(`no browser here.*\n` + regexp.QuoteMeta(m.address()) + `/#pass=\S+\n`).MatchString(out) {
 		t.Errorf("without a browser: %q", out)
 	}
 	if out := b.ok("-no-browser"); len(b.opened) != 3 || !strings.Contains(out, "is running") {
