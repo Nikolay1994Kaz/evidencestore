@@ -11,6 +11,24 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 )
 
+// Правило стало требовать одобрений на ходу, а раздела approvals у сервера
+// нет: в систему не уходит ничего.
+func TestApprovalWithNobodyToAsk(t *testing.T) {
+	lim := limits
+	lim.Approve = true
+	c := newCRM(t, nil)
+	r := newReceipts(t)
+	s := New(quick(Config{Agent: "sales-bot", Description: parse(t, crmFile), Address: c.address(),
+		Rules:        func() mcpcore.Grant { return mcpcore.Grant{Version: "v", Rule: 1, Write: true, Limits: lim} },
+		ReceiptsPath: r.Path, HeadPath: r.Head, Key: r.Key, Gateway: r.Gateway}), nil)
+	for _, x := range []string{"", `,"approval":"20261222T100000Z-aabbccddeeff"`} {
+		text, isErr := callTool(t, s, "update_deal", `{"id":410,"fields":{"STAGE_ID":"WON"}`+x+`}`)
+		if _, n := c.count(); !isErr || !strings.Contains(text, "its config has no section approvals") || n != 0 {
+			t.Fatalf("%v %s; sent %d", isErr, text, n)
+		}
+	}
+}
+
 // ⭐ Одобрение (п. 127) у системы, где откатить нельзя: действие
 // останавливается раньше отправки, человек видит «было → станет», и по его
 // решению уходит ровно это — если запись с тех пор не поправили.

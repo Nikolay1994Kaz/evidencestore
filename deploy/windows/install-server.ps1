@@ -562,11 +562,19 @@ foreach ($name in $all) {
 }
 
 Write-Host ""
-Write-Host "Gateway:          https://<this server's name>:$GatewayPort   log: $gateDir\log\esgate.log"
-Write-Host "Manager's page:   https://<this server's name>:$ViewPort   log: $viewDir\log\esview.log"
+# Как этот сервер зовут люди: первое имя сертификата; маска (*.office.example)
+# — не имя, и тогда — место, куда его вписать (P-1011).
+$shown = ""
+try {
+    $crt = New-Object Security.Cryptography.X509Certificates.X509Certificate2 (Join-Path $tlsDir "tls.crt")
+    $shown = $crt.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::DnsName, $false)
+} catch { }
+if (-not $shown -or $shown.Contains("*")) { $shown = "<this server's name>" }
+Write-Host "Gateway:          https://${shown}:$GatewayPort   log: $gateDir\log\esgate.log"
+Write-Host "Manager's page:   https://${shown}:$ViewPort   log: $viewDir\log\esview.log"
 Write-Host "Metrics:          http://127.0.0.1:9466/metrics, http://127.0.0.1:9467/metrics"
 Write-Host "An employee:      & `"$esgate`" users add -file `"$users`" -name ivanov -access llm -department Sales"
-Write-Host "Their machine:    setup-client.ps1 -Gateway https://<this server's name>:$GatewayPort -Token <their token>"
+Write-Host "Their machine:    setup-client.ps1 -Gateway https://${shown}:$GatewayPort -Token <their token>"
 Write-Host "A database, 1C:   install-mcp.ps1 -Name pg-shop -Settings pg-shop.json   (agents' actions with limits and undo)"
 Write-Host "The gateway's key:  $pub"
 if ($source) {

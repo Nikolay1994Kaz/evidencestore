@@ -76,7 +76,7 @@ echo "== esundo check and apply, from the bundle the store gives"
 docker compose exec -T store esundo check -config /state/store/undo.json -xid "$xid" >check.txt 2>&1 || { cat check.txt >&2; fail "esundo check"; }
 grep -q 'to apply 5, already as before 0, conflicts 0' check.txt || { cat check.txt >&2; fail "the plan is not 5 rows to restore"; }
 docker compose exec -T store esundo apply -config /state/store/undo.json -plan "undo-$xid.json" -by docker-check -reason "docker-check-pg" >apply.txt 2>&1 || { cat apply.txt >&2; fail "esundo apply"; }
-grep -q 'every row is as it was before the transaction' apply.txt || { cat apply.txt >&2; fail "the undo did not check the rows"; }
+grep -q 'every row it put back is as it was before the transaction' apply.txt || { cat apply.txt >&2; fail "the undo did not check the rows"; }
 [ "$(sql "select string_agg(id || ':' || balance, ' ' order by id) from accounts where id <= 5")" = "$before" ] || fail "the rows are not as before"
 echo "   the rows are as before: $before"
 

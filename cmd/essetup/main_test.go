@@ -223,7 +223,9 @@ func TestSetupFromTheFileNextToTheProgram(t *testing.T) {
 	if !slices.Equal(s.probed, []string{"https://gate.office.example:8443/healthz", "https://gate.office.example:8444/healthz"}) {
 		t.Fatalf("probed %v", s.probed)
 	}
-	for _, want := range []string{"the gateway answers: ok", "the MCP server pg-shop answers: ok", "as ivanov", "Delete " + path, "thumbprint"} {
+	// Токен у Codex — в среде машины: без перезагрузки он работает без него
+	// (P-916).
+	for _, want := range []string{"the gateway answers: ok", "the MCP server pg-shop answers: ok", "as ivanov", "Delete " + path, "thumbprint", "Restart the computer before you use Codex", "The Code tab of the Claude desktop app refuses"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
@@ -455,7 +457,7 @@ func TestTheTokenInTheFileOfCodex(t *testing.T) {
 	if strings.Contains(toml, clientsetup.TokenEnv) || s.m.token != "" {
 		t.Fatalf("the token went to the environment (%q) or the file reads it from there:\n%s", s.m.token, toml)
 	}
-	if strings.Contains(out, testToken) || !strings.Contains(out, "with the token in it") {
+	if strings.Contains(out, testToken) || !strings.Contains(out, "with the token in it") || strings.Contains(out, "Restart the computer") {
 		t.Fatalf("the screen:\n%s", out)
 	}
 	// Папки .codex не было: и она, и файл — владельцу профиля; прежнего файла

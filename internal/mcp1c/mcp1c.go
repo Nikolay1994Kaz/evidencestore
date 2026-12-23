@@ -192,10 +192,19 @@ func New(cfg Config, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	hc := &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+	hc := &http.Client{Transport: http.DefaultTransport}
 	if cfg.HTTP != nil {
 		c := *cfg.HTTP
 		hc = &c
+	}
+	if tr, ok := hc.Transport.(*http.Transport); ok {
+		// Соединение — своё на каждый запрос, как у систем с HTTP API: на
+		// простаивающем, которое веб-сервер 1С уже закрыл, действие кончалось бы
+		// обрывом, а не отказом в соединении, и о том, что до 1С не дошло, сервер
+		// говорил бы «неизвестно» (P-1014).
+		tr = tr.Clone()
+		tr.DisableKeepAlives = true
+		hc.Transport = tr
 	}
 	// Перенаправление — не ответ сервиса: идти за ним — значит послать
 	// действие (POST стал бы GET) и пароль не туда, куда велят настройки.
@@ -371,10 +380,16 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 	}
 	switch name {
 	case "query":
+		if strings.TrimSpace(a.Text) == "" {
+			return "", mcpcore.Unread(errors.New("text is empty: give the text of a query in the 1C query language"), tools, name, args)
+		}
 		return s.query(a.Text, a.Params, a.Limit)
 	case "schema":
 		return s.schema(a.Type)
 	case "execute":
+		if len(a.Ops) == 0 {
+			return "", mcpcore.Unread(errNoOps, tools, name, args)
+		}
 		return s.execute(a.Ops, a.Reason, a.Approval)
 	case "actions":
 		n := a.Limit
@@ -424,9 +439,6 @@ func (s *Server) held() context.Context { return context.WithoutCancel(s.ctx) }
 
 // query — чтение языком запросов 1С: не больше MaxRows строк.
 func (s *Server) query(text string, params json.RawMessage, limit int) (string, error) {
-	if strings.TrimSpace(text) == "" {
-		return "", errors.New("text is empty: give the text of a query in the 1C query language")
-	}
 	if limit <= 0 || limit > s.lim().MaxRows {
 		limit = s.lim().MaxRows
 	}
@@ -471,12 +483,15 @@ func (s *Server) schema(typ string) (string, error) {
 	})
 }
 
+// errNoOps — операций в вызове нет.
+var errNoOps = errors.New("ops: give a non-empty array of operations, such as [{\"op\": \"update\", \"type\": \"Справочник.Товары\", \"ref\": \"<uuid>\", \"fields\": {\"Цена\": 60}}]")
+
 // execute — действие агента: операции ops одной транзакцией 1С. approval —
 // номер действия, которое одобрил человек (mcpcore.Step.UseApproval).
 func (s *Server) execute(ops json.RawMessage, reason, approval string) (string, error) {
 	var list []map[string]any
 	if err := json.Unmarshal(ops, &list); err != nil || len(list) == 0 {
-		return "", errors.New("ops: give a non-empty array of operations, such as [{\"op\": \"update\", \"type\": \"Справочник.Товары\", \"ref\": \"<uuid>\", \"fields\": {\"Цена\": 60}}]")
+		return "", errNoOps
 	}
 	rc := Receipt{Action: gateway.Action{Reason: reason}, Ops: ops, User: s.cfg.User}
 	err := s.core.Act(s.ctx, "execute", &rc, func(st *mcpcore.Step) error {
@@ -508,6 +523,14 @@ func (s *Server) act(st *mcpcore.Step, rc *Receipt) error {
 	if err != nil {
 		return err
 	}
+	// Операция меняет не меньше строки (расширение считает так же). Операций
+	// больше, чем осталось строк, — действие не пройдёт и с одобрением: в 1С
+	// оно не идёт, и человека о нём не спрашивают.
+	var ops []json.RawMessage
+	if json.Unmarshal(rc.Ops, &ops); limits >= 0 && len(ops) > limits {
+		st.Changed(len(ops))
+		return s.tooMany(st, len(ops), limits)
+	}
 	// 1С считает строки сама и на первой лишней откатывает всё: без одобрения
 	// лишняя — уже та, о которой надо спросить человека. Сколько строк в
 	// действии всего, она не говорит: спрошенное — «не меньше» (Ask).
@@ -533,6 +556,9 @@ func (s *Server) act(st *mcpcore.Step, rc *Receipt) error {
 	ctx := context.WithoutCancel(s.ctx)
 	req := map[string]any{"action_id": rc.ActionID, "agent": s.cfg.Agent, "budget": budget, "ops": rc.Ops}
 	ans, code, err := s.c.action(ctx, s.cfg.ActionTimeout, req)
+	if unsent(err) {
+		return fmt.Errorf("1C could not be reached, so nothing was sent and nothing changed: %w", err)
+	}
 	if lost(err) {
 		return s.resolve(st, rc, budget, err)
 	}
@@ -585,16 +611,22 @@ func (s *Server) act(st *mcpcore.Step, rc *Receipt) error {
 		return fmt.Errorf("1C: %s", ans.Error)
 	}
 	st.Changed(ans.Rows)
+	if (limits < 0 || ans.Rows <= limits) && st.Over(ans.Rows) {
+		return st.Ask(max(ans.Rows, len(ops)), true)
+	}
+	return s.tooMany(st, ans.Rows, budget)
+}
+
+// tooMany — отказ действию, которое меняет rows строк: предел одного действия
+// или окна, в котором осталось budget.
+func (s *Server) tooMany(st *mcpcore.Step, rows, budget int) error {
 	lim := s.lim().RowLimit
-	if lim > 0 && ans.Rows > lim {
-		return st.Refuse(mcpcore.CauseRowLimit, map[string]any{"rows": ans.Rows, "limit": lim},
+	if lim > 0 && rows > lim {
+		return st.Refuse(mcpcore.CauseRowLimit, map[string]any{"rows": rows, "limit": lim},
 			fmt.Errorf("it changes more than %d rows, and one action may change at most %d. Do not split it into smaller actions: ask a person to do it or to raise the limit",
 				lim, lim))
 	}
-	if (limits < 0 || ans.Rows <= limits) && st.Over(ans.Rows) {
-		return st.Ask(ans.Rows, true)
-	}
-	return st.Refuse(mcpcore.CauseWindowRows, map[string]any{"rows": ans.Rows, "budget": budget, "limit": s.lim().WindowRows, "window": s.lim().Window.String()},
+	return st.Refuse(mcpcore.CauseWindowRows, map[string]any{"rows": rows, "budget": budget, "limit": s.lim().WindowRows, "window": s.lim().Window.String()},
 		fmt.Errorf("with it the agent would change more than %d rows in the last %s. Do not go on in smaller actions: ask a person to do it or to raise the limit",
 			s.lim().WindowRows, s.lim().Window))
 }

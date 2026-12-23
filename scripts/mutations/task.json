@@ -12,8 +12,8 @@
   {
    "name": "K1 номер из списка прежних действий — действие запроса",
    "file": "internal/llmgate/actionids.go",
-   "old": "\t\t\treturn bytes.HasPrefix(next, []byte(\"outcome\")) || bytes.HasPrefix(next, []byte(\"changes\"))",
-   "new": "\t\t\treturn len(next) > 0"
+   "old": "\t\t\tnext := nextKey(after)\n\t\t\treturn slices.ContainsFunc(ownKeys, func(k string) bool {",
+   "new": "\t\t\tnext := nextKey(after)\n\t\t\treturn len(next) > 0 || slices.ContainsFunc(ownKeys, func(k string) bool {"
   },
   {
    "name": "K2 у отката берётся номер возвращённого действия",

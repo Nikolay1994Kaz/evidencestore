@@ -67,6 +67,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -497,6 +498,19 @@ func (c *Config) approvals(dir string) []error {
 	return errs
 }
 
+// notOurs — ключ страницы одобрений не ключ этого сервера.
+func (a *Approvals) notOurs(key ed25519.PrivateKey) error {
+	if a.keys == nil {
+		return nil
+	}
+	for _, k := range a.keys.Keys() {
+		if k.Pub.Equal(key.Public()) {
+			return errors.New("approvals: the key is this server's own: give esapprove a key of its own (esreceipt keygen)")
+		}
+	}
+	return nil
+}
+
 // decisions — где ядру брать решения людей; nil — раздела approvals нет. key —
 // ключ этого сервера: решения, подписанные им, были бы одобрением самому себе.
 func (c *Config) decisions(key ed25519.PrivateKey) (*mcpcore.Approvals, error) {
@@ -504,10 +518,8 @@ func (c *Config) decisions(key ed25519.PrivateKey) (*mcpcore.Approvals, error) {
 	if a == nil {
 		return nil, nil
 	}
-	for _, k := range a.keys.Keys() {
-		if k.Pub.Equal(key.Public()) {
-			return nil, errors.New("approvals: the key is this server's own: give esapprove a key of its own (esreceipt keygen)")
-		}
+	if err := a.notOurs(key); err != nil {
+		return nil, err
 	}
 	src := approval.Source{Path: a.Receipts, Keys: a.keys, Gateway: a.Gateway}
 	if _, err := src.Find(gateway.NewActionID(time.Now())); err != nil {
@@ -1109,22 +1121,49 @@ wait:
 }
 
 // loadRules — правила службы service из файла path (п. 118): вид — база
-// (policy.DB). Замену файла сервер берёт без перезапуска, на тех же
-// условиях. Файл, открытый под Windows другим пользователям, — отказ, как
-// настройки: кто может его менять, тот раздаёт права в базе (под Unix права
-// не проверяются, как у файла настроек). approvals — в настройках есть
-// раздел approvals: без него правило с approve_over остановило бы каждое
-// такое действие навсегда — версия файла с ним не берётся.
+// (policy.DB). Замену файла сервер берёт без перезапуска. Файл, открытый под
+// Windows другим пользователям, — отказ, как настройки: кто может его менять,
+// тот раздаёт права в базе (под Unix права не проверяются, как у файла
+// настроек). approvals — в настройках есть раздел approvals.
 func loadRules(path, service string, approvals bool, log *slog.Logger) (*policy.File, error) {
-	check := func(r *policy.Rules) error {
-		for _, x := range r.Own() {
-			if x.Grant.Approve && !approvals {
-				return fmt.Errorf("rule %d: approve_over needs the section approvals in the config of %s: where the decisions of people are (esapprove)", x.N, service)
-			}
-		}
-		return winacl.CheckConfig(path)
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
 	}
-	return policy.Load(path, policy.Options{Service: service, Kind: policy.DB, Check: check, Log: log})
+	check := &rulesCheck{path: path, service: service, approvals: approvals, log: log}
+	f, err := policy.Load(path, policy.Options{Service: service, Kind: policy.DB, Check: check.run, Log: log})
+	check.running = err == nil
+	return f, err
+}
+
+// rulesCheck — может ли сервер исполнить правила. Правило с approve_over без
+// раздела approvals при запуске — ошибка: решать некому. Но работающий сервер
+// такую версию берёт: иначе в силе оставались бы прежние правила, и ужесточение
+// («каждое изменение — с одобрением») молча не действовало бы, — а изменения
+// больше порога отклоняет ядро (mcpcore.Step.Ask), пока раздела нет.
+type rulesCheck struct {
+	path, service string
+	approvals     bool
+	log           *slog.Logger
+	running       bool   // сервер уже работает: это замена файла
+	said          string // версия, о которой в журнале уже сказано
+}
+
+func (c *rulesCheck) run(r *policy.Rules) error {
+	for _, x := range r.Own() {
+		if !x.Grant.Approve || c.approvals {
+			continue
+		}
+		err := fmt.Errorf("rule %d: approve_over needs the section approvals in the config of %s: where the decisions of people are (esapprove)", x.N, c.service)
+		if !c.running {
+			return err
+		}
+		if c.said != r.Version() {
+			c.said = r.Version()
+			c.log.Error("the new rules ask for people's approvals, and this server has nowhere to get them: until its config has the section approvals, it refuses every change over approve_over",
+				"file", c.path, "service", c.service, "err", err)
+		}
+	}
+	return winacl.CheckConfig(c.path)
 }
 
 // loadPeople — список сотрудников сетевого режима (users_file); nil — его
@@ -1167,9 +1206,11 @@ func grantFor(rules *policy.File, people *users.List, agents []mcpcore.HTTPAgent
 
 // checkRules — esmcp -check: правила этого сервера из файла (file, а пусто
 // — policy настроек) строками, как их прочтёт сервер. Код выхода: 0 — файл
-// годится, 1 — нет (что не так — в stderr).
+// годится, 1 — нет (что не так — в stderr). Без file — ещё и остальное, что
+// сервер прочтёт при запуске (checkStart).
 func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
-	if file == "" {
+	whole := file == ""
+	if whole {
 		file = cfg.Policy
 	}
 	f, err := loadRules(file, cfg.Service, cfg.Approvals != nil, nil)
@@ -1198,10 +1239,41 @@ func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
 	for _, line := range notifyText(cfg) {
 		fmt.Fprintln(stdout, line)
 	}
-	if cfg.System == "http" {
-		return checkHTTPSystem(cfg, stdout, stderr)
+	code := 0
+	if whole && !checkStart(cfg, stdout, stderr) {
+		code = 1
 	}
-	return 0
+	if cfg.System == "http" {
+		code = max(code, checkHTTPSystem(cfg, stdout, stderr))
+	}
+	return code
+}
+
+// checkStart — что сервер кроме правил прочтёт при запуске (P-967): свой ключ,
+// чей ключ стоит в approvals, список сотрудников. false — с этим он не
+// запустится (что не так — в stderr). Файла нет или он закрыт от того, кто
+// проверяет, — строка note: проверяют и до того, как ключ сделан, и не от
+// имени службы.
+func checkStart(cfg *Config, stdout, stderr io.Writer) bool {
+	good := true
+	tell := func(what string, err error) {
+		switch {
+		case err == nil:
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
+			fmt.Fprintf(stdout, "note: %s is not checked, and the server does not start until it can read it: %v\n", what, err)
+		default:
+			fmt.Fprintf(stderr, "error: %s: %v\n", what, err)
+			good = false
+		}
+	}
+	key, err := gateway.LoadKey(cfg.Key)
+	tell("key", err)
+	if err == nil && cfg.Approvals != nil {
+		tell("gateway_key", cfg.Approvals.notOurs(key))
+	}
+	_, err = loadPeople(cfg, nil)
+	tell("users_file", err)
+	return good
 }
 
 // notAnAgent — проверка списка сотрудников (users.Options.Check): человек,

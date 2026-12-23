@@ -322,8 +322,13 @@ func apply(args []string) {
 	if done.Order == pgundo.OrderKeys {
 		fmt.Println("  the steps went in the order of the foreign keys: in the order of the journal the database refused them (a cascade made a part of the changes)")
 	}
+	if n := len(p.Steps) - len(p.OK); n > 0 {
+		// Строк в конфликте (или уже прежних) откат не трогал: «каждая строка
+		// как была» о них было бы неправдой.
+		fmt.Printf("  left alone: %d of the %d rows of the transaction, already as before or in a conflict: esundo check names them\n", n, len(p.Steps))
+	}
 	if len(done.Differ) == 0 {
-		fmt.Println("  checked after the undo: every row is as it was before the transaction")
+		fmt.Println("  checked after the undo: every row it put back is as it was before the transaction")
 		return
 	}
 	fmt.Println("  checked after the undo: the rows are back, but not all values are as they were before the transaction.")

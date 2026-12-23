@@ -6,7 +6,7 @@
 
 Ready descriptions, in [`configs/systems`](../configs/systems): amoCRM, Bitrix24, МойСклад, Kaspi Магазин, Ozon, Jira Cloud and Yandex Tracker.
 
-Status: checked on stand-in servers that answer as the documentation of each system says. **Of the live systems only Jira Cloud has been tried** (December 2026), and it answered [an old token](#ready-descriptions) as no stand-in of ours did. So before an agent works in yours, [try the description on a record of your own](#setting-it-up). The server reads and changes records; it does not create or delete them, and there is no undo.
+Status: checked on stand-in servers that answer as the documentation of each system says. **Of the live systems only Jira Cloud has been tried** (December 2026), and it answered [an old token](#ready-descriptions) as no stand-in of ours did. On 23 December 2026 agents did whole tasks of a made-up company through these servers, with PostgreSQL and a training 1C next to them, and each of the seven systems was made to fail in ten ways ([How it was tested](testing.md#a-whole-office-on-one-machine)). So before an agent works in yours, [try the description on a record of your own](#setting-it-up). The server reads and changes records; it does not create or delete them, and there is no undo.
 
 ## What it promises
 
@@ -49,7 +49,7 @@ A system with an HTTP API gives no transaction: what was sent cannot be rolled b
    {"service": "crm", "who": "sales", "access": "write", "row_limit": 1, "window_rows": 50, "window": "1h", "approve_over": 0},
    {"service": "crm", "who": "*", "access": "read"}
    ```
-5. `esmcp -config mcp.json -check` prints what the agent will be able to read and change, with the requests behind it, and says what is wrong in the files. `esmcp -config mcp.json -notify-test` sends a test message to everyone in `notify`.
+5. `esmcp -config mcp.json -check` prints what the agent will be able to read and change, with the requests behind it, and says what is wrong in the files, the server's key and the users file among them. `esmcp -config mcp.json -notify-test` sends a test message to everyone in `notify`.
 6. Try it on a record of your own: read it, change one field and change it back, and look at the record in the system itself.
 
 On Linux [`install-mcp.sh`](postgres.md#on-linux-in-one-run) does steps 3 and 4 for the network mode: it copies the description and the keys the settings name next to the settings of the server (`system.json`, `token.key`), where only the service and root read them, and gives `--writers` 50 records an hour. On Windows `install-mcp.ps1` does not copy these files yet: install such a server [by hand](postgres.md#on-windows), and close the description and the keys as the settings.
@@ -79,9 +79,9 @@ The key goes only to the system. It is not in the receipts, the log, the alerts 
 | `amocrm.json` | reads and finds deals, reads pipelines; changes the name, price, stage and responsible person of a deal | `https://example.amocrm.ru`; secret `token` | the page of the leads API, December 2026 |
 | `bitrix24.json` | reads and finds deals, reads stages; changes the title, stage, sum, closing date and responsible person | `https://example.bitrix24.kz/rest/1/{webhook}`; secret `webhook` (an inbound webhook with the permission `crm`) | the pages of `crm.deal.*`, December 2026 |
 | `moysklad.json` | reads and finds customer orders, reads their states; changes the state, the comment and the posting | `https://api.moysklad.ru/api/remap/1.2`; secret `token` | the documentation of JSON API 1.2, December 2026 |
-| `kaspi.json` | reads orders; accepts or cancels one | `https://kaspi.kz/shop/api/v2`; secret `token` | the partner's guide, December 2026 |
+| `kaspi.json` | reads orders, the items of one and the shop's own article of a product; accepts or cancels an order | `https://kaspi.kz/shop/api/v2`; secret `token` | the partner's guide, December 2026 |
 | `ozon.json` | reads prices; sets the price, the price before the discount and the lowest price | `https://api-seller.ozon.ru`; secret `key`, value `client` (Client-Id) | partly from the documentation, partly from the examples of others, December 2026 |
-| `jira.json` | reads and finds issues, reads transitions; changes the summary, assignee, priority and due date; moves an issue to another status | `https://example.atlassian.net`; secret `login` (`email:token` in base64) | the documentation of REST API 3, and tried on a live site, December 2026 |
+| `jira.json` | reads an issue with its text, finds issues, reads transitions; changes the summary, assignee, priority and due date; moves an issue to another status | `https://example.atlassian.net`; secret `login` (`email:token` in base64) | the documentation of REST API 3, and tried on a live site, December 2026; an issue is read by version 2, which gives its description as text |
 | `yandex-tracker.json` | the same for Yandex Tracker, and the description of an issue | `https://api.tracker.yandex.net`; secret `token`, value `org` | the documentation of API v3, December 2026 |
 
 - **Kaspi has no test shop**, and a buyer sees every change: give its writers `"approve_over": 0`. Nothing but your rule makes the server ask. An order is named by its code; the id that Kaspi wants with a change the server takes from the order it has just read, so the order a person saw is the one that changes.
@@ -203,7 +203,7 @@ A change is the same when the same agent sends the same new values to the same r
 - for 10 minutes, if nobody knows the outcome of the first, or if the record showed something else after it: a rule of the system may have moved the record on, and the repeat would move it back;
 - once, if the first was made and the client may not have waited for the answer: it cancelled the call, the call took longer than 10 seconds, or the server was restarted in the middle (`unheard` in the receipt of the first). The refusal tells the agent of it, and the next call is a new change.
 
-A change of the same record with other values goes as usual, and so does the same change when the record already shows it (`unchanged`). Where every change waits for a person, the person decides on a repeat too.
+A change of the same record with other values goes as usual, and so does the same change when the record already shows it (`unchanged`). Where every change waits for a person, the person decides on a repeat too, and the page says that it is one: when the same change went, who allowed it and how it ended.
 
 ## What a receipt keeps
 

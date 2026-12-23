@@ -49,7 +49,7 @@ func TestTokenNamesTheSender(t *testing.T) {
 		name, want string
 		hdr        map[string]string
 	}{
-		{"a name and no token", "needs your personal token", map[string]string{"x-es-user": "aigerim"}},
+		{"a name and no token", "needs your personal token in the x-es-token header: if this computer has just been set up, restart it", map[string]string{"x-es-user": "aigerim"}},
 		{"a token not on the list", "not on the users list", map[string]string{"x-es-token": users.TokenPrefix + "nope"}},
 		{"no access to the models", "kim may not use this gateway", map[string]string{"x-es-token": kim}},
 	} {

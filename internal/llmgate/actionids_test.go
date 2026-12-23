@@ -17,7 +17,7 @@ const (
 // виде клиент его ни нёс: строкой, строкой в строке (Codex зовёт серверы из
 // своего кода), с отступами. Номера из списка прежних действий, из сверки
 // отката и из чужих текстов — не его. Что так выглядят ответы настоящих
-// серверов — TestGatewayFindsTheActionNumber в mcpserver и mcp1c.
+// серверов — TestGatewayFindsTheActionNumber в mcpserver, mcp1c и mcphttp.
 func TestActionsInAToolResult(t *testing.T) {
 	quoted := func(s string) string {
 		b, _ := json.Marshal(s)
@@ -30,8 +30,12 @@ func TestActionsInAToolResult(t *testing.T) {
 	}{
 		"execute":             {ok, []string{actA}},
 		"execute in 1C":       {`{"action_id":"` + actA + `","changes":[{"op":"update"}],"outcome":"committed","rows":1}`, []string{actA}},
+		"execute with a note": {`{"action_id":"` + actA + `","note":"the transaction changed 2 rows","outcome":"committed","rows":2}`, []string{actA}},
+		"a change in a CRM":   {`{"action_id":"` + actA + `","after":{"STAGE_ID":"WON"},"before":{"STAGE_ID":"NEW"},"outcome":"committed","record":{"id":410}}`, []string{actA}},
+		"a CRM refused it":    {"action " + actA + " changed nothing: crm refused the change (403): Access denied", []string{actA}},
 		"undo_apply":          {`{"action_id":"` + actA + `","already_as_before":0,"applied":2,"undo_action_id":"` + actB + `","undo_xid":"760"}`, []string{actB}},
 		"with spaces":         {"{\n  \"action_id\": \"" + actA + "\",\n  \"outcome\": \"committed\"\n}", []string{actA}},
+		"a note, with spaces": {"{\n  \"action_id\": \"" + actA + "\",\n\t\"note\": \"2 rows\",\n  \"outcome\": \"committed\"\n}", []string{actA}},
 		"printed by a script": {"{ action_id: '" + actA + "', outcome: 'committed' }", []string{actA}},
 		"two calls":           {ok + "\n" + strings.ReplaceAll(ok, actA, actB), []string{actA, actB}},
 		"the same twice":      {ok + ok, []string{actA}},
@@ -48,6 +52,7 @@ func TestActionsInAToolResult(t *testing.T) {
 		"the undone action":      {"the undo of action " + actA + " did not run: the client gave up", nil},
 		"a word about an action": {"ask a person to check the action " + actA + " in 1C", nil},
 		"a log":                  {"2026-12-22 action=" + actA + " outcome=committed", nil},
+		"a key like another":     {`{"action_id":"` + actA + `","afterwards":1,"outcome":"ok"}`, nil},
 		"another key":            {`{"request_id":"` + actA + `","outcome":"ok"}`, nil},
 		"a cell":                 {`[["` + actA + `","outcome"]]`, nil},
 		"not a number":           {`{"action_id":"20261222T101530Z-AB12CD34EF56","outcome":"committed"}`, nil},

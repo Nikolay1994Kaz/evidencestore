@@ -1399,6 +1399,7 @@ check("the page of approvals by this server's earlier name" in text and "./insta
 code, text = run(mcp, "--name", "pg-shop")
 urls = [json.loads(read(ETC + "/esmcp/%s/mcp.json" % n))["approvals"]["url"] for n in ("pg-shop", "1c-trade")]
 check(code == 0 and urls == ["https://gate.office.example:8098/"] * 2 and active("esmcp-1c-trade"), "install-mcp.sh run again gives both the new address")
+check("https://gate.office.example:8444/mcp" in text and "<this server" not in text, "its last lines name the server as the office does (P-1002)")
 TLS = ssl.create_default_context(cafile=CA)
 check(fetch("https://localhost:8443/healthz", tries=30)[0] == 200 and serves(ETC + "/tls/tls.crt", 8444) and serves(ETC + "/tls/tls.crt", 8098),
       "the gateway answers with the new certificate, and the MCP server and the page of approvals, which were running, take it without a restart")

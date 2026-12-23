@@ -626,25 +626,35 @@ func TestApprovalAfterTheStateIsLost(t *testing.T) {
 	}
 }
 
-// Решений не прочесть (или сервер не знает, где они) — действие не идёт, и
-// отказ не похож на «ещё не решено». Спросить человека агент всё равно может.
+// Решений не прочесть — действие не идёт, и отказ не похож на «ещё не решено».
+// Спросить человека агент всё равно может.
 func TestApprovalWithoutTheDecisions(t *testing.T) {
 	b := newBench(t)
 	x := b.asks("DELETE FROM a", 60)
 	b.desk.Path = t.TempDir() // каталог вместо файла
 	b.core = b.session("dev")
-	for _, name := range []string{"unreadable", "unknown"} {
-		before := b.ran
-		if body, err := b.run("DELETE FROM a", x, 60); err == nil || body.Outcome != "failed" || b.ran != before || !strings.Contains(err.Error(), "could not be checked, so the action did not run") {
-			t.Errorf("%s: %+v, %v", name, body.Action, err)
-		}
-		if y := b.asks("DELETE FROM b", 60); y == "" {
-			t.Errorf("%s: no request", name)
-		}
-		b.core.cfg.Approvals = nil
+	before := b.ran
+	if body, err := b.run("DELETE FROM a", x, 60); err == nil || body.Outcome != "failed" || b.ran != before || !strings.Contains(err.Error(), "could not be checked, so the action did not run") {
+		t.Errorf("unreadable: %+v, %v", body.Action, err)
 	}
-	if _, err := b.run("DELETE FROM c", "", 60); err == nil || strings.Contains(err.Error(), " at ") {
-		t.Errorf("an address the server does not know: %v", err)
+	if y := b.asks("DELETE FROM b", 60); y == "" {
+		t.Error("unreadable: no request")
+	}
+	// Раздела approvals нет, а правило уже требует одобрений (его взяли на
+	// ходу): решать негде. Действие не идёт ни с номером, ни без него, запроса
+	// нет, и агента не посылают ждать решения; меньше порога — идёт.
+	b.core.cfg.Approvals = nil
+	for _, id := range []string{x, ""} {
+		body, err := b.run("DELETE FROM a", id, 60)
+		if err == nil || body.Outcome != "refused" || body.Cause != CauseNeedsApproval || body.Ask != nil {
+			t.Fatalf("nobody to ask, %q: %+v, %v", id, body.Action, err)
+		}
+		if !strings.Contains(err.Error(), "has no section approvals") || strings.Contains(err.Error(), "waits for a decision") {
+			t.Errorf("nobody to ask, %q: %v", id, err)
+		}
+	}
+	if _, err := b.run("DELETE FROM c", "", 1); err != nil {
+		t.Errorf("a change within approve_over: %v", err)
 	}
 }
 

@@ -54,10 +54,15 @@ func addActions(ids []string, raw []byte) []string {
 // кавычка, при строке в строке — с обратными чертами.
 const jsonQuotes = "\\\"'"
 
+// ownKeys — какой ключ стоит за action_id в ответах серверов на само действие
+// (ключи JSON у них по алфавиту).
+var ownKeys = []string{"after", "changes", "note", "outcome"}
+
 // ownAction — номер, вокруг которого стоят before и after, — ответ на само
 // действие:
 //
-//   - {"action_id":"…","outcome":… — execute PostgreSQL; у 1С следом changes;
+//   - {"action_id":"…","outcome":… — execute PostgreSQL; у 1С следом changes,
+//     у систем с HTTP API — after, а где есть что пояснить — note (ownKeys);
 //   - "undo_action_id":"…" — undo_apply;
 //   - «action … was refused», «undo … was refused» и прочие слова отказа.
 //
@@ -75,8 +80,11 @@ func ownAction(before, after []byte) bool {
 		case bytes.HasSuffix(key, []byte("undo_action_id")):
 			return true
 		case bytes.HasSuffix(key, []byte("action_id")):
-			next := bytes.TrimLeft(after, jsonQuotes+","+space+"n") // «n» — от «\n» в печати с отступами
-			return bytes.HasPrefix(next, []byte("outcome")) || bytes.HasPrefix(next, []byte("changes"))
+			next := nextKey(after)
+			return slices.ContainsFunc(ownKeys, func(k string) bool {
+				rest, ok := bytes.CutPrefix(next, []byte(k))
+				return ok && len(rest) > 0 && bytes.IndexByte([]byte(jsonQuotes+":"), rest[0]) >= 0
+			})
 		}
 		return false
 	}
@@ -89,12 +97,29 @@ func ownAction(before, after []byte) bool {
 	if !ok || bytes.HasSuffix(lead, []byte(" of ")) || bytes.HasSuffix(lead, []byte(" the ")) {
 		return false
 	}
-	for _, s := range []string{" was refused", " failed", " did not run", " is ", " left the ", ":"} {
+	for _, s := range []string{" was refused", " failed", " did not run", " changed nothing", " is ", " left the ", ":"} {
 		if bytes.HasPrefix(after, []byte(s)) {
 			return true
 		}
 	}
 	return false
+}
+
+// nextKey — b со следующего ключа объекта: без кавычек, запятой, пробелов и
+// перевода строки печати с отступами — и самого, и записанного как «\n».
+func nextKey(b []byte) []byte {
+	escaped := false
+	for ; len(b) > 0; b = b[1:] {
+		switch c := b[0]; {
+		case c == '\\':
+			escaped = true
+		case escaped && (c == 'n' || c == 'r' || c == 't'), bytes.IndexByte([]byte("\"', \t\r\n"), c) >= 0:
+			escaped = false
+		default:
+			return b
+		}
+	}
+	return b
 }
 
 // ActionsIn — номера действий esmcp, которые шлюз возьмёт из результата

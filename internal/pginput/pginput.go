@@ -379,6 +379,19 @@ func SetupSQL(c *Config) (string, error) {
 		p("GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO %s;", strings.Join(tables, ", "), id(r))
 		timeouts(r)
 	}
+	if len(writers) > 0 {
+		p("-- Счётчики номеров: столбец serial (и любой DEFAULT nextval) берёт номер правами того, кто")
+		p("-- вставляет, и без USAGE на счётчик база отклоняет INSERT агента. Взять номер можно, переставить")
+		p("-- счётчик (setval) — нет. Столбцу GENERATED … AS IDENTITY отдельного права не нужно.")
+		p("DO $evidence$ DECLARE counter regclass; BEGIN")
+		p("  FOR counter IN SELECT DISTINCT s.oid::regclass FROM %s", named)
+		p("      JOIN pg_attrdef d ON d.adrelid = part.relid")
+		p("      JOIN pg_depend u ON u.classid = 'pg_attrdef'::regclass AND u.objid = d.oid AND u.refclassid = 'pg_class'::regclass")
+		p("      JOIN pg_class s ON s.oid = u.refobjid AND s.relkind = 'S' LOOP")
+		p("    EXECUTE format(%s, counter);", lit("GRANT USAGE ON SEQUENCE %s TO "+strings.ReplaceAll(strings.Join(writers, ", "), "%", "%%")))
+		p("  END LOOP;")
+		p("END $evidence$;")
+	}
 	p("-- Роли отката (esundo): строки названных таблиц.")
 	for _, r := range c.UndoRoles {
 		writers = append(writers, id(r))

@@ -59,13 +59,13 @@ One server in the office, Windows or Linux, stands between the employees' AI cli
 
 | Part | What it does | Where it stands |
 |---|---|---|
-| `esgate`, a gateway in front of the model APIs | Claude Code, Codex and other clients of the OpenAI API go through it with their own logins and subscriptions. Every request and its answer, with the commands the model asked to run, is recorded under the sender's personal token. | A few requests with Claude Code and Codex against the real APIs; load against a stand-in for them; the Windows services in CI |
+| `esgate`, a gateway in front of the model APIs | Claude Code, Codex and other clients of the OpenAI API go through it with their own logins and subscriptions. Every request and its answer, with the commands the model asked to run, is recorded under the sender's personal token. | Some thirty tasks of Claude Code and Codex against the real APIs in [a trial of a whole office](docs/testing.md#a-whole-office-on-one-machine); load against a stand-in for them; the Windows services in CI |
 | Private requests, on a route of the gateway | A request that holds a key or a password, an IIN, a card number, an IBAN, a document marking or a word of the company goes to the office's own model instead of the cloud, and its receipt keeps the kind of what was found, not the value. | A prototype: patterns and checksums, no understanding of the text. Nothing is refused for its content |
-| `esmcp` for PostgreSQL | An MCP server between an agent and a database: limits on rows and pace, schema changes refused, a signed intent before each change and its outcome after. An operator undoes an agent's transaction with `esundo` from the rows the store holds. | Live tests against PostgreSQL 16; a trial of the whole chain in Docker |
+| `esmcp` for PostgreSQL | An MCP server between an agent and a database: limits on rows and pace, schema changes refused, a signed intent before each change and its outcome after. An operator undoes an agent's transaction with `esundo` from the rows the store holds. | Live tests against PostgreSQL 16 and 17; a trial of the whole chain in Docker, and [of a whole office](docs/testing.md#a-whole-office-on-one-machine) |
 | `esmcp` for 1C:Enterprise | The same receipts, limits and tokens for a 1C base, through an HTTP service of a small configuration extension. | The training version of the platform only; no undo yet |
-| `esmcp` for a system with an HTTP API | A CRM, orders, an issue tracker: a file says which fields an agent sees and which it may change, and the record is read before and after each change. Ready files for amoCRM, Bitrix24, МойСклад, Kaspi, Ozon, Jira and Yandex Tracker. | New on master; tried on a live Jira Cloud, the other systems on stand-ins only; it changes records and does not create them |
-| `esapprove`, approval by a person | A change of an agent larger than its rule lets it make alone is rolled back and put before a person, who sees the exact SQL and allows or denies it; the agent's call waits for the decision and goes on by itself. The decision is signed, good for one run and 15 minutes, and nobody decides for their own agent. | New on master; tried live with Claude Code and a stand-in for the model on PostgreSQL 16, installed by `install-mcp.sh` on Ubuntu 24.04 and by `install-mcp.ps1` on Windows in CI; no change was approved yet in 1C or on Windows |
-| `esview`, the manager's page | Who asked the models what and where each request went; an agent's task folded into one row with its steps; what agents did in the databases, with the limit that stopped an action and the undo that reverted it. Each manager sees their departments, and who looked at what is logged. | The list in memory or in Postgres; the tab of database actions is new and has not run next to a live 1C |
+| `esmcp` for a system with an HTTP API | A CRM, orders, an issue tracker: a file says which fields an agent sees and which it may change, and the record is read before and after each change. Ready files for amoCRM, Bitrix24, МойСклад, Kaspi, Ozon, Jira and Yandex Tracker. | New in v0.10.0. Tried on a live Jira Cloud, the other systems on stand-ins only; it changes records and does not create them |
+| `esapprove`, approval by a person | A change of an agent larger than its rule lets it make alone is rolled back and put before a person, who sees the exact SQL and allows or denies it; the agent's call waits for the decision and goes on by itself. The decision is signed, good for one run and 15 minutes, and nobody decides for their own agent. | New in v0.10.0. Tried with Claude Code on PostgreSQL 16, the training 1C and stand-ins of the HTTP systems, and with Codex on a stand-in for the model; on Windows it is installed in CI, and no change was approved there yet |
+| `esview`, the manager's page | Who asked the models what and where each request went; an agent's task folded into one row with its steps; what agents did in the databases, with the limit that stopped an action and the undo that reverted it. Each manager sees their departments, and who looked at what is logged. | The list in memory or in Postgres; run next to PostgreSQL, the training 1C and the HTTP systems |
 
 On Windows, in PowerShell as administrator, in the folder with the programs:
 
@@ -108,7 +108,7 @@ What it does not do: it sees only the clients pointed at it, not the ChatGPT or 
 In Docker, on the store's host:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.9.0/deploy/docker/store/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.10.0/deploy/docker/store/compose.yaml
 ES_HOST=logs.example.com docker compose up -d
 docker compose exec -T store add-collector web1 > web1.tgz
 ```
@@ -116,8 +116,8 @@ docker compose exec -T store add-collector web1 > web1.tgz
 Then on each host with a log, with its bundle copied there: `tar -xzf web1.tgz && cd web1 && docker compose up -d`. The details: [In Docker](docs/install.md#in-docker).
 
 - **On hosts with systemd**: [Installing on hosts](docs/install.md).
-- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); with the office server's archive (the programs and the installers, [On Linux](docs/llm-gateway.md#on-linux)); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, the approvals page `esapprove` (from the release after v0.9.0), the MCP server `esmcp`, the program for an employee's machine `essetup`, `esreceipt`, `esverify` and the installers ([On Windows](docs/llm-gateway.md#in-one-run)); for macOS `esverify` and `esreceipt`; for all three `esme`, the [journal for yourself](docs/esme.md), and for any browser `esverify.html`, the [page that checks a proof](docs/check-in-browser.md), both from the next release on. Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`.
-- **With Go** 1.26.12 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest` for the latest release, `…@master` for what is on master. For Windows from another system: `scripts/release.sh dist` in a clone builds every program and copies the two scripts from [`deploy/windows/`](deploy/windows) next to them.
+- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); with the office server's archive (the programs and the installers, [On Linux](docs/llm-gateway.md#on-linux)); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, the approvals page `esapprove`, the MCP server `esmcp`, the program for an employee's machine `essetup`, `esreceipt`, `esverify` and the installers ([On Windows](docs/llm-gateway.md#in-one-run)); for macOS `esverify` and `esreceipt`; for all three `esme`, the [journal for yourself](docs/esme.md), and for any browser `esverify.html`, the [page that checks a proof](docs/check-in-browser.md). Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`.
+- **With Go** 1.26.12 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest` for the latest release, `…@master` for what is on master. For Windows from another system: `scripts/release.sh dist` in a clone builds every program and puts the installers from [`deploy/`](deploy) next to them.
 
 ## Run it yourself
 
@@ -145,7 +145,7 @@ Every claim with its conditions, and the exit codes of `esverify`: [docs/what-is
 
 ## How it was tested
 
-The test gate with the race detector and the Docker installation run on every push; 650 injected bugs each made a test fail on the code of v0.4.0, a set since grown to 3,164; randomized simulations of crashes, clocks, the collector and a dishonest store owner found no failure. Numbers, dates and commands: [docs/testing.md](docs/testing.md); every finding of the code review: [docs/dev/FINDINGS.md](docs/dev/FINDINGS.md), in Russian.
+The test gate with the race detector and the Docker installation run on every push; 650 injected bugs each made a test fail on the code of v0.4.0, a set since grown to 3,811; randomized simulations of crashes, clocks, the collector and a dishonest store owner found no failure. Numbers, dates and commands: [docs/testing.md](docs/testing.md); every finding of the code review: [docs/dev/FINDINGS.md](docs/dev/FINDINGS.md), in Russian.
 
 ## Known limitations
 
@@ -157,7 +157,7 @@ About forty, each with its cause: [docs/limitations.md](docs/limitations.md). Be
 - [Installing](docs/install.md) (in Docker, on hosts) · [Configuration](docs/configuration.md) · [Monitoring](docs/monitoring.md)
 - [Keys and retention](docs/keys.md) · [Copy, restore and the witness](docs/copy-and-witness.md) · [Bundles over a window of time](docs/bundles.md) · [Checking a proof in the browser](docs/check-in-browser.md)
 - [Gateway receipts](docs/receipts.md) · [Pipelock](docs/pipelock.md) · [Purchases made by AI agents](docs/purchases.md) · [PostgreSQL and an MCP server](docs/postgres.md) · [1C:Enterprise](docs/1c.md) · [A system with an HTTP API](docs/http.md) · [A gateway in front of the model API](docs/llm-gateway.md) · [A journal for yourself](docs/esme.md)
-- [Known limitations](docs/limitations.md) · [How it was tested](docs/testing.md) · [Development](docs/development.md) · [Release notes](docs/releases/) · [On master since v0.9.0](docs/releases/unreleased.md)
+- [Known limitations](docs/limitations.md) · [How it was tested](docs/testing.md) · [Development](docs/development.md) · [Release notes](docs/releases/) · [On master since v0.10.0](docs/releases/unreleased.md)
 
 ## License
 

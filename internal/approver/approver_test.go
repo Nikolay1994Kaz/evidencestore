@@ -531,6 +531,50 @@ func TestUndoAndRepeats(t *testing.T) {
 	}
 }
 
+// Такое же изменение уже ушло, и чем оно кончилось, неизвестно: решая о
+// повторе, человек видит, что это повтор. Откаченное, другое изменение и
+// изменение другого агента повтором не делают.
+func TestRepeatIsNamed(t *testing.T) {
+	b := newBench(t)
+	drop := map[string]any{"sql": "UPDATE stock SET n = n - 5"}
+	id := func(n int) string { return fmt.Sprintf("20261222T1001%02dZ-aabbccddeeff", n) }
+	run := func(n int, ask, outcome string) {
+		body := map[string]any{"agent": "ivanov", "sql": "UPDATE stock SET n = n - 5", "outcome": "pending", "approved": map[string]any{"id": ask, "by": "petrova"}}
+		b.append(id(n), "intent", body)
+		body["outcome"] = outcome
+		b.append(id(n), "outcome", body)
+		b.now = b.now.Add(time.Second)
+		b.poll()
+	}
+	first := b.ask(id(1), "ivanov", drop, 60)
+	if d := b.open("t-petrova", first); d.Earlier != nil {
+		t.Fatalf("the first request: %+v", d.Earlier)
+	}
+	b.decide("t-petrova", first, true, "")
+	run(2, id(1), "failed")
+	if d := b.open("t-petrova", b.ask(id(3), "ivanov", drop, 60)); d.Earlier != nil {
+		t.Fatalf("what was rolled back is no repeat: %+v", d.Earlier)
+	}
+	b.decide("t-petrova", "0."+id(3), true, "")
+	sent := b.now
+	run(4, id(3), "unknown")
+	d := b.open("t-petrova", b.ask(id(5), "ivanov", drop, 60))
+	if e := d.Earlier; e == nil || e.ID != id(4) || e.Outcome != "unknown" || e.By != "petrova" || !e.Time.Equal(sent) || d.Status != Waiting {
+		t.Fatalf("the repeat of a change nobody knows the end of: %s %+v", d.Status, e)
+	}
+	if d := b.open("t-petrova", b.ask(id(6), "ivanov", map[string]any{"sql": "UPDATE stock SET n = n - 6"}, 60)); d.Earlier != nil {
+		t.Errorf("another change: %+v", d.Earlier)
+	}
+	if d := b.open("t-petrova", b.ask(id(7), "kim", drop, 60)); d.Earlier != nil {
+		t.Errorf("another agent: %+v", d.Earlier)
+	}
+	// Сутки прошли — человек о прошлом разе уже не спрашивает.
+	b.now = b.now.Add(approval.Wait + time.Minute)
+	if d := b.open("t-petrova", b.ask(id(8), "ivanov", drop, 60)); d.Earlier != nil {
+		t.Errorf("a day later: %+v", d.Earlier)
+	}
+}
+
 // Кто что открывал, пишется; журнал не пишется — не показывается ничего. Не
 // записалось решение — его нет.
 func TestViewLogAndUnwrittenDecision(t *testing.T) {

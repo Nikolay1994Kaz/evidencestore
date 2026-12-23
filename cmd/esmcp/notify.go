@@ -210,7 +210,7 @@ func (a *alerts) kept(cfg *Config) keptBy {
 // said — об этом пределе этого агента людям уже сказано меньше limitQuiet
 // назад; нет — сказано будет сейчас.
 func (a *alerts) said(e mcpcore.Entry) bool {
-	if e.Outcome != "refused" || e.Cause != mcpcore.CauseWindowRows && e.Cause != mcpcore.CauseRowLimit {
+	if e.Outcome != "refused" || e.Cause != mcpcore.CauseWindowRows && e.Cause != mcpcore.CauseRowLimit && e.Info["nobody"] == nil {
 		return false
 	}
 	a.mu.Lock()
@@ -268,6 +268,9 @@ func alertOf(cfg *Config, e mcpcore.Entry, r gateway.Receipt) (alert.Event, bool
 	}
 	switch e.Cause {
 	case mcpcore.CauseNeedsApproval:
+		if e.Info["nobody"] != nil {
+			return add(alert.KindRefused, "the MCP server stopped an action (%s): the rules ask for a person's approval, and the server has nowhere to get one, because its config has no section approvals; %s. %s", where, undone, limitOnce)
+		}
 		if e.Ask == nil || e.Ask.Same != "" {
 			return ev, false // о том же людей уже звали
 		}

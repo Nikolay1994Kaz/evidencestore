@@ -81,6 +81,8 @@ func TestStatementArguments(t *testing.T) {
 		`{"statements":[]}`: "sql is empty",
 		`{}`:                "sql is empty",
 		string(many):        fmt.Sprintf("at most %d", maxStatements),
+		// Лишний аргумент назван, и куда ему — тоже (P-909).
+		`{"query":"UPDATE t SET a = 1","reason":"r"}`: "sql is empty. The call has \"query\", and `execute` has no such argument: it takes reason, sql, statements",
 	} {
 		if text, isErr := callText(t, s, "execute", args); !isErr || !strings.Contains(text, want) {
 			t.Errorf("%s: %v %s", args, isErr, text)
@@ -88,6 +90,14 @@ func TestStatementArguments(t *testing.T) {
 	}
 	if text, isErr := callText(t, s, "query", `{"statements":["SELECT 1"]}`); !isErr || !strings.Contains(text, "one statement in `sql`") {
 		t.Fatalf("%v %s", isErr, text)
+	}
+	if text, isErr := callText(t, s, "query", `{"query":"SELECT 1"}`); !isErr || !strings.Contains(text, "`query` has no such argument: it takes sql") {
+		t.Fatalf("%v %s", isErr, text)
+	}
+	// Вызов, которому всего хватает, с чужим полем исполняется: клиенты
+	// добавляют к вызову своё.
+	if text, isErr := callText(t, s, "query", `{"sql":"SELECT id FROM accounts","sessionId":"x"}`); isErr {
+		t.Fatal(text)
 	}
 	// Агент узнаёт о списке и о том, чего нельзя, из описания инструмента.
 	raw, _ := json.Marshal(ask(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))

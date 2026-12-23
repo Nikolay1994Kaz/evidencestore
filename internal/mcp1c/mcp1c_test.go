@@ -414,6 +414,19 @@ func TestLostAnswer(t *testing.T) {
 			t.Fatalf("the action id was not fenced: %+v", a)
 		}
 	})
+	t.Run("1C stopped before the action was sent", func(t *testing.T) {
+		e := newEnv(t, Config{RowLimit: 5, WindowRows: 10, Window: time.Hour})
+		// Соединения нет — ничего не ушло: исход известен, людей не зовут, и
+		// в счёт окна действие не идёт. Раньше исход был unknown.
+		e.s.beforeSend = e.f.srv.Close
+		text, isErr, _ := e.call(t, context.Background(), "execute", ops)
+		if !isErr || !strings.Contains(text, "1C could not be reached, so nothing was sent and nothing changed") || strings.Contains(text, "may have been committed") {
+			t.Fatalf("%v %s", isErr, text)
+		}
+		if o := lastOutcome(t, e); o.Outcome != "failed" || o.Cause != "" || o.Rows != 0 {
+			t.Fatalf("the outcome: %+v", o.Action)
+		}
+	})
 	t.Run("1C is gone", func(t *testing.T) {
 		e := newEnv(t, Config{})
 		e.f.dropBefore, e.f.down = true, false
@@ -439,6 +452,35 @@ func TestLostAnswer(t *testing.T) {
 			t.Fatalf("the outcome: %+v", o.Action)
 		}
 	})
+}
+
+// Соединение с 1С — своё на каждый запрос: простаивающее веб-сервер мог уже
+// закрыть, и действие, которое до 1С не дошло, выглядело бы оборванным (P-1014).
+func TestAConnectionForEachRequest(t *testing.T) {
+	for _, given := range []bool{false, true} {
+		cfg := Config{}
+		if given { // клиент из настроек esmcp (свой CA)
+			cfg.HTTP = &http.Client{Transport: new(http.Transport)}
+		}
+		e := newEnv(t, cfg)
+		var mu sync.Mutex
+		seen, kept := 0, []string{}
+		e.f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			if seen++; !r.Close {
+				kept = append(kept, r.URL.Path)
+			}
+			mu.Unlock()
+			e.f.serve(w, r)
+		})
+		if text, isErr, _ := e.call(t, context.Background(), "execute", ops); isErr {
+			t.Fatal(text)
+		}
+		if mu.Lock(); seen < 2 || len(kept) > 0 {
+			t.Fatalf("given %v: %d requests, the connection is kept after %v", given, seen, kept)
+		}
+		mu.Unlock()
+	}
 }
 
 // Описание execute с пределом строк не обещает агенту тревоги людям: у 1С её
@@ -567,6 +609,15 @@ func TestOps(t *testing.T) {
 	for _, args := range []string{`{"ops":[],"reason":"x"}`, `{"ops":{"op":"create"},"reason":"x"}`, `{"reason":"x"}`} {
 		if text, isErr, _ := e.call(t, context.Background(), "execute", args); !isErr || !strings.Contains(text, "non-empty array") {
 			t.Fatalf("%s: %v %s", args, isErr, text)
+		}
+	}
+	// Лишний аргумент назван, и что инструмент берёт — тоже (P-909).
+	for tool, c := range map[string][2]string{
+		"execute": {`{"operations":[{"op":"create"}],"reason":"x"}`, "The call has \"operations\", and `execute` has no such argument: it takes ops, reason"},
+		"query":   {`{"query":"ВЫБРАТЬ 1"}`, "text is empty: give the text of a query in the 1C query language. The call has \"query\", and `query` has no such argument: it takes limit, params, text"},
+	} {
+		if text, isErr, _ := e.call(t, context.Background(), tool, c[0]); !isErr || !strings.Contains(text, c[1]) {
+			t.Errorf("%s: %v %s", tool, isErr, text)
 		}
 	}
 	long := `{"ops":[{"op":"create","type":"Справочник.Товары"}],"reason":"` + strings.Repeat("x", maxReason+1) + `"}`
