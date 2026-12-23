@@ -1,0 +1,68 @@
+{
+  "name": "yandex-tracker",
+  "about": "The issues of Yandex Tracker. A status is changed with move_issue: list_transitions names the statuses an issue can go to now.",
+  "headers": {"Authorization": "OAuth {token}", "X-Org-ID": "{org}"},
+  "error": ["/errorMessages", "/errors"],
+  "tools": {
+    "get_issue": {
+      "kind": "read",
+      "about": "Read an issue by its key.",
+      "args": {"key": {"type": "string", "pattern": "[A-Z][A-Z0-9]*-[0-9]+", "about": "Such as SUP-15."}},
+      "request": {"method": "GET", "path": "v3/issues/{key}"},
+      "show": {
+        "key": "/key", "summary": "/summary", "description": "/description", "status": "/status/key", "status_name": "/status/display", "priority": "/priority/key",
+        "assignee": "/assignee/id", "assignee_name": "/assignee/display", "deadline": "/deadline", "updatedAt": "/updatedAt"
+      }
+    },
+    "find_issues": {
+      "kind": "read",
+      "about": "Find issues with a query in the language of Tracker, 50 at most.",
+      "args": {"query": {"type": "string", "about": "Such as Queue: SUP Resolution: empty() \"Sort by\": Updated DESC."}},
+      "request": {"method": "POST", "path": "v3/issues/_search", "query": {"perPage": "50"}, "body": {"query": "{query}"}},
+      "show": {"key": "/key", "summary": "/summary", "status": "/status/key", "priority": "/priority/key", "assignee_name": "/assignee/display"}
+    },
+    "list_transitions": {
+      "kind": "read",
+      "about": "The transitions the issue has now: the id of each and the status it leads to.",
+      "args": {"key": {"type": "string", "pattern": "[A-Z][A-Z0-9]*-[0-9]+"}},
+      "request": {"method": "GET", "path": "v3/issues/{key}/transitions"},
+      "show": {"transition": "/id", "name": "/display", "status": "/to/key"}
+    },
+    "update_issue": {
+      "kind": "update",
+      "about": "Change the summary, the description, the priority, the assignee or the deadline of an issue.",
+      "read": "get_issue",
+      "version": "/version",
+      "args": {
+        "key": {"type": "string", "pattern": "[A-Z][A-Z0-9]*-[0-9]+"},
+        "fields": {
+          "summary": "string",
+          "description": {"type": "string", "absent_when_empty": true},
+          "priority": {"type": "string", "about": "The key of the priority, such as critical."},
+          "assignee": {"type": "string", "absent_when_empty": true, "about": "The id of the person, as get_issue shows it."},
+          "deadline": {"type": "date", "absent_when_empty": true}
+        }
+      },
+      "request": {
+        "method": "PATCH", "path": "v3/issues/{key}", "query": {"version": "{version}"},
+        "body": {
+          "summary": "{fields.summary}", "description": "{fields.description}", "priority": {"key": "{fields.priority}"}, "assignee": {"id": "{fields.assignee}"}, "deadline": "{fields.deadline}"
+        }
+      },
+      "ok": {"/key": "{key}"}
+    },
+    "move_issue": {
+      "kind": "update",
+      "about": "Move an issue to another status. The server finds the transition that leads there by itself.",
+      "read": "get_issue",
+      "args": {
+        "key": {"type": "string", "pattern": "[A-Z][A-Z0-9]*-[0-9]+"},
+        "transition": {"type": "string", "pattern": "[A-Za-z0-9_-]{1,60}", "optional": true, "about": "Only when several transitions lead to this status: which of them, by its id from list_transitions."},
+        "fields": {"status": {"type": "string", "expect": true, "about": "The key of the new status, as list_transitions shows it."}}
+      },
+      "find": {"in": "list_transitions", "by": {"status": "{fields.status}", "transition": "{transition}"}, "take": "transition"},
+      "request": {"method": "POST", "path": "v3/issues/{key}/transitions/{found}/_execute", "body": {}},
+      "ok": {"status": 200}
+    }
+  }
+}

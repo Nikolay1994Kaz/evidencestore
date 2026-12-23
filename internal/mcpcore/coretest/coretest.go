@@ -15,8 +15,9 @@
 //   - сторож ядра: зафиксировано без намерения — причина no-intent и ERROR;
 //   - действие, чья квитанция исхода не записалась (как у сервера, убитого
 //     посреди действия), получает исход от системы раньше следующего
-//     действия: committed, если система зафиксировала, иначе failed, — с
-//     пометкой settled (mcpcore.Settler).
+//     действия: committed, если система зафиксировала, иначе failed (у
+//     системы без журнала действий, NoLog, — unknown), — с пометкой settled
+//     (mcpcore.Settler).
 //
 // PostgreSQL проходит договор в internal/mcpserver (TestCoreContract).
 package coretest
@@ -56,6 +57,14 @@ type Adapter struct {
 	// конца, и адаптер пишет настоящий исход, а не «откачено». Отказ до вызова
 	// адаптер проверяет своими тестами: подставная система о нём не узнаёт.
 	OneCall bool
+	// NoLog — система не ведёт журнала действий и не закрывает их номеров (HTTP
+	// API, DECISIONS, п. 130): намерению не на что ссылаться, а об оборванном
+	// действии, которого в ней не видно, она не скажет, что его не было и не
+	// будет, — исход такого unknown (mcpcore.CauseCannotTell), а не failed.
+	NoLog bool
+	// Next — аргументы действия, которое идёт после первого, когда повтор
+	// первого уже ничего не меняет (в записи стоит то же). Пусто — Args.
+	Next string
 }
 
 // System — подставная система. Адаптер под договором говорит ей, что
@@ -195,7 +204,7 @@ func Run(t *testing.T, a Adapter) {
 			t.Fatalf("the action failed: %s", text)
 		}
 		if len(atChange) != 1 || (atChange[0].Step != alert.StepIntent && atChange[0].Step != alert.StepUndo) ||
-			atChange[0].body.Outcome != mcpcore.OutcomePending || len(atChange[0].Refs) == 0 {
+			atChange[0].body.Outcome != mcpcore.OutcomePending || (len(atChange[0].Refs) == 0) != a.NoLog {
 			t.Fatalf("when the change reached the system, the receipts were %+v; want one intent, pending, with a reference to the change", atChange)
 		}
 		rs := read(t, e.r.Path, e.key)
@@ -343,12 +352,19 @@ func Run(t *testing.T, a Adapter) {
 			sys.mu.Lock()
 			sys.onChange, sys.fail = nil, false
 			sys.mu.Unlock()
-			if text, isErr := answered(t, call(c, context.Background(), a)); isErr {
+			next := a
+			if a.Next != "" {
+				next.Args = a.Next
+			}
+			if text, isErr := answered(t, call(c, context.Background(), next)); isErr {
 				t.Fatalf("refused %v: the next action: %s", refused, text)
 			}
 			rs := read(t, e.r.Path, e.key)
 			want := "committed"
-			if refused {
+			switch {
+			case refused && a.NoLog:
+				want = "unknown"
+			case refused:
 				want = "failed"
 			}
 			if len(rs) != 4 || rs[1].Step != alert.StepOutcome || rs[1].Action != cut[0].Action || rs[1].body.Outcome != want ||

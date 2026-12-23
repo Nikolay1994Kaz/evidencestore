@@ -89,7 +89,7 @@ func TestReadSlots(t *testing.T) {
 }
 
 // Места общие у телеметрии и расширения браузера: когда они заняты, и пачка,
-// и событие — 503 с Retry-After до чтения тела, квитанций нет (P-926).
+// и событие — 503 с Retry-After до чтения тела, квитанций нет (P-971).
 func TestReadSlotsRefuse(t *testing.T) {
 	tb := newTelBench(t)
 	tok := map[string]string{"x-es-token": tb.aigerim}
@@ -258,7 +258,7 @@ func TestTelemetryAnswerHeldWithinMaxText(t *testing.T) {
 }
 
 // Хэш текста — только когда в нём ничего не скрыто: рядом с текстом, где ИИН
-// заменён на [iin], хэш подлинника позволял подобрать ИИН перебором (P-927).
+// заменён на [iin], хэш подлинника позволял подобрать ИИН перебором (P-972).
 // Так — у вопроса и ответа телеметрии и у текста из браузера.
 func TestHashOnlyOfPlainText(t *testing.T) {
 	hexOf := func(s string) string {
@@ -372,6 +372,20 @@ func TestTelemetryKeepsOnlyWhatIsRecorded(t *testing.T) {
 	after := heap()
 	if after > before && after-before > 40<<20 {
 		t.Fatalf("six open questions hold %d MiB: each keeps its 8 MiB strings", (after-before)>>20)
+	}
+	// Начало аргументов — тоже копия: вызовов в вопросе до двухсот, и каждый
+	// держал бы свои 256 КиБ строки.
+	args := strings.Repeat("b", 300<<10)
+	before = heap()
+	for n := range 3 {
+		evs := []string{telEvent("user_prompt", "many", "pm", 1, "prompt", "вопрос")}
+		for i := range 60 {
+			evs = append(evs, telEvent("tool_result", "many", "pm", 2+n*60+i, "tool_name", "Bash", "tool_parameters", args))
+		}
+		tb.logs(telBatchOf(evs...))
+	}
+	if after := heap(); after > before && after-before > 20<<20 {
+		t.Fatalf("a question with 180 calls holds %d MiB", (after-before)>>20)
 	}
 }
 

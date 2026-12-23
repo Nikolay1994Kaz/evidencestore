@@ -69,6 +69,12 @@ func (c *client) call(ctx context.Context, timeout time.Duration, method, path s
 		return 0, &lostError{fmt.Errorf("1C did not answer: %w", err)}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		// Вместо тела net/http отдаёт само соединение, и срок запроса на его
+		// чтение не действует: вызов висел бы вечно, а с ним — замок действий
+		// агента и остановка сервера (P-955).
+		return resp.StatusCode, &lostError{errors.New("1C answered 101 and went over to another protocol, which is no answer")}
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	if err != nil {
 		return resp.StatusCode, &lostError{fmt.Errorf("the answer of 1C broke off: %w", err)}

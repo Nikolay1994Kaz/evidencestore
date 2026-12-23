@@ -112,8 +112,8 @@
   {
    "name": "H18 вызовы одного агента — одновременно",
    "file": "internal/mcpcore/http.go",
-   "old": "\tcase s.turn <- struct{}{}:\n\t\tif h.draining() {\n\t\t\t<-s.turn\n\t\t\twriteRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: \"the server is shutting down\"}))\n\t\t\treturn\n\t\t}\n\t\tout = s.handle(ctx, body, h.now)",
-   "new": "\tdefault:\n\t\tout = s.core.HandleContext(ctx, body)\n\t\ts.used = h.now()"
+   "old": "turn: make(chan struct{}, 1), ",
+   "new": "turn: make(chan struct{}, 16), "
   },
   {
    "name": "H19 соединение закрывается, не простояв idle_close",
@@ -184,8 +184,8 @@
   {
    "name": "H30 при остановке вызов из очереди ждёт своей очереди и начинается (P-528)",
    "file": "internal/mcpcore/http.go",
-   "old": "\tcase <-h.drain:\n\t\t// Служба останавливается: вызов из очереди не начинается (P-528).\n\t\twriteRPC(w, http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: \"the server is shutting down\"}))\n\t\treturn\n\t}",
-   "new": "\t}"
+   "old": "\t\treturn context.Cause(ctx)\n\tcase <-h.drain:\n\t\treturn errStopping\n\t}\n}",
+   "new": "\t\treturn context.Cause(ctx)\n\t}\n}"
   },
   {
    "name": "H31 после Drain вызов при свободной очереди начинается (P-528)",

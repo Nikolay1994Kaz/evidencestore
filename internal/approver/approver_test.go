@@ -1,0 +1,761 @@
+package approver
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/approval"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcp1c"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/mcphttp"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/view"
+)
+
+func newKey(t *testing.T) ed25519.PrivateKey {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func hash(token string) string { h := sha256.Sum256([]byte(token)); return hex.EncodeToString(h[:]) }
+
+// people — кто решает: petrova — о своём отделе, director — обо всех; kim —
+// без access; ci — агент petrova с access, chat — доверенная служба.
+var people = `{"users": [
+  {"name": "ivanov", "token_sha256": "` + hash("t-ivanov") + `", "access": ["pg-shop", "approve"], "department": "Разработка", "sees": ["Разработка"]},
+  {"name": "petrova", "token_sha256": "` + hash("t-petrova") + `", "access": ["approve"], "department": "Разработка", "sees": ["Разработка"]},
+  {"name": "sidorova", "token_sha256": "` + hash("t-sidorova") + `", "access": ["approve"], "department": "Склад", "sees": ["Склад"]},
+  {"name": "director", "token_sha256": "` + hash("t-director") + `", "access": ["approve"], "sees": ["*"]},
+  {"name": "kim", "token_sha256": "` + hash("t-kim") + `", "access": ["pg-shop"], "department": "Разработка", "sees": ["*"]},
+  {"name": "nightly", "token_sha256": "` + hash("t-nightly") + `", "access": ["pg-shop", "approve"], "owner": "petrova"},
+  {"name": "chat", "token_sha256": "` + hash("t-chat") + `", "access": ["approve"], "vouches": "X-User-Email", "from": ["192.0.2.1"]}
+]}`
+
+// bench — служба над файлом квитанций одного сервера esmcp.
+type bench struct {
+	t      *testing.T
+	s      *Server
+	acts   *view.Actions
+	key    ed25519.PrivateKey // сервера
+	chain  gateway.Chain      // его цепочка
+	own    gateway.Chain      // решения службы
+	list   *users.List
+	now    time.Time
+	views  string
+	logged *bytes.Buffer
+}
+
+func newBench(t *testing.T) *bench {
+	t.Helper()
+	dir := t.TempDir()
+	usersPath := filepath.Join(dir, "users.json")
+	if err := os.WriteFile(usersPath, []byte(people), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := users.Load(usersPath, users.Options{Service: "approve"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &bench{t: t, key: newKey(t), list: list, now: time.Now().UTC().Truncate(time.Millisecond), views: filepath.Join(dir, "views.jsonl"), logged: &bytes.Buffer{}}
+	b.chain = gateway.Chain{Path: filepath.Join(dir, "esmcp.jsonl"), Head: filepath.Join(dir, "esmcp.head"), Key: b.key, Name: "esmcp"}
+	b.own = gateway.Chain{Path: filepath.Join(dir, "decisions.jsonl"), Head: filepath.Join(dir, "decisions.head"), Key: newKey(t), Name: "esapprove"}
+	b.start()
+	return b
+}
+
+// start — служба заново, как после перезапуска.
+func (b *bench) start() {
+	b.t.Helper()
+	acts, err := view.NewActions(view.ActionsConfig{Sources: []view.ActionSource{{Name: "Магазин", Files: []string{b.chain.Path}, Keys: gateway.OneKey(b.key.Public().(ed25519.PublicKey))}}})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	views, err := view.OpenViewLog(b.views, nil)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	b.t.Cleanup(func() { views.Close() })
+	b.acts = acts
+	if b.s, err = New(Config{Actions: acts, Users: b.list, Chain: b.own, Keys: gateway.OneKey(b.own.Key.Public().(ed25519.PublicKey)), Views: views,
+		Log: slog.New(slog.NewTextHandler(b.logged, nil)), Now: func() time.Time { return b.now }}); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// append — квитанция сервера шага step о действии id.
+func (b *bench) append(id, step string, body map[string]any) {
+	b.t.Helper()
+	body["action_id"], body["time"] = id, b.now.Format(time.RFC3339Nano)
+	if body["tool"] == nil {
+		body["tool"] = "execute"
+	}
+	raw, _ := json.Marshal(body)
+	if _, err := b.chain.Append(gateway.Draft{Time: b.now, Action: id, Step: step, Body: raw}); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// ask — действие агента, остановленное до решения: намерение с текстом и
+// исход с запросом. Отдаёт ref.
+func (b *bench) ask(id, agent string, what map[string]any, rows int) string {
+	b.t.Helper()
+	body := map[string]any{"agent": agent, "outcome": "pending", "reason": "закрыть старые заказы"}
+	for k, v := range what {
+		body[k] = v
+	}
+	if body["tool"] == nil {
+		body["tool"] = "execute"
+	}
+	raw, _ := json.Marshal(body)
+	sum, err := approval.Sum(raw)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	b.append(id, "intent", body)
+	body["outcome"], body["cause"], body["rows"] = "refused", "needs-approval", rows
+	body["ask"] = map[string]any{"sum": sum, "rows": rows, "over": 50}
+	b.append(id, "outcome", body)
+	b.poll()
+	return "0." + id
+}
+
+func (b *bench) poll() {
+	b.t.Helper()
+	if err := b.acts.Poll(); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// call — запрос к API с токеном token; ответ — код и тело.
+func (b *bench) call(token, method, path string, body any, out any) int {
+	b.t.Helper()
+	var r io.Reader
+	switch x := body.(type) {
+	case nil:
+	case string:
+		r = strings.NewReader(x)
+	default:
+		raw, _ := json.Marshal(x)
+		r = bytes.NewReader(raw)
+	}
+	req := httptest.NewRequest(method, path, r)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	b.s.ServeHTTP(w, req)
+	if out != nil {
+		if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
+			b.t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+		}
+	}
+	return w.Code
+}
+
+func (b *bench) requests(token string) []Request {
+	b.t.Helper()
+	var out struct{ Requests []Request }
+	if code := b.call(token, "GET", "/api/requests", nil, &out); code != 200 {
+		b.t.Fatalf("the list for %s: %d", token, code)
+	}
+	return out.Requests
+}
+
+func (b *bench) open(token, ref string) Detail {
+	b.t.Helper()
+	var d Detail
+	if code := b.call(token, "GET", "/api/requests/"+ref, nil, &d); code != 200 {
+		b.t.Fatalf("%s opens %s: %d", token, ref, code)
+	}
+	return d
+}
+
+// decide — решение token о ref с отпечатком показанного; ответ — код и слова.
+func (b *bench) decide(token, ref string, allow bool, comment string) (int, string) {
+	b.t.Helper()
+	d := b.open(token, ref)
+	var out map[string]any
+	code := b.call(token, "POST", "/api/requests/"+ref, map[string]any{"allow": allow, "sum": d.Sum, "comment": comment}, &out)
+	return code, fmt.Sprint(out["error"])
+}
+
+const x, y = "20261222T100000Z-aabbccddeeff", "20261222T100001Z-aabbccddeeff"
+
+// ⭐ Человек видит точный текст, решает, и решение — подписанная квитанция, по
+// которой esmcp пустит именно это действие.
+func TestDecision(t *testing.T) {
+	b := newBench(t)
+	stmts := []string{"UPDATE orders SET note = '<b>\u202e' WHERE id < 121", "DELETE FROM cart"}
+	ref := b.ask(x, "ivanov", map[string]any{"sql": strings.Join(stmts, ";\n"), "statements": stmts, "client": map[string]any{"name": "claude-code", "version": "2.1.355"}}, 120)
+	list := b.requests("t-petrova")
+	if len(list) != 1 || list[0].Ref != ref || list[0].ID != x || list[0].Status != Waiting || list[0].Rows != 120 || list[0].Over != 50 || list[0].Department != "Разработка" ||
+		list[0].Client != "claude-code 2.1.355" || list[0].Reason != "закрыть старые заказы" || list[0].Mine || !list[0].Until.Equal(b.now.Add(24*time.Hour)) {
+		t.Fatalf("the list: %+v", list)
+	}
+	d := b.open("t-petrova", ref)
+	if len(d.Parts) != 2 || d.Parts[0] != stmts[0] || d.Parts[1] != stmts[1] || len(d.Sum) != 64 {
+		t.Fatalf("the request: %+v", d)
+	}
+	if code, why := b.decide("t-petrova", ref, true, " можно,\nно только сегодня\x00 "); code != 200 {
+		t.Fatalf("%d %s", code, why)
+	}
+	src := approval.Source{Path: b.own.Path, Keys: gateway.OneKey(b.own.Key.Public().(ed25519.PublicKey)), Gateway: "esapprove"}
+	got, err := src.Find(x)
+	if err != nil || got == nil || !got.Allow || got.By != "petrova" || got.TokenID != users.ID("t-petrova") || got.Server != "esmcp" || got.Agent != "ivanov" ||
+		got.Tool != "execute" || got.Sum != d.Sum || got.Rows != 120 || got.More || got.Comment != "можно, но только сегодня" || !got.Time.Equal(b.now) {
+		t.Fatalf("the decision: %+v, %v", got, err)
+	}
+	if r := b.requests("t-petrova")[0]; r.Status != Allowed || r.By != "petrova" || !r.Until.Equal(b.now.Add(15*time.Minute)) {
+		t.Fatalf("after the decision: %+v", r)
+	}
+	if !strings.Contains(b.logged.String(), "msg=decided action="+x+" allow=true by=petrova") {
+		t.Errorf("the log: %s", b.logged)
+	}
+}
+
+// ⭐ Кто решает: только человек со службой в access, о запросах своих отделов
+// и не о своём агенте. Чужой запрос — как неизвестный.
+func TestWhoDecides(t *testing.T) {
+	b := newBench(t)
+	ref := b.ask(x, "ivanov", map[string]any{"sql": "DELETE FROM cart"}, 60)
+	mine := b.ask(y, "nightly", map[string]any{"sql": "DELETE FROM cart", "owner": "petrova"}, 60)
+	// Имя ответственного в настройках сервера пишут руками: с другой буквы —
+	// тот же человек.
+	typed := b.ask("20261222T100002Z-aabbccddeeff", "nightly", map[string]any{"sql": "DELETE FROM a", "owner": "Petrova"}, 60)
+	for token, want := range map[string]int{"": 401, "no": 401, "t-kim": 401, "t-nightly": 403, "t-chat": 403, "t-petrova": 200, "t-director": 200} {
+		if code := b.call(token, "GET", "/api/requests", nil, nil); code != want {
+			t.Errorf("the list with the token %q: %d, want %d", token, code, want)
+		}
+		if want != 200 {
+			if code := b.call(token, "POST", "/api/requests/"+ref, map[string]any{"allow": true, "sum": "x"}, nil); code != want {
+				t.Errorf("a decision with the token %q: %d, want %d", token, code, want)
+			}
+		}
+	}
+	// Склад запросов Разработки не видит и решить не может.
+	if list := b.requests("t-sidorova"); len(list) != 0 {
+		t.Errorf("another department sees %+v", list)
+	}
+	for _, m := range []string{"GET", "POST"} {
+		if code := b.call("t-sidorova", m, "/api/requests/"+ref, map[string]any{"allow": true}, nil); code != 404 {
+			t.Errorf("another department, %s: %d", m, code)
+		}
+	}
+	// Своему агенту — нет: ни своему вызову, ни агенту, за которого отвечаешь.
+	for _, c := range []struct{ token, ref string }{{"t-ivanov", ref}, {"t-petrova", mine}, {"t-petrova", typed}} {
+		if d := b.open(c.token, c.ref); !d.Mine {
+			t.Errorf("%s: %s is not marked as their own", c.token, c.ref)
+		}
+		for _, allow := range []bool{true, false} {
+			if code, why := b.decide(c.token, c.ref, allow, ""); code != 403 || !strings.Contains(why, "another person") {
+				t.Errorf("%s decides on their own agent: %d %s", c.token, code, why)
+			}
+		}
+	}
+	if data, _ := os.ReadFile(b.own.Path); len(data) != 0 {
+		t.Fatalf("a decision was written: %s", data)
+	}
+	if code, why := b.decide("t-director", mine, true, ""); code != 200 {
+		t.Errorf("another person: %d %s", code, why)
+	}
+}
+
+// Решают о том, что показано: другой отпечаток, непонятное тело, чужие слова —
+// отказ, и решения нет.
+func TestDecisionIsAboutWhatWasShown(t *testing.T) {
+	b := newBench(t)
+	ref := b.ask(x, "ivanov", map[string]any{"sql": "DELETE FROM cart"}, 60)
+	sum := b.open("t-petrova", ref).Sum
+	for body, want := range map[string]int{
+		`{"allow": true, "sum": "` + strings.Repeat("0", 64) + `"}`: 409,
+		`{"allow": true}`:                                              409,
+		`{"sum": "` + sum + `"}`:                                       400,
+		`{"allow": "yes", "sum": "` + sum + `"}`:                       400,
+		`{"allow": true, "sum": "` + sum + `", "until": "2030-01-01"}`: 400,
+		`{"allow": false, "sum": "` + sum + `", "comment": "` + strings.Repeat("ж", 251) + `"}`: 400,
+		`allow`: 400,
+	} {
+		if code := b.call("t-petrova", "POST", "/api/requests/"+ref, body, nil); code != want {
+			t.Errorf("%s: %d, want %d", body, code, want)
+		}
+	}
+	if code := b.call("t-petrova", "POST", "/api/requests/0."+y, map[string]any{"allow": true, "sum": sum}, nil); code != 404 {
+		t.Errorf("an unknown request: %d", code)
+	}
+	if data, _ := os.ReadFile(b.own.Path); len(data) != 0 {
+		t.Fatalf("a decision was written: %s", data)
+	}
+	if code := b.call("t-petrova", "POST", "/api/requests/"+ref, map[string]any{"allow": false, "sum": sum, "comment": strings.Repeat("ж", 250)}, nil); code != 200 {
+		t.Errorf("a comment of 500 bytes: %d", code)
+	}
+}
+
+// Состояния: разрешённое можно отозвать, прошедшее — разрешить снова, запрет
+// окончательный; действие пошло — решать нечего; сутки — поздно.
+func TestStatuses(t *testing.T) {
+	b := newBench(t)
+	ref := b.ask(x, "ivanov", map[string]any{"sql": "DELETE FROM cart"}, 60)
+	status := func(want string) {
+		t.Helper()
+		if got := b.requests("t-director")[0].Status; got != want {
+			t.Fatalf("status %s, want %s", got, want)
+		}
+	}
+	decide := func(allow bool, want int) {
+		t.Helper()
+		if code, why := b.decide("t-petrova", ref, allow, ""); code != want {
+			t.Fatalf("allow %v: %d %s, want %d", allow, code, why, want)
+		}
+	}
+	status(Waiting)
+	decide(true, 200)
+	status(Allowed)
+	decide(true, 409) // уже разрешено
+	b.now = b.now.Add(15 * time.Minute)
+	status(Expired)
+	decide(true, 200) // агент не успел: снова
+	status(Allowed)
+	b.start() // решения переживают перезапуск службы
+	b.poll()
+	status(Allowed)
+	decide(false, 200) // отозвать
+	status(Denied)
+	decide(true, 409)
+	decide(false, 409)
+
+	// Действие по одобрению пошло: намерения уже довольно, откаченное — нет.
+	ref = b.ask(y, "ivanov", map[string]any{"sql": "DELETE FROM a"}, 60)
+	decide(true, 200)
+	ran := map[string]any{"agent": "ivanov", "sql": "DELETE FROM a", "outcome": "pending", "approved": map[string]any{"id": y, "by": "petrova"}}
+	b.append("20261222T100002Z-aabbccddeeff", "intent", ran)
+	b.poll()
+	at := func(id string) Request {
+		t.Helper()
+		for _, r := range b.requests("t-director") {
+			if r.ID == id {
+				return r
+			}
+		}
+		t.Fatalf("no request %s", id)
+		return Request{}
+	}
+	if r := at(y); r.Status != Used || r.Ran == nil || r.Ran.Outcome != "pending" {
+		t.Fatalf("the action runs: %+v", r)
+	}
+	ran["outcome"] = "failed"
+	b.append("20261222T100002Z-aabbccddeeff", "outcome", ran)
+	b.poll()
+	if r := at(y); r.Status != Allowed || r.Ran != nil {
+		t.Fatalf("it was rolled back: %+v", r)
+	}
+	ran["outcome"] = "committed"
+	b.append("20261222T100003Z-aabbccddeeff", "intent", ran)
+	b.append("20261222T100003Z-aabbccddeeff", "outcome", ran)
+	b.poll()
+	if r := at(y); r.Status != Used || r.Ran == nil || r.Ran.Outcome != "committed" || r.By != "petrova" {
+		t.Fatalf("it ran: %+v", r)
+	}
+	decide(false, 409)
+
+	// Агент не успел и спросил заново: решать — о новом, а не о двух.
+	const p, q = "20261222T100005Z-aabbccddeeff", "20261222T100006Z-aabbccddeeff"
+	ref = b.ask(p, "ivanov", map[string]any{"sql": "DELETE FROM c"}, 60)
+	decide(true, 200)
+	b.now = b.now.Add(16 * time.Minute)
+	b.ask("20261222T100007Z-aabbccddeeff", "ivanov", map[string]any{"sql": "DELETE FROM d"}, 60)
+	b.ask("20261222T100008Z-aabbccddeeff", "nightly", map[string]any{"sql": "DELETE FROM c"}, 60)
+	if r := at(p); r.Status != Expired {
+		t.Fatalf("nobody asked for the same again: %+v", r)
+	}
+	b.ask(q, "ivanov", map[string]any{"sql": "DELETE FROM c"}, 60)
+	if r := at(p); r.Status != Again || !r.Until.IsZero() {
+		t.Fatalf("asked again: %+v", r)
+	}
+	if d := b.open("t-petrova", ref); d.Status != Again {
+		t.Fatalf("asked again, opened: %+v", d.Request)
+	}
+	decide(true, 409)
+	if r := at(q); r.Status != Waiting {
+		t.Fatalf("the new request: %+v", r)
+	}
+	// Не решено, а строк стало больше: старый запрос тоже уступает новому.
+	b.now = b.now.Add(time.Second)
+	b.ask("20261222T100009Z-aabbccddeeff", "ivanov", map[string]any{"sql": "DELETE FROM c"}, 61)
+	if r := at(q); r.Status != Again {
+		t.Fatalf("asked again for more rows: %+v", r)
+	}
+
+	const z = "20261222T100004Z-aabbccddeeff"
+	ref = b.ask(z, "ivanov", map[string]any{"sql": "DELETE FROM b"}, 60)
+	b.now = b.now.Add(24*time.Hour + time.Second)
+	if r := at(z); r.Status != Late {
+		t.Fatalf("a day later: %+v", r)
+	}
+	decide(true, 409)
+}
+
+// ⭐ Решённые запросы не вытесняют из списка тот, что ещё ждёт: их в нём не
+// больше maxShown, ждущие — все.
+func TestWaitingStaysInTheList(t *testing.T) {
+	b := newBench(t)
+	ref := b.ask(x, "ivanov", map[string]any{"sql": "DELETE FROM cart"}, 60)
+	body := map[string]any{"agent": "ivanov", "sql": "DELETE FROM a", "outcome": "refused", "cause": "needs-approval"}
+	raw, _ := json.Marshal(map[string]any{"tool": "execute", "sql": "DELETE FROM a"})
+	sum, err := approval.Sum(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body["ask"] = map[string]any{"sum": sum, "rows": 60, "over": 50}
+	for i := range maxShown + 5 {
+		id := fmt.Sprintf("20261222T1100%02dZ-%012x", i%60, i)
+		b.append(id, "outcome", body)
+		ran := map[string]any{"agent": "ivanov", "sql": "DELETE FROM a", "outcome": "committed", "approved": map[string]any{"id": id, "by": "petrova"}}
+		b.append(fmt.Sprintf("20261222T1200%02dZ-%012x", i%60, i), "outcome", ran)
+	}
+	b.poll()
+	list := b.requests("t-petrova")
+	waits := 0
+	for _, r := range list {
+		if r.Status == Waiting && r.Ref == ref {
+			waits++
+		}
+	}
+	if waits != 1 || len(list) != maxShown+1 {
+		t.Errorf("%d requests in the list, %d of them the one that waits", len(list), waits)
+	}
+}
+
+// Одну и ту же просьбу двумя решениями разом не разобрать: проходит одно.
+func TestTwoPeopleAtOnce(t *testing.T) {
+	b := newBench(t)
+	ref := b.ask(x, "ivanov", map[string]any{"sql": "DELETE FROM cart"}, 60)
+	sum := b.open("t-petrova", ref).Sum
+	var wg sync.WaitGroup
+	codes := make([]int, 8)
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = b.call([]string{"t-petrova", "t-director"}[i%2], "POST", "/api/requests/"+ref, map[string]any{"allow": true, "sum": sum}, nil)
+		}()
+	}
+	wg.Wait()
+	ok := 0
+	for _, c := range codes {
+		if c == 200 {
+			ok++
+		} else if c != 409 {
+			t.Errorf("code %d", c)
+		}
+	}
+	if ok != 1 {
+		t.Errorf("%d of the same approvals were written", ok)
+	}
+}
+
+// ⭐ Квитанция не цела или её текст не тот, что просит сервер, — решать нельзя.
+func TestRequestThatCannotBeTrusted(t *testing.T) {
+	b := newBench(t)
+	// Текст намерения не тот, о котором запрос: отпечаток не сойдётся.
+	body := map[string]any{"agent": "ivanov", "sql": "DELETE FROM cart", "outcome": "pending"}
+	b.append(x, "intent", body)
+	body["outcome"], body["cause"], body["ask"] = "refused", "needs-approval", map[string]any{"sum": strings.Repeat("0", 64), "rows": 60, "over": 50}
+	b.append(x, "outcome", body)
+	b.poll()
+	// Запрос, дописанный в файл без ключа сервера.
+	forged := gateway.Chain{Path: b.chain.Path, Head: b.chain.Path + ".forged", Key: newKey(t), Name: "esmcp"}
+	raw := json.RawMessage(`{"action_id":"` + y + `","agent":"ivanov","tool":"execute","sql":"DROP","outcome":"refused","cause":"needs-approval","ask":{"sum":"1","rows":1,"over":0}}`)
+	if _, err := forged.Append(gateway.Draft{Time: b.now, Action: y, Step: "outcome", Body: raw}); err != nil {
+		t.Fatal(err)
+	}
+	b.poll()
+	for _, id := range []string{x, y} {
+		d := b.open("t-petrova", "0."+id)
+		if d.Problem == "" || d.Sum != "" || len(d.Parts) != 0 {
+			t.Errorf("%s is shown as good: %+v", id, d)
+		}
+		var out map[string]any
+		if code := b.call("t-petrova", "POST", "/api/requests/0."+id, map[string]any{"allow": true, "sum": d.Sum}, &out); code != 409 {
+			t.Errorf("%s: a decision on it: %d %v", id, code, out)
+		}
+	}
+	if data, _ := os.ReadFile(b.own.Path); len(data) != 0 {
+		t.Fatalf("a decision was written: %s", data)
+	}
+}
+
+// Откат: человек видит, какое действие вернётся; повтор того же запроса — не
+// ещё один запрос; обычные действия в список не идут.
+func TestUndoAndRepeats(t *testing.T) {
+	b := newBench(t)
+	done := map[string]any{"agent": "ivanov", "sql": "UPDATE orders SET status = 'closed'", "outcome": "committed", "rows": 120}
+	b.append(x, "outcome", done)
+	ref := b.ask(y, "ivanov", map[string]any{"tool": "undo_apply", "undoes": x}, 120)
+	same := map[string]any{"agent": "ivanov", "sql": "UPDATE orders SET status = 'closed'", "outcome": "refused", "cause": "needs-approval", "ask": map[string]any{"sum": "s", "rows": 1, "over": 0, "same": y}}
+	b.append("20261222T100009Z-aabbccddeeff", "outcome", same)
+	b.poll()
+	if list := b.requests("t-petrova"); len(list) != 1 || list[0].ID != y || list[0].Tool != "undo_apply" || list[0].Undoes != x {
+		t.Fatalf("the list: %+v", list)
+	}
+	d := b.open("t-petrova", ref)
+	if len(d.Parts) != 0 || d.Sum == "" || d.Undone == nil || d.Undone.ID != x || d.Undone.Rows != 120 || d.Undone.What != "UPDATE orders SET status = 'closed'" {
+		t.Fatalf("the undo: %+v", d)
+	}
+	if code := b.call("t-petrova", "GET", "/api/requests/0.20261222T100009Z-aabbccddeeff", nil, nil); code != 404 {
+		t.Errorf("a repeated request opens: %d", code)
+	}
+	if code := b.call("t-petrova", "GET", "/api/requests/0."+x, nil, nil); code != 404 {
+		t.Errorf("an ordinary action opens: %d", code)
+	}
+}
+
+// Кто что открывал, пишется; журнал не пишется — не показывается ничего. Не
+// записалось решение — его нет.
+func TestViewLogAndUnwrittenDecision(t *testing.T) {
+	b := newBench(t)
+	ref := b.ask(x, "ivanov", map[string]any{"sql": "DELETE FROM cart"}, 60)
+	b.requests("t-petrova")
+	d := b.open("t-petrova", ref)
+	raw, _ := os.ReadFile(b.views)
+	if !strings.Contains(string(raw), `"viewer":"petrova","what":"requests"`) || !strings.Contains(string(raw), `"viewer":"petrova","what":"request","req":"`+ref+`","user":"ivanov"`) {
+		t.Errorf("the view log: %s", raw)
+	}
+	b.s.cfg.Chain.Path = t.TempDir() // каталог вместо файла
+	if code := b.call("t-petrova", "POST", "/api/requests/"+ref, map[string]any{"allow": true, "sum": d.Sum}, nil); code != 503 {
+		t.Errorf("a decision that could not be written: %d", code)
+	}
+	if r := b.requests("t-petrova")[0]; r.Status != Waiting {
+		t.Errorf("status %s", r.Status)
+	}
+	b.s.cfg.Views.Close()
+	if code := b.call("t-petrova", "GET", "/api/requests/"+ref, nil, nil); code != 503 {
+		t.Errorf("a request without a view log: %d", code)
+	}
+}
+
+// ⭐ Весь путь по-настоящему: esmcp (адаптер 1С) откатывает действие и просит
+// одобрения, человек решает на странице, esmcp сверяет решение сам и пускает
+// действие; себе то же самое не разрешить.
+func TestApprovalEndToEnd(t *testing.T) {
+	b := newBench(t)
+	var sent []float64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer := func(v any) { json.NewEncoder(w).Encode(v) }
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/self"):
+			answer(map[string]any{"service": "evidencestore-1c", "version": "1", "user": "esmcp", "log_levels": []string{"information"}})
+		case strings.HasSuffix(r.URL.Path, "/action"):
+			var req map[string]any
+			json.NewDecoder(r.Body).Decode(&req)
+			budget := req["budget"].(float64)
+			sent = append(sent, budget)
+			if budget < 3 {
+				answer(map[string]any{"action_id": req["action_id"], "outcome": "refused", "rows": 3})
+				return
+			}
+			answer(map[string]any{"action_id": req["action_id"], "outcome": "committed", "rows": 3})
+		default:
+			answer(map[string]any{"action_id": filepath.Base(r.URL.Path), "outcome": "fenced"})
+		}
+	}))
+	defer srv.Close()
+	agent := mcp1c.New(mcp1c.Config{Agent: "ivanov", URL: srv.URL, User: "esmcp", ReceiptsPath: b.chain.Path, HeadPath: b.chain.Head, Key: b.key, Gateway: "esmcp",
+		Rules: func() mcpcore.Grant {
+			return mcpcore.Grant{Version: "v", Rule: 1, Write: true, Limits: mcpcore.Limits{RowLimit: 100, WindowRows: 1000, Window: time.Hour, Approve: true, ApproveOver: 2}}
+		},
+		Approvals: &mcpcore.Approvals{Source: approval.Source{Path: b.own.Path, Keys: gateway.OneKey(b.own.Key.Public().(ed25519.PublicKey)), Gateway: "esapprove"}, URL: "https://approve.example.com/"}}, nil)
+	execute := func(by string) string {
+		t.Helper()
+		args := `{"ops":[{"op":"mark","type":"Справочник.Товары","ref":"1","value":true}],"reason":"<лишний> & старый","approval":"` + by + `"}`
+		out := agent.Core().HandleContext(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute","arguments":`+args+`}}`))
+		return string(out)
+	}
+	first := execute("")
+	m := regexp.MustCompile(`https://approve\.example\.com/#(\S+) `).FindStringSubmatch(first)
+	if m == nil {
+		t.Fatalf("no link to the request: %s", first)
+	}
+	b.now = time.Now()
+	b.poll()
+	list := b.requests("t-petrova")
+	if len(list) != 1 || list[0].ID != m[1] || !list[0].More || list[0].Rows != 3 || list[0].Kind != "ops" {
+		t.Fatalf("the list: %+v", list)
+	}
+	if code, _ := b.decide("t-ivanov", list[0].Ref, true, ""); code != 403 {
+		t.Fatalf("the agent's own person: %d", code)
+	}
+	if out := execute(m[1]); !strings.Contains(out, "nobody has decided") {
+		t.Fatalf("before the decision: %s", out)
+	}
+	if code, why := b.decide("t-petrova", list[0].Ref, true, ""); code != 200 {
+		t.Fatalf("%d %s", code, why)
+	}
+	if out := execute(m[1]); !strings.Contains(out, `\"outcome\":\"committed\"`) {
+		t.Fatalf("after the decision: %s", out)
+	}
+	if out := execute(m[1]); !strings.Contains(out, "is spent") {
+		t.Fatalf("the second run: %s", out)
+	}
+	b.poll()
+	if r := b.requests("t-petrova")[0]; r.Status != Used || r.Ran == nil || r.Ran.Outcome != "committed" {
+		t.Fatalf("on the page: %+v", r)
+	}
+	if fmt.Sprint(sent) != "[2 100]" {
+		t.Errorf("1C got the budgets %v", sent)
+	}
+}
+
+// ⭐ То же с системой с HTTP API (п. 130): человек видит «было → станет» и
+// решает раньше, чем в систему что-то ушло. Запись поправили после решения —
+// одобрение не подходит, и на странице появляется новый запрос.
+func TestApprovalOfARecordEndToEnd(t *testing.T) {
+	b := newBench(t)
+	var mu sync.Mutex
+	stage, sent, robot := `"<Новая>"`, 0, false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPatch {
+			var f struct {
+				Stage json.RawMessage `json:"stage"`
+			}
+			json.NewDecoder(r.Body).Decode(&f)
+			if stage = string(f.Stage); robot {
+				stage = `"Доставка"`
+			}
+			sent++
+		}
+		fmt.Fprintf(w, `{"id": 410, "stage": %s, "sum": 9007199254740993.10}`, stage)
+	}))
+	defer srv.Close()
+	d, err := mcphttp.Parse([]byte(`{"name": "crm", "tools": {
+	 "get_deal": {"kind": "read", "args": {"id": "integer"}, "request": {"method": "GET", "path": "deals/{id}"}, "show": ["stage", "sum"]},
+	 "update_deal": {"kind": "update", "read": "get_deal", "args": {"id": "integer", "fields": {"stage": "string", "sum": "number"}},
+	  "request": {"method": "PATCH", "path": "deals/{id}", "body": "{fields}"}, "ok": {"/id": "{id}"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := mcphttp.New(mcphttp.Config{Agent: "ivanov", Description: d, Address: mcphttp.Address{BaseURL: srv.URL}, ReceiptsPath: b.chain.Path, HeadPath: b.chain.Head, Key: b.key, Gateway: "esmcp",
+		Rules: func() mcpcore.Grant {
+			return mcpcore.Grant{Version: "v", Rule: 1, Write: true, Limits: mcpcore.Limits{RowLimit: 1, WindowRows: 50, Window: time.Hour, Approve: true}}
+		},
+		Approvals: &mcpcore.Approvals{Source: approval.Source{Path: b.own.Path, Keys: gateway.OneKey(b.own.Key.Public().(ed25519.PublicKey)), Gateway: "esapprove"}, URL: "https://approve.example.com/"}}, nil)
+	update := func(by string) string {
+		t.Helper()
+		args := `{"id":410,"fields":{"stage":"Оплачено & \"закрыто\""},"reason":"клиент оплатил","approval":"` + by + `"}`
+		return string(agent.Core().HandleContext(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update_deal","arguments":`+args+`}}`)))
+	}
+	ask := func() string {
+		t.Helper()
+		first := update("")
+		m := regexp.MustCompile(`https://approve\.example\.com/#(\S+) `).FindStringSubmatch(first)
+		if m == nil {
+			t.Fatalf("no link to the request: %s", first)
+		}
+		b.now = time.Now()
+		b.poll()
+		return m[1]
+	}
+	id := ask()
+	list := b.requests("t-petrova")
+	if len(list) != 1 || list[0].ID != id || list[0].Kind != "change" || list[0].Rows != 1 || list[0].What != `id 410: stage <Новая> → Оплачено & "закрыто"` {
+		t.Fatalf("the list: %+v", list)
+	}
+	var shown Detail
+	if code := b.call("t-petrova", "GET", "/api/requests/"+list[0].Ref, nil, &shown); code != 200 || shown.Problem != "" || shown.Change == nil || shown.Change.System != "crm" || shown.Change.Record != "id 410" ||
+		len(shown.Change.Fields) != 1 || *shown.Change.Fields[0].Before != "<Новая>" || *shown.Change.Fields[0].After != `Оплачено & "закрыто"` || len(shown.Parts) != 0 {
+		t.Fatalf("the request: %d %+v %+v", code, shown.Request, shown.Change)
+	}
+	if code, why := b.decide("t-petrova", list[0].Ref, true, ""); code != 200 {
+		t.Fatalf("%d %s", code, why)
+	}
+	// Пока человек думал, запись поправили: одобрено другое «было».
+	mu.Lock()
+	stage = `"Переговоры"`
+	mu.Unlock()
+	if out := update(id); !strings.Contains(out, "the record has changed since the person saw it") || sent != 0 {
+		t.Fatalf("the record has changed: %s; sent %d", out, sent)
+	}
+	again := ask()
+	if again == id {
+		t.Fatal("the change of another record is the same request")
+	}
+	b.poll()
+	for _, r := range b.requests("t-petrova") {
+		if r.ID == again {
+			if code, why := b.decide("t-petrova", r.Ref, true, ""); code != 200 {
+				t.Fatalf("%d %s", code, why)
+			}
+		}
+	}
+	if out := update(again); !strings.Contains(out, `\"outcome\":\"committed\"`) || sent != 1 {
+		t.Fatalf("after the decision: %s; sent %d", out, sent)
+	}
+	b.poll()
+	for _, r := range b.requests("t-petrova") {
+		if r.ID == again && (r.Status != Used || r.Ran == nil || r.Ran.Outcome != "committed" || r.Ran.Seen != "new") {
+			t.Fatalf("on the page: %+v", r)
+		}
+	}
+	// Разрешённое сделано, а робот системы тут же двинул запись дальше: страница
+	// знает, что стоит в ней не то, что разрешили.
+	mu.Lock()
+	stage, robot = `"Новая"`, true
+	mu.Unlock()
+	id = ask()
+	for _, r := range b.requests("t-petrova") {
+		if r.ID == id {
+			b.decide("t-petrova", r.Ref, true, "")
+		}
+	}
+	if out := update(id); !strings.Contains(out, `\"now\":{\"stage\":\"Доставка\"}`) {
+		t.Fatalf("the record is moved on: %s", out)
+	}
+	b.poll()
+	for _, r := range b.requests("t-petrova") {
+		if r.ID == id && (r.Status != Used || r.Ran.Outcome != "committed" || r.Ran.Seen != "other") {
+			t.Fatalf("on the page: %+v", r.Ran)
+		}
+	}
+}
+
+// Страница отдаётся без токена и ничего чужого не грузит.
+func TestPage(t *testing.T) {
+	b := newBench(t)
+	for _, path := range []string{"/", "/app.js", "/app.css", "/favicon.svg"} {
+		w := httptest.NewRecorder()
+		b.s.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 || !strings.Contains(w.Header().Get("Content-Security-Policy"), "default-src 'self'; frame-ancestors 'none'") {
+			t.Errorf("%s: %d %v", path, w.Code, w.Header())
+		}
+		if regexp.MustCompile(`(src|href)="(https?:)?//`).MatchString(w.Body.String()) {
+			t.Errorf("%s loads something from elsewhere", path)
+		}
+	}
+	var me map[string]any
+	if code := b.call("t-petrova", "GET", "/api/me", nil, &me); code != 200 || me["name"] != "petrova" || me["valid_minutes"] != 15.0 || me["wait_hours"] != 24.0 {
+		t.Errorf("me: %d %v", code, me)
+	}
+}

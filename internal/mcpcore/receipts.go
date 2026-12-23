@@ -53,17 +53,19 @@ type Entry struct {
 }
 
 // BodyOf — тело квитанции: поля v (JSON-объект) и подробности отказа info
-// рядом с ними, не поверх.
+// рядом с ними, не поверх. Сами поля остаются как были, байт в байт: через any
+// числа операций 1С и значений записи округлялись бы до float64, а отпечаток
+// для одобрения, посчитанный по такому телу, был бы другим (P-950).
 func BodyOf(v any, info map[string]any) json.RawMessage {
 	data, _ := json.Marshal(v)
 	if len(info) == 0 {
 		return data
 	}
-	var m map[string]any
+	var m map[string]json.RawMessage
 	json.Unmarshal(data, &m)
 	for k, v := range info {
 		if _, taken := m[k]; !taken {
-			m[k] = v
+			m[k], _ = json.Marshal(v)
 		}
 	}
 	data, _ = json.Marshal(m)
@@ -205,6 +207,11 @@ func (c *Core) Own(line []byte) (Entry, bool) {
 // Тело — тело действия с исходом pending. Без файла квитанций — ничего:
 // сборщику брать нечего, тесты без системы.
 func (c *Core) Intent(b Body, step string, refs ...gateway.Ref) error {
+	return c.intent(b, step, nil, refs...)
+}
+
+// intent — Intent с одобрением by в конверте квитанции; nil — без него.
+func (c *Core) intent(b Body, step string, by *gateway.Approval, refs ...gateway.Ref) error {
 	r := c.adapter.Settings().Receipts
 	if r.Path == "" {
 		return nil
@@ -214,7 +221,7 @@ func (c *Core) Intent(b Body, step string, refs ...gateway.Ref) error {
 	a.Outcome = OutcomePending
 	body := b.JSON(false)
 	a.Outcome = outcome
-	app, err := c.chain().Append(gateway.Draft{Time: c.now(), Action: a.ActionID, Step: step, Refs: refs, Body: body})
+	app, err := c.chain().Append(gateway.Draft{Time: c.now(), Action: a.ActionID, Step: step, Refs: refs, Approval: by, Body: body})
 	c.appended(app, r.Path)
 	return err
 }
@@ -235,6 +242,9 @@ func (c *Core) Keep(b Body) error {
 	}
 	app, err := c.chain().Append(gateway.Draft{Time: c.now(), Action: a.ActionID, Step: alert.StepOutcome, Body: b.JSON(true)})
 	c.appended(app, r.Path)
+	if err == nil && c.cfg.Kept != nil {
+		c.cfg.Kept(Entry{Action: *a, Step: alert.StepOutcome, Body: app.Receipt.Body, Written: app.Receipt.Time}, app.Receipt)
+	}
 	return err
 }
 

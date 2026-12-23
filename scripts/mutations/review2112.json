@@ -1,0 +1,123 @@
+{
+ "note": "Приём телеметрии и событий браузера после проверки коммитов 21.12 (PR #70, FINDINGS P-929…P-941, P-971…P-973): пределы до разбора, места для тел, хэш рядом со скрытым, повторы и продолженные сеансы.",
+ "packages": [
+  "./internal/llmgate/"
+ ],
+ "run": "(Telemetry|Browser|ReadSlots|Hash)",
+ "mutations": [
+  {
+   "name": "R1 телеметрия: лексем в пачке сколько угодно (P-971)",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "jsonTokensWithin(body, maxTelemetryTokens)",
+   "new": "jsonTokensWithin(body, 1<<30)"
+  },
+  {
+   "name": "R2 телеметрия: событий в пачке сколько угодно (P-971)",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "if n > maxTelemetryRecords {",
+   "new": "if n > maxTelemetryRecords && false {"
+  },
+  {
+   "name": "R3 браузер: лексем в событии сколько угодно (P-971)",
+   "file": "internal/llmgate/browser.go",
+   "old": "jsonTokensWithin(raw, maxBrowserTokens)",
+   "new": "jsonTokensWithin(raw, 1<<30)"
+  },
+  {
+   "name": "R4 телеметрия: тел в разборе сколько угодно (P-971)",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "if !g.reads.take(who.name) {",
+   "new": "if !g.reads.take(who.name) && false {"
+  },
+  {
+   "name": "R5 браузер: тел в разборе сколько угодно (P-971)",
+   "file": "internal/llmgate/browser.go",
+   "old": "if !g.reads.take(who.name) {",
+   "new": "if !g.reads.take(who.name) && false {"
+  },
+  {
+   "name": "R6 телеметрия: место после тела не освобождается",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\tdefer g.reads.release(who.name)\n",
+   "new": ""
+  },
+  {
+   "name": "R7 браузер: место после события не освобождается",
+   "file": "internal/llmgate/browser.go",
+   "old": "\tdefer g.reads.release(who.name)\n",
+   "new": ""
+  },
+  {
+   "name": "R8 один человек занимает все места для тел",
+   "file": "internal/llmgate/busy.go",
+   "old": "if s.n >= maxReads || s.per[user] >= maxReadsPerPerson {",
+   "new": "if s.n >= maxReads {"
+  },
+  {
+   "name": "R9 хэш подлинника рядом со скрытым (P-972)",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif red == text {\n",
+   "new": "\tif red == text || true {\n"
+  },
+  {
+   "name": "R10 начало аргументов держит в памяти всю строку (P-929)",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "Args: strings.Clone(a), ArgsCut: cut",
+   "new": "Args: a, ArgsCut: cut"
+  },
+  {
+   "name": "R11 квитанция вопроса не легла, а пачка принята (P-932)",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "b.failed > 0 {",
+   "new": "b.failed > 0 && false {"
+  },
+  {
+   "name": "R12 одна пачка открывает сколько угодно вопросов (P-935)",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "if b.opened >= maxNewTurnsPerBatch {",
+   "new": "if b.opened >= maxNewTurnsPerBatch && false {"
+  },
+  {
+   "name": "R13 у человека открыто сколько угодно вопросов (P-935)",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "if g.tel.perUser[who.name] >= maxTurnsPerPerson {",
+   "new": "if g.tel.perUser[who.name] >= maxTurnsPerPerson && false {"
+  },
+  {
+   "name": "R14 продолженный сеанс принят за повтор (P-936)",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "if t != nil && (rec.promptID == \"\" || rec.promptID == t.promptID) {",
+   "new": "if t != nil {"
+  },
+  {
+   "name": "R15 повтор пачки открывает закрытый вопрос заново (P-936)",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "ok && rec.seq <= seq {",
+   "new": "ok && rec.seq <= seq && false {"
+  },
+  {
+   "name": "R16 долгая сборка рвёт вопрос надвое (P-937)",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\t\tif t.promptID != \"\" {\n\t\t\tidle = telemetryIdlePrompt",
+   "new": "\t\tif t.promptID != \"\" && false {\n\t\t\tidle = telemetryIdlePrompt"
+  },
+  {
+   "name": "R17 неудачная попытка — сбой всего вопроса (P-938)",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "Complete: !t.lastErr,",
+   "new": "Complete: t.errs == 0,"
+  },
+  {
+   "name": "R18 перемешанные сеансы — не по порядку (P-939)",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "fa != fb {\n\t\t\treturn fa < fb",
+   "new": "fa != fb {\n\t\t\treturn a.order < b.order"
+  },
+  {
+   "name": "R19 путь страницы — без проверки личного (P-940)",
+   "file": "internal/llmgate/browser.go",
+   "old": "page, _ := g.args.redactClip(ev.Page, false, 512, nil)",
+   "new": "page := ev.Page"
+  }
+ ]
+}

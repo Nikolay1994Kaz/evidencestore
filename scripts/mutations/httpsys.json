@@ -1,0 +1,1298 @@
+{
+ "packages": [
+  "./internal/mcphttp/"
+ ],
+ "note": "Система с HTTP API (DECISIONS, п. 130): файл описания, значения, запросы, ход изменения, оборванное действие. Срок запроса (context.WithTimeout) в наборе не портится: без срока тест висел бы до предела go test.",
+ "mutations": [
+  {
+   "name": "D1 имя системы — любое",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if !nameRE.MatchString(f.Name) {",
+   "new": "if false {"
+  },
+  {
+   "name": "D2 описание без инструментов — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if len(f.Tools) == 0 {",
+   "new": "if false {"
+  },
+  {
+   "name": "D3 имя инструмента ядра — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "!toolRE.MatchString(name) || slices.Contains(ownTools, name)",
+   "new": "!toolRE.MatchString(name)"
+  },
+  {
+   "name": "D4 create не отказан",
+   "file": "internal/mcphttp/desc.go",
+   "old": "p.in(\".kind\").add(\"%q: this version reads records (read) and changes them (update); it does not %s them\", f.Kind, f.Kind)\n\t\treturn t",
+   "new": "t.kind = kindUpdate\n\t\treturn t"
+  },
+  {
+   "name": "D5 аргумент с именем сервера (approval) — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case name == argReason || name == argApproval || name == argVersion || name == argFound:",
+   "new": "case name == argReason || name == argVersion || name == argFound:"
+  },
+  {
+   "name": "D6 имя аргумента не латиницей — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case !argRE.MatchString(name):",
+   "new": "case false:"
+  },
+  {
+   "name": "D7 имя поля не латиницей — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if !fieldRE.MatchString(f) {",
+   "new": "if false {"
+  },
+  {
+   "name": "D8 слова изменения у чтения — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if f.Read != \"\" || f.Find != nil || f.Version != nil || len(f.OK) > 0 || len(f.Refused) > 0 {",
+   "new": "if false {"
+  },
+  {
+   "name": "D9 поля у чтения — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if len(t.fields) > 0 || f.Args[argFields] != nil {",
+   "new": "if false {"
+  },
+  {
+   "name": "D10 поле в show дважды — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if _, ok := t.show[n]; ok {\n\t\t\t\tat.add",
+   "new": "if _, ok := t.show[n]; ok && false {\n\t\t\t\tat.add"
+  },
+  {
+   "name": "D11 чтение, которое ничего не показывает, — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if len(t.show) == 0 {",
+   "new": "if false {"
+  },
+  {
+   "name": "D12 result у изменения — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if f.Result != nil || f.Show != nil {",
+   "new": "if false {"
+  },
+  {
+   "name": "D13 изменение без полей — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if len(t.fields) == 0 {\n\t\tp.in(\".args.fields\").add(\"name the fields",
+   "new": "if false {\n\t\tp.in(\".args.fields\").add(\"name the fields"
+  },
+  {
+   "name": "D14 изменение без признака успеха — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if len(f.OK) == 0 {",
+   "new": "if false {"
+  },
+  {
+   "name": "D15 признак успеха — код 302",
+   "file": "internal/mcphttp/desc.go",
+   "old": "code < 200 || code > 299",
+   "new": "code < 200 || code > 399"
+  },
+  {
+   "name": "D16 признак успеха с чужой подстановкой — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if q := t.param(name); !own && (q == nil || name == argFields) {",
+   "new": "if q := t.param(name); !own && (q == nil || name == argFields) && false {"
+  },
+  {
+   "name": "D17 признак успеха — объект",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if !scalar(want) {",
+   "new": "if false {"
+  },
+  {
+   "name": "D18 признак отказа — null",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if !scalar(v) || v == nil {",
+   "new": "if false {"
+  },
+  {
+   "name": "D19 изменение методом GET",
+   "file": "internal/mcphttp/desc.go",
+   "old": "methods = []string{http.MethodPost, http.MethodPut, http.MethodPatch}",
+   "new": "methods = []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch}"
+  },
+  {
+   "name": "D20 тело у GET — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if r.body != nil && r.method == http.MethodGet {",
+   "new": "if false {"
+  },
+  {
+   "name": "D21 аргумент чтения, который никуда не идёт, — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if !used[name] && t.kind == kindRead {",
+   "new": "if false {"
+  },
+  {
+   "name": "D22 ожидаемое поле, которое посылается, — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case f.expect && used[argFields+\".\"+name]:",
+   "new": "case false:"
+  },
+  {
+   "name": "D23 поле, которое никуда не идёт, — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case !f.expect && !sent:",
+   "new": "case !f.expect && !sent && false:"
+  },
+  {
+   "name": "D24 версия читается и не посылается — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if t.hasVersion && !used[argVersion] {",
+   "new": "if false {"
+  },
+  {
+   "name": "D25 путь с косой черты или адресом — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case strings.HasPrefix(path, \"/\") || strings.Contains(path, \"://\"):",
+   "new": "case false:"
+  },
+  {
+   "name": "D26 параметры в пути — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case strings.ContainsAny(bare, \"?#\\\\%{}\") ||",
+   "new": "case"
+  },
+  {
+   "name": "D27 .. в пути описания — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if seg == \"\" || seg == \".\" || seg == \"..\" {",
+   "new": "if seg == \"\" {"
+  },
+  {
+   "name": "D28 необязательный аргумент в пути — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case q.optional:\n\t\t\tp.add(\"{%s} is in the path",
+   "new": "case false:\n\t\t\tp.add(\"{%s} is in the path"
+  },
+  {
+   "name": "D29 чужая подстановка в пути — паника или мимо",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case q == nil:\n\t\t\tp.add(\"{%s} is not an argument of the tool\", name)\n\t\tcase",
+   "new": "case q == nil:\n\t\tcase"
+  },
+  {
+   "name": "D30 {version}, которой нет, — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case name == argVersion:\n\t\t\tp.add(\"{version} is sent",
+   "new": "case name == argVersion && false:\n\t\t\tp.add(\"{version} is sent"
+  },
+  {
+   "name": "D31 {fields} внутри текста — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case name == argFields:\n\t\t\tp.add(\"{fields} is a set",
+   "new": "case name == argFields && false:\n\t\t\tp.add(\"{fields} is a set"
+  },
+  {
+   "name": "D32 свободный текст модели внутри чужого — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case !whole && !q.plain():",
+   "new": "case !whole && !q.plain() && false:"
+  },
+  {
+   "name": "D33 подстановка в имени ключа тела — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if hole.MatchString(k) {\n\t\t\t\tp.in(\".\" + k).add(\"a value goes into the value of a key",
+   "new": "if false {\n\t\t\t\tp.in(\".\" + k).add(\"a value goes into the value of a key"
+  },
+  {
+   "name": "D34 изменение без чтения — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if r == nil || r.kind != kindRead {\n\t\tp.in(\".read\")",
+   "new": "if r == nil {\n\t\tp.in(\".read\")"
+  },
+  {
+   "name": "D35 чтению не хватает аргумента — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case mine == nil && !r.args[name].optional:",
+   "new": "case false:"
+  },
+  {
+   "name": "D36 тип аргумента у чтения другой — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case mine != nil && mine.kind != r.args[name].kind:",
+   "new": "case false:"
+  },
+  {
+   "name": "D37 аргумент чтения у изменения необязателен — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case mine != nil && mine.optional && !r.args[name].optional:",
+   "new": "case false:"
+  },
+  {
+   "name": "D38 аргумент изменения, который никуда не идёт, — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "t.used != nil && !t.used[name] && !read && !finds[name] {",
+   "new": "false && !t.used[name] && !read && !finds[name] {"
+  },
+  {
+   "name": "D39 поле, которого чтение не показывает, — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if _, ok := r.show[name]; !ok && len(r.show) > 0 {",
+   "new": "if _, ok := r.show[name]; !ok && false {"
+  },
+  {
+   "name": "D40 описание ставит Idempotency-Key",
+   "file": "internal/mcphttp/desc.go",
+   "old": "\"Expect\", \"Idempotency-Key\", \"X-Idempotency-Key\",",
+   "new": "\"Expect\","
+  },
+  {
+   "name": "D41 значение агента в заголовке — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case name == argVersion || !secretRE.MatchString(name):",
+   "new": "case name == argVersion:"
+  },
+  {
+   "name": "D42 место без косой черты — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if ptr[0] != '/' {",
+   "new": "if false {"
+  },
+  {
+   "name": "D43 перевод строки в заголовке описания — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "return c < ' ' || c > '~' }) {\n\t\t\tat.add",
+   "new": "return false }) {\n\t\t\tat.add"
+  },
+  {
+   "name": "D44 общий признак отказа не доходит до инструмента",
+   "file": "internal/mcphttp/desc.go",
+   "old": "errorAt: errorAt, refused: refused}",
+   "new": "errorAt: errorAt}"
+  },
+  {
+   "name": "V1 pattern — часть строки",
+   "file": "internal/mcphttp/value.go",
+   "old": "\"^(?:\" + f.Pattern + \")$\"",
+   "new": "\"(?:\" + f.Pattern + \")\""
+  },
+  {
+   "name": "V2 enum не держит",
+   "file": "internal/mcphttp/value.go",
+   "old": "if len(q.enum) > 0 && !slices.ContainsFunc(",
+   "new": "if false && !slices.ContainsFunc("
+  },
+  {
+   "name": "V3 дробное вместо целого",
+   "file": "internal/mcphttp/value.go",
+   "old": "q.kind == typeInteger && strings.Contains(n.String(), \".\")",
+   "new": "false"
+  },
+  {
+   "name": "V4 строка вместо числа",
+   "file": "internal/mcphttp/value.go",
+   "old": "if !ok || !numberRE.MatchString(n.String()) ||",
+   "new": "if ok && !numberRE.MatchString(n.String()) ||"
+  },
+  {
+   "name": "V5 число с порядком от агента",
+   "file": "internal/mcphttp/value.go",
+   "old": "`^-?(0|[1-9][0-9]{0,29})(\\.[0-9]{1,20})?$`",
+   "new": "`^-?(0|[1-9][0-9]{0,29})(\\.[0-9]{1,20})?([eE][0-9]+)?$`"
+  },
+  {
+   "name": "V6 дата любая",
+   "file": "internal/mcphttp/value.go",
+   "old": "if _, err := time.Parse(time.DateOnly, s); err != nil {\n\t\t\t\treturn fmt.Errorf(\"a date",
+   "new": "if false {\n\t\t\t\treturn fmt.Errorf(\"a date"
+  },
+  {
+   "name": "V7 управляющие знаки в тексте",
+   "file": "internal/mcphttp/value.go",
+   "old": "return c < ' ' && c != '\\n' && c != '\\r' && c != '\\t' || c == 0x7f }):",
+   "new": "return false }):"
+  },
+  {
+   "name": "V8 текст любой длины",
+   "file": "internal/mcphttp/value.go",
+   "old": "case len(s) > maxText:",
+   "new": "case false:"
+  },
+  {
+   "name": "V9 числа сравниваются по буквам",
+   "file": "internal/mcphttp/value.go",
+   "old": "return \"n:\" + r.RatString()",
+   "new": "_ = r\n\t\t\t\treturn \"n:\" + n"
+  },
+  {
+   "name": "V10 Y — не true",
+   "file": "internal/mcphttp/value.go",
+   "old": "case \"true\", \"y\", \"1\":",
+   "new": "case \"true\", \"1\":"
+  },
+  {
+   "name": "V11 дата сравнивается с временем",
+   "file": "internal/mcphttp/value.go",
+   "old": "return \"s:\" + s[:len(time.DateOnly)]",
+   "new": "return \"s:\" + s"
+  },
+  {
+   "name": "V12 пустая строка и null — разное",
+   "file": "internal/mcphttp/value.go",
+   "old": "return \"s:\"\n",
+   "new": "return \"null\"\n"
+  },
+  {
+   "name": "V13 null числа — ноль",
+   "file": "internal/mcphttp/value.go",
+   "old": "\t\treturn \"null\"\n\t}\n\ts, isScalar",
+   "new": "\t\treturn \"n:0\"\n\t}\n\ts, isScalar"
+  },
+  {
+   "name": "V14 as string не действует",
+   "file": "internal/mcphttp/value.go",
+   "old": "if n, ok := v.(json.Number); ok && q.text {",
+   "new": "if n, ok := v.(json.Number); ok && q.text && false {"
+  },
+  {
+   "name": "V15 незнакомый аргумент — мимо",
+   "file": "internal/mcphttp/value.go",
+   "old": "if q == nil {\n\t\t\treturn in, fmt.Errorf(\"%s: %s has no such argument",
+   "new": "if q == nil {\n\t\t\tcontinue\n\t\t}\n\t\tif false {\n\t\t\treturn in, fmt.Errorf(\"%s: %s has no such argument"
+  },
+  {
+   "name": "V16 обязательного аргумента нет — можно",
+   "file": "internal/mcphttp/value.go",
+   "old": "if _, ok := in.args[name]; !ok && !t.args[name].optional {",
+   "new": "if _, ok := in.args[name]; !ok && false {"
+  },
+  {
+   "name": "V17 изменение без полей — можно",
+   "file": "internal/mcphttp/value.go",
+   "old": "if len(fields) == 0 {",
+   "new": "if false {"
+  },
+  {
+   "name": "V18 незнакомое поле — мимо",
+   "file": "internal/mcphttp/value.go",
+   "old": "if q == nil {\n\t\t\treturn in, fmt.Errorf(\"the field %s cannot",
+   "new": "if q == nil {\n\t\t\tcontinue\n\t\t}\n\t\tif false {\n\t\t\treturn in, fmt.Errorf(\"the field %s cannot"
+  },
+  {
+   "name": "V19 значение поля не проверяется",
+   "file": "internal/mcphttp/value.go",
+   "old": "if err := q.check(fields[name]); err != nil {",
+   "new": "if err := q.check(fields[name]); err != nil && false {"
+  },
+  {
+   "name": "V20 ожидаемое поле посылается",
+   "file": "internal/mcphttp/value.go",
+   "old": "if !t.fields[f].expect {",
+   "new": "if true {"
+  },
+  {
+   "name": "V21 объект неназванного поля уходит без него",
+   "file": "internal/mcphttp/value.go",
+   "old": "if lost && found == 0 || left == 0 && size > 0 {",
+   "new": "if left == 0 && size > 0 {"
+  },
+  {
+   "name": "V22 опустевшее посылается",
+   "file": "internal/mcphttp/value.go",
+   "old": "if lost && found == 0 || left == 0 && size > 0 {",
+   "new": "if lost && found == 0 {"
+  },
+  {
+   "name": "V23 текст с ненайденной подстановкой уходит",
+   "file": "internal/mcphttp/value.go",
+   "old": "if !sent {\n\t\treturn nil, false, lost, 0",
+   "new": "if !sent && lost {\n\t\treturn nil, false, lost, 0"
+  },
+  {
+   "name": "V31 необязательный аргумент уносит постоянное рядом",
+   "file": "internal/mcphttp/value.go",
+   "old": "sent, lost = false, lost || q == nil || q.part",
+   "new": "sent, lost = false, lost || q != nil || q == nil"
+  },
+  {
+   "name": "V32 optional part не уносит объекта",
+   "file": "internal/mcphttp/value.go",
+   "old": "lost || q == nil || q.part",
+   "new": "lost || q == nil"
+  },
+  {
+   "name": "V33 чтение внутри изменения берёт любое значение",
+   "file": "internal/mcphttp/value.go",
+   "old": "if err := r.args[name].check(v); err != nil {",
+   "new": "if err := r.args[name].check(v); err != nil && false {"
+  },
+  {
+   "name": "V34 list_transitions значений не проверяет",
+   "file": "internal/mcphttp/value.go",
+   "old": "\t\tout = append(out, t.find.in)\n",
+   "new": "\t\t_ = out\n"
+  },
+  {
+   "name": "V35 поле, которое запрос меняет сам, можно не назвать",
+   "file": "internal/mcphttp/value.go",
+   "old": "for _, name := range t.musts() {",
+   "new": "for _, name := range t.musts()[:0] {"
+  },
+  {
+   "name": "V36 поле, по которому ищут, можно не назвать",
+   "file": "internal/mcphttp/value.go",
+   "old": "return !t.fields[name].expect && (t.find == nil ||",
+   "new": "return !t.fields[name].expect && (true || t.find == nil ||"
+  },
+  {
+   "name": "V37 ожидаемое поле можно не назвать",
+   "file": "internal/mcphttp/value.go",
+   "old": "return !t.fields[name].expect && (t.find == nil ||",
+   "new": "return true && (t.find == nil ||"
+  },
+  {
+   "name": "V24 косая черта в значении пути",
+   "file": "internal/mcphttp/value.go",
+   "old": "`^[\\p{L}\\p{N}_.~@+=-]{1,200}$`",
+   "new": "`^[\\p{L}\\p{N}_.~@+=/-]{1,200}$`"
+  },
+  {
+   "name": "V25 .. из значений пути",
+   "file": "internal/mcphttp/value.go",
+   "old": "if seg == \".\" || seg == \"..\" {",
+   "new": "if (seg == \".\" || seg == \"..\") && false {"
+  },
+  {
+   "name": "V26 пустое место по пути — ошибка",
+   "file": "internal/mcphttp/value.go",
+   "old": "case nil:\n\t\t\treturn nil, true",
+   "new": "case nil:\n\t\t\treturn nil, false"
+  },
+  {
+   "name": "V27 номер в списке с нулём впереди",
+   "file": "internal/mcphttp/value.go",
+   "old": " || strconv.Itoa(i) != k {",
+   "new": " {"
+  },
+  {
+   "name": "V28 expect у аргумента — можно",
+   "file": "internal/mcphttp/value.go",
+   "old": "if !field && (f.Expect || f.Absent) {",
+   "new": "if false {"
+  },
+  {
+   "name": "V29 pattern у числа — можно",
+   "file": "internal/mcphttp/value.go",
+   "old": "case f.Type != typeString:\n\t\t\tp.add(\"pattern",
+   "new": "case false:\n\t\t\tp.add(\"pattern"
+  },
+  {
+   "name": "V30 число показано с порядком — не число",
+   "file": "internal/mcphttp/value.go",
+   "old": "([eE][+-]?[0-9]{1,3})?$`",
+   "new": "$`"
+  },
+  {
+   "name": "C1 соединения служат снова",
+   "file": "internal/mcphttp/client.go",
+   "old": "tr.DisableKeepAlives = true",
+   "new": "tr.DisableKeepAlives = false"
+  },
+  {
+   "name": "C2 перенаправление — идти за ним",
+   "file": "internal/mcphttp/client.go",
+   "old": "return http.ErrUseLastResponse }}",
+   "new": "return nil }}"
+  },
+  {
+   "name": "C3 ответ любой длины",
+   "file": "internal/mcphttp/client.go",
+   "old": "if len(data) > maxAnswer {",
+   "new": "if false {"
+  },
+  {
+   "name": "C4 ключ в ответе остаётся",
+   "file": "internal/mcphttp/client.go",
+   "old": "\ta.body = c.cleanAll(a.body)\n",
+   "new": ""
+  },
+  {
+   "name": "C5 ключ в ошибке остаётся",
+   "file": "internal/mcphttp/client.go",
+   "old": "errors.New(c.clean(cause(err)))",
+   "new": "errors.New(cause(err))"
+  },
+  {
+   "name": "C6 ключ, записанный как в адресе, остаётся",
+   "file": "internal/mcphttp/client.go",
+   "old": "[]string{key, url.PathEscape(key), url.QueryEscape(key)}",
+   "new": "[]string{key}"
+  },
+  {
+   "name": "C8 адрес в тексте ошибки",
+   "file": "internal/mcphttp/client.go",
+   "old": "\t\terr = u.Err\n",
+   "new": "\t\t_ = u.Err\n"
+  },
+  {
+   "name": "C9 потерянный ответ — не ушло",
+   "file": "internal/mcphttp/client.go",
+   "old": "err = errors.New(c.clean(cause(err))); !connected {",
+   "new": "err = errors.New(c.clean(cause(err))); !connected || true {"
+  },
+  {
+   "name": "C10 не соединились — могло уйти",
+   "file": "internal/mcphttp/client.go",
+   "old": "err = errors.New(c.clean(cause(err))); !connected {",
+   "new": "err = errors.New(c.clean(cause(err))); !connected && false {"
+  },
+  {
+   "name": "C11 хвост после JSON — можно",
+   "file": "internal/mcphttp/client.go",
+   "old": " || dec.InputOffset() != int64(len(data)) {",
+   "new": " {"
+  },
+  {
+   "name": "C12 короткий ключ — можно",
+   "file": "internal/mcphttp/client.go",
+   "old": "if len(s) < minSecret {",
+   "new": "if false {"
+  },
+  {
+   "name": "C13 ключ с переводом строки внутри",
+   "file": "internal/mcphttp/client.go",
+   "old": "case strings.ContainsFunc(s, func(c rune) bool { return c < ' ' || c > '~' }):",
+   "new": "case false:"
+  },
+  {
+   "name": "C14 http к чужому компьютеру",
+   "file": "internal/mcphttp/client.go",
+   "old": "case u.Scheme == \"http\" && !loopback(u.Hostname()):",
+   "new": "case false:"
+  },
+  {
+   "name": "C15 подстановка в имени узла",
+   "file": "internal/mcphttp/client.go",
+   "old": "; hole.MatchString(host) {",
+   "new": "; false && hole.MatchString(host) {"
+  },
+  {
+   "name": "C16 имя и в ключах, и в значениях",
+   "file": "internal/mcphttp/client.go",
+   "old": "case secret && value:",
+   "new": "case false:"
+  },
+  {
+   "name": "C17 имени нет ни там, ни там",
+   "file": "internal/mcphttp/client.go",
+   "old": "case !secret && !value:",
+   "new": "case false:"
+  },
+  {
+   "name": "C18 лишний ключ — можно",
+   "file": "internal/mcphttp/client.go",
+   "old": "if !slices.Contains(needs, name) {\n\t\t\terrs = append(errs, fmt.Errorf(\"secrets",
+   "new": "if false {\n\t\t\terrs = append(errs, fmt.Errorf(\"secrets"
+  },
+  {
+   "name": "C19 параметры в base_url — можно",
+   "file": "internal/mcphttp/client.go",
+   "old": "u.User != nil || u.RawQuery != \"\" ||",
+   "new": "u.User != nil ||"
+  },
+  {
+   "name": "C20 адрес с логином — можно",
+   "file": "internal/mcphttp/client.go",
+   "old": "case u.User != nil || u.RawQuery",
+   "new": "case u.RawQuery"
+  },
+  {
+   "name": "C21 прежний ключ не вычёркивается",
+   "file": "internal/mcphttp/client.go",
+   "old": "c.known = append(c.known, f)",
+   "new": "c.known = []string{f}"
+  },
+  {
+   "name": "C22 метка порядка байтов перед ключом",
+   "file": "internal/mcphttp/client.go",
+   "old": "strings.TrimPrefix(string(data), \"\\ufeff\")",
+   "new": "string(data)"
+  },
+  {
+   "name": "C23 ключ в адресе не экранирован",
+   "file": "internal/mcphttp/client.go",
+   "old": "return url.PathEscape(own[h[1:len(h)-1]]) })",
+   "new": "return own[h[1:len(h)-1]] })"
+  },
+  {
+   "name": "C24 ключ в имени поля остаётся",
+   "file": "internal/mcphttp/client.go",
+   "old": "if name := c.clean(k); name != k {",
+   "new": "if name := c.clean(k); name != k && false {"
+  },
+  {
+   "name": "C25 системе с HTTP/2 предлагается h2",
+   "file": "internal/mcphttp/client.go",
+   "old": "NextProtos = []string{\"http/1.1\"}",
+   "new": "NextProtos = []string{\"h2\", \"http/1.1\"}"
+  },
+  {
+   "name": "C26 ответ 101 читается",
+   "file": "internal/mcphttp/client.go",
+   "old": "if resp.StatusCode == http.StatusSwitchingProtocols {",
+   "new": "if false {"
+  },
+  {
+   "name": "C27 значений в ответе — сколько угодно",
+   "file": "internal/mcphttp/client.go",
+   "old": "n > maxValues {",
+   "new": "n > maxValues && false {"
+  },
+  {
+   "name": "C28 запятые в строках — тоже значения",
+   "file": "internal/mcphttp/client.go",
+   "old": "case !inString && (c == ',' || c == '[' || c == '{'):",
+   "new": "case c == ',' || c == '[' || c == '{':"
+  },
+  {
+   "name": "C29 ключ числом остаётся",
+   "file": "internal/mcphttp/client.go",
+   "old": "if s := c.clean(x.String()); s != x.String() {",
+   "new": "if s := c.clean(x.String()); s != x.String() && false {"
+  },
+  {
+   "name": "C30 от длинного ключа остаётся хвост",
+   "file": "internal/mcphttp/client.go",
+   "old": "return len(b) - len(a) })",
+   "new": "return len(a) - len(b) })"
+  },
+  {
+   "name": "C31 ключ со строчными %2f остаётся",
+   "file": "internal/mcphttp/client.go",
+   "old": "[]string{form, lowerEscapes(form)}",
+   "new": "[]string{form}"
+  },
+  {
+   "name": "C32 ключ, вписанный в адрес, не узнан",
+   "file": "internal/mcphttp/client.go",
+   "old": "return !keyLike(p) || hole.MatchString(p) })",
+   "new": "return true })"
+  },
+  {
+   "name": "C33 любое длинное слово адреса — ключ",
+   "file": "internal/mcphttp/client.go",
+   "old": "strings.ContainsFunc(part, unicode.IsDigit) && ",
+   "new": ""
+  },
+  {
+   "name": "C34 номер организации не отличает систем",
+   "file": "internal/mcphttp/client.go",
+   "old": "\t\tfmt.Fprintf(h, \" %q %q\", name, a.Values[name])\n",
+   "new": "\t\t_ = name\n"
+  },
+  {
+   "name": "A1 успех — любой из признаков",
+   "file": "internal/mcphttp/change.go",
+   "old": "done = done && k.shows(t, in, a)",
+   "new": "done = done || k.shows(t, in, a)"
+  },
+  {
+   "name": "A2 признак отказа не читается",
+   "file": "internal/mcphttp/change.go",
+   "old": "refused = refused || k.shows(t, in, a)",
+   "new": "refused = refused && k.shows(t, in, a)"
+  },
+  {
+   "name": "A3 408 — отказ",
+   "file": "internal/mcphttp/change.go",
+   "old": "a.code/100 == 4 && a.code != http.StatusRequestTimeout,",
+   "new": "a.code/100 == 4 && a.code != http.StatusGatewayTimeout,"
+  },
+  {
+   "name": "A4 5xx — отказ",
+   "file": "internal/mcphttp/change.go",
+   "old": "a.code/100 == 4 && a.code != http.StatusRequestTimeout,",
+   "new": "a.code/100 >= 4 && a.code != http.StatusRequestTimeout,"
+  },
+  {
+   "name": "A5 ошибка с кодом 200 — не отказ",
+   "file": "internal/mcphttp/change.go",
+   "old": "a.code/100 == 2 && words:",
+   "new": "false && words:"
+  },
+  {
+   "name": "A6 успех вместе с отказом — сделано",
+   "file": "internal/mcphttp/change.go",
+   "old": "case done && !refused && !words:",
+   "new": "case done && !words:"
+  },
+  {
+   "name": "A7 «сделано» при прежнем значении — сделано",
+   "file": "internal/mcphttp/change.go",
+   "old": "case v == made && rc.Seen != seenOld && (",
+   "new": "case v == made && ("
+  },
+  {
+   "name": "A8 иное значение без ответа — сделано",
+   "file": "internal/mcphttp/change.go",
+   "old": "case rc.Seen == seenNew:\n\t\trc.Info",
+   "new": "case rc.Seen == seenNew || rc.Seen == seenOther:\n\t\trc.Info"
+  },
+  {
+   "name": "A9 запись после не ждут",
+   "file": "internal/mcphttp/change.go",
+   "old": "said == made && look > 1 || left <= 0 {",
+   "new": "said == made && look > 1 || true {"
+  },
+  {
+   "name": "A10 иное значение — сразу ответ",
+   "file": "internal/mcphttp/change.go",
+   "old": "said == made && look > 1",
+   "new": "said == made && look > 0"
+  },
+  {
+   "name": "A11 ждут дольше срока",
+   "file": "internal/mcphttp/change.go",
+   "old": "time.Sleep(min(s.cfg.SettleEvery, left))",
+   "new": "time.Sleep(s.cfg.SettleEvery)"
+  },
+  {
+   "name": "A12 сверка не видит чужого значения",
+   "file": "internal/mcphttp/change.go",
+   "old": "\t\t\tisNew = false\n",
+   "new": ""
+  },
+  {
+   "name": "A13 сверка не отличает прежнего",
+   "file": "internal/mcphttp/change.go",
+   "old": "\t\t\tisOld = false\n",
+   "new": ""
+  },
+  {
+   "name": "A14 что стоит в записи, не сказано",
+   "file": "internal/mcphttp/change.go",
+   "old": "\t\t\tnow[name] = got\n",
+   "new": ""
+  },
+  {
+   "name": "A15 те же значения посылаются",
+   "file": "internal/mcphttp/change.go",
+   "old": "seen == seenNew {\n\t\treturn st.NotStarted(errSame)",
+   "new": "seen == seenNew && false {\n\t\treturn st.NotStarted(errSame)"
+  },
+  {
+   "name": "A16 поле, которого в записи нет, — пусто",
+   "file": "internal/mcphttp/change.go",
+   "old": "if !ok && !t.fields[name].absent {",
+   "new": "if !ok && !t.fields[name].absent && false {"
+  },
+  {
+   "name": "A17 изменение любой длины",
+   "file": "internal/mcphttp/change.go",
+   "old": "if text, _ := json.Marshal(rc.Change); len(text) > maxChange {",
+   "new": "if text, _ := json.Marshal(rc.Change); len(text) < 0 {"
+  },
+  {
+   "name": "A18 окно не держит",
+   "file": "internal/mcphttp/change.go",
+   "old": "\tif left == 0 {",
+   "new": "\tif left < 0 {"
+  },
+  {
+   "name": "A19 одобрение не сверяется",
+   "file": "internal/mcphttp/change.go",
+   "old": "if err := st.UseApproval(approval); err != nil {",
+   "new": "if err := st.UseApproval(\"\"); err != nil {"
+  },
+  {
+   "name": "A20 одобрения не спрашивают",
+   "file": "internal/mcphttp/change.go",
+   "old": "if st.Over(1) {",
+   "new": "if st.Over(0) {"
+  },
+  {
+   "name": "A21 отказ клиента до отправки не слышен",
+   "file": "internal/mcphttp/change.go",
+   "old": "if err := st.Stopped(); err != nil {",
+   "new": "if err := st.Stopped(); err != nil && false {"
+  },
+  {
+   "name": "A22 посылает и без намерения",
+   "file": "internal/mcphttp/change.go",
+   "old": "if err := st.Intent(); err != nil {",
+   "new": "if err := st.Intent(); err != nil && false {"
+  },
+  {
+   "name": "A23 запись не идёт в счёт окна",
+   "file": "internal/mcphttp/change.go",
+   "old": "\tst.Changed(1)\n\tswitch {",
+   "new": "\tswitch {"
+  },
+  {
+   "name": "A24 нет ответа — не сделано",
+   "file": "internal/mcphttp/change.go",
+   "old": "case notSent(err):",
+   "new": "case err != nil:"
+  },
+  {
+   "name": "A25 прежнего значения нет в квитанции",
+   "file": "internal/mcphttp/change.go",
+   "old": "rc.Change.Before[name] = v",
+   "new": "rc.Change.Before[name], _ = nil, v"
+  },
+  {
+   "name": "A26 версия не уходит",
+   "file": "internal/mcphttp/change.go",
+   "old": "\t\tin.version = v\n",
+   "new": "\t\t_ = v\n"
+  },
+  {
+   "name": "A27 признак с аргументом — любой",
+   "file": "internal/mcphttp/change.go",
+   "old": "return given && q.same(want, got)",
+   "new": "return given || q.same(want, got)"
+  },
+  {
+   "name": "A28 агенту не сказано, что стоит в записи",
+   "file": "internal/mcphttp/change.go",
+   "old": "\t\tres[\"now\"] = rc.Now\n",
+   "new": ""
+  },
+  {
+   "name": "A29 запись без версии посылается",
+   "file": "internal/mcphttp/change.go",
+   "old": "if _, isScalar := text(v); !ok || v == nil || !isScalar {",
+   "new": "if _, isScalar := text(v); (!ok || v == nil || !isScalar) && false {"
+  },
+  {
+   "name": "A30 причина слов «rolled back» остаётся",
+   "file": "internal/mcphttp/change.go",
+   "old": "\t\treturn \"\", say(err)\n",
+   "new": "\t\treturn \"\", err\n"
+  },
+  {
+   "name": "A31 «сделано» другим кодом",
+   "file": "internal/mcphttp/change.go",
+   "old": "return a.code == k.status",
+   "new": "return a.code/100 == k.status/100"
+  },
+  {
+   "name": "A32 слова отказа рядом с успехом — сделано",
+   "file": "internal/mcphttp/change.go",
+   "old": "case done && !refused && !words:",
+   "new": "case done && !refused:"
+  },
+  {
+   "name": "A33 одного кода без записи хватает",
+   "file": "internal/mcphttp/change.go",
+   "old": "(rc.Seen != seenUnread || t.confirms()):",
+   "new": "(rc.Seen != seenUnread || true):"
+  },
+  {
+   "name": "A34 страница с кодом 200 — успех",
+   "file": "internal/mcphttp/change.go",
+   "old": "done := a.code/100 == 2 && a.notJSON == 0",
+   "new": "done := a.code/100 == 2"
+  },
+  {
+   "name": "A35 запись без поля — иное значение",
+   "file": "internal/mcphttp/change.go",
+   "old": "if !ok && !f.absent {",
+   "new": "if !ok && !f.absent && false {"
+  },
+  {
+   "name": "A36 после отказа на запись не смотрят",
+   "file": "internal/mcphttp/change.go",
+   "old": "seen != seenNew {\n\t\t\treturn why",
+   "new": "seen != seenNew || true {\n\t\t\treturn why"
+  },
+  {
+   "name": "A37 после отказа любая запись — сделано",
+   "file": "internal/mcphttp/change.go",
+   "old": "seen != seenNew {\n\t\t\treturn why",
+   "new": "seen == seenUnread {\n\t\t\treturn why"
+  },
+  {
+   "name": "A38 повтор посылается",
+   "file": "internal/mcphttp/change.go",
+   "old": "\t\tif d != nil {\n\t\t\treturn st.Repeat",
+   "new": "\t\tif d != nil && false {\n\t\t\treturn st.Repeat"
+  },
+  {
+   "name": "A39 где решает человек, повтор отказан",
+   "file": "internal/mcphttp/change.go",
+   "old": "if approval == \"\" && !st.Over(1) {",
+   "new": "if approval == \"\" {"
+  },
+  {
+   "name": "A40 из двух переходов — первый",
+   "file": "internal/mcphttp/change.go",
+   "old": "case len(found) > 1:",
+   "new": "case false:"
+  },
+  {
+   "name": "A41 переход любой",
+   "file": "internal/mcphttp/change.go",
+   "old": "if given && !t.param(f.by[name]).same(want, got) {",
+   "new": "if given && !t.param(f.by[name]).same(want, got) && false {"
+  },
+  {
+   "name": "A42 найденного нет в квитанции",
+   "file": "internal/mcphttp/change.go",
+   "old": "\t\trc.Found = in.found\n",
+   "new": ""
+  },
+  {
+   "name": "A43 найденное — список",
+   "file": "internal/mcphttp/change.go",
+   "old": "if _, isScalar := text(found[0]); !isScalar {",
+   "new": "if _, isScalar := text(found[0]); !isScalar && false {"
+  },
+  {
+   "name": "A44 сделанное при отказе не идёт в счёт окна",
+   "file": "internal/mcphttp/change.go",
+   "old": "\t\tst.Changed(1)\n\t\tst.Committed()\n",
+   "new": "\t\tst.Committed()\n"
+  },
+  {
+   "name": "A45 не дошло — всё равно смотреть на запись",
+   "file": "internal/mcphttp/change.go",
+   "old": "if notSent(why) {\n\t\t\treturn why",
+   "new": "if false {\n\t\t\treturn why"
+  },
+  {
+   "name": "A46 состояния не прочесть — послать",
+   "file": "internal/mcphttp/change.go",
+   "old": "d, err := st.Repeated(s.key(t, rc.Change))\n\t\tif err != nil {",
+   "new": "d, err := st.Repeated(s.key(t, rc.Change))\n\t\tif err != nil && false {"
+  },
+  {
+   "name": "A47 не нашлось — названы и чужие поля",
+   "file": "internal/mcphttp/change.go",
+   "old": "strings.HasPrefix(f.by[name], argFields+\".\") == byField &&",
+   "new": "(byField || !byField) &&"
+  },
+  {
+   "name": "M1 список без предела",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "len(list) > limit {",
+   "new": "false && len(list) > limit {"
+  },
+  {
+   "name": "M2 об обрезанном списке не сказано",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "\t\tout[\"truncated\"] = true\n",
+   "new": ""
+  },
+  {
+   "name": "M3 агент видит всю запись",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "\tout := map[string]any{}\n\tfor name, place := range t.show {",
+   "new": "\tout := map[string]any{}\n\tif m, ok := rec.(map[string]any); ok {\n\t\tfor k, v := range m {\n\t\t\tout[k] = v\n\t\t}\n\t}\n\tfor name, place := range t.show {"
+  },
+  {
+   "name": "M4 длинное изменение в исходе целиком",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "if text, _ := json.Marshal(rc.Change); len(text) > maxChangeInOutcome {",
+   "new": "if text, _ := json.Marshal(rc.Change); len(text) < 0 {"
+  },
+  {
+   "name": "M5 у спрошенного изменения — только отпечаток",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "if !outcome || rc.Change == nil || rc.Ask != nil {",
+   "new": "if !outcome || rc.Change == nil {"
+  },
+  {
+   "name": "M6 отказ клиента бросает чтение",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "context.WithoutCancel(s.ctx) }",
+   "new": "s.ctx }"
+  },
+  {
+   "name": "M7 записи нет — спросить снова",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "return fail(true, \"%s has no such record (%d): %s\"",
+   "new": "return fail(false, \"%s has no such record (%d): %s\""
+  },
+  {
+   "name": "M8 предел частоты — ответ навсегда",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "a.code != http.StatusRequestTimeout && a.code != http.StatusTooManyRequests",
+   "new": "a.code != http.StatusRequestTimeout"
+  },
+  {
+   "name": "M9 страница вместо JSON — запись",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "case a.body == nil:\n\t\treturn fail(false",
+   "new": "case a.body == nil && false:\n\t\treturn fail(false"
+  },
+  {
+   "name": "M10 список вместо записи — первая из него",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "rec, ok := v.(map[string]any)\n\tif !ok {",
+   "new": "rec, ok := v.(map[string]any)\n\tif !ok && len(v.([]any)) == 1 {\n\t\trec, ok = v.([]any)[0].(map[string]any)\n\t}\n\tif !ok {"
+  },
+  {
+   "name": "M11 одно имя у серверов разных систем",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "\"evidencestore-esmcp-http/\" + s.d.Name",
+   "new": "\"evidencestore-esmcp-http\""
+  },
+  {
+   "name": "M12 изменение без названия среди меняющих",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "WriteTools: write}",
+   "new": "WriteTools: nil}"
+  },
+  {
+   "name": "M13 причина любой длины",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "if len(reason) > maxReason {",
+   "new": "if false {"
+  },
+  {
+   "name": "M14 причина не строкой — можно",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "if given && !ok {",
+   "new": "if given && !ok && false {"
+  },
+  {
+   "name": "M15 в отказе правил нет того, что просили",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "\trc.Change.Record = a\n",
+   "new": ""
+  },
+  {
+   "name": "M16 срок действия короче, чем оно идёт",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "return 2*or(reply, DefaultReplyTimeout) + or(action, DefaultActionTimeout) + max(",
+   "new": "return or(action, DefaultActionTimeout) + max("
+  },
+  {
+   "name": "M17 слова отказа — пустой список",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": " && s != \"[]\" && s != \"{}\" && s != \"false\" && s != \"0\" {",
+   "new": " {"
+  },
+  {
+   "name": "M18 чем названа запись, в коротком исходе нет",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "c.Change, c.ChangeSHA256, c.Record = nil, hex.EncodeToString(sum[:]), short(rc.Change.RecordText(), maxRecord)",
+   "new": "c.Change, c.ChangeSHA256 = nil, hex.EncodeToString(sum[:])"
+  },
+  {
+   "name": "M19 прочтена другая запись — всё равно менять",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "!ok || !q.same(in.args[name], got) {",
+   "new": "(!ok || !q.same(in.args[name], got)) && false {"
+  },
+  {
+   "name": "M20 id и ID — разные имена",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "if strings.EqualFold(as, name) {",
+   "new": "if as == name {"
+  },
+  {
+   "name": "M21 ноль по месту error — слова отказа",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": " && s != \"0\" {",
+   "new": " {"
+  },
+  {
+   "name": "M22 система не отличает своего адреса",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "where: cfg.Address.fingerprint(),",
+   "new": "where: \"x\","
+  },
+  {
+   "name": "M23 ключ, вписанный в адрес, не вычёркивается",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "\t\ts.c.remember(k)\n",
+   "new": "\t\t_ = k\n"
+  },
+  {
+   "name": "M24 размер ответа, который не JSON, не сказан",
+   "file": "internal/mcphttp/mcphttp.go",
+   "old": "\", with something that is not JSON (%d bytes)\", a.notJSON",
+   "new": "\", with something that is not JSON (%d bytes)\", 0"
+  },
+  {
+   "name": "S1 описание сменилось — всё равно спросить",
+   "file": "internal/mcphttp/settle.go",
+   "old": " || k.Description != s.d.sum {",
+   "new": " {"
+  },
+  {
+   "name": "S2 новых значений нет — сделано",
+   "file": "internal/mcphttp/settle.go",
+   "old": "t.fields[name].fingerprint(v) != want {",
+   "new": "t.fields[name].fingerprint(v) != want && false {"
+  },
+  {
+   "name": "S3 записи нет — спросить снова",
+   "file": "internal/mcphttp/settle.go",
+   "old": "case errors.As(err, &why) && why.final:",
+   "new": "case errors.As(err, &why) && false:"
+  },
+  {
+   "name": "S4 сами значения в состоянии шлюза",
+   "file": "internal/mcphttp/settle.go",
+   "old": "k.After[name] = f.fingerprint(v)",
+   "new": "k.After[name] = f.canon(v)"
+  },
+  {
+   "name": "S5 чем названа запись, в исходе нет",
+   "file": "internal/mcphttp/settle.go",
+   "old": "\t\trc.Record = short((&gateway.Change{Record: k.Record}).RecordText(), maxRecord)\n",
+   "new": "\t\t_ = k\n"
+  },
+  {
+   "name": "S6 исход без записи в счёт",
+   "file": "internal/mcphttp/settle.go",
+   "old": "rc.Outcome, rc.Rows, rc.Seen = \"committed\", 1, seenNew",
+   "new": "rc.Outcome, rc.Rows, rc.Seen = \"committed\", 0, seenNew"
+  },
+  {
+   "name": "S7 длинный номер записи округлён",
+   "file": "internal/mcphttp/settle.go",
+   "old": "\tdec.UseNumber()\n\treturn k, dec",
+   "new": "\treturn k, dec"
+  },
+  {
+   "name": "S8 не сказано, чем выяснено",
+   "file": "internal/mcphttp/settle.go",
+   "old": "\trc.Info = map[string]any{\"settled\": \"by reading the record back, after",
+   "new": "\t_ = map[string]any{\"settled\": \"by reading the record back, after"
+  },
+  {
+   "name": "S9 адрес сменился — всё равно спросить",
+   "file": "internal/mcphttp/settle.go",
+   "old": "if ok && k.Where != s.where {",
+   "new": "if ok && false {"
+  },
+  {
+   "name": "S10 неизвестный исход — повторять можно",
+   "file": "internal/mcphttp/settle.go",
+   "old": "return e.Outcome == \"unknown\" || e.Outcome == \"committed\"",
+   "new": "return e.Outcome == \"committed\""
+  },
+  {
+   "name": "S11 робот двинул дальше — повторять можно",
+   "file": "internal/mcphttp/settle.go",
+   "old": "(e.Unheard || b.Seen == seenOther)",
+   "new": "e.Unheard"
+  },
+  {
+   "name": "S12 ответа не дождались — повторять можно",
+   "file": "internal/mcphttp/settle.go",
+   "old": "(e.Unheard || b.Seen == seenOther)",
+   "new": "b.Seen == seenOther"
+  },
+  {
+   "name": "T1 пределы в описании не сказаны",
+   "file": "internal/mcphttp/tools.go",
+   "old": "if lim.WindowRows > 0 {",
+   "new": "if false {"
+  },
+  {
+   "name": "T2 лишнее поле в схеме — можно",
+   "file": "internal/mcphttp/tools.go",
+   "old": "\"properties\": fields, \"additionalProperties\": false",
+   "new": "\"properties\": fields, \"additionalProperties\": true"
+  },
+  {
+   "name": "T3 причина необязательна",
+   "file": "internal/mcphttp/tools.go",
+   "old": "required = append(required, argFields, argReason)",
+   "new": "required = append(required, argFields)"
+  },
+  {
+   "name": "T4 о несверенном аргументе -check молчит",
+   "file": "internal/mcphttp/tools.go",
+   "old": "if own := t.unchecked(); len(own) > 0 {",
+   "new": "if own := t.unchecked(); len(own) > 0 && false {"
+  },
+  {
+   "name": "T5 тела запроса в -check нет",
+   "file": "internal/mcphttp/tools.go",
+   "old": "if r.body != nil {",
+   "new": "if false {"
+  },
+  {
+   "name": "T6 в схеме не сказано, какое поле обязательно",
+   "file": "internal/mcphttp/tools.go",
+   "old": "if must := t.musts(); len(must) > 0 {",
+   "new": "if must := t.musts(); len(must) < 0 {"
+  },
+  {
+   "name": "D45 ожидаемое поле ни с чем не связано — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "q.expect && !finds[argFields+\".\"+name] && len(q.enum) != 1 {",
+   "new": "q.expect && !finds[argFields+\".\"+name] && len(q.enum) != 1 && false {"
+  },
+  {
+   "name": "D46 искать инструментом, который меняет, — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if r == nil || r.kind != kindRead {\n\t\tp.in(\".in\")",
+   "new": "if r == nil {\n\t\tp.in(\".in\")"
+  },
+  {
+   "name": "D47 взять то, чего чтение не показывает, — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if _, ok := r.show[f.Take]; !ok {",
+   "new": "if false {"
+  },
+  {
+   "name": "D48 искать по тому, чего чтение не показывает, — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if _, ok := r.show[name]; !ok {\n\t\t\tat.add(\"%s does not show it\", r.name)",
+   "new": "if false {\n\t\t\tat.add(\"%s does not show it\", r.name)"
+  },
+  {
+   "name": "D49 найденное не посылается — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if t.find != nil && !used[argFound] {",
+   "new": "if false {"
+  },
+  {
+   "name": "D50 {found}, которого не искали, — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case name == argFound:\n\t\t\tp.add(\"{found} is sent",
+   "new": "case name == argFound && false:\n\t\t\tp.add(\"{found} is sent"
+  },
+  {
+   "name": "D51 искать только по необязательному — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "return strings.HasPrefix(what, argFields+\".\") || !t.args[what].optional",
+   "new": "return true"
+  },
+  {
+   "name": "D52 текст с необязательным значением — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "case !whole && q.optional && !q.part:",
+   "new": "case false:"
+  },
+  {
+   "name": "D53 чтение подменяет метод заголовком",
+   "file": "internal/mcphttp/desc.go",
+   "old": "\n\t\"X-Http-Method-Override\", \"X-Http-Method\", \"X-Method-Override\"}",
+   "new": "}"
+  },
+  {
+   "name": "D54 слова отказа — весь ответ",
+   "file": "internal/mcphttp/desc.go",
+   "old": "if checkPointer(p, ptr); ptr == \"\" {",
+   "new": "if checkPointer(p, ptr); false {"
+  },
+  {
+   "name": "D55 поиску не хватает аргумента — можно",
+   "file": "internal/mcphttp/desc.go",
+   "old": "\t\t\tt.takesFor(p, t.find.in)\n",
+   "new": ""
+  },
+  {
+   "name": "D56 optional — любое слово",
+   "file": "internal/mcphttp/desc.go",
+   "old": "default:\n\t\treturn errors.New(`optional:",
+   "new": "default:\n\t\t*o = optionalAlone\n\t\treturn nil\n\t\treturn errors.New(`optional:"
+  }
+ ]
+}

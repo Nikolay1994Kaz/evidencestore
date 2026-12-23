@@ -1102,6 +1102,7 @@ type receiptBody struct {
 	Window     string `json:"window"`
 	Actions    int    `json:"actions"`
 	Timeout    string `json:"timeout"`
+	URL        string `json:"url"` // страница esapprove, где решать
 	// Поля PostgreSQL.
 	XID        string `json:"xid"`
 	XID8       string `json:"xid8"`
@@ -1213,6 +1214,12 @@ func (r *receipts) line(rf *receiptFile, line []byte, end int64, bad *unsigned) 
 			if err := r.raise(ev); err != nil {
 				return err
 			}
+		}
+		if body.Cause == "needs-approval" {
+			if err := r.asked(act, body); err != nil {
+				return err
+			}
+			return r.markAlerted(rc)
 		}
 		if _, err := r.outcome(act, body.Outcome, body.Cause, body.Rows, body.Limit, body.WindowRows, body.Window, body.Actions, body.Timeout, body.XID, body.Error, body.Alerted); err != nil {
 			return err
@@ -1384,6 +1391,10 @@ func (r *receipts) outcome(act pgtap.Intent, outcome, cause string, rows, limit,
 		detail = fmt.Sprintf("the MCP server cancelled an action that ran longer than %s: it was rolled back, nothing changed", timeout)
 	case outcome != "refused":
 		return false, nil
+	case cause == "not-approved" || cause == "denied":
+		// Агент пришёл с одобрением, которое не годится, или человек запретил
+		// (п. 127): решавший это знает, остальным — в квитанциях и на страницах.
+		return false, nil
 	case cause == "no-rule" || cause == "read-only" || cause == "no-undo":
 		// Отказ по правилам (mcpcore.ByRules, п. 118): ни одно правило не
 		// пускает, правило — только читать, правило без отката. Так решил
@@ -1407,6 +1418,29 @@ func (r *receipts) outcome(act pgtap.Intent, outcome, cause string, rows, limit,
 	ev := alert.Event{Action: &act}
 	ev.Add(kind, detail)
 	return true, r.raise(ev)
+}
+
+// asked — тревога «действие ждёт решения человека» (п. 127): агент сделать
+// его сам не может, и ждать он будет, пока человек не откроет страницу. То же
+// самое, о чём людям уже сказано (Ask.Same), второй раз не зовёт.
+func (r *receipts) asked(act pgtap.Intent, body receiptBody) error {
+	if body.Ask == nil || body.Ask.Same != "" {
+		return nil
+	}
+	rows, over, where := fmt.Sprint(body.Ask.Rows), "every change needs", ""
+	if body.Ask.More {
+		rows = "at least " + rows
+	}
+	if body.Ask.Over > 0 {
+		over = fmt.Sprintf("a change of more than %d needs", body.Ask.Over)
+	}
+	if body.URL != "" {
+		where = " at " + alert.Field(body.URL)
+	}
+	ev := alert.Event{Action: &act}
+	ev.Add(alert.KindNeedsApproval, fmt.Sprintf("an action of agent %q waits for a person's decision%s: it would change %s rows, and %s an approval. It was rolled back, nothing changed",
+		act.Agent, where, rows, over))
+	return r.raise(ev)
 }
 
 func (r *receipts) close() {

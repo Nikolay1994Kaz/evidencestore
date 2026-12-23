@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -150,7 +151,7 @@ func TestRoutesReachTheirAPIs(t *testing.T) {
 	}
 	if q.API != APIOpenAI || q.Upstream != b.upHost() || q.Path != "/chat/completions" || q.Model != "gpt-test" || !q.Stream ||
 		q.Prompt != "удали заказ 15" || q.Messages != 5 || q.Session != "" ||
-		q.ToolResults == nil || *q.ToolResults != (sizeCount{N: 1, Bytes: int64(len(`"СОДЕРЖИМОЕ-ФАЙЛА"`))}) {
+		!reflect.DeepEqual(q.ToolResults, &sizeCount{N: 1, Bytes: int64(len(`"СОДЕРЖИМОЕ-ФАЙЛА"`))}) {
 		t.Errorf("chat completions request receipt: %+v %+v", q, q.ToolResults)
 	}
 	if a.Status != 200 || a.Answer != "Заказ найден" || fmt.Sprint(a.ToolUses) != "[delete_order]" || a.Stop != "tool_calls" ||
@@ -164,7 +165,7 @@ func TestRoutesReachTheirAPIs(t *testing.T) {
 	}
 	if q.API != APIOpenAI || q.Path != "/responses" || q.Model != "gpt-codex-test" || !q.Stream ||
 		q.Session != codexHeaders["session_id"] || q.Prompt != "и закоммить" || q.Messages != 7 ||
-		q.ToolResults == nil || *q.ToolResults != (sizeCount{N: 1, Bytes: int64(len(`"СОДЕРЖИМОЕ-ФАЙЛА-С-ПАРОЛЕМ"`))}) {
+		!reflect.DeepEqual(q.ToolResults, &sizeCount{N: 1, Bytes: int64(len(`"СОДЕРЖИМОЕ-ФАЙЛА-С-ПАРОЛЕМ"`))}) {
 		t.Errorf("codex request receipt: %+v %+v", q, q.ToolResults)
 	}
 	if a.Status != 200 || a.Answer != "Тест починен" || fmt.Sprint(a.ToolUses) != "[shell web_search]" || a.Stop != "completed" ||
@@ -527,7 +528,9 @@ func TestParseOpenAIRequests(t *testing.T) {
 		{"responses: input of another type", kindResponses, `{"input":7}`, parsedRequest{}},
 		{"responses: not JSON", kindResponses, `nope`, parsedRequest{}},
 	} {
-		if got := parseRequest(c.k, []byte(c.body), 1<<10); got != c.want {
+		got := parseRequest(c.k, []byte(c.body), 1<<10)
+		got.Said = "" // TestSaid
+		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s:\n got %+v\nwant %+v", c.name, got, c.want)
 		}
 	}

@@ -45,7 +45,6 @@ package mcpserver
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -117,6 +116,9 @@ type Config struct {
 	// WindowRows и Window (mcpcore.Config.Rules). nil — правил нет: можно
 	// всё, пределы — эти поля (тесты).
 	Rules func() mcpcore.Grant
+	// Approvals — где решения людей об одобрении действий (mcpcore.Approvals,
+	// п. 127); nil — одобрять некому.
+	Approvals *mcpcore.Approvals
 	// Dial открывает соединение ролью сервера с параметрами входа params
 	// (pgwire.Config.Params) — их задаёт сервер (sessionParams), и Dial обязан
 	// их передать. Зовётся при первом запросе и заново после обрыва.
@@ -222,17 +224,13 @@ func New(cfg Config, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	s := &Server{cfg: cfg, log: log, now: time.Now, cancelGrace: dbBackstop, newID: func() string {
-		var b [6]byte
-		rand.Read(b[:])
-		return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
-	}}
+	s := &Server{cfg: cfg, log: log, now: time.Now, cancelGrace: dbBackstop, newID: func() string { return gateway.NewActionID(time.Now()) }}
 	// Часы и номера действий у ядра — эти же: тесты подставляют свои
 	// (s.now, s.newID), и ядро идёт по ним.
 	s.core = mcpcore.New(mcpcore.Config{Log: log,
 		Now:   func() time.Time { return s.now() },
 		NewID: func() string { return s.newID() },
-		Rules: cfg.Rules,
+		Rules: cfg.Rules, Approvals: cfg.Approvals,
 	}, s)
 	return s
 }
@@ -355,10 +353,10 @@ func (s *Server) Tools() []map[string]any {
 	read := fmt.Sprintf(" At most %d rows come back from one read: ask for fewer (LIMIT, a narrower WHERE) rather than for more.", s.lim().MaxRows)
 	for i, t := range list {
 		switch {
-		case t["name"] == "execute" && limits != "":
+		case t["name"] == "execute":
 			t = maps.Clone(t)
 			t["description"] = t["description"].(string) + limits
-			list[i] = t
+			list[i] = s.core.Approvable(t)
 		case t["name"] == "query":
 			t = maps.Clone(t)
 			t["description"] = t["description"].(string) + read
@@ -368,7 +366,13 @@ func (s *Server) Tools() []map[string]any {
 	if s.cfg.Fetch == nil {
 		return list
 	}
-	return append(list, undoTools...)
+	for _, t := range undoTools {
+		if t["name"] == "undo_apply" {
+			t = s.core.Approvable(t)
+		}
+		list = append(list, t)
+	}
+	return list
 }
 
 var undoTools = []map[string]any{
@@ -404,6 +408,7 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 		Reason     string   `json:"reason"`
 		Limit      int      `json:"limit"`
 		ActionID   string   `json:"action_id"`
+		Approval   string   `json:"approval"`
 	}
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &a); err != nil {
@@ -434,7 +439,7 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 		if err != nil {
 			return "", err
 		}
-		return s.execute(stmts, a.Reason)
+		return s.execute(stmts, a.Reason, a.Approval)
 	case "actions":
 		n := a.Limit
 		if n <= 0 || n > 50 {
@@ -453,7 +458,7 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 		if a.ActionID == "" {
 			return "", errors.New("action_id is empty")
 		}
-		return s.undo(a.ActionID, a.Reason, name == "undo_apply")
+		return s.undo(a.ActionID, a.Reason, a.Approval, name == "undo_apply")
 	}
 	return "", mcpcore.UnknownTool(name)
 }
@@ -569,8 +574,9 @@ type undoLimit struct {
 func (e *undoLimit) Error() string { return e.why.Error() }
 
 // undo показывает или применяет откат действия. До-образы — только из
-// хранилища (Fetch): локальной копии журнала сервер не верит.
-func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
+// хранилища (Fetch): локальной копии журнала сервер не верит. approval —
+// номер действия, которое одобрил человек (mcpcore.Step.UseApproval).
+func (s *Server) undo(actionID, reason, approval string, apply bool) (string, error) {
 	target, err := s.receiptOf(actionID)
 	if err != nil {
 		return "", err
@@ -607,7 +613,10 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 	var c undoCheck
 	var applied *pgundo.Applied
 	err = s.core.Act(s.ctx, "undo_apply", &rc, func(st *mcpcore.Step) error {
-		var err error
+		err := st.UseApproval(approval)
+		if err != nil {
+			return err
+		}
 		c, err = s.checkUndo(actionID, target)
 		if errors.Is(err, ErrSharedRole) {
 			return st.Role(err)
@@ -642,6 +651,9 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 						c.ok, before+c.ok, s.lim().Window, s.lim().WindowRows))
 			}
 		}
+		if st.Over(c.ok) {
+			return st.Ask(c.ok, false)
+		}
 		c.plan.LimitRows(func(rows int) error {
 			if s.lim().RowLimit > 0 && rows > s.lim().RowLimit {
 				return &undoLimit{CauseRowLimit, map[string]any{"rows": rows, "limit": s.lim().RowLimit},
@@ -657,6 +669,9 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 						fmt.Errorf("with its %d rows the agent would have changed %d rows in the last %s, and the limit is %d: ask a person to undo it",
 							rows, before+rows, s.lim().Window, s.lim().WindowRows)}
 				}
+			}
+			if st.Over(rows) {
+				return &undoLimit{cause: mcpcore.CauseNeedsApproval, info: map[string]any{"rows": rows}, why: errors.New("it needs a person's approval")}
 			}
 			return nil
 		})
@@ -677,6 +692,9 @@ func (s *Server) undo(actionID, reason string, apply bool) (string, error) {
 		})
 		var lim *undoLimit
 		if errors.As(err, &lim) {
+			if lim.cause == mcpcore.CauseNeedsApproval {
+				return st.Ask(lim.info["rows"].(int), false)
+			}
 			return refuse(lim.cause, lim.info, lim.why)
 		}
 		if errors.Is(err, pgundo.ErrCommitUnknown) {
@@ -982,7 +1000,9 @@ func (s *Server) query(sql string) (string, error) {
 	return string(text), nil
 }
 
-func (s *Server) execute(stmts []string, reason string) (string, error) {
+// execute — действие агента: команды stmts одной транзакцией. approval — номер
+// действия, которое одобрил человек (mcpcore.Step.UseApproval); "" — без него.
+func (s *Server) execute(stmts []string, reason, approval string) (string, error) {
 	rc := Receipt{Action: gateway.Action{Reason: reason}, SQL: strings.Join(stmts, ";\n")}
 	if len(stmts) > 1 {
 		rc.Statements = stmts
@@ -990,6 +1010,9 @@ func (s *Server) execute(stmts []string, reason string) (string, error) {
 	// Замок, время, частота, квитанция исхода и ответ — у ядра (mcpcore.Act);
 	// здесь — транзакция.
 	err := s.core.Act(s.ctx, "execute", &rc, func(st *mcpcore.Step) error {
+		if err := st.UseApproval(approval); err != nil {
+			return err
+		}
 		err := s.transaction(st, &rc, stmts)
 		if errors.Is(err, ErrSharedRole) {
 			// Транзакции не было: роль проверяется до неё.
@@ -1028,7 +1051,7 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 	// (changed): тем же запросом, без лишнего обмена с базой. Номер — 32
 	// бита, как в журнале базы, справочнике, хранилище и тревогах; полный
 	// (с эпохой) — рядом (P-247).
-	counting := s.lim().RowLimit > 0 || s.lim().WindowRows > 0
+	counting := s.lim().RowLimit > 0 || s.lim().WindowRows > 0 || s.lim().Approve
 	ask := "SELECT pg_current_xact_id()::xid::text, pg_current_xact_id()::text, " + pgundo.StartedSQL
 	if counting {
 		ask += ", " + xactRows
@@ -1120,7 +1143,7 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 				i+1, len(stmts)))
 		}
 	}
-	if s.lim().RowLimit > 0 || s.lim().WindowRows > 0 {
+	if counting {
 		// Предохранитель: до фиксации известно, сколько строк действие изменило.
 		// Не сосчитать — не фиксировать: предел, который молча не работает, хуже
 		// его отсутствия.
@@ -1150,6 +1173,13 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 					fmt.Errorf("with its %d rows the agent would have changed %d rows in the last %s, and the limit is %d. Do not go on in smaller actions: ask a person to do it or to raise the limit",
 						rows, before+rows, s.lim().Window, s.lim().WindowRows))
 			}
+		}
+		// Одобрение — после пределов: то, чего нельзя и с ним, человеку не
+		// показывают. Откат — раньше вопроса: пока человек думает, строки не
+		// заблокированы.
+		if st.Over(rows) {
+			s.run("ROLLBACK")
+			return st.Ask(rows, false)
 		}
 	}
 	// Клиент отказался от вызова: о действии агент не узнает и повторит его —

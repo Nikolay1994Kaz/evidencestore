@@ -1,0 +1,107 @@
+{
+ "packages": [
+  "./cmd/esgate/",
+  "./cmd/esapprove/",
+  "./internal/view/"
+ ],
+ "run": "(UsersAccess|Check|Nobody|KeyOfItsOwn|Main|Lock|Actions)",
+ "note": "Что нужно установщикам страницы одобрений (DECISIONS, п. 129): права человеку без нового токена (esgate users access) и esapprove -check — читает всё, что читает запуск, и говорит, кто решает. Сами установщики проверяют scripts/linux-check.py и scripts/windows-check.ps1.",
+ "mutations": [
+  {
+   "name": "U1 новый access не записан",
+   "file": "cmd/esgate/users.go",
+   "old": "\tif access != nil {\n\t\tp.Access = *access\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "U2 новый sees не записан",
+   "file": "cmd/esgate/users.go",
+   "old": "\tif sees != nil {\n\t\tp.Sees = *sees\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "U3 не названный access — пустой",
+   "file": "cmd/esgate/users.go",
+   "old": "\t\t\tif named[\"access\"] {\n",
+   "new": "\t\t\tif named[\"access\"] || named[\"sees\"] {\n"
+  },
+  {
+   "name": "U4 не названный sees — пустой",
+   "file": "cmd/esgate/users.go",
+   "old": "\t\t\tif named[\"sees\"] {\n",
+   "new": "\t\t\tif named[\"access\"] || named[\"sees\"] {\n"
+  },
+  {
+   "name": "U5 access без единой службы принят",
+   "file": "cmd/esgate/users.go",
+   "old": "\tif access != nil && len(*access) == 0 {\n",
+   "new": "\tif false {\n"
+  },
+  {
+   "name": "U6 чего менять, не сказано — принято",
+   "file": "cmd/esgate/users.go",
+   "old": "\tif name == \"\" || access == nil && sees == nil {\n",
+   "new": "\tif name == \"\" {\n"
+  },
+  {
+   "name": "C1 ключ сервера проверку прошёл",
+   "file": "cmd/esapprove/main.go",
+   "old": "\tif err := ownKey(cfg); err != nil {\n\t\treturn err\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "C2 сертификат проверкой не прочитан",
+   "file": "cmd/esapprove/main.go",
+   "old": "\t\tif _, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey); err != nil {",
+   "new": "\t\tif _, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey); err != nil && cfg.Listen == \"\" {"
+  },
+  {
+   "name": "C3 голова рядом с решениями проверку прошла",
+   "file": "cmd/esapprove/main.go",
+   "old": "\tif err := checkFiles(configPath, cfg); err != nil {\n\t\treturn err\n\t}\n\tif cfg.TLSCert",
+   "new": "\tif cfg.TLSCert"
+  },
+  {
+   "name": "C4 чего не прочесть, сказано, а код — 0",
+   "file": "cmd/esapprove/main.go",
+   "old": "\t\t\terrs = append(errs, fmt.Errorf(\"the receipts of the server %q cannot be read: %w\", s.Name, err))\n",
+   "new": "\t\t\tfmt.Fprintf(out, \"the receipts of the server %q cannot be read: %v\\n\", s.Name, err)\n"
+  },
+  {
+   "name": "C5 некому решать — не сказано",
+   "file": "cmd/esapprove/main.go",
+   "old": "\tif len(who) == 0 {\n\t\tfmt.Fprintf(out, \"nobody decides yet",
+   "new": "\tif false {\n\t\tfmt.Fprintf(out, \"nobody decides yet"
+  },
+  {
+   "name": "C6 агент среди тех, кто решает",
+   "file": "cmd/esapprove/main.go",
+   "old": "\t\tcase p.Allowed && (p.Owner != \"\" || p.Vouches != \"\"):\n",
+   "new": "\t\tcase p.Allowed && p.Vouches != \"\":\n"
+  },
+  {
+   "name": "C7 отказ проверки — код 0",
+   "file": "cmd/esapprove/main.go",
+   "old": "\t\tfail(checkSettings(*configPath, cfg, os.Stdout))\n",
+   "new": "\t\t_ = checkSettings(*configPath, cfg, os.Stdout)\n"
+  },
+  {
+   "name": "C8 проверка открывает журнал службы",
+   "file": "cmd/esapprove/main.go",
+   "old": "\tif *check {\n",
+   "new": "\tif _, err := openLog(cfg.Log); err == nil && *check {\n"
+  },
+  {
+   "name": "V1 каталога квитанций нет, а проверка прошла",
+   "file": "internal/view/actions.go",
+   "old": "\t\tif _, err := os.ReadDir(filepath.Dir(mask)); err != nil {\n\t\t\treturn 0, err\n\t\t}\n",
+   "new": "\t\t_ = os.Getpid() + len(filepath.Dir(mask))\n"
+  },
+  {
+   "name": "V2 файл замка — среди квитанций",
+   "file": "internal/view/actions.go",
+   "old": "return strings.HasSuffix(p, \".lock\") }), err",
+   "new": "return strings.HasSuffix(p, \".locked\") }), err"
+  }
+ ]
+}

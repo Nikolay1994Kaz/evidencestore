@@ -146,7 +146,7 @@ func (g *Gateway) browserEvent(w http.ResponseWriter, r *http.Request) (*browser
 	}
 	// Лексемы — до разбора: восемь мебибайт пустых объектов ("files":
 	// [{},{},…]) разбор держал бы в памяти в сотни мегабайт, и предел
-	// maxBrowserFiles отказывал бы только после него (P-926).
+	// maxBrowserFiles отказывал бы только после него (P-971).
 	if err := jsonTokensWithin(raw, maxBrowserTokens); err != nil {
 		return nil, fmt.Errorf("the event: %w", err)
 	}
@@ -249,8 +249,10 @@ func (g *Gateway) browserSent(who person, ev *browserEvent, now time.Time) error
 	// файла.
 	page, _ := g.args.redactClip(ev.Page, false, 512, nil)
 	rb := requestBody{
-		Req: req, TokenID: who.tokenID, Via: who.via, Email: who.email,
+		Req: req, TokenID: who.tokenID, Via: who.via, Email: who.email, Owner: who.owner,
 		Route: BrowserRoute, Path: page,
+		// Сеанса у сайта шлюз не знает: номер — только из самого текста.
+		Ticket: g.tickets.of(who.name, "", req, ev.Text, askedPerson, now),
 		Prompt: text, PromptCut: cut, Files: files,
 		Bytes: int64(len(ev.Text)), SHA256: sum,
 		Seen: seen,

@@ -331,7 +331,7 @@ func TestUsersAddAServiceThatVouches(t *testing.T) {
 		}
 		return utf8.RuneCountInString(line[:i])
 	}
-	if code != 0 || len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "NAME ACCESS DEPARTMENT SEES EXPIRES EMAIL VOUCHES FROM DOMAIN GROUPS" ||
+	if code != 0 || len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "NAME ACCESS DEPARTMENT SEES EXPIRES EMAIL VOUCHES FROM DOMAIN GROUPS OWNER" ||
 		column(lines[1], "X-OpenWebUI-User-Email") != column(lines[0], "VOUCHES") || column(lines[1], "10.0.0.5,10.0.1.0/24") != column(lines[0], "FROM") ||
 		column(lines[2], "petrova@office.kz") != column(lines[0], "EMAIL") {
 		t.Fatalf("list:\n%s", out)
@@ -713,5 +713,134 @@ func TestUsersServerFileErrors(t *testing.T) {
 		if _, err := os.Stat(f); !os.IsNotExist(err) {
 			t.Fatalf("a refused command wrote %s", f)
 		}
+	}
+}
+
+// ⭐ П. 124: агент без человека — свой токен и тот, кто за него отвечает;
+// ответственного меняют без нового токена, а убранный человек оставляет
+// агента за дверью, и команда об этом говорит.
+func TestUsersAgentWithAnOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	for _, name := range []string{"ivanov", "petrova"} {
+		if code, _, errs := usersRun(t, "", "add", "-file", path, "-name", name, "-access", "llm"); code != 0 {
+			t.Fatalf("add %s: %s", name, errs)
+		}
+	}
+	code, out, errs := usersRun(t, "", "add", "-file", path, "-name", "nightly", "-access", "llm", "-owner", "ivanov")
+	if code != 0 || !strings.Contains(errs, "the token of the agent nightly") || !strings.Contains(errs, "ivanov answers for what is done with it") {
+		t.Fatalf("add the agent: %d %s", code, errs)
+	}
+	token := strings.TrimSpace(out)
+	if name, ok := who(t, path, "llm", token); name != "nightly" || !ok {
+		t.Fatalf("the gateway does not let the agent in: %q %v", name, ok)
+	}
+	if code, _, errs := usersRun(t, "", "owner", "-file", path, "-name", "nightly", "-owner", "petrova"); code != 0 || !strings.Contains(errs, "petrova answers for nightly now (it was ivanov)") {
+		t.Fatalf("owner: %d %s", code, errs)
+	}
+	if name, ok := who(t, path, "llm", token); name != "nightly" || !ok {
+		t.Fatal("a new owner changed the agent's token")
+	}
+	if code, _, errs := usersRun(t, "", "revoke", "-file", path, "-name", "petrova"); code != 0 || !strings.Contains(errs, "nobody answers for nightly now") {
+		t.Fatalf("revoke the owner: %d %s", code, errs)
+	}
+	if name, ok := who(t, path, "llm", token); name != "nightly" || ok {
+		t.Fatalf("an agent nobody answers for is let in: %q %v", name, ok)
+	}
+	if _, out, _ := usersRun(t, "", "list", "-file", path); !strings.Contains(out, "petrova (not a person on the list: nobody lets it in)") {
+		t.Fatalf("list does not say that nobody answers for the agent:\n%s", out)
+	}
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"an owner not on the list": {[]string{"add", "-name", "b2", "-access", "llm", "-owner", "nobody"}, "-owner nobody is not on the list"},
+		"an agent for an agent":    {[]string{"add", "-name", "b2", "-access", "llm", "-owner", "nightly"}, "-owner nightly is not a person"},
+		"owner of a person":        {[]string{"owner", "-name", "ivanov", "-owner", "ivanov"}, "ivanov is not an agent with an owner"},
+		"no such agent":            {[]string{"owner", "-name", "b3", "-owner", "ivanov"}, "b3 is not on the list"},
+		"nobody named":             {[]string{"owner", "-name", "nightly"}, "-name (the agent) and -owner"},
+	} {
+		if code, _, errs := usersRun(t, "", append(c.args, "-file", path)...); code != 1 || !strings.Contains(errs, c.want) {
+			t.Errorf("%s: %d %s; want an error saying %q", name, code, errs, c.want)
+		}
+	}
+}
+
+// Права меняют командой: токен прежний, не названное в команде — как было, и
+// сказано, что было. Список, который службы не примут, не пишется.
+func TestUsersAccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	_, out, _ := usersRun(t, "", "add", "-file", path, "-name", "petrova", "-access", "llm", "-department", "Склад", "-email", "p@office.kz")
+	token := strings.TrimSpace(out)
+	if code, _, errs := usersRun(t, "", "add", "-file", path, "-name", "nightly", "-access", "llm", "-owner", "petrova"); code != 0 {
+		t.Fatal(errs)
+	}
+	person := func() users.Person {
+		t.Helper()
+		f, err := users.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.People[f.Find("petrova")]
+	}
+	was := person()
+	for _, x := range []struct {
+		args         []string
+		access, sees []string
+		want         string
+	}{
+		{[]string{"-access", "llm,approve", "-sees", "Склад;Отдел продаж"}, []string{"llm", "approve"}, []string{"Склад", "Отдел продаж"},
+			"petrova may use llm,approve now (it was llm) and sees Склад,Отдел продаж (it was nobody); the token is the same"},
+		{[]string{"-access", "approve"}, []string{"approve"}, []string{"Склад", "Отдел продаж"}, "petrova may use approve now (it was llm,approve); the token is the same"},
+		{[]string{"-sees", "*"}, []string{"approve"}, []string{"*"}, "sees * (it was Склад,Отдел продаж)"},
+		{[]string{"-sees", ""}, []string{"approve"}, nil, "sees nobody (it was *)"},
+	} {
+		code, out, errs := usersRun(t, "", append([]string{"access", "-file", path, "-name", "petrova"}, x.args...)...)
+		if code != 0 || out != "" || !strings.Contains(errs, x.want) {
+			t.Fatalf("%q: %d %q %s; want %q", x.args, code, out, errs, x.want)
+		}
+		got := person()
+		if !slices.Equal(got.Access, x.access) || !slices.Equal(got.Sees, x.sees) || got.Token != was.Token || got.Department != was.Department || got.Email != was.Email {
+			t.Fatalf("%q: %+v", x.args, got)
+		}
+	}
+	if _, ok := who(t, path, "llm", token); ok {
+		t.Error("the gateway lets in a person whose access has lost it")
+	}
+	if name, ok := who(t, path, "approve", token); name != "petrova" || !ok {
+		t.Errorf("the page of approvals does not let the person in with the same token: %q %v", name, ok)
+	}
+	before, _ := os.ReadFile(path)
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"nothing to change":  {[]string{"-name", "petrova"}, "-name and what to change are required"},
+		"nobody named":       {[]string{"-access", "llm"}, "-name and what to change are required"},
+		"no service":         {[]string{"-name", "petrova", "-access", ""}, "-access names no service: esgate users revoke"},
+		"not on the list":    {[]string{"-name", "sidorov", "-access", "llm"}, "sidorov is not on the list"},
+		"a wrong service":    {[]string{"-name", "petrova", "-access", "a/b"}, "the list would be wrong"},
+		"an agent with sees": {[]string{"-name", "nightly", "-sees", "*"}, "the list would be wrong"},
+	} {
+		if code, _, errs := usersRun(t, "", append([]string{"access", "-file", path}, c.args...)...); code != 1 || !strings.Contains(errs, c.want) {
+			t.Errorf("%s: %d %s; want an error saying %q", name, code, errs, c.want)
+		}
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Error("a refused command changed the list")
+	}
+}
+
+// Таблицей — тоже: столбец «Ответственный»; тот, кто отвечает, может стоять
+// ниже своего агента, а ответственного не из списка таблица не проносит.
+func TestUsersIssueWithOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	if code, _, errs := usersRun(t, "Логин;Доступ;Ответственный\nnightly;llm;ivanov\nivanov;llm;\n", "issue", "-file", path, "-csv", "-"); code != 0 {
+		t.Fatalf("issue: %d %s", code, errs)
+	}
+	if f, _ := users.Open(path); f.People[f.Find("nightly")].Owner != "ivanov" || f.People[f.Find("ivanov")].Owner != "" {
+		t.Fatalf("issued: %+v", f.People)
+	}
+	if code, _, errs := usersRun(t, "name,access,owner\nb2,llm,sidorov\n", "issue", "-file", path, "-csv", "-"); code != 1 || !strings.Contains(errs, "line 2: -owner sidorov is not on the list") {
+		t.Fatalf("an owner not on the list: %d %s", code, errs)
 	}
 }

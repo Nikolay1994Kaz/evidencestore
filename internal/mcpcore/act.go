@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/approval"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 )
 
@@ -96,6 +97,9 @@ type Step struct {
 	// notStarted — функция адаптера сказала: действие не началось
 	// (NotStarted), квитанции исхода не будет.
 	notStarted bool
+	// decision — решение человека, по которому действие идёт (UseApproval);
+	// nil — без одобрения.
+	decision *approval.Decision
 }
 
 // ActionID — номер действия: в квитанциях, в ответе агенту; у системы — ключ
@@ -106,13 +110,18 @@ func (st *Step) ActionID() string { return st.b.Common().ActionID }
 // сборщик берёт изменение целиком как действие агента (DECISIONS, п. 42).
 // refs — на что оно ссылается в системе (у PostgreSQL — транзакция). Шаг —
 // undo, если действие откатывает другое (Undoes), иначе intent. Без файла
-// квитанций — ничего. Не записалось — действия не должно быть.
+// квитанций — ничего. Не записалось — действия не должно быть. Действие идёт
+// по одобрению человека — решение, как его подписал esapprove, в намерении.
 func (st *Step) Intent(refs ...gateway.Ref) error {
 	step := alert.StepIntent
 	if st.b.Common().Undoes != "" {
 		step = alert.StepUndo
 	}
-	if err := st.c.Intent(st.b, step, refs...); err != nil {
+	var by *gateway.Approval
+	if d := st.decision; d != nil {
+		by = &gateway.Approval{Format: approval.Format, Credential: d.Line}
+	}
+	if err := st.c.intent(st.b, step, by, refs...); err != nil {
 		return err
 	}
 	st.intent = true
@@ -191,6 +200,11 @@ func (st *Step) NotStarted(err error) error {
 	return err
 }
 
+// slowAnswer — действие, которое шло дольше, клиент мог и не дождаться: у
+// иных предел на вызов — десятки секунд, а у самых нетерпеливых и десять (в
+// тестах — меньше).
+var slowAnswer = 10 * time.Second
+
 // Act ведёт одно действие агента — инструмент tool, тело b — в том же
 // порядке, что раньше execute у PostgreSQL:
 //
@@ -210,10 +224,11 @@ func (st *Step) NotStarted(err error) error {
 //
 // fn вернула NotStarted — квитанции исхода нет, ответ — её ошибка как есть.
 func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) error) error {
+	began := time.Now() // не часы ядра: сколько ждёт клиент
 	a := b.Common()
 	a.ActionID = c.cfg.NewID()
 	a.Agent, a.Tool, a.Client, a.Outcome = c.adapter.Settings().Agent, tool, c.client, "failed"
-	a.Policy = c.policyRef()
+	a.Policy, a.Owner = c.policyRef(), c.owner()
 	unlock, err := c.ActionLock(ctx)
 	if err != nil {
 		return &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageLock, Err: err}
@@ -225,10 +240,11 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 		return &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageStopped, Err: err}
 	}
 	// Действия агента, оборвавшиеся посреди (сервер убит, паника, квитанция
-	// исхода не записалась), — их исходы у системы, раньше этого: пока
-	// исхода нет, они в счёте окна худшим случаем. Не вышло — действие идёт,
-	// следующее спросит снова.
-	if !c.settled.Load() {
+	// исхода не записалась, убит другой сеанс того же агента; P-957), — их
+	// исходы у системы, раньше этого: под замком идущих действий нет, и
+	// открытое — оборвано. Пока исхода нет, они в счёте окна худшим случаем. Не
+	// вышло — действие идёт, следующее спросит снова.
+	if c.cutIn() {
 		sctx := ctx
 		if sctx == nil {
 			sctx = context.Background()
@@ -256,6 +272,11 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 	if err != nil {
 		a.Error = err.Error()
 	}
+	// Агент мог не узнать, чем действие кончилось: клиент отказался, когда оно
+	// уже шло, или молча перестал ждать — по stdio об этом не сказано никак, и
+	// судить остаётся по времени. То же — об отказе, который рассказал агенту о
+	// первом таком же изменении (repeat.go).
+	a.Unheard = c.mindsRepeats() && (st.intent || a.Cause == CauseRepeated) && (Stopped(ctx) != nil || time.Since(began) >= slowAnswer)
 	if a.Outcome == "committed" && !st.intent {
 		c.log.Error("an action was committed without its intent: the collector keeps its change as a fingerprint, not as the agent's action",
 			"action", a.ActionID, "tool", tool)
@@ -265,7 +286,6 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 		// Действие без квитанции — дыра в учёте: о ней должен узнать и агент, и
 		// оператор. Намерение осталось без исхода: следующее действие спросит
 		// систему, чем это кончилось (Settle).
-		c.settled.Store(false)
 		c.log.Error("receipt not written", "action", a.ActionID, "outcome", a.Outcome, "err", werr)
 		return &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Cause: a.Cause, Stage: stage, Err: err, Lost: werr}
 	}
@@ -333,7 +353,7 @@ func (c *Core) Note(tool string, b Body, err error) {
 	a := b.Common()
 	a.ActionID, a.Time = c.cfg.NewID(), c.now().UTC().Format(time.RFC3339Nano)
 	a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client
-	a.Policy = c.policyRef()
+	a.Policy, a.Owner = c.policyRef(), c.owner()
 	if err != nil {
 		a.Error = err.Error()
 	}

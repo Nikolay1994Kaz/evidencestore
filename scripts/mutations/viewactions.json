@@ -21,8 +21,8 @@
     {
       "name": "W3 файл замка читается как квитанции",
       "file": "internal/view/actions.go",
-      "old": "\t\t\tif strings.HasSuffix(p, \".lock\") {\n",
-      "new": "\t\t\tif false {\n"
+      "old": "\treturn slices.DeleteFunc(all, func(p string) bool { return strings.HasSuffix(p, \".lock\") }), err\n",
+      "new": "\treturn all, err\n"
     },
     {
       "name": "W4 исход не отмечен как записанный",

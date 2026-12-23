@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 )
 
@@ -156,5 +157,37 @@ func TestRefusalTakesOnlyWhatTheToolReads(t *testing.T) {
 	json.Unmarshal(rs[len(rs)-1].Body, &b)
 	if b.Query != "ВЫБРАТЬ 1" || b.QuerySHA256 != "" {
 		t.Errorf("the refusal of a short query: %+v", b)
+	}
+}
+
+// ⭐ П. 126: номер действия из ответа сервера 1С — зафиксированного,
+// отказанного, не начавшегося и с неизвестным исходом — находит шлюз перед
+// моделью (llmgate.ActionsIn), а номера из списка прежних действий — нет.
+func TestGatewayFindsTheActionNumber(t *testing.T) {
+	for name, c := range map[string]struct {
+		cfg     Config
+		spoil   func(e env)
+		refused bool
+	}{
+		"committed": {},
+		"refused":   {cfg: Config{RowLimit: 2}, spoil: func(e env) { e.f.rows = 3 }, refused: true},
+		"not begun": {spoil: func(e env) { e.f.dropBefore = true }, refused: true},
+		"unknown":   {spoil: func(e env) { e.f.loseAnswer = true; e.fenceFails() }, refused: true},
+	} {
+		e := newEnv(t, c.cfg)
+		if c.spoil != nil {
+			c.spoil(e)
+		}
+		text, isErr, _ := e.call(t, context.Background(), "execute", ops)
+		id := e.receipts(t)[0].body.ActionID
+		raw, _ := json.Marshal(text)
+		if got := llmgate.ActionsIn(raw); isErr != c.refused || !slices.Equal(got, []string{id}) {
+			t.Errorf("%s: error %v, the gateway finds %q, want %q\n%s", name, isErr, got, id, text)
+		}
+		list, _, _ := e.call(t, context.Background(), "actions", `{}`)
+		raw, _ = json.Marshal(list)
+		if got := llmgate.ActionsIn(raw); len(got) != 0 || !strings.Contains(list, id) {
+			t.Errorf("%s: the gateway takes %q from the list of actions: %s", name, got, list)
+		}
 	}
 }

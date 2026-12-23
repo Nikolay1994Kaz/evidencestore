@@ -24,10 +24,35 @@ var (
 	ourProviderRe = regexp.MustCompile(`^\s*model_provider\s*=\s*["']` + Provider + `["']\s*(#.*)?$`)
 	mcpTableRe    = regexp.MustCompile(`^mcp_servers\.[^.]+$`)
 	ourTokenRe    = regexp.MustCompile(`^\s*bearer_token_env_var\s*=\s*["']` + TokenEnv + `["']\s*(#.*)?$`)
-	ourInlineRe   = regexp.MustCompile(`^\s*http_headers\s*=\s*\{\s*["']?Authorization["']?\s*=\s*["']Bearer ` + tokenPrefix + `[A-Za-z0-9_-]+["']\s*\}\s*(#.*)?$`)
+	ourInlineRe   = regexp.MustCompile(`^\s*http_headers\s*=\s*\{\s*["']?Authorization["']?\s*=\s*["']Bearer ` + tokenPrefix + `[A-Za-z0-9_-]+["']\s*(,\s*["']?` + waitHeader + `["']?\s*=\s*["']\d+["']\s*)?\}\s*(#.*)?$`)
 	lineEndRe     = regexp.MustCompile(`\r\n|\n|\r`)
 	ourOtelRe     = regexp.MustCompile(`["']?x-es-token["']?\s*=`)
 )
+
+// Codex ждёт ответа инструмента минуту, если ему не сказать иного, а вызов
+// сервера MCP может ждать решения человека (DECISIONS, п. 128). Поэтому пишутся
+// оба: предел вызова у самого Codex (tool_timeout_sec) и заголовок, по которому
+// сервер знает, сколько ждать (mcpcore.WaitHeader). Предел больше: решили — ещё
+// идёт само изменение. Дольше десяти минут не ждать: Codex, в отличие от Claude
+// Code, в фон такой вызов не уводит, и сеанс стоит.
+const (
+	waitHeader  = "x-es-wait"
+	waitSeconds = "600"
+	toolTimeout = "900"
+)
+
+// codexServer — таблица сервера MCP: токен — в самом файле (inline) или из
+// ES_TOKEN.
+func codexServer(m Server, token string, inline bool) string {
+	wait := `"` + waitHeader + `" = "` + waitSeconds + `"`
+	lines := []string{"[mcp_servers." + m.Name + "]", `url = "` + m.URL + `"`}
+	if inline {
+		lines = append(lines, `http_headers = { "Authorization" = "Bearer `+token+`", `+wait+` }`)
+	} else {
+		lines = append(lines, `bearer_token_env_var = "`+TokenEnv+`"`, `http_headers = { `+wait+` }`)
+	}
+	return join(append(lines, "tool_timeout_sec = "+toolTimeout))
+}
 
 // tableName — имя таблицы из её заголовка, без пробелов и кавычек.
 func tableName(line string) (string, bool) {
@@ -196,15 +221,7 @@ func CodexConfig(old string, s *Setup, inline bool) string {
 	if len(servers) > 0 || inline {
 		left = withoutServers(left)
 		for _, m := range servers {
-			auth := `bearer_token_env_var = "` + TokenEnv + `"`
-			if inline {
-				auth = `http_headers = { "Authorization" = "Bearer ` + s.Token + `" }`
-			}
-			tables += "\n" + join([]string{
-				"[mcp_servers." + m.Name + "]",
-				`url = "` + m.URL + `"`,
-				auth,
-			})
+			tables += "\n" + codexServer(m, s.Token, inline)
 		}
 	}
 	header := `env_http_headers = { "x-es-token" = "` + TokenEnv + `" }`
@@ -241,11 +258,7 @@ func codexObserve(old string, s *Setup) string {
 		parts = append(parts, text)
 	}
 	for _, m := range s.Servers() {
-		parts = append(parts, join([]string{
-			"[mcp_servers." + m.Name + "]",
-			`url = "` + m.URL + `"`,
-			`http_headers = { "Authorization" = "Bearer ` + s.Token + `" }`,
-		}))
+		parts = append(parts, codexServer(m, s.Token, true))
 	}
 	return strings.Join(append(parts, otelTable(s)), "\n")
 }

@@ -10,7 +10,8 @@ package mcpcore
 // ОТМЕНА (п. 68). Клиент сетевого режима отказывается от вызова, оборвав
 // соединение или прислав notifications/cancelled (HandleContext): адаптер
 // останавливает вызов там, где это ещё ничего не фиксирует, и ответа нет.
-// По stdio вызов идёт до конца, как прежде.
+// По stdio вызов идёт до конца, как прежде; отменить можно только ожидание
+// решения человека (await.go): действие в нём ещё не началось.
 //
 // ПАНИКА (P-610). Паника в вызове — в адаптере или в ядре — не роняет сервер
 // и не держит агента: вызов отвечает ошибкой JSON-RPC, в журнал сервера —
@@ -20,6 +21,7 @@ package mcpcore
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +30,8 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -85,14 +89,41 @@ func (e UnknownTool) Error() string { return "unknown tool: " + string(e) }
 // Serve читает запросы из in и пишет ответы в out, пока in не закроют:
 // закрытый ввод — сигнал клиента завершаться.
 func (c *Core) Serve(in io.Reader, out io.Writer) error {
-	r := bufio.NewReaderSize(in, 1<<20)
+	turn := new(sync.Mutex)
+	turn.Lock()
+	return c.ServeTurn(in, out, turn)
+}
+
+// ServeTurn — Serve, у которого очередь вызовов видна зовущему: turn занят,
+// пока вызов идёт, и свободен, пока сервер ждёт строку. Зовущий отдаёт его
+// занятым; остановке сервера довольно взять его, чтобы идущий вызов дописал
+// исход.
+//
+// Вызовы идут по одному, кроме тех, что ждут решения человека (await.go): они
+// ждут рядом, сервер тем временем читает дальше, а решено — вызов берёт
+// очередь, как прочие.
+func (c *Core) ServeTurn(in io.Reader, out io.Writer, turn *sync.Mutex) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	w := &stdioWaits{c: c, out: out, turn: turn, ctx: ctx, calls: map[string]context.CancelCauseFunc{}}
+	defer func() {
+		// Ввод закрыт — клиента нет: ждать решения некому, а вызов, который уже
+		// пошёл, доходит до конца.
+		cancel()
+		turn.Unlock()
+		w.running.Wait()
+		turn.Lock()
+	}()
+	r := bufio.NewReaderSize(turnReader{in, turn}, 1<<20)
 	for {
 		line, err := r.ReadBytes('\n')
 		if len(strings.TrimSpace(string(line))) > 0 {
-			if resp := c.Handle(line); resp != nil {
-				if _, werr := out.Write(append(resp, '\n')); werr != nil {
-					return werr
+			if h := c.hold(line); h == nil || !w.start(line, h) {
+				if resp := c.Handle(line); resp != nil {
+					if werr := w.write(resp); werr != nil {
+						return werr
+					}
 				}
+				w.cancelled(line)
 			}
 		}
 		if err == io.EOF {
@@ -102,6 +133,117 @@ func (c *Core) Serve(in io.Reader, out io.Writer) error {
 			return err
 		}
 	}
+}
+
+// turnReader — ввод сервера по stdio: пока он ждёт строку, очередь свободна;
+// пока строка (вызов) обрабатывается и ответ пишется — занята.
+type turnReader struct {
+	r    io.Reader
+	turn *sync.Mutex
+}
+
+func (t turnReader) Read(p []byte) (int, error) {
+	t.turn.Unlock()
+	defer t.turn.Lock()
+	return t.r.Read(p)
+}
+
+// stdioWaits — вызовы сервера по stdio, которые ждут решения человека.
+type stdioWaits struct {
+	c       *Core
+	turn    *sync.Mutex
+	ctx     context.Context // жив, пока жив ввод
+	running sync.WaitGroup
+
+	// Замки разные: клиент, который не читает вывод, держит пишущего, а сервер
+	// тем временем читает его строки — и отмену среди них.
+	outMu sync.Mutex // строки вывода не перемешиваются
+	out   io.Writer
+	mu    sync.Mutex
+	calls map[string]context.CancelCauseFunc // id запроса → его отмена
+}
+
+func (w *stdioWaits) write(msg []byte) error {
+	w.outMu.Lock()
+	defer w.outMu.Unlock()
+	_, err := w.out.Write(append(msg, '\n'))
+	return err
+}
+
+// start отправляет вызов line ждать решения; false — ждущих уже много или
+// запрос с тем же id уже ждёт: вызов идёт сразу.
+func (w *stdioWaits) start(line []byte, h *held) bool {
+	name := cmp.Or(h.client, clientName(w.c.client))
+	if name == claudeCode && h.token != nil {
+		h.patient(-1)
+	}
+	id := string(h.id)
+	ctx, cancel := context.WithCancelCause(w.ctx)
+	w.mu.Lock()
+	_, same := w.calls[id]
+	full := len(w.calls) >= maxHeld
+	if !same && !full {
+		w.calls[id] = cancel
+	}
+	w.mu.Unlock()
+	if same || full {
+		cancel(nil)
+		return false
+	}
+	w.running.Add(1)
+	go func() {
+		defer w.running.Done()
+		defer cancel(nil)
+		began, n := time.Now(), 0
+		err := h.wait(ctx, nil, func() error {
+			n++
+			if msg := h.progress(n); msg != nil {
+				return w.write(msg)
+			}
+			return nil
+		})
+		w.turn.Lock()
+		defer w.turn.Unlock()
+		w.mu.Lock()
+		delete(w.calls, id)
+		w.mu.Unlock()
+		if err != nil || ctx.Err() != nil {
+			return // клиент отказался или ушёл: ответа нет, изменения тоже
+		}
+		if resp := w.c.HandleContext(withWaited(context.Background(), time.Since(began)), line); resp != nil {
+			w.write(resp)
+		}
+	}()
+	return true
+}
+
+// cancelled — line отменяет ждущий вызов (notifications/cancelled): ожидание
+// кончено, ответа на него не будет.
+func (w *stdioWaits) cancelled(line []byte) {
+	var n struct {
+		Method string `json:"method"`
+		Params struct {
+			RequestID json.RawMessage `json:"requestId"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(line, &n) != nil || n.Method != "notifications/cancelled" {
+		return
+	}
+	w.mu.Lock()
+	cancel := w.calls[string(n.Params.RequestID)]
+	w.mu.Unlock()
+	if cancel != nil {
+		cancel(errors.New("the client sent notifications/cancelled"))
+	}
+}
+
+// clientName — имя клиента MCP из сведений о нём (clientInfo).
+func clientName(info json.RawMessage) string {
+	var c struct {
+		Name string `json:"name"`
+	}
+	json.Unmarshal(info, &c)
+	return c.Name
 }
 
 // Handle отвечает на одно сообщение. nil — отвечать нечего (уведомление).
@@ -197,7 +339,6 @@ func (c *Core) failed(req request, p any) []byte {
 	c.adapter.Close()
 	// Если это было действие, его намерение — без исхода: следующее действие
 	// агента сначала спросит систему, чем оно кончилось (settle.go).
-	c.settled.Store(false)
 	return reply(req.ID, nil, &rpcError{Code: -32603, Message: ErrInternal.Error() +
 		". If it was an action, its outcome is not known yet: do not repeat it; ask a person to check it"})
 }

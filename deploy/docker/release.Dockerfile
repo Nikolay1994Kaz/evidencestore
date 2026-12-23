@@ -15,6 +15,7 @@ COPY dist/esmcp-linux-${TARGETARCH} /usr/local/bin/esmcp
 COPY dist/esundo-linux-${TARGETARCH} /usr/local/bin/esundo
 COPY dist/esgate-linux-${TARGETARCH} /usr/local/bin/esgate
 COPY dist/esview-linux-${TARGETARCH} /usr/local/bin/esview
+COPY dist/esapprove-linux-${TARGETARCH} /usr/local/bin/esapprove
 COPY configs/tsa /usr/local/share/evidencestore/tsa
 COPY deploy/docker/store/entry.sh /usr/local/bin/es-docker-store
 COPY deploy/docker/store/add-collector.sh /usr/local/bin/add-collector
