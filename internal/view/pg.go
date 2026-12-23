@@ -41,7 +41,7 @@ const (
 	// маршрута. 5 (22.12, пп. 124–126) — столбцы client, agent_id, ticket,
 	// actions и tokens_cache: страница задачи. 6 (23.12, п. 132) — столбцы
 	// exposed и exposed_after: личное, ушедшее в облако, по квитанции запроса и
-	// ответа; ветка, где они появились, тоже звала себя пятой, поэтому и у
+	// ответа, и seen_model — модель вопроса мимо шлюза из квитанции ответа; ветка, где они появились, тоже звала себя пятой, поэтому и у
 	// таблиц версии 5 заполняются все столбцы. Таблицы версий 1–5 переносятся
 	// при запуске (migrate).
 	pgSchemaVersion = 6
@@ -287,7 +287,7 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 
 // migrate — таблицы версий 1–5 в версию 6. Столбцы, которых в них не было
 // (local — у версии 1, refused — у 1 и 2, client, agent_id, ticket, actions и
-// tokens_cache — у 1–4, exposed и exposed_after — у всех), schemaSQL уже
+// tokens_cache — у 1–4, exposed, exposed_after и seen_model — у всех), schemaSQL уже
 // добавил, пустыми; здесь они заполняются из квитанций
 // запросов, что лежат в базе, тем же разбором, что при чтении файла
 // (setRequest), — иначе каждая строка, ушедшая к локальной модели или не
@@ -307,8 +307,8 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 // Столбцы версий 5 и 6 пусты у всех прежних: перечитываются строки, где в
 // квитанции запроса есть слова о субагенте, программе, задаче, действии или
 // личном (ушедшее мимо шлюза лежало в квитанциях и до версии 6: seen.found,
-// п. 119), а в квитанции ответа — о кэше или личном. У больших таблиц это
-// минуты при первом запуске.
+// п. 119), а в квитанции ответа — о кэше, личном или вопросе мимо шлюза (seen).
+// У больших таблиц это минуты при первом запуске.
 func (p *PG) migrate(c *pgwire.Conn, from int) error {
 	only := ""
 	if from >= 3 {
@@ -334,8 +334,8 @@ func (p *PG) migrate(c *pgwire.Conn, from int) error {
 		}); err != nil {
 		return err
 	}
-	if err := p.refill(c, "response", " AND "+hasAny("response", `"cache_`, `"found":`, `"exposed":`), "tokens_cache = v.tokens_cache, exposed_after = v.exposed_after",
-		"tokens_cache, exposed_after", func(line string) string {
+	if err := p.refill(c, "response", " AND "+hasAny("response", `"cache_`, `"seen":`, `"exposed":`), "tokens_cache = v.tokens_cache, exposed_after = v.exposed_after, seen_model = v.seen_model",
+		"tokens_cache, exposed_after, seen_model", func(line string) string {
 			r, err := gateway.ParseReceipt([]byte(line))
 			b, ok := responseOf(r)
 			if err != nil || !ok {
@@ -343,10 +343,10 @@ func (p *PG) migrate(c *pgwire.Conn, from int) error {
 			}
 			var e Entry
 			e.setResponse(r, b)
-			if e.TokensCache == 0 && e.exposedAll == "" {
+			if e.TokensCache == 0 && e.exposedAll == "" && e.SeenModel == "" {
 				return ""
 			}
-			return strconv.FormatInt(e.TokensCache, 10) + ", " + lit(e.exposedAll)
+			return strconv.FormatInt(e.TokensCache, 10) + ", " + lit(e.exposedAll) + ", " + lit(e.SeenModel)
 		}); err != nil {
 		return err
 	}
@@ -486,6 +486,7 @@ CREATE TABLE IF NOT EXISTS %[1]s.requests (
 	tokens_cache bigint NOT NULL DEFAULT 0,
 	exposed text NOT NULL DEFAULT '',
 	exposed_after text NOT NULL DEFAULT '',
+	seen_model text NOT NULL DEFAULT '',
 	search tsvector GENERATED ALWAYS AS (to_tsvector('pg_catalog.russian'::regconfig, left(question, %[3]d) || ' ' || left(answer, %[3]d))) STORED
 );
 CREATE INDEX IF NOT EXISTS requests_asked ON %[1]s.requests (asked_at DESC, req DESC);
@@ -501,6 +502,7 @@ ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS tokens_cache bigint NOT NULL
 CREATE INDEX IF NOT EXISTS requests_local ON %[1]s.requests (asked_at DESC, req DESC) WHERE local <> '';
 ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS exposed text NOT NULL DEFAULT '';
 ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS exposed_after text NOT NULL DEFAULT '';
+ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS seen_model text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS requests_exposed ON %[1]s.requests (asked_at DESC, req DESC) WHERE exposed <> '' OR exposed_after <> '';
 CREATE INDEX IF NOT EXISTS requests_ticket ON %[1]s.requests (ticket, asked_at DESC, req DESC) WHERE ticket <> '';
 CREATE INDEX IF NOT EXISTS requests_session ON %[1]s.requests (session, asked_at DESC, req DESC) WHERE session <> '';
@@ -896,24 +898,24 @@ UPDATE %[1]s.state SET requests = requests + (SELECT count(*) FROM up WHERE inse
 func (p *PG) responsesSQL(q *strings.Builder, rows []pgRow) {
 	fmt.Fprintf(q, `WITH up AS (
 INSERT INTO %s.requests AS t (req, user_name, asked_at, gateway, answered, answered_at, status, error, answer, answer_len, tool_uses,
-	stop, tokens_in, tokens_out, tokens_cache, ms, complete, response, response_hash, response_problem, exposed_after)
+	stop, tokens_in, tokens_out, tokens_cache, ms, complete, response, response_hash, response_problem, exposed_after, seen_model)
 VALUES `, p.s)
 	for i, r := range rows {
 		if i > 0 {
 			q.WriteString(",\n")
 		}
 		e := r.e
-		fmt.Fprintf(q, "(%s, %s, %s, %s, true, %s, %d, %s, %s, %d, %s, %s, %d, %d, %d, %d, %t, %s, %s, %s, %s)",
+		fmt.Fprintf(q, "(%s, %s, %s, %s, true, %s, %d, %s, %s, %d, %s, %s, %d, %d, %d, %d, %t, %s, %s, %s, %s, %s)",
 			lit(e.Req), lit(e.User), ts(e.Time), lit(e.Gateway), ts(e.AnswerTime), e.Status, lit(e.Error), lit(e.Answer), e.AnswerLen,
 			textArray(e.ToolUses), lit(e.Stop), e.TokensIn, e.TokensOut, e.TokensCache, e.Millis, e.Complete, lit(r.line), lit(r.hash), lit(r.problem),
-			lit(e.exposedAll))
+			lit(e.exposedAll), lit(e.SeenModel))
 	}
 	fmt.Fprintf(q, `
 ON CONFLICT (req) DO UPDATE SET answered = true, answered_at = EXCLUDED.answered_at, status = EXCLUDED.status, error = EXCLUDED.error,
 	answer = EXCLUDED.answer, answer_len = EXCLUDED.answer_len, tool_uses = EXCLUDED.tool_uses, stop = EXCLUDED.stop,
 	tokens_in = EXCLUDED.tokens_in, tokens_out = EXCLUDED.tokens_out, tokens_cache = EXCLUDED.tokens_cache, ms = EXCLUDED.ms, complete = EXCLUDED.complete,
 	response = EXCLUDED.response, response_hash = EXCLUDED.response_hash, response_problem = EXCLUDED.response_problem,
-	exposed_after = EXCLUDED.exposed_after
+	exposed_after = EXCLUDED.exposed_after, seen_model = EXCLUDED.seen_model
 WHERE t.response_hash IS DISTINCT FROM EXCLUDED.response_hash
 RETURNING t.user_name, t.answered_at, t.tokens_in, t.tokens_out, (t.error <> %[2]s AND (t.error <> '' OR t.status >= 400)) AS failed, (t.xmax = 0) AS inserted
 ), us AS (
@@ -1011,7 +1013,7 @@ const rowCols = `req, user_name, (extract(epoch from asked_at)*1000000)::bigint,
 	question, question_len, prompt_cut, tool_results, messages, unparsed, encoding,
 	answered, (extract(epoch from answered_at)*1000000)::bigint, status, error, answer, answer_len, array_to_json(tool_uses)::text,
 	stop, tokens_in, tokens_out, ms, complete, request, response, request_problem, response_problem, local, refused,
-	client, agent_id, ticket, array_to_json(actions)::text, tokens_cache, exposed, exposed_after`
+	client, agent_id, ticket, array_to_json(actions)::text, tokens_cache, exposed, exposed_after, seen_model`
 
 // ListRequests — запросы по отбору, новые первыми. Text — слова вопроса или
 // ответа с русской морфологией (websearch_to_tsquery: «договор» найдёт и
@@ -1225,7 +1227,7 @@ func columns(row []*string) Entry {
 		PromptCut: flag(row[11]), ToolResults: int(num(row[12])), Messages: int(num(row[13])), Unparsed: flag(row[14]),
 		Encoding: str(row[15]), Answered: flag(row[16]), AnswerTime: micros(row[17]), Status: int(num(row[18])), Error: str(row[19]),
 		Answer: str(row[20]), AnswerLen: int(num(row[21])), Stop: str(row[23]), TokensIn: num(row[24]), TokensOut: num(row[25]),
-		Millis: num(row[26]), Complete: flag(row[27]), Local: str(row[32]), exposedAsk: str(row[39]), exposedAll: str(row[40])}
+		Millis: num(row[26]), Complete: flag(row[27]), Local: str(row[32]), exposedAsk: str(row[39]), exposedAll: str(row[40]), SeenModel: str(row[41])}
 	e.setExposed()
 	if r := str(row[33]); r != "" {
 		e.Policy = &Policy{Refused: r}
@@ -1293,6 +1295,7 @@ func differs(cols, e Entry) string {
 		{"tokens_cache", cols.TokensCache == e.TokensCache},
 		{"exposed", cols.exposedAsk == pgText(e.exposedAsk)},
 		{"exposed_after", cols.exposedAll == pgText(e.exposedAll)},
+		{"seen_model", cols.SeenModel == pgText(e.SeenModel)},
 	} {
 		if !c.ok {
 			return c.name

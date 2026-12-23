@@ -321,7 +321,9 @@ check(mode(VAR + "/esgate/keys/gate.key").startswith("esgate:esgate 06") and mod
       "the gateway's key is the gateway's user's alone")
 check(mode(ETC + "/tls/tls.key") == "root:evidencestore 0640", "the TLS key is readable by the services' group only")
 _, out = run("runuser", "-u", "esgate", "--", "/usr/local/bin/esgate", "-config", GATE, "-check", quiet=True)
-defaults = [line for line in out.splitlines() if line.startswith("route ")]
+# Без слов о том, что личное на маршруте помечается: у маршрута с локальной
+# моделью (ниже) на их месте — её адрес.
+defaults = [line.split(", private data is marked")[0] for line in out.splitlines() if line.startswith("route ")]
 check(len(defaults) == 3, "esgate -check names the three routes of a gateway without routes")
 
 # 2. Сотрудник: ни списка, ни адреса шлюза, ни сертификата УЦ команде не

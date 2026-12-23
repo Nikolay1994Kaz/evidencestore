@@ -8,6 +8,7 @@ package view
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,7 +105,7 @@ type Entry struct {
 	Seen      string `json:"seen,omitempty"`
 	SeenFound []Find `json:"seen_found,omitempty"`
 	Calls     int    `json:"calls,omitempty"`
-	// SeenModel — модель из квитанции ответа: с вопросом Claude Code её не
+	// SeenModel — модель из квитанции ответа (ModelOf): с вопросом Claude Code её не
 	// называет (Model).
 	SeenModel string `json:"seen_model,omitempty"`
 	// SeenBy — чем шлюз видел запрос мимо себя: telemetry (журнал клиента) или
@@ -658,6 +659,10 @@ func (e *Entry) RouteOf() string {
 	}
 	return e.Route
 }
+
+// ModelOf — модель запроса; у вопроса мимо шлюза, где клиент назвал её только в
+// конце, — из квитанции ответа.
+func (e *Entry) ModelOf() string { return cmp.Or(e.Model, e.SeenModel) }
 
 // refusedBy — почему правила шлюза не пустили запрос (по квитанции
 // запроса); "" — пустили, или шлюз без правил. В Postgres — столбец refused.

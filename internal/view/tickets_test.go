@@ -343,6 +343,7 @@ ALTER TABLE %[1]s.requests DROP COLUMN client, DROP COLUMN agent_id, DROP COLUMN
 			l := newLiveDB(t)
 			g := newGate(t)
 			k, d := writeTask(g), writeExposed(g)
+			writeSeenTask(g, "PAY-142")
 			shown := func(p *PG) map[string]any {
 				t.Helper()
 				out := map[string]any{"rows": list(t, p, Query{}), "exposed": list(t, p, Query{Route: "exposed"})}
@@ -363,7 +364,7 @@ ALTER TABLE %[1]s.requests DROP COLUMN client, DROP COLUMN agent_id, DROP COLUMN
 			}
 			p.Close()
 			s := pgwire.Ident(l.schema)
-			l.exec(fmt.Sprintf(c.drop+`UPDATE %[1]s.users SET errors = 7 WHERE user_name = 'ivanov'; UPDATE %[1]s.state SET version = %[2]d`, s, c.version))
+			l.exec(fmt.Sprintf(c.drop+`ALTER TABLE %[1]s.requests DROP COLUMN seen_model; UPDATE %[1]s.users SET errors = 7 WHERE user_name = 'ivanov'; UPDATE %[1]s.state SET version = %[2]d`, s, c.version))
 			p = l.open(g, PGConfig{})
 			poll(t, p)
 			if v := l.exec(fmt.Sprintf("SELECT version FROM %s.state", s)); *v[0].Rows[0][0] != fmt.Sprint(pgSchemaVersion) {
@@ -382,6 +383,40 @@ ALTER TABLE %[1]s.requests DROP COLUMN client, DROP COLUMN agent_id, DROP COLUMN
 				}
 			}
 		})
+	}
+}
+
+// writeSeenTask — вопрос Claude Code мимо шлюза по задаче id: модель клиент
+// назвал только в конце.
+func writeSeenTask(g *gate, id string) {
+	seen := map[string]any{"by": "telemetry", "client": "claude-code", "version": "2.1.355"}
+	g.write("ivanov", stepRequest, map[string]any{"req": "seen0001", "route": "/otel", "api": "anthropic", "session": "s4", "prompt": id + ": проверь", "ticket": map[string]any{"id": id, "by": "text"}, "seen": seen, "bytes": 1, "sha256": ""})
+	after := map[string]any{"model": "claude-opus", "calls": 2}
+	for k, v := range seen {
+		after[k] = v
+	}
+	g.write("ivanov", stepResponse, map[string]any{"req": "seen0001", "status": 200, "answer": "готово", "usage": map[string]int{"in": 7, "out": 3}, "complete": true, "bytes": 1, "seen": after})
+}
+
+// Модель вопроса мимо шлюза — в счёте моделей задачи, как и та, что названа в
+// запросе; поправленная в базе — видна.
+func TestTicketModelsPastTheGateway(t *testing.T) {
+	g := newGate(t)
+	writeSeenTask(g, "PAY-9")
+	g.write("ivanov", stepRequest, map[string]any{"req": "r2", "api": "anthropic", "model": "claude-opus", "prompt": "PAY-9 ещё", "ticket": map[string]any{"id": "PAY-9", "by": "text"}, "bytes": 1, "sha256": ""})
+	g.write("ivanov", stepRequest, map[string]any{"req": "r3", "api": "anthropic", "prompt": "PAY-9 без модели", "ticket": map[string]any{"id": "PAY-9", "by": "text"}, "bytes": 1, "sha256": ""})
+	both(t, g, func(t *testing.T, src Source) {
+		p, ok, err := src.OpenTicket(Query{Ticket: "PAY-9"})
+		if err != nil || !ok || p.Requests != 3 || len(p.Models) != 1 || p.Models[0].Model != "claude-opus" || p.Models[0].Requests != 2 || p.Models[0].TokensIn != 7 {
+			t.Errorf("%v %v: %+v", ok, err, p)
+		}
+	})
+	l := newLiveDB(t)
+	p := l.open(g, PGConfig{})
+	poll(t, p)
+	l.exec(fmt.Sprintf("UPDATE %s.requests SET seen_model = 'haiku' WHERE req = 'seen0001'", pgwire.Ident(l.schema)))
+	if d, ok, err := p.Open("seen0001"); err != nil || !ok || d.Intact || !strings.Contains(d.Problem, "(seen_model)") || d.SeenModel != "claude-opus" {
+		t.Errorf("a changed model: %v %v %q %q", ok, err, d.Problem, d.SeenModel)
 	}
 }
 

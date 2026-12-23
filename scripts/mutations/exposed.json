@@ -227,7 +227,7 @@
   {
    "name": "E37 перенос не заполняет личное из квитанции ответа",
    "file": "internal/view/pg.go",
-   "old": "hasAny(\"response\", `\"cache_`, `\"found\":`, `\"exposed\":`)",
+   "old": "hasAny(\"response\", `\"cache_`, `\"seen\":`, `\"exposed\":`)",
    "new": "hasAny(\"response\", `\"cache_`)"
   },
   {

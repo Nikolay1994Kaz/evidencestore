@@ -48,13 +48,15 @@ async function main() {
     throw new Error("за 30 с не дождались: " + what + "\n" + (await js("document.body.innerText")) + "\n" + logs.join("\n"));
   };
   // put кладёт файлы в поле выбора, как после «Выбрать файлы»; ответ — итоги:
-  // [вид, заголовок, текст] каждого доказательства.
+  // [вид, заголовок, текст] каждого доказательства. Прежние итоги помечены: файл
+  // страница читает не сразу, и до начала новой проверки они ещё на месте.
   const cards = () => js("[...document.querySelectorAll('.card')].map((c) => [c.className, c.querySelector('h2')?.textContent || '', c.innerText])");
   const put = async (files, wait = 1) => {
+    await js("for (const c of document.querySelectorAll('.card')) c.dataset.old = '1'");
     const { root } = await cdp("DOM.getDocument", {}, s);
     const { nodeId } = await cdp("DOM.querySelector", { nodeId: root.nodeId, selector: "#files" }, s);
     await cdp("DOM.setFileInputFiles", { files: files.map((f) => path.resolve(f)), nodeId }, s);
-    if (wait) await until("итог", `document.querySelectorAll('.card').length === ${wait} && !document.querySelector('.busy')`);
+    if (wait) await until("итог", `document.querySelectorAll('.card:not([data-old])').length === ${wait} && !document.querySelector('.busy')`);
     else await sleep(300);
     return cards();
   };
@@ -70,6 +72,7 @@ async function main() {
 
   // Доказательство без ключа: страница говорит, чего не хватает, и не судит.
   await put([at("proof.json")], 0);
+  await until("чего не хватает", "/Не хватает: открытого ключа/.test(document.getElementById('said').textContent)");
   must((await cards()).length === 0 && /Не хватает: открытого ключа/.test(await js("document.getElementById('said').textContent")), "без ключа хранилища итога нет");
   let [c] = await put([at("store.pub")]);
   must(/ none$/.test(c[0]) && c[1] === "Служба времени незнакома", "без корня службы времени — не «прошло» и не «подделка»: " + c[1]);
@@ -144,6 +147,10 @@ try {
   console.error(e.message);
 }
 browser.kill();
-await new Promise((ok) => (browser.exitCode === null ? browser.on("exit", ok) : ok()));
-fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+await new Promise((ok) => (browser.exitCode === null && browser.signalCode === null ? browser.on("exit", ok) : ok()));
+// Процессы Chrome кончаются вслед за главным и ещё пишут в папку: «не пуста» —
+// не провал проверки. Не убралась и за пять секунд — останется во временных.
+for (let i = 0; i < 25; i++) {
+  try { fs.rmSync(home, { recursive: true, force: true }); break; } catch (e) { await new Promise((ok) => setTimeout(ok, 200)); }
+}
 process.exit(code);

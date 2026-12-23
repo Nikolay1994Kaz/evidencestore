@@ -226,7 +226,9 @@ try {
     Check ($r.Code -eq 0) "install-server.ps1 under Windows PowerShell 5.1 exits with 0"
     Check ($r.Text -match 'ok: the gateway starts with these settings') "the installer checks the gateway's settings before the services start"
     # Маршруты шлюза без "routes" — их и пишет -LocalModel (шаг 5c).
-    $defaults = @(& (Join-Path $programs "esgate.exe") -config (Join-Path $data "esgate\gate.json") -check | Where-Object { $_ -like "route *" })
+    # Без слов о том, что личное на маршруте помечается: у маршрута с локальной
+    # моделью (ниже) на их месте — её адрес.
+    $defaults = @(& (Join-Path $programs "esgate.exe") -config (Join-Path $data "esgate\gate.json") -check | Where-Object { $_ -like "route *" } | ForEach-Object { $_ -replace ", private data is marked.*$", "" })
     Check ($defaults.Count -eq 3) "esgate -check names the three routes of a gateway without routes"
     $director = ([regex]::Match($r.Text, 'estk_[A-Za-z0-9_-]{43}')).Value
     Check ($director -ne "") "the manager's token is printed"
