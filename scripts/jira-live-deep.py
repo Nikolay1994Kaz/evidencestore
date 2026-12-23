@@ -345,10 +345,11 @@ def committed(name, s, res, **want):
           {k: r.get(k) for k in ("outcome", "seen", "now")})
 
 
-def refused(name, res, before, words=""):
-    """Отказ, в Jira всё прежнее."""
-    bad, a = res
-    check(f"{name}: отказ", bad and words in str(a), a)
+def refused(name, attempt):
+    """Отказ, в Jira всё прежнее. attempt — функция: прежнее снимается до попытки."""
+    before = real()
+    bad, a = attempt()
+    check(f"{name}: отказ", bad, a)
     now = real()
     check(f"{name}: в Jira ничего не изменилось", now == before, [f for f in now if now[f] != before[f]])
     return str(a)
@@ -365,10 +366,9 @@ def fields():
     for what, text in (("название по-русски", "Проверка: ёж, №7 — «тест»"), ("название со знаками", '"a\\b" <b>&amp;</b> {id} {token} ${x} %d; DROP'),
                        ("название с эмодзи и казахским", "Әлем 🚀 қазақша"), ("название в 255 знаков", "я" * 255)):
         committed(what, s, s.update(summary=text), summary=text)
-    now = real()
-    refused("название в 256 знаков", s.update(summary="я" * 256), now)
-    refused("название из двух строк", s.update(summary="раз\nдва"), now)
-    refused("пустое название", s.update(summary=""), now)
+    refused("название в 256 знаков", lambda: s.update(summary="я" * 256))
+    refused("название из двух строк", lambda: s.update(summary="раз\nдва"))
+    refused("пустое название", lambda: s.update(summary=""))
     bad, a = s.update(summary="  с пробелами по краям  ")
     note(f"пробелы по краям: Jira записала «{real('summary')}», esmcp ответил: " +
          str({k: a.get(k) for k in ("outcome", "after", "now", "note")} if isinstance(a, dict) else a)[:400])
@@ -379,24 +379,26 @@ def fields():
         for p in [x for x in names if x != real("priority")][:2]:
             committed(f"приоритет {p}", s, s.update(priority=p), priority=p)
     else:
-        note("приоритета на экране проекта нет: менять его нельзя и человеку")
-        refused("приоритет, которого нет на экране", s.update(priority="High"), real())
-    now = real()
-    refused("неизвестный приоритет", s.update(priority="Самый-самый"), now)
+        note("приоритета нет на экране проекта, но у сайта он есть")
+        names = [p["name"] for p in jira("GET", "priority")[1]]
+        new = next(x for x in names if x != real("priority"))
+        before = real("priority")
+        bad, a = s.update(priority=new)
+        ok = not bad and s.last().get("outcome") == "committed"
+        check("приоритет вне экрана: ответ esmcp совпал с Jira", real("priority") == (new if ok else before), a)
+        note("приоритет вне экрана Jira " + ("приняла" if ok else "не приняла"))
+    refused("неизвестный приоритет", lambda: s.update(priority="Самый-самый"))
     committed("исполнитель", s, s.update(assignee=me["accountId"]), assignee=me["accountId"])
-    now = real()
-    refused("неизвестный исполнитель", s.update(assignee="712020:00000000-0000-0000-0000-000000000000"), now)
+    refused("неизвестный исполнитель", lambda: s.update(assignee="712020:00000000-0000-0000-0000-000000000000"))
     bad, a = s.update(assignee=None)
     note("снять исполнителя (null): " + ("отказ: " if bad else "ответ: ") + str(a)[:300])
     committed("срок в прошлом", s, s.update(duedate="2020-02-29"), duedate="2020-02-29")
-    now = real()
     for d in ("2026-02-30", "завтра", "31.12.2026"):
-        refused(f"срок {d}", s.update(duedate=d), now)
+        refused(f"срок {d}", lambda: s.update(duedate=d))
     committed("два поля сразу", s, s.update(summary="Два поля", duedate=day(3)), summary="Два поля", duedate=day(3))
-    now = real()
-    refused("хорошее поле вместе с плохим", s.update(duedate=day(4), assignee="нет-такого"), now)
-    refused("поле не из описания", s.update(description="подмена"), now)
-    refused("изменение без полей", s.update(), now)
+    refused("хорошее поле вместе с плохим", lambda: s.update(duedate=day(4), assignee="нет-такого"))
+    refused("поле не из описания", lambda: s.update(description="подмена"))
+    refused("изменение без полей", lambda: s.update())
 
     say("\n2. Все статусы")
     seen = {real("status")}
@@ -412,7 +414,7 @@ def fields():
     here = real("status")
     bad, a = s.call("move_issue", key=KEY, fields={"status": here}, reason="туда же")
     check("перевод в тот же статус: ничего не послано", "unchanged" in str(a) and len(s.receipts()) == n, a)
-    refused("чужой номер перехода", s.call("move_issue", key=KEY, transition="99999", fields={"status": START["status"]}, reason="x"), real())
+    refused("чужой номер перехода", lambda: s.call("move_issue", key=KEY, transition="99999", fields={"status": START["status"]}, reason="x"))
     bad, a = s.call("move_issue", key=KEY, fields={"status": START["status"]}, reason="назад")
     committed("обратно", s, (bad, a), status=START["status"])
 
@@ -477,7 +479,7 @@ def network():
     s.end()
     dead = Esmcp("http://127.0.0.1:9", http=QUICK)
     before = real()
-    refused("Jira недоступна", dead.update(duedate=day(70)), before)
+    refused("Jira недоступна", lambda: dead.update(duedate=day(70)))
     dead.end()
 
     say("\n5. Сервер убит посреди изменения")
@@ -515,21 +517,21 @@ def limits():
     s = Esmcp(site, rule=base)
     for i in (91, 92):
         committed(f"предел 2 записи в час: {i - 90}-я", s, s.update(duedate=day(i)), duedate=day(i))
-    refused("предел 2 записи в час: 3-я", s.update(duedate=day(93)), real())
+    refused("предел 2 записи в час: 3-я", lambda: s.update(duedate=day(93)))
     check("причина — предел окна", s.last().get("cause") == "window-rows", s.last())
     s.end()
     s = Esmcp(site, rule=dict(base, window_rows=50, actions_per_minute=1))
     committed("одно действие в минуту: первое", s, s.update(duedate=day(94)), duedate=day(94))
-    refused("одно действие в минуту: второе", s.update(duedate=day(95)), real())
+    refused("одно действие в минуту: второе", lambda: s.update(duedate=day(95)))
     s.end()
     s = Esmcp(site, rule={"service": "jira", "who": "testers", "access": "read"})
     bad, a = s.call("get_issue", key=KEY)
     check("только чтение: читать можно", not bad, a)
-    refused("только чтение: менять нельзя", s.update(duedate=day(96)), real())
+    refused("только чтение: менять нельзя", lambda: s.update(duedate=day(96)))
     s.end()
     wrong = base64.b64encode((email + ":ATATTwrongtoken0123456789").encode()).decode()
     s = Esmcp(site, secret=wrong)
-    said = refused("отозванный ключ", s.update(duedate=day(97)), real())
+    said = refused("отозванный ключ", lambda: s.update(duedate=day(97)))
     note("что агент узнаёт об отозванном ключе: " + said[:300])
     s.put("jira.login", basic)
     committed("ключ заменён в файле, без перезапуска", s, s.update(duedate=day(98)), duedate=day(98))
@@ -599,7 +601,7 @@ def approvals():
 
     try:
         before, want = real(), day(110)
-        said = refused("изменение без одобрения", s.update(duedate=want), before)
+        said = refused("изменение без одобрения", lambda: s.update(duedate=want))
         check("агент узнал, где решают", url in said and s.last().get("cause") == "needs-approval", said)
         number = s.last()["action_id"]
         r = request(number)
@@ -614,20 +616,20 @@ def approvals():
         th.join(90)
         committed("разрешённое изменение", s, got[0] if got else (True, "нет ответа"), duedate=want)
         jira("PUT", f"issue/{KEY}", {"fields": {"duedate": before["duedate"]}})
-        refused("то же одобрение второй раз", s.call("update_issue", key=KEY, fields={"duedate": want}, reason="ещё", approval=number), real())
+        refused("то же одобрение второй раз", lambda: s.call("update_issue", key=KEY, fields={"duedate": want}, reason="ещё", approval=number))
 
         s.update(duedate=day(111))
         number = s.last()["action_id"]
         check("человек запретил", decide(number, False) == 200)
-        refused("запрещённое изменение", s.call("update_issue", key=KEY, fields={"duedate": day(111)}, reason="x", approval=number), real())
+        refused("запрещённое изменение", lambda: s.call("update_issue", key=KEY, fields={"duedate": day(111)}, reason="x", approval=number))
 
         s.update(duedate=day(112))
         number = s.last()["action_id"]
         decide(number, True)
-        refused("одобрено одно, а просит другое", s.call("update_issue", key=KEY, fields={"duedate": day(113)}, reason="x", approval=number), real())
+        refused("одобрено одно, а просит другое", lambda: s.call("update_issue", key=KEY, fields={"duedate": day(113)}, reason="x", approval=number))
         jira("PUT", f"issue/{KEY}", {"fields": {"duedate": day(5)}})
         refused("пока думали, запись поправил человек: спросить заново",
-                s.call("update_issue", key=KEY, fields={"duedate": day(112)}, reason="x", approval=number), real())
+                lambda: s.call("update_issue", key=KEY, fields={"duedate": day(112)}, reason="x", approval=number))
         v = subprocess.run([os.path.join(BIN, "esreceipt"), "verify", "-file", decisions, "-gateway-key", pub], capture_output=True, text=True)
         check("решения подписаны, цепочка цела", v.returncode == 0, (v.stdout + v.stderr)[-300:])
     finally:
