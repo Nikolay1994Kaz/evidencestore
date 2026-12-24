@@ -33,23 +33,25 @@ Linux or Windows for the office server? Take Linux when you can choose. The chat
 
 ```mermaid
 flowchart LR
-  subgraph machines [Employees' machines]
-    A[Claude Code, Codex]
+  subgraph machines ["Employees' machines"]
+    A["Claude Code, Codex"]
   end
-  subgraph office [Office server]
-    G[esgate]
-    M[esmcp]
-    P[esapprove, esview]
-    C[escollect]
+  subgraph office ["Office server"]
+    G["esgate"]
+    M["esmcp"]
+    P["esapprove, esview"]
+    C["escollect"]
   end
-  subgraph other [Another machine]
-    S[(evidencestore)]
+  subgraph other ["Another machine"]
+    S[("evidencestore")]
   end
-  A --> G --> Cloud[Model APIs]
-  G --> L[Your own model]
-  A --> M --> D[(Databases, 1C, Jira)]
+  A --> G --> L["Models: the cloud's<br/>or your own"]
+  A --> M --> D[("Databases,<br/>1C, Jira")]
   G & M --> P
   G & M --> C --> S
+  %% The empty node at the end keeps GitHub's buttons off the last box.
+  D ~~~ Z[" "]
+  style Z fill:none,stroke:none
 ```
 
 | Machine | Programs | Who administers it |

@@ -24,15 +24,17 @@ On this page:
 
 ```mermaid
 flowchart LR
-  A[AI agent] -->|MCP| M[esmcp]
-  M -->|SQL| D[(PostgreSQL)]
-  M -->|signed receipts| R[(receipts file)]
-  D -->|its log| C[escollect]
+  A["AI agent"] --> M["esmcp"]
+  M -->|SQL| D[("PostgreSQL")]
+  M -->|signed receipts| R[("receipts file")]
+  D -->|its log| C["escollect"]
   R --> C
-  C --> S[(store)]
-  C -->|alerts| H[people]
-  S --> U[esundo]
-  U -->|undo| D
+  C -->|alerts| H["people"]
+  C --> S[("store")]
+  S -->|"undo, by esundo"| D
+  %% The empty node at the end keeps GitHub's buttons off the last box.
+  H & S ~~~ Z[" "]
+  style Z fill:none,stroke:none
 ```
 
 | Part | What it does |

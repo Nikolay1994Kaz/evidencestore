@@ -26,14 +26,15 @@ The collector reads the log by logical replication. It sees every committed tran
 
 ```mermaid
 flowchart LR
-  A[agent] --> M[esmcp]
-  M -->|SQL| D[(PostgreSQL)]
-  P[people, applications] --> D
-  M -->|signed intent| R[(receipts file)]
-  D -->|log| C[escollect]
-  R --> C
-  C --> S[(store)]
-  C -->|alerts| H[people]
+  M["an agent,<br/>through esmcp"] -->|signed intent| R[("receipts file")] --> C["escollect"]
+  M -->|SQL| D[("PostgreSQL")]
+  P["people, applications"] --> D
+  D -->|log| C
+  C -->|alerts| H["people"]
+  C --> S[("store")]
+  %% The empty node at the end keeps GitHub's buttons off the last box.
+  H & S ~~~ Z[" "]
+  style Z fill:none,stroke:none
 ```
 
 | Transaction | What goes to the store | Can it be undone? |

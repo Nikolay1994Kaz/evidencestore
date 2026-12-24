@@ -23,7 +23,9 @@ Each key opens the next one:
 
 ```mermaid
 flowchart LR
-  R["Root key"] --> F["File key"] --> M["Month keys"] --> K["Record keys"] --> B["Bodies of the records"]
+  %% The empty node at the end keeps GitHub's buttons off the last box.
+  R["Root key"] --> F["File key"] --> M["Month keys"] --> K["Record keys"] --> B["Bodies of the records"] ~~~ X[" "]
+  style X fill:none,stroke:none
 ```
 
 | Key | Where it is | What it does |

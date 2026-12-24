@@ -19,10 +19,8 @@ In observation, Claude Code and Codex go to their models themselves, and send th
 
 ```mermaid
 flowchart LR
-  A["Claude Code, Codex"] -->|questions| M[Model API]
-  A -->|own log| G[Gateway]
-  G --> R[Receipts]
-  R --> P["Manager's page"]
+  A["Claude Code, Codex"] -->|own log| G["Gateway"] --> R["Receipts"] --> P["Manager's page"]
+  A -->|questions| M["Model API"]
 ```
 
 ## Observation or the full gateway

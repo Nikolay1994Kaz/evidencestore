@@ -473,7 +473,10 @@ Two time-stamps bound it:
 
 ```mermaid
 flowchart LR
-  T1["time-stamp T1"] --> F["FROM"] --> E["TO"] --> T2["time-stamp T2<br/>over 2 minutes after TO:<br/>a bundle of every source ends"] --> T3["next time-stamp:<br/>a bundle of one source ends"]
+  T1["time-stamp T1"] --> F["FROM"] --> E["TO"] --> T2["time-stamp T2:<br/>a bundle of every source ends"] --> T3["next time-stamp:<br/>a bundle of one source ends"]
+  %% The empty node at the end keeps GitHub's buttons off the last box.
+  T3 ~~~ Z[" "]
+  style Z fill:none,stroke:none
 ```
 
 **Why two minutes.** A time-stamp certifies the chain up to the moment when the store asked for it. A record that enters the chain while the request is under way is certified only by the next time-stamp. The store uses no answer that took longer than 30 seconds, and a receive time lags real time by 55 seconds at most. So the receive time of such a record is later than two minutes before the time-stamp, and the record lies outside the window.

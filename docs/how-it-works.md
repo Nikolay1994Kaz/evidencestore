@@ -32,34 +32,28 @@ Start with the layer that you need:
 ## What goes between the parts
 
 ```mermaid
-flowchart LR
-  subgraph PC["Employee's machine"]
-    P["Claude Code, Codex"]
-  end
+%%{init: {"flowchart": {"rankSpacing": 30, "nodeSpacing": 40}}}%%
+flowchart TB
+  P["Claude Code, Codex"]
   subgraph O["Office server"]
-    G["esgate"]
-    S["esmcp"]
-    H["esapprove"]
+    G["<b>esgate</b><br/>questions to models"]
+    S["<b>esmcp</b><br/>changes in systems"]
+    H["<b>esapprove</b><br/>a person decides"]
     R[("receipts")]
-    V["esview"]
-    C["escollect"]
+    V["<b>esview</b><br/>manager's page"]
+    C["<b>escollect</b><br/>the collector"]
   end
-  subgraph Z["The store's own machine"]
-    E["evidencestore"]
-  end
-  P -- "questions" --> G --> M["Models"]
-  P -- "tool calls" --> S --> D["PostgreSQL, 1C,<br/>HTTP systems"]
-  S -. "large change" .-> H
-  G --> R
-  S --> R
-  H --> R
-  R --> V
-  R --> C
-  D -. "log of the database" .-> C
-  C -- "records, mutual TLS" --> E
+  P --> G & S
+  G --> M["Models"]
+  S --> D["PostgreSQL, 1C,<br/>HTTP systems"]
+  S -.-> H
+  G & S & H --> R
+  R --> V & C
+  D -.->|log of the database| C
+  C -->|mutual TLS| E["<b>evidencestore</b><br/>on its own machine"]
   T["Time-stamp service"] --> E
-  E -- "signed heads" --> W["Witnesses"]
-  E -- "proof bundle" --> A["esverify"]
+  E --> A["<b>esverify</b><br/>checks a proof"]
+  E --> W["<b>witnesses</b><br/>keep signed heads"]
 ```
 
 Two more ways lead into the gateway. In [observation](observation.md) the programs talk to their models themselves and send the gateway their own log. A [browser extension](browser.md) reports what people send on AI sites. The [chat of the company](chat.md) goes through the gateway like any other program.

@@ -47,9 +47,12 @@ The gateway checks the text of the files and does not keep it. The site's answer
 
 ```mermaid
 flowchart LR
-  S[AI site in the browser] --> X[Extension]
-  E[essetup on the machine] -->|address and token| X
-  X -->|what was sent| G[Gateway]
+  E["essetup on the machine"] -->|address and token| X["Extension"]
+  S["AI site in the browser"] --> X
+  X -->|what was sent| G["Gateway"]
+  %% The empty node at the end keeps GitHub's buttons off the last box.
+  G ~~~ Z[" "]
+  style Z fill:none,stroke:none
 ```
 
 - **The gateway** signs the extension with a key of its own and serves it at `/browser/updates.xml` and `/browser/extension.crx`. No token is needed there, because the extension holds no secret.

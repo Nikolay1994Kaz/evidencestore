@@ -24,11 +24,13 @@
 
 ```mermaid
 flowchart LR
-  B[Browser] --> W[Open WebUI]
-  W --> G[Gateway]
+  B["Browser"] --> W["Open WebUI"] --> G["Gateway"]
   G -->|"/local"| L["The office's own model"]
-  G -->|"/cloud"| C[Model in the cloud]
   G -.->|private| L
+  G -->|"/cloud"| C["Model in the cloud"]
+  %% The empty node at the end keeps GitHub's buttons off the last box.
+  L & C ~~~ Z[" "]
+  style Z fill:none,stroke:none
 ```
 
 - **Everyone** in the chat may ask the office's own model.

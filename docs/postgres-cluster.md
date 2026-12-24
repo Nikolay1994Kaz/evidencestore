@@ -18,12 +18,15 @@ On this page:
 
 ```mermaid
 flowchart LR
-  M[esmcp] --> B[PgBouncer, if you have one] --> A[address of the primary]
-  C[escollect] --> A
-  U[esundo] --> A
-  A --> P[(primary)]
-  A -.->|after a switchover| R[(replica)]
+  M["esmcp"] --> B["PgBouncer,<br/>if you have one"] --> A["address of<br/>the primary"]
+  C["escollect"] --> A
+  U["esundo"] --> A
+  A --> P[("primary")]
+  A -.->|after a switchover| R[("replica")]
   P -->|replication, with the slot| R
+  %% The empty node at the end keeps GitHub's buttons off the last box.
+  R ~~~ Z[" "]
+  style Z fill:none,stroke:none
 ```
 
 Three things are yours. The replicas themselves are the business of the cluster.

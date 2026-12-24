@@ -31,9 +31,11 @@ On this page:
 
 ```mermaid
 flowchart LR
-  A["Agent"] --> R["Rule"] --> L["Limits"] --> I["Intent receipt"] --> S["The system"] --> O["Outcome receipt"] --> B["Answer"]
+  A["Agent"] --> R["Rule and limits"] --> I["Intent receipt"] --> S["The system"] --> O["Outcome receipt"] --> B["Answer"]
   R -.-> X["Refusal receipt"]
-  L -.-> X
+  %% The empty node at the end keeps GitHub's buttons off the last box.
+  B ~~~ Z[" "]
+  style Z fill:none,stroke:none
 ```
 
 1. **Who calls.** Over the network the token names the agent. Over stdio the settings name it. What the client says about itself does not count.

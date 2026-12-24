@@ -22,11 +22,11 @@ This page is for the administrator who sets this up, and for the security office
 
 ```mermaid
 flowchart LR
-  R[Request] --> C{Something private in it?}
-  C -->|no| A[The cloud]
-  C -->|yes| B{Does the route name a local model?}
-  B -->|yes| L[The local model]
-  B -->|no| M[The cloud, and the receipts say what left]
+  R["Request"] --> C{"Something<br/>private in it?"}
+  C -->|yes| B{"Does the route<br/>name a local<br/>model?"}
+  B -->|yes| L["The local model"]
+  B -->|no| M["The cloud, and the receipts say what left"]
+  C -->|no| A["The cloud"]
 ```
 
 | How the request goes | What the gateway does with it |

@@ -32,10 +32,10 @@ flowchart LR
   P -->|questions| G["<b>esgate</b><br/>the gateway"]
   P -->|changes| S["<b>esmcp</b><br/>rules, limits, approval"]
   G --> M["Models in the cloud,<br/>or your own"]
-  S --> D["PostgreSQL, 1C,<br/>Jira, CRM, shops"]
-  G & S -->|signed receipts| V["<b>esview</b><br/>the manager's page"]
-  G & S -->|signed receipts| E[("<b>evidencestore</b><br/>on another machine")]
   L["Any other log"] --> E
+  G & S -->|signed receipts| E[("<b>evidencestore</b><br/>on another machine")]
+  G & S -->|signed receipts| V["<b>esview</b><br/>the manager's page"]
+  S --> D["PostgreSQL, 1C,<br/>Jira, CRM, shops"]
   E -->|proof| A["<b>esverify</b><br/>the auditor"]
 ```
 

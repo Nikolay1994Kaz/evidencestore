@@ -24,12 +24,12 @@ A developer keeps their own login, API key or subscription, and the gateway forw
 
 ```mermaid
 flowchart LR
-  C["Claude Code, Codex, the chat"] -->|request and token| G[esgate]
-  G --> A["Model API in the cloud"]
-  G -->|private| L["The office's own model"]
-  G -->|two receipts| R[(Receipts)]
+  C["Claude Code, Codex, the chat"] -->|request and token| G["esgate"]
+  G -->|two receipts| R[("Receipts")]
   R --> V["Manager's page"]
   R --> S["Evidence store"]
+  G --> A["Model API in the cloud"]
+  G -->|private| L["The office's own model"]
 ```
 
 The gateway looks at the token first, then at the [rules](rules.md), then for something [private](private-requests.md) in the request. It writes the first receipt before the request leaves, and the second one when the answer has ended. A private request goes to the office's own model only on a route that names one. On any other route it goes to the cloud, and the receipts say so.
