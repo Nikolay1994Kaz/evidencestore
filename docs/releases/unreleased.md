@@ -38,4 +38,5 @@ What the code on master has and the programs of v0.10.0 do not. It comes with th
 ## Measured and checked
 
 - [A PostgreSQL cluster under load](../testing.md#a-postgresql-cluster-under-load): three nodes, an application writing past the gateway and up to 50 agents, with the primary killed on the way, and [ten hours without a stop](../benchmarks.md#ten-hours-without-a-stop).
+- [The same office a day later](../testing.md#the-same-office-a-day-later): the office upgraded in place, 650 checks, and a working day of 25 employees and four bots with fourteen crashes and stops on the way.
 - The documentation is written anew: a page for each task, [an index](../README.md), a page of [commands](../cli.md), [benchmarks](../benchmarks.md), [troubleshooting](../troubleshooting.md) and [upgrading](../upgrade.md). A check in CI keeps the links and the flags right.

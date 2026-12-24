@@ -24,6 +24,7 @@ On this page:
 - **More than 3,900 bugs** were put into the code one at a time, in 84 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
 - **Simulations** crash the store, lose its disk and turn its clock at random places, and compare the result with a separate model of what must be there.
 - **A whole office** was played on one machine with real models, a real PostgreSQL, 1C and Jira. There was no change without a receipt, and no receipt of a change that was not there.
+- **A working day of that office** followed: 25 employees and four bots at once, two managers who decide, fourteen crashes and stops and 250 faults of the systems in 25 minutes. Of 18,038 actions, 9,755 changed something, and every change in every system matched its receipt.
 - **A PostgreSQL cluster** had its main server killed under load. All 161,925 transactions of the application and all 6,157 actions of agents were in the store.
 - **Six of the seven ready descriptions of HTTP systems have never met the live system.** They were checked on stand-ins. The other gaps are in [What is not tested](#what-is-not-tested).
 
@@ -94,7 +95,7 @@ Before a large change is merged, AI agents read it in separate roles: one looks 
 | [Copy and witnesses](copy-and-witness.md) | Heads in a locked bucket, cosignatures, a witness that lost its state, a restore | the real programs on one machine; MinIO with Object Lock | `internal/ship`, `internal/cosign`, `internal/witness` |
 | [Page that checks a proof](check-in-browser.md) | The same answer as `esverify`, byte for byte. No script but its own, and no address to send to | the program taken out of the page; a real Chrome with the network off | `internal/verifypage`, `scripts/verifypage` |
 | [Journal for yourself](esme.md), `esme` | The undo gives the folder back byte for byte | hundreds of random changes in a row, on Linux, Windows and macOS | `internal/fileundo`, `cmd/esme` |
-| Installers | The services start with the rights that the installer gave. A second run keeps the settings. Wrong settings are refused before the services start. The removal leaves nothing running | the scripts themselves on clean machines: 205 checks on Linux | `scripts/linux-check.py`, `scripts/windows-check.ps1` |
+| [Installers](install.md) | The services start with the rights that the installer gave. A second run keeps the settings, with what a person wrote into them. A mistake in a file stops the installer before it stops a service. The removal leaves nothing running | the scripts themselves on clean machines: 286 checks on Linux, 243 on Windows | `scripts/office-check.py`, `linux-check.py`, `windows-office.ps1`, `windows-check.ps1` |
 | [Docker](install-docker.md) | The commands of the guide, to `VERIFIED` | the scripts below | `scripts/docker-check.sh`, `scripts/docker-check-pg.sh` |
 
 ## Real systems and stand-ins
@@ -164,6 +165,66 @@ Before a large change is merged, AI agents read it in separate roles: one looks 
 ### What the layer costs
 
 The time of the layer was measured the same day, on the same laptop: a request to a model takes 16 ms more at 10 KB and 118 ms more at 1 MB, a change of one row in PostgreSQL takes 23 ms, and nine sessions at once make 77 changes a second. A model takes seconds over a step, so a person does not notice these. The full table: [What the layer costs an agent](benchmarks.md#what-the-layer-costs-an-agent).
+
+### The same office a day later
+
+24 December 2026, on the code after v0.10.0. The office of the day before was upgraded in place [with one command](install-linux.md#update-and-remove) in 24 to 33 seconds. The scripts of the table above were widened and run again: **650 checks, all passed**.
+
+| What was tried | Checks |
+|---|---|
+| Who may read and change what: every person at every server | 313 |
+| The limits of rows, of a window and of actions a minute | 18 |
+| Approvals, the page of approvals restarted among them | 24 |
+| Ten failures of each of the seven HTTP systems | 231 |
+| `kill -9` and stops in the middle of a change | 15 |
+| Several agents on one row, an undo, a restart of the whole server | 20 |
+| Every receipt in the store, the bundles, one changed character | 29 |
+
+**A working day.** Then 25 employees and four bots worked at once for 25 minutes, which stood for a day of eight hours: sales, the warehouse, accounting, IT and analysts, three of them in two windows at a time. Two managers decided on the requests, a person corrected rows by hand past the layer, and IT undid an agent's entry every half a minute. Programs without a model played most of the employees, and Claude Code (Sonnet 5.6) worked for two of them. The windows of the limits were three minutes long instead of an hour.
+
+Fourteen things went wrong on the way, one after another:
+
+- `kill -9` of PostgreSQL, of 1C, of the gateway to the models and of four MCP servers;
+- a restart of PostgreSQL, of the page of approvals and of the whole office server;
+- the store and the collectors down for two and a half minutes, and the files of receipts rotated;
+- an employee dismissed in the middle of the work, and a system made read-only by a new rule.
+
+Besides, every six seconds one of the stand-in systems lost an answer, answered 500 or 429, or sent a page of another site: 250 times.
+
+| What the agents did | |
+|---|---|
+| Actions | 18,038 |
+| Changes made | 9,755: 3,501 in PostgreSQL, 1,604 in 1C, 1,442 in Jira, 1,013 in Yandex Tracker, 921 in MoySklad, 442 in Ozon, 352 in amoCRM, 241 in Kaspi, 239 in Bitrix24 |
+| Reads | 2,775 |
+| Refused: by a rule, by a limit, or until a person allows it | 5,075 |
+| Failed, with nothing changed | 350 |
+| Outcome not known, and said so | 83 |
+| Changes that a person had allowed first | 1,099 |
+| Requests that a person denied | 218 |
+| Entries undone by IT | 54, and 3 refused while the server or the store was down |
+
+Afterwards every system was compared with the receipts, and the receipts with every system. **All 62 comparisons matched.**
+
+- Every change of an agent in PostgreSQL, 1C and the seven HTTP systems has its receipt, and every receipt of a change has the change. The stock, the debts and the prices in 1C moved by exactly what the receipts say. Nothing was done twice.
+- The 136 rows that a person corrected by hand are in the database and in no receipt. An alert reached the people for each of them, and for each of the 83 changes with an outcome not known.
+- No agent got past a limit in any three minutes. Nothing that needed a person went without one, and nothing that a person denied was made.
+- What the agents were told is what happened, in all 11,585 answers about a change. In 29 more cases the crash took the answer, and the receipt has the outcome.
+- The identity number that was in every one of the 2,364 questions to the models is in no receipt, and all these questions stayed with the office's own model.
+- Every receipt is in the store, and the bundles of the day of all twelve sources are `VERIFIED`.
+- The manager's page showed the same actions, outcomes and rows as the receipts, and each department only its own.
+
+With 29 at work at once, a change in PostgreSQL took 11 ms from the receipt of the intent to that of the outcome at the median and 41 ms in 99 of 100 cases, and in 1C 34 and 62 ms. In the HTTP systems it was 26 to 32 ms at the median. When a system lost the answer, the agent heard after 8 seconds that the outcome is not known, or, where the server can read the record back, after 21 seconds what it is.
+
+**What it found.** Four faults, all fixed ([FINDINGS](dev/FINDINGS.md), in Russian). The first two were fixed before the day above was played, the other two after it:
+
+- **An agent gave up because its server came back too late** (P-1049). In an earlier playing of the day `kill -9` caught Claude Code at its sixth request of fifteen. The server needs a tenth of a second to start, but the system waited five seconds before it tried, and a minute on Windows. The agent called twice, took the server for gone and stopped. What it said was true: five written, one not known, nine not sent. Now the server answers again after 0.7 seconds.
+- **An approval that nobody used held a place for a day** (P-1044). After 32 of them an agent could ask for nothing more.
+- **Nobody heard of the requests in 1C** (P-1051). Each of the 1,317 requests for an approval in the other systems raised an alert, and none of the 37 in 1C did: the installer had not told that server where to send them. Now a target is [named once](monitoring.md#tell-people), and the status says of which server nobody hears.
+- **A second run of the installer forgot what was written by hand** (P-1052), such as that very target. This one was in no release. What the installer did not write itself, it now leaves alone.
+
+**A real agent in the middle of a crash.** Besides the day, Claude Code was told to order 15 products, one request each, and if something broke off, to find out what was written and to do only the rest. In one run its server was killed with `kill -9` at the fifth request and again at the tenth. In another the whole office server was restarted at the seventh. Both times there were 15 requests for 15 products in the end, none twice, and the receipts and the agent's last words said the same. The two real agents of the day had the same task, and the crashes caught both: 15 of 15 each, in 51 and 70 seconds.
+
+**What it does not show.** The programs did not think, so the day says nothing about how well an agent does its work. Six of the systems were stand-ins, as before, and 1C was the training version. The scripts had gaps of their own, and it took several days to close them ([testing log](testing-log.md)); now each comparison also asks that there was something to compare. They are not in the repository, because they are written for one machine.
 
 ## A PostgreSQL cluster under load
 
