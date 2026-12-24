@@ -191,22 +191,48 @@ func runUser(o *options, s *clientsetup.Setup, e env, say func(string, ...any)) 
 	if s.Name != "" {
 		who = s.Name
 	}
-	fmt.Fprint(e.stdout, userWords(s, who))
+	fmt.Fprint(e.stdout, userWords(o, s, who))
 	if warned {
 		fmt.Fprintln(e.stdout, "The gateway did not answer (see the warning above): the settings are written all the same.")
 	}
 	return 0
 }
 
-// userWords — итог настройки -user.
-func userWords(s *clientsetup.Setup, who string) string {
-	var b strings.Builder
-	if s.Observe() {
-		fmt.Fprintf(&b, "\nDone: Claude Code and Codex of %s go to their models themselves and send their log to the gateway.\n", who)
-		b.WriteString("When the gateway does not answer, they keep working, and what they do then is not in the journal.\n")
-	} else {
-		fmt.Fprintf(&b, "\nDone: Claude Code and Codex of %s send their requests through the gateway.\n", who)
+// clients — кого настроили: оба клиента, один (другой велели не трогать) или
+// никого.
+func (o *options) clients() string {
+	switch {
+	case o.noClaude && o.noCodex:
+		return ""
+	case o.noClaude:
+		return "Codex"
+	case o.noCodex:
+		return "Claude Code"
 	}
+	return "Claude Code and Codex"
+}
+
+// doneWords — чем кончилась настройка: whose — чьи клиенты (« of ivanov», « on
+// this machine»), as — под каким именем шлюз их пишет («» — не называется).
+func doneWords(o *options, s *clientsetup.Setup, whose, as string) string {
+	c := o.clients()
+	if c == "" {
+		return "\nDone. Claude Code and Codex are left as they were (-no-claude-code, -no-codex).\n"
+	}
+	go_, send, they := "go to their models themselves and send their log", "send their requests", "they keep working, and what they do then"
+	if o.noClaude || o.noCodex {
+		go_, send, they = "goes to its model itself and sends its log", "sends its requests", "it keeps working, and what it does then"
+	}
+	if s.Observe() {
+		return fmt.Sprintf("\nDone: %s%s %s to the gateway%s.\nWhen the gateway does not answer, %s is not in the journal.\n", c, whose, go_, as, they)
+	}
+	return fmt.Sprintf("\nDone: %s%s %s through the gateway%s.\n", c, whose, send, as)
+}
+
+// userWords — итог настройки -user.
+func userWords(o *options, s *clientsetup.Setup, who string) string {
+	var b strings.Builder
+	b.WriteString(doneWords(o, s, " of "+who, ""))
 	b.WriteString("The settings are in this person's own profile, and they can change them; settings they cannot change take essetup started as an administrator.\n")
 	return b.String()
 }

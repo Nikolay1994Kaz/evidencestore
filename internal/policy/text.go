@@ -86,7 +86,7 @@ func RuleText(x Numbered, kind Kind) string {
 	}
 	line := fmt.Sprintf("rule %d: %s -> %s", x.N, who, route)
 	if x.PerDay > 0 {
-		line += fmt.Sprintf(", %d requests a day each", x.PerDay)
+		line += ", " + num(x.PerDay, "request") + " a day each"
 	}
 	if x.Private == PrivateLocal {
 		line += ", private -> the local model"
@@ -99,7 +99,7 @@ func RuleText(x Numbered, kind Kind) string {
 // reads of up to 200 rows, undo of their actions».
 func GrantText(g Grant) string {
 	if !g.Write {
-		return fmt.Sprintf("read: reads of up to %d rows", g.MaxRows)
+		return "read: reads of up to " + num(g.MaxRows, "row") + readText(g)
 	}
 	approve := ""
 	switch {
@@ -108,10 +108,30 @@ func GrantText(g Grant) string {
 	case g.Approve:
 		approve = fmt.Sprintf(" and more than %d with a person's approval", g.ApproveOver)
 	}
-	s := fmt.Sprintf("write: %d rows an action%s, %d rows in %s, %d actions a minute, reads of up to %d rows",
-		g.RowLimit, approve, g.WindowRows, windowText(g), g.ActionsPerMinute, g.MaxRows)
+	s := fmt.Sprintf("write: %s an action%s, %s in %s, %s a minute, reads of up to %s",
+		num(g.RowLimit, "row"), approve, num(g.WindowRows, "row"), windowText(g), num(g.ActionsPerMinute, "action"), num(g.MaxRows, "row"))
 	if g.Undo {
 		s += ", undo of their actions"
+	}
+	return s + readText(g)
+}
+
+// readText — пределы и квитанции чтений: «, all reads up to 2000 rows and 500
+// KB in 1h, a receipt for each read».
+func readText(g Grant) string {
+	var up []string
+	if g.ReadRows > 0 {
+		up = append(up, num(g.ReadRows, "row"))
+	}
+	if g.ReadKB > 0 {
+		up = append(up, fmt.Sprintf("%d KB", g.ReadKB))
+	}
+	s := ""
+	if len(up) > 0 {
+		s = fmt.Sprintf(", all reads up to %s in %s", strings.Join(up, " and "), windowText(g))
+	}
+	if g.LogReads {
+		s += ", a receipt for each read"
 	}
 	return s
 }
@@ -136,9 +156,12 @@ func windowText(g Grant) string {
 }
 
 // count — «1 rule», «3 rules».
-func count(n int) string {
+func count(n int) string { return num(n, "rule") }
+
+// num — «1 row», «5 rows».
+func num(n int, what string) string {
 	if n == 1 {
-		return "1 rule"
+		return "1 " + what
 	}
-	return fmt.Sprintf("%d rules", n)
+	return fmt.Sprintf("%d %ss", n, what)
 }

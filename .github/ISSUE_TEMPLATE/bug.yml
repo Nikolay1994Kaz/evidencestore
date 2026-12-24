@@ -1,0 +1,46 @@
+name: Something does not work
+description: A program, an installer or a page of the documentation is wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Take keys, tokens and private text out of what you paste. A vulnerability goes the private way: the Security tab, "Report a vulnerability".
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `esgate -version`, `esmcp -version` or `evidencestore version` prints, or the tag of the image
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part
+      multiple: true
+      options:
+        - An installer
+        - The gateway (esgate)
+        - The server before a database, 1C or an HTTP system (esmcp)
+        - Approvals (esapprove)
+        - The manager's page (esview)
+        - An employee's machine (essetup, the browser extension)
+        - The store, the collector, a witness
+        - The check of a proof (esverify)
+        - The undo (esundo)
+        - The journal for yourself (esme)
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: For example Ubuntu 24.04, Windows Server 2022, Docker; for a database, its version
+  - type: textarea
+    id: what
+    attributes:
+      label: What you did, what you expected, what you saw
+      description: The command and its output, or the lines of the log
+    validations:
+      required: true

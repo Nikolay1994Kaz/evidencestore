@@ -1,0 +1,253 @@
+{
+ "packages": [
+  "./cmd/esview/",
+  "./internal/pgrole/",
+  "./cmd/esmcp/",
+  "./cmd/esgate/",
+  "./internal/pginput/"
+ ],
+ "run": "^Test(Check|SetupSQL|Users|LiveServerSetup)",
+ "note": "Установка офиса одной командой (DECISIONS, п. 143): esview -check, SQL роли сервера (esmcp -setup-sql), серверы баз в файле сотрудника, esgate users issue -new. Живые тесты роли — с PGINPUT_TEST_DSN. Сами установщики проверяют scripts/office-check.py и scripts/windows-office.ps1.",
+ "mutations": [
+  {
+   "name": "V1 сертификат страницы не проверен",
+   "file": "cmd/esview/check.go",
+   "old": "\tif cfg.TLSCert != \"\" {\n\t\tif _, err := tls",
+   "new": "\tif cfg.TLSCert == \"-\" {\n\t\tif _, err := tls"
+  },
+  {
+   "name": "V2 нечитаемые квитанции — не ошибка",
+   "file": "cmd/esview/check.go",
+   "old": "\t\t\terrs = append(errs, fmt.Errorf(\"%s: the receipts cannot be read: %w\", what, err))\n",
+   "new": "\t\t\t_ = err\n"
+  },
+  {
+   "name": "V3 пустая маска — как файлы без квитанций",
+   "file": "cmd/esview/check.go",
+   "old": "\t\tif n == 0 {\n\t\t\tfmt.Fprintf(out, \"%s: no file",
+   "new": "\t\tif n < 0 {\n\t\t\tfmt.Fprintf(out, \"%s: no file"
+  },
+  {
+   "name": "V4 чужой ключ — не ошибка",
+   "file": "cmd/esview/check.go",
+   "old": "\t\t\terrs = append(errs, fmt.Errorf(\"%s: %w\", what, err))\n",
+   "new": "\t\t\t_ = err\n"
+  },
+  {
+   "name": "V5 действия не проверены",
+   "file": "cmd/esview/check.go",
+   "old": "\tfor _, a := range cfg.actions {",
+   "new": "\tfor _, a := range cfg.actions[:0] {"
+  },
+  {
+   "name": "V6 действия — ключом шлюза",
+   "file": "cmd/esview/check.go",
+   "old": "source(\"actions of \"+a.Name, a.Files, a.Keys)",
+   "new": "source(\"actions of \"+a.Name, a.Files, keys)"
+  },
+  {
+   "name": "V7 назван и тот, кто страницу не откроет",
+   "file": "cmd/esview/check.go",
+   "old": "\t\tif !slices.Contains(p.Access, cfg.Service) {",
+   "new": "\t\tif !slices.Contains(p.Access, cfg.Service) && p.Name == \"\" {"
+  },
+  {
+   "name": "V8 «все отделы» — как список",
+   "file": "cmd/esview/check.go",
+   "old": "\t\tcase slices.Contains(p.Sees, \"*\"):",
+   "new": "\t\tcase slices.Contains(p.Sees, \"**\"):"
+  },
+  {
+   "name": "V9 человек без отделов — молча",
+   "file": "cmd/esview/check.go",
+   "old": "\t\tcase len(p.Sees) == 0:",
+   "new": "\t\tcase len(p.Sees) < 0:"
+  },
+  {
+   "name": "V10 страницу никто не откроет — молча",
+   "file": "cmd/esview/check.go",
+   "old": "\tif n == 0 {\n\t\tfmt.Fprintf(out, \"nobody",
+   "new": "\tif n < 0 {\n\t\tfmt.Fprintf(out, \"nobody"
+  },
+  {
+   "name": "V11 ошибка списка людей проглочена",
+   "file": "cmd/esview/check.go",
+   "old": "\t\treturn errors.Join(append(errs, err)...)",
+   "new": "\t\treturn errors.Join(errs...)"
+  },
+  {
+   "name": "V12 об общем токене ни слова",
+   "file": "cmd/esview/check.go",
+   "old": "\t\tfmt.Fprintln(out, \"one token for everybody opens the page (token_sha256), and it sees every department\")\n",
+   "new": ""
+  },
+  {
+   "name": "V13 о списке в базе ни слова",
+   "file": "cmd/esview/check.go",
+   "old": "\tif cfg.Postgres != \"\" {\n\t\tfmt.Fprintf",
+   "new": "\tif cfg.Postgres == \"-\" {\n\t\tfmt.Fprintf"
+  },
+  {
+   "name": "V14 последняя — из самого старого файла",
+   "file": "internal/view/actions.go",
+   "old": "\tfor _, p := range slices.Backward(paths) {",
+   "new": "\tfor _, p := range paths {"
+  },
+  {
+   "name": "V15 подпись последней не сверена",
+   "file": "internal/view/actions.go",
+   "old": "\t\tif err := s.Keys.Verify(r, time.Time{}); err != nil {\n\t\t\treturn time.Time{}, fmt.Errorf(\"the last receipt",
+   "new": "\t\tif err := s.Keys.Verify(r, time.Time{}); err != nil && p == \"\" {\n\t\t\treturn time.Time{}, fmt.Errorf(\"the last receipt"
+  },
+  {
+   "name": "V16 пустой новый файл — конец поиска",
+   "file": "internal/view/actions.go",
+   "old": "\t\tif len(line) == 0 {\n\t\t\tcontinue\n\t\t}\n\t\tr, err := gateway.ParseReceipt(line)",
+   "new": "\t\tif len(line) == 0 {\n\t\t\tbreak\n\t\t}\n\t\tr, err := gateway.ParseReceipt(line)"
+  },
+  {
+   "name": "V17 длинная квитанция не влезла",
+   "file": "internal/view/actions.go",
+   "old": "2*gateway.MaxReceiptLen+2)",
+   "new": "4096)"
+  },
+  {
+   "name": "V18 недописанная строка — как целая",
+   "file": "internal/view/actions.go",
+   "old": "\tend := bytes.LastIndexByte(buf, '\\n')\n\tif end < 0 {\n\t\treturn nil, nil\n\t}\n\treturn",
+   "new": "\tend := len(buf)\n\tif end <= 0 {\n\t\treturn nil, nil\n\t}\n\treturn"
+  },
+  {
+   "name": "P1 имя роли не проверено",
+   "file": "internal/pgrole/setup.go",
+   "old": "\tif s.Role == \"\" || len(s.Role) > 63 {",
+   "new": "\tif s.Role == \"\" && len(s.Role) > 63 {"
+  },
+  {
+   "name": "P2 таблицы не названы — SQL без них",
+   "file": "internal/pgrole/setup.go",
+   "old": "\tif len(s.Tables) == 0 {",
+   "new": "\tif len(s.Tables) < 0 {"
+  },
+  {
+   "name": "P3 таблица без схемы",
+   "file": "internal/pgrole/setup.go",
+   "old": "\t\tif !ok || schema == \"\" || table == \"\" || strings.Contains(table, \".\") {",
+   "new": "\t\tif !ok && schema == \"\" {"
+  },
+  {
+   "name": "P4 таблица дважды",
+   "file": "internal/pgrole/setup.go",
+   "old": "\t\tif slices.Contains(tables, n) {",
+   "new": "\t\tif slices.Contains(tables, n+\" \") {"
+  },
+  {
+   "name": "P5 читателю — и запись",
+   "file": "internal/pgrole/setup.go",
+   "old": "\tif s.ReadOnly {\n\t\trights = \"SELECT\"",
+   "new": "\tif s.ReadOnly {\n\t\t_ = \"SELECT\""
+  },
+  {
+   "name": "P6 счётчики не выданы",
+   "file": "internal/pgrole/setup.go",
+   "old": "\tif !s.ReadOnly {\n\t\tp(\"-- A serial",
+   "new": "\tif s.ReadOnly {\n\t\tp(\"-- A serial"
+  },
+  {
+   "name": "P7 роль может оборвать свои сеансы",
+   "file": "internal/pgrole/setup.go",
+   "old": "\tp(\"    EXECUTE format('REVOKE EXECUTE ON FUNCTION %%s FROM PUBLIC', f);\")\n",
+   "new": ""
+  },
+  {
+   "name": "P8 лишнее право не мешает",
+   "file": "internal/pgrole/setup.go",
+   "old": "\tp(\"  IF bad IS NOT NULL THEN\")",
+   "new": "\tp(\"  IF bad IS NOT NULL AND false THEN\")"
+  },
+  {
+   "name": "P9 пароль — открытым текстом",
+   "file": "internal/pgrole/setup.go",
+   "old": "\tp(\"ALTER ROLE %s LOGIN PASSWORD %s;\", role, lit(password))",
+   "new": "\tp(\"ALTER ROLE %s LOGIN PASSWORD %s;\", role, lit(s.Password+password[:0]))"
+  },
+  {
+   "name": "P10 SQL роли для системы, где базы нет",
+   "file": "cmd/esmcp/setup.go",
+   "old": "\tif cfg.System != \"postgres\" {",
+   "new": "\tif cfg.System == \"\" {"
+  },
+  {
+   "name": "P11 роль без пароля",
+   "file": "cmd/esmcp/setup.go",
+   "old": "; c.Password == \"\" {",
+   "new": "; c.Password == \"-\" {"
+  },
+  {
+   "name": "P13 пароль роли — из окружения того, кто запустил (P-1048)",
+   "file": "cmd/esmcp/setup.go",
+   "old": "\tif c.Password = pgwire.DSNPassword(cfg.DSN); c.Password == \"\" {",
+   "new": "\tif c.Password == \"\" {"
+  },
+  {
+   "name": "P12 -read-only не дошёл до SQL",
+   "file": "cmd/esmcp/setup.go",
+   "old": "ReadOnly: readOnly}",
+   "new": "ReadOnly: false && readOnly}"
+  },
+  {
+   "name": "S1 порты этой машины — к чужому шлюзу",
+   "file": "cmd/esgate/users.go",
+   "old": "!named[\"mcp\"] && server.here(*gateway) {",
+   "new": "!named[\"mcp\"] {"
+  },
+  {
+   "name": "S2 порты и при своём -mcp",
+   "file": "cmd/esgate/users.go",
+   "old": "server != nil && !named[\"mcp\"] && server.here",
+   "new": "server != nil && server.here"
+  },
+  {
+   "name": "S3 в файл человека — и чужой сервер",
+   "file": "cmd/esgate/users.go",
+   "old": "\t\tif port, ok := m.servers[a]; ok {",
+   "new": "\t\tif port, ok := m.servers[a]; ok || port == 0 {"
+  },
+  {
+   "name": "S4 порт из файла сервера не проверен",
+   "file": "cmd/esgate/serverfile.go",
+   "old": "\t\tif port < 1 || port > 65535 {",
+   "new": "\t\tif port < 1 && port > 65535 {"
+  },
+  {
+   "name": "S5 другое имя этой машины — чужой шлюз",
+   "file": "cmd/esgate/serverfile.go",
+   "old": "\treturn err == nil && slices.ContainsFunc",
+   "new": "\treturn err != nil && slices.ContainsFunc"
+  },
+  {
+   "name": "S6 -new: люди из списка не сосчитаны",
+   "file": "cmd/esgate/users.go",
+   "old": "\t\t\t\tstay++\n\t\t\t\tcontinue",
+   "new": "\t\t\t\tcontinue"
+  },
+  {
+   "name": "S7 новый список root — без подсказки",
+   "file": "cmd/esgate/users.go",
+   "old": "\tif first && f.Written() && geteuid() == 0 {",
+   "new": "\tif first && !f.Written() && geteuid() == 0 {"
+  },
+  {
+   "name": "S8 подсказка и тому, у кого список уже был",
+   "file": "cmd/esgate/users.go",
+   "old": "\tfirst := err == nil && !f.Written()",
+   "new": "\tfirst := err == nil"
+  },
+  {
+   "name": "S9 машина не знает нового сервера — молча",
+   "file": "cmd/esgate/users.go",
+   "old": "\tif len(fresh) > 0 && p.Vouches == \"\"",
+   "new": "\tif len(fresh) > 9 && p.Vouches == \"\""
+  }
+ ]
+}

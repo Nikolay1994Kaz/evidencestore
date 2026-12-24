@@ -12,7 +12,7 @@ Documentation=https://github.com/Nikolay1994Kaz/evidencestore
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=300
-StartLimitBurst=5
+StartLimitBurst=50
 
 [Service]
 User=esmcp
@@ -22,12 +22,14 @@ ExecStart=/usr/local/bin/esmcp -config /etc/esmcp/esmcp.json
 # password= в dsn настроек.
 EnvironmentFile=-/etc/esmcp/esmcp.env
 Restart=on-failure
-RestartSec=5s
+# За службой ждут люди и агенты: после падения она поднимается сразу (P-1049).
+RestartSec=500ms
 # Остановка ждёт действия, которые идут, чтобы они дописали исход: до
 # 2 × statement_timeout + reply_timeout + 30 с (при умолчаниях — около 4 мин).
 TimeoutStopSec=5min
-# Квитанции и голова цепочки: /var/lib/esmcp (receipts, head в настройках).
-StateDirectory=esmcp
+# Квитанции и голова цепочки (receipts, head в настройках): каталоги заводит
+# systemd.
+StateDirectory=esmcp esmcp/receipts esmcp/head
 StateDirectoryMode=0750
 UMask=0027
 NoNewPrivileges=yes

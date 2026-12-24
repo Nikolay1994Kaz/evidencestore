@@ -48,14 +48,14 @@
   {
    "name": "R7 длинный текст отказа — целиком в квитанции",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "\tif len(c.Query) > maxOpsInOutcome {",
-   "new": "\tif false && len(c.Query) > maxOpsInOutcome {"
+   "old": "n > maxOpsInOutcome && (c.Read == nil ||",
+   "new": "false && n > maxOpsInOutcome && (c.Read == nil ||"
   },
   {
    "name": "R8 отказы по правилам занимают места откатов действия (P-855)",
    "file": "internal/view/actions.go",
-   "old": "len(list) < maxUndosOfOne && !refusedByRules(b.Cause) {",
-   "new": "len(list) < maxUndosOfOne {"
+   "old": "!refusedByRules(b.Cause) && b.Tool != \"undo_preview\" {",
+   "new": "b.Tool != \"undo_preview\" {"
   },
   {
    "name": "R9 отказ «нет правила» — не по правилам",
@@ -78,8 +78,8 @@
   {
    "name": "R12 служба без правил баз: код 0",
    "file": "cmd/esgate/policy.go",
-   "old": "\t\tif len(dbs) == 0 {\n\t\t\treturn 1\n\t\t}\n\t\tfmt.Fprintf(stdout, \"the database servers let its token in",
-   "new": "\t\tif len(dbs) == 0 {\n\t\t\treturn 0\n\t\t}\n\t\tfmt.Fprintf(stdout, \"the database servers let its token in"
+   "old": "\t\tif len(dbs) == 0 {\n\t\t\treturn 1\n\t\t}\n\t\tfmt.Fprintf(stdout, \"the MCP servers let its token in",
+   "new": "\t\tif len(dbs) == 0 {\n\t\t\treturn 0\n\t\t}\n\t\tfmt.Fprintf(stdout, \"the MCP servers let its token in"
   }
  ]
 }

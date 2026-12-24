@@ -27,6 +27,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
@@ -90,11 +92,21 @@ type Head struct {
 	Hash     string `json:"hash"`
 	End      int64  `json:"end"` // подсказка: место сразу за строкой квитанции в файле
 	Next     *Next  `json:"next,omitempty"`
+	// StateBase — состояние велико для головы (states.go): основа — в файле
+	// рядом (StateFile), по квитанцию с этим хэшем. StatePart — часть поверх
+	// неё, по квитанцию с хэшем PartOf: она — последняя по голове. StateSum —
+	// сколько байт частей записано после основы.
+	StateBase string          `json:"state_base,omitempty"`
+	StateSum  int             `json:"state_sum,omitempty"`
+	PartOf    string          `json:"part_of,omitempty"`
+	StatePart json.RawMessage `json:"state_part,omitempty"`
 	// State — состояние шлюза (Chain.Fold), собранное по квитанцию с хэшем
 	// StateOf включительно: она — последняя по голове (Next или Hash), иначе
 	// состояние отстало (голову писала версия без состояния).
 	State   json.RawMessage `json:"state,omitempty"`
 	StateOf string          `json:"state_of,omitempty"`
+	// now — состояние из основы и части, каким его уже собрал процесс.
+	now known
 }
 
 // DefaultHead — файл головы цепочки шлюза name в файле квитанций receipts:
@@ -153,13 +165,22 @@ func readHead(path string) (h Head, raw []byte, ok bool, err error) {
 	if !fi.Mode().IsRegular() || fi.Size() > maxHead {
 		return h, nil, false, fmt.Errorf("gateway: the head of the chain %s is not a file of the gateway (%s, %d bytes)", path, fi.Mode().Type(), fi.Size())
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxHead+1))
-	if err != nil {
+	// Место — сразу под весь файл: io.ReadAll растил бы его по частям.
+	buf := bytes.NewBuffer(make([]byte, 0, fi.Size()+bytes.MinRead))
+	if _, err := buf.ReadFrom(io.LimitReader(f, maxHead+1)); err != nil {
 		return h, nil, false, err
+	}
+	data := buf.Bytes()
+	if h, ok := seenHeads.Find(path, data); ok {
+		return h, data, true, nil
+	}
+	if parsedHead != nil {
+		parsedHead()
 	}
 	if err := json.Unmarshal(data, &h); err != nil {
 		return Head{}, data, false, nil // недописанная голова после падения: цепочка — по файлу
 	}
+	noteHead(path, data, h)
 	return h, data, true, nil
 }
 
@@ -232,11 +253,15 @@ func sameDir(a, b string) bool {
 // fsync, переименование; durable — и fsync каталога: переименование на
 // диске до того, как writeHead вернётся.
 func writeHead(path string, h Head, durable bool) error {
-	data, err := json.Marshal(h)
+	data, err := h.bytes()
 	if err != nil {
 		return err
 	}
-	return writeRaw(path, data, durable)
+	if err := writeRaw(path, data, durable); err != nil {
+		return err
+	}
+	noteHead(path, data, h)
+	return nil
 }
 
 // writeRaw — writeHead готовыми байтами.
@@ -252,7 +277,7 @@ func writeRaw(path string, data []byte, durable bool) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp.Name(), path)
+		err = replace(tmp.Name(), path)
 	}
 	if err != nil {
 		os.Remove(tmp.Name())
@@ -262,6 +287,33 @@ func writeRaw(path string, data []byte, durable bool) error {
 		return syncDir(filepath.Dir(path))
 	}
 	return nil
+}
+
+// swept — головы, у которых этот процесс уже прибрал (sweep).
+var swept sync.Map
+
+// sweep убирает временные файлы writeRaw, которые оставил убитый процесс: kill
+// -9 посреди записи головы или состояния бросал копию рядом с ключом навсегда,
+// до нескольких мегабайт каждую (P-1041). Зовётся под замком цепочки, а пишут
+// их только под ним: файла живого писателя среди них нет. Пробный файл
+// CheckHead (.check-…) пишется без замка, и его не трогает; раз за процесс на
+// голову.
+func sweep(head string) {
+	if _, done := swept.LoadOrStore(head, true); done {
+		return
+	}
+	dir, base := filepath.Dir(head), "."+filepath.Base(head)+"."
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return // список каталога ключа бывает закрыт
+	}
+	for _, e := range entries {
+		n, ok := strings.CutPrefix(e.Name(), base)
+		n = strings.TrimPrefix(n, "state.")
+		if ok && n != "" && strings.Trim(n, "0123456789") == "" && e.Type().IsRegular() {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 // chainScan ищет последнюю квитанцию шлюза name, подписанную ключом pub.
@@ -443,7 +495,10 @@ func (c *chainScan) take(r Receipt) {
 // место сразу за последней отданной строкой.
 func ReadLines(f *os.File, from, size int64, each func(line []byte, end int64, long bool)) (done int64, err error) {
 	done = from
-	buf := make([]byte, 1<<20)
+	if from >= size {
+		return done, nil // после головы дописывать некому: так почти всегда
+	}
+	buf := make([]byte, min(1<<20, size-from))
 	var partial []byte
 	long := false
 	for off := from; off < size; {

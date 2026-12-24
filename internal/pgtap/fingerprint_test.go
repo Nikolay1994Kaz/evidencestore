@@ -251,6 +251,49 @@ func TestFingerprintWithoutTheWholeRow(t *testing.T) {
 	}
 }
 
+// Тревога identity — о таблице, а не о транзакции: раз в час на таблицу, а
+// не на каждую транзакцию приложения (P-1017). В отпечатках partial — у всех.
+func TestIdentityIsSaidOnceAnHour(t *testing.T) {
+	h := open(t, t.TempDir(), pack3)
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	h.tap.now = func() time.Time { return now }
+	keyOnly := accounts
+	keyOnly.Identity = 'd'
+	other := keyOnly
+	other.ID, other.Name = 8, "others"
+	change := func(xid, rel uint32) {
+		h.run(xid, who("app"), keyOnly, other, pgoutput.Update{RelID: rel, OldKind: 'K', Old: []pgoutput.Value{txt("1"), {Kind: pgoutput.Null}},
+			New: []pgoutput.Value{txt("1"), txt("x")}})
+	}
+	said := func(want int, when string) {
+		t.Helper()
+		if n := strings.Count(strings.Join(h.alertKinds(), ","), "identity"); n != want {
+			t.Fatalf("%s: %d identity alerts, want %d", when, n, want)
+		}
+	}
+	for xid := uint32(1); xid <= 5; xid++ {
+		change(xid, 7)
+	}
+	said(1, "five transactions of one table")
+	change(6, 8)
+	said(2, "another table")
+	now = now.Add(59 * time.Minute)
+	change(7, 7)
+	said(2, "within the hour")
+	now = now.Add(time.Minute)
+	change(8, 7)
+	said(3, "an hour later")
+	h.tap.Flush()
+	for _, p := range h.parts() {
+		entries, _ := ReadPack(p)
+		for _, e := range entries {
+			if r := e["rows"].([]any)[0].(map[string]any); r["partial"] != true {
+				t.Fatalf("a row without its old values is not marked: %v", r)
+			}
+		}
+	}
+}
+
 func inserts(base, n int) []any {
 	var out []any
 	for i := 0; i < n; i++ {

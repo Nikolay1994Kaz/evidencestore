@@ -1057,8 +1057,8 @@
   {
    "name": "M15 в отказе правил нет того, что просили",
    "file": "internal/mcphttp/mcphttp.go",
-   "old": "\trc.Change.Record = a\n",
-   "new": ""
+   "old": "\trc.Change.Record = a\n\treturn rc\n",
+   "new": "\treturn rc\n"
   },
   {
    "name": "M16 срок действия короче, чем оно идёт",
@@ -1185,6 +1185,42 @@
    "file": "internal/mcphttp/settle.go",
    "old": "(e.Unheard || b.Seen == seenOther)",
    "new": "b.Seen == seenOther"
+  },
+  {
+   "name": "S13 после запуска — одно чтение",
+   "file": "internal/mcphttp/settle.go",
+   "old": "\t\tif left <= 0 {\n\t\t\treturn nil, fmt.Errorf(\"the record does not show",
+   "new": "\t\tif true {\n\t\t\treturn nil, fmt.Errorf(\"the record does not show"
+  },
+  {
+   "name": "S14 ждут от запуска, а не от начала действия",
+   "file": "internal/mcphttp/settle.go",
+   "old": "\treturn min(max(most-s.now().Sub(began), 0), most)",
+   "new": "\t_ = began\n\treturn most"
+  },
+  {
+   "name": "S15 часы назад — ждут, сколько выйдет",
+   "file": "internal/mcphttp/settle.go",
+   "old": "\treturn min(max(most-s.now().Sub(began), 0), most)",
+   "new": "\treturn max(most-s.now().Sub(began), 0)"
+  },
+  {
+   "name": "S16 ответа системы не ждут",
+   "file": "internal/mcphttp/settle.go",
+   "old": "\tmost := s.cfg.ActionTimeout + s.cfg.SettleWait",
+   "new": "\tmost := s.cfg.SettleWait"
+  },
+  {
+   "name": "S17 времени действия не прочесть — не ждут",
+   "file": "internal/mcphttp/settle.go",
+   "old": "\tif err != nil {\n\t\treturn most\n\t}",
+   "new": "\tif err != nil {\n\t\treturn 0\n\t}"
+  },
+  {
+   "name": "S18 запись читают без передышки",
+   "file": "internal/mcphttp/settle.go",
+   "old": "\t\ttime.Sleep(min(s.cfg.SettleEvery, left))\n\t}\n\trc := s.OutcomeOf",
+   "new": "\t\ttime.Sleep(0)\n\t}\n\trc := s.OutcomeOf"
   },
   {
    "name": "T1 пределы в описании не сказаны",

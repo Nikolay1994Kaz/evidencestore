@@ -482,6 +482,39 @@ func TestGlobFollowsPipelockShards(t *testing.T) {
 	}
 }
 
+// P-1015: пустой замок рядом с квитанциями попадает под их маску, а открыть
+// его может только его владелец: сборщик его не трогает. Непустой файл с таким
+// именем — журнал, и молча он не пропускается.
+func TestGlobSkipsEmptyLock(t *testing.T) {
+	r := globRig(t)
+	appendLines(t, filepath.Join(r.logDir, "evidence-a-0.jsonl"), "one\n")
+	c := r.collector(t)
+	c.cfg.Glob = filepath.Join(r.logDir, "evidence-*")
+	lock := filepath.Join(r.logDir, "evidence-a-0.jsonl.5c00.lock")
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	names := func() []string {
+		files, err := c.globFiles()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, f := range files {
+			out = append(out, filepath.Base(f.path))
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := names(); !slices.Equal(got, []string{"evidence-a-0.jsonl"}) {
+		t.Errorf("под маской с пустым замком: %q", got)
+	}
+	appendLines(t, lock, "строка\n")
+	if got := names(); len(got) != 2 {
+		t.Errorf("под маской с непустым файлом .lock: %q", got)
+	}
+}
+
 // Время изменения у шардов одно (грубые часы ФС): порядок — по числу в
 // имени, а не по строке: «-16» после «-8».
 func TestGlobEqualMTimesUseNaturalOrder(t *testing.T) {

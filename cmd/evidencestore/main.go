@@ -65,6 +65,8 @@ func main() {
 		err = cmdDevSetup(args)
 	case "docker":
 		err = cmdDocker(args)
+	case "host":
+		err = cmdHost(args)
 	case "status":
 		err = adminGet(args, "/admin/status", nil)
 	case "statement":
@@ -119,6 +121,14 @@ Docker (inside the store's container, deploy/docker/store/compose.yaml):
   docker add-source -name NAME [-file LOG] [-content-type T] [-retention-months N] [-server URL] [-image I]
                                                a collector: issues its certificate, pins it in store.json
                                                and writes its bundle (.tgz) to standard output
+
+Without Docker (deploy/linux/install-store.sh calls these):
+  host init -dir D -data D -roots D -backup D -mirror D -host NAMES [-listen ADDR] [-tsa digicert|nca|local] [-tsa-files D]
+                                               the same set-up in directories of your choice; prints the
+                                               store's public key
+  host add-source -config FILE -name NAME -out DIR [-content-type T] [-gateway-key K] [-subject-field F] [-retention-months N]
+                                               a source and its collector's certificate, DIR/NAME.crt and
+                                               .key; a source that is there is kept
 
 Operator (talks to the running server via its admin socket):
   status    -config FILE
@@ -329,6 +339,9 @@ func cmdProof(args []string) error {
 			return err
 		}
 		return output(*out, body)
+	}
+	if *source == "" || *seq == 0 {
+		return errors.New("proof: name the record: -source S -seq N, or a window of them: -source S -from T -to T (evidencestore help)")
 	}
 	q := url.Values{"source": {*source}, "seq": {fmt.Sprint(*seq)}}
 	if *dek {

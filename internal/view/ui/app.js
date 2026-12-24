@@ -794,7 +794,7 @@ function after() {
   $("more").hidden = !state.more;
   const who = $("who");
   who.textContent = "";
-  if (state.user) who.append("Сотрудник: " + state.user + ".");
+  if (state.user) who.append("Сотрудник: " + state.user + ". ");
   if (state.session) {
     const clear = el("button", { type: "button", class: "clear", text: state.ticket ? "все сеансы задачи" : "показать все" });
     clear.onclick = () => { state.session = null; refresh(true); };
@@ -1584,6 +1584,7 @@ const OUTCOMES = {
 const CAUSES = {
   "row-limit": "меняло больше строк, чем можно за одно действие",
   "window-rows": "превышен предел строк за окно времени",
+  "read-limit": "превышен предел чтения за окно времени: ответ агенту не отдан",
   "rate": "слишком много действий в минуту",
   "timeout": "шло дольше предела и отменено",
   "unknown": "связь оборвалась на фиксации: могло выполниться",
@@ -1806,6 +1807,26 @@ function renderActions(rows, full) {
   who.append((state.me && state.me.personal ? "Показано изменений: " : "Показано действий: ") + num(rows.length));
 }
 
+// Чтения агентов сводкой за неделю: квитанция о каждом пишется, когда её просит
+// правило (log_reads или предел чтения).
+function renderReads(list) {
+  $("a-reads").hidden = !list.length;
+  if (!list.length) return;
+  const sum = (k) => list.reduce((n, r) => n + r[k], 0);
+  $("a-reads-sum").textContent = "Чтения за 7 дней: " + num(sum("reads")) + " · строк: " + num(sum("rows")) + " · " + sizeOf(sum("bytes"));
+  const tb = $("a-reads-rows");
+  tb.textContent = "";
+  for (const r of list) {
+    tb.append(el("tr", {},
+      el("td", { text: r.agent }),
+      el("td", {}, el("span", { class: "tag", text: r.source })),
+      el("td", { "data-label": "Чтений" }, num(r.reads), r.failed ? el("small", { text: "не удалось: " + num(r.failed) }) : null),
+      el("td", { "data-label": "Строк", text: num(r.rows) }),
+      el("td", { "data-label": "Объём", text: sizeOf(r.bytes) }),
+      el("td", { "data-label": "Самый плотный час", text: "до " + num(r.hour_rows) + " строк, " + sizeOf(r.hour_bytes) })));
+  }
+}
+
 // Сводка вкладки: источники и исходы — это и отбор.
 function renderActionChips(st) {
   const a = state.acts;
@@ -1870,6 +1891,7 @@ async function refreshActions(full) {
     renderActionChips(page.status);
     renderActions(rows, full);
     renderActionsStatus(page.status);
+    renderReads(page.reads || []);
     live(true);
   } catch (e) {
     if (e.message !== "unauthorized") live(false, e);

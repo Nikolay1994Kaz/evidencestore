@@ -146,14 +146,14 @@
   {
    "name": "W25 ротация обнуляет счёт пределов",
    "file": "internal/gateway/chain.go",
-   "old": "\t\tif !o.trusted || o.h.StateOf != h.Hash {\n",
-   "new": "\t\tif !o.trusted || o.h.StateOf != h.Hash || !o.cs.counting {\n"
+   "old": "\tif !o.trusted || o.h.Hash != hash {\n",
+   "new": "\tif !o.trusted || o.h.Hash != hash || !o.cs.counting {\n"
   },
   {
    "name": "W26 copytruncate обнуляет счёт пределов",
    "file": "internal/gateway/chain.go",
-   "old": "\t\tif !o.trusted || o.h.StateOf != h.Hash {\n",
-   "new": "\t\tif !o.trusted || o.h.StateOf != h.Hash || o.size < o.h.End {\n"
+   "old": "\tif !o.trusted || o.h.Hash != hash {\n",
+   "new": "\tif !o.trusted || o.h.Hash != hash || o.size < o.h.End {\n"
   },
   {
    "name": "W27 растущая длинная строка копится целиком",

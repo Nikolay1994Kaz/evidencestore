@@ -200,7 +200,10 @@ type Tap struct {
 	info          map[uint32]RelInfo
 	tx            *txState
 	stats         Stats
-	pack          pack
+	// identitySaid — когда о таблице в последний раз сказали identity
+	// (fingerprint.go).
+	identitySaid map[string]time.Time
+	pack         pack
 }
 
 type txState struct {

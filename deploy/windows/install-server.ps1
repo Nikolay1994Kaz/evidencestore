@@ -18,7 +18,13 @@
   It makes the gateway's key, the settings of the services, one users file
   for the gateway and the page, and, with -Manager, the first manager, whose
   token it prints once. With -LocalModel it writes the routes and the private
-  check, so that private requests go to the office's local model. Before the
+  check, so that private requests go to the office's local model.
+
+  -Name is how the office's machines call this server: its DNS name or its
+  address, several with commas. With nothing else about a certificate, the
+  script makes one for these names itself, with a CA of its own, whose
+  certificate reaches the employees' machines inside their files (esgate
+  users add -setup). -TlsCert and -TlsKey name a certificate you have. Before the
   services start it checks the gateway's settings as a start does (esgate
   -check) and stops with the reason if they are wrong. The services start at
   boot and again a minute after a stop on an error; the two ports are opened
@@ -32,10 +38,13 @@
   rules and the programs, and keeps the data.
 
 .EXAMPLE
-  .\install-server.ps1 -TlsCert gate.crt -TlsKey gate.key -Collector llm-gate.tgz -Manager director
+  .\install-server.ps1 -Name gate.office.example -Manager director
 
 .EXAMPLE
-  .\install-server.ps1 -TlsCert gate.crt -TlsKey gate.key -Manager director -LocalModel http://127.0.0.1:4000 -LocalModelKey litellm.key -Terms "Romashka LLP", "Project North"
+  .\install-server.ps1 -Name gate.office.example,10.0.0.5 -Manager director -LocalModel http://127.0.0.1:11434 -PrivateModel qwen3:8b -Terms "Romashka LLP", "Project North"
+
+.EXAMPLE
+  .\install-server.ps1 -TlsCert gate.crt -TlsKey gate.key -Collector llm-gate.tgz -Manager director
 
 .EXAMPLE
   .\install-server.ps1 -Remove
@@ -45,13 +54,20 @@
 #>
 [CmdletBinding()]
 param(
+    # How the office's machines call this server: DNS names or addresses. The
+    # first one goes into the employees' files. Without -TlsCert the script
+    # makes the certificate for these names itself. The first run needs -Name,
+    # or -TlsCert with -TlsKey.
+    [string[]] $Name = @(),
+    # Make a new certificate although one is installed. It comes with a new CA,
+    # which every employee's machine has to be given again.
+    [switch] $NewCert,
     # The certificate (PEM) of this server's name, issued by a CA the office's
-    # machines trust (setup-client.ps1 -CaCert adds one), and its key (PEM).
-    # The gateway and the page both use them. Needed at the first run.
+    # machines trust, and its key (PEM). The gateway and the page both use them.
     [string] $TlsCert = "",
     [string] $TlsKey = "",
     # The folder with the programs.
-    [string] $Bin = $PSScriptRoot,
+    [string] $Bin = "",
     # The collector bundle the store made (add-collector NAME > NAME.tgz):
     # the .tgz or the folder unpacked from it.
     [string] $Collector = "",
@@ -68,6 +84,11 @@ param(
     # Every route of the gateway then checks its requests and sends those with
     # something private there instead of the cloud.
     [string] $LocalModel = "",
+    # The model that answers what is private, by its name at the local model,
+    # such as qwen3:8b: Ollama answers only to its own names. Without it the
+    # request leaves under the name the agent gave, which fits LiteLLM set to
+    # take every name.
+    [string] $PrivateModel = "",
     # The file with the local model's key, one line (LITELLM_MASTER_KEY).
     [string] $LocalModelKey = "",
     # The company's words that make a request private: names of clients,
@@ -79,6 +100,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 3
+# Не в param: у Windows PowerShell 5.1, запущенного с -File, $PSScriptRoot там пуст.
+if (-not $Bin) { $Bin = $PSScriptRoot }
 # Windows PowerShell 5.1 пишет массив, прочитанный ConvertFrom-Json, как
 # {"value": [...], "Count": n}: у System.Array там свойство Count из
 # types.ps1xml. Без него gate.json с маршрутами переписывается как был.
@@ -134,7 +157,13 @@ function LocalRoutes($routes) {
         $o = [ordered]@{}
         if ($r -is [Collections.IDictionary]) { foreach ($k in $r.Keys) { $o[$k] = $r[$k] } }
         else { foreach ($p in $r.PSObject.Properties) { $o[$p.Name] = $p.Value } }
+        # Маршрут к своей модели (local) личного не проверяет: адрес локальной
+        # модели у него — ошибка настроек.
+        if ($o["local"]) { $out += $o; continue }
         $o["private"] = if ($o["api"] -eq "anthropic") { $local } else { "$local/v1" }
+        # Имя модели — названное в этот раз: не названо — прежнее снимается,
+        # иначе оно ушло бы по новому адресу, где такой модели может не быть.
+        if ($PrivateModel) { $o["private_model"] = $PrivateModel } else { $o.Remove("private_model") }
         $out += $o
     }
     return , $out
@@ -198,6 +227,33 @@ function Owned([string] $path) {
     }
 }
 
+# Fell — какие из служб units за эти секунды хоть раз не работали: та, что
+# падает, поднимается сама и мгновениями тоже Running.
+function Fell([string[]] $units, [int] $seconds) {
+    $down = @{}
+    for ($i = 0; $i -lt $seconds * 4; $i++) {
+        foreach ($u in $units) { if ((Get-Service -Name $u).Status -ne "Running") { $down[$u] = $true } }
+        Start-Sleep -Milliseconds 250
+    }
+    $down.Keys
+}
+
+# StillStarts — до первой остановки: та программа, что стоит, примет файлы
+# службы ещё раз. Опечатка, оставленная руками в настройках, правилах или
+# списке сотрудников, работающей службе не мешает — она держит прочтённое
+# раньше, — а остановленная уже не поднялась бы (P-1053). Программа выпуска, в
+# котором проверки нет, пропускается.
+function StillStarts([string] $service, [string] $exe, [string] $conf) {
+    $svc = Get-Service -Name $service -ErrorAction SilentlyContinue
+    if (-not $svc -or $svc.Status -ne "Running" -or -not (Test-Path $exe) -or -not (Test-Path $conf)) { return }
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { $said = @(& $exe -config $conf -check 2>&1 | ForEach-Object { [string] $_ }) } finally { $ErrorActionPreference = $eap }
+    if ($LASTEXITCODE -eq 0 -or ($said -join "`n") -like "*not defined: -check*") { return }
+    foreach ($line in @($said | Select-Object -Last 12)) { Write-Host "   $line" }
+    throw "$service works on what it read earlier, and would not start again with its files as they are now (the reason is above). Correct them and run this script again: nothing is stopped. To go on all the same, stop it first: Stop-Service $service"
+}
+
 function Stop-Ours([string[]] $names) {
     foreach ($name in $names) {
         if ((Get-Service -Name $name).Status -ne "Stopped") {
@@ -207,12 +263,16 @@ function Stop-Ours([string[]] $names) {
     }
 }
 
-# Отказ на любом шаге не оставляет распакованный набор сборщика с его
-# закрытым ключом во временной папке.
+# Отказ — одной фразой, без разметки PowerShell (install.ps1 ловит его сам), и
+# на любом шаге не оставляет распакованный набор сборщика с его закрытым ключом
+# во временной папке.
 $unpacked = ""
 trap {
     if ($unpacked -and (Test-Path $unpacked)) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $unpacked }
-    break
+    if (@(Get-PSCallStack | Where-Object { $_.ScriptName -like "*\install.ps1" }).Count -gt 0) { break }
+    Write-Host ""
+    Write-Host "install-server.ps1: $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
 }
 
 $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -247,13 +307,37 @@ $localKey = Join-Path $gateDir "keys\local-model.key"
 $gateConf = Join-Path $gateDir "gate.json"
 $viewConf = Join-Path $viewDir "view.json"
 
-# Сертификат: при первой установке обязателен, потом — по желанию (замена).
+# Имена сервера и файл сервера (server.json): что эта установка знает о себе и
+# что esgate users берёт, когда в команде этого нет (cmd/esgate/serverfile.go).
+$serverFile = Join-Path $Data "server.json"
+$officeCa = Join-Path $tlsDir "office-ca.crt"
+$Name = @($Name | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
+foreach ($n in $Name) {
+    if ($n -notmatch '^[A-Za-z0-9.:-]{1,253}$') { throw "-Name ${n}: a DNS name or an address of this server alone, such as gate.office.example" }
+}
+$known = $null
+if (Test-Path $serverFile -PathType Leaf) { try { $known = [IO.File]::ReadAllText($serverFile) | ConvertFrom-Json } catch { } }
+$knownNames = @()
+if ($known -and $known.PSObject.Properties["names"] -and $known.names) { $knownNames = @($known.names) }
+
+# Сертификат: свой (-Name) или готовый (-TlsCert); при первой установке нужен
+# один из двух, потом — по желанию (замена).
 if (($TlsCert -eq "") -ne ($TlsKey -eq "")) { throw "-TlsCert and -TlsKey go together" }
+$make = $false
 if ($TlsCert) {
+    if ($NewCert) { throw "-NewCert makes a certificate here, -TlsCert names yours: one or the other" }
     foreach ($f in @($TlsCert, $TlsKey)) { if (-not (Test-Path $f -PathType Leaf)) { throw "no file $f" } }
 } elseif (-not (Test-Path (Join-Path $tlsDir "tls.key"))) {
-    throw "-TlsCert and -TlsKey: the certificate (PEM) of this server's name from a CA the office's machines trust, and its key"
+    if ($Name.Count -eq 0) { throw "-Name: how the office's machines call this server, such as gate.office.example (the script makes the certificate for it), or -TlsCert and -TlsKey: a certificate you have" }
+    $make = $true
+} elseif ($NewCert) {
+    if ($Name.Count -eq 0) { $Name = $knownNames }
+    if ($Name.Count -eq 0) { throw "-NewCert goes with -Name: how the office's machines call this server" }
+    $make = $true
+} elseif ($Name.Count -gt 0 -and (Test-Path $officeCa -PathType Leaf) -and @($Name | Where-Object { $knownNames -notcontains $_ }).Count -gt 0) {
+    throw "the certificate made here is for $($knownNames -join ', '): with -NewCert the script makes one for $($Name -join ', '). It comes with a new CA, which every employee's machine has to be given again (a new employee's file)"
 }
+if ($Name.Count -eq 0) { $Name = $knownNames }
 
 # Локальная модель: адрес без пути. По открытому HTTP — только на адресе
 # петли (так решает и шлюз): в запросе, который туда идёт, — личное.
@@ -274,8 +358,24 @@ if ($LocalModel) {
         $one = [IO.File]::ReadAllText((Resolve-Path $LocalModelKey).ProviderPath).Trim([char[]] @(0xFEFF, 32, 9, 13, 10))
         if ($one -eq "" -or $one -match "[`r`n]") { throw "-LocalModelKey ${LocalModelKey}: one line with the local model's key is expected" }
     }
-} elseif ($LocalModelKey -or $Terms.Count -gt 0) {
-    throw "-LocalModelKey and -Terms go with -LocalModel, the local model's address"
+    if ($PrivateModel -and ($PrivateModel.Trim() -cne $PrivateModel -or $PrivateModel.Length -gt 200 -or $PrivateModel -match '[\x00-\x1f\x7f]')) {
+        throw "-PrivateModel: the model's name as the local model lists it, such as qwen3:8b"
+    }
+    # Имя модели — в списке локальной, пока ничего не тронуто: модель, которая
+    # отвечает только на свои имена, на чужое отвечает 404 — и каждый личный
+    # запрос кончался бы ошибкой. Списка нет — это сказано.
+    $list = $null
+    try {
+        $head = @{}
+        if ($LocalModelKey) { $head["Authorization"] = "Bearer $one" }
+        $list = @((Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Uri "$local/v1/models" -Headers $head).data | ForEach-Object { [string] $_.id })
+    } catch { Say "the local model at $local does not give its list ($($_.Exception.Message)): the name $PrivateModel is not checked" }
+    if ($null -ne $list -and @($list | Where-Object { $_.Contains("*") }).Count -eq 0) {
+        if ($PrivateModel -and $list -cnotcontains $PrivateModel) { throw "-PrivateModel ${PrivateModel}: the local model at $local has no model of this name. It lists: $($list -join ', ')" }
+        if (-not $PrivateModel) { Say "NOTE: the local model at $local lists $($list -join ', '). A private request of an agent reaches it under the name of the cloud's model; a local model that answers only to its own names (Ollama does) refuses it: name one with -PrivateModel" }
+    }
+} elseif ($LocalModelKey -or $PrivateModel -or $Terms.Count -gt 0) {
+    throw "-LocalModelKey, -PrivateModel and -Terms go with -LocalModel, the local model's address"
 }
 
 # Набор сборщика: .tgz от add-collector или папка, распакованная из него.
@@ -321,12 +421,18 @@ foreach ($e in $need) {
 
 # До любой записи: папка данных и всё, что установщик в ней тронет, — свои.
 $ours = @($Data, $gateDir, "$gateDir\keys", "$gateDir\receipts", "$gateDir\log", $viewDir, "$viewDir\log", $tlsDir,
-    (Join-Path $tlsDir "tls.crt"), (Join-Path $tlsDir "tls.key"), $users, $key, $localKey, (Join-Path $gateDir "gate.json"), (Join-Path $viewDir "view.json"))
+    (Join-Path $tlsDir "tls.crt"), (Join-Path $tlsDir "tls.key"), $officeCa, $serverFile, $users, $key, $localKey, (Join-Path $gateDir "gate.json"), (Join-Path $viewDir "view.json"))
 if ($source) {
     $ours += @((Join-Path $Data "escollect"), (Join-Path $Data "escollect\$source"), (Join-Path $Data "escollect\$source\spool"),
         (Join-Path $Data "escollect\$source\log"), (Join-Path $Data "escollect\$source\collector.json"))
 }
 foreach ($p in $ours) { Owned $p }
+
+# Настройки, которые этот запуск пишет заново (-Force), прежними не нужны.
+if (-not $Force) {
+    StillStarts "esgate" (Join-Path $Programs "esgate.exe") $gateConf
+    StillStarts "esview" (Join-Path $Programs "esview.exe") $viewConf
+}
 
 # Службы прежней установки держат свои программы открытыми.
 Stop-Ours $have
@@ -350,7 +456,25 @@ if ($TlsCert) {
         $to = Join-Path $tlsDir $f[1]
         if ((Resolve-Path $f[0]).ProviderPath -ne $to) { Copy-Item -Force $f[0] $to }
     }
+    # Сертификат теперь не наш: прежний свой центр ни при чём.
+    Remove-Item -Force -ErrorAction SilentlyContinue $officeCa
     Say "the certificate in $tlsDir"
+} elseif ($make) {
+    # Во временную папку внутри закрытой: ключ не лежит нигде больше.
+    $newDir = Join-Path $tlsDir "new"
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $newDir
+    $null = New-Item -ItemType Directory $newDir
+    $ask = @("cert", "-dir", $newDir)
+    foreach ($n in $Name) { $ask += @("-name", $n) }
+    $null = Run $esgate $ask
+    Move-Item -Force (Join-Path $newDir "gate.crt") (Join-Path $tlsDir "tls.crt")
+    Move-Item -Force (Join-Path $newDir "gate.key") (Join-Path $tlsDir "tls.key")
+    Move-Item -Force (Join-Path $newDir "office-ca.crt") $officeCa
+    Remove-Item -Recurse -Force $newDir
+    # Права — папки: esgate cert даёт ключу свой список доступа, и службы его
+    # не прочли бы.
+    foreach ($f in @("tls.crt", "tls.key", "office-ca.crt")) { $null = Run "icacls.exe" @((Join-Path $tlsDir $f), "/reset") }
+    Say "a certificate for $($Name -join ', '), made here; its CA reaches the employees' machines inside their files"
 }
 if (-not (Test-Path $users)) {
     WriteText $users "{`"users`": []}`n"
@@ -429,7 +553,7 @@ if ($local -and -not $fresh) {
     if ($p.Count -gt 0) { SetProp $g "private" $p }
     WriteJson $gateConf $g
 }
-if ($local) { Say "private requests go to the local model at $local (routes and private of $gateConf)" }
+if ($local) { Say "private requests go to the local model at $local$(if ($PrivateModel) { " as $PrivateModel" }) (routes and private of $gateConf)" }
 
 $pub = ([string](Run $esgate @("-config", $gateConf, "-pubkey") | Select-Object -Last 1)).Trim()
 
@@ -459,6 +583,21 @@ if ($Force -or -not (Test-Path $viewConf)) {
     Say "the page's settings $viewConf"
 }
 
+# Файл сервера: порты — из настроек, какими они стали.
+$gatePortNow = $GatewayPort
+if (([IO.File]::ReadAllText($gateConf) | ConvertFrom-Json).listen -match ':(\d+)$') { $gatePortNow = [int] $matches[1] }
+if ($Name.Count -gt 0) {
+    $first = if ($Name[0].Contains(":") -and -not $Name[0].StartsWith("[")) { "[$($Name[0])]" } else { $Name[0] }
+    $about = [ordered]@{ names = @($Name); gateway = "https://${first}:$gatePortNow"; users_file = Slash $users }
+    if (Test-Path $officeCa -PathType Leaf) { $about["ca"] = Slash $officeCa }
+    # Чужие ключи файла (серверы баз, их пишет install-mcp.ps1) остаются.
+    if ($known) { $known.PSObject.Properties | Where-Object { @("names", "gateway", "users_file", "ca") -cnotcontains $_.Name } | ForEach-Object { $about[$_.Name] = $_.Value } }
+    WriteJson $serverFile ([pscustomobject] $about)
+    # Владелец — администраторы, кто бы ни ставил: esgate users берёт из файла
+    # адрес шлюза и список людей и чужому файлу не верит (winacl.CheckOwner).
+    $null = Run "icacls" @($serverFile, "/setowner", "*S-1-5-32-544")
+}
+
 if ($Manager) {
     $listed = @(([IO.File]::ReadAllText($users) | ConvertFrom-Json).users | Where-Object { $_.name -ceq $Manager })
     if ($listed.Count -eq 0) {
@@ -478,28 +617,35 @@ $paths = @{
     "esview" = "`"$(Join-Path $Programs 'esview.exe')`" -config `"$viewConf`""
 }
 if ($source) { $paths["escollect-$source"] = "`"$(Join-Path $Programs 'escollect.exe')`" -config `"$(Join-Path $Data "escollect\$source\collector.json")`"" }
-foreach ($name in $paths.Keys) {
-    $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
+# Не $name: у PowerShell это тот же $Name — параметр-список, и строка в нём
+# становилась бы списком (New-Service -Name такого не берёт).
+foreach ($unit in $paths.Keys) {
+    $svc = Get-CimInstance Win32_Service -Filter "Name='$unit'"
     if (-not $svc) {
-        $null = New-Service -Name $name -BinaryPathName $paths[$name] -StartupType Automatic
-    } elseif ($svc.PathName -ne $paths[$name]) {
+        $null = New-Service -Name $unit -BinaryPathName $paths[$unit] -StartupType Automatic
+    } elseif ($svc.PathName -ne $paths[$unit]) {
         # Через диспетчер служб, а не sc.exe binPath=: Windows PowerShell 5.1
         # портит кавычки внутри аргумента внешней программы.
-        $changed = Invoke-CimMethod -InputObject $svc -MethodName Change -Arguments @{ PathName = $paths[$name] }
-        if ($changed.ReturnValue -ne 0) { throw "service ${name}: its path is not changed (Win32_Service.Change: $($changed.ReturnValue))" }
+        $changed = Invoke-CimMethod -InputObject $svc -MethodName Change -Arguments @{ PathName = $paths[$unit] }
+        if ($changed.ReturnValue -ne 0) { throw "service ${unit}: its path is not changed (Win32_Service.Change: $($changed.ReturnValue))" }
     }
-    $null = Run "sc.exe" @("config", $name, "obj=", "NT SERVICE\$name", "start=", "auto")
-    $null = Run "sc.exe" @("failure", $name, "reset=", "86400", "actions=", "restart/60000/restart/60000/restart/60000")
-    $null = Run "sc.exe" @("failureflag", $name, "1")
+    $null = Run "sc.exe" @("config", $unit, "obj=", "NT SERVICE\$unit", "start=", "auto")
+    # За шлюзом и страницей ждут люди: после падения они поднимаются сразу, а
+    # если падают снова — всё реже. Сборщик — через минуту: отказ хранилища он
+    # встречает на каждом запуске, и каждый такой запуск оставляет запись там
+    # (P-665, P-1049).
+    $reset, $again = if ($unit -like "escollect-*") { "86400", "restart/60000/restart/60000/restart/60000" } else { "3600", "restart/2000/restart/10000/restart/60000" }
+    $null = Run "sc.exe" @("failure", $unit, "reset=", $reset, "actions=", $again)
+    $null = Run "sc.exe" @("failureflag", $unit, "1")
 }
 
 # Каждая служба читает свои настройки и пишет только в свои папки. RX на саму
 # папку данных, без наследования: шлюз и страница проверяют, что список
 # сотрудников и его папка закрыты от других, и читают её список доступа.
-foreach ($name in @("esgate", "esview")) {
-    Grant $Data "NT SERVICE\$name" "RX"
-    Grant $users "NT SERVICE\$name" "R"
-    Grant $tlsDir "NT SERVICE\$name" "(OI)(CI)RX"
+foreach ($unit in @("esgate", "esview")) {
+    Grant $Data "NT SERVICE\$unit" "RX"
+    Grant $users "NT SERVICE\$unit" "R"
+    Grant $tlsDir "NT SERVICE\$unit" "(OI)(CI)RX"
 }
 Grant $gateDir "NT SERVICE\esgate" "(OI)(CI)RX"
 foreach ($d in @("keys", "receipts", "log")) { Grant (Join-Path $gateDir $d) "NT SERVICE\esgate" "(OI)(CI)M" }
@@ -530,6 +676,15 @@ try {
 } finally { $ErrorActionPreference = $eap }
 $checked | ForEach-Object { Write-Host "   $_" }
 if ($code -ne 0) { throw "the gateway does not start with ${gateConf}: correct what is named above and run this script again (the services are not started)" }
+# Страница — так же, но шлюз её не ждёт: что не так, названо, службы идут.
+Say "the page's settings (esview -check)"
+$ErrorActionPreference = "Continue"
+try {
+    $checked = @(& (Join-Path $Programs "esview.exe") -config $viewConf -check 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+} finally { $ErrorActionPreference = $eap }
+$checked | ForEach-Object { Write-Host "   $_" }
+if ($code -ne 0) { Say "NOTE: the manager's page will not show what it should: correct what is named above in $viewConf and restart esview. The gateway does not depend on it" }
 
 Say "firewall: ports $GatewayPort and $ViewPort for $Allow"
 foreach ($r in @(@{ Name = $rules[0]; Port = $GatewayPort }, @{ Name = $rules[1]; Port = $ViewPort })) {
@@ -539,21 +694,23 @@ foreach ($r in @(@{ Name = $rules[0]; Port = $GatewayPort }, @{ Name = $rules[1]
 
 $all = Ours
 Say "starting $($all -join ', ')"
-foreach ($name in $all) {
-    try { Start-Service -Name $name } catch { Write-Warning "${name}: $($_.Exception.Message)" }
+foreach ($unit in $all) {
+    try { Start-Service -Name $unit } catch { Write-Warning "${unit}: $($_.Exception.Message)" }
 }
 # Служба, которая сразу падает (сборщик без хранилища — секунды через две),
-# к этому времени уже остановлена.
-Start-Sleep -Seconds 8
+# к этому времени уже остановлена; та, что падает и поднимается снова, не
+# работает хоть раз за две последние секунды.
+Start-Sleep -Seconds 6
+$down = @(Fell $all 2)
 $logs = @{ "esgate" = "$gateDir\log\esgate.log"; "esview" = "$viewDir\log\esview.log" }
 $failed = @()
-foreach ($name in $all) {
-    $status = (Get-Service -Name $name).Status
-    Write-Host ("   {0,-28} {1}" -f $name, $status)
+foreach ($unit in $all) {
+    $status = if ($down -contains $unit) { "keeps stopping" } else { "Running" }
+    Write-Host ("   {0,-28} {1}" -f $unit, $status)
     if ($status -ne "Running") {
-        $failed += $name
-        $log = $logs[$name]
-        if (-not $log -and $name -like "escollect-*") { $log = Join-Path $Data ("escollect\" + $name.Substring(10) + "\log\escollect.log") }
+        $failed += $unit
+        $log = $logs[$unit]
+        if (-not $log -and $unit -like "escollect-*") { $log = Join-Path $Data ("escollect\" + $unit.Substring(10) + "\log\escollect.log") }
         if ($log -and (Test-Path $log)) {
             Write-Host "   the end of ${log}:"
             Get-Content -Encoding UTF8 $log -Tail 5 | ForEach-Object { Write-Host "     $_" }
@@ -564,18 +721,26 @@ foreach ($name in $all) {
 Write-Host ""
 # Как этот сервер зовут люди: первое имя сертификата; маска (*.office.example)
 # — не имя, и тогда — место, куда его вписать (P-1011).
-$shown = ""
+$shown = if ($Name.Count -gt 0) { $Name[0] } else { "" }
 try {
     $crt = New-Object Security.Cryptography.X509Certificates.X509Certificate2 (Join-Path $tlsDir "tls.crt")
-    $shown = $crt.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::DnsName, $false)
+    if (-not $shown) { $shown = $crt.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::DnsName, $false) }
 } catch { }
 if (-not $shown -or $shown.Contains("*")) { $shown = "<this server's name>" }
 Write-Host "Gateway:          https://${shown}:$GatewayPort   log: $gateDir\log\esgate.log"
 Write-Host "Manager's page:   https://${shown}:$ViewPort   log: $viewDir\log\esview.log"
 Write-Host "Metrics:          http://127.0.0.1:9466/metrics, http://127.0.0.1:9467/metrics"
-Write-Host "An employee:      & `"$esgate`" users add -file `"$users`" -name ivanov -access llm -department Sales"
-Write-Host "Their machine:    setup-client.ps1 -Gateway https://${shown}:$GatewayPort -Token <their token>"
-Write-Host "A database, 1C:   install-mcp.ps1 -Name pg-shop -Settings pg-shop.json   (agents' actions with limits and undo)"
+if ($Name.Count -gt 0) {
+    Write-Host "An employee:      & `"$esgate`" users add -name ivanov -access llm -department Sales -setup ivanov.essetup"
+    Write-Host "Their machine:    ivanov.essetup next to essetup.exe, and a double click on essetup.exe"
+} else {
+    Write-Host "An employee:      & `"$esgate`" users add -file `"$users`" -name ivanov -access llm -department Sales"
+    Write-Host "Their machine:    setup-client.ps1 -Gateway https://${shown}:$GatewayPort -Token <their token>   (-Name on a next run records how the machines call this server; esgate users add -setup then writes the employee's file)"
+}
+Write-Host "A database, 1C:   install-mcp.ps1 -Name pg-shop -Database `"host=127.0.0.1 port=5432 dbname=shop`" -Tables public.customers,public.orders"
+if (-not $local -and -not ([IO.File]::ReadAllText($gateConf) -match '"private"')) {
+    Write-Host "Private data:     marked, NOT stopped: requests with something private go to the cloud as they are and are marked on the manager's page. -LocalModel and -PrivateModel name the office's own model for them"
+}
 Write-Host "The gateway's key:  $pub"
 if ($source) {
     Write-Host "At the store, the source ${source}: {`"content_type`": `"receipt/v2`", `"gateway_key`": `"$pub`", `"subject_field`": `"action`"}"
@@ -583,5 +748,5 @@ if ($source) {
     Write-Host "  (gateway_key of the receipts' source at the store; then run this script again with -Collector)"
 }
 if ($failed) {
-    throw "not running: $($failed -join ', '). Each starts again a minute after a stop; the reason is in its log (a collector on its first start needs the store)"
+    throw "not running: $($failed -join ', '). Windows starts each again, at least once a minute; the reason is in its log (a collector on its first start needs the store)"
 }

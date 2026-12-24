@@ -269,13 +269,10 @@ func run(args []string, e env) int {
 	if s.Name != "" {
 		who = s.Name
 	}
-	if s.Observe() {
-		fmt.Fprintf(e.stdout, "\nDone: Claude Code and Codex on this machine go to their models themselves and send their log to the gateway as %s.\n", who)
-		fmt.Fprintln(e.stdout, "When the gateway does not answer, they keep working, and what they do then is not in the journal.")
-	} else {
-		fmt.Fprintf(e.stdout, "\nDone: Claude Code and Codex on this machine send their requests through the gateway as %s.\n", who)
+	fmt.Fprint(e.stdout, doneWords(&o, s, " on this machine", " as "+who))
+	if o.clients() != "" {
+		fmt.Fprintln(e.stdout, "Close their windows that are open now and start them again: a program started before does not see the new settings.")
 	}
-	fmt.Fprintln(e.stdout, "Close their windows that are open now and start them again: a program started before does not see the new settings.")
 	if !o.noClaude && !s.Observe() {
 		// Приложение, в которое вошли аккаунтом, адреса шлюза не берёт, а
 		// allowedProviders читает: вкладка Code отказывает (P-914).

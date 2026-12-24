@@ -160,6 +160,7 @@ function card(r) {
   c.append(el("div", null, el("span", { class: "rows-n", text: headline(r) }), " ", el("small", { text: "· " + r.source + " · " + limitText(r) })));
   if (r.reason) c.append(plainly("div", "reason", "«" + r.reason + "»"));
   c.append(plainly("div", "preview", isUndo(r) ? "откат действия " + r.undoes : r.what));
+  if (r.status === "expired") c.append(el("small", { text: "Уже разрешали: " + r.by + ", " + stamp(r.at) + ". Агент за " + state.me.valid_minutes + " минут не повторил вызов." }));
   if (r.mine) c.append(el("small", { text: "Это изменение вашего агента: решить должен другой человек." }));
   const go = button(r.mine ? "" : "main", r.mine ? "Посмотреть" : "Посмотреть и решить", () => openRequest(r.ref));
   c.append(el("div", null, go));
@@ -183,12 +184,16 @@ function draw() {
   const sig = JSON.stringify([state.rows, Math.floor(Date.now() / 60000)]);
   if (sig === state.sig) return;
   state.sig = sig;
-  const todo = state.rows.filter(undecided), rest = state.rows.filter((r) => !undecided(r));
-  const waiting = todo.filter((r) => r.status === "waiting" && !r.mine).length;
+  // Разрешённое, за чем агент не вернулся, — отдельно: иначе за ним не видно того, о чём ещё не решали.
+  const todo = state.rows.filter((r) => r.status === "waiting"), unused = state.rows.filter((r) => r.status === "expired"), rest = state.rows.filter((r) => !undecided(r));
+  const waiting = todo.filter((r) => !r.mine).length;
   document.title = (waiting ? "(" + waiting + ") " : "") + "Одобрения — esapprove";
   $("n-waiting").textContent = todo.length || "";
   $("waiting").replaceChildren(...todo.map(card));
   $("nothing").hidden = todo.length > 0;
+  $("unused-head").hidden = unused.length === 0;
+  $("n-unused").textContent = unused.length || "";
+  $("unused").replaceChildren(...unused.map(card));
   $("done-head").hidden = rest.length === 0;
   $("done").replaceChildren(...rest.map(row));
 }

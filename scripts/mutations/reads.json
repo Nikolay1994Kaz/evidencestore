@@ -1,0 +1,299 @@
+{
+  "packages": [
+    "./internal/mcpcore/",
+    "./internal/policy/",
+    "./internal/pginput/",
+    "./cmd/esmcp/",
+    "./internal/view/",
+    "./internal/mcpserver/",
+    "./internal/pgtap/",
+    "./internal/collector/",
+    "./cmd/evidencestore/"
+  ],
+  "run": "^Test(.*Read.*|Grant.*|ParseDBErrors|.*Slot.*|.*Fence.*|IdentityIsSaidOnceAnHour|FingerprintWithoutTheWholeRow|GlobSkipsEmptyLock|Host.*|AlertOf.*|Actions.*|Outcomes.*|.*Alert.*)$",
+  "note": "Чтения агентов — квитанция и предел за окно (DECISIONS, п. 141), предел открытых действий через пулер (P-1016), тревога identity раз в час (P-1017), замок рядом с квитанциями (P-1015), установка хранилища службой (п. 140, P-1013).",
+  "mutations": [
+    {
+      "name": "R1 предел строк до запроса не проверен",
+      "file": "internal/mcpcore/reads.go",
+      "old": "if lim.ReadRows > 0 && rows >= lim.ReadRows || lim",
+      "new": "if lim"
+    },
+    {
+      "name": "R2 предел байт до запроса не проверен",
+      "file": "internal/mcpcore/reads.go",
+      "old": " || lim.ReadBytes > 0 && size >= lim.ReadBytes {",
+      "new": " {"
+    },
+    {
+      "name": "R3 строки этого чтения не в счёте",
+      "file": "internal/mcpcore/reads.go",
+      "old": "before+a.Read.Rows > lim.ReadRows",
+      "new": "before > lim.ReadRows"
+    },
+    {
+      "name": "R4 байты этого чтения не в счёте",
+      "file": "internal/mcpcore/reads.go",
+      "old": "size+a.Read.Bytes > lim.ReadBytes",
+      "new": "size > lim.ReadBytes"
+    },
+    {
+      "name": "R5 предел ровно выбрать нельзя",
+      "file": "internal/mcpcore/reads.go",
+      "old": "before+a.Read.Rows > lim.ReadRows",
+      "new": "before+a.Read.Rows >= lim.ReadRows"
+    },
+    {
+      "name": "R6 без замка счёта",
+      "file": "internal/mcpcore/reads.go",
+      "old": "\tdefer unlock()\n",
+      "new": "\tunlock()\n"
+    },
+    {
+      "name": "R7 нет квитанции — ответ всё равно ушёл",
+      "file": "internal/mcpcore/reads.go",
+      "old": "if werr := c.note(tool, b, kept); werr != nil {",
+      "new": "if werr := c.note(tool, b, kept); false {"
+    },
+    {
+      "name": "R8 текст ошибки базы в квитанции",
+      "file": "internal/mcpcore/reads.go",
+      "old": "\t\tkept = errReadFailed\n",
+      "new": "\t\tkept = err\n"
+    },
+    {
+      "name": "R9 байты ошибки не считаются",
+      "file": "internal/mcpcore/reads.go",
+      "old": "a.Read = &gateway.ReadSize{Bytes: int64(len(err.Error()))}",
+      "new": "a.Read = &gateway.ReadSize{}"
+    },
+    {
+      "name": "R10 вторая квитанция после Noted",
+      "file": "internal/mcpcore/reads.go",
+      "old": "if errors.As(err, &done) {",
+      "new": "if errors.As(err, &done) && false {"
+    },
+    {
+      "name": "R11 тревога на каждый отказ",
+      "file": "internal/mcpcore/reads.go",
+      "old": "if c.now().Sub(alerted) >= lim.Window {",
+      "new": "if true {"
+    },
+    {
+      "name": "R12 тревоги нет",
+      "file": "internal/mcpcore/reads.go",
+      "old": "if c.now().Sub(alerted) >= lim.Window {",
+      "new": "if false {"
+    },
+    {
+      "name": "R13 окно не сдвигается",
+      "file": "internal/mcpcore/reads.go",
+      "old": "if now.Sub(time.UnixMilli(it.At)) <= lim.Window {",
+      "new": "if true {"
+    },
+    {
+      "name": "R14 корзина помнит первое чтение, а не последнее",
+      "file": "internal/mcpcore/reads.go",
+      "old": "last.Rows+it.Rows, last.Bytes+it.Bytes, max(last.At, it.At)",
+      "new": "last.Rows+it.Rows, last.Bytes+it.Bytes, last.At"
+    },
+    {
+      "name": "R15 корзина теряет байты",
+      "file": "internal/mcpcore/reads.go",
+      "old": "last.Rows+it.Rows, last.Bytes+it.Bytes,",
+      "new": "last.Rows+it.Rows, last.Bytes,"
+    },
+    {
+      "name": "R16 предел не назван в описании",
+      "file": "internal/mcpcore/reads.go",
+      "old": "if l.ReadRows <= 0 && l.ReadBytes <= 0 {",
+      "new": "if true {"
+    },
+    {
+      "name": "S1 отказ в счёте чтений",
+      "file": "internal/mcpcore/state.go",
+      "old": "if a.Read != nil && a.Outcome != \"refused\" {",
+      "new": "if a.Read != nil {"
+    },
+    {
+      "name": "S2 чтения не в счёте",
+      "file": "internal/mcpcore/state.go",
+      "old": "if a.Read != nil && a.Outcome != \"refused\" {",
+      "new": "if false {"
+    },
+    {
+      "name": "S3 агент с одними чтениями забыт",
+      "file": "internal/mcpcore/state.go",
+      "old": "len(u.Spent) == 0 && len(u.Reads) == 0 &&",
+      "new": "len(u.Spent) == 0 &&"
+    },
+    {
+      "name": "S4 тревога о чтениях не помнится",
+      "file": "internal/mcpcore/state.go",
+      "old": " || a.Cause == CauseReadLimit) &&",
+      "new": ") &&"
+    },
+    {
+      "name": "S5 чтение среди действий агента",
+      "file": "internal/mcpcore/receipts.go",
+      "old": "return e.Read != nil && e.Outcome != \"refused\" }",
+      "new": "return false }"
+    },
+    {
+      "name": "P1 предел без квитанций",
+      "file": "internal/policy/policy.go",
+      "old": "\t\tg.LogReads = true\n",
+      "new": ""
+    },
+    {
+      "name": "P2 log_reads: false с пределом принят",
+      "file": "internal/policy/policy.go",
+      "old": "if x.LogReads != nil && !*x.LogReads {",
+      "new": "if false {"
+    },
+    {
+      "name": "P3 предел меньше max_rows принят",
+      "file": "internal/policy/policy.go",
+      "old": "case *n < g.MaxRows:",
+      "new": "case false:"
+    },
+    {
+      "name": "P4 предел без окна принят",
+      "file": "internal/policy/policy.go",
+      "old": "case limited && x.Window == nil:",
+      "new": "case false:"
+    },
+    {
+      "name": "P5 окно без предела у чтения принято",
+      "file": "internal/policy/policy.go",
+      "old": "case !limited && x.Window != nil:",
+      "new": "case false:"
+    },
+    {
+      "name": "P6 килобайты теряются",
+      "file": "internal/policy/policy.go",
+      "old": "rule.WindowReadKB, g.ReadKB = *n, *n",
+      "new": "rule.WindowReadKB = *n"
+    },
+    {
+      "name": "N1 сборщик: тревога на каждый отказ чтения",
+      "file": "internal/pginput/receipts.go",
+      "old": "\t\tif !alerted {\n\t\t\treturn false, nil\n\t\t}\n\t\tdetail = fmt.Sprintf(\"the MCP server stopped the reads",
+      "new": "\t\tdetail = fmt.Sprintf(\"the MCP server stopped the reads"
+    },
+    {
+      "name": "N2 esmcp: тревога на каждый отказ чтения",
+      "file": "cmd/esmcp/notify.go",
+      "old": "\tcase mcpcore.CauseReadLimit:\n\t\tif !e.Alerted {",
+      "new": "\tcase mcpcore.CauseReadLimit:\n\t\tif false {"
+    },
+    {
+      "name": "V1 страница: час короче часа",
+      "file": "internal/view/reads.go",
+      "old": "k <= at+int64(time.Hour/readsSlot)",
+      "new": "k < at+int64(time.Hour/readsSlot)"
+    },
+    {
+      "name": "V2 страница: чужие чтения видны",
+      "file": "internal/view/reads.go",
+      "old": "if q.Only != nil && !q.Only[agent] || q.User",
+      "new": "if q.User"
+    },
+    {
+      "name": "V3 страница: неделя не кончается",
+      "file": "internal/view/reads.go",
+      "old": "\t\t\t\tif at < old {\n",
+      "new": "\t\t\t\tif at < old && false {\n"
+    },
+    {
+      "name": "V4 страница: память от имён",
+      "file": "internal/view/reads.go",
+      "old": "if len(s.reads) >= maxReaders {",
+      "new": "if false {"
+    },
+    {
+      "name": "L1 предела действий нет",
+      "file": "internal/mcpserver/slots.go",
+      "old": "\tif slots == nil {",
+      "new": "\tif true {"
+    },
+    {
+      "name": "L2 место не освобождается",
+      "file": "internal/mcpserver/slots.go",
+      "old": "return func() { <-slots }, nil",
+      "new": "return func() {}, nil"
+    },
+    {
+      "name": "L3 отказ клиента не слышен",
+      "file": "internal/mcpserver/slots.go",
+      "old": "\t\tgone = ctx.Done()\n",
+      "new": "\t\t_ = ctx.Done()\n"
+    },
+    {
+      "name": "L4 ждёт без срока",
+      "file": "internal/mcpserver/slots.go",
+      "old": "time.NewTimer(slotWait)",
+      "new": "time.NewTimer(time.Hour)"
+    },
+    {
+      "name": "L5 забор ждёт пулер без своего срока",
+      "file": "internal/mcpserver/fence.go",
+      "old": "if s := f.s; !s.cfg.Pooler ||",
+      "new": "if s := f.s; true ||"
+    },
+    {
+      "name": "I1 identity на каждую транзакцию",
+      "file": "internal/pgtap/fingerprint.go",
+      "old": "now.Sub(last) < identityEvery",
+      "new": "now.Sub(last) < identityEvery && false"
+    },
+    {
+      "name": "I2 identity один раз навсегда",
+      "file": "internal/pgtap/fingerprint.go",
+      "old": "now.Sub(last) < identityEvery",
+      "new": "now.Sub(last) < 1000*identityEvery"
+    },
+    {
+      "name": "I3 identity одна на все таблицы",
+      "file": "internal/pgtap/fingerprint.go",
+      "old": "\tt.identitySaid[table] = now\n",
+      "new": "\tt.identitySaid[table] = now\n\tfor _, r := range t.rels {\n\t\tt.identitySaid[r.Namespace+\".\"+r.Name] = now\n\t}\n"
+    },
+    {
+      "name": "C1 замок квитанций читается",
+      "file": "internal/collector/collector.go",
+      "old": "if fi.Size() == 0 && strings.HasSuffix(e.Name(), \".lock\") {",
+      "new": "if false {"
+    },
+    {
+      "name": "C2 непустой .lock пропущен",
+      "file": "internal/collector/collector.go",
+      "old": "if fi.Size() == 0 && strings.HasSuffix(e.Name(), \".lock\") {",
+      "new": "if strings.HasSuffix(e.Name(), \".lock\") {"
+    },
+    {
+      "name": "H1 host: чужой ключ шлюза принят молча",
+      "file": "cmd/evidencestore/host.go",
+      "old": "if *gatewayKey != \"\" && !hasGatewayKey(have, *gatewayKey) {",
+      "new": "if *gatewayKey != \"\" && !hasGatewayKey(have, *gatewayKey) && false {"
+    },
+    {
+      "name": "H2 host: относительный путь принят",
+      "file": "cmd/evidencestore/host.go",
+      "old": "if !filepath.IsAbs(f.v) {",
+      "new": "if !filepath.IsAbs(f.v) && false {"
+    },
+    {
+      "name": "H3 host: срок хранения потерян",
+      "file": "cmd/evidencestore/host.go",
+      "old": "\tif *retention != 0 {",
+      "new": "\tif false {"
+    },
+    {
+      "name": "H4 host: ключ шлюза не записан",
+      "file": "cmd/evidencestore/host.go",
+      "old": "\t\tentry[\"gateway_key\"] = *gatewayKey\n",
+      "new": ""
+    }
+  ]
+}

@@ -71,8 +71,8 @@ func (c *Config) httpSystem(dir string) []error {
 	if c.OneC != nil {
 		errs = append(errs, errors.New(`1c is for "system": "1c"`))
 	}
-	if c.DSN != "" || c.Pooler || c.PGSource != "" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {
-		errs = append(errs, errors.New("dsn, pooler, pg_source, undo, statement_timeout, lock_timeout and reply_timeout are for PostgreSQL: with \"system\": \"http\" the timeouts are in the section http"))
+	if c.DSN != "" || c.Pooler || c.PoolerActions != nil || c.PGSource != "" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {
+		errs = append(errs, errors.New("dsn, pooler, pooler_actions, pg_source, undo, statement_timeout, lock_timeout and reply_timeout are for PostgreSQL: with \"system\": \"http\" the timeouts are in the section http"))
 	}
 	h := c.HTTP
 	if h == nil {
@@ -213,17 +213,17 @@ func serveHTTPSystem(cfg *Config, key ed25519.PrivateKey, people *users.List, gr
 	}, grace)
 }
 
-// uselessWords — слова правил этого сервера, которые у системы с HTTP API
-// ничего не делают, хотя написавший их ждёт другого: один вызов меняет одну
-// запись, поэтому approve_over больше нуля никого ни о чём не спросит, а отката
-// у системы нет.
+// uselessWords — слова правил этого сервера, которые у системы с HTTP API и у
+// 1С ничего не делают, хотя написавший их ждёт другого: отката у системы нет, а
+// у HTTP API один вызов меняет одну запись, поэтому approve_over больше нуля
+// никого ни о чём не спросит.
 func uselessWords(cfg *Config, rules *policy.Rules) []string {
-	if cfg.System != "http" {
+	if cfg.System != "http" && cfg.System != "1c" {
 		return nil
 	}
 	var out []string
 	for _, r := range rules.Own() {
-		if r.Grant.Approve && r.Grant.ApproveOver > 0 {
+		if cfg.System == "http" && r.Grant.Approve && r.Grant.ApproveOver > 0 {
 			out = append(out, fmt.Sprintf("rule %d: approve_over %d asks nobody here: one call changes one record. Set approve_over to 0, and every change waits for a person", r.N, r.Grant.ApproveOver))
 		}
 		if r.Grant.Undo {

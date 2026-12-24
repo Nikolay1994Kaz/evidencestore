@@ -153,7 +153,7 @@ func (s *Store) bundleSeal() *proof.StoreSeal {
 // SealStatus — печать в status.
 type SealStatus struct {
 	By      string    `json:"by"`
-	Stamped time.Time `json:"stamped,omitempty"` // время метки над печатью; ноль — ещё нет
+	Stamped time.Time `json:"stamped,omitzero"` // время метки над печатью; ноль — ещё нет
 }
 
 func (s *Store) sealStatus() *SealStatus {

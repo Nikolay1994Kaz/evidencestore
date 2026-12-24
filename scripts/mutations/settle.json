@@ -175,14 +175,14 @@
   {
    "name": "S32 actions ждёт замок, сколько действие (идущее держит список)",
    "file": "internal/mcpcore/settle.go",
-   "old": "\tunlock, err := c.lockFor(ctx, readLockWait)",
+   "old": "\tunlock, err := c.lockFor(ctx, \"\", readLockWait)",
    "new": "\tunlock, err := c.ActionLock(ctx)"
   },
   {
    "name": "S33 actions выясняет без замка — и идущее действие тоже",
    "file": "internal/mcpcore/settle.go",
-   "old": "\tunlock, err := c.lockFor(ctx, readLockWait)\n\tif err != nil {\n\t\treturn c.Latest(n)\n\t}\n\tdefer unlock()",
-   "new": "\tunlock, err := c.lockFor(ctx, readLockWait)\n\tif err == nil {\n\t\tunlock()\n\t}"
+   "old": "\tunlock, err := c.lockFor(ctx, \"\", readLockWait)\n\tif err != nil {\n\t\treturn c.Latest(n)\n\t}\n\tdefer unlock()",
+   "new": "\tunlock, err := c.lockFor(ctx, \"\", readLockWait)\n\tif err == nil {\n\t\tunlock()\n\t}"
   },
   {
    "name": "S34 cutIn берёт и квитанции исхода — список без оборванных ждёт замок",

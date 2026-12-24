@@ -46,6 +46,9 @@ func Open(path string) (*File, error) {
 	return &File{Path: path, People: f.Users, exists: true}, nil
 }
 
+// Written — файл есть на диске: был до правки или уже записан ею.
+func (f *File) Written() bool { return f.exists }
+
 // Find — номер человека name в списке; -1 — его нет.
 func (f *File) Find(name string) int {
 	for i, p := range f.People {

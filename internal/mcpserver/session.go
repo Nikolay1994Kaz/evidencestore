@@ -189,6 +189,13 @@ func (b batch) refused(err error, done int, read bool) error {
 		return fmt.Errorf("%s was not taken, nothing ran: %w. Each statement must be a single SELECT, INSERT, UPDATE, DELETE, MERGE or VALUES: "+
 			"the server runs the transaction itself, so BEGIN, COMMIT, ROLLBACK, SET, DO, CALL and schema changes are not taken, "+
 			"and several statements go as separate items of `statements`", which, err)
+	}
+	// Команды агента уже исполнялись. Чтение отдаёт слова базы целиком: они в
+	// счёте чтений, а в его квитанции их нет (mcpcore.Read). Действие — без них.
+	if !read {
+		err = noData(err)
+	}
+	switch {
 	case done < b.head+2*b.n:
 		if b.n == 1 {
 			return err

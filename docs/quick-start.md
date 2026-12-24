@@ -1,31 +1,88 @@
 # Quick start
 
-[← README](../README.md)
+[← README](../README.md) · [All pages](README.md)
 
-## Step 1. Try it in Docker
+Five ways to see it work on your own machine. Each takes minutes and leaves nothing behind that you cannot delete with one command.
 
-With nothing but Docker:
+| You want to see | Go to | You need | Time |
+|---|---|---|---|
+| A deleted log line come back with a proof | [The store in one command](#the-store-in-one-command) | Docker | 1 minute |
+| The same with a log of your own, step by step | [The store on your own log](#the-store-on-your-own-log) | Linux | 5 minutes |
+| Who asked the models what | [The gateway with Claude Code](llm-gateway.md#try-it-on-one-machine) | Linux or Windows, Claude Code | 5 minutes |
+| An agent work in PostgreSQL within limits, and its change taken back | [An agent on a database](postgres.md#try-it-in-docker) | Docker, Claude Code or Codex | 10 minutes |
+| What your own agents did on your computer, and an undo for files | [A journal for yourself](esme.md) | Linux, Windows or macOS | 2 minutes |
+
+To set it up for a company instead, go to [Install](install.md).
+
+## The store in one command
 
 ```sh
 docker run --rm ghcr.io/nikolay1994kaz/evidencestore
 ```
 
-Inside the container a collector sends three lines of a practice `auth.log` to a store, an intruder deletes the line with their address from the file, and the store gives that line back as a proof bundle. `esverify` checks the bundle offline and prints `VERIFIED` with the deleted line as its body; the same bundle with one byte changed gives `NOT VERIFIED`. It takes about a second, and nothing leaves the container.
+Inside the container:
 
-## Step 2. The store on a log of your own
+1. A collector sends three lines of a practice `auth.log` to a store.
+2. An intruder deletes the line with their address from the file.
+3. The store gives that line back in a proof bundle, and `esverify` checks it offline: `VERIFIED`, with the deleted line below it.
+4. One byte of the bundle is changed: `NOT VERIFIED`.
 
-The same by hand, on one Linux machine and a log of your own. You need `evidencestore`, `escollect` and `esverify` on your `PATH`: from a release ([Install](../README.md#install)), or `go install ./cmd/...` in the clone.
+It takes about a second once the image is there. Nothing leaves the container.
 
-`dev-setup` prepares a new or empty directory for a try: demo certificates, both configs with the store's public key pinned in the collector's, and `init`. Time-stamps come from a demo TSA built into the store, so nothing leaves the machine. `-log FILE` points the collector at a log of your own, and `-port` moves the store off port 8443:
+## The store on your own log
 
-```sh
-evidencestore dev-setup -dir ~/es-try -source app
-```
+You need `evidencestore`, `escollect` and `esverify` on your `PATH`: [download the programs](install-by-hand.md), or run `go install ./cmd/...` in a copy of the repository.
+
+1. **Prepare a folder.** `dev-setup` makes demo certificates, the settings of the store and of the collector, and the keys. The time-stamps come from a demo service inside the store.
+
+   ```sh
+   evidencestore dev-setup -dir ~/es-try -source app
+   ```
+
+   With `-log /path/to/your.log` the collector reads a log of yours. With `-port 9443` the store takes another port than 8443.
+
+2. **Start the store** in a second terminal, and leave it running:
+
+   ```sh
+   cd ~/es-try && evidencestore serve -config store.json
+   ```
+
+   Two warnings are right for a trial: `keys.backup_dir` is not set, and after two minutes the collector of `app` is lost.
+
+3. **Write a line and send it.** With `-once` the collector sends what the file holds and ends. As a service it follows the file. If you named a log of your own, leave out the first line.
+
+   ```sh
+   cd ~/es-try
+   echo "$(date -Is) user=alice action=login" >> app.log
+   escollect -config collector.json -once
+   ```
+
+4. **Take a proof of record 1.** `stamp` takes a time-stamp now, otherwise the store takes one every ten minutes. `-dek` puts the key of this record in, so that its text can be read.
+
+   ```sh
+   evidencestore stamp -config store.json
+   evidencestore proof -config store.json -source app -seq 1 -dek -out proof.json
+   evidencestore tsa-root -config store.json -out tsa-root.crt
+   ```
+
+5. **Check it, as an auditor would.** This needs the three files and no store:
+
+   ```sh
+   esverify -proof proof.json -store-key store.pub -tsa-trust tsa-root.crt
+   ```
+
+   The first word and the last one is `VERIFIED`. Between them are the checks, the two time-stamps around the record, and your line under `Body:`. The receive time can lie up to a second before the time in your line, because it follows the last time-stamp and those name whole seconds. The same three files can be checked [in the browser](check-in-browser.md).
+
+6. **Now be the intruder.** Change a character of `proof.json` in an editor and check again: `NOT VERIFIED`, with the check that failed.
+
+`evidencestore status -config store.json` shows what the store holds. To start over, stop the store and delete `~/es-try`.
+
+A real installation also has certificates of its own, a public time-stamp service, copies of the keys on other disks, and the store on another machine than the logs: [Install](install.md).
 
 <details>
-<summary>Step by step by hand: certificates, both JSON configs and <code>init</code></summary>
+<summary>What <code>dev-setup</code> does, step by step by hand</summary>
 
-`dev-pki` writes a demo CA, a server certificate and a client certificate for the source `app` into `pki/` (the store takes the source name from the certificate's CommonName). The last line `init` prints is the store's public key: the collector pins it as `store_key`, and an auditor passes it to `esverify`:
+`dev-pki` writes a demo CA, a certificate for the server and one for the source `app` into `pki/`. The store takes the name of a source from the certificate. The last line of `init` is the public key of the store: the collector keeps it as `store_key`, and an auditor gives it to `esverify`.
 
 ```sh
 mkdir -p ~/es-try && cd ~/es-try
@@ -55,66 +112,29 @@ EOF
 
 </details>
 
-Start the store in a second terminal and leave it running. Its warnings that `keys.backup_dir` is not set and, two minutes later, that the collector of `app` is lost are fine for a try:
+## Demos
 
-```sh
-cd ~/es-try && evidencestore serve -config store.json
-```
-
-Back in the first terminal, write a line into `app.log` and send it (with `-log`, skip the `echo`: record 1 is the first line of your log). With `-once` the collector sends what the file holds and exits; as a service it follows the file:
-
-```sh
-cd ~/es-try
-echo "$(date -Is) user=alice action=login" >> app.log
-escollect -config collector.json -once
-```
-
-Now a proof of record 1, checked the way an auditor does it. A bundle verifies only once a time-stamp lies over the chain after its record: the store takes one every 10 minutes, and `stamp` takes one now. `-dek` adds the key of this one record, so `esverify` also prints the body:
-
-```sh
-evidencestore stamp -config store.json
-evidencestore proof -config store.json -source app -seq 1 -dek -out proof.json
-evidencestore tsa-root -config store.json -out tsa-root.crt
-esverify -proof proof.json -store-key store.pub -tsa-trust tsa-root.crt
-```
-
-`esverify` ends with `VERIFIED` (exit code 0); the same three files can be checked [in the browser](check-in-browser.md) as well. `evidencestore status -config store.json` shows what the store holds. A real installation also needs certificates from your own PKI, a real TSA, key backups on other disks and the store on another machine than its sources: [Installing on hosts](install.md). To start over, stop the store and remove `~/es-try`.
-
-## Step 3. The store and its collectors on your hosts
-
-The store on its own host and a collector on each host with a log, in Docker: [In Docker](install.md#in-docker). With systemd: [Installing on hosts](install.md).
-
-## More demos
-
-The demos run on Linux with bash, python3 and Go 1.26.12 or newer (the Pipelock one also needs curl, the purchase one openssl, the agent one jq, the PostgreSQL one PostgreSQL 14 or newer). With binaries from a release, `ES_BIN=/usr/local/bin` runs them without Go ([Install](../README.md#install)).
-
-Each demo starts its store on its own port of 127.0.0.1 (`scripts/demo.sh` and `experiments/pg-undo/run.sh` on 18443); `PORT=` sets another when that one is taken. If the store could not start, the demo stops there and prints the store's log, `server.log`, with its error.
+Scripts of the repository that play a whole story from beginning to end. They need Linux with bash, python3 and Go 1.26.12 or newer; with `ES_BIN=/usr/local/bin` they take installed programs and need no Go. Each starts a store of its own on `127.0.0.1`.
 
 ```sh
 git clone https://github.com/Nikolay1994Kaz/evidencestore && cd evidencestore
-scripts/demo.sh                    # builds everything, runs a full scenario offline
-DEMO_TSA=digicert scripts/demo.sh  # same, time-stamps from the public DigiCert TSA
-DEMO_TSA=nca scripts/demo.sh       # same, time-stamps from the NCA of Kazakhstan
-scripts/demo-intruder.sh           # an intruder cleans auth.log; every deleted line comes back from the store
-scripts/demo-agent.sh              # an AI agent's tool calls, logged by a hook; a call removed from its log comes back from the store
-DEMO_AGENT=claude scripts/demo-agent.sh  # same with a real Claude Code, headless (the claude CLI in PATH; spends tokens)
-PIPELOCK_BIN=$(which pipelock) scripts/demo-pipelock.sh  # a real Pipelock gateway (docs/pipelock.md)
-scripts/demo-purchase.sh           # an AI agent makes three purchases, signed by its platform; one comes out as a bundle, the others stay closed
-experiments/pg-undo/run.sh         # an AI agent on PostgreSQL through the MCP server, a person's edit, alerts, limits and an undo
-experiments/1c-journal/demo-agent.sh  # an AI agent in a 1C base through the MCP server, through to esverify (needs the training
-                                   # version of 1C:Enterprise, set up as its README says, in Russian)
+scripts/demo.sh
 ```
 
-`scripts/demo.sh` runs these steps:
+| Script | The story | Also needs |
+|---|---|---|
+| `scripts/demo.sh` | Three lines, a proof, a forgery that is caught, and a month's key destroyed: the proof still verifies, the text is gone | |
+| `scripts/demo-intruder.sh` | An intruder with root cleans `auth.log`. Every deleted line comes back from the store, and a bundle of the whole session proves that none is missing | |
+| `scripts/demo-agent.sh` | An AI agent copies a customer file, and the line about it disappears from the agent's log. The store gives it back. `DEMO_AGENT=claude` runs a real Claude Code and spends its tokens | jq |
+| `scripts/demo-purchase.sh` | An agent makes three purchases. One comes out as evidence, the others stay closed | openssl |
+| `scripts/demo-pipelock.sh` | The journal of a real [Pipelock](pipelock.md) gateway | curl, `PIPELOCK_BIN` |
+| `experiments/pg-undo/run.sh` | An agent on PostgreSQL, a person's edit in between, alerts, limits and an undo | PostgreSQL 14 or newer |
+| `experiments/1c-journal/demo-agent.sh` | An agent in a 1C base, up to `esverify` | The training version of 1C:Enterprise |
 
-1. Issues demo certificates and starts the store.
-2. Ships three log lines through the collector.
-3. Verifies a proof with `esverify`.
-4. Shows that a one-byte forgery is caught.
-5. Destroys the month key (a single approval is refused) and shows that the proof still verifies while the body is gone.
+`DEMO_TSA=digicert scripts/demo.sh` takes the time-stamps from the public service of DigiCert, `DEMO_TSA=nca` from the National Certification Authority of Kazakhstan. `PORT=` sets another port when 18443 is taken.
 
-`scripts/demo-intruder.sh` plays an intrusion on a web server: an intruder logs in as root and removes every line with their address from a practice `auth.log` (inside the demo directory; nothing on the host is touched). The script pulls the records of that source out of the store and verifies each one offline: the four deleted lines come back byte for byte, and the time-stamps show they were in the store before the file was rewritten. Last, it asks for the whole session of web-1 as one bundle, which would not verify with any line left out (this waits two minutes for the time-stamps that close the window).
+## Next
 
-`scripts/demo-agent.sh` records an AI agent's tool calls. A `PreToolUse` hook of Claude Code, one line of jq in the agent's settings, appends every call to `tool-calls.jsonl` before the call runs, and a collector ships that file to the store. The agent runs two sessions: an ordinary task, and one in which it copies a customer file to `outbox/`. Then the line about the copy is removed from the agent's log, which the agent's own rights allow. The script pulls every record of the source out of the store and verifies each one offline: the removed call comes back, received between two time-stamps. Last, a bundle by subject (`subject_field: session_id`) opens every call of the second session and none of the first (this waits two minutes for the time-stamp that closes the window). By default the hook gets recorded sessions, the calls as Claude Code hands them over; `DEMO_AGENT=claude` runs a real Claude Code with read, write and a few shell commands. What it does not cover: a call the hook never saw leaves no line, and here the hook and the collector run under the agent's user, so the recorder belongs in a gateway in front of the agent's tools ([Gateway journals](pipelock.md), [Gateway receipts](receipts.md)).
-
-PostgreSQL with an MCP server for an AI agent, in Docker on one machine: [Try it in Docker](postgres.md#try-it-in-docker). The gateway in front of the model APIs with Claude Code or Codex on one machine: [Try it on one machine](llm-gateway.md#try-it-on-one-machine). The gateway and the manager's page as services of a Windows server, and the employees' machines: [In one run](llm-gateway.md#in-one-run).
+- [How it works](how-it-works.md): the parts, and the way of one action through them.
+- [Install](install.md): the office server, the store, the employees' machines.
+- [What is proven, and what is not](what-is-proven.md).

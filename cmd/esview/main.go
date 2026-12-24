@@ -6,6 +6,7 @@
 // предела памяти, поиск по всему тексту, отчёты SQL-ом (DECISIONS, п. 56).
 //
 //	esview -config view.json
+//	esview -config view.json -check   проверить настройки, как при запуске, и выйти
 //	esview -new-token     новый токен доступа и его хэш для настроек
 package main
 
@@ -135,6 +136,7 @@ type ActionsSource struct {
 
 func main() {
 	configPath := flag.String("config", "view.json", "esview config")
+	check := flag.Bool("check", false, "check the settings as a start does, print whose receipts the page reads and who sees them, and exit: 1 if something is wrong")
 	newToken := flag.Bool("new-token", false, "print a new access token and the token_sha256 to put in the config, and exit")
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
 	flag.Parse()
@@ -163,6 +165,11 @@ func main() {
 			openLog(filepath.Join(filepath.Dir(*configPath), defaultLog))
 		}
 		fail(err)
+	}
+	if *check {
+		fail(checkSettings(*configPath, cfg, keys, os.Stdout))
+		fmt.Println("ok: the page starts with these settings")
+		return
 	}
 	logPath := cfg.Log
 	if logPath == "" && service {

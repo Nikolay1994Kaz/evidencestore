@@ -67,8 +67,10 @@ var errNoReply = errors.New("the database did not answer")
 // отвечает, сработал ли предел. Сработал — ответа нет, даже если он пришёл
 // в тот же миг: соединение уже закрыто, и то, что сервер делал бы дальше в
 // «той же» транзакции, шло бы по новому — вне её.
-func (s *Server) watch(db DB) (late func() bool) {
-	limit := s.cfg.ReplyTimeout
+func (s *Server) watch(db DB) (late func() bool) { return watchFor(db, s.cfg.ReplyTimeout) }
+
+// watchFor — watch с пределом limit; 0 — ждать без предела.
+func watchFor(db DB, limit time.Duration) (late func() bool) {
 	if limit <= 0 {
 		return func() bool { return false }
 	}

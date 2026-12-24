@@ -242,6 +242,7 @@ CREATE TRIGGER fan AFTER INSERT ON pgs.vals FOR EACH ROW EXECUTE FUNCTION pgs.fa
 	select {
 	case text = <-done2:
 		if !strings.Contains(text, "lock timeout") {
+			exec(agent, "ROLLBACK") // иначе уборка ждала бы блокировки без конца
 			t.Fatalf("the undo on a held lock: %s", text)
 		}
 	case <-time.After(5 * time.Second):

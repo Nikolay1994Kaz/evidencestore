@@ -32,6 +32,7 @@ const (
 	CauseTimeout    = "timeout"     // запрос шёл дольше предела и отменён
 	CauseUnknown    = "unknown"     // связь с системой оборвалась на фиксации: действие могло зафиксироваться
 	CauseCancelled  = "cancelled"   // клиент отказался от вызова до фиксации: откачено, тревоги нет
+	CauseReadLimit  = "read-limit"  // чтение вывело бы агента за предел строк или байт за окно: ответ не отдан
 	CauseRole       = "role"        // учётная запись сервера в системе не своя: вызов не пошёл, и не пойдёт ни один, пока лишнее не уберут
 	// Отказы по правилам (internal/policy, п. 118): вызов не пошёл, в счёт
 	// пределов не идёт, тревоги людям нет — отказ виден в квитанциях и на
@@ -151,17 +152,18 @@ func (c *Core) MarkRefused(b Body, info map[string]any) bool {
 // ctx, пока ждали, — Stopped. Без файла квитанций на чтение (тесты) замка
 // нет.
 func (c *Core) ActionLock(ctx context.Context) (func(), error) {
-	return c.lockFor(ctx, lockWait+c.adapter.Settings().Limits.ActionTime)
+	return c.lockFor(ctx, "", lockWait+c.adapter.Settings().Limits.ActionTime)
 }
 
-// lockFor — ActionLock, который ждёт замок не дольше wait.
-func (c *Core) lockFor(ctx context.Context, wait time.Duration) (func(), error) {
+// lockFor — ActionLock, который ждёт замок не дольше wait. what — чей замок:
+// "" — действий, ".reads" — счёта чтений (reads.go).
+func (c *Core) lockFor(ctx context.Context, what string, wait time.Duration) (func(), error) {
 	st := c.adapter.Settings()
 	if st.Receipts.Path == "" {
 		return func() {}, nil
 	}
 	sum := sha256.Sum256([]byte(st.Agent))
-	path := st.Receipts.Path + "." + hex.EncodeToString(sum[:8]) + ".lock"
+	path := st.Receipts.Path + "." + hex.EncodeToString(sum[:8]) + what + ".lock"
 	deadline := time.Now().Add(wait)
 	for {
 		// Файл замка лежит в каталоге квитанций, а его пишет и тот, у кого

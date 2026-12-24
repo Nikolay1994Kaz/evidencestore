@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -284,15 +285,16 @@ func TestReviewLogMessagesDecideNothing(t *testing.T) {
 	}
 }
 
-// R1-4: значение в TOAST без REPLICA IDENTITY FULL — хеша новой строки нет,
-// тревога identity.
+// R1-4: значение в TOAST без REPLICA IDENTITY FULL — хеша новой строки нет, а
+// тревога identity — одна, о первой транзакции новой секции: она о таблице, и
+// в пределах часа её не повторяют (P-1017).
 func TestReviewHashWithoutTheWholeRow(t *testing.T) {
 	r := newReviewRig(t)
 	owner := r.dial("rv_owner")
 	s := r.open()
 	r.exec(r.admin, "CREATE TABLE public.rv_doc_2 PARTITION OF public.rv_doc FOR VALUES FROM (100) TO (200)")
 	r.exec(r.admin, "ALTER TABLE public.rv_doc_2 OWNER TO rv_owner")
-	r.xact(owner, "INSERT INTO public.rv_doc SELECT 150, 'v1', string_agg(md5(random()::text), '') FROM generate_series(1, 2000)")
+	first := r.xact(owner, "INSERT INTO public.rv_doc SELECT 150, 'v1', string_agg(md5(random()::text), '') FROM generate_series(1, 2000)")
 	x := r.xact(owner, "UPDATE public.rv_doc SET note = 'v2' WHERE id = 150")
 	if _, err := s.ReadAll(context.Background()); err != nil {
 		t.Fatal(err)
@@ -300,14 +302,17 @@ func TestReviewHashWithoutTheWholeRow(t *testing.T) {
 	e, _, _ := pgtap.Lookup(r.index(), x)
 	pack, _ := pgtap.ReadPack(r.sink.bodies[e.FirstSeq-1])
 	row := pack[len(pack)-1]["rows"].([]any)[0].(map[string]any)
-	var kinds []string
+	var said []uint32
 	for _, a := range r.alerts() {
-		if a.XID == x {
-			kinds = a.Kinds()
+		if slices.Contains(a.Kinds(), alert.KindIdentity) {
+			said = append(said, a.XID)
 		}
 	}
-	if row["n"] != nil || row["partial"] != true || !strings.Contains(strings.Join(kinds, ","), "identity") {
-		t.Fatalf("fingerprint %v, alerts %v", row, kinds)
+	if row["n"] != nil || row["partial"] != true {
+		t.Fatalf("fingerprint %v", row)
+	}
+	if len(said) != 1 || said[0] != first {
+		t.Fatalf("identity is said of transactions %v, want only the first of the table, %d", said, first)
 	}
 }
 

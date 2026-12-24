@@ -185,7 +185,7 @@
    "name": "F6 соединение было — а сказано, что не ушло",
    "file": "internal/mcp1c/client.go",
    "old": "err), !connected}",
-   "new": "err), true}"
+   "new": "err), !connected || true}"
   },
   {
    "name": "F7 соединение с 1С переиспользуется",
@@ -208,8 +208,8 @@
   {
    "name": "H1 счётчики не выданы",
    "file": "internal/pginput/pginput.go",
-   "old": "\tif len(writers) > 0 {\n\t\tp(\"-- Счётчики",
-   "new": "\tif len(writers) > 1000 {\n\t\tp(\"-- Счётчики"
+   "old": "\tif len(writers) > 0 {\n\t\tp(\"-- Sequences",
+   "new": "\tif len(writers) > 1000 {\n\t\tp(\"-- Sequences"
   },
   {
    "name": "H2 счётчик можно и переставить",

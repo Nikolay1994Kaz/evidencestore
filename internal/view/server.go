@@ -488,7 +488,7 @@ func (s *Server) actions(w http.ResponseWriter, r *http.Request) {
 	if !s.viewed(w, ViewEvent{Viewer: viewer.name, What: "actions", Query: query}, true) {
 		return
 	}
-	s.json(w, map[string]any{"status": s.actionsStatus(viewer), "actions": s.withCarriers(viewer, s.acts.List(q))})
+	s.json(w, map[string]any{"status": s.actionsStatus(viewer), "actions": s.withCarriers(viewer, s.acts.List(q)), "reads": s.acts.Reads(q)})
 }
 
 // action — действие целиком. Действие агента, которого смотрящему не видно,

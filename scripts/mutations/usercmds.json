@@ -95,8 +95,8 @@
     {
       "name": "U16 issue: человек из списка — снова",
       "file": "cmd/esgate/users.go",
-      "old": "\t\tif f.Find(name) >= 0 {\n\t\t\treturn fmt.Errorf(\"issue: %s line %d: %s is already",
-      "new": "\t\tif f.Find(name) >= 0 && false {\n\t\t\treturn fmt.Errorf(\"issue: %s line %d: %s is already"
+      "old": "\t\tif f.Find(name) >= 0 {\n\t\t\tif onlyNew {",
+      "new": "\t\tif f.Find(name) >= 0 && false {\n\t\t\tif onlyNew {"
     },
     {
       "name": "U17 issue: имя дважды в CSV",

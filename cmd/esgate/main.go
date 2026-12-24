@@ -17,7 +17,9 @@
 // Работает на Linux и на Windows; на Windows — и службой: её запускает и
 // останавливает диспетчер служб (service_windows.go).
 //
-// Правил и отказов по содержимому в этой версии нет (DECISIONS, п. 53).
+// Кому какой маршрут и модель — в файле правил (rules, DECISIONS, п. 118);
+// по содержимому запросу не отказывают: личное уходит к модели на сервере
+// компании или помечается (DECISIONS, пп. 53, 60).
 package main
 
 import (
@@ -481,7 +483,7 @@ func main() {
 	path := flag.String("config", "gate.json", "gateway config")
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
 	showPub := flag.Bool("pubkey", false, "print the gateway's public key (64 hex) and exit: it goes to gateway_key of the store's source")
-	scan := flag.String("scan", "", "print what the private check of the config finds in a request body (a JSON file) and exit: 1 if it would go to the local model")
+	scan := flag.String("scan", "", "print what the private check of the config finds in a request body (a JSON file) and exit: 1 if it finds something, which goes to the local model where the config names one")
 	checkOnly := flag.Bool("check", false, "check the settings the way the gateway does when it starts, print the routes and what it would warn about, and exit: 1 if it would not start")
 	notifyTry := flag.Bool("notify-test", false, "send a test message to every target of the config's \"notify\" and exit: 1 if one did not take it")
 	newToken := flag.Bool("new-token", false, "print a new personal token and its SHA-256 for token_sha256 in the users file, and exit")

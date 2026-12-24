@@ -1,21 +1,47 @@
-<#
+﻿<#
 .SYNOPSIS
   Installs an MCP server of evidencestore (esmcp) on the office server in one
-  run: the gateway between the employees' agents and one PostgreSQL database
-  or one 1C base, with rules, limits, receipts and undo, as a Windows service
-  under its own virtual account. It also puts the server on the tab of the
-  manager's page that shows what agents did in the databases.
+  run: the gateway between the employees' agents and one PostgreSQL database,
+  one 1C base or one system with an HTTP API (a CRM, an issue tracker), with
+  rules, limits, receipts and undo, as a Windows service under its own virtual
+  account. It also puts the server on the tab of the manager's page that shows
+  what agents did in the databases.
 
 .DESCRIPTION
   Run it in PowerShell (Windows PowerShell 5.1 or PowerShell 7) as
   administrator, on the machine where install-server.ps1 has run, in the
   folder with esmcp from a release (esmcp.exe or esmcp-windows-amd64.exe).
 
-  -Settings names a file with what only the office knows: the database
-  ("dsn") or 1C ("system": "1c" and the section "1c"). A database is this
-  much:
+  Which system the server stands before is named in one of four ways:
+
+  -Database "host=127.0.0.1 port=5432 dbname=shop" -Tables public.customers,
+  public.orders: a PostgreSQL database. The script makes up the role the
+  server enters it with, esmcp_<Name> ('_' in place of '-'), and a password
+  for it, and writes the SQL that makes this role in the database to a file:
+  the database's superuser runs it once. The role gets the rows of these
+  tables and nothing else; to change them only when a rule of <Name> lets
+  somebody change data. The password is not in that file. To a database on
+  another machine the connection is encrypted (sslmode=require), unless the
+  address says otherwise.
+
+  -System jira -Url https://example.atlassian.net -Secret login=jira.login:
+  a system with an HTTP API: amocrm, bitrix24, jira, kaspi, moysklad, ozon,
+  yandex-tracker, or a file with a description of your own. -Secret NAME=FILE
+  is the file with a key the description asks for, -Value NAME=TEXT a value
+  that is no secret.
+
+  -OneC https://1c.office.example/trade/hs/es -User esmcp -PasswordFile F:
+  1C:Enterprise, by the address of the extension's service (docs/1c.md).
+
+  -Settings FILE: a file with what only the office knows (JSON, UTF-8), for
+  what the parameters above do not say: a database ("dsn"), 1C ("system":
+  "1c" and the section "1c") or a system with an HTTP API ("system": "http"
+  and the section "http"):
 
     {"dsn": "host=127.0.0.1 user=esmcp_bot password=... dbname=shop sslmode=disable"}
+
+  The files that the section http names are copied next to the server's
+  settings, and the paths are taken from this file.
 
   The script adds the rest: the address to listen on (-Port), the server's
   certificate and users file (those of install-server.ps1), "service" (-Name:
@@ -54,19 +80,27 @@
   own agent. A server set up for approvals stays so on later runs; to stop
   asking people, take approve_over out of its rule.
 
-  Run again without -Settings, it updates the program and keeps the settings;
-  with -Settings it writes them anew from the file (-Port and -Loopback are
-  read then). -Remove deletes the service and the firewall rule, and keeps
-  the data and the tab; with the last server the page of approvals is deleted
-  too, and its key and the decisions stay. Delete the -Settings file once the server runs: it
-  holds the password of the database or of the 1C user, and the script keeps
-  its own copy.
+  Run again without a system, it updates the program and keeps the settings;
+  -Database, -System and -OneC change what they name and keep the rest, also
+  what you wrote there by hand; -Settings writes them anew from the file.
+  -Port and -Loopback are read with any of these four. A server before 1C or
+  an HTTP API with no "notify" of its own tells those whom the gateway tells
+  (docs/monitoring.md, Tell people).
+
+  -Remove deletes the service and the firewall rule, and keeps the data and
+  the tab; with the last server the page of approvals is deleted too, and its
+  key and the decisions stay. Delete the -Settings file once the server runs:
+  it holds the password of the database or of the 1C user, and the script
+  keeps its own copy.
 
 .EXAMPLE
-  .\install-mcp.ps1 -Name pg-shop -Settings pg-shop.json -Title "Warehouse (PostgreSQL)" -Writers ivanov,petrova
+  .\install-mcp.ps1 -Name pg-shop -Database "host=127.0.0.1 port=5432 dbname=shop" -Tables public.customers,public.orders -Title "Warehouse" -Writers ivanov,petrova
 
 .EXAMPLE
-  .\install-mcp.ps1 -Name 1c-trade -Settings 1c-trade.json -Port 8445 -Title "1C Trade"
+  .\install-mcp.ps1 -Name jira -System jira -Url https://example.atlassian.net -Secret login=jira.login -Port 8445 -Writers ivanov
+
+.EXAMPLE
+  .\install-mcp.ps1 -Name 1c-trade -OneC https://1c.office.example/trade/hs/es -User esmcp -PasswordFile 1c.password -Port 8446 -Title "1C Trade"
 
 .EXAMPLE
   .\install-mcp.ps1 -Name pg-shop -ApproveOver 50 -Approvers petrova
@@ -83,7 +117,23 @@ param(
     # service (esmcp-<Name>) and of its folder. Lowercase letters, digits, '-'
     # and '_'.
     [string] $Name = "",
-    # The file with the database or 1C and the limits (JSON, UTF-8).
+    # A PostgreSQL database: its address and name, without a user, and the
+    # tables agents work with (schema.table).
+    [string] $Database = "",
+    [string[]] $Tables = @(),
+    # A system with an HTTP API: a ready description or a file with your own,
+    # the address of its API, the files with its keys (NAME=FILE) and the
+    # values that are no secret (NAME=TEXT).
+    [string] $System = "",
+    [string] $Url = "",
+    [string[]] $Secret = @(),
+    [string[]] $Value = @(),
+    # 1C:Enterprise: the address of the extension's service, the user made for
+    # this server and the file with the password, one line.
+    [string] $OneC = "",
+    [string] $User = "",
+    [string] $PasswordFile = "",
+    # In place of them: a file with the settings of the system (JSON, UTF-8).
     [string] $Settings = "",
     # The port employees' agents connect to: https://<server>:<Port>/mcp.
     # Each server has its own.
@@ -108,7 +158,7 @@ param(
     # a trial with the agents on this same machine.
     [switch] $Loopback,
     # The folder with the program.
-    [string] $Bin = $PSScriptRoot,
+    [string] $Bin = "",
     [string] $Data = (Join-Path $env:ProgramData "evidencestore"),
     [string] $Programs = (Join-Path $env:ProgramFiles "evidencestore"),
     # Who may reach the port: New-NetFirewallRule -RemoteAddress.
@@ -118,6 +168,15 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 3
+# Отказ — одной фразой, без разметки PowerShell; install.ps1 ловит его сам.
+trap {
+    if (@(Get-PSCallStack | Where-Object { $_.ScriptName -like "*\install.ps1" }).Count -gt 0) { break }
+    Write-Host ""
+    Write-Host "install-mcp.ps1: $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
+}
+# Не в param: у Windows PowerShell 5.1, запущенного с -File, $PSScriptRoot там пуст.
+if (-not $Bin) { $Bin = $PSScriptRoot }
 # Windows PowerShell 5.1 пишет массив, прочитанный ConvertFrom-Json, как
 # {"value": [...], "Count": n} (см. install-server.ps1).
 if ($PSVersionTable.PSVersion.Major -lt 6) { Remove-TypeData System.Array -ErrorAction SilentlyContinue }
@@ -191,12 +250,37 @@ function ReadJson([string] $file) {
     return ($text | ConvertFrom-Json)
 }
 
+# Listed — порт этого сервера в файле сервера (server.json): оттуда его берёт
+# esgate users для файла сотрудника. 0 — сервера на машине нет или он на петле.
+function Listed([int] $at) {
+    $file = Join-Path $Data "server.json"
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return }
+    try { $about = ReadJson $file } catch { Write-Warning "${file}: $($_.Exception.Message)"; return }
+    $now = [ordered]@{}
+    if (Has $about "servers") { $about.servers.PSObject.Properties | Where-Object { $_.Name -cne $Name } | ForEach-Object { $now[$_.Name] = $_.Value } }
+    if ($at -gt 0) { $now[$Name] = $at }
+    SetProp $about "servers" ([pscustomobject] $now)
+    WriteJson $file $about
+}
+
 # IsLocal — адрес петли.
 function IsLocal([string] $name) { return $name -eq "localhost" -or $name -eq "[::1]" -or $name -like "127.*" }
 
+# Fell — какие из служб units за эти секунды хоть раз не работали: та, что
+# падает, поднимается сама и мгновениями тоже Running.
+function Fell([string[]] $units, [int] $seconds) {
+    $down = @{}
+    for ($i = 0; $i -lt $seconds * 4; $i++) {
+        foreach ($u in $units) { if ((Get-Service -Name $u).Status -ne "Running") { $down[$u] = $true } }
+        Start-Sleep -Milliseconds 250
+    }
+    $down.Keys
+}
+
 # InstallService — служба name под своей виртуальной учётной записью: программа
-# exe с настройками file, запуск вместе с машиной и снова через минуту после
-# остановки.
+# exe с настройками file, запуск вместе с машиной. За службой ждут люди и
+# агенты: после падения она поднимается сразу, а если падает снова — всё реже,
+# до раза в минуту (P-1049).
 function InstallService([string] $name, [string] $exe, [string] $file) {
     $path = "`"$exe`" -config `"$file`""
     $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
@@ -207,7 +291,7 @@ function InstallService([string] $name, [string] $exe, [string] $file) {
         if ($changed.ReturnValue -ne 0) { throw "service ${name}: its path is not changed (Win32_Service.Change: $($changed.ReturnValue))" }
     }
     $null = Run "sc.exe" @("config", $name, "obj=", "NT SERVICE\$name", "start=", "auto")
-    $null = Run "sc.exe" @("failure", $name, "reset=", "86400", "actions=", "restart/60000/restart/60000/restart/60000")
+    $null = Run "sc.exe" @("failure", $name, "reset=", "3600", "actions=", "restart/2000/restart/10000/restart/60000")
     $null = Run "sc.exe" @("failureflag", $name, "1")
 }
 
@@ -215,6 +299,22 @@ function InstallService([string] $name, [string] $exe, [string] $file) {
 
 # PageService — служба esapprove этой машины; нет её — ничего.
 function PageService { return Get-CimInstance Win32_Service -Filter "Name='esapprove'" }
+
+# StillStarts — до первой остановки: та программа, что стоит, примет файлы
+# службы ещё раз. Опечатка, оставленная руками в настройках, правилах или
+# списке сотрудников, работающей службе не мешает — она держит прочтённое
+# раньше, — а остановленная уже не поднялась бы (P-1053). Программа выпуска, в
+# котором проверки нет, пропускается.
+function StillStarts([string] $service, [string] $exe, [string] $conf) {
+    $svc = Get-Service -Name $service -ErrorAction SilentlyContinue
+    if (-not $svc -or $svc.Status -ne "Running" -or -not (Test-Path $exe) -or -not (Test-Path $conf)) { return }
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { $said = @(& $exe -config $conf -check 2>&1 | ForEach-Object { [string] $_ }) } finally { $ErrorActionPreference = $eap }
+    if ($LASTEXITCODE -eq 0 -or ($said -join "`n") -like "*not defined: -check*") { return }
+    foreach ($line in @($said | Select-Object -Last 12)) { Write-Host "   $line" }
+    throw "$service works on what it read earlier, and would not start again with its files as they are now (the reason is above). Correct them and run this script again: nothing is stopped. To go on all the same, stop it first: Stop-Service $service"
+}
 
 # PageOurs — её поставил этот скрипт: программа — в $Programs. Поставленную
 # руками (docs/postgres.md) он не трогает.
@@ -417,11 +517,13 @@ $pageKey = Join-Path $pageDir "keys\esapprove.key"
 $decisions = Join-Path $pageDir "receipts\decisions.jsonl"
 $pageLog = Join-Path $pageDir "log\esapprove.log"
 $pageRule = "evidencestore esapprove"
+$sqlFile = Join-Path $dir "setup.sql"
 # Пределы, которые прежние версии держали в настройках сервера: теперь они в
 # правилах (п. 118).
 $movedLimits = @("action_row_limit", "window_rows", "window", "actions_per_minute", "max_rows")
 
 if ($Remove) {
+    Listed 0
     if (@(Servers) -contains $service) {
         if ((Get-Service -Name $service).Status -ne "Stopped") { Say "stopping $service"; Stop-Service -Name $service }
         $null = Run "sc.exe" @("delete", $service)
@@ -448,15 +550,34 @@ if ($Remove) {
 if (-not (Test-Path $users -PathType Leaf) -or -not (Test-Path $esreceipt -PathType Leaf)) {
     throw "no $users or ${esreceipt}: run install-server.ps1 on this machine first. This script uses its users file, its certificate and its programs"
 }
-if ($Settings -and -not $Loopback -and -not (Test-Path (Join-Path $tlsDir "tls.key") -PathType Leaf)) {
-    throw "no certificate in ${tlsDir}: run install-server.ps1 -TlsCert ... -TlsKey ... on this machine first"
+# Чем названа система: файлом (-Settings) или параметрами, и тогда настройки
+# скрипт собирает сам (Compose, ниже).
+$ways = @(@($Settings, $Database, $System, $OneC) | Where-Object { $_ }).Count
+if ($ways -gt 1) { throw "-Settings, -Database, -System and -OneC each name the system this server stands before: give one of them" }
+$given = $ways -eq 1
+$Tables = @($Tables | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+foreach ($t in $Tables) {
+    if ($t -notmatch '^[A-Za-z0-9_$-]+\.[A-Za-z0-9_$-]+$') { throw "-Tables ${t}: tables with their schema, separated by commas, such as public.customers,public.orders" }
+}
+if ($Database -and $Tables.Count -eq 0) { throw "-Database needs -Tables: the tables agents work with, such as public.customers,public.orders" }
+if ($Tables.Count -gt 0 -and ($System -or $OneC)) { throw "-Tables is for a PostgreSQL database" }
+if ($System -and -not $Url) { throw "-System $System needs -Url: the address of its API" }
+if (-not $System -and ($Url -or $Secret.Count -gt 0 -or $Value.Count -gt 0)) { throw "-Url, -Secret and -Value go with -System" }
+if ($OneC) {
+    if (-not $User -or -not $PasswordFile) { throw "-OneC needs -User and -PasswordFile: the 1C user made for this server, and the file with the password" }
+    if (-not (Test-Path $PasswordFile -PathType Leaf)) { throw "-PasswordFile ${PasswordFile}: no such file" }
+} elseif ($User -or $PasswordFile) {
+    throw "-User and -PasswordFile go with -OneC"
+}
+if ($given -and -not $Loopback -and -not (Test-Path (Join-Path $tlsDir "tls.key") -PathType Leaf)) {
+    throw "no certificate in ${tlsDir}: run install-server.ps1 -Name ... on this machine first"
 }
 if ($Settings) {
     if (-not (Test-Path $Settings -PathType Leaf)) { throw "-Settings ${Settings}: no such file" }
-} elseif (-not (Test-Path $conf -PathType Leaf)) {
-    throw "-Settings: the file with the database (`"dsn`") or 1C (`"system`": `"1c`" and `"1c`") and the limits; docs/postgres.md and docs/1c.md describe it"
-} elseif ($Loopback -or $PSBoundParameters.ContainsKey("Port")) {
-    throw "-Port and -Loopback are written to the server's settings together with -Settings: name the file again"
+} elseif (-not $given -and -not (Test-Path $conf -PathType Leaf)) {
+    throw "which system does $Name stand before? -Database with -Tables (PostgreSQL), -System with -Url (a system with an HTTP API), -OneC with -User and -PasswordFile (1C), or -Settings FILE for everything else"
+} elseif (-not $given -and ($Loopback -or $PSBoundParameters.ContainsKey("Port"))) {
+    throw "-Port and -Loopback are written to the server's settings together with the system: name it again (-Database, -System, -OneC or -Settings)"
 }
 if ($Title -and ($Title.Trim() -ne $Title -or $Title.Length -gt 64 -or $Title -match '[\x00-\x1f\x7f]')) {
     throw "-Title: how the manager's page calls the server, 1 to 64 characters"
@@ -499,7 +620,139 @@ if ($Settings) {
     try { $m = $text.TrimStart([char] 0xFEFF) | ConvertFrom-Json } catch { throw "-Settings ${Settings}: not JSON: $($_.Exception.Message)" }
     if ($null -eq $m -or $m -isnot [Management.Automation.PSCustomObject]) { throw "-Settings ${Settings}: a JSON object is expected, such as {`"dsn`": `"...`"}" }
 }
-if ($Settings -and -not $PSBoundParameters.ContainsKey("Port") -and (Test-Path $conf -PathType Leaf)) {
+
+# Pairs — строка подключения libpq (key=value, значение с пробелами — в
+# кавычках) словарём; DsnOf — обратно.
+function Pairs([string] $dsn) {
+    $d = [ordered]@{}
+    $rest = $dsn.Trim()
+    while ($rest) {
+        if ($rest -notmatch "^(\w+)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|([^\s']+))\s*") {
+            throw "-Database: write it as `"host=127.0.0.1 port=5432 dbname=shop`": not clear from `"$rest`""
+        }
+        $d[$matches[1]] = if ($matches.ContainsKey(3)) { $matches[3] } else { $matches[2] -replace '\\(.)', '$1' }
+        $rest = $rest.Substring($matches[0].Length)
+    }
+    return $d
+}
+function DsnOf($d) {
+    return (@($d.Keys | ForEach-Object {
+                $x = [string] $d[$_]
+                if ($x -match "^[^\s'\\]+$") { "$_=$x" } else { "$_='" + ($x -replace "(['\\])", '\$1') + "'" }
+            }) -join " ")
+}
+
+# Named — NAME=... параметров -Secret и -Value словарём.
+function Named([string] $flag, [string[]] $list, [string] $what) {
+    $d = [ordered]@{}
+    foreach ($x in $list) {
+        if ($x -cnotmatch '^([a-z][a-z0-9_]{0,31})=(.+)$') { throw "${flag}: write it as NAME=$what, the name as in the description" }
+        $d[$matches[1]] = $matches[2]
+    }
+    return $d
+}
+
+# Compose — настройки системы из параметров: файла JSON руками писать не
+# нужно. Роль и пароль базы — свои; прежние остаются, пока база та же.
+function Compose {
+    if ($Database) {
+        $d = Pairs $Database
+        foreach ($k in @("user", "password")) {
+            if ($d.Contains($k)) { throw "-Database: the address of the database without ${k}: the script makes a role of its own for the server. A role you made yourself goes with -Settings" }
+        }
+        $known = @("host", "port", "dbname", "sslmode", "sslrootcert")
+        $odd = @($d.Keys | Where-Object { $known -notcontains $_ })
+        if ($odd.Count -gt 0) { throw "-Database: $($odd -join ', '): the address takes $($known -join ', ')" }
+        if (-not $d["dbname"]) { throw "-Database: name the database: dbname=shop" }
+        if (-not $d["host"]) { $d["host"] = "127.0.0.1" }
+        if (-not $d["port"]) { $d["port"] = "5432" }
+        if (-not $d["sslmode"]) {
+            $here = (IsLocal $d["host"]) -or $d["host"] -eq "::1"
+            $d["sslmode"] = if ($here) { "disable" } else { "require" }
+            if (-not $here) { Say "the connection to $($d['host']) is encrypted (sslmode=require). It does not check whose server answers: sslmode=verify-full with sslrootcert=FILE does" }
+        }
+        if ($d["sslrootcert"]) { $d["sslrootcert"] = Slash (Resolve-Path $d["sslrootcert"]).ProviderPath }
+        $d["user"] = "esmcp_" + ($Name -replace '-', '_')
+        $raw = New-Object byte[] 24
+        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+        $rng.GetBytes($raw)
+        $d["password"] = -join ($raw | ForEach-Object { $_.ToString("x2") })
+        try {
+            $was = Pairs ([string] (ReadJson $conf).dsn)
+            if ($was["password"] -and @(@("host", "port", "dbname", "user") | Where-Object { $was[$_] -cne $d[$_] }).Count -eq 0) { $d["password"] = $was["password"] }
+        } catch { }
+        return [pscustomobject]@{ dsn = (DsnOf $d) }
+    }
+    if ($OneC) {
+        $pass = [IO.File]::ReadAllText((Resolve-Path $PasswordFile).ProviderPath).Trim([char[]] @(0xFEFF, 13, 10))
+        if ($pass -eq "" -or $pass -match "[`r`n]") { throw "-PasswordFile ${PasswordFile}: the password, one line" }
+        return [pscustomobject]@{ system = "1c"; "1c" = [pscustomobject]@{ url = $OneC; user = $User; password = $pass } }
+    }
+    $file = $System
+    if ($System -cmatch '^[a-z0-9-]+$') {
+        $at = @((Join-Path $Bin "systems"), (Join-Path $Bin "..\..\configs\systems") | Where-Object { Test-Path $_ -PathType Container })
+        $file = @($at | ForEach-Object { Join-Path $_ "$System.json" } | Where-Object { Test-Path $_ -PathType Leaf }) | Select-Object -First 1
+        if (-not $file) {
+            $there = @($at | ForEach-Object { Get-ChildItem $_ -Filter "*.json" } | ForEach-Object { $_.BaseName } | Select-Object -Unique) -join ", "
+            throw "-System ${System}: no ready description of this name in $(Join-Path $Bin 'systems')$(if ($there) { ": there are $there" }). A file with your own goes with its path: -System .\crm.json"
+        }
+    }
+    if (-not (Test-Path $file -PathType Leaf)) { throw "-System ${file}: no such file" }
+    $keys = Named "-Secret" $Secret "FILE"
+    $values = Named "-Value" $Value "TEXT"
+    # Имена, которых ждут заголовки описания и адрес; прочие {имена} описания
+    # — параметры инструментов агента.
+    $about = [IO.File]::ReadAllText((Resolve-Path $file).ProviderPath) | ConvertFrom-Json
+    $heads = if (Has $about "headers") { @($about.headers.PSObject.Properties | ForEach-Object { [string] $_.Value }) -join " " } else { "" }
+    $lacking = @([regex]::Matches("$heads $Url", '\{([a-z][a-z0-9_]*)\}') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique |
+            Where-Object { -not $keys.Contains($_) -and -not $values.Contains($_) })
+    if ($lacking.Count -gt 0) {
+        throw "-System $System asks for $($lacking -join ', '): give each as -Secret NAME=FILE (a key, in a file) or -Value NAME=TEXT (not a secret). docs/http.md says what each system calls so"
+    }
+    $h = [ordered]@{ description = (Resolve-Path $file).ProviderPath; base_url = $Url }
+    if ($keys.Count -gt 0) {
+        foreach ($k in @($keys.Keys)) {
+            if (-not (Test-Path $keys[$k] -PathType Leaf)) { throw "-Secret $k=$($keys[$k]): no such file" }
+            $keys[$k] = (Resolve-Path $keys[$k]).ProviderPath
+        }
+        $h["secrets"] = [pscustomobject] $keys
+    }
+    if ($values.Count -gt 0) { $h["values"] = [pscustomobject] $values }
+    return [pscustomobject]@{ system = "http"; http = [pscustomobject] $h }
+}
+if ($given -and -not $Settings) { $m = Compose }
+
+# BesideOf — файлы системы с HTTP API (п. 130): описание, сертификаты центра и
+# ключи — в папку сервера, которую читают только служба и администраторы. Пути
+# — от файла офиса. Возвращает [имя, байты]; сперва читаются все: нет одного —
+# не пишется ничего.
+function BesideOf($c) {
+    if (-not (Has $c "system") -or $c.system -cne "http" -or -not (Has $c "http")) { return , @() }
+    $from = if ($Settings) { Split-Path (Resolve-Path $Settings).ProviderPath } else { (Get-Location).ProviderPath }
+    $take = {
+        param($holder, [string] $key, [string] $to)
+        if (-not (Has $holder $key) -or $holder.$key -isnot [string]) { return }
+        $at = $holder.$key
+        if (-not [IO.Path]::IsPathRooted($at)) { $at = Join-Path $from $at }
+        if (-not (Test-Path $at -PathType Leaf)) { throw "http: ${key}: ${at}: no such file" }
+        $script:taken += , @($to, [IO.File]::ReadAllBytes($at))
+        $holder.$key = $to
+    }
+    $script:taken = @()
+    & $take $c.http "description" "system.json"
+    & $take $c.http "ca" "ca.pem"
+    if (Has $c.http "secrets") {
+        foreach ($p in @($c.http.secrets.PSObject.Properties)) {
+            if ($p.Name -cnotmatch '^[a-z][a-z0-9_]{0,31}$') { throw "http.secrets.$($p.Name): a name is small letters, digits and _" }
+            & $take $c.http.secrets $p.Name "$($p.Name).key"
+        }
+    }
+    return , $script:taken
+}
+$beside = @()
+if ($m) { $beside = BesideOf $m }
+
+if ($given -and -not $PSBoundParameters.ContainsKey("Port") -and (Test-Path $conf -PathType Leaf)) {
     # Порт прежней установки остаётся, пока не назван другой.
     try {
         $was = [IO.File]::ReadAllText($conf) | ConvertFrom-Json
@@ -540,7 +793,7 @@ function PolicyOf([string] $file) {
     return [IO.Path]::GetFullPath($p)
 }
 $rulesFile = ""
-if (-not $Settings) { $rulesFile = PolicyOf $conf }
+if (-not $given) { $rulesFile = PolicyOf $conf }
 if (-not $rulesFile) { $rulesFile = PolicyOf $gateConf }
 if (-not $rulesFile) { $rulesFile = $defaultRules }
 
@@ -558,8 +811,8 @@ try { if (PolicyOf $conf) { $first = $false } } catch { }
 # (other) скрипт не трогает: approve_over тогда — только в правила.
 $approve = $PSBoundParameters.ContainsKey("ApproveOver")
 $confWas = $null
-# Прежние настройки, которых не прочесть, -Settings пишет заново.
-try { $confWas = ReadJson $conf } catch { if (-not $Settings) { throw } }
+# Прежние настройки, которых не прочесть, пишутся заново.
+try { $confWas = ReadJson $conf } catch { if (-not $given) { throw } }
 $kind = KindOf $m
 if (-not $kind) { $kind = KindOf $confWas }
 $page = $kind -eq "ours" -or ($approve -and -not $kind)
@@ -568,6 +821,12 @@ if (-not $page -and ($Approvers.Count -gt 0 -or $ServerName -or $PSBoundParamete
         throw "-Approvers, -ApprovePort and -ServerName are for the page this script sets up, and this server follows the decisions of another one (approvals in its settings)"
     }
     throw "-Approvers, -ApprovePort and -ServerName go with -ApproveOver N: changes of more than N rows wait for a person"
+}
+# Система с HTTP API меняет одной командой одну запись (п. 130): с числом
+# больше нуля человека не спросили бы никогда.
+$http = if ($m) { (Has $m "system") -and $m.system -ceq "http" } else { (Has $confWas "system") -and $confWas.system -ceq "http" }
+if ($approve -and $http -and $ApproveOver -gt 0) {
+    throw "-ApproveOver ${ApproveOver}: in a system with an HTTP API an action changes one record, so nothing would ever wait for a person: with -ApproveOver 0 every change does"
 }
 if ($approve) {
     # Есть ли правило, которому approve_over по силам. Нет ни правила записи,
@@ -580,7 +839,7 @@ if ($approve) {
             $how = if ($have.Count -gt 0) { "add a rule to write to $rulesFile" } else { "name those who may with -Writers" }
             throw "-ApproveOver: by the rules nobody changes data through $Name, so there is nothing to approve: $how"
         }
-        $top = [long] 1000
+        $top = if ($http) { [long] 1 } else { [long] 1000 }
         if ($ws.Count -gt 0) { $top = [long] ($ws | ForEach-Object { LimitOf $_ } | Measure-Object -Maximum).Maximum }
         if ($ApproveOver -ge $top) {
             $how = if ($ws.Count -gt 0) { "raise row_limit in $rulesFile, or name a smaller number" } else { "name a smaller number" }
@@ -589,7 +848,7 @@ if ($approve) {
     }
 }
 $net = -not $Loopback
-if (-not $Settings -and (Has $confWas "listen") -and $confWas.listen -match '^(.+):\d+$') { $net = -not (IsLocal $matches[1]) }
+if (-not $given -and (Has $confWas "listen") -and $confWas.listen -match '^(.+):\d+$') { $net = -not (IsLocal $matches[1]) }
 if ($page) {
     if ((PageService) -and -not (PageOurs)) {
         throw "a service esapprove that this script did not set up is on this machine. Add this server to its settings by hand (docs/postgres.md, Approval by a person), or delete that service and run this script again"
@@ -660,6 +919,23 @@ function RepeatedKey([string] $text) {
     return $null
 }
 
+# SystemOf — перед чем стоит сервер: у PostgreSQL поле system не обязательно.
+function SystemOf($c) {
+    if (Has $c "system") { return [string] $c.system }
+    return "postgres"
+}
+
+# KeepHand — в новые настройки to переходит то, что есть в прежних from и чего
+# не говорят параметры скрипта; ours — что скрипт пишет сам.
+function KeepHand($from, $to, [string[]] $ours) {
+    $part = SystemOf $to
+    $said = @{ http = @("description", "base_url", "secrets", "values"); "1c" = @("url", "user", "password") }
+    if ($said.ContainsKey($part) -and (Has $from $part)) {
+        foreach ($p in @($from.$part.PSObject.Properties | Where-Object { $said[$part] -cnotcontains $_.Name })) { SetProp $to.$part $p.Name $p.Value }
+    }
+    foreach ($p in @($from.PSObject.Properties | Where-Object { $ours -cnotcontains $_.Name -and -not $to.PSObject.Properties[$_.Name] })) { SetProp $to $p.Name $p.Value }
+}
+
 # Moved — прежние пределы из настроек c: их значения, а из c они убраны.
 function Moved($c) {
     $old = [ordered]@{}
@@ -676,11 +952,13 @@ function Moved($c) {
 # закрывают (P-852), — скрипт их не возвращает.
 # top — предел строк действия в новом правиле записи: с одобрением больше
 # approve_over решает человек, и он выше — до окна в час.
-function AddRules([string] $file, [string] $name, [string[]] $writers, $old, [bool] $first, [int] $top = 100) {
+# most — строк за окно в час: у системы с HTTP API действие меняет одну запись,
+# и каждую человек потом может проверить только сам, — предел другой (п. 130).
+function AddRules([string] $file, [string] $name, [string[]] $writers, $old, [bool] $first, [int] $top = 100, [long] $most = 1000) {
     $text = if (Test-Path $file -PathType Leaf) { [IO.File]::ReadAllText($file).TrimStart([char] 0xFEFF) } else { "" }
     $twice = RepeatedKey $text
     if ($twice) {
-        throw "${file}: the keys `"$($twice[0])`" and `"$($twice[1])`" in one object are one key for the gateway and the database servers, which take the last: keep one of them"
+        throw "${file}: the keys `"$($twice[0])`" and `"$($twice[1])`" in one object are one key for the gateway and the MCP servers, which take the last: keep one of them"
     }
     $r = if ($text.Trim()) { $text | ConvertFrom-Json } else { [pscustomobject]@{} }
     if ($r -isnot [Management.Automation.PSCustomObject]) { throw "${file}: a JSON object is expected, such as {`"rules`": [...]}" }
@@ -719,13 +997,15 @@ function AddRules([string] $file, [string] $name, [string[]] $writers, $old, [bo
         # 1000: окно не меньше действия, иначе правило не годно и запуск не
         # проходит (P-857).
         $wr = [ordered]@{ service = $name; who = $gname; access = "write"; row_limit = $rows
-            window_rows = (& $limit "window_rows" ([Math]::Max([long] 1000, [long] (& $limit "action_row_limit" 0))))
+            window_rows = (& $limit "window_rows" ([Math]::Max($most, [long] (& $limit "action_row_limit" 0))))
             # Прежнее окно по умолчанию — 10 минут.
-            window = (& $limit "window" $(if ($old.Contains("window_rows") -and $old["window_rows"]) { "10m" } else { "1h" })); actions_per_minute = (& $limit "actions_per_minute" 10) }
+            window = (& $limit "window" $(if ($old.Contains("window_rows") -and $old["window_rows"]) { "10m" } else { "1h" })); actions_per_minute = (& $limit "actions_per_minute" 10)
+            # Чтения — с квитанциями, без предела (п. 141).
+            log_reads = $true }
         if ($old.Contains("max_rows") -and $old["max_rows"]) { $wr["max_rows"] = $old["max_rows"] }
         $add += [pscustomobject] $wr
     }
-    $rd = [ordered]@{ service = $name; who = "*"; access = "read" }
+    $rd = [ordered]@{ service = $name; who = "*"; access = "read"; log_reads = $true }
     if ($old.Contains("max_rows") -and $old["max_rows"]) { $rd["max_rows"] = $old["max_rows"] }
     $add += [pscustomobject] $rd
     $out = [ordered]@{}
@@ -738,10 +1018,19 @@ function AddRules([string] $file, [string] $name, [string[]] $writers, $old, [bo
 }
 
 # Программа у всех серверов этой установки одна: когда она меняется,
-# останавливаются все и все потом запускаются.
+# останавливаются все и все потом запускаются. Пока ничего не остановлено, о
+# каждом из них известно, поднимется ли он снова (P-1053). Прежние настройки
+# сервера, которому -Settings даёт новые, не нужны.
 $all = @(Servers)
 $stopped = @()
 $new = $found.Count -gt 0 -and (-not (Test-Path $esmcp) -or (Get-FileHash $found[0]).Hash -ne (Get-FileHash $esmcp).Hash)
+foreach ($s in $all) {
+    if ($s -eq $service) { if ($Settings) { continue } } elseif (-not $new) { continue }
+    StillStarts $s $esmcp (Join-Path $Data "esmcp\$($s.Substring(6))\mcp.json")
+}
+if ((PageOurs) -and (Test-Path $esapprove) -and ($page -or ($foundPage.Count -gt 0 -and (Get-FileHash $foundPage[0]).Hash -ne (Get-FileHash $esapprove).Hash))) {
+    StillStarts "esapprove" $esapprove $pageConf
+}
 foreach ($s in $all) {
     if (($new -or $s -eq $service) -and (Get-Service -Name $s).Status -ne "Stopped") {
         Say "stopping $s"
@@ -854,10 +1143,20 @@ try {
         $replaced = @($ours | Where-Object { $m.PSObject.Properties[$_] })
         if ($replaced.Count -gt 0) { Say "from ${Settings}, the script sets itself: $($replaced -join ', ')" }
         foreach ($p in $ours) { $m.PSObject.Properties.Remove($p) }
-        # Одобрения — не из файла офиса: их настроил прежний запуск, и
-        # настройки, написанные заново, их не теряют (правило с approve_over
-        # без них не годно).
-        if (-not (Has $m "approvals") -and (Has $confWas "approvals")) { SetProp $m "approvals" $confWas.approvals }
+        if (-not $Settings -and $confWas -and (SystemOf $confWas) -ceq (SystemOf $m)) {
+            # Параметры называют систему и вход в неё. Остальное — notify,
+            # pooler, сроки — вписано рукой, как велит справка, и повтор с новым
+            # -Title или -Writers его не теряет (P-1052).
+            KeepHand $confWas $m $ours
+        } else {
+            # Файл -Settings — настройки целиком. Не из него — то, что завели
+            # сами установщики: одобрения (правило с approve_over без них не
+            # годно) и имя источника базы в хранилище улик: по нему сборщик
+            # узнаёт действия агентов, и без него счёл бы их правками мимо
+            # сервера (P-1020).
+            if (-not (Has $m "approvals") -and (Has $confWas "approvals")) { SetProp $m "approvals" $confWas.approvals }
+            if ((SystemOf $m) -ceq "postgres" -and -not (Has $m "pg_source") -and (Has $confWas "pg_source")) { SetProp $m "pg_source" $confWas.pg_source }
+        }
         $old = Moved $m
         if ($Loopback) {
             SetProp $m "listen" "127.0.0.1:$port"
@@ -872,6 +1171,8 @@ try {
         SetProp $m "receipts" "receipts/receipts.jsonl"
         SetProp $m "key" "keys/esmcp.key"
         SetProp $m "log" "log/esmcp.log"
+        foreach ($f in $beside) { [IO.File]::WriteAllBytes((Join-Path $dir $f[0]), $f[1]) }
+        if ($beside.Count -gt 0) { Say "the files of the system next to the server's settings: $(@($beside | ForEach-Object { $_[0] }) -join ', ')" }
         WriteJson $conf $m
         Say "the server's settings $conf"
     } else {
@@ -883,6 +1184,17 @@ try {
         if (-not $c.PSObject.Properties["policy"]) { SetProp $c "policy" (Slash $rulesFile); $changed = $true }
         if (-not $c.PSObject.Properties["service"]) { SetProp $c "service" $Name; $changed = $true }
         if ($changed) { WriteJson $conf $c; Say "the server's settings ${conf}: the rules file $rulesFile" }
+    }
+    # Кому говорить о действии, которое ждёт человека или исход которого не
+    # известен: о 1С и системе с HTTP API говорит сам сервер, и без раздела
+    # notify — никому. Получатели — те же, что у шлюза (P-1051).
+    $c = ReadJson $conf
+    $g = ReadJson $gateConf
+    if ((SystemOf $c) -cne "postgres" -and -not $c.PSObject.Properties["notify"] -and (Has $g "notify") -and (Has $g.notify "to")) {
+        $to = @(foreach ($t in $g.notify.to) { $t })
+        SetProp $c "notify" ([pscustomobject]@{ to = $to })
+        WriteJson $conf $c
+        Say "its alerts go where the gateway sends its own ($(@($to | ForEach-Object { if (Has $_ 'name') { $_.name } else { $_.type } }) -join ', ')): notify in $conf"
     }
 
     # Страница одобрений: каталоги, ключ и настройки — свои. Права службам
@@ -941,7 +1253,7 @@ try {
     # Правила службы: нет в файле правил этого сервера — дописываются: -Writers
     # меняют (группа <Name>-writers), остальные читают; чужие правила остаются.
     # Версия, которую сервер не примет, возвращается к прежней.
-    AddRules $rulesFile $Name $Writers $old $first $(if ($approve) { 1000 } else { 100 })
+    AddRules $rulesFile $Name $Writers $old $first $(if ($http) { 1 } elseif ($approve) { 1000 } else { 100 }) $(if ($http) { 50 } else { 1000 })
     if ($approve) { ApproveRules $rulesFile $Name $ApproveOver }
     # Сервер читает настройки и правила, как при запуске (права на файл служба
     # получает ниже, когда она есть).
@@ -950,7 +1262,16 @@ try {
     try { $check = & $esmcp -config $conf -check 2>&1 | ForEach-Object { [string] $_ } } finally { $ErrorActionPreference = $eap }
     if ($LASTEXITCODE -ne 0) {
         $check | ForEach-Object { Write-Host "   $_" }
-        throw "the server does not take the rules in $rulesFile (above): the file and the server's settings are as they were"
+        throw "the server does not start with these settings: the reason is above. $rulesFile and the server's settings are as they were"
+    }
+    # Роль сервера в базе (-Tables): SQL даёт сама программа — она же и
+    # проверяет роль на каждом соединении. Менять строки роли можно, когда это
+    # кому-то разрешают правила.
+    if ($Tables.Count -gt 0) {
+        $ask = @("-config", $conf, "-setup-sql", "-tables", ($Tables -join ","))
+        $may = @((ReadJson $rulesFile).rules | Where-Object { WritesHere $_ $Name }).Count -gt 0
+        if (-not $may) { $ask += "-read-only" }
+        WriteText $sqlFile (((Run $esmcp $ask) -join "`n") + "`n")
     }
     # Страница — тем же, чем её проверяет запуск; кто решает, она говорит здесь.
     if ($page) {
@@ -1054,8 +1375,7 @@ if ($v) {
         if (Get-Service -Name "esview" -ErrorAction SilentlyContinue) {
             Say "restarting esview"
             try { Restart-Service -Name "esview" } catch { Write-Warning "esview: $($_.Exception.Message)" }
-            Start-Sleep -Seconds 3
-            if ((Get-Service -Name "esview").Status -ne "Running") {
+            if (@(Fell @("esview") 3).Count -gt 0) {
                 # Страница с новым источником не поднялась: её настройки —
                 # как были, и она запускается с ними.
                 WriteText $viewConf $before
@@ -1100,8 +1420,9 @@ for ($i = 0; $i -lt 30; $i++) {
     if ($text.Contains("esmcp is listening") -or (Get-Service -Name $service).Status -ne "Running") { break }
 }
 $failed = @()
+$down = @(Fell $start 1)
 foreach ($s in $start) {
-    $status = (Get-Service -Name $s).Status
+    $status = if ($down -contains $s) { "keeps stopping" } else { "Running" }
     Write-Host ("   {0,-28} {1}" -f $s, $status)
     if ($status -ne "Running") { $failed += $s }
     if ($status -ne "Running" -and $s -eq "esapprove") {
@@ -1117,9 +1438,12 @@ if ($lines.Count -gt 0) {
 }
 
 $address = if ($local) { "http://127.0.0.1:$port/mcp" } else { "https://$(ShownName):$port/mcp" }
+Listed $(if ($local) { 0 } else { $port })
+$esgateCmd = "& `"$(Join-Path $Programs 'esgate.exe')`" users"
 Write-Host ""
 Write-Host "MCP server:       $address   log: $log"
-Write-Host "An employee:      & `"$(Join-Path $Programs 'esgate.exe')`" users add -file `"$users`" -name ivanov -access `"llm,$Name`" -department Sales"
+Write-Host "A new employee:   $esgateCmd add -name ivanov -access `"llm,$Name`" -department Sales -setup ivanov.essetup"
+Write-Host "One on the list:  $esgateCmd access -name ivanov -access `"llm,$Name`", then renew -name ivanov -setup ivanov.essetup"
 Write-Host "The rules:        $rulesFile (esmcp.exe -config `"$conf`" -check prints those of this server):"
 $check | ForEach-Object { Write-Host "                  $_" }
 if (-not $local) { Write-Host "Their machine:    add -Mcp ${Name}:$port to the command of setup-client.ps1 (Claude Code and Codex at once), or by hand:" }
@@ -1140,7 +1464,16 @@ if ($page) {
 }
 if ($tab) { Write-Host "Manager's page:   the tab of actions in the databases, the server `"$tab`"" }
 Write-Host "The server's key: $pub"
-if ($Settings) { Write-Host "Delete ${Settings}: it holds the password, and the server keeps its own copy in $conf" }
+if ($Settings) { Write-Host "Delete ${Settings}, and the files with keys it names: the server keeps its own copies in $dir" }
+elseif ($PasswordFile -or $Secret.Count -gt 0) { Write-Host "Delete the files with keys and passwords you gave: the server keeps its own copies in $dir" }
+if ($Tables.Count -gt 0) {
+    $d = Pairs ([string] (ReadJson $conf).dsn)
+    $psql = @(Get-ChildItem (Join-Path $env:ProgramFiles "PostgreSQL\*\bin\psql.exe") -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1 | ForEach-Object { "& `"$($_.FullName)`"" })
+    if ($psql.Count -eq 0) { $psql = @("psql") }
+    Say "NOW make the server's role in the database, as its superuser (until then every call is refused):"
+    Write-Host "   $($psql[0]) -v ON_ERROR_STOP=1 -h $($d['host']) -p $($d['port']) -U postgres -d $($d['dbname']) -f `"$sqlFile`""
+    Write-Host "   No password is in that file. Nothing has to be restarted after it."
+}
 if ($failed) {
-    throw "not running: $($failed -join ', '). Each starts again a minute after a stop; the reason is in its log, or in the Application log of the Event Viewer"
+    throw "not running: $($failed -join ', '). Windows starts each again, at least once a minute; the reason is in its log, or in the Application log of the Event Viewer"
 }

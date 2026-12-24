@@ -244,6 +244,9 @@ func runWindow(data []byte, kind string, a windowArgs, stdout, stderr io.Writer)
 	}
 	var from, to time.Time
 	if a.from != "" || a.to != "" {
+		if a.from == "" || a.to == "" {
+			return usageErr(errors.New("a window of time takes both -from and -to; without them the window named in the bundle is used"))
+		}
 		var err error
 		if from, err = time.Parse(time.RFC3339Nano, a.from); err != nil {
 			return usageErr(fmt.Errorf("-from: %w", err))

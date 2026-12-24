@@ -1,0 +1,204 @@
+{
+ "packages": [
+  "./internal/mcpserver/",
+  "./internal/mcpcore/",
+  "./internal/pgwire/",
+  "./internal/view/"
+ ],
+ "run": "^Test(TheErrorOfAnActionHoldsNoData|TheWordsOfATriggerAreCounted|NumbersOfRowsAreCounted|TheUndoCountsAsAReadAndHoldsNoData|NoData|TheAnswerOfAnActionIsCountedWithTheReads|ErrorNames|ActionsPreviewIsNotAnUndo)$",
+ "note": "Данные в ответе на действие: ошибка базы без её слов, числа строк и сверка отката в счёте чтений (DECISIONS, п. 144; P-1056).",
+ "mutations": [
+  {
+   "name": "D1 слова базы — агенту и в квитанцию, как было",
+   "file": "internal/mcpserver/session.go",
+   "old": "\tif !read {\n\t\terr = noData(err)\n\t}\n",
+   "new": "\tif false {\n\t\terr = noData(err)\n\t}\n"
+  },
+  {
+   "name": "D2 отказ COMMIT — словами базы",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\treturn fail(noData(err))\n",
+   "new": "\t\treturn fail(err)\n"
+  },
+  {
+   "name": "D3 отказ отката — словами базы",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\treturn res, noData(err)\n",
+   "new": "\treturn res, err\n"
+  },
+  {
+   "name": "D4 подробности ошибки остались",
+   "file": "internal/mcpserver/errordata.go",
+   "old": "Message: kind + about(pg)}",
+   "new": "Message: kind + about(pg), Detail: pg.Detail}"
+  },
+  {
+   "name": "D5 сообщение базы вместо вида",
+   "file": "internal/mcpserver/errordata.go",
+   "old": "\tkind := pg.Kind()\n",
+   "new": "\tkind := pg.Message\n"
+  },
+  {
+   "name": "D6 слова базы — у любой ошибки",
+   "file": "internal/mcpserver/errordata.go",
+   "old": "\tif slices.Contains(told, pg.Code) {",
+   "new": "\tif slices.Contains(told, pg.Code) || true {"
+  },
+  {
+   "name": "D7 слов триггера агент не получает",
+   "file": "internal/mcpserver/errordata.go",
+   "old": "\tif slices.Contains(told, pg.Code) {",
+   "new": "\tif slices.Contains(told, pg.Code) && false {"
+  },
+  {
+   "name": "D8 слова не обрезаны",
+   "file": "internal/mcpserver/errordata.go",
+   "old": "said = cutTo(pg.Message, maxSaid)",
+   "new": "said = pg.Message"
+  },
+  {
+   "name": "D9 число строк SELECT в ответе",
+   "file": "internal/mcpserver/errordata.go",
+   "old": "\t\treturn \"SELECT\"\n",
+   "new": "\t\treturn tag\n"
+  },
+  {
+   "name": "D10 actions говорит то, чего не сказал ответ",
+   "file": "internal/mcpserver/errordata.go",
+   "old": "\tif rc.Untold || rc.Outcome != \"committed\" {",
+   "new": "\tif rc.Outcome != \"committed\" {"
+  },
+  {
+   "name": "D11 actions говорит числа не прошедшего действия",
+   "file": "internal/mcpserver/errordata.go",
+   "old": "\tif rc.Untold || rc.Outcome != \"committed\" {",
+   "new": "\tif rc.Untold {"
+  },
+  {
+   "name": "D12 actions — квитанция как есть",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "out = append(out, shown(receiptFrom(e)))",
+   "new": "out = append(out, receiptFrom(e))"
+  },
+  {
+   "name": "D13 числа строк не в счёте",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tst.Numbers(numbers)\n",
+   "new": ""
+  },
+  {
+   "name": "D14 числа в ответе и за пределом",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\tif rc.Untold {\n\t\tres[\"note\"]",
+   "new": "\tif false {\n\t\tres[\"note\"]"
+  },
+  {
+   "name": "D15 сверка отката без счёта строк",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "return string(text), len(c.conflicts), nil",
+   "new": "return string(text), 0, nil"
+  },
+  {
+   "name": "D16 undo_apply отдаёт значения",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\t\t\tc.conflicts[i].Columns = nil\n",
+   "new": "\t\t\t_ = i\n"
+  },
+  {
+   "name": "D17 ошибка разбора без слов",
+   "file": "internal/mcpserver/session.go",
+   "old": "\tvar pg *pgwire.PgError\n\tif !errors.As(err, &pg) {\n\t\treturn err\n\t}\n\tswitch {",
+   "new": "\tvar pg *pgwire.PgError\n\tif !errors.As(err, &pg) {\n\t\treturn err\n\t}\n\terr = noData(err)\n\tswitch {"
+  },
+  {
+   "name": "D18 кавычка в имени",
+   "file": "internal/mcpserver/errordata.go",
+   "old": " || r == '\"' {",
+   "new": " {"
+  },
+  {
+   "name": "T1 слова в квитанции",
+   "file": "internal/mcpcore/act.go",
+   "old": "\terr, counted := c.tell(ctx, a, err, st.numbers)\n\tdefer counted()\n",
+   "new": "\terr, counted := c.tell(ctx, a, err, st.numbers)\n\tdefer counted()\n\tif err != nil {\n\t\ta.Error = err.Error()\n\t}\n"
+  },
+  {
+   "name": "T2 слова не в счёте",
+   "file": "internal/mcpcore/told.go",
+   "old": "n := numbers + int64(len(said))",
+   "new": "n := numbers + int64(len(said))*0"
+  },
+  {
+   "name": "T3 числа не в счёте",
+   "file": "internal/mcpcore/told.go",
+   "old": "n := numbers + int64(len(said))",
+   "new": "n := int64(len(said))"
+  },
+  {
+   "name": "T4 предел байт не проверен",
+   "file": "internal/mcpcore/told.go",
+   "old": " || lim.ReadBytes > 0 && size+n > lim.ReadBytes), unlock",
+   "new": " || size < 0), unlock"
+  },
+  {
+   "name": "T5 предел строк не проверен",
+   "file": "internal/mcpcore/told.go",
+   "old": "!(lim.ReadRows > 0 && rows >= lim.ReadRows || lim.ReadBytes",
+   "new": "!(rows < 0 || lim.ReadBytes"
+  },
+  {
+   "name": "T6 ровно до предела нельзя",
+   "file": "internal/mcpcore/told.go",
+   "old": "size+n > lim.ReadBytes",
+   "new": "size+n >= lim.ReadBytes"
+  },
+  {
+   "name": "T7 сказанное — не в счёт чтений",
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\tif action && a.Told > 0 {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "T8 за пределом слова всё равно сказаны",
+   "file": "internal/mcpcore/told.go",
+   "old": "\t\t\ta.Untold = true\n\t\t\treturn err, counted\n",
+   "new": "\t\t\ta.Untold = true\n"
+  },
+  {
+   "name": "T9 без учёта чтений слов нет",
+   "file": "internal/mcpcore/told.go",
+   "old": "\treturn Say(err), counted\n",
+   "new": "\tif a.Told == 0 {\n\t\treturn err, counted\n\t}\n\treturn Say(err), counted\n"
+  },
+  {
+   "name": "W1 имени ограничения нет",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\t\t\te.Constraint = nameOf(val)\n",
+   "new": "\t\t\te.Schema = nameOf(val)\n"
+  },
+  {
+   "name": "W2 вместо имени любой текст",
+   "file": "internal/pgwire/pgwire.go",
+   "old": "\tif len(s) > maxName {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "V1 отказ сверке — среди откатов действия",
+   "file": "internal/view/actions.go",
+   "old": " && b.Tool != \"undo_preview\" {",
+   "new": " {"
+  },
+  {
+   "name": "T10 предела нет, а слова придержаны",
+   "file": "internal/mcpcore/told.go",
+   "old": "\tif !limited {\n\t\treturn true, unlock\n",
+   "new": "\tif !limited {\n\t\treturn false, unlock\n"
+  },
+  {
+   "name": "T11 сверка отката без причины",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "return \"\", 0, mcpcore.Say(err)",
+   "new": "return \"\", 0, err"
+  }
+ ]
+}

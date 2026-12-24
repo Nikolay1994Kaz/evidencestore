@@ -157,7 +157,7 @@
   {
    "name": "H8 approve_over больше нуля — молча",
    "file": "cmd/esmcp/httpsys.go",
-   "old": "if r.Grant.Approve && r.Grant.ApproveOver > 0 {",
+   "old": "if cfg.System == \"http\" && r.Grant.Approve && r.Grant.ApproveOver > 0 {",
    "new": "if false {"
   },
   {

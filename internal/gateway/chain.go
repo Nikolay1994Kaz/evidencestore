@@ -63,13 +63,23 @@ type Chain struct {
 	// (Appended.Rebuilt). nil — шлюз состояния не ведёт (esgate, esundo,
 	// esreceipt): чьё оно есть в голове, остаётся как было.
 	Fold func(state json.RawMessage, r Receipt) (json.RawMessage, error)
+	// Cut и Join делят большое состояние на основу и часть поверх неё
+	// (states.go); nil — оно всегда целиком в голове. Cut — часть, с которой из
+	// той же основы получается состояние now: было was и часть part (пусто — was
+	// и есть основа). Join — состояние целиком; часть поверх основы, которая её
+	// уже учла, ничего не меняет.
+	Cut  func(part, was, now json.RawMessage) (json.RawMessage, error)
+	Join func(base, part json.RawMessage) (json.RawMessage, error)
 	// Crash — для симуляций обрывов (тесты mcpcore): зовётся там, где шлюз
 	// может умереть посреди записи квитанции, а паника в нём и есть смерть
 	// (замки отпускаются, как их отпустила бы система). Точки: CrashAhead —
 	// голова с квитанцией на диске, строки нет; CrashLine — строка записана,
 	// голова её не подтвердила; CrashRewritten — строка из головы дописана
-	// (settleNext), голова ещё прежняя. nil — нигде.
+	// (settleNext), голова ещё прежняя; CrashState — новая основа состояния на
+	// диске, голова прежняя (states.go). nil — нигде.
 	Crash func(point string)
+	// Layout — где лежит состояние (states.go).
+	Layout Layout
 }
 
 // Точки обрыва записи квитанции (Chain.Crash).
@@ -77,6 +87,7 @@ const (
 	CrashAhead     = "ahead"
 	CrashLine      = "line"
 	CrashRewritten = "rewritten"
+	CrashState     = "state"
 )
 
 // Next — квитанция, которую Append кладёт в голову до строки (запись до
@@ -311,10 +322,12 @@ func (c *Chain) State() (state json.RawMessage, rebuilt bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
-	if h, _, ok, err := readHead(c.Head); err != nil {
+	if h, raw, ok, err := readHead(c.Head); err != nil {
 		return nil, false, err
-	} else if ok && h.ours(abs, c.Name) && h.Next == nil && h.StateOf == h.Hash {
-		return h.State, false, nil
+	} else if ok && h.ours(abs, c.Name) && h.Next == nil {
+		if state, ok, err := c.stateOf(h, raw); err != nil || ok {
+			return state, false, err
+		}
 	}
 	o, err := c.begin()
 	if err != nil {
@@ -325,20 +338,30 @@ func (c *Chain) State() (state json.RawMessage, rebuilt bool, err error) {
 	if cur := o.cs.cur; cur != nil {
 		h.Seq, h.Hash, h.End = cur.seq, cur.hash, o.cs.end
 	}
-	if o.trusted && o.h.StateOf == h.Hash {
-		h.State, h.StateOf = o.h.State, o.h.StateOf
-	} else {
+	state, ok, err := o.state(h.Hash)
+	switch {
+	case err != nil:
+		return nil, false, err
+	case ok:
+		h.sameState(o.h)
+	default:
 		n := 0
-		if h.State, n, err = o.rebuild(); err != nil {
+		if state, n, err = o.rebuild(); err != nil {
 			return nil, false, err
 		}
-		h.StateOf = h.Hash
 		rebuilt = o.prev != nil || n > 0
+		if h.Hash == "" || c.inline(state) {
+			h.State, h.StateOf = state, h.Hash
+		} else if err := c.writeState(h.Hash, state); err != nil {
+			return nil, false, err
+		} else {
+			h.StateBase, h.PartOf, h.now = h.Hash, h.Hash, known{h.Hash, state}
+		}
 	}
 	if err := writeHead(c.Head, h, true); err != nil {
 		return nil, false, fmt.Errorf("gateway: the head of the chain %s could not be saved: %w", c.Head, err)
 	}
-	return h.State, rebuilt || o.a.Rebuilt, nil
+	return state, rebuilt || o.a.Rebuilt, nil
 }
 
 // opened — файл квитанций и голова под замками, место цепочки найдено
@@ -388,6 +411,7 @@ func (c *Chain) begin() (_ *opened, err error) {
 			return nil, err
 		}
 		o.unlock = unlock
+		sweep(c.Head)
 	}
 	if o.f, err = OpenReceipts(c.Path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o640); err != nil {
 		return nil, err
@@ -440,6 +464,15 @@ func (o *opened) close() {
 	o.unlock()
 }
 
+// state — состояние шлюза по квитанцию hash, на которой цепочка сейчас; ok ==
+// false — в голове его нет, или оно отстало.
+func (o *opened) state(hash string) (state json.RawMessage, ok bool, err error) {
+	if !o.trusted || o.h.Hash != hash {
+		return nil, false, nil
+	}
+	return o.c.stateOf(o.h, nil)
+}
+
 // ahead пишет голову до строки: цепочка — где она сейчас, следующая —
 // квитанция r (line), состояние её уже учло. Ложится на диск вместе с
 // переименованием (fsync каталога): иначе после отключения питания строка
@@ -457,22 +490,30 @@ func (o *opened) ahead(r Receipt, line []byte) error {
 	}
 	switch {
 	case c.Fold != nil:
-		state := o.h.State
-		if !o.trusted || o.h.StateOf != h.Hash {
+		was, ok, err := o.state(h.Hash)
+		if err != nil {
+			return err
+		}
+		from := o.h
+		if !ok {
 			// Состояние не по этой цепочке или отстало от неё: заново по
 			// своим квитанциям файла.
 			n := 0
-			if state, n, err = o.rebuild(); err != nil {
+			if was, n, err = o.rebuild(); err != nil {
 				return err
 			}
-			o.a.Rebuilt = o.prev != nil || n > 0
+			o.a.Rebuilt, from = o.prev != nil || n > 0, Head{}
 		}
-		if state, err = c.Fold(state, r); err != nil {
+		now, err := c.Fold(was, r)
+		if err != nil {
 			return fmt.Errorf("gateway: the state of the gateway: %w", err)
 		}
-		h.State, h.StateOf, next.Line = state, r.Hash, string(line)
+		next.Line = string(line)
+		if err := c.hold(&h, from, was, now, r.Hash); err != nil {
+			return fmt.Errorf("%w; so the receipt is not written", err)
+		}
 	case o.trusted:
-		h.State, h.StateOf = o.h.State, o.h.StateOf
+		h.sameState(o.h)
 	}
 	h.Next = next
 	if err := writeHead(c.Head, h, true); err != nil {
@@ -499,7 +540,8 @@ func (o *opened) settleNext() error {
 			o.h.Seq > 0 && r.Prev != o.h.Hash || r.Verify(ed25519.PublicKey(key)) != nil {
 			// Голову пишет только шлюз: такой она быть не может. Квитанция из
 			// неё — не в счёт, состояние — заново по файлу.
-			o.h.Next, o.h.StateOf = nil, ""
+			o.h.Next = nil
+			o.h.forgetState()
 			return nil
 		}
 	}
@@ -551,7 +593,8 @@ func (o *opened) settleNext() error {
 			}
 			if cs.cur.seq > o.h.Seq {
 				o.a.Dropped = n.Seq
-				o.h.Next, o.h.StateOf = nil, ""
+				o.h.Next = nil
+				o.h.forgetState()
 				return o.keep()
 			}
 		}
@@ -592,7 +635,7 @@ func (o *opened) settleNext() error {
 // keep — голова, какой её вернуть, если строка этого Append не ляжет: на
 // квитанции, которую нашёл или дописал settleNext.
 func (o *opened) keep() error {
-	data, err := json.Marshal(o.h)
+	data, err := o.h.bytes()
 	o.prev = data
 	return err
 }

@@ -84,6 +84,12 @@ function Fetch([string] $uri, [hashtable] $headers = @{}) {
     return [pscustomobject]@{ Status = [int]$r.StatusCode; Text = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()) }
 }
 
+# Ids — процессы служб офиса: та же строка — никто не останавливался.
+function Ids {
+    $ours = @(Get-CimInstance Win32_Service | Where-Object { $_.Name -eq "esgate" -or $_.Name -eq "esview" -or $_.Name -eq "esapprove" -or $_.Name -like "esmcp-*" })
+    return (@($ours | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.ProcessId)" }) -join " ")
+}
+
 function Running([string] $name) {
     $s = Get-Service -Name $name -ErrorAction SilentlyContinue
     return ($null -ne $s -and $s.Status -eq "Running")
@@ -364,9 +370,14 @@ try {
     Check ($list.Text.Contains('"user":"ivanov"')) "the page still shows the request after the restarts"
 
     # 5a. Настройки, с которыми шлюз не запустится (список сотрудников — не
-    # JSON): отказ до запуска служб, с причиной на экране.
+    # JSON): работающий не остановлен (P-1053), а остановленный не
+    # запускается; причина — на экране.
     $usersText = [IO.File]::ReadAllText($users)
+    $ids = Ids
     [IO.File]::WriteAllText($users, "{", [Text.UTF8Encoding]::new($false))
+    $r = Script "powershell.exe" $install @("-Bin", $Bin)
+    Check ($r.Code -ne 0 -and $r.Text -match 'users\.json' -and ($r.Text -replace '\s+', '') -match 'nothingisstopped' -and (Ids) -eq $ids -and (Running "esgate")) "files the gateway would not start with again: the script says so, and the gateway works on"
+    Stop-Service -Name "esgate", "esview"
     $r = Script "powershell.exe" $install @("-Bin", $Bin)
     Check ($r.Code -ne 0 -and $r.Text -match 'the gateway does not start with' -and $r.Text -match 'users\.json' -and -not (Running "esgate")) "settings the gateway would not start with are refused before the services start"
     [IO.File]::WriteAllText($users, $usersText, [Text.UTF8Encoding]::new($false))
@@ -462,13 +473,32 @@ try {
         Start-Sleep -Seconds 1
     }
     Check ((Running "esview") -and $me.Text -match '"actions":\s*true') "the page runs and has the tab of actions"
+    # Падение: служба, за которой ждут люди и агенты, поднимается сама почти
+    # сразу, а не через минуту (P-1049); сборщик — по-прежнему через минуту.
+    foreach ($s in @("esgate", "esmcp-pg-shop", "esview")) {
+        $was = (Get-CimInstance Win32_Service -Filter "Name='$s'").ProcessId
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        Stop-Process -Id $was -Force
+        do {
+            Start-Sleep -Milliseconds 200
+            $now = (Get-CimInstance Win32_Service -Filter "Name='$s'").ProcessId
+        } while (($now -eq 0 -or $now -eq $was) -and $clock.Elapsed.TotalSeconds -lt 30)
+        $took = $clock.Elapsed.TotalSeconds
+        Check ($now -ne 0 -and $now -ne $was -and $took -lt 10) ("{0} is killed and runs again after {1:n1} s" -f $s, $took)
+    }
+    Check ((& sc.exe qfailure escollect-llm-gate | Out-String) -match '60000' -and (& sc.exe qfailure escollect-llm-gate | Out-String) -notmatch '2000 ') "the collector is started again after a minute, as before"
+    for ($i = 0; $i -lt 30; $i++) {
+        try { if ((Fetch "https://localhost:8444/healthz").Text.Trim() -eq "ok" -and (Fetch "https://localhost:8096/api/me" $auth).Status -eq 200) { break } } catch { }
+        Start-Sleep -Seconds 1
+    }
+    Check ((Fetch "https://localhost:8444/healthz").Text.Trim() -eq "ok") "the server answers after it was killed"
     # Ещё раз, без -Settings, под PowerShell 7: настройки те же, страница не тронута.
     $rulesText = [IO.File]::ReadAllText($rulesPath)
     $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Bin", $Bin, "-Writers", "ivanov")
     Check ($r.Code -eq 0 -and [IO.File]::ReadAllText($viewConf) -eq $viewText -and ([IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json).listen -eq "0.0.0.0:8444" -and (Running "esmcp-pg-shop")) "run again without -Settings, it keeps the settings and the page"
     Check ([IO.File]::ReadAllText($rulesPath) -eq $rulesText -and $r.Text -match 'the rules of pg-shop in .+ are kept') "and the rules of the server, -Writers or not"
     $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Bin", $Bin, "-Port", "8450")
-    Check ($r.Code -ne 0 -and $r.Text -match 'together with -Settings') "-Port without -Settings is refused"
+    Check ($r.Code -ne 0 -and $r.Text -match 'together with the system') "-Port without the system is refused"
     # Второй сервер — 1С, на адресе петли: первый при этом работает.
     $onecSettings = Join-Path $work "1c-trade.json"
     [IO.File]::WriteAllText($onecSettings, '{"system": "1c", "1c": {"url": "http://127.0.0.1:9/trade/hs/es", "user": "esmcp", "password": "x"}}', [Text.UTF8Encoding]::new($false))
@@ -503,6 +533,9 @@ try {
     [IO.File]::WriteAllText($mcpConf, ($oldStyle | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
     $twice = $closed.Replace('"access": "read"', '"access": "read", "access": "write"')
     [IO.File]::WriteAllText($rulesPath, $twice, [Text.UTF8Encoding]::new($false))
+    # Прежний вид настроек нынешняя программа не берёт, а поставлена она: службу
+    # останавливает проверка (P-1053).
+    Stop-Service -Name "esmcp-pg-shop"
     $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Bin", $Bin)
     $mc = [IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json
     Check ($r.Code -ne 0 -and ($r.Text -replace '\s+', '') -match 'thekeys"access"and"access"inoneobjectareonekey' -and [IO.File]::ReadAllText($rulesPath) -eq $twice -and
@@ -532,8 +565,9 @@ try {
     [IO.File]::WriteAllText($rulesPath, ($rf | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
     $esmcpExe = Join-Path $programs "esmcp.exe"
     Rename-Item -LiteralPath $esmcpExe "esmcp.old.exe"
-    Copy-Item (Join-Path $Bin "esmcp.exe") $esmcpExe
-    [IO.File]::AppendAllText($esmcpExe, "x")
+    # escollect здесь — «программа до общих правил»: проверки настроек (-check)
+    # у неё тоже нет.
+    Copy-Item (Join-Path $Bin "escollect.exe") $esmcpExe
     $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Bin", $Bin)
     $o = [IO.File]::ReadAllText($onecConf) | ConvertFrom-Json
     $rf = [IO.File]::ReadAllText($rulesPath) | ConvertFrom-Json
@@ -544,6 +578,33 @@ try {
     Remove-Item -Force (Join-Path $programs "esmcp.old.exe")
     [IO.File]::WriteAllText($rulesPath, $rulesGood, [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText($onecConf, $onecText, [Text.UTF8Encoding]::new($false))
+
+    # Опечатка в файле, который службы ещё не прочли заново: работать она не
+    # мешает, а остановленная служба уже не поднялась бы. Установщики узнают о
+    # ней до первой остановки (P-1053). Новая программа перезапускает все
+    # серверы: спрошен каждый, не один названный.
+    $ids = Ids
+    foreach ($slip in @(
+            @($gateConf, "esgate", $install, @("-Bin", $Bin)),
+            @($mcpConf, "esmcp-pg-shop", $mcp, @("-Name", "pg-shop", "-Bin", $Bin)),
+            @($onecConf, "esmcp-1c-trade", $mcp, @("-Name", "pg-shop", "-Bin", $Bin)))) {
+        $was = [IO.File]::ReadAllText($slip[0])
+        $o = $was | ConvertFrom-Json
+        $o | Add-Member -NotePropertyName "no_such_setting" -NotePropertyValue 1
+        [IO.File]::WriteAllText($slip[0], ($o | ConvertTo-Json -Depth 12), [Text.UTF8Encoding]::new($false))
+        if ($slip[0] -eq $onecConf) {
+            Rename-Item -LiteralPath $esmcpExe "esmcp.old.exe"
+            Copy-Item (Join-Path $Bin "esmcp.exe") $esmcpExe
+            [IO.File]::AppendAllText($esmcpExe, "x")
+        }
+        $r = Script "powershell.exe" $slip[2] $slip[3]
+        $said = $r.Text -replace '\s+', ''
+        Check ($r.Code -ne 0 -and $said.Contains('unknownfield"no_such_setting"') -and $said.Contains("$($slip[1])worksonwhatitreadearlier") -and (Ids) -eq $ids) "a slip in the settings of $($slip[1]) is found before anything is stopped"
+        [IO.File]::WriteAllText($slip[0], $was, [Text.UTF8Encoding]::new($false))
+    }
+    $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Bin", $Bin)
+    Check ($r.Code -eq 0 -and (Running "esmcp-1c-trade") -and (Running "esmcp-pg-shop") -and (Get-FileHash $esmcpExe).Hash -eq (Get-FileHash (Join-Path $Bin "esmcp.exe")).Hash) "with the files corrected, the new program is in place and both servers run"
+    Remove-Item -Force (Join-Path $programs "esmcp.old.exe")
 
     # 5c2. Одобрение человеком (DECISIONS, п. 129): с -ApproveOver тот же
     # установщик ставит страницу одобрений службой под своей учётной записью и
@@ -861,7 +922,7 @@ try {
     Check ($LASTEXITCODE -eq 0 -and $chk -match 'rule 1: everyone the server lets in -> read: reads of up to 200 rows') "esmcp -check prints the rules of the server"
     $null = New-Service esmcp -BinaryPathName "`"$mp\esmcp.exe`" -config `"$md\mcp.json`"" -StartupType Automatic
     & sc.exe config esmcp obj= "NT SERVICE\esmcp" | Out-Null
-    & sc.exe failure esmcp reset= 86400 actions= restart/60000/restart/60000/restart/60000 | Out-Null
+    & sc.exe failure esmcp reset= 3600 actions= restart/2000/restart/10000/restart/60000 | Out-Null
     & sc.exe failureflag esmcp 1 | Out-Null
     foreach ($g2 in @(@($md, "RX"), @("$md\mcp.json", "R"), @("$md\rules.json", "R"), @("$md\keys", "(OI)(CI)M"), @("$md\keys\esmcp.key", "R"),
             @("$md\receipts", "(OI)(CI)M"), @("$md\log", "(OI)(CI)M"), @("$md\tls", "(OI)(CI)RX"))) {

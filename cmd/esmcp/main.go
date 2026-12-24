@@ -119,6 +119,10 @@ type Config struct {
 	// undo через пулер идут так же: каждый их запрос — внутри транзакции,
 	// которая начинается с тех же настроек (DECISIONS, п. 50).
 	Pooler bool `json:"pooler"`
+	// PoolerActions — сколько действий агентов разом держат транзакцию в базе
+	// через пулер (P-1016): пул роли сервера должен быть больше. По умолчанию
+	// 8 — при пуле PgBouncer по умолчанию, 20, остаётся и чтениям.
+	PoolerActions *int `json:"pooler_actions"`
 	// Agent — имя агента в квитанциях (stdio). В сетевом режиме его нет:
 	// имя каждого агента — в agents.
 	Agent string `json:"agent"`
@@ -421,6 +425,15 @@ func loadConfig(path string) (*Config, error) {
 			errs = append(errs, fmt.Errorf("%s is negative", name))
 		}
 	}
+	switch {
+	case c.PoolerActions == nil:
+		def := 8
+		c.PoolerActions = &def
+	case !c.Pooler:
+		errs = append(errs, errors.New("pooler_actions goes with \"pooler\": true"))
+	case *c.PoolerActions < 1:
+		errs = append(errs, errors.New("pooler_actions is 1 or more"))
+	}
 	if c.ReplyTimeout == nil {
 		def := config.Duration(0)
 		if c.StatementTimeout != nil && c.StatementTimeout.D() > 0 {
@@ -532,8 +545,8 @@ func (c *Config) decisions(key ed25519.PrivateKey) (*mcpcore.Approvals, error) {
 // PostgreSQL нет.
 func (c *Config) oneC(dir string) []error {
 	var errs []error
-	if c.DSN != "" || c.Pooler || c.PGSource != "" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {
-		errs = append(errs, errors.New("dsn, pooler, pg_source, undo, statement_timeout, lock_timeout and reply_timeout are for PostgreSQL: with \"system\": \"1c\" the timeouts are in the section 1c"))
+	if c.DSN != "" || c.Pooler || c.PoolerActions != nil || c.PGSource != "" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {
+		errs = append(errs, errors.New("dsn, pooler, pooler_actions, pg_source, undo, statement_timeout, lock_timeout and reply_timeout are for PostgreSQL: with \"system\": \"1c\" the timeouts are in the section 1c"))
 	}
 	o := c.OneC
 	if o == nil {
@@ -664,6 +677,9 @@ func main() {
 	check := flag.Bool("check", false, "check the rules file of the config (policy) as this server reads it, print its rules of this server and exit: 0 - it is good, 1 - not")
 	rulesFile := flag.String("rules", "", "with -check: the rules file to check instead of the one in the config, before it replaces the old one")
 	tryNotify := flag.Bool("notify-test", false, "send a test message to every target of notify, say which did not take it, and exit")
+	setup := flag.Bool("setup-sql", false, "print the SQL that makes the role of dsn in the database, with the rights the server needs on -tables and nothing else, and exit: a superuser of the database runs it")
+	tables := flag.String("tables", "", "with -setup-sql: the tables agents work with, schema.table, separated by commas")
+	readOnly := flag.Bool("read-only", false, "with -setup-sql: the role may only read them")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.String("esmcp"))
@@ -690,6 +706,15 @@ func main() {
 		fail(err)
 		fmt.Println(hex.EncodeToString(key.Public().(ed25519.PublicKey)))
 		return
+	}
+	if *setup {
+		sql, err := setupSQL(cfg, *tables, *readOnly)
+		fail(err)
+		fmt.Print(sql)
+		return
+	}
+	if *tables != "" || *readOnly {
+		fail(errors.New("-tables and -read-only go with -setup-sql"))
 	}
 	if *check || *rulesFile != "" {
 		if !*check {
@@ -751,6 +776,10 @@ func main() {
 	dsn, err := pgwire.ParseDSN(cfg.DSN)
 	fail(err)
 	dsn.Pooler = cfg.Pooler
+	var slots mcpserver.Slots // один предел на всех агентов процесса
+	if cfg.Pooler {
+		slots = mcpserver.NewSlots(*cfg.PoolerActions)
+	}
 	// server — сервер одного агента: настройки одни на всех, своё у агента —
 	// имя в квитанциях и имя программы в pg_stat_activity.
 	server := func(agent string) *mcpserver.Server {
@@ -761,7 +790,7 @@ func main() {
 		mc := mcpserver.Config{
 			Agent: agent, Rules: grant(agent), Approvals: approvals, StatementTimeout: cfg.StatementTimeout.D(), LockTimeout: cfg.LockTimeout.D(),
 			ReplyTimeout: cfg.ReplyTimeout.D(),
-			Pooler:       cfg.Pooler, AppName: d.AppName,
+			Pooler:       cfg.Pooler, AppName: d.AppName, Slots: slots,
 			ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, PGSource: cfg.PGSource, Version: version.String("esmcp"),
 			Dial: func(params map[string]string) (mcpserver.DB, error) {
 				c := d
@@ -1200,7 +1229,8 @@ func grantFor(rules *policy.File, people *users.List, agents []mcpcore.HTTPAgent
 		g := rs.Grant(p)
 		return mcpcore.Grant{Version: rs.Version(), Rule: g.Rule, Write: g.Write, Undo: g.Undo, Owner: owner, Limits: mcpcore.Limits{
 			MaxRows: g.MaxRows, RowLimit: g.RowLimit, WindowRows: g.WindowRows, Window: g.Window, ActionsPerMinute: g.ActionsPerMinute,
-			Approve: g.Approve, ApproveOver: g.ApproveOver}}
+			Approve: g.Approve, ApproveOver: g.ApproveOver,
+			LogReads: g.LogReads, ReadRows: g.ReadRows, ReadBytes: int64(g.ReadKB) << 10}}
 	}
 }
 

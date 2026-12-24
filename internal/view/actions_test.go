@@ -555,6 +555,22 @@ func TestServerShowsActionsByDepartment(t *testing.T) {
 			t.Errorf("%s as %s: %q, want %q", c.path, c.token, got, c.want)
 		}
 	}
+	// Чтения — по тем же правам: руководителю — своих, директору — всех.
+	for _, agent := range []string{"ivanov", "sidorov"} {
+		pg.at = time.Now()
+		pg.write("read-"+agent, stepOutcome, map[string]any{"action_id": "read-" + agent, "agent": agent, "tool": "query", "outcome": "read", "read": map[string]int{"rows": 7, "bytes": 70}})
+	}
+	if err := acts.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	for token, want := range map[string]int{"tok-director": 2, "tok-petrova": 1} {
+		var p struct {
+			Reads []ReadsOf `json:"reads"`
+		}
+		if get("/api/actions", token, &p); len(p.Reads) != want || want == 1 && p.Reads[0].Agent != "ivanov" {
+			t.Errorf("the reads as %s: %+v", token, p.Reads)
+		}
+	}
 	var d ActionDetail
 	if code := get("/api/actions/0."+sales, "tok-petrova", &d); code != 200 || d.ID != sales || d.Full != "update orders set item = 'x' where id = 1" {
 		t.Errorf("the card of an action of her department: %d %+v", code, d)
@@ -812,6 +828,32 @@ func TestActionsKeepLongTextOutOfTheList(t *testing.T) {
 	e.Tags[0], e.Changes[0].Op = "x", "x"
 	if again := a.List(ActionQuery{})[0]; again.Tags[0] != "UPDATE 0" || again.Changes[0].Op != "create" {
 		t.Errorf("the list hands out its own slices: %+v", again.Tags[0])
+	}
+}
+
+// П. 144: сверка отката — чтение. Отказ ей по пределу чтений стоит своей
+// строкой, а среди откатов действия его нет: иначе такими отказами занимались бы
+// места настоящих. Удавшаяся сверка — в сводке чтений.
+func TestActionsPreviewIsNotAnUndo(t *testing.T) {
+	pg := newMCP(t, t.TempDir(), "pg", "esmcp", 3)
+	done := pg.act("ivanov", "execute", "первое", "update t set a = 1", map[string]any{"outcome": "committed", "rows": 1})
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	pg.write("seen", stepOutcome, map[string]any{"action_id": "seen", "time": at, "agent": "ivanov", "tool": "undo_preview", "outcome": "read", "undoes": done, "read": map[string]any{"rows": 2, "bytes": 300}})
+	for i := 0; i < 2*maxUndosOfOne; i++ {
+		id := fmt.Sprintf("refused-%d", i)
+		pg.write(id, stepOutcome, map[string]any{"action_id": id, "time": at, "agent": "ivanov", "tool": "undo_preview", "outcome": "refused", "cause": "read-limit", "undoes": done, "read": map[string]any{"rows": 2, "bytes": 300}})
+	}
+	u, b := pg.intent("ivanov", "undo_apply", "верни", "", map[string]any{"undoes": done})
+	pg.settle(u, b, map[string]any{"outcome": "committed", "rows": 1})
+	a := actionsOf(t, pg.source())
+	if e := a.List(ActionQuery{Text: "первое"}); len(e) != 1 || e[0].Undo == nil || e[0].Undo.ID != u {
+		t.Errorf("the undo after refused previews: %+v", e)
+	}
+	if n := len(a.undos[done]); n != 1 {
+		t.Errorf("undos of the action remembered: %d, want 1", n)
+	}
+	if e := a.List(ActionQuery{User: "ivanov", Limit: 1000}); len(e) != 2*maxUndosOfOne+2 {
+		t.Errorf("the refusals themselves: %d rows", len(e))
 	}
 }
 

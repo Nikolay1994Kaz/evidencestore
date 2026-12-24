@@ -10,7 +10,7 @@
   {
    "name": "U1 новый access не записан",
    "file": "cmd/esgate/users.go",
-   "old": "\tif access != nil {\n\t\tp.Access = *access\n\t}\n",
+   "old": "\t\tp.Access = *access\n",
    "new": ""
   },
   {

@@ -104,6 +104,11 @@ type Limits struct {
 	// WindowRows — строк всех действий агента за Window.
 	WindowRows int
 	Window     time.Duration
+	// LogReads — квитанция о каждом чтении; ReadRows, ReadBytes — сколько строк
+	// и байт все чтения агента отдают за Window (reads.go).
+	LogReads  bool
+	ReadRows  int
+	ReadBytes int64
 	// Approve — действие больше ApproveOver строк идёт только с одобрением
 	// человека (approvals.go); иначе ApproveOver ничего не значит.
 	Approve     bool

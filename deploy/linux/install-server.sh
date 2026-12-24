@@ -59,8 +59,9 @@ The first run needs a certificate for the gateway and the page, one of three:
         path, such as http://127.0.0.1:11434 (Ollama) or http://127.0.0.1:4000
         (LiteLLM). The routes of the agents (Claude Code, Codex) then check
         their requests and send those with something private there instead of
-        the cloud. Without it they check nothing, and the script says so at
-        its end.
+        the cloud. Without it a request with something private goes to the
+        cloud like any other and is only marked in its receipt and on the
+        manager's page; the script says so at its end.
   --private-model ID
         with --local-model: the model that answers what is private, by its
         name at the local model, such as qwen3:8b. The gateway sends a private
@@ -109,6 +110,18 @@ EOF
 }
 
 say() { printf '== %s\n' "$*"; }
+# state_of СЛУЖБА — как она идёт с последнего запуска. Та, что падает и тут же
+# поднимается, мгновениями тоже active: её выдаёт счётчик перезапусков.
+state_of() {
+	local state again
+	state=$(systemctl is-active "$1" 2>/dev/null || true)
+	again=$(systemctl show -p NRestarts --value "$1" 2>/dev/null || true)
+	case $state:$again in
+	active: | active:0 | activating: | activating:0) ;;
+	active:* | activating:*) state="keeps stopping" ;;
+	esac
+	printf '%s\n' "$state"
+}
 # list — слова через запятую: «gate.office.example, 10.0.0.5».
 list() {
 	local out="" w
@@ -199,6 +212,20 @@ as_user() {
 	else
 		setpriv --reuid "$user" --regid "$user" --init-groups "$@"
 	fi
+}
+# still_starts СЛУЖБА ПРОГРАММА НАСТРОЙКИ — до первой остановки: та программа,
+# что стоит, примет файлы службы ещё раз. Опечатка, оставленная руками в
+# настройках, правилах или списке сотрудников, работающей службе не мешает —
+# она держит прочтённое раньше, — а остановленная уже не поднялась бы (P-1053).
+# Программа выпуска, в котором проверки нет, пропускается.
+still_starts() {
+	local why
+	systemctl is-active --quiet "$1" 2>/dev/null || return 0
+	{ [ -x "$programs/$2" ] && [ -e "$3" ]; } || return 0
+	why=$(as_user "$1" "$programs/$2" -config "$3" -check 2>&1) && return 0
+	case $why in *"not defined: -check"*) return 0 ;; esac
+	printf '%s\n' "$why" | tail -n 12 | sed 's/^/   /' >&2
+	die "$1 works on what it read earlier, and would not start again with its files as they are now (the reason is above). Correct them and run this script again: nothing is stopped. To go on all the same, stop it first: systemctl stop $1"
 }
 
 # Помощник для JSON: настройки читает и пишет python3, а не sed.
@@ -683,11 +710,11 @@ PY
 if { [ -n "$tls_cert" ] && [ -z "$tls_key" ]; } || { [ -z "$tls_cert" ] && [ -n "$tls_key" ]; }; then
 	die "--tls-cert and --tls-key go together"
 fi
-python3 "$py" names ${names[@]+"${names[@]}"} || exit 1
+python3 -I "$py" names ${names[@]+"${names[@]}"} || exit 1
 # Что о сертификате записал прошлый запуск: имена сервера и откуда сертификат.
 prev_names=()
-while IFS= read -r line; do prev_names+=("$line"); done < <(python3 "$py" state "$server" names)
-prev_tls=$(python3 "$py" state "$server" tls)
+while IFS= read -r line; do prev_names+=("$line"); done < <(python3 -I "$py" state "$server" names)
+prev_tls=$(python3 -I "$py" state "$server" tls)
 # Откуда сертификат в этот раз: files — названные файлы, letsencrypt — от
 # certbot, own — скрипт делает сам (свой УЦ), keep — остаётся установленный.
 lineage=""
@@ -703,7 +730,7 @@ elif [ -n "$letsencrypt" ]; then
 		[ -f "$f" ] || die "no $f: get the certificate with certbot first (certbot certonly ... -d $letsencrypt; docs/llm-gateway.md, A certificate from Let's Encrypt), then run this script again"
 	done
 	[ ${#names[@]} -gt 0 ] || names=("$letsencrypt")
-	python3 "$py" names "${names[@]}" || exit 1
+	python3 -I "$py" names "${names[@]}" || exit 1
 	tls=letsencrypt
 elif [ ! -e "$etc/tls/tls.key" ] || [ "$new_cert" -eq 1 ]; then
 	if [ ${#names[@]} -eq 0 ] && [ "$new_cert" -eq 1 ]; then names=(${prev_names[@]+"${prev_names[@]}"}); fi
@@ -728,7 +755,7 @@ for p in "$gateway_port" "$view_port"; do
 done
 base=""
 if [ -n "$local_model" ]; then
-	base=$(python3 "$py" check-local "$local_model") || exit 1
+	base=$(python3 -I "$py" check-local "$local_model") || exit 1
 	if [ -n "$local_key" ]; then
 		[ -f "$local_key" ] || die "no file $local_key"
 		# Одна строка с ключом: иное шлюз не примет, а службы к тому времени
@@ -737,7 +764,7 @@ if [ -n "$local_model" ]; then
 	fi
 	# Имя модели — против списка локальной: имя, которого у неё нет, — отказ
 	# здесь, а не ошибка в каждом личном запросе потом.
-	model_note=$(python3 "$py" check-model "$base" "$local_key" "$private_model") || exit 1
+	model_note=$(python3 -I "$py" check-model "$base" "$local_key" "$private_model") || exit 1
 	if [ -n "$model_note" ]; then printf '   %s\n' "$model_note"; fi
 elif [ -n "$local_key" ] || [ -n "$private_model" ] || [ ${#terms[@]} -gt 0 ] || [ "$no_term" -eq 1 ]; then
 	die "--local-model-key, --private-model, --term and --no-term go with --local-model, the local model's address"
@@ -747,7 +774,7 @@ fi
 if [ "$no_term" -eq 1 ] && [ ${#terms[@]} -gt 0 ]; then
 	die "--term and --no-term together: --term gives this script's words, --no-term takes them off"
 fi
-python3 "$py" check-terms ${terms[@]+"${terms[@]}"} || exit 1
+python3 -I "$py" check-terms ${terms[@]+"${terms[@]}"} || exit 1
 
 # Программы: NAME или имя из выпуска; обе, и они разные, — отказ.
 case $(uname -m) in
@@ -777,6 +804,12 @@ if [ "$tls" = own ]; then
 	name_args=()
 	for n in "${names[@]}"; do name_args+=(-name "$n"); done
 	"$src_esgate" cert "${name_args[@]}" -dir "$made" >/dev/null || die "the certificate for $(list "${names[@]}") is not made (the reason is above)"
+fi
+
+# Настройки, которые этот запуск пишет заново (--force), прежними не нужны.
+if [ "$force" -eq 0 ]; then
+	still_starts esgate esgate "$gate_conf"
+	still_starts esview esview "$view_conf"
 fi
 
 # Службы прежней установки останавливаются: программы меняются.
@@ -845,7 +878,7 @@ own)
 keep)
 	# Установка до файла сервера: сертификат дали файлами.
 	tls=${prev_tls:-files}
-	if [ "$tls" = letsencrypt ]; then lineage=$(python3 "$py" state "$server" letsencrypt); fi
+	if [ "$tls" = letsencrypt ]; then lineage=$(python3 -I "$py" state "$server" letsencrypt); fi
 	;;
 esac
 # Крючок продления — только при сертификате от certbot: с другим он клал бы
@@ -896,20 +929,20 @@ if [ -n "$local_key" ]; then
 	if [ -f "$local_key_file" ] && ! cmp -s "$local_key" "$local_key_file"; then
 		say "the local model's key $local_key_file is replaced: the gateway sends it with every private request, of the chat's routes too"
 	fi
-	install -o root -g esgate -m 0640 "$local_key" "$local_key_file"
+	[ "$local_key" -ef "$local_key_file" ] || install -o root -g esgate -m 0640 "$local_key" "$local_key_file"
 fi
 
 # Свои слова этот скрипт помнит в server-terms.json. Файла нет — установка
 # старше него (или первая): слова, что уже стоят в настройках шлюза, теперь
 # его, иначе install-chat.sh снял бы слово сервера вместе со своим (P-865).
 if [ ! -e "$etc/server-terms.json" ]; then
-	python3 "$py" adopt-terms "$gate_conf" "$etc/server-terms.json"
+	python3 -I "$py" adopt-terms "$gate_conf" "$etc/server-terms.json"
 fi
 fresh=0
 if [ "$force" -eq 1 ] || [ ! -e "$gate_conf" ]; then fresh=1; fi
 if [ "$fresh" -eq 1 ] || [ -n "$base" ]; then
 	[ -e "$gate_conf" ] || install -o root -g esgate -m 0640 /dev/null "$gate_conf"
-	python3 "$py" gate "$gate_conf" "$fresh" "0.0.0.0:$gateway_port" "$etc/tls/tls.crt" "$etc/tls/tls.key" \
+	python3 -I "$py" gate "$gate_conf" "$fresh" "0.0.0.0:$gateway_port" "$etc/tls/tls.crt" "$etc/tls/tls.key" \
 		"$users" "$receipts" "$key" "$base" "$local_key_file" "$private_model" "$etc/server-terms.json" "$etc/chat/chat.json" "$no_term" ${terms[@]+"${terms[@]}"}
 	if [ "$fresh" -eq 1 ]; then say "the gateway's settings $gate_conf"; fi
 	if [ -n "$base" ]; then say "private requests go to the local model at $base${private_model:+ as $private_model} (routes and private of $gate_conf)"; fi
@@ -919,13 +952,13 @@ pub=$(as_user esgate "$programs/esgate" -config "$gate_conf" -pubkey | tail -n 1
 
 if [ "$force" -eq 1 ] || [ ! -e "$view_conf" ]; then
 	[ -e "$view_conf" ] || install -o root -g esview -m 0640 /dev/null "$view_conf"
-	python3 "$py" view "$view_conf" "0.0.0.0:$view_port" "$etc/tls/tls.crt" "$etc/tls/tls.key" \
+	python3 -I "$py" view "$view_conf" "0.0.0.0:$view_port" "$etc/tls/tls.crt" "$etc/tls/tls.key" \
 		"$users" "$receipts*" "$pub" "$var/esview/views.jsonl"
 	say "the page's settings $view_conf"
 fi
 
 # Файл сервера — после настроек: порты в его адресах — из них.
-addr=$(python3 "$py" server "$server" "$users" "$gate_conf" "$view_conf" "$tls" "$ca" "$lineage" ${names[@]+"${names[@]}"})
+addr=$(python3 -I "$py" server "$server" "$users" "$gate_conf" "$view_conf" "$tls" "$ca" "$lineage" ${names[@]+"${names[@]}"})
 chown root:root "$server"
 chmod 0644 "$server"
 gateway_url=$(printf '%s\n' "$addr" | sed -n 1p)
@@ -936,18 +969,18 @@ view_port=$(printf '%s\n' "$addr" | sed -n 4p)
 # офиса могут не найти (P-835): сказать здесь и в подсказке ниже.
 reach_why="" reach_url=""
 if [ ${#names[@]} -gt 0 ]; then
-	reach=$(python3 "$py" reach "$gateway_port" "${names[@]}")
+	reach=$(python3 -I "$py" reach "$gateway_port" "${names[@]}")
 	reach_why=$(printf '%s\n' "$reach" | sed -n 1p)
 	reach_url=$(printf '%s\n' "$reach" | sed -n 2p)
 	[ -z "$reach_why" ] || say "WARNING: $reach_why"
-	stale=$(python3 "$py" links "$var/esapprove/receipts/decisions.jsonl" "${names[0]}" "$etc"/esmcp/*/mcp.json)
+	stale=$(python3 -I "$py" links "$var/esapprove/receipts/decisions.jsonl" "${names[0]}" "$etc"/esmcp/*/mcp.json)
 	if [ -n "$stale" ]; then
 		say "WARNING: agents send people to the page of approvals by this server's earlier name. To give them the new one, run again:$(printf ' ./install-mcp.sh --name %s;' $stale | sed 's/;$//')"
 	fi
 fi
 
 if [ -n "$manager" ]; then
-	if python3 "$py" listed "$users" "$manager"; then
+	if python3 -I "$py" listed "$users" "$manager"; then
 		say "$manager is on the users file already (esgate users renew gives a new token)"
 	else
 		token=$("$programs/esgate" users add -file "$users" -name "$manager" -access view -sees '*')
@@ -967,14 +1000,15 @@ Documentation=https://github.com/Nikolay1994Kaz/evidencestore
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=300
-StartLimitBurst=5
+StartLimitBurst=50
 
 [Service]
 User=$1
 Group=$1
 ExecStart=$programs/$1 -config $3
 Restart=on-failure
-RestartSec=5s
+# За службой ждут люди и агенты: после падения она поднимается сразу (P-1049).
+RestartSec=500ms
 TimeoutStopSec=$5
 UMask=0027
 NoNewPrivileges=yes
@@ -1005,6 +1039,10 @@ say "the gateway's settings, checked as at a start (esgate -check)"
 if ! as_user esgate "$programs/esgate" -config "$gate_conf" -check 2>&1 | sed 's/^/   /'; then
 	die "the gateway does not start with $gate_conf: correct what is named above and run this script again (the services are not started)"
 fi
+# Страница — так же, но шлюз её не ждёт: что не так, названо, службы идут.
+say "the page's settings (esview -check)"
+as_user esview "$programs/esview" -config "$view_conf" -check 2>&1 | sed 's/^/   /' ||
+	say "NOTE: the manager's page will not show what it should: correct what is named above in $view_conf and restart esview. The gateway does not depend on it"
 
 say "starting esgate, esview"
 # Счётчик частых запусков systemd считает и запуски установщика: несколько
@@ -1014,7 +1052,7 @@ systemctl restart esgate esview || true
 sleep 3
 failed=""
 for s in esgate esview; do
-	state=$(systemctl is-active "$s" 2>/dev/null || true)
+	state=$(state_of "$s")
 	printf '   %-10s %s\n' "$s" "$state"
 	if [ "$state" != active ]; then
 		failed="$failed $s"
@@ -1034,7 +1072,7 @@ cert_bad=0
 if [ ${#names[@]} -gt 0 ] && [ -z "$failed" ]; then
 	say "the gateway's certificate, as the office's machines will see it"
 	rc=0
-	python3 "$py" probe "$gateway_port" "$tls" "$ca" "${names[@]}" || rc=$?
+	python3 -I "$py" probe "$gateway_port" "$tls" "$ca" "${names[@]}" || rc=$?
 	if [ "$rc" -eq 1 ]; then cert_bad=1; fi
 fi
 
@@ -1059,14 +1097,14 @@ fi
 # маршрутов и правил в них нет, пока install-chat.sh не запущен снова.
 chat_line="./install-chat.sh --admin admin@office.example --local-model http://127.0.0.1:11434   (Open WebUI for the employees, through this gateway)"
 if [ -e "$etc/chat/chat.json" ]; then
-	chat_line="$(python3 "$py" state "$server" chat)   (./install-chat.sh changes it; --remove deletes it)"
+	chat_line="$(python3 -I "$py" state "$server" chat)   (./install-chat.sh changes it; --remove deletes it)"
 	if [ "$fresh" -eq 1 ]; then
 		chat_line="the gateway's settings were written anew, without the chat's routes and rules: run ./install-chat.sh (it remembers its parameters) to put them back"
 	fi
 fi
 # Личное в запросах агентов: по настройкам, как они записаны. Без локальной
 # модели оно уходит в облако, только помеченное, — это сказано здесь (P-830).
-private_line=$(python3 "$py" private-line "$gate_conf")
+private_line=$(python3 -I "$py" private-line "$gate_conf")
 gateway_shown=$gateway_url view_shown=$view_url
 if [ -z "$gateway_url" ]; then
 	gateway_shown="https://<this server's name>:$gateway_port"

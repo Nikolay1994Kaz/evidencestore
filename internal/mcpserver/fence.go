@@ -48,7 +48,19 @@ func (s *Server) fence(xid8 string) error {
 // ответа, что у своих запросов сервера (ask).
 type fenceDB struct{ s *Server }
 
-func (f fenceDB) Query(sql string) ([]pgwire.Result, error) { return f.s.ask(f.s.fdb, sql) }
+func (f fenceDB) Query(sql string) ([]pgwire.Result, error) {
+	if s := f.s; !s.cfg.Pooler || s.cfg.ReplyTimeout > 0 && s.cfg.ReplyTimeout < fenceWait {
+		return s.ask(s.fdb, sql)
+	}
+	// Через пулер забор ждёт меньше: молчит, скорее всего, не база, а пул, в
+	// котором нет соединения, — и пока забор ждёт, действие держит своё (P-1016).
+	late := watchFor(f.s.fdb, fenceWait)
+	res, err := f.s.fdb.Query(sql)
+	if late() {
+		return nil, fmt.Errorf("%w within %s: the connection pooler has most likely no free connection for it. The pool of the server's role (default_pool_size of PgBouncer) must be larger than pooler_actions of esmcp, %d now", errNoReply, fenceWait, cap(f.s.cfg.Slots))
+	}
+	return res, err
+}
 
 // dropFence закрывает второе соединение (забора).
 func (s *Server) dropFence() {

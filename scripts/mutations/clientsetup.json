@@ -316,13 +316,13 @@
   {
    "name": "U5 в файле сотрудника не тот токен",
    "file": "cmd/esgate/users.go",
-   "old": "s.Name, s.Token = name, token",
-   "new": "s.Name, s.Token = name, users.TokenPrefix+strings.Repeat(\"B\", 43)"
+   "old": "s.Name, s.Token, s.Mcp = name, token, m.mcpOf(access)",
+   "new": "s.Name, s.Token, s.Mcp = name, users.TokenPrefix+strings.Repeat(\"B\", 43), m.mcpOf(access)"
   },
   {
    "name": "U6 renew не пишет файл сотрудника",
    "file": "cmd/esgate/users.go",
-   "old": "printToken(stdout, stderr, *p, token)\n\treturn writeSetup(m, stderr, name, token)",
+   "old": "printToken(stdout, stderr, *p, token)\n\treturn writeSetup(m, stderr, *p, token)",
    "new": "printToken(stdout, stderr, *p, token)\n\treturn nil"
   },
   {

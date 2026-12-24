@@ -62,6 +62,22 @@ func TestConfigStdioAsBefore(t *testing.T) {
 	}
 }
 
+// pooler_actions (P-1016): по умолчанию 8, своё — как задано; без пулера и
+// меньше одного — отказ.
+func TestConfigPoolerActions(t *testing.T) {
+	for extra, want := range map[string]int{`"pooler": true`: 8, `"pooler": true, "pooler_actions": 3`: 3} {
+		c, err := loadConfig(write(t, `{`+common+`, "agent": "a", `+extra+`}`))
+		if err != nil || *c.PoolerActions != want {
+			t.Errorf("%s: %v, %v", extra, c, err)
+		}
+	}
+	for extra, want := range map[string]string{`"pooler_actions": 3`: `goes with "pooler": true`, `"pooler": true, "pooler_actions": 0`: "1 or more"} {
+		if _, err := loadConfig(write(t, `{`+common+`, "agent": "a", `+extra+`}`)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", extra, err)
+		}
+	}
+}
+
 // Журнал — в файл log, путь от файла настроек; у службы Windows без log —
 // esmcp.log рядом с настройками, иначе — stderr.
 func TestConfigLog(t *testing.T) {
@@ -732,7 +748,7 @@ func TestRulesExample(t *testing.T) {
 		want          string
 	}{
 		{"pg-shop", "Разработка", "rule 3, write: 100 rows an action, 1000 rows in 1h, 10 actions a minute, reads of up to 200 rows, undo of their actions"},
-		{"pg-shop", "Бухгалтерия", "rule 4, read: reads of up to 200 rows"},
+		{"pg-shop", "Бухгалтерия", "rule 4, read: reads of up to 200 rows, all reads up to 2000 rows and 500 KB in 1h, a receipt for each read"},
 		{"1c-buh", "Бухгалтерия", "rule 5, write: 20 rows an action, 200 rows in 1h, 10 actions a minute, reads of up to 200 rows"},
 		{"1c-buh", "", "rule 6, read: reads of up to 100 rows"},
 	} {

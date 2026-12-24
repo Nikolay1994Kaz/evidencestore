@@ -24,7 +24,7 @@ A limit already described in [docs/limitations.md](docs/limitations.md), [docs/p
 
 ## Supported versions
 
-Fixes go to `master` and the next release. Older releases are not patched: upgrade to the latest one ([docs/configuration.md](docs/configuration.md) says what each upgrade changes).
+Fixes go to `master` and the next release. Older releases are not patched: upgrade to the latest one ([docs/upgrade.md](docs/upgrade.md) says what each upgrade changes).
 
 ## Checking a release
 

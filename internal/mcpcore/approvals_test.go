@@ -494,6 +494,7 @@ func TestApprovalRequestsAreForgotten(t *testing.T) {
 		t.Fatalf("%d requests in the state (%v), want %d", len(s.Agents["dev"].Asks), err, maxAsks)
 	}
 	// Агент, у которого остались только запросы, из состояния не уходит.
+	s = s.fork("")
 	s.prune(b.now.Add(2 * time.Hour))
 	if u := s.Agents["dev"]; u == nil || len(u.Asks) != maxAsks || len(u.Spent) != 0 {
 		t.Errorf("two hours later: %+v", u)
@@ -534,7 +535,11 @@ func TestApprovalRequestsWaiting(t *testing.T) {
 	}
 	b.asks("DELETE FROM yet_more", 60)
 	full("DELETE FROM the_last")
-	b.now = b.now.Add(approval.Wait + time.Minute)
+	b.decide(ids[7], "petrova", true, nil)
+	b.now = b.now.Add(approval.Valid + time.Second) // разрешили, агент не вернулся: людям о нём решать нечего
+	b.asks("DELETE FROM the_next", 60)
+	full("DELETE FROM the_last")
+	b.now = b.now.Add(approval.Wait - approval.Valid + time.Minute) // сутки с первых запросов, а в состоянии они ещё есть (askKeep)
 	b.asks("DELETE FROM the_last", 60)
 }
 

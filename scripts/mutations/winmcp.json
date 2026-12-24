@@ -5,7 +5,7 @@
     "./cmd/esmcp/"
   ],
   "run": "^(TestWindows|TestActionLock|TestParallelSessionsKeepTheRateLimit)",
-  "note": "esmcp под Windows (DECISIONS п. 88): замок действий агента — LockFileEx, номер файла — номер NTFS (gateway.fileKey, journal_windows.go), каталог квитанций и журнал, закрытые от других пользователей машины (winacl). Мутанты собираются и ловятся только под Windows: набор гоняет задание win-mutants в CI (MUTATE_NO_RACE=1). Не взято: замок без LOCKFILE_FAIL_IMMEDIATELY — он ждал бы без конца, и мутант ловился бы только таймаутом в 10 минут.",
+  "note": "esmcp под Windows (DECISIONS п. 88): замок действий агента — LockFileEx, номер файла — номер NTFS (gateway.fileKey, journal_windows.go), замена открытой головы (replace), каталог квитанций и журнал, закрытые от других пользователей машины (winacl). Мутанты собираются и ловятся только под Windows: набор гоняет задание win-mutants в CI (MUTATE_NO_RACE=1). Не взято: замок без LOCKFILE_FAIL_IMMEDIATELY — он ждал бы без конца, и мутант ловился бы только таймаутом в 10 минут.",
   "mutations": [
     {
       "name": "V1 занятый замок — ошибка, а не «занят»",
@@ -48,6 +48,18 @@
       "file": "cmd/esmcp/main.go",
       "old": "\tif err := winacl.MkdirAll(filepath.Dir(path), 0o750); err != nil {\n\t\treturn nil, err\n\t}",
       "new": "\tif err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {\n\t\treturn nil, err\n\t}"
+    },
+    {
+      "name": "V8 голову ставит os.Rename: пока её читают, квитанция не пишется (P-1045)",
+      "file": "internal/gateway/journal_windows.go",
+      "old": "dir.Rename(filepath.Base(tmp), filepath.Base(path))",
+      "new": "os.Rename(tmp, path)"
+    },
+    {
+      "name": "V9 занятую чужой программой голову не ждут",
+      "file": "internal/gateway/journal_windows.go",
+      "old": " || time.Now().After(until) {",
+      "new": " || !until.IsZero() {"
     }
   ]
 }

@@ -179,6 +179,31 @@ func Check(path, why string) error {
 		ErrOpen, path, strings.Join(names, ", "), why, path, path, strings.Join(sids, " "))
 }
 
+// CheckOwner отказывает (ErrOpen), если владелец файла или каталога path — не
+// SYSTEM, не администраторы машины и не тот, кто запустил программу. Check
+// видит, кому path открыт сейчас, но права меняет владелец, а каталог в
+// C:\ProgramData может завести заранее любой пользователь машины. why — чем
+// это опасно, для сообщения.
+func CheckOwner(path, why string) error {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("%s: reading its owner: %w", path, err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil {
+		return fmt.Errorf("%s: reading its owner: %w", path, err)
+	}
+	if owner.IsWellKnown(windows.WinLocalSystemSid) || owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+		return nil
+	}
+	if u, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil && owner.Equals(u.User.Sid) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s belongs to %s, not to SYSTEM or the administrators; %s. "+
+		"If it is yours to keep, take it over: icacls \"%s\" /setowner \"*S-1-5-32-544\"",
+		ErrOpen, path, accountName(owner), why, path)
+}
+
 // broadSID — группа, в которую входит кто угодно с машины или из домена.
 func broadSID(sid *windows.SID) bool {
 	for _, t := range []windows.WELL_KNOWN_SID_TYPE{

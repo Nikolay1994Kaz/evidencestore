@@ -86,16 +86,23 @@ def run(pkg, only):
         try:
             # Сначала только сборка (с тестами): любая ошибка компиляции —
             # «не собрался», а не «пойман». Раньше смотрели текст ошибки vet и
-            # пропускали, например, «imported and not used».
-            build = subprocess.run(["go", "test", "-count=1", "-run", "^$"] + spec["packages"],
+            # пропускали, например, «imported and not used». Собирается то же,
+            # что пойдёт дальше (с -race): второй раз не собирать.
+            build = subprocess.run(["go", "test"] + RACE + ["-count=1", "-run", "^$"] + spec["packages"],
                                    cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=600)
             if build.returncode != 0:
                 broken += 1
                 print(f"НЕ СОБРАЛСЯ {name}")
                 continue
             try:
-                r = subprocess.run(["go", "test"] + RACE + ["-count=1"] + only_tests + spec["packages"],
-                                   cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=600)
+                # Сначала пакет самого мутанта: пойман там — остальные не нужны.
+                own = "./" + str(pathlib.PurePosixPath(m["file"]).parent) + "/"
+                for pkgs in ([p for p in spec["packages"] if p == own], [p for p in spec["packages"] if p != own]):
+                    if pkgs:
+                        r = subprocess.run(["go", "test"] + RACE + ["-count=1", "-failfast"] + only_tests + pkgs,
+                                           cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=600)
+                        if r.returncode != 0:
+                            break
             except subprocess.TimeoutExpired:
                 # Тесты не уложились в 10 минут: мутант их подвесил или
                 # замедлил в разы (R3 — каждый проход копии заново целиком).

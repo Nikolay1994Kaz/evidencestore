@@ -119,6 +119,12 @@ func ParseDSN(dsn string) (Config, error) {
 	return c, nil
 }
 
+// DSNPassword — пароль, названный в самой строке: PGPASSWORD не в счёт.
+func DSNPassword(dsn string) string {
+	kv, _ := splitDSN(dsn)
+	return kv["password"]
+}
+
 func splitDSN(s string) (map[string]string, error) {
 	out := map[string]string{}
 	for i := 0; i < len(s); {
@@ -169,6 +175,9 @@ func splitDSN(s string) (map[string]string, error) {
 // PgError — ошибка, которую прислал сервер.
 type PgError struct {
 	Severity, Code, Message, Detail, Hint string
+	// Schema, Table, Column, Constraint — о чём ошибка, именами из справочника
+	// базы, отдельно от текста (PostgreSQL 9.3+); есть не у всякой.
+	Schema, Table, Column, Constraint string
 }
 
 func (e *PgError) Error() string {
@@ -532,6 +541,14 @@ func parseError(msg []byte) *PgError {
 			e.Detail = clipText(val)
 		case 'H':
 			e.Hint = clipText(val)
+		case 's':
+			e.Schema = nameOf(val)
+		case 't':
+			e.Table = nameOf(val)
+		case 'c':
+			e.Column = nameOf(val)
+		case 'n':
+			e.Constraint = nameOf(val)
 		}
 		if end >= len(msg) {
 			break
@@ -546,6 +563,18 @@ func parseError(msg []byte) *PgError {
 // что ему дали («invalid input syntax for type integer: "…"»), — до 1 ГиБ; а
 // ошибку держат дальше: ответ агенту, квитанция, память сеанса (P-725).
 const maxErrorText = 8 << 10
+
+// maxName — самое длинное имя в справочнике PostgreSQL, байт (NAMEDATALEN - 1).
+const maxName = 63
+
+// nameOf — имя из справочника базы. Длиннее имён там не бывает: это не имя, а
+// текст, который туда поставила функция (RAISE … USING CONSTRAINT = …).
+func nameOf(s string) string {
+	if len(s) > maxName {
+		return ""
+	}
+	return s
+}
 
 // clipText — начало s не длиннее maxErrorText, по границе символа, и сколько
 // байт отрезано.

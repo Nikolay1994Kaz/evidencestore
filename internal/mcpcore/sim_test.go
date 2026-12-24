@@ -121,6 +121,7 @@ type sim struct {
 	t        *testing.T
 	seed     uint64
 	rng      *rand.Rand
+	procs    *rand.Rand // когда цепочку берёт другой процесс: свой, чтобы миры прежних номеров не менялись
 	dir      string
 	path     string
 	head     string
@@ -146,7 +147,7 @@ func newSim(t *testing.T, seed uint64) *sim {
 	}
 	_, other, _ := ed25519.GenerateKey(nil)
 	return &sim{
-		t: t, seed: seed, rng: rand.New(rand.NewPCG(seed, 0x5eed)),
+		t: t, seed: seed, rng: rand.New(rand.NewPCG(seed, 0x5eed)), procs: rand.New(rand.NewPCG(seed, 0x9c0c)),
 		dir: dir, path: filepath.Join(dir, "receipts.jsonl"), head: filepath.Join(dir, "private", "esmcp.head"),
 		clock: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC),
 		lim:   Limits{RowLimit: 5, WindowRows: 1_000_000, Window: 30 * time.Minute},
@@ -182,6 +183,91 @@ func (s *sim) fail(format string, args ...any) {
 	s.t.Fatalf("GWSIM_SEED=%d: %s\nthe last steps (GWSIM_SEED=%d replays the world with all of them):\n  %s", s.seed, fmt.Sprintf(format, args...), s.seed, strings.Join(tail, "\n  "))
 }
 
+// layout — где в этом мире лежит состояние шлюза (gateway.Layout): в трёх мирах
+// из четырёх — рядом с головой, и основа переписывается через раз или реже.
+func (s *sim) layout() gateway.Layout {
+	switch s.seed % 4 {
+	case 0:
+		return gateway.Layout{} // оно мало: в голове
+	case 1:
+		return gateway.Layout{Inline: 1, Parts: 1}
+	case 2:
+		return gateway.Layout{Inline: 1, Parts: 2500}
+	default:
+		return gateway.Layout{Inline: 400, Parts: 6000}
+	}
+}
+
+// stateOf — состояние головы h по её последнюю квитанцию last, как его прочтёт
+// другой процесс: только чтение и своим кодом, без Core.join.
+func (s *sim) stateOf(h gateway.Head, last string) (st state) {
+	s.t.Helper()
+	open := func(raw json.RawMessage, what string) (x struct {
+		System string                     `json:"system"`
+		Open   json.RawMessage            `json:"open"`
+		Agents map[string]json.RawMessage `json:"agents"`
+	}) {
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &x); err != nil {
+				s.fail("%s: %v", what, err)
+			}
+		}
+		return x
+	}
+	raw := h.State
+	if h.StateBase == "" {
+		if h.StateOf != last {
+			s.fail("the state is behind its chain: of %s, the chain is at %s", h.StateOf, last)
+		}
+		if h.PartOf != "" || len(h.StatePart) > 0 {
+			s.fail("the head has a state and a part of another")
+		}
+	} else {
+		data, err := os.ReadFile(gateway.StateFile(s.head))
+		if err != nil {
+			s.fail("the state beside the head: %v", err)
+		}
+		var base struct {
+			Of    string          `json:"of"`
+			State json.RawMessage `json:"state"`
+		}
+		if err := json.Unmarshal(data, &base); err != nil {
+			s.fail("the state beside the head: %v", err)
+		}
+		if h.PartOf != last || len(h.State) > 0 {
+			s.fail("the part of the state is of %s, the chain is at %s (%d bytes of a state in the head)", h.PartOf, last, len(h.State))
+		}
+		if base.Of != h.StateBase && base.Of != last {
+			s.fail("the state beside the head is of %s; the head names %s, the chain is at %s", base.Of, h.StateBase, last)
+		}
+		if base.Of != h.StateBase {
+			s.seen["a base newer than its head"]++
+		}
+		whole, part := open(base.State, "the base"), open(h.StatePart, "the part")
+		if len(h.StatePart) > 0 {
+			whole.System, whole.Open = part.System, part.Open
+		}
+		if whole.Agents == nil {
+			whole.Agents = map[string]json.RawMessage{}
+		}
+		for name, u := range part.Agents {
+			if whole.Agents[name] = u; string(u) == "null" {
+				delete(whole.Agents, name)
+			}
+		}
+		if raw, err = json.Marshal(whole); err != nil {
+			s.fail("%v", err)
+		}
+		s.seen["a state beside the head"]++
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &st); err != nil {
+			s.fail("the state: %v", err)
+		}
+	}
+	return st
+}
+
 // newSession — новый сеанс агента (запуск сервера).
 func (s *sim) newSession(agent string) *Core {
 	a := &simAdapter{fakeAdapter: fakeAdapter{settings: Settings{Agent: agent,
@@ -207,6 +293,10 @@ func (s *sim) arm() {
 	}
 	point := []string{gateway.CrashAhead, gateway.CrashLine, gateway.CrashRewritten}[s.rng.IntN(3)]
 	k := 1 + s.rng.IntN(3)
+	if s.procs.IntN(4) == 0 {
+		// Новая основа состояния на диске, а голова ещё прежняя.
+		point = gateway.CrashState
+	}
 	if s.pending && s.rng.IntN(2) == 0 {
 		// Голова называет квитанцию до строки: обрыв, пока её дописывают.
 		point, k = gateway.CrashRewritten, 1
@@ -245,7 +335,26 @@ func (s *sim) run(agent string, c *Core, what string, fn func() error) {
 	}
 }
 
+// otherProcess — дальше цепочку ведёт другой процесс: помнить голову и состояние
+// ему неоткуда, он разбирает их из файла (DECISIONS, п. 142). Память о голове — в
+// пакете gateway, и её сбивает лишний перевод строки: байты уже не те.
+func (s *sim) otherProcess() {
+	seenStates.Forget(s.head)
+	seenParts.Forget(s.head)
+	data, err := os.ReadFile(s.head)
+	if err != nil {
+		return
+	}
+	if err := os.WriteFile(s.head, append(data, '\n'), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+	s.seen["another process"]++
+}
+
 func (s *sim) step() {
+	if s.procs.IntN(3) == 0 {
+		s.otherProcess()
+	}
 	agent := s.agents[s.rng.IntN(len(s.agents))]
 	switch r := s.rng.IntN(100); {
 	case r < 50:
@@ -513,15 +622,7 @@ func (s *sim) check(final bool) {
 	if h.Next != nil {
 		last = h.Next.Hash
 	}
-	if h.StateOf != last {
-		s.fail("the state is behind its chain: of %s, the chain is at %s", h.StateOf, last)
-	}
-	var st state
-	if len(h.State) > 0 {
-		if err := json.Unmarshal(h.State, &st); err != nil {
-			s.fail("the state: %v", err)
-		}
-	}
+	st := s.stateOf(h, last)
 	recs := s.own(h)
 
 	// 4. Цепочка линейна.
@@ -703,10 +804,12 @@ func simSeeds(t *testing.T) (first, seeds uint64, steps int) {
 }
 
 func TestSimulation(t *testing.T) {
+	defer func() { chainLayout = gateway.Layout{} }()
 	first, seeds, steps := simSeeds(t)
 	seen := map[string]int{}
 	for seed := range seeds {
 		s := newSim(t, first+seed)
+		chainLayout = s.layout()
 		for range steps {
 			s.step()
 			s.check(false)
@@ -729,7 +832,8 @@ func TestSimulation(t *testing.T) {
 		"crash: the action, before the system", "crash: the action, after the system",
 		"crash: the receipt, at " + gateway.CrashAhead, "crash: the receipt, at " + gateway.CrashLine, "crash: the receipt, at " + gateway.CrashRewritten,
 		"rotation: mv", "rotation: copytruncate", "rotation: gzip", "a receipt in two files", "a second intent",
-		"settled: committed", "settled: failed", "settled: unknown",
+		"settled: committed", "settled: failed", "settled: unknown", "another process",
+		"crash: the receipt, at " + gateway.CrashState, "a state beside the head", "a base newer than its head",
 	} {
 		if seen[k] == 0 && seeds >= 24 {
 			t.Errorf("the simulation never had %q", k)

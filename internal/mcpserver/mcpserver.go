@@ -130,6 +130,9 @@ type Config struct {
 	// для pg_stat_activity, которое при прямом соединении ставит Dial.
 	Pooler  bool
 	AppName string
+	// Slots — предел открытых действий, один на все серверы (агентов)
+	// процесса: через пулер он обязателен (slots.go). nil — без предела.
+	Slots Slots
 	// ReceiptsPath — файл квитанций шлюза (receipt/v2, DECISIONS, п. 42–43, 47):
 	// на каждое действие — намерение с xid транзакции до её COMMIT и исход
 	// после, подписанные ключом Key (gateway.Append: flock, fsync). По
@@ -312,7 +315,8 @@ var tools = []map[string]any{
 			"Give one statement in `sql`, or several in `statements`: they run in that order, in one transaction. " +
 			"Each statement is a single SELECT, INSERT, UPDATE, DELETE, MERGE or VALUES. The server runs the transaction itself, " +
 			"so BEGIN, COMMIT, ROLLBACK, SET, DO, CALL and schema changes are refused before anything runs. " +
-			"Returns the action id, the transaction id and what each statement did. The previous values of every changed row are kept, so the action can be undone by a human.",
+			"Returns the action id, the transaction id and what each statement did. " +
+			"The error of a statement that has already run comes without the values: its code and kind, and the names of the table, the column and the constraint. The previous values of every changed row are kept, so the action can be undone by a human.",
 		"inputSchema": map[string]any{"type": "object", "additionalProperties": false,
 			"properties": map[string]any{
 				"sql": map[string]any{"type": "string", "description": "One statement. Use `statements` for several."},
@@ -324,7 +328,7 @@ var tools = []map[string]any{
 	{
 		"name":        "actions",
 		"title":       "List recent actions",
-		"description": "List the latest actions of this agent from its receipts, made in any of its sessions (`execute`, `undo_apply`, and reads that were refused): action id, tool, transaction id, SQL, outcome. An action cut off by a stop of the server is settled with the database first; `pending` means that it is still running or that the database did not answer.",
+		"description": "List the latest actions of this agent from its receipts, made in any of its sessions (`execute`, `undo_apply`, and reads that were refused; other reads are not listed): action id, tool, transaction id, SQL, outcome. An action cut off by a stop of the server is settled with the database first; `pending` means that it is still running or that the database did not answer.",
 		"inputSchema": map[string]any{"type": "object", "additionalProperties": false,
 			"properties": map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50}}},
 	},
@@ -350,7 +354,7 @@ func (s *Server) Tools() []map[string]any {
 		limits += fmt.Sprintf(" A statement that runs longer than %s is cancelled and the action is rolled back.", s.cfg.StatementTimeout)
 	}
 	// Предел чтения — правила агента или настроек: агент просит меньше сам.
-	read := fmt.Sprintf(" At most %d rows come back from one read: ask for fewer (LIMIT, a narrower WHERE) rather than for more.", s.lim().MaxRows)
+	read := fmt.Sprintf(" At most %d rows come back from one read: ask for fewer (LIMIT, a narrower WHERE) rather than for more.", s.lim().MaxRows) + s.lim().ReadText()
 	for i, t := range list {
 		switch {
 		case t["name"] == "execute":
@@ -542,7 +546,7 @@ func (s *Server) latest(n int) ([]Receipt, error) {
 	}
 	var out []Receipt
 	for _, e := range list {
-		out = append(out, receiptFrom(e))
+		out = append(out, shown(receiptFrom(e)))
 	}
 	return out, nil
 }
@@ -594,17 +598,21 @@ func (s *Server) undo(actionID, reason, approval string, apply bool) (string, er
 		return "", fmt.Errorf("action %s is itself an undo (of %s): undoing it would make that change again. Ask a person", actionID, target.Undoes)
 	}
 	if !apply {
-		c, err := s.checkUndo(actionID, target)
-		if errors.Is(err, ErrSharedRole) {
-			// Сверка — чтение: своей квитанции у неё нет, а отказ по роли
-			// квитанцию оставляет (P-522).
-			s.core.Note("undo_preview", &Receipt{Action: gateway.Action{Reason: reason, Undoes: actionID, Cause: CauseRole}}, err)
-		}
-		if err != nil {
-			return "", err
-		}
-		text, _ := json.Marshal(c.out)
-		return string(text), nil
+		// Сверка — чтение: в расхождениях — значения строк, прежние и нынешние. Под
+		// правилом с учётом чтений она в том же счёте, что query (п. 144).
+		return s.core.Read(s.ctx, "undo_preview", &Receipt{Action: gateway.Action{Reason: reason, Undoes: actionID}}, func() (string, int, error) {
+			c, err := s.checkUndo(actionID, target)
+			if errors.Is(err, ErrSharedRole) {
+				// Отказ по роли квитанцию оставляет и без учёта чтений (P-522).
+				s.core.Note("undo_preview", &Receipt{Action: gateway.Action{Reason: reason, Undoes: actionID, Cause: CauseRole}}, err)
+				err = mcpcore.Noted(err)
+			}
+			if err != nil {
+				return "", 0, mcpcore.Say(err)
+			}
+			text, _ := json.Marshal(c.out)
+			return string(text), len(c.conflicts), nil
+		})
 	}
 	// Откат — тоже действие агента: под тем же замком и пределами, что
 	// execute (P-249), — каркас действия у ядра (mcpcore.Act). Частота —
@@ -680,6 +688,11 @@ func (s *Server) undo(actionID, reason, approval string, apply bool) (string, er
 		if err := s.stopped(); err != nil {
 			return st.NotStarted(fmt.Errorf("the undo of action %s did not run: %w", actionID, err))
 		}
+		free, err := s.slot(s.ctx)
+		if err != nil {
+			return st.NotStarted(fmt.Errorf("the undo of action %s did not run: %w", actionID, err))
+		}
+		defer free()
 		// Откат — тоже действие: его намерение несёт и номер действия, и что
 		// он возвращает, и транзакцию отката — до её изменений.
 		applied, err = c.plan.Apply(undoDB{s}, func(xid, xid8, started, timeline string) error {
@@ -721,6 +734,13 @@ func (s *Server) undo(actionID, reason, approval string, apply bool) (string, er
 		c.out["differs_from_before"] = applied.Differ
 	}
 	delete(c.out, "to_apply")
+	if s.lim().LogReads && len(c.conflicts) > 0 {
+		// Значения строк — чтение: их отдаёт undo_preview, и там они в счёте.
+		for i := range c.conflicts {
+			c.conflicts[i].Columns = nil
+		}
+		c.out["note"] = "the values of the rows in `conflicts` are not here: undo_preview shows them"
+	}
 	text, _ := json.Marshal(c.out)
 	return string(text), nil
 }
@@ -773,6 +793,7 @@ func undoCommitLost(xid string) string {
 type undoCheck struct {
 	plan          *pgundo.Plan
 	ok, done, bad int
+	conflicts     []pgundo.Conflict // показанные расхождения (в out — они же)
 	out           map[string]any
 }
 
@@ -826,7 +847,7 @@ func (s *Server) checkUndo(actionID string, target *Receipt) (undoCheck, error) 
 	}
 	out := map[string]any{"action_id": actionID, "xid": target.XID, "row_changes": plan.Changes, "undo_steps": len(plan.Steps),
 		"to_apply": ok, "already_as_before": done, "conflicts_total": bad, "conflicts": conflicts}
-	return undoCheck{plan: plan, ok: ok, done: done, bad: bad, out: out}, nil
+	return undoCheck{plan: plan, ok: ok, done: done, bad: bad, conflicts: conflicts, out: out}, nil
 }
 
 // run исполняет запрос; соединение, сломавшееся не по вине запроса, бросает,
@@ -861,7 +882,8 @@ func (u undoDB) Query(sql string) ([]pgwire.Result, error) {
 	if err != nil && !errors.As(err, &pg) {
 		u.s.drop()
 	}
-	return res, err
+	// Откат возвращает строкам прежние значения, и отказ базы пересказал бы их.
+	return res, noData(err)
 }
 
 // pipe исполняет пачку команд расширенным протоколом (pgwire.Pipeline);
@@ -945,19 +967,27 @@ func statements(sql string, list []string) ([]string, error) {
 	return list, nil
 }
 
+// query — чтение агента: одна команда в транзакции «только для чтения».
 func (s *Server) query(sql string) (string, error) {
+	rc := Receipt{SQL: sql}
+	return s.core.Read(s.ctx, "query", &rc, func() (string, int, error) { return s.rows(sql) })
+}
+
+// rows — ответ базы на чтение sql и сколько в нём строк.
+func (s *Server) rows(sql string) (string, int, error) {
 	if err := s.fresh(); err != nil {
 		if errors.Is(err, ErrSharedRole) {
 			s.core.Note("query", &Receipt{Action: gateway.Action{Cause: CauseRole}, SQL: sql}, err)
+			err = mcpcore.Noted(err)
 		}
-		return "", err
+		return "", 0, err
 	}
 	if _, err := s.run("BEGIN TRANSACTION READ ONLY"); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if _, err := s.run(strings.Join(append(slices.Clone(s.ownSettings()), s.guards()...), "; ")); err != nil {
 		s.run("ROLLBACK")
-		return "", err
+		return "", 0, err
 	}
 	b := newBatch([]string{sql}, false, s.ownSettings(), s.guards())
 	// Из ответа базы в память идёт не больше, чем уйдёт агенту: раньше он
@@ -969,13 +999,13 @@ func (s *Server) query(sql string) (string, error) {
 		// Чтение закрыло свою транзакцию «только для чтения»: всё, что шло
 		// после этого, исполнялось с правами роли и могло зафиксироваться. С
 		// PREPARE так не выйти; проверка — страховка.
-		return "", s.escapedQuery(sql)
+		return "", 0, mcpcore.Noted(s.escapedQuery(sql))
 	}
 	if s.db != nil { // по таймауту соединение уже закрыто
 		s.run("ROLLBACK")
 	}
 	if err != nil {
-		return "", b.refused(err, len(all), true)
+		return "", 0, b.refused(err, len(all), true)
 	}
 	type set struct {
 		Columns   []string    `json:"columns"`
@@ -994,10 +1024,11 @@ func (s *Server) query(sql string) (string, error) {
 		out = append(out, set{Columns: r.Columns, Rows: rows, Truncated: r.More})
 	}
 	if len(out) == 0 {
-		return "", errors.New("the statement returned no rows: `query` is for SELECT; use `execute` to change rows")
+		return "", 0, errors.New("the statement returned no rows: `query` is for SELECT; use `execute` to change rows")
 	}
-	text, _ := json.Marshal(out[len(out)-1])
-	return string(text), nil
+	last := out[len(out)-1]
+	text, _ := json.Marshal(last)
+	return string(text), len(last.Rows), nil
 }
 
 // execute — действие агента: команды stmts одной транзакцией. approval — номер
@@ -1013,7 +1044,12 @@ func (s *Server) execute(stmts []string, reason, approval string) (string, error
 		if err := st.UseApproval(approval); err != nil {
 			return err
 		}
-		err := s.transaction(st, &rc, stmts)
+		free, err := s.slot(s.ctx)
+		if err != nil {
+			return st.NotStarted(fmt.Errorf("the action did not run: %w", err))
+		}
+		defer free()
+		err = s.transaction(st, &rc, stmts)
 		if errors.Is(err, ErrSharedRole) {
 			// Транзакции не было: роль проверяется до неё.
 			return st.Role(err)
@@ -1023,7 +1059,13 @@ func (s *Server) execute(stmts []string, reason, approval string) (string, error
 	if err != nil {
 		return "", err
 	}
-	res := map[string]any{"action_id": rc.ActionID, "xid": rc.XID, "outcome": rc.Outcome, "statements": rc.Tags}
+	res := map[string]any{"action_id": rc.ActionID, "xid": rc.XID, "outcome": rc.Outcome}
+	if rc.Untold {
+		res["note"] = s.lim().UntoldText()
+		out, _ := json.Marshal(res)
+		return string(out), nil
+	}
+	res["statements"] = rc.Tags
 	// Строки сосчитаны, только когда у агента есть пределы. Их бывает больше,
 	// чем в тегах: остальные изменили триггеры и каскады базы. Без этого числа
 	// агент видел «UPDATE 3» и писал человеку, что связанные данные прежние.
@@ -1130,8 +1172,10 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 	// SELECT среди команд) в память не идут (P-462).
 	keep := b.keep(pgwire.Keep{})
 	all, err := s.timed(func() ([]pgwire.Result, error) { return s.pipe(b.sqls, keep) })
+	numbers := 0
 	for _, r := range b.agent(all) {
-		rc.Tags = append(rc.Tags, r.Tag)
+		tag := tagOf(r.Tag)
+		rc.Tags, numbers = append(rc.Tags, tag), numbers+len(tag)
 	}
 	if errors.Is(err, errTimeout) {
 		// Соединение закрыто, транзакция откатилась вместе с ним. Тревога —
@@ -1237,8 +1281,9 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 			return st.Unknown(map[string]any{"xid": rc.XID, "rows": rc.Rows}, fmt.Errorf("%s: the action may have been committed (transaction %s). "+
 				"Do not repeat it: the operators are alerted to check the transaction", what, rc.XID))
 		}
-		return fail(err)
+		return fail(noData(err))
 	}
+	st.Numbers(numbers)
 	st.Committed()
 	return nil
 }

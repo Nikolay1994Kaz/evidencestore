@@ -39,7 +39,7 @@ jobs:
       # тесты заводят роли, таблицы и слоты, роли входят без пароля. Без него
       # живой тест выяснения исхода падал с 08.12, и никто этого не видел
       # (P-710). Тесты с копией базы и с убийством процесса PostgreSQL здесь
-      # пропускаются: им нужен свой сервер на этой же машине. Предел журнала
+      # пропускаются: их гоняет live-restore на своих кластерах. Предел журнала
       # для слота — в postgresql.conf, а не через -c: TestLive меняет его
       # через ALTER SYSTEM (-c перекрыл бы это) и ждёт в тревоге «of the
       # 2.0 GB allowed».
@@ -53,6 +53,9 @@ jobs:
           docker exec pglive psql -h 127.0.0.1 -U postgres -d live -Atc "SELECT pg_reload_conf()"
           for i in $(seq 20); do [ "$(docker exec pglive psql -h 127.0.0.1 -U postgres -d live -Atc 'SHOW max_slot_wal_keep_size')" = 2GB ] && exit 0; sleep 0.5; done
           exit 1
+      # Справка: ссылки и заголовки на месте, каждый ключ каждой программы — в
+      # docs/cli.md (ключи берутся из кода), примеры JSON разбираются.
+      - run: python3 -B scripts/docs-check.py
       # Предел go test на пакет — 20 минут вместо 10 по умолчанию: internal/llmgate под
       # -race идёт 4–7 минут в зависимости от машины (P-713, DECISIONS п. 100).
       - run: go build ./... && go vet ./... && go test -race -timeout 20m ./...
@@ -91,6 +94,22 @@ jobs:
   # сверяет база контрольных сумм Go; база уязвимостей — свежая, так что
   # задание краснеет и без правок в коде: тогда поднимается версия Go в go.mod
   # или зависимость (P-453: выпуски шли на Go с 33 такими уязвимостями).
+  # Тесты, которые сами роняют PostgreSQL: процесс базы убит посреди действия
+  # агента, база поднята из копии своего каталога. Кластеры — свои, пропуск —
+  # ошибка (scripts/live-restore.sh, P-1038).
+  live-restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: go test -c -race -o /tmp/pginput.test ./internal/pginput
+      - run: sudo scripts/live-restore.sh /tmp/pginput.test
+
   vuln:
     runs-on: ubuntu-24.04
     steps:
@@ -226,6 +245,25 @@ jobs:
       - shell: pwsh
         run: scripts/windows-check.ps1 -Bin dist
 
+  # Весь офис одной командой (deploy/windows/install.cmd): вопросы мастера,
+  # файл ответов, состояние, обновление, удаление и возврат; роль в PostgreSQL
+  # этой машины; квитанции — набором хранилища на Linux (install-store.ps1).
+  windows-office:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - shell: bash
+        run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/escollect ./cmd/esmcp ./cmd/esapprove ./cmd/essetup
+      - shell: pwsh
+        run: scripts/windows-office.ps1 -Bin dist
+
   # Установщик офисного сервера на Linux (deploy/linux/) на чистой машине с
   # systemd от начала до конца: службы под своими пользователями и с
   # ограничениями юнитов, запрос сотрудника через шлюз на странице
@@ -241,11 +279,35 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/esmcp ./cmd/esapprove ./cmd/essetup
+      - run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/esmcp ./cmd/esapprove ./cmd/essetup ./cmd/evidencestore ./cmd/escollect ./cmd/esverify ./cmd/esundo
+      # Тесты essetup, которым нужен root (чужие ссылки в профиле), в общем
+      # прогоне пропускаются: здесь они идут от root, и пропуск — ошибка (P-1036).
+      - run: |
+          go test -c -o /tmp/essetup.test ./cmd/essetup
+          cd cmd/essetup
+          sudo /tmp/essetup.test -test.run AsRoot -test.v | tee /tmp/as-root.log
+          grep -q '^--- PASS: TestLinksInTheProfileAsRoot' /tmp/as-root.log
+          ! grep -q -e '--- SKIP' -e '--- FAIL' /tmp/as-root.log
       # --chat: установщик чата проверяется обязательно (Docker на машине CI
       # есть); образ — заглушка Open WebUI из scripts/chat-stub. --pg: одобрение
       # живого изменения — тоже (PostgreSQL на машине CI есть).
       - run: sudo python3 scripts/linux-check.py dist --pg --chat
+
+  # Весь офис одной командой (deploy/linux/install.sh): мастер в терминале,
+  # база и Jira-заглушка, хранилище и откат, файл ответов, отказы до первой
+  # записи, состояние, обновление, удаление (scripts/office-check.py).
+  linux-office:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/esmcp ./cmd/esapprove ./cmd/essetup ./cmd/evidencestore ./cmd/escollect ./cmd/esverify ./cmd/esundo
+      - run: sudo python3 scripts/office-check.py dist
 
   # Расширение браузера целиком (scripts/browser-check.sh): Chrome ставит его
   # по групповой политике с updates.xml шлюза (ExtensionInstallForcelist),
@@ -272,7 +334,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, collector-os, esme-os, esgate-windows, windows-install, linux-install, browser, docker, docker-pg, vuln]
+    needs: [test, live-restore, collector-os, esme-os, esgate-windows, windows-install, windows-office, linux-install, linux-office, browser, docker, docker-pg, vuln]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

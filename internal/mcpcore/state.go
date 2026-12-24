@@ -71,15 +71,23 @@ type usage struct {
 	// минуты), как его знает тот, кто последним записал квитанцию агента.
 	Keep  int64   `json:"keep"`
 	Spent []spend `json:"spent,omitempty"`
-	// Alerted — причина (rate, role) → время действия, об отказе которого
+	// Alerted — причина (rate, role, read-limit) → время действия, об отказе которого
 	// последний раз ушла тревога, мс.
 	Alerted map[string]int64 `json:"alerted,omitempty"`
+	// Reads — отданное чтениями, корзинами (reads.go).
+	Reads []given `json:"reads,omitempty"`
 	// Asks — запросы на одобрение, по порядку: ждут решения человека или уже
 	// потрачены (approvals.go).
 	Asks []ask `json:"asks,omitempty"`
 	// Doubts — недавние изменения, которые второй раз не посылаются, по порядку
 	// (repeat.go).
 	Doubts []Doubt `json:"doubts,omitempty"`
+
+	// enc — эта запись байтами: есть — она общая, и меняют только её копию
+	// (statecode.go). due — миг, мс, раньше которого prune в ней ничего не
+	// изменит.
+	enc json.RawMessage
+	due int64
 }
 
 // spend — действие с исходом в счёте агента: когда (время действия, мс),
@@ -124,27 +132,41 @@ func (s *state) of(agent string) *usage {
 //     неизвестного (rows_unknown — худший случай); отказ за частоту и по роли
 //     — не в счёт (P-522); тревога (alerted) — время; действие, которому
 //     нужно одобрение, — запрос (ask), пошедшее по одобрению — тратит его;
-//   - квитанция не действия (чтение — только тревога по роли, чужое тело) —
-//     ничего.
+//   - чтение с квитанцией (Read) — в счёт чтений, кроме отказа; туда же —
+//     слова системы и числа строк в ответе на действие (Told);
+//   - прочая квитанция не действия (чтение без счёта — только тревога по роли,
+//     чужое тело) — ничего.
 //
 // Свои квитанции и только они: копию строки, дописанную в файл без ключа,
 // fold не видит никогда.
 func (c *Core) fold(raw json.RawMessage, r gateway.Receipt) (json.RawMessage, error) {
-	var s state
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &s); err != nil {
-			return nil, fmt.Errorf("the state of the gateway: %w", err)
-		}
+	s, err := c.stateOf(raw)
+	if err != nil {
+		return nil, err
 	}
-	info, st := c.adapter.Info(), c.adapter.Settings()
 	if err := c.ownChain(s); err != nil {
 		return nil, err
 	}
-	s.System = info.Name
 	var a gateway.Action
 	if json.Unmarshal(r.Body, &a) != nil || a.ActionID != r.Action || a.Agent == "" {
 		return raw, nil
 	}
+	s = s.fork(a.Agent)
+	c.count(&s, a, r)
+	s.prune(r.Time)
+	out, err := s.encode()
+	if err != nil {
+		return nil, err
+	}
+	seenStates.Add(c.adapter.Settings().Receipts.head(), out, s)
+	return out, nil
+}
+
+// count — что меняет в s квитанция r с телом a (fold). s и запись агента a в
+// нём — свои (fork).
+func (c *Core) count(s *state, a gateway.Action, r gateway.Receipt) {
+	info, st := c.adapter.Info(), c.adapter.Settings()
+	s.System = info.Name
 	action := slices.Contains(info.ActionTools, a.Tool)
 	at := actionTime(a.Time, r.Time)
 	switch r.Step {
@@ -154,7 +176,7 @@ func (c *Core) fold(raw json.RawMessage, r gateway.Receipt) (json.RawMessage, er
 		}
 		cut := Cut{Agent: a.Agent, ActionID: a.ActionID, Tool: a.Tool, Step: r.Step, Time: a.Time, Reason: a.Reason, Undoes: a.Undoes, Seq: r.Seq, Refs: r.Refs, Approved: a.Approved}
 		if f, ok := c.adapter.(Settler); ok {
-			cut.Key = f.SettleKey(Entry{Action: a, Step: r.Step, Refs: r.Refs, Body: r.Body, Written: r.Time})
+			cut.Key = keyBytes(f.SettleKey(Entry{Action: a, Step: r.Step, Refs: r.Refs, Body: r.Body, Written: r.Time}))
 		}
 		if i := s.find(a.Agent, a.ActionID); i >= 0 {
 			s.Open[i] = cut
@@ -182,7 +204,13 @@ func (c *Core) fold(raw json.RawMessage, r gateway.Receipt) (json.RawMessage, er
 			}
 			u.Spent = append(u.Spent, spend{At: at.UnixMilli(), Rows: rows})
 		}
-		if a.Alerted && (a.Cause == CauseRate || a.Cause == CauseRole) && at.UnixMilli() > u.Alerted[a.Cause] {
+		if a.Read != nil && a.Outcome != "refused" {
+			u.Reads = append(u.Reads, given{At: at.UnixMilli(), Rows: a.Read.Rows, Bytes: a.Read.Bytes})
+		}
+		if action && a.Told > 0 {
+			u.Reads = append(u.Reads, given{At: at.UnixMilli(), Bytes: a.Told})
+		}
+		if a.Alerted && (a.Cause == CauseRate || a.Cause == CauseRole || a.Cause == CauseReadLimit) && at.UnixMilli() > u.Alerted[a.Cause] {
 			if u.Alerted == nil {
 				u.Alerted = map[string]int64{}
 			}
@@ -205,8 +233,6 @@ func (c *Core) fold(raw json.RawMessage, r gateway.Receipt) (json.RawMessage, er
 		}
 		u.Keep = keep.Milliseconds()
 	}
-	s.prune(r.Time)
-	return json.Marshal(s)
 }
 
 // actionTime — время действия из тела; не читается — время квитанции.
@@ -236,10 +262,18 @@ func worstRows(lim Limits) int {
 
 // prune забывает расход старше окна агента (на миг now — время квитанции),
 // собирает действия старше минуты в корзины и убирает агентов, о которых
-// помнить нечего.
+// помнить нечего. Запись, которой забывать ещё нечего (due), не трогает, а
+// общую (enc) заменяет копией.
 func (s *state) prune(now time.Time) {
 	ms := now.UnixMilli()
 	for name, u := range s.Agents {
+		if ms < u.due {
+			continue
+		}
+		if u.enc != nil {
+			u = u.fork()
+			s.Agents[name] = u
+		}
 		keep := max(u.Keep, time.Minute.Milliseconds())
 		width := max(time.Minute.Milliseconds(), keep/bucketsPerKeep)
 		// Выясненный исход несёт время намерения: по порядку цепочки время
@@ -263,6 +297,7 @@ func (s *state) prune(now time.Time) {
 			out = append(out, it)
 		}
 		u.Spent = out
+		u.Reads = pruneReads(u.Reads, ms, keep)
 		for cause, at := range u.Alerted {
 			if ms-at > keep {
 				delete(u.Alerted, cause)
@@ -270,7 +305,7 @@ func (s *state) prune(now time.Time) {
 		}
 		u.Asks = slices.DeleteFunc(u.Asks, func(q ask) bool { return ms-q.At > askKeep.Milliseconds() })
 		u.Doubts = slices.DeleteFunc(u.Doubts, func(d Doubt) bool { return ms-d.At > RepeatKeep.Milliseconds() })
-		if len(u.Spent) == 0 && len(u.Alerted) == 0 && len(u.Asks) == 0 && len(u.Doubts) == 0 {
+		if len(u.Spent) == 0 && len(u.Reads) == 0 && len(u.Alerted) == 0 && len(u.Asks) == 0 && len(u.Doubts) == 0 {
 			delete(s.Agents, name)
 		}
 	}
@@ -279,11 +314,16 @@ func (s *state) prune(now time.Time) {
 // chain — цепочка своих квитанций шлюза с состоянием ядра (fold).
 func (c *Core) chain() *gateway.Chain {
 	r := c.adapter.Settings().Receipts
-	return &gateway.Chain{Path: r.Path, Head: r.head(), Key: r.Key, Name: r.Gateway, Fold: c.fold, Crash: chainCrash}
+	return &gateway.Chain{Path: r.Path, Head: r.head(), Key: r.Key, Name: r.Gateway, Fold: c.fold, Cut: c.cut, Join: c.join,
+		Crash: chainCrash, Layout: chainLayout}
 }
 
-// chainCrash — для симуляции обрывов (sim_test.go): gateway.Chain.Crash.
-var chainCrash func(point string)
+// chainCrash и chainLayout — для симуляции обрывов (sim_test.go):
+// gateway.Chain.Crash и Layout.
+var (
+	chainCrash  func(point string)
+	chainLayout gateway.Layout
+)
 
 // head — голова цепочки и состояния; без неё в настройках — рядом с файлом
 // квитанций (тесты: esmcp всегда ставит её рядом с ключом).
@@ -294,7 +334,8 @@ func (r Receipts) head() string {
 	return r.Path + ".head"
 }
 
-// load — состояние шлюза из головы. Собрано заново (головы не было, её
+// load — состояние шлюза из головы: его читают и другие сеансы, и менять его
+// нельзя (statecode.go). Собрано заново (головы не было, её
 // писала версия без состояния) — WARN: чего нет в текущем файле
 // квитанций (до поворота), того нет и в нём.
 func (c *Core) load() (state, error) {
@@ -305,11 +346,9 @@ func (c *Core) load() (state, error) {
 	if rebuilt {
 		c.rebuiltWarn()
 	}
-	var s state
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &s); err != nil {
-			return state{}, fmt.Errorf("the state of the gateway: %w", err)
-		}
+	s, err := c.stateOf(raw)
+	if err != nil {
+		return state{}, err
 	}
 	if err := c.ownChain(s); err != nil {
 		return state{}, err

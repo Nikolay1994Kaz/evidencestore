@@ -562,6 +562,43 @@ func TestUsersIssueSetupDir(t *testing.T) {
 	}
 }
 
+// issue -new: таблица офиса выросла — токены только новым, прежние остаются
+// с тем, что у них было; без -new — отказ, и он говорит о -new.
+func TestUsersIssueNew(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	const first = "name,access,department\nivanov,llm,Sales\n"
+	code, out, errs := usersRun(t, first, "issue", "-file", path, "-csv", "-")
+	if code != 0 {
+		t.Fatalf("issue: %d %s", code, errs)
+	}
+	ivanov := strings.Split(strings.Split(out, "\n")[1], ",")[1]
+	const grown = "name,access,department\nivanov,\"llm,view\",Law\na.kim,llm,Sales\n"
+	before, _ := os.ReadFile(path)
+	if code, _, errs = usersRun(t, grown, "issue", "-file", path, "-csv", "-"); code == 0 || !strings.Contains(errs, "ivanov is already on the list") || !strings.Contains(errs, "-new") {
+		t.Fatalf("a person of the list in the table: %d %s", code, errs)
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Fatal("a refused issue changed the file")
+	}
+	code, out, errs = usersRun(t, grown, "issue", "-new", "-file", path, "-csv", "-")
+	if code != 0 || strings.Contains(out, "ivanov") || !strings.Contains(out, "a.kim,estk_") || !strings.Contains(errs, "1 people of - are on the list already") {
+		t.Fatalf("issue -new: %d %q %s", code, out, errs)
+	}
+	if name, ok := who(t, path, "llm", ivanov); name != "ivanov" || !ok {
+		t.Fatal("the token of a person who was on the list does not work after issue -new")
+	}
+	if _, ok := who(t, path, "view", ivanov); ok {
+		t.Fatal("issue -new changed the access of a person who was on the list")
+	}
+	before, _ = os.ReadFile(path)
+	if code, out, errs = usersRun(t, grown, "issue", "-new", "-file", path, "-csv", "-"); code != 0 || out != "" || !strings.Contains(errs, "nobody new") {
+		t.Fatalf("the same table again: %d %q %s", code, out, errs)
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Fatal("a table without anybody new changed the file")
+	}
+}
+
 // serverJSON пишет файл сервера (как установщик на Linux) и подставляет его
 // путь команде на время теста.
 func serverJSON(t *testing.T, dir, text string) string {
@@ -658,6 +695,98 @@ func TestUsersTakeTheServerFile(t *testing.T) {
 	}
 }
 
+// Новый список, заведённый root, служба под своим пользователем не прочтёт и не
+// поднимется: команда говорит, что сделать. О готовом списке и не под root —
+// молчит.
+func TestUsersNewListOfRoot(t *testing.T) {
+	was := geteuid
+	defer func() { geteuid = was }()
+	const note = "only root may read it"
+	path := filepath.Join(t.TempDir(), "users.json")
+	geteuid = func() int { return 0 }
+	if code, _, errs := usersRun(t, "", "add", "-file", path, "-name", "ivanov", "-access", "llm"); code != 0 || !strings.Contains(errs, note) || !strings.Contains(errs, path) {
+		t.Fatalf("a new list of root: %d %s", code, errs)
+	}
+	if code, _, errs := usersRun(t, "", "add", "-file", path, "-name", "petrova", "-access", "llm"); code != 0 || strings.Contains(errs, note) {
+		t.Fatalf("a list that was there: %d %s", code, errs)
+	}
+	geteuid = func() int { return 1000 }
+	if code, _, errs := usersRun(t, "", "add", "-file", path+".2", "-name", "ivanov", "-access", "llm"); code != 0 || strings.Contains(errs, note) {
+		t.Fatalf("a new list of a user: %d %s", code, errs)
+	}
+}
+
+// ⭐ П. 143: серверы баз этой машины попадают в файл человека сами — те, что
+// названы в его правах, и только с адресом шлюза этой же машины. Названное в
+// -mcp главнее. Новое право говорит, что машина человека сервера ещё не знает.
+func TestUsersSetupTakesTheServersOfTheAccess(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "users.json")
+	raw, _ := json.Marshal(map[string]any{"users_file": path, "gateway": "https://gate.office.example:8443",
+		"names": []string{"gate.office.example", "10.0.0.5"}, "servers": map[string]int{"pg-shop": 8444, "jira": 8445}})
+	server := serverJSON(t, dir, string(raw))
+	file := filepath.Join(dir, "ivanov.essetup")
+	mcp := func(file string) string {
+		t.Helper()
+		s, err := clientsetup.Read(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(s.Mcp, ",")
+	}
+
+	code, _, errs := usersRun(t, "", "add", "-name", "ivanov", "-access", "llm,pg-shop,view", "-setup", file)
+	if code != 0 || mcp(file) != "pg-shop:8444" || !strings.Contains(errs, "the servers for their agents (pg-shop:8444)") {
+		t.Fatalf("add: %d %s; %s", code, errs, mcp(file))
+	}
+	// Новое право: токен прежний, а в файле, что уже на машине, сервера нет.
+	code, _, errs = usersRun(t, "", "access", "-name", "ivanov", "-access", "llm,pg-shop,jira")
+	if code != 0 || !strings.Contains(errs, "a machine set up before does not know jira: esgate users renew -name ivanov -setup ivanov.essetup") {
+		t.Fatalf("access: %d %s", code, errs)
+	}
+	if code, _, errs = usersRun(t, "", "access", "-name", "ivanov", "-access", "llm,jira"); code != 0 || strings.Contains(errs, "note:") {
+		t.Fatalf("access without a new server: %d %s", code, errs)
+	}
+	if code, _, errs = usersRun(t, "", "renew", "-name", "ivanov", "-setup", file); code != 0 || mcp(file) != "jira:8445" {
+		t.Fatalf("renew: %d %s; %s", code, errs, mcp(file))
+	}
+	// Своё: названные серверы, ни одного; эта же машина под другим адресом;
+	// чужой шлюз.
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-mcp", "crm:9000"}, "crm:9000"},
+		{[]string{"-mcp", ""}, ""},
+		{[]string{"-gateway", "https://10.0.0.5:8443"}, "jira:8445"},
+		{[]string{"-gateway", "https://other.office.example:8443"}, ""},
+	} {
+		args := append([]string{"renew", "-name", "ivanov", "-setup", file}, c.args...)
+		if code, _, errs = usersRun(t, "", args...); code != 0 || mcp(file) != c.want || (c.want == "") != !strings.Contains(errs, "servers for their agents") {
+			t.Fatalf("%v: %d %s; %q", c.args, code, errs, mcp(file))
+		}
+	}
+	// Список людей: каждому — свои.
+	people := filepath.Join(dir, "people")
+	if code, _, errs = usersRun(t, "name,access\na.kim,llm;pg-shop;jira\nb.lee,llm\n", "issue", "-csv", "-", "-setup-dir", people); code != 0 {
+		t.Fatalf("issue: %d %s", code, errs)
+	}
+	if a, b := mcp(filepath.Join(people, "a.kim.essetup")), mcp(filepath.Join(people, "b.lee.essetup")); a != "pg-shop:8444,jira:8445" || b != "" {
+		t.Fatalf("issue: %q and %q", a, b)
+	}
+	// Порт, которого не бывает, — отказ до выпуска токена.
+	was, _ := os.ReadFile(path)
+	if err := os.WriteFile(server, bytes.ReplaceAll(raw, []byte("8445"), []byte("0")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs = usersRun(t, "", "renew", "-name", "ivanov", "-setup", file); code != 1 || !strings.Contains(errs, "servers: jira: 0 is not a port") {
+		t.Fatalf("a port that is none: %d %s", code, errs)
+	}
+	if now, _ := os.ReadFile(path); !bytes.Equal(was, now) {
+		t.Fatal("a refused command changed the users file")
+	}
+}
+
 // ⭐ Файл сервера, с которым команду не выполнить: без адреса шлюза (сервер
 // ставили без --name) — отказ с подсказкой, до выпуска токена; сертификата УЦ
 // по названному им пути нет — отказ называет файл сервера; сам файл не JSON —
@@ -679,7 +808,7 @@ func TestUsersServerFileErrors(t *testing.T) {
 	}
 	write(map[string]any{"users_file": path})
 	code, _, errs := usersRun(t, "", "add", "-name", "ivanov", "-access", "llm", "-setup", file)
-	if code != 1 || !strings.Contains(errs, "-gateway: the gateway's address") || !strings.Contains(errs, "install-server.sh --name NAME records it in "+server) {
+	if code != 1 || !strings.Contains(errs, "-gateway: the gateway's address") || !strings.Contains(errs, "install-server.ps1 -Name NAME, records it in "+server) {
 		t.Fatalf("a server file without the gateway: %d %s", code, errs)
 	}
 	write(map[string]any{"users_file": path, "gateway": "https://gate.office.example:8443", "ca": filepath.Join(dir, "gone.crt")})

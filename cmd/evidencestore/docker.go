@@ -103,12 +103,43 @@ func dockerInit(p dockerPaths, hostList, tsaName string, out io.Writer) error {
 	if !ok {
 		return fmt.Errorf("docker init: ES_TSA %q: digicert, nca or local", tsaName)
 	}
+	pub, err := setupStore(storePlan{
+		dockerPaths: p, cmd: "docker init", listen: ":" + dockerStorePort,
+		url:       "https://" + net.JoinHostPort(hosts[0], dockerStorePort),
+		brokenOff: "stop the container, empty ./config, ./data, ./roots and the backup and roots mirror directories, and start again",
+		mounted:   fmt.Sprintf(" (the backup and roots mirror directories are mounted at %s and %s)", filepath.Dir(p.backup), filepath.Dir(p.mirror)),
+	}, hosts, tsaName)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "evidencestore set up for %s; time-stamps: %s\n", strings.Join(hosts, ", "), tsaName)
+	fmt.Fprintf(out, "store public key (in ./config/store.pub: collectors pin it, auditors pass it to esverify -store-key):\n%s\n", pub)
+	if tsa.url == "local" {
+		fmt.Fprintln(out, "time-stamps come from the demo TSA built into the store: for a trial only")
+	}
+	fmt.Fprintln(out, "a collector: docker compose exec -T store add-collector NAME > NAME.tgz   (reads /var/log/auth.log; another log: -file PATH)")
+	return nil
+}
+
+// storePlan — что setupStore заводит: каталоги, адрес и слова отказов той
+// команды, которая его зовёт (docker init, host init).
+type storePlan struct {
+	dockerPaths
+	cmd, listen, url   string
+	brokenOff, mounted string
+}
+
+// setupStore заводит хранилище: УЦ сборщиков, сертификат сервера, корни службы
+// меток, конфиг и ключи. Конфиг появляется последним: есть он — установка
+// закончена. Возвращает открытый ключ хранилища.
+func setupStore(p storePlan, hosts []string, tsaName string) (string, error) {
+	tsa := dockerTSA[tsaName]
 	storePath := filepath.Join(p.config, dockerConfigName)
 	if _, err := os.Stat(storePath); err == nil {
-		return fmt.Errorf("docker init: %s exists: the store is set up already", storePath)
+		return "", fmt.Errorf("%s: %s exists: the store is set up already", p.cmd, storePath)
 	}
 	if entries, _ := os.ReadDir(p.config); len(entries) > 0 {
-		return fmt.Errorf("docker init: %s holds files but no %s: an earlier first start broke off; stop the container, empty ./config, ./data, ./roots and the backup and roots mirror directories, and start again", p.config, dockerConfigName)
+		return "", fmt.Errorf("%s: %s holds files but no %s: an earlier first start broke off; %s", p.cmd, p.config, dockerConfigName, p.brokenOff)
 	}
 	// Резерв ключей и зеркало корней — каталоги на смонтированных дисках:
 	// каталог монтирования есть всегда, а свой каталог внутри заводится только
@@ -117,26 +148,26 @@ func dockerInit(p dockerPaths, hostList, tsaName string, out io.Writer) error {
 	// показывает в status, что копия ждёт (keyring_backup_pending, docs/keys.md).
 	for _, d := range []string{p.backup, p.mirror} {
 		if err := os.Mkdir(d, 0o700); err != nil {
-			return fmt.Errorf("docker init: %w (the backup and roots mirror directories are mounted at %s and %s)", err, filepath.Dir(p.backup), filepath.Dir(p.mirror))
+			return "", fmt.Errorf("%s: %w%s", p.cmd, err, p.mounted)
 		}
 	}
 	if err := os.MkdirAll(p.config, 0o755); err != nil {
-		return err
+		return "", err
 	}
 
 	ca, err := pki.NewCA("evidencestore collectors CA (" + hosts[0] + ")")
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := ca.Save(filepath.Join(p.config, "ca")); err != nil {
-		return err
+		return "", err
 	}
 	srv, err := ca.Server(hosts...)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := srv.Write(p.config, "server"); err != nil {
-		return err
+		return "", err
 	}
 
 	tsaJSON := map[string]any{"url": tsa.url}
@@ -145,14 +176,14 @@ func dockerInit(p dockerPaths, hostList, tsaName string, out io.Writer) error {
 		for _, f := range tsa.trust {
 			data, err := os.ReadFile(filepath.Join(p.tsa, tsa.dir, f))
 			if err != nil {
-				return fmt.Errorf("docker init: %w", err)
+				return "", fmt.Errorf("%s: %w", p.cmd, err)
 			}
 			rel := filepath.Join("tsa", tsa.dir, f)
 			if err := os.MkdirAll(filepath.Join(p.config, "tsa", tsa.dir), 0o755); err != nil {
-				return err
+				return "", err
 			}
 			if err := os.WriteFile(filepath.Join(p.config, rel), data, 0o644); err != nil {
-				return err
+				return "", err
 			}
 			trust = append(trust, rel)
 		}
@@ -169,47 +200,41 @@ func dockerInit(p dockerPaths, hostList, tsaName string, out io.Writer) error {
 	}{
 		DataDir:  p.data,
 		RootsDir: p.roots,
-		Listen:   ":" + dockerStorePort,
+		Listen:   p.listen,
 		TLS:      map[string]string{"cert": "server.crt", "key": "server.key", "client_ca": "ca/ca.crt"},
 		TSA:      tsaJSON,
 		Keys:     map[string]string{"backup_dir": p.backup, "roots_mirror_dir": p.mirror},
 		Sources:  []any{},
 	}, "", "  ")
 	if err != nil {
-		return err
+		return "", err
 	}
 	// Конфиг появляется последним: есть он — установка закончена.
 	tmp := storePath + ".new"
 	if err := os.WriteFile(tmp, append(cfgJSON, '\n'), 0o644); err != nil {
-		return err
+		return "", err
 	}
 	cfg, err := config.Load(tmp)
 	if err != nil {
-		return fmt.Errorf("docker init: %w", err)
+		return "", fmt.Errorf("%s: %w", p.cmd, err)
 	}
 	pub, err := store.Init(cfg)
 	if err != nil {
-		return fmt.Errorf("docker init: %w", err)
+		return "", fmt.Errorf("%s: %w", p.cmd, err)
 	}
 	if err := os.WriteFile(filepath.Join(p.config, "store.pub"), []byte(pub+"\n"), 0o644); err != nil {
-		return err
+		return "", err
 	}
 	// Адрес для сборщиков — по первому имени ES_HOST: в сертификате имена и
 	// адреса лежат порознь, и какое было первым, по нему не сказать.
-	srvURL := "https://" + net.JoinHostPort(hosts[0], dockerStorePort) + "\n"
+	srvURL := p.url + "\n"
 	if err := os.WriteFile(filepath.Join(p.config, "server.url"), []byte(srvURL), 0o644); err != nil {
-		return err
+		return "", err
 	}
 	if err := os.Rename(tmp, storePath); err != nil {
-		return err
+		return "", err
 	}
-	fmt.Fprintf(out, "evidencestore set up for %s; time-stamps: %s\n", strings.Join(hosts, ", "), tsaName)
-	fmt.Fprintf(out, "store public key (in ./config/store.pub: collectors pin it, auditors pass it to esverify -store-key):\n%s\n", pub)
-	if tsa.url == "local" {
-		fmt.Fprintln(out, "time-stamps come from the demo TSA built into the store: for a trial only")
-	}
-	fmt.Fprintln(out, "a collector: docker compose exec -T store add-collector NAME > NAME.tgz   (reads /var/log/auth.log; another log: -file PATH)")
-	return nil
+	return pub, nil
 }
 
 func cmdDockerAddSource(args []string, stdout, stderr io.Writer) error {
@@ -276,38 +301,19 @@ func cmdDockerAddSource(args []string, stdout, stderr io.Writer) error {
 	if u, err := url.Parse(srvURL); err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.RawQuery != "" || strings.ContainsAny(srvURL, " \t\r\n\"'#") {
 		return fmt.Errorf("docker add-source: -server %q: https://host:port", srvURL)
 	}
-	ca, err := pki.LoadCA(filepath.Join(dir, "ca"))
-	if err != nil {
-		return fmt.Errorf("docker add-source: %w", err)
-	}
-	cert, err := ca.Client(*name)
-	if err != nil {
-		return err
-	}
-	fp := config.CertFingerprint(cert.Cert.Raw)
-
-	entry := map[string]any{"name": *name, "content_type": *contentType, "cert_sha256": fp}
+	entry := map[string]any{"name": *name, "content_type": *contentType}
 	if *retention != 0 {
 		entry["retention_months"] = *retention
 	}
-	// Новый конфиг проверяется загрузкой до того, как уйдёт архив, а
-	// встаёт на место после: не прошёл — ни сертификата, ни записи.
-	tmp, err := appendSource(*cfgPath, entry)
+	src, err := newSource("docker add-source", *cfgPath, *name, entry)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp)
-	newCfg, err := config.Load(tmp)
-	if err != nil {
-		return fmt.Errorf("docker add-source: %w", err)
-	}
-	if _, ok := newCfg.Source(*name); !ok {
-		return fmt.Errorf("docker add-source: source %q not in the new config", *name)
-	}
+	defer os.Remove(src.tmp)
 
 	bundle, err := collectorBundle(bundleSpec{
 		name: *name, server: srvURL, storeKey: storeKey, file: *file, image: img,
-		ca: ca.Cert, cert: cert,
+		ca: src.ca.Cert, cert: src.cert,
 	})
 	if err != nil {
 		return err
@@ -315,10 +321,10 @@ func cmdDockerAddSource(args []string, stdout, stderr io.Writer) error {
 	if _, err := stdout.Write(bundle); err != nil {
 		return fmt.Errorf("docker add-source: writing the bundle: %w (the config is unchanged)", err)
 	}
-	if err := os.Rename(tmp, *cfgPath); err != nil {
+	if err := os.Rename(src.tmp, *cfgPath); err != nil {
 		return fmt.Errorf("docker add-source: the bundle is written, but the config is not: %w; throw the bundle away and run add-source again", err)
 	}
-	fmt.Fprintf(stderr, "source %s added, its certificate pinned (cert_sha256 %s)\n", *name, fp)
+	fmt.Fprintf(stderr, "source %s added, its certificate pinned (cert_sha256 %s)\n", *name, src.fingerprint)
 	if *reload {
 		// Вход контейнера (entry.sh) по SIGHUP перезапускает serve: тот
 		// читает источники при запуске. Сборщик, пришедший в эту секунду,
@@ -335,6 +341,45 @@ func cmdDockerAddSource(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stderr, "  tar -xzf %s.tgz && cd %s && docker compose up -d\n", *name, *name)
 	fmt.Fprintf(stderr, "the collector reads %s there and sends it to %s\n", *file, srvURL)
 	return nil
+}
+
+// pinnedSource — выпущенный источник, ещё не вступивший в силу: конфиг с ним
+// лежит рядом с прежним (tmp) и встаёт на место, когда сертификат уже отдан.
+type pinnedSource struct {
+	ca          *pki.CA
+	cert        *pki.Issued
+	fingerprint string
+	tmp         string
+}
+
+// newSource выпускает сборщику сертификат, закрепляет его отпечаток в entry и
+// проверяет новый конфиг загрузкой: не прошёл — ни сертификата, ни записи.
+func newSource(cmd, cfgPath, name string, entry map[string]any) (*pinnedSource, error) {
+	ca, err := pki.LoadCA(filepath.Join(filepath.Dir(cfgPath), "ca"))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", cmd, err)
+	}
+	cert, err := ca.Client(name)
+	if err != nil {
+		return nil, err
+	}
+	fp := config.CertFingerprint(cert.Cert.Raw)
+	entry["cert_sha256"] = fp
+	tmp, err := appendSource(cfgPath, entry)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := config.Load(tmp)
+	if err == nil {
+		if _, ok := cfg.Source(name); !ok {
+			err = fmt.Errorf("source %q not in the new config", name)
+		}
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return nil, fmt.Errorf("%s: %w", cmd, err)
+	}
+	return &pinnedSource{ca: ca, cert: cert, fingerprint: fp, tmp: tmp}, nil
 }
 
 func safeName(s string) bool {

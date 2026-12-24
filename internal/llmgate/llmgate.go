@@ -2,11 +2,12 @@
 // или агент шлёт модели, идёт через него, и каждый запрос ложится квитанцией
 // шлюза (receipt/v2) в файл, который читает escollect.
 //
-// ЭТА ВЕРСИЯ ТОЛЬКО ПРОПУСКАЕТ И ЗАПИСЫВАЕТ (DECISIONS, пп. 53, 54). Клиенты —
-// Claude Code (формат Anthropic Messages), Codex и другие клиенты OpenAI
-// (Chat Completions, Responses); куда какой запрос идёт, решают маршруты
-// (route.go). Правил, отказов по содержимому и выбора модели здесь нет: их
-// место — между опознанием отправителя и передачей дальше (ServeHTTP).
+// Клиенты — Claude Code (формат Anthropic Messages), Codex и другие клиенты
+// OpenAI (Chat Completions, Responses); куда какой запрос идёт, решают маршруты
+// (route.go; DECISIONS, пп. 53, 54). Между опознанием отправителя и передачей
+// дальше (ServeHTTP) — правила: кому какой маршрут и модель и сколько раз в день
+// (rules.go), и проверка личного, которая уводит запрос к модели на сервере
+// компании или помечает его (private.go). По содержимому запросу не отказывают.
 //
 // ЧТО ШЛЮЗ НЕ ТРОГАЕТ. Тело запроса уходит дальше теми же байтами: клиент
 // подписывает блоки размышлений и ставит метки кэша по содержимому, и любая
@@ -45,10 +46,10 @@
 // (toolCalls). Результаты инструментов (содержимое файлов, которые читал
 // агент) в квитанцию не идут: только их число и размер.
 //
-// ОТПРАВИТЕЛЬ — СО СЛОВ КЛИЕНТА. Имя берётся из заголовка, который клиенту
-// задают его настройки (ANTHROPIC_CUSTOM_HEADERS у Claude Code,
-// env_http_headers у Codex); шлюз его не проверяет. Для показа этого хватает,
-// для спора — нет: подтверждать имя должен сертификат машины (не сделано).
+// ОТПРАВИТЕЛЬ — ПО ЛИЧНОМУ ТОКЕНУ. Токен клиенту задают его настройки
+// (ANTHROPIC_CUSTOM_HEADERS у Claude Code, env_http_headers у Codex), а чей он,
+// шлюз знает из списка сотрудников (internal/users): там лежат SHA-256 токенов.
+// Без списка — только на адресе этой же машины — имя берётся со слов клиента.
 package llmgate
 
 import (
@@ -332,7 +333,7 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	case cfg.MaxText == 0:
 		cfg.MaxText = defaultMaxText
 	case cfg.MaxText < 0 || cfg.MaxText > maxMaxText:
-		return nil, fmt.Errorf("llmgate: max text %d: from 1 to %d bytes", cfg.MaxText, maxMaxText)
+		return nil, fmt.Errorf("llmgate: max_text %d: from 1 to %d bytes", cfg.MaxText, maxMaxText)
 	}
 	switch {
 	case cfg.MaxBody == 0:

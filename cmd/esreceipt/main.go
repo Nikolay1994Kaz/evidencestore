@@ -236,18 +236,18 @@ func parseStep(line []byte) (gateway.Draft, error) {
 func sign(key ed25519.PrivateKey, name, path, head string, in io.Reader, warn io.Writer) (int, error) {
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), gateway.MaxReceiptLen)
-	n := 0
+	n, line := 0, 0
 	for sc.Scan() {
-		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
+		if line++; len(bytes.TrimSpace(sc.Bytes())) == 0 {
 			continue
 		}
 		d, err := parseStep(sc.Bytes())
 		if err != nil {
-			return n, fmt.Errorf("input line %d: %w", n+1, err)
+			return n, fmt.Errorf("input line %d: %w", line, err)
 		}
 		a, err := gateway.AppendHead(path, head, key, name, d)
 		if err != nil {
-			return n, fmt.Errorf("input line %d: %w", n+1, err)
+			return n, fmt.Errorf("input line %d: %w", line, err)
 		}
 		if a.Torn {
 			fmt.Fprintf(warn, "warning: the last line of %s was torn (its writer died in the middle of it): it is closed with a newline and stays there as a broken line, which the store names\n", path)
@@ -316,8 +316,16 @@ func verify(keys *gateway.KeySet, in io.Reader, out io.Writer) (bool, error) {
 			fmt.Fprintf(out, "line %d: gateway %q, seq %d, link %s, signature %s: %s\n", total, v.Writer, v.Seq, dash(v.Link), dash(v.Signature), v.Problem)
 		}
 	}
-	fmt.Fprintf(out, "%d receipts of %d gateways, %d not intact\n", total, len(gateways), bad)
+	fmt.Fprintf(out, "%s of %s, %d not intact\n", number(total, "receipt"), number(len(gateways), "gateway"), bad)
 	return bad == 0, nil
+}
+
+// number — число со словом: 1 receipt, 2 receipts.
+func number(n int, what string) string {
+	if n != 1 {
+		what += "s"
+	}
+	return fmt.Sprintf("%d %s", n, what)
 }
 
 // compact печатает каждую квитанцию файла компактным JWS (заголовок, тело —

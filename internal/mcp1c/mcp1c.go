@@ -135,6 +135,10 @@ type Receipt struct {
 	ChangesMore int      `json:"changes_more,omitempty"`
 }
 
+// maxReadQuery — запрос чтения длиннее — в квитанции его SHA-256: запись
+// хранилища не длиннее gateway.MaxReceiptLen.
+const maxReadQuery = gateway.MaxReceiptLen / 2
+
 // JSON — тело квитанции (mcpcore.Body); в исходе длинные операции — их
 // SHA-256, изменений — не больше maxChangesInOutcome.
 func (rc *Receipt) JSON(outcome bool) json.RawMessage {
@@ -146,7 +150,8 @@ func (rc *Receipt) JSON(outcome bool) json.RawMessage {
 		sum := sha256.Sum256(c.Ops)
 		c.Ops, c.OpsSHA256 = nil, hex.EncodeToString(sum[:])
 	}
-	if len(c.Query) > maxOpsInOutcome {
+	// У чтения с квитанцией намерения нет: текст запроса — только здесь.
+	if n := len(c.Query); n > maxOpsInOutcome && (c.Read == nil || c.Outcome == "refused" || n > maxReadQuery) {
 		sum := sha256.Sum256([]byte(c.Query))
 		c.Query, c.QuerySHA256 = "", hex.EncodeToString(sum[:])
 	}
@@ -414,19 +419,23 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 }
 
 // read — вызов-чтение tool: сверка пользователя и запрос fn. Квитанция — как
-// у PostgreSQL, только на отказ по пользователю (причина role, тревога людям,
-// mcpcore.Core.Note): чтение действием не считается. Журнал базы чтению не
+// у PostgreSQL: на отказ по пользователю (причина role, тревога людям,
+// mcpcore.Core.Note), а о самом чтении — когда её просит правило
+// (mcpcore.Core.Read); действием чтение не считается. Журнал базы чтению не
 // нужен: с ErrLogLevel чтения идут.
-func (s *Server) read(tool string, rc *Receipt, fn func() (string, error)) (string, error) {
-	switch err := s.checked(s.ctx); {
-	case errors.Is(err, ErrSharedUser):
-		rc.User, rc.Cause = s.cfg.User, mcpcore.CauseRole
-		s.core.Note(tool, rc, err)
-		return "", err
-	case err != nil && !errors.Is(err, ErrLogLevel):
-		return "", err
-	}
-	return fn()
+func (s *Server) read(tool string, rc *Receipt, fn func() (string, int, error)) (string, error) {
+	rc.User = s.cfg.User
+	return s.core.Read(s.ctx, tool, rc, func() (string, int, error) {
+		switch err := s.checked(s.ctx); {
+		case errors.Is(err, ErrSharedUser):
+			rc.Cause = mcpcore.CauseRole
+			s.core.Note(tool, rc, err)
+			return "", 0, mcpcore.Noted(err)
+		case err != nil && !errors.Is(err, ErrLogLevel):
+			return "", 0, err
+		}
+		return fn()
+	})
 }
 
 // held — контекст чтения: отказ клиента его не обрывает, его обрывает только
@@ -443,7 +452,7 @@ func (s *Server) query(text string, params json.RawMessage, limit int) (string, 
 		limit = s.lim().MaxRows
 	}
 	rc := Receipt{Query: text}
-	return s.read("query", &rc, func() (string, error) {
+	return s.read("query", &rc, func() (string, int, error) {
 		req := map[string]any{"text": text, "limit": limit}
 		if len(params) > 0 && string(params) != "null" {
 			req["params"] = params
@@ -454,7 +463,7 @@ func (s *Server) query(text string, params json.RawMessage, limit int) (string, 
 			Truncated bool                `json:"truncated"`
 		}
 		if _, err := s.c.call(s.held(), s.cfg.ReplyTimeout, http.MethodPost, "/query", req, &res); err != nil {
-			return "", err
+			return "", 0, err
 		}
 		if len(res.Rows) > limit {
 			res.Rows, res.Truncated = res.Rows[:limit], true
@@ -463,23 +472,23 @@ func (s *Server) query(text string, params json.RawMessage, limit int) (string, 
 			res.Rows = [][]json.RawMessage{}
 		}
 		out, _ := json.Marshal(res)
-		return string(out), nil
+		return string(out), len(res.Rows), nil
 	})
 }
 
 // schema — что агенту видно в 1С: объекты (type пусто) или реквизиты одного.
 func (s *Server) schema(typ string) (string, error) {
 	rc := Receipt{Query: "schema " + typ}
-	return s.read("schema", &rc, func() (string, error) {
+	return s.read("schema", &rc, func() (string, int, error) {
 		path := "/schema"
 		if typ != "" {
 			path += "?type=" + urlQuery(typ)
 		}
 		var res json.RawMessage
 		if _, err := s.c.call(s.held(), s.cfg.ReplyTimeout, http.MethodGet, path, nil, &res); err != nil {
-			return "", err
+			return "", 0, err
 		}
-		return string(res), nil
+		return string(res), 0, nil
 	})
 }
 
@@ -741,7 +750,7 @@ func (s *Server) Tools() []map[string]any {
 		limits += fmt.Sprintf(" At most %d actions a minute: do not retry a refused action in a loop.", s.lim().ActionsPerMinute)
 	}
 	// Предел чтения — правила агента или настроек: агент просит меньше сам.
-	read := fmt.Sprintf(" At most %d rows come back from one query: ask for fewer (ПЕРВЫЕ, a narrower ГДЕ) rather than for more.", s.lim().MaxRows)
+	read := fmt.Sprintf(" At most %d rows come back from one query: ask for fewer (ПЕРВЫЕ, a narrower ГДЕ) rather than for more.", s.lim().MaxRows) + s.lim().ReadText()
 	for i, t := range list {
 		switch {
 		case t["name"] == "execute":

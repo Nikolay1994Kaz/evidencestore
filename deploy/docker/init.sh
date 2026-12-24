@@ -79,7 +79,7 @@ rules() {
 {
   "groups": [{"name": "agents", "people": ["agent"]}],
   "rules": [
-    {"service": "pg-shop", "who": "agents", "access": "write", "row_limit": 100, "window_rows": 1000, "window": "1h", "actions_per_minute": 10}
+    {"service": "pg-shop", "who": "agents", "access": "write", "row_limit": 100, "window_rows": 1000, "window": "1h", "actions_per_minute": 10, "log_reads": true}
   ]
 }
 EOF

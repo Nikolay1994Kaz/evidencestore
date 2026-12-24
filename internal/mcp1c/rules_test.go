@@ -82,6 +82,30 @@ func TestRulesInTheAdapter(t *testing.T) {
 		t.Fatalf("the receipt of the refusal: %s", rs[len(rs)-1].Body)
 	}
 
+	// Квитанции чтений и их предел (п. 141): текст запроса, строки, байты.
+	g.Limits.LogReads, g.Limits.ReadRows, g.Limits.Window = true, 3, time.Hour
+	if d := describe("query"); !strings.Contains(d, "All reads together give at most 3 rows in 1h") {
+		t.Errorf("the description of query: %q", d)
+	}
+	const long = `ВЫБРАТЬ Наименование ИЗ Справочник.Товары`
+	text, isErr, _ = e.call(t, context.Background(), "query", `{"text":"`+long+strings.Repeat(" ", maxOpsInOutcome)+`","limit":50}`)
+	rs = e.receipts(t)
+	if b := rs[len(rs)-1].body; isErr || b.Outcome != mcpcore.OutcomeRead || b.Read.Rows != 2 || b.Read.Bytes != int64(len(text)) || !strings.HasPrefix(b.Query, long) || b.User != "esmcp" || strings.Contains(string(rs[len(rs)-1].Body), "Хлеб") {
+		t.Fatalf("the receipt of a read: %v %s", isErr, rs[len(rs)-1].Body)
+	}
+	if text, isErr, _ = e.call(t, context.Background(), "query", `{"text":"`+long+`"}`); !isErr || !strings.Contains(text, "the limit is 3 rows in 1h") {
+		t.Fatalf("over the limit: %v %s", isErr, text)
+	}
+	// Схема — тоже чтение, без строк: предел строк она не тратит, но после него
+	// (выбран не весь) идёт.
+	if text, isErr, _ = e.call(t, context.Background(), "schema", `{}`); isErr {
+		t.Fatalf("schema: %s", text)
+	}
+	rs = e.receipts(t)
+	if b := rs[len(rs)-1].body; b.Tool != "schema" || b.Read == nil || b.Read.Rows != 0 || b.Read.Bytes == 0 {
+		t.Fatalf("the receipt of schema: %s", rs[len(rs)-1].Body)
+	}
+
 	// Правило поменялось: запись с пределами правила, без перезапуска.
 	g = mcpcore.Grant{Version: strings.Repeat("cd", 32), Rule: 2, Write: true, Limits: mcpcore.Limits{
 		MaxRows: 3, RowLimit: 5, WindowRows: 20, Window: 30 * time.Minute, ActionsPerMinute: 3}}

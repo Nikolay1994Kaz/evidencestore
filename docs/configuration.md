@@ -1,68 +1,696 @@
 # Configuration
 
-[← README](../README.md)
+[← README](../README.md) · [All pages](README.md)
+
+This page lists every setting of the store (`evidencestore`) and of the collector (`escollect`). It is a reference for the administrator who runs them. To set up the hosts, start with [Installing](install.md): the installers write these files for you.
+
+The other programs have their settings on their own pages: [the gateway](gateway-settings.md), [the MCP server](mcp-server.md), [the approval page](approvals.md), [the manager's page](manager-page.md) and [the witness](witnesses.md#set-up-a-cosigning-witness).
+
+## On this page
+
+- [Rules for both files](#rules-for-both-files): [where the files are](#where-the-files-are)
+- [Store](#store): [example](#example-of-the-stores-file), [main settings](#main-settings), [certificates](#certificates), [chain and time-stamps](#chain-and-time-stamps), [when the intake accepts records](#when-the-intake-accepts-records), [a second time-stamp service](#a-second-time-stamp-service), [keys, copy, witnesses and seal](#keys-copy-witnesses-and-seal), [sources](#sources), [whose a line is](#whose-a-line-is), [values the store refuses](#values-the-store-refuses), [files in `data_dir`](#files-in-data_dir)
+- [Collector](#collector): [example](#example-of-the-collectors-file), [settings](#settings-of-the-collector), [inputs](#inputs), [several sources in one process](#several-sources-in-one-process), [a renewed certificate](#a-renewed-certificate-of-the-collector), [delivery and promises](#delivery-and-promises), [one installation for each source](#one-installation-for-each-source), [heartbeat](#heartbeat), [how log files are followed](#how-log-files-are-followed), [files in `spool_dir`](#files-in-spool_dir)
+- [The 1C event log](#the-1c-event-log)
+- [Check that it works](#check-that-it-works)
+- [If something goes wrong](#if-something-goes-wrong)
+- [Upgrading](#upgrading)
+
+## Rules for both files
+
+- The files are JSON in UTF-8. A key that the program does not know stops the start, so a typing error shows at once.
+- A relative path counts from the directory of the settings file.
+- A duration is a string: `"30s"`, `"10m"`, `"168h"`. There is no unit for days: seven days are `"168h"`.
+- Zero, or a setting that is absent, means the default.
+- A risky value stops the program at start. The program never replaces it silently.
+- The program reads the file at start. Restart it after a change. Only the certificates are read again while it runs.
+
+### Where the files are
+
+The place depends on how the program was installed. `NAME` is the name of a source or of a database.
+
+| Program, and how it was installed | Service | Settings file | Data |
+|---|---|---|---|
+| Store, by hand with the unit in [`configs/systemd`](../configs/systemd) | `evidencestore` | `/etc/evidencestore/evidencestore.json` | `/var/lib/evidencestore`, `/var/lib/evidencestore-roots` |
+| Store, with `install-store.sh` | `esstore` | `/etc/evidencestore/store/evidencestore.json` | `/var/lib/evidencestore/store/data`, `/var/lib/evidencestore/store/roots` |
+| Store in Docker | `store` in its `compose.yaml` | `config/evidencestore.json` next to `compose.yaml` | `data` and `roots` next to `compose.yaml` |
+| Collector on Linux, by hand with the unit in `configs/systemd` | `escollect@NAME` | `/etc/escollect/NAME.json` | `/var/lib/escollect/NAME` |
+| Collectors, with `install-store.sh` | `escollect` for the receipts, `escollect-db-NAME` for a database | `/etc/evidencestore/escollect/receipts.json`, `/etc/evidencestore/escollect/db-NAME.json` | `/var/lib/evidencestore/escollect` |
+| Collector in Docker | `collector` in its `compose.yaml` | `collector.json` next to `compose.yaml` | The volume `spool` |
+| Collector on Windows, by hand | `escollect-NAME` | `C:\ProgramData\escollect\NAME\collector.json` | `spool` next to the settings file |
+| Collector on Windows, with `install-store.ps1` (all the receipts of an office server) | `escollect-office` | `C:\ProgramData\evidencestore\escollect\office\collector.json` | `spool` next to the settings file |
+| Collector on Windows, with `install-server.ps1 -Collector` (one bundle of a store in Docker) | `escollect-NAME` | `C:\ProgramData\evidencestore\escollect\NAME\collector.json` | `spool` next to the settings file |
+
+The commands on these pages name the file `evidencestore.json`. Put the path of your file in its place, and run the command as the user of the service. On Linux this user has the name of the service, and every collector runs as `escollect`:
+
+```sh
+sudo -u esstore evidencestore status -config /etc/evidencestore/store/evidencestore.json
+```
+
+With the `compose.yaml` of [Install in Docker](install-docker.md) the command finds the file itself: `docker compose exec store evidencestore status`.
 
 ## Store
 
-See [`configs/evidencestore.example.json`](../configs/evidencestore.example.json) and [`configs/collector.example.json`](../configs/collector.example.json). The example time-stamps with the public DigiCert TSA (`configs/tsa/digicert`); any RFC 3161 service works if its certificates are listed in `tsa.trust`, e.g. `http://tsp.pki.gov.kz` with `configs/tsa/nca-kz/*.cer` in Kazakhstan. Tokens are verified before they enter the chain. With a TSA configured, receive times are kept between the time-stamps that `esverify` checks them against: the store knows TSA time within a window from its last time-stamp and the monotonic clock, and a receive time is the host clock held inside that window and never moving ahead faster than the monotonic clock (a host clock that steps forward is followed gradually), so neither a host clock running ahead nor one lagging behind or stepping makes a record unverifiable. The intake accepts records only while that window is narrow enough and the process has taken two time-stamps: the first one only sets the window (whatever entered the chain while it was under way carries the raw host clock), and the store takes the second right after it. Before that, and when the last time-stamp is about three days old (about 75 hours; less if the TSA answered slowly), it answers `503` and collectors keep the lines in their spool. The store requests a time-stamp at start, retries every 10 seconds while the intake waits (less often after failures in a row, down to every 2 minutes), and stamps at least once an hour even when nothing new entered the chain; a TSA that stays unreachable for about three days closes the intake. Every source is registered by name. The name must equal the CommonName of the collector's client certificate, and the certificate can be pinned by its SHA-256 fingerprint. The source is always taken from the certificate, never from the request.
+### Example of the store's file
 
-The intake's certificate and key (`tls.cert`, `tls.key`) can be renewed without a restart: at a new connection, at most every 10 seconds, the store reads both files again and takes a changed pair if it parses and the key matches the certificate; otherwise the previous pair stays in use, with the reason in the log. The collectors' CA (`tls.client_ca`) is read at start only.
+This file is enough for a store with two sources. A longer one is in [`configs/evidencestore.example.json`](../configs/evidencestore.example.json).
 
-Risky values are rejected at start instead of being silently replaced: negative periods (zero or absent means the default), `keys.min_wait` under one hour, `chain.tick` under 10 milliseconds or above 2.5 seconds, `chain.promise_mmd` under 55 seconds plus two ticks or above a minute, `roots_dir` and `data_dir` nested in either direction, a `content_type` over 255 bytes, an empty `listen`, a `witness.cosigners` entry whose `url` is not `http://` or `https://` with a host and without a query or whose `key` is not a verifier key, a witness listed twice, more than 8 of them, an `old_keys` entry that is not a verifier key or repeats a key already listed, more than 4 old keys for a witness, a `tsa.archive.url` that is not `http://` or `https://` with a host, names the same service as `tsa.url` (the same host, port, path and query, whatever the case of the host) or comes without `tsa.url` or without `tsa.archive.trust`. A demo stand that must destroy a key within minutes sets `"demo": true`; never in production, where it leaves seconds to cancel a destruction. Without a `tsa` section the store starts with a warning: its proofs then carry no time-stamp, and `esverify` rejects them unless told `-allow-no-tsa`; bundles over a window of time cannot be built at all.
+```json
+{
+  "data_dir": "/var/lib/evidencestore",
+  "roots_dir": "/var/lib/evidencestore-roots",
+  "listen": ":8443",
+  "metrics_listen": "127.0.0.1:9464",
+  "tls": {
+    "cert": "server.crt",
+    "key": "server.key",
+    "client_ca": "collectors-ca.crt"
+  },
+  "tsa": {
+    "url": "http://timestamp.digicert.com",
+    "trust": [
+      "tsa/digicert/DigiCertTrustedRootG4.crt",
+      "tsa/digicert/DigiCertTrustedG4TimeStampingRSA4096SHA2562025CA1.crt"
+    ]
+  },
+  "keys": {
+    "backup_dir": "/mnt/backup/evidencestore-keyring",
+    "roots_mirror_dir": "/mnt/roots-mirror/evidencestore"
+  },
+  "sources": [
+    {"name": "app-1", "content_type": "syslog", "retention_months": 36, "expect_every": "10m"},
+    {"name": "pg-shop", "content_type": "receipt/v2", "subject_field": "action",
+     "gateway_key": "0000000000000000000000000000000000000000000000000000000000000000"}
+  ]
+}
+```
 
-Chain heads can go to a witness bucket (`witness.url`) and to witnesses that cosign them (`witness.cosigners`, C2SP): see [Copy, restore and the witness](copy-and-witness.md).
+Put the public key of your gateway in place of the zeros: `esgate -pubkey` or `esmcp -pubkey` prints it.
 
-A second TSA of another operator, `"tsa": {"archive": {"url": "…", "trust": ["…"]}}`, time-stamps the chain head on its own every `tsa.every`; its tokens go into the bundles and show that the time-stamps of the first TSA existed earlier, should its certificate be revoked for key compromise (see [Revoked TSA certificates](bundles.md#revoked-tsa-certificates)). It does not take turns with the first: receive times follow the clock of the first TSA, and checking them against another TSA's clock could fail an honest record over a fraction of a second. Choose a TSA whose CA publishes CRLs: its time-stamp is a proof only when the auditor can check its own certificate (give the auditor the CRLs of its CA), and keep those CRLs while its certificate is valid. Its tokens are verified with `tsa.archive.trust` before they are kept, and when a token does not carry the TSA's certificate or those of its CAs below the root, the journal keeps them from `tsa.archive.trust` with it, and the bundles carry them beside the token, so that the auditor needs only the root; once kept, they go into the bundles even after `tsa.archive` points at another service or is removed, so changing the second TSA does not take back what the earlier one vouched for: a bundle carries the earliest token of each signing key of them (the auditor trusts the one they choose). A second TSA that signs with the key of `tsa.url` is the same TSA under another address: its tokens are not kept, and the error shows in `evidencestore status` and the metrics. `tsa.archive.url` with the same host, port, path and query as `tsa.url` is refused at start.
+The first start has three steps:
 
-Your organization can vouch for the store key with its own X.509 certificate (a seal or a legal entity's signature certificate): `evidencestore seal-statement -config FILE -out statement.txt` prints the statement to seal, the organization seals it with its tools (`openssl cms -sign -nodetach -binary -md sha256 -in statement.txt -signer seal.crt -inkey seal.key -outform DER -out seal.p7s`, or its signing client), and `"seal": {"file": "seal.p7s"}` (DER or PEM) gives it to the store. The store refuses to start with a seal that is damaged or names another key, takes a time-stamp over the seal from `tsa.url` at start (kept in `data_dir/seal.tsr`; lost, it takes a new one), puts both into every bundle and shows the seal in `status`. Auditors then check the store key by the root of the CA that issued the seal certificate and the organization's name (`esverify -seal-trust -seal-subject`, [Keys and retention](keys.md#a-seal-on-the-store-key)).
+1. Mount the disks of `keys.backup_dir` and `keys.roots_mirror_dir`, and create both directories. The store does not create them: a missing one looks like an unmounted disk.
+2. Create the keys, once:
 
-One process per `data_dir`: `serve`, `init` and `restore` take a lock on `data_dir/LOCK` before writing anything. The store also keeps `data_dir/tree.hashes`, the hashes of the Merkle tree over the chain links (about 64 bytes per link) from which bundles and the collectors' proofs are built. It is derived from the chain: every start checks each of its hashes against the chain (with a link every second, a year of chain makes the file about 2 GB, read once per start, next to the scan of every leaf the start does anyway) and rewrites it from the first one that does not match, and the store signs a root taken from it only after checking that root against the tree it keeps in memory. If writing it fails while the store runs, bundles are refused until a restart (the log says so).
+   ```sh
+   evidencestore init -config evidencestore.json
+   ```
 
-A source whose lines are about many people can name the field that says whose a line is: `"subject_field": "client"` (a top-level field of a JSON line, at most 64 bytes; see [One subject](bundles.md)). The store labels each record at intake, and `evidencestore proof -subject` then opens one subject's records and no others. Records taken in before the field was set carry no label, and they stay that way. A record keeps the field it was labelled by: after a change, `-subject` follows the new field, and records under the old one stay closed, so pick the field once. A retired source keeps its field, with `"disabled": true`: without it the store cannot name the labels of the source's records. It is not for `pipelock/recorder`: the store's verdicts show the session of every record in the open. A source of [gateway receipts](receipts.md) (`"content_type": "receipt/v2"`) takes `action` or no field, and needs `gateway_key`, the gateway's Ed25519 public key in hex, with which the store checks the signature of every receipt, or `gateway_keys`, several keys with the periods in which each speaks for the gateway ([Keys](receipts.md#keys)). A source with `"content_type": "receipt/v1"`, the format of the releases up to v0.7.2, is refused at start: the store no longer checks it, and a `data_dir` that holds such receipts does not carry over. The labels come from the month keys in `keyring.dat`: each month of the source derives a label key of its own, so a client's labels live and die with the month (see [Keys](keys.md)). A `data_dir` written by the development build of 7 November 2026 (commit `edae072`, labels from `sign.key`, record version 2) does not carry over: once it holds a record with such a label, the store refuses to start on it and names the reason; keep it for reference and start a new one. Its window and one-source bundles (version 4) are then not issued again in this release's format either. A source without `subject_field` writes its records as before. Once a record with a label is written, v0.4.0 no longer starts on that `data_dir`.
+   The program prints the directory and the store's public key. Give this key to every collector and to every auditor.
+
+   ```
+   evidencestore initialised in /var/lib/evidencestore
+   store public key (pin it at auditors and collectors):
+   <the key, 43 characters>
+   ```
+
+3. Start the store:
+
+   ```sh
+   evidencestore serve -config evidencestore.json
+   ```
+
+### Main settings
+
+| Setting | Type | Default | What it does |
+|---|---|---|---|
+| `data_dir` | path | required | Directory of the evidence log, the chain and the month keys (`keyring.dat`). One process uses it at a time |
+| `roots_dir` | path | required | Directory of the root keys that open `keyring.dat`. Keep it outside `data_dir` and out of the backup that holds `data_dir` ([Keys and retention](keys.md)) |
+| `listen` | host:port | required | Address where the collectors deliver their records |
+| `admin_socket` | path | `data_dir/admin.sock` | Unix socket for the operator's commands (`status`, `proof`, `keys` and others). Only the store's user can open it. The path has 107 bytes at most |
+| `metrics_listen` | host:port | no page | Address of the `/metrics` page ([Monitoring](monitoring.md)). Keep it on this machine, for example `127.0.0.1:9464` |
+| `tls` | section | required | [Certificates](#certificates) |
+| `chain`, `tsa` | sections | | [Chain and time-stamps](#chain-and-time-stamps) |
+| `keys`, `replica`, `witness`, `seal` | sections | | [Keys, copy, witnesses and seal](#keys-copy-witnesses-and-seal) |
+| `sources` | list | empty | [Sources](#sources): the systems whose records the store takes |
+| `demo` | true or false | `false` | Allows a `keys.min_wait` under one hour, for a demo stand that must destroy a key within minutes. Never set it in production: it leaves seconds to cancel a destruction |
+
+### Certificates
+
+| Setting | Type | Default | What it does |
+|---|---|---|---|
+| `tls.cert` | path | required | The certificate that the store shows to the collectors (PEM) |
+| `tls.key` | path | required | Its private key (PEM) |
+| `tls.client_ca` | path | required | The CA that issued the collectors' certificates (PEM). The store reads it at start only |
+
+The intake speaks TLS 1.3 and asks every collector for its certificate.
+
+A renewed certificate needs no restart. At a new connection, at most every 10 seconds, the store reads `tls.cert` and `tls.key` again. It takes a changed pair when the pair parses and the key matches the certificate. Otherwise it keeps the previous pair and writes the reason to its log.
+
+### Chain and time-stamps
+
+| Setting | Type | Default | What it does |
+|---|---|---|---|
+| `chain.tick` | duration | `1s` | How often new records become a link of the chain. From 10 milliseconds to 2.5 seconds |
+| `chain.promise_mmd` | duration | `1m` | The longest time from the receipt of a record to its place in the chain. The store signs this promise for every record. From 55 seconds plus two ticks to one minute |
+| `tsa.url` | URL | none | The time-stamp service (RFC 3161). `"local"` is a built-in demo service: its keys lie in `data_dir/tsa-local`, so its time-stamps prove nothing to an outsider |
+| `tsa.every` | duration | `10m` | How often the store asks for a time-stamp over the chain head |
+| `tsa.trust` | list of paths | required for a real service | The certificates of the time-stamp service. The store checks every time-stamp with them before it enters the chain |
+| `tsa.archive.url` | URL | none | [A second time-stamp service](#a-second-time-stamp-service) of another operator, `http://` or `https://` |
+| `tsa.archive.trust` | list of paths | required with `tsa.archive.url` | The certificates of the second service |
+
+**Which service to take.** Any RFC 3161 service works when `tsa.trust` lists its certificates. The repository has the certificates of two: the public service of DigiCert (`http://timestamp.digicert.com`, files in [`configs/tsa/digicert`](../configs/tsa/digicert)) and the national service of Kazakhstan (`http://tsp.pki.gov.kz`, files in [`configs/tsa/nca-kz`](../configs/tsa/nca-kz)).
+
+**Without a `tsa` section** the store starts with a warning. Its proofs then carry no time-stamp. `esverify` rejects such proofs unless you pass `-allow-no-tsa`, and a [bundle over a window of time](bundles.md#a-window-of-time) cannot be built at all.
+
+### When the intake accepts records
+
+The auditor's program checks the receive time of every record against the time-stamps around it. So the store keeps each receive time between the time-stamps, whatever the clock of the host does:
+
+- The store knows the time of the time-stamp service within a window. It counts the window from its last time-stamp with the monotonic clock of the host.
+- A receive time is the host clock, held inside this window. It never moves ahead faster than the monotonic clock, so the store follows a clock that steps forward gradually.
+- A host clock that runs ahead, lags or steps therefore does not make a record unverifiable.
+
+The intake accepts records only while this window is narrow enough:
+
+| When | What the store does |
+|---|---|
+| At a start | It asks for a time-stamp at once. The first one only sets the window: whatever entered the chain while that request was under way carries the raw host clock. The store takes a second time-stamp right after it and then opens the intake |
+| While the intake waits | It answers `503`, and the collectors keep the lines in their spool. It asks the service again every 10 seconds, and less often after several failures in a row, down to every 2 minutes |
+| While it works | It takes a time-stamp every `tsa.every`, and at least once an hour even when nothing new entered the chain |
+| The last time-stamp is about three days old (about 75 hours, less if the service answered slowly) | It closes the intake and answers `503` until it has a new time-stamp |
+
+So a time-stamp service that you cannot reach for about three days closes the intake.
+
+### A second time-stamp service
+
+The certificate of a time-stamp service can be revoked because its key was stolen. Its time-stamps then prove nothing by themselves. A second service of another operator shows that they existed earlier: see [Revoked time-stamp certificates](revoked-tsa.md).
+
+```json
+"tsa": {
+  "url": "http://timestamp.digicert.com",
+  "trust": ["digicert-root.crt", "digicert-ca.crt"],
+  "archive": {"url": "https://tsa.example/tsr", "trust": ["second-root.crt", "second-ca.crt"]}
+}
+```
+
+- **What it does.** Every `tsa.every` the second service time-stamps the chain head on its own. These time-stamps go into the bundles.
+- **It does not take turns with the first.** Receive times follow the clock of the first service. A check against another clock could fail an honest record over a fraction of a second.
+- **Choose a service whose CA publishes revocation lists (CRLs).** Its time-stamp is a proof only when the auditor can check its own certificate too. Give the auditor the CRLs of its CA, and keep those CRLs while its certificate is valid.
+- **What the auditor needs.** The root certificate only. The store checks each time-stamp with `tsa.archive.trust` before it keeps it. When the time-stamp does not carry the certificate of the service, or those of its CAs below the root, the store keeps them from `tsa.archive.trust` beside it, and the bundles carry them too.
+- **Changing the second service takes nothing back.** Time-stamps that the store has kept go into the bundles also after `tsa.archive` names another service or is removed. A bundle carries the earliest time-stamp of each signing key, and the auditor trusts the one they choose.
+- **It must be another service.** An `url` with the same host, port, path and query as `tsa.url` stops the start. A service that signs with the key of `tsa.url` is the same service under another address: the store does not keep its time-stamps, and the error shows in `evidencestore status` and in the metrics.
+
+### Keys, copy, witnesses and seal
+
+| Setting | Type | Default | What it does |
+|---|---|---|---|
+| `keys.min_wait` | duration | `168h` | The shortest wait between a request to destroy a month key and its destruction. One hour or more ([Destroying a month's key](keys.md#destroying-a-months-key)) |
+| `keys.backup_dir` | path | none | Directory for the copies of `keyring.dat`, `sign.key` and `copy.key`, on another disk. Without it the store warns at start, and losing `data_dir` loses the keys of every month |
+| `keys.roots_mirror_dir` | path | none | A second directory of the root keys, on another disk or machine. Without it, losing `roots_dir` makes every stored body unreadable |
+| `replica.url` | URL | none | Where the encrypted copy of the store goes: `s3://bucket/prefix?endpoint=…&region=…` or `file:///path`. It needs `keys.backup_dir` ([Copy and restore](copy-and-witness.md#copy-and-restore)) |
+| `replica.every` | duration | `1m` | How often the copy catches up. A lost disk loses what came after the last pass |
+| `witness.url` | URL | none | Where the signed chain heads go: `s3://…` or `file:///…`, another place than `replica.url` ([Witnesses](witnesses.md#witness-of-the-chain-heads)) |
+| `witness.every` | duration | `1m` | How often the current head goes to the witnesses |
+| `witness.cosigners` | list, up to 8 | empty | [Cosigning witnesses](witnesses.md#cosigning-witnesses-c2sp), with or without `witness.url` |
+| `witness.cosigners[].url` | URL | required | The address of the witness, `http://` or `https://`, without a query. The store posts to `<url>/add-checkpoint` |
+| `witness.cosigners[].key` | text | required | The verifier key of the witness, as `eswitness vkey` prints it |
+| `witness.cosigners[].old_keys` | list, up to 4 | empty | Former verifier keys of the same witness |
+| `witness.cosigners[].ca` | path | the system's CAs | The CAs of the witness's HTTPS certificate (PEM) |
+| `seal.file` | path | none | The seal of your organization on the store key, DER or PEM ([A seal on the store key](keys.md#a-seal-on-the-store-key)) |
+
+The store does not create `keys.backup_dir`, `keys.roots_mirror_dir` or the directory of a `file://` address. Create them yourself on the mounted disk.
+
+The keys for S3 are not in the file. The copy takes them from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the witness only from `ES_WITNESS_ACCESS_KEY_ID` and `ES_WITNESS_SECRET_ACCESS_KEY`.
+
+### Sources
+
+Every system whose records the store takes is a source. The store knows it by name.
+
+| Setting | Type | Default | What it does |
+|---|---|---|---|
+| `name` | text | required | Name of the source. It must equal the CommonName of the collector's certificate. Unique, without `/`, 255 bytes at most |
+| `content_type` | text | required | What the lines are ([below](#content-types)). 255 bytes at most |
+| `cert_sha256` | 64 hex characters | none | SHA-256 fingerprint of the one certificate the source may use. Without it, every certificate with that name from `tls.client_ca` is good |
+| `subject_field` | text | none | The field that says whose a line is ([Whose a line is](#whose-a-line-is)). 64 bytes at most |
+| `retention_months` | number | `0`: forever | For how many full months the store keeps a month after its end. Then it names the month's key as due for destruction, and people decide ([Keys and retention](keys.md#destroying-a-months-key)) |
+| `expect_every` | duration | `0`: off | The source writes at least this often. A longer silence becomes an event in the chain and a metric |
+| `expect_contact` | duration | `2m` | The collector contacts the store at least this often. A longer absence becomes the event "collector lost" ([Heartbeat](#heartbeat)). One minute or more |
+| `gateway_key` | 64 hex characters | none | The public key of the gateway (Ed25519) that signs the lines |
+| `gateway_keys` | list | none | Several keys of the gateway, in place of `gateway_key`: each 64 hex characters or `{"key": …, "not_before": …, "not_after": …}` ([Keys of receipts](receipts.md#keys)) |
+| `disabled` | true or false | `false` | The source is retired: the store refuses its records and keeps what it has |
+
+The store takes the source from the certificate, never from the request. A collector therefore cannot write under another name.
+
+#### Content types
+
+| `content_type` | For | What the store checks at intake |
+|---|---|---|
+| any text, such as `syslog` | Ordinary logs | Nothing. The text only describes the records |
+| `receipt/v2` | [Receipts](receipts.md) of `esgate`, `esmcp`, `esundo`, `esapprove`, `esreceipt` | The signature of every receipt and its link to the one before. `gateway_key` or `gateway_keys` is required |
+| `pipelock/recorder` | [Journals of the Pipelock gateway](pipelock.md) | The hashes and links of the entries. With `gateway_key`, also the signatures of the checkpoints |
+
+`receipt/v1` was the receipt format up to v0.7.2. A source with it is refused at start: the store no longer checks it, and a `data_dir` that holds such receipts does not carry over.
+
+### Whose a line is
+
+One system can write about many people. A source can name the field that says whose a line is:
+
+```json
+{"name": "crm", "content_type": "crm/json", "subject_field": "client"}
+```
+
+The field is a top-level field of a JSON line. The store labels each record at intake. `evidencestore proof -subject` then opens the records of one subject and no others ([One subject](bundles.md#one-subject)).
+
+- Records taken in before you set the field carry no label, and they stay that way.
+- A record keeps the field it was labelled by. After a change, `-subject` follows the new field, and records under the old one stay closed. Pick the field once.
+- A retired source keeps its field, together with `"disabled": true`. Without the field the store cannot name the labels of the source's records.
+- A source of gateway receipts (`receipt/v2`) takes `action` or no field.
+- A source with `pipelock/recorder` takes no field: the store's verdicts show the session of every record in the open.
+- The labels come from the month keys: each month of the source derives a label key of its own. The labels of a client live and die with the month ([Keys and retention](keys.md)).
+- A source without `subject_field` writes its records without labels.
+
+### Values the store refuses
+
+The store checks its file at start and names every problem at once.
+
+| Setting | Refused |
+|---|---|
+| any period | A negative value |
+| `listen` | An empty value: the intake would open on every interface at a random port |
+| `metrics_listen` | An address that is not host:port |
+| `admin_socket` | A path over 107 bytes |
+| `data_dir`, `roots_dir`, `keys.backup_dir`, `keys.roots_mirror_dir` | A directory with keys and a directory with roots that are the same or lie one inside the other: whoever copies both opens every key |
+| `chain.tick` | Under 10 milliseconds or above 2.5 seconds |
+| `chain.promise_mmd` | Under 55 seconds plus two ticks: an honest store could miss it, since a receive time lags real time by up to 55 seconds. Above one minute: a record held back past the time-stamp that closes its window would still meet it |
+| `tsa.trust` | Empty with a real `tsa.url` |
+| `tsa.archive` | An `url` that is not `http://` or `https://` with a host, or that names the same service as `tsa.url` (the same host in any case of letters, port, path and query). A missing `tsa.url` or `tsa.archive.trust` |
+| `keys.min_wait` | Under one hour without `"demo": true` |
+| `replica.url` | Without `keys.backup_dir` |
+| `witness.url` | The same as `replica.url` |
+| `witness.cosigners` | More than 8 witnesses, or a witness listed twice. An `url` that is not `http://` or `https://` with a host, or that has a query. A `key` that is not a verifier key. More than 4 `old_keys`, or an old key that is not a verifier key or repeats a key already listed |
+| `sources` | A `name` that is empty, listed twice, over 255 bytes or has a `/`. A `content_type` that is empty or over 255 bytes, or `receipt/v1`. An `expect_contact` under a minute. A fingerprint or key that is not 64 hex characters. `receipt/v2` without a key. `gateway_key` together with `gateway_keys` |
+
+### Files in `data_dir`
+
+| File | What it is |
+|---|---|
+| `evidence/` | The evidence log: the records, encrypted |
+| `chain/` | The chain, its leaves and `sign.key`, the key that signs the chain heads |
+| `keyring.dat` | The month keys, encrypted under a root key |
+| `copy.key` | The key of the remote copy |
+| `tree.hashes` | Hashes of the tree over the chain links, see below |
+| `cosign/cosignatures.jsonl` | Signatures of the cosigning witnesses |
+| `tsa/archive.jsonl` | Time-stamps of the second time-stamp service |
+| `seal.tsr` | The time-stamp over the seal |
+| `LOCK` | The lock of the running process |
+| `admin.sock` | The socket for the operator's commands |
+
+**One process for each `data_dir`.** `serve`, `init` and `restore` take the lock `data_dir/LOCK` before they write anything.
+
+**`tree.hashes`** holds the hashes from which the store builds the bundles and the proofs for the collectors: about 64 bytes for each link. With a link every second, a year of chain makes the file about 2 GB.
+
+- The file is derived from the chain. Every start reads it once, checks each hash against the chain, and rewrites the file from the first hash that does not match. The start scans every leaf of the chain anyway.
+- The store signs a root taken from this file only after it has checked the root against the tree in its memory.
+- If writing the file fails while the store runs, the store refuses bundles until a restart. The log says so.
 
 ## Collector
 
-One `escollect` can run several sources: a `sources` list, each entry with its own `cert`, `key`, `spool_dir` and input — `file`, `glob`, `postgres`, the database's log by logical replication ([PostgreSQL and an MCP server](postgres.md#the-collectors-postgres-input)), or `onec`, the event log of a 1C:Enterprise infobase ([below](#the-1c-event-log)); `server`, `ca`, `store_key`, `metrics_listen` and `log` are shared at the top. A config without `sources` is one source, as before.
-
-`log` names the collector's log file, appended to; without it the log goes to stderr, and a Windows service writes `escollect.log` next to its settings ([A collector host on Windows](install.md#a-collector-host-on-windows)). One process writes one log: sources that name different logs are refused.
-
-A renewed collector certificate needs no restart either: the collector reads `cert` and `key` again when it opens a connection, at most every 10 seconds, and presents a changed pair from its next new connection (an open one keeps its certificate until it closes; the store closes one idle for 2 minutes). The new certificate must name the same source: one with another CommonName is refused, with the reason in the log, and the collector goes on with the previous one, since another source takes a restart. A source pinned with `cert_sha256` accepts only the pinned certificate: put the new fingerprint in the store's config and restart the store; until then the store refuses the collector, which keeps the lines in its spool. `ca` is read at start only.
-
-`escollect` needs the store's public key pinned as `store_key` (printed by `evidencestore init`) and an `https://` server address; risky values (`http://`, `batch` above 512, a negative `flush_every` or `heartbeat_every`, a `checkpoint_every` under a second) are rejected at load instead of being silently replaced. The collector keeps the store's chain heads as a witness (`checkpoint_every`, 10 minutes by default: see [Collectors as witnesses](copy-and-witness.md#collectors-as-witnesses)). Lines wait in an on-disk spool (`spool_dir`), each with its file position, so a crash never renumbers them. A record counts as delivered only when the store answers with a signed promise that verifies against the pinned key and names that very record; otherwise the record stays in the spool and the bad promise is kept in `promises-rejected.jsonl` as evidence against the store. The collector also checks the receive time in each promise against its own clock: the store's receive time never runs ahead of real time, so one more than a minute later than the store's answer means the store shifts receive times forward, which could move a record out of the window it arrived in. The collector logs an error and keeps such a promise in `promises-ahead.jsonl`; the record counts as delivered, since the store has it. It checks the deadline too: one more than a minute after the receive time would let a record held back past the time-stamp that closes its window still meet it, so the collector logs an error and keeps such a promise in `promises-deadline.jsonl`, and the record counts as delivered (`esverify -promise` holds a record to a minute after its receive time anyway). Keep the collectors' clocks within a minute of real time (NTP). The promises the collector accepted are in `promises.jsonl` of `spool_dir`, one JSON line for each record; `escollect -config FILE -promises` lists the numbers of the records it holds one for, and the line with a record's `seq`, saved as a file, is what `esverify -promise FILE` takes with that record's bundle.
-
-The collector stops instead of handing out numbers the store already holds: when `spool_dir` was restored from an old copy (a VM snapshot, a backup), or when a copy of the same installation runs next to it. The store, in turn, compares the body of every resent number with the accepted one and refuses a batch carrying another body under a taken number (`409`, `"code": "seq_conflict"`, a conflict event in the chain). It also refuses a resend it cannot compare, because the accepted body sits under a month key pending destruction (cancelling the destruction lets the resend through) or already destroyed; the store names the reason, and the collector logs it as is.
-
-Every collector installation has an epoch: a random id kept in `spool_dir/epoch.json` and sent with every request. The store binds a source to the first installation it hears from (an event in the chain) and refuses any other installation that uses the source certificate, already at start, before it reads a line (`409`, `"code": "epoch_mismatch"`). A legitimate reinstall (`spool_dir` lost or emptied) is accepted by the operator with `evidencestore sources bind -source S -epoch E`; the refusal names the command, and the previous installation is refused from then on. Copies of one installation (a VM snapshot, a copied `spool_dir`) share the epoch; the number checks above catch them.
-
-With nothing to send, the collector sends a heartbeat every `heartbeat_every` (30 seconds by default): `GET /v1/state`, the request it makes at start, with the last sequence number it issued. A gap the collector left at the end of its numbering (a file that vanished before it was read through) reaches the chain with that heartbeat, not only with the next record of the source. The heartbeat comes from the loop that reads the log, so a hung collector goes quiet like a killed one, and a refusal of its epoch stops it even when it has nothing to send: after `sources bind` the previous installation stops within a heartbeat. The store remembers the last request of each source it let through (a refused installation does not count). When a source's collector has not been heard from for longer than the source's `expect_contact` (2 minutes by default, at least 1 minute), the store writes "collector lost" into the chain with the last contact and raises `evidencestore_source_contact_lost`; when the collector is back, it writes the window without contact. `status` shows `last_contact` and `contact_lost` per source. Time counts from the store's own start, so a store that was down does not report its collectors lost, and an open episode survives a restart. A quiet log with a live collector is not a lost collector but silence (`expect_every`). Lines written while the collector was away are read when it is back, with receive times after the window; lines deleted meanwhile are not, and the window shows when that could happen.
-
-If the spool (`spool_dir/spool/`) is lost while `state.json` or `files.json` in `spool_dir` survived, the collector refuses to start: restore `spool_dir` from a backup. Emptying it starts over as a new installation (bind it as above) from the store's last number and skips lines that were not delivered; with `from_start` the whole log is delivered again under new numbers, so the store holds duplicates. Emptying `spool_dir` also drops the collector's head journal and conflict file (see [Collectors as witnesses](copy-and-witness.md#collectors-as-witnesses)): move them aside first if you keep them as evidence.
-
-This release does not read what v0.3.1 or earlier wrote: the Merkle trees of the chain now carry a flag for every time-stamp leaf (see [Bundles](bundles.md)), and a chain head is a checkpoint over a tree of the links rather than the hash of the last link; the store refuses an older `data_dir` and says why. Set it up as a new installation: a new `data_dir` and key directories, and a new location for the copy and the witness, since the new chain starts again from link 1 and its heads would read there as a second version of the old one. Collectors start over too, since the new store has a new key and knows none of their numbers: let each deliver what it holds to the old store, then give it an empty `spool_dir` and the new store's public key as `store_key`. Without `from_start` it reads from the end of the log; with it, the whole log goes to the new store again. Upgrade the store before the collectors: collectors of this version log an error for every promise whose deadline is more than a minute after its receive time and keep it in `promises-deadline.jsonl`, and an older store with `chain.promise_mmd` above a minute gives such promises. An older collector sends no epoch; the store accepts it until the source is bound to an installation. Collectors of v0.2.0 and earlier send no heartbeat either: with this store their quiet minutes read as a lost collector, so upgrade them soon after the store. A configuration with `chain.promise_mmd` under 55 seconds plus two chain ticks (the demo scripts had 10 seconds) or above a minute is now refused at start: with a shorter deadline an honest store could miss its own promise. So is a `chain.tick` above 2.5 seconds, which leaves no room for such a deadline. `esverify -promise` of this version holds a record to a minute after its receive time whatever deadline the promise names: a promise from an older store with `chain.promise_mmd` above a minute verifies only for records before which no time-stamp taken more than a minute after their receive time lies in the chain. `esverify` of this version checks the time of every link that holds a time-stamp token it is shown: a chain written by v0.2.0 or earlier on a host whose clock ran more than a minute behind the TSA when it took a time-stamp fails that check in the bundles that show that token. There is no way back: once this release has put a record into the chain, v0.2.0 does not start on that `data_dir`, nor on one restored from a copy this release wrote.
-
-The collector keeps a registry of the files it reads, by inode, each with its own read position, first line, birth time and quiet timer; it is written to the spool before a file's first line and survives a crash. Every file at the log path (or under the mask) is opened as soon as the collector sees it and read while it grows. A file that leaves the path — rotated, moved out of the mask (`*.log` and `app.log` → `app.log.1`), deleted — is read through its open descriptor until it has been quiet for 10 seconds after it left (applications keep writing into a rotated file until they reopen their log), and only then the collector takes a last line without a newline and closes it. Files are read independently, so a second rotation during that wait, or two applications writing under one mask, lose nothing; lines of different files interleave in the numbering, lines of one file keep their order. After a restart a rotated file is found by its inode in the same directory, under any name, and recognised by its birth time. A file truncated or replaced in place, or a known file that is gone after a restart, costs one sequence number: the store records the gap in the chain, so the loss is visible. A file that still begins the same but no longer holds, before the read position, what was read from it has lost its tail: the system went down before the lines the application had not flushed reached the disk. The file is then shorter than what was read — or not shorter, when the application wrote new lines in place of the lost ones before the collector came back. Such a file is not read again from the start: reading goes on from the last place up to which the file still matches what was read, and it costs one sequence number as well. The lines between that place and the point where the tail was lost reach the store a second time — a batch or two, not the whole file; nothing written after the loss is skipped. The collector knows that place by fingerprints of what it read, kept in `files.json` next to the read position, and checks them when it opens a file after a start. A file that shrank to less than 512 bytes, or one whose snapshot carries no fingerprints yet (written by an earlier version), is read from the start as before. Reading goes on at the `flush_every` pace while the store is unreachable; only sending backs off. A file the collector cannot open (permissions after logrotate `create`) is still registered: it is read as soon as it can be opened, wherever it has moved in its directory, and if it disappears first, its loss is a gap. A directory that cannot be listed (permissions, out of file descriptors, a file-system error) is not taken for an empty one: nothing is concluded from that pass, and files already open are read on. A missing log file, an empty glob, a file that cannot be opened or a directory that cannot be listed is logged once a minute.
-
-With `glob`, wildcards are allowed in the file name only: the collector lists that one directory and looks for rotated files in it. The registry remembers how far every file under the mask has been read (`files.json`), so a shard whose modification time lands in the past (clock stepped back) is still read; a finished file under the mask is closed after a minute of quiet when a newer one exists, and opened again if it grows. Limits: after a restart, a compressed or moved-away rotation (`compress` without `delaycompress`, `olddir`) is not found, and its unread tail becomes a sequence gap. The collector connects to the store directly and ignores `HTTPS_PROXY`. The gateway for AI models (`esgate`) reads `state.json` and `files.json` of the collector of its receipts, to delete a rotated receipts file once the store has all of it ([To the store](llm-gateway.md#to-the-store)); the collector does not change for it.
-
-### The 1C event log
-
-The `onec` input reads the event log of a 1C:Enterprise infobase in its text format (`1CV8LOG(ver 2.0)`: the dictionary `1Cv8.lgf` and the records `*.lgp` in the `1Cv8Log` directory next to the infobase), on Linux, Windows and macOS:
+### Example of the collector's file
 
 ```json
-{"cert": "1c.crt", "key": "1c.key", "spool_dir": "spool-1c",
- "onec": {"dir": "/srv/1c/shop/1Cv8Log", "zone": "Asia/Almaty", "agent_user": "esmcp"}}
+{
+  "server": "https://store.office.example:8443",
+  "ca": "server-ca.crt",
+  "cert": "app-1.crt",
+  "key": "app-1.key",
+  "store_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "spool_dir": "/var/lib/escollect/app-1",
+  "file": "/var/log/app/app.log"
+}
 ```
 
-Each record of the log becomes one record in the store, in JSON: `time` in UTC and `local_time` as 1C wrote it (1C writes local time without a zone; `zone` names it, empty means the collector's own zone and a warning at start), `event`, `level`, `user` and `user_id`, `computer`, `application`, `connection`, `session`, `comment`, `metadata`, `data` (a reference becomes the object's UUID), `data_presentation`, `file` and `offset` of the record, and `raw`, the record as the collector read it. Records of a transaction are held until its end and delivered together, each with `transaction.outcome` taken from the commit or rollback record: `committed` or `rolled_back` (the status letter 1C rewrites in place when a transaction ends says nothing). A transaction that has had no records for `hold_for` of log time (an hour by default; the hour repeated when clocks go back is not counted) goes as `unfinished`: its session died, its end will not come. So does one still open when 1C moves on to the next file of its period; its end then comes in the next file with its own outcome. When more than 20 000 records or 64 MiB of open transactions are held, they go early as `open`, and their end again comes with its own outcome.
+Put the key that `evidencestore init` printed in place of the letters `A`. A longer example is in [`configs/collector.example.json`](../configs/collector.example.json).
 
-A transaction in which the 1C extension of an agent's MCP server wrote its action event (`action_event`, `Улики.Действие` by default) with `action_id` in its JSON comment carries that id as `action` in all its records, also in the part that comes after the switch to the next file, after `hold_for` or after a restart. Any 1C user can write an event with that name, so the label is given only when the action event comes from the 1C user the MCP server works as — `agent_user`, its name or UUID — through the HTTP service (application `HTTPServiceConnection`), with a `phase` the extension writes (`start`, `end`, `fenced`, or `unknown` when the configuration's code ended the action's transaction before its end). An action event from anyone else gives no label: its id goes as `claimed_action` in the records of that transaction, and the collector logs a warning. Without `agent_user` no record gets the label, and the collector says so at start. Records of a transaction that went early as `open` before its action event have no label; they share `transaction.id` with the rest. With `"subject_field": "action"` on the source in the store, as on a source of [gateway receipts](receipts.md), `evidencestore proof -subject` opens the log records of one agent action together with the gateway's receipts of that action. The label is what the log says; what ties the action to the agent is the gateway's signed intent.
+```sh
+escollect -config app-1.json
+```
 
-Without `from_start` (a field of `onec`) the first start begins at the end of the newest file and says so with a `1c-start` record; transactions open at that moment still come whole. With it, the whole log is delivered. The input keeps a digest of what it has read in `onec.json` next to the spool (`state_dir` moves it; two `onec` sources cannot share one). A log file that was cut, or whose last read record was rewritten, is seen at the next read; any other rewrite before the read position is seen when 1C moves on to the next file (the input then checks the digest of all it has read in the file) or, if the collector was down, at its start. Either costs one sequence number, and the file is read again from its start, so the store holds the rewritten file next to what it had. If the file still does not match after that, it is not read a third time: one more sequence number, and the input goes on with the next file. A log file the input was reading that is gone, while 1C writes a newer one, costs one sequence number too.
+The first start needs the store: the collector asks it for the last record number of this source. After that the collector starts and reads also while the store is down.
 
-A record of a new event not yet in the dictionary waits for the dictionary to catch up: one wait of up to 10 seconds for everything that was in the file when it began. It does not wait once 1C has moved on to the next file: the record then goes with the event's number (`#12`) in place of its name, and if it belongs to a transaction, `onec.json` keeps that, so a restart reads it the same way. `escollect -once` does not wait either: it stops before such a record of a transaction while the file is fresh (the next run takes it; once the file has not changed for 10 seconds, the record goes with the number), and takes the other such records with the number. Garbage in `1Cv8.lgf`, or a line of it cut off by a crash, is skipped with a warning; a dictionary rewritten rather than added to is read again from its start.
+### Settings of the collector
 
-What is not an ordinary record is marked, not dropped. Bytes that are not a record go as a `1c-unparsed` record, and so does a record cut off in the middle by a crash when the log goes on after it (if the cut is inside a quoted string, the input first gives 1C 10 seconds to finish it). A value longer than 64 MiB (a 1C record is never that long) is not parsed: a `1c-skipped` record gives its `offset`, `length` and `sha256`. A record too long for one record of the store goes without `raw`, `comment` and `data`, with `raw_parts`, and its text follows in that many `1c-part` records (`text_base64` in a piece that is not valid UTF-8). A record that is not valid UTF-8 has `raw_base64` in place of `raw`. Events about the log itself (`_$InfoBase$_.EventLogSettingsUpdate`, `_$InfoBase$_.EventLogReduce`) carry a `note`, and the collector logs a warning. A `1Cv8.lgd` in the directory (the SQLite format, which the input does not read) is a warning at start. See also [Known limitations](limitations.md).
+| Setting | Type | Default | What it does |
+|---|---|---|---|
+| `server` | URL | required | Address of the store. Only `https://` |
+| `ca` | path | required | The CA that issued the store's certificate (PEM). The collector reads it at start only |
+| `cert`, `key` | paths | required | The collector's certificate and its key (PEM). The CommonName is the name of the source in the store |
+| `store_key` | text | required | The store's public key, as `evidencestore init` prints it. The collector checks the store's promises and chain heads with it |
+| `spool_dir` | path | required | Directory of the spool and of the collector's own state. Each source has its own |
+| `file`, `glob`, `postgres`, `onec` | see [Inputs](#inputs) | exactly one | What the collector reads |
+| `from_start` | true or false | `false` | For `file` and `glob`: the first start reads the whole log. Without it, the first start begins at the end of the log |
+| `batch` | number | `256` | Records in one delivery, from 1 to 512 |
+| `flush_every` | duration | `1s` | Pause between two passes over the log |
+| `heartbeat_every` | duration | `30s` | [Heartbeat](#heartbeat): how often the collector contacts the store when it has nothing to send |
+| `checkpoint_every` | duration | `10m` | How often the collector saves the store's last chain head as a witness. One second or more ([Collectors as witnesses](witnesses.md#collectors-as-witnesses)) |
+| `metrics_listen` | host:port | no page | Address of the `/metrics` page ([Monitoring](monitoring.md#the-collector)), for example `127.0.0.1:9465` |
+| `log` | path | standard error | Log file, appended to. A Windows service without it writes `escollect.log` next to its settings |
+| `sources` | list | none | [Several sources in one process](#several-sources-in-one-process) |
+
+The collector connects to the store directly. It ignores `HTTPS_PROXY`.
+
+The program has these flags:
+
+| Flag | What it does |
+|---|---|
+| `-config FILE` | The settings file. `collector.json` by default |
+| `-once` | Reads and sends what is there, prints how far it got, and exits |
+| `-promises` | Lists the numbers of the records for which it holds a signed promise of the store |
+| `-setup-sql` | Prints the SQL that prepares the database for a `postgres` source |
+| `-version` | Prints the version |
+
+### Inputs
+
+| Input | What it reads | More |
+|---|---|---|
+| `"file": "/var/log/app/app.log"` | One log file, also through its rotations | [How log files are followed](#how-log-files-are-followed) |
+| `"glob": "/var/log/app/app-*.log"` | Every file of one directory that matches the mask. Wildcards stand in the file name only | [How log files are followed](#how-log-files-are-followed) |
+| `"postgres": {…}` | The log of a PostgreSQL database, by logical replication. Not on Windows | [The collector's postgres input](postgres-collector.md) |
+| `"onec": {…}` | The event log of a 1C:Enterprise infobase | [The 1C event log](#the-1c-event-log) |
+
+### Several sources in one process
+
+One `escollect` can run several sources. The settings at the top hold for all of them:
+
+```json
+{
+  "server": "https://store.office.example:8443",
+  "ca": "server-ca.crt",
+  "store_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "metrics_listen": "127.0.0.1:9465",
+  "log": "/var/log/escollect/escollect.log",
+  "sources": [
+    {"cert": "app-1.crt", "key": "app-1.key", "spool_dir": "spool-app-1", "file": "/var/log/app/app.log"},
+    {"cert": "gate.crt", "key": "gate.key", "spool_dir": "spool-gate",
+     "glob": "/var/lib/esgate/receipts/gate.jsonl*", "from_start": true}
+  ]
+}
+```
+
+- Each source has its own `cert`, `key`, `spool_dir` and input.
+- A setting at the top is the default for every source, and a source may set its own value.
+- `metrics_listen` and `log` are the exception: one process serves one page and writes one log. Sources that name different ones are refused.
+- The sources work independently. When one stops with an error, the others go on.
+
+A file without `sources` is one source.
+
+### A renewed certificate of the collector
+
+A renewed certificate needs no restart. The collector reads `cert` and `key` again when it opens a connection, at most every 10 seconds, and uses a changed pair from its next new connection. An open connection keeps its certificate until it closes. The store closes a connection that is idle for 2 minutes.
+
+- The new certificate must name the same source. The collector refuses one with another CommonName, writes the reason to its log and goes on with the previous one: another source takes a restart.
+- A source with `cert_sha256` accepts only that certificate. Put the new fingerprint into the store's file and restart the store. Until then the store refuses the collector, and the lines wait in the spool.
+
+### Delivery and promises
+
+Lines wait in a spool on the disk (`spool_dir`), each with its place in the file. A crash therefore never changes the number of a line.
+
+A record counts as delivered only when the store answers with a signed promise. The promise must verify with `store_key` and must name that very record. The collector keeps the promises, because they are evidence against a store that breaks them:
+
+| What the collector sees | What it does | File in `spool_dir` |
+|---|---|---|
+| A good promise | The record is delivered | `promises.jsonl`, one line for each record |
+| No promise, or one that does not verify or names another record | The record stays in the spool and is sent again | `promises-rejected.jsonl` |
+| A receive time more than a minute later than the store's answer, by the collector's clock | An error in the log. The record counts as delivered, since the store has it | `promises-ahead.jsonl` |
+| A deadline more than a minute after the receive time | An error in the log. The record counts as delivered | `promises-deadline.jsonl` |
+
+- **A receive time that is too late.** The store's receive time never runs ahead of real time. A later one means that the store shifts receive times forward, which could move a record out of the window it arrived in.
+- **A deadline that is too far.** It would let a record that was held back past the time-stamp that closes its window still meet its promise. `esverify -promise` holds a record to a minute after its receive time in any case.
+
+Keep the clocks of the collectors within a minute of real time (NTP).
+
+To give a promise to an auditor, list the records that have one:
+
+```sh
+escollect -config app-1.json -promises
+```
+
+Take the line with the record's `seq` from `promises.jsonl` and save it as a file. `esverify -promise FILE` checks it together with the bundle of that record.
+
+### One installation for each source
+
+The store checks that one installation of the collector, and only one, writes a source.
+
+**Record numbers.** The collector stops when the store already holds the numbers it would give out. This happens when `spool_dir` was restored from an old copy (a VM snapshot, a backup), or when a copy of the same installation runs next to it. The store checks too: it compares every record sent again under a taken number with the one it accepted.
+
+- With another body the store refuses the batch (`409`, `"code": "seq_conflict"`) and writes a conflict event into the chain.
+- The store also refuses a repeated record that it cannot compare, because the key of its month waits for destruction or is destroyed. After a cancelled destruction the store takes the record. The store names the reason, and the collector writes it to its log.
+
+**Epoch.** Every installation has a random id, its epoch. It lies in `spool_dir/epoch.json`, and the collector sends it with every request. The store binds a source to the first installation it hears from and writes this into the chain. It refuses every other installation that uses the certificate of the source (`409`, `"code": "epoch_mismatch"`), already at start, before the collector reads a line.
+
+A copy of an installation (a VM snapshot, a copied `spool_dir`) has the same epoch. The check of the record numbers catches it.
+
+#### Accept a reinstalled collector
+
+You need this when `spool_dir` was lost or emptied.
+
+1. Start the new collector. The store refuses it, and the message names the epoch and the command.
+2. Check that the new installation is yours. If nobody reinstalled the collector, somebody else has its certificate.
+3. On the store's host, as the store's user:
+
+   ```sh
+   evidencestore sources bind -config evidencestore.json -source app-1 -epoch <epoch from the message>
+   ```
+
+4. Start the collector again. From now on the store refuses the previous installation.
+
+#### When the spool is lost
+
+If `spool_dir/spool/` is gone while `state.json` or `files.json` is still there, the collector refuses to start. Restore `spool_dir` from a backup.
+
+Without a backup, empty `spool_dir` and [bind the new installation](#accept-a-reinstalled-collector). The collector then goes on from the store's last number and skips the lines that were not delivered. With `from_start` it sends the whole log again under new numbers, and the store holds duplicates.
+
+Emptying `spool_dir` also removes the collector's journal of chain heads and its conflict file ([Collectors as witnesses](witnesses.md#collectors-as-witnesses)). Move them aside first if you keep them as evidence.
+
+### Heartbeat
+
+With nothing to send, the collector contacts the store every `heartbeat_every` and names the last record number it gave out.
+
+- A gap at the end of the numbers (a file that vanished before the collector read it to its end) reaches the chain with the heartbeat, and not only with the next record.
+- The heartbeat comes from the same loop that reads the log. A collector that hangs goes quiet like one that was killed.
+- A refusal of the epoch stops the collector also when it has nothing to send. After `sources bind` the previous installation stops within one heartbeat.
+
+The store remembers the last request of each source that it let through. A refused installation does not count. When it has not heard from a collector for longer than the source's `expect_contact`:
+
+1. It writes "collector lost" into the chain, with the time of the last contact, and raises `evidencestore_source_contact_lost`.
+2. When the collector is back, it writes the time without contact into the chain.
+
+`evidencestore status` shows `last_contact` and `contact_lost` for each source. The time counts from the store's own start, so a store that was down does not report its collectors as lost. An open episode survives a restart.
+
+A quiet log with a live collector is not a lost collector. It is silence, and `expect_every` watches it. The collector reads the lines written while it was away when it is back, and their receive times lie after the window. Lines that were deleted meanwhile are lost, and the window shows when that could happen.
+
+### How log files are followed
+
+The collector keeps a registry of the files it reads. It knows a file by its inode, so a new name does not confuse it. For each file it remembers the place it has read to, the first line and the birth time. The registry goes to the disk before the first line of a file, so it survives a crash.
+
+**While a file grows.** The collector opens every file at the path, or under the mask, as soon as it sees it, and reads it while it grows. Files are read independently: lines of different files mix in the numbering, lines of one file keep their order.
+
+**When a file is rotated, moved or deleted.** The collector reads on through the open file until it has been quiet for 10 seconds, since applications write into a rotated file until they open their log again. Then it takes a last line without a newline and closes the file. A second rotation during this wait, or two applications writing under one mask, lose nothing.
+
+**After a restart.** The collector finds a rotated file by its inode in the same directory, under any name, and recognises it by its birth time.
+
+**What costs a number.** Each of these leaves a gap of one record number, which the store writes into the chain, so the loss is visible:
+
+| What happened | What the collector does |
+|---|---|
+| A file was truncated or replaced in place | Reads the new content from the start |
+| A known file is gone after a restart | Goes on without it |
+| A file lost its tail: the system went down before the last lines reached the disk | Goes on from the last place where the file still matches what was read |
+
+The last case needs a word. The file begins the same, but it no longer holds what the collector read from it. It may be shorter, or the application may have written new lines in place of the lost ones. The collector finds the last matching place by fingerprints of what it read, kept in `files.json`, and checks them when it opens a file after a start. The lines after that place reach the store a second time: a batch or two, not the whole file. Nothing written after the loss is skipped. A file that shrank to less than 512 bytes, or one whose entry has no fingerprints yet (an earlier version wrote it), is read from the start.
+
+**When the collector cannot read.**
+
+- While the store is unreachable, the collector reads on at the pace of `flush_every`. Only the sending slows down.
+- A file it cannot open (for example the rights after `logrotate create`) is still in the registry. The collector reads it as soon as it can, wherever the file has moved in its directory. If the file disappears first, its loss is a gap.
+- A directory it cannot list (rights, no free file descriptors, an error of the file system) does not count as empty. The collector concludes nothing from that pass and reads on in the files it has open.
+- A missing log file, a mask without files, a file it cannot open and a directory it cannot list each give a line in the log once a minute.
+
+**With `glob`.** Wildcards stand in the file name only: the collector lists that one directory and looks for rotated files in it. It remembers how far it has read every file under the mask, so it also reads a file whose modification time lies in the past (a clock that stepped back). It closes a finished file after a minute of quiet when a newer one exists, and opens it again if it grows.
+
+**Limits.** After a restart the collector does not find a rotated file that was compressed or moved to another directory (`compress` without `delaycompress`, or `olddir` in logrotate). The part it had not read becomes a gap. More is in [Known limitations](limitations.md#the-collector).
+
+**Together with the gateway.** `esgate` reads `state.json` and `files.json` of the collector of its receipts. It deletes a rotated receipts file once the store has all of it ([Gateway receipts](gateway-receipts.md)). The collector needs no setting for this.
+
+### Files in `spool_dir`
+
+| File | What it holds |
+|---|---|
+| `spool/` | The records that wait for the store |
+| `state.json` | The last record number that the store has acknowledged |
+| `files.json`, `start-files.json` | The registry of the log files. For `postgres` and `onec` it is `input.json` |
+| `epoch.json` | The id of this installation |
+| `promises.jsonl` and `promises-*.jsonl` | The store's promises ([Delivery and promises](#delivery-and-promises)) |
+| `checkpoint.json`, `checkpoints.jsonl`, `checkpoints-conflict.jsonl` | The store's chain heads ([Collectors as witnesses](witnesses.md#collectors-as-witnesses)) |
+| `onec.json` | The state of the `onec` input |
+
+Protect this directory like the key of the certificate: it holds records that were not sent yet, and its `epoch.json` together with the certificate makes a second collector look like this one.
+
+A `spool_dir` that was started with files does not open with another input, and the other way round. Give a changed input a new directory.
+
+## The 1C event log
+
+The `onec` input reads the event log of a 1C:Enterprise infobase, on Linux, Windows and macOS. It reads the text format (`1CV8LOG(ver 2.0)`): the dictionary `1Cv8.lgf` and the records `*.lgp` in the directory `1Cv8Log` next to the infobase.
+
+```json
+{
+  "server": "https://store.office.example:8443",
+  "ca": "server-ca.crt",
+  "cert": "1c-trade.crt",
+  "key": "1c-trade.key",
+  "store_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "spool_dir": "spool-1c",
+  "onec": {"dir": "/srv/1c/trade/1Cv8Log", "zone": "Asia/Almaty", "agent_user": "esmcp"}
+}
+```
+
+| Setting in `onec` | Type | Default | What it does |
+|---|---|---|---|
+| `dir` | path | required | The directory `1Cv8Log` of the infobase |
+| `zone` | text | the collector's own zone | The time zone in which 1C writes the log, such as `Asia/Almaty`. 1C writes local time without a zone. Without this setting the collector warns at start |
+| `from_start` | true or false | `false` | The first start delivers the whole log. Without it, the first start begins at the end of the newest file |
+| `agent_user` | text | none | The 1C user of the agents' MCP server: its name or UUID. Only its action events give a record the label `action` |
+| `action_event` | text | `Улики.Действие` | The event with which the 1C extension marks an agent's action |
+| `hold_for` | duration | `1h` | How long an open transaction may be without records before it goes as unfinished |
+| `state_dir` | path | `spool_dir` | Directory of `onec.json`. Two `onec` sources cannot share one |
+
+### What a record holds
+
+Each record of the log becomes one record in the store, in JSON:
+
+| Fields | What they hold |
+|---|---|
+| `type`, `log` | The kind of the record (`1c-event` for an ordinary one) and the id of the log |
+| `time`, `local_time` | The time in UTC, and the time as 1C wrote it |
+| `event`, `level` | The event and its level |
+| `user`, `user_id`, `computer`, `application`, `server`, `connection`, `session` | Who, and from where |
+| `comment`, `metadata`, `metadata_id`, `data`, `data_presentation` | The comment and the object. A reference in `data` becomes the UUID of the object |
+| `transaction` | The id of the transaction and its outcome |
+| `action`, `claimed_action` | The id of an agent's action ([below](#actions-of-an-agent)) |
+| `file`, `offset` | The place of the record in the log |
+| `raw` | The record as the collector read it |
+
+### Transactions
+
+The input holds the records of a transaction until the transaction ends, and delivers them together. Each carries `transaction.outcome`:
+
+| Outcome | Meaning |
+|---|---|
+| `committed`, `rolled_back` | The commit or rollback record says so. The status letter that 1C rewrites in place at the end of a transaction says nothing |
+| `unfinished` | No record of the transaction for `hold_for` of log time: its session died, and its end will not come. The hour that repeats when clocks go back does not count. A transaction that is open when 1C moves on to the next file of its period also goes this way, and its end then comes in the next file with its own outcome |
+| `open` | More than 20,000 records or 64 MiB of open transactions were held, so the records go early. Their end comes later with its own outcome |
+
+### Actions of an agent
+
+The 1C extension of the agents' MCP server writes an event for each action, with an `action_id` in its JSON comment. All records of that transaction then carry the id as `action`. This holds also for the part that comes after the switch to the next file, after `hold_for` or after a restart.
+
+Any 1C user can write an event with that name. The collector therefore gives the label only when all of this is true:
+
+- the event comes from the 1C user in `agent_user`;
+- it comes through the HTTP service (application `HTTPServiceConnection`);
+- its `phase` is one that the extension writes: `start`, `end`, `fenced`, or `unknown` when the code of the configuration ended the action's transaction before its end.
+
+An action event from anyone else gives no label. Its id goes as `claimed_action` into the records of that transaction, and the collector logs a warning. Without `agent_user` no record gets the label, and the collector says so at start. Records of a transaction that went early as `open` before its action event have no label. They share `transaction.id` with the rest.
+
+Set `"subject_field": "action"` on this source in the store, as on a source of [gateway receipts](receipts.md). `evidencestore proof -subject` then opens the log records of one agent action together with the receipts of that action. The label is what the log says. What ties the action to the agent is the gateway's signed receipt.
+
+### Changes in the log
+
+- **First start.** Without `from_start` the input begins at the end of the newest file and says so with a `1c-start` record. Transactions that are open at that moment still come whole.
+- **A digest of what was read** lies in `onec.json`. With it the input notices a log that changed:
+
+  | What changed | When the input sees it |
+  |---|---|
+  | The file was cut, or the last record read was rewritten | At the next read |
+  | Any other rewrite before the read position | When 1C moves on to the next file, or at the start of a collector that was down |
+
+  Either costs one record number. The input then reads the file again from its start, and the store holds the rewritten file next to what it had. If the file still does not match after that, the input does not read it a third time: one more number, and it goes on with the next file.
+- **A file that is gone** while 1C writes a newer one costs one record number too.
+
+### Names that are not in the dictionary yet
+
+A record of a new event waits until 1C adds the event to the dictionary: one wait of up to 10 seconds for everything that was in the file when it began. When 1C has already moved on to the next file, the record does not wait. It goes with the number of the event (`#12`) in place of its name. If it belongs to a transaction, `onec.json` keeps that, so a restart reads it the same way.
+
+`escollect -once` does not wait either. It stops before such a record of a transaction while the file is fresh, and the next run takes it. Once the file has not changed for 10 seconds, the record goes with the number. Other such records go with the number at once.
+
+The input skips garbage in `1Cv8.lgf`, or a line of it that a crash cut off, with a warning. A dictionary that was rewritten, and not only added to, is read again from its start.
+
+### Records that are not ordinary
+
+The input marks what it cannot read as an ordinary record. It does not drop it.
+
+| What the log holds | What goes to the store |
+|---|---|
+| Bytes that are not a record, or a record that a crash cut off in the middle | A `1c-unparsed` record. If the cut is inside a quoted string, the input first gives 1C 10 seconds to finish it |
+| A value longer than 64 MiB (a 1C record is never that long) | A `1c-skipped` record with `offset`, `length` and `sha256` |
+| A record too long for one record of the store | The record without `raw`, `comment` and `data`, with `raw_parts`. Its text follows in that many `1c-part` records, in `text`, or in `text_base64` for a piece that is not valid UTF-8 |
+| A record that is not valid UTF-8 | The record with `raw_base64` in place of `raw` |
+| An event about the log itself (`_$InfoBase$_.EventLogSettingsUpdate`, `_$InfoBase$_.EventLogReduce`) | The record with a `note`. The collector also logs a warning |
+| A file `1Cv8.lgd` in the directory: the SQLite format, which the input does not read | Nothing. The collector warns at start |
+
+What the input does not see is in [Known limitations](limitations.md#the-1c-event-log). How to set up 1C itself is in [1C:Enterprise](1c.md).
+
+## Check that it works
+
+**The store.** Run on its host, as its user:
+
+```sh
+evidencestore status -config evidencestore.json
+```
+
+A good answer has your source in `sources` with a growing `records`, a fresh `last_contact` and no `contact_lost`. `last_stamp` is no older than an hour. [Monitoring](monitoring.md#what-status-shows) explains the fields.
+
+**The collector.** Its log has no lines with `level=ERROR`, and the metric `escollect_spool_pending_records` is 0 or falls ([Monitoring](monitoring.md#the-collector)). To try a new file by hand, stop the service first: two collectors must not use one `spool_dir`. Then run the collector once, as its user:
+
+```sh
+escollect -config app-1.json -once
+```
+
+```
+read 128 new records, delivered up to seq 128, pending 0
+```
+
+`pending 0` means that the store has acknowledged everything.
+
+## If something goes wrong
+
+**The store does not start or does not take records:**
+
+| What you see | Cause | What to do |
+|---|---|---|
+| `unknown field "…"` | A key is misspelt or stands in the wrong section | Correct the file |
+| `duration must be a string like "10m"` | A duration without quotes | Write it as a string |
+| `is the disk mounted? the store does not create this directory` | `keys.backup_dir` or `keys.roots_mirror_dir` is missing | Mount the disk, or create the directory at the first installation |
+| `data_dir is used by another evidencestore process` | A store already runs on this `data_dir` | Stop it, or leave it running |
+| `keys.backup_dir already holds keyring.dat, sign.key or copy.key` at `init` | A store that lost `data_dir` looks like this | Do not run `init`. Put the keys back ([When a key or a disk is lost](keys.md#when-a-key-or-a-disk-is-lost)) |
+| `intake waits for a fresh TSA time-stamp` in the log, `503` for the collectors | The time-stamp service did not answer | Check that the host reaches `tsa.url`. Nothing is lost: the collectors keep the lines |
+| `no TSA configured (tsa.url)` | There is no `tsa` section | Add one: without it the proofs carry no time |
+
+**The collector does not deliver:**
+
+| What you see in its log | Cause | What to do |
+|---|---|---|
+| `store unreachable at start; records wait in the spool`, or `send` with `retry_in` | The store is down, or the network or a certificate fails: the line names the reason | Repair it. The lines wait in the spool, and the collector tries again after a second and then less often, up to once a minute |
+| `store: unknown source` | The CommonName of the certificate is not in `sources` | Add the source to the store's file and restart the store |
+| `certificate of "…" is not the pinned one` | `cert_sha256` names another certificate | Put the new fingerprint into the store's file and restart the store |
+| `store presents another public key than the pinned one` | `store_key` is wrong, or another server answers in the store's place | Compare it with `public_key` in `evidencestore status` on the store's host |
+| `the store binds the source to another collector installation` | The collector was reinstalled, or somebody else uses its certificate | [Accept a reinstalled collector](#accept-a-reinstalled-collector) |
+| `the store holds seqs this collector never issued` | `spool_dir` is an old copy, or a second collector runs with this certificate | Stop the second one. An old copy counts as a lost spool: [When the spool is lost](#when-the-spool-is-lost) |
+| `the store refused a resend under a taken seq` | The same causes, or the key of the month is closed | The line names the reason |
+| `the spool is empty, but state.json or files.json (input.json) is there` | The spool was lost | [When the spool is lost](#when-the-spool-is-lost) |
+| `log file does not exist (yet)`, `no log files match the glob (yet)` | A wrong path, or the application has not written yet | Check the path and the rights of the collector's user |
+| `the "postgres" input is not available on windows` | This input works on Linux | Run the collector of this source on Linux |
+
+More symptoms are in [Troubleshooting](troubleshooting.md).
 
 ## Upgrading
 
-From v0.9.0 to v0.10.0 the store, the collector, the gateway and their configs carry over, and an office server takes the new programs when its installers are run again. Two things to know: the SQL of `escollect -setup-sql` is applied once more where agents add rows to tables with `serial` columns ([PostgreSQL](postgres.md#the-collectors-postgres-input)), and a route of the gateway without a local model checks its requests for private data as well and keeps none of it in the receipts (`"mark": false` leaves it unchecked). The list of the manager's page in Postgres moves to version 6 at its first start. A store in Docker takes the `compose.yaml` of v0.10.0 for its image. From v0.8.0 to v0.9.0 the store, the collector, the gateway and their configs carry over; `esmcp` takes its limits from the rules file: `policy` and `service` in its settings, and the limits it had there go to the rules of the server (`install-mcp.sh` and `install-mcp.ps1` move them when run again). The list of the manager's page in Postgres moves to version 4 at its first start. A store in Docker takes the `compose.yaml` of v0.9.0 for its image. From v0.7.2 to v0.8.0 the store, the collector and their configs carry over, with one exception: gateway receipts are `receipt/v2` now ([Gateway receipts](receipts.md)). A source with `"content_type": "receipt/v1"` is refused at start, and a `data_dir` that holds such receipts (the PostgreSQL path with `esmcp` and `esundo`, purchases through `esreceipt`) does not carry over: start a new one, with `receipt/v2` in those sources and the gateways of this release writing to new receipts files. A store in Docker takes the `compose.yaml` of v0.8.0 for its image. From v0.7.1 to v0.7.2 nothing has to change: the image runs a try when it is given no command (`docker run --rm ghcr.io/nikolay1994kaz/evidencestore`). From v0.7.0 to v0.7.1 nothing has to change for the store and the collector; a store in Docker from v0.7.0 runs as the compose project `evidencestore-store` now: `docker compose -p evidencestore down` once, then `docker compose up -d` with the new `compose.yaml` (the data stays next to it). From v0.6.0 to v0.7.0 nothing has to change either: the release adds the installation in Docker ([In Docker](install.md#in-docker)) and its image. From v0.5.0 to v0.6.0 nothing has to change: the store reads a `data_dir` of v0.5.0 as it is, the intake protocol is the same, and collectors of v0.5.0 and their configs work unchanged. What is new is optional: sources of [gateway receipts](receipts.md), the collector's `sources` and `postgres` ([PostgreSQL and an MCP server](postgres.md)). Use the `esverify` of the same release as the store. What each earlier upgrade changed is in the paragraphs above and in the [release notes](releases/).
+Upgrade the store before the collectors, and use the `esverify` of the same release as the store. Read what each release between yours and the new one changed: after some changes a `data_dir` does not carry over, and after some the older release no longer starts on it. Full page: [Upgrading](upgrade.md).
+
+## See also
+
+- [Keys and retention](keys.md): which keys exist and what to do when one is lost
+- [Copy, restore and a damaged record](copy-and-witness.md)
+- [Witnesses](witnesses.md)
+- [Monitoring](monitoring.md)
+- [Command line](cli.md)

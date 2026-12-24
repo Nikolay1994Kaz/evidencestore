@@ -294,6 +294,11 @@ func alertOf(cfg *Config, e mcpcore.Entry, r gateway.Receipt) (alert.Event, bool
 			return ev, false
 		}
 		return add(alert.KindRefused, "the MCP server refuses the agent's actions: %s in the last minute (the limit is %s). This is reported once a minute at most; every refusal is in the receipts", info("actions"), info("limit"))
+	case mcpcore.CauseReadLimit:
+		if !e.Alerted {
+			return ev, false
+		}
+		return add(alert.KindRefused, "the MCP server stopped the reads of agent %q (%s): %s. This is reported once a window at most; every refusal is in the receipts", e.Agent, where, alert.Field(e.Error))
 	case mcpcore.CauseRowLimit:
 		return add(alert.KindRefused, "the MCP server stopped an action that would change more than %s %s, the limit for one action (%s): %s. %s", info("limit"), unit, where, undone, limitOnce)
 	case mcpcore.CauseWindowRows:

@@ -4,10 +4,15 @@
 Все изменяемые поля и отказы; плохая связь — между esmcp и Jira стоит свой
 прокси, который теряет, задерживает и подменяет ответы настоящей Jira; убитый
 посреди изменения сервер; пределы правил; одобрение человеком через настоящую
-esapprove. Правда спрашивается у самой Jira, мимо esmcp и прокси. Меняется
-одна задача и возвращается, как была.
+esapprove; чтения с квитанцией и их предел; несколько агентов разом. Правда
+спрашивается у самой Jira, мимо esmcp и прокси. Меняется одна задача и
+возвращается, как была; с -more — ещё и названные (тоже возвращаются).
 
     JIRA_SITE=… JIRA_LOGIN=почта:токен python3 scripts/jira-live-deep.py -bin КАТАЛОГ [-issue KAN-1]
+        [-more KAN-2,KAN-3] [-aged 200] [-parts fields,network,limits,approvals,reads,together]
+
+-aged N: каждый сервер начинает с состояния, какое бывает у шлюза после суток
+работы N агентов (DECISIONS, п. 142), а не с пустого.
 
 Журнал CI видят все: адрес, почта, люди и ключи в печати заменены на ***.
 """
@@ -20,6 +25,7 @@ import http.server
 import json
 import os
 import queue
+import re
 import socket
 import subprocess
 import sys
@@ -33,6 +39,9 @@ import urllib.request
 ap = argparse.ArgumentParser()
 ap.add_argument("-bin", required=True, help="каталог с esmcp, esreceipt и esapprove")
 ap.add_argument("-issue", default="")
+ap.add_argument("-more", default="", help="ещё задачи, которые можно менять: для нескольких агентов разом")
+ap.add_argument("-aged", type=int, default=0, help="агентов в состоянии шлюза суточной давности")
+ap.add_argument("-parts", default="fields,network,limits,approvals,reads,together")
 args = ap.parse_args()
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(args.bin)
@@ -119,8 +128,8 @@ def stranger(path, secret):
         return e.code, None, e.headers.get(REASON)
 
 
-def real(field=None):
-    code, a = jira("GET", f"issue/{KEY}?fields=status,duedate,priority,summary,assignee")
+def real(field=None, key=""):
+    code, a = jira("GET", f"issue/{key or KEY}?fields=status,duedate,priority,summary,assignee")
     if code != 200:
         raise RuntimeError(f"Jira отдала задачу с кодом {code}")
     f = a["fields"]
@@ -134,7 +143,10 @@ def transitions():
 
 
 def restore():
-    """Вернуть задачу мимо esmcp: поля и статус."""
+    """Вернуть задачи мимо esmcp: поля и статус."""
+    for key, was in MORE.items():
+        if real(key=key) != was:  # их меняет только часть «несколько агентов», и только срок
+            jira("PUT", f"issue/{key}", {"fields": {"duedate": was["duedate"]}})
     now = real()
     put = {}
     for f in ("summary", "duedate"):
@@ -167,13 +179,15 @@ if not KEY:
     KEY = a["issues"][0]["key"]
 PROJECT = KEY.rsplit("-", 1)[0]
 START = real()
-say(f"задача {KEY}, статус «{START['status']}»")
+MORE = {k: real(key=k) for k in args.more.upper().split(",") if k}
+say(f"задача {KEY}, статус «{START['status']}»" + (f", и ещё {len(MORE)}" if MORE else "") +
+    (f"; у каждого сервера — состояние суток работы {args.aged} агентов" if args.aged else ""))
 
 
 # ---- прокси: настоящая Jira, но с плохой связью -------------------------------
 class Proxy(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    mode, changes, hold = "", [], threading.Event()
+    mode, changes, hold, reads = "", [], threading.Event(), 0
 
     def log_message(self, *a):
         pass
@@ -208,6 +222,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
+        Proxy.reads += 1
         self.answer(*self.upstream(None))
 
     def change(self):
@@ -251,10 +266,32 @@ VIA = f"http://127.0.0.1:{proxy.server_address[1]}"
 everyone = []
 
 
-class Esmcp:
-    """Один сервер: своя папка, свой ключ, свои правила. start — новый процесс."""
+def aged(agents):
+    """Состояние шлюза после суток работы стольких агентов: у каждого заняты все корзины окна."""
+    now, keep = int(time.time() * 1000), 24 * 3600 * 1000
+    out = {}
+    for i in range(agents):
+        out[f"agent{i:03d}"] = {
+            "keep": keep,
+            "spent": [{"t": now - k * (keep // 64) - 1000 - i, "r": 270 + i % 20, "n": 112} for k in range(63, 0, -1)],
+            "reads": [{"t": now - k * (keep // 32) - 1000 - i, "r": 1365 + i % 50, "b": 73488 + i} for k in range(31, 0, -1)]}
+    return out
 
-    def __init__(self, base, rule=None, http=None, secret=basic, more=None, desc=str):
+
+class Esmcp:
+    """Один сервер: своя папка, свой ключ, свои правила. start — новый процесс.
+    beside — ещё один процесс того же сервера (та же папка) для другого агента."""
+
+    def __init__(self, base, rule=None, http=None, secret=basic, more=None, desc=str, beside=None, agent="live-check"):
+        self.agent = agent
+        if beside:
+            self.dir, self.pub, self.secret = beside.dir, beside.pub, beside.secret
+            self.conf = f"mcp-{agent}.json"
+            with open(beside.p(beside.conf), encoding="utf-8") as f:
+                self.put(self.conf, json.dumps(dict(json.load(f), agent=agent)))
+            self.srv = None
+            return self.start()
+        self.conf = "mcp.json"
         self.dir = tempfile.mkdtemp()
         os.chmod(self.dir, 0o700)
         os.mkdir(self.p("out"), 0o700)
@@ -265,12 +302,17 @@ class Esmcp:
         self.pub = keygen(self.p("esmcp.key"))
         r = {"service": "jira", "who": "testers", "access": "write", "row_limit": 1, "window_rows": 500,
              "window": "1h", "actions_per_minute": 200} if rule is None else rule
-        self.put("rules.json", json.dumps({"groups": [{"name": "testers", "people": ["live-check"]}], "rules": [r]}))
+        self.put("rules.json", json.dumps({"groups": [{"name": "testers", "people": ["live-check"] + AGENTS}], "rules": [r]}))
         self.put("mcp.json", json.dumps({
             "system": "http", "http": {"description": "jira.json", "base_url": base, "secrets": {"login": "jira.login"},
                                        **(http or {})},
-            "agent": "live-check", "service": "jira", "policy": "rules.json", "key": "esmcp.key",
+            "agent": agent, "service": "jira", "policy": "rules.json", "key": "esmcp.key", "gateway": "esmcp-jira",
             "receipts": self.p("out/receipts.jsonl"), **(more or {})}))
+        if args.aged:
+            path = os.path.abspath(self.p("out/receipts.jsonl"))
+            self.put("esmcp.key.head-" + hashlib.sha256(f"{path}\0esmcp-jira".encode()).hexdigest()[:16], json.dumps({
+                "receipts": path, "gateway": "esmcp-jira", "key": self.pub, "seq": 0, "hash": "", "end": 0,
+                "state": {"agents": aged(args.aged)}}))
         everyone.append(self)
         self.srv = None
         self.start()
@@ -283,7 +325,7 @@ class Esmcp:
             f.write(text)
 
     def start(self):
-        self.srv = subprocess.Popen([os.path.join(BIN, "esmcp"), "-config", self.p("mcp.json")],
+        self.srv = subprocess.Popen([os.path.join(BIN, "esmcp"), "-config", self.p(self.conf)],
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(self.p("log"), "a"),
                                     text=True, bufsize=1)
         self.seq, self.lock, self.got = 0, threading.Lock(), {}
@@ -336,7 +378,8 @@ class Esmcp:
             return []
 
     def last(self):
-        r = self.receipts()
+        """Последняя квитанция этого агента."""
+        r = [x for x in self.receipts() if x.get("agent") == self.agent]
         return r[-1] if r else {}
 
     def end(self):
@@ -346,6 +389,9 @@ class Esmcp:
                 self.srv.wait(timeout=60)
             except subprocess.TimeoutExpired:
                 self.srv.kill()
+
+
+AGENTS = ["live-2", "live-3", "live-4"]
 
 
 def keygen(path):
@@ -722,15 +768,96 @@ def approvals():
         s.end()
 
 
+def reads():
+    say("\n8. Чтения: квитанция без данных и предел за окно")
+    rule = {"service": "jira", "who": "testers", "access": "write", "row_limit": 1, "window_rows": 50, "window": "1h",
+            "actions_per_minute": 100, "log_reads": True}
+    s = Esmcp(site, rule=rule)
+    bad, a = s.call("get_issue", key=KEY)
+    r, summary = s.last(), real("summary")
+    check("чтение с квитанцией: ответ пришёл", not bad and summary in json.dumps(a, ensure_ascii=False), a)
+    check("в квитанции — кто, чем, что и сколько", r.get("outcome") == "read" and r.get("tool") == "get_issue" and r["read"]["rows"] == 1 and
+          r["read"]["bytes"] > 100 and KEY in json.dumps(r), r)
+    check("самих данных в квитанции нет", summary not in json.dumps(r, ensure_ascii=False), r)
+    bad, a = s.call("find_issues", jql=f'project = "{PROJECT}" ORDER BY created ASC')
+    found = s.last()["read"]["rows"]
+    check("поиск: сосчитаны все найденные задачи", not bad and found == len(re.findall(rf'"{PROJECT}-[0-9]+"', json.dumps(a))) and found > 1, (found, str(a)[:200]))
+    bad, a = s.call("find_issues", jql="такого языка нет")
+    check("отказ Jira на чтение: квитанция есть, её слов в ней нет", bad and s.last().get("outcome") == "failed" and "JQL" not in json.dumps(s.last().get("error", "")), s.last())
+    s.end()
+
+    Proxy.reads, Proxy.mode = 0, ""
+    s = Esmcp(VIA, rule=dict(rule, window_read_rows=found + 2, max_rows=found + 2))
+    for i in (1, 2):
+        bad, a = s.call("get_issue", key=KEY)
+        check(f"предел {found + 2} записей в час: чтение {i}", not bad, a)
+    bad, a = s.call("find_issues", jql=f'project = "{PROJECT}" ORDER BY created ASC')
+    check("поиск ровно до предела проходит", not bad, a)
+    asked = Proxy.reads
+    bad, a = s.call("get_issue", key=KEY)
+    r = s.last()
+    check("следующее чтение — отказ со словами о пределе", bad and "the limit is" in str(a) and r.get("cause") == "read-limit", a)
+    check("людям об этом — тревога, и одна", r.get("alerted") is True and s.call("get_issue", key=KEY)[0] and not s.last().get("alerted"), s.last())
+    check("Jira за пределом не спрошена", Proxy.reads == asked, Proxy.reads - asked)
+    check("данных в отказе нет", summary not in json.dumps(a, ensure_ascii=False), a)
+    s.srv.kill()
+    s.srv.wait()
+    s.start()
+    bad, a = s.call("get_issue", key=KEY)
+    check("сервер убит и поднят: счёт чтений не забыт", bad and s.last().get("cause") == "read-limit" and Proxy.reads == asked, a)
+    committed("менять можно и за пределом чтений", s, s.update(duedate=day(120)), duedate=day(120))
+    s.end()
+
+    s = Esmcp(site, rule=dict(rule, window_read_rows=found, max_rows=found))
+    s.call("get_issue", key=KEY)
+    bad, a = s.call("find_issues", jql=f'project = "{PROJECT}" ORDER BY created ASC')
+    check("поиск больше остатка предела: отказ, и ни одной задачи в ответе", bad and f"{PROJECT}-" not in str(a) and s.last()["read"]["rows"] == found, a)
+    s.end()
+
+
+def together():
+    say("\n9. Несколько агентов разом: четыре процесса одной цепочки квитанций")
+    a = Esmcp(site, rule={"service": "jira", "who": "testers", "access": "write", "row_limit": 1, "window_rows": 4, "window": "1h", "actions_per_minute": 100})
+    team = [a] + [Esmcp(site, beside=a, agent=n) for n in AGENTS]
+    keys = (list(MORE) + [KEY])[:len(team)]
+
+    def round_(n, target):
+        qs = [(s, k, day(n + i), s.send("tools/call", {"name": "update_issue", "arguments": {"key": k, "fields": {"duedate": day(n + i)}, "reason": "разом"}}))
+              for i, (s, k) in enumerate(zip(team, target))]
+        for s, k, want, q in qs:
+            q.get(timeout=180)
+        return qs
+
+    if len(keys) == len(team):
+        for turn, n in enumerate((130, 140)):
+            qs = round_(n, keys)
+            check(f"каждый свою задачу, круг {turn + 1}: сделано у всех", all(s.last().get("outcome") == "committed" for s, *_ in qs), [s.last().get("outcome") for s, *_ in qs])
+            check(f"каждый свою задачу, круг {turn + 1}: в Jira то, что просил каждый", all(real("duedate", k) == want for _, k, want, _ in qs), [(want, real("duedate", k)) for _, k, want, _ in qs])
+    qs = round_(150, [KEY] * len(team))
+    outs = [(s.last().get("outcome"), s.last().get("seen")) for s, *_ in qs]
+    check("все одну задачу: каждый сказал о своём, в Jira — одно из просимых", real("duedate") in [w for _, _, w, _ in qs] and
+          all(o in ("committed", "unknown") for o, _ in outs), outs)
+    note(f"все одну задачу: {outs}")
+    left = 4 - 3 if len(keys) == len(team) else 4 - 1
+    for _ in range(left):
+        a.update(duedate=day(160))
+    refused("предел у каждого свой и общий для всех процессов: пятое изменение", lambda: a.update(duedate=day(161)))
+    check("причина — предел окна", a.last().get("cause") == "window-rows", a.last())
+    for s in team[1:]:
+        s.end()
+    a.end()
+
+
 try:
-    for part in (fields, network, limits, approvals):
+    parts = dict(fields=fields, network=network, limits=limits, approvals=approvals, reads=reads, together=together)
+    for part in [parts[x] for x in args.parts.split(",")]:
         try:
             part()
         except Exception as e:  # noqa: BLE001 — остальные части и возврат задачи нужны при любом сбое
             check(f"часть «{part.__name__}» дошла до конца", False, f"{type(e).__name__}: {e}, строка {e.__traceback__.tb_next and e.__traceback__.tb_next.tb_lineno}")
         restore()
 finally:
-    say("\n8. Итог по квитанциям")
+    say("\n10. Итог по квитанциям")
     for s in everyone:
         s.end()
     broken = leaks = 0
@@ -747,6 +874,8 @@ finally:
     check(f"подписи и цепочки целы у всех серверов ({len(everyone)})", not broken, broken)
     check("ключа Jira нет ни в квитанциях, ни в журналах", not leaks, leaks)
     check("задача возвращена, как была", restore() == START, "верните поля руками")
+    if MORE:
+        check("остальные задачи возвращены", {k: real(key=k) for k in MORE} == MORE, "верните сроки руками")
     say(f"\nИТОГ: сошлось {passed}, не сошлось {len(failed)}")
     for f in failed:
         say("  - " + f)

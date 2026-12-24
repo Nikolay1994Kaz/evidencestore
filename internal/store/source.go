@@ -139,7 +139,7 @@ func (s *Store) proofSource(source, subject string, from, to time.Time, withDEK 
 	}
 	if closing < 0 {
 		s.chainMu.Unlock()
-		return proof.SourceBundle{}, fmt.Errorf("%w: no time-stamp after %s, %s past the window, yet: the store takes one every tsa.every while records arrive and at least once an hour",
+		return proof.SourceBundle{}, fmt.Errorf("%w: no time-stamp after %s, %s past the window, yet: the store takes one every tsa.every while records arrive and at least once an hour; from that time on, evidencestore stamp takes one at once",
 			ErrWindow, to.Add(proof.WindowEdge).UTC().Format(time.RFC3339), proof.WindowEdge)
 	}
 	// Верхний край — хвосты первой метки, заверившей звено после токена

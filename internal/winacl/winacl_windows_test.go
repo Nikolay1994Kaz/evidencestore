@@ -210,3 +210,41 @@ func TestWindowsCheckConfig(t *testing.T) {
 		t.Fatalf("closed config in an open directory: %v, want ErrOpen about the directory", err)
 	}
 }
+
+// ⭐ Папку в ProgramData заводит любой пользователь машины и остаётся её
+// владельцем: список доступа он закроет от остальных, а настройки в ней —
+// его. Свои — SYSTEM, администраторы и тот, кто запустил программу.
+func TestWindowsCheckOwner(t *testing.T) {
+	dir := t.TempDir()
+	if err := CheckOwner(dir, ""); err != nil {
+		t.Fatalf("a folder of this account: %v", err)
+	}
+	owner := func(sddl string) error {
+		sd, err := windows.SecurityDescriptorFromString(sddl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sid, _, err := sd.Owner()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, sid, nil, nil, nil)
+	}
+	if err := owner("O:BA"); err != nil {
+		t.Skipf("this account may not give its folder to the administrators: %v", err)
+	}
+	if err := CheckOwner(dir, ""); err != nil {
+		t.Errorf("a folder of the administrators: %v", err)
+	}
+	// Чужой владелец: гостевая группа машины. Поставить его может только
+	// администратор с правом восстановления — на машине CI он есть.
+	if err := exec.Command("icacls", dir, "/setowner", "*S-1-5-32-546").Run(); err != nil {
+		t.Skipf("icacls /setowner: %v", err)
+	}
+	if err := CheckOwner(dir, "a reason"); !errors.Is(err, ErrOpen) || !strings.Contains(err.Error(), "a reason") || !strings.Contains(err.Error(), "/setowner") {
+		t.Errorf("a folder of somebody else: %v, want ErrOpen with the reason and the command", err)
+	}
+	if err := exec.Command("icacls", dir, "/setowner", "*S-1-5-32-544").Run(); err != nil {
+		t.Error(err)
+	}
+}
