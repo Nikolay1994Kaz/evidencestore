@@ -21,7 +21,7 @@ On this page:
 ## In short
 
 - **Every push** to master and every pull request runs all tests on Linux with a live PostgreSQL, the tests of the Windows and macOS programs on those systems, the installers on clean machines, the installation in Docker and the browser extension in Chrome. A release is published only when all of this passes.
-- **More than 3,900 bugs** were put into the code one at a time, in 84 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
+- **More than 3,900 bugs** were put into the code one at a time, in 85 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
 - **Simulations** crash the store, lose its disk and turn its clock at random places, and compare the result with a separate model of what must be there.
 - **A whole office** was played on one machine with real models, a real PostgreSQL, 1C and Jira. There was no change without a receipt, and no receipt of a change that was not there.
 - **A working day of that office** followed: 25 employees and four bots at once, two managers who decide, fourteen crashes and stops and 250 faults of the systems in 25 minutes. Of 18,038 actions, 9,755 changed something, and every change in every system matched its receipt.
@@ -280,7 +280,7 @@ GWSIM_SEEDS=500 go test -timeout 0 -run TestSimulation ./internal/mcpcore/
 
 A green test run says that the tests pass. It does not say that they would notice a bug. So a script changes one place of the code at a time, such as a dropped check, two steps swapped or a forgotten flush, and runs the tests of that part. If a test fails, the bug is caught. If none fails, a test is missing and gets written, or the change changes nothing and leaves the set.
 
-There are **84 sets with more than 3,900 bugs** in [`scripts/mutations/`](../scripts/mutations/). The largest:
+There are **85 sets with more than 3,900 bugs** in [`scripts/mutations/`](../scripts/mutations/). The largest:
 
 | Set | Part of the code | Bugs |
 |---|---|---|

@@ -52,7 +52,7 @@ check("timeout", not ok and "longer than 5s" in t and el < 9, (el, t))
 ok, t = a.call("execute", {"sql": "update accounts set note = 'after-timeout' where id = 40", "reason": "x"}); check("execute after timeout", ok, t)
 ok, t = b.call("query", {"sql": "select count(*) from pg_stat_activity where usename = 'esmcp_bot' and state <> 'idle'"}); check("nothing left running", ok and '"1"' in t, t)
 # ошибка команды и следующее действие
-ok, t = a.call("execute", {"sql": "update accounts set balance = 1/0 where id = 1", "reason": "x"}); check("statement error", not ok and "division by zero" in t, t)
+ok, t = a.call("execute", {"sql": "update accounts set balance = 1/0 where id = 1", "reason": "x"}); check("statement error", not ok and "division_by_zero" in t, t)
 ok, t = a.call("execute", {"sql": "update accounts set note = 'after-error' where id = 41", "reason": "x"}); check("execute after error", ok, t)
 # два сеанса одновременно
 def burst(s, base, out):

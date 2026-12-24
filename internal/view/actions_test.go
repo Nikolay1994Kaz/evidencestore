@@ -831,6 +831,32 @@ func TestActionsKeepLongTextOutOfTheList(t *testing.T) {
 	}
 }
 
+// П. 144: сверка отката — чтение. Отказ ей по пределу чтений стоит своей
+// строкой, а среди откатов действия его нет: иначе такими отказами занимались бы
+// места настоящих. Удавшаяся сверка — в сводке чтений.
+func TestActionsPreviewIsNotAnUndo(t *testing.T) {
+	pg := newMCP(t, t.TempDir(), "pg", "esmcp", 3)
+	done := pg.act("ivanov", "execute", "первое", "update t set a = 1", map[string]any{"outcome": "committed", "rows": 1})
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	pg.write("seen", stepOutcome, map[string]any{"action_id": "seen", "time": at, "agent": "ivanov", "tool": "undo_preview", "outcome": "read", "undoes": done, "read": map[string]any{"rows": 2, "bytes": 300}})
+	for i := 0; i < 2*maxUndosOfOne; i++ {
+		id := fmt.Sprintf("refused-%d", i)
+		pg.write(id, stepOutcome, map[string]any{"action_id": id, "time": at, "agent": "ivanov", "tool": "undo_preview", "outcome": "refused", "cause": "read-limit", "undoes": done, "read": map[string]any{"rows": 2, "bytes": 300}})
+	}
+	u, b := pg.intent("ivanov", "undo_apply", "верни", "", map[string]any{"undoes": done})
+	pg.settle(u, b, map[string]any{"outcome": "committed", "rows": 1})
+	a := actionsOf(t, pg.source())
+	if e := a.List(ActionQuery{Text: "первое"}); len(e) != 1 || e[0].Undo == nil || e[0].Undo.ID != u {
+		t.Errorf("the undo after refused previews: %+v", e)
+	}
+	if n := len(a.undos[done]); n != 1 {
+		t.Errorf("undos of the action remembered: %d, want 1", n)
+	}
+	if e := a.List(ActionQuery{User: "ivanov", Limit: 1000}); len(e) != 2*maxUndosOfOne+2 {
+		t.Errorf("the refusals themselves: %d rows", len(e))
+	}
+}
+
 // P-855: отказы по правилам в откате (номер действия — со слов агента, в
 // счёт частоты они не идут) не занимают мест откатов у действия: настоящий
 // откат после сотни таких отказов — у действия. Сами отказы — своими

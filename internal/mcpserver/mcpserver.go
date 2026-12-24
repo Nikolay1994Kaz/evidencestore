@@ -315,7 +315,8 @@ var tools = []map[string]any{
 			"Give one statement in `sql`, or several in `statements`: they run in that order, in one transaction. " +
 			"Each statement is a single SELECT, INSERT, UPDATE, DELETE, MERGE or VALUES. The server runs the transaction itself, " +
 			"so BEGIN, COMMIT, ROLLBACK, SET, DO, CALL and schema changes are refused before anything runs. " +
-			"Returns the action id, the transaction id and what each statement did. The previous values of every changed row are kept, so the action can be undone by a human.",
+			"Returns the action id, the transaction id and what each statement did. " +
+			"The error of a statement that has already run comes without the values: its code and kind, and the names of the table, the column and the constraint. The previous values of every changed row are kept, so the action can be undone by a human.",
 		"inputSchema": map[string]any{"type": "object", "additionalProperties": false,
 			"properties": map[string]any{
 				"sql": map[string]any{"type": "string", "description": "One statement. Use `statements` for several."},
@@ -545,7 +546,7 @@ func (s *Server) latest(n int) ([]Receipt, error) {
 	}
 	var out []Receipt
 	for _, e := range list {
-		out = append(out, receiptFrom(e))
+		out = append(out, shown(receiptFrom(e)))
 	}
 	return out, nil
 }
@@ -597,17 +598,21 @@ func (s *Server) undo(actionID, reason, approval string, apply bool) (string, er
 		return "", fmt.Errorf("action %s is itself an undo (of %s): undoing it would make that change again. Ask a person", actionID, target.Undoes)
 	}
 	if !apply {
-		c, err := s.checkUndo(actionID, target)
-		if errors.Is(err, ErrSharedRole) {
-			// Сверка — чтение: своей квитанции у неё нет, а отказ по роли
-			// квитанцию оставляет (P-522).
-			s.core.Note("undo_preview", &Receipt{Action: gateway.Action{Reason: reason, Undoes: actionID, Cause: CauseRole}}, err)
-		}
-		if err != nil {
-			return "", err
-		}
-		text, _ := json.Marshal(c.out)
-		return string(text), nil
+		// Сверка — чтение: в расхождениях — значения строк, прежние и нынешние. Под
+		// правилом с учётом чтений она в том же счёте, что query (п. 144).
+		return s.core.Read(s.ctx, "undo_preview", &Receipt{Action: gateway.Action{Reason: reason, Undoes: actionID}}, func() (string, int, error) {
+			c, err := s.checkUndo(actionID, target)
+			if errors.Is(err, ErrSharedRole) {
+				// Отказ по роли квитанцию оставляет и без учёта чтений (P-522).
+				s.core.Note("undo_preview", &Receipt{Action: gateway.Action{Reason: reason, Undoes: actionID, Cause: CauseRole}}, err)
+				err = mcpcore.Noted(err)
+			}
+			if err != nil {
+				return "", 0, mcpcore.Say(err)
+			}
+			text, _ := json.Marshal(c.out)
+			return string(text), len(c.conflicts), nil
+		})
 	}
 	// Откат — тоже действие агента: под тем же замком и пределами, что
 	// execute (P-249), — каркас действия у ядра (mcpcore.Act). Частота —
@@ -729,6 +734,13 @@ func (s *Server) undo(actionID, reason, approval string, apply bool) (string, er
 		c.out["differs_from_before"] = applied.Differ
 	}
 	delete(c.out, "to_apply")
+	if s.lim().LogReads && len(c.conflicts) > 0 {
+		// Значения строк — чтение: их отдаёт undo_preview, и там они в счёте.
+		for i := range c.conflicts {
+			c.conflicts[i].Columns = nil
+		}
+		c.out["note"] = "the values of the rows in `conflicts` are not here: undo_preview shows them"
+	}
 	text, _ := json.Marshal(c.out)
 	return string(text), nil
 }
@@ -781,6 +793,7 @@ func undoCommitLost(xid string) string {
 type undoCheck struct {
 	plan          *pgundo.Plan
 	ok, done, bad int
+	conflicts     []pgundo.Conflict // показанные расхождения (в out — они же)
 	out           map[string]any
 }
 
@@ -834,7 +847,7 @@ func (s *Server) checkUndo(actionID string, target *Receipt) (undoCheck, error) 
 	}
 	out := map[string]any{"action_id": actionID, "xid": target.XID, "row_changes": plan.Changes, "undo_steps": len(plan.Steps),
 		"to_apply": ok, "already_as_before": done, "conflicts_total": bad, "conflicts": conflicts}
-	return undoCheck{plan: plan, ok: ok, done: done, bad: bad, out: out}, nil
+	return undoCheck{plan: plan, ok: ok, done: done, bad: bad, conflicts: conflicts, out: out}, nil
 }
 
 // run исполняет запрос; соединение, сломавшееся не по вине запроса, бросает,
@@ -869,7 +882,8 @@ func (u undoDB) Query(sql string) ([]pgwire.Result, error) {
 	if err != nil && !errors.As(err, &pg) {
 		u.s.drop()
 	}
-	return res, err
+	// Откат возвращает строкам прежние значения, и отказ базы пересказал бы их.
+	return res, noData(err)
 }
 
 // pipe исполняет пачку команд расширенным протоколом (pgwire.Pipeline);
@@ -1045,7 +1059,13 @@ func (s *Server) execute(stmts []string, reason, approval string) (string, error
 	if err != nil {
 		return "", err
 	}
-	res := map[string]any{"action_id": rc.ActionID, "xid": rc.XID, "outcome": rc.Outcome, "statements": rc.Tags}
+	res := map[string]any{"action_id": rc.ActionID, "xid": rc.XID, "outcome": rc.Outcome}
+	if rc.Untold {
+		res["note"] = s.lim().UntoldText()
+		out, _ := json.Marshal(res)
+		return string(out), nil
+	}
+	res["statements"] = rc.Tags
 	// Строки сосчитаны, только когда у агента есть пределы. Их бывает больше,
 	// чем в тегах: остальные изменили триггеры и каскады базы. Без этого числа
 	// агент видел «UPDATE 3» и писал человеку, что связанные данные прежние.
@@ -1152,8 +1172,10 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 	// SELECT среди команд) в память не идут (P-462).
 	keep := b.keep(pgwire.Keep{})
 	all, err := s.timed(func() ([]pgwire.Result, error) { return s.pipe(b.sqls, keep) })
+	numbers := 0
 	for _, r := range b.agent(all) {
-		rc.Tags = append(rc.Tags, r.Tag)
+		tag := tagOf(r.Tag)
+		rc.Tags, numbers = append(rc.Tags, tag), numbers+len(tag)
 	}
 	if errors.Is(err, errTimeout) {
 		// Соединение закрыто, транзакция откатилась вместе с ним. Тревога —
@@ -1259,8 +1281,9 @@ func (s *Server) transaction(st *mcpcore.Step, rc *Receipt, stmts []string) erro
 			return st.Unknown(map[string]any{"xid": rc.XID, "rows": rc.Rows}, fmt.Errorf("%s: the action may have been committed (transaction %s). "+
 				"Do not repeat it: the operators are alerted to check the transaction", what, rc.XID))
 		}
-		return fail(err)
+		return fail(noData(err))
 	}
+	st.Numbers(numbers)
 	st.Committed()
 	return nil
 }

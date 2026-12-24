@@ -42,6 +42,9 @@ type fakeDB struct {
 	// сколько заборов было.
 	fence  func(sql string) ([]pgwire.Result, error)
 	fences int
+	// failRun — как fail, но команда агента падает не при разборе (PREPARE), а
+	// когда исполняется (EXECUTE).
+	failRun map[string]error
 }
 
 // fenceAnswer — ответ базы на забор: его транзакция — номер f.
@@ -147,6 +150,11 @@ func (d *fakeDB) step(sql string) ([]pgwire.Result, error) {
 	rest, isPrepare := strings.CutPrefix(sql, "PREPARE ")
 	if !isPrepare {
 		if name, ok := strings.CutPrefix(sql, "EXECUTE "); ok {
+			for sub, err := range d.failRun {
+				if strings.Contains(d.prepared[name], sub) {
+					return nil, err
+				}
+			}
 			return d.answer(d.prepared[name])
 		}
 		return d.answer(sql)

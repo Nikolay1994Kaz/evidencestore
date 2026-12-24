@@ -261,10 +261,12 @@ The list of tools follows the agent's rule, and the descriptions carry the limit
 | `query` | `read` or `write` | Runs one `SELECT` in a read-only transaction. Gives at most `max_rows` rows of the rule (200 by default) and at most 16 MB of them. The rest of the answer is not kept, and the result says `truncated` |
 | `actions` | `read` or `write` | Lists the agent's latest actions from its receipts, made in any of its sessions, with their transaction ids and outcomes. Undos and refused reads are in the list. `limit` is 1 to 50, 10 by default |
 | `execute` | `write` | Runs a change as one transaction: one statement in `sql`, or up to 100 in `statements`, in order. `reason` says why, and goes into the receipts. The answer has the number of the action, its transaction, its outcome and what each statement did |
-| `undo_preview` | `write`, when the settings have `undo` | Shows what undoing one of the agent's own actions would change. Changes nothing |
+| `undo_preview` | `write`, when the settings have `undo` | Shows what undoing one of the agent's own actions would change. Changes nothing. Counts as [a read](reads.md) |
 | `undo_apply` | `write` with `"undo": true`, when the settings have `undo` | [Undoes one of the agent's own actions](undo.md#undo-by-an-agent) |
 
 These are the tools of PostgreSQL. The tools of [1C](1c.md#tools) and of [a system with an HTTP API](http.md) are on their pages.
+
+**When a statement fails.** An error found before anything ran, such as a misspelt table, comes to the agent in full. An error of a statement that has already run comes without the values: `unique_violation (constraint "clients_phone_key", table "public.clients") (SQLSTATE 23505)`. PostgreSQL would repeat the row in it, and an agent could read the table that way ([What the answer to a change tells](reads.md#what-the-answer-to-a-change-tells)). The words of your own triggers do reach the agent. The full text is in the log of the database.
 
 With limits, the answer of `execute` also has `rows`: how many rows the action changed in all. A `note` says so when triggers, cascades or `WITH` changed more rows than the statements report.
 
@@ -564,7 +566,7 @@ This section is for a developer of an MCP client, and for whoever reads the log 
 - The agent named in the receipts is whoever holds the token. A personal token given to a colleague, or copied from an employee's computer, names the employee.
 - Over stdio a client that gives up on a call does not stop it. The call runs to its end within `statement_timeout`, and an action may commit; `actions` shows its outcome. On SIGTERM, Ctrl+C or a closed terminal (SIGHUP) the server lets the call in progress finish and write its outcome, and then exits. A client that dies in the middle does not take the server with it.
 - An answer of `query` waits for a client that reads slowly, with no time limit. So an agent with a token can hold memory that way: up to 16 answers at once.
-- The text of a database error is kept to its first 8 KiB for each field, because PostgreSQL repeats in an error what it was given.
+- The text of a database error in the answer to `query` is kept to its first 8 KiB for each field, because PostgreSQL repeats in an error what it was given.
 - A `COMMIT` that the database does not answer within `reply_timeout` ends as `unknown`, like a broken connection. With `reply_timeout` off the call waits until TCP gives up.
 - An agent that needs to change the schema of a database needs another path: only `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` and `VALUES` go through.
 

@@ -12,6 +12,7 @@ On this page:
 - [Step 4. Set the limit](#step-4-set-the-limit)
 - [What happens at the limit](#what-happens-at-the-limit)
 - [What a receipt of a read holds](#what-a-receipt-of-a-read-holds)
+- [What the answer to a change tells](#what-the-answer-to-a-change-tells)
 - [How the limit is counted](#how-the-limit-is-counted)
 - [Limits of this protection](#limits-of-this-protection)
 
@@ -103,18 +104,46 @@ rule 1: group managers -> read: reads of up to 200 rows, all reads up to 2000 ro
 
 The data is not in the receipt. The text of the system's error is not there either, because an error can repeat the data. The receipt is signed and chained like the receipt of an action.
 
+A preview of an undo (`undo_preview`) is a read too. For the rows that somebody changed after the action it shows the earlier and the present values. Its receipt names the action instead of a query, and its rows are those it showed.
+
 **The answer goes to the agent after its receipt is on the disk.** If the receipt cannot be written, the agent gets no data and is told why. This costs a read one more write to the disk, a few milliseconds. The reads and the actions of one server share one chain of receipts.
+
+## What the answer to a change tells
+
+`execute` returns no rows, but its answer can still carry data. A database repeats values in the text of an error, and an agent could make a statement fail on purpose to read them there. It can also make the number of rows of a statement say something: `UPDATE 7` may be a digit of a phone. So for a server before PostgreSQL:
+
+| Part of the answer | What the agent gets |
+|---|---|
+| An error before anything ran: a misspelt table, a wrong literal | The full text. It has only the agent's own words and names from the catalog |
+| An error of a statement that has already run, of a deferred constraint, of the commit or of an undo | The code, the kind, and the names of the constraint, the column and the table. No values |
+| The words of your own function or trigger (`RAISE EXCEPTION`), of a missing right, of a statement cancelled by a timeout or stopped by a lock | The first 300 bytes, because the agent needs them. They are counted with the reads |
+| The number of rows of `INSERT`, `UPDATE`, `DELETE` and `MERGE` | As before. Counted with the reads, about ten bytes a statement |
+| The number of rows of a `SELECT` inside `execute` | Not given: the answer says `SELECT` |
+| The rows in `conflicts` of `undo_apply` | Their keys. With `log_reads` or a limit of reads the values are left to `undo_preview` |
+
+An error then looks like this:
+
+```
+action 20261224T120000Z-1f2e3d4c5b6a failed and was rolled back: postgres: ERROR: unique_violation (constraint "clients_phone_key", table "public.clients") (SQLSTATE 23505)
+```
+
+**Past the limit of reads, changes still go through.** The agent is told whether the action is committed, without the numbers of rows and without the words of a trigger. The receipt of such an action has `untold`, and the numbers are in it for people.
+
+**No receipt has the text of such an error**, whatever the rule. A receipt goes to the evidence store, and nothing can be taken out of there. The full text is in the log of the database, where PostgreSQL writes it by itself.
 
 ## How the limit is counted
 
 - The limit is counted for the agent, over all its sessions. A restart does not reset it.
 - The bytes are those of the answer as the agent gets it, with the names of the columns. The bytes of an error are counted too. A kilobyte is 1024 bytes.
+- The numbers of rows and the words of a trigger in the answer to a change are counted in bytes, not in rows. Their size is in the receipt of the action, in `told`. The manager's page does not add them to the reads.
 - The window is counted in 32 parts. A read is forgotten up to one part later than the window says, never earlier.
 
 ## Limits of this protection
 
 - The limit bounds how much, not what: 200 rows are 200 customers. What an agent must never see is closed by the rights ([step 1](#step-1-close-what-the-agent-does-not-need)).
-- What `execute` returns has no rows, so data does not leave that way. The text of an error of a statement in `execute` does reach the agent and is not counted. `actions_per_minute` bounds how many there are.
+- An agent that may change rows always learns whether an action went through, how long it took, with which code it failed, and how many rows a refused action would have changed. That is a few bytes an action, and they are not counted. `actions_per_minute` bounds how many actions there are, so set it next to a limit of reads.
+- With `window_read_rows` alone, one row can hold a thousand phones, and so can the text of an error of `query`. `window_read_kb` bounds both.
+- For 1C and a system with an HTTP API the answer to a change is not counted. It names the objects that were changed, and in an HTTP system it shows the earlier values of the changed fields: one record an action. The text of an error goes to the agent and into the receipt as the system gave it. There an agent sends values, not expressions, so it cannot choose what the system repeats.
 - Reads past the MCP server, such as the agent's own read-only connection to the database, are neither counted nor in the receipts.
 
 ## See also

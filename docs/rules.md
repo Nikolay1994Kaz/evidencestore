@@ -136,6 +136,7 @@ The gateway does not start with a route it does not have, with another form of `
 - **A rule to write without its limits is an error**: `row_limit`, `window_rows` and `window` have to be there.
 - **A rule to read takes no word about changes.** Even `"undo": false` in it is an error.
 - **A limit of reads turns the receipts of reads on**, because the limit is counted by them. So `"log_reads": false` next to such a limit is an error.
+- **The answers to changes count toward `window_read_kb` too**, for a server before PostgreSQL: the numbers of rows and the words of your triggers. For an agent that may change rows, set `actions_per_minute` next to a limit of reads ([What the answer to a change tells](reads.md#what-the-answer-to-a-change-tells)).
 - **One `window` serves both** the changes and the reads of a rule.
 - **`approve_over` needs the section `approvals`** in the settings of the server ([Approvals](approvals.md)).
 - **In a system with an HTTP API one call changes one record.** Write `"row_limit": 1`. Only `"approve_over": 0` has a meaning there: every change waits for a person.

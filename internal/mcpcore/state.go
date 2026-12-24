@@ -132,7 +132,8 @@ func (s *state) of(agent string) *usage {
 //     неизвестного (rows_unknown — худший случай); отказ за частоту и по роли
 //     — не в счёт (P-522); тревога (alerted) — время; действие, которому
 //     нужно одобрение, — запрос (ask), пошедшее по одобрению — тратит его;
-//   - чтение с квитанцией (Read) — в счёт чтений, кроме отказа;
+//   - чтение с квитанцией (Read) — в счёт чтений, кроме отказа; туда же —
+//     слова системы и числа строк в ответе на действие (Told);
 //   - прочая квитанция не действия (чтение без счёта — только тревога по роли,
 //     чужое тело) — ничего.
 //
@@ -205,6 +206,9 @@ func (c *Core) count(s *state, a gateway.Action, r gateway.Receipt) {
 		}
 		if a.Read != nil && a.Outcome != "refused" {
 			u.Reads = append(u.Reads, given{At: at.UnixMilli(), Rows: a.Read.Rows, Bytes: a.Read.Bytes})
+		}
+		if action && a.Told > 0 {
+			u.Reads = append(u.Reads, given{At: at.UnixMilli(), Bytes: a.Told})
 		}
 		if a.Alerted && (a.Cause == CauseRate || a.Cause == CauseRole || a.Cause == CauseReadLimit) && at.UnixMilli() > u.Alerted[a.Cause] {
 			if u.Alerted == nil {

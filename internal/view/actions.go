@@ -716,8 +716,9 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 		// номер действия в нём — со слов агента, которому откатывать не
 		// дали, и в счёт частоты такие отказы не идут — ими можно было бы
 		// занять все maxUndosOfOne мест у чужого действия и спрятать
-		// настоящий откат.
-		if list := a.undos[e.Undoes]; len(list) < maxUndosOfOne && !refusedByRules(b.Cause) {
+		// настоящий откат. Сверка (undo_preview) — чтение, а не откат: отказ
+		// ей по пределу чтений — тоже только своей строкой (п. 144).
+		if list := a.undos[e.Undoes]; len(list) < maxUndosOfOne && !refusedByRules(b.Cause) && b.Tool != "undo_preview" {
 			a.undos[e.Undoes] = append(list, e)
 		}
 	}

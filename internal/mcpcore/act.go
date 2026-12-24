@@ -97,6 +97,8 @@ type Step struct {
 	// notStarted — функция адаптера сказала: действие не началось
 	// (NotStarted), квитанции исхода не будет.
 	notStarted bool
+	// numbers — байты чисел строк в ответе (Numbers).
+	numbers int64
 	// decision — решение человека, по которому действие идёт (UseApproval);
 	// nil — без одобрения.
 	decision *approval.Decision
@@ -272,6 +274,10 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 	if err != nil {
 		a.Error = err.Error()
 	}
+	// Слова системы в ошибке и числа строк — в счёт чтений агента, под его
+	// замком: до квитанции, которая этот счёт и меняет (told.go).
+	err, counted := c.tell(ctx, a, err, st.numbers)
+	defer counted()
 	// Агент мог не узнать, чем действие кончилось: клиент отказался, когда оно
 	// уже шло, или молча перестал ждать — по stdio об этом не сказано никак, и
 	// судить остаётся по времени. То же — об отказе, который рассказал агенту о

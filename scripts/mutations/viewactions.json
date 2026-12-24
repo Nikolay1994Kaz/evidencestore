@@ -219,8 +219,8 @@
     {
       "name": "W36 откатов одного действия помнится сколько угодно",
       "file": "internal/view/actions.go",
-      "old": "len(list) < maxUndosOfOne && !refusedByRules(b.Cause) {",
-      "new": "len(list) < maxUndosOfOne+1000 && !refusedByRules(b.Cause) {"
+      "old": "len(list) < maxUndosOfOne && !refusedByRules(b.Cause) && b.Tool",
+      "new": "len(list) < maxUndosOfOne+1000 && !refusedByRules(b.Cause) && b.Tool"
     },
     {
       "name": "W37 текст ошибки в строке списка не обрезан (P-720)",
