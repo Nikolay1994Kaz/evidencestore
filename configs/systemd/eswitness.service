@@ -1,7 +1,7 @@
 # Свидетель голов C2SP как служба systemd: /etc/systemd/system/eswitness.service.
 # Держит его не администратор хранилища. Пути — как в
 # configs/eswitness.example.json; ключ свидетеля заводит eswitness init до
-# первого запуска (docs/copy-and-witness.md, Cosigning witnesses).
+# первого запуска (docs/witnesses.md, Cosigning witnesses).
 [Unit]
 Description=eswitness: C2SP witness that cosigns evidencestore chain heads
 Documentation=https://github.com/Nikolay1994Kaz/evidencestore

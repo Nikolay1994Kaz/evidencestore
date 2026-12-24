@@ -107,8 +107,8 @@ The machine needs Docker.
         the model that reads documents and knowledge bases: an embedding model
         of Ollama, such as bge-m3, which reads Russian and Kazakh; without it,
         the small English model the image comes with. --no-embeddings undoes
-        it. A change makes the knowledge bases need reindexing (Admin Panel,
-        Settings, Documents).
+        it. A change makes the knowledge bases need reindexing (in the chat,
+        as its administrator: Settings, Documents).
   --embeddings-url URL
         the address of that Ollama, http://127.0.0.1:11434 by default.
   --image IMAGE
@@ -116,7 +116,7 @@ The machine needs Docker.
         default.
   --force
         a new token for the chat's service and the gateway's rules written
-        anew (the rules of the database servers in the file stay).
+        anew (the rules of the MCP servers in the file stay).
   --remove
         delete the chat's service and container; its data, its settings and
         what it added to the gateway stay.
@@ -269,7 +269,7 @@ def open_url(req, timeout, context=None):
         handlers.append(urllib.request.HTTPSHandler(context=context))
     return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
 
-# Версия Open WebUI, с которой шлюз проверен (docs/testing.md).
+# Версия Open WebUI, с которой шлюз проверен (docs/testing-log.md).
 IMAGE = "ghcr.io/open-webui/open-webui:v0.14.0"
 DNS = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 EMAIL = re.compile(r"^[A-Za-z0-9._-]{1,128}@([A-Za-z0-9-]+\.)+[A-Za-z0-9-]{2,}$")
@@ -295,7 +295,7 @@ def unique(pairs, path):
     for k, _ in pairs:
         f = k.upper().lower()
         if f in seen:
-            sys.exit("%s: the keys %s and %s in one object are one key for the gateway and the database servers, which take the last: keep one of them" % (path, json.dumps(seen[f], ensure_ascii=False), json.dumps(k, ensure_ascii=False)))
+            sys.exit("%s: the keys %s and %s in one object are one key for the gateway and the MCP servers, which take the last: keep one of them" % (path, json.dumps(seen[f], ensure_ascii=False), json.dumps(k, ensure_ascii=False)))
         seen[f] = k
     return dict(pairs)
 
@@ -359,6 +359,8 @@ def plan(old_path, new_path, server_path, pairs):
     srv = load(server_path)
     if not srv.get("gateway") or not srv.get("names"):
         bad("%s names no address of the gateway: run install-server.sh --name NAME (or --letsencrypt NAME) first. The chat calls the gateway by the name in its certificate" % server_path)
+    if p.get("image", IMAGE) != IMAGE and not any(x.startswith("image=") for x in pairs):
+        print("== NOTE: the chat stays at the image of the last run, %s; this version of the script was checked with %s. --image %s moves the chat to it" % (p["image"], IMAGE, IMAGE), file=sys.stderr)
     p.setdefault("image", IMAGE)
     p.setdefault("port", "443")
     p.setdefault("cloud_group", "cloud")
@@ -914,8 +916,8 @@ PY
 
 # План — до любой записи: записанное прошлым запуском и названное сейчас.
 plan=$tmp/chat.json
-python3 "$py" plan "$chat_json" "$plan" "$server" ${plan_args[@]+"${plan_args[@]}"} || exit 1
-val() { python3 "$py" get "$plan" "$1"; }
+python3 -I "$py" plan "$chat_json" "$plan" "$server" ${plan_args[@]+"${plan_args[@]}"} || exit 1
+val() { python3 -I "$py" get "$plan" "$1"; }
 name=$(val name) port=$(val port) image=$(val image) domain=$(val domain) admin=$(val admin)
 cloud=$(val cloud) cloud_group=$(val cloud_group) cloud_limit=$(val cloud_limit)
 
@@ -931,8 +933,8 @@ fi
 if [ -z "$cloud" ] && [ -n "$cloud_key" ]; then die "--cloud-key goes with --cloud, the address of a model API"; fi
 known_key=$local_key
 if [ -z "$known_key" ] && [ -f "$chat_etc/local-model.key" ]; then known_key=$chat_etc/local-model.key; fi
-python3 "$py" models-check "$plan" "$known_key" || exit 1
-if ! systemctl is-active --quiet "$unit" 2>/dev/null && python3 "$py" busy "$port"; then
+python3 -I "$py" models-check "$plan" "$known_key" || exit 1
+if ! systemctl is-active --quiet "$unit" 2>/dev/null && python3 -I "$py" busy "$port"; then
 	die "the port $port is taken on this machine: --port N names another for the chat"
 fi
 
@@ -940,10 +942,10 @@ fi
 # по нему шлюз и узнаёт службу (from). Адресов петли два: имя localhost в
 # контейнере ведёт и на ::1. Имя — адрес самой машины: соединение придёт с
 # него.
-gateway_name=$(python3 "$py" gateway-host "$server")
+gateway_name=$(python3 -I "$py" gateway-host "$server")
 from=127.0.0.1,::1
 add_host=(--add-host "$gateway_name:127.0.0.1")
-if python3 "$py" is-ip "$gateway_name"; then
+if python3 -I "$py" is-ip "$gateway_name"; then
 	add_host=()
 	case $gateway_name in 127.* | ::1 | '[::1]') ;; *) from="$from,$gateway_name" ;; esac
 fi
@@ -970,7 +972,7 @@ if [ ! -d "$data/cache/embedding" ]; then
 	fi
 fi
 if [ ! -e "$chat_etc/session.key" ]; then
-	(umask 077 && python3 -c 'import secrets; print(secrets.token_urlsafe(48))' >"$chat_etc/session.key")
+	(umask 077 && python3 -I -c 'import secrets; print(secrets.token_urlsafe(48))' >"$chat_etc/session.key")
 fi
 if [ -n "$cloud_key" ]; then install -o root -g root -m 0600 "$cloud_key" "$chat_etc/cloud.key"; fi
 local_key_file=""
@@ -980,8 +982,9 @@ if [ -n "$local_key" ]; then
 	if [ -f "$etc/esgate/local-model.key" ] && ! cmp -s "$local_key" "$etc/esgate/local-model.key"; then
 		say "the local model's key $etc/esgate/local-model.key is replaced: the gateway sends it with every private request, of the agents' routes too"
 	fi
-	install -o root -g esgate -m 0640 "$local_key" "$etc/esgate/local-model.key"
-	install -o root -g root -m 0600 "$local_key" "$chat_etc/local-model.key"
+	# Файл — уже он сам: install на себя же отказывает.
+	[ "$local_key" -ef "$etc/esgate/local-model.key" ] || install -o root -g esgate -m 0640 "$local_key" "$etc/esgate/local-model.key"
+	[ "$local_key" -ef "$chat_etc/local-model.key" ] || install -o root -g root -m 0600 "$local_key" "$chat_etc/local-model.key"
 fi
 if [ -f "$chat_etc/local-model.key" ]; then local_key_file=$chat_etc/local-model.key; fi
 if [ ! -e "$extra_env" ]; then
@@ -993,9 +996,9 @@ fi
 # Служба чата в списке сотрудников: называет шлюзу человека по его email и
 # его группы, и только с этой машины.
 token_file=$chat_etc/service.token
-if [ "$force" -eq 1 ] || [ ! -s "$token_file" ] || ! python3 "$py" listed "$users" "$service" ||
-	[ "$domain" != "$(python3 "$py" get "$chat_json" domain 2>/dev/null || true)" ]; then
-	if python3 "$py" listed "$users" "$service"; then
+if [ "$force" -eq 1 ] || [ ! -s "$token_file" ] || ! python3 -I "$py" listed "$users" "$service" ||
+	[ "$domain" != "$(python3 -I "$py" get "$chat_json" domain 2>/dev/null || true)" ]; then
+	if python3 -I "$py" listed "$users" "$service"; then
 		"$programs/esgate" users revoke -file "$users" -name "$service" 2>/dev/null
 	fi
 	if ! (umask 077 && "$programs/esgate" users add -file "$users" -name "$service" -access llm \
@@ -1011,7 +1014,7 @@ else
 	# Адрес шлюза сменился — чат придёт к нему с другого адреса: from службы
 	# — нынешний, иначе шлюз отказывал бы ей на каждый вопрос (P-868).
 	rc=0
-	was=$(python3 "$py" service-from "$users" "$service" "$from") || rc=$?
+	was=$(python3 -I "$py" service-from "$users" "$service" "$from") || rc=$?
 	case $rc in
 	0) say "the chat's service $service on the users file comes from $from now, in place of $was: the chat reaches the gateway from these addresses (addresses added by hand are kept only while they let these in)" ;;
 	3) ;;
@@ -1022,7 +1025,7 @@ fi
 # Настройки шлюза: маршруты, правила, слова для сотрудника. Прежний файл
 # остаётся рядом, и с настройками, которые шлюз не примет, возвращается.
 cp -p "$gate_conf" "$tmp/gate.before"
-policy=$(python3 "$py" gate "$gate_conf" "$plan" "$rules" "${local_key:+$etc/esgate/local-model.key}" "$chat_json" "$etc/server-terms.json")
+policy=$(python3 -I "$py" gate "$gate_conf" "$plan" "$rules" "${local_key:+$etc/esgate/local-model.key}" "$chat_json" "$etc/server-terms.json")
 if [ "$policy" != "$rules" ]; then
 	say "the gateway's settings name a rules file of their own ($policy): it is kept. It needs a rule that lets the chat's people use /local${cloud:+ and /cloud}"
 else
@@ -1031,16 +1034,16 @@ else
 	# завёл установщик сервера базы) — дописываются. Правила других служб
 	# остаются всегда. Файл читают все службы установки (группа evidencestore):
 	# шлюз и серверы баз. Прежний отпечаток (rules_sha256) — всего файла.
-	if [ "$force" -eq 1 ] || [ ! -e "$rules" ] || ! python3 "$py" has-llm "$rules" ||
-		[ "$(python3 "$py" sha "$rules")" = "$(python3 "$py" get "$chat_json" rules_sha256 2>/dev/null || true)" ] ||
-		[ "$(python3 "$py" rules-sha "$rules")" = "$(python3 "$py" get "$chat_json" rules_llm_sha256 2>/dev/null || true)" ]; then
+	if [ "$force" -eq 1 ] || [ ! -e "$rules" ] || ! python3 -I "$py" has-llm "$rules" ||
+		[ "$(python3 -I "$py" sha "$rules")" = "$(python3 -I "$py" get "$chat_json" rules_sha256 2>/dev/null || true)" ] ||
+		[ "$(python3 -I "$py" rules-sha "$rules")" = "$(python3 -I "$py" get "$chat_json" rules_llm_sha256 2>/dev/null || true)" ]; then
 		[ -e "$rules" ] || install -o root -g evidencestore -m 0640 /dev/null "$rules"
-		python3 "$py" rules "$rules" "$plan" "$gate_conf"
+		python3 -I "$py" rules "$rules" "$plan" "$gate_conf"
 		say "the rules $rules: the office's model for everyone the chat names${cloud:+, the cloud for the group \"$cloud_group\" of the chat, $cloud_limit questions a day each}"
 		# Отпечаток — только своих правил, которые скрипт сейчас написал: у
 		# правленых руками остаётся прежний, и они остаются и на следующих
 		# запусках (P-853), а не только на первом после правки.
-		python3 "$py" set "$plan" rules_llm_sha256 "$(python3 "$py" rules-sha "$rules")"
+		python3 -I "$py" set "$plan" rules_llm_sha256 "$(python3 -I "$py" rules-sha "$rules")"
 	else
 		say "the gateway's rules in $rules were changed by hand and are kept (--force writes them anew). They need a rule that lets the chat's people use /local${cloud:+ and /cloud}"
 	fi
@@ -1064,11 +1067,11 @@ fi
 # Первый запуск на пустых данных заводит администратора: пароль — отсюда,
 # показывается один раз и в настройках не остаётся.
 if [ ! -e "$data/webui.db" ]; then
-	password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(12))')
+	password=$(python3 -I -c 'import secrets; print(secrets.token_urlsafe(12))')
 fi
 bundle=/etc/evidencestore-chat-ca/bundle.crt
 [ -e "$env_file" ] || install -o root -g root -m 0600 /dev/null "$env_file"
-url=$(ES_CHAT_PASSWORD=$password python3 "$py" env "$env_file" "$plan" "$server" "$token_file" "$chat_etc/session.key" "$chat_etc/cloud.key" "$local_key_file" "$bundle")
+url=$(ES_CHAT_PASSWORD=$password python3 -I "$py" env "$env_file" "$plan" "$server" "$token_file" "$chat_etc/session.key" "$chat_etc/cloud.key" "$local_key_file" "$bundle")
 install -o root -g root -m 0600 "$plan" "$chat_json"
 if [ "$(val builtin_tools)" = 1 ]; then
 	say "Open WebUI offers the models its own tools (--builtin-tools): they need models with a large window; --no-builtin-tools turns them off"
@@ -1163,7 +1166,7 @@ systemctl restart "$unit" || true
 # уже который раз, — отказ сразу, с её журналом.
 failed=1
 for _ in $(seq 100); do
-	if python3 "$py" health "$port" 3 >"$tmp/health"; then
+	if python3 -I "$py" health "$port" 3 >"$tmp/health"; then
 		failed=0
 		break
 	fi
@@ -1177,7 +1180,7 @@ if [ "$failed" -eq 1 ]; then
 	# Пароль администратора в настройках не остаётся. Базы чата нет — нет и
 	# учётной записи, следующий запуск заведёт её с новым паролем; есть — чат
 	# мог её завести, и пароль покажет first_admin_note на выходе.
-	python3 "$py" no-password "$env_file"
+	python3 -I "$py" no-password "$env_file"
 	die "$unit does not run: the reason is above and in the journal (journalctl -u $unit). The settings are written: correct what is named and run this script again"
 fi
 printf '   %-10s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || true)"
@@ -1185,18 +1188,18 @@ printf '   %-10s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || tru
 cert_bad=0 wired=0
 say "the chat's certificate, as the browsers will see it"
 rc=0
-python3 "$py" names-it "$port" "$name" || rc=$?
+python3 -I "$py" names-it "$port" "$name" || rc=$?
 if [ "$rc" -eq 1 ]; then cert_bad=1; fi
 if [ -n "$password" ]; then
 	say "the chat's way to the models, through the gateway"
 	rc=0
-	ES_CHAT_PASSWORD=$password python3 "$py" models "$port" "$admin" || rc=$?
+	ES_CHAT_PASSWORD=$password python3 -I "$py" models "$port" "$admin" || rc=$?
 	if [ "$rc" -eq 1 ]; then wired=1; fi
 fi
 # Пароль администратора нужен только первому запуску: в настройках, которые
 # читает следующий, его нет.
-python3 "$py" no-password "$env_file"
-python3 "$py" note "$server" "$url"
+python3 -I "$py" no-password "$env_file"
+python3 -I "$py" note "$server" "$url"
 
 models_line="the office's own at $(val local_model)"
 shown=$(val models | paste -sd , - | sed 's/,/, /g')
@@ -1213,7 +1216,7 @@ if [ -n "$cloud" ]; then
 	models_line="$models_line; the cloud at $cloud for the chat's group \"$cloud_group\", $cloud_limit questions a day each (what is private in a question goes to the office's $(val private_model) instead)"
 	people_line="$people_line; Settings > Groups: make the group \"$cloud_group\" and put there those who may ask the cloud"
 fi
-default=$(python3 "$py" default-model "$plan")
+default=$(python3 -I "$py" default-model "$plan")
 [ -z "$default" ] || models_line="$models_line; a new conversation starts with $default"
 if [ -n "$password" ]; then
 	admin_line="$admin, password (shown only now; change it after the first sign-in): $password"

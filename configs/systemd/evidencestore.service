@@ -1,7 +1,7 @@
 # Хранилище улик как служба systemd: /etc/systemd/system/evidencestore.service.
 # Пути — как в configs/evidencestore.example.json; поменяли пути в конфиге —
 # поменяйте и здесь. Каталоги резерва ключей и зеркала корней не создаются
-# службой: это другие диски, их монтирует администратор (README, Keys).
+# службой: это другие диски, их монтирует администратор (docs/keys.md).
 [Unit]
 Description=evidencestore: tamper-evident storage for audit records
 Documentation=https://github.com/Nikolay1994Kaz/evidencestore

@@ -5,7 +5,8 @@
 
     sudo python3 scripts/linux-check.py dist [--pg] [--chat] [--wipe]
 
-dist — папка с esgate, esview, esreceipt, esmcp, esapprove и essetup. То же, что
+dist — папка с esgate, esview, esreceipt, esmcp, esapprove, essetup,
+evidencestore, escollect, esverify и esundo. То же, что
 scripts/windows-check.ps1 проверяет на Windows: службы под своими
 пользователями стартуют на правах, которые дал установщик; запрос сотрудника
 через шлюз доходит до модели без его токена и виден руководителю с ответом;
@@ -29,6 +30,11 @@ scripts/windows-check.ps1 проверяет на Windows: службы под �
 отказ; сертификат от certbot (--letsencrypt) берётся из его папки, а
 продлённый доходит до служб крючком, без перезапуска. Настоящего certbot и
 Let's Encrypt здесь нет: его папку проверка складывает сама.
+
+Хранилище улик (п. 140): install-store.sh ставит его и сборщиков — и на две
+машины (--describe, --sources, --bundle; здесь обе — эта), и на одну; с
+PostgreSQL — и изменения базы: действие агента лежит в хранилище целиком и
+возвращается esundo, а правка мимо сервера замечена.
 
 Машина сотрудника (п. 115): essetup, запущенный обычным пользователем рядом
 с файлом сотрудника, через sudo кладёт корень УЦ в хранилище системы и пишет
@@ -102,7 +108,7 @@ def active(name):
 
 def dump():
     for u in sorted(os.listdir(UNITS)) if os.path.isdir(UNITS) else []:
-        if u.startswith(("esgate", "esview", "esmcp-", "esapprove", "eschat")) and u.endswith(".service"):
+        if u.startswith(("esgate", "esview", "esmcp-", "esapprove", "eschat", "esstore", "escollect")) and u.endswith(".service"):
             print("==== journal of " + u)
             run("journalctl", "-u", u[:-8], "-n", "30", "--no-pager")
     print("==== the model saw")
@@ -224,7 +230,7 @@ def wipe():
     """Следы прежнего прогона: только с --wipe, на своей одноразовой машине."""
     units = [u[:-8] for u in os.listdir(UNITS)] if os.path.isdir(UNITS) else []
     for u in units:
-        if u in ("esgate", "esview", "esapprove", "eschat") or u.startswith("esmcp-"):
+        if u in ("esgate", "esview", "esapprove", "eschat", "esstore") or u.startswith(("esmcp-", "escollect")):
             subprocess.run(["systemctl", "disable", "--now", u], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             os.remove("%s/%s.service" % (UNITS, u))
     subprocess.run(["systemctl", "daemon-reload"])
@@ -235,11 +241,11 @@ def wipe():
     if os.path.exists(HOOK):
         os.remove(HOOK)
     for p in pwd.getpwall():
-        if p.pw_name in ("esgate", "esview", "esapprove") or p.pw_name.startswith("esmcp-"):
+        if p.pw_name in ("esgate", "esview", "esapprove", "esstore", "escollect") or p.pw_name.startswith("esmcp-"):
             subprocess.run(["userdel", p.pw_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for g in ("esgate", "esview", "evidencestore"):
         subprocess.run(["groupdel", g], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for f in ("esgate", "esview", "esreceipt", "esmcp", "esapprove"):
+    for f in ("esgate", "esview", "esreceipt", "esmcp", "esapprove", "evidencestore", "escollect", "esverify", "esundo"):
         try:
             os.remove("/usr/local/bin/" + f)
         except FileNotFoundError:
@@ -275,11 +281,13 @@ work = tempfile.mkdtemp(prefix="es-linux-check-")
 os.chmod(work, 0o755)
 dist = os.path.join(work, "dist")
 os.mkdir(dist)
-for f in ("esgate", "esview", "esreceipt", "esmcp", "esapprove", "essetup"):
+for f in ("esgate", "esview", "esreceipt", "esmcp", "esapprove", "essetup", "evidencestore", "escollect", "esverify", "esundo"):
     shutil.copy2(os.path.join(sys.argv[1], f), dist)
-for f in ("install-server.sh", "install-mcp.sh", "install-chat.sh"):
+shutil.copytree(os.path.join(ROOT, "configs/tsa"), dist + "/tsa")
+for f in ("install-server.sh", "install-mcp.sh", "install-chat.sh", "install-store.sh"):
     shutil.copy2(os.path.join(ROOT, "deploy/linux", f), dist)
 install, mcp, chat = dist + "/install-server.sh", dist + "/install-mcp.sh", dist + "/install-chat.sh"
+store = dist + "/install-store.sh"
 
 for port in MODELS:
     threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), Model).serve_forever, daemon=True).start()
@@ -527,8 +535,8 @@ check("the script sets itself: listen" in text and "database is unreachable" in 
 # правиле тех, кто меняет.
 r = json.loads(read(RULES))
 check(mode(RULES) == "root:evidencestore 0640" and r.get("groups") == [{"name": "pg-shop-writers", "people": ["petrov"]}] and
-      r["rules"] == [{"service": "pg-shop", "who": "pg-shop-writers", "access": "write", "row_limit": 500, "window_rows": 1000, "window": "1h", "actions_per_minute": 10},
-                     {"service": "pg-shop", "who": "*", "access": "read"}] and "(action_row_limit 500) go to the rules of pg-shop" in text and
+      r["rules"] == [{"service": "pg-shop", "who": "pg-shop-writers", "access": "write", "row_limit": 500, "window_rows": 1000, "window": "1h", "actions_per_minute": 10, "log_reads": True},
+                     {"service": "pg-shop", "who": "*", "access": "read", "log_reads": True}] and "(action_row_limit 500) go to the rules of pg-shop" in text and
       "rule 1: group pg-shop-writers -> write: 500 rows an action, 1000 rows in 1h, 10 actions a minute" in text,
       "the rules file gets the server's rules, readable by the services: petrov changes, everyone reads, the limit of the settings in the rule")
 mconf = ETC + "/esmcp/pg-shop/mcp.json"
@@ -593,7 +601,7 @@ code, text = run(mcp, "--name", "pg-shop")
 check(code == 0 and read(VIEW) == view_text and json.loads(read(mconf))["listen"] == "0.0.0.0:8444" and active("esmcp-pg-shop"),
       "run again without --settings, it keeps the settings and the page")
 code, text = run(mcp, "--name", "pg-shop", "--port", "8450")
-check(code != 0 and "together with --settings" in text, "--port without --settings is refused")
+check(code != 0 and "together with the system" in text, "--port without the system is refused")
 # Второй сервер — 1С, на адресе петли: первый при этом работает.
 onec = work + "/1c-trade.json"
 write(onec, '{"system": "1c", "1c": {"url": "http://127.0.0.1:9/trade/hs/es", "user": "esmcp", "password": "x"}}')
@@ -603,7 +611,7 @@ check(fetch("http://127.0.0.1:8445/healthz", tries=10)[1].strip() == "ok", "--lo
 v = json.loads(read(VIEW))
 check([a["name"] for a in v["actions"]] == [title, "1c-trade"] and active("esview"), "the page has both servers")
 r = json.loads(read(RULES))
-check([x["service"] for x in r["rules"]] == ["pg-shop", "pg-shop", "1c-trade"] and r["rules"][2] == {"service": "1c-trade", "who": "*", "access": "read"},
+check([x["service"] for x in r["rules"]] == ["pg-shop", "pg-shop", "1c-trade"] and r["rules"][2] == {"service": "1c-trade", "who": "*", "access": "read", "log_reads": True},
       "the second server's rules go after those of the first: everyone reads")
 rules_text = read(RULES)
 code, text = run(mcp, "--name", "pg-copy", "--settings", pg, "--port", "8446", "--title", "1c-trade")
@@ -643,9 +651,9 @@ write(RULES, good)
 # не запустится; код 0 — файл не его (P-841).
 code, text = run("/usr/local/bin/esgate", "policy", "show", "-config", GATE, "-file", RULES, quiet=True)
 check(code == 0 and "no rule is for llm: the gateway does not start with this file as its rules (policy)" in text and
-      "rules of pg-shop (a database server, esmcp):" in text and "rule 2: everyone the server lets in -> read: reads of up to 200 rows" in text and
-      "rules of 1c-trade (a database server, esmcp):" in text and "rule 3: everyone the server lets in -> read" in text,
-      "esgate policy show prints the rules of the database servers of a file without the gateway's")
+      "rules of pg-shop (an MCP server, esmcp):" in text and "rule 2: everyone the server lets in -> read: reads of up to 200 rows" in text and
+      "rules of 1c-trade (an MCP server, esmcp):" in text and "rule 3: everyone the server lets in -> read" in text,
+      "esgate policy show prints the rules of the MCP servers of a file without the gateway's")
 code, text = run("/usr/local/bin/esgate", "policy", "can", "-config", GATE, "-file", RULES, "-name", "sidorov", quiet=True)
 check(code == 0 and "pg-shop: rule 1, write: 500 rows an action" in text and "1c-trade: refused before the rules" in text,
       "esgate policy can says what sidorov may do in each database")
@@ -728,7 +736,7 @@ code, text = run(mcp, "--name", "pg-shop")
 m = json.loads(read(onec_conf))
 check(code == 0 and "the program to /usr/local/bin" in text and "esmcp-1c-trade: its settings name the rules file " + RULES in text and
       m.get("policy") == RULES and m.get("service") == "1c-trade" and "action_row_limit" not in m and
-      {"service": "1c-trade", "who": "*", "access": "read"} in json.loads(read(RULES))["rules"] and
+      {"service": "1c-trade", "who": "*", "access": "read", "log_reads": True} in json.loads(read(RULES))["rules"] and
       mode(RULES) == "root:evidencestore 0640" and waits(lambda: active("esmcp-1c-trade") and active("esmcp-pg-shop")),
       "a new program: the other server's earlier settings move to the rules, which it may read now, and both servers run")
 # Настройки другого сервера, которых новая программа не берёт: причина — на
@@ -783,7 +791,7 @@ check(people["petrova"]["access"] == ["approve"] and people["petrova"]["sees"] =
       "NOTE: the token of ivanov opens llm too" in text and "petrova decides about all agents" in text and "ivanov decides about all agents" in text,
       "both may decide; ivanov keeps his access and his token, and the script says that his agent holds it")
 w = [x for x in json.loads(read(RULES))["rules"] if x["service"] == "pg-shop"]
-check(w[0] == {"service": "pg-shop", "who": "pg-shop-writers", "access": "write", "row_limit": 500, "approve_over": 50, "window_rows": 1000, "window": "1h", "actions_per_minute": 10} and
+check(w[0] == {"service": "pg-shop", "who": "pg-shop-writers", "access": "write", "row_limit": 500, "approve_over": 50, "window_rows": 1000, "window": "1h", "actions_per_minute": 10, "log_reads": True} and
       "approve_over" not in w[1], "the rule of those who change has approve_over, its own limits stay")
 m, a = json.loads(read(mconf)), json.loads(read(APPROVE))
 _, akey = run("/usr/local/bin/esreceipt", "pubkey", "-key", adata + "/keys/esapprove.key", quiet=True)
@@ -970,7 +978,7 @@ else:
     r = json.loads(read(RULES))
     check(r["rules"][0] == {"service": "llm", "who": "*", "route": "/local"} and mode(RULES) == "root:evidencestore 0640" and
           [x for x in r["rules"] if x["service"] != "llm"] == json.loads(good)["rules"] and active("esmcp-pg-shop"),
-          "the rules let everyone the gateway lets in use the office's model; those of the database servers stay")
+          "the rules let everyone the gateway lets in use the office's model; those of the MCP servers stay")
 
     def chat_call(path, token="", body=None):
         headers = {"Content-Type": "application/json"}
@@ -1052,7 +1060,7 @@ else:
     check(r["groups"] == [{"name": "cloud", "service_groups": ["Сотрудники"]}] + json.loads(good)["groups"] and
           r["rules"][0] == {"service": "llm", "who": "cloud", "route": "/cloud", "limit": "2/day", "private": "local"} and
           [x for x in r["rules"] if x["service"] != "llm"] == json.loads(good)["rules"],
-          "the rules: the cloud for the chat's group, with the limit, what is private to the office's model; those of the database servers stay")
+          "the rules: the cloud for the chat's group, with the limit, what is private to the office's model; those of the MCP servers stay")
     admin = signin("admin@office.example", password)
     check(admin != "", "the chat's data stays: the administrator signs in as before")
     code, text = chat_call("/api/models", admin)
@@ -1342,8 +1350,8 @@ check(code == 0 and active("esmcp-crm") and h.get("description") == "system.json
       read(crm_etc + "/system.json") == read(ROOT + "/configs/systems/amocrm.json") and "first-key" not in text,
       "a server for a system with an HTTP API: its description and key lie next to its settings, closed like them, and the key is not printed")
 w = [x for x in json.loads(read(RULES))["rules"] if x["service"] == "crm"]
-check(w == [{"service": "crm", "who": "crm-writers", "access": "write", "row_limit": 1, "window_rows": 50, "window": "1h", "actions_per_minute": 10},
-            {"service": "crm", "who": "*", "access": "read"}], "its rules: one record an action, 50 an hour")
+check(w == [{"service": "crm", "who": "crm-writers", "access": "write", "row_limit": 1, "window_rows": 50, "window": "1h", "actions_per_minute": 10, "log_reads": True},
+            {"service": "crm", "who": "*", "access": "read", "log_reads": True}], "its rules: one record an action, 50 an hour")
 
 
 def crm_call(name, args):
@@ -1453,8 +1461,8 @@ fresh = work + "/pg-new.json"
 write(fresh, '{"dsn": "host=127.0.0.1 port=9 user=esmcp_bot dbname=new sslmode=disable"}')
 code, text = run(mcp, "--name", "pg-new", "--settings", fresh, "--port", "8446", "--title", "New", "--writers", "petrov", "--approve-over", "50")
 w = [x for x in json.loads(read(RULES))["rules"] if x["service"] == "pg-new"]
-check(code == 0 and w == [{"service": "pg-new", "who": "pg-new-writers", "access": "write", "row_limit": 1000, "approve_over": 50, "window_rows": 1000, "window": "1h", "actions_per_minute": 10},
-                          {"service": "pg-new", "who": "*", "access": "read"}] and
+check(code == 0 and w == [{"service": "pg-new", "who": "pg-new-writers", "access": "write", "row_limit": 1000, "approve_over": 50, "window_rows": 1000, "window": "1h", "actions_per_minute": 10, "log_reads": True},
+                          {"service": "pg-new", "who": "*", "access": "read", "log_reads": True}] and
       [x["name"] for x in json.loads(read(APPROVE))["servers"]] == [title, "1c-trade", "New"] and active("esmcp-pg-new") and active("esapprove"),
       "a new server with approvals in one command: its rule lets a person allow up to 1000 rows")
 
@@ -1467,7 +1475,7 @@ check(code != 0 and "with --approve-over 0 every change does" in text and [read(
       "a number that would never ask anybody is refused for a system where an action changes one record")
 code, text = run(mcp, "--name", "crm", "--approve-over", "0", "--approvers", "petrova")
 w = [x for x in json.loads(read(RULES))["rules"] if x["service"] == "crm"]
-check(code == 0 and w[0] == {"service": "crm", "who": "crm-writers", "access": "write", "row_limit": 1, "approve_over": 0, "window_rows": 50, "window": "1h", "actions_per_minute": 10} and
+check(code == 0 and w[0] == {"service": "crm", "who": "crm-writers", "access": "write", "row_limit": 1, "approve_over": 0, "window_rows": 50, "window": "1h", "actions_per_minute": 10, "log_reads": True} and
       "an agent changes nothing by itself, up to 1 with a person's approval" in text and [x["name"] for x in json.loads(read(APPROVE))["servers"]] == [title, "1c-trade", "New", "amoCRM"] and
       json.loads(read(crm_etc + "/mcp.json"))["approvals"]["url"] == "https://le.example:8098/", "with 0 every change of the CRM waits for a person, on the same page as the others")
 loose = ssl.create_default_context()
@@ -1496,6 +1504,106 @@ call.join(60)
 check(shown["change"]["record"] == "id 410" and shown["change"]["fields"] == [{"name": "price", "before": "1500", "after": "1700"}] and
       code == 200 and got and got[0][0] and json.loads(got[0][1])["outcome"] == "committed" and LEAD["price"] == 1700,
       "she sees the field, what was there and what will be, and allows it: the call that waited makes the change: " + (got[0][1][:80] if got else "nothing"))
+
+# 5j. Хранилище улик (DECISIONS, п. 140). Сначала — на отдельной машине: обе
+# здесь — эта.
+TLS = loose
+SETC, SVAR, CETC, CVAR = ETC + "/store", VAR + "/store", ETC + "/escollect", VAR + "/escollect"
+code, text = run(store, "--database", "nope")
+check(code != 0 and not os.path.exists(SETC) and not os.path.exists(CETC), "a database without its MCP server is refused, nothing written")
+p = subprocess.run([store, "--describe"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+write(work + "/office.json", p.stdout)
+names = ["esapprove", "esgate"] + ["esmcp-" + n for n in ("1c-trade", "crm", "pg-new", "pg-shop")]
+check(p.returncode == 0 and all('"%s"' % n in p.stdout for n in names) and "PRIVATE" not in p.stdout and not os.path.exists(CETC),
+      "--describe names every source of the office, nothing secret, and writes nothing")
+tgz = work + "/office.tgz"
+code, text = run(store, "--name", "127.0.0.1", "--sources", work + "/office.json", "--out", tgz, "--tsa", "local")
+check(code == 0 and active("esstore") and not active("escollect") and mode(tgz) == "root:root 0600", "the store's machine: the store runs, and the bundle is root's alone")
+code, text = run(store, "--bundle", tgz)
+check(code == 0 and active("escollect") and active("esstore"), "the office's machine: --bundle installs the collector")
+
+
+def status(conf):
+    code, text = run("/usr/local/bin/evidencestore", "status", "-config", conf, quiet=True)
+    return {s["name"]: s["records"] for s in json.loads(text)["sources"]} if code == 0 else {}
+
+
+def arrived(*sources):
+    """Записи этих источников дошли до хранилища: сборщику нечего досылать."""
+    for _ in range(60):
+        records = status(SETC + "/evidencestore.json")
+        if all(records.get(s) for s in sources):
+            return True
+        time.sleep(1)
+    print(records)
+    return False
+
+
+check(arrived("esgate", "esapprove", "esmcp-crm"), "the receipts of the gateway, of the approvals and of the CRM are in the store")
+code, text = run(store, "--remove")
+check(code == 0 and not active("esstore") and not active("escollect") and not os.path.exists("/usr/local/bin/evidencestore") and os.path.exists(SVAR) and os.path.exists(SETC),
+      "install-store.sh --remove deletes the services and the programs, the records and the keys stay")
+for d in (SETC, SVAR, CETC, CVAR):
+    shutil.rmtree(d)
+
+# На одной машине, одной командой; второй раз — то же, ничего не перезапуская.
+code, text = run(store, "--tsa", "local")
+check(code == 0 and active("esstore") and active("escollect") and "root of this machine can delete the store whole" in text, "one command puts the store and the collector on this machine and says what that does not protect from")
+check(mode(SVAR) == "esstore:esstore 0700" and mode(CVAR) == "escollect:escollect 0700" and mode(CETC + "/pki/esgate.key") == "root:escollect 0640",
+      "the records are the store's user's alone, the keys of the certificates are readable by the collector only")
+check(arrived("esgate", "esmcp-pg-shop"), "the receipts are in the store")
+was = pid("esstore"), pid("escollect")
+code, _ = run(store)
+check(code == 0 and (pid("esstore"), pid("escollect")) == was, "run again, it changes and restarts nothing")
+
+if psql is not None:
+    code, text = run(store, "--database", "pg-shop")
+    check(code != 0 and "--tables" in text, "a database without its tables is refused")
+    code, text = run(store, "--database", "pg-shop", "--tables", "public.prices", "--setup-db")
+    check(code != 0 and "wal_level=replica" in text and "ALTER SYSTEM SET wal_level = logical" in text, "a database whose log cannot be read is refused, and what to set is said")
+    psql("ALTER SYSTEM SET wal_level = logical")
+    pg_ctl = sorted(glob.glob("/usr/lib/postgresql/*/bin/pg_ctl"))[-1]
+    subprocess.run(["runuser", "-u", "postgres", "--", pg_ctl, "-D", work + "/pg/data", "-w", "-m", "fast", "restart"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/")
+    code, text = run(store, "--database", "pg-shop", "--tables", "public.prices", "--setup-db")
+    check(code == 0 and active("escollect-db-pg-shop") and "is prepared" in text and not os.path.exists(ETC + "/esundo/pg-shop-setup.sql"),
+          "the database is prepared, its collector runs, and the file with the passwords is gone")
+    check(json.loads(read(mconf)).get("pg_source") == "db-pg-shop", "the server's receipts name the database's source")
+    check(mode(ETC + "/esundo/pg-shop.json") == "root:root 0600" and mode(CETC + "/db-pg-shop.json") == "root:escollect 0640", "the undo's settings are root's alone")
+
+    def index(name="index.jsonl"):
+        path = CVAR + "/db-pg-shop/index/" + name
+        return [json.loads(line) for line in read(path).splitlines()] if os.path.exists(path) else []
+
+    def past():
+        """Тревоги о правках мимо сервера; прочие — о прежних действиях агентов."""
+        return [s["kind"] for x in index("alerts.jsonl") for s in x["signals"] if s["kind"] == "not-via-gateway"]
+
+    said, bad = execute({"sql": "UPDATE prices SET price = 777 WHERE id <= 3", "reason": "a mistake"})
+    xid = json.loads(said)["xid"] if not bad else "0"
+    psql("UPDATE prices SET price = 5 WHERE id = 9")
+    for _ in range(40):
+        if any(str(x.get("xid")) == xid for x in index()):
+            break
+        time.sleep(1)
+    mine = [x for x in index() if str(x.get("xid")) == xid]
+    check(not bad and len(mine) == 1 and (mine[0].get("action") or {}).get("agent") == "petrov", "the agent's change is collected whole, with who made it: " + said[:80])
+    check(not past(), "a change of the company's own application is no alert without --agents-only")
+    undo = ["/usr/local/bin/esundo"]
+    code, text = run(*undo, "check", "-config", ETC + "/esundo/pg-shop.json", "-xid", xid, "-out", work + "/plan.json")
+    check(code == 0 and psql("SELECT count(*) FROM prices WHERE price = 777") == "3", "esundo check says what the undo will put back and changes nothing")
+    code, text = run(*undo, "apply", "-config", ETC + "/esundo/pg-shop.json", "-plan", work + "/plan.json", "-by", "petrova", "-reason", "the prices were wrong")
+    check(code == 0 and psql("SELECT count(*) FROM prices WHERE id <= 3 AND price = 110") == "3" and psql("SELECT price FROM prices WHERE id = 9") == "5",
+          "esundo apply puts back the prices the agent changed, and nothing else")
+    check(any("undone by people" in x.get("name", "") for x in json.loads(read(VIEW))["actions"]) and active("esview"), "the manager's page shows what people undo")
+    code, _ = run(store, "--database", "pg-shop", "--agents-only")
+    psql("UPDATE prices SET price = 6 WHERE id = 9")
+    for _ in range(40):
+        if past():
+            break
+        time.sleep(1)
+    check(code == 0 and past() == ["not-via-gateway"], "with --agents-only a change past the server is an alert")
+code, text = run(store, "--remove")
+check(code == 0 and not any(u.startswith(("esstore", "escollect")) for u in os.listdir(UNITS)) and os.path.exists(SVAR), "install-store.sh --remove takes away every service of the store")
 
 # 5e. Удаление.
 for n in ("pg-new", "pg-shop", "1c-trade", "crm"):

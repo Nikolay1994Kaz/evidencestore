@@ -19,17 +19,53 @@ the databases.
 Run it as root on the machine where install-server.sh has run, in the folder
 with esmcp from a release (esmcp or esmcp-linux-amd64).
 
-  ./install-mcp.sh --name pg-shop --settings pg-shop.json --title "Warehouse (PostgreSQL)" --writers ivanov,petrova
-  ./install-mcp.sh --name 1c-trade --settings 1c-trade.json --port 8445 --title "1C Trade"
+  ./install-mcp.sh --name pg-shop --title "Warehouse" --writers ivanov,petrova \
+      --database "host=127.0.0.1 port=5432 dbname=shop" --tables public.customers,public.orders --setup-db
+  ./install-mcp.sh --name jira --port 8445 --writers ivanov \
+      --system jira --url https://example.atlassian.net --secret login=jira.login
+  ./install-mcp.sh --name 1c-trade --port 8446 --title "1C Trade" \
+      --onec https://1c.office.example/trade/hs/es --user esmcp --password-file 1c.password
   ./install-mcp.sh --name pg-shop --approve-over 50 --approvers petrova
   ./install-mcp.sh --name pg-shop --remove
+
+Which system the server stands before is named in one of four ways:
+--database, --system, --onec, or --settings with a file for everything else.
 
   --name NAME
         the server's name: in the access of the users file, in the service
         and the user (esmcp-NAME) and in its folders. Lowercase letters,
         digits, '-' and '_', up to 26.
+  --database "host=... port=... dbname=..."
+        a PostgreSQL database, by its address and name. The script makes up
+        the role the server enters it with, esmcp_NAME ('_' in place of '-'),
+        and a password for it, and keeps both on a later run. To a database
+        on another machine the connection is encrypted (sslmode=require),
+        unless the address says otherwise: sslmode=verify-full with
+        sslrootcert=FILE also checks whose it is.
+  --tables SCHEMA.TABLE,...
+        with --database: the tables agents work with. The role gets the rows
+        of these tables and nothing else: to read, and to change once a rule
+        of NAME lets somebody change data. Also without --database, on a
+        server that is there already: a new list, or rights that follow new
+        rules.
+  --setup-db
+        with --tables: make the role in the database now, as the user
+        postgres of this machine. Without it the script writes the SQL to a
+        file for the database's superuser; the password is not in it.
+  --system SYSTEM, --url URL, --secret NAME=FILE, --value NAME=TEXT
+        a system with an HTTP API: amocrm, bitrix24, jira, kaspi, moysklad,
+        ozon, yandex-tracker, or a file with a description of your own
+        (docs/http-description.md); the address of its API; the file with the
+        key the description asks for, and a value it asks for that is no
+        secret, once for each. Which names a system asks for the script says
+        when one is missing.
+  --onec URL, --user NAME, --password-file FILE
+        1C:Enterprise: the address of the service of the extension
+        (docs/1c.md), the 1C user made for this server and the file with the
+        password, one line.
   --settings FILE
-        a file with what only the office knows (JSON, UTF-8): the database
+        a file with what only the office knows (JSON, UTF-8), for what the
+        parameters above do not say: the database
         ("dsn"), 1C ("system": "1c" and the section "1c") or a system with an
         HTTP API ("system": "http" and the section "http", docs/http.md):
           {"dsn": "host=127.0.0.1 user=esmcp_bot password=... dbname=shop sslmode=disable"}
@@ -114,12 +150,24 @@ die() {
 
 name="" settings="" port="" title="" writers="" loopback=0 remove=0
 approve_over="" approvers="" approve_port=""
+database="" tables="" setup_db=0 system="" url="" onec="" onec_user="" password_file=""
+secrets=() values=()
 bin=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 need() { [ $# -ge 2 ] || die "$1 needs a value"; }
 while [ $# -gt 0 ]; do
 	case $1 in
 	--name) need "$@"; name=$2; shift 2 ;;
 	--settings) need "$@"; settings=$2; shift 2 ;;
+	--database) need "$@"; database=$2; shift 2 ;;
+	--tables) need "$@"; tables=$(printf '%s' "$2" | tr -d ' '); shift 2 ;;
+	--setup-db) setup_db=1; shift ;;
+	--system) need "$@"; system=$2; shift 2 ;;
+	--url) need "$@"; url=$2; shift 2 ;;
+	--secret) need "$@"; secrets+=("$2"); shift 2 ;;
+	--value) need "$@"; values+=("$2"); shift 2 ;;
+	--onec) need "$@"; onec=$2; shift 2 ;;
+	--user) need "$@"; onec_user=$2; shift 2 ;;
+	--password-file) need "$@"; password_file=$2; shift 2 ;;
 	--port) need "$@"; port=$2; shift 2 ;;
 	--title) need "$@"; title=$2; shift 2 ;;
 	--writers) need "$@"; writers=$2; shift 2 ;;
@@ -167,6 +215,20 @@ decisions=$page_data/receipts/decisions.jsonl
 page_ours() { grep -qs 'deploy/linux/install-mcp.sh' "$units/esapprove.service"; }
 
 if [ "$remove" -eq 1 ]; then
+	# Файлам новых сотрудников этот сервер больше не нужен (server.json; то же,
+	# что listed ниже: до него здесь ещё не дошло).
+	[ ! -f "$server" ] || python3 -I - "$server" "$name" <<'PY' || true
+import json, os, sys
+path, name = sys.argv[1:3]
+with open(path, encoding="utf-8") as f:
+    v = json.load(f)
+if name in (v.get("servers") or {}):
+    del v["servers"][name]
+    with open(path + ".new", "w", encoding="utf-8") as f:
+        f.write(json.dumps(v, ensure_ascii=False, indent=2) + "\n")
+    os.chmod(path + ".new", os.stat(path).st_mode & 0o777)
+    os.replace(path + ".new", path)
+PY
 	if [ -e "$units/$service.service" ]; then
 		systemctl disable --now "$service" >/dev/null 2>&1 || true
 		rm -f "$units/$service.service"
@@ -192,15 +254,35 @@ fi
 if [ ! -f "$users" ] || [ ! -x "$programs/esreceipt" ] || ! getent group esview >/dev/null; then
 	die "no $users, $programs/esreceipt or group esview: run install-server.sh on this machine first. This script uses its users file, its certificate and its programs"
 fi
-if [ -n "$settings" ]; then
-	[ -f "$settings" ] || die "--settings $settings: no such file"
+# Чем названа система: файлом (--settings) или параметрами, и тогда файл
+# настроек скрипт собирает сам (compose, ниже).
+ways=0
+for w in "$settings" "$database" "$system" "$onec"; do [ -z "$w" ] || ways=$((ways + 1)); done
+[ "$ways" -le 1 ] || die "--settings, --database, --system and --onec each name the system this server stands before: give one of them"
+[ -z "$database" ] || [ -n "$tables" ] || die "--database needs --tables: the tables agents work with, such as public.customers,public.orders"
+[ "$setup_db" -eq 0 ] || [ -n "$tables" ] || die "--setup-db goes with --tables: the tables agents work with, such as public.customers,public.orders"
+if [ -n "$tables" ]; then
+	[ -z "$system$onec" ] || die "--tables is for a PostgreSQL database"
+	printf '%s' "$tables" | grep -Eq '^[A-Za-z0-9_$-]+\.[A-Za-z0-9_$-]+(,[A-Za-z0-9_$-]+\.[A-Za-z0-9_$-]+)*$' ||
+		die "--tables: tables with their schema, separated by commas, such as public.customers,public.orders"
+fi
+if [ -n "$system" ]; then [ -n "$url" ] || die "--system $system needs --url: the address of its API"; fi
+if [ -z "$system" ] && [ -n "$url${secrets[*]-}${values[*]-}" ]; then die "--url, --secret and --value go with --system"; fi
+if [ -n "$onec" ]; then
+	[ -n "$onec_user" ] && [ -n "$password_file" ] || die "--onec needs --user and --password-file: the 1C user made for this server, and the file with the password"
+	[ -f "$password_file" ] || die "--password-file $password_file: no such file"
+elif [ -n "$onec_user$password_file" ]; then
+	die "--user and --password-file go with --onec"
+fi
+if [ "$ways" -eq 1 ]; then
+	[ -z "$settings" ] || [ -f "$settings" ] || die "--settings $settings: no such file"
 	if [ "$loopback" -eq 0 ] && [ ! -f "$etc/tls/tls.key" ]; then
 		die "no certificate in $etc/tls: run install-server.sh --tls-cert ... --tls-key ... on this machine first"
 	fi
 elif [ ! -f "$conf" ]; then
-	die "--settings: the file with the database (\"dsn\"), 1C (\"system\": \"1c\" and \"1c\") or a system with an HTTP API (\"system\": \"http\" and \"http\"); docs/postgres.md, docs/1c.md and docs/http.md describe it"
+	die "which system does $name stand before? --database with --tables (PostgreSQL), --system with --url (a system with an HTTP API), --onec with --user and --password-file (1C), or --settings FILE for everything else (see --help)"
 elif [ "$loopback" -eq 1 ] || [ -n "$port" ]; then
-	die "--port and --loopback are written to the server's settings together with --settings: name the file again"
+	die "--port and --loopback are written to the server's settings together with the system: name it again (--database, --system, --onec or --settings)"
 fi
 port_ok() { # параметр, порт
 	case $2 in *[!0-9]*) die "$1 is a number: $2" ;; esac
@@ -251,10 +333,10 @@ as_user() {
 	fi
 }
 
-py=$(mktemp) was=""
-trap 'rm -rf "$py" ${was:+"$was"}' EXIT
+py=$(mktemp) was="" made=""
+trap 'rm -rf "$py" ${was:+"$was"} ${made:+"$made"}' EXIT
 cat >"$py" <<'PY'
-import json, os, re, sys
+import json, os, re, secrets, sys
 
 def load(path):
     with open(path, "rb") as f:
@@ -279,7 +361,7 @@ def unique(pairs, path):
     for k, _ in pairs:
         f = k.upper().lower()
         if f in seen:
-            sys.exit("%s: the keys %s and %s in one object are one key for the gateway and the database servers, which take the last: keep one of them" % (path, json.dumps(seen[f], ensure_ascii=False), json.dumps(k, ensure_ascii=False)))
+            sys.exit("%s: the keys %s and %s in one object are one key for the gateway and the MCP servers, which take the last: keep one of them" % (path, json.dumps(seen[f], ensure_ascii=False), json.dumps(k, ensure_ascii=False)))
         seen[f] = k
     return dict(pairs)
 
@@ -370,8 +452,113 @@ def ours(m, decisions):
     a = m.get("approvals")
     return isinstance(a, dict) and a.get("receipts") == decisions
 
+def pairs(dsn):
+    # Строка подключения libpq: key=value, значение с пробелами — в кавычках.
+    d, rest = {}, dsn.strip()
+    while rest:
+        m = re.match(r"(\w+)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|([^\s']+))\s*", rest)
+        if not m:
+            sys.exit("--database: write it as \"host=127.0.0.1 port=5432 dbname=shop\": not clear from %s" % json.dumps(rest))
+        d[m[1]] = re.sub(r"\\(.)", r"\1", m[2]) if m[2] is not None else m[3]
+        rest = rest[m.end():]
+    return d
+
+def dsn_of(d):
+    q = lambda v: v if re.fullmatch(r"[^\s'\\]+", v) else "'" + re.sub(r"(['\\])", r"\\\1", v) + "'"
+    return " ".join("%s=%s" % (k, q(v)) for k, v in d.items())
+
+def named(flag, given):
+    out = {}
+    for g in given:
+        k, eq, v = g.partition("=")
+        if not eq or not v or not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", k):
+            sys.exit("%s %s: write it as NAME=%s, the name as in the description" % (flag, g if flag == "--value" else k, "TEXT" if flag == "--value" else "FILE"))
+        out[k] = v
+    return out
+
+def compose_postgres(name, address, conf):
+    # Роль и пароль — свои; прежние остаются, пока база та же.
+    d = pairs(address)
+    for k in ("user", "password"):
+        if k in d:
+            sys.exit("--database: the address of the database without %s: the script makes a role of its own for the server. A role you made yourself goes with --settings" % k)
+    known = ("host", "port", "dbname", "sslmode", "sslrootcert")
+    odd = [k for k in d if k not in known]
+    if odd:
+        sys.exit("--database: %s: the address takes %s" % (", ".join(odd), ", ".join(known)))
+    if not d.get("dbname"):
+        sys.exit("--database: name the database: dbname=shop")
+    host = d.setdefault("host", "127.0.0.1")
+    d.setdefault("port", "5432")
+    here = host.startswith(("/", "127.")) or host in ("localhost", "::1")
+    if "sslmode" not in d:
+        d["sslmode"] = "disable" if here else "require"
+        if not here:
+            print("== the connection to %s is encrypted (sslmode=require). It does not check whose server answers: sslmode=verify-full with sslrootcert=FILE does" % host, file=sys.stderr)
+    if "sslrootcert" in d:
+        d["sslrootcert"] = os.path.abspath(d["sslrootcert"])
+    d["user"], d["password"] = "esmcp_" + name.replace("-", "_"), secrets.token_hex(24)
+    if os.path.exists(conf) and os.path.getsize(conf):
+        try:
+            was = pairs(load(conf).get("dsn") or "")
+        except SystemExit:
+            was = {}
+        if was.get("password") and all(was.get(k) == d[k] for k in ("host", "port", "dbname", "user")):
+            d["password"] = was["password"]
+    return {"dsn": dsn_of(d)}
+
+def compose_http(bin, system, url, given):
+    path = system
+    if re.fullmatch(r"[a-z0-9-]+", system):
+        for folder in (os.path.join(bin, "systems"), os.path.join(bin, "..", "..", "configs", "systems")):
+            path = os.path.join(folder, system + ".json")
+            if os.path.exists(path):
+                break
+        else:
+            known = sorted(f[:-5] for f in os.listdir(os.path.join(bin, "systems")) if f.endswith(".json")) if os.path.isdir(os.path.join(bin, "systems")) else []
+            sys.exit("--system %s: no ready description of this name in %s%s. A file with your own goes with its path: --system ./crm.json" % (
+                system, os.path.join(bin, "systems"), ": there are " + ", ".join(known) if known else ""))
+    v = load(path)
+    keys = named("--secret", [g[1:] for g in given if g[0] == "s"])
+    values = named("--value", [g[1:] for g in given if g[0] == "v"])
+    # Имена, которых ждут заголовки описания и адрес; прочие {имена} описания
+    # — параметры инструментов агента.
+    want = list(dict.fromkeys(re.findall(r"\{([a-z][a-z0-9_]*)\}", json.dumps(v.get("headers") or {}) + url)))
+    lacking = [n for n in want if n not in keys and n not in values]
+    if lacking:
+        sys.exit("--system %s asks for %s: give each as --secret NAME=FILE (a key, in a file) or --value NAME=TEXT (not a secret). docs/http.md says what each system calls so" % (system, ", ".join(lacking)))
+    for k, f in keys.items():
+        keys[k] = os.path.abspath(f)
+        if not os.path.isfile(keys[k]):
+            sys.exit("--secret %s=%s: no such file" % (k, f))
+    h = {"description": os.path.abspath(path), "base_url": url}
+    if keys:
+        h["secrets"] = keys
+    if values:
+        h["values"] = values
+    return {"system": "http", "http": h}
+
+def compose_1c(url, user, file):
+    with open(file, encoding="utf-8-sig") as f:
+        password = f.read().strip("\r\n")
+    if not password or "\n" in password:
+        sys.exit("--password-file %s: the password, one line" % file)
+    return {"system": "1c", "1c": {"url": url, "user": user, "password": password}}
+
 cmd = sys.argv[1]
-if cmd == "port":
+if cmd == "compose":
+    # Настройки из параметров: файла JSON руками писать не нужно.
+    out, kind = sys.argv[2:4]
+    make = {"postgres": compose_postgres, "http": lambda b, s, u, *g: compose_http(b, s, u, g), "1c": compose_1c}[kind]
+    save(out, make(*sys.argv[4:]))
+elif cmd == "writes":
+    # exit 0 — по правилам файла через службу кто-то меняет данные.
+    sys.exit(0 if writing(loaded(sys.argv[2]), sys.argv[3]) else 1)
+elif cmd == "admin":
+    # Куда идти суперпользователю базы: хост, порт, имя базы, роль сервера.
+    d = pairs(load(sys.argv[2]).get("dsn") or "")
+    print(d.get("host", "localhost"), d.get("port", "5432"), d.get("dbname") or d.get("user", ""), d.get("user", ""))
+elif cmd == "port":
     # Порт прежних настроек: остаётся, пока не назван другой.
     try:
         m = re.search(r":(\d+)$", load(sys.argv[2]).get("listen", ""))
@@ -397,6 +584,16 @@ elif cmd == "mcp":
             was = None  # прежние не читаются: их и пишут заново
         if was:
             m["approvals"] = was
+    # Имя источника базы в хранилище улик записал install-store.sh: по нему
+    # сборщик узнаёт действия агентов. Без него он счёл бы их правками мимо
+    # сервера и строк до изменения не сохранил (P-1020).
+    if m.get("system", "postgres") == "postgres" and "pg_source" not in m and os.path.exists(dst) and os.path.getsize(dst):
+        try:
+            source = load(dst).get("pg_source")
+        except SystemExit:
+            source = None
+        if source:
+            m["pg_source"] = source
     moved(m, oldfile)
     m["listen"] = listen
     if cert:
@@ -474,11 +671,14 @@ elif cmd == "rules":
              "window_rows": old.get("window_rows") or max(50 if http else 1000, old.get("action_row_limit") or 0),
              # Прежнее окно по умолчанию — 10 минут.
              "window": old.get("window") or ("10m" if old.get("window_rows") else "1h"),
-             "actions_per_minute": old.get("actions_per_minute") or 10}
+             "actions_per_minute": old.get("actions_per_minute") or 10,
+             # Чтения — с квитанциями, без предела (п. 141): сколько агенты
+             # читают обычно, видно на странице, и предел ставят по этому.
+             "log_reads": True}
         if old.get("max_rows"):
             w["max_rows"] = old["max_rows"]
         add.append(w)
-    r = {"service": service, "who": "*", "access": "read"}
+    r = {"service": service, "who": "*", "access": "read", "log_reads": True}
     if old.get("max_rows"):
         r["max_rows"] = old["max_rows"]
     add.append(r)
@@ -591,6 +791,18 @@ elif cmd == "page-url":
         print("%s://127.0.0.1:%s/" % ("https" if v.get("tls_cert") else "http", p))
     elif names:
         print("https://%s:%s/" % ("[%s]" % names[0] if ":" in names[0] else names[0], p))
+elif cmd == "listed":
+    # Порт сервера name — в файл сервера: оттуда его берёт esgate users для
+    # файла сотрудника. Порт пуст — сервера на машине нет или он на петле.
+    path, name, p = sys.argv[2:5]
+    v = load(path)
+    was = v.get("servers") if isinstance(v.get("servers"), dict) else {}
+    now = {k: x for k, x in was.items() if k != name}
+    if p:
+        now[name] = int(p)
+    if now != was:
+        v["servers"] = now
+        save(path, v)
 elif cmd == "server-name":
     # Каким именем этот сервер зовут люди: первое в server.json; IPv6 — в скобках.
     names = (load(sys.argv[2]).get("names") or []) if os.path.exists(sys.argv[2]) else []
@@ -646,30 +858,46 @@ elif cmd == "actions":
     save(path, v)
 PY
 
+# Настройки из параметров — во временный каталог, который читает только root.
+if [ -n "$database$system$onec" ]; then
+	made=$(mktemp -d)
+	: >"$made/settings.json"
+	if [ -n "$database" ]; then
+		python3 -I "$py" compose "$made/settings.json" postgres "$name" "$database" "$conf" || exit 1
+	elif [ -n "$system" ]; then
+		given=()
+		for g in ${secrets[@]+"${secrets[@]}"}; do given+=("s$g"); done
+		for g in ${values[@]+"${values[@]}"}; do given+=("v$g"); done
+		python3 -I "$py" compose "$made/settings.json" http "$bin" "$system" "$url" ${given[@]+"${given[@]}"} || exit 1
+	else
+		python3 -I "$py" compose "$made/settings.json" 1c "$onec" "$onec_user" "$password_file" || exit 1
+	fi
+	settings=$made/settings.json
+fi
 # Настройки читаются и имя на странице решается до любой записи.
-if [ -n "$settings" ]; then python3 "$py" object "$settings" || exit 1; fi
+if [ -n "$settings" ]; then python3 -I "$py" object "$settings" || exit 1; fi
 if [ -z "$port" ]; then
-	if [ -n "$settings" ] && [ -f "$conf" ]; then port=$(python3 "$py" port "$conf"); fi
+	if [ -n "$settings" ] && [ -f "$conf" ]; then port=$(python3 -I "$py" port "$conf"); fi
 	[ -n "$port" ] || port=8444
 fi
 tab=""
 if [ -f "$view_conf" ]; then
-	tab=$(python3 "$py" tab "$view_conf" "$title" "$name" "$receipts*" "$receipts") || exit 1
+	tab=$(python3 -I "$py" tab "$view_conf" "$title" "$name" "$receipts*" "$receipts") || exit 1
 fi
 # Файл правил (п. 118): тот же, что у шлюза.
 keep=1
 [ -z "$settings" ] || keep=0
-rules=$(python3 "$py" rulespath "$conf" "$gate_conf" "$default_rules" "$keep") || exit 1
+rules=$(python3 -I "$py" rulespath "$conf" "$gate_conf" "$default_rules" "$keep") || exit 1
 case $rules in /*) ;; *) die "the rules file $rules: an absolute path is expected (policy of $gate_conf or $conf)" ;; esac
 
 # Одобрения (п. 127, 129): чьим решениям сервер верит — по файлу офиса, а нет
 # там раздела approvals — по прежним настройкам. Решения не этой страницы
 # (other) скрипт не трогает: approve_over тогда — только в правила.
 approvals=""
-if [ -n "$settings" ]; then approvals=$(python3 "$py" approvals-kind "$settings" "$decisions") || exit 1; fi
+if [ -n "$settings" ]; then approvals=$(python3 -I "$py" approvals-kind "$settings" "$decisions") || exit 1; fi
 if [ -z "$approvals" ] && [ -e "$conf" ]; then
 	# Прежние настройки, которых не прочесть, --settings пишет заново.
-	approvals=$(python3 "$py" approvals-kind "$conf" "$decisions" 2>/dev/null) || approvals=""
+	approvals=$(python3 -I "$py" approvals-kind "$conf" "$decisions" 2>/dev/null) || approvals=""
 fi
 page=0
 if [ "$approvals" = ours ] || { [ -n "$approve_over" ] && [ -z "$approvals" ]; }; then page=1; fi
@@ -679,12 +907,12 @@ if [ "$page" -eq 0 ] && [ -n "$approvers$approve_port" ]; then
 	fi
 	die "--approvers and --approve-port go with --approve-over N: changes of more than N rows wait for a person"
 fi
-if [ -n "$approve_over" ]; then python3 "$py" approve-try "$rules" "$name" "$writers" "$approve_over" "${settings:-$conf}" || exit 1; fi
+if [ -n "$approve_over" ]; then python3 -I "$py" approve-try "$rules" "$name" "$writers" "$approve_over" "${settings:-$conf}" || exit 1; fi
 net=1
 if [ -n "$settings" ]; then
 	[ "$loopback" -eq 0 ] || net=0
 else
-	case $(python3 "$py" listen "$conf") in 127.* | localhost:* | "[::1]:"*) net=0 ;; esac
+	case $(python3 -I "$py" listen "$conf") in 127.* | localhost:* | "[::1]:"*) net=0 ;; esac
 fi
 if [ "$page" -eq 1 ]; then
 	if [ -e "$units/esapprove.service" ] && ! page_ours; then
@@ -699,7 +927,7 @@ if [ "$page" -eq 1 ]; then
 fi
 for a in ${approvers//,/ }; do
 	rc=0
-	python3 "$py" person "$users" "$a" >/dev/null || rc=$?
+	python3 -I "$py" person "$users" "$a" >/dev/null || rc=$?
 	[ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || exit 1
 done
 
@@ -709,7 +937,7 @@ give_approvers() {
 	local a rc out access sees works args
 	for a in ${approvers//,/ }; do
 		rc=0
-		out=$(python3 "$py" person "$users" "$a") || rc=$?
+		out=$(python3 -I "$py" person "$users" "$a") || rc=$?
 		if [ "$rc" -eq 3 ]; then
 			out=$("$programs/esgate" users add -file "$users" -name "$a" -access approve -sees '*') || die "--approvers: $a is not added to $users (above)"
 			printf '\nThe token of %s for the page of approvals, shown only now:\n%s\n\n' "$a" "$out"
@@ -780,12 +1008,12 @@ shared_rules() {
 # потом те, что скрипт остановил.
 upgrade_other() {
 	local n=$1 c=$2 r o cb rb why rc=0
-	r=$(python3 "$py" rulespath "$c" "$gate_conf" "$default_rules" 1) || return 1
+	r=$(python3 -I "$py" rulespath "$c" "$gate_conf" "$default_rules" 1) || return 1
 	o=$(mktemp) cb=$(mktemp) rb=$(mktemp)
 	cp -p "$c" "$cb"
 	if [ -e "$r" ]; then shared_rules "$r"; else install -o root -g evidencestore -m 0640 /dev/null "$r"; fi
 	cp -p "$r" "$rb"
-	python3 "$py" upgrade "$c" "$r" "$n" "$o" && python3 "$py" rules "$r" "$n" "" "$o" 1 "" "$c" || rc=$?
+	python3 -I "$py" upgrade "$c" "$r" "$n" "$o" && python3 -I "$py" rules "$r" "$n" "" "$o" 1 "" "$c" || rc=$?
 	if [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; then
 		if why=$(as_user "esmcp-$n" "$programs/esmcp" -config "$c" -check 2>&1); then
 			say "esmcp-$n: its settings name the rules file $r now, its limits are there; everyone it lets in reads, and nobody changes data until a rule to write is added there"
@@ -807,7 +1035,7 @@ if [ "$new" -eq 1 ]; then
 		n=${s#esmcp-}
 		c=$etc/esmcp/$n/mcp.json
 		{ [ "$s" != "$service" ] && [ -e "$c" ]; } || continue
-		python3 "$py" has-policy "$c" 2>/dev/null && continue
+		python3 -I "$py" has-policy "$c" 2>/dev/null && continue
 		upgrade_other "$n" "$c" || true
 	done
 fi
@@ -836,7 +1064,7 @@ fi
 # прежними настройками без файла правил; с --writers — по просьбе. Правила,
 # убранные потом, остаются убранными: так базу и закрывают (P-852).
 first=1
-if [ -e "$conf" ] && python3 "$py" has-policy "$conf" 2>/dev/null; then first=0; fi
+if [ -e "$conf" ] && python3 -I "$py" has-policy "$conf" 2>/dev/null; then first=0; fi
 # Папка настроек до этого запуска, с описанием и ключами системы с HTTP API:
 # шаг правил не прошёл — всё в ней возвращается как было, с прежними пределами
 # (P-857).
@@ -876,15 +1104,15 @@ if [ -n "$settings" ]; then
 	# В настройках пароль роли или пользователя 1С: читают служба и root.
 	[ -e "$conf" ] || install -o root -g "$service" -m 0640 /dev/null "$conf"
 	if [ "$loopback" -eq 1 ]; then
-		python3 "$py" mcp "$settings" "$conf" "127.0.0.1:$port" "" "" "$users" "$name" "$receipts" "$key" "$rules" "$old" ||
+		python3 -I "$py" mcp "$settings" "$conf" "127.0.0.1:$port" "" "" "$users" "$name" "$receipts" "$key" "$rules" "$old" ||
 			fail_back "the server's settings were not written (above): they are as they were"
 	else
-		python3 "$py" mcp "$settings" "$conf" "0.0.0.0:$port" "$etc/tls/tls.crt" "$etc/tls/tls.key" "$users" "$name" "$receipts" "$key" "$rules" "$old" ||
+		python3 -I "$py" mcp "$settings" "$conf" "0.0.0.0:$port" "$etc/tls/tls.crt" "$etc/tls/tls.key" "$users" "$name" "$receipts" "$key" "$rules" "$old" ||
 			fail_back "the server's settings were not written (above): they are as they were"
 	fi
 	say "the server's settings $conf"
 else
-	python3 "$py" upgrade "$conf" "$rules" "$name" "$old" || fail_back "the server's settings were not written (above): they are as they were"
+	python3 -I "$py" upgrade "$conf" "$rules" "$name" "$old" || fail_back "the server's settings were not written (above): they are as they were"
 fi
 
 # Страница одобрений: пользователь, каталоги и ключ — свои. Она читает
@@ -915,16 +1143,16 @@ if [ "$page" -eq 1 ]; then
 	page_before=$(mktemp)
 	cp -p "$page_conf" "$page_before"
 	rc=0
-	python3 "$py" page "$page_conf" "$net" "$approve_port" "$etc/tls/tls.crt" "$etc/tls/tls.key" "$users" "$page_key" "$decisions" "$page_data/views.jsonl" \
+	python3 -I "$py" page "$page_conf" "$net" "$approve_port" "$etc/tls/tls.crt" "$etc/tls/tls.key" "$users" "$page_key" "$decisions" "$page_data/views.jsonl" \
 		"${tab:-$name}" "$receipts*" "$receipts" "$server_pub" || rc=$?
 	case $rc in
 	0) page_restart=1; say "the settings of the page of approvals $page_conf" ;;
 	3) ;;
 	*) fail_back "the settings of the page of approvals were not written (above): they are as they were" ;;
 	esac
-	page_url=$(python3 "$py" page-url "$page_conf" "$server") || fail_back "$server is not read (above)"
+	page_url=$(python3 -I "$py" page-url "$page_conf" "$server") || fail_back "$server is not read (above)"
 	rc=0
-	python3 "$py" approvals "$conf" "$decisions" "$page_pub" "$page_url" || rc=$?
+	python3 -I "$py" approvals "$conf" "$decisions" "$page_pub" "$page_url" || rc=$?
 	case $rc in
 	0) say "the server follows the decisions of that page (approvals in $conf)" ;;
 	3) ;;
@@ -945,7 +1173,7 @@ fi
 rules_before=$(mktemp)
 cp -p "$rules" "$rules_before"
 rc=0
-python3 "$py" rules "$rules" "$name" "$writers" "$old" "$first" "$approve_over" "$conf" || rc=$?
+python3 -I "$py" rules "$rules" "$name" "$writers" "$old" "$first" "$approve_over" "$conf" || rc=$?
 case $rc in
 0) say "the rules of $name in $rules: everyone the server lets in reads${writers:+; $writers change data (the group $name-writers)}" ;;
 3)
@@ -956,7 +1184,7 @@ case $rc in
 *) rm -f "$old" "$rules_before"; fail_back "the rules step failed (above): $rules and the server's settings are as they were" ;;
 esac
 rm -f "$old"
-if [ -n "$approve_over" ] && ! python3 "$py" approve-over "$rules" "$name" "$approve_over"; then
+if [ -n "$approve_over" ] && ! python3 -I "$py" approve-over "$rules" "$name" "$approve_over"; then
 	cat "$rules_before" >"$rules"
 	rm -f "$rules_before"
 	fail_back "approve_over is not written (above): $rules and the server's settings are as they were"
@@ -965,7 +1193,7 @@ if ! check=$(as_user "$service" "$programs/esmcp" -config "$conf" -check 2>&1); 
 	cat "$rules_before" >"$rules"
 	rm -f "$rules_before"
 	printf '%s\n' "$check" | sed 's/^/   /' >&2
-	fail_back "the server does not take the rules in $rules (above): the file and the server's settings are as they were"
+	fail_back "the server does not start with these settings: the reason is above. $rules and the server's settings are as they were"
 fi
 # Страница — тем же, чем её проверяет запуск, и от имени её пользователя; кто
 # решает, она говорит здесь же.
@@ -975,19 +1203,64 @@ if [ "$page" -eq 1 ] && ! page_check=$(as_user esapprove "$programs/esapprove" -
 	printf '%s\n' "$page_check" | sed 's/^/   /' >&2
 	fail_back "the page of approvals does not take its settings (above): $rules, the server's settings and the page's are as they were"
 fi
+
+# Роль сервера в базе (--tables): SQL даёт сама программа — она же и проверяет
+# роль на каждом соединении. Менять строки роли можно, когда это кому-то
+# разрешают правила.
+db_waits="" sql=$etc/esmcp/$name/setup.sql
+if [ -n "$tables" ]; then
+	db_fail() {
+		cat "$rules_before" >"$rules"
+		rm -f "$rules_before"
+		fail_back "$*"
+	}
+	may=() does="reads and changes"
+	python3 -I "$py" writes "$rules" "$name" || may=(-read-only) does="only reads: by the rules nobody changes data here"
+	(umask 077 && "$programs/esmcp" -config "$conf" -setup-sql -tables "$tables" ${may[@]+"${may[@]}"} >"$sql") ||
+		db_fail "the SQL for the database is not made (above): the server's settings and $rules are as they were"
+	read -r db_host db_port db_name db_role < <(python3 -I "$py" admin "$conf")
+	by_hand="psql -v ON_ERROR_STOP=1 -h $db_host -p $db_port -U postgres -d $db_name -f $sql"
+	if [ "$setup_db" -eq 1 ]; then
+		getent passwd postgres >/dev/null && command -v psql >/dev/null ||
+			db_fail "--setup-db: no user postgres or no psql on this machine. Run this script without --setup-db: it writes the SQL to a file for the superuser of the database"
+		# Своя машина — через сокет; пути к чужой базе у postgres здесь нет.
+		admin() { as_user postgres psql -X -q -w -v ON_ERROR_STOP=1 -p "$db_port" ${sock:+-h "$sock"} -d "$db_name" "$@"; }
+		sock="" in=0 why=""
+		for sock in "" "$db_host"; do
+			if said=$(cd / && admin -Atc 'SELECT 1' 2>&1); then
+				in=1
+				break
+			fi
+			why=${why:-$(printf '%s' "$said" | tr '\n\t' '  ')}
+		done
+		[ "$in" -eq 1 ] || db_fail "--setup-db: the user postgres of this machine does not get into the database $db_name on the port $db_port ($why). Run this script without --setup-db: it writes the SQL to a file for the superuser of the database"
+		if ! sqlout=$(cd / && admin -f - <"$sql" 2>&1); then
+			printf '%s\n' "$sqlout" | tail -n 5 | sed 's/^/   /' >&2
+			db_fail "the role $db_role is not made in the database (above): the database, the server's settings and $rules are as they were"
+		fi
+		rm -f "$sql"
+		say "the database $db_name: the role $db_role has the rows of $tables and nothing else ($does)"
+	else
+		db_waits=1
+	fi
+fi
 rm -f "$rules_before" ${page_before:+"$page_before"}
 
 # Открытый ключ сервера; заодно сервер читает настройки и говорит, что в них
 # не так, до запуска службы.
 pub=$(as_user "$service" "$programs/esmcp" -config "$conf" -pubkey | tail -n 1)
 # Где сервер слушает — из его настроек: при запуске без --settings они прежние.
-listen=$(python3 "$py" listen "$conf")
+listen=$(python3 -I "$py" listen "$conf")
 port=${listen##*:}
 case $listen in
-127.0.0.1:* | localhost:* | "[::1]:"*) address="http://127.0.0.1:$port/mcp" ;;
+127.0.0.1:* | localhost:* | "[::1]:"*)
+	address="http://127.0.0.1:$port/mcp"
+	[ ! -f "$server" ] || python3 -I "$py" listed "$server" "$name" "" || true
+	;;
 *)
+	[ ! -f "$server" ] || python3 -I "$py" listed "$server" "$name" "$port" || true
 	# Имя сервера записал install-server.sh; без него — место, куда его вписать.
-	shown=$(python3 "$py" server-name "$server") || shown=
+	shown=$(python3 -I "$py" server-name "$server") || shown=
 	if [ -z "$shown" ]; then shown="<this server's name>"; fi
 	address="https://$shown:$port/mcp"
 	;;
@@ -1078,7 +1351,7 @@ EOF
 		[ -n "$n" ] || continue
 		say "esmcp-$n: the page of approvals is at $page_url now"
 		if systemctl is-active --quiet "esmcp-$n" 2>/dev/null; then stopped+=("esmcp-$n"); fi
-	done < <(python3 "$py" page-moved "$decisions" "$page_url" "$etc"/esmcp/*/mcp.json)
+	done < <(python3 -I "$py" page-moved "$decisions" "$page_url" "$etc"/esmcp/*/mcp.json)
 fi
 systemctl daemon-reload
 systemctl enable "$service" >/dev/null 2>&1
@@ -1091,7 +1364,7 @@ if [ -n "$tab" ]; then
 	before=$(mktemp)
 	cp -p "$view_conf" "$before"
 	rc=0
-	python3 "$py" actions "$view_conf" "$tab" "$receipts*" "$receipts" "$pub" || rc=$?
+	python3 -I "$py" actions "$view_conf" "$tab" "$receipts*" "$receipts" "$pub" || rc=$?
 	if [ "$rc" -eq 0 ]; then
 		say "the manager's page shows the server as \"$tab\" ($view_conf)"
 		if [ -e "$units/esview.service" ]; then
@@ -1158,7 +1431,8 @@ if [ "$page" -eq 1 ] || [ "$approvals" = other ]; then codex=', http_headers = {
 cat <<EOF
 
 MCP server:       $address   log: journalctl -u $service
-An employee:      esgate users add -file $users -name ivanov -access llm,$name -department Sales
+A new employee:   esgate users add -name ivanov -access llm,$name -department Sales -setup ivanov.essetup
+One on the list:  esgate users access -name ivanov -access llm,$name, then esgate users renew -name ivanov -setup ivanov.essetup
 The rules:        $rules (esmcp -config $conf -check prints those of this server):
 $(printf '%s\n' "$check" | sed 's/^/                  /')
 Claude Code:      claude mcp add --transport http $name $address --header "Authorization: Bearer <their token>"
@@ -1174,7 +1448,11 @@ if [ "$page" -eq 1 ]; then
 	case $page_check in *"nobody decides yet"*) say "WARNING: a change that waits for a person has nobody to decide on it: run this script again with --approvers NAMES" ;; esac
 fi
 if [ -n "$tab" ]; then printf 'Manager'"'"'s page:   the tab of actions in the databases, the server "%s"\n' "$tab"; fi
-if [ -n "$settings" ]; then printf 'Delete %s, and the files with keys it names: the server keeps its own copies in %s\n' "$settings" "$etc/esmcp/$name"; fi
+if [ -n "$made" ]; then
+	[ -z "$password_file${secrets[*]-}" ] || printf 'Delete the files with keys and passwords you gave: the server keeps its own copies in %s\n' "$etc/esmcp/$name"
+elif [ -n "$settings" ]; then
+	printf 'Delete %s, and the files with keys it names: the server keeps its own copies in %s\n' "$settings" "$etc/esmcp/$name"
+fi
 ports=""
 case $address in https:*) ports=$port ;; esac
 case $page_url in https:*) page_port=${page_url##*:}; ports="${ports:+$ports and }${page_port%/}" ;; esac
@@ -1183,4 +1461,9 @@ case $ports in
 *" and "*) printf 'The firewall is not touched: open the ports %s to the office'"'"'s machines.\n' "$ports" ;;
 *) printf 'The firewall is not touched: open the port %s to the office'"'"'s machines.\n' "$ports" ;;
 esac
+if [ -n "$db_waits" ]; then
+	say "NOW make the server's role in the database, as its superuser (until then every call is refused):"
+	printf '   %s\n' "$by_hand"
+	printf '   No password is in that file. Nothing has to be restarted after it.\n'
+fi
 [ -z "$failed" ] || die "not running:$failed. The reason is in the journal: journalctl -u NAME"

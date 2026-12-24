@@ -8,7 +8,7 @@
     {"service": "llm", "who": "staff", "route": "/cloud", "limit": "50/day", "private": "local"},
     {"service": "llm", "who": "*", "route": "/local"},
     {"service": "pg-shop", "who": "devs", "access": "write", "row_limit": 100, "window_rows": 1000, "window": "1h", "actions_per_minute": 10, "undo": true},
-    {"service": "pg-shop", "who": "*", "access": "read", "max_rows": 200},
+    {"service": "pg-shop", "who": "*", "access": "read", "max_rows": 200, "window_read_rows": 2000, "window_read_kb": 500, "window": "1h"},
     {"service": "1c-buh", "who": "accounting", "access": "write", "row_limit": 20, "window_rows": 200, "window": "1h"},
     {"service": "1c-buh", "who": "*", "access": "read", "max_rows": 100}
   ]

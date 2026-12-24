@@ -468,7 +468,7 @@ try {
     Check ($r.Code -eq 0 -and [IO.File]::ReadAllText($viewConf) -eq $viewText -and ([IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json).listen -eq "0.0.0.0:8444" -and (Running "esmcp-pg-shop")) "run again without -Settings, it keeps the settings and the page"
     Check ([IO.File]::ReadAllText($rulesPath) -eq $rulesText -and $r.Text -match 'the rules of pg-shop in .+ are kept') "and the rules of the server, -Writers or not"
     $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Bin", $Bin, "-Port", "8450")
-    Check ($r.Code -ne 0 -and $r.Text -match 'together with -Settings') "-Port without -Settings is refused"
+    Check ($r.Code -ne 0 -and $r.Text -match 'together with the system') "-Port without the system is refused"
     # Второй сервер — 1С, на адресе петли: первый при этом работает.
     $onecSettings = Join-Path $work "1c-trade.json"
     [IO.File]::WriteAllText($onecSettings, '{"system": "1c", "1c": {"url": "http://127.0.0.1:9/trade/hs/es", "user": "esmcp", "password": "x"}}', [Text.UTF8Encoding]::new($false))
