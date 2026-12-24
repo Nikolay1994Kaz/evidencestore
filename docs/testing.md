@@ -24,7 +24,7 @@ On this page:
 - **More than 3,900 bugs** were put into the code one at a time, in 85 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
 - **Simulations** crash the store, lose its disk and turn its clock at random places, and compare the result with a separate model of what must be there.
 - **A whole office** was played on one machine with real models, a real PostgreSQL, 1C and Jira. There was no change without a receipt, and no receipt of a change that was not there.
-- **A working day of that office** followed: 25 employees and four bots at once, two managers who decide, fourteen crashes and stops and 250 faults of the systems in 25 minutes. Of 18,038 actions, 9,755 changed something, and every change in every system matched its receipt.
+- **A working day of that office** followed: 25 employees and four bots at once, two managers who decide, fourteen crashes and stops and 250 faults of the systems in 25 minutes. PostgreSQL and 1C were real that day; the seven systems with an HTTP API, Jira too, were stand-ins. Of 18,038 actions, 9,755 changed something, and every change in every system matched its receipt.
 - **A PostgreSQL cluster** had its main server killed under load. All 161,925 transactions of the application and all 6,157 actions of agents were in the store.
 - **Six of the seven ready descriptions of HTTP systems have never met the live system.** They were checked on stand-ins. The other gaps are in [What is not tested](#what-is-not-tested).
 
@@ -122,7 +122,7 @@ Before a large change is merged, AI agents read it in separate roles: one looks 
 
 ## A whole office on one machine
 
-23 December 2026, on the code of v0.10.0. A made-up company of seven people and a night agent did its work through the layer: agents with personal tokens, the gateway to the models, ten MCP servers, the approval page, the manager's page, the collector and the store. PostgreSQL 16, a training 1C:Enterprise 8.3.27, Jira Cloud and the models were the real ones. amoCRM, Bitrix24, МойСклад, Kaspi, Ozon and Yandex Tracker were **stand-ins** that answer as the documentation of each says.
+23 December 2026, on the code of v0.10.0. A made-up company of seven people and a night agent did its work through the layer: agents with personal tokens, the gateway to the models, ten MCP servers, the approval page, the manager's page, the collector and the store. PostgreSQL 16, a training 1C:Enterprise 8.3.27, Jira Cloud and the models were the real ones. amoCRM, Bitrix24, МойСклад, Kaspi, Ozon and Yandex Tracker were **stand-ins** that answer as the documentation of each says. Jira had a stand-in as well, for the checks in which a system fails.
 
 **The work.** Claude Code 2.1.355 (Sonnet 5.6; one task each with Haiku 5.5 and Opus 5.6), Codex 0.172 and a plain program without a model were given tasks as a person writes them, some only as the number of a Jira issue.
 
@@ -228,7 +228,7 @@ With 29 at work at once, a change in PostgreSQL took 11 ms from the receipt of t
 
 **A real agent in the middle of a crash.** Besides the day, Claude Code was told to order 15 products, one request each, and if something broke off, to find out what was written and to do only the rest. In one run its server was killed with `kill -9` at the fifth request and again at the tenth. In another the whole office server was restarted at the seventh. Both times there were 15 requests for 15 products in the end, none twice, and the receipts and the agent's last words said the same. The two real agents of the day had the same task, and the crashes caught both: 15 of 15 each, in 51 and 70 seconds.
 
-**What it does not show.** The programs did not think, so the day says nothing about how well an agent does its work. Six of the systems were stand-ins, as before, and 1C was the training version. The scripts had gaps of their own, and it took several days to close them ([testing log](testing-log.md)); now each comparison also asks that there was something to compare. They are not in the repository, because they are written for one machine.
+**What it does not show.** The programs did not think, so the day says nothing about how well an agent does its work. All seven HTTP systems were stand-ins, Jira among them, and 1C was the training version. The live Jira Cloud was checked on its own that day: 288 checks, and seven tasks in plain words ([testing log](testing-log.md)). The scripts had gaps of their own, and it took several days to close them ([testing log](testing-log.md)); now each comparison also asks that there was something to compare. They are not in the repository, because they are written for one machine.
 
 ## A PostgreSQL cluster under load
 
