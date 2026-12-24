@@ -125,7 +125,7 @@ The store on a log of your own, step by step and without Docker, up to `VERIFIED
 
 Measured on one laptop with all parts and the databases on it; your servers will give other numbers. How, and what the numbers do not show: [Benchmarks](docs/benchmarks.md).
 
-| | |
+| What was measured | Result |
 |---|---|
 | What the gateway adds to a request of 10 KB | 16 ms |
 | An agent changes one row in PostgreSQL | 23 ms, against 0.8 ms without the layer |

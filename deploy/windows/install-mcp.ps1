@@ -260,9 +260,21 @@ function Listed([int] $at) {
 # IsLocal — адрес петли.
 function IsLocal([string] $name) { return $name -eq "localhost" -or $name -eq "[::1]" -or $name -like "127.*" }
 
+# Fell — какие из служб units за эти секунды хоть раз не работали: та, что
+# падает, поднимается сама и мгновениями тоже Running.
+function Fell([string[]] $units, [int] $seconds) {
+    $down = @{}
+    for ($i = 0; $i -lt $seconds * 4; $i++) {
+        foreach ($u in $units) { if ((Get-Service -Name $u).Status -ne "Running") { $down[$u] = $true } }
+        Start-Sleep -Milliseconds 250
+    }
+    $down.Keys
+}
+
 # InstallService — служба name под своей виртуальной учётной записью: программа
-# exe с настройками file, запуск вместе с машиной и снова через минуту после
-# остановки.
+# exe с настройками file, запуск вместе с машиной. За службой ждут люди и
+# агенты: после падения она поднимается сразу, а если падает снова — всё реже,
+# до раза в минуту (P-1049).
 function InstallService([string] $name, [string] $exe, [string] $file) {
     $path = "`"$exe`" -config `"$file`""
     $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
@@ -273,7 +285,7 @@ function InstallService([string] $name, [string] $exe, [string] $file) {
         if ($changed.ReturnValue -ne 0) { throw "service ${name}: its path is not changed (Win32_Service.Change: $($changed.ReturnValue))" }
     }
     $null = Run "sc.exe" @("config", $name, "obj=", "NT SERVICE\$name", "start=", "auto")
-    $null = Run "sc.exe" @("failure", $name, "reset=", "86400", "actions=", "restart/60000/restart/60000/restart/60000")
+    $null = Run "sc.exe" @("failure", $name, "reset=", "3600", "actions=", "restart/2000/restart/10000/restart/60000")
     $null = Run "sc.exe" @("failureflag", $name, "1")
 }
 
@@ -1297,8 +1309,7 @@ if ($v) {
         if (Get-Service -Name "esview" -ErrorAction SilentlyContinue) {
             Say "restarting esview"
             try { Restart-Service -Name "esview" } catch { Write-Warning "esview: $($_.Exception.Message)" }
-            Start-Sleep -Seconds 3
-            if ((Get-Service -Name "esview").Status -ne "Running") {
+            if (@(Fell @("esview") 3).Count -gt 0) {
                 # Страница с новым источником не поднялась: её настройки —
                 # как были, и она запускается с ними.
                 WriteText $viewConf $before
@@ -1343,8 +1354,9 @@ for ($i = 0; $i -lt 30; $i++) {
     if ($text.Contains("esmcp is listening") -or (Get-Service -Name $service).Status -ne "Running") { break }
 }
 $failed = @()
+$down = @(Fell $start 1)
 foreach ($s in $start) {
-    $status = (Get-Service -Name $s).Status
+    $status = if ($down -contains $s) { "keeps stopping" } else { "Running" }
     Write-Host ("   {0,-28} {1}" -f $s, $status)
     if ($status -ne "Running") { $failed += $s }
     if ($status -ne "Running" -and $s -eq "esapprove") {
@@ -1397,5 +1409,5 @@ if ($Tables.Count -gt 0) {
     Write-Host "   No password is in that file. Nothing has to be restarted after it."
 }
 if ($failed) {
-    throw "not running: $($failed -join ', '). Each starts again a minute after a stop; the reason is in its log, or in the Application log of the Event Viewer"
+    throw "not running: $($failed -join ', '). Windows starts each again, at least once a minute; the reason is in its log, or in the Application log of the Event Viewer"
 }

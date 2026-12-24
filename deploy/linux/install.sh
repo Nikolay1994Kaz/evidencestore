@@ -624,6 +624,12 @@ def command(*a, timeout=20):
         return 1, str(e)
 
 
+def restarts(unit):
+    """Сколько раз systemd поднимал службу сам — с её последнего запуска рукой."""
+    rc, n = command("systemctl", "show", "-p", "NRestarts", "--value", unit)
+    return int(n) if rc == 0 and n.isdigit() else 0
+
+
 def answers(port, tls):
     """Отвечает ли служба на своём порту: любой ответ HTTP."""
     ctx = ssl._create_unverified_context()
@@ -659,9 +665,17 @@ def status(have):
 
     def row(what, unit, address, port, tls, note):
         rc, state = command("systemctl", "is-active", unit)
+        n = restarts(unit) if state in ("active", "activating") else 0
+        if n:
+            # Та, что падает и тут же поднимается, мгновениями тоже active.
+            time.sleep(1.5)
+            if state != "active" or restarts(unit) != n:
+                state = "keeps stopping"
         ok = state == "active"
         if ok and port and not answers(port, tls):
             ok, state = False, "does not answer on port %d" % port
+        if ok and n:
+            note += ("; " if note else "") + "started again by itself %d time%s" % (n, "s" if n > 1 else "")
         rows.append(("ok " if ok else "BAD", what, address, note if ok else state + ": journalctl -u " + unit))
         if not ok:
             bad.append(unit)

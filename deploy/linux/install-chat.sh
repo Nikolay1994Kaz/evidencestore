@@ -130,6 +130,18 @@ EOF
 }
 
 say() { printf '== %s\n' "$*"; }
+# state_of СЛУЖБА — как она идёт с последнего запуска. Та, что падает и тут же
+# поднимается, мгновениями тоже active: её выдаёт счётчик перезапусков.
+state_of() {
+	local state again
+	state=$(systemctl is-active "$1" 2>/dev/null || true)
+	again=$(systemctl show -p NRestarts --value "$1" 2>/dev/null || true)
+	case $state:$again in
+	active: | active:0 | activating: | activating:0) ;;
+	active:* | activating:*) state="keeps stopping" ;;
+	esac
+	printf '%s\n' "$state"
+}
 die() {
 	printf 'install-chat.sh: %s\n' "$*" >&2
 	exit 1
@@ -1061,7 +1073,7 @@ if ! cmp -s "$gate_conf" "$tmp/gate.before"; then
 	say "restarting esgate: its routes changed"
 	systemctl restart esgate
 	sleep 2
-	systemctl is-active --quiet esgate || die "esgate does not run with the new settings: journalctl -u esgate"
+	[ "$(state_of esgate)" = active ] || die "esgate does not run with the new settings: journalctl -u esgate"
 fi
 
 # Первый запуск на пустых данных заводит администратора: пароль — отсюда,

@@ -14,14 +14,15 @@ Documentation=https://github.com/Nikolay1994Kaz/evidencestore
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=300
-StartLimitBurst=5
+StartLimitBurst=50
 
 [Service]
 User=esapprove
 Group=esapprove
 ExecStart=/usr/local/bin/esapprove -config /etc/esapprove/esapprove.json
 Restart=on-failure
-RestartSec=5s
+# За службой ждут люди и агенты: после падения она поднимается сразу (P-1049).
+RestartSec=500ms
 # Решения и голова их цепочки: /var/lib/esapprove (receipts, head в настройках).
 StateDirectory=esapprove esapprove/receipts esapprove/head
 StateDirectoryMode=0750

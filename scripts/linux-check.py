@@ -597,6 +597,16 @@ check(v.get("actions") == [{"name": title, "receipts": [mdata + "/receipts/recei
       "the page's settings name the server, its receipts and its key")
 code, text = fetch("https://localhost:8096/api/me", auth, tries=30)
 check(active("esview") and code == 200 and re.search(r'"actions":\s*true', text) is not None, "the page runs and has the tab of actions")
+# Падение: служба, за которой ждут люди и агенты, поднимается сама почти сразу
+# (P-1049). За прежние пять секунд клиент агента успевал счесть сервер
+# отключённым, и агент бросал работу.
+for unit, port in (("esgate", 8443), ("esmcp-pg-shop", 8444), ("esview", 8096)):
+    was, killed = pid(unit), time.time()
+    run("systemctl", "kill", "-s", "KILL", unit, quiet=True)
+    while time.time() - killed < 15 and (pid(unit) in ("0", was) or "BEGIN CERTIFICATE" not in served(port)):
+        time.sleep(0.05)
+    took = time.time() - killed
+    check(took < 3, "%s is killed and answers again after %.1f s" % (unit, took))
 code, text = run(mcp, "--name", "pg-shop")
 check(code == 0 and read(VIEW) == view_text and json.loads(read(mconf))["listen"] == "0.0.0.0:8444" and active("esmcp-pg-shop"),
       "run again without --settings, it keeps the settings and the page")

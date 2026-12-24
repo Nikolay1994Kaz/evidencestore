@@ -227,6 +227,17 @@ function Owned([string] $path) {
     }
 }
 
+# Fell — какие из служб units за эти секунды хоть раз не работали: та, что
+# падает, поднимается сама и мгновениями тоже Running.
+function Fell([string[]] $units, [int] $seconds) {
+    $down = @{}
+    for ($i = 0; $i -lt $seconds * 4; $i++) {
+        foreach ($u in $units) { if ((Get-Service -Name $u).Status -ne "Running") { $down[$u] = $true } }
+        Start-Sleep -Milliseconds 250
+    }
+    $down.Keys
+}
+
 function Stop-Ours([string[]] $names) {
     foreach ($name in $names) {
         if ((Get-Service -Name $name).Status -ne "Stopped") {
@@ -597,7 +608,12 @@ foreach ($unit in $paths.Keys) {
         if ($changed.ReturnValue -ne 0) { throw "service ${unit}: its path is not changed (Win32_Service.Change: $($changed.ReturnValue))" }
     }
     $null = Run "sc.exe" @("config", $unit, "obj=", "NT SERVICE\$unit", "start=", "auto")
-    $null = Run "sc.exe" @("failure", $unit, "reset=", "86400", "actions=", "restart/60000/restart/60000/restart/60000")
+    # За шлюзом и страницей ждут люди: после падения они поднимаются сразу, а
+    # если падают снова — всё реже. Сборщик — через минуту: отказ хранилища он
+    # встречает на каждом запуске, и каждый такой запуск оставляет запись там
+    # (P-665, P-1049).
+    $reset, $again = if ($unit -like "escollect-*") { "86400", "restart/60000/restart/60000/restart/60000" } else { "3600", "restart/2000/restart/10000/restart/60000" }
+    $null = Run "sc.exe" @("failure", $unit, "reset=", $reset, "actions=", $again)
     $null = Run "sc.exe" @("failureflag", $unit, "1")
 }
 
@@ -660,12 +676,14 @@ foreach ($unit in $all) {
     try { Start-Service -Name $unit } catch { Write-Warning "${unit}: $($_.Exception.Message)" }
 }
 # Служба, которая сразу падает (сборщик без хранилища — секунды через две),
-# к этому времени уже остановлена.
-Start-Sleep -Seconds 8
+# к этому времени уже остановлена; та, что падает и поднимается снова, не
+# работает хоть раз за две последние секунды.
+Start-Sleep -Seconds 6
+$down = @(Fell $all 2)
 $logs = @{ "esgate" = "$gateDir\log\esgate.log"; "esview" = "$viewDir\log\esview.log" }
 $failed = @()
 foreach ($unit in $all) {
-    $status = (Get-Service -Name $unit).Status
+    $status = if ($down -contains $unit) { "keeps stopping" } else { "Running" }
     Write-Host ("   {0,-28} {1}" -f $unit, $status)
     if ($status -ne "Running") {
         $failed += $unit
@@ -708,5 +726,5 @@ if ($source) {
     Write-Host "  (gateway_key of the receipts' source at the store; then run this script again with -Collector)"
 }
 if ($failed) {
-    throw "not running: $($failed -join ', '). Each starts again a minute after a stop; the reason is in its log (a collector on its first start needs the store)"
+    throw "not running: $($failed -join ', '). Windows starts each again, at least once a minute; the reason is in its log (a collector on its first start needs the store)"
 }

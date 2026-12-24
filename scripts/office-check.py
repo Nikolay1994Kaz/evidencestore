@@ -379,6 +379,26 @@ run("systemctl", "stop", "esmcp-jira", quiet=True)
 code, text = run(install, "--status", quiet=True)
 check(code == 1 and re.search(r"^BAD +jira .*journalctl -u esmcp-jira", text, re.M) is not None and "Not right: esmcp-jira" in text, "--status names the server that is stopped")
 run("systemctl", "start", "esmcp-jira", quiet=True)
+# Убитая служба поднимается сама, и это видно; та, что падает на каждом
+# запуске, — не «работает», хотя мгновениями она active (P-1049).
+was = pids()["esmcp-jira"]
+run("systemctl", "kill", "-s", "KILL", "esmcp-jira", quiet=True)
+check(waits(lambda: active("esmcp-jira") and pids()["esmcp-jira"] not in ("0", was)), "a server that was killed runs again by itself")
+code, text = run(install, "--status", quiet=True)
+check(code == 0 and re.search(r"^ok +jira .*; started again by itself 1 time$", text, re.M) is not None, "--status says so")
+conf = ETC + "/esmcp/jira/mcp.json"
+right = read(conf)
+with open(conf, "w", encoding="utf-8") as f:  # права и владелец — прежние
+    f.write(right.replace("{", '{"no_such_setting": 1,', 1))
+run("systemctl", "kill", "-s", "KILL", "esmcp-jira", quiet=True)
+time.sleep(3)
+seen = [run(install, "--status", quiet=True) for _ in range(4)]
+check(all(code == 1 and re.search(r"^BAD +jira .*keeps stopping: journalctl -u esmcp-jira$", text, re.M) for code, text in seen), "a server that stops at every start is not shown as running")
+with open(conf, "w", encoding="utf-8") as f:
+    f.write(right)
+run("systemctl", "reset-failed", "esmcp-jira", quiet=True)
+run("systemctl", "restart", "esmcp-jira", quiet=True)
+check(waits(lambda: run(install, "--status", quiet=True)[0] == 0), "with its settings corrected, everything is well again")
 
 # 5. Файл ответов: новое добавляется, работающее не трогается. Ключ прежней
 # системы уже удалён — её настройки остаются.

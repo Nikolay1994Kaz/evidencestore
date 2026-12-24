@@ -143,6 +143,18 @@ EOF
 }
 
 say() { printf '== %s\n' "$*"; }
+# state_of СЛУЖБА — как она идёт с последнего запуска. Та, что падает и тут же
+# поднимается, мгновениями тоже active: её выдаёт счётчик перезапусков.
+state_of() {
+	local state again
+	state=$(systemctl is-active "$1" 2>/dev/null || true)
+	again=$(systemctl show -p NRestarts --value "$1" 2>/dev/null || true)
+	case $state:$again in
+	active: | active:0 | activating: | activating:0) ;;
+	active:* | activating:*) state="keeps stopping" ;;
+	esac
+	printf '%s\n' "$state"
+}
 die() {
 	printf 'install-mcp.sh: %s\n' "$*" >&2
 	exit 1
@@ -1275,14 +1287,15 @@ Documentation=https://github.com/Nikolay1994Kaz/evidencestore
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=300
-StartLimitBurst=5
+StartLimitBurst=50
 
 [Service]
 User=$service
 Group=$service
 ExecStart=$programs/esmcp -config $conf
 Restart=on-failure
-RestartSec=5s
+# За службой ждут люди и агенты: после падения она поднимается сразу (P-1049).
+RestartSec=500ms
 # Остановка ждёт действия, которые идут, чтобы они дописали исход.
 TimeoutStopSec=5min
 UMask=0027
@@ -1311,14 +1324,15 @@ Documentation=https://github.com/Nikolay1994Kaz/evidencestore
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=300
-StartLimitBurst=5
+StartLimitBurst=50
 
 [Service]
 User=esapprove
 Group=esapprove
 ExecStart=$programs/esapprove -config $page_conf
 Restart=on-failure
-RestartSec=5s
+# За службой ждут люди и агенты: после падения она поднимается сразу (P-1049).
+RestartSec=500ms
 TimeoutStopSec=15s
 UMask=0027
 NoNewPrivileges=yes
@@ -1373,7 +1387,7 @@ if [ -n "$tab" ]; then
 			systemctl reset-failed esview 2>/dev/null || true
 			systemctl restart esview || true
 			sleep 3
-			if [ "$(systemctl is-active esview 2>/dev/null || true)" != active ]; then
+			if [ "$(state_of esview)" != active ]; then
 				cat "$before" >"$view_conf"
 				rm -f "$before"
 				systemctl reset-failed esview 2>/dev/null || true
@@ -1406,11 +1420,11 @@ for _ in $(seq 30); do
 	sleep 1
 	log=$(journalctl -u "$service" --since "$since" --no-pager -o cat 2>/dev/null || true)
 	case $log in *"esmcp is listening"*) break ;; esac
-	[ "$(systemctl is-active "$service" 2>/dev/null || true)" = active ] || break
+	[ "$(state_of "$service")" = active ] || break
 done
 failed=""
 for s in "${start[@]}"; do
-	state=$(systemctl is-active "$s" 2>/dev/null || true)
+	state=$(state_of "$s")
 	printf '   %-28s %s\n' "$s" "$state"
 	[ "$state" = active ] || failed="$failed $s"
 	if [ "$s" = esapprove ] && [ "$state" != active ]; then

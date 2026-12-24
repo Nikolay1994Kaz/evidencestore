@@ -569,7 +569,18 @@ time=2026-12-08T10:00:01.000Z level=INFO msg="evidencestore listening" intake=[:
 
 The manager's page and the approval page have one more log, the view log (`view_log`): who looked at what. Without this setting the lines go into the log of the program.
 
-**When a service keeps stopping.** systemd starts it again after 5 seconds. After five failures within 300 seconds it waits for a person. Repair the cause, then:
+### A service that was killed or keeps stopping
+
+The system starts a service that was killed, or stopped with an error, again by itself:
+
+| | Linux | Windows |
+|---|---|---|
+| The gateway, the pages, a server before a database or a system | after half a second | after 2 seconds; the second time within an hour after 10, then once a minute |
+| The store, the witness, a collector | after 5 seconds | a collector after a minute |
+
+People and agents wait for the first kind, and an agent whose call finds nobody there twice in a row may give up on its task. The second kind can wait: nothing is lost meanwhile. `sudo ./install.sh --status` shows how many times a service was started again, and the reason is in its log.
+
+**When a service keeps stopping,** systemd gives up after 50 failures within 300 seconds (5 for the store and the collectors) and waits for a person. Repair the cause, then:
 
 ```sh
 sudo systemctl reset-failed esgate

@@ -801,7 +801,7 @@ if [ -n "$database" ]; then
 			systemctl reset-failed esview 2>/dev/null || true
 			systemctl restart esview || true
 			sleep 2
-			if ! systemctl is-active --quiet esview; then
+			if ! systemctl is-active --quiet esview || [ "$(systemctl show -p NRestarts --value esview 2>/dev/null || true)" != 0 ]; then
 				cat "$work/view.before" >"$view_conf"
 				systemctl reset-failed esview 2>/dev/null || true
 				systemctl restart esview || true

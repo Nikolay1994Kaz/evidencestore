@@ -171,12 +171,14 @@ What a witness gives and how an auditor uses it: [Witnesses](witnesses.md).
    Description=esgate: gateway in front of the model APIs
    After=network-online.target
    Wants=network-online.target
+   StartLimitIntervalSec=300
+   StartLimitBurst=50
 
    [Service]
    User=esgate
    ExecStart=/usr/local/bin/esgate -config /etc/esgate/gate.json
    Restart=on-failure
-   RestartSec=5s
+   RestartSec=500ms
    # The answers in progress get half a minute to end.
    TimeoutStopSec=40s
    UMask=0027
@@ -227,6 +229,8 @@ The page of approvals by hand: [`configs/systemd/esapprove.service`](../configs/
    Copy-Item esgate.exe, esreceipt.exe $p
    New-Service esgate -BinaryPathName "`"$p\esgate.exe`" -config $d\gate.json" -StartupType Automatic | Out-Null
    sc.exe config esgate obj= "NT SERVICE\esgate"
+   sc.exe failure esgate reset= 3600 actions= restart/2000/restart/10000/restart/60000
+   sc.exe failureflag esgate 1
    icacls "$d\keys" /grant "NT SERVICE\esgate:(OI)(CI)M"
    icacls "$d\receipts" /grant "NT SERVICE\esgate:(OI)(CI)M"
    icacls "$d\log" /grant "NT SERVICE\esgate:(OI)(CI)M"
@@ -266,7 +270,7 @@ Copy-Item esmcp.exe, esreceipt.exe $p
 & "$p\esmcp.exe" -config "$d\mcp.json" -check
 New-Service esmcp -BinaryPathName "`"$p\esmcp.exe`" -config `"$d\mcp.json`"" -StartupType Automatic | Out-Null
 sc.exe config esmcp obj= "NT SERVICE\esmcp"
-sc.exe failure esmcp reset= 86400 actions= restart/60000/restart/60000/restart/60000
+sc.exe failure esmcp reset= 3600 actions= restart/2000/restart/10000/restart/60000
 sc.exe failureflag esmcp 1
 icacls $d /grant "NT SERVICE\esmcp:RX"
 icacls "$d\mcp.json" /grant "NT SERVICE\esmcp:R"

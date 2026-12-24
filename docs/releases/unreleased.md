@@ -22,6 +22,7 @@ What the code on master has and the programs of v0.10.0 do not. It comes with th
 - **Many agents through PgBouncer.** Twenty actions at once took every connection of the pool, and the server stood still for 75 seconds. Now at most `pooler_actions` run at once, 8 by default, and the rest wait their turn ([Behind a connection pooler](../mcp-server.md#behind-a-connection-pooler)).
 - **An approval that the agent did not use** no longer keeps its place among the requests that wait. It used to hold one of the agent's 32 places for a day, and an agent with 32 of them could ask for nothing more. The page of approvals now has a separate list of such requests, with who allowed them and when.
 - **On a Windows server, agents that work at the same time** no longer get in each other's way. A receipt could fail to be written, with `Access is denied`, while another session was reading the state of the server, and the change was refused.
+- **A server that was killed is back at once.** The gateway, the pages and the servers before databases waited 5 seconds on Linux and a minute on Windows before they started again, and an agent that had called twice in that time gave up on its task. Now they wait half a second on Linux and 2 seconds on Windows, and `--status` shows how many times a service was started again ([A service that was killed](../monitoring.md#a-service-that-was-killed-or-keeps-stopping)).
 - The alert `identity` comes once an hour for a table, not on every transaction of the application.
 
 ## Smaller things

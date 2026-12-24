@@ -462,6 +462,25 @@ try {
         Start-Sleep -Seconds 1
     }
     Check ((Running "esview") -and $me.Text -match '"actions":\s*true') "the page runs and has the tab of actions"
+    # Падение: служба, за которой ждут люди и агенты, поднимается сама почти
+    # сразу, а не через минуту (P-1049); сборщик — по-прежнему через минуту.
+    foreach ($s in @("esgate", "esmcp-pg-shop", "esview")) {
+        $was = (Get-CimInstance Win32_Service -Filter "Name='$s'").ProcessId
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        Stop-Process -Id $was -Force
+        do {
+            Start-Sleep -Milliseconds 200
+            $now = (Get-CimInstance Win32_Service -Filter "Name='$s'").ProcessId
+        } while (($now -eq 0 -or $now -eq $was) -and $clock.Elapsed.TotalSeconds -lt 30)
+        $took = $clock.Elapsed.TotalSeconds
+        Check ($now -ne 0 -and $now -ne $was -and $took -lt 10) ("{0} is killed and runs again after {1:n1} s" -f $s, $took)
+    }
+    Check ((& sc.exe qfailure escollect-llm-gate | Out-String) -match '60000' -and (& sc.exe qfailure escollect-llm-gate | Out-String) -notmatch '2000 ') "the collector is started again after a minute, as before"
+    for ($i = 0; $i -lt 30; $i++) {
+        try { if ((Fetch "https://localhost:8444/healthz").Text.Trim() -eq "ok" -and (Fetch "https://localhost:8096/api/me" $auth).Status -eq 200) { break } } catch { }
+        Start-Sleep -Seconds 1
+    }
+    Check ((Fetch "https://localhost:8444/healthz").Text.Trim() -eq "ok") "the server answers after it was killed"
     # Ещё раз, без -Settings, под PowerShell 7: настройки те же, страница не тронута.
     $rulesText = [IO.File]::ReadAllText($rulesPath)
     $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Bin", $Bin, "-Writers", "ivanov")
@@ -861,7 +880,7 @@ try {
     Check ($LASTEXITCODE -eq 0 -and $chk -match 'rule 1: everyone the server lets in -> read: reads of up to 200 rows') "esmcp -check prints the rules of the server"
     $null = New-Service esmcp -BinaryPathName "`"$mp\esmcp.exe`" -config `"$md\mcp.json`"" -StartupType Automatic
     & sc.exe config esmcp obj= "NT SERVICE\esmcp" | Out-Null
-    & sc.exe failure esmcp reset= 86400 actions= restart/60000/restart/60000/restart/60000 | Out-Null
+    & sc.exe failure esmcp reset= 3600 actions= restart/2000/restart/10000/restart/60000 | Out-Null
     & sc.exe failureflag esmcp 1 | Out-Null
     foreach ($g2 in @(@($md, "RX"), @("$md\mcp.json", "R"), @("$md\rules.json", "R"), @("$md\keys", "(OI)(CI)M"), @("$md\keys\esmcp.key", "R"),
             @("$md\receipts", "(OI)(CI)M"), @("$md\log", "(OI)(CI)M"), @("$md\tls", "(OI)(CI)RX"))) {

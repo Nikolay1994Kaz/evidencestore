@@ -50,7 +50,7 @@ Pass every CRL of a CA that you have, old ones too. A CA may drop a certificate 
 
 ### CRLs: `-tsa-crl`
 
-| | |
+| What | Rule |
 |---|---|
 | Format | DER, or PEM blocks. One CRL in a file, or several |
 | More files | Repeat the flag, or separate the names with commas. An empty name is an error |

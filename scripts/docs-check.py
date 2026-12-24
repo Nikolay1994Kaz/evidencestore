@@ -9,8 +9,9 @@
 - каждая страница docs/ есть в указателе docs/README.md;
 - каждый флаг программы есть в docs/cli.md, и лишних там нет;
 - примеры JSON разбираются, кавычки ``` закрыты;
-- у каждой таблицы есть шапка, и столбцов в строке столько же, сколько в ней:
-  строка, выпавшая из таблицы, на GitHub видна текстом с чертами.
+- у каждой таблицы есть шапка с именами столбцов, и столбцов в строке столько
+  же, сколько в ней: строка, выпавшая из таблицы, на GitHub видна текстом с
+  чертами.
 
 Код возврата 1 — есть что чинить.
 """
@@ -189,6 +190,8 @@ def tables(pages):
                 width = 0
             elif not width:
                 width = cells(line)
+                if re.fullmatch(r"[|\s]*", line):
+                    say(f"{p}:{n}", "the columns of the table have no names")
                 if not re.fullmatch(r"\s*\|(\s*:?-+:?\s*\|)+\s*", lines[n]):
                     say(f"{p}:{n}", "a row of a table without the head of the table")
                     width = -1

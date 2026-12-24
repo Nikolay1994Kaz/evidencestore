@@ -110,6 +110,18 @@ EOF
 }
 
 say() { printf '== %s\n' "$*"; }
+# state_of СЛУЖБА — как она идёт с последнего запуска. Та, что падает и тут же
+# поднимается, мгновениями тоже active: её выдаёт счётчик перезапусков.
+state_of() {
+	local state again
+	state=$(systemctl is-active "$1" 2>/dev/null || true)
+	again=$(systemctl show -p NRestarts --value "$1" 2>/dev/null || true)
+	case $state:$again in
+	active: | active:0 | activating: | activating:0) ;;
+	active:* | activating:*) state="keeps stopping" ;;
+	esac
+	printf '%s\n' "$state"
+}
 # list — слова через запятую: «gate.office.example, 10.0.0.5».
 list() {
 	local out="" w
@@ -968,14 +980,15 @@ Documentation=https://github.com/Nikolay1994Kaz/evidencestore
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=300
-StartLimitBurst=5
+StartLimitBurst=50
 
 [Service]
 User=$1
 Group=$1
 ExecStart=$programs/$1 -config $3
 Restart=on-failure
-RestartSec=5s
+# За службой ждут люди и агенты: после падения она поднимается сразу (P-1049).
+RestartSec=500ms
 TimeoutStopSec=$5
 UMask=0027
 NoNewPrivileges=yes
@@ -1019,7 +1032,7 @@ systemctl restart esgate esview || true
 sleep 3
 failed=""
 for s in esgate esview; do
-	state=$(systemctl is-active "$s" 2>/dev/null || true)
+	state=$(state_of "$s")
 	printf '   %-10s %s\n' "$s" "$state"
 	if [ "$state" != active ]; then
 		failed="$failed $s"
