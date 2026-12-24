@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A vulnerability
+    url: https://github.com/Nikolay1994Kaz/evidencestore/security/advisories/new
+    about: Report it privately, not as an issue
+  - name: Troubleshooting
+    url: https://github.com/Nikolay1994Kaz/evidencestore/blob/master/docs/troubleshooting.md
+    about: What you see, why, what to do

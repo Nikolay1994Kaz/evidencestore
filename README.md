@@ -12,15 +12,46 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Nikolay1994Kaz/evidencestore" alt="License"></a>
 </p>
 
-<p align="center"><b>Logs that cannot be cleaned up: every line kept on another machine, with a proof anyone can check offline.</b></p>
+<p align="center"><b>Limits for AI agents in your company's systems, a record of what they did, and a proof anyone can check offline.</b></p>
 
-Whoever controls a machine controls its log: an intruder deletes their lines from `auth.log`, an administrator or an AI agent edits away what it did. evidencestore keeps every line where they cannot reach it, and for any line gives a proof bundle that `esverify` checks offline, without trusting the store.
+AI agents now change real data: databases, 1C, the CRM, the issue tracker. evidencestore stands between them and what they touch.
+
+- **Limit it.** Rules say who may change what, and how much. A large change waits until a person allows it.
+- **Record it.** A request to a model and a change in a system each get a signed receipt, on the disk before the request leaves and before the change is made.
+- **See it.** A manager opens one page: who asked the models what, which rows an agent changed, what was refused.
+- **Take it back.** An operator undoes an agent's transaction in PostgreSQL with two commands.
+- **Prove it.** The evidence store keeps the receipts, and any other log, on another machine. An auditor checks a proof without trusting you, the store or its administrator.
+
+It runs on your own servers, and each part also works alone.
+
+**[Quick start](docs/quick-start.md)** · **[Install](#install)** · **[How it works](docs/how-it-works.md)** · **[Documentation](docs/README.md)** · **[Benchmarks](docs/benchmarks.md)** · **[Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases)**
+
+```mermaid
+flowchart LR
+  P["Claude Code, Codex,<br/>the company's chat"]
+  P -->|questions| G["<b>esgate</b><br/>the gateway"]
+  P -->|changes| S["<b>esmcp</b><br/>rules, limits, approval"]
+  G --> M["Models in the cloud,<br/>or your own"]
+  S --> D["PostgreSQL, 1C,<br/>Jira, CRM, shops"]
+  G & S -->|signed receipts| V["<b>esview</b><br/>the manager's page"]
+  G & S -->|signed receipts| E[("<b>evidencestore</b><br/>on another machine")]
+  L["Any other log"] --> E
+  E -->|proof| A["<b>esverify</b><br/>the auditor"]
+```
+
+| A change of 20 rows waits for a person | Who changed what, under one task number |
+|---|---|
+| [![The page of approvals: an agent wants to lower the prices of 20 products; the SQL, the reason and the buttons Allow and Deny](docs/assets/approval.png)](docs/approvals.md) | [![The manager's page: the actions of an agent in Jira, Ozon and other systems for the task OPS-7, one of them stopped until a person allowed it](docs/assets/actions.png)](docs/manager-page.md) |
+
+The two pages are in Russian for now; the [documentation](docs/README.md) explains every word on them.
+
+## Try it
+
+A log line that an intruder deleted comes back, with a proof:
 
 ```sh
 docker run --rm ghcr.io/nikolay1994kaz/evidencestore
 ```
-
-About a second once the image is pulled: inside the container a collector sends three lines of `auth.log` to a store, an intruder deletes one of them from the file, and the store gives it back with a proof. What it prints, abridged:
 
 ```
 == an intruder removes the line with their address from auth.log
@@ -33,131 +64,122 @@ Body:
 Nov 24 09:14:37 web-1 sshd[840]: Accepted password for root from 203.0.113.7 port 40112
 
 == one byte of the bundle changed: esverify refuses it
-  ✘ the chain leaf describes this very record — the digest in the leaf does not match the record bytes
 NOT VERIFIED
 ```
 
-The same store stands behind what people and AI agents in an office do with AI: a gateway records who asked the models what, an MCP server bounds and records what an agent changes in PostgreSQL, 1C:Enterprise or a system with an HTTP API such as a CRM, and a manager sees both on one page ([For an office](#for-an-office)).
-
-**[Quick start](docs/quick-start.md)** · **[For an office](#for-an-office)** · **[For yourself](#for-yourself)** · **[Install](#install)** · **[What is proven](#what-is-proven-and-what-is-not)** · **[How it works](docs/how-it-works.md)** · **[Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases)**
+Other trials on your own machine, five to ten minutes each: [Claude Code behind the gateway](docs/llm-gateway.md#try-it-on-one-machine) · [an agent on PostgreSQL, with limits and an undo](docs/postgres.md#try-it-in-docker) · [the store on a log of yours](docs/quick-start.md#the-store-on-your-own-log).
 
 ## Why
 
-A log is evidence only while nobody who could have done the thing can edit it. On an ordinary server that is never true: root can rewrite `auth.log`, the administrator of the log server can rewrite its copy, and nobody outside can tell. evidencestore is for the moments when the log has to stand up against the people who had access:
+- **The agent's own settings live on the agent's machine.** Whoever has the machine can change them. Here the rules, the keys and the password of the database are on a server the agent cannot reach.
+- **A log is evidence only while nobody who could have done the thing can edit it.** Root rewrites `auth.log`, an agent cleans up after itself, the administrator of the log server corrects its copy. A SIEM keeps a copy too, but nothing in it proves to an outsider that it is complete and unchanged.
+- **After a mistake the question is always the same:** what exactly changed, who asked for it, who allowed it, and can we put it back?
 
-- **After a break-in.** The intruder with root cleaned `auth.log` and the shell history. Every line was already in the store before they deleted it, and the time-stamps show when it arrived.
-- **Administrators and contractors with full rights.** Someone with root edits the log to hide a mistake, or worse. The store sits on another machine, and witnesses catch even its own administrator rewriting history.
-- **AI agents with access to your systems.** The gateway between the agent and your tools records every step out of the agent's reach ([Gateway receipts](docs/receipts.md)); on PostgreSQL, an agent's transaction can be undone from what the store holds ([PostgreSQL](docs/postgres.md)); in 1C:Enterprise, the event log keeps each action of the agent with the objects as they were before it ([1C:Enterprise](docs/1c.md)); and a gateway in front of the model API records what each employee asked the models ([A gateway in front of the model API](docs/llm-gateway.md)).
-- **An audit or a dispute.** Hand the auditor or the other side a bundle for one line or a whole day. They check it offline with an open-source tool, without access to your systems and without trusting you.
-- **Data you must delete.** After the retention period, destroy a month's key: the lines are gone from every copy, while the proof that they existed and never changed stays.
+## What is in it
 
-**Why not the SIEM or a log server?** They keep a copy, but whoever runs them can change it, and nothing in that copy proves to an outsider that it is complete and unchanged. evidencestore sits next to them: it takes the same stream and adds the proof.
-
-## For an office
-
-One server in the office, Windows or Linux, stands between the employees' AI clients and what they reach. Each part writes signed, chained receipts to files on that server; the manager's page reads them, and a collector hands them to the store.
-
-| Part | What it does | Where it stands |
+| Part | What it does | Tried on |
 |---|---|---|
-| `esgate`, a gateway in front of the model APIs | Claude Code, Codex and other clients of the OpenAI API go through it with their own logins and subscriptions. Every request and its answer, with the commands the model asked to run, is recorded under the sender's personal token. | Some thirty tasks of Claude Code and Codex against the real APIs in [a trial of a whole office](docs/testing.md#a-whole-office-on-one-machine); load against a stand-in for them; the Windows services in CI |
-| Private requests, on a route of the gateway | A request that holds a key or a password, an IIN, a card number, an IBAN, a document marking or a word of the company goes to the office's own model instead of the cloud, and its receipt keeps the kind of what was found, not the value. | A prototype: patterns and checksums, no understanding of the text. Nothing is refused for its content |
-| `esmcp` for PostgreSQL | An MCP server between an agent and a database: limits on rows and pace, schema changes refused, a signed intent before each change and its outcome after. An operator undoes an agent's transaction with `esundo` from the rows the store holds. | Live tests against PostgreSQL 16 and 17; a trial of the whole chain in Docker, and [of a whole office](docs/testing.md#a-whole-office-on-one-machine) |
-| `esmcp` for 1C:Enterprise | The same receipts, limits and tokens for a 1C base, through an HTTP service of a small configuration extension. | The training version of the platform only; no undo yet |
-| `esmcp` for a system with an HTTP API | A CRM, orders, an issue tracker: a file says which fields an agent sees and which it may change, and the record is read before and after each change. Ready files for amoCRM, Bitrix24, МойСклад, Kaspi, Ozon, Jira and Yandex Tracker. | New in v0.10.0. Tried on a live Jira Cloud, the other systems on stand-ins only; it changes records and does not create them |
-| `esapprove`, approval by a person | A change of an agent larger than its rule lets it make alone is rolled back and put before a person, who sees the exact SQL and allows or denies it; the agent's call waits for the decision and goes on by itself. The decision is signed, good for one run and 15 minutes, and nobody decides for their own agent. | New in v0.10.0. Tried with Claude Code on PostgreSQL 16, the training 1C and stand-ins of the HTTP systems, and with Codex on a stand-in for the model; on Windows it is installed in CI, and no change was approved there yet |
-| `esview`, the manager's page | Who asked the models what and where each request went; an agent's task folded into one row with its steps; what agents did in the databases, with the limit that stopped an action and the undo that reverted it. Each manager sees their departments, and who looked at what is logged. | The list in memory or in Postgres; run next to PostgreSQL, the training 1C and the HTTP systems |
-
-On Windows, in PowerShell as administrator, in the folder with the programs:
-
-```powershell
-.\esgate-windows-amd64.exe cert -name gate.office.example   # only for an office without a CA of its own
-.\install-server.ps1 -TlsCert gate.crt -TlsKey gate.key -Manager director   # -LocalModel http://127.0.0.1:4000 for private requests
-.\install-mcp.ps1 -Name pg-shop -Settings pg-shop.json                      # for each database or 1C base agents work in
-.\setup-client.ps1 -Gateway https://gate.office.example:8443 -Token estk_… -CaCert office-ca.crt   # on each employee's machine
-```
-
-Or without PowerShell on the employee's machine: `esgate users add … -setup ivanov.essetup -gateway https://gate.office.example:8443 -ca office-ca.crt` writes the person's file, and a double click on `essetup.exe` next to it sets the machine up ([On the developers' machines](docs/llm-gateway.md#on-the-developers-machines)).
-
-The first three run on the server: the gateway, the page and the MCP server become Windows services, and the script prints the first manager's token. The last points Claude Code and Codex on an employee's machine at the gateway with that person's token from `esgate users add`. All of it, and the same on Linux and in Docker: [A gateway in front of the model API](docs/llm-gateway.md), [PostgreSQL and an MCP server](docs/postgres.md), [1C:Enterprise](docs/1c.md).
-
-On a Linux server, as root, `./install-server.sh --name gate.office.example --manager director` and `./install-mcp.sh --name pg-shop --settings pg-shop.json` do the same with systemd services; the script makes the certificate itself, or takes one from Let's Encrypt. `./install-chat.sh` adds a chat in the browser for the employees, Open WebUI through the gateway, and `sudo ./essetup` sets up an employee's Linux machine ([On Linux](docs/llm-gateway.md#on-linux)).
-
-What it does not do: it sees only the clients pointed at it, not the ChatGPT or Claude websites; a token names whoever holds it; the page shows receipts, and only the store proves that the server's own administrator did not rewrite them. The rest: [Limits](docs/llm-gateway.md#limits).
-
-## For yourself
-
-`esme` is the same journal for one person at their own computer, in one command. It keeps what your Claude Code and Codex did there — the questions, the answers, the commands and who allowed them — and copies of the files they are about to change: `esme undo` brings back what a command deleted or overwrote, a plain `rm` included. Nothing leaves the computer. [A journal for yourself](docs/esme.md).
-
-## Features
-
-- **Deleted lines come back.** The store keeps every line byte for byte on another machine, and a verified bundle gives it back exactly as the source sent it.
-- **Proof, not trust.** One changed byte fails the check. The auditor needs the bundle, the store's public key and the root of the time-stamp authority, and no access to the store. Someone who does not use a terminal drops the same files on [one page in the browser](docs/check-in-browser.md), which works offline.
-- **Nothing left out.** A bundle over a window of time proves that it holds every line the store received in that window ([Bundles](docs/bundles.md)).
-- **The store's own administrator is checked too.** Signed chain heads go to witnesses out of that administrator's reach, and a rewritten history contradicts what they hold ([Witnesses](docs/copy-and-witness.md)).
-- **Time from a third party.** RFC 3161 time-stamps from before and after every line, from any service: DigiCert, the NCA of Kazakhstan.
-- **Forgetting on schedule.** Destroying a month's key makes that month's lines unreadable in every copy, while the proofs that they existed stay valid ([Keys and retention](docs/keys.md)).
-- **Undo for an AI agent on PostgreSQL.** The agent works through an MCP server with limits; the collector reads the database's own log, keeps the agent's transactions whole, and an operator undoes one in two commands ([PostgreSQL](docs/postgres.md)).
-- **An AI agent in a CRM or a tracker.** For a system with an HTTP API there is no transaction to roll back, so the server reads the record, writes what was there and what will be there, sends the change once and reads the record again; an answer that was lost is «unknown», not a guess, and a person is called ([A system with an HTTP API](docs/http.md)).
-- **An AI agent in 1C:Enterprise.** The same MCP server, receipts and limits for a 1C base, through an HTTP service of a configuration extension; the collector reads the base's event log, and the records of one action come out together with its receipts ([1C:Enterprise](docs/1c.md)).
-- **What employees ask the models.** A gateway in front of the model APIs records every request of Claude Code, Codex and other clients of the OpenAI API, and its answer, under the sender's personal token; a request with something private in it can go to a local model instead of the cloud ([A gateway in front of the model API](docs/llm-gateway.md)).
-- **One page for a manager.** Requests to the models and agents' actions in the databases, live, by department, each receipt checked against its signature and its chain ([For a manager](docs/llm-gateway.md#for-a-manager)).
-- **Any line-based log.** System and application logs, a copy of the SIEM stream, the journal of an AI agent gateway such as [Pipelock](docs/pipelock.md), a PostgreSQL database by logical replication, the event log of a 1C:Enterprise base.
+| [`esgate`](docs/llm-gateway.md), the gateway | Claude Code, Codex and clients of the OpenAI API go through it with their own logins. Each request is recorded under a personal token. [What is private](docs/private-requests.md) can go to a model of your own instead of the cloud | The real APIs of Anthropic and OpenAI; load on a stand-in |
+| [`esmcp`](docs/mcp-server.md) for [PostgreSQL](docs/postgres.md) | The agent's SQL runs within the [rules](docs/rules.md): which tables, how many rows, how often. A change over the limit is rolled back. The collector sees changes made past it, too | PostgreSQL 16 and 17, a cluster with failover |
+| `esmcp` for [1C:Enterprise](docs/1c.md) | The same rules and receipts for a 1C base, through a small extension | The training version of the platform |
+| `esmcp` for [systems with an HTTP API](docs/http.md) | Reads the record, changes it, reads it again. Ready descriptions for Jira, Yandex Tracker, amoCRM, Bitrix24, МойСклад, Kaspi and Ozon, and [your own](docs/http-description.md) | A live Jira Cloud; the others on stand-ins |
+| [`esapprove`](docs/approvals.md), approvals | A person sees the exact change and allows or denies it. Nobody decides about their own agent | PostgreSQL, 1C, HTTP systems |
+| [`esview`](docs/manager-page.md), the manager's page | Requests and actions live, by department. Each receipt is checked against its signature and its chain | The same |
+| [`evidencestore`](docs/how-it-works.md), the store | Encrypts each record, chains it by hash, takes time-stamps from an outside service and sends its signed heads to [witnesses](docs/witnesses.md) | DigiCert, the NCA of Kazakhstan |
+| [`esundo`](docs/undo.md), the undo | Puts back the rows that an agent's transaction changed, if nobody has changed them since | PostgreSQL 16 and 17 |
+| [`esme`](docs/esme.md), a journal for yourself | The same for one person on their own computer: what your agents did, and an undo for the files they touched. Nothing leaves the computer | Linux, Windows, macOS |
 
 ## Install
 
-In Docker, on the store's host:
+**An office server.** One command asks what your office has, shows the plan and sets it up: the gateway, the servers before your databases, approvals, the manager's page and the store. On Linux:
+
+```sh
+curl -fLO https://github.com/Nikolay1994Kaz/evidencestore/releases/latest/download/evidencestore-office-linux-amd64.tar.gz
+tar xzf evidencestore-office-linux-amd64.tar.gz && cd evidencestore-office
+sudo ./install.sh
+```
+
+On Windows, unpack `evidencestore-office-windows-amd64.zip` and double-click `install.cmd`. Both commands come with the releases after v0.10.0; the archive of v0.10.0 has [one installer for each part](docs/install-linux.md#one-installer-at-a-time).
+
+An employee's machine needs one file and one double click: [Employees' machines](docs/employees-machines.md).
+
+**The store for logs**, in Docker:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.10.0/deploy/docker/store/compose.yaml
 ES_HOST=logs.example.com docker compose up -d
-docker compose exec -T store add-collector web1 > web1.tgz
+docker compose exec -T store add-collector web1 > web1.tgz   # then, on the host web1: unpack it, docker compose up -d
 ```
 
-Then on each host with a log, with its bundle copied there: `tar -xzf web1.tgz && cd web1 && docker compose up -d`. The details: [In Docker](docs/install.md#in-docker).
-
-- **On hosts with systemd**: [Installing on hosts](docs/install.md).
-- **Binaries**: [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), for Linux (amd64, arm64); with the office server's archive (the programs and the installers, [On Linux](docs/llm-gateway.md#on-linux)); for Windows (amd64) the collector, the gateway `esgate`, the manager's page `esview`, the approvals page `esapprove`, the MCP server `esmcp`, the program for an employee's machine `essetup`, `esreceipt`, `esverify` and the installers ([On Windows](docs/llm-gateway.md#in-one-run)); for macOS `esverify` and `esreceipt`; for all three `esme`, the [journal for yourself](docs/esme.md), and for any browser `esverify.html`, the [page that checks a proof](docs/check-in-browser.md). Check them with `sha256sum -c SHA256SUMS --ignore-missing` and `gh attestation verify FILE --repo Nikolay1994Kaz/evidencestore`.
-- **With Go** 1.26.12 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest` for the latest release, `…@master` for what is on master. For Windows from another system: `scripts/release.sh dist` in a clone builds every program and puts the installers from [`deploy/`](deploy) next to them.
+| You want | Page |
+|---|---|
+| Every step, an answers file, certificates, updates | [Linux](docs/install-linux.md) · [Windows](docs/install-windows.md) · [Docker](docs/install-docker.md) · [by hand](docs/install-by-hand.md) |
+| Single programs | [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), with checksums and build attestations ([check a download](docs/install.md#check-a-download)) |
+| To build it | Go 1.26.12 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest` ([Development](docs/development.md)) |
 
 ## Run it yourself
 
-The store on a log of your own, on one machine and without Docker, from `evidencestore dev-setup` to `VERIFIED`: [Quick start, step 2](docs/quick-start.md#step-2-the-store-on-a-log-of-your-own).
+The store on a log of your own, step by step and without Docker, up to `VERIFIED`: [Quick start](docs/quick-start.md#the-store-on-your-own-log).
+
+## In numbers
+
+Measured on one laptop with all parts and the databases on it; your servers will give other numbers. How, and what the numbers do not show: [Benchmarks](docs/benchmarks.md).
+
+| | |
+|---|---|
+| What the gateway adds to a request of 10 KB | 16 ms |
+| An agent changes one row in PostgreSQL | 23 ms, against 0.8 ms without the layer |
+| Changes a second through one server | about 50 |
+| Database changes the collector reads | 13,238 transactions a second |
+| Ten hours without a stop: an application and 20 agents on a cluster | 40.7 million row changes in the database, the same 40.7 million in the store |
+| The database's main server killed under load | agents go on after 22 s; nothing lost, nothing twice |
 
 ## What is proven, and what is not
 
-| Who could cheat | What shows it | What the auditor brings |
-|---|---|---|
-| Someone on the source host edits or deletes log lines | the store holds every line as it received it, byte for byte, and TSA time-stamps from before and after bound when it entered the chain | the bundle, the store key, the TSA root |
-| Someone changes a record inside the store | the record no longer matches its leaf, its Merkle path or the signed head | the same |
-| The store leaves a record out of its answer | a bundle over a window of time holds every record the store put into its chain in that window; a record held back past the window misses the deadline the store promised the collector | `-from` and `-to`, the collector's promise with `-promise` |
-| The store's administrator rewrites the chain and signs it again | the new chain has only fresh time-stamps and contradicts the heads that witnesses and collectors hold | `-witness-key` or `-heads` |
-| The TSA's key is stolen and its certificate revoked | a second TSA or a witness shows that the time-stamp existed before the revocation | `-tsa-crl`, the root of the second TSA or `-witness-key` |
-| The operator hands the auditor a store key that is not the organization's | a seal of the organization's X.509 certificate on the store key | `-seal-trust` and `-seal-subject` |
+| Who could cheat | What shows it |
+|---|---|
+| Someone on the source host edits or deletes log lines | The store holds every line as it received it, and time-stamps from before and after say when |
+| Someone changes a record inside the store | The record no longer matches the signed chain |
+| The store leaves a record out of its answer | A bundle over a window of time holds every record of that window |
+| The store's administrator rewrites the chain and signs it again | The new chain contradicts the heads that witnesses and collectors hold |
+| The key of a time-stamp service is stolen | A second service or a witness shows that the time-stamp is older than the theft |
 
-Not proven:
-
-- that the content is true: a lying source is recorded faithfully;
-- anything before a line reached the store, or about lines the source never wrote;
-- from a bundle for a single line, that you were given every line;
-- by the store alone, that it was not rewritten: root on its host can do that, and only the traces it leaves against time-stamps, collectors and witnesses show it.
-
-Every claim with its conditions, and the exit codes of `esverify`: [docs/what-is-proven.md](docs/what-is-proven.md).
+**Not proven:** that the content is true; anything before a line reached the store; and, by the store alone, that its own root did not rewrite it. That takes a witness. Every claim with its conditions: [What is proven](docs/what-is-proven.md).
 
 ## How it was tested
 
-The test gate with the race detector and the Docker installation run on every push; 650 injected bugs each made a test fail on the code of v0.4.0, a set since grown to 3,811; randomized simulations of crashes, clocks, the collector and a dishonest store owner found no failure. Numbers, dates and commands: [docs/testing.md](docs/testing.md); every finding of the code review: [docs/dev/FINDINGS.md](docs/dev/FINDINGS.md), in Russian.
+- Every push runs the tests with the race detector, a live PostgreSQL, the installers on clean Linux and Windows machines, Docker, and the programs for Windows and macOS on those systems.
+- More than 3,900 bugs were put into the code one at a time, to see that a test notices each.
+- Simulations crash the store, turn its clock and let its owner cheat, and compare the result with a model.
+- A whole office was played with real models, PostgreSQL, 1C and Jira, and a cluster was killed under load.
+
+Dates, numbers, commands, and what is not tested: [How it was tested](docs/testing.md).
 
 ## Known limitations
 
-About forty, each with its cause: [docs/limitations.md](docs/limitations.md). Before a pilot: what the store holds of an AI agent is only what the gateway wrote, so the gateway's key and its receipts must be out of the agent's reach ([the trust boundary](docs/postgres.md#the-trust-boundary)); the gateway in front of the model APIs refuses nothing for its content, and its check for private data is a prototype; the collector reads files, PostgreSQL and the 1C event log only; the two approvals of a key destruction are recorded but not enforced; indexes are kept in memory; the cryptography is not certified.
+The ones to know before a pilot; [all of them](docs/limitations.md):
+
+- It sees only what goes through it. A program that is not pointed at the gateway is not recorded; [the browser extension](docs/browser.md) covers the AI sites.
+- The gateway refuses nothing for its content. The check for private data goes by patterns and words, not by meaning.
+- A token names whoever holds it.
+- Agents change and delete records in HTTP systems and 1C within the rules, but the undo is for PostgreSQL only, and HTTP systems get no new records yet.
+- The store and the undo run on Linux. The cryptography is not certified.
 
 ## Documentation
 
-- [Quick start](docs/quick-start.md) · [How it works](docs/how-it-works.md) · [What is proven](docs/what-is-proven.md)
-- [Installing](docs/install.md) (in Docker, on hosts) · [Configuration](docs/configuration.md) · [Monitoring](docs/monitoring.md)
-- [Keys and retention](docs/keys.md) · [Copy, restore and the witness](docs/copy-and-witness.md) · [Bundles over a window of time](docs/bundles.md) · [Checking a proof in the browser](docs/check-in-browser.md)
-- [Gateway receipts](docs/receipts.md) · [Pipelock](docs/pipelock.md) · [Purchases made by AI agents](docs/purchases.md) · [PostgreSQL and an MCP server](docs/postgres.md) · [1C:Enterprise](docs/1c.md) · [A system with an HTTP API](docs/http.md) · [A gateway in front of the model API](docs/llm-gateway.md) · [A journal for yourself](docs/esme.md)
-- [Known limitations](docs/limitations.md) · [How it was tested](docs/testing.md) · [Development](docs/development.md) · [Release notes](docs/releases/) · [On master since v0.10.0](docs/releases/unreleased.md)
+| You are | Start with |
+|---|---|
+| New here | [Quick start](docs/quick-start.md), [How it works](docs/how-it-works.md) |
+| The administrator | [Install](docs/install.md), [People and tokens](docs/people-and-tokens.md), [Rules](docs/rules.md), [Monitoring](docs/monitoring.md), [Troubleshooting](docs/troubleshooting.md) |
+| A manager | [The manager's page](docs/manager-page.md), [Approvals](docs/approvals.md) |
+| An auditor | [What is proven](docs/what-is-proven.md), [Check a proof in the browser](docs/check-in-browser.md) |
+| A developer | [Describe a system of your own](docs/http-description.md), [Gateway receipts](docs/receipts.md), [Development](docs/development.md) |
+
+All pages: [the documentation index](docs/README.md). What is on master and not in a release yet: [unreleased](docs/releases/unreleased.md).
+
+## Questions and changes
+
+Ask or report in [Issues](https://github.com/Nikolay1994Kaz/evidencestore/issues). A vulnerability goes [the private way](SECURITY.md). How to propose a change: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

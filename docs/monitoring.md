@@ -1,83 +1,638 @@
 # Monitoring
 
-[← README](../README.md)
+[← README](../README.md) · [All pages](README.md)
 
-Set `metrics_listen` (for example `127.0.0.1:9464`) to expose `/metrics` in the Prometheus text format. Worth an alert:
+This page is for the administrator who keeps evidencestore running. It says which pages and logs the programs have, what to alert on, what the numbers mean, and where the logs are. The alert rules for Prometheus are ready to copy.
 
-| Condition | Meaning |
+## On this page
+
+- [What each program offers](#what-each-program-offers)
+- [Switch the metrics on](#switch-the-metrics-on)
+- [Alert rules for Prometheus](#alert-rules-for-prometheus)
+- [The store](#the-store): [what to alert on](#what-to-alert-on), [when the store stops writing](#when-the-store-stops-writing), [what `status` shows](#what-status-shows), [its metrics](#metrics-of-the-store)
+- [The collector](#the-collector)
+- [The gateway for AI models](#the-gateway-for-ai-models)
+- [The manager's page](#the-managers-page)
+- [The MCP server, the approval page and the witness](#the-mcp-server-the-approval-page-and-the-witness)
+- [Logs](#logs)
+- [What is normal](#what-is-normal)
+- [If something goes wrong](#if-something-goes-wrong)
+
+## What each program offers
+
+| Program | Metrics page | Usual address | Health check |
+|---|---|---|---|
+| The store, `evidencestore` | yes | `127.0.0.1:9464` | `evidencestore status` |
+| The collector, `escollect` | yes, one page for all its sources | `127.0.0.1:9465` | The store watches it: `evidencestore_source_contact_lost` |
+| The gateway, `esgate` | yes | `127.0.0.1:9466` | `GET /healthz` on its main address |
+| The manager's page, `esview` | yes | `127.0.0.1:9467` | Its metrics page |
+| The MCP server, `esmcp` | no | | `GET /healthz` on its main address, when it runs over the network |
+| The approval page, `esapprove` | no | | `esapprove -check` checks its settings |
+| The witness, `eswitness` | no | | The store watches it: `evidencestore_cosigner_…` |
+
+The metrics are at `/metrics` in the Prometheus text format. A program that is down shows no page at all.
+
+`/healthz` answers `ok` and needs no token:
+
+```sh
+curl https://gate.office.example:8443/healthz
+```
+
+```
+ok
+```
+
+## Switch the metrics on
+
+Without `metrics_listen` a program has no metrics page. The installer of the office server sets it for the gateway and the manager's page. For the store and the collectors, add it yourself.
+
+1. Add the address to the settings file of the program. In a collector's file with a `sources` list it stands at the top, once for all sources:
+
+   ```json
+   "metrics_listen": "127.0.0.1:9464"
+   ```
+
+2. Restart the program.
+3. Read the page on the same machine:
+
+   ```sh
+   curl -s http://127.0.0.1:9464/metrics | grep evidencestore_up
+   ```
+
+   ```
+   # HELP evidencestore_up 1 while the store runs
+   # TYPE evidencestore_up gauge
+   evidencestore_up 1
+   ```
+
+4. Name the pages in `prometheus.yml`:
+
+   ```yaml
+   scrape_configs:
+     - job_name: evidencestore
+       static_configs:
+         - targets: ["127.0.0.1:9464"]
+     - job_name: escollect
+       static_configs:
+         - targets: ["127.0.0.1:9465"]
+     - job_name: esgate
+       static_configs:
+         - targets: ["127.0.0.1:9466"]
+     - job_name: esview
+       static_configs:
+         - targets: ["127.0.0.1:9467"]
+   ```
+
+**Who can read the pages.** They have no password and no TLS. Keep them on `127.0.0.1` when Prometheus runs on the same machine. Otherwise use an address of the internal network, and let the firewall admit only the Prometheus server. The pages name sources, routes, witnesses and the targets of alerts. They name no people and hold no text of a request.
+
+**In Docker** the page has to listen on all addresses of the container: `"metrics_listen": "0.0.0.0:9464"`. Publish the port on the host only, with `"127.0.0.1:9464:9464"` under `ports` in `compose.yaml`.
+
+**Counters** (`…_total`) count from the start of the program. Prometheus copes with a counter that starts again at zero.
+
+## Alert rules for Prometheus
+
+Save this as `evidencestore.rules.yml` and name it under `rule_files` in `prometheus.yml`. `promtool check rules evidencestore.rules.yml` checks the file.
+
+Change it to fit your installation first:
+
+- **Delete the rules for what you do not use.** `StoreNoTimestamp` fires all the time on a store without a `tsa` section, and `StoreCopyBehind` on a store without `replica.url`. The rest is quiet when the function is off.
+- **Change the numbers when you changed the intervals.** The rules take the default ones: `tsa.every` 10 minutes, `replica.every` 1 minute. The limit of `StoreNoTimestamp` is one hour plus two `tsa.every`. The limit of `StoreCopyBehind` is three `replica.every`, for two more.
+
+```yaml
+groups:
+  - name: evidencestore
+    rules:
+      - alert: StoreDown
+        expr: up{job="evidencestore"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "The store does not run, or its metrics page cannot be reached"}
+      - alert: StoreStoppedWriting
+        expr: evidencestore_log_failed == 1
+        labels: {severity: critical}
+        annotations: {summary: "The store stopped after a write error and refuses records"}
+      - alert: StoreIntakeErrors
+        expr: rate(evidencestore_ingest_errors_total[5m]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "Batches of the collectors fail at the store"}
+      - alert: StoreClockWrong
+        expr: increase(evidencestore_receive_clock_capped_total[1h]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "The clock of the store's host is not the time of the time-stamp service"}
+      - alert: StoreTimesAhead
+        expr: evidencestore_receive_time_ahead_seconds > 60
+        labels: {severity: warning}
+        annotations: {summary: "The log holds receive times ahead of the host clock"}
+      - alert: StoreNoTimestamp
+        expr: time() - evidencestore_tsa_last_stamp_timestamp_seconds > 4800
+        labels: {severity: critical}
+        annotations: {summary: "No time-stamp for over an hour; after about three days without one the store takes no records"}
+      - alert: StoreTimestampErrors
+        expr: increase(evidencestore_tsa_errors_total[30m]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "Requests to the time-stamp service fail"}
+      - alert: StoreSecondTimestampErrors
+        expr: increase(evidencestore_tsa_archive_errors_total[30m]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "The second time-stamp service gives no valid time-stamp"}
+      - alert: StoreKeysNotBackedUp
+        expr: evidencestore_keyring_backup_pending == 1 or evidencestore_sign_key_backup_pending == 1 or evidencestore_copy_key_backup_pending == 1
+        for: 10m
+        labels: {severity: critical}
+        annotations: {summary: "A key file does not reach keys.backup_dir"}
+      - alert: StoreKeysDue
+        expr: evidencestore_keys_due > 0
+        labels: {severity: warning}
+        annotations: {summary: "{{ $value }} month keys are past their retention"}
+      - alert: StoreDestructionNotFinal
+        expr: evidencestore_keyring_orphan_roots > 0 or evidencestore_keyring_roots_unreachable == 1
+        labels: {severity: warning}
+        annotations: {summary: "The destruction of a key is not final: orphan root keys, or a directory of root keys is out of reach"}
+      - alert: StoreCopyBehind
+        expr: time() - evidencestore_replica_last_success_timestamp_seconds > 180
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "The copy of the store falls behind"}
+      - alert: StoreCopyWithoutJournal
+        expr: evidencestore_replica_cosign_journal_skipped == 1 or evidencestore_replica_archive_journal_skipped == 1
+        labels: {severity: warning}
+        annotations: {summary: "The copy goes on without new cosignatures or without new time-stamps of the second service"}
+      - alert: StoreWitnessErrors
+        expr: increase(evidencestore_witness_errors_total[10m]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "Signed heads do not reach witness.url"}
+      - alert: StoreCosignerRefused
+        expr: evidencestore_cosigner_refused == 1
+        labels: {severity: critical}
+        annotations: {summary: "The witness {{ $labels.witness }} holds another history of this chain"}
+      - alert: StoreCosignerLostState
+        expr: evidencestore_cosigner_lost_state == 1
+        labels: {severity: critical}
+        annotations: {summary: "The witness {{ $labels.witness }} lost its state and needs a new key"}
+      - alert: StoreCosignerQuiet
+        expr: time() - evidencestore_cosigner_last_success_timestamp_seconds > 7200
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "No cosignature of the witness {{ $labels.witness }} for two hours"}
+      - alert: StoreCosignerErrors
+        expr: increase(evidencestore_cosigner_errors_total[10m]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "Heads do not reach the witness {{ $labels.witness }}, or its answer does not verify"}
+      - alert: SourceSilent
+        expr: evidencestore_source_silent == 1
+        labels: {severity: warning}
+        annotations: {summary: "The source {{ $labels.source }} is quiet for longer than its expect_every"}
+      - alert: SourceContactLost
+        expr: evidencestore_source_contact_lost == 1
+        labels: {severity: critical}
+        annotations: {summary: "The collector of {{ $labels.source }} does not contact the store"}
+      - alert: SourceReceiptsBroken
+        expr: increase(evidencestore_gateway_problems_total[1h]) > 0
+        labels: {severity: critical}
+        annotations: {summary: "A receipt of {{ $labels.source }} is broken, out of order or badly signed"}
+      - alert: SourceWithoutSubject
+        expr: increase(evidencestore_records_without_subject_total[1h]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "Records of {{ $labels.source }} name no subject"}
+      - alert: SourceSecondInstallation
+        expr: increase(evidencestore_epoch_refused_total[1h]) > 0
+        labels: {severity: critical}
+        annotations: {summary: "Another installation of a collector uses the certificate of {{ $labels.source }}"}
+      - alert: SourceConflict
+        expr: increase(evidencestore_records_conflict_total[1h]) > 0
+        labels: {severity: critical}
+        annotations: {summary: "The store refused a record of {{ $labels.source }} that came again under a taken number"}
+
+  - name: escollect
+    rules:
+      - alert: CollectorDown
+        expr: up{job="escollect"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "The collector does not run, or its metrics page cannot be reached"}
+      - alert: CollectorHangs
+        expr: time() - escollect_loop_timestamp_seconds > 60
+        labels: {severity: critical}
+        annotations: {summary: "The loop of the collector of {{ $labels.source }} stopped"}
+      - alert: CollectorWithoutStore
+        expr: time() - escollect_store_last_contact_timestamp_seconds > 300
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "The store has not answered the collector of {{ $labels.source }} for five minutes"}
+      - alert: CollectorWithoutDatabase
+        expr: escollect_postgres_connected == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: "The stream from the database of {{ $labels.source }} is down"}
+      - alert: DatabaseSlotGrows
+        expr: escollect_postgres_slot_retained_bytes > 0.5 * escollect_postgres_slot_limit_bytes
+        labels: {severity: critical}
+        annotations: {summary: "The database of {{ $labels.source }} keeps over half of the log that it may keep for the slot"}
+      - alert: DatabaseSlotLost
+        expr: escollect_postgres_slot_lost == 1
+        labels: {severity: critical}
+        annotations: {summary: "The database of {{ $labels.source }} dropped the log of the slot"}
+      - alert: CollectorAlertsNotDelivered
+        expr: escollect_alerts_target_failing == 1
+        for: 30m
+        labels: {severity: warning}
+        annotations: {summary: "{{ $labels.target }} does not take the alerts of the collector"}
+
+  - name: esgate
+    rules:
+      - alert: GatewayDown
+        expr: up{job="esgate"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "The gateway does not run, or its metrics page cannot be reached"}
+      - alert: GatewayReceiptsNotWritten
+        expr: increase(esgate_receipts_unwritten_total[10m]) > 0 or (esgate_receipts_unwritten_total unless esgate_receipts_unwritten_total offset 10m)
+        labels: {severity: critical}
+        annotations: {summary: "The gateway cannot write receipts ({{ $labels.step }})"}
+      - alert: GatewayBusy
+        expr: increase(esgate_refused_total{why="busy"}[10m]) > 0 or (esgate_refused_total{why="busy"} unless esgate_refused_total{why="busy"} offset 10m)
+        labels: {severity: warning}
+        annotations: {summary: "The gateway refuses requests over max_requests"}
+      - alert: GatewayPersonBusy
+        expr: increase(esgate_refused_total{why="person"}[10m]) > 0 or (esgate_refused_total{why="person"} unless esgate_refused_total{why="person"} offset 10m)
+        labels: {severity: warning}
+        annotations: {summary: "One person has more requests at once than max_requests_per_person"}
+      - alert: ModelApiFails
+        expr: increase(esgate_upstream_failures_total[10m]) > 0 or (esgate_upstream_failures_total unless esgate_upstream_failures_total offset 10m)
+        labels: {severity: warning}
+        annotations: {summary: "The model API of the route {{ $labels.route }} does not answer"}
+      - alert: PrivateDataInCloud
+        expr: increase(esgate_private_to_cloud_total[10m]) > 0 or (esgate_private_to_cloud_total unless esgate_private_to_cloud_total offset 10m)
+        labels: {severity: critical}
+        annotations: {summary: "Private data ({{ $labels.kind }}) went to a cloud model"}
+      - alert: GatewayAlertsNotDelivered
+        expr: esgate_alerts_target_failing == 1
+        for: 30m
+        labels: {severity: warning}
+        annotations: {summary: "{{ $labels.target }} does not take the alerts of the gateway"}
+      - alert: GatewayReceiptsPileUp
+        expr: esgate_rotated_files > 5
+        labels: {severity: warning}
+        annotations: {summary: "{{ $value }} rotated receipts files wait on the disk of the gateway"}
+
+  - name: esview
+    rules:
+      - alert: ManagersPageDown
+        expr: up{job="esview"} == 0
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "The manager's page does not run, or its metrics page cannot be reached"}
+      - alert: ManagersPageListDown
+        expr: esview_list_up == 0
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "The list of the manager's page does not answer"}
+      - alert: ManagersPageReadErrors
+        expr: increase(esview_read_errors_total[10m]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "The manager's page cannot read the receipts files or its database"}
+      - alert: ReceiptsNotIntact
+        expr: esview_receipts_not_intact > 0
+        labels: {severity: critical}
+        annotations: {summary: "{{ $value }} receipts of the gateway are not intact"}
+      - alert: PeopleSilent
+        expr: esview_people_silent > 0.3 * esview_people
+        labels: {severity: warning}
+        annotations: {summary: "Many people who may use the gateway send nothing"}
+      - alert: ViewLogNotWritten
+        expr: increase(esview_refused_total{why="view_log"}[10m]) > 0 or (esview_refused_total{why="view_log"} unless esview_refused_total{why="view_log"} offset 10m)
+        labels: {severity: critical}
+        annotations: {summary: "The view log cannot be written, and the manager's page shows nothing"}
+```
+
+**Why some rules have a second part.** The gateway and the manager's page show a counter with a label only after its first event. `increase()` compares two values, so it does not see that first event after a start. The part `… unless … offset 10m` catches it.
+
+**`up` is a metric of Prometheus itself.** It is 0 when a page did not answer.
+
+## The store
+
+### What to alert on
+
+**Writing and intake**
+
+| Condition | What it means | What to do |
+|---|---|---|
+| `evidencestore_log_failed == 1` | The evidence log or the chain stopped after a write or fsync error. The store refuses records. `evidencestore_chain_failed` tells which of the two it was | [When the store stops writing](#when-the-store-stops-writing) |
+| `rate(evidencestore_ingest_errors_total[5m]) > 0` | Batches of the collectors fail | Read the message `ingest` in the store's log. When the store refused the batch itself, the reason is in the collector's log |
+| `evidencestore_excluded_records > 0` | Damaged records are left out on the operator's word. No alert is needed for a known case | [A damaged record](copy-and-witness.md#a-damaged-record) |
+
+**Time**
+
+| Condition | What it means | What to do |
+|---|---|---|
+| `time() - evidencestore_tsa_last_stamp_timestamp_seconds > 3600 + 2 × tsa.every` | No time-stamps arrive. The hour is there because the store asks only once an hour when nothing new is in the chain | Check that the host reaches `tsa.url`, and read `tsa stamp` in the log. After about three days without a time-stamp [the intake closes](configuration.md#when-the-intake-accepts-records) |
+| `increase(evidencestore_tsa_errors_total[30m]) > 0` | Attempts fail. This shows sooner than the condition above | The same |
+| `increase(evidencestore_tsa_archive_errors_total[30m]) > 0` | The [second time-stamp service](configuration.md#a-second-time-stamp-service) gave no valid time-stamp. Until it does, nothing vouches for the time-stamps after its last one, should the certificate of the first service be revoked for a stolen key | Read `last_error` under `tsa_archive` in the status. `evidencestore_tsa_archive_head` is the last head it time-stamped |
+| `increase(evidencestore_receive_clock_capped_total[1h]) > 0` | The host clock runs ahead of the time-stamp service or lags behind it by about a minute. Or the monotonic clock stood still, because the host was suspended or the VM paused | Set the clock with NTP, and do not suspend the host. The store holds the receive times inside the window that it knows from the last time-stamp and the monotonic clock |
+| `evidencestore_receive_time_ahead_seconds > 60` | The log holds receive times ahead of the host clock: the clock jumped earlier | Set the clock. New records get times that are ahead too, until the clock catches up |
+
+**Keys**
+
+| Condition | What it means | What to do |
+|---|---|---|
+| `evidencestore_keyring_backup_pending == 1` for 10 minutes | Changes of `keyring.dat` do not reach `keys.backup_dir`. The store issues no new month keys | Mount the disk, or free space on it. The store tries again every minute |
+| `evidencestore_sign_key_backup_pending == 1` for 10 minutes | `sign.key` is not confirmed in `keys.backup_dir`: the directory is missing (an unmounted disk) or cannot be written, or another key lies there. After a loss of `data_dir` the store could not sign as itself | The log says which of these it is ([Keys](keys.md#if-something-goes-wrong)) |
+| `evidencestore_copy_key_backup_pending == 1` for 10 minutes | The same for `copy.key`. The store copies nothing meanwhile: a copy whose key is lost with `data_dir` cannot be restored | The log says which of these it is |
+| `evidencestore_keys_due > 0` | Months are past their retention and wait for a destruction request with two approvals | [Destroy the keys](keys.md#destroying-a-months-key) |
+| `evidencestore_keyring_orphan_roots > 0` | There are root keys that `keyring.dat` does not know. No destruction of a key is final until they are gone | [Orphan roots](keys.md#if-something-goes-wrong) |
+| `evidencestore_keyring_roots_unreachable == 1` | The directories of the root keys cannot be listed, for example because the disk of `keys.roots_mirror_dir` is away. No destruction is final meanwhile | Mount the disk |
+
+**Copy and witnesses**
+
+| Condition | What it means | What to do |
+|---|---|---|
+| `time() - evidencestore_replica_last_success_timestamp_seconds > 3 × replica.every` for `2 × replica.every` | The copy falls behind. The place of the copy does not answer, its `file://` directory is missing, or the store refuses to write on a copy that `data_dir` does not continue. After a start the metric is 0 until the first pass | Read `replica` in the log ([Copy and restore](copy-and-witness.md#if-something-goes-wrong)) |
+| `evidencestore_replica_cosign_journal_skipped == 1` | `data_dir/cosign/cosignatures.jsonl` does not continue the one in the copy: somebody removed or replaced it while the store was stopped. The copy goes on without new cosignatures, and a loss of `data_dir` loses them | Point `replica.url` at a new location. The old copy stays as evidence |
+| `evidencestore_replica_archive_journal_skipped == 1` | The same for `data_dir/tsa/archive.jsonl`, the time-stamps of the second service | The same |
+| `increase(evidencestore_witness_errors_total[10m]) > 0` | Signed heads do not reach `witness.url`. They wait in memory. Heads that waited before a restart are not sent again | Read `witness` in the log ([Witnesses](witnesses.md#if-something-goes-wrong)) |
+| `evidencestore_cosigner_refused == 1` | A cosigning witness refused a head: it holds another history of this chain. That is a rewrite, or a `data_dir` that lost heads which the witness had seen. The store offers that head and nothing after it | Somebody has to look into it: [A cosigning witness refuses the store](witnesses.md#a-cosigning-witness-refuses-the-store) |
+| `evidencestore_cosigner_lost_state == 1` | The witness names an older head than it has cosigned. It lost its state, or came back from an older backup, and would sign a second history under the same key | Its operator starts it over with a new key. The new key goes into `witness.cosigners`, the old one into `old_keys` ([A witness never forgets](witnesses.md#a-witness-never-forgets)) |
+| `time() - evidencestore_cosigner_last_success_timestamp_seconds > 7200` | No cosignature for two hours. The chain grows at least by the hourly time-stamp, so a witness that works signs at least once an hour. After a start the metric holds the time of the last cosignature in the journal, by the clock of the witness | Read `last_error` under `cosigners` in the status |
+| `increase(evidencestore_cosigner_errors_total[10m]) > 0` | Heads do not reach the witness, or its answer did not verify. Heads wait in memory. The witness fixes a record only when it signs a head after it. `evidencestore_cosigner_head` is the last head it signed | The same |
+
+**Sources**
+
+| Condition | What it means | What to do |
+|---|---|---|
+| `evidencestore_source_contact_lost == 1` | The collector has not contacted the store, with a batch or a heartbeat, for longer than `expect_contact`: it stopped, crashed or hangs, its host is down, or the network is cut. The chain marks this window | Look at the collector's service and its log |
+| `evidencestore_source_silent == 1` | The source has sent no record for longer than its `expect_every` | Look at the system that writes the log. The collector may be alive |
+| `increase(evidencestore_gateway_problems_total[1h]) > 0` | A gateway journal entry or a receipt was broken, out of order or badly signed. For receipts: a line that is not signed with the gateway's key, a gap in its chain, or a line out of format | The log line "gateway journal: entry is not intact" names the source and the record. Look at who can write to the receipts file |
+| `increase(evidencestore_records_without_subject_total[1h]) > 0` | Lines of a source with `subject_field` name no subject. They carry no label, and [bundles about one subject](bundles.md#one-subject) keep them closed | Check the name in `subject_field` |
+| `increase(evidencestore_epoch_refused_total[1h]) > 0` | Another installation of a collector used the certificate of the source and was refused: an impostor, or a reinstalled collector | [Accept it](configuration.md#accept-a-reinstalled-collector) only when you know that it is yours |
+| `increase(evidencestore_records_conflict_total[1h]) > 0` | The store refused a record that came again under a taken number. Its body differs: the spool came from an old copy, or two collectors share one certificate. Or the body cannot be compared, because the key of the month waits for destruction or is destroyed | The reason is in the event in the chain and in the collector's log ([One installation for each source](configuration.md#one-installation-for-each-source)) |
+
+### When the store stops writing
+
+`evidencestore_log_failed` is 1. The store refuses records, and the collectors keep them in their spools. The store takes no time-stamp until it is restarted.
+
+1. Read `log_failure` and `chain_failure` in `evidencestore status`. Look for a full or failing disk, also in the log of the system.
+2. Free space or replace the disk.
+3. Restart the store.
+
+A batch whose fsync failed may still be on the disk, or only in the memory of the system. So at the restart the store writes the records that are not in the chain yet to the disk again, and puts them into the chain before it takes a new time-stamp. If this write fails, the store does not start.
+
+### What `status` shows
+
+Run it on the store's host, as the user of the store:
+
+```sh
+evidencestore status -config evidencestore.json
+```
+
+It prints JSON. In Docker this command is also the health check of the container.
+
+| Field | What it says |
 |---|---|
-| `evidencestore_log_failed == 1` | the evidence log or the chain stopped after a write or fsync error; intake is refused until a human looks (`evidencestore_chain_failed` tells which), and no time-stamp is taken until the store restarts: a batch whose fsync failed may still be on disk, and the restart writes the records not yet in the chain to disk again (a failed fsync leaves them only in the page cache) and puts them into the chain before any new time-stamp; if that write fails, the store does not start |
-| `increase(evidencestore_receive_clock_capped_total[1h]) > 0` | the host clock runs ahead of TSA time, or lags behind it by about a minute, or the monotonic clock stood still (the host was suspended, the VM paused) until the next time-stamp; receive times are held inside the window known from the last time-stamp and the monotonic clock |
-| `evidencestore_receive_time_ahead_seconds > 60` | the log holds receive times ahead of the host clock (an earlier clock jump) |
-| `evidencestore_keyring_backup_pending == 1` for 10 minutes | `keyring.dat` changes are not reaching `keys.backup_dir`; new month keys are not issued |
-| `evidencestore_sign_key_backup_pending == 1` for 10 minutes | `sign.key` is not confirmed in `keys.backup_dir`: the directory is missing (an unmounted disk?) or unwritable, or another key lies there (the log says which); after losing `data_dir` the store could not sign as itself |
-| `evidencestore_copy_key_backup_pending == 1` for 10 minutes | `copy.key` is not confirmed in `keys.backup_dir`: the directory is missing or unwritable, or another key lies there (the log says which); nothing is copied meanwhile, since a copy whose key is lost with `data_dir` cannot be restored |
-| `time() - evidencestore_tsa_last_stamp_timestamp_seconds > 3600 + 2 × tsa.every` | time-stamps are not landing (with nothing new in the chain the store stamps only once an hour; `increase(evidencestore_tsa_errors_total[30m]) > 0` shows failed attempts sooner) |
-| `time() - evidencestore_replica_last_success_timestamp_seconds > 3 × replica.every` for `2 × replica.every` | the copy is falling behind (the gauge is 0 after a start until the first pass): the remote is down or its `file://` directory is missing, or the store refuses a copy that `data_dir` does not continue (see [Copy and restore](copy-and-witness.md#copy-and-restore)) |
-| `increase(evidencestore_witness_errors_total[10m]) > 0` | signed heads do not reach `witness.url`; they wait in memory, and heads under time-stamps queued before a restart are not resent |
-| `evidencestore_replica_cosign_journal_skipped == 1` | `data_dir/cosign/cosignatures.jsonl` does not continue the one in the copy (removed or replaced while the store was stopped): the copy goes on with the evidence log and the chain, but without new witness cosignatures, and a `data_dir` lost from now on loses them; point `replica.url` at a new location (the old copy stays as evidence) to copy the journal again |
-| `evidencestore_replica_archive_journal_skipped == 1` | the same for `data_dir/tsa/archive.jsonl`, the time-stamps of the second TSA: the copy goes on without new ones; point `replica.url` at a new location to copy the journal again |
-| `increase(evidencestore_tsa_archive_errors_total[30m]) > 0` | the second TSA (`tsa.archive`) gave no time-stamp that verified (`evidencestore status` shows `last_error`): until it does, time-stamps of the store's own TSA since its last one have nothing to vouch for them should its certificate be revoked for key compromise; `evidencestore_tsa_archive_head` is the last head it time-stamped |
-| `evidencestore_cosigner_refused == 1` | a C2SP witness (label `witness`) refused a head: the consistency proof from the last head it cosigned does not verify, so it holds another history of this store's chain — a rewrite, or a `data_dir` that lost heads the witness had seen; the store keeps offering that head and nothing after it until someone looks into it (see [Cosigning witnesses](copy-and-witness.md#cosigning-witnesses-c2sp)) |
-| `evidencestore_cosigner_lost_state == 1` | a C2SP witness names an older head than it has cosigned for this store: it lost its state (or was brought back from an older backup) and would cosign a second history under the same key; its operator has to start it over with a new key: the new verifier key goes into `witness.cosigners`, the old one into that entry's `old_keys` (see [Cosigning witnesses](copy-and-witness.md#cosigning-witnesses-c2sp)) |
-| `time() - evidencestore_cosigner_last_success_timestamp_seconds > 7200` | no cosignature for two hours: the chain grows at least by the hourly time-stamp, so a witness that works cosigns at least once an hour (after a start the gauge holds the time its last cosignature in the journal carries, by the witness's clock) |
-| `increase(evidencestore_cosigner_errors_total[10m]) > 0` | heads do not reach a C2SP witness, or its answer did not verify (`evidencestore status` shows `last_error`); heads wait in memory, and records are fixed by the witness only once it cosigns a head after them. `evidencestore_cosigner_head` is the last head it cosigned |
-| `evidencestore_source_silent == 1` | a source has been quiet longer than its `expect_every` |
-| `evidencestore_source_contact_lost == 1` | a source's collector has not contacted the store (a batch or a heartbeat) for longer than its `expect_contact`: stopped, crashed or hung, its host down, or the network cut; the chain marks the window |
-| `increase(evidencestore_gateway_problems_total[1h]) > 0` | a gateway journal entry or a gateway receipt was broken, out of order or badly signed (for receipts: a line not signed with the gateway's key, a gap in its chain, a line out of format) |
-| `increase(evidencestore_records_without_subject_total[1h]) > 0` | lines of a source with `subject_field` name no subject: they carry no label and stay closed in subject bundles; the field may be set to the wrong name |
-| `increase(evidencestore_epoch_refused_total[1h]) > 0` | another collector installation used the source certificate and was refused: an impostor, or a reinstall waiting for `sources bind` |
-| `increase(evidencestore_records_conflict_total[1h]) > 0` | a resend was refused: another body under a taken number (a spool restored from an old copy, or two collectors share one certificate), or a body that cannot be compared (month key pending destruction or destroyed); the reason is in the chain event and in the collector log |
-| `evidencestore_keys_due > 0` | months past retention wait for a destruction request (two approvals) |
-| `evidencestore_keyring_orphan_roots > 0` | key destruction is not final until orphan roots are dealt with |
-| `evidencestore_keyring_roots_unreachable == 1` | the root directories cannot be listed (`keys.roots_mirror_dir` down?); key destruction is not final meanwhile |
-| `rate(evidencestore_ingest_errors_total[5m]) > 0` | ingest requests are failing |
+| `records` | How many records the store holds |
+| `head_seq`, `head_hash` | The number of links in the chain, and the hash of the head |
+| `leaves` | The number of leaves in the chain: records and events |
+| `tsa_stamps`, `last_stamp`, `stamped_head` | How many time-stamps the chain holds, the time of the last one, and the head it covers |
+| `public_key` | The store key that collectors and auditors pin |
+| `log_vkey` | The same key in the format for cosigning witnesses of other projects |
+| `sources` | The sources, see below |
+| `log_failure`, `chain_failure` | Why the store stopped writing |
+| `keyring_backup_pending`, `sign_key_backup_pending`, `copy_key_backup_pending` | `true` while the file is not confirmed in `keys.backup_dir` |
+| `orphan_roots`, `roots_unreachable` | Root keys that `keyring.dat` does not know; why the root keys cannot be listed |
+| `cosigners` | For each cosigning witness: `name`, `url`, `cosigned_head`, `last_cosigned_at`, `errors`, `refused`, `lost_state`, `last_error` |
+| `tsa_archive` | The second time-stamp service: `url`, `head`, `last_at`, `errors`, `last_error` |
+| `seal` | The seal of your organization on the store key: `by` and `stamped`, the time of the time-stamp over it |
+| `excluded` | The records left out on the operator's word: `position`, `source`, `seq`, `received_at`, `found` (`changed` or `unreadable`), `detail` |
 
-Also exported: records, duplicates and conflicts per source, evidence-log batches and their fsync time, the chain head, and the records excluded on the operator's word (`evidencestore_excluded_records`, [A damaged record](copy-and-witness.md#a-damaged-record)).
+The fields from `log_failure` on are there only when they have something to say.
 
-Not in the metrics, worth an alert on the logs. In the store's log: `tree of links: writing tree.hashes failed` (bundles are refused until a restart rebuilds that file) and `head for the collector` (collectors get no head or no proof; once a minute at most). In a collector's log: `the store's chain does not extend the head this collector holds` (the store signed a second history or lost the end of its chain), `the store has not shown a head of its chain that extends the one this collector holds` (the collector does not witness the chain meanwhile) and `was not written to spool_dir` (a head file cannot be written; records are still delivered). See [Collectors as witnesses](copy-and-witness.md#collectors-as-witnesses).
+For each source:
+
+| Field | What it says |
+|---|---|
+| `name` | The name of the source |
+| `in_registry` | `false`: the store holds its records, but the settings do not name it any more |
+| `disabled` | The settings switch it off |
+| `records`, `max_seq` | How many records the store holds, and the highest number among them |
+| `last_at`, `silent` | When the last record came; whether that is longer ago than `expect_every` |
+| `last_contact`, `contact_lost` | When the collector last contacted the store since the store started; whether that is longer ago than `expect_contact` |
+| `collector_epoch` | The installation of the collector that the source is bound to |
+
+A time of `0001-01-01T00:00:00Z` means "never".
+
+### Metrics of the store
+
+Besides the ones above:
+
+| Metric | Type | What it counts |
+|---|---|---|
+| `evidencestore_up` | gauge | 1 while the store runs |
+| `evidencestore_chain_head` | gauge | The number of the chain head |
+| `evidencestore_log_commits_total` | counter | Batches written to the evidence log with fsync |
+| `evidencestore_log_commit_seconds_total` | counter | Seconds spent on them. Divided by the number of batches, this is the time of one write |
+| `evidencestore_replica_errors_total` | counter | Failed attempts to copy |
+| `evidencestore_witness_last_success_timestamp_seconds` | gauge | When the last head reached `witness.url`; 0 if none since the start |
+| `evidencestore_tsa_archive_last_success_timestamp_seconds` | gauge | When the second time-stamp service last gave a valid time-stamp; 0 if none since the start |
+
+With the label `source`:
+
+| Metric | Type | What it counts |
+|---|---|---|
+| `evidencestore_records` | gauge | Records of the source in the evidence log |
+| `evidencestore_source_last_record_timestamp_seconds` | gauge | The receive time of its last record; 0 if none |
+| `evidencestore_source_last_contact_timestamp_seconds` | gauge | When its collector last contacted the store; 0 if not since the start |
+| `evidencestore_records_duplicate_total` | counter | Records that came again and were accepted before. This is normal after a broken connection |
+
+The metrics of `tsa_archive` exist only with `tsa.archive`, and those of a `cosigner` only with `witness.cosigners`; their label is `witness`. `evidencestore_records_without_subject_total` exists for sources with `subject_field`, and `evidencestore_gateway_problems_total` for sources whose lines the store checks at the intake.
 
 ## The collector
 
-`escollect` has a page of its own: `metrics_listen` at the top of its config (for example `127.0.0.1:9465`), one page for all its sources, and every value carries a `source` label. Worth an alert:
+One page serves all sources of the process, and every value carries the label `source`.
 
-| Condition | Meaning |
-|---|---|
-| `time() - escollect_loop_timestamp_seconds > 60` | the collector's loop stopped going round: it hangs |
-| `time() - escollect_store_last_contact_timestamp_seconds > 300` | the store has not answered for five minutes; records wait in the spool (`escollect_spool_pending_records`) |
-| `escollect_postgres_connected == 0` for 5 minutes | the stream from the database is down; the alert `db-down` tells people the same |
-| `escollect_postgres_slot_retained_bytes > 0.5 * escollect_postgres_slot_limit_bytes` | the database keeps more and more log for the slot (the alert `slot-lag` fires at half of `max_slot_wal_keep_size` and at 80 %); a long open transaction in the database holds it too. At the limit the database drops the slot's log, and records are lost |
-| `escollect_postgres_slot_lost == 1` | the database reports the slot as lost |
-| `escollect_alerts_target_failing == 1` | a target of the alerts refuses them or cannot be reached; they wait in its queue (`escollect_alerts_waiting`) |
+| Condition | What it means | What to do |
+|---|---|---|
+| `time() - escollect_loop_timestamp_seconds > 60` | The loop of the collector stopped: the collector hangs | Read its log and restart it. The spool keeps what was read |
+| `time() - escollect_store_last_contact_timestamp_seconds > 300` | The store has not answered for five minutes. Records wait in the spool (`escollect_spool_pending_records`) | Read the reason in the log ([The collector does not deliver](configuration.md#if-something-goes-wrong)) |
+| `escollect_postgres_connected == 0` for 5 minutes | The stream from the database is down. The collector's own alert `db-down` tells people the same | Look at the database and at the message "the database connection is down" in the log |
+| `escollect_postgres_slot_retained_bytes > 0.5 * escollect_postgres_slot_limit_bytes` | The database keeps more and more log for the slot of the collector. At the limit it drops this log, and records are lost. The alert `slot-lag` fires at half of `max_slot_wal_keep_size` and at 80 % | Find what holds the log: a collector that is down, or a long open transaction in the database ([The log the database keeps for the slot](postgres-collector.md#the-log-the-database-keeps-for-the-slot)) |
+| `escollect_postgres_slot_lost == 1` | The database reports the slot as lost: it dropped the log. The changes of that time do not reach the store | Look for them in the database, and find out why the collector was away. The collector goes on from a new slot |
+| `escollect_alerts_target_failing == 1` | A target of the alerts refuses them or cannot be reached. The alerts wait in its queue (`escollect_alerts_waiting`) | Check the address and the token of the target |
 
-Also exported: the last record number issued and the last one the store acknowledged, the transactions kept whole and as fingerprints, their row changes and the alerts raised since start, and the slot's lag behind the end of the database's log and its safe size. A collector that is down shows no page at all: the store tells that its source went quiet or lost contact (above).
+A collector that is down shows no page. The store then reports its source with `evidencestore_source_contact_lost` or `evidencestore_source_silent`.
+
+The other metrics:
+
+| Metric | Type | What it counts |
+|---|---|---|
+| `escollect_up` | gauge | 1 while the collector runs |
+| `escollect_issued_seq` | gauge | The last record number that the collector gave out |
+| `escollect_acked_seq` | gauge | The last number that the store acknowledged with a valid promise |
+| `escollect_postgres_transactions_captured_total` | counter | Transactions put into the spool whole: the actions of agents, or all when `postgres.receipts` is not set |
+| `escollect_postgres_row_changes_total` | counter | Row changes in these transactions |
+| `escollect_postgres_transactions_fingerprinted_total` | counter | Transactions past the MCP server, kept as fingerprints |
+| `escollect_postgres_fingerprint_packs_total` | counter | Records of such fingerprints put into the spool |
+| `escollect_postgres_alerts_total` | counter | Alerts raised |
+| `escollect_postgres_slot_checked_timestamp_seconds` | gauge | When the collector last asked the database about its slot |
+| `escollect_postgres_slot_lag_bytes` | gauge | How far the position that the collector confirmed is behind the end of the database's log |
+| `escollect_postgres_slot_limit_bytes` | gauge | `max_slot_wal_keep_size` of the database. Absent when it is unlimited |
+| `escollect_postgres_slot_safe_bytes` | gauge | How much log the database can still write before the slot is in danger |
+
+The values stand for the end of the last pass of the collector's loop. The metrics of the alerts exist only with `notify` in the settings; their second label is `target`.
 
 ## The gateway for AI models
 
-`esgate` has a page of its own with `metrics_listen` in its settings (for example `127.0.0.1:9466`; [The gateway for AI models](llm-gateway.md)). Worth an alert:
+The page of [`esgate`](llm-gateway.md) counts requests and refusals, not people and not texts.
 
-| Condition | Meaning |
+| Condition | What it means | What to do |
+|---|---|---|
+| `increase(esgate_receipts_unwritten_total[10m]) > 0` | Receipts could not be written: a full or failing disk, or a chain head that cannot be saved. With `step="request"` the gateway refused the requests, and they did not leave. With `step="response"` answers came back without their receipt. It waits in memory (`esgate_response_receipts_owed`) until the file takes it | Free space on the disk, and read the reason in the log |
+| `increase(esgate_refused_total{why="busy"}[10m]) > 0` | Requests came over `max_requests`. The clients repeat them. When it happens often, the limit is too low for the office, or the models answer slowly | Raise the limit when the memory allows it ([Limits on requests](gateway-settings.md#limits-on-requests)) |
+| `increase(esgate_refused_total{why="person"}[10m]) > 0` | One person had more requests at once than `max_requests_per_person` | The log names the person. Raise the limit for heavy work, or ask why the places are held |
+| `increase(esgate_upstream_failures_total[10m]) > 0` | A model API did not answer (label `route`) | Check its address, the network and the API itself |
+| `increase(esgate_private_to_cloud_total[10m]) > 0` | A request with private data went to a cloud model (label `kind`): on a route without a local model, past the gateway, or from the browser. A request with two kinds counts in both | The manager's page shows who sent it and what was found. `notify` in the settings of the gateway [tells a person by itself](gateway-settings.md#alerts) |
+| `esgate_alerts_target_failing == 1` for 30 minutes | A target of `notify` refuses the alerts or cannot be reached (label `target`). `esgate_alerts_waiting` of them wait in the queue and go once it answers | `esgate -notify-test` sends a test message and names the target that does not take it |
+| `esgate_rotated_files > 5` | Rotated receipts files pile up: the collector is stopped, the store cannot be reached, or `collector_spools` names no collector | Look at the collector. With a [rules file](rules.md) the files rotated today stay until midnight also when they were sent, so an office with many requests needs a higher number here |
+
+A gateway that is down shows no page: watch `/healthz` on its main address too.
+
+The other metrics:
+
+| Metric | Type | What it counts |
+|---|---|---|
+| `esgate_up` | gauge | 1 while the gateway runs |
+| `esgate_requests_total` | counter | Requests passed on to the models, by `route` and `to`: `cloud` or `local` |
+| `esgate_refused_total` | counter | Refused requests, by `why`, see below |
+| `esgate_requests_vouched_total` | counter | Requests for people whom a service named, by `via`: the service, such as Open WebUI. They count in `esgate_requests_total` too |
+| `esgate_requests_in_flight` | gauge | Requests that the gateway handles at the moment |
+| `esgate_requests_limit`, `esgate_requests_limit_per_person` | gauge | `max_requests` and `max_requests_per_person` |
+
+A route marked `local` counts as `to="local"`. So does a service request of Open WebUI that the gateway sent to the local model ([Chat](chat.md)).
+
+| `why` | The gateway refused because |
 |---|---|
-| `increase(esgate_receipts_unwritten_total[10m]) > 0` | receipts could not be written (a full or failing disk, a head that cannot be saved): with `step="request"` requests were refused and did not leave; with `step="response"` answers came back without their receipt, held in memory (`esgate_response_receipts_owed`) until the file takes them |
-| `increase(esgate_refused_total{why="busy"}[10m]) > 0` | requests came over `max_requests`; the clients repeat them, but often means the limit is too low for the office, or the models answer slowly |
-| `increase(esgate_refused_total{why="person"}[10m]) > 0` | one person had more requests at once than `max_requests_per_person`: a heavy user to give a higher limit, or someone holding places on purpose (the gateway's log names the person) |
-| `increase(esgate_upstream_failures_total[10m]) > 0` | a model API did not answer (label `route`): its address, the network or the API itself |
-| `increase(esgate_private_to_cloud_total[10m]) > 0` | a request went to a cloud model with private data in it (label `kind`): through a route without a local model, past the gateway or from the browser. Who and what is on the manager's page; `notify` in the gateway's settings tells a person by itself ([What went to the cloud all the same](llm-gateway.md#what-went-to-the-cloud-all-the-same)) |
-| `esgate_alerts_target_failing == 1` for 30 minutes | a target of `notify` refuses the gateway's alerts or cannot be reached (label `target`); `esgate_alerts_waiting` of them wait in the queue and go once it answers |
-| `esgate_rotated_files > 5` | rotated receipts files pile up: the collector is stopped, the store unreachable, or `collector_spools` names no collector |
-
-Also exported: requests forwarded by route and by where they went (`to="cloud"` or `"local"`; a route marked `local` counts as `"local"`, and so does a service request of Open WebUI the gateway sent to the local model, [The cloud for the chat](llm-gateway.md#the-cloud-for-the-chat)), refusals by reason (`path`, `sender`, `vouch`, `body`, `receipt`, and under a [rules file](llm-gateway.md#rules) `rule` and `limit`), and requests in flight against `esgate_requests_limit`. A gateway that is down shows no page: watch `/healthz` on its main address.
+| `path` | It has no such path or method |
+| `sender` | The request has no name or token that the gateway accepts |
+| `vouch` | A service that vouches for people named nobody whom the gateway lets in, or it came from another address |
+| `busy`, `person` | The request was over `max_requests` or `max_requests_per_person` |
+| `body` | The body was too large or did not arrive |
+| `receipt` | The receipt of the request could not be written |
+| `rule`, `limit` | No [rule](rules.md) lets the person use the route, or the requests of the day are used up. These two leave receipts |
 
 ## The manager's page
 
-`esview` has a page of its own with `metrics_listen` (for example `127.0.0.1:9467`). Worth an alert:
+| Condition | What it means | What to do |
+|---|---|---|
+| `esview_list_up == 0` for 5 minutes | The list does not answer: its database is down, and [the page](manager-page.md) answers `503` | Look at the database |
+| `increase(esview_read_errors_total[10m]) > 0` | The receipts files or the database could not be read | The log of `esview` says why, once for each new reason |
+| `esview_receipts_not_intact > 0` | The signature or the link of a receipt failed, or the list could not hold it | `GET /api/status` names these receipts |
+| `esview_people_silent > 0.3 * esview_people` | Of the people who may use the gateway, many have sent nothing for `silent_days`. The setup did not reach their machines, or an update of a program took it off | The page names them ([Who is silent](manager-page.md#who-is-silent)) |
+| `increase(esview_refused_total{why="view_log"}[10m]) > 0` | The [view log](manager-page.md#who-looked-at-what) cannot be written. The page shows nothing until it can | Free space on the disk, and check the rights on the file |
 
-| Condition | Meaning |
+The other metrics:
+
+| Metric | Type | What it counts |
+|---|---|---|
+| `esview_up` | gauge | 1 while the page runs |
+| `esview_api_requests_total` | counter | Requests to the API with a valid token, by `what`: `status`, `users`, `requests`, `actions` and so on |
+| `esview_refused_total` | counter | Refusals, by `why`: `token` (no valid token), `busy` (over `max_requests`), `view_log`, `pass` (a sign-in link that was used or is over a minute old) |
+| `esview_receipts` | gauge | Receipts of the gateway read from the files |
+| `esview_requests` | gauge | Requests in the list |
+| `esview_last_receipt_timestamp_seconds` | gauge | When the newest receipt was written; 0 before the first |
+
+`esview_people` and `esview_people_silent` exist only when `gateway_service` is set. While `esview_list_up` is 0, the metrics of the list are absent.
+
+**Actions of agents have no metrics.** The numbers above count the receipts of the gateway. For the receipts of the MCP servers, look at the header of the tab with the [actions of agents](manager-page.md#what-agents-did-in-the-databases), or at `status` in the answer of `GET /api/actions`. Both say how many receipts were read and how many are not intact. A file of theirs that cannot be read counts in `esview_read_errors_total`.
+
+## The MCP server, the approval page and the witness
+
+They have no metrics page. Watch them in other ways:
+
+- **The MCP server** ([`esmcp`](mcp-server.md)) answers `/healthz` when it runs over the network. The answer means that the process runs. It does not mean that the database behind it answers. [Alerts of the server](mcp-server.md#rules-approvals-and-alerts) go to people through `notify`, and its log has the rest.
+- **The approval page** ([`esapprove`](approvals.md)): watch the service and its log.
+- **The witness** ([`eswitness`](witnesses.md)): the store reports a witness that does not answer. The operator of the witness watches the service and its log.
+
+## Logs
+
+The programs write one line for each event, with the time, a level (`INFO`, `WARN`, `ERROR`) and the message:
+
+```
+time=2026-12-08T10:00:01.000Z level=INFO msg="evidencestore listening" intake=[::]:8443 admin=/var/lib/evidencestore/admin.sock metrics=127.0.0.1:9464
+```
+
+| Where the program runs | Where its log is |
 |---|---|
-| `esview_list_up == 0` for 5 minutes | the list does not answer: its database is down, and the page answers `503` |
-| `increase(esview_read_errors_total[10m]) > 0` | the receipts files or the database could not be read; `esview`'s log says why, once for each new reason |
-| `esview_receipts_not_intact > 0` | receipts whose signature or link failed, or that the list could not hold: `/api/status` names them |
-| `esview_people_silent > 0.3 * esview_people` | of the people who may use the gateway, many have sent nothing for `silent_days`: a setup that did not reach the machines, or one a program's update took off. The page names them ([Who is silent](llm-gateway.md#for-a-manager)) |
-| `increase(esview_refused_total{why="view_log"}[10m]) > 0` | the view log cannot be written, and the page shows nothing until it can |
+| systemd | The journal: `journalctl -u esgate`. An office server has the services `esgate`, `esview`, `esapprove`, `esmcp-NAME` for each company system and `eschat` for the chat. The services of the store and of the collectors are in [Where the files are](configuration.md#where-the-files-are) |
+| Docker | `docker compose logs store`, on the host of a collector `docker compose logs collector` |
+| A Windows service | The file `<program>.log` next to its settings file, or the file that `log` names. When the service cannot open its log, the reason is in the Windows event log (Application), under the name of the program |
+| By hand | Standard error |
 
-Also exported: API requests by what was asked, refusals for a missing token and over `max_requests`, the receipts read, the requests in the list and the time of the newest receipt. These count the gateway's receipts. The receipts of the MCP servers behind the tab of [agents' actions](llm-gateway.md#what-agents-did-in-the-databases) have no metrics yet: how many were read and how many are not intact is in the header of that tab and in `status` of `GET /api/actions`; a file that cannot be read counts in `esview_read_errors_total`.
+`escollect`, `esgate`, `esmcp`, `esview` and `esapprove` have the setting `log`: a file to which they append. The store and `eswitness` always write to standard error.
+
+The manager's page and the approval page have one more log, the view log (`view_log`): who looked at what. Without this setting the lines go into the log of the program.
+
+**When a service keeps stopping.** systemd starts it again after 5 seconds. After five failures within 300 seconds it waits for a person. Repair the cause, then:
+
+```sh
+sudo systemctl reset-failed esgate
+sudo systemctl start esgate
+```
+
+### Messages worth an alert
+
+These are not in the metrics. If you collect the logs, set an alert on the texts. An alert on every line with `level=ERROR` is a good start.
+
+| Program | Text in the log | What it means |
+|---|---|---|
+| Store | `tree of links: writing tree.hashes failed` | The store refuses bundles until a restart rebuilds this file |
+| Store | `head for the collector` | Collectors get no head or no proof. The line comes once a minute at most |
+| Collector | `the store's chain does not extend the head this collector holds` | The store signed a second history, or lost the end of its chain ([What to do](witnesses.md#a-collector-reports-a-difference)) |
+| Collector | `the store has not shown a head of its chain that extends the one this collector holds` | The collector does not witness the chain meanwhile |
+| Collector | `was not written to spool_dir` | A file with the head cannot be written. Records are still delivered |
+| Gateway, MCP server, pages | `users list not reloaded` | The [users file](people-and-tokens.md) cannot be read. The previous list stays in use, and whoever was taken off it still gets in |
+| Gateway, MCP server, pages | `users list not taken into use` | The new list fails the check of this service. Whoever it takes off does not get in; whoever it adds waits |
+| Every program with a certificate | `TLS certificate not reloaded` | The renewed certificate does not fit its key or cannot be read. The previous one stays in use until it ends |
+| MCP server | `receipt not written` | The receipt of an action could not be written. The server asks the system how the action ended before the next one |
+| MCP server | `the outcome of an action in 1C is unknown`, `the outcome of a change is unknown`, `the system cannot tell its outcome` | A person has to look at the action ([An action cut off in the middle](mcp-server.md#an-action-cut-off-in-the-middle)) |
+| MCP server | `the role of the MCP server is not its own` | The role of the server in PostgreSQL has extra rights. The server refuses every call until they are revoked |
+
+## What is normal
+
+| What you look at | Normal |
+|---|---|
+| Age of the last time-stamp | Up to `tsa.every` (10 minutes) while records come, up to an hour when nothing comes |
+| `evidencestore_chain_head` | Grows by about one link every `chain.tick` (1 second) while records come |
+| `escollect_spool_pending_records` | 0 or a few. It grows while the store is down and falls when it is back |
+| Delay of the collector behind PostgreSQL | 0.1–0.3 seconds |
+| `esgate_requests_in_flight` | Well below `esgate_requests_limit` |
+| `esgate_rotated_files` | A few. The gateway looks once a minute and deletes what the collectors have sent |
+| `esview_receipts_not_intact`, `evidencestore_cosigner_refused`, `evidencestore_records_conflict_total` | 0 |
+
+Sizes to plan the disk and the memory with:
+
+| What | Size |
+|---|---|
+| Index of the store in memory | 16 bytes a record and 24 bytes a link of the chain. With a link every second that is about 0.75 GB a year |
+| `data_dir/tree.hashes` | About 64 bytes a link. With a link every second that is about 2 GB a year |
+| A receipt of an action, of a request to a model | About 1 KB, about 15 KB |
+| Collector that reads PostgreSQL | 18 MB of memory at 100 transactions a second, 39 MB at 3,000 |
+| Start of the store with 800,000 records | 6 seconds and 120 MB of memory |
+| Start of the manager's page with 100,000 receipts | About 20 seconds, and the list fills meanwhile |
+
+All measured numbers are in [Benchmarks](benchmarks.md).
+
+## If something goes wrong
+
+| What you see | Why | What to do |
+|---|---|---|
+| `curl` to the metrics page: connection refused | `metrics_listen` is not set, or the program was not restarted, or it does not run | Look at the settings, then at the log: the line `metrics` or `evidencestore listening` names the address |
+| `curl` answers on the machine, Prometheus does not reach it | The page listens on `127.0.0.1` only, or the firewall blocks the port | Use an address of the internal network, and open the port for the Prometheus server |
+| The program does not start: `metrics_listen: …` | The value is not `host:port`, or another program has the port | Correct it. Two programs on one machine need two ports |
+| `escollect`: "metrics_listen differs between sources: one process serves one page, set it once at the top of the config" | Sources of one file name different addresses | Set it once at the top |
+| A metric of this page is not there | Its function is not switched on, or the counter has had no event yet | See the notes under the tables |
+| `StoreNoTimestamp` or `StoreCopyBehind` fires all the time | The store has no `tsa` section, or no `replica.url` | Delete the rule |
+
+## See also
+
+- [Troubleshooting](troubleshooting.md): from a symptom to its cause
+- [Configuration of the store and the collector](configuration.md)
+- [Settings of the gateway](gateway-settings.md#metrics-log-and-health)
+- [Benchmarks](benchmarks.md): time, memory and disk

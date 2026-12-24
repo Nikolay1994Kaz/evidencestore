@@ -1,0 +1,352 @@
+# Install on Windows
+
+[← README](../README.md) · [All pages](README.md)
+
+One Windows machine in the office holds the gateway before the model APIs, the manager's page, the servers before your databases and systems, and the page of approvals. A double click installs it and asks what you need.
+
+`install.cmd` comes with the releases after v0.10.0. With v0.10.0 run the installers [one at a time](#one-installer-at-a-time).
+
+The evidence store and the employees' chat run on Linux only. A store on a Linux machine takes the receipts of this server too: see [The evidence store](#the-evidence-store).
+
+## On this page
+
+- [Before you start](#before-you-start)
+- [Step 1. Download and check](#step-1-download-and-check)
+- [Step 2. Run the installer](#step-2-run-the-installer)
+- [Step 3. Check that it works](#step-3-check-that-it-works)
+- [Step 4. Add the employees](#step-4-add-the-employees)
+- [Add a database or a system later](#add-a-database-or-a-system-later)
+- [Without questions: an answers file](#without-questions-an-answers-file)
+- [The server's certificate](#the-servers-certificate)
+- [The evidence store](#the-evidence-store)
+- [One installer at a time](#one-installer-at-a-time)
+- [What is where](#what-is-where)
+- [Settings changed by hand](#settings-changed-by-hand)
+- [Update and remove](#update-and-remove)
+- [If something goes wrong](#if-something-goes-wrong)
+- [Limits](#limits)
+
+## Before you start
+
+| You need | Why |
+|---|---|
+| Windows 10, 11 or Windows Server, 64-bit | Every part is a Windows service. PowerShell 5.1, which Windows has, is enough |
+| Rights of an administrator | To add services and firewall rules |
+| A name or an address by which the machines of the office call this server | A client refuses a server it reached by a name that is not in its certificate |
+
+Some parts need more. Leave them out, or add them later:
+
+| Part | What it needs |
+|---|---|
+| Private requests stay in the office | A model of your own on this machine that speaks the OpenAI API, such as Ollama ([Private requests](private-requests.md)) |
+| A server before a database | PostgreSQL 14 or newer, and somebody who can run SQL there as its superuser |
+| A server before 1C | The extension in the 1C base ([1C:Enterprise](1c.md)) |
+| A server before Jira, a CRM or a shop | An address of its API and a key made for the server ([A system with an HTTP API](http.md)) |
+
+## Step 1. Download and check
+
+From the [latest release](https://github.com/Nikolay1994Kaz/evidencestore/releases/latest) take `evidencestore-office-windows-amd64.zip` and `SHA256SUMS`. Then in PowerShell, in the folder with both:
+
+```powershell
+(Get-FileHash evidencestore-office-windows-amd64.zip).Hash
+Select-String office-windows SHA256SUMS
+```
+
+Both lines show the same number. The letters are capital in the first and small in the second.
+
+To check that the archive was built from the source code of the project and by nobody else, use the GitHub CLI: `gh attestation verify evidencestore-office-windows-amd64.zip --repo Nikolay1994Kaz/evidencestore`.
+
+Unpack the archive into a folder of its own, such as `C:\evidencestore-office`: right click, **Extract All**. It holds the programs, the installers, `essetup.exe` for the employees' machines and the [ready descriptions](http.md#ready-descriptions) of seven systems.
+
+## Step 2. Run the installer
+
+1. Double click `install.cmd` in the unpacked folder.
+2. Windows may say that it protected your PC, because the programs are not signed by a certificate Windows knows. Choose **More info**, then **Run anyway**.
+3. Agree to run it as administrator.
+
+It asks a few questions. Enter takes the answer in brackets. Nothing is changed before you say yes at the end.
+
+1. **This server.** Its name or address, the certificate, the login of the first manager.
+2. **The office's own model.** The installer looks for one at the usual port of Ollama. Without a model of your own, what is private goes to the cloud and is only marked.
+3. **What agents may work with.** A PostgreSQL database, a system with an HTTP API, 1C, as many as you have. For each: who may change data there, and whether a person approves the changes.
+4. **The evidence store.** The bundle that its Linux machine made for this server. On the first run there is none yet: press Enter.
+
+Then it shows the plan and starts on your yes. The end of the output holds what is shown only once: the token of the first manager and the tokens of new approvers. Write them down.
+
+Your answers are kept in `C:\ProgramData\evidencestore\office.ini`, without keys and passwords. They are written before the first step: if a step stops, correct the reason it names and go on with `.\install.cmd -Answers C:\ProgramData\evidencestore\office.ini`.
+
+## Step 3. Check that it works
+
+In PowerShell as administrator, in the folder of the installer:
+
+```powershell
+.\install.cmd -Status
+```
+
+The rows are the services, each with `ok` or `BAD` and what it did last. Under them are the version of the programs and the last day of the certificate. What needs you stands at the end under `Not right`, and the exit code is 1 then.
+
+Then open the manager's page, `https://gate.office.example:8096`, and sign in with the token of the manager. The browser warns about a certificate the installer made itself: see [the server's certificate](#the-servers-certificate).
+
+For a database the installer has written the SQL that makes the server's role to a file and has shown the command. The database's administrator runs it; until then the server is up and refuses the agents' calls, because it cannot enter the database.
+
+The installer opens the ports in the firewall of Windows for the machines of the local network:
+
+| Port | What | Who connects |
+|---|---|---|
+| 8443 | The gateway before the model APIs | Employees' machines |
+| 8096 | The manager's page | Managers |
+| 8097 | The page of approvals | Those who approve |
+| 8444 and up | The servers before databases and systems, one each | Employees' machines |
+
+## Step 4. Add the employees
+
+In PowerShell as administrator. One person:
+
+```powershell
+& "C:\Program Files\evidencestore\esgate.exe" users add -name ivanov -access "llm,pg-shop" -department Sales -setup ivanov.essetup
+```
+
+Many at once, from a table that Excel saved as CSV:
+
+```powershell
+& "C:\Program Files\evidencestore\esgate.exe" users issue -csv people.csv -setup-dir people
+```
+
+When new people join, add them to the same table and run it again with `-new`: those who are on the list already stay as they are.
+
+Each person gets a file. It holds their token, the gateway's address and certificate, and the addresses of the servers their access names. On their machine it goes next to `essetup.exe`, and a double click on the program sets the machine up. The steps: [Employees' machines](employees-machines.md). The columns of the table: [People and tokens](people-and-tokens.md).
+
+## Add a database or a system later
+
+Double click `install.cmd` again. It lists what is installed and asks about what you add. What is there is not touched and not restarted.
+
+A person who is on the list already gets the new server, and a new file for their machine:
+
+```powershell
+$esgate = "C:\Program Files\evidencestore\esgate.exe"
+& $esgate users access -name ivanov -access "llm,pg-shop,jira"
+& $esgate users renew -name ivanov -setup ivanov.essetup
+```
+
+## Without questions: an answers file
+
+For a second office, or to have the settings in one place. In PowerShell as administrator:
+
+```powershell
+.\install.cmd -Template >office.ini      # an answers file with comments
+notepad office.ini
+.\install.cmd -Answers office.ini -Plan  # what it would run
+.\install.cmd -Answers office.ini
+```
+
+An office with a model, one database and Jira:
+
+```ini
+[office]
+names = gate.office.example, 10.0.0.5
+certificate = own
+manager = director
+
+[model]
+url = http://127.0.0.1:11434
+name = qwen3:8b
+words = Romashka LLP, project Falcon
+
+[postgres pg-shop]
+title = Warehouse
+host = 127.0.0.1
+database = shop
+tables = public.customers, public.orders
+writers = ivanov, petrova
+approve_over = 50
+approvers = sidorova
+
+[system jira]
+kind = jira
+url = https://example.atlassian.net
+secret.login = C:\keys\jira.login
+writers = ivanov
+approve_over = 0
+approvers = sidorova
+```
+
+Run it again after a change of the file. A section that has not changed is not touched, a section with a changed setting or a newer file of a key is installed again, and a section you delete from the file stays installed. The file holds no keys: delete the files with keys it names once the servers run, because the servers keep copies of their own.
+
+The settings are those of [the answers file on Linux](install-linux.md#every-setting-of-the-answers-file) with four differences:
+
+- `certificate` is `own` or `files`. There is no certbot here.
+- `prepare = yes` makes the role in the database with `psql` of this machine as the user `postgres`, and `psql` asks for the password.
+- There is no `[chat]`, and no `keep_changes` for a database: both need Linux.
+- `[store]` has one setting, `bundle`: the file that the store's machine made for this server ([The evidence store](#the-evidence-store)).
+
+## The server's certificate
+
+With `certificate = own` the installer makes a certificate for two years, from a CA made for it. The key of that CA is not kept: a machine that trusts it trusts what it has issued and nothing more. The CA's certificate is in every employee's file and as `C:\ProgramData\evidencestore\tls\office-ca.crt`: give it to a machine without `essetup` whose browser opens the pages.
+
+A new certificate comes with a new CA, and every employee's machine needs a new file (`esgate users renew -setup`). To make one: `.\install-server.ps1 -NewCert -Name gate.office.example`, with every name.
+
+The certificate names no CRL and no OCSP address, because no CA is left to publish them. PowerShell, browsers and the programs of the agents take it. `curl.exe` of Windows refuses it without `--ssl-no-revoke`.
+
+An office with a CA of its own gives the files: `certificate = files`, `tls_cert`, `tls_key`. The services take a new pair without a restart.
+
+## The evidence store
+
+The store runs on Linux, best on a machine that the administrator of this server does not administer: they cannot change there what has been recorded. A service on this machine, `escollect-office`, sends it the receipts of the gateway, of every server and of the page of approvals. Three steps:
+
+1. Here, in PowerShell as administrator, in the folder of the installer:
+
+   ```powershell
+   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; Unblock-File .\*.ps1
+   .\install-store.ps1 -Describe office.json
+   ```
+
+   The file holds names and public keys, nothing secret.
+2. On the store's machine, in the folder of the [Linux release](install-linux.md#step-1-download-and-check):
+
+   ```sh
+   sudo ./install-store.sh --name logs.office.example --sources office.json --out office.tgz
+   ```
+
+   `--name` is how this server reaches that machine. The firewall there has to let this server in to the port 8465.
+3. Here again:
+
+   ```powershell
+   .\install-store.ps1 -Bundle office.tgz
+   ```
+
+The last lines say how many records of each source the store has confirmed. The bundle holds the private keys of the collectors: carry it over a safe way, and delete it on both machines afterwards.
+
+- While the store is away, the services work as before, and what is not sent waits on this machine. On its first start the collector needs the store: without it the service stops and tries again every minute.
+- After a new server, repeat the three steps. `.\install.cmd -Status` names a server whose receipts do not go to the store.
+- `.\install-store.ps1 -Remove` deletes the service. The settings and what is not sent yet stay.
+- A store [in Docker](install-docker.md#the-store-and-its-collectors) makes a bundle of another kind, for one source: `.\install-server.ps1 -Collector llm-gate.tgz` takes it, for the receipts of the gateway.
+
+What the store proves about these records, and what it does not: [What is proven](what-is-proven.md).
+
+## One installer at a time
+
+`install.ps1` runs these scripts, and you can run them yourself, in PowerShell as administrator. `Get-Help .\install-mcp.ps1 -Detailed` prints every parameter. Run again without parameters, a script updates its programs and keeps the settings.
+
+Windows does not run scripts by default. In the same window, first:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+Unblock-File .\*.ps1
+```
+
+Both hold for that window and that folder only. `install.cmd` needs neither.
+
+### The gateway and the manager's page
+
+```powershell
+.\install-server.ps1 -Name gate.office.example,10.0.0.5 -Manager director `
+    -LocalModel http://127.0.0.1:11434 -PrivateModel qwen3:8b -Terms "Romashka LLP", "Project North"
+```
+
+| Parameter | What it does |
+|---|---|
+| `-Name` | How the machines of the office call this server. The first one goes into the employees' files |
+| `-TlsCert`, `-TlsKey` | A certificate you have, and its key, PEM |
+| `-NewCert` | A new certificate with a new CA |
+| `-Manager` | The first manager. The token is printed once |
+| `-LocalModel`, `-PrivateModel`, `-LocalModelKey`, `-Terms` | The private check ([Private requests](private-requests.md)). Plain `http` only to this machine. Given on a later run, they change that part and leave the rest |
+| `-Collector` | The bundle of a store in Docker for the gateway's receipts: the `.tgz`, or the folder unpacked from it. The gateway then deletes a rotated file of its receipts once the store has it; without a collector of this kind rotated files stay |
+| `-GatewayPort`, `-ViewPort`, `-Allow` | 8443, 8096, and who may reach them through the firewall (`LocalSubnet`) |
+| `-Force` | The settings anew. The servers on the page stay |
+| `-Remove` | Deletes the services, the firewall rules and the programs. The data stays |
+
+Before the services start, the script checks the settings as a start does (`esgate -check`) and stops with the reason on the screen.
+
+### A server before a database, a system or 1C
+
+```powershell
+.\install-mcp.ps1 -Name pg-shop -Title "Warehouse" -Writers ivanov,petrova `
+    -Database "host=127.0.0.1 port=5432 dbname=shop" -Tables public.customers,public.orders
+.\install-mcp.ps1 -Name jira -Port 8445 -Writers ivanov `
+    -System jira -Url https://example.atlassian.net -Secret login=jira.login
+.\install-mcp.ps1 -Name 1c-trade -Port 8446 -Title "1C Trade" `
+    -OneC https://1c.office.example/trade/hs/es -User esmcp -PasswordFile 1c.password
+```
+
+- **The database.** The script makes up a role, `esmcp_pg_shop`, and its password, and writes the SQL that makes the role to a file. The role gets the rows of the tables you named and nothing else: to read, and to change once a rule lets somebody change data. The password is in that file as a SCRAM verifier and not as text.
+- **Everything the parameters do not say** goes into a file of settings, `-Settings FILE` ([The settings of esmcp](mcp-server.md)).
+- **The rules.** When the rules file has no rule of this server, the script adds two: the people of `-Writers` may change data (100 rows an action, 1,000 rows an hour, 10 actions a minute; in a system with an HTTP API one record an action and 50 an hour), and everybody the server lets in may read. Rules that are there are never changed ([Rules](rules.md)).
+- **Approvals.** `-ApproveOver 50 -Approvers petrova` puts changes of more than 50 rows before a person and sets up the page where they decide ([Approvals](approvals.md)).
+- `-Loopback` listens on 127.0.0.1 without TLS, for a trial with the agents on the same machine.
+- At the end the script waits until the server listens and prints what it wrote to its log. A database or a 1C it could not reach is named there.
+
+### The receipts to the store
+
+[The evidence store](#the-evidence-store): `install-store.ps1 -Describe` and `-Bundle`.
+
+By hand, without the scripts: [Install by hand](install-by-hand.md#the-gateway-as-a-windows-service).
+
+## What is where
+
+| What | Where |
+|---|---|
+| Programs | `C:\Program Files\evidencestore` |
+| Settings, keys, receipts, logs | `C:\ProgramData\evidencestore`, a folder for each service: `esgate\`, `esview\`, `esmcp\<name>\`, `esapprove\`, `escollect\<source>\` |
+| People and rules | `users.json`, `rules.json` in the same folder |
+| The certificate | `tls\` |
+| What the installers remember | `server.json`, `office.ini` |
+
+Each service runs under a virtual account of its own (`NT SERVICE\esgate`, `NT SERVICE\esmcp-<name>`), reads its settings and writes its own folders only. The folder is closed to all but SYSTEM and the administrators, and the programs refuse to start when somebody else can read their keys.
+
+Every user of a machine can make folders in `C:\ProgramData`. If `C:\ProgramData\evidencestore` was there before the first installation and belongs to somebody else, the installer stops before it writes anything: the owner of a folder can open it again later. Look at who made it. `takeown /F C:\ProgramData\evidencestore /A /R /D Y` gives it to the administrators.
+
+## Settings changed by hand
+
+1. Edit the file in an editor that keeps UTF-8. Notepad of Windows 10 and later does. A mark at the beginning of the file (BOM) is fine. UTF-16, which `>` and `Out-File` of Windows PowerShell write, is refused with the line named.
+2. Check it before a restart, the checks of a start without a start:
+
+   ```powershell
+   & "C:\Program Files\evidencestore\esgate.exe" -config C:\ProgramData\evidencestore\esgate\gate.json -check
+   ```
+
+   It prints `ok` and the routes, or the error. What it cannot see: the rights of the service's own account, and a port already taken.
+3. `Restart-Service esgate`. The gateway waits up to 30 seconds for the answers in progress and takes no new requests meanwhile.
+
+A service that cannot read its settings does not get as far as its log. The reason is then in the Event Viewer, the log **Application**.
+
+## Update and remove
+
+In PowerShell as administrator, in the folder of the new release:
+
+```powershell
+.\install.cmd -Update
+.\install.cmd -Remove     # deletes the services, the firewall rules and the programs
+```
+
+An update puts the programs of this folder in place of the installed ones, starts the services again and prints the status. The settings, the keys, the people and the receipts stay. What changed between releases and the way back: [Upgrade](upgrade.md).
+
+`-Remove` keeps `C:\ProgramData\evidencestore`. Look at what is in it before you delete it: the keys, the people and the receipts.
+
+## If something goes wrong
+
+| What you see | Why | What to do |
+|---|---|---|
+| `running scripts is disabled on this system` | Windows does not run scripts by default | Use `install.cmd`, or the two commands in [One installer at a time](#one-installer-at-a-time) |
+| Windows protected your PC | The programs have no signature Windows knows | Check the archive ([Step 1](#step-1-download-and-check)), then **More info**, **Run anyway** |
+| `not running: escollect-office` | The store does not answer: another name, a closed port, a store that is not started | The end of `C:\ProgramData\evidencestore\escollect\office\log\escollect.log`. The service tries again every minute |
+| `no certificate for esmcp-jira` | The store does not know this server yet | The three steps of [The evidence store](#the-evidence-store) again |
+| `belongs to …, not to SYSTEM or the administrators` | Somebody else made a folder the installer needs | See [What is where](#what-is-where) |
+| A service does not start and its log is empty | It cannot read its settings, or cannot write its log | The Event Viewer, **Application** |
+| `BAD pg-shop …` | The server does not start | The end of `C:\ProgramData\evidencestore\esmcp\pg-shop\log\esmcp.log` |
+| The server is `ok`, but every call is refused | It cannot enter the database, or the rules let nobody in | The end of its log; run the SQL file the installer wrote |
+| `only the administrators read it` | `esgate users` was run without the rights of an administrator | Open PowerShell with **Run as administrator** |
+
+More: [Troubleshooting](troubleshooting.md).
+
+## Limits
+
+- The programs are not signed with a certificate Windows knows, so SmartScreen warns once.
+- No store, no chat and no undo on Windows: `evidencestore`, `esundo` and the chat run on Linux.
+- Nothing rotates the receipts of the servers before databases. When a file is large, rename it to a name that begins with its own (`receipts.jsonl.1`): the server, the page and a collector follow it.
+- The certificates of the collectors are for two years, and no script renews them yet.
+
+## See also
+
+- [Employees' machines](employees-machines.md) and [Group policy](group-policy.md): one machine, and many at once.
+- [Rules](rules.md): who may do what.
+- [Monitoring](monitoring.md): metrics and alerts.
