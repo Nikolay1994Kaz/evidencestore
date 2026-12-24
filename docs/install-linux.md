@@ -4,7 +4,7 @@
 
 One server in the office holds the gateway before the model APIs, the manager's page, the servers before your databases and systems, the employees' chat and, for a start, the evidence store. One command installs it and asks what you need.
 
-`install.sh` comes with the releases after v0.10.0. With v0.10.0 run the installers [one at a time](#one-installer-at-a-time).
+`install.sh` is in v0.11.0 and later. With an older release run the installers [one at a time](#one-installer-at-a-time).
 
 ## On this page
 

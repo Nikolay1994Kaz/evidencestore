@@ -4,7 +4,7 @@
 
 One Windows machine in the office holds the gateway before the model APIs, the manager's page, the servers before your databases and systems, and the page of approvals. A double click installs it and asks what you need.
 
-`install.cmd` comes with the releases after v0.10.0. With v0.10.0 run the installers [one at a time](#one-installer-at-a-time).
+`install.cmd` is in v0.11.0 and later. With an older release run the installers [one at a time](#one-installer-at-a-time).
 
 The evidence store and the employees' chat run on Linux only. A store on a Linux machine takes the receipts of this server too: see [The evidence store](#the-evidence-store).
 

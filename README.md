@@ -99,14 +99,14 @@ tar xzf evidencestore-office-linux-amd64.tar.gz && cd evidencestore-office
 sudo ./install.sh
 ```
 
-On Windows, unpack `evidencestore-office-windows-amd64.zip` and double-click `install.cmd`. Both commands come with the releases after v0.10.0; the archive of v0.10.0 has [one installer for each part](docs/install-linux.md#one-installer-at-a-time).
+On Windows, unpack `evidencestore-office-windows-amd64.zip` and double-click `install.cmd`.
 
 An employee's machine needs one file and one double click: [Employees' machines](docs/employees-machines.md).
 
 **The store for logs**, in Docker:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.10.0/deploy/docker/store/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.11.0/deploy/docker/store/compose.yaml
 ES_HOST=logs.example.com docker compose up -d
 docker compose exec -T store add-collector web1 > web1.tgz   # then, on the host web1: unpack it, docker compose up -d
 ```
@@ -162,7 +162,7 @@ The ones to know before a pilot; [all of them](docs/limitations.md):
 - It sees only what goes through it. A program that is not pointed at the gateway is not recorded; [the browser extension](docs/browser.md) covers the AI sites.
 - The gateway refuses nothing for its content. The check for private data goes by patterns and words, not by meaning.
 - A token names whoever holds it.
-- Agents change and delete records in HTTP systems and 1C within the rules, but the undo is for PostgreSQL only, and HTTP systems get no new records yet.
+- The undo is for PostgreSQL only. In a system with an HTTP API an agent changes records that are there, and creates or deletes none.
 - The store and the undo run on Linux. The cryptography is not certified.
 
 ## Documentation

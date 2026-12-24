@@ -193,7 +193,7 @@ One thing got slower: the agents' actions, by a quarter over the night. The reas
 
 A server before a database remembers for its limits what each agent has done in the last 24 hours. The state in the test is that of 200 agents after a full day. 20 sessions, the application at 300 transactions a second beside them.
 
-| | v0.10.0 | Now |
+| | v0.10.0 | v0.11.0 |
 |---|---|---|
 | Changes a second, without pauses, empty state | 50.5 | 54.5 |
 | The same, after a day of 50 agents | 28.4 | 51.5 |

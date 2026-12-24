@@ -34,7 +34,7 @@ On the store's host:
 
 ```sh
 mkdir store && cd store
-curl -fsSLO https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.10.0/deploy/docker/store/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.11.0/deploy/docker/store/compose.yaml
 ES_HOST=logs.example.com docker compose up -d
 ```
 
@@ -174,10 +174,10 @@ Stop the gateway with `docker stop -t 40 esgate`: it gives the answers in progre
 
 | Tag | What it is |
 |---|---|
-| `v0.10.0` and the like | One release. Take this one for anything that has to stay as it is |
+| `v0.11.0` and the like | One release. Take this one for anything that has to stay as it is |
 | `latest` | The last release |
 
-Check that an image was built by the project's CI: `gh attestation verify oci://ghcr.io/nikolay1994kaz/evidencestore:v0.10.0 --repo Nikolay1994Kaz/evidencestore`.
+Check that an image was built by the project's CI: `gh attestation verify oci://ghcr.io/nikolay1994kaz/evidencestore:v0.11.0 --repo Nikolay1994Kaz/evidencestore`.
 
 [`scripts/docker-check.sh`](../scripts/docker-check.sh) runs the store and a collector on one Docker host, through to `esverify`. CI runs it on every push and on the published image of every release.
 
