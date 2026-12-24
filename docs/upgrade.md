@@ -21,7 +21,7 @@ From one release to the next, and back. The settings, the keys, the people, the 
 
 | Where | Command |
 |---|---|
-| An office server on Linux | `sudo ./install.sh --status`: the line `programs` |
+| An office server on Linux, or a store on a machine of its own | `sudo ./install.sh --status`: the line `programs`. Programs of different releases are listed apart |
 | An office server on Windows | `.\install.cmd -Status`: the line `programs` |
 | Any program | `esgate -version`, `esmcp -version`, `esverify -version` and so on; the store: `evidencestore version` |
 | Docker | `docker compose exec store evidencestore version`, or the tag of the image |
@@ -53,6 +53,8 @@ On Linux, in the folder of the new release:
 ```sh
 sudo ./install.sh --update
 ```
+
+The same command on [the store's own machine](install-linux.md#the-store-on-a-machine-of-its-own) updates the store.
 
 On Windows, in PowerShell as administrator, in the folder of the new release:
 
@@ -94,6 +96,12 @@ docker compose up -d
 Then on each host with a collector the same with the tag in its `compose.yaml`. The data and the keys lie next to the file and stay.
 
 ## Installed by hand
+
+The installers leave alone what they did not set up, and an update of the office server passes it by. `--status` names such services in the line `by hand`:
+
+```text
+by hand      es-collector, es-store: set up without these installers and not touched by --update (docs/upgrade.md, Installed by hand)
+```
 
 1. Put the new programs next to the old ones and check the settings with them:
 

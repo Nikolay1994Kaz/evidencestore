@@ -192,6 +192,22 @@ def installed():
     }
 
 
+def by_hand():
+    """Службы наших программ, которые завели не установщики: их они не обновят,
+    а все строки состояния при этом — ok (P-1054)."""
+    out = []
+    for path in sorted(glob.glob(UNITS + "/*.service")):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:  # ссылка в никуда
+            continue
+        run = re.search(r"^ExecStart\s*=\s*[-@:+!|]*\"?([^\s\"]+)", text, re.M)
+        if run and os.path.basename(run[1]) in PROGRAMS + ("eswitness",) and "deploy/linux/install-" not in text:
+            out.append(os.path.basename(path)[:-8])
+    return out
+
+
 def load(path):
     try:
         with open(path, encoding="utf-8-sig") as f:
@@ -655,6 +671,19 @@ def ago(path):
     return "just now"
 
 
+def versions():
+    """Версии стоящих программ: {версия: [имена]}. Разные они после обновления,
+    что остановилось на середине, и рядом с положенным руками (P-1054)."""
+    out = {}
+    for n in PROGRAMS:
+        path = "/usr/local/bin/" + n
+        if os.path.exists(path):
+            rc, v = command(path, "-version")
+            known = rc == 0 and v.startswith(n + " ")
+            out.setdefault(v.splitlines()[0][len(n) + 1:] if known else "version not known", []).append(n)
+    return sorted(out.items(), key=lambda x: -len(x[1]))
+
+
 def told(have):
     """Кого зовут, когда действие агента ждёт человека или исход его не известен:
     имена получателей и серверы, о которых не говорят никому. О базе говорит
@@ -671,9 +700,14 @@ def told(have):
     return to, silent
 
 
+def nothing(what):
+    hand = by_hand()
+    stop(what + ("; set up by hand: %s (docs/upgrade.md, Installed by hand)" % ", ".join(hand) if hand else ""))
+
+
 def status(have):
-    if not have["server"] and not have["servers"] and not have["store"]:
-        stop("nothing of evidencestore is installed on this machine")
+    if not any(have.values()):
+        nothing("nothing of evidencestore is installed on this machine")
     server = load(ETC + "/server.json")
     host = (server.get("names") or ["127.0.0.1"])[0]
     host = "[%s]" % host if ":" in host else host
@@ -722,9 +756,13 @@ def status(have):
     w1, w2 = max(len(r[1]) for r in rows), max(len(r[2]) for r in rows)
     for r in rows:
         print("%s  %-*s  %-*s  %s" % (r[0], w1, r[1], w2, r[2], r[3]))
-    rc, v = command("/usr/local/bin/esgate", "-version")
-    if rc == 0:
-        print("\nprograms     %s" % v.splitlines()[0])
+    print()
+    seen = versions()
+    for i, (v, names) in enumerate(seen):
+        print("%-12s %s%s" % ("" if i else "programs", v, ": " + ", ".join(names) if len(seen) > 1 else ""))
+    hand = by_hand()
+    if hand:
+        print("by hand      %s: set up without these installers and not touched by --update (docs/upgrade.md, Installed by hand)" % ", ".join(hand))
     if os.path.exists(ETC + "/tls/tls.crt") and shutil.which("openssl"):
         rc, v = command("openssl", "x509", "-noout", "-enddate", "-in", ETC + "/tls/tls.crt")
         if rc == 0:
@@ -1112,9 +1150,9 @@ def main():
         run(steps, here, "")
         return
     if a.update:
-        if not have["server"]:
-            stop("nothing to update: the office server is not installed on this machine")
-        steps = [("the gateway and the manager's page", ["install-server.sh"])]
+        if not any(have.values()):
+            nothing("nothing to update: nothing of evidencestore is installed on this machine")
+        steps = [("the gateway and the manager's page", ["install-server.sh"])] if have["server"] else []
         steps += [(n, ["install-mcp.sh", "--name", n]) for n in have["servers"]]
         if have["chat"]:
             steps.append(("the chat (its image is downloaded, which can take some minutes)", ["install-chat.sh"]))

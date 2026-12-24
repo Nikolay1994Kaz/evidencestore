@@ -17,8 +17,10 @@ DIST — папка с программами (go build -o dist/ ./cmd/...). М�
 трогает работающего; вписанное в настройки рукой переживает и новые ответы, и
 обновление; о действии, которое ждёт человека, приходит тревога, а получатель
 назван один раз, у шлюза; неверный ответ — отказ до первой записи; --update и
---remove. Что умеют сами установщики — scripts/linux-check.py."""
+--remove, и на машине одного хранилища тоже. Что умеют сами установщики —
+scripts/linux-check.py."""
 import base64
+import filecmp
 import glob
 import json
 import os
@@ -302,6 +304,42 @@ check(code != 0 and "ALTER SYSTEM SET wal_level = logical" in text and not os.pa
 psql("ALTER SYSTEM SET wal_level = logical", "postgres")
 restart_pg()
 
+# 0а. Машина одного хранилища: офисный сервер — другой. Её программы обновляет та
+# же команда (P-1055), программа другого выпуска видна, а служба, заведённая
+# руками, названа: её не обновит никто, кроме того, кто её завёл (P-1054).
+store = dist + "/install-store.sh"
+sources = write(work + "/office.json", json.dumps({"sources": [{"name": "esgate", "content_type": "receipt/v2", "gateway_key": "ab" * 32, "subject_field": "action"}]}))
+code, text = run(store, "--name", "127.0.0.1", "--sources", sources, "--out", work + "/office.tgz", "--tsa", "local", quiet=True)
+check(code == 0 and units() == ["esstore"] and active("esstore"), "a machine of the store alone" + ("" if code == 0 else ": " + text[-600:]))
+code, text = run(install, "--status")
+check(code == 0 and re.search(r"^ok +evidence store", text, re.M) and re.search(r"^programs +\S+ \(.*\)$", text, re.M) and "by hand" not in text, "--status on it: the store is well, and the version of its programs")
+write("/usr/local/bin/esverify", "#!/bin/sh\necho 'esverify v0.0.1 (of an earlier release)'\n", 0o755)
+write("/usr/local/bin/esundo", "#!/bin/sh\necho 'flag provided but not defined: -version' >&2\nexit 2\n", 0o755)
+write(UNITS + "/es-old.service", "[Service]\nExecStart=/usr/local/bin/escollect -config /nowhere.json\n")
+code, text = run(install, "--status")
+os.remove("/usr/local/bin/esundo")
+check(code == 0 and re.search(r"^ +v0\.0\.1 \(of an earlier release\): esverify$", text, re.M) and re.search(r"^ +version not known: esundo$", text, re.M) and re.search(r"^by hand +es-old: ", text, re.M), "--status names a program of another release and a service set up by hand")
+was = pids()["esstore"]
+code, text = run(install, "--update")
+check(code == 0 and "[1 of 1] the evidence store" in text and filecmp.cmp("/usr/local/bin/esverify", dist + "/esverify", shallow=False) and active("esstore") and pids()["esstore"] != was,
+      "--update takes the store's machine to the programs of this folder")
+check("v0.0.1" not in text and re.search(r"^by hand +es-old: ", text, re.M), "and says which service it has not touched")
+code, text = run("/usr/local/bin/evidencestore", "status", "-config", ETC + "/store/evidencestore.json", quiet=True)
+check(code == 0 and [x["name"] for x in json.loads(text)["sources"]] == ["esgate"], "the store has the source it had")
+was = pids()["esstore"]
+code, text = run(store, quiet=True)
+check(code == 0 and pids()["esstore"] == was, "install-store.sh without parameters there: nothing new, nothing restarted")
+code, text = run(store, "--database", "shop", "--tables", "public.orders", quiet=True)
+check(code != 0 and "for the office server" in text and pids()["esstore"] == was, "a database is for the office server, not for the store's machine")
+code, text = run(install, "--remove", "--yes", quiet=True)
+check(code == 0 and units() == [] and os.path.exists(VAR + "/store/data"), "--remove there takes the service and the programs, the records stay")
+code, text = run(install, "--update", quiet=True)
+check(code != 0 and "nothing to update" in text and "es-old" in text, "--update with nothing but a service set up by hand says so")
+os.remove(UNITS + "/es-old.service")
+run("systemctl", "daemon-reload", quiet=True)
+shutil.rmtree(ETC)
+shutil.rmtree(VAR)
+
 # 1. Мастер. Ключ Jira набирается вслепую; PostgreSQL этой машины, его порт,
 # базы и таблицы мастер находит сам.
 code, text, left = talk([install], [
@@ -385,6 +423,7 @@ check(waits(lambda: records() > 10), "the receipts of every server and the rows 
 code, text = run(install, "--status")
 rows = [line for line in text.splitlines() if re.match(r"(ok |BAD) ", line)]
 check(code == 0 and len(rows) == 8 and all(r.startswith("ok ") for r in rows) and "certificate  until" in text and re.search(r"^store        \d+ records, last time-stamp 20\d\d-", text, re.M) is not None, "--status: eight services are well")
+check(len(re.findall(r"(?m)^programs +", text)) == 1 and re.search(r"^programs +[^:]+\)$", text, re.M) and "by hand" not in text, "every program is of one release, and no service is set up by hand")
 run("systemctl", "stop", "esmcp-jira", quiet=True)
 code, text = run(install, "--status", quiet=True)
 check(code == 1 and re.search(r"^BAD +jira .*journalctl -u esmcp-jira", text, re.M) is not None and "Not right: esmcp-jira" in text, "--status names the server that is stopped")

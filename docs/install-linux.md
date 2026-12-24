@@ -119,13 +119,15 @@ ok   evidence store
 ok   collector
 ok   rows of pg-shop
 
-programs     esgate vX.Y.Z (go1.26.12 linux/amd64)
+programs     vX.Y.Z (commit 5455068b5e1c, go1.26.12 linux/amd64)
 certificate  until Dec 24 04:36:51 2028 GMT (730 days)
 store        15 records, last time-stamp 2026-12-24 04:37:22 UTC
 alerts       nobody is told of an action in jira, pg-shop that waits for a person: docs/monitoring.md, Tell people
 ```
 
 The first rows are the services, each with `ok` or `BAD` and what it did last. Under them are the version of the programs, the last day of the certificate, the store with its records and its last time-stamp, and who is told when an action waits ([Step 6](#step-6-tell-people)). What needs you stands at the end under `Not right`, with what to do. The exit code is 1 then, so a monitoring script can call it.
+
+Programs of two releases side by side are listed apart. A service of these programs that somebody [set up by hand](upgrade.md#installed-by-hand) is named in a line `by hand`.
 
 Then open the manager's page, `https://gate.office.example:8096`, and sign in with the token of the manager. The browser warns about a certificate the installer made itself: see [the server's certificate](#the-servers-certificate).
 
@@ -354,7 +356,9 @@ The file of the first step holds names and public keys only. The bundle of the s
 
 The undo is not set up in this case, because `esundo` takes the evidence from the store itself ([Undo](undo.md)).
 
-After a new server of `install.sh`, repeat the three steps: only the new sources are added. `sudo ./install.sh --status` on the office server does not see this store; look at it on its own machine.
+After a new server of `install.sh`, repeat the three steps: only the new sources are added.
+
+On the store's machine `sudo ./install.sh --status` shows the store, and `sudo ./install.sh --update` takes it to the release of the folder. The office server does not see a store on another machine in its own status.
 
 ## One installer at a time
 
@@ -452,7 +456,9 @@ sudo ./install.sh --update      # in the folder of the new release
 sudo ./install.sh --remove      # deletes the services and the programs
 ```
 
-An update puts the programs of this folder in place of the installed ones, restarts the services and prints the status. The settings, the keys, the people and the receipts stay. What changed between releases and the way back: [Upgrade](upgrade.md).
+An update puts the programs of this folder in place of the installed ones, restarts the services and prints the status. The settings, the keys, the people and the receipts stay. What changed between releases and the way back: [Upgrade](upgrade.md). On [the store's own machine](#the-store-on-a-machine-of-its-own) the command is the same.
+
+**What the installers did not set up, they do not update.** A store or a collector that was put here by hand keeps its old programs, and the status names it in the line `by hand` ([Installed by hand](upgrade.md#installed-by-hand)).
 
 **Nothing is stopped until every running program has said that it would start again** with its files as they are now. A slip left by hand in a settings file, in `rules.json` or in the list of employees does not hurt a service that runs: it keeps what it read earlier. After a restart it would not come up. So the update names the file and the reason and stops there, and the office works on.
 

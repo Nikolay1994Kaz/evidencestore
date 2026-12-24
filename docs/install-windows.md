@@ -84,7 +84,7 @@ In PowerShell as administrator, in the folder of the installer:
 .\install.cmd -Status
 ```
 
-The rows are the services, each with `ok` or `BAD` and what it did last. Under them are the version of the programs, the last day of the certificate, and who is told when an action waits for a person ([Step 5](#step-5-tell-people)). What needs you stands at the end under `Not right`, and the exit code is 1 then.
+The rows are the services, each with `ok` or `BAD` and what it did last. Under them are the version of the programs, the last day of the certificate, and who is told when an action waits for a person ([Step 5](#step-5-tell-people)). What needs you stands at the end under `Not right`, and the exit code is 1 then. Programs of two releases side by side are listed apart, and a service that somebody [set up by hand](upgrade.md#installed-by-hand) is named in a line `by hand`.
 
 Then open the manager's page, `https://gate.office.example:8096`, and sign in with the token of the manager. The browser warns about a certificate the installer made itself: see [the server's certificate](#the-servers-certificate).
 

@@ -196,6 +196,12 @@ try {
     # 3. Состояние, повтор и новое.
     $r = Office @("-Status")
     Check ($r.Code -eq 0 -and $r.Text -notmatch "(?m)^BAD" -and @($r.Text -split "`n" | Where-Object { $_ -like "ok *" }).Count -eq 4 -and $r.Text -match "certificate  until") "-Status: four services are well"
+    Check ($r.Text -match "(?m)^programs +[^:]+\)\s*$" -and $r.Text -notmatch "by hand") "every program is of one release, and no service is set up by hand"
+    # Службу, заведённую руками, обновление не тронет: она названа (P-1054).
+    $null = New-Service "es-old" -BinaryPathName "`"$work\escollect.exe`" -config nowhere.json" -StartupType Manual
+    $r = Office @("-Status")
+    Check ($r.Code -eq 0 -and $r.Text -match "(?m)^by hand +es-old: ") "-Status names a service that was set up by hand"
+    $null = & sc.exe delete "es-old"
     Stop-Service "esmcp-jira"
     $r = Office @("-Status")
     Check ($r.Code -eq 1 -and $r.Text -match "(?m)^BAD  jira" -and $r.Text -match "Not right: esmcp-jira") "-Status names the server that is stopped, with exit code 1"

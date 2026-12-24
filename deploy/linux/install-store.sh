@@ -29,6 +29,9 @@ later, but whoever is root there can delete all of it):
   ./install-store.sh --name logs.office.example --sources office.json --out office.tgz    # on the store's machine
   ./install-store.sh --bundle office.tgz                              # on the office server
 
+Without parameters on the store's machine it updates the programs there. The
+sources stay as they are.
+
   --database NAME
         also keep the changes of the database behind the MCP server NAME
         (install-mcp.sh --name NAME, PostgreSQL): who made each, and the rows
@@ -182,8 +185,15 @@ mode=both
 [ -z "$bundle" ] || mode=office
 # Сборщики уже отправляют в хранилище на другой машине: своего здесь не ставят.
 if [ "$mode" = both ] && [ -e "$col_etc/connection.json" ] && [ ! -e "$store_conf" ]; then mode=office; fi
+# Хранилище стоит, а шлюза здесь нет: его собственная машина. Без --sources на
+# ней обновляются программы, источники — прежние (P-1055).
+keep=0
+if [ "$mode" = both ] && [ -e "$store_conf" ] && [ ! -e "$gate_conf" ]; then mode=store keep=1; fi
 [ "$describe" -eq 0 ] || mode=describe
-if [ "$mode" = store ]; then
+if [ "$mode" = store ] && [ "$keep" -eq 1 ]; then
+	[ -z "$database$tables$db_address" ] && [ "$setup_db" -eq 0 ] || die "--database, --tables, --db-address and --setup-db are for the office server, and this machine holds the store alone"
+	[ -z "$host$out" ] || die "--name and --out go with --sources, the file from install-store.sh --describe on the office server"
+elif [ "$mode" = store ]; then
 	[ -n "$host" ] && [ -n "$out" ] || die "--sources needs --name, the name the office server reaches this machine by, and --out, the file for the bundle"
 	[ -f "$sources" ] || die "--sources $sources: no such file"
 	[ -z "$bundle$database$tables$db_address" ] && [ "$setup_db" -eq 0 ] || die "--bundle, --database, --tables, --db-address and --setup-db are for the office server, --sources is for the store's machine"
@@ -555,7 +565,8 @@ if [ "$mode" != office ]; then
 		collect_sources "$work/sources.json"
 		sources=$work/sources.json
 	fi
-	list=$(python3 -I "$py" list "$sources") || exit 1
+	list=""
+	if [ "$keep" -eq 0 ]; then list=$(python3 -I "$py" list "$sources") || exit 1; fi
 	if [ ! -e "$store_conf" ]; then
 		tsa=${tsa:-digicert}
 		tsa_files=$bin/tsa
@@ -607,6 +618,7 @@ PY
 	install -d -o esstore -g esstore -m 0700 "$issued"
 	added=()
 	while read -r name kind key subject; do
+		[ -n "$name" ] || continue
 		args=(-config "$store_conf" -name "$name" -content-type "$kind" -out "$issued" -retention-months "$retention")
 		[ "$key" = - ] || args+=(-gateway-key "$key")
 		[ "$subject" = - ] || args+=(-subject-field "$subject")
@@ -636,6 +648,10 @@ PY
 	if grep -q '"url": "local"' "$store_conf" && [ ! -e "$store_etc/tsa-root.crt" ]; then
 		"$programs/evidencestore" tsa-root -config "$store_conf" -out "$store_etc/tsa-root.crt" >/dev/null
 	fi
+fi
+if [ "$keep" -eq 1 ]; then
+	say "the store works at $(cat "$store_etc/server.url") with the sources it had. New ones: --name, --sources and --out (see --help)"
+	exit 0
 fi
 
 # ---- сертификаты сборщиков: из выпущенных здесь или из архива

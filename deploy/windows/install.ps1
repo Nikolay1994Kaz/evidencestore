@@ -199,6 +199,39 @@ function Installed {
     }
 }
 
+# ByHand — службы наших программ, которые завели не установщики: их они не
+# обновят, а все строки состояния при этом — ok (P-1054).
+function ByHand($have) {
+    $ours = @()
+    if ($have.server) { $ours += @("esgate", "esview") }
+    if ($have.approvals) { $ours += "esapprove" }
+    $ours += @($have.servers | ForEach-Object { "esmcp-$_" }) + @($have.collectors)
+    $exe = '^"?[^"]*\\(esgate|esview|esapprove|esmcp|escollect|eswitness)\.exe("|\s|$)'
+    return @(Get-CimInstance Win32_Service | Where-Object { $_.PathName -match $exe -and $ours -notcontains $_.Name } | ForEach-Object { $_.Name } | Sort-Object)
+}
+
+# Nothing — отказ, когда установщики здесь ничего не ставили; заведённое руками названо.
+function Nothing([string] $what, $have) {
+    $hand = @(ByHand $have)
+    throw ($what + $(if ($hand.Count -gt 0) { "; set up by hand: $($hand -join ', ') (docs/upgrade.md, Installed by hand)" } else { "" }))
+}
+
+# Versions — версии стоящих программ по порядку: @{ v; names }. Разные они после
+# обновления, что остановилось на середине (P-1054).
+function Versions {
+    $ErrorActionPreference = "Continue"
+    $seen = @()
+    foreach ($n in @("esgate", "esview", "esreceipt", "esmcp", "esapprove", "escollect", "esverify")) {
+        $file = Join-Path $Programs "$n.exe"
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+        $v = "$(@(& $file -version 2>$null) | Select-Object -First 1)"
+        $v = if ($v.StartsWith("$n ")) { $v.Substring($n.Length + 1) } else { "version not known" }
+        $same = @($seen | Where-Object { $_.v -ceq $v })
+        if ($same.Count -gt 0) { $same[0].names += $n } else { $seen += @{ v = $v; names = @($n) } }
+    }
+    return @($seen | Sort-Object { -$_.names.Count })
+}
+
 # ---- файл ответов
 
 # ParseAnswers — разделы по порядку: @{ kind; name; v }. Чужая настройка —
@@ -579,7 +612,7 @@ function Told($have) {
 
 # ShowStatus — службы, отвечают ли они, и срок сертификата; возвращает, что не так.
 function ShowStatus($have) {
-    if (-not $have.server -and $have.servers.Count -eq 0) { throw "nothing of evidencestore is installed on this machine" }
+    if (-not $have.server -and $have.servers.Count -eq 0) { Nothing "nothing of evidencestore is installed on this machine" $have }
     $about = ReadJson (Join-Path $Data "server.json")
     $name = @(Val $about "names" | Where-Object { $_ }) + "127.0.0.1" | Select-Object -First 1
     if ($name.Contains(":")) { $name = "[$name]" }
@@ -609,8 +642,13 @@ function ShowStatus($have) {
         if ($state -ne "Running") { $bad += $r[1]; $note = "$state (service $($r[1]); its log is in $Data)" }
         Write-Host ("{0}  {1,-18} {2,-46} {3}" -f $(if ($state -eq "Running") { "ok " } else { "BAD" }), $r[0], $r[3], $note)
     }
-    $v = @(& (Join-Path $Programs "esgate.exe") -version 2>$null) | Select-Object -First 1
-    if ($v) { Write-Host ""; Write-Host "programs     $v" }
+    Write-Host ""
+    $seen = @(Versions)
+    foreach ($x in $seen) {
+        Write-Host ("{0,-12} {1}{2}" -f $(if ($x -eq $seen[0]) { "programs" } else { "" }), $x.v, $(if ($seen.Count -gt 1) { ": " + ($x.names -join ", ") } else { "" }))
+    }
+    $hand = @(ByHand $have)
+    if ($hand.Count -gt 0) { Write-Host "by hand      $($hand -join ', '): set up without these installers and not touched by -Update (docs/upgrade.md, Installed by hand)" }
     $crt = Join-Path $Data "tls\tls.crt"
     if (Test-Path -LiteralPath $crt -PathType Leaf) {
         $end = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 $crt).NotAfter
@@ -899,7 +937,7 @@ if ($Remove) {
     return
 }
 if ($Update) {
-    if (-not $have.server) { throw "nothing to update: the office server is not installed on this machine" }
+    if (-not $have.server) { Nothing "nothing to update: the office server is not installed on this machine" $have }
     $steps = @(@{ what = "the gateway and the manager's page"; script = "install-server.ps1"; with = [ordered]@{} })
     $steps += @($have.servers | ForEach-Object { @{ what = $_; script = "install-mcp.ps1"; with = [ordered]@{ Name = $_ } } })
     RunSteps $steps -Brief
