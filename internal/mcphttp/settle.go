@@ -3,9 +3,10 @@ package mcphttp
 // ОБОРВАННОЕ ИЗМЕНЕНИЕ (mcpcore.Settler): сервер убит между намерением и
 // исходом или не записал квитанцию исхода. Транзакции у системы нет, номера
 // действия она не знает и сказать «его не было и не будет» не может. Говорит
-// только запись: новые значения на месте — изменение сделано. Иначе — исхода
-// не узнать никому: запрос мог и не дойти, и дойти, а значение с тех пор
-// поправили. Такое действие получает исход unknown, и проверяет его человек.
+// только запись: новые значения на месте — изменение сделано. Нет их и тогда,
+// когда система кончила бы с запросом, — исхода не узнать никому: запрос мог и
+// не дойти, и дойти, а значение с тех пор поправили. Такое действие получает
+// исход unknown, и проверяет его человек.
 
 import (
 	"bytes"
@@ -15,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
@@ -111,7 +113,36 @@ func settleKeyOf(cut mcpcore.Cut) (k settleKey, ok bool) {
 // (mcpcore.Core.Settle; у системы — Fate). Отдаёт, сколько исходов дописано.
 func (s *Server) Settle(ctx context.Context) (int, error) { return s.core.Settle(ctx) }
 
-// Fate — исход оборванного изменения cut (mcpcore.Settler) по записи.
+// awaited — сколько ещё ждать изменения cut: система получила запрос и работает
+// над ним, хоть сервер и убит. Поднимается он через полсекунды (P-1049) и раньше
+// спрашивал один раз — исход выходил unknown, а изменение появлялось секундой
+// позже (P-1059). Ждут столько, сколько ждал бы неубитый: ответа и новых
+// значений в записи, от начала действия. Часы перевели назад — не дольше того же
+// от этой минуты.
+func (s *Server) awaited(cut mcpcore.Cut) time.Duration {
+	most := s.cfg.ActionTimeout + s.cfg.SettleWait
+	began, err := time.Parse(time.RFC3339Nano, cut.Time)
+	if err != nil {
+		return most
+	}
+	return min(max(most-s.now().Sub(began), 0), most)
+}
+
+// made — в записи rec стоят новые значения after (отпечатки, settleKey).
+func (t *tool) made(rec map[string]any, after map[string]string) bool {
+	for name, want := range after {
+		v, _ := at(rec, t.read.show[name])
+		if t.fields[name] == nil || t.fields[name].fingerprint(v) != want {
+			return false
+		}
+	}
+	return true
+}
+
+// Fate — исход оборванного изменения cut (mcpcore.Settler) по записи: пока в ней
+// нового нет, а система ещё может его сделать (awaited), её читают снова. Замок
+// действий агента занят всё это время, как при самом изменении: следующее его
+// изменение ждёт, чем кончится это.
 func (s *Server) Fate(ctx context.Context, cut mcpcore.Cut) (mcpcore.Body, error) {
 	k, ok := settleKeyOf(cut)
 	t := s.d.tools[cut.Tool]
@@ -121,19 +152,23 @@ func (s *Server) Fate(ctx context.Context, cut mcpcore.Cut) (mcpcore.Body, error
 	if !ok || t == nil || t.kind != kindUpdate || k.Description != s.d.sum {
 		return nil, fmt.Errorf("the description of the system has changed since, and the record cannot be looked up as it was named: %w", mcpcore.ErrCannotTell)
 	}
-	rec, err := s.record(ctx, t.read, input{args: k.Record})
-	var why *readError
-	switch {
-	case errors.As(err, &why) && why.final:
-		return nil, fmt.Errorf("%v: %w", err, mcpcore.ErrCannotTell)
-	case err != nil:
-		return nil, err
-	}
-	for name, want := range k.After {
-		v, _ := at(rec, t.read.show[name])
-		if t.fields[name] == nil || t.fields[name].fingerprint(v) != want {
+	for until := time.Now().Add(s.awaited(cut)); ; {
+		rec, err := s.record(ctx, t.read, input{args: k.Record})
+		var why *readError
+		switch {
+		case errors.As(err, &why) && why.final:
+			return nil, fmt.Errorf("%v: %w", err, mcpcore.ErrCannotTell)
+		case err != nil:
+			return nil, err
+		}
+		if t.made(rec, k.After) {
+			break
+		}
+		left := time.Until(until)
+		if left <= 0 {
 			return nil, fmt.Errorf("the record does not show the change, and %s cannot say whether it was made: %w", s.d.Name, mcpcore.ErrCannotTell)
 		}
+		time.Sleep(min(s.cfg.SettleEvery, left))
 	}
 	rc := s.OutcomeOf(cut).(*Receipt)
 	rc.Outcome, rc.Rows, rc.Seen = "committed", 1, seenNew

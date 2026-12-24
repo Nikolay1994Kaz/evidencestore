@@ -34,6 +34,7 @@ What the code on master has and the programs of v0.10.0 do not. It comes with th
 - A collector whose mask is `receipts.jsonl*` no longer takes the empty lock file next to the receipts for a log.
 - `evidencestore keys due` prints the fields `scope`, `state` and `due_since`.
 - `evidencestore proof` without `-source` and `-seq` says what to name.
+- A server before an HTTP system that was killed in the middle of a change waits, after its start, until the system could have finished the request, and only then writes that the outcome is unknown ([Outcomes](../http.md#outcomes)).
 - A server that was killed in the middle of a write no longer leaves temporary files next to its key.
 
 ## Measured and checked

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 )
@@ -77,6 +78,91 @@ func TestSettle(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ⭐ Система ещё работает над запросом, когда сервер уже поднялся (P-1059):
+// исхода ждут столько, сколько ждал бы неубитый сервер, — от начала действия, а
+// не от запуска, — и ни одного изменения не посылают. Действие старше — одно
+// чтение; часы, переведённые назад, ожидания не удлиняют.
+func TestSettleWaitsForTheSystem(t *testing.T) {
+	const call = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update_deal","arguments":{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"paid"}}}`
+	cutOff := func(t *testing.T) (*crm, mcpcore.Receipts) {
+		c, r := newCRM(t, nil), newReceipts(t)
+		s := c.server(r, limits, nil)
+		s.beforeSend = func() { panic("kill -9") }
+		s.Core().HandleContext(t.Context(), []byte(call))
+		return c, r
+	}
+	outcome := func(t *testing.T, r mcpcore.Receipts) string {
+		rs := readReceipts(t, r)
+		if len(rs) != 2 {
+			t.Fatalf("receipts: %+v", rs)
+		}
+		return rs[1].Outcome
+	}
+	t.Run("the change comes later", func(t *testing.T) {
+		t.Parallel()
+		c, r := cutOff(t)
+		reads, _ := c.count()
+		c.onRead = func(n int) bool { // третье чтение после запуска
+			if n == reads+3 {
+				c.deal["STAGE_ID"] = "WON"
+			}
+			return true
+		}
+		if n, err := c.server(r, limits, nil).Settle(t.Context()); n != 1 || err != nil || outcome(t, r) != "committed" {
+			t.Errorf("settled %d, %v: %s", n, err, outcome(t, r))
+		}
+		if _, sent := c.count(); sent != 0 {
+			t.Errorf("%d changes sent while settling", sent)
+		}
+	})
+	t.Run("it never comes", func(t *testing.T) {
+		t.Parallel()
+		c, r := cutOff(t)
+		reads, _ := c.count()
+		next, began := c.server(r, limits, nil), time.Now()
+		if n, err := next.Settle(t.Context()); n != 1 || err != nil || outcome(t, r) != "unknown" {
+			t.Errorf("settled %d, %v: %s", n, err, outcome(t, r))
+		}
+		// Начало действия — чуть раньше began.
+		if most, d := next.cfg.ActionTimeout+next.cfg.SettleWait, time.Since(began); d < most-500*time.Millisecond || d > most+5*time.Second {
+			t.Errorf("the outcome was given up after %s, want about %s", d, most)
+		}
+		if now, _ := c.count(); now-reads > 40 { // раз в SettleEvery
+			t.Errorf("%d reads of the record in %s", now-reads, next.cfg.ActionTimeout+next.cfg.SettleWait)
+		}
+	})
+	t.Run("the action is old", func(t *testing.T) {
+		t.Parallel()
+		c, r := cutOff(t)
+		reads, _ := c.count()
+		next := c.server(r, limits, nil)
+		next.now = func() time.Time { return time.Now().Add(next.cfg.ActionTimeout + next.cfg.SettleWait) }
+		if n, err := next.Settle(t.Context()); n != 1 || err != nil || outcome(t, r) != "unknown" {
+			t.Errorf("settled %d, %v: %s", n, err, outcome(t, r))
+		}
+		if now, _ := c.count(); now != reads+1 {
+			t.Errorf("%d reads of the record of an old action, want 1", now-reads)
+		}
+	})
+	t.Run("clocks", func(t *testing.T) {
+		s := newCRM(t, nil).server(newReceipts(t), limits, nil)
+		now := time.Now()
+		s.now = func() time.Time { return now }
+		most := s.cfg.ActionTimeout + s.cfg.SettleWait
+		for at, want := range map[string]time.Duration{
+			now.Format(time.RFC3339Nano):                      most,
+			now.Add(-time.Second).Format(time.RFC3339Nano):    most - time.Second,
+			now.Add(-time.Hour).Format(time.RFC3339Nano):      0,
+			now.Add(time.Hour).UTC().Format(time.RFC3339Nano): most,
+			"yesterday": most,
+		} {
+			if got := s.awaited(mcpcore.Cut{Time: at}); got != want {
+				t.Errorf("an action of %s at %s is waited for %s, want %s", at, now.Format(time.RFC3339Nano), got, want)
+			}
+		}
+	})
 }
 
 // ⭐ Адрес в настройках сменили (или два портала пишут в один файл квитанций):

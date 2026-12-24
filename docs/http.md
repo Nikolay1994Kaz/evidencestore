@@ -234,6 +234,15 @@ An answer is not clear in these cases: it broke off or timed out; it is a code o
 | The record has the new values | `committed`, with `settled` | That the change is made |
 | The record does not have them after `settle_wait` | `unknown` | Not to repeat it, because it may still come; to ask a person |
 
+**The server was killed in the middle of the change**
+
+After its start the server reads the record. The system may still be at work on the request, so the server looks for the new values as long as it would have looked without the crash: `action_timeout` and `settle_wait` together, from the start of the action. The agent's next change waits for this.
+
+| What the server then found | Outcome in the receipt | What to do |
+|---|---|---|
+| The record has the new values | `committed`, with `settled` | Nothing |
+| It does not have them when the time is over | `unknown`, cause `cannot-tell` | A person looks at the record. The same change is not sent again [for ten minutes](#the-same-change-again) |
+
 **The system refused, or nothing was sent**
 
 | What happened | Outcome in the receipt | The agent is told |
