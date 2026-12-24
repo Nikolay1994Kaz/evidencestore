@@ -69,7 +69,7 @@ sequenceDiagram
 
 1. The agent asks for a change. The server stops it: the outcome is `refused`, the cause `needs-approval`. Nothing has changed in the system.
 2. The agent gets a number and a link, such as `https://gate.office.example:8097/#20261222T144523Z-7c3472e981e2`. It is told to pass both on to the person, and to call again at once with the same arguments and `"approval": "20261222T144523Z-7c3472e981e2"`.
-3. People get the same link in the alert `needs-approval`, once for each request. For PostgreSQL [the collector](postgres-collector.md#alerts) sends it. For 1C and an HTTP system `esmcp` sends it itself ([Alerts](http.md#alerts)).
+3. People get the same link in the alert `needs-approval`, once for each request. For PostgreSQL [the collector](postgres-collector.md#alerts) sends it. For 1C and an HTTP system `esmcp` sends it itself ([Alerts](http.md#alerts)). Where it goes you name once for the whole office: [Tell people](monitoring.md#tell-people).
 4. The second call of the agent waits for the decision ([how long](#how-long-a-call-waits)). No transaction is open meanwhile, and the agent's other calls run as usual.
 5. The person opens the page with their personal token, reads the request and decides.
 6. The server checks the decision before it goes to the system, runs the change and commits it. The agent gets the result a second or two after the person has allowed the change. If the person denied it, the agent gets their words.
@@ -175,6 +175,8 @@ One run of the installer on the office server sets up the page, for a new server
 ```
 
 What the script does and its other options: [Installing on Linux](install-linux.md), [Installing on Windows](install-windows.md).
+
+So that those who decide hear of a request at once, name a Telegram chat or a webhook: [Tell people](monitoring.md#tell-people).
 
 To stop asking people, take `approve_over` out of the rule.
 

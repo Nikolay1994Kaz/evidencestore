@@ -81,11 +81,17 @@
   asking people, take approve_over out of its rule.
 
   Run again without a system, it updates the program and keeps the settings;
-  with one it writes them anew (-Port and -Loopback are read then). -Remove deletes the service and the firewall rule, and keeps
-  the data and the tab; with the last server the page of approvals is deleted
-  too, and its key and the decisions stay. Delete the -Settings file once the server runs: it
-  holds the password of the database or of the 1C user, and the script keeps
-  its own copy.
+  -Database, -System and -OneC change what they name and keep the rest, also
+  what you wrote there by hand; -Settings writes them anew from the file.
+  -Port and -Loopback are read with any of these four. A server before 1C or
+  an HTTP API with no "notify" of its own tells those whom the gateway tells
+  (docs/monitoring.md, Tell people).
+
+  -Remove deletes the service and the firewall rule, and keeps the data and
+  the tab; with the last server the page of approvals is deleted too, and its
+  key and the decisions stay. Delete the -Settings file once the server runs:
+  it holds the password of the database or of the 1C user, and the script
+  keeps its own copy.
 
 .EXAMPLE
   .\install-mcp.ps1 -Name pg-shop -Database "host=127.0.0.1 port=5432 dbname=shop" -Tables public.customers,public.orders -Title "Warehouse" -Writers ivanov,petrova
@@ -293,6 +299,22 @@ function InstallService([string] $name, [string] $exe, [string] $file) {
 
 # PageService — служба esapprove этой машины; нет её — ничего.
 function PageService { return Get-CimInstance Win32_Service -Filter "Name='esapprove'" }
+
+# StillStarts — до первой остановки: та программа, что стоит, примет файлы
+# службы ещё раз. Опечатка, оставленная руками в настройках, правилах или
+# списке сотрудников, работающей службе не мешает — она держит прочтённое
+# раньше, — а остановленная уже не поднялась бы (P-1053). Программа выпуска, в
+# котором проверки нет, пропускается.
+function StillStarts([string] $service, [string] $exe, [string] $conf) {
+    $svc = Get-Service -Name $service -ErrorAction SilentlyContinue
+    if (-not $svc -or $svc.Status -ne "Running" -or -not (Test-Path $exe) -or -not (Test-Path $conf)) { return }
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { $said = @(& $exe -config $conf -check 2>&1 | ForEach-Object { [string] $_ }) } finally { $ErrorActionPreference = $eap }
+    if ($LASTEXITCODE -eq 0 -or ($said -join "`n") -like "*not defined: -check*") { return }
+    foreach ($line in @($said | Select-Object -Last 12)) { Write-Host "   $line" }
+    throw "$service works on what it read earlier, and would not start again with its files as they are now (the reason is above). Correct them and run this script again: nothing is stopped. To go on all the same, stop it first: Stop-Service $service"
+}
 
 # PageOurs — её поставил этот скрипт: программа — в $Programs. Поставленную
 # руками (docs/postgres.md) он не трогает.
@@ -897,6 +919,23 @@ function RepeatedKey([string] $text) {
     return $null
 }
 
+# SystemOf — перед чем стоит сервер: у PostgreSQL поле system не обязательно.
+function SystemOf($c) {
+    if (Has $c "system") { return [string] $c.system }
+    return "postgres"
+}
+
+# KeepHand — в новые настройки to переходит то, что есть в прежних from и чего
+# не говорят параметры скрипта; ours — что скрипт пишет сам.
+function KeepHand($from, $to, [string[]] $ours) {
+    $part = SystemOf $to
+    $said = @{ http = @("description", "base_url", "secrets", "values"); "1c" = @("url", "user", "password") }
+    if ($said.ContainsKey($part) -and (Has $from $part)) {
+        foreach ($p in @($from.$part.PSObject.Properties | Where-Object { $said[$part] -cnotcontains $_.Name })) { SetProp $to.$part $p.Name $p.Value }
+    }
+    foreach ($p in @($from.PSObject.Properties | Where-Object { $ours -cnotcontains $_.Name -and -not $to.PSObject.Properties[$_.Name] })) { SetProp $to $p.Name $p.Value }
+}
+
 # Moved — прежние пределы из настроек c: их значения, а из c они убраны.
 function Moved($c) {
     $old = [ordered]@{}
@@ -979,10 +1018,19 @@ function AddRules([string] $file, [string] $name, [string[]] $writers, $old, [bo
 }
 
 # Программа у всех серверов этой установки одна: когда она меняется,
-# останавливаются все и все потом запускаются.
+# останавливаются все и все потом запускаются. Пока ничего не остановлено, о
+# каждом из них известно, поднимется ли он снова (P-1053). Прежние настройки
+# сервера, которому -Settings даёт новые, не нужны.
 $all = @(Servers)
 $stopped = @()
 $new = $found.Count -gt 0 -and (-not (Test-Path $esmcp) -or (Get-FileHash $found[0]).Hash -ne (Get-FileHash $esmcp).Hash)
+foreach ($s in $all) {
+    if ($s -eq $service) { if ($Settings) { continue } } elseif (-not $new) { continue }
+    StillStarts $s $esmcp (Join-Path $Data "esmcp\$($s.Substring(6))\mcp.json")
+}
+if ((PageOurs) -and (Test-Path $esapprove) -and ($page -or ($foundPage.Count -gt 0 -and (Get-FileHash $foundPage[0]).Hash -ne (Get-FileHash $esapprove).Hash))) {
+    StillStarts "esapprove" $esapprove $pageConf
+}
 foreach ($s in $all) {
     if (($new -or $s -eq $service) -and (Get-Service -Name $s).Status -ne "Stopped") {
         Say "stopping $s"
@@ -1095,13 +1143,20 @@ try {
         $replaced = @($ours | Where-Object { $m.PSObject.Properties[$_] })
         if ($replaced.Count -gt 0) { Say "from ${Settings}, the script sets itself: $($replaced -join ', ')" }
         foreach ($p in $ours) { $m.PSObject.Properties.Remove($p) }
-        # Одобрения — не из файла офиса: их настроил прежний запуск, и
-        # настройки, написанные заново, их не теряют (правило с approve_over
-        # без них не годно).
-        if (-not (Has $m "approvals") -and (Has $confWas "approvals")) { SetProp $m "approvals" $confWas.approvals }
-        # Имя источника базы в хранилище улик: по нему сборщик узнаёт действия
-        # агентов, и без него счёл бы их правками мимо сервера (P-1020).
-        if (-not (Has $m "system") -and -not (Has $m "pg_source") -and (Has $confWas "pg_source")) { SetProp $m "pg_source" $confWas.pg_source }
+        if (-not $Settings -and $confWas -and (SystemOf $confWas) -ceq (SystemOf $m)) {
+            # Параметры называют систему и вход в неё. Остальное — notify,
+            # pooler, сроки — вписано рукой, как велит справка, и повтор с новым
+            # -Title или -Writers его не теряет (P-1052).
+            KeepHand $confWas $m $ours
+        } else {
+            # Файл -Settings — настройки целиком. Не из него — то, что завели
+            # сами установщики: одобрения (правило с approve_over без них не
+            # годно) и имя источника базы в хранилище улик: по нему сборщик
+            # узнаёт действия агентов, и без него счёл бы их правками мимо
+            # сервера (P-1020).
+            if (-not (Has $m "approvals") -and (Has $confWas "approvals")) { SetProp $m "approvals" $confWas.approvals }
+            if ((SystemOf $m) -ceq "postgres" -and -not (Has $m "pg_source") -and (Has $confWas "pg_source")) { SetProp $m "pg_source" $confWas.pg_source }
+        }
         $old = Moved $m
         if ($Loopback) {
             SetProp $m "listen" "127.0.0.1:$port"
@@ -1129,6 +1184,17 @@ try {
         if (-not $c.PSObject.Properties["policy"]) { SetProp $c "policy" (Slash $rulesFile); $changed = $true }
         if (-not $c.PSObject.Properties["service"]) { SetProp $c "service" $Name; $changed = $true }
         if ($changed) { WriteJson $conf $c; Say "the server's settings ${conf}: the rules file $rulesFile" }
+    }
+    # Кому говорить о действии, которое ждёт человека или исход которого не
+    # известен: о 1С и системе с HTTP API говорит сам сервер, и без раздела
+    # notify — никому. Получатели — те же, что у шлюза (P-1051).
+    $c = ReadJson $conf
+    $g = ReadJson $gateConf
+    if ((SystemOf $c) -cne "postgres" -and -not $c.PSObject.Properties["notify"] -and (Has $g "notify") -and (Has $g.notify "to")) {
+        $to = @(foreach ($t in $g.notify.to) { $t })
+        SetProp $c "notify" ([pscustomobject]@{ to = $to })
+        WriteJson $conf $c
+        Say "its alerts go where the gateway sends its own ($(@($to | ForEach-Object { if (Has $_ 'name') { $_.name } else { $_.type } }) -join ', ')): notify in $conf"
     }
 
     # Страница одобрений: каталоги, ключ и настройки — свои. Права службам

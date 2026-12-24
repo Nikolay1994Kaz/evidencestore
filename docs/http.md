@@ -312,7 +312,7 @@ Write 0 and no other number: one call changes one record, so a larger number ask
 
 ## Alerts
 
-No collector reads such a system, so the server tells people itself. The section `notify` works for [1C](1c.md) too. For PostgreSQL it is refused, because there [the collector](postgres-collector.md#alerts) sends the alerts.
+No collector reads such a system, so the server tells people itself. The section `notify` works for [1C](1c.md) too. For PostgreSQL it is refused, because there [the collector](postgres-collector.md#alerts) sends the alerts. In an office set up by the installer you need not write it: a server without `notify` takes the target of the gateway ([Tell people](monitoring.md#tell-people)).
 
 ```json
 {

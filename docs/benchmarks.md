@@ -229,6 +229,10 @@ The failures of a database cluster are [above](#failures). The others:
 | What happened | What followed | Stand |
 |---|---|---|
 | Restart of the whole server | 16 services up in 4 s | office |
+| `kill -9` of a server before a database or a system | it answers again after 0.7 s | office, 24 December 2026 |
+| `kill -9` of the page of approvals, with 4,800 decisions to read | the same after 1.3 s | office, 24 December 2026 |
+| `kill -9` of the gateway | the same after 2.7 s: with rules it reads the receipts of the day first, 18,000 of them here | office, 24 December 2026 |
+| An update of the whole office in place, ten servers | 26 s; one service at a time is away | office, 24 December 2026 |
 | The store and the collector killed while agents work | the agents went on; everything reached the store within 3 s | office |
 | Restart of a Windows laptop | `esgate`, `esview`, `esmcp` and `escollect` up within 20 s, before there was a network | a Windows 10 laptop, 11 December 2026 |
 | A collector with no way to the store for 2 h 43 min | it reached the store within a minute of getting one | the same laptop |

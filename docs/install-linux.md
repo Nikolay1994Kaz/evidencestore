@@ -14,6 +14,7 @@ One server in the office holds the gateway before the model APIs, the manager's 
 - [Step 3. Check that it works](#step-3-check-that-it-works)
 - [Step 4. Open the ports](#step-4-open-the-ports)
 - [Step 5. Add the employees](#step-5-add-the-employees)
+- [Step 6. Tell people](#step-6-tell-people)
 - [Add a database, a system or the chat later](#add-a-database-a-system-or-the-chat-later)
 - [Without questions: an answers file](#without-questions-an-answers-file)
 - [The server's certificate](#the-servers-certificate)
@@ -121,9 +122,10 @@ ok   rows of pg-shop
 programs     esgate vX.Y.Z (go1.26.12 linux/amd64)
 certificate  until Dec 24 04:36:51 2028 GMT (730 days)
 store        15 records, last time-stamp 2026-12-24 04:37:22 UTC
+alerts       nobody is told of an action in jira, pg-shop that waits for a person: docs/monitoring.md, Tell people
 ```
 
-The first rows are the services, each with `ok` or `BAD` and what it did last. Under them are the version of the programs, the last day of the certificate, and the store: how many records it holds and its last time-stamp. What needs you stands at the end under `Not right`, with what to do. The exit code is 1 then, so a monitoring script can call it.
+The first rows are the services, each with `ok` or `BAD` and what it did last. Under them are the version of the programs, the last day of the certificate, the store with its records and its last time-stamp, and who is told when an action waits ([Step 6](#step-6-tell-people)). What needs you stands at the end under `Not right`, with what to do. The exit code is 1 then, so a monitoring script can call it.
 
 Then open the manager's page, `https://gate.office.example:8096`, and sign in with the token of the manager. The browser warns about a certificate the installer made itself: see [the server's certificate](#the-servers-certificate).
 
@@ -164,6 +166,10 @@ sudo esgate users issue -csv people.csv -setup-dir people
 When new people join, add them to the same table and run it again with `-new`: those who are on the list already stay as they are.
 
 Each person gets a file. It holds their token, the gateway's address and certificate, and the addresses of the servers their access names. On their machine it goes next to `essetup.exe` (a double click) or `essetup` (Linux, `sudo ./essetup`), and Claude Code and Codex work through the gateway. The steps: [Employees' machines](employees-machines.md). The columns of the table: [People and tokens](people-and-tokens.md).
+
+## Step 6. Tell people
+
+An action that needs an approval waits until somebody opens the page. So that people hear of it at once, name a Telegram chat or a webhook in the settings of the gateway and run `sudo ./install.sh --update`: every server takes it from there. The four steps: [Tell people](monitoring.md#tell-people).
 
 ## Add a database, a system or the chat later
 
@@ -352,7 +358,7 @@ After a new server of `install.sh`, repeat the three steps: only the new sources
 
 ## One installer at a time
 
-`install.sh` runs these scripts, and you can run them yourself. Each has a `--help` with every parameter. Run again without parameters, a script updates its programs and keeps the settings.
+`install.sh` runs these scripts, and you can run them yourself. Each has a `--help` with every parameter. Run again without parameters, a script updates its programs and keeps the settings. With parameters it changes what they name. Whatever else you wrote into a settings file by hand stays: a time limit, `notify`, `metrics_listen`.
 
 | Script | What it installs | Needs |
 |---|---|---|
@@ -448,6 +454,8 @@ sudo ./install.sh --remove      # deletes the services and the programs
 
 An update puts the programs of this folder in place of the installed ones, restarts the services and prints the status. The settings, the keys, the people and the receipts stay. What changed between releases and the way back: [Upgrade](upgrade.md).
 
+**Nothing is stopped until every running program has said that it would start again** with its files as they are now. A slip left by hand in a settings file, in `rules.json` or in the list of employees does not hurt a service that runs: it keeps what it read earlier. After a restart it would not come up. So the update names the file and the reason and stops there, and the office works on.
+
 `--remove` keeps the data and the settings. To delete these too, look at what is there first: `/etc/evidencestore` and `/var/lib/evidencestore`. When a store kept the changes of a database, the script prints the SQL that drops the slot: until then the database keeps its log for it and its disk fills.
 
 ## If something goes wrong
@@ -456,6 +464,7 @@ An update puts the programs of this folder in place of the installed ones, resta
 |---|---|---|
 | `step 3 of 5 did not finish: the reason is above` | One installer refused. What was installed before it works and stays | Correct the reason and run the command the message names: the steps that are done are not repeated |
 | `the services need it` about systemd | The machine is a container, or a Linux without systemd | [Install in Docker](install-docker.md) |
+| `… works on what it read earlier, and would not start again with its files as they are now` | Somebody changed a settings file, the rules or the list of employees by hand, and there is a mistake in it. The service still runs with what it read before | Correct what the lines above the message name, then run the same command again. Nothing was stopped |
 | `the gateway does not start with …` | `esgate -check` refused the settings | The line above names the setting |
 | `BAD  pg-shop … activating` | The server does not start | `journalctl -u esmcp-pg-shop -n 20` |
 | The server is `ok`, but every call is refused | It cannot enter the database, or the rules let nobody in | The end of its log; `esmcp -config /etc/evidencestore/esmcp/pg-shop/mcp.json -check` |

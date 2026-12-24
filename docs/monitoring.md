@@ -2,10 +2,11 @@
 
 [← README](../README.md) · [All pages](README.md)
 
-This page is for the administrator who keeps evidencestore running. It says which pages and logs the programs have, what to alert on, what the numbers mean, and where the logs are. The alert rules for Prometheus are ready to copy.
+This page is for the administrator who keeps evidencestore running. It says how to have people told when something needs them, which pages and logs the programs have, what to alert on, and what the numbers mean. The alert rules for Prometheus are ready to copy.
 
 ## On this page
 
+- [Tell people](#tell-people): a message to Telegram, Slack or your own address
 - [What each program offers](#what-each-program-offers)
 - [Switch the metrics on](#switch-the-metrics-on)
 - [Alert rules for Prometheus](#alert-rules-for-prometheus)
@@ -17,6 +18,59 @@ This page is for the administrator who keeps evidencestore running. It says whic
 - [Logs](#logs)
 - [What is normal](#what-is-normal)
 - [If something goes wrong](#if-something-goes-wrong)
+
+## Tell people
+
+Some things need a person soon: an action that waits for a decision, a change whose outcome is not known, a change of a database that came past the servers, private data that went to a cloud model. The programs write about them to a Telegram chat, to Slack or to an address of your own. Until you name one, nobody is told, and people learn of a request only from the agent and from the page of approvals. The status of the installer says so:
+
+```text
+alerts       nobody is told of an action in jira, pg-shop that waits for a person: docs/monitoring.md, Tell people
+```
+
+You name the target once, in the settings of the gateway. The installers give it to every server and collector that has none of its own.
+
+1. Make a bot with @BotFather in Telegram and add it to the chat of the people who decide. In Slack, Mattermost or Rocket.Chat, make an incoming webhook.
+2. Add the section `notify` to the settings of the gateway, `/etc/evidencestore/esgate/gate.json` or `C:\ProgramData\evidencestore\esgate\gate.json`, next to the other keys:
+
+   ```json
+   "notify": {
+     "page": "https://gate.office.example:8096/",
+     "to": [{"type": "telegram", "token": "123456:ABC-example", "chat": "-1001234567890"}]
+   }
+   ```
+
+   For a webhook the target is `{"type": "slack", "url": "https://hooks.slack.com/services/T000/B000/example"}`, for an address of your own that takes JSON `{"type": "json", "url": "https://alerts.office.example/hook"}`. There may be several.
+3. Send a test message:
+
+   ```sh
+   sudo -u esgate /usr/local/bin/esgate -config /etc/evidencestore/esgate/gate.json -notify-test
+   ```
+
+4. Restart the gateway and let the installer give the target to the others:
+
+   ```sh
+   sudo systemctl restart esgate
+   sudo ./install.sh --update
+   ```
+
+On Windows the last two steps, in PowerShell as administrator:
+
+```powershell
+& "C:\Program Files\evidencestore\esgate.exe" -config C:\ProgramData\evidencestore\esgate\gate.json -notify-test
+Restart-Service esgate
+.\install.cmd -Update
+```
+
+The status then ends with `alerts       to telegram`. Who writes about what:
+
+| What needs a person | Who writes | All its settings |
+|---|---|---|
+| Private data in a request to a cloud model | The gateway | [Alerts of the gateway](gateway-settings.md#alerts) |
+| In 1C or an HTTP system: an action that waits, an outcome that is not known, an agent stopped at a limit | The server before it | [Alerts of a server](http.md#alerts) |
+| In PostgreSQL: the same, and a change past the server | The collector of the database's log | [Alerts of the collector](postgres-collector.md#alerts) |
+
+- **A database needs its collector.** The installer sets it up when the evidence store keeps the changes of the database (`keep_changes = yes`). On Windows it does not: there the collector is [set up by hand](postgres-collector.md). `--status` knows only the collectors the installer set up. One set up by hand tells people all the same, but its database is named there as silent.
+- **A target of its own stays.** The installers add what is missing and do not touch a `notify` that is there. A new token of the bot therefore goes into each file that names it.
 
 ## What each program offers
 

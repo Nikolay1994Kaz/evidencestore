@@ -213,6 +213,20 @@ as_user() {
 		setpriv --reuid "$user" --regid "$user" --init-groups "$@"
 	fi
 }
+# still_starts СЛУЖБА ПРОГРАММА НАСТРОЙКИ — до первой остановки: та программа,
+# что стоит, примет файлы службы ещё раз. Опечатка, оставленная руками в
+# настройках, правилах или списке сотрудников, работающей службе не мешает —
+# она держит прочтённое раньше, — а остановленная уже не поднялась бы (P-1053).
+# Программа выпуска, в котором проверки нет, пропускается.
+still_starts() {
+	local why
+	systemctl is-active --quiet "$1" 2>/dev/null || return 0
+	{ [ -x "$programs/$2" ] && [ -e "$3" ]; } || return 0
+	why=$(as_user "$1" "$programs/$2" -config "$3" -check 2>&1) && return 0
+	case $why in *"not defined: -check"*) return 0 ;; esac
+	printf '%s\n' "$why" | tail -n 12 | sed 's/^/   /' >&2
+	die "$1 works on what it read earlier, and would not start again with its files as they are now (the reason is above). Correct them and run this script again: nothing is stopped. To go on all the same, stop it first: systemctl stop $1"
+}
 
 # Помощник для JSON: настройки читает и пишет python3, а не sed.
 py=$(mktemp)
@@ -790,6 +804,12 @@ if [ "$tls" = own ]; then
 	name_args=()
 	for n in "${names[@]}"; do name_args+=(-name "$n"); done
 	"$src_esgate" cert "${name_args[@]}" -dir "$made" >/dev/null || die "the certificate for $(list "${names[@]}") is not made (the reason is above)"
+fi
+
+# Настройки, которые этот запуск пишет заново (--force), прежними не нужны.
+if [ "$force" -eq 0 ]; then
+	still_starts esgate esgate "$gate_conf"
+	still_starts esview esview "$view_conf"
 fi
 
 # Службы прежней установки останавливаются: программы меняются.

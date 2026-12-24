@@ -12,6 +12,9 @@ What the code on master has and the programs of v0.10.0 do not. It comes with th
 - **The receipts of a Windows office server reach a store on Linux** in three steps, with `install-store.ps1`. Before, only the gateway's receipts had a way there ([The evidence store](../install-windows.md#the-evidence-store)).
 - **A server before a ready system without a settings file**: `install-mcp.sh --name jira --system jira --url … --secret login=FILE`. For PostgreSQL, `--database` with `--tables` makes the role in the database too, and `esmcp -setup-sql -tables …` prints its SQL.
 - **The employee's file knows the servers.** The installers write down the ports of the servers before your databases, and `esgate users add … -setup` puts those the person may use into their file. `-mcp` is not needed there any more.
+- **Who is told, named once.** The target of the alerts stands in the settings of the gateway, and the installers give it to every server before 1C or an HTTP system and to the collector of each database. `--status` says of which server nobody is told ([Tell people](../monitoring.md#tell-people)).
+- **What you write into a settings file by hand stays** through an update and through another run of the installers with other answers.
+- **A mistake in a file no longer takes a working service down.** Before anything is stopped, the installers ask each running program whether it would start again with its settings, its rules and the list of employees as they are now. If not, the update names the reason and ends, and the service works on ([Update and remove](../install-linux.md#update-and-remove)).
 - **`esgate users issue -new`** gives tokens only to the people of a sheet who are not on the list yet.
 - **`esview -check`** checks the settings of the manager's page as a start does, and prints whose receipts it reads and who sees what.
 

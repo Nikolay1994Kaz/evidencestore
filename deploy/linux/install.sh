@@ -655,6 +655,22 @@ def ago(path):
     return "just now"
 
 
+def told(have):
+    """Кого зовут, когда действие агента ждёт человека или исход его не известен:
+    имена получателей и серверы, о которых не говорят никому. О базе говорит
+    сборщик её журнала, о 1С и системах с HTTP API — сам сервер."""
+    to, silent = [], []
+    for n in have["servers"]:
+        conf = load("%s/esmcp/%s/mcp.json" % (ETC, n))
+        if (conf.get("system") or "postgres") == "postgres":
+            conf = load("%s/escollect/db-%s.json" % (ETC, n)).get("postgres") or {}
+        names = [t.get("name") or t.get("type") for t in (conf.get("notify") or {}).get("to") or []]
+        to += [x for x in names if x and x not in to]
+        if not names:
+            silent.append(n)
+    return to, silent
+
+
 def status(have):
     if not have["server"] and not have["servers"] and not have["store"]:
         stop("nothing of evidencestore is installed on this machine")
@@ -738,6 +754,13 @@ def status(have):
             for w in wrong:
                 print("             " + w)
             bad += ["the store"] if wrong else []
+    if have["servers"]:
+        to, silent = told(have)
+        if silent:
+            print("alerts       %snobody is told of an action in %s that waits for a person: docs/monitoring.md, Tell people" % (
+                "to %s; " % ", ".join(to) if to else "", ", ".join(silent)))
+        else:
+            print("alerts       to %s" % ", ".join(to))
     if bad:
         print("\nNot right: %s" % ", ".join(bad))
         sys.exit(1)
@@ -1018,6 +1041,8 @@ def after_words(have):
         lines.append("Add an employee       esgate users add -name ivanov -access %s -department Sales -setup ivanov.essetup" % access)
         lines.append("Many at once          esgate users issue -csv people.csv -setup-dir people   (a table from Excel: name, access, department)")
         lines.append("On their machine      ivanov.essetup next to essetup.exe (Windows: a double click) or essetup (Linux: sudo ./essetup)")
+    if told(now)[1]:
+        lines.append("Tell people           when an action waits for them: a Telegram chat or a webhook, named once (docs/monitoring.md, Tell people)")
     ports = [port_of(ETC + "/esgate/gate.json", 8443), port_of(ETC + "/esview/view.json", 8096)] if now["server"] else []
     if now["approvals"]:
         ports.append(port_of(ETC + "/esapprove/approve.json", 8097))

@@ -555,6 +555,28 @@ function Ago([string] $mask) {
     return "just now"
 }
 
+# Told — кого зовут, когда действие агента ждёт человека или исход его не
+# известен: имена получателей и серверы, о которых не говорят никому. О 1С и
+# системах с HTTP API говорит сам сервер, о базе — сборщик её журнала.
+function Told($have) {
+    $to = @()
+    $silent = @()
+    $base = $null
+    foreach ($n in $have.collectors) {
+        $x = Val (Val (ReadJson (Join-Path $Data "escollect\$($n.Substring(10))\collector.json")) "postgres") "notify"
+        if ($x) { $base = $x }
+    }
+    foreach ($n in $have.servers) {
+        $conf = ReadJson (Join-Path $Data "esmcp\$n\mcp.json")
+        $kind = [string] (Val $conf "system")
+        $notify = if ($kind -eq "" -or $kind -ceq "postgres") { $base } else { Val $conf "notify" }
+        $names = @(foreach ($t in @(Val $notify "to")) { if ($t) { if (Val $t "name") { Val $t "name" } else { Val $t "type" } } })
+        foreach ($x in $names) { if ($to -cnotcontains $x) { $to += $x } }
+        if ($names.Count -eq 0) { $silent += $n }
+    }
+    return @{ To = $to; Silent = $silent }
+}
+
 # ShowStatus — службы, отвечают ли они, и срок сертификата; возвращает, что не так.
 function ShowStatus($have) {
     if (-not $have.server -and $have.servers.Count -eq 0) { throw "nothing of evidencestore is installed on this machine" }
@@ -602,6 +624,14 @@ function ShowStatus($have) {
         $text = [IO.File]::ReadAllText($sent)
         $left = @($have.servers | Where-Object { -not $text.Contains("/esmcp/$_/receipts/") })
         if ($left.Count -gt 0) { $bad += "the store"; Write-Host "store        the receipts of $($left -join ', ') do not go to it: .\install-store.ps1 -Describe office.json begins" }
+    }
+    if ($have.servers.Count -gt 0) {
+        $told = Told $have
+        if ($told.Silent.Count -gt 0) {
+            Write-Host "alerts       $(if ($told.To.Count -gt 0) { "to $($told.To -join ', '); " })nobody is told of an action in $($told.Silent -join ', ') that waits for a person: docs/monitoring.md, Tell people"
+        } else {
+            Write-Host "alerts       to $($told.To -join ', ')"
+        }
     }
     if ($bad.Count -gt 0) { Write-Host ""; Write-Host "Not right: $($bad -join ', ')" }
     return , $bad
@@ -829,6 +859,9 @@ function LastWords {
     Write-Host "Add an employee       & `"$esgate`" users add -name ivanov -access `"$access`" -department Sales -setup ivanov.essetup"
     Write-Host "Many at once          & `"$esgate`" users issue -csv people.csv -setup-dir people   (a table from Excel: name, access, department)"
     Write-Host "On their machine      ivanov.essetup next to essetup.exe, and a double click on essetup.exe"
+    if ((Told $have).Silent.Count -gt 0) {
+        Write-Host "Tell people           when an action waits for them: a Telegram chat or a webhook, named once (docs/monitoring.md, Tell people)"
+    }
     if ($have.collectors.Count -eq 0) {
         Write-Host "The evidence store    on a Linux machine, so that a later change of a record shows: .\install-store.ps1 -Describe office.json, and then what it says"
     }

@@ -203,15 +203,31 @@ try {
 } finally {
     if ($from) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $from }
 }
-$settings = [ordered]@{
-    server = $link.server; ca = "pki/ca.crt"; store_key = $link.store_key; log = "log/escollect.log"
-    sources = @(foreach ($s in $sources) {
-            [ordered]@{ cert = "pki/$($s.name).crt"; key = "pki/$($s.name).key"; spool_dir = "spool/$($s.name)"
-                glob = (Slash (Join-Path $Data $s.receipts)) + "/" + $s.mask; from_start = $true
-            }
-        })
+# Что в файл вписали рукой (metrics_listen, свой источник), в нём и остаётся:
+# пишется он при каждом запуске (P-1052).
+$settings = [ordered]@{}
+$were = @{}
+if (Test-Path -LiteralPath $conf -PathType Leaf) {
+    foreach ($p in (ReadJson $conf).PSObject.Properties) {
+        if ($p.Name -ceq "sources") { foreach ($x in $p.Value) { $were[[string] $x.cert] = $x } } else { $settings[$p.Name] = $p.Value }
+    }
 }
-WriteText $conf ((ConvertTo-Json -Depth 5 $settings) + "`n")
+$settings["server"] = $link.server
+$settings["ca"] = "pki/ca.crt"
+$settings["store_key"] = $link.store_key
+$settings["log"] = "log/escollect.log"
+$settings["sources"] = @(foreach ($s in $sources) {
+        $one = [ordered]@{}
+        $cert = "pki/$($s.name).crt"
+        if ($were.ContainsKey($cert)) { foreach ($p in $were[$cert].PSObject.Properties) { $one[$p.Name] = $p.Value }; $were.Remove($cert) }
+        $one["cert"] = $cert
+        $one["key"] = "pki/$($s.name).key"
+        $one["spool_dir"] = "spool/$($s.name)"
+        $one["glob"] = (Slash (Join-Path $Data $s.receipts)) + "/" + $s.mask
+        $one["from_start"] = $true
+        $one
+    }) + @($were.Keys | Sort-Object | ForEach-Object { $were[$_] })
+WriteText $conf ((ConvertTo-Json -Depth 12 $settings) + "`n")
 
 # ---- служба
 $path = "`"$exe`" -config `"$conf`""

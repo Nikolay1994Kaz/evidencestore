@@ -42,6 +42,8 @@ The commit is in the same line. The number of a release is on the page of [relea
 
 **The order.** The store first, then the collectors, soon after it. Auditors use the `esverify` of the same release as the store. The gateway and the servers before databases do not depend on the version of the store.
 
+**A mistake in a file stops the upgrade, not the office.** Before the first service is stopped, each running program checks its settings, the rules and the list of employees as a start would. If something would not be taken, the upgrade names it and ends there.
+
 **What stops, and for how long.** An office with ten servers before databases and systems took half a minute in our runs, and each service was away for 0.2 to 1.8 seconds. The gateway first waits for the answers in progress, up to 30 seconds. A server before a database ends the calls in progress. What the collectors have not sent waits on the disk.
 
 ## An office server

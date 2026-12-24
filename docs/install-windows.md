@@ -15,6 +15,7 @@ The evidence store and the employees' chat run on Linux only. A store on a Linux
 - [Step 2. Run the installer](#step-2-run-the-installer)
 - [Step 3. Check that it works](#step-3-check-that-it-works)
 - [Step 4. Add the employees](#step-4-add-the-employees)
+- [Step 5. Tell people](#step-5-tell-people)
 - [Add a database or a system later](#add-a-database-or-a-system-later)
 - [Without questions: an answers file](#without-questions-an-answers-file)
 - [The server's certificate](#the-servers-certificate)
@@ -83,7 +84,7 @@ In PowerShell as administrator, in the folder of the installer:
 .\install.cmd -Status
 ```
 
-The rows are the services, each with `ok` or `BAD` and what it did last. Under them are the version of the programs and the last day of the certificate. What needs you stands at the end under `Not right`, and the exit code is 1 then.
+The rows are the services, each with `ok` or `BAD` and what it did last. Under them are the version of the programs, the last day of the certificate, and who is told when an action waits for a person ([Step 5](#step-5-tell-people)). What needs you stands at the end under `Not right`, and the exit code is 1 then.
 
 Then open the manager's page, `https://gate.office.example:8096`, and sign in with the token of the manager. The browser warns about a certificate the installer made itself: see [the server's certificate](#the-servers-certificate).
 
@@ -115,6 +116,10 @@ Many at once, from a table that Excel saved as CSV:
 When new people join, add them to the same table and run it again with `-new`: those who are on the list already stay as they are.
 
 Each person gets a file. It holds their token, the gateway's address and certificate, and the addresses of the servers their access names. On their machine it goes next to `essetup.exe`, and a double click on the program sets the machine up. The steps: [Employees' machines](employees-machines.md). The columns of the table: [People and tokens](people-and-tokens.md).
+
+## Step 5. Tell people
+
+An action that needs an approval waits until somebody opens the page. So that people hear of it at once, name a Telegram chat or a webhook in the settings of the gateway and run `.\install.cmd -Update`: every server before 1C or an HTTP system takes it from there. The four steps: [Tell people](monitoring.md#tell-people).
 
 ## Add a database or a system later
 
@@ -297,6 +302,8 @@ Every user of a machine can make folders in `C:\ProgramData`. If `C:\ProgramData
 
 ## Settings changed by hand
 
+What you write into a settings file stays through an update and through a new run of the installer with other answers. The installers change only the keys they set themselves.
+
 1. Edit the file in an editor that keeps UTF-8. Notepad of Windows 10 and later does. A mark at the beginning of the file (BOM) is fine. UTF-16, which `>` and `Out-File` of Windows PowerShell write, is refused with the line named.
 2. Check it before a restart, the checks of a start without a start:
 
@@ -320,6 +327,8 @@ In PowerShell as administrator, in the folder of the new release:
 
 An update puts the programs of this folder in place of the installed ones, starts the services again and prints the status. The settings, the keys, the people and the receipts stay. What changed between releases and the way back: [Upgrade](upgrade.md).
 
+**Nothing is stopped until every running program has said that it would start again** with its files as they are now. A slip left by hand in a settings file, in `rules.json` or in the list of employees does not hurt a service that runs: it keeps what it read earlier. After a restart it would not come up. So the update names the file and the reason and stops there, and the office works on.
+
 `-Remove` keeps `C:\ProgramData\evidencestore`. Look at what is in it before you delete it: the keys, the people and the receipts.
 
 ## If something goes wrong
@@ -328,6 +337,7 @@ An update puts the programs of this folder in place of the installed ones, start
 |---|---|---|
 | `running scripts is disabled on this system` | Windows does not run scripts by default | Use `install.cmd`, or the two commands in [One installer at a time](#one-installer-at-a-time) |
 | Windows protected your PC | The programs have no signature Windows knows | Check the archive ([Step 1](#step-1-download-and-check)), then **More info**, **Run anyway** |
+| `… works on what it read earlier, and would not start again with its files as they are now` | Somebody changed a settings file, the rules or the list of employees by hand, and there is a mistake in it. The service still runs with what it read before | Correct what the lines above the message name, then run the same command again. Nothing was stopped |
 | `not running: escollect-office` | The store does not answer: another name, a closed port, a store that is not started | The end of `C:\ProgramData\evidencestore\escollect\office\log\escollect.log`. The service tries again every minute |
 | `no certificate for esmcp-jira` | The store does not know this server yet | The three steps of [The evidence store](#the-evidence-store) again |
 | `belongs to …, not to SYSTEM or the administrators` | Somebody else made a folder the installer needs | See [What is where](#what-is-where) |

@@ -238,6 +238,22 @@ function Fell([string[]] $units, [int] $seconds) {
     $down.Keys
 }
 
+# StillStarts — до первой остановки: та программа, что стоит, примет файлы
+# службы ещё раз. Опечатка, оставленная руками в настройках, правилах или
+# списке сотрудников, работающей службе не мешает — она держит прочтённое
+# раньше, — а остановленная уже не поднялась бы (P-1053). Программа выпуска, в
+# котором проверки нет, пропускается.
+function StillStarts([string] $service, [string] $exe, [string] $conf) {
+    $svc = Get-Service -Name $service -ErrorAction SilentlyContinue
+    if (-not $svc -or $svc.Status -ne "Running" -or -not (Test-Path $exe) -or -not (Test-Path $conf)) { return }
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { $said = @(& $exe -config $conf -check 2>&1 | ForEach-Object { [string] $_ }) } finally { $ErrorActionPreference = $eap }
+    if ($LASTEXITCODE -eq 0 -or ($said -join "`n") -like "*not defined: -check*") { return }
+    foreach ($line in @($said | Select-Object -Last 12)) { Write-Host "   $line" }
+    throw "$service works on what it read earlier, and would not start again with its files as they are now (the reason is above). Correct them and run this script again: nothing is stopped. To go on all the same, stop it first: Stop-Service $service"
+}
+
 function Stop-Ours([string[]] $names) {
     foreach ($name in $names) {
         if ((Get-Service -Name $name).Status -ne "Stopped") {
@@ -411,6 +427,12 @@ if ($source) {
         (Join-Path $Data "escollect\$source\log"), (Join-Path $Data "escollect\$source\collector.json"))
 }
 foreach ($p in $ours) { Owned $p }
+
+# Настройки, которые этот запуск пишет заново (-Force), прежними не нужны.
+if (-not $Force) {
+    StillStarts "esgate" (Join-Path $Programs "esgate.exe") $gateConf
+    StillStarts "esview" (Join-Path $Programs "esview.exe") $viewConf
+}
 
 # Службы прежней установки держат свои программы открытыми.
 Stop-Ours $have

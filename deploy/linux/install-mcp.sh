@@ -129,16 +129,21 @@ llm,NAME). What each of them may do there is in the rules file of the gateway
 reads, who changes and with what limits. The server takes a change of the file
 within 10 seconds, without a restart; check a new version first with
 esmcp -config /etc/evidencestore/esmcp/NAME/mcp.json -check -rules NEW-FILE.
-Run again without --settings, the script updates the program and keeps the
-settings; with --settings it writes them anew from the file (--port and
---loopback are read then). The limits an earlier version kept in the settings
-(action_row_limit, window_rows, window, actions_per_minute, max_rows) go to
-the rules the script adds, or are dropped when the rules are there. Delete the
---settings file, and the files with keys it names, once the server runs: they
-hold the password and the keys, and the script keeps its own copies. A server
-set up for approvals stays so on later runs; to stop asking people, take
-approve_over out of its rule. The logs go to the journal (journalctl -u
-esmcp-NAME, journalctl -u esapprove). The firewall is not touched.
+Run again without a system, the script updates the program and keeps the
+settings; --database, --system and --onec change what they name and keep the
+rest, also what you wrote there by hand; --settings writes them anew from the
+file. --port and --loopback are read with any of these four. A server before
+1C or an HTTP API with no "notify" of its own tells those whom the gateway
+tells (docs/monitoring.md, Tell people). The limits an earlier version kept in
+the settings (action_row_limit, window_rows, window, actions_per_minute,
+max_rows) go to the rules the script adds, or are dropped when the rules are
+there.
+Delete the --settings file, and the files with keys it names, once the server
+runs: they hold the password and the keys, and the script keeps its own
+copies. A server set up for approvals stays so on later runs; to stop asking
+people, take approve_over out of its rule. The logs go to the journal
+(journalctl -u esmcp-NAME, journalctl -u esapprove). The firewall is not
+touched.
 EOF
 }
 
@@ -344,6 +349,20 @@ as_user() {
 		setpriv --reuid "$user" --regid "$user" --init-groups "$@"
 	fi
 }
+# still_starts СЛУЖБА ПРОГРАММА НАСТРОЙКИ — до первой остановки: та программа,
+# что стоит, примет файлы службы ещё раз. Опечатка, оставленная руками в
+# настройках, правилах или списке сотрудников, работающей службе не мешает —
+# она держит прочтённое раньше, — а остановленная уже не поднялась бы (P-1053).
+# Программа выпуска, в котором проверки нет, пропускается.
+still_starts() {
+	local why
+	systemctl is-active --quiet "$1" 2>/dev/null || return 0
+	{ [ -x "$programs/$2" ] && [ -e "$3" ]; } || return 0
+	why=$(as_user "$1" "$programs/$2" -config "$3" -check 2>&1) && return 0
+	case $why in *"not defined: -check"*) return 0 ;; esac
+	printf '%s\n' "$why" | tail -n 12 | sed 's/^/   /' >&2
+	die "$1 works on what it read earlier, and would not start again with its files as they are now (the reason is above). Correct them and run this script again: nothing is stopped. To go on all the same, stop it first: systemctl stop $1"
+}
 
 py=$(mktemp) was="" made=""
 trap 'rm -rf "$py" ${was:+"$was"} ${made:+"$made"}' EXIT
@@ -392,6 +411,25 @@ def moved(m, oldfile):
     old = {k: m.pop(k) for k in MOVED if k in m}
     with open(oldfile, "w", encoding="utf-8") as f:
         json.dump(old, f)
+
+def system_of(m):
+    return m.get("system") or "postgres"
+
+# Что в разделе системы называют параметры --system и --onec; прочее в нём —
+# вписано рукой.
+NAMED = {"http": ("description", "base_url", "secrets", "values"), "1c": ("url", "user", "password")}
+
+def kept(was, m, dst):
+    # В m — всё, что есть в прежних настройках и чего не говорят параметры.
+    part = system_of(m)
+    if part in NAMED and isinstance(was.get(part), dict):
+        hand = {k: x for k, x in was[part].items() if k not in NAMED[part]}
+        if part == "http" and isinstance(hand.get("ca"), str):
+            hand["ca"] = os.path.join(os.path.dirname(os.path.abspath(dst)), hand["ca"])
+        m[part] = {**m[part], **hand}
+    for k, x in was.items():
+        if k not in OURS:
+            m.setdefault(k, x)
 
 def beside(m, src, dst):
     # Система с HTTP API (п. 130): описание, ключи и сертификаты центра —
@@ -578,7 +616,7 @@ elif cmd == "port":
     except SystemExit:
         print("")
 elif cmd == "mcp":
-    src, dst, listen, cert, tlskey, users, service, receipts, key, rules, oldfile = sys.argv[2:13]
+    src, dst, listen, cert, tlskey, users, service, receipts, key, rules, oldfile, made = sys.argv[2:14]
     m = load(src)
     if not isinstance(m, dict):
         sys.exit('%s: a JSON object is expected, such as {"dsn": "..."}' % src)
@@ -587,25 +625,27 @@ elif cmd == "mcp":
         print("== from %s, the script sets itself: %s" % (src, ", ".join(replaced)))
     for k in OURS:
         m.pop(k, None)
-    # Одобрения — не из файла офиса: их настроил прежний запуск, и настройки,
-    # написанные заново, их не теряют (правило с approve_over без них не годно).
-    if "approvals" not in m and os.path.exists(dst) and os.path.getsize(dst):
+    was = {}
+    if os.path.exists(dst) and os.path.getsize(dst):
         try:
-            was = load(dst).get("approvals")
+            was = load(dst)
         except SystemExit:
-            was = None  # прежние не читаются: их и пишут заново
-        if was:
-            m["approvals"] = was
-    # Имя источника базы в хранилище улик записал install-store.sh: по нему
-    # сборщик узнаёт действия агентов. Без него он счёл бы их правками мимо
-    # сервера и строк до изменения не сохранил (P-1020).
-    if m.get("system", "postgres") == "postgres" and "pg_source" not in m and os.path.exists(dst) and os.path.getsize(dst):
-        try:
-            source = load(dst).get("pg_source")
-        except SystemExit:
-            source = None
-        if source:
-            m["pg_source"] = source
+            was = {}  # прежние не читаются: их и пишут заново
+    if made and system_of(was) == system_of(m):
+        # Параметры называют систему и вход в неё. Остальное — notify, pooler,
+        # сроки — вписано рукой, как велит справка, и повтор с новым --title
+        # или --writers его не теряет (P-1052).
+        kept(was, m, dst)
+    else:
+        # Файл --settings — настройки целиком. Не из него — то, что завели сами
+        # установщики: одобрения (правило с approve_over без них не годно) и
+        # имя источника базы в хранилище: без него сборщик счёл бы действия
+        # агентов правками мимо сервера и строк до изменения не сохранил
+        # (P-1020).
+        if "approvals" not in m and was.get("approvals"):
+            m["approvals"] = was["approvals"]
+        if system_of(m) == "postgres" and "pg_source" not in m and was.get("pg_source"):
+            m["pg_source"] = was["pg_source"]
     moved(m, oldfile)
     m["listen"] = listen
     if cert:
@@ -624,6 +664,20 @@ elif cmd == "upgrade":
     m.setdefault("service", service)
     if json.dumps(m, sort_keys=True) != before:
         save(conf, m)
+elif cmd == "alerts":
+    # Кому говорить о действии, которое ждёт человека или исход которого не
+    # известен. О 1С и системе с HTTP API говорит сам сервер, и без раздела
+    # notify — никому: люди узнавали о запросе только от агента, хотя получатель
+    # у офиса уже назван (P-1051). Берётся он там же, откуда install-store.sh
+    # берёт его для сборщика базы, — у шлюза. exit 3 — менять нечего.
+    conf, gate = sys.argv[2:4]
+    m = load(conf)
+    to = (load(gate).get("notify") or {}).get("to") if os.path.exists(gate) else None
+    if system_of(m) == "postgres" or "notify" in m or not to:
+        sys.exit(3)
+    m["notify"] = {"to": to}
+    save(conf, m)
+    print(", ".join(t.get("name") or t.get("type") or "?" for t in to))
 elif cmd == "has-policy":
     # exit 0 — в настройках сервера уже назван файл правил (п. 118): его
     # правила скрипт уже писал.
@@ -943,6 +997,26 @@ for a in ${approvers//,/ }; do
 	[ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || exit 1
 done
 
+# Программа у всех серверов этой установки одна: когда она меняется,
+# перезапускаются все. Пока ничего не записано и не остановлено, о каждом из
+# них известно, поднимется ли он снова (P-1053). Прежние настройки сервера,
+# которому --settings даёт новые, не нужны.
+new=0
+if [ -n "$src" ] && ! cmp -s "$src" "$programs/esmcp" 2>/dev/null; then new=1; fi
+for u in "$units"/esmcp-*.service; do
+	[ -e "$u" ] || continue
+	s=$(basename "$u" .service)
+	if [ "$s" = "$service" ]; then
+		if [ -n "$settings" ] && [ -z "$made" ]; then continue; fi
+	elif [ "$new" -eq 0 ]; then
+		continue
+	fi
+	still_starts "$s" esmcp "$etc/esmcp/${s#esmcp-}/mcp.json"
+done
+if page_ours && { [ "$page" -eq 1 ] || { [ -n "$src_page" ] && ! cmp -s "$src_page" "$programs/esapprove" 2>/dev/null; }; }; then
+	still_starts esapprove esapprove "$page_conf"
+fi
+
 # Те, кто решает: "approve" в их access, а кто не видит ничьих запросов — видит
 # все отделы. Человека не из списка скрипт добавляет и печатает его токен.
 give_approvers() {
@@ -977,11 +1051,8 @@ give_approvers() {
 }
 if [ -n "$approvers" ]; then give_approvers; fi
 
-# Программа у всех серверов этой установки одна: когда она меняется,
-# останавливаются все и все потом запускаются.
+# Программа сменилась — останавливаются все серверы, и все потом запускаются.
 stopped=()
-new=0
-if [ -n "$src" ] && ! cmp -s "$src" "$programs/esmcp" 2>/dev/null; then new=1; fi
 for u in "$units"/esmcp-*.service; do
 	[ -e "$u" ] || continue
 	s=$(basename "$u" .service)
@@ -1116,16 +1187,23 @@ if [ -n "$settings" ]; then
 	# В настройках пароль роли или пользователя 1С: читают служба и root.
 	[ -e "$conf" ] || install -o root -g "$service" -m 0640 /dev/null "$conf"
 	if [ "$loopback" -eq 1 ]; then
-		python3 -I "$py" mcp "$settings" "$conf" "127.0.0.1:$port" "" "" "$users" "$name" "$receipts" "$key" "$rules" "$old" ||
+		python3 -I "$py" mcp "$settings" "$conf" "127.0.0.1:$port" "" "" "$users" "$name" "$receipts" "$key" "$rules" "$old" "$made" ||
 			fail_back "the server's settings were not written (above): they are as they were"
 	else
-		python3 -I "$py" mcp "$settings" "$conf" "0.0.0.0:$port" "$etc/tls/tls.crt" "$etc/tls/tls.key" "$users" "$name" "$receipts" "$key" "$rules" "$old" ||
+		python3 -I "$py" mcp "$settings" "$conf" "0.0.0.0:$port" "$etc/tls/tls.crt" "$etc/tls/tls.key" "$users" "$name" "$receipts" "$key" "$rules" "$old" "$made" ||
 			fail_back "the server's settings were not written (above): they are as they were"
 	fi
 	say "the server's settings $conf"
 else
 	python3 -I "$py" upgrade "$conf" "$rules" "$name" "$old" || fail_back "the server's settings were not written (above): they are as they were"
 fi
+rc=0
+told=$(python3 -I "$py" alerts "$conf" "$gate_conf") || rc=$?
+case $rc in
+0) say "its alerts go where the gateway sends its own ($told): notify in $conf" ;;
+3) ;;
+*) fail_back "the server's settings were not written (above): they are as they were" ;;
+esac
 
 # Страница одобрений: пользователь, каталоги и ключ — свои. Она читает
 # квитанции серверов (группа esview, как у страницы руководителя), серверы —

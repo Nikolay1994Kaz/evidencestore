@@ -14,7 +14,9 @@ DIST — папка с программами (go build -o dist/ ./cmd/...). М�
 лежит; файл сотрудника сам называет серверы из его прав; изменение агента
 ложится в базу, в квитанцию и в хранилище и откатывается; личное уходит своей
 модели; --status видит остановленную службу; файл ответов добавляет новое и не
-трогает работающего; неверный ответ — отказ до первой записи; --update и
+трогает работающего; вписанное в настройки рукой переживает и новые ответы, и
+обновление; о действии, которое ждёт человека, приходит тревога, а получатель
+назван один раз, у шлюза; неверный ответ — отказ до первой записи; --update и
 --remove. Что умеют сами установщики — scripts/linux-check.py."""
 import base64
 import glob
@@ -77,12 +79,20 @@ def write(path, text, mode=0o644):
     return path
 
 
-def active(name):
-    return subprocess.run(["systemctl", "is-active", "--quiet", name]).returncode == 0
-
-
 def pids():
     return {u: run("systemctl", "show", "-p", "MainPID", "--value", u, quiet=True)[1].strip() for u in units()}
+
+
+def active(*names):
+    """Службы работают. Та, что падает и тут же поднимается, мгновениями тоже active: спрошены дважды, и процессы те же."""
+    def look():
+        now = pids()
+        return [now.get(u, "0") for u in names if subprocess.run(["systemctl", "is-active", "--quiet", u]).returncode == 0]
+    first = look()
+    if len(first) != len(names) or "0" in first:
+        return False
+    time.sleep(1.5)
+    return look() == first
 
 
 def talk(args, replies, seconds=240):
@@ -312,7 +322,7 @@ check("the page starts with these settings" in text and "director sees every dep
 once = text[text.rindex("Shown only once"):]
 director, sidorova = (re.search("the token of %s for [^:]*: (estk_[A-Za-z0-9_-]{43})" % n, once) for n in ("director", "sidorova"))
 check(director is not None and sidorova is not None, "the tokens of the first manager and of the approver are repeated at the end")
-check(all(active(u) for u in ("esgate", "esview", "esapprove", "esmcp-pg-shop", "esmcp-jira", "esstore", "escollect", "escollect-db-pg-shop")), "every service runs")
+check(active("esgate", "esview", "esapprove", "esmcp-pg-shop", "esmcp-jira", "esstore", "escollect", "escollect-db-pg-shop"), "every service runs")
 ini = read(ETC + "/office.ini")
 check("[postgres pg-shop]" in ini and "[system jira]" in ini and "jira-token-typed" not in ini and os.stat(ETC + "/office.ini").st_mode & 0o777 == 0o600,
       "the answers are kept without the keys")
@@ -400,6 +410,58 @@ run("systemctl", "reset-failed", "esmcp-jira", quiet=True)
 run("systemctl", "restart", "esmcp-jira", quiet=True)
 check(waits(lambda: run(install, "--status", quiet=True)[0] == 0), "with its settings corrected, everything is well again")
 
+# 4а. Кого звать, названо один раз, у шлюза: серверы и сборщик базы берут это
+# оттуда (P-1051). Что вписано в настройки рукой, переживает изменённые ответы
+# (P-1052) — и обновление, ниже.
+check(re.search(r"^alerts +nobody is told of an action in jira, pg-shop that waits", text, re.M) is not None, "--status says that nobody is told of an action that waits")
+
+
+def by_hand(name, change):
+    with open(ETC + "/" + name, "r+", encoding="utf-8") as f:  # права и владелец — прежние
+        v = json.load(f)
+        change(v)
+        f.seek(0)
+        f.truncate()
+        json.dump(v, f, indent=2)
+
+
+def hand_made(name):
+    return json.loads(read(ETC + "/" + name))
+
+
+def stays():
+    return (hand_made("esmcp/pg-shop/mcp.json").get("statement_timeout"), hand_made("esmcp/jira/mcp.json")["http"].get("action_timeout"),
+            hand_made("escollect/receipts.json").get("metrics_listen"), hand_made("escollect/db-pg-shop.json").get("metrics_listen"))
+
+
+HAND, HOOK = ("31s", "19s", "127.0.0.1:19465", "127.0.0.1:19467"), [{"type": "json", "url": "http://127.0.0.1:19081/hook"}]
+by_hand("esgate/gate.json", lambda v: v.update(notify={"to": HOOK, "language": "ru"}))
+by_hand("esmcp/pg-shop/mcp.json", lambda v: v.update(statement_timeout=HAND[0]))
+by_hand("esmcp/jira/mcp.json", lambda v: v["http"].update(action_timeout=HAND[1]))
+by_hand("escollect/receipts.json", lambda v: v.update(metrics_listen=HAND[2]))
+by_hand("escollect/db-pg-shop.json", lambda v: v.update(metrics_listen=HAND[3]))
+key = write(work + "/jira.login", login + "\n", 0o600)
+ini = ini.replace("title = Warehouse", "title = Stock").replace("secret.login = %s/.install/jira.login" % ETC, "title = Tasks\nsecret.login = " + key)
+code, text = run(install, "--answers", write(work + "/office.ini", ini), "--yes")
+os.remove(key)
+check(code == 0 and "title = Tasks" in ini and stays() == HAND, "other titles in the answers, and what was written into the settings by hand stays: %s" % (stays(),))
+check(hand_made("esmcp/jira/mcp.json").get("notify") == {"to": HOOK} and hand_made("escollect/db-pg-shop.json")["postgres"].get("notify", {}).get("to") == HOOK,
+      "the server of a system and the collector of a database tell those whom the gateway tells")
+code, text = run(install, "--status")
+check(code == 0 and re.search(r"^alerts +to json$", text, re.M) is not None, "--status says who is told")
+
+
+def told(kind):
+    return [r for r in SEEN if r["path"] == "/hook" and '"%s"' % kind in r["body"]]
+
+
+# Другое изменение, чем выше: о том же самом второй раз не зовут.
+ok, text = call(tokens["ivanov"], ports["pg-shop"], "execute", {"sql": "UPDATE orders SET status = 'returned'"})
+check(not ok and waits(lambda: told("needs-approval")), "a request for approval in the database reaches people")
+for i in range(12):
+    ok, text = call(tokens["ivanov"], ports["jira"], "update_issue", {"key": "SUP-1", "fields": {"priority": ("High", "Low")[i % 2]}})
+check(not ok and waits(lambda: told("refused")), "an agent stopped at a limit in Jira: the server itself tells: " + text[:120])
+
 # 5. Файл ответов: новое добавляется, работающее не трогается. Ключ прежней
 # системы уже удалён — её настройки остаются.
 before = pids()
@@ -437,16 +499,26 @@ code, text = run(install, "--answers", more, "--yes", quiet=True)
 check(code == 0 and pids() == before and re.findall(r"the token of (\S+): estk_", text) == ["c.park"] and "2 people of" in text, "a table that has grown: only the new employee gets a token")
 
 # 6. Обновление теми же программами и удаление: данные остаются.
-conf = ETC + "/esmcp/jira/mcp.json"
+# Опечатка, оставленная руками, работающей службе не мешает: обновление узнаёт
+# о ней до остановки, и работает всё, как работало (P-1053).
+gate, conf = ETC + "/esgate/gate.json", ETC + "/esmcp/jira/mcp.json"
+kept, before = read(gate), pids()
+write(gate, kept.replace("{", '{\n  "no_such_setting": 1,', 1), 0o640)
+code, text = run(install, "--update", quiet=True)
+check(code != 0 and "no_such_setting" in text and "would not start again" in text and pids() == before, "a slip in the gateway's settings: --update says so before it stops anything")
+write(gate, kept, 0o640)
 kept = read(conf)
 write(conf, kept.replace('"system"', '"no_such_setting": 1,\n  "system"', 1), 0o640)
 code, text = run(install, "--update", quiet=True)
 check(code != 0 and re.search(r"jira \.\.\. did not finish\n    ", text) and "no_such_setting" in text and "--name jira" in text, "--update shows the whole of a step that did not finish, and the reason")
-check(all(active(u) for u in ("esgate", "esmcp-pg-shop", "esmcp-jira")), "and every service still works")
+check(pids()["esmcp-jira"] == before["esmcp-jira"] and active("esgate", "esmcp-pg-shop", "esmcp-jira") and
+      call(tokens["ivanov"], ports["jira"], "get_issue", {"key": "SUP-1"})[0] and call(tokens["ivanov"], ports["pg-shop"], "actions", {})[0],
+      "and every service still works: the server with the slip was not stopped")
 write(conf, kept, 0o640)
 code, text = run(install, "--update")
 steps = re.findall(r"(?m)^\[(\d+) of (\d+)\] .* \.\.\. (.*)$", text)
 check(code == 0 and "BAD" not in text, "--update ends with a good status")
+check(stays() == HAND, "what was written into the settings by hand stays after an update too: %s" % (stays(),))
 check(steps and len(steps) == int(steps[0][1]) and all(s[2] == "done" for s in steps) and len(text.splitlines()) < 40, "it prints one line for a step: %d lines in all" % len(text.splitlines()))
 ok, text = call(tokens["ivanov"], ports["pg-shop"], "actions", {})
 check(ok, "the agent goes on after the update")
@@ -456,7 +528,7 @@ check("pg_drop_replication_slot" in text, "--remove says how to drop the slot of
 check(json.loads(read(ETC + "/server.json"))["servers"] == {}, "the files of new employees name no server that is gone")
 check(all(os.path.exists(p) for p in (ETC + "/users.json", ETC + "/office.ini", VAR + "/esgate/keys/gate.key", VAR + "/store", VAR + "/esmcp/pg-shop/receipts/receipts.jsonl")), "the data and the settings stay")
 code, text = run(install, "--answers", ETC + "/office.ini", "--yes", quiet=True)
-check(code == 0 and all(active(u) for u in ("esgate", "esmcp-pg-shop", "esmcp-jira", "esstore")), "the kept answers bring the office back, with its keys and data" + ("" if code == 0 else ": " + text[-1500:]))
+check(code == 0 and active("esgate", "esmcp-pg-shop", "esmcp-jira", "esstore"), "the kept answers bring the office back, with its keys and data" + ("" if code == 0 else ": " + text[-1500:]))
 ok, text = call(tokens["ivanov"], ports["pg-shop"], "query", {"sql": "SELECT count(*) FROM orders"})
 check(ok, "and the tokens of the employees work: " + text[:80])
 print("all of it is well")

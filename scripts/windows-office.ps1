@@ -13,7 +13,8 @@
 # одобрениями — одним запуском, токены повторены в конце; файл сотрудника сам
 # называет серверы из его прав; личное уходит своей модели; -Status видит
 # остановленную службу; повтор с теми же ответами не трогает ничего, с новыми —
-# только новое; мастер по ответам человека добавляет базу (с PostgreSQL на
+# только новое; вписанное в настройки рукой остаётся, а кого звать, названо один
+# раз, у шлюза; мастер по ответам человека добавляет базу (с PostgreSQL на
 # машине — и роль в ней); install-store.ps1 пишет список для хранилища, берёт
 # его набор и ставит сборщик; -Update и -Remove. Что умеют сами установщики —
 # scripts/windows-check.ps1; то же на Linux — scripts/office-check.py.
@@ -72,6 +73,14 @@ function Pids { $o = @{}; foreach ($s in @(Get-CimInstance Win32_Service | Where
 # Moved — службы, чей процесс сменился; звать как @(Moved ...).
 function Moved($before) { $now = Pids; return @($before.Keys | Where-Object { $now[$_] -ne $before[$_] } | Sort-Object) }
 function Waits([scriptblock] $cond) { for ($i = 0; $i -lt 40; $i++) { if (& $cond) { return $true }; Start-Sleep -Seconds 1 }; return $false }
+# ByHand — правка файла настроек, как её сделал бы человек в редакторе.
+function ByHand([string] $name, [scriptblock] $change) {
+    $f = Join-Path $data $name
+    $v = [IO.File]::ReadAllText($f) | ConvertFrom-Json
+    $null = & $change $v
+    [IO.File]::WriteAllText($f, ($v | ConvertTo-Json -Depth 12))
+}
+function Setting([string] $name) { return ([IO.File]::ReadAllText((Join-Path $data $name)) | ConvertFrom-Json) }
 function Ini([string] $name, [string] $text) { $f = Join-Path $work $name; [IO.File]::WriteAllText($f, $text.Replace("`r`n", "`n").Replace("`n", "`r`n")); return $f }
 
 function Fetch([string] $uri, [hashtable] $headers, [string] $body) {
@@ -183,6 +192,20 @@ try {
     $r = Office @("-Status")
     Check ($r.Code -eq 1 -and $r.Text -match "(?m)^BAD  jira" -and $r.Text -match "Not right: esmcp-jira") "-Status names the server that is stopped, with exit code 1"
     Start-Service "esmcp-jira"
+    # Кого звать, названо один раз, у шлюза (P-1051); вписанное рукой остаётся,
+    # когда ответы другие (P-1052).
+    Check ($r.Text -match "(?m)^alerts +nobody is told of an action in jira that waits") "-Status says that nobody is told of an action that waits"
+    ByHand "esgate\gate.json" { param($v) $v | Add-Member notify ([pscustomobject]@{ to = @([pscustomobject]@{ type = "json"; url = "http://127.0.0.1:18080/hook" }) }) }
+    ByHand "esmcp\jira\mcp.json" { param($v) $v.http | Add-Member action_timeout "19s"; $v | Add-Member allowed_origins @("https://tools.office.example") }
+    $jira = $jira.Replace("kind = jira", "kind = jira`ntitle = Tasks")
+    $r = Office @("-Answers", (Ini "office.ini" "$own$jira"))
+    $now = Setting "esmcp\jira\mcp.json"
+    Check ($r.Code -eq 0 -and $now.http.PSObject.Properties["action_timeout"] -and $now.http.action_timeout -eq "19s" -and @($now.allowed_origins) -contains "https://tools.office.example" -and $now.PSObject.Properties["approvals"]) "another title in the answers, and what was written into the settings by hand stays"
+    Check ($now.PSObject.Properties["notify"] -and @($now.notify.to).Count -eq 1 -and @($now.notify.to)[0].url -eq "http://127.0.0.1:18080/hook") "the server tells those whom the gateway tells"
+    $null = Call $ivanov.token $about.servers.jira "update_issue" @{ key = "SUP-1"; fields = @{ priority = "High" } }
+    Check (Waits { [IO.File]::ReadAllText($seen) -match '(?m)^POST /hook .*needs-approval' }) "a request for approval reaches people"
+    $r = Office @("-Status")
+    Check ($r.Code -eq 0 -and $r.Text -match "(?m)^alerts +to json\s*$") "-Status says who is told"
     $before = Pids
     $r = Office @("-Answers", (Join-Path $work "office.ini"))
     Check ($r.Code -eq 0 -and $r.Text -match "Nothing to do" -and @(Moved $before).Count -eq 0) "the same answers once more: nothing is done, nothing is restarted"
@@ -270,10 +293,26 @@ try {
     Check (@($sent).Count -eq 5 -and @($sent | Where-Object { $_.glob -eq "C:/ProgramData/evidencestore/esmcp/jira/receipts/receipts.jsonl*" }).Count -eq 1 -and @(Get-ChildItem ([IO.Path]::GetTempPath()) -Filter "es-bundle-*").Count -eq 0) "one source for each chain; the unpacked bundle with its keys is gone"
     $r = Office @("-Status")
     Check ($r.Code -eq 1 -and $r.Text -match "(?m)^\s*BAD\s+collector office") "-Status names the collector that does not reach the store"
+    ByHand "escollect\office\collector.json" { param($v) $v | Add-Member metrics_listen "127.0.0.1:19465" }
+    $null = Store @()
+    $kept = Setting "escollect\office\collector.json"
+    Check ($kept.PSObject.Properties["metrics_listen"] -and $kept.metrics_listen -eq "127.0.0.1:19465" -and @($kept.sources).Count -eq 5) "what was written into its settings by hand stays on the next run"
     $r = Store @("-Remove")
     Check ($r.Code -eq 0 -and (Waits { -not (Get-Service -Name "escollect-office" -ErrorAction SilentlyContinue) }) -and (Test-Path (Join-Path $colDir "pki\esgate.key"))) "-Remove deletes the service and keeps its settings"
 
-    # 6. Обновление, удаление и возврат по тем же ответам.
+    # 6. Обновление, удаление и возврат по тем же ответам. Опечатка, оставленная
+    # руками, работающей службе не мешает: обновление узнаёт о ней до первой
+    # остановки (P-1053).
+    $before = Pids
+    foreach ($slip in "esgate\gate.json", "esmcp\jira\mcp.json") {
+        $kept = [IO.File]::ReadAllText((Join-Path $data $slip))
+        ByHand $slip { param($v) $v | Add-Member no_such_setting 1 }
+        $r = Office @("-Update")
+        $same = if ($slip -like "esgate*") { @(Moved $before).Count -eq 0 } else { @(Moved $before) -notcontains "esmcp-jira" }
+        Check ($r.Code -ne 0 -and $r.Text -match "no_such_setting" -and ($r.Text -replace '\s+', '') -match "wouldnotstartagain" -and $same -and
+            (Call $ivanov.token $about.servers.jira "get_issue" @{ key = "SUP-1" }).Ok) "a slip in ${slip}: -Update says so before it stops the service, and the service works on"
+        [IO.File]::WriteAllText((Join-Path $data $slip), $kept)
+    }
     $before = Pids
     $r = Office @("-Update")
     # Страница одобрений перезапускается, только когда её программа другая.

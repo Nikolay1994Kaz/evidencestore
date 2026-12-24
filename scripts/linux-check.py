@@ -197,6 +197,11 @@ def pid(unit):
     return run("systemctl", "show", "-p", "MainPID", "--value", unit, quiet=True)[1].strip()
 
 
+def pids():
+    """Процессы всех служб установки: те же числа — никто не останавливался."""
+    return {u: pid(u[:-8]) for u in os.listdir(UNITS) if u.startswith(("esgate", "esview", "esmcp-", "esapprove")) and u.endswith(".service")}
+
+
 def certbot(n, src):
     """Сертификат le.example, как его хранит certbot: версия n в archive, ссылки на неё в live."""
     arch, live = LE + "/archive/le.example", LE + "/live/le.example"
@@ -440,9 +445,14 @@ check(read(SERVER) == server_text and read(ETC + "/tls/tls.crt") == crt and "loc
       "it keeps the certificate and the server file, and checks the certificate again")
 
 # 5a. Настройки, с которыми шлюз не запустится (список сотрудников — не JSON):
-# отказ до запуска служб, с причиной на экране.
-users_text = read(USERS)
+# работающий не остановлен (P-1053), а остановленный не запускается; причина —
+# на экране.
+users_text, running = read(USERS), pids()
 write(USERS, "{")
+code, text = run(install)
+check(code != 0 and "users.json" in text and "nothing is stopped" in text and pids() == running,
+      "files the gateway would not start with again: the script says so, and the gateway works on")
+run("systemctl", "stop", "esgate", "esview", quiet=True)
 code, text = run(install)
 check(code != 0 and "the gateway does not start with" in text and "users.json" in text and not active("esgate"),
       "settings the gateway would not start with are refused before the services start")
@@ -695,6 +705,9 @@ check(waits(lambda: tools(sidorov) == ["actions", "execute", "query"]), "the rul
 # Шаг правил не прошёл (ключ дважды, P-858) — настройки сервера как были, с
 # прежним пределом, а не без него (P-857). Файл исправлен — предел уходит в
 # правила.
+# Прежний вид настроек нынешняя программа не берёт, а поставлена она: службу
+# останавливает проверка (P-1053).
+run("systemctl", "stop", "esmcp-pg-shop", quiet=True)
 pg_text = read(mconf)
 old_style = {k: x for k, x in json.loads(pg_text).items() if k not in ("policy", "service")}
 old_style["action_row_limit"] = 700
@@ -729,16 +742,26 @@ r["rules"] = [x for x in r["rules"] if x["service"] != "1c-trade"]
 without_1c = json.dumps(r, ensure_ascii=False, indent=2) + "\n"
 
 
+def other_program(text=""):
+    """На месте esmcp — другая программа: установщик поставит свою и перезапустит все серверы. Без текста — та же, но другого выпуска."""
+    other = work + "/esmcp-other"
+    if text:
+        write(other, text)
+    else:
+        shutil.copy(dist + "/esmcp", other)
+        with open(other, "ab") as f:
+            f.write(b"\0")
+    os.chmod(other, 0o755)
+    os.replace(other, "/usr/local/bin/esmcp")
+
+
 def earlier_install(settings):
     """Прежняя установка: другая программа (установщик поставит свою), настройки 1c-trade без файла правил, правила — без её правил и с группой esgate."""
     write(onec_conf, settings)
     write(RULES, without_1c)
     shutil.chown(RULES, "root", "esgate")
-    other = work + "/esmcp-other"
-    shutil.copy(dist + "/esmcp", other)
-    with open(other, "ab") as f:
-        f.write(b"\0")
-    os.replace(other, "/usr/local/bin/esmcp")
+    # Программа до общих правил: проверять настройки (-check) она не умеет.
+    other_program('#!/bin/sh\necho "flag provided but not defined: -check" >&2\nexit 2\n')
 
 
 earlier_install(json.dumps(old_style, ensure_ascii=False, indent=2) + "\n")
@@ -914,19 +937,52 @@ code, text = run(mcp, "--name", "pg-shop", "--approve-port", "8098")
 urls = [json.loads(read(ETC + "/esmcp/%s/mcp.json" % n))["approvals"]["url"] for n in ("pg-shop", "1c-trade")]
 check(code == 0 and urls == ["https://localhost:8098/"] * 2 and "esmcp-1c-trade: the page of approvals is at https://localhost:8098/ now" in text and
       asks(petrova, 8098)[0] == 200 and active("esmcp-1c-trade") and active("esmcp-pg-shop"), "--approve-port moves the page, and both servers name its new address")
-# Настройки страницы, с которыми она не встанет: причина на экране, всё — как
-# было, и серверы работают.
+# Настройки страницы, с которыми она не встанет: пока страница работает, об
+# этом сказано до первой остановки (P-1053), а остановленной причина — на
+# экране, всё — как было, и серверы работают.
 good_page = read(APPROVE)
 bad_page = json.dumps(dict(json.loads(good_page), no_such_setting=1), ensure_ascii=False, indent=2) + "\n"
 write(APPROVE, bad_page)
-as_was = [read(f) for f in (RULES, mconf)]
+as_was, running = [read(f) for f in (RULES, mconf)], pids()
+code, text = run(mcp, "--name", "pg-shop")
+check(code != 0 and 'unknown field "no_such_setting"' in text and "esapprove works on what it read earlier" in text and pids() == running and
+      [read(f) for f in (RULES, mconf)] == as_was, "settings the page would not start with again: the script says so and stops nothing")
+run("systemctl", "stop", "esapprove", quiet=True)
 code, text = run(mcp, "--name", "pg-shop")
 check(code != 0 and 'unknown field "no_such_setting"' in text and read(APPROVE) == bad_page and [read(f) for f in (RULES, mconf)] == as_was and
       "started again: esmcp-pg-shop" in text and waits(lambda: active("esmcp-1c-trade") and active("esmcp-pg-shop")),
-      "settings the page does not take: the reason is on the screen, the files are as they were, and the server runs with them")
+      "the same with the page stopped: the reason is on the screen, the files are as they were, and the server runs with them")
 write(APPROVE, good_page)
 code, text = run(mcp, "--name", "pg-shop")
 check(code == 0 and active("esapprove") and active("esmcp-pg-shop"), "with the page's settings corrected, everything runs")
+
+# Опечатка в файле, который службы ещё не прочли заново: работать она не
+# мешает, а остановленная служба уже не поднялась бы. Установщики узнают о ней
+# до первой остановки (P-1053): процессы — те же, и агент работает.
+running, good_files = pids(), {f: read(f) for f in (GATE, VIEW, RULES, mconf, onec_conf)}
+
+
+def typo(path, text):
+    """Файл с опечаткой: сценарий останавливается с причиной, службы — те же процессы."""
+    write(path, text)
+    code, out = run(*(install,) if path in (GATE, VIEW) else (mcp, "--name", "pg-shop"))
+    write(path, good_files[path])
+    return code != 0 and "would not start again" in out and "nothing is stopped" in out and pids() == running, out
+
+
+for f, name in (GATE, "esgate"), (VIEW, "esview"), (mconf, "esmcp-pg-shop"):
+    ok, text = typo(f, json.dumps(dict(json.loads(good_files[f]), no_such_setting=1), ensure_ascii=False, indent=2) + "\n")
+    check(ok and 'unknown field "no_such_setting"' in text and name + " works on what it read earlier" in text, "a slip in the settings of %s is found before anything is stopped" % name)
+r = json.loads(good_files[RULES])
+r["rules"][0]["no_such_limit"] = 1
+ok, text = typo(RULES, json.dumps(r, ensure_ascii=False, indent=2) + "\n")
+check(ok and "no_such_limit" in text and tools(petrov) == ["actions", "execute", "query"], "a slip in the rules: the same, and the agents work on")
+# Новая программа перезапускает все серверы: спрошен каждый, не один названный.
+other_program()
+ok, text = typo(onec_conf, json.dumps(dict(json.loads(good_files[onec_conf]), no_such_setting=1), ensure_ascii=False, indent=2) + "\n")
+check(ok and "esmcp-1c-trade works on what it read earlier" in text, "a new program, and a slip in the settings of another server: nothing is stopped either")
+code, text = run(mcp, "--name", "pg-shop")
+check(code == 0 and waits(lambda: active("esmcp-1c-trade") and active("esmcp-pg-shop")), "with the files corrected, the new program is in place and both servers run")
 
 # 5d. --force с локальной моделью: настройки заново, три обычных маршрута с
 # адресом локальной модели; серверы действий на странице остаются.

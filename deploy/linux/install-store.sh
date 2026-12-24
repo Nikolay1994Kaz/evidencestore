@@ -308,13 +308,19 @@ elif cmd == "view-has":
     sys.exit(0 if any(isinstance(a, dict) and a.get("name") for a in load(sys.argv[2]).get("actions") or []) else 3)
 elif cmd == "receipts":
     # Сборщик квитанций: по источнику на каждую цепочку квитанций машины.
+    # Что в файл вписали рукой (metrics_listen, свой источник), в нём и
+    # остаётся: пишется он при каждом запуске, и при обновлении (P-1052).
     out, conn, pki, spool = sys.argv[2:6]
     c = load(conn)
-    v = {"server": c["server"], "ca": pki + "/ca.crt", "store_key": c["store_key"], "sources": []}
+    v = load(out) if os.path.getsize(out) else {}
+    was = {s.get("cert"): s for s in v.get("sources") or []}
+    v.update({"server": c["server"], "ca": pki + "/ca.crt", "store_key": c["store_key"], "sources": []})
     for a in sys.argv[6:]:
         name, mask = a.split("=", 1)
-        v["sources"].append({"cert": "%s/%s.crt" % (pki, name), "key": "%s/%s.key" % (pki, name), "spool_dir": "%s/%s" % (spool, name),
+        cert = "%s/%s.crt" % (pki, name)
+        v["sources"].append({**was.pop(cert, {}), "cert": cert, "key": "%s/%s.key" % (pki, name), "spool_dir": "%s/%s" % (spool, name),
                              "glob": mask, "from_start": True})
+    v["sources"] += was.values()
     save(out, v)
 elif cmd == "pg-source":
     # Имя источника базы, на которое ссылаются намерения сервера: у каждой базы
@@ -354,7 +360,7 @@ elif cmd == "database":
     if undo_out != "-":
         files.append(undo_receipts)
         keys.append(undo_key)
-    v = {"server": c["server"], "ca": pki + "/ca.crt", "store_key": c["store_key"], "cert": "%s/%s.crt" % (pki, src), "key": "%s/%s.key" % (pki, src),
+    v = {**was, "server": c["server"], "ca": pki + "/ca.crt", "store_key": c["store_key"], "cert": "%s/%s.crt" % (pki, src), "key": "%s/%s.key" % (pki, src),
          "spool_dir": "%s/%s" % (spool, src),
          "postgres": dict(pg, dsn=login(tap, pg.get("dsn")), slot="es_tap_" + tag, publication="es_pub_" + tag, dir="%s/%s/index" % (spool, src),
                           mcp_roles=[role], undo_roles=[undo], tables=tables.split(",") if tables else pg["tables"],
