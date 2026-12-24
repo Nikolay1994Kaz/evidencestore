@@ -8,7 +8,9 @@
   стоят в программах, скриптах и заметках к выпускам: на них уже ссылаются;
 - каждая страница docs/ есть в указателе docs/README.md;
 - каждый флаг программы есть в docs/cli.md, и лишних там нет;
-- примеры JSON разбираются, кавычки ``` закрыты.
+- примеры JSON разбираются, кавычки ``` закрыты;
+- у каждой таблицы есть шапка, и столбцов в строке столько же, сколько в ней:
+  строка, выпавшая из таблицы, на GitHub видна текстом с чертами.
 
 Код возврата 1 — есть что чинить.
 """
@@ -178,6 +180,22 @@ def flags(all_files):
             say("docs/cli.md", f"the page gives {prog} the flag -{x}, and the program does not have it")
 
 
+def tables(pages):
+    cells = lambda line: len(re.sub(r"`[^`]*`|\\\|", "", line).strip().strip("|").split("|"))
+    for p in pages:
+        width, lines = 0, page(p)[0].split("\n") + [""]
+        for n, line in enumerate(lines[:-1], 1):
+            if not line.lstrip().startswith("|"):
+                width = 0
+            elif not width:
+                width = cells(line)
+                if not re.fullmatch(r"\s*\|(\s*:?-+:?\s*\|)+\s*", lines[n]):
+                    say(f"{p}:{n}", "a row of a table without the head of the table")
+                    width = -1
+            elif width > 0 and cells(line) != width:
+                say(f"{p}:{n}", f"{cells(line)} columns in a table of {width}")
+
+
 def examples(pages):
     for p in pages:
         for n, block in page(p)[1]:
@@ -204,6 +222,7 @@ def main():
     index(all_files)
     flags(all_files)
     examples([p for p in pages if not p.startswith("docs/dev/")])
+    tables([p for p in pages if not p.startswith("docs/dev/")])
     print(f"docs-check: {len(pages)} pages, {'all is well' if not bad else f'{bad} to fix'}")
     return 1 if bad else 0
 

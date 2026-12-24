@@ -427,7 +427,10 @@ func TestConfirmedPlaceIsNotCut(t *testing.T) {
 func TestTornTailSearchGaveUpIsSaid(t *testing.T) {
 	dir := t.TempDir()
 	l := openLog(t, dir, Options{}, nil)
-	if _, err := l.Append([][]byte{rec(1), bigRec(t, 3<<20)}); err != nil {
+	// Тело — сплошь «длины» в 512 КБ: бюджет кончается всегда. На случайных
+	// байтах он раз на тысячу прогонов не кончался, и хвост отрезался (P-1047).
+	junk := bytes.Repeat([]byte{0, 8, 0, 0}, 3<<18)
+	if _, err := l.Append([][]byte{rec(1), junk}); err != nil {
 		t.Fatal(err)
 	}
 	l.Close()

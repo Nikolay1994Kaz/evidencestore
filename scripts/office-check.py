@@ -233,8 +233,8 @@ def wipe():
 
 if len(sys.argv) < 2 or os.geteuid() != 0:
     sys.exit("usage: sudo python3 scripts/office-check.py DIST [--wipe]")
+bins = os.path.abspath(sys.argv[1])  # до chdir: sudo не передаёт PWD
 os.chdir("/")
-bins = os.path.abspath(sys.argv[1]) if os.path.isabs(sys.argv[1]) else os.path.join(os.environ.get("PWD", "/"), sys.argv[1])
 if "--wipe" in sys.argv:
     wipe()
 if os.path.exists(ETC) or os.path.exists(VAR):
