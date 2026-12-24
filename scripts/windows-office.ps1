@@ -202,7 +202,8 @@ try {
     $now = Setting "esmcp\jira\mcp.json"
     Check ($r.Code -eq 0 -and $now.http.PSObject.Properties["action_timeout"] -and $now.http.action_timeout -eq "19s" -and @($now.allowed_origins) -contains "https://tools.office.example" -and $now.PSObject.Properties["approvals"]) "another title in the answers, and what was written into the settings by hand stays"
     Check ($now.PSObject.Properties["notify"] -and @($now.notify.to).Count -eq 1 -and @($now.notify.to)[0].url -eq "http://127.0.0.1:18080/hook") "the server tells those whom the gateway tells"
-    $null = Call $ivanov.token $about.servers.jira "update_issue" @{ key = "SUP-1"; fields = @{ priority = "High" } }
+    # Другое изменение, чем в разделе 2: о том же самом второй раз не зовут.
+    $null = Call $ivanov.token $about.servers.jira "update_issue" @{ key = "SUP-1"; fields = @{ priority = "Medium" } }
     Check (Waits { [IO.File]::ReadAllText($seen) -match '(?m)^POST /hook .*needs-approval' }) "a request for approval reaches people"
     $r = Office @("-Status")
     Check ($r.Code -eq 0 -and $r.Text -match "(?m)^alerts +to json\s*$") "-Status says who is told"
