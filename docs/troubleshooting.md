@@ -230,6 +230,7 @@ More: [a certificate the machines trust already](group-policy.md#a-certificate-t
 | `administrator rights were not given (…)`; on Linux `root rights were not given (…)` | Somebody answered No, or `sudo` failed | Start `essetup` again and answer Yes |
 | `… is not a JSON object: the setup leaves it alone; fix or remove it and run the program again` | The settings file of Claude Code on this machine is damaged | Repair it, or remove it |
 | Codex on Windows refuses every command: `blocked by policy` | No sandbox is set | `windows.sandbox = "unelevated"` in `config.toml` |
+| `the head of the chain … could not be saved … Access is denied`, now and then, with several agents at once | v0.10.0 and older on Windows: one session reads the state of the server while another writes it | Repeat the call. The [next release](releases/unreleased.md) does not do it |
 
 More messages: [employees' machines](employees-machines.md#if-something-goes-wrong), [a group policy](group-policy.md#if-something-goes-wrong).
 

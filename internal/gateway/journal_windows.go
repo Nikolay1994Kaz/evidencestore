@@ -21,6 +21,9 @@ package gateway
 //   - os.OpenFile открывает без FILE_SHARE_DELETE: пока файл открыт, его не
 //     переименовать. Здесь — с ним: ротация переименованием работает, как на
 //     Unix, и сборщик открывает журналы так же (collector, openLog);
+//   - os.Rename (MoveFileEx) не ставит файл на место открытого, даже если его
+//     открыли с FILE_SHARE_DELETE, а голову сеансы читают без замка. Здесь —
+//     переименование с семантикой POSIX (replace);
 //   - где легла запись дескриптора «только в конец» (FILE_APPEND_DATA),
 //     Windows не говорит: указатель файла стоять за ней не обязан. Конец
 //     записи — конец файла под замком писателей (writeEnd);
@@ -31,6 +34,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -109,6 +114,32 @@ func openFile(path string, flag int, _ os.FileMode) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: errReparse}
 	}
 	return os.NewFile(uintptr(h), path), nil
+}
+
+// replaceWait — сколько самое большее replace ждёт, пока чужая программа
+// отпустит файл. Переменная — для тестов.
+var replaceWait = 2 * time.Second
+
+// replace ставит tmp на место path, хотя path кто-то читает: читатель дочитывает
+// прежний файл, как на Unix (P-1045). os.Root.Rename просит у NTFS именно это
+// (FILE_RENAME_POSIX_SEMANTICS), а где так не умеют (FAT, сетевой диск, Windows
+// до 2016 года), заменяет по-старому и отказывает, пока файл открыт. Отказ
+// бывает и на NTFS: антивирус или копирование держат файл без
+// FILE_SHARE_DELETE. То и другое — доли секунды, поэтому — ещё раз.
+func replace(tmp, path string) error {
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	until := time.Now().Add(replaceWait)
+	for wait := time.Millisecond; ; wait = min(2*wait, 100*time.Millisecond) {
+		err := dir.Rename(filepath.Base(tmp), filepath.Base(path))
+		if err == nil || !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || time.Now().After(until) {
+			return err
+		}
+		time.Sleep(wait)
+	}
 }
 
 // isLink — openFile отказал потому, что на месте пути точка повторной

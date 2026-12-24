@@ -44,6 +44,10 @@ func openFile(path string, flag int, perm os.FileMode) (*os.File, error) {
 	return os.OpenFile(path, flag|unix.O_NOFOLLOW|unix.O_NONBLOCK, perm)
 }
 
+// replace ставит tmp на место path: читатель, у которого path открыт, дочитывает
+// прежний файл.
+func replace(tmp, path string) error { return os.Rename(tmp, path) }
+
 // isLink — openFile отказал потому, что на месте пути ссылка.
 func isLink(err error) bool { return errors.Is(err, unix.ELOOP) }
 

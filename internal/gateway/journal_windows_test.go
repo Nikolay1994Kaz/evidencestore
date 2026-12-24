@@ -132,6 +132,57 @@ func TestWindowsLockLeavesTheFileReadable(t *testing.T) {
 	}
 }
 
+// Голову читают без замка, пока её пишут: квитанция ложится, хотя прежняя голова
+// открыта, и читатель дочитывает прежнюю (P-1045). Чужая программа, которая
+// открыла голову без FILE_SHARE_DELETE, не даёт её заменить, пока не закроет:
+// квитанция ждёт, а не отказывает.
+func TestWindowsHeadIsReplacedWhileItIsOpen(t *testing.T) {
+	key := receiptKey(t, 66)
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	head := DefaultHead(filepath.Join(t.TempDir(), "gw.key"), path, "esgate")
+	write := func(action string) error {
+		_, err := AppendHead(path, head, key, "esgate", Draft{Time: at, Action: action, Step: "request"})
+		return err
+	}
+	if err := write("a-1"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := openFile(head, os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer func(d time.Duration) { replaceWait = d }(replaceWait)
+	replaceWait = 0 // ждать здесь нечего: читатель голову не отпустит
+	if err := write("a-2"); err != nil {
+		t.Fatalf("a receipt while a session reads the head: %v", err)
+	}
+	if got, err := io.ReadAll(r); err != nil || !bytes.Equal(got, before) {
+		t.Fatalf("the reader got another head in the middle: %q, %v", got, err)
+	}
+
+	stranger, err := os.Open(head) // без FILE_SHARE_DELETE
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := write("a-3"); !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Fatalf("a receipt while a stranger holds the head: %v", err)
+	}
+	replaceWait = 10 * time.Second
+	time.AfterFunc(150*time.Millisecond, func() { stranger.Close() })
+	if err := write("a-3"); err != nil {
+		t.Fatalf("a receipt after the stranger let the head go: %v", err)
+	}
+	h, _, ok, err := readHead(head)
+	if err != nil || !ok || h.Seq != 3 {
+		t.Fatalf("the head: %+v, %v, %v", h, ok, err)
+	}
+}
+
 // Голова указывает сразу за последней квитанцией, хоть файл и начинался с
 // чужих строк: следующая квитанция читает файл от этого места, а не сначала.
 func TestWindowsHeadEndsAtTheReceipt(t *testing.T) {
