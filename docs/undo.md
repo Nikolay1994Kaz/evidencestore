@@ -191,6 +191,7 @@ What the agent can do with them:
 - It does not undo an undo: that would make the first change again.
 - The undo counts as an action. The limits of the rule hold for it, and so does [the approval by a person](approvals.md).
 - The answer of `undo_preview` has `to_apply`, `already_as_before`, `conflicts_total` and up to 20 `conflicts`. The answer of `undo_apply` has the number of the undo, its transaction, `applied`, and `differs_from_before` when [triggers](#triggers) changed the values.
+- With `log_reads` or a limit of reads in the rule, a preview is [a read](reads.md#what-a-receipt-of-a-read-holds): it leaves a receipt and counts toward the limit. The `conflicts` of `undo_apply` then name the rows without their values.
 - If the store has another transaction under this id, the undo is refused, and the agent is told to ask a person.
 
 ## What cannot be undone

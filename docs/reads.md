@@ -129,7 +129,7 @@ action 20261224T120000Z-1f2e3d4c5b6a failed and was rolled back: postgres: ERROR
 
 **Past the limit of reads, changes still go through.** The agent is told whether the action is committed, without the numbers of rows and without the words of a trigger. The receipt of such an action has `untold`, and the numbers are in it for people.
 
-**No receipt has the text of such an error**, whatever the rule. A receipt goes to the evidence store, and nothing can be taken out of there. The full text is in the log of the database, where PostgreSQL writes it by itself.
+**No receipt has the text of such an error**, whatever the rule. A receipt goes to the evidence store, and data is erased there only by the month, not by person ([Destroying a month's key](keys.md#destroying-a-months-key)). The full text is in the log of the database, where PostgreSQL writes it by itself.
 
 ## How the limit is counted
 
