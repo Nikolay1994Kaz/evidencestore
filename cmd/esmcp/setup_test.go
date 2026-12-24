@@ -8,6 +8,7 @@ import (
 // -setup-sql берёт роль и пароль из dsn настроек, имена таблиц — через
 // запятую, как их пишет человек.
 func TestSetupSQLFromTheConfig(t *testing.T) {
+	t.Setenv("PGPASSWORD", "the password of the administrator")
 	cfg := &Config{System: "postgres", DSN: "host=127.0.0.1 port=5432 user=esmcp_shop password=secret dbname=shop"}
 	sql, err := setupSQL(cfg, " public.customers, public.orders,", false)
 	if err != nil {

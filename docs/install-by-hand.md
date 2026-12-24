@@ -201,7 +201,7 @@ esmcp -config mcp.json -setup-sql -tables public.customers,public.orders >role.s
 psql -v ON_ERROR_STOP=1 -U postgres -d shop -f role.sql
 ```
 
-The first command prints the SQL that makes the role named in `dsn`, with the rights that the rules need and nothing else. The password is in it as a SCRAM verifier. `-read-only` makes a role that only reads.
+The first command prints the SQL that makes the role named in `dsn`, with the rights that the rules need and nothing else. The password is in it as a SCRAM verifier. It has to stand in `dsn` as `password=`: this command does not read `PGPASSWORD`. `-read-only` makes a role that only reads.
 
 The page of approvals by hand: [`configs/systemd/esapprove.service`](../configs/systemd/esapprove.service).
 

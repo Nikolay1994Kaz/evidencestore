@@ -59,7 +59,7 @@
       "name": "V9 занятую чужой программой голову не ждут",
       "file": "internal/gateway/journal_windows.go",
       "old": " || time.Now().After(until) {",
-      "new": " || true {"
+      "new": " || !until.IsZero() {"
     }
   ]
 }

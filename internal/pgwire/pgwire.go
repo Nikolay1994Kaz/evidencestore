@@ -119,6 +119,12 @@ func ParseDSN(dsn string) (Config, error) {
 	return c, nil
 }
 
+// DSNPassword — пароль, названный в самой строке: PGPASSWORD не в счёт.
+func DSNPassword(dsn string) string {
+	kv, _ := splitDSN(dsn)
+	return kv["password"]
+}
+
 func splitDSN(s string) (map[string]string, error) {
 	out := map[string]string{}
 	for i := 0; i < len(s); {

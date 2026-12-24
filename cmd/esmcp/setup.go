@@ -20,7 +20,9 @@ func setupSQL(cfg *Config, tables string, readOnly bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if c.Password == "" {
+	// Только из dsn: PGPASSWORD у того, кто запускает, — обычно пароль
+	// администратора базы, и роль получила бы его (P-1048).
+	if c.Password = pgwire.DSNPassword(cfg.DSN); c.Password == "" {
 		return "", errors.New("dsn: give the role a password there: -setup-sql sets the same one in the database")
 	}
 	var names []string

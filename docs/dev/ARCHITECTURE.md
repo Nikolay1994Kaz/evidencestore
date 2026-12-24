@@ -267,7 +267,7 @@ checkpoints-conflict.jsonl  головы, которые прежнюю не п�
 go build ./... && go vet ./... && go test -race ./...     # гейт (его же гоняет GitHub Actions на пуш в master, на тег и на PR)
 python3 -B scripts/docs-check.py                          # справка: ссылки и заголовки, каждый ключ каждой программы — в docs/cli.md, примеры JSON; в CI — задание test
 scripts/release.sh dist                                   # бинарники релиза и SHA256SUMS (на тег v* — в Actions)
-python3 scripts/mutate.py <набор> [мутации]               # мутации: каждая поломка должна уронить тест; 84 набора в scripts/mutations/ (3 932 мутаций; 24.12 каждая сверена с кодом)
+python3 scripts/mutate.py <набор> [мутации]               # мутации: каждая поломка должна уронить тест; 84 набора в scripts/mutations/ (3 933 мутации; 24.12 каждая сверена с кодом)
                                                           # (устаревшие набор называет все сразу, до прогона, P-398; наборам pgreview*, officerun и office нужна живая база — PGINPUT_TEST_DSN; L10 и L11 из linuxsetup — root)
 PGINPUT_TEST_DSN="host=… port=… dbname=…" go test ./internal/pginput -run Live -v   # вход postgres и откат на живой базе (14+, wal_level=logical, max_slot_wal_keep_size = 2GB в postgresql.conf); в CI — свой PostgreSQL 17 в Docker (п. 97)
 PGINPUT_CRASH_DSN="host=… port=… dbname=…" go test ./internal/pginput -run TestLiveFenceAfterACrash -v   # забор номера (п. 79): убивает процесс базы — свой кластер, от root или её владельца

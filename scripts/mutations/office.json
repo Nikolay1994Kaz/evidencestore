@@ -180,8 +180,14 @@
   {
    "name": "P11 роль без пароля",
    "file": "cmd/esmcp/setup.go",
-   "old": "\tif c.Password == \"\" {",
-   "new": "\tif c.Password == \"-\" {"
+   "old": "; c.Password == \"\" {",
+   "new": "; c.Password == \"-\" {"
+  },
+  {
+   "name": "P13 пароль роли — из окружения того, кто запустил (P-1048)",
+   "file": "cmd/esmcp/setup.go",
+   "old": "\tif c.Password = pgwire.DSNPassword(cfg.DSN); c.Password == \"\" {",
+   "new": "\tif c.Password == \"\" {"
   },
   {
    "name": "P12 -read-only не дошёл до SQL",

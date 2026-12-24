@@ -54,6 +54,7 @@
 | P-1045 | `internal/gateway/journal.go` `writeRaw` под Windows | **Серьёзно, давно (Windows).** Голову цепочки сеансы читают без замка, а `os.Rename` под Windows не заменяет открытый файл: «Access is denied». Пока один сеанс читал счёт, квитанция другого не ложилась: действие отказывало, а исход уже сделанного оставался `pending` до выяснения. | `TestBigStateIsReadWhileItIsWritten` в CI под Windows | 🟩 переименование с семантикой POSIX (`os.Root.Rename`), чужую программу, которая держит файл, ждёт до 2 с; `TestWindowsHeadIsReplacedWhileItIsOpen`, мутации V8 и V9 |
 | P-1046 | `scripts/office-check.py` | Мелко, проверка. Относительный путь к программам терялся: `sudo` не передаёт `PWD`. | CI: `linux-office` | 🟩 путь — до смены каталога |
 | P-1047 | `internal/evlog/damaged_test.go` `TestTornTailSearchGaveUpIsSaid` | Мелко, проверка, давно. Тест ждал, что поиск исчерпает бюджет на случайных байтах; раз на тысячу с лишним прогонов бюджета хватало, и тест падал. | CI; 2 раза из 2 400 на месте | 🟩 данные постоянные |
+| P-1048 | `cmd/esmcp/setup.go` `setupSQL` | Мелко. Без пароля в `dsn` `esmcp -setup-sql` брал его из `PGPASSWORD` того, кто запускал, — обычно это пароль администратора базы. Роль получала его, а служба с ним не входила. | CI под Windows: там `PGPASSWORD` в окружении машины | 🟩 только из `dsn`; тест ставит `PGPASSWORD` |
 
 ## Прогон целого офиса — 23.12
 
