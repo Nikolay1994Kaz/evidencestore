@@ -97,12 +97,13 @@ func (st *Step) Repeated(key json.RawMessage) (*Doubt, error) {
 	if u == nil {
 		return nil, nil
 	}
-	var want bytes.Buffer
-	if err := json.Compact(&want, key); err != nil {
+	// Тем же видом, каким ключ намерения лежит в состоянии (keyBytes).
+	want, err := json.Marshal(key)
+	if err != nil {
 		return nil, err
 	}
 	for _, d := range slices.Backward(u.Doubts) {
-		if d.Tool == st.b.Common().Tool && now.Sub(d.Time()) <= RepeatKeep && bytes.Equal(d.Key, want.Bytes()) {
+		if d.Tool == st.b.Common().Tool && now.Sub(d.Time()) <= RepeatKeep && bytes.Equal(d.Key, want) {
 			return &d, nil
 		}
 	}

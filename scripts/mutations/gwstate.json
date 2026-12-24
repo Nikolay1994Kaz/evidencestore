@@ -1,13 +1,14 @@
 {
  "packages": [
+  "./internal/lastseen/",
   "./internal/gateway/",
   "./internal/mcpcore/",
   "./internal/mcpserver/",
   "./internal/mcp1c/",
   "./internal/pginput/"
  ],
- "run": "^Test(Chain|Simulation|Usage|Settle|CutOff|APanic|RowsUnknown|ALateOutcome|TwoIntents|Actions|Ledger|IntentWithoutOutcome|Rate|Limit|Window|Role|Outcomes|HeadFailure|AppendTakes|Rotate|Buckets)",
- "note": "Состояние шлюза (DECISIONS п. 91; P-631, P-633, P-634, P-639…P-642, P-648, P-671, P-672, P-673): голова до строки с квитанцией и состоянием, дописывание строки из головы после обрыва и поворота, подтверждение после строки, замок цепочки рядом с головой, State не опережает файл, сборка заново по своим квитанциям текущего файла; состояние ядра MCP (fold): открытые действия с ключом выяснения, расход агента с корзинами, тревоги; выяснение по состоянию: не скажет — unknown с cannot-tell, паника в Fate — без исхода; у PostgreSQL и 1С — ключ и fence; тревога сборщика по cannot-tell. Стерегут тесты chain_test.go, симуляция mcpcore (TestSimulation) и тесты выяснения и пределов.",
+ "run": "^Test(Chain|Simulation|Usage|Settle|CutOff|APanic|RowsUnknown|ALateOutcome|TwoIntents|Actions|Ledger|IntentWithoutOutcome|Rate|Limit|Window|Role|Outcomes|Head|State|BigState|TheLastVersions|ManyFiles|AppendTakes|Rotate|Buckets|Repeated)",
+ "note": "Состояние шлюза (DECISIONS п. 91; P-631, P-633, P-634, P-639…P-642, P-648, P-671, P-672, P-673): голова до строки с квитанцией и состоянием, дописывание строки из головы после обрыва и поворота, подтверждение после строки, замок цепочки рядом с головой, State не опережает файл, сборка заново по своим квитанциям текущего файла; состояние ядра MCP (fold): открытые действия с ключом выяснения, расход агента с корзинами, тревоги; выяснение по состоянию: не скажет — unknown с cannot-tell, паника в Fate — без исхода; у PostgreSQL и 1С — ключ и fence; тревога сборщика по cannot-tell. Память процесса о последних байтах (п. 142, P-1018): разбор берётся из неё, только когда байты те же целиком, запись агента меняется своей копией, а забывается в срок. Большое состояние — основой рядом с головой и частью в ней (B…). Стерегут тесты lastseen_test.go, chain_test.go, heads_test.go, states_test.go, statecode_test.go (прежний пересчёт — эталон), симуляция mcpcore (TestSimulation) и тесты выяснения и пределов.",
  "mutations": [
   {
    "name": "G1 голова до строки не называет квитанцию (Next): упал между ними — строки нет, а состояние её учло",
@@ -48,14 +49,14 @@
   {
    "name": "G7 State отдаёт состояние, пока голова называет квитанцию до строки: читающий опережает файл",
    "file": "internal/gateway/chain.go",
-   "old": "h.ours(abs, c.Name) && h.Next == nil && h.StateOf == h.Hash {",
-   "new": "h.ours(abs, c.Name) && h.StateOf == h.last() {"
+   "old": "h.ours(abs, c.Name) && h.Next == nil {",
+   "new": "h.ours(abs, c.Name) {"
   },
   {
    "name": "G8 отставшее состояние (голова версии без него) не собирается заново",
-   "file": "internal/gateway/chain.go",
-   "old": "\tif o.trusted && o.h.StateOf == h.Hash {\n",
-   "new": "\tif o.trusted {\n"
+   "file": "internal/gateway/states.go",
+   "old": "\t\treturn h.State, h.StateOf == last, nil\n",
+   "new": "\t\treturn h.State, true, nil\n"
   },
   {
    "name": "G9 сборка заново берёт копии прежних строк",
@@ -126,8 +127,8 @@
   {
    "name": "M9 ключ выяснения не держится в состоянии",
    "file": "internal/mcpcore/state.go",
-   "old": "\t\t\tcut.Key = f.SettleKey(Entry{",
-   "new": "\t\t\t_ = f.SettleKey(Entry{"
+   "old": "\t\t\tcut.Key = keyBytes(f.SettleKey(Entry{",
+   "new": "\t\t\t_ = keyBytes(f.SettleKey(Entry{"
   },
   {
    "name": "T1 система не скажет — исхода нет, действие открыто навсегда (как до P-631)",
@@ -156,8 +157,8 @@
   {
    "name": "L1 actions читает список до замка: исход, который выяснил другой, пока вызов ждал, не виден — pending или пустой список после поворота (P-673)",
    "file": "internal/mcpcore/settle.go",
-   "old": "\tif !c.cutIn() {\n\t\treturn c.Latest(n)\n\t}\n\tif ctx == nil {\n\t\tctx = context.Background()\n\t}\n\tunlock, err := c.lockFor(ctx, readLockWait)\n\tif err != nil {\n\t\treturn c.Latest(n)\n\t}\n\tdefer unlock()\n\tif _, err := c.settle(context.WithoutCancel(ctx)); err != nil {\n\t\tc.log.Warn(\"the outcomes of actions cut off in the middle could not be settled for the list of actions: they are shown pending, and the next action tries again\",\n\t\t\t\"err\", err)\n\t}\n\treturn c.Latest(n)\n}",
-   "new": "\tlist, err := c.Latest(n)\n\tif err != nil || !c.cutIn() {\n\t\treturn list, err\n\t}\n\tif ctx == nil {\n\t\tctx = context.Background()\n\t}\n\tunlock, err := c.lockFor(ctx, readLockWait)\n\tif err != nil {\n\t\treturn list, nil\n\t}\n\tdefer unlock()\n\tdone, err := c.settle(context.WithoutCancel(ctx))\n\tif err != nil {\n\t\tc.log.Warn(\"the outcomes of actions cut off in the middle could not be settled for the list of actions: they are shown pending, and the next action tries again\",\n\t\t\t\"err\", err)\n\t}\n\tif done == 0 {\n\t\treturn list, nil\n\t}\n\treturn c.Latest(n)\n}"
+   "old": "\tif !c.cutIn() {\n\t\treturn c.Latest(n)\n\t}\n\tif ctx == nil {\n\t\tctx = context.Background()\n\t}\n\tunlock, err := c.lockFor(ctx, \"\", readLockWait)\n\tif err != nil {\n\t\treturn c.Latest(n)\n\t}\n\tdefer unlock()\n\tif _, err := c.settle(context.WithoutCancel(ctx)); err != nil {\n\t\tc.log.Warn(\"the outcomes of actions cut off in the middle could not be settled for the list of actions: they are shown pending, and the next action tries again\",\n\t\t\t\"err\", err)\n\t}\n\treturn c.Latest(n)\n}",
+   "new": "\tlist, err := c.Latest(n)\n\tif err != nil || !c.cutIn() {\n\t\treturn list, err\n\t}\n\tif ctx == nil {\n\t\tctx = context.Background()\n\t}\n\tunlock, err := c.lockFor(ctx, \"\", readLockWait)\n\tif err != nil {\n\t\treturn list, nil\n\t}\n\tdefer unlock()\n\tdone, err := c.settle(context.WithoutCancel(ctx))\n\tif err != nil {\n\t\tc.log.Warn(\"the outcomes of actions cut off in the middle could not be settled for the list of actions: they are shown pending, and the next action tries again\",\n\t\t\t\"err\", err)\n\t}\n\tif done == 0 {\n\t\treturn list, nil\n\t}\n\treturn c.Latest(n)\n}"
   },
   {
    "name": "C1 1С: fence ответил unknown — неответ, проход выяснения стоит (P-632)",
@@ -176,6 +177,192 @@
    "file": "internal/pginput/receipts.go",
    "old": "\tcase outcome == \"unknown\" && cause == \"cannot-tell\":\n",
    "new": "\tcase outcome == \"unknown\" && cause == \"never\":\n"
+  },
+  {
+   "name": "H2 голова пишется без state_of: состояние собирается заново по файлу при каждой записи",
+   "file": "internal/gateway/heads.go",
+   "old": "\tif of != \"\" {",
+   "new": "\tif of != \"\" && len(state) == 0 {"
+  },
+  {
+   "name": "S2 запись агента забывается на минуту позже срока",
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\tif ms < u.due {",
+   "new": "\t\tif ms < u.due+60_000 {"
+  },
+  {
+   "name": "S3 квитанция правит запись агента, которую читают другие сеансы",
+   "file": "internal/mcpcore/state.go",
+   "old": "\ts = s.fork(a.Agent)\n",
+   "new": "\ts = s.fork(\"\")\n"
+  },
+  {
+   "name": "S4 открытые действия в памяти — общие: закрытое в одном сеансе портит список другого",
+   "file": "internal/mcpcore/statecode.go",
+   "old": "\ts.Open = slices.Clone(s.Open)\n",
+   "new": "\t_ = slices.Clone(s.Open)\n"
+  },
+  {
+   "name": "S5 ключ выяснения в памяти — как дала система, а не как в файле: повтор по нему не узнаётся",
+   "file": "internal/mcpcore/statecode.go",
+   "old": "\t\treturn out\n\t}\n\treturn key // не JSON",
+   "new": "\t\t_ = out\n\t}\n\treturn key // не JSON"
+  },
+  {
+   "name": "S6 действие старше минуты не ложится в корзину, пока агент молчит",
+   "file": "internal/mcpcore/statecode.go",
+   "old": "\t\t\tuntil(it.At + minute)\n",
+   "new": "\t\t\t_ = it\n"
+  },
+  {
+   "name": "S7 запрос на одобрение молчащего агента не забывается",
+   "file": "internal/mcpcore/statecode.go",
+   "old": "\t\tuntil(q.At + askKeep.Milliseconds())\n",
+   "new": "\t\t_ = q\n"
+  },
+  {
+   "name": "S8 изменение, которое второй раз не посылается, у молчащего агента не забывается",
+   "file": "internal/mcpcore/statecode.go",
+   "old": "\t\tuntil(d.At + RepeatKeep.Milliseconds())\n",
+   "new": "\t\t_ = d\n"
+  },
+  {
+   "name": "S9 забывание правит общую запись, и в файл ложатся прежние байты",
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\tif u.enc != nil {\n\t\t\tu = u.fork()\n",
+   "new": "\t\tif false {\n\t\t\tu = u.fork()\n"
+  },
+  {
+   "name": "S10 счёт чтений молчащего агента не забывается",
+   "file": "internal/mcpcore/statecode.go",
+   "old": "\twidth = readWidth(keep)\n\tfor i, it := range u.Reads {\n\t\tuntil(it.At + keep)\n",
+   "new": "\twidth = readWidth(keep)\n\tfor i, it := range u.Reads {\n"
+  },
+  {
+   "name": "S11 тревога молчащего агента не забывается",
+   "file": "internal/mcpcore/statecode.go",
+   "old": "\t\tuntil(at + keep)\n",
+   "new": "\t\t_ = at\n"
+  },
+  {
+   "name": "S12 расход молчащего агента не забывается",
+   "file": "internal/mcpcore/statecode.go",
+   "old": "\tfor i, it := range u.Spent {\n\t\tuntil(it.At + keep)\n",
+   "new": "\tfor i, it := range u.Spent {\n"
+  },
+  {
+   "name": "H1 байты из памяти сверяются с файлом по длине: чужую голову той же длины процесс не заметит",
+   "file": "internal/lastseen/lastseen.go",
+   "old": "return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0] || bytes.Equal(a, b))",
+   "new": "return len(a) == len(b) && (len(a) == len(b) || bytes.Equal(a, b))"
+  },
+  {
+   "name": "S1 помнится одна версия: сеансы вытесняют друг у друга разбор, и состояние разбирается заново",
+   "file": "internal/lastseen/lastseen.go",
+   "old": "const versions = 4",
+   "new": "const versions = 1"
+  },
+  {
+   "name": "B1 основа — по квитанцию, которая ещё только ложится: после обрыва она не годится прежней голове",
+   "file": "internal/gateway/states.go",
+   "old": "c.writeState(h.Hash, was)",
+   "new": "c.writeState(next, now)"
+  },
+  {
+   "name": "B2 часть кладётся поверх основы, которой на диске уже нет (после отказа записи)",
+   "file": "internal/gateway/states.go",
+   "old": "fresh := h.StateBase == \"\" || !c.hasBase(h.StateBase); ;",
+   "new": "fresh := h.StateBase == \"\"; ;"
+  },
+  {
+   "name": "B3 основа, которую успели переписать до обрыва, не годится прежней голове",
+   "file": "internal/gateway/states.go",
+   "old": "if base.Of != h.StateBase && base.Of != last {",
+   "new": "if base.Of != h.StateBase {"
+  },
+  {
+   "name": "B4 годится и чужая основа",
+   "file": "internal/gateway/states.go",
+   "old": "if base.Of != h.StateBase && base.Of != last {",
+   "new": "if false {"
+  },
+  {
+   "name": "B5 часть — только последней квитанции, а не всех после основы",
+   "file": "internal/gateway/states.go",
+   "old": "c.Cut(h.StatePart, was, now)",
+   "new": "c.Cut(nil, was, now)"
+  },
+  {
+   "name": "B6 новая основа не пишется: часть растёт до целого состояния",
+   "file": "internal/gateway/states.go",
+   "old": "if sum := h.StateSum + 2*len(part); fresh || sum < most {",
+   "new": "if sum := h.StateSum + 2*len(part); fresh || sum < most || true {"
+  },
+  {
+   "name": "B7 большое состояние — в голове целиком, как до п. 142",
+   "file": "internal/gateway/states.go",
+   "old": "\t\treturn len(state) <= inlineState\n\t}\n\treturn len(state) <= c.Layout.Inline",
+   "new": "\t\treturn len(state) <= inlineState\n\t}\n\treturn true"
+  },
+  {
+   "name": "B8 забытый агент остаётся в основе: из части он не убирает",
+   "file": "internal/mcpcore/statecode.go",
+   "old": "\t\tif s.Agents[name] == nil {\n\t\t\tp.Agents[name] = nil\n",
+   "new": "\t\tif s.Agents[name] == nil {\n\t\t\tdelete(p.Agents, name)\n"
+  },
+  {
+   "name": "B9 изменившаяся запись той же длины в часть не попадает",
+   "file": "internal/mcpcore/statecode.go",
+   "old": "v == nil || !bytes.Equal(v.enc, u.enc)",
+   "new": "v == nil || len(v.enc) != len(u.enc) && !bytes.Equal(v.enc, u.enc)"
+  },
+  {
+   "name": "B10 открытые действия — из основы, а не из части",
+   "file": "internal/mcpcore/statecode.go",
+   "old": "\ts.System, s.Open = p.System, p.Open\n",
+   "new": "\ts.System = p.System\n"
+  },
+  {
+   "name": "B11 состояние, собранное заново, следующий процесс собирает ещё раз",
+   "file": "internal/gateway/chain.go",
+   "old": "h.StateBase, h.PartOf, h.now = h.Hash, h.Hash, known{h.Hash, state}",
+   "new": "h.StateBase, h.now = h.Hash, known{h.Hash, state}"
+  },
+  {
+   "name": "B12 часть, отставшая от цепочки, сходит за свежую",
+   "file": "internal/gateway/states.go",
+   "old": "if h.PartOf != last || c.Join == nil {",
+   "new": "if c.Join == nil {"
+  },
+  {
+   "name": "B13 недописанная основа — ошибка шлюза, а не пустое место",
+   "file": "internal/gateway/states.go",
+   "old": "\tif json.Unmarshal(buf.Bytes(), &s) != nil {\n\t\treturn stateFile{}, nil\n",
+   "new": "\tif err := json.Unmarshal(buf.Bytes(), &s); err != nil {\n\t\treturn stateFile{}, err\n"
+  },
+  {
+   "name": "B14 голова пишется без части: чего коснулись квитанции после основы, пропало",
+   "file": "internal/gateway/heads.go",
+   "old": "\tif len(part) > 0 {\n",
+   "new": "\tif len(part) > 1<<30 {\n"
+  },
+  {
+   "name": "K1 брошенный убитым процессом файл головы остаётся",
+   "file": "internal/gateway/chain.go",
+   "old": "\t\tsweep(c.Head)\n",
+   "new": ""
+  },
+  {
+   "name": "K2 файл состояния, брошенный убитым, не узнаётся",
+   "file": "internal/gateway/journal.go",
+   "old": "\t\tn = strings.TrimPrefix(n, \"state.\")\n",
+   "new": ""
+  },
+  {
+   "name": "K3 убирается и пробный файл чужой проверки при запуске",
+   "file": "internal/gateway/journal.go",
+   "old": "n != \"\" && strings.Trim(n, \"0123456789\") == \"\" && e.Type().IsRegular()",
+   "new": "n != \"\" && e.Type().IsRegular()"
   }
  ]
 }

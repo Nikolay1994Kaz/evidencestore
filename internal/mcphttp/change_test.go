@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore/coretest"
 )
@@ -224,6 +225,38 @@ func TestRead(t *testing.T) {
 	// Чтение — не действие: квитанций нет.
 	if rs := readReceipts(t, r); len(rs) != 0 {
 		t.Errorf("receipts of reads: %+v", rs)
+	}
+
+	// Правило просит квитанции чтений (п. 141): чем названа запись, сколько
+	// записей и байт; самих значений нет. Предел — записями.
+	lim.LogReads, lim.ReadRows, lim.Window = true, 4, time.Hour
+	s = c.server(r, lim, nil)
+	one, _ := callTool(t, s, "get_deal", `{"id":410}`)
+	if text, isErr = callTool(t, s, "list_deals", `{}`); isErr {
+		t.Fatal(text)
+	}
+	if text, isErr = callTool(t, s, "get_deal", `{"id":410}`); !isErr || strings.Contains(text, "Ромашка") || !strings.Contains(text, "the limit is 4 rows in 1h") {
+		t.Errorf("over the limit: %v %s", isErr, text)
+	}
+	rs := readReceipts(t, r)
+	if len(rs) != 3 {
+		t.Fatalf("%d receipts of 3 reads", len(rs))
+	}
+	if b := rs[0]; b.Outcome != mcpcore.OutcomeRead || b.Tool != "get_deal" || *b.Read != (gateway.ReadSize{Rows: 1, Bytes: int64(len(one))}) || b.Change.RecordText() != "id 410" || b.Change.System != "crm" {
+		t.Errorf("the receipt of a read: %s", rs[0].raw.Body)
+	}
+	if b := rs[1]; b.Read.Rows != 3 || rs[2].Cause != mcpcore.CauseReadLimit {
+		t.Errorf("the list: %s\n%s", rs[1].raw.Body, rs[2].raw.Body)
+	}
+	for _, x := range rs {
+		if strings.Contains(string(x.raw.Body), "Ромашка") {
+			t.Errorf("the receipt holds the data: %s", x.raw.Body)
+		}
+	}
+	for _, x := range s.Tools() {
+		if d := x["description"].(string); x["name"] == "list_deals" && !strings.Contains(d, "All reads together give at most 4 rows in 1h") {
+			t.Errorf("the description: %s", d)
+		}
 	}
 }
 

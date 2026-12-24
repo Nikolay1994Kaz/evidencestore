@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
@@ -126,12 +127,19 @@ func (c *Core) scan(each func(Entry)) (file bool, err error) {
 // readLines — чтение файла квитанций; тесты подменяют его отказом.
 var readLines = gateway.ReadLines
 
+// gave — квитанция чтения, которое отдало ответ или не удалось: действием оно
+// не считается, и в списке действий агента его нет.
+func (e Entry) gave() bool { return e.Read != nil && e.Outcome != "refused" }
+
 // Latest — последние n действий агента, по порядку: место действия — по
 // первой его квитанции, вид — по последней.
 func (c *Core) Latest(n int) ([]Entry, error) {
 	var out []Entry           // последние n действий
 	first := map[string]int{} // действие → каким по счёту оно появилось
 	file, err := c.History(func(e Entry) {
+		if e.gave() {
+			return
+		}
 		i, seen := first[e.ActionID]
 		if !seen {
 			first[e.ActionID] = len(first)
@@ -152,7 +160,7 @@ func (c *Core) Latest(n int) ([]Entry, error) {
 		return nil, err
 	}
 	if !file {
-		out = c.recent
+		out = slices.DeleteFunc(slices.Clone(c.recent), Entry.gave)
 		if len(out) > n {
 			out = out[len(out)-n:]
 		}

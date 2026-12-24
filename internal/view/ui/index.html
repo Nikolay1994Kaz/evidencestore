@@ -80,6 +80,14 @@
     <button id="more" type="button" hidden>Показать ещё</button>
     <div id="actions" hidden>
       <div id="a-chips" class="achips"></div>
+      <details id="a-reads" class="areads" hidden>
+        <summary id="a-reads-sum"></summary>
+        <table class="rtable">
+          <thead><tr><th>Кто</th><th>Где</th><th>Чтений</th><th>Строк</th><th>Объём</th><th>Самый плотный час</th></tr></thead>
+          <tbody id="a-reads-rows"></tbody>
+        </table>
+        <p class="hint">По самому плотному часу видно, какой предел чтения не помешает работе: window_read_rows и window_read_kb в правилах.</p>
+      </details>
       <div id="a-who" class="who"></div>
       <table id="a-table" class="atable">
         <thead><tr><th>Время</th><th>Кто</th><th>Где</th><th>Что сделано</th><th>Затронуто</th><th>Исход</th></tr></thead>

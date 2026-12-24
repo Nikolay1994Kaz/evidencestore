@@ -1401,6 +1401,13 @@ func (r *receipts) outcome(act pgtap.Intent, outcome, cause string, rows, limit,
 		// тот, кто пишет правила, — не событие для людей, как и отказ шлюза к
 		// моделям: он в квитанциях и на странице руководителя.
 		return false, nil
+	case cause == "read-limit":
+		// Предел чтений (mcpcore.CauseReadLimit): о первом отказе и потом не чаще
+		// раза за окно — по отметке сервера.
+		if !alerted {
+			return false, nil
+		}
+		detail = fmt.Sprintf("the MCP server stopped the reads of agent %q: %s. This is reported once a window at most; every refusal is in the receipts", act.Agent, alert.Field(why))
 	case cause == "row-limit":
 		detail = fmt.Sprintf("the MCP server stopped an action that would change %d rows (the limit for one action is %d): it was rolled back, nothing changed", rows, limit)
 	case cause == "window-rows":

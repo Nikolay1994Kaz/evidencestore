@@ -41,8 +41,8 @@
   {
    "name": "R5 пределы одобрения не доходят до ядра",
    "file": "cmd/esmcp/main.go",
-   "old": "\t\t\tApprove: g.Approve, ApproveOver: g.ApproveOver}}",
-   "new": "\t\t\tApprove: false, ApproveOver: g.ApproveOver}}"
+   "old": "\t\t\tApprove: g.Approve, ApproveOver: g.ApproveOver,",
+   "new": "\t\t\tApprove: false, ApproveOver: g.ApproveOver,"
   },
   {
    "name": "R6 чей агент stdio, не спрошено",
@@ -341,8 +341,20 @@
   {
    "name": "T13 запрещённый запрос занимает место",
    "file": "internal/mcpcore/approvals.go",
-   "old": "\t\t\treturn err == nil && d != nil && !d.Allow\n\t\t})\n\t}\n",
-   "new": "\t\t\treturn err == nil && d != nil && !d.Allow && d.By == \"\"\n\t\t})\n\t}\n"
+   "old": "\t\t\treturn errors.Is(err, errExpired) || err == nil && d != nil && !d.Allow\n",
+   "new": "\t\t\treturn errors.Is(err, errExpired) || err == nil && d != nil && !d.Allow && d.By == \"\"\n"
+  },
+  {
+   "name": "T13а разрешённый и не взятый запрос держит место сутки (P-1044)",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "return errors.Is(err, errExpired) || err == nil && d != nil && !d.Allow\n",
+   "new": "return err == nil && d != nil && !d.Allow\n"
+  },
+  {
+   "name": "T13б разрешённый и ещё годный места не занимает",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "return errors.Is(err, errExpired) || err == nil && d != nil && !d.Allow\n",
+   "new": "return errors.Is(err, errExpired) || err == nil && d != nil\n"
   },
   {
    "name": "T14 сделанное занимает место",
@@ -377,8 +389,8 @@
   {
    "name": "G3 execute не сверяет одобрения",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "\t\tif err := st.UseApproval(approval); err != nil {\n\t\t\treturn err\n\t\t}\n\t\terr := s.transaction",
-   "new": "\t\terr := s.transaction"
+   "old": "\t\tif err := st.UseApproval(approval); err != nil {\n\t\t\treturn err\n\t\t}\n\t\tfree, err := s.slot(s.ctx)",
+   "new": "\t\tfree, err := s.slot(s.ctx)"
   },
   {
    "name": "G4 откат не сверяет одобрения",

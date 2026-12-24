@@ -350,6 +350,11 @@ func (c *Core) roleRefused(b Body) {
 // сам. Квитанция не записалась — ERROR в журнал; что сказать агенту, решает
 // адаптер.
 func (c *Core) Note(tool string, b Body, err error) {
+	c.note(tool, b, err)
+}
+
+// note — Note, который говорит, записалась ли квитанция (Read).
+func (c *Core) note(tool string, b Body, err error) error {
 	a := b.Common()
 	a.ActionID, a.Time = c.cfg.NewID(), c.now().UTC().Format(time.RFC3339Nano)
 	a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client
@@ -360,7 +365,9 @@ func (c *Core) Note(tool string, b Body, err error) {
 	if a.Cause == CauseRole {
 		c.roleRefused(b)
 	}
-	if werr := c.Keep(b); werr != nil {
+	werr := c.Keep(b)
+	if werr != nil {
 		c.log.Error("receipt not written", "action", a.ActionID, "outcome", a.Outcome, "err", werr)
 	}
+	return werr
 }

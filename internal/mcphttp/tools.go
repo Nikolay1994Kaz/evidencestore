@@ -43,7 +43,7 @@ func (t *tool) words(lim mcpcore.Limits) string {
 		if about == "" {
 			about = "Read a record of the system."
 		}
-		return fmt.Sprintf("%s Changes nothing. The answer has these fields: %s; of a list, at most %d records, and `truncated` when there may be more.", about, strings.Join(sortedKeys(t.show), ", "), lim.MaxRows)
+		return fmt.Sprintf("%s Changes nothing. The answer has these fields: %s; of a list, at most %d records, and `truncated` when there may be more.", about, strings.Join(sortedKeys(t.show), ", "), lim.MaxRows) + lim.ReadText()
 	}
 	if about == "" {
 		about = "Change a record of the system."

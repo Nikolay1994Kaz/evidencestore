@@ -154,6 +154,25 @@ func hashRow(tuple []pgoutput.Value) (_ string, ok bool) {
 // запись хранилища не зависят от размера транзакции (R1-2, R2-2, T-2).
 func (t *Tap) fpInline() int { return min(256<<10, t.cfg.PartSize/2) }
 
+// identityEvery — как часто повторять тревогу identity об одной таблице.
+const identityEvery = time.Hour
+
+// sayIdentity — пора ли сказать о таблице без REPLICA IDENTITY FULL. Так
+// настроена таблица, а не случилась транзакция: тревога на каждую заваливала
+// файл тревог и человека (P-1017), а в самих строках отпечатка это и так
+// отмечено (partial).
+func (t *Tap) sayIdentity(table string) bool {
+	now := t.now()
+	if last, ok := t.identitySaid[table]; ok && now.Sub(last) < identityEvery {
+		return false
+	}
+	if t.identitySaid == nil {
+		t.identitySaid = map[string]time.Time{}
+	}
+	t.identitySaid[table] = now
+	return true
+}
+
 // fpChange — изменение строки транзакции-отпечатка.
 func (t *Tap) fpChange(tx *txState, op byte, id uint32, oldKind byte, old, fresh []pgoutput.Value) error {
 	rel, ok := t.rels[id]
@@ -170,7 +189,7 @@ func (t *Tap) fpChange(tx *txState, op byte, id uint32, oldKind byte, old, fresh
 	}
 	full := oldKind == 'O'
 	row := fpRow{T: string(op), R: rel.Namespace + "." + rel.Name, Partial: op != 'I' && !full}
-	if rel.Identity != 'f' {
+	if rel.Identity != 'f' && t.sayIdentity(row.R) {
 		t.alert(tx, alert.KindIdentity, fmt.Sprintf("%s is not REPLICA IDENTITY FULL: the fingerprint has no hash of the old row, and of the new one only when all its values are in the journal", row.R))
 	}
 	for _, tuple := range [][]pgoutput.Value{old, fresh} {

@@ -8,8 +8,8 @@
   {
    "name": "J1 предел ожидания ответа базы выключен",
    "file": "internal/mcpserver/limits.go",
-   "old": "\tlimit := s.cfg.ReplyTimeout\n\tif limit <= 0 {",
-   "new": "\tlimit := s.cfg.ReplyTimeout\n\tif true || limit <= 0 {"
+   "old": "\tif limit <= 0 {\n\t\treturn func() bool { return false }",
+   "new": "\tif true || limit <= 0 {\n\t\treturn func() bool { return false }"
   },
   {
    "name": "J2 предел истёк, а соединение не закрыто",

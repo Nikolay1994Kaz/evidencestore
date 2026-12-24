@@ -180,8 +180,8 @@ func TestFilesOfTheProfile(t *testing.T) {
 // программа с настоящим linuxMachine не пишет через них и не читает их, а
 // файлы, которые пишет, сразу закрыты (P-869): ни файла root с текстом
 // человека, ни копии файла root в профиле, ни файла root, отданного человеку.
-// Тест — от root, как идёт программа (CI: linux-check.py, задание
-// linux-install, гоняет его от root).
+// Тест — от root, как идёт программа (CI: отдельный шаг задания
+// linux-install).
 func TestLinksInTheProfileAsRoot(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root, as essetup runs on Linux")

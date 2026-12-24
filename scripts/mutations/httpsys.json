@@ -1057,8 +1057,8 @@
   {
    "name": "M15 в отказе правил нет того, что просили",
    "file": "internal/mcphttp/mcphttp.go",
-   "old": "\trc.Change.Record = a\n",
-   "new": ""
+   "old": "\trc.Change.Record = a\n\treturn rc\n",
+   "new": "\treturn rc\n"
   },
   {
    "name": "M16 срок действия короче, чем оно идёт",

@@ -116,6 +116,72 @@ func TestRepeated(t *testing.T) {
 	}
 }
 
+// spacedKey — адаптер, чей ключ выяснения записан не так, как его пишет
+// json.Marshal: с пробелами и знаком <, который он прячет.
+type spacedKey struct{ repeatAdapter }
+
+func (a *spacedKey) SettleKey(intent Entry) json.RawMessage {
+	var b sqlBody
+	json.Unmarshal(intent.Body, &b)
+	return spaced(b.SQL)
+}
+
+func spaced(sql string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf("{ \"sql\" : %q,\n \"n\": [1, 2] }", sql))
+}
+
+// Повтор узнаётся, как бы система ни записала свой ключ: и тем же процессом
+// (состояние в памяти), и другим (состояние из файла). Прежде сравнивали
+// сжатое json.Compact с тем, что записал json.Marshal, — на знаках < > & они
+// расходятся.
+func TestRepeatedWhateverTheKeyLooksLike(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	open := func() *Core {
+		a := &spacedKey{repeatAdapter{fateAdapter{fakeAdapter: fakeAdapter{settings: Settings{Agent: "support-bot",
+			Receipts: Receipts{Path: path, Head: path + ".head", Key: testKey, Gateway: "esmcp"}}}, fates: map[string]string{}}}}
+		a.core = New(Config{}, a)
+		return a.core
+	}
+	c := open()
+	const sql = "UPDATE t SET a = 1 WHERE b < 2 & c"
+	repeated := func(c *Core, key json.RawMessage) (d *Doubt) {
+		t.Helper()
+		c.Act(t.Context(), "execute", &sqlBody{SQL: sql}, func(st *Step) error {
+			var err error
+			if d, err = st.Repeated(key); err != nil {
+				t.Fatal(err)
+			}
+			return st.NotStarted(errors.New("only asked"))
+		})
+		return d
+	}
+	b := &sqlBody{SQL: sql}
+	c.Act(t.Context(), "execute", b, func(st *Step) error {
+		if err := st.Intent(); err != nil {
+			return err
+		}
+		return lost(st)
+	})
+	for _, what := range []string{"the same process", "another process"} {
+		if what == "another process" {
+			c = open()
+			c.forget() // память о состоянии — одна на процесс, а не на Core
+		}
+		if d := repeated(c, spaced(sql)); d == nil || d.ActionID != b.ActionID {
+			t.Errorf("%s does not know the change that was just made: %+v", what, d)
+		}
+		if d := repeated(c, spaced("another")); d != nil {
+			t.Errorf("%s takes another change for the same: %+v", what, d)
+		}
+	}
+	c.Act(t.Context(), "execute", b, func(st *Step) error {
+		if _, err := st.Repeated(json.RawMessage("{")); err == nil {
+			t.Error("a key that is not JSON is taken")
+		}
+		return st.NotStarted(errors.New("only asked"))
+	})
+}
+
 func contains(err error, text string) bool {
 	var e *Ended
 	return errors.As(err, &e) && e.Err != nil && e.Err.Error() == text
@@ -200,6 +266,7 @@ func TestDoubtsAreFew(t *testing.T) {
 	if len(u.Doubts) != maxDoubts || string(u.Doubts[0].Key) != string(keyOf("q3")) || string(u.Doubts[maxDoubts-1].Key) != string(keyOf(fmt.Sprint("q", maxDoubts+2))) {
 		t.Fatalf("%d are kept: %+v", len(u.Doubts), u.Doubts)
 	}
+	s = s.fork("")
 	s.prune(time.Now().Add(RepeatKeep + time.Second))
 	if u := s.Agents["support-bot"]; u != nil && len(u.Doubts) != 0 {
 		t.Errorf("after %s: %+v", RepeatKeep, u.Doubts)

@@ -177,8 +177,8 @@
   {
    "name": "M30 отказ чтения по пользователю — без квитанции",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "rc.User, rc.Cause = s.cfg.User, mcpcore.CauseRole\n\t\ts.core.Note(tool, rc, err)",
-   "new": "rc.User, rc.Cause = s.cfg.User, mcpcore.CauseRole\n\t\t_ = tool"
+   "old": "\t\t\trc.Cause = mcpcore.CauseRole\n\t\t\ts.core.Note(tool, rc, err)\n",
+   "new": "\t\t\trc.Cause = mcpcore.CauseRole\n"
   },
   {
    "name": "M31 пользователь сверяется только раз",
@@ -309,7 +309,7 @@
   {
    "name": "E2 настройки PostgreSQL приняты с 1c",
    "file": "cmd/esmcp/main.go",
-   "old": "if c.DSN != \"\" || c.Pooler || c.PGSource != \"\" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {",
+   "old": "if c.DSN != \"\" || c.Pooler || c.PoolerActions != nil || c.PGSource != \"\" || c.Undo != nil || c.StatementTimeout != nil || c.LockTimeout != nil || c.ReplyTimeout != nil {",
    "new": "if false {"
   },
   {

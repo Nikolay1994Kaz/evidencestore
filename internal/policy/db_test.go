@@ -136,7 +136,8 @@ func TestParseDBErrors(t *testing.T) {
 		{rule(`{"service": "pg-shop", "who": "*", "access": "admin"}`), `rule 1: access "admin"`},
 		{rule(`{"service": "pg-shop", "who": "*", "access": "Read"}`), `access "Read"`},
 		{rule(`{"service": "pg-shop", "who": "*", "access": "read", "row_limit": 5}`), `row_limit: for "access": "write" only`},
-		{rule(`{"service": "pg-shop", "who": "*", "access": "read", "window": "1h", "undo": false}`), `window, undo: for "access": "write" only`},
+		{rule(`{"service": "pg-shop", "who": "*", "access": "read", "window_rows": 9, "undo": false}`), `window_rows, undo: for "access": "write" only`},
+		{rule(`{"service": "pg-shop", "who": "*", "access": "read", "window": "1h"}`), `window: for "access": "write", or with window_read_rows`},
 		{rule(`{"service": "pg-shop", "who": "*", "access": "read", "actions_per_minute": 5}`), `actions_per_minute: for "access": "write" only`},
 		{rule(`{"service": "pg-shop", "who": "*", "access": "read", "max_rows": 0}`), `max_rows 0: the rows one read gives, from 1 to 100000`},
 		{rule(`{"service": "pg-shop", "who": "*", "access": "read", "max_rows": 100001}`), `max_rows 100001`},
@@ -176,7 +177,7 @@ func TestParseDBErrors(t *testing.T) {
 	if err == nil || strings.Count(err.Error(), "\n") != 0 {
 		t.Fatalf("one line: %v", err)
 	}
-	for _, want := range []string{"rule 1: row_limit 0", "window_rows 0", `window "2d"`, "actions_per_minute 0"} {
+	for _, want := range []string{"rule 1: ", "row_limit 0", "window_rows 0", `window "2d"`, "actions_per_minute 0"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("%v\n  no %q", err, want)
 		}
@@ -280,5 +281,62 @@ func TestDBText(t *testing.T) {
 		if got := windowText(Grant{Window: d}); got != want {
 			t.Errorf("%v: %q, want %q", d, got, want)
 		}
+	}
+}
+
+// ⭐ Чтения (п. 141): предел за окно строками и килобайтами — и у правила
+// читать; с пределом квитанции чтений пишутся сами; log_reads без предела —
+// только счёт. Окно правила, где меняют, — одно на изменения и чтения.
+func TestGrantReads(t *testing.T) {
+	const file = `{"groups": [{"name": "devs", "people": ["dev"]}, {"name": "bots", "people": ["bot"]}, {"name": "all", "people": ["ivanov"]}], "rules": [
+	  {"service": "crm", "who": "devs", "access": "write", "row_limit": 5, "window_rows": 20, "window": "30m", "window_read_kb": 512, "undo": true},
+	  {"service": "crm", "who": "bots", "access": "read", "max_rows": 200, "window_read_rows": 2000, "window_read_kb": 300, "window": "1h"},
+	  {"service": "crm", "who": "all", "access": "read", "log_reads": true},
+	  {"service": "crm", "who": "*", "access": "read"}]}`
+	r, err := Parse([]byte(file), "crm", DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		who      string
+		log      bool
+		rows, kb int
+		window   time.Duration
+		words    string
+	}{
+		{"dev", true, 0, 512, 30 * time.Minute, "write: 5 rows an action, 20 rows in 30m, 10 actions a minute, reads of up to 200 rows, undo of their actions, all reads up to 512 KB in 30m, a receipt for each read"},
+		{"bot", true, 2000, 300, time.Hour, "read: reads of up to 200 rows, all reads up to 2000 rows and 300 KB in 1h, a receipt for each read"},
+		{"ivanov", true, 0, 0, 0, "read: reads of up to 200 rows, a receipt for each read"},
+		{"other", false, 0, 0, 0, "read: reads of up to 200 rows"},
+	} {
+		g := r.Grant(Person{Name: c.who})
+		if g.LogReads != c.log || g.ReadRows != c.rows || g.ReadKB != c.kb || g.Window != c.window || GrantText(g) != c.words {
+			t.Errorf("%s: %+v, %q", c.who, g, GrantText(g))
+		}
+	}
+	own := ownRules(r)
+	if own[1]["window_read_rows"] != 2000.0 || own[1]["window_read_kb"] != 300.0 || own[1]["window"] != "1h" || own[2]["log_reads"] != true || own[3]["log_reads"] != nil {
+		t.Errorf("the rules of the log: %v", own)
+	}
+	for rule, want := range map[string]string{
+		`"window_read_rows": 2000`:                                                   "need window",
+		`"window_read_kb": 5`:                                                        "need window",
+		`"window_read_rows": 199, "window": "1h"`:                                    "window_read_rows 199 is less than max_rows 200",
+		`"window_read_rows": 0, "window": "1h"`:                                      "window_read_rows 0: the rows all reads may give",
+		`"window_read_rows": 100000001, "window": "1h"`:                              "from 1 to 100000000",
+		`"window_read_kb": 0, "window": "1h"`:                                        "window_read_kb 0: the kilobytes",
+		`"window_read_kb": 100000001, "window": "1h"`:                                "window_read_kb 100000001",
+		`"window_read_rows": 2000, "window": "25h"`:                                  `window "25h"`,
+		`"window_read_rows": 2000, "window": "1h", "log_reads": false`:               "log_reads: false with a limit of reads",
+		`"log_reads": true, "window": "1h"`:                                          `window: for "access": "write", or with window_read_rows`,
+		`"window_read_rows": 2000, "window": "1h", "window_rows": 5, "row_limit": 5`: `row_limit, window_rows: for "access": "write" only`,
+	} {
+		_, err := Parse([]byte(`{"rules": [{"service": "crm", "who": "*", "access": "read", `+rule+`}]}`), "crm", DB)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", rule, err, want)
+		}
+	}
+	if _, err := Parse([]byte(`{"rules": [{"service": "crm", "who": "*", "access": "read", "log_reads": false}]}`), "crm", DB); err != nil {
+		t.Errorf("log_reads: false alone: %v", err)
 	}
 }

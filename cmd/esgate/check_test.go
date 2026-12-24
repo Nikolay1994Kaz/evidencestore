@@ -82,7 +82,7 @@ func TestCheckRefusesWhatTheStartRefuses(t *testing.T) {
 		"no certificate":             {nil, func(dir string) { os.Remove(filepath.Join(dir, "gate.crt")) }, "gate.crt"},
 		"no TLS key":                 {nil, func(dir string) { os.Remove(filepath.Join(dir, "gate.key")) }, "gate.key"},
 		"no signing key":             {nil, func(dir string) { os.Remove(filepath.Join(dir, "gate.key.sign")) }, "gate.key.sign"},
-		"max_text":                   {set(`"listen"`, `"max_text": 99999999, "listen"`), nil, "max text"},
+		"max_text":                   {set(`"listen"`, `"max_text": 99999999, "listen"`), nil, "max_text"},
 		"token_header":               {set(`"listen"`, `"token_header": "Authorization", "listen"`), nil, "token header"},
 		"the head with the receipts": {set(`"listen"`, `"head": "receipts/gate.head", "listen"`), nil, "head"},
 	} {

@@ -1558,6 +1558,12 @@ func (c *Collector) globFiles() ([]globFile, error) {
 		case !fi.Mode().IsRegular():
 			continue
 		}
+		if fi.Size() == 0 && strings.HasSuffix(e.Name(), ".lock") {
+			// Замок рядом с квитанциями: esmcp называет его по их файлу, и под
+			// маску receipts.jsonl* он попадает. Читать в нём нечего, а открыть
+			// его может только esmcp (P-1015).
+			continue
+		}
 		ino := fileID(p, fi)
 		if ino == 0 {
 			continue // исчез между взглядом и вопросом о номере (не Unix: там номер уже в fi)

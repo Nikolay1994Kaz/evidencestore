@@ -281,14 +281,14 @@ type SourceStatus struct {
 	Disabled bool      `json:"disabled"`
 	Records  uint64    `json:"records"`
 	MaxSeq   uint64    `json:"max_seq"`
-	LastAt   time.Time `json:"last_at"`
+	LastAt   time.Time `json:"last_at,omitzero"`
 	Silent   bool      `json:"silent"`
 	// Epoch — эпоха сборщика, закреплённая за источником (epoch.go).
 	Epoch string `json:"collector_epoch,omitempty"`
 	// LastContact — последнее обращение сборщика, пропущенное Admit (с
 	// запуска хранилища); ContactLost — идёт эпизод «сборщик пропал»
 	// (contact.go).
-	LastContact time.Time `json:"last_contact"`
+	LastContact time.Time `json:"last_contact,omitzero"`
 	ContactLost bool      `json:"contact_lost"`
 }
 
@@ -299,7 +299,7 @@ type Status struct {
 	HeadHash  string    `json:"head_hash"`
 	Leaves    uint64    `json:"leaves"`
 	Stamps    int       `json:"tsa_stamps"`
-	LastStamp time.Time `json:"last_stamp,omitempty"`
+	LastStamp time.Time `json:"last_stamp,omitzero"`
 	StampedTo uint64    `json:"stamped_head"`
 	PublicKey string    `json:"public_key"`
 	// LogKey — ключ проверки хранилища в виде vkey C2SP (имя — его

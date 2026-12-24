@@ -99,7 +99,7 @@ func TestPolicyShow(t *testing.T) {
 		t.Errorf("-check:\n%s\nwant:\n%s", got, strings.Join(want, "\n"))
 	}
 	db := []string{
-		"rules of pg-shop (a database server, esmcp):",
+		"rules of pg-shop (an MCP server, esmcp):",
 		"rule 2: group sales -> read: reads of up to 200 rows",
 		"rule 5: group pilots -> write: 10 rows an action, 100 rows in 1h, 10 actions a minute, reads of up to 200 rows, undo of their actions",
 		"a call no rule lets through is refused",
@@ -165,7 +165,7 @@ func TestPolicyCan(t *testing.T) {
 		// Серверы баз пускают токен службы как её саму (P-859): их правила —
 		// к ней; базы у webui в доступе нет.
 		{"webui", 1, "webui is a service that names people (X-OpenWebUI-User-Email): the gateway's rules apply to the people it names, not to it\n" +
-			"the database servers let its token in as webui itself (they do not read its header):\n" +
+			"the MCP servers let its token in as webui itself (they do not read its header):\n" +
 			"  pg-shop: refused before the rules: pg-shop is not in the access of webui on the users list\n"},
 		{"stranger", 1, "stranger is not on the users list %u: the gateway refuses them before the rules\n"},
 		// Шлюз base не пускает, а база пускает — но ни одно правило базы не
@@ -302,19 +302,19 @@ func TestPolicyWithoutGatewayRules(t *testing.T) {
 	version := hex.EncodeToString(sum[:])
 	db := []string{
 		"group pg-shop-writers: people nikolay",
-		"no rule is for llm: the gateway does not start with this file as its rules (policy); the database servers read theirs from it",
-		"rules of pg-shop (a database server, esmcp):",
+		"no rule is for llm: the gateway does not start with this file as its rules (policy); the MCP servers read theirs from it",
+		"rules of pg-shop (an MCP server, esmcp):",
 		"rule 1: group pg-shop-writers -> write: 100 rows an action, 1000 rows in 1h, 10 actions a minute, reads of up to 200 rows",
 		"rule 2: everyone the server lets in -> read: reads of up to 200 rows",
 		"a call no rule lets through is refused",
 	}
-	want := "rules " + file + ", version " + version + ": no rule of llm, 1 of other services\n" + strings.Join(db, "\n") + "\n"
+	want := "rules " + file + ", version " + version + ": no rule of llm (and 2 of other services)\n" + strings.Join(db, "\n") + "\n"
 	if code, out, errs := policyRun("show", "-config", path, "-file", file); code != 0 || out != want || errs != "" {
 		t.Errorf("show -file:  %d\n%s\nwant\n%s\n%s", code, out, want, errs)
 	}
 	code, out, errs := policyRun("can", "-config", path, "-file", file, "-name", "tkp")
 	wantCan := "tkp (department Продажи), rules version " + version[:12] + ":\n" +
-		"  llm: no rule is for llm: the gateway does not start with this file as its rules (policy); the database servers read theirs from it\n" +
+		"  llm: no rule is for llm: the gateway does not start with this file as its rules (policy); the MCP servers read theirs from it\n" +
 		"  pg-shop: rule 2, read: reads of up to 200 rows\n"
 	if code != 0 || out != wantCan || errs != "" {
 		t.Errorf("can -file: %d\n%s\nwant\n%s\n%s", code, out, wantCan, errs)
@@ -333,7 +333,7 @@ func TestPolicyWithoutGatewayRules(t *testing.T) {
 	}
 	own := filepath.Join(dir, "rules.json")
 	code, out, errs = policyRun("show", "-config", path)
-	if code != 1 || !strings.Contains(out, "rules "+own+", version "+version+": no rule of llm, 1 of other services\n") ||
+	if code != 1 || !strings.Contains(out, "rules "+own+", version "+version+": no rule of llm (and 2 of other services)\n") ||
 		!strings.Contains(out, "no rule is for llm: the gateway keeps the rules it read before and does not start with this file\n") ||
 		!strings.Contains(out, "rule 2: everyone the server lets in -> read") || errs != "error: "+own+", the gateway's rules file, has no rules for llm\n" {
 		t.Errorf("show of the gateway's file: %d\n%s\n%s", code, out, errs)
@@ -353,7 +353,7 @@ func TestPolicyWithoutGatewayRules(t *testing.T) {
 	// Правил нет ни у кого — показывать нечего.
 	empty := filepath.Join(dir, "empty.json")
 	os.WriteFile(empty, []byte(`{"rules": []}`), 0o600)
-	if code, out, errs := policyRun("show", "-config", path, "-file", empty); code != 1 || !strings.Contains(out, "no rule of llm, 0 of other services") || !strings.Contains(errs, "has no rules of any service") {
+	if code, out, errs := policyRun("show", "-config", path, "-file", empty); code != 1 || !strings.Contains(out, "no rule of llm (and 0 of other services)") || !strings.Contains(errs, "has no rules of any service") {
 		t.Errorf("show of an empty file: %d\n%s\n%s", code, out, errs)
 	}
 	// Ошибка в правиле базы — как и с правилами шлюза: код 1 и что не так.
@@ -389,7 +389,7 @@ func TestPolicyCanServiceInTheDatabases(t *testing.T) {
 	}
 	code, out, errs := policyRun("can", "-config", path, "-name", "webui")
 	want := "webui is a service that names people (X-OpenWebUI-User-Email): the gateway's rules apply to the people it names, not to it\n" +
-		"the database servers let its token in as webui itself (they do not read its header):\n" +
+		"the MCP servers let its token in as webui itself (they do not read its header):\n" +
 		"  pg-shop: rule 2, read: reads of up to 200 rows\n"
 	if code != 0 || out != want || errs != "" {
 		t.Errorf("can webui: %d\n%s\nwant\n%s\n%s", code, out, want, errs)

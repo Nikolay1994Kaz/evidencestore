@@ -24,16 +24,16 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/winacl"
 )
 
-const policyUsage = `esgate policy — the rules of the gateway and of the database servers
+const policyUsage = `esgate policy — the rules of the gateway and of the MCP servers
 
   esgate policy show [-config gate.json] [-file rules.json]
   esgate policy can  [-config gate.json] [-file rules.json] -name NAME [-group GROUP]...
 
 show prints the rules of the file: its version (its SHA-256), the groups,
 every rule of the gateway with its number, then the rules of each other
-service of the file (a database server, esmcp), as that server reads them.
+service of the file (an MCP server, esmcp), as that server reads them.
 can prints what the rules let a person do on each route of the gateway and
-in each database of the file, with the limits (NAME: their name or email on
+at each MCP server of the file, with the limits (NAME: their name or email on
 the users list, or the email of a person a service such as Open WebUI names
 without an entry, by its domain). -group names a group of the service the
 person is in (Open WebUI's groups), once for each: those count only for the
@@ -41,14 +41,14 @@ requests that service sends to the gateway.
 
 -file reads that file instead of the one in the config, against the same
 routes and users list: check a new version before it replaces the old one.
-The gateway and the database servers take a change of the rules file within
+The gateway and the MCP servers take a change of the rules file within
 10 seconds, without a restart; a version with an error stays out of use,
 and the log says why. show exits with 1 when the rules of any service have
 an error.
 
-A file with rules of database servers only (as install-mcp.sh and
+A file with rules of MCP servers only (as install-mcp.sh and
 install-mcp.ps1 make it, before the chat's installer adds the gateway's) is
-shown all the same: its rules of the databases, and that the gateway does
+shown all the same: the rules of those servers, and that the gateway does
 not start with it. That is an error, exit code 1, only when the config names
 this file as the gateway's rules (policy).
 `
@@ -159,7 +159,7 @@ func (g gateRules) noGateText() string {
 	if g.own {
 		return fmt.Sprintf("no rule is for %s: the gateway keeps the rules it read before and does not start with this file", g.service)
 	}
-	return fmt.Sprintf("no rule is for %s: the gateway does not start with this file as its rules (policy); the database servers read theirs from it", g.service)
+	return fmt.Sprintf("no rule is for %s: the gateway does not start with this file as its rules (policy); the MCP servers read theirs from it", g.service)
 }
 
 // sameFile — a и b — один файл (пути бывают относительными, ссылками);
@@ -224,7 +224,13 @@ func policyShow(gate gateRules, path string, others []otherRules, stdout, stderr
 			fmt.Fprintln(stdout, line)
 		}
 	} else {
-		fmt.Fprintf(stdout, "rules %s, version %s: no rule of %s, %d of other services\n", path, gate.version, gate.service, len(others))
+		n := 0
+		for _, o := range others {
+			if o.err == nil {
+				n += len(o.rules.Own())
+			}
+		}
+		fmt.Fprintf(stdout, "rules %s, version %s: no rule of %s (and %d of other services)\n", path, gate.version, gate.service, n)
 		for _, o := range others {
 			if o.err == nil { // группы — общие на файл: их знает любая служба
 				for _, line := range o.rules.GroupsText() {
@@ -249,7 +255,7 @@ func policyShow(gate gateRules, path string, others []otherRules, stdout, stderr
 			code = 1
 			continue
 		}
-		what := "a database server, esmcp"
+		what := "an MCP server, esmcp"
 		if o.rules.Kind() == policy.LLM {
 			what = "another gateway"
 		}
@@ -303,7 +309,7 @@ func policyCan(cfg *Config, gate gateRules, others []otherRules, people []users.
 		if len(dbs) == 0 {
 			return 1
 		}
-		fmt.Fprintf(stdout, "the database servers let its token in as %s itself (they do not read its header):\n", p.Name)
+		fmt.Fprintf(stdout, "the MCP servers let its token in as %s itself (they do not read its header):\n", p.Name)
 		some := false
 		for _, o := range dbs {
 			if canDB(cfg.UsersFile, o, p, users.Entry{}, stdout) {

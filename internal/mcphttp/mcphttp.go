@@ -336,7 +336,9 @@ func (s *Server) Call(ctx context.Context, name string, args json.RawMessage) (s
 		return "", err
 	}
 	if t.kind == kindRead {
-		return s.read(t, in)
+		rc := &Receipt{Change: s.newChange()}
+		rc.Change.Record = a
+		return s.core.Read(ctx, name, rc, func() (string, int, error) { return s.read(t, in) })
 	}
 	return s.update(t, in, reason, approval)
 }
@@ -368,15 +370,15 @@ func (s *Server) actions(a map[string]any) (string, error) {
 func (s *Server) held() context.Context { return context.WithoutCancel(s.ctx) }
 
 // read — чтение: только поля из show. Записей в списке — не больше предела
-// правила.
-func (s *Server) read(t *tool, in input) (string, error) {
+// правила. Второе — сколько записей в ответе.
+func (s *Server) read(t *tool, in input) (string, int, error) {
 	v, cut, err := s.fetch(s.held(), t, in)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	list, isList := v.([]any)
 	if !isList {
-		return jsonText(t.shown(v)), nil
+		return jsonText(t.shown(v)), 1, nil
 	}
 	if limit := s.lim().MaxRows; len(list) > limit {
 		list, cut = list[:limit], true
@@ -390,7 +392,7 @@ func (s *Server) read(t *tool, in input) (string, error) {
 		out["truncated"] = true
 		out["note"] = "the list is cut here, and the system may have more records than these: do not count by it and do not say that nothing else is there; narrow the search, or take the next page if the tool has pages"
 	}
-	return jsonText(out), nil
+	return jsonText(out), len(rows), nil
 }
 
 // shown — запись, какой её видит агент: поля из show, те, что в ней есть.

@@ -17,8 +17,8 @@
   {
    "name": "S2 файл сервера не читается — как будто его нет",
    "file": "cmd/esgate/serverfile.go",
-   "old": "if err != nil {\n\t\treturn nil, err\n\t}\n\tvar d serverDefaults",
-   "new": "if err != nil {\n\t\treturn nil, nil\n\t}\n\tvar d serverDefaults"
+   "old": "\tif err != nil {\n\t\treturn nil, err\n\t}\n\t// Папку в C:\\ProgramData",
+   "new": "\tif err != nil {\n\t\treturn nil, nil\n\t}\n\t// Папку в C:\\ProgramData"
   },
   {
    "name": "S3 список из команды уступает списку из файла сервера",

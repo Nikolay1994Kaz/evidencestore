@@ -15,3 +15,6 @@ func MkdirAll(path string, perm os.FileMode) error { return os.MkdirAll(path, pe
 
 // Check под Unix ничего не проверяет (см. описание пакета).
 func Check(path, why string) error { return nil }
+
+// CheckOwner под Unix ничего не проверяет, как и Check.
+func CheckOwner(path, why string) error { return nil }

@@ -512,16 +512,17 @@ func TestReadySystems(t *testing.T) {
 	}
 }
 
-// Пример описания в руководстве (docs/http.md) сервер берёт.
+// Пример описания в руководстве (docs/http-description.md) сервер берёт.
 func TestGuideExample(t *testing.T) {
-	text, err := os.ReadFile(filepath.Join("..", "..", "docs", "http.md"))
+	text, err := os.ReadFile(filepath.Join("..", "..", "docs", "http-description.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, rest, ok := strings.Cut(string(text), "## A description\n\n```json\n")
+	_, rest, ok := strings.Cut(string(text), "## The complete file\n")
+	_, rest, _ = strings.Cut(rest, "```json\n")
 	block, _, ends := strings.Cut(rest, "\n```\n")
 	if !ok || !ends {
-		t.Fatal("no example under «A description»")
+		t.Fatal("no example under «The complete file»")
 	}
 	d, err := Parse([]byte(block))
 	if err != nil {

@@ -62,8 +62,12 @@ func (s *Store) appendGatewayVerdict(st *sourceState, h evidence.Header, pos uin
 	st.gwVerified = pos
 	if !v.Clean() {
 		st.gwProblems.Add(1)
+		problem := v.Problem
+		if problem == "" && v.Link == "broken" {
+			problem = "it does not follow the entry before it"
+		}
 		s.log.Warn("gateway journal: entry is not intact", "source", h.Source, "seq", h.Seq,
-			"gateway_seq", v.Seq, "link", v.Link, "hash_ok", v.HashOK, "signature", v.Signature, "problem", v.Problem)
+			"gateway_seq", v.Seq, "link", v.Link, "hash_ok", v.HashOK, "signature", v.Signature, "problem", problem)
 	}
 }
 

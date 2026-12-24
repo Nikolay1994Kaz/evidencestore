@@ -475,7 +475,11 @@ func (s *Server) AdminHandler() http.Handler {
 		writeJSON(w, http.StatusOK, keyViews(s.store.Keys()))
 	})
 	mux.HandleFunc("GET /admin/keys/due", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, s.store.RetentionDue(time.Now()))
+		due := []DueView{} // пусто — [], а не null
+		for _, d := range s.store.RetentionDue(time.Now()) {
+			due = append(due, DueView{Scope: d.Scope, State: d.State.String(), Since: d.Since.UTC()})
+		}
+		writeJSON(w, http.StatusOK, due)
 	})
 	mux.HandleFunc("POST /admin/keys/deactivate", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -577,6 +581,13 @@ func keyStatus(err error) int {
 		return http.StatusConflict
 	}
 	return http.StatusInternalServerError
+}
+
+// DueView — месяц источника, вышедший за срок хранения, для оператора.
+type DueView struct {
+	Scope string    `json:"scope"`
+	State string    `json:"state"`
+	Since time.Time `json:"due_since"`
 }
 
 // KeyView — ключ для оператора, без самого ключа.

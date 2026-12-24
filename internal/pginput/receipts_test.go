@@ -357,6 +357,12 @@ func TestOutcomesRaiseAlertsOnce(t *testing.T) {
 		`{"outcome":"refused","cause":"rate","actions":30,"limit":30}`,
 		`{"outcome":"refused","cause":"rate","actions":30,"limit":30,"alerted":true}`,
 		`{"outcome":"refused","cause":"window-rows","rows":400,"window_rows":800,"limit":1000,"window":"10m0s"}`,
+		// Чтения (п. 141): сами они — не событие; остановленные пределом — по
+		// отметке сервера.
+		`{"outcome":"read","tool":"query","agent":"bot","read":{"rows":200,"bytes":9000}}`,
+		`{"outcome":"failed","tool":"query","agent":"bot","read":{"rows":0,"bytes":90},"error":"the read did not go through"}`,
+		`{"outcome":"refused","cause":"read-limit","tool":"query","agent":"bot","read":{"rows":200,"bytes":9000},"error":"the reads gave 2000 rows"}`,
+		`{"outcome":"refused","cause":"read-limit","tool":"query","agent":"bot","alerted":true,"read":{"rows":200,"bytes":9000},"error":"the reads gave 2000 rows"}`,
 		`{"outcome":"failed","cause":"timeout","timeout":"1m0s"}`,
 		`{"outcome":"escaped","cause":"escaped","xid":"751","tool":"execute"}`,
 		`{"outcome":"unknown","cause":"unknown","xid":"752","rows":3}`,
@@ -383,6 +389,7 @@ func TestOutcomesRaiseAlertsOnce(t *testing.T) {
 		"would change 3000 rows (the limit for one action is 500)",
 		"30 in the last minute (the limit is 30)",
 		"would have changed 1200 rows in 10m0s (the limit is 1000)",
+		`stopped the reads of agent "bot": the reads gave 2000 rows. This is reported once a window at most`,
 		"cancelled an action that ran longer than 1m0s",
 		"ended the MCP server's transaction 751 itself",
 		"broke during COMMIT of an action (transaction 752, 3 rows): it may be committed",
@@ -391,7 +398,7 @@ func TestOutcomesRaiseAlertsOnce(t *testing.T) {
 		`an action of agent "bot" waits for a person's decision at https://approve.example.com/\u000ax: it would change 120 rows, and a change of more than 50 needs an approval`,
 		`an action of agent "bot" waits for a person's decision: it would change at least 1 rows, and every change needs an approval`,
 	}
-	if len(g.alerts) != len(want) || g.kinds() != "refused,refused,refused,refused,escaped,commit-unknown,commit-unknown,role-not-own,needs-approval,needs-approval" {
+	if len(g.alerts) != len(want) || g.kinds() != "refused,refused,refused,refused,refused,escaped,commit-unknown,commit-unknown,role-not-own,needs-approval,needs-approval" {
 		t.Fatalf("alerts %s", g.kinds())
 	}
 	for i, w := range want {

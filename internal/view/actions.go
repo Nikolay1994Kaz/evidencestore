@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -290,6 +291,7 @@ type actionSource struct {
 	n         int // номер источника в настройках: начало Ref
 	byID      map[string]*Action
 	ran       map[string]*Action // номер одобренного действия → действие, которое по одобрению пошло
+	reads     map[string]*reader // агент → его чтения за неделю (reads.go)
 	files     []*fileState
 	tracker   *gateway.ReceiptTracker
 	receipts  int
@@ -373,6 +375,57 @@ func (s *ActionSource) Readable() (int, error) {
 	return len(paths), nil
 }
 
+// LastReceipt — время последней квитанции источника, когда она подписана одним
+// из его ключей; квитанций ещё нет — ноль. Так видно чужой ключ в настройках:
+// с ним страница назвала бы нецелой каждую квитанцию.
+func (s *ActionSource) LastReceipt() (time.Time, error) {
+	paths, err := s.paths()
+	if err != nil {
+		return time.Time{}, err
+	}
+	for _, p := range slices.Backward(paths) {
+		line, err := lastLine(p)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if len(line) == 0 {
+			continue
+		}
+		r, err := gateway.ParseReceipt(line)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("the last line of %s is not a receipt: %w", p, err)
+		}
+		if err := s.Keys.Verify(r, time.Time{}); err != nil {
+			return time.Time{}, fmt.Errorf("the last receipt of %s is signed by a key that is not named for it, and the page would show such receipts as not intact: %w", p, err)
+		}
+		return r.Time, nil
+	}
+	return time.Time{}, nil
+}
+
+// lastLine — последняя целая строка файла квитанций; нет ни одной — пусто.
+func lastLine(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	// Недописанная строка и перед ней целая: обе не длиннее квитанции.
+	buf := make([]byte, min(st.Size(), 2*gateway.MaxReceiptLen+2))
+	if _, err := f.ReadAt(buf, st.Size()-int64(len(buf))); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	end := bytes.LastIndexByte(buf, '\n')
+	if end < 0 {
+		return nil, nil
+	}
+	return buf[bytes.LastIndexByte(buf[:end], '\n')+1 : end], nil
+}
+
 // Poll дочитывает файлы всех источников. Источник, чьи файлы не читаются,
 // остальным не мешает.
 func (a *Actions) Poll() error {
@@ -450,6 +503,8 @@ type actionBody struct {
 	Error       string          `json:"error"`
 	Undoes      string          `json:"undoes"`
 	Client      json.RawMessage `json:"client"`
+	// Read — у чтения: сколько ушло агенту (gateway.Action.Read).
+	Read *gateway.ReadSize `json:"read"`
 	// Policy — gateway.Action.Policy: версия правил и номер правила.
 	Policy *gateway.PolicyRef `json:"policy"`
 	// Ask, Approved — одобрение человеком (п. 127).
@@ -595,6 +650,18 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 	at.hash = r.Hash
 	if r.Time.After(s.last) {
 		s.last = r.Time
+	}
+	if b.Read != nil && b.Outcome != "refused" {
+		// Чтение — в сводку, а не в список действий. Копия строки и строка не
+		// целая — не в счёт.
+		if c.intact && b.Agent != "" {
+			t, err := time.Parse(time.RFC3339Nano, b.Time)
+			if err != nil {
+				t = r.Time
+			}
+			a.tookRead(s, clip(b.Agent, maxActionWord), t, *b.Read, b.Outcome == "failed")
+		}
+		return
 	}
 	// Действие ищется среди действий своего источника: номер действия в
 	// квитанции другого сервера — другое действие, со своей строкой. До

@@ -100,7 +100,7 @@ func (c *Core) LatestSettled(ctx context.Context, n int) ([]Entry, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	unlock, err := c.lockFor(ctx, readLockWait)
+	unlock, err := c.lockFor(ctx, "", readLockWait)
 	if err != nil {
 		return c.Latest(n)
 	}

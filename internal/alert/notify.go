@@ -26,7 +26,7 @@ import (
 const (
 	TypeTelegram = "telegram" // бот Telegram: token и chat
 	TypeSlack    = "slack"    // входящий веб-хук Slack и совместимые (Mattermost, Rocket.Chat): {"text": …}
-	TypeJSON     = "json"     // свой адрес: {"text": …, "event": …}
+	TypeJSON     = "json"     // свой адрес: {"text": …, "title": …, "events": […]}
 )
 
 // telegramAPI — адрес Bot API, если у получателя не задан свой.

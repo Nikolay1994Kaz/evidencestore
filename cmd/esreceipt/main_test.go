@@ -73,7 +73,7 @@ func TestSignAndVerify(t *testing.T) {
 	if err != nil || last.Seq != 4 || last.Action != "p-1" || last.Step != "payment" {
 		t.Fatalf("the last receipt: %+v, %v", last, err)
 	}
-	if code, out, _ := call(t, "", "verify", "-gateway-key", pub, "-file", file); code != exitOK || !strings.Contains(out, "4 receipts of 1 gateways, 0 not intact") {
+	if code, out, _ := call(t, "", "verify", "-gateway-key", pub, "-file", file); code != exitOK || !strings.Contains(out, "4 receipts of 1 gateway, 0 not intact") {
 		t.Fatalf("verify: %d\n%s", code, out)
 	}
 
@@ -148,7 +148,7 @@ func TestSignRefuses(t *testing.T) {
 		t.Fatalf("after a foreign line: %d %s", code, errOut)
 	}
 	keyPub := strings.TrimSpace(func() string { _, o, _ := call(t, "", "pubkey", "-key", key); return o }())
-	if code, out, _ := call(t, "", "verify", "-gateway-key", keyPub, "-file", file); code != exitInvalid || !strings.Contains(out, "3 receipts of 1 gateways, 1 not intact") || !strings.Contains(out, "line 2:") {
+	if code, out, _ := call(t, "", "verify", "-gateway-key", keyPub, "-file", file); code != exitInvalid || !strings.Contains(out, "3 receipts of 1 gateway, 1 not intact") || !strings.Contains(out, "line 2:") {
 		t.Fatalf("verify after a foreign line: %d\n%s", code, out)
 	}
 	// Второй шлюз в том же файле — своя цепочка.
@@ -215,7 +215,7 @@ func TestSignConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if code, out, _ := call(t, "", "verify", "-gateway-key", pub, "-file", file); code != exitOK || !strings.Contains(out, "40 receipts of 1 gateways, 0 not intact") {
+	if code, out, _ := call(t, "", "verify", "-gateway-key", pub, "-file", file); code != exitOK || !strings.Contains(out, "40 receipts of 1 gateway, 0 not intact") {
 		t.Fatalf("verify: %d\n%s", code, out)
 	}
 }
@@ -318,7 +318,7 @@ func TestSignAfterAKeyChange(t *testing.T) {
 	if code != exitOK || strings.Count(errOut, "signs with a new key") != 1 || !strings.Contains(errOut, "its chain goes on from seq 3") {
 		t.Fatalf("sign with a new key: %d %s", code, errOut)
 	}
-	if code, out, _ := call(t, "", "verify", "-gateway-key", oldPub, "-gateway-key", newPub, "-file", file); code != exitOK || !strings.Contains(out, "4 receipts of 1 gateways, 0 not intact") {
+	if code, out, _ := call(t, "", "verify", "-gateway-key", oldPub, "-gateway-key", newPub, "-file", file); code != exitOK || !strings.Contains(out, "4 receipts of 1 gateway, 0 not intact") {
 		t.Fatalf("verify with both keys: %d\n%s", code, out)
 	}
 	for _, one := range []string{oldPub, newPub} {

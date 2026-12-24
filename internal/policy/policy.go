@@ -11,7 +11,8 @@
 // Файл общий для служб: у каждого правила своя служба (service). Слова
 // правила — по виду службы (Kind): у шлюза к моделям (LLM) — route, limit,
 // private; у сервера MCP к базе или 1С (DB) — access, max_rows, row_limit,
-// approve_over, window_rows, window, actions_per_minute, undo. Служба читает свои правила
+// approve_over, window_rows, window, actions_per_minute, undo, log_reads,
+// window_read_rows, window_read_kb. Служба читает свои правила
 // целиком, а у правил других служб проверяет только имя службы и группу: их
 // слова — дело той службы. Формат — JSON, слова фиксированы, лишнее слово и
 // повтор ключа — ошибка:
@@ -70,7 +71,8 @@ const (
 	// LLM — шлюз к моделям (esgate): route, limit, private.
 	LLM Kind = "llm"
 	// DB — сервер MCP к базе или 1С (esmcp): access, max_rows, row_limit,
-	// approve_over, window_rows, window, actions_per_minute, undo.
+	// approve_over, window_rows, window, actions_per_minute, undo, log_reads,
+	// window_read_rows, window_read_kb.
 	DB Kind = "db"
 )
 
@@ -99,6 +101,7 @@ const (
 	MaxMaxRows              = 100000
 	MaxRowLimit             = 1000000
 	MaxWindowRows           = 100000000
+	MaxWindowReadKB         = 100000000 // около 95 ГБ
 	MaxActionsPerMinute     = 1000
 	MinWindow               = time.Minute
 	MaxWindow               = 24 * time.Hour
@@ -143,6 +146,13 @@ type Rule struct {
 	ActionsPerMinute int    `json:"actions_per_minute,omitempty"`
 	// Undo — можно откатывать свои действия (undo_apply). Только у write.
 	Undo bool `json:"undo,omitempty"`
+	// LogReads — квитанция о каждом чтении: кто, когда, какой запрос, сколько
+	// строк и байт ушло агенту, без самих данных (п. 141). WindowReadRows и
+	// WindowReadKB — сколько строк и килобайт (1024 байта) все чтения вместе
+	// отдают за Window; с любым из них квитанции чтений пишутся и без LogReads.
+	LogReads       bool `json:"log_reads,omitempty"`
+	WindowReadRows int  `json:"window_read_rows,omitempty"`
+	WindowReadKB   int  `json:"window_read_kb,omitempty"`
 }
 
 // Numbered — правило своей службы и его номер в файле.
@@ -208,6 +218,11 @@ type Grant struct {
 	// человека; иначе ApproveOver ничего не значит.
 	Approve     bool
 	ApproveOver int
+	// LogReads — квитанция о каждом чтении; у правила с пределом чтения —
+	// всегда. ReadRows, ReadKB — сколько строк и килобайт все чтения отдают за
+	// Window; 0 — без предела.
+	LogReads         bool
+	ReadRows, ReadKB int
 }
 
 // Version — отпечаток файла: SHA-256 его байтов, hex. Он идёт в квитанцию:
@@ -421,7 +436,7 @@ func (r *Rules) addRule(n int, raw json.RawMessage) error {
 	}
 	switch {
 	case head.Service == nil:
-		return errors.New(`no "service": whose rule it is (the gateway's is "llm", a database server's is its name, such as "pg-shop")`)
+		return errors.New(`no "service": whose rule it is (the gateway's is "llm", an MCP server's is its name, such as "pg-shop")`)
 	case !users.ValidService(*head.Service):
 		return fmt.Errorf("service %q: 1 to 64 letters, digits and . _ -", *head.Service)
 	case head.Who == nil:
@@ -482,6 +497,9 @@ func (r *Rules) addDB(n int, raw json.RawMessage) error {
 		Window           *string `json:"window"`
 		ActionsPerMinute *int    `json:"actions_per_minute"`
 		Undo             *bool   `json:"undo"`
+		LogReads         *bool   `json:"log_reads"`
+		WindowReadRows   *int    `json:"window_read_rows"`
+		WindowReadKB     *int    `json:"window_read_kb"`
 	}
 	if err := dec.Decode(&x); err != nil {
 		return err
@@ -504,12 +522,54 @@ func (r *Rules) addDB(n int, raw json.RawMessage) error {
 		}
 		rule.MaxRows, g.MaxRows = *x.MaxRows, *x.MaxRows
 	}
+	if x.LogReads != nil {
+		rule.LogReads, g.LogReads = *x.LogReads, *x.LogReads
+	}
+	limited := x.WindowReadRows != nil || x.WindowReadKB != nil
+	if limited {
+		// Предел считается по квитанциям чтений: без них его нет.
+		if x.LogReads != nil && !*x.LogReads {
+			errs = append(errs, "log_reads: false with a limit of reads: the limit is counted by the receipts of the reads; leave log_reads out")
+		}
+		g.LogReads = true
+	}
+	if n := x.WindowReadRows; n != nil {
+		switch {
+		case *n < 1 || *n > MaxWindowRows:
+			errs = append(errs, fmt.Sprintf("window_read_rows %d: the rows all reads may give in the window, from 1 to %d", *n, MaxWindowRows))
+		case *n < g.MaxRows:
+			errs = append(errs, fmt.Sprintf("window_read_rows %d is less than max_rows %d: one read could never give as many rows as max_rows lets it", *n, g.MaxRows))
+		default:
+			rule.WindowReadRows, g.ReadRows = *n, *n
+		}
+	}
+	if n := x.WindowReadKB; n != nil {
+		if *n < 1 || *n > MaxWindowReadKB {
+			errs = append(errs, fmt.Sprintf("window_read_kb %d: the kilobytes all reads may give in the window, from 1 to %d", *n, MaxWindowReadKB))
+		} else {
+			rule.WindowReadKB, g.ReadKB = *n, *n
+		}
+	}
+	if x.Window != nil {
+		d, err := time.ParseDuration(*x.Window)
+		if err != nil || d < MinWindow || d > MaxWindow {
+			errs = append(errs, fmt.Sprintf("window %q: from 1m to 24h, such as \"1h\" or \"30m\"", *x.Window))
+		} else {
+			rule.Window, g.Window = *x.Window, d
+		}
+	}
 	if !g.Write {
+		switch {
+		case limited && x.Window == nil:
+			errs = append(errs, `window_read_rows and window_read_kb need window: in how long the reads are counted, such as "window": "1h"`)
+		case !limited && x.Window != nil:
+			errs = append(errs, fmt.Sprintf(`window: for "access": %q, or with window_read_rows or window_read_kb: a rule to read changes nothing`, AccessWrite))
+		}
 		var extra []string
 		for _, w := range []struct {
 			name string
 			set  bool
-		}{{"row_limit", x.RowLimit != nil}, {"approve_over", x.ApproveOver != nil}, {"window_rows", x.WindowRows != nil}, {"window", x.Window != nil},
+		}{{"row_limit", x.RowLimit != nil}, {"approve_over", x.ApproveOver != nil}, {"window_rows", x.WindowRows != nil},
 			{"actions_per_minute", x.ActionsPerMinute != nil}, {"undo", x.Undo != nil}} {
 			if w.set {
 				extra = append(extra, w.name)
@@ -552,14 +612,6 @@ func (r *Rules) addDB(n int, raw json.RawMessage) error {
 			errs = append(errs, fmt.Sprintf("window_rows %d is less than row_limit %d: one action could never change as many rows as row_limit lets it", *x.WindowRows, *x.RowLimit))
 		default:
 			rule.WindowRows, g.WindowRows = *x.WindowRows, *x.WindowRows
-		}
-	}
-	if x.Window != nil {
-		d, err := time.ParseDuration(*x.Window)
-		if err != nil || d < MinWindow || d > MaxWindow {
-			errs = append(errs, fmt.Sprintf("window %q: from 1m to 24h, such as \"1h\" or \"30m\"", *x.Window))
-		} else {
-			rule.Window, g.Window = *x.Window, d
 		}
 	}
 	g.ActionsPerMinute = DefaultActionsPerMinute

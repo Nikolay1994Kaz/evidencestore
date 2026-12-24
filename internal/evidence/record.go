@@ -114,7 +114,8 @@ func (s Sealed) Validate() error {
 //
 //	version(1) | seq(8) | received_at(8) | len(4)+source | len(4)+content_type | len(4)+envelope
 //
-// С меткой субъекта — версия 2, метка перед конвертом:
+// С меткой субъекта — версия 3, метка перед конвертом (версию 2 писала сборка
+// 07.11: ErrSignKeyLabels):
 //
 //	version(1) | seq(8) | received_at(8) | len(4)+source | len(4)+content_type | len(4)+subject_field | subject(16) | len(4)+envelope
 func (s Sealed) Marshal() ([]byte, error) {

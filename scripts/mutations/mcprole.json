@@ -47,8 +47,8 @@
   {
    "name": "R7 когда была тревога по роли, не помнится",
    "file": "internal/mcpcore/state.go",
-   "old": "(a.Cause == CauseRate || a.Cause == CauseRole) && at.UnixMilli() > u.Alerted[a.Cause]",
-   "new": "a.Cause == CauseRate && at.UnixMilli() > u.Alerted[a.Cause]"
+   "old": "(a.Cause == CauseRate || a.Cause == CauseRole || a.Cause == CauseReadLimit) && at.UnixMilli()",
+   "new": "(a.Cause == CauseRate || a.Cause == CauseReadLimit) && at.UnixMilli()"
   },
   {
    "name": "R8 у отказанного чтения квитанции нет",
@@ -107,8 +107,8 @@
   {
    "name": "C2 сборщик: ошибка в тревоге без экранирования",
    "file": "internal/pginput/receipts.go",
-   "old": "act.Agent, alert.Field(why))",
-   "new": "act.Agent, why)"
+   "old": "This is reported once a minute at most; every refusal is in the receipts\", act.Agent, alert.Field(why))",
+   "new": "This is reported once a minute at most; every refusal is in the receipts\", act.Agent, why)"
   },
   {
    "name": "C3 сборщик: вид refused вместо role-not-own",

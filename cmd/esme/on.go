@@ -155,7 +155,7 @@ func cmdOn(args []string, e env) error {
 		say("The journal is running. `esme` without -no-browser opens it.")
 		return nil
 	}
-	return m.browse(e, say)
+	return m.browse(e, exe, say)
 }
 
 // words — что включено и что ещё сделать человеку.
@@ -183,11 +183,18 @@ func (m *me) words(e env, use []client, skipped []string, say func(string, ...an
 	say("`esme off` takes all of this away.")
 }
 
-// browse открывает журнал в браузере, уже со входом.
-func (m *me) browse(e env, say func(string, ...any)) error {
+// browse открывает журнал в браузере, уже со входом. Служба, чью программу
+// только что заменили, кончается сама (poll) — может и между start и этим
+// запросом: тогда её запускают ещё раз.
+func (m *me) browse(e env, exe string, say func(string, ...any)) error {
 	pass, err := openurl.Pass(m.address(), m.token)
 	if err != nil {
-		return err
+		if again := m.start(e, exe); again != nil {
+			return errors.Join(err, again)
+		}
+		if pass, err = openurl.Pass(m.address(), m.token); err != nil {
+			return err
+		}
 	}
 	link := m.address() + "/#pass=" + pass
 	if err := e.open(link); err != nil {

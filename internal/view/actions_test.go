@@ -555,6 +555,22 @@ func TestServerShowsActionsByDepartment(t *testing.T) {
 			t.Errorf("%s as %s: %q, want %q", c.path, c.token, got, c.want)
 		}
 	}
+	// Чтения — по тем же правам: руководителю — своих, директору — всех.
+	for _, agent := range []string{"ivanov", "sidorov"} {
+		pg.at = time.Now()
+		pg.write("read-"+agent, stepOutcome, map[string]any{"action_id": "read-" + agent, "agent": agent, "tool": "query", "outcome": "read", "read": map[string]int{"rows": 7, "bytes": 70}})
+	}
+	if err := acts.Poll(); err != nil {
+		t.Fatal(err)
+	}
+	for token, want := range map[string]int{"tok-director": 2, "tok-petrova": 1} {
+		var p struct {
+			Reads []ReadsOf `json:"reads"`
+		}
+		if get("/api/actions", token, &p); len(p.Reads) != want || want == 1 && p.Reads[0].Agent != "ivanov" {
+			t.Errorf("the reads as %s: %+v", token, p.Reads)
+		}
+	}
 	var d ActionDetail
 	if code := get("/api/actions/0."+sales, "tok-petrova", &d); code != 200 || d.ID != sales || d.Full != "update orders set item = 'x' where id = 1" {
 		t.Errorf("the card of an action of her department: %d %+v", code, d)

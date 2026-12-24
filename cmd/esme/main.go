@@ -77,6 +77,8 @@ Everything stays on this computer.
   esme status      what is running and how much is kept
   esme off         take the settings away and stop; the journal and the copies stay
 
+Every command takes -dir FOLDER: where the journal, its key and the copies lie
+(by default, in your profile). "esme undo -h" lists what a command takes.
 `
 
 // errUsage — вызвано не так: код 2.

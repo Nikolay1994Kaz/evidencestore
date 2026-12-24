@@ -396,7 +396,9 @@ func (c *Core) sameAsk(w gateway.Ask) (*ask, *approval.Decision) {
 }
 
 // crowded — людей уже ждут maxWaiting запросов агента. Потраченные,
-// запрещённые и те, что не дождались за сутки, — не в счёт.
+// запрещённые и те, что не дождались за сутки, — не в счёт; разрешённый — пока
+// разрешение годно: дальше людям решать по нему нечего, пока агент не спросит
+// заново (P-1044).
 func (c *Core) crowded() bool {
 	now := c.now()
 	s, err := c.current(now)
@@ -413,7 +415,7 @@ func (c *Core) crowded() bool {
 	if len(waits) >= maxWaiting { // решения читаются, только когда это что-то меняет
 		waits = slices.DeleteFunc(waits, func(q ask) bool {
 			d, err := c.decision(q)
-			return err == nil && d != nil && !d.Allow
+			return errors.Is(err, errExpired) || err == nil && d != nil && !d.Allow
 		})
 	}
 	return len(waits) >= maxWaiting
