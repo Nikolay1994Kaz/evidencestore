@@ -172,8 +172,22 @@ func TestWindowsHeadIsReplacedWhileItIsOpen(t *testing.T) {
 	if err := write("a-3"); !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 		t.Fatalf("a receipt while a stranger holds the head: %v", err)
 	}
+	// Здесь — прямо replace: AppendHead до замены головы сбрасывает файл
+	// квитанций на диск, и на медленном диске чужая программа отпускала голову
+	// раньше первой попытки, — ждать было нечего (P-1060).
+	same, err := os.ReadFile(head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := head + ".next"
+	if err := os.WriteFile(next, same, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	replaceWait = 10 * time.Second
-	time.AfterFunc(150*time.Millisecond, func() { stranger.Close() })
+	time.AfterFunc(300*time.Millisecond, func() { stranger.Close() })
+	if err := replace(next, head); err != nil {
+		t.Fatalf("a head that a stranger lets go a moment later: %v", err)
+	}
 	if err := write("a-3"); err != nil {
 		t.Fatalf("a receipt after the stranger let the head go: %v", err)
 	}
