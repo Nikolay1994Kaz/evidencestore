@@ -80,6 +80,12 @@ function ByHand([string] $name, [scriptblock] $change) {
     $null = & $change $v
     [IO.File]::WriteAllText($f, ($v | ConvertTo-Json -Depth 12))
 }
+# Seen — что получили подставная модель и система: она пишет этот файл и во
+# время чтения.
+function Seen {
+    $f = [IO.FileStream]::new($seen, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try { return [IO.StreamReader]::new($f, [Text.Encoding]::UTF8).ReadToEnd() } finally { $f.Dispose() }
+}
 function Setting([string] $name) { return ([IO.File]::ReadAllText((Join-Path $data $name)) | ConvertFrom-Json) }
 function Ini([string] $name, [string] $text) { $f = Join-Path $work $name; [IO.File]::WriteAllText($f, $text.Replace("`r`n", "`n").Replace("`n", "`r`n")); return $f }
 
@@ -127,7 +133,9 @@ while ($true) {
     $ctx = $l.GetContext()
     $body = [IO.StreamReader]::new($ctx.Request.InputStream, [Text.Encoding]::UTF8).ReadToEnd()
     $path = $ctx.Request.Url.AbsolutePath
-    Add-Content -Path $log -Value "$($ctx.Request.HttpMethod) $path auth=$($ctx.Request.Headers['Authorization']) $body" -Encoding utf8
+    # Проверка может читать файл в этот же миг: строка не теряется, а ждёт.
+    $line = "$($ctx.Request.HttpMethod) $path auth=$($ctx.Request.Headers['Authorization']) $body`n"
+    while ($true) { try { [IO.File]::AppendAllText($log, $line); break } catch { Start-Sleep -Milliseconds 20 } }
     $answer = switch -regex ($path) {
         '/models$' { '{"object":"list","data":[{"id":"bge-m3"},{"id":"office-model"}]}' }
         '/issue/SUP-1' { '{"key":"SUP-1","fields":{"summary":"Printer","priority":{"name":"Low"},"status":{"name":"To Do"},"updated":"2026-12-24T10:00:00.000+0500"}}' }
@@ -179,9 +187,9 @@ try {
     $ivanov = [IO.File]::ReadAllText($f) | ConvertFrom-Json
     Check ($LASTEXITCODE -eq 0 -and $ivanov.gateway -eq "https://localhost:8443" -and @($ivanov.mcp)[0] -eq "jira:$($about.servers.jira)") "the employee's file names the gateway and the servers of their access"
     Check (Waits { (Call $ivanov.token $about.servers.jira "get_issue" @{ key = "SUP-1" }).Ok }) "the agent reads an issue"
-    Check ([IO.File]::ReadAllText($seen).Contains("auth=Basic $login")) "the system gets the key of the answers file"
+    Check ((Seen).Contains("auth=Basic $login")) "the system gets the key of the answers file"
     $r = Call $ivanov.token $about.servers.jira "update_issue" @{ key = "SUP-1"; fields = @{ priority = "High" } }
-    Check (-not $r.Ok -and $r.Text.Contains("https://localhost:8097/") -and [IO.File]::ReadAllText($seen) -notmatch '(?m)^PUT ') "a change waits for a person, with the address of the page: $($r.Text)"
+    Check (-not $r.Ok -and $r.Text.Contains("https://localhost:8097/") -and (Seen) -notmatch '(?m)^PUT ') "a change waits for a person, with the address of the page: $($r.Text)"
     $r = Fetch "https://localhost:8443/openai/chat/completions" @{ "x-es-token" = $ivanov.token; Authorization = "Bearer x" } '{"model":"gpt-5.2","messages":[{"role":"user","content":"the contract of Romashka LLP"}]}'
     Check ($r.Status -eq 200 -and $r.Text.Contains("answered in the office")) "a request with a word of the company is answered by the office's model"
 
@@ -204,7 +212,7 @@ try {
     Check ($now.PSObject.Properties["notify"] -and @($now.notify.to).Count -eq 1 -and @($now.notify.to)[0].url -eq "http://127.0.0.1:18080/hook") "the server tells those whom the gateway tells"
     # Другое изменение, чем в разделе 2: о том же самом второй раз не зовут.
     $null = Call $ivanov.token $about.servers.jira "update_issue" @{ key = "SUP-1"; fields = @{ priority = "Medium" } }
-    Check (Waits { [IO.File]::ReadAllText($seen) -match '(?m)^POST /hook .*needs-approval' }) "a request for approval reaches people"
+    Check (Waits { (Seen) -match '(?m)^POST /hook .*needs-approval' }) "a request for approval reaches people"
     $r = Office @("-Status")
     Check ($r.Code -eq 0 -and $r.Text -match "(?m)^alerts +to json\s*$") "-Status says who is told"
     $before = Pids
