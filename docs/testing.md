@@ -327,8 +327,7 @@ How to run a set and to add one: [Development](development.md#mutation-sets).
 
 - A real Windows domain: the logon script of the [group policy](group-policy.md) and the forced installation of the extension by policy on a machine of a domain.
 - `essetup` on Fedora, RHEL, Arch and openSUSE: the folders are taken from their documentation. The installers on Linux systems other than Ubuntu 24.04, and with SELinux.
-- An approved change on Windows. CI sets the page of approvals up there and allows nothing, because that machine has no database.
-- A restart of a Windows server with nobody signed in to it.
+- An approved change on Windows in CI: it sets the page of approvals up there and allows nothing, because that machine has no database. By hand it was tried once ([testing log](testing-log.md)).
 - `esme` with the real Claude Code and Codex on Windows and macOS.
 - In CI, a double click on `essetup.exe` and the question of Windows about administrator rights: the machines of CI have no desktop.
 - A network with a distance, the power cut of a real server, production hardware. The power-offs of Windows were those of a virtual machine.

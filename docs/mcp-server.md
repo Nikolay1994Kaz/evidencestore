@@ -425,6 +425,22 @@ For PostgreSQL the question is the status of the transaction (`pg_xact_status`):
 | It is not | `failed` |
 | The database was started again or changed its timeline since the action, so the id may name another transaction: its machine crashed, it was restored from a copy, a replica took its place | `unknown` with the cause `cannot-tell`. The server's log has an ERROR, and the collector raises `commit-unknown`. A person checks the transaction |
 
+Until the outcome is known, the window counts the action as the most it could have changed: `row_limit`, or the whole window without it. With the defaults that leaves room for nothing else. The next action of the agent is then refused with `action … was cut off in the middle, and the outcome is not known yet`. The limit is not used up and nobody has to raise it: the agent tries again in a minute.
+
+### When the server's machine vanishes
+
+A service that is killed, or a machine that restarts, closes its connections, and PostgreSQL rolls the action back at once. A machine that loses its power or its network says nothing. The server asks PostgreSQL to check the connection:
+
+| Parameter | Value | What it ends |
+|---|---|---|
+| `tcp_keepalives_idle`, `tcp_keepalives_interval`, `tcp_keepalives_count` | 15 s, 5 s, 3 | A session in which nothing goes on |
+| `tcp_user_timeout` | 30 s | A session whose last answer was not received |
+
+The server sends these at its login, so there is nothing to set up. A statement that runs at that moment goes on to its end, or to `statement_timeout` and 5 seconds. Then PostgreSQL notices the loss within about 30 seconds, rolls the action back and lets its rows go. Until then everybody who wants to change these rows waits.
+
+- PostgreSQL on Windows does not support `tcp_user_timeout`. It lets the server in and writes `setsockopt(TCP_USER_TIMEOUT) not supported` to its log at each login, which does no harm. A session whose answer was lost ends there when the system gives the connection up, or after 5 minutes (`idle_in_transaction_session_timeout`).
+- Behind a connection pooler PostgreSQL sees the pooler and not the server. Set the times there. For PgBouncer they are `tcp_keepalive`, `tcp_keepidle`, `tcp_keepintvl`, `tcp_keepcnt` and `tcp_user_timeout`.
+
 For 1C and an HTTP system see their tables of outcomes: [1C](1c.md#outcomes), [HTTP](http.md#outcomes).
 
 ## The fence of the transaction id
