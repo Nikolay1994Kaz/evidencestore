@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strconv"
 	"time"
 
@@ -269,7 +270,29 @@ func (s *Server) sessionParams() map[string]string {
 	if s.cfg.Pooler {
 		return nil
 	}
-	return s.loginParams()
+	p := s.loginParams()
+	maps.Copy(p, lostClient)
+	return p
+}
+
+// lostClient — за сколько база замечает, что машина сервера пропала: питание,
+// сеть. Убитая служба и перезагрузка закрывают соединение сами, а здесь
+// прощаться некому: база ждала до idle_in_transaction_session_timeout, и все
+// эти пять минут строки действия были заняты для всех (P-1062). Нужны оба
+// таймера: tcp_keepalives_* закрывают сеанс, который молчит, а у сеанса с
+// неподтверждённым ответом keepalive не идёт — его закрывает
+// tcp_user_timeout. Полминуты, а не секунды: короткий обрыв сети действия
+// прерывать не должен.
+//
+// client_connection_check_interval здесь нет: база на Windows отказывает с ним
+// во входе. Запрос, который в этот миг идёт, база доведёт до конца
+// (или до statement_timeout) и только потом заметит. Через пулер параметров
+// нет: у него с базой своё соединение.
+var lostClient = map[string]string{
+	"tcp_keepalives_idle":     "15",
+	"tcp_keepalives_interval": "5",
+	"tcp_keepalives_count":    "3",
+	"tcp_user_timeout":        "30000",
 }
 
 // loginParams — значения, с которыми идут свои запросы сервера: параметрами

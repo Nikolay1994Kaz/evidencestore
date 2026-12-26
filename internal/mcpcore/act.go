@@ -11,6 +11,7 @@ package mcpcore
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -157,13 +158,44 @@ func (st *Step) Changed(n int) { st.b.Common().Rows = n }
 
 // Refuse — действие остановлено пределом до фиксации, ничего не изменено:
 // исход refused с причиной cause, подробности info — в квитанцию исхода (по
-// ней тревога людям). Отдаёт why.
+// ней тревога людям). Отдаёт why; о пределе окна, который заняло прерванное
+// действие, — своими словами (unsettled).
 func (st *Step) Refuse(cause string, info map[string]any, why error) error {
 	a := st.b.Common()
+	if cause == CauseWindowRows {
+		info, why = st.unsettled(info, why)
+	}
 	a.Cause = cause
 	st.c.MarkRefused(st.b, info)
 	a.Outcome = "refused"
 	return why
+}
+
+// unsettled — отказ по окну (info, why), если окно занято не сделанным, а
+// прерванным действием без исхода: оно в счёте худшим случаем, и без него это
+// действие прошло бы. «Агент изменил бы 1007 строк, попросите поднять предел»
+// — тогда неправда: изменил он семь, а исход вот-вот станет известен (P-1061).
+// Не прошло бы и без него — отказ прежний.
+func (st *Step) unsettled(info map[string]any, why error) (map[string]any, error) {
+	lim, now := st.c.adapter.Settings().Limits, st.c.now()
+	ids, held, err := st.c.cutRows(now, st.ActionID())
+	if err != nil || len(ids) == 0 {
+		return info, why
+	}
+	_, used, _, err := st.c.Usage(now, st.ActionID())
+	rows, _ := info["rows"].(int)
+	if err != nil || used-held+max(rows, 1) > lim.WindowRows {
+		return info, why
+	}
+	names := "action " + ids[0] + " was"
+	if len(ids) > 1 {
+		names = fmt.Sprintf("action %s and %d more were", ids[0], len(ids)-1)
+	}
+	own := map[string]any{"unsettled": ids[0], "unsettled_rows": held}
+	maps.Copy(own, info)
+	return own, fmt.Errorf("%s cut off in the middle, and the outcome is not known yet. Until the server learns it, it counts as the most that could have changed, %d, "+
+		"and this action does not fit into what is left of the limit of %d in %s. The limit itself is not used up, nobody has to raise it. "+
+		"Try this action once more in a minute; if it is refused in the same way, tell a person", names, held, lim.WindowRows, lim.Window)
 }
 
 // Unknown — связь с системой оборвалась на фиксации: зафиксировано ли,

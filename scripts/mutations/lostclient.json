@@ -1,0 +1,78 @@
+{
+ "packages": [
+  "./internal/mcpcore/",
+  "./internal/mcpserver/",
+  "./cmd/esmcp/",
+  "./internal/pginput/"
+ ],
+ "run": "^Test(CutOff|Direct|Window|Limit|RowsUnknown|Settle|Act|Alert|Outcomes|Usage|Core)",
+ "note": "Машина сервера пропала посреди действия (P-1062) и окно, занятое прерванным действием (P-1061)",
+ "mutations": [
+  {
+   "name": "L1 таймеры связи не посылаются",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\tmaps.Copy(p, lostClient)\n",
+   "new": "\tmaps.Copy(p, map[string]string{})\n\t_ = lostClient\n"
+  },
+  {
+   "name": "L2 нет tcp_user_timeout: занятый сеанс висит до пяти минут",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\t\"tcp_user_timeout\":        \"30000\",\n",
+   "new": ""
+  },
+  {
+   "name": "L3 нет keepalive: молчащий сеанс висит до системного",
+   "file": "internal/mcpserver/limits.go",
+   "old": "\t\"tcp_keepalives_idle\":     \"15\",\n",
+   "new": ""
+  },
+  {
+   "name": "L4 отказ не смотрит, чем занято окно",
+   "file": "internal/mcpcore/act.go",
+   "old": "\tif cause == CauseWindowRows {\n\t\tinfo, why",
+   "new": "\tif false {\n\t\tinfo, why"
+  },
+  {
+   "name": "L5 прерванное винят и там, где предел перейдён без него",
+   "file": "internal/mcpcore/act.go",
+   "old": "used-held+max(rows, 1) > lim.WindowRows",
+   "new": "used-held+max(rows, 1) > lim.WindowRows+1000000"
+  },
+  {
+   "name": "L6 граница предела сдвинута на строку",
+   "file": "internal/mcpcore/act.go",
+   "old": "used-held+max(rows, 1) > lim.WindowRows",
+   "new": "used-held+max(rows, 1) >= lim.WindowRows"
+  },
+  {
+   "name": "L7 прерванное действие не в счёте окна",
+   "file": "internal/mcpcore/ledger.go",
+   "old": "return actions, rows + held, alerted, nil",
+   "new": "return actions, rows + 0*held, alerted, nil"
+  },
+  {
+   "name": "L8 себя действие считает прерванным",
+   "file": "internal/mcpcore/ledger.go",
+   "old": "\t_, held := s.cutRows(st, now, self)",
+   "new": "\t_, held := s.cutRows(st, now, \"\")"
+  },
+  {
+   "name": "L9 тревога esmcp не называет прерванное действие",
+   "file": "cmd/esmcp/notify.go",
+   "old": "if id := info(\"unsettled\"); id != \"\" {",
+   "new": "if id := info(\"unsettled\"); false {"
+  },
+  {
+   "name": "L10 тревога сборщика не называет прерванное действие",
+   "file": "internal/pginput/receipts.go",
+   "old": "cause == \"window-rows\" && unsettled != \"\"",
+   "new": "cause == \"window-rows\" && false"
+  },
+  {
+   "name": "L11 подробности отказа вызвавшего теряются",
+   "file": "internal/mcpcore/act.go",
+   "old": "\tmaps.Copy(own, info)\n",
+   "new": "\tmaps.Copy(own, map[string]any{})\n"
+  }
+ ]
+}

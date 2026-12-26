@@ -357,6 +357,7 @@ func TestOutcomesRaiseAlertsOnce(t *testing.T) {
 		`{"outcome":"refused","cause":"rate","actions":30,"limit":30}`,
 		`{"outcome":"refused","cause":"rate","actions":30,"limit":30,"alerted":true}`,
 		`{"outcome":"refused","cause":"window-rows","rows":400,"window_rows":800,"limit":1000,"window":"10m0s"}`,
+		`{"outcome":"refused","cause":"window-rows","rows":1,"window_rows":1006,"limit":1000,"window":"1h0m0s","unsettled":"a-9","unsettled_rows":1000}`,
 		// Чтения (п. 141): сами они — не событие; остановленные пределом — по
 		// отметке сервера.
 		`{"outcome":"read","tool":"query","agent":"bot","read":{"rows":200,"bytes":9000}}`,
@@ -389,6 +390,7 @@ func TestOutcomesRaiseAlertsOnce(t *testing.T) {
 		"would change 3000 rows (the limit for one action is 500)",
 		"30 in the last minute (the limit is 30)",
 		"would have changed 1200 rows in 10m0s (the limit is 1000)",
+		"stopped an action of 1 rows: action a-9 was cut off in the middle and has no outcome yet, so it counts as the most that could have changed (1000 rows), and this one does not fit into the limit of 1000 in 1h0m0s",
 		`stopped the reads of agent "bot": the reads gave 2000 rows. This is reported once a window at most`,
 		"cancelled an action that ran longer than 1m0s",
 		"ended the MCP server's transaction 751 itself",
@@ -398,7 +400,7 @@ func TestOutcomesRaiseAlertsOnce(t *testing.T) {
 		`an action of agent "bot" waits for a person's decision at https://approve.example.com/\u000ax: it would change 120 rows, and a change of more than 50 needs an approval`,
 		`an action of agent "bot" waits for a person's decision: it would change at least 1 rows, and every change needs an approval`,
 	}
-	if len(g.alerts) != len(want) || g.kinds() != "refused,refused,refused,refused,refused,escaped,commit-unknown,commit-unknown,role-not-own,needs-approval,needs-approval" {
+	if len(g.alerts) != len(want) || g.kinds() != "refused,refused,refused,refused,refused,refused,escaped,commit-unknown,commit-unknown,role-not-own,needs-approval,needs-approval" {
 		t.Fatalf("alerts %s", g.kinds())
 	}
 	for i, w := range want {
