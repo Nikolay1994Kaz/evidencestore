@@ -21,7 +21,7 @@ On this page:
 ## In short
 
 - **Every push** to master and every pull request runs all tests on Linux with a live PostgreSQL, the tests of the Windows and macOS programs on those systems, the installers on clean machines, the installation in Docker and the browser extension in Chrome. A release is published only when all of this passes.
-- **More than 3,900 bugs** were put into the code one at a time, in 85 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
+- **More than 4,000 bugs** were put into the code one at a time, in 88 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
 - **Simulations** crash the store, lose its disk and turn its clock at random places, and compare the result with a separate model of what must be there.
 - **A whole office** was played on one machine with real models, a real PostgreSQL, 1C and Jira. There was no change without a receipt, and no receipt of a change that was not there.
 - **A working day of that office** followed: 25 employees and four bots at once, two managers who decide, fourteen crashes and stops and 250 faults of the systems in 25 minutes. PostgreSQL and 1C were real that day; the seven systems with an HTTP API, Jira too, were stand-ins. Of 18,038 actions, 9,755 changed something, and every change in every system matched its receipt.
@@ -85,7 +85,7 @@ Before a large change is merged, AI agents read it in separate roles: one looks 
 | `esmcp` for [PostgreSQL](postgres.md) | The rights of the role, limits, a lost `COMMIT`, crashes of the server and of the database, a pooler, a switchover | live tests; stands with an undo, a failover and a load | `internal/mcpserver`, `experiments/pg-undo`, `pg-ha`, `pg-load` |
 | `esmcp` for [HTTP systems](http.md) | 19 ways in which a system fails in the middle of a change. Every tool of every ready description. The key is in no answer, receipt, log or alert | a stand-in for each system; 288 checks on a live Jira Cloud | `internal/mcphttp`, `scripts/jira-live-check.py`, `scripts/jira-live-deep.py` |
 | `esmcp` for [1C](1c.md) | The budget of rows, a lost answer, `kill -9`, changes of posted documents | a stand-in for the service of the extension; a live training base | `internal/mcp1c`, `experiments/1c-journal` |
-| [Approvals](approvals.md), `esapprove` | Only the change that the person saw runs, and once. Nobody allows the change of their own agent | tests with the real programs; live on PostgreSQL, 1C and Jira | `internal/approval`, `internal/approver`, `cmd/esapprove` |
+| [Approvals](approvals.md), `esapprove` | Only the change that the person saw runs, and once. Nobody allows the change of their own agent, and the check at setup names exactly those whose decision the page takes | tests with the real programs; random lists of people; live on PostgreSQL, 1C and Jira | `internal/approval`, `internal/approver`, `cmd/esapprove` |
 | [Undo](undo.md), `esundo` | The rows are as they were, and a row somebody has changed since is left alone | live on PostgreSQL | `internal/pgundo`, `cmd/esundo`, `experiments/pg-undo` |
 | [Collector of the PostgreSQL log](postgres-collector.md) | Every transaction once, whole or as a fingerprint. Switchovers, lost slots, a database restored from a copy | live tests; clusters with a killed main server | `internal/pginput`, `internal/pgtap` |
 | [Collector of files](configuration.md) | Every line once, or a visible gap: rotations, renames, crashes, lost answers | a [simulation](#simulations), also against the real store; a night on real system logs; eight sudden power-offs of a live Windows Server 2025 | `internal/collector`, `experiments/collector-windows` |
@@ -280,7 +280,7 @@ GWSIM_SEEDS=500 go test -timeout 0 -run TestSimulation ./internal/mcpcore/
 
 A green test run says that the tests pass. It does not say that they would notice a bug. So a script changes one place of the code at a time, such as a dropped check, two steps swapped or a forgotten flush, and runs the tests of that part. If a test fails, the bug is caught. If none fails, a test is missing and gets written, or the change changes nothing and leaves the set.
 
-There are **85 sets with more than 3,900 bugs** in [`scripts/mutations/`](../scripts/mutations/). The largest:
+There are **88 sets with more than 4,000 bugs** in [`scripts/mutations/`](../scripts/mutations/). The largest:
 
 | Set | Part of the code | Bugs |
 |---|---|---|
@@ -288,7 +288,7 @@ There are **85 sets with more than 3,900 bugs** in [`scripts/mutations/`](../scr
 | `httpsys` | `esmcp` for HTTP systems | 266 |
 | `cosign` | the cosigning witness | 128 |
 | `tsarevoke` | revoked certificates of a time-stamp service | 119 |
-| `approval` | approvals by a person | 99 |
+| `approval` | approvals by a person | 103 |
 | `private` | the private check of the gateway | 95 |
 | `edge` | the collector and the intake of the store | 93 |
 | `mcp1c` | `esmcp` for 1C | 92 |

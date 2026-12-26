@@ -47,7 +47,7 @@ import (
 const (
 	defaultLog = "esapprove.log"
 	// defaultService — имя службы в access списка сотрудников: кто решает.
-	defaultService = "approve"
+	defaultService = users.Approve
 )
 
 // Config — настройки esapprove (JSON). Относительные пути — от каталога файла
@@ -186,17 +186,19 @@ func newServer(cfg *Config, log *slog.Logger) (http.Handler, *view.Actions, func
 	return srv, acts, func() { views.Close() }, nil
 }
 
-// deciders — люди списка, чьи решения служба примет: она есть в их access, и
-// они видят хоть чьих-то агентов. Кому то или другое дано зря — в log.
+// deciders — люди списка, чьи решения служба примет (approval.Decides) и кто
+// видит хоть чьих-то агентов. Кому то или другое дано зря — в log; о тех, чей
+// срок вышел, говорит сам список (users.List).
 func deciders(people []users.Entry, service string, log *slog.Logger) []users.Entry {
 	var out []users.Entry
 	for _, p := range people {
 		switch {
 		case p.Allowed && (p.Owner != "" || p.Vouches != ""):
 			log.Warn("access has this service, but the entry is not a person's: its token cannot decide", "name", p.Name, "service", service)
-		case p.Allowed && len(p.Sees) == 0:
+		case !approval.Decides(p, service):
+		case len(p.Sees) == 0:
 			log.Warn("a person may decide, but sees nobody's requests: name departments in sees of the users list", "name", p.Name)
-		case p.Allowed:
+		default:
 			out = append(out, p)
 		}
 	}

@@ -55,6 +55,14 @@ The employee's file, `ivanov.essetup`, holds what the machine needs: the gateway
    the employee's file ivanov.essetup holds the token of ivanov: on their machine, put it next to the program and start it (Windows: a double click on essetup.exe; Linux: sudo ./essetup), which sets up Claude Code and Codex; then delete it
    ```
 
+   **A person who approves changes or sees other people's requests** (`approve` or `view` in `access`) gets a file with the token of their agent. Their own token opens pages that an agent must not open, so the command refuses to write it into a file. This makes both entries, and the file:
+
+   ```sh
+   esgate users add -name petrova -access view,approve -sees Sales -department Sales -agent-access llm,pg-shop -setup petrova.essetup
+   ```
+
+   petrova types her own token, the one on the screen, in the browser: [A manager and their agent](people-and-tokens.md#a-manager-and-their-agent).
+
 2. Copy `ivanov.essetup` to the person's machine. The token is inside, so treat the file as a password. On Linux only the user who made the file can read it. On Windows, whoever can read its folder can.
 
 These options decide what goes into the file:
@@ -163,6 +171,8 @@ The person's agents can also get the office's [MCP servers](mcp-server.md): a da
 esgate users access -name ivanov -access llm,pg-shop,1c-trade
 esgate users renew -name ivanov -setup ivanov.essetup
 ```
+
+For [a manager](people-and-tokens.md#a-manager-and-their-agent), give the access to their agent: `petrova-agent` in both commands, and `petrova.essetup` as the file.
 
 On a server of the installers this is all: the ports are known there. On any other server name them, each with its port on the gateway's machine: `-mcp pg-shop:8444,1c-trade:8445`.
 
@@ -319,6 +329,8 @@ sudo ./essetup -gateway https://gate.office.example:8443 -token estk_… -ca-cer
 .\setup-client.ps1 -Gateway https://gate.office.example:8443 -Token estk_… -CaCert office-ca.crt -Mcp pg-shop:8444
 ```
 
+For a person with `view` or `approve`, `-Token` is the token of their [agent](people-and-tokens.md#a-manager-and-their-agent). The script cannot tell the two apart.
+
 Its other parameters are `-CodexRoute`, `-UserHome`, `-NoClaudeCode`, `-NoCodex` and `-Remove`. The script does not know observation. `essetup -remove` removes everything the script wrote; `setup-client.ps1 -Remove` leaves what observation wrote into `config.toml`.
 
 ## If something goes wrong
@@ -334,6 +346,7 @@ Its other parameters are `-CodexRoute`, `-UserHome`, `-NoClaudeCode`, `-NoCodex`
 | `403`, `the token in the x-es-token header is not on the users list` | The token was renewed or revoked | `esgate users renew -name ivanov -setup ivanov.essetup`, and run the program again |
 | `403`, `the personal token of ivanov ended at …` | The token's term is over | The same, with a new term: `-expires 90d` |
 | `403`, `ivanov may not use this gateway` | The person has no `llm` in `access` | `esgate users access -name ivanov -access llm`, with the person's whole list |
+| `403`, `petrova may not use this gateway`, and petrova is a manager | Her own token is in the settings, and it is for the browser | Make a file with the token of her agent: `esgate users renew -name petrova-agent -setup petrova.essetup`. Give her a new token too: `esgate users renew -name petrova` |
 | Codex works, but its questions are not on the manager's page | Its background process has the old settings | `codex app-server daemon stop`, or restart the computer |
 | Claude Code works, but its questions are not on the page | The organization delivers its policy from claude.ai or the registry | Put the same keys into that policy |
 | «Your organization doesn't allow this API key or provider» in the Claude app | The Code tab does not go through the gateway with an account | [The Claude app](#the-claude-app) |
@@ -344,6 +357,7 @@ Its other parameters are `-CodexRoute`, `-UserHome`, `-NoClaudeCode`, `-NoCodex`
 
 - `essetup` runs on Windows and Linux. On macOS, set the clients up by hand.
 - A token names its owner, not the person at the keyboard. A copied token sends under the owner's name.
+- An agent can read the token on the machine. For an employee it opens what their agent uses anyway. The token of a manager opens more, so [it stays off the machine](people-and-tokens.md#a-manager-and-their-agent).
 - On Linux, a machine is set up for one person. Claude Code of another account there cannot read the settings and works past the gateway.
 - Claude Code and Codex make a few requests of their own past any gateway, such as sign-in and updates. The [compatibility guide](https://code.claude.com/docs/en/llm-gateway-protocol#optional-endpoints-and-startup-traffic) of Claude Code names its own.
 - The gateway does not see a client that is not set up for it. The [manager's page](manager-page.md) shows who is on the users list and sends nothing.

@@ -10,9 +10,9 @@
  "mutations": [
   {
    "name": "O1 своих запросов на странице не видно (P-981)",
-   "file": "internal/view/scope.go",
-   "old": "\tv.only = map[string]bool{p.Name: true}\n",
-   "new": "\tv.only = map[string]bool{}\n"
+   "file": "internal/users/users.go",
+   "old": "\tnames = map[string]bool{p.Name: true}\n",
+   "new": "\tnames = map[string]bool{}\n"
   },
   {
    "name": "O2 свой журнал открыт и без настройки",

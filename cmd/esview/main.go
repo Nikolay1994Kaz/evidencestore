@@ -47,7 +47,7 @@ const defaultLog = "esview.log"
 // defaultService — имя страницы в access списка сотрудников,
 // defaultGatewayService — имя шлюза там же.
 const (
-	defaultService        = "view"
+	defaultService        = users.View
 	defaultGatewayService = "llm"
 )
 

@@ -348,7 +348,7 @@ The request has left already: the gateway only records it.
 https://gate.office.example:8096/#req=c64b5432cafbd705
 ```
 
-It names the person, the department, the program or the route, and the kinds. For a [script that nobody sits behind](people-and-tokens.md#a-script-that-runs-at-night) it also names the person who answers for it. It never holds the value or the question, because it goes through somebody else's messenger.
+It names the person, the department, the program or the route, and the kinds. For an agent with a token of its own, such as a [script that nobody sits behind](people-and-tokens.md#a-script-that-runs-at-night), it also names the person who answers for it. It never holds the value or the question, because it goes through somebody else's messenger.
 
 - **One conversation raises one alert for each kind.** An agent sends the whole conversation again with every step, and the same IIN goes with each.
 - **One person and one kind raise an alert at most once in `every_minutes`.** The next alert says how many conversations passed in between.

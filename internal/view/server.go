@@ -413,7 +413,7 @@ func (s *Server) ticket(w http.ResponseWriter, r *http.Request) {
 		p.People[i].Department, p.People[i].Owner = dept[p.People[i].User], owner[p.People[i].User]
 	}
 	if s.acts != nil {
-		p.Actions = s.acts.ByIDs(p.carried, v.sees)
+		p.Actions = s.markPeople(s.acts.ByIDs(p.carried, v.sees))
 	}
 	p.Unread = max(0, len(p.carried)-len(p.Actions))
 	s.json(w, p)
@@ -488,7 +488,7 @@ func (s *Server) actions(w http.ResponseWriter, r *http.Request) {
 	if !s.viewed(w, ViewEvent{Viewer: viewer.name, What: "actions", Query: query}, true) {
 		return
 	}
-	s.json(w, map[string]any{"status": s.actionsStatus(viewer), "actions": s.withCarriers(viewer, s.acts.List(q)), "reads": s.acts.Reads(q)})
+	s.json(w, map[string]any{"status": s.actionsStatus(viewer), "actions": s.markPeople(s.withCarriers(viewer, s.acts.List(q))), "reads": s.markReaders(s.acts.Reads(q))})
 }
 
 // action — действие целиком. Действие агента, которого смотрящему не видно,
@@ -513,7 +513,7 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, "no such action among those read")
 		return
 	}
-	d.Action = s.withCarriers(v, []Action{d.Action})[0]
+	d.Action = s.markPeople(s.withCarriers(v, []Action{d.Action}))[0]
 	if d.From != nil {
 		q, err := s.src.Question(*d.From)
 		if err != nil {
@@ -542,7 +542,7 @@ func (s *Server) detail(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Route = d.RouteOf()
 	if s.acts != nil && len(d.Actions) > 0 {
-		d.Acts = s.acts.ByIDs(d.Actions, v.sees)
+		d.Acts = s.markPeople(s.acts.ByIDs(d.Actions, v.sees))
 	}
 	s.json(w, d)
 }

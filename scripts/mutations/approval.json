@@ -172,21 +172,33 @@
   },
   {
    "name": "C9 себе — можно",
-   "file": "internal/mcpcore/approvals.go",
-   "old": "if strings.EqualFold(d.By, st.Agent) || strings.EqualFold(d.By, c.owner()) {",
-   "new": "if strings.EqualFold(d.By, c.owner()) {"
+   "file": "internal/approval/people.go",
+   "old": "return strings.EqualFold(agent, person) || strings.EqualFold(owner, person)",
+   "new": "return strings.EqualFold(owner, person)"
   },
   {
    "name": "C10 своему агенту — можно",
-   "file": "internal/mcpcore/approvals.go",
-   "old": "if strings.EqualFold(d.By, st.Agent) || strings.EqualFold(d.By, c.owner()) {",
-   "new": "if strings.EqualFold(d.By, st.Agent) {"
+   "file": "internal/approval/people.go",
+   "old": "return strings.EqualFold(agent, person) || strings.EqualFold(owner, person)",
+   "new": "return strings.EqualFold(agent, person)"
   },
   {
    "name": "C10a своему агенту — можно, если имя с другой буквы",
+   "file": "internal/approval/people.go",
+   "old": "return strings.EqualFold(agent, person) || strings.EqualFold(owner, person)",
+   "new": "return strings.EqualFold(agent, person) || owner == person"
+  },
+  {
+   "name": "C10b сервер не сверяет, свой ли это агент",
    "file": "internal/mcpcore/approvals.go",
-   "old": "if strings.EqualFold(d.By, st.Agent) || strings.EqualFold(d.By, c.owner()) {",
-   "new": "if strings.EqualFold(d.By, st.Agent) || d.By == c.owner() {"
+   "old": "if approval.Own(d.By, st.Agent, c.owner()) {",
+   "new": "if false && approval.Own(d.By, st.Agent, c.owner()) {"
+  },
+  {
+   "name": "C10c сервер не знает, кто отвечает за агента",
+   "file": "internal/mcpcore/approvals.go",
+   "old": "if approval.Own(d.By, st.Agent, c.owner()) {",
+   "new": "if approval.Own(d.By, st.Agent, \"\") {"
   },
   {
    "name": "C11 разрешение без срока",
@@ -471,22 +483,22 @@
    "new": "!found || "
   },
   {
-   "name": "W4 себе — на странице можно",
+   "name": "W4 страница не сверяет, свой ли это агент",
    "file": "internal/approver/approver.go",
-   "old": "return strings.EqualFold(a.Agent, name) || strings.EqualFold(a.Owner, name)",
-   "new": "return strings.EqualFold(a.Owner, name)"
+   "old": "\tif approval.Own(p.name, a.Agent, a.Owner) {",
+   "new": "\tif false && approval.Own(p.name, a.Agent, a.Owner) {"
   },
   {
-   "name": "W5 своему агенту — на странице можно",
+   "name": "W5 странице не важно, кто отвечает за агента",
    "file": "internal/approver/approver.go",
-   "old": "return strings.EqualFold(a.Agent, name) || strings.EqualFold(a.Owner, name)",
-   "new": "return strings.EqualFold(a.Agent, name)"
+   "old": "\tif approval.Own(p.name, a.Agent, a.Owner) {",
+   "new": "\tif approval.Own(p.name, a.Agent, \"\") {"
   },
   {
-   "name": "W5a своему агенту на странице — можно, если имя с другой буквы",
+   "name": "W5a запрос своего агента на странице не помечен",
    "file": "internal/approver/approver.go",
-   "old": "return strings.EqualFold(a.Agent, name) || strings.EqualFold(a.Owner, name)",
-   "new": "return strings.EqualFold(a.Agent, name) || a.Owner == name"
+   "old": "Mine: approval.Own(p.name, a.Agent, a.Owner)}",
+   "new": "Mine: approval.Own(p.name, a.Agent, \"\")}"
   },
   {
    "name": "W5b решённые вытесняют ждущий из списка",

@@ -58,7 +58,7 @@ esgate browser -key FILE …          the browser extension
 | Flag | What it does |
 |---|---|
 | `-config FILE` | The settings. Default: `gate.json` |
-| `-check` | Checks the settings as a start does, prints the routes and the warnings. Code 1: the gateway would not start |
+| `-check` | Checks the settings as a start does, prints the routes and the warnings, such as people whose token opens [a page for people and also what programs use](people-and-tokens.md#a-manager-and-their-agent). Code 1: the gateway would not start |
 | `-pubkey` | Prints the gateway's public key, for the store and the manager's page |
 | `-notify-test` | Sends a test message to every target of `notify`. Code 1: one did not take it |
 | `-scan BODY.json` | Prints what [the private check](private-requests.md) finds in a request. Code 1: it found something |
@@ -71,6 +71,7 @@ esgate browser -key FILE …          the browser extension
 | Command | What it does |
 |---|---|
 | `add -name NAME -access llm[,…]` | Puts a person, a service or an agent on the list and prints the token, once |
+| `add -name NAME -access view[,approve] -agent-access llm[,…]` | Puts a person and their agent on the list, each with a token of its own |
 | `issue -csv PEOPLE.csv` | The same for everybody in a table |
 | `access -name NAME [-access …] [-sees …]` | Changes what a person may use, with the same token |
 | `owner -name AGENT -owner NAME` | Names another person who answers for an agent |
@@ -83,12 +84,13 @@ esgate browser -key FILE …          the browser extension
 | `-file FILE` | all | The users file. On a server of the installers it may be left out |
 | `-name NAME` | all but `issue`, `list` | 1 to 128 Latin letters, digits and `. _ @ -` |
 | `-access LIST` | `add`, `access` | What the entry may use, comma-separated: `llm` (the gateway), `view` (the manager's page), `approve` (the page of approvals), the name of a server before a database |
+| `-agent-access LIST` | `add` | The person's agent goes on the list too, as `NAME-agent`, and may use these. `-setup` then writes the agent's token, and the person's own is [for the browser](people-and-tokens.md#a-manager-and-their-agent) |
 | `-department D` | `add` | The person's department |
 | `-sees D1,D2` | `add`, `access` | The departments whose requests the person sees; `*` for all |
 | `-email E` | `add` | A service that signs people in itself names the person by it |
 | `-expires WHEN` | `add`, `renew`, `issue` | The term of the token: `2027-06-30`, an RFC 3339 time, or `90d`. Without it, no term |
-| `-owner NAME` | `add`, `owner` | The entry is an agent nobody sits behind, and this person answers for it |
-| `-setup FILE` | `add`, `renew` | Also writes the employee's file for [`essetup`](#essetup) |
+| `-owner NAME` | `add`, `owner` | The entry is an agent with a token of its own, and this person answers for it |
+| `-setup FILE` | `add`, `renew` | Also writes the employee's file for [`essetup`](#essetup). Refused for a person with `view` or `approve`: give their agent a token of its own |
 | `-setup-dir DIR` | `issue` | The same for each person of the table |
 | `-csv FILE` | `issue` | The table; `-` for standard input |
 | `-new` | `issue` | People already on the list stay as they are. For a table that grows |
@@ -103,7 +105,7 @@ esgate browser -key FILE …          the browser extension
 | Command | What it does |
 |---|---|
 | `show [-config gate.json] [-file rules.json]` | Prints the rules in words, for the gateway and every server before a database. Code 1: the rules have an error |
-| `can -name NAME [-group G]… [-config …] [-file …]` | Prints what the rules let one person do |
+| `can -name NAME [-group G]… [-config …] [-file …]` | Prints what the rules let one person or agent do, and who may allow their large changes |
 
 `-file` reads that file instead of the one in the settings: check a new version before it replaces the old one.
 
@@ -136,7 +138,7 @@ esgate browser -key FILE …          the browser extension
 | Flag | What it does |
 |---|---|
 | `-config FILE` | The settings. Default: `mcp.json` |
-| `-check` | Reads the rules as this server does and prints them. Code 1: an error in them |
+| `-check` | Reads the rules as this server does and prints them. Code 1: an error in them. Warns of agents [on whose changes nobody can decide](approvals.md#a-small-company) |
 | `-rules FILE` | With `-check`: checks this file instead, before it replaces the old one |
 | `-setup-sql` | Prints the SQL that makes the server's role in the database. A superuser runs it |
 | `-tables LIST` | With `-setup-sql`: the tables agents work with, `schema.table`, comma-separated |

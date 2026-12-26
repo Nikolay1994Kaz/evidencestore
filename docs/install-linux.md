@@ -169,6 +169,8 @@ When new people join, add them to the same table and run it again with `-new`: t
 
 Each person gets a file. It holds their token, the gateway's address and certificate, and the addresses of the servers their access names. On their machine it goes next to `essetup.exe` (a double click) or `essetup` (Linux, `sudo ./essetup`), and Claude Code and Codex work through the gateway. The steps: [Employees' machines](employees-machines.md). The columns of the table: [People and tokens](people-and-tokens.md).
 
+People who approve changes or see other people's requests (`approve`, `view`) have a token for the browser, and their agent has one of its own. Such a person does not go into the table: add them with `-agent-access`, as in [A manager and their agent](people-and-tokens.md#a-manager-and-their-agent).
+
 ## Step 6. Tell people
 
 An action that needs an approval waits until somebody opens the page. So that people hear of it at once, name a Telegram chat or a webhook in the settings of the gateway and run `sudo ./install.sh --update`: every server takes it from there. The four steps: [Tell people](monitoring.md#tell-people).
@@ -273,7 +275,7 @@ Before the first step the installer checks what it can: the files it names, the 
 | `tables` | The tables agents work with: `public.customers, public.orders`. The server's role gets nothing else |
 | `writers` | Who may change data. Everybody else the server lets in only reads |
 | `approve_over` | A change of more rows than this waits for a person |
-| `approvers` | Who decides |
+| `approvers` | Who decides. Nobody decides about their own agent. If one person decides about everything: [A small company](approvals.md#a-small-company) |
 | `prepare` | `yes`: make the role in the database now, as the user `postgres` of this machine. `no`: write the SQL to a file |
 | `keep_changes` | `yes`: the store keeps the rows before and after each change, and an action can be undone. Needs `[store]` |
 | `agents_only` | With `keep_changes`: raise an alert on every change of these tables that did not come through the server. Only for tables no other program writes |

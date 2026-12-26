@@ -84,6 +84,8 @@ This CA can vouch only for the names of the gateway (a critical name constraint)
 
    `-observe` makes files for observation. Leave it out for the full gateway. On a server that `install-server.sh` set up, leave out `-file` and `-gateway` too. The command writes `people/ivanov.essetup`, `people/petrova.essetup` and so on, and prints the tokens once. The files hold the same tokens, so delete `tokens.csv` if you do not need it.
 
+   A person with `view` or `approve` does not go into this table. `esgate users add … -agent-access llm -setup people/petrova.essetup` makes the file with the token of [their agent](people-and-tokens.md#a-manager-and-their-agent). The name of the file stays the person's sign-in name.
+
 2. Copy the files of `people` into the folder on the file server, for example `C:\Shares\essetup`. Put `essetup.exe` and `essetup-logon.cmd` next to them.
 
 3. On the file server, in PowerShell as administrator, close the folder and share it:

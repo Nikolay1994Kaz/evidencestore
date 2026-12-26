@@ -50,11 +50,11 @@ func viewerOf(ctx context.Context) *viewer {
 // sharedViewer — общий токен страницы (без списка сотрудников).
 var sharedViewer = &viewer{name: "token", all: true}
 
-// newViewer — человек p из списка и что ему видно по отделам people.
+// newViewer — человек p из списка: кого он видит (users.Seen) и чьи это отделы
+// по списку people.
 func newViewer(p users.Entry, people []users.Entry) *viewer {
 	v := &viewer{name: p.Name}
-	if slices.Contains(p.Sees, users.AllDepartments) {
-		v.all = true
+	if v.only, v.all = users.Seen(p, people); v.all {
 		for _, q := range people {
 			if q.Department != "" && !slices.Contains(v.depts, q.Department) {
 				v.depts = append(v.depts, q.Department)
@@ -63,7 +63,6 @@ func newViewer(p users.Entry, people []users.Entry) *viewer {
 		slices.Sort(v.depts)
 		return v
 	}
-	v.only = map[string]bool{p.Name: true}
 	for _, d := range p.Sees {
 		if !slices.Contains(v.depts, d) {
 			v.depts = append(v.depts, d)
@@ -71,11 +70,6 @@ func newViewer(p users.Entry, people []users.Entry) *viewer {
 	}
 	slices.Sort(v.depts)
 	v.own = len(v.depts) == 0
-	for name, d := range users.Departments(people) {
-		if d != "" && slices.Contains(v.depts, d) {
-			v.only[name] = true
-		}
-	}
 	return v
 }
 
@@ -102,12 +96,6 @@ func (v *viewer) scope(dept string, people []users.Entry) map[string]bool {
 
 // sees — видит ли зритель запросы сотрудника user.
 func (v *viewer) sees(user string) bool { return v.all || v.only[user] }
-
-// Sees — чьи запросы и действия видит человек p из списка people: по его sees,
-// как на странице руководителя.
-func Sees(p users.Entry, people []users.Entry) func(user string) bool {
-	return newViewer(p, people).sees
-}
 
 // viewRepeat — тот же отбор того же человека пишется в журнал просмотров не
 // чаще: страница повторяет его каждые 3 с, пока открыта.

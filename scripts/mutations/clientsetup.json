@@ -322,8 +322,8 @@
   {
    "name": "U6 renew не пишет файл сотрудника",
    "file": "cmd/esgate/users.go",
-   "old": "printToken(stdout, stderr, *p, token)\n\treturn writeSetup(m, stderr, *p, token)",
-   "new": "printToken(stdout, stderr, *p, token)\n\treturn nil"
+   "old": "sayAgent(f, *p, stderr)\n\treturn writeSetup(m, stderr, *p, token)",
+   "new": "sayAgent(f, *p, stderr)\n\treturn nil"
   },
   {
    "name": "U7 issue не пишет файлы сотрудников",

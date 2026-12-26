@@ -1538,7 +1538,7 @@ function actLine(a) {
     el("span", { class: kind === "ok" ? "okmark" : kind === "bad" ? "badmark" : kind === "warn" ? "warnmark" : "tag", text: (kind === "ok" ? "✓ " : "") + word }),
     el("span", { class: "tag", text: a.source }),
     el("span", { text: a.reason || (a.undoes ? "откат действия" : "причина не названа") }),
-    el("small", { text: [when(a.time), a.agent, !isRecord(a) && rowsOf(a) ? "строк: " + rowsOf(a) : "", checkedOf(a), causeOf(a), approvalOf(a), a.undo && a.undo.outcome === "committed" ? "отменено" : ""].filter(Boolean).join(" · ") }),
+    el("small", { text: [when(a.time), agentOf(a), !isRecord(a) && rowsOf(a) ? "строк: " + rowsOf(a) : "", checkedOf(a), causeOf(a), approvalOf(a), a.undo && a.undo.outcome === "committed" ? "отменено" : ""].filter(Boolean).join(" · ") }),
     a.what ? el("small", { class: "calls", text: a.what }) : null);
   b.onclick = () => showAction(a.ref);
   return b;
@@ -1651,12 +1651,27 @@ function changesOf(e) {
   return parts.join(", ");
 }
 
+// agentOf — кто действовал, одной фразой. Через сервер MCP действует агент, а в
+// квитанции — имя, с чьим токеном он пришёл; у личного токена это имя человека
+// (of_person — по списку сотрудников).
+const agentOf = (e) => e.of_person ? "агент сотрудника " + e.agent : e.agent || "—";
+
+// actorOf — то же подписью под именем: без неё строка читалась бы так, будто
+// менял базу сам человек. esundo запускает человек.
+function actorOf(e) {
+  if (e.tool === "esundo") return el("small", { text: "действовал сам человек, программой esundo" });
+  if (e.owner) return el("small", { text: "агент, отвечает " + e.owner });
+  return e.of_person
+    ? el("small", { title: "вызов пришёл через сервер MCP с личным токеном " + e.agent + ": выполнял его агент, а не сам человек", text: "действовал агент этого человека" })
+    : el("small", { text: "действовал агент" });
+}
+
 // undoneOf — что стало с действием потом: его откат и чем он кончился. У
 // esundo квитанции исхода нет — откат «начат», а выполнен ли, скажет база.
 function undoneOf(e) {
   const u = e.undo;
   if (!u) return "";
-  const who = u.agent + (u.tool === "esundo" ? " (человек, esundo)" : "") + (u.source !== e.source ? " · по квитанциям «" + u.source + "»" : "");
+  const who = agentOf(u) + (u.tool === "esundo" ? " (человек, esundo)" : "") + (u.source !== e.source ? " · по квитанциям «" + u.source + "»" : "");
   if (u.outcome === "committed") return "↩ отменено: " + who + ", " + when(u.time);
   if (u.outcome === "pending") return "↩ откат начат: " + who + ", " + when(u.time) + " — исхода в квитанциях нет";
   return "↩ откат не прошёл (" + outcomeOf(u)[0] + "): " + who + ", " + when(u.time);
@@ -1770,7 +1785,7 @@ function actionRow(e, fresh) {
   if (!e.intact) out.append(el("small", { class: "problem", text: "⚠ квитанция не цела" }));
   tr.append(
     el("td", { text: when(e.time) }),
-    el("td", {}, el("div", { text: e.agent || "—" }), e.owner ? el("small", { text: "агент, отвечает " + e.owner }) : null, el("small", { text: e.client || "" })),
+    el("td", {}, el("div", { text: e.agent || "—" }), actorOf(e), el("small", { text: e.client || "" })),
     el("td", {}, el("span", { class: "tag", text: e.source }), el("small", { text: e.tool + (e.xid ? " · транзакция " + e.xid : "") + (e.policy && e.policy.rule ? " · правило " + e.policy.rule : "") })),
     what,
     el("td", { text: isRecord(e) ? "1 запись" : rowsOf(e) }),
@@ -1818,7 +1833,7 @@ function renderReads(list) {
   tb.textContent = "";
   for (const r of list) {
     tb.append(el("tr", {},
-      el("td", { text: r.agent }),
+      el("td", { text: agentOf(r) }),
       el("td", {}, el("span", { class: "tag", text: r.source })),
       el("td", { "data-label": "Чтений" }, num(r.reads), r.failed ? el("small", { text: "не удалось: " + num(r.failed) }) : null),
       el("td", { "data-label": "Строк", text: num(r.rows) }),
@@ -1920,11 +1935,11 @@ async function showAction(id) {
   const body = $("detail-body");
   body.textContent = "";
   const [word, kind] = outcomeOf(d);
-  body.append(el("h2", { text: (d.agent || "—") + " · " + when(d.time) }));
+  body.append(el("h2", { text: agentOf(d) + " · " + when(d.time) }));
   if (!d.intact) body.append(el("p", { class: "problem", text: "⚠ Квитанция не цела: " + problemRu(d.problem) }));
   const person = d.tool === "esundo"; // откат делает человек, не агент
   body.append(el("div", { class: "path" },
-    el("span", { class: "node" }, d.agent || "—", el("small", { text: person ? "человек" : d.client || "агент" })), arrow(),
+    el("span", { class: "node" }, agentOf(d), el("small", { text: person ? "человек" : d.client || (d.of_person ? "с личным токеном" : "агент") })), arrow(),
     el("span", { class: "node" }, person ? "esundo" : "сервер esmcp", el("small", { text: person ? "откат" : d.tool })), arrow(),
     el("span", { class: "node" + (kind === "ok" ? " local" : "") }, d.source, el("small", { text: word }))));
   const box = el("div", { class: "why-box " + (isRecord(d) && d.outcome === "committed" && d.seen !== "new" ? "warn" : kind) });

@@ -316,8 +316,7 @@ var (
 // decision — что человек решил о запросе q: nil без ошибки — ещё ничего (или
 // решено не о нём). Разрешение, которое не годится, — с ошибкой errOwn,
 // errExpired или errAhead (часы служб разошлись). Запрет годится всегда: и
-// поздний, и от самого человека. Свой ли — без учёта регистра: имя в owner
-// пишут руками, и «Petrova» не должна стать другим человеком.
+// поздний, и от самого человека.
 func (c *Core) decision(q ask) (*approval.Decision, error) {
 	p := c.cfg.Approvals
 	if p == nil {
@@ -334,7 +333,7 @@ func (c *Core) decision(q ask) (*approval.Decision, error) {
 	if !d.Allow {
 		return d, nil
 	}
-	if strings.EqualFold(d.By, st.Agent) || strings.EqualFold(d.By, c.owner()) {
+	if approval.Own(d.By, st.Agent, c.owner()) {
 		return d, errOwn
 	}
 	switch age := c.now().Sub(d.Time); {

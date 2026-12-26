@@ -885,14 +885,17 @@ elif cmd == "page-moved":
             save(conf, m)
             print(os.path.basename(os.path.dirname(conf)))
 elif cmd == "person":
-    # Запись списка: что ей доступно и чьи отделы она видит; exit 3 — её нет.
-    # Агент (owner) и служба (vouches) не решают.
-    for u in load(sys.argv[2]).get("users") or []:
+    # Запись списка: что ей доступно, чьи отделы она видит и есть ли своя запись
+    # у её агента (NAME-agent, п. 146); exit 3 — записи нет. Агент (owner) и
+    # служба (vouches) не решают.
+    people = load(sys.argv[2]).get("users") or []
+    for u in people:
         if u.get("name") == sys.argv[3]:
             if u.get("owner") or u.get("vouches"):
                 sys.exit("--approvers: %s on the users file is %s, not a person: a person decides" % (sys.argv[3], "an agent" if u.get("owner") else "a service"))
             print(",".join(u.get("access") or []))
             print(",".join(u.get("sees") or []))
+            print("agent" if any(x.get("name") == sys.argv[3] + "-agent" and x.get("owner") == sys.argv[3] for x in people) else "")
             sys.exit(0)
     sys.exit(3)
 elif cmd == "object":
@@ -1018,9 +1021,12 @@ if page_ours && { [ "$page" -eq 1 ] || { [ -n "$src_page" ] && ! cmp -s "$src_pa
 fi
 
 # Те, кто решает: "approve" в их access, а кто не видит ничьих запросов — видит
-# все отделы. Человека не из списка скрипт добавляет и печатает его токен.
+# все отделы. Человека не из списка скрипт добавляет и печатает его токен. Чей
+# токен годится и программам, тот, может быть, уже держит его на своей машине, и
+# агент прочтёт его там (п. 146): право дано, а что сделать, сказано одной строкой
+# — install.sh показывает из этого вывода только строки со словом WARNING.
 give_approvers() {
-	local a rc out access sees works args
+	local a rc out access sees agent works args
 	for a in ${approvers//,/ }; do
 		rc=0
 		out=$(python3 -I "$py" person "$users" "$a") || rc=$?
@@ -1031,6 +1037,7 @@ give_approvers() {
 		fi
 		access=$(printf '%s\n' "$out" | sed -n 1p)
 		sees=$(printf '%s\n' "$out" | sed -n 2p)
+		agent=$(printf '%s\n' "$out" | sed -n 3p)
 		args=()
 		case ,$access, in *,approve,*) ;; *) args+=(-access "${access:+$access,}approve") ;; esac
 		[ -n "$sees" ] || args+=(-sees '*')
@@ -1039,11 +1046,16 @@ give_approvers() {
 				printf '%s\n' "$out" | tail -n 3 | sed 's/^/   /' >&2
 				die "--approvers: the access of $a is not changed. When the reason above is the command itself, $programs/esgate is of an earlier release: run install-server.sh of this one first"
 			}
-			say "$out"
+			say "${out%%$'\n'*}"
 		fi
 		works=$(printf '%s' "$access" | tr ',' '\n' | grep -vx -e approve -e view | paste -sd, -) || true
 		if [ -n "$works" ]; then
-			say "NOTE: the token of $a opens $works too. An agent that holds it could decide for $a on other people's requests (never on its own). To rule that out, give the agent an entry of its own: esgate users add -name $a-agent -access $works -owner $a"
+			out="WARNING: the token of $a is also for $works, so it may be on their machine already, in the settings of Claude Code and Codex. An agent can read it there and decide for $a on the changes of other people's agents (never on its own)."
+			if [ -n "$agent" ]; then
+				say "$out $a-agent has a token of its own: if the one of $a was ever on a machine, give $a a new one, for the browser only: esgate users renew -name $a"
+			else
+				say "$out Give the agent a token of its own and set the machine up with the new file: esgate users add -name $a-agent -access $works -owner $a -setup $a.essetup. Then give $a a new token, for the browser only: esgate users renew -name $a"
+			fi
 		fi
 	done
 	chown root:evidencestore "$users"
@@ -1510,10 +1522,11 @@ for s in "${start[@]}"; do
 	fi
 done
 # Что сервер записал в журнал с этого запуска: не поднялся — там причина;
-# поднялся — достал ли он до базы или до 1С.
+# поднялся — достал ли он до базы или до 1С. О том, что решать некому, сказано
+# ниже.
 if [ -n "$log" ]; then
 	printf '   the server'"'"'s log (journalctl -u %s):\n' "$service"
-	printf '%s\n' "$log" | tail -n 8 | sed 's/^/     /'
+	printf '%s\n' "$log" | sed '/nobody can decide on/d' | tail -n 8 | sed 's/^/     /'
 fi
 
 # Codex бросает вызов через минуту, если ему не сказать иначе, а вызов с
@@ -1526,7 +1539,7 @@ MCP server:       $address   log: journalctl -u $service
 A new employee:   esgate users add -name ivanov -access llm,$name -department Sales -setup ivanov.essetup
 One on the list:  esgate users access -name ivanov -access llm,$name, then esgate users renew -name ivanov -setup ivanov.essetup
 The rules:        $rules (esmcp -config $conf -check prints those of this server):
-$(printf '%s\n' "$check" | sed 's/^/                  /')
+$(printf '%s\n' "$check" | sed -e '/^warning: /d' -e 's/^/                  /')
 Claude Code:      claude mcp add --transport http $name $address --header "Authorization: Bearer <their token>"
 Codex:            [mcp_servers.$name] in config.toml: url = "$address", bearer_token_env_var = "ES_TOKEN"$codex
 The server's key: $pub
@@ -1537,7 +1550,13 @@ if [ "$page" -eq 1 ]; then
 	if [ -z "$page_url" ]; then
 		say "WARNING: the agents cannot name this page to people: the office's name of this machine is not recorded. Run install-server.sh --name NAME, then this script again"
 	fi
-	case $page_check in *"nobody decides yet"*) say "WARNING: a change that waits for a person has nobody to decide on it: run this script again with --approvers NAMES" ;; esac
+fi
+# Решать некому: не решает никто — или никто не решит об агентах, которых
+# назвала проверка сервера (п. 147).
+if [ "$page" -eq 1 ] && [[ $page_check == *"nobody decides yet"* ]]; then
+	say "WARNING: a change that waits for a person has nobody to decide on it: run this script again with --approvers NAMES"
+else
+	while IFS= read -r line; do say "WARNING: $line"; done < <(printf '%s\n' "$check" | sed -n 's/^warning: //p')
 fi
 if [ -n "$tab" ]; then printf 'Manager'"'"'s page:   the tab of actions in the databases, the server "%s"\n' "$tab"; fi
 if [ -n "$made" ]; then
