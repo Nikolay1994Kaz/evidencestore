@@ -110,20 +110,34 @@ func (s *state) usage(st Settings, now time.Time, self string) (actions, rows in
 			}
 		}
 	}
-	worst := worstRows(st.Limits)
 	for _, o := range s.Open {
-		if o.Agent != st.Agent || (self != "" && o.ActionID == self) {
-			continue
-		}
-		age := now.Sub(actionTime(o.Time, now))
-		if age <= time.Minute {
+		if o.Agent == st.Agent && (self == "" || o.ActionID != self) && now.Sub(actionTime(o.Time, now)) <= time.Minute {
 			actions++
 		}
-		if age <= st.Limits.Window {
-			rows += worst
+	}
+	_, held := s.cutRows(st, now, self)
+	return actions, rows + held, alerted, nil
+}
+
+// cutRows — действия агента st.Agent без исхода в окне на миг now и сколько строк
+// за них в счёте: у каждого худший случай (worstRows).
+func (s *state) cutRows(st Settings, now time.Time, self string) (ids []string, rows int) {
+	for _, o := range s.Open {
+		if o.Agent == st.Agent && (self == "" || o.ActionID != self) && now.Sub(actionTime(o.Time, now)) <= st.Limits.Window {
+			ids = append(ids, o.ActionID)
 		}
 	}
-	return actions, rows, alerted, nil
+	return ids, len(ids) * worstRows(st.Limits)
+}
+
+// cutRows — то же по состоянию сейчас (Step.unsettled).
+func (c *Core) cutRows(now time.Time, self string) (ids []string, rows int, err error) {
+	s, err := c.current(now)
+	if err != nil {
+		return nil, 0, err
+	}
+	ids, rows = s.cutRows(c.adapter.Settings(), now, self)
+	return ids, rows, nil
 }
 
 // MarkRefused кладёт подробности отказа в квитанцию исхода действия b

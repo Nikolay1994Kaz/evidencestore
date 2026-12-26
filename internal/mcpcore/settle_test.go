@@ -804,3 +804,70 @@ func TestCutOffNamesEveryAgentWithAnOpenIntent(t *testing.T) {
 		t.Fatalf("without a receipts file: %v %v", names, err)
 	}
 }
+
+// TestCutOffActionInTheWindowIsNamed — окно занято прерванным действием без
+// исхода: отказ называет его, а не «поднимите предел» (P-1061). Не прошло бы
+// действие и без него — слова прежние; исход выяснен — действие проходит.
+func TestCutOffActionInTheWindowIsNamed(t *testing.T) {
+	a, c, _ := fateCore(t, nil)
+	a.settings.Limits = Limits{RowLimit: 100, WindowRows: 100, Window: time.Hour}
+	usual := errors.New("the agent would have changed too much")
+	try := func(rows int, info map[string]any) (string, gateway.Action) {
+		t.Helper()
+		b := &sqlBody{SQL: "UPDATE t"}
+		err := c.Act(context.Background(), "execute", b, func(st *Step) error {
+			_, used, _, err := c.Usage(time.Now(), st.ActionID())
+			if err != nil {
+				return err
+			}
+			if used+rows > 100 {
+				return st.Refuse(CauseWindowRows, info, usual)
+			}
+			st.Changed(rows)
+			st.Committed()
+			return nil
+		})
+		if err == nil {
+			return "", b.Action
+		}
+		return err.Error(), b.Action
+	}
+	if text, _ := try(7, nil); text != "" {
+		t.Fatal(text)
+	}
+	cutIntent(t, c, "cut-1", "execute", alert.StepIntent)
+	info := map[string]any{"rows": 1, "limit": 100}
+	text, b := try(1, info)
+	if !strings.Contains(text, "action cut-1 was cut off in the middle, and the outcome is not known yet") || !strings.Contains(text, "could have changed, 100,") ||
+		!strings.Contains(text, "limit of 100 in 1h0m0s") || strings.Contains(text, usual.Error()) {
+		t.Fatalf("the refusal does not name the action: %s", text)
+	}
+	if b.Outcome != "refused" || b.Cause != CauseWindowRows || b.Info["unsettled"] != "cut-1" || b.Info["unsettled_rows"] != 100 || b.Info["limit"] != 100 || len(info) != 2 {
+		t.Fatalf("%+v, the caller's info %v", b, info)
+	}
+	// Без числа строк (система с HTTP API) — одна запись.
+	if text, _ := try(1, nil); !strings.Contains(text, "action cut-1 was cut off") {
+		t.Fatal(text)
+	}
+	// 7 уже изменено: 93 строки прошли бы без прерванного, 94 — нет.
+	if text, _ := try(93, map[string]any{"rows": 93}); !strings.Contains(text, "action cut-1 was cut off") {
+		t.Fatal(text)
+	}
+	if text, b := try(94, map[string]any{"rows": 94}); !strings.Contains(text, usual.Error()) || b.Info["unsettled"] != nil {
+		t.Fatalf("an action over the limit by itself: %s %v", text, b.Info)
+	}
+	cutIntent(t, c, "cut-2", "execute", alert.StepIntent)
+	if text, _ := try(1, nil); !strings.Contains(text, "action cut-1 and 1 more were cut off") || !strings.Contains(text, "could have changed, 200,") {
+		t.Fatal(text)
+	}
+	// Другой предел — слова его.
+	err := c.Act(context.Background(), "execute", &sqlBody{SQL: "UPDATE t"}, func(st *Step) error { return st.Refuse(CauseRowLimit, nil, usual) })
+	if err == nil || !strings.Contains(err.Error(), usual.Error()) {
+		t.Fatal(err)
+	}
+	a.set("cut-1", "failed")
+	a.set("cut-2", "failed")
+	if text, _ := try(93, nil); text != "" {
+		t.Fatalf("after the outcomes are known: %s", text)
+	}
+}

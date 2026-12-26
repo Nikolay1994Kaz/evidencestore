@@ -1102,7 +1102,10 @@ type receiptBody struct {
 	Window     string `json:"window"`
 	Actions    int    `json:"actions"`
 	Timeout    string `json:"timeout"`
-	URL        string `json:"url"` // страница esapprove, где решать
+	// Окно занято прерванным действием без исхода (mcpcore, Step.Refuse).
+	Unsettled     string `json:"unsettled"`
+	UnsettledRows int    `json:"unsettled_rows"`
+	URL           string `json:"url"` // страница esapprove, где решать
 	// Поля PostgreSQL.
 	XID        string `json:"xid"`
 	XID8       string `json:"xid8"`
@@ -1221,7 +1224,7 @@ func (r *receipts) line(rf *receiptFile, line []byte, end int64, bad *unsigned) 
 			}
 			return r.markAlerted(rc)
 		}
-		if _, err := r.outcome(act, body.Outcome, body.Cause, body.Rows, body.Limit, body.WindowRows, body.Window, body.Actions, body.Timeout, body.XID, body.Error, body.Alerted); err != nil {
+		if _, err := r.outcome(act, body.Outcome, body.Cause, body.Rows, body.Limit, body.WindowRows, body.Window, body.Actions, body.Timeout, body.XID, body.Error, body.Alerted, body.Unsettled, body.UnsettledRows); err != nil {
 			return err
 		}
 		// Исход обработан: его копии, дописанные без ключа, — ни тревоги снова,
@@ -1346,8 +1349,8 @@ func (r *receipts) remember(xid uint32, in intentAt) {
 // первое видно по транзакции, второе ничего не изменило. Кроме failed по
 // времени (timeout) и по роли (role): о них людям сказать надо. why — ошибка
 // из квитанции.
-func (r *receipts) outcome(act pgtap.Intent, outcome, cause string, rows, limit, windowRows int, window string, actions int, timeout, xid, why string, alerted bool) (bool, error) {
-	xid, window, timeout = alert.Field(xid), alert.Field(window), alert.Field(timeout)
+func (r *receipts) outcome(act pgtap.Intent, outcome, cause string, rows, limit, windowRows int, window string, actions int, timeout, xid, why string, alerted bool, unsettled string, unsettledRows int) (bool, error) {
+	xid, window, timeout, unsettled = alert.Field(xid), alert.Field(window), alert.Field(timeout), alert.Field(unsettled)
 	kind, detail := alert.KindRefused, ""
 	switch {
 	case cause == "role":
@@ -1410,6 +1413,10 @@ func (r *receipts) outcome(act pgtap.Intent, outcome, cause string, rows, limit,
 		detail = fmt.Sprintf("the MCP server stopped the reads of agent %q: %s. This is reported once a window at most; every refusal is in the receipts", act.Agent, alert.Field(why))
 	case cause == "row-limit":
 		detail = fmt.Sprintf("the MCP server stopped an action that would change %d rows (the limit for one action is %d): it was rolled back, nothing changed", rows, limit)
+	case cause == "window-rows" && unsettled != "":
+		detail = fmt.Sprintf("the MCP server stopped an action of %d rows: action %s was cut off in the middle and has no outcome yet, so it counts as the most that could have changed (%d rows), "+
+			"and this one does not fit into the limit of %d in %s: it was rolled back, nothing changed. The limit is not used up: the server asks for the outcome by itself",
+			rows, unsettled, unsettledRows, limit, window)
 	case cause == "window-rows":
 		detail = fmt.Sprintf("the MCP server stopped an action of %d rows: with it the agent would have changed %d rows in %s (the limit is %d): it was rolled back, nothing changed",
 			rows, windowRows+rows, window, limit)

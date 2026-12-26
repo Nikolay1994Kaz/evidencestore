@@ -302,6 +302,10 @@ func alertOf(cfg *Config, e mcpcore.Entry, r gateway.Receipt) (alert.Event, bool
 	case mcpcore.CauseRowLimit:
 		return add(alert.KindRefused, "the MCP server stopped an action that would change more than %s %s, the limit for one action (%s): %s. %s", info("limit"), unit, where, undone, limitOnce)
 	case mcpcore.CauseWindowRows:
+		if id := info("unsettled"); id != "" {
+			return add(alert.KindRefused, "the MCP server stopped an action (%s): action %s was cut off in the middle and has no outcome yet, so it counts as the most that could have changed (%s %s), and nothing more fits into the limit of %s in %s; %s. The limit is not used up: the server asks for the outcome by itself. %s",
+				where, id, info("unsettled_rows"), unit, info("limit"), info("window"), undone, limitOnce)
+		}
 		return add(alert.KindRefused, "the MCP server stopped an action (%s): with it the agent would have changed more than %s %s in %s, and that is the limit; %s. %s", where, info("limit"), unit, info("window"), undone, limitOnce)
 	}
 	if mcpcore.ByRules(e.Cause) {

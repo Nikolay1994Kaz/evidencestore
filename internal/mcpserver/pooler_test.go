@@ -101,6 +101,15 @@ func TestDirectConnectionKeepsLoginParameters(t *testing.T) {
 		strings.Contains(strings.Join(db.log, "\n"), "RESET ALL") {
 		t.Fatalf("%v %q", params, db.log)
 	}
+	// База замечает пропажу машины сервера сама (P-1062); таймауты сеанса на месте.
+	if params["tcp_keepalives_idle"] != "15" || params["tcp_keepalives_interval"] != "5" || params["tcp_keepalives_count"] != "3" ||
+		params["tcp_user_timeout"] != "30000" || params["statement_timeout"] == "" {
+		t.Fatalf("%v", params)
+	}
+	// Пулеру параметры входа не шлют.
+	if s.cfg.Pooler = true; s.sessionParams() != nil {
+		t.Fatal(s.sessionParams())
+	}
 }
 
 // Намерение несёт линию времени базы (db_timeline) — и без пределов строк, и

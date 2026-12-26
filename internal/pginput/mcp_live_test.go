@@ -289,6 +289,12 @@ CREATE TRIGGER audit AFTER UPDATE ON pgm.docs FOR EACH ROW WHEN (NEW.id = 5) EXE
 		return one("SELECT string_agg(id || '=' || body, ',' ORDER BY id) FROM pgm.docs")
 	}
 	before := docs()
+	// Параметры, с которыми база замечает пропажу машины сервера (P-1062), она
+	// приняла: своим сокетом их не проверить, но отказ во входе был бы здесь.
+	if text, isErr := tool("query", `{"sql":"SELECT string_agg(name, ',' ORDER BY name) FROM pg_settings WHERE name LIKE 'tcp\\_%' AND source = 'client'"}`); isErr ||
+		!strings.Contains(text, "tcp_keepalives_count,tcp_keepalives_idle,tcp_keepalives_interval,tcp_user_timeout") {
+		t.Fatalf("the parameters of a lost client: %v %s", isErr, text)
+	}
 	// Сеансов роли сервера не обрывает и сама роль сервера: SQL агента идёт
 	// ею, и так он гасил отметки вне транзакции (R1-3, R2-6, T-1).
 	if text, isErr := tool("query", `{"sql":"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'pgm_agent'"}`); !isErr || !strings.Contains(text, "permission denied for function pg_terminate_backend") {
