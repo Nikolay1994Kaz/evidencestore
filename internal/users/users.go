@@ -154,6 +154,29 @@ type Entry struct {
 // AllDepartments — в sees: все отделы и люди без отдела.
 const AllDepartments = "*"
 
+// Имена страниц для людей в access: страница руководителя (esview) и страница
+// одобрений (esapprove). Так их зовут, пока в настройках самой службы (service)
+// не сказано иначе; установщики других имён не дают.
+const (
+	View    = "view"
+	Approve = "approve"
+)
+
+// Pages делит access на страницы для людей, которые человек открывает в
+// браузере, и остальное — шлюз и серверы MCP, куда с токеном ходят программы
+// (DECISIONS, п. 146). Токен записи, у которой есть первые, в настройки программ
+// не кладут: агент прочтёт его там и войдёт на страницу вместо человека.
+func Pages(access []string) (pages, programs []string) {
+	for _, a := range access {
+		if a == View || a == Approve {
+			pages = append(pages, a)
+		} else {
+			programs = append(programs, a)
+		}
+	}
+	return pages, programs
+}
+
 // Options — что List делает, кроме чтения файла.
 type Options struct {
 	// Service — имя этой службы в access.

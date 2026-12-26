@@ -91,7 +91,7 @@ The repository has the same file with Russian names of the groups and department
 
 - At least one of the three lists has to name somebody. A person may be in several groups.
 - **`"*"` in `who`** is everyone the service lets in. At the gateway this includes [people without an entry](chat.md#people-without-an-entry-and-groups-of-open-webui) in the users file whom the chat names.
-- **An agent in the users file** is known by its own name. It is known by a department only if its own entry has one. So a person's script does not get the rights of that person's department.
+- **An agent in the users file** is known by its own name. It is known by a department only if its own entry has one. So a person's script, or [the agent of a manager](people-and-tokens.md#a-manager-and-their-agent), does not get the rights of that person or of their department: put its name into `people`.
 - **An agent from the settings of a server** (`agents`, or `agent` over stdio) is known by its name only. Put that name into `people`.
 
 These are errors of the file: a group named twice, a group with nobody in it, the same name twice in one list.

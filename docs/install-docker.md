@@ -134,12 +134,12 @@ The settings, the key, the certificate and the receipts stay on the host, in a f
 
    ```sh
    sudo docker run --rm -v /srv/esgate:/srv/esgate $IMAGE \
-       esgate users add -file /srv/esgate/users.json -name director -access llm,view -sees '*'
+       esgate users add -file /srv/esgate/users.json -name director -access view -sees '*' -agent-access llm
    sudo docker run -d --name esgate --restart unless-stopped -p 8443:8443 -v /srv/esgate:/srv/esgate \
        $IMAGE esgate -config /srv/esgate/gate.json
    ```
 
-   The first command prints the token of `director`, once. Write it down.
+   The first command prints two tokens, once. Write them down. The first is of `director`, who types it on the manager's page. The second is of `director-agent`, for the settings of the director's Claude Code or Codex: [A manager and their agent](people-and-tokens.md#a-manager-and-their-agent).
 4. Write `/srv/esview/view.json`. `gateway_key` is the public key that `esreceipt keygen` printed in the first step:
 
    ```json
@@ -164,7 +164,7 @@ The settings, the key, the certificate and the receipts stay on the host, in a f
        -v /srv/esview:/srv/esview $IMAGE esview -config /srv/esview/view.json
    ```
 
-   Open `https://gate.office.example:8096` and sign in with the token of `director`.
+   Open `https://gate.office.example:8096` and sign in with the token of `director`, the first of the two.
 
 Later people are added through the gateway's container: `docker exec esgate esgate users add -file /srv/esgate/users.json …`. The command writes the file in place, so the page sees the change.
 

@@ -140,7 +140,13 @@ A person decides when three things are true:
 
 The tokens of agents (with an `owner`) and of services that vouch for people do not decide.
 
-If a person who decides also works with an agent, give the agent an entry of its own on the users file, with the person as its `owner` and without `approve`. An agent that holds the token of a person who decides can press the button itself, for somebody else's request.
+**The token of a person who decides stays out of programs.** They type it in the browser. In the settings of Claude Code or Codex an agent could read it and press the button itself, for somebody else's request. So the agent of such a person has an entry and a token of its own. One command makes both entries:
+
+```sh
+esgate users add -name petrova -department "Development" -access approve -sees "Development" -agent-access llm,pg-shop -setup petrova.essetup
+```
+
+`petrova.essetup`, the file for petrova's machine, holds the token of `petrova-agent`. The commands refuse to write a token that decides into such a file. When `approve` comes later, to a person whose token may be on a machine already, the command and the installer give the right and warn, with the two commands that part them: [A manager and their agent](people-and-tokens.md#a-manager-and-their-agent).
 
 ## How long a call waits
 
@@ -173,6 +179,8 @@ One run of the installer on the office server sets up the page, for a new server
 ```powershell
 .\install-mcp.ps1 -Name pg-shop -ApproveOver 50 -Approvers petrova        # Windows, as administrator
 ```
+
+A person who is not on the list yet is added, and their token is printed: they type it on the page. A person on the list keeps their token. If it is for programs too, the script warns that it may be on their machine, and names [what to do](people-and-tokens.md#a-manager-and-their-agent).
 
 What the script does and its other options: [Installing on Linux](install-linux.md), [Installing on Windows](install-windows.md).
 
@@ -238,8 +246,10 @@ The steps are for Linux. The programs `esapprove` and `esreceipt` are in `/usr/l
 
    ```sh
    esgate users add -name petrova -department "Development" -access approve -sees "Development"
-   esgate users access -name petrova -access llm,approve -sees "Development"
+   esgate users access -name petrova -access view,approve -sees "Development"
    ```
+
+   If petrova works with an agent too, it needs [a token of its own](#who-may-decide).
 
 6. **Check the settings of the page**, as the user of the service. The command reads what a start reads, and exits with 0 when all of it is good, 1 when not.
 
@@ -372,7 +382,7 @@ What the page itself may say:
 | On the page | Cause | What to do |
 |---|---|---|
 | The token does not fit | The person is not on the users file, or `approve` is not in their `access` | `esgate users access`, step 5 |
-| Only a person decides | The token is of an agent or of a service | Use the token of a person |
+| Only a person decides | The token is of an agent or of a service | Use the token of a person: their own, not the one on their machine |
 | The request is not found | The agent is not of the departments in `sees` | Add the department to `sees`, or ask another person |
 | The request cannot be shown whole | A receipt is damaged, or its text is not the one the server asks about | Do not decide on it. The administrator checks the receipts file |
 | The decision is not written, the request has changed | Somebody else has decided, or the agent has used the approval meanwhile | Read the request again |
@@ -392,7 +402,7 @@ Send the decisions to the store as a source of their own, like the receipts of `
 ## Limits
 
 - The person sees the text and the number of rows, not which rows they are. Only in a system with an HTTP API do they see the record itself.
-- Whoever holds the person's token, or controls the browser they are signed in with, decides for them.
+- Whoever holds the person's token, or controls the browser they are signed in with, decides for them. The commands keep that token out of the settings of programs. A person can still paste it there.
 - A decision cannot be forged without the key of `esapprove`. But whoever can write the file of decisions can take a line out of it. A withdrawal taken out leaves the earlier approval good until its 15 minutes are over, and the chain shows the gap. Keep the folder writable for `esapprove` only.
 - The page is in Russian only.
 

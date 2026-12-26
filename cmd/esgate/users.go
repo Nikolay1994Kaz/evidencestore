@@ -6,6 +6,10 @@ package main
 // список. Токен печатается один раз, в stdout; в файл ложится его SHA-256.
 // Службы, что читают файл (шлюз, страница руководителя, esmcp), берут
 // изменение без перезапуска, в пределах users.Every.
+//
+// Токен, который открывает страницу для людей (users.Pages), в файл для машины
+// не идёт: там его прочтёт агент (DECISIONS, п. 146). У агента такого человека —
+// своя запись и свой токен.
 
 import (
 	"cmp"
@@ -29,9 +33,10 @@ import (
 const usersUsage = `esgate users — the users file of the gateway, the manager's page and esmcp
 
   esgate users add    -file users.json -name NAME -access llm[,pg-shop] [-email E] [-department D] [-sees D1,D2|*] [-expires 2027-06-30|90d]
+  esgate users add    -file users.json -name NAME -access view[,approve] [-sees D1,D2|*] -agent-access llm[,pg-shop] [-department D] [-expires 2027-06-30|90d]
   esgate users add    -file users.json -name SERVICE -access llm[,pg-shop] -vouches HEADER -from ADDRESS[,SUBNET] [-domain D] [-groups HEADER -group-ids HEADER] [-expires 2027-06-30|90d]
   esgate users add    -file users.json -name AGENT -access llm[,pg-shop] -owner NAME [-department D] [-expires 2027-06-30|90d]
-  esgate users access -file users.json -name NAME [-access llm,approve] [-sees D1,D2|*]
+  esgate users access -file users.json -name NAME [-access llm,pg-shop] [-sees D1,D2|*]
   esgate users owner  -file users.json -name AGENT -owner NAME
   esgate users renew  -file users.json -name NAME [-expires 2027-06-30|90d]
   esgate users revoke -file users.json -name NAME
@@ -70,10 +75,24 @@ file, and -mcp is not needed.
 
   esgate users add -name ivanov -access llm,pg-shop -department Sales -setup ivanov.essetup
 
--owner makes the entry an agent nobody sits behind, such as a script that runs
-at night: it has a token of its own, its name goes into the receipts, and the
-person named by -owner answers for it. Take that person off the list, and no
-service lets the agent in until another owner is named (owner).
+view (the manager's page) and approve (the page of approvals) are for people:
+a person opens them in a browser. The token in the employee's file lies in the
+settings of Claude Code and Codex, where an agent can read it, so -setup and
+-setup-dir refuse a person with view or approve. Give the agent of such a
+person a token of its own, in the same command:
+
+  esgate users add -name petrova -access view,approve -sees Sales -agent-access llm,pg-shop -setup petrova.essetup
+
+puts petrova and petrova-agent on the list, or neither. The file holds the
+agent's token only. petrova's own is on stdout: she types it in the browser.
+Without -setup both are on stdout, the person's first.
+
+-owner makes the entry an agent with a token of its own: the agent of a person
+who is on the list already, or a script that runs at night. Its name goes into
+the receipts, and the person named by -owner answers for it. Take that person
+off the list, and no service lets the agent in until another owner is named
+(owner). The rules (rules.json) do not take an agent for its owner: name it in
+people of a group.
 
 -vouches makes the entry a service that signs people in itself, such as Open
 WebUI: it names the person behind each request in that header, by their email
@@ -103,7 +122,8 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	expires := fs.String("expires", "", "the term of the token: a date (2027-06-30: to the end of that day), a time (RFC 3339) or a number of days (90d); without it the token has no term")
 	csvPath := fs.String("csv", "", "issue: the CSV of people (- for stdin), as Excel saves it; its first line names the columns: name, access, department, sees, expires, email, owner")
 	onlyNew := fs.Bool("new", false, "issue: the people of the table who are on the list already stay as they are, and only the others get tokens: for a table that grows")
-	owner := fs.String("owner", "", "add, owner: the entry is an agent nobody sits behind (a script that runs at night), and this person on the list answers for it")
+	owner := fs.String("owner", "", "add, owner: the entry is an agent with a token of its own (the agent of a person on the list, or a script that runs at night), and this person on the list answers for it")
+	agentAccess := fs.String("agent-access", "", "add: put the person's agent on the list as well, as NAME-agent with a token of its own and these services, comma-separated (llm, the name of an esmcp); -setup then writes the agent's token, and the person's is for the browser")
 	email := fs.String("email", "", "the person's email: a service that vouches for people (-vouches) names them by it; without it no service names them")
 	vouches := fs.String("vouches", "", "the entry is a service that signs people in itself (Open WebUI) and names the person behind each request in this header, by email: X-OpenWebUI-User-Email")
 	from := fs.String("from", "", "with -vouches: the addresses or subnets of the service's server, comma-separated (10.0.0.5, 10.0.0.0/24); its token from anywhere else is refused")
@@ -126,9 +146,14 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	switch args[0] {
 	case "add":
 		run = func(f *users.File, exp string) error {
+			var agent *[]string
+			if named["agent-access"] {
+				v := split(*agentAccess)
+				agent = &v
+			}
 			return usersAdd(f, users.Person{Name: *name, Access: split(*access), Email: *email, Vouches: *vouches, From: split(*from),
 				Domain: *domain, Groups: *groups, GroupIDs: *groupIDs, Owner: *owner,
-				Department: *department, Sees: splitDepartments(*sees), Expires: exp}, machines, stdout, stderr)
+				Department: *department, Sees: splitDepartments(*sees), Expires: exp}, agent, machines, stdout, stderr)
 		}
 	case "renew":
 		run = func(f *users.File, exp string) error {
@@ -171,6 +196,10 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	// Чего в команде нет — из файла сервера (serverfile.go): названное в
 	// команде главнее, и -ca "" — без сертификата УЦ, хотя файл его называет.
 	fs.Visit(func(f *flag.Flag) { named[f.Name] = true })
+	if named["agent-access"] && args[0] != "add" {
+		fmt.Fprintf(stderr, "error: -agent-access goes with add. The agent of a person who is on the list already is added on its own: %s\n", command("add", "-name", "NAME"+agentSuffix, "-access", defaultService, "-owner", "NAME"))
+		return 1
+	}
 	forMachines := *setup != "" || *setupDir != ""
 	caFrom := ""
 	if *file == "" || (forMachines && !(named["gateway"] && named["ca"] && named["mcp"])) {
@@ -369,8 +398,10 @@ func (m *machineSetup) write(name, token string, access []string) (string, []str
 // printToken печатает токен записи p: в stdout — сам токен, в stderr — что с
 // ним делать. Токен доверенной службы (vouches) — не человеку, а в её
 // настройки: с ним она назовёт любого, у кого в списке есть email. Токен
-// агента (owner) — в настройки программы: у человека токен свой.
-func printToken(stdout, stderr io.Writer, p users.Person, token string) {
+// агента (owner) — в настройки программы: у человека токен свой. browser —
+// токен человека, у которого в программах лежит не он: ему открыты страницы для
+// людей, или у его агента токен свой.
+func printToken(stdout, stderr io.Writer, p users.Person, token string, browser bool) {
 	term := "no term"
 	if p.Expires != "" {
 		term = "expires " + p.Expires
@@ -380,6 +411,8 @@ func printToken(stdout, stderr io.Writer, p users.Person, token string) {
 		fmt.Fprintf(stderr, "the token of the service %s (%s) is shown only now: put it in that service's settings and nowhere else — whoever holds it can speak for anyone with an email on the list, naming them in %s\n", p.Name, term, p.Vouches)
 	case p.Owner != "":
 		fmt.Fprintf(stderr, "the token of the agent %s (%s) is shown only now: put it in the agent's settings and nowhere else; %s answers for what is done with it\n", p.Name, term, p.Owner)
+	case browser:
+		fmt.Fprintf(stderr, "the token of %s (%s) is shown only now: give it to the person, to type in the browser. It must not go into the settings of any program: an agent can read it there\n", p.Name, term)
 	default:
 		fmt.Fprintf(stderr, "the token of %s (%s) is shown only now: give it to the person\n", p.Name, term)
 	}
@@ -426,6 +459,12 @@ func usersAccess(f *users.File, name string, access, sees *[]string, server *ser
 		return fmt.Errorf("access: %s is not on the list", name)
 	}
 	p := &f.People[i]
+	if access != nil && p.Owner != "" {
+		if err := agentPages(name, *access); err != nil {
+			return fmt.Errorf("access: %w", err)
+		}
+	}
+	had := p.Access
 	was, saw := strings.Join(p.Access, ","), strings.Join(p.Sees, ",")
 	var fresh []string // серверы MCP, которых у человека не было: его машина их не знает
 	if access != nil {
@@ -447,10 +486,19 @@ func usersAccess(f *users.File, name string, access, sees *[]string, server *ser
 		fmt.Fprintf(stderr, " and sees %s (it was %s)", cmp.Or(strings.Join(p.Sees, ","), "nobody"), cmp.Or(saw, "nobody"))
 	}
 	fmt.Fprintln(stderr, "; the token is the same")
-	if len(fresh) > 0 && p.Vouches == "" && p.Owner == "" {
-		fmt.Fprintf(stderr, "note: a machine set up before does not know %s: esgate users renew -name %s -setup %s%s writes a new file for it, with a new token\n", strings.Join(fresh, ", "), name, name, clientsetup.Ext)
+	if !warnPages(f, *p, had, stderr) && len(fresh) > 0 && p.Vouches == "" {
+		fmt.Fprintf(stderr, "note: a machine set up before does not know %s: %s writes a new file for it, with a new token\n", strings.Join(fresh, ", "), command("renew", "-name", name, "-setup", fileOf(*p)))
 	}
 	return nil
+}
+
+// fileOf — как назвать файл для машины по записи p: у агента, заведённого
+// вместе с человеком, — по человеку, машина-то его.
+func fileOf(p users.Person) string {
+	if p.Name == p.Owner+agentSuffix {
+		return p.Owner + clientsetup.Ext
+	}
+	return p.Name + clientsetup.Ext
 }
 
 // usersOwner — другой ответственный у агента name: токен и имя те же.
@@ -478,21 +526,35 @@ func usersOwner(f *users.File, name, owner string, stderr io.Writer) error {
 	return nil
 }
 
-// usersAdd — человек или доверенная служба p (без токена: его выпускает
-// команда).
-func usersAdd(f *users.File, p users.Person, m *machineSetup, stdout, stderr io.Writer) error {
+// usersAdd — человек, агент или доверенная служба p (без токена: его выпускает
+// команда). agent — что можно агенту этого человека (-agent-access): nil — его
+// не заводят.
+func usersAdd(f *users.File, p users.Person, agent *[]string, m *machineSetup, stdout, stderr io.Writer) error {
 	if p.Name == "" || len(p.Access) == 0 {
 		return errors.New("add: -name and -access are required")
 	}
 	if m != nil && p.Vouches != "" {
 		return errors.New("add: -setup is for a person's machine; the token of a service that vouches (-vouches) goes into that service's settings")
 	}
+	if agent != nil {
+		return usersAddBoth(f, p, *agent, m, stdout, stderr)
+	}
 	if f.Find(p.Name) >= 0 {
 		return fmt.Errorf("add: %s is already on the list: esgate users renew gives them a new token", p.Name)
 	}
+	pages, programs := users.Pages(p.Access)
 	if p.Owner != "" {
 		if err := ownerOf(f, p.Owner); err != nil {
 			return fmt.Errorf("add: %w", err)
+		}
+		if err := agentPages(p.Name, p.Access); err != nil {
+			return fmt.Errorf("add: %w", err)
+		}
+	}
+	if m != nil {
+		if err := setupRefused(p, "add: -setup", fmt.Sprintf("Give the agent a token of its own: with -access %s -agent-access %s the same command does it, and the file holds that one",
+			quoted(strings.Join(pages, ",")), quoted(cmp.Or(strings.Join(programs, ","), defaultService)))); err != nil {
+			return err
 		}
 	}
 	token, sum := users.NewToken()
@@ -501,7 +563,11 @@ func usersAdd(f *users.File, p users.Person, m *machineSetup, stdout, stderr io.
 	if err := save(f); err != nil {
 		return err
 	}
-	printToken(stdout, stderr, p, token)
+	printToken(stdout, stderr, p, token, len(pages) > 0)
+	if p.Owner != "" {
+		sayRules(stderr, p.Name)
+	}
+	sayAgent(f, p, stderr)
 	return writeSetup(m, stderr, p, token)
 }
 
@@ -514,13 +580,16 @@ func writeSetup(m *machineSetup, stderr io.Writer, p users.Person, token string)
 	}
 	path, servers, err := m.write(p.Name, token, p.Access)
 	if err != nil {
-		return fmt.Errorf("%s is on the list and their token is printed, but the employee's file is not written: %w (esgate users renew -setup makes a new token and the file)", p.Name, err)
+		return fmt.Errorf("%s is on the list, but the employee's file is not written: %w (%s makes a new token and the file)", p.Name, err, command("renew", "-name", p.Name, "-setup", m.file))
 	}
-	with := ""
+	whose, with := p.Name, ""
+	if p.Owner != "" {
+		whose = "the agent " + p.Name + " (not of " + p.Owner + ")"
+	}
 	if len(servers) > 0 {
 		with = " and the servers for their agents (" + strings.Join(servers, ", ") + ")"
 	}
-	fmt.Fprintf(stderr, "the employee's file %s holds the token of %s%s: %s\n", path, p.Name, with, forMachine)
+	fmt.Fprintf(stderr, "the employee's file %s holds the token of %s%s: %s\n", path, whose, with, forMachine)
 	return nil
 }
 
@@ -538,6 +607,19 @@ func usersRenew(f *users.File, name, expires string, newTerm bool, now func() ti
 	if m != nil && p.Vouches != "" {
 		return fmt.Errorf("renew: -setup is for a person's machine; %s is a service that vouches, and its token goes into that service's settings", name)
 	}
+	pages, programs := users.Pages(p.Access)
+	switch {
+	case m == nil:
+	case p.Owner != "":
+		// Страницу агенту открыли прежней программой или руками.
+		if err := agentPages(name, p.Access); err != nil {
+			return fmt.Errorf("renew: -setup: %w. Nothing is changed. Take it away first: %s", err, command("access", "-name", name, "-access", cmp.Or(strings.Join(programs, ","), defaultService)))
+		}
+	default:
+		if err := setupRefused(*p, "renew: -setup", apart(f, name, programs, m.file)); err != nil {
+			return err
+		}
+	}
 	if !newTerm {
 		expires = p.Expires
 		if t, err := users.ParseExpires(p.Expires); p.Expires != "" && err == nil && !now().Before(t) {
@@ -549,7 +631,8 @@ func usersRenew(f *users.File, name, expires string, newTerm bool, now func() ti
 	if err := save(f); err != nil {
 		return err
 	}
-	printToken(stdout, stderr, *p, token)
+	printToken(stdout, stderr, *p, token, len(pages) > 0 || m == nil && ownAgent(f, name))
+	sayAgent(f, *p, stderr)
 	return writeSetup(m, stderr, *p, token)
 }
 
@@ -627,6 +710,7 @@ func usersIssue(f *users.File, path, expires string, onlyNew bool, m *machineSet
 		access               []string
 	}
 	var out []issued
+	var agents, browser []string // агенты; люди, чей токен — для браузера
 	type owned struct {
 		line  int
 		owner string
@@ -666,19 +750,34 @@ func usersIssue(f *users.File, path, expires string, onlyNew bool, m *machineSet
 			}
 			return fmt.Errorf("issue: %s line %d: %s is already on the list: esgate users renew gives them a new token; with -new the people on the list stay as they are and only the others get tokens", path, line, name)
 		}
-		if o := get(row, "owner"); o != "" {
-			owners = append(owners, owned{line, o})
-		}
 		exp := expires
 		if e := get(row, "expires"); e != "" {
 			if exp, err = expiresOf(e, now); err != nil {
 				return fmt.Errorf("issue: %s line %d: %w", path, line, err)
 			}
 		}
-		token, sum := users.NewToken()
-		access := split(get(row, "access"))
-		f.People = append(f.People, users.Person{Name: name, Token: sum, Access: access, Email: get(row, "email"), Owner: get(row, "owner"), Department: get(row, "department"), Sees: splitDepartments(get(row, "sees")), Expires: exp})
-		out = append(out, issued{name, token, exp, access})
+		p := users.Person{Name: name, Access: split(get(row, "access")), Email: get(row, "email"), Owner: get(row, "owner"), Department: get(row, "department"), Sees: splitDepartments(get(row, "sees")), Expires: exp}
+		pages, programs := users.Pages(p.Access)
+		switch {
+		case p.Owner != "":
+			owners, agents = append(owners, owned{line, p.Owner}), append(agents, name)
+			if err := agentPages(name, p.Access); err != nil {
+				return fmt.Errorf("issue: %s line %d: %w", path, line, err)
+			}
+		case len(pages) > 0:
+			browser = append(browser, name)
+		}
+		if m != nil {
+			if err := setupRefused(p, fmt.Sprintf("issue: %s line %d: -setup-dir", path, line), "Take this line out of the table and add the person together with their agent:\n  "+
+				command("add", "-name", name, "-access", strings.Join(pages, ","), "-department", p.Department, "-sees", strings.Join(p.Sees, ","), "-email", p.Email, "-expires", exp,
+					"-agent-access", cmp.Or(strings.Join(programs, ","), defaultService), "-setup", filepath.Join(m.dir, name+clientsetup.Ext))); err != nil {
+				return err
+			}
+		}
+		var token string
+		token, p.Token = users.NewToken()
+		f.People = append(f.People, p)
+		out = append(out, issued{name, token, exp, p.Access})
 	}
 	// Ответственный может стоять в таблице и ниже своего агента: сверяется,
 	// когда прочтены все.
@@ -705,6 +804,10 @@ func usersIssue(f *users.File, path, expires string, onlyNew bool, m *machineSet
 	}
 	w.Flush()
 	fmt.Fprintf(stderr, "%d people are on the list; their tokens are on stdout, shown only now: give each person theirs and delete the file\n", len(out))
+	if len(browser) > 0 {
+		fmt.Fprintf(stderr, "note: the pages for people are open to %s: their tokens are typed in the browser and must not go into the settings of any program, where an agent can read them\n", strings.Join(browser, ", "))
+	}
+	sayRules(stderr, agents...)
 	if err := w.Error(); err != nil {
 		return err
 	}

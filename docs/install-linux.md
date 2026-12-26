@@ -169,6 +169,8 @@ When new people join, add them to the same table and run it again with `-new`: t
 
 Each person gets a file. It holds their token, the gateway's address and certificate, and the addresses of the servers their access names. On their machine it goes next to `essetup.exe` (a double click) or `essetup` (Linux, `sudo ./essetup`), and Claude Code and Codex work through the gateway. The steps: [Employees' machines](employees-machines.md). The columns of the table: [People and tokens](people-and-tokens.md).
 
+People who approve changes or see other people's requests (`approve`, `view`) have a token for the browser, and their agent has one of its own. Such a person does not go into the table: add them with `-agent-access`, as in [A manager and their agent](people-and-tokens.md#a-manager-and-their-agent).
+
 ## Step 6. Tell people
 
 An action that needs an approval waits until somebody opens the page. So that people hear of it at once, name a Telegram chat or a webhook in the settings of the gateway and run `sudo ./install.sh --update`: every server takes it from there. The four steps: [Tell people](monitoring.md#tell-people).

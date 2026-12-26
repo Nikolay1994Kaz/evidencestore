@@ -1,0 +1,370 @@
+{
+ "packages": [
+  "./cmd/esgate/",
+  "./internal/view/"
+ ],
+ "run": "^Test(PersonAndAgent|BothEntries|SetupRefuses|TokensOfPeople|AccessToAPage|AgentGetsNoPages|NewServerForTheAgent|CheckWarnsOfOneToken|TokenOfTheFile|ActionsOfAPersonsAgent|Users)",
+ "note": "Свой ключ у агента (DECISIONS, п. 146): человек и его агент одной командой, отказ писать в файл для машины токен, который открывает страницу для людей, предупреждение о праве, данном позже, и о смешанных записях в -check, подпись «действовал агент этого человека» на странице руководителя.",
+ "mutations": [
+  {
+   "name": "W1 одобрения — не страница для людей",
+   "file": "internal/users/users.go",
+   "old": "if a == View || a == Approve {",
+   "new": "if a == View {"
+  },
+  {
+   "name": "W2 страница руководителя — не страница для людей",
+   "file": "internal/users/users.go",
+   "old": "if a == View || a == Approve {",
+   "new": "if a == Approve {"
+  },
+  {
+   "name": "W3 ⭐ в файле для машины — токен человека",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "return writeSetup(m, stderr, a, agentToken)",
+   "new": "return writeSetup(m, stderr, p, token)"
+  },
+  {
+   "name": "W4 ⭐ в файле имя агента, а токен человека",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "return writeSetup(m, stderr, a, agentToken)",
+   "new": "return writeSetup(m, stderr, a, token)"
+  },
+  {
+   "name": "W5 агенту достался отдел человека",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "Owner: p.Name, Expires: p.Expires}",
+   "new": "Owner: p.Name, Expires: p.Expires, Department: p.Department}"
+  },
+  {
+   "name": "W6 у токена агента нет срока",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "Owner: p.Name, Expires: p.Expires}",
+   "new": "Owner: p.Name}"
+  },
+  {
+   "name": "W7 агент без ответственного",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "Access: access, Owner: p.Name, ",
+   "new": "Access: access, "
+  },
+  {
+   "name": "W8 агента в списке нет, а токен выпущен",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "f.People = append(f.People, p, a)",
+   "new": "f.People = append(f.People, p)"
+  },
+  {
+   "name": "W9 человек ложится раньше агента: отказ на агенте оставляет одного",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "f.People = append(f.People, p, a)\n",
+   "new": "f.People = append(f.People, p)\n\tif err := save(f); err != nil {\n\t\treturn err\n\t}\n\tf.People = append(f.People, a)\n"
+  },
+  {
+   "name": "W10 токен агента и в файле, и на экране",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "\tif m == nil {\n\t\tprintToken(stdout, stderr, a",
+   "new": "\tif true {\n\t\tprintToken(stdout, stderr, a"
+  },
+  {
+   "name": "W11 токен агента нигде: файла не просили",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "\tif m == nil {\n\t\tprintToken(stdout, stderr, a",
+   "new": "\tif false {\n\t\tprintToken(stdout, stderr, a"
+  },
+  {
+   "name": "W12 агенту можно страницу для людей (-agent-access)",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "if err := agentPages(a.Name, access); err != nil",
+   "new": "if err := agentPages(a.Name, nil); err != nil"
+  },
+  {
+   "name": "W13 агент у агента или у службы",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "case p.Owner != \"\" || p.Vouches != \"\":",
+   "new": "case false:"
+  },
+  {
+   "name": "W14 агент без единой службы",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "case len(access) == 0:",
+   "new": "case false:"
+  },
+  {
+   "name": "W15 человек из списка заведён ещё раз",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "case f.Find(p.Name) >= 0:",
+   "new": "case false:"
+  },
+  {
+   "name": "W16 человеку не сказано, что токен — для браузера",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "printToken(stdout, stderr, p, token, true)",
+   "new": "printToken(stdout, stderr, p, token, false)"
+  },
+  {
+   "name": "W17 о правилах не сказано",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "\tsayRules(stderr, a.Name)\n",
+   "new": ""
+  },
+  {
+   "name": "W18 не сказано, что агента без отдела видит только тот, кто видит всех",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "if p.Department == \"\" {",
+   "new": "if false {"
+  },
+  {
+   "name": "W19 о нехватке отдела сказано и тому, у кого он есть",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "if p.Department == \"\" {",
+   "new": "if true {"
+  },
+  {
+   "name": "W20 ⭐ add пишет файл с токеном, что открывает страницу",
+   "file": "cmd/esgate/users.go",
+   "old": "\tif m != nil {\n\t\tif err := setupRefused(p, \"add",
+   "new": "\tif false {\n\t\tif err := setupRefused(p, \"add"
+  },
+  {
+   "name": "W21 ⭐ renew пишет файл с токеном, что открывает страницу",
+   "file": "cmd/esgate/users.go",
+   "old": "\tdefault:\n\t\tif err := setupRefused(*p, \"renew",
+   "new": "\tcase false:\n\t\tif err := setupRefused(*p, \"renew"
+  },
+  {
+   "name": "W22 ⭐ issue пишет файл с токеном, что открывает страницу",
+   "file": "cmd/esgate/users.go",
+   "old": "\t\tif m != nil {\n\t\t\tif err := setupRefused(p, fmt",
+   "new": "\t\tif false {\n\t\t\tif err := setupRefused(p, fmt"
+  },
+  {
+   "name": "W23 отказ не говорит, у кого и что открыто",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "param, p.Name, strings.Join(pages, \" and \"), what, instead)",
+   "new": "param, \"\", \"\", what, instead)"
+  },
+  {
+   "name": "W24 агенту можно страницу для людей (add -owner)",
+   "file": "cmd/esgate/users.go",
+   "old": "if err := agentPages(p.Name, p.Access); err != nil {",
+   "new": "if err := agentPages(p.Name, nil); err != nil {"
+  },
+  {
+   "name": "W25 агенту можно страницу для людей (access)",
+   "file": "cmd/esgate/users.go",
+   "old": "if access != nil && p.Owner != \"\" {",
+   "new": "if false {"
+  },
+  {
+   "name": "W26 агенту можно страницу для людей (issue)",
+   "file": "cmd/esgate/users.go",
+   "old": "if err := agentPages(name, p.Access); err != nil {\n\t\t\t\treturn fmt.Errorf(\"issue",
+   "new": "if err := agentPages(name, nil); err != nil {\n\t\t\t\treturn fmt.Errorf(\"issue"
+  },
+  {
+   "name": "W27 файл агента, которому прежде открыли страницу, пишется",
+   "file": "cmd/esgate/users.go",
+   "old": "if err := agentPages(name, p.Access); err != nil {\n\t\t\treturn fmt.Errorf(\"renew",
+   "new": "if err := agentPages(name, nil); err != nil {\n\t\t\treturn fmt.Errorf(\"renew"
+  },
+  {
+   "name": "W28 с другой командой -agent-access молчит",
+   "file": "cmd/esgate/users.go",
+   "old": "if named[\"agent-access\"] && args[0] != \"add\" {",
+   "new": "if false {"
+  },
+  {
+   "name": "W29 пустой -agent-access — как будто его нет",
+   "file": "cmd/esgate/users.go",
+   "old": "\t\t\tif named[\"agent-access\"] {",
+   "new": "\t\t\tif *agentAccess != \"\" {"
+  },
+  {
+   "name": "W30 ⭐ о странице, открытой позже, не предупреждает",
+   "file": "cmd/esgate/users.go",
+   "old": "if !warnPages(f, *p, had, stderr) && len(fresh)",
+   "new": "if len(had) >= 0 && len(fresh)"
+  },
+  {
+   "name": "W31 не предупреждает, когда программы у токена только что забрали",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "\tif len(programs) == 0 {\n\t\t_, programs",
+   "new": "\tif false {\n\t\t_, programs"
+  },
+  {
+   "name": "W32 предупреждает о токене агента",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "if p.Owner != \"\" || p.Vouches != \"\" || len(pages) == 0 || len(programs) == 0 {\n\t\treturn false",
+   "new": "if p.Vouches != \"\" || len(pages) == 0 || len(programs) == 0 {\n\t\treturn false"
+  },
+  {
+   "name": "W33 предупреждает о токене службы",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "if p.Owner != \"\" || p.Vouches != \"\" || len(pages) == 0 || len(programs) == 0 {\n\t\treturn false",
+   "new": "if p.Owner != \"\" || len(pages) == 0 || len(programs) == 0 {\n\t\treturn false"
+  },
+  {
+   "name": "W34 не сказано, что агент прочтёт чужие запросы",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "if slices.Contains(pages, users.View) {",
+   "new": "if false {"
+  },
+  {
+   "name": "W35 о чужих изменениях сказано и тому, кто не решает",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "if slices.Contains(pages, users.Approve) {",
+   "new": "if true {"
+  },
+  {
+   "name": "W36 агента, у которого токен свой, велят завести ещё раз",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "return i >= 0 && f.People[i].Owner == name",
+   "new": "return i >= 0 && false"
+  },
+  {
+   "name": "W37 агент с таким именем, но чужой, — за своего",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "return i >= 0 && f.People[i].Owner == name",
+   "new": "return i >= 0"
+  },
+  {
+   "name": "W38 агенту не предложено то, что было у человека",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "\"-access\", cmp.Or(strings.Join(programs, \",\"), defaultService), \"-owner\", name, \"-setup\", file)",
+   "new": "\"-access\", cmp.Or(strings.Join(programs[:0], \",\"), defaultService), \"-owner\", name, \"-setup\", file)"
+  },
+  {
+   "name": "W39 как завести агента, не сказано",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "len(programs) > 0 && !ownAgent(f, p.Name) {",
+   "new": "false {"
+  },
+  {
+   "name": "W40 завести агента советуют и тому, у кого он есть",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "len(programs) > 0 && !ownAgent(f, p.Name) {",
+   "new": "len(programs) > 0 {"
+  },
+  {
+   "name": "W41 новый сервер у агента: файл назван не по машине человека",
+   "file": "cmd/esgate/users.go",
+   "old": "if p.Name == p.Owner+agentSuffix {",
+   "new": "if false {"
+  },
+  {
+   "name": "W42 таблицей: о токенах для браузера не сказано",
+   "file": "cmd/esgate/users.go",
+   "old": "\t\t\tbrowser = append(browser, name)\n",
+   "new": "\t\t\t_ = browser\n"
+  },
+  {
+   "name": "W43 таблицей: о правилах для агентов не сказано",
+   "file": "cmd/esgate/users.go",
+   "old": "\tsayRules(stderr, agents...)\n",
+   "new": "\t_ = agents\n"
+  },
+  {
+   "name": "W44 ⭐ -check не называет один токен на страницы и программы",
+   "file": "cmd/esgate/main.go",
+   "old": "\twarnMixed(people.People(), cfg.UsersFile, log)\n",
+   "new": ""
+  },
+  {
+   "name": "W45 -check предупреждает и об агенте",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "users.Pages(p.Access); p.Owner == \"\" && p.Vouches == \"\" && len(pages)",
+   "new": "users.Pages(p.Access); p.Vouches == \"\" && len(pages)"
+  },
+  {
+   "name": "W46 -check предупреждает и о службе",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "users.Pages(p.Access); p.Owner == \"\" && p.Vouches == \"\" && len(pages)",
+   "new": "users.Pages(p.Access); p.Owner == \"\" && len(pages)"
+  },
+  {
+   "name": "W47 -check предупреждает и о том, у кого одни страницы",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "len(pages) > 0 && len(programs) > 0 {\n\t\t\tnames",
+   "new": "len(pages) > 0 {\n\t\t\tnames"
+  },
+  {
+   "name": "W48 -check предупреждает и о том, у кого одни программы",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "len(pages) > 0 && len(programs) > 0 {\n\t\t\tnames",
+   "new": "len(programs) > 0 {\n\t\t\tnames"
+  },
+  {
+   "name": "W49 страница: агент со своей записью — человек",
+   "file": "internal/view/ofpeople.go",
+   "old": "a.OfPerson = a.Owner == \"\" && ",
+   "new": "a.OfPerson = "
+  },
+  {
+   "name": "W50 страница: esundo запускал агент",
+   "file": "internal/view/ofpeople.go",
+   "old": "a.Tool != undoTool && names[a.Agent]",
+   "new": "names[a.Agent]"
+  },
+  {
+   "name": "W51 страница: агент из списка — человек",
+   "file": "internal/view/ofpeople.go",
+   "old": "if p.Owner == \"\" && p.Vouches == \"\" {",
+   "new": "if p.Vouches == \"\" {"
+  },
+  {
+   "name": "W52 страница: служба — человек",
+   "file": "internal/view/ofpeople.go",
+   "old": "if p.Owner == \"\" && p.Vouches == \"\" {",
+   "new": "if p.Owner == \"\" {"
+  },
+  {
+   "name": "W53 страница: откат сделал сам человек, а не его агент",
+   "file": "internal/view/ofpeople.go",
+   "old": "u.OfPerson = u.Tool != undoTool && names[u.Agent]",
+   "new": "u.OfPerson = false"
+  },
+  {
+   "name": "W54 страница: откат программой esundo сделал агент",
+   "file": "internal/view/ofpeople.go",
+   "old": "u.OfPerson = u.Tool != undoTool && names[u.Agent]",
+   "new": "u.OfPerson = names[u.Agent]"
+  },
+  {
+   "name": "W55 страница: в журнале одного человека агенты помечены",
+   "file": "internal/view/ofpeople.go",
+   "old": "\tif s.personal {\n\t\treturn names",
+   "new": "\tif false {\n\t\treturn names"
+  },
+  {
+   "name": "W56 страница: в чтениях агент не помечен",
+   "file": "internal/view/ofpeople.go",
+   "old": "list[i].OfPerson = names[list[i].Agent]",
+   "new": "list[i].OfPerson = names[list[i].Agent] && false"
+  },
+  {
+   "name": "W57 страница: в списке агент не помечен",
+   "file": "internal/view/server.go",
+   "old": "\"actions\": s.markPeople(s.withCarriers(viewer, s.acts.List(q)))",
+   "new": "\"actions\": s.withCarriers(viewer, s.acts.List(q))"
+  },
+  {
+   "name": "W58 страница: в карточке агент не помечен",
+   "file": "internal/view/server.go",
+   "old": "d.Action = s.markPeople(s.withCarriers(v, []Action{d.Action}))[0]",
+   "new": "d.Action = s.withCarriers(v, []Action{d.Action})[0]"
+  },
+  {
+   "name": "W59 страница: в задаче агент не помечен",
+   "file": "internal/view/server.go",
+   "old": "p.Actions = s.markPeople(s.acts.ByIDs(p.carried, v.sees))",
+   "new": "p.Actions = s.acts.ByIDs(p.carried, v.sees)"
+  },
+  {
+   "name": "W60 страница: в карточке запроса агент не помечен",
+   "file": "internal/view/server.go",
+   "old": "d.Acts = s.markPeople(s.acts.ByIDs(d.Actions, v.sees))",
+   "new": "d.Acts = s.acts.ByIDs(d.Actions, v.sees)"
+  }
+ ]
+}

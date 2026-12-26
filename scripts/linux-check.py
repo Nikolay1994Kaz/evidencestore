@@ -821,8 +821,11 @@ petrova = found.group(1)
 people = {u["name"]: u for u in json.loads(read(USERS))["users"]}
 check(people["petrova"]["access"] == ["approve"] and people["petrova"]["sees"] == ["*"] and people["ivanov"]["access"] == ["llm", "approve"] and
       people["ivanov"]["sees"] == ["*"] and mode(USERS) == "root:evidencestore 0640" and
-      "NOTE: the token of ivanov opens llm too" in text and "petrova decides about all agents" in text and "ivanov decides about all agents" in text,
-      "both may decide; ivanov keeps his access and his token, and the script says that his agent holds it")
+      "petrova decides about all agents" in text and "ivanov decides about all agents" in text, "both may decide; ivanov keeps his access and his token")
+warned = [line for line in text.splitlines() if "the token of ivanov is also for llm" in line]
+check(len(warned) == 1 and "WARNING:" in warned[0] and "esgate users add -name ivanov-agent -access llm -owner ivanov -setup ivanov.essetup" in warned[0] and
+      "esgate users renew -name ivanov" in warned[0] and "the token of petrova is also for" not in text,
+      "the script warns, in one line, that the token on ivanov's machine decides now, and names both commands")
 w = [x for x in json.loads(read(RULES))["rules"] if x["service"] == "pg-shop"]
 check(w[0] == {"service": "pg-shop", "who": "pg-shop-writers", "access": "write", "row_limit": 500, "approve_over": 50, "window_rows": 1000, "window": "1h", "actions_per_minute": 10, "log_reads": True} and
       "approve_over" not in w[1], "the rule of those who change has approve_over, its own limits stay")
@@ -846,6 +849,27 @@ def asks(who, port=8097):
 
 
 check(asks(petrova)[0] == 200 and asks(petrov)[0] in (401, 403), "the page lets in a person who decides, and not petrov, who does not")
+
+# Свой ключ у агента (п. 146): в файле для машины того, кто решает, — токен его
+# агента. Сервер базы с ним пускает, страницы для людей — нет; файл с токеном
+# самого человека команда не пишет.
+as_was, kfile = read(USERS), work + "/kim.essetup"
+code, text = run("/usr/local/bin/esgate", "users", "add", "-name", "kim", "-access", "approve,view,pg-shop", "-sees", "*", "-setup", kfile, quiet=True)
+check(code != 0 and "kim may use approve and view, pages for people" in text and read(USERS) == as_was and not os.path.exists(kfile),
+      "a token that opens the pages for people does not go into the file for a machine")
+code, text = run("/usr/local/bin/esgate", "users", "add", "-name", "kim", "-access", "approve,view", "-sees", "*", "-agent-access", "pg-shop", "-setup", kfile, quiet=True)
+kim, f = re.findall(r"^estk_[A-Za-z0-9_-]{43}$", text, re.M), json.loads(read(kfile))
+people = {u["name"]: u for u in json.loads(read(USERS))["users"]}
+check(code == 0 and len(kim) == 1 and f["name"] == "kim-agent" and f["token"] != kim[0] and f["mcp"] == ["pg-shop:8444"] and
+      people["kim-agent"]["owner"] == "kim" and people["kim-agent"]["access"] == ["pg-shop"] and mode(USERS) == "root:evidencestore 0640",
+      "one command puts a person and their agent on the list, and the file holds the agent's token")
+check(waits(lambda: asks(kim[0])[0] == 200 and tools(f["token"]) is not None) and tools(kim[0]) is None and asks(f["token"])[0] == 401 and
+      fetch("https://localhost:8096/api/me", {"Authorization": "Bearer " + f["token"]})[0] == 401 and
+      fetch("https://localhost:8096/api/me", {"Authorization": "Bearer " + kim[0]})[0] == 200,
+      "the token of the file opens the server of the database and no page for people; kim's own is the other way round")
+for n in ("kim-agent", "kim"):
+    run("/usr/local/bin/esgate", "users", "revoke", "-name", n, quiet=True)
+check(read(USERS) == as_was, "kim is off the list again")
 page_pid = pid("esapprove")
 code, text = run(mcp, "--name", "pg-shop")
 check(code == 0 and json.loads(read(mconf)) == m and json.loads(read(APPROVE)) == a and pid("esapprove") == page_pid and active("esmcp-pg-shop"),
@@ -1477,10 +1501,18 @@ check("https://gate.office.example:8444/mcp" in text and "<this server" not in t
 TLS = ssl.create_default_context(cafile=CA)
 check(fetch("https://localhost:8443/healthz", tries=30)[0] == 200 and serves(ETC + "/tls/tls.crt", 8444) and serves(ETC + "/tls/tls.crt", 8098),
       "the gateway answers with the new certificate, and the MCP server and the page of approvals, which were running, take it without a restart")
+# Новый файл сотруднику: ivanov решает на странице одобрений, и с его токеном
+# файла нет (п. 146), а его агенту — с новым адресом и центром.
+as_was = read(USERS)
 code, out = run("/usr/local/bin/esgate", "users", "renew", "-name", "ivanov", "-setup", setup_file, quiet=True)
+check(code != 0 and "ivanov may use approve, a page for people" in out and "esgate users add -name ivanov-agent -access llm -owner ivanov -setup" in out and
+      read(USERS) == as_was and json.loads(read(setup_file))["token"] == ivanov, "a person who decides now gets no new file: the refusal names the command for their agent")
+code, out = run("/usr/local/bin/esgate", "users", "add", "-name", "ivanov-agent", "-access", "llm", "-owner", "ivanov", "-setup", setup_file, quiet=True)
 e = json.loads(read(setup_file))
-check(code == 0 and e["gateway"] == "https://gate.office.example:8443" and e["ca"] == read(CA) and e["token"] != ivanov,
-      "a new employee's file carries the new address and the new CA")
+check(code == 0 and e["name"] == "ivanov-agent" and e["gateway"] == "https://gate.office.example:8443" and e["ca"] == read(CA) and e["token"] != ivanov,
+      "a new file carries the new address and the new CA")
+run("/usr/local/bin/esgate", "users", "revoke", "-name", "ivanov-agent", quiet=True)
+check(read(USERS) == as_was, "ivanov's agent is off the list again")
 
 # Сертификат файлами, который имени сервера не называет: службы работают, а
 # скрипт кончается отказом — клиенты такой сервер не примут.

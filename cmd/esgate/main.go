@@ -588,17 +588,8 @@ func main() {
 
 	// Список сотрудников — до того, как шлюз начнёт слушать. Его замену шлюз
 	// берёт на тех же условиях, что при запуске.
-	var people *users.List
-	if cfg.UsersFile != "" {
-		people, err = users.Load(cfg.UsersFile, users.Options{
-			Service: cfg.Service,
-			Check:   func([]users.Entry) error { return winacl.CheckConfig(cfg.UsersFile) },
-			Log:     log,
-		})
-		fail(err)
-	} else {
-		log.Warn("no users file: the sender's name is the client's word, from the "+cfg.UserHeader+" header", "config", *path)
-	}
+	people, err := loadPeople(cfg, *path, log)
+	fail(err)
 	// Правила — тоже до того, как шлюз начнёт слушать, и их замену он берёт
 	// на тех же условиях, что при запуске.
 	rules, err := loadRules(cfg, cfg.Policy, log)
@@ -783,17 +774,9 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 			return "", nil, err
 		}
 	}
-	var people *users.List
-	if cfg.UsersFile != "" {
-		if people, err = users.Load(cfg.UsersFile, users.Options{
-			Service: cfg.Service,
-			Check:   func([]users.Entry) error { return winacl.CheckConfig(cfg.UsersFile) },
-			Log:     log,
-		}); err != nil {
-			return "", nil, err
-		}
-	} else {
-		log.Warn("no users file: the sender's name is the client's word, from the "+cfg.UserHeader+" header", "config", path)
+	people, err := loadPeople(cfg, path, log)
+	if err != nil {
+		return "", nil, err
 	}
 	rules, err := loadRules(cfg, cfg.Policy, log)
 	if err != nil {
@@ -839,6 +822,25 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 		log.Warn("collector_spools names no collector: the gateway rotates its receipts file and keeps the rotated files until they are deleted by hand", "rotate_mb", cfg.RotateMB)
 	}
 	return buf.String(), lines, nil
+}
+
+// loadPeople — список сотрудников шлюза, как его берут запуск и -check; nil —
+// его в настройках path нет.
+func loadPeople(cfg *Config, path string, log *slog.Logger) (*users.List, error) {
+	if cfg.UsersFile == "" {
+		log.Warn("no users file: the sender's name is the client's word, from the "+cfg.UserHeader+" header", "config", path)
+		return nil, nil
+	}
+	people, err := users.Load(cfg.UsersFile, users.Options{
+		Service: cfg.Service,
+		Check:   func([]users.Entry) error { return winacl.CheckConfig(cfg.UsersFile) },
+		Log:     log,
+	})
+	if err != nil {
+		return nil, err
+	}
+	warnMixed(people.People(), cfg.UsersFile, log)
+	return people, nil
 }
 
 // count — «1 value», «5 values».

@@ -2,13 +2,13 @@
 
 [← README](../README.md) · [All pages](README.md)
 
-The users file says who may use the [gateway](llm-gateway.md) and the other services of the office. Each person has one personal token, and the token puts the person's name into every receipt. This page is for the administrator: how to add people, change what they may use, and take them off the list.
+The users file says who may use the [gateway](llm-gateway.md) and the other services of the office. Each person has a personal token, and the token puts the person's name into every receipt. A person who approves or looks at other people's work has a second one, for their agent. This page is for the administrator: how to add people, change what they may use, and take them off the list.
 
 **On this page**
 
 - [How it works](#how-it-works)
 - [Where the file is](#where-the-file-is)
-- Tasks: [add an employee](#add-an-employee), [give access to one more system](#give-access-to-one-more-system), [let a manager see their department](#let-a-manager-see-their-department), [give a new token](#give-a-new-token), [an employee leaves](#an-employee-leaves), [a script that runs at night](#a-script-that-runs-at-night), [many people at once from Excel](#many-people-at-once-from-excel), [a service that signs people in itself](#a-service-that-signs-people-in-itself), [see who is on the list](#see-who-is-on-the-list)
+- Tasks: [add an employee](#add-an-employee), [give access to one more system](#give-access-to-one-more-system), [let a manager see their department](#let-a-manager-see-their-department), [a manager and their agent](#a-manager-and-their-agent), [give a new token](#give-a-new-token), [an employee leaves](#an-employee-leaves), [a script that runs at night](#a-script-that-runs-at-night), [many people at once from Excel](#many-people-at-once-from-excel), [a service that signs people in itself](#a-service-that-signs-people-in-itself), [see who is on the list](#see-who-is-on-the-list)
 - Reference: [commands and options](#commands-and-options), [fields of the users file](#fields-of-the-users-file)
 - [How fast a change takes effect](#how-fast-a-change-takes-effect)
 - [Keep the file safe](#keep-the-file-safe)
@@ -17,27 +17,29 @@ The users file says who may use the [gateway](llm-gateway.md) and the other serv
 
 ## How it works
 
-Every person gets one token for all the services that they may use. The gateway, the [MCP servers](mcp-server.md), the [manager's page](manager-page.md) and the [approval page](approvals.md) read the same users file. So a person has the same name in the receipts of every service, and what they asked a model can be put next to [what their agent then did in a database](task-numbers.md#actions-in-the-databases).
+An employee gets one token for all the services that they may use. The gateway, the [MCP servers](mcp-server.md), the [manager's page](manager-page.md) and the [approval page](approvals.md) read the same users file. So a person has the same name in the receipts of every service, and what they asked a model can be put next to [what their agent then did in a database](task-numbers.md#actions-in-the-databases).
 
 A token starts with `estk_`. The command that makes it prints it once. The file keeps only its SHA-256.
 
 `access` in the file names the services that a person may use. Each service knows its own name and lets in only the people who have it in their `access`:
 
-| Name in `access` | Service |
-|---|---|
-| `llm` | The gateway |
-| `view` | The manager's page |
-| `approve` | The page where a person approves a large change |
-| a name such as `pg-shop` | An MCP server, by the `service` in its settings |
+| Name in `access` | Service | Who goes there with the token |
+|---|---|---|
+| `llm` | The gateway | Programs: Claude Code, Codex |
+| a name such as `pg-shop` | An MCP server, by the `service` in its settings | Programs |
+| `view` | The manager's page | A person, in the browser |
+| `approve` | The page where a person approves a large change | A person, in the browser |
 
 What a person may do inside a service is a matter of the [rules](rules.md) and of that service's own settings.
+
+**A token for programs lies on the person's machine**, in the settings of Claude Code and Codex, and an agent can read it there. A token that opens `view` or `approve` must therefore not lie there: with it the agent could read other people's requests and approve the changes of other people's agents. A person with one of these pages has a token for the browser, and their agent has a token of its own: [A manager and their agent](#a-manager-and-their-agent). An employee without these pages needs one token only.
 
 An entry on the list is one of three kinds:
 
 | Kind | What marks it | Whose name the receipts have |
 |---|---|---|
 | A person | Neither `owner` nor `vouches` | The person's |
-| A script that nobody sits behind | `owner`: the person who answers for it | Its own name, with `owner` next to it |
+| An agent with a token of its own: the agent of a manager, or a script that nobody sits behind | `owner`: the person who answers for it | Its own name, with `owner` next to it |
 | A service that signs people in itself, such as Open WebUI | `vouches` and `from` | The name of the person that the service named, with the service in `via` |
 
 ## Where the file is
@@ -96,17 +98,65 @@ For a new MCP server, the person's agents also need its address: [The office's M
 `-sees` names the departments whose requests a person sees on the manager's page. On the approval page it decides whose agents' changes they may approve.
 
 ```sh
-sudo esgate users access -name petrova -access llm,view -sees "Sales,Sales North"
+sudo esgate users access -name petrova -access approve,view -sees "Sales,Sales North"
 ```
 
 ```text
-petrova may use llm,view now (it was llm) and sees Sales,Sales North (it was nobody); the token is the same
+petrova may use approve,view now (it was approve) and sees Sales,Sales North (it was Sales); the token is the same
 ```
 
 - Departments are separated by `,` or `;`. A space is part of a name.
 - `-sees "*"` is every department, with the people who have none.
 - You may name only `-access` or only `-sees`. What you do not name stays.
 - For a new person, `add` takes the same options.
+- If the person also works with an agent, read on.
+
+## A manager and their agent
+
+The manager's page and the page of approvals are for people: a person opens them in the browser and types their token there. The token in an employee's file lies in the settings of Claude Code and Codex, where an agent can read it. So the two are kept apart. One command puts a person and their agent on the list:
+
+```sh
+sudo esgate users add -name petrova -access view,approve -sees Sales -department Sales -agent-access llm,pg-shop -setup petrova.essetup
+```
+
+```text
+the token of petrova (no term) is shown only now: give it to the person, to type in the browser. It must not go into the settings of any program: an agent can read it there
+estk_…
+note: an agent does not get the rights of its owner or of the owner's department: put petrova-agent into people of a group in rules.json, or the rules of that group do not apply to it. What the rules let it do: esgate policy can -config gate.json -name petrova-agent
+the employee's file petrova.essetup holds the token of the agent petrova-agent (not of petrova) and the servers for their agents (pg-shop:8444): on their machine, put it next to the program and start it (Windows: a double click on essetup.exe; Linux: sudo ./essetup), which sets up Claude Code and Codex; then delete it
+```
+
+- **Two entries**, `petrova` and `petrova-agent`, or neither when something is wrong. `-agent-access` says what the agent may use. It takes no pages for people.
+- **The token on the screen is petrova's.** She types it in the browser, on the two pages, and nowhere else.
+- **The file holds the agent's token**, and the screen does not show it. Take the file to her machine, as for [any employee](#add-an-employee). Without `-setup` the command prints both tokens, petrova's first.
+- **petrova answers for the agent.** Its requests and actions are in the receipts and on the pages under `petrova-agent`, with `owner`. It counts in her department, unless you give it one of its own. She cannot approve its changes.
+- **The rules do not take the agent for petrova**, nor for her department. Put `petrova-agent` into `people` of a group in `rules.json`, and check: `sudo -u esgate esgate policy can -config /etc/evidencestore/esgate/gate.json -name petrova-agent`.
+
+`-setup` and `-setup-dir` refuse a person with `view` or `approve`, change nothing and say what to do instead.
+
+**A person who is on the list already.** The right can come later. The command gives it, and warns when the token may be on a machine:
+
+```sh
+sudo esgate users access -name ivanov -access llm,pg-shop,approve -sees Sales
+```
+
+```text
+ivanov may use llm,pg-shop,approve now (it was llm,pg-shop) and sees Sales (it was nobody); the token is the same
+warning: the token of ivanov is also for llm, pg-shop, so it may be on their machine already, in the settings of Claude Code and Codex. An agent can read it there and, as ivanov, decide on the changes of other people's agents. Give the agent a token of its own and set the machine up with the new file; then give ivanov a new token, for the browser only:
+  esgate users add -name ivanov-agent -access "llm,pg-shop" -owner ivanov -setup ivanov.essetup
+  esgate users renew -name ivanov
+```
+
+1. Put `ivanov-agent` into the groups of `rules.json` where `ivanov` is.
+2. Run the first command, and `essetup` with the new file on ivanov's machine.
+3. Take what programs use out of ivanov's own access: `sudo esgate users access -name ivanov -access approve`.
+4. Run the second command. The token that was on the machine stops working, and ivanov types the new one in the browser.
+
+`install-mcp.sh --approvers` and `install-mcp.ps1 -Approvers` give the right the same way, and print the same warning.
+
+**A person who uses the company's [chat](chat.md)** keeps `llm` on their own entry, with their email: the chat names people by email. The token of that entry still belongs in the browser only.
+
+`esgate -config gate.json -check` names the people whose token opens a page and also what programs use. It is a warning and not an error, because of the chat.
 
 ## Give a new token
 
@@ -117,6 +167,8 @@ sudo esgate users renew -name ivanov -expires 90d -setup ivanov.essetup
 ```
 
 The old token stops working within 10 seconds. Run `essetup` on the person's machine again, with the new file. When a term ends, the person stays on the list, but no service lets them in until you renew the token.
+
+A person with `view` or `approve` gets a new token without `-setup`, and types it in the browser. For their machine, renew their agent: `sudo esgate users renew -name petrova-agent -setup petrova.essetup`.
 
 Without `-expires` the token keeps the term that it had. If that term is over, the command refuses and asks for a new one:
 
@@ -137,7 +189,7 @@ nobody answers for nightly-report now: no service lets it in until another owner
 
 Then check three things:
 
-1. **Their scripts.** The second line names the scripts that this person answered for. They have stopped. Name another owner, or revoke them too.
+1. **Their agent and their scripts.** The second line names the agents that this person answered for. They have stopped. Name another owner, or revoke them too.
 2. **The chat.** If the chat's entry has a `domain`, it may name people who are not on the list. The person then comes back as someone without an entry. Close their account in the chat, or keep their line on the list with an `access` that lacks `llm`.
 3. **Other machines.** A service on another machine reads its own copy of the file. Copy the file there.
 
@@ -152,6 +204,7 @@ sudo esgate users add -name nightly-report -access llm,pg-shop -owner ivanov
 ```text
 the token of the agent nightly-report (no term) is shown only now: put it in the agent's settings and nowhere else; ivanov answers for what is done with it
 estk_…
+note: an agent does not get the rights of its owner or of the owner's department: put nightly-report into people of a group in rules.json, or the rules of that group do not apply to it. What the rules let it do: esgate policy can -config gate.json -name nightly-report
 ```
 
 Do not give a script the token of a person. It would sign as that person, who was asleep.
@@ -160,7 +213,7 @@ Do not give a script the token of a person. It would sign as that person, who wa
 - The rules see the script by its name. They see a department only if the script has one of its own: the rights of a person's department are not their script's.
 - On the manager's page, a script without a department is seen by whoever sees its owner. It is never listed among the [silent people](manager-page.md).
 - When the owner is taken off the list, no service lets the script in until another owner is named. The services name such scripts in their logs.
-- The owner has to be a person: not a service and not another script. A script has no `email`, no `sees` and no `vouches`.
+- The owner has to be a person: not a service and not another script. A script has no `email`, no `sees` and no `vouches`, and the commands give it no `view` and no `approve`.
 
 To name another person, without a new token:
 
@@ -179,8 +232,10 @@ petrova answers for nightly-report now (it was ivanov); its token is the same
    | name | access | department | sees | expires | email | owner |
    |---|---|---|---|---|---|---|
    | ivanov | llm;pg-shop | Sales | | 2027-06-30 | ivanov@office.example | |
-   | petrova | llm;view | Sales | Sales | | petrova@office.example | |
+   | a.kim | llm | Law | | | a.kim@office.example | |
    | nightly-report | llm;pg-shop | | | | | ivanov |
+
+   Leave out the people with `view` or `approve`: their agents need tokens of their own, and a sheet does not make them. Add each with [one command](#a-manager-and-their-agent).
 
 2. Save it as CSV. The command reads what Excel writes: columns separated by `,`, `;` or a tab, in UTF-8, UTF-16 or Windows-1251. If the sheet has letters outside Windows-1251, such as Kazakh ones, save it as «CSV UTF-8».
 
@@ -195,7 +250,7 @@ petrova answers for nightly-report now (it was ivanov); its token is the same
    the employees' files are in people, one for each person (NAME.essetup). A person's file: on their machine, put it next to the program and start it (Windows: a double click on essetup.exe; Linux: sudo ./essetup), which sets up Claude Code and Codex; then delete it
    ```
 
-   The command puts everyone on the list or no one. An error names the line of the file.
+   The command puts everyone on the list or no one. An error names the line of the file. With `-setup-dir`, a person with `view` or `approve` is such an error, and the message has the command that adds them.
 
    **When the sheet grows**, run the same command with `-new`: who is on the list already stays as they are, with their token, and only the new people get tokens and files.
 
@@ -263,22 +318,23 @@ sudo esgate users list
 ```
 
 ```text
-NAME            ACCESS       DEPARTMENT  SEES   EXPIRES     EMAIL                   VOUCHES                 FROM      DOMAIN  GROUPS  OWNER
-ivanov          llm,pg-shop  Sales              2027-06-30  ivanov@office.example
-petrova         llm,view     Sales       Sales              petrova@office.example
-nightly-report  llm,pg-shop                                                                                                           ivanov
-webui           llm                                                                 X-OpenWebUI-User-Email  10.0.0.5
+NAME            ACCESS        DEPARTMENT  SEES   EXPIRES     EMAIL                   VOUCHES                 FROM      DOMAIN  GROUPS  OWNER
+ivanov          llm,pg-shop   Sales              2027-06-30  ivanov@office.example
+petrova         view,approve  Sales       Sales              petrova@office.example
+petrova-agent   llm,pg-shop                                                                                                            petrova
+nightly-report  llm,pg-shop                                                                                                            ivanov
+webui           llm                                                                  X-OpenWebUI-User-Email  10.0.0.5
 ```
 
-`(ended)` after a term says that the token no longer works. `(not a person on the list: nobody lets it in)` after an owner says that the script has stopped.
+`(ended)` after a term says that the token no longer works. `(not a person on the list: nobody lets it in)` after an owner says that the agent has stopped.
 
 ## Commands and options
 
 | Command | What it does |
 |---|---|
-| `esgate users add` | Puts a person, a script or a service on the list and prints a token |
+| `esgate users add` | Puts a person, an agent or a service on the list and prints a token. With `-agent-access`, a person together with their agent |
 | `esgate users access` | Changes the services (`-access`), the departments seen (`-sees`) or both |
-| `esgate users owner` | Names another person who answers for a script |
+| `esgate users owner` | Names another person who answers for an agent |
 | `esgate users renew` | Prints a new token. The old one stops working |
 | `esgate users revoke` | Takes an entry off the list |
 | `esgate users issue` | Puts everyone of a CSV on the list and prints their tokens as a CSV |
@@ -289,20 +345,21 @@ webui           llm                                                             
 | `-file FILE` | all | The users file. On a server of the installers it is known |
 | `-name NAME` | all but `issue` and `list` | The entry |
 | `-access LIST` | `add`, `access` | The services, comma-separated |
+| `-agent-access LIST` | `add` | Puts the person's agent on the list as well, as `NAME-agent` with a token of its own, and says what it may use. `-setup` then writes the agent's token. For another name of the agent, add it on its own with `-owner` |
 | `-department NAME` | `add` | The department |
 | `-sees LIST` | `add`, `access` | The departments that the person sees, comma-separated, or `*` |
 | `-email ADDRESS` | `add` | The email by which a service names the person |
 | `-expires TERM` | `add`, `renew`, `issue` | A date (`2027-06-30`), a time (`2027-06-30T18:00:00+05:00`) or a number of days from 1 to 36500 (`90d`) |
-| `-owner NAME` | `add`, `owner` | The person who answers for the script |
+| `-owner NAME` | `add`, `owner` | The entry is an agent with a token of its own, and this person answers for it |
 | `-vouches HEADER`, `-from LIST` | `add` | The entry is a service that signs people in itself, and its addresses |
 | `-domain DOMAIN`, `-groups HEADER`, `-group-ids HEADER` | `add` with `-vouches` | People who are not on the list, and the groups of people |
 | `-csv FILE` | `issue` | The sheet, `-` for standard input |
 | `-new` | `issue` | People who are on the list already stay as they are: for a sheet that grows |
-| `-setup FILE` | `add`, `renew` | Writes the employee's file for `essetup` |
-| `-setup-dir DIR` | `issue` | Writes an employee's file for each person into this folder |
+| `-setup FILE` | `add`, `renew` | Writes the employee's file for `essetup`. Refused for an entry with `view` or `approve` |
+| `-setup-dir DIR` | `issue` | Writes an employee's file for each person into this folder. Refused when one of them has `view` or `approve` |
 | `-gateway`, `-ca`, `-mcp`, `-codex-route`, `-observe` | with `-setup`, `-setup-dir` | What goes into the employee's file: [Employees' machines](employees-machines.md#step-1-make-the-employees-file) |
 
-The commands exit with 0 when the change is written, with 1 when it is refused, and with 2 when the command line is wrong. The token goes to standard output and every other word to standard error, so `… > token.txt` keeps the token alone.
+The commands exit with 0 when the change is written, with 1 when it is refused, and with 2 when the command line is wrong. The token goes to standard output and every other word to standard error, so `… > token.txt` keeps the token alone. `-agent-access` without `-setup` prints two, the person's on the first line and the agent's on the second.
 
 A command checks the new list the way a service does, and writes nothing if the list would be wrong. The previous file stays next to it as `users.json.bak`. The command writes into the file itself and does not replace it, so the rights of the file stay as they are.
 
@@ -313,7 +370,8 @@ You can also keep the file by hand. `esgate -new-token` prints a token and its `
 ```json
 {"users": [
   {"name": "ivanov", "token_sha256": "e6b712fb5c5998c38c0da264c686fe0292d2e1b1d50df60f912d634b79c77fd0", "access": ["llm", "pg-shop"], "email": "ivanov@office.example", "department": "Sales", "expires": "2027-06-30"},
-  {"name": "petrova", "token_sha256": "a4bdccf3448658d2e28c06c2a5d9b8f2b8aeb563663cbff74161ec3594244e42", "access": ["llm", "view"], "department": "Sales", "sees": ["Sales"]},
+  {"name": "petrova", "token_sha256": "a4bdccf3448658d2e28c06c2a5d9b8f2b8aeb563663cbff74161ec3594244e42", "access": ["view", "approve"], "department": "Sales", "sees": ["Sales"]},
+  {"name": "petrova-agent", "token_sha256": "15984d7879deee09afe3bc7a8e1e02e2088962cda084c7dda40728cbafe4b29a", "access": ["llm", "pg-shop"], "owner": "petrova"},
   {"name": "nightly-report", "token_sha256": "eb9b86c3783e8d69c7caaef47cbb047b982840e66adc260271d7be4d90918452", "access": ["llm", "pg-shop"], "owner": "ivanov"},
   {"name": "webui", "token_sha256": "d775c7e42b1344bf27d2d5359919c6c6f6e02e64907ee0bd6318e72317668c41", "access": ["llm"], "vouches": "X-OpenWebUI-User-Email", "from": ["10.0.0.5"]}
 ]}
@@ -324,11 +382,11 @@ You can also keep the file by hand. `esgate -new-token` prints a token and its `
 | `name` | all | Required. 1 to 128 Latin letters, digits and `. _ @ -`. It goes into receipts, logs and the names of database connections |
 | `token_sha256` | all | Required. The SHA-256 of the token, 64 hex characters. No two entries share one |
 | `access` | all | The names of the services: 1 to 64 Latin letters, digits and `. _ -` each |
-| `department` | a person, a script | The department: 1 to 64 letters of any alphabet, digits, spaces and `. _ - ( )`, without spaces at the ends. The manager's page, the approval page and the groups of the [rules](rules.md) use it |
+| `department` | a person, an agent | The department: 1 to 64 letters of any alphabet, digits, spaces and `. _ - ( )`, without spaces at the ends. The manager's page, the approval page and the groups of the [rules](rules.md) use it |
 | `sees` | a person | The departments that the person sees on the manager's page and decides for on the approval page. `"*"` is all of them |
 | `expires` | all | The term of the token: a date, to the end of that day by the clock of the service's machine, or a time |
 | `email` | a person | The email by which a service names the person |
-| `owner` | a script | The person on the list who answers for it |
+| `owner` | an agent | The person on the list who answers for it |
 | `vouches` | a service | The header in which it names the person: 1 to 64 Latin letters, digits, `-` and `_` |
 | `from` | a service | Required for it. The addresses or subnets of its server |
 | `domain` | a service | The domain of people who may be named without an entry |
@@ -338,7 +396,7 @@ An unknown field is an error, so a typing error does not close or open a service
 
 ## How fast a change takes effect
 
-Every service reads the file again by itself, at a request, at most every 10 seconds. No restart is needed. The log of the service then has a line `users list reloaded` with who may enter now and who no longer may. It also names the people whose term is over and the scripts that nobody answers for. A service that nobody on the list may use warns about it: no one else checks the names in `access`.
+Every service reads the file again by itself, at a request, at most every 10 seconds. No restart is needed. The log of the service then has a line `users list reloaded` with who may enter now and who no longer may. It also names the people whose term is over and the agents that nobody answers for. A service that nobody on the list may use warns about it: no one else checks the names in `access`.
 
 If a service cannot take a new version of the file, the log says why, as an error. What stays in use depends on the error:
 
@@ -356,6 +414,7 @@ If a service cannot take a new version of the file, the log says why, as an erro
 - **Who may read it.** The file holds hashes and no tokens, so the accounts of the services may read it. The installers set these rights. When `esgate users add` creates a new file by hand, only the account that ran the command can read it: let the services read it too.
 - **On another machine**, a service reads its own copy. Copy the file there after each change.
 - **`tokens.csv` and the `.essetup` files** hold tokens. Delete them after use.
+- **A token of a page for people** (`view`, `approve`) is typed in the browser. It does not go into the settings of a program, or into a file on the person's machine: [A manager and their agent](#a-manager-and-their-agent).
 - **A token in a text.** An agent may read its own token aloud, for example with the command `env`. The [private check](private-requests.md) knows the tokens of evidencestore. The receipts hide such a token, and on a route with a local model the request does not go to the cloud.
 
 A request receipt keeps `token_id`, the first 12 characters of `token_sha256`. It says which token named the sender, also after a new one was given out.
@@ -377,6 +436,8 @@ The gateway refuses with `403` and leaves no receipt. The message is for the per
 |---|---|---|
 | `esgate users: -file names the users file` | This machine has no `server.json` of the installers | Add `-file` |
 | `add: ivanov is already on the list: …` | The name is taken | `renew` for a new token, `access` for other services |
+| `… -setup: petrova may use view, a page for people, …` | The file would put a token that opens this page where an agent can read it | Give the agent a token of its own, as the message says: [A manager and their agent](#a-manager-and-their-agent) |
+| `petrova-agent is an agent, and approve is for people: …` | Only a person opens the pages for people | Give the page to the person |
 | `-owner petrova is not on the list: …`, `… is not a person: …` | A script needs a person on the list | Add the person first |
 | `the list would be wrong, so … is not written: …` | The change breaks a rule of the file | Read the end of the message. Nothing was changed |
 | `issue: people.csv line 4: name "…": …` | The cell holds a full name or Cyrillic letters | Write the login |
@@ -385,6 +446,8 @@ The gateway refuses with `403` and leaves no receipt. The message is for the per
 ## Limits
 
 - **A token names whoever holds it.** A token that was given to a colleague or copied from a computer names its owner, not the person who used it. A dispute about who sat at the keyboard needs a certificate whose key cannot leave the machine, and that is not built.
+- **A person can still put the wrong token into a program.** The commands keep a token that opens `view` or `approve` out of the employee's file, and `esgate -check` names the people whose token fits both. What a person pastes into the settings of a program by hand, nothing sees.
+- **The commands know the two pages by the names `view` and `approve`.** If you gave a page another name (`service` in its settings), they do not know that it is for people.
 - **A service that signs people in speaks for any of them.** Whoever holds its token on its server, its administrators too, can send a request under the name of anyone with an email on the list. `from` stops a copy of the token on another machine, and nothing more.
 - **Without a users file the sender's name is the client's word.** That is for a trial on one machine, and the gateway then listens on a loopback address only.
 

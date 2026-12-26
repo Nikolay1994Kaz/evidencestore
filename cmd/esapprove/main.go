@@ -47,7 +47,7 @@ import (
 const (
 	defaultLog = "esapprove.log"
 	// defaultService — имя службы в access списка сотрудников: кто решает.
-	defaultService = "approve"
+	defaultService = users.Approve
 )
 
 // Config — настройки esapprove (JSON). Относительные пути — от каталога файла

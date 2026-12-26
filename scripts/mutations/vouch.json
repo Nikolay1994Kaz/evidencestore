@@ -285,8 +285,8 @@
     {
       "name": "V47 renew забывает, что это служба",
       "file": "cmd/esgate/users.go",
-      "old": "\tprintToken(stdout, stderr, *p, token)",
-      "new": "\tprintToken(stdout, stderr, users.Person{Name: name, Expires: expires}, token)"
+      "old": "\tprintToken(stdout, stderr, *p, token, ",
+      "new": "\tprintToken(stdout, stderr, users.Person{Name: name, Expires: expires}, token, "
     },
     {
       "name": "V48 issue: email не берётся из CSV",

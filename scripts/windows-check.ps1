@@ -628,6 +628,10 @@ try {
     $p2 = $people | Where-Object { $_.name -eq "ivanov" }
     Check ((@($p1.access) -join ",") -eq "approve" -and (@($p1.sees) -join ",") -eq "*" -and @($p2.access) -contains "llm" -and @($p2.access) -contains "approve" -and
         $r.Text -match 'petrova decides about all agents') "both may decide, and ivanov keeps his access"
+    $flat = $r.Text -replace '\s+', ''
+    Check ($flat.Contains("ivanovmayusellm,approvenow") -and $flat.Contains("WARNING:thetokenofivanovisalsoforllm,") -and
+        $flat.Contains("esgate.exeusersadd-nameivanov-agent-access`"llm`"-ownerivanov-setupivanov.essetup.") -and
+        $flat.Contains("esgate.exeusersrenew-nameivanov") -and -not $flat.Contains("thetokenofpetrovaisalsofor")) "the script warns that the token on ivanov's machine decides now, and names both commands"
     $svc = Get-CimInstance Win32_Service -Filter "Name='esapprove'"
     Check ((Running "esapprove") -and $svc.StartName -eq "NT SERVICE\esapprove" -and $svc.StartMode -eq "Auto" -and (Running "esmcp-pg-shop") -and
         @(Get-NetFirewallRule -DisplayName "evidencestore esapprove" -ErrorAction SilentlyContinue).Count -eq 1) "esapprove runs as its own account, starts at boot, and its port is open in the firewall"
@@ -646,6 +650,30 @@ try {
     }
     $a2 = Fetch "https://localhost:8097/api/requests" @{ Authorization = "Bearer $petrov" }
     Check ($a1 -and $a1.Status -eq 200 -and @(401, 403) -contains $a2.Status) "the page lets in a person who decides, and not petrov, who does not"
+    # Свой ключ у агента (п. 146): в файле для машины того, кто решает, — токен
+    # его агента: сервер базы с ним пускает, страница одобрений — нет. Файл с
+    # токеном самого человека команда не пишет.
+    $listWas = [IO.File]::ReadAllText($users)
+    $herFile = Join-Path $work "smirnova.essetup"
+    $null = & $esgate users add -file $users -name smirnova -access "approve,view" -sees "*" -setup $herFile -gateway https://localhost:8443
+    Check ($LASTEXITCODE -ne 0 -and [IO.File]::ReadAllText($users) -eq $listWas -and -not (Test-Path $herFile)) "a token that opens the pages for people does not go into the file for a machine"
+    $hers = @(& $esgate users add -file $users -name smirnova -access "approve,view" -sees "*" -agent-access pg-shop -setup $herFile -gateway https://localhost:8443 -mcp pg-shop:8444)
+    $code = $LASTEXITCODE
+    $f = [IO.File]::ReadAllText($herFile) | ConvertFrom-Json
+    Check ($code -eq 0 -and $hers.Count -eq 1 -and $hers[0] -cmatch '^estk_[A-Za-z0-9_-]{43}$' -and $f.name -eq "smirnova-agent" -and $f.token -cne $hers[0] -and
+        (@($f.mcp) -join ",") -eq "pg-shop:8444") "one command puts a person and their agent on the list, and the file holds the agent's token"
+    for ($i = 0; $i -lt 30; $i++) {
+        $h1 = (Fetch "https://localhost:8097/api/requests" @{ Authorization = "Bearer $($hers[0])" }).Status
+        $g1 = [int] (Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8444/mcp" -ContentType "application/json" -Body $init -Headers @{ Authorization = "Bearer $($f.token)"; Accept = $accept }).StatusCode
+        if ($h1 -eq 200 -and $g1 -eq 200) { break }
+        Start-Sleep -Seconds 1
+    }
+    $h2 = [int] (Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8444/mcp" -ContentType "application/json" -Body $init -Headers @{ Authorization = "Bearer $($hers[0])"; Accept = $accept }).StatusCode
+    $g2 = (Fetch "https://localhost:8097/api/requests" @{ Authorization = "Bearer $($f.token)" }).Status
+    $g3 = (Fetch "https://localhost:8096/api/me" @{ Authorization = "Bearer $($f.token)" }).Status
+    Check ($h1 -eq 200 -and $g1 -eq 200 -and $h2 -eq 401 -and $g2 -eq 401 -and $g3 -eq 401) "the token of the file opens the server of the database and no page for people; her own is the other way round ($h1 $g1 $h2 $g2 $g3)"
+    foreach ($n in @("smirnova-agent", "smirnova")) { $null = & $esgate users revoke -file $users -name $n }
+    Check ([IO.File]::ReadAllText($users) -eq $listWas) "smirnova is off the list again"
     # Ещё раз — без параметров, а потом с настройками, написанными заново:
     # одобрения остаются.
     $before = Texts
