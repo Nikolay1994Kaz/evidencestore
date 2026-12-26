@@ -129,7 +129,7 @@ func (s *Server) auth(next func(http.ResponseWriter, *http.Request, *person)) ht
 			s.fail(w, http.StatusForbidden, "only a person decides: this token is of an agent or of a service")
 			return
 		}
-		next(w, r, &person{name: p.Name, tokenID: users.ID(tok), sees: view.Sees(p, s.cfg.Users.People())})
+		next(w, r, &person{name: p.Name, tokenID: users.ID(tok), sees: users.Sees(p, s.cfg.Users.People())})
 	}
 }
 
@@ -235,7 +235,7 @@ func (s *Server) me(w http.ResponseWriter, _ *http.Request, p *person) {
 func (s *Server) request(a view.Action, p *person, dept map[string]string, now time.Time, again bool) Request {
 	q := Request{Ref: a.Ref, ID: a.ID, Source: a.Source, Time: a.Time, Agent: a.Agent, Owner: a.Owner, Department: dept[a.Agent], Client: a.Client,
 		Tool: a.Tool, Reason: a.Reason, Kind: a.Kind, What: a.What, WhatLen: a.WhatLen, Undoes: a.Undoes,
-		Rows: a.Ask.Rows, More: a.Ask.More, Over: a.Ask.Over, Ran: a.Ran, Mine: own(a, p.name)}
+		Rows: a.Ask.Rows, More: a.Ask.More, Over: a.Ask.Over, Ran: a.Ran, Mine: approval.Own(p.name, a.Agent, a.Owner)}
 	if !a.Intact {
 		q.Problem = a.Problem
 	}
@@ -306,12 +306,6 @@ func (s *Server) earlier(a view.Action) *Earlier {
 		return e
 	}
 	return nil
-}
-
-// own — запрос агента самого человека: его вызов с его токеном или его агент
-// без человека (owner). Без учёта регистра, как у esmcp: owner пишут руками.
-func own(a view.Action, name string) bool {
-	return strings.EqualFold(a.Agent, name) || strings.EqualFold(a.Owner, name)
 }
 
 // list — запросы, которые человеку видны, новые первыми.
@@ -449,7 +443,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, p *person) {
 		s.fail(w, http.StatusBadRequest, fmt.Sprintf("the comment is longer than %d bytes", approval.MaxComment))
 		return
 	}
-	if own(a, p.name) {
+	if approval.Own(p.name, a.Agent, a.Owner) {
 		s.cfg.Log.Warn("a person tried to decide on the change of their own agent", "person", p.name, "action", a.ID, "agent", a.Agent)
 		s.fail(w, http.StatusForbidden, "this is a change of your own agent: another person must decide")
 		return

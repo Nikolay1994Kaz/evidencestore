@@ -1445,8 +1445,9 @@ foreach ($s in $start) {
     }
 }
 # Что сервер записал в журнал с этого запуска: не поднялся — там причина;
-# поднялся — достал ли он до базы или до 1С.
-$lines = @($text -split "`r?`n" | Where-Object { $_ } | Select-Object -Last 8)
+# поднялся — достал ли он до базы или до 1С. О том, что решать некому, сказано
+# ниже.
+$lines = @($text -split "`r?`n" | Where-Object { $_ -and $_ -notlike "*nobody can decide on*" } | Select-Object -Last 8)
 if ($lines.Count -gt 0) {
     Write-Host "   the server's log, ${log}:"
     $lines | ForEach-Object { Write-Host "     $_" }
@@ -1460,7 +1461,7 @@ Write-Host "MCP server:       $address   log: $log"
 Write-Host "A new employee:   $esgateCmd add -name ivanov -access `"llm,$Name`" -department Sales -setup ivanov.essetup"
 Write-Host "One on the list:  $esgateCmd access -name ivanov -access `"llm,$Name`", then renew -name ivanov -setup ivanov.essetup"
 Write-Host "The rules:        $rulesFile (esmcp.exe -config `"$conf`" -check prints those of this server):"
-$check | ForEach-Object { Write-Host "                  $_" }
+$check | Where-Object { $_ -notlike "warning: *" } | ForEach-Object { Write-Host "                  $_" }
 if (-not $local) { Write-Host "Their machine:    add -Mcp ${Name}:$port to the command of setup-client.ps1 (Claude Code and Codex at once), or by hand:" }
 Write-Host "Claude Code:      claude mcp add --transport http $Name $address --header `"Authorization: Bearer <their token>`""
 # Codex бросает вызов через минуту, если ему не сказать иначе, а вызов с
@@ -1473,9 +1474,13 @@ if ($page) {
     if (-not $pageUrl) {
         Write-Warning "the agents cannot name this page to people: the certificate names no server. Run this script again with -ServerName, how the office's machines call this server"
     }
-    if (($pageCheck -join "`n") -like "*nobody decides yet*") {
-        Write-Warning "a change that waits for a person has nobody to decide on it: run this script again with -Approvers"
-    }
+}
+# Решать некому: не решает никто — или никто не решит об агентах, которых
+# назвала проверка сервера (п. 147).
+if ($page -and ($pageCheck -join "`n") -like "*nobody decides yet*") {
+    Write-Warning "a change that waits for a person has nobody to decide on it: run this script again with -Approvers"
+} else {
+    $check | Where-Object { $_ -like "warning: *" } | ForEach-Object { Write-Warning $_.Substring(9) }
 }
 if ($tab) { Write-Host "Manager's page:   the tab of actions in the databases, the server `"$tab`"" }
 Write-Host "The server's key: $pub"

@@ -275,7 +275,7 @@ Before the first step the installer checks what it can: the files it names, the 
 | `tables` | The tables agents work with: `public.customers, public.orders`. The server's role gets nothing else |
 | `writers` | Who may change data. Everybody else the server lets in only reads |
 | `approve_over` | A change of more rows than this waits for a person |
-| `approvers` | Who decides |
+| `approvers` | Who decides. Nobody decides about their own agent. If one person decides about everything: [A small company](approvals.md#a-small-company) |
 | `prepare` | `yes`: make the role in the database now, as the user `postgres` of this machine. `no`: write the SQL to a file |
 | `keep_changes` | `yes`: the store keeps the rows before and after each change, and an action can be undone. Needs `[store]` |
 | `agents_only` | With `keep_changes`: raise an alert on every change of these tables that did not come through the server. Only for tables no other program writes |

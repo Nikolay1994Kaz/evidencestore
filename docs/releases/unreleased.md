@@ -12,6 +12,13 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 - **What to do after the upgrade.** Run `esgate -config FILE -check`. For each person it names, give the agent an entry of its own and the person a new token.
 - The commands no longer give an agent (`owner`) `view` or `approve`. Lists that have it are read as before.
 
+**Approvals in a small company**
+
+- Nobody decides about their own agent. Where one person decides about everything, nobody can allow a large change of that person's agent, and the request waits for a day and is closed. `esmcp -check` now names such agents and says why. So does the log of the server when it starts, and both installers at their end. It is a warning: the exit code and the start are as before.
+- `esgate policy can` says who may allow the changes that wait for a person.
+- Three ways out, with ready commands and rules: [A small company](../approvals.md#a-small-company).
+- `esapprove -check` no longer counts a person whose token has ended among those who decide.
+
 **The manager's page**
 
 - The tab of actions says who acted. Under the name of a person whose agent came with the personal token stands «действовал агент этого человека».

@@ -821,7 +821,8 @@ petrova = found.group(1)
 people = {u["name"]: u for u in json.loads(read(USERS))["users"]}
 check(people["petrova"]["access"] == ["approve"] and people["petrova"]["sees"] == ["*"] and people["ivanov"]["access"] == ["llm", "approve"] and
       people["ivanov"]["sees"] == ["*"] and mode(USERS) == "root:evidencestore 0640" and
-      "petrova decides about all agents" in text and "ivanov decides about all agents" in text, "both may decide; ivanov keeps his access and his token")
+      "petrova decides about all agents" in text and "ivanov decides about all agents" in text and "nobody can decide" not in text,
+      "both may decide, on every agent there is; ivanov keeps his access and his token")
 warned = [line for line in text.splitlines() if "the token of ivanov is also for llm" in line]
 check(len(warned) == 1 and "WARNING:" in warned[0] and "esgate users add -name ivanov-agent -access llm -owner ivanov -setup ivanov.essetup" in warned[0] and
       "esgate users renew -name ivanov" in warned[0] and "the token of petrova is also for" not in text,
@@ -874,6 +875,23 @@ page_pid = pid("esapprove")
 code, text = run(mcp, "--name", "pg-shop")
 check(code == 0 and json.loads(read(mconf)) == m and json.loads(read(APPROVE)) == a and pid("esapprove") == page_pid and active("esmcp-pg-shop"),
       "run again without parameters, it keeps the approvals and does not restart the page")
+
+# Решать некому (п. 147): решает одна петрова, а агент — её. Скрипт говорит это
+# в конце, одной строкой на причину и один раз; сервер работает.
+as_was = [read(f) for f in (USERS, RULES)]
+run("/usr/local/bin/esgate", "users", "add", "-name", "petrova-agent", "-access", "pg-shop", "-owner", "petrova", quiet=True)
+run("/usr/local/bin/esgate", "users", "access", "-name", "ivanov", "-access", "llm", quiet=True)
+r = json.loads(as_was[1])
+[g for g in r["groups"] if g["name"] == "pg-shop-writers"][0]["people"].append("petrova-agent")
+write(RULES, json.dumps(r, indent=2) + "\n")
+code, text = run(mcp, "--name", "pg-shop")
+said = [line for line in text.splitlines() if "nobody can decide on" in line]
+check(code == 0 and active("esmcp-pg-shop") and len(said) == 2 and
+      said[0] == "== WARNING: nobody can decide on changes of more than 50 rows by petrova-agent: petrova has approve, but it is their own agent" and
+      said[1].startswith("== WARNING: a change that nobody can decide on waits 24 hours and is closed."),
+      "at the end the script names the agent on whose changes nobody can decide, and why; the server runs")
+for f, before in zip((USERS, RULES), as_was):
+    write(f, before)
 
 
 def postgres():

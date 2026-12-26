@@ -13,6 +13,7 @@ On this page:
 - [What the person sees](#what-the-person-sees)
 - [What an approval is good for](#what-an-approval-is-good-for)
 - [Who may decide](#who-may-decide)
+- [A small company](#a-small-company)
 - [How long a call waits](#how-long-a-call-waits)
 - [Set it up with the installer](#set-it-up-with-the-installer)
 - [Set it up by hand](#set-it-up-by-hand)
@@ -132,8 +133,8 @@ How requests are counted:
 
 A person decides when three things are true:
 
-1. They are on [the users file](people-and-tokens.md) with `approve` in their `access`.
-2. The department of the agent is in their `sees`. `*` means all departments, and also agents that are not on the list.
+1. They are on [the users file](people-and-tokens.md) with `approve` in their `access`, and the term of their token is not over.
+2. The department of the agent is in their `sees`. `*` means all departments, and also agents without a department or not on the list. An agent without a department of its own is of its owner's.
 3. The change is not of their own agent.
 
 **Nobody decides on the change of their own agent:** of the agent that uses their token, or of one they answer for (`owner`). `esapprove` does not take such a decision, and `esmcp` would not follow it.
@@ -147,6 +148,88 @@ esgate users add -name petrova -department "Development" -access approve -sees "
 ```
 
 `petrova.essetup`, the file for petrova's machine, holds the token of `petrova-agent`. The commands refuse to write a token that decides into such a file. When `approve` comes later, to a person whose token may be on a machine already, the command and the installer give the right and warn, with the two commands that part them: [A manager and their agent](people-and-tokens.md#a-manager-and-their-agent).
+
+## A small company
+
+Nobody decides about their own agent, and there is no exception to that. So where one person decides about everything, usually the director, nobody can allow a large change of the director's own agent. The request waits for 24 hours and is closed. There are three ways out.
+
+In the examples the server is `pg-shop`. The employees' agents change up to 50 rows by themselves, and up to 500 with an approval. The commands put new people on [the users file](people-and-tokens.md); for those who are on it already see [A manager and their agent](people-and-tokens.md#a-manager-and-their-agent). The other block is [`rules.json`](rules.md): if yours has rules of the gateway or of other servers too, keep them.
+
+**1. A second person decides:** a deputy, or the accountant. Choose this if you have somebody.
+
+```sh
+sudo esgate users add -name director -access view,approve -sees "*" -agent-access llm,pg-shop -setup director.essetup
+sudo esgate users add -name petrova -access approve -sees "*"
+```
+
+```json
+{
+  "groups": [
+    {"name": "staff", "people": ["ivanov", "kim", "director-agent"]}
+  ],
+  "rules": [
+    {"service": "pg-shop", "who": "staff", "access": "write", "row_limit": 500, "approve_over": 50, "window_rows": 1000, "window": "1h"},
+    {"service": "pg-shop", "who": "*", "access": "read"}
+  ]
+}
+```
+
+petrova decides about the director's agent, and either of them about the employees' agents. She has no `view`: she sees the changes that wait, and not what people ask the model. If she works with an agent too, add `-agent-access llm,pg-shop -setup petrova.essetup` to her command and `petrova-agent` to the group. The director decides about that one.
+
+**2. There is nobody else.** Give the director's agent a rule of its own, without `approve_over` and with a low `row_limit`.
+
+```sh
+sudo esgate users add -name director -access view,approve -sees "*" -agent-access llm,pg-shop -setup director.essetup
+```
+
+```json
+{
+  "groups": [
+    {"name": "director", "people": ["director-agent"]},
+    {"name": "staff", "people": ["ivanov", "kim"]}
+  ],
+  "rules": [
+    {"service": "pg-shop", "who": "director", "access": "write", "row_limit": 100, "window_rows": 300, "window": "1h"},
+    {"service": "pg-shop", "who": "staff", "access": "write", "row_limit": 500, "approve_over": 50, "window_rows": 1000, "window": "1h"},
+    {"service": "pg-shop", "who": "*", "access": "read"}
+  ]
+}
+```
+
+The director's agent changes up to 100 rows an action and 300 rows an hour by itself. A larger change is refused at once, and nobody is asked. The first rule that fits decides, so keep this one above.
+
+**3. The director does not use an agent.** Then one token is enough. The director types it in the browser, and no file for a machine is made.
+
+```sh
+sudo esgate users add -name director -access view,approve -sees "*"
+```
+
+```json
+{
+  "groups": [
+    {"name": "staff", "people": ["ivanov", "kim"]}
+  ],
+  "rules": [
+    {"service": "pg-shop", "who": "staff", "access": "write", "row_limit": 500, "approve_over": 50, "window_rows": 1000, "window": "1h"},
+    {"service": "pg-shop", "who": "*", "access": "read"}
+  ]
+}
+```
+
+Every change that waits is then of somebody else's agent, and the director decides about it.
+
+**See whether somebody can decide.** `esmcp -config FILE -check` reads the rules and the people. It names the agents whose large changes nobody can allow, and says why. This is what it prints when the director's agent stays in the group `staff` and nobody but the director decides:
+
+```text
+warning: nobody can decide on changes of more than 50 rows by director-agent: director has approve, but it is their own agent
+warning: a change that nobody can decide on waits 24 hours and is closed. Let one more person decide (approve and sees on the users list), or give the agent a rule without approve_over (docs/approvals.md, A small company)
+```
+
+- **It is a warning.** The exit code stays 0. The server starts, with the same lines in its log, and `install-mcp.sh` and `install-mcp.ps1` repeat them at their end.
+- **It is about the agents that may come now:** the employees with this server in their `access`, their agents, and `agents` of the server's settings. Run the check again after you have changed the list or the rules.
+- **A new rules file** can be checked before it replaces the old one: `esmcp -config FILE -check -rules NEW`.
+- **About one agent** ask `esgate policy can -config gate.json -name director-agent`. Under a rule with `approve_over` it says who may allow the changes, or why nobody can.
+- **The page has to be named `approve`** in `access`. If you gave it another name (`service` of `esapprove`), these checks do not find those who decide. `esapprove -check` does.
 
 ## How long a call waits
 
@@ -181,6 +264,8 @@ One run of the installer on the office server sets up the page, for a new server
 ```
 
 A person who is not on the list yet is added, and their token is printed: they type it on the page. A person on the list keeps their token. If it is for programs too, the script warns that it may be on their machine, and names [what to do](people-and-tokens.md#a-manager-and-their-agent).
+
+At its end the script warns when nobody can decide about some agent, and names the agent: [A small company](#a-small-company).
 
 What the script does and its other options: [Installing on Linux](install-linux.md), [Installing on Windows](install-windows.md).
 
@@ -308,6 +393,8 @@ The steps are for Linux. The programs `esapprove` and `esreceipt` are in `/usr/l
     approvals: the decisions of esapprove are read from /var/lib/esapprove/receipts/decisions.jsonl; a call waits for a decision up to 1h0m0s
     ```
 
+    A line `warning: nobody can decide on …` names agents whose changes nobody could allow: [A small company](#a-small-company).
+
 11. **Try it.** Let an agent change more rows than `approve_over`. The request appears on the page, and after «Разрешить» the agent gets its result.
 
 On Windows `esapprove` runs as a service like `esmcp` (`esapprove-windows-amd64.exe`).
@@ -371,7 +458,7 @@ The cause is in the receipt of the action. The agent gets the words. A refusal o
 | `not-approved` | An action with this approval already went, and its outcome is not known | Do not repeat it. A person checks the first action |
 | `not-approved` | The approval is for another change: the arguments differ, or the record in an HTTP system has changed | The agent repeats the call as it was, or asks about the new change |
 | `not-approved` | No request of this agent has this number. A request is kept for 24 hours | The agent asks again |
-| `not-approved` | The person has allowed a change of their own agent | Another person decides |
+| `not-approved` | The person has allowed a change of their own agent | Another person decides. There is none: [A small company](#a-small-company) |
 | `not-approved` | The decision is dated later than the server's clock says: the clocks of the two services differ | Set the clocks |
 | `denied` | The person has denied the change. The agent is told their words, and not to try another way | Talk with the person |
 

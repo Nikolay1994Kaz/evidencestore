@@ -326,6 +326,29 @@ func Departments(people []Entry) map[string]string {
 	return out
 }
 
+// Seen — кого человек p из списка people видит на страницах для людей (п. 81):
+// all — всех, и людей без отдела, и тех, кого в списке нет; иначе names — себя и
+// тех, чей отдел (Departments) есть в его sees.
+func Seen(p Entry, people []Entry) (names map[string]bool, all bool) {
+	if slices.Contains(p.Sees, AllDepartments) {
+		return nil, true
+	}
+	names = map[string]bool{p.Name: true}
+	for name, d := range Departments(people) {
+		if d != "" && slices.Contains(p.Sees, d) {
+			names[name] = true
+		}
+	}
+	return names, false
+}
+
+// Sees — видит ли человек p из списка people запросы и действия того, кого зовут
+// name (Seen).
+func Sees(p Entry, people []Entry) func(name string) bool {
+	names, all := Seen(p, people)
+	return func(name string) bool { return all || names[name] }
+}
+
 // Who — чей токен: name == "" — токена нет в списке; allowed — этому
 // человеку можно в эту службу. Сверяются все записи, без раннего выхода:
 // время ответа не говорит, близок ли токен к чьему-то.

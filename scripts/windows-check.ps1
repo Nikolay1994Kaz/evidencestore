@@ -627,7 +627,7 @@ try {
     $p1 = $people | Where-Object { $_.name -eq "petrova" }
     $p2 = $people | Where-Object { $_.name -eq "ivanov" }
     Check ((@($p1.access) -join ",") -eq "approve" -and (@($p1.sees) -join ",") -eq "*" -and @($p2.access) -contains "llm" -and @($p2.access) -contains "approve" -and
-        $r.Text -match 'petrova decides about all agents') "both may decide, and ivanov keeps his access"
+        $r.Text -match 'petrova decides about all agents' -and $r.Text -notmatch 'nobody can decide') "both may decide, on every agent there is, and ivanov keeps his access"
     $flat = $r.Text -replace '\s+', ''
     Check ($flat.Contains("ivanovmayusellm,approvenow") -and $flat.Contains("WARNING:thetokenofivanovisalsoforllm,") -and
         $flat.Contains("esgate.exeusersadd-nameivanov-agent-access`"llm`"-ownerivanov-setupivanov.essetup.") -and
@@ -681,6 +681,22 @@ try {
     $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Bin", $Bin)
     Check ($r.Code -eq 0 -and (Texts) -eq $before -and [IO.File]::ReadAllText($pageConf) -eq $pageText -and
         (Get-CimInstance Win32_Service -Filter "Name='esapprove'").ProcessId -eq $svc.ProcessId -and (Running "esmcp-pg-shop")) "run again without parameters, it keeps the approvals and does not restart the page"
+    # Решать некому (п. 147): решает одна petrova, а агент — её. Скрипт говорит
+    # это в конце, и сервер работает.
+    $listWas = [IO.File]::ReadAllText($users)
+    $rulesWas = [IO.File]::ReadAllText($rulesPath)
+    $null = & $esgate users add -file $users -name petrova-agent -access pg-shop -owner petrova
+    $null = & $esgate users access -file $users -name ivanov -access llm
+    $rf = $rulesWas | ConvertFrom-Json
+    $rf.groups | Where-Object { $_.name -eq "pg-shop-writers" } | ForEach-Object { $_.people = @($_.people) + "petrova-agent" }
+    [IO.File]::WriteAllText($rulesPath, (ConvertTo-Json $rf -Depth 10))
+    $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Bin", $Bin)
+    $flat = $r.Text -replace '\s+', ''
+    Check ($r.Code -eq 0 -and (Running "esmcp-pg-shop") -and ([regex]::Matches($flat, "nobodycandecideon")).Count -eq 2 -and
+        $flat.Contains("WARNING:nobodycandecideonchangesofmorethan50rowsbypetrova-agent:petrovahasapprove,butitistheirownagent") -and
+        $flat.Contains("WARNING:achangethatnobodycandecideonwaits24hoursandisclosed.")) "at the end the script names the agent on whose changes nobody can decide, and why; the server runs"
+    [IO.File]::WriteAllText($users, $listWas)
+    [IO.File]::WriteAllText($rulesPath, $rulesWas)
     $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Settings", $pgSettings, "-Title", $title, "-Bin", $Bin)
     $mc = [IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json
     Check ($r.Code -eq 0 -and $mc.approvals.gateway_key -eq $pagePub -and $mc.approvals.url -eq "https://localhost:8097/" -and (Running "esmcp-pg-shop") -and (Running "esapprove")) "settings written anew from the office's file keep the approvals"

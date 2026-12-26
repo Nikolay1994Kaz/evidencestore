@@ -404,3 +404,39 @@ func TestPolicyCanServiceInTheDatabases(t *testing.T) {
 		t.Errorf("can webui without the rules of the databases: %d\n%s\nwant\n%s\n%s", code, out, want, errs)
 	}
 }
+
+// ⭐ П. 147: где правило просит одобрения, can говорит, кто его даст, а некому —
+// почему. С этой команды начинают, когда у директора появился свой агент.
+func TestPolicyCanSaysWhoDecides(t *testing.T) {
+	dir, path := policyBench(t)
+	entry := func(line string) string {
+		_, sum := users.NewToken()
+		return strings.Replace(line, `", "access"`, `", "token_sha256": "`+sum+`", "access"`, 1)
+	}
+	put := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	director, agent := entry(`{"name": "director", "access": ["view", "approve"], "sees": ["*"]}`), entry(`{"name": "director-agent", "access": ["pg-shop"], "owner": "director"}`)
+	ivanov, deputy := entry(`{"name": "ivanov", "access": ["pg-shop"], "department": "Продажи"}`), entry(`{"name": "deputy", "access": ["approve"], "sees": ["Продажи"]}`)
+	kim := entry(`{"name": "kim", "access": ["pg-shop"], "department": "Склад"}`)
+	put("users.json", `{"users": [`+strings.Join([]string{director, agent, ivanov, deputy, kim}, ", ")+`]}`)
+	put("rules.json", `{"groups": [{"name": "staff", "people": ["ivanov", "director-agent", "kim"]}], "rules": [
+	  {"service": "pg-shop", "who": "staff", "access": "write", "row_limit": 500, "approve_over": 50, "window_rows": 1000, "window": "1h"},
+	  {"service": "llm", "who": "*", "route": "/local"}]}`)
+	const rule = "  pg-shop: rule 1, write: 500 rows an action and more than 50 with a person's approval, 1000 rows in 1h, 10 actions a minute, reads of up to 200 rows\n"
+	can := func(name, want string) {
+		t.Helper()
+		if code, out, errs := policyRun("can", "-config", path, "-name", name); code != 0 || !strings.HasSuffix(out, want) || errs != "" {
+			t.Errorf("can %s: %d\n%s%s\nwant\n%s", name, code, out, errs, want)
+		}
+	}
+	can("ivanov", rule+"    changes of more than 50 rows may be allowed by director, deputy\n")
+	can("kim", rule+"    changes of more than 50 rows may be allowed by director\n")
+	can("director-agent", rule+`    nobody can decide on changes of more than 50 rows: director has approve, but it is their own agent; deputy has approve, but the agent has no department, and "*" is not in their sees`+"\n")
+	// Правило без approve_over ничьего одобрения не ждёт.
+	put("rules.json", `{"rules": [{"service": "pg-shop", "who": "*", "access": "write", "row_limit": 100, "window_rows": 1000, "window": "1h"}, {"service": "llm", "who": "*", "route": "/local"}]}`)
+	can("director-agent", "  pg-shop: rule 1, write: 100 rows an action, 1000 rows in 1h, 10 actions a minute, reads of up to 200 rows\n")
+}

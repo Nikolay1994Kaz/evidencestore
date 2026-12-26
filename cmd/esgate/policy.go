@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/approval"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/policy"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
@@ -32,12 +33,13 @@ const policyUsage = `esgate policy — the rules of the gateway and of the MCP s
 show prints the rules of the file: its version (its SHA-256), the groups,
 every rule of the gateway with its number, then the rules of each other
 service of the file (an MCP server, esmcp), as that server reads them.
-can prints what the rules let a person do on each route of the gateway and
-at each MCP server of the file, with the limits (NAME: their name or email on
-the users list, or the email of a person a service such as Open WebUI names
-without an entry, by its domain). -group names a group of the service the
-person is in (Open WebUI's groups), once for each: those count only for the
-requests that service sends to the gateway.
+can prints what the rules let a person or an agent do on each route of the
+gateway and at each MCP server of the file, with the limits, and who can allow
+the changes that wait for a person (NAME: the name or email on the users list,
+or the email of a person a service such as Open WebUI names without an entry,
+by its domain). -group names a group of the service the person is in (Open
+WebUI's groups), once for each: those count only for the requests that service
+sends to the gateway.
 
 -file reads that file instead of the one in the config, against the same
 routes and users list: check a new version before it replaces the old one.
@@ -391,9 +393,9 @@ func policyCan(cfg *Config, gate gateRules, others []otherRules, people []users.
 }
 
 // canDB печатает, что правила базы o позволяют человеку p: права и
-// пределы правила, которое решит. Сервер базы знает только людей из
-// списка сотрудников (и своих агентов): человека без записи (via) он не
-// пускает. true — можно хоть читать.
+// пределы правила, которое решит, и кто решает о том, что оно отдаёт на
+// одобрение. Сервер базы знает только людей из списка сотрудников (и своих
+// агентов): человека без записи (via) он не пускает. true — можно хоть читать.
 func canDB(usersFile string, o otherRules, p, via users.Entry, stdout io.Writer) bool {
 	if o.err != nil {
 		fmt.Fprintf(stdout, "  %s: its rules have an error (its server keeps the version it read before): %v\n", o.service, o.err)
@@ -408,7 +410,8 @@ func canDB(usersFile string, o otherRules, p, via users.Entry, stdout io.Writer)
 		fmt.Fprintf(stdout, "  %s: the users list: %v\n", o.service, err)
 		return false
 	}
-	if e, _ := findPerson(list.People(), p.Name); !e.Allowed {
+	people := list.People()
+	if e, _ := findPerson(people, p.Name); !e.Allowed {
 		fmt.Fprintf(stdout, "  %s: refused before the rules: %s is not in the access of %s on the users list\n", o.service, o.service, p.Name)
 		return false
 	}
@@ -418,6 +421,14 @@ func canDB(usersFile string, o otherRules, p, via users.Entry, stdout io.Writer)
 		return false
 	}
 	fmt.Fprintf(stdout, "  %s: rule %d, %s\n", o.service, g.Rule, policy.GrantText(g))
+	if g.Approve {
+		// Чьего одобрения ждать — и есть ли чьего (п. 147).
+		if who, why := approval.NewDeciders(people, users.Approve).About(p.Name, p.Owner); len(who) > 0 {
+			fmt.Fprintf(stdout, "    %s may be allowed by %s\n", approval.Changes(g.ApproveOver), approval.Names(who))
+		} else {
+			fmt.Fprintf(stdout, "    nobody can decide on %s: %s\n", approval.Changes(g.ApproveOver), why)
+		}
+	}
 	return true
 }
 

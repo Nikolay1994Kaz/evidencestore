@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-
-	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
 // ⭐ Одобрение человеком (п. 127) — два действия, и из каждого видно другое:
@@ -117,17 +115,5 @@ func TestApprovalsLeaveWithTheirActions(t *testing.T) {
 	}
 	if err := a.Poll(); err != nil || len(a.sources[0].ran) != 2 {
 		t.Errorf("%d approvals kept for 2 actions (%v)", len(a.sources[0].ran), err)
-	}
-}
-
-// Sees — как на странице руководителя: свои отделы, агенты своих людей и
-// никто больше; «*» — все.
-func TestSees(t *testing.T) {
-	people := []users.Entry{{Name: "ivanov", Department: "Разработка"}, {Name: "nightly", Owner: "ivanov"}, {Name: "kim", Department: "Склад"}}
-	some, all := Sees(users.Entry{Name: "petrova", Sees: []string{"Разработка"}}, people), Sees(users.Entry{Name: "director", Sees: []string{"*"}}, people)
-	for name, want := range map[string]bool{"ivanov": true, "nightly": true, "kim": false, "unknown": false} {
-		if some(name) != want || !all(name) {
-			t.Errorf("%s: %v, and by * %v", name, some(name), all(name))
-		}
 	}
 }

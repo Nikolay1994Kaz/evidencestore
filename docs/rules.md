@@ -225,7 +225,7 @@ rule 2: everyone the server lets in -> read: reads of up to 100 rows
 | 51 to 1,000 | Rolled back, and a person is asked. After the approval it runs again |
 | more than 1,000 | Refused. No approval helps |
 
-The server needs the section `approvals`, and somebody has to be allowed to decide: [Approvals](approvals.md).
+The server needs the section `approvals`, and somebody has to be allowed to decide: [Approvals](approvals.md). Nobody decides about their own agent. If one person decides about everything, read [A small company](approvals.md#a-small-company).
 
 ### Fifty questions a day to the cloud
 
@@ -312,7 +312,7 @@ Whoever can write this file gives out the rights. Let only the administrator wri
    cp /etc/evidencestore/rules.json rules-next.json
    ```
 
-2. Check the copy. The first command reads it as the database server does, the second as the gateway and every other service do:
+2. Check the copy. The first command reads it as the database server does, the second as the gateway and every other service do. With `approve_over` the first also warns of [agents whose changes nobody could allow](approvals.md#a-small-company):
 
    ```sh
    esmcp -config mcp.json -check -rules rules-next.json
@@ -368,10 +368,10 @@ Whoever can write this file gives out the rights. Let only the administrator wri
 | Command | What it does | Exit code |
 |---|---|---|
 | `esgate policy show -config FILE` | Prints the version, the groups and the rules of every service, as each of them reads them | 0; 1 if the rules of any service have an error |
-| `esgate policy can -config FILE -name NAME` | Prints what this person may do on each route and in each database | 0; 1 if they may do nothing |
+| `esgate policy can -config FILE -name NAME` | Prints what this person or agent may do on each route and in each database, and who may allow the changes that wait for a person | 0; 1 if they may do nothing |
 | both with `-file RULES` | Read this file instead of the one in the settings | the same |
-| `esmcp -config FILE -check` | Prints the rules of this server and checks the rest of what it reads at start | 0; 1 if something is wrong |
-| `esmcp -config FILE -check -rules RULES` | The same for another rules file, without the key and the users file | the same |
+| `esmcp -config FILE -check` | Prints the rules of this server, checks the rest of what it reads at start, and warns when nobody can decide on the changes of some agent | 0, with a warning too; 1 if something is wrong |
+| `esmcp -config FILE -check -rules RULES` | The same for another rules file, without the key. Of the users file it takes only who can decide | the same |
 | `esgate -config FILE -check` | Checks the settings of the gateway and prints its rules | 0; 1 if something is wrong |
 
 - **`-name`** is the name or the email in the users file, or the email by which the chat names a person without an entry. **`-group`** is a group of the chat. Give it once for each group. It counts only for the requests the chat sends to the gateway.
@@ -486,6 +486,7 @@ Where alerts go: for PostgreSQL the [collector](postgres-collector.md) sends the
 | The change of the file does nothing | The file has an error, or no request has come yet | Look into the log of the service, or run `esgate policy show` |
 | `the limits are in the rules file now (policy)` at the start of `esmcp` | The settings come from a version before v0.9.0. They still have `action_row_limit`, `window_rows`, `window`, `actions_per_minute` or `max_rows` | Move the limits into a rule of this server, as the message shows. `action_row_limit` is called `row_limit` there |
 | `needs-approval`, and nobody is asked | The settings of the server have no `approvals` | Set up [Approvals](approvals.md) |
+| `warning: nobody can decide on changes of … by …` in `esmcp -check` | Those who decide do not see this agent, it is their own, or their token has ended: the line says which | [A small company](approvals.md#a-small-company) |
 
 ## Limits
 

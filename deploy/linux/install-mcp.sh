@@ -1522,10 +1522,11 @@ for s in "${start[@]}"; do
 	fi
 done
 # Что сервер записал в журнал с этого запуска: не поднялся — там причина;
-# поднялся — достал ли он до базы или до 1С.
+# поднялся — достал ли он до базы или до 1С. О том, что решать некому, сказано
+# ниже.
 if [ -n "$log" ]; then
 	printf '   the server'"'"'s log (journalctl -u %s):\n' "$service"
-	printf '%s\n' "$log" | tail -n 8 | sed 's/^/     /'
+	printf '%s\n' "$log" | sed '/nobody can decide on/d' | tail -n 8 | sed 's/^/     /'
 fi
 
 # Codex бросает вызов через минуту, если ему не сказать иначе, а вызов с
@@ -1538,7 +1539,7 @@ MCP server:       $address   log: journalctl -u $service
 A new employee:   esgate users add -name ivanov -access llm,$name -department Sales -setup ivanov.essetup
 One on the list:  esgate users access -name ivanov -access llm,$name, then esgate users renew -name ivanov -setup ivanov.essetup
 The rules:        $rules (esmcp -config $conf -check prints those of this server):
-$(printf '%s\n' "$check" | sed 's/^/                  /')
+$(printf '%s\n' "$check" | sed -e '/^warning: /d' -e 's/^/                  /')
 Claude Code:      claude mcp add --transport http $name $address --header "Authorization: Bearer <their token>"
 Codex:            [mcp_servers.$name] in config.toml: url = "$address", bearer_token_env_var = "ES_TOKEN"$codex
 The server's key: $pub
@@ -1549,7 +1550,13 @@ if [ "$page" -eq 1 ]; then
 	if [ -z "$page_url" ]; then
 		say "WARNING: the agents cannot name this page to people: the office's name of this machine is not recorded. Run install-server.sh --name NAME, then this script again"
 	fi
-	case $page_check in *"nobody decides yet"*) say "WARNING: a change that waits for a person has nobody to decide on it: run this script again with --approvers NAMES" ;; esac
+fi
+# Решать некому: не решает никто — или никто не решит об агентах, которых
+# назвала проверка сервера (п. 147).
+if [ "$page" -eq 1 ] && [[ $page_check == *"nobody decides yet"* ]]; then
+	say "WARNING: a change that waits for a person has nobody to decide on it: run this script again with --approvers NAMES"
+else
+	while IFS= read -r line; do say "WARNING: $line"; done < <(printf '%s\n' "$check" | sed -n 's/^warning: //p')
 fi
 if [ -n "$tab" ]; then printf 'Manager'"'"'s page:   the tab of actions in the databases, the server "%s"\n' "$tab"; fi
 if [ -n "$made" ]; then

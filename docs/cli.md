@@ -105,7 +105,7 @@ esgate browser -key FILE …          the browser extension
 | Command | What it does |
 |---|---|
 | `show [-config gate.json] [-file rules.json]` | Prints the rules in words, for the gateway and every server before a database. Code 1: the rules have an error |
-| `can -name NAME [-group G]… [-config …] [-file …]` | Prints what the rules let one person do |
+| `can -name NAME [-group G]… [-config …] [-file …]` | Prints what the rules let one person or agent do, and who may allow their large changes |
 
 `-file` reads that file instead of the one in the settings: check a new version before it replaces the old one.
 
@@ -138,7 +138,7 @@ esgate browser -key FILE …          the browser extension
 | Flag | What it does |
 |---|---|
 | `-config FILE` | The settings. Default: `mcp.json` |
-| `-check` | Reads the rules as this server does and prints them. Code 1: an error in them |
+| `-check` | Reads the rules as this server does and prints them. Code 1: an error in them. Warns of agents [on whose changes nobody can decide](approvals.md#a-small-company) |
 | `-rules FILE` | With `-check`: checks this file instead, before it replaces the old one |
 | `-setup-sql` | Prints the SQL that makes the server's role in the database. A superuser runs it |
 | `-tables LIST` | With `-setup-sql`: the tables agents work with, `schema.table`, comma-separated |

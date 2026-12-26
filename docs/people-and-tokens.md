@@ -129,7 +129,7 @@ the employee's file petrova.essetup holds the token of the agent petrova-agent (
 - **Two entries**, `petrova` and `petrova-agent`, or neither when something is wrong. `-agent-access` says what the agent may use. It takes no pages for people.
 - **The token on the screen is petrova's.** She types it in the browser, on the two pages, and nowhere else.
 - **The file holds the agent's token**, and the screen does not show it. Take the file to her machine, as for [any employee](#add-an-employee). Without `-setup` the command prints both tokens, petrova's first.
-- **petrova answers for the agent.** Its requests and actions are in the receipts and on the pages under `petrova-agent`, with `owner`. It counts in her department, unless you give it one of its own. She cannot approve its changes.
+- **petrova answers for the agent.** Its requests and actions are in the receipts and on the pages under `petrova-agent`, with `owner`. It counts in her department, unless you give it one of its own. She cannot approve its changes: somebody else has to be able to ([A small company](approvals.md#a-small-company)).
 - **The rules do not take the agent for petrova**, nor for her department. Put `petrova-agent` into `people` of a group in `rules.json`, and check: `sudo -u esgate esgate policy can -config /etc/evidencestore/esgate/gate.json -name petrova-agent`.
 
 `-setup` and `-setup-dir` refuse a person with `view` or `approve`, change nothing and say what to do instead.

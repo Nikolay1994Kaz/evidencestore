@@ -273,8 +273,8 @@
   {
    "name": "S3 policy can: человек без access к базе проходит",
    "file": "cmd/esgate/policy.go",
-   "old": "if e, _ := findPerson(list.People(), p.Name); !e.Allowed {",
-   "new": "if e, _ := findPerson(list.People(), p.Name); false && !e.Allowed {"
+   "old": "if e, _ := findPerson(people, p.Name); !e.Allowed {",
+   "new": "if e, _ := findPerson(people, p.Name); false && !e.Allowed {"
   },
   {
    "name": "S4 policy can: без правила — можно",
