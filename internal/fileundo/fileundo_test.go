@@ -272,11 +272,15 @@ func (x *chaos) do(n int) {
 
 // ⭐ Что бы ни сделала команда, откат с Created возвращает папку байт в байт, а
 // откат отката — то, что она сделала. Сотни случайных команд подряд, каждая —
-// над тем, что осталось от прежних.
+// над тем, что осталось от прежних. Удалений, правок и новых файлов должно
+// набраться не меньше least: пятидесяти раундов (Windows, -short) случаю
+// хватало не всегда, и верный откат падал в двух прогонах из ста (P-1063).
+// Мало — раунды идут дальше, до десятикратного числа.
 func TestUndoIsExact(t *testing.T) {
 	x := newChaos(t, Limits{})
-	b, ops := x.b, map[string]int{}
-	for i := range x.rounds {
+	b, ops, least := x.b, map[string]int{}, x.rounds/4
+	few := func() bool { return min(ops[Deleted], ops[Modified], ops[Created]) < least }
+	for i := 0; i < x.rounds || few() && i < 10*x.rounds; i++ {
 		before := tree(t, b.dir)
 		c := b.call(Call{Client: "codex", Session: "s", Turn: "t", Tool: "Bash", Command: "./do"}, func() { x.do(1 + x.r.IntN(6)) })
 		if c == nil {
@@ -300,7 +304,7 @@ func TestUndoIsExact(t *testing.T) {
 			t.Fatalf("seed %d, round %d: %s\nundo of the undo: %s\nafter it:\n%s\nwant\n%s", x.seed, i, told(c), said, after, done)
 		}
 	}
-	if least := x.rounds / 4; ops[Deleted] < least || ops[Modified] < least || ops[Created] < least {
+	if few() {
 		t.Errorf("the commands do too little: %v", ops)
 	}
 }
