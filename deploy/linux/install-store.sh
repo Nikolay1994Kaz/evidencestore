@@ -269,9 +269,17 @@ def load(path):
         sys.exit("%s: %s" % (path, e))
 
 def save(path, value):
-    # На месте: владелец и права файла остаются.
+    # На месте: владелец и права файла остаются. То же самое не пишется: по времени
+    # файла видно, позже ли он, чем запуск его службы (newer).
+    text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return
+    except (OSError, ValueError):
+        pass
     with open(path, "w", encoding="utf-8") as f:
-        f.write(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+        f.write(text)
 
 def pairs(dsn):
     """Строка подключения libpq — словарь: key=value с кавычками или URL."""
@@ -554,6 +562,14 @@ LockPersonality=yes
 WantedBy=multi-user.target
 UNIT
 }
+# newer ФАЙЛ СЛУЖБА — настройки записаны позже, чем запущена служба: прошлый запуск этого
+# скрипта записал их и кончился раньше, чем её перезапустил, — так кончается первый
+# запуск с базой, у которой wal_level=replica (P-1152).
+newer() {
+	local at
+	at=$(TZ=UTC LC_ALL=C systemctl show -p ActiveEnterTimestamp --value "$2" 2>/dev/null) && [ -n "$at" ] && at=$(LC_ALL=C date -d "$at" +%s 2>/dev/null) || return 1
+	[ "$(stat -c %Y "$1")" -gt "$at" ]
+}
 account() {
 	getent passwd "$1" >/dev/null && return 0
 	useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$1"
@@ -759,7 +775,7 @@ after=""
 [ "$mode" != both ] || after=esstore.service
 unit escollect "escollect: the receipts of the office to the evidence store" escollect "$programs/escollect -config $col_etc/receipts.json" "$col_var" 30s "$hide" "$after"
 restart=()
-if [ "$changed" -eq 1 ] || ! cmp -s "$col_etc/receipts.json" "$work/receipts.before" || ! systemctl is-active --quiet escollect; then restart+=(escollect); fi
+if [ "$changed" -eq 1 ] || ! cmp -s "$col_etc/receipts.json" "$work/receipts.before" || newer "$col_etc/receipts.json" escollect || ! systemctl is-active --quiet escollect; then restart+=(escollect); fi
 
 trust=$store_etc/tsa-root.crt
 if [ "$mode" = both ] && [ ! -e "$trust" ]; then
@@ -786,7 +802,7 @@ for n in $(databases); do
 		die "the collector of the database $n is not set up (above)"
 	fi
 	unit "escollect-db-$n" "escollect: the changes of the database $n to the evidence store" escollect "$programs/escollect -config $c" "$col_var" 30s "$hide" "$after"
-	if [ "$changed" -eq 1 ] || ! cmp -s "$c" "$work/db.before" || ! systemctl is-active --quiet "escollect-db-$n"; then restart+=("escollect-db-$n"); fi
+	if [ "$changed" -eq 1 ] || ! cmp -s "$c" "$work/db.before" || newer "$c" "escollect-db-$n" || ! systemctl is-active --quiet "escollect-db-$n"; then restart+=("escollect-db-$n"); fi
 	if [ "$n" = "$database" ]; then
 		sql=$undo_etc/$n-setup.sql
 		[ "$mode" = both ] || sql=$col_etc/$n-setup.sql

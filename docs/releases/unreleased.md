@@ -81,6 +81,7 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 - `install-chat.sh` sets `when_down` when it adds the cloud to a chat. For a chat that has its cloud already, give `--local-when-down`.
 - `install-server.sh --local-when-down` and `install-server.ps1 -LocalWhenDown on` turn it on for the routes of Claude Code and Codex. `install.sh` and `install.cmd` ask about it; in the answers file it is `when_down` in `[model]`.
 - `install.sh --bin DIR` no longer fails at the step of the chat.
+- `install-store.sh --database` stops at a database with `wal_level=replica` and says what to set. The run after that finished the work, but it did not restart the collector of the receipts. The receipts of `esundo` then did not come to the store until that collector started again, and nothing said so. Now that run restarts it. An office where this has happened needs nothing but the upgrade: the receipts come from the first one on.
 
 **`esmcp`, PostgreSQL**
 

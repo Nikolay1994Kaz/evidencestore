@@ -1796,8 +1796,10 @@ if psql is not None:
     pg_ctl = sorted(glob.glob("/usr/lib/postgresql/*/bin/pg_ctl"))[-1]
     subprocess.run(["runuser", "-u", "postgres", "--", pg_ctl, "-D", work + "/pg/data", "-w", "-m", "fast", "restart"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/")
     code, text = run(store, "--database", "pg-shop", "--tables", "public.prices", "--setup-db")
-    check(code == 0 and active("escollect-db-pg-shop") and "is prepared" in text and not os.path.exists(ETC + "/esundo/pg-shop-setup.sql"),
-          "the database is prepared, its collector runs, and the file with the passwords is gone")
+    # Источник отката записал сборщику ещё прошлый запуск, который базу не взял:
+    # перезапускает сборщик этот, иначе квитанции отката не дошли бы (P-1152).
+    check(code == 0 and active("escollect-db-pg-shop") and "is prepared" in text and "== starting escollect escollect-db-pg-shop" in text and not os.path.exists(ETC + "/esundo/pg-shop-setup.sql"),
+          "the database is prepared, its collector runs with that of the receipts, and the file with the passwords is gone")
     check(json.loads(read(mconf)).get("pg_source") == "db-pg-shop", "the server's receipts name the database's source")
     check(mode(ETC + "/esundo/pg-shop.json") == "root:root 0600" and mode(CETC + "/db-pg-shop.json") == "root:escollect 0640", "the undo's settings are root's alone")
 
