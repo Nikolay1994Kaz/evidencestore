@@ -154,6 +154,29 @@ type Entry struct {
 // AllDepartments — в sees: все отделы и люди без отдела.
 const AllDepartments = "*"
 
+// Имена страниц для людей в access: страница руководителя (esview) и страница
+// одобрений (esapprove). Так их зовут, пока в настройках самой службы (service)
+// не сказано иначе; установщики других имён не дают.
+const (
+	View    = "view"
+	Approve = "approve"
+)
+
+// Pages делит access на страницы для людей, которые человек открывает в
+// браузере, и остальное — шлюз и серверы MCP, куда с токеном ходят программы
+// (DECISIONS, п. 146). Токен записи, у которой есть первые, в настройки программ
+// не кладут: агент прочтёт его там и войдёт на страницу вместо человека.
+func Pages(access []string) (pages, programs []string) {
+	for _, a := range access {
+		if a == View || a == Approve {
+			pages = append(pages, a)
+		} else {
+			programs = append(programs, a)
+		}
+	}
+	return pages, programs
+}
+
 // Options — что List делает, кроме чтения файла.
 type Options struct {
 	// Service — имя этой службы в access.
@@ -301,6 +324,29 @@ func Departments(people []Entry) map[string]string {
 		}
 	}
 	return out
+}
+
+// Seen — кого человек p из списка people видит на страницах для людей (п. 81):
+// all — всех, и людей без отдела, и тех, кого в списке нет; иначе names — себя и
+// тех, чей отдел (Departments) есть в его sees.
+func Seen(p Entry, people []Entry) (names map[string]bool, all bool) {
+	if slices.Contains(p.Sees, AllDepartments) {
+		return nil, true
+	}
+	names = map[string]bool{p.Name: true}
+	for name, d := range Departments(people) {
+		if d != "" && slices.Contains(p.Sees, d) {
+			names[name] = true
+		}
+	}
+	return names, false
+}
+
+// Sees — видит ли человек p из списка people запросы и действия того, кого зовут
+// name (Seen).
+func Sees(p Entry, people []Entry) func(name string) bool {
+	names, all := Seen(p, people)
+	return func(name string) bool { return all || names[name] }
 }
 
 // Who — чей токен: name == "" — токена нет в списке; allowed — этому

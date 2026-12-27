@@ -61,8 +61,8 @@
   {
    "name": "A9 отзыв человека молчит о его агентах",
    "file": "cmd/esgate/users.go",
-   "old": "\tif left := agentsOf(f, name); len(left) > 0 {",
-   "new": "\tif left := agentsOf(f, name); false {"
+   "old": "\tif left := agentsOf(f.People, name); len(left) > 0 {",
+   "new": "\tif left := agentsOf(f.People, name); false {"
   },
   {
    "name": "A10 ответственным назначают кого угодно",

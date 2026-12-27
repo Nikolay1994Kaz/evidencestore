@@ -137,10 +137,11 @@ More messages: [the manager's page](manager-page.md#if-something-goes-wrong).
 | `…, and this server has nowhere to ask for one: its config has no section approvals` | The rule has `approve_over`, and there is no page of approvals for this server | [Set it up with the installer](approvals.md#set-it-up-with-the-installer) |
 | `nobody has decided on action … yet` | The call waited as long as it may. The request itself goes on waiting, for 24 hours | Decide on the page. Then the agent calls again in the same way |
 | `… allowed action … more than 15 minutes ago, and an approval is not good for longer`; `the approval of action … is spent` | An approval is good for 15 minutes and for one run | The agent asks again |
-| `… allowed action …, and it is their own agent's: another person must decide`; «Это изменение вашего агента: решить должен другой человек.» | Nobody approves the changes of their own agent | Give a second person the right to decide: [Who may decide](approvals.md#who-may-decide) |
+| `… allowed action …, and it is their own agent's: another person must decide`; «Это изменение вашего агента: решить должен другой человек.» | Nobody approves the changes of their own agent | Give a second person the right to decide, or the agent a rule of its own: [A small company](approvals.md#a-small-company) |
 | «Токен не подошёл.» or «Это токен агента или службы. Решает только человек.» on the page of approvals | There is no `approve` in the person's `access`, or the token belongs to a script | A person with `approve` signs in: [Who may decide](approvals.md#who-may-decide) |
 | «Такого запроса среди видимых вам нет.» | The department of the agent's owner is not in your `sees` | Add the department, or ask another person |
 | `esapprove -check` says `nobody decides yet: a person needs … in access and departments (or "*") in sees` | No person on the users file may decide | [Who may decide](approvals.md#who-may-decide) |
+| `nobody can decide on changes of … by …: … has approve, but …` | Somebody decides, but not about this agent. The line says why for each of them: it is their own agent, the token has ended, or its department is not in their `sees` | [A small company](approvals.md#a-small-company) |
 
 More messages: [the refusals of approvals and their causes](approvals.md#refusals-and-their-causes).
 

@@ -19,7 +19,7 @@ The page itself is in Russian. The words that stand on it are given here with th
 1. Open the address that the installer of the server printed, for example `https://gate.office.example:8096`.
 2. Enter your personal token at «Токен доступа» (access token) and press «Войти» (sign in).
 
-The page keeps the token in this browser tab only. If you have never seen your token, `essetup -journal` [opens the page for you](#everyones-own-journal).
+The page keeps the token in this browser tab only. Do not put it into the settings of a program: an agent can read it there. If you have never seen your token, `essetup -journal` [opens the page for you](#everyones-own-journal).
 
 The page asks for news every 3 seconds: new requests come on top, highlighted. In the header, «в эфире» means that the page gets news, and «нет связи» that it does not.
 
@@ -34,7 +34,7 @@ A person's line in the [users file](people-and-tokens.md) decides:
 | `"access": ["view"]`, `"sees": ["*"]` | Everyone's requests, also those of people without a department and of names that are not on the list |
 | No `view` | Nothing. With [`own_journal`](#everyones-own-journal), their own requests |
 
-A request of a person you do not see is not in the list, not in the counts and not in the search. Its address answers as if it did not exist. An [agent nobody sits behind](people-and-tokens.md) that has no department belongs to the department of the person who answers for it.
+A request of a person you do not see is not in the list, not in the counts and not in the search. Its address answers as if it did not exist. An agent with an entry of its own, such as [the agent of a manager](people-and-tokens.md#a-manager-and-their-agent) or a script that runs at night, belongs to the department of the person who answers for it, unless it has a department itself. So a manager sees what their own agent asked when they see their own department.
 
 ## The list of requests
 
@@ -96,7 +96,7 @@ An agent sends the model a new request for every step of its work. The page fold
 
 With a search, or with a filter by where a request went, the list is not folded. A program that names no session is folded by time: a step within 15 minutes of the same person's last request belongs to it.
 
-Under the person's name is the program: «Claude Code · субагент» (a subagent). This is the program's own word. The token says whose the request is. «агент, отвечает …» marks an agent nobody sits behind, and names the person who answers for it.
+Under the person's name is the program: «Claude Code · субагент» (a subagent). This is the program's own word. The token says whose the request is. «агент, отвечает …» marks an agent with a token of its own, and names the person who answers for it.
 
 ### Search and filters
 
@@ -110,7 +110,7 @@ In [observation](observation.md) each tool call also says who allowed it: «ра
 
 ## Who is silent
 
-Under «Молчат» (silent) stand the people who may use the gateway and are not heard from: they have sent nothing at all, or nothing for `silent_days` (7 by default). The line says for how many days, and «срок токена вышел» if the person's token is past its term. Each manager sees their own departments. Agents nobody sits behind are not listed.
+Under «Молчат» (silent) stand the people who may use the gateway and are not heard from: they have sent nothing at all, or nothing for `silent_days` (7 by default). The line says for how many days, and «срок токена вышел» if the person's token is past its term. Each manager sees their own departments. Agents with a token of their own are not listed: neither a script that runs at night, nor [the agent of a manager](people-and-tokens.md#a-manager-and-their-agent).
 
 Silence is no fault in itself. A person on holiday looks the same as a machine where the setup did not take or was taken off, and as a Codex that still runs with its old settings. If the person does work with an agent, [run `essetup`](employees-machines.md) on that machine again.
 
@@ -134,7 +134,7 @@ It takes the token from the settings on this machine, gets a one-time pass for i
 
 **Why it is off by default.** The token lies in the settings of Claude Code and Codex, where every program of that person can read it, an agent too. With a copy of it, somebody can send requests in that person's name. With `own_journal`, they can also read what the person asked before.
 
-An agent nobody sits behind has no journal of its own. A person with `view` sees their own requests without this setting.
+An agent with a token of its own has no journal. `essetup -journal` on the machine of [a manager](people-and-tokens.md#a-manager-and-their-agent) finds the agent's token, and the page does not take it: a manager types their own token. A person with `view` sees their own requests without this setting.
 
 ## What agents did in the databases
 
@@ -146,7 +146,15 @@ The tab «Действия в базах» (actions in the databases) shows what
 
 A row is one action: when, who, in which system, the reason the agent gave, what ran, and how many rows or objects it touched.
 
-- Who: the person, or the agent's name for a server that runs on the agent's own machine.
+- Who: the name that came with the token. An agent does everything that comes through a server, so the line under the name says whose agent it was:
+
+  | Under the name | Meaning |
+  |---|---|
+  | «действовал агент этого человека» | An agent with the personal token of this person. The person did not do it by hand |
+  | «агент, отвечает petrova» | An agent with a token of its own, and the person who answers for it |
+  | «действовал агент» | An agent whose name is not on the users file: one from the settings of a server, or of a person who has left |
+  | «действовал сам человек, программой esundo» | A person undid the action with [`esundo`](undo.md) |
+
 - What ran: the SQL in PostgreSQL, the list of operations in 1C, the record and its fields in a system with an HTTP API (`id 410: price 1000 → 1500`).
 
 | How it ended | Meaning |
@@ -194,7 +202,7 @@ By hand, a small `view.json` is enough. Relative paths start at its folder:
 ```
 
 1. Put the gateway's own public key into `gateway_key`: `esgate -config gate.json -pubkey` prints it.
-2. Give each manager `view` and their departments: `esgate users add -name petrova -access view -sees Sales`. For a person who is on the list already, name the whole access: `esgate users access -name petrova -access llm,view -sees Sales`.
+2. Give each manager `view` and their departments: `esgate users add -name petrova -access view -sees Sales`. For a person who is on the list already: `esgate users access -name petrova -access view -sees Sales`. If they work with an agent too, the agent gets [an entry of its own](people-and-tokens.md#a-manager-and-their-agent).
 3. Check the settings: `esview -config view.json -check`. It prints whose receipts the page reads and who sees what:
 
    ```text

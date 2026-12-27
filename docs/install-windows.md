@@ -117,6 +117,8 @@ When new people join, add them to the same table and run it again with `-new`: t
 
 Each person gets a file. It holds their token, the gateway's address and certificate, and the addresses of the servers their access names. On their machine it goes next to `essetup.exe`, and a double click on the program sets the machine up. The steps: [Employees' machines](employees-machines.md). The columns of the table: [People and tokens](people-and-tokens.md).
 
+People who approve changes or see other people's requests (`approve`, `view`) have a token for the browser, and their agent has one of its own. Such a person does not go into the table: add them with `-agent-access`, as in [A manager and their agent](people-and-tokens.md#a-manager-and-their-agent).
+
 ## Step 5. Tell people
 
 An action that needs an approval waits until somebody opens the page. So that people hear of it at once, name a Telegram chat or a webhook in the settings of the gateway and run `.\install.cmd -Update`: every server before 1C or an HTTP system takes it from there. The four steps: [Tell people](monitoring.md#tell-people).
@@ -276,7 +278,7 @@ Before the services start, the script checks the settings as a start does (`esga
 - **The database.** The script makes up a role, `esmcp_pg_shop`, and its password, and writes the SQL that makes the role to a file. The role gets the rows of the tables you named and nothing else: to read, and to change once a rule lets somebody change data. The password is in that file as a SCRAM verifier and not as text.
 - **Everything the parameters do not say** goes into a file of settings, `-Settings FILE` ([The settings of esmcp](mcp-server.md)).
 - **The rules.** When the rules file has no rule of this server, the script adds two: the people of `-Writers` may change data (100 rows an action, 1,000 rows an hour, 10 actions a minute; in a system with an HTTP API one record an action and 50 an hour), and everybody the server lets in may read. Rules that are there are never changed ([Rules](rules.md)).
-- **Approvals.** `-ApproveOver 50 -Approvers petrova` puts changes of more than 50 rows before a person and sets up the page where they decide ([Approvals](approvals.md)).
+- **Approvals.** `-ApproveOver 50 -Approvers petrova` puts changes of more than 50 rows before a person and sets up the page where they decide ([Approvals](approvals.md)). Nobody decides about their own agent. If one person decides about everything: [A small company](approvals.md#a-small-company).
 - `-Loopback` listens on 127.0.0.1 without TLS, for a trial with the agents on the same machine.
 - At the end the script waits until the server listens and prints what it wrote to its log. A database or a 1C it could not reach is named there.
 

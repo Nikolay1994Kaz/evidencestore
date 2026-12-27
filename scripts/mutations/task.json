@@ -204,8 +204,8 @@
   {
    "name": "K33 в карточке запроса — действие, которого смотрящему не видно",
    "file": "internal/view/server.go",
-   "old": "d.Acts = s.acts.ByIDs(d.Actions, v.sees)",
-   "new": "d.Acts = s.acts.ByIDs(d.Actions, func(string) bool { return true })"
+   "old": "s.acts.ByIDs(d.Actions, v.sees)",
+   "new": "s.acts.ByIDs(d.Actions, func(string) bool { return true })"
   },
   {
    "name": "K34 задача не говорит о действиях, которых не показать",

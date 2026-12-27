@@ -457,7 +457,10 @@ function Person([string] $name) {
 
 # GiveApprovers — те, кто решает: "approve" в их access, а кто не видит ничьих
 # запросов — видит все отделы. Человека не из списка скрипт добавляет и печатает
-# его токен.
+# его токен. Чей токен годится и программам, тот, может быть, уже держит его на
+# своей машине, и агент прочтёт его там (п. 146): право дано, а что сделать,
+# сказано одной строкой — install.ps1 показывает из этого вывода только строки со
+# словом WARNING.
 function GiveApprovers {
     $esgate = Join-Path $Programs "esgate.exe"
     foreach ($a in $Approvers) {
@@ -475,15 +478,27 @@ function GiveApprovers {
         if ($access -cnotcontains "approve") { $change += @("-access", ((@($access) + "approve") -join ",")) }
         if (-not (Has $u "sees")) { $change += @("-sees", "*") }
         if ($change.Count -gt 0) {
-            try {
-                $null = Run $esgate (@("users", "access", "-file", $users, "-name", $a) + $change)
-            } catch {
-                throw "-Approvers: the access of $a is not changed ($($_.Exception.Message)). When the reason above is the command itself, $esgate is of an earlier release: run install-server.ps1 of this one first"
+            $change = @("users", "access", "-file", $users, "-name", $a) + $change
+            $eap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try { $said = @(& $esgate @change 2>&1 | ForEach-Object { [string] $_ } | Where-Object { $_ }) } finally { $ErrorActionPreference = $eap }
+            if ($LASTEXITCODE -ne 0) {
+                $said | Select-Object -Last 3 | ForEach-Object { Write-Host "   $_" }
+                throw "-Approvers: the access of $a is not changed (exit code $LASTEXITCODE). When the reason above is the command itself, $esgate is of an earlier release: run install-server.ps1 of this one first"
             }
+            # Первая строка — что стало с правами; остальное сказано ниже — и
+            # тому, чьи права не менялись.
+            if ($said.Count -gt 0) { Say $said[0] }
         }
         $works = @($access | Where-Object { $_ -cne "approve" -and $_ -cne "view" }) -join ","
         if ($works) {
-            Say "NOTE: the token of $a opens $works too. An agent that holds it could decide for $a on other people's requests (never on its own). To rule that out, give the agent an entry of its own: esgate.exe users add -name $a-agent -access `"$works`" -owner $a"
+            $why = "WARNING: the token of $a is also for $works, so it may be on their machine already, in the settings of Claude Code and Codex. An agent can read it there and decide for $a on the changes of other people's agents (never on its own)."
+            $own = Person "$a-agent"
+            if ($own -and (Has $own "owner") -and $own.owner -ceq $a) {
+                Say "$why $a-agent has a token of its own: if the one of $a was ever on a machine, give $a a new one, for the browser only: esgate.exe users renew -name $a"
+            } else {
+                Say "$why Give the agent a token of its own and set the machine up with the new file: esgate.exe users add -name $a-agent -access `"$works`" -owner $a -setup $a.essetup. Then give $a a new token, for the browser only: esgate.exe users renew -name $a"
+            }
         }
     }
 }
@@ -1430,8 +1445,9 @@ foreach ($s in $start) {
     }
 }
 # Что сервер записал в журнал с этого запуска: не поднялся — там причина;
-# поднялся — достал ли он до базы или до 1С.
-$lines = @($text -split "`r?`n" | Where-Object { $_ } | Select-Object -Last 8)
+# поднялся — достал ли он до базы или до 1С. О том, что решать некому, сказано
+# ниже.
+$lines = @($text -split "`r?`n" | Where-Object { $_ -and $_ -notlike "*nobody can decide on*" } | Select-Object -Last 8)
 if ($lines.Count -gt 0) {
     Write-Host "   the server's log, ${log}:"
     $lines | ForEach-Object { Write-Host "     $_" }
@@ -1445,7 +1461,7 @@ Write-Host "MCP server:       $address   log: $log"
 Write-Host "A new employee:   $esgateCmd add -name ivanov -access `"llm,$Name`" -department Sales -setup ivanov.essetup"
 Write-Host "One on the list:  $esgateCmd access -name ivanov -access `"llm,$Name`", then renew -name ivanov -setup ivanov.essetup"
 Write-Host "The rules:        $rulesFile (esmcp.exe -config `"$conf`" -check prints those of this server):"
-$check | ForEach-Object { Write-Host "                  $_" }
+$check | Where-Object { $_ -notlike "warning: *" } | ForEach-Object { Write-Host "                  $_" }
 if (-not $local) { Write-Host "Their machine:    add -Mcp ${Name}:$port to the command of setup-client.ps1 (Claude Code and Codex at once), or by hand:" }
 Write-Host "Claude Code:      claude mcp add --transport http $Name $address --header `"Authorization: Bearer <their token>`""
 # Codex бросает вызов через минуту, если ему не сказать иначе, а вызов с
@@ -1458,9 +1474,13 @@ if ($page) {
     if (-not $pageUrl) {
         Write-Warning "the agents cannot name this page to people: the certificate names no server. Run this script again with -ServerName, how the office's machines call this server"
     }
-    if (($pageCheck -join "`n") -like "*nobody decides yet*") {
-        Write-Warning "a change that waits for a person has nobody to decide on it: run this script again with -Approvers"
-    }
+}
+# Решать некому: не решает никто — или никто не решит об агентах, которых
+# назвала проверка сервера (п. 147).
+if ($page -and ($pageCheck -join "`n") -like "*nobody decides yet*") {
+    Write-Warning "a change that waits for a person has nobody to decide on it: run this script again with -Approvers"
+} else {
+    $check | Where-Object { $_ -like "warning: *" } | ForEach-Object { Write-Warning $_.Substring(9) }
 }
 if ($tab) { Write-Host "Manager's page:   the tab of actions in the databases, the server `"$tab`"" }
 Write-Host "The server's key: $pub"

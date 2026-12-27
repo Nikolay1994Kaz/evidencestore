@@ -5,7 +5,7 @@
     "./internal/llmgate/",
     "./internal/mcpserver/"
   ],
-  "run": "^Test(TokensHaveATerm|FileEditing|ExpiredTokenIsRefused|HTTPUsersFromTheList|UsersAddRenewRevoke|UsersRenewAfterTheTerm|UsersIssueFromCSV|UsersIssueFromExcelCSV|UsersSeesADepartmentWithASpace|UsersCommandErrors|TokenNamesTheSender)$",
+  "run": "^Test(TokensHaveATerm|FileEditing|ExpiredTokenIsRefused|HTTPUsersFromTheList|UsersAddRenewRevoke|UsersRenewAfterTheTerm|UsersIssueFromCSV|UsersIssueFromExcelCSV|UsersSeesADepartmentWithASpace|UsersCommandErrors|TokenNamesTheSender|CommandsAtOnceLoseNobody|FullDiskLeavesTheListAsItWas|EditsTakeTurns|AListChangedMeanwhileIsKept|TokenThatCouldNotBePrinted)$",
   "note": "Шаг 3.4 (08.12, DECISIONS п. 86): esgate users add/renew/revoke/issue/list — токен один раз в stdout, в файле — хэш, список проверяется перед записью, .bak, запись на место; срок токена expires — дата до конца дня, время до мига, вышел — не входит ни в одну службу. С 09.12 (п. 94): файл людей, как его сохраняет Excel (U24–U33), отдел с пробелом в sees (U34).",
   "mutations": [
     {
@@ -53,8 +53,8 @@
     {
       "name": "U8 копии прежнего списка нет",
       "file": "internal/users/edit.go",
-      "old": "\tif f.exists {\n\t\told, err := os.ReadFile(f.Path)",
-      "new": "\tif f.exists && false {\n\t\told, err := os.ReadFile(f.Path)"
+      "old": "\tif err := writeSynced(f.Path+\".bak\", old, over); err != nil {",
+      "new": "\tif err := error(nil); err != nil {"
     },
     {
       "name": "U9 файл с ошибкой правится",
@@ -125,8 +125,8 @@
     {
       "name": "U21 токен — в stderr, а не в stdout",
       "file": "cmd/esgate/users.go",
-      "old": "\tfmt.Fprintln(stdout, token)",
-      "new": "\tfmt.Fprintln(stderr, token)"
+      "old": "fmt.Fprintln(stdout, token)",
+      "new": "fmt.Fprintln(stderr, token)"
     },
     {
       "name": "U22 без -file — работает",
@@ -223,6 +223,78 @@
       "file": "cmd/esgate/users.go",
       "old": "\t\t\tif sheet.codec == \"Windows-1251\" {\n",
       "new": "\t\t\tif false {\n"
+    },
+    {
+      "name": "U38 ⭐ команды правят список, не дожидаясь друг друга (P-1134)",
+      "file": "cmd/esgate/users.go",
+      "old": "\tif args[0] != \"list\" {",
+      "new": "\tif false {"
+    },
+    {
+      "name": "U39 замок отпущен, а список ещё не записан",
+      "file": "internal/users/lock.go",
+      "old": "\t\tif ok {\n\t\t\treturn func() { f.Close() }, nil",
+      "new": "\t\tif ok {\n\t\t\tf.Close()\n\t\t\treturn func() {}, nil"
+    },
+    {
+      "name": "U40 список занят — отказ сразу, без ожидания",
+      "file": "internal/users/lock.go",
+      "old": "if err == nil && time.Now().Before(until) {",
+      "new": "if false && err == nil && time.Now().Before(until) {"
+    },
+    {
+      "name": "U41 ⭐ правка руками, сделанная тем временем, затёрта",
+      "file": "internal/users/edit.go",
+      "old": "\tif !bytes.Equal(old, f.read) {",
+      "new": "\tif false {"
+    },
+    {
+      "name": "U42 своя прежняя запись — чужая правка",
+      "file": "internal/users/edit.go",
+      "old": "\tf.read = raw\n\treturn nil",
+      "new": "\treturn nil"
+    },
+    {
+      "name": "U43 список, который завели тем временем, затёрт",
+      "file": "internal/users/edit.go",
+      "old": "raw, os.O_WRONLY|os.O_CREATE|os.O_EXCL)",
+      "new": "raw, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)"
+    },
+    {
+      "name": "U44 ⭐ места не хватило — список остаётся обрезанным (P-1135)",
+      "file": "internal/users/edit.go",
+      "old": "\t\tif writeSynced(f.Path, old, over) != nil {",
+      "new": "\t\tif true {"
+    },
+    {
+      "name": "U45 места не хватило — обрезок нового списка остаётся",
+      "file": "internal/users/edit.go",
+      "old": "err != nil && flag&os.O_EXCL != 0 {",
+      "new": "err != nil && false {"
+    },
+    {
+      "name": "U46 места не хватило — файл заведён заново, прав у служб нет",
+      "file": "internal/users/edit.go",
+      "old": "err != nil && flag&os.O_EXCL != 0 {",
+      "new": "err != nil {"
+    },
+    {
+      "name": "U47 ⭐ токен не напечатан, а команда кончилась нулём (P-1137)",
+      "file": "cmd/esgate/users.go",
+      "old": "fmt.Fprintln(stdout, token); err != nil {",
+      "new": "fmt.Fprintln(stdout, token); err != nil && false {"
+    },
+    {
+      "name": "U48 add: о ненапечатанном токене молчит",
+      "file": "cmd/esgate/users.go",
+      "old": "\treturn errors.Join(err, writeSetup(m, stderr, p, token))",
+      "new": "\t_ = err\n\treturn writeSetup(m, stderr, p, token)"
+    },
+    {
+      "name": "U49 renew: о ненапечатанном токене молчит",
+      "file": "cmd/esgate/users.go",
+      "old": "\treturn errors.Join(err, writeSetup(m, stderr, *p, token))",
+      "new": "\t_ = err\n\treturn writeSetup(m, stderr, *p, token)"
     }
   ]
 }

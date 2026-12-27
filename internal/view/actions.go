@@ -74,9 +74,12 @@ type Action struct {
 	Time    time.Time `json:"time"`
 	Agent   string    `json:"agent"`
 	// Owner — кто отвечает за агента без человека (п. 124).
-	Owner  string `json:"owner,omitempty"`
-	Tool   string `json:"tool"`
-	Reason string `json:"reason,omitempty"`
+	Owner string `json:"owner,omitempty"`
+	// OfPerson — Agent — имя человека: действовал его агент с его личным
+	// токеном (ofpeople.go). Ставится при выдаче, в квитанции этого нет.
+	OfPerson bool   `json:"of_person,omitempty"`
+	Tool     string `json:"tool"`
+	Reason   string `json:"reason,omitempty"`
 	// Kind — что в What: sql (PostgreSQL), query (запрос 1С), ops (операции
 	// 1С), files (команда, изменившая файлы: Did) или "" — в квитанции ничего
 	// из этого нет (откат).
@@ -160,6 +163,8 @@ type UndoRef struct {
 	Outcome string    `json:"outcome"`
 	// Seen — у изменения записи: что она показала после него (Action.Seen).
 	Seen string `json:"seen,omitempty"`
+	// OfPerson — как у Action; ставится у отката.
+	OfPerson bool `json:"of_person,omitempty"`
 }
 
 // ActionChange — изменение объекта 1С (mcp1c.Change).

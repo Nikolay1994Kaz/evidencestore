@@ -379,8 +379,8 @@ The limits `max_rows`, `action_row_limit`, `actions_per_minute`, `window_rows` a
 | Flag | What it does |
 |---|---|
 | `-config FILE` | The settings file. `mcp.json` by default |
-| `-check` | Reads the settings, the rules, the key, the key in `approvals` and the users file as a start does, prints the rules of this server and exits. Code 0: all of it is good; 1: not |
-| `-check -rules NEW` | The same check for a new rules file, before it replaces the old one. It checks the rules only, not the key and the users file |
+| `-check` | Reads the settings, the rules, the key, the key in `approvals` and the users file as a start does, prints the rules of this server and exits. Code 0: all of it is good; 1: not. A line `warning:` names [agents on whose changes nobody can decide](approvals.md#a-small-company); the code stays 0 |
+| `-check -rules NEW` | The same check for a new rules file, before it replaces the old one. It checks the rules, and whether somebody can decide under them, but not the key |
 | `-setup-sql -tables public.orders,public.customers` | Prints the SQL that makes the role of `dsn` in the database, with the rights on these tables and nothing else. A superuser of the database runs it. With `-read-only` the role may only read them |
 | `-pubkey` | Prints the public key of the server (64 hex) |
 | `-new-token` | Prints a new token for an agent and its SHA-256 for `agents`. The token is shown only once |

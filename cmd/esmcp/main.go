@@ -674,7 +674,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
 	showPub := flag.Bool("pubkey", false, "print the gateway's public key (64 hex) and exit: it goes to gateway_keys of the collector and gateway_key of the store")
 	newToken := flag.Bool("new-token", false, "print a new token for an agent of the network mode and its SHA-256 for agents[].token_sha256, and exit")
-	check := flag.Bool("check", false, "check the rules file of the config (policy) as this server reads it, print its rules of this server and exit: 0 - it is good, 1 - not")
+	check := flag.Bool("check", false, "check the rules file of the config (policy) as this server reads it, print its rules of this server, warn of agents on whose changes nobody can decide, and exit: 0 - it is good, 1 - not")
 	rulesFile := flag.String("rules", "", "with -check: the rules file to check instead of the one in the config, before it replaces the old one")
 	tryNotify := flag.Bool("notify-test", false, "send a test message to every target of notify, say which did not take it, and exit")
 	setup := flag.Bool("setup-sql", false, "print the SQL that makes the role of dsn in the database, with the rights the server needs on -tables and nothing else, and exit: a superuser of the database runs it")
@@ -760,7 +760,7 @@ func main() {
 		agents = []mcpcore.HTTPAgent{{Name: cfg.Agent, Owner: cfg.Owner}}
 	}
 	grant := func(agent string) func() mcpcore.Grant { return grantFor(rules, people, agents, agent) }
-	for _, w := range uselessWords(cfg, rules.Rules()) {
+	for _, w := range slices.Concat(uselessWords(cfg, rules.Rules()), undecided(cfg, rules.Rules(), people)) {
 		log.Warn(w)
 	}
 	bell, err := openAlerts(cfg, log)
@@ -1237,7 +1237,8 @@ func grantFor(rules *policy.File, people *users.List, agents []mcpcore.HTTPAgent
 // checkRules — esmcp -check: правила этого сервера из файла (file, а пусто
 // — policy настроек) строками, как их прочтёт сервер. Код выхода: 0 — файл
 // годится, 1 — нет (что не так — в stderr). Без file — ещё и остальное, что
-// сервер прочтёт при запуске (checkStart).
+// сервер прочтёт при запуске (checkStart). Последними — агенты, чьи большие
+// изменения некому разрешить (undecided); на код выхода это не влияет.
 func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
 	whole := file == ""
 	if whole {
@@ -1275,6 +1276,15 @@ func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
 	}
 	if cfg.System == "http" {
 		code = max(code, checkHTTPSystem(cfg, stdout, stderr))
+	}
+	if cfg.Approvals != nil {
+		people, err := loadPeople(cfg, nil)
+		if err != nil && !whole { // без -rules об этом сказал checkStart
+			fmt.Fprintf(stdout, "note: whether somebody can decide on the changes is not checked: %v\n", err)
+		}
+		for _, w := range undecided(cfg, f.Rules(), people) {
+			fmt.Fprintln(stdout, "warning:", w)
+		}
 	}
 	return code
 }

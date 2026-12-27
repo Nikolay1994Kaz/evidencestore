@@ -57,7 +57,7 @@ flowchart LR
 
 - **The gateway** signs the extension with a key of its own and serves it at `/browser/updates.xml` and `/browser/extension.crx`. No token is needed there, because the extension holds no secret.
 - **A policy** of the domain tells Chrome and Edge to install the extension from there. The browsers keep it up to date and do not let the person turn it off.
-- **`essetup`** on the machine gives the extension the gateway's address and the person's token.
+- **`essetup`** on the machine gives the extension the gateway's address and the person's token. On the machine of [a manager](people-and-tokens.md#a-manager-and-their-agent) it is the token of their agent, and what they send on AI sites is recorded under that name.
 
 ## Install it
 

@@ -627,7 +627,11 @@ try {
     $p1 = $people | Where-Object { $_.name -eq "petrova" }
     $p2 = $people | Where-Object { $_.name -eq "ivanov" }
     Check ((@($p1.access) -join ",") -eq "approve" -and (@($p1.sees) -join ",") -eq "*" -and @($p2.access) -contains "llm" -and @($p2.access) -contains "approve" -and
-        $r.Text -match 'petrova decides about all agents') "both may decide, and ivanov keeps his access"
+        $r.Text -match 'petrova decides about all agents' -and $r.Text -notmatch 'nobody can decide') "both may decide, on every agent there is, and ivanov keeps his access"
+    $flat = $r.Text -replace '\s+', ''
+    Check ($flat.Contains("ivanovmayusellm,approvenow") -and $flat.Contains("WARNING:thetokenofivanovisalsoforllm,") -and
+        $flat.Contains("esgate.exeusersadd-nameivanov-agent-access`"llm`"-ownerivanov-setupivanov.essetup.") -and
+        $flat.Contains("esgate.exeusersrenew-nameivanov") -and -not $flat.Contains("thetokenofpetrovaisalsofor")) "the script warns that the token on ivanov's machine decides now, and names both commands"
     $svc = Get-CimInstance Win32_Service -Filter "Name='esapprove'"
     Check ((Running "esapprove") -and $svc.StartName -eq "NT SERVICE\esapprove" -and $svc.StartMode -eq "Auto" -and (Running "esmcp-pg-shop") -and
         @(Get-NetFirewallRule -DisplayName "evidencestore esapprove" -ErrorAction SilentlyContinue).Count -eq 1) "esapprove runs as its own account, starts at boot, and its port is open in the firewall"
@@ -646,6 +650,30 @@ try {
     }
     $a2 = Fetch "https://localhost:8097/api/requests" @{ Authorization = "Bearer $petrov" }
     Check ($a1 -and $a1.Status -eq 200 -and @(401, 403) -contains $a2.Status) "the page lets in a person who decides, and not petrov, who does not"
+    # Свой ключ у агента (п. 146): в файле для машины того, кто решает, — токен
+    # его агента: сервер базы с ним пускает, страница одобрений — нет. Файл с
+    # токеном самого человека команда не пишет.
+    $listWas = [IO.File]::ReadAllText($users)
+    $herFile = Join-Path $work "smirnova.essetup"
+    $null = & $esgate users add -file $users -name smirnova -access "approve,view" -sees "*" -setup $herFile -gateway https://localhost:8443
+    Check ($LASTEXITCODE -ne 0 -and [IO.File]::ReadAllText($users) -eq $listWas -and -not (Test-Path $herFile)) "a token that opens the pages for people does not go into the file for a machine"
+    $hers = @(& $esgate users add -file $users -name smirnova -access "approve,view" -sees "*" -agent-access pg-shop -setup $herFile -gateway https://localhost:8443 -mcp pg-shop:8444)
+    $code = $LASTEXITCODE
+    $f = [IO.File]::ReadAllText($herFile) | ConvertFrom-Json
+    Check ($code -eq 0 -and $hers.Count -eq 1 -and $hers[0] -cmatch '^estk_[A-Za-z0-9_-]{43}$' -and $f.name -eq "smirnova-agent" -and $f.token -cne $hers[0] -and
+        (@($f.mcp) -join ",") -eq "pg-shop:8444") "one command puts a person and their agent on the list, and the file holds the agent's token"
+    for ($i = 0; $i -lt 30; $i++) {
+        $h1 = (Fetch "https://localhost:8097/api/requests" @{ Authorization = "Bearer $($hers[0])" }).Status
+        $g1 = [int] (Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8444/mcp" -ContentType "application/json" -Body $init -Headers @{ Authorization = "Bearer $($f.token)"; Accept = $accept }).StatusCode
+        if ($h1 -eq 200 -and $g1 -eq 200) { break }
+        Start-Sleep -Seconds 1
+    }
+    $h2 = [int] (Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8444/mcp" -ContentType "application/json" -Body $init -Headers @{ Authorization = "Bearer $($hers[0])"; Accept = $accept }).StatusCode
+    $g2 = (Fetch "https://localhost:8097/api/requests" @{ Authorization = "Bearer $($f.token)" }).Status
+    $g3 = (Fetch "https://localhost:8096/api/me" @{ Authorization = "Bearer $($f.token)" }).Status
+    Check ($h1 -eq 200 -and $g1 -eq 200 -and $h2 -eq 401 -and $g2 -eq 401 -and $g3 -eq 401) "the token of the file opens the server of the database and no page for people; her own is the other way round ($h1 $g1 $h2 $g2 $g3)"
+    foreach ($n in @("smirnova-agent", "smirnova")) { $null = & $esgate users revoke -file $users -name $n }
+    Check ([IO.File]::ReadAllText($users) -eq $listWas) "smirnova is off the list again"
     # Ещё раз — без параметров, а потом с настройками, написанными заново:
     # одобрения остаются.
     $before = Texts
@@ -653,6 +681,22 @@ try {
     $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Bin", $Bin)
     Check ($r.Code -eq 0 -and (Texts) -eq $before -and [IO.File]::ReadAllText($pageConf) -eq $pageText -and
         (Get-CimInstance Win32_Service -Filter "Name='esapprove'").ProcessId -eq $svc.ProcessId -and (Running "esmcp-pg-shop")) "run again without parameters, it keeps the approvals and does not restart the page"
+    # Решать некому (п. 147): решает одна petrova, а агент — её. Скрипт говорит
+    # это в конце, и сервер работает.
+    $listWas = [IO.File]::ReadAllText($users)
+    $rulesWas = [IO.File]::ReadAllText($rulesPath)
+    $null = & $esgate users add -file $users -name petrova-agent -access pg-shop -owner petrova
+    $null = & $esgate users access -file $users -name ivanov -access llm
+    $rf = $rulesWas | ConvertFrom-Json
+    $rf.groups | Where-Object { $_.name -eq "pg-shop-writers" } | ForEach-Object { $_.people = @($_.people) + "petrova-agent" }
+    [IO.File]::WriteAllText($rulesPath, (ConvertTo-Json $rf -Depth 10))
+    $r = Script "powershell.exe" $mcp @("-Name", "pg-shop", "-Bin", $Bin)
+    $flat = $r.Text -replace '\s+', ''
+    Check ($r.Code -eq 0 -and (Running "esmcp-pg-shop") -and ([regex]::Matches($flat, "nobodycandecideon")).Count -eq 2 -and
+        $flat.Contains("WARNING:nobodycandecideonchangesofmorethan50rowsbypetrova-agent:petrovahasapprove,butitistheirownagent") -and
+        $flat.Contains("WARNING:achangethatnobodycandecideonwaits24hoursandisclosed.")) "at the end the script names the agent on whose changes nobody can decide, and why; the server runs"
+    [IO.File]::WriteAllText($users, $listWas)
+    [IO.File]::WriteAllText($rulesPath, $rulesWas)
     $r = Script "pwsh" $mcp @("-Name", "pg-shop", "-Settings", $pgSettings, "-Title", $title, "-Bin", $Bin)
     $mc = [IO.File]::ReadAllText($mcpConf) | ConvertFrom-Json
     Check ($r.Code -eq 0 -and $mc.approvals.gateway_key -eq $pagePub -and $mc.approvals.url -eq "https://localhost:8097/" -and (Running "esmcp-pg-shop") -and (Running "esapprove")) "settings written anew from the office's file keep the approvals"

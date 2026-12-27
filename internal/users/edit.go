@@ -18,6 +18,7 @@ type File struct {
 	Path   string
 	People []Person
 	exists bool
+	read   []byte // каким файл прочли или записали: Save сверяет, что он тот же
 }
 
 // Open читает файл для правки. Файла нет — пустой список: первый человек
@@ -43,7 +44,7 @@ func Open(path string) (*File, error) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return &File{Path: path, People: f.Users, exists: true}, nil
+	return &File{Path: path, People: f.Users, exists: true, read: raw}, nil
 }
 
 // Written — файл есть на диске: был до правки или уже записан ею.
@@ -63,7 +64,9 @@ func (f *File) Find(name string) int {
 // остаётся копией рядом (<файл>.bak). Новый пишется в тот же файл, а не
 // заменой: права файла (под Windows — его список доступа, с правом службы
 // читать его) остаются. Служба, прочитавшая файл посреди записи, видит
-// ошибку и остаётся с прежним списком до следующей сверки.
+// ошибку и остаётся с прежним списком до следующей сверки. Файл, который
+// тем временем поправили руками, не пишется. Запись не прошла (кончился
+// диск) — список остаётся прежним (P-1135).
 func (f *File) Save() error {
 	raw, err := f.encode()
 	if err != nil {
@@ -72,22 +75,33 @@ func (f *File) Save() error {
 	if _, err := parse(raw, "edit"); err != nil {
 		return fmt.Errorf("the list would be wrong, so %s is not written: %w", f.Path, err)
 	}
-	if f.exists {
-		old, err := os.ReadFile(f.Path)
-		if err != nil {
+	if !f.exists {
+		if err := writeSynced(f.Path, raw, os.O_WRONLY|os.O_CREATE|os.O_EXCL); err != nil {
 			return err
 		}
-		if err := writeSynced(f.Path+".bak", old, os.O_WRONLY|os.O_CREATE|os.O_TRUNC); err != nil {
-			return fmt.Errorf("the copy of the previous list could not be written, so %s is not written: %w", f.Path, err)
-		}
+		f.exists, f.read = true, raw
+		return nil
 	}
-	if err := writeSynced(f.Path, raw, os.O_WRONLY|os.O_CREATE|os.O_TRUNC); err != nil {
-		if f.exists {
-			return fmt.Errorf("%s could not be written, and may be cut short: the previous list is in %s.bak: %w", f.Path, f.Path, err)
-		}
+	const over = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	old, err := os.ReadFile(f.Path)
+	if err != nil {
 		return err
 	}
-	f.exists = true
+	if !bytes.Equal(old, f.read) {
+		return fmt.Errorf("%s was changed while this command ran, so it is not written: run the command again", f.Path)
+	}
+	if err := writeSynced(f.Path+".bak", old, over); err != nil {
+		return fmt.Errorf("the copy of the previous list could not be written, so %s is not written: %w", f.Path, err)
+	}
+	if err := writeSynced(f.Path, raw, over); err != nil {
+		// Место, которое список занимал, запись только что освободила: прежний
+		// ложится обратно.
+		if writeSynced(f.Path, old, over) != nil {
+			return fmt.Errorf("%s could not be written, and may be cut short: the previous list is in %s.bak: %w", f.Path, f.Path, err)
+		}
+		return fmt.Errorf("%s could not be written and stays as it was: %w", f.Path, err)
+	}
+	f.read = raw
 	return nil
 }
 
@@ -116,12 +130,16 @@ func (f *File) encode() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// writeSynced пишет data в path и сбрасывает на диск.
+// writeSynced пишет data в path и сбрасывает на диск. Файл, который она завела
+// (O_EXCL) и не дописала, убирает: обрезанный список не прочёл бы никто.
 func writeSynced(path string, data []byte, flag int) error {
 	file, err := os.OpenFile(path, flag, 0o600)
 	if err != nil {
 		return err
 	}
 	_, err = file.Write(data)
-	return errors.Join(err, file.Sync(), file.Close())
+	if err = errors.Join(err, file.Sync(), file.Close()); err != nil && flag&os.O_EXCL != 0 {
+		os.Remove(path)
+	}
+	return err
 }

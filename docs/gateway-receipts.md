@@ -76,7 +76,7 @@ A field that has nothing to say is left out.
 | Field | What it holds |
 |---|---|
 | `token_id` | The first 12 characters of the token's SHA-256 in the [users file](people-and-tokens.md): the token that named the sender. A receipt without it has a name that the client gave itself |
-| `owner` | The person who answers for the sender, when the sender is a [script that nobody sits behind](people-and-tokens.md#a-script-that-runs-at-night) |
+| `owner` | The person who answers for the sender, when the sender is an agent with a token of its own: [the agent of a manager](people-and-tokens.md#a-manager-and-their-agent) or a [script that nobody sits behind](people-and-tokens.md#a-script-that-runs-at-night) |
 | `via` | The [service that signs people in itself](people-and-tokens.md#a-service-that-signs-people-in-itself), such as Open WebUI, that named the sender. `token_id` is then that of the service's token |
 | `email` | The email of a person whom such a service named and who has no entry of their own |
 | `groups`, `group_ids` | The person's groups, as such a service named them, and their ids |

@@ -374,6 +374,36 @@ func TestCheckSettings(t *testing.T) {
 	}
 }
 
+// У единственного, кто решает, вышел срок токена: на страницу ему не войти, и
+// решать некому (п. 147) — так и сказано, а не «petrova decides».
+func TestEndedTokenDecidesNothing(t *testing.T) {
+	dir, config := site(t)
+	hash := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	people := `{"users": [{"name": "petrova", "token_sha256": "` + hash("a") + `", "access": ["approve"], "sees": ["*"], "expires": "2020-01-01"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "users.json"), []byte(people), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := loadConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, log bytes.Buffer
+	if err := checkSettings(config, c, &out); err != nil {
+		t.Fatal(err)
+	}
+	if s := out.String(); strings.Contains(s, "petrova decides") || !strings.Contains(s, "nobody decides yet") || !strings.Contains(s, "tokens past their term") || !strings.Contains(s, "[petrova]") {
+		t.Errorf("-check:\n%s", s)
+	}
+	_, _, done, err := newServer(c, slog.New(slog.NewTextHandler(&log, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	if !strings.Contains(log.String(), "nobody can decide") {
+		t.Errorf("the start:\n%s", log.String())
+	}
+}
+
 // Сам флаг -check: код выхода и вывод.
 func TestMainChecks(t *testing.T) {
 	dir, config := site(t)

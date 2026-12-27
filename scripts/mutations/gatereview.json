@@ -195,8 +195,8 @@
   {
    "name": "C5 -check не читает список сотрудников (P-736)",
    "file": "cmd/esgate/main.go",
-   "old": "\tvar people *users.List\n\tif cfg.UsersFile != \"\" {\n\t\tif people, err = users.Load(",
-   "new": "\tvar people *users.List\n\tif cfg.UsersFile != \"\" && false {\n\t\tif people, err = users.Load("
+   "old": "\tpeople, err := loadPeople(cfg, path, log)\n\tif err != nil {",
+   "new": "\tpeople, err := (*users.List)(nil), error(nil)\n\tif err != nil {"
   },
   {
    "name": "C6 -check не читает сертификат",
@@ -219,8 +219,8 @@
   {
    "name": "C9 -check молчит о шлюзе без списка сотрудников",
    "file": "cmd/esgate/main.go",
-   "old": "\t} else {\n\t\tlog.Warn(\"no users file: the sender's name is the client's word, from the \"+cfg.UserHeader+\" header\", \"config\", path)\n\t}\n\trules, err := loadRules(cfg, cfg.Policy, log)",
-   "new": "\t}\n\trules, err := loadRules(cfg, cfg.Policy, log)"
+   "old": "\t\tlog.Warn(\"no users file: the sender's name is the client's word, from the \"+cfg.UserHeader+\" header\", \"config\", path)\n\t\treturn nil, nil",
+   "new": "\t\t_ = path\n\t\treturn nil, nil"
   }
  ]
 }

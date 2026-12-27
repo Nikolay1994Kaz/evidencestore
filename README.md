@@ -149,7 +149,7 @@ Measured on one laptop with all parts and the databases on it; your servers will
 ## How it was tested
 
 - Every push runs the tests with the race detector, a live PostgreSQL, the installers on clean Linux and Windows machines, Docker, and the programs for Windows and macOS on those systems.
-- More than 3,900 bugs were put into the code one at a time, to see that a test notices each.
+- More than 4,000 bugs were put into the code one at a time, to see that a test notices each.
 - Simulations crash the store, turn its clock and let its owner cheat, and compare the result with a model.
 - A whole office was played with real models, PostgreSQL, 1C and Jira, and a cluster was killed under load.
 

@@ -45,9 +45,9 @@
     },
     {
       "name": "W7 «*» не значит всех",
-      "file": "internal/view/scope.go",
-      "old": "\tif slices.Contains(p.Sees, users.AllDepartments) {\n\t\tv.all = true",
-      "new": "\tif slices.Contains(p.Sees, users.AllDepartments) && false {\n\t\tv.all = true"
+      "file": "internal/users/users.go",
+      "old": "\tif slices.Contains(p.Sees, AllDepartments) {\n\t\treturn nil, true",
+      "new": "\tif slices.Contains(p.Sees, AllDepartments) && false {\n\t\treturn nil, true"
     },
     {
       "name": "W8 отдел, которого человек не видит, — отбор по нему проходит",
@@ -63,9 +63,9 @@
     },
     {
       "name": "W10 видимое — не по отделам, а все из списка",
-      "file": "internal/view/scope.go",
-      "old": "\t\tif d != \"\" && slices.Contains(v.depts, d) {\n\t\t\tv.only[name] = true",
-      "new": "\t\tif d != \"\" || true {\n\t\t\tv.only[name] = true"
+      "file": "internal/users/users.go",
+      "old": "\t\tif d != \"\" && slices.Contains(p.Sees, d) {\n\t\t\tnames[name] = true",
+      "new": "\t\tif d != \"\" || true {\n\t\t\tnames[name] = true"
     },
     {
       "name": "W11 повтор отбора пишется каждый раз (журнал засыпан опросом)",
