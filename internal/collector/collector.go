@@ -372,6 +372,7 @@ type Collector struct {
 	files     map[uint64]*tracked
 	firstPass bool // первый проход после запуска: новые файлы — не «из прошлого»
 	begun     bool // первый запуск решил, откуда читать файлы (begin)
+	unsaved   bool // увиденное ждущим на диск ещё не легло (notice)
 
 	spool    *evlog.Log
 	sentPos  uint64 // позиция в буфере: всё до неё включительно доставлено

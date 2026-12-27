@@ -83,8 +83,8 @@
   {
    "name": "F14 у кого теперь номер файла, на диске не записано",
    "file": "internal/collector/firststart.go",
-   "old": "now.ino != was.ino || now.birth != was.birth ||",
-   "new": "now.ino != was.ino ||"
+   "old": "changed || now.birth != was.birth ||",
+   "new": "changed ||"
   },
   {
    "name": "F15 место чтения забыто при первом же взгляде",
@@ -107,20 +107,26 @@
   {
    "name": "F41 новый файл не записан на диск",
    "file": "internal/collector/firststart.go",
-   "old": "changed = changed || now.ino != was.ino ||",
-   "new": "changed = changed ||"
+   "old": "changed, was = true, now",
+   "new": "was = now"
   },
   {
    "name": "F42 на диск — каждый взгляд",
    "file": "internal/collector/firststart.go",
-   "old": "\tif !changed {\n\t\treturn nil\n\t}\n",
+   "old": "\tif !changed && !c.unsaved {\n\t\treturn nil\n\t}\n",
    "new": ""
   },
   {
    "name": "F18 новость не записалась, и второй раз её не пишут",
    "file": "internal/collector/firststart.go",
-   "old": "\tif err != nil {\n\t\tc.files = was\n\t}\n\treturn err",
-   "new": "\t_ = was\n\treturn err"
+   "old": "\tc.unsaved = err != nil\n",
+   "new": ""
+  },
+  {
+   "name": "F43 ⭐ новость не записалась и забыта: ушедший с пути файл пропал молча",
+   "file": "internal/collector/firststart.go",
+   "old": "\tc.files = files\n\tif !changed && !c.unsaved {\n\t\treturn nil\n\t}\n\terr = c.persist(\"start\", func() error { return writeJSON(c.startPath(), c.fileList()) })\n\tc.unsaved = err != nil\n\treturn err\n",
+   "new": "\twas := c.files\n\tc.files = files\n\tif !changed {\n\t\treturn nil\n\t}\n\terr = c.persist(\"start\", func() error { return writeJSON(c.startPath(), c.fileList()) })\n\tif err != nil {\n\t\tc.files = was\n\t}\n\treturn err\n"
   },
   {
    "name": "F19 другой файл под тем же номером",

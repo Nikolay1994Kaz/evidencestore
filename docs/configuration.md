@@ -329,6 +329,7 @@ escollect -config app-1.json
 **The first start needs the store**: the collector asks it for the last record number of this source. If the store does not answer, or says that it is busy (`429`, `5xx`), the collector waits and asks again, after a second at first and then less often, up to once a minute.
 
 - What is written while it waits is not lost: where the collector begins is decided when it starts, not when the store answers. A file that is cut or deleted meanwhile leaves a gap in the numbers.
+- If `spool_dir` cannot be written meanwhile, for example because the disk is full, the log says `look at the log files while waiting for the store`. New log files are then remembered only until the collector stops. Make room before you restart it.
 - An error that does not pass by itself, such as a wrong key, a certificate that does not fit, `403` or `404`, stops the source at once.
 - `escollect -once` does not wait. It ends with the error, and the next run begins at the same place.
 

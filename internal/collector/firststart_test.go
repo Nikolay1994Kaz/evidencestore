@@ -1095,6 +1095,47 @@ func TestFirstStartNeedsThePath(t *testing.T) {
 	}
 }
 
+// ⭐ Реестр на диск не ложится — нет места или файл держит антивирус, — а хранилище тем
+// временем ответило. Увиденное сборщик помнит и так: файл, который ушёл с пути раньше
+// первого прохода, приходит (P-1148; нашла симуляция на Windows, сценарий 24).
+func TestFirstStartRemembersWhatItCouldNotWrite(t *testing.T) {
+	r := newRig(t)
+	g := r.gate(t)
+	log := r.cfg.File
+	appendLines(t, log, "a1\n")
+	c := r.waiting(t)
+	said := &lockedLog{}
+	c.log = slog.New(slog.NewTextHandler(said, nil))
+	c.persistHook = func(what string) error {
+		if what == "start" {
+			return errors.New("no space left on device")
+		}
+		return nil
+	}
+	rotate := func(n int, line string) {
+		t.Helper()
+		rename(t, log, fmt.Sprintf("%s.%d", log, n))
+		appendLines(t, log, line)
+	}
+	rotate(1, "b1\n")
+	c.look()
+	c.look()
+	rotate(2, "c1\n") // второй ушёл с пути, а на диске о нём ни слова
+	g.open.Store(true)
+	if err := c.Bootstrap(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rotate(3, "d1\n") // и третий — до первого прохода
+	cycle(t, c)
+	cycle(t, c)
+	if got := r.numbered(t); got != "a1 b1 c1 d1" {
+		t.Fatalf("у хранилища %s, ждали все четыре файла", got)
+	}
+	if n := strings.Count(said.String(), "a log file appeared"); n != 2 {
+		t.Errorf("о двух новых файлах сказано %d раз:\n%s", n, said)
+	}
+}
+
 // Место не записать на диск, когда сборщик уже ждёт: он говорит об этом, ждёт дальше
 // и записывает, когда выйдет.
 func TestFirstStartLooksAgainAfterAFailedWrite(t *testing.T) {

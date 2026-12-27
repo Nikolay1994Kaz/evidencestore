@@ -118,6 +118,9 @@ const cutHead = "(cut or replaced while the collector waited for the store: what
 // W-03). Обрезанный — тоже с начала, с пометкой cutHead: к первому проходу он может
 // дорасти, и видно этого уже не будет. Ушедшие с пути ищет первый проход, как после
 // всякого перезапуска.
+//
+// На диск не легло — помнит память: файл мог бы уйти с пути раньше, чем место
+// освободится, а хранилище — ответить, и он пропал бы молча (P-1148).
 func (c *Collector) notice() error {
 	seen, err := c.list()
 	if err != nil {
@@ -133,7 +136,7 @@ func (c *Collector) notice() error {
 		switch {
 		case was == nil:
 			c.log.Info("a log file appeared while this source waits for the store: it is read from its first line", "file", f.path, "inode", f.ino)
-			was = &tracked{}
+			changed, was = true, now
 		case redone(was, now):
 			now.head = cutHead
 		default:
@@ -143,18 +146,15 @@ func (c *Collector) notice() error {
 			}
 		}
 		// По этому файл узнают после перезапуска: номер прежнего достаётся и третьему.
-		changed = changed || now.ino != was.ino || now.birth != was.birth || now.head != was.head
+		changed = changed || now.birth != was.birth || now.head != was.head
 		files[f.ino] = now
 	}
-	was := c.files
 	c.files = files
-	if !changed {
+	if !changed && !c.unsaved {
 		return nil
 	}
 	err = c.persist("start", func() error { return writeJSON(c.startPath(), c.fileList()) })
-	if err != nil {
-		c.files = was
-	}
+	c.unsaved = err != nil
 	return err
 }
 
