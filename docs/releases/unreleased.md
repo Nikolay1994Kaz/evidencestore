@@ -18,6 +18,14 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 - `esgate policy can` says who may allow the changes that wait for a person.
 - Three ways out, with ready commands and rules: [A small company](../approvals.md#a-small-company).
 - `esapprove -check` no longer counts a person whose token has ended among those who decide.
+- The page of approvals no longer takes the decision of a person who came to answer for the agent while the request waited. `esmcp` never followed such a decision, but the request then stood as allowed for 15 minutes, and nobody else could decide.
+
+**`esgate users`**
+
+- Two commands at the same time no longer lose people. Before, both read the same list and the second one wrote over the people of the first, which had already printed their tokens and ended with 0.
+- An agent of a person who has left stays on the list and is let in by nobody. When somebody with the same name comes, that agent works again with its old token. `add` and `issue` now warn about it and name the agent.
+- When the disk is full, the list stays as it was. Before, it could be left cut short, and a service that started then refused it.
+- A token that could not be printed, for example into a file on a full disk, is an error now, and the message names the command for a new one. Before, `add` and `renew` ended with 0.
 
 **The manager's page**
 

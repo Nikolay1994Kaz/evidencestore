@@ -302,6 +302,52 @@ func TestSetupRefusesPagesForPeople(t *testing.T) {
 	}
 }
 
+// P-1139: руководитель ушёл, его убрали, а запись его агента осталась. Пришёл
+// человек с тем же именем — и токен, который лежит на прежней машине, снова годится:
+// отвечает за агента теперь он. Команда говорит об этом и называет, чем токен
+// сменить; о том, кого завела сама, молчит.
+func TestNamesakeAnswersForAgentsLeftOnTheList(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	do := func(stdin string, args ...string) (string, string) {
+		t.Helper()
+		code, out, errs := usersRun(t, stdin, append(args, "-file", path)...)
+		if code != 0 {
+			t.Fatalf("%q: %s", args, errs)
+		}
+		return out, errs
+	}
+	out, errs := do("", "add", "-name", "smirnova", "-access", "view", "-agent-access", "llm")
+	if strings.Contains(errs, "warning:") {
+		t.Errorf("a new person and a new agent: %s", errs)
+	}
+	old := tokensOf(t, out)[1]
+	do("", "add", "-name", "nightly", "-access", "llm", "-owner", "smirnova")
+	do("", "revoke", "-name", "smirnova")
+	if _, ok := who(t, path, "llm", old); ok {
+		t.Fatal("nobody answers for the agent, and it gets in")
+	}
+	const woken = "warning: from now on smirnova answers for smirnova-agent, nightly: these entries were on the list already, and their tokens work again."
+	if _, errs := do("", "add", "-name", "smirnova", "-access", "llm"); !strings.Contains(errs, woken) ||
+		!strings.Contains(errs, "esgate users renew -name smirnova-agent") || !strings.Contains(errs, "esgate users revoke -name smirnova-agent") {
+		t.Errorf("a namesake: %s", errs)
+	}
+	if name, ok := who(t, path, "llm", old); name != "smirnova-agent" || !ok {
+		t.Errorf("the token on the former machine is of %q, let in: %v", name, ok)
+	}
+	// То же таблицей; об агенте из самой таблицы — ни слова.
+	do("", "revoke", "-name", "smirnova")
+	if _, errs := do("name,access,owner\nsmirnova,llm,\nkim,llm,\nreport,llm,smirnova\n", "issue", "-csv", "-"); !strings.Contains(errs, woken) {
+		t.Errorf("a namesake in a table: %s", errs)
+	}
+	// Агент, которого команда завела, — новый; остался скрипт.
+	do("", "revoke", "-name", "smirnova-agent")
+	do("", "revoke", "-name", "report")
+	do("", "revoke", "-name", "smirnova")
+	if _, errs := do("", "add", "-name", "smirnova", "-access", "view", "-agent-access", "llm"); !strings.Contains(errs, "from now on smirnova answers for nightly: this entry was on the list already, and its token works again.") {
+		t.Errorf("a namesake with an agent of their own: %s", errs)
+	}
+}
+
 // Те, у кого и страницы, и программы в одной записи, без файла для машины
 // заводятся как раньше: таблицей и командой; сказано, что токен — для браузера,
 // и как завести агента. Уже заведённому агенту файл пишет renew.

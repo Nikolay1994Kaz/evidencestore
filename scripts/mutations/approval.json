@@ -485,19 +485,19 @@
   {
    "name": "W4 страница не сверяет, свой ли это агент",
    "file": "internal/approver/approver.go",
-   "old": "\tif approval.Own(p.name, a.Agent, a.Owner) {",
-   "new": "\tif false && approval.Own(p.name, a.Agent, a.Owner) {"
+   "old": "\tif p.own(a) {",
+   "new": "\tif false && p.own(a) {"
   },
   {
    "name": "W5 странице не важно, кто отвечает за агента",
    "file": "internal/approver/approver.go",
-   "old": "\tif approval.Own(p.name, a.Agent, a.Owner) {",
-   "new": "\tif approval.Own(p.name, a.Agent, \"\") {"
+   "old": "approval.Own(p.name, a.Agent, a.Owner) || ",
+   "new": "approval.Own(p.name, a.Agent, \"\") || "
   },
   {
    "name": "W5a запрос своего агента на странице не помечен",
    "file": "internal/approver/approver.go",
-   "old": "Mine: approval.Own(p.name, a.Agent, a.Owner)}",
+   "old": "Mine: p.own(a)}",
    "new": "Mine: approval.Own(p.name, a.Agent, \"\")}"
   },
   {
@@ -630,6 +630,12 @@
    "name": "V5 ушедшие действия держат одобрения в памяти",
    "file": "internal/view/actions.go",
    "old": "\t\t\t\tdelete(e.src.ran, p.ID)\n",
+   "new": ""
+  },
+  {
+   "name": "W5g странице не важно, кто отвечает за агента теперь (P-1138)",
+   "file": "internal/approver/approver.go",
+   "old": " || approval.Own(p.name, a.Agent, p.owners[a.Agent])",
    "new": ""
   }
  ]

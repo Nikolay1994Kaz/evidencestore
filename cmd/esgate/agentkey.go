@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -48,14 +49,16 @@ func usersAddBoth(f *users.File, p users.Person, access []string, m *machineSetu
 	var token, agentToken string
 	token, p.Token = users.NewToken()
 	agentToken, a.Token = users.NewToken()
+	before := f.People
 	f.People = append(f.People, p, a)
 	if err := save(f); err != nil {
 		return err
 	}
-	printToken(stdout, stderr, p, token, true)
+	err := printToken(stdout, stderr, p, token, true)
 	if m == nil {
-		printToken(stdout, stderr, a, agentToken, false)
+		err = errors.Join(err, printToken(stdout, stderr, a, agentToken, false))
 	}
+	warnWoken(before, p, stderr)
 	sayRules(stderr, a.Name)
 	if p.Department == "" {
 		// Страницы относят агента без отдела к отделу его человека
@@ -63,7 +66,7 @@ func usersAddBoth(f *users.File, p users.Person, access []string, m *machineSetu
 		// кто видит всех.
 		fmt.Fprintf(stderr, "note: %s has no department, so only a person who sees every department (-sees \"*\") sees what %s does and can decide on its changes\n", p.Name, a.Name)
 	}
-	return writeSetup(m, stderr, a, agentToken)
+	return errors.Join(err, writeSetup(m, stderr, a, agentToken))
 }
 
 // agentPages — отказ открыть агенту страницу для людей. Решать он с ней и так не
@@ -149,6 +152,22 @@ func warnPages(f *users.File, p users.Person, had []string, stderr io.Writer) bo
 	return true
 }
 
+// warnWoken — в списке остались агенты прежнего человека с тем же именем, что у p:
+// отвечает за них теперь p, и их токены снова годятся, а лежат они там, где лежали
+// (P-1139). before — список до того, как p завели.
+func warnWoken(before []users.Person, p users.Person, stderr io.Writer) {
+	left := agentsOf(before, p.Name)
+	if len(left) == 0 || p.Owner != "" || p.Vouches != "" {
+		return
+	}
+	what := "this entry was on the list already, and its token works again"
+	if len(left) > 1 {
+		what = "these entries were on the list already, and their tokens work again"
+	}
+	fmt.Fprintf(stderr, "warning: from now on %[1]s answers for %[2]s: %[3]s. If the %[1]s who used the agent has left, give it a new token (%[4]s) or take it off (%[5]s)\n",
+		p.Name, strings.Join(left, ", "), what, command("renew", "-name", left[0]), command("revoke", "-name", left[0]))
+}
+
 // sayRules — правила (rules.json) видят имя агента и его собственный отдел, а не
 // человека, который за него отвечает (так задумано, п. 124): без его имени в
 // группе её правила к нему не относятся.
@@ -190,12 +209,25 @@ func command(cmd string, args ...string) string {
 	return out
 }
 
-// quoted — значение в кавычках, если в нём есть то, что разобрала бы оболочка:
-// пробел, «*», запятая (у PowerShell она делит список).
-func quoted(s string) string {
-	if strings.ContainsFunc(s, func(r rune) bool {
-		return !strings.ContainsRune("._@/:-", r) && !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}) {
+// quoted — значение так, чтобы оболочка отдала его программе как есть. Двойных
+// кавычек хватает пробелу, «*» и запятой (у PowerShell она делит список), а «$» и
+// «`» исполнились бы и в них (P-1136): такое — в одинарных.
+func quoted(s string) string { return quotedFor(runtime.GOOS == "windows", s) }
+
+func quotedFor(powershell bool, s string) string {
+	// Одинарная кавычка внутри одинарных: sh закрывает строку и открывает снова,
+	// PowerShell её удваивает — и считает кавычками и типографские.
+	special, single := "$`\"\\!", strings.NewReplacer("'", `'\''`)
+	if powershell {
+		special, single = "$`\"“”„", strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛")
+	}
+	switch {
+	case strings.ContainsAny(s, special):
+		return "'" + single.Replace(s) + "'"
+	case powershell && strings.HasPrefix(s, "@"), // иначе это переменная с параметрами
+		strings.ContainsFunc(s, func(r rune) bool {
+			return !strings.ContainsRune("._@/:-", r) && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		}):
 		return `"` + s + `"`
 	}
 	return s

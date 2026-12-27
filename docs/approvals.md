@@ -137,7 +137,7 @@ A person decides when three things are true:
 2. The department of the agent is in their `sees`. `*` means all departments, and also agents without a department or not on the list. An agent without a department of its own is of its owner's.
 3. The change is not of their own agent.
 
-**Nobody decides on the change of their own agent:** of the agent that uses their token, or of one they answer for (`owner`). `esapprove` does not take such a decision, and `esmcp` would not follow it.
+**Nobody decides on the change of their own agent:** of the agent that uses their token, or of one they answer for (`owner`), now or at the time when it asked. `esapprove` does not take such a decision, and `esmcp` would not follow it.
 
 The tokens of agents (with an `owner`) and of services that vouch for people do not decide.
 

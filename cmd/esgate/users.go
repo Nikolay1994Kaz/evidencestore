@@ -241,6 +241,14 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
 	}
+	if args[0] != "list" {
+		unlock, err := users.Lock(*file, editWait)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		defer unlock()
+	}
 	f, err := users.Open(*file)
 	first := err == nil && !f.Written()
 	if err == nil {
@@ -257,6 +265,10 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	}
 	return 0
 }
+
+// editWait — сколько команда ждёт другую, которая правит тот же список: сама правка
+// — доли секунды, и дольше ждут только таблицу, которую issue читает со stdin.
+const editWait = 10 * time.Second
 
 // geteuid — под кем идёт команда: 0 — root, на Windows — всегда -1.
 var geteuid = os.Geteuid
@@ -400,8 +412,9 @@ func (m *machineSetup) write(name, token string, access []string) (string, []str
 // настройки: с ним она назовёт любого, у кого в списке есть email. Токен
 // агента (owner) — в настройки программы: у человека токен свой. browser —
 // токен человека, у которого в программах лежит не он: ему открыты страницы для
-// людей, или у его агента токен свой.
-func printToken(stdout, stderr io.Writer, p users.Person, token string, browser bool) {
+// людей, или у его агента токен свой. Ошибка — токена не видел никто (stdout шёл в
+// файл, и на диске нет места): запись уже в списке, и нужен новый (P-1137).
+func printToken(stdout, stderr io.Writer, p users.Person, token string, browser bool) error {
 	term := "no term"
 	if p.Expires != "" {
 		term = "expires " + p.Expires
@@ -416,7 +429,10 @@ func printToken(stdout, stderr io.Writer, p users.Person, token string, browser 
 	default:
 		fmt.Fprintf(stderr, "the token of %s (%s) is shown only now: give it to the person\n", p.Name, term)
 	}
-	fmt.Fprintln(stdout, token)
+	if _, err := fmt.Fprintln(stdout, token); err != nil {
+		return fmt.Errorf("%s is on the list, but the token could not be printed: %w (%s makes a new one)", p.Name, err, command("renew", "-name", p.Name))
+	}
+	return nil
 }
 
 // ownerOf — человек name из списка, который ответит за агента: службы и
@@ -434,10 +450,10 @@ func ownerOf(f *users.File, name string) error {
 	return nil
 }
 
-// agentsOf — агенты, за которых отвечает человек name.
-func agentsOf(f *users.File, name string) []string {
+// agentsOf — агенты из people, за которых отвечает человек name.
+func agentsOf(people []users.Person, name string) []string {
 	var out []string
-	for _, p := range f.People {
+	for _, p := range people {
 		if p.Owner == name {
 			out = append(out, p.Name)
 		}
@@ -559,16 +575,18 @@ func usersAdd(f *users.File, p users.Person, agent *[]string, m *machineSetup, s
 	}
 	token, sum := users.NewToken()
 	p.Token = sum
+	before := f.People
 	f.People = append(f.People, p)
 	if err := save(f); err != nil {
 		return err
 	}
-	printToken(stdout, stderr, p, token, len(pages) > 0)
+	err := printToken(stdout, stderr, p, token, len(pages) > 0)
+	warnWoken(before, p, stderr)
 	if p.Owner != "" {
 		sayRules(stderr, p.Name)
 	}
 	sayAgent(f, p, stderr)
-	return writeSetup(m, stderr, p, token)
+	return errors.Join(err, writeSetup(m, stderr, p, token))
 }
 
 // writeSetup пишет файл сотрудника для essetup, если его просили. Отказ
@@ -631,9 +649,9 @@ func usersRenew(f *users.File, name, expires string, newTerm bool, now func() ti
 	if err := save(f); err != nil {
 		return err
 	}
-	printToken(stdout, stderr, *p, token, len(pages) > 0 || m == nil && ownAgent(f, name))
+	err := printToken(stdout, stderr, *p, token, len(pages) > 0 || m == nil && ownAgent(f, name))
 	sayAgent(f, *p, stderr)
-	return writeSetup(m, stderr, *p, token)
+	return errors.Join(err, writeSetup(m, stderr, *p, token))
 }
 
 func usersRevoke(f *users.File, name string, stderr io.Writer) error {
@@ -649,7 +667,7 @@ func usersRevoke(f *users.File, name string, stderr io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stderr, "%s is off the list: their token stops working within %s in every service that reads %s\n", name, users.Every, f.Path)
-	if left := agentsOf(f, name); len(left) > 0 {
+	if left := agentsOf(f.People, name); len(left) > 0 {
 		fmt.Fprintf(stderr, "nobody answers for %s now: no service lets it in until another owner is named (esgate users owner -name %s -owner NAME) or it is revoked too\n", strings.Join(left, ", "), left[0])
 	}
 	return nil
@@ -716,6 +734,7 @@ func usersIssue(f *users.File, path, expires string, onlyNew bool, m *machineSet
 		owner string
 	}
 	var owners []owned
+	before := f.People
 	stay := 0 // уже в списке (-new)
 	seen := map[string]int{}
 	for n, row := range rows[1:] {
@@ -756,7 +775,20 @@ func usersIssue(f *users.File, path, expires string, onlyNew bool, m *machineSet
 				return fmt.Errorf("issue: %s line %d: %w", path, line, err)
 			}
 		}
-		p := users.Person{Name: name, Access: split(get(row, "access")), Email: get(row, "email"), Owner: get(row, "owner"), Department: get(row, "department"), Sees: splitDepartments(get(row, "sees")), Expires: exp}
+		// Эти идут и в команду, которую называет отказ (setupRefused): каких не
+		// бывает, туда не попадают.
+		access, sees := split(get(row, "access")), splitDepartments(get(row, "sees"))
+		for _, a := range access {
+			if !users.ValidService(a) {
+				return fmt.Errorf("issue: %s line %d: access %q: a service name is 1 to 64 letters, digits and . _ -", path, line, a)
+			}
+		}
+		for _, d := range sees {
+			if d != users.AllDepartments && !users.ValidDepartment(d) {
+				return fmt.Errorf(`issue: %s line %d: sees %q: a department (1 to 64 letters, digits, spaces and . _ - ( )) or "*" for all`, path, line, d)
+			}
+		}
+		p := users.Person{Name: name, Access: access, Email: get(row, "email"), Owner: get(row, "owner"), Department: get(row, "department"), Sees: sees, Expires: exp}
 		pages, programs := users.Pages(p.Access)
 		switch {
 		case p.Owner != "":
@@ -806,6 +838,9 @@ func usersIssue(f *users.File, path, expires string, onlyNew bool, m *machineSet
 	fmt.Fprintf(stderr, "%d people are on the list; their tokens are on stdout, shown only now: give each person theirs and delete the file\n", len(out))
 	if len(browser) > 0 {
 		fmt.Fprintf(stderr, "note: the pages for people are open to %s: their tokens are typed in the browser and must not go into the settings of any program, where an agent can read them\n", strings.Join(browser, ", "))
+	}
+	for _, p := range f.People[len(before):] {
+		warnWoken(before, p, stderr)
 	}
 	sayRules(stderr, agents...)
 	if err := w.Error(); err != nil {

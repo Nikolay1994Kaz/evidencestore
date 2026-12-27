@@ -3,7 +3,7 @@
   "./cmd/esgate/",
   "./internal/view/"
  ],
- "run": "^Test(PersonAndAgent|BothEntries|SetupRefuses|TokensOfPeople|AccessToAPage|AgentGetsNoPages|NewServerForTheAgent|CheckWarnsOfOneToken|TokenOfTheFile|ActionsOfAPersonsAgent|Users)",
+ "run": "^Test(PersonAndAgent|BothEntries|SetupRefuses|TokensOfPeople|AccessToAPage|AgentGetsNoPages|NewServerForTheAgent|CheckWarnsOfOneToken|TokenOfTheFile|ActionsOfAPersonsAgent|Users|ATableSaysNothing|Quoted|TokenThatCouldNot|NamesakeAnswers)",
  "note": "Свой ключ у агента (DECISIONS, п. 146): человек и его агент одной командой, отказ писать в файл для машины токен, который открывает страницу для людей, предупреждение о праве, данном позже, и о смешанных записях в -check, подпись «действовал агент этого человека» на странице руководителя.",
  "mutations": [
   {
@@ -21,14 +21,14 @@
   {
    "name": "W3 ⭐ в файле для машины — токен человека",
    "file": "cmd/esgate/agentkey.go",
-   "old": "return writeSetup(m, stderr, a, agentToken)",
-   "new": "return writeSetup(m, stderr, p, token)"
+   "old": "return errors.Join(err, writeSetup(m, stderr, a, agentToken))",
+   "new": "return errors.Join(err, writeSetup(m, stderr, p, token))"
   },
   {
    "name": "W4 ⭐ в файле имя агента, а токен человека",
    "file": "cmd/esgate/agentkey.go",
-   "old": "return writeSetup(m, stderr, a, agentToken)",
-   "new": "return writeSetup(m, stderr, a, token)"
+   "old": "return errors.Join(err, writeSetup(m, stderr, a, agentToken))",
+   "new": "return errors.Join(err, writeSetup(m, stderr, a, token))"
   },
   {
    "name": "W5 агенту достался отдел человека",
@@ -63,14 +63,14 @@
   {
    "name": "W10 токен агента и в файле, и на экране",
    "file": "cmd/esgate/agentkey.go",
-   "old": "\tif m == nil {\n\t\tprintToken(stdout, stderr, a",
-   "new": "\tif true {\n\t\tprintToken(stdout, stderr, a"
+   "old": "\tif m == nil {\n\t\terr = errors.Join(err, printToken(stdout, stderr, a",
+   "new": "\tif true {\n\t\terr = errors.Join(err, printToken(stdout, stderr, a"
   },
   {
    "name": "W11 токен агента нигде: файла не просили",
    "file": "cmd/esgate/agentkey.go",
-   "old": "\tif m == nil {\n\t\tprintToken(stdout, stderr, a",
-   "new": "\tif false {\n\t\tprintToken(stdout, stderr, a"
+   "old": "\tif m == nil {\n\t\terr = errors.Join(err, printToken(stdout, stderr, a",
+   "new": "\tif false {\n\t\terr = errors.Join(err, printToken(stdout, stderr, a"
   },
   {
    "name": "W12 агенту можно страницу для людей (-agent-access)",
@@ -365,6 +365,84 @@
    "file": "internal/view/server.go",
    "old": "d.Acts = s.markPeople(s.acts.ByIDs(d.Actions, v.sees))",
    "new": "d.Acts = s.acts.ByIDs(d.Actions, v.sees)"
+  },
+  {
+   "name": "W61 ⭐ «$» и «`» в команде из отказа — в двойных кавычках (P-1136)",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "\tcase strings.ContainsAny(s, special):",
+   "new": "\tcase false && strings.ContainsAny(s, special):"
+  },
+  {
+   "name": "W62 кавычка внутри одинарных кавычек sh не закрыта",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "strings.NewReplacer(\"'\", `'\\''`)",
+   "new": "strings.NewReplacer(\"'\", \"'\")"
+  },
+  {
+   "name": "W63 PowerShell: типографская кавычка — просто знак",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "\"$`\\\"“”„\", strings",
+   "new": "\"$`\\\"\", strings"
+  },
+  {
+   "name": "W64 на сервере с Linux — кавычки PowerShell",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "quotedFor(runtime.GOOS == \"windows\", s)",
+   "new": "quotedFor(runtime.GOOS != \"windows\", s)"
+  },
+  {
+   "name": "W65 PowerShell: «@» в начале — без кавычек",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "powershell && strings.HasPrefix(s, \"@\"),",
+   "new": "false && strings.HasPrefix(s, \"@\"),"
+  },
+  {
+   "name": "W66 служба, какой не бывает, идёт из таблицы в команду",
+   "file": "cmd/esgate/users.go",
+   "old": "\t\t\tif !users.ValidService(a) {",
+   "new": "\t\t\tif false && !users.ValidService(a) {"
+  },
+  {
+   "name": "W67 отдел, какого не бывает, идёт из таблицы в команду",
+   "file": "cmd/esgate/users.go",
+   "old": "if d != users.AllDepartments && !users.ValidDepartment(d) {",
+   "new": "if false && !users.ValidDepartment(d) {"
+  },
+  {
+   "name": "W68 «*» в столбце sees — ошибка",
+   "file": "cmd/esgate/users.go",
+   "old": "if d != users.AllDepartments && !users.ValidDepartment(d) {",
+   "new": "if !users.ValidDepartment(d) {"
+  },
+  {
+   "name": "W69 токен человека не напечатан, агент заведён — и ни слова",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "\terr := printToken(stdout, stderr, p, token, true)",
+   "new": "\tvar err error\n\tprintToken(stdout, stderr, p, token, true)"
+  },
+  {
+   "name": "W70 ⭐ о токене агента, который ожил с тёзкой, — ни слова (P-1139)",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "\tif len(left) == 0 || p.Owner != \"\"",
+   "new": "\tif true || len(left) == 0 || p.Owner != \"\""
+  },
+  {
+   "name": "W71 о только что заведённом агенте — как об оставшемся",
+   "file": "cmd/esgate/agentkey.go",
+   "old": "\twarnWoken(before, p, stderr)",
+   "new": "\t_ = before\n\twarnWoken(f.People, p, stderr)"
+  },
+  {
+   "name": "W72 add об оставшихся агентах молчит",
+   "file": "cmd/esgate/users.go",
+   "old": "\twarnWoken(before, p, stderr)\n\tif p.Owner",
+   "new": "\t_ = before\n\tif p.Owner"
+  },
+  {
+   "name": "W73 issue об оставшихся агентах молчит",
+   "file": "cmd/esgate/users.go",
+   "old": "\tfor _, p := range f.People[len(before):] {",
+   "new": "\tfor _, p := range f.People[:0] {"
   }
  ]
 }

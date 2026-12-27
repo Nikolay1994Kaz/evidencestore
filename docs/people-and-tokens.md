@@ -189,7 +189,7 @@ nobody answers for nightly-report now: no service lets it in until another owner
 
 Then check three things:
 
-1. **Their agent and their scripts.** The second line names the agents that this person answered for. They have stopped. Name another owner, or revoke them too.
+1. **Their agent and their scripts.** The second line names the agents that this person answered for. They have stopped. Name another owner, or revoke them too. An agent that stays on the list works again, with its old token, as soon as somebody with the same name is added. The command then warns and names the agent.
 2. **The chat.** If the chat's entry has a `domain`, it may name people who are not on the list. The person then comes back as someone without an entry. Close their account in the chat, or keep their line on the list with an `access` that lacks `llm`.
 3. **Other machines.** A service on another machine reads its own copy of the file. Copy the file there.
 
@@ -363,6 +363,8 @@ The commands exit with 0 when the change is written, with 1 when it is refused, 
 
 A command checks the new list the way a service does, and writes nothing if the list would be wrong. The previous file stays next to it as `users.json.bak`. The command writes into the file itself and does not replace it, so the rights of the file stay as they are.
 
+Commands that run at the same time wait for each other. While a command works, it holds the empty file `users.json.lock` next to the list. A command does not write over a list that somebody has changed by hand in the meantime. If the disk is full, the command says so and the list stays as it was.
+
 ## Fields of the users file
 
 You can also keep the file by hand. `esgate -new-token` prints a token and its `token_sha256`. `esmcp -new-token` makes the same kind of token.
@@ -440,6 +442,10 @@ The gateway refuses with `403` and leaves no receipt. The message is for the per
 | `petrova-agent is an agent, and approve is for people: …` | Only a person opens the pages for people | Give the page to the person |
 | `-owner petrova is not on the list: …`, `… is not a person: …` | A script needs a person on the list | Add the person first |
 | `the list would be wrong, so … is not written: …` | The change breaks a rule of the file | Read the end of the message. Nothing was changed |
+| `warning: from now on smirnova answers for smirnova-agent: …` | An agent of a former smirnova stayed on the list, and its old token works again | `renew` gives the agent a new token, `revoke` takes it off the list |
+| `another command has been changing … for more than 10s, …` | Another `esgate users` still works on the list, for example `issue -csv -` that waits for its table | Let it end, and run your command again |
+| `… was changed while this command ran, …` | Somebody saved the file by hand in the meantime | Run the command again |
+| `… is on the list, but the token could not be printed: …` | The token went into a file, and the disk is full | Free the disk, and make a new token with the command in the message |
 | `issue: people.csv line 4: name "…": …` | The cell holds a full name or Cyrillic letters | Write the login |
 | `issue: … the file is read as Windows-1251 …` | The sheet has letters that this encoding lacks | Save it as «CSV UTF-8» |
 

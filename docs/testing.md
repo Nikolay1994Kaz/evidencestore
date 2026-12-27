@@ -285,10 +285,10 @@ There are **88 sets with more than 4,000 bugs** in [`scripts/mutations/`](../scr
 | Set | Part of the code | Bugs |
 |---|---|---|
 | `store` | the store and the proofs | 605 |
-| `httpsys` | `esmcp` for HTTP systems | 266 |
+| `httpsys` | `esmcp` for HTTP systems | 272 |
 | `cosign` | the cosigning witness | 128 |
 | `tsarevoke` | revoked certificates of a time-stamp service | 119 |
-| `approval` | approvals by a person | 103 |
+| `approval` | approvals by a person | 104 |
 | `private` | the private check of the gateway | 95 |
 | `edge` | the collector and the intake of the store | 93 |
 | `mcp1c` | `esmcp` for 1C | 92 |
