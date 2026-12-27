@@ -215,7 +215,8 @@ pre + .why-box { margin-top:10px; }
 .call { margin:6px 0 10px; }
 .call small { color:var(--muted); display:block; }
 .me { color:var(--muted); font-size:13px; flex-basis:100%; }
-/* Свой журнал: людей для выбора нет, и своё имя в каждой строке ни к чему. */
+/* Свой журнал: людей для выбора нет, и своё имя в каждой строке ни к чему. С агентом,
+   у которого свой токен, в нём уже двое, и класса own нет. */
 .own main { grid-template-columns:1fr; } .own aside { display:none; } .own #requests .person { display:none; }
 .resume { font-size:13px; color:var(--muted); }
 .fcount { font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; }

@@ -1,12 +1,14 @@
 {
  "packages": [
+  "./internal/users/",
+  "./internal/approver/",
   "./internal/view/",
   "./internal/openurl/",
   "./cmd/essetup/",
   "./cmd/esview/"
  ],
- "run": "^Test(Own|Pass|Journal|Page|Command|ConfigUsersFile|RunOwnJournal)",
- "note": "Свой журнал (DECISIONS п. 134): кого и к чему пускает страница, что она говорит о сервере, одноразовый билет входа, essetup -journal.",
+ "run": "^Test(Own|Pass|Journal|Page|Command|ConfigUsersFile|RunOwnJournal|APerson|AnAgent|Sees)",
+ "note": "Свой журнал (DECISIONS п. 134): кого и к чему пускает страница, что она говорит о сервере, одноразовый билет входа, essetup -journal. Свои агенты (п. 154) видны их человеку всегда, и только ему одному сверх отделов",
  "mutations": [
   {
    "name": "O1 своих запросов на странице не видно (P-981)",
@@ -35,7 +37,7 @@
   {
    "name": "O5 свой журнал показывает и отделы из sees",
    "file": "internal/view/server.go",
-   "old": "\t\t\t\tv = ownViewer(p)\n",
+   "old": "\t\t\t\tv = ownViewer(p, s.users.People())\n",
    "new": "\t\t\t\tv = newViewer(p, s.users.People())\n"
   },
   {
@@ -47,8 +49,8 @@
   {
    "name": "O7 сводка своего журнала — о первом попавшемся",
    "file": "internal/view/own.go",
-   "old": "\t\t\t\tif u.User == v.name {",
-   "new": "\t\t\t\tif u.User != v.name {"
+   "old": "\t\t\t\tif !v.sees(u.User) {\n",
+   "new": "\t\t\t\tif false {\n"
   },
   {
    "name": "O8 файлы и счёт источников действий видны всем",
@@ -175,6 +177,48 @@
    "file": "internal/view/own.go",
    "old": "Read: st.Read, Tickets: st.Tickets, Restored: st.Restored.plain()}",
    "new": "Read: st.Read, Restored: st.Restored.plain()}"
+  },
+  {
+   "name": "O29 ⭐ своих агентов человек не видит",
+   "file": "internal/users/users.go",
+   "old": "\tfor _, name := range OwnAgents(p, people) {\n\t\tnames[name] = true\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "O30 ⭐ человеку видны агенты всех",
+   "file": "internal/users/users.go",
+   "old": "\t\tif e.Owner != \"\" && e.Owner == p.Name {\n",
+   "new": "\t\tif e.Owner != \"\" {\n"
+  },
+  {
+   "name": "O31 сводка своего журнала — без его агентов",
+   "file": "internal/view/own.go",
+   "old": "\t\t\t\tif !v.sees(u.User) {\n",
+   "new": "\t\t\t\tif u.User != v.name {\n"
+  },
+  {
+   "name": "O32 первый запрос в сводке — не самый ранний",
+   "file": "internal/view/own.go",
+   "old": "u.First.Before(st.Since)",
+   "new": "u.First.After(st.Since)"
+  },
+  {
+   "name": "O33 последний запрос в сводке — не самый поздний",
+   "file": "internal/view/own.go",
+   "old": "\t\t\t\tif u.Last.After(st.Last) {\n",
+   "new": "\t\t\t\tif u.Last.Before(st.Last) {\n"
+  },
+  {
+   "name": "O34 странице не сказано, что у человека есть агенты",
+   "file": "internal/view/server.go",
+   "old": "\"agents\": names(v.agents)",
+   "new": "\"agents\": names(nil)"
+  },
+  {
+   "name": "O35 свой журнал открывает и отделы из sees",
+   "file": "internal/view/own.go",
+   "old": "\tp.Sees = nil\n",
+   "new": ""
   }
  ]
 }

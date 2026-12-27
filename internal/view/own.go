@@ -1,11 +1,12 @@
 package view
 
-// СВОЙ ЖУРНАЛ (DECISIONS, п. 134). Кому открыта страница, тот видит и свои
+// СВОЙ ЖУРНАЛ (DECISIONS, пп. 134, 154). Кому открыта страница, тот видит и свои
 // запросы, а не только отделы из sees. С own_journal её открывает и любой
 // сотрудник, которому можно к шлюзу: его личный токен показывает ему его
 // запросы — и больше ничьи. Настройка, а не правило: токен лежит на его машине
 // в файлах клиентов, и с ней копия токена открывала бы не только шлюз, но и
-// историю этого человека.
+// историю этого человека. Свои — и запросы его агентов, у которых свой токен
+// (owner): за них отвечает он.
 //
 // Токена своего человек обычно не видел: его машину настроила программа. Вход
 // для него — ссылка с одноразовым билетом (passes): программа с токеном берёт
@@ -23,9 +24,11 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
-// ownViewer — сотрудник, которому открыт только его журнал.
-func ownViewer(p users.Entry) *viewer {
-	return &viewer{name: p.Name, own: true, only: map[string]bool{p.Name: true}}
+// ownViewer — сотрудник из списка people, которому открыт только его журнал: отделы из
+// его sees — для тех, у кого есть страница.
+func ownViewer(p users.Entry, people []users.Entry) *viewer {
+	p.Sees = nil
+	return newViewer(p, people)
 }
 
 // status — сводка для смотрящего. Своему журналу — о его запросах: ни файлов
@@ -38,8 +41,14 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		if list, err = s.src.ListUsers(); err == nil {
 			st = Status{Store: st.Store, Read: st.Read, Tickets: st.Tickets, Restored: st.Restored.plain()}
 			for _, u := range list {
-				if u.User == v.name {
-					st.Requests, st.Since, st.Last = u.Requests, u.First, u.Last
+				if !v.sees(u.User) {
+					continue
+				}
+				if st.Requests += u.Requests; st.Since.IsZero() || u.First.Before(st.Since) {
+					st.Since = u.First
+				}
+				if u.Last.After(st.Last) {
+					st.Last = u.Last
 				}
 			}
 		}

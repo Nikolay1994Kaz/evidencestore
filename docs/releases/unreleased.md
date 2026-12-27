@@ -74,6 +74,7 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 
 - A request that the office's own model answered in place of the cloud has the reason «облако не отвечало» and a link to the attempt before it. A page that keeps its list in PostgreSQL moves its tables to version 7 at the first start. An older `esview` does not open them after that.
 - The tab of actions says who acted. Under the name of a person whose agent came with the personal token stands «действовал агент этого человека».
+- **A person always sees their own agents.** The requests and the actions of an agent that has a token of its own stand under its own name. A manager who does not see their own department, and a person who sees only themselves, did not find them on the page. Now everybody sees the agents that they answer for (`owner`), on this page and on the page of approvals. Whose changes a person may allow has not changed: never those of their own agent ([Who sees what](../manager-page.md#who-sees-what)).
 
 **The installers**
 

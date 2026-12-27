@@ -29,16 +29,18 @@ A person's line in the [users file](people-and-tokens.md) decides:
 
 | In the users file | What the person sees |
 |---|---|
-| `"access": ["view"]`, no `sees` | Their own requests |
-| `"access": ["view"]`, `"sees": ["Sales"]` | Their own requests, and those of the department Sales |
+| `"access": ["view"]`, no `sees` | Their own requests, and those of their agents |
+| `"access": ["view"]`, `"sees": ["Sales"]` | Their own requests, those of their agents, and those of the department Sales |
 | `"access": ["view"]`, `"sees": ["*"]` | Everyone's requests, also those of people without a department and of names that are not on the list |
-| No `view` | Nothing. With [`own_journal`](#everyones-own-journal), their own requests |
+| No `view` | Nothing. With [`own_journal`](#everyones-own-journal), their own requests and those of their agents |
 
-A request of a person you do not see is not in the list, not in the counts and not in the search. Its address answers as if it did not exist. An agent with an entry of its own, such as [the agent of a manager](people-and-tokens.md#a-manager-and-their-agent) or a script that runs at night, belongs to the department of the person who answers for it, unless it has a department itself. So a manager sees what their own agent asked when they see their own department.
+A request of a person you do not see is not in the list, not in the counts and not in the search. Its address answers as if it did not exist.
+
+**Your agents** are the entries of the users file that name you as their `owner`: [the agent of a manager](people-and-tokens.md#a-manager-and-their-agent), or a script that runs at night. You always see what they asked and did, whatever your `sees` says. For everybody else such an agent belongs to the department of the person who answers for it, unless it has a department itself.
 
 ## The list of requests
 
-The tab «Запросы к моделям» (requests to the models) has the employees on the left, with their department, number of requests, last activity and errors, and the requests on the right, newest first. Click an employee to see only their requests. If you see only your own requests, there is no list of employees.
+The tab «Запросы к моделям» (requests to the models) has the employees on the left, with their department, number of requests, last activity and errors, and the requests on the right, newest first. Click an employee to see only their requests. If you see only yourself, there is no list of employees; if you have an agent with a token of its own too, the list has the two of you.
 
 ![The requests of one employee. The counts say: 3 to the cloud, 0 private to the cloud, 1 to the office's own model, 0 refused. A question with an IIN went to the own model, and the IIN is hidden. A question about an order went to the cloud, with two steps of the agent folded under it](assets/requests.png)
 
@@ -121,7 +123,7 @@ When requests carry a task number, the tab «Задачи» shows each task with
 
 ## Everyone's own journal
 
-What the gateway keeps about a person is of use to that person too: which conversation had the command that worked, or what the agent did last Tuesday. With `"own_journal": true` in the [settings](#reference-settings), everyone who may use the gateway can open the page with the token they have already. They see their own requests and nobody else's, with the same search, counts and cards. The tab of tasks has the tasks named in their own requests, with their own part of each. Of the server's state they see only the number of their requests.
+What the gateway keeps about a person is of use to that person too: which conversation had the command that worked, or what the agent did last Tuesday. With `"own_journal": true` in the [settings](#reference-settings), everyone who may use the gateway can open the page with the token they have already. They see their own requests, those of [their agents](#who-sees-what), and nobody else's, with the same search, counts and cards. The tab of tasks has the tasks named in these requests, with their own part of each. Of the server's state they see only the number of their requests.
 
 **The way in.** An employee usually never saw their token. This command opens the page, signed in:
 
@@ -131,11 +133,11 @@ essetup -journal https://gate.office.example:8096
 
 It takes the token from the settings on this machine, gets a one-time pass for it and opens the browser. The pass works once, for one minute, so neither the browser's history nor the list of processes holds the token. The command needs no administrator rights and changes nothing. For a shortcut on the desktop, add `-no-pause`.
 
-**Back into a conversation.** The card of your own request names the command that goes on with it on the machine where it was held: `claude --resume …` or `codex resume …`.
+**Back into a conversation.** The card of a request of yours or of your agent names the command that goes on with it on the machine where it was held: `claude --resume …` or `codex resume …`.
 
-**Why it is off by default.** The token lies in the settings of Claude Code and Codex, where every program of that person can read it, an agent too. With a copy of it, somebody can send requests in that person's name. With `own_journal`, they can also read what the person asked before.
+**Why it is off by default.** The token lies in the settings of Claude Code and Codex, where every program of that person can read it, an agent too. With a copy of it, somebody can send requests in that person's name. With `own_journal`, they can also read what the person and their agents asked before.
 
-An agent with a token of its own has no journal. `essetup -journal` on the machine of [a manager](people-and-tokens.md#a-manager-and-their-agent) finds the agent's token, and the page does not take it: a manager types their own token. A person with `view` sees their own requests without this setting.
+An agent with a token of its own opens no journal: what it did is in the journal of the person who answers for it. `essetup -journal` on the machine of [a manager](people-and-tokens.md#a-manager-and-their-agent) finds the agent's token, and the page does not take it: a manager types their own token. A person with `view` sees their own requests without this setting.
 
 ## What agents did in the databases
 
@@ -385,8 +387,8 @@ Every call needs `Authorization: Bearer <token>` and shows what that person may 
 
 | Call | What it returns |
 |---|---|
-| `GET /api/status` | How many receipts were read, whoever's they are, how many are not intact, `problems`, `since`, the time of the earliest request, and `restored`, when the server came back from a copy (`at`) and when that copy was made (`copied`). For a person who sees only themselves: their own requests |
-| `GET /api/me` | Who is looking, which departments they see, `own` when they see only themselves, `actions` when the page has servers' receipts |
+| `GET /api/status` | How many receipts were read, whoever's they are, how many are not intact, `problems`, `since`, the time of the earliest request, and `restored`, when the server came back from a copy (`at`) and when that copy was made (`copied`). For a person who sees only themselves and their agents: these requests |
+| `GET /api/me` | Who is looking, `agents`, the agents they answer for, which departments they see, `own` when they see no department, only themselves and their agents, `actions` when the page has servers' receipts |
 | `GET /api/users` | The employees with their totals. `silent` marks the silent ones, and `token_expired` a token past its term. People who never sent a request come last, with `requests` 0 |
 | `GET /api/requests?user=&department=&from=&to=&q=&route=&why=&session=&ticket=&before=&limit=` | The list. `route`: `local`, `cloud`, `refused`, `exposed`. `why`: a reason, such as `iin`, `card`, `sticky`, `route`, `task`, `down` |
 | `GET /api/requests/{req}` | One request with its whole text, its actions (`acts`) and, for one that followed its conversation to the office's own model, the request that sent it there (`cause`). While the cloud did not answer, `cause` is the attempt at the cloud, and that attempt has `instead`: the request that the office's own model answered |

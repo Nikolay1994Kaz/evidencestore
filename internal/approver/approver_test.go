@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -302,6 +303,48 @@ func TestWhoDecides(t *testing.T) {
 		if code, why := b.decide("t-director", ref, true, ""); code != 200 {
 			t.Errorf("another person: %d %s", code, why)
 		}
+	}
+}
+
+// Запрос своего агента человек видит всегда, есть ли его отдел в sees (п. 154): что он
+// ждёт, что выполнится и кто решил. Решить о нём он по-прежнему не может, и другим
+// агент от этого виднее не стал.
+func TestAPersonWatchesTheirOwnAgent(t *testing.T) {
+	b := newBench(t)
+	path := filepath.Join(t.TempDir(), "users.json")
+	if err := os.WriteFile(path, []byte(`{"users": [
+  {"name": "petrova", "token_sha256": "`+hash("t-petrova")+`", "access": ["approve"], "department": "Дирекция"},
+  {"name": "petrova-agent", "token_sha256": "`+hash("t-petrova-agent")+`", "access": ["pg-shop"], "owner": "petrova"},
+  {"name": "sidorova", "token_sha256": "`+hash("t-sidorova")+`", "access": ["approve"], "department": "Склад", "sees": ["Склад"]},
+  {"name": "director", "token_sha256": "`+hash("t-director")+`", "access": ["approve"], "sees": ["*"]}
+]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if b.list, err = users.Load(path, users.Options{Service: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	b.start()
+	ref := b.ask(x, "petrova-agent", map[string]any{"sql": "DELETE FROM cart", "owner": "petrova"}, 60)
+	if list := b.requests("t-petrova"); len(list) != 1 || !list[0].Mine || list[0].Status != Waiting {
+		t.Fatalf("petrova's list: %+v", list)
+	}
+	if d := b.open("t-petrova", ref); !d.Mine || !slices.Equal(d.Parts, []string{"DELETE FROM cart"}) {
+		t.Errorf("petrova opens it: %+v", d)
+	}
+	for _, allow := range []bool{true, false} {
+		if code, why := b.decide("t-petrova", ref, allow, ""); code != 403 || !strings.Contains(why, "another person") {
+			t.Errorf("petrova decides on her own agent: %d %s", code, why)
+		}
+	}
+	if list, code := b.requests("t-sidorova"), b.call("t-sidorova", "GET", "/api/requests/"+ref, nil, nil); len(list) != 0 || code != 404 {
+		t.Errorf("another department: %+v, %d", list, code)
+	}
+	if code, why := b.decide("t-director", ref, true, ""); code != 200 {
+		t.Fatalf("another person: %d %s", code, why)
+	}
+	if list := b.requests("t-petrova"); len(list) != 1 || list[0].Status != Allowed || list[0].By != "director" {
+		t.Errorf("petrova's list after the decision: %+v", list)
 	}
 }
 

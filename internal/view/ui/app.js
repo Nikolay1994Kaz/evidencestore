@@ -497,6 +497,9 @@ function seenMark(e) {
 // solo — журнал одного человека на его машине (esme, п. 135): шлюза и
 // начальника в нём нет, и слов о них — тоже. progOf — чем спрашивали.
 const solo = () => !!(state.me && state.me.personal);
+// ownAgents — агенты со своим токеном, за которых отвечает смотрящий: их запросы он
+// видит всегда.
+const ownAgents = () => (state.me && state.me.agents) || [];
 const progOf = (e) => programName((e.seen || "").split(" ")[0]);
 
 // modelOf — модель: из квитанции запроса, а у вопроса Claude Code мимо шлюза —
@@ -936,7 +939,7 @@ function renderStatus(s) {
   renderRestored(s.restored);
   // Свой журнал: о чужих квитанциях и файлах сервера ему не говорят.
   if (state.me && state.me.own) {
-    box.append("Ваших запросов: " + num(s.requests) + (state.since ? " · первый: " + when(s.since) : "") + " · последний: " + when(s.last));
+    box.append((ownAgents().length ? "Запросов ваших и ваших агентов: " : "Ваших запросов: ") + num(s.requests) + (state.since ? " · первый: " + when(s.since) : "") + " · последний: " + when(s.last));
     return;
   }
   box.append("Квитанций: " + num(s.receipts) + " · запросов: " + num(s.requests) + " · ");
@@ -1173,10 +1176,10 @@ async function showDetail(req) {
 
 // resumeOf — команда, которой человек продолжит этот разговор у себя: номер
 // сеанса в журнале — тот же, по которому его знает программа. Только в своём
-// запросе: чужой разговор лежит на чужой машине. "" — продолжить нечем (чат,
-// сайт, служебный запрос, программа своего сеанса не назвала).
+// запросе и в запросе своего агента: чужой разговор лежит на чужой машине. "" —
+// продолжить нечем (чат, сайт, служебный запрос, программа своего сеанса не назвала).
 function resumeOf(d) {
-  if (!state.me || d.user !== state.me.viewer || d.via || byBrowser(d) || d.class === "auxiliary") return "";
+  if (!state.me || d.user !== state.me.viewer && !ownAgents().includes(d.user) || d.via || byBrowser(d) || d.class === "auxiliary") return "";
   return talkOf(d.api, d.session);
 }
 
@@ -1507,7 +1510,7 @@ function renderTickets(rows) {
   const filtered = state.user || state.dept || $("q").value.trim() || $("from").value || $("to").value;
   $("t-empty").hidden = rows.length > 0;
   $("t-empty").textContent = filtered ? "Под этот отбор задач нет."
-    : state.me && state.me.own ? "В ваших запросах номеров задач нет."
+    : state.me && state.me.own ? (ownAgents().length ? "В ваших запросах и запросах ваших агентов номеров задач нет." : "В ваших запросах номеров задач нет.")
     : state.me && !state.me.all ? "В запросах сотрудников ваших отделов номеров задач нет."
     : "Номеров задач в запросах пока нет.";
 }
@@ -1534,7 +1537,7 @@ function renderTask(p) {
     return;
   }
   box.append(el("p", { class: "hint", text: "По тексту запросов: номер назвал сотрудник, и он мог ошибиться или взяться за новую задачу, не назвав её."
-    + (state.me && state.me.own ? " Показаны только ваши запросы." : state.me && !state.me.all ? " Показаны только сотрудники ваших отделов." : "") }));
+    + (state.me && state.me.own ? (ownAgents().length ? " Показаны только ваши запросы и запросы ваших агентов." : " Показаны только ваши запросы.") : state.me && !state.me.all ? " Показаны только сотрудники ваших отделов." : "") }));
 
   const tiles = el("div", { class: "tiles" });
   const tile = (n, what, note, click) => {
@@ -1932,7 +1935,7 @@ function renderActionsStatus(st) {
   const box = $("status");
   box.textContent = "";
   renderRestored(st.restored);
-  if (state.me && state.me.own) { box.append(state.me.personal ? "Что агенты сделали с вашими файлами: копии — на этом компьютере" : "Действия вашего агента в базах"); return; }
+  if (state.me && state.me.own) { box.append(state.me.personal ? "Что агенты сделали с вашими файлами: копии — на этом компьютере" : ownAgents().length ? "Действия ваших агентов в базах" : "Действия вашего агента в базах"); return; }
   box.append("Серверов: " + num(st.sources.length) + " · квитанций: " + num(st.receipts) + " · действий: " + num(st.actions) + " · ");
   box.append(st.not_intact ? el("span", { class: "bad", text: "при чтении файлов не целы: " + num(st.not_intact) })
     : el("span", { class: "ok", text: "при чтении файлов все целы" }));
@@ -2160,16 +2163,17 @@ function showLogin(msg) {
 async function whoami() {
   try { state.me = await api("/api/me"); } catch (e) { return; }
   const me = $("me");
-  const own = state.me.own;
-  document.body.classList.toggle("own", own);
+  const own = state.me.own, agents = ownAgents().length > 0;
+  document.body.classList.toggle("own", own && !agents);
   document.body.classList.toggle("personal", solo());
   $("title").textContent = own ? "Мои запросы к ИИ" : "Запросы сотрудников к ИИ";
   document.title = $("title").textContent + (solo() ? " — esme" : " — esview");
-  $("th-who").textContent = own ? "Откуда" : "Сотрудник";
+  $("th-who").textContent = !own ? "Сотрудник" : agents ? "Кто" : "Откуда";
+  $("people").textContent = own ? "Вы и ваши агенты" : "Сотрудники";
   $("tab-actions-name").textContent = state.me.personal ? "Файлы" : "Действия в базах";
   $("a-chips").hidden = !!state.me.personal;
-  me.textContent = "Вы: " + state.me.viewer + (state.me.personal ? " · журнал ведётся на этом компьютере и никуда не уходит" : own ? " · здесь только ваши запросы — то же, что видит о них ваш руководитель"
-    : state.me.all ? " · видите всех" : " · видите: " + state.me.departments.join(", ") + " и свои запросы");
+  me.textContent = "Вы: " + state.me.viewer + (state.me.personal ? " · журнал ведётся на этом компьютере и никуда не уходит" : own ? " · здесь только ваши запросы" + (agents ? " и запросы ваших агентов" : "") + " — то же, что видит о них ваш руководитель"
+    : state.me.all ? " · видите всех" : " · видите: " + state.me.departments.join(", ") + (agents ? ", свои запросы и запросы своих агентов" : " и свои запросы"));
   me.hidden = false;
   const sel = $("dept");
   sel.textContent = "";

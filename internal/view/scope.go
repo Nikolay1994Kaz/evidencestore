@@ -3,11 +3,11 @@ package view
 // КТО СМОТРИТ И ЧТО ЕМУ ВИДНО (шаг 2.3, DECISIONS, п. 81). Со списком
 // сотрудников (Users) страница пускает по личному токену того, у кого в
 // access есть её служба, и показывает ему запросы только тех сотрудников,
-// чей отдел (department) есть в его sees, и его собственные; «*» — все, и люди
-// без отдела, и имена, которых в списке нет (агенты, ушедшие). Агент без
-// человека (owner, п. 124) без своего отдела — из отдела того, кто за него
-// отвечает (users.Departments). Кому открыты только свои — own.go. Без списка —
-// по одному общему токену, как раньше: кто с ним, видит всех.
+// чей отдел (department) есть в его sees, его собственные и его агентов (owner,
+// п. 154); «*» — все, и люди без отдела, и имена, которых в списке нет (агенты,
+// ушедшие). Агент без человека (owner, п. 124) без своего отдела — из отдела того,
+// кто за него отвечает (users.Departments). Кому открыты только свои — own.go. Без
+// списка — по одному общему токену, как раньше: кто с ним, видит всех.
 //
 // Кто что смотрел, пишется: открытие запроса — всегда, отбор списка (и
 // счёт маршрутов, и список сотрудников) — когда он новый для этого человека
@@ -30,14 +30,15 @@ import (
 )
 
 // viewer — кто смотрит. all — видит всех; иначе only — чьи запросы видит
-// (он сам и сотрудники его отделов), depts — эти отделы. own — отделов нет: он
-// видит только себя.
+// (он сам, его агенты agents и сотрудники его отделов), depts — эти отделы. own —
+// отделов нет: он видит только себя и своих агентов.
 type viewer struct {
-	name  string
-	all   bool
-	own   bool
-	only  map[string]bool
-	depts []string
+	name   string
+	all    bool
+	own    bool
+	only   map[string]bool
+	agents []string
+	depts  []string
 }
 
 type viewerKey struct{}
@@ -53,7 +54,7 @@ var sharedViewer = &viewer{name: "token", all: true}
 // newViewer — человек p из списка: кого он видит (users.Seen) и чьи это отделы
 // по списку people.
 func newViewer(p users.Entry, people []users.Entry) *viewer {
-	v := &viewer{name: p.Name}
+	v := &viewer{name: p.Name, agents: users.OwnAgents(p, people)}
 	if v.only, v.all = users.Seen(p, people); v.all {
 		for _, q := range people {
 			if q.Department != "" && !slices.Contains(v.depts, q.Department) {
