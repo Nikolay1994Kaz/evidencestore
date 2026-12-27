@@ -170,6 +170,7 @@ func TestRestoredSlotReadOnByTheLostCollector(t *testing.T) {
 	}
 	s.Close()
 	r.xact(owner, "UPDATE public.rv_acc SET note = 'while it is away' WHERE id = 4")
+	r.released()
 	r.exec(r.admin, "SELECT pg_replication_slot_advance('rv_slot', pg_current_wal_lsn())")
 	s = r.open()
 	defer s.Close()

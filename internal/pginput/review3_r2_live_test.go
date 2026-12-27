@@ -238,14 +238,7 @@ func TestR2Rev8SlotGoneWithoutSlotFileFalseUnknown(t *testing.T) {
 	}
 	s.Close()
 	os.Remove(filepath.Join(r.cfg.Dir, SlotFile))
-	// Процесс сервера, отдававший поток, после закрытия соединения уходит не
-	// сразу: пока слот занят им, его не удалить (тест так падал).
-	for i := 0; r.one(r.admin, "SELECT active::text FROM pg_replication_slots WHERE slot_name = 'rv_slot'") == "true"; i++ {
-		if i == 250 {
-			t.Fatal("the slot stays active after the collector closed")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	r.released()
 	r.exec(r.admin, "SELECT pg_drop_replication_slot('rv_slot')")
 	s = r.open() // пропуск и новый слот
 	r.exec(r.admin, "SELECT pg_terminate_backend(active_pid) FROM pg_replication_slots WHERE slot_name = 'rv_slot' AND active")

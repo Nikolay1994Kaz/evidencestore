@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/evidence"
@@ -108,6 +109,18 @@ func (r *reviewRig) open() *Source {
 		r.t.Fatal(err)
 	}
 	return s
+}
+
+// released ждёт, пока сервер отпустит слот: процесс, отдававший поток, после закрытия
+// соединения уходит не сразу, а занятый слот не сдвинуть и не удалить.
+func (r *reviewRig) released() {
+	r.t.Helper()
+	for i := 0; r.one(r.admin, "SELECT active::text FROM pg_replication_slots WHERE slot_name = 'rv_slot'") == "true"; i++ {
+		if i == 250 {
+			r.t.Fatal("the slot stays active after the collector closed")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func (r *reviewRig) index() string { return filepath.Join(r.cfg.Dir, pgtap.IndexFile) }
@@ -449,6 +462,7 @@ func TestReviewSlotMovedWhileAway(t *testing.T) {
 	s.Close()
 	r.gw.act(mcp, "UPDATE public.rv_acc SET note = 'by the agent while the collector is away' WHERE id = 2")
 	r.xact(owner, "UPDATE public.rv_acc SET note = 'by a person while the collector is away' WHERE id = 3")
+	r.released()
 	r.exec(repl, "SELECT pg_replication_slot_advance('rv_slot', pg_current_wal_lsn())")
 	s = r.open()
 	if _, err := s.ReadAll(context.Background()); err != nil {
