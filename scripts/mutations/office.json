@@ -246,8 +246,8 @@
   {
    "name": "S9 машина не знает нового сервера — молча",
    "file": "cmd/esgate/users.go",
-   "old": "\tif len(fresh) > 0 && p.Vouches == \"\"",
-   "new": "\tif len(fresh) > 9 && p.Vouches == \"\""
+   "old": "stderr) && len(fresh) > 0 && p.Vouches == \"\"",
+   "new": "stderr) && len(fresh) > 9 && p.Vouches == \"\""
   }
  ]
 }

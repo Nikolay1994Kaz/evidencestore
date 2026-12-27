@@ -30,6 +30,8 @@ const (
 type ReadsOf struct {
 	Agent  string `json:"agent"`
 	Source string `json:"source"`
+	// OfPerson — Agent — имя человека: читал его агент (Action.OfPerson).
+	OfPerson bool `json:"of_person,omitempty"`
 	// Reads — чтений; Failed — из них не удалось. Rows, Bytes — сколько ушло
 	// агенту (у неудачных — байты ошибки).
 	Reads  int   `json:"reads"`

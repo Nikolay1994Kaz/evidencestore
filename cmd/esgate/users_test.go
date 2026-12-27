@@ -735,7 +735,7 @@ func TestUsersSetupTakesTheServersOfTheAccess(t *testing.T) {
 		return strings.Join(s.Mcp, ",")
 	}
 
-	code, _, errs := usersRun(t, "", "add", "-name", "ivanov", "-access", "llm,pg-shop,view", "-setup", file)
+	code, _, errs := usersRun(t, "", "add", "-name", "ivanov", "-access", "llm,pg-shop", "-setup", file)
 	if code != 0 || mcp(file) != "pg-shop:8444" || !strings.Contains(errs, "the servers for their agents (pg-shop:8444)") {
 		t.Fatalf("add: %d %s; %s", code, errs, mcp(file))
 	}

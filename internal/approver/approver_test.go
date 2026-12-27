@@ -262,6 +262,9 @@ func TestWhoDecides(t *testing.T) {
 	// Имя ответственного в настройках сервера пишут руками: с другой буквы —
 	// тот же человек.
 	typed := b.ask("20261222T100002Z-aabbccddeeff", "nightly", map[string]any{"sql": "DELETE FROM a", "owner": "Petrova"}, 60)
+	// Пока запрос ждал, агента передали: просил он за ivanov, а отвечает теперь
+	// petrova. Он свой обоим (P-1138).
+	passed := b.ask("20261222T100003Z-aabbccddeeff", "nightly", map[string]any{"sql": "DELETE FROM b", "owner": "ivanov"}, 60)
 	for token, want := range map[string]int{"": 401, "no": 401, "t-kim": 401, "t-nightly": 403, "t-chat": 403, "t-petrova": 200, "t-director": 200} {
 		if code := b.call(token, "GET", "/api/requests", nil, nil); code != want {
 			t.Errorf("the list with the token %q: %d, want %d", token, code, want)
@@ -282,7 +285,7 @@ func TestWhoDecides(t *testing.T) {
 		}
 	}
 	// Своему агенту — нет: ни своему вызову, ни агенту, за которого отвечаешь.
-	for _, c := range []struct{ token, ref string }{{"t-ivanov", ref}, {"t-petrova", mine}, {"t-petrova", typed}} {
+	for _, c := range []struct{ token, ref string }{{"t-ivanov", ref}, {"t-petrova", mine}, {"t-petrova", typed}, {"t-ivanov", passed}, {"t-petrova", passed}} {
 		if d := b.open(c.token, c.ref); !d.Mine {
 			t.Errorf("%s: %s is not marked as their own", c.token, c.ref)
 		}
@@ -295,8 +298,10 @@ func TestWhoDecides(t *testing.T) {
 	if data, _ := os.ReadFile(b.own.Path); len(data) != 0 {
 		t.Fatalf("a decision was written: %s", data)
 	}
-	if code, why := b.decide("t-director", mine, true, ""); code != 200 {
-		t.Errorf("another person: %d %s", code, why)
+	for _, ref := range []string{mine, passed} {
+		if code, why := b.decide("t-director", ref, true, ""); code != 200 {
+			t.Errorf("another person: %d %s", code, why)
+		}
 	}
 }
 

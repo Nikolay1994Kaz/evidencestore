@@ -1,0 +1,302 @@
+{
+ "packages": [
+  "./internal/approval/",
+  "./internal/users/",
+  "./internal/approver/",
+  "./cmd/esmcp/",
+  "./cmd/esgate/",
+  "./cmd/esapprove/"
+ ],
+ "run": "^Test(OwnAgent|Deciders|Decides|WordsOfTheChecks|DecidersAreThoseThePageTakes|Sees|Nobody|StartsWithNobodyToDecide|SmallCompanyInTheDocs|PolicyCan|EndedTokenDecidesNothing|CheckSettings|CheckRules|CheckStart|CheckHTTP)",
+ "note": "Есть ли кому решать (DECISIONS, п. 147): кто может разрешить изменение агента — одно правило на страницу одобрений, сервер и проверки; esmcp -check и его запуск, esgate policy can и esapprove -check говорят, о чьих изменениях решить некому и почему. Сами правила «свой агент» и «чей отдел» у страницы и у сервера держат ещё наборы approval и viewers; конец работы установщиков проверяют scripts/linux-check.py и scripts/windows-check.ps1.",
+ "mutations": [
+  {
+   "name": "D1 ⭐ решает и тот, чей срок вышел",
+   "file": "internal/approval/people.go",
+   "old": "return p.Can(service) && !p.Expired }",
+   "new": "return p.Can(service) }"
+  },
+  {
+   "name": "D2 решает всякий, чей токен жив",
+   "file": "internal/approval/people.go",
+   "old": "return p.Can(service) && !p.Expired }",
+   "new": "return !p.Expired }"
+  },
+  {
+   "name": "D3 ⭐ решает агент",
+   "file": "internal/approval/people.go",
+   "old": "\t\tif p.Can(service) {\n",
+   "new": "\t\tif p.Can(service) || p.Owner != \"\" {\n"
+  },
+  {
+   "name": "D4 решает доверенная служба",
+   "file": "internal/approval/people.go",
+   "old": "\t\tif p.Can(service) {\n",
+   "new": "\t\tif p.Can(service) || p.Vouches != \"\" {\n"
+  },
+  {
+   "name": "D5 отделы людей не посмотрены",
+   "file": "internal/approval/people.go",
+   "old": "users.Sees(p, people)",
+   "new": "users.Sees(p, nil)"
+  },
+  {
+   "name": "D6 ⭐ проверка не знает, кто отвечает за агента",
+   "file": "internal/approval/people.go",
+   "old": "case Own(p.Name, agent, owner):",
+   "new": "case Own(p.Name, agent, \"\"):"
+  },
+  {
+   "name": "D7 проверка забыла, что сотрудник приходит и со своим токеном",
+   "file": "internal/approval/people.go",
+   "old": "case Own(p.Name, agent, owner):",
+   "new": "case Own(p.Name, \"\", owner):"
+  },
+  {
+   "name": "D8 о вышедшем сроке проверка не думает",
+   "file": "internal/approval/people.go",
+   "old": "case !Decides(p.Entry, d.service):",
+   "new": "case false:"
+  },
+  {
+   "name": "D9 ⭐ чужой отдел проверке не помеха",
+   "file": "internal/approval/people.go",
+   "old": "case !p.sees(agent):",
+   "new": "case false:"
+  },
+  {
+   "name": "D10 одного решающего проверке мало",
+   "file": "internal/approval/people.go",
+   "old": "case len(who) > 0:",
+   "new": "case len(who) > 1:"
+  },
+  {
+   "name": "D11 страницы нет ни у кого — причина пуста",
+   "file": "internal/approval/people.go",
+   "old": "case len(d.who) == 0:",
+   "new": "case false:"
+  },
+  {
+   "name": "D12 отдел агента в причине — чужой: отдел ответственного забыт",
+   "file": "internal/approval/people.go",
+   "old": "depts: users.Departments(people)}",
+   "new": "depts: nil}"
+  },
+  {
+   "name": "D13 у кого отдела нет и у кого есть — перепутаны",
+   "file": "internal/approval/people.go",
+   "old": "dept != \"\" {",
+   "new": "dept == \"\" {"
+  },
+  {
+   "name": "D14 причина названа, когда она у двоих",
+   "file": "internal/approval/people.go",
+   "old": "if len(x.who) > 0 {",
+   "new": "if len(x.who) > 1 {"
+  },
+  {
+   "name": "D15 двое «has»",
+   "file": "internal/approval/people.go",
+   "old": "\t\t\tif len(x.who) > 1 {\n\t\t\t\thas",
+   "new": "\t\t\tif false {\n\t\t\t\thas"
+  },
+  {
+   "name": "D16 имён в строке — сколько есть",
+   "file": "internal/approval/people.go",
+   "old": "const maxNames = 8",
+   "new": "const maxNames = 80"
+  },
+  {
+   "name": "D17 девятое имя пропало без «and 1 more»",
+   "file": "internal/approval/people.go",
+   "old": "n > 0 {",
+   "new": "n > 1 {"
+  },
+  {
+   "name": "D18 одна строка — «1 rows»",
+   "file": "internal/approval/people.go",
+   "old": "\tcase 1:\n\t\treturn \"changes of more than 1 row\"\n",
+   "new": ""
+  },
+  {
+   "name": "D19 порог ноль назван порогом",
+   "file": "internal/approval/people.go",
+   "old": "\tcase 0:\n\t\treturn \"changes\"\n",
+   "new": ""
+  },
+  {
+   "name": "D20 без списка сотрудников проверка падает",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "\tif people == nil {\n\t\treturn nil\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "D21 сказано и о том, кто только читает",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "if !g.Approve || cfg.System == \"http\" && g.ApproveOver > 0 {",
+   "new": "if cfg.System == \"http\" && g.ApproveOver > 0 {"
+  },
+  {
+   "name": "D22 порог, который система с HTTP API не спросит, — беда",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "if !g.Approve || cfg.System == \"http\" && g.ApproveOver > 0 {",
+   "new": "if !g.Approve {"
+  },
+  {
+   "name": "D23 система с HTTP API не проверена",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "if !g.Approve || cfg.System == \"http\" && g.ApproveOver > 0 {",
+   "new": "if !g.Approve || cfg.System == \"http\" {"
+  },
+  {
+   "name": "D24 ⭐ кто отвечает за агента, не спрошено",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "deciders.About(p.Name, owner)",
+   "new": "deciders.About(p.Name, \"\")"
+  },
+  {
+   "name": "D25 ⭐ молчит, когда решать некому",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "\t\tif len(who) > 0 {\n\t\t\treturn\n",
+   "new": "\t\tif len(who) >= 0 {\n\t\t\treturn\n"
+  },
+  {
+   "name": "D26 говорит и о тех, о ком решить есть кому",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "\t\tif len(who) > 0 {\n\t\t\treturn\n",
+   "new": "\t\tif len(who) > 1 {\n\t\t\treturn\n"
+  },
+  {
+   "name": "D27 порог не назван",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "k := same{g.ApproveOver, why}",
+   "new": "k := same{0, why}"
+  },
+  {
+   "name": "D28 на каждого агента — своя строка с теми же именами",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "if !slices.Contains(about, k) {",
+   "new": "if !slices.Contains(about, k) || true {"
+  },
+  {
+   "name": "D29 агенты из настроек сервера забыты",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "\t\tlook(policy.Person{Name: a.Name}, a.Owner)\n",
+   "new": "\t\t_ = a\n"
+  },
+  {
+   "name": "D30 агент, которого сервер не пустит, — беда",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "if e.Allowed && !e.Expired {",
+   "new": "if !e.Expired {"
+  },
+  {
+   "name": "D31 агент, чей срок вышел, — беда",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "if e.Allowed && !e.Expired {",
+   "new": "if e.Allowed {"
+  },
+  {
+   "name": "D32 правило по отделу проверке не видно",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "look(policy.Person{Name: e.Name, Department: e.Department}, e.Owner)",
+   "new": "look(policy.Person{Name: e.Name}, e.Owner)"
+  },
+  {
+   "name": "D33 ⭐ ответственный из списка забыт",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "look(policy.Person{Name: e.Name, Department: e.Department}, e.Owner)",
+   "new": "look(policy.Person{Name: e.Name, Department: e.Department}, \"\")"
+  },
+  {
+   "name": "D34 решают те, кому открыта страница руководителя",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "approval.NewDeciders(list, users.Approve)",
+   "new": "approval.NewDeciders(list, users.View)"
+  },
+  {
+   "name": "D35 что сделать, не сказано",
+   "file": "cmd/esmcp/undecided.go",
+   "old": "\tif len(out) > 0 {\n\t\tout = append(out",
+   "new": "\tif false {\n\t\tout = append(out"
+  },
+  {
+   "name": "D36 ⭐ запуск молчит",
+   "file": "cmd/esmcp/main.go",
+   "old": "slices.Concat(uselessWords(cfg, rules.Rules()), undecided(cfg, rules.Rules(), people))",
+   "new": "slices.Concat(uselessWords(cfg, rules.Rules()), undecided(cfg, rules.Rules(), nil))"
+  },
+  {
+   "name": "D37 ⭐ -check молчит",
+   "file": "cmd/esmcp/main.go",
+   "old": "range undecided(cfg, f.Rules(), people) {",
+   "new": "range undecided(cfg, f.Rules(), people)[:0] {"
+  },
+  {
+   "name": "D38 новые правила (-rules) проверены без людей",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tif cfg.Approvals != nil {\n\t\tpeople, err := loadPeople",
+   "new": "\tif cfg.Approvals != nil && whole {\n\t\tpeople, err := loadPeople"
+  },
+  {
+   "name": "D39 список не прочесть — сказано дважды",
+   "file": "cmd/esmcp/main.go",
+   "old": "if err != nil && !whole {",
+   "new": "if err != nil {"
+  },
+  {
+   "name": "D40 список не прочесть — не сказано",
+   "file": "cmd/esmcp/main.go",
+   "old": "if err != nil && !whole {",
+   "new": "if false {"
+  },
+  {
+   "name": "D41 ⭐ предупреждение — отказ",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\t\tfmt.Fprintln(stdout, \"warning:\", w)\n",
+   "new": "\t\t\tfmt.Fprintln(stdout, \"warning:\", w)\n\t\t\tcode = 1\n"
+  },
+  {
+   "name": "D42 о списке сказано и серверу без одобрений",
+   "file": "cmd/esmcp/main.go",
+   "old": "\tif cfg.Approvals != nil {\n\t\tpeople, err := loadPeople",
+   "new": "\tif true {\n\t\tpeople, err := loadPeople"
+  },
+  {
+   "name": "D43 policy can: кто решает, сказано и там, где решать нечего",
+   "file": "cmd/esgate/policy.go",
+   "old": "\tif g.Approve {\n",
+   "new": "\tif true {\n"
+  },
+  {
+   "name": "D44 policy can: ответственный за агента решает о нём",
+   "file": "cmd/esgate/policy.go",
+   "old": "About(p.Name, p.Owner); len(who) > 0 {",
+   "new": "About(p.Name, \"\"); len(who) > 0 {"
+  },
+  {
+   "name": "D45 policy can: одного решающего мало",
+   "file": "cmd/esgate/policy.go",
+   "old": "About(p.Name, p.Owner); len(who) > 0 {",
+   "new": "About(p.Name, p.Owner); len(who) > 1 {"
+  },
+  {
+   "name": "D46 policy can: решают те, кому открыта страница руководителя",
+   "file": "cmd/esgate/policy.go",
+   "old": "approval.NewDeciders(people, users.Approve)",
+   "new": "approval.NewDeciders(people, users.View)"
+  },
+  {
+   "name": "D47 esapprove: решает и тот, чей срок вышел",
+   "file": "cmd/esapprove/main.go",
+   "old": "case !approval.Decides(p, service):",
+   "new": "case !p.Allowed:"
+  },
+  {
+   "name": "D48 esapprove: решает тот, кто никого не видит",
+   "file": "cmd/esapprove/main.go",
+   "old": "case len(p.Sees) == 0:",
+   "new": "case false:"
+  }
+ ]
+}
