@@ -425,13 +425,15 @@ try {
 
     # 5b2. Облако не отвечает (-LocalWhenDown, п. 148): облаком маршрута назван
     # порт, который никто не слушает; отвечает локальная модель со своим ключом.
-    # Следующий запуск параметр помнит, off его снимает.
+    # Следующий запуск параметр помнит, off его снимает. Хранилища у проверки нет,
+    # и не работает из служб один сборщик — как и у запусков выше.
+    $only = 'not running: escollect-llm-gate\.'
     $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
     $g.routes[0].upstream = "http://127.0.0.1:9/v1"
     [IO.File]::WriteAllText($gateConf, ($g | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
     $r = Script "powershell.exe" $install @("-Bin", $Bin, "-LocalWhenDown", "on")
     $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
-    Check ($r.Code -eq 0 -and $g.routes[0].when_down -eq "local" -and $r.Text -match 'and every request while 127\.0\.0\.1:9 does not answer') "-LocalWhenDown on: the route gets it, and the check of the settings names it"
+    Check ($r.Text -match $only -and $g.routes[0].when_down -eq "local" -and $r.Text -match 'and every request while 127\.0\.0\.1:9 does not answer') "-LocalWhenDown on: the route gets it, and the check of the settings names it"
     $body = [Text.Encoding]::UTF8.GetBytes('{"model":"gpt-check","messages":[{"role":"user","content":"what is a barrier"}]}')
     $answer = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8443/openai/chat/completions" -ContentType "application/json" -Body $body `
         -Headers @{ "x-es-token" = $ivanov; "Authorization" = "Bearer sk-check" }
@@ -439,10 +441,10 @@ try {
     $last = $seen.Substring($seen.LastIndexOf("POST /v1/chat/completions"))
     Check ($answer.StatusCode -eq 200 -and $last.Contains("Bearer sk-local-check") -and $last.Contains("what is a barrier")) "the model API does not answer: the local model does, with its own key and not the client's"
     $r = Script "pwsh" $install @("-Bin", $Bin, "-LocalModel", "http://127.0.0.1:18080")
-    Check ($r.Code -eq 0 -and ([IO.File]::ReadAllText($gateConf) | ConvertFrom-Json).routes[0].when_down -eq "local") "the next run keeps it"
+    Check ($r.Text -match $only -and ([IO.File]::ReadAllText($gateConf) | ConvertFrom-Json).routes[0].when_down -eq "local") "the next run keeps it"
     $r = Script "powershell.exe" $install @("-Bin", $Bin, "-LocalWhenDown", "off")
     $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
-    Check ($r.Code -eq 0 -and -not $g.routes[0].PSObject.Properties["when_down"]) "-LocalWhenDown off takes it off the route"
+    Check ($r.Text -match $only -and -not $g.routes[0].PSObject.Properties["when_down"]) "-LocalWhenDown off takes it off the route"
     $g.routes[0].upstream = "http://127.0.0.1:18080/v1"
     [IO.File]::WriteAllText($gateConf, ($g | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
     Restart-Service -Name "esgate"
