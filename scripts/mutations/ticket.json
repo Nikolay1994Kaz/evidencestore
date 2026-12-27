@@ -89,8 +89,8 @@
   {
    "name": "T14 после перезапуска номер — самый ранний",
    "file": "internal/llmgate/ticket.go",
-   "old": "\t\tif h, ok := t.held[key]; ok && r.Time.Before(h.at) {",
-   "new": "\t\tif _, ok := t.held[key]; ok {"
+   "old": "\t\tif h, ok := t.held[n.key]; ok && n.at.Before(h.at) {",
+   "new": "\t\tif _, ok := t.held[n.key]; ok {"
   },
   {
    "name": "T15 после перезапуска поднимаются и забытые сеансы",

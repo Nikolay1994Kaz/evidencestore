@@ -50,6 +50,7 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 - A request that met a connection the API was just closing, or had closed before anybody used it, goes out again over a new one. Before, the client got `502`.
 - **Private data that may have gone to the cloud raises an alert.** When the gateway has begun to send a request and the connection breaks off before an answer, the cloud may have got it. Before, the receipt said `upstream-unreachable`, as if there had been no connection, and nobody was told. Now the receipt says `upstream-broke-off`, the request counts as private data in the cloud, and the alert and the manager's page say that it may have gone. A program of yours that reads the receipts should know the new word ([Why there was no answer](../gateway-receipts.md#why-there-was-no-answer)).
 - A client that leaves before the gateway has a connection to the model API no longer raises such an alert, because nothing was sent. The receipt says `not-forwarded`, before it was `client-gone`.
+- **The gateway takes requests from the moment it starts.** At the start it reads the receipts of the day, for the limits and the task numbers, and it opened its port only after that. With 43,000 receipts everybody got a refused connection for 3 to 7 seconds. Now the port is open at once, and a request that comes meanwhile waits for its answer. The reading takes about a second ([Change a setting](../gateway-settings.md#change-a-setting)).
 
 **Graphs**
 

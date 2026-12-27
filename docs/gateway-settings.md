@@ -69,7 +69,7 @@ The gateway reads one JSON file, named with `-config`. Without `-config` it take
    Restart-Service esgate
    ```
 
-   While it stops, the gateway takes no new requests and gives the answers in flight 30 seconds to end. An answer that still runs after that is cut off. At the start it reads the receipts of the day first, and its port stays closed meanwhile: about 2 seconds after 5,000 requests that day, 7 after 20,000. Restart outside working hours if you can.
+   While it stops, the gateway takes no new requests and gives the answers in flight 30 seconds to end. An answer that still runs after that is cut off. The new process opens its port at once and then reads the receipts of the day: about a second after 20,000 requests. A request that comes meanwhile waits for its answer and is not refused. The log says `esgate is listening` when the reading is done. Restart outside working hours if you can.
 
 The check does everything that a start does, but it opens no port and creates nothing. It cannot see two things: a port that another program has taken, and, when another account runs it, what the account of the service may read. `-pubkey` is not a check: it stops before the users file and the certificate are read.
 

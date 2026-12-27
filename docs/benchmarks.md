@@ -232,6 +232,7 @@ The failures of a database cluster are [above](#failures). The others:
 | `kill -9` of a server before a database or a system | it answers again after 0.7 s | office, 24 December 2026 |
 | `kill -9` of the page of approvals, with 4,800 decisions to read | the same after 1.3 s | office, 24 December 2026 |
 | `kill -9` of the gateway | the same after 2.7 s: with rules it reads the receipts of the day first, 18,000 of them here | office, 24 December 2026 |
+| Start of the gateway in the middle of a day, with 43,000 receipts to read | the port is open after 0.05 s, and nobody is refused; the first answer comes after 0.7 s, or after 1.3 s when every request has a limit. Before, the port was closed for 3.4 s | a virtual machine with 2 cores, 28 December 2026, the code after v0.11.0 |
 | An update of the whole office in place, ten servers | 26 s; one service at a time is away | office, 24 December 2026 |
 | The store and the collector killed while agents work | the agents went on; everything reached the store within 3 s | office |
 | Restart of a Windows laptop | `esgate`, `esview`, `esmcp` and `escollect` up within 20 s, before there was a network | a Windows 10 laptop, 11 December 2026 |

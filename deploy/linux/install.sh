@@ -797,16 +797,22 @@ def restarts(unit):
 
 
 def answers(port, tls):
-    """Отвечает ли служба на своём порту: любой ответ HTTP."""
+    """Отвечает ли служба на своём порту: любой ответ HTTP. Порт открыт, а ответа
+    нет — вопрос ещё раз: шлюз после запуска читает квитанции дня (P-1133)."""
     ctx = ssl._create_unverified_context()
-    try:
+    for left in (3, 2, 1, 0):
         c = http.client.HTTPSConnection("127.0.0.1", port, timeout=5, context=ctx) if tls else http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        c.request("GET", "/")
-        c.getresponse().read(100)
-        c.close()
-        return True
-    except (OSError, http.client.HTTPException):
-        return False
+        try:
+            c.request("GET", "/")
+            c.getresponse().read(100)
+            return True
+        except socket.timeout:
+            if left == 0:
+                return False
+        except (OSError, http.client.HTTPException):
+            return False
+        finally:
+            c.close()
 
 
 def ago(path):

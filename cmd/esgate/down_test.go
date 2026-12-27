@@ -172,7 +172,7 @@ func TestServeStopsWhileAnAgentWaitsForTheCloud(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := llmgate.New(gateConfig(cfg, nil, nil, key), nil)
+	ln, g, err := open(cfg, gateConfig(cfg, nil, nil, key), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestServeStopsWhileAnAgentWaitsForTheCloud(t *testing.T) {
 	// занятое, остановка сервера ждала бы 5 секунд (net/http, Shutdown).
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 	served := make(chan error, 1)
-	go func() { served <- serve(ctx, cfg, nil, g, nil, slog.New(slog.DiscardHandler)) }()
+	go func() { served <- serve(ctx, cfg, ln, nil, g, nil, slog.New(slog.DiscardHandler)) }()
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if resp, err := client.Get("http://" + addr + "/healthz"); err == nil {
 			resp.Body.Close()
