@@ -21,7 +21,7 @@ On this page:
 ## In short
 
 - **Every push** to master and every pull request runs all tests on Linux with a live PostgreSQL, the tests of the Windows and macOS programs on those systems, the installers on clean machines, the installation in Docker and the browser extension in Chrome. A release is published only when all of this passes.
-- **More than 4,500 bugs** were put into the code one at a time, in 91 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
+- **More than 4,600 bugs** were put into the code one at a time, in 93 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
 - **Simulations** crash the store, lose its disk and turn its clock at random places, and compare the result with a separate model of what must be there.
 - **A whole office** was played on one machine with real models, a real PostgreSQL, 1C and Jira. There was no change without a receipt, and no receipt of a change that was not there.
 - **A working day of that office** followed: 25 employees and four bots at once, two managers who decide, fourteen crashes and stops and 250 faults of the systems in 25 minutes. PostgreSQL and 1C were real that day; the seven systems with an HTTP API, Jira too, were stand-ins. Of 18,038 actions, 9,755 changed something, and every change in every system matched its receipt.
@@ -96,7 +96,7 @@ Before a large change is merged, AI agents read it in separate roles: one looks 
 | [Copy and witnesses](copy-and-witness.md) | Heads in a locked bucket, cosignatures, a witness that lost its state, a restore | the real programs on one machine; MinIO with Object Lock | `internal/ship`, `internal/cosign`, `internal/witness` |
 | [Page that checks a proof](check-in-browser.md) | The same answer as `esverify`, byte for byte. No script but its own, and no address to send to | the program taken out of the page; a real Chrome with the network off | `internal/verifypage`, `scripts/verifypage` |
 | [Journal for yourself](esme.md), `esme` | The undo gives the folder back byte for byte | hundreds of random changes in a row, on Linux, Windows and macOS | `internal/fileundo`, `cmd/esme` |
-| [Installers](install.md) | The services start with the rights that the installer gave. A second run keeps the settings, with what a person wrote into them. A mistake in a file stops the installer before it stops a service. The removal leaves nothing running | the scripts themselves on clean machines: 440 checks on Linux, 257 on Windows | `scripts/office-check.py`, `linux-check.py`, `windows-office.ps1`, `windows-check.ps1` |
+| [Installers](install.md) | The services start with the rights that the installer gave. A second run keeps the settings, with what a person wrote into them. A mistake in a file stops the installer before it stops a service. The removal leaves nothing running | the scripts themselves on clean machines: 442 checks on Linux, 257 on Windows | `scripts/office-check.py`, `linux-check.py`, `windows-office.ps1`, `windows-check.ps1` |
 | [Copy of the office server](backup.md), `esbackup` | Nobody's work stops while a copy is made. Nothing of a damaged copy is placed. A server from a copy says so in its journal, and an approval given before the failure does not work there | the scripts on a clean machine that is lost and built again; a stand with the real Open WebUI and 2 GB of documents | `scripts/backup-check.py` |
 | [Graphs](graphs.md) | Every query of every page is valid, in VictoriaMetrics and in Prometheus. The programs give every number a page asks for. The graphs say the same as the receipts of a played day, and the bars add up to the exact number | the script that writes the pages, on every push; a stand with a month of an office; the pages looked at by hand in Chrome | `scripts/dashboards.py --check`, `scripts/office-check.py --graphs` |
 | [Docker](install-docker.md) | The commands of the guide, to `VERIFIED` | the scripts below | `scripts/docker-check.sh`, `scripts/docker-check-pg.sh` |
@@ -259,7 +259,7 @@ A simulation draws a random scenario, runs the real code through it, and compare
 
 | Simulation | What goes wrong in it | What must hold |
 |---|---|---|
-| Collector (`TestCollectorSim`) | rotations (`dateext` too), renames, restarts, crashes before, after and in the middle of a write, long lines, lost answers of the store, permissions, destroyed files | every line once, or a visible gap; against the real store over mutual TLS also: every record's proof verifies, every gap is an event of the chain |
+| Collector (`TestCollectorSim`) | rotations (`dateext` too), renames, restarts, crashes before, after and in the middle of a write, long lines, lost answers of the store, permissions, destroyed files, a power failure that takes the end of a log, a store that is not there at the first start | every line once, or a visible gap; against the real store over mutual TLS also: every record's proof verifies, every gap is an event of the chain |
 | Receive time (`TestClockSim`) | clocks that are off, drift or jump, a slow or absent time-stamp service, idle days, a suspended host, a record still being written while a time-stamp is taken | every accepted record verifies and keeps its promise |
 | Dishonest owner of the store (`TestOwnerSim`) | held-back records and tokens, copies of old tokens, backdated links, shifted receive times, long deadlines | every record of a window is in each window and one-source bundle that verifies, or its promise shows the missed deadline |
 | Store with crashes (`TestStoreCrashSim`) | crashes at every point of a write (leaves, link and head of the chain, backup of a key, rotation of the root, before the answer, torn writes), `keyring.dat` restored from a backup, destroyed keys, rotated segments, a disk that lies about `fsync`, a lost disk and a restore from the copy (also in the middle of copying), a restart minutes after the crash, parallel intake with duplicate requests | every promise kept, every record once, every gap in the chain, everything copied by a finished pass back after a restore |
@@ -276,7 +276,7 @@ GWSIM_SEEDS=500 go test -timeout 0 -run TestSimulation ./internal/mcpcore/
 
 **Replay a failure.** A failure prints `SIM_SEED=` (or `CLOCKSIM_SEED=`, `ADVSIM_SEED=`, `STORESIM_SEED=`, `GWSIM_SEED=`). Set it, and the test replays that scenario with its full trace. A store scenario with parallel intake replays its steps, not the exact order in which the threads met.
 
-**Choose the faults of the collector.** Every collector scenario draws its own set of faults. `SIM_FAULTS=all`, or a list with commas from `long,after,torn,flaky,perm-new,perm-file,perm-dir,perm-spool,dateext`, fixes it.
+**Choose the faults of the collector.** Every collector scenario draws its own set of faults. `SIM_FAULTS=all`, or a list with commas from `long,after,torn,flaky,perm-new,perm-file,perm-dir,perm-spool,dateext,power,late,from-end`, fixes it. Run it as an ordinary user: for root a closed file is open, and a scenario that closes files goes another way.
 
 **How long the long runs were.** The last long ones were on the code of v0.4.0: 2,000 scenarios of the store, 300 steps each, went through 37,294 crashes, 6,735 restores from the copy and 1,396 disks that lied about `fsync`, with no failure. The releases after it had shorter runs, 120 scenarios of 200 steps. All numbers are in the [log](testing-log.md).
 
@@ -284,7 +284,7 @@ GWSIM_SEEDS=500 go test -timeout 0 -run TestSimulation ./internal/mcpcore/
 
 A green test run says that the tests pass. It does not say that they would notice a bug. So a script changes one place of the code at a time, such as a dropped check, two steps swapped or a forgotten flush, and runs the tests of that part. If a test fails, the bug is caught. If none fails, a test is missing and gets written, or the change changes nothing and leaves the set.
 
-There are **91 sets with more than 4,500 bugs** in [`scripts/mutations/`](../scripts/mutations/). The largest:
+There are **93 sets with more than 4,600 bugs** in [`scripts/mutations/`](../scripts/mutations/). The largest:
 
 | Set | Part of the code | Bugs |
 |---|---|---|
