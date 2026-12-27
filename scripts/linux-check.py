@@ -1764,7 +1764,7 @@ run("systemctl", "stop", "esstore", quiet=True)
 code, text = run(store, "--bundle", tgz)
 check(code != 0 and active("escollect") and "nothing is sent yet: escollect." in text and "waiting for the store" in text and "esmcp-crm" in text,
       "the office's machine: the store does not answer, --bundle installs the collector all the same and says that it waits")
-code, text = run(dist + "/install.sh", "--status")
+code, text = run(os.path.join(ROOT, "deploy/linux/install.sh"), "--status")
 check(code != 0 and re.search(r"(?m)^BAD +collector ", text) is not None and re.search(r"nothing of [^\n]*esgate[^\n]* is sent yet", text) is not None, "--status names the collector that has sent nothing")
 was = pid("escollect")
 run("systemctl", "start", "esstore", quiet=True)

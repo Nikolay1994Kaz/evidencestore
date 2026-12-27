@@ -672,6 +672,7 @@ func TestDownAnOutageOverTheNight(t *testing.T) {
 		t.Errorf("the outage began %v ago, its last refusal was %v ago", since, last)
 	}
 	route := b.g.routes["/cloud"]
+	b.net.Store(netRefused) // иначе проба шлюза, начатая этим же обрывом, успевает раньше теста
 	b.g.cloudLost(route)
 	b.age("/cloud", 2*time.Minute)
 	b.g.cloudLost(route)

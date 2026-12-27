@@ -56,8 +56,15 @@ func TestLiveBeginHoldsTheLog(t *testing.T) {
 		}
 		return *row[0]
 	}
-	drop := func() {
-		admin.Query("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'pgbeg_slot'")
+	drop := func() { // процесс, отдававший поток, уходит не сразу, а занятый слот не удалить
+		t.Helper()
+		for i := 0; strings.HasPrefix(slot(), "true"); i++ {
+			if i == 250 {
+				t.Fatal("the slot stays active after the input closed")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		exec("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'pgbeg_slot'")
 	}
 	drop()
 	t.Cleanup(drop)
