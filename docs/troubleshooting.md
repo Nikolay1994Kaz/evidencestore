@@ -185,6 +185,7 @@ While the store cannot be reached, the collector reads on and keeps the lines in
 | What you see in its log | Cause | What to do |
 |---|---|---|
 | `store unreachable at start; records wait in the spool`; `send` with `err`, `pending` and `retry_in` | The store is down, or the network or a certificate fails. `err` holds the reason, `pending` the records that wait | Repair it. The collector tries again by itself |
+| `waiting for the store`, `this source has not begun yet, and it begins when the store answers` | The first start of this source, and the store does not answer. The end of the line holds the reason | Start the store, or correct its address. The collector goes on by itself and sends what was written meanwhile |
 | `store: unknown source`; `certificate of "…" is not the pinned one` | The name in the collector's certificate is not in `sources` of the store, or `cert_sha256` names another certificate | Correct the settings of the store and restart it: [Sources](configuration.md#sources) |
 | `log file does not exist (yet)`; `no log files match the glob (yet)`; `log file cannot be opened: …` | The path is wrong, the program has not written yet, or the user of the collector may not read the file | Check the path, then the rights |
 | `collector: store presents another public key than the pinned one` | `store_key` is wrong, or another server answers in place of the store | Compare it with `public_key` in `evidencestore status` on the host of the store |

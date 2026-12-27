@@ -416,6 +416,22 @@ elif cmd == "acked":
             print("%s=%d" % (os.path.basename(d), load(d + "/state.json").get("acked", 0)))
         except SystemExit:
             print(os.path.basename(d) + "=0")
+elif cmd == "late":
+    # Источники сборщика, которые ещё не начинали: до первого ответа хранилища он
+    # работает, но ничего не шлёт (P-1132). 3 — такие есть.
+    late = []
+    for s in load(sys.argv[2]).get("sources") or [load(sys.argv[2])]:
+        d = os.path.join(os.path.dirname(sys.argv[2]), s.get("spool_dir") or "")
+        try:
+            with open(d + "/input.json", encoding="utf-8") as f:
+                begun = json.load(f).get("started")
+        except (OSError, ValueError):
+            begun = os.path.exists(d + "/files.json")
+        if not begun:
+            late.append(os.path.basename(d.rstrip("/")))
+    if late:
+        print(", ".join(late))
+        sys.exit(3)
 PY
 
 # ---- что собирать на этой машине
@@ -843,16 +859,25 @@ if [ ${#restart[@]} -gt 0 ]; then
 	systemctl restart "${restart[@]}" || true
 fi
 sleep 4
-failed=""
+failed="" waits=""
 [ "$mode" = both ] && all=(esstore "${all[@]}")
 for s in "${all[@]}"; do
 	state=$(systemctl is-active "$s" 2>/dev/null || true)
-	printf '   %-28s %s\n' "$s" "$state"
+	late=""
+	case $s in
+	escollect) late=$(python3 -I "$py" late "$col_etc/receipts.json") || true ;;
+	escollect-db-*) late=$(python3 -I "$py" late "$col_etc/${s#escollect-}.json") || true ;;
+	esac
+	printf '   %-28s %s\n' "$s" "$state${late:+, but it has sent nothing yet: $late}"
 	if [ "$state" != active ]; then
 		if [ -n "$db_waits" ] && [ "$s" = "escollect-db-$database" ]; then continue; fi
 		failed="$failed $s"
-		journalctl -u "$s" -n 4 --no-pager -o cat 2>/dev/null | sed 's/^/     /' || true
+	elif [ -n "$late" ]; then
+		waits="$waits $s"
+	else
+		continue
 	fi
+	journalctl -u "$s" -n 4 --no-pager -o cat 2>/dev/null | sed 's/^/     /' || true
 done
 server=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["server"])' "$col_etc/connection.json")
 cat <<EOF
@@ -882,3 +907,4 @@ if [ -n "$db_waits" ]; then
 	printf '   systemctl restart escollect-db-%s   and delete that file: it holds the passwords of the two roles\n' "$database"
 fi
 [ -z "$failed" ] || die "not running:$failed. The reason is in the journal: journalctl -u NAME"
+[ -z "$waits" ] || die "nothing is sent yet:$waits. The store at $server has not taken the sources named above, and the reason is in the journal: journalctl -u NAME. If it does not answer, the collector waits for it and goes on by itself: what is written meanwhile is sent then"

@@ -704,6 +704,8 @@ type Source struct {
 	// knownLost — slot.json не было, а сборщик эту базу уже читал: сдвинут
 	// ли слот, пока его не было, не сказать (T-7 второго захода).
 	knownLost bool
+	// made — слот завёл этот запуск, и у него ещё не ждали (Begin, GiveUp).
+	made bool
 }
 
 // New готовит вход; к базе он подключится при первом чтении.
@@ -819,6 +821,99 @@ func (k catalog) Describe(rel pgoutput.Relation) (pgtap.RelInfo, error) {
 	return info, nil
 }
 
+// pinned — настройки сеанса у обоих соединений. Путь — только pg_catalog (и pg_temp
+// последним): format_type называет тогда любой тип не из pg_catalog со схемой, а
+// поток так же пишет значения regclass, regtype и подобных — откат читает их с
+// путём своего сеанса, и имя без схемы там нашлось бы не то (R2 заход 2, R1 заход 3).
+// TimeZone и bytea_output — ещё и ради хеша отпечатка: текст значения не зависит от
+// умолчаний сервера, базы и роли, и строку из бэкапа сверяют с ним в сеансе с теми
+// же настройками (README; R2-4, T-4). DateStyle, IntervalStyle и extra_float_digits
+// ставит pgwire у любого соединения.
+var pinned = map[string]string{"search_path": "pg_catalog, pg_temp", "TimeZone": "UTC", "bytea_output": "hex"}
+
+// dialCatalog — обычное соединение с базой, настройка которой проверена.
+func (s *Source) dialCatalog(ctx context.Context) (_ *pgwire.Conn, err error) {
+	dsn := s.dsn
+	dsn.Params = pinned
+	cat, err := pgwire.Dial(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			cat.Close()
+		}
+	}()
+	if row, _, err := cat.QueryRow("SHOW wal_level"); err != nil {
+		return nil, err
+	} else if *row[0] != "logical" {
+		return nil, fmt.Errorf("wal_level is %s: logical decoding needs wal_level = logical (a restart)", *row[0])
+	}
+	if _, ok, err := cat.QueryRow("SELECT 1 FROM pg_publication WHERE pubname = " + pgwire.Literal(s.cfg.Publication)); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, fmt.Errorf("publication %s does not exist: run the script printed by escollect -setup-sql", s.cfg.Publication)
+	}
+	return cat, nil
+}
+
+var _ input.Beginner = (*Source)(nil)
+
+// Begin — input.Beginner: слот заведён, и журнал для сборщика база копит с этого
+// места, хоть хранилище ещё и не ответило (P-1132). Поток не начат: читать его пока
+// не во что. Ждать можно и сутки, а журнал в это время растёт на диске базы, поэтому
+// каждый вызов ещё и смотрит за слотом: тревога о нём придёт, как у работающего
+// сборщика (watchSlot).
+func (s *Source) Begin(ctx context.Context) error {
+	s.notify()
+	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	defer cancel()
+	cat, err := s.dialCatalog(ctx)
+	if err != nil {
+		return err
+	}
+	defer cat.Close()
+	s.made = false
+	if s.known.Slot != s.cfg.Slot {
+		row, exists, err := cat.QueryRow("SELECT wal_status FROM pg_replication_slots WHERE slot_name = " + pgwire.Literal(s.cfg.Slot))
+		if err != nil {
+			return err
+		}
+		if exists && row[0] != nil && *row[0] == "lost" {
+			return nil // потерю называет пропуск номера, а номеров ещё нет: скажет connect
+		}
+		if _, err := s.ensureSlot(cat); err != nil {
+			return err
+		}
+		s.made = !exists
+	}
+	s.cat = cat
+	defer func() { s.cat = nil }()
+	return s.watchSlot(slotWaits)
+}
+
+// GiveUp — input.Beginner: слот, который этот запуск только что завёл, читать некому,
+// а журнал для него рос бы на диске базы, пока диск не кончится. Слот, у которого уже
+// ждали, остаётся: в нём всё, что база записала за это время. Чужой — тоже.
+func (s *Source) GiveUp(ctx context.Context) error {
+	if !s.made {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	defer cancel()
+	cat, err := s.dialCatalog(ctx)
+	if err != nil {
+		return err
+	}
+	defer cat.Close()
+	if _, err := cat.Query("SELECT pg_drop_replication_slot(" + pgwire.Literal(s.cfg.Slot) + ")"); err != nil {
+		return fmt.Errorf("drop slot %s: %w", s.cfg.Slot, err)
+	}
+	s.log.Warn("replication slot dropped again: the store refuses this collector, and nobody would read the log the server keeps for it. Changes made before the next start are not in the store", "slot", s.cfg.Slot)
+	s.made, s.known = false, slotState{}
+	return os.Remove(filepath.Join(s.cfg.Dir, SlotFile))
+}
+
 // connect подключается к базе, если ещё не подключён: проверяет настройку,
 // находит (или заводит) слот и начинает поток.
 func (s *Source) connect(ctx context.Context) (err error) {
@@ -827,19 +922,7 @@ func (s *Source) connect(ctx context.Context) (err error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
-	// Путь обоих соединений — только pg_catalog (и pg_temp последним):
-	// format_type называет тогда любой тип не из pg_catalog со схемой, а поток
-	// так же пишет значения regclass, regtype и подобных — откат читает их с
-	// путём своего сеанса, и имя без схемы там нашлось бы не то (R2 заход 2,
-	// R1 заход 3).
-	// TimeZone и bytea_output — ещё и ради хеша отпечатка: текст значения не
-	// зависит от умолчаний сервера, базы и роли, и строку из бэкапа сверяют с
-	// ним в сеансе с теми же настройками (README; R2-4, T-4). DateStyle,
-	// IntervalStyle и extra_float_digits ставит pgwire у любого соединения.
-	pinned := map[string]string{"search_path": "pg_catalog, pg_temp", "TimeZone": "UTC", "bytea_output": "hex"}
-	catDSN := s.dsn
-	catDSN.Params = pinned
-	cat, err := pgwire.Dial(ctx, catDSN)
+	cat, err := s.dialCatalog(ctx)
 	if err != nil {
 		return err
 	}
@@ -848,16 +931,6 @@ func (s *Source) connect(ctx context.Context) (err error) {
 			cat.Close()
 		}
 	}()
-	if row, _, err := cat.QueryRow("SHOW wal_level"); err != nil {
-		return err
-	} else if *row[0] != "logical" {
-		return fmt.Errorf("wal_level is %s: logical decoding needs wal_level = logical (a restart)", *row[0])
-	}
-	if _, ok, err := cat.QueryRow("SELECT 1 FROM pg_publication WHERE pubname = " + pgwire.Literal(s.cfg.Publication)); err != nil {
-		return err
-	} else if !ok {
-		return fmt.Errorf("publication %s does not exist: run the script printed by escollect -setup-sql", s.cfg.Publication)
-	}
 	s.watchIdentity(cat)
 	start, err := s.ensureSlot(cat)
 	if err != nil {
@@ -1487,9 +1560,17 @@ type SlotState struct {
 	Safe     int64     // сколько байт журнала можно написать, пока слот не под угрозой; -1 — база не говорит
 }
 
+// Отчего журнал для слота растёт: у сборщика, который читает, и у того, который
+// ещё не начинал (Begin).
+const (
+	slotBusy  = "Usual causes: a long open transaction on the server, or the collector cannot keep up"
+	slotWaits = "The collector has not begun: it waits for the evidence store, and reads nothing until the store answers. The reason is in its log"
+)
+
 // watchSlot раз в slotEvery спрашивает базу о слоте и поднимает тревогу, когда
-// журнал для него дорос до половины предела, и снова — до 80 %.
-func (s *Source) watchSlot() error {
+// журнал для него дорос до половины предела, и снова — до 80 %. cause — отчего он
+// растёт.
+func (s *Source) watchSlot(cause string) error {
 	if time.Since(s.slot.At) < slotEvery {
 		return nil
 	}
@@ -1536,7 +1617,7 @@ func (s *Source) watchSlot() error {
 		if own := int64(s.cfg.SlotAlertMB) << 20; own > 0 && st.Retained >= own {
 			detail += fmt.Sprintf(" [alert threshold %d MB]", s.cfg.SlotAlertMB)
 		}
-		detail += fmt.Sprintf(". The collector is %s behind. Usual causes: a long open transaction on the server, or the collector cannot keep up", human(st.Lag))
+		detail += fmt.Sprintf(". The collector is %s behind. %s", human(st.Lag), cause)
 		s.log.Error("alert", "kind", alert.KindSlotLag, "detail", detail)
 		s.raise(alert.KindSlotLag, detail)
 	case s.slotLevel > 0 && level == 0 && calm:
@@ -1687,7 +1768,7 @@ func (s *Source) Read() (int, error) {
 	if err := s.pump(func(idle, inTx bool) bool { return idle || !inTx && time.Since(start) >= passBudget }, false); err != nil {
 		return s.emitted, s.fail(err)
 	}
-	if err := s.watchSlot(); err != nil {
+	if err := s.watchSlot(slotBusy); err != nil {
 		return s.emitted, s.fail(err)
 	}
 	return s.emitted, nil

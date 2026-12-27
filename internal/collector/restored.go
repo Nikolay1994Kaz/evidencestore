@@ -151,15 +151,15 @@ func Restored(cfg *Config, how Restore, log *slog.Logger) (s RestoredSource, err
 	st := restoredState{Copied: copied, Epoch: c.epoch, Same: issued(), Shifts: was.Shifts}
 	switch in := c.input.(type) {
 	case nil:
-		if c.nextSeq == 0 {
+		if c.nextSeq == 0 && !c.begun {
 			break // первого запуска ещё не было — переносить нечего
 		}
 		if err := c.relocate(how.LogsLost); err != nil {
 			was.Refused = err.Error()
 			return s, errors.Join(err, c.saveRestored(was))
 		}
-		if again {
-			break
+		if again || c.nextSeq == 0 {
+			break // первый запуск ждал хранилище: ни строки ещё не прочитано
 		}
 		if s.Read, err = c.readCopy(); err != nil {
 			return s, err
@@ -341,6 +341,10 @@ func (c *Collector) relocate(lost bool) error {
 	if len(gone) == 0 {
 		return nil
 	}
+	if c.nextSeq == 0 { // первый запуск ждал хранилище: буфер пуст
+		c.files = files
+		return c.saveStart()
+	}
 	// Файлы, начатые при первом запуске не с начала (start-files.json): по ним
 	// шлюз знает, что повёрнутый файл не отправлен целиком (progress).
 	var start, kept []fileState
@@ -399,29 +403,6 @@ func (c *Collector) readCopy() (total int, err error) {
 		}
 	}
 }
-
-// errWait — сервер поднят из копии, и дальше без чужого слова нельзя: хранилище не
-// ответило или ещё не приняло новую установку, или Restored отказал. Выходить
-// незачем: вышедший остановил бы и другие источники, а systemd бросил бы его
-// поднимать (boot ждёт).
-type errWait struct {
-	what string
-	err  error
-}
-
-func (e errWait) Error() string {
-	return "the server was restored from a copy, and this " + e.what + ": " + e.err.Error()
-}
-func (e errWait) Unwrap() error { return e.err }
-
-const (
-	waitsForStore = "collector goes on when the store says what the lost server had sent"
-	standsStill   = "source stands still until escollect -restored goes through, run with the collector stopped"
-)
-
-// restoredPause — самая долгая пауза между вопросами хранилищу, пока оно не
-// приняло поднятый сервер. Переменная — для тестов.
-var restoredPause = time.Minute
 
 // resume — первый запуск после подъёма из копии: last — последний номер, который
 // хранилище держит от этого источника. Что из копии оно уже приняло от прежнего

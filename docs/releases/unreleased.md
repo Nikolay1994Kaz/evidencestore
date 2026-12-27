@@ -64,6 +64,11 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 - Every counter is on its page from the start of the program, as zero. Before, a counter with a label came only with its first event, and `increase()` of Prometheus did not see that event. **Replace alert rules that you copied from the documentation of an earlier release.** They take a counter that appears for an event, so they would fire for ten minutes after each start.
 - `esgate_private_to_cloud_requests_total` counts a request with private data once, however many kinds it holds. `esview_action_receipts_not_intact` says that a receipt of a server was changed or removed.
 
+**The collector**
+
+- A new source no longer falls silent when the store does not answer at its first start. Before, it stopped for good, and where one collector reads several sources, the others worked on and nothing showed it. Now it waits for the store and begins by itself. What was written meanwhile comes too, also without `from_start`: the place where the source begins is decided when it starts. An error that does not pass by itself, such as a wrong key or `403`, still stops it at once ([Collector](../configuration.md#example-of-the-collectors-file)).
+- The installers and `install.sh --status`, `install.cmd -Status` name a source that has sent nothing to the store yet, with the reason in the log. The service of its collector runs, so `not running` no longer says it.
+
 **The manager's page**
 
 - A request that the office's own model answered in place of the cloud has the reason «облако не отвечало» and a link to the attempt before it. A page that keeps its list in PostgreSQL moves its tables to version 7 at the first start. An older `esview` does not open them after that.

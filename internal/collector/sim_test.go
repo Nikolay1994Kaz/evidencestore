@@ -63,6 +63,11 @@ import (
 // файл, нечитаемый каталог журнала, spool_dir без записи, — имена logrotate
 // dateext. Права администратор возвращает — рано или в конце; эталон тот же.
 //
+// Хранилища при первом запуске может не быть (late): сборщик ждёт его, а мир живёт
+// дальше — пишет, ротирует, разрушает и перезапускает ждущего. И начинать источник
+// может не с начала журнала, а с конца (from-end): прежние строки не приходят, а
+// всё написанное после первого запуска — приходит (P-1132).
+//
 // Хранилище — поддельное в памяти или настоящее (store и сервер приёма по
 // mTLS; метки TSA по ходу сценария и в конце). У настоящего каждый принятый
 // номер ещё и проходит офлайн-проверку пакета доказательств, как в esverify:
@@ -173,9 +178,21 @@ type simProfile struct {
 	// разрушениями и не из общего потока случайных чисел: прежние сценарии
 	// остаются теми же.
 	power bool
+	// late — при первом запуске хранилища нет; fromEnd — from_start не задан. Обе
+	// тоже не из общего потока.
+	late, fromEnd bool
 }
 
 var simFaultNames = []string{"long", "after", "torn", "flaky", "perm-new", "perm-file", "perm-dir", "perm-spool", "dateext"}
+
+// simWant — включить ли помеху name: как велит SIM_FAULTS, а без неё — def.
+func simWant(name string, def bool) bool {
+	want, set := os.LookupEnv("SIM_FAULTS")
+	if !set {
+		return def
+	}
+	return want == "all" || slices.Contains(strings.Split(want, ","), name)
+}
 
 func (p *simProfile) flags() []*bool {
 	return []*bool{&p.long, &p.after, &p.torn, &p.flaky, &p.permNew, &p.permFile, &p.permDir, &p.permSpool, &p.dateext}
@@ -208,8 +225,10 @@ func (p simProfile) String() string {
 			on = append(on, simFaultNames[i])
 		}
 	}
-	if p.power {
-		on = append(on, "power")
+	for name, is := range map[string]bool{"power": p.power, "late": p.late, "from-end": p.fromEnd} {
+		if is {
+			on = append(on, name)
+		}
 	}
 	if len(on) == 0 {
 		return "нет"
@@ -597,7 +616,9 @@ type simLine struct {
 	// пропал хвост: после пропажи питания сборщик читает заново от последнего
 	// сошедшегося отпечатка, и запись может уйти в хранилище второй раз.
 	mayRepeat bool
-	wseq      int // порядок записи (по всему миру)
+	// old — написана раньше, чем источник занял место (fromEnd): не приходит.
+	old  bool
+	wseq int // порядок записи (по всему миру)
 }
 
 // simFile — файл мира. inode — лишь адрес: удалённого файла ядро отдаёт
@@ -629,7 +650,9 @@ type sim struct {
 	c        *Collector
 	now      time.Time
 	seen     map[*simFile]bool // файл был на пути (под маской) при проходе сборщика
-	started  bool              // первый запуск позади
+	started  bool              // первый запуск позади: хранилище ответило
+	begun    bool              // первый запуск решил, откуда читать (start.json)
+	hit      bool              // процесс упал в точке записи, которую сам не выдал
 	quieting bool              // тишина: вышедший сборщик поднимается сразу
 	wseq     int               // строк записано всего
 	// readAt — сколько строк было записано к последнему проходу, когда файл
@@ -659,10 +682,8 @@ func runSim(t *testing.T, w simWorld, seed uint64, steps int, certs simCertsDir)
 		now: time.Date(2026, 10, 11, 10, 0, 0, 0, time.UTC), lines: map[string]*simLine{},
 		byIno: map[uint64]*simFile{}, crashAt: -1, seen: map[*simFile]bool{}, readAt: map[*simFile]int{},
 	}
-	s.prof.power = w.destructive && seed%2 == 1
-	if want, set := os.LookupEnv("SIM_FAULTS"); set {
-		s.prof.power = w.destructive && (want == "all" || slices.Contains(strings.Split(want, ","), "power"))
-	}
+	s.prof.power = w.destructive && simWant("power", seed%2 == 1)
+	s.prof.late, s.prof.fromEnd = simWant("late", seed%3 == 0), simWant("from-end", seed%4 == 0)
 	s.logger = slog.New(simLog{slog.NewTextHandler(s.logBuf, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
@@ -674,7 +695,7 @@ func runSim(t *testing.T, w simWorld, seed uint64, steps int, certs simCertsDir)
 	}), s})
 	s.cfg = &Config{
 		CA: filepath.Join(certs.dir, "ca.crt"), Cert: filepath.Join(certs.dir, "abs-core.crt"), Key: filepath.Join(certs.dir, "abs-core.key"),
-		SpoolDir: filepath.Join(t.TempDir(), "spool"), FromStart: true,
+		SpoolDir: filepath.Join(t.TempDir(), "spool"), FromStart: !s.prof.fromEnd,
 	}
 	kind := "поддельное"
 	if w.real {
@@ -722,7 +743,13 @@ func runSim(t *testing.T, w simWorld, seed uint64, steps int, certs simCertsDir)
 	s.note("помехи: %s; хранилище %s", s.prof, kind)
 	for _, wr := range s.writers {
 		s.open(wr)
+		if s.prof.fromEnd {
+			for range rng.IntN(4) {
+				s.line(wr, false)
+			}
+		}
 	}
+	s.store.setDown(s.prof.late)
 	s.start()
 	for range steps {
 		if len(s.failures) > 0 {
@@ -828,7 +855,7 @@ func (s *sim) line(wr *simWriter, split bool) {
 	written := func() {
 		s.wseq++
 		for _, p := range pieces {
-			s.lines[p] = &simLine{file: fl, idx: fl.lines, wseq: s.wseq}
+			s.lines[p] = &simLine{file: fl, idx: fl.lines, wseq: s.wseq, old: s.prof.fromEnd && !s.begun}
 			fl.lines++
 		}
 	}
@@ -1324,7 +1351,7 @@ func (s *sim) start() {
 	s.store.attach(c)
 	c.now = func() time.Time { return s.now }
 	c.quietFor = simQuiet
-	crashed := false
+	crashed, first := false, c.nextSeq == 0
 	if !s.started && s.prof.after && s.rng.IntN(3) == 0 {
 		at, n := s.rng.IntN(8), 0
 		c.persistHook = func(what string) error {
@@ -1339,9 +1366,21 @@ func (s *sim) start() {
 	}
 	err = c.Bootstrap(context.Background())
 	c.persistHook = nil
+	s.settle()
 	if crashed {
 		c.Close()
 		s.start()
+		return
+	}
+	if wait := (errWait{}); s.prof.late && errors.As(err, &wait) && s.store.isDown() {
+		s.c = c
+		s.waited()
+		s.note("сборщик поднят и ждёт хранилище")
+		return
+	}
+	if err != nil && s.prof.late && !s.started && (s.dirLocked || s.spoolLocked) {
+		c.Close()
+		s.note("сборщик не поднялся: %v", err) // служба поднимет позже
 		return
 	}
 	if err != nil {
@@ -1359,11 +1398,55 @@ func (s *sim) start() {
 		}
 	}
 	s.c = c
-	if !s.started {
+	if first {
 		s.look() // первый запуск вносит файлы на месте в реестр
-		s.started = true
 	}
+	s.started = true
 	s.note("сборщик поднят")
+}
+
+// settle — первый запуск занял место: с этого мига всё написанное — его.
+func (s *sim) settle() {
+	if _, err := os.Stat(filepath.Join(s.cfg.SpoolDir, "start.json")); err == nil {
+		s.begun = true
+	}
+}
+
+// waited — ждущий хранилище посмотрел на файлы (notice) и записал, что увидел:
+// пропади они теперь, он скажет об этом пропуском.
+func (s *sim) waited() {
+	if s.dirLocked || s.spoolLocked {
+		return
+	}
+	s.look()
+	for f := range s.seen {
+		if !f.locked {
+			s.readAt[f] = s.wseq
+		}
+	}
+}
+
+// wait — проход сборщика, который ещё ждёт хранилище: вопрос, а перед ним взгляд на
+// файлы.
+func (s *sim) wait() {
+	err := s.c.Bootstrap(context.Background())
+	s.settle()
+	wait := errWait{}
+	switch {
+	case s.hit || errors.Is(err, errSimCrash):
+		s.hit = false
+		s.stop("упал, пока ждал хранилище")
+	case err == nil:
+		s.started = true
+		s.waited()
+		s.note("сборщик дождался хранилища")
+	case errors.As(err, &wait) && s.store.isDown():
+		s.waited()
+	case s.dirLocked || s.spoolLocked:
+		s.stop(fmt.Sprintf("вышел: %v", err)) // место занять не вышло: служба поднимет
+	default:
+		s.fail("Bootstrap ждущего: %v", err)
+	}
 }
 
 // restart — остановка сборщика (crash — падение в случайной точке записи
@@ -1405,6 +1488,7 @@ func (s *sim) restart(crash bool) {
 		default:
 			s.note("падение перед записью %s", what)
 		}
+		s.hit = s.c.nextSeq == 0
 		return errSimCrash
 	}
 	s.pass()
@@ -1466,6 +1550,10 @@ func (s *sim) stop(why string) {
 // spool_dir. Ошибка отправки — повтор в следующий раз.
 func (s *sim) pass() {
 	if s.c == nil {
+		return
+	}
+	if s.c.nextSeq == 0 {
+		s.wait()
 		return
 	}
 	_, err := s.c.ReadOnce()
@@ -1571,7 +1659,7 @@ func (s *sim) check() {
 		}
 		seen[b] = append(seen[b], q)
 	}
-	var unknown, dups, lost, lostOK []string
+	var unknown, old, dups, lost, lostOK []string
 	for b, qs := range seen {
 		if _, ok := s.lines[b]; !ok {
 			// Соседи по номерам — видно, с какого места сборщик читал.
@@ -1587,6 +1675,12 @@ func (s *sim) check() {
 	}
 	for text, l := range s.lines {
 		if _, ok := seen[text]; ok {
+			if l.old {
+				old = append(old, fmt.Sprintf("%q (inode %d)", text, l.file.ino))
+			}
+			continue
+		}
+		if l.old {
 			continue
 		}
 		if l.mayLose && l.unseen {
@@ -1603,6 +1697,10 @@ func (s *sim) check() {
 	sort.Strings(lost)
 	if len(unknown) > 0 {
 		s.fail("чужие строки (%d): %v", len(unknown), unknown[:min(len(unknown), 4)])
+	}
+	if len(old) > 0 {
+		sort.Strings(old)
+		s.fail("прежние строки (%d), написанные до первого запуска без from_start: %v", len(old), old[:min(len(old), 4)])
 	}
 	if len(dups) > 0 {
 		s.fail("повторы (%d): %v", len(dups), dups[:min(len(dups), 4)])

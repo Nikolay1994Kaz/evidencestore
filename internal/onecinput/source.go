@@ -257,6 +257,16 @@ type state struct {
 	// отпустил раньше конца (переход к новому файлу, срок hold_for), и её
 	// следующие записи для него — новая транзакция; метка — отсюда.
 	Labels map[string]string `json:"labels,omitempty"`
+	// Begin — где вход начнёт (Source.Begin): источник ещё не начинал.
+	Begin *beginning `json:"begin,omitempty"`
+}
+
+// beginning — место, занятое до того, как хранилище ответило.
+type beginning struct {
+	Dir    string `json:"dir"`              // чей это журнал: каталог в настройках сменили — место не в счёт
+	File   string `json:"file,omitempty"`   // новейший файл; пусто — файлов ещё не было
+	Off    int64  `json:"off,omitempty"`    // конец последней целой записи в нём; -1 — файл пропал, новое — после него
+	Digest string `json:"digest,omitempty"` // отпечаток файла до этого места
 }
 
 // Source — вход «onec».
@@ -388,6 +398,59 @@ func (s *Source) Open(cursor uint64, sink input.Sink) error {
 			"dir", s.cfg.Dir)
 	}
 	return nil
+}
+
+var _ input.Beginner = (*Source)(nil)
+
+// Begin — input.Beginner: без from_start отсчёт идёт от этого мига, а не от ответа
+// хранилища (P-1132). Файл проходится до конца последней целой записи: та, которую
+// 1С пишет сейчас, — уже новая.
+func (s *Source) Begin(context.Context) error {
+	if !s.firstStart || s.cfg.FromStart || s.st.Begin != nil && s.st.Begin.Dir == s.cfg.Dir {
+		return nil
+	}
+	files, err := s.list()
+	if err != nil {
+		return err
+	}
+	b := &beginning{Dir: s.cfg.Dir}
+	if n := len(files); n > 0 {
+		if err := s.pass(files[n-1], -1, nil); err != nil {
+			return err
+		}
+		b.File, b.Off, b.Digest = s.cur.name, s.cur.off, hex.EncodeToString(s.cur.sum.Sum())
+		s.leave()
+	}
+	s.st, s.stateDirty = state{Begin: b}, true // от прохода остаётся одно место
+	return s.saveState()
+}
+
+// GiveUp — input.Beginner: место в файле ничего не стоит, и следующий запуск начнёт с
+// него же.
+func (s *Source) GiveUp(context.Context) error { return nil }
+
+// pass проходит файл f с начала молча: до stop, а stop < 0 — до конца последней
+// целой записи. Не вышло — вход остаётся там, где был.
+func (s *Source) pass(f file, stop int64, at func(*file)) error {
+	fh, err := s.cfg.Open(filepath.Join(s.cfg.Dir, f.name))
+	if err != nil {
+		return err // advance о таком файле только предупреждает
+	}
+	fh.Close()
+	s.start(f)
+	s.replay = true
+	_, err = s.advance(stop, at)
+	s.replay = false
+	if err != nil {
+		s.leave()
+	}
+	return err
+}
+
+// leave — вход снова ни в каком файле.
+func (s *Source) leave() {
+	s.dropAll()
+	s.cur, s.lastCode = nil, 0
 }
 
 // resolve встаёт на место pending: файл по минутам из места; пропал —
@@ -619,6 +682,12 @@ func (s *Source) read(all bool) (int, error) {
 				s.warn("dir", "the 1C event log directory cannot be read", "dir", s.cfg.Dir, "err", err)
 				return s.emitted, nil
 			}
+			var from *beginning
+			if s.firstStart && !s.cfg.FromStart {
+				if from, err = s.goBack(files); err != nil {
+					return s.emitted, err
+				}
+			}
 			i := slices.IndexFunc(files, func(f file) bool { return f.code > s.lastCode })
 			if i < 0 {
 				if s.firstStart {
@@ -626,15 +695,13 @@ func (s *Source) read(all bool) (int, error) {
 				}
 				return s.emitted, s.saveState()
 			}
-			f := files[i]
-			if s.firstStart && !s.cfg.FromStart && !s.emptyAtStart {
-				f = files[len(files)-1]
-			}
-			s.start(f)
 			if s.firstStart {
-				if err := s.markStart(!s.cfg.FromStart && !s.emptyAtStart); err != nil {
-					return s.emitted, err
-				}
+				err = s.markStart(files[i:], from)
+			} else {
+				s.start(files[i])
+			}
+			if err != nil {
+				return s.emitted, err
 			}
 		}
 		progress, err := s.advance(-1, nil)
@@ -661,20 +728,68 @@ func (s *Source) read(all bool) (int, error) {
 	return s.emitted, s.saveState()
 }
 
-// markStart — первый запуск: запись «старт» с местом, откуда вход читает.
-// Без from_start вход проходит новейший файл до конца молча (открытые
-// транзакции он отдаст целиком, когда они кончатся) и встаёт в его конец.
-func (s *Source) markStart(skip bool) error {
-	s.firstStart = false
+// goBack возвращает первый запуск на место from, занятое до ответа хранилища
+// (Begin): его файл — следующий в списке files. Файлов тогда не было — всё, что в
+// списке, новое. Файл с тех пор пропал — пропуск, и новое — всё, что после него.
+func (s *Source) goBack(files []file) (from *beginning, err error) {
+	b := s.st.Begin
+	if b == nil || b.Dir != s.cfg.Dir {
+		return nil, nil
+	}
+	code, was := fileCode(b.File)
+	if was && b.Off >= 0 {
+		if slices.ContainsFunc(files, func(f file) bool { return f.code == code }) {
+			s.lastCode = code - 1
+			return b, nil
+		}
+		why := fmt.Sprintf("the 1C event log file %s, where the collector was to begin, is gone: the collector was waiting for the store", b.File)
+		s.log.Error(why + "; going on with the next file")
+		if err := s.sink.Gap(why); err != nil {
+			return nil, err
+		}
+		// Сказано один раз: следующего файла может ещё не быть.
+		s.st.Begin, s.stateDirty = &beginning{Dir: b.Dir, File: b.File, Off: -1}, true
+	}
+	s.lastCode, s.emptyAtStart = code, true
+	return nil, nil
+}
+
+// markStart — первый запуск: вход встаёт в файл и отдаёт запись «старт» с местом,
+// откуда читает. С from_start, и когда файлов при запуске не было, — с начала
+// первого из files. Иначе прежнее проходится молча — до места from, а его нет — до
+// конца новейшего файла; открытые транзакции вход отдаст целиком, когда они
+// кончатся.
+func (s *Source) markStart(files []file, from *beginning) error {
 	note := "the collector reads this 1C event log from its first file"
-	if skip {
-		s.replay = true
-		_, err := s.advance(-1, nil)
-		s.replay = false
-		if err != nil {
+	switch {
+	case s.cfg.FromStart || s.emptyAtStart:
+		s.start(files[0])
+	case from == nil:
+		if err := s.pass(files[len(files)-1], -1, nil); err != nil {
 			return err
 		}
 		note = "the collector starts reading this 1C event log here: earlier events of the log were not collected"
+	default:
+		digest := ""
+		check := func(f *file) {
+			if f.off == from.Off {
+				digest = hex.EncodeToString(f.sum.Sum())
+			}
+		}
+		if err := s.pass(files[0], from.Off, check); err != nil {
+			return err
+		}
+		note = "the collector starts reading this 1C event log here: earlier events of the log were not collected"
+		if from.Off > 0 && digest != from.Digest {
+			if err := s.rewritten(fmt.Sprintf("the 1C event log file %s was changed before the place where the collector was to begin (%d), while the collector waited for the store", from.File, from.Off)); err != nil {
+				return err
+			}
+			note = "the collector reads this file of the 1C event log from its start: the file was changed while the collector waited for the store"
+		}
+	}
+	s.firstStart = false
+	if s.st.Begin != nil {
+		s.st.Begin, s.stateDirty = nil, true
 	}
 	b, err := marshal(Event{Type: TypeStart, Log: s.cur.log, File: s.cur.name, Offset: s.cur.off, Note: note})
 	if err != nil {

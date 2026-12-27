@@ -304,12 +304,13 @@ try {
     $r = Store @("-Bundle", (Join-Path $work "office.tgz"))
     $colDir = Join-Path $data "escollect\office"
     $colText = if (Test-Path (Join-Path $colDir "log\escollect.log")) { [IO.File]::ReadAllText((Join-Path $colDir "log\escollect.log")) } else { "" }
-    Check ($r.Code -ne 0 -and $r.Text -match "not running: escollect-office" -and $colText.Contains("127.0.0.1:9") -and $colText -notmatch "open to other users|Access is denied|may not read") "the collector passes its checks and stops at the store, which does not answer"
+    Check ($r.Code -ne 0 -and ($r.Text -replace '\s+', '') -match "nothingissentyet:escollect-office,esgate,esapprove,esmcp-desk,esmcp-jira,esmcp-pg-shop\." -and $colText.Contains("127.0.0.1:9") -and $colText.Contains("waiting for the store") -and
+        $colText -notmatch "open to other users|Access is denied|may not read") "the collector passes its checks and waits for the store, which does not answer: every source it has not taken is named"
     Check ((Get-CimInstance Win32_Service -Filter "Name='escollect-office'").StartName -eq "NT SERVICE\escollect-office" -and @(Moved $before).Count -eq 0) "it runs as an account of its own, and no other service is restarted"
     $sent = ([IO.File]::ReadAllText((Join-Path $colDir "collector.json")) | ConvertFrom-Json).sources
     Check (@($sent).Count -eq 5 -and @($sent | Where-Object { $_.glob -eq "C:/ProgramData/evidencestore/esmcp/jira/receipts/receipts.jsonl*" }).Count -eq 1 -and @(Get-ChildItem ([IO.Path]::GetTempPath()) -Filter "es-bundle-*").Count -eq 0) "one source for each chain; the unpacked bundle with its keys is gone"
     $r = Office @("-Status")
-    Check ($r.Code -eq 1 -and $r.Text -match "(?m)^\s*BAD\s+collector office") "-Status names the collector that does not reach the store"
+    Check ($r.Code -eq 1 -and $r.Text -match "(?m)^\s*BAD\s+collector office" -and ($r.Text -replace '\s+', '') -match "nothingofesgate,.*issentyet") "-Status names the collector that has sent nothing"
     ByHand "escollect\office\collector.json" { param($v) $v | Add-Member metrics_listen "127.0.0.1:19465" }
     $null = Store @()
     $kept = Setting "escollect\office\collector.json"

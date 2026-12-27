@@ -164,7 +164,9 @@ flowchart LR
    journalctl -u escollect@shop
    ```
 
-   At the first start the log says `replication slot created: the server keeps its log for the collector from here`, and then `reading the database log`. Changes made before that moment are not in the store.
+   At the first start the log says `replication slot created: the server keeps its log for the collector from here`, and then `reading the database log`. Changes made before the first of these lines are not in the store.
+
+   If the store does not answer yet, the slot is there all the same, and the collector waits for the store ([Collector](configuration.md#example-of-the-collectors-file)). The changes of that time come when it answers. If the store refuses the collector instead, the collector drops the slot it has just made and stops.
 
 7. **[Check that it works](#check-that-it-works)**, and [send the alerts to people](#send-the-alerts-to-people).
 
@@ -411,6 +413,7 @@ PostgreSQL keeps its log for the collector in a replication slot, until the coll
 | What happens | The log of the database | The collector |
 |---|---|---|
 | The store cannot be reached | Is released as usual | Goes on reading. Its spool grows instead |
+| The store cannot be reached at the very first start | Grows, up to `max_slot_wal_keep_size` | Waits for the store, and raises `slot-lag` |
 | The collector is stopped, or cannot reach the database | Grows, up to `max_slot_wal_keep_size` | Reads what it has missed when it is back |
 | A transaction in the database stays open for long | Grows, though the collector keeps up | Raises `slot-lag` |
 | The log reaches the limit | The database removes it at its next checkpoint. The changes are lost for the collector | Raises `gap`, leaves a gap in the numbers and goes on from a new slot |

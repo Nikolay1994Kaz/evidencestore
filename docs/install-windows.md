@@ -224,7 +224,7 @@ The store runs on Linux, best on a machine that the administrator of this server
 
 The last lines say how many records of each source the store has confirmed. The bundle holds the private keys of the collectors: carry it over a safe way, and delete it on both machines afterwards.
 
-- While the store is away, the services work as before, and what is not sent waits on this machine. On its first start the collector needs the store: without it the service stops and tries again every minute.
+- While the store is away, the services work as before, and what is not sent waits on this machine. On its first start the collector needs the store. If the store does not answer then, the service runs and waits for it, and the installer and `-Status` say that nothing is sent yet. What is written meanwhile is sent when the store answers.
 - After a new server, repeat the three steps. `.\install.cmd -Status` names a server whose receipts do not go to the store.
 - `.\install-store.ps1 -Remove` deletes the service. The settings and what is not sent yet stay.
 - A store [in Docker](install-docker.md#the-store-and-its-collectors) makes a bundle of another kind, for one source: `.\install-server.ps1 -Collector llm-gate.tgz` takes it, for the receipts of the gateway.
@@ -404,7 +404,8 @@ These steps have not been run as a whole on a live Windows server yet. Try them 
 | `running scripts is disabled on this system` | Windows does not run scripts by default | Use `install.cmd`, or the two commands in [One installer at a time](#one-installer-at-a-time) |
 | Windows protected your PC | The programs have no signature Windows knows | Check the archive ([Step 1](#step-1-download-and-check)), then **More info**, **Run anyway** |
 | `… works on what it read earlier, and would not start again with its files as they are now` | Somebody changed a settings file, the rules or the list of employees by hand, and there is a mistake in it. The service still runs with what it read before | Correct what the lines above the message name, then run the same command again. Nothing was stopped |
-| `not running: escollect-office` | The store does not answer: another name, a closed port, a store that is not started | The end of `C:\ProgramData\evidencestore\escollect\office\log\escollect.log`. The service tries again every minute |
+| `nothing is sent yet: escollect-office, …` | The store does not answer: another name, a closed port, a store that is not started. Or it refuses the sources that the line names | The end of `C:\ProgramData\evidencestore\escollect\office\log\escollect.log`. When a store that did not answer is there, the service goes on by itself |
+| `not running: escollect-office` | The store refuses every source, or the settings of the collector have a mistake | The end of the same log |
 | `no certificate for esmcp-jira` | The store does not know this server yet | The three steps of [The evidence store](#the-evidence-store) again |
 | `belongs to …, not to SYSTEM or the administrators` | Somebody else made a folder the installer needs | See [What is where](#what-is-where) |
 | A service does not start and its log is empty | It cannot read its settings, or cannot write its log | The Event Viewer, **Application** |

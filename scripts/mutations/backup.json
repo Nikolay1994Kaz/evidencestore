@@ -345,7 +345,7 @@
   },
   {
    "name": "C22 не дождавшись хранилища — выход",
-   "file": "internal/collector/collector.go",
+   "file": "internal/collector/firststart.go",
    "old": "if !errors.As(err, &wait) || ctx.Err() != nil {",
    "new": "if !errors.As(err, &wait) || true {"
   },
