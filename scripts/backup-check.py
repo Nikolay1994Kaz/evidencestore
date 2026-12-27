@@ -56,6 +56,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ETC, VAR, UNITS, BIN = "/etc/evidencestore", "/var/lib/evidencestore", "/etc/systemd/system", "/usr/local/bin"
 PROGRAMS = ("esgate", "esview", "esreceipt", "esmcp", "esapprove", "essetup", "evidencestore", "escollect", "esverify", "esundo")
 OURS = ("esgate", "esview", "esapprove", "esstore", "escollect", "esmcp-", "eschat", "esgrafana", "esmetrics", "esbackup")
+CHAT = 8447  # на машинах GitHub порт 443 занят, и чат на нём не встал бы
 COPIES = "/mnt/es-copies"
 WORD = "correct horse battery staple"  # пароль копий, каким он записан на бумаге
 PG = os.environ.get("ES_PG", "")
@@ -256,11 +257,11 @@ class Chat:
 
     def __init__(self, who, email, password):
         self.who, self.head = who, {}
-        code, text = who.fetch(443, "/api/v1/auths/signin", {"email": email, "password": password}, {"Authorization": ""}, 60)
+        code, text = who.fetch(CHAT, "/api/v1/auths/signin", {"email": email, "password": password}, {"Authorization": ""}, 60)
         self.head = {"Authorization": "Bearer " + json.loads(text)["token"]} if code == 200 else {}
 
     def call(self, path, body=None, **headers):
-        code, text = self.who.fetch(443, path, body, {**self.head, **headers})
+        code, text = self.who.fetch(CHAT, path, body, {**self.head, **headers})
         return json.loads(text) if code == 200 and text.startswith(("{", "[")) else text if code == 200 else {}
 
 
@@ -421,7 +422,7 @@ def first(dist, carry, far):
     if chat and os.environ.get("ES_CHAT") != "real":
         image = re.search(r'^IMAGE = "(\S+)"', read(ROOT + "/deploy/linux/install-chat.sh"), re.M)[1]
         check(run("docker", "build", "-q", "-t", image, ROOT + "/scripts/chat-stub")[0] == 0, "the stub of the chat is built")
-    more = "" if far else "\n[chat]\nadmin = admin@office.example\nmodels = qwen3:8b\n\n[store]\ntime_stamps = local\n"
+    more = "" if far else "\n[chat]\nadmin = admin@office.example\nmodels = qwen3:8b\nport = %d\n\n[store]\ntime_stamps = local\n" % CHAT
     ini = write(work + "/office.ini", ANSWERS % {
         "mark": MARK, "pg": "\n".join(x.replace("=", " = ") for x in PG.split() if not x.startswith("user=")) or "port = " + psql("SHOW port", "postgres"),
         "prepare": "no" if PG else "yes", "undo": "no" if far or PG else "yes", "work": carry, "more": more, "copies": COPIES})
