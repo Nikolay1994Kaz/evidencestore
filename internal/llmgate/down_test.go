@@ -1449,22 +1449,24 @@ func TestDownTheStreamBreaksBeforeTheAnswer(t *testing.T) {
 	}
 	code, raw = b.codex("s")
 	want(t, "an agent", "own", code, raw)
-	p := b.pairs()
-	if len(p) != 4 {
-		t.Fatalf("%d pairs, want 4", len(p))
-	}
-	for _, x := range []pair{p[0], p[2]} {
-		if x.q.Down != nil || x.a.Error != "upstream-unreachable" || x.a.Status != 0 || x.a.Bytes != 0 {
-			t.Errorf("the attempt: %+v %+v", x.q.Down, x.a)
-		}
-	}
-	// Поток кончился сам, не сказав ничего, — то же (P-1129).
+	// Поток кончился сам, не сказав ничего, — то же (P-1129). Квитанции читаются
+	// после этого вопроса: их чтение останавливает шлюз (P-1140).
+	b.g.cloudAnswered(b.g.routes["/codex"], "gpt-5.2-codex")
 	b.cloud.behave(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, "data: {\"type\":\"response.created\"}\n\n")
 	})
 	code, raw = b.codex("s2")
 	want(t, "a stream without an answer", "own", code, raw)
+	p := b.pairs()
+	if len(p) != 6 {
+		t.Fatalf("%d pairs, want 6", len(p))
+	}
+	for _, x := range []pair{p[0], p[2], p[4]} {
+		if x.q.Down != nil || x.a.Error != "upstream-unreachable" || x.a.Status != 0 || x.a.Bytes != 0 {
+			t.Errorf("the attempt: %+v %+v", x.q.Down, x.a)
+		}
+	}
 }
 
 // Клиент ушёл — второй попытки нет, и того, чего не было, в журнале нет.
