@@ -325,7 +325,7 @@ func TestDownSlowRefusals(t *testing.T) {
 	})
 	code, raw = b.claude("s", accept...)
 	want(t, "an agent", "own", code, raw)
-	if p := b.pairs(); p[4].a.Status != 524 || p[6].a.Status != 0 || p[6].a.Error != "upstream-unreachable" || p[7].q.Down == nil || p[7].q.Down.Of != p[6].q.Req {
+	if p := b.pairs(); p[4].a.Status != 524 || p[6].a.Status != 0 || p[6].a.Error != "upstream-broke-off" || p[7].q.Down == nil || p[7].q.Down.Of != p[6].q.Req {
 		t.Errorf("a slow refusal: %+v; the trial and its replacement: %+v; %+v", p[4].a, p[6], p[7].q.Down)
 	}
 }
@@ -503,7 +503,7 @@ func TestDownAStreamWithoutAnAnswer(t *testing.T) {
 	if b.why("/claude") != WhyUnreachable {
 		t.Errorf("after three of them: %q", b.why("/claude"))
 	}
-	if p := b.pairs()[0]; p.a.Status != 0 || p.a.Error != "upstream-unreachable" {
+	if p := b.pairs()[0]; p.a.Status != 0 || p.a.Error != "upstream-broke-off" {
 		t.Errorf("the attempt: %+v", p.a)
 	}
 	const done, wrong = "data: [DONE]\n\n", "data: {\"error\":{\"type\":\"invalid_request_error\"}}\n\n"

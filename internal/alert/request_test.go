@@ -29,6 +29,17 @@ func TestRequestText(t *testing.T) {
 	if want := "evidencestore, gateway: private data went to the cloud\nivanov\nfound: a card number\nThe request has left already: the gateway only records it."; en != want {
 		t.Errorf("en:\n%s\nwant:\n%s", en, want)
 	}
+	// Связь оборвалась до ответа: «ушло» было бы неправдой (P-1068).
+	for lang, want := range map[string]string{
+		"ru": "evidencestore, esgate: личное могло уйти в облако: связь оборвалась до ответа\nivanov (Продажи), /anthropic\nнашлось: ИИН\nШлюз начал отправлять запрос, а дошёл ли он, узнать не может.",
+		"en": "evidencestore, esgate: private data may have gone to the cloud: the connection broke off before an answer\nivanov (Продажи), /anthropic\nfound: IIN\nThe gateway had begun to send the request, and it cannot know whether it got there.",
+	} {
+		e := asked("r1", "ivanov", "Продажи", "/anthropic", 0, Found{"iin", 1})
+		e.Request.BrokeOff = true
+		if s := Text(e, TextOptions{Title: "esgate", Language: lang}); s != want {
+			t.Errorf("a connection that broke off, %s:\n%s\nwant:\n%s", lang, s, want)
+		}
+	}
 	// Агент без человека: к кому идти, говорит ответственный.
 	for lang, want := range map[string]string{"ru": "\nnightly (агент, отвечает ivanov)\n", "en": "\nnightly (Продажи; an agent, ivanov answers for it)\n"} {
 		e := asked("r1", "nightly", map[string]string{"en": "Продажи"}[lang], "", 0, Found{"card", 1})
@@ -47,7 +58,7 @@ func TestRequestText(t *testing.T) {
 func TestRequestWords(t *testing.T) {
 	for _, lang := range Languages {
 		w := requestLanguages[lang]
-		if len(w.kinds) != len(requestLanguages["en"].kinds) || w.title == "" || strings.Count(w.agent, "%s") != 1 || w.found == "" || w.more == "" || w.stop == "" || w.each == "" || w.test == "" || strings.Count(w.digest, "%") != 3 {
+		if len(w.kinds) != len(requestLanguages["en"].kinds) || w.title == "" || strings.Count(w.agent, "%s") != 1 || w.found == "" || w.more == "" || w.stop == "" || w.maybe == "" || w.unknown == "" || strings.Count(w.doubt, "%") != 1 || w.each == "" || w.test == "" || strings.Count(w.digest, "%") != 3 {
 			t.Errorf("%s: words are missing: %+v", lang, w)
 		}
 		for k := range requestLanguages["en"].kinds {
@@ -79,6 +90,16 @@ func TestRequestDigest(t *testing.T) {
 		"petrova — номер карты (тревог: 5)\nivanov (Продажи) — ИИН, номер телефона (тревог: 1)\nкаждая — в файле тревог шлюза; последние — следом\nhttps://v.example/"
 	if s != want {
 		t.Errorf("the digest:\n%s\nwant:\n%s", s, want)
+	}
+	// Пропала сеть: и получатель ждал, и запросы обрывались. «Могло уйти» сводка от
+	// «ушло» отличает (P-1068).
+	broke := asked("a9", "petrova", "", "", 0, Found{"card", 1})
+	broke.Request.BrokeOff = true
+	for lang, want := range map[string]string{"ru": "\npetrova — номер карты (тревог: 7, «могло уйти»: 2)\nivanov (Продажи) — ИИН, номер телефона (тревог: 1)\n",
+		"en": "\npetrova — a card number (7 alerts, may have gone: 2)\nivanov (Продажи) — IIN, a phone number (1 alert)\n"} {
+		if s := Digest(append(events[:len(events):len(events)], broke, broke), TextOptions{Language: lang}); !strings.Contains(s, want) {
+			t.Errorf("a digest with broken connections, %s:\n%s", lang, s)
+		}
 	}
 	for i := range 400 {
 		events = append(events, asked(fmt.Sprint("c", i), fmt.Sprintf("person-with-a-long-name-%03d", i), "Отдел продаж", "", 0, Found{"iin", 1}))
@@ -129,5 +150,9 @@ func TestRequestEventInTheFile(t *testing.T) {
 	}
 	if want := `{"time":"2026-12-22T09:00:00Z","signals":[{"kind":"private-to-cloud","detail":"iin ×1"}],"request":{"id":"r1","user":"ivanov","department":"Продажи","client":"chatgpt.com","found":[{"kind":"iin","n":2}],"more":1}}`; string(raw) != want {
 		t.Errorf("the line: %s", raw)
+	}
+	var e Event
+	if err := json.Unmarshal([]byte(strings.Replace(string(raw), `"more":1`, `"broke_off":true`, 1)), &e); err != nil || !e.Request.BrokeOff || e.Request.More != 0 {
+		t.Errorf("a broken connection from the file: %+v, %v", e.Request, err)
 	}
 }

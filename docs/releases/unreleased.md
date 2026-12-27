@@ -48,6 +48,8 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 - New metrics: `esgate_cloud_down` and `esgate_down_to_local_total`. With `notify`, a message comes when an API, or one model of it, has not answered for a minute, and when it answers again. Both work without `when_down` too.
 - A request over a connection that went silent no longer hangs for a quarter of an hour: the gateway notices in about 30 seconds. One case is left, with an API that speaks only HTTP/1.1 ([Limitations](../limitations.md)).
 - A request that met a connection the API was just closing, or had closed before anybody used it, goes out again over a new one. Before, the client got `502`.
+- **Private data that may have gone to the cloud raises an alert.** When the gateway has begun to send a request and the connection breaks off before an answer, the cloud may have got it. Before, the receipt said `upstream-unreachable`, as if there had been no connection, and nobody was told. Now the receipt says `upstream-broke-off`, the request counts as private data in the cloud, and the alert and the manager's page say that it may have gone. A program of yours that reads the receipts should know the new word ([Why there was no answer](../gateway-receipts.md#why-there-was-no-answer)).
+- A client that leaves before the gateway has a connection to the model API no longer raises such an alert, because nothing was sent. The receipt says `not-forwarded`, before it was `client-gone`.
 
 **Graphs**
 

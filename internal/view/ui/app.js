@@ -260,6 +260,7 @@ const ERRORS = {
   "api_error": "сбой на стороне модели",
   "server_error": "сбой на стороне модели",
   "upstream-unreachable": "модель недоступна",
+  "upstream-broke-off": "обрыв связи до ответа",
   "client-gone": "клиент не дождался ответа",
   "no-response": "ответа не было",
   "not-forwarded": "запрос не отправлен",
@@ -415,7 +416,8 @@ function row(e) {
   }
   if (route === "cloud" && finds(e).length) {
     const rs = el("div", { class: "reasons" });
-    const title = neverLeft(e) ? "нашлось в запросе; до модели он не дошёл"
+    const title = neverLeft(e) ? "нашлось в запросе; " + errorOf(e).text
+      : mayHaveLeft(e) ? "нашлось в запросе; он мог уйти в облако: связь оборвалась до ответа"
       : byBrowser(e) ? "нашлось в том, что сотрудник отправил на сайте ИИ из браузера; запрос ушёл туда мимо шлюза"
       : e.seen ? "нашлось в том, что клиент отправил модели; запрос ушёл в облако мимо шлюза"
         : "нашлось в запросе; своей модели у маршрута нет, и запрос ушёл в облако как есть";
@@ -725,8 +727,18 @@ function stepsLine(t, open) {
   // Личное, которое ушло в облако с шагом, а не с вопросом: агент прочёл файл,
   // и дальше оно едет в каждом запросе. Под вопросом без него оно не видно.
   const leaked = new Set();
-  for (const e of t.steps) if (routeOf(e) === "cloud" && !neverLeft(e)) for (const x of finds(e)) leaked.add(kindShort(x.kind));
-  if (leaked.size) box.append(el("span", { class: "chip seen", title: "нашлось в шагах агента; эти запросы ушли в облако", text: "личное в облако: " + [...leaked].join(", ") }));
+  let sure = false; // хоть один такой шаг ушёл наверняка
+  for (const e of t.steps) {
+    if (routeOf(e) !== "cloud" || neverLeft(e) || !finds(e).length) continue;
+    for (const x of finds(e)) leaked.add(kindShort(x.kind));
+    sure = sure || !mayHaveLeft(e);
+  }
+  if (leaked.size) {
+    box.append(el("span", {
+      class: "chip seen", title: "нашлось в шагах агента; эти запросы " + (sure ? "ушли в облако" : "могли уйти в облако: связь оборвалась до ответа"),
+      text: (sure ? "личное в облако: " : "личное могло уйти в облако: ") + [...leaked].join(", "),
+    }));
+  }
   if (errors) box.append(el("span", { class: "badmark", text: "ошибок: " + errors }));
   if (refused) box.append(el("span", { class: "badmark", text: "не пропущено правилами: " + refused }));
   if (cut) box.append(el("span", { class: "warnmark", text: "ответов оборвано: " + cut }));
@@ -1186,9 +1198,13 @@ function finds(d) {
   return [...m].map(([kind, n]) => ({ kind, n })).sort((a, b) => b.n - a.n);
 }
 
-// neverLeft — запрос до модели не дошёл: личное в нём нашлось, но в облако не
-// ушло. Так же считает и сервер (neverLeft в index.go).
+// neverLeft — запрос не ушёл: личное в нём нашлось, но осталось у шлюза. Так же
+// считает и сервер (neverLeft в index.go).
 const neverLeft = (e) => e.error === "upstream-unreachable" || e.error === "not-forwarded";
+
+// mayHaveLeft — запрос начали отправлять, и связь оборвалась до ответа (P-1068): он
+// мог дойти. В счёт личного, ушедшего в облако, он идёт.
+const mayHaveLeft = (e) => e.error === "upstream-broke-off";
 
 // gateNote — что шлюз сделал с запросом, коротко: подпись под «шлюз».
 function gateNote(d) {
@@ -1298,8 +1314,25 @@ function whyOf(d) {
     return box;
   }
   if (route === "cloud" && neverLeft(d)) {
-    const f = finds(d), box = el("div", { class: "why-box cloud" }, el("p", { text: "Запрос до модели не дошёл: " + errorOf(d).text + "." + (f.length ? " Личное в нём шлюз нашёл, но в облако оно не ушло:" : "") }));
+    const lost = d.error === "upstream-unreachable";
+    const f = finds(d), box = el("div", { class: "why-box cloud" }, el("p", {
+      text: (lost ? "Соединиться с моделью шлюз не смог, и запрос к ней не ушёл."
+        : "Шлюз запрос не отправил: его квитанция не сохранилась на диск, или сотрудник прервал запрос раньше, чем шлюз соединился с моделью.")
+        + (f.length ? " Личное в нём шлюз нашёл:" : ""),
+    }));
     if (f.length) box.append(el("div", { class: "finds" }, ...f.map((x) => el("span", { class: "chip", text: kindLong(x.kind) + (x.n > 1 ? " × " + x.n : "") }))));
+    // Прежний шлюз так же записывал и связь, которая оборвалась посреди запроса
+    // (P-1068), а какой шлюз писал квитанцию, она не говорит.
+    if (lost && f.length) box.append(el("p", { text: "Шлюз версии 0.11.0 и более ранних записывал так же и запрос, на котором связь оборвалась: такой мог и дойти." }));
+    return box;
+  }
+  if (route === "cloud" && mayHaveLeft(d)) {
+    const f = finds(d), box = el("div", { class: "why-box " + (f.length ? "exposed" : "cloud") }, el("p", {
+      text: "Шлюз начал отправлять запрос в облако, и связь оборвалась до ответа: дошёл запрос или нет, шлюз не знает."
+        + (f.length ? " Своей модели у этого маршрута нет, и личное, которое шлюз нашёл, могло уйти:" : d.checked ? " Личного в нём шлюз не нашёл." : ""),
+    }));
+    if (f.length) box.append(exposedChips(d), el("p", { text: "В тексте ниже найденное — под плашкой «скрыто»: само значение в квитанцию не попало." }));
+    if (ruleText(d)) box.append(el("p", { text: "Пропустили правила шлюза: " + ruleText(d) + "." }));
     return box;
   }
   if (route === "cloud" && finds(d).length) {

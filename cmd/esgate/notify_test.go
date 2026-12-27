@@ -36,6 +36,9 @@ func TestNotifyTellsOfPrivateDataInTheCloud(t *testing.T) {
 	}))
 	defer bot.Close()
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if raw, _ := io.ReadAll(r.Body); bytes.Contains(raw, []byte("обрыв")) {
+			panic(http.ErrAbortHandler)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"ок"}],"stop_reason":"end_turn"}`)
 	}))
@@ -71,10 +74,10 @@ func TestNotifyTellsOfPrivateDataInTheCloud(t *testing.T) {
 		t.Fatal(err)
 	}
 	front := httptest.NewServer(g)
-	ask := func(text string) {
+	ask := func(user, text string) {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodPost, front.URL+"/anthropic/v1/messages", strings.NewReader(`{"model":"m","messages":[{"role":"user","content":"`+text+`"}]}`))
-		req.Header.Set("x-es-user", "ivanov")
+		req.Header.Set("x-es-user", user)
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -83,17 +86,23 @@ func TestNotifyTellsOfPrivateDataInTheCloud(t *testing.T) {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 	}
-	ask("карта 4111 1111 1111 1111") // не из kinds: тревоги нет
-	ask("клиент с ИИН 900101300017")
-	select {
-	case m := <-got:
-		if !strings.HasPrefix(m, "/bot123:secret/sendMessage 42\nevidencestore, office: личное ушло в облако\nivanov, /anthropic\nнашлось: ИИН\n") ||
-			!strings.Contains(m, "\nhttps://view.office.example:8096/#req=") || strings.Contains(m, "900101300017") {
-			t.Errorf("the message: %s", m)
+	told := func(words string) {
+		t.Helper()
+		select {
+		case m := <-got:
+			if !strings.HasPrefix(m, "/bot123:secret/sendMessage 42\nevidencestore, office: "+words) ||
+				!strings.Contains(m, "\nhttps://view.office.example:8096/#req=") || strings.Contains(m, "900101300017") {
+				t.Errorf("the message: %s; want %s", m, words)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("no message")
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("no message")
 	}
+	ask("ivanov", "карта 4111 1111 1111 1111") // не из kinds: тревоги нет
+	ask("ivanov", "клиент с ИИН 900101300017")
+	told("личное ушло в облако\nivanov, /anthropic\nнашлось: ИИН\n")
+	ask("petrova", "обрыв: клиент с ИИН 900101300017") // P-1068
+	told("личное могло уйти в облако: связь оборвалась до ответа\npetrova, /anthropic\nнашлось: ИИН\n")
 	front.Close()
 	g.Wait()
 	shown := func() string {
@@ -115,8 +124,11 @@ func TestNotifyTellsOfPrivateDataInTheCloud(t *testing.T) {
 	}
 	raised.Close()
 	line, err := os.ReadFile(filepath.Join(dir, "receipts", "alerts.jsonl"))
-	if err != nil || bytes.Count(line, []byte("\n")) != 1 || !bytes.Contains(line, []byte(`"user":"ivanov"`)) || bytes.Contains(line, []byte("900101300017")) {
+	if err != nil || bytes.Count(line, []byte("\n")) != 2 || !bytes.Contains(line, []byte(`"user":"ivanov"`)) || bytes.Count(line, []byte(`"broke_off":true`)) != 1 || bytes.Contains(line, []byte("900101300017")) {
 		t.Errorf("the queue: %v %s", err, line)
+	}
+	if s := log.String(); strings.Count(s, "private data went to the cloud") != 1 || strings.Count(s, "private data may have gone to the cloud") != 1 {
+		t.Errorf("the log of the gateway: %s", s)
 	}
 	if strings.Contains(log.String(), "123:secret") || strings.Contains(log.String(), "900101300017") {
 		t.Errorf("a secret or a value in the log: %s", log.String())

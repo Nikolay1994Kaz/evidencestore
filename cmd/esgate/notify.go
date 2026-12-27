@@ -120,7 +120,7 @@ const alertsWhy = "whoever reads it sees whose private data went to the cloud an
 // своим ходом.
 func (a *alerts) raise(log *slog.Logger) func(llmgate.Exposure) {
 	return func(x llmgate.Exposure) {
-		r := &alert.Request{ID: x.Req, User: x.User, Department: x.Department, Owner: x.Owner, Client: x.Client, More: x.More}
+		r := &alert.Request{ID: x.Req, User: x.User, Department: x.Department, Owner: x.Owner, Client: x.Client, More: x.More, BrokeOff: x.BrokeOff}
 		var names []string
 		for _, f := range x.Found {
 			r.Found = append(r.Found, alert.Found{Kind: f.Kind, N: f.N})
@@ -128,7 +128,11 @@ func (a *alerts) raise(log *slog.Logger) func(llmgate.Exposure) {
 		}
 		e := alert.Event{Time: x.At.UTC().Format(time.RFC3339Nano), Request: r}
 		e.Add(alert.KindPrivateToCloud, strings.Join(names, ", "))
-		log.Warn("private data went to the cloud", "user", x.User, "client", x.Client, "found", strings.Join(names, ", "), "req", x.Req)
+		what := "private data went to the cloud"
+		if x.BrokeOff {
+			what = "private data may have gone to the cloud: the connection broke off before an answer"
+		}
+		log.Warn(what, "user", x.User, "client", x.Client, "found", strings.Join(names, ", "), "req", x.Req)
 		if err := a.log.Append(e); err != nil {
 			log.Error("an alert was not written: nobody will be told of it", "user", x.User, "req", x.Req, "err", err)
 		}

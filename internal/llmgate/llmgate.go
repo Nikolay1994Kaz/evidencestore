@@ -730,7 +730,7 @@ func (g *Gateway) admit(w http.ResponseWriter, ex *exchange, rb requestBody) boo
 		// передан»: одна она читалась бы как запрос, который ушёл, а шлюз
 		// упал до ответа.
 		g.log.Error("the request receipt was written, but not saved in full: the request is refused and recorded as not forwarded", "user", ex.user, "req", ex.req, "err", err)
-		ex.failure = "not-forwarded"
+		ex.failure = outcomeNotForwarded
 		ex.finish()
 	} else {
 		g.log.Error("the request receipt was not written: the request is refused", "user", ex.user, "err", err)
@@ -1107,18 +1107,22 @@ func (g *Gateway) upstreamFailed(w http.ResponseWriter, r *http.Request, err err
 	ex, _ := ctx.Value(exchangeKey{}).(*exchange)
 	list, _ := ctx.Value(listKey{}).(*listAsk)
 	if !errors.Is(err, errAgain) {
-		kind, route := "upstream-unreachable", ctx.Value(targetKey{}).(*target).route
+		kind, route := outcomeUnreachable, ctx.Value(targetKey{}).(*target).route
 		if cause := context.Cause(ctx); cause != nil && cause != errListLate && cause != errTrial {
-			kind = "client-gone" // клиент ушёл, не дождавшись заголовков ответа
+			kind = outcomeClientGone // клиент ушёл, не дождавшись заголовков ответа
+		} else if ex != nil && ex.left {
+			kind = outcomeBrokeOff
 		}
 		switch {
 		case ex == nil:
-		case kind == "upstream-unreachable":
+		case kind != outcomeClientGone:
 			ex.failure, ex.status, ex.watch = kind, 0, nil // заголовки без ответа (begin) — не ответ
+		case !ex.left:
+			ex.failure = outcomeNotForwarded // ушёл раньше, чем запрос начали отправлять
 		case ex.status == 0:
 			ex.failure = kind
 		}
-		if kind == "upstream-unreachable" && !ex.local() {
+		if kind != outcomeClientGone && !ex.local() {
 			g.cloudBroke(route, ex, faultOf(err))
 		}
 		g.log.Warn("the request did not get an answer from the model API", "why", kind, "err", err)
@@ -1298,6 +1302,10 @@ type exchange struct {
 	clock       *time.Timer
 	// tries — сколько раз запрос уходил к модели (wire.go).
 	tries int
+	// left — запрос начали отправлять: он мог дойти до модели, и когда ответа нет
+	// (wire.go). Ни повтор, ни новая попытка (anew) этого не отменяют: первая могла
+	// дойти, а вторая — не соединиться.
+	left bool
 	// hears — маршрут облака, поток которого читается: что с моделью, скажет
 	// его начало (look); refused — она отказала. binds — отвечает своя модель, и с
 	// первым словом разговор останется у неё (staying).
@@ -1415,17 +1423,17 @@ func (ex *exchange) record(now time.Time) {
 	switch { // как в квитанции: один исход, сколько бы раз модель ни спросили
 	case ex.status != 0:
 		g.stats.answered(ex.route, ex.to, ex.api, ex.status, rb.Usage, now.Sub(ex.came))
-	case ex.failure == "upstream-unreachable":
+	case ex.failure == outcomeUnreachable, ex.failure == outcomeBrokeOff:
 		g.stats.add(&g.stats.upstream, ex.route)
 	}
 	found := maxCounts(ex.asked, rb.Exposed)
 	g.log.Info("request", "user", ex.user, "route", ex.route, "path", ex.path, "model", ex.model, "status", ex.status,
 		"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(), "exposed", reasons(found), "task", ex.task, "down", ex.down.Reason(),
 		"content_type", ex.contentType, "content_encoding", ex.contentEncoding, "req", ex.req)
-	// Модель, до которой не дошли, личного не получила.
-	if len(found) > 0 && ex.failure != "upstream-unreachable" && ex.failure != "not-forwarded" {
+	// Запрос, который не начали отправлять, личного никому не отдал (P-1068).
+	if len(found) > 0 && ex.left {
 		g.stats.expose(found)
-		g.expose(Exposure{At: now, Req: ex.req, User: ex.user, Department: ex.department, Owner: ex.owner, Client: ex.route, Found: found}, ex.session)
+		g.expose(Exposure{At: now, Req: ex.req, User: ex.user, Department: ex.department, Owner: ex.owner, Client: ex.route, Found: found, BrokeOff: ex.failure == outcomeBrokeOff}, ex.session)
 	}
 }
 
@@ -1558,11 +1566,28 @@ type requestBody struct {
 	ModelSent string `json:"model_sent,omitempty"`
 }
 
+// Почему ответа не было (responseBody.Error). Дошёл ли запрос до модели, говорят
+// они же: по ним страница руководителя считает личное, ушедшее в облако
+// (neverLeft в internal/view).
+const (
+	// outcomeUnreachable — соединения с моделью не было, и запрос не ушёл. В
+	// квитанциях до P-1068 так же записан и тот, на котором соединение оборвалось.
+	outcomeUnreachable = "upstream-unreachable"
+	// outcomeBrokeOff — запрос начали отправлять, и связь оборвалась раньше ответа: он
+	// мог дойти.
+	outcomeBrokeOff = "upstream-broke-off"
+	// outcomeClientGone — запрос ушёл, а клиент не дождался ответа.
+	outcomeClientGone = "client-gone"
+	// outcomeNotForwarded — запрос не отправлен: его квитанция не сбросилась на диск,
+	// или клиент ушёл раньше, чем шлюз соединился с моделью.
+	outcomeNotForwarded = "not-forwarded"
+)
+
 // responseBody — тело квитанции ответа.
 type responseBody struct {
 	Req       string   `json:"req"`
 	Status    int      `json:"status"`
-	Error     string   `json:"error,omitempty"` // тип ошибки модели или причина, по которой ответа не было (upstream-unreachable, client-gone, not-forwarded)
+	Error     string   `json:"error,omitempty"` // тип ошибки модели или почему ответа не было (outcomeUnreachable и дальше)
 	Answer    string   `json:"answer,omitempty"`
 	AnswerCut bool     `json:"answer_cut,omitempty"`
 	ToolUses  []string `json:"tool_uses,omitempty"` // какие инструменты модель попросила вызвать

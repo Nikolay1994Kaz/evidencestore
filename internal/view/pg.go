@@ -1131,7 +1131,7 @@ func (p *PG) where(q Query, route bool) []string {
 	return where
 }
 
-// exposedSQL — запрос ушёл в облако с личным: то же, что Entry.leaked.
+// exposedSQL — запрос ушёл в облако с личным или мог уйти: то же, что Entry.leaked.
 const exposedSQL = `(exposed <> '' OR exposed_after <> '') AND local = '' AND request IS NOT NULL AND refused = '' AND error NOT IN ('refused', 'upstream-unreachable', 'not-forwarded')`
 
 // ListRoutes — куда ушли запросы отбора q (без Route и Why) и почему.

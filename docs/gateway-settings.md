@@ -278,7 +278,7 @@ The section `notify` tells a person two things:
 | `url` | URL | `slack`, `json` | The address of the incoming webhook, `https`, or `http` to a loopback address. With `telegram`, only the address of a Bot API server of your own |
 | `token`, `chat` | strings | `telegram` | The bot's token from @BotFather, and the id of the chat or `@channel`. The bot has to be a member of the chat |
 
-A target of the type `json` gets an object with `text`, `title` and `events`.
+A target of the type `json` gets an object with `text`, `title` and `events`. In an event about private data, `request.broke_off` is `true` when the connection broke off before an answer: the data may have gone, and it may not.
 
 **How an alert travels.** The gateway writes the alert into its file first and sends it then. A messenger that is down gets it later: the gateway tries again after 2 seconds, then less and less often, up to every 5 minutes. When more than 20 alerts wait for a target, the older ones come as one summary and the last 10 one by one. A target that you add later does not get the alerts from before its first start. The gateway uses the proxy of its environment.
 

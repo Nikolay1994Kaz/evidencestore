@@ -113,8 +113,8 @@
   {
    "name": "D15 своя модель не ответила — недоступно облако",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\t\tif kind == \"upstream-unreachable\" && !ex.local() {\n",
-   "new": "\t\tif kind == \"upstream-unreachable\" {\n"
+   "old": "\t\tif kind != outcomeClientGone && !ex.local() {\n",
+   "new": "\t\tif kind != outcomeClientGone {\n"
   },
   {
    "name": "D116 подсчёт токенов уходит из-за отказов модели",

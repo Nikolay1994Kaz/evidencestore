@@ -706,8 +706,8 @@ func (e *Entry) refusedBy() string {
 // routeExposed — значение Query.Route: ушли в облако с личным.
 const routeExposed = "exposed"
 
-// leaked — виды личного, с которыми запрос ушёл в облако; nil — без него или
-// не ушёл: до модели не дошли, или квитанция не легла на диск.
+// leaked — виды личного, с которыми запрос ушёл в облако или мог уйти: связь
+// оборвалась до ответа (P-1068). nil — без личного или не ушёл.
 func (e *Entry) leaked() []string {
 	if e.Exposed == "" || e.RouteOf() != "cloud" || slices.Contains(neverLeft, e.Error) {
 		return nil
@@ -715,7 +715,8 @@ func (e *Entry) leaked() []string {
 	return strings.Split(e.Exposed, ",")
 }
 
-// neverLeft — исходы, при которых запрос до модели не дошёл (llmgate).
+// neverLeft — исходы, при которых запрос не ушёл (outcome… в internal/llmgate):
+// соединения с моделью не было, или шлюз его не отправил.
 var neverLeft = []string{errUnreachable, "not-forwarded"}
 
 // setExposed — виды личного, ушедшего в облако, из обеих квитанций.
@@ -1012,7 +1013,8 @@ func (e *Entry) unanswered() bool {
 	return e.Route == "cloud" && e.Answered && (e.Error != "" || e.Status >= 400)
 }
 
-// errUnreachable — исход запроса, который до модели не дошёл (llmgate).
+// errUnreachable — исход запроса, для которого не нашлось соединения с моделью
+// (llmgate).
 const errUnreachable = "upstream-unreachable"
 
 // causeLen — сколько текста запроса-причины показывает карточка.

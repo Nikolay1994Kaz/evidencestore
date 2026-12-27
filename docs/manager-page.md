@@ -51,7 +51,7 @@ The tab «Запросы к моделям» (requests to the models) has the em
 | «Облако», blue | It went to the model in the cloud |
 | «Локально», green | It went to the office's own model, with the reason next to it |
 | «Отказ», red | The [rules](rules.md) refused it, and it went nowhere. The card names the rule or the limit |
-| Orange next to «Облако» | Something private [went to the cloud all the same](private-requests.md) |
+| Orange next to «Облако» | Something private [went to the cloud all the same](private-requests.md#what-went-to-the-cloud-all-the-same), or may have gone: the connection broke off before an answer. The card says which |
 | «мимо шлюза» | The question went past the gateway, and the gateway knows of it from the program's log: [Observation](observation.md) |
 | «через браузер» | It was sent on an AI site: [The browser](browser.md) |
 | «через чат» | It came through [the company's chat](chat.md) |
@@ -83,7 +83,7 @@ The reasons say what the check found, or why a request went to the office's own 
 | «ответ не разобран» | The answer came, and the gateway could not read it. Its size is shown |
 | «⚠ не цела» | The receipt [is not intact](#what-the-page-proves-and-what-it-does-not) |
 
-A failed request says why in words: «модель перегружена» (the model is overloaded), «превышен лимит запросов» (too many requests), «закончилась квота» (the quota is used up), «вход в модель не принят» (the sign-in was not accepted), «модель недоступна» (no way to the model), «клиент не дождался ответа» (the client did not wait). The card has the error as the API named it.
+A failed request says why in words: «модель перегружена» (the model is overloaded), «превышен лимит запросов» (too many requests), «закончилась квота» (the quota is used up), «вход в модель не принят» (the sign-in was not accepted), «модель недоступна» (no way to the model), «обрыв связи до ответа» (the connection broke off before an answer, and the model may have got the request), «клиент не дождался ответа» (the client did not wait). The card has the error as the API named it.
 
 ### One question, many requests
 

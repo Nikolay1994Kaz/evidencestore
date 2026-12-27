@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -18,13 +19,14 @@ import (
 )
 
 // exposedReqs — запросы writeExposed.
-type exposedReqs struct{ gate, clean, tel, browser, unreachable, local string }
+type exposedReqs struct{ gate, clean, tel, browser, unreachable, unsent, broke, gone, local string }
 
 // writeExposed — все пути личного: через шлюз по маршруту без своей модели (в
 // вопросе — ИИН, во всём теле — ещё и телефон), мимо шлюза (телефон нашёлся
-// только в прочитанном файле), из браузера; и что личным в облаке не считается:
-// проверенный чистый запрос, запрос, который до модели не дошёл, и уведённый к
-// своей модели.
+// только в прочитанном файле), из браузера; запрос, на котором связь оборвалась, — он
+// мог дойти (P-1068), — и тот, чей ответ клиент не дождался; и что личным в облаке не
+// считается: проверенный чистый запрос, запросы, которые не ушли, — без соединения с
+// моделью и не отправленный — и уведённый к своей модели.
 func writeExposed(g *gate) exposedReqs {
 	g.t.Helper()
 	find := func(kv ...any) []map[string]any {
@@ -34,7 +36,7 @@ func writeExposed(g *gate) exposedReqs {
 		}
 		return out
 	}
-	d := exposedReqs{g.prefix + "gate", g.prefix + "clean", g.prefix + "tel", g.prefix + "browser", g.prefix + "unreach", g.prefix + "local"}
+	d := exposedReqs{g.prefix + "gate", g.prefix + "clean", g.prefix + "tel", g.prefix + "browser", g.prefix + "unreach", g.prefix + "unsent", g.prefix + "broke", g.prefix + "gone", g.prefix + "local"}
 	write := func(user, req string, ask, answer map[string]any) {
 		a := map[string]any{"req": req, "route": "/anthropic", "api": "anthropic", "upstream": "api.example", "prompt": "вопрос [iin]", "bytes": 10, "sha256": strings.Repeat("0", 64)}
 		for k, v := range ask {
@@ -56,7 +58,9 @@ func writeExposed(g *gate) exposedReqs {
 		map[string]any{"seen": seen("telemetry", "claude-code", find("phone", 3))})
 	write("petrova", d.browser, map[string]any{"route": "/browser", "upstream": "", "seen": seen("browser", "chatgpt.com", find("card", 1))},
 		map[string]any{"seen": seen("browser", "chatgpt.com", find("card", 1))})
-	write("ivanov", d.unreachable, map[string]any{"exposed": find("iin", 1)}, map[string]any{"status": 0, "error": "upstream-unreachable", "answer": "", "exposed": find("iin", 1)})
+	for _, x := range []struct{ req, why string }{{d.unreachable, "upstream-unreachable"}, {d.unsent, "not-forwarded"}, {d.broke, "upstream-broke-off"}, {d.gone, "client-gone"}} {
+		write("ivanov", x.req, map[string]any{"exposed": find("iin", 1)}, map[string]any{"status": 0, "error": x.why, "answer": "", "exposed": find("iin", 1)})
+	}
 	write("ivanov", d.local, map[string]any{"upstream": "127.0.0.1:4000", "private": map[string]any{"found": find("iin", 1)}}, nil)
 	return d
 }
@@ -86,22 +90,22 @@ func checkExposed(t *testing.T, src Source, d exposedReqs) {
 			t.Errorf("%s: %v, want %v", what, got, reqs)
 		}
 	}
-	want("all", reqs(Query{}), d.gate, d.clean, d.tel, d.browser, d.unreachable, d.local)
-	want("exposed", reqs(Query{Route: "exposed"}), d.gate, d.tel, d.browser)
+	want("all", reqs(Query{}), d.gate, d.clean, d.tel, d.browser, d.unreachable, d.unsent, d.broke, d.gone, d.local)
+	want("exposed", reqs(Query{Route: "exposed"}), d.gate, d.tel, d.browser, d.broke, d.gone)
 	want("exposed, phone", reqs(Query{Route: "exposed", Why: "phone"}), d.gate, d.tel)
-	want("exposed, iin", reqs(Query{Route: "exposed", Why: "iin"}), d.gate)
+	want("exposed, iin", reqs(Query{Route: "exposed", Why: "iin"}), d.gate, d.broke, d.gone)
 	want("exposed, term", reqs(Query{Route: "exposed", Why: "term"}))
 	want("exposed of petrova", reqs(Query{Route: "exposed", User: "petrova"}), d.tel, d.browser)
-	want("cloud", reqs(Query{Route: "cloud"}), d.gate, d.clean, d.tel, d.browser, d.unreachable)
+	want("cloud", reqs(Query{Route: "cloud"}), d.gate, d.clean, d.tel, d.browser, d.unreachable, d.unsent, d.broke, d.gone)
 	want("why without a route: sent to the local model", reqs(Query{Why: "iin"}), d.local)
 	r, err := src.ListRoutes(Query{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := (Routes{Cloud: 5, Local: 1, Why: []Find{{"iin", 1}}, Exposed: 3, ExposedWhy: []Find{{"phone", 2}, {"card", 1}, {"iin", 1}}}); !reflect.DeepEqual(r, w) {
+	if w := (Routes{Cloud: 8, Local: 1, Why: []Find{{"iin", 1}}, Exposed: 5, ExposedWhy: []Find{{"iin", 3}, {"phone", 2}, {"card", 1}}}); !reflect.DeepEqual(r, w) {
 		t.Errorf("routes: %+v, want %+v", r, w)
 	}
-	if r, _ := src.ListRoutes(Query{User: "ivanov"}); r.Exposed != 1 || len(r.ExposedWhy) != 2 {
+	if r, _ := src.ListRoutes(Query{User: "ivanov"}); r.Exposed != 3 || len(r.ExposedWhy) != 2 {
 		t.Errorf("routes of ivanov: %+v", r)
 	}
 	e := byReq[d.gate]
@@ -184,7 +188,32 @@ func TestServerExposed(t *testing.T) {
 		t.Errorf("route=exposed&why=card: %d %+v", code, rows)
 	}
 	var r Routes
-	if code := get("/api/routes", &r); code != http.StatusOK || r.Exposed != 3 {
+	if code := get("/api/routes", &r); code != http.StatusOK || r.Exposed != 5 {
 		t.Errorf("routes: %d %+v", code, r)
+	}
+}
+
+// Страница и сервер одинаково считают, какой запрос не ушёл, а у каждого исхода без
+// ответа есть слова: незнакомый страница показала бы как записан.
+func TestPageKnowsTheOutcomesWithoutAnAnswer(t *testing.T) {
+	js, err := ui.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{"upstream-unreachable", "upstream-broke-off", "client-gone", "not-forwarded", "no-response", "refused"} {
+		if !regexp.MustCompile(`(?m)^  "` + out + `": "[а-яё ]+",$`).Match(js) {
+			t.Errorf("app.js has no words for %s", out)
+		}
+	}
+	for fn, want := range map[string][]string{"neverLeft": neverLeft, "mayHaveLeft": {"upstream-broke-off"}} {
+		var got []string
+		if m := regexp.MustCompile(`(?m)^const ` + fn + ` = \(e\) => (.*);$`).FindSubmatch(js); m != nil {
+			for _, x := range regexp.MustCompile(`e\.error === "([^"]+)"`).FindAllSubmatch(m[1], -1) {
+				got = append(got, string(x[1]))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("app.js, %s: %v, want %v", fn, got, want)
+		}
 	}
 }
