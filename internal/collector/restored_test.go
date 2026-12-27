@@ -113,6 +113,19 @@ func receiptsRig(t *testing.T) (r *rig, log string) {
 	return r, filepath.Join(r.logDir, "gate.jsonl")
 }
 
+// bornLongAgo заводит журнал, рождённый раньше всякой копии. На macOS время изменения
+// старше рождения двигает и рождение (P-1141): журнал, возвращённый снимком (тот же
+// inode, время — из копии), сборщик принял бы за другой файл. У настоящего снимка
+// рождение прежнее.
+func bornLongAgo(t *testing.T, log string) {
+	t.Helper()
+	appendLines(t, log)
+	old := time.Now().Add(-72 * time.Hour)
+	if err := os.Chtimes(log, old, old); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // how — escollect -restored с временем последней копии; без копии файлы лежат, где
 // лежали.
 func (r *rig) how() Restore {
@@ -769,6 +782,7 @@ func lostRig(t *testing.T, lost int) (r *rig, log string, copied serverCopy) {
 	t.Helper()
 	r, log = receiptsRig(t)
 	c := r.collector(t)
+	bornLongAgo(t, log)
 	appendLines(t, log, "r1\n", "r2\n")
 	cycle(t, c)
 	c.Close()
@@ -879,6 +893,7 @@ func TestRestoredAfterTheProgramWrote(t *testing.T) {
 func TestRestoredTellsTheCopyFromWhatCameAfter(t *testing.T) {
 	r, log := receiptsRig(t)
 	c := r.collector(t)
+	bornLongAgo(t, log)
 	appendLines(t, log, "r1\n")
 	cycle(t, c)
 	appendLines(t, log, "r2\n")

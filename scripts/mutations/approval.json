@@ -600,7 +600,7 @@
    "name": "W18 ключ службы — ключ сервера",
    "file": "cmd/esapprove/main.go",
    "old": "if k.Pub.Equal(pub) {",
-   "new": "if k.Pub.Equal(key) {"
+   "new": "if k.Pub.Equal(s) {"
   },
   {
    "name": "V1 строка без ключа снимает запрос",
