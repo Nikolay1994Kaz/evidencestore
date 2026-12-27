@@ -24,6 +24,7 @@ The evidence store and the employees' chat run on Linux only. A store on a Linux
 - [What is where](#what-is-where)
 - [Settings changed by hand](#settings-changed-by-hand)
 - [Update and remove](#update-and-remove)
+- [Copies](#copies)
 - [If something goes wrong](#if-something-goes-wrong)
 - [Limits](#limits)
 
@@ -68,7 +69,7 @@ Unpack the archive into a folder of its own, such as `C:\evidencestore-office`: 
 It asks a few questions. Enter takes the answer in brackets. Nothing is changed before you say yes at the end.
 
 1. **This server.** Its name or address, the certificate, the login of the first manager.
-2. **The office's own model.** The installer looks for one at the usual port of Ollama. Without a model of your own, what is private goes to the cloud and is only marked.
+2. **The office's own model.** The installer looks for one at the usual port of Ollama. Without a model of your own, what is private goes to the cloud and is only marked. It also asks whether this model answers the agents while the cloud does not.
 3. **What agents may work with.** A PostgreSQL database, a system with an HTTP API, 1C, as many as you have. For each: who may change data there, and whether a person approves the changes.
 4. **The evidence store.** The bundle that its Linux machine made for this server. On the first run there is none yet: press Enter.
 
@@ -255,6 +256,7 @@ Both hold for that window and that folder only. `install.cmd` needs neither.
 | `-NewCert` | A new certificate with a new CA |
 | `-Manager` | The first manager. The token is printed once |
 | `-LocalModel`, `-PrivateModel`, `-LocalModelKey`, `-Terms` | The private check ([Private requests](private-requests.md)). Plain `http` only to this machine. Given on a later run, they change that part and leave the rest |
+| `-LocalWhenDown on` | That model also answers the agents [while the cloud does not](llm-gateway.md#when-the-cloud-does-not-answer). The next runs keep it, and `off` turns it off |
 | `-Collector` | The bundle of a store in Docker for the gateway's receipts: the `.tgz`, or the folder unpacked from it. The gateway then deletes a rotated file of its receipts once the store has it; without a collector of this kind rotated files stay |
 | `-GatewayPort`, `-ViewPort`, `-Allow` | 8443, 8096, and who may reach them through the firewall (`LocalSubnet`) |
 | `-Force` | The settings anew. The servers on the page stay |
@@ -331,6 +333,68 @@ An update puts the programs of this folder in place of the installed ones, start
 
 `-Remove` keeps `C:\ProgramData\evidencestore`. Look at what is in it before you delete it: the keys, the people and the receipts.
 
+## Copies
+
+On Linux one command makes [a copy every night and a new server from it](backup.md). Windows does not have it yet. Here you copy one folder yourself: `C:\ProgramData\evidencestore`. It holds the settings, the people and their tokens, the rules, the keys, the certificate and the receipts. The programs come from the archive of the release, and the databases have their own backup.
+
+**The copy holds every key of this server.** Keep it on an encrypted disk that only the administrators can open.
+
+### Make a copy
+
+In PowerShell as administrator. `E:` is another disk with NTFS, which keeps the permissions of the files. The services stand still for the time of the copy, so do it when nobody works:
+
+```powershell
+$run = Get-Service esgate, esview, esapprove, esmcp-*, escollect-* -ErrorAction SilentlyContinue | Where-Object Status -eq Running
+$run | Stop-Service
+$taken = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmmss")
+robocopy C:\ProgramData\evidencestore "E:\evidencestore-${taken}Z" /E /COPY:DATSO /DCOPY:DAT /R:2 /W:2
+$run | Start-Service
+```
+
+The name of the folder is the time of the copy in UTC: you need it for the way back. The services stand still, so nothing is written while the folder is copied. In the last lines of `robocopy` the column `FAILED` has to be 0 everywhere.
+
+### A new server from a copy
+
+1. **Switch the old server off for good.** Two servers with the same keys write two histories, and the evidence store takes only one.
+2. **On the new machine**, unpack the archive of the same release or of a newer one, open PowerShell as administrator in that folder, and put the copy in its place:
+
+   ```powershell
+   robocopy E:\evidencestore-20261227-030000Z C:\ProgramData\evidencestore /E /COPY:DATSO /DCOPY:DAT /R:2 /W:2
+   ```
+
+3. **Tell the journals that this server comes from a copy**, before anything is started. Without this the new receipts take numbers that the old server has used, and to the store that looks like a forgery ([why](backup.md#how-the-journal-shows-it)). In the same window:
+
+   ```powershell
+   $copied = "2026-12-27T03:00:00Z"        # the time from the name of the folder
+   $here = (Get-Location).Path
+   $data = "C:\ProgramData\evidencestore"
+   foreach ($f in Get-Item $data\escollect\*\collector.json -ErrorAction SilentlyContinue) {
+       .\escollect.exe -config $f.FullName -restored -copied $copied
+   }
+   foreach ($f in Get-Item $data\esgate\gate.json, $data\esapprove\approve.json, $data\esmcp\*\mcp.json -ErrorAction SilentlyContinue) {
+       $c = Get-Content -Raw -LiteralPath $f.FullName | ConvertFrom-Json
+       $name = if ($c.gateway) { $c.gateway } elseif ($f.Name -eq "mcp.json") { "esmcp" } else { $f.Directory.Name }
+       Push-Location $f.DirectoryName
+       & $here\esreceipt.exe restored -key $c.key -gateway $name -file $c.receipts -copied $copied
+       Pop-Location
+   }
+   ```
+
+   Each journal answers with one line. Run it once more if it was interrupted: it writes nothing twice. A source that `cannot go on` does not hold the others: [what to do about it](configuration.md#when-the-spool-comes-from-an-old-copy).
+4. **Install the office over it**, with the answers the old server kept:
+
+   ```powershell
+   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+   .\install.cmd -Answers C:\ProgramData\evidencestore\office.ini
+   ```
+
+5. **On the store's machine**, if the receipts go to a store: run the `evidencestore sources bind` commands that `escollect` printed in step 3. Until then the store refuses this server, and the receipts wait here.
+6. **Lead the name of the server to the new machine** in the office's DNS. The employees' machines stay as they are.
+
+What the new server does not know, and what to look at first: [What the new server does not know](backup.md#what-the-new-server-does-not-know).
+
+These steps have not been run as a whole on a live Windows server yet. Try them on a spare machine before you need them, [cut off from the office](backup.md#try-it-before-you-need-it).
+
 ## If something goes wrong
 
 | What you see | Why | What to do |
@@ -352,6 +416,8 @@ More: [Troubleshooting](troubleshooting.md).
 
 - The programs are not signed with a certificate Windows knows, so SmartScreen warns once.
 - No store, no chat and no undo on Windows: `evidencestore`, `esundo` and the chat run on Linux.
+- No graphs are set up. The pages for a Grafana you have are in the archive, in the folder `monitoring` ([Graphs](graphs.md#on-windows)).
+- No command makes the copies: [Copies](#copies).
 - Nothing rotates the receipts of the servers before databases. When a file is large, rename it to a name that begins with its own (`receipts.jsonl.1`): the server, the page and a collector follow it.
 - The certificates of the collectors are for two years, and no script renews them yet.
 

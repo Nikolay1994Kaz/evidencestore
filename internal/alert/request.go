@@ -2,6 +2,7 @@ package alert
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -44,10 +45,10 @@ type Found struct {
 
 // requestWords — слова тревоги о запросе.
 type requestWords struct {
-	title, agent, found, more, stop, digest, each, test string
-	kinds                                               map[string]string
-	conversations                                       func(n int) string
-	times                                               func(n int) string
+	title, agent, found, more, stop, digest, mixed, each, test string
+	kinds                                                      map[string]string
+	conversations                                              func(n int) string
+	times                                                      func(n int) string
 }
 
 // Languages — языки тревог о запросах; "" — английский.
@@ -61,6 +62,7 @@ var requestLanguages = map[string]requestWords{
 		more:   "since the last alert about this person, not named here: ",
 		stop:   "The request has left already: the gateway only records it.",
 		digest: "%d alerts about private data in the cloud were waiting for this channel, from %s to %s",
+		mixed:  "%d alerts were waiting for this channel, from %s to %s",
 		each:   "each of them is in the alerts file of the gateway; the latest ones follow",
 		test:   "this is a test of the alerts: they reach this channel",
 		kinds: map[string]string{
@@ -88,6 +90,7 @@ var requestLanguages = map[string]requestWords{
 		more:   "с прошлой тревоги об этом сотруднике ещё: ",
 		stop:   "Запрос уже ушёл: шлюз его только записал.",
 		digest: "этот канал ждали тревоги о личном, ушедшем в облако: %d, с %s по %s",
+		mixed:  "этот канал ждали тревоги: %d, с %s по %s",
 		each:   "каждая — в файле тревог шлюза; последние — следом",
 		test:   "это проверка тревог: до этого канала они доходят",
 		kinds: map[string]string{
@@ -188,7 +191,20 @@ func pageLink(o TextOptions, id string) string {
 	return link
 }
 
-// requestDigest — одно сообщение вместо многих: кто и с чем, чаще первыми.
+// ofGate — все тревоги — шлюза: о личном, ушедшем в облако, и об облаке,
+// которое не отвечает.
+func ofGate(events []Event) bool {
+	cloud := func(s Signal) bool { return s.Kind == KindCloudDown || s.Kind == KindCloudUp }
+	return !slices.ContainsFunc(events, func(e Event) bool {
+		return e.Request == nil && !slices.ContainsFunc(e.Signals, cloud)
+	})
+}
+
+// maxClouds — тревог об облаке в сводке: последние, остальные — в файле.
+const maxClouds = 4
+
+// requestDigest — одно сообщение вместо многих: кто и с чем, чаще первыми. Об
+// облаке — после людей, своими словами: они уже на языке получателя (P-1101).
 func requestDigest(events []Event, o TextOptions) string {
 	w := wordsOf(o.Language)
 	type who struct {
@@ -198,7 +214,14 @@ func requestDigest(events []Event, o TextOptions) string {
 	}
 	people := map[string]*who{}
 	var list []*who
+	var clouds []string
 	for _, e := range events {
+		if e.Request == nil {
+			for _, s := range e.Signals {
+				clouds = append(clouds, "\n• "+s.Kind+": "+short(s.Detail))
+			}
+			continue
+		}
 		p := people[e.Request.User]
 		if p == nil {
 			p = &who{name: w.person(e.Request), kinds: map[string]bool{}}
@@ -212,8 +235,15 @@ func requestDigest(events []Event, o TextOptions) string {
 	}
 	sort.SliceStable(list, func(i, j int) bool { return list[i].n > list[j].n })
 	var b strings.Builder
-	b.WriteString(w.head(o, fmt.Sprintf(w.digest, len(events), events[0].Time, events[len(events)-1].Time)))
-	tail := "\n" + w.each + pageLink(o, "")
+	what, tail := w.digest, "\n"+w.each+pageLink(o, "")
+	if len(clouds) > 0 {
+		what = w.mixed
+		if left := len(clouds) - maxClouds; left > 0 {
+			clouds = append([]string{fmt.Sprintf("\n… +%d", left)}, clouds[left:]...)
+		}
+		tail = strings.Join(clouds, "") + tail
+	}
+	b.WriteString(w.head(o, fmt.Sprintf(what, len(events), events[0].Time, events[len(events)-1].Time)))
 	room := maxText - utf8.RuneCountInString(tail)
 	for i, p := range list {
 		var kinds []string

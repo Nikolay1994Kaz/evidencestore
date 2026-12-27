@@ -361,6 +361,7 @@ type sourceState struct {
 	gwMu       sync.Mutex    // пачки такого источника — по одной
 	gwVerified uint64        // последняя позиция с вердиктом в цепи
 	gwProblems atomic.Uint64 // записи с поломкой с момента запуска
+	gwRestored atomic.Uint64 // метки «сервер шлюза поднят из копии» (gateway.Verdict.Restored) с момента запуска
 	dups       atomic.Uint64 // повторно присланные записи с момента запуска
 	conflicts  atomic.Uint64 // номер занят другим телом, с момента запуска
 	noSubject  atomic.Uint64 // записи без субъекта при subject_field, с момента запуска

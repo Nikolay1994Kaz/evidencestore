@@ -39,8 +39,9 @@ type rig struct {
 	srv     *httptest.Server
 	cfg     *Config
 	logDir  string
-	dataDir string  // data_dir хранилища
-	ca      *pki.CA // УЦ сертификатов сервера и сборщика
+	dataDir string    // data_dir хранилища
+	ca      *pki.CA   // УЦ сертификатов сервера и сборщика
+	copied  time.Time // когда снята последняя копия (copyNow)
 }
 
 // newRig — настоящие хранилище и сервер приёма; wrap, если задан,

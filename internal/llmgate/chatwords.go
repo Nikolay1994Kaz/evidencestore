@@ -40,8 +40,9 @@ type chatWords struct {
 	service string
 	// noteFound, noteSticky — пометка в конце ответа своей модели: нашлось
 	// личное (%s — виды через запятую) или разговор уже у своей модели.
-	noteFound, noteSticky string
-	kinds                 map[string]string
+	// noteDown — облако недоступно (down.go).
+	noteFound, noteSticky, noteDown string
+	kinds                           map[string]string
 }
 
 // chatLanguages — языки ChatLanguage.
@@ -61,6 +62,7 @@ var chatLanguages = map[string]*chatWords{
 		service:    "The chat cannot reach the AI right now. Tell your administrator%s.",
 		noteFound:  "— Answered by our own model: the conversation has what is not sent to the cloud (%s). To ask the cloud, start a new conversation without it.",
 		noteSticky: "— Answered by our own model: earlier in this conversation there was what is not sent to the cloud. To ask the cloud, start a new conversation.",
+		noteDown:   "— Answered by our own model: the cloud does not answer right now. Your next questions go to the cloud again as soon as it does.",
 		kinds: map[string]string{
 			FindSecret: "a password or key", FindIIN: "an IIN", FindCard: "a card number", FindIBAN: "an account number",
 			FindPhone: "a phone number", FindDoc: "a passport number", FindEmail: "an email address",
@@ -79,6 +81,7 @@ var chatLanguages = map[string]*chatWords{
 		service:         "Чат сейчас не может обратиться к ИИ. Сообщите администратору%s.",
 		noteFound:       "— Ответила наша модель: в разговоре есть то, что не отправляется в облако (%s). Чтобы спросить облако, начните новый разговор без этих данных.",
 		noteSticky:      "— Ответила наша модель: раньше в этом разговоре было то, что не отправляется в облако. Чтобы спросить облако, начните новый разговор.",
+		noteDown:        "— Ответила наша модель: облако сейчас не отвечает. Как только оно ответит, следующие вопросы снова пойдут туда.",
 		kinds: map[string]string{
 			FindSecret: "пароль или ключ", FindIIN: "ИИН", FindCard: "номер карты", FindIBAN: "номер счёта",
 			FindPhone: "номер телефона", FindDoc: "номер паспорта", FindEmail: "адрес почты",
@@ -187,14 +190,26 @@ func (g *Gateway) chatRefusalOfService(err error) string {
 	return fmt.Sprintf(w.account, g.contactOf())
 }
 
-// noteOf — пометка в конце ответа своей модели (ChatNote): что нашлось (виды,
-// без значений) или что разговор уже у неё. Абзацем ниже ответа, курсивом
-// (Markdown: Open WebUI его рисует). Зовётся, когда пометка включена
-// (noteWords) и запрос увела проверка личного (p).
+// noteFor — пометка в конце ответа своей модели (ChatNote, п. 109, P-795) для
+// запроса, который она ответила вместо облака: сотрудник выбирал облако и
+// должен знать, кто ответил. Только вопрос из чата — запрос доверенной службы
+// (via) Chat Completions: так говорит Open WebUI. "" — пометки нет.
+func (g *Gateway) noteFor(ex *exchange, via string) string {
+	if g.noteWords == nil || via == "" || ex.kind != kindChat || ex.private == nil && ex.down == nil {
+		return ""
+	}
+	return g.noteOf(ex.private)
+}
+
+// noteOf — слова пометки: что нашлось (виды, без значений), что разговор уже у
+// своей модели или (p == nil) что облако недоступно. Абзацем ниже ответа,
+// курсивом (Markdown: Open WebUI его рисует).
 func (g *Gateway) noteOf(p *PrivateNote) string {
 	w := g.noteWords
 	text := w.noteSticky
-	if len(p.Found) > 0 {
+	if p == nil {
+		text = w.noteDown
+	} else if len(p.Found) > 0 {
 		var kinds []string
 		for _, f := range p.Found {
 			k := w.kinds[f.Kind]

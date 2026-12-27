@@ -106,6 +106,9 @@ func TestExposedThroughARouteWithoutALocalModel(t *testing.T) {
 	if n := gateMetric(b.g, "esgate_private_to_cloud_total", "iin"); n != 1 {
 		t.Errorf("the counter of iin: %v", n)
 	}
+	if n := metricOf(b.g.Metrics(), "esgate_private_to_cloud_requests_total"); n != 1 {
+		t.Errorf("one request with two kinds counts as %v", n)
+	}
 }
 
 // gateMetric — значение показателя шлюза с меткой label.
@@ -425,6 +428,9 @@ func TestExposedPastTheGateway(t *testing.T) {
 	}
 	if a, b := gateMetric(tb.g, "esgate_private_to_cloud_total", "phone"), gateMetric(tb.g, "esgate_private_to_cloud_total", "card"); a != 1 || b != 1 {
 		t.Errorf("counters: phone %v, card %v; want 1 and 1", a, b)
+	}
+	if n := metricOf(tb.g.Metrics(), "esgate_private_to_cloud_requests_total"); n != 2 {
+		t.Errorf("a question and what was sent from the browser count as %v requests", n)
 	}
 }
 

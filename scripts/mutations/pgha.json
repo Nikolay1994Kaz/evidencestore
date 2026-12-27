@@ -111,8 +111,8 @@
   {
    "name": "H18 через пулер идут параметры входа",
    "file": "internal/mcpserver/limits.go",
-   "old": "\tif s.cfg.Pooler {\n\t\treturn nil\n\t}\n\treturn s.loginParams()\n",
-   "new": "\tif false {\n\t\treturn nil\n\t}\n\treturn s.loginParams()\n"
+   "old": "\tif s.cfg.Pooler {\n\t\treturn nil\n\t}\n\tp := s.loginParams()\n",
+   "new": "\tif false {\n\t\treturn nil\n\t}\n\tp := s.loginParams()\n"
   },
   {
    "name": "H19 линия времени не попадает в намерение",

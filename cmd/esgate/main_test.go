@@ -431,7 +431,7 @@ func TestMetricsPage(t *testing.T) {
 	if err != nil || c.MetricsListen != "127.0.0.1:9466" {
 		t.Fatalf("%v %+v", err, c)
 	}
-	stop, addr, err := startMetrics("127.0.0.1:0", func() []metrics.Family {
+	stop, addr, err := metrics.Listen("127.0.0.1:0", func() []metrics.Family {
 		return []metrics.Family{metrics.One("esgate_up", "1 while the gateway runs", metrics.Gauge, 1)}
 	})
 	if err != nil {
@@ -447,7 +447,7 @@ func TestMetricsPage(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain; version=0.0.4") || !strings.Contains(string(body), "esgate_up 1\n") {
 		t.Fatalf("%d %s %s", resp.StatusCode, resp.Header.Get("Content-Type"), body)
 	}
-	if _, _, err := startMetrics(addr, nil); err == nil {
+	if _, _, err := metrics.Listen(addr, nil); err == nil {
 		t.Fatal("a taken address is taken again")
 	}
 }

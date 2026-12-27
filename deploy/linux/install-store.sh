@@ -159,7 +159,7 @@ if [ "$remove" -eq 1 ]; then
 		[ -e "$u" ] && grep -qs 'deploy/linux/install-store.sh' "$u" || continue
 		s=$(basename "$u" .service)
 		systemctl disable --now "$s" >/dev/null 2>&1 || true
-		rm -f "$u"
+		rm -f "$u" "$etc/monitoring/programs/$s.json"
 		gone+=("$s")
 	done
 	if [ ${#gone[@]} -eq 0 ]; then

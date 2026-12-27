@@ -274,7 +274,7 @@ These are the most important ones. Each page has the limits of its own subject.
 - **Only actions that came through the gateway can be undone from the store.** During an undo [triggers](undo.md#triggers) may count an amount a second time.
 - **The rows in the store are personal data.** They can be erased by month, not for one person.
 - **A `COMMIT` without an answer ends as `unknown`.** A person then looks whether the change is there.
-- **There are no ready dashboards and no mail** ([Limits of the collector](postgres-collector.md#limits)).
+- **The alerts do not come by mail** ([Limits of the collector](postgres-collector.md#limits)).
 
 The limits of the store itself: [Known limitations](limitations.md). What was tried and what was not: [Testing](testing.md). The engineering notes, with the reason for every rule, are in Russian: [experiments/pg-undo](../experiments/pg-undo/README.md).
 

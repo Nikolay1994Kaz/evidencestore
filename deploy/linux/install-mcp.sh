@@ -248,7 +248,7 @@ if name in (v.get("servers") or {}):
 PY
 	if [ -e "$units/$service.service" ]; then
 		systemctl disable --now "$service" >/dev/null 2>&1 || true
-		rm -f "$units/$service.service"
+		rm -f "$units/$service.service" "$etc/monitoring/programs/$service.json"
 		systemctl daemon-reload
 		say "service $service deleted"
 	else
@@ -259,7 +259,7 @@ PY
 		# Одобрять больше нечего: серверов на машине не осталось.
 		if page_ours; then
 			systemctl disable --now esapprove >/dev/null 2>&1 || true
-			rm -f "$units/esapprove.service" "$programs/esapprove"
+			rm -f "$units/esapprove.service" "$programs/esapprove" "$etc/monitoring/programs/esapprove.json"
 			systemctl daemon-reload
 			say "service esapprove deleted: no server is left whose changes people approve; its key and the decisions stay in $page_data"
 		fi
@@ -646,6 +646,10 @@ elif cmd == "mcp":
             m["approvals"] = was["approvals"]
         if system_of(m) == "postgres" and "pg_source" not in m and was.get("pg_source"):
             m["pg_source"] = was["pg_source"]
+        # Страницу чисел включил install-monitoring.sh: без неё сервер пропал бы с
+        # графиков.
+        if "metrics_listen" not in m and was.get("metrics_listen"):
+            m["metrics_listen"] = was["metrics_listen"]
     moved(m, oldfile)
     m["listen"] = listen
     if cert:

@@ -132,6 +132,10 @@ type Action struct {
 	Approved    *gateway.Approved `json:"approved,omitempty"`
 	ApprovedRef string            `json:"approved_ref,omitempty"`
 	Ran         *UndoRef          `json:"ran,omitempty"`
+	// Void — у остановленного до решения: сервер с тех пор подняли из копии, и
+	// запрос он забыл (mcpcore, forgetAsks) — одобрение по нему уже не сработает,
+	// а выполнили ли его до поломки, здесь не видно.
+	Void bool `json:"void,omitempty"`
 	// From — запрос, который принёс модели результат этого действия (п. 126);
 	// ставит сервер. nil — агент ходил мимо шлюза, или запроса не видно.
 	From *Carrier `json:"from,omitempty"`
@@ -253,6 +257,8 @@ type ActionSourceStatus struct {
 	Actions   int       `json:"actions"`
 	NotIntact int       `json:"not_intact"`
 	Last      time.Time `json:"last,omitzero"`
+	// Restored — сервер подняли из копии: последний раз.
+	Restored *Restore `json:"restored,omitempty"`
 }
 
 // ActionsStatus — сводка: сколько прочитано и цело ли.
@@ -264,6 +270,8 @@ type ActionsStatus struct {
 	Last      time.Time            `json:"last,omitzero"`
 	Read      time.Time            `json:"read"`
 	Problems  []Problem            `json:"problems,omitempty"`
+	// Restored — последний раз среди источников.
+	Restored *Restore `json:"restored,omitempty"`
 }
 
 // ActionQuery — отбор действий.
@@ -298,6 +306,7 @@ type actionSource struct {
 	actions   int
 	notIntact int
 	last      time.Time
+	restored  *Restore
 }
 
 // Actions — действия из файлов серверов. Poll дочитывает новое.
@@ -639,6 +648,10 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 		s.notIntact++
 		a.problem(Problem{File: at.path(), Seq: c.v.Seq, Gateway: c.v.Writer, Seen: a.cfg.Now(), What: c.problem})
 	}
+	if c.restored != nil {
+		a.wasRestored(s, c.restored)
+		return
+	}
 	r := c.r
 	if !c.parsed || r.Action == "" || (r.Step != stepIntent && r.Step != stepUndo && r.Step != stepOutcome) {
 		return
@@ -783,6 +796,17 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 			break
 		}
 		e.Changes = append(e.Changes, ActionChange{Op: clip(ch.Op, 64), Type: clip(ch.Type, maxActionWord), Ref: clip(ch.Ref, maxActionWord), Presentation: clip(ch.Presentation, maxActionWord)})
+	}
+}
+
+// wasRestored — сервер источника s подняли из копии: запросы, которые в ней
+// ждали человека, больше не действуют. Под a.mu.
+func (a *Actions) wasRestored(s *actionSource, r *Restore) {
+	s.restored = r
+	for _, e := range a.entries {
+		if e.src == s && e.Ask != nil {
+			e.Void = true
+		}
 	}
 }
 
@@ -1050,7 +1074,7 @@ func (a *Actions) Status() ActionsStatus {
 	defer a.mu.RUnlock()
 	st := ActionsStatus{Sources: []ActionSourceStatus{}, Actions: len(a.entries), Read: a.read, Problems: append([]Problem(nil), a.problems...)}
 	for _, s := range a.sources {
-		ss := ActionSourceStatus{Name: s.Name, Files: []string{}, Receipts: s.receipts, Actions: s.actions, NotIntact: s.notIntact, Last: s.last}
+		ss := ActionSourceStatus{Name: s.Name, Files: []string{}, Receipts: s.receipts, Actions: s.actions, NotIntact: s.notIntact, Last: s.last, Restored: s.restored}
 		for _, f := range s.files {
 			ss.Files = append(ss.Files, f.Path)
 		}
@@ -1059,6 +1083,9 @@ func (a *Actions) Status() ActionsStatus {
 		st.NotIntact += s.notIntact
 		if s.last.After(st.Last) {
 			st.Last = s.last
+		}
+		if r := s.restored; r != nil && (st.Restored == nil || r.At.After(st.Restored.At)) {
+			st.Restored = r
 		}
 	}
 	return st

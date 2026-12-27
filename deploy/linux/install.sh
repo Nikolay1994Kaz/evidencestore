@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Весь офисный сервер evidencestore на Linux одной командой: спрашивает, что
 # нужно офису, показывает план и запускает установщики этой же папки
-# (install-server.sh, install-mcp.sh, install-chat.sh, install-store.sh) в
-# верном порядке. Сам он ничего не ставит: что и как, решают они. То же без
-# вопросов — по файлу ответов (--answers), состояние — --status, обновление —
-# --update (DECISIONS, п. 143). Справка — install.sh --help.
+# (install-server.sh, install-mcp.sh, install-chat.sh, install-store.sh,
+# install-monitoring.sh) в верном порядке. Сам он ничего не ставит: что и как,
+# решают они. То же без вопросов — по файлу ответов (--answers), состояние —
+# --status, обновление — --update (DECISIONS, п. 143). Копию сервера и сервер из
+# копии (--backup, --restore, п. 149) делает install-backup.sh. Справка —
+# install.sh --help.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 command -v python3 >/dev/null || {
@@ -14,12 +16,12 @@ command -v python3 >/dev/null || {
 py=$(mktemp)
 trap 'rm -f "$py"' EXIT
 cat >"$py" <<'PY'
-import argparse, configparser, filecmp, glob, http.client, io, json, os, re, shlex, shutil, socket, ssl, subprocess, sys, time, urllib.request
+import argparse, base64, configparser, contextlib, filecmp, glob, http.client, io, json, os, re, shlex, shutil, socket, ssl, subprocess, sys, time, urllib.request
 from urllib.parse import urlsplit
 
 HELP = """Installs the office server of evidencestore on Linux: the gateway before the
 model APIs, the manager's page, the servers before databases and systems, the
-page of approvals, the employees' chat and the evidence store.
+page of approvals, the employees' chat, the evidence store and the graphs.
 
   sudo ./install.sh                        asks what the office needs, shows the plan, installs
   ./install.sh --template >office.ini      an answers file with comments, to fill in
@@ -27,6 +29,8 @@ page of approvals, the employees' chat and the evidence store.
   sudo ./install.sh --status               what is installed and whether it works
   sudo ./install.sh --update               the programs of this folder in place of the installed ones
   sudo ./install.sh --remove               deletes services and programs; the data stays
+  sudo ./install.sh --backup FOLDER        a copy of this server now, and one every night
+  sudo ./install.sh --restore FILE         on a clean machine: the server from such a copy
 
   --plan     with --answers: print the commands and stop
   --yes      do not ask before starting
@@ -35,7 +39,8 @@ page of approvals, the employees' chat and the evidence store.
 Run it again to add a database, a system or the chat: what is installed stays
 as it is. The questions are few on purpose. Everything else is in the
 installers this script calls, each with a --help of its own: install-server.sh,
-install-mcp.sh, install-chat.sh, install-store.sh.
+install-mcp.sh, install-chat.sh, install-store.sh, install-monitoring.sh,
+install-backup.sh (--backup and --restore take its parameters too).
 """
 
 TEMPLATE = """# The office server of evidencestore: answers for
@@ -65,6 +70,10 @@ manager = director
 #key_file = /root/litellm.key
 # Words that make a request private: names of customers, of projects.
 #words = Romashka LLP, project Falcon
+# yes: while the cloud does not answer, this model answers the agents (Claude
+# Code, Codex) and the chat. no: they get an error. Without the line the chat has
+# it and the agents do not.
+#when_down = yes
 
 # A PostgreSQL database agents work with. The name after 'postgres' goes into
 # the access of the employees. A section for each database.
@@ -127,11 +136,31 @@ time_stamps = digicert
 #backup = /mnt/backup/evidence
 #mirror = /mnt/mirror/evidence
 
+# Graphs in Grafana: how many requests and changes there are, how long the models
+# answer, what the rules stopped, how much disk is left. Needs Docker.
+#[monitoring]
+#language = en
+#port = 8098
+# How many days the numbers are kept.
+#days = 90
+
 # Employees from a table (CSV as Excel saves it: name, access, department,
 # sees, expires, email, owner). Each gets a file for their machine.
 #[people]
 #csv = people.csv
 #files = people
+
+# A copy of this server every night, and one at the end of the installation:
+# people, rules, keys, receipts, the chat. The folder is on another disk, or it
+# is a mounted folder of another machine.
+#[backup]
+#folder = /mnt/backup
+# How many copies stay, and when they are made.
+#keep = 14
+#at = 03:00
+# The password that encrypts them, in the first line of this file. The server
+# keeps it; write it down in another place, or no copy opens.
+#password_file = /root/backup.password
 """
 
 ETC, VAR, UNITS = "/etc/evidencestore", "/var/lib/evidencestore", "/etc/systemd/system"
@@ -140,13 +169,15 @@ SAVED, APPLIED = ETC + "/office.ini", ETC + "/.office.applied"
 PROGRAMS = ("esgate", "esview", "esreceipt", "esmcp", "esapprove", "evidencestore", "escollect", "esverify", "esundo")
 KNOWN = {
     "office": ("names", "certificate", "certbot_name", "tls_cert", "tls_key", "manager", "gateway_port", "page_port"),
-    "model": ("url", "name", "key_file", "words"),
+    "model": ("url", "name", "key_file", "words", "when_down"),
     "postgres": ("title", "host", "port", "database", "sslmode", "sslrootcert", "tables", "writers", "approve_over", "approvers", "prepare", "keep_changes", "agents_only", "listen_port"),
     "system": ("title", "kind", "url", "writers", "approve_over", "approvers", "listen_port"),
     "1c": ("title", "url", "user", "password_file", "writers", "approve_over", "approvers", "listen_port"),
     "chat": ("admin", "models", "default_model", "language", "contact", "signup", "port", "domain", "embeddings", "cloud_url", "cloud_key_file", "cloud_models", "cloud_group", "cloud_limit"),
     "store": ("time_stamps", "backup", "mirror", "months"),
+    "monitoring": ("language", "port", "days", "name"),
     "people": ("csv", "files"),
+    "backup": ("folder", "keep", "at", "password_file"),
 }
 # Готовые описания систем: чего они просят (docs/http.md). Для мастера; сами
 # имена сверяет install-mcp.sh по описанию.
@@ -187,25 +218,49 @@ def installed():
     unit = lambda n: os.path.exists("%s/%s.service" % (UNITS, n))
     return {
         "server": unit("esgate"), "chat": unit("eschat"), "approvals": unit("esapprove"),
-        "store": unit("esstore"), "collector": unit("escollect"),
+        "store": unit("esstore"), "collector": unit("escollect"), "monitoring": unit("esgrafana") or unit("esmetrics"),
         "servers": sorted(os.path.basename(u)[6:-8] for u in glob.glob(UNITS + "/esmcp-*.service")),
     }
+
+
+def unit_files():
+    """Файлы служб: {имя: (текст, писали ли его эти установщики)}."""
+    out = {}
+    for path in sorted(glob.glob(UNITS + "/*.service")):
+        with contextlib.suppress(OSError), open(path, encoding="utf-8", errors="replace") as f:  # бывает и ссылка в никуда
+            text = f.read()
+            out[os.path.basename(path)[:-8]] = text, "deploy/linux/install-" in text
+    return out
 
 
 def by_hand():
     """Службы наших программ, которые завели не установщики: их они не обновят,
     а все строки состояния при этом — ok (P-1054)."""
     out = []
-    for path in sorted(glob.glob(UNITS + "/*.service")):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                text = f.read()
-        except OSError:  # ссылка в никуда
-            continue
+    for name, (text, ours) in unit_files().items():
         run = re.search(r"^ExecStart\s*=\s*[-@:+!|]*\"?([^\s\"]+)", text, re.M)
-        if run and os.path.basename(run[1]) in PROGRAMS + ("eswitness",) and "deploy/linux/install-" not in text:
-            out.append(os.path.basename(path)[:-8])
+        if run and os.path.basename(run[1]) in PROGRAMS + ("eswitness",) and not ours:
+            out.append(name)
     return out
+
+
+def unfinished(have):
+    """Настройки есть, а службы нет: установку или подъём из копии оборвали, или
+    службу убрали нарочно (P-1115). [(что, чем поставить)]."""
+    here = lambda *names: any(os.path.exists(ETC + "/" + n) for n in names)
+    out = [("the gateway", "./install-server.sh")] if here("esgate/gate.json") and not have["server"] else []
+    names = [os.path.basename(os.path.dirname(f)) for f in sorted(glob.glob(ETC + "/esmcp/*/mcp.json"))]
+    out += [(n, "./install-mcp.sh --name " + n) for n in names if n not in have["servers"]]
+    if here("store/evidencestore.json", "escollect/receipts.json") and not (have["store"] or have["collector"]):
+        out.append(("the evidence store or its collectors", "./install-store.sh"))
+    out += [("the chat", "./install-chat.sh")] if here("chat/chat.json") and not have["chat"] else []
+    out += [("the graphs", "./install-monitoring.sh")] if here("monitoring/monitoring.json") and not have["monitoring"] else []
+    return out + ([("the copy of every night", "./install-backup.sh")] if here("backup.json") and not copied() else [])
+
+
+def off(unit):
+    """Службу выключил администратор: systemctl disable --now."""
+    return command("systemctl", "is-enabled", unit)[1] == "disabled" and command("systemctl", "is-active", unit)[1] in ("inactive", "failed")
 
 
 def load(path):
@@ -287,7 +342,7 @@ def saved():
 def files_of(kind, v):
     """Файлы, которые называет раздел, и какие они сейчас: новый ключ в том же
     файле — повод поставить раздел заново. Ключи удаляют — это не повод."""
-    names = {"office": ("tls_cert", "tls_key"), "model": ("key_file",), "postgres": ("sslrootcert",), "1c": ("password_file",), "chat": ("cloud_key_file",), "people": ("csv",)}
+    names = {"office": ("tls_cert", "tls_key"), "model": ("key_file",), "postgres": ("sslrootcert",), "1c": ("password_file",), "chat": ("cloud_key_file",), "people": ("csv",), "backup": ("password_file",)}
     out = [v[k] for k in names.get(kind, ()) if v.get(k)]
     if kind == "system":
         out += [x for k, x in v.items() if k.startswith("secret.")] + [v["kind"]] * (v.get("kind") not in SYSTEMS)
@@ -371,6 +426,8 @@ def plan(sections, have, here):
             args += ["--local-model-key", model["key_file"]]
         for w in words(model.get("words")):
             args += ["--term", w]
+        if model.get("when_down"):
+            args.append("--local-when-down" if yes(model["when_down"]) else "--no-local-when-down")
     if office is not None or model is not None:
         steps.append(("the gateway and the manager's page", ["install-server.sh"] + args, of("office", "model"), ["esgate", "esview"]))
 
@@ -469,6 +526,8 @@ def plan(sections, have, here):
             if not (model or {}).get("name"):
                 stop("[chat]: cloud_url needs name in [model]: the office's model that answers what is private")
             a += ["--private-model", model["name"]]
+            if model.get("when_down"):
+                a.append("--local-when-down" if yes(model["when_down"]) else "--no-local-when-down")
         if yes(chat.get("signup")):
             a.append("--signup")
         steps.append(("the employees' chat", a, of("chat", "model"), ["eschat"]))
@@ -486,12 +545,26 @@ def plan(sections, have, here):
         steps.append(("the evidence store and what is sent to it", a, of("store") + new, ["esstore", "escollect"]))
     steps += after
 
+    # Графики — после всех программ: их установщик включает страницы чисел у
+    # тех, кто уже стоит. Стоят сами графики — новое попадает на них тем же
+    # шагом, без раздела [monitoring].
+    graphs = by.get("monitoring")
+    if graphs is not None and not shutil.which("docker"):
+        stop("[monitoring]: the graphs run in Docker, and there is no docker on this machine")
+    if graphs is not None or have["monitoring"] and steps:
+        a = ["install-monitoring.sh"]
+        for k, flag in (("language", "--language"), ("port", "--port"), ("name", "--name"), ("days", "--retention")):
+            if (graphs or {}).get(k):
+                a += [flag, graphs[k]]
+        steps.append(("the graphs", a, of("monitoring"), ["esgrafana", "esmetrics"], [s for s in sections if s[0] != "people"]))
+
     people = by.get("people")
     if people is not None:
         need("people", "", people, "csv")
         if absent(people["csv"]):
             stop("[people]: csv = %s: no such file" % people["csv"])
         steps.append(("the employees of %s" % people["csv"], ["esgate", "users", "issue", "-new", "-csv", people["csv"], "-setup-dir", people.get("files", "people")], of("people"), []))
+    steps += nightly(by.get("backup"), of("backup"))
     if not steps:
         stop("the answers name nothing to install")
     # Программы и установщики — на месте?
@@ -499,6 +572,68 @@ def plan(sections, have, here):
         if a[0].endswith(".sh") and not os.path.exists(os.path.join(here, a[0])):
             stop("no %s in %s: unpack the whole archive of the release and run install.sh there" % (a[0], here))
     return steps
+
+
+# ---- копия сервера (install-backup.sh)
+
+def copied():
+    """Ночная копия настроена."""
+    return os.path.exists(UNITS + "/esbackup.timer")
+
+
+def nightly(v, sections):
+    """Шаг [backup] — последним: в первой копии уже всё, что поставлено до неё."""
+    if v is None:
+        return []
+    need("backup", "", v, "folder")
+    if not os.path.isdir(v["folder"]):
+        stop("[backup]: folder = %s: no such folder. Connect its disk first" % v["folder"])
+    # Пароль установщик хранит у себя: названный файл потом убирают.
+    gone = absent(v.get("password_file"))
+    if gone and not os.path.exists(ETC + "/backup.password"):
+        stop("[backup]: password_file = %s: no such file" % v["password_file"])
+    a = ["install-backup.sh", "--folder", v["folder"]]
+    for k, flag in (("keep", "--keep"), ("at", "--at"), ("password_file", "--password-file")):
+        if v.get(k) and not (gone and k == "password_file"):
+            a += [flag, v[k]]
+    return [("a copy of this server, now and every night", a, sections, ["esbackup"])]
+
+
+def ask_copies(ask):
+    ask.head("A copy of this server every night", "   People, rules, keys, receipts and the chat, in one file. When this machine dies,\n   another one becomes the server from it, and nothing changes for the employees. The\n   folder is on another disk, or it is a mounted folder of another machine.")
+    at = lambda a: os.path.abspath(os.path.expanduser(a))
+    folder = ask.line("The folder for the copies, or Enter for later", "", lambda a: None if not a or os.path.isdir(at(a)) else "no such folder", "/mnt/backup")
+    if not folder:
+        return []
+    v = {"folder": at(folder)}
+    print("   Whoever reads a copy has the keys of this server. A password closes it.")
+    password = ask.line("A file with the password, or Enter to do without", "", lambda a: a_file(a) if a else None, "/root/backup.password")
+    if password:
+        v["password_file"] = at(password)
+    return [("backup", "", v)]
+
+
+def copies(have):
+    """Строка состояния о копиях; ответ — что неладно."""
+    if copied():
+        rc, said = command("/usr/local/bin/esbackup", "status", timeout=1800)
+        print(said)
+        return ["the copies"] if rc else []
+    if have["server"] or have["servers"]:
+        print("copies       none: people, keys and receipts die with this machine's disk. sudo ./install.sh --backup FOLDER")
+    return []
+
+
+def copy_command(here, args):
+    """--backup ПАПКА и --restore ФАЙЛ — целиком дело install-backup.sh."""
+    for flag, its, what in (("--backup", "--folder", "FOLDER: where the copies go, a folder on another disk or on another machine"), ("--restore", "--restore", "FILE: the copy")):
+        if flag in args:
+            i = args.index(flag)
+            if len(args) < i + 2 or args[i + 1].startswith("-"):
+                stop("%s %s" % (flag, what))
+            if not os.path.exists(here + "/install-backup.sh"):
+                stop("no install-backup.sh in %s: unpack the whole archive of the release and run install.sh there" % here)
+            os.execv(here + "/install-backup.sh", ["install-backup.sh", its, args[i + 1]] + args[:i] + args[i + 2:])
 
 
 # ---- PostgreSQL этой машины
@@ -587,7 +722,8 @@ def run(steps, here, bin_dir, again="run the same command again", brief=False):
             print("\n%s[%d of %d] %s%s\n    %s" % (B, i, len(steps), what, E, shown(a)), flush=True)
         held = []
         if a[0].endswith(".sh"):
-            cmd = [os.path.join(here, a[0])] + a[1:] + (["--bin", bin_dir] if bin_dir else [])
+            # У чата программ выпуска нет, и --bin он не знает (P-1080).
+            cmd = [os.path.join(here, a[0])] + a[1:] + (["--bin", bin_dir] if bin_dir and a[0] != "install-chat.sh" else [])
         else:
             cmd = ["/usr/local/bin/" + a[0]] + a[1:]
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -608,6 +744,9 @@ def run(steps, here, bin_dir, again="run the same command again", brief=False):
             m = re.search(r"(\S+@\S+), password \(shown only now[^)]*\): (\S+)", line)
             if m:
                 once.append("the chat's administrator %s, password: %s" % (m[1], m[2]))
+            m = re.match(r"Sign in as: +(\S+), password \(shown only now[^)]*\): (\S+)", line)
+            if m:
+                once.append("the graphs, sign in as %s, password: %s" % (m[1], m[2]))
             if brief:
                 held.append("    " + line)
             else:
@@ -700,9 +839,38 @@ def told(have):
     return to, silent
 
 
+def graphed(have):
+    """Числа на графиках: сколько программ их дают и чьих там нет — программа не
+    в списке (сервер добавлен без install.sh) или её страница не отвечает."""
+    folder, conf = ETC + "/monitoring", load(ETC + "/monitoring/monitoring.json")
+    want = ["esgate", "esview"] * have["server"] + ["esapprove"] * have["approvals"] + ["esmcp-" + n for n in have["servers"]] + ["esstore"] * have["store"] + ["escollect"] * have["collector"]
+    want += sorted(os.path.basename(u)[:-8] for u in glob.glob(UNITS + "/escollect-db-*.service"))
+    at = {}
+    for n in want:
+        try:
+            with open("%s/programs/%s.json" % (folder, n), encoding="utf-8") as f:
+                at[n] = json.load(f)[0]["targets"][0]
+        except (OSError, ValueError, LookupError):
+            pass
+    try:
+        with open(folder + "/metrics/password", encoding="utf-8") as f:
+            password = f.read().strip()
+        req = urllib.request.Request("http://127.0.0.1:%d/api/v1/targets?state=active" % conf.get("metrics_port", 8428),
+                                     headers={"Authorization": "Basic " + base64.b64encode(("evidencestore:" + password).encode()).decode()})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=5) as r:
+            up = {t["labels"].get("instance") for t in json.loads(r.read().decode())["data"]["activeTargets"] if t["health"] == "up"}
+    except (OSError, ValueError, LookupError) as e:
+        return len(want), 0, ["the numbers do not come: %s" % e]
+    late = [n for n in want if at.get(n) not in up]
+    # О программе, которая стоит, уже сказано строкой выше.
+    late = [n for n in late if command("systemctl", "is-active", n)[1] == "active"]
+    return len(want), len([n for n in want if at.get(n) in up]), ["the numbers of %s do not come: run ./install-monitoring.sh" % ", ".join(late)] if late else []
+
+
 def nothing(what):
-    hand = by_hand()
-    stop(what + ("; set up by hand: %s (docs/upgrade.md, Installed by hand)" % ", ".join(hand) if hand else ""))
+    hand, left = by_hand(), unfinished(installed())
+    stop(what + ("; set up by hand: %s (docs/upgrade.md, Installed by hand)" % ", ".join(hand) if hand else "") +
+         ("; the settings of an earlier installation are in %s: %s" % (ETC, ", ".join("%s (%s)" % x for x in left)) if left else ""))
 
 
 def status(have):
@@ -715,6 +883,9 @@ def status(have):
 
     def row(what, unit, address, port, tls, note):
         rc, state = command("systemctl", "is-active", unit)
+        if off(unit):
+            rows.append(("off", what, address, "turned off: systemctl enable --now " + unit))
+            return
         n = restarts(unit) if state in ("active", "activating") else 0
         if n:
             # Та, что падает и тут же поднимается, мгновениями тоже active.
@@ -753,6 +924,9 @@ def status(have):
     for u in sorted(glob.glob(UNITS + "/escollect-db-*.service")):
         n = os.path.basename(u)[:-8]
         row("rows of " + n[13:], n, "", None, True, "")
+    if have["monitoring"]:
+        row("graphs", "esgrafana", server.get("monitoring") or "", int(load(ETC + "/monitoring/monitoring.json").get("port") or 8098), True, "")
+        row("their numbers", "esmetrics", "", None, True, "")
     w1, w2 = max(len(r[1]) for r in rows), max(len(r[2]) for r in rows)
     for r in rows:
         print("%s  %-*s  %-*s  %s" % (r[0], w1, r[1], w2, r[2], r[3]))
@@ -763,6 +937,10 @@ def status(have):
     hand = by_hand()
     if hand:
         print("by hand      %s: set up without these installers and not touched by --update (docs/upgrade.md, Installed by hand)" % ", ".join(hand))
+    left = VAR + "/backup/restored.txt"  # подъём из копии: там бывает и то, что делают до установки
+    for i, (what, how) in enumerate(unfinished(have)):
+        print("%-12s %s: its settings are here and its service is not. %s" % (
+            "" if i else "not there", what, "What to do is in " + left if os.path.exists(left) else "Cut off halfway: sudo %s. Removed on purpose: nothing to do" % how))
     if os.path.exists(ETC + "/tls/tls.crt") and shutil.which("openssl"):
         rc, v = command("openssl", "x509", "-noout", "-enddate", "-in", ETC + "/tls/tls.crt")
         if rc == 0:
@@ -792,6 +970,12 @@ def status(have):
             for w in wrong:
                 print("             " + w)
             bad += ["the store"] if wrong else []
+    if have["monitoring"]:
+        want, give, wrong = graphed(have)
+        print("graphs       %d of %d programs give their numbers" % (give, want))
+        for w in wrong:
+            print("             " + w)
+        bad += ["the graphs"] if wrong else []
     if have["servers"]:
         to, silent = told(have)
         if silent:
@@ -799,6 +983,7 @@ def status(have):
                 "to %s; " % ", ".join(to) if to else "", ", ".join(silent)))
         else:
             print("alerts       to %s" % ", ".join(to))
+    bad += copies(have)
     if bad:
         print("\nNot right: %s" % ", ".join(bad))
         sys.exit(1)
@@ -954,11 +1139,14 @@ def questions(have, here):
             w = ask.line("Words that make a request private, with commas", "", lambda a: None if all(len(x) >= 3 for x in words(a)) else "at least 3 letters each", "Romashka LLP, project Falcon")
             if w:
                 m["words"] = w
+            print("   When the cloud does not answer, this model can answer the agents (Claude Code,\n   Codex) for it. A conversation it has answered then stays with it to its end.")
+            if ask.yes("Let it answer them then?", False):
+                m["when_down"] = "yes"
             out.append(("model", "", m))
     else:
         m = office_model()
         print("\nInstalled already: %s." % ", ".join(
-            ["the gateway and the manager's page"] + have["servers"] + [t for k, t in (("approvals", "the page of approvals"), ("chat", "the chat"), ("store", "the evidence store")) if have[k]]))
+            ["the gateway and the manager's page"] + have["servers"] + [t for k, t in (("approvals", "the page of approvals"), ("chat", "the chat"), ("store", "the evidence store"), ("monitoring", "the graphs")) if have[k]]))
         print("What you name below is added; the rest stays as it is.")
 
     ask.head("What agents may work with", "   Each database or system gets a server of its own, with rules, limits and receipts.")
@@ -1008,7 +1196,6 @@ def questions(have, here):
             title, example, wants = SYSTEMS.get(v["kind"], ("", "https://crm.office.example/api", []))
             v["url"] = ask.line("The address of its API", "" if "example" in example else example, lambda a: None if urlsplit(a).scheme in ("https", "http") else "an address such as " + example, example)
             if v["kind"] == "jira":
-                import base64
                 who = ask.line("The email of the account the server works under", "", lambda a: None if "@" in a else "an email")
                 v["secret.login"] = keep_key(name, "login", base64.b64encode(("%s:%s" % (who, secret(ask, "Its API token"))).encode()).decode())
             else:
@@ -1062,6 +1249,15 @@ def questions(have, here):
                 v["keep_changes"] = "yes"
                 if (kind, name, v) not in out:
                     out.append((kind, name, v))
+    if not have["monitoring"]:
+        ask.head("Graphs", "   Grafana on this server: how many requests and changes there are, how long the\n   models answer, what the rules stopped, how much disk is left. No names of people.")
+        if not shutil.which("docker"):
+            print("   Not now: it runs in Docker, and there is no docker on this machine.")
+        elif ask.yes("Install the graphs?", False):
+            said = next((v["language"] for k, _, v in out if k == "chat"), "en")
+            out.append(("monitoring", "", {"language": ask.line("The language of their pages, en or ru", said, lambda a: None if a in ("en", "ru") else "en or ru")}))
+    if not copied():
+        out += ask_copies(ask)
     if not out:
         print("\nNothing to add. What is installed: sudo ./install.sh --status")
         sys.exit(0)
@@ -1079,6 +1275,8 @@ def after_words(have):
         lines.append("Add an employee       esgate users add -name ivanov -access %s -department Sales -setup ivanov.essetup" % access)
         lines.append("Many at once          esgate users issue -csv people.csv -setup-dir people   (a table from Excel: name, access, department)")
         lines.append("On their machine      ivanov.essetup next to essetup.exe (Windows: a double click) or essetup (Linux: sudo ./essetup)")
+    if now["monitoring"]:
+        lines.append("The graphs            %s, sign in as admin" % server.get("monitoring", ""))
     if told(now)[1]:
         lines.append("Tell people           when an action waits for them: a Telegram chat or a webhook, named once (docs/monitoring.md, Tell people)")
     ports = [port_of(ETC + "/esgate/gate.json", 8443), port_of(ETC + "/esview/view.json", 8096)] if now["server"] else []
@@ -1087,15 +1285,20 @@ def after_words(have):
     ports += [port_of("%s/esmcp/%s/mcp.json" % (ETC, n), 0) for n in now["servers"]]
     if now["chat"]:
         ports.append(int(load(ETC + "/chat/chat.json").get("port") or 443))
+    if now["monitoring"]:
+        ports.append(int(load(ETC + "/monitoring/monitoring.json").get("port") or 8098))
     if now["collector"] and not now["store"] and set(now["servers"]) - set(have["servers"]):
         lines.append("The evidence store    is on another machine and does not know the new servers yet: ./install-store.sh --help, --describe")
     if ports:
         lines.append("Open in the firewall  %s, to the machines of the office only" % ", ".join(str(p) for p in ports if p))
+    if not copied():
+        lines.append("A copy every night    sudo ./install.sh --backup FOLDER, a folder on another disk: the server comes back from it (docs/backup.md)")
     print("\n".join(lines))
 
 
 def main():
     here = sys.argv.pop(1)
+    copy_command(here, sys.argv[1:])
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("--answers")
     ap.add_argument("--bin", dest="bin_dir", default="")
@@ -1132,7 +1335,7 @@ def main():
         return a.yes or not sys.stdin.isatty() and bool(a.answers) or Ask().yes(q, True)
 
     if a.remove:
-        steps = []
+        steps = [("the graphs", ["install-monitoring.sh", "--remove"])] if have["monitoring"] else []
         if have["store"] or have["collector"]:
             steps.append(("the evidence store and the collectors", ["install-store.sh", "--remove"]))
         if have["chat"]:
@@ -1140,6 +1343,8 @@ def main():
         steps += [(n, ["install-mcp.sh", "--name", n, "--remove"]) for n in have["servers"]]
         if have["server"]:
             steps.append(("the gateway and the manager's page", ["install-server.sh", "--remove"]))
+        if copied():
+            steps.insert(0, ("the copy of every night", ["install-backup.sh", "--remove"]))
         if not steps:
             stop("nothing of evidencestore is installed on this machine")
         print("This deletes the services and the programs. The data, the keys and the settings stay\nin %s and %s:\n" % (VAR, ETC))
@@ -1152,13 +1357,31 @@ def main():
     if a.update:
         if not any(have.values()):
             nothing("nothing to update: nothing of evidencestore is installed on this machine")
-        steps = [("the gateway and the manager's page", ["install-server.sh"])] if have["server"] else []
-        steps += [(n, ["install-mcp.sh", "--name", n]) for n in have["servers"]]
-        if have["chat"]:
+        # Установщик включает всё, что ставит. Выключенное администратором остаётся
+        # выключенным (P-1116): шаг, у которого выключено всё, пропускается, а у
+        # остальных выключенное выключается снова.
+        ours = [u for u, (_, by_us) in unit_files().items() if by_us]
+        idle = [u for u in ours if off(u)]
+        on = lambda *names: any(u.startswith(names) for u in ours if u not in idle)
+        steps = [("the gateway and the manager's page", ["install-server.sh"])] if on("esgate", "esview") else []
+        steps += [(n, ["install-mcp.sh", "--name", n]) for n in have["servers"] if "esmcp-" + n not in idle]
+        if on("eschat"):
             steps.append(("the chat (its image is downloaded, which can take some minutes)", ["install-chat.sh"]))
-        if have["store"] or have["collector"]:
+        if on("esstore", "escollect"):
             steps.append(("the evidence store and the collectors", ["install-store.sh"]))
-        run(steps, here, a.bin_dir, brief=True)
+        if on("esgrafana", "esmetrics"):
+            steps.append(("the graphs (their images are downloaded, which can take some minutes)", ["install-monitoring.sh"]))
+        if copied():
+            steps.append(("the copy of every night", ["install-backup.sh"]))
+        try:
+            once = run(steps, here, a.bin_dir, brief=True)
+        finally:
+            if idle:
+                command("systemctl", "disable", "--now", *idle)
+        if idle:
+            print("\nTurned off by systemctl disable, and left so: " + ", ".join(idle))
+        if once:  # пароль графиков, чью установку прервали, показывает следующий запуск
+            print("\nShown only once, write it down:\n  " + "\n  ".join(once))
         print()
         status(installed())
         return
@@ -1173,7 +1396,8 @@ def main():
         sections = questions(have, here)
     steps, there = plan(sections, have, here), []
     if same_programs(a.bin_dir or here):
-        there = [x for x in steps if all(map(as_applied, x[2])) and all(os.path.exists("%s/%s.service" % (UNITS, u)) for u in x[3])]
+        # Пятое в шаге — разделы, из-за которых он нужен снова, хотя делает их не он.
+        there = [x for x in steps if all(map(as_applied, x[2] + (x[4] if len(x) > 4 else []))) and all(os.path.exists("%s/%s.service" % (UNITS, u)) for u in x[3])]
         steps = [x for x in steps if x not in there]
     if there:
         print("\nInstalled as the answers say, not touched:\n  " + "\n  ".join(x[0] for x in there))

@@ -43,6 +43,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Chain — цепочка квитанций шлюза Name в файле квитанций Path.
@@ -80,6 +81,8 @@ type Chain struct {
 	Crash func(point string)
 	// Layout — где лежит состояние (states.go).
 	Layout Layout
+	// Now — часы Restart: от них номер метки. nil — time.Now.
+	Now func() time.Time
 }
 
 // Точки обрыва записи квитанции (Chain.Crash).
@@ -345,11 +348,9 @@ func (c *Chain) State() (state json.RawMessage, rebuilt bool, err error) {
 	case ok:
 		h.sameState(o.h)
 	default:
-		n := 0
-		if state, n, err = o.rebuild(); err != nil {
+		if state, rebuilt, err = o.rebuild(); err != nil {
 			return nil, false, err
 		}
-		rebuilt = o.prev != nil || n > 0
 		if h.Hash == "" || c.inline(state) {
 			h.State, h.StateOf = state, h.Hash
 		} else if err := c.writeState(h.Hash, state); err != nil {
@@ -498,11 +499,10 @@ func (o *opened) ahead(r Receipt, line []byte) error {
 		if !ok {
 			// Состояние не по этой цепочке или отстало от неё: заново по
 			// своим квитанциям файла.
-			n := 0
-			if was, n, err = o.rebuild(); err != nil {
+			if was, o.a.Rebuilt, err = o.rebuild(); err != nil {
 				return err
 			}
-			o.a.Rebuilt, from = o.prev != nil || n > 0, Head{}
+			from = Head{}
 		}
 		now, err := c.Fold(was, r)
 		if err != nil {
@@ -663,11 +663,22 @@ func (o *opened) write(out []byte) (int64, error) {
 
 // rebuild — состояние шлюза заново: Fold по своим квитанциям текущего файла
 // по порядку, каждая с seq больше прежней (копии прежних строк и вторая
-// ветвь цепочки — нет). n — сколько квитанций учтено.
-func (o *opened) rebuild() (state json.RawMessage, n int, err error) {
+// ветвь цепочки — нет). lost — так и было, и что-то было до этого: чего в файле уже
+// нет, того нет и в состоянии.
+//
+// Отстало оно только на метку о подъёме из копии (Restart) — она складывается к
+// тому, что несёт голова (heldState): по файлу его не собрать, если его повернули.
+func (o *opened) rebuild() (state json.RawMessage, lost bool, err error) {
+	held, ok := json.RawMessage(nil), false
+	if o.trusted {
+		if held, ok, err = o.c.heldState(o.h); err != nil {
+			return nil, false, err
+		}
+	}
 	scan := newChainScan(o.c.Name, o.pub)
 	var last uint64
 	var ferr error
+	n, kept := 0, false
 	_, err = ReadLines(o.f, 0, o.size, func(line []byte, _ int64, long bool) {
 		if long || ferr != nil {
 			return
@@ -677,13 +688,16 @@ func (o *opened) rebuild() (state json.RawMessage, n int, err error) {
 			return
 		}
 		last = r.Seq
+		if ok && !kept && r.Prev == o.h.stateAt() && isMark(r) {
+			state, kept = held, true
+		}
 		state, ferr = o.c.Fold(state, r)
 		n++
 	})
 	if err == nil && ferr != nil {
 		err = fmt.Errorf("gateway: the state of the gateway: %w", ferr)
 	}
-	return state, n, err
+	return state, !kept && (o.prev != nil || n > 0), err
 }
 
 // findLine — строка с хэшем hash и длиной n в файле f между from и size:

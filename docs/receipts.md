@@ -11,7 +11,7 @@ The content type of receipts in the store is `receipt/v2`. The store checks at i
 **On this page**
 
 - [The line](#the-line): [rules for the JSON](#rules-for-the-json), [the signature](#the-signature), [the chain](#the-chain), [when to write a receipt](#when-to-write-a-receipt)
-- [Writing receipts: esreceipt](#writing-receipts-esreceipt): [commands and flags](#commands-and-flags), [the head of the chain](#the-head-of-the-chain), [what `sign` does with a damaged file](#what-sign-does-with-a-damaged-or-foreign-file)
+- [Writing receipts: esreceipt](#writing-receipts-esreceipt): [commands and flags](#commands-and-flags), [the head of the chain](#the-head-of-the-chain), [what `sign` does with a damaged file](#what-sign-does-with-a-damaged-or-foreign-file), [after a restore from a copy](#after-a-restore-from-a-copy)
 - [Checking a receipt with a JOSE library](#checking-a-receipt-with-a-jose-library)
 - [Settings](#settings) of the store and the collector
 - [Keys](#keys): [change a key](#change-a-key), [revoke a key](#revoke-a-key), [the auditor's keys](#the-auditors-keys)
@@ -150,15 +150,17 @@ Write the receipt before the step takes effect when the step is a promise. An in
 | `esreceipt pubkey -key FILE [-jwk]` | Prints the public key: 64 hex characters, or with `-jwk` a JSON Web Key with its `kid` |
 | `esreceipt sign -key FILE -gateway NAME -file RECEIPTS [-head FILE]` | Signs the steps from its input and adds them to the file. It goes on from the gateway's last receipt and holds the lock of the chain while it writes. Each receipt is on the disk (fsync) before the next |
 | `esreceipt verify -gateway-key KEY -file RECEIPTS` | Checks every line by the rules of the store: format, signature, chain |
+| `esreceipt restored -key FILE -gateway NAME -file RECEIPTS -copied TIME [-head FILE]` | Once, on a machine that came back from a copy, before the gateway starts: [After a restore from a copy](#after-a-restore-from-a-copy) |
 | `esreceipt jws -file RECEIPTS` | Prints every receipt as a compact JWS, one a line. A line that is not a signed receipt is skipped with a message |
 | `esreceipt version` | Prints the version |
 
 | Flag | Value | Command | What it does |
 |---|---|---|---|
-| `-key` | file | `keygen`, `pubkey`, `sign` | The private key of the gateway. Required |
-| `-gateway` | name | `sign` | The name for the field `gateway`. Required |
-| `-file` | file | `sign`, `verify`, `jws` | The receipts file. Required. `sign` creates it if it is not there |
-| `-head` | file | `sign` | Where [the head of the chain](#the-head-of-the-chain) lies. By default next to the key |
+| `-key` | file | `keygen`, `pubkey`, `sign`, `restored` | The private key of the gateway. Required |
+| `-gateway` | name | `sign`, `restored` | The name for the field `gateway`. Required |
+| `-file` | file | `sign`, `verify`, `jws`, `restored` | The receipts file. Required. `sign` creates it if it is not there |
+| `-head` | file | `sign`, `restored` | Where [the head of the chain](#the-head-of-the-chain) lies. By default next to the key |
+| `-copied` | time | `restored` | When the copy was made: `2026-12-27T03:00:00Z`. Required |
 | `-gateway-key` | key or file | `verify` | The public key of the gateway: 64 hex characters, a file with them, or a file with a list as in [`gateway_keys`](#keys). Repeat the flag for more keys. Required |
 | `-jwk` | | `pubkey` | The key as a JSON Web Key |
 
@@ -166,7 +168,7 @@ Write the receipt before the step takes effect when the step is a promise. An in
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Done. For `verify`: every line is intact |
+| 0 | Done. For `verify`: every line is intact. A restore from a copy, named by the gateway itself, is printed as a `note` and counts as intact |
 | 1 | `verify` found a line that is not intact. `jws` skipped a line. `sign` refused the head or could not write a step; the error says how many receipts were written before it |
 | 2 | A wrong call: a flag is missing or unknown, or a key or the file cannot be read |
 
@@ -214,6 +216,38 @@ Nothing that someone writes into the file without the key stops the gateway or f
 | Bytes that landed between the look at the file and the write. The lock is advisory, so another program can ignore it | The receipt is glued to these bytes. `sign` writes it once more on a line of its own, and warns |
 | The holes of a sparse file | Steps over them |
 | A symbolic link at the path, or something that is not a regular file | Refuses. A link could send the receipts elsewhere while `sign` reports them as written |
+
+### After a restore from a copy
+
+The machine of the gateway died, and another one takes its place from last night's copy. The copy ends at some receipt, say `seq` 5712. The lost gateway wrote on and sent its receipts to the store. If the new one went on from 5713, the store would hold two different receipts under one number, and that is what a forgery looks like.
+
+So tell the chain once, before the gateway starts:
+
+```sh
+esreceipt restored -key gateway.key -gateway shop-agent -file /var/log/shop-agent/receipts.jsonl -copied 2026-12-27T03:00:00Z
+```
+
+```text
+gateway "shop-agent" goes on from the copy of 2026-12-27T03:00:00Z, which ends at its seq 5712: seq 1798363200000001 in /var/log/shop-agent/receipts.jsonl says so
+```
+
+It writes one receipt, signed like any other:
+
+```json
+{"v":2,"gateway":"shop-agent","seq":1798363200000001,"time":"…","action":"restored","step":"restored","body":{"restored":{"copied":"2026-12-27T03:00:00Z","last_seq":5712}},"prev":"<the hash of receipt 5712>","jws":"…"}
+```
+
+- **The numbers go on from the clock.** This one is the second of the restore (Unix time), times a million, plus one. The lost gateway never came near it, and neither did a machine restored from the same copy earlier. So no two of them use the same number. From this receipt on, the chain counts by one as before. The number fits into 2^53, so every JSON reader keeps it whole.
+- **The clock has to be right.** A clock that is behind the time of the copy is refused.
+- **The store marks the place.** Its verdict on this receipt is `broken`, because receipts of the lost gateway may lie between, and some may never have arrived. The text next to the verdict says what happened. It is no forgery, so the store counts it in `evidencestore_gateway_restored_total` and not among the problems.
+- **It explains only what is newer than the copy.** If receipts that were in the copy are missing before it, that is a break like any other: the text names them, `esreceipt verify` ends with the code 1, and the store counts a problem.
+- **`esverify` accepts the receipt** and says that the restore is the word of the gateway. Whoever holds the key could write such a receipt to hide others, so ask who restored the machine, and when. When its body is closed in the bundle, the restore is only the word of the store, and `esverify` says that instead.
+- **The command can be repeated.** A second run with the same `-copied` writes nothing, also after the gateway has written more. Another `-copied` is another restore and gets a receipt of its own.
+- **For a gateway of your own** use this command too, whatever your gateway is written in. The action and the step `restored` are kept for it.
+- **What the gateway counted stays.** The head of the chain from the copy keeps the state of the gateway: the actions without an outcome and the limits of the last hour, also when the receipts file was rotated before the copy.
+- **`esmcp` forgets every request for approval** when it reads this receipt. The lost server may have made an allowed change already ([Approvals](approvals.md#after-a-restore-from-a-copy)).
+
+[`install.sh --restore`](backup.md) runs the command for every journal of an office server. The collector has to be told as well, and before this command: [When the spool comes from an old copy](configuration.md#when-the-spool-comes-from-an-old-copy).
 
 ## Checking a receipt with a JOSE library
 
@@ -387,14 +421,14 @@ Nothing is rejected. The store keeps the line as received and writes a verdict i
 | `genesis` | The first receipt of a chain |
 | `linked` | It follows the gateway's receipt before it |
 | `first-seen` | The chain began before the first receipt of it that the store received |
-| `broken` | It does not follow the receipt before it. Receipts are missing, reordered or replaced, or the gateway started a new chain |
+| `broken` | It does not follow the receipt before it. Receipts are missing, reordered or replaced, or the gateway started a new chain. A gateway that [came back from a copy](#after-a-restore-from-a-copy) says so in a receipt of its own, and `problem` then holds that text |
 | `stale` | It is not newer than the gateway's last receipt: a copy of an earlier line, or a second branch of the chain |
 
 **What the verdict does not show.** The action, the step and the body are not in it. So a bundle for one action keeps the others closed.
 
 **What enters the gateway's chain.** A line that the gateway did not sign, or signed with a key outside its period, does not enter it. A `stale` one does not either. The next real receipt links past both. So a forged line or a copy, which anyone who can write the file can add without the key, does not make the next real receipt broken. After a real break the chain goes on from the broken receipt: one lost receipt is one break.
 
-**Where you see a problem.** Every line that is not intact counts in the metric `evidencestore_gateway_problems_total` ([Monitoring](monitoring.md)) and goes to the store's log as `gateway journal: entry is not intact`.
+**Where you see a problem.** Every line that is not intact counts in the metric `evidencestore_gateway_problems_total` ([Monitoring](monitoring.md)) and goes to the store's log as `gateway journal: entry is not intact`. A restore from a copy has a line and a metric of its own: `the server of a gateway was restored from a copy` and `evidencestore_gateway_restored_total`.
 
 ## What a bundle proves
 
@@ -421,6 +455,7 @@ Without `-dek` the body stays closed, and only the store's verdict speaks for th
 |---|---|
 | Intact | Open and checked |
 | Found broken by the store at intake | Not opened. The report names it, and a bundle of that one record shows what is wrong |
+| The gateway [came back from a copy](#after-a-restore-from-a-copy) | Open and checked: the receipt has to say what the verdict says. The report names the copy, and that this is the word of the gateway |
 | A repeat (`stale`) with the gateway's signature | Open and checked like the rest, and the report names it. A copy does not keep the bundle of its action from being whole. A [deal](#a-deal) counts a receipt once, by its hash |
 
 ### A deal

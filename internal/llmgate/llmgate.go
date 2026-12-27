@@ -177,6 +177,10 @@ type Config struct {
 	// 429 с Retry-After, без квитанции. Иначе один сотрудник занимал все
 	// места, не читая ответов. 0 — без предела на человека.
 	MaxPerPerson int
+	// CloudDown — облако маршрута недоступно дольше минуты или снова отвечает
+	// (down.go). Зовётся по ходу запроса и возвращаться должна сразу. nil — не
+	// говорить.
+	CloudDown func(CloudEvent)
 	// Rules — файл правил (internal/policy, rules.go): какие маршруты кому
 	// можно и сколько в сутки. Нужен список сотрудников (Users): правила
 	// говорят о людях из него. nil — правил нет, кому список дал шлюз, тому
@@ -196,9 +200,10 @@ type Config struct {
 	// сеанса. Пусто — номеров шлюз не ищет.
 	Tickets []string
 	// ChatNote — вопрос из чата, который шлюз увёл к локальной модели по
-	// личному или по сеансу, получает в конце ответа пометку «ответила наша
-	// модель» на языке ChatLanguage (нет — по-английски); квитанция ответа —
-	// ответ модели без неё и note (п. 109, P-795).
+	// личному, по сеансу или потому, что облако недоступно, получает в конце
+	// ответа пометку «ответила наша модель» на языке ChatLanguage (нет —
+	// по-английски); квитанция ответа — ответ модели без неё и note (п. 109,
+	// P-795).
 	ChatNote bool
 }
 
@@ -212,6 +217,10 @@ type Gateway struct {
 	routeList string
 	// privacy — проверка личного; nil — ни один маршрут её не просит.
 	privacy *privacy
+	// clouds — отвечают ли облака маршрутов (down.go).
+	clouds *clouds
+	// wire — соединения с моделями, облаком и своей (wire.go).
+	wire *wire
 	// args — чем личное в аргументах вызовов инструментов заменяется видом
 	// перед квитанцией: у каждого ответа, куда бы ни ушёл запрос (настройки
 	// Config.Private, без них — DefaultFinds).
@@ -286,6 +295,7 @@ const maxOwed = 64 << 20
 // теперь — называет их в журнале: их квитанции запроса остаются одни.
 // Зовётся после остановки сервера: новых запросов уже нет.
 func (g *Gateway) Wait() {
+	g.Stop()
 	g.inflight.Wait()
 	// Вопросы, о которых шлюз знает по телеметрии, кончаются здесь: ответ на
 	// них уже пришёл клиенту мимо шлюза.
@@ -422,9 +432,11 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	if g.args, err = newScanner(p); err != nil {
 		return nil, err
 	}
+	g.clouds = newClouds(cfg.Routes)
+	g.wire = newWire(cfg.Transport, log)
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite:        g.rewrite,
-		Transport:      cfg.Transport,
+		Transport:      g.wire,
 		FlushInterval:  -1, // каждый кусок ответа — клиенту сразу
 		ModifyResponse: g.observe,
 		ErrorHandler:   g.upstreamFailed,
@@ -456,10 +468,17 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 
 // NewTransport — транспорт шлюза к API модели. Сжатие выключено: шлюз читает
 // ответ на лету. Прокси — из окружения (HTTPS_PROXY), как у клиента.
+//
+// HTTP2 — соединение HTTP/2, по которому 15 секунд ничего не приходит,
+// проверяется пингом, и без ответа ещё 15 секунд (умолчание Go) закрывается.
+// Без этого запрос по соединению, открытому до того, как пропала сеть, висел
+// четверть часа — пока не сдастся TCP: сеть молчит, а отказа нет (P-1066). У
+// HTTP/1.1 пингов нет, и то же делает TCP: 15 секунд тишины и три пробы по пять
+// (P-1130).
 func NewTransport() *http.Transport {
 	return &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3}}).DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          256,
 		MaxIdleConnsPerHost:   64,
@@ -468,6 +487,7 @@ func NewTransport() *http.Transport {
 		ExpectContinueTimeout: time.Second,
 		DisableCompression:    true,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+		HTTP2:                 &http.HTTP2Config{SendPingTimeout: 15 * time.Second},
 	}
 }
 
@@ -536,10 +556,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		req:   newRequestID(),
 		user:  user,
 		route: t.route.Path,
+		api:   t.route.API,
 		path:  t.ep.path,
 		kind:  t.ep.kind,
 		start: g.cfg.Now(),
+
+		session: sessionOf(r.Header),
+		agent:   token(r.Header.Get(headerAgentID)),
+		class:   classOf(r.Header),
 	}
+	ex.came = ex.start
 	sum := sha256.Sum256(body)
 	// Сжатое тело (Content-Encoding) шлюз не распаковывает: уходит как есть, в
 	// квитанции — что сжато, размер и хэш.
@@ -548,9 +574,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if enc == "" {
 		parsed = parseRequest(t.ep.kind, body, g.cfg.MaxText)
 	}
-	ex.stream = parsed.Stream
-	session := sessionOf(r.Header)
-	upstream := t.route.Upstream.Host
+	ex.stream, ex.model = parsed.Stream, parsed.Model
+	ex.sse = parsed.Stream || strings.Contains(r.Header.Get("Accept"), "text/event-stream")
 	// Правила — до квитанции запроса, она называет решившее правило. Запрос,
 	// который правила не пускают, личного не проверяет: он никуда не уходит.
 	pol, d := g.rulesFor(who, &t)
@@ -560,9 +585,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// называет, куда запрос ушёл и почему.
 	if allowed && g.privacy != nil && t.route.Private != nil {
 		checked = true
-		if ex.private, ex.echo = g.privacy.decide(body, enc, session, ex.start); ex.private != nil {
+		if ex.private, ex.echo = g.privacy.decide(body, enc, ex.session, ex.start); ex.private != nil {
 			checked = false
-			upstream = t.route.Private.Host
 			text := parsed.Text
 			if parsed.TextCut {
 				// Текст обрезан: найденное на самой границе осталось бы в
@@ -600,38 +624,45 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// ушло в облако, а текст вопроса, не пропущенного пределом, уходил бы туда
 	// в запросе заголовка (Open WebUI шлёт его вместе с вопросом, P-789).
 	task := via != "" && chatTask(r.Header) != ""
-	class, agent := classOf(r.Header), token(r.Header.Get(headerAgentID))
-	if allowed && task && ex.private == nil && t.route.Private != nil {
-		ex.task = true
-		upstream = t.route.Private.Host
+	ex.task = allowed && task && ex.private == nil && t.route.Private != nil
+	// Облако маршрута недоступно (down.go) — туда же. down — почему оно
+	// недоступно, когда этот запрос его всё же пробует.
+	down := ""
+	if allowed && t.route.WhenDown != "" && !ex.local() {
+		full := d.PerDay > 0 && g.counts.full(g.dayOf(ex.start), user, t.route.Path, d.PerDay)
+		switch to, why := g.firstWay(r.Context(), &t, ex, full); to {
+		case nowhere:
+			g.log.Warn("a request waited for the model API to answer and went nowhere: the client left or the gateway is stopping", "user", user, "route", t.route.Path)
+			refuse(w, http.StatusBadGateway, "api_error", stoppingText)
+			return
+		case toCloud:
+			down, ex.trial = why, why != ""
+		}
 	}
-	// Пометка «ответила наша модель» (ChatNote, п. 109, P-795): вопрос из чата
-	// (не служебный), который проверка личного увела к локальной модели, —
-	// сотрудник выбирал облако и должен знать, кто ответил. Только Chat
-	// Completions: так говорит Open WebUI.
-	if g.noteWords != nil && via != "" && !task && ex.private != nil && t.ep.kind == kindChat {
-		ex.note = g.noteOf(ex.private)
-	}
-	// Предел в сутки — у запроса, который уходит к модели маршрута: увела
-	// проверка личного или служебный запрос чата ушёл к локальной — в счёт не
-	// идёт.
+	// Предел в сутки — у запроса, который уходит к модели маршрута: ушёл к
+	// локальной — в счёт не идёт. Предел кончился, пока запрос ждал своей очереди
+	// пробовать облако, — своя модель ответит, как и всем. Сутки — те, что идут
+	// сейчас: ждать запрос мог и через полночь.
 	day := ""
-	if allowed && d.PerDay > 0 && ex.private == nil && !ex.task && !(task && t.route.Local) {
-		if n, ok := g.counts.take(g.dayOf(ex.start), user, t.route.Path, d.PerDay); ok {
-			pol.Count, day = n, g.dayOf(ex.start)
-		} else {
+	if allowed && d.PerDay > 0 && !ex.local() && !(task && t.route.Local) {
+		today := g.dayOf(g.cfg.Now())
+		n, ok := g.counts.take(today, user, t.route.Path, d.PerDay)
+		switch {
+		case ok:
+			pol.Count, day = n, today
+		case down != "":
+			ex.down = &DownNote{Why: down}
+		default:
 			pol.Refused = refusedLimit
 		}
 	}
-	// К локальной модели маршрута — под её именем (Route.PrivateModel): клиент
-	// назвал модель облака, которой у локальной нет. Меняется одно значение
-	// "model"; сжатое и неразобранное тело уходит как есть. Запрос, который
-	// правила не пустили, никуда не уходит — и замены у него нет.
-	send, modelSent := body, ""
-	if allowed && (ex.private != nil || ex.task) && t.route.PrivateModel != "" && enc == "" {
-		if b, ok := withModel(body, t.route.PrivateModel); ok {
-			send, modelSent = b, t.route.PrivateModel
-		}
+	if !task {
+		ex.note = g.noteFor(ex, via)
+	}
+	upstream, send, modelSent := t.route.Upstream.Host, body, ""
+	if ex.local() {
+		upstream = t.route.Private.Host
+		send, modelSent = forLocal(t.route, body, enc)
 	}
 	rb := requestBody{
 		Req: ex.req, TokenID: tokenID, Via: via, Email: who.email, Groups: who.groups, GroupIDs: who.groupIDs,
@@ -639,17 +670,18 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Route: t.route.Path, Local: t.route.Local, Checked: checked, Policy: pol,
 		API: t.route.API, Upstream: upstream, Path: t.ep.path,
 		Model: parsed.Model, ModelSent: modelSent, Stream: parsed.Stream,
-		Session:  session,
-		Class:    class,
+		Session:  ex.session,
+		Class:    ex.class,
 		PromptID: token(r.Header.Get(headerPromptID)),
-		AgentID:  agent,
-		Ticket:   g.tickets.of(user, session, ex.req, parsed.Said, askerOf(class, agent, task), ex.start),
+		AgentID:  ex.agent,
+		Ticket:   g.tickets.of(user, ex.session, ex.req, parsed.Said, askerOf(ex.class, ex.agent, task), ex.start),
 		Prompt:   parsed.Text, PromptCut: parsed.TextCut,
 		Messages: parsed.Messages,
 		Encoding: enc,
 		Bytes:    int64(len(body)), SHA256: hex.EncodeToString(sum[:]),
 		Unparsed: !parsed.OK,
 		Private:  ex.private,
+		Down:     ex.down,
 		Task:     ex.task,
 	}
 	if pol == nil || pol.Refused == "" { // не пущенный правилами никуда не ушёл
@@ -658,58 +690,114 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if parsed.ToolResults > 0 {
 		rb.ToolResults = &sizeCount{N: parsed.ToolResults, Bytes: parsed.ToolResultBytes, Actions: parsed.Actions}
 	}
-	ex.model = parsed.Model
 	if pol != nil && pol.Refused != "" {
 		g.refuseByRules(w, ex, rb, who, pol, &t)
 		return
 	}
-
-	// Квитанция запроса — до того, как он уйдёт: не легла — не уходит.
-	if written, err := g.receipt(user, StepRequest, ex.start, rb); err != nil {
+	if !g.admit(w, ex, rb) {
 		if day != "" {
 			g.counts.undo(day, user, t.route.Path)
 		}
-		g.stats.add(&g.stats.refused, whyReceipt)
-		g.stats.add(&g.stats.unwritten, StepRequest)
-		if written {
-			// Строка квитанции записана, а дальше отказ: не сбросилась на
-			// диск. (Голова цепочки пишется до строки: не записалась она —
-			// нет и строки, и запрос просто не передан.) Такой запрос шлюз не передаёт, как
-			// и esmcp, — но строка могла лечь, и у неё есть исход «не
-			// передан»: одна она читалась бы как запрос, который ушёл, а шлюз
-			// упал до ответа.
-			g.log.Error("the request receipt was written, but not saved in full: the request is refused and recorded as not forwarded", "user", user, "req", ex.req, "err", err)
-			ex.failure = "not-forwarded"
-			ex.finish()
-		} else {
-			g.log.Error("the request receipt was not written: the request is refused", "user", user, "err", err)
-		}
-		refuse(w, http.StatusServiceUnavailable, "api_error", "the gateway could not record the request and did not forward it; try again, and tell your administrator if it repeats")
 		return
 	}
-
-	to := "cloud"
-	if ex.private != nil || ex.task || t.route.Local {
-		to = "local"
-	}
-	g.stats.forward(t.route.Path, to)
 	if marks {
 		scan = g.scanBehind(body)
-		ex.scan, ex.asked, ex.department, ex.owner, ex.session = scan, exposed, who.department, who.owner, session
+		ex.scan, ex.asked, ex.department, ex.owner = scan, exposed, who.department, who.owner
 	}
 	if via != "" {
 		g.stats.add(&g.stats.vouched, via)
 	}
+	g.pass(w, r, &t, ex, send)
+	if ex.again != "" { // облако не ответило, клиент об этом не знает
+		g.fallBack(w, r, &t, ex, rb, body, day)
+	}
+}
 
-	ctx := context.WithValue(context.WithValue(r.Context(), exchangeKey{}, ex), targetKey{}, &t)
-	out := r.Clone(ctx)
-	out.Body = io.NopCloser(bytes.NewReader(send))
-	out.ContentLength = int64(len(send))
-	out.TransferEncoding = nil
+// admit кладёт квитанцию запроса — до того, как он уйдёт: не легла — запрос не
+// уходит, и клиент получает отказ (false).
+func (g *Gateway) admit(w http.ResponseWriter, ex *exchange, rb requestBody) bool {
+	written, err := g.receipt(ex.user, StepRequest, ex.start, rb)
+	if err == nil {
+		return true
+	}
+	g.stats.add(&g.stats.refused, whyReceipt)
+	g.stats.add(&g.stats.unwritten, StepRequest)
+	if written {
+		// Строка квитанции записана, а дальше отказ: не сбросилась на
+		// диск. (Голова цепочки пишется до строки: не записалась она —
+		// нет и строки, и запрос просто не передан.) Такой запрос шлюз не передаёт, как
+		// и esmcp, — но строка могла лечь, и у неё есть исход «не
+		// передан»: одна она читалась бы как запрос, который ушёл, а шлюз
+		// упал до ответа.
+		g.log.Error("the request receipt was written, but not saved in full: the request is refused and recorded as not forwarded", "user", ex.user, "req", ex.req, "err", err)
+		ex.failure = "not-forwarded"
+		ex.finish()
+	} else {
+		g.log.Error("the request receipt was not written: the request is refused", "user", ex.user, "err", err)
+	}
+	refuse(w, http.StatusServiceUnavailable, "api_error", "the gateway could not record the request and did not forward it; try again, and tell your administrator if it repeats")
+	return false
+}
+
+// pass передаёт запрос, квитанция которого легла, к модели — облака или своей
+// (ex.local) — и отдаёт клиенту ответ. send — тело, каким оно уходит. Облако не
+// ответило, а шлюз ещё ждёт его (wayOf) — запрос уходит туда снова: это та же
+// пара квитанций, исход — последней попытки. ex.again не пуст — ответить своей
+// моделью (fallBack).
+func (g *Gateway) pass(w http.ResponseWriter, r *http.Request, t *target, ex *exchange, send []byte) {
+	ex.to = "cloud"
+	if ex.local() || t.route.Local {
+		ex.to = "local"
+	}
+	g.stats.forward(t.route.Path, ex.to)
+	if ex.down != nil {
+		g.clouds.of[t.route.Path].countMoved(ex.down.Reason())
+	}
+	ctx := context.WithValue(context.WithValue(r.Context(), exchangeKey{}, ex), targetKey{}, t)
 	// Исход ложится и тогда, когда передача оборвалась паникой (ReverseProxy
 	// так обрывает соединение клиента, если поток ответа порвался).
 	defer ex.finish()
-	g.proxy.ServeHTTP(w, out)
+	for {
+		attempt, done := ex.limit(ctx)
+		out := r.Clone(attempt)
+		// GetBody — для повтора (wire.go): запрос, который HTTP/2 не принял,
+		// повторяет сам транспорт, оборвавшийся — wire (P-1067).
+		out.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(send)), nil }
+		out.Body, _ = out.GetBody()
+		out.ContentLength = int64(len(send))
+		out.TransferEncoding = nil
+		ex.sent = time.Now()
+		g.proxy.ServeHTTP(w, out)
+		done()
+		if ex.again == "" {
+			return
+		}
+		to, why := g.wayOf(r.Context(), t.route, ex.caller(false))
+		switch to {
+		case toOwn:
+			return
+		case nowhere:
+			ex.again = ""
+			refuse(w, http.StatusBadGateway, "api_error", stoppingText)
+			return
+		}
+		g.log.Info("the model API did not take a request: the gateway asks it again", "user", ex.user, "route", ex.route, "model", ex.model, "why", ex.again, "tries", ex.tries, "req", ex.req)
+		ex.anew()
+		ex.trial = why != "" || ex.slow
+	}
+}
+
+// forLocal — тело для локальной модели маршрута: под её именем
+// (Route.PrivateModel) — клиент назвал модель облака, которой у локальной нет.
+// Меняется одно значение "model"; сжатое (enc) и неразобранное тело уходит как
+// есть. modelSent — имя, если оно заменено.
+func forLocal(r *Route, body []byte, enc string) (send []byte, modelSent string) {
+	if r.PrivateModel != "" && enc == "" {
+		if b, ok := withModel(body, r.PrivateModel); ok {
+			return b, r.PrivateModel
+		}
+	}
+	return body, ""
 }
 
 // models — список моделей: идёт к API без квитанций (в нём ничего от
@@ -724,6 +812,10 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request, t target) {
 		g.log.Info("models", "user", user, "route", t.route.Path)
 	} else {
 		g.strangers.info(g, "models", "user", user, "route", t.route.Path)
+	}
+	if t.route.WhenDown != "" {
+		g.modelsOf(w, r, &t)
+		return
 	}
 	g.proxy.ServeHTTP(w, r.Clone(context.WithValue(r.Context(), targetKey{}, &t)))
 }
@@ -913,11 +1005,20 @@ func (g *Gateway) rewrite(pr *httputil.ProxyRequest) {
 	pr.Out.Header.Del(g.cfg.UserHeader)
 	pr.Out.Header.Del(g.cfg.TokenHeader)
 	pr.Out.Header.Del("Accept-Encoding")
+	// По такому заголовку транспорт Go повторяет запрос сам, по каждому
+	// соединению из запаса (wire.go). Для API имя строчными буквами — то же.
+	for _, h := range []string{"Idempotency-Key", "X-Idempotency-Key"} {
+		if v, ok := pr.Out.Header[h]; ok {
+			delete(pr.Out.Header, h)
+			pr.Out.Header[strings.ToLower(h)] = v
+		}
+	}
 	g.dropVouching(pr.In.Header, pr.Out.Header)
-	if ex, _ := pr.In.Context().Value(exchangeKey{}).(*exchange); ex != nil && (ex.private != nil || ex.task) {
+	if ex, _ := pr.In.Context().Value(exchangeKey{}).(*exchange); ex.local() {
 		// К локальной модели — без учётных данных клиента (подписка,
 		// ключ облака, номер рабочего пространства): ей они ни к чему.
-		// Служебный запрос чата (п. 108) — так же, как запрос с личным.
+		// Служебный запрос чата (п. 108) и запрос, который облако не
+		// приняло (п. 148), — так же, как запрос с личным.
 		pr.SetURL(t.route.Private)
 		for _, h := range privateDropHeaders {
 			pr.Out.Header.Del(h)
@@ -959,9 +1060,18 @@ var privateDropHeaders = []string{"Authorization", "X-Api-Key", "Api-Key", "Cook
 
 // observe — ответ модели пошёл: шлюз читает его мимоходом, ничего не меняя.
 func (g *Gateway) observe(resp *http.Response) error {
-	ex, _ := resp.Request.Context().Value(exchangeKey{}).(*exchange)
-	if ex == nil || resp.StatusCode == http.StatusSwitchingProtocols {
+	ctx := resp.Request.Context()
+	ex, _ := ctx.Value(exchangeKey{}).(*exchange)
+	route := ctx.Value(targetKey{}).(*target).route
+	if ex == nil {
+		a, _ := ctx.Value(listKey{}).(*listAsk)
+		return g.listSaid(route, a, resp)
+	}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
 		return nil
+	}
+	if !ex.answers() {
+		return &wireError{errTrial, brokeOff}
 	}
 	ex.status = resp.StatusCode
 	ex.contentType = clipUTF8(resp.Header.Get("Content-Type"), 128)
@@ -974,7 +1084,13 @@ func (g *Gateway) observe(resp *http.Response) error {
 		maxText += redactMargin
 	}
 	ex.watch = newWatcher(ex.kind, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding"), ex.stream, maxText)
-	resp.Body = &watched{rc: resp.Body, ex: ex}
+	raw := resp.Body
+	resp.Body = &watched{rc: raw, ex: ex}
+	if ex.local() {
+		ex.binds = ex.staying()
+	} else if err := g.cloudSaid(route, ex, resp, raw); err != nil {
+		return err
+	}
 	// Пометка в конце ответа (note.go): тело клиенту меняется, Content-Length
 	// — уже не тот. Квитанцию пишет watched — по телу модели, без пометки.
 	if body := noted(resp, ex); body != nil {
@@ -985,21 +1101,37 @@ func (g *Gateway) observe(resp *http.Response) error {
 	return nil
 }
 
-// upstreamFailed — до модели не дошли или она не ответила заголовками.
+// upstreamFailed — до модели не дошли или ответа от неё не было.
 func (g *Gateway) upstreamFailed(w http.ResponseWriter, r *http.Request, err error) {
-	ex, _ := r.Context().Value(exchangeKey{}).(*exchange)
-	kind := "upstream-unreachable"
-	if r.Context().Err() != nil {
-		kind = "client-gone" // клиент ушёл, не дождавшись заголовков ответа
-	}
-	if ex != nil {
-		ex.failure = kind
-		if kind == "upstream-unreachable" {
-			g.stats.add(&g.stats.upstream, ex.route)
+	ctx := r.Context()
+	ex, _ := ctx.Value(exchangeKey{}).(*exchange)
+	list, _ := ctx.Value(listKey{}).(*listAsk)
+	if !errors.Is(err, errAgain) {
+		kind, route := "upstream-unreachable", ctx.Value(targetKey{}).(*target).route
+		if cause := context.Cause(ctx); cause != nil && cause != errListLate && cause != errTrial {
+			kind = "client-gone" // клиент ушёл, не дождавшись заголовков ответа
 		}
+		switch {
+		case ex == nil:
+		case kind == "upstream-unreachable":
+			ex.failure, ex.status, ex.watch = kind, 0, nil // заголовки без ответа (begin) — не ответ
+		case ex.status == 0:
+			ex.failure = kind
+		}
+		if kind == "upstream-unreachable" && !ex.local() {
+			g.cloudBroke(route, ex, faultOf(err))
+		}
+		g.log.Warn("the request did not get an answer from the model API", "why", kind, "err", err)
 	}
-	g.log.Warn("the request did not get an answer from the model API", "why", kind, "err", err)
-	refuse(w, http.StatusBadGateway, "api_error", "the gateway could not reach the model API")
+	switch {
+	case ex != nil && ex.again != "": // дальше решает pass
+	case list != nil && list.saved != nil:
+		list.saved.write(w)
+	case ex != nil && ex.down != nil:
+		refuse(w, http.StatusBadGateway, "api_error", g.ownGone(ex))
+	default:
+		refuse(w, http.StatusBadGateway, "api_error", unreachableText)
+	}
 }
 
 // receipt подписывает шаг и кладёт его в файл квитанций (fsync); квитанции
@@ -1131,16 +1263,48 @@ type exchange struct {
 	kind  kind
 	model string
 	start time.Time
+	// came — когда пришёл запрос клиента: start попытки, которую сменила своя
+	// модель, раньше её собственного. Столько человек ждёт (stats.answered).
+	came time.Time
+	// to — куда ушёл запрос: cloud или local; "" — никуда (отказ). api — чей
+	// это формат: по нему читают счёт токенов (stats.answered).
+	to  string
+	api API
 	// stream — запрос просил поток: так читается ответ без Content-Type
 	// (P-438).
 	stream bool
+	// sse — то же и у сжатого запроса, со слов заголовка Accept: заголовки ответа
+	// приходят раньше самого ответа.
+	sse bool
 	// private — запрос ушёл к локальной модели, и почему; nil — в облако.
 	private *PrivateNote
 	// task — служебный запрос чата ушёл к локальной модели маршрута
 	// (DECISIONS п. 108): личного в нём не нашлось, заменять в ответе нечего.
 	task bool
-	// note — пометка «ответила наша модель» для конца ответа (ChatNote, п. 109):
-	// вопрос из чата, уведённый к локальной модели; "" — пометки нет. noted —
+	// down — запрос ушёл к локальной модели, потому что облако маршрута
+	// недоступно (down.go); nil — нет.
+	down *DownNote
+	// again — облако не ответило, и почему: клиенту об этом не сказано, дальше
+	// решает pass (маршрут с when_down); misses — сколько раз так вышло, missed —
+	// когда первый (unsaid).
+	again  string
+	misses int
+	missed time.Time
+	// sent — когда ушла попытка, slow — отказ облака шёл долго (downTimes.slow),
+	// trial — модель отказывает, а запрос её пробует: у попытки есть срок, и его
+	// отмеряет clock (limit).
+	sent        time.Time
+	slow, trial bool
+	clock       *time.Timer
+	// tries — сколько раз запрос уходил к модели (wire.go).
+	tries int
+	// hears — маршрут облака, поток которого читается: что с моделью, скажет
+	// его начало (look); refused — она отказала. binds — отвечает своя модель, и с
+	// первым словом разговор останется у неё (staying).
+	hears          *Route
+	refused, binds bool
+	// note — пометка «ответила наша модель» для конца ответа (noteFor): вопрос
+	// из чата, уведённый к локальной модели; "" — пометки нет. noted —
 	// пометка ушла клиенту (note.go): так говорит квитанция ответа.
 	note  string
 	noted atomic.Bool
@@ -1150,10 +1314,13 @@ type exchange struct {
 	// ответ скрывается по найденным во всём теле (scan.echo).
 	echo *echo
 	// scan — проверка тела в стороне (exposed.go); nil — её нет. asked — что
-	// нашлось в новом тексте; department, owner, session — для тревоги.
-	scan                       *bodyScan
-	asked                      []FindCount
-	department, owner, session string
+	// нашлось в новом тексте; department, owner — для тревоги.
+	scan              *bodyScan
+	asked             []FindCount
+	department, owner string
+	// session, agent, class — сеанс клиента, его субагент и класс запроса, с его
+	// слов.
+	session, agent, class string
 
 	status  int      // статус ответа модели; 0 — ответа не было
 	failure string   // почему ответа не было
@@ -1164,6 +1331,25 @@ type exchange struct {
 	// шлюза, чтобы unparsed у настоящего API было видно, отчего.
 	contentType     string
 	contentEncoding string
+}
+
+// anew — ответа не было, и запрос уходит к облаку ещё раз.
+func (ex *exchange) anew() {
+	ex.again, ex.failure, ex.status, ex.watch = "", "", 0, nil
+	ex.contentType, ex.contentEncoding = "", ""
+	ex.hears, ex.refused = nil, false
+}
+
+// caller — что о запросе нужно знать wayOf; full — предел суток исчерпан.
+func (ex *exchange) caller(full bool) caller {
+	return caller{model: ex.model, talk: stays(ex.kind), count: ex.path == countTokens, full: full,
+		tries: ex.misses, missed: ex.missed, quick: ex.again != WhyUnreachable && !ex.slow}
+}
+
+// local — запрос идёт к локальной модели маршрута, а не в облако: личное,
+// служебный запрос чата или облако недоступно. nil (список моделей) — нет.
+func (ex *exchange) local() bool {
+	return ex != nil && (ex.private != nil || ex.task || ex.down != nil)
 }
 
 // finish кладёт квитанцию ответа: один раз, когда ответ кончился, оборвался
@@ -1195,6 +1381,9 @@ func (ex *exchange) finish() {
 func (ex *exchange) record(now time.Time) {
 	g := ex.g
 	rb := responseBody{Req: ex.req, Status: ex.status, Error: ex.failure, Millis: now.Sub(ex.start).Milliseconds()}
+	if ex.tries > 1 {
+		rb.Tries = ex.tries
+	}
 	if ex.status == 0 && rb.Error == "" {
 		rb.Error = "no-response"
 	}
@@ -1223,15 +1412,19 @@ func (ex *exchange) record(now time.Time) {
 		}
 	}
 	g.outcome(ex, now, rb)
+	switch { // как в квитанции: один исход, сколько бы раз модель ни спросили
+	case ex.status != 0:
+		g.stats.answered(ex.route, ex.to, ex.api, ex.status, rb.Usage, now.Sub(ex.came))
+	case ex.failure == "upstream-unreachable":
+		g.stats.add(&g.stats.upstream, ex.route)
+	}
 	found := maxCounts(ex.asked, rb.Exposed)
 	g.log.Info("request", "user", ex.user, "route", ex.route, "path", ex.path, "model", ex.model, "status", ex.status,
-		"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(), "exposed", reasons(found), "task", ex.task,
+		"ms", rb.Millis, "bytes", rb.Bytes, "complete", rb.Complete, "unparsed", rb.Unparsed, "private", ex.private.Reasons(), "exposed", reasons(found), "task", ex.task, "down", ex.down.Reason(),
 		"content_type", ex.contentType, "content_encoding", ex.contentEncoding, "req", ex.req)
 	// Модель, до которой не дошли, личного не получила.
 	if len(found) > 0 && ex.failure != "upstream-unreachable" && ex.failure != "not-forwarded" {
-		for _, f := range found {
-			g.stats.add(&g.stats.exposed, f.Kind)
-		}
+		g.stats.expose(found)
 		g.expose(Exposure{At: now, Req: ex.req, User: ex.user, Department: ex.department, Owner: ex.owner, Client: ex.route, Found: found}, ex.session)
 	}
 }
@@ -1265,6 +1458,7 @@ func (b *watched) Read(p []byte) (int, error) {
 	n, err := b.rc.Read(p)
 	if n > 0 {
 		b.ex.watch.write(p[:n])
+		b.ex.look()
 	}
 	if err == io.EOF {
 		b.ex.watch.eof = true
@@ -1272,11 +1466,7 @@ func (b *watched) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (b *watched) Close() error {
-	err := b.rc.Close()
-	b.ex.finish()
-	return err
-}
+func (b *watched) Close() error { return b.rc.Close() }
 
 // requestBody — тело квитанции запроса. Отправитель — в action квитанции.
 type requestBody struct {
@@ -1337,6 +1527,9 @@ type requestBody struct {
 	// Private — запрос ушёл к локальной модели: что нашлось (вид и число, не
 	// значение) или что его сеанс уже уходил туда.
 	Private *PrivateNote `json:"private,omitempty"`
+	// Down — запрос ушёл к локальной модели, потому что облако маршрута
+	// недоступно (down.go): почему и какую попытку он сменил.
+	Down *DownNote `json:"down,omitempty"`
 	// Task — служебный запрос чата (класс из X-OpenWebUI-Task у запроса
 	// доверенной службы: заголовок разговора, метки, продолжения) ушёл к
 	// локальной модели маршрута, а не к его модели, и в счёт предела не шёл
@@ -1382,6 +1575,10 @@ type responseBody struct {
 	Millis    int64         `json:"ms"`
 	Complete  bool          `json:"complete"`           // ответ дошёл до конца
 	Unparsed  bool          `json:"unparsed,omitempty"` // ответ не разобран: в квитанции только размер и хэш
+	// Tries — сколько раз шлюз спросил модель, когда больше одного: облако не
+	// отвечало (down.go) или соединение оборвалось под запросом (wire.go).
+	// Остальное — об исходе последней попытки.
+	Tries int `json:"tries,omitempty"`
 	// Note — шлюз дописал в конец ответа клиенту пометку «ответила наша
 	// модель» (ChatNote, п. 109). Answer, Bytes и SHA256 — ответа модели, без
 	// неё.
@@ -1490,13 +1687,17 @@ func chatTask(h http.Header) string {
 // «Connection: Content-Encoding» над обычным JSON шлюз считал сжатым и не
 // разбирал, а API получало его без этого заголовка и отвечало на вопрос, —
 // в подписанной квитанции стояло «сжато, не прочитано» при прочитанном
-// (P-733). Теперь шлюз видит запрос таким, каким тот уйдёт. Upgrade и TE
-// посредник разбирает сам (смена протокола, trailers) — они остаются.
+// (P-733). Теперь шлюз видит запрос таким, каким тот уйдёт. TE посредник
+// разбирает сам (trailers) — он остаётся.
+//
+// Upgrade снимается со всеми: других протоколов шлюз не передаёт, а просьбу о них
+// посредник или HTTP/2 отвергают сами, и такой отказ читался бы как «облако
+// недоступно» — у всех (P-1089).
 func dropNamedInConnection(h http.Header) {
 	for _, line := range h["Connection"] {
 		for _, name := range strings.Split(line, ",") {
 			name = strings.TrimSpace(name)
-			if name == "" || strings.EqualFold(name, "Upgrade") || strings.EqualFold(name, "TE") {
+			if name == "" || strings.EqualFold(name, "TE") {
 				continue
 			}
 			h.Del(name)

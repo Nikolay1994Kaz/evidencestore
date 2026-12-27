@@ -86,6 +86,10 @@ type watcher struct {
 	n    int64
 	eof  bool // тело прочитано до конца
 
+	// began — в потоке событий начался сам ответ: пришло событие, которое не о
+	// том, что запрос принят (begins). Дальше него отказ своей моделью не
+	// заменить (down.go).
+	began    bool
 	complete bool // ответ дошёл до конца: поток — до message_stop, JSON — целиком
 	unparsed bool
 
@@ -317,6 +321,7 @@ func (w *watcher) messagesEvent(data []byte) {
 		w.unparsed = true
 		return
 	}
+	w.begins(ev.Type)
 	switch ev.Type {
 	case "message_start":
 		if ev.Message != nil {
@@ -357,6 +362,18 @@ func (w *watcher) messagesEvent(data []byte) {
 		if ev.Error != nil {
 			w.errType = clipUTF8(ev.Error.Type, 64)
 		}
+	}
+}
+
+// begins — событие вида typ: начался ли им ответ. Первые события потока у
+// Anthropic и OpenAI говорят только, что запрос принят; за ними ещё может прийти
+// ошибка.
+func (w *watcher) begins(typ string) {
+	switch typ {
+	case "message_start", "ping", "error",
+		"response.created", "response.queued", "response.in_progress", "response.failed":
+	default:
+		w.began = true
 	}
 }
 

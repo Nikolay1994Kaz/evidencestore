@@ -4,6 +4,51 @@
 
 What the code on master has and the programs of v0.11.0 do not. It comes with the next release; until then, [build it from master](../development.md#build). The rest of the documentation describes master.
 
+**A copy of the office server, and a server from the copy**
+
+- `sudo ./install.sh --backup /mnt/backup` makes a copy of the whole office server and sets up one every night: the people and their tokens, the rules, the keys, the certificate, the receipts, the approvals, the evidence store on this machine, the accounts, conversations and documents of the chat. The gateway and the pages work on while it is made. Each copy is read back and checked before it gets its name, and `--password-file` encrypts it. The last 14 stay (`--keep`). What the settings name and the copy does not have is listed each time. When the disk of the copies is not mounted, no copy is made in its place.
+- `sudo ./install.sh --restore FILE` makes a clean machine the server of the copy. It asks for the password of the copy, and the employees change nothing: the address, the tokens and the certificate are the same. A damaged file, a wrong password or a machine that has evidencestore already stops it before anything is placed. At the end it prints what is left for you, with the commands ready to run, and keeps the list in a file. A connection that breaks does not stop it, and one log or server that cannot go on does not hold the others.
+- `sudo ./install.sh --status` says when the last copy was made and whether it is whole. When a copy fails or is killed at night, those whom the gateway tells about incidents get a message. `--status` and `--update` also name a part of the office whose settings are there and whose service is not. `--update` leaves a service off that you turned off with `systemctl disable --now`.
+- The wizard asks for the folder, and the answers file has a section `[backup]`. All of it: [Back up the office server](../backup.md). On Windows there is no command yet, but the page now says [which folders to copy](../install-windows.md#copies).
+
+**After a restore: the journal says so**
+
+- The first receipt of each journal on the restored server is a mark: this server comes from a copy of that time, and the copy ends at that receipt. Before, a server brought back by hand went on with numbers that the evidence store already had, and that looks like a forgery. The manager's page, `esreceipt verify`, the store's log and `esverify` name the restore, and a new metric counts it, `evidencestore_gateway_restored_total` ([After a restore from a copy](../receipts.md#after-a-restore-from-a-copy)).
+- An approval given before the failure does not work after the restore, because the lost server may have made that change already. The agent asks again, and the page of approvals says that the same was asked before, however long ago. For a week it also says from which copy the server came.
+- `esreceipt restored` writes the mark, and `escollect -restored` takes a collector's folder from a copy to the store again. `install.sh --restore` runs both. By hand you need them for a server that was not set up by `install.sh`. A collector whose folder came from an old copy used to stop for good. Now its error names the way out. Lines written since the copy get new numbers and are not taken for delivered ones.
+
+**Upgrade a store on another machine first.** A store of an earlier release takes the mark too, but calls it a broken chain and does not say why. So does an earlier `esverify`.
+
+**`esgate`**
+
+- The office's own model can answer while the cloud does not. A route with `"when_down": "local"` sends its requests there when the API cannot be reached, breaks off or refuses. Nobody sees the error: the gateway asks the cloud again by itself, for a question of the chat once and for a request of Claude Code or Codex for up to 20 seconds, and then the office's own model answers. In the chat a note says so. A conversation of an agent stays with that model. An overloaded model does not take the other models of the route with it. The receipts, the manager's page, `/metrics` and the alerts say when it happened and why ([When the cloud does not answer](../llm-gateway.md#when-the-cloud-does-not-answer)).
+- New metrics: `esgate_cloud_down` and `esgate_down_to_local_total`. With `notify`, a message comes when an API, or one model of it, has not answered for a minute, and when it answers again. Both work without `when_down` too.
+- A request over a connection that went silent no longer hangs for a quarter of an hour: the gateway notices in about 30 seconds. One case is left, with an API that speaks only HTTP/1.1 ([Limitations](../limitations.md)).
+- A request that met a connection the API was just closing, or had closed before anybody used it, goes out again over a new one. Before, the client got `502`.
+
+**Graphs**
+
+- `install-monitoring.sh`, new on Linux: Grafana with four ready pages in English or Russian, over the numbers that every program gives. They show the office at a glance, the requests to the models, the actions of agents and the evidence store. The period, the breakdown and the query of a graph can be changed on the screen. `install.sh` asks about the graphs, and `[monitoring]` in the answers file sets them up ([Graphs](../graphs.md)).
+- `install-monitoring.sh --pages-only` switches the pages of numbers on and writes the list of targets for a Prometheus of your own.
+
+**Metrics**
+
+- `esmcp` and `esapprove` have a `/metrics` page, with the setting `metrics_listen`: the calls and their time, the changes by outcome and cause, the rows changed and read, the requests that wait for a person and for how long.
+- The gateway also counts the answers by status, the time people wait for one, and the tokens. The gateway, the servers and the store say how much of their disk is free.
+- New [alert rules](../monitoring.md#alert-rules-for-prometheus) for Prometheus: a server or the page of approvals that does not run, an outcome nobody knows, a request that waits for over an hour, a disk that fills up.
+- Every counter is on its page from the start of the program, as zero. Before, a counter with a label came only with its first event, and `increase()` of Prometheus did not see that event. **Replace alert rules that you copied from the documentation of an earlier release.** They take a counter that appears for an event, so they would fire for ten minutes after each start.
+- `esgate_private_to_cloud_requests_total` counts a request with private data once, however many kinds it holds. `esview_action_receipts_not_intact` says that a receipt of a server was changed or removed.
+
+**The manager's page**
+
+- A request that the office's own model answered in place of the cloud has the reason «облако не отвечало» and a link to the attempt before it. A page that keeps its list in PostgreSQL moves its tables to version 7 at the first start. An older `esview` does not open them after that.
+
+**The installers**
+
+- `install-chat.sh` sets `when_down` when it adds the cloud to a chat. For a chat that has its cloud already, give `--local-when-down`.
+- `install-server.sh --local-when-down` and `install-server.ps1 -LocalWhenDown on` turn it on for the routes of Claude Code and Codex. `install.sh` and `install.cmd` ask about it; in the answers file it is `when_down` in `[model]`.
+- `install.sh --bin DIR` no longer fails at the step of the chat.
+
 **`esmcp`, PostgreSQL**
 
 - A machine that loses its power or its network in the middle of an action no longer holds the rows of that action for five minutes. PostgreSQL now notices the loss about 30 seconds after the running statement ends ([When the server's machine vanishes](../mcp-server.md#when-the-servers-machine-vanishes)).

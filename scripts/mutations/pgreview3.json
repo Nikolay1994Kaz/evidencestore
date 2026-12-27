@@ -132,8 +132,8 @@
   {
    "name": "X23 голову не проверяет esreceipt",
    "file": "cmd/esreceipt/main.go",
-   "old": "\t\tif err := gateway.CheckHead(h, *file); err != nil {",
-   "new": "\t\tif err := error(nil); err != nil {"
+   "old": "\t\tif err := gateway.CheckHead(h, *file); err != nil {\n\t\t\tfmt.Fprintf(stderr, \"error: %v\\n\", err)\n\t\t\treturn exitInvalid\n\t\t}\n\t\tn, err := sign(key",
+   "new": "\t\tif err := error(nil); err != nil {\n\t\t\tfmt.Fprintf(stderr, \"error: %v\\n\", err)\n\t\t\treturn exitInvalid\n\t\t}\n\t\tn, err := sign(key"
   },
   {
    "name": "X24 замок взят, даже если путь ведёт к другому файлу",

@@ -143,9 +143,9 @@ type Config struct {
 	// уводит запрос к ней, у прочих в облако — помечается (DECISIONS, п. 132).
 	// Нет раздела — ищется обычное.
 	Private *PrivateConfig `json:"private"`
-	// Notify — тревоги о личном, ушедшем в облако: кому и как часто
-	// (notify.go). Нет раздела — тревог нет: сколько и какого ушло, говорят
-	// страница руководителя и /metrics.
+	// Notify — тревоги о личном, ушедшем в облако, и об облаке, которое не
+	// отвечает: кому и как часто (notify.go). Нет раздела — тревог нет: сколько
+	// и какого ушло, говорят страница руководителя и /metrics.
 	Notify *NotifyConfig `json:"notify"`
 	// BrowserKey — ключ расширения браузера (esgate browser -key FILE -new
 	// создаёт его): им шлюз подписывает своё расширение и раздаёт его машинам
@@ -199,6 +199,10 @@ type RouteConfig struct {
 	// (Ollama без LiteLLM). Нет — запрос уходит с именем, которое назвал
 	// клиент.
 	PrivateModel string `json:"private_model"`
+	// WhenDown — "local": пока API маршрута недоступно, его запросы идут к
+	// private, как запросы с личным (llmgate, down.go; DECISIONS, п. 148). Нет
+	// — клиент получает отказ.
+	WhenDown string `json:"when_down"`
 	// Local — модель маршрута стоит на своём сервере (LiteLLM, Ollama на
 	// машине офиса): в квитанции и на странице — «Локально».
 	Local bool `json:"local"`
@@ -431,6 +435,15 @@ func parseRoutes(rc []RouteConfig) ([]llmgate.Route, error) {
 			continue
 		}
 		route.PrivateModel = r.PrivateModel
+		if r.WhenDown != "" && r.WhenDown != llmgate.WhenDownLocal {
+			errs = append(errs, fmt.Errorf("%s: when_down %q: %q, the local model answers while the upstream does not, or nothing", name, r.WhenDown, llmgate.WhenDownLocal))
+			continue
+		}
+		if r.WhenDown != "" && r.Private == "" {
+			errs = append(errs, fmt.Errorf("%s: when_down %q without private: private gives the address of the local model that answers while the upstream does not", name, r.WhenDown))
+			continue
+		}
+		route.WhenDown = r.WhenDown
 		routes = append(routes, route)
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -540,19 +553,7 @@ func main() {
 		fail(err)
 		fmt.Println("ok: the gateway starts with these settings")
 		for _, r := range cfg.routes {
-			line := "route " + r.Path + " -> " + r.Upstream.String()
-			if r.Local {
-				line += " (a model on the office's own server)"
-			}
-			if r.Private != nil {
-				line += ", private requests -> " + r.Private.String()
-				if r.PrivateModel != "" {
-					line += " as " + r.PrivateModel
-				}
-			} else if !r.Local {
-				line += marksText(cfg)
-			}
-			fmt.Println(line)
+			fmt.Println(routeText(cfg, r))
 		}
 		for _, line := range lines {
 			fmt.Println(line)
@@ -605,11 +606,8 @@ func main() {
 	fail(err)
 
 	gc := gateConfig(cfg, people, rules, key)
-	raised, err := openAlerts(cfg, log)
+	raised, err := openAlerts(cfg, &gc, log)
 	fail(err)
-	if raised != nil {
-		gc.Exposed = raised.raise(log)
-	}
 	g, err := llmgate.New(gc, log)
 	fail(err)
 	if privateUnused(cfg) {
@@ -634,18 +632,6 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	fail(run(ctx))
-}
-
-// startMetrics — страница /metrics на адресе addr; stop закрывает её, bound —
-// адрес, на котором она слушает.
-func startMetrics(addr string, collect func() []metrics.Family) (stop func(), bound string, err error) {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, "", err
-	}
-	srv := &http.Server{Handler: metrics.Handler(collect), ReadHeaderTimeout: 10 * time.Second}
-	go srv.Serve(ln)
-	return func() { _ = srv.Close() }, ln.Addr().String(), nil
 }
 
 // privateUnused — проверка личного выключена (mark: false), а ни один маршрут
@@ -876,6 +862,26 @@ func gateConfig(cfg *Config, people *users.List, rules *policy.File, key ed25519
 // сборщики уже отправили (llmgate.Gateway.Tidy).
 var tidyEvery = time.Minute
 
+// routeText — строка -check о маршруте: куда идут его запросы.
+func routeText(cfg *Config, r llmgate.Route) string {
+	line := "route " + r.Path + " -> " + r.Upstream.String()
+	if r.Local {
+		line += " (a model on the office's own server)"
+	}
+	if r.Private != nil {
+		line += ", private requests -> " + r.Private.String()
+		if r.PrivateModel != "" {
+			line += " as " + r.PrivateModel
+		}
+		if r.WhenDown != "" {
+			line += ", and every request while " + r.Upstream.Host + " does not answer"
+		}
+	} else if !r.Local {
+		line += marksText(cfg)
+	}
+	return line
+}
+
 // tidyLoop зовёт Tidy сразу и потом раз в tidyEvery, пока ctx не отменят.
 func tidyLoop(ctx context.Context, g *llmgate.Gateway) {
 	t := time.NewTicker(tidyEvery)
@@ -917,6 +923,8 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Ga
 		TLSConfig:         tc,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
+	// Запросы, которые ждут, вернётся ли облако, остановку не держат.
+	srv.RegisterOnShutdown(g.Stop)
 	errc := make(chan error, 1)
 	go func() {
 		if cert != nil {
@@ -934,7 +942,7 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Ga
 	log.Info("esgate is listening", "addr", cfg.Listen, "tls", cert != nil, "routes", strings.Join(routes, ", "),
 		"gateway", cfg.Gateway, "receipts", cfg.Receipts, "rotate_mb", cfg.RotateMB, "max_requests", cfg.MaxRequests, "max_requests_per_person", cfg.MaxRequestsPerPerson, "version", version.String("esgate"))
 	if cfg.MetricsListen != "" {
-		stopMetrics, addr, err := startMetrics(cfg.MetricsListen, raised.metrics(g.Metrics))
+		stopMetrics, addr, err := metrics.Listen(cfg.MetricsListen, raised.metrics(g.Metrics))
 		if err != nil {
 			_ = srv.Close()
 			return fmt.Errorf("metrics_listen: %w", err)

@@ -73,6 +73,10 @@ const (
 	KindSlotLag       = "slot-lag"       // база копит журнал для слота: до предела — половина или меньше
 	KindSlotOK        = "slot-ok"        // журнал для слота снова в норме
 	KindDropped       = "dropped"        // тревога слишком длинная для доставки: вместо неё — эта, с местом в файле
+	// KindCloudDown, KindCloudUp — облако маршрута esgate не отвечает дольше
+	// минуты; снова отвечает. Служебные: без Request.
+	KindCloudDown = "cloud-down"
+	KindCloudUp   = "cloud-up"
 )
 
 // Signal — один повод тревоги.
@@ -491,7 +495,7 @@ func describeTables(tables map[string]Counts) string {
 // Digest — одно сообщение вместо многих: получатель был недоступен, и тревог
 // накопилось столько, что по одной они завалили бы его.
 func Digest(events []Event, o TextOptions) string {
-	if !slices.ContainsFunc(events, func(e Event) bool { return e.Request == nil }) {
+	if ofGate(events) {
 		return requestDigest(events, o)
 	}
 	title := o.Title

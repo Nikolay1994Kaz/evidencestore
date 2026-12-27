@@ -57,6 +57,10 @@ type Route struct {
 	// LiteLLM): клиент назвал модель облака. "" — тело уходит как есть
 	// (DECISIONS, п. 116).
 	PrivateModel string
+	// WhenDown — что делать, когда API маршрута недоступно (down.go):
+	// WhenDownLocal — запрос идёт к Private, как запрос с личным. "" — ничего:
+	// клиент получает отказ. Без Private — ошибка настроек (DECISIONS, п. 148).
+	WhenDown string
 	// Local — модель маршрута стоит на своём сервере: запросы не выходят из
 	// офиса (DECISIONS, п. 106). В квитанции — local, на странице —
 	// «Локально». Проверки личного такому маршруту не нужно: Private с ним —
@@ -93,6 +97,9 @@ const (
 	kindModels                    // список моделей: без тела, без квитанций
 )
 
+// countTokens — подсчёт токенов у Anthropic: ответ модели на него — число.
+const countTokens = "/v1/messages/count_tokens"
+
 type endpoint struct {
 	path   string
 	method string
@@ -108,7 +115,7 @@ type endpoint struct {
 var endpoints = map[API][]endpoint{
 	APIAnthropic: {
 		{"/v1/messages", http.MethodPost, kindMessages},
-		{"/v1/messages/count_tokens", http.MethodPost, kindMessages},
+		{countTokens, http.MethodPost, kindMessages},
 		{"/v1/models", http.MethodGet, kindModels},
 	},
 	APIOpenAI: {
@@ -165,6 +172,13 @@ func CheckRoutes(routes []Route) ([]Route, error) {
 			if !validModelName(r.PrivateModel) {
 				return nil, fmt.Errorf("llmgate: route %s: private model %q: the model's name at the local model, 1 to 200 printable characters without spaces at its ends", r.Path, r.PrivateModel)
 			}
+		}
+		switch {
+		case r.WhenDown == "":
+		case r.WhenDown != WhenDownLocal:
+			return nil, fmt.Errorf("llmgate: route %s: when down %q: %q, the office's own model, or nothing", r.Path, r.WhenDown, WhenDownLocal)
+		case r.Private == nil:
+			return nil, fmt.Errorf("llmgate: route %s: when down %q without a private upstream: it is the local model that answers while the upstream does not", r.Path, r.WhenDown)
 		}
 		out[i] = r
 	}

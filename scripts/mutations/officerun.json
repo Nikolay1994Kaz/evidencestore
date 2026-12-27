@@ -196,14 +196,14 @@
   {
    "name": "G1 откаченное — тоже повтор",
    "file": "internal/approver/approver.go",
-   "old": "if !x.Intact || x.Ran == nil || x.Ask.Sum != a.Ask.Sum {",
+   "old": "if !x.Intact || x.Ran == nil && !x.Void || x.Ask.Sum != a.Ask.Sum {",
    "new": "if !x.Intact || x.Ask.Sum != a.Ask.Sum {"
   },
   {
    "name": "G2 другое изменение названо повтором",
    "file": "internal/approver/approver.go",
-   "old": "if !x.Intact || x.Ran == nil || x.Ask.Sum != a.Ask.Sum {",
-   "new": "if !x.Intact || x.Ran == nil {"
+   "old": "if !x.Intact || x.Ran == nil && !x.Void || x.Ask.Sum != a.Ask.Sum {",
+   "new": "if !x.Intact || x.Ran == nil && !x.Void {"
   },
   {
    "name": "H1 счётчики не выданы",

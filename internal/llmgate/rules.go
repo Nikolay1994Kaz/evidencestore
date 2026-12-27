@@ -11,7 +11,9 @@ package llmgate
 // (Config.Location): запросы, ушедшие по маршруту к его модели. Запрос, который
 // проверка личного увела к локальной модели, в счёт не идёт — в облако он не
 // попал. Счёт живёт в памяти и при запуске восстанавливается из квитанций
-// этих суток (count в квитанции — каким по счёту был запрос).
+// этих суток (count в квитанции — каким по счёту был запрос). Попытка, которую
+// облако не приняло и за которую ответила своя модель (down.go), в счёт не
+// идёт: при запуске её отменяет квитанция замены (down.of).
 
 import (
 	"encoding/json"
@@ -110,6 +112,14 @@ func (c *dayCounts) take(day, user, route string, perDay int) (n int, ok bool) {
 	return c.n[k], true
 }
 
+// full — предел perDay исчерпан: следующий запрос take не пустит.
+func (c *dayCounts) full(day, user, route string, perDay int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.roll(day)
+	return c.n[countKey{user, route}] >= perDay
+}
+
 // undo возвращает взятое take: квитанция запроса не легла, запрос не ушёл.
 func (c *dayCounts) undo(day, user, route string) {
 	c.mu.Lock()
@@ -138,8 +148,13 @@ func (g *Gateway) dayStart(t time.Time) time.Time {
 // restoreCounts — счёт этих суток из квитанций: текущий файл и повёрнутые
 // сегодня (в повёрнутом раньше квитанций этих суток нет; повёрнутые сегодня
 // Tidy под правилами не удаляет до конца суток). Для пары человек и
-// маршрут — наибольший count среди квитанций запроса этих суток. Файла нет —
-// счёт с нуля; строка, которая не читается, пропускается: она не своя.
+// маршрут — сколько квитанций запроса этих суток шло в счёт (count), кроме
+// попыток, которые сменила своя модель: их место возвращено. Замена может лежать
+// в другом файле, поэтому счёт складывается, когда прочитаны все. Наибольший
+// count для этого не годится: место, которое вернули, следующий запрос берёт с
+// тем же номером или бо́льшим (P-1100), — но меньше, чем он говорит за вычетом
+// замен, счёт быть не может: часть строк могла пропасть. Файла нет — счёт с нуля;
+// строка, которая не читается, пропускается: она не своя.
 func (g *Gateway) restoreCounts() (pairs int, err error) {
 	now := g.cfg.Now()
 	day := g.dayOf(now)
@@ -157,6 +172,13 @@ func (g *Gateway) restoreCounts() (pairs int, err error) {
 		}
 	}
 	sort.Strings(files[1:])
+	type taken struct {
+		req string
+		key countKey
+		n   int
+	}
+	var all []taken
+	replaced := map[string]bool{} // req попыток, которые сменила своя модель
 	g.counts.mu.Lock()
 	defer g.counts.mu.Unlock()
 	g.counts.roll(day)
@@ -182,20 +204,42 @@ func (g *Gateway) restoreCounts() (pairs int, err error) {
 				return
 			}
 			var b struct {
+				Req    string      `json:"req"`
 				Route  string      `json:"route"`
 				Policy *PolicyNote `json:"policy"`
+				Down   *DownNote   `json:"down"`
 			}
-			if json.Unmarshal(r.Body, &b) != nil || b.Policy == nil || b.Policy.Count <= 0 || b.Route == "" {
+			if json.Unmarshal(r.Body, &b) != nil {
 				return
 			}
-			k := countKey{r.Action, b.Route}
-			if b.Policy.Count > g.counts.n[k] {
-				g.counts.n[k] = b.Policy.Count
+			if b.Down != nil && b.Down.Of != "" {
+				replaced[b.Down.Of] = true
 			}
+			if b.Policy == nil || b.Policy.Count <= 0 || b.Route == "" {
+				return
+			}
+			all = append(all, taken{b.Req, countKey{r.Action, b.Route}, b.Policy.Count})
 		})
 		f.Close()
 		if err != nil {
-			return len(g.counts.n), err
+			return 0, err
+		}
+	}
+	type sum struct{ left, back, top int } // остались в счёте, возвращены, наибольший номер
+	sums := map[countKey]sum{}
+	for _, t := range all {
+		s := sums[t.key]
+		if replaced[t.req] {
+			s.back++
+		} else {
+			s.left++
+		}
+		s.top = max(s.top, t.n)
+		sums[t.key] = s
+	}
+	for k, s := range sums {
+		if n := max(s.left, s.top-s.back); n > 0 {
+			g.counts.n[k] = n
 		}
 	}
 	return len(g.counts.n), nil

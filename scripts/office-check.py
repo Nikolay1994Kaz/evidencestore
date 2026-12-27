@@ -2,7 +2,7 @@
 """Офис одной командой (deploy/linux/install.sh) — на чистой машине с systemd и
 PostgreSQL, от первого вопроса мастера до удаления:
 
-    sudo python3 scripts/office-check.py DIST [--wipe]
+    sudo python3 scripts/office-check.py DIST [--wipe] [--graphs]
 
 DIST — папка с программами (go build -o dist/ ./cmd/...). Машина — только
 одноразовая (CI: ubuntu-24.04): скрипт ставит службы, заводит в её PostgreSQL
@@ -18,7 +18,11 @@ DIST — папка с программами (go build -o dist/ ./cmd/...). М�
 обновление; о действии, которое ждёт человека, приходит тревога, а получатель
 назван один раз, у шлюза; неверный ответ — отказ до первой записи; --update и
 --remove, и на машине одного хранилища тоже. Что умеют сами установщики —
-scripts/linux-check.py."""
+scripts/linux-check.py.
+
+--graphs — ещё и графики (install-monitoring.sh): настоящие Grafana и
+VictoriaMetrics в Docker, числа всех программ офиса, каждый запрос каждой
+готовой страницы. Образы качаются из сети."""
 import base64
 import filecmp
 import glob
@@ -29,6 +33,7 @@ import re
 import select
 import shutil
 import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -36,12 +41,14 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ETC, VAR, UNITS = "/etc/evidencestore", "/var/lib/evidencestore", "/etc/systemd/system"
-OURS = ("esgate", "esview", "esapprove", "esstore", "escollect", "esmcp-", "eschat")
+OURS = ("esgate", "esview", "esapprove", "esstore", "escollect", "esmcp-", "eschat", "esgrafana", "esmetrics")
+PROGRAMS = ("esgate", "esview", "esreceipt", "esmcp", "esapprove", "essetup", "evidencestore", "escollect", "esverify", "esundo")
 
 
 def units():
@@ -180,10 +187,10 @@ class Stub(BaseHTTPRequestHandler):
                           "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}})
 
 
-def fetch(url, headers=None, body=None, tries=20):
+def fetch(url, headers=None, body=None, tries=20, method=None):
     last = None
     for _ in range(tries):
-        req = urllib.request.Request(url, data=body.encode() if body is not None else None, headers=headers or {})
+        req = urllib.request.Request(url, data=body.encode() if body is not None else None, headers=headers or {}, method=method)
         try:
             with urllib.request.urlopen(req, context=TLS, timeout=60) as r:
                 return r.status, r.read().decode()
@@ -233,7 +240,16 @@ def wipe():
     for u in units():
         subprocess.run(["systemctl", "disable", "--now", u], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.remove("%s/%s.service" % (UNITS, u))
+    for f in ("esbackup.timer", "esbackup.service", "es-old.service"):  # прерванный прогон оставляет и их
+        if os.path.exists(UNITS + "/" + f):
+            subprocess.run(["systemctl", "disable", "--now", f], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            os.remove(UNITS + "/" + f)
+    for f in PROGRAMS + ("esbackup",):
+        if os.path.exists("/usr/local/bin/" + f):
+            os.remove("/usr/local/bin/" + f)
     subprocess.run(["systemctl", "daemon-reload"])
+    if shutil.which("docker"):
+        subprocess.run(["docker", "rm", "-f", "evidencestore-grafana", "evidencestore-metrics"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     shutil.rmtree(ETC, ignore_errors=True)
     shutil.rmtree(VAR, ignore_errors=True)
     if shutil.which("psql") and subprocess.run(["systemctl", "start", "postgresql"]).returncode == 0:
@@ -244,7 +260,7 @@ def wipe():
 
 
 if len(sys.argv) < 2 or os.geteuid() != 0:
-    sys.exit("usage: sudo python3 scripts/office-check.py DIST [--wipe]")
+    sys.exit("usage: sudo python3 scripts/office-check.py DIST [--wipe] [--graphs]")
 bins = os.path.abspath(sys.argv[1])  # до chdir: sudo не передаёт PWD
 os.chdir("/")
 if "--wipe" in sys.argv:
@@ -256,12 +272,13 @@ work = tempfile.mkdtemp(prefix="es-office-check-")
 os.chmod(work, 0o755)
 dist = work + "/evidencestore-office"  # как распакованный архив выпуска
 os.mkdir(dist)
-for f in ("esgate", "esview", "esreceipt", "esmcp", "esapprove", "essetup", "evidencestore", "escollect", "esverify", "esundo"):
+for f in PROGRAMS:
     shutil.copy2(os.path.join(bins, f), dist)
-for f in glob.glob(ROOT + "/deploy/linux/*.sh"):
+for f in glob.glob(ROOT + "/deploy/linux/*.sh") + glob.glob(ROOT + "/deploy/linux/*.py"):
     shutil.copy2(f, dist)
 shutil.copytree(ROOT + "/configs/systems", dist + "/systems")
 shutil.copytree(ROOT + "/configs/tsa", dist + "/tsa")
+shutil.copytree(ROOT + "/deploy/monitoring", dist + "/monitoring")
 install = dist + "/install.sh"
 for port in (11434, 19081):
     threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), Stub).serve_forever, daemon=True).start()
@@ -313,6 +330,9 @@ code, text = run(store, "--name", "127.0.0.1", "--sources", sources, "--out", wo
 check(code == 0 and units() == ["esstore"] and active("esstore"), "a machine of the store alone" + ("" if code == 0 else ": " + text[-600:]))
 code, text = run(install, "--status")
 check(code == 0 and re.search(r"^ok +evidence store", text, re.M) and re.search(r"^programs +\S+ \(.*\)$", text, re.M) and "by hand" not in text, "--status on it: the store is well, and the version of its programs")
+# Новый файл, а не запись поверх: --status только что спросил у программы версию,
+# а файл завершившейся программы на Go занят ещё миллисекунд пятнадцать (P-1086).
+os.remove("/usr/local/bin/esverify")
 write("/usr/local/bin/esverify", "#!/bin/sh\necho 'esverify v0.0.1 (of an earlier release)'\n", 0o755)
 write("/usr/local/bin/esundo", "#!/bin/sh\necho 'flag provided but not defined: -version' >&2\nexit 2\n", 0o755)
 write(UNITS + "/es-old.service", "[Service]\nExecStart=/usr/local/bin/escollect -config /nowhere.json\n")
@@ -341,21 +361,27 @@ shutil.rmtree(ETC)
 shutil.rmtree(VAR)
 
 # 1. Мастер. Ключ Jira набирается вслепую; PostgreSQL этой машины, его порт,
-# базы и таблицы мастер находит сам.
+# базы и таблицы мастер находит сам. Копия — в папку на том же диске: о нём
+# установщик предупредит (целиком копию проверяет scripts/backup-check.py).
+copies = work + "/copies"
+os.mkdir(copies, 0o700)
 code, text, left = talk([install], [
+    (r"^The folder for the copies", copies), (r"^A file with the password", ""),
     (r"^Names ", "gate.office.example, localhost, 127.0.0.1"), (r"^Which one \[1\]", ""), (r"login of the first manager", ""),
     (r"^Send private requests there", ""), (r"^The model that answers", ""), (r"^Words that make a request private", "Romashka LLP"),
+    (r"^Let it answer them then", "y"),
     (r"^Which one \[0\]", "1"), (r"^A short name", "pg-shop"), (r"manager's page calls it", "Warehouse"), (r"database's host", ""), (r"^Its port", ""),
     (r"name of the database", "shop"), (r"tables agents work with", "public.customers, public.orders"), (r"Make the server's role", ""),
     (r"^Who may change data", "ivanov, petrova"), (r"^Should a person approve large", "y"), (r"^From how many rows", "5"), (r"^Who decides", "sidorova"),
     (r"^Which one \[0\]", "2"), (r"^Which one:", "3"), (r"^A short name", ""), (r"manager's page calls it", ""), (r"address of its API", "http://127.0.0.1:19081"),
     (r"^The email of the account", "bot@office.example"), (r"^Its API token", "jira-token-typed"), (r"^Who may change data", "ivanov"),
     (r"^Should a person approve every", "n"), (r"^Which one \[0\]", ""),
-    (r"^Install it here", ""), (r"^Which one \[1\]", "3"), (r"^Keep the rows before and after", ""), (r"^Install it\? ", ""), (r"^Start\?", "")])
+    (r"^Install it here", ""), (r"^Which one \[1\]", "3"), (r"^Keep the rows before and after", ""), (r"^Install it\? ", ""), (r"^Install the graphs\? ", ""), (r"^Start\?", "")])
 check(code == 0, "the wizard installs the office")
 check("PostgreSQL on this machine, port %s: postgres, shop" % PORT in text and "Its tables: public.customers, public.orders, public.salaries" in text, "the wizard finds the PostgreSQL of this machine, its databases and tables")
-check([q for q in left if q != r"^Install it\? "] == [], "the wizard asked every question the check expects: %s" % left)
+check([q for q in left if q not in (r"^Install it\? ", r"^Install the graphs\? ")] == [], "the wizard asked every question the check expects: %s" % left)
 check(text.index("The plan") < text.index("[1 of"), "the plan is shown before the first step")
+check(len(os.listdir(copies)) == 1 and os.path.exists(UNITS + "/esbackup.timer") and "is on the server's own disk" in text, "the wizard ends with a copy of this server and sets up the one of every night")
 check("the page starts with these settings" in text and "director sees every department" in text, "the page's settings are checked too, with who sees what")
 once = text[text.rindex("Shown only once"):]
 director, sidorova = (re.search("the token of %s for [^:]*: (estk_[A-Za-z0-9_-]{43})" % n, once) for n in ("director", "sidorova"))
@@ -364,6 +390,8 @@ check(active("esgate", "esview", "esapprove", "esmcp-pg-shop", "esmcp-jira", "es
 ini = read(ETC + "/office.ini")
 check("[postgres pg-shop]" in ini and "[system jira]" in ini and "jira-token-typed" not in ini and os.stat(ETC + "/office.ini").st_mode & 0o777 == 0o600,
       "the answers are kept without the keys")
+check("\nwhen_down = yes\n" in ini and [r.get("when_down") for r in json.loads(read(ETC + "/esgate/gate.json"))["routes"]] == ["local"] * 3,
+      "the office's model answers the agents while the cloud does not: asked for in the wizard, on every route")
 login = base64.b64encode(b"bot@office.example:jira-token-typed").decode()
 held = [os.path.join(d, f) for d, _, files in os.walk(ETC) for f in files if login in open(os.path.join(d, f), "rb").read().decode("latin-1")]
 check(held == [ETC + "/esmcp/jira/login.key"] and not os.path.exists(ETC + "/.install"), "the key typed in the wizard lies next to its server only: %s" % held)
@@ -473,7 +501,18 @@ def stays():
             hand_made("escollect/receipts.json").get("metrics_listen"), hand_made("escollect/db-pg-shop.json").get("metrics_listen"))
 
 
-HAND, HOOK = ("31s", "19s", "127.0.0.1:19465", "127.0.0.1:19467"), [{"type": "json", "url": "http://127.0.0.1:19081/hook"}]
+def six():
+    """Есть ли у машины своя петля IPv6."""
+    with socket.socket(socket.AF_INET6 if socket.has_ipv6 else socket.AF_INET, socket.SOCK_STREAM) as s6:
+        try:
+            s6.bind(("::1", 0))
+        except (OSError, TypeError):
+            return False
+    return True
+
+
+# Адреса страниц чисел, какими их пишут руками: на всех адресах и на петле IPv6.
+HAND, HOOK = ("31s", "19s", "[::]:19465", "[::1]:19467" if six() else "127.0.0.1:19467"), [{"type": "json", "url": "http://127.0.0.1:19081/hook"}]
 by_hand("esgate/gate.json", lambda v: v.update(notify={"to": HOOK, "language": "ru"}))
 by_hand("esmcp/pg-shop/mcp.json", lambda v: v.update(statement_timeout=HAND[0]))
 by_hand("esmcp/jira/mcp.json", lambda v: v["http"].update(action_timeout=HAND[1]))
@@ -537,6 +576,131 @@ write(people, read(people) + "c.park,llm,Law\n")
 code, text = run(install, "--answers", more, "--yes", quiet=True)
 check(code == 0 and pids() == before and re.findall(r"the token of (\S+): estk_", text) == ["c.park"] and "2 people of" in text, "a table that has grown: only the new employee gets a token")
 
+# 5а. Графики (п. 150): числа каждой программы офиса — в Grafana, на готовых
+# страницах; ставит их та же команда, и новое попадает на них само.
+GRAPHS = "--graphs" in sys.argv
+MON = ETC + "/monitoring"
+
+
+def grafana(path, password="", body=None, user="admin", method=None):
+    head = {"Content-Type": "application/json"}
+    if password:
+        head["Authorization"] = "Basic " + base64.b64encode(("%s:%s" % (user, password)).encode()).decode()
+    return fetch("https://localhost:8098" + path, head, body if body is None or isinstance(body, str) else json.dumps(body), tries=5, method=method)
+
+
+def number(q):
+    """Одно число из VictoriaMetrics, с её паролем; None — такого нет. Отказ на сам запрос — не «нет числа»."""
+    code, text = fetch("http://127.0.0.1:8428/api/v1/query?" + urllib.parse.urlencode({"query": q, "nocache": "1", "latency_offset": "1ms"}),
+                       {"Authorization": "Basic " + base64.b64encode(("evidencestore:" + read(MON + "/metrics/password").strip()).encode()).decode()}, tries=3)
+    if code != 200:
+        check(False, "VictoriaMetrics answers the query %s: %s %s" % (q, code, text[:200]))
+    r = json.loads(text)["data"]["result"]
+    return float(r[0]["value"][1]) if r else None
+
+
+def asked(expr, page):
+    """Запрос страницы, какой его шлёт браузер: переменные и срок — на месте."""
+    for v in page.get("templating", {}).get("list", []):
+        expr = expr.replace("$" + v["name"], ".*")
+    return expr.replace("$__rate_interval", "1m").replace("$__interval", "1m").replace("$__range", "15m")
+
+
+if GRAPHS:
+    check(shutil.which("docker") is not None, "Docker is on this machine")
+    before = pids()
+    more = write(work + "/office.ini", read(more) + "\n[monitoring]\nlanguage = ru\ndays = 30\n")
+    code, text = run(install, "--answers", more, "--yes")
+    check(code == 0 and active("esgrafana", "esmetrics"), "one more section in the answers brings the graphs")
+    after = pids()
+    moved = sorted(u for u in before if after[u] != before[u])
+    # У шлюза и страницы руководителя страница чисел была, у сборщиков её вписали рукой.
+    check(moved == ["esapprove", "esmcp-desk", "esmcp-jira", "esmcp-pg-shop", "esstore"] and stays() == HAND,
+          "only the programs that had no page of numbers are restarted, and the addresses written by hand stay: " + ", ".join(moved))
+    password = re.search(r"the graphs, sign in as admin, password: (\S+)", text[text.rindex("Shown only once"):])
+    check(password is not None and all(password[1] not in open(os.path.join(d, f), "rb").read().decode("latin-1") for d, _, files in os.walk(MON) for f in files), "the password of Grafana is at the end, and in no file")
+    password = password[1]
+    check([grafana("/api/search")[0], grafana("/api/search", "admin")[0], fetch("http://127.0.0.1:8428/api/v1/query?query=up")[0],
+           fetch("http://127.0.0.1:8428/api/v1/import/prometheus", body="esgate_up 0\n")[0]] == [401] * 4 and "grafana_build_info" not in grafana("/metrics")[1],
+          "without its password nobody reads the pages, reads the numbers or writes them")
+    # Зритель меняет запрос у себя на экране, а числа — ни записать, ни стереть:
+    # прямой путь к VictoriaMetrics мимо страниц закрыт (P-1082).
+    grafana("/api/admin/users", password, {"name": "Viewer", "login": "viewer", "password": "only-looks"})
+    look = {"queries": [{"refId": "A", "datasource": {"uid": "evidencestore", "type": "prometheus"}, "expr": "count(up)", "instant": True}], "from": "now-5m", "to": "now"}
+    ways = [("GET", "import/prometheus", "forged 1\n"), ("POST", "import/prometheus", "forged 1\n"), ("PATCH", "import/prometheus", "forged 1\n"), ("GET", "admin/tsdb/delete_series?match[]=up", None),
+            ("PATCH", "admin/tsdb/delete_series?match[]=up", None), ("GET", "query?query=up", None)]
+    # Через «resources» Grafana пропускает только чтение, поэтому «query» — лишь напрямую.
+    sides = {"proxy": "/api/datasources/proxy/uid/evidencestore/api/v1/", "resources": "/api/datasources/uid/evidencestore/resources/api/v1/"}
+    got = [(who, side, how, where, grafana(sides[side] + where, word, body, who, how)[0]) for how, where, body in ways
+           for who, word in (("viewer", "only-looks"), ("admin", password)) for side in sides if side == "proxy" or not where.startswith("query")]
+    open_ways = [g for g in got if g[-1] not in (400, 403, 404, 405)]
+    check(len(got) == 22 and not open_ways and not waits(lambda: number("forged") is not None, 3), "whoever looks at the pages can neither add a number nor delete one: %s" % (open_ways or sorted({g[-1] for g in got})))
+    # Первые числа программ приходят вразброс, в течение 15 секунд.
+    check(grafana("/api/ds/query", "only-looks", look, "viewer")[0] == 200 and waits(lambda: number("count(up)") == 9), "a viewer asks a question of their own, and the numbers of all programs are there")
+    code, text = grafana("/api/search?type=dash-db", password)
+    pages = {d["uid"]: d["title"] for d in json.loads(text)} if code == 200 else {}
+    kept = "".join(read(p) for p in glob.glob(MON + "/grafana/pages/*.json"))
+    check("DS_EVIDENCESTORE" not in kept and "__inputs" not in kept and '"uid": "evidencestore"' in kept, "the pages name the source of the numbers themselves")
+    check(pages.get("es-office") == "Офис: обзор" and len(pages) == 4 and json.loads(grafana("/api/dashboards/home", password)[1]).get("redirectUri") == "/d/es-office", "four pages in the language of the answers, the office's first: %s" % pages)
+    code, text = run(install, "--status")
+    check(code == 0 and re.search(r"^graphs +9 of 9 programs give their numbers$", text, re.M) and re.search(r"^ok +graphs +https://gate\.office\.example:8098", text, re.M), "--status: every program gives its numbers")
+
+    # Числа — те самые: действия агента, их видно в течение полуминуты. А до
+    # первого — нули: иначе первое после перезапуска потерялось бы (P-1081).
+    zeros = ['esmcp_actions_total{system="%s", outcome="unknown", cause="unknown"}' % n for n in ("jira", "pg-shop")]
+    zeros += ['esmcp_actions_total{system="desk", tool="get_issue", outcome="refused"}',  # desk только читает
+              'esmcp_actions_total{system="pg-shop", tool="execute", outcome="escaped"}', 'esmcp_calls_total{system="desk", tool="get_issue", result="failed"}', 'esgate_upstream_failures_total{route="/openai"}',
+              'esgate_private_to_cloud_total{kind="iin"}', "esgate_private_to_cloud_requests_total", 'esapprove_decisions_total{decision="denied"}', 'esview_refused_total{why="view_log"}', 'esview_action_receipts_not_intact{server=~".+"}']
+    # Шлюз при установке графиков не перезапускался, и у него что-то уже могло быть.
+    was = {q: number("max(%s)" % q) for q in zeros}
+    odd = {q: v for q, v in was.items() if v is None or v != 0 and not q.startswith("esgate_")}
+    check(not odd, "what has not happened yet is shown as zero: %s" % odd)
+    done = 'sum(esmcp_calls_total{system="desk", tool="get_issue", result="ok"})'
+    check(number(done) == 0, "nobody has worked with the desk since its start")
+    for _ in range(3):
+        call(tokens["ivanov"], json.loads(read(ETC + "/server.json"))["servers"]["desk"], "get_issue", {"key": "SUP-1"})
+    check(waits(lambda: number(done) == 3), "three calls of the agent are three on the graph: %s" % number(done))
+    fetch("https://localhost:8443/openai/chat/completions", {"Content-Type": "application/json", "Authorization": "Bearer x", "X-Es-Token": tokens["ivanov"]},
+          json.dumps({"model": "gpt-5.2", "messages": [{"role": "user", "content": "the contract of Romashka LLP"}]}))
+    check(waits(lambda: (number('sum(esgate_tokens_total{to="local", kind="in"})') or 0) > 0), "the tokens of the office's model too")
+    broken = []
+    for uid in pages:
+        page = json.loads(grafana("/api/dashboards/uid/" + uid, password)[1])["dashboard"]
+        queries = [(p.get("title", ""), t["expr"]) for p in page["panels"] for t in p.get("targets", [])]
+        queries += [(a["name"], a.get("expr") or a.get("target", {}).get("expr")) for a in page["annotations"]["list"] if a.get("expr") or a.get("target", {}).get("expr")]
+        for title, expr in queries:
+            q = {"queries": [{"refId": "A", "datasource": {"uid": "evidencestore", "type": "prometheus"}, "expr": asked(expr, page), "range": True, "intervalMs": 15000, "maxDataPoints": 60}], "from": "now-15m", "to": "now"}
+            code, text = grafana("/api/ds/query", password, q)
+            if code != 200 or json.loads(text)["results"]["A"].get("error"):
+                broken.append("%s: %s: %s" % (uid, title, text[:200]))
+        check(len(queries) > 5, "%s asks %d queries" % (uid, len(queries)))
+    check(not broken, "Grafana gets an answer to every query of every page: %s" % broken[:3])
+    pages_of = [json.loads(read(f))[0]["targets"][0] for f in sorted(glob.glob(MON + "/programs/*.json"))]
+    text = "".join(fetch("http://%s/metrics" % a)[1] for a in pages_of)
+    check(len(pages_of) == 9 and all(n in text for n in ("esgate_up 1", "evidencestore_up 1", "esapprove_up 1", 'esmcp_up{system="jira"} 1')) and
+          not re.search(r"\b(ivanov|petrova|sidorova|kuznetsov|a\.kim|b\.lee|director|Romashka)\b", text), "the numbers of nine programs, and not a name of a person in them")
+    # Остановленная программа — на графике, а не пропала с него.
+    run("systemctl", "stop", "esmcp-desk", quiet=True)
+    check(waits(lambda: number('up{job="esmcp", system="desk"}') == 0), "a server that is stopped is shown as stopped")
+    code, text = run(install, "--status", quiet=True)
+    check(code == 1 and "8 of 9 programs give their numbers" in text and "do not come" not in text, "--status counts it, and names it once")
+    run("systemctl", "start", "esmcp-desk", quiet=True)
+    # Своё — и страница, и цели — обновление не трогает; повтор ничего не перезапускает.
+    write(MON + "/extra.env", read(MON + "/extra.env") + "GF_USERS_LOGIN_HINT=IT, ext. 204\n", 0o600)
+    write(MON + "/metrics/own.yml", "- job_name: mine\n  static_configs:\n    - targets: [\"127.0.0.1:9466\"]\n")
+    check(waits(lambda: number('up{job="mine"}') == 1), "a target of the administrator's own is read without a restart")
+    before = pids()
+    code, text = run(install, "--answers", more, "--yes", quiet=True)
+    check(code == 0 and "Nothing to do" in text and pids() == before, "the same answers once more: nothing is done, nothing is restarted")
+    code, text = run(dist + "/install-monitoring.sh", quiet=True)
+    check(code == 0 and pids() == before and "9 of 9 programs" in text and "shown only now" not in text, "install-monitoring.sh once more: nothing is restarted, no new password")
+    # Grafana однажды упала и поднялась сама: это не «всё ещё падает» и порт её же.
+    run("systemctl", "kill", "-s", "KILL", "esgrafana", quiet=True)
+    check(waits(lambda: run("systemctl", "show", "-p", "NRestarts", "--value", "esgrafana", quiet=True)[1].strip() == "1" and grafana("/api/health")[0] == 200, 60), "Grafana that was killed starts again by itself")
+    before = pids()
+    code, text = run(dist + "/install-monitoring.sh", quiet=True)
+    check(code == 0 and pids() == before, "and the script leaves it alone: " + text[-200:])
+
 # 6. Обновление теми же программами и удаление: данные остаются.
 # Опечатка, оставленная руками, работающей службе не мешает: обновление узнаёт
 # о ней до остановки, и работает всё, как работало (P-1053).
@@ -558,16 +722,96 @@ code, text = run(install, "--update")
 steps = re.findall(r"(?m)^\[(\d+) of (\d+)\] .* \.\.\. (.*)$", text)
 check(code == 0 and "BAD" not in text, "--update ends with a good status")
 check(stays() == HAND, "what was written into the settings by hand stays after an update too: %s" % (stays(),))
+if GRAPHS:
+    check("graphs" in text and "9 of 9 programs give their numbers" in text and "IT, ext. 204" in read(MON + "/extra.env") and waits(lambda: number('up{job="mine"}') == 1) and grafana("/api/search", password)[0] == 200,
+          "after the update the graphs are there, with the administrator's own settings and password")
+    code, text = run(dist + "/install-mcp.sh", "--name", "desk", "--remove", quiet=True)
+    check(code == 0 and waits(lambda: number('up{system="desk"}') is None) and "8 of 8 programs" in run(install, "--status", quiet=True)[1], "a server that is removed leaves the graphs by itself")
 check(steps and len(steps) == int(steps[0][1]) and all(s[2] == "done" for s in steps) and len(text.splitlines()) < 40, "it prints one line for a step: %d lines in all" % len(text.splitlines()))
 ok, text = call(tokens["ivanov"], ports["pg-shop"], "actions", {})
 check(ok, "the agent goes on after the update")
 code, text = run(install, "--remove", "--yes")
 check(code == 0 and units() == [] and not os.path.exists("/usr/local/bin/esgate") and not os.path.exists("/usr/local/bin/evidencestore"), "--remove deletes the services and the programs")
 check("pg_drop_replication_slot" in text, "--remove says how to drop the slot of the database")
+if GRAPHS:
+    code, text = run("docker", "ps", "-a", "--format", "{{.Names}}", quiet=True)
+    check("evidencestore-" not in text and "monitoring" not in json.loads(read(ETC + "/server.json")) and glob.glob(MON + "/programs/*.json") == [], "--remove takes the graphs with their containers")
 check(json.loads(read(ETC + "/server.json"))["servers"] == {}, "the files of new employees name no server that is gone")
 check(all(os.path.exists(p) for p in (ETC + "/users.json", ETC + "/office.ini", VAR + "/esgate/keys/gate.key", VAR + "/store", VAR + "/esmcp/pg-shop/receipts/receipts.jsonl")), "the data and the settings stay")
 code, text = run(install, "--answers", ETC + "/office.ini", "--yes", quiet=True)
 check(code == 0 and active("esgate", "esmcp-pg-shop", "esmcp-jira", "esstore"), "the kept answers bring the office back, with its keys and data" + ("" if code == 0 else ": " + text[-1500:]))
 ok, text = call(tokens["ivanov"], ports["pg-shop"], "query", {"sql": "SELECT count(*) FROM orders"})
 check(ok, "and the tokens of the employees work: " + text[:80])
+if GRAPHS:
+    code, text = run(dist + "/install-monitoring.sh", quiet=True)
+    check(code == 0 and "shown only now" not in text and "8 of 8 programs" in text and grafana("/api/search", password)[0] == 200 and (number('max_over_time(esmcp_up{system="desk"}[1h])') or 0) == 1,
+          "the graphs brought back: the password of Grafana and the earlier numbers are there")
+    # База Grafana пропала: администратор заведён заново, и не с паролем admin.
+    run("systemctl", "stop", "esgrafana", quiet=True)
+    for f in glob.glob(VAR + "/monitoring/grafana/grafana.db*"):
+        os.remove(f)
+    run("systemctl", "start", "esgrafana", quiet=True)
+    check(waits(lambda: grafana("/api/health")[0] == 200, 60) and grafana("/api/search", "admin")[0] == 401 and grafana("/api/search", password)[0] == 401, "Grafana without its database lets nobody in, admin/admin included")
+    code, text = run(dist + "/install-monitoring.sh", "--new-password", quiet=True)
+    password = re.search(r"shown only now[^)]*\): (\S+)", text)
+    check(code == 0 and password is not None and grafana("/api/search", password[1])[0] == 200, "--new-password lets the administrator in again")
+    before = pids()
+    code, text = run(dist + "/install-monitoring.sh", "--port", "8443", quiet=True)
+    check(code != 0 and "8443 is taken" in text and pids() == before and grafana("/api/health")[0] == 200, "the port of another program: refused, and the graphs work on")
+    code, text = run(dist + "/install-monitoring.sh", "--port", "443", quiet=True)
+    check(code != 0 and "from 1024" in text and pids() == before, "a port that only root may open: refused as well")
+    # Программа, которая страницы чисел не знает (прежний выпуск): всё, как было.
+    run(dist + "/install-monitoring.sh", "--remove", quiet=True)
+    conf = ETC + "/esmcp/jira/mcp.json"
+    v = json.loads(read(conf))
+    del v["metrics_listen"]
+    with open(conf, "w", encoding="utf-8") as f:
+        json.dump(v, f, indent=2)
+    run("systemctl", "restart", "esmcp-jira", quiet=True)
+    old = write(work + "/esmcp-of-an-earlier-release", "#!/bin/sh\ngrep -q metrics_listen \"$2\" && { echo 'json: unknown field \"metrics_listen\"' >&2; exit 1; }\nexec /usr/local/bin/esmcp.real \"$@\"\n", 0o755)
+    os.rename("/usr/local/bin/esmcp", "/usr/local/bin/esmcp.real")
+    shutil.copy2(old, "/usr/local/bin/esmcp")
+    kept, before = read(conf), pids()
+    code, text = run(dist + "/install-monitoring.sh", quiet=True)
+    os.replace("/usr/local/bin/esmcp.real", "/usr/local/bin/esmcp")
+    check(code != 0 and "older than this script" in text and "--update" in text and read(conf) == kept and pids() == before, "a program of an earlier release: the script says to update, and nothing is changed: " + text[-300:])
+    # Опечатка в настройках, с которыми программа ещё работает: её не трогают.
+    write(conf, kept.replace('"system"', '"no_such_setting": 1,\n  "system"', 1), 0o640)
+    slip = read(conf)
+    code, text = run(dist + "/install-monitoring.sh", quiet=True)
+    check(code != 0 and "no_such_setting" in text and "would not start again" in text and pids() == before and read(conf) == slip, "a slip in the settings of a running server: nothing is stopped, and the script names it")
+    # Сервер остановили нарочно: скрипт его не запускает. С опечаткой — обходится
+    # без него, без неё — дописывает адрес, и числа пойдут, когда его запустят.
+    run("systemctl", "stop", "esmcp-jira", quiet=True)
+    off = lambda: subprocess.run(["systemctl", "is-active", "--quiet", "esmcp-jira"]).returncode != 0
+    code, text = run(dist + "/install-monitoring.sh", quiet=True)
+    check(code == 0 and "do not suit it" in text and "no_such_setting" in text and "7 of 7 programs" in text and read(conf) == slip and off(), "a stopped server with a slip: the graphs come without it, and it stays as it is: " + text[-300:])
+    write(conf, kept, 0o640)
+    code, text = run(dist + "/install-monitoring.sh", quiet=True)
+    full = read(conf)
+    check(code == 0 and "esmcp-jira is stopped, and stays so" in text and "7 of 8 programs" in text and json.loads(full)["metrics_listen"] and off(), "a stopped server is not started, only its settings are ready: " + text[-300:])
+    # Прежний запуск прервали между записью и перезапуском: программа работает без
+    # страницы, которую её настройки уже называют.
+    write(conf, kept, 0o640)
+    run("systemctl", "start", "esmcp-jira", quiet=True)
+    check(active("esmcp-jira"), "the server runs on its settings without a page of numbers")
+    write(conf, full, 0o640)
+    before = pids()
+    code, text = run(dist + "/install-monitoring.sh", quiet=True)
+    after = pids()
+    check(code == 0 and "8 of 8 programs" in text and [u for u in before if before[u] != after[u]] == ["esmcp-jira"], "a run that was cut off in the middle is finished by the next: " + text[-300:])
+    # Первая установка сорвалась на запуске Grafana: пароль показывает следующая, и
+    # обновление его не теряет.
+    run(dist + "/install-monitoring.sh", "--remove", quiet=True)
+    for d in (MON, VAR + "/monitoring"):
+        shutil.rmtree(d)
+    os.makedirs(MON)
+    write(MON + "/extra.env", "GF_DATABASE_TYPE=no-such\n", 0o600)
+    code, text = run(dist + "/install-monitoring.sh", quiet=True)
+    check(code != 0 and "esgrafana does not run" in text and "shown only now" not in text, "Grafana does not start with a wrong setting of the administrator: the script says so, and shows no password")
+    write(MON + "/extra.env", "", 0o600)
+    code, text = run(install, "--update", quiet=True)
+    password = re.search(r"Shown only once, write it down:\n  the graphs, sign in as admin, password: (\S+)", text)
+    check(code == 0 and password is not None and grafana("/api/search", password[1])[0] == 200 and password[1] not in read(MON + "/grafana/admin.password"), "the update after it brings the graphs and shows the password at its end: " + text[-300:])
+    check("shown only now" not in run(dist + "/install-monitoring.sh", quiet=True)[1], "and only once")
 print("all of it is well")

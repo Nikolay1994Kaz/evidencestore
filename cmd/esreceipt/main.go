@@ -6,6 +6,7 @@
 //	esreceipt sign -key FILE -gateway NAME -file RECEIPTS < steps.jsonl
 //	esreceipt verify -gateway-key KEY [-gateway-key KEY]… -file RECEIPTS
 //	esreceipt jws -file RECEIPTS
+//	esreceipt restored -key FILE -gateway NAME -file RECEIPTS -copied TIME
 //
 // Подпись квитанции — отсоединённый JWS: jws печатает каждую квитанцию файла
 // обычным компактным JWS, а pubkey -jwk — ключ в виде JWK, и проверить их
@@ -15,6 +16,9 @@
 // "time", "refs", "approval", "body" — по желанию. Номер, сцепку и подпись
 // ставит esreceipt; цепочка продолжается с последней строки файла, файл под
 // замком (flock), каждая квитанция — на диске (fsync) до следующей.
+//
+// restored — раз, до запуска шлюза на сервере, поднятом из копии: пишет в его
+// цепочку метку об этом (gateway.Chain.Restart).
 package main
 
 import (
@@ -49,6 +53,8 @@ const usage = `usage:
   esreceipt sign -key FILE -gateway NAME -file RECEIPTS   signs the steps on stdin and appends them to RECEIPTS
   esreceipt verify -gateway-key KEY -file RECEIPTS        checks every receipt in RECEIPTS: format, signature, chain; repeat -gateway-key for more keys
   esreceipt jws -file RECEIPTS                            prints every receipt as a compact JWS, for any JOSE library to verify
+  esreceipt restored -key FILE -gateway NAME -file RECEIPTS -copied TIME
+                                                          once, on a server restored from a copy, before the gateway starts: its chain goes on under new numbers, and its first receipt says from what copy (TIME, like 2026-12-27T03:00:00Z, is when the copy was made)
   esreceipt version`
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -68,7 +74,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return nil
 	})
 	asJWK := fs.Bool("jwk", false, "pubkey: print the key as a JSON Web Key (RFC 8037) with its kid")
-	head := fs.String("head", "", "where sign keeps the head of the gateway's chain (default: next to -key); only the gateway may write there")
+	head := fs.String("head", "", "where sign and restored keep the head of the gateway's chain (default: next to -key); only the gateway may write there")
+	copied := fs.String("copied", "", "restored: when the copy was made, like 2026-12-27T03:00:00Z")
 	usageErr := func(err error) int {
 		fmt.Fprintln(stderr, "error:", err)
 		return exitUsage
@@ -77,7 +84,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "version", "-version", "--version":
 		fmt.Fprintln(stdout, version.String("esreceipt"))
 		return exitOK
-	case "keygen", "pubkey", "sign", "verify", "jws":
+	case "keygen", "pubkey", "sign", "verify", "jws", "restored":
 	default:
 		fmt.Fprintln(stderr, usage)
 		return exitUsage
@@ -127,6 +134,30 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		n, err := sign(key, *name, *file, h, stdin, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "error: %v (%d receipts written before it)\n", err, n)
+			return exitInvalid
+		}
+	case "restored":
+		if *file == "" || *name == "" || *copied == "" {
+			return usageErr(errors.New("-key, -gateway, -file and -copied are required"))
+		}
+		at, err := time.Parse(time.RFC3339, *copied)
+		if err != nil {
+			return usageErr(fmt.Errorf("-copied: %w", err))
+		}
+		key, err := loadKey(*keyPath)
+		if err != nil {
+			return usageErr(err)
+		}
+		h := *head
+		if h == "" {
+			h = gateway.DefaultHead(*keyPath, *file, *name)
+		}
+		if err := gateway.CheckHead(h, *file); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return exitInvalid
+		}
+		if err := restored(key, *name, *file, h, at, stdout); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
 			return exitInvalid
 		}
 	case "verify":
@@ -277,9 +308,30 @@ func sign(key ed25519.PrivateKey, name, path, head string, in io.Reader, warn io
 	return n, sc.Err()
 }
 
+// restored пишет в цепочку шлюза метку о сервере, поднятом из копии, снятой в at.
+func restored(key ed25519.PrivateKey, name, path, head string, at time.Time, out io.Writer) error {
+	c := &gateway.Chain{Path: path, Head: head, Key: key, Name: name}
+	a, done, err := c.Restart(at)
+	if err != nil {
+		return err
+	}
+	if done {
+		fmt.Fprintf(out, "%s already says that gateway %q was restored from this copy (seq %d): nothing is written\n", path, name, a.Receipt.Seq)
+		return nil
+	}
+	rest, _ := gateway.RestoredOf(a.Receipt)
+	ends := fmt.Sprintf("ends at its seq %d", rest.LastSeq)
+	if rest.LastSeq == 0 {
+		ends = "holds none of its receipts"
+	}
+	fmt.Fprintf(out, "gateway %q goes on from the copy of %s, which %s: seq %d in %s says so\n", name, rest.Copied.Format(time.RFC3339), ends, a.Receipt.Seq, path)
+	return nil
+}
+
 // verify проверяет все квитанции файла тем же разбором, что и хранилище, и
 // печатает каждую поломку и итог. Срок ключа здесь не сверяется: когда
-// квитанцию приняло хранилище, знает только оно.
+// квитанцию приняло хранилище, знает только оно. Метка о сервере, поднятом из
+// копии, — не поломка, когда перед ней в файле ничего не вынуто.
 func verify(keys *gateway.KeySet, in io.Reader, out io.Writer) (bool, error) {
 	tr := gateway.NewReceiptTracker(keys)
 	for _, k := range keys.Keys() {
@@ -310,6 +362,10 @@ func verify(keys *gateway.KeySet, in io.Reader, out io.Writer) (bool, error) {
 		v := tr.Check(line, time.Time{})
 		if v.Writer != "" {
 			gateways[v.Writer] = true
+		}
+		if v.Restored() {
+			fmt.Fprintf(out, "note: line %d: gateway %q, seq %d: %s\n", total, v.Writer, v.Seq, v.Problem)
+			continue
 		}
 		if !v.Clean() {
 			bad++

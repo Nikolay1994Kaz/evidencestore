@@ -1,7 +1,8 @@
 package main
 
-// Тревоги шлюза (DECISIONS, п. 132): личное ушло в облако — человеку в
-// Telegram, в Slack-совместимый веб-хук или на свой адрес. Очередь и доставка —
+// Тревоги шлюза (DECISIONS, пп. 132, 148): личное ушло в облако, облако
+// маршрута не отвечает и снова отвечает — человеку в Telegram, в
+// Slack-совместимый веб-хук или на свой адрес. Очередь и доставка —
 // internal/alert, те же, что у сборщика: тревога сначала ложится в файл, и
 // получатель, который не отвечает, получит её позже.
 
@@ -84,8 +85,9 @@ type alerts struct {
 	notifier *alert.Notifier
 }
 
-// openAlerts открывает очередь и начинает доставку.
-func openAlerts(cfg *Config, log *slog.Logger) (*alerts, error) {
+// openAlerts открывает очередь, начинает доставку и ставит в настройки шлюза
+// (gc), куда нести тревоги.
+func openAlerts(cfg *Config, gc *llmgate.Config, log *slog.Logger) (*alerts, error) {
 	if cfg.Notify == nil {
 		return nil, nil
 	}
@@ -106,7 +108,9 @@ func openAlerts(cfg *Config, log *slog.Logger) (*alerts, error) {
 		return nil, fmt.Errorf("notify: %w", err)
 	}
 	l.OnAppend(n.Wake)
-	return &alerts{log: l, notifier: n}, nil
+	a := &alerts{log: l, notifier: n}
+	gc.Exposed, gc.CloudDown = a.raise(log), a.cloud(log, cfg.Notify.Language)
+	return a, nil
 }
 
 // alertsWhy — чем опасен каталог тревог, открытый всем.
@@ -131,6 +135,88 @@ func (a *alerts) raise(log *slog.Logger) func(llmgate.Exposure) {
 	}
 }
 
+// cloud — тревога об облаке маршрута (llmgate.Config.CloudDown): не отвечает
+// дольше минуты, снова отвечает. Язык — тот же, что у тревог о личном: слова
+// стоят в самой тревоге.
+func (a *alerts) cloud(log *slog.Logger, language string) func(llmgate.CloudEvent) {
+	return func(x llmgate.CloudEvent) {
+		kind := alert.KindCloudDown
+		if x.Up {
+			kind = alert.KindCloudUp
+		}
+		e := alert.Event{Time: x.At.UTC().Format(time.RFC3339Nano)}
+		e.Add(kind, cloudText(x, language))
+		if err := a.log.Append(e); err != nil {
+			log.Error("an alert was not written: nobody will be told of it", "kind", kind, "route", x.Route, "err", err)
+		}
+	}
+}
+
+// cloudText — слова тревоги об облаке: о маршруте, до облака которого не дойти,
+// или об одной модели, которая не отвечает. Время — по часам шлюза и с датой:
+// мессенджер за пределами офиса получит тревогу о пропавшей сети, только когда
+// сеть вернётся.
+func cloudText(x llmgate.CloudEvent, language string) string {
+	const at = "2006-01-02 15:04"
+	since, now := x.Since.Format(at), x.At.Format(at)
+	// Модель, которую никто не спрашивал, ответить и не могла (P-1128).
+	last := ""
+	if !x.Last.IsZero() && x.At.Sub(x.Last) > 5*time.Minute {
+		last = x.Last.Format(at)
+	}
+	code, status := strings.CutPrefix(x.Why, "status ")
+	if language == "ru" {
+		what, did, busy, them := "облако маршрута "+x.Route+" ("+x.Upstream+")", "не отвечало", "оно перегружено", "Запросы этого маршрута"
+		if x.Model != "" {
+			what, did, busy, them = "модель "+x.Model+" маршрута "+x.Route+" ("+x.Upstream+")", "не отвечала", "она перегружена", "Запросы к ней"
+		}
+		switch {
+		case x.Up && last != "":
+			return what + " снова отвечает; " + did + " с " + since + " до " + last + ", а потом до " + now + " её никто не спрашивал"
+		case x.Up:
+			return what + " снова отвечает; " + did + " с " + since + " до " + now
+		}
+		why := "до него не дойти"
+		switch {
+		case status:
+			why = "отказ с кодом " + code
+		case x.Why == llmgate.WhyOverloaded:
+			why = busy
+		case x.Model != "":
+			why = "связь рвётся до ответа"
+		}
+		then := them + " пока остаются без ответа"
+		if x.Local {
+			then = them + " пока идут к нашей модели"
+		}
+		return what + " не отвечает с " + since + " (" + why + "). " + then
+	}
+	what, them := "the model API of the route "+x.Route+" ("+x.Upstream+")", "The requests of this route"
+	if x.Model != "" {
+		what, them = "the model "+x.Model+" of the route "+x.Route+" ("+x.Upstream+")", "The requests to it"
+	}
+	switch {
+	case x.Up && last != "":
+		return what + " answers again; it did not from " + since + " to " + last + ", and nobody asked it after that until " + now
+	case x.Up:
+		return what + " answers again; it did not from " + since + " to " + now
+	}
+	why := "it cannot be reached"
+	switch {
+	case status:
+		why = "it refuses with the status " + code
+	case x.Why == llmgate.WhyOverloaded:
+		why = "it is overloaded"
+	case x.Model != "":
+		why = "the connection breaks before an answer"
+	}
+	then := them + " get no answer until it does"
+	if x.Local {
+		then = them + " go to the office's own model until it does"
+	}
+	return what + " has not answered since " + since + " (" + why + "). " + then
+}
+
 // Close досылает очередь (не дольше нескольких секунд) и закрывает файл.
 func (a *alerts) Close() {
 	if a == nil {
@@ -146,7 +232,7 @@ func (a *alerts) metrics(collect func() []metrics.Family) func() []metrics.Famil
 		return collect
 	}
 	return func() []metrics.Family {
-		waiting := metrics.Family{Name: "esgate_alerts_waiting", Help: "alerts about private data in the cloud not yet delivered, by target", Type: metrics.Gauge}
+		waiting := metrics.Family{Name: "esgate_alerts_waiting", Help: "alerts (private data in the cloud, a model API that does not answer) not yet delivered, by target", Type: metrics.Gauge}
 		failing := metrics.Family{Name: "esgate_alerts_target_failing", Help: "1 while a notify target refuses or cannot be reached", Type: metrics.Gauge}
 		for _, t := range a.notifier.Stats() {
 			l := [][2]string{{"target", t.Name}}
@@ -184,7 +270,8 @@ func notifyText(cfg *Config) []string {
 	if every == 0 {
 		every = llmgate.DefaultExposedEvery.Minutes()
 	}
-	return []string{fmt.Sprintf("alerts about private data in the cloud (%s) -> %s, at most one in %g minutes about a person and a kind; try them with -notify-test", about, strings.Join(to, ", "), every)}
+	return []string{fmt.Sprintf("alerts about private data in the cloud (%s) -> %s, at most one in %g minutes about a person and a kind; try them with -notify-test", about, strings.Join(to, ", "), every),
+		"alerts about a model API that has not answered for a minute, and when it answers again -> " + strings.Join(to, ", ")}
 }
 
 // notifyTest шлёт каждому получателю сообщение проверки: дошло ли — видно сразу,

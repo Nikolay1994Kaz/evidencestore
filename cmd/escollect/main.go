@@ -8,6 +8,7 @@
 //	escollect -config collector.json -once      дочитать, отправить и выйти
 //	escollect -config collector.json -promises  вывести номера с обещаниями хранилища
 //	escollect -config collector.json -setup-sql SQL настройки базы для источника "postgres"
+//	escollect -config collector.json -restored -copied TIME  сервер поднят из копии: раз, на остановленном сборщике
 //	escollect -version                          версия и коммит сборки
 package main
 
@@ -16,6 +17,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -37,6 +39,10 @@ func main() {
 	once := flag.Bool("once", false, "read and send what is there, then exit")
 	promises := flag.Bool("promises", false, "list record numbers holding a signed store promise")
 	setup := flag.Bool("setup-sql", false, "print the SQL that prepares the database for a \"postgres\" source (roles and their rights, replica identity, publication) and exit")
+	restored := flag.Bool("restored", false, "this server was restored from a copy: prepare the spool of every source to go on from it, print what the store's operator has to run, and exit. Once, with the collector stopped, best before anything writes to the logs (docs/configuration.md)")
+	copied := flag.String("copied", "", "with -restored: when the copy was made, like 2026-12-27T03:00:00Z; what the files got later was written here, and goes under new numbers")
+	withStore := flag.Bool("with-store", false, "with -restored: the evidence store was restored from the same copy and knows these collectors, nothing to run there")
+	logsLost := flag.Bool("logs-lost", false, "with -restored: the log files a source was reading are lost for good, go on without them")
 	showVersion := flag.Bool("version", false, "print the version and the commit it was built from")
 	flag.Parse()
 	if *showVersion {
@@ -82,6 +88,17 @@ func main() {
 			fmt.Println(strings.Join(collector.SortedSeqs(m), " "))
 		}
 		return
+	}
+	if *restored {
+		at, err := time.Parse(time.RFC3339, *copied)
+		if err != nil {
+			fail(fmt.Errorf("-restored needs -copied, the time of the copy: %w", err))
+		}
+		fail(goOn(cfgs, collector.Restore{Copied: at, WithStore: *withStore, LogsLost: *logsLost}, os.Stdout))
+		return
+	}
+	if *copied != "" || *withStore || *logsLost {
+		fail(errors.New("-copied, -with-store and -logs-lost go with -restored"))
 	}
 	logPath, err := oneLog(cfgs)
 	if err != nil && service {
@@ -153,6 +170,45 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	fail(run(ctx))
+}
+
+// goOn — escollect -restored: spool_dir каждого источника поднят из копии
+// (collector.Restored). Источник, у которого не вышло, остальных не держит. В out —
+// что вышло с каждым и команда оператору хранилища для того, кого оно без его слова
+// не примет: по этим строкам подъём сервера составляет список для человека
+// (deploy/linux/esbackup.py).
+func goOn(cfgs []*collector.Config, how collector.Restore, out io.Writer) error {
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	// Время с чужим поясом — самая вероятная ошибка в команде: называется по-здешнему.
+	fmt.Fprintf(out, "the copy: %s by the clock of this machine\n", how.Copied.Local().Format("2006-01-02 15:04:05 -07:00"))
+	failed := 0
+	for _, cfg := range cfgs {
+		s, err := collector.Restored(cfg, how, log)
+		if err != nil {
+			failed++
+			fmt.Fprintf(out, "%s: cannot go on: %s\n", filepath.Base(cfg.SpoolDir), strings.ReplaceAll(err.Error(), "\n", "; "))
+			continue
+		}
+		if s.Done {
+			fmt.Fprintf(out, "%s: went on from this copy already, nothing to do\n", s.Source)
+			continue
+		}
+		fmt.Fprintf(out, "%s: goes on from the copy, which knows %d of its records", s.Source, s.Issued)
+		if s.Read > 0 {
+			fmt.Fprintf(out, " (%d lines read from the files just now)", s.Read)
+		}
+		fmt.Fprintln(out)
+		if s.New > 0 {
+			fmt.Fprintf(out, "  %d lines were written here after the copy, or may have been: they get new numbers\n", s.New)
+		}
+		if !how.WithStore {
+			fmt.Fprintf(out, "  on the store's machine: evidencestore sources bind -source %s -epoch %s\n", s.Source, s.Epoch)
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d sources cannot go on yet; the others can", failed, len(cfgs))
+	}
+	return nil
 }
 
 // runAll ведёт сборщики cs, пока ctx не отменят: страница показателей (одна

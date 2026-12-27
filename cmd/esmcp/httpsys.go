@@ -174,7 +174,7 @@ func serveHTTPSystem(cfg *Config, key ed25519.PrivateKey, people *users.List, gr
 	fail(h.ready())
 	tr, err := transport("http.ca", h.CA)
 	fail(err)
-	mc := mcphttp.Config{Description: h.description, Address: h.address(), Transport: tr, Approvals: approvals, Kept: bell.kept(cfg),
+	mc := mcphttp.Config{Description: h.description, Address: h.address(), Transport: tr, Approvals: approvals, Kept: bell.kept(cfg), Stats: cfg.stats,
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, Version: version.String("esmcp")}
 	h.timeouts(&mc)
 	server := func(agent string) *mcphttp.Server {

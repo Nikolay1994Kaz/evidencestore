@@ -17,7 +17,7 @@ A developer keeps their own login, API key or subscription, and the gateway forw
 - [The way of a request](#the-way-of-a-request), [what the gateway promises](#what-it-promises), [routes](#routes)
 - [Try it on one machine](#try-it-on-one-machine)
 - [What do you want to do](#what-do-you-want-to-do): your task, and the page for it
-- The parts in short: [installing](#install-the-gateway), [people and rights](#people-and-rights), [the employees' programs](#the-employees-programs), [without the gateway in between](#without-the-gateway-in-between), [private data](#private-data), [the company's chat](#the-companys-chat), [what is recorded](#what-is-recorded)
+- The parts in short: [installing](#install-the-gateway), [people and rights](#people-and-rights), [the employees' programs](#the-employees-programs), [without the gateway in between](#without-the-gateway-in-between), [private data](#private-data), [when the cloud does not answer](#when-the-cloud-does-not-answer), [the company's chat](#the-companys-chat), [what is recorded](#what-is-recorded)
 - [Limits](#limits), [what was checked](#what-was-checked)
 
 ## The way of a request
@@ -32,7 +32,7 @@ flowchart LR
   G -->|private| L["The office's own model"]
 ```
 
-The gateway looks at the token first, then at the [rules](rules.md), then for something [private](private-requests.md) in the request. It writes the first receipt before the request leaves, and the second one when the answer has ended. A private request goes to the office's own model only on a route that names one. On any other route it goes to the cloud, and the receipts say so.
+The gateway looks at the token first, then at the [rules](rules.md), then for something [private](private-requests.md) in the request. It writes the first receipt before the request leaves, and the second one when the answer has ended. A private request goes to the office's own model only on a route that names one. On any other route it goes to the cloud, and the receipts say so. The same model can answer for the cloud [while the cloud does not](#when-the-cloud-does-not-answer).
 
 ## What it promises
 
@@ -57,9 +57,9 @@ A proxy in front of the gateway may add others, such as `X-Forwarded-Port`, `X-R
 
 At the office's own model three more things can differ:
 
-- A private request goes there without the client's keys and tokens. The gateway sends the key of the local model instead.
+- A request that goes there in place of the cloud goes without the client's keys and tokens. The gateway sends the key of the local model instead.
 - With [`private_model`](private-requests.md#ollama-without-litellm), the request names the local model. Its receipt keeps the name that the client asked for.
-- With [`chat_note`](chat.md#what-the-chats-people-are-told), the answer to a private question of the chat ends with a note of the gateway. The receipt keeps the answer as the model gave it.
+- With [`chat_note`](chat.md#what-the-chats-people-are-told), an answer in the chat that this model gave in place of the cloud ends with a note of the gateway. The receipt keeps the answer as the model gave it.
 
 ## Routes
 
@@ -169,6 +169,7 @@ In this trial the sender's name is what the client says of itself in `x-es-user`
 | **Data** | |
 | Keep passwords, personal numbers and customers' names out of the cloud | [Private requests](private-requests.md) |
 | Get a message when something private went to the cloud | [Get an alert](private-requests.md#get-an-alert) |
+| Keep people working while the cloud does not answer | [When the cloud does not answer](#when-the-cloud-does-not-answer) |
 | See what people send on the sites of ChatGPT, Claude and others | [The browser](browser.md) |
 | **Look and prove** | |
 | See who asked what, and where it went | [The manager's page](manager-page.md) |
@@ -288,6 +289,73 @@ On a route with a local model, the gateway looks in every request for something 
 ### What went to the cloud all the same
 
 Without a local model, in observation and on AI sites, something private does reach the cloud. The receipts and the manager's page say what it was, and an alert can come to a messenger. Full page: [What went to the cloud all the same](private-requests.md#what-went-to-the-cloud-all-the-same).
+
+## When the cloud does not answer
+
+The API of a model can be out of reach, or it can refuse everybody because it is overloaded. A route with `"when_down": "local"` then sends its requests to the office's own model, the one that gets the [private requests](private-requests.md). Without this setting the client gets the error.
+
+### Turn it on
+
+The route needs a local model first (`private`): [Set up a local model](private-requests.md#set-up-a-local-model). Then add one key in the [settings](gateway-settings.md#routes), or let the installer do it:
+
+```json
+{"path": "/anthropic", "api": "anthropic", "upstream": "https://api.anthropic.com", "private": "http://127.0.0.1:4000", "when_down": "local"}
+```
+
+| Where | How |
+|---|---|
+| The routes of Claude Code and Codex, on Linux | `sudo ./install-server.sh --local-when-down`. `--no-local-when-down` turns it off |
+| The same on Windows | `install-server.ps1 -LocalWhenDown on`, or `off` |
+| The [chat](chat.md#the-cloud-for-the-chat) | It is on when `install-chat.sh` adds the cloud to a chat. `--no-local-when-down` turns it off. A chat whose cloud was there before this setting keeps it off until you give `--local-when-down` |
+| `install.sh`, `install.cmd` | The installer asks when you give it a model of the office. In the answers file it is `when_down` in `[model]` |
+
+`esgate -check` then says it on the route:
+
+```text
+route /anthropic -> https://api.anthropic.com, private requests -> http://127.0.0.1:4000, and every request while api.anthropic.com does not answer
+```
+
+### What counts as no answer
+
+| What happens | What the gateway does |
+|---|---|
+| **There is no connection to the API**: no such name, nobody at the address, no TLS, a proxy that refuses | The whole route is down at once. If the network gives no sign at all, the first request finds that out in 10 seconds, or in 40 over a connection that was open. The gateway then tries to connect by itself: at once, every 3 seconds, and after 20 seconds every 15. It sends no data and no key that way. The cloud is back as soon as a connection opens |
+| **The API refuses to work now**: `502`, `503`, `504`, `520` to `526`, `529`, `530`, or an overload that it reports in a stream before the answer begins. A connection that breaks before the answer counts too | The gateway does not show the refusal and asks again by itself. The third refusal in a row, with no answer in between and at most 5 minutes from one to the next, means that **this model** is down for everybody. Connections that break at the same moment count as one refusal. The other models of the route work on |
+| **Any other answer**: `400`, `401`, `403`, `404`, `413`, `429`, `500` | It passes as it came. A wrong key or a used-up quota is for the person to see, and a `500` may come from one request alone. It neither starts nor ends an outage |
+
+A model that is down is still asked, to see whether it is back: with one question of the chat in 30 seconds, and with the first request of every new conversation of an agent. It has 15 seconds to begin the answer when it comes as a stream. Its first answer ends the outage.
+
+### What people see
+
+| Who asks | While the cloud does not answer | When it is back |
+|---|---|---|
+| The [chat](chat.md), and other clients of Chat Completions | A question that the API refuses is asked once more, a second later. Then the office's own model answers. When the refusal took more than 5 seconds, the connection breaks, or the model or the route is already down, it answers at once. In the chat a note under the answer says so | The next question goes to the cloud |
+| Claude Code and Codex | The gateway holds the request for up to 20 seconds and asks the cloud again: after a second, after two more, then every 3 seconds. The person sees no error, only a slower answer. If the cloud does not come back, the office's own model answers. An outage that has already lasted 20 seconds is not waited for | A conversation that the office's own model has answered stays with it to its end. A new one goes to the cloud. Each subagent of Claude Code is a conversation of its own |
+
+**Why an agent waits and then stays.** From then on the conversation carries the answers of the office's own model, and the cloud may refuse such a history. A break of a few seconds should not cost a person the cloud for the rest of the day. To go back to the cloud, the person starts a new conversation.
+
+**What does not change:**
+
+- **A private request never goes to the cloud**, also when the office's own model does not answer.
+- **The [rules](rules.md) hold.** Whoever may not use the route is refused then too. An answer of the office's own model does not count against the limit of the day. Whoever has used up the limit gets it too, and at once, when the gateway has noticed that the cloud is down.
+- **The model gets what it gets with a private request**: its own key and its own name, and no credentials of the client.
+
+**What is recorded.** However many times the gateway asked the cloud, it is one request in the journal, and its receipt says how many: `tries`. The answer in its place is a second request with receipts of its own. It says why the office's own model answered, and names the first: [`down`](gateway-receipts.md#an-answer-in-place-of-the-cloud). The [manager's page](manager-page.md#where-a-request-went) shows «облако не отвечало» (the cloud did not answer).
+
+**Who is told.** With [`notify`](gateway-settings.md#alerts) in the settings, a message comes when the cloud, or one model of it, has been down for a minute, and another one when it answers again. Prometheus has [`esgate_cloud_down`](monitoring.md#the-gateway-for-ai-models). Both work without `when_down` too.
+
+### Before you rely on it
+
+- **Ask the office's own model yourself**, from the chat and from Claude Code or Codex: a small model may not finish the work of an agent ([Choose the model](private-requests.md#choose-the-model)).
+- **It gets the questions of everybody at once.** A model that answers one request at a time makes the others wait.
+- **Name the cloud's models in the chat** (`--cloud-model`). Open WebUI asks for the list of the models when somebody opens the page, and a model that is not in the list cannot be asked. The gateway remembers the last list and gives it while the cloud is down, but not after a restart.
+- **Try it.** Give the gateway one more route with an address that nobody answers, restart it, and ask that route a question. The answer comes from the office's own model. With a [rules file](rules.md) the route needs a rule too.
+
+  ```json
+  {"path": "/try", "api": "openai", "upstream": "http://127.0.0.1:9/v1", "private": "http://127.0.0.1:4000/v1", "when_down": "local"}
+  ```
+
+What it does not do is in [Known limitations](limitations.md#the-gateway-of-models).
 
 ## The company's chat
 

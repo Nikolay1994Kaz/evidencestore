@@ -14,7 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +55,7 @@ func TestConfig(t *testing.T) {
 		{`{"listen": "0.0.0.0:8445", ` + rest + `, ` + servers + `}`, "is not a loopback address: the tokens of the people who approve go over it"},
 		{`{"listen": "127.0.0.1:0", "tls_cert": "c.pem", ` + rest + `, ` + servers + `}`, "tls_cert and tls_key go together"},
 		{`{"listen": "127.0.0.1", ` + rest + `, ` + servers + `}`, `listen "127.0.0.1"`},
+		{`{"listen": "127.0.0.1:0", "metrics_listen": "9468", ` + rest + `, ` + servers + `}`, `metrics_listen "9468"`},
 		{`{"listen": "127.0.0.1:0"}`, "users_file: name the list of people"},
 		{`{"listen": "127.0.0.1:0"}`, "key: name the key of the service"},
 		{`{"listen": "127.0.0.1:0"}`, "receipts: name the file of the decisions"},
@@ -433,5 +436,70 @@ func TestServeStops(t *testing.T) {
 	defer cancel()
 	if err := serve(ctx, c, nil, acts, h, log); err != nil {
 		t.Errorf("a stop: %v", err)
+	}
+}
+
+// Страница /metrics службы: показатели страницы и неудачные чтения квитанций;
+// адрес занят — служба не запускается.
+func TestMetricsPage(t *testing.T) {
+	dir, config := site(t)
+	c, err := loadConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.DiscardHandler)
+	h, acts, done, err := newServer(c, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.MetricsListen = l.Addr().String()
+	if err := serve(context.Background(), c, nil, acts, h, log); err == nil || !strings.Contains(err.Error(), "metrics_listen") {
+		t.Errorf("a taken address: %v", err)
+	}
+	l.Close()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	errc := make(chan error, 1)
+	go func() { errc <- serve(ctx, c, nil, acts, h, log) }()
+	// wait — страница показателей, где для каждого выражения want есть строка.
+	wait := func(want ...string) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			body := ""
+			if resp, err := http.Get("http://" + c.MetricsListen + "/metrics"); err == nil {
+				b, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				body = string(b)
+			}
+			if !slices.ContainsFunc(want, func(line string) bool { return !regexp.MustCompile("(?m)^" + line + "$").MatchString(body) }) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no %q on the page of metrics:\n%s", want, body)
+			}
+		}
+	}
+	wait(`esapprove_waiting\{server="Магазин"\} 1`, "esapprove_read_errors_total 0")
+	// Квитанции сервера читать нельзя: каждое неудачное чтение считается, а
+	// прочитанный раньше запрос со страницы не пропадает. Права файла не мешают
+	// ни root, ни Windows — там этой части нет.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		receipts := filepath.Join(dir, "mcp", "receipts.jsonl")
+		if err := os.Chmod(receipts, 0); err != nil {
+			t.Fatal(err)
+		}
+		wait(`esapprove_waiting\{server="Магазин"\} 1`, "esapprove_read_errors_total [1-9][0-9]*")
+		if err := os.Chmod(receipts, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop()
+	if err := <-errc; err != nil {
+		t.Fatal(err)
 	}
 }

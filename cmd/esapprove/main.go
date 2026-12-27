@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -36,6 +37,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/approval"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/approver"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
@@ -58,6 +60,9 @@ type Config struct {
 	Listen  string `json:"listen"`
 	TLSCert string `json:"tls_cert"`
 	TLSKey  string `json:"tls_key"`
+	// MetricsListen — адрес страницы /metrics для Prometheus (хост:порт). Без
+	// пароля и без TLS, поэтому на петле. Пусто — страницы нет.
+	MetricsListen string `json:"metrics_listen"`
 	// UsersFile — общий список сотрудников (internal/users): решает тот, у
 	// кого в access есть Service ("approve" по умолчанию), о запросах тех, чьи
 	// отделы в его sees. Общего токена нет: решение — чьё-то.
@@ -301,10 +306,30 @@ const tlsKeyWhy = "whoever reads it can pose as this page to the people who appr
 // serve отдаёт страницу, пока ctx жив, и читает квитанции серверов: сразу всё,
 // потом раз в 2 с новое. Ошибка чтения — в журнал, когда она новая.
 func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, acts *view.Actions, h http.Handler, log *slog.Logger) error {
+	// readErrors — неудачные чтения квитанций (esapprove_read_errors_total).
+	var readErrors atomic.Int64
+	if cfg.MetricsListen != "" {
+		stop, addr, err := metrics.Listen(cfg.MetricsListen, func() []metrics.Family {
+			var fams []metrics.Family
+			if m, ok := h.(interface{ Metrics() []metrics.Family }); ok {
+				fams = m.Metrics()
+			}
+			return append(fams, metrics.One("esapprove_read_errors_total", "failed reads of the servers' receipts: a new request may not be on the page", metrics.Counter, float64(readErrors.Load())))
+		})
+		if err != nil {
+			return fmt.Errorf("metrics_listen: %w", err)
+		}
+		defer stop()
+		log.Info("metrics", "listen", addr)
+	}
 	go func() {
 		var last string
 		poll := func() {
-			switch err := acts.Poll(); {
+			err := acts.Poll()
+			if err != nil {
+				readErrors.Add(1)
+			}
+			switch {
 			case err != nil && err.Error() != last:
 				log.Warn("reading the receipts of the servers", "err", err)
 				last = err.Error()
@@ -388,6 +413,11 @@ func loadConfig(path string) (*Config, error) {
 		errs = append(errs, errors.New("tls_cert and tls_key go together"))
 	case c.TLSCert == "" && !loopback(host):
 		errs = append(errs, fmt.Errorf("listen %s is not a loopback address: the tokens of the people who approve go over it, so it needs tls_cert and tls_key (or listen on 127.0.0.1 behind your own TLS proxy)", c.Listen))
+	}
+	if c.MetricsListen != "" {
+		if err := metrics.CheckAddr(c.MetricsListen); err != nil {
+			errs = append(errs, fmt.Errorf("metrics_listen %q: %w", c.MetricsListen, err))
+		}
 	}
 	if c.UsersFile == "" {
 		errs = append(errs, errors.New("users_file: name the list of people (the gateway's, such as /etc/evidencestore/users.json): a decision is somebody's, so there is no shared token"))

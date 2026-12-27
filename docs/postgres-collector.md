@@ -14,7 +14,7 @@ On this page:
 - [Who did it](#who-did-it)
 - [Alerts](#alerts): what each means and what to do
 - [Send the alerts to people](#send-the-alerts-to-people)
-- [The log the database keeps for the slot](#the-log-the-database-keeps-for-the-slot)
+- [The log the database keeps for the slot](#the-log-the-database-keeps-for-the-slot): [after a restore of the server from a copy](#after-a-restore-of-the-server-from-a-copy)
 - [Files in `dir`](#files-in-dir)
 - [Check that it works](#check-that-it-works)
 - [If something goes wrong](#if-something-goes-wrong)
@@ -357,7 +357,7 @@ A refusal by the rules raises no alert, and neither does an approval that a pers
 |---|---|---|
 | `db-down`, `db-up` | There has been no connection to the database for longer than `down_after`. The connection is back | The message names the reason. The collector reads the changes later, as long as the database keeps its log |
 | `slot-lag`, `slot-ok` | The log that the database keeps for the slot has reached 50 %, and again 80 %, of its limit, or your own threshold. The log is released | [The log the database keeps for the slot](#the-log-the-database-keeps-for-the-slot) |
-| `gap` | Records are lost. The slot was dropped, made anew or moved while the collector was away, or the database removed its log | The store does not have the changes of that time: look for them in the database. Then find the cause: a collector that was stopped for too long, a limit that is too small, or [a cluster whose new primary has no slot](postgres-cluster.md) |
+| `gap` | Records are lost. The slot was dropped, made anew or moved while the collector was away, or the database removed its log. After [a restore of the server from a copy](#after-a-restore-of-the-server-from-a-copy) the alert says so | The store does not have the changes of that time: look for them in the database. Then find the cause: a collector that was stopped for too long, a limit that is too small, or [a cluster whose new primary has no slot](postgres-cluster.md) |
 | `slot-unknown` | The file `slot.json` of the collector is gone. So nobody can tell whether the slot was moved meanwhile | Find out who removed the file. If the slot was moved, the changes in between are lost, and the store shows no gap |
 | `db-rewound` | The database went back. It was restored from a copy, a replica that lacks what the collector has read took its place, or it is another cluster. The earlier intents of the gateways no longer count | If you restored the database, this is the expected alert. Otherwise find out who did. What the collector had read stays in the store |
 | `dropped` | An alert was too long to send (over 16 MiB). A short one goes in its place | Read the long one in `alerts.jsonl`. The message names the byte where it starts |
@@ -425,6 +425,16 @@ PostgreSQL keeps its log for the collector in a replication slot, until the coll
 ```sql
 SELECT pg_drop_replication_slot('evidence_tap');
 ```
+
+### After a restore of the server from a copy
+
+The server of the collector died and [came back from last night's copy](backup.md). The lost collector had read on after the copy and had confirmed it to the database, so the slot stands further than the copy knows. The restored collector goes on from the slot. The message of its alert `gap` names both places and the time of the copy.
+
+- **The changes in between are in the store**, as far as the lost collector had sent them. They do not come a second time.
+- **They cannot be undone from the new server.** `index.jsonl` does not know them, so `esundo` does not find an agent's action of that time. Undo by hand, with the rows from the store.
+- **A change of an agent that comes right after the restore may be kept as a fingerprint** if its receipt was written by the lost server and is not in the copy.
+
+A collector you installed by hand has to be told before its first start: [When the spool comes from an old copy](configuration.md#when-the-spool-comes-from-an-old-copy). Otherwise its alert blames a role with `REPLICATION`.
 
 ## Files in `dir`
 
@@ -496,7 +506,7 @@ The files of the spool are on the page [Configuration](configuration.md#files-in
 - **A hash can give a value away.** If a row has few possible values, such as a flag or a status, somebody can try them all. The bodies in the store are encrypted, but whoever gets a bundle sees the hashes.
 - **Alerts are not records in the store.** There is no proof that people were warned.
 - **`index.jsonl` and `alerts.jsonl` are not rotated.**
-- **The only channels are Telegram, webhooks compatible with Slack, and your own address.** There is no mail. There are no ready rules or dashboards for Prometheus.
+- **The only channels are Telegram, webhooks compatible with Slack, and your own address.** There is no mail. The numbers of the collector are on [the graphs](graphs.md), and Prometheus has [ready alert rules](monitoring.md#alert-rules-for-prometheus) for them.
 - **Text in Mattermost and Rocket.Chat is not escaped.** These programs show Markdown, so a reason that an agent gives may appear with formatting. For Slack the text is escaped.
 - **The collector remembers the latest 200,000 intents.** If it falls behind the gateway by more actions than that, the older ones are kept as fingerprints.
 

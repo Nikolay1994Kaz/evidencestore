@@ -193,7 +193,7 @@ func TestServiceRefusals(t *testing.T) {
 		t.Fatalf("refused requests left %d receipts", len(recs))
 	}
 	m := b.g.Metrics()
-	if metricOf(m, "esgate_refused_total", "why", "vouch") != 4 || metricOf(m, "esgate_refused_total", "why", "sender") != 1 || metricOf(m, "esgate_requests_vouched_total", "via", "webui") > 0 {
+	if metricOf(m, "esgate_refused_total", "why", "vouch") != 4 || metricOf(m, "esgate_refused_total", "why", "sender") != 1 || metricOf(m, "esgate_requests_vouched_total", "via", "webui") != 0 {
 		t.Errorf("metrics: vouch %v, sender %v, vouched %v", metricOf(m, "esgate_refused_total", "why", "vouch"),
 			metricOf(m, "esgate_refused_total", "why", "sender"), metricOf(m, "esgate_requests_vouched_total", "via", "webui"))
 	}

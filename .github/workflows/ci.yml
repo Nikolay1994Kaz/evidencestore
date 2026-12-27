@@ -56,6 +56,9 @@ jobs:
       # Справка: ссылки и заголовки на месте, каждый ключ каждой программы — в
       # docs/cli.md (ключи берутся из кода), примеры JSON разбираются.
       - run: python3 -B scripts/docs-check.py
+      # Страницы Grafana — те, что даёт скрипт, и спрашивают только то, что
+      # программы отдают; каждый показатель описан в docs/monitoring.md (п. 150).
+      - run: python3 -B scripts/dashboards.py --check
       # Предел go test на пакет — 20 минут вместо 10 по умолчанию: internal/llmgate под
       # -race идёт 4–7 минут в зависимости от машины (P-713, DECISIONS п. 100).
       - run: go build ./... && go vet ./... && go test -race -timeout 20m ./...
@@ -298,7 +301,7 @@ jobs:
   # записи, состояние, обновление, удаление (scripts/office-check.py).
   linux-office:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -307,7 +310,26 @@ jobs:
         with:
           go-version-file: go.mod
       - run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/esmcp ./cmd/esapprove ./cmd/essetup ./cmd/evidencestore ./cmd/escollect ./cmd/esverify ./cmd/esundo
-      - run: sudo python3 scripts/office-check.py dist
+      # --graphs — с настоящими Grafana и VictoriaMetrics из Docker Hub (п. 150).
+      - run: sudo python3 scripts/office-check.py dist --graphs
+
+  # Копия офисного сервера и сервер из копии (scripts/backup-check.py): офис с
+  # PostgreSQL, подставной Jira, чатом-заглушкой и хранилищем работает, пока
+  # снимается копия, потом его нет, и та же машина, начисто и с другими номерами
+  # учётных записей, становится сервером из копии. Второй раз — с хранилищем на
+  # другой машине (контейнер с systemd), которое потерю сервера пережило.
+  linux-backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/esmcp ./cmd/esapprove ./cmd/essetup ./cmd/evidencestore ./cmd/escollect ./cmd/esverify ./cmd/esundo
+      - run: sudo python3 scripts/backup-check.py dist
 
   # Расширение браузера целиком (scripts/browser-check.sh): Chrome ставит его
   # по групповой политике с updates.xml шлюза (ExtensionInstallForcelist),
@@ -334,7 +356,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, live-restore, collector-os, esme-os, esgate-windows, windows-install, windows-office, linux-install, linux-office, browser, docker, docker-pg, vuln]
+    needs: [test, live-restore, collector-os, esme-os, esgate-windows, windows-install, windows-office, linux-install, linux-office, linux-backup, browser, docker, docker-pg, vuln]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -374,6 +396,7 @@ jobs:
             dist/*.ps1
             dist/*.cmd
             dist/*.sh
+            dist/*.py
             dist/*.html
       # Образ — из тех же бинарников dist/, без сборки: release.Dockerfile.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

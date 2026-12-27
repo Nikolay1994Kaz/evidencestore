@@ -12,11 +12,12 @@ import (
 )
 
 // Слова SQL, повторяющие счёт в памяти: TicketSum.add, Entry.failed,
-// Entry.RouteOf, Entry.asked.
+// Entry.RouteOf, Entry.asked, Entry.again.
 var (
 	sqlRefused = "(refused <> '' OR error = " + lit(refusedError) + ")"
 	sqlFailed  = "(error <> " + lit(refusedError) + " AND (error <> '' OR status >= 400) AND class = ANY(" + textArray(workClasses) + "))"
 	sqlAsked   = "(request IS NOT NULL AND agent_id = '' AND class IN ('', 'main') AND btrim(question, E' \\t\\r\\n') <> '' AND btrim(question, E' \\t\\r\\n') <> ALL(" + textArray(clientNotes) + "))"
+	sqlAgain   = "(local = " + lit(localDown) + " AND strpos(request, '\"of\":\"') > 0)"
 	sqlTokens  = "tokens_in + tokens_out + CASE WHEN api = " + lit(anthropicAPI) + " THEN tokens_cache ELSE 0 END"
 	sqlSum     = "count(*), " + sqlTotal("tokens_in") + ", " + sqlTotal("CASE WHEN api = "+lit(anthropicAPI)+" THEN tokens_cache ELSE 0 END") + ", " + sqlTotal("tokens_out") +
 		", count(*) FILTER (WHERE " + sqlFailed + "), count(*) FILTER (WHERE " + sqlRefused + ")" +
@@ -73,7 +74,7 @@ func (p *PG) OpenTicket(q Query) (TicketPage, bool, error) {
 			" (SELECT count(*) FROM (SELECT 1" + from + " GROUP BY user_name, session) AS s)" + from,
 		"SELECT " + sqlSum + ", user_name, count(DISTINCT session) FILTER (WHERE session <> '')" + from + " GROUP BY user_name ORDER BY max(asked_at) DESC, user_name LIMIT 1000",
 		"SELECT " + sqlSum + ", " + sqlModel + from + " AND " + sqlModel + " <> '' GROUP BY " + sqlModel + " ORDER BY sum(" + sqlTokens + ") DESC, " + sqlModel + " LIMIT 1000",
-		"SELECT " + sqlSum + ", user_name, session, count(*) FILTER (WHERE " + sqlAsked + "), " + first("req") + ", " + first(fmt.Sprintf("left(question, %d)", causeLen)) +
+		"SELECT " + sqlSum + ", user_name, session, count(*) FILTER (WHERE " + sqlAsked + " AND NOT " + sqlAgain + "), " + first("req") + ", " + first(fmt.Sprintf("left(question, %d)", causeLen)) +
 			", (array_agg(client ORDER BY asked_at, req) FILTER (WHERE client <> ''))[1]" + from + fmt.Sprintf(" GROUP BY user_name, session ORDER BY max(asked_at) DESC, user_name, session LIMIT %d", maxTicketParts),
 		// Номер, который раньше принёс модели другой запрос, — его, а не этот.
 		"SELECT DISTINCT a.id FROM " + p.s + ".requests AS r, unnest(r.actions) AS a(id) WHERE " + cond + " AND r.actions <> '{}'" +

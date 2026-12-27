@@ -125,8 +125,8 @@
   {
    "name": "C5 сборщик: ошибка из квитанции не читается",
    "file": "internal/pginput/receipts.go",
-   "old": "body.Timeout, body.XID, body.Error, body.Alerted)",
-   "new": "body.Timeout, body.XID, \"\", body.Alerted)"
+   "old": "body.Timeout, body.XID, body.Error, body.Alerted, body.Unsettled, body.UnsettledRows)",
+   "new": "body.Timeout, body.XID, \"\", body.Alerted, body.Unsettled, body.UnsettledRows)"
   }
  ]
 }

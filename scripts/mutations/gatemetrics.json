@@ -29,25 +29,25 @@
     {
       "name": "M4 квитанция запроса не легла — не считается",
       "file": "internal/llmgate/llmgate.go",
-      "old": "\t\tg.stats.add(&g.stats.refused, whyReceipt)\n\t\tg.stats.add(&g.stats.unwritten, StepRequest)\n",
+      "old": "\tg.stats.add(&g.stats.refused, whyReceipt)\n\tg.stats.add(&g.stats.unwritten, StepRequest)\n",
       "new": ""
     },
     {
       "name": "M5 всё уходит в облако",
       "file": "internal/llmgate/llmgate.go",
-      "old": "\tif ex.private != nil || ex.task || t.route.Local {\n\t\tto = \"local\"\n\t}\n",
+      "old": "\tif ex.local() || t.route.Local {\n\t\tex.to = \"local\"\n\t}\n",
       "new": ""
     },
     {
       "name": "M6 ушедший запрос не считается",
       "file": "internal/llmgate/llmgate.go",
-      "old": "\tg.stats.forward(t.route.Path, to)\n",
-      "new": "\t_ = to\n"
+      "old": "\tg.stats.forward(t.route.Path, ex.to)\n",
+      "new": ""
     },
     {
       "name": "M7 модель не ответила — не считается",
       "file": "internal/llmgate/llmgate.go",
-      "old": "\t\tif kind == \"upstream-unreachable\" {\n\t\t\tg.stats.add(&g.stats.upstream, ex.route)\n\t\t}\n",
+      "old": "\tcase ex.failure == \"upstream-unreachable\":\n\t\tg.stats.add(&g.stats.upstream, ex.route)\n",
       "new": ""
     },
     {
@@ -151,6 +151,12 @@
       "file": "internal/metrics/metrics.go",
       "old": "\t\tw.Header().Set(\"Content-Type\", \"text/plain; version=0.0.4; charset=utf-8\")\n\t\t_ = Write(w, collect())",
       "new": "\t\t_ = Write(w, collect())"
+    },
+    {
+      "name": "M25 модель не ответила — считается каждая попытка",
+      "file": "internal/llmgate/llmgate.go",
+      "old": "\t\t\tex.failure, ex.status, ex.watch = kind, 0, nil // заголовки без ответа (begin) — не ответ\n",
+      "new": "\t\t\tex.failure, ex.status, ex.watch = kind, 0, nil // заголовки без ответа (begin) — не ответ\n\t\t\tif !ex.local() {\n\t\t\t\tg.stats.add(&g.stats.upstream, ex.route)\n\t\t\t}\n"
     }
   ]
 }

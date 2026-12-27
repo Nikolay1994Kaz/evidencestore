@@ -178,26 +178,26 @@
   {
    "name": "N3 пометка и у служебного запроса",
    "file": "internal/llmgate/llmgate.go",
-   "old": "via != \"\" && !task && ex.private != nil && t.ep.kind == kindChat {",
-   "new": "via != \"\" && ex.private != nil && t.ep.kind == kindChat {"
+   "old": "\tif !task {\n\t\tex.note = g.noteFor(ex, via)\n",
+   "new": "\t{\n\t\tex.note = g.noteFor(ex, via)\n"
   },
   {
    "name": "N4 пометка и у запроса с личным токеном",
-   "file": "internal/llmgate/llmgate.go",
-   "old": "\tif g.noteWords != nil && via != \"\" && !task",
-   "new": "\tif g.noteWords != nil && !task"
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tif g.noteWords == nil || via == \"\" || ex.kind != kindChat || ex.private == nil && ex.down == nil {\n",
+   "new": "\tif g.noteWords == nil || ex.kind != kindChat || ex.private == nil && ex.down == nil {\n"
   },
   {
    "name": "N5 пометка и не у Chat Completions",
-   "file": "internal/llmgate/llmgate.go",
-   "old": "ex.private != nil && t.ep.kind == kindChat {\n\t\tex.note",
-   "new": "ex.private != nil {\n\t\tex.note"
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tif g.noteWords == nil || via == \"\" || ex.kind != kindChat || ex.private == nil && ex.down == nil {\n",
+   "new": "\tif g.noteWords == nil || via == \"\" || ex.private == nil && ex.down == nil {\n"
   },
   {
    "name": "N6 пометка и у вопроса, ушедшего в облако",
-   "file": "internal/llmgate/llmgate.go",
-   "old": "!task && ex.private != nil && t.ep.kind",
-   "new": "!task && t.ep.kind"
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tif g.noteWords == nil || via == \"\" || ex.kind != kindChat || ex.private == nil && ex.down == nil {\n",
+   "new": "\tif g.noteWords == nil || via == \"\" || ex.kind != kindChat {\n"
   },
   {
    "name": "N7 тело с пометкой не подставляется",

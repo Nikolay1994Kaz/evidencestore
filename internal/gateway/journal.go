@@ -322,6 +322,7 @@ type chainScan struct {
 	pub    ed25519.PublicKey
 	needle []byte       // "gateway":"<имя>": без него строка не его — и не разбирается
 	cur    *receiptLink // последняя своя квитанция; nil — своих нет
+	last   Receipt      // она же целиком, когда её нашли fallbackHead или tornOwn
 	// counting — строки после головы считаются в Skipped, Claimed, Stale;
 	// без места головы в файле (файл обрезан или заменён) прежние свои
 	// строки — история, а не копии.
@@ -357,7 +358,9 @@ func (c *chainScan) endsAt(f *os.File, h Head, size int64) bool {
 }
 
 // scan идёт по строкам файла от from до size вперёд и двигает цепочку только
-// по сцепке: своя квитанция с seq на один больше и prev — хэш последней.
+// по сцепке: своя квитанция с seq на один больше и prev — хэш последней, или
+// метка о сервере, поднятом из копии (её номер не следующий): голова за ней могла
+// и не записаться (Restart).
 func (c *chainScan) scan(f *os.File, from, size int64) error {
 	_, err := ReadLines(f, from, size, func(line []byte, end int64, long bool) {
 		if long {
@@ -368,7 +371,7 @@ func (c *chainScan) scan(f *os.File, from, size int64) error {
 		switch {
 		case !own:
 			c.count(len(bytes.TrimSpace(line)) > 0, claimed, false)
-		case c.cur == nil || (r.Seq == c.cur.seq+1 && r.Prev == c.cur.hash):
+		case c.cur == nil || r.Prev == c.cur.hash && (r.Seq == c.cur.seq+1 || isMark(r)):
 			c.take(r)
 			c.end = end
 		default:
@@ -429,10 +432,10 @@ func (c *chainScan) fallbackHead(f *os.File, size int64) error {
 			c.count(lines.long || len(bytes.TrimSpace(line)) > 0, claimed, false)
 		case !own:
 		case c.cur == nil:
-			c.cur, bestAt, c.end = &receiptLink{hash: r.Hash, seq: r.Seq}, lines.pos, 0
+			c.cur, c.last, bestAt, c.end = &receiptLink{hash: r.Hash, seq: r.Seq}, r, lines.pos, 0
 		case r.Seq > c.cur.seq:
 			// Своя квитанция новее найденной в конце: та — копия прежней.
-			c.cur = &receiptLink{hash: r.Hash, seq: r.Seq}
+			c.cur, c.last = &receiptLink{hash: r.Hash, seq: r.Seq}, r
 			c.stale++
 		}
 		if c.cur != nil && bestAt-lines.pos > fallbackSpan {
@@ -479,7 +482,7 @@ func (c *chainScan) tornOwn(f *os.File, size int64) (bool, error) {
 		return false, nil
 	}
 	c.take(r)
-	c.end = 0
+	c.last, c.end = r, 0
 	return true, nil
 }
 

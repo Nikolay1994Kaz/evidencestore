@@ -82,10 +82,13 @@ func verifyGateway(g *GatewayProof, sealed evidence.Sealed, r *Report, trust Tru
 	add("the gateway verdict is in the chain (Merkle path)", checkInclusion(g.Entry, linkAt), fmt.Sprintf("link %d", g.Entry.LinkSeq))
 
 	err = nil
-	if !v.Clean() {
+	detail := fmt.Sprintf("seq %d, chaining %s", v.Seq, v.Link)
+	if v.Restored() { // разрыв назвал сам шлюз: сверка тела — в verifyReceipt, закрыто оно — в заметках
+		detail += ": " + v.Problem
+	} else if !v.Clean() {
 		err = fmt.Errorf("chaining %s, hash matches: %v, signature: %s; %s", v.Link, v.HashOK, orDash(v.Signature), v.Problem)
 	}
-	add("the entry is intact in the gateway chain (checked by the store at intake)", err, fmt.Sprintf("seq %d, chaining %s", v.Seq, v.Link))
+	add("the entry is intact in the gateway chain (checked by the store at intake)", err, detail)
 
 	if sealed.ContentType == gateway.ReceiptContentType {
 		verifyReceipt(v, time.Unix(0, sealed.ReceivedAt), r, trust, add)
@@ -163,6 +166,8 @@ func verifyReceipt(v gateway.Verdict, received time.Time, r *Report, trust Trust
 		err = fmt.Errorf("the receipt names gateway %q, seq %d, prev %s; the verdict %q, seq %d, prev %s", rc.Gateway, rc.Seq, short(rc.Prev), v.Writer, v.Seq, short(v.PrevHash))
 	case rc.Kid != v.Kid:
 		err = fmt.Errorf("the receipt names key %s, the verdict %s", orDash(rc.Kid), orDash(v.Kid))
+	default:
+		err = gateway.CheckRestored(v, rc)
 	}
 	add("the body is that very gateway receipt (hash recomputed)", err, short(v.Hash))
 	add("the gateway receipt is well-formed (parsed offline)", perr, fmt.Sprintf("gateway %s, seq %d", rc.Gateway, rc.Seq))
@@ -212,6 +217,9 @@ func (r Report) receiptNotes() []string {
 	case gateway.LinkOK:
 		n = append(n, "the store checked at intake that the gateway receipt chains to the gateway's previous one (prev and seq); that one is not in this bundle, a bundle over the source shows the chain")
 	}
+	if r.Gateway.Restored() {
+		n = append(n, restoredNote(r.BodyOpened))
+	}
 	switch {
 	case !r.BodyOpened:
 		n = append(n, "the body is not opened, so the gateway receipt's own signature cannot be checked from this bundle: only the store's verdict at intake speaks for it")
@@ -224,6 +232,15 @@ func (r Report) receiptNotes() []string {
 		n = append(n, "the signature shows who wrote the gateway receipt, the holder of the gateway key, and that it is unchanged; it does not show that what the receipt says is true")
 	}
 	return n
+}
+
+// restoredNote — чего метка о сервере, поднятом из копии, не доказывает. Тело её
+// открыто — она говорит это сама; закрыто — говорит только хранилище (P-1117).
+func restoredNote(open bool) string {
+	if !open {
+		return "that the server of the gateway was restored from a copy is only the store's word here: the body of the receipt that says so is closed, and nobody checked it. A store that lost receipts, or hides them, could say the same: ask it for this receipt with its body open, and the operator when and why the server was restored"
+	}
+	return "that its server was restored from a copy is the word of the gateway: whoever holds its key could write it to hide receipts; ask the operator when and why the server was restored"
 }
 
 func short(h string) string {

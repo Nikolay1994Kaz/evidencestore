@@ -373,6 +373,19 @@ func TestActionsSeeAChangedReceipt(t *testing.T) {
 	if st := a.Status(); st.NotIntact != 1 || len(st.Problems) != 1 || st.Sources[0].NotIntact != 1 {
 		t.Errorf("the status: %+v", st)
 	}
+	// И в показателях страницы — своим рядом сервера: у офиса без страницы
+	// одобрений другого места нет.
+	_, sum, err := NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServerWith(new(Index), ServerConfig{TokenSHA256: sum, Actions: a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := metricOf(srv.Metrics(), "esview_action_receipts_not_intact", "server", pg.source().Name); n != 1 {
+		t.Errorf("the number of broken receipts of the server: %v", n)
+	}
 
 	other := pg.source()
 	other.Keys = gateway.OneKey(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize)).Public().(ed25519.PublicKey))

@@ -755,7 +755,7 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time, b *telBatc
 		if m := clip(token(rec.attrs["model"]), 128); m != "" && !clientsOwn[rec.attrs["query_source"]] {
 			t.model = m
 		}
-		if s, err := strconv.Atoi(rec.attrs["http.response.status_code"]); err == nil {
+		if s, ok := statusOf(rec.attrs["http.response.status_code"]); ok {
 			t.status = s
 			t.lastErr = s >= 400
 			if t.lastErr {
@@ -773,7 +773,7 @@ func (g *Gateway) observe1(who person, rec *telRecord, now time.Time, b *telBatc
 	case "api_error":
 		t.errs++
 		t.lastErr = true
-		if s, err := strconv.Atoi(firstOf(rec.attrs, "status_code", "http.response.status_code")); err == nil {
+		if s, ok := statusOf(firstOf(rec.attrs, "status_code", "http.response.status_code")); ok {
 			t.status = s
 		}
 		t.errText = clip(g.args.redact(rec.attrs["error"]), 200)
@@ -1027,13 +1027,24 @@ func micros(usd string) int64 {
 	return int64(math.Round(v * 1e6))
 }
 
-// num — число из атрибута; не число — 0.
+// maxTokens — больше токенов за один ответ не бывает: число пишет клиент, и
+// переполнить им счёт (stats.tokens) нельзя.
+const maxTokens = 10_000_000_000
+
+// num — число токенов из атрибута; не число или больше maxTokens — 0.
 func num(s string) int64 {
 	n, err := strconv.ParseInt(s, 10, 64)
-	if err != nil || n < 0 {
+	if err != nil || n < 0 || n > maxTokens {
 		return 0
 	}
 	return n
+}
+
+// statusOf — статус ответа HTTP из атрибута. Его тоже пишет клиент, а в
+// показателях статус — метка: каждое новое число заводило бы свой ряд.
+func statusOf(s string) (int, bool) {
+	n, err := strconv.Atoi(s)
+	return n, err == nil && n >= 100 && n <= 599
 }
 
 // foundIn добавляет в счёт найденное в тексте: у вида — наибольшее из одного
@@ -1131,9 +1142,7 @@ func (g *Gateway) openTurn(who person, rec *telRecord, key string, at, now time.
 // closeTurn — квитанция ответа вопроса, и вопрос закрыт. Под g.tel.mu.
 func (g *Gateway) closeTurn(t *telTurn, now time.Time) {
 	delete(g.tel.turns, t.key)
-	for k := range t.found {
-		g.stats.add(&g.stats.exposed, k)
-	}
+	g.stats.expose(findCounts(t.found))
 	g.tel.keep(t.key, telTalk{approval: t.approval, sandbox: t.sandbox, req: t.req, promptID: t.promptID, at: now})
 	if g.tel.perUser[t.user]--; g.tel.perUser[t.user] <= 0 {
 		delete(g.tel.perUser, t.user)
@@ -1166,6 +1175,11 @@ func (g *Gateway) closeTurn(t *telTurn, now time.Time) {
 		if rb.Error == "" {
 			rb.Error = "api_error"
 		}
+	}
+	if status != 0 {
+		// Время не считается: это весь ход агента — десятки минут работы, а не
+		// ожидание ответа.
+		g.stats.answered(TelemetryRoute, "cloud", t.api, status, rb.Usage, -1)
 	}
 	ex := &exchange{g: g, req: t.req, user: t.user}
 	g.outcome(ex, now, rb)

@@ -391,6 +391,8 @@ try {
     Check ($r.Code -ne 0 -and $r.Text -match 'plain HTTP only to a loopback address' -and [IO.File]::ReadAllText($gateConf) -eq $before) "a local model over plain HTTP on another machine is refused"
     $r = Script "powershell.exe" $install @("-Bin", $Bin, "-Terms", "Romashka")
     Check ($r.Code -ne 0 -and $r.Text -match 'go with -LocalModel') "-Terms without -LocalModel is refused"
+    $r = Script "powershell.exe" $install @("-Bin", $Bin, "-LocalWhenDown", "on")
+    Check ($r.Code -ne 0 -and ($r.Text -replace '\s+', '') -match 'goeswithalocalmodel' -and [IO.File]::ReadAllText($gateConf) -eq $before) "-LocalWhenDown on without a local model is refused"
 
     # 5b. Локальная модель — к прежним настройкам, под Windows PowerShell 5.1:
     # маршрут остаётся, у него появляется адрес локальной модели; ключ и
@@ -420,6 +422,30 @@ try {
     $seen = Shared $upstreamLog
     $last = $seen.Substring($seen.LastIndexOf("POST /v1/chat/completions"))
     Check ($answer.StatusCode -eq 200 -and $last.Contains("Bearer sk-check") -and $last.Contains("what is a mutex")) "an ordinary request goes to the model API with the client's key"
+
+    # 5b2. Облако не отвечает (-LocalWhenDown, п. 148): облаком маршрута назван
+    # порт, который никто не слушает; отвечает локальная модель со своим ключом.
+    # Следующий запуск параметр помнит, off его снимает.
+    $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
+    $g.routes[0].upstream = "http://127.0.0.1:9/v1"
+    [IO.File]::WriteAllText($gateConf, ($g | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+    $r = Script "powershell.exe" $install @("-Bin", $Bin, "-LocalWhenDown", "on")
+    $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
+    Check ($r.Code -eq 0 -and $g.routes[0].when_down -eq "local" -and $r.Text -match 'and every request while 127\.0\.0\.1:9 does not answer') "-LocalWhenDown on: the route gets it, and the check of the settings names it"
+    $body = [Text.Encoding]::UTF8.GetBytes('{"model":"gpt-check","messages":[{"role":"user","content":"what is a barrier"}]}')
+    $answer = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Method Post -Uri "https://localhost:8443/openai/chat/completions" -ContentType "application/json" -Body $body `
+        -Headers @{ "x-es-token" = $ivanov; "Authorization" = "Bearer sk-check" }
+    $seen = Shared $upstreamLog
+    $last = $seen.Substring($seen.LastIndexOf("POST /v1/chat/completions"))
+    Check ($answer.StatusCode -eq 200 -and $last.Contains("Bearer sk-local-check") -and $last.Contains("what is a barrier")) "the model API does not answer: the local model does, with its own key and not the client's"
+    $r = Script "pwsh" $install @("-Bin", $Bin, "-LocalModel", "http://127.0.0.1:18080")
+    Check ($r.Code -eq 0 -and ([IO.File]::ReadAllText($gateConf) | ConvertFrom-Json).routes[0].when_down -eq "local") "the next run keeps it"
+    $r = Script "powershell.exe" $install @("-Bin", $Bin, "-LocalWhenDown", "off")
+    $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
+    Check ($r.Code -eq 0 -and -not $g.routes[0].PSObject.Properties["when_down"]) "-LocalWhenDown off takes it off the route"
+    $g.routes[0].upstream = "http://127.0.0.1:18080/v1"
+    [IO.File]::WriteAllText($gateConf, ($g | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+    Restart-Service -Name "esgate"
 
     # 5c. install-mcp.ps1: сервер esmcp службой, одной командой, под Windows
     # PowerShell 5.1. Базы нет (порт 9): сервер слушает и без неё. Сотрудник

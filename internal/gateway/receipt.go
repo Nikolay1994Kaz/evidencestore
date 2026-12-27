@@ -618,7 +618,7 @@ func (t *ReceiptTracker) Check(line []byte, received time.Time) Verdict {
 		}
 	case !seen && r.Prev == Genesis:
 		v.Link = LinkGenesis
-		if r.Seq != 1 && v.Problem == "" {
+		if r.Seq != 1 && !isMark(r) && v.Problem == "" {
 			v.Problem = fmt.Sprintf("a new gateway chain starts at seq %d, not 1", r.Seq)
 		}
 	case !seen:
@@ -635,6 +635,9 @@ func (t *ReceiptTracker) Check(line []byte, received time.Time) Verdict {
 }
 
 func linkProblem(r Receipt, last receiptLink) string {
+	if rest, ok := RestoredOf(r); ok {
+		return restoredProblem(r, rest, last)
+	}
 	switch {
 	case r.Prev == Genesis:
 		return fmt.Sprintf("the gateway started a new chain at seq %d after seq %d: receipts after seq %d may be lost", r.Seq, last.seq, last.seq)

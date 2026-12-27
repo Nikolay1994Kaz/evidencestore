@@ -55,7 +55,7 @@ func TestConfigStdioAsBefore(t *testing.T) {
 	}
 	// Поля сетевого режима без listen — ошибка: иначе их молча не было бы.
 	for _, extra := range []string{`"tls_cert": "c.pem", "tls_key": "k.pem"`, `"agents": [{"name": "a", "token_sha256": "` + hashA + `"}]`,
-		`"allowed_origins": ["https://x.example"]`, `"idle_close": "1m"`, `"users_file": "users.json"`} {
+		`"allowed_origins": ["https://x.example"]`, `"idle_close": "1m"`, `"users_file": "users.json"`, `"metrics_listen": "127.0.0.1:9471"`} {
 		if _, err := loadConfig(write(t, `{`+common+`, "agent": "support-bot", `+extra+`}`)); err == nil || !strings.Contains(err.Error(), "network mode") {
 			t.Errorf("%s without listen: %v", extra, err)
 		}
@@ -159,6 +159,7 @@ func TestConfigNetwork(t *testing.T) {
 		"any origin":                         `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}], "allowed_origins": ["*"]`,
 		"a negative idle_close":              `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}], "idle_close": "-1s"`,
 		"no port":                            `"listen": "127.0.0.1", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}]`,
+		"metrics without a host":             `"listen": "127.0.0.1:8444", "metrics_listen": "9471", "agents": [{"name": "a", "token_sha256": "` + hashA + `"}]`,
 		"an agent that owns itself":          `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "` + hashA + `", "owner": "a"}]`,
 		"an owner with a newline":            `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "` + hashA + `", "owner": "b\nc"}]`,
 		"the hash of an empty token":         `"listen": "127.0.0.1:8444", "agents": [{"name": "a", "token_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]`,

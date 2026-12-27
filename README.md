@@ -79,7 +79,7 @@ Other trials on your own machine, five to ten minutes each: [Claude Code behind 
 
 | Part | What it does | Tried on |
 |---|---|---|
-| [`esgate`](docs/llm-gateway.md), the gateway | Claude Code, Codex and clients of the OpenAI API go through it with their own logins. Each request is recorded under a personal token. [What is private](docs/private-requests.md) can go to a model of your own instead of the cloud | The real APIs of Anthropic and OpenAI; load on a stand-in |
+| [`esgate`](docs/llm-gateway.md), the gateway | Claude Code, Codex and clients of the OpenAI API go through it with their own logins. Each request is recorded under a personal token. [What is private](docs/private-requests.md) can go to a model of your own instead of the cloud, and so can the rest [while the cloud does not answer](docs/llm-gateway.md#when-the-cloud-does-not-answer) | The real APIs of Anthropic and OpenAI; load on a stand-in |
 | [`esmcp`](docs/mcp-server.md) for [PostgreSQL](docs/postgres.md) | The agent's SQL runs within the [rules](docs/rules.md): which tables, how many rows, how often. A change over the limit is rolled back. The collector sees changes made past it, too | PostgreSQL 16 and 17, a cluster with failover |
 | `esmcp` for [1C:Enterprise](docs/1c.md) | The same rules and receipts for a 1C base, through a small extension | The training version of the platform |
 | `esmcp` for [systems with an HTTP API](docs/http.md) | Reads the record, changes it, reads it again. Ready descriptions for Jira, Yandex Tracker, amoCRM, Bitrix24, МойСклад, Kaspi and Ozon, and [your own](docs/http-description.md) | A live Jira Cloud; the others on stand-ins |
@@ -114,6 +114,7 @@ docker compose exec -T store add-collector web1 > web1.tgz   # then, on the host
 | You want | Page |
 |---|---|
 | Every step, an answers file, certificates, updates | [Linux](docs/install-linux.md) · [Windows](docs/install-windows.md) · [Docker](docs/install-docker.md) · [by hand](docs/install-by-hand.md) |
+| A copy of the office server every night, and a new server from it | [Back up the office server](docs/backup.md) |
 | Single programs | [Releases](https://github.com/Nikolay1994Kaz/evidencestore/releases), with checksums and build attestations ([check a download](docs/install.md#check-a-download)) |
 | To build it | Go 1.26.12 or newer: `go install github.com/Nikolay1994Kaz/evidencestore/cmd/...@latest` ([Development](docs/development.md)) |
 
@@ -149,7 +150,7 @@ Measured on one laptop with all parts and the databases on it; your servers will
 ## How it was tested
 
 - Every push runs the tests with the race detector, a live PostgreSQL, the installers on clean Linux and Windows machines, Docker, and the programs for Windows and macOS on those systems.
-- More than 3,900 bugs were put into the code one at a time, to see that a test notices each.
+- More than 4,300 bugs were put into the code one at a time, to see that a test notices each.
 - Simulations crash the store, turn its clock and let its owner cheat, and compare the result with a model.
 - A whole office was played with real models, PostgreSQL, 1C and Jira, and a cluster was killed under load.
 
@@ -170,7 +171,7 @@ The ones to know before a pilot; [all of them](docs/limitations.md):
 | You are | Start with |
 |---|---|
 | New here | [Quick start](docs/quick-start.md), [How it works](docs/how-it-works.md) |
-| The administrator | [Install](docs/install.md), [People and tokens](docs/people-and-tokens.md), [Rules](docs/rules.md), [Monitoring](docs/monitoring.md), [Troubleshooting](docs/troubleshooting.md) |
+| The administrator | [Install](docs/install.md), [People and tokens](docs/people-and-tokens.md), [Rules](docs/rules.md), [Monitoring](docs/monitoring.md), [Graphs](docs/graphs.md), [Troubleshooting](docs/troubleshooting.md) |
 | A manager | [The manager's page](docs/manager-page.md), [Approvals](docs/approvals.md) |
 | An auditor | [What is proven](docs/what-is-proven.md), [Check a proof in the browser](docs/check-in-browser.md) |
 | A developer | [Describe a system of your own](docs/http-description.md), [Gateway receipts](docs/receipts.md), [Development](docs/development.md) |

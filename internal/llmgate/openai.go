@@ -265,6 +265,7 @@ func (e *apiError) name() string {
 func (w *watcher) chatEvent(data []byte) {
 	if string(data) == "[DONE]" {
 		w.complete = true
+		w.began = w.began || w.errType == "" // пустой ответ — тоже ответ
 		return
 	}
 	var ev struct {
@@ -314,6 +315,8 @@ func (w *watcher) chatEvent(data []byte) {
 	w.usage.merge(ev.Usage.wire())
 	if ev.Error != nil {
 		w.errType = ev.Error.name()
+	} else {
+		w.began = true
 	}
 }
 
@@ -463,6 +466,7 @@ func (w *watcher) responsesEvent(data []byte) {
 		w.unparsed = true
 		return
 	}
+	w.begins(ev.Type)
 	switch ev.Type {
 	case "response.content_part.added":
 		if ev.Part != nil && (ev.Part.Type == "output_text" || ev.Part.Type == "refusal") {

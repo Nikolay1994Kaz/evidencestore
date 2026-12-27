@@ -299,6 +299,9 @@ Every command takes `-config FILE`. The commands of the operator talk to the run
 | `-once` | Reads and sends what is there, then ends |
 | `-promises` | Lists the numbers of the records the store has signed a promise for |
 | `-setup-sql` | Prints the SQL that prepares the database for a `postgres` source |
+| `-restored -copied TIME` | Once, on a server that came back from a copy, with the collector stopped: the sources go on from the copy. Prints the command for the store's host ([When the spool comes from an old copy](configuration.md#when-the-spool-comes-from-an-old-copy)). `TIME` is when the copy was finished, such as `2026-12-27T03:00:00Z` |
+| `-logs-lost` | With `-restored`: the log a source was reading is lost for good, so it goes on without it |
+| `-with-store` | With `-restored`: the store came back from the same copy, so there is nothing to run on its host |
 
 ## eswitness
 
@@ -348,6 +351,7 @@ esverify -proof proof.json -store-key store.pub -tsa-trust tsa.crt
 | `sign -key FILE -gateway NAME -file RECEIPTS [-head FILE]` | Signs the steps from standard input and adds them to the file |
 | `verify -gateway-key KEY -file RECEIPTS` | Checks the format, the signature and the chain of every receipt. `-gateway-key` may be repeated |
 | `jws -file RECEIPTS` | Prints every receipt as a compact JWS |
+| `restored -key FILE -gateway NAME -file RECEIPTS -copied TIME [-head FILE]` | Once, on a server that came back from a copy, before the gateway starts: a receipt that says so, and the numbers go on from the clock ([After a restore from a copy](receipts.md#after-a-restore-from-a-copy)) |
 
 Code 1: a receipt does not verify, or a step was refused.
 
@@ -362,7 +366,16 @@ They are in the archive for Linux and in the zip for Windows. A second run witho
 | `install-mcp.sh` | `install-mcp.ps1` | A server before a database, 1C or an HTTP system, and the page of approvals |
 | `install-store.sh` | `install-store.ps1` | The evidence store and the collectors. On Windows: the collectors, with a store on Linux |
 | `install-chat.sh` | | The employees' chat |
+| `install-backup.sh` | | A copy of the office server every night, and a server from such a copy ([Back up the office server](backup.md)). `install.sh --backup` and `--restore` call it |
 | | `setup-client.ps1` | An employee's machine, when `essetup.exe` may not be used |
 | | `gpo-share.ps1` | The shared folder for a group policy |
+
+`install-backup.sh` leaves one more command on the server, `esbackup`:
+
+| Command | What it does |
+|---|---|
+| `esbackup now` | Makes a copy now |
+| `esbackup status` | When the last copy was made, and whether it is whole. Code 1: it is not, or it is older than two days |
+| `esbackup check FILE [--password-file FILE]` | Reads a copy to its end and compares it with its own list |
 
 Their options are on the pages [Install on Linux](install-linux.md) and [Install on Windows](install-windows.md).

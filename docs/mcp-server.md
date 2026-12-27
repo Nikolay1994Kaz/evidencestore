@@ -350,6 +350,7 @@ The password does not go in clear text over an open network. The database may as
 | `agents` | list | none | Agents with tokens of this server: `name` (1 to 128 characters), `token_sha256` (64 hex) and `owner`, the person who answers for the agent. Each agent has a token of its own. With `approvals` every entry needs an `owner` |
 | `allowed_origins` | list | empty | Exact values of the `Origin` header the server accepts. A request with any other `Origin` is refused |
 | `idle_close` | duration | `"5m"` | A connection to the database without calls for this long is closed. The next call opens a new one and checks the role again. `"0s"`: never |
+| `metrics_listen` | host:port | no page | Address of the `/metrics` page, for example `127.0.0.1:9471`: calls, changes and what the rules stopped, without names of agents ([Monitoring](monitoring.md#the-servers-before-databases-and-systems)). Each server on a machine needs a port of its own |
 
 The network mode needs `agents` or `users_file`. `agent` and `owner` at the top of the file are for stdio only. The settings of this table except `listen` are refused over stdio.
 
@@ -403,6 +404,7 @@ The server writes these files. Keep them apart:
 - **`head` must not lie in the receipts folder**, and the server must be able to write it. Otherwise the server does not start.
 - **One file for each server.** The head holds what the server's limits count, folded by the server's own system. A server of 1C on the file of a PostgreSQL server, or the other way round, is refused at start.
 - **You may rotate the receipts file** (`mv`, `copytruncate`, compression, another directory). The limits and the settling of actions do not read it, so neither a rotation nor a damaged or copied line changes them.
+- **After [a restore from a copy](backup.md)** the server goes on from the state that is in the head of the copy. The limits and the settling of actions hold also when the receipts file was rotated before the copy.
 - **If the head or `<head>.state` is lost**, the server rebuilds the state from the current receipts file and writes a WARN to its log. The limits hold, and the first call waits: about a minute for 300,000 receipts. An action cut off before a rotation is then not settled, and the window does not count what lies only in rotated files.
 - **`actions` and the undo tools read the whole receipts file at every call** and check every signature. With hundreds of thousands of receipts in one file a call takes seconds. After a rotation the calls are fast again, but the agent's undo tools no longer find an action from the rotated file. The operator's [`esundo`](undo.md) goes by the transaction id and does not need the file.
 

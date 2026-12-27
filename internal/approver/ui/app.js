@@ -68,6 +68,7 @@ const whoText = (r, dept) => r.agent + (dept ? " (" + dept + ")" : "") + (r.clie
 const STATUS = {
   waiting: "ждёт решения", allowed: "разрешено, агент ещё не выполнил", used: "разрешено и выполнено",
   denied: "запрещено", expired: "разрешение прошло", again: "агент спросил заново", late: "никто не решил",
+  void: "больше не действует",
 };
 // OUTCOMES — чем кончилось действие, которое пошло по одобрению.
 const OUTCOMES = { committed: "разрешено и выполнено", pending: "разрешено, выполняется", unknown: "разрешено, чем кончилось — неизвестно" };
@@ -207,6 +208,8 @@ async function refresh() {
     live(true);
     $("problem").hidden = !data.problems;
     $("problem").textContent = data.problems ? "Квитанций с нарушенной подписью или цепочкой: " + num(data.problems) + ". Решать по таким нельзя; покажите это администратору." : "";
+    $("restored").hidden = !data.restored;
+    $("restored").textContent = data.restored ? "Сервер поднят из копии, снятой " + stamp(data.restored.copied) + ". Запросов и решений между ней и поломкой эта страница не знает: прежний сервер мог успеть их выполнить." : "";
     draw();
     followOpen();
   } catch (e) {
@@ -323,6 +326,10 @@ function content(d, said) {
 // earlier — такое же изменение этого агента уже ушло: решают о повторе.
 function earlier(d) {
   const e = d.earlier;
+  if (e.outcome === "lost") {
+    return el("div", { class: "box bad", text: "О том же агент просил " + stamp(e.time) + " (действие " + e.id + (e.by ? ", разрешение — " + e.by : "") + "). С тех пор сервер подняли из копии, и выполнил ли агент это до поломки, здесь не видно. " +
+      "Прежде чем разрешать, посмотрите " + (isRecord(d) ? "запись в системе." : "в базе.") });
+  }
   const first = "Это повтор: такое же изменение этого агента уже " + (e.outcome === "committed" ? "выполнено " : "отправлено ") + stamp(e.time) + " (действие " + e.id + (e.by ? ", разрешение — " + e.by : "") + "). ";
   return el("div", { class: "box " + (e.outcome === "committed" ? "warn" : "bad"), text: first + (e.outcome === "committed" ? "Разрешите — оно выполнится ещё раз." :
     (e.outcome === "pending" ? "Исхода ещё нет: дождитесь его. " : "Чем оно кончилось, неизвестно, и оно могло пройти. ") + "Прежде чем разрешать, посмотрите " + (isRecord(d) ? "запись в системе." : "в базе.")) });
@@ -384,6 +391,8 @@ function outcome(d) {
   case "denied": return box("bad", "Запретил(а) " + d.by + ", " + stamp(d.at) + ". Агент это действие не выполнит.", ...words);
   case "expired": return box("warn", d.by + " разрешал(а) в " + clock(d.at) + ", но агент за " + state.me.valid_minutes + " минут не повторил вызов. Можно разрешить снова.");
   case "again": return box("plain", (d.by ? d.by + " разрешал(а) " + stamp(d.at) + ", но агент не успел повторить вызов. " : "") + "Агент спросил о том же заново: решать — о новом запросе.");
+  case "void": return box("plain", (d.by ? d.by + " разрешал(а) " + stamp(d.at) + ". " : "") + "С тех пор сервер подняли из копии, и этот запрос он забыл: разрешение по нему уже не сработает. Если изменение ещё нужно, агент спросит заново. " +
+    "Выполнил ли он его до поломки, здесь не видно: посмотрите " + (isRecord(d) ? "запись в системе." : "в базе."));
   case "late": return box("plain", "За " + state.me.wait_hours + " " + forms(state.me.wait_hours, "час", "часа", "часов") + " никто не решил. Если изменение ещё нужно, агент спросит заново.");
   }
   return null;

@@ -250,8 +250,8 @@
   {
    "name": "P14 поломка записи гейтвея не валит пакет",
    "file": "internal/proof/gateway.go",
-   "old": "\tif !v.Clean() {\n\t\terr = fmt.Errorf(\"chaining %s",
-   "new": "\tif false {\n\t\terr = fmt.Errorf(\"chaining %s"
+   "old": "\t} else if !v.Clean() {\n\t\terr = fmt.Errorf(\"chaining %s",
+   "new": "\t} else if false {\n\t\terr = fmt.Errorf(\"chaining %s"
   },
   {
    "name": "S25 повторы не считаются",

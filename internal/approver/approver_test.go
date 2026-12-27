@@ -104,6 +104,24 @@ func (b *bench) start() {
 	}
 }
 
+// restart — сервер подняли из копии, снятой только что, и службу запустили заново.
+func (b *bench) restart() {
+	b.t.Helper()
+	b.restartFrom(b.now)
+	b.start()
+	b.poll()
+}
+
+func (b *bench) restartFrom(copied time.Time) {
+	b.t.Helper()
+	for _, c := range []*gateway.Chain{&b.chain, &b.own} {
+		c.Now = func() time.Time { return b.now }
+		if _, done, err := c.Restart(copied); err != nil || done {
+			b.t.Fatalf("restart: %v, %v", done, err)
+		}
+	}
+}
+
 // append — квитанция сервера шага step о действии id.
 func (b *bench) append(id, step string, body map[string]any) {
 	b.t.Helper()
@@ -572,6 +590,183 @@ func TestRepeatIsNamed(t *testing.T) {
 	b.now = b.now.Add(approval.Wait + time.Minute)
 	if d := b.open("t-petrova", b.ask(id(8), "ivanov", drop, 60)); d.Earlier != nil {
 		t.Errorf("a day later: %+v", d.Earlier)
+	}
+	// И на сервере из копии: о спрошенном уже на нём всё известно.
+	b.restart()
+	b.now = b.now.Add(time.Second)
+	fresh := map[string]any{"sql": "UPDATE stock SET n = n - 7"}
+	b.ask(id(9), "ivanov", fresh, 60)
+	if d := b.open("t-petrova", b.ask(id(10), "ivanov", fresh, 60)); d.Earlier != nil {
+		t.Errorf("asked after the restore and not done: %+v", d.Earlier)
+	}
+}
+
+// ⭐ Сервер подняли из копии (п. 149): запросы из неё решать не о чем — ни
+// ждущий, ни разрешённый; о том же спросили снова — страница говорит, что
+// прежний мог и выполниться. Решённое до копии и выполненное — как было, и
+// решения службы, поднятой из копии, на месте.
+func TestRequestsAfterARestore(t *testing.T) {
+	b := newBench(t)
+	id := func(n int) string { return fmt.Sprintf("20261222T1002%02dZ-aabbccddeeff", n) }
+	sql := func(n int) map[string]any {
+		return map[string]any{"sql": fmt.Sprintf("UPDATE stock SET n = n - %d", n)}
+	}
+	for n := 1; n <= 4; n++ {
+		b.ask(id(n), "ivanov", sql(n), 60)
+		b.now = b.now.Add(time.Second)
+	}
+	b.decide("t-petrova", "0."+id(2), true, "")
+	b.decide("t-petrova", "0."+id(3), false, "нельзя")
+	b.decide("t-petrova", "0."+id(4), true, "")
+	ran := map[string]any{"agent": "ivanov", "sql": "UPDATE stock SET n = n - 4", "outcome": "committed", "approved": map[string]any{"id": id(4), "by": "petrova"}}
+	b.append(id(10), "intent", ran)
+	b.append(id(10), "outcome", ran)
+	b.restart()
+	want := map[string]string{id(1): Void, id(2): Void, id(3): Denied, id(4): Used}
+	list := b.requests("t-petrova")
+	for _, r := range list {
+		if r.Status != want[r.ID] || !r.Until.IsZero() || r.ID == id(2) && r.By != "petrova" {
+			t.Errorf("%s: %s by %s until %v, want %s", r.ID, r.Status, r.By, r.Until, want[r.ID])
+		}
+	}
+	if len(list) != len(want) {
+		t.Errorf("%d requests, want %d", len(list), len(want))
+	}
+	for _, n := range []int{1, 2} {
+		if code, why := b.decide("t-petrova", "0."+id(n), true, ""); code != 409 || !strings.Contains(why, "restored from a copy") || !strings.Contains(why, "ask again") {
+			t.Errorf("a decision on %s: %d %s", id(n), code, why)
+		}
+	}
+
+	// Агент просит заново: решать — можно, а о прежнем запросе сказано.
+	for n, earlier := range map[int]*Earlier{
+		1: {ID: id(1), Outcome: "lost"}, 2: {ID: id(2), By: "petrova", Outcome: "lost"},
+		3: nil, // запрещённое прежний сервер выполнить не мог
+		4: {ID: id(10), By: "petrova", Outcome: "committed"}, 5: nil,
+	} {
+		d := b.open("t-petrova", b.ask(id(20+n), "ivanov", sql(n), 60))
+		if d.Status != Waiting || (d.Earlier == nil) != (earlier == nil) {
+			t.Errorf("%d: %s, earlier %+v, want %+v", n, d.Status, d.Earlier, earlier)
+			continue
+		}
+		if e := d.Earlier; e != nil && (e.ID != earlier.ID || e.By != earlier.By || e.Outcome != earlier.Outcome || e.Time.IsZero()) {
+			t.Errorf("%d: earlier %+v, want %+v", n, e, earlier)
+		}
+		if code, why := b.decide("t-petrova", "0."+id(20+n), true, ""); code != 200 {
+			t.Errorf("%d: a decision on the new request: %d %s", n, code, why)
+		}
+	}
+	for _, r := range b.requests("t-petrova") {
+		if want[r.ID] == Void && r.Status != Void {
+			t.Errorf("%s after the agent asked again: %s", r.ID, r.Status)
+		}
+	}
+}
+
+// restored — строка о подъёме из копии, как её отдаёт список запросов.
+func (b *bench) restored(token string) *struct{ Copied, At time.Time } {
+	b.t.Helper()
+	var out struct {
+		Restored *struct{ Copied, At time.Time }
+	}
+	if code := b.call(token, "GET", "/api/requests", nil, &out); code != 200 {
+		b.t.Fatalf("the list for %s: %d", token, code)
+	}
+	return out.Restored
+}
+
+// Забытое при подъёме — без предела по времени: прежний сервер мог его выполнить,
+// когда бы агент ни спросил снова (P-1114). Пока такое же не выполнили уже здесь:
+// разрешивший это прочёл.
+func TestForgottenAtARestoreHasNoTerm(t *testing.T) {
+	sql := func(n int) map[string]any {
+		return map[string]any{"sql": fmt.Sprintf("UPDATE stock SET n = n - %d", n)}
+	}
+	defer func(n int) { asksPage = n }(asksPage)
+	asksPage = 3 // между ними — больше, чем читается за раз
+	for _, later := range []time.Duration{20 * time.Hour, 25 * time.Hour, 72 * time.Hour, 60 * 24 * time.Hour} {
+		b := newBench(t)
+		id := func(n int) string { return fmt.Sprintf("20261222T1003%02dZ-aabbccddeeff", n) }
+		b.ask(id(1), "ivanov", sql(1), 60)
+		b.now = b.now.Add(time.Second)
+		b.ask(id(2), "ivanov", sql(2), 60)
+		b.decide("t-petrova", "0."+id(2), false, "нельзя")
+		b.restart()
+		b.now = b.now.Add(later)
+		for n := range 7 {
+			b.ask(id(30+n), "ivanov", sql(1000+n), 60)
+		}
+		first := b.open("t-petrova", b.ask(id(11), "ivanov", sql(1), 60))
+		if e := first.Earlier; e == nil || e.ID != id(1) || e.Outcome != "lost" {
+			t.Errorf("%s after the restore the repeat of a forgotten request says %+v", later, e)
+		}
+		if d := b.open("t-petrova", b.ask(id(12), "ivanov", sql(2), 60)); d.Earlier != nil {
+			t.Errorf("%s: a denied request ran nowhere: %+v", later, d.Earlier)
+		}
+		// Запретили — и о следующем говорится то же. Выполнили после подъёма —
+		// сутки говорится об этом, а дальше ни о чём: разрешивший это прочёл.
+		b.decide("t-petrova", "0."+id(11), false, "сперва посмотрю")
+		if d := b.open("t-petrova", b.ask(id(13), "ivanov", sql(1), 60)); d.Earlier == nil || d.Earlier.ID != id(1) {
+			t.Errorf("%s: asked twice and not done: %+v", later, d.Earlier)
+		}
+		b.decide("t-petrova", "0."+id(13), true, "")
+		done := map[string]any{"agent": "ivanov", "sql": "UPDATE stock SET n = n - 1", "outcome": "committed", "approved": map[string]any{"id": id(13), "by": "petrova"}}
+		b.append(id(14), "intent", done)
+		b.append(id(14), "outcome", done)
+		b.now = b.now.Add(time.Second)
+		if d := b.open("t-petrova", b.ask(id(15), "ivanov", sql(1), 60)); d.Earlier == nil || d.Earlier.ID != id(14) || d.Earlier.Outcome != "committed" {
+			t.Errorf("%s: done after the restore: %+v", later, d.Earlier)
+		}
+		b.now = b.now.Add(25 * time.Hour)
+		if d := b.open("t-petrova", b.ask(id(16), "ivanov", sql(1), 60)); d.Earlier != nil {
+			t.Errorf("%s: a day after it was done here: %+v", later, d.Earlier)
+		}
+	}
+}
+
+// Такое же выполнили до копии, раньше забытого запроса или позже: о забытом
+// говорится всё равно — то, что было до подъёма, о нём не отвечает.
+func TestForgottenNextToWhatRanBefore(t *testing.T) {
+	sql := map[string]any{"sql": "UPDATE stock SET n = n - 1"}
+	for _, forgotten := range []int{1, 2} { // первым спросили его или то, что выполнено
+		b := newBench(t)
+		id := func(n int) string { return fmt.Sprintf("20261222T1005%02dZ-aabbccddeeff", n) }
+		for n := 1; n <= 2; n++ {
+			b.ask(id(n), "ivanov", sql, 60)
+			if n != forgotten {
+				b.decide("t-petrova", "0."+id(n), true, "")
+				done := map[string]any{"agent": "ivanov", "sql": "UPDATE stock SET n = n - 1", "outcome": "committed", "approved": map[string]any{"id": id(n), "by": "petrova"}}
+				b.append(id(9), "intent", done)
+				b.append(id(9), "outcome", done)
+			}
+			b.now = b.now.Add(time.Minute)
+		}
+		b.restart()
+		b.now = b.now.Add(48 * time.Hour)
+		if d := b.open("t-petrova", b.ask(id(11), "ivanov", sql, 60)); d.Earlier == nil || d.Earlier.ID != id(forgotten) || d.Earlier.Outcome != "lost" {
+			t.Errorf("forgotten was request %d: %+v", forgotten, d.Earlier)
+		}
+	}
+}
+
+// Сервер подняли из копии — на странице неделю стоит строка об этом: запросов
+// между копией и поломкой она не знает.
+func TestListSaysTheServerWasRestored(t *testing.T) {
+	b := newBench(t)
+	b.ask(x, "ivanov", map[string]any{"sql": "DELETE FROM cart"}, 60)
+	if r := b.restored("t-petrova"); r != nil {
+		t.Fatalf("nobody restored it: %+v", r)
+	}
+	b.now = b.now.Add(3 * time.Hour)
+	copied, at := b.now.Add(-2*time.Hour).Truncate(time.Second), b.now
+	b.restartFrom(copied)
+	b.start()
+	b.poll()
+	for after, want := range map[time.Duration]bool{0: true, 7*24*time.Hour - time.Minute: true, 7*24*time.Hour + time.Minute: false} {
+		b.now = at.Add(after)
+		if r := b.restored("t-sidorova"); (r != nil) != want || want && (!r.Copied.Equal(copied) || !r.At.Equal(at)) {
+			t.Errorf("%s after the restore: %+v", after, r)
+		}
 	}
 }
 

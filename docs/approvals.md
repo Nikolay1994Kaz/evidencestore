@@ -11,7 +11,7 @@ On this page:
 - [When a change waits](#when-a-change-waits)
 - [What happens, step by step](#what-happens-step-by-step)
 - [What the person sees](#what-the-person-sees)
-- [What an approval is good for](#what-an-approval-is-good-for)
+- [What an approval is good for](#what-an-approval-is-good-for): [after a restore from a copy](#after-a-restore-from-a-copy)
 - [Who may decide](#who-may-decide)
 - [How long a call waits](#how-long-a-call-waits)
 - [Set it up with the installer](#set-it-up-with-the-installer)
@@ -112,6 +112,7 @@ A request has one of these states:
 | разрешение прошло | The 15 minutes are over and the agent has not used the approval. The request is in the second list, with the name and the time of the earlier approval, and can be allowed again |
 | агент спросил заново | The agent has asked about the same change again. Decide on the newer request |
 | никто не решил | Nobody has decided within 24 hours. The agent has to ask again |
+| больше не действует | The server came back from a copy and has forgotten this request ([more](#after-a-restore-from-a-copy)). The agent has to ask again |
 
 ## What an approval is good for
 
@@ -127,6 +128,14 @@ How requests are counted:
 - The same change asked for again, while the first request waits, is not a second request.
 - No more than 32 requests of one agent wait at once. The next change is stopped without a request until people decide on some of them. An allowed request counts until the agent has used it or its 15 minutes are over.
 - A request that the agent has made again gives way on the page to the newer one. This happens when the approval ran out, or when the change has grown.
+
+### After a restore from a copy
+
+A server that [came back from last night's copy](backup.md) does not know what the lost one did after it. A request that waits in the copy, or is allowed there, may have been carried out before the failure. If the old yes still worked, the change could be made twice.
+
+So the restored server forgets every request that has not been carried out in the copy, the allowed ones too. The page shows them as «больше не действует», and a call with such a number is refused. The agent asks again. Then the page says above the new request that the same was asked before the restore, by whom it was allowed, and that nobody can see here whether it was made. It says so however much time has passed, until the same change has been made after the restore. **Look into the database or the system before you allow it.**
+
+A request made after the copy and before the failure is not known here at all. So for a week the page has a line at its top: the server came back from a copy of that time, and what was asked and allowed after it is not here.
 
 ## Who may decide
 
@@ -322,6 +331,7 @@ The file is `approve.json` by default (`-config`). Relative paths count from its
 | `servers[].gateway_key` | text | required, or `gateway_keys` | The public key of the server (`esmcp -pubkey`) |
 | `servers[].gateway_keys` | list | none | The same as a list of keys with terms, after [a change of the key](receipts.md#keys) |
 | `view_log` | path | the log of the service | Who opened which request, one line of JSON for each |
+| `metrics_listen` | host:port | no page | Address of the `/metrics` page, for example `127.0.0.1:9468`: how many requests wait and for how long ([Monitoring](monitoring.md#the-page-of-approvals-and-the-witness)) |
 | `log` | path | stderr; for a Windows service `esapprove.log` next to the settings | The log of the service |
 
 | Flag | What it does |

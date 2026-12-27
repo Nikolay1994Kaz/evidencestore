@@ -263,32 +263,32 @@
   {
    "name": "M1 имя модели меняется и у запроса в облако",
    "file": "internal/llmgate/llmgate.go",
-   "old": "if allowed && (ex.private != nil || ex.task) && t.route.PrivateModel != \"\" && enc == \"\" {",
-   "new": "if allowed && t.route.PrivateModel != \"\" && enc == \"\" {"
+   "old": "\t\tupstream = t.route.Private.Host\n\t\tsend, modelSent = forLocal(t.route, body, enc)\n",
+   "new": "\t\tupstream = t.route.Private.Host\n\t}\n\tif allowed {\n\t\tsend, modelSent = forLocal(t.route, body, enc)\n"
   },
   {
    "name": "M2 служебный запрос чата уходит с именем модели облака",
    "file": "internal/llmgate/llmgate.go",
-   "old": "if allowed && (ex.private != nil || ex.task) && t.route.PrivateModel",
-   "new": "if allowed && (ex.private != nil) && t.route.PrivateModel"
+   "old": "\t\tupstream = t.route.Private.Host\n\t\tsend, modelSent = forLocal(t.route, body, enc)\n",
+   "new": "\t\tupstream = t.route.Private.Host\n\t}\n\tif ex.private != nil || ex.down != nil {\n\t\tsend, modelSent = forLocal(t.route, body, enc)\n"
   },
   {
    "name": "M3 личное уходит с именем модели облака",
    "file": "internal/llmgate/llmgate.go",
-   "old": "if allowed && (ex.private != nil || ex.task) && t.route.PrivateModel",
-   "new": "if allowed && (ex.task) && t.route.PrivateModel"
+   "old": "\t\tupstream = t.route.Private.Host\n\t\tsend, modelSent = forLocal(t.route, body, enc)\n",
+   "new": "\t\tupstream = t.route.Private.Host\n\t}\n\tif ex.task || ex.down != nil {\n\t\tsend, modelSent = forLocal(t.route, body, enc)\n"
   },
   {
    "name": "M4 квитанция не называет имя, под которым ушёл запрос",
    "file": "internal/llmgate/llmgate.go",
-   "old": "send, modelSent = b, t.route.PrivateModel",
-   "new": "send = b"
+   "old": "\t\t\treturn b, r.PrivateModel\n",
+   "new": "\t\t\treturn b, \"\"\n"
   },
   {
    "name": "M5 квитанция говорит о замене, а тело ушло прежним",
    "file": "internal/llmgate/llmgate.go",
-   "old": "send, modelSent = b, t.route.PrivateModel",
-   "new": "_, modelSent = b, t.route.PrivateModel"
+   "old": "\t\t\treturn b, r.PrivateModel\n",
+   "new": "\t\t\t_ = b\n\t\t\treturn body, r.PrivateModel\n"
   },
   {
    "name": "M6 длина запроса — тела клиента, а не отправленного",

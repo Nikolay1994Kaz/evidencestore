@@ -36,6 +36,7 @@ flowchart LR
 - **Everyone** in the chat may ask the office's own model.
 - **One group** of the chat may ask the cloud, up to a number of questions a day for each person.
 - **A private question** to the cloud goes to the office's own model instead ([Private requests](private-requests.md)).
+- **While the cloud does not answer**, the office's own model answers the questions to it ([While the cloud does not answer](#while-the-cloud-does-not-answer)).
 - **The journal.** In the gateway's [users file](people-and-tokens.md) the chat is a *service* named `webui`. With each request it names the employee by email, and the receipt is under that employee's name, with `"via": "webui"`. The [manager's page](manager-page.md) marks these rows «через чат» (through the chat).
 
 ## Before you start
@@ -138,7 +139,7 @@ To give the tools to one model with a large window, such as the cloud's, leave t
 
    For a person outside the group, the last line reads `/cloud: refused: no rule lets ivanov use it`.
 
-`--private-model` is the office's model that answers instead of the cloud: for what is private in a question, and for the titles of the conversations there.
+`--private-model` is the office's model that answers instead of the cloud: for what is private in a question, for the titles of the conversations there, and for everything while the cloud does not answer.
 
 ### What counts as a question
 
@@ -147,6 +148,20 @@ To give the tools to one model with a large window, such as the cloud's, leave t
 - **A question over the limit is refused** with `403` and a sentence for the employee. The count starts again at midnight by the gateway's clock.
 
 In the chat, a private question is answered under the name of the cloud's model. A note under the answer says that the office's model answered ([What the chat's people are told](#what-the-chats-people-are-told)).
+
+### While the cloud does not answer
+
+The API of the cloud can be out of reach or overloaded. The office's own model then answers in its place, with a note under the answer, and the next question after the cloud is back goes to the cloud again. Such an answer does not count against the limit, and it comes when the limit is used up too. A person outside the group is refused as before.
+
+An overloaded cloud is asked once more, a second later, before the office's own model answers. What counts as no answer is in [When the cloud does not answer](llm-gateway.md#when-the-cloud-does-not-answer).
+
+This is on from the run that adds the cloud. A chat whose cloud was there before this setting keeps it off until you ask for it:
+
+```sh
+sudo ./install-chat.sh --local-when-down
+```
+
+`--no-local-when-down` turns it off. Name the cloud's models with `--cloud-model`: they then stay in the chat's list also when the gateway was restarted while the cloud was down.
 
 ## People and groups
 
@@ -228,6 +243,10 @@ When a question to the cloud was answered by the office's own model, a note ends
 
 Later in the same conversation the note says that there was something private earlier. The note names kinds, never values.
 
+While the cloud does not answer, the note is another one:
+
+> *— Answered by our own model: the cloud does not answer right now. Your next questions go to the cloud again as soon as it does.*
+
 Three settings of `gate.json` control this. The installer writes them from `--language` and `--contact`, and turns the note on when there is a cloud:
 
 | Setting | Values | What it does |
@@ -257,6 +276,7 @@ The response receipt keeps the model's answer without the note, with `"note": tr
   - A question with personal data (an IIN, the number of a card, an account, a phone or a passport), a password, a mark "confidential" or a word from the company's list is answered by our model, even when you chose the cloud. A note under the answer says so. Pictures and scans are not checked: do not send them to the cloud.
   - After such a question the conversation stays with our model. To ask the cloud, start a new conversation without that data.
   - When the cloud's limit for the day is used up, ask our model. The cloud opens again tomorrow.
+  - When the cloud does not answer, our model answers in its place and says so under the answer. Your next question goes to the cloud as soon as it works again.
   - Questions and answers are recorded, and your manager sees them. Write in the chat what you would write in work email.
   - If the chat refuses and you do not see why, ask the administrator.
 
@@ -280,6 +300,8 @@ Such an assistant does not get its own knowledge bases. If it has to act on a do
 - **After `install-server.sh --force`,** which writes the gateway's settings without the chat's routes and rules, run `install-chat.sh` again without options.
 - **The gateway's address changed** (a new first `--name` of the server): run `install-chat.sh` again. It writes the new addresses on the service's line, and the token stays. A list of addresses that you widened by hand stays as it is, if it lets the new ones in.
 
+**A copy.** The accounts, the conversations and the documents are in the [nightly copy of the server](backup.md). The chat stands still for a moment while its database is copied, and nobody is signed out. A folder copied by hand from under a running chat may hold a database that does not open.
+
 To remove the chat:
 
 ```sh
@@ -302,6 +324,7 @@ The first command deletes the service and the container. The chat's data and set
 | `--cloud-key FILE` | needed with `--cloud` | A file with the cloud's key, one line |
 | `--cloud-model ID` | all that the API lists | A model of the cloud to show in the chat. Give it once for each |
 | `--private-model ID` | needed with `--cloud` | The office's model that answers instead of the cloud, by the name the local model lists |
+| `--local-when-down`, `--no-local-when-down` | on for a cloud that this run adds | That model also answers [while the cloud does not](#while-the-cloud-does-not-answer) |
 | `--cloud-group NAME` | `cloud` | The group of the chat whose people may ask the cloud |
 | `--cloud-limit N` | 50 | Questions a day to the cloud for each of them, 1 to 1,000,000 |
 | `--term WORD` | none | A word of the company that makes a question private, at least 3 letters. Give it once for each. These words take the place of the ones this installer was given before |
@@ -360,12 +383,12 @@ Do this when Open WebUI runs on another machine, or is there already. The exampl
    {
      "routes": [
        {"path": "/local", "api": "openai", "upstream": "http://127.0.0.1:4000/v1", "local": true},
-       {"path": "/cloud", "api": "openai", "upstream": "https://api.openai.com/v1", "private": "http://127.0.0.1:4000/v1"}
+       {"path": "/cloud", "api": "openai", "upstream": "https://api.openai.com/v1", "private": "http://127.0.0.1:4000/v1", "when_down": "local"}
      ]
    }
    ```
 
-   With Ollama behind `private`, name its model too, `"private_model": "qwen3:8b"`: Ollama answers only to its own names ([Private requests](private-requests.md)).
+   With Ollama behind `private`, name its model too, `"private_model": "qwen3:8b"`: Ollama answers only to its own names ([Private requests](private-requests.md)). `when_down` lets the same model answer [while the cloud does not](#while-the-cloud-does-not-answer).
 
 4. **Write the rules** into the file that `policy` of `gate.json` names:
 
@@ -421,6 +444,8 @@ Do this when Open WebUI runs on another machine, or is there already. The exampl
 | The chat shows no models | The chat does not reach the gateway, or the gateway does not trust the service | `journalctl -u esgate`: the log names who was refused and why |
 | "Your chat account has no access to the AI" | The email is of another domain, or its name belongs to somebody else on the users file | Correct the email in the chat, or add `email` to the person's line |
 | "This model is not open to you" for a person of the group | The group's name in the chat is not the one in the rules, or it has a comma or a `%` | Compare the names. The gateway's log says `the groups a service named are not taken`, with the reason, when it could not read them (at most 20 such lines a minute) |
+| `the gateway could not reach the model API` | The cloud does not answer, and nothing answers in its place | `--local-when-down`, or wait. The gateway's log names the address and the reason |
+| `the model API does not answer, and the gateway could not reach the office's own model either` | Neither of the two answers | Start the office's own model. The gateway's log names its address |
 | The model answers something else, or forgets the document | The question did not fit the model's window | Turn Builtin Tools off, give the model a larger window, or attach a shorter document |
 | The page shows another model than the one chosen | The browser translated the page | Run the installer again: it switches the translation off |
 | A person who registered sees only a page that sends them to the administrator | The account is pending | Settings > Users: give it the role "user" |
@@ -437,6 +462,7 @@ Do this when Open WebUI runs on another machine, or is there already. The exampl
 ## See also
 
 - [Private requests](private-requests.md): what does not go to the cloud
+- [When the cloud does not answer](llm-gateway.md#when-the-cloud-does-not-answer): what counts as no answer, and what agents get
 - [Rules](rules.md): who may use which model, and how much
 - [The manager's page](manager-page.md): how the chat's questions look there
 - [People and tokens](people-and-tokens.md): the users file

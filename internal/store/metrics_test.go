@@ -47,7 +47,7 @@ func TestMetrics(t *testing.T) {
 			t.Errorf("нет %q", want)
 		}
 	}
-	for _, zeroNot := range []string{"evidencestore_tsa_last_stamp_timestamp_seconds ", "evidencestore_log_commits_total "} {
+	for _, zeroNot := range []string{"evidencestore_tsa_last_stamp_timestamp_seconds ", "evidencestore_log_commits_total ", "evidencestore_disk_size_bytes "} {
 		if strings.Contains(out, zeroNot+"0\n") || !strings.Contains(out, zeroNot) {
 			t.Errorf("%s: ноль или нет показателя", zeroNot)
 		}

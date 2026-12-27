@@ -31,7 +31,7 @@ The commit is in the same line. The number of a release is on the page of [relea
 ## Before you begin
 
 1. Read [the table](#what-to-do-between-two-releases) for every release between yours and the new one.
-2. Copy the settings and the data, as closed as the originals: they hold keys.
+2. Copy the settings and the data, as closed as the originals: they hold keys. An office server on Linux with [a copy every night](backup.md) makes one now with `sudo esbackup now`. The others: stop the services and copy these folders.
 
    | | Linux | Windows |
    |---|---|---|
@@ -77,7 +77,7 @@ ok   approvals        https://gate.office.example:8097      last decision: none 
 …
 ```
 
-A step that does not finish prints everything its installer said, with the reason at the end.
+A step that does not finish prints everything its installer said, with the reason at the end. On Linux a service that you turned off with `systemctl disable --now` stays off, and the last line names it.
 
 The command takes an office that the separate installers of an earlier release installed as well. With an archive that has no `install.sh`, run the installers one by one without parameters: `install-server.sh`, then `install-mcp.sh --name NAME` for each server, then `install-chat.sh` (on Windows `install-server.ps1` and `install-mcp.ps1 -Name NAME`). Each replaces its programs and keeps the settings.
 

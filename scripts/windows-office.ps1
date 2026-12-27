@@ -170,10 +170,12 @@ try {
     $login = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("bot@office.example:jira-token"))
     $key = Ini "jira.login" $login
     $jira = "[system jira]`nkind = jira`nurl = http://127.0.0.1:18080`nsecret.login = $key`nwriters = ivanov`napprove_over = 0`napprovers = petrova`n"
-    $own = "$office[model]`nurl = http://127.0.0.1:18080`nname = office-model`nwords = Romashka LLP`n"
+    $own = "$office[model]`nurl = http://127.0.0.1:18080`nname = office-model`nwords = Romashka LLP`nwhen_down = yes`n"
     $r = Office @("-Answers", (Ini "office.ini" "$own$jira"))
     Check ($r.Code -eq 0 -and (Running @("esgate", "esview", "esapprove", "esmcp-jira"))) "install.cmd -Answers installs the gateway, the page, the page of approvals and the server of Jira"
     Check ($r.Text.IndexOf("The plan") -lt $r.Text.IndexOf("[1 of 2]")) "the plan is shown before the first step"
+    $g = [IO.File]::ReadAllText((Join-Path $data "esgate\gate.json")) | ConvertFrom-Json
+    Check (@($g.routes | Where-Object { $_.PSObject.Properties["when_down"] -and $_.when_down -eq "local" }).Count -eq 3) "when_down = yes: the office's model answers the agents while the cloud does not, on every route"
     Check ($r.Text -match "the page starts with these settings" -and $r.Text -match "director sees every department") "the page's settings are checked too, with who sees what"
     $once = $r.Text.Substring($r.Text.LastIndexOf("Shown only once"))
     Check ($once -match 'the token of director [^:]*: estk_[A-Za-z0-9_-]{43}' -and $once -match 'the token of petrova [^:]*: estk_') "the tokens are repeated at the end"

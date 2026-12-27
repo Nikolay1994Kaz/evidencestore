@@ -1513,6 +1513,10 @@ type sticky struct {
 
 const maxSticky = 100_000
 
+// defaultSticky — сколько помнить сеанс, когда настройки не говорят
+// (Private.Sticky).
+const defaultSticky = 24 * time.Hour
+
 func (s *sticky) has(session string, now time.Time) bool {
 	if session == "" {
 		return false
@@ -1563,7 +1567,7 @@ func newPrivacy(p Private) (*privacy, error) {
 	}
 	ttl := p.Sticky
 	if ttl == 0 {
-		ttl = 24 * time.Hour
+		ttl = defaultSticky
 	}
 	return &privacy{sc: sc, key: p.Key, sticky: &sticky{ttl: ttl, seen: map[string]time.Time{}}}, nil
 }

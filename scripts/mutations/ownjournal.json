@@ -173,8 +173,8 @@
   {
    "name": "O28 вкладки задач в своём журнале нет",
    "file": "internal/view/own.go",
-   "old": "Read: st.Read, Tickets: st.Tickets}",
-   "new": "Read: st.Read}"
+   "old": "Read: st.Read, Tickets: st.Tickets, Restored: st.Restored.plain()}",
+   "new": "Read: st.Read, Restored: st.Restored.plain()}"
   }
  ]
 }

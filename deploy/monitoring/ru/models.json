@@ -1,0 +1,2248 @@
+{
+ "__inputs": [
+  {
+   "name": "DS_EVIDENCESTORE",
+   "label": "evidencestore",
+   "description": "Prometheus или VictoriaMetrics, которая читает показатели офисного сервера",
+   "type": "datasource",
+   "pluginId": "prometheus",
+   "pluginName": "Prometheus"
+  }
+ ],
+ "uid": "es-models",
+ "title": "Запросы к моделям",
+ "description": "Кто отвечает, как быстро, сколько токенов это стоит и чего шлюз не пропустил.",
+ "tags": [
+  "evidencestore"
+ ],
+ "schemaVersion": 41,
+ "version": 1,
+ "editable": true,
+ "graphTooltip": 1,
+ "time": {
+  "from": "now-24h",
+  "to": "now"
+ },
+ "refresh": "30s",
+ "timezone": "browser",
+ "weekStart": "monday",
+ "fiscalYearStartMonth": 0,
+ "liveNow": false,
+ "timepicker": {
+  "refresh_intervals": [
+   "15s",
+   "30s",
+   "1m",
+   "5m",
+   "15m",
+   "1h"
+  ]
+ },
+ "links": [
+  {
+   "type": "dashboards",
+   "tags": [
+    "evidencestore"
+   ],
+   "asDropdown": false,
+   "keepTime": true,
+   "includeVars": false,
+   "targetBlank": false,
+   "title": "",
+   "icon": "external link",
+   "tooltip": "",
+   "url": ""
+  }
+ ],
+ "templating": {
+  "list": [
+   {
+    "type": "query",
+    "name": "route",
+    "label": "Маршрут",
+    "datasource": {
+     "type": "prometheus",
+     "uid": "${DS_EVIDENCESTORE}"
+    },
+    "query": {
+     "qryType": 1,
+     "query": "label_values(esgate_requests_total, route)",
+     "refId": "V"
+    },
+    "definition": "label_values(esgate_requests_total, route)",
+    "multi": true,
+    "includeAll": true,
+    "allValue": ".*",
+    "current": {
+     "text": [
+      "All"
+     ],
+     "value": [
+      "$__all"
+     ]
+    },
+    "refresh": 2,
+    "sort": 1,
+    "hide": 0,
+    "regex": "",
+    "options": []
+   },
+   {
+    "type": "interval",
+    "name": "step",
+    "label": "Шаг",
+    "query": "1m,5m,10m,30m,1h,3h,12h,1d,7d",
+    "auto": true,
+    "auto_count": 72,
+    "auto_min": "1m",
+    "refresh": 2,
+    "hide": 0,
+    "current": {
+     "text": "auto",
+     "value": "$__auto",
+     "selected": true
+    },
+    "options": [
+     {
+      "text": "auto",
+      "value": "$__auto",
+      "selected": true
+     },
+     {
+      "text": "1m",
+      "value": "1m",
+      "selected": false
+     },
+     {
+      "text": "5m",
+      "value": "5m",
+      "selected": false
+     },
+     {
+      "text": "10m",
+      "value": "10m",
+      "selected": false
+     },
+     {
+      "text": "30m",
+      "value": "30m",
+      "selected": false
+     },
+     {
+      "text": "1h",
+      "value": "1h",
+      "selected": false
+     },
+     {
+      "text": "3h",
+      "value": "3h",
+      "selected": false
+     },
+     {
+      "text": "12h",
+      "value": "12h",
+      "selected": false
+     },
+     {
+      "text": "1d",
+      "value": "1d",
+      "selected": false
+     },
+     {
+      "text": "7d",
+      "value": "7d",
+      "selected": false
+     }
+    ]
+   }
+  ]
+ },
+ "annotations": {
+  "list": [
+   {
+    "name": "Облако не отвечает",
+    "enable": true,
+    "hide": false,
+    "datasource": {
+     "type": "prometheus",
+     "uid": "${DS_EVIDENCESTORE}"
+    },
+    "iconColor": "#dc3c3d",
+    "expr": "max(max_over_time(esgate_cloud_down[$__interval] offset -$__interval)) == 1",
+    "step": "60s",
+    "titleFormat": "Облако не отвечает",
+    "useValueForTime": false
+   }
+  ]
+ },
+ "panels": [
+  {
+   "type": "stat",
+   "title": "Запросов",
+   "description": "Сколько запросов ушло к моделям за период.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esgate_requests_total{route=~\"$route\"}[$__range])) or vector(0)",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 1,
+   "gridPos": {
+    "h": 3,
+    "w": 8,
+    "x": 0,
+    "y": 0
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Из чата",
+   "description": "Вопросы людей в чате (Open WebUI). По всем маршрутам, какой бы ни был выбран наверху.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esgate_requests_vouched_total[$__range])) or vector(0)",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 2,
+   "gridPos": {
+    "h": 3,
+    "w": 8,
+    "x": 8,
+    "y": 0
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Токенов прочло облако",
+   "description": "Сколько прочло облако: вопросы вместе со всей перепиской и файлами. Это большая часть счёта.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esgate_tokens_total{route=~\"$route\", to=\"cloud\", kind=~\"in|cache\"}[$__range])) or vector(0)",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 3,
+   "gridPos": {
+    "h": 3,
+    "w": 8,
+    "x": 16,
+    "y": 0
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Токенов написало облако",
+   "description": "Сколько облако написало в ответах.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esgate_tokens_total{route=~\"$route\", to=\"cloud\", kind=\"out\"}[$__range])) or vector(0)",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 4,
+   "gridPos": {
+    "h": 3,
+    "w": 8,
+    "x": 0,
+    "y": 3
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Ответов с ошибкой",
+   "description": "Доля запросов, на которые модель ответила ошибкой или не ответила.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "((sum(increase(esgate_answers_total{route=~\"$route\", status!~\"2..\"}[$__range])) or vector(0)) + (sum(increase(esgate_upstream_failures_total{route=~\"$route\"}[$__range])) or vector(0))) / (sum(increase(esgate_requests_total{route=~\"$route\"}[$__range])) > 0)",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "decimals": 1,
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       },
+       {
+        "value": 0.05,
+        "color": "#fbb315"
+       },
+       {
+        "value": 0.2,
+        "color": "#f18a59"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 5,
+   "gridPos": {
+    "h": 3,
+    "w": 8,
+    "x": 8,
+    "y": 3
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Идёт сейчас",
+   "description": "Сколько запросов ждут модель в эту минуту. По всем маршрутам, какой бы ни был выбран наверху.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(esgate_requests_in_flight)",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 6,
+   "gridPos": {
+    "h": 3,
+    "w": 8,
+    "x": 16,
+    "y": 3
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Куда уходили",
+   "description": "В облако или к своей модели.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum by (to) (increase(esgate_requests_total{route=~\"$route\"}[$__interval] offset -$__interval))",
+     "legendFormat": "{{to}}",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "min": 0,
+     "color": {
+      "mode": "palette-classic-by-name"
+     },
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 0,
+      "fillOpacity": 90,
+      "gradientMode": "none",
+      "showPoints": "never",
+      "pointSize": 6,
+      "spanNulls": false,
+      "axisSoftMin": 0,
+      "axisSoftMax": 4,
+      "axisBorderShow": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      },
+      "insertNulls": false,
+      "barAlignment": 1,
+      "barWidthFactor": 0.85
+     },
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "cloud"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "облако"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "local"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00a888"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "своя модель"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "sum"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none",
+     "hideZeros": true
+    }
+   },
+   "id": 7,
+   "gridPos": {
+    "h": 9,
+    "w": 12,
+    "x": 0,
+    "y": 6
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "По маршрутам",
+   "description": "На какой адрес шлюза приходили запросы.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum by (route) (increase(esgate_requests_total{route=~\"$route\"}[$__interval] offset -$__interval)) > 0",
+     "legendFormat": "{{route}}",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "min": 0,
+     "color": {
+      "mode": "palette-classic-by-name"
+     },
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 0,
+      "fillOpacity": 90,
+      "gradientMode": "none",
+      "showPoints": "never",
+      "pointSize": 6,
+      "spanNulls": false,
+      "axisSoftMin": 0,
+      "axisSoftMax": 4,
+      "axisBorderShow": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      },
+      "insertNulls": false,
+      "barAlignment": 1,
+      "barWidthFactor": 0.85
+     },
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "/anthropic"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "/anthropic (Claude)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "/browser"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#0aac23"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "/browser (сайты, мимо шлюза)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "/chatgpt"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#e24d8b"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "/chatgpt (Codex)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "/cloud"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#d28e05"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "/cloud (чат)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "/local"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00a888"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "/local (чат, своя модель)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "/openai"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#e76624"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "/openai"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "/otel"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#9887ef"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "/otel (программы, мимо шлюза)"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "sum"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none",
+     "hideZeros": true
+    }
+   },
+   "id": 8,
+   "gridPos": {
+    "h": 9,
+    "w": 12,
+    "x": 12,
+    "y": 6
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Сколько ждут ответа",
+   "description": "Сплошная линия: половина ответов быстрее. Пунктир: девять из десяти быстрее. Без запросов, которые прошли мимо шлюза.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "histogram_quantile(0.5, sum by (to, le) (increase(esgate_answer_seconds_bucket{route=~\"$route\"}[$__interval] offset -$__interval)))",
+     "legendFormat": "{{to}} 0.5",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "histogram_quantile(0.9, sum by (to, le) (increase(esgate_answer_seconds_bucket{route=~\"$route\"}[$__interval] offset -$__interval)))",
+     "legendFormat": "{{to}} 0.9",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "min": 0,
+     "color": {
+      "mode": "palette-classic-by-name"
+     },
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "gradientMode": "none",
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "axisSoftMin": 0,
+      "axisSoftMax": 1,
+      "axisBorderShow": false,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      },
+      "insertNulls": false
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "cloud 0.5"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "облако, половина"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "cloud 0.9"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "облако, 9 из 10"
+       },
+       {
+        "id": "custom.lineStyle",
+        "value": {
+         "fill": "dash",
+         "dash": [
+          8,
+          6
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "local 0.5"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00a888"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "своя модель, половина"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "local 0.9"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00a888"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "своя модель, 9 из 10"
+       },
+       {
+        "id": "custom.lineStyle",
+        "value": {
+         "fill": "dash",
+         "dash": [
+          8,
+          6
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "lastNotNull",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none",
+     "hideZeros": true
+    }
+   },
+   "id": 9,
+   "gridPos": {
+    "h": 10,
+    "w": 12,
+    "x": 0,
+    "y": 15
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Как отвечали модели",
+   "description": "4xx: модель отказала (неверный ключ, предел учётной записи). 5xx: модель сломалась. Нет ответа: сеть или адрес.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esgate_answers_total{route=~\"$route\", status=~\"2..\"}[$__interval] offset -$__interval))",
+     "legendFormat": "ok",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esgate_answers_total{route=~\"$route\", status=~\"5..\"}[$__interval] offset -$__interval))",
+     "legendFormat": "5xx",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    },
+    {
+     "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esgate_answers_total{route=~\"$route\", status=~\"4..\"}[$__interval] offset -$__interval))",
+     "legendFormat": "4xx",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    },
+    {
+     "refId": "D",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esgate_upstream_failures_total{route=~\"$route\"}[$__interval] offset -$__interval))",
+     "legendFormat": "none",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "min": 0,
+     "color": {
+      "mode": "palette-classic-by-name"
+     },
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 0,
+      "fillOpacity": 90,
+      "gradientMode": "none",
+      "showPoints": "never",
+      "pointSize": 6,
+      "spanNulls": false,
+      "axisSoftMin": 0,
+      "axisSoftMax": 4,
+      "axisBorderShow": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      },
+      "insertNulls": false,
+      "barAlignment": 1,
+      "barWidthFactor": 0.85
+     },
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "ok"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "ответила"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "5xx"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#e24d8b"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "сломалась (5xx)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "4xx"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#d28e05"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "отказала (4xx)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "none"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#eb6263"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "нет ответа"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "sum"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none",
+     "hideZeros": true
+    }
+   },
+   "id": 10,
+   "gridPos": {
+    "h": 10,
+    "w": 12,
+    "x": 12,
+    "y": 15
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Токенов прочитано",
+   "description": "Вопросы со всей перепиской, файлами и тем, что взято из кэша модели.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum by (to) (increase(esgate_tokens_total{route=~\"$route\", kind=~\"in|cache\"}[$__interval] offset -$__interval))",
+     "legendFormat": "{{to}}",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "color": {
+      "mode": "palette-classic-by-name"
+     },
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 0,
+      "fillOpacity": 90,
+      "gradientMode": "none",
+      "showPoints": "never",
+      "pointSize": 6,
+      "spanNulls": false,
+      "axisSoftMin": 0,
+      "axisSoftMax": 4,
+      "axisBorderShow": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      },
+      "insertNulls": false,
+      "barAlignment": 1,
+      "barWidthFactor": 0.85
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "cloud"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "облако"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "local"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00a888"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "своя модель"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "sum"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none",
+     "hideZeros": true
+    }
+   },
+   "id": 11,
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 0,
+    "y": 25
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Токенов написано",
+   "description": "Ответы моделей.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum by (to) (increase(esgate_tokens_total{route=~\"$route\", kind=\"out\"}[$__interval] offset -$__interval))",
+     "legendFormat": "{{to}}",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "color": {
+      "mode": "palette-classic-by-name"
+     },
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 0,
+      "fillOpacity": 90,
+      "gradientMode": "none",
+      "showPoints": "never",
+      "pointSize": 6,
+      "spanNulls": false,
+      "axisSoftMin": 0,
+      "axisSoftMax": 4,
+      "axisBorderShow": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      },
+      "insertNulls": false,
+      "barAlignment": 1,
+      "barWidthFactor": 0.85
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "cloud"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "облако"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "local"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00a888"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "своя модель"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "sum"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none",
+     "hideZeros": true
+    }
+   },
+   "id": 12,
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 12,
+    "y": 25
+   }
+  },
+  {
+   "type": "bargauge",
+   "title": "Кому отказал шлюз",
+   "description": "Запросы, которые не ушли, по причинам. По всем маршрутам, какой бы ни был выбран наверху.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sort_desc((sum by (why) (increase(esgate_refused_total[$__range])) > 0) or on() label_replace(vector(0), \"why\", \"none\", \"\", \"\"))",
+     "legendFormat": "{{why}}",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "min": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#338ced"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "#338ced"
+       }
+      ]
+     },
+     "noValue": "—",
+     "displayName": "${__field.labels.why}"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "limit"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "исчерпан предел на день"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "rule"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "нет правила, которое пускает"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "sender"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "нет годного токена"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "vouch"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "чат назвал незнакомого"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "busy"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "слишком много запросов сразу"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "person"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "слишком много сразу от одного"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "body"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "запрос слишком большой или оборван"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "path"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "нет такого адреса"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "receipt"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "квитанция не легла"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "none"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "нет"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "displayMode": "basic",
+    "orientation": "horizontal",
+    "valueMode": "text",
+    "showUnfilled": false,
+    "namePlacement": "top",
+    "sizing": "manual",
+    "minVizHeight": 36,
+    "minVizWidth": 8,
+    "maxVizHeight": 36,
+    "text": {
+     "titleSize": 13,
+     "valueSize": 14
+    },
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "legend": {
+     "showLegend": false,
+     "displayMode": "list",
+     "placement": "bottom",
+     "calcs": []
+    }
+   },
+   "id": 13,
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 0,
+    "y": 33
+   }
+  },
+  {
+   "type": "bargauge",
+   "title": "Личное в облаке",
+   "description": "Что нашлось в запросах, ушедших облачной модели. Запрос с двумя видами — в обоих. По всем маршрутам, какой бы ни был выбран наверху.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sort_desc((sum by (kind) (increase(esgate_private_to_cloud_total[$__range])) > 0) or on() label_replace(vector(0), \"kind\", \"none\", \"\", \"\"))",
+     "legendFormat": "{{kind}}",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "min": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#338ced"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "#338ced"
+       }
+      ]
+     },
+     "noValue": "—",
+     "displayName": "${__field.labels.kind}"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "iin"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "ИИН и БИН"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "card"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "банковские карты"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "phone"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "телефоны"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "email"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "почта"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "iban"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "счета (IBAN)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "doc"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "паспорта"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "secret"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "ключи и пароли"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "term"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "слова компании"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "listed"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "имена и номера из списков компании"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "template"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "текст шаблонов компании"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "marker"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "документы с грифом"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "attachment"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "вложенные файлы и картинки"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "none"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "нет"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "displayMode": "basic",
+    "orientation": "horizontal",
+    "valueMode": "text",
+    "showUnfilled": false,
+    "namePlacement": "top",
+    "sizing": "manual",
+    "minVizHeight": 36,
+    "minVizWidth": 8,
+    "maxVizHeight": 36,
+    "text": {
+     "titleSize": 13,
+     "valueSize": 14
+    },
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "legend": {
+     "showLegend": false,
+     "displayMode": "list",
+     "placement": "bottom",
+     "calcs": []
+    }
+   },
+   "id": 14,
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 8,
+    "y": 33
+   }
+  },
+  {
+   "type": "bargauge",
+   "title": "Своя модель заменила облако",
+   "description": "Запросы, на которые ответила своя модель, потому что облако не отвечало, по причинам.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sort_desc((sum by (why) (increase(esgate_down_to_local_total{route=~\"$route\"}[$__range])) > 0) or on() label_replace(vector(0), \"why\", \"none\", \"\", \"\"))",
+     "legendFormat": "{{why}}",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "min": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#338ced"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "#338ced"
+       }
+      ]
+     },
+     "noValue": "—",
+     "displayName": "${__field.labels.why}"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "unreachable"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "нет связи с облаком"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "overloaded"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "облако сказало, что перегружено"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "sticky"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "разговоры, перешедшие раньше"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "status 502"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "облако отказало (502)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "status 503"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "облако отказало (503)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "status 504"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "облако отказало (504)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "status 520"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "облако отказало (520)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "status 521"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "облако отказало (521)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "status 522"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "облако отказало (522)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "status 523"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "облако отказало (523)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "status 524"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "облако отказало (524)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "status 525"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "облако отказало (525)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "status 526"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "облако отказало (526)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "status 529"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "облако отказало (529)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "status 530"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "облако отказало (530)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "none"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "нет"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "displayMode": "basic",
+    "orientation": "horizontal",
+    "valueMode": "text",
+    "showUnfilled": false,
+    "namePlacement": "top",
+    "sizing": "manual",
+    "minVizHeight": 36,
+    "minVizWidth": 8,
+    "maxVizHeight": 36,
+    "text": {
+     "titleSize": 13,
+     "valueSize": 14
+    },
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "legend": {
+     "showLegend": false,
+     "displayMode": "list",
+     "placement": "bottom",
+     "calcs": []
+    }
+   },
+   "id": 15,
+   "gridPos": {
+    "h": 7,
+    "w": 8,
+    "x": 16,
+    "y": 33
+   }
+  }
+ ]
+}

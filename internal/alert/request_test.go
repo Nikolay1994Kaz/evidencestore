@@ -87,6 +87,34 @@ func TestRequestDigest(t *testing.T) {
 	if n := utf8.RuneCountInString(s); n > maxText || !strings.HasSuffix(s, "the latest ones follow") || !strings.Contains(s, "\n… +") {
 		t.Errorf("a long digest: %d characters, ends with %q", n, s[len(s)-80:])
 	}
+	// Среди тревог о людях — облако, которое не отвечало (P-1101): люди и виды
+	// остаются, язык — получателя, об облаке — последние тревоги, их словами.
+	cloud := func(i int) Event {
+		return Event{Time: "t", Signals: []Signal{{KindCloudDown, fmt.Sprintf("облако маршрута /cloud не отвечает, раз %d", i)}}}
+	}
+	s = Digest([]Event{events[0], cloud(1), events[5], {Time: "2026-12-22T09:00:07Z", Signals: []Signal{{KindCloudUp, "облако маршрута /cloud снова отвечает"}}}}, TextOptions{Title: "esgate", Language: "ru"})
+	want = "evidencestore, esgate: этот канал ждали тревоги: 4, с 2026-12-22T09:00:00Z по 2026-12-22T09:00:07Z\n" +
+		"petrova — номер карты (тревог: 1)\nivanov (Продажи) — ИИН, номер телефона (тревог: 1)\n" +
+		"• cloud-down: облако маршрута /cloud не отвечает, раз 1\n• cloud-up: облако маршрута /cloud снова отвечает\nкаждая — в файле тревог шлюза; последние — следом"
+	if s != want {
+		t.Errorf("a digest with the cloud:\n%s\nwant:\n%s", s, want)
+	}
+	var clouds []Event
+	for i := range 30 {
+		clouds = append(clouds, cloud(i))
+	}
+	s = Digest(clouds, TextOptions{Title: "esgate", Language: "ru"})
+	want = "evidencestore, esgate: этот канал ждали тревоги: 30, с t по t\n… +26\n• cloud-down: облако маршрута /cloud не отвечает, раз 26\n• cloud-down: облако маршрута /cloud не отвечает, раз 27\n" +
+		"• cloud-down: облако маршрута /cloud не отвечает, раз 28\n• cloud-down: облако маршрута /cloud не отвечает, раз 29\nкаждая — в файле тревог шлюза; последние — следом"
+	if s != want {
+		t.Errorf("a digest of the cloud alone:\n%s\nwant:\n%s", s, want)
+	}
+	for i := range clouds {
+		clouds[i].Signals[0].Detail = strings.Repeat("ж", 2*maxLine)
+	}
+	if s := Digest(append(events[:len(events):len(events)], clouds...), TextOptions{Language: "ru"}); utf8.RuneCountInString(s) > maxText || !strings.HasSuffix(s, "последние — следом") || !strings.Contains(s, "\npetrova — номер карты (тревог: 5)") || !strings.Contains(s, "\n… +") {
+		t.Errorf("a long digest with the cloud: %d characters:\n%s", utf8.RuneCountInString(s), s)
+	}
 	// Тревоги сборщика в той же очереди — прежняя сводка.
 	if s := Digest([]Event{events[0], {Time: "t", Signals: []Signal{{KindDBDown, "x"}}}}, TextOptions{}); !strings.Contains(s, "alerts.jsonl on the collector host") {
 		t.Errorf("a mixed digest: %q", s)

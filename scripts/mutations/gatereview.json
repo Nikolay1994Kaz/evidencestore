@@ -117,14 +117,14 @@
   {
    "name": "G2 TE из Connection убран",
    "file": "internal/llmgate/llmgate.go",
-   "old": "strings.EqualFold(name, \"Upgrade\") || strings.EqualFold(name, \"TE\") {",
-   "new": "strings.EqualFold(name, \"Upgrade\") {"
+   "old": "if name == \"\" || strings.EqualFold(name, \"TE\") {",
+   "new": "if name == \"\" {"
   },
   {
-   "name": "G3 Upgrade из Connection убран",
+   "name": "G3 Upgrade из Connection остаётся",
    "file": "internal/llmgate/llmgate.go",
-   "old": "name == \"\" || strings.EqualFold(name, \"Upgrade\") || ",
-   "new": "name == \"\" || "
+   "old": "if name == \"\" || strings.EqualFold(name, \"TE\") {",
+   "new": "if name == \"\" || strings.EqualFold(name, \"Upgrade\") || strings.EqualFold(name, \"TE\") {"
   },
   {
    "name": "G4 читается только первая строка Connection",

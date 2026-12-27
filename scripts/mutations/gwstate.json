@@ -97,8 +97,8 @@
   {
    "name": "M4 действие без исхода не в счёте строк окна",
    "file": "internal/mcpcore/ledger.go",
-   "old": "\t\t\trows += worst\n",
-   "new": "\t\t\trows += worst - worst\n"
+   "old": "\treturn ids, len(ids) * worstRows(st.Limits)\n",
+   "new": "\treturn ids, 0 * worstRows(st.Limits)\n"
   },
   {
    "name": "M5 расход помнится минуту, а не окно агента",

@@ -491,7 +491,7 @@
   {
    "name": "W5b решённые вытесняют ждущий из списка",
    "file": "internal/approver/approver.go",
-   "old": "\t\t\tif q.Status == Used || q.Status == Denied || q.Status == Late || q.Status == Again {\n",
+   "old": "\t\t\tif q.Status == Used || q.Status == Denied || q.Status == Late || q.Status == Again || q.Status == Void {\n",
    "new": "\t\t\tif q.Status != \"\" {\n"
   },
   {

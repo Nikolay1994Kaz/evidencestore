@@ -309,14 +309,14 @@
   {
    "name": "V51 причина сеанса в памяти: второй запрос по сеансу показывает причиной первый такой же",
    "file": "internal/view/index.go",
-   "old": "c.Local == \"\" || c.Local == localRoute || c.Local == localTask || c.Sticky {",
-   "new": "c.Local == \"\" || c.Local == localRoute || c.Local == localTask {"
+   "old": "return e.Local != \"\" && e.Local != localRoute && e.Local != localTask && e.Local != localDown && !e.Sticky\n",
+   "new": "return e.Local != \"\" && e.Local != localRoute && e.Local != localTask && e.Local != localDown\n"
   },
   {
    "name": "V52 причина сеанса в базе: второй запрос по сеансу показывает причиной первый такой же",
    "file": "internal/view/pg.go",
-   "old": "AND local <> '' AND local <> 'sticky' AND local <> 'route' AND local <> 'task' AND req",
-   "new": "AND local <> '' AND local <> 'route' AND local <> 'task' AND req"
+   "old": "local NOT IN ('sticky', 'route', 'task', 'down')",
+   "new": "local NOT IN ('route', 'task', 'down')"
   },
   {
    "name": "V53 причина в отборе — любая строка",

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -628,6 +629,70 @@ func TestApprovalAfterTheStateIsLost(t *testing.T) {
 	b.refused("DELETE FROM a", x, 60, CauseNotApproved, "is spent")
 	if _, err := b.run("DELETE FROM b", y, 60); err != nil {
 		t.Error(err)
+	}
+}
+
+// ⭐ Сервер поднят из копии (п. 149): одобрение, по которому прежний сервер мог
+// выполнить действие уже после неё, второй раз не годится — ни выданное раньше,
+// ни выданное на новом сервере о прежнем запросе. Агент просит заново, и новое
+// годно. Расход окна, действие без исхода и чужие записи — на месте.
+func TestApprovalAfterARestore(t *testing.T) {
+	b := newBench(t)
+	x, y := b.asks("DELETE FROM a", 60), b.asks("DELETE FROM b", 60)
+	b.decide(x, "petrova", true, nil)
+	if _, err := b.run("UPDATE c SET d = 1", "", 7); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.runOn(b.session("kim"), "UPDATE c SET d = 2", "", 9); err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() { recover() }()
+		b.core.Act(context.Background(), "execute", &sqlBody{SQL: "UPDATE e SET f = 1"}, func(st *Step) error {
+			if err := st.Intent(); err != nil {
+				t.Fatal(err)
+			}
+			panic("the server stops in the middle of the action")
+		})
+	}()
+	before, err := b.core.load()
+	if err != nil || len(before.Open) != 1 || len(before.Agents["dev"].Asks) != 2 {
+		t.Fatalf("before the copy: %+v, %v", before, err)
+	}
+
+	own := b.core.chain()
+	if _, done, err := (&gateway.Chain{Path: own.Path, Head: own.Head, Key: own.Key, Name: own.Name}).Restart(b.now); err != nil || done {
+		t.Fatalf("restart: %v, %v", done, err)
+	}
+	b.core = b.session("dev")
+	after, err := b.core.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(after.Agents["dev"].Asks); n != 0 {
+		t.Errorf("%d requests are still open to a decision", n)
+	}
+	for name := range before.Agents {
+		was, now := before.Agents[name].fork(), after.Agents[name].fork()
+		was.Asks, now.Asks = nil, nil
+		was.Keep = now.Keep // окно агента знает тот, кто пишет его квитанцию
+		if !reflect.DeepEqual(was, now) {
+			t.Errorf("%s: the spending was %+v and is %+v", name, was, now)
+		}
+	}
+	if !reflect.DeepEqual(before.Open, after.Open) || before.System != after.System {
+		t.Errorf("open actions: %+v (%s), want %+v (%s)", after.Open, after.System, before.Open, before.System)
+	}
+
+	b.decide(y, "petrova", true, nil)
+	for sql, id := range map[string]string{"DELETE FROM a": x, "DELETE FROM b": y} {
+		b.refused(sql, id, 60, CauseNotApproved, "no change of this agent waits for a decision as action "+id, "Call without `approval` to ask again")
+	}
+	z := b.asks("DELETE FROM a", 60)
+	b.refused("DELETE FROM a", z, 60, CauseNotApproved, "nobody has decided on action "+z)
+	b.decide(z, "petrova", true, nil)
+	if done, err := b.run("DELETE FROM a", z, 60); err != nil || done.Approved == nil || done.Approved.ID != z {
+		t.Errorf("a new approval after the restore: %+v, %v", done.Action, err)
 	}
 }
 

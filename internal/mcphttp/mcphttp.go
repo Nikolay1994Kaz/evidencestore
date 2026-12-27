@@ -58,6 +58,8 @@ type Config struct {
 	// Kept — кому сказать о каждой записанной квитанции исхода
 	// (mcpcore.Config.Kept): по ним esmcp зовёт людей.
 	Kept func(mcpcore.Entry, gateway.Receipt)
+	// Stats — счёт для показателей (mcpcore.Stats); nil — не считается.
+	Stats *mcpcore.Stats
 	// ReplyTimeout — сколько ждать ответа на чтение; ActionTimeout — на само
 	// изменение. SettleWait — сколько после изменения, о котором нет ясного
 	// ответа, смотреть, не появилось ли оно в записи; SettleEvery — как часто.
@@ -175,7 +177,7 @@ func New(cfg Config, log *slog.Logger) *Server {
 	for _, k := range cfg.Address.rawKeys() {
 		s.c.remember(k)
 	}
-	s.core = mcpcore.New(mcpcore.Config{Log: log, Now: func() time.Time { return s.now() }, Rules: cfg.Rules, Approvals: cfg.Approvals, Kept: cfg.Kept}, s)
+	s.core = mcpcore.New(mcpcore.Config{Log: log, Now: func() time.Time { return s.now() }, Rules: cfg.Rules, Approvals: cfg.Approvals, Kept: cfg.Kept, Stats: cfg.Stats}, s)
 	return s
 }
 

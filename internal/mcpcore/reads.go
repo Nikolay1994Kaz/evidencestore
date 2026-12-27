@@ -88,7 +88,10 @@ func Noted(err error) error { return noted{err} }
 func (c *Core) Read(ctx context.Context, tool string, b Body, fn func() (text string, rows int, err error)) (string, error) {
 	lim := c.adapter.Settings().Limits
 	if !lim.LogReads {
-		text, _, err := fn()
+		text, rows, err := fn()
+		if err == nil {
+			c.cfg.Stats.gave(tool, rows)
+		}
 		return text, bare(err)
 	}
 	a := b.Common()
@@ -138,6 +141,9 @@ func (c *Core) Read(ctx context.Context, tool string, b Body, fn func() (text st
 	}
 	if werr := c.note(tool, b, kept); werr != nil {
 		return "", fmt.Errorf("the receipt of the read could not be written, so its answer is not given: %w", werr)
+	}
+	if err == nil {
+		c.cfg.Stats.gave(tool, rows)
 	}
 	return text, err
 }
