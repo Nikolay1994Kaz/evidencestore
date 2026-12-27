@@ -57,16 +57,15 @@ func TestNotifyTellsOfPrivateDataInTheCloud(t *testing.T) {
 	}
 	var log bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&log, nil))
-	raised, err := openAlerts(cfg, logger)
-	if err != nil {
-		t.Fatal(err)
-	}
 	key, err := gateway.LoadKey(cfg.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	gc := gateConfig(cfg, nil, nil, key)
-	gc.Exposed = raised.raise(logger)
+	raised, err := openAlerts(cfg, &gc, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
 	g, err := llmgate.New(gc, logger)
 	if err != nil {
 		t.Fatal(err)

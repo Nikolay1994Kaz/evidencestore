@@ -3,10 +3,13 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -677,5 +680,85 @@ func TestHTTPExample(t *testing.T) {
 	}
 	if c.HTTP.description.Name != "amocrm" || c.Approvals == nil || c.Notify.To[0].Type != "telegram" || c.HTTP.SettleWait.D() != 15*time.Second {
 		t.Errorf("%+v", c)
+	}
+}
+
+// Страница /metrics сервера в сетевом режиме: вызов агента виден в счёте, имени
+// агента и токена на ней нет; адрес занят — сервер не запускается и говорит, чем.
+func TestTheProgramServesMetrics(t *testing.T) {
+	crm := newDeals(t)
+	free := func() string {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		return l.Addr().String()
+	}
+	listen, page := free(), free()
+	config := httpConfig(t, crm.srv.URL, writeRule, "")
+	raw, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("t-sales"))
+	body := strings.Replace(string(raw), `"agent": "sales-bot"`, `"listen": "`+listen+`", "metrics_listen": "`+page+`", "agents": [{"name": "sales-bot", "token_sha256": "`+hex.EncodeToString(sum[:])+`"}]`, 1)
+	if err := os.WriteFile(config, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, logs := program(t, "-config", config), &syncBuffer{} // не start: тот говорит с сервером по stdio
+	p.Stderr = logs
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { p.Process.Kill(); p.Wait() }()
+	client := &http.Client{Timeout: 10 * time.Second}
+	call := func() (int, string) {
+		req, _ := http.NewRequest("POST", "http://"+listen+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_deal","arguments":{"id":410}}}`))
+		req.Header.Set("Authorization", "Bearer t-sales")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err.Error()
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	var code int
+	var answer string
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if code, answer = call(); code != 0 {
+			break
+		}
+	}
+	if code != http.StatusOK || !strings.Contains(answer, "NEW") {
+		t.Fatalf("the call: %d %s\n%s", code, answer, logs)
+	}
+	resp, err := client.Get("http://" + page + "/metrics")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, logs)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	for _, line := range []string{`esmcp_up{system="crm"} 1`, `esmcp_calls_total{system="crm",tool="get_deal",result="ok"} 1`, `esmcp_rows_read_total{system="crm",tool="get_deal"} 1`,
+		// и того, чего ещё не было, — нулём
+		`esmcp_calls_total{system="crm",tool="get_deal",result="failed"} 0`} {
+		if !strings.Contains(string(b), line+"\n") {
+			t.Errorf("no line %q", line)
+		}
+	}
+	if strings.Contains(string(b), "sales-bot") || strings.Contains(string(b), crmKey) || t.Failed() {
+		t.Errorf("the page:\n%s", b)
+	}
+
+	// Второй сервер на том же адресе показателей.
+	again := program(t, "-config", strings.Replace(config, "mcp.json", "again.json", 1))
+	if err := os.WriteFile(filepath.Join(filepath.Dir(config), "again.json"), []byte(strings.Replace(body, listen, free(), 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := again.CombinedOutput(); err == nil || !strings.Contains(string(out), "metrics_listen") {
+		t.Errorf("a taken address: %v\n%s", err, out)
 	}
 }

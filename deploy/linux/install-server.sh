@@ -76,6 +76,13 @@ The first run needs a certificate for the gateway and the page, one of three:
         limit: configs/ollama.agent.Modelfile.example.
   --local-model-key FILE
         the file with the local model's key, one line.
+  --local-when-down
+        with a local model: while the cloud does not answer, the agents' other
+        requests go to the local model too. The gateway first waits 20
+        seconds for the cloud to come back. A conversation the local model has
+        answered stays with it to its end; a new one starts in the cloud
+        again. Without this the agents get an error until the cloud answers.
+        The next runs keep it; --no-local-when-down turns it off.
   --term WORD
         a word of the company that makes a request private, at least 3
         letters; give it once for each word. These words take the place of
@@ -91,9 +98,10 @@ The first run needs a certificate for the gateway and the page, one of three:
         the folder with the programs; the folder of this script by default.
   --force
         write the settings anew, as this run names them: the local model, its
-        key and its model's name are given again. The words of --term given
-        before, the chat's words and the servers install-mcp.sh put on the
-        page stay; the chat's routes come back with a run of install-chat.sh.
+        key, its model's name and --local-when-down are given again. The words
+        of --term given before, the chat's words and the servers install-mcp.sh
+        put on the page stay; the chat's routes come back with a run of
+        install-chat.sh.
   --remove
         delete the services and the programs; the data and the users stay.
 
@@ -134,7 +142,7 @@ die() {
 }
 
 tls_cert="" tls_key="" manager="" local_model="" local_key="" private_model="" force=0 remove=0 no_term=0
-letsencrypt="" new_cert=0
+letsencrypt="" new_cert=0 when_down=""
 names=()
 gateway_port=8443 view_port=8096
 bin=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -151,6 +159,8 @@ while [ $# -gt 0 ]; do
 	--local-model) need "$@"; local_model=$2; shift 2 ;;
 	--local-model-key) need "$@"; local_key=$2; shift 2 ;;
 	--private-model) need "$@"; private_model=$2; shift 2 ;;
+	--local-when-down) when_down=1; shift ;;
+	--no-local-when-down) when_down=0; shift ;;
 	--term) need "$@"; terms+=("$2"); shift 2 ;;
 	--no-term) no_term=1; shift ;;
 	--gateway-port) need "$@"; gateway_port=$2; shift 2 ;;
@@ -188,7 +198,7 @@ if [ "$remove" -eq 1 ]; then
 	for s in esgate esview; do
 		if [ -e "$units/$s.service" ]; then
 			systemctl disable --now "$s" >/dev/null 2>&1 || true
-			rm -f "$units/$s.service"
+			rm -f "$units/$s.service" "$etc/monitoring/programs/$s.json"
 			say "service $s deleted"
 		fi
 	done
@@ -392,6 +402,15 @@ def with_local(g, base, key_file, terms, clear, model, state_path, chat_path):
     save(state_path, {"terms": now})
     say_terms(merged, now, others, before, "install-chat.sh")
 
+def with_when_down(g, on):
+    # Облако маршрута не отвечает — к локальной модели идут и остальные запросы
+    # агентов (when_down; DECISIONS, п. 148). Маршруту без неё идти некуда.
+    for r in agents(g.get("routes") or []):
+        if on and r.get("private"):
+            r["when_down"] = "local"
+        else:
+            r.pop("when_down", None)
+
 def adopt_terms(gate_path, state_path):
     # server-terms.json ещё нет: установка старше него, или первая. Чьи слова
     # уже стоят в настройках шлюза, неизвестно — прежние установщики писали
@@ -470,6 +489,13 @@ def private_line(path):
         if w not in to:
             to.append(w)
     line = "the agents' requests are checked; what is private goes to the local model at %s instead of the cloud" % ", ".join(to)
+    down = [str(r.get("path")) for r in on if r.get("when_down")]
+    if len(down) == len(on):
+        line += ". While the cloud does not answer, the rest goes there too"
+    elif down:
+        line += ". While the cloud does not answer, the rest goes there too on %s" % ", ".join(down)
+    else:
+        line += ". While the cloud does not answer, the rest gets an error (--local-when-down sends it there too)"
     if off:
         line += ". %s: %s" % ("Marked, NOT stopped" if marks else "NOT checked", ", ".join(off))
     return line
@@ -654,6 +680,8 @@ elif cmd == "check-local":
     print(local_model(sys.argv[2]))
 elif cmd == "check-model":
     model_check(sys.argv[2], sys.argv[3], sys.argv[4])
+elif cmd == "has-local":
+    sys.exit(0 if any(r.get("private") for r in agents(state(sys.argv[2]).get("routes") or [])) else 1)
 elif cmd == "private-line":
     print(private_line(sys.argv[2]))
 elif cmd == "reach":
@@ -667,8 +695,8 @@ elif cmd == "check-terms":
 elif cmd == "adopt-terms":
     adopt_terms(sys.argv[2], sys.argv[3])
 elif cmd == "gate":
-    path, fresh, listen, cert, tlskey, users, receipts, key, base, key_file, model, state_path, chat_path, clear = sys.argv[2:16]
-    terms = sys.argv[16:]
+    path, fresh, listen, cert, tlskey, users, receipts, key, base, key_file, model, state_path, chat_path, clear, when_down = sys.argv[2:17]
+    terms = sys.argv[17:]
     if fresh == "1":
         g = {"listen": listen, "tls_cert": cert, "tls_key": tlskey, "users_file": users,
              "receipts": receipts, "key": key, "metrics_listen": "127.0.0.1:9466"}
@@ -676,6 +704,8 @@ elif cmd == "gate":
         g = load(path)
     if base:
         with_local(g, base, key_file, terms, clear == "1", model, state_path, chat_path)
+    if when_down:
+        with_when_down(g, when_down == "1")
     save(path, g)
 elif cmd == "view":
     path, listen, cert, tlskey, users, mask, pub, view_log = sys.argv[2:10]
@@ -768,6 +798,11 @@ if [ -n "$local_model" ]; then
 	if [ -n "$model_note" ]; then printf '   %s\n' "$model_note"; fi
 elif [ -n "$local_key" ] || [ -n "$private_model" ] || [ ${#terms[@]} -gt 0 ] || [ "$no_term" -eq 1 ]; then
 	die "--local-model-key, --private-model, --term and --no-term go with --local-model, the local model's address"
+fi
+# Замена облаку — на маршрутах с локальной моделью: названной сейчас или
+# записанной прошлым запуском (--force пишет настройки заново, без неё).
+if [ "$when_down" = 1 ] && [ -z "$base" ] && { [ "$force" -eq 1 ] || ! python3 -I "$py" has-local "$gate_conf"; }; then
+	die "--local-when-down goes with a local model: name it with --local-model (and --private-model)"
 fi
 # Слова — до остановки служб: слово, которого шлюз не примет, — отказ, пока
 # ничего не тронуто (P-874).
@@ -940,12 +975,16 @@ if [ ! -e "$etc/server-terms.json" ]; then
 fi
 fresh=0
 if [ "$force" -eq 1 ] || [ ! -e "$gate_conf" ]; then fresh=1; fi
-if [ "$fresh" -eq 1 ] || [ -n "$base" ]; then
+if [ "$fresh" -eq 1 ] || [ -n "$base" ] || [ -n "$when_down" ]; then
 	[ -e "$gate_conf" ] || install -o root -g esgate -m 0640 /dev/null "$gate_conf"
 	python3 -I "$py" gate "$gate_conf" "$fresh" "0.0.0.0:$gateway_port" "$etc/tls/tls.crt" "$etc/tls/tls.key" \
-		"$users" "$receipts" "$key" "$base" "$local_key_file" "$private_model" "$etc/server-terms.json" "$etc/chat/chat.json" "$no_term" ${terms[@]+"${terms[@]}"}
+		"$users" "$receipts" "$key" "$base" "$local_key_file" "$private_model" "$etc/server-terms.json" "$etc/chat/chat.json" "$no_term" "$when_down" ${terms[@]+"${terms[@]}"}
 	if [ "$fresh" -eq 1 ]; then say "the gateway's settings $gate_conf"; fi
 	if [ -n "$base" ]; then say "private requests go to the local model at $base${private_model:+ as $private_model} (routes and private of $gate_conf)"; fi
+	case $when_down in
+	1) say "while the cloud does not answer, the agents' other requests go to the local model too (when_down in $gate_conf)" ;;
+	0) say "while the cloud does not answer, the agents get an error (no when_down in $gate_conf)" ;;
+	esac
 fi
 
 pub=$(as_user esgate "$programs/esgate" -config "$gate_conf" -pubkey | tail -n 1)

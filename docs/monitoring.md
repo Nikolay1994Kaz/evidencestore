@@ -2,7 +2,7 @@
 
 [← README](../README.md) · [All pages](README.md)
 
-This page is for the administrator who keeps evidencestore running. It says how to have people told when something needs them, which pages and logs the programs have, what to alert on, and what the numbers mean. The alert rules for Prometheus are ready to copy.
+This page is for the administrator who keeps evidencestore running. It says how to have people told when something needs them, which pages and logs the programs have, what to alert on, and what the numbers mean. The alert rules for Prometheus are ready to copy. The same numbers as graphs, set up by the installer: [Graphs](graphs.md).
 
 ## On this page
 
@@ -14,14 +14,15 @@ This page is for the administrator who keeps evidencestore running. It says how 
 - [The collector](#the-collector)
 - [The gateway for AI models](#the-gateway-for-ai-models)
 - [The manager's page](#the-managers-page)
-- [The MCP server, the approval page and the witness](#the-mcp-server-the-approval-page-and-the-witness)
+- [The servers before databases and systems](#the-servers-before-databases-and-systems)
+- [The page of approvals and the witness](#the-page-of-approvals-and-the-witness)
 - [Logs](#logs)
 - [What is normal](#what-is-normal)
 - [If something goes wrong](#if-something-goes-wrong)
 
 ## Tell people
 
-Some things need a person soon: an action that waits for a decision, a change whose outcome is not known, a change of a database that came past the servers, private data that went to a cloud model. The programs write about them to a Telegram chat, to Slack or to an address of your own. Until you name one, nobody is told, and people learn of a request only from the agent and from the page of approvals. The status of the installer says so:
+Some things need a person soon: an action that waits for a decision, a change whose outcome is not known, a change of a database that came past the servers, private data that went to a cloud model, a cloud that does not answer. The programs write about them to a Telegram chat, to Slack or to an address of your own. Until you name one, nobody is told, and people learn of a request only from the agent and from the page of approvals. The status of the installer says so:
 
 ```text
 alerts       nobody is told of an action in jira, pg-shop that waits for a person: docs/monitoring.md, Tell people
@@ -66,8 +67,10 @@ The status then ends with `alerts       to telegram`. Who writes about what:
 | What needs a person | Who writes | All its settings |
 |---|---|---|
 | Private data in a request to a cloud model | The gateway | [Alerts of the gateway](gateway-settings.md#alerts) |
+| A model API that has not answered for a minute, and later that it answers again | The gateway | The same |
 | In 1C or an HTTP system: an action that waits, an outcome that is not known, an agent stopped at a limit | The server before it | [Alerts of a server](http.md#alerts) |
 | In PostgreSQL: the same, and a change past the server | The collector of the database's log | [Alerts of the collector](postgres-collector.md#alerts) |
+| The nightly copy of the server could not be made | The copy itself, to the targets of the gateway | None of its own: [Is the last copy good](backup.md#is-the-last-copy-good) |
 
 - **A database needs its collector.** The installer sets it up when the evidence store keeps the changes of the database (`keep_changes = yes`). On Windows it does not: there the collector is [set up by hand](postgres-collector.md). `--status` knows only the collectors the installer set up. One set up by hand tells people all the same, but its database is named there as silent.
 - **A target of its own stays.** The installers add what is missing and do not touch a `notify` that is there. A new token of the bot therefore goes into each file that names it.
@@ -80,8 +83,8 @@ The status then ends with `alerts       to telegram`. Who writes about what:
 | The collector, `escollect` | yes, one page for all its sources | `127.0.0.1:9465` | The store watches it: `evidencestore_source_contact_lost` |
 | The gateway, `esgate` | yes | `127.0.0.1:9466` | `GET /healthz` on its main address |
 | The manager's page, `esview` | yes | `127.0.0.1:9467` | Its metrics page |
-| The MCP server, `esmcp` | no | | `GET /healthz` on its main address, when it runs over the network |
-| The approval page, `esapprove` | no | | `esapprove -check` checks its settings |
+| The approval page, `esapprove` | yes | `127.0.0.1:9468` | Its metrics page |
+| The MCP server, `esmcp` | yes, when it runs over the network | `127.0.0.1:9471` and up, one for each server | `GET /healthz` on its main address |
 | The witness, `eswitness` | no | | The store watches it: `evidencestore_cosigner_…` |
 
 The metrics are at `/metrics` in the Prometheus text format. A program that is down shows no page at all.
@@ -98,7 +101,16 @@ ok
 
 ## Switch the metrics on
 
-Without `metrics_listen` a program has no metrics page. The installer of the office server sets it for the gateway and the manager's page. For the store and the collectors, add it yourself.
+Without `metrics_listen` a program has no metrics page. The installer of the office server sets it for the gateway and the manager's page.
+
+**On Linux one command switches all of them on**, and with it come [graphs in Grafana](graphs.md):
+
+```sh
+sudo ./install-monitoring.sh                # the metrics pages, VictoriaMetrics and Grafana
+sudo ./install-monitoring.sh --pages-only   # the pages and a list of them, for a Prometheus of your own
+```
+
+By hand, or on Windows:
 
 1. Add the address to the settings file of the program. In a collector's file with a `sources` list it stands at the top, once for all sources:
 
@@ -135,9 +147,20 @@ Without `metrics_listen` a program has no metrics page. The installer of the off
      - job_name: esview
        static_configs:
          - targets: ["127.0.0.1:9467"]
+     - job_name: esapprove
+       static_configs:
+         - targets: ["127.0.0.1:9468"]
+     - job_name: esmcp
+       static_configs:
+         - targets: ["127.0.0.1:9471"]
+           labels: {system: jira}
+         - targets: ["127.0.0.1:9472"]
+           labels: {system: pg-shop}
    ```
 
-**Who can read the pages.** They have no password and no TLS. Keep them on `127.0.0.1` when Prometheus runs on the same machine. Otherwise use an address of the internal network, and let the firewall admit only the Prometheus server. The pages name sources, routes, witnesses and the targets of alerts. They name no people and hold no text of a request.
+   The label `system` is the name of the server. The alert rules and [the ready pages of Grafana](graphs.md) use it to say which server is down.
+
+**Who can read the pages.** They have no password and no TLS. Keep them on `127.0.0.1` when Prometheus runs on the same machine. Otherwise use an address of the internal network, and let the firewall admit only the Prometheus server. The pages name sources, routes, servers, tools, witnesses and the targets of alerts. They name no people and hold no text of a request.
 
 **In Docker** the page has to listen on all addresses of the container: `"metrics_listen": "0.0.0.0:9464"`. Publish the port on the host only, with `"127.0.0.1:9464:9464"` under `ports` in `compose.yaml`.
 
@@ -244,6 +267,10 @@ groups:
         expr: increase(evidencestore_gateway_problems_total[1h]) > 0
         labels: {severity: critical}
         annotations: {summary: "A receipt of {{ $labels.source }} is broken, out of order or badly signed"}
+      - alert: SourceRestoredFromCopy
+        expr: increase(evidencestore_gateway_restored_total[1h]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "The server that writes {{ $labels.source }} says that it was restored from a copy. Did you restore it?"}
       - alert: SourceWithoutSubject
         expr: increase(evidencestore_records_without_subject_total[1h]) > 0
         labels: {severity: warning}
@@ -300,23 +327,28 @@ groups:
         labels: {severity: critical}
         annotations: {summary: "The gateway does not run, or its metrics page cannot be reached"}
       - alert: GatewayReceiptsNotWritten
-        expr: increase(esgate_receipts_unwritten_total[10m]) > 0 or (esgate_receipts_unwritten_total unless esgate_receipts_unwritten_total offset 10m)
+        expr: increase(esgate_receipts_unwritten_total[10m]) > 0 or (esgate_receipts_unwritten_total > 0 unless esgate_receipts_unwritten_total offset 10m)
         labels: {severity: critical}
         annotations: {summary: "The gateway cannot write receipts ({{ $labels.step }})"}
       - alert: GatewayBusy
-        expr: increase(esgate_refused_total{why="busy"}[10m]) > 0 or (esgate_refused_total{why="busy"} unless esgate_refused_total{why="busy"} offset 10m)
+        expr: increase(esgate_refused_total{why="busy"}[10m]) > 0 or (esgate_refused_total{why="busy"} > 0 unless esgate_refused_total{why="busy"} offset 10m)
         labels: {severity: warning}
         annotations: {summary: "The gateway refuses requests over max_requests"}
       - alert: GatewayPersonBusy
-        expr: increase(esgate_refused_total{why="person"}[10m]) > 0 or (esgate_refused_total{why="person"} unless esgate_refused_total{why="person"} offset 10m)
+        expr: increase(esgate_refused_total{why="person"}[10m]) > 0 or (esgate_refused_total{why="person"} > 0 unless esgate_refused_total{why="person"} offset 10m)
         labels: {severity: warning}
         annotations: {summary: "One person has more requests at once than max_requests_per_person"}
       - alert: ModelApiFails
-        expr: increase(esgate_upstream_failures_total[10m]) > 0 or (esgate_upstream_failures_total unless esgate_upstream_failures_total offset 10m)
+        expr: increase(esgate_upstream_failures_total[10m]) > 0 or (esgate_upstream_failures_total > 0 unless esgate_upstream_failures_total offset 10m)
         labels: {severity: warning}
         annotations: {summary: "The model API of the route {{ $labels.route }} does not answer"}
+      - alert: ModelApiDown
+        expr: esgate_cloud_down == 1
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "The model API of the route {{ $labels.route }} has been down for minutes"}
       - alert: PrivateDataInCloud
-        expr: increase(esgate_private_to_cloud_total[10m]) > 0 or (esgate_private_to_cloud_total unless esgate_private_to_cloud_total offset 10m)
+        expr: increase(esgate_private_to_cloud_total[10m]) > 0 or (esgate_private_to_cloud_total > 0 unless esgate_private_to_cloud_total offset 10m)
         labels: {severity: critical}
         annotations: {summary: "Private data ({{ $labels.kind }}) went to a cloud model"}
       - alert: GatewayAlertsNotDelivered
@@ -349,17 +381,69 @@ groups:
         expr: esview_receipts_not_intact > 0
         labels: {severity: critical}
         annotations: {summary: "{{ $value }} receipts of the gateway are not intact"}
+      - alert: ServerReceiptsNotIntact
+        expr: esview_action_receipts_not_intact > 0
+        labels: {severity: critical}
+        annotations: {summary: "{{ $value }} receipts of the server {{ $labels.server }} are not intact"}
       - alert: PeopleSilent
         expr: esview_people_silent > 0.3 * esview_people
         labels: {severity: warning}
         annotations: {summary: "Many people who may use the gateway send nothing"}
       - alert: ViewLogNotWritten
-        expr: increase(esview_refused_total{why="view_log"}[10m]) > 0 or (esview_refused_total{why="view_log"} unless esview_refused_total{why="view_log"} offset 10m)
+        expr: increase(esview_refused_total{why="view_log"}[10m]) > 0 or (esview_refused_total{why="view_log"} > 0 unless esview_refused_total{why="view_log"} offset 10m)
         labels: {severity: critical}
         annotations: {summary: "The view log cannot be written, and the manager's page shows nothing"}
+
+  - name: esmcp
+    rules:
+      - alert: ServerDown
+        expr: up{job="esmcp"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "The server before {{ $labels.system }} does not run, or its metrics page cannot be reached"}
+      - alert: ServerReceiptsNotWritten
+        expr: increase(esmcp_receipts_unwritten_total[10m]) > 0
+        labels: {severity: critical}
+        annotations: {summary: "Actions in {{ $labels.system }} have no outcome receipt: the disk or the receipts file fails"}
+      - alert: ActionOutcomeUnknown
+        expr: sum by (system) (increase(esmcp_actions_total{outcome=~"unknown|escaped"}[10m])) > 0 or sum by (system) (esmcp_actions_total{outcome=~"unknown|escaped"} unless esmcp_actions_total{outcome=~"unknown|escaped"} offset 10m) > 0
+        labels: {severity: critical}
+        annotations: {summary: "Nobody knows how an action in {{ $labels.system }} ended: a person has to look"}
+      - alert: ServerBreaks
+        expr: sum by (system) (increase(esmcp_calls_total{result="failed"}[10m])) > 0 or sum by (system) (esmcp_calls_total{result="failed"} unless esmcp_calls_total{result="failed"} offset 10m) > 0
+        labels: {severity: warning}
+        annotations: {summary: "Calls break inside the server before {{ $labels.system }}: read its log"}
+
+  - name: esapprove
+    rules:
+      - alert: PageOfApprovalsDown
+        expr: up{job="esapprove"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "The page of approvals does not run, or its metrics page cannot be reached"}
+      - alert: RequestWaitsLong
+        expr: esapprove_waiting_oldest_seconds > 3600
+        labels: {severity: warning}
+        annotations: {summary: "An agent has waited for a person's decision for over an hour"}
+      - alert: PageReadErrors
+        expr: increase(esapprove_read_errors_total[10m]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "The page of approvals cannot read the receipts of a server: requests may be missing from it"}
+      - alert: ApprovalsReceiptsNotIntact
+        expr: esapprove_receipts_not_intact > 0
+        labels: {severity: critical}
+        annotations: {summary: "{{ $value }} receipts of the servers are not intact on the page of approvals"}
+
+  - name: disk
+    rules:
+      - alert: DiskFillsUp
+        expr: esgate_disk_free_bytes / esgate_disk_size_bytes < 0.1 or evidencestore_disk_free_bytes / evidencestore_disk_size_bytes < 0.1 or esmcp_disk_free_bytes / esmcp_disk_size_bytes < 0.1
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: "Less than 10 percent of the disk is free: on a full disk the gateway refuses requests, the servers make no changes and the store takes no records"}
 ```
 
-**Why some rules have a second part.** The gateway and the manager's page show a counter with a label only after its first event. `increase()` compares two values, so it does not see that first event after a start. The part `… unless … offset 10m` catches it.
+**Why some rules have a second part.** The programs show their counters as zeros from the start, and `increase()` sees the first event. But if the event comes before Prometheus reads the page for the first time, the first number it sees is already 1. There is nothing to compare it with, and `increase()` stays silent. The part `… unless … offset 10m` catches this.
 
 **`up` is a metric of Prometheus itself.** It is 0 when a page did not answer.
 
@@ -416,8 +500,9 @@ groups:
 | `evidencestore_source_contact_lost == 1` | The collector has not contacted the store, with a batch or a heartbeat, for longer than `expect_contact`: it stopped, crashed or hangs, its host is down, or the network is cut. The chain marks this window | Look at the collector's service and its log |
 | `evidencestore_source_silent == 1` | The source has sent no record for longer than its `expect_every` | Look at the system that writes the log. The collector may be alive |
 | `increase(evidencestore_gateway_problems_total[1h]) > 0` | A gateway journal entry or a receipt was broken, out of order or badly signed. For receipts: a line that is not signed with the gateway's key, a gap in its chain, or a line out of format | The log line "gateway journal: entry is not intact" names the source and the record. Look at who can write to the receipts file |
+| `increase(evidencestore_gateway_restored_total[1h]) > 0` | A gateway says, under its own key, that its server was [restored from a copy](backup.md). Receipts written between the copy and the failure may be missing | Ask who restored the server and when. If nobody did, somebody has the key of the gateway and may be hiding receipts. The log line "the server of a gateway was restored from a copy" names the source and the receipts |
 | `increase(evidencestore_records_without_subject_total[1h]) > 0` | Lines of a source with `subject_field` name no subject. They carry no label, and [bundles about one subject](bundles.md#one-subject) keep them closed | Check the name in `subject_field` |
-| `increase(evidencestore_epoch_refused_total[1h]) > 0` | Another installation of a collector used the certificate of the source and was refused: an impostor, or a reinstalled collector | [Accept it](configuration.md#accept-a-reinstalled-collector) only when you know that it is yours |
+| `increase(evidencestore_epoch_refused_total[1h]) > 0` | Another installation of a collector used the certificate of the source and was refused: an impostor, a reinstalled collector, or an office server [restored from a copy](backup.md) that the store has not accepted yet | [Accept it](configuration.md#accept-a-reinstalled-collector) only when you know that it is yours |
 | `increase(evidencestore_records_conflict_total[1h]) > 0` | The store refused a record that came again under a taken number. Its body differs: the spool came from an old copy, or two collectors share one certificate. Or the body cannot be compared, because the key of the month waits for destruction or is destroyed | The reason is in the event in the chain and in the collector's log ([One installation for each source](configuration.md#one-installation-for-each-source)) |
 
 ### When the store stops writing
@@ -480,6 +565,7 @@ Besides the ones above:
 | Metric | Type | What it counts |
 |---|---|---|
 | `evidencestore_up` | gauge | 1 while the store runs |
+| `evidencestore_disk_free_bytes`, `evidencestore_disk_size_bytes` | gauge | Free space on the disk of `data_dir`, and its size |
 | `evidencestore_chain_head` | gauge | The number of the chain head |
 | `evidencestore_log_commits_total` | counter | Batches written to the evidence log with fsync |
 | `evidencestore_log_commit_seconds_total` | counter | Seconds spent on them. Divided by the number of batches, this is the time of one write |
@@ -496,7 +582,7 @@ With the label `source`:
 | `evidencestore_source_last_contact_timestamp_seconds` | gauge | When its collector last contacted the store; 0 if not since the start |
 | `evidencestore_records_duplicate_total` | counter | Records that came again and were accepted before. This is normal after a broken connection |
 
-The metrics of `tsa_archive` exist only with `tsa.archive`, and those of a `cosigner` only with `witness.cosigners`; their label is `witness`. `evidencestore_records_without_subject_total` exists for sources with `subject_field`, and `evidencestore_gateway_problems_total` for sources whose lines the store checks at the intake.
+The metrics of `tsa_archive` exist only with `tsa.archive`, and those of a `cosigner` only with `witness.cosigners`; their label is `witness`. `evidencestore_records_without_subject_total` exists for sources with `subject_field`, and `evidencestore_gateway_problems_total` and `evidencestore_gateway_restored_total` for sources whose lines the store checks at the intake.
 
 ## The collector
 
@@ -542,6 +628,7 @@ The page of [`esgate`](llm-gateway.md) counts requests and refusals, not people 
 | `increase(esgate_refused_total{why="busy"}[10m]) > 0` | Requests came over `max_requests`. The clients repeat them. When it happens often, the limit is too low for the office, or the models answer slowly | Raise the limit when the memory allows it ([Limits on requests](gateway-settings.md#limits-on-requests)) |
 | `increase(esgate_refused_total{why="person"}[10m]) > 0` | One person had more requests at once than `max_requests_per_person` | The log names the person. Raise the limit for heavy work, or ask why the places are held |
 | `increase(esgate_upstream_failures_total[10m]) > 0` | A model API did not answer (label `route`) | Check its address, the network and the API itself |
+| `esgate_cloud_down == 1` for 2 minutes | The model API of a route cannot be reached, or one of its models refuses one request after another (label `route`; the log of the gateway names the model). With [`when_down`](llm-gateway.md#when-the-cloud-does-not-answer) the office's own model answers meanwhile, and without it people get errors | Check the network of the server, then the status page of the provider. See that the office's own model bears the load |
 | `increase(esgate_private_to_cloud_total[10m]) > 0` | A request with private data went to a cloud model (label `kind`): on a route without a local model, past the gateway, or from the browser. A request with two kinds counts in both | The manager's page shows who sent it and what was found. `notify` in the settings of the gateway [tells a person by itself](gateway-settings.md#alerts) |
 | `esgate_alerts_target_failing == 1` for 30 minutes | A target of `notify` refuses the alerts or cannot be reached (label `target`). `esgate_alerts_waiting` of them wait in the queue and go once it answers | `esgate -notify-test` sends a test message and names the target that does not take it |
 | `esgate_rotated_files > 5` | Rotated receipts files pile up: the collector is stopped, the store cannot be reached, or `collector_spools` names no collector | Look at the collector. With a [rules file](rules.md) the files rotated today stay until midnight also when they were sent, so an office with many requests needs a higher number here |
@@ -554,7 +641,14 @@ The other metrics:
 |---|---|---|
 | `esgate_up` | gauge | 1 while the gateway runs |
 | `esgate_requests_total` | counter | Requests passed on to the models, by `route` and `to`: `cloud` or `local` |
+| `esgate_answers_total` | counter | Answers of the models, by `route`, `to` and `status`: the HTTP status, such as 200 or 429 |
+| `esgate_answer_seconds` | histogram | How long people waited for an answer, from the moment the request reached the gateway to the end of the answer, by `route` and `to`. The time that the gateway waited for a cloud that does not answer is in it. Only answers with the status 200, and none that came past the gateway: such a client tells about a whole turn of an agent |
+| `esgate_tokens_total` | counter | Tokens the models reported, by `route`, `to` and `kind`: `in` (read anew), `cache` (read from the model's cache or written to it), `out` (written). `in` and `cache` together are all that the model read |
+| `esgate_disk_free_bytes`, `esgate_disk_size_bytes` | gauge | Free space on the disk of the receipts, and its size |
+| `esgate_cloud_down` | gauge | 1 while the model API of the route, or one model of it, is [down](llm-gateway.md#what-counts-as-no-answer), 0 while it is not, by `route`. Every route to a cloud has it, with `when_down` and without. A route to the office's own model has none. After refusals it falls to 0 by itself when nobody has asked for 5 minutes |
+| `esgate_down_to_local_total` | counter | Requests that the office's own model answered because the cloud was down, by `route` and `why`: `unreachable`, `status 529` and the like, `overloaded`, or `sticky` for an agent's conversation that stays with that model. They count in `esgate_requests_total` too, as `to="local"` |
 | `esgate_refused_total` | counter | Refused requests, by `why`, see below |
+| `esgate_private_to_cloud_requests_total` | counter | Requests that went to a cloud model with something private in them. Each counts once, however many kinds it holds |
 | `esgate_requests_vouched_total` | counter | Requests for people whom a service named, by `via`: the service, such as Open WebUI. They count in `esgate_requests_total` too |
 | `esgate_requests_in_flight` | gauge | Requests that the gateway handles at the moment |
 | `esgate_requests_limit`, `esgate_requests_limit_per_person` | gauge | `max_requests` and `max_requests_per_person` |
@@ -578,6 +672,7 @@ A route marked `local` counts as `to="local"`. So does a service request of Open
 | `esview_list_up == 0` for 5 minutes | The list does not answer: its database is down, and [the page](manager-page.md) answers `503` | Look at the database |
 | `increase(esview_read_errors_total[10m]) > 0` | The receipts files or the database could not be read | The log of `esview` says why, once for each new reason |
 | `esview_receipts_not_intact > 0` | The signature or the link of a receipt failed, or the list could not hold it | `GET /api/status` names these receipts |
+| `esview_action_receipts_not_intact > 0` | The same for the receipts of a server that makes changes (label `server`) | `status` in the answer of `GET /api/actions` names them |
 | `esview_people_silent > 0.3 * esview_people` | Of the people who may use the gateway, many have sent nothing for `silent_days`. The setup did not reach their machines, or an update of a program took it off | The page names them ([Who is silent](manager-page.md#who-is-silent)) |
 | `increase(esview_refused_total{why="view_log"}[10m]) > 0` | The [view log](manager-page.md#who-looked-at-what) cannot be written. The page shows nothing until it can | Free space on the disk, and check the rights on the file |
 
@@ -594,15 +689,66 @@ The other metrics:
 
 `esview_people` and `esview_people_silent` exist only when `gateway_service` is set. While `esview_list_up` is 0, the metrics of the list are absent.
 
-**Actions of agents have no metrics.** The numbers above count the receipts of the gateway. For the receipts of the MCP servers, look at the header of the tab with the [actions of agents](manager-page.md#what-agents-did-in-the-databases), or at `status` in the answer of `GET /api/actions`. Both say how many receipts were read and how many are not intact. A file of theirs that cannot be read counts in `esview_read_errors_total`.
+**The numbers of this page count the receipts of the gateway.** The actions of agents are counted by [the servers themselves](#the-servers-before-databases-and-systems). Of the receipts of the servers it shows only how many are not intact: `esview_action_receipts_not_intact`, absent when the settings of the page name no `actions`. The header of the tab with the [actions of agents](manager-page.md#what-agents-did-in-the-databases) says the same. A file of theirs that cannot be read counts in `esview_read_errors_total`.
 
-## The MCP server, the approval page and the witness
+## The servers before databases and systems
 
-They have no metrics page. Watch them in other ways:
+Each [`esmcp`](mcp-server.md) that runs over the network has a page of its own, and every value on it carries the label `system`: the name of the server. A server that an agent starts by itself has none.
 
-- **The MCP server** ([`esmcp`](mcp-server.md)) answers `/healthz` when it runs over the network. The answer means that the process runs. It does not mean that the database behind it answers. [Alerts of the server](mcp-server.md#rules-approvals-and-alerts) go to people through `notify`, and its log has the rest.
-- **The approval page** ([`esapprove`](approvals.md)): watch the service and its log.
-- **The witness** ([`eswitness`](witnesses.md)): the store reports a witness that does not answer. The operator of the witness watches the service and its log.
+| Condition | What it means | What to do |
+|---|---|---|
+| `up{job="esmcp"} == 0` | The server does not run. Its agents get no answer | Its service and its log |
+| `increase(esmcp_receipts_unwritten_total[10m]) > 0` | An action ended, and the receipt of its outcome could not be written: a full or failing disk. The server asks the system how the action ended before it makes the next one | Free space on the disk; the reason is in the log |
+| `esmcp_actions_total{outcome="unknown"}` grows | The connection broke at the worst moment, and nobody knows whether the change was made | A person looks into the system: [An action cut off in the middle](mcp-server.md#an-action-cut-off-in-the-middle) |
+| `esmcp_actions_total{outcome="escaped"}` grows | The agent's own SQL ended the transaction, so a part of the change was made past the limits | A person looks at the action on the manager's page and at the rows it changed |
+| `esmcp_calls_total{result="failed"}` grows | A call broke inside the server | Read the log |
+
+The other metrics:
+
+| Metric | Type | What it counts |
+|---|---|---|
+| `esmcp_up` | gauge | 1 while the server runs. It does not mean that the database behind it answers |
+| `esmcp_calls_total` | counter | Calls of the tools, by `tool` and `result`, see below |
+| `esmcp_call_seconds` | histogram | How long a call took inside the server, by `tool`. The wait for a person's decision is not in it |
+| `esmcp_calls_in_flight` | gauge | Calls the server handles at the moment |
+| `esmcp_actions_total` | counter | Changes the agents asked for, by `tool`, `outcome` and `cause`, see below. A read counts here only when it was refused |
+| `esmcp_rows_changed_total` | counter | Rows, or records, changed by the actions that were made, by `tool` |
+| `esmcp_rows_read_total` | counter | Rows, or records, given to the agents, by `tool` |
+| `esmcp_disk_free_bytes`, `esmcp_disk_size_bytes` | gauge | Free space on the disk of the receipts, and its size |
+
+| `result` | The call |
+|---|---|
+| `ok` | Did what was asked |
+| `error` | The agent got an error: a rule or a limit refused, or the system did |
+| `cancelled` | The agent's program gave the call up |
+| `failed` | The server itself broke inside the call |
+
+| `outcome` | The change |
+|---|---|
+| `committed` | Was made |
+| `refused` | Was stopped by the rules and undone. `cause` says by which: `needs-approval`, `row-limit`, `rate` and [others](receipts.md) |
+| `failed` | Was not made: the system answered with an error |
+| `unknown` | May have been made: see above |
+| `escaped` | Was made, all of it or a part, before the server could check it: the agent's own SQL ended the transaction ([Receipts](receipts.md)) |
+
+[Alerts of the server](mcp-server.md#rules-approvals-and-alerts) go to people through `notify`, without Prometheus.
+
+## The page of approvals and the witness
+
+[`esapprove`](approvals.md) shows how the requests wait. Who asked and who decided is on the page itself.
+
+| Metric | Type | What it counts |
+|---|---|---|
+| `esapprove_up` | gauge | 1 while the page runs |
+| `esapprove_waiting` | gauge | Requests nobody has decided on yet, by `server`: its name on the page |
+| `esapprove_waiting_oldest_seconds` | gauge | How long the oldest of them waits; 0 when none does |
+| `esapprove_decisions_total` | counter | Decisions of people, by `decision`: `allowed` or `denied` |
+| `esapprove_decision_seconds` | histogram | How long a request had waited when a person decided |
+| `esapprove_refused_total` | counter | Attempts the page refused, by `why`: `token` (no valid token), `not-person` (the token of an agent or a service), `own` (a change of the person's own agent) |
+| `esapprove_receipts_not_intact` | gauge | Receipts of the servers whose signature or link failed. More than 0 needs a person |
+| `esapprove_read_errors_total` | counter | Failed attempts to read the receipts of a server. Its requests may be missing from the page meanwhile |
+
+**The witness** ([`eswitness`](witnesses.md)) has no metrics page. The store reports a witness that does not answer. The operator of the witness watches the service and its log.
 
 ## Logs
 
@@ -614,7 +760,7 @@ time=2026-12-08T10:00:01.000Z level=INFO msg="evidencestore listening" intake=[:
 
 | Where the program runs | Where its log is |
 |---|---|
-| systemd | The journal: `journalctl -u esgate`. An office server has the services `esgate`, `esview`, `esapprove`, `esmcp-NAME` for each company system and `eschat` for the chat. The services of the store and of the collectors are in [Where the files are](configuration.md#where-the-files-are) |
+| systemd | The journal: `journalctl -u esgate`. An office server has the services `esgate`, `esview`, `esapprove`, `esmcp-NAME` for each company system, `eschat` for the chat, `esmetrics` and `esgrafana` for the graphs. The services of the store and of the collectors are in [Where the files are](configuration.md#where-the-files-are) |
 | Docker | `docker compose logs store`, on the host of a collector `docker compose logs collector` |
 | A Windows service | The file `<program>.log` next to its settings file, or the file that `log` names. When the service cannot open its log, the reason is in the Windows event log (Application), under the name of the program |
 | By hand | Standard error |
@@ -668,8 +814,9 @@ These are not in the metrics. If you collect the logs, set an alert on the texts
 | `escollect_spool_pending_records` | 0 or a few. It grows while the store is down and falls when it is back |
 | Delay of the collector behind PostgreSQL | 0.1–0.3 seconds |
 | `esgate_requests_in_flight` | Well below `esgate_requests_limit` |
+| `esgate_cloud_down` | 0. A 1 for some seconds is a break in the network |
 | `esgate_rotated_files` | A few. The gateway looks once a minute and deletes what the collectors have sent |
-| `esview_receipts_not_intact`, `evidencestore_cosigner_refused`, `evidencestore_records_conflict_total` | 0 |
+| `esview_receipts_not_intact`, `esview_action_receipts_not_intact`, `evidencestore_cosigner_refused`, `evidencestore_records_conflict_total` | 0 |
 
 Sizes to plan the disk and the memory with:
 
@@ -697,6 +844,7 @@ All measured numbers are in [Benchmarks](benchmarks.md).
 
 ## See also
 
+- [Graphs](graphs.md): the same numbers in Grafana
 - [Troubleshooting](troubleshooting.md): from a symptom to its cause
 - [Configuration of the store and the collector](configuration.md)
 - [Settings of the gateway](gateway-settings.md#metrics-log-and-health)

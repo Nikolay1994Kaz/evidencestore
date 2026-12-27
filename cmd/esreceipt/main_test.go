@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 )
@@ -335,5 +336,77 @@ func TestSignAfterAKeyChange(t *testing.T) {
 	}
 	if code, _, errOut := call(t, "", "verify", "-gateway-key", oldPub, "-gateway-key", oldPub, "-file", file); code != exitUsage || !strings.Contains(errOut, "listed twice") {
 		t.Fatalf("verify with a key twice: %d %s", code, errOut)
+	}
+}
+
+// Сервер поднят из копии: restored пишет метку раз, цепочка идёт от неё, verify
+// называет её заметкой — но не тогда, когда перед ней в файле чего-то нет.
+func TestRestored(t *testing.T) {
+	dir := t.TempDir()
+	key, pub := newKey(t, t.TempDir(), "gw.key")
+	file := filepath.Join(dir, "receipts.jsonl")
+	args := func(more ...string) []string {
+		return append([]string{"-key", key, "-gateway", "esgate", "-file", file}, more...)
+	}
+	step := func() {
+		t.Helper()
+		if code, _, errOut := call(t, `{"action":"ivanov","step":"request"}`, append([]string{"sign"}, args()...)...); code != exitOK {
+			t.Fatalf("sign: %d %s", code, errOut)
+		}
+	}
+	step()
+	step()
+	for _, bad := range [][]string{args(), args("-copied", "yesterday"), {"-key", key, "-file", file, "-copied", "2026-12-27T03:00:00Z"}} {
+		if code, _, _ := call(t, "", append([]string{"restored"}, bad...)...); code != exitUsage {
+			t.Fatalf("restored %v: code %d, want %d", bad, code, exitUsage)
+		}
+	}
+	mark := append([]string{"restored"}, args("-copied", "2026-12-27T08:00:00+05:00")...)
+	from := time.Now().Unix()
+	code, out, errOut := call(t, "", mark...)
+	var seq int64
+	before, after, _ := strings.Cut(out, ": seq ")
+	fmt.Sscan(after, &seq)
+	if want := `gateway "esgate" goes on from the copy of 2026-12-27T03:00:00Z, which ends at its seq 2`; code != exitOK || before != want || after != fmt.Sprintf("%d in %s says so\n", seq, file) ||
+		seq < from*1_000_000 || seq > time.Now().Unix()*1_000_000+1 || seq%1_000_000 != 1 {
+		t.Fatalf("restored: %d %q %s\nwant %q and a number made of the time", code, out, errOut, want)
+	}
+	again := func() {
+		t.Helper()
+		if code, out, _ := call(t, "", mark...); code != exitOK || !strings.Contains(out, fmt.Sprintf("(seq %d): nothing is written", seq)) {
+			t.Fatalf("restored again: %d %q", code, out)
+		}
+	}
+	again()
+	step()
+	again() // шлюз уже писал
+	code, out, _ = call(t, "", "verify", "-gateway-key", pub, "-file", file)
+	if code != exitOK || !strings.Contains(out, fmt.Sprintf("note: line 3: gateway \"esgate\", seq %d: the server of this gateway was restored from a copy of 2026-12-27T03:00:00Z", seq)) ||
+		!strings.Contains(out, "4 receipts of 1 gateway, 0 not intact") {
+		t.Fatalf("verify: %d\n%s", code, out)
+	}
+
+	data, _ := os.ReadFile(file)
+	lines := strings.SplitAfter(string(data), "\n")
+	// Строка метки повторена: сервер поднимали один раз, а повтор — повтор.
+	os.WriteFile(file, []byte(lines[0]+lines[1]+lines[2]+lines[2]+lines[3]), 0o600)
+	if code, out, _ := call(t, "", "verify", "-gateway-key", pub, "-file", file); code != exitInvalid || strings.Count(out, "note:") != 1 || !strings.Contains(out, "1 not intact") {
+		t.Fatalf("verify with the mark twice: %d\n%s", code, out)
+	}
+	// Последнюю квитанцию копии вынули: метка стоит не за ней.
+	os.WriteFile(file, []byte(lines[0]+lines[2]+lines[3]), 0o600)
+	if code, out, _ := call(t, "", "verify", "-gateway-key", pub, "-file", file); code != exitInvalid || !strings.Contains(out, "1 not intact") {
+		t.Fatalf("verify without the last receipt of the copy: %d\n%s", code, out)
+	}
+	// Метка под чужим ключом — не заметка: ни первая в файле, ни после квитанций шлюза.
+	for _, before := range []string{"", lines[0] + lines[1]} {
+		other, _ := newKey(t, t.TempDir(), "other.key")
+		os.WriteFile(file, []byte(before), 0o600)
+		if code, _, errOut := call(t, "", "restored", "-key", other, "-gateway", "esgate", "-file", file, "-copied", "2026-12-27T03:00:00Z"); code != exitOK {
+			t.Fatalf("restored with another key: %s", errOut)
+		}
+		if code, out, _ := call(t, "", "verify", "-gateway-key", pub, "-file", file); code != exitInvalid || strings.Contains(out, "note:") {
+			t.Fatalf("a mark signed with another key: %d\n%s", code, out)
+		}
 	}
 }

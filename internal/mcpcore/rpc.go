@@ -396,22 +396,29 @@ func (c *Core) dispatch(ctx context.Context, req request, modern bool) (map[stri
 		if err := json.Unmarshal(req.Params, &p); err != nil || p.Name == "" {
 			return nil, &rpcError{Code: -32602, Message: "tools/call: params need a tool name"}
 		}
+		result, done := resultFailed, c.cfg.Stats.call(p.Name, c.has(p.Name))
+		defer func() { done(result) }() // и у вызова, который оборвала паника
 		if why := c.gate(p.Name, p.Arguments); why != nil {
+			result = resultError
 			return map[string]any{"content": []map[string]string{{"type": "text", "text": why.Error()}}, "isError": true}, nil
 		}
 		text, err := c.adapter.Call(ctx, p.Name, p.Arguments)
 		if errors.Is(err, ErrCancelled) {
 			// Клиент отказался от вызова, и вызов остановлен: ответ ему не нужен.
+			result = resultCancelled
 			return nil, noAnswer
 		}
 		var unknown UnknownTool
 		if errors.As(err, &unknown) {
+			result = resultError
 			return nil, &rpcError{Code: -32602, Message: err.Error()}
 		}
 		// Ошибка исполнения — результат с isError: её видит модель и может поправиться.
 		if err != nil {
+			result = resultError
 			return map[string]any{"content": []map[string]string{{"type": "text", "text": err.Error()}}, "isError": true}, nil
 		}
+		result = resultOK
 		return map[string]any{"content": []map[string]string{{"type": "text", "text": text}}, "isError": false}, nil
 	}
 	return nil, &rpcError{Code: -32601, Message: "method not found: " + req.Method}
@@ -484,7 +491,7 @@ func (c *Core) gate(tool string, args json.RawMessage) error {
 		return nil
 	}
 	cause := c.refusal(g, tool)
-	if cause == "" || !slices.ContainsFunc(c.adapter.Tools(), func(t map[string]any) bool { return t["name"] == tool }) {
+	if cause == "" || !c.has(tool) {
 		return nil
 	}
 	agent := c.adapter.Settings().Agent

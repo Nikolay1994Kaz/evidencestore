@@ -246,10 +246,12 @@ func (c *Core) Keep(b Body) error {
 	}
 	r := c.adapter.Settings().Receipts
 	if r.Path == "" {
+		c.cfg.Stats.kept(b, true)
 		return nil
 	}
 	app, err := c.chain().Append(gateway.Draft{Time: c.now(), Action: a.ActionID, Step: alert.StepOutcome, Body: b.JSON(true)})
 	c.appended(app, r.Path)
+	c.cfg.Stats.kept(b, err == nil)
 	if err == nil && c.cfg.Kept != nil {
 		c.cfg.Kept(Entry{Action: *a, Step: alert.StepOutcome, Body: app.Receipt.Body, Written: app.Receipt.Time}, app.Receipt)
 	}

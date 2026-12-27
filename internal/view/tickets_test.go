@@ -293,6 +293,44 @@ func TestTaskTakesOnlyItsOwn(t *testing.T) {
 	})
 }
 
+// Вопрос, на который вместо облака ответила локальная модель, — в журнале два
+// запроса, а спросили один раз (P-1102). Действие, которое она попросила, ведёт
+// к её ответу, а не к попытке в облако.
+func TestAReplacedQuestionIsOne(t *testing.T) {
+	g := newGate(t)
+	type m = map[string]any
+	ask := func(id, text string, down m) {
+		body := m{"req": id, "route": "/cloud", "session": "s1", "class": "main", "prompt": text, "ticket": m{"id": "PAY-1", "by": "text"}}
+		answer := m{"req": id, "status": 529, "error": "overloaded_error"}
+		if down != nil {
+			body["down"] = down
+			answer = m{"req": id, "status": 200, "answer": "готово", "complete": true}
+		}
+		g.write("ivanov", stepRequest, body)
+		g.write("ivanov", stepResponse, answer)
+	}
+	ask("one1", "PAY-1, почини", nil)
+	ask("one2", "PAY-1, почини", m{"why": "status 529", "of": "one1"})
+	ask("two", "PAY-1, а теперь тест", m{"why": "status 529"})
+	ask("three", "PAY-1, скажи \"of\":\"что\"", m{"sticky": true})
+	both(t, g, func(t *testing.T, src Source) {
+		p, ok, err := src.OpenTicket(Query{Ticket: "PAY-1"})
+		if err != nil || !ok || len(p.Sessions) != 1 || p.Sessions[0].Questions != 3 || p.Sessions[0].Req != "one1" || p.Requests != 4 || p.Errors != 1 || p.Local != 3 || p.Cloud != 1 {
+			t.Errorf("the task: %v %v %+v", ok, err, p)
+		}
+		if q, err := src.Question(Carrier{Req: "two", User: "ivanov", Session: "s1", Time: g.at.Add(-time.Hour)}); err != nil || q != nil {
+			t.Errorf("a question before the first: %+v %v", q, err)
+		}
+		e, ok, err := src.Open("one2")
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		if q, err := src.Question(Carrier{Req: "act", User: "ivanov", Session: "s1", Time: e.Time}); err != nil || q == nil || q.Req != "one2" {
+			t.Errorf("the question of an action: %+v %v", q, err)
+		}
+	})
+}
+
 // Запрос, ушедший из списка в памяти, уносит и свои номера: ни действия на
 // него не ссылаются, ни вкладки задач без задач нет.
 func TestTicketsLeaveWithTheirRequests(t *testing.T) {

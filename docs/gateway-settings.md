@@ -54,6 +54,7 @@ The gateway reads one JSON file, named with `-config`. Without `-config` it take
    a question of the chat the local model answered instead of the cloud ends with a note, in en
    private: fingerprints /etc/evidencestore/esgate/fingerprints.json: 1240 values of the company's lists, 1 template
    alerts about private data in the cloud (iin, card, secret, listed) -> slack, at most one in 60 minutes about a person and a kind; try them with -notify-test
+   alerts about a model API that has not answered for a minute, and when it answers again -> slack
    ```
 
    If it cannot, the check prints `error:` with everything it found wrong at once, and exits with 1.
@@ -68,7 +69,7 @@ The gateway reads one JSON file, named with `-config`. Without `-config` it take
    Restart-Service esgate
    ```
 
-   While it stops, the gateway takes no new requests and gives the answers in flight 30 seconds to end. An answer that still runs after that is cut off. Restart outside working hours if you can.
+   While it stops, the gateway takes no new requests and gives the answers in flight 30 seconds to end. An answer that still runs after that is cut off. At the start it reads the receipts of the day first, and its port stays closed meanwhile: about 2 seconds after 5,000 requests that day, 7 after 20,000. Restart outside working hours if you can.
 
 The check does everything that a start does, but it opens no port and creates nothing. It cannot see two things: a port that another program has taken, and, when another account runs it, what the account of the service may read. `-pubkey` is not a check: it stops before the users file and the certificate are read.
 
@@ -206,6 +207,7 @@ Without `routes` the gateway serves these three:
 | `upstream` | URL | required | The base address of the model API: `https`, or plain `http` to a loopback address. No credentials, query or fragment in it |
 | `private` | URL | none | The base address of the office's own model for [private requests](private-requests.md), on the same terms as `upstream`. With it the gateway checks every request of the route before it leaves |
 | `private_model` | string | the name the client asked for | The model's name at `private`: 1 to 200 printable characters. For a local model that answers only to its own names. It needs `private` |
+| `when_down` | `local` | none: the client gets the error | While the API at `upstream` does not answer, every request of the route goes to the model at `private`: [When the cloud does not answer](llm-gateway.md#when-the-cloud-does-not-answer). It needs `private` |
 | `local` | true or false | `false` | The model at `upstream` stands on the office's own server. The receipts and the [manager's page](manager-page.md) then say «Локально» (local) and not «Облако» (cloud). Not together with `private` |
 
 The address in `private` ends without `/v1` on an `anthropic` route (`http://127.0.0.1:4000`) and with `/v1` on an `openai` route (`http://127.0.0.1:4000/v1`).
@@ -255,7 +257,10 @@ The kinds are `secret`, `iin`, `card`, `iban`, `phone`, `doc`, `marker`, `term`,
 
 ## Alerts
 
-The section `notify` tells a person when private data went to a cloud model. When that happens and what the alert says is in [Private requests](private-requests.md#get-an-alert).
+The section `notify` tells a person two things:
+
+- private data went to a cloud model. When that happens and what the alert says is in [Private requests](private-requests.md#get-an-alert);
+- the model API of a route, or one model of it, has not answered for a minute, and later that it answers again. `kinds` and `every_minutes` do not concern these messages: there is one of each for every outage. If the office has no internet at all, a messenger gets both when the network is back.
 
 | Key of `notify` | Type | Default | What it does |
 |---|---|---|---|
@@ -297,7 +302,7 @@ These settings are for the people of a company chat such as [Open WebUI](chat.md
 |---|---|---|---|
 | `chat_language` | string | none | `en` or `ru`: the people of the chat get a short sentence in this language when the gateway refuses them. Without it they get the long English text that is written for the administrator |
 | `chat_contact` | string | none | Whom to ask, such as `IT, ext. 204`: one line of at most 200 characters. It needs `chat_language` |
-| `chat_note` | true or false | `false` | A question of the chat that the private check sent to the local model ends with a note that says so |
+| `chat_note` | true or false | `false` | An answer that the local model gave in the chat in place of the cloud ends with a note that says why: something private, or a cloud that does not answer |
 
 The texts are in [The chat](chat.md).
 
@@ -342,6 +347,9 @@ These have no setting.
 | Time for a client to send the body | 2 minutes |
 | Time for a client to send the headers | 10 seconds |
 | An idle connection | closed after 2 minutes |
+| A connection to a model API over which nothing comes | tried after 15 seconds, and closed if it is silent for 15 more. This holds for HTTP/2, which the cloud APIs speak |
+| How long a request of Claude Code or Codex waits for a cloud that does not answer, on a route with `when_down` | 20 seconds, then the local model answers |
+| How long the gateway remembers that such a conversation belongs to the local model | 30 days after its last answer there, but not after a restart |
 | Time for the answers in flight at a stop | 30 seconds, then up to 5 seconds for their receipts |
 | Batches of [observation](observation.md) and events of the [browser extension](browser.md) | 4 at once, 2 of them from one person. A batch holds up to 32 MiB and 2,048 events, an event of the browser up to 8 MiB |
 | Refusals of unknown senders in the log | the first 20 a minute, then one line with the count |
@@ -435,7 +443,7 @@ Most answers come from the model API and pass as they are, errors too. When the 
 | 405 | `invalid_request_error` | A wrong method: `use POST` | Correct the client |
 | 413 | `request_too_large` | The body is over 40 MiB | Start a new conversation or attach less |
 | 429 | `rate_limit_error` | The person has `max_requests_per_person` requests in flight | Wait for one to end, or raise the limit |
-| 502 | `api_error` | The gateway could not reach the model API, or the local model of a private request | Look at the address, the network and the log of the gateway |
+| 502 | `api_error` | The gateway could not reach the model API, or the local model of a private request. On a route with `when_down` it says when neither of the two answers | Look at the address, the network and the log of the gateway |
 | 503 | `overloaded_error` | `max_requests` requests are in flight | The client repeats it. Raise the limit if it happens often |
 | 503 | `api_error` | The gateway could not write the receipt, so it did not forward the request | Look at the disk and at the log of the gateway |
 

@@ -68,6 +68,8 @@ type Config struct {
 	// Kept — кому сказать о каждой записанной квитанции исхода
 	// (mcpcore.Config.Kept): по ним esmcp зовёт людей (P-636). nil — некому.
 	Kept func(mcpcore.Entry, gateway.Receipt)
+	// Stats — счёт для показателей (mcpcore.Stats); nil — не считается.
+	Stats *mcpcore.Stats
 	// ActionTimeout — сколько ждать ответа 1С на действие (оно идёт целиком в
 	// 1С); ReplyTimeout — на прочие вызовы (self, query, schema, fence).
 	// 0 — 2 минуты и 1 минута.
@@ -216,7 +218,7 @@ func New(cfg Config, log *slog.Logger) *Server {
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s := &Server{cfg: cfg, log: log, now: time.Now,
 		c: client{base: strings.TrimRight(cfg.URL, "/"), user: cfg.User, password: cfg.Password, http: hc}}
-	s.core = mcpcore.New(mcpcore.Config{Log: log, Now: func() time.Time { return s.now() }, Rules: cfg.Rules, Approvals: cfg.Approvals, Kept: cfg.Kept}, s)
+	s.core = mcpcore.New(mcpcore.Config{Log: log, Now: func() time.Time { return s.now() }, Rules: cfg.Rules, Approvals: cfg.Approvals, Kept: cfg.Kept, Stats: cfg.Stats}, s)
 	return s
 }
 

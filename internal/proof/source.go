@@ -217,6 +217,13 @@ type SourceReport struct {
 	GatewayRecords int
 	GatewayBroken  []uint64
 	GatewayForged  []uint64
+	// GatewayRestored — номера меток «сервер шлюза поднят из копии»
+	// (gateway.Verdict.Restored), GatewayRestoredText — что о них сказано. Разрыв
+	// цепочки перед меткой есть, но назвал его сам шлюз: тело открывается и
+	// сверяется, поломанной квитанцией метка не считается. Тело закрыто — это слово
+	// хранилища, и так и сказано.
+	GatewayRestored     []uint64
+	GatewayRestoredText []string
 	// GatewayRepeats — номера квитанций с верной подписью, которые хранилище
 	// назвало повтором (stale): копия прежней квитанции шлюза или вторая
 	// ветвь его цепочки. Их тела открываются: копию дописывает любой, кто
@@ -381,7 +388,7 @@ func VerifySource(b SourceBundle, trust Trust, from, to time.Time) SourceReport 
 			err = sourceVerdicts(b, gw, linkAt, &r)
 		}
 		add("the store's verdicts on gateway journal records are in the chain next to them", err,
-			fmt.Sprintf("%d gateway records, %d broken at intake", r.GatewayRecords, len(r.GatewayBroken)))
+			fmt.Sprintf("%d gateway records, %d broken at intake", r.GatewayRecords, len(r.GatewayBroken))+restores(len(r.GatewayRestored)))
 	}
 
 	// 9. Приложенные улики сверяются со своими листами, тела вскрываются;
@@ -629,6 +636,10 @@ func sourceVerdicts(b SourceBundle, gw bool, linkAt func(uint64) (auditchain.Rec
 		if repeat(verdict) {
 			seq, _ := strconv.ParseUint(l.Subject, 10, 64)
 			r.GatewayRepeats = append(r.GatewayRepeats, seq)
+		} else if verdict.Restored() {
+			seq, _ := strconv.ParseUint(l.Subject, 10, 64)
+			r.GatewayRestored = append(r.GatewayRestored, seq)
+			r.GatewayRestoredText = append(r.GatewayRestoredText, fmt.Sprintf("record %d (gateway %s): %s", seq, verdict.Writer, verdict.Problem))
 		} else if !verdict.Clean() {
 			seq, _ := strconv.ParseUint(l.Subject, 10, 64)
 			r.GatewayBroken = append(r.GatewayBroken, seq)
@@ -689,6 +700,10 @@ func sourceReceipts(b SourceBundle, trust Trust, r *SourceReport) error {
 			}
 			continue
 		}
+		if !v.Follows(prev.hash, prev.seq) {
+			// Подъём из копии объясняет только то, что новее неё.
+			return fmt.Errorf("record %s/%d: the store's verdict explains the break before the receipt of gateway %s with seq %d by a restore from a copy, and after its seq %d in the bundle receipts of the copy itself are missing: a receipt between them is missing from the bundle, or the verdict is false", b.Source, seq, v.Writer, v.Seq, prev.seq)
+		}
 		want := gateway.LinkBroken
 		if v.PrevHash == prev.hash && v.Seq == prev.seq+1 {
 			want = gateway.LinkOK
@@ -717,6 +732,9 @@ func sourceReceipts(b SourceBundle, trust Trust, r *SourceReport) error {
 		case rc.Kid != v.Kid:
 			return fmt.Errorf("record %s/%d: the receipt names key %s, the verdict %s", b.Source, body.Seq, orDash(rc.Kid), orDash(v.Kid))
 		}
+		if err := gateway.CheckRestored(v, rc); err != nil {
+			return fmt.Errorf("record %s/%d: %w", b.Source, body.Seq, err)
+		}
 		r.ReceiptsOpened++
 		if trust.GatewayKeys.Len() > 0 {
 			// Тем ключом, который квитанция называет, и в его срок по времени
@@ -728,6 +746,18 @@ func sourceReceipts(b SourceBundle, trust Trust, r *SourceReport) error {
 		}
 	}
 	return nil
+}
+
+// restores — сколько раз на участке сервер шлюза поднимали из копии: хвост к
+// счёту записей шлюза. Счёт — по вердиктам, то есть слово хранилища.
+func restores(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return "; by the store's word, the server of a gateway was restored from a copy"
+	}
+	return fmt.Sprintf("; by the store's word, gateways were restored from a copy %d times", n)
 }
 
 func (r SourceReport) receiptCounts() string {
@@ -1138,6 +1168,23 @@ func (r SourceReport) Notes() []string {
 			n = append(n, fmt.Sprintf("gateway receipts %s were found broken by the store at intake (a signature that is not the gateway's, a broken chain, or a receipt out of format): their bodies are not opened here; single-record bundles show what is wrong", strings.Join(parts, ", ")))
 		} else {
 			n = append(n, fmt.Sprintf("gateway journal records %s were found broken by the store at intake (entry hash, chain or checkpoint signature): their bodies are not opened here; single-record bundles show what is wrong", strings.Join(parts, ", ")))
+		}
+	}
+	if len(r.GatewayRestored) > 0 {
+		n = append(n, strings.Join(r.GatewayRestoredText, "; "))
+		open, closed := false, false
+		for _, seq := range r.GatewayRestored {
+			if slices.ContainsFunc(r.Bodies, func(b WindowBody) bool { return b.Seq == seq }) {
+				open = true
+			} else {
+				closed = true
+			}
+		}
+		if open {
+			n = append(n, restoredNote(true))
+		}
+		if closed {
+			n = append(n, restoredNote(false))
 		}
 	}
 	switch {

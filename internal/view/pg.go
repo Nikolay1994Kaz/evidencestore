@@ -42,9 +42,10 @@ const (
 	// actions и tokens_cache: страница задачи. 6 (23.12, п. 132) — столбцы
 	// exposed и exposed_after: личное, ушедшее в облако, по квитанции запроса и
 	// ответа, и seen_model — модель вопроса мимо шлюза из квитанции ответа; ветка, где они появились, тоже звала себя пятой, поэтому и у
-	// таблиц версии 5 заполняются все столбцы. Таблицы версий 1–5 переносятся
-	// при запуске (migrate).
-	pgSchemaVersion = 6
+	// таблиц версии 5 заполняются все столбцы. 7 (27.12, п. 148) — local = down
+	// у запроса, который ушёл к локальной модели потому, что облако не отвечало.
+	// Таблицы версий 1–6 переносятся при запуске (migrate).
+	pgSchemaVersion = 7
 	// migrateBatch — по сколько строк переносятся таблицы прежних версий.
 	migrateBatch = 1000
 	// pgChunk — сколько байт файла квитанций пишется одной транзакцией.
@@ -263,7 +264,7 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	}
 	switch version {
 	case pgSchemaVersion:
-	case 1, 2, 3, 4, 5:
+	case 1, 2, 3, 4, 5, 6:
 		if err := p.migrate(c, version); err != nil {
 			return nil, nil, fmt.Errorf("moving the tables in schema %s to version %d: %w", p.cfg.Schema, pgSchemaVersion, err)
 		}
@@ -285,9 +286,9 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 	return files, chains, nil
 }
 
-// migrate — таблицы версий 1–5 в версию 6. Столбцы, которых в них не было
+// migrate — таблицы версий 1–6 в версию 7. Столбцы, которых в них не было
 // (local — у версии 1, refused — у 1 и 2, client, agent_id, ticket, actions и
-// tokens_cache — у 1–4, exposed, exposed_after и seen_model — у всех), schemaSQL уже
+// tokens_cache — у 1–4, exposed, exposed_after и seen_model — у 1–5), schemaSQL уже
 // добавил, пустыми; здесь они заполняются из квитанций
 // запросов, что лежат в базе, тем же разбором, что при чтении файла
 // (setRequest), — иначе каждая строка, ушедшая к локальной модели или не
@@ -304,6 +305,10 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 // (лишняя — не беда: разбор даст то, что в ней и есть); отказы версия 3 уже
 // не считала ошибками — вычитать нечего.
 //
+// У версии 6 расходиться могут только строки с down (п. 148), которые прежний
+// esview прочёл из квитанций нового шлюза: до этого дня их не было, и смотреть
+// старые строки незачем.
+//
 // Столбцы версий 5 и 6 пусты у всех прежних: перечитываются строки, где в
 // квитанции запроса есть слова о субагенте, программе, задаче, действии или
 // личном (ушедшее мимо шлюза лежало в квитанциях и до версии 6: seen.found,
@@ -311,8 +316,11 @@ func (p *PG) setup(c *pgwire.Conn) ([]*fileState, []gateway.Verdict, error) {
 // У больших таблиц это минуты при первом запуске.
 func (p *PG) migrate(c *pgwire.Conn, from int) error {
 	only := ""
-	if from >= 3 {
-		fresh := []string{`"agent_id":`, `"client":`, `"ticket":`, `"actions":`, `"found":`, `"exposed":`}
+	switch {
+	case from == 6:
+		only = " AND asked_at >= '" + firstDown + "'::timestamptz AND " + hasAny("request", `"down":`)
+	case from >= 3:
+		fresh := []string{`"agent_id":`, `"client":`, `"ticket":`, `"actions":`, `"found":`, `"exposed":`, `"down":`}
 		if from == 3 {
 			fresh = append(fresh, `"task":true`)
 		}
@@ -334,7 +342,11 @@ func (p *PG) migrate(c *pgwire.Conn, from int) error {
 		}); err != nil {
 		return err
 	}
-	if err := p.refill(c, "response", " AND "+hasAny("response", `"cache_`, `"seen":`, `"exposed":`), "tokens_cache = v.tokens_cache, exposed_after = v.exposed_after, seen_model = v.seen_model",
+	only = " AND " + hasAny("response", `"cache_`, `"seen":`, `"exposed":`)
+	if from == 6 { // столбцы ответа у неё те же
+		only = " AND false"
+	}
+	if err := p.refill(c, "response", only, "tokens_cache = v.tokens_cache, exposed_after = v.exposed_after, seen_model = v.seen_model",
 		"tokens_cache, exposed_after, seen_model", func(line string) string {
 			r, err := gateway.ParseReceipt([]byte(line))
 			b, ok := responseOf(r)
@@ -361,6 +373,10 @@ func (p *PG) migrate(c *pgwire.Conn, from int) error {
 	_, err := c.Query(sub + fmt.Sprintf("UPDATE %s.state SET version = %d", p.s, pgSchemaVersion))
 	return err
 }
+
+// firstDown — раньше этого дня шлюз down в квитанции не писал (п. 148; с запасом
+// на его часы).
+const firstDown = "2026-12-20T00:00:00Z"
 
 // hasAny — условие: в квитанции из столбца line есть хоть одно из слов words.
 func hasAny(line string, words ...string) string {
@@ -442,6 +458,7 @@ const schemaSQL = `CREATE TABLE IF NOT EXISTS %[1]s.state (
 	last_at timestamptz
 );
 INSERT INTO %[1]s.state (version) VALUES (%[2]d) ON CONFLICT (one) DO NOTHING;
+ALTER TABLE %[1]s.state ADD COLUMN IF NOT EXISTS restored jsonb;
 CREATE TABLE IF NOT EXISTS %[1]s.requests (
 	req text PRIMARY KEY,
 	user_name text NOT NULL,
@@ -670,6 +687,7 @@ type pgBatch struct {
 	receipts  int
 	notIntact int
 	problems  []Problem
+	restored  *Restore
 	chains    map[string]gateway.Verdict
 	last      time.Time
 	v         gateway.Verdict // вердикт последней строки куска (skipped)
@@ -705,6 +723,9 @@ func (b *pgBatch) add(line []byte, _ int64, long bool) {
 	}
 	if !c.parsed {
 		return
+	}
+	if c.restored != nil {
+		b.restored = c.restored
 	}
 	if c.r.Time.After(b.last) {
 		b.last = c.r.Time
@@ -813,8 +834,16 @@ func (p *PG) flush(b *pgBatch, st *fileState, done int64) error {
 	if len(b.resps) > 0 {
 		p.responsesSQL(&q, b.resps)
 	}
-	fmt.Fprintf(&q, "UPDATE %s.state SET receipts = receipts + %d, not_intact = not_intact + %d, last_at = GREATEST(last_at, %s);\n",
-		p.s, b.receipts, b.notIntact, ts(b.last))
+	restored := ""
+	if b.restored != nil {
+		raw, err := json.Marshal(b.restored)
+		if err != nil {
+			return err
+		}
+		restored = ", restored = " + lit(string(raw)) + "::jsonb"
+	}
+	fmt.Fprintf(&q, "UPDATE %s.state SET receipts = receipts + %d, not_intact = not_intact + %d, last_at = GREATEST(last_at, %s)%s;\n",
+		p.s, b.receipts, b.notIntact, ts(b.last), restored)
 	if len(b.problems) > 0 {
 		fmt.Fprintf(&q, "INSERT INTO %s.problems (file, seq, gateway, seen, what) VALUES ", p.s)
 		for i, pr := range b.problems {
@@ -1149,18 +1178,37 @@ func (p *PG) Open(req string) (Detail, bool, error) {
 	if str(res[0].Rows[0][28]) == "" {
 		d.Note = "the request's receipt was not read: only its answer is known"
 	}
-	if d.Sticky && d.Session != "" {
-		// Причина — по столбцам; сама она открывается своей строкой, со
-		// сверкой квитанций (rebuild).
-		res, err := p.query(fmt.Sprintf(`SELECT req, (extract(epoch from asked_at)*1000000)::bigint, local, question FROM %[1]s.requests
-WHERE session = %[2]s AND user_name = %[5]s AND local <> '' AND local <> 'sticky' AND local <> 'route' AND local <> 'task' AND req <> %[3]s AND asked_at <= %[4]s ORDER BY asked_at DESC, req DESC LIMIT 1`,
-			p.s, lit(d.Session), lit(d.Req), ts(d.Time), lit(d.User)))
+	// Связанные запросы — по столбцам; каждый открывается своей строкой, со
+	// сверкой квитанций (rebuild). Что они значат — Detail и ix.cause.
+	linked := func(where, order string) (*Cause, error) {
+		res, err := p.query(fmt.Sprintf(`SELECT req, (extract(epoch from asked_at)*1000000)::bigint, local, question FROM %s.requests
+WHERE user_name = %s AND %s ORDER BY %s LIMIT 1`, p.s, lit(d.User), where, order))
 		if err != nil {
-			return Detail{}, false, dbError{err}
+			return nil, dbError{err}
 		}
-		if rows := res[0].Rows; len(rows) == 1 {
-			d.Cause = &Cause{Req: str(rows[0][0]), Time: micros(rows[0][1]), Local: str(rows[0][2]), Text: clip(str(rows[0][3]), causeLen)}
+		rows := res[0].Rows
+		if len(rows) == 0 {
+			return nil, nil
 		}
+		return &Cause{Req: str(rows[0][0]), Time: micros(rows[0][1]), Local: str(rows[0][2]), Text: clip(str(rows[0][3]), causeLen)}, nil
+	}
+	const last = "asked_at DESC, req DESC"
+	switch {
+	case d.Down != nil && d.Down.Of != "":
+		d.Cause, err = linked("req = "+lit(d.Down.Of), last)
+	case d.stuck():
+		sticks := "local <> '' AND local NOT IN ('sticky', 'route', 'task', 'down')"
+		if d.Down != nil { // как sticks: облако не отвечало, а не «уже у локальной модели»
+			sticks = "local = 'down' AND strpos(request, '\"down\":{\"sticky\":true') = 0"
+		}
+		d.Cause, err = linked(fmt.Sprintf("session = %s AND req <> %s AND asked_at <= %s AND %s", lit(d.Session), lit(d.Req), ts(d.Time), sticks), last)
+	case d.unanswered():
+		// Замена идёт сразу за попыткой: дальше суток её не искать.
+		d.Instead, err = linked(fmt.Sprintf("asked_at >= %s AND asked_at < %s AND local = 'down' AND strpos(request, %s) > 0",
+			ts(d.Time), ts(d.Time.Add(24*time.Hour)), lit(`"of":"`+d.Req+`"`)), last)
+	}
+	if err != nil {
+		return Detail{}, false, err
 	}
 	return d, true, nil
 }
@@ -1339,7 +1387,7 @@ FROM %[1]s.users u ORDER BY u.last_at DESC NULLS LAST, u.user_name`, p.s))
 // сбои.
 func (p *PG) Summary() (Status, error) {
 	res, err := p.query(fmt.Sprintf(`SELECT receipts, requests, not_intact, (extract(epoch from last_at)*1000000)::bigint, EXISTS (SELECT 1 FROM %[1]s.requests WHERE ticket <> ''),
-	(SELECT (extract(epoch from min(first_at))*1000000)::bigint FROM %[1]s.users) FROM %[1]s.state;
+	(SELECT (extract(epoch from min(first_at))*1000000)::bigint FROM %[1]s.users), restored::text FROM %[1]s.state;
 SELECT file, seq, gateway, (extract(epoch from seen)*1000000)::bigint, what
 FROM (SELECT * FROM %[1]s.problems ORDER BY id DESC LIMIT %[2]d) x ORDER BY id`, p.s, maxProblems))
 	if err != nil {
@@ -1350,6 +1398,9 @@ FROM (SELECT * FROM %[1]s.problems ORDER BY id DESC LIMIT %[2]d) x ORDER BY id`,
 	}
 	r := res[0].Rows[0]
 	s := Status{Receipts: int(num(r[0])), Requests: int(num(r[1])), NotIntact: int(num(r[2])), Last: micros(r[3]), Tickets: flag(r[4]), Since: micros(r[5]), Store: "postgres"}
+	if raw := str(r[6]); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &s.Restored)
+	}
 	for _, r := range res[1].Rows {
 		s.Problems = append(s.Problems, Problem{File: str(r[0]), Seq: uint64(num(r[1])), Gateway: str(r[2]), Seen: micros(r[3]), What: str(r[4])})
 	}

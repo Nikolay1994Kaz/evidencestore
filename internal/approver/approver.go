@@ -30,6 +30,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/approval"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/view"
 )
@@ -60,6 +61,8 @@ type Server struct {
 
 	mu      sync.Mutex // решение: сверка и запись — одно целое
 	decided map[string]approval.Decision
+
+	stats stats // показатели (metrics.go)
 }
 
 // New — служба по настройкам cfg; прежние решения она читает из своего файла.
@@ -78,7 +81,8 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the decisions made before could not be read: %w", err)
 	}
-	s := &Server{cfg: cfg, mux: http.NewServeMux(), decided: decided}
+	s := &Server{cfg: cfg, mux: http.NewServeMux(), decided: decided,
+		stats: stats{decided: map[string]int64{}, refused: map[string]int64{}, took: metrics.NewBuckets(decisionSeconds)}}
 	static, err := fs.Sub(ui, "ui")
 	if err != nil {
 		return nil, err
@@ -130,11 +134,13 @@ func (s *Server) auth(next func(http.ResponseWriter, *http.Request, *person)) ht
 			}
 			w.Header().Set("WWW-Authenticate", `Bearer realm="esapprove"`)
 			s.cfg.Log.Warn("a request without a valid token", "remote", r.RemoteAddr, "path", r.URL.Path)
+			s.stats.refuse(whyToken)
 			s.fail(w, http.StatusUnauthorized, "a valid access token is required")
 			return
 		}
 		if p.Owner != "" || p.Vouches != "" {
 			s.cfg.Log.Warn("a token that is not a person's was used to approve", "name", p.Name, "remote", r.RemoteAddr)
+			s.stats.refuse(whyPerson)
 			s.fail(w, http.StatusForbidden, "only a person decides: this token is of an agent or of a service")
 			return
 		}
@@ -155,6 +161,7 @@ const (
 	Expired = "expired" // разрешали, но агент не успел: можно разрешить снова
 	Again   = "again"   // агент спросил о том же заново: решать — о новом запросе
 	Late    = "late"    // не решено за approval.Wait: агент спросит заново
+	Void    = "void"    // сервер подняли из копии, и запрос он забыл: решать не о чем
 )
 
 // Request — запрос на одобрение, как его видит смотрящий.
@@ -212,11 +219,16 @@ type Detail struct {
 // знать, что это повтор: исход первого бывает неизвестен, а «минус пять»,
 // разрешённое второй раз, — ещё минус пять.
 type Earlier struct {
-	ID      string    `json:"id"`
-	Time    time.Time `json:"time"`
-	By      string    `json:"by,omitempty"`
-	Outcome string    `json:"outcome"` // committed, unknown или pending
+	ID   string    `json:"id"`
+	Time time.Time `json:"time"`
+	By   string    `json:"by,omitempty"`
+	// Outcome — committed, unknown, pending или lost: о том же просили до того,
+	// как сервер подняли из копии, и выполнено ли оно, здесь не видно.
+	Outcome string `json:"outcome"`
 }
+
+// lost — Earlier.Outcome запроса, о котором поднятый сервер ничего не знает.
+const lost = "lost"
 
 // RecordChange — запись и её поля: прежние значения сервер прочёл, когда
 // остановил действие; если с тех пор запись поправят, одобрение не подойдёт.
@@ -279,6 +291,8 @@ func status(a view.Action, d *approval.Decision, now time.Time, again bool) (str
 		return Used, time.Time{}
 	case d != nil && !d.Allow:
 		return Denied, time.Time{}
+	case a.Void:
+		return Void, time.Time{}
 	case d != nil && now.Before(d.Time.Add(approval.Valid)):
 		return Allowed, d.Time.Add(approval.Valid)
 	case now.After(wait):
@@ -303,23 +317,51 @@ func (s *Server) askedAgain(a view.Action) bool {
 	})
 }
 
-// earlier — последнее за сутки действие, которое пошло по разрешению на такое
-// же изменение этого агента; nil — не было. Откаченное не считается (Ran).
+// earlier — такое же изменение этого агента, о котором человеку надо знать
+// прежде, чем решать о запросе a; nil — нет.
+//
+// Это действие, которое пошло по разрешению за последние сутки; откаченное не
+// считается (Ran). Или запрос, который сервер забыл, когда его подняли из копии
+// (Void): прежний мог выполнить его уже после неё, если не запретили, а сам запрос
+// — всё, что о нём известно. Срока у забытого нет: прежний сервер выполнил его или
+// нет, когда бы агент ни спросил снова (P-1114). Такое же выполнили уже после
+// подъёма — разрешивший это прочёл.
 func (s *Server) earlier(a view.Action) *Earlier {
-	for _, x := range s.cfg.Actions.List(view.ActionQuery{Asks: true, User: a.Agent, Source: a.Source, From: a.Time.Add(-approval.Wait), Before: a.Ref, Limit: 500}) {
-		if !x.Intact || x.Ran == nil || x.Ask.Sum != a.Ask.Sum {
-			continue
+	restored, day := s.cfg.Actions.Status().Restored, a.Time.Add(-approval.Wait)
+	told := restored == nil
+	for before := a.Ref; ; {
+		acts := s.cfg.Actions.List(view.ActionQuery{Asks: true, User: a.Agent, Source: a.Source, Before: before, Limit: asksPage})
+		for _, x := range acts {
+			if !x.Intact || x.Ran == nil && !x.Void || x.Ask.Sum != a.Ask.Sum {
+				continue
+			}
+			if x.Ran != nil && x.Time.Before(day) {
+				told = told || x.Time.After(restored.At)
+				continue
+			}
+			s.mu.Lock()
+			d := s.last(x)
+			s.mu.Unlock()
+			e := &Earlier{ID: x.ID, Time: x.Time, Outcome: lost}
+			if x.Ran != nil {
+				e.ID, e.Time, e.Outcome = x.Ran.ID, x.Ran.Time, x.Ran.Outcome
+			} else if told || d != nil && !d.Allow {
+				continue
+			}
+			if d != nil {
+				e.By = d.By
+			}
+			return e
 		}
-		e := &Earlier{ID: x.Ran.ID, Time: x.Ran.Time, Outcome: x.Ran.Outcome}
-		s.mu.Lock()
-		if d := s.last(x); d != nil {
-			e.By = d.By
+		if len(acts) < asksPage || told && acts[len(acts)-1].Time.Before(day) {
+			return nil
 		}
-		s.mu.Unlock()
-		return e
+		before = acts[len(acts)-1].Ref
 	}
-	return nil
 }
+
+// asksPage — по сколько запросов читается список действий; тесты уменьшают.
+var asksPage = 500
 
 // list — запросы, которые человеку видны, новые первыми.
 func (s *Server) list(w http.ResponseWriter, _ *http.Request, p *person) {
@@ -331,7 +373,7 @@ func (s *Server) list(w http.ResponseWriter, _ *http.Request, p *person) {
 	over, before := 0, ""
 	newer := map[[3]string]bool{} // о чём спрошено позже: список — от новых к старым
 	for {
-		acts := s.cfg.Actions.List(view.ActionQuery{Asks: true, Before: before, Limit: 500})
+		acts := s.cfg.Actions.List(view.ActionQuery{Asks: true, Before: before, Limit: asksPage})
 		for _, a := range acts {
 			if !p.sees(a.Agent) {
 				continue
@@ -339,7 +381,7 @@ func (s *Server) list(w http.ResponseWriter, _ *http.Request, p *person) {
 			about := [3]string{a.Source, a.Agent, a.Ask.Sum}
 			q := s.request(a, p, dept, now, newer[about])
 			newer[about] = newer[about] || a.Intact
-			if q.Status == Used || q.Status == Denied || q.Status == Late || q.Status == Again {
+			if q.Status == Used || q.Status == Denied || q.Status == Late || q.Status == Again || q.Status == Void {
 				if over++; over > maxShown {
 					continue
 				}
@@ -347,14 +389,23 @@ func (s *Server) list(w http.ResponseWriter, _ *http.Request, p *person) {
 			out = append(out, q)
 		}
 		// Старше суток никто уже не ждёт: дальше — только решённые.
-		if len(acts) < 500 || over >= maxShown && now.Sub(acts[len(acts)-1].Time) > approval.Wait {
+		if len(acts) < asksPage || over >= maxShown && now.Sub(acts[len(acts)-1].Time) > approval.Wait {
 			break
 		}
 		before = acts[len(acts)-1].Ref
 	}
 	st := s.cfg.Actions.Status()
-	s.json(w, map[string]any{"requests": out, "read": st.Read, "problems": st.NotIntact})
+	answer := map[string]any{"requests": out, "read": st.Read, "problems": st.NotIntact}
+	if r := st.Restored; r != nil && now.Sub(r.At) <= restoredShown {
+		answer["restored"] = map[string]time.Time{"copied": r.Copied, "at": r.At}
+	}
+	s.json(w, answer)
 }
+
+// restoredShown — сколько после подъёма из копии страница говорит, что запросов
+// между копией и поломкой она не знает: спросит агент о том же позже — скажет сам
+// запрос (earlier).
+const restoredShown = 7 * 24 * time.Hour
 
 // find — запрос ref, если он виден человеку; иначе ответ 404 уже ушёл. Чужой
 // запрос — как неизвестный.
@@ -458,6 +509,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, p *person) {
 	}
 	if p.own(a) {
 		s.cfg.Log.Warn("a person tried to decide on the change of their own agent", "person", p.name, "action", a.ID, "agent", a.Agent)
+		s.stats.refuse(whyOwn)
 		s.fail(w, http.StatusForbidden, "this is a change of your own agent: another person must decide")
 		return
 	}
@@ -478,8 +530,11 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, p *person) {
 	st, _ := status(a, s.last(a), now, s.askedAgain(a))
 	if can := st == Waiting || st == Expired || st == Allowed && !*ask.Allow; !can {
 		why := "the request is already " + st
-		if st == Again {
+		switch st {
+		case Again:
 			why = "the agent has asked for the same change again: decide on the newer request"
+		case Void:
+			why = "the server was restored from a copy and has forgotten this request: the agent has to ask again"
 		}
 		s.fail(w, http.StatusConflict, why)
 		return
@@ -494,6 +549,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, p *person) {
 	}
 	d.Allow, d.Time = *ask.Allow, app.Receipt.Time
 	s.decided[a.ID] = d
+	s.stats.decide(d.Allow, d.Time.Sub(a.Time))
 	s.cfg.Log.Info("decided", "action", a.ID, "allow", d.Allow, "by", d.By, "agent", d.Agent, "server", a.Source, "rows", d.Rows, "comment", d.Comment)
 	s.json(w, map[string]any{"ok": true})
 }

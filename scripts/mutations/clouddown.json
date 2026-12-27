@@ -1,0 +1,1428 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./cmd/esgate/",
+  "./internal/view/",
+  "./internal/alert/"
+ ],
+ "run": "^Test(Down|ARequest|AConnectionOpened|ACrookedRequest|AQuestionIsRepeated|AReplacedQuestion|WhenDown|ConfigWhenDown|NotifyTellsThatTheCloud|ServeStopsWhileAnAgent|ServerDown|RequestDigest)",
+ "note": "Облако недоступно — своя модель (DECISIONS, п. 148; internal/llmgate/down.go, wire.go): что считается недоступностью — всего облака и одной модели, кто, когда и сколько раз пробует облако, чего клиент не видит (первый отказ, перегрузка в начале потока), агент ждёт 20 секунд и остаётся у своей модели, две пары квитанций и число попыток, предел в сутки и его счёт после перезапуска, прошлые списки моделей, края правила (обрывы старых и общих соединений, медленные отказы, начало потока, субагенты, полночь), пометка в чате, показатели, вести администратору и их сводка, остановка во время переключения; соединения, которые облако закрыло или сеть оборвала молча (P-1066, P-1067, P-1092, P-1131), и запросы, негодные сами по себе (P-1089); настройка when_down и esgate -check; причина down и заменённый вопрос на странице руководителя, схема 7 в Postgres. Мутантам страницы в Postgres нужен ESVIEW_TEST_DSN. Не покрыто мутациями: ui/app.js и вопросы установщиков (шаги 5b2 и 5g scripts/linux-check.py, scripts/office-check.py, шаг 5b2 scripts/windows-check.ps1); проверка соединения самим TCP (P-1130) — опыт с iptables.",
+ "mutations": [
+  {
+   "name": "D1 529 — не отказ",
+   "file": "internal/llmgate/down.go",
+   "old": "[]int{502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 529, 530}",
+   "new": "[]int{502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530}"
+  },
+  {
+   "name": "D2 520–524 — не отказ",
+   "file": "internal/llmgate/down.go",
+   "old": "[]int{502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 529, 530}",
+   "new": "[]int{502, 503, 504, 525, 526, 529, 530}"
+  },
+  {
+   "name": "D3 502 — не отказ",
+   "file": "internal/llmgate/down.go",
+   "old": "[]int{502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 529, 530}",
+   "new": "[]int{503, 504, 520, 521, 522, 523, 524, 525, 526, 529, 530}"
+  },
+  {
+   "name": "D4 504 — не отказ",
+   "file": "internal/llmgate/down.go",
+   "old": "[]int{502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 529, 530}",
+   "new": "[]int{502, 503, 520, 521, 522, 523, 524, 525, 526, 529, 530}"
+  },
+  {
+   "name": "D5 500 — отказ",
+   "file": "internal/llmgate/down.go",
+   "old": "[]int{502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 529, 530}",
+   "new": "[]int{500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 529, 530}"
+  },
+  {
+   "name": "D113 525, 526 и 530 — не отказ",
+   "file": "internal/llmgate/down.go",
+   "old": "[]int{502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 529, 530}",
+   "new": "[]int{502, 503, 504, 520, 521, 522, 523, 524, 529}"
+  },
+  {
+   "name": "D114 503 — не отказ",
+   "file": "internal/llmgate/down.go",
+   "old": "[]int{502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 529, 530}",
+   "new": "[]int{502, 504, 520, 521, 522, 523, 524, 525, 526, 529, 530}"
+  },
+  {
+   "name": "D6 хватает двух отказов",
+   "file": "internal/llmgate/down.go",
+   "old": "const downAfter = 3",
+   "new": "const downAfter = 2"
+  },
+  {
+   "name": "D7 нужно четыре отказа",
+   "file": "internal/llmgate/down.go",
+   "old": "const downAfter = 3",
+   "new": "const downAfter = 4"
+  },
+  {
+   "name": "D8 отказы подряд — за любой срок",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\to.fails, o.since = 0, now\n",
+   "new": "\t\to.since = now\n"
+  },
+  {
+   "name": "D115 утренний отказ — со вчерашним сроком",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\to.fails, o.since = 0, now\n",
+   "new": "\t\to.fails = 0\n"
+  },
+  {
+   "name": "D9 ответ модели череду её отказов не кончает",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif o := c.models[model]; o != nil {\n\t\tdelete(",
+   "new": "\tif o := c.models[model]; o != nil && o.why != \"\" {\n\t\tdelete("
+  },
+  {
+   "name": "D10 500 и 401 кончают череду отказов",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase resp.StatusCode/100 != 2:\n",
+   "new": "\tcase false:\n"
+  },
+  {
+   "name": "D11 соединение есть — отказы моделей забыты",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tdefer c.mu.Unlock()\n\t\tg.outageEnds(r, &c.lost, time.Now())\n",
+   "new": "\t\tdefer c.mu.Unlock()\n\t\tclear(c.models)\n\t\tg.outageEnds(r, &c.lost, time.Now())\n"
+  },
+  {
+   "name": "D12 список моделей кончает череду отказов",
+   "file": "internal/llmgate/down.go",
+   "old": "\tg.cloudFound(r)\n\tif a == nil {\n",
+   "new": "\tg.cloudFound(r)\n\tif c := g.clouds.of[r.Path]; c != nil {\n\t\tc.mu.Lock()\n\t\tclear(c.models)\n\t\tc.mu.Unlock()\n\t}\n\tif a == nil {\n"
+  },
+  {
+   "name": "D13 не отвечает одна модель — уходят вопросы ко всем",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif o := c.models[a.model]; o != nil && o.why != \"\" && !a.count {\n\t\treturn o\n\t}\n",
+   "new": "\tfor _, o := range c.models {\n\t\tif o.why != \"\" && !a.count {\n\t\t\treturn o\n\t\t}\n\t}\n"
+  },
+  {
+   "name": "D14 ушедший клиент — недоступное облако",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if cause := context.Cause(ctx); cause != nil && cause != errListLate",
+   "new": "if cause := context.Cause(ctx); false && cause != nil && cause != errListLate"
+  },
+  {
+   "name": "D15 своя модель не ответила — недоступно облако",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tif kind == \"upstream-unreachable\" && !ex.local() {\n",
+   "new": "\t\tif kind == \"upstream-unreachable\" {\n"
+  },
+  {
+   "name": "D116 подсчёт токенов уходит из-за отказов модели",
+   "file": "internal/llmgate/down.go",
+   "old": "o.why != \"\" && !a.count {",
+   "new": "o.why != \"\" {"
+  },
+  {
+   "name": "D117 отказ подсчёту токенов — отказ модели",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase ex.path == countTokens: // считает не модель\n",
+   "new": "\tcase false:\n"
+  },
+  {
+   "name": "D118 имён моделей сколько угодно",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif len(c.models) < maxDownModels {\n",
+   "new": "\tif true {\n"
+  },
+  {
+   "name": "D119 место освобождает модель, которая не отвечает",
+   "file": "internal/llmgate/down.go",
+   "old": "(o.why == \"\") != (out.why == \"\") && o.why == \"\"",
+   "new": "(o.why == \"\") != (out.why == \"\") && o.why != \"\""
+  },
+  {
+   "name": "D120 место освобождает самый новый отказ",
+   "file": "internal/llmgate/down.go",
+   "old": "o.last.Before(out.last)",
+   "new": "out.last.Before(o.last)"
+  },
+  {
+   "name": "D121 модель забыта, а кто её ждал — ждёт весь срок",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif out.why != \"\" {\n\t\tclose(out.changed) // кто её ждал — спросит облако сам\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "D122 оборвалось раньше ответа — нет всего облака",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase brokeOff: // о сети обрыв не говорит ничего: соединение могло быть старше беды\n",
+   "new": "\tcase brokeOff:\n\t\tg.cloudLost(r)\n"
+  },
+  {
+   "name": "D123 негодный запрос — нет облака",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase notSent: // дело в самом запросе\n\t\treturn\n",
+   "new": "\tcase notSent:\n\t\tg.cloudLost(r)\n"
+  },
+  {
+   "name": "D124 обрыв раньше ответа — не отказ модели",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tg.cloudRefused(r, ex.model, WhyUnreachable)\n",
+   "new": ""
+  },
+  {
+   "name": "D125 оборванный подсчёт токенов — отказ модели",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tif ex == nil || ex.path == countTokens {\n",
+   "new": "\t\tif ex == nil {\n"
+  },
+  {
+   "name": "D126 обрыв — клиенту",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif ex != nil && r.WhenDown != \"\" {\n\t\tex.unsaid(WhyUnreachable)\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "D16 агент уходит сразу, как чат",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase a.talk:\n",
+   "new": "\tcase false:\n"
+  },
+  {
+   "name": "D17 агент не уходит никогда",
+   "file": "internal/llmgate/down.go",
+   "old": "\tleft := t.agents - now.Sub(from)\n",
+   "new": "\tleft := t.agents + 0*now.Sub(from)\n"
+  },
+  {
+   "name": "D18 нет соединения: агент не ждёт",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase left <= 0 && (!waited || lost):\n",
+   "new": "\tcase lost, left <= 0 && !waited:\n"
+  },
+  {
+   "name": "D19 нет соединения давно, а разговор стучится туда сам",
+   "file": "internal/llmgate/down.go",
+   "old": "left <= 0 && (!waited || lost):",
+   "new": "left <= 0 && !waited:"
+  },
+  {
+   "name": "D20 агент ждёт и без клиента",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tcase <-changed:\n\t\tcase <-timer.C:\n\t\tcase <-ctx.Done():\n\t\tcase <-g.clouds.life.Done():\n",
+   "new": "\t\tcase <-changed:\n\t\tcase <-timer.C:\n\t\tcase <-g.clouds.life.Done():\n"
+  },
+  {
+   "name": "D21 агент ждёт и при остановке шлюза",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tcase <-changed:\n\t\tcase <-timer.C:\n\t\tcase <-ctx.Done():\n\t\tcase <-g.clouds.life.Done():\n",
+   "new": "\t\tcase <-changed:\n\t\tcase <-timer.C:\n\t\tcase <-ctx.Done():\n"
+  },
+  {
+   "name": "D22 агент ждёт весь срок, хотя облако вернулось",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tselect {\n\t\tcase <-changed:\n",
+   "new": "\t\t_ = changed\n\t\tselect {\n"
+  },
+  {
+   "name": "D23 агент, пришедший в обрыв, не ждёт",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase lost:\n\t\treturn toCloud, why, left, changed\n",
+   "new": "\tcase lost:\n\t\treturn toCloud, why, 0, nil\n"
+  },
+  {
+   "name": "D127 первый запрос — как уже отказанный",
+   "file": "internal/llmgate/down.go",
+   "old": ", a.tries == 0\n\tfor {\n",
+   "new": ", false\n\tfor {\n"
+  },
+  {
+   "name": "D128 отказ первому вопросу чата — сразу своя модель",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase !waited && o == nil && a.quick && a.tries == 1:",
+   "new": "\tcase false:"
+  },
+  {
+   "name": "D129 чат повторяет отказ сколько угодно",
+   "file": "internal/llmgate/down.go",
+   "old": "&& a.quick && a.tries == 1:",
+   "new": "&& a.quick:"
+  },
+  {
+   "name": "D130 чат повторяет и оборванный вопрос",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "quick: ex.again != WhyUnreachable && !ex.slow}",
+   "new": "quick: !ex.slow}"
+  },
+  {
+   "name": "D131 чат повторяет без паузы",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\treturn toCloud, why, t.first, nil\n",
+   "new": "\t\treturn toCloud, why, 0, nil\n"
+  },
+  {
+   "name": "D35 чат недоступную модель больше не пробует",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase waited && (o == nil || turn(t.retry)):",
+   "new": "\tcase waited && o == nil:"
+  },
+  {
+   "name": "D36 недоступную модель пробует каждый вопрос чата",
+   "file": "internal/llmgate/down.go",
+   "old": "turn(t.retry)",
+   "new": "turn(0)"
+  },
+  {
+   "name": "D37 агенты пробуют недоступную модель все разом",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase waited && o == nil, left <= 0 && turn(0), turn(t.quick):",
+   "new": "\tcase waited && o == nil, left <= 0 && turn(0):"
+  },
+  {
+   "name": "D38 очередь пробовать никто не занимает",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\to.asked = now\n\t\treturn true\n",
+   "new": "\t\treturn true\n"
+  },
+  {
+   "name": "D132 у разговора нет своей последней попытки",
+   "file": "internal/llmgate/down.go",
+   "old": "left <= 0 && turn(0), turn(t.quick):",
+   "new": "turn(t.quick):"
+  },
+  {
+   "name": "D133 срок агента — не с первой своей неудачи",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif a.tries > 0 && a.missed.Before(from) {\n\t\tfrom = a.missed\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "D134 срок агента — не с начала беды",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif o != nil {\n\t\tfrom = o.since\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "D135 нет соединения, а запрос занимает очередь пробовать",
+   "file": "internal/llmgate/down.go",
+   "old": "if o == nil || lost || now",
+   "new": "if o == nil || now"
+  },
+  {
+   "name": "D136 первая пауза агента — сразу три секунды",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\t\tpause = min(pause, t.first<<(a.tries-1))\n",
+   "new": ""
+  },
+  {
+   "name": "D137 пауза агента не растёт",
+   "file": "internal/llmgate/down.go",
+   "old": "t.first<<(a.tries-1)",
+   "new": "t.first"
+  },
+  {
+   "name": "D138 пауза длиннее остатка срока",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\treturn toCloud, why, min(left, pause), nil\n",
+   "new": "\t\treturn toCloud, why, pause, nil\n"
+  },
+  {
+   "name": "D139 ждёт дольше остатка срока и у недоступной модели",
+   "file": "internal/llmgate/down.go",
+   "old": "min(left, t.quick-now.Sub(o.asked))",
+   "new": "t.quick-now.Sub(o.asked)"
+  },
+  {
+   "name": "D140 срок — с последней неудачи, а не с первой",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif ex.misses == 0 {\n\t\tex.missed = now\n\t}\n",
+   "new": "\tex.missed = now\n"
+  },
+  {
+   "name": "D141 неудачи не считаются",
+   "file": "internal/llmgate/down.go",
+   "old": "\tex.again, ex.misses = why, ex.misses+1\n",
+   "new": "\tex.again = why\n"
+  },
+  {
+   "name": "D24 разговор у своей модели не остаётся",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tex.g.clouds.talks.mark(ex.talk(), time.Now())\n",
+   "new": ""
+  },
+  {
+   "name": "D25 уходит и разговор, которому своя модель отвечала",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif stays(ex.kind) && g.clouds.talks.has(",
+   "new": "\tif false && g.clouds.talks.has("
+  },
+  {
+   "name": "D26 подсчёт токенов оставляет разговор",
+   "file": "internal/llmgate/down.go",
+   "old": "\treturn ex.down != nil && ex.status == http.StatusOK && stays(ex.kind) && ex.path != countTokens && ex.class != classAuxiliary\n",
+   "new": "\treturn ex.down != nil && ex.status == http.StatusOK && stays(ex.kind) && ex.class != classAuxiliary\n"
+  },
+  {
+   "name": "D27 служебный запрос агента оставляет разговор",
+   "file": "internal/llmgate/down.go",
+   "old": "\treturn ex.down != nil && ex.status == http.StatusOK && stays(ex.kind) && ex.path != countTokens && ex.class != classAuxiliary\n",
+   "new": "\treturn ex.down != nil && ex.status == http.StatusOK && stays(ex.kind) && ex.path != countTokens\n"
+  },
+  {
+   "name": "D28 ошибка своей модели оставляет разговор",
+   "file": "internal/llmgate/down.go",
+   "old": "\treturn ex.down != nil && ex.status == http.StatusOK && stays(ex.kind) && ex.path != countTokens && ex.class != classAuxiliary\n",
+   "new": "\treturn ex.down != nil && stays(ex.kind) && ex.path != countTokens && ex.class != classAuxiliary\n"
+  },
+  {
+   "name": "D29 чат остаётся, как агент",
+   "file": "internal/llmgate/down.go",
+   "old": "{ return k == kindMessages || k == kindResponses }",
+   "new": "{ return true }"
+  },
+  {
+   "name": "D30 Responses не остаётся",
+   "file": "internal/llmgate/down.go",
+   "old": "{ return k == kindMessages || k == kindResponses }",
+   "new": "{ return k == kindMessages }"
+  },
+  {
+   "name": "D31 Messages не остаётся",
+   "file": "internal/llmgate/down.go",
+   "old": "{ return k == kindMessages || k == kindResponses }",
+   "new": "{ return k == kindResponses }"
+  },
+  {
+   "name": "D32 замена без сеанса",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tstream: first.stream, session: first.session, agent: first.agent, class: first.class, came: first.came, start: g.cfg.Now(),\n",
+   "new": "\t\tstream: first.stream, agent: first.agent, class: first.class, came: first.came, start: g.cfg.Now(),\n"
+  },
+  {
+   "name": "D33 замена без класса",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tstream: first.stream, session: first.session, agent: first.agent, class: first.class, came: first.came, start: g.cfg.Now(),\n",
+   "new": "\t\tstream: first.stream, session: first.session, agent: first.agent, came: first.came, start: g.cfg.Now(),\n"
+  },
+  {
+   "name": "D199 замена не знает, что это субагент (P-1106)",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tstream: first.stream, session: first.session, agent: first.agent, class: first.class, came: first.came, start: g.cfg.Now(),\n",
+   "new": "\t\tstream: first.stream, session: first.session, class: first.class, came: first.came, start: g.cfg.Now(),\n"
+  },
+  {
+   "name": "D223 замена не знает, сколько уже ждали (P-1127)",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tstream: first.stream, session: first.session, agent: first.agent, class: first.class, came: first.came, start: g.cfg.Now(),\n",
+   "new": "\t\tstream: first.stream, session: first.session, agent: first.agent, class: first.class, start: g.cfg.Now(),\n"
+  },
+  {
+   "name": "D198 субагент — тот же разговор (P-1106)",
+   "file": "internal/llmgate/down.go",
+   "old": "\treturn user + \" \" + session + \" \" + agent\n",
+   "new": "\treturn user + \" \" + session\n"
+  },
+  {
+   "name": "D200 разговор остаётся и без слова ответа (P-1107)",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif ex.binds && (w.began || w.unparsed || w.mode != modeSSE) {\n",
+   "new": "\tif ex.binds {\n"
+  },
+  {
+   "name": "D201 ответ, который шлюз не разобрал, разговор не оставляет",
+   "file": "internal/llmgate/down.go",
+   "old": "w.began || w.unparsed || w.mode != modeSSE)",
+   "new": "w.began || w.mode != modeSSE)"
+  },
+  {
+   "name": "D202 ответ целиком разговор не оставляет",
+   "file": "internal/llmgate/down.go",
+   "old": "w.began || w.unparsed || w.mode != modeSSE)",
+   "new": "w.began || w.unparsed)"
+  },
+  {
+   "name": "D34 оставшийся разговор в квитанции — как новый",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tex.down = &DownNote{Sticky: true}\n",
+   "new": "\t\tex.down = &DownNote{Why: WhyUnreachable}\n"
+  },
+  {
+   "name": "D142 номер сеанса — один на всех людей",
+   "file": "internal/llmgate/down.go",
+   "old": "\treturn user + \" \" + session + \" \" + agent\n",
+   "new": "\treturn session + \" \" + agent\n"
+  },
+  {
+   "name": "D143 разговор помнится сутки",
+   "file": "internal/llmgate/down.go",
+   "old": "const keepTalks = 30 * 24 * time.Hour",
+   "new": "const keepTalks = 24 * time.Hour"
+  },
+  {
+   "name": "D144 разговор помнится год",
+   "file": "internal/llmgate/down.go",
+   "old": "const keepTalks = 30 * 24 * time.Hour",
+   "new": "const keepTalks = 365 * 24 * time.Hour"
+  },
+  {
+   "name": "D39 проба не кончается с шлюзом",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tif c.lost.why == \"\" || g.clouds.life.Err() != nil {\n",
+   "new": "\t\tif c.lost.why == \"\" {\n"
+  },
+  {
+   "name": "D40 проба не кончается, когда соединение есть",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tif c.lost.why == \"\" || g.clouds.life.Err() != nil {\n",
+   "new": "\t\tif g.clouds.life.Err() != nil {\n"
+  },
+  {
+   "name": "D41 остановка не ждёт пробу",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tg.inflight.Add(1) // остановка ждёт и пробу; счёт здесь не ноль — идёт запрос\n\t\tgo func() {\n\t\t\tdefer g.inflight.Done()\n",
+   "new": "\t\tgo func() {\n"
+  },
+  {
+   "name": "D42 проб столько, сколько запросов",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif !c.probing && g.clouds.life.Err() == nil {\n",
+   "new": "\tif g.clouds.life.Err() == nil {\n"
+  },
+  {
+   "name": "D43 первая проба — не сразу",
+   "file": "internal/llmgate/down.go",
+   "old": "\tt := g.clouds.times\n\tfor {\n",
+   "new": "\tt := g.clouds.times\n\ttime.Sleep(t.probe)\n\tfor {\n"
+  },
+  {
+   "name": "D44 проба всегда редкая",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\t\twait = t.quick\n",
+   "new": "\t\t\twait = t.probe\n"
+  },
+  {
+   "name": "D45 проба всегда частая",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tif now.Sub(c.lost.since) < t.agents {\n",
+   "new": "\t\tif true {\n"
+  },
+  {
+   "name": "D46 проба ждёт ответа на HEAD",
+   "file": "internal/llmgate/wire.go",
+   "old": "\t\tgot.Store(true)\n\t\tcancel()\n",
+   "new": "\t\tgot.Store(true)\n"
+  },
+  {
+   "name": "D47 проба ждёт соединения без срока",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tctx, cancel := context.WithTimeout(g.clouds.life, t.answer)\n",
+   "new": "\t\tctx, cancel := context.WithCancel(g.clouds.life)\n"
+  },
+  {
+   "name": "D145 проба спит, хотя соединение уже есть",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tcase <-changed: // открылось у запроса: дальше — конец или новый обрыв\n",
+   "new": "\t\tcase <-func() chan struct{} { _ = changed; return nil }():\n"
+  },
+  {
+   "name": "D146 проба — по соединению из запаса",
+   "file": "internal/llmgate/wire.go",
+   "old": "\tt := w.fresh\n\tif t == nil {\n\t\tt = w.pool\n\t}\n",
+   "new": "\tt := w.pool\n"
+  },
+  {
+   "name": "D48 без when_down отказ — тоже к своей модели",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tif r.WhenDown != \"\" {\n\t\t\tskim(resp.Body, raw)\n",
+   "new": "\t\tif true {\n\t\t\tskim(resp.Body, raw)\n"
+  },
+  {
+   "name": "D147 поток: модель ответила уже статусом 200",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase ex.watch.mode != modeSSE:\n",
+   "new": "\tcase true:\n"
+  },
+  {
+   "name": "D49 без when_down поток держится до начала ответа",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tif r.WhenDown != \"\" {\n\t\t\treturn ex.begin(resp, raw)\n",
+   "new": "\t\tif true {\n\t\t\treturn ex.begin(resp, raw)\n"
+  },
+  {
+   "name": "D192 без when_down обрыв — к своей модели",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif ex != nil && r.WhenDown != \"\" {\n",
+   "new": "\tif ex != nil {\n"
+  },
+  {
+   "name": "D148 начало потока не держится",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tif r.WhenDown != \"\" {\n\t\t\treturn ex.begin(resp, raw)\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "D149 overloaded_error в потоке — не отказ",
+   "file": "internal/llmgate/down.go",
+   "old": "[]string{\"overloaded_error\", \"server_is_overloaded\", \"slow_down\"}",
+   "new": "[]string{\"server_is_overloaded\", \"slow_down\"}"
+  },
+  {
+   "name": "D150 server_is_overloaded в потоке — не отказ",
+   "file": "internal/llmgate/down.go",
+   "old": "[]string{\"overloaded_error\", \"server_is_overloaded\", \"slow_down\"}",
+   "new": "[]string{\"overloaded_error\", \"slow_down\"}"
+  },
+  {
+   "name": "D151 slow_down в потоке — не отказ",
+   "file": "internal/llmgate/down.go",
+   "old": "[]string{\"overloaded_error\", \"server_is_overloaded\", \"slow_down\"}",
+   "new": "[]string{\"overloaded_error\", \"server_is_overloaded\"}"
+  },
+  {
+   "name": "D152 перегрузка в потоке модель недоступной не делает",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tex.g.cloudRefused(ex.hears, ex.model, WhyOverloaded)\n",
+   "new": ""
+  },
+  {
+   "name": "D153 начавшийся ответ потока череду отказов не кончает",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tex.g.cloudAnswered(ex.hears, ex.model)\n",
+   "new": ""
+  },
+  {
+   "name": "D154 держится поток любой длины",
+   "file": "internal/llmgate/down.go",
+   "old": " && len(b.head) < maxBegin;",
+   "new": ";"
+  },
+  {
+   "name": "D155 начало потока до клиента не доходит",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tn := copy(p, b.head)\n\t\tb.head = b.head[n:]\n\t\treturn n, nil\n",
+   "new": "\t\tb.head = nil\n\t\treturn 0, nil\n"
+  },
+  {
+   "name": "D156 поток оборвался до ответа — клиенту",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase b.err != nil && !w.began && w.errType == \"\" && !w.unparsed:\n",
+   "new": "\tcase w == nil:\n"
+  },
+  {
+   "name": "D157 message_start — уже ответ",
+   "file": "internal/llmgate/stream.go",
+   "old": "\tcase \"message_start\", \"ping\", \"error\",\n",
+   "new": "\tcase \"ping\", \"error\",\n"
+  },
+  {
+   "name": "D158 response.created — уже ответ",
+   "file": "internal/llmgate/stream.go",
+   "old": "\"response.created\", \"response.queued\", ",
+   "new": "\"response.queued\", "
+  },
+  {
+   "name": "D159 событие ответа — ещё не ответ",
+   "file": "internal/llmgate/stream.go",
+   "old": "\tdefault:\n\t\tw.began = true\n",
+   "new": "\tdefault:\n"
+  },
+  {
+   "name": "D160 следующая попытка помнит перегрузку прошлой",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tex.hears, ex.refused = nil, false\n",
+   "new": ""
+  },
+  {
+   "name": "D161 перегрузка для причины — «не дошли»",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tex.unsaid(WhyOverloaded)\n",
+   "new": "\t\tex.unsaid(WhyUnreachable)\n"
+  },
+  {
+   "name": "D50 личное при недоступном облаке — «облако не отвечало»",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif allowed && t.route.WhenDown != \"\" && !ex.local() {\n",
+   "new": "\tif allowed && t.route.WhenDown != \"\" {\n"
+  },
+  {
+   "name": "D51 правила не пустили, а запрос ждёт облако",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif allowed && t.route.WhenDown != \"\" && !ex.local() {\n",
+   "new": "\tif t.route.WhenDown != \"\" && !ex.local() {\n"
+  },
+  {
+   "name": "D52 клиент ушёл — своя модель всё равно спрошена",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif r.Context().Err() != nil {\n\t\treturn // клиент ушёл: отвечать некому\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "D53 квитанция замены не легла — запрос всё равно ушёл",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif !g.admit(w, ex, rb) {\n\t\treturn\n\t}\n\tif day",
+   "new": "\tg.admit(w, ex, rb)\n\tif day"
+  },
+  {
+   "name": "D54 замена — под номером попытки",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tg: g, req: newRequestID(), user: first.user,",
+   "new": "\t\tg: g, req: first.req, user: first.user,"
+  },
+  {
+   "name": "D55 замена не называет попытку",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tdown: &DownNote{Why: first.again, Of: first.req},\n",
+   "new": "\t\tdown: &DownNote{Why: first.again},\n"
+  },
+  {
+   "name": "D56 замена не называет причину",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tdown: &DownNote{Why: first.again, Of: first.req},\n",
+   "new": "\t\tdown: &DownNote{Of: first.req},\n"
+  },
+  {
+   "name": "D57 замена — к облаку",
+   "file": "internal/llmgate/llmgate.go",
+   "old": ".(*exchange); ex.local() {",
+   "new": ".(*exchange); ex != nil && (ex.private != nil || ex.task) {"
+  },
+  {
+   "name": "D58 ключи клиента уходят к своей модели",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tfor _, h := range privateDropHeaders {\n\t\t\tpr.Out.Header.Del(h)\n",
+   "new": "\t\tfor _, h := range privateDropHeaders {\n\t\t\tif ex.down != nil {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tpr.Out.Header.Del(h)\n"
+  },
+  {
+   "name": "D59 замена — с именем модели облака",
+   "file": "internal/llmgate/down.go",
+   "old": "\tsend, modelSent := forLocal(t.route, body, rb.Encoding)\n",
+   "new": "\tsend, modelSent := body, \"\"\n"
+  },
+  {
+   "name": "D60 в квитанции замены — адрес облака",
+   "file": "internal/llmgate/down.go",
+   "old": "rb.Req, rb.Upstream, rb.ModelSent, rb.Down = ex.req, t.route.Private.Host, modelSent, ex.down",
+   "new": "rb.Req, rb.ModelSent, rb.Down = ex.req, modelSent, ex.down"
+  },
+  {
+   "name": "D61 отказ, который не кончается, держит человека",
+   "file": "internal/llmgate/down.go",
+   "old": "\ttimer := time.AfterFunc(skimFor, func() { raw.Close() })\n\tdefer timer.Stop()\n",
+   "new": ""
+  },
+  {
+   "name": "D62 не ответила своя — слова об облаке",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tcase ex != nil && ex.down != nil:\n\t\trefuse(w, http.StatusBadGateway, \"api_error\", g.ownGone(ex))\n",
+   "new": ""
+  },
+  {
+   "name": "D63 ответ своей модели — в счёт предела",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif day != \"\" {\n\t\tg.counts.undo(day, ex.user, ex.route)\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "D64 место в счёте — и в квитанции замены",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tp.Count = 0\n",
+   "new": ""
+  },
+  {
+   "name": "D65 предел исчерпан — своя модель не отвечает",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tcase down != \"\":\n\t\t\tex.down = &DownNote{Why: down}\n",
+   "new": "\t\tcase down != \"\":\n\t\t\tpol.Refused = refusedLimit\n"
+  },
+  {
+   "name": "D162 предел исчерпан, а очередь пробовать занята",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tfull := d.PerDay > 0 && g.counts.full(",
+   "new": "\t\tfull := false && g.counts.full("
+  },
+  {
+   "name": "D66 после перезапуска отменённая попытка снова в счёте",
+   "file": "internal/llmgate/rules.go",
+   "old": "\t\t\t\treplaced[b.Down.Of] = true\n",
+   "new": "\t\t\t\treplaced[b.Down.Of] = false\n"
+  },
+  {
+   "name": "D163 после перезапуска счёт — наибольший номер",
+   "file": "internal/llmgate/rules.go",
+   "old": "if n := max(s.left, s.top-s.back); n > 0 {",
+   "new": "if n := s.top; n > 0 {"
+  },
+  {
+   "name": "D164 после перезапуска счёт — без пропавших строк",
+   "file": "internal/llmgate/rules.go",
+   "old": "if n := max(s.left, s.top-s.back); n > 0 {",
+   "new": "if n := s.left; n > 0 {"
+  },
+  {
+   "name": "D165 после перезапуска возвращённое место вычтено дважды",
+   "file": "internal/llmgate/rules.go",
+   "old": "if n := max(s.left, s.top-s.back); n > 0 {",
+   "new": "if n := s.top - s.back; n > 0 {"
+  },
+  {
+   "name": "D166 число попыток не записано",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\trb.Tries = ex.tries\n",
+   "new": ""
+  },
+  {
+   "name": "D167 число попыток — и у одной",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif ex.tries > 1 {\n",
+   "new": "\tif ex.tries > 0 {\n"
+  },
+  {
+   "name": "D67 прошлый список — и другому ключу",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tif l.who == who {\n",
+   "new": "\t\tif true {\n"
+  },
+  {
+   "name": "D68 соединения нет — список всё равно у облака",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tif lost {\n",
+   "new": "\t\tif false && lost {\n"
+  },
+  {
+   "name": "D168 помнится один список",
+   "file": "internal/llmgate/down.go",
+   "old": "\tmaxModelLists = 8 ",
+   "new": "\tmaxModelLists = 1 "
+  },
+  {
+   "name": "D169 списков сколько угодно",
+   "file": "internal/llmgate/down.go",
+   "old": "rest[:min(len(rest), maxModelLists-1)]...",
+   "new": "rest..."
+  },
+  {
+   "name": "D170 новый список старого не сменяет",
+   "file": "internal/llmgate/down.go",
+   "old": "return old.who == l.who })",
+   "new": "return false })"
+  },
+  {
+   "name": "D171 чей список — без строки запроса",
+   "file": "internal/llmgate/down.go",
+   "old": "\tb.WriteString(r.URL.RawQuery)\n",
+   "new": ""
+  },
+  {
+   "name": "D69 отказ вместо списка — клиенту",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif a.saved != nil && downStatus(resp.StatusCode) {\n",
+   "new": "\tif false && a.saved != nil && downStatus(resp.StatusCode) {\n"
+  },
+  {
+   "name": "D70 список ждёт сколько угодно",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tctx, cancel = context.WithTimeoutCause(ctx, g.clouds.times.list, errListLate)\n",
+   "new": "\t\tctx, cancel = context.WithCancel(ctx)\n"
+  },
+  {
+   "name": "D71 запоминается и отказ вместо списка",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif resp.StatusCode != http.StatusOK || resp.Header.Get(\"Content-Encoding\") != \"\" {\n",
+   "new": "\tif resp.Header.Get(\"Content-Encoding\") != \"\" {\n"
+  },
+  {
+   "name": "D72 запоминается сжатый список",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif resp.StatusCode != http.StatusOK || resp.Header.Get(\"Content-Encoding\") != \"\" {\n",
+   "new": "\tif resp.StatusCode != http.StatusOK {\n"
+  },
+  {
+   "name": "D73 запоминается список любой длины",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif len(raw) <= maxModelList {\n",
+   "new": "\t{\n"
+  },
+  {
+   "name": "D74 чату не говорят, кто ответил",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tif g.noteWords == nil || via == \"\" || ex.kind != kindChat || ex.private == nil && ex.down == nil {\n",
+   "new": "\tif g.noteWords == nil || via == \"\" || ex.kind != kindChat || ex.private == nil {\n"
+  },
+  {
+   "name": "D75 замена — без пометки",
+   "file": "internal/llmgate/down.go",
+   "old": "\tex.note = g.noteFor(ex, rb.Via)\n",
+   "new": ""
+  },
+  {
+   "name": "D76 пометка — не о недоступном облаке",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\tif p == nil {\n\t\ttext = w.noteDown\n\t} else if",
+   "new": "\tif p == nil {\n\t} else if"
+  },
+  {
+   "name": "D77 показатель недоступности — только с when_down",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tif !r.Local {\n",
+   "new": "\t\tif !r.Local && r.WhenDown != \"\" {\n"
+  },
+  {
+   "name": "D78 показатель недоступности не гаснет",
+   "file": "internal/llmgate/down.go",
+   "old": "down = down || o.why != \"\" && time.Since(o.last) < g.clouds.times.stale",
+   "new": "down = down || o.why != \"\""
+  },
+  {
+   "name": "D172 показатель не знает, что нет соединения",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tdown := c.lost.why != \"\"\n",
+   "new": "\t\tdown := false\n"
+  },
+  {
+   "name": "D79 ушедшие к своей модели не считаются",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif ex.down != nil {\n\t\tg.clouds.of[t.route.Path].countMoved(ex.down.Reason())\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "D80 весть — сразу, а не через минуту",
+   "file": "internal/llmgate/down.go",
+   "old": " || now.Sub(o.since) < g.clouds.times.tell {",
+   "new": " {"
+  },
+  {
+   "name": "D81 весть — на каждый отказ",
+   "file": "internal/llmgate/down.go",
+   "old": "\to.told = true\n",
+   "new": ""
+  },
+  {
+   "name": "D82 о возвращении облака не говорят",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tg.cfg.CloudDown(CloudEvent{At: now, Since: o.since, Route: r.Path, Upstream: r.Upstream.Host, Model: o.model, Why: o.why, Last: o.last, Local: r.WhenDown != \"\", Up: true})\n",
+   "new": ""
+  },
+  {
+   "name": "D173 весть модели не называет",
+   "file": "internal/llmgate/down.go",
+   "old": "Model: o.model, Why: o.why, Local: r.WhenDown != \"\"})",
+   "new": "Why: o.why, Local: r.WhenDown != \"\"})"
+  },
+  {
+   "name": "D174 причина — всегда первая",
+   "file": "internal/llmgate/down.go",
+   "old": "\to.why = why\n\tif was != \"\" {\n\t\treturn\n\t}\n",
+   "new": "\tif was != \"\" {\n\t\treturn\n\t}\n\to.why = why\n"
+  },
+  {
+   "name": "D83 молчащее соединение HTTP/2 не проверяется (P-1066)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tHTTP2:                 &http.HTTP2Config{SendPingTimeout: 15 * time.Second},\n",
+   "new": ""
+  },
+  {
+   "name": "D84 тело на второй раз не взять (P-1067)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tout.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(send)), nil }\n\t\tout.Body, _ = out.GetBody()\n",
+   "new": "\t\tout.Body = io.NopCloser(bytes.NewReader(send))\n"
+  },
+  {
+   "name": "D85 соединение закрылось под запросом — без повтора (P-1067)",
+   "file": "internal/llmgate/wire.go",
+   "old": "\tif err == nil || !stale || ",
+   "new": "\tif true || err == nil || !stale || "
+  },
+  {
+   "name": "D86 повтор — и когда оборвалось новое соединение",
+   "file": "internal/llmgate/wire.go",
+   "old": "err == nil || !stale || w.fresh",
+   "new": "err == nil || !stale && false || w.fresh"
+  },
+  {
+   "name": "D175 повтор — снова по соединению из запаса (P-1092)",
+   "file": "internal/llmgate/wire.go",
+   "old": "\tresp, _, err = send(w.fresh, again)\n",
+   "new": "\tresp, _, err = send(w.pool, again)\n"
+  },
+  {
+   "name": "D176 повтор — и когда ответ уже начался",
+   "file": "internal/llmgate/wire.go",
+   "old": "f == brokeOff && old.Load() && !answered.Load()",
+   "new": "f == brokeOff && old.Load()"
+  },
+  {
+   "name": "D177 ключ повтора транспорт узнаёт (P-1092)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\tpr.Out.Header[strings.ToLower(h)] = v\n",
+   "new": "\t\t\tpr.Out.Header[h] = v\n"
+  },
+  {
+   "name": "D179 в счёт — первое соединение попытки",
+   "file": "internal/llmgate/wire.go",
+   "old": "\t\t\tgot.Store(false)\n\t\t\twrote.Store(false)\n\t\t\tanswered.Store(false)\n",
+   "new": ""
+  },
+  {
+   "name": "D180 нет соединения — как обрыв",
+   "file": "internal/llmgate/wire.go",
+   "old": "\t\tf = noConnection\n",
+   "new": "\t\tf = brokeOff\n"
+  },
+  {
+   "name": "D181 запрос не ушёл — как обрыв",
+   "file": "internal/llmgate/wire.go",
+   "old": "\tf := notSent\n",
+   "new": "\tf := brokeOff\n"
+  },
+  {
+   "name": "D87 when_down без своей модели — не ошибка",
+   "file": "internal/llmgate/route.go",
+   "old": "\t\tcase r.Private == nil:\n",
+   "new": "\t\tcase false:\n"
+  },
+  {
+   "name": "D88 любое when_down — не ошибка",
+   "file": "internal/llmgate/route.go",
+   "old": "\t\tcase r.WhenDown != WhenDownLocal:\n",
+   "new": "\t\tcase false:\n"
+  },
+  {
+   "name": "D89 esgate: чужое when_down — не названо",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tif r.WhenDown != \"\" && r.WhenDown != llmgate.WhenDownLocal {\n",
+   "new": "\t\tif false && r.WhenDown != \"\" && r.WhenDown != llmgate.WhenDownLocal {\n"
+  },
+  {
+   "name": "D90 esgate: when_down без private — не названо",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tif r.WhenDown != \"\" && r.Private == \"\" {\n",
+   "new": "\t\tif false && r.WhenDown != \"\" && r.Private == \"\" {\n"
+  },
+  {
+   "name": "D91 esgate: when_down из настроек не взято",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\troute.WhenDown = r.WhenDown\n",
+   "new": ""
+  },
+  {
+   "name": "D92 esgate -check о when_down молчит",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tif r.WhenDown != \"\" {\n\t\t\tline += \", and every request while \" + r.Upstream.Host + \" does not answer\"\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "D93 остановка ждёт тех, кто ждёт облако",
+   "file": "cmd/esgate/main.go",
+   "old": "\tsrv.RegisterOnShutdown(g.Stop)\n",
+   "new": ""
+  },
+  {
+   "name": "D94 администратору об облаке не говорят",
+   "file": "cmd/esgate/notify.go",
+   "old": "gc.Exposed, gc.CloudDown = a.raise(log), a.cloud(log, cfg.Notify.Language)",
+   "new": "gc.Exposed = a.raise(log)"
+  },
+  {
+   "name": "D95 весть «снова отвечает» — как «не отвечает»",
+   "file": "cmd/esgate/notify.go",
+   "old": "\t\t\tkind = alert.KindCloudUp\n",
+   "new": "\t\t\tkind = alert.KindCloudDown\n"
+  },
+  {
+   "name": "D96 весть не говорит, куда идут запросы",
+   "file": "cmd/esgate/notify.go",
+   "old": "\tif x.Local {\n\t\tthen = them + \" go to",
+   "new": "\tif false && x.Local {\n\t\tthen = them + \" go to"
+  },
+  {
+   "name": "D182 весть говорит о модели, как обо всём облаке",
+   "file": "cmd/esgate/notify.go",
+   "old": "\tif x.Model != \"\" {\n\t\twhat, them = \"the model \"",
+   "new": "\tif false && x.Model != \"\" {\n\t\twhat, them = \"the model \""
+  },
+  {
+   "name": "D183 перегрузка — словами об обрыве",
+   "file": "cmd/esgate/notify.go",
+   "old": "\tcase x.Why == llmgate.WhyOverloaded:\n\t\twhy = \"it is overloaded\"\n",
+   "new": ""
+  },
+  {
+   "name": "D184 обрыв — словами «не дойти»",
+   "file": "cmd/esgate/notify.go",
+   "old": "\tcase x.Model != \"\":\n\t\twhy = \"the connection breaks before an answer\"\n",
+   "new": ""
+  },
+  {
+   "name": "D185 по-русски: код отказа не назван",
+   "file": "cmd/esgate/notify.go",
+   "old": "why = \"отказ с кодом \" + code",
+   "new": "why = \"отказ с кодом\""
+  },
+  {
+   "name": "D186 сводка: одна весть об облаке прячет людей (P-1101)",
+   "file": "internal/alert/request.go",
+   "old": "e.Request == nil && !slices.ContainsFunc(e.Signals, cloud)",
+   "new": "e.Request == nil && (true || slices.ContainsFunc(e.Signals, cloud))"
+  },
+  {
+   "name": "D187 сводка: об облаке — все вести",
+   "file": "internal/alert/request.go",
+   "old": "const maxClouds = 4",
+   "new": "const maxClouds = 40"
+  },
+  {
+   "name": "D188 сводка: об облаке — первые, а не последние",
+   "file": "internal/alert/request.go",
+   "old": "clouds[left:]...",
+   "new": "clouds[:maxClouds]..."
+  },
+  {
+   "name": "D189 сводка: и с вестью об облаке — «людей с личным»",
+   "file": "internal/alert/request.go",
+   "old": "\t\twhat = w.mixed\n",
+   "new": ""
+  },
+  {
+   "name": "D97 страница: ответ своей модели — «в облако»",
+   "file": "internal/view/read.go",
+   "old": "\t\te.Route, e.Local, e.Down = \"local\", localDown, b.Down\n",
+   "new": ""
+  },
+  {
+   "name": "D98 страница: попытка не названа",
+   "file": "internal/view/index.go",
+   "old": "\tif e.Down != nil && e.Down.Of != \"\" {\n\t\treturn causeOf(ix.byReq[e.Down.Of], e)\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "D99 страница: замена — любая чужая",
+   "file": "internal/view/index.go",
+   "old": "c.Down != nil && c.Down.Of == e.Req {",
+   "new": "c.Down != nil {"
+  },
+  {
+   "name": "D100 страница: чего ждёт оставшийся разговор — не названо",
+   "file": "internal/view/index.go",
+   "old": "return e.Session != \"\" && (e.Sticky || e.Down != nil && e.Down.Sticky)",
+   "new": "return e.Session != \"\" && e.Sticky"
+  },
+  {
+   "name": "D101 страница: началось с такого же оставшегося",
+   "file": "internal/view/index.go",
+   "old": "\t\treturn e.Down != nil && !e.Down.Sticky\n",
+   "new": "\t\treturn e.Down != nil\n"
+  },
+  {
+   "name": "D102 страница: разговор с личным — из-за недоступности",
+   "file": "internal/view/index.go",
+   "old": "return e.Local != \"\" && e.Local != localRoute && e.Local != localTask && e.Local != localDown && !e.Sticky\n",
+   "new": "return e.Local != \"\" && e.Local != localRoute && e.Local != localTask && !e.Sticky\n"
+  },
+  {
+   "name": "D103 страница: у перегрузки внутри ответа замены нет",
+   "file": "internal/view/index.go",
+   "old": "e.Route == \"cloud\" && e.Answered && (e.Error != \"\" || e.Status >= 400)",
+   "new": "e.Route == \"cloud\" && e.Answered && e.Status >= 400"
+  },
+  {
+   "name": "D104 страница: замена ищется и у ответа",
+   "file": "internal/view/index.go",
+   "old": "e.Route == \"cloud\" && e.Answered && (e.Error != \"\" || e.Status >= 400)",
+   "new": "e.Route == \"cloud\" && e.Answered"
+  },
+  {
+   "name": "D190 страница: заменённый вопрос — два вопроса (P-1102)",
+   "file": "internal/view/tickets.go",
+   "old": "{ return e.Down != nil && e.Down.Of != \"\" }",
+   "new": "{ return false }"
+  },
+  {
+   "name": "D191 Postgres: заменённый вопрос — два вопроса (P-1102)",
+   "file": "internal/view/pgtickets.go",
+   "old": "sqlAgain   = \"(local = \" + lit(localDown) + \" AND strpos(request, '\\\"of\\\":\\\"') > 0)\"",
+   "new": "sqlAgain   = \"false\""
+  },
+  {
+   "name": "D105 Postgres: попытка не названа",
+   "file": "internal/view/pg.go",
+   "old": "\tcase d.Down != nil && d.Down.Of != \"\":\n",
+   "new": "\tcase false:\n"
+  },
+  {
+   "name": "D106 Postgres: разговор с личным — из-за недоступности",
+   "file": "internal/view/pg.go",
+   "old": "local NOT IN ('sticky', 'route', 'task', 'down')",
+   "new": "local NOT IN ('sticky', 'route', 'task')"
+  },
+  {
+   "name": "D107 Postgres: оставшийся разговор — из-за личного",
+   "file": "internal/view/pg.go",
+   "old": "\t\tif d.Down != nil { // как sticks",
+   "new": "\t\tif false { // как sticks"
+  },
+  {
+   "name": "D108 Postgres: началось с такого же оставшегося",
+   "file": "internal/view/pg.go",
+   "old": "sticks = \"local = 'down' AND strpos(request, '\\\"down\\\":{\\\"sticky\\\":true') = 0\"",
+   "new": "sticks = \"local = 'down'\""
+  },
+  {
+   "name": "D109 Postgres: замена — любая",
+   "file": "internal/view/pg.go",
+   "old": "AND local = 'down' AND strpos(request, %s) > 0\"",
+   "new": "AND local = 'down' AND strpos(request, %s) >= 0\""
+  },
+  {
+   "name": "D110 Postgres: таблицы версии 6 не переносятся",
+   "file": "internal/view/pg.go",
+   "old": "\tcase 1, 2, 3, 4, 5, 6:\n",
+   "new": "\tcase 1, 2, 3, 4, 5:\n"
+  },
+  {
+   "name": "D111 Postgres: перенос версии 6 строк не читает",
+   "file": "internal/view/pg.go",
+   "old": "\t\tonly = \" AND asked_at >= '\" + firstDown + \"'::timestamptz AND \" + hasAny(\"request\", `\"down\":`)\n",
+   "new": "\t\tonly = \" AND false\"\n"
+  },
+  {
+   "name": "D112 Postgres: перенос прежних версий down не ищет",
+   "file": "internal/view/pg.go",
+   "old": "`\"exposed\":`, `\"down\":`}",
+   "new": "`\"exposed\":`}"
+  },
+  {
+   "name": "D193 обрыв старого соединения — облако вернулось (P-1105)",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase brokeOff: // о сети обрыв не говорит ничего: соединение могло быть старше беды\n",
+   "new": "\tcase brokeOff:\n\t\tg.cloudFound(r)\n"
+  },
+  {
+   "name": "D194 сети нет, а обрыв старого соединения — отказ модели (P-1105)",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif why == WhyUnreachable && c.lost.why != \"\" {\n\t\treturn // нет сети — рвутся и старые соединения: модель тут ни при чём\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "D195 обрывы, которые пришли разом, — каждый в счёт (P-1105)",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tif now.Sub(o.cut) < g.clouds.times.burst {\n",
+   "new": "\t\tif false {\n"
+  },
+  {
+   "name": "D196 и отказы статусом, которые пришли разом, — один",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif why == WhyUnreachable {\n\t\tif now.Sub(o.cut)",
+   "new": "\tif true {\n\t\tif now.Sub(o.cut)"
+  },
+  {
+   "name": "D197 когда был обрыв, не помнится",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\to.cut = now\n",
+   "new": ""
+  },
+  {
+   "name": "D203 медленный отказ чат повторяет (P-1108)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "quick: ex.again != WhyUnreachable && !ex.slow}",
+   "new": "quick: ex.again != WhyUnreachable}"
+  },
+  {
+   "name": "D204 у пробы нет срока (P-1108)",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif !ex.trial || !ex.sse {\n",
+   "new": "\tif true {\n"
+  },
+  {
+   "name": "D205 срок пробы — и у модели, которая работает",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif !ex.trial || !ex.sse {\n",
+   "new": "\tif !ex.sse {\n"
+  },
+  {
+   "name": "D206 срок пробы — и у запроса без потока",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif !ex.trial || !ex.sse {\n",
+   "new": "\tif !ex.trial {\n"
+  },
+  {
+   "name": "D207 после медленного отказа у повтора агента нет срока",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tex.trial = why != \"\" || ex.slow\n",
+   "new": "\t\tex.trial = why != \"\"\n"
+  },
+  {
+   "name": "D208 первая попытка — без срока, хотя модель отказывает",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\tdown, ex.trial = why, why != \"\"\n",
+   "new": "\t\t\tdown = why\n"
+  },
+  {
+   "name": "D209 срок пробы — на весь ответ, а не на заголовки",
+   "file": "internal/llmgate/down.go",
+   "old": "{ return ex.clock == nil || ex.clock.Stop() }",
+   "new": "{ return true }"
+  },
+  {
+   "name": "D210 срок пробы вышел — как ушедший клиент",
+   "file": "internal/llmgate/llmgate.go",
+   "old": " && cause != errListLate && cause != errTrial {",
+   "new": " && cause != errListLate {"
+  },
+  {
+   "name": "D211 срок вышел раньше, чем запрос ушёл, — отказ клиенту",
+   "file": "internal/llmgate/wire.go",
+   "old": "\tcase context.Cause(ctx) == errTrial: // срок вышел раньше, чем нашлось место в общем соединении\n\t\tf = brokeOff\n",
+   "new": ""
+  },
+  {
+   "name": "D227 когда ушла попытка, не помнится",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tex.sent = time.Now()\n",
+   "new": ""
+  },
+  {
+   "name": "D228 сжатый запрос потоком — без срока пробы",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tex.sse = parsed.Stream || strings.Contains(r.Header.Get(\"Accept\"), \"text/event-stream\")\n",
+   "new": "\tex.sse = parsed.Stream\n"
+  },
+  {
+   "name": "D229 потоком — только с заголовком Accept",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tex.sse = parsed.Stream || strings.Contains(r.Header.Get(\"Accept\"), \"text/event-stream\")\n",
+   "new": "\tex.sse = strings.Contains(r.Header.Get(\"Accept\"), \"text/event-stream\")\n"
+  },
+  {
+   "name": "D212 перегрузка посреди ответа — отказ модели (P-1123)",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tex.g.cloudAnswered(ex.hears, ex.model)\n\t\tex.hears = nil\n",
+   "new": "\t\tex.g.cloudAnswered(ex.hears, ex.model)\n"
+  },
+  {
+   "name": "D213 начало потока держится, сколько модель думает (P-1109)",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tcase <-timer.C: // чтение ещё идёт: watch — его, пока не кончится\n",
+   "new": "\t\tcase <-(chan time.Time)(nil):\n"
+  },
+  {
+   "name": "D214 чтение, на котором вышел срок, пропало",
+   "file": "internal/llmgate/down.go",
+   "old": "\tb.late, b.head, b.err = nil, x.data, x.err\n",
+   "new": "\tb.late, b.head, b.err = nil, nil, x.err\n"
+  },
+  {
+   "name": "D215 закрытие не ждёт начатого чтения",
+   "file": "internal/llmgate/down.go",
+   "old": "\terr := b.body.Close()\n\tif b.late != nil {\n\t\tb.wait()\n\t}\n\treturn err\n",
+   "new": "\treturn b.body.Close()\n"
+  },
+  {
+   "name": "D230 начало потока — после начатого чтения",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif len(b.head) == 0 && b.late != nil {\n",
+   "new": "\tif b.late != nil {\n"
+  },
+  {
+   "name": "D216 поток, который кончился без ответа, — клиенту (P-1129)",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase b.err != nil && !w.began && w.errType == \"\" && !w.unparsed:\n",
+   "new": "\tcase b.err != nil && b.err != io.EOF && !w.began && w.errType == \"\" && !w.unparsed:\n"
+  },
+  {
+   "name": "D217 пустой ответ чата — не ответ",
+   "file": "internal/llmgate/openai.go",
+   "old": "\t\tw.began = w.began || w.errType == \"\" // пустой ответ — тоже ответ\n",
+   "new": ""
+  },
+  {
+   "name": "D218 ошибка и [DONE] — ответ",
+   "file": "internal/llmgate/openai.go",
+   "old": "\t\tw.began = w.began || w.errType == \"\" // пустой ответ — тоже ответ\n",
+   "new": "\t\tw.began = true\n"
+  },
+  {
+   "name": "D219 предел исчерпан, а агент ждёт облако (P-1124)",
+   "file": "internal/llmgate/down.go",
+   "old": "\tcase a.full && o != nil: ",
+   "new": "\tcase a.full && o != nil && !a.talk: "
+  },
+  {
+   "name": "D220 место — в счёте суток, когда запрос пришёл (P-1126)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\ttoday := g.dayOf(g.cfg.Now())\n",
+   "new": "\t\ttoday := g.dayOf(ex.start)\n"
+  },
+  {
+   "name": "D221 своей модели нет, и облака тоже, а совет — новый разговор (P-1125)",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif ex.down.Sticky && c.outageOf(ex.caller(false)) == nil {\n",
+   "new": "\tif ex.down.Sticky {\n"
+  },
+  {
+   "name": "D231 облако отвечает, а отказ говорит, что нет (P-1125)",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif ex.down.Sticky && c.outageOf(ex.caller(false)) == nil {\n",
+   "new": "\tif false {\n"
+  },
+  {
+   "name": "D222 показатель не знает, сколько ждали облако (P-1127)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "now.Sub(ex.came))",
+   "new": "now.Sub(ex.start))"
+  },
+  {
+   "name": "D224 весть о возвращении без последнего отказа (P-1128)",
+   "file": "internal/llmgate/down.go",
+   "old": "Why: o.why, Last: o.last, Local",
+   "new": "Why: o.why, Local"
+  },
+  {
+   "name": "D225 весть: никто не спрашивал — всегда",
+   "file": "cmd/esgate/notify.go",
+   "old": "!x.Last.IsZero() && x.At.Sub(x.Last) > 5*time.Minute",
+   "new": "!x.Last.IsZero()"
+  },
+  {
+   "name": "D232 весть по-русски: ночью модель спрашивали",
+   "file": "cmd/esgate/notify.go",
+   "old": "\t\tcase x.Up && last != \"\":\n\t\t\treturn what + \" снова",
+   "new": "\t\tcase false:\n\t\t\treturn what + \" снова"
+  },
+  {
+   "name": "D233 соединение умерло раньше запроса — виноват запрос (P-1131)",
+   "file": "internal/llmgate/wire.go",
+   "old": "\tcase got.Load() && ctx.Err() == nil && !crooked(err): // соединение умерло раньше\n\t\tf = brokeOff\n",
+   "new": ""
+  },
+  {
+   "name": "D234 негодный запрос — обрыв, и ещё раз",
+   "file": "internal/llmgate/wire.go",
+   "old": " && !crooked(err): // соединение умерло раньше",
+   "new": ": // соединение умерло раньше"
+  },
+  {
+   "name": "D235 длинные заголовки — обрыв",
+   "file": "internal/llmgate/wire.go",
+   "old": " || strings.HasPrefix(s, \"http2: request header list larger \")",
+   "new": ""
+  },
+  {
+   "name": "D236 чужой протокол — обрыв",
+   "file": "internal/llmgate/wire.go",
+   "old": "strings.HasPrefix(s, \"http2: invalid \") || ",
+   "new": ""
+  },
+  {
+   "name": "D237 открытое для другого и не послужившее — своё",
+   "file": "internal/llmgate/wire.go",
+   "old": "old.Store(i.Reused || !dialed.Load())",
+   "new": "old.Store(i.Reused)"
+  },
+  {
+   "name": "D238 соединение, открытое своим запросом, — из запаса",
+   "file": "internal/llmgate/wire.go",
+   "old": "\t\tConnectStart: func(string, string) { dialed.Store(true) },\n",
+   "new": ""
+  }
+ ]
+}

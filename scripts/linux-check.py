@@ -13,7 +13,8 @@ scripts/windows-check.ps1 проверяет на Windows: службы под �
 параметры локальной модели пишут маршруты и раздел private, и запрос со словом
 компании идёт к локальной модели с её ключом, а с --private-model — под её
 именем; без локальной модели установщик в конце говорит, что запросы агентов
-на личное не проверяются (P-830); настройки, с которыми шлюз не
+на личное не проверяются (P-830); облако не отвечает — локальная модель
+отвечает вместо него, если это велено (п. 148); настройки, с которыми шлюз не
 запустится, — отказ до запуска служб; install-mcp.sh ставит сервер esmcp
 службой и вписывает его на вкладку действий страницы, а системе с HTTP API
 (п. 130) кладёт рядом описание и ключ; удаление.
@@ -49,6 +50,7 @@ PostgreSQL — и изменения базы: действие агента л�
 помощника до неё доходят; кто зарегистрировался сам, ждёт одобрения. Нужен
 Docker: без него шаг пропускается, а с --chat это отказ.
 """
+import atexit
 import glob
 import grp
 import json
@@ -233,11 +235,12 @@ def fetch(url, headers=None, body=None, tries=1, ctx=None):
 
 def wipe():
     """Следы прежнего прогона: только с --wipe, на своей одноразовой машине."""
-    units = [u[:-8] for u in os.listdir(UNITS)] if os.path.isdir(UNITS) else []
-    for u in units:
-        if u in ("esgate", "esview", "esapprove", "eschat", "esstore") or u.startswith(("esmcp-", "escollect")):
-            subprocess.run(["systemctl", "disable", "--now", u], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            os.remove("%s/%s.service" % (UNITS, u))
+    for f in sorted(os.listdir(UNITS), reverse=True) if os.path.isdir(UNITS) else []:  # таймер — раньше его службы
+        u, kind = os.path.splitext(f)
+        # Графики и копию ставят другие проверки: Grafana держит порт, на который здесь переносят страницу одобрений.
+        if kind in (".service", ".timer") and (u in ("esgate", "esview", "esapprove", "eschat", "esstore", "esgrafana", "esmetrics", "esbackup") or u.startswith(("esmcp-", "escollect"))):
+            subprocess.run(["systemctl", "disable", "--now", f], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            os.remove(UNITS + "/" + f)
     subprocess.run(["systemctl", "daemon-reload"])
     shutil.rmtree(ETC, ignore_errors=True)
     shutil.rmtree(VAR, ignore_errors=True)
@@ -246,17 +249,17 @@ def wipe():
     if os.path.exists(HOOK):
         os.remove(HOOK)
     for p in pwd.getpwall():
-        if p.pw_name in ("esgate", "esview", "esapprove", "esstore", "escollect") or p.pw_name.startswith("esmcp-"):
+        if p.pw_name in ("esgate", "esview", "esapprove", "esstore", "escollect", "esmonitor") or p.pw_name.startswith("esmcp-"):
             subprocess.run(["userdel", p.pw_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for g in ("esgate", "esview", "evidencestore"):
         subprocess.run(["groupdel", g], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for f in ("esgate", "esview", "esreceipt", "esmcp", "esapprove", "evidencestore", "escollect", "esverify", "esundo"):
+    for f in ("esgate", "esview", "esreceipt", "esmcp", "esapprove", "evidencestore", "escollect", "esverify", "esundo", "esbackup"):
         try:
             os.remove("/usr/local/bin/" + f)
         except FileNotFoundError:
             pass
     if shutil.which("docker"):
-        subprocess.run(["docker", "rm", "-f", "evidencestore-chat"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["docker", "rm", "-f", "evidencestore-chat", "evidencestore-grafana", "evidencestore-metrics"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     no_dev()
 
 
@@ -294,8 +297,22 @@ for f in ("install-server.sh", "install-mcp.sh", "install-chat.sh", "install-sto
 install, mcp, chat = dist + "/install-server.sh", dist + "/install-mcp.sh", dist + "/install-chat.sh"
 store = dist + "/install-store.sh"
 
+MODEL_SERVERS = {}
+
+
+def model(port, on):
+    """Подставная модель слушает свой порт, или (on=False) порт закрыт: до неё не дойти."""
+    if on:
+        MODEL_SERVERS[port] = ThreadingHTTPServer(("127.0.0.1", port), Model)
+        threading.Thread(target=MODEL_SERVERS[port].serve_forever, daemon=True).start()
+    else:
+        s = MODEL_SERVERS.pop(port)
+        s.shutdown()
+        s.server_close()
+
+
 for port in MODELS:
-    threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), Model).serve_forever, daemon=True).start()
+    model(port, True)
 
 # 0. Без имени сервера и без сертификата ставить нечего: отказ до любой записи.
 for args, want, what in (
@@ -468,6 +485,7 @@ for args, want, what in (
          "a word of two letters is refused before anything is touched, as the gateway would refuse it (P-874)"),
         (["--local-model", "http://127.0.0.1:18080", "--term", "Romashka", "--no-term"], "--term and --no-term together", "--term with --no-term is refused"),
         (["--private-model", "office-model"], "go with --local-model", "--private-model without --local-model is refused"),
+        (["--local-when-down"], "goes with a local model", "--local-when-down without a local model is refused"),
         (["--local-model", "http://127.0.0.1:18080", "--private-model", "nope"], "has no model of this name. It lists: gpt-check, office-model.",
          "a private model the local model does not list is refused, with its list, the settings untouched"),
         (["--local-model", "http://127.0.0.1:18080", "--private-model", " office-model"], "the model's name as the local model lists it",
@@ -526,6 +544,47 @@ check(code == 200 and SEEN[-1]["auth"] == "Bearer sk-check" and json.loads(SEEN[
 code, text = run(install, "--local-model", "http://127.0.0.1:18080")
 check(code == 0 and json.loads(read(GATE))["routes"] == [{"path": "/openai", "api": "openai", "upstream": "http://127.0.0.1:18080/v1", "private": "http://127.0.0.1:18080/v1"}],
       "a run with --local-model and without --private-model takes the model's name off the route")
+
+# 5b2. Облако не отвечает (--local-when-down, п. 148): облаком маршрута назван
+# порт, который никто не слушает. Без параметра агент получает отказ, с ним —
+# ответ локальной модели, с её ключом; следующий запуск параметр помнит.
+def upstream(address):
+    g = json.loads(read(GATE))
+    g["routes"][0]["upstream"] = address
+    write(GATE, json.dumps(g, ensure_ascii=False, indent=2) + "\n")
+
+
+def when_down():
+    return [r.get("when_down", "") for r in json.loads(read(GATE))["routes"]]
+
+
+upstream("http://127.0.0.1:9/v1")
+code, text = run(install)
+check(code == 0 and when_down() == [""] and "While the cloud does not answer, the rest gets an error (--local-when-down sends it there too)" in text,
+      "the installer's last lines say what an agent gets while the cloud does not answer: an error, unless it is asked for more")
+check(fetch("https://localhost:8443/healthz", tries=30)[0] == 200, "the gateway answers")
+code, text = ask("what is a monitor")
+check(code == 502 and "could not reach the model API" in text and "what is a monitor" not in SEEN[-1]["body"], "a model API that does not answer: the agent gets the error, and the local model gets nothing")
+code, text = run(install, "--local-when-down")
+check(code == 0 and when_down() == ["local"] and "and every request while 127.0.0.1:9 does not answer" in text and "While the cloud does not answer, the rest goes there too" in text,
+      "--local-when-down on an installed server: the check names it on the route, and the last lines say it")
+check(fetch("https://localhost:8443/healthz", tries=30)[0] == 200, "the gateway answers")
+code, _ = ask("what is a barrier")
+check(code == 200 and SEEN[-1]["auth"] == "Bearer sk-local-check" and "what is a barrier" in SEEN[-1]["body"], "now the local model answers, with its own key and not the client's")
+code, text = fetch("https://localhost:8096/api/requests", auth, tries=30)
+for _ in range(20):
+    if '"local":"down"' in text:
+        break
+    time.sleep(1)
+    code, text = fetch("https://localhost:8096/api/requests", auth, tries=30)
+check(code == 200 and '"local":"down"' in text, "the manager's page says why the local model answered it")
+code, text = run(install, "--local-model", "http://127.0.0.1:18080")
+check(code == 0 and when_down() == ["local"], "the next run keeps it")
+code, text = run(install, "--no-local-when-down")
+check(code == 0 and when_down() == [""], "--no-local-when-down turns it off")
+upstream("http://127.0.0.1:18080/v1")
+run("systemctl", "restart", "esgate")
+check(fetch("https://localhost:8443/healthz", tries=30)[0] == 200, "the gateway answers")
 
 # 5c. install-mcp.sh: сервер esmcp службой, одной командой. Базы нет (порт 9):
 # сервер слушает и без неё. Сотрудник с именем сервера в access входит своим
@@ -894,12 +953,21 @@ for f, before in zip((USERS, RULES), as_was):
     write(f, before)
 
 
+def stop_postgres():
+    """Останавливает базу проверки — и после отказа: оставшись, она держала бы порт следующей проверки."""
+    here = sorted(glob.glob("/usr/lib/postgresql/*/bin/pg_ctl"))
+    if os.path.exists(work + "/pg/data"):
+        subprocess.run(["runuser", "-u", "postgres", "--", here[-1], "-D", work + "/pg/data", "-m", "immediate", "stop"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/")
+
+
 def postgres():
     """PostgreSQL этой машины в папке проверки: команда psql; None — его нет."""
     here = sorted(glob.glob("/usr/lib/postgresql/*/bin/initdb"))
     if not here:
         return None
     b, d = os.path.dirname(here[-1]), work + "/pg"
+    atexit.register(stop_postgres)
     os.mkdir(d, 0o700)
     shutil.chown(d, "postgres", "postgres")
     for c in ([b + "/initdb", "-D", d + "/data", "-A", "trust", "-E", "UTF8", "--locale=C"],
@@ -1072,8 +1140,9 @@ else:
     env_text = read(ETC + "/chat/open-webui.env")
     check("WEBUI_ADMIN_PASSWORD" not in env_text and password not in env_text and mode(ETC + "/chat/open-webui.env") == "root:root 0600" and
           mode(ETC + "/chat") == "root:root 0700", "the password does not stay in the chat's settings, and they are root's alone")
+    kept = [f for f in glob.glob(VAR + "/chat/cache/embedding/**", recursive=True) if os.path.isfile(f)]  # у настоящей — веса, у заглушки — слово
     check("\nOFFLINE_MODE=True\n" in env_text and "\nRAG_FULL_TEXT_THRESHOLD=8000\nRAG_TOP_K=5\nENABLE_RETRIEVAL_QUERY_GENERATION=False\n" in env_text and "RAG_EMBEDDING_ENGINE" not in env_text and
-          read(VAR + "/chat/cache/embedding/model.txt").strip() == "stub",
+          ([read(f).strip() for f in kept] == ["stub"] if image == "es-check-chat:1" else any(os.path.getsize(f) > 10 << 20 for f in kept)),
           "the chat goes nowhere for its models: the image's model that reads documents is in its data folder (P-913); a question with a document fits a small window (P-920) and costs one request (P-923)")
     g = json.loads(read(GATE))
     check(g["routes"][:-1] == json.loads(gate_text)["routes"] and g["routes"][-1] == {"path": "/local", "api": "openai", "upstream": "http://127.0.0.1:18080/v1", "local": True} and
@@ -1161,6 +1230,7 @@ else:
     code, text = run(chat, *cloud, "--private-model", "nope")
     check(code != 0 and "has no model of this name" in text and read(GATE) == gate_text, "a name the local model does not list is refused")
     code, text = run(chat, *cloud, "--private-model", "office-model")
+    cloud_text = text
     check(code == 0 and "route /cloud -> http://127.0.0.1:18081/v1, private requests -> http://127.0.0.1:18080/v1 as office-model" in text and
           "shown only now" not in text, "the cloud is added by a second run; the administrator's password is not made again")
     r = json.loads(read(RULES))
@@ -1196,6 +1266,29 @@ else:
     code, text = chat_ask(sidorova, "cloud-check", "третий вопрос в облако")
     check(code == 403 and "третий вопрос" not in SEEN[-1]["body"], "a question over the day's limit is refused")
 
+    # Облако не отвечает (п. 148): у нового /cloud замена есть сразу. На вопрос к
+    # нему отвечает своя модель, с пометкой и не в счёт предела; кому облако не
+    # положено, тому и теперь отказ. Вернулось — отвечает снова оно.
+    def cloud_when_down():
+        return next(r.get("when_down", "") for r in json.loads(read(GATE))["routes"] if r["path"] == "/cloud")
+
+    check(cloud_when_down() == "local" and "while the cloud does not answer, office-model answers for it" in cloud_text, "the chat's cloud is added with the office's model in its place while it does not answer")
+    model(18081, False)
+    code, text = chat_call("/api/models", admin)
+    check(code == 200 and "cloud-check" in [m["id"] for m in json.loads(text)["data"]], "the cloud does not answer: the chat still lists its model, so people can choose it")
+    # Предел у sidorova исчерпан, и пока шлюз об обрыве не знает, ей отвечает
+    # предел. Узнаёт он из чужого запроса: сам чат облако о списке не спрашивает,
+    # если модели названы (--cloud-model).
+    code, _ = fetch("https://localhost:8443/cloud/models", {})
+    check(code == 502, "somebody without a list of their own gets an error, and the gateway knows now that the cloud is gone")
+    code, text = chat_ask(sidorova, "cloud-check", "вопрос, пока облака нет")
+    check(code == 200 and "Ответила наша модель: облако сейчас не отвечает" in text and SEEN[-1]["port"] == 18080 and json.loads(SEEN[-1]["body"])["model"] == "office-model" and SEEN[-1]["auth"] == "",
+          "the cloud does not answer: the office's model does, with a note, without the cloud's key, whatever is left of the day's limit")
+    code, text = chat_ask(kozlov, "cloud-check", "вопрос не из группы, пока облака нет")
+    check(code == 403 and "вопрос не из группы, пока облака нет" not in SEEN[-1]["body"], "a person outside the group is refused then too")
+    model(18081, True)
+    check(waits(lambda: chat_ask(sidorova, "cloud-check", "облако вернулось")[0] == 403), "the cloud answers again: the questions go to it, and the day's limit stands as it was")
+
     # Правила шлюза, правленые руками, остаются и на втором повторном
     # запуске (P-853): отпечаток своих правил скрипт пишет, только когда
     # пишет их сам. Потом — как было, и правила снова его.
@@ -1208,6 +1301,17 @@ else:
         check(code == 0 and "changed by hand and are kept" in text and json.loads(read(RULES))["rules"][0]["limit"] == "1/day",
               "a hand edit of the gateway's rules stays after run %d of the chat's installer" % n)
     write(RULES, own_rules)
+
+    # Чат с облаком, поставленный до этой настройки (when_down в его плане
+    # нет): повторный запуск её не включает и говорит, как включить.
+    c = json.loads(read(ETC + "/chat/chat.json"))
+    del c["when_down"]
+    write(ETC + "/chat/chat.json", json.dumps(c, ensure_ascii=False, indent=2) + "\n")
+    code, text = run(chat)
+    check(code == 0 and cloud_when_down() == "" and "a question to it gets an error (--local-when-down: office-model answers for it)" in text,
+          "a chat installed before this setting existed keeps it off, and the last lines name the parameter")
+    code, text = run(chat, "--local-when-down")
+    check(code == 0 and cloud_when_down() == "local", "--local-when-down turns it on")
 
     # Какие модели своей чат показывает и с какой начинается новый разговор
     # (P-825, P-826): без --model — весь список своей модели, служебные тоже.
@@ -1404,7 +1508,7 @@ else:
     check(code == 0 and "does not give its list" not in text,
           "install-server.sh reaches the local model on this machine past a proxy of the environment")
     code, text = run(*proxies, chat)
-    check(code == 0 and "does not answer" not in text, "install-chat.sh reaches the chat on this machine past a proxy of the environment")
+    check(code == 0 and "does not answer on port" not in text, "install-chat.sh reaches the chat on this machine past a proxy of the environment")
     admin = signin("admin@office.example", password)
     check(chat_ask(admin, "office-model", "вопрос после смены адреса")[0] == 200, "and the chat asks through the gateway again")
     code, text = run(chat, "--remove")
@@ -1736,8 +1840,6 @@ check(os.path.exists(USERS) and os.path.exists(VAR + "/esgate/keys/gate.key") an
 check(not os.path.exists(HOOK), "the renewal hook is deleted with the services")
 for d in (LE + "/live/le.example", LE + "/archive/le.example"):
     shutil.rmtree(d, ignore_errors=True)
-if psql is not None:
-    pg_ctl = sorted(glob.glob("/usr/lib/postgresql/*/bin/pg_ctl"))[-1]
-    subprocess.run(["runuser", "-u", "postgres", "--", pg_ctl, "-D", work + "/pg/data", "-m", "immediate", "stop"], stdout=subprocess.DEVNULL, cwd="/")
+stop_postgres()
 shutil.rmtree(work, ignore_errors=True)
 print("linux-check: all checks passed")

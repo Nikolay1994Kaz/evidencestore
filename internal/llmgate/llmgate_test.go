@@ -130,11 +130,23 @@ type rec struct {
 	Response responseBody
 }
 
+// wait останавливает шлюз. Не остановился — тест падает, а не висит.
+func (b *bench) wait() {
+	b.t.Helper()
+	stopped := make(chan struct{})
+	go func() { b.g.Wait(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(30 * time.Second):
+		b.t.Fatal("the gateway does not stop")
+	}
+}
+
 // chain ждёт, пока идущие запросы кончатся, и читает файл квитанций:
 // каждая строка — квитанция шлюза с его подписью, цепочка без разрывов.
 func (b *bench) chain() []rec {
 	b.t.Helper()
-	b.g.Wait()
+	b.wait()
 	data, err := os.ReadFile(b.receipts)
 	if os.IsNotExist(err) {
 		return nil

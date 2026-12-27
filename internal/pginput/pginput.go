@@ -650,6 +650,9 @@ type slotState struct {
 	// которая выдаст следующим номер не выше, ушла назад, даже если её
 	// журнал уже за местом сборщика (T-1 второго захода).
 	XID8 uint64 `json:"xid8,omitempty"`
+	// Restored — каталог поднят из копии этого времени и с базой ещё не сверен
+	// (Source.Restored).
+	Restored string `json:"restored,omitempty"`
 }
 
 // Source — вход «PostgreSQL» (input.Input).
@@ -979,8 +982,7 @@ func (s *Source) ensureSlot(cat *pgwire.Conn) (pgwire.LSN, error) {
 		// пришлёт, и без этой проверки они пропадали без следа (T-3). Не
 		// дальше места сборщика — ничего не потеряно, как бы слот туда ни
 		// попал (slot.json из старой копии каталога).
-		lost = fmt.Sprintf("replication slot %s was moved past where the collector had confirmed it (from %s to %s) while the collector was not connected: "+
-			"a role with REPLICATION advanced or re-created it, and the changes made in between are lost", s.cfg.Slot, confirmed, at)
+		lost = known.movedOn(s.cfg.Slot, confirmed, at)
 		moved = true
 	case s.knownLost && exists:
 		s.knownLost = false
@@ -1028,6 +1030,7 @@ func (s *Source) ensureSlot(cat *pgwire.Conn) (pgwire.LSN, error) {
 			known.Confirmed = at.String()
 		}
 	}
+	known.Restored = "" // с базой сверен: дальше слот сдвинет только чужая рука
 	s.known = known
 	if err := s.saveKnown(); err != nil {
 		return 0, err

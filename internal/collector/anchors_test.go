@@ -24,6 +24,14 @@ func writeTail(t *testing.T, path string, from, to int) []string {
 	return lines
 }
 
+// tailLines — те же строки, без записи.
+func tailLines(from, to int) (lines []string) {
+	for i := from; i <= to; i++ {
+		lines = append(lines, tailLine(i))
+	}
+	return lines
+}
+
 // delivered — что лежит в хранилище: строки по порядку номеров и сколько
 // номеров пропущено.
 func delivered(t *testing.T, r *rig) (lines []string, gaps int) {

@@ -21,7 +21,7 @@ On this page:
 ## In short
 
 - **Every push** to master and every pull request runs all tests on Linux with a live PostgreSQL, the tests of the Windows and macOS programs on those systems, the installers on clean machines, the installation in Docker and the browser extension in Chrome. A release is published only when all of this passes.
-- **More than 4,000 bugs** were put into the code one at a time, in 88 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
+- **More than 4,500 bugs** were put into the code one at a time, in 91 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
 - **Simulations** crash the store, lose its disk and turn its clock at random places, and compare the result with a separate model of what must be there.
 - **A whole office** was played on one machine with real models, a real PostgreSQL, 1C and Jira. There was no change without a receipt, and no receipt of a change that was not there.
 - **A working day of that office** followed: 25 employees and four bots at once, two managers who decide, fourteen crashes and stops and 250 faults of the systems in 25 minutes. PostgreSQL and 1C were real that day; the seven systems with an HTTP API, Jira too, were stand-ins. Of 18,038 actions, 9,755 changed something, and every change in every system matched its receipt.
@@ -58,6 +58,7 @@ GitHub Actions runs these jobs ([`ci.yml`](../.github/workflows/ci.yml)):
 | `windows-install` | Windows Server 2025 | the installers and `essetup` from the first run to the removal, under PowerShell 5.1 and 7 |
 | `linux-install` | Ubuntu 24.04 with systemd, Docker and PostgreSQL | the same for Linux, with a live change that a person allows |
 | `linux-office`, `windows-office` | Ubuntu 24.04, Windows Server 2025 | a whole office [in one command](install.md): the questions, a repeated run, `--status`, an update, the removal |
+| `linux-backup` | Ubuntu 24.04 | a [copy](backup.md) of an office that works, the loss of the machine, and a new server from the copy; then the same with the store on another machine |
 | `docker` | Docker | the store and a collector from `docker compose up` to `VERIFIED` |
 | `docker-pg` | Docker | an agent's change in PostgreSQL, its undo, a change past the server, the refusals |
 | `browser` | Chrome on Ubuntu 24.04 | the browser extension installed by group policy; the page that checks a proof, with the network off |
@@ -95,7 +96,9 @@ Before a large change is merged, AI agents read it in separate roles: one looks 
 | [Copy and witnesses](copy-and-witness.md) | Heads in a locked bucket, cosignatures, a witness that lost its state, a restore | the real programs on one machine; MinIO with Object Lock | `internal/ship`, `internal/cosign`, `internal/witness` |
 | [Page that checks a proof](check-in-browser.md) | The same answer as `esverify`, byte for byte. No script but its own, and no address to send to | the program taken out of the page; a real Chrome with the network off | `internal/verifypage`, `scripts/verifypage` |
 | [Journal for yourself](esme.md), `esme` | The undo gives the folder back byte for byte | hundreds of random changes in a row, on Linux, Windows and macOS | `internal/fileundo`, `cmd/esme` |
-| [Installers](install.md) | The services start with the rights that the installer gave. A second run keeps the settings, with what a person wrote into them. A mistake in a file stops the installer before it stops a service. The removal leaves nothing running | the scripts themselves on clean machines: 367 checks on Linux, 245 on Windows | `scripts/office-check.py`, `linux-check.py`, `windows-office.ps1`, `windows-check.ps1` |
+| [Installers](install.md) | The services start with the rights that the installer gave. A second run keeps the settings, with what a person wrote into them. A mistake in a file stops the installer before it stops a service. The removal leaves nothing running | the scripts themselves on clean machines: 440 checks on Linux, 257 on Windows | `scripts/office-check.py`, `linux-check.py`, `windows-office.ps1`, `windows-check.ps1` |
+| [Copy of the office server](backup.md), `esbackup` | Nobody's work stops while a copy is made. Nothing of a damaged copy is placed. A server from a copy says so in its journal, and an approval given before the failure does not work there | the scripts on a clean machine that is lost and built again; a stand with the real Open WebUI and 2 GB of documents | `scripts/backup-check.py` |
+| [Graphs](graphs.md) | Every query of every page is valid, in VictoriaMetrics and in Prometheus. The programs give every number a page asks for. The graphs say the same as the receipts of a played day, and the bars add up to the exact number | the script that writes the pages, on every push; a stand with a month of an office; the pages looked at by hand in Chrome | `scripts/dashboards.py --check`, `scripts/office-check.py --graphs` |
 | [Docker](install-docker.md) | The commands of the guide, to `VERIFIED` | the scripts below | `scripts/docker-check.sh`, `scripts/docker-check-pg.sh` |
 
 ## Real systems and stand-ins
@@ -118,6 +121,7 @@ Before a large change is merged, AI agents read it in separate roles: one looks 
 | Time-stamp services | DigiCert and the one of the НУЦ РК (Kazakhstan), with its lists of revoked certificates | |
 | S3 storage | MinIO with Object Lock | AWS itself |
 | Let's Encrypt | **nothing** | its issue and its renewal: a script lays out the folder of `certbot` and calls the hook as `certbot` does |
+| Grafana | 13.4.1 with VictoriaMetrics 1.159.0, and with Prometheus 3.10.0 | other versions of Grafana, Grafana Cloud |
 | Pipelock | 3.6.0, a whole night | |
 
 ## A whole office on one machine
@@ -280,14 +284,16 @@ GWSIM_SEEDS=500 go test -timeout 0 -run TestSimulation ./internal/mcpcore/
 
 A green test run says that the tests pass. It does not say that they would notice a bug. So a script changes one place of the code at a time, such as a dropped check, two steps swapped or a forgotten flush, and runs the tests of that part. If a test fails, the bug is caught. If none fails, a test is missing and gets written, or the change changes nothing and leaves the set.
 
-There are **88 sets with more than 4,000 bugs** in [`scripts/mutations/`](../scripts/mutations/). The largest:
+There are **91 sets with more than 4,500 bugs** in [`scripts/mutations/`](../scripts/mutations/). The largest:
 
 | Set | Part of the code | Bugs |
 |---|---|---|
 | `store` | the store and the proofs | 605 |
 | `httpsys` | `esmcp` for HTTP systems | 272 |
+| `clouddown` | the own model in place of a cloud that does not answer | 236 |
 | `cosign` | the cosigning witness | 128 |
 | `tsarevoke` | revoked certificates of a time-stamp service | 119 |
+| `backup` | the copy of the office server and the server from it | 109 |
 | `approval` | approvals by a person | 104 |
 | `private` | the private check of the gateway | 95 |
 | `edge` | the collector and the intake of the store | 93 |
@@ -317,6 +323,7 @@ How to run a set and to add one: [Development](development.md#mutation-sets).
 
 - Claude Code or Codex with an API key on the real APIs, long sessions, the compaction of a conversation.
 - The gateway in front of the real APIs under the load of an office.
+- A real cloud that stops answering. The stand-ins refused the connection, stayed silent, broke off, answered `529` and reported an overload inside a stream.
 - Ollama without LiteLLM, with a context that holds a whole request of Claude Code, or with an answer that calls a tool.
 - The chat with a real cloud, and in browsers other than Chrome (Edge and Yandex Browser translate pages in their own way).
 - The browser extension on the AI sites themselves, and in Firefox.
@@ -336,7 +343,7 @@ How to run a set and to add one: [Development](development.md#mutation-sets).
 
 - A failed `fsync` of a directory or of a fresh `sign.key`, and an S3 listing without a marker. These paths need a fault of hardware or of the service. They were checked by reading the code.
 
-**The pages in the browser.** No test in the repository opens the manager's page or the page of approvals in a browser. Their servers have tests, and the pages were looked at in Chrome by hand. The extension and `esverify.html` do have a test in a real browser.
+**The pages in the browser.** No test in the repository opens the manager's page, the page of approvals or the graphs in a browser. Their servers have tests, and the pages were looked at in Chrome by hand. The extension and `esverify.html` do have a test in a real browser.
 
 **What no test can say.** The product proves what was recorded, not that everything was recorded. Its limits by design are in [Known limitations](limitations.md), and what a proof means is in [What is proven](what-is-proven.md).
 
@@ -370,7 +377,15 @@ go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/esmcp ./cmd/es
 sudo python3 scripts/linux-check.py dist --pg --chat
 ```
 
-`--pg` and `--chat` make the parts with a live PostgreSQL and with Docker a must. Without them the script skips a part whose program is not on the machine. On Windows, in PowerShell 7 as administrator, with `esgate`, `esview`, `esreceipt`, `escollect`, `esmcp`, `esapprove` and `essetup` built into `dist`:
+`--pg` and `--chat` make the parts with a live PostgreSQL and with Docker a must. Without them the script skips a part whose program is not on the machine.
+
+`backup-check.py` makes a copy of a working office, wipes the machine and builds the server from the copy again. PostgreSQL, Docker and `gpg` have to be there:
+
+```sh
+sudo python3 scripts/backup-check.py dist
+```
+
+On Windows, in PowerShell 7 as administrator, with `esgate`, `esview`, `esreceipt`, `escollect`, `esmcp`, `esapprove` and `essetup` built into `dist`:
 
 ```powershell
 pwsh scripts/windows-check.ps1 -Bin dist

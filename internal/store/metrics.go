@@ -4,6 +4,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/diskfree"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 )
 
@@ -39,6 +40,11 @@ func (s *Store) Metrics(now time.Time) []metrics.Family {
 		metrics.One("evidencestore_witness_last_success_timestamp_seconds", "when the last signed head reached witness.url, 0 if none since start", metrics.Gauge, seconds(time.Unix(0, s.witnessOK.Load()))),
 		metrics.One("evidencestore_witness_errors_total", "failed attempts to send a signed head to witness.url", metrics.Counter, float64(s.witnessErrors.Load())),
 	}
+	if free, size, err := diskfree.Of(s.cfg.DataDir); err == nil {
+		fams = append(fams,
+			metrics.One("evidencestore_disk_free_bytes", "free space on the disk of data_dir: a full disk stops the intake", metrics.Gauge, float64(free)),
+			metrics.One("evidencestore_disk_size_bytes", "size of that disk", metrics.Gauge, float64(size)))
+	}
 	records := metrics.Family{Name: "evidencestore_records", Help: "records of the source in the evidence log", Type: metrics.Gauge}
 	last := metrics.Family{Name: "evidencestore_source_last_record_timestamp_seconds", Help: "receive time of the source's last record, 0 if none", Type: metrics.Gauge}
 	silent := metrics.Family{Name: "evidencestore_source_silent", Help: "1 when the source has been silent longer than its expect_every", Type: metrics.Gauge}
@@ -49,6 +55,7 @@ func (s *Store) Metrics(now time.Time) []metrics.Family {
 	epochs := metrics.Family{Name: "evidencestore_epoch_refused_total", Help: "requests refused because another collector installation (another epoch) uses the source certificate", Type: metrics.Counter}
 	noSubject := metrics.Family{Name: "evidencestore_records_without_subject_total", Help: "records of a source with subject_field that name no subject, since the store started: they carry no label and stay closed in subject bundles", Type: metrics.Counter}
 	gw := metrics.Family{Name: "evidencestore_gateway_problems_total", Help: "gateway journal entries that were not intact at intake: hash, linkage or checkpoint signature", Type: metrics.Counter}
+	restored := metrics.Family{Name: "evidencestore_gateway_restored_total", Help: "receipts that say, under the key of the gateway, that its server was restored from a copy, since the store started: receipts written between the copy and the failure may be missing", Type: metrics.Counter}
 	s.mu.Lock()
 	names := make([]string, 0, len(s.sources))
 	for name := range s.sources {
@@ -71,10 +78,11 @@ func (s *Store) Metrics(now time.Time) []metrics.Family {
 		}
 		if src.gw != nil {
 			gw.Samples = append(gw.Samples, metrics.Sample{Labels: l, Value: float64(src.gwProblems.Load())})
+			restored.Samples = append(restored.Samples, metrics.Sample{Labels: l, Value: float64(src.gwRestored.Load())})
 		}
 	}
 	s.mu.Unlock()
-	fams = append(fams, records, last, silent, lost, contact, dups, conflicts, noSubject, epochs, gw)
+	fams = append(fams, records, last, silent, lost, contact, dups, conflicts, noSubject, epochs, gw, restored)
 	if len(st.Cosigners) > 0 {
 		head := metrics.Family{Name: "evidencestore_cosigner_head", Help: "the last head the C2SP witness cosigned for this store, 0 if none known", Type: metrics.Gauge}
 		ok := metrics.Family{Name: "evidencestore_cosigner_last_success_timestamp_seconds", Help: "when the C2SP witness last returned a cosignature that verified (after a start: the time its last cosignature in the journal carries), 0 if none", Type: metrics.Gauge}

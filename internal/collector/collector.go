@@ -362,6 +362,8 @@ type Collector struct {
 	// каждым запросом; хранилище закрепляет за источником первую установку
 	// и отказывает остальным.
 	epoch string
+	// rest — сервер поднят из копии (restored.json); nil — не поднимали.
+	rest *restoredState
 
 	nextSeq uint64 // номер следующей строки
 	acked   uint64 // всё до этого номера включительно принято хранилищем
@@ -493,7 +495,22 @@ type state struct {
 }
 
 // New поднимает сборщик: буфер, состояние, клиент TLS.
-func New(cfg *Config, log *slog.Logger) (_ *Collector, err error) {
+func New(cfg *Config, log *slog.Logger) (*Collector, error) {
+	c, err := open(cfg, log)
+	if err != nil {
+		return nil, err
+	}
+	if c.input != nil {
+		if err := c.input.Open(c.cursor, sink{c}); err != nil {
+			c.Close()
+			return nil, fmt.Errorf("collector: input: %w", err)
+		}
+	}
+	return c, nil
+}
+
+// open — New без входа: он ещё не открыт и к своему источнику не идёт.
+func open(cfg *Config, log *slog.Logger) (_ *Collector, err error) {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(os.Stderr, nil))
 	}
@@ -561,11 +578,6 @@ func New(cfg *Config, log *slog.Logger) (_ *Collector, err error) {
 	}()
 	if err := c.load(); err != nil {
 		return nil, err
-	}
-	if c.input != nil {
-		if err := c.input.Open(c.cursor, sink{c}); err != nil {
-			return nil, fmt.Errorf("collector: input: %w", err)
-		}
 	}
 	return c, nil
 }
@@ -665,6 +677,12 @@ func (c *Collector) load() error {
 		c.cursor = in.Cursor
 	}
 	c.acked = st.Acked
+	var rest restoredState
+	if found, err := readJSON(c.restoredPath(), &rest); err != nil {
+		return err
+	} else if found {
+		c.rest = &rest // раньше буфера: номера его записей бывают сдвинуты
+	}
 	var snapSeq uint64 // последний выданный номер на момент снимка реестра
 	for _, f := range files {
 		snapSeq = max(snapSeq, f.Seq)
@@ -674,7 +692,7 @@ func (c *Collector) load() error {
 	var last spoolRecord
 	n, started := 0, false
 	visit := func(p uint64, data []byte) error {
-		r, err := parseRecord(data)
+		r, err := c.record(data)
 		if err != nil {
 			return fmt.Errorf("collector spool position %d: %w", p, err)
 		}
@@ -786,17 +804,23 @@ func (c *Collector) loadEpoch() error {
 		c.epoch = e.Epoch
 		return nil
 	}
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
+	if e.Epoch, err = newEpoch(); err != nil {
 		return err
 	}
-	e.Epoch = hex.EncodeToString(raw[:])
 	if err := writeJSON(c.epochPath(), e); err != nil {
 		return err
 	}
 	c.epoch = e.Epoch
 	c.log.Info("collector epoch created: the store binds the source to the first installation it hears from", "epoch", c.epoch)
 	return nil
+}
+
+func newEpoch() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
 }
 
 // validEpoch — эпоха: 16 байт в строчном hex (store.ValidEpoch).
@@ -947,17 +971,32 @@ func (c *Collector) fetchState(ctx context.Context, issued uint64) (stateRespons
 // помнит меньше, чем подтвердило (восстановлено из старой копии, потеряло
 // диск), — тревога: в буфере лежат его подписанные обещания —
 // доказательство потери.
+//
+// Первый после Restored (сервер поднят из копии): хранилище обязано ответить —
+// докуда дошёл прежний сборщик, знает только оно.
 func (c *Collector) Bootstrap(ctx context.Context) error {
+	if c.rest != nil && c.rest.Refused != "" {
+		return errWait{standsStill, errors.New(c.rest.Refused)}
+	}
+	restored := c.rest.waits()
 	st, err := c.fetchState(ctx, 0)
+	if restored && err != nil && !errors.Is(err, ErrStoreKey) {
+		return errWait{waitsForStore, err}
+	}
 	if errors.Is(err, ErrStoreKey) || errors.Is(err, ErrEpoch) {
 		return err
+	}
+	if restored && c.nextSeq != 0 {
+		return c.resume(st.LastSeq)
 	}
 	if c.nextSeq != 0 {
 		switch {
 		case err != nil:
 			c.log.Warn("store unreachable at start; records wait in the spool", "err", err)
 		case st.LastSeq >= c.nextSeq:
-			return fmt.Errorf("%w: it holds up to %d, this collector issued up to %d: spool_dir was restored from an old copy, or another collector uses this certificate",
+			return fmt.Errorf("%w: it holds up to %d, this collector issued up to %d: another collector uses this certificate, or this machine was put back from an old copy (a snapshot, a backup of spool_dir). "+
+				"Stop the other one. After an old copy, stop this collector and run once: escollect -config FILE -restored -copied TIME, where TIME is when that copy was made. "+
+				"It goes on after what the store has, and the lines written here since then get new numbers",
 				ErrStoreAhead, st.LastSeq, c.nextSeq-1)
 		case st.LastSeq < c.acked:
 			c.log.Error("store remembers fewer records than it acknowledged; its signed promises in the spool prove the loss",
@@ -996,7 +1035,12 @@ func (c *Collector) Bootstrap(ctx context.Context) error {
 	}
 	c.sentPos = c.spool.Next() - 1
 	c.log.Info("collector bootstrap", "next_seq", c.nextSeq)
-	return c.savePositions()
+	if err := c.savePositions(); err != nil || !restored {
+		return err
+	}
+	rest := *c.rest
+	rest.Next = c.nextSeq
+	return c.saveRestored(rest)
 }
 
 // registerExisting — первый запуск: файлы на пути (под маской) — в реестр,
@@ -1019,9 +1063,37 @@ func (c *Collector) registerExisting() error {
 	return nil
 }
 
+// boot — Bootstrap, а у сервера, поднятого из копии, — пока хранилище не ответит
+// и не примет новую установку (errWait): выйди сборщик, systemd через несколько
+// попыток бросил бы его поднимать, и после sources bind пришлось бы идти на
+// офисный сервер ещё раз. Так же стоит источник, которому Restored отказал:
+// остальных он не держит.
+func (c *Collector) boot(ctx context.Context) error {
+	for pause := min(time.Second, restoredPause); ; pause = min(2*pause, restoredPause) {
+		err := c.Bootstrap(ctx)
+		var wait errWait
+		if !errors.As(err, &wait) || ctx.Err() != nil {
+			return err
+		}
+		c.publish()
+		what := "waiting for the store"
+		if c.rest.Refused != "" {
+			what = "the source stands still"
+		}
+		c.log.Warn(what, "why", err, "retry_in", pause)
+		select {
+		case <-ctx.Done():
+		case <-time.After(pause):
+		}
+	}
+}
+
 // Run читает вход и отправляет пачки до отмены ctx.
 func (c *Collector) Run(ctx context.Context) error {
-	if err := c.Bootstrap(ctx); err != nil {
+	if err := c.boot(ctx); err != nil {
+		if wait := (errWait{}); errors.As(err, &wait) {
+			return nil // ждал, пока его не остановили
+		}
 		return err
 	}
 	backoff := time.Duration(0)
@@ -1880,7 +1952,7 @@ func (c *Collector) nextBatch() (batch []spoolRecord, last uint64, err error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		r, err := parseRecord(data)
+		r, err := c.record(data)
 		if err != nil {
 			return nil, 0, fmt.Errorf("collector spool position %d: %w", p, err)
 		}

@@ -1275,6 +1275,9 @@ func (r *receipts) link(rf *receiptFile, rc gateway.Receipt, key []byte) error {
 	}
 	from := l.Seq
 	l.Seq, l.Hash, l.Time = rc.Seq, rc.Hash, rc.Time.UTC().Format(time.RFC3339Nano)
+	if rest, ok := gateway.RestoredOf(rc); ok && rest.LastSeq <= from {
+		return nil // сервер шлюза поднят из копии: номера ушли вперёд, из файла ничего не вынуто
+	}
 	if !gap {
 		return nil
 	}

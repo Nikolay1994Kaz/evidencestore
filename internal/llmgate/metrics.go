@@ -7,10 +7,17 @@ package llmgate
 // ведётся по ходу запросов, снимок складывается в момент запроса страницы.
 
 import (
+	"maps"
+	"net/http"
+	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/diskfree"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 )
 
@@ -31,11 +38,17 @@ const (
 type stats struct {
 	mu        sync.Mutex
 	forwarded map[[2]string]int64 // маршрут, куда (cloud, local) → запросов
-	refused   map[string]int64    // почему → отказов
+	refused   map[string]int64    // почему → отказов (refusals)
 	upstream  map[string]int64    // маршрут → модель не ответила
 	unwritten map[string]int64    // шаг (request, response) → квитанций не легло
 	vouched   map[string]int64    // доверенная служба → переданных запросов людей, которых она назвала
 	exposed   map[string]int64    // вид находки → запросов, с которыми он ушёл в облако (exposed.go)
+	leaked    int64               // запросов, ушедших в облако с личным: с двумя видами — один
+	// Ответы моделей (answered): маршрут, куда ходил запрос и статус → ответов;
+	// они же и вид → токенов; маршрут и куда → сколько ждали ответа целиком.
+	answers map[[3]string]int64
+	tokens  map[[3]string]int64
+	took    map[[2]string]*metrics.Buckets
 	// inFlight — запросы к модели, которые идут сейчас (между take и
 	// release); rotated — повёрнутых файлов осталось после прохода чистки.
 	inFlight atomic.Int64
@@ -51,6 +64,19 @@ func (s *stats) add(m *map[string]int64, key string) {
 	(*m)[key]++
 }
 
+// expose — запрос ушёл в облако с личным видов kinds; их нет — не считается.
+func (s *stats) expose(kinds []FindCount) {
+	if len(kinds) == 0 {
+		return
+	}
+	for _, k := range kinds {
+		s.add(&s.exposed, k.Kind)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.leaked++
+}
+
 func (s *stats) forward(route, to string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -60,44 +86,148 @@ func (s *stats) forward(route, to string) {
 	s.forwarded[[2]string{route, to}]++
 }
 
+// answered — модель ответила на запрос маршрута route, ушедший к to (cloud,
+// local): статус, расход токенов (u; nil — модель его не назвала) и сколько
+// шёл ответ, от запроса до последнего куска; меньше нуля — сколько, неизвестно.
+// Время — только у ответов без ошибки: отказ за миллисекунды не делает модель
+// быстрой. Токены входа и кэша не пересекаются, и их сумма — всё прочитанное: у
+// OpenAI (api) взятое из кэша уже входит в input_tokens, у Anthropic — нет.
+func (s *stats) answered(route, to string, api API, status int, u *usageOut, took time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.answers == nil {
+		s.answers, s.tokens, s.took = map[[3]string]int64{}, map[[3]string]int64{}, map[[2]string]*metrics.Buckets{}
+	}
+	s.answers[[3]string{route, to, strconv.Itoa(status)}]++
+	if u != nil {
+		in := u.In
+		if api != APIAnthropic {
+			in -= u.CacheRead
+		}
+		for _, t := range []struct {
+			kind string
+			n    int64
+		}{{"in", in}, {"out", u.Out}, {"cache", u.CacheRead + u.CacheWrite}} {
+			if t.n > 0 {
+				s.tokens[[3]string{route, to, t.kind}] += min(t.n, maxTokens)
+			}
+		}
+	}
+	if status != http.StatusOK || took < 0 {
+		return
+	}
+	k := [2]string{route, to}
+	if s.took[k] == nil {
+		s.took[k] = metrics.NewBuckets(metrics.Seconds)
+	}
+	s.took[k].Observe(took.Seconds())
+}
+
+// refusals — все причины отказа, tokenKinds — все виды токенов, usualStatuses —
+// чем обычно отвечают API моделей: эти ряды есть и нулём (metrics.WithZeros).
+var (
+	refusals      = []string{whyPath, whySender, whyVouch, whyBusy, whyPerson, whyBody, whyReceipt, whyRule, whyLimit}
+	tokenKinds    = []string{"in", "cache", "out"}
+	usualStatuses = []string{"200", "400", "401", "403", "404", "413", "429", "500", "502", "503", "504", "529"}
+)
+
+// ways — куда ведут маршруты: маршрут и cloud или local. Рассказ клиентов о себе
+// (telemetry.go) — всегда об облаке.
+func (g *Gateway) ways() [][2]string {
+	var out [][2]string
+	for _, r := range g.cfg.Routes {
+		if r.Local {
+			out = append(out, [2]string{r.Path, "local"})
+			continue
+		}
+		out = append(out, [2]string{r.Path, "cloud"})
+		if r.Private != nil {
+			out = append(out, [2]string{r.Path, "local"})
+		}
+	}
+	return append(out, [2]string{TelemetryRoute, "cloud"})
+}
+
 // Metrics — показатели шлюза на этот миг.
 func (g *Gateway) Metrics() []metrics.Family {
+	ways := g.ways()
+	each := func(third []string) (out [][3]string) {
+		for _, w := range ways {
+			for _, x := range third {
+				out = append(out, [3]string{w[0], w[1], x})
+			}
+		}
+		return out
+	}
+	var routes, services []string
+	for _, r := range g.cfg.Routes {
+		routes = append(routes, r.Path)
+	}
+	if g.cfg.Users != nil {
+		for _, p := range g.cfg.Users.People() {
+			if p.Vouches != "" { // служба, которая говорит за людей (Open WebUI)
+				services = append(services, p.Name)
+			}
+		}
+	}
 	s := &g.stats
 	s.mu.Lock()
 	var fwd []metrics.Sample
-	for k, v := range s.forwarded {
+	for k, v := range metrics.WithZeros(s.forwarded, append(ways, [2]string{BrowserRoute, "cloud"})...) {
 		fwd = append(fwd, metrics.Sample{Labels: [][2]string{{"route", k[0]}, {"to", k[1]}}, Value: float64(v)})
 	}
-	labeled := func(label string, m map[string]int64) []metrics.Sample {
+	labeled := func(label string, m map[string]int64, known ...string) []metrics.Sample {
 		out := make([]metrics.Sample, 0, len(m))
-		for k, v := range m {
+		for k, v := range metrics.WithZeros(m, known...) {
 			out = append(out, metrics.Sample{Labels: [][2]string{{label, k}}, Value: float64(v)})
 		}
 		return out
 	}
-	refused, upstream, unwritten := labeled("why", s.refused), labeled("route", s.upstream), labeled("step", s.unwritten)
-	vouched, exposed := labeled("via", s.vouched), labeled("kind", s.exposed)
+	refused, upstream, unwritten := labeled("why", s.refused, refusals...), labeled("route", s.upstream, routes...), labeled("step", s.unwritten, StepRequest, StepResponse)
+	vouched, exposed, leaked := labeled("via", s.vouched, services...), labeled("kind", s.exposed, allFinds...), s.leaked
+	three := func(third string, m map[[3]string]int64, known [][3]string) []metrics.Sample {
+		out := make([]metrics.Sample, 0, len(m))
+		for k, v := range metrics.WithZeros(m, known...) {
+			out = append(out, metrics.Sample{Labels: [][2]string{{"route", k[0]}, {"to", k[1]}, {third, k[2]}}, Value: float64(v)})
+		}
+		return out
+	}
+	answers, tokens := three("status", s.answers, each(usualStatuses)), three("kind", s.tokens, each(tokenKinds))
+	var took []metrics.Sample
+	for _, k := range slices.SortedFunc(maps.Keys(s.took), func(a, b [2]string) int { return slices.Compare(a[:], b[:]) }) {
+		took = append(took, s.took[k].Samples([][2]string{{"route", k[0]}, {"to", k[1]}})...)
+	}
 	s.mu.Unlock()
-	for _, x := range [][]metrics.Sample{fwd, refused, upstream, unwritten, vouched, exposed} {
+	for _, x := range [][]metrics.Sample{fwd, refused, upstream, unwritten, vouched, exposed, answers, tokens} {
 		sort.Slice(x, func(i, j int) bool { return labelKey(x[i]) < labelKey(x[j]) })
 	}
 	g.mu.Lock()
 	owed := len(g.owed)
 	g.mu.Unlock()
-	return []metrics.Family{
+	fams := append([]metrics.Family{
 		metrics.One("esgate_up", "1 while the gateway runs", metrics.Gauge, 1),
 		{Name: "esgate_requests_total", Help: "requests to the models forwarded after their request receipt, by route and where they went (cloud or local)", Type: metrics.Counter, Samples: fwd},
 		{Name: "esgate_refused_total", Help: "requests refused before they left, by why: path, sender, vouch (a service that vouches for people named nobody the gateway lets in, or came from another address), busy (over max_requests), person (over max_requests_per_person), body, receipt (the request receipt was not written), rule (no rule of the rules file lets the person use the route), limit (the person has used the requests a day their rule allows); a refusal by rule or limit has its receipts", Type: metrics.Counter, Samples: refused},
 		{Name: "esgate_requests_vouched_total", Help: "requests forwarded for people a service named (Open WebUI), by via: the service; they are in esgate_requests_total too", Type: metrics.Counter, Samples: vouched},
 		{Name: "esgate_private_to_cloud_total", Help: "requests that went to a cloud model with something private in them, by kind (iin, card, phone...): through a route without a local model, past the gateway (telemetry) or from the browser; a request with two kinds is counted in both", Type: metrics.Counter, Samples: exposed},
+		metrics.One("esgate_private_to_cloud_requests_total", "requests that went to a cloud model with something private in them, each counted once", metrics.Counter, float64(leaked)),
 		{Name: "esgate_upstream_failures_total", Help: "forwarded requests the model API did not answer, by route", Type: metrics.Counter, Samples: upstream},
+		{Name: "esgate_answers_total", Help: "answers of the models, by route, where the request went (cloud or local) and the HTTP status; a model that gave no answer is in esgate_upstream_failures_total", Type: metrics.Counter, Samples: answers},
+		{Name: "esgate_answer_seconds", Help: "how long an answer without an error took, from the moment the request reached the gateway to the last piece of the answer, by route and where the request went; none for telemetry: it tells of a whole turn of an agent", Type: metrics.Histogram, Samples: took},
+		{Name: "esgate_tokens_total", Help: "tokens the models counted, by route, where the request went and kind: in (read anew), cache (read from the model's cache or written to it), out (written); in and cache together are all the model read", Type: metrics.Counter, Samples: tokens},
 		{Name: "esgate_receipts_unwritten_total", Help: "receipts that could not be written, by step: a request so refused, a response kept in memory or lost", Type: metrics.Counter, Samples: unwritten},
 		metrics.One("esgate_response_receipts_owed", "response receipts held in memory until the receipts file takes them", metrics.Gauge, float64(owed)),
 		metrics.One("esgate_requests_in_flight", "requests to the models being handled now", metrics.Gauge, float64(s.inFlight.Load())),
 		metrics.One("esgate_requests_limit", "max_requests: how many requests the gateway handles at once; 0 — no limit", metrics.Gauge, float64(cap(g.slots))),
 		metrics.One("esgate_requests_limit_per_person", "max_requests_per_person: how many of them one person may hold; 0 — no limit", metrics.Gauge, float64(g.cfg.MaxPerPerson)),
 		metrics.One("esgate_rotated_files", "rotated receipts files left after the last cleanup pass: waiting for the collectors, or kept without them", metrics.Gauge, float64(s.rotated.Load())),
+	}, g.downMetrics()...)
+	if free, size, err := diskfree.Of(filepath.Dir(g.cfg.ReceiptsPath)); err == nil {
+		fams = append(fams,
+			metrics.One("esgate_disk_free_bytes", "free space on the disk of the receipts file: on a full disk the gateway refuses every request", metrics.Gauge, float64(free)),
+			metrics.One("esgate_disk_size_bytes", "size of that disk", metrics.Gauge, float64(size)))
 	}
+	return fams
 }
 
 // labelKey — значения меток подряд: порядок вывода не зависит от карты.

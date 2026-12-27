@@ -86,6 +86,9 @@ manager = director
 #key_file = C:\keys\litellm.key
 # Words that make a request private: names of customers, of projects.
 #words = Romashka LLP, project Falcon
+# yes: while the cloud does not answer, this model answers the agents (Claude
+# Code, Codex) for it. no, or no line: they get an error.
+#when_down = yes
 
 # A PostgreSQL database agents work with. The name after 'postgres' goes into
 # the access of the employees. A section for each database.
@@ -138,7 +141,7 @@ manager = director
 
 $known = @{
     office   = @("names", "certificate", "tls_cert", "tls_key", "manager", "gateway_port", "page_port")
-    model    = @("url", "name", "key_file", "words")
+    model    = @("url", "name", "key_file", "words", "when_down")
     postgres = @("title", "host", "port", "database", "sslmode", "sslrootcert", "tables", "writers", "approve_over", "approvers", "prepare", "listen_port")
     system   = @("title", "kind", "url", "writers", "approve_over", "approvers", "listen_port")
     "1c"     = @("title", "url", "user", "password_file", "writers", "approve_over", "approvers", "listen_port")
@@ -369,6 +372,7 @@ function MakePlan($sections, $have) {
         if (Val $model.v "key_file") { $with["LocalModelKey"] = FullFile "[model]: key_file" $model.v["key_file"] }
         $w = @(Words ([string] (Val $model.v "words")))
         if ($w.Count -gt 0) { $with["Terms"] = $w }
+        if (Val $model.v "when_down") { $with["LocalWhenDown"] = if (YesNo $model.v["when_down"]) { "on" } else { "off" } }
     }
     if ($with.Count -gt 0) { $null = $steps.Add(@{ what = "the gateway and the manager's page"; script = "install-server.ps1"; with = $with; of = @(@($office, $model) | Where-Object { $_ }); units = @("esgate", "esview") }) }
 
@@ -803,6 +807,9 @@ function Questions($have) {
         if ($m.Count -gt 0) {
             $w = Ask "Words that make a request private, with commas" "" { param($a) if (@($a -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_.Length -lt 3 }).Count -gt 0) { "at least 3 letters each" } } "Romashka LLP, project Falcon"
             if ($w) { $m["words"] = $w }
+            Write-Host "   When the cloud does not answer, this model can answer the agents (Claude Code,"
+            Write-Host "   Codex) for it. A conversation it has answered then stays with it to its end."
+            if (AskYes "Let it answer them then?" $false) { $m["when_down"] = "yes" }
             $null = $out.Add(@{ kind = "model"; name = ""; v = $m })
         }
     } else {

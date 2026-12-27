@@ -1,0 +1,368 @@
+{
+ "packages": [
+  "./internal/metrics/",
+  "./internal/mcpcore/",
+  "./internal/llmgate/",
+  "./internal/approver/",
+  "./cmd/esmcp/",
+  "./cmd/esapprove/",
+  "./internal/view/"
+ ],
+ "run": "TestBuckets|TestWrite|TestListen|TestStats|TestMetrics|TestServerMetrics|TestTheProgramServesMetrics|TestActionsSeeAChangedReceipt|TestServiceRefusals|TestConfig|TestCheckSettings|TestServeStops",
+ "mutations": [
+  {
+   "name": "GR1 корзины не накопительные",
+   "file": "internal/metrics/metrics.go",
+   "old": "\t\ttotal += n\n",
+   "new": "\t\ttotal = n\n"
+  },
+  {
+   "name": "GR2 границы не по порядку",
+   "file": "internal/metrics/metrics.go",
+   "old": "\tslices.Sort(b)\n",
+   "new": ""
+  },
+  {
+   "name": "GR3 значение на границе — в следующей корзине",
+   "file": "internal/metrics/metrics.go",
+   "old": "\ti, _ := slices.BinarySearch(b.bounds, v) // значение на границе — в её корзине\n",
+   "new": "\ti, at := slices.BinarySearch(b.bounds, v)\n\tif at {\n\t\ti++\n\t}\n"
+  },
+  {
+   "name": "GR4 сумма не копится",
+   "file": "internal/metrics/metrics.go",
+   "old": "\tb.sum += v\n",
+   "new": "\tb.sum = v\n"
+  },
+  {
+   "name": "GR5 счёт — без последней корзины",
+   "file": "internal/metrics/metrics.go",
+   "old": "Sample{Suffix: \"_count\", Labels: labels, Value: float64(total)}",
+   "new": "Sample{Suffix: \"_count\", Labels: labels, Value: float64(total - b.n[len(b.n)-1])}"
+  },
+  {
+   "name": "GR6 порт без хоста годится",
+   "file": "internal/metrics/metrics.go",
+   "old": "\t_, _, err := net.SplitHostPort(addr)\n\treturn err\n",
+   "new": "\tif _, _, err := net.SplitHostPort(\"127.0.0.1:\" + addr); err != nil {\n\t\t_, _, err = net.SplitHostPort(addr)\n\t\treturn err\n\t}\n\treturn nil\n"
+  },
+  {
+   "name": "GR7 остановка страницу не закрывает",
+   "file": "internal/metrics/metrics.go",
+   "old": "\treturn func() { _ = srv.Close() }, ln.Addr().String(), nil\n",
+   "new": "\treturn func() {}, ln.Addr().String(), nil\n"
+  },
+  {
+   "name": "GR8 чужое имя инструмента — в метке",
+   "file": "internal/mcpcore/stats.go",
+   "old": "\tif !known {\n",
+   "new": "\tif false && !known {\n"
+  },
+  {
+   "name": "GR9 вызов после конца остаётся идущим",
+   "file": "internal/mcpcore/stats.go",
+   "old": "\t\ts.inFlight.Add(-1)\n",
+   "new": ""
+  },
+  {
+   "name": "GR10 действие без квитанции — среди действий",
+   "file": "internal/mcpcore/stats.go",
+   "old": "\t\ts.unwritten.Add(1)\n\t\treturn\n",
+   "new": "\t\ts.unwritten.Add(1)\n"
+  },
+  {
+   "name": "GR11 ненаписанная квитанция не считается",
+   "file": "internal/mcpcore/stats.go",
+   "old": "\t\ts.unwritten.Add(1)\n",
+   "new": ""
+  },
+  {
+   "name": "GR12 чтения — среди действий",
+   "file": "internal/mcpcore/stats.go",
+   "old": "\tif a.Read != nil && a.Outcome != \"refused\" {\n",
+   "new": "\tif false && a.Read != nil {\n"
+  },
+  {
+   "name": "GR13 отказанное чтение не считается",
+   "file": "internal/mcpcore/stats.go",
+   "old": "\tif a.Read != nil && a.Outcome != \"refused\" {\n",
+   "new": "\tif a.Read != nil {\n"
+  },
+  {
+   "name": "GR14 строки отказанных действий — среди изменённых",
+   "file": "internal/mcpcore/stats.go",
+   "old": "\tif a.Outcome == \"committed\" && a.Rows > 0 {\n",
+   "new": "\tif a.Rows > 0 {\n"
+  },
+  {
+   "name": "GR15 причина отказа не названа",
+   "file": "internal/mcpcore/stats.go",
+   "old": "\ts.actions[[3]string{a.Tool, a.Outcome, a.Cause}]++\n",
+   "new": "\ts.actions[[3]string{a.Tool, a.Outcome, \"\"}]++\n"
+  },
+  {
+   "name": "GR16 паника вызова — успех",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "result, done := resultFailed, c.cfg.Stats.call(p.Name, c.has(p.Name))",
+   "new": "result, done := resultOK, c.cfg.Stats.call(p.Name, c.has(p.Name))"
+  },
+  {
+   "name": "GR17 итог вызова взят в его начале",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\t\tdefer func() { done(result) }() // и у вызова, который оборвала паника\n",
+   "new": "\t\tdefer done(result)\n"
+  },
+  {
+   "name": "GR18 токены кэша у OpenAI — дважды",
+   "file": "internal/llmgate/metrics.go",
+   "old": "\t\tif api != APIAnthropic {\n",
+   "new": "\t\tif false && api != APIAnthropic {\n"
+  },
+  {
+   "name": "GR19 токены кэша у Anthropic вычтены из входа",
+   "file": "internal/llmgate/metrics.go",
+   "old": "\t\tif api != APIAnthropic {\n",
+   "new": "\t\tif api != \"\" {\n"
+  },
+  {
+   "name": "GR20 время и у ответов с ошибкой",
+   "file": "internal/llmgate/metrics.go",
+   "old": "\tif status != http.StatusOK || took < 0 {\n",
+   "new": "\tif status != http.StatusOK && took < 0 {\n"
+  },
+  {
+   "name": "GR21 ответ, которого не было, — ответ",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tcase ex.status != 0:\n\t\tg.stats.answered(",
+   "new": "\tcase true:\n\t\tg.stats.answered("
+  },
+  {
+   "name": "GR22 статусы — в один ряд",
+   "file": "internal/llmgate/metrics.go",
+   "old": "\ts.answers[[3]string{route, to, strconv.Itoa(status)}]++\n",
+   "new": "\ts.answers[[3]string{route, to, strconv.Itoa(200)}]++\n\t_ = status\n"
+  },
+  {
+   "name": "GR23 наблюдение не считается",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "\tif status != 0 {\n\t\t// Время не считается",
+   "new": "\tif false {\n\t\t// Время не считается"
+  },
+  {
+   "name": "GR24 решённый запрос ждёт",
+   "file": "internal/approver/metrics.go",
+   "old": "st == Waiting && a.Intact {",
+   "new": "(st == Waiting || st == Allowed) && a.Intact {"
+  },
+  {
+   "name": "GR25 самый старый — самый новый",
+   "file": "internal/approver/metrics.go",
+   "old": "\t\t\t\toldest = a.Time\n",
+   "new": "\t\t\t\tif oldest.IsZero() {\n\t\t\t\t\toldest = a.Time\n\t\t\t\t}\n"
+  },
+  {
+   "name": "GR26 запрет считается разрешением",
+   "file": "internal/approver/metrics.go",
+   "old": "\twhat := Denied\n",
+   "new": "\twhat := Allowed\n"
+  },
+  {
+   "name": "GR27 решение о своём агенте не считается отказом",
+   "file": "internal/approver/approver.go",
+   "old": "\t\ts.stats.refuse(whyOwn)\n",
+   "new": ""
+  },
+  {
+   "name": "GR28 токен агента не считается отказом",
+   "file": "internal/approver/approver.go",
+   "old": "s.stats.refuse(whyPerson)\n",
+   "new": "_ = whyPerson\n"
+  },
+  {
+   "name": "GR29 без токена — не отказ",
+   "file": "internal/approver/approver.go",
+   "old": "s.stats.refuse(whyToken)\n",
+   "new": "_ = whyToken\n"
+  },
+  {
+   "name": "GR30 повторённый запрос ждёт дважды",
+   "file": "internal/approver/metrics.go",
+   "old": "newer[about] = newer[about] || a.Intact",
+   "new": "newer[about] = false && a.Intact"
+  },
+  {
+   "name": "GR31 страница чисел по stdio не отказана",
+   "file": "cmd/esmcp/main.go",
+   "old": " || c.IdleClose != nil || c.MetricsListen != \"\" {",
+   "new": " || c.IdleClose != nil {"
+  },
+  {
+   "name": "GR32 адрес страницы чисел esmcp не проверен",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tif err := metrics.CheckAddr(c.MetricsListen); err != nil {\n",
+   "new": "\t\tif err := metrics.CheckAddr(c.MetricsListen); err != nil && false {\n"
+  },
+  {
+   "name": "GR33 адрес страницы чисел esapprove не проверен",
+   "file": "cmd/esapprove/main.go",
+   "old": "\t\tif err := metrics.CheckAddr(c.MetricsListen); err != nil {\n",
+   "new": "\t\tif err := metrics.CheckAddr(c.MetricsListen); err != nil && false {\n"
+  },
+  {
+   "name": "GR34 ошибка чтения квитанций не считается",
+   "file": "cmd/esapprove/main.go",
+   "old": "\t\t\t\treadErrors.Add(1)\n",
+   "new": ""
+  },
+  {
+   "name": "GR35 строки прочитанного не считаются",
+   "file": "internal/mcpcore/reads.go",
+   "old": "\tif err == nil {\n\t\tc.cfg.Stats.gave(tool, rows)\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "GR36 ответ своей модели за облако разобран не как у её маршрута",
+   "file": "internal/llmgate/down.go",
+   "old": "route: first.route, api: first.api, path: first.path,",
+   "new": "route: first.route, path: first.path,"
+  },
+  {
+   "name": "GR37 ряды запросов — только у бывших",
+   "file": "internal/llmgate/metrics.go",
+   "old": "metrics.WithZeros(s.forwarded, append(ways, [2]string{BrowserRoute, \"cloud\"})...)",
+   "new": "s.forwarded"
+  },
+  {
+   "name": "GR38 своя модель есть у каждого маршрута",
+   "file": "internal/llmgate/metrics.go",
+   "old": "\t\tif r.Private != nil {\n\t\t\tout = append(out, [2]string{r.Path, \"local\"})\n\t\t}\n",
+   "new": "\t\tout = append(out, [2]string{r.Path, \"local\"})\n"
+  },
+  {
+   "name": "GR39 о своей модели маршрута нулей нет",
+   "file": "internal/llmgate/metrics.go",
+   "old": "\t\tif r.Private != nil {\n\t\t\tout = append(out, [2]string{r.Path, \"local\"})\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "GR40 причины отказа — только бывшие",
+   "file": "internal/llmgate/metrics.go",
+   "old": "labeled(\"why\", s.refused, refusals...)",
+   "new": "labeled(\"why\", s.refused)"
+  },
+  {
+   "name": "GR41 молчащих моделей нет, пока не замолчат",
+   "file": "internal/llmgate/metrics.go",
+   "old": "labeled(\"route\", s.upstream, routes...)",
+   "new": "labeled(\"route\", s.upstream)"
+  },
+  {
+   "name": "GR42 виды личного — только найденные",
+   "file": "internal/llmgate/metrics.go",
+   "old": "labeled(\"kind\", s.exposed, allFinds...)",
+   "new": "labeled(\"kind\", s.exposed)"
+  },
+  {
+   "name": "GR43 запрос с двумя видами личного — два запроса",
+   "file": "internal/llmgate/metrics.go",
+   "old": "\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n\ts.leaked++\n",
+   "new": "\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n\ts.leaked += int64(len(kinds))\n"
+  },
+  {
+   "name": "GR44 время есть и у хода агента",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "status, rb.Usage, -1)",
+   "new": "status, rb.Usage, t.last.Sub(t.start))"
+  },
+  {
+   "name": "GR45 статус в метке — какой назвал клиент",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "return n, err == nil && n >= 100 && n <= 599",
+   "new": "return n, err == nil"
+  },
+  {
+   "name": "GR46 токенов — сколько назвал клиент",
+   "file": "internal/llmgate/telemetry.go",
+   "old": "err != nil || n < 0 || n > maxTokens",
+   "new": "err != nil || n < 0"
+  },
+  {
+   "name": "GR47 токены одного ответа переполняют счёт",
+   "file": "internal/llmgate/metrics.go",
+   "old": "+= min(t.n, maxTokens)",
+   "new": "+= t.n"
+  },
+  {
+   "name": "GR48 замены облака нет, пока не случится",
+   "file": "internal/llmgate/down.go",
+   "old": "whys := metrics.WithZeros(c.moved, known...)",
+   "new": "whys := c.moved"
+  },
+  {
+   "name": "GR49 замена облака — и у маршрута, который к своей модели не переходит",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tif r.WhenDown == WhenDownLocal {\n\t\t\tknown =",
+   "new": "\t\tif true {\n\t\t\tknown ="
+  },
+  {
+   "name": "GR50 инструменты сервера видны с первым вызовом",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tcfg.stats.Expect(core(\"esmcp\")) // инструменты у всех агентов одни: годится любое имя\n",
+   "new": ""
+  },
+  {
+   "name": "GR51 исход только этой системы нулём не назван",
+   "file": "internal/mcpcore/stats.go",
+   "old": "append(slices.Clone(actionEnds), info.Ends...)",
+   "new": "actionEnds"
+  },
+  {
+   "name": "GR52 чтение — среди тех, кто меняет",
+   "file": "internal/mcpcore/stats.go",
+   "old": "\t\tif slices.Contains(info.ActionTools, tool) {\n\t\t\trows, known",
+   "new": "\t\tif true {\n\t\t\trows, known"
+  },
+  {
+   "name": "GR53 отмена запрещена и тому, кто не отменяет",
+   "file": "internal/mcpcore/stats.go",
+   "old": "\t\tif slices.Contains(info.UndoTools, tool) {\n",
+   "new": "\t\tif true {\n"
+  },
+  {
+   "name": "GR54 ожидаемые ряды сбрасывают счёт",
+   "file": "internal/mcpcore/stats.go",
+   "old": "\t\t\ts.actions[[3]string{tool, e[0], e[1]}] += 0\n",
+   "new": "\t\t\ts.actions[[3]string{tool, e[0], e[1]}] = 0\n"
+  },
+  {
+   "name": "GR55 решения людей — только бывшие",
+   "file": "internal/approver/metrics.go",
+   "old": "by(\"decision\", t.decided, Allowed, Denied)",
+   "new": "by(\"decision\", t.decided)"
+  },
+  {
+   "name": "GR56 отказы страницы одобрений — только бывшие",
+   "file": "internal/approver/metrics.go",
+   "old": "by(\"why\", t.refused, whyToken, whyPerson, whyOwn)",
+   "new": "by(\"why\", t.refused)"
+  },
+  {
+   "name": "GR57 отказы страницы руководителя — только бывшие",
+   "file": "internal/view/metrics.go",
+   "old": "metrics.WithZeros(s.stats.refused, \"token\", \"busy\", \"view_log\", \"pass\")",
+   "new": "s.stats.refused"
+  },
+  {
+   "name": "GR58 нарушенные квитанции серверов не видны",
+   "file": "internal/view/metrics.go",
+   "old": "Value: float64(src.NotIntact)}",
+   "new": "Value: 0}"
+  },
+  {
+   "name": "GR59 службы чата нет, пока не спросят",
+   "file": "internal/llmgate/metrics.go",
+   "old": "labeled(\"via\", s.vouched, services...)",
+   "new": "labeled(\"via\", s.vouched)"
+  }
+ ]
+}

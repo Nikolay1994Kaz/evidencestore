@@ -132,15 +132,44 @@ type checked struct {
 	parsed  bool // строка — квитанция шлюза
 	intact  bool
 	problem string
+	// restored — строка — метка: сервер подняли из копии.
+	restored *Restore
 }
 
+// Restore — сервер, чьи квитанции здесь читаются, подняли из копии (п. 149): At —
+// когда подняли, Copied — когда снята копия, LastSeq — на какой квитанции она
+// кончается. Записей между копией и поломкой в файлах нет.
+type Restore struct {
+	Gateway string    `json:"gateway,omitempty"`
+	At      time.Time `json:"at"`
+	Copied  time.Time `json:"copied"`
+	LastSeq uint64    `json:"last_seq,omitempty"`
+}
+
+// plain — то же для своего журнала: ни шлюза, ни счёта его квитанций.
+func (r *Restore) plain() *Restore {
+	if r == nil {
+		return nil
+	}
+	return &Restore{At: r.At, Copied: r.Copied}
+}
+
+// check сверяет строку. Метка о сервере, поднятом из копии
+// (gateway.RestoredOf), цела, если перед ней ничего не вынуто: её номер
+// нарочно не следующий. Копия метки, дописанная позже, — повтор, как и любая.
 func check(t *gateway.ReceiptTracker, line []byte) checked {
-	v := t.Check(line, time.Time{})
 	r, err := gateway.ParseReceipt(line)
-	c := checked{r: r, v: v, parsed: err == nil}
-	c.intact = v.Clean() && v.Signature == gateway.SigValid && err == nil
+	c := checked{r: r, parsed: err == nil}
+	rest, mark := gateway.RestoredOf(r)
+	follows := mark && t.Continues(r)
+	c.v = t.Check(line, time.Time{})
+	signed := err == nil && c.v.Signature == gateway.SigValid
+	c.intact = signed && (c.v.Clean() || follows && c.v.Link == gateway.LinkBroken)
 	if !c.intact {
-		c.problem = describe(v, err)
+		c.problem = describe(c.v, err)
+	}
+	if mark && signed && c.v.Link != gateway.LinkStale {
+		c.restored = &Restore{Gateway: r.Gateway, At: r.Time, Copied: rest.Copied, LastSeq: rest.LastSeq}
 	}
 	return c
 }
@@ -186,6 +215,11 @@ func (e *Entry) setRequest(r gateway.Receipt, b requestBody) {
 	// шлюз его так не помечает: тогда причина — найденное.
 	if b.Task && !b.Local && b.Private == nil {
 		e.Route, e.Local = "local", localTask
+	}
+	// Облако не отвечало (п. 148). Личное и служебный запрос чата идут к
+	// локальной модели и без этого: down у них шлюз не пишет.
+	if e.Down = nil; b.Down != nil && b.Private == nil && !b.Task && !b.Local {
+		e.Route, e.Local, e.Down = "local", localDown, b.Down
 	}
 	if p := b.Private; p != nil {
 		e.Route = "local"

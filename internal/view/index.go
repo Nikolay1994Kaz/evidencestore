@@ -83,7 +83,8 @@ type Entry struct {
 	// Маршрут шлюза, чья модель стоит на своём сервере (llmgate Route.Local,
 	// п. 106), — тоже local, с причиной route: запрос из офиса не выходил.
 	// Служебный запрос чата, который шлюз отправил к локальной модели
-	// маршрута (task в квитанции, п. 108), — local с причиной task.
+	// маршрута (task в квитанции, п. 108), — local с причиной task. Запрос,
+	// ушедший к ней потому, что облако не отвечало (Down), — с причиной down.
 	// Наружу (API страницы) Route уходит как RouteOf: отказ правил —
 	// refused.
 	Route    string `json:"route,omitempty"`
@@ -91,6 +92,7 @@ type Entry struct {
 	Local    string `json:"local,omitempty"`
 	Found    []Find `json:"found,omitempty"`
 	Sticky   bool   `json:"sticky,omitempty"`
+	Down     *Down  `json:"down,omitempty"`
 	// Policy — что решили правила шлюза (п. 106); nil — шлюз без правил.
 	// GateRoute — маршрут шлюза ("/cloud"; у квитанций до 13.12 — нет),
 	// Checked — маршрут проверил запрос на личное и не нашёл.
@@ -222,8 +224,14 @@ type Detail struct {
 	Full   string `json:"answer_full"`
 	Note   string `json:"note,omitempty"` // почему целого текста нет
 	// Cause — у запроса, ушедшего к локальной модели по сеансу (sticky):
-	// последний запрос того же сеанса до него, где личное нашлось.
+	// последний запрос того же сеанса до него, где личное нашлось. У ушедшего
+	// потому, что облако не отвечало, — попытка в облако (Down.Of) или, у
+	// разговора, который уже у локальной модели (Down.Sticky), — запрос, с
+	// которым он к ней попал.
 	Cause *Cause `json:"cause,omitempty"`
+	// Instead — у запроса, на который облако не ответило: запрос, на который
+	// вместо него ответила локальная модель.
+	Instead *Cause `json:"instead,omitempty"`
 	// Acts — действия в базах по номерам Actions, те, чьи квитанции страница
 	// прочла и смотрящему видны (ставит сервер).
 	Acts []Action `json:"acts,omitempty"`
@@ -293,6 +301,20 @@ const localRoute = "route"
 // не привязывает.
 const localTask = "task"
 
+// localDown — причина в Local у запроса, который ушёл к локальной модели
+// маршрута потому, что облако не отвечало (п. 148): личного в нём не нашлось.
+const localDown = "down"
+
+// Down — облако маршрута не отвечало, и запрос ушёл к локальной модели (llmgate
+// DownNote): Why — почему оно считалось недоступным (unreachable, «status 529»),
+// Of — попытка этого же запроса в облако, Sticky — разговор агента уже у
+// локальной модели и остаётся у неё.
+type Down struct {
+	Why    string `json:"why,omitempty"`
+	Of     string `json:"of,omitempty"`
+	Sticky bool   `json:"sticky,omitempty"`
+}
+
 // refusedError — исход запроса, который правила шлюза не пустили (llmgate
 // refuseByRules).
 const refusedError = "refused"
@@ -303,7 +325,9 @@ type Find struct {
 	N    int    `json:"n"`
 }
 
-// Cause — запрос, из-за которого сеанс держится у локальной модели.
+// Cause — запрос, с которым связан открытый: из-за которого сеанс держится у
+// локальной модели, попытка в облако перед ним или ответ локальной модели вместо
+// него (Detail).
 type Cause struct {
 	Req   string    `json:"req"`
 	Time  time.Time `json:"time"`
@@ -368,6 +392,8 @@ type Status struct {
 	Last      time.Time `json:"last,omitempty"`
 	Read      time.Time `json:"read"`
 	Problems  []Problem `json:"problems,omitempty"`
+	// Restored — сервер подняли из копии: последний раз.
+	Restored *Restore `json:"restored,omitempty"`
 	// Tickets — в списке есть запросы с номером задачи: по нему страница
 	// показывает вкладку задач.
 	Tickets bool `json:"tickets,omitempty"`
@@ -390,6 +416,7 @@ type Index struct {
 	receipts  int
 	notIntact int
 	problems  []Problem
+	restored  *Restore
 	last      time.Time
 	read      time.Time
 }
@@ -494,6 +521,9 @@ func (ix *Index) take(line []byte, at place) {
 	}
 	if !c.parsed {
 		return
+	}
+	if c.restored != nil {
+		ix.restored = c.restored
 	}
 	r := c.r
 	at.hash = r.Hash
@@ -686,7 +716,7 @@ func (e *Entry) leaked() []string {
 }
 
 // neverLeft — исходы, при которых запрос до модели не дошёл (llmgate).
-var neverLeft = []string{"upstream-unreachable", "not-forwarded"}
+var neverLeft = []string{errUnreachable, "not-forwarded"}
 
 // setExposed — виды личного, ушедшего в облако, из обеих квитанций.
 func (e *Entry) setExposed() {
@@ -859,7 +889,7 @@ func (ix *Index) Status() Status {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	s := Status{Receipts: ix.receipts, Requests: len(ix.entries), NotIntact: ix.notIntact, Last: ix.last, Read: ix.read, Tickets: ix.ticketed > 0,
-		Problems: append([]Problem(nil), ix.problems...), Store: "memory"}
+		Problems: append([]Problem(nil), ix.problems...), Restored: ix.restored, Store: "memory"}
 	for _, f := range ix.files {
 		s.Files = append(s.Files, f.Path)
 	}
@@ -907,30 +937,83 @@ func (ix *Index) Detail(req string) (Detail, bool) {
 		}
 	}
 	d.Note = strings.Join(notes, "; ")
-	if d.Sticky && d.Session != "" {
-		d.Cause = ix.cause(d.Entry)
-	}
+	d.Cause, d.Instead = ix.cause(&d.Entry), ix.instead(&d.Entry)
 	return d, true
 }
 
-// cause — последний запрос сеанса e до него, ушедший к локальной модели
-// потому, что в нём нашлось личное: из-за него сеанс и держится у локальной
-// модели (sticky). nil — такого среди прочитанного нет.
-func (ix *Index) cause(e Entry) *Cause {
+// cause — из-за какого запроса e у локальной модели (Detail.Cause). nil — такого
+// среди прочитанного нет.
+func (ix *Index) cause(e *Entry) *Cause {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
+	if e.Down != nil && e.Down.Of != "" {
+		return causeOf(ix.byReq[e.Down.Of], e)
+	}
+	if !e.stuck() {
+		return nil
+	}
 	for i := len(ix.entries) - 1; i >= 0; i-- {
-		c := ix.entries[i]
-		// Разговор — одного человека: запрос другого сотрудника с тем же
-		// номером сеанса (его даёт клиент) причиной не будет — его могут
-		// не показывать тому, кто смотрит (шаг 2.3).
-		if c.Session != e.Session || c.User != e.User || c.Req == e.Req || c.Time.After(e.Time) || c.Local == "" || c.Local == localRoute || c.Local == localTask || c.Sticky {
-			continue
+		if c := ix.entries[i]; c.Session == e.Session && c.Req != e.Req && !c.Time.After(e.Time) && c.sticks(e.Down != nil) {
+			if cause := causeOf(c, e); cause != nil {
+				return cause
+			}
 		}
-		return &Cause{Req: c.Req, Time: c.Time, Local: c.Local, Text: clip(c.Text, causeLen)}
 	}
 	return nil
 }
+
+// instead — кто ответил вместо облака на запрос e, на который не ответило оно
+// (Detail.Instead).
+func (ix *Index) instead(e *Entry) *Cause {
+	if !e.unanswered() {
+		return nil
+	}
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	for i := len(ix.entries) - 1; i >= 0; i-- {
+		if c := ix.entries[i]; c.Down != nil && c.Down.Of == e.Req {
+			if cause := causeOf(c, e); cause != nil {
+				return cause
+			}
+		}
+	}
+	return nil
+}
+
+// causeOf — запрос c для карточки запроса e. Разговор — одного человека: запрос
+// другого сотрудника с тем же номером сеанса (его даёт клиент) с этим не связан
+// — его могут не показывать тому, кто смотрит (шаг 2.3).
+func causeOf(c, e *Entry) *Cause {
+	if c == nil || c.User != e.User {
+		return nil
+	}
+	return &Cause{Req: c.Req, Time: c.Time, Local: c.Local, Text: clip(c.Text, causeLen)}
+}
+
+// stuck — запрос у локальной модели потому, что там уже был его разговор.
+func (e *Entry) stuck() bool {
+	return e.Session != "" && (e.Sticky || e.Down != nil && e.Down.Sticky)
+}
+
+// sticks — такой запрос оставил свой разговор у локальной модели: в нём нашлось
+// личное или (down) облако не отвечало. Маршрут к своей модели и служебные
+// запросы чата разговора у неё не оставляют.
+func (e *Entry) sticks(down bool) bool {
+	if down {
+		return e.Down != nil && !e.Down.Sticky
+	}
+	return e.Local != "" && e.Local != localRoute && e.Local != localTask && e.Local != localDown && !e.Sticky
+}
+
+// unanswered — запрос ушёл в облако, и оно на него не ответило: ответить могла
+// локальная модель, другим запросом (Down.Of). О перегрузке облако говорит и
+// ошибкой внутри ответа со статусом 200 (P-1091).
+func (e *Entry) unanswered() bool {
+	return e.Route == "cloud" && e.Answered && (e.Error != "" || e.Status >= 400)
+}
+
+// errUnreachable — исход запроса, который до модели не дошёл (llmgate).
+const errUnreachable = "upstream-unreachable"
 
 // causeLen — сколько текста запроса-причины показывает карточка.
 const causeLen = 300
@@ -984,6 +1067,7 @@ type requestBody struct {
 		Sticky bool   `json:"sticky"`
 	} `json:"private"`
 	Task   bool      `json:"task"`
+	Down   *Down     `json:"down"`
 	Policy *Policy   `json:"policy"`
 	Seen   *seenNote `json:"seen"`
 	Files  []File    `json:"files"`

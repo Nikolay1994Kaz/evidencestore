@@ -100,14 +100,14 @@
     {
       "name": "W16 причина «тот же разговор» — чужого сотрудника (в памяти)",
       "file": "internal/view/index.go",
-      "old": "\t\tif c.Session != e.Session || c.User != e.User || c.Req == e.Req",
-      "new": "\t\tif c.Session != e.Session || c.Req == e.Req"
+      "old": "\tif c == nil || c.User != e.User {\n",
+      "new": "\tif c == nil {\n"
     },
     {
       "name": "W17 причина «тот же разговор» — чужого сотрудника (Postgres)",
       "file": "internal/view/pg.go",
-      "old": "WHERE session = %[2]s AND user_name = %[5]s AND local",
-      "new": "WHERE session = %[2]s AND (user_name = %[5]s OR true) AND local"
+      "old": "WHERE user_name = %s AND %s ORDER BY %s LIMIT 1",
+      "new": "WHERE (user_name = %s OR true) AND %s ORDER BY %s LIMIT 1"
     },
     {
       "name": "W18 общий токен и список вместе",

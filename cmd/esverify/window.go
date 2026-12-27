@@ -167,7 +167,7 @@ func sourceResult(src proof.SourceReport) windowResult {
 		"lower_head": src.LowerHead, "upper_head": src.UpperHead, "head": src.HeadSeq,
 		"records": src.Records, "records_in_window": src.InWindow, "first_seq": src.FirstSeq, "last_seq": src.LastSeq,
 		"holes": src.Holes, "records_attached": src.Attached, "bodies_opened": len(src.Bodies),
-		"gateway_records": src.GatewayRecords, "gateway_broken": src.GatewayBroken}
+		"gateway_records": src.GatewayRecords, "gateway_broken": src.GatewayBroken, "gateway_restored": src.GatewayRestored}
 	if src.Receipts {
 		out["gateway_receipts"] = map[string]any{"links_checked": src.ReceiptLinks, "opened": src.ReceiptsOpened,
 			"signatures_checked": src.ReceiptsSigned, "gateway_key_checked": src.ReceiptKeyChecked}

@@ -210,6 +210,15 @@ func TestLive(t *testing.T) {
 		if m.Keepalive {
 			continue
 		}
+		// База у живых тестов общая, и сообщения журнала (messages) в поток идут
+		// всякие: чужое — M, а транзакция с ним для нас пуста (P-1143).
+		if m.Data[0] == 'M' {
+			continue
+		}
+		if m.Data[0] == 'C' && string(kinds) == "B" {
+			kinds = nil
+			continue
+		}
 		kinds = append(kinds, m.Data[0])
 		end = m.WALEnd
 	}

@@ -119,15 +119,17 @@ func TestSettleWaitsForTheSystem(t *testing.T) {
 	})
 	t.Run("it never comes", func(t *testing.T) {
 		t.Parallel()
+		before := time.Now()
 		c, r := cutOff(t)
 		reads, _ := c.count()
 		next, began := c.server(r, limits, nil), time.Now()
 		if n, err := next.Settle(t.Context()); n != 1 || err != nil || outcome(t, r) != "unknown" {
 			t.Errorf("settled %d, %v: %s", n, err, outcome(t, r))
 		}
-		// Начало действия — чуть раньше began.
-		if most, d := next.cfg.ActionTimeout+next.cfg.SettleWait, time.Since(began); d < most-500*time.Millisecond || d > most+5*time.Second {
-			t.Errorf("the outcome was given up after %s, want about %s", d, most)
+		// Действие началось между before и began, а ждут — от его начала. На занятой
+		// машине между ними бывает и полсекунды (P-1142).
+		if most := next.cfg.ActionTimeout + next.cfg.SettleWait; time.Since(before) < most-50*time.Millisecond || time.Since(began) > most+5*time.Second {
+			t.Errorf("the outcome was given up %s to %s after the action began, want %s", time.Since(began), time.Since(before), most)
 		}
 		if now, _ := c.count(); now-reads > 40 { // раз в SettleEvery
 			t.Errorf("%d reads of the record in %s", now-reads, next.cfg.ActionTimeout+next.cfg.SettleWait)

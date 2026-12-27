@@ -119,6 +119,8 @@ type Config struct {
 	// Approvals — где решения людей об одобрении действий (mcpcore.Approvals,
 	// п. 127); nil — одобрять некому.
 	Approvals *mcpcore.Approvals
+	// Stats — счёт для показателей (mcpcore.Stats); nil — не считается.
+	Stats *mcpcore.Stats
 	// Dial открывает соединение ролью сервера с параметрами входа params
 	// (pgwire.Config.Params) — их задаёт сервер (sessionParams), и Dial обязан
 	// их передать. Зовётся при первом запросе и заново после обрыва.
@@ -233,7 +235,7 @@ func New(cfg Config, log *slog.Logger) *Server {
 	s.core = mcpcore.New(mcpcore.Config{Log: log,
 		Now:   func() time.Time { return s.now() },
 		NewID: func() string { return s.newID() },
-		Rules: cfg.Rules, Approvals: cfg.Approvals,
+		Rules: cfg.Rules, Approvals: cfg.Approvals, Stats: cfg.Stats,
 	}, s)
 	return s
 }
@@ -263,7 +265,8 @@ func (s *Server) HandleContext(ctx context.Context, line []byte) []byte {
 func (s *Server) Info() mcpcore.Info {
 	return mcpcore.Info{Name: "evidencestore-esmcp", Version: s.cfg.Version, Instructions: instructions,
 		ActionTools: []string{"execute", "undo_apply"},
-		WriteTools:  []string{"execute", "undo_preview", "undo_apply"}, UndoTools: []string{"undo_apply"}}
+		WriteTools:  []string{"execute", "undo_preview", "undo_apply"}, UndoTools: []string{"undo_apply"},
+		Ends: [][2]string{{"escaped", CauseEscaped}}}
 }
 
 // Settings — агент, квитанции и пределы для ядра (mcpcore.Adapter): из

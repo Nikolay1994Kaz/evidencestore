@@ -1,0 +1,671 @@
+{
+ "packages": [
+  "./internal/gateway/",
+  "./internal/collector/",
+  "./internal/pginput/",
+  "./internal/mcpcore/",
+  "./internal/approver/",
+  "./internal/store/",
+  "./internal/view/",
+  "./cmd/esreceipt/",
+  "./cmd/escollect/"
+ ],
+ "run": "^(TestRestart|TestRestored|TestReceiptRestored|TestActionsAfterARestore|TestStoreAheadNamesTheWayOut|TestLinkAfterARestore|TestGoOn|TestApprovalAfterARestore|TestRequestsAfterARestore|TestForgotten|TestListSaysTheServerWasRestored|TestRepeatIsNamed|TestBigStateBehind)",
+ "note": "Сервер, поднятый из копии (DECISIONS, п. 149): метка в цепочке квитанций (номер от часов, где кончается копия, один раз о каждой копии, состояние шлюза — поверх того, что в копии), сборщик (новая эпоха, места чтения в поднятых файлах, непрочитанное в копии, номера после того, что есть у хранилища, новые номера написанному после копии, источник без журнала стоит и других не держит), вход базы, одобрения и запросы после отката назад, вердикт хранилища и проверяющего, страницы руководителя и одобрений. V2 нужен ESVIEW_TEST_DSN, P2 — PGINPUT_TEST_DSN: без базы эти мутанты выживают. Саму копию и подъём (esbackup, install.sh) проверяет scripts/backup-check.py.",
+ "mutations": [
+  {
+   "name": "G1 вторая метка о той же копии",
+   "file": "internal/gateway/restart.go",
+   "old": "ok && rest.Copied.Equal(copied) {",
+   "new": "ok && false && rest.Copied.Equal(copied) {"
+  },
+  {
+   "name": "G2 метка о другой копии сходит за эту",
+   "file": "internal/gateway/restart.go",
+   "old": "ok && rest.Copied.Equal(copied) {",
+   "new": "ok && !rest.Copied.IsZero() {"
+  },
+  {
+   "name": "G3 голова новее файла не в счёт",
+   "file": "internal/gateway/restart.go",
+   "old": "h.Seq > last.Seq {",
+   "new": "false && h.Seq > last.Seq {"
+  },
+  {
+   "name": "G4 голова старше файла ведёт цепочку",
+   "file": "internal/gateway/restart.go",
+   "old": "h.Seq > last.Seq {",
+   "new": "h.Seq != last.Seq {"
+  },
+  {
+   "name": "G5 состояние головы из копии забыто",
+   "file": "internal/gateway/restart.go",
+   "old": "\tif o.trusted {\n\t\th.sameState(o.h)",
+   "new": "\tif false && o.trusted {\n\t\th.sameState(o.h)"
+  },
+  {
+   "name": "G6 метка приклеена к недописанной строке",
+   "file": "internal/gateway/restart.go",
+   "old": "\tif o.torn {\n\t\tout = append([]byte{'\\n'}, out...)\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "G7 целая последняя строка без перевода не найдена",
+   "file": "internal/gateway/restart.go",
+   "old": "\tif o.torn {\n\t\tif _, err := o.cs.tornOwn(o.f, o.size); err != nil {",
+   "new": "\tif false && o.torn {\n\t\tif _, err := o.cs.tornOwn(o.f, o.size); err != nil {"
+  },
+  {
+   "name": "G8 метка не говорит, где кончается копия",
+   "file": "internal/gateway/restart.go",
+   "old": "restoredBody{&Restored{Copied: copied, LastSeq: last.Seq}}",
+   "new": "restoredBody{&Restored{Copied: copied}}"
+  },
+  {
+   "name": "G9 повтор команды возвращает голову к метке",
+   "file": "internal/gateway/restart.go",
+   "old": "if o.trusted && o.h.Seq >= mark.Seq {",
+   "new": "if false && o.trusted && o.h.Seq >= mark.Seq {"
+  },
+  {
+   "name": "G10 часы раньше копии не названы",
+   "file": "internal/gateway/restart.go",
+   "old": "if now.Before(copied) {",
+   "new": "if false && now.Before(copied) {"
+  },
+  {
+   "name": "G11 состояние по квитанцию, которой в копии нет",
+   "file": "internal/gateway/restart.go",
+   "old": "\t\t\th.stateIs(after)\n",
+   "new": ""
+  },
+  {
+   "name": "R1 номера от последнего в копии, а не от часов",
+   "file": "internal/gateway/restored.go",
+   "old": "base := uint64(max(at.Unix(), 0)) * restartStep",
+   "new": "base := (last/restartStep + 1) * restartStep"
+  },
+  {
+   "name": "R2 меткой слывёт любой шаг",
+   "file": "internal/gateway/restored.go",
+   "old": "if r.Step != StepRestored {",
+   "new": "if false && r.Step != StepRestored {"
+  },
+  {
+   "name": "R3 номер метки не сверяется",
+   "file": "internal/gateway/restored.go",
+   "old": "err != nil || r.Seq != seq ||",
+   "new": "err != nil || seq == 0 ||"
+  },
+  {
+   "name": "R4 prev метки не сверяется",
+   "file": "internal/gateway/restored.go",
+   "old": "(prev == Genesis) == (rest.LastSeq == 0)",
+   "new": "prev != \"\""
+  },
+  {
+   "name": "R5 метка без времени копии",
+   "file": "internal/gateway/restored.go",
+   "old": "b.Restored == nil || b.Restored.Copied.IsZero() {",
+   "new": "b.Restored == nil {"
+  },
+  {
+   "name": "R6 чужая подпись под меткой сходит",
+   "file": "internal/gateway/restored.go",
+   "old": "v.HashOK && v.Signature == SigValid && rest.marks",
+   "new": "v.HashOK && rest.marks"
+  },
+  {
+   "name": "R7 слово вердикта о подъёме не сверяется с квитанцией",
+   "file": "internal/gateway/restored.go",
+   "old": "\tif !ok {\n\t\treturn nil\n\t}\n\tif rest, ok",
+   "new": "\tif true || !ok {\n\t\treturn nil\n\t}\n\tif rest, ok"
+  },
+  {
+   "name": "R8 вердикт о другой копии сходит",
+   "file": "internal/gateway/restored.go",
+   "old": "!ok || !rest.Copied.Equal(said.Copied) ||",
+   "new": "!ok ||"
+  },
+  {
+   "name": "R9 вынутое перед меткой не видно",
+   "file": "internal/gateway/restored.go",
+   "old": "return prev == last.hash || last.seq > rest.LastSeq",
+   "new": "return prev == last.hash || last.seq > rest.LastSeq || last.seq <= rest.LastSeq"
+  },
+  {
+   "name": "R10 квитанции прежнего сервера перед меткой — поломка",
+   "file": "internal/gateway/restored.go",
+   "old": "return prev == last.hash || last.seq > rest.LastSeq",
+   "new": "return prev == last.hash || last.seq > rest.LastSeq && false"
+  },
+  {
+   "name": "R11 лишние квитанции названы, когда их нет",
+   "file": "internal/gateway/restored.go",
+   "old": "case last.seq > rest.LastSeq:",
+   "new": "case last.seq >= rest.LastSeq:"
+  },
+  {
+   "name": "R12 недошедшие не названы",
+   "file": "internal/gateway/restored.go",
+   "old": "case last.seq < rest.LastSeq:",
+   "new": "case false:"
+  },
+  {
+   "name": "R13 доли секунды у времени копии",
+   "file": "internal/gateway/restart.go",
+   "old": "copied = copied.UTC().Truncate(time.Second)\n",
+   "new": "copied = copied.UTC()\n"
+  },
+  {
+   "name": "R14 метка за последним номером",
+   "file": "internal/gateway/restored.go",
+   "old": "if base >= MaxSeq {",
+   "new": "if false && base >= MaxSeq {"
+  },
+  {
+   "name": "R15 вердикт о метке — как о любой поломке",
+   "file": "internal/gateway/receipt.go",
+   "old": "\tif rest, ok := RestoredOf(r); ok {\n\t\treturn restoredProblem(r, rest, last)\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "R16 часы позади номеров копии",
+   "file": "internal/gateway/restored.go",
+   "old": "if base <= last {",
+   "new": "if false && base <= last {"
+  },
+  {
+   "name": "R17 метка раньше своей копии",
+   "file": "internal/gateway/restored.go",
+   "old": " && !time.Unix(int64(seq/restartStep), 0).Before(rest.Copied) &&",
+   "new": " &&"
+  },
+  {
+   "name": "R18 меткой слывёт любой номер",
+   "file": "internal/gateway/restored.go",
+   "old": "return seq%restartStep == 1 && seq > rest.LastSeq",
+   "new": "return seq > rest.LastSeq"
+  },
+  {
+   "name": "R19 закрытая метка с чужим номером",
+   "file": "internal/gateway/restored.go",
+   "old": "v.Signature == SigValid && rest.marks(v.Seq, v.PrevHash)",
+   "new": "v.Signature == SigValid && rest.LastSeq < MaxSeq"
+  },
+  {
+   "name": "R20 вердикт о другом конце копии сходит",
+   "file": "internal/gateway/restored.go",
+   "old": " || rest.LastSeq != said.LastSeq {",
+   "new": " {"
+  },
+  {
+   "name": "R21 вердикт объясняет меткой любую пропажу",
+   "file": "internal/gateway/restored.go",
+   "old": "return rest, ok && (between == \"\" || strings.HasSuffix(between, newerHere))",
+   "new": "return rest, ok && between != \"?\""
+  },
+  {
+   "name": "R22 к отставшему состоянию складывается не только метка",
+   "file": "internal/gateway/chain.go",
+   "old": "r.Prev == o.h.stateAt() && isMark(r) {",
+   "new": "r.Prev == o.h.stateAt() {"
+  },
+  {
+   "name": "R23 состояние из копии не сложено с меткой",
+   "file": "internal/gateway/chain.go",
+   "old": "if ok && !kept && r.Prev == o.h.stateAt()",
+   "new": "if false && ok && !kept && r.Prev == o.h.stateAt()"
+  },
+  {
+   "name": "C1 эпоха прежняя и у хранилища на другой машине",
+   "file": "internal/collector/restored.go",
+   "old": "if !again && !how.WithStore {",
+   "new": "if false && !again && !how.WithStore {"
+  },
+  {
+   "name": "C2 новая эпоха и вместе с хранилищем",
+   "file": "internal/collector/restored.go",
+   "old": "if !again && !how.WithStore {",
+   "new": "if !again {"
+  },
+  {
+   "name": "C3 повтор заводит ещё одну эпоху",
+   "file": "internal/collector/restored.go",
+   "old": "if !again && !how.WithStore {",
+   "new": "if !how.WithStore {"
+  },
+  {
+   "name": "C4 новая эпоха не записана",
+   "file": "internal/collector/restored.go",
+   "old": "if err := writeJSON(c.epochPath(), epochFile{st.Epoch}); err != nil {",
+   "new": "if err := error(nil); err != nil {"
+  },
+  {
+   "name": "C5 непрочитанное в копии остаётся на потом",
+   "file": "internal/collector/restored.go",
+   "old": "if s.Read, err = c.readCopy(); err != nil {",
+   "new": "if s.Read, err = 0, nil; err != nil {"
+  },
+  {
+   "name": "C6 места чтения не перенесены",
+   "file": "internal/collector/restored.go",
+   "old": "if err := c.relocate(how.LogsLost); err != nil {",
+   "new": "if err := error(nil); err != nil {"
+  },
+  {
+   "name": "C7 номер не пропущен",
+   "file": "internal/collector/restored.go",
+   "old": "\t\tbase++ // пропуск\n",
+   "new": "\t\tbase += 0\n"
+  },
+  {
+   "name": "C8 номер пропущен и у входа базы",
+   "file": "internal/collector/restored.go",
+   "old": "\tif c.input == nil {\n\t\tbase++",
+   "new": "\tif true {\n\t\tbase++"
+  },
+  {
+   "name": "C9 номера, занятые прежним сборщиком",
+   "file": "internal/collector/restored.go",
+   "old": "base := max(st.Same, last)",
+   "new": "base := max(st.Same, last-last)"
+  },
+  {
+   "name": "C10 принятое прежним сборщиком шлётся снова",
+   "file": "internal/collector/restored.go",
+   "old": "c.acked, c.pending = max(c.acked, last), 0",
+   "new": "c.pending = 0"
+  },
+  {
+   "name": "C11 последнее принятое шлётся снова",
+   "file": "internal/collector/restored.go",
+   "old": "\t\tif r.seq <= c.acked {\n",
+   "new": "\t\tif r.seq < c.acked {\n"
+  },
+  {
+   "name": "C12 повтор команды сверяется с хранилищем ещё раз",
+   "file": "internal/collector/restored.go",
+   "old": "if again && was.Next != 0 && was.Refused == \"\" {",
+   "new": "if false && again && was.Next != 0 && was.Refused == \"\" {"
+  },
+  {
+   "name": "C13 файл короче прочитанного — тот же",
+   "file": "internal/collector/restored.go",
+   "old": "if f.size < t.off {",
+   "new": "if false && f.size < t.off {"
+  },
+  {
+   "name": "C14 файл с другим началом — тот же",
+   "file": "internal/collector/restored.go",
+   "old": "if t.off > 0 && t.head != \"\" && !headMatches(fd, t.head) {",
+   "new": "if false && t.off > 0 && t.head != \"\" && !headMatches(fd, t.head) {"
+  },
+  {
+   "name": "C15 перед местом чтения не то — тот же",
+   "file": "internal/collector/restored.go",
+   "old": "return probe.sameBefore(), nil",
+   "new": "return probe.f != nil, nil"
+  },
+  {
+   "name": "C16 журналов нет, а сборщик идёт дальше",
+   "file": "internal/collector/restored.go",
+   "old": "if missing != \"\" && matched == 0 && !lost {",
+   "new": "if false && missing != \"\" && matched == 0 && !lost {"
+  },
+  {
+   "name": "C17 переименованный файл не найден",
+   "file": "internal/collector/restored.go",
+   "old": "for _, samePath := range []bool{true, false} {",
+   "new": "for _, samePath := range []bool{true} {"
+  },
+  {
+   "name": "C18 новые места раньше ушедших",
+   "file": "internal/collector/restored.go",
+   "old": "append(gone, here...)",
+   "new": "append(here, gone...)"
+  },
+  {
+   "name": "C19 начатое не с начала забыто",
+   "file": "internal/collector/restored.go",
+   "old": "\t\t\tkept = append(kept, s)\n",
+   "new": "\t\t\t_ = s\n"
+  },
+  {
+   "name": "C20 хранилище молчит — сборщик идёт дальше без него",
+   "file": "internal/collector/collector.go",
+   "old": "if restored && err != nil && !errors.Is(err, ErrStoreKey) {",
+   "new": "if false && restored && err != nil && !errors.Is(err, ErrStoreKey) {"
+  },
+  {
+   "name": "C21 чужое хранилище — ждать",
+   "file": "internal/collector/collector.go",
+   "old": "if restored && err != nil && !errors.Is(err, ErrStoreKey) {",
+   "new": "if restored && err != nil {"
+  },
+  {
+   "name": "C22 не дождавшись хранилища — выход",
+   "file": "internal/collector/collector.go",
+   "old": "if !errors.As(err, &wait) || ctx.Err() != nil {",
+   "new": "if !errors.As(err, &wait) || true {"
+  },
+  {
+   "name": "C23 сверка того, кто ещё не запускался, не записана",
+   "file": "internal/collector/collector.go",
+   "old": "if err := c.savePositions(); err != nil || !restored {",
+   "new": "if err := c.savePositions(); err != nil || true {"
+  },
+  {
+   "name": "C25 сказано, что журналов не будет, а сборщик стоит",
+   "file": "internal/collector/restored.go",
+   "old": "if missing != \"\" && matched == 0 && !lost {",
+   "new": "if missing != \"\" && matched == 0 {"
+  },
+  {
+   "name": "C26 написанное после копии — под прежними номерами",
+   "file": "internal/collector/restored.go",
+   "old": "if st.Issued > st.Same {",
+   "new": "if false && st.Issued > st.Same {"
+  },
+  {
+   "name": "C27 буфер, который писал после копии, слывёт прежним",
+   "file": "internal/collector/restored.go",
+   "old": "\tcase wrote:\n",
+   "new": "\tcase wrote && false:\n"
+  },
+  {
+   "name": "C28 журнал, который писали после копии, слывёт прежним",
+   "file": "internal/collector/restored.go",
+   "old": "\t\tif !late {\n",
+   "new": "\t\tif true || !late {\n"
+  },
+  {
+   "name": "C29 копия сервера, который сам ждал хранилище",
+   "file": "internal/collector/restored.go",
+   "old": "case was.waits() && !copied.Before(was.Copied):",
+   "new": "case false && was.waits() && !copied.Before(was.Copied):"
+  },
+  {
+   "name": "C30 новые номера не доходят до буфера",
+   "file": "internal/collector/restored.go",
+   "old": "if r.seq > s.After && r.seq <= s.UpTo {",
+   "new": "if false && r.seq > s.After && r.seq <= s.UpTo {"
+  },
+  {
+   "name": "C31 строка той же секунды, что копия, — новая",
+   "file": "internal/collector/restored.go",
+   "old": "return mtime >= copied.Add(time.Second).UnixNano()",
+   "new": "return mtime >= copied.UnixNano()"
+  },
+  {
+   "name": "C32 сдвиги прежнего подъёма забыты",
+   "file": "internal/collector/restored.go",
+   "old": ", Same: issued(), Shifts: was.Shifts}",
+   "new": ", Same: issued()}"
+  },
+  {
+   "name": "C33 положенный снова прежний spool_dir — уже поднятый",
+   "file": "internal/collector/restored.go",
+   "old": "was.Copied.Equal(copied) && c.nextSeq >= was.Next\n",
+   "new": "was.Copied.Equal(copied)\n"
+  },
+  {
+   "name": "C34 отказ не записан: источник пойдёт без журнала",
+   "file": "internal/collector/restored.go",
+   "old": "return s, errors.Join(err, c.saveRestored(was))",
+   "new": "return s, err"
+  },
+  {
+   "name": "C35 копия из будущего",
+   "file": "internal/collector/restored.go",
+   "old": "copied.After(now) {",
+   "new": "false && copied.After(now) {"
+  },
+  {
+   "name": "C36 отказавший источник идёт дальше",
+   "file": "internal/collector/collector.go",
+   "old": "if c.rest != nil && c.rest.Refused != \"\" {",
+   "new": "if false && c.rest != nil && c.rest.Refused != \"\" {"
+  },
+  {
+   "name": "P1 вход базы не знает, что поднят из копии",
+   "file": "internal/pginput/restored.go",
+   "old": "known.Restored = copied.UTC().Format(time.RFC3339)",
+   "new": "_ = copied"
+  },
+  {
+   "name": "P2 сдвинутый слот — вина роли с REPLICATION",
+   "file": "internal/pginput/restored.go",
+   "old": "if k.Restored != \"\" {",
+   "new": "if false && k.Restored != \"\" {"
+  },
+  {
+   "name": "P3 файлы квитанций под прежними номерами",
+   "file": "internal/pginput/restored.go",
+   "old": "st.Files[i].Inode = ino",
+   "new": "_, _ = i, ino"
+  },
+  {
+   "name": "P4 метка в файле — пропажа квитанций",
+   "file": "internal/pginput/receipts.go",
+   "old": "ok && rest.LastSeq <= from {",
+   "new": "ok && false && rest.LastSeq <= from {"
+  },
+  {
+   "name": "P5 вынутое перед меткой не видно",
+   "file": "internal/pginput/receipts.go",
+   "old": "ok && rest.LastSeq <= from {",
+   "new": "ok && rest.LastSeq > 0 {"
+  },
+  {
+   "name": "M1 одобрение из копии действует",
+   "file": "internal/mcpcore/state.go",
+   "old": "if _, ok := gateway.RestoredOf(r); ok {",
+   "new": "if _, ok := gateway.RestoredOf(r); ok && false {"
+  },
+  {
+   "name": "M2 запросы не сняты",
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\tu.Asks = nil\n\t\tleft.Agents[name] = u\n",
+   "new": "\t\tleft.Agents[name] = u\n"
+  },
+  {
+   "name": "A1 забытый запрос можно решить",
+   "file": "internal/approver/approver.go",
+   "old": "\tcase a.Void:\n\t\treturn Void, time.Time{}\n",
+   "new": ""
+  },
+  {
+   "name": "A2 о забытом запросе не сказано",
+   "file": "internal/approver/approver.go",
+   "old": "} else if told || d != nil && !d.Allow {",
+   "new": "} else if true || told || d != nil && !d.Allow {"
+  },
+  {
+   "name": "A3 запрещённое слывёт сделанным",
+   "file": "internal/approver/approver.go",
+   "old": "} else if told || d != nil && !d.Allow {",
+   "new": "} else if told {"
+  },
+  {
+   "name": "A4 забытое старше суток не названо",
+   "file": "internal/approver/approver.go",
+   "old": "if len(acts) < asksPage || told && acts[len(acts)-1].Time.Before(day) {",
+   "new": "if len(acts) < asksPage || acts[len(acts)-1].Time.Before(day) {"
+  },
+  {
+   "name": "A5 о забытом говорят и после того, как такое же выполнили",
+   "file": "internal/approver/approver.go",
+   "old": "\t\t\t\ttold = told || x.Time.After(restored.At)\n",
+   "new": ""
+  },
+  {
+   "name": "A6 страница не говорит, что сервер из копии",
+   "file": "internal/approver/approver.go",
+   "old": "if r := st.Restored; r != nil && now.Sub(r.At) <= restoredShown {",
+   "new": "if r := st.Restored; r != nil && false {"
+  },
+  {
+   "name": "A7 страница говорит о подъёме всегда",
+   "file": "internal/approver/approver.go",
+   "old": "if r := st.Restored; r != nil && now.Sub(r.At) <= restoredShown {",
+   "new": "if r := st.Restored; r != nil {"
+  },
+  {
+   "name": "A8 сделанное позже суток назад названо",
+   "file": "internal/approver/approver.go",
+   "old": "if x.Ran != nil && x.Time.Before(day) {",
+   "new": "if false && x.Ran != nil && x.Time.Before(day) {"
+  },
+  {
+   "name": "A9 сделанное до копии отвечает за забытое",
+   "file": "internal/approver/approver.go",
+   "old": "told = told || x.Time.After(restored.At)",
+   "new": "told = true"
+  },
+  {
+   "name": "F1 пакет с меткой не сходится",
+   "file": "internal/proof/gateway.go",
+   "old": "if v.Restored() { // разрыв",
+   "new": "if false && v.Restored() { // разрыв"
+  },
+  {
+   "name": "F2 ложь хранилища о подъёме не видна",
+   "file": "internal/proof/gateway.go",
+   "old": "\tdefault:\n\t\terr = gateway.CheckRestored(v, rc)\n",
+   "new": ""
+  },
+  {
+   "name": "F3 чего метка не доказывает — не сказано",
+   "file": "internal/proof/gateway.go",
+   "old": "if r.Gateway.Restored() {",
+   "new": "if false && r.Gateway.Restored() {"
+  },
+  {
+   "name": "F4 ложь хранилища о подъёме не видна в пакете источника",
+   "file": "internal/proof/source.go",
+   "old": "if err := gateway.CheckRestored(v, rc); err != nil {",
+   "new": "if err := error(nil); err != nil {"
+  },
+  {
+   "name": "F5 метка — поломанная квитанция",
+   "file": "internal/proof/source.go",
+   "old": "} else if verdict.Restored() {",
+   "new": "} else if false && verdict.Restored() {"
+  },
+  {
+   "name": "F6 о подъёме в пакете источника не сказано",
+   "file": "internal/proof/source.go",
+   "old": "if len(r.GatewayRestored) > 0 {",
+   "new": "if false && len(r.GatewayRestored) > 0 {"
+  },
+  {
+   "name": "F7 метка — поломка в отчёте за срок",
+   "file": "internal/proof/window.go",
+   "old": "\t\t\t\t\tif v.Restored() {\n\t\t\t\t\t\ts.GatewayRestored++\n\t\t\t\t\t} else if v.Problem != \"\" {",
+   "new": "\t\t\t\t\tif v.Problem != \"\" {"
+  },
+  {
+   "name": "F8 закрытая метка — слово шлюза",
+   "file": "internal/proof/gateway.go",
+   "old": "n = append(n, restoredNote(r.BodyOpened))",
+   "new": "n = append(n, restoredNote(true))"
+  },
+  {
+   "name": "F9 вынутое перед закрытой меткой не видно",
+   "file": "internal/proof/source.go",
+   "old": "\t\tif !v.Follows(prev.hash, prev.seq) {\n",
+   "new": "\t\tif false && !v.Follows(prev.hash, prev.seq) {\n"
+  },
+  {
+   "name": "T1 метка поднимает тревогу о поломке",
+   "file": "internal/store/gateway.go",
+   "old": "\tif v.Restored() {\n\t\tst.gwRestored.Add(1)",
+   "new": "\tif v.Restored() {\n\t\tst.gwProblems.Add(1)"
+  },
+  {
+   "name": "T2 подъём из копии — поломка в журнале хранилища",
+   "file": "internal/store/gateway.go",
+   "old": "\tif v.Restored() {\n\t\tst.gwRestored.Add(1)",
+   "new": "\tif false && v.Restored() {\n\t\tst.gwRestored.Add(1)"
+  },
+  {
+   "name": "V1 страница не говорит о подъёме",
+   "file": "internal/view/index.go",
+   "old": "\tif c.restored != nil {\n\t\tix.restored = c.restored\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "V2 то же, список в Postgres",
+   "file": "internal/view/pg.go",
+   "old": "\tif c.restored != nil {\n\t\tb.restored = c.restored\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "V3 вынутое перед меткой не видно",
+   "file": "internal/view/read.go",
+   "old": "follows := mark && t.Continues(r)",
+   "new": "follows := mark"
+  },
+  {
+   "name": "V4 копия метки — ещё один подъём",
+   "file": "internal/view/read.go",
+   "old": "if mark && signed && c.v.Link != gateway.LinkStale {",
+   "new": "if mark && signed {"
+  },
+  {
+   "name": "V5 метка без подписи",
+   "file": "internal/view/read.go",
+   "old": "if mark && signed && c.v.Link != gateway.LinkStale {",
+   "new": "if mark && c.v.Link != gateway.LinkStale {"
+  },
+  {
+   "name": "V6 чужой шлюз и счёт — в своём журнале",
+   "file": "internal/view/read.go",
+   "old": "return &Restore{At: r.At, Copied: r.Copied}",
+   "new": "return r"
+  },
+  {
+   "name": "V7 сняты запросы всех серверов",
+   "file": "internal/view/actions.go",
+   "old": "if e.src == s && e.Ask != nil {",
+   "new": "if e.Ask != nil {"
+  },
+  {
+   "name": "V8 запросы до подъёма ждут решения",
+   "file": "internal/view/actions.go",
+   "old": "\t\t\te.Void = true\n",
+   "new": "\t\t\te.Void = false\n"
+  },
+  {
+   "name": "V9 назван первый подъём, а не последний",
+   "file": "internal/view/actions.go",
+   "old": "r.At.After(st.Restored.At)",
+   "new": "r.At.Before(st.Restored.At)"
+  },
+  {
+   "name": "E1 verify не видит вынутого перед меткой",
+   "file": "cmd/esreceipt/main.go",
+   "old": "\t\tif v.Restored() {\n",
+   "new": "\t\tif v.Link == gateway.LinkBroken {\n"
+  },
+  {
+   "name": "K1 источник, который не может идти дальше, держит остальные",
+   "file": "cmd/escollect/main.go",
+   "old": "strings.ReplaceAll(err.Error(), \"\\n\", \"; \"))\n\t\t\tcontinue\n",
+   "new": "strings.ReplaceAll(err.Error(), \"\\n\", \"; \"))\n\t\t\tbreak\n"
+  },
+  {
+   "name": "K2 команда оператору и там, где она не нужна",
+   "file": "cmd/escollect/main.go",
+   "old": "\t\tif !how.WithStore {\n",
+   "new": "\t\tif true || !how.WithStore {\n"
+  },
+  {
+   "name": "K3 о том, кто не может, код выхода молчит",
+   "file": "cmd/escollect/main.go",
+   "old": "\tif failed > 0 {\n",
+   "new": "\tif false && failed > 0 {\n"
+  }
+ ]
+}

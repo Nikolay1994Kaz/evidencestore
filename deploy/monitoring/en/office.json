@@ -1,0 +1,1697 @@
+{
+ "__inputs": [
+  {
+   "name": "DS_EVIDENCESTORE",
+   "label": "evidencestore",
+   "description": "The Prometheus or VictoriaMetrics that reads the numbers of the office server",
+   "type": "datasource",
+   "pluginId": "prometheus",
+   "pluginName": "Prometheus"
+  }
+ ],
+ "uid": "es-office",
+ "title": "Office: overview",
+ "description": "Is everything running, what waits for a person, and how much the models and the agents did.",
+ "tags": [
+  "evidencestore"
+ ],
+ "schemaVersion": 41,
+ "version": 1,
+ "editable": true,
+ "graphTooltip": 1,
+ "time": {
+  "from": "now-24h",
+  "to": "now"
+ },
+ "refresh": "30s",
+ "timezone": "browser",
+ "weekStart": "monday",
+ "fiscalYearStartMonth": 0,
+ "liveNow": false,
+ "timepicker": {
+  "refresh_intervals": [
+   "15s",
+   "30s",
+   "1m",
+   "5m",
+   "15m",
+   "1h"
+  ]
+ },
+ "links": [
+  {
+   "type": "dashboards",
+   "tags": [
+    "evidencestore"
+   ],
+   "asDropdown": false,
+   "keepTime": true,
+   "includeVars": false,
+   "targetBlank": false,
+   "title": "",
+   "icon": "external link",
+   "tooltip": "",
+   "url": ""
+  }
+ ],
+ "templating": {
+  "list": [
+   {
+    "type": "interval",
+    "name": "step",
+    "label": "Step",
+    "query": "1m,5m,10m,30m,1h,3h,12h,1d,7d",
+    "auto": true,
+    "auto_count": 72,
+    "auto_min": "1m",
+    "refresh": 2,
+    "hide": 0,
+    "current": {
+     "text": "auto",
+     "value": "$__auto",
+     "selected": true
+    },
+    "options": [
+     {
+      "text": "auto",
+      "value": "$__auto",
+      "selected": true
+     },
+     {
+      "text": "1m",
+      "value": "1m",
+      "selected": false
+     },
+     {
+      "text": "5m",
+      "value": "5m",
+      "selected": false
+     },
+     {
+      "text": "10m",
+      "value": "10m",
+      "selected": false
+     },
+     {
+      "text": "30m",
+      "value": "30m",
+      "selected": false
+     },
+     {
+      "text": "1h",
+      "value": "1h",
+      "selected": false
+     },
+     {
+      "text": "3h",
+      "value": "3h",
+      "selected": false
+     },
+     {
+      "text": "12h",
+      "value": "12h",
+      "selected": false
+     },
+     {
+      "text": "1d",
+      "value": "1d",
+      "selected": false
+     },
+     {
+      "text": "7d",
+      "value": "7d",
+      "selected": false
+     }
+    ]
+   }
+  ]
+ },
+ "annotations": {
+  "list": [
+   {
+    "name": "The cloud does not answer",
+    "enable": true,
+    "hide": false,
+    "datasource": {
+     "type": "prometheus",
+     "uid": "${DS_EVIDENCESTORE}"
+    },
+    "iconColor": "#dc3c3d",
+    "expr": "max(max_over_time(esgate_cloud_down[$__interval] offset -$__interval)) == 1",
+    "step": "60s",
+    "titleFormat": "The cloud does not answer",
+    "useValueForTime": false
+   }
+  ]
+ },
+ "panels": [
+  {
+   "type": "stat",
+   "title": "Programs",
+   "description": "How many programs of the office server do not answer. Which ones: the table below.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "count(up{job=~\"esgate|esview|esapprove|esmcp|evidencestore|escollect\"} == 0) or 0 * count(up{job=~\"esgate|esview|esapprove|esmcp|evidencestore|escollect\"})",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [
+      {
+       "type": "value",
+       "options": {
+        "0": {
+         "text": "all run",
+         "index": 0,
+         "color": "#0aac23"
+        }
+       }
+      }
+     ],
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "#0aac23"
+       },
+       {
+        "value": 1,
+        "color": "#dc3c3d"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 1,
+   "gridPos": {
+    "h": 3,
+    "w": 6,
+    "x": 0,
+    "y": 0
+   }
+  },
+  {
+   "type": "stat",
+   "title": "The cloud",
+   "description": "Whether the cloud models answer. One that does not is enough for a warning here.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "max(esgate_cloud_down) or -max(up{job=\"esgate\"} == 1)",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [
+      {
+       "type": "value",
+       "options": {
+        "-1": {
+         "text": "no cloud",
+         "index": 0
+        },
+        "0": {
+         "text": "answers",
+         "index": 1,
+         "color": "#0aac23"
+        },
+        "1": {
+         "text": "no answer",
+         "index": 2,
+         "color": "#dc3c3d"
+        }
+       }
+      }
+     ],
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 2,
+   "gridPos": {
+    "h": 3,
+    "w": 6,
+    "x": 6,
+    "y": 0
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Wait for a decision",
+   "description": "Changes of agents that wait for a person now: the approval page.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(esapprove_waiting) or (vector(0) unless on() up{job=\"esapprove\"})",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       },
+       {
+        "value": 1,
+        "color": "#fbb315"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 3,
+   "gridPos": {
+    "h": 3,
+    "w": 6,
+    "x": 12,
+    "y": 0
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Free disk space",
+   "description": "On a full disk the gateway refuses every request and no agent can change anything: a receipt has nowhere to go.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "min({__name__=~\"(esgate|esmcp|evidencestore)_disk_free_bytes\"} / {__name__=~\"(esgate|esmcp|evidencestore)_disk_size_bytes\"})",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "#dc3c3d"
+       },
+       {
+        "value": 0.1,
+        "color": "#fbb315"
+       },
+       {
+        "value": 0.2,
+        "color": "text"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 4,
+   "gridPos": {
+    "h": 3,
+    "w": 6,
+    "x": 18,
+    "y": 0
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Private to the cloud",
+   "description": "Requests of this period that went to a cloud model with something private in them. Who sent them: the manager's page.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esgate_private_to_cloud_requests_total[$__range])) or vector(0)",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       },
+       {
+        "value": 1,
+        "color": "#dc3c3d"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 5,
+   "gridPos": {
+    "h": 3,
+    "w": 6,
+    "x": 0,
+    "y": 3
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Outcome unknown",
+   "description": "Changes of this period about which it is not clear whether they happened, all of them or a part: a person has to look into the system.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esmcp_actions_total{outcome=~\"unknown|escaped\"}[$__range])) or vector(0)",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       },
+       {
+        "value": 1,
+        "color": "#f18a59"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 6,
+   "gridPos": {
+    "h": 3,
+    "w": 6,
+    "x": 6,
+    "y": 3
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Broken receipts",
+   "description": "Receipts whose signature or link does not fit: somebody changed or removed them. The manager's page and esverify name them.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(esview_receipts_not_intact) + (sum(esview_action_receipts_not_intact) or sum(esapprove_receipts_not_intact) or vector(0))",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       },
+       {
+        "value": 1,
+        "color": "#dc3c3d"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 7,
+   "gridPos": {
+    "h": 3,
+    "w": 6,
+    "x": 12,
+    "y": 3
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Receipts not written",
+   "description": "Requests and changes of this period without their receipt: a full or failing disk. The log of the program says which.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "(sum(increase(esgate_receipts_unwritten_total[$__range])) or vector(0)) + (sum(increase(esmcp_receipts_unwritten_total[$__range])) or vector(0))",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       },
+       {
+        "value": 1,
+        "color": "#dc3c3d"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 8,
+   "gridPos": {
+    "h": 3,
+    "w": 6,
+    "x": 18,
+    "y": 3
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Requests to models",
+   "description": "Requests passed on to the models in this period.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esgate_requests_total[$__range])) or vector(0)",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 9,
+   "gridPos": {
+    "h": 4,
+    "w": 6,
+    "x": 0,
+    "y": 6
+   }
+  },
+  {
+   "type": "stat",
+   "title": "By your own model",
+   "description": "Share of the requests that stayed inside the company.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "(sum(increase(esgate_requests_total{to=\"local\"}[$__range])) or vector(0)) / (sum(increase(esgate_requests_total[$__range])) > 0)",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 10,
+   "gridPos": {
+    "h": 4,
+    "w": 6,
+    "x": 6,
+    "y": 6
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Changes by agents",
+   "description": "Changes that agents made in the systems of the company in this period.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esmcp_actions_total{outcome=\"committed\"}[$__range])) or vector(0)",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 11,
+   "gridPos": {
+    "h": 4,
+    "w": 6,
+    "x": 12,
+    "y": 6
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Stopped by the rules",
+   "description": "Changes and reads that the rules did not let through, with those that were sent to a person first.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esmcp_actions_total{outcome=\"refused\"}[$__range])) or vector(0)",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "—",
+     "mappings": [],
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "text"
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "auto",
+    "orientation": "auto",
+    "wideLayout": true,
+    "text": {
+     "valueSize": 34
+    }
+   },
+   "id": 12,
+   "gridPos": {
+    "h": 4,
+    "w": 6,
+    "x": 18,
+    "y": 6
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Requests to models",
+   "description": "Where the requests went: to the cloud or to your own model.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum by (to) (increase(esgate_requests_total[$__interval] offset -$__interval))",
+     "legendFormat": "{{to}}",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "min": 0,
+     "color": {
+      "mode": "palette-classic-by-name"
+     },
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 0,
+      "fillOpacity": 90,
+      "gradientMode": "none",
+      "showPoints": "never",
+      "pointSize": 6,
+      "spanNulls": false,
+      "axisSoftMin": 0,
+      "axisSoftMax": 4,
+      "axisBorderShow": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      },
+      "insertNulls": false,
+      "barAlignment": 1,
+      "barWidthFactor": 0.85
+     },
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "cloud"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "cloud"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "local"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00a888"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "own model"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "sum"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none",
+     "hideZeros": true
+    }
+   },
+   "id": 13,
+   "gridPos": {
+    "h": 9,
+    "w": 12,
+    "x": 0,
+    "y": 10
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Changes that agents asked for",
+   "description": "What became of each change: done, stopped by the rules, failed in the system, or not known.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum by (outcome) (increase(esmcp_actions_total{outcome=~\"committed|failed|refused\"}[$__interval] offset -$__interval))",
+     "legendFormat": "{{outcome}}",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sum(increase(esmcp_actions_total{outcome=~\"unknown|escaped\"}[$__interval] offset -$__interval))",
+     "legendFormat": "unknown",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "min": 0,
+     "color": {
+      "mode": "palette-classic-by-name"
+     },
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 0,
+      "fillOpacity": 90,
+      "gradientMode": "none",
+      "showPoints": "never",
+      "pointSize": 6,
+      "spanNulls": false,
+      "axisSoftMin": 0,
+      "axisSoftMax": 4,
+      "axisBorderShow": false,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      },
+      "insertNulls": false,
+      "barAlignment": 1,
+      "barWidthFactor": 0.85
+     },
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "committed"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "done"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "failed"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#e24d8b"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "failed"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "refused"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#d28e05"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "stopped by the rules"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "unknown"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#eb6263"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "outcome unknown"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "sum"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none",
+     "hideZeros": true
+    }
+   },
+   "id": 14,
+   "gridPos": {
+    "h": 9,
+    "w": 12,
+    "x": 12,
+    "y": 10
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "How long people wait for an answer",
+   "description": "Solid line: half of the answers were faster. Dashed line: nine of ten were faster.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "histogram_quantile(0.5, sum by (to, le) (increase(esgate_answer_seconds_bucket{}[$__interval] offset -$__interval)))",
+     "legendFormat": "{{to}} 0.5",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "histogram_quantile(0.9, sum by (to, le) (increase(esgate_answer_seconds_bucket{}[$__interval] offset -$__interval)))",
+     "legendFormat": "{{to}} 0.9",
+     "editorMode": "code",
+     "range": true,
+     "instant": false,
+     "interval": "$step"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "min": 0,
+     "color": {
+      "mode": "palette-classic-by-name"
+     },
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "gradientMode": "none",
+      "showPoints": "auto",
+      "pointSize": 6,
+      "spanNulls": false,
+      "axisSoftMin": 0,
+      "axisSoftMax": 1,
+      "axisBorderShow": false,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      },
+      "insertNulls": false
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "cloud 0.5"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "cloud, half"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "cloud 0.9"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#338ced"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "cloud, 9 of 10"
+       },
+       {
+        "id": "custom.lineStyle",
+        "value": {
+         "fill": "dash",
+         "dash": [
+          8,
+          6
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "local 0.5"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00a888"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "own model, half"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "local 0.9"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00a888"
+        }
+       },
+       {
+        "id": "displayName",
+        "value": "own model, 9 of 10"
+       },
+       {
+        "id": "custom.lineStyle",
+        "value": {
+         "fill": "dash",
+         "dash": [
+          8,
+          6
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "table",
+     "placement": "bottom",
+     "calcs": [
+      "lastNotNull",
+      "max"
+     ]
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none",
+     "hideZeros": true
+    }
+   },
+   "id": 15,
+   "gridPos": {
+    "h": 10,
+    "w": 12,
+    "x": 0,
+    "y": 19
+   }
+  },
+  {
+   "type": "table",
+   "title": "Programs of the server",
+   "description": "Whether each program answers now. Those that do not come first.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "min by (job, system) (up{job=~\"esgate|esview|esapprove|esmcp|evidencestore|escollect\"})",
+     "legendFormat": "__auto",
+     "editorMode": "code",
+     "range": false,
+     "instant": true,
+     "format": "table"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     },
+     "unit": "locale",
+     "decimals": 0,
+     "noValue": "",
+     "custom": {
+      "align": "auto",
+      "cellOptions": {
+       "type": "auto"
+      },
+      "filterable": false,
+      "minWidth": 80,
+      "wrapHeaderText": true
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Program"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 140
+       },
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "value",
+          "options": {
+           "esgate": {
+            "text": "gateway to the models",
+            "index": 0
+           },
+           "esmcp": {
+            "text": "actions of agents",
+            "index": 1
+           },
+           "esapprove": {
+            "text": "approval page",
+            "index": 2
+           },
+           "esview": {
+            "text": "manager's page",
+            "index": 3
+           },
+           "evidencestore": {
+            "text": "evidence store",
+            "index": 4
+           },
+           "escollect": {
+            "text": "collectors",
+            "index": 5
+           }
+          }
+         }
+        ]
+       },
+       {
+        "id": "custom.width",
+        "value": 190
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "System"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 140
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "State"
+      },
+      "properties": [
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "value",
+          "options": {
+           "1": {
+            "text": "runs",
+            "index": 0,
+            "color": "#0aac23"
+           },
+           "0": {
+            "text": "does not answer",
+            "index": 1,
+            "color": "#dc3c3d"
+           }
+          }
+         }
+        ]
+       },
+       {
+        "id": "custom.cellOptions",
+        "value": {
+         "type": "color-text"
+        }
+       },
+       {
+        "id": "color",
+        "value": {
+         "mode": "thresholds"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm",
+    "sortBy": [
+     {
+      "displayName": "State",
+      "desc": false
+     }
+    ]
+   },
+   "transformations": [
+    {
+     "id": "merge",
+     "options": {}
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true
+      },
+      "renameByName": {
+       "job": "Program",
+       "system": "System",
+       "Value": "State"
+      },
+      "indexByName": {
+       "job": 0,
+       "system": 1,
+       "Value": 2
+      }
+     }
+    }
+   ],
+   "id": 16,
+   "gridPos": {
+    "h": 10,
+    "w": 12,
+    "x": 12,
+    "y": 19
+   }
+  }
+ ]
+}

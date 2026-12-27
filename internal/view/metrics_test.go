@@ -91,7 +91,9 @@ func TestServerMetrics(t *testing.T) {
 		{"esview_api_requests_total", []string{"what", "status"}, 1},
 		{"esview_refused_total", []string{"why", "token"}, 1},
 		{"esview_refused_total", []string{"why", "view_log"}, 1},
-		{"esview_refused_total", []string{"why", "busy"}, -1},
+		{"esview_refused_total", []string{"why", "busy"}, 0},
+		{"esview_refused_total", []string{"why", "pass"}, 0},
+		{"esview_action_receipts_not_intact", nil, -1}, // серверов у страницы нет
 		{"esview_list_up", nil, 1},
 		{"esview_receipts", nil, 4},
 		{"esview_requests", nil, 2},

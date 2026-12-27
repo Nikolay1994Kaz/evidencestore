@@ -15,14 +15,14 @@
   {
    "name": "G2 предел не считается",
    "file": "internal/llmgate/llmgate.go",
-   "old": "if allowed && d.PerDay > 0 && ex.private == nil && !ex.task && !(task && t.route.Local) {",
-   "new": "if false && allowed && d.PerDay > 0 && ex.private == nil && !ex.task && !(task && t.route.Local) {"
+   "old": "if allowed && d.PerDay > 0 && !ex.local() && !(task && t.route.Local) {",
+   "new": "if false && allowed && d.PerDay > 0 && !ex.local() && !(task && t.route.Local) {"
   },
   {
    "name": "G3 увод к локальной модели идёт в счёт",
    "file": "internal/llmgate/llmgate.go",
-   "old": "if allowed && d.PerDay > 0 && ex.private == nil && !ex.task && !(task && t.route.Local) {",
-   "new": "if allowed && d.PerDay > 0 && !ex.task && !(task && t.route.Local) {"
+   "old": "if allowed && d.PerDay > 0 && !ex.local() && !(task && t.route.Local) {",
+   "new": "if allowed && d.PerDay > 0 && !ex.task && ex.down == nil && !(task && t.route.Local) {"
   },
   {
    "name": "G4 запрос без правила проверяется на личное",
@@ -33,8 +33,8 @@
   {
    "name": "G5 уведённый к локальной модели — «проверен»",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\t\t\tchecked = false\n\t\t\tupstream = t.route.Private.Host",
-   "new": "\t\t\tupstream = t.route.Private.Host"
+   "old": "\t\t\tchecked = false\n\t\t\ttext := parsed.Text\n",
+   "new": "\t\t\ttext := parsed.Text\n"
   },
   {
    "name": "G6 маршрут local не в квитанции",
@@ -45,8 +45,8 @@
   {
    "name": "G7 показатель: запрос к своей модели — в облако",
    "file": "internal/llmgate/llmgate.go",
-   "old": "if ex.private != nil || ex.task || t.route.Local {",
-   "new": "if ex.private != nil || ex.task {"
+   "old": "\tif ex.local() || t.route.Local {\n\t\tex.to = \"local\"\n\t}\n",
+   "new": "\tif ex.local() {\n\t\tex.to = \"local\"\n\t}\n"
   },
   {
    "name": "G8 правила без списка сотрудников принимаются",
@@ -75,8 +75,8 @@
   {
    "name": "G12 счёт не восстанавливается из квитанций",
    "file": "internal/llmgate/rules.go",
-   "old": "if b.Policy.Count > g.counts.n[k] {",
-   "new": "if false && b.Policy.Count > g.counts.n[k] {"
+   "old": "if n := max(s.left, s.top-s.back); n > 0 {",
+   "new": "if n := max(s.left, s.top-s.back); false && n > 0 {"
   },
   {
    "name": "G13 повёрнутые сегодня файлы не читаются",
@@ -165,14 +165,14 @@
   {
    "name": "W6 запрос к своей модели — причина сеанса (в памяти)",
    "file": "internal/view/index.go",
-   "old": " || c.Local == localRoute || c.Local == localTask || c.Sticky {",
-   "new": " || c.Local == localTask || c.Sticky {"
+   "old": "return e.Local != \"\" && e.Local != localRoute && e.Local != localTask && e.Local != localDown && !e.Sticky\n",
+   "new": "return e.Local != \"\" && e.Local != localTask && e.Local != localDown && !e.Sticky\n"
   },
   {
    "name": "W7 запрос к своей модели — причина сеанса (Postgres)",
    "file": "internal/view/pg.go",
-   "old": "AND local <> 'sticky' AND local <> 'route' AND local <> 'task' AND req <>",
-   "new": "AND local <> 'sticky' AND local <> 'task' AND req <>"
+   "old": "local NOT IN ('sticky', 'route', 'task', 'down')",
+   "new": "local NOT IN ('sticky', 'task', 'down')"
   },
   {
    "name": "W8 отбор «облако» в Postgres берёт отказ",
@@ -207,8 +207,8 @@
   {
    "name": "W13 таблицы версии 2 не переносятся",
    "file": "internal/view/pg.go",
-   "old": "\tcase 1, 2, 3, 4, 5:\n\t\tif err := p.migrate(c, version); err != nil {",
-   "new": "\tcase 1, 3, 4, 5:\n\t\tif err := p.migrate(c, version); err != nil {"
+   "old": "\tcase 1, 2, 3, 4, 5, 6:\n\t\tif err := p.migrate(c, version); err != nil {",
+   "new": "\tcase 1, 3, 4, 5, 6:\n\t\tif err := p.migrate(c, version); err != nil {"
   },
   {
    "name": "W14 отказ — ошибка сотрудника (в памяти)",

@@ -134,6 +134,8 @@ func (s *state) of(agent string) *usage {
 //     нужно одобрение, — запрос (ask), пошедшее по одобрению — тратит его;
 //   - чтение с квитанцией (Read) — в счёт чтений, кроме отказа; туда же —
 //     слова системы и числа строк в ответе на действие (Told);
+//   - метка о сервере, поднятом из копии (gateway.RestoredOf), — снимает все
+//     запросы на одобрение (forgetAsks);
 //   - прочая квитанция не действия (чтение без счёта — только тревога по роли,
 //     чужое тело) — ничего.
 //
@@ -147,6 +149,9 @@ func (c *Core) fold(raw json.RawMessage, r gateway.Receipt) (json.RawMessage, er
 	if err := c.ownChain(s); err != nil {
 		return nil, err
 	}
+	if _, ok := gateway.RestoredOf(r); ok {
+		return c.forgetAsks(raw, s)
+	}
 	var a gateway.Action
 	if json.Unmarshal(r.Body, &a) != nil || a.ActionID != r.Action || a.Agent == "" {
 		return raw, nil
@@ -159,6 +164,35 @@ func (c *Core) fold(raw json.RawMessage, r gateway.Receipt) (json.RawMessage, er
 		return nil, err
 	}
 	seenStates.Add(c.adapter.Settings().Receipts.head(), out, s)
+	return out, nil
+}
+
+// forgetAsks — состояние s (его байты — raw) без запросов на одобрение: сервер
+// поднят из копии (DECISIONS, п. 149). Запрос, который в копии ждёт решения или
+// уже одобрен, прежний сервер после неё мог и выполнить, а здесь об этом ничего
+// нет: то же одобрение пустило бы то же изменение второй раз. Агент просит
+// заново, и человек решает заново. Расход, действия без исхода и недавние
+// изменения (Doubts) остаются: с ними сервер только строже.
+func (c *Core) forgetAsks(raw json.RawMessage, s state) (json.RawMessage, error) {
+	left := s.fork("")
+	changed := false
+	for name, u := range s.Agents {
+		if len(u.Asks) == 0 {
+			continue
+		}
+		u = u.fork()
+		u.Asks = nil
+		left.Agents[name] = u
+		changed = true
+	}
+	if !changed {
+		return raw, nil
+	}
+	out, err := left.encode()
+	if err != nil {
+		return nil, err
+	}
+	seenStates.Add(c.adapter.Settings().Receipts.head(), out, left)
 	return out, nil
 }
 

@@ -51,7 +51,7 @@
   {
    "name": "V7 Append берёт копию прежней строки",
    "file": "internal/gateway/journal.go",
-   "old": "\t\tcase c.cur == nil || (r.Seq == c.cur.seq+1 && r.Prev == c.cur.hash):",
+   "old": "\t\tcase c.cur == nil || r.Prev == c.cur.hash && (r.Seq == c.cur.seq+1 || isMark(r)):",
    "new": "\t\tcase c.cur == nil || r.Seq > 0:"
   },
   {
@@ -177,14 +177,14 @@
   {
    "name": "V28 намерение без исхода не в счёте",
    "file": "internal/mcpcore/ledger.go",
-   "old": "\t\t\trows += worst\n",
-   "new": "\t\t\trows += worst - worst\n"
+   "old": "\treturn ids, len(ids) * worstRows(st.Limits)\n",
+   "new": "\treturn ids, 0 * worstRows(st.Limits)\n"
   },
   {
    "name": "V29 своё намерение в своём счёте",
    "file": "internal/mcpcore/ledger.go",
-   "old": "(self != \"\" && o.ActionID == self)",
-   "new": "(self == \"x\" && o.ActionID == self)"
+   "old": "(self == \"\" || o.ActionID != self) && now.Sub(actionTime(o.Time, now)) <= st.Limits.Window",
+   "new": "now.Sub(actionTime(o.Time, now)) <= st.Limits.Window"
   },
   {
    "name": "V30 -setup-sql снимает чужую схему",

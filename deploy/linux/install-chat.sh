@@ -62,6 +62,12 @@ The machine needs Docker.
         in a question to the cloud, and the titles Open WebUI writes for the
         conversations there. Its name as the local model lists it, such as
         qwen3:8b. Needed with --cloud.
+  --local-when-down
+        while the cloud does not answer, that model answers the questions to
+        it too, with a note under the answer. It is on from the first run with
+        --cloud; a chat installed before this setting existed keeps it off
+        until it is asked for. --no-local-when-down turns it off: a question
+        to the cloud then gets an error until the cloud answers.
   --cloud-group NAME
         the group of Open WebUI whose people may ask the cloud ("cloud" by
         default): make a group of this name in the chat and put people in it.
@@ -162,6 +168,8 @@ while [ $# -gt 0 ]; do
 	--cloud-key) need "$@"; cloud_key=$2; shift 2 ;;
 	--cloud-model) need "$@"; plan_args+=("cloud_models+=$2"); shift 2 ;;
 	--private-model) need "$@"; plan_args+=("private_model=$2"); shift 2 ;;
+	--local-when-down) plan_args+=("when_down=1"); shift ;;
+	--no-local-when-down) plan_args+=("when_down=0"); shift ;;
 	--cloud-group) need "$@"; plan_args+=("cloud_group=$2"); shift 2 ;;
 	--cloud-limit) need "$@"; plan_args+=("cloud_limit=$2"); shift 2 ;;
 	--term) need "$@"; plan_args+=("terms+=$2"); term_given=1; shift 2 ;;
@@ -355,6 +363,7 @@ def number(text, what, low, high):
 def plan(old_path, new_path, server_path, pairs):
     # План установки: записанное прошлым запуском, поверх — названное сейчас.
     p = load(old_path) if os.path.exists(old_path) else {}
+    had_cloud = bool(p.get("cloud"))
     lists = {}
     for pair in pairs:
         k, v = pair.split("=", 1)
@@ -411,8 +420,12 @@ def plan(old_path, new_path, server_path, pairs):
         number(p["cloud_limit"], "--cloud-limit", 1, 1000000)
         if not model_name(p.get("private_model", "")):
             bad("--private-model %r: the model's name as the local model lists it, such as qwen3:8b" % p["private_model"])
-    elif "cloud_models" in lists or any(pair.split("=", 1)[0] in ("cloud_group", "cloud_limit", "private_model") for pair in pairs):
-        bad("--cloud-model, --private-model, --cloud-group and --cloud-limit go with --cloud, the address of a model API")
+        # Замена облаку, пока оно не отвечает (when_down; DECISIONS, п. 148):
+        # у нового маршрута есть, а у того, что стоял раньше, без просьбы ничего
+        # не меняется.
+        p.setdefault("when_down", "0" if had_cloud else "1")
+    elif "cloud_models" in lists or any(pair.split("=", 1)[0] in ("cloud_group", "cloud_limit", "private_model", "when_down") for pair in pairs):
+        bad("--cloud-model, --private-model, --local-when-down, --cloud-group and --cloud-limit go with --cloud, the address of a model API")
     for what, names in (("--model", p.get("models", [])), ("--cloud-model", p.get("cloud_models", [])), ("--default-model", [p.get("default_model", "")])):
         for m in names:
             if not model_name(m):
@@ -579,7 +592,8 @@ def gate(path, plan_path, rules_path, key_file, before_path, others_path):
     routes = [r for r in (g.get("routes") or [dict(r) for r in DEFAULT_ROUTES]) if r.get("path") not in OURS]
     routes.append({"path": "/local", "api": "openai", "upstream": base + "/v1", "local": True})
     if p.get("cloud"):
-        routes.append({"path": "/cloud", "api": "openai", "upstream": p["cloud"], "private": base + "/v1", "private_model": p["private_model"]})
+        routes.append({"path": "/cloud", "api": "openai", "upstream": p["cloud"], "private": base + "/v1", "private_model": p["private_model"],
+                       **({"when_down": "local"} if p["when_down"] == "1" else {})})
     g["routes"] = routes
     private = dict(g.get("private") or {})
     if key_file:
@@ -1226,6 +1240,11 @@ Before approving:  Open WebUI takes any email and does not check whose it is: ap
 fi
 if [ -n "$cloud" ]; then
 	models_line="$models_line; the cloud at $cloud for the chat's group \"$cloud_group\", $cloud_limit questions a day each (what is private in a question goes to the office's $(val private_model) instead)"
+	if [ "$(val when_down)" = 1 ]; then
+		models_line="$models_line; while the cloud does not answer, $(val private_model) answers for it"
+	else
+		models_line="$models_line; while the cloud does not answer, a question to it gets an error (--local-when-down: $(val private_model) answers for it)"
+	fi
 	people_line="$people_line; Settings > Groups: make the group \"$cloud_group\" and put there those who may ask the cloud"
 fi
 default=$(python3 -I "$py" default-model "$plan")

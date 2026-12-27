@@ -22,44 +22,44 @@
   {
    "name": "C3 служебный запрос не уводится к локальной модели",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\t\tex.task = true\n\t\tupstream = t.route.Private.Host",
-   "new": "\t\tupstream = t.route.Private.Host"
+   "old": "\tex.task = allowed && task && ex.private == nil && t.route.Private != nil\n",
+   "new": "\tex.task = false && allowed && task\n"
   },
   {
    "name": "C4 служебный с личным помечен task",
    "file": "internal/llmgate/llmgate.go",
-   "old": "if allowed && task && ex.private == nil && t.route.Private != nil {",
-   "new": "if allowed && task && t.route.Private != nil {"
+   "old": "\tex.task = allowed && task && ex.private == nil && t.route.Private != nil\n",
+   "new": "\tex.task = allowed && task && t.route.Private != nil\n"
   },
   {
    "name": "C5 служебный на маршруте local идёт в счёт",
    "file": "internal/llmgate/llmgate.go",
-   "old": "&& ex.private == nil && !ex.task && !(task && t.route.Local) {",
-   "new": "&& ex.private == nil && !ex.task {"
+   "old": "if allowed && d.PerDay > 0 && !ex.local() && !(task && t.route.Local) {",
+   "new": "if allowed && d.PerDay > 0 && !ex.local() {"
   },
   {
    "name": "C6 служебный, уведённый к локальной модели, идёт в счёт",
    "file": "internal/llmgate/llmgate.go",
-   "old": "&& ex.private == nil && !ex.task && !(task && t.route.Local) {",
-   "new": "&& ex.private == nil && !(task && t.route.Local) {"
+   "old": "if allowed && d.PerDay > 0 && !ex.local() && !(task && t.route.Local) {",
+   "new": "if allowed && d.PerDay > 0 && ex.private == nil && ex.down == nil && !(task && t.route.Local) {"
   },
   {
    "name": "C7 служебный не в счёте и на маршруте без локальной модели",
    "file": "internal/llmgate/llmgate.go",
-   "old": "&& ex.private == nil && !ex.task && !(task && t.route.Local) {",
-   "new": "&& ex.private == nil && !task {"
+   "old": "if allowed && d.PerDay > 0 && !ex.local() && !(task && t.route.Local) {",
+   "new": "if allowed && d.PerDay > 0 && !ex.local() && !task {"
   },
   {
    "name": "C8 служебный уходит к модели маршрута (rewrite)",
    "file": "internal/llmgate/llmgate.go",
-   "old": "ex != nil && (ex.private != nil || ex.task) {",
-   "new": "ex != nil && ex.private != nil {"
+   "old": ".(*exchange); ex.local() {",
+   "new": ".(*exchange); ex != nil && (ex.private != nil || ex.down != nil) {"
   },
   {
    "name": "C9 показатель: служебный у локальной модели — в облако",
    "file": "internal/llmgate/llmgate.go",
-   "old": "if ex.private != nil || ex.task || t.route.Local {",
-   "new": "if ex.private != nil || t.route.Local {"
+   "old": "\tif ex.local() || t.route.Local {\n\t\tex.to = \"local\"\n\t}\n",
+   "new": "\tif ex.private != nil || ex.down != nil || t.route.Local {\n\t\tex.to = \"local\"\n\t}\n"
   },
   {
    "name": "C10 task нет в квитанции",
@@ -100,14 +100,14 @@
   {
    "name": "C16 причина сеанса в памяти — служебный запрос чата",
    "file": "internal/view/index.go",
-   "old": " || c.Local == localRoute || c.Local == localTask || c.Sticky {",
-   "new": " || c.Local == localRoute || c.Sticky {"
+   "old": "return e.Local != \"\" && e.Local != localRoute && e.Local != localTask && e.Local != localDown && !e.Sticky\n",
+   "new": "return e.Local != \"\" && e.Local != localRoute && e.Local != localDown && !e.Sticky\n"
   },
   {
    "name": "C17 причина сеанса в Postgres — служебный запрос чата",
    "file": "internal/view/pg.go",
-   "old": " AND local <> 'route' AND local <> 'task' AND req <> %[3]s",
-   "new": " AND local <> 'route' AND req <> %[3]s"
+   "old": "local NOT IN ('sticky', 'route', 'task', 'down')",
+   "new": "local NOT IN ('sticky', 'route', 'down')"
   },
   {
    "name": "C18 отбор отказов в Postgres без отказов по исходу",
@@ -130,8 +130,8 @@
   {
    "name": "C21 таблицы версии 3 не переносятся",
    "file": "internal/view/pg.go",
-   "old": "\tcase 1, 2, 3, 4, 5:\n\t\tif err := p.migrate(c, version); err != nil {",
-   "new": "\tcase 1, 2, 4, 5:\n\t\tif err := p.migrate(c, version); err != nil {"
+   "old": "\tcase 1, 2, 3, 4, 5, 6:\n\t\tif err := p.migrate(c, version); err != nil {",
+   "new": "\tcase 1, 2, 4, 5, 6:\n\t\tif err := p.migrate(c, version); err != nil {"
   },
   {
    "name": "C22 перенос версии 3 вычитает отказы из ошибок второй раз",
@@ -142,8 +142,8 @@
   {
    "name": "C23 перенос версии 2 перечитывает только строки с task",
    "file": "internal/view/pg.go",
-   "old": "\tif from >= 3 {\n\t\tfresh := ",
-   "new": "\tif from >= 2 {\n\t\tfresh := "
+   "old": "\tcase from >= 3:\n\t\tfresh := ",
+   "new": "\tcase from >= 2:\n\t\tfresh := "
   },
   {
    "name": "C24 пример: облако 5 вопросов в сутки, а не 50",
@@ -154,7 +154,7 @@
   {
    "name": "C25 пример: у облачного маршрута нет локальной модели",
    "file": "configs/esgate.chat.example.json",
-   "old": ", \"private\": \"http://127.0.0.1:4000/v1\"}",
+   "old": ", \"private\": \"http://127.0.0.1:4000/v1\", \"when_down\": \"local\"}",
    "new": "}"
   },
   {

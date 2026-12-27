@@ -47,6 +47,7 @@ const KINDS = {
   private: ["личное", "личное"],
   route: ["свой сервер", "модель на своём сервере"],
   task: ["служебный запрос чата", "служебный запрос чата (заголовок, метки, продолжения)"],
+  down: ["облако не отвечало", "облако не отвечало"],
 };
 // own — значение словаря по ключу из квитанции: только своё. У объекта есть
 // и чужие — «constructor», «toString», — и слово из квитанции, совпавшее с
@@ -241,6 +242,8 @@ function callsText(e) {
 // показан как есть.
 const ERRORS = {
   "overloaded_error": "модель перегружена",
+  "server_is_overloaded": "модель перегружена",
+  "slow_down": "модель перегружена",
   "rate_limit_error": "превышен лимит запросов",
   "rate_limit_exceeded": "превышен лимит запросов",
   "insufficient_quota": "закончилась квота",
@@ -918,6 +921,7 @@ function renderUsers(users) {
 function renderStatus(s) {
   const box = $("status");
   box.textContent = "";
+  renderRestored(s.restored);
   // Свой журнал: о чужих квитанциях и файлах сервера ему не говорят.
   if (state.me && state.me.own) {
     box.append("Ваших запросов: " + num(s.requests) + (state.since ? " · первый: " + when(s.since) : "") + " · последний: " + when(s.last));
@@ -929,6 +933,16 @@ function renderStatus(s) {
   const shown = state.rows.filter((e) => !e.intact).length;
   if (shown) box.append(" · ", el("span", { class: "bad", text: "в списке не целы: " + num(shown) }));
   box.append(" · последняя: " + when(s.last));
+}
+
+// renderRestored — сервер подняли из копии: дыру между ней и поломкой видно
+// здесь, а не догадкой по пустым часам в списке.
+function renderRestored(r) {
+  $("restored").hidden = !r;
+  if (!r) return;
+  const at = (s) => new Date(s).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  $("restored").textContent = "Сервер поднят " + at(r.at) + " из копии от " + at(r.copied) + ". Того, что было между копией и поломкой, здесь нет: " +
+    "эти записи — в хранилище улик, если сервер успел их туда отправить.";
 }
 
 function live(ok, err) {
@@ -1073,6 +1087,7 @@ async function showDetail(req) {
   body.append(pathOf(d));
   const why = whyOf(d);
   if (why) body.append(why);
+  if (why && d.instead) why.append(el("p", { text: "Облако на этот запрос не ответило, и вместо него ответила локальная модель:" }), linkedReq(d, d.instead, "Её ответ, " + when(d.instead.time)));
   const again = resumeOf(d);
   if (again) {
     const copy = el("button", { type: "button", class: "linklike", text: "скопировать" });
@@ -1195,6 +1210,7 @@ function gateNote(d) {
   if (f.length) parts.push("нашёл: " + f.map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", "));
   if (reasons(d).some((k) => NOREAD.includes(k))) parts.push("не прочёл запрос");
   if (d.sticky) parts.push("тот же разговор");
+  if (d.down) parts.push(d.down.sticky ? "разговор уже у своей модели" : "облако не отвечало: к своей модели");
   return parts.join("; ") || "нашёл личное";
 }
 
@@ -1233,6 +1249,21 @@ function pathOf(d) {
     p.append(el("span", { class: "node", text: "неизвестно: квитанции запроса нет" }));
   }
   return p;
+}
+
+// linkedReq — кнопка к запросу c, с которым связан открытый d: из него — «назад».
+function linkedReq(d, c, text) {
+  const b = el("button", { type: "button", class: "cause" }, el("span", { class: "when", text: text + " · открыть" }), withHidden(el("span", { class: "ctext" }), c.text || "—"));
+  b.onclick = () => { state.trail.push(d.req); showDetail(c.req); };
+  return b;
+}
+
+// downText — почему запрос у локальной модели, если облако не отвечало (п. 148).
+function downText(d) {
+  if (d.down.sticky) return "Этому разговору уже отвечала локальная модель, пока облако не отвечало. Облако не примет историю с её ответами, поэтому разговор остаётся у неё до конца. Новый разговор снова начнётся в облаке.";
+  const code = /^status (\d+)$/.exec(d.down.why || "");
+  const how = code ? "отказывало (" + code[1] + ")" : d.down.why === "overloaded" ? "отказывало: модель перегружена" : "было недоступно: ответа от него шлюз не получил";
+  return (d.down.of ? "Запрос сначала ушёл в облако, и оно на него не ответило. " : "") + "Облако " + how + ", поэтому на запрос ответила локальная модель." + (d.checked ? " Личного в нём шлюз не нашёл." : "");
 }
 
 // whyOf — почему запрос ушёл туда, куда ушёл: что нашлось (нажатая находка —
@@ -1313,15 +1344,12 @@ function whyOf(d) {
   if (rs.includes("private") && !f.length) box.append(el("p", { text: "Шлюз нашёл в запросе личное — какое, квитанция не говорит." }));
   if (d.sticky) {
     box.append(el("p", { text: "В самом запросе личного нет. Но этот разговор уже уходил к локальной модели, а её ответы могли пересказать найденное, — поэтому шлюз держит разговор у неё (по умолчанию сутки)." }));
-    if (d.cause) {
-      const c = el("button", { type: "button", class: "cause" },
-        el("span", { class: "when", text: "Из-за запроса " + when(d.cause.time) + " — " + reasonsText(d.cause.local) + " · открыть" }),
-        withHidden(el("span", { class: "ctext" }), d.cause.text || "—"));
-      c.onclick = () => { state.trail.push(d.req); showDetail(d.cause.req); };
-      box.append(c);
-    } else {
-      box.append(el("p", { text: "Запрос, с которого это началось, страница не нашла: он раньше прочитанных квитанций." }));
-    }
+    if (d.cause) box.append(linkedReq(d, d.cause, "Из-за запроса " + when(d.cause.time) + " — " + reasonsText(d.cause.local)));
+    else box.append(el("p", { text: "Запрос, с которого это началось, страница не нашла: он раньше прочитанных квитанций." }));
+  }
+  if (d.down) {
+    box.append(el("p", { text: downText(d) }));
+    if (d.cause) box.append(linkedReq(d, d.cause, d.down.of ? "Попытка в облако, " + when(d.cause.time) : "Началось с запроса " + when(d.cause.time)));
   }
   return box;
 }
@@ -1684,6 +1712,7 @@ function approvalOf(e) {
   if (e.approved) return (e.outcome === "refused" || e.outcome === "failed" ? "шло по одобрению — " : "одобрение — ") + e.approved.by;
   if (!e.ask) return "";
   if (e.ran) return "→ одобрено, " + when(e.ran.time) + ": " + outcomeOf(e.ran)[0];
+  if (e.void) return "запрос не действует: сервер подняли из копии";
   return e.ask.same ? "то же самое уже ждёт решения" : "";
 }
 
@@ -1869,6 +1898,7 @@ function renderActionChips(st) {
 function renderActionsStatus(st) {
   const box = $("status");
   box.textContent = "";
+  renderRestored(st.restored);
   if (state.me && state.me.own) { box.append(state.me.personal ? "Что агенты сделали с вашими файлами: копии — на этом компьютере" : "Действия вашего агента в базах"); return; }
   box.append("Серверов: " + num(st.sources.length) + " · квитанций: " + num(st.receipts) + " · действий: " + num(st.actions) + " · ");
   box.append(st.not_intact ? el("span", { class: "bad", text: "при чтении файлов не целы: " + num(st.not_intact) })
@@ -1969,6 +1999,7 @@ async function showAction(id) {
   };
   if (d.approved) other("Действие одобрил человек: " + d.approved.by + ". До решения оно было остановлено под номером " + d.approved.id, d.approved_ref);
   if (d.ask && d.ran) other("Человек одобрил, и агент повторил: действие " + d.ran.id + ", " + outcomeOf(d.ran)[0], d.ran.ref);
+  else if (d.ask && d.void) other("Запрос больше не действует: сервер с тех пор подняли из копии. Выполнил ли его агент до поломки, здесь не видно — смотрите в хранилище улик или в самой системе");
   else if (d.ask && d.ask.same) other("То же самое уже ждало решения под номером " + d.ask.same);
   else if (d.ask) other("Решают на странице одобрений: без человека по этому правилу можно изменить строк — " + num(d.ask.over));
   if (d.undoes && d.undoes_ref) {

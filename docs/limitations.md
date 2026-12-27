@@ -23,6 +23,7 @@ On this page:
 - [The collector](#the-collector)
 - [Windows and macOS](#windows-and-macos)
 - [Installers, certificates and Docker](#installers-certificates-and-docker)
+- [The copy of an office server](#the-copy-of-an-office-server)
 - [The journal of one person](#the-journal-of-one-person)
 
 ## The whole system
@@ -34,7 +35,7 @@ On this page:
 - **Signatures are Ed25519 only.** A quantum computer could forge such a signature. The header of a receipt's signature names the algorithm, so a post-quantum one can be added there as a new value; it is not built.
 - **The cryptography is not certified.** Root keys are files. The design has a place for an HSM, and none is supported yet ([Keys](keys.md#limits)).
 - **Alerts go to Telegram, to webhooks in the format of Slack and to an address of your own.** There is no mail.
-- **There are no ready dashboards.** [Monitoring](monitoring.md) has alert rules for Prometheus and names what to watch. `esmcp`, `esapprove` and `eswitness` have no metrics page.
+- **The graphs are set up on Linux only.** The installer brings Grafana with ready pages there ([Graphs](graphs.md)); on Windows you import the pages into a Grafana of your own. The graphs show the whole office at once and know no departments. `eswitness` has no metrics page.
 - **The manager's page and the page of approvals are in Russian only.** The output and the logs of the programs are in English.
 
 ## The gateway of models
@@ -52,11 +53,16 @@ On this page:
 - **A receipt is not the conversation.** It keeps the sender's new text and the text of the answer, up to a limit. Of the files that an agent read it keeps only their number and size. So a receipt does not say whether a given file left the office: only the hash of the whole request stands for it.
 - **The text of a request includes what the client added.** Claude Code and Codex put reminders, the environment and the instructions of the project next to what the person typed. The first request of a Codex conversation holds all of them.
 - **A compressed request is hashed, not read.** Its receipt has no text. A header that the client names in `Connection` is not passed on and not read either: the receipt describes the request that left.
-- **Some requests leave no receipt.** These are requests without a valid token or name, to another path, over the size limit or over the number of requests at once. They never leave the office, and only the log of the gateway names them: otherwise anyone who reaches the port could fill the journal. Of senders that the gateway does not know, the log takes the first 20 lines a minute and counts the rest. Lists of models pass without a receipt too. A request that the rules refuse does leave receipts.
+- **Some requests leave no receipt.** These are requests without a valid token or name, to another path, over the size limit or over the number of requests at once. They never leave the office, and only the log of the gateway names them: otherwise anyone who reaches the port could fill the journal. Of senders that the gateway does not know, the log takes the first 20 lines a minute and counts the rest. Lists of models pass without a receipt too. A request that the rules refuse does leave receipts. An agent's request that waited for a cloud known to be down, and whose client left before the gateway sent it anywhere, leaves none either.
 - **The receipt of an answer can be missing.** If the gateway dies between the two receipts, the receipt of the request stands alone. An answer's receipt that the disk does not take is kept in memory and written before the next one, or at the stop. If that fails too, the log names the request by `req`. Such a request may have been refused (`not-forwarded`).
 - **A request is held in memory while it is forwarded**, up to 40 MiB each. Reading it for the receipt takes about three times the body more at the peak, and the private check 9 to 40 times the body. A body with more than 100,000 items is not read. `max_requests` and `max_requests_per_person` bound the total ([Memory](gateway-settings.md#memory)).
 - **A bundle for one employee carries the window of the whole office.** The records of the others are in it, closed. That is about 3.5 KB a record, or 250 MB for an hour at ten requests a second. Keep the windows short.
 - **Rotated receipts files wait for the collector.** The gateway deletes a rotated file only when the collectors named in `collector_spools` have sent all of it. Without a collector, or while the store cannot be reached, the files pile up on the disk. The log names each one after a day.
+- **An API that takes a request and says nothing is not a cloud that does not answer.** An answer may take minutes, so the gateway waits for it. The office's own model steps in ([When the cloud does not answer](llm-gateway.md#when-the-cloud-does-not-answer)) when there is no connection to the API, when the API refuses, or when it breaks off before the answer begins. An answer that broke off in the middle reaches the person as it is, and so does a refusal that the API puts into a stream more than 10 seconds after it opened the stream.
+- **A network that falls silent under a connection of HTTP/1.1 can hold a request for up to 15 minutes.** This is a request that the gateway sends in the first half a minute after the loss. One that already waits for its answer learns of the loss in 30 seconds. With HTTP/2, which the large clouds use, both do.
+- **An agent that the office's own model has answered does not come back to the cloud by itself.** Its conversation stays there to the end, and the person starts a new one. After a restart of the gateway, after 30 days without a question, or when Claude Code goes on with it under a new number (`--resume` with `--fork-session`), such a conversation goes to the cloud again. The cloud may refuse it for what the other model wrote into it.
+- **A program that is not the chat is not told who answered** while the cloud is down. Only `model` in the answer names the office's own model.
+- **`--fallback-model` of Claude Code does not come into play on a route with `when_down`.** The gateway keeps the refusals of the cloud to itself, so Claude Code does not learn that the model is overloaded. The office's own model answers, not the second model of the cloud.
 - **The load of an office was tried only against a stand-in for the model APIs.** Against the real ones the gateway has carried single sessions of Claude Code and Codex.
 - **Observation is the word of the client's own log.** A client that is not set up, a log that somebody turned off, or a gateway that was down leaves nothing, and nothing keeps a request from the cloud. Whether the Code tab of the Claude app sends its log has not been checked. More: [Observation](observation.md#limits).
 - **Who allowed a tool call is known in observation only.** Through the gateway passes what the model asked for. Whether the person allowed it, and whether it worked, only the program on their machine knows.
@@ -279,6 +285,16 @@ How the input works: [The 1C event log](configuration.md#the-1c-event-log).
 - **In Docker the CA of the collectors, with its key, lies on the host of the store.** Certificates are not renewed: the collectors' last two years, the CA ten.
 - **In Docker a bundle from `add-collector` reads one log.**
 - **In Docker the backup of the keys and the mirror of the root keys lie next to `compose.yaml`.** Set `ES_BACKUP_DIR` and `ES_ROOTS_MIRROR_DIR` to other disks ([In Docker](install-docker.md)).
+
+## The copy of an office server
+
+- **What happened after the last copy is not in it.** With one copy a night that is up to a day: requests, changes of the rules, people added or taken off the list. A store on another machine has the receipts of that time ([What the new server does not know](backup.md#what-the-new-server-does-not-know)).
+- **The restored server does not know what agents did after the copy.** In the first hour an agent may make more changes than its limit allows, because the server counts only those in the copy. And an action of that time cannot be undone from the new server.
+- **A restore named by the gateway is the gateway's word.** Whoever holds its key could write such a receipt to hide others. The store and `esverify` name every restore, and people have to know whether there was one.
+- **A copy brings back what the store has destroyed.** It holds the keys of the store on that machine as they were that night ([Copies of the office server](keys.md#copies-of-the-office-server)).
+- **There is no second server that takes over by itself.** Somebody has to run the restore. In our runs it took minutes ([How long it takes](backup.md#a-new-server-from-a-copy)).
+- **There is no command for a copy on Windows and in Docker.** The pages say which folders to copy ([On Windows](install-windows.md#copies)).
+- **An older release does not know a restore.** A store before this release writes that receipts are missing before the first one of the restored server, and counts it among the problems. Its `esverify` does not accept a bundle of that one receipt.
 
 ## The journal of one person
 

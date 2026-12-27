@@ -292,7 +292,7 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, list lister, 
 	// readErrors — неудачные чтения квитанций (esview_read_errors_total).
 	var readErrors atomic.Int64
 	if cfg.MetricsListen != "" {
-		stop, addr, err := startMetrics(cfg.MetricsListen, func() []metrics.Family {
+		stop, addr, err := metrics.Listen(cfg.MetricsListen, func() []metrics.Family {
 			var fams []metrics.Family
 			if m, ok := h.(interface{ Metrics() []metrics.Family }); ok {
 				fams = m.Metrics()
@@ -371,18 +371,6 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, list lister, 
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(sctx)
-}
-
-// startMetrics — страница /metrics на адресе addr; stop закрывает её, bound —
-// адрес, на котором она слушает.
-func startMetrics(addr string, collect func() []metrics.Family) (stop func(), bound string, err error) {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, "", err
-	}
-	srv := &http.Server{Handler: metrics.Handler(collect), ReadHeaderTimeout: 10 * time.Second}
-	go srv.Serve(ln)
-	return func() { _ = srv.Close() }, ln.Addr().String(), nil
 }
 
 // loadConfig читает и проверяет настройки.

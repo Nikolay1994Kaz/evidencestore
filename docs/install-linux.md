@@ -15,6 +15,7 @@ One server in the office holds the gateway before the model APIs, the manager's 
 - [Step 4. Open the ports](#step-4-open-the-ports)
 - [Step 5. Add the employees](#step-5-add-the-employees)
 - [Step 6. Tell people](#step-6-tell-people)
+- [Step 7. A copy every night](#step-7-a-copy-every-night)
 - [Add a database, a system or the chat later](#add-a-database-a-system-or-the-chat-later)
 - [Without questions: an answers file](#without-questions-an-answers-file)
 - [The server's certificate](#the-servers-certificate)
@@ -44,6 +45,7 @@ Some parts need more. Leave them out, or add them later:
 | The undo of an agent's action | The evidence store, and `wal_level = logical` in PostgreSQL. A change of `wal_level` takes a restart of the database |
 | A server before 1C | The extension in the 1C base ([1C:Enterprise](1c.md)) |
 | A server before Jira, a CRM or a shop | An address of its API and a key made for the server ([A system with an HTTP API](http.md)) |
+| The graphs in Grafana | Docker, 1.5 GB of disk for two images and 700 MB of memory ([Graphs](graphs.md)) |
 
 How much of a machine it takes is in [Benchmarks](benchmarks.md). On a server for many agents, choose the performance profile of the processor: it made a change [more than twice as fast](benchmarks.md#the-processors-power-saving-counts).
 
@@ -76,10 +78,12 @@ sudo ./install.sh
 It asks a few questions. Enter takes the answer in brackets. Nothing is changed before you say yes at the end.
 
 1. **This server.** Its name or address, the certificate, the login of the first manager.
-2. **The office's own model.** The installer looks for one at the usual ports of Ollama and LiteLLM and names what it found. Without a model of your own, what is private goes to the cloud and is only marked.
+2. **The office's own model.** The installer looks for one at the usual ports of Ollama and LiteLLM and names what it found. Without a model of your own, what is private goes to the cloud and is only marked. It also asks whether this model answers the agents while the cloud does not.
 3. **What agents may work with.** A PostgreSQL database, a system with an HTTP API, 1C, as many as you have. For each: who may change data there, and whether a person approves the changes. A PostgreSQL of this machine is found by itself: the installer names its databases and the tables of the one you choose.
 4. **The chat for the employees**, if there is Docker and a model.
 5. **The evidence store**, and who time-stamps it.
+6. **The graphs** of all this in Grafana, if there is Docker. The answer in brackets is no: they can be added any day.
+7. **The folder for the copies of this server**, on another disk or on another machine. Enter leaves it for later ([Step 7](#step-7-a-copy-every-night)).
 
 Then it shows the plan and starts on your yes:
 
@@ -99,7 +103,7 @@ The plan
 Start? (Y/n):
 ```
 
-The end of the output holds what is shown only once: the token of the first manager, the tokens of new approvers, the password of the chat's administrator. Write them down.
+The end of the output holds what is shown only once: the token of the first manager, the tokens of new approvers, the passwords of the administrators of the chat and of the graphs. Write them down.
 
 Your answers are kept in `/etc/evidencestore/office.ini`, without keys and passwords. They are written before the first step: if a step stops, correct the reason it names and go on with `sudo ./install.sh --answers /etc/evidencestore/office.ini`.
 
@@ -123,9 +127,10 @@ programs     vX.Y.Z (commit 5455068b5e1c, go1.26.12 linux/amd64)
 certificate  until Dec 24 04:36:51 2028 GMT (730 days)
 store        15 records, last time-stamp 2026-12-24 04:37:22 UTC
 alerts       nobody is told of an action in jira, pg-shop that waits for a person: docs/monitoring.md, Tell people
+copies       the last one of 2026-12-24 03:00 UTC, 38 MB, whole: /mnt/backup/evidencestore-gate-20261224-030001Z.tar.gz.gpg
 ```
 
-The first rows are the services, each with `ok` or `BAD` and what it did last. Under them are the version of the programs, the last day of the certificate, the store with its records and its last time-stamp, and who is told when an action waits ([Step 6](#step-6-tell-people)). What needs you stands at the end under `Not right`, with what to do. The exit code is 1 then, so a monitoring script can call it.
+The first rows are the services, each with `ok` or `BAD` and what it did last. Under them are the version of the programs, the last day of the certificate, the store with its records and its last time-stamp, who is told when an action waits ([Step 6](#step-6-tell-people)), and the last copy of the server ([Step 7](#step-7-a-copy-every-night)). What needs you stands at the end under `Not right`, with what to do. The exit code is 1 then, so a monitoring script can call it.
 
 Programs of two releases side by side are listed apart. A service of these programs that somebody [set up by hand](upgrade.md#installed-by-hand) is named in a line `by hand`.
 
@@ -144,8 +149,9 @@ The installer does not touch the firewall. Open these ports to the machines of t
 | 8097 | The page of approvals | Those who approve |
 | 8444 and up | The servers before databases and systems, one each | Employees' machines |
 | 443 | The chat | Employees' browsers |
+| 8098 | The graphs | The administrators |
 
-The store listens on 127.0.0.1 only and needs no open port on the same machine. With `ufw`:
+The store, the pages of numbers and the database of the graphs listen on 127.0.0.1 only and need no open port. With `ufw`:
 
 ```sh
 sudo ufw allow from 10.0.0.0/8 to any port 8443,8096,8097,8444 proto tcp
@@ -175,9 +181,20 @@ People who approve changes or see other people's requests (`approve`, `view`) ha
 
 An action that needs an approval waits until somebody opens the page. So that people hear of it at once, name a Telegram chat or a webhook in the settings of the gateway and run `sudo ./install.sh --update`: every server takes it from there. The four steps: [Tell people](monitoring.md#tell-people).
 
+## Step 7. A copy every night
+
+The server is one machine. Its disk holds the people and their tokens, the rules, the keys and the receipts, and a dead disk takes them all. Name a folder on another disk, or a mounted folder of another machine:
+
+```sh
+sudo sh -c 'umask 077; openssl rand -base64 24 >/root/backup.password; cat /root/backup.password'
+sudo ./install.sh --backup /mnt/backup --password-file /root/backup.password
+```
+
+Write the password down in another place: no copy opens without it. The command makes the first copy at once and one every night, while people work. When the server dies, one command makes another machine the server from a copy, and nothing changes for the employees: [Back up the office server](backup.md).
+
 ## Add a database, a system or the chat later
 
-Run `sudo ./install.sh` again. It lists what is installed and asks about what you add. What is there is not touched and not restarted, and with a store on this machine the receipts of the new server go to it as well.
+Run `sudo ./install.sh` again. It lists what is installed and asks about what you add. What is there is not touched and not restarted, and with a store on this machine the receipts of the new server go to it as well. [The graphs](graphs.md) and the nightly copy are added in the same way.
 
 Then give the new server to the people who need it, and a new file for their machine:
 
@@ -264,6 +281,7 @@ Before the first step the installer checks what it can: the files it names, the 
 | `name` | The model that answers what is private, by its name there. Ollama needs it |
 | `key_file` | The file with its key, one line |
 | `words` | The company's words that make a request private, at least 3 letters each |
+| `when_down` | `yes`: this model also answers [while the cloud does not](llm-gateway.md#when-the-cloud-does-not-answer), the agents and the chat. `no`: they get an error. Without the setting, a new chat has it and the agents do not |
 
 `[postgres NAME]`, a database
 
@@ -310,7 +328,11 @@ Before the first step the installer checks what it can: the files it names, the 
 
 `[store]`, the evidence store: `time_stamps` (`digicert`, `nca` for the National Certification Authority of Kazakhstan, `local` for a trial without the internet), `backup` and `mirror` (folders on two other disks for the copy of the keyring and of the root keys, both secret), `months` (how long records are kept before their keys are offered for destruction; 24 by default, 0 is forever).
 
+`[monitoring]`, the graphs in Grafana. The section without a setting is enough: `language` (`en`, `ru`), `port` (8098 by default), `days` (how long the numbers are kept, 90 by default), `name` (how browsers call the page). [What the installer does](graphs.md#set-the-graphs-up).
+
 `[people]`: `csv`, a table of employees, and `files`, the folder for their files.
+
+`[backup]`, a copy of this server every night: `folder`, `keep` (how many stay; 14 by default), `at` (03:00 by default) and `password_file`. What they mean: [Back up the office server](backup.md#set-it-up).
 
 ## The server's certificate
 
@@ -372,6 +394,7 @@ On the store's machine `sudo ./install.sh --status` shows the store, and `sudo .
 | `install-mcp.sh` | One server before a database, a system or 1C (`esmcp`), and the page of approvals (`esapprove`) | `install-server.sh` before it |
 | `install-chat.sh` | The chat, Open WebUI in Docker, behind the gateway | `install-server.sh` before it |
 | `install-store.sh` | The evidence store, the collectors, the undo `esundo` | `install-server.sh` before it, or a machine of its own |
+| `install-monitoring.sh` | The pages of numbers of every program, VictoriaMetrics and Grafana ([Graphs](graphs.md)) | `install-server.sh` before it; run it again after a new server |
 
 ### The gateway and the manager's page
 
@@ -383,7 +406,8 @@ sudo ./install-server.sh --name gate.office.example --manager director \
 - `--name` once for each name or address the machines use. Put first the one every machine reaches: it goes into the employees' files. The script warns when the first is this machine's own name, a name without a domain or a name it cannot resolve.
 - A name the installed certificate does not have is refused before anything is touched; `--new-cert` with every `--name` makes a new certificate.
 - `--local-model`, `--private-model`, `--local-model-key` and `--term` write the private check into the settings ([Private requests](private-requests.md)). Given on a later run, they change that part and leave the rest. The script asks the model for its list first: a name that is not there is refused with the list.
-- `--force` writes the settings anew. The words of the company, and the servers on the page, stay; the chat's routes come back with a run of `install-chat.sh`.
+- `--local-when-down` lets that model answer the agents [while the cloud does not](llm-gateway.md#when-the-cloud-does-not-answer). The next runs keep it, and `--no-local-when-down` turns it off.
+- `--force` writes the settings anew, with the local model as this run names it. The words of the company, and the servers on the page, stay; the chat's routes come back with a run of `install-chat.sh`.
 - Before the services start, the script checks the settings as a start does and stops with the reason on the screen. Once they run, it asks the gateway for its certificate and checks it against every name.
 
 ### A server before a database, a system or 1C
@@ -432,7 +456,7 @@ sudo esundo check -config /etc/evidencestore/esundo/pg-shop.json -xid 48213
 | What | Where |
 |---|---|
 | Programs | `/usr/local/bin` |
-| Settings | `/etc/evidencestore`: `esgate/gate.json`, `esview/view.json`, `esmcp/<name>/mcp.json`, `esapprove/approve.json`, `chat/`, `store/`, `escollect/`, `esundo/` |
+| Settings | `/etc/evidencestore`: `esgate/gate.json`, `esview/view.json`, `esmcp/<name>/mcp.json`, `esapprove/approve.json`, `chat/`, `store/`, `escollect/`, `esundo/`, `monitoring/` |
 | People and rules | `/etc/evidencestore/users.json`, `/etc/evidencestore/rules.json` |
 | The certificate | `/etc/evidencestore/tls` |
 | Keys, receipts, the store's data | `/var/lib/evidencestore/<service>` |
@@ -446,10 +470,12 @@ sudo esundo check -config /etc/evidencestore/esundo/pg-shop.json -xid 48213
 | `esstore` | `esstore` |
 | `escollect`, `escollect-db-<name>` | `escollect` |
 | `eschat` | A container of Docker |
+| `esmetrics`, `esgrafana` | Containers of Docker, as the user `esmonitor` |
+| `esbackup`, by a timer once a day | `root`: it reads the folders of all the others |
 
 Each service writes to its own folder only, and nobody but root reads the keys and the settings of another. `esgate users` finds the users file, the gateway's address and the CA in `server.json`, so on this machine its commands need neither.
 
-**Copies.** Keep a copy of `/etc/evidencestore` and `/var/lib/evidencestore` outside this machine, as closed as the machine itself: they hold keys, tokens' hashes and the receipts. For the store see [Keys and retention](keys.md): the copies of its root keys follow rules of their own.
+**Copies.** One command copies `/etc/evidencestore`, `/var/lib/evidencestore` and the chat every night, while the server works, and one command makes another machine the server from such a copy: [Back up the office server](backup.md). A copy holds the keys of the server and its store, so it is as secret as the machine itself ([Copies of the office server](keys.md#copies-of-the-office-server)).
 
 ## Update and remove
 
@@ -495,5 +521,5 @@ More: [Troubleshooting](troubleshooting.md).
 
 - [Employees' machines](employees-machines.md): what to do on each of them.
 - [Rules](rules.md): who may do what.
-- [Monitoring](monitoring.md): metrics and alerts.
+- [Monitoring](monitoring.md): metrics and alerts. [Graphs](graphs.md): the same in Grafana.
 - [Install in Docker](install-docker.md) and [Install by hand](install-by-hand.md): the store and its collectors without the office server.

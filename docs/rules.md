@@ -173,9 +173,10 @@ The agent sees only the tools of its rule, and their descriptions carry its limi
 
 A refused read is not counted. The text of an error that the agent gets back is.
 
-**At the gateway** `limit` counts the requests of one person on one route in one day, by the clock of the gateway. With `"route": "*"` each route has a count of its own. A request counts when it goes to the model of the route. Two kinds do not count:
+**At the gateway** `limit` counts the requests of one person on one route in one day, by the clock of the gateway. With `"route": "*"` each route has a count of its own. A request counts when it goes to the model of the route. Three kinds do not count:
 
 - a request that the private check sends to the office's own model, so it goes through also when the limit is used up;
+- a request that the office's own model answers [because the cloud does not](llm-gateway.md#when-the-cloud-does-not-answer), also when the limit is used up;
 - a [service request of the chat](chat.md#what-counts-as-a-question), such as the title of a conversation, that goes to the office's own model.
 
 The gateway keeps the counts in memory and reads them back from the receipts of the day when it starts. So it keeps the receipts files rotated that day until the day ends, also after the collectors have sent them.

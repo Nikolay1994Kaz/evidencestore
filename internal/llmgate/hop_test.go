@@ -105,12 +105,15 @@ func TestHeadersNamedInConnectionAreNotRead(t *testing.T) {
 	if code := send("x-es-user: ivanov\r\nConnection: x-es-user\r\n"); code != 403 || len(bodies) != 5 {
 		t.Errorf("the sender's name as a hop header: %d, %d requests at the API", code, len(bodies))
 	}
-	// TE и Upgrade посредник разбирает сам: остаются.
+	// TE посредник разбирает сам: остаётся. Upgrade снимается: других протоколов
+	// шлюз не передаёт.
 	if code := send("x-es-user: ivanov\r\nTE: trailers\r\nConnection: TE\r\n"); code != 200 || headers[5].Get("Te") != "trailers" {
 		t.Errorf("TE: %d, the API got %v", code, headers[5])
 	}
-	if code := send("x-es-user: ivanov\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"); code != 200 || headers[6].Get("Upgrade") != "websocket" {
-		t.Errorf("Upgrade: %d, the API got %v", code, headers[6])
+	for i, hdr := range []string{"Upgrade: websocket\r\nConnection: Upgrade\r\n", "Upgrade: \xff\r\nConnection: upgrade\r\n", "Upgrade: h2c\r\n"} {
+		if code := send("x-es-user: ivanov\r\n" + hdr); code != 200 || headers[6+i].Get("Upgrade") != "" || headers[6+i].Get("Connection") != "" {
+			t.Errorf("%q: %d, the API got %v", hdr, code, headers[6+i])
+		}
 	}
 }
 

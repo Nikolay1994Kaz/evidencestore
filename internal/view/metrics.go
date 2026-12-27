@@ -15,7 +15,7 @@ import (
 type viewStats struct {
 	mu      sync.Mutex
 	api     map[string]int64 // что спрашивали (status, requests…) → запросов
-	refused map[string]int64 // почему (token, busy, view_log) → отказов
+	refused map[string]int64 // почему (token, busy, view_log, pass) → отказов
 }
 
 func (s *viewStats) add(m *map[string]int64, key string) {
@@ -40,12 +40,19 @@ func samples(label string, m map[string]int64) []metrics.Sample {
 // спрашивает здесь же: список в базе недоступен — esview_list_up 0.
 func (s *Server) Metrics() []metrics.Family {
 	s.stats.mu.Lock()
-	api, refused := samples("what", s.stats.api), samples("why", s.stats.refused)
+	api, refused := samples("what", s.stats.api), samples("why", metrics.WithZeros(s.stats.refused, "token", "busy", "view_log", "pass"))
 	s.stats.mu.Unlock()
 	fams := []metrics.Family{
 		metrics.One("esview_up", "1 while the page runs", metrics.Gauge, 1),
 		{Name: "esview_api_requests_total", Help: "API requests answered past the token, by what was asked", Type: metrics.Counter, Samples: api},
-		{Name: "esview_refused_total", Help: "API requests refused, by why: token (no valid token), busy (over max_requests), view_log (the line of the view log was not written)", Type: metrics.Counter, Samples: refused},
+		{Name: "esview_refused_total", Help: "API requests refused, by why: token (no valid token), busy (over max_requests), view_log (the line of the view log was not written), pass (a link that opens the page was used twice or too late)", Type: metrics.Counter, Samples: refused},
+	}
+	if s.acts != nil {
+		broken := metrics.Family{Name: "esview_action_receipts_not_intact", Help: "receipts of the servers that act (esmcp) whose signature or link failed, by server", Type: metrics.Gauge}
+		for _, src := range s.acts.Status().Sources {
+			broken.Samples = append(broken.Samples, metrics.Sample{Labels: [][2]string{{"server", src.Name}}, Value: float64(src.NotIntact)})
+		}
+		fams = append(fams, broken)
 	}
 	st, err := s.src.Summary()
 	fams = append(fams, metrics.One("esview_list_up", "1 if the list answered (the database is reachable)", metrics.Gauge, metrics.Bool(err == nil)))

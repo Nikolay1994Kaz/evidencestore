@@ -60,7 +60,11 @@ func (s *Store) appendGatewayVerdict(st *sourceState, h evidence.Header, pos uin
 	s.indexGatewayLocked(h.Source, pos, num, v)
 	s.chainMu.Unlock()
 	st.gwVerified = pos
-	if !v.Clean() {
+	if v.Restored() {
+		st.gwRestored.Add(1)
+		s.log.Warn("gateway journal: the server of a gateway was restored from a copy; if nobody restored it, whoever holds the key of the gateway may be hiding receipts",
+			"source", h.Source, "seq", h.Seq, "gateway", v.Writer, "gateway_seq", v.Seq, "what", v.Problem)
+	} else if !v.Clean() {
 		st.gwProblems.Add(1)
 		problem := v.Problem
 		if problem == "" && v.Link == "broken" {

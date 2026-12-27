@@ -33,9 +33,9 @@
   Run again, it updates the programs and keeps the key, the users file and
   the settings (-Force writes the settings anew and keeps the servers of
   install-mcp.ps1 on the page; -TlsCert and -TlsKey replace the certificate;
-  -LocalModel, -LocalModelKey and -Terms change only the local model's part
-  of the gateway's settings). -Remove deletes the services, the firewall
-  rules and the programs, and keeps the data.
+  -LocalModel, -LocalModelKey, -LocalWhenDown and -Terms change only the local
+  model's part of the gateway's settings). -Remove deletes the services, the
+  firewall rules and the programs, and keeps the data.
 
 .EXAMPLE
   .\install-server.ps1 -Name gate.office.example -Manager director
@@ -91,6 +91,13 @@ param(
     [string] $PrivateModel = "",
     # The file with the local model's key, one line (LITELLM_MASTER_KEY).
     [string] $LocalModelKey = "",
+    # on: while the cloud does not answer, the agents' other requests go to the
+    # local model too. The gateway first waits 20 seconds for the cloud to
+    # come back. A conversation the local model has answered stays with it to its
+    # end; a new one starts in the cloud again. off: the agents get an error
+    # until the cloud answers. Without it the settings stay as they are; new ones
+    # have it off.
+    [ValidateSet("", "on", "off")] [string] $LocalWhenDown = "",
     # The company's words that make a request private: names of clients,
     # code names.
     [string[]] $Terms = @(),
@@ -168,6 +175,9 @@ function LocalRoutes($routes) {
     }
     return , $out
 }
+
+# HasLocal — у маршрута ($r, из файла настроек) есть адрес локальной модели.
+function HasLocal($r) { return $null -ne $r.PSObject.Properties["private"] -and [bool] $r.private }
 
 # LocalPrivate — раздел "private" настроек шлюза: прежний ($private), в
 # котором заменено только названное параметрами — ключ локальной модели и
@@ -377,6 +387,14 @@ if ($LocalModel) {
 } elseif ($LocalModelKey -or $PrivateModel -or $Terms.Count -gt 0) {
     throw "-LocalModelKey, -PrivateModel and -Terms go with -LocalModel, the local model's address"
 }
+# Замена облаку — на маршрутах с локальной моделью: названной сейчас или
+# записанной прошлым запуском (-Force пишет настройки заново, без неё).
+if ($LocalWhenDown -eq "on" -and -not $local) {
+    $was = if (-not $Force -and (Test-Path $gateConf)) { [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json } else { $null }
+    if (-not $was -or -not $was.PSObject.Properties["routes"] -or @($was.routes | Where-Object { HasLocal $_ }).Count -eq 0) {
+        throw "-LocalWhenDown on goes with a local model: name it with -LocalModel (and -PrivateModel)"
+    }
+}
 
 # Набор сборщика: .tgz от add-collector или папка, распакованная из него.
 $source = ""
@@ -554,6 +572,19 @@ if ($local -and -not $fresh) {
     WriteJson $gateConf $g
 }
 if ($local) { Say "private requests go to the local model at $local$(if ($PrivateModel) { " as $PrivateModel" }) (routes and private of $gateConf)" }
+if ($LocalWhenDown) {
+    # Облако маршрута не отвечает — к локальной модели идут и остальные запросы
+    # агентов (when_down; DECISIONS, п. 148). Маршруту без неё идти некуда.
+    $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
+    if ($g.PSObject.Properties["routes"]) {
+        foreach ($r in @($g.routes)) {
+            if ($LocalWhenDown -eq "on" -and (HasLocal $r)) { SetProp $r "when_down" "local" } else { $r.PSObject.Properties.Remove("when_down") }
+        }
+        WriteJson $gateConf $g
+    }
+    if ($LocalWhenDown -eq "on") { Say "while the cloud does not answer, the agents' other requests go to the local model too (when_down in $gateConf)" }
+    else { Say "while the cloud does not answer, the agents get an error (no when_down in $gateConf)" }
+}
 
 $pub = ([string](Run $esgate @("-config", $gateConf, "-pubkey") | Select-Object -Last 1)).Trim()
 

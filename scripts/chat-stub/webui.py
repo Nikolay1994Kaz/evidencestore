@@ -26,18 +26,24 @@ ENABLE_SIGNUP, с любой почтой.
   POST /api/v1/groups/id/ID/users/add      администратор: {user_ids}
   POST /api/v1/files/                      документ, формой (multipart) -> {id}
   GET  /api/v1/files/ID                    обработан ли: {data: {status}}
+  GET  /api/v1/files/ID/content            сам документ
+  POST /api/v1/chats/new                   сохранить переписку: {chat} -> {id, chat}
+  GET  /api/v1/chats/ID                    своя переписка
   POST /api/v1/knowledge/create            администратор: {name} -> {id}
   POST /api/v1/knowledge/ID/file/add       администратор: {file_id}
   POST /api/v1/models/create               помощник: {id, base_model_id, meta, params}
   GET  /api/models                         модели всех подключений и помощники
   POST /api/chat/completions               вопрос к модели, от имени вошедшего
 
-Данные — /app/backend/data/webui.db (JSON). Только стандартная библиотека.
+Данные — /app/backend/data/webui.db, как у настоящего: SQLite с журналом WAL и
+открытым соединением, а документы — файлами в uploads. По ним проверяют копию
+сервера (scripts/backup-check.py). Только стандартная библиотека.
 """
 import json
 import os
 import secrets
 import signal
+import sqlite3
 import ssl
 import sys
 import threading
@@ -48,6 +54,8 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DB = "/app/backend/data/webui.db"
+UPLOADS = "/app/backend/data/uploads"
+SQL = None
 LOCK = threading.Lock()
 TOKENS = {}
 
@@ -57,14 +65,17 @@ def arg(name):
 
 
 def load():
-    with open(DB, encoding="utf-8") as f:
-        return json.load(f)
+    return {name: json.loads(value) for name, value in SQL.execute("SELECT name, value FROM data")}
 
 
 def save(db):
-    with open(DB + ".new", "w", encoding="utf-8") as f:
-        json.dump(db, f, ensure_ascii=False)
-    os.replace(DB + ".new", DB)
+    with SQL:
+        SQL.executemany("INSERT OR REPLACE INTO data VALUES (?, ?)", [(k, json.dumps(v, ensure_ascii=False)) for k, v in db.items()])
+
+
+def document(db, i):
+    with open(UPLOADS + "/" + db["files"][i], encoding="utf-8") as f:
+        return f.read()
 
 
 def connections():
@@ -90,7 +101,7 @@ def prepare(body, own, db):
     if files and caps.get("file_context", legacy or not browser):
         ids = [i for f in files for i in (db["knowledge"][f["id"]] if f["type"] == "collection" else [f["id"]])]
         last = body["messages"][-1]
-        last["content"] = "<context>\n%s\n</context>\n\n%s" % ("\n".join(db["files"][i] for i in ids), last["content"])
+        last["content"] = "<context>\n%s\n</context>\n\n%s" % ("\n".join(document(db, i) for i in ids), last["content"])
 
 
 def upstream(url, key, config, user, groups, body=None):
@@ -166,9 +177,16 @@ class Chat(BaseHTTPRequestHandler):
         elif self.path == "/api/v1/groups/":
             if self.who(db, admin=True):
                 self.reply(200, db["groups"])
+        elif self.path.startswith("/api/v1/files/") and self.path.endswith("/content"):
+            if self.who(db):
+                self.reply(200, document(db, self.path.split("/")[4]).encode())
         elif self.path.startswith("/api/v1/files/"):
             if self.who(db):
                 self.reply(200, {"id": self.path.split("/")[4], "data": {"status": "completed"}})
+        elif self.path.startswith("/api/v1/chats/"):
+            user, c = self.who(db), db["chats"].get(self.path.split("/")[4])
+            if user:
+                self.reply(*((200, c) if c and c["user_id"] == user["id"] else (401, {"detail": "We could not find what you're looking for :/"})))
         else:
             self.reply(404, {"detail": "Not Found"})
 
@@ -181,9 +199,19 @@ class Chat(BaseHTTPRequestHandler):
             if self.path == "/api/v1/files/" and form:
                 if self.who(db):
                     f = str(uuid.uuid4())  # в форме — один документ
-                    db["files"][f] = raw.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0].decode()
+                    db["files"][f] = f + "_document"
+                    with open(UPLOADS + "/" + db["files"][f], "wb") as out:
+                        out.write(raw.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0])
                     save(db)
                     self.reply(200, {"id": f})
+                return
+            if self.path == "/api/v1/chats/new":
+                user = self.who(db)
+                if user:
+                    c = {"id": str(uuid.uuid4()), "user_id": user["id"], "title": body["chat"].get("title", "New Chat"), "chat": body["chat"]}
+                    db["chats"][c["id"]] = c
+                    save(db)
+                    self.reply(200, c)
                 return
             if self.path == "/api/v1/knowledge/create":
                 if self.who(db, admin=True):
@@ -269,12 +297,17 @@ class Chat(BaseHTTPRequestHandler):
 
 
 def main():
+    global SQL
     # Первый процесс контейнера сам по себе SIGTERM не слышит, и docker stop
     # ждал бы весь свой срок; настоящий чат останавливается сразу.
     signal.signal(signal.SIGTERM, lambda *a: os._exit(0))
-    os.makedirs(os.path.dirname(DB), exist_ok=True)
-    if not os.path.exists(DB):
-        db = {"users": [], "groups": [], "files": {}, "knowledge": {}, "models": {}}
+    os.makedirs(UPLOADS, exist_ok=True)
+    new = not os.path.exists(DB)
+    SQL = sqlite3.connect(DB, check_same_thread=False)  # одно на всех, под LOCK
+    SQL.execute("PRAGMA journal_mode=WAL")
+    if new:
+        SQL.execute("CREATE TABLE data (name TEXT PRIMARY KEY, value TEXT)")
+        db = {"users": [], "groups": [], "files": {}, "chats": {}, "knowledge": {}, "models": {}}
         # Как настоящий: администратор заводится, только пока людей нет.
         if os.environ.get("WEBUI_ADMIN_EMAIL") and os.environ.get("WEBUI_ADMIN_PASSWORD"):
             db["users"].append({"id": str(uuid.uuid4()), "name": os.environ.get("WEBUI_ADMIN_NAME", "Admin"), "email": os.environ["WEBUI_ADMIN_EMAIL"].lower(),

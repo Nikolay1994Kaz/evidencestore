@@ -36,7 +36,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if v := viewerOf(r.Context()); err == nil && v.own {
 		var list []UserStats
 		if list, err = s.src.ListUsers(); err == nil {
-			st = Status{Store: st.Store, Read: st.Read, Tickets: st.Tickets}
+			st = Status{Store: st.Store, Read: st.Read, Tickets: st.Tickets, Restored: st.Restored.plain()}
 			for _, u := range list {
 				if u.User == v.name {
 					st.Requests, st.Since, st.Last = u.Requests, u.First, u.Last
@@ -54,7 +54,7 @@ func (s *Server) actionsStatus(v *viewer) ActionsStatus {
 	if !v.own {
 		return st
 	}
-	own := ActionsStatus{Sources: make([]ActionSourceStatus, 0, len(st.Sources)), Read: st.Read}
+	own := ActionsStatus{Sources: make([]ActionSourceStatus, 0, len(st.Sources)), Read: st.Read, Restored: st.Restored.plain()}
 	for _, src := range st.Sources {
 		own.Sources = append(own.Sources, ActionSourceStatus{Name: src.Name, Files: []string{}})
 	}

@@ -380,7 +380,7 @@ func (s *Store) checkDuplicate(st *sourceState, r Incoming, res *Result) (reason
 		st.dups.Add(1)
 		return "", nil
 	case err == nil:
-		reason = "another body under a taken seq: the collector was rolled back to an old copy, or another collector uses the source certificate"
+		reason = "another body under a taken seq: the collector was rolled back to an old copy (on its machine, once: escollect -restored), or another collector uses the source certificate"
 	case errors.Is(err, keyring.ErrKeyPending):
 		reason = "the accepted body is sealed under a month key pending destruction and cannot be compared (cancelling the destruction lets the resend through)"
 	case errors.Is(err, keyring.ErrKeyDestroyed):

@@ -143,6 +143,7 @@ button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; back
 #login form { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:20px; width:min(420px,100%); display:grid; gap:10px; }
 #login input { padding:8px; border:1px solid var(--line); border-radius:6px; }
 .hint { color:var(--muted); font-size:12px; margin:0; }
+.restored { margin:0 0 12px; padding:8px 12px; border-left:3px solid #b7791f; background:var(--bg); font-size:13px; }
 .error { color:var(--bad); margin:0; }
 .detail { position:fixed; inset:0; background:rgba(20,24,33,.45); display:flex; justify-content:flex-end; }
 .detail .card { background:var(--card); width:min(760px,100%); height:100%; overflow:auto; padding:20px 24px; position:relative; }

@@ -16,8 +16,8 @@
 # (evidencestore-office-linux-amd64.tar.gz, п. 113) и под Windows
 # (evidencestore-office-windows-amd64.zip, п. 143). В нём папка
 # evidencestore-office с программами сервера под своими именами, установщиками
-# (начинать с install.sh и install.cmd), essetup для машин сотрудников и
-# описаниями систем с HTTP API (systems).
+# (начинать с install.sh и install.cmd), essetup для машин сотрудников,
+# описаниями систем с HTTP API (systems) и страницами Grafana (monitoring).
 # Версию и коммит go build кладёт в бинарник сам (evidencestore version,
 # esverify -version).
 set -euo pipefail
@@ -54,8 +54,10 @@ cp deploy/windows/install.cmd deploy/windows/install.ps1 deploy/windows/install-
 # Групповая политика: общая папка с файлами сотрудников и сценарий входа.
 cp deploy/windows/gpo-share.ps1 deploy/windows/essetup-logon.cmd "$out/"
 # То же для Linux: общий установщик и те, кого он зовёт: офисный сервер, сервер
-# MCP, чат и хранилище.
-cp deploy/linux/install.sh deploy/linux/install-server.sh deploy/linux/install-mcp.sh deploy/linux/install-chat.sh deploy/linux/install-store.sh "$out/"
+# MCP, чат, хранилище, графики и копия сервера (install-backup.sh и программа
+# esbackup.py, которую он ставит, п. 149).
+cp deploy/linux/install.sh deploy/linux/install-server.sh deploy/linux/install-mcp.sh deploy/linux/install-chat.sh deploy/linux/install-store.sh deploy/linux/install-monitoring.sh "$out/"
+cp deploy/linux/install-backup.sh deploy/linux/esbackup.py "$out/"
 
 # Архив офисного сервера: те же файлы, что лежат рядом, — программы без
 # суффикса (установщики ищут их в своей папке). Один и тот же архив из одних
@@ -68,12 +70,15 @@ for arch in amd64 arm64; do
 	done
 	cp "$out/essetup-windows-amd64.exe" "$stage/evidencestore-office/essetup.exe"
 	cp "$out/gpo-share.ps1" "$out/essetup-logon.cmd" "$stage/evidencestore-office/"
-	cp "$out/install.sh" "$out/install-server.sh" "$out/install-mcp.sh" "$out/install-chat.sh" "$out/install-store.sh" "$stage/evidencestore-office/"
+	cp "$out/install.sh" "$out/install-server.sh" "$out/install-mcp.sh" "$out/install-chat.sh" "$out/install-store.sh" "$out/install-monitoring.sh" "$stage/evidencestore-office/"
+	cp "$out/install-backup.sh" "$out/esbackup.py" "$stage/evidencestore-office/"
 	# Описания систем с HTTP API для install-mcp.sh (п. 130).
 	mkdir "$stage/evidencestore-office/systems"
 	cp configs/systems/*.json "$stage/evidencestore-office/systems/"
 	# Сертификаты служб меток времени для install-store.sh (п. 140).
 	cp -r configs/tsa "$stage/evidencestore-office/tsa"
+	# Готовые страницы Grafana для install-monitoring.sh (п. 150).
+	cp -r deploy/monitoring "$stage/evidencestore-office/monitoring"
 	tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner --mode=0755 -C "$stage" -cf - evidencestore-office |
 		gzip -n >"$out/evidencestore-office-linux-$arch.tar.gz"
 	rm -rf "$stage"
@@ -88,6 +93,8 @@ done
 cp deploy/windows/*.ps1 deploy/windows/*.cmd "$stage/"
 mkdir "$stage/systems"
 cp configs/systems/*.json "$stage/systems/"
+# Страницы Grafana: под Windows её ставят сами, а страницы те же (docs/graphs.md).
+cp -r deploy/monitoring "$stage/monitoring"
 python3 -I - "$stage" "$out/evidencestore-office-windows-amd64.zip" <<'PY'
 import os, sys, zipfile
 stage, out = sys.argv[1:3]
@@ -105,7 +112,7 @@ rm -rf "$stage"
 # обязан быть ровно коммитом тега. На GitHub Actions это отказ, локально —
 # предупреждение.
 for f in "$out"/*; do
-	case $f in *.ps1 | *.cmd | *.sh | *.tar.gz | *.zip | *.html) continue ;; esac
+	case $f in *.ps1 | *.cmd | *.sh | *.py | *.tar.gz | *.zip | *.html) continue ;; esac
 	if go version -m "$f" | grep -q 'vcs.modified=true'; then
 		echo "release.sh: $f собран из изменённого дерева (+dirty)" >&2
 		[ -z "${GITHUB_ACTIONS:-}" ] || exit 1

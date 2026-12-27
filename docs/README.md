@@ -26,8 +26,10 @@ Every page, by what you want to do. New here? Read [How it works](how-it-works.m
 | [Employees' machines](employees-machines.md) | `essetup`: Claude Code and Codex behind the gateway |
 | [Many Windows machines](group-policy.md) | The same through a group policy |
 | [People and tokens](people-and-tokens.md) | Who is on the list, what they may use, agents that work at night |
+| [Back up the office server](backup.md) | A copy every night in one command, and a new server from it in another |
 | [Upgrade](upgrade.md) | From one release to the next, and back |
 | [Monitoring](monitoring.md) | What to watch, the metrics, ready alert rules |
+| [Graphs](graphs.md) | The same numbers in Grafana, set up by the installer |
 | [Troubleshooting](troubleshooting.md) | What you see, why, what to do |
 
 ## What people ask the models

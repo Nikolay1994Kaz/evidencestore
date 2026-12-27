@@ -399,4 +399,5 @@ Tell the employees three things: which data stays in the office, that a private 
 - [Receipts of the gateway](gateway-receipts.md): the fields `private`, `exposed` and `checked`
 - [Rules](rules.md): who may send what to the cloud, and how much
 - [The chat](chat.md): what the employees read under an answer
+- [When the cloud does not answer](llm-gateway.md#when-the-cloud-does-not-answer): the same model in place of a cloud that is down
 - [Benchmarks](benchmarks.md#private-requests-on-the-offices-own-model): how long a local model took

@@ -89,6 +89,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcp1c"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpserver"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgundo"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/policy"
@@ -140,6 +141,10 @@ type Config struct {
 	// Продлённый сертификат берётся без перезапуска (internal/tlsreload).
 	TLSCert string `json:"tls_cert"`
 	TLSKey  string `json:"tls_key"`
+	// MetricsListen — адрес страницы /metrics для Prometheus (хост:порт),
+	// только в сетевом режиме: по stdio серверов столько, сколько сеансов. Без
+	// пароля и без TLS, поэтому на петле. Пусто — страницы нет.
+	MetricsListen string `json:"metrics_listen"`
 	// Agents — кто ходит к серверу: имя агента и SHA-256 его токена
 	// (esmcp -new-token). Токен — у клиента агента, хэш — здесь.
 	Agents []AgentToken `json:"agents"`
@@ -221,6 +226,7 @@ type Config struct {
 	Log string `json:"log"`
 
 	agents []mcpcore.HTTPAgent // Agents, разобранные
+	stats  *mcpcore.Stats      // счёт для MetricsListen; nil — страницы нет
 }
 
 // Approvals — раздел "approvals": служба одобрений esapprove, чьим решениям
@@ -373,8 +379,8 @@ func loadConfig(path string) (*Config, error) {
 		if c.Agent == "" {
 			errs = append(errs, errors.New("agent: name the agent (it goes into every receipt, and the rules know it by this name)"))
 		}
-		if c.TLSCert != "" || c.TLSKey != "" || len(c.Agents) > 0 || c.UsersFile != "" || len(c.AllowedOrigins) > 0 || c.IdleClose != nil {
-			errs = append(errs, errors.New("tls_cert, tls_key, agents, users_file, allowed_origins and idle_close are for the network mode: set listen, or leave them out"))
+		if c.TLSCert != "" || c.TLSKey != "" || len(c.Agents) > 0 || c.UsersFile != "" || len(c.AllowedOrigins) > 0 || c.IdleClose != nil || c.MetricsListen != "" {
+			errs = append(errs, errors.New("tls_cert, tls_key, metrics_listen, agents, users_file, allowed_origins and idle_close are for the network mode: set listen, or leave them out"))
 		}
 	} else {
 		errs = append(errs, c.network()...)
@@ -607,6 +613,12 @@ func (c *Config) network() []error {
 	case c.TLSCert == "" && !loopback(host):
 		errs = append(errs, fmt.Errorf("listen %s is not a loopback address: the agents' tokens, their SQL and the rows of the database go over it, so it needs tls_cert and tls_key", c.Listen))
 	}
+	if c.MetricsListen != "" {
+		if err := metrics.CheckAddr(c.MetricsListen); err != nil {
+			errs = append(errs, fmt.Errorf("metrics_listen %q: %w", c.MetricsListen, err))
+		}
+		c.stats = mcpcore.NewStats()
+	}
 	if len(c.Agents) == 0 && c.UsersFile == "" {
 		errs = append(errs, errors.New("agents: name at least one agent and the SHA-256 of its token (esmcp -new-token prints a token and its hash), or give users_file"))
 	}
@@ -788,7 +800,7 @@ func main() {
 			d.AppName = "esmcp/" + agent
 		}
 		mc := mcpserver.Config{
-			Agent: agent, Rules: grant(agent), Approvals: approvals, StatementTimeout: cfg.StatementTimeout.D(), LockTimeout: cfg.LockTimeout.D(),
+			Agent: agent, Rules: grant(agent), Approvals: approvals, Stats: cfg.stats, StatementTimeout: cfg.StatementTimeout.D(), LockTimeout: cfg.LockTimeout.D(),
 			ReplyTimeout: cfg.ReplyTimeout.D(),
 			Pooler:       cfg.Pooler, AppName: d.AppName, Slots: slots,
 			ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, PGSource: cfg.PGSource, Version: version.String("esmcp"),
@@ -866,7 +878,7 @@ func serve1C(cfg *Config, key ed25519.PrivateKey, people *users.List, grant func
 	o := cfg.OneC
 	hc, err := o.client()
 	fail(err)
-	mc := mcp1c.Config{URL: o.URL, User: o.User, Password: o.Password, HTTP: hc, Kept: bell.kept(cfg),
+	mc := mcp1c.Config{URL: o.URL, User: o.User, Password: o.Password, HTTP: hc, Kept: bell.kept(cfg), Stats: cfg.stats,
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway, Source: o.Source, Version: version.String("esmcp")}
 	if o.ActionTimeout != nil {
 		mc.ActionTimeout = o.ActionTimeout.D()
@@ -1109,6 +1121,15 @@ func serveHTTP(ctx context.Context, cfg *Config, people *users.List, core func(s
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
 		TLSConfig: tc,
 		ErrorLog:  slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+	if cfg.MetricsListen != "" {
+		cfg.stats.Expect(core("esmcp")) // инструменты у всех агентов одни: годится любое имя
+		stop, addr, err := metrics.Listen(cfg.MetricsListen, func() []metrics.Family { return cfg.stats.Metrics(cfg.Service, cfg.Receipts) })
+		if err != nil {
+			return fmt.Errorf("metrics_listen: %w", err)
+		}
+		defer stop()
+		log.Info("metrics", "listen", addr)
 	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {

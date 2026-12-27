@@ -8,6 +8,7 @@ The store encrypts every record with keys of its own. This page is for the admin
 
 - [The keys](#the-keys)
 - [Where the keys lie](#where-the-keys-lie)
+- [Copies of the office server](#copies-of-the-office-server)
 - [When a key or a disk is lost](#when-a-key-or-a-disk-is-lost)
 - [When a key is stolen](#when-a-key-is-stolen)
 - [How long a month is kept](#how-long-a-month-is-kept)
@@ -53,7 +54,7 @@ Other programs have keys of their own: the [gateway's receipt key](receipts.md#k
 
 **Never keep `keyring.dat` and a root key together.** Whoever has both opens every month in that file. The store refuses settings in which one directory would hold both `keyring.dat` (or its copy) and a root key, or in which one of these directories lies inside the other.
 
-**Keep no other copy of the root keys.** Take no backup and no snapshot of `roots_dir` or of the mirror. An old root key together with an old `keyring.dat` still opens a destroyed month key. So a destruction is only as final as your control over those copies.
+**Keep no other copy of the root keys.** Take no backup and no snapshot of `roots_dir` or of the mirror. An old root key together with an old `keyring.dat` still opens a destroyed month key. So a destruction is only as final as your control over those copies. The nightly copy of an office server is such a copy: [Copies of the office server](#copies-of-the-office-server).
 
 ### The copy in `keys.backup_dir`
 
@@ -71,6 +72,14 @@ When the directory cannot be reached, a change of a key still takes effect. The 
 - When the copy of the current root key is missing in one of them, the store writes it again, at start and every minute. When one copy is damaged, the store reads the other.
 - The store never creates the mirror directory, and `init` does not create it either: a missing directory looks like an unmounted disk. Create it yourself, on the mounted disk. The same is true for `keys.backup_dir`.
 - A mirror that cannot be reached does not stop the store. But no destruction is final until both directories can be listed. `status` shows this as `roots_unreachable`.
+
+## Copies of the office server
+
+The [nightly copy of an office server](backup.md) holds everything that is on it. When the evidence store runs on that machine, one file has `keyring.dat`, the root keys, `sign.key` and `copy.key` together. This breaks the two rules above on purpose: this one file has to bring the whole server back.
+
+- **Whoever opens such a copy can read every record the store could read that night.** Encrypt the copies (`--password-file`), and keep the password apart from them.
+- **A destroyed month can still be read from the copies made before its destruction.** It is gone for good when these copies are gone too. The nightly run deletes them after as many nights as `keep` says, but only those of a machine with the same name: after a restore, delete the copies of the old server yourself. To have it at once, make a new copy (`sudo esbackup now`) and delete the older ones, wherever you have carried them.
+- **When months have to disappear on an exact day**, put the store on [a machine of its own](install-linux.md#the-store-on-a-machine-of-its-own). The copy of the office server then has none of its keys.
 
 ## When a key or a disk is lost
 
@@ -100,6 +109,7 @@ When the directory cannot be reached, a change of a key still takes effect. The 
 | A root key and a `keyring.dat` of the same time | Every month key in that file, and with it the bodies of those months in any copy of the evidence log. A later destruction does not take this back | Control over the copies of both |
 | `sign.key` | They can sign a second version of the chain. The bodies stay closed | [Witnesses](witnesses.md), time-stamps, and the promises that the collectors hold |
 | `copy.key` and the remote copy | Source names, record numbers and receive times. The bodies stay closed | Access rights on the copy |
+| A nightly copy of an office server with the store on it, and its password if it has one | All the keys above as they were that night, and every record the store could read then | The password, kept apart from the copies |
 | A record key from a bundle | The body of that one record | Give a bundle with `-dek` only to its auditor |
 
 The store has no command that replaces `sign.key`, and none that replaces the root key on request. A store with another signing key is a new store with a new chain. The root key changes each time the store destroys a month key.

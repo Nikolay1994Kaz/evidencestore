@@ -10,7 +10,7 @@ The other programs have their settings on their own pages: [the gateway](gateway
 
 - [Rules for both files](#rules-for-both-files): [where the files are](#where-the-files-are)
 - [Store](#store): [example](#example-of-the-stores-file), [main settings](#main-settings), [certificates](#certificates), [chain and time-stamps](#chain-and-time-stamps), [when the intake accepts records](#when-the-intake-accepts-records), [a second time-stamp service](#a-second-time-stamp-service), [keys, copy, witnesses and seal](#keys-copy-witnesses-and-seal), [sources](#sources), [whose a line is](#whose-a-line-is), [values the store refuses](#values-the-store-refuses), [files in `data_dir`](#files-in-data_dir)
-- [Collector](#collector): [example](#example-of-the-collectors-file), [settings](#settings-of-the-collector), [inputs](#inputs), [several sources in one process](#several-sources-in-one-process), [a renewed certificate](#a-renewed-certificate-of-the-collector), [delivery and promises](#delivery-and-promises), [one installation for each source](#one-installation-for-each-source), [heartbeat](#heartbeat), [how log files are followed](#how-log-files-are-followed), [files in `spool_dir`](#files-in-spool_dir)
+- [Collector](#collector): [example](#example-of-the-collectors-file), [settings](#settings-of-the-collector), [inputs](#inputs), [several sources in one process](#several-sources-in-one-process), [a renewed certificate](#a-renewed-certificate-of-the-collector), [delivery and promises](#delivery-and-promises), [one installation for each source](#one-installation-for-each-source), [a spool from an old copy](#when-the-spool-comes-from-an-old-copy), [heartbeat](#heartbeat), [how log files are followed](#how-log-files-are-followed), [files in `spool_dir`](#files-in-spool_dir)
 - [The 1C event log](#the-1c-event-log)
 - [Check that it works](#check-that-it-works)
 - [If something goes wrong](#if-something-goes-wrong)
@@ -431,7 +431,7 @@ Take the line with the record's `seq` from `promises.jsonl` and save it as a fil
 
 The store checks that one installation of the collector, and only one, writes a source.
 
-**Record numbers.** The collector stops when the store already holds the numbers it would give out. This happens when `spool_dir` was restored from an old copy (a VM snapshot, a backup), or when a copy of the same installation runs next to it. The store checks too: it compares every record sent again under a taken number with the one it accepted.
+**Record numbers.** The collector stops when the store already holds the numbers it would give out. This happens when `spool_dir` was restored from an old copy (a VM snapshot, a backup) and [the collector was not told](#when-the-spool-comes-from-an-old-copy), or when a copy of the same installation runs next to it. The store checks too: it compares every record sent again under a taken number with the one it accepted.
 
 - With another body the store refuses the batch (`409`, `"code": "seq_conflict"`) and writes a conflict event into the chain.
 - The store also refuses a repeated record that it cannot compare, because the key of its month waits for destruction or is destroyed. After a cancelled destruction the store takes the record. The store names the reason, and the collector writes it to its log.
@@ -461,6 +461,34 @@ If `spool_dir/spool/` is gone while `state.json` or `files.json` is still there,
 Without a backup, empty `spool_dir` and [bind the new installation](#accept-a-reinstalled-collector). The collector then goes on from the store's last number and skips the lines that were not delivered. With `from_start` it sends the whole log again under new numbers, and the store holds duplicates.
 
 Emptying `spool_dir` also removes the collector's journal of chain heads and its conflict file ([Collectors as witnesses](witnesses.md#collectors-as-witnesses)). Move them aside first if you keep them as evidence.
+
+#### When the spool comes from an old copy
+
+A machine was brought back from last night's copy. Its collector knows the place it had reached that night. The lost one went on, and the store has its records. The collector must neither use their numbers again nor send the log a second time. And a line that a program has written here since then must not get a number that the store has for another line: it would look delivered and be lost.
+
+[`install.sh --restore`](backup.md) does these steps for an office server. For a collector you installed by hand:
+
+1. Put `spool_dir` and the log files of the copy back, with their times (`cp -a`, `rsync -a`, `tar`; a snapshot of a machine keeps them). Do not start the collector, nor the program that writes the log.
+2. Tell the collector, once, as its user. `-copied` is when the copy was finished, by the clock of the lost machine:
+
+   ```sh
+   escollect -config app-1.json -restored -copied 2026-12-27T03:00:00Z
+   ```
+
+   It finds the files it was reading by their names and contents, reads what is in them and was not read yet, and makes a new epoch. Then it prints the command for the store's host. With several sources, it does this for each, and one that cannot go on does not hold the others.
+3. If the program writes [receipts](receipts.md), tell its journal too, before it starts: [After a restore from a copy](receipts.md#after-a-restore-from-a-copy).
+4. On the store's host, run the `sources bind` command it printed. From then on the store refuses the lost machine, should somebody switch it on again.
+5. Start the program and the collector.
+
+At its first contact the collector asks the store for the last number it has, and goes on after it. It always leaves one number out: how many lines the lost machine wrote and did not send, nobody knows, and the gap in the chain says so. Until the store answers and accepts it, the collector waits and tries again.
+
+**When the program or the collector has worked here already** (a machine that was put back from a snapshot starts everything by itself), the steps are the same: stop the collector and run the command. It sees by the times of the files that they were written after the copy. It sends such lines under new numbers, after the gap, and says how many there are. Those of them that were in the copy already may reach the store twice. That is why `-copied` has to be the time of the copy, and not of the restore: with a later time the collector takes the new lines for old ones.
+
+**When the log is lost for good**, the command refuses, because it cannot tell a lost log from a disk that is not connected yet. Until it goes through, this source stands still (`the source stands still` in the log), and the others work. Put the log back and run the command again, or add `-logs-lost`: the collector goes on without the old log and reads the new one from its start.
+
+The same command run once more changes nothing.
+
+`-with-store` is for a store that was restored from the same copy: the epoch stays, and there is nothing to run on its host.
 
 ### Heartbeat
 
@@ -675,7 +703,9 @@ read 128 new records, delivered up to seq 128, pending 0
 | `certificate of "…" is not the pinned one` | `cert_sha256` names another certificate | Put the new fingerprint into the store's file and restart the store |
 | `store presents another public key than the pinned one` | `store_key` is wrong, or another server answers in the store's place | Compare it with `public_key` in `evidencestore status` on the store's host |
 | `the store binds the source to another collector installation` | The collector was reinstalled, or somebody else uses its certificate | [Accept a reinstalled collector](#accept-a-reinstalled-collector) |
-| `the store holds seqs this collector never issued` | `spool_dir` is an old copy, or a second collector runs with this certificate | Stop the second one. An old copy counts as a lost spool: [When the spool is lost](#when-the-spool-is-lost) |
+| `the store holds seqs this collector never issued` | `spool_dir` is an old copy, or a second collector runs with this certificate | Stop the second one. For an old copy: [When the spool comes from an old copy](#when-the-spool-comes-from-an-old-copy). The steps are right also when the program has written since |
+| `waiting for the store`, `the server was restored from a copy, and this collector goes on when the store says …` | The machine came back from a copy, and the store has not accepted it yet | Run the `sources bind` command that the restore printed, on the store's host. The collector goes on by itself |
+| `the source stands still`, `… until escollect -restored goes through` | The machine came back from a copy, and the log this source was reading is not here | Put the log back, or add `-logs-lost`: [When the spool comes from an old copy](#when-the-spool-comes-from-an-old-copy) |
 | `the store refused a resend under a taken seq` | The same causes, or the key of the month is closed | The line names the reason |
 | `the spool is empty, but state.json or files.json (input.json) is there` | The spool was lost | [When the spool is lost](#when-the-spool-is-lost) |
 | `log file does not exist (yet)`, `no log files match the glob (yet)` | A wrong path, or the application has not written yet | Check the path and the rights of the collector's user |

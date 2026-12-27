@@ -68,6 +68,7 @@ The reasons say what the check found, or why a request went to the office's own 
 | «тот же разговор» | Something private was earlier in the same conversation. The card opens the request where it was |
 | «свой сервер» | The route leads to the office's own model anyway |
 | «служебный запрос чата» | Open WebUI's own request, for a title or tags |
+| «облако не отвечало» | The cloud [did not answer](llm-gateway.md#when-the-cloud-does-not-answer), and the office's own model answered in its place. The card says why, and opens the request that the cloud did not take |
 
 «Облако» without a mark means that the gateway did not send the request elsewhere: it found nothing, or it did not check. The card says which.
 
@@ -183,6 +184,7 @@ A row is one action: when, who, in which system, the reason the agent gave, what
 
 - **A changed receipt is marked.** If a receipt was changed in the file, taken out of the middle of the chain or signed with another key, its signature or its link does not fit the public key. The row says «не цела» (not intact), and the header counts such receipts, except in your own journal. For the rest, the row goes by the receipts that did check. An action known only from such a receipt is shown by it, with the mark.
 - **A cut end is not seen here,** and neither is a file that somebody rewrote who holds the gateway's private key. That is what the [store](how-it-works.md) with its time-stamps is for. The page also does not check the terms of keys (`not_after`); the store does.
+- **A restore from a copy is named at the top:** «Сервер поднят … из копии от …». The page then has what was before the copy and what came after the restore. What the lost server did in between is not in these files. The store has it, if it was sent there in time ([How the journal shows it](backup.md#how-the-journal-shows-it)).
 - **The receipts say what the gateway saw.** The page does not know of a client that does not go through the gateway, or of a change that was made past the server. Such a change in PostgreSQL raises the collector's alert [`not-via-gateway`](postgres-collector.md#changes-past-the-gateway-and-the-receipts).
 
 ## Set it up
@@ -351,6 +353,8 @@ Outside the machine itself, `esview` accepts only a connection with TLS: `sslmod
 
 **When something fails.** While the database is down, the page answers `503`, and the receipts wait in the gateway's files. Nothing is lost or counted twice after a restart. If the database cannot hold a single receipt, because a number or a text does not fit, that receipt is left out: it is counted as not intact and named among the `problems` of `/api/status`. Any other refusal, such as a full disk or lost rights, stops the reading until it passes, and nothing is left out.
 
+**After a restore of the server from a copy** the database is newer than the files. It still has the requests from between the copy and the failure, which the files have not. The page reads the restored files from the beginning, because they are other files on the new disk, and counts the receipts it already has as not intact. To have a clean count, stop `esview`, drop its schema and start it: the list is then made from the files alone, without those requests.
+
 **After an update,** the first start may add columns and fill them from the receipts in the database: about four minutes for a million requests. New requests come to the page when that is done.
 
 **Reports.** `esview.requests` has a row for each request, and `esview.users` and `esview.user_models` hold the totals per employee:
@@ -381,11 +385,11 @@ Every call needs `Authorization: Bearer <token>` and shows what that person may 
 
 | Call | What it returns |
 |---|---|
-| `GET /api/status` | How many receipts were read, whoever's they are, how many are not intact, `problems`, and `since`, the time of the earliest request. For a person who sees only themselves: their own requests |
+| `GET /api/status` | How many receipts were read, whoever's they are, how many are not intact, `problems`, `since`, the time of the earliest request, and `restored`, when the server came back from a copy (`at`) and when that copy was made (`copied`). For a person who sees only themselves: their own requests |
 | `GET /api/me` | Who is looking, which departments they see, `own` when they see only themselves, `actions` when the page has servers' receipts |
 | `GET /api/users` | The employees with their totals. `silent` marks the silent ones, and `token_expired` a token past its term. People who never sent a request come last, with `requests` 0 |
-| `GET /api/requests?user=&department=&from=&to=&q=&route=&why=&session=&ticket=&before=&limit=` | The list. `route`: `local`, `cloud`, `refused`, `exposed`. `why`: a reason, such as `iin`, `card`, `sticky`, `route`, `task` |
-| `GET /api/requests/{req}` | One request with its whole text, its actions (`acts`) and, for one that followed its conversation to the office's own model, the request that sent it there (`cause`) |
+| `GET /api/requests?user=&department=&from=&to=&q=&route=&why=&session=&ticket=&before=&limit=` | The list. `route`: `local`, `cloud`, `refused`, `exposed`. `why`: a reason, such as `iin`, `card`, `sticky`, `route`, `task`, `down` |
+| `GET /api/requests/{req}` | One request with its whole text, its actions (`acts`) and, for one that followed its conversation to the office's own model, the request that sent it there (`cause`). While the cloud did not answer, `cause` is the attempt at the cloud, and that attempt has `instead`: the request that the office's own model answered |
 | `GET /api/routes?user=&department=&from=&to=&q=&session=&ticket=` | The counts: `{"cloud": 3, "local": 7, "refused": 1, "why": [{"kind": "iin", "n": 2}], "exposed": 1, "exposed_why": [{"kind": "phone", "n": 1}]}` |
 | `GET /api/tickets?user=&department=&from=&to=&q=` | The latest 200 tasks. `q` is a part of the number |
 | `GET /api/tickets/{number}?user=&department=&from=&to=` | One task: totals, `people`, `models`, `sessions`, `actions` |
@@ -435,6 +439,7 @@ In the list a row carries the first 2,000 bytes of the reason and of the error. 
 | The page shows nothing: `the database is not available` | Postgres is down | The page comes back with it. Nothing is lost |
 | Requests of the last days are not there after a restart | The list is in memory, and the gateway has deleted the rotated files | [The list in Postgres](#the-list-in-postgres) |
 | A request opens with the beginning of its text only | The file with the whole text was deleted. The list in memory keeps the first 1 KB | The store has the whole receipt |
+| «Сервер поднят … из копии от …» at the top | The server was restored from a copy, and its journal says so | Nothing. If nobody restored it, ask the administrator: somebody has the key of the gateway |
 | «не целы: N» in the header | Receipts do not fit the gateway's public key, or the chain has a gap | Check `gateway_key` first. Then compare with the store: [Bundles](bundles.md) |
 | A person works, but stands under «Молчат» | Their machine is not set up, or runs with old settings | [Employees' machines](employees-machines.md#if-something-goes-wrong) |
 

@@ -170,6 +170,10 @@ func (e *Entry) asked() bool {
 	return e.AgentID == "" && (e.Class == "" || e.Class == "main") && strings.TrimSpace(e.Text) != "" && !slices.Contains(clientNotes, strings.TrimSpace(e.Text))
 }
 
+// again — тот же вопрос второй раз: облако на него не ответило, и он ушёл к
+// локальной модели (Down.Of). Спросили его однажды (P-1102).
+func (e *Entry) again() bool { return e.Down != nil && e.Down.Of != "" }
+
 // anthropicAPI — формат, чей счёт токенов входа не включает кэш
 // (llmgate.APIAnthropic).
 const anthropicAPI = "anthropic"
@@ -313,7 +317,9 @@ func (ix *Index) OpenTicket(q Query) (TicketPage, bool, error) {
 			if q := ix.byReq[s.Req]; q == nil || e.Time.Before(q.Time) {
 				s.Req, s.Text = e.Req, clip(e.Text, causeLen)
 			}
-			s.Questions++
+			if !e.again() {
+				s.Questions++
+			}
 		}
 		if e.Client != "" && (s.Client == "" || e.Time.Before(s.First)) {
 			s.Client = e.Client

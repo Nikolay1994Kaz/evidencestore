@@ -138,7 +138,11 @@ You need four things: the copy, `keys.backup_dir`, the root keys (`roots_dir` or
 
    `restore` has put `copy.key` in place itself. If you rebuild `data_dir` without `restore`, copy `copy.key` into `data_dir` too. Without a mirror of the root keys, put the root keys back into `roots_dir`.
 
+   With `tsa.url` set to `"local"`, the store also needs the folder `tsa-local` of the old `data_dir`, and neither the copy nor `keys.backup_dir` has it. If it is lost, name a real time-stamp service in `tsa.url`: without the folder the store does not start.
+
 5. Start the store and [check it](#check-the-restored-store).
+
+**On an office server** that you bring back from [its nightly copy](backup.md), `install.sh --restore` prints steps 3 to 5 with the paths and the keys of that server filled in. Run them as printed.
 
 ### Check the restored store
 
@@ -163,6 +167,7 @@ You need four things: the copy, `keys.backup_dir`, the root keys (`roots_dir` or
 ### What a restore does not bring back
 
 - **Records after the last pass of the copy.** They are lost with the disk. The collectors keep the signed promises for them as proof. The next record or heartbeat of each source shows the gap in the chain.
+- **The place of a collector that came back from a copy too.** It has to be told, best before its first start: `escollect -restored` ([When the spool comes from an old copy](configuration.md#when-the-spool-comes-from-an-old-copy)). `install.sh --restore` does this for an office server.
 - **A binding of a collector made after the last pass.** The restored store binds this source to the first installation that contacts it. If this was the wrong one, the right one is refused. Accept it with `sources bind` ([Accept a reinstalled collector](configuration.md#accept-a-reinstalled-collector)).
 - **Time-stamps and signatures of the witnesses after the last pass** ([Known limitations](limitations.md#damage-and-restore)).
 

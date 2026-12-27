@@ -106,6 +106,7 @@ A field that has nothing to say is left out.
 | `class`, `prompt_id`, `agent_id` | From Claude Code, when it sends them: the kind of the request, the number of the person's question, and the subagent that sent it. The main conversation has no `agent_id`. From Open WebUI, `class` is the kind of its own request (`X-OpenWebUI-Task`) |
 | `ticket` | The [task number](task-numbers.md#what-the-receipt-says) that the person named |
 | `task` | `true`: a request that Open WebUI made for itself, such as a title. The gateway sent it to the local model, uncounted: [The chat](chat.md) |
+| `down` | The request went to the local model because the cloud did not answer: [see below](#an-answer-in-place-of-the-cloud) |
 
 `session` comes from the headers `X-Claude-Code-Session-Id` (Claude Code), `Session-Id` (Codex, `session_id` in versions before 0.172) and `X-OpenWebUI-Chat-Id` (Open WebUI), in this order. The gateway leaves out a value of these client headers that is longer than 128 characters or has unusual characters in it.
 
@@ -134,6 +135,23 @@ A body that is compressed or `unparsed` was forwarded as it was.
 | `seen` | The gateway knows of the question from the client's log or from the browser extension: who said so, and what the check found. The fields are explained in [Observation](observation.md#reference-the-receipts-of-observation) and [The browser](browser.md#what-a-receipt-holds) |
 | `files` | From the browser: the name, the type, the size and the SHA-256 of each file that the person attached |
 
+### An answer in place of the cloud
+
+On a route with [`when_down`](llm-gateway.md#when-the-cloud-does-not-answer) the office's own model answers while the cloud does not. A request that the cloud did not take is then in the journal twice, with two receipts each: the attempt at the cloud, which ends with an error, and the request to the local model. The attempt is one, however many times the gateway asked: `tries` in its response receipt says how many. The request to the local model has `down`:
+
+```json
+"req": "9b1f0c77d2e4a816", "route": "/anthropic", "upstream": "127.0.0.1:4000",
+"down": {"why": "unreachable", "of": "c64b5432cafbd705"}
+```
+
+| Field of `down` | What it holds |
+|---|---|
+| `why` | `unreachable`: there was no connection to the API, or it broke before the answer. `status 529` and the like: the API refused. `overloaded`: it said so in a stream that had begun |
+| `of` | The `req` of the attempt at the cloud that this request took the place of. Without it there was no attempt: the gateway knew already that the cloud was down |
+| `sticky` | `true`: the local model has answered in this conversation of an agent before, and it stays there. Then there is no `why` |
+
+To count what people asked, leave out the requests that another one names in `down.of`.
+
 ## Fields of the response receipt
 
 | Field | What it holds |
@@ -147,6 +165,7 @@ A body that is compressed or `unparsed` was forwarded as it was.
 | `stop` | Why the model stopped: Anthropic's `stop_reason`, `finish_reason` of Chat Completions, or the status of a Responses answer or the reason why it is incomplete |
 | `usage` | The tokens, as the API counts them: `in`, `out`, `cache_read`, `cache_write`. With OpenAI `in` includes `cache_read`, with Anthropic it does not. In observation also `cost_usd_micros`, the client's own count of the cost in millionths of a dollar |
 | `ms` | Milliseconds from the request to the end of the answer |
+| `tries` | How many times the gateway sent the request to the model, when it was more than once: it [asks a cloud that does not answer](llm-gateway.md#what-people-see) by itself, and sends a request once more when an open connection breaks under it. `status`, `error` and the answer are those of the last time |
 | `complete` | `true`: the answer reached its end |
 | `exposed` or `checked` | On a route without a local model: the kinds and counts of private data in the whole body of the request, or that the whole body was read and nothing was found |
 | `note` | `true`: the gateway added its [note](chat.md#what-the-chats-people-are-told) to the answer in the chat. `answer`, `bytes` and `sha256` are of the model's answer, without the note |
@@ -158,7 +177,7 @@ A body that is compressed or `unparsed` was forwarded as it was.
 
 | `error` | What happened |
 |---|---|
-| `upstream-unreachable` | The gateway could not reach the model API |
+| `upstream-unreachable` | The gateway could not reach the model API, or the connection broke before the answer began. In the second case the API may have got the request |
 | `client-gone` | The client left before the answer began |
 | `refused` | The [rules](rules.md) refused the request. It did not leave the office |
 | `not-forwarded` | The request receipt was written, but its flush to the disk failed. The gateway refused the request with `503` and did not forward it. When the head of the chain cannot be written, there is no receipt at all, and the request is refused in the same way |
