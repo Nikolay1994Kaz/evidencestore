@@ -28,6 +28,10 @@ package llmgate
 // человеке и виде — не чаще ExposedEvery: сколько разговоров при этом
 // пропущено, скажет следующая. Счёт — в памяти: после перезапуска шлюза
 // тревога о разговоре, который ещё идёт, придёт снова.
+//
+// УШЛО ИЛИ МОГЛО УЙТИ (Exposure.BrokeOff, P-1068). Запрос начали отправлять, и связь
+// оборвалась до ответа: дошёл ли он, шлюз не знает. Тревога та же, слова другие, и
+// «ушло» она собой не закрывает: оборвавшийся запрос клиент шлёт ещё раз сам.
 
 import (
 	"runtime"
@@ -67,6 +71,9 @@ type Exposure struct {
 	// у запроса через шлюз — маршрут («/anthropic»).
 	Client string
 	Found  []FindCount
+	// BrokeOff — личное могло уйти, а могло и нет: запрос начали отправлять, и связь
+	// оборвалась раньше ответа.
+	BrokeOff bool
 	// More — сколько разговоров этого человека с личным прошло без тревоги с
 	// прошлой: тревога о том же виде идёт не чаще ExposedEvery.
 	More int
@@ -75,9 +82,29 @@ type Exposure struct {
 // exposures — что о личном уже сказано.
 type exposures struct {
 	mu    sync.Mutex
-	talks map[string]time.Time // человек, разговор и вид — когда замечено
-	last  map[string]time.Time // человек и вид — когда была тревога
-	more  map[string]int       // человек — разговоров без тревоги
+	talks map[string]saidAt // человек, разговор и вид — когда замечено
+	last  map[string]saidAt // человек и вид — когда была тревога
+	more  map[string]int    // человек — разговоров без тревоги
+}
+
+// saidAt — когда сказано: at — любыми словами, sure — что ушло наверняка.
+type saidAt struct{ at, sure time.Time }
+
+// covers — о таком, как x, уже сказано, и с тех пор не прошло keep.
+func (s saidAt) covers(x Exposure, keep time.Duration) bool {
+	if x.BrokeOff {
+		return x.At.Sub(s.at) < keep
+	}
+	return x.At.Sub(s.sure) < keep
+}
+
+// with — теперь сказано и о x.
+func (s saidAt) with(x Exposure) saidAt {
+	s.at = x.At
+	if !x.BrokeOff {
+		s.sure = x.At
+	}
+	return s
 }
 
 // expose поднимает тревогу о личном, ушедшем в облако, если о нём ещё не
@@ -98,16 +125,16 @@ func (g *Gateway) expose(x Exposure, talk string) {
 	s := &g.exposed
 	s.mu.Lock()
 	if s.talks == nil {
-		s.talks, s.last, s.more = map[string]time.Time{}, map[string]time.Time{}, map[string]int{}
+		s.talks, s.last, s.more = map[string]saidAt{}, map[string]saidAt{}, map[string]int{}
 	}
 	fresh, due := false, false
 	for _, f := range x.Found {
 		key := x.User + "\x00" + talk + "\x00" + f.Kind
-		if at, ok := s.talks[key]; ok && x.At.Sub(at) < exposedKeep {
+		if s.talks[key].covers(x, exposedKeep) {
 			continue
 		}
-		s.talks[key], fresh = x.At, true
-		if at, ok := s.last[x.User+"\x00"+f.Kind]; !ok || x.At.Sub(at) >= g.cfg.ExposedEvery {
+		s.talks[key], fresh = s.talks[key].with(x), true
+		if !s.last[x.User+"\x00"+f.Kind].covers(x, g.cfg.ExposedEvery) {
 			due = true
 		}
 	}
@@ -117,7 +144,8 @@ func (g *Gateway) expose(x Exposure, talk string) {
 		s.more[x.User]++
 	default:
 		for _, f := range x.Found {
-			s.last[x.User+"\x00"+f.Kind] = x.At
+			key := x.User + "\x00" + f.Kind
+			s.last[key] = s.last[key].with(x)
 		}
 		x.More = s.more[x.User]
 		delete(s.more, x.User)
@@ -131,12 +159,12 @@ func (g *Gateway) expose(x Exposure, talk string) {
 
 // prune держит память о сказанном в пределе. Под mu.
 func (s *exposures) prune(now time.Time) {
-	for _, m := range []map[string]time.Time{s.talks, s.last} {
+	for _, m := range []map[string]saidAt{s.talks, s.last} {
 		if len(m) <= maxExposed {
 			continue
 		}
-		for k, at := range m {
-			if now.Sub(at) >= exposedKeep/2 {
+		for k, v := range m {
+			if now.Sub(v.at) >= exposedKeep/2 {
 				delete(m, k)
 			}
 		}

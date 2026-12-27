@@ -69,7 +69,7 @@ The gateway reads one JSON file, named with `-config`. Without `-config` it take
    Restart-Service esgate
    ```
 
-   While it stops, the gateway takes no new requests and gives the answers in flight 30 seconds to end. An answer that still runs after that is cut off. At the start it reads the receipts of the day first, and its port stays closed meanwhile: about 2 seconds after 5,000 requests that day, 7 after 20,000. Restart outside working hours if you can.
+   While it stops, the gateway takes no new requests and gives the answers in flight 30 seconds to end. An answer that still runs after that is cut off. The new process opens its port at once and then reads the receipts of the day: about a second after 20,000 requests. A request that comes meanwhile waits for its answer and is not refused. The log says `esgate is listening` when the reading is done. Restart outside working hours if you can.
 
 The check does everything that a start does, but it opens no port and creates nothing. It cannot see two things: a port that another program has taken, and, when another account runs it, what the account of the service may read. `-pubkey` is not a check: it stops before the users file and the certificate are read.
 
@@ -278,7 +278,7 @@ The section `notify` tells a person two things:
 | `url` | URL | `slack`, `json` | The address of the incoming webhook, `https`, or `http` to a loopback address. With `telegram`, only the address of a Bot API server of your own |
 | `token`, `chat` | strings | `telegram` | The bot's token from @BotFather, and the id of the chat or `@channel`. The bot has to be a member of the chat |
 
-A target of the type `json` gets an object with `text`, `title` and `events`.
+A target of the type `json` gets an object with `text`, `title` and `events`. In an event about private data, `request.broke_off` is `true` when the connection broke off before an answer: the data may have gone, and it may not.
 
 **How an alert travels.** The gateway writes the alert into its file first and sends it then. A messenger that is down gets it later: the gateway tries again after 2 seconds, then less and less often, up to every 5 minutes. When more than 20 alerts wait for a target, the older ones come as one summary and the last 10 one by one. A target that you add later does not get the alerts from before its first start. The gateway uses the proxy of its environment.
 

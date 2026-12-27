@@ -113,8 +113,8 @@
   {
    "name": "D15 своя модель не ответила — недоступно облако",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\t\tif kind == \"upstream-unreachable\" && !ex.local() {\n",
-   "new": "\t\tif kind == \"upstream-unreachable\" {\n"
+   "old": "\t\tif kind != outcomeClientGone && !ex.local() {\n",
+   "new": "\t\tif kind != outcomeClientGone {\n"
   },
   {
    "name": "D116 подсчёт токенов уходит из-за отказов модели",
@@ -743,8 +743,8 @@
   {
    "name": "D66 после перезапуска отменённая попытка снова в счёте",
    "file": "internal/llmgate/rules.go",
-   "old": "\t\t\t\treplaced[b.Down.Of] = true\n",
-   "new": "\t\t\t\treplaced[b.Down.Of] = false\n"
+   "old": "\t\t\t\treplaced[t.of] = true\n",
+   "new": "\t\t\t\treplaced[t.of] = false\n"
   },
   {
    "name": "D163 после перезапуска счёт — наибольший номер",

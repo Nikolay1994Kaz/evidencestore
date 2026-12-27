@@ -371,6 +371,8 @@ type Collector struct {
 	// ещё видит, по inode (ReadOnce).
 	files     map[uint64]*tracked
 	firstPass bool // первый проход после запуска: новые файлы — не «из прошлого»
+	begun     bool // первый запуск решил, откуда читать файлы (begin)
+	unsaved   bool // увиденное ждущим на диск ещё не легло (notice)
 
 	spool    *evlog.Log
 	sentPos  uint64 // позиция в буфере: всё до неё включительно доставлено
@@ -760,8 +762,10 @@ func (c *Collector) load() error {
 			"lines not yet delivered are skipped — or, with from_start, the whole log is delivered again under new numbers (duplicates). " +
 			"An emptied spool_dir is a new collector installation: the store refuses it until the operator binds it (the command is in the refusal)")
 	case n == 0:
-		c.sentPos = c.spool.Next() - 1 // первый запуск
-		clear(c.files)
+		c.sentPos = c.spool.Next() - 1 // первый запуск, или он ждал хранилище
+		if c.begun, err = c.begunBefore(); err != nil {
+			return err
+		}
 	case !filesFound && !started:
 		return errors.New("collector: files.json (input.json) is missing and the spool no longer holds the start record: read positions are unknown")
 	case !filesFound && !startFound:
@@ -945,7 +949,7 @@ func (c *Collector) fetchState(ctx context.Context, issued uint64) (stateRespons
 		if err := epochRefused(resp, body); err != nil {
 			return st, err
 		}
-		return st, fmt.Errorf("collector: state: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return st, &stateError{resp.StatusCode, fmt.Sprintf("collector: state: %s: %s", resp.Status, strings.TrimSpace(string(body)))}
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&st); err != nil {
 		return st, err
@@ -960,10 +964,11 @@ func (c *Collector) fetchState(ctx context.Context, issued uint64) (stateRespons
 
 // Bootstrap сверяется с хранилищем при запуске.
 //
-// Первый запуск: номер продолжается с последнего принятого хранилищем
-// (после переустановки сборщика нумерация не начнётся заново), место
-// чтения — конец файла (или начало с from_start); то и другое ложится в
-// буфер записью «старт». Без хранилища первый запуск невозможен.
+// Первый запуск: место чтения — конец файла (или начало с from_start), каким он
+// был при запуске (begin); номер продолжается с последнего принятого хранилищем
+// (после переустановки сборщика нумерация не начнётся заново). То и другое ложится
+// в буфер записью «старт». Без хранилища номера нет: первый запуск его ждёт
+// (errWait), если ожидание поможет (passing).
 //
 // Повторный: нумерация идёт из буфера, и хранилище может быть недоступно —
 // записи подождут. Хранилище, которое помнит больше выданных номеров, —
@@ -978,18 +983,30 @@ func (c *Collector) Bootstrap(ctx context.Context) error {
 	if c.rest != nil && c.rest.Refused != "" {
 		return errWait{standsStill, errors.New(c.rest.Refused)}
 	}
-	restored := c.rest.waits()
+	restored, first := c.rest.waits(), c.nextSeq == 0
+	if first {
+		if err := c.begin(ctx); err != nil {
+			return err
+		}
+	}
 	st, err := c.fetchState(ctx, 0)
 	if restored && err != nil && !errors.Is(err, ErrStoreKey) {
 		return errWait{waitsForStore, err}
 	}
+	if first && err != nil {
+		if passing(err) || ctx.Err() != nil {
+			return errWait{waitsToBegin, err}
+		}
+		c.giveUp(ctx)
+		return err
+	}
 	if errors.Is(err, ErrStoreKey) || errors.Is(err, ErrEpoch) {
 		return err
 	}
-	if restored && c.nextSeq != 0 {
+	if restored && !first {
 		return c.resume(st.LastSeq)
 	}
-	if c.nextSeq != 0 {
+	if !first {
 		switch {
 		case err != nil:
 			c.log.Warn("store unreachable at start; records wait in the spool", "err", err)
@@ -1004,9 +1021,6 @@ func (c *Collector) Bootstrap(ctx context.Context) error {
 		}
 		return nil
 	}
-	if err != nil {
-		return err
-	}
 	c.nextSeq, c.acked = st.LastSeq+1, st.LastSeq
 	if c.cfg.FromStart && st.LastSeq > 0 {
 		c.log.Warn("from_start, but the store already holds records of this source: lines it has will come again under new numbers",
@@ -1016,16 +1030,6 @@ func (c *Collector) Bootstrap(ctx context.Context) error {
 		// Место входа на первом запуске — ноль; снимок — до записи «старт»,
 		// как реестр файлов: по нему видно, чей это буфер.
 		if err := c.saveInput(false); err != nil {
-			return err
-		}
-	} else {
-		if err := c.registerExisting(); err != nil {
-			return err
-		}
-		// Реестр первого запуска — в отдельный файл до записи «старт»: он нужен,
-		// если упасть после «старт», до files.json, а в запись буфера тысячи
-		// файлов под маской не уместились бы.
-		if err := c.persist("start", func() error { return writeJSON(c.startPath(), c.fileList()) }); err != nil {
 			return err
 		}
 	}
@@ -1054,7 +1058,7 @@ func (c *Collector) registerExisting() error {
 		return err
 	}
 	for _, f := range seen {
-		t := &tracked{ino: f.ino, path: f.path, head: fileHead(f.path), mtime: f.mtime, birth: birthAt(f.path, f.ino), size: -1}
+		t := c.registered(f)
 		if !c.cfg.FromStart {
 			t.off = lastLineEnd(f.path, f.size)
 		}
@@ -1063,29 +1067,9 @@ func (c *Collector) registerExisting() error {
 	return nil
 }
 
-// boot — Bootstrap, а у сервера, поднятого из копии, — пока хранилище не ответит
-// и не примет новую установку (errWait): выйди сборщик, systemd через несколько
-// попыток бросил бы его поднимать, и после sources bind пришлось бы идти на
-// офисный сервер ещё раз. Так же стоит источник, которому Restored отказал:
-// остальных он не держит.
-func (c *Collector) boot(ctx context.Context) error {
-	for pause := min(time.Second, restoredPause); ; pause = min(2*pause, restoredPause) {
-		err := c.Bootstrap(ctx)
-		var wait errWait
-		if !errors.As(err, &wait) || ctx.Err() != nil {
-			return err
-		}
-		c.publish()
-		what := "waiting for the store"
-		if c.rest.Refused != "" {
-			what = "the source stands still"
-		}
-		c.log.Warn(what, "why", err, "retry_in", pause)
-		select {
-		case <-ctx.Done():
-		case <-time.After(pause):
-		}
-	}
+// registered — запись реестра для файла f, который ещё не открывали: с начала.
+func (c *Collector) registered(f globFile) *tracked {
+	return &tracked{ino: f.ino, path: f.path, head: fileHead(f.path), mtime: f.mtime, birth: birthAt(f.path, f.ino), size: -1, lsize: f.size}
 }
 
 // Run читает вход и отправляет пачки до отмены ctx.
@@ -1534,9 +1518,10 @@ func (c *Collector) newerListed(t *tracked) bool {
 
 // replaced — на месте файла (тот же inode, тот же дескриптор) другое
 // содержимое: первая строка не та (copytruncate, файл успел дорасти до
-// прежнего места). Первую строку не прочитать — «не знаю», а не «подменён».
+// прежнего места). У файлов первого запуска она известна и раньше, чем прочитана
+// хоть одна. Первую строку не прочитать — «не знаю», а не «подменён».
 func (c *Collector) replaced(t *tracked) bool {
-	if t.off == 0 || t.head == "" {
+	if t.head == "" {
 		return false
 	}
 	return !headMatches(t.f, t.head)

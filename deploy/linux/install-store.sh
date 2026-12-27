@@ -269,9 +269,17 @@ def load(path):
         sys.exit("%s: %s" % (path, e))
 
 def save(path, value):
-    # На месте: владелец и права файла остаются.
+    # На месте: владелец и права файла остаются. То же самое не пишется: по времени
+    # файла видно, позже ли он, чем запуск его службы (newer).
+    text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return
+    except (OSError, ValueError):
+        pass
     with open(path, "w", encoding="utf-8") as f:
-        f.write(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+        f.write(text)
 
 def pairs(dsn):
     """Строка подключения libpq — словарь: key=value с кавычками или URL."""
@@ -416,6 +424,22 @@ elif cmd == "acked":
             print("%s=%d" % (os.path.basename(d), load(d + "/state.json").get("acked", 0)))
         except SystemExit:
             print(os.path.basename(d) + "=0")
+elif cmd == "late":
+    # Источники сборщика, которые ещё не начинали: до первого ответа хранилища он
+    # работает, но ничего не шлёт (P-1132). 3 — такие есть.
+    late = []
+    for s in load(sys.argv[2]).get("sources") or [load(sys.argv[2])]:
+        d = os.path.join(os.path.dirname(sys.argv[2]), s.get("spool_dir") or "")
+        try:
+            with open(d + "/input.json", encoding="utf-8") as f:
+                begun = json.load(f).get("started")
+        except (OSError, ValueError):
+            begun = os.path.exists(d + "/files.json")
+        if not begun:
+            late.append(os.path.basename(d.rstrip("/")))
+    if late:
+        print(", ".join(late))
+        sys.exit(3)
 PY
 
 # ---- что собирать на этой машине
@@ -537,6 +561,14 @@ LockPersonality=yes
 [Install]
 WantedBy=multi-user.target
 UNIT
+}
+# newer ФАЙЛ СЛУЖБА — настройки записаны позже, чем запущена служба: прошлый запуск этого
+# скрипта записал их и кончился раньше, чем её перезапустил, — так кончается первый
+# запуск с базой, у которой wal_level=replica (P-1152).
+newer() {
+	local at
+	at=$(TZ=UTC LC_ALL=C systemctl show -p ActiveEnterTimestamp --value "$2" 2>/dev/null) && [ -n "$at" ] && at=$(LC_ALL=C date -d "$at" +%s 2>/dev/null) || return 1
+	[ "$(stat -c %Y "$1")" -gt "$at" ]
 }
 account() {
 	getent passwd "$1" >/dev/null && return 0
@@ -743,7 +775,7 @@ after=""
 [ "$mode" != both ] || after=esstore.service
 unit escollect "escollect: the receipts of the office to the evidence store" escollect "$programs/escollect -config $col_etc/receipts.json" "$col_var" 30s "$hide" "$after"
 restart=()
-if [ "$changed" -eq 1 ] || ! cmp -s "$col_etc/receipts.json" "$work/receipts.before" || ! systemctl is-active --quiet escollect; then restart+=(escollect); fi
+if [ "$changed" -eq 1 ] || ! cmp -s "$col_etc/receipts.json" "$work/receipts.before" || newer "$col_etc/receipts.json" escollect || ! systemctl is-active --quiet escollect; then restart+=(escollect); fi
 
 trust=$store_etc/tsa-root.crt
 if [ "$mode" = both ] && [ ! -e "$trust" ]; then
@@ -770,7 +802,7 @@ for n in $(databases); do
 		die "the collector of the database $n is not set up (above)"
 	fi
 	unit "escollect-db-$n" "escollect: the changes of the database $n to the evidence store" escollect "$programs/escollect -config $c" "$col_var" 30s "$hide" "$after"
-	if [ "$changed" -eq 1 ] || ! cmp -s "$c" "$work/db.before" || ! systemctl is-active --quiet "escollect-db-$n"; then restart+=("escollect-db-$n"); fi
+	if [ "$changed" -eq 1 ] || ! cmp -s "$c" "$work/db.before" || newer "$c" "escollect-db-$n" || ! systemctl is-active --quiet "escollect-db-$n"; then restart+=("escollect-db-$n"); fi
 	if [ "$n" = "$database" ]; then
 		sql=$undo_etc/$n-setup.sql
 		[ "$mode" = both ] || sql=$col_etc/$n-setup.sql
@@ -843,16 +875,25 @@ if [ ${#restart[@]} -gt 0 ]; then
 	systemctl restart "${restart[@]}" || true
 fi
 sleep 4
-failed=""
+failed="" waits=""
 [ "$mode" = both ] && all=(esstore "${all[@]}")
 for s in "${all[@]}"; do
 	state=$(systemctl is-active "$s" 2>/dev/null || true)
-	printf '   %-28s %s\n' "$s" "$state"
+	late=""
+	case $s in
+	escollect) late=$(python3 -I "$py" late "$col_etc/receipts.json") || true ;;
+	escollect-db-*) late=$(python3 -I "$py" late "$col_etc/${s#escollect-}.json") || true ;;
+	esac
+	printf '   %-28s %s\n' "$s" "$state${late:+, but it has sent nothing yet: $late}"
 	if [ "$state" != active ]; then
 		if [ -n "$db_waits" ] && [ "$s" = "escollect-db-$database" ]; then continue; fi
 		failed="$failed $s"
-		journalctl -u "$s" -n 4 --no-pager -o cat 2>/dev/null | sed 's/^/     /' || true
+	elif [ -n "$late" ]; then
+		waits="$waits $s"
+	else
+		continue
 	fi
+	journalctl -u "$s" -n 4 --no-pager -o cat 2>/dev/null | sed 's/^/     /' || true
 done
 server=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["server"])' "$col_etc/connection.json")
 cat <<EOF
@@ -882,3 +923,4 @@ if [ -n "$db_waits" ]; then
 	printf '   systemctl restart escollect-db-%s   and delete that file: it holds the passwords of the two roles\n' "$database"
 fi
 [ -z "$failed" ] || die "not running:$failed. The reason is in the journal: journalctl -u NAME"
+[ -z "$waits" ] || die "nothing is sent yet:$waits. The store at $server has not taken the sources named above, and the reason is in the journal: journalctl -u NAME. If it does not answer, the collector waits for it and goes on by itself: what is written meanwhile is sent then"

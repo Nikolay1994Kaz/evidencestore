@@ -221,7 +221,7 @@ func TestDownUnderARandomLoad(t *testing.T) {
 		if of.replaced++; of.replaced > 1 {
 			t.Errorf("%s: %d replacements", d.Of, of.replaced)
 		}
-		if why := of.a; !(why.Error == "upstream-unreachable" || downStatus(why.Status) || slices.Contains(overloads, why.Error)) || why.Complete && why.Status == 200 {
+		if why := of.a; !(why.Error == "upstream-unreachable" || why.Error == "upstream-broke-off" || downStatus(why.Status) || slices.Contains(overloads, why.Error)) || why.Complete && why.Status == 200 {
 			t.Errorf("%s is replaced, and the cloud did answer it: %+v", d.Of, why)
 		}
 	}

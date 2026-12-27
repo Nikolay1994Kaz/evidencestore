@@ -21,10 +21,8 @@ package llmgate
 // что лежат на диске (restoreTickets).
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -309,30 +307,22 @@ func (g *Gateway) restoreTickets() (sessions int, err error) {
 	return len(g.tickets.held), nil
 }
 
+// ticketWords — без этого слова номера задачи в квитанции нет.
+var ticketWords = [][]byte{[]byte(`"ticket":{`)}
+
 // restore берёт номера сеансов из файла квитанций path, начиная с байта from.
 // Строка, которая не читается (и обрезанная началом from), пропускается.
 func (t *tickets) restore(path string, from int64, now time.Time) error {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil // квитанций ещё нет, или повёрнутый файл уже удалён
-	}
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return err
+	type named struct {
+		key string
+		heldTicket
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	_, err = gateway.ReadLines(f, min(from, fi.Size()), fi.Size(), func(line []byte, _ int64, long bool) {
-		if long || !bytes.Contains(line, []byte(`"ticket":{`)) {
-			return
-		}
+	return restoreLines(path, from, ticketWords, func(line []byte) (n named, ok bool) {
 		r, err := gateway.ParseReceipt(line)
 		if err != nil || r.Step != StepRequest || r.Time.After(now) || now.Sub(r.Time) >= ticketKeep {
-			return
+			return n, false
 		}
 		var b struct {
 			Req     string      `json:"req"`
@@ -343,20 +333,20 @@ func (t *tickets) restore(path string, from int64, now time.Time) error {
 			Ticket  *TicketNote `json:"ticket"`
 		}
 		if json.Unmarshal(r.Body, &b) != nil || b.Ticket == nil || b.Ticket.ID == "" || b.Session == "" {
-			return
+			return n, false
 		}
 		req := b.Ticket.Req
 		if b.Ticket.By != ticketBySession {
 			if askerOf(b.Class, b.AgentID, b.Task) != askedPerson {
-				return // этот номер сеанс и до перезапуска не держал
+				return n, false // этот номер сеанс и до перезапуска не держал
 			}
 			req = b.Req
 		}
-		key := r.Action + "\x00" + b.Session
-		if h, ok := t.held[key]; ok && r.Time.Before(h.at) {
+		return named{r.Action + "\x00" + b.Session, heldTicket{b.Ticket.ID, req, r.Time}}, true
+	}, func(n named) {
+		if h, ok := t.held[n.key]; ok && n.at.Before(h.at) {
 			return
 		}
-		t.hold(key, heldTicket{b.Ticket.ID, req, r.Time}, now)
+		t.hold(n.key, n.heldTicket, now)
 	})
-	return err
 }

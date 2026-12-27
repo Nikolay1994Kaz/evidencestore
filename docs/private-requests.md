@@ -305,6 +305,8 @@ The private values are hidden in these receipts too, also when the answer repeat
 
 **The request does not wait for the check.** Before the request leaves, the gateway checks only the new text of the person, some tens of kilobytes. It checks the whole body while the model answers, and writes the response receipt after that. The client gets its answer without waiting. The check takes about 0.3 seconds of one processor core for a megabyte of text. Until it ends, it holds the body in memory and one of the person's places in `max_requests_per_person`.
 
+**A connection that breaks off.** When the gateway has begun to send a request and the connection breaks before an answer, nobody can tell whether the cloud got it. Such a request counts as gone: it is in the count on the manager's page and in the metrics, and it raises an alert. The words are different, on the page and in the alert: it may have gone. When there was no connection at all, nothing left, and there is no alert. The receipt says which it was: [Why there was no answer](gateway-receipts.md#why-there-was-no-answer).
+
 **What is not checked.** A compressed body is not read. With `"mark": false` in `private`, routes without a local model are not checked at all: private data goes out unnoticed, and it lies in their receipts as it was typed. What comes from observation and from the browser extension is always checked.
 
 ### Get an alert
@@ -350,6 +352,7 @@ https://gate.office.example:8096/#req=c64b5432cafbd705
 
 It names the person, the department, the program or the route, and the kinds. For an agent with a token of its own, such as a [script that nobody sits behind](people-and-tokens.md#a-script-that-runs-at-night), it also names the person who answers for it. It never holds the value or the question, because it goes through somebody else's messenger.
 
+- **When the connection broke off before an answer**, the first line says «private data may have gone to the cloud: the connection broke off before an answer». The client usually sends such a request again by itself. If that one gets there, a second alert says that the data went.
 - **One conversation raises one alert for each kind.** An agent sends the whole conversation again with every step, and the same IIN goes with each.
 - **One person and one kind raise an alert at most once in `every_minutes`.** The next alert says how many conversations passed in between.
 - After a restart of the gateway, an alert about a conversation that still goes on may come again.

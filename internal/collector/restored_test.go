@@ -530,9 +530,9 @@ func TestRestoredBeforeTheFirstStart(t *testing.T) {
 // Хранилище не отвечает или ещё не приняло поднятый сервер: сборщик ждёт и сам идёт
 // дальше, когда оператор скажет своё слово, — без перезапуска на офисном сервере.
 func TestRestoredWaitsForTheStore(t *testing.T) {
-	saved := restoredPause
-	restoredPause = 10 * time.Millisecond
-	t.Cleanup(func() { restoredPause = saved })
+	saved := waitPause
+	waitPause = 10 * time.Millisecond
+	t.Cleanup(func() { waitPause = saved })
 	r, log := receiptsRig(t)
 	c := r.collector(t)
 	appendLines(t, log, "r1\n")
@@ -1061,9 +1061,9 @@ func TestRestoredWithoutItsLogs(t *testing.T) {
 // Источник, которому Restored отказал, стоит, и Run не выходит: остальные источники
 // процесса работают.
 func TestRestoredRefusalStandsStill(t *testing.T) {
-	saved := restoredPause
-	restoredPause = 10 * time.Millisecond
-	t.Cleanup(func() { restoredPause = saved })
+	saved := waitPause
+	waitPause = 10 * time.Millisecond
+	t.Cleanup(func() { waitPause = saved })
 	r, log, copied := lostRig(t, 0)
 	copied.put(t)
 	if err := os.Remove(log); err != nil {

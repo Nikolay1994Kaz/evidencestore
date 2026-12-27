@@ -182,7 +182,7 @@ func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 			case ok && found && p.Allowed && p.Admits(r.RemoteAddr):
 				v = newViewer(p, s.users.People())
 			case ok && found && s.own && !p.Expired && p.Can(s.gateway):
-				v = ownViewer(p)
+				v = ownViewer(p, s.users.People())
 			case ok && found && p.Expired:
 				s.log.Warn("a manager's token is past its term", "viewer", p.Name, "ended", p.Expires.Format(time.RFC3339))
 			}
@@ -243,11 +243,8 @@ func (s *Server) people() []users.Entry {
 // me — кто смотрит и какие отделы ему видны: страница строит по ним отбор.
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	v := viewerOf(r.Context())
-	depts := v.depts
-	if depts == nil {
-		depts = []string{}
-	}
-	me := map[string]any{"viewer": v.name, "all": v.all, "own": v.own, "departments": depts, "actions": s.acts != nil}
+	names := func(xs []string) []string { return append([]string{}, xs...) } // [], а не null
+	me := map[string]any{"viewer": v.name, "all": v.all, "own": v.own, "agents": names(v.agents), "departments": names(v.depts), "actions": s.acts != nil}
 	if s.gateway != "" {
 		me["silent_days"] = s.silentDays
 	}

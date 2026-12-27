@@ -407,7 +407,7 @@ The tab «Задачи» (tasks) shows each task number with its people, session
 
 ### Everyone's own journal
 
-With `own_journal`, every employee can open the page with the token they have, and see their own requests and nobody else's. Full page: [Everyone's own journal](manager-page.md#everyones-own-journal).
+With `own_journal`, every employee can open the page with the token they have, and see their own requests, those of their agents, and nobody else's. Full page: [Everyone's own journal](manager-page.md#everyones-own-journal).
 
 ### What agents did in the databases
 

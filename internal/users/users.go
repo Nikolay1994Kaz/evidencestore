@@ -326,14 +326,28 @@ func Departments(people []Entry) map[string]string {
 	return out
 }
 
+// OwnAgents — агенты со своим токеном, за которых отвечает человек p из списка people
+// (owner): их запросы и действия видит и он, в каком бы отделе они ни были (п. 154).
+func OwnAgents(p Entry, people []Entry) (names []string) {
+	for _, e := range people {
+		if e.Owner != "" && e.Owner == p.Name {
+			names = append(names, e.Name)
+		}
+	}
+	return names
+}
+
 // Seen — кого человек p из списка people видит на страницах для людей (п. 81):
-// all — всех, и людей без отдела, и тех, кого в списке нет; иначе names — себя и
-// тех, чей отдел (Departments) есть в его sees.
+// all — всех, и людей без отдела, и тех, кого в списке нет; иначе names — себя, своих
+// агентов (OwnAgents) и тех, чей отдел (Departments) есть в его sees.
 func Seen(p Entry, people []Entry) (names map[string]bool, all bool) {
 	if slices.Contains(p.Sees, AllDepartments) {
 		return nil, true
 	}
 	names = map[string]bool{p.Name: true}
+	for _, name := range OwnAgents(p, people) {
+		names[name] = true
+	}
 	for name, d := range Departments(people) {
 		if d != "" && slices.Contains(p.Sees, d) {
 			names[name] = true

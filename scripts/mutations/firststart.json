@@ -1,0 +1,420 @@
+{
+ "packages": [
+  "./internal/collector/",
+  "./internal/onecinput/",
+  "./internal/pginput/",
+  "./cmd/escollect/"
+ ],
+ "run": "^(TestFirstStart|TestRedone|TestPassingTimeouts|TestWaitingCollector|TestRestoredWaitsForTheStore|TestRestoredBeforeTheFirstStart|TestOnecFirstStart|TestBegin|TestFirstRead|TestFirstFileAfterStart|TestLiveBegin|TestANewSource)",
+ "note": "Первый запуск сборщика без хранилища (DECISIONS, п. 152, P-1132): место занято до первого вопроса и пережило перезапуск, ждущий смотрит на файлы, обрезанный за это время — пропуск, чего ждут и чего нет, копия ждавшего источника; то же у входа 1С (onec.json) и у PostgreSQL (слот). P1–P8 нужен PGINPUT_TEST_DSN: без базы эти мутанты выживают. Установщики, которые называют неначавший источник, проверяют linux-check.py, windows-check.ps1 и windows-office.ps1. Симуляция сборщика (помехи late и from-end) в набор не входит: идёт минуты.",
+ "mutations": [
+  {
+   "name": "F1 место занимают после ответа хранилища",
+   "file": "internal/collector/collector.go",
+   "old": "\tif first {\n\t\tif err := c.begin(ctx); err != nil {",
+   "new": "\tif first && c.begun {\n\t\tif err := c.begin(ctx); err != nil {"
+  },
+  {
+   "name": "F2 другие настройки, а место прежнее",
+   "file": "internal/collector/firststart.go",
+   "old": "return found && was == c.startState(), err",
+   "new": "return found, err"
+  },
+  {
+   "name": "F3 from_start сменили, а место прежнее",
+   "file": "internal/collector/firststart.go",
+   "old": "c.cfg.File), \"\\uFFFD\"), c.cfg.FromStart}",
+   "new": "c.cfg.File), \"\\uFFFD\"), false}"
+  },
+  {
+   "name": "F4 путь не из UTF-8 — всегда другие настройки",
+   "file": "internal/collector/firststart.go",
+   "old": "strings.ToValidUTF8(cmp.Or(c.cfg.Glob, c.cfg.File), \"\\uFFFD\")",
+   "new": "cmp.Or(c.cfg.Glob, strings.Clone(c.cfg.File))"
+  },
+  {
+   "name": "F5 файлы прежних настроек остались в реестре",
+   "file": "internal/collector/firststart.go",
+   "old": "\tclear(c.files)\n",
+   "new": ""
+  },
+  {
+   "name": "F6 место не записано на диск",
+   "file": "internal/collector/firststart.go",
+   "old": "\tif err := c.saveStart(); err != nil {\n\t\treturn err\n\t}\n\tc.begun = true",
+   "new": "\tc.begun = true"
+  },
+  {
+   "name": "F7 решено — раньше, чем реестр на диске",
+   "file": "internal/collector/firststart.go",
+   "old": "\tif err := c.persist(\"start\", func() error { return writeJSON(c.startPath(), c.fileList()) }); err != nil {\n\t\treturn err\n\t}\n\treturn c.persist(\"start\", func() error { return writeJSON(c.startStatePath(), c.startState()) })",
+   "new": "\tif err := c.persist(\"start\", func() error { return writeJSON(c.startStatePath(), c.startState()) }); err != nil {\n\t\treturn err\n\t}\n\treturn c.persist(\"start\", func() error { return writeJSON(c.startPath(), c.fileList()) })"
+  },
+  {
+   "name": "F8 ждущий на файлы не смотрит",
+   "file": "internal/collector/firststart.go",
+   "old": "\tif c.begun {\n\t\tc.look()\n\t\treturn nil\n\t}",
+   "new": "\tif c.begun {\n\t\treturn nil\n\t}"
+  },
+  {
+   "name": "F9 в паузе на файлы не смотрят",
+   "file": "internal/collector/firststart.go",
+   "old": "left > 0 && c.begun && c.nextSeq == 0 {",
+   "new": "false {"
+  },
+  {
+   "name": "F10 в паузе показатели стоят",
+   "file": "internal/collector/firststart.go",
+   "old": "\t\t\tc.look()\n\t\t}\n\t\tc.publish()",
+   "new": "\t\t\tc.look()\n\t\t}"
+  },
+  {
+   "name": "F11 новый файл не в реестре",
+   "file": "internal/collector/firststart.go",
+   "old": "\t\tnow := c.registered(f)\n",
+   "new": "\t\tif was == nil {\n\t\t\tcontinue\n\t\t}\n\t\tnow := c.registered(f)\n"
+  },
+  {
+   "name": "F13 обрезанный не помечен",
+   "file": "internal/collector/firststart.go",
+   "old": "\t\tcase redone(was, now):\n\t\t\tnow.head = cutHead\n",
+   "new": "\t\tcase redone(was, now):\n"
+  },
+  {
+   "name": "F14 у кого теперь номер файла, на диске не записано",
+   "file": "internal/collector/firststart.go",
+   "old": "changed || now.birth != was.birth ||",
+   "new": "changed ||"
+  },
+  {
+   "name": "F15 место чтения забыто при первом же взгляде",
+   "file": "internal/collector/firststart.go",
+   "old": "\t\t\tnow.off = was.off\n",
+   "new": ""
+  },
+  {
+   "name": "F16 первую строку не прочитать — забыта и прежняя",
+   "file": "internal/collector/firststart.go",
+   "old": "\t\t\tif now.head == \"\" {\n\t\t\t\tnow.head = was.head // не прочитать\n\t\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "F17 узнанная первая строка не на диске",
+   "file": "internal/collector/firststart.go",
+   "old": "|| now.birth != was.birth || now.head != was.head",
+   "new": "|| now.birth != was.birth"
+  },
+  {
+   "name": "F41 новый файл не записан на диск",
+   "file": "internal/collector/firststart.go",
+   "old": "changed, was = true, now",
+   "new": "was = now"
+  },
+  {
+   "name": "F42 на диск — каждый взгляд",
+   "file": "internal/collector/firststart.go",
+   "old": "\tif !changed && !c.unsaved {\n\t\treturn nil\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "F18 новость не записалась, и второй раз её не пишут",
+   "file": "internal/collector/firststart.go",
+   "old": "\tc.unsaved = err != nil\n",
+   "new": ""
+  },
+  {
+   "name": "F43 ⭐ новость не записалась и забыта: ушедший с пути файл пропал молча",
+   "file": "internal/collector/firststart.go",
+   "old": "\tc.files = files\n\tif !changed && !c.unsaved {\n\t\treturn nil\n\t}\n\terr = c.persist(\"start\", func() error { return writeJSON(c.startPath(), c.fileList()) })\n\tc.unsaved = err != nil\n\treturn err\n",
+   "new": "\twas := c.files\n\tc.files = files\n\tif !changed {\n\t\treturn nil\n\t}\n\terr = c.persist(\"start\", func() error { return writeJSON(c.startPath(), c.fileList()) })\n\tif err != nil {\n\t\tc.files = was\n\t}\n\treturn err\n"
+  },
+  {
+   "name": "F19 другой файл под тем же номером",
+   "file": "internal/collector/firststart.go",
+   "old": "was.birth != 0 && now.birth != 0 && now.birth != was.birth ||",
+   "new": "false ||"
+  },
+  {
+   "name": "F20 рождения не узнать — другой файл",
+   "file": "internal/collector/firststart.go",
+   "old": "was.birth != 0 && now.birth != 0 && now.birth != was.birth ||",
+   "new": "now.birth != was.birth ||"
+  },
+  {
+   "name": "F21 короче последнего взгляда — тот же",
+   "file": "internal/collector/firststart.go",
+   "old": "now.lsize < max(was.lsize, was.off) ||",
+   "new": "now.lsize < was.off ||"
+  },
+  {
+   "name": "F22 короче места чтения — тот же",
+   "file": "internal/collector/firststart.go",
+   "old": "now.lsize < max(was.lsize, was.off) ||",
+   "new": "now.lsize < was.lsize ||"
+  },
+  {
+   "name": "F23 начинается иначе — тот же",
+   "file": "internal/collector/firststart.go",
+   "old": "was.head != \"\" && now.head != \"\" && now.head != was.head",
+   "new": "false"
+  },
+  {
+   "name": "F24 непрочитанный файл заменён — молчание",
+   "file": "internal/collector/collector.go",
+   "old": "\tif t.head == \"\" {\n\t\treturn false\n\t}\n\treturn !headMatches(t.f, t.head)",
+   "new": "\tif t.off == 0 || t.head == \"\" {\n\t\treturn false\n\t}\n\treturn !headMatches(t.f, t.head)"
+  },
+  {
+   "name": "F25 ждут и того, что само не пройдёт",
+   "file": "internal/collector/collector.go",
+   "old": "if passing(err) || ctx.Err() != nil {",
+   "new": "if true {"
+  },
+  {
+   "name": "F26 не ждут ничего",
+   "file": "internal/collector/collector.go",
+   "old": "if passing(err) || ctx.Err() != nil {",
+   "new": "if ctx.Err() != nil {"
+  },
+  {
+   "name": "F27 остановлен посреди вопроса — ошибка",
+   "file": "internal/collector/collector.go",
+   "old": "if passing(err) || ctx.Err() != nil {",
+   "new": "if passing(err) {"
+  },
+  {
+   "name": "F28 4xx — тоже ожидание",
+   "file": "internal/collector/firststart.go",
+   "old": "refused.code >= 500 ||",
+   "new": "refused.code >= 400 ||"
+  },
+  {
+   "name": "F29 429 — ошибка сразу",
+   "file": "internal/collector/firststart.go",
+   "old": "refused.code >= 500 || refused.code == http.StatusTooManyRequests",
+   "new": "refused.code >= 500 || refused.code == http.StatusTeapot"
+  },
+  {
+   "name": "F30 сертификат сборщика не приняли — ожидание",
+   "file": "internal/collector/firststart.go",
+   "old": "return op.Op != \"remote error\"",
+   "new": "return true"
+  },
+  {
+   "name": "F31 срок ответа вышел — ошибка сразу",
+   "file": "internal/collector/firststart.go",
+   "old": "errors.As(err, &late) && late.Timeout() ||",
+   "new": "errors.As(err, &late) && !late.Timeout() ||"
+  },
+  {
+   "name": "F32 соединение оборвано — ошибка сразу",
+   "file": "internal/collector/firststart.go",
+   "old": "errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)",
+   "new": "errors.Is(err, io.ErrUnexpectedEOF)"
+  },
+  {
+   "name": "F33 ответ оборван — ошибка сразу",
+   "file": "internal/collector/firststart.go",
+   "old": "errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)",
+   "new": "errors.Is(err, io.EOF)"
+  },
+  {
+   "name": "F34 вход своего места не занимает",
+   "file": "internal/collector/firststart.go",
+   "old": "if err := in.Begin(ctx); err != nil && ctx.Err() == nil {",
+   "new": "if err := error(nil); in == nil {"
+  },
+  {
+   "name": "F35 что вход места не занял, не сказано",
+   "file": "internal/collector/firststart.go",
+   "old": "\t\t\tc.log.Warn(\"where this source begins is not settled yet: what is written before that is not collected\", \"err\", err)\n",
+   "new": "\t\t\t_ = err\n"
+  },
+  {
+   "name": "F36 отказ насовсем, а место входа занято",
+   "file": "internal/collector/collector.go",
+   "old": "\t\tc.giveUp(ctx)\n",
+   "new": ""
+  },
+  {
+   "name": "F37 место отпускают и на время ожидания",
+   "file": "internal/collector/collector.go",
+   "old": "\t\tif passing(err) || ctx.Err() != nil {\n\t\t\treturn errWait{waitsToBegin, err}",
+   "new": "\t\tif passing(err) || ctx.Err() != nil {\n\t\t\tc.giveUp(ctx)\n\t\t\treturn errWait{waitsToBegin, err}"
+  },
+  {
+   "name": "F38 копия ждавшего источника: место не перенесено",
+   "file": "internal/collector/restored.go",
+   "old": "if c.nextSeq == 0 && !c.begun {",
+   "new": "if c.nextSeq == 0 {"
+  },
+  {
+   "name": "F39 копия ждавшего источника: читают без номеров",
+   "file": "internal/collector/restored.go",
+   "old": "if again || c.nextSeq == 0 {",
+   "new": "if again {"
+  },
+  {
+   "name": "F40 копия ждавшего источника: перенос не на диске",
+   "file": "internal/collector/restored.go",
+   "old": "\t\tc.files = files\n\t\treturn c.saveStart()\n",
+   "new": "\t\tc.files = files\n\t\treturn nil\n"
+  },
+  {
+   "name": "O1 проход Begin оставил метки в onec.json",
+   "file": "internal/onecinput/source.go",
+   "old": "s.st, s.stateDirty = state{Begin: b}, true",
+   "new": "s.st.Begin, s.stateDirty = b, true"
+  },
+  {
+   "name": "O2 файл до места переписан — молчание",
+   "file": "internal/onecinput/source.go",
+   "old": "if from.Off > 0 && digest != from.Digest {",
+   "new": "if digest == \"-\" {"
+  },
+  {
+   "name": "O3 файл без заголовка — «переписан»",
+   "file": "internal/onecinput/source.go",
+   "old": "if from.Off > 0 && digest != from.Digest {",
+   "new": "if digest != from.Digest {"
+  },
+  {
+   "name": "O4 место — в следующем файле",
+   "file": "internal/onecinput/source.go",
+   "old": "\t\t\ts.lastCode = code - 1\n",
+   "new": "\t\t\ts.lastCode = code\n"
+  },
+  {
+   "name": "O5 пропуск о пропавшем файле — каждый проход",
+   "file": "internal/onecinput/source.go",
+   "old": "\t\ts.st.Begin, s.stateDirty = &beginning{Dir: b.Dir, File: b.File, Off: -1}, true\n",
+   "new": ""
+  },
+  {
+   "name": "O6 пропавший файл — без пропуска",
+   "file": "internal/onecinput/source.go",
+   "old": "\t\tif err := s.sink.Gap(why); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t\t// Сказано один раз",
+   "new": "\t\t// Сказано один раз"
+  },
+  {
+   "name": "O7 файлов не было — первый пройден молча",
+   "file": "internal/onecinput/source.go",
+   "old": "\ts.lastCode, s.emptyAtStart = code, true\n",
+   "new": "\ts.lastCode = code\n"
+  },
+  {
+   "name": "O8 место — из другого каталога",
+   "file": "internal/onecinput/source.go",
+   "old": "if b == nil || b.Dir != s.cfg.Dir {",
+   "new": "if b == nil {"
+  },
+  {
+   "name": "O9 каталог сменили, а место не заняли",
+   "file": "internal/onecinput/source.go",
+   "old": "s.st.Begin != nil && s.st.Begin.Dir == s.cfg.Dir",
+   "new": "s.st.Begin != nil"
+  },
+  {
+   "name": "O10 после ожидания — в конец файла",
+   "file": "internal/onecinput/source.go",
+   "old": "s.pass(files[0], from.Off, check)",
+   "new": "s.pass(files[0], -1, check)"
+  },
+  {
+   "name": "O11 файл не открылся — место в его начале",
+   "file": "internal/onecinput/source.go",
+   "old": "\t\treturn err // advance о таком файле только предупреждает\n",
+   "new": "\t\ts.start(f)\n\t\treturn nil\n"
+  },
+  {
+   "name": "O12 проход не вышел, а вход остался в файле",
+   "file": "internal/onecinput/source.go",
+   "old": "\tif err != nil {\n\t\ts.leave()\n\t}\n\treturn err\n",
+   "new": "\treturn err\n"
+  },
+  {
+   "name": "O13 проход не вышел — файл пропущен",
+   "file": "internal/onecinput/source.go",
+   "old": "\ts.cur, s.lastCode = nil, 0\n",
+   "new": "\ts.cur = nil\n"
+  },
+  {
+   "name": "O14 Begin у начавшего стирает его состояние",
+   "file": "internal/onecinput/source.go",
+   "old": "if !s.firstStart || s.cfg.FromStart || s.st.Begin",
+   "new": "if s.cfg.FromStart || s.st.Begin"
+  },
+  {
+   "name": "O15 from_start, а место занято",
+   "file": "internal/onecinput/source.go",
+   "old": "if !s.firstStart || s.cfg.FromStart || s.st.Begin",
+   "new": "if !s.firstStart || s.st.Begin"
+  },
+  {
+   "name": "O16 from_start — с занятого места, а не с начала",
+   "file": "internal/onecinput/source.go",
+   "old": "\t\t\tif s.firstStart && !s.cfg.FromStart {",
+   "new": "\t\t\tif s.firstStart {"
+  },
+  {
+   "name": "O17 место осталось после начала",
+   "file": "internal/onecinput/source.go",
+   "old": "\tif s.st.Begin != nil {\n\t\ts.st.Begin, s.stateDirty = nil, true\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "O18 первое чтение не вышло, а запуск уже не первый",
+   "file": "internal/onecinput/source.go",
+   "old": "\tnote := \"the collector reads this 1C event log from its first file\"\n\tswitch {",
+   "new": "\tnote := \"the collector reads this 1C event log from its first file\"\n\ts.firstStart = false\n\tswitch {"
+  },
+  {
+   "name": "P1 слот — только после ответа хранилища",
+   "file": "internal/pginput/pginput.go",
+   "old": "\ts.made = false\n\tif s.known.Slot != s.cfg.Slot {",
+   "new": "\ts.made = false\n\tif s.known.Slot != s.cfg.Slot && s.repl != nil {"
+  },
+  {
+   "name": "P2 потерянный слот — пропуск раньше номеров",
+   "file": "internal/pginput/pginput.go",
+   "old": "if exists && row[0] != nil && *row[0] == \"lost\" {",
+   "new": "if exists && row[0] == nil {"
+  },
+  {
+   "name": "P3 журнал растёт, а тревоги нет",
+   "file": "internal/pginput/pginput.go",
+   "old": "\treturn s.watchSlot(slotWaits)\n",
+   "new": "\treturn nil\n"
+  },
+  {
+   "name": "P4 тревога не говорит, что сборщик ждёт хранилище",
+   "file": "internal/pginput/pginput.go",
+   "old": "\treturn s.watchSlot(slotWaits)\n",
+   "new": "\treturn s.watchSlot(slotBusy)\n"
+  },
+  {
+   "name": "P5 отказ насовсем, а слот остался",
+   "file": "internal/pginput/pginput.go",
+   "old": "\tif !s.made {\n\t\treturn nil\n\t}\n",
+   "new": "\tif s.repl == nil {\n\t\treturn nil\n\t}\n"
+  },
+  {
+   "name": "P6 удалён слот, у которого ждали",
+   "file": "internal/pginput/pginput.go",
+   "old": "\tdefer cat.Close()\n\ts.made = false\n",
+   "new": "\tdefer cat.Close()\n"
+  },
+  {
+   "name": "P7 удалён слот, который завёл не сборщик",
+   "file": "internal/pginput/pginput.go",
+   "old": "\t\ts.made = !exists\n",
+   "new": "\t\ts.made = true\n"
+  },
+  {
+   "name": "P8 слот удалён, а slot.json помнит его: ложный пропуск",
+   "file": "internal/pginput/pginput.go",
+   "old": "\ts.made, s.known = false, slotState{}\n\treturn os.Remove(filepath.Join(s.cfg.Dir, SlotFile))\n",
+   "new": "\ts.made, s.known = false, slotState{}\n\treturn nil\n"
+  }
+ ]
+}

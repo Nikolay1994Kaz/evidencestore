@@ -47,7 +47,7 @@
     {
       "name": "M7 модель не ответила — не считается",
       "file": "internal/llmgate/llmgate.go",
-      "old": "\tcase ex.failure == \"upstream-unreachable\":\n\t\tg.stats.add(&g.stats.upstream, ex.route)\n",
+      "old": "\tcase ex.failure == outcomeUnreachable, ex.failure == outcomeBrokeOff:\n\t\tg.stats.add(&g.stats.upstream, ex.route)\n",
       "new": ""
     },
     {

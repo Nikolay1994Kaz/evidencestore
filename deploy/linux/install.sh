@@ -281,6 +281,17 @@ def office_model():
     return {}
 
 
+def late(path):
+    """Источники сборщика, которые ещё не начинали: до первого ответа хранилища он
+    работает, но ничего не шлёт (P-1132)."""
+    out = []
+    for s in load(path).get("sources") or [load(path)]:
+        d = os.path.join(os.path.dirname(path), s.get("spool_dir") or "")
+        if not (load(d + "/input.json").get("started") or os.path.exists(d + "/files.json")):
+            out.append(os.path.basename(d.rstrip("/")))
+    return out
+
+
 def port_of(path, default):
     m = re.search(r":(\d+)$", str(load(path).get("listen") or ""))
     return int(m.group(1)) if m else default
@@ -786,16 +797,22 @@ def restarts(unit):
 
 
 def answers(port, tls):
-    """Отвечает ли служба на своём порту: любой ответ HTTP."""
+    """Отвечает ли служба на своём порту: любой ответ HTTP. Порт открыт, а ответа
+    нет — вопрос ещё раз: шлюз после запуска читает квитанции дня (P-1133)."""
     ctx = ssl._create_unverified_context()
-    try:
+    for left in (3, 2, 1, 0):
         c = http.client.HTTPSConnection("127.0.0.1", port, timeout=5, context=ctx) if tls else http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        c.request("GET", "/")
-        c.getresponse().read(100)
-        c.close()
-        return True
-    except (OSError, http.client.HTTPException):
-        return False
+        try:
+            c.request("GET", "/")
+            c.getresponse().read(100)
+            return True
+        except socket.timeout:
+            if left == 0:
+                return False
+        except (OSError, http.client.HTTPException):
+            return False
+        finally:
+            c.close()
 
 
 def ago(path):
@@ -881,7 +898,7 @@ def status(have):
     host = "[%s]" % host if ":" in host else host
     rows, bad = [], []
 
-    def row(what, unit, address, port, tls, note):
+    def row(what, unit, address, port, tls, note, waits=()):
         rc, state = command("systemctl", "is-active", unit)
         if off(unit):
             rows.append(("off", what, address, "turned off: systemctl enable --now " + unit))
@@ -895,6 +912,8 @@ def status(have):
         ok = state == "active"
         if ok and port and not answers(port, tls):
             ok, state = False, "does not answer on port %d" % port
+        if ok and waits:
+            ok, state = False, "runs, and nothing of %s is sent yet: the store has not answered it, or refuses it" % ", ".join(waits)
         if ok and n:
             note += ("; " if note else "") + "started again by itself %d time%s" % (n, "s" if n > 1 else "")
         rows.append(("ok " if ok else "BAD", what, address, note if ok else state + ": journalctl -u " + unit))
@@ -920,10 +939,10 @@ def status(have):
     if have["store"]:
         row("evidence store", "esstore", "", None, True, "")
     if have["collector"]:
-        row("collector", "escollect", "", None, True, "")
+        row("collector", "escollect", "", None, True, "", late(ETC + "/escollect/receipts.json"))
     for u in sorted(glob.glob(UNITS + "/escollect-db-*.service")):
         n = os.path.basename(u)[:-8]
-        row("rows of " + n[13:], n, "", None, True, "")
+        row("rows of " + n[13:], n, "", None, True, "", late("%s/escollect/%s.json" % (ETC, n[10:])))
     if have["monitoring"]:
         row("graphs", "esgrafana", server.get("monitoring") or "", int(load(ETC + "/monitoring/monitoring.json").get("port") or 8098), True, "")
         row("their numbers", "esmetrics", "", None, True, "")

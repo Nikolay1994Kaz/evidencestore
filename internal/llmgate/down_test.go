@@ -1420,7 +1420,7 @@ func TestDownTheCloudHangsUpOnQuestions(t *testing.T) {
 		t.Errorf("a cloud that can be reached is probed: %+v", c.lost)
 	}
 	p := b.pairs()
-	if x := p[len(p)-2]; x.a.Error != "upstream-unreachable" || x.a.Status != 0 || x.a.Tries < 3 {
+	if x := p[len(p)-2]; x.a.Error != "upstream-broke-off" || x.a.Status != 0 || x.a.Tries < 3 {
 		t.Errorf("the attempt: %+v", x.a)
 	}
 	if d := p[len(p)-1].q.Down; d == nil || *d != (DownNote{Why: WhyUnreachable, Of: p[len(p)-2].q.Req}) {
@@ -1463,7 +1463,7 @@ func TestDownTheStreamBreaksBeforeTheAnswer(t *testing.T) {
 		t.Fatalf("%d pairs, want 6", len(p))
 	}
 	for _, x := range []pair{p[0], p[2], p[4]} {
-		if x.q.Down != nil || x.a.Error != "upstream-unreachable" || x.a.Status != 0 || x.a.Bytes != 0 {
+		if x.q.Down != nil || x.a.Error != "upstream-broke-off" || x.a.Status != 0 || x.a.Bytes != 0 {
 			t.Errorf("the attempt: %+v %+v", x.q.Down, x.a)
 		}
 	}
@@ -1546,7 +1546,7 @@ func TestDownTheClientLeaves(t *testing.T) {
 		t.Errorf("a client that left made the cloud unavailable")
 	}
 	p := b.pairs()
-	if len(p) != 5 || p[0].a.Error != "client-gone" || p[1].a.Error != "upstream-unreachable" || p[2].a.Status != 503 || p[3].a.Status != 529 || p[3].a.Tries != 0 {
+	if len(p) != 5 || p[0].a.Error != "not-forwarded" || p[1].a.Error != "upstream-unreachable" || p[2].a.Status != 503 || p[3].a.Status != 529 || p[3].a.Tries != 0 {
 		t.Fatalf("receipts: %+v", p)
 	}
 	// Что облако успело сказать, в журнале есть: и счёт токенов.

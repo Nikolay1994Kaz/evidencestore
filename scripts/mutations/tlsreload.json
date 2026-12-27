@@ -91,8 +91,8 @@
   {
    "name": "G1 esgate: пути к файлам серверу, как до P-475",
    "file": "cmd/esgate/main.go",
-   "old": "\t\t\terrc <- srv.ListenAndServeTLS(\"\", \"\")",
-   "new": "\t\t\terrc <- srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)"
+   "old": "errc <- srv.ServeTLS(ln, \"\", \"\")",
+   "new": "errc <- srv.ServeTLS(ln, cfg.TLSCert, cfg.TLSKey)"
   },
   {
    "name": "G2 esgate: сертификат не отдан серверу",

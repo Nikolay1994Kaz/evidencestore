@@ -599,7 +599,12 @@ func main() {
 	gc := gateConfig(cfg, people, rules, key)
 	raised, err := openAlerts(cfg, &gc, log)
 	fail(err)
-	g, err := llmgate.New(gc, log)
+	ln, g, err := open(cfg, gc, log)
+	if service && errors.As(err, new(portError)) {
+		// Служба, которая упала, поднимется снова сама, а та, что не запустилась, —
+		// нет: занятый порт — первое, и диспетчер служб узнаёт о нём от неё.
+		fail(runService(func(context.Context) error { return err }))
+	}
 	fail(err)
 	if privateUnused(cfg) {
 		log.Warn(privateUnusedNote, "config", *path)
@@ -614,7 +619,7 @@ func main() {
 		// Тревоги последних запросов поднимает и остановка (Gateway.Wait):
 		// очередь закрывается после неё.
 		defer raised.Close()
-		return serve(ctx, cfg, cert, g, raised, log)
+		return serve(ctx, cfg, ln, cert, g, raised, log)
 	}
 	if service {
 		fail(runService(run))
@@ -884,6 +889,26 @@ func routeText(cfg *Config, r llmgate.Route) string {
 	return line
 }
 
+// portError — порт не открылся: занят, или такого адреса у машины нет.
+type portError struct{ error }
+
+// open открывает порт и заводит шлюз — в этом порядке: счёт пределов и номера задач
+// шлюз читает из своих квитанций, в большой день это секунды, и кто пришёл за это
+// время, ждёт ответа, а не получает отказ (P-1133). Соединения держит система, разговор
+// с ними начинает serve.
+func open(cfg *Config, gc llmgate.Config, log *slog.Logger) (net.Listener, *llmgate.Gateway, error) {
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return nil, nil, portError{err}
+	}
+	g, err := llmgate.New(gc, log)
+	if err != nil {
+		ln.Close()
+		return nil, nil, err
+	}
+	return ln, g, nil
+}
+
 // tidyLoop зовёт Tidy сразу и потом раз в tidyEvery, пока ctx не отменят.
 func tidyLoop(ctx context.Context, g *llmgate.Gateway) {
 	t := time.NewTicker(tidyEvery)
@@ -898,10 +923,10 @@ func tidyLoop(ctx context.Context, g *llmgate.Gateway) {
 	}
 }
 
-// serve слушает клиентов, пока ctx не отменят, и останавливается так, чтобы
-// квитанции ответа идущих запросов легли. cert — сертификат TLS; nil —
-// без TLS.
-func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Gateway, raised *alerts, log *slog.Logger) error {
+// serve отвечает клиентам на порту ln (open), пока ctx не отменят, и
+// останавливается так, чтобы квитанции ответа идущих запросов легли. cert —
+// сертификат TLS; nil — без TLS.
+func serve(ctx context.Context, cfg *Config, ln net.Listener, cert *tlsreload.Cert, g *llmgate.Gateway, raised *alerts, log *slog.Logger) error {
 	mux := http.NewServeMux()
 	mux.Handle("/", g)
 	// Журнал клиентов в режиме наблюдения (OTLP/HTTP, п. 119): запросы идут
@@ -916,7 +941,6 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Ga
 		tc.GetCertificate = cert.GetCertificate
 	}
 	srv := &http.Server{
-		Addr:    cfg.Listen,
 		Handler: mux,
 		// Сроков на чтение тела и запись ответа у сервера нет: ответ модели —
 		// поток на минуты. Тело запроса ограничивает сам шлюз.
@@ -932,9 +956,9 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, g *llmgate.Ga
 		if cert != nil {
 			// Пути пусты: сертификат даёт tc.GetCertificate. С путями
 			// net/http прочёл бы файлы один раз (P-475).
-			errc <- srv.ListenAndServeTLS("", "")
+			errc <- srv.ServeTLS(ln, "", "")
 		} else {
-			errc <- srv.ListenAndServe()
+			errc <- srv.Serve(ln)
 		}
 	}()
 	var routes []string

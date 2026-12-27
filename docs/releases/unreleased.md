@@ -48,6 +48,9 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 - New metrics: `esgate_cloud_down` and `esgate_down_to_local_total`. With `notify`, a message comes when an API, or one model of it, has not answered for a minute, and when it answers again. Both work without `when_down` too.
 - A request over a connection that went silent no longer hangs for a quarter of an hour: the gateway notices in about 30 seconds. One case is left, with an API that speaks only HTTP/1.1 ([Limitations](../limitations.md)).
 - A request that met a connection the API was just closing, or had closed before anybody used it, goes out again over a new one. Before, the client got `502`.
+- **Private data that may have gone to the cloud raises an alert.** When the gateway has begun to send a request and the connection breaks off before an answer, the cloud may have got it. Before, the receipt said `upstream-unreachable`, as if there had been no connection, and nobody was told. Now the receipt says `upstream-broke-off`, the request counts as private data in the cloud, and the alert and the manager's page say that it may have gone. A program of yours that reads the receipts should know the new word ([Why there was no answer](../gateway-receipts.md#why-there-was-no-answer)).
+- A client that leaves before the gateway has a connection to the model API no longer raises such an alert, because nothing was sent. The receipt says `not-forwarded`, before it was `client-gone`.
+- **The gateway takes requests from the moment it starts.** At the start it reads the receipts of the day, for the limits and the task numbers, and it opened its port only after that. With 43,000 receipts everybody got a refused connection for 3 to 7 seconds. Now the port is open at once, and a request that comes meanwhile waits for its answer. The reading takes about a second ([Change a setting](../gateway-settings.md#change-a-setting)).
 
 **Graphs**
 
@@ -62,16 +65,23 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 - Every counter is on its page from the start of the program, as zero. Before, a counter with a label came only with its first event, and `increase()` of Prometheus did not see that event. **Replace alert rules that you copied from the documentation of an earlier release.** They take a counter that appears for an event, so they would fire for ten minutes after each start.
 - `esgate_private_to_cloud_requests_total` counts a request with private data once, however many kinds it holds. `esview_action_receipts_not_intact` says that a receipt of a server was changed or removed.
 
+**The collector**
+
+- A new source no longer falls silent when the store does not answer at its first start. Before, it stopped for good, and where one collector reads several sources, the others worked on and nothing showed it. Now it waits for the store and begins by itself. What was written meanwhile comes too, also without `from_start`: the place where the source begins is decided when it starts. An error that does not pass by itself, such as a wrong key or `403`, still stops it at once ([Collector](../configuration.md#example-of-the-collectors-file)).
+- The installers and `install.sh --status`, `install.cmd -Status` name a source that has sent nothing to the store yet, with the reason in the log. The service of its collector runs, so `not running` no longer says it.
+
 **The manager's page**
 
 - A request that the office's own model answered in place of the cloud has the reason «облако не отвечало» and a link to the attempt before it. A page that keeps its list in PostgreSQL moves its tables to version 7 at the first start. An older `esview` does not open them after that.
 - The tab of actions says who acted. Under the name of a person whose agent came with the personal token stands «действовал агент этого человека».
+- **A person always sees their own agents.** The requests and the actions of an agent that has a token of its own stand under its own name. A manager who does not see their own department, and a person who sees only themselves, did not find them on the page. Now everybody sees the agents that they answer for (`owner`), on this page and on the page of approvals. Whose changes a person may allow has not changed: never those of their own agent ([Who sees what](../manager-page.md#who-sees-what)).
 
 **The installers**
 
 - `install-chat.sh` sets `when_down` when it adds the cloud to a chat. For a chat that has its cloud already, give `--local-when-down`.
 - `install-server.sh --local-when-down` and `install-server.ps1 -LocalWhenDown on` turn it on for the routes of Claude Code and Codex. `install.sh` and `install.cmd` ask about it; in the answers file it is `when_down` in `[model]`.
 - `install.sh --bin DIR` no longer fails at the step of the chat.
+- `install-store.sh --database` stops at a database with `wal_level=replica` and says what to set. The run after that finished the work, but it did not restart the collector of the receipts. The receipts of `esundo` then did not come to the store until that collector started again, and nothing said so. Now that run restarts it. An office where this has happened needs nothing but the upgrade: the receipts come from the first one on.
 
 **`esmcp`, PostgreSQL**
 

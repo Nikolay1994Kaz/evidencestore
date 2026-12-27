@@ -248,6 +248,22 @@ function Fell([string[]] $units, [int] $seconds) {
     $down.Keys
 }
 
+# Late — источники сборщика, которые ещё не начинали: до первого ответа хранилища он
+# работает, но ничего не шлёт (P-1132).
+function Late([string] $file) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return }
+    $c = [IO.File]::ReadAllText($file).TrimStart([char] 0xFEFF) | ConvertFrom-Json
+    $all = if ($c.PSObject.Properties["sources"]) { $c.sources } else { $c }
+    foreach ($s in @($all)) {
+        $spool = [string] $s.spool_dir
+        if (-not [IO.Path]::IsPathRooted($spool)) { $spool = Join-Path (Split-Path -Parent $file) $spool }
+        $in = Join-Path $spool "input.json"
+        $begun = (Test-Path -LiteralPath (Join-Path $spool "files.json") -PathType Leaf) -or
+            ((Test-Path -LiteralPath $in -PathType Leaf) -and [IO.File]::ReadAllText($in) -match '"started":\s*true')
+        if (-not $begun) { Split-Path -Leaf $spool }
+    }
+}
+
 # StillStarts — до первой остановки: та программа, что стоит, примет файлы
 # службы ещё раз. Опечатка, оставленная руками в настройках, правилах или
 # списке сотрудников, работающей службе не мешает — она держит прочтённое
@@ -728,18 +744,24 @@ Say "starting $($all -join ', ')"
 foreach ($unit in $all) {
     try { Start-Service -Name $unit } catch { Write-Warning "${unit}: $($_.Exception.Message)" }
 }
-# Служба, которая сразу падает (сборщик без хранилища — секунды через две),
-# к этому времени уже остановлена; та, что падает и поднимается снова, не
-# работает хоть раз за две последние секунды.
+# Служба, которая сразу падает, к этому времени уже остановлена; та, что падает и
+# поднимается снова, не работает хоть раз за две последние секунды. А сборщик без
+# хранилища работает и ждёт: по службе этого не видно.
 Start-Sleep -Seconds 6
 $down = @(Fell $all 2)
 $logs = @{ "esgate" = "$gateDir\log\esgate.log"; "esview" = "$viewDir\log\esview.log" }
 $failed = @()
+$late = @()
 foreach ($unit in $all) {
     $status = if ($down -contains $unit) { "keeps stopping" } else { "Running" }
+    if ($status -eq "Running" -and $unit -like "escollect-*" -and @(Late (Join-Path $Data ("escollect\" + $unit.Substring(10) + "\collector.json"))).Count -gt 0) {
+        $status = "Running, but it has sent nothing yet"
+        $late += $unit
+    } elseif ($status -ne "Running") {
+        $failed += $unit
+    }
     Write-Host ("   {0,-28} {1}" -f $unit, $status)
     if ($status -ne "Running") {
-        $failed += $unit
         $log = $logs[$unit]
         if (-not $log -and $unit -like "escollect-*") { $log = Join-Path $Data ("escollect\" + $unit.Substring(10) + "\log\escollect.log") }
         if ($log -and (Test-Path $log)) {
@@ -779,5 +801,8 @@ if ($source) {
     Write-Host "  (gateway_key of the receipts' source at the store; then run this script again with -Collector)"
 }
 if ($failed) {
-    throw "not running: $($failed -join ', '). Windows starts each again, at least once a minute; the reason is in its log (a collector on its first start needs the store)"
+    throw "not running: $($failed -join ', '). Windows starts each again, at least once a minute; the reason is in its log"
+}
+if ($late) {
+    throw "nothing is sent yet: $($late -join ', '). The store has not taken this collector, and the reason is in its log. If the store does not answer, the collector waits for it and goes on by itself: what is written meanwhile is sent then"
 }

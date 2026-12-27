@@ -27,9 +27,14 @@ package llmgate
 // кто не дождался, и закрылось оно ни разу не послужив: Go отдаёт такое
 // следующему запросу нарочно. Говорит транспорт об этом десятком разных ошибок,
 // поэтому узнаём обратное — негодный запрос (crooked), остальное — обрыв.
+//
+// УШЁЛ ЛИ ЗАПРОС (exchange.left; P-1068) — вопрос другой: fault говорит о последнем
+// соединении, а личное могло уйти и по первому. Начали писать запрос хоть в одно —
+// он мог дойти.
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -110,11 +115,15 @@ func (w *wire) RoundTrip(req *http.Request) (*http.Response, error) {
 // send — одна попытка. stale — отказало соединение из запаса, и ни байта ответа
 // по нему не пришло.
 func send(t http.RoundTripper, req *http.Request) (resp *http.Response, stale bool, err error) {
-	var sought, dialed, got, old, wrote, answered atomic.Bool
+	var sought, dialed, got, old, two, wrote, left, answered atomic.Bool
 	ctx := httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
-		// Транспорт берёт соединение и ещё раз, когда по первому не ушло ни
-		// байта: в счёт идёт последнее.
+		// Транспорт берёт соединение и ещё раз: в счёт идёт последнее. HTTP/1.1 —
+		// когда по первому не ушло ни байта; HTTP/2 — и когда запрос ушёл, а сервер
+		// вернул его непринятым: дойти он успел.
 		GetConn: func(string) {
+			if two.Load() && wrote.Load() {
+				left.Store(true)
+			}
 			sought.Store(true)
 			dialed.Store(false)
 			got.Store(false)
@@ -127,14 +136,20 @@ func send(t http.RoundTripper, req *http.Request) (resp *http.Response, stale bo
 		GotConn: func(i httptrace.GotConnInfo) {
 			got.Store(true)
 			old.Store(i.Reused || !dialed.Load())
+			c, _ := i.Conn.(*tls.Conn)
+			two.Store(c != nil && c.ConnectionState().NegotiatedProtocol == "h2")
 		},
 		WroteHeaders:         func() { wrote.Store(true) },
 		GotFirstResponseByte: func() { answered.Store(true) },
 	})
-	if ex, _ := ctx.Value(exchangeKey{}).(*exchange); ex != nil {
+	ex, _ := ctx.Value(exchangeKey{}).(*exchange)
+	if ex != nil {
 		ex.tries++
 	}
 	resp, err = t.RoundTrip(req.WithContext(ctx))
+	if ex != nil && (err == nil || left.Load() || wrote.Load()) {
+		ex.left = true
+	}
 	if err == nil {
 		return resp, false, nil
 	}

@@ -80,12 +80,15 @@ function ByHand([string] $name, [scriptblock] $change) {
     $null = & $change $v
     [IO.File]::WriteAllText($f, ($v | ConvertTo-Json -Depth 12))
 }
-# Seen — что получили подставная модель и система: она пишет этот файл и во
-# время чтения.
-function Seen {
-    $f = [IO.FileStream]::new($seen, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+# Shared — текст файла, который другая программа держит открытым на запись:
+# File.ReadAllText его не откроет.
+function Shared([string] $path) {
+    $f = [IO.FileStream]::new($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
     try { return [IO.StreamReader]::new($f, [Text.Encoding]::UTF8).ReadToEnd() } finally { $f.Dispose() }
 }
+# Seen — что получили подставная модель и система: она пишет этот файл и во
+# время чтения.
+function Seen { return Shared $seen }
 function Setting([string] $name) { return ([IO.File]::ReadAllText((Join-Path $data $name)) | ConvertFrom-Json) }
 function Ini([string] $name, [string] $text) { $f = Join-Path $work $name; [IO.File]::WriteAllText($f, $text.Replace("`r`n", "`n").Replace("`n", "`r`n")); return $f }
 
@@ -303,13 +306,14 @@ try {
     $before = Pids
     $r = Store @("-Bundle", (Join-Path $work "office.tgz"))
     $colDir = Join-Path $data "escollect\office"
-    $colText = if (Test-Path (Join-Path $colDir "log\escollect.log")) { [IO.File]::ReadAllText((Join-Path $colDir "log\escollect.log")) } else { "" }
-    Check ($r.Code -ne 0 -and $r.Text -match "not running: escollect-office" -and $colText.Contains("127.0.0.1:9") -and $colText -notmatch "open to other users|Access is denied|may not read") "the collector passes its checks and stops at the store, which does not answer"
+    $colText = if (Test-Path (Join-Path $colDir "log\escollect.log")) { Shared (Join-Path $colDir "log\escollect.log") } else { "" }
+    Check ($r.Code -ne 0 -and ($r.Text -replace '\s+', '') -match "nothingissentyet:escollect-office,esgate,esapprove,esmcp-desk,esmcp-jira,esmcp-pg-shop\." -and $colText.Contains("127.0.0.1:9") -and $colText.Contains("waiting for the store") -and
+        $colText -notmatch "open to other users|Access is denied|may not read") "the collector passes its checks and waits for the store, which does not answer: every source it has not taken is named"
     Check ((Get-CimInstance Win32_Service -Filter "Name='escollect-office'").StartName -eq "NT SERVICE\escollect-office" -and @(Moved $before).Count -eq 0) "it runs as an account of its own, and no other service is restarted"
     $sent = ([IO.File]::ReadAllText((Join-Path $colDir "collector.json")) | ConvertFrom-Json).sources
     Check (@($sent).Count -eq 5 -and @($sent | Where-Object { $_.glob -eq "C:/ProgramData/evidencestore/esmcp/jira/receipts/receipts.jsonl*" }).Count -eq 1 -and @(Get-ChildItem ([IO.Path]::GetTempPath()) -Filter "es-bundle-*").Count -eq 0) "one source for each chain; the unpacked bundle with its keys is gone"
     $r = Office @("-Status")
-    Check ($r.Code -eq 1 -and $r.Text -match "(?m)^\s*BAD\s+collector office") "-Status names the collector that does not reach the store"
+    Check ($r.Code -eq 1 -and $r.Text -match "(?m)^\s*BAD\s+collector office" -and ($r.Text -replace '\s+', '') -match "nothingofesgate,.*issentyet") "-Status names the collector that has sent nothing"
     ByHand "escollect\office\collector.json" { param($v) $v | Add-Member metrics_listen "127.0.0.1:19465" }
     $null = Store @()
     $kept = Setting "escollect\office\collector.json"

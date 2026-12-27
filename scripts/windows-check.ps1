@@ -345,13 +345,13 @@ try {
     # 5. Ещё раз — со сборщиком из .tgz и без сертификата: gate.json с
     # маршрутами читается и пишется заново (под 5.1 — ConvertFrom-Json).
     $r = Script "powershell.exe" $install @("-Bin", $Bin, "-Collector", (Join-Path $work "llm-gate.tgz"))
-    Check ($r.Code -ne 0 -and $r.Text -match 'not running: escollect-llm-gate') "the second run names the collector, which cannot reach the store"
+    Check ($r.Code -ne 0 -and $r.Text -match 'nothing is sent yet: escollect-llm-gate\.' -and (Running "escollect-llm-gate")) "the second run names the collector: it runs, waits for the store, and has sent nothing"
     Check ((Running "esgate") -and (Running "esview")) "esgate and esview run after the second run"
     $svc = Get-CimInstance Win32_Service -Filter "Name='escollect-llm-gate'"
     Check ($null -ne $svc -and $svc.StartName -eq "NT SERVICE\escollect-llm-gate") "the collector's service runs as NT SERVICE\escollect-llm-gate"
     $clog = Join-Path $data "escollect\llm-gate\log\escollect.log"
     $ctext = if (Test-Path $clog) { Shared $clog } else { "" }
-    Check ($ctext.Contains("127.0.0.1:9") -and $ctext -notmatch 'open to other users|Access is denied|may not read') "the collector passes its checks and stops at the store, which does not answer"
+    Check ($ctext.Contains("127.0.0.1:9") -and $ctext -match 'waiting for the store' -and $ctext -notmatch 'open to other users|Access is denied|may not read') "the collector passes its checks and waits for the store, which does not answer"
     $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
     Check (@($g.routes).Count -eq 1 -and (@($g.collector_spools) -join ",") -eq "C:/ProgramData/evidencestore/escollect/llm-gate/spool") "gate.json keeps its routes and names the collector's spool"
     $coll = [IO.File]::ReadAllText((Join-Path $data "escollect\llm-gate\collector.json")) | ConvertFrom-Json
@@ -359,7 +359,7 @@ try {
     # Третий запуск — под PowerShell 7, без параметров: настройки те же.
     $before = [IO.File]::ReadAllText($gateConf)
     $r = Script "pwsh" $install @("-Bin", $Bin)
-    Check ($r.Code -ne 0 -and $r.Text -match 'not running: escollect-llm-gate' -and [IO.File]::ReadAllText($gateConf) -eq $before) "a third run under PowerShell 7 keeps the settings"
+    Check ($r.Code -ne 0 -and $r.Text -match 'nothing is sent yet: escollect-llm-gate\.' -and [IO.File]::ReadAllText($gateConf) -eq $before) "a third run under PowerShell 7 keeps the settings"
     Check ((Running "esgate") -and (Running "esview")) "esgate and esview run after the third run"
     $list = $null
     for ($i = 0; $i -lt 30; $i++) {
@@ -426,8 +426,8 @@ try {
     # 5b2. Облако не отвечает (-LocalWhenDown, п. 148): облаком маршрута назван
     # порт, который никто не слушает; отвечает локальная модель со своим ключом.
     # Следующий запуск параметр помнит, off его снимает. Хранилища у проверки нет,
-    # и не работает из служб один сборщик — как и у запусков выше.
-    $only = 'not running: escollect-llm-gate\.'
+    # и ничего не отправил из служб один сборщик — как и у запусков выше.
+    $only = 'nothing is sent yet: escollect-llm-gate\.'
     $g = [IO.File]::ReadAllText($gateConf) | ConvertFrom-Json
     $g.routes[0].upstream = "http://127.0.0.1:9/v1"
     [IO.File]::WriteAllText($gateConf, ($g | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))

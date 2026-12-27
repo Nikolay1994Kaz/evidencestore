@@ -177,10 +177,11 @@ To count what people asked, leave out the requests that another one names in `do
 
 | `error` | What happened |
 |---|---|
-| `upstream-unreachable` | The gateway could not reach the model API, or the connection broke before the answer began. In the second case the API may have got the request |
-| `client-gone` | The client left before the answer began |
+| `upstream-unreachable` | There was no connection to the model API: the name, the port, TLS. The request did not leave. A gateway of v0.11.0 or earlier wrote the same for a connection that broke off in the middle of a request, so with an older receipt the API may have got the request |
+| `upstream-broke-off` | The gateway had begun to send the request, and the connection broke off before the answer began. The API may have got the request |
+| `client-gone` | The gateway had begun to send the request, and the client left before the answer began |
 | `refused` | The [rules](rules.md) refused the request. It did not leave the office |
-| `not-forwarded` | The request receipt was written, but its flush to the disk failed. The gateway refused the request with `503` and did not forward it. When the head of the chain cannot be written, there is no receipt at all, and the request is refused in the same way |
+| `not-forwarded` | The request did not leave. Either the client left before the gateway had a connection to the model API, or the request receipt was written and its flush to the disk failed: then the gateway refused the request with `503`. When the head of the chain cannot be written, there is no receipt at all, and the request is refused in the same way |
 | `no-response` | The exchange ended without an answer and without a known reason |
 
 Any other value is the type of the error that the model API answered with.

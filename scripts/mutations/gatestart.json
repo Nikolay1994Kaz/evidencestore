@@ -1,0 +1,130 @@
+{
+ "packages": [
+  "./cmd/esgate/",
+  "./internal/llmgate/"
+ ],
+ "run": "^(TestARequestWaits|TestTheStartEnds|TestCheckOpensNoPort|TestReceiptsAreRead|TestLinesWait|TestCounts|TestAJournal|TestRulesCounts)",
+ "note": "Запуск шлюза (DECISIONS, п. 153, P-1133): порт открыт раньше, чем прочитаны квитанции, и разбор на всех ядрах и отбор строк по словам дают прежние счёт пределов и номера задач",
+ "mutations": [
+  {
+   "name": "S1 ⭐ порт открыт после чтения квитанций",
+   "file": "cmd/esgate/main.go",
+   "old": "\tln, err := net.Listen(\"tcp\", cfg.Listen)\n\tif err != nil {\n\t\treturn nil, nil, portError{err}\n\t}\n\tg, err := llmgate.New(gc, log)\n\tif err != nil {\n\t\tln.Close()\n\t\treturn nil, nil, err\n\t}\n",
+   "new": "\tg, err := llmgate.New(gc, log)\n\tif err != nil {\n\t\treturn nil, nil, err\n\t}\n\tln, err := net.Listen(\"tcp\", cfg.Listen)\n\tif err != nil {\n\t\treturn nil, nil, portError{err}\n\t}\n"
+  },
+  {
+   "name": "S2 настройки не те, а порт остался открытым",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tln.Close()\n\t\treturn nil, nil, err\n",
+   "new": "\t\treturn nil, nil, err\n"
+  },
+  {
+   "name": "S3 занятый порт — как негодные настройки",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\treturn nil, nil, portError{err}\n",
+   "new": "\t\treturn nil, nil, err\n"
+  },
+  {
+   "name": "S4 «esgate is listening» — раньше чтения",
+   "file": "cmd/esgate/main.go",
+   "old": "\tg, err := llmgate.New(gc, log)\n\tif err != nil {\n\t\tln.Close()\n\t\treturn nil, nil, err\n\t}\n",
+   "new": "\tlog.Info(\"esgate is listening\", \"addr\", cfg.Listen)\n\tg, err := llmgate.New(gc, log)\n\tif err != nil {\n\t\tln.Close()\n\t\treturn nil, nil, err\n\t}\n"
+  },
+  {
+   "name": "S5 -check открывает порт",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\twarnings, lines, err := check(cfg, *path)\n",
+   "new": "\t\tbusy, err := net.Listen(\"tcp\", cfg.Listen)\n\t\tfail(err)\n\t\tbusy.Close()\n\t\twarnings, lines, err := check(cfg, *path)\n"
+  },
+  {
+   "name": "S6 ⭐ ищется только первое слово: замена попытки пропущена, её место в счёте занято",
+   "file": "internal/llmgate/restore.go",
+   "old": "slices.ContainsFunc(words, func(w []byte) bool { return bytes.Contains(line, w) })",
+   "new": "slices.ContainsFunc(words[:1], func(w []byte) bool { return bytes.Contains(line, w) })"
+  },
+  {
+   "name": "S7 ⭐ ищется только последнее слово: счёт пределов пуст",
+   "file": "internal/llmgate/restore.go",
+   "old": "slices.ContainsFunc(words, func(w []byte) bool { return bytes.Contains(line, w) })",
+   "new": "slices.ContainsFunc(words[len(words)-1:], func(w []byte) bool { return bytes.Contains(line, w) })"
+  },
+  {
+   "name": "S8 нужны все слова разом",
+   "file": "internal/llmgate/restore.go",
+   "old": "if !slices.ContainsFunc(words, func(w []byte) bool { return bytes.Contains(line, w) }) {",
+   "new": "if slices.ContainsFunc(words, func(w []byte) bool { return !bytes.Contains(line, w) }) {"
+  },
+  {
+   "name": "S9 номер ищется с пробелом, которого шлюз не пишет",
+   "file": "internal/llmgate/rules.go",
+   "old": "[]byte(`\"count\":`)",
+   "new": "[]byte(`\"count\": `)"
+  },
+  {
+   "name": "S10 замена — только у разговора, что уже у своей модели",
+   "file": "internal/llmgate/rules.go",
+   "old": "[]byte(`\"down\":{`)",
+   "new": "[]byte(`\"down\":{\"sticky\":`)"
+  },
+  {
+   "name": "S11 ⭐ разобранное отдано в другом порядке",
+   "file": "internal/llmgate/restore.go",
+   "old": "for _, p := range out {",
+   "new": "for _, p := range slices.Backward(out) {"
+  },
+  {
+   "name": "S12 ⭐ строка в памяти — та же, куда читается следующая",
+   "file": "internal/llmgate/restore.go",
+   "old": "bytes.Clone(line)",
+   "new": "line"
+  },
+  {
+   "name": "S13 конец файла остался неразобранным",
+   "file": "internal/llmgate/restore.go",
+   "old": "\t})\n\tparseHeld()\n\treturn err\n",
+   "new": "\t})\n\treturn err\n"
+  },
+  {
+   "name": "S14 разобранные строки разбираются снова",
+   "file": "internal/llmgate/restore.go",
+   "old": "\t\tlines, held = lines[:0], 0\n",
+   "new": "\t\theld = 0\n"
+  },
+  {
+   "name": "S15 файл всегда с начала",
+   "file": "internal/llmgate/restore.go",
+   "old": "gateway.ReadLines(f, min(from, fi.Size()), fi.Size(),",
+   "new": "gateway.ReadLines(f, 0, fi.Size(),"
+  },
+  {
+   "name": "S16 негодная строка взята",
+   "file": "internal/llmgate/restore.go",
+   "old": "\t\t\tif p.ok {\n\t\t\t\ttake(p.v)\n\t\t\t}\n",
+   "new": "\t\t\ttake(p.v)\n"
+  },
+  {
+   "name": "S17 файл не открылся — счёт пуст, и молчок",
+   "file": "internal/llmgate/restore.go",
+   "old": "\tif err != nil {\n\t\treturn err\n\t}\n\tdefer f.Close()\n",
+   "new": "\tif err != nil {\n\t\treturn nil\n\t}\n\tdefer f.Close()\n"
+  },
+  {
+   "name": "S18 файл не читается — счёт неполон, и молчок",
+   "file": "internal/llmgate/restore.go",
+   "old": "\t})\n\tparseHeld()\n\treturn err\n",
+   "new": "\t})\n\tparseHeld()\n\treturn nil\n"
+  },
+  {
+   "name": "S19 нет файла — отказ",
+   "file": "internal/llmgate/restore.go",
+   "old": "errors.Is(err, os.ErrNotExist)",
+   "new": "errors.Is(err, os.ErrClosed)"
+  },
+  {
+   "name": "S20 номер задачи ищется там, где его нет",
+   "file": "internal/llmgate/ticket.go",
+   "old": "[]byte(`\"ticket\":{`)",
+   "new": "[]byte(`\"ticket\":{\"by\"`)"
+  }
+ ]
+}

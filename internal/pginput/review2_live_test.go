@@ -40,6 +40,7 @@ func TestR2RevSlotMovedLosesEverythingAfter(t *testing.T) {
 	s.Close()
 	hidden := r.xact(owner, "UPDATE public.rv_acc SET note = 'hidden by the advance' WHERE id = 3")
 	at := r.one(r.admin, "SELECT pg_current_wal_lsn()::text")
+	r.released()
 	r.exec(repl, "SELECT pg_replication_slot_advance('rv_slot', '"+at+"')")
 	// После сдвига: слот их держит.
 	g := r.gw.act(mcp, "UPDATE public.rv_acc SET note = 'by the agent after the advance' WHERE id = 2")

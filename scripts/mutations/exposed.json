@@ -5,8 +5,8 @@
   "./internal/alert/",
   "./cmd/esgate/"
  ],
- "run": "^Test(Expose|PGMoves|ServerExposed|Request|Notify|CheckWarns|Routes)",
- "note": "Личное ушло в облако (DECISIONS п. 132): маршрут без своей модели проверяется и помечает, запрос проверки не ждёт, место и остановка — ждут; тревога — одна на разговор и вид, не чаще часа о человеке; мимо шлюза и из браузера; отбор и счёт страницы, схема 6 в Postgres; слова тревоги, настройки, -notify-test. Мутантам страницы в Postgres (E28–E30) нужен ESVIEW_TEST_DSN.",
+ "run": "^Test(Expose|PGMoves|ServerExposed|Request|Notify|CheckWarns|Routes|PrivateDataThat|AnOwnModelThat|DownTheFirstTry|PageKnows)",
+ "note": "Личное ушло в облако (DECISIONS п. 132): маршрут без своей модели проверяется и помечает, запрос проверки не ждёт, место и остановка — ждут; тревога — одна на разговор и вид, не чаще часа о человеке; мимо шлюза и из браузера; отбор и счёт страницы, схема 6 в Postgres; слова тревоги, настройки, -notify-test. Мутантам страницы в Postgres (E28–E30) нужен ESVIEW_TEST_DSN. Связь оборвалась до ответа (P-1068, E39–E60): исход, тревога и счёт — «могло уйти».",
  "mutations": [
   {
    "name": "E1 маршрут без своей модели не проверяется (P-978)",
@@ -57,9 +57,9 @@
    "new": "\t\tif ex.private != nil { // ответ мог"
   },
   {
-   "name": "E9 тревога и о запросе, который до модели не дошёл",
+   "name": "E9 тревога и о запросе, который не ушёл",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tif len(found) > 0 && ex.failure != \"upstream-unreachable\" && ex.failure != \"not-forwarded\" {",
+   "old": "\tif len(found) > 0 && ex.left {",
    "new": "\tif len(found) > 0 {"
   },
   {
@@ -95,14 +95,14 @@
   {
    "name": "E15 тревога на каждый шаг агента",
    "file": "internal/llmgate/exposed.go",
-   "old": "\t\tif at, ok := s.talks[key]; ok && x.At.Sub(at) < exposedKeep {",
-   "new": "\t\tif at, ok := s.talks[key]; ok && x.At.Sub(at) < 0 {"
+   "old": "\t\tif s.talks[key].covers(x, exposedKeep) {",
+   "new": "\t\tif s.talks[key].covers(x, 0) {"
   },
   {
    "name": "E16 о человеке — чаще, чем велено",
    "file": "internal/llmgate/exposed.go",
-   "old": "x.At.Sub(at) >= g.cfg.ExposedEvery {",
-   "new": "x.At.Sub(at) >= 0 {"
+   "old": ".covers(x, g.cfg.ExposedEvery) {",
+   "new": ".covers(x, 0) {"
   },
   {
    "name": "E17 пропущенные разговоры не названы",
@@ -235,6 +235,138 @@
    "file": "internal/alert/request.go",
    "old": "\tif r.Owner != \"\" {",
    "new": "\tif false {"
+  },
+  {
+   "name": "E39 ⭐ оборвавшийся запрос записан как не ушедший (P-1068)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "} else if ex != nil && ex.left {",
+   "new": "} else if ex != nil && false {"
+  },
+  {
+   "name": "E40 ⭐ тревога — только когда облако ответило",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif len(found) > 0 && ex.left {",
+   "new": "\tif len(found) > 0 && ex.status != 0 {"
+  },
+  {
+   "name": "E41 тревога говорит «ушло», а связь оборвалась",
+   "file": "internal/llmgate/llmgate.go",
+   "old": ", BrokeOff: ex.failure == outcomeBrokeOff}",
+   "new": "}"
+  },
+  {
+   "name": "E42 обрыв до ответа не в счёте неудач",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tcase ex.failure == outcomeUnreachable, ex.failure == outcomeBrokeOff:",
+   "new": "\tcase ex.failure == outcomeUnreachable:"
+  },
+  {
+   "name": "E43 клиент ушёл раньше соединения, а в квитанции — «не дождался ответа»",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tcase !ex.left:\n\t\t\tex.failure = outcomeNotForwarded // ушёл раньше, чем запрос начали отправлять\n",
+   "new": ""
+  },
+  {
+   "name": "E44 ⭐ новая попытка забывает, что первая могла дойти",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tex.hears, ex.refused = nil, false\n}",
+   "new": "\tex.hears, ex.refused, ex.left = nil, false, false\n}"
+  },
+  {
+   "name": "E45 ⭐ повтор по новому соединению забывает, что первый мог дойти",
+   "file": "internal/llmgate/wire.go",
+   "old": "\tif ex != nil && (err == nil || left.Load() || wrote.Load()) {\n\t\tex.left = true\n\t}",
+   "new": "\tif ex != nil {\n\t\tex.left = err == nil || left.Load() || wrote.Load()\n\t}"
+  },
+  {
+   "name": "E46 ⭐ HTTP/2 вернул запрос непринятым, и он считается не ушедшим",
+   "file": "internal/llmgate/wire.go",
+   "old": "\t\t\tif two.Load() && wrote.Load() {\n\t\t\t\tleft.Store(true)\n\t\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "E47 по мёртвому соединению не ушло ни байта, а запрос «мог дойти»",
+   "file": "internal/llmgate/wire.go",
+   "old": "\t\t\tif two.Load() && wrote.Load() {",
+   "new": "\t\t\tif wrote.Load() {"
+  },
+  {
+   "name": "E48 начатый запрос без ответа не отмечен",
+   "file": "internal/llmgate/wire.go",
+   "old": "\tif ex != nil && (err == nil || left.Load() || wrote.Load()) {",
+   "new": "\tif ex != nil && (err == nil || left.Load()) {"
+  },
+  {
+   "name": "E49 ⭐ «могло уйти» закрывает собой «ушло»",
+   "file": "internal/llmgate/exposed.go",
+   "old": "\treturn x.At.Sub(s.sure) < keep\n",
+   "new": "\treturn x.At.Sub(s.at) < keep\n"
+  },
+  {
+   "name": "E50 «ушло» не закрывает собой «могло уйти»",
+   "file": "internal/llmgate/exposed.go",
+   "old": "\t\treturn x.At.Sub(s.at) < keep\n",
+   "new": "\t\treturn x.At.Sub(s.at) < keep && s.at != s.sure\n"
+  },
+  {
+   "name": "E51 «могло уйти» запомнено как «ушло»",
+   "file": "internal/llmgate/exposed.go",
+   "old": "\tif !x.BrokeOff {\n\t\ts.sure = x.At\n\t}",
+   "new": "\ts.sure = x.At"
+  },
+  {
+   "name": "E52 слова тревоги — «ушло» и при обрыве",
+   "file": "internal/alert/request.go",
+   "old": "\tif r.BrokeOff {\n",
+   "new": "\tif false {\n"
+  },
+  {
+   "name": "E53 сводка не говорит, сколько могло и не уйти",
+   "file": "internal/alert/request.go",
+   "old": "\t\tif e.Request.BrokeOff {\n",
+   "new": "\t\tif false {\n"
+  },
+  {
+   "name": "E54 обрыв не доходит до получателя",
+   "file": "cmd/esgate/notify.go",
+   "old": ", BrokeOff: x.BrokeOff}",
+   "new": "}"
+  },
+  {
+   "name": "E55 журнал шлюза пишет «ушло» и при обрыве",
+   "file": "cmd/esgate/notify.go",
+   "old": "\t\tif x.BrokeOff {\n",
+   "new": "\t\tif false {\n"
+  },
+  {
+   "name": "E56 ⭐ страница: оборвавшийся запрос — не ушёл",
+   "file": "internal/view/index.go",
+   "old": "var neverLeft = []string{errUnreachable, \"not-forwarded\"}",
+   "new": "var neverLeft = []string{errUnreachable, \"not-forwarded\", \"upstream-broke-off\"}"
+  },
+  {
+   "name": "E57 ⭐ то же у страницы с Postgres",
+   "file": "internal/view/pg.go",
+   "old": "'upstream-unreachable', 'not-forwarded')`",
+   "new": "'upstream-unreachable', 'not-forwarded', 'upstream-broke-off')`"
+  },
+  {
+   "name": "E58 страница с Postgres: не отправленный запрос — ушёл",
+   "file": "internal/view/pg.go",
+   "old": "'upstream-unreachable', 'not-forwarded')`",
+   "new": "'upstream-unreachable')`"
+  },
+  {
+   "name": "E59 у обрыва нет слов на странице",
+   "file": "internal/view/ui/app.js",
+   "old": "  \"upstream-broke-off\": \"обрыв связи до ответа\",\n",
+   "new": ""
+  },
+  {
+   "name": "E60 страница и сервер по-разному считают, что не ушло",
+   "file": "internal/view/ui/app.js",
+   "old": "const neverLeft = (e) => e.error === \"upstream-unreachable\" || e.error === \"not-forwarded\";",
+   "new": "const neverLeft = (e) => e.error === \"upstream-unreachable\" || e.error === \"not-forwarded\" || e.error === \"upstream-broke-off\";"
   }
  ]
 }

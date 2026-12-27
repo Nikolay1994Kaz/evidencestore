@@ -35,6 +35,9 @@ type Request struct {
 	// More — разговоров этого человека с личным, о которых с прошлой тревоги
 	// не сказано.
 	More int `json:"more,omitempty"`
+	// BrokeOff — запрос начали отправлять, и связь оборвалась до ответа: личное
+	// могло уйти, а могло и нет.
+	BrokeOff bool `json:"broke_off,omitempty"`
 }
 
 // Found — вид личного и сколько раз он нашёлся.
@@ -43,9 +46,11 @@ type Found struct {
 	N    int    `json:"n"`
 }
 
-// requestWords — слова тревоги о запросе.
+// requestWords — слова тревоги о запросе. maybe и unknown — вместо title и stop,
+// когда запрос мог уйти, а мог и нет; doubt — сколько таких в сводке.
 type requestWords struct {
 	title, agent, found, more, stop, digest, mixed, each, test string
+	maybe, unknown, doubt                                      string
 	kinds                                                      map[string]string
 	conversations                                              func(n int) string
 	times                                                      func(n int) string
@@ -56,15 +61,18 @@ var Languages = []string{"en", "ru"}
 
 var requestLanguages = map[string]requestWords{
 	"en": {
-		title:  "private data went to the cloud",
-		agent:  "an agent, %s answers for it",
-		found:  "found: ",
-		more:   "since the last alert about this person, not named here: ",
-		stop:   "The request has left already: the gateway only records it.",
-		digest: "%d alerts about private data in the cloud were waiting for this channel, from %s to %s",
-		mixed:  "%d alerts were waiting for this channel, from %s to %s",
-		each:   "each of them is in the alerts file of the gateway; the latest ones follow",
-		test:   "this is a test of the alerts: they reach this channel",
+		title:   "private data went to the cloud",
+		agent:   "an agent, %s answers for it",
+		found:   "found: ",
+		more:    "since the last alert about this person, not named here: ",
+		stop:    "The request has left already: the gateway only records it.",
+		maybe:   "private data may have gone to the cloud: the connection broke off before an answer",
+		unknown: "The gateway had begun to send the request, and it cannot know whether it got there.",
+		doubt:   ", may have gone: %d",
+		digest:  "%d alerts about private data in the cloud were waiting for this channel, from %s to %s",
+		mixed:   "%d alerts were waiting for this channel, from %s to %s",
+		each:    "each of them is in the alerts file of the gateway; the latest ones follow",
+		test:    "this is a test of the alerts: they reach this channel",
 		kinds: map[string]string{
 			"secret": "a key or a password", "iin": "IIN", "card": "a card number", "iban": "IBAN", "phone": "a phone number", "doc": "a passport number",
 			"email": "an email address", "marker": "a confidentiality marking", "term": "a word of the company", "listed": "a name or a number of the company's lists",
@@ -84,15 +92,18 @@ var requestLanguages = map[string]requestWords{
 		},
 	},
 	"ru": {
-		title:  "личное ушло в облако",
-		agent:  "агент, отвечает %s",
-		found:  "нашлось: ",
-		more:   "с прошлой тревоги об этом сотруднике ещё: ",
-		stop:   "Запрос уже ушёл: шлюз его только записал.",
-		digest: "этот канал ждали тревоги о личном, ушедшем в облако: %d, с %s по %s",
-		mixed:  "этот канал ждали тревоги: %d, с %s по %s",
-		each:   "каждая — в файле тревог шлюза; последние — следом",
-		test:   "это проверка тревог: до этого канала они доходят",
+		title:   "личное ушло в облако",
+		agent:   "агент, отвечает %s",
+		found:   "нашлось: ",
+		more:    "с прошлой тревоги об этом сотруднике ещё: ",
+		stop:    "Запрос уже ушёл: шлюз его только записал.",
+		maybe:   "личное могло уйти в облако: связь оборвалась до ответа",
+		unknown: "Шлюз начал отправлять запрос, а дошёл ли он, узнать не может.",
+		doubt:   ", «могло уйти»: %d",
+		digest:  "этот канал ждали тревоги о личном, ушедшем в облако: %d, с %s по %s",
+		mixed:   "этот канал ждали тревоги: %d, с %s по %s",
+		each:    "каждая — в файле тревог шлюза; последние — следом",
+		test:    "это проверка тревог: до этого канала они доходят",
 		kinds: map[string]string{
 			"secret": "ключ или пароль", "iin": "ИИН", "card": "номер карты", "iban": "IBAN", "phone": "номер телефона", "doc": "номер паспорта",
 			"email": "адрес почты", "marker": "гриф документа", "term": "слово из списка компании", "listed": "имя или номер из списков компании",
@@ -156,8 +167,12 @@ func (w requestWords) person(r *Request) string {
 // мессенджер.
 func requestText(e Event, o TextOptions) string {
 	w, r := wordsOf(o.Language), e.Request
+	title, stop := w.title, w.stop
+	if r.BrokeOff {
+		title, stop = w.maybe, w.unknown
+	}
 	var b strings.Builder
-	b.WriteString(w.head(o, w.title))
+	b.WriteString(w.head(o, title))
 	b.WriteString("\n" + w.person(r))
 	if r.Client != "" {
 		b.WriteString(", " + field(r.Client))
@@ -174,7 +189,7 @@ func requestText(e Event, o TextOptions) string {
 	if r.More > 0 {
 		b.WriteString("\n" + w.more + w.conversations(r.More))
 	}
-	b.WriteString("\n" + w.stop)
+	b.WriteString("\n" + stop)
 	return b.String() + pageLink(o, r.ID)
 }
 
@@ -210,6 +225,7 @@ func requestDigest(events []Event, o TextOptions) string {
 	type who struct {
 		name  string
 		n     int
+		doubt int // тревог «могло уйти»
 		kinds map[string]bool
 	}
 	people := map[string]*who{}
@@ -229,6 +245,9 @@ func requestDigest(events []Event, o TextOptions) string {
 			list = append(list, p)
 		}
 		p.n++
+		if e.Request.BrokeOff {
+			p.doubt++
+		}
 		for _, f := range e.Request.Found {
 			p.kinds[w.kind(f.Kind)] = true
 		}
@@ -251,7 +270,11 @@ func requestDigest(events []Event, o TextOptions) string {
 			kinds = append(kinds, k)
 		}
 		sort.Strings(kinds)
-		line := "\n" + p.name + " — " + strings.Join(kinds, ", ") + " (" + w.times(p.n) + ")"
+		times := w.times(p.n)
+		if p.doubt > 0 {
+			times += fmt.Sprintf(w.doubt, p.doubt)
+		}
+		line := "\n" + p.name + " — " + strings.Join(kinds, ", ") + " (" + times + ")"
 		if utf8.RuneCountInString(b.String())+utf8.RuneCountInString(line) > room-8 {
 			fmt.Fprintf(&b, "\n… +%d", len(list)-i)
 			break

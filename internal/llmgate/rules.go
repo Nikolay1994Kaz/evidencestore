@@ -145,6 +145,10 @@ func (g *Gateway) dayStart(t time.Time) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, g.loc)
 }
 
+// countWords — квитанция без обоих этих слов счёта не меняет: в ней нет ни номера по
+// правилу, ни попытки, которую сменила своя модель.
+var countWords = [][]byte{[]byte(`"count":`), []byte(`"down":{`)}
+
 // restoreCounts — счёт этих суток из квитанций: текущий файл и повёрнутые
 // сегодня (в повёрнутом раньше квитанций этих суток нет; повёрнутые сегодня
 // Tidy под правилами не удаляет до конца суток). Для пары человек и
@@ -172,10 +176,12 @@ func (g *Gateway) restoreCounts() (pairs int, err error) {
 		}
 	}
 	sort.Strings(files[1:])
+	// taken — место n в счёте key, занятое запросом req (n == 0 — не занимал); of —
+	// попытка, которой он на смену.
 	type taken struct {
-		req string
-		key countKey
-		n   int
+		of, req string
+		key     countKey
+		n       int
 	}
 	var all []taken
 	replaced := map[string]bool{} // req попыток, которые сменила своя модель
@@ -183,25 +189,10 @@ func (g *Gateway) restoreCounts() (pairs int, err error) {
 	defer g.counts.mu.Unlock()
 	g.counts.roll(day)
 	for _, path := range files {
-		f, err := os.Open(path)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return 0, err
-		}
-		fi, err := f.Stat()
-		if err != nil {
-			f.Close()
-			return 0, err
-		}
-		_, err = gateway.ReadLines(f, 0, fi.Size(), func(line []byte, _ int64, long bool) {
-			if long {
-				return
-			}
+		err := restoreLines(path, 0, countWords, func(line []byte) (t taken, ok bool) {
 			r, err := gateway.ParseReceipt(line)
 			if err != nil || r.Step != StepRequest || r.Time.Before(start) || r.Time.After(now) {
-				return
+				return t, false
 			}
 			var b struct {
 				Req    string      `json:"req"`
@@ -210,17 +201,23 @@ func (g *Gateway) restoreCounts() (pairs int, err error) {
 				Down   *DownNote   `json:"down"`
 			}
 			if json.Unmarshal(r.Body, &b) != nil {
-				return
+				return t, false
 			}
-			if b.Down != nil && b.Down.Of != "" {
-				replaced[b.Down.Of] = true
+			if b.Down != nil {
+				t.of = b.Down.Of
 			}
-			if b.Policy == nil || b.Policy.Count <= 0 || b.Route == "" {
-				return
+			if b.Policy != nil && b.Policy.Count > 0 && b.Route != "" {
+				t.req, t.key, t.n = b.Req, countKey{r.Action, b.Route}, b.Policy.Count
 			}
-			all = append(all, taken{b.Req, countKey{r.Action, b.Route}, b.Policy.Count})
+			return t, true
+		}, func(t taken) {
+			if t.of != "" {
+				replaced[t.of] = true
+			}
+			if t.n > 0 {
+				all = append(all, t)
+			}
 		})
-		f.Close()
 		if err != nil {
 			return 0, err
 		}

@@ -369,16 +369,54 @@ func TestExposeOnce(t *testing.T) {
 	step(time.Hour, "ivanov", "t6", "", phone)                       // только вид не из списка
 }
 
+// «Могло уйти» не закрывает собой «ушло» (P-1068): оборвавшийся запрос клиент шлёт
+// ещё раз, и о том, что дошло, сказать надо. Обратное закрывает: о том же личном
+// уже сказано больше. Счёт часа у каждого слова свой.
+func TestExposeMaybeThenForSure(t *testing.T) {
+	var w watchExposed
+	b := newBench(t, answerWith("ок"), w.opt, func(c *Config) { c.ExposedEvery = time.Hour })
+	start := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	for i, s := range []struct {
+		min        int
+		user, talk string
+		broke      bool
+		want       string // "" — тревоги нет
+	}{
+		{0, "ivanov", "t1", true, "maybe +0"},
+		{1, "ivanov", "t1", true, ""},         // тот же разговор
+		{2, "ivanov", "t1", false, "sure +0"}, // повтор дошёл
+		{3, "ivanov", "t1", true, ""},         // о нём уже сказано больше
+		{4, "ivanov", "t1", false, ""},        //
+		{5, "ivanov", "t2", true, ""},         // другой разговор, часа не прошло
+		{6, "ivanov", "t3", false, ""},        //
+		{61, "ivanov", "t4", true, ""},        // последняя тревога — на второй минуте
+		{62, "ivanov", "t5", true, "maybe +3"},
+		{63, "ivanov", "t6", false, "sure +0"}, // «ушло» последний раз было на второй минуте
+		{63, "petrova", "t1", false, "sure +0"},
+		{64, "petrova", "t2", true, ""}, // об этом человеке и виде сказано минуту назад
+	} {
+		before := len(w.all())
+		b.g.expose(Exposure{At: start.Add(time.Duration(s.min) * time.Minute), Req: fmt.Sprint(i), User: s.user, Found: []FindCount{{FindIIN, 1}}, BrokeOff: s.broke}, s.talk)
+		got := ""
+		if x := w.all(); len(x) > before {
+			got = map[bool]string{true: "maybe", false: "sure"}[x[len(x)-1].BrokeOff] + fmt.Sprint(" +", x[len(x)-1].More)
+		}
+		if got != s.want {
+			t.Errorf("minute %d, %s of %s, broke off: %v: alert %q, want %q", s.min, s.talk, s.user, s.broke, got, s.want)
+		}
+	}
+}
+
 // Память о сказанном ограничена: сверх предела забывается старое, а всё свежее
 // — разом.
 func TestExposedMemoryIsBounded(t *testing.T) {
 	now := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
-	s := exposures{talks: map[string]time.Time{}, last: map[string]time.Time{}}
+	s := exposures{talks: map[string]saidAt{}, last: map[string]saidAt{}}
 	for i := range maxExposed + 1 {
-		s.talks[fmt.Sprint(i)] = now.Add(-exposedKeep / 2)
-		s.last[fmt.Sprint(i)] = now
+		s.talks[fmt.Sprint(i)] = saidAt{at: now.Add(-exposedKeep / 2)}
+		s.last[fmt.Sprint(i)] = saidAt{at: now}
 	}
-	s.talks["fresh"] = now
+	s.talks["fresh"] = saidAt{at: now}
 	s.prune(now)
 	if len(s.talks) != 1 || len(s.last) != 0 {
 		t.Fatalf("after the prune: %d talks (want the fresh one), %d last (want none)", len(s.talks), len(s.last))

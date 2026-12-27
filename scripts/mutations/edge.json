@@ -289,14 +289,14 @@
   {
    "name": "C46 первый запуск не запоминает первую строку",
    "file": "internal/collector/collector.go",
-   "old": "\t\tt := &tracked{ino: f.ino, path: f.path, head: fileHead(f.path), mtime: f.mtime, birth: birthAt(f.path, f.ino), size: -1}",
-   "new": "\t\tt := &tracked{ino: f.ino, path: f.path, mtime: f.mtime, birth: birthAt(f.path, f.ino), size: -1}"
+   "old": "head: fileHead(f.path), mtime: f.mtime, birth: birthAt(f.path, f.ino), size: -1, lsize: f.size}",
+   "new": "mtime: f.mtime, birth: birthAt(f.path, f.ino), size: -1, lsize: f.size}"
   },
   {
    "name": "C47 start-files.json не пишется до старта",
-   "file": "internal/collector/collector.go",
-   "old": "\tif err := c.persist(\"start\", func() error { return writeJSON(c.startPath(), c.fileList()) }); err != nil {",
-   "new": "\tif err := c.persist(\"start\", func() error { return nil }); err != nil {"
+   "file": "internal/collector/firststart.go",
+   "old": "\tif err := c.persist(\"start\", func() error { return writeJSON(c.startPath(), c.fileList()) }); err != nil {\n\t\treturn err\n\t}\n\treturn c.persist(\"start\", func() error { return writeJSON(c.startStatePath()",
+   "new": "\tif err := c.persist(\"start\", func() error { return nil }); err != nil {\n\t\treturn err\n\t}\n\treturn c.persist(\"start\", func() error { return writeJSON(c.startStatePath()"
   },
   {
    "name": "C48 первая строка не поднимается из буфера",

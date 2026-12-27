@@ -1739,8 +1739,6 @@ check(p.returncode == 0 and all('"%s"' % n in p.stdout for n in names) and "PRIV
 tgz = work + "/office.tgz"
 code, text = run(store, "--name", "127.0.0.1", "--sources", work + "/office.json", "--out", tgz, "--tsa", "local")
 check(code == 0 and active("esstore") and not active("escollect") and mode(tgz) == "root:root 0600", "the store's machine: the store runs, and the bundle is root's alone")
-code, text = run(store, "--bundle", tgz)
-check(code == 0 and active("escollect") and active("esstore"), "the office's machine: --bundle installs the collector")
 
 
 def status(conf):
@@ -1759,7 +1757,20 @@ def arrived(*sources):
     return False
 
 
-check(arrived("esgate", "esapprove", "esmcp-crm"), "the receipts of the gateway, of the approvals and of the CRM are in the store")
+# Хранилище ещё не отвечает (P-1132): сборщик ставится, работает и ждёт его, а
+# установщик и состояние говорят, что он ничего не отправил. Поднялось — начинает
+# сам, без перезапуска.
+run("systemctl", "stop", "esstore", quiet=True)
+code, text = run(store, "--bundle", tgz)
+check(code != 0 and active("escollect") and "nothing is sent yet: escollect." in text and "waiting for the store" in text and "esmcp-crm" in text,
+      "the office's machine: the store does not answer, --bundle installs the collector all the same and says that it waits")
+code, text = run(os.path.join(ROOT, "deploy/linux/install.sh"), "--status")
+check(code != 0 and re.search(r"(?m)^BAD +collector ", text) is not None and re.search(r"nothing of [^\n]*esgate[^\n]* is sent yet", text) is not None, "--status names the collector that has sent nothing")
+was = pid("escollect")
+run("systemctl", "start", "esstore", quiet=True)
+check(arrived("esgate", "esapprove", "esmcp-crm") and pid("escollect") == was, "the store answers: the collector begins by itself, and the receipts of the gateway, of the approvals and of the CRM are in the store")
+code, text = run(store, "--bundle", tgz)
+check(code == 0 and active("escollect") and active("esstore"), "run again with the store there, it has nothing to say")
 code, text = run(store, "--remove")
 check(code == 0 and not active("esstore") and not active("escollect") and not os.path.exists("/usr/local/bin/evidencestore") and os.path.exists(SVAR) and os.path.exists(SETC),
       "install-store.sh --remove deletes the services and the programs, the records and the keys stay")
@@ -1785,8 +1796,10 @@ if psql is not None:
     pg_ctl = sorted(glob.glob("/usr/lib/postgresql/*/bin/pg_ctl"))[-1]
     subprocess.run(["runuser", "-u", "postgres", "--", pg_ctl, "-D", work + "/pg/data", "-w", "-m", "fast", "restart"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/")
     code, text = run(store, "--database", "pg-shop", "--tables", "public.prices", "--setup-db")
-    check(code == 0 and active("escollect-db-pg-shop") and "is prepared" in text and not os.path.exists(ETC + "/esundo/pg-shop-setup.sql"),
-          "the database is prepared, its collector runs, and the file with the passwords is gone")
+    # Источник отката записал сборщику ещё прошлый запуск, который базу не взял:
+    # перезапускает сборщик этот, иначе квитанции отката не дошли бы (P-1152).
+    check(code == 0 and active("escollect-db-pg-shop") and "is prepared" in text and "== starting escollect escollect-db-pg-shop" in text and not os.path.exists(ETC + "/esundo/pg-shop-setup.sql"),
+          "the database is prepared, its collector runs with that of the receipts, and the file with the passwords is gone")
     check(json.loads(read(mconf)).get("pg_source") == "db-pg-shop", "the server's receipts name the database's source")
     check(mode(ETC + "/esundo/pg-shop.json") == "root:root 0600" and mode(CETC + "/db-pg-shop.json") == "root:escollect 0640", "the undo's settings are root's alone")
 

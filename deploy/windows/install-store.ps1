@@ -255,6 +255,22 @@ foreach ($c in @($service) + @($stopped | Where-Object { $_ -ne $service })) {
     try { Start-Service -Name $c } catch { Write-Warning "${c}: $($_.Exception.Message)" }
 }
 
+# Late — источники сборщика, которые ещё не начинали: до первого ответа хранилища он
+# работает, но ничего не шлёт (P-1132).
+function Late([string] $file) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return }
+    $c = [IO.File]::ReadAllText($file).TrimStart([char] 0xFEFF) | ConvertFrom-Json
+    $all = if ($c.PSObject.Properties["sources"]) { $c.sources } else { $c }
+    foreach ($s in @($all)) {
+        $spool = [string] $s.spool_dir
+        if (-not [IO.Path]::IsPathRooted($spool)) { $spool = Join-Path (Split-Path -Parent $file) $spool }
+        $in = Join-Path $spool "input.json"
+        $begun = (Test-Path -LiteralPath (Join-Path $spool "files.json") -PathType Leaf) -or
+            ((Test-Path -LiteralPath $in -PathType Leaf) -and [IO.File]::ReadAllText($in) -match '"started":\s*true')
+        if (-not $begun) { Split-Path -Leaf $spool }
+    }
+}
+
 # Сколько записей каждого источника хранилище подтвердило.
 function Acked {
     @(foreach ($s in $sources) {
@@ -269,15 +285,17 @@ for ($i = 0; $i -lt 10; $i++) {
     if ($i -ge 4 -and (Acked)[0] -notmatch '=0$') { break }
 }
 $status = (Get-Service -Name $service).Status
+$late = @(Late $conf)
 Write-Host ""
 Write-Host "The store:        $($link.server)"
 Write-Host "The collector:    $service, $status   log: $log"
 Write-Host "In the store:     $((Acked) -join ', ') (records of each source it has confirmed)"
 if ($Bundle) { Write-Host "Delete the bundle here and on the store's machine: it holds the collectors' private keys." }
-if ($status -ne "Running") {
+if ($status -ne "Running" -or $late) {
     if (Test-Path -LiteralPath $log -PathType Leaf) {
         Write-Host "The end of its log:"
         Get-Content -Encoding UTF8 $log -Tail 4 | ForEach-Object { Write-Host "  $_" }
     }
-    throw "not running: $service. It starts again a minute after a stop, and on its first start it needs the store: the reason is in its log"
+    if ($status -ne "Running") { throw "not running: $service. It starts again a minute after a stop: the reason is in its log" }
+    throw "nothing is sent yet: $service, $($late -join ', '). The store has not taken these sources, and the reason is in the log. If the store does not answer, the collector waits for it and goes on by itself: what is written meanwhile is sent then"
 }

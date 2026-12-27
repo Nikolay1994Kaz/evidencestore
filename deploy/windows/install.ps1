@@ -582,6 +582,22 @@ function Listens([int] $port) {
     try { return $c.ConnectAsync("127.0.0.1", $port).Wait(3000) } catch { return $false } finally { $c.Dispose() }
 }
 
+# Late — источники сборщика, которые ещё не начинали: до первого ответа хранилища он
+# работает, но ничего не шлёт (P-1132).
+function Late([string] $file) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return }
+    $c = [IO.File]::ReadAllText($file).TrimStart([char] 0xFEFF) | ConvertFrom-Json
+    $all = if ($c.PSObject.Properties["sources"]) { $c.sources } else { $c }
+    foreach ($s in @($all)) {
+        $spool = [string] $s.spool_dir
+        if (-not [IO.Path]::IsPathRooted($spool)) { $spool = Join-Path (Split-Path -Parent $file) $spool }
+        $in = Join-Path $spool "input.json"
+        $begun = (Test-Path -LiteralPath (Join-Path $spool "files.json") -PathType Leaf) -or
+            ((Test-Path -LiteralPath $in -PathType Leaf) -and [IO.File]::ReadAllText($in) -match '"started":\s*true')
+        if (-not $begun) { Split-Path -Leaf $spool }
+    }
+}
+
 function Ago([string] $mask) {
     $f = Get-ChildItem $mask -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 } | Sort-Object LastWriteTime | Select-Object -Last 1
     if (-not $f) { return "none yet" }
@@ -643,6 +659,10 @@ function ShowStatus($have) {
         $state = [string] (Get-Service -Name $r[1]).Status
         $note = $r[4]
         if ($state -eq "Running" -and $r[2] -and -not (Listens $r[2])) { $state = "does not answer on port $($r[2])" }
+        if ($state -eq "Running" -and $r[1] -like "escollect-*") {
+            $late = @(Late (Join-Path $Data "escollect\$($r[1].Substring(10))\collector.json"))
+            if ($late.Count -gt 0) { $state = "runs, and nothing of $($late -join ', ') is sent yet: the store has not answered it, or refuses it" }
+        }
         if ($state -ne "Running") { $bad += $r[1]; $note = "$state (service $($r[1]); its log is in $Data)" }
         Write-Host ("{0}  {1,-18} {2,-46} {3}" -f $(if ($state -eq "Running") { "ok " } else { "BAD" }), $r[0], $r[3], $note)
     }

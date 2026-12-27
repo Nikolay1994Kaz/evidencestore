@@ -260,6 +260,7 @@ const ERRORS = {
   "api_error": "сбой на стороне модели",
   "server_error": "сбой на стороне модели",
   "upstream-unreachable": "модель недоступна",
+  "upstream-broke-off": "обрыв связи до ответа",
   "client-gone": "клиент не дождался ответа",
   "no-response": "ответа не было",
   "not-forwarded": "запрос не отправлен",
@@ -415,7 +416,8 @@ function row(e) {
   }
   if (route === "cloud" && finds(e).length) {
     const rs = el("div", { class: "reasons" });
-    const title = neverLeft(e) ? "нашлось в запросе; до модели он не дошёл"
+    const title = neverLeft(e) ? "нашлось в запросе; " + errorOf(e).text
+      : mayHaveLeft(e) ? "нашлось в запросе; он мог уйти в облако: связь оборвалась до ответа"
       : byBrowser(e) ? "нашлось в том, что сотрудник отправил на сайте ИИ из браузера; запрос ушёл туда мимо шлюза"
       : e.seen ? "нашлось в том, что клиент отправил модели; запрос ушёл в облако мимо шлюза"
         : "нашлось в запросе; своей модели у маршрута нет, и запрос ушёл в облако как есть";
@@ -495,6 +497,9 @@ function seenMark(e) {
 // solo — журнал одного человека на его машине (esme, п. 135): шлюза и
 // начальника в нём нет, и слов о них — тоже. progOf — чем спрашивали.
 const solo = () => !!(state.me && state.me.personal);
+// ownAgents — агенты со своим токеном, за которых отвечает смотрящий: их запросы он
+// видит всегда.
+const ownAgents = () => (state.me && state.me.agents) || [];
 const progOf = (e) => programName((e.seen || "").split(" ")[0]);
 
 // modelOf — модель: из квитанции запроса, а у вопроса Claude Code мимо шлюза —
@@ -725,8 +730,18 @@ function stepsLine(t, open) {
   // Личное, которое ушло в облако с шагом, а не с вопросом: агент прочёл файл,
   // и дальше оно едет в каждом запросе. Под вопросом без него оно не видно.
   const leaked = new Set();
-  for (const e of t.steps) if (routeOf(e) === "cloud" && !neverLeft(e)) for (const x of finds(e)) leaked.add(kindShort(x.kind));
-  if (leaked.size) box.append(el("span", { class: "chip seen", title: "нашлось в шагах агента; эти запросы ушли в облако", text: "личное в облако: " + [...leaked].join(", ") }));
+  let sure = false; // хоть один такой шаг ушёл наверняка
+  for (const e of t.steps) {
+    if (routeOf(e) !== "cloud" || neverLeft(e) || !finds(e).length) continue;
+    for (const x of finds(e)) leaked.add(kindShort(x.kind));
+    sure = sure || !mayHaveLeft(e);
+  }
+  if (leaked.size) {
+    box.append(el("span", {
+      class: "chip seen", title: "нашлось в шагах агента; эти запросы " + (sure ? "ушли в облако" : "могли уйти в облако: связь оборвалась до ответа"),
+      text: (sure ? "личное в облако: " : "личное могло уйти в облако: ") + [...leaked].join(", "),
+    }));
+  }
   if (errors) box.append(el("span", { class: "badmark", text: "ошибок: " + errors }));
   if (refused) box.append(el("span", { class: "badmark", text: "не пропущено правилами: " + refused }));
   if (cut) box.append(el("span", { class: "warnmark", text: "ответов оборвано: " + cut }));
@@ -924,7 +939,7 @@ function renderStatus(s) {
   renderRestored(s.restored);
   // Свой журнал: о чужих квитанциях и файлах сервера ему не говорят.
   if (state.me && state.me.own) {
-    box.append("Ваших запросов: " + num(s.requests) + (state.since ? " · первый: " + when(s.since) : "") + " · последний: " + when(s.last));
+    box.append((ownAgents().length ? "Запросов ваших и ваших агентов: " : "Ваших запросов: ") + num(s.requests) + (state.since ? " · первый: " + when(s.since) : "") + " · последний: " + when(s.last));
     return;
   }
   box.append("Квитанций: " + num(s.receipts) + " · запросов: " + num(s.requests) + " · ");
@@ -1161,10 +1176,10 @@ async function showDetail(req) {
 
 // resumeOf — команда, которой человек продолжит этот разговор у себя: номер
 // сеанса в журнале — тот же, по которому его знает программа. Только в своём
-// запросе: чужой разговор лежит на чужой машине. "" — продолжить нечем (чат,
-// сайт, служебный запрос, программа своего сеанса не назвала).
+// запросе и в запросе своего агента: чужой разговор лежит на чужой машине. "" —
+// продолжить нечем (чат, сайт, служебный запрос, программа своего сеанса не назвала).
 function resumeOf(d) {
-  if (!state.me || d.user !== state.me.viewer || d.via || byBrowser(d) || d.class === "auxiliary") return "";
+  if (!state.me || d.user !== state.me.viewer && !ownAgents().includes(d.user) || d.via || byBrowser(d) || d.class === "auxiliary") return "";
   return talkOf(d.api, d.session);
 }
 
@@ -1186,9 +1201,13 @@ function finds(d) {
   return [...m].map(([kind, n]) => ({ kind, n })).sort((a, b) => b.n - a.n);
 }
 
-// neverLeft — запрос до модели не дошёл: личное в нём нашлось, но в облако не
-// ушло. Так же считает и сервер (neverLeft в index.go).
+// neverLeft — запрос не ушёл: личное в нём нашлось, но осталось у шлюза. Так же
+// считает и сервер (neverLeft в index.go).
 const neverLeft = (e) => e.error === "upstream-unreachable" || e.error === "not-forwarded";
+
+// mayHaveLeft — запрос начали отправлять, и связь оборвалась до ответа (P-1068): он
+// мог дойти. В счёт личного, ушедшего в облако, он идёт.
+const mayHaveLeft = (e) => e.error === "upstream-broke-off";
 
 // gateNote — что шлюз сделал с запросом, коротко: подпись под «шлюз».
 function gateNote(d) {
@@ -1298,8 +1317,25 @@ function whyOf(d) {
     return box;
   }
   if (route === "cloud" && neverLeft(d)) {
-    const f = finds(d), box = el("div", { class: "why-box cloud" }, el("p", { text: "Запрос до модели не дошёл: " + errorOf(d).text + "." + (f.length ? " Личное в нём шлюз нашёл, но в облако оно не ушло:" : "") }));
+    const lost = d.error === "upstream-unreachable";
+    const f = finds(d), box = el("div", { class: "why-box cloud" }, el("p", {
+      text: (lost ? "Соединиться с моделью шлюз не смог, и запрос к ней не ушёл."
+        : "Шлюз запрос не отправил: его квитанция не сохранилась на диск, или сотрудник прервал запрос раньше, чем шлюз соединился с моделью.")
+        + (f.length ? " Личное в нём шлюз нашёл:" : ""),
+    }));
     if (f.length) box.append(el("div", { class: "finds" }, ...f.map((x) => el("span", { class: "chip", text: kindLong(x.kind) + (x.n > 1 ? " × " + x.n : "") }))));
+    // Прежний шлюз так же записывал и связь, которая оборвалась посреди запроса
+    // (P-1068), а какой шлюз писал квитанцию, она не говорит.
+    if (lost && f.length) box.append(el("p", { text: "Шлюз версии 0.11.0 и более ранних записывал так же и запрос, на котором связь оборвалась: такой мог и дойти." }));
+    return box;
+  }
+  if (route === "cloud" && mayHaveLeft(d)) {
+    const f = finds(d), box = el("div", { class: "why-box " + (f.length ? "exposed" : "cloud") }, el("p", {
+      text: "Шлюз начал отправлять запрос в облако, и связь оборвалась до ответа: дошёл запрос или нет, шлюз не знает."
+        + (f.length ? " Своей модели у этого маршрута нет, и личное, которое шлюз нашёл, могло уйти:" : d.checked ? " Личного в нём шлюз не нашёл." : ""),
+    }));
+    if (f.length) box.append(exposedChips(d), el("p", { text: "В тексте ниже найденное — под плашкой «скрыто»: само значение в квитанцию не попало." }));
+    if (ruleText(d)) box.append(el("p", { text: "Пропустили правила шлюза: " + ruleText(d) + "." }));
     return box;
   }
   if (route === "cloud" && finds(d).length) {
@@ -1474,7 +1510,7 @@ function renderTickets(rows) {
   const filtered = state.user || state.dept || $("q").value.trim() || $("from").value || $("to").value;
   $("t-empty").hidden = rows.length > 0;
   $("t-empty").textContent = filtered ? "Под этот отбор задач нет."
-    : state.me && state.me.own ? "В ваших запросах номеров задач нет."
+    : state.me && state.me.own ? (ownAgents().length ? "В ваших запросах и запросах ваших агентов номеров задач нет." : "В ваших запросах номеров задач нет.")
     : state.me && !state.me.all ? "В запросах сотрудников ваших отделов номеров задач нет."
     : "Номеров задач в запросах пока нет.";
 }
@@ -1501,7 +1537,7 @@ function renderTask(p) {
     return;
   }
   box.append(el("p", { class: "hint", text: "По тексту запросов: номер назвал сотрудник, и он мог ошибиться или взяться за новую задачу, не назвав её."
-    + (state.me && state.me.own ? " Показаны только ваши запросы." : state.me && !state.me.all ? " Показаны только сотрудники ваших отделов." : "") }));
+    + (state.me && state.me.own ? (ownAgents().length ? " Показаны только ваши запросы и запросы ваших агентов." : " Показаны только ваши запросы.") : state.me && !state.me.all ? " Показаны только сотрудники ваших отделов." : "") }));
 
   const tiles = el("div", { class: "tiles" });
   const tile = (n, what, note, click) => {
@@ -1899,7 +1935,7 @@ function renderActionsStatus(st) {
   const box = $("status");
   box.textContent = "";
   renderRestored(st.restored);
-  if (state.me && state.me.own) { box.append(state.me.personal ? "Что агенты сделали с вашими файлами: копии — на этом компьютере" : "Действия вашего агента в базах"); return; }
+  if (state.me && state.me.own) { box.append(state.me.personal ? "Что агенты сделали с вашими файлами: копии — на этом компьютере" : ownAgents().length ? "Действия ваших агентов в базах" : "Действия вашего агента в базах"); return; }
   box.append("Серверов: " + num(st.sources.length) + " · квитанций: " + num(st.receipts) + " · действий: " + num(st.actions) + " · ");
   box.append(st.not_intact ? el("span", { class: "bad", text: "при чтении файлов не целы: " + num(st.not_intact) })
     : el("span", { class: "ok", text: "при чтении файлов все целы" }));
@@ -2127,16 +2163,17 @@ function showLogin(msg) {
 async function whoami() {
   try { state.me = await api("/api/me"); } catch (e) { return; }
   const me = $("me");
-  const own = state.me.own;
-  document.body.classList.toggle("own", own);
+  const own = state.me.own, agents = ownAgents().length > 0;
+  document.body.classList.toggle("own", own && !agents);
   document.body.classList.toggle("personal", solo());
   $("title").textContent = own ? "Мои запросы к ИИ" : "Запросы сотрудников к ИИ";
   document.title = $("title").textContent + (solo() ? " — esme" : " — esview");
-  $("th-who").textContent = own ? "Откуда" : "Сотрудник";
+  $("th-who").textContent = !own ? "Сотрудник" : agents ? "Кто" : "Откуда";
+  $("people").textContent = own ? "Вы и ваши агенты" : "Сотрудники";
   $("tab-actions-name").textContent = state.me.personal ? "Файлы" : "Действия в базах";
   $("a-chips").hidden = !!state.me.personal;
-  me.textContent = "Вы: " + state.me.viewer + (state.me.personal ? " · журнал ведётся на этом компьютере и никуда не уходит" : own ? " · здесь только ваши запросы — то же, что видит о них ваш руководитель"
-    : state.me.all ? " · видите всех" : " · видите: " + state.me.departments.join(", ") + " и свои запросы");
+  me.textContent = "Вы: " + state.me.viewer + (state.me.personal ? " · журнал ведётся на этом компьютере и никуда не уходит" : own ? " · здесь только ваши запросы" + (agents ? " и запросы ваших агентов" : "") + " — то же, что видит о них ваш руководитель"
+    : state.me.all ? " · видите всех" : " · видите: " + state.me.departments.join(", ") + (agents ? ", свои запросы и запросы своих агентов" : " и свои запросы"));
   me.hidden = false;
   const sel = $("dept");
   sel.textContent = "";

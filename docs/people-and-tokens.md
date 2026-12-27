@@ -95,7 +95,7 @@ For a new MCP server, the person's agents also need its address: [The office's M
 
 ## Let a manager see their department
 
-`-sees` names the departments whose requests a person sees on the manager's page. On the approval page it decides whose agents' changes they may approve.
+`-sees` names the departments whose requests a person sees on the manager's page. On the approval page it decides whose agents' changes they may approve. A person's own requests, and those of the agents that they answer for, need no department here: they always see them.
 
 ```sh
 sudo esgate users access -name petrova -access approve,view -sees "Sales,Sales North"
@@ -129,7 +129,7 @@ the employee's file petrova.essetup holds the token of the agent petrova-agent (
 - **Two entries**, `petrova` and `petrova-agent`, or neither when something is wrong. `-agent-access` says what the agent may use. It takes no pages for people.
 - **The token on the screen is petrova's.** She types it in the browser, on the two pages, and nowhere else.
 - **The file holds the agent's token**, and the screen does not show it. Take the file to her machine, as for [any employee](#add-an-employee). Without `-setup` the command prints both tokens, petrova's first.
-- **petrova answers for the agent.** Its requests and actions are in the receipts and on the pages under `petrova-agent`, with `owner`. It counts in her department, unless you give it one of its own. She cannot approve its changes: somebody else has to be able to ([A small company](approvals.md#a-small-company)).
+- **petrova answers for the agent.** Its requests and actions are in the receipts and on the pages under `petrova-agent`, with `owner`. She always sees them. For others it counts in her department, unless you give it one of its own. She cannot approve its changes: somebody else has to be able to ([A small company](approvals.md#a-small-company)).
 - **The rules do not take the agent for petrova**, nor for her department. Put `petrova-agent` into `people` of a group in `rules.json`, and check: `sudo -u esgate esgate policy can -config /etc/evidencestore/esgate/gate.json -name petrova-agent`.
 
 `-setup` and `-setup-dir` refuse a person with `view` or `approve`, change nothing and say what to do instead.
@@ -211,7 +211,7 @@ Do not give a script the token of a person. It would sign as that person, who wa
 
 - The receipts are under the script's own name, with `owner`.
 - The rules see the script by its name. They see a department only if the script has one of its own: the rights of a person's department are not their script's.
-- On the manager's page, a script without a department is seen by whoever sees its owner. It is never listed among the [silent people](manager-page.md).
+- On the manager's page its owner sees it, and so does whoever sees its department. A script without one is of its owner's department. It is never listed among the [silent people](manager-page.md).
 - When the owner is taken off the list, no service lets the script in until another owner is named. The services name such scripts in their logs.
 - The owner has to be a person: not a service and not another script. A script has no `email`, no `sees` and no `vouches`, and the commands give it no `view` and no `approve`.
 
@@ -385,7 +385,7 @@ You can also keep the file by hand. `esgate -new-token` prints a token and its `
 | `token_sha256` | all | Required. The SHA-256 of the token, 64 hex characters. No two entries share one |
 | `access` | all | The names of the services: 1 to 64 Latin letters, digits and `. _ -` each |
 | `department` | a person, an agent | The department: 1 to 64 letters of any alphabet, digits, spaces and `. _ - ( )`, without spaces at the ends. The manager's page, the approval page and the groups of the [rules](rules.md) use it |
-| `sees` | a person | The departments that the person sees on the manager's page and decides for on the approval page. `"*"` is all of them |
+| `sees` | a person | The departments that the person sees on the manager's page and decides for on the approval page. `"*"` is all of them. Themselves and the agents they answer for they see without it |
 | `expires` | all | The term of the token: a date, to the end of that day by the clock of the service's machine, or a time |
 | `email` | a person | The email by which a service names the person |
 | `owner` | an agent | The person on the list who answers for it |

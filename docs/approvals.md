@@ -79,7 +79,7 @@ If the agent has stopped waiting by then, the page shows a line to paste to it, 
 
 ## What the person sees
 
-The page is in Russian. It shows the requests of the agents the person may decide about, and refreshes itself every few seconds. It has three lists: «Ждут решения» (nobody has decided yet), «Разрешали, но агент не вернулся» (allowed, and the agent did not use it in time) and «Решено» (decided).
+The page is in Russian. It shows the requests of the agents the person may decide about, and those of the person's own agents, about which somebody else decides. It refreshes itself every few seconds. It has three lists: «Ждут решения» (nobody has decided yet), «Разрешали, но агент не вернулся» (allowed, and the agent did not use it in time) and «Решено» (decided).
 
 ![An open request on the page of approvals. An agent wants to lower the prices of 20 products by 10 percent. The page shows who asks, where, the rule, the reason, the SQL, and the buttons «Разрешить» and «Запретить»](assets/approval.png)
 

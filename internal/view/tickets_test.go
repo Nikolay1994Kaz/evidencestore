@@ -397,7 +397,7 @@ ALTER TABLE %[1]s.requests DROP COLUMN client, DROP COLUMN agent_id, DROP COLUMN
 			p := l.open(g, PGConfig{})
 			poll(t, p)
 			before := shown(p)
-			if rows := before["exposed"].([]Entry); len(rows) != 3 || rows[2].Req != d.gate {
+			if rows := before["exposed"].([]Entry); len(rows) != 5 || rows[4].Req != d.gate {
 				t.Fatalf("exposed before the move: %+v", rows)
 			}
 			p.Close()

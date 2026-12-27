@@ -326,7 +326,14 @@ Put the key that `evidencestore init` printed in place of the letters `A`. A lon
 escollect -config app-1.json
 ```
 
-The first start needs the store: the collector asks it for the last record number of this source. After that the collector starts and reads also while the store is down.
+**The first start needs the store**: the collector asks it for the last record number of this source. If the store does not answer, or says that it is busy (`429`, `5xx`), the collector waits and asks again, after a second at first and then less often, up to once a minute.
+
+- What is written while it waits is not lost: where the collector begins is decided when it starts, not when the store answers. A file that is cut or deleted meanwhile leaves a gap in the numbers.
+- If `spool_dir` cannot be written meanwhile, for example because the disk is full, the log says `look at the log files while waiting for the store`. New log files are then remembered only until the collector stops. Make room before you restart it.
+- An error that does not pass by itself, such as a wrong key, a certificate that does not fit, `403` or `404`, stops the source at once.
+- `escollect -once` does not wait. It ends with the error, and the next run begins at the same place.
+
+After the first start the collector starts and reads also while the store is down.
 
 ### Settings of the collector
 
@@ -546,7 +553,8 @@ The last case needs a word. The file begins the same, but it no longer holds wha
 |---|---|
 | `spool/` | The records that wait for the store |
 | `state.json` | The last record number that the store has acknowledged |
-| `files.json`, `start-files.json` | The registry of the log files. For `postgres` and `onec` it is `input.json` |
+| `files.json` | The registry of the log files. For `postgres` and `onec` it is `input.json` |
+| `start-files.json`, `start.json` | The log files as the first start found them, and the settings it began with |
 | `epoch.json` | The id of this installation |
 | `promises.jsonl` and `promises-*.jsonl` | The store's promises ([Delivery and promises](#delivery-and-promises)) |
 | `checkpoint.json`, `checkpoints.jsonl`, `checkpoints-conflict.jsonl` | The store's chain heads ([Collectors as witnesses](witnesses.md#collectors-as-witnesses)) |
@@ -624,7 +632,7 @@ Set `"subject_field": "action"` on this source in the store, as on a source of [
 
 ### Changes in the log
 
-- **First start.** Without `from_start` the input begins at the end of the newest file and says so with a `1c-start` record. Transactions that are open at that moment still come whole.
+- **First start.** Without `from_start` the input begins at the end of the newest file and says so with a `1c-start` record. Transactions that are open at that moment still come whole. If the store does not answer yet, the input keeps this place in `onec.json` and goes on from it later.
 - **A digest of what was read** lies in `onec.json`. With it the input notices a log that changed:
 
   | What changed | When the input sees it |
@@ -699,6 +707,7 @@ read 128 new records, delivered up to seq 128, pending 0
 | What you see in its log | Cause | What to do |
 |---|---|---|
 | `store unreachable at start; records wait in the spool`, or `send` with `retry_in` | The store is down, or the network or a certificate fails: the line names the reason | Repair it. The lines wait in the spool, and the collector tries again after a second and then less often, up to once a minute |
+| `waiting for the store`, `this source has not begun yet, and it begins when the store answers` | The first start of this source, and the store does not answer: the line names the reason | Start the store, or correct `server`. The collector goes on by itself, and what was written meanwhile is sent |
 | `store: unknown source` | The CommonName of the certificate is not in `sources` | Add the source to the store's file and restart the store |
 | `certificate of "…" is not the pinned one` | `cert_sha256` names another certificate | Put the new fingerprint into the store's file and restart the store |
 | `store presents another public key than the pinned one` | `store_key` is wrong, or another server answers in the store's place | Compare it with `public_key` in `evidencestore status` on the store's host |

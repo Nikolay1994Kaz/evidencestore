@@ -116,3 +116,52 @@ func TestOnecSourcesKeepTheirOwnState(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// ⭐ Первый запуск источника 1С без хранилища (P-1132): отсчёт — от запуска. Событие,
+// записанное, пока сборщик ждал, приходит, и после перезапуска посреди ожидания, а
+// прежние — нет.
+func TestOnecFirstStartWithoutTheStore(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{onecinput.DictFile, "20261123000000.lgp"} {
+		data, err := os.ReadFile(filepath.Join("..", "onecinput", "testdata", "stand", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(comment string) {
+		t.Helper()
+		appendLines(t, filepath.Join(dir, "20261123000000.lgp"),
+			",\r\n{20261129130000,N,\r\n{0,0},2,1,2,1,8,I,\""+comment+"\",0,\r\n{\"U\"},\"\",0,0,0,1,0,\r\n{0}\r\n}")
+	}
+	r := newRig(t)
+	g := r.gate(t)
+	r.cfg.File, r.cfg.FromStart = "", false
+	r.cfg.Onec = &OnecConfig{Dir: dir, Zone: "UTC"}
+	if err := r.cfg.validate(); err != nil {
+		t.Fatal(err)
+	}
+	c := r.waiting(t)
+	write("meanwhile")
+	c.Close()
+	c = r.waiting(t)
+	write("after a restart")
+	g.open.Store(true)
+	if err := c.Bootstrap(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	cycle(t, c)
+	var got []string
+	for _, b := range r.bodies(t) {
+		var e onecinput.Event
+		if err := json.Unmarshal([]byte(b), &e); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, e.Type+"/"+e.Comment)
+	}
+	if strings.Join(got, ",") != "1c-start/,1c-event/meanwhile,1c-event/after a restart" {
+		t.Fatalf("у хранилища: %q", got)
+	}
+}

@@ -576,19 +576,24 @@ def state(path):
 
 def served(port):
     # Сертификат, который служба отдаёт на этой машине (PEM), без проверки.
-    # Служба только что запущена: порт она открывает не сразу.
+    # Служба только что запущена: порт она открывает не сразу, а шлюз и на
+    # открытом молчит, пока не прочтёт квитанции дня (P-1133).
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    for left in range(15, -1, -1):
+    start = time.monotonic()
+    while True:
         try:
             with socket.create_connection(("127.0.0.1", int(port)), timeout=10) as raw:
                 with ctx.wrap_socket(raw) as s:
                     return ssl.DER_cert_to_PEM_cert(s.getpeercert(binary_form=True))
         except ConnectionRefusedError:
-            if left == 0:
+            if time.monotonic() - start > 15:
                 raise
             time.sleep(1)
+        except socket.timeout:
+            if time.monotonic() - start > 60:
+                raise
 
 def probe(port, tls, ca, names):
     # Сертификат шлюза глазами клиента. Имена сервера — каждое против
