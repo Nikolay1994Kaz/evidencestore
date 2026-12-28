@@ -35,6 +35,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/cosign"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/proof"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/version"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/witness"
@@ -279,14 +280,7 @@ func cmdServe(cfg *Config, stderr io.Writer) error {
 		return err
 	}
 	defer w.Close()
-	srv := &http.Server{
-		Handler:           w.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
-	}
+	srv := newServer(w.Handler(), log)
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
@@ -307,6 +301,17 @@ func cmdServe(cfg *Config, stderr io.Writer) error {
 		err = nil
 	}
 	return err
+}
+
+func newServer(h http.Handler, log *slog.Logger) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		ErrorLog:          quietlog.Server(log),
+	}
 }
 
 // serveOn принимает головы на ln, пока srv не остановят: по HTTPS, если

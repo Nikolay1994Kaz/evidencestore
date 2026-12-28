@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog/quiettest"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/view"
 )
@@ -76,10 +77,13 @@ func servedSerial(addr, name string, roots *x509.CertPool) (int64, error) {
 	return conn.ConnectionState().PeerCertificates[0].SerialNumber.Int64(), nil
 }
 
-func TestServeTakesARenewedCertificate(t *testing.T) {
+// overTLS запускает serve с журналом log и своим сертификатом номер 1 и ждёт, пока он не
+// ответит. renew кладёт на его место сертификат номер 2 и сдвигает часы: ждать Every не нужно.
+func overTLS(t *testing.T, log io.Writer) (addr string, roots *x509.CertPool, renew func()) {
+	t.Helper()
 	dir := t.TempDir()
 	certFile, keyFile := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
-	roots := x509.NewCertPool()
+	roots = x509.NewCertPool()
 	roots.AppendCertsFromPEM(tlsPair(t, certFile, keyFile, 1))
 	pub, err := gateway.GenerateKey(filepath.Join(dir, "gate.key"))
 	if err != nil {
@@ -97,10 +101,9 @@ func TestServeTakesARenewedCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := l.Addr().String()
+	addr = l.Addr().String()
 	l.Close()
 	cfg := &Config{Listen: addr, TLSCert: certFile, TLSKey: keyFile}
-	// Часы сертификата сдвигаются тестом: ждать Every не нужно.
 	var shift atomic.Int64
 	cert, err := tlsreload.Load(cfg.TLSCert, cfg.TLSKey, tlsreload.Options{
 		Now: func() time.Time { return time.Now().Add(time.Duration(shift.Load())) },
@@ -110,10 +113,16 @@ func TestServeTakesARenewedCertificate(t *testing.T) {
 	}
 	page := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "page") })
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	errc := make(chan error, 1)
-	go func() { errc <- serve(ctx, cfg, cert, list, page, slog.New(slog.DiscardHandler)) }()
-
+	go func() { errc <- serve(ctx, cfg, cert, list, page, slog.New(slog.NewTextHandler(log, nil))) }()
+	t.Cleanup(func() {
+		if cancel(); t.Failed() {
+			return
+		}
+		if err := <-errc; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	})
 	for deadline := time.Now().Add(10 * time.Second); ; {
 		s, err := servedSerial(addr, "", roots)
 		if err == nil {
@@ -132,9 +141,15 @@ func TestServeTakesARenewedCertificate(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	return addr, roots, func() {
+		roots.AppendCertsFromPEM(tlsPair(t, certFile, keyFile, 2))
+		shift.Add(int64(tlsreload.Every))
+	}
+}
 
-	roots.AppendCertsFromPEM(tlsPair(t, certFile, keyFile, 2))
-	shift.Add(int64(tlsreload.Every))
+func TestServeTakesARenewedCertificate(t *testing.T) {
+	addr, roots, renew := overTLS(t, io.Discard)
+	renew()
 	for _, name := range []string{"", "view.test"} {
 		if s, err := servedSerial(addr, name, roots); err != nil || s != 2 {
 			t.Errorf("after the renewal, server name %q: serial %d, %v, want 2", name, s, err)
@@ -151,8 +166,11 @@ func TestServeTakesARenewedCertificate(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || string(b) != "page" {
 		t.Errorf("the page: %d %q", resp.StatusCode, b)
 	}
-	cancel()
-	if err := <-errc; err != nil {
-		t.Errorf("serve: %v", err)
-	}
+}
+
+// P-1157: соединения, где до запроса не дошло, журнала страницы не заполняют.
+func TestStrangersDoNotFillTheLogOfThePage(t *testing.T) {
+	log := &quiettest.Journal{}
+	addr, _, _ := overTLS(t, log)
+	quiettest.Check(t, addr, log)
 }

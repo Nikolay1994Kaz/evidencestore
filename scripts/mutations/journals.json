@@ -1,0 +1,252 @@
+{
+ "packages": [
+  "./internal/quietlog/",
+  "./internal/llmgate/",
+  "./internal/view/",
+  "./internal/approver/",
+  "./internal/server/",
+  "./cmd/esgate/",
+  "./cmd/esview/",
+  "./cmd/esapprove/",
+  "./cmd/eswitness/",
+  "./cmd/esmcp/"
+ ],
+ "run": "^Test(Line|ErrorLogOfAServer|StrangersDoNotFill|ThoseTurnedAway)",
+ "note": "Журнал службы не заполняет тот, кого она не пустила (P-1157, P-1173, P-1174): строк, которые вызывает чужой, — не больше quietlog.First в минуту, и длина у них ограничена; у тех, кого служба знает, и у строк самого сервера HTTP счёт свой. Сам счёт строк держат Q1–Q6 набора gatereview, дверь esmcp — C10–C12 набора chatperson.",
+ "mutations": [
+  {
+   "name": "J1 строки HTTP/2 чужих идут в счёт самого сервера",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\t\tstrings.HasPrefix(line, \"http2: \") && !strings.HasPrefix(line, \"http2: panic serving \")\n",
+   "new": "\t\tstrings.HasPrefix(line, \"never said\")\n"
+  },
+  {
+   "name": "J2 молчание по HTTP/2 идёт в счёт самого сервера",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\t\tstrings.HasPrefix(line, \"timeout waiting for \") ||\n",
+   "new": ""
+  },
+  {
+   "name": "J3 паника по HTTP/2 прячется среди чужих",
+   "file": "internal/quietlog/quietlog.go",
+   "old": " && !strings.HasPrefix(line, \"http2: panic serving \")\n",
+   "new": "\n"
+  },
+  {
+   "name": "J4 рукопожатия TLS идут в счёт самого сервера",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\treturn strings.HasPrefix(line, \"http: TLS handshake error\") ||\n",
+   "new": "\treturn false ||\n"
+  },
+  {
+   "name": "J5 строки сервера о себе — без счёта",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\t\te.own.Line(e.to, e.now(), slog.LevelWarn, \"more lines of the HTTP server about itself are not written\", line)\n",
+   "new": "\t\te.to.Warn(line)\n"
+  },
+  {
+   "name": "J6 у сервера о себе счёт общий с чужими",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\t\te.own.Line(",
+   "new": "\t\te.q.Line("
+  },
+  {
+   "name": "J7 паника обрезается, как текст чужого",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "own: Log{max: maxOwn}, ",
+   "new": ""
+  },
+  {
+   "name": "J8 длинный текст не обрезается",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\tif len(s) <= n {\n",
+   "new": "\tif len(s) <= n || true {\n"
+  },
+  {
+   "name": "J9 обрезаются значения, а слова строки — нет",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "q.cut(msg), q.short(args)...)",
+   "new": "msg, q.short(args)...)"
+  },
+  {
+   "name": "J10 обрезаются слова строки, а значения — нет",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "q.cut(msg), q.short(args)...)",
+   "new": "q.cut(msg), args...)"
+  },
+  {
+   "name": "J11 текст ошибки не обрезается",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\t\t\targs[i] = q.cut(v.Error())\n",
+   "new": "\t\t\targs[i] = v\n"
+  },
+  {
+   "name": "J12 знак режется пополам",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\tfor n > 0 && !utf8.RuneStart(s[n]) {\n",
+   "new": "\tfor n > 0 && !utf8.RuneStart(s[n]) && false {\n"
+  },
+  {
+   "name": "J13 текст ровно в предел обрезан",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\tif len(s) <= n {\n",
+   "new": "\tif len(s) < n {\n"
+  },
+  {
+   "name": "J14 не видно, что текст обрезан",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\treturn s[:n] + \"…\"\n",
+   "new": "\treturn s[:n]\n"
+  },
+  {
+   "name": "J15 значения того, кто зовёт, меняются",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\targs = slices.Clone(args)\n",
+   "new": "\t_ = slices.Clone(args)\n"
+  },
+  {
+   "name": "J16 у службы без своего счёта строк о чужих нет вовсе",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "return new(Log).ErrorLog(to, time.Now) }",
+   "new": "return new(Log).ErrorLog(slog.New(slog.DiscardHandler), time.Now) }"
+  },
+  {
+   "name": "J20 шлюз: строка на каждое сорванное соединение (P-1157)",
+   "file": "cmd/esgate/main.go",
+   "old": "\t\tErrorLog:          quietlog.Server(log),\n\t}\n",
+   "new": "\t\tErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),\n\t}\n\t_ = quietlog.First\n"
+  },
+  {
+   "name": "J21 страница руководителя: строка на каждое сорванное соединение",
+   "file": "cmd/esview/main.go",
+   "old": "\t\tErrorLog:  quietlog.Server(log),\n\t}\n",
+   "new": "\t\tErrorLog:  slog.NewLogLogger(log.Handler(), slog.LevelWarn),\n\t}\n\t_ = quietlog.First\n"
+  },
+  {
+   "name": "J22 страница одобрений: строка на каждое сорванное соединение",
+   "file": "cmd/esapprove/main.go",
+   "old": "\t\tErrorLog: quietlog.Server(log)}\n",
+   "new": "\t\tErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}\n\t_ = quietlog.First\n"
+  },
+  {
+   "name": "J23 свидетель: строка на каждое сорванное соединение",
+   "file": "cmd/eswitness/main.go",
+   "old": "func newServer(h http.Handler, log *slog.Logger) *http.Server {\n\treturn &http.Server{\n\t\tHandler:           h,\n\t\tReadHeaderTimeout: 10 * time.Second,\n\t\tReadTimeout:       30 * time.Second,\n\t\tWriteTimeout:      30 * time.Second,\n\t\tIdleTimeout:       2 * time.Minute,\n\t\tErrorLog:          quietlog.Server(log),\n",
+   "new": "func newServer(h http.Handler, log *slog.Logger) *http.Server {\n\t_ = quietlog.First\n\treturn &http.Server{\n\t\tHandler:           h,\n\t\tReadHeaderTimeout: 10 * time.Second,\n\t\tReadTimeout:       30 * time.Second,\n\t\tWriteTimeout:      30 * time.Second,\n\t\tIdleTimeout:       2 * time.Minute,\n\t\tErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),\n"
+  },
+  {
+   "name": "J24 хранилище: строка на каждое сорванное соединение",
+   "file": "internal/server/server.go",
+   "old": "\t\tErrorLog:          quietlog.Server(s.log),\n\t}\n",
+   "new": "\t\tErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),\n\t}\n\t_ = quietlog.First\n"
+  },
+  {
+   "name": "J30 шлюз: о списке моделей чужого, который не пришёл, — строка на каждый",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tif t.stranger {\n",
+   "new": "\t\tif t.stranger && false {\n"
+  },
+  {
+   "name": "J31 шлюз: чей список, не помнится",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif t.stranger = user == \"\"; t.stranger {\n",
+   "new": "\tif user == \"\" {\n"
+  },
+  {
+   "name": "J32 шлюз: список того, кто назвался, тоже не виден",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tif t.stranger {\n",
+   "new": "\t\tif t.stranger || true {\n"
+  },
+  {
+   "name": "J33 шлюз: об оборванном ответе — строка на каждый",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tErrorLog:       quietlog.Server(log), // список моделей спрашивают и без имени\n\t}\n",
+   "new": "\t\tErrorLog:       slog.NewLogLogger(log.Handler(), slog.LevelWarn),\n\t}\n\t_ = quietlog.First\n"
+  },
+  {
+   "name": "J34 шлюз: о вышедшем сроке — строка на каждый запрос",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tg.turnedAway.warn(g, \"a request with a token past its term is refused\"",
+   "new": "\t\tg.log.Warn(\"a request with a token past its term is refused\""
+  },
+  {
+   "name": "J35 шлюз: об агенте без хозяина — строка на каждый запрос",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tg.turnedAway.warn(g, \"an agent nobody answers for is refused",
+   "new": "\t\tg.log.Warn(\"an agent nobody answers for is refused"
+  },
+  {
+   "name": "J36 шлюз: о человеке без доступа — строка на каждый запрос",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tg.turnedAway.warn(g, \"a person without access to this gateway is refused\"",
+   "new": "\t\tg.log.Warn(\"a person without access to this gateway is refused\""
+  },
+  {
+   "name": "J37 шлюз: о том, кого назвала служба, — строка на каждый запрос",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tg.turnedAway.warn(g, \"a request a service vouched for is refused\"",
+   "new": "\t\tg.log.Warn(\"a request a service vouched for is refused\""
+  },
+  {
+   "name": "J38 шлюз: чужие прячут того, чей срок вышел",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tg.turnedAway.warn(g, \"a request with a token past its term is refused\"",
+   "new": "\t\tg.strangers.warn(g, \"a request with a token past its term is refused\""
+  },
+  {
+   "name": "J39 шлюз: чужие прячут того, кого назвала служба",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tg.turnedAway.warn(g, \"a request a service vouched for is refused\"",
+   "new": "\t\tg.strangers.warn(g, \"a request a service vouched for is refused\""
+  },
+  {
+   "name": "J40 страница: о чужом — строка на каждый запрос (P-1157)",
+   "file": "internal/view/server.go",
+   "old": "\t\t\ts.strangers.Line(s.log, s.now(), slog.LevelWarn, moreRefused, \"a request without",
+   "new": "\t\t\ts.log.Warn(\"a request without"
+  },
+  {
+   "name": "J41 страница: о вышедшем сроке — строка на каждый запрос",
+   "file": "internal/view/server.go",
+   "old": "\t\t\t\ts.turnedAway.Line(s.log, s.now(), slog.LevelWarn, moreRefused, \"a manager",
+   "new": "\t\t\t\ts.log.Warn(\"a manager"
+  },
+  {
+   "name": "J42 страница: чужие прячут того, чей срок вышел",
+   "file": "internal/view/server.go",
+   "old": "\t\t\t\ts.turnedAway.Line(",
+   "new": "\t\t\t\ts.strangers.Line("
+  },
+  {
+   "name": "J45 одобрения: о чужом — строка на каждый запрос (P-1157)",
+   "file": "internal/approver/approver.go",
+   "old": "\t\t\ts.strangers.Line(s.cfg.Log, s.cfg.Now(), slog.LevelWarn, moreRefused, \"a request without",
+   "new": "\t\t\ts.cfg.Log.Warn(\"a request without"
+  },
+  {
+   "name": "J46 одобрения: о вышедшем сроке — строка на каждый запрос",
+   "file": "internal/approver/approver.go",
+   "old": "\t\t\t\ts.turnedAway.Line(s.cfg.Log, s.cfg.Now(), slog.LevelWarn, moreRefused, \"the token of a person",
+   "new": "\t\t\t\ts.cfg.Log.Warn(\"the token of a person"
+  },
+  {
+   "name": "J49 одобрения: чужие прячут того, чей срок вышел",
+   "file": "internal/approver/approver.go",
+   "old": "\t\t\t\ts.turnedAway.Line(",
+   "new": "\t\t\t\ts.strangers.Line("
+  },
+  {
+   "name": "J47 одобрения: о токене агента — строка на каждый запрос",
+   "file": "internal/approver/approver.go",
+   "old": "\t\t\ts.turnedAway.Line(s.cfg.Log, s.cfg.Now(), slog.LevelWarn, moreRefused, \"a token that",
+   "new": "\t\t\ts.cfg.Log.Warn(\"a token that"
+  },
+  {
+   "name": "J48 одобрения: чужие прячут токен агента",
+   "file": "internal/approver/approver.go",
+   "old": "\t\t\ts.turnedAway.Line(s.cfg.Log, s.cfg.Now(), slog.LevelWarn, moreRefused, \"a token that",
+   "new": "\t\t\ts.strangers.Line(s.cfg.Log, s.cfg.Now(), slog.LevelWarn, moreRefused, \"a token that"
+  }
+ ]
+}

@@ -4,10 +4,13 @@ package server
 // tlsreload, и сборщик без имени сервера (SNI) получает тот же, что с ним.
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
+	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -17,6 +20,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/config"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pki"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog/quiettest"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 )
 
@@ -104,5 +108,31 @@ func TestIntakeTakesARenewedCertificate(t *testing.T) {
 	client.CloseIdleConnections()
 	if resp.StatusCode != http.StatusOK || string(b) != "abs-core" {
 		t.Errorf("the intake: %d %q", resp.StatusCode, b)
+	}
+}
+
+// P-1157: сертификата у чужого нет, и дальше рукопожатия его соединения не идут. Сколько бы их
+// ни было, журнала хранилища они не заполняют.
+func TestStrangersDoNotFillTheLog(t *testing.T) {
+	e := setup(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.Listen, e.cfg.AdminSocket = l.Addr().String(), filepath.Join(t.TempDir(), "admin.sock")
+	l.Close()
+	log := &quiettest.Journal{}
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- New(e.cfg, e.st, slog.New(slog.NewTextHandler(log, nil))).Run(ctx) }()
+	for until := time.Now().Add(10 * time.Second); log.Count("evidencestore listening") == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatalf("the store does not listen:\n%s", log)
+		}
+	}
+	quiettest.Check(t, e.cfg.Listen, log)
+	cancel()
+	if err := <-errc; err != nil {
+		t.Errorf("Run: %v", err)
 	}
 }

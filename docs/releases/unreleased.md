@@ -13,7 +13,6 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 - The manager's page, the page of approvals and the alerts say that a call came through the chat. `esmcp -check` names the people whom the chat can bring in, and those it cannot because they have no email on the list.
 - Access that you take away also stops the calls that already wait in the queue of that person, and a rule for `"*"` no longer covers somebody who has just left the list.
 - `client` in a receipt is the program that sent this very call. When one person had two programs open, it could be the other one.
-- Requests without a token, and connections that break off before TLS is up, no longer fill the log of `esmcp`: the first 20 in a minute are written, the rest are counted.
 
 **The chat works: an assistant with your databases**
 
@@ -122,3 +121,9 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 **`esmcp`, all systems**
 
 - When an action that was cut off fills the window of the limits, the refusal and the alert name that action. Before, they told the agent to ask for a higher limit.
+
+**The logs of the services**
+
+- **Whoever reaches a port can no longer fill the disk with lines of the log.** This holds for the gateway, the manager's page, the page of approvals, `esmcp`, the store and the witness. Of requests without a valid token, and of connections that break off or break the protocol before a request, the first 20 in a minute are written, and the rest are counted in one line. Before, only the gateway did this, and only for requests. Everywhere else each of them was a line, and one connection over HTTP/2 could write about 20 MB of log in a second without a token.
+- People and agents that a service knows and turns away, such as those with a token past its term, have a count of their own.
+- What the other side sent is cut at 400 bytes in these lines. Before, one request to the manager's page or to the page of approvals, with a path of 1 MB and no token, left a line of 4 MB.

@@ -356,7 +356,7 @@ These have no setting.
 | How long the gateway remembers that such a conversation belongs to the local model | 30 days after its last answer there, but not after a restart |
 | Time for the answers in flight at a stop | 30 seconds, then up to 5 seconds for their receipts |
 | Batches of [observation](observation.md) and events of the [browser extension](browser.md) | 4 at once, 2 of them from one person. A batch holds up to 32 MiB and 2,048 events, an event of the browser up to 8 MiB |
-| Refusals of unknown senders in the log | the first 20 a minute, then one line with the count |
+| Requests without a valid token or access in the log | the first 20 a minute of senders that the gateway does not know, and as many of those it knows; then one line with the count |
 
 There is no time limit on an answer: a model may stream for minutes.
 

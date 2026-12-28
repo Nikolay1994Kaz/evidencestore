@@ -31,6 +31,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/approval"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/view"
 )
@@ -61,6 +62,10 @@ type Server struct {
 
 	mu      sync.Mutex // решение: сверка и запись — одно целое
 	decided map[string]approval.Decision
+
+	// strangers — строки журнала о запросах без годного токена, turnedAway — о тех, кого
+	// служба знает и решать не пускает: чужие своих не прячут.
+	strangers, turnedAway quietlog.Log
 
 	stats stats // показатели (metrics.go)
 }
@@ -118,6 +123,9 @@ func (p *person) own(a view.Action) bool {
 	return approval.Own(p.name, a.Agent, a.Owner) || approval.Own(p.name, a.Agent, p.owners[a.Agent])
 }
 
+// moreRefused — слова quietlog о строках, которые не записаны.
+const moreRefused = "more requests whose token may not decide were refused; their lines are not written"
+
 // auth пускает человека с личным токеном, у которого в access есть служба.
 // Агент (owner) и доверенная служба (Vouches) — не люди: их токены решать не
 // могут, что бы ни стояло у них в access. Токен — только в заголовке, а не в
@@ -130,16 +138,16 @@ func (s *Server) auth(next func(http.ResponseWriter, *http.Request, *person)) ht
 		p, found := s.cfg.Users.Person(tok)
 		if !ok || !found || !p.Allowed || !p.Admits(r.RemoteAddr) {
 			if found && p.Expired {
-				s.cfg.Log.Warn("the token of a person who approves is past its term", "person", p.Name, "ended", p.Expires.Format(time.RFC3339))
+				s.turnedAway.Line(s.cfg.Log, s.cfg.Now(), slog.LevelWarn, moreRefused, "the token of a person who approves is past its term", "person", p.Name, "ended", p.Expires.Format(time.RFC3339))
 			}
 			w.Header().Set("WWW-Authenticate", `Bearer realm="esapprove"`)
-			s.cfg.Log.Warn("a request without a valid token", "remote", r.RemoteAddr, "path", r.URL.Path)
+			s.strangers.Line(s.cfg.Log, s.cfg.Now(), slog.LevelWarn, moreRefused, "a request without a valid token", "remote", r.RemoteAddr, "path", r.URL.Path)
 			s.stats.refuse(whyToken)
 			s.fail(w, http.StatusUnauthorized, "a valid access token is required")
 			return
 		}
 		if p.Owner != "" || p.Vouches != "" {
-			s.cfg.Log.Warn("a token that is not a person's was used to approve", "name", p.Name, "remote", r.RemoteAddr)
+			s.turnedAway.Line(s.cfg.Log, s.cfg.Now(), slog.LevelWarn, moreRefused, "a token that is not a person's was used to approve", "name", p.Name, "remote", r.RemoteAddr)
 			s.stats.refuse(whyPerson)
 			s.fail(w, http.StatusForbidden, "only a person decides: this token is of an agent or of a service")
 			return

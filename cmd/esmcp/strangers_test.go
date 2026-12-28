@@ -16,10 +16,12 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pki"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog/quiettest"
 )
 
-// Кто дотянулся до порта, журнала сервера не заполняет: ни запросами без токена,
-// ни соединениями, где не вышло и рукопожатие TLS. Настоящая программа по HTTPS.
+// Кто дотянулся до порта, журнала сервера не заполняет: ни запросами без токена, ни
+// соединениями, где не вышло и рукопожатие TLS, ни кадрами HTTP/2 без единого запроса
+// (P-1173). Настоящая программа по HTTPS.
 func TestStrangersDoNotFillTheLogOfTheServer(t *testing.T) {
 	crm := newDeals(t)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -50,7 +52,7 @@ func TestStrangersDoNotFillTheLogOfTheServer(t *testing.T) {
 	  "agents": [{"name": "sales-bot", "token_sha256": "`+hex.EncodeToString(sum[:])+`"}]`, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p, logs := program(t, "-config", config), &syncBuffer{}
+	p, logs := program(t, "-config", config), &quiettest.Journal{}
 	p.Stderr = logs
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
@@ -76,13 +78,7 @@ func TestStrangersDoNotFillTheLogOfTheServer(t *testing.T) {
 		}
 	}
 	for range quietlog.First {
-		c, err := net.Dial("tcp", listen)
-		if err != nil {
-			t.Fatal(err)
-		}
-		io.WriteString(c, "GET / HTTP/1.1\r\n\r\n")
-		io.Copy(io.Discard, c)
-		c.Close()
+		quiettest.NotTLS(t, listen, 1)
 		if code := call("nobody"); code != 401 {
 			t.Fatalf("a token of nobody: %d", code)
 		}
@@ -90,8 +86,9 @@ func TestStrangersDoNotFillTheLogOfTheServer(t *testing.T) {
 	if code := call("t-sales"); code != 200 {
 		t.Fatalf("the agent: %d", code)
 	}
-	broken, refused := strings.Count(logs.String(), "TLS handshake error"), strings.Count(logs.String(), "a request without a valid token was refused")
+	quiettest.Check(t, listen, logs)
+	broken, refused := logs.Count("TLS handshake error")+logs.Count("http2: "), logs.Count("a request without a valid token was refused")
 	if broken == 0 || refused == 0 || broken+refused > quietlog.First {
-		t.Errorf("%d lines of broken handshakes and %d of refused requests; want no more than %d together:\n%s", broken, refused, quietlog.First, logs)
+		t.Errorf("%d lines of broken connections and %d of refused requests; want no more than %d together:\n%s", broken, refused, quietlog.First, logs)
 	}
 }

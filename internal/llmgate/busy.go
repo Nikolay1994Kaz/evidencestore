@@ -165,14 +165,18 @@ func (g *Gateway) refuseReading(w http.ResponseWriter, again string) {
 		fmt.Sprintf("the gateway is reading %d bodies of telemetry and of the browser extension at once, its limit (%d of one person); %s", maxReads, maxReadsPerPerson, again))
 }
 
-// quietLog — строки журнала по слову того, кого шлюз не знает: запрос без
-// токена, с чужим токеном, список моделей без имени. Не больше
-// quietlog.First в минуту, остальные — одной строкой со счётом (P-734).
-type quietLog struct{ quietlog.Log }
+// quietLog — строки журнала по слову того, кого шлюз не пустил или не знает:
+// запрос без токена, с чужим токеном, с токеном, чей срок вышел, список моделей
+// без имени. Не больше quietlog.First в минуту, остальные — одной строкой со
+// счётом (P-734, P-1157).
+type quietLog struct {
+	quietlog.Log
+	more string // о ком строки, которые не записаны
+}
 
 func (q *quietLog) warn(g *Gateway, msg string, args ...any) { q.log(g, slog.LevelWarn, msg, args) }
 func (q *quietLog) info(g *Gateway, msg string, args ...any) { q.log(g, slog.LevelInfo, msg, args) }
 
 func (q *quietLog) log(g *Gateway, level slog.Level, msg string, args []any) {
-	q.Line(g.log, g.cfg.Now(), level, "more requests from senders the gateway does not know were refused or served without a name; their lines are not written", msg, args...)
+	q.Line(g.log, g.cfg.Now(), level, "more requests "+q.more+"; their lines are not written", msg, args...)
 }

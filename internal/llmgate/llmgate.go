@@ -75,6 +75,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/policy"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
@@ -256,8 +257,9 @@ type Gateway struct {
 	// (metrics.go).
 	slots chan struct{}
 	busy  busyState
-	// strangers — строки журнала о тех, кого шлюз не знает (busy.go).
-	strangers quietLog
+	// strangers — строки журнала о тех, кого шлюз не знает, turnedAway — о тех, кого
+	// знает и не пускает: чужие своих не прячут (busy.go).
+	strangers, turnedAway quietLog
 	// badGroups — строки журнала о группах, которые служба назвала, а шлюз
 	// не принял (vouched).
 	badGroups quietLog
@@ -407,7 +409,11 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	if cfg.Transport == nil {
 		cfg.Transport = NewTransport()
 	}
-	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}, perPerson: map[string]int{}, loc: cfg.Location, scans: make(chan struct{}, scanSlots())}
+	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}, perPerson: map[string]int{}, loc: cfg.Location, scans: make(chan struct{}, scanSlots()),
+		strangers:  quietLog{more: "from senders the gateway does not know were refused or served without a name"},
+		turnedAway: quietLog{more: "of senders the gateway knows were refused"},
+		badGroups:  quietLog{more: "named groups that are not taken"},
+	}
 	g.chat = chatLanguages[cfg.ChatLanguage]
 	if g.agentWords = g.chat; g.agentWords == nil {
 		g.agentWords = chatLanguages["en"]
@@ -453,7 +459,7 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 		FlushInterval:  -1, // каждый кусок ответа — клиенту сразу
 		ModifyResponse: g.observe,
 		ErrorHandler:   g.upstreamFailed,
-		ErrorLog:       slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		ErrorLog:       quietlog.Server(log), // список моделей спрашивают и без имени
 	}
 	if err := CheckTickets(cfg.Tickets); err != nil {
 		return nil, fmt.Errorf("llmgate: %w", err)
@@ -835,10 +841,11 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request, t target) {
 		refuse(w, http.StatusBadRequest, "invalid_request_error", "a model list request carries no body")
 		return
 	}
-	if user := g.nameOf(r); user != "" {
-		g.log.Info("models", "user", user, "route", t.route.Path)
-	} else {
+	user := g.nameOf(r)
+	if t.stranger = user == ""; t.stranger {
 		g.strangers.info(g, "models", "user", user, "route", t.route.Path)
+	} else {
+		g.log.Info("models", "user", user, "route", t.route.Path)
 	}
 	if t.route.WhenDown != "" {
 		g.modelsOf(w, r, &t)
@@ -923,16 +930,16 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (who person, ok
 		refuse(w, http.StatusForbidden, "permission_error",
 			"the token in the "+g.cfg.TokenHeader+" header is not on the users list of this gateway: ask your administrator")
 	case p.Expired:
-		g.log.Warn("a request with a token past its term is refused", "user", p.Name, "ended", p.Expires.Format(time.RFC3339), "remote", r.RemoteAddr, "path", r.URL.Path)
+		g.turnedAway.warn(g, "a request with a token past its term is refused", "user", p.Name, "ended", p.Expires.Format(time.RFC3339), "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"the personal token of "+p.Name+" ended at "+p.Expires.Format("2006-01-02 15:04")+": ask your administrator for a new one")
 	case p.Orphan:
 		// Агент без человека, за которого никто не отвечает (п. 124).
-		g.log.Warn("an agent nobody answers for is refused: its owner is not a person on the users list", "user", p.Name, "owner", p.Owner, "remote", r.RemoteAddr, "path", r.URL.Path)
+		g.turnedAway.warn(g, "an agent nobody answers for is refused: its owner is not a person on the users list", "user", p.Name, "owner", p.Owner, "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error",
 			"nobody answers for the agent "+p.Name+": its owner "+p.Owner+" is not on the users list of this gateway: ask your administrator to name another")
 	default:
-		g.log.Warn("a person without access to this gateway is refused", "user", p.Name, "remote", r.RemoteAddr, "path", r.URL.Path)
+		g.turnedAway.warn(g, "a person without access to this gateway is refused", "user", p.Name, "remote", r.RemoteAddr, "path", r.URL.Path)
 		refuse(w, http.StatusForbidden, "permission_error", p.Name+" may not use this gateway: ask your administrator")
 	}
 	g.stats.add(&g.stats.refused, whySender)
@@ -988,7 +995,7 @@ func (g *Gateway) vouched(w http.ResponseWriter, r *http.Request, token string, 
 	if errors.Is(err, users.ErrNotFrom) {
 		g.strangers.warn(g, "the token of a service that vouches for people came from an address not on its from list: whoever holds it is not the service", "service", svc.Name, "remote", r.RemoteAddr, "path", r.URL.Path)
 	} else {
-		g.log.Warn("a request a service vouched for is refused", "service", svc.Name, "named", named, "user", whom, "why", err.Error(), "remote", r.RemoteAddr, "path", r.URL.Path)
+		g.turnedAway.warn(g, "a request a service vouched for is refused", "service", svc.Name, "named", named, "user", whom, "why", err.Error(), "remote", r.RemoteAddr, "path", r.URL.Path)
 	}
 	// Человеку в чате — короткая фраза (ChatLanguage), подробности — в
 	// журнале строкой выше.
@@ -1148,7 +1155,7 @@ func (g *Gateway) upstreamFailed(w http.ResponseWriter, r *http.Request, err err
 	ex, _ := ctx.Value(exchangeKey{}).(*exchange)
 	list, _ := ctx.Value(listKey{}).(*listAsk)
 	if !errors.Is(err, errAgain) {
-		kind, route := outcomeUnreachable, ctx.Value(targetKey{}).(*target).route
+		kind, t := outcomeUnreachable, ctx.Value(targetKey{}).(*target)
 		if cause := context.Cause(ctx); cause != nil && cause != errListLate && cause != errTrial {
 			kind = outcomeClientGone // клиент ушёл, не дождавшись заголовков ответа
 		} else if ex != nil && ex.left {
@@ -1164,9 +1171,14 @@ func (g *Gateway) upstreamFailed(w http.ResponseWriter, r *http.Request, err err
 			ex.failure = kind
 		}
 		if kind != outcomeClientGone && !ex.local() {
-			g.cloudBroke(route, ex, faultOf(err))
+			g.cloudBroke(t.route, ex, faultOf(err))
 		}
-		g.log.Warn("the request did not get an answer from the model API", "why", kind, "err", err)
+		const msg = "the request did not get an answer from the model API"
+		if t.stranger {
+			g.strangers.warn(g, msg, "why", kind, "err", err)
+		} else {
+			g.log.Warn(msg, "why", kind, "err", err)
+		}
 	}
 	switch {
 	case ex != nil && ex.again != "": // дальше решает pass

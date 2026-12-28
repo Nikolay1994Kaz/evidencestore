@@ -23,6 +23,9 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/approval"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/pki"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog/quiettest"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 )
 
 const pub = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
@@ -466,6 +469,50 @@ func TestServeStops(t *testing.T) {
 	defer cancel()
 	if err := serve(ctx, c, nil, acts, h, log); err != nil {
 		t.Errorf("a stop: %v", err)
+	}
+}
+
+// P-1157: соединения, где до запроса не дошло, журнала страницы не заполняют.
+func TestStrangersDoNotFillTheLogOfThePage(t *testing.T) {
+	dir, config := site(t)
+	c, err := loadConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := pki.NewCA("office")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := ca.Server("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pair.Write(dir, "server"); err != nil {
+		t.Fatal(err)
+	}
+	cert, err := tlsreload.Load(filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key"), tlsreload.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := &quiettest.Journal{}
+	log := slog.New(slog.NewTextHandler(journal, nil))
+	h, acts, done, err := newServer(c, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	ctx, stop := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- serve(ctx, c, cert, acts, h, log) }()
+	for until := time.Now().Add(10 * time.Second); journal.Count("esapprove is listening") == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatalf("esapprove does not listen:\n%s", journal)
+		}
+	}
+	quiettest.Check(t, c.Listen, journal)
+	stop()
+	if err := <-errc; err != nil {
+		t.Errorf("serve: %v", err)
 	}
 }
 

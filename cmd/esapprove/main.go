@@ -38,6 +38,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/approver"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
@@ -361,7 +362,7 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, acts *view.Ac
 	}
 	srv := &http.Server{Handler: h, TLSConfig: tc,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
-		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
+		ErrorLog: quietlog.Server(log)}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err

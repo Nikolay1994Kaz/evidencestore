@@ -309,16 +309,16 @@
    "new": "\t\tErrorLog:  slog.NewLogLogger(log.Handler(), slog.LevelWarn),\n"
   },
   {
-   "name": "C50 паника обработчика прячется среди сорванных рукопожатий",
+   "name": "C50 паника обработчика прячется среди сорванных соединений",
    "file": "internal/quietlog/quietlog.go",
-   "old": "\tif strings.HasPrefix(line, \"http: TLS handshake error\") {",
-   "new": "\tif strings.HasPrefix(line, \"\") {"
+   "old": "\tif byStranger(line) {",
+   "new": "\tif byStranger(line) || true {"
   },
   {
-   "name": "C51 сорванные рукопожатия не считаются",
+   "name": "C51 сорванные соединения идут в счёт самого сервера",
    "file": "internal/quietlog/quietlog.go",
-   "old": "\tif strings.HasPrefix(line, \"http: TLS handshake error\") {",
-   "new": "\tif strings.HasPrefix(line, \"never said\") {"
+   "old": "\tif byStranger(line) {",
+   "new": "\tif byStranger(line) && false {"
   }
  ]
 }

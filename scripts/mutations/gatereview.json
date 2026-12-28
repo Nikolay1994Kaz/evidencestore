@@ -160,8 +160,8 @@
   {
    "name": "Q5 список моделей без имени — строка на каждый",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tif user := g.nameOf(r); user != \"\" {",
-   "new": "\tif user := g.nameOf(r); user != \"\" || true {"
+   "old": "\tif t.stranger = user == \"\"; t.stranger {\n\t\tg.strangers.info(",
+   "new": "\tif t.stranger = user == \"\"; t.stranger && false {\n\t\tg.strangers.info("
   },
   {
    "name": "Q6 пропущенные не считаются",

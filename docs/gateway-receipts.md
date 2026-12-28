@@ -388,7 +388,7 @@ A request that never came to the gateway leaves nothing to find. What a bundle a
 
 ## Limits
 
-- **A refused request leaves no receipt.** A request without a valid token, to a wrong path, or over the size limit never leaves the office. If it left a receipt, anyone who reaches the port could fill the journal. Such requests go to the log of the gateway: the first 20 a minute from senders it does not know, and the rest as one line with the count. A request that the rules refused does leave its receipts, because the gateway knows the person.
+- **A refused request leaves no receipt.** A request without a valid token, to a wrong path, or over the size limit never leaves the office. If it left a receipt, anyone who reaches the port could fill the journal. The log of the gateway names those without a valid token or access: the first 20 a minute, and the rest as one line with the count. Senders that the gateway does not know have one count, those it knows and turns away have another. A request that the rules refused does leave its receipts, because the gateway knows the person.
 - **Who allowed a tool call is known in [observation](observation.md) only.** Through the gateway passes what the model asked for. Whether the person allowed it and whether it succeeded, only the program on their machine knows.
 - **A compressed request is not read.** Its receipt has a hash and no text.
 - **Headers are not recorded.** A header that the client names in `Connection` does not reach the model API, and the gateway does not read it either. The receipt describes the request that left.
