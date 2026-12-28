@@ -43,6 +43,7 @@ const usersUsage = `esgate users — the users file of the gateway, the manager'
   esgate users revoke -file users.json -name NAME
   esgate users issue  -file users.json -csv people.csv [-new] [-expires 2027-06-30|90d]   (CSV as Excel saves it: name,access,department,sees,expires,email,owner)
   esgate users list   -file users.json
+  esgate users domain -domain office.example   (may the emails of this domain let people in: exit code 3 for a public mail service)
 
 A token is printed once, on stdout; the file keeps its SHA-256. The services
 that read the file take a change within 10 seconds, without a restart.
@@ -104,7 +105,9 @@ WebUI: it names the person behind each request in that header, by their email
 (X-OpenWebUI-User-Email), and a person without -email is never named. -from
 names the addresses of the service's server: its token from anywhere else is
 refused. -domain lets the service name people who are not on the list too,
-by an email of that domain: their name is the email before @. -groups and
+by an email of that domain: their name is the email before @. A public mail
+service, such as gmail.com, is refused there: anybody can open a mailbox on
+it. Its people go on the list one by one, with their -email. -groups and
 -group-ids name the headers in which the service names the person's groups
 and their numbers (X-OpenWebUI-User-Groups, X-OpenWebUI-User-Group-Ids),
 for the groups of a rules file.
@@ -116,6 +119,9 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usersUsage)
 		return 2
+	}
+	if args[0] == "domain" {
+		return usersDomain(args[1:], stdout, stderr)
 	}
 	fs := flag.NewFlagSet("esgate users "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -281,6 +287,34 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	}
 	return 0
 }
+
+// usersDomain — годится ли домен почты, чтобы по нему пускать людей (users.PublicMail):
+// 0 — да, 3 — это публичная почта, 1 — не домен. Списка людей не читает: установщик
+// чата спрашивает до того, как что-нибудь записать.
+func usersDomain(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("esgate users domain", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	domain := fs.String("domain", "", "the domain of the company's emails, such as office.example")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	switch {
+	case fs.NArg() > 0:
+		fmt.Fprintf(stderr, "esgate users domain: unexpected %q\n", fs.Arg(0))
+		return 2
+	case !users.ValidDomain(*domain):
+		fmt.Fprintf(stderr, "error: domain: -domain %q: the domain of the company's emails, such as office.example\n", *domain)
+		return 1
+	case users.PublicMail(*domain):
+		fmt.Fprintf(stdout, "%s: %s\n", *domain, publicMailNote)
+		return 3
+	}
+	fmt.Fprintf(stdout, "%s: none of the public mail services esgate knows\n", *domain)
+	return 0
+}
+
+// publicMailNote — чем публичная почта не домен компании.
+const publicMailNote = "a public mail service: anybody can open a mailbox there, so it says nothing about who works in the company"
 
 // editWait — сколько команда ждёт другую, которая правит тот же список: сама правка
 // — доли секунды, и дольше ждут только таблицу, которую issue читает со stdin.
@@ -605,6 +639,10 @@ func usersAdd(f *users.File, p users.Person, agent *[]string, m *machineSetup, s
 	if f.Find(p.Name) >= 0 {
 		return fmt.Errorf("add: %s is already on the list: esgate users renew gives them a new token", p.Name)
 	}
+	if users.PublicMail(p.Domain) {
+		return fmt.Errorf("add: -domain %s: %s. Leave -domain out, and %s names only people on the list, by their email: esgate users add -name ivanov -access %s -email ivanov@%[1]s",
+			p.Domain, publicMailNote, p.Name, defaultService)
+	}
 	pages, programs := users.Pages(p.Access)
 	if p.Owner != "" {
 		if err := ownerOf(f, p.Owner); err != nil {
@@ -709,15 +747,32 @@ func usersRevoke(f *users.File, name string, stderr io.Writer) error {
 	if i < 0 {
 		return fmt.Errorf("revoke: %s is not on the list", name)
 	}
+	p := f.People[i]
 	f.People = slices.Delete(f.People, i, i+1)
 	if err := save(f); err != nil {
 		return err
 	}
 	fmt.Fprintf(stderr, "%s is off the list: their token stops working within %s in every service that reads %s\n", name, users.Every, f.Path)
+	for _, s := range f.People {
+		if stillNamed(s, p) {
+			fmt.Fprintf(stderr, "note: %s names people by any email of %s, on the list or not: if %s has an account there, they still ask the models from it. Close the account too: in Open WebUI, Settings > Users, the role pending\n", s.Name, s.Domain, name)
+		}
+	}
 	if left := agentsOf(f.People, name); len(left) > 0 {
 		fmt.Fprintf(stderr, "nobody answers for %s now: no service lets it in until another owner is named (esgate users owner -name %s -owner NAME) or it is revoked too\n", strings.Join(left, ", "), left[0])
 	}
 	return nil
+}
+
+// stillNamed — служба s приведёт к шлюзу человека p и без записи о нём в списке: почта
+// его — домена службы (п. 107). Записи без почты касается то же: имя такого человека
+// служба берёт из почты сама, а занятым оно больше не будет.
+func stillNamed(s, p users.Person) bool {
+	if s.Vouches == "" || s.Domain == "" || p.Vouches != "" || p.Owner != "" {
+		return false
+	}
+	_, domain, _ := strings.Cut(p.Email, "@")
+	return p.Email == "" || strings.EqualFold(domain, s.Domain)
 }
 
 // usersIssue — токены списком из CSV: все люди — или никто. В stdout — CSV

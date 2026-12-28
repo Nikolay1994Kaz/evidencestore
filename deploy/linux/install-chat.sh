@@ -7,9 +7,10 @@
 # файл правил, слова для сотрудника, настройки Open WebUI и его запуск по
 # HTTPS с сертификатом сервера. С --database чат ещё и работает: помощник в списке
 # моделей сам ходит в базы, 1С и системы, которые поставил install-mcp.sh, под именем
-# спросившего (docs/chat.md, «The assistant that works with the databases»). Ставится
-# после install-server.sh, на той же машине. Справка — install-chat.sh --help;
-# решения — DECISIONS, п. 114 и 157.
+# спросившего (docs/chat.md, «The databases in the chat»). С --sso люди входят в чат
+# учётной записью компании, а пароли чата закрыты (docs/chat.md, «Sign in with the
+# company's account»). Ставится после install-server.sh, на той же машине. Справка —
+# install-chat.sh --help; решения — DECISIONS, п. 114, 157 и 158.
 set -euo pipefail
 
 usage() {
@@ -28,6 +29,7 @@ The machine needs Docker.
       --private-model qwen3:8b --cloud-group Staff --cloud-limit 50
   ./install-chat.sh --database pg-shop --database jira --agent-model qwen3:8b
   ./install-chat.sh --check-agent qwen3:8b
+  ./install-chat.sh --sso google --sso-client-id 1234.apps.googleusercontent.com --sso-secret google.secret
   ./install-chat.sh --remove
 
   --admin EMAIL
@@ -121,7 +123,12 @@ The machine needs Docker.
   --domain DOMAIN
         the domain of the people's emails: the chat names its people to the
         gateway by email, and those of this domain need no line on the users
-        file. The domain of --admin's email by default.
+        file. The domain of --admin's email by default, unless that is a public
+        mail service such as gmail.com: anybody can open a mailbox there, so it
+        is never taken for the company's domain.
+  --no-domain
+        the people have no domain of their own: the gateway lets in only those
+        who are on the users file with their email.
   --name NAME
         how the browsers call the chat, a name of the server's certificate;
         the server's first name by default.
@@ -136,6 +143,30 @@ The machine needs Docker.
         without it an administrator makes every account. Open WebUI takes any
         email and does not check whose it is: approve only those who told you
         themselves that they registered. --no-signup undoes it.
+  --sso google|microsoft|oidc
+        people sign in to the chat with an account the company has given them:
+        in Google Workspace, in Microsoft 365, or in an OpenID Connect server
+        of the company's own. The chat's passwords are closed, and a sign-in
+        lasts a day. It needs --sso-client-id and --sso-secret: register the
+        chat there first, as a web application with this address of return:
+        https://NAME/oauth/google/callback (or microsoft, or oidc).
+        With --domain a new person of that domain comes in at once, and others
+        are refused. Without a domain (--no-domain) everybody waits for an
+        administrator's approval and has to be on the users file.
+        The script tries the sign-in before it closes the passwords.
+        --no-sso opens the passwords again, those people had before.
+  --sso-client-id ID
+        the number by which the sign-in knows the chat.
+  --sso-secret FILE
+        a file with the secret that goes with it, one line. The script keeps a
+        copy that only root may read.
+  --sso-tenant TENANT
+        with microsoft: the number of the company's directory, or its domain.
+        common, organizations and consumers let in accounts of any company and
+        are refused.
+  --sso-url URL
+        with oidc: the address of the company's sign-in, such as
+        https://login.office.example/realms/office
   --builtin-tools
         Open WebUI offers the models its own tools: notes, past conversations,
         knowledge bases, the time and others. It describes them to the model
@@ -192,6 +223,7 @@ die() {
 # Параметры идут в план словами «ключ=значение»; списки — «ключ+=значение».
 plan_args=()
 local_key="" cloud_key="" force=0 remove=0 term_given=0 no_term=0 agent_model_given=0 check_agent="" databases_given=()
+sso_secret="" sso_given=0 no_sso=0
 need() { [ $# -ge 2 ] || die "$1 needs a value"; }
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -216,6 +248,13 @@ while [ $# -gt 0 ]; do
 	--term) need "$@"; plan_args+=("terms+=$2"); term_given=1; shift 2 ;;
 	--no-term) plan_args+=("no_terms=1"); no_term=1; shift ;;
 	--domain) need "$@"; plan_args+=("domain=$2"); shift 2 ;;
+	--no-domain) plan_args+=("no_domain=1"); shift ;;
+	--sso) need "$@"; plan_args+=("sso=$2"); sso_given=1; shift 2 ;;
+	--no-sso) plan_args+=("sso="); no_sso=1; shift ;;
+	--sso-client-id) need "$@"; plan_args+=("sso_client_id=$2"); shift 2 ;;
+	--sso-secret) need "$@"; sso_secret=$2; shift 2 ;;
+	--sso-tenant) need "$@"; plan_args+=("sso_tenant=$2"); shift 2 ;;
+	--sso-url) need "$@"; plan_args+=("sso_url=$2"); shift 2 ;;
 	--name) need "$@"; plan_args+=("name=$2"); shift 2 ;;
 	--port) need "$@"; plan_args+=("port=$2"); shift 2 ;;
 	--language) need "$@"; plan_args+=("language=$2"); shift 2 ;;
@@ -238,7 +277,10 @@ done
 if [ "$no_term" -eq 1 ] && [ "$term_given" -eq 1 ]; then
 	die "--term and --no-term together: --term gives this script's words, --no-term takes them off"
 fi
-if [ -n "$check_agent" ] && { [ ${#plan_args[@]} -gt 0 ] || [ -n "$local_key$cloud_key" ] || [ "$force" -eq 1 ] || [ "$remove" -eq 1 ]; }; then
+if [ "$sso_given" -eq 1 ] && [ "$no_sso" -eq 1 ]; then
+	die "--sso and --no-sso together: --sso closes the chat's passwords, --no-sso opens them"
+fi
+if [ -n "$check_agent" ] && { [ ${#plan_args[@]} -gt 0 ] || [ -n "$local_key$cloud_key$sso_secret" ] || [ "$force" -eq 1 ] || [ "$remove" -eq 1 ]; }; then
 	die "--check-agent goes alone: it asks the model and changes nothing"
 fi
 [ "$(id -u)" -eq 0 ] || die "run this script as root"
@@ -247,6 +289,8 @@ for tool in systemctl install python3; do
 done
 
 programs=/usr/local/bin
+# Публичная ли это почта, программа внутри спрашивает у esgate.
+export ES_ESGATE=$programs/esgate
 etc=/etc/evidencestore
 var=/var/lib/evidencestore
 units=/etc/systemd/system
@@ -263,6 +307,7 @@ token_file=$chat_etc/service.token
 # Слова помощника, который ходит в базы: с ними его проверяют, их же администратор
 # вписывает сам, если помощника не завёл скрипт.
 agent_words=$chat_etc/assistant.txt
+sso_file=$chat_etc/sso.secret
 data=$var/chat
 unit=eschat
 container=evidencestore-chat
@@ -314,9 +359,9 @@ first_admin_note() {
 trap 'first_admin_note; rm -rf "$tmp"' EXIT
 py=$tmp/helper.py
 cat >"$py" <<'PY'
-import base64, hashlib, hmac, http.client, ipaddress, json, os, re, socket, ssl, sys, time, uuid
+import base64, hashlib, hmac, http.client, ipaddress, json, os, re, socket, ssl, subprocess, sys, time, uuid
 import urllib.error, urllib.request
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 def local_host(host):
     # Адрес этой машины: имя localhost или адрес петли.
@@ -328,7 +373,12 @@ def local_host(host):
     except ValueError:
         return False
 
-def open_url(req, timeout, context=None):
+class Still(urllib.request.HTTPRedirectHandler):
+    # Ответ «иди туда» — сам ответ: куда вход посылает человека, и надо узнать.
+    def redirect_request(self, *a, **k):
+        return None
+
+def open_url(req, timeout, context=None, follow=True):
     # К адресу этой машины — мимо прокси окружения (http_proxy, https_proxy):
     # иначе запрос с ключом локальной модели ушёл бы прокси офиса открытым
     # текстом, а ожидание чата — к прокси, который этой машины не знает
@@ -338,6 +388,8 @@ def open_url(req, timeout, context=None):
         handlers.append(urllib.request.ProxyHandler({}))
     if context is not None:
         handlers.append(urllib.request.HTTPSHandler(context=context))
+    if not follow:
+        handlers.append(Still())
     return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
 
 # Версия Open WebUI, с которой шлюз проверен (docs/testing-log.md).
@@ -477,6 +529,212 @@ def databases(p, server_path):
     here = servers_here(server_path) if names else {}
     return [(n, here[n]) for n in names if n in here]
 
+# ВХОД УЧЁТНОЙ ЗАПИСЬЮ КОМПАНИИ (п. 158). Входит человека сам Open WebUI, по OpenID
+# Connect; установщик настраивает его, проверяет и закрывает пароли.
+SSO = {"google": "Google", "microsoft": "Microsoft", "oidc": "the company's own sign-in"}
+WELL_KNOWN = "/.well-known/openid-configuration"
+# Общие входы Microsoft пускают людей любой организации, и почту их никто не проверял:
+# чат верит той, какую вход назвал. Последнее — номер каталога личных записей.
+SHARED_TENANTS = ("common", "organizations", "consumers", "9188040d-6c67-4c5b-b112-36a304b66dad")
+
+def public_mail(domain):
+    # Заводит ли себе там почту кто угодно: список один на всех, у esgate
+    # (users.PublicMail).
+    program = os.environ["ES_ESGATE"]
+    try:
+        code = subprocess.run([program, "users", "domain", "-domain", domain], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    except OSError as e:
+        bad("%s: %s" % (program, e))
+    if code not in (0, 3):
+        bad("%s does not say whether %s is a public mail service (exit code %d): it is older than this script. Run install-server.sh of this release first" % (program, domain, code))
+    return code == 3
+
+def address(p):
+    # Как чат зовут браузеры.
+    return "https://" + host(p["name"], "--name") + ("" if p["port"] == "443" else ":" + p["port"])
+
+def way_back(p):
+    # Куда вход возвращает человека. Open WebUI 0.14 сам назвал бы этот же адрес
+    # (/oauth/ИМЯ/callback), но по имени, которым его позвали; здесь он один, и его же
+    # администратор вписывает у входа.
+    return "%s/oauth/%s/callback" % (address(p), p["sso"])
+
+def people_domain(p, given):
+    # Чьим людям чат открыт без записи в списке сотрудников: домен почты компании или ""
+    # — только тем, кто в списке. Публичная почта доменом компании не бывает (P-1164).
+    if p.pop("no_domain", None):
+        if "domain" in given:
+            bad("--domain and --no-domain together: one of them")
+        p["domain"] = ""
+    if "domain" not in p:
+        p["domain"] = p["admin"].split("@", 1)[1]
+        if public_mail(p["domain"]):
+            print("== NOTE: %s is a public mail service, where anybody can open a mailbox, so it is not taken for the company's domain: the gateway lets in only people who are on the users file with their email. --domain names the company's own domain" % p["domain"], file=sys.stderr)
+            p["domain"] = ""
+    if not p["domain"]:
+        return
+    if not DNS.match(p["domain"]) or "." not in p["domain"]:
+        bad("--domain %s: the domain of the people's emails, such as office.example" % p["domain"])
+    if public_mail(p["domain"]):
+        if "domain" in given:
+            bad("--domain %s: a public mail service: anybody can open a mailbox there, and the gateway would let every one of them in. Without a domain of the company's own: --no-domain, and the people go on the users file with their emails" % p["domain"])
+        if p.get("sso"):
+            bad("the chat's people come by the domain %s, a public mail service: with --sso anybody in the world with a mailbox there could sign in. Add --no-domain, or --domain with the company's own" % p["domain"])
+        print("== WARNING: the chat's people come by the domain %s, a public mail service: anybody can open a mailbox there, and the gateway lets in everyone of them who has an account in the chat. --no-domain lets in only people on the users file, --domain names the company's own domain" % p["domain"], file=sys.stderr)
+
+def sign_in(p, given):
+    # Вход учётной записью компании в плане: что названо, годится ли оно.
+    kind = p.get("sso", "")
+    named = [k for k in ("sso_client_id", "sso_tenant", "sso_url") if k in given]
+    if not kind:
+        # --no-sso снимает вход, а его номер и секрет остаются: --sso вернёт его и без них.
+        p.pop("sso", None)
+        p.pop("sso_ended", None)
+        if named:
+            bad("--sso-client-id, --sso-tenant and --sso-url go with --sso google, microsoft or oidc")
+        return
+    if kind not in SSO:
+        bad("--sso %s: google, microsoft or oidc" % kind)
+    if p.get("sso_kind", kind) != kind:  # у другого входа и номер чата другой
+        for k in ("sso_client_id", "sso_tenant", "sso_url"):
+            if k not in given:
+                p.pop(k, None)
+    p["sso_kind"] = kind
+    if p["signup"] == "1":
+        bad("--sso and --signup together: with the company's account nobody registers by hand. Add --no-signup")
+    cid = p.get("sso_client_id", "")
+    if not cid:
+        bad("--sso %s needs --sso-client-id and --sso-secret. Register the chat there first, as a web application with this address of return: %s" % (kind, way_back(p)))
+    if len(cid) > 300 or not cid.isprintable() or any(c.isspace() for c in cid):
+        bad("--sso-client-id %r: the number by which the sign-in knows the chat, without spaces" % cid)
+    if kind != "microsoft" and "sso_tenant" in given:
+        bad("--sso-tenant goes with --sso microsoft")
+    if kind != "oidc" and "sso_url" in given:
+        bad("--sso-url goes with --sso oidc")
+    if kind == "microsoft":
+        tenant = p.get("sso_tenant", "")
+        if tenant.lower() in SHARED_TENANTS:
+            bad("--sso-tenant %s: a sign-in shared by all companies: anybody in the world with a Microsoft account could come in with an email nobody has checked. Name the company's own directory: its number is \"Directory (tenant) ID\" on the page of the application" % tenant)
+        if not re.fullmatch(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", tenant) and not (DNS.match(tenant) and "." in tenant):
+            bad("--sso microsoft needs --sso-tenant: the number of the company's directory (\"Directory (tenant) ID\" on the page of the application) or its domain, such as office.example")
+    if kind == "oidc":
+        u = urlsplit(p.get("sso_url", ""))
+        if not (u.scheme == "https" or u.scheme == "http" and local_host(u.hostname)) or not u.hostname or u.query or u.fragment or u.username:
+            bad("--sso oidc needs --sso-url: the https address of the company's sign-in, such as https://login.office.example/realms/office")
+        if not u.path.endswith(WELL_KNOWN):
+            p["sso_url"] = p["sso_url"].rstrip("/") + WELL_KNOWN
+
+def described(p):
+    # Где вход описывает себя (OpenID Connect Discovery). У Google и Microsoft адрес
+    # записан в самом чате.
+    if p["sso"] == "google":
+        return "https://accounts.google.com" + WELL_KNOWN
+    if p["sso"] == "microsoft":
+        return "https://login.microsoftonline.com/%s/v2.0%s?appid=%s" % (p["sso_tenant"], WELL_KNOWN, quote(p["sso_client_id"], safe=""))
+    return p["sso_url"]
+
+def ask_sign_in(req, context):
+    # Код, адрес «иди туда» и тело ответа входа; ответ с ошибкой — тоже ответ.
+    try:
+        r = open_url(req, 20, context, follow=False)
+    except urllib.error.HTTPError as e:
+        r = e
+    with r:
+        return r.status, r.headers.get("Location") or "", r.read(1 << 20).decode("utf-8", "replace")
+
+def sso_check(plan_path, secret_file, db, roots):
+    # Вход проверяется до того, как закрыть пароли: отвечает ли он чату, знает ли чат и
+    # его секрет, примет ли адрес возврата, и есть ли в чате администратор, которого он
+    # пустит. Входит при этом никто: это скажет только сам администратор.
+    p = load(plan_path)
+    at, back, cid = described(p), way_back(p), p["sso_client_id"]
+    ctx = ssl.create_default_context(cafile=roots if os.path.getsize(roots) else None)
+    print("== the sign-in at %s" % at)
+    if p["domain"]:
+        admins = admins_in(db) or [p["admin"]]
+        if not any(a.lower().endswith("@" + p["domain"].lower()) for a in admins):
+            bad("no administrator of the chat has an email of %s (%s): with --sso none of them could sign in. Give one of them such an email first (in the chat: Settings > Users), or run with --no-domain" % (p["domain"], ", ".join(admins[:5])))
+    try:
+        code, _, text = ask_sign_in(urllib.request.Request(at, headers={"Accept": "application/json"}), ctx)
+        v = json.loads(text) if code == 200 else {}
+        ends = {k: str(v.get(k) or "") for k in ("issuer", "authorization_endpoint", "token_endpoint", "jwks_uri")}
+    except ssl.SSLCertVerificationError as e:
+        bad("%s: its certificate is not trusted here: %s. A certificate authority of the company's own goes into the machine's store (Debian, Ubuntu: its .crt into /usr/local/share/ca-certificates, then update-ca-certificates)" % (at, e.verify_message))
+    except (OSError, ValueError, AttributeError) as e:
+        why = getattr(e, "reason", e)
+        if isinstance(why, ssl.SSLCertVerificationError):
+            bad("%s: its certificate is not trusted here: %s. A certificate authority of the company's own goes into the machine's store (Debian, Ubuntu: its .crt into /usr/local/share/ca-certificates, then update-ca-certificates)" % (at, why.verify_message))
+        bad("%s does not answer as a sign-in: %s" % (at, why))
+    if code != 200 or not all(ends.values()):
+        bad("%s does not describe a sign-in (OpenID Connect): %d %s" % (at, code, " ".join(text.split())[:200]))
+    if "{" in ends["issuer"]:
+        bad("%s is a sign-in shared by all companies (%s): name the company's own directory" % (at, ends["issuer"]))
+    # Код, которого вход не давал: свой чат вход узнаёт и отказывает коду (invalid_grant), а
+    # чужому или с чужим секретом говорит об этом (invalid_client). Входит чат так же.
+    who = base64.b64encode(("%s:%s" % (cid, one_line(secret_file))).encode()).decode()
+    form = urlencode({"grant_type": "authorization_code", "code": "evidencestore-check", "redirect_uri": back}).encode()
+    try:
+        code, _, text = ask_sign_in(urllib.request.Request(ends["token_endpoint"], data=form, headers={
+            "Authorization": "Basic " + who, "Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"}), ctx)
+    except OSError as e:
+        bad("%s does not answer: %s" % (ends["token_endpoint"], getattr(e, "reason", e)))
+    try:
+        said = json.loads(text)
+        error, about = str(said.get("error") or ""), " ".join(str(said.get("error_description") or "").split())[:300]
+    except (ValueError, AttributeError):
+        error, about = "", " ".join(text.split())[:200]
+    if error in ("invalid_client", "unauthorized_client") or code == 401:
+        bad("the sign-in does not take the chat with this --sso-client-id and --sso-secret: %s%s" % (error or code, about and ": " + about))
+    # Адрес возврата, которого вход не знает, он человеку не откроет — и скажет об этом сам.
+    ask = ends["authorization_endpoint"] + ("&" if "?" in ends["authorization_endpoint"] else "?") + urlencode({
+        "response_type": "code", "client_id": cid, "redirect_uri": back, "scope": "openid email profile", "state": "evidencestore-check", "nonce": "evidencestore-check"})
+    try:
+        status, to, page = ask_sign_in(urllib.request.Request(ask, headers={"Accept": "text/html"}), ctx)
+    except OSError as e:
+        bad("%s does not answer: %s" % (ends["authorization_endpoint"], getattr(e, "reason", e)))
+    u = urlsplit(to)
+    wrong = (parse_qs(u.query).get("error") or [""])[0] or ("error" if "/error" in u.path else "")
+    if 400 <= status < 500 or wrong:
+        bad("the sign-in does not take the chat's address of return (%s). Register it there, exactly so: %s" % (wrong or status, back))
+    print("   it answers, %s, and takes the address of return %s" % (
+        "it knows the chat and its secret" if error == "invalid_grant" else "whether it knows the chat's secret it does not say (%s)" % (error or code), back))
+
+def sso_through(port, plan_path):
+    # Дошёл ли до входа сам чат: кнопка «Continue with …» посылает человека туда, только
+    # когда чат прочёл описание входа. Проверка скрипта за него не ответит: чат живёт в
+    # контейнере и ходит наружу сам, без прокси, о которой знает эта оболочка.
+    p = load(plan_path)
+    try:
+        status, to, _ = ask_sign_in(urllib.request.Request("https://127.0.0.1:%s/oauth/%s/login" % (port, p["sso"])), unverified())
+    except OSError as e:
+        bad("its button for the company's account does not answer: %s" % getattr(e, "reason", e))
+    u = urlsplit(to)
+    if status not in (302, 303, 307) or parse_qs(u.query).get("redirect_uri") != [way_back(p)]:
+        bad("its button for the company's account answers %d%s" % (status, " and leads to " + to[:200] if to else ""))
+    print("   its button for the company's account leads to %s" % u.hostname)
+
+def sso_env(p, secret):
+    # Настройки входа Open WebUI 0.14 (backend/open_webui/config.py). Почту чат берёт
+    # такой, какую назвал вход, и email_verified не смотрит, поэтому учётная запись с той
+    # же почтой открывается ей (MERGE) только вместе с закрытыми паролями и регистрацией:
+    # иначе в ней остался бы и тот, кто знал её пароль. ENABLE_LOGIN_FORM одно лишь прячет
+    # форму, а закрывает пароли ENABLE_PASSWORD_AUTH. Группы из входа не берутся
+    # (ENABLE_OAUTH_GROUP_MANAGEMENT): права на облако остаются за администратором чата.
+    out = ["ENABLE_OAUTH_SIGNUP=True", "OAUTH_MERGE_ACCOUNTS_BY_EMAIL=True", "ENABLE_PASSWORD_AUTH=False", "ENABLE_LOGIN_FORM=False",
+           # Вход живёт сутки, а не четыре недели: уволенный с открытым чатом уходит из
+           # него сам.
+           "JWT_EXPIRES_IN=24h"]
+    if p["domain"]:
+        out.append("OAUTH_ALLOWED_DOMAINS=" + p["domain"].lower())
+    cid, back = p["sso_client_id"], way_back(p)
+    if p["sso"] == "google":
+        return out + ["GOOGLE_CLIENT_ID=" + cid, "GOOGLE_CLIENT_SECRET=" + secret, "GOOGLE_REDIRECT_URI=" + back]
+    if p["sso"] == "microsoft":
+        return out + ["MICROSOFT_CLIENT_ID=" + cid, "MICROSOFT_CLIENT_SECRET=" + secret, "MICROSOFT_CLIENT_TENANT_ID=" + p["sso_tenant"], "MICROSOFT_REDIRECT_URI=" + back]
+    return out + ["OAUTH_CLIENT_ID=" + cid, "OAUTH_CLIENT_SECRET=" + secret, "OPENID_PROVIDER_URL=" + p["sso_url"], "OPENID_REDIRECT_URI=" + back,
+                  # Имя на кнопке «Continue with …».
+                  "OAUTH_PROVIDER_NAME=" + (p["domain"] or urlsplit(p["sso_url"]).hostname)]
+
 def plan(old_path, new_path, server_path, pairs):
     # План установки: записанное прошлым запуском, поверх — названное сейчас.
     p = load(old_path) if os.path.exists(old_path) else {}
@@ -516,9 +774,8 @@ def plan(old_path, new_path, server_path, pairs):
     if not EMAIL.match(p["admin"]):
         bad("--admin %s: an email such as admin@office.example" % p["admin"])
     p["admin"] = p["admin"].lower()
-    p.setdefault("domain", p["admin"].split("@", 1)[1])
-    if not DNS.match(p["domain"]) or "." not in p["domain"]:
-        bad("--domain %s: the domain of the people's emails, such as office.example" % p["domain"])
+    given = {x.split("=", 1)[0] for x in pairs}
+    people_domain(p, given)
     if not p.get("local_model"):
         bad("--local-model URL: the office's own model, such as http://127.0.0.1:11434 (Ollama)")
     if p.get("embeddings_url") and not p.get("embeddings"):
@@ -553,6 +810,7 @@ def plan(old_path, new_path, server_path, pairs):
     if "," in p.get("default_model", ""):
         bad("--default-model %s: one model, without a comma" % p["default_model"])
     number(p["port"], "--port", 1, 65535)
+    sign_in(p, given)
     if p["language"] not in ("en", "ru"):
         bad("--language %s: en or ru" % p["language"])
     p.setdefault("agent_steps", "30")
@@ -798,7 +1056,7 @@ def gate(path, plan_path, rules_path, key_file, before_path, others_path, server
     save(path, g)
     print(g["policy"])
 
-def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, local_key_file, bundle):
+def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, local_key_file, bundle, sso_file):
     # Пароль первого администратора — из среды, а не из аргументов: их видит
     # любой пользователь машины (ps, /proc/PID/cmdline), среду — только
     # root (P-867).
@@ -824,7 +1082,7 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
     for k in keys:
         if not k or ";" in k or any(c.isspace() for c in k):
             bad("a key of a model: one line without spaces and ';' is expected")
-    url = "https://" + host(p["name"], "--name") + ("" if p["port"] == "443" else ":" + p["port"])
+    url = address(p)
     lines = [
         "# Written by install-chat.sh of evidencestore; its next run writes it anew.",
         "# Your own settings of Open WebUI go into extra.env next to it.",
@@ -834,7 +1092,9 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
         "WEBUI_SECRET_KEY=" + one_line(session_file),
         "ENABLE_PERSISTENT_CONFIG=False",
         "ENABLE_SIGNUP=" + ("True" if p["signup"] == "1" else "False"),
-        "DEFAULT_USER_ROLE=pending",
+        # Сам пришедший ждёт администратора; кого впустила учётная запись компании на её
+        # домене, тому ждать нечего.
+        "DEFAULT_USER_ROLE=" + ("user" if p.get("sso") and p["domain"] else "pending"),
         "ENABLE_OLLAMA_API=False",
         "ENABLE_OPENAI_API=True",
         "OPENAI_API_BASE_URLS=" + ";".join(urls),
@@ -909,6 +1169,8 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
              for n, url in databases(p, server_path)]
     if tools:
         lines.append("TOOL_SERVER_CONNECTIONS=" + json.dumps(tools, separators=(",", ":")))
+    if p.get("sso"):
+        lines += sso_env(p, one_line(sso_file))
     if password:
         lines.append("WEBUI_ADMIN_PASSWORD=" + password)
     with open(path, "w", encoding="utf-8") as f:
@@ -972,15 +1234,16 @@ def names_it(port, name):
         print("   %s: no answer over TLS on port %s: %s" % (name, port, e))
         return 2
 
-def models(port, email):
+def models(port, email, sso, db, session_file):
     # Вход администратором и список моделей: его чат получает через шлюз —
     # токен службы, адрес, имя шлюза и сертификат проверены разом. Пароль —
-    # из среды (P-867).
+    # из среды (P-867); у чата с входом компании пароли закрыты, и вход скрипт
+    # подписывает сам.
     password = os.environ.get("ES_CHAT_PASSWORD", "")
     try:
-        token = call(port, "/api/v1/auths/signin", {"email": email, "password": password})["token"]
+        token = admin_session(db, one_line(session_file)) if sso else call(port, "/api/v1/auths/signin", {"email": email, "password": password})["token"]
         ids = [m.get("id", "?") for m in call(port, "/api/models", token=token).get("data", [])]
-    except (OSError, ValueError, KeyError) as e:
+    except Exception as e:  # чего бы ни ответил чат, установка на этом не стоит
         print("   the chat's list of models is not read: %s" % e)
         return 2
     if not ids:
@@ -1107,6 +1370,50 @@ def admin_session(db, key):
     body = b64(b'{"alg":"HS256","typ":"JWT"}') + b"." + b64(json.dumps(
         {"id": row[0], "typ": "session", "session_stamp": row[1], "iat": now, "exp": now + 300, "jti": str(uuid.uuid4())}).encode())
     return (body + b"." + b64(hmac.new(key.encode(), body, hashlib.sha256).digest())).decode()
+
+def admins_in(db):
+    # Почты администраторов чата; базы ещё нет или прочесть её нечем — никого.
+    if not os.path.exists(db):
+        return []
+    try:
+        import sqlite3
+        c = sqlite3.connect("file:%s?mode=ro" % quote(db), uri=True, timeout=10)
+        try:
+            return [str(r[0]) for r in c.execute("SELECT email FROM user WHERE role = 'admin' ORDER BY created_at")]
+        finally:
+            c.close()
+    except Exception:
+        return []
+
+def end_sessions(port, db, session_file):
+    # Входы, открытые паролем раньше, живут до четырёх недель, и закрытые пароли их не
+    # закрывают: тот, кто знал чужой пароль, так и сидел бы в чужой записи. Поэтому, когда
+    # включается вход компании, заканчиваются все: каждый входит снова, один раз. Свой вход
+    # скрипт заканчивает последним.
+    try:
+        key = one_line(session_file)
+        token = admin_session(db, key)
+        me = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))["id"]
+        ids = [u["id"] for u in call(port, "/api/v1/users/all", token=token)["users"]]
+        for i in sorted(ids, key=lambda i: i == me):
+            call(port, "/api/v1/users/%s/sessions/revoke" % quote(i, safe=""), {}, token=token)
+    except Exception as e:
+        print("   the sign-ins opened with a password before are NOT ended: %s. They stay good for up to four weeks: run this script again, or end them in the chat, Settings > Users > the person > Sign out all devices" % (e if str(e) else type(e).__name__))
+        return 1
+    print("   the sign-ins opened before are ended, %d in all: everybody signs in with the company's account now" % len(ids))
+    return 0
+
+def on_the_list(users_path, email):
+    # Кто в списке сотрудников с этой почтой; нет такого — печатается имя, под каким его
+    # завести (почта до @), и код 3, а если имя занято или не годится — 4.
+    people = load(users_path).get("users") or []
+    for u in people:
+        if str(u.get("email") or "").lower() == email.lower():
+            print(u.get("name"))
+            return 0 if "llm" in (u.get("access") or []) else 5
+    name = email.split("@", 1)[0].lower()
+    print(name)
+    return 4 if any(str(u.get("name")).lower() == name for u in people) or not re.fullmatch(r"[a-z0-9._-]{1,128}", name) else 3
 
 def assistant(port, plan_path, server_path, db, session_file, chat_path, model_given, force):
     # Помощник с базами — в чат, через его API: завести, а стоящему — сменить
@@ -1318,6 +1625,16 @@ elif cmd == "names-it":
     sys.exit(names_it(*a))
 elif cmd == "models":
     sys.exit(models(*a))
+elif cmd == "sso-check":
+    sso_check(*a)
+elif cmd == "sso-through":
+    sso_through(*a)
+elif cmd == "way-back":
+    print(way_back(load(a[0])))
+elif cmd == "end-sessions":
+    sys.exit(end_sessions(*a))
+elif cmd == "on-the-list":
+    sys.exit(on_the_list(*a))
 elif cmd == "busy":
     sys.exit(busy(a[0]))
 elif cmd == "note":
@@ -1392,12 +1709,18 @@ val() { python3 -I "$py" get "$plan" "$1"; }
 name=$(val name) port=$(val port) image=$(val image) domain=$(val domain) admin=$(val admin)
 cloud=$(val cloud) cloud_group=$(val cloud_group) cloud_limit=$(val cloud_limit)
 
-for f in "$local_key" "$cloud_key"; do
+for f in "$local_key" "$cloud_key" "$sso_secret"; do
 	if [ -n "$f" ]; then
 		[ -f "$f" ] || die "no file $f"
 		[ "$(grep -c . "$f")" -eq 1 ] || die "$f: one line with the key is expected"
 	fi
 done
+# Вход учётной записью компании (п. 158): каким был, каким станет.
+sso=$(val sso) sso_was=$(python3 -I "$py" get "$chat_json" sso 2>/dev/null || true)
+if [ -z "$sso" ] && [ -n "$sso_secret" ]; then die "--sso-secret goes with --sso google, microsoft or oidc"; fi
+if [ -n "$sso" ] && [ -z "$sso_secret" ] && { [ ! -s "$sso_file" ] || [ "$(python3 -I "$py" get "$chat_json" sso_kind 2>/dev/null || true)" != "$sso" ]; }; then
+	die "--sso $sso needs --sso-secret FILE: the file with the secret that goes with this --sso-client-id, one line"
+fi
 if [ -n "$cloud" ] && [ -z "$cloud_key" ] && [ ! -f "$chat_etc/cloud.key" ]; then
 	die "--cloud-key FILE: the file with the key of $cloud, one line"
 fi
@@ -1415,10 +1738,59 @@ if ! systemctl is-active --quiet "$unit" 2>/dev/null && python3 -I "$py" busy "$
 	die "the port $port is taken on this machine: --port N names another for the chat"
 fi
 
+# Пароли закрываются, только когда вход компании чату отвечает: иначе в чат не вошёл бы
+# никто, и администратор тоже. У чата, где они уже закрыты, вход мог замолчать на
+# минуту: об этом — словом, а запуск идёт дальше. Верит скрипт тем же корням, что и чат
+# (run.sh).
+sso_away=0
+if [ -n "$sso" ]; then
+	: >"$tmp/roots.crt"
+	for f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt "$etc/tls/office-ca.crt"; do
+		if [ -f "$f" ]; then cat "$f" >>"$tmp/roots.crt"; fi
+	done
+	if ! python3 -I "$py" sso-check "$plan" "${sso_secret:-$sso_file}" "$data/webui.db" "$tmp/roots.crt" 2>"$tmp/why"; then
+		why=$(sed 's/^install-chat.sh: //' "$tmp/why" | paste -sd ' ' -)
+		[ -n "$sso_was" ] && [ "$sso_was" = "$sso" ] && [ -z "$sso_secret" ] && [ "$(python3 -I "$py" way-back "$plan")" = "$(python3 -I "$py" get "$chat_json" sso_back)" ] ||
+			die "the company's sign-in is not turned on, and nothing is changed: $why"
+		sso_away=1
+		say "WARNING: the company's sign-in did not pass the check: $why. The chat goes on with it, and nobody can sign in until this is put right; --no-sso opens the passwords"
+	fi
+	python3 -I "$py" set "$plan" sso_back "$(python3 -I "$py" way-back "$plan")"
+fi
+
+# Публичную почту, которую прежний выпуск записал доменом компании (P-1164), esgate заново
+# не впишет. Где службу чата пришлось бы завести снова, об этом сказано до того, как её
+# снять: иначе чат остался бы без неё.
+if [ -n "$domain" ] && { [ "$force" -eq 1 ] || [ ! -s "$token_file" ] || ! python3 -I "$py" listed "$users" "$service"; } &&
+	! "$programs/esgate" users domain -domain "$domain" >/dev/null 2>&1; then
+	die "the chat's service has to go on the users file anew, and $domain is a public mail service: it is no longer taken for the company's domain. Add --no-domain, or --domain with the company's own. Nothing is changed"
+fi
+
+# Без домена компании шлюз пускает только людей из списка, и администратора чата тоже:
+# его там нет — он заводится, с правом на модели. Токена его никто не видит: в чат входят
+# не им, а понадобится — его даст esgate users renew.
+if [ -z "$domain" ]; then
+	rc=0
+	admin_name=$(python3 -I "$py" on-the-list "$users" "$admin") || rc=$?
+	case $rc in
+	0) ;;
+	3) "$programs/esgate" users add -file "$users" -name "$admin_name" -email "$admin" -access llm >/dev/null 2>"$tmp/err" || {
+		cat "$tmp/err" >&2
+		die "the chat's administrator $admin is not added to $users"
+	}
+		chown root:evidencestore "$users"
+		chmod 0640 "$users"
+		say "the chat's administrator $admin is on the users file as $admin_name: without a domain of the company the gateway lets in only people who are on it" ;;
+	4) die "the chat's administrator $admin is not on the users file, and without a domain of the company the gateway lets in only people who are. Put them there: esgate users add -name NAME -email $admin -access llm, or, if they are on it under a name, esgate users set -name NAME -email $admin" ;;
+	5) say "WARNING: the chat's administrator $admin is on the users file as $admin_name, but may not use the models: esgate users access -name $admin_name -access llm,…" ;;
+	*) die "$users is not read (the reason is above)" ;;
+	esac
+fi
+
 from=127.0.0.1,::1
-add_host=(--add-host "$gateway_name:127.0.0.1")
+hosts_line="echo \"127.0.0.1 $gateway_name\"; "
 if python3 -I "$py" is-ip "$gateway_name"; then
-	add_host=()
+	hosts_line=""
 	case $gateway_name in 127.* | ::1 | '[::1]') ;; *) from="$from,$gateway_name" ;; esac
 fi
 
@@ -1459,6 +1831,7 @@ if [ -n "$local_key" ]; then
 	[ "$local_key" -ef "$chat_etc/local-model.key" ] || install -o root -g root -m 0600 "$local_key" "$chat_etc/local-model.key"
 fi
 if [ -f "$chat_etc/local-model.key" ]; then local_key_file=$chat_etc/local-model.key; fi
+if [ -n "$sso_secret" ] && ! [ "$sso_secret" -ef "$sso_file" ]; then install -o root -g root -m 0600 "$sso_secret" "$sso_file"; fi
 if [ ! -e "$extra_env" ]; then
 	printf '%s\n' "# Your own settings of Open WebUI, one NAME=value a line; they win over open-webui.env." \
 		"# install-chat.sh never touches this file. After a change: systemctl restart $unit" >"$extra_env"
@@ -1477,14 +1850,16 @@ if [ "$force" -eq 1 ] || [ ! -s "$token_file" ] || ! python3 -I "$py" listed "$u
 		"$programs/esgate" users revoke -file "$users" -name "$service" 2>/dev/null
 	fi
 	if ! (umask 077 && "$programs/esgate" users add -file "$users" -name "$service" -access "$access" \
-		-vouches X-OpenWebUI-User-Email -from "$from" -domain "$domain" \
+		-vouches X-OpenWebUI-User-Email -from "$from" ${domain:+-domain "$domain"} \
 		-groups X-OpenWebUI-User-Groups -group-ids X-OpenWebUI-User-Group-Ids >"$token_file" 2>"$tmp/err"); then
 		cat "$tmp/err" >&2
 		die "the chat's service is not added to $users"
 	fi
 	chown root:evidencestore "$users"
 	chmod 0640 "$users"
-	say "the chat's service $service on the users file: it names people by an email of $domain, and only from this machine ($from)"
+	named_by="an email of $domain"
+	[ -n "$domain" ] || named_by="their email on that file"
+	say "the chat's service $service on the users file: it names people by $named_by, and only from this machine ($from)"
 else
 	# Адрес шлюза сменился — чат придёт к нему с другого адреса: from службы
 	# — нынешний, иначе шлюз отказывал бы ей на каждый вопрос (P-868).
@@ -1559,7 +1934,7 @@ if ! python3 -I "$py" has-people "$data/webui.db"; then
 fi
 bundle=/etc/evidencestore-chat-ca/bundle.crt
 [ -e "$env_file" ] || install -o root -g root -m 0600 /dev/null "$env_file"
-url=$(ES_CHAT_PASSWORD=$password python3 -I "$py" env "$env_file" "$plan" "$server" "$token_file" "$chat_etc/session.key" "$chat_etc/cloud.key" "$local_key_file" "$bundle")
+url=$(ES_CHAT_PASSWORD=$password python3 -I "$py" env "$env_file" "$plan" "$server" "$token_file" "$chat_etc/session.key" "$chat_etc/cloud.key" "$local_key_file" "$bundle" "$sso_file")
 # О помощнике, каким его оставил прошлый запуск, план знает из прежнего chat.json.
 install -o root -g root -m 0600 "$plan" "$chat_json"
 if [ -n "$databases" ]; then (umask 077 && python3 -I "$py" agent-words "$chat_json" "$agent_words"); fi
@@ -1593,7 +1968,17 @@ EOF
 chmod 0644 "$chat_etc/loader.js"
 
 # Запуск контейнера — скриптом: перед каждым запуском он собирает корни,
-# которым чат верит (корни машины и УЦ установки, если сертификат свой).
+# которым чат верит (корни машины и УЦ установки, если сертификат свой). Ко входу
+# компании чат ходит другой библиотекой, и та берёт корни не из
+# AIOHTTP_CLIENT_SSL_CERT_FILE, а из SSL_CERT_FILE: без него вход с сертификатом
+# своего УЦ отвечал бы ошибкой 500 (P-1166). Имена — тоже машины: сеть у контейнера её, а
+# /etc/hosts свой, и сервера, которого нет в DNS, чат не нашёл бы.
+roots_line="roots="
+if [ -n "$sso" ]; then
+	roots_line="# The company's sign-in is asked through a library that takes the CAs from here.
+roots=
+[ ! -f $chat_etc/ca/bundle.crt ] || roots=\"--env SSL_CERT_FILE=$bundle\""
+fi
 docker_bin=$(command -v docker)
 {
 	cat <<EOF
@@ -1609,15 +1994,18 @@ for f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt $et
 done
 # Without any, Open WebUI keeps the CAs it comes with.
 [ -s $chat_etc/ca/bundle.crt ] || rm -f $chat_etc/ca/bundle.crt
+$roots_line
+# The names this machine knows from its /etc/hosts, the chat knows too. The gateway's
+# name leads to this machine.
+{ ${hosts_line}cat /etc/hosts; } >$chat_etc/hosts
+chmod 0644 $chat_etc/hosts
 $docker_bin rm -f $container >/dev/null 2>&1 || true
 exec $docker_bin run --rm --name $container --network host \\
-EOF
-	if [ ${#add_host[@]} -gt 0 ]; then printf '\t%s %s \\\n' "${add_host[@]}"; fi
-	cat <<EOF
-	--env-file $env_file --env-file $extra_env \\
+	--env-file $env_file --env-file $extra_env \$roots \\
 	-v $data:/app/backend/data \\
 	-v $etc/tls:/etc/evidencestore/tls:ro \\
 	-v $chat_etc/ca:/etc/evidencestore-chat-ca:ro \\
+	-v $chat_etc/hosts:/etc/hosts:ro \\
 	-v $chat_etc/loader.js:/app/build/static/loader.js:ro \\
 	$image bash start.sh --ssl-certfile /etc/evidencestore/tls/tls.crt --ssl-keyfile /etc/evidencestore/tls/tls.key \\
 	--workers 1 --ws-per-message-deflate true
@@ -1683,13 +2071,42 @@ if [ "$rc" -eq 1 ]; then cert_bad=1; fi
 if [ -n "$password" ]; then
 	say "the chat's way to the models, through the gateway"
 	rc=0
-	ES_CHAT_PASSWORD=$password python3 -I "$py" models "$port" "$admin" || rc=$?
+	ES_CHAT_PASSWORD=$password python3 -I "$py" models "$port" "$admin" "$sso" "$data/webui.db" "$chat_etc/session.key" || rc=$?
 	if [ "$rc" -eq 1 ]; then wired=1; fi
 fi
 # Пароль администратора нужен только первому запуску: в настройках, которые
 # читает следующий, его нет.
 python3 -I "$py" no-password "$env_file"
 python3 -I "$py" note "$server" "$url"
+# Дошёл ли до входа сам чат. Не дошёл, а пароли только что закрыты, — они открываются снова:
+# иначе в чат не вошёл бы никто.
+sso_fresh=0
+if [ -n "$sso" ] && [ "$(val sso_ended)" != 1 ]; then sso_fresh=1; fi
+if [ -n "$sso" ] && [ "$sso_away" -eq 0 ]; then
+	say "the chat's way to the company's sign-in"
+	if ! python3 -I "$py" sso-through "$port" "$plan" 2>"$tmp/why"; then
+		why=$(sed 's/^install-chat.sh: //' "$tmp/why" | paste -sd ' ' -)
+		cause=$(journalctl -u "$unit" -n 300 --no-pager -o cat 2>/dev/null | grep -E '^[A-Za-z_.]+(Error|Exception|Timeout)(: .*)?$' | tail -n 1 | cut -c1-300 || true)
+		why="$why${cause:+ ($cause)}. The chat goes there from its container by itself: a proxy it has to know from $extra_env (https_proxy=..., no_proxy=$gateway_name)"
+		if [ "$sso_fresh" -eq 1 ]; then
+			bash "$0" --no-sso >"$tmp/back" 2>&1 || {
+				sed 's/^/     /' "$tmp/back"
+				die "the chat does not reach the company's sign-in: $why. The passwords did not open again (above): ./install-chat.sh --no-sso opens them"
+			}
+			die "the chat does not reach the company's sign-in, so its passwords are open again: $why"
+		fi
+		say "WARNING: the chat does not reach the company's sign-in, and nobody can sign in until this is put right: $why. --no-sso opens the passwords"
+	fi
+fi
+# Входы, открытые паролем, заканчиваются один раз. Что это сделано, помнит chat.json: первый
+# запуск мог остановиться раньше, и тогда это делает следующий. У нового чата таких входов
+# нет.
+if [ "$sso_fresh" -eq 1 ]; then
+	if [ -z "$password" ]; then say "the chat's passwords are closed, and so are the sign-ins they opened"; fi
+	if [ -n "$password" ] || python3 -I "$py" end-sessions "$port" "$data/webui.db" "$chat_etc/session.key"; then
+		python3 -I "$py" set "$chat_json" sso_ended 1
+	fi
+fi
 
 # Базы чата: доходит ли он до каждой, помощник в списке моделей и умеет ли его
 # модель работать с инструментами.
@@ -1746,10 +2163,39 @@ shown=$(val models | paste -sd , - | sed 's/,/, /g')
 # Страницы администратора в Open WebUI 0.14 — в Settings. Чья почта у того,
 # кто зарегистрировался сам, чат не проверяет (P-911): об этом — строкой рядом.
 people_line="Settings > Users: add the people (their emails end with @$domain)" approve_line=""
+listed_line="on the users file, with their email: esgate users add -name ivanov -email ivanov@${admin#*@} -access llm, or, for who is on it already, esgate users set -name ivanov -email …"
+if [ -z "$domain" ]; then people_line="Settings > Users: add the people. The gateway lets in those who are $listed_line"; fi
+refused_line="The gateway refuses an email that is neither of @$domain nor on the users file"
+[ -n "$domain" ] || refused_line="The gateway refuses an email that is not on the users file"
 if [ "$(val signup)" = 1 ]; then
 	people_line="people register themselves and wait for approval: Settings > Users, press the role of the new one (pending > user)"
 	approve_line="
-Before approving:  Open WebUI takes any email and does not check whose it is: approve only those who told you themselves that they registered. The gateway refuses an email that is neither of @$domain nor on the users file"
+Before approving:  Open WebUI takes any email and does not check whose it is: approve only those who told you themselves that they registered. $refused_line"
+fi
+sso_line=""
+if [ -n "$sso" ]; then
+	case $sso in google) with=Google ;; microsoft) with="Microsoft, the directory $(val sso_tenant)" ;; *) with=$(val sso_url) with=${with%/.well-known/*} ;; esac
+	sso_line="
+Signing in:        with the company's account ($with), for a day. The chat's passwords are closed; --no-sso opens them again
+                   Its address of return, as the sign-in has to know it: $(val sso_back)"
+	if [ -n "$domain" ]; then
+		people_line="who has an account of @$domain comes in at once, by themselves; others are refused"
+	else
+		people_line="who signs in waits for approval: Settings > Users, press the role of the new one (pending > user). The gateway lets in those who are $listed_line"
+	fi
+	if [ "$sso_fresh" -eq 1 ]; then
+		sso_line="$sso_line
+                   NOW: sign in as an administrator, with the company's account. If it does not work, ./install-chat.sh --no-sso opens the passwords"
+	fi
+	case $sso in
+	google) [ -z "$domain" ] || sso_line="$sso_line
+                   A company in Google Workspace: the application there has the type Internal. Otherwise somebody who has left can come in with a Google account of their own made on the same email" ;;
+	oidc) sso_line="$sso_line
+                   The chat believes the email this sign-in names, confirmed or not: it has to confirm emails itself and let nobody change theirs" ;;
+	esac
+elif [ -n "$sso_was" ]; then
+	sso_line="
+Signing in:        by password again, those people had before the company's sign-in. Who came by that sign-in has none: Settings > Users gives them one"
 fi
 if [ -n "$cloud" ]; then
 	models_line="$models_line; the cloud at $cloud for the chat's group \"$cloud_group\", $cloud_limit questions a day each (what is private in a question goes to the office's $(val private_model) instead)"
@@ -1773,9 +2219,18 @@ $(python3 -I "$py" agent-people "$users" "$plan" "$server")"
 		fi
 	done
 fi
+# Настройки входа, вписанные руками, тоже главнее, а от закрытых паролей зависит, чья это
+# учётная запись.
+if [ -n "$sso" ] && taken=$(grep -oE '^[[:space:]]*(ENABLE_PASSWORD_AUTH|ENABLE_LOGIN_FORM|ENABLE_SIGNUP|DEFAULT_USER_ROLE|JWT_EXPIRES_IN|ENABLE_OAUTH[A-Z_]*|OAUTH_[A-Z_]+|OPENID_[A-Z_]+|GOOGLE_(CLIENT|REDIRECT|OAUTH)[A-Z_]*|MICROSOFT_(CLIENT|REDIRECT|OAUTH)[A-Z_]*)=' "$extra_env" | tr -d ' \t=' | paste -sd , - | sed 's/,/, /g') && [ -n "$taken" ]; then
+	sso_line="$sso_line
+                   WARNING: $extra_env has $taken, and it wins over what this script set for the company's sign-in. Take the lines out and run systemctl restart $unit"
+fi
 default=$(python3 -I "$py" default-model "$plan")
 [ -z "$default" ] || models_line="$models_line; a new conversation starts with $default"
-if [ -n "$password" ]; then
+if [ -n "$password" ] && [ -n "$sso" ]; then
+	admin_line="$admin, password (shown only now; it is for the day --no-sso opens the passwords, and until then the company's account is the way in): $password"
+	password_shown=1
+elif [ -n "$password" ]; then
 	admin_line="$admin, password (shown only now; change it after the first sign-in): $password"
 	password_shown=1
 else
@@ -1784,7 +2239,7 @@ fi
 cat <<EOF
 
 The chat:          $url   log: journalctl -u $unit
-Its administrator: $admin_line
+Its administrator: $admin_line$sso_line
 The models:        $models_line$databases_line
 In the chat:       $people_line$approve_line
 The manager's page shows the chat's questions under the people's names. An administrator of the chat can speak for any of them.

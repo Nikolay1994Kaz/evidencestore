@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Чат-агент целиком, на настоящем Open WebUI (DECISIONS, п. 157). Только на
-одноразовой машине (CI: ubuntu): скрипт ставит службы и пишет в /etc и /var/lib.
+"""Чат-агент и вход учётной записью компании целиком, на настоящем Open WebUI
+(DECISIONS, п. 157 и 158). Только на одноразовой машине (CI: ubuntu): скрипт ставит службы и пишет в /etc и /var/lib.
 
     sudo python3 scripts/chat-live.py dist [--image ОБРАЗ] [--wipe]
 
@@ -15,6 +15,10 @@ install-chat.sh (или --image). Люди пишут в чат задания, 
 слово в скобках в вопросе. Это проверяет всё, что вокруг модели: чат, шлюз, серверы
 баз. Чего стоит настоящая модель, скажет install-chat.sh --check-agent, запущенный
 там, где она есть; здесь он проверяется на подставных — хорошей и плохой.
+
+Вход — тоже подставной (chat-stub/signin.py): он стоит на месте сервера компании, а
+именами accounts.google.com и login.microsoftonline.com на этой машине — на месте Google
+и Microsoft 365. Настоящих Google и Microsoft здесь нет: им нужны свои ключи.
 
 То же с заглушкой чата, на каждый пуш, — scripts/linux-check.py --chat.
 """
@@ -419,10 +423,29 @@ def wipe():
                 sh(command, line.split(":")[0])
 
 
+# Вход учётной записью компании: его УЦ — в хранилище машины. Google и Microsoft чат зовёт
+# по имени и порту 443. Имена ведут на отдельный адрес петли, а с него правило ядра — к
+# подставному входу: сам порт 443 бывает занят, на машинах GitHub — всегда.
+TRUST = "/usr/local/share/ca-certificates/es-check-signin.crt"
+HOSTS = "127.0.0.77 accounts.google.com login.microsoftonline.com # es-chat-live\n"
+RULE = ["OUTPUT", "-d", "127.0.0.77", "-p", "tcp", "--dport", "443", "-j", "DNAT", "--to-destination", "127.0.0.1:9447"]
+
+
+def forget():
+    if os.path.exists(TRUST):
+        os.unlink(TRUST)
+        sh("update-ca-certificates", "--fresh")
+    if HOSTS in read("/etc/hosts"):
+        write("/etc/hosts", read("/etc/hosts").replace(HOSTS, ""))
+    while sh("iptables", "-t", "nat", "-D", *RULE)[0] == 0:
+        pass
+
+
 if len(sys.argv) < 2 or os.geteuid() != 0:
     sys.exit("usage: sudo python3 scripts/chat-live.py DIST [--image IMAGE] [--wipe]")
 if "--wipe" in sys.argv:
     wipe()
+    forget()
 if os.path.exists(ETC) or os.path.exists(VAR):
     sys.exit(ETC + " or " + VAR + " is here already: this check is for a disposable machine (--wipe removes them)")
 image = ["--image", sys.argv[sys.argv.index("--image") + 1]] if "--image" in sys.argv else []
@@ -656,8 +679,92 @@ webui = lambda: next(u for u in json.loads(read(ETC + "/users.json"))["users"] i
 check(webui() == ["llm", "pg-shop"] and "jira" not in read(ETC + "/chat/open-webui.env"), "--no-database takes the server off the chat's connections and off its access", webui())
 TOOLS["office-agent"] = ["server:mcp:pg-shop"]
 check(Talk("ivanov").send("[many] (1) Прочитай товары")["text"] == "Прочитано: 1", "and the assistant works on with the other")
+
+# 12. Вход учётной записью компании: чат верит подставному входу, как верил бы
+# настоящему, — по сертификату своего УЦ из хранилища машины.
+sys.path.insert(0, ROOT + "/scripts/chat-stub")
+sys.dont_write_bytecode = True
+import signin as company
+idp, tenant = work + "/signin", "11111111-2222-3333-4444-555555555555"
+must("/usr/local/bin/esgate", "cert", "-name", "localhost", "-name", "accounts.google.com", "-name", "login.microsoftonline.com", "-dir", idp + "/tls")
+company.setup(idp, idp + "/tls/gate.crt", idp + "/tls/gate.key", [CHAT + "/oauth/%s/callback" % w for w in ("oidc", "google", "microsoft")],
+              {"admin": email("admin"), "ivanov": "Ivanov@Office.example", "novikov": email("novikov"), "mallory": email("ivanov"), "guest": "guest@gmail.com"})
+write(TRUST, read(idp + "/tls/office-ca.crt"))
+must("update-ca-certificates")
+write("/etc/hosts", read("/etc/hosts") + HOSTS)
+must("iptables", "-t", "nat", "-A", *RULE)
+write(idp + "/browser.crt", read(ETC + "/tls/office-ca.crt") + read(idp + "/tls/office-ca.crt"))
+provider = company.start(idp)
+
+
+def comes(who, way="oidc", steps=None):
+    token, how = company.browse(CHAT, way, who, idp + "/browser.crt", steps)
+    return (fetch(CHAT + "/api/v1/auths/", token)[1] if token else {}), token, how
+
+
+def left(token):
+    """Часов до конца входа."""
+    body = token.split(".")[1]
+    return (json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))["exp"] - time.time()) / 3600
+
+
+ids_of = {u["email"]: u["id"] for u in fetch(CHAT + "/api/v1/users/all", admin)[1]["users"]}
+old = signin(email("petrova"), "Check-petrova-1")
+check(left(old) > 600 and fetch(CHAT + "/api/v1/auths/", old)[0] == 200, "a sign-in by password lasts four weeks")
+secret = ["--sso-client-id", "chat", "--sso-secret", idp + "/client.secret"]
+code, out = sh(dist + "/install-chat.sh", "--sso", "oidc", "--sso-url", "https://localhost:9447", *secret)
+print(out, flush=True)
+check(code == 0 and "it answers, it knows the chat and its secret, and takes the address of return %s/oauth/oidc/callback" % CHAT in out and "are ended, %d in all" % len(ids_of) in out,
+      "--sso oidc: the sign-in is tried first, then the passwords are closed")
+check(fetch(CHAT + "/api/v1/auths/", old)[0] == 401, "the sign-in opened by password before is ended")
+check(fetch(CHAT + "/api/v1/auths/signin", body={"email": email("admin"), "password": password})[0] == 403, "nobody signs in by password, not even past the page")
+chief, admin, how = comes("admin")
+check(how == "in" and chief["role"] == "admin" and chief["id"] == ids_of[email("admin")] and 23 < left(admin) < 25, "the administrator comes in with the company's account, as the administrator, for a day", [how, chief])
+me, _, how = comes("ivanov")
+check(how == "in" and me["id"] == ids_of[email("ivanov")], "an account made with a password earlier opens to its person", [how, me])
+check(Talk("ivanov").send("[many] (1) Прочитай товары")["text"] == "Прочитано: 1", "and the assistant works with the databases for them as before")
+me, _, how = comes("novikov")
+check(how == "in" and me["role"] == "user" and me["email"] == email("novikov"), "a new person of the company's domain comes in at once", [how, me])
+check(Talk("novikov", model="office-model").send("Привет")["text"] == "Просто ответ", "and asks the office's model: the gateway knows them by the domain")
+me, token, how = comes("guest")
+check(token == "" and how.startswith("error: "), "a person with a mailbox elsewhere does not come in", how)
+me, _, how = comes("mallory")
+check(how == "in" and me["id"] == ids_of[email("ivanov")], "a known limit: the chat believes the email the sign-in names, so there it must not be the person's to choose", [how, me])
+code, out = sh(dist + "/install-chat.sh")
+check(code == 0 and "are ended" not in out and fetch(CHAT + "/api/v1/auths/", admin)[0] == 200 and comes("novikov")[2] == "in", "a run without parameters keeps it all, and nobody is signed out", out)
+for way, more in (("google", []), ("microsoft", ["--sso-tenant", tenant])):
+    code, out = sh(dist + "/install-chat.sh", "--sso", way, *secret, *more)
+    steps = []
+    me, _, how = comes("ivanov", way, steps)
+    check(code == 0 and how == "in" and me["id"] == ids_of[email("ivanov")] and steps[2].startswith("%s/oauth/%s/callback?" % (CHAT, way)) and "%s/oauth/%s/callback" % (CHAT, way) in out,
+          "--sso %s, with a stand-in at its address: in, and back by the printed address" % way, [out, how, steps])
+    check(comes("ivanov", "oidc")[2].startswith("404"), "the former sign-in is closed")
+code, out = sh(dist + "/install-chat.sh", "--no-domain")
+me, token, how = comes("guest", "microsoft")
+check(code == 0 and how == "in" and me["role"] == "pending" and fetch(CHAT + "/api/models", token)[0] in (401, 403), "without a domain a person with a mailbox elsewhere has an account that waits for approval", [out, how, me])
+code, out = sh(dist + "/install-chat.sh", "--no-sso", "--domain", "office.example")
+check(code == 0 and signin(email("admin"), password) != "" and comes("ivanov", "microsoft")[2].startswith("404"), "--no-sso: the passwords work again, and the company's sign-in is closed", out)
+admin = session(email("admin"))
+
 code, out = sh(dist + "/install-chat.sh", "--no-database", "pg-shop")
 ids = [x["id"] for x in fetch(CHAT + "/api/models", admin)[1]["data"]]
 check(code == 0 and "is switched off" in out and "office-agent" not in ids and webui() == ["llm"] and "chat_agents" not in read(ETC + "/esgate/gate.json"),
       "without the last of them the assistant is switched off", [out, ids])
-print("The agent of the chat works, on the real Open WebUI.")
+
+# Новый чат, который с первого запуска входит учётной записью компании: паролей в нём не
+# было ни минуты, а администратор — тот, кого назвали.
+must(dist + "/install-chat.sh", "--remove")
+must("/usr/local/bin/esgate", "users", "revoke", "-name", "webui")
+shutil.rmtree(ETC + "/chat")
+shutil.rmtree(VAR + "/chat")
+code, out = sh(dist + "/install-chat.sh", "--admin", email("admin"), "--local-model", "http://127.0.0.1:%d" % OWN, "--model", "office-model", "--port", "8447", "--language", "ru",
+               "--sso", "oidc", "--sso-url", "https://localhost:9447", *secret, *image, "--force")  # правила от прежнего чата — заново
+password = (re.search(r"it is for the day --no-sso opens the passwords[^)]*\): (\S+)", out) or ["", ""])[1]
+print(out.replace(password or "—", "…"), flush=True)
+chief, _, how = comes("admin")
+me, _, how2 = comes("novikov")
+check(code == 0 and password and "are ended" not in out and how == how2 == "in" and chief["role"] == "admin" and me["role"] == "user" and
+      fetch(CHAT + "/api/v1/auths/signin", body={"email": email("admin"), "password": password})[0] == 403, "a new chat with the company's sign-in from its first start: the administrator and the people come in", [how, chief, how2, me])
+provider.terminate()
+forget()
+print("The agent of the chat and the company's sign-in work, on the real Open WebUI.")

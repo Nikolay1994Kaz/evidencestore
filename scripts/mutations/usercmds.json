@@ -5,8 +5,8 @@
     "./internal/llmgate/",
     "./internal/mcpserver/"
   ],
-  "run": "^Test(TokensHaveATerm|FileEditing|ExpiredTokenIsRefused|HTTPUsersFromTheList|UsersAddRenewRevoke|UsersRenewAfterTheTerm|UsersIssueFromCSV|UsersIssueFromExcelCSV|UsersSeesADepartmentWithASpace|UsersSet|UsersCommandErrors|TokenNamesTheSender|CommandsAtOnceLoseNobody|FullDiskLeavesTheListAsItWas|EditsTakeTurns|AListChangedMeanwhileIsKept|TokenThatCouldNotBePrinted)$",
-  "note": "Шаг 3.4 (08.12, DECISIONS п. 86): esgate users add/renew/revoke/issue/list — токен один раз в stdout, в файле — хэш, список проверяется перед записью, .bak, запись на место; срок токена expires — дата до конца дня, время до мига, вышел — не входит ни в одну службу. С 09.12 (п. 94): файл людей, как его сохраняет Excel (U24–U33), отдел с пробелом в sees (U34). С 28.12 (п. 157): esgate users set — почта и отдел (U50–U54).",
+  "run": "^Test(TokensHaveATerm|FileEditing|ExpiredTokenIsRefused|HTTPUsersFromTheList|UsersAddRenewRevoke|UsersRenewAfterTheTerm|UsersIssueFromCSV|UsersIssueFromExcelCSV|UsersSeesADepartmentWithASpace|UsersSet|UsersPublicMail.*|UsersRevokeOfAPersonTheChatStillNames|PublicMail|CheckPublicMailDomain|UsersCommandErrors|TokenNamesTheSender|CommandsAtOnceLoseNobody|FullDiskLeavesTheListAsItWas|EditsTakeTurns|AListChangedMeanwhileIsKept|TokenThatCouldNotBePrinted)$",
+  "note": "Шаг 3.4 (08.12, DECISIONS п. 86): esgate users add/renew/revoke/issue/list — токен один раз в stdout, в файле — хэш, список проверяется перед записью, .bak, запись на место; срок токена expires — дата до конца дня, время до мига, вышел — не входит ни в одну службу. С 09.12 (п. 94): файл людей, как его сохраняет Excel (U24–U33), отдел с пробелом в sees (U34). С 28.12 (п. 157): esgate users set — почта и отдел (U50–U54). С п. 158 (U55–U67): публичная почта — не домен компании, и revoke о чате, который снятого ещё назовёт.",
   "mutations": [
     {
       "name": "U1 срок токена не проверяется",
@@ -325,6 +325,84 @@
       "file": "cmd/esgate/users.go",
       "old": "cmp.Or(*to, \"none\"), cmp.Or(*field, \"none\")))\n",
       "new": "cmp.Or(*to, \"none\"), cmp.Or(*to, \"none\")))\n"
+    },
+    {
+      "name": "U55 публичная почта — домен службы",
+      "file": "cmd/esgate/users.go",
+      "old": "\tif users.PublicMail(p.Domain) {\n\t\treturn fmt.Errorf(\"add: -domain",
+      "new": "\tif false {\n\t\treturn fmt.Errorf(\"add: -domain"
+    },
+    {
+      "name": "U56 domain: публичная почта — код 0",
+      "file": "cmd/esgate/users.go",
+      "old": "\t\treturn 3\n\t}\n\tfmt.Fprintf(stdout, \"%s: none of the public",
+      "new": "\t\treturn 0\n\t}\n\tfmt.Fprintf(stdout, \"%s: none of the public"
+    },
+    {
+      "name": "U57 domain: не домен — код 0",
+      "file": "cmd/esgate/users.go",
+      "old": "\tcase !users.ValidDomain(*domain):\n",
+      "new": "\tcase false:\n"
+    },
+    {
+      "name": "U58 revoke молчит о чате, который человека ещё назовёт",
+      "file": "cmd/esgate/users.go",
+      "old": "\t\tif stillNamed(s, p) {\n",
+      "new": "\t\tif false && stillNamed(s, p) {\n"
+    },
+    {
+      "name": "U59 revoke говорит о чате и тогда, когда почта не его домена",
+      "file": "cmd/esgate/users.go",
+      "old": "\treturn p.Email == \"\" || strings.EqualFold(domain, s.Domain)\n",
+      "new": "\treturn p.Email == \"\" || domain != \"\"\n"
+    },
+    {
+      "name": "U60 revoke молчит о человеке без почты",
+      "file": "cmd/esgate/users.go",
+      "old": "\treturn p.Email == \"\" || strings.EqualFold(domain, s.Domain)\n",
+      "new": "\treturn strings.EqualFold(domain, s.Domain)\n"
+    },
+    {
+      "name": "U61 revoke говорит о чате и у агента",
+      "file": "cmd/esgate/users.go",
+      "old": " || p.Vouches != \"\" || p.Owner != \"\" {\n\t\treturn false\n",
+      "new": " || p.Vouches != \"\" {\n\t\treturn false\n"
+    },
+    {
+      "name": "U62 revoke говорит о чате без домена",
+      "file": "cmd/esgate/users.go",
+      "old": "\tif s.Vouches == \"\" || s.Domain == \"\" || p.Vouches",
+      "new": "\tif s.Vouches == \"\" || p.Vouches"
+    },
+    {
+      "name": "U63 публичная почта — с точностью до букв",
+      "file": "internal/users/publicmail.go",
+      "old": "\td := strings.ToLower(domain)\n",
+      "new": "\td := domain\n"
+    },
+    {
+      "name": "U64 yandex.kz и hotmail.co.uk — домены компаний",
+      "file": "internal/users/publicmail.go",
+      "old": "\treturn slices.Contains(publicMailNames, name) && rest != \"\" && !strings.Contains(rest, \".\")\n",
+      "new": "\treturn false && slices.Contains(publicMailNames, name) && rest != \"\"\n"
+    },
+    {
+      "name": "U65 gmail.office.example — публичная почта",
+      "file": "internal/users/publicmail.go",
+      "old": " && rest != \"\" && !strings.Contains(rest, \".\")\n",
+      "new": " && rest != \"\"\n"
+    },
+    {
+      "name": "U66 имя без точки — публичная почта",
+      "file": "internal/users/publicmail.go",
+      "old": " && rest != \"\" && !strings.Contains(rest, \".\")\n",
+      "new": " && !strings.Contains(rest, \".\")\n"
+    },
+    {
+      "name": "U67 -check молчит о публичной почте в списке",
+      "file": "cmd/esgate/main.go",
+      "old": "\t\t\t\tif users.PublicMail(p.Domain) {\n",
+      "new": "\t\t\t\tif false {\n"
     }
   ]
 }

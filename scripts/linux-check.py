@@ -1512,6 +1512,154 @@ else:
     code, text = run(chat, "--no-database", "pg-shop")
     run("/usr/local/bin/esgate", "users", "set", "-name", "petrov", "-email", "", quiet=True)
     check(code == 0 and waits(lambda: tools(petrov) is not None), "the server is back, and the chat is without it again")
+    # Вход учётной записью компании (п. 158). Вход — подставной (chat-stub/signin.py), с
+    # сертификатом своего УЦ, как у сервера внутри офиса. Пароли закрываются, только когда
+    # он чату отвечает.
+    sys.path.insert(0, ROOT + "/scripts/chat-stub")
+    sys.dont_write_bytecode = True
+    import signin as company
+    idp, login = work + "/signin", "https://localhost:9447"
+    run("/usr/local/bin/esgate", "cert", "-name", "localhost", "-dir", idp + "/tls", quiet=True)
+    back = CHAT + "/oauth/oidc/callback"
+    company.setup(idp, idp + "/tls/gate.crt", idp + "/tls/gate.key", ["https://chat.elsewhere.example/oauth/oidc/callback"],
+                  {"admin": "admin@office.example", "sidorova": "Sidorova@office.example", "aliyev": "aliyev@office.example", "guest": "guest@elsewhere.example"})
+    provider = company.start(idp)
+    CHAT_FILES = (GATE, USERS, ETC + "/chat/chat.json", ETC + "/chat/open-webui.env")
+    bundle = work + "/browser.crt"
+    write(bundle, pem(CA) + pem(idp + "/tls/office-ca.crt"))
+
+    def comes(who, way="oidc"):
+        return company.browse(CHAT, way, who, bundle)
+
+    before = [read(f) for f in CHAT_FILES]
+    same = lambda: [read(f) for f in CHAT_FILES] == before and not os.path.exists(ETC + "/chat/sso.secret")
+    sso = ["--sso", "oidc", "--sso-url", login, "--sso-client-id", "chat", "--sso-secret", idp + "/client.secret"]
+    code, text = run(chat, "--domain", "gmail.com")
+    check(code != 0 and "a public mail service: anybody can open a mailbox there" in text and same(), "a public mail service is no domain of the company (P-1164)")
+    code, text = run(chat, "--sso", "oidc", "--sso-url", login)
+    check(code != 0 and "needs --sso-client-id and --sso-secret" in text and back in text and same(), "the company's sign-in without the chat's number there is refused, with the address of return to register")
+    code, text = run(chat, "--sso", "microsoft", "--sso-client-id", "chat", "--sso-secret", idp + "/client.secret", "--sso-tenant", "common")
+    check(code != 0 and "a sign-in shared by all companies" in text and same(), "a sign-in that lets in accounts of any company is refused")
+    code, text = run(chat, "--signup", *sso)
+    check(code != 0 and "--sso and --signup together" in text and same(), "so are --sso and --signup together")
+    code, text = run(chat, *sso)
+    check(code != 0 and "its certificate is not trusted here" in text and "update-ca-certificates" in text and same(), "a sign-in whose certificate the machine does not trust is refused, with what to do")
+    write("/usr/local/share/ca-certificates/es-check-signin.crt", pem(idp + "/tls/office-ca.crt"))
+    run("update-ca-certificates", quiet=True)
+    code, text = run(chat, *sso)
+    check(code != 0 and "does not take the chat's address of return (400). Register it there, exactly so: " + back in text and same(), "an address of return the sign-in does not know: refused, with the address")
+    v = json.loads(read(idp + "/signin.json"))
+    v["clients"]["chat"]["redirects"].append(back)
+    company.write(idp, v)
+    write(idp + "/wrong.secret", "another secret\n")
+    code, text = run(chat, *sso[:-1], idp + "/wrong.secret")
+    check(code != 0 and "does not take the chat with this --sso-client-id and --sso-secret: invalid_client" in text and same() and signin("admin@office.example", password) != "",
+          "a wrong secret: refused, and the passwords stay open")
+    # Скрипт до входа доходит, а сам чат — нет: здесь — строкой в extra.env, в офисе — прокси
+    # или имя, которых контейнер не знает.
+    was_extra = read(ETC + "/chat/extra.env")
+    write(ETC + "/chat/extra.env", was_extra + "OPENID_PROVIDER_URL=https://localhost:9/.well-known/openid-configuration\n")
+    code, text = run(chat, *sso)
+    check(code != 0 and "the chat does not reach the company's sign-in, so its passwords are open again: its button for the company's account answers 500" in text and
+          signin("admin@office.example", password) != "" and "sso" not in json.loads(read(ETC + "/chat/chat.json")) and "OAUTH" not in read(ETC + "/chat/open-webui.env"),
+          "the script reaches the sign-in and the chat itself does not: the passwords open again, and the reason is named")
+    write(ETC + "/chat/extra.env", was_extra)
+    was = {u["email"]: u["id"] for u in json.loads(chat_call("/api/v1/users/all", signin("admin@office.example", password))[1])["users"]}
+    code, text = run(chat, *sso)
+    env_text, gate_pid = read(ETC + "/chat/open-webui.env"), pid("esgate")
+    check(code == 0 and "it answers, it knows the chat and its secret, and takes the address of return " + back in text and "its button for the company's account leads to localhost" in text and "The chat's passwords are closed; --no-sso opens them again" in text and
+          "the sign-ins opened before are ended, %d in all" % len(was) in text and "NOW: sign in as an administrator" in text and "the secret of the chat" not in text,
+          "--sso turns the company's sign-in on: it is tried first, the address of return is printed, the sign-ins opened by password are ended")
+    check(mode(ETC + "/chat/sso.secret") == "root:root 0600" and mode(ETC + "/chat/open-webui.env") == "root:root 0600" and "\nOAUTH_ALLOWED_DOMAINS=office.example\n" in env_text and
+          "\nENABLE_PASSWORD_AUTH=False\n" in env_text and "\nDEFAULT_USER_ROLE=user\n" in env_text and "\nJWT_EXPIRES_IN=24h\n" in env_text, "the secret is root's alone; the chat's settings close the passwords and let in the company's domain")
+    code, text = chat_call("/api/v1/auths/signin", body={"email": "admin@office.example", "password": password})
+    check(code == 403, "nobody signs in by password any more, not even past the page")
+
+    def me(token):
+        code, text = chat_call("/api/v1/auths/", token)
+        return json.loads(text) if code == 200 else {}
+
+    (a, how_a), (b, how_b), (c, how_c), (d, how_d) = comes("admin"), comes("sidorova"), comes("aliyev"), comes("guest")
+    check(how_a == "in" and me(a) == dict(me(a), role="admin", id=was["admin@office.example"]), "the administrator comes in with the company's account, as the administrator: " + how_a)
+    check(how_b == "in" and me(b).get("id") == was["sidorova@office.example"], "an account made by password earlier opens to its person: " + how_b)
+    check(how_c == "in" and me(c).get("role") == "user", "a new person of the company's domain comes in at once: " + how_c)
+    check(d == "" and how_d.startswith("error: "), "a person of another domain does not: " + how_d)
+    code, text = chat_ask(c, "office-model", "вопрос после входа компании")
+    check(code == 200 and "вопрос после входа компании" in SEEN[-1]["body"], "and asks the office's model: the gateway knows them by the domain")
+    before = [read(f) for f in CHAT_FILES]
+    v2 = json.loads(read(ETC + "/chat/chat.json"))
+    ended = v2.pop("sso_ended", "")
+    write(ETC + "/chat/chat.json", json.dumps(v2, ensure_ascii=False, indent=2) + "\n")
+    code, text = run(chat)
+    check(ended == "1" and code == 0 and "the sign-ins opened before are ended, " in text and "NOW: sign in as an administrator" in text and comes("aliyev")[1] == "in",
+          "a first run that broke off before it had ended the old sign-ins: the next one ends them")
+    code, text = run(chat)
+    check(code == 0 and [read(f) for f in CHAT_FILES] == before and pid("esgate") == gate_pid and "the sign-ins opened before are ended" not in text and "NOW: sign in" not in text and
+          comes("aliyev")[1] == "in", "a run without parameters keeps the sign-in, its number and its secret")
+    write(ETC + "/chat/extra.env", read(ETC + "/chat/extra.env") + "ENABLE_PASSWORD_AUTH=True\n")
+    provider.terminate()
+    provider.wait()
+    code, text = run(chat)
+    check(code == 0 and "WARNING: the company's sign-in did not pass the check" in text and "does not answer as a sign-in" in text and active("eschat"), "the sign-in is away for a while: a later run says so and goes on")
+    check("WARNING: /etc/evidencestore/chat/extra.env has ENABLE_PASSWORD_AUTH, and it wins over what this script set" in text, "passwords opened by hand in extra.env win, and the last lines say so")
+    write(ETC + "/chat/extra.env", read(ETC + "/chat/extra.env").replace("ENABLE_PASSWORD_AUTH=True\n", ""))
+    code, text = run(chat, "--no-sso")
+    check(code == 0 and "by password again, those people had before" in text and signin("admin@office.example", password) != "" and comes("aliyev")[1].startswith("404") and
+          "OAUTH" not in read(ETC + "/chat/open-webui.env"), "--no-sso opens the passwords again, also while the sign-in is away, and closes the company's")
+    provider = company.start(idp)
+
+    # Публичная почта, которую прежний выпуск записал доменом компании: чат с ней работает
+    # дальше, а завести службу заново с ней нельзя — и тогда служба остаётся на месте.
+    was_users, was_chat = read(USERS), read(ETC + "/chat/chat.json")
+    for path, text in ((USERS, was_users), (ETC + "/chat/chat.json", was_chat)):
+        write(path, re.sub(r'("domain": ?)"office\.example"', r'\1"gmail.com"', text))
+    old_list = read(USERS)
+    code, text = run(chat)
+    check(old_list != was_users and code == 0 and "WARNING: the chat's people come by the domain gmail.com, a public mail service" in text and read(USERS) == old_list,
+          "a public domain that an earlier release wrote down: the chat works on, with a warning")
+    code, text = run(chat, "--force")
+    check(code != 0 and "gmail.com is a public mail service: it is no longer taken for the company's domain" in text and read(USERS) == old_list and active("eschat") and active("esgate"),
+          "--force would have to write it anew: it stops before it takes the chat's service off the list")
+    write(USERS, was_users)
+    write(ETC + "/chat/chat.json", was_chat)
+
+    # Личные почты: домена у людей нет, шлюз пускает только тех, кто в списке, а в чате
+    # каждый ждёт администратора.
+    v["people"]["akhmetov"] = {"sub": "id-of-akhmetov", "email": "akhmetov@gmail.com", "name": "Akhmetov"}
+    company.write(idp, v)
+    code, text = run(chat, "--sso", "oidc", "--no-domain")
+    webui = [u for u in json.loads(read(USERS))["users"] if u["name"] == "webui"][0]
+    boss = [u for u in json.loads(read(USERS))["users"] if u.get("email") == "admin@office.example"]
+    check(code == 0 and "domain" not in webui and "OAUTH_ALLOWED_DOMAINS" not in read(ETC + "/chat/open-webui.env") and "\nDEFAULT_USER_ROLE=pending\n" in read(ETC + "/chat/open-webui.env"),
+          "--sso again without its number, and --no-domain: the service names only people on the users file, and a new account waits")
+    check(len(boss) == 1 and boss[0]["name"] == "admin" and boss[0]["access"] == ["llm"] and "is on the users file as admin" in text and "estk_" not in text and mode(USERS) == "root:evidencestore 0640",
+          "the chat's administrator is put on the users file, for the gateway lets in nobody else")
+    a, (e, how_e) = comes("admin")[0], comes("akhmetov")
+    check(how_e == "in" and me(e).get("role") == "pending" and chat_ask(e, "office-model", "вопрос до одобрения")[0] in (401, 403), "a person with a mailbox of their own waits for approval: " + how_e)
+    chat_call("/api/v1/users/%s/update" % me(e)["id"], a, {"role": "user", "name": "Akhmetov", "email": "akhmetov@gmail.com", "profile_image_url": "/user.png"})
+    seen = len(SEEN)
+
+    def refused():  # новый токен службы шлюз узнаёт за 10 секунд, а до них отказывает ей самой
+        code, text = chat_ask(e, "office-model", "вопрос без записи в списке")
+        return code == 403 and "ИТ, вн. 204" in text
+
+    check(waits(refused) and len(SEEN) == seen, "approved in the chat, and not on the users file: the gateway refuses, in the chat's language")
+    code, _ = run("/usr/local/bin/esgate", "users", "add", "-name", "akhmetov", "-email", "akhmetov@gmail.com", "-access", "llm", quiet=True)
+    check(code == 0 and waits(lambda: chat_ask(e, "office-model", "вопрос после записи")[0] == 200), "on the list, they ask")
+    code, text = run("/usr/local/bin/esgate", "users", "revoke", "-name", "akhmetov")
+    check(code == 0 and "note:" not in text and waits(lambda: chat_ask(e, "office-model", "вопрос уволенного")[0] == 403), "off the list, they do not: without a domain the list alone decides")
+
+    code, text = run(chat, "--no-sso", "--domain", "office.example")
+    webui = [u for u in json.loads(read(USERS))["users"] if u["name"] == "webui"][0]
+    check(code == 0 and webui["domain"] == "office.example" and signin("admin@office.example", password) != "", "and all of it goes back: the domain and the passwords")
+    code, text = run("/usr/local/bin/esgate", "users", "revoke", "-name", "admin")
+    check(code == 0 and "note: webui names people by any email of office.example, on the list or not" in text and "the role pending" in text,
+          "a person of the domain taken off the list still reaches the models through the chat, and the command says so (P-1165)")
+    provider.terminate()
+    provider.wait()
+    os.unlink("/usr/local/share/ca-certificates/es-check-signin.crt")
+    run("update-ca-certificates", "--fresh", quiet=True)
+
     # Локальная модель установщиком сервера — после чата: маршруты чата
     # остаются, как их записал его установщик.
     code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check")

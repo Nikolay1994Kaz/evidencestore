@@ -319,7 +319,10 @@ Before the first step the installer checks what it can: the files it names, the 
 | `admin` | The email of its first administrator |
 | `models`, `default_model` | The office's models to show, and the one a new conversation starts with |
 | `language`, `contact` | The language of the messages to people (`en`, `ru`) and whom they tell a person to ask |
-| `domain` | The domain of the people's emails. The one of `admin` by default |
+| `domain` | The domain of the people's emails. The one of `admin` by default, unless that is a public mail service. `none`: only people on the list may ask |
+| `sso` | `google`, `microsoft` or `oidc`: people [sign in with the company's account](chat.md#sign-in-with-the-companys-account), and the chat's passwords are closed. `no` opens them again |
+| `sso_client_id`, `sso_secret_file` | The chat's number at that sign-in, and the file with the secret that goes with it |
+| `sso_tenant`, `sso_url` | For `microsoft` the number of the company's directory, for `oidc` the address of the company's own sign-in |
 | `signup` | `yes`: people register themselves and wait for approval |
 | `port` | 443 by default |
 | `embeddings` | A model of Ollama that reads documents, such as `bge-m3` |

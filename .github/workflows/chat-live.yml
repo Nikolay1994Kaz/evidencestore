@@ -1,7 +1,8 @@
-# Чат-агент целиком на настоящем Open WebUI (scripts/chat-live.py; DECISIONS,
-# п. 157): офис ставят установщики, чат — из образа, который назвал
+# Чат-агент и вход учётной записью компании целиком на настоящем Open WebUI
+# (scripts/chat-live.py; DECISIONS, п. 157 и 158): офис ставят установщики, чат — из образа, который назвал
 # install-chat.sh, люди пишут в чат задания, а проверка смотрит, что стало в базе, в
-# квитанциях и на экране. Шаги модели записаны: ключей и облака не нужно.
+# квитанциях и на экране. Шаги модели записаны, вход компании, Google и Microsoft —
+# подставные: ключей и облака не нужно.
 #
 # Отдельно от ci.yml: образ — несколько гигабайт, и нужен он только тому, что
 # касается чата. Идёт на pull request с такими файлами и по кнопке «Run workflow».
@@ -16,6 +17,7 @@ on:
       - "deploy/linux/install-mcp.sh"
       - "deploy/linux/install-server.sh"
       - "scripts/chat-live.py"
+      - "scripts/chat-stub/signin.py"
       - "internal/llmgate/**"
       - "internal/mcpcore/**"
       - "internal/mcpserver/**"

@@ -1,6 +1,7 @@
 package fingerprint
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -25,9 +26,15 @@ func build(t *testing.T, values []string, docs map[string]string) *Set {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Соль случайна: её шестнадцатеричные цифры складываются иногда и в «2024».
+	var salt struct{ Salt string }
+	if err := json.Unmarshal(raw, &salt); err != nil || salt.Salt == "" {
+		t.Fatalf("no salt in the file: %v", err)
+	}
+	plain := strings.ToLower(strings.Replace(string(raw), salt.Salt, "", 1))
 	for _, v := range values {
 		for _, w := range Words(v) {
-			if len(w.Text) >= 4 && strings.Contains(strings.ToLower(string(raw)), w.Text) {
+			if len(w.Text) >= 4 && strings.Contains(plain, w.Text) {
 				t.Fatalf("the file holds %q in plain text:\n%s", w.Text, raw)
 			}
 		}

@@ -1045,3 +1045,73 @@ func TestUsersIssueWithOwner(t *testing.T) {
 		t.Fatalf("an owner not on the list: %d %s", code, errs)
 	}
 }
+
+// ⭐ Публичная почта — не домен компании (P-1164): службу с таким domain не завести, и
+// установщик чата узнаёт это заранее, до первой записи. Домен компании проходит.
+func TestUsersPublicMailIsNoDomain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	service := func(domain string) (int, string) {
+		code, _, errs := usersRun(t, "", "add", "-file", path, "-name", "webui", "-access", "llm", "-vouches", "X-OpenWebUI-User-Email", "-from", "127.0.0.1", "-domain", domain)
+		return code, errs
+	}
+	if code, errs := service("gmail.com"); code != 1 || !strings.Contains(errs, "-domain gmail.com: a public mail service: anybody can open a mailbox there") || !strings.Contains(errs, "-email ivanov@gmail.com") {
+		t.Errorf("a public mail service: exit %d, %s", code, errs)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("the list is written: %v", err)
+	}
+	if code, errs := service("office.example"); code != 0 {
+		t.Errorf("the company's domain: exit %d, %s", code, errs)
+	}
+	for _, x := range []struct {
+		domain, says string
+		code         int
+	}{
+		{"office.example", "office.example: none of the public mail services esgate knows\n", 0},
+		{"Yandex.kz", "Yandex.kz: a public mail service: anybody can open a mailbox there, so it says nothing about who works in the company\n", 3},
+		{"a b", "", 1},
+		{"", "", 1},
+	} {
+		if code, out, errs := usersRun(t, "", "domain", "-domain", x.domain); code != x.code || out != x.says || (errs != "") != (code == 1) {
+			t.Errorf("%q: exit %d, %q, %q; want %d, %q", x.domain, code, out, errs, x.code, x.says)
+		}
+	}
+	if code, _, _ := usersRun(t, "", "domain", "office.example"); code != 2 {
+		t.Errorf("a domain without -domain: exit %d", code)
+	}
+}
+
+// ⭐ Снятый со списка сотрудник остаётся у чата, который называет людей по домену
+// (P-1165): revoke говорит об этом и о том, что сделать в чате. Кого чат и так не назовёт,
+// о тех ни слова.
+func TestUsersRevokeOfAPersonTheChatStillNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	for _, a := range [][]string{
+		{"-name", "ivanov", "-email", "Ivanov@Office.example"},
+		{"-name", "petrov"},
+		{"-name", "guest", "-email", "guest@gmail.com"},
+		{"-name", "webui", "-vouches", "X-OpenWebUI-User-Email", "-from", "127.0.0.1", "-domain", "office.example"},
+		{"-name", "listed-only", "-vouches", "X-OpenWebUI-User-Email", "-from", "127.0.0.1"},
+		{"-name", "petrov-agent", "-owner", "petrov"},
+	} {
+		if code, _, errs := usersRun(t, "", append([]string{"add", "-file", path, "-access", "llm"}, a...)...); code != 0 {
+			t.Fatalf("%q: %s", a, errs)
+		}
+	}
+	for _, x := range []struct {
+		name string
+		note bool
+	}{{"ivanov", true}, {"petrov-agent", false}, {"petrov", true}, {"guest", false}, {"listed-only", false}} {
+		_, _, errs := usersRun(t, "", "revoke", "-file", path, "-name", x.name)
+		if want := "note: webui names people by any email of office.example, on the list or not: if " + x.name + " has an account there, they still ask the models from it."; strings.Contains(errs, want) != x.note ||
+			strings.Count(errs, "note:") != map[bool]int{true: 1}[x.note] || !strings.Contains(errs, x.name+" is off the list") {
+			t.Errorf("%s: %s", x.name, errs)
+		}
+	}
+	// Чат снят сам — называть людей некому.
+	usersRun(t, "", "add", "-file", path, "-access", "llm", "-name", "kim", "-email", "kim@office.example")
+	usersRun(t, "", "revoke", "-file", path, "-name", "webui")
+	if _, _, errs := usersRun(t, "", "revoke", "-file", path, "-name", "kim"); strings.Contains(errs, "note:") || !strings.Contains(errs, "kim is off the list") {
+		t.Errorf("without the chat: %s", errs)
+	}
+}

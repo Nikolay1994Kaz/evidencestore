@@ -119,6 +119,17 @@ manager = director
 #admin = admin@office.example
 #models = qwen3:8b
 #language = en
+# People sign in with the company's account instead of a password of the chat: google,
+# microsoft or oidc (docs/chat.md). Register the chat there first; its address of return
+# is https://NAME/oauth/google/callback. microsoft needs sso_tenant, the number of the
+# company's directory, and oidc sso_url, the address of the company's own sign-in. no
+# opens the passwords again.
+#sso = google
+#sso_client_id = 1234.apps.googleusercontent.com
+#sso_secret_file = /root/google.secret
+# Whose emails need no line in [people] to ask the models: those of the administrator's
+# domain, or of this one. none: only people of the list may ask.
+#domain = office.example
 # Which of the servers above people may work with in the chat: an assistant in its
 # list of models finds and changes records there under their names, with their rights
 # (docs/chat.md). The model it works on: without the line, the one a new conversation
@@ -179,7 +190,8 @@ KNOWN = {
     "postgres": ("title", "host", "port", "database", "sslmode", "sslrootcert", "tables", "writers", "approve_over", "approvers", "prepare", "keep_changes", "agents_only", "listen_port"),
     "system": ("title", "kind", "url", "writers", "approve_over", "approvers", "listen_port"),
     "1c": ("title", "url", "user", "password_file", "writers", "approve_over", "approvers", "listen_port"),
-    "chat": ("admin", "models", "default_model", "language", "contact", "signup", "port", "domain", "embeddings", "cloud_url", "cloud_key_file", "cloud_models", "cloud_group", "cloud_limit", "databases", "agent_model", "agent_steps"),
+    "chat": ("admin", "models", "default_model", "language", "contact", "signup", "port", "domain", "embeddings", "cloud_url", "cloud_key_file", "cloud_models", "cloud_group", "cloud_limit", "databases", "agent_model", "agent_steps",
+             "sso", "sso_client_id", "sso_secret_file", "sso_tenant", "sso_url"),
     "store": ("time_stamps", "backup", "mirror", "months"),
     "monitoring": ("language", "port", "days", "name"),
     "people": ("csv", "files"),
@@ -359,7 +371,7 @@ def saved():
 def files_of(kind, v):
     """Файлы, которые называет раздел, и какие они сейчас: новый ключ в том же
     файле — повод поставить раздел заново. Ключи удаляют — это не повод."""
-    names = {"office": ("tls_cert", "tls_key"), "model": ("key_file",), "postgres": ("sslrootcert",), "1c": ("password_file",), "chat": ("cloud_key_file",), "people": ("csv",), "backup": ("password_file",)}
+    names = {"office": ("tls_cert", "tls_key"), "model": ("key_file",), "postgres": ("sslrootcert",), "1c": ("password_file",), "chat": ("cloud_key_file", "sso_secret_file"), "people": ("csv",), "backup": ("password_file",)}
     out = [v[k] for k in names.get(kind, ()) if v.get(k)]
     if kind == "system":
         out += [x for k, x in v.items() if k.startswith("secret.")] + [v["kind"]] * (v.get("kind") not in SYSTEMS)
@@ -533,7 +545,7 @@ def plan(sections, have, here):
                 a += ["--local-model-key", model["key_file"]]
         for m in words(chat.get("models")):
             a += ["--model", m]
-        for k, flag in (("default_model", "--default-model"), ("language", "--language"), ("contact", "--contact"), ("port", "--port"), ("domain", "--domain"),
+        for k, flag in (("default_model", "--default-model"), ("language", "--language"), ("contact", "--contact"), ("port", "--port"),
                         ("embeddings", "--embeddings"), ("cloud_url", "--cloud"), ("cloud_key_file", "--cloud-key"), ("cloud_group", "--cloud-group"), ("cloud_limit", "--cloud-limit"),
                         ("agent_model", "--agent-model"), ("agent_steps", "--agent-steps")):
             if chat.get(k):
@@ -548,6 +560,19 @@ def plan(sections, have, here):
                 a.append("--local-when-down" if yes(model["when_down"]) else "--no-local-when-down")
         if yes(chat.get("signup")):
             a.append("--signup")
+        # Чьи почты впускают без записи в списке, и вход учётной записью компании (п. 158).
+        if chat.get("domain"):
+            a += ["--no-domain"] if chat["domain"].strip().lower() == "none" else ["--domain", chat["domain"]]
+        sso = (chat.get("sso") or "").strip().lower()
+        if sso in ("no", "none", "off"):
+            a.append("--no-sso")
+        elif not sso and any(chat.get(k) for k in ("sso_client_id", "sso_secret_file", "sso_tenant", "sso_url")):
+            stop("[chat]: sso_client_id, sso_secret_file, sso_tenant and sso_url go with sso = google, microsoft or oidc")
+        elif sso:
+            a += ["--sso", sso]
+            for k, flag in (("sso_client_id", "--sso-client-id"), ("sso_secret_file", "--sso-secret"), ("sso_tenant", "--sso-tenant"), ("sso_url", "--sso-url")):
+                if chat.get(k):
+                    a += [flag, chat[k]]
         # Базы чата — весь список: чего в нём нет, а у чата есть, снимается. Без строки
         # остаются прежние.
         names = words(chat.get("databases"))

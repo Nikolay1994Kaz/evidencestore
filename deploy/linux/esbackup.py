@@ -1498,6 +1498,9 @@ def left_for_people(manifest, binds, failed):
             todo.append("The database behind %s was on the old server and is not in this copy: bring it back from its own, with its roles." % os.path.basename(os.path.dirname(conf)))
     if glob.glob(ETC + "/esmcp/*/mcp.json"):
         todo.append("What agents changed after the copy was made is in their databases and systems, and this server does not know it: requests that waited for approval are forgotten, the limits of the last hour do not count it. Before approving a request made anew, look whether the change is there already.")
+    chat = load(ETC + "/chat/chat.json")
+    if chat.get("sso") == "oidc":
+        todo.append("People sign in to the chat with the company's account, at %s. If its certificate comes from an authority of the company's own, put that authority into the store of this machine, as it was on the old one, then: sudo systemctl restart eschat" % chat.get("sso_url", "").split("/.well-known/")[0])
     if load(ETC + "/server.json").get("letsencrypt"):
         todo.append("The certificate came from certbot, and certbot's own folder is not in the copy: set certbot up here before the certificate ends (docs/llm-gateway.md, A certificate from Let's Encrypt).")
     keys = load(ETC + "/store/evidencestore.json").get("keys") or {}

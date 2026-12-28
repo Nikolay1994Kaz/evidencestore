@@ -11,6 +11,7 @@
 - [The chat in one run](#the-chat-in-one-run)
 - [The cloud for the chat](#the-cloud-for-the-chat)
 - People: [accounts](#people-and-groups), [people without an entry](#people-without-an-entry-and-groups-of-open-webui), [people who register themselves](#people-register-themselves)
+- [Sign in with the company's account](#sign-in-with-the-companys-account): Google Workspace, Microsoft 365, a server of your own, [personal mailboxes](#personal-mailboxes), [when a person leaves](#when-a-person-leaves)
 - [Documents and knowledge bases](#documents-and-knowledge-bases)
 - [What the chat's people are told](#what-the-chats-people-are-told)
 - [The databases in the chat](#the-databases-in-the-chat)
@@ -81,7 +82,7 @@ Do not set it in the chat (`max_tokens` of `DEFAULT_MODEL_PARAMS`). There it hol
 
 3. Open the port 443 to the office's machines in the server's firewall. The installer opens no port.
 4. Sign in as the administrator and change the password.
-5. Add the people in Settings > Users.
+5. Add the people in Settings > Users, or let them [sign in with the company's account](#sign-in-with-the-companys-account).
 
 ### Check that it works
 
@@ -95,7 +96,7 @@ At its end the installer checks the same path itself. It waits for the chat, che
 | Part | What it does |
 |---|---|
 | Open WebUI | A container under systemd, the service `eschat`, from the version the gateway was checked with. It serves HTTPS itself, with the server's certificate, on port 443. The log: `journalctl -u eschat` |
-| The users file | The service `webui`, with a token that works from this machine only. It may name every person with an email of the administrator's domain |
+| The users file | The service `webui`, with a token that works from this machine only. It may name every person with an email of the administrator's domain, unless that is a public mail service |
 | The gateway | The route `/local` to the office's model, and the sentences for the chat's people. The routes that were there stay, each open to everyone as before |
 | The rules | `/etc/evidencestore/rules.json`: the office's model for everyone the gateway lets in. See [Rules](rules.md) |
 | The chat's settings | See [Files](#files) |
@@ -177,7 +178,7 @@ Both the service and a person on the users file must be let in. Taking `llm` fro
 
 ### People without an entry, and groups of Open WebUI
 
-With `domain` on its line, the service may name people who are not on the users file, by an email of that domain. The installer sets this up with the domain of the administrator's email (`--domain` names another).
+With `domain` on its line, the service may name people who are not on the users file, by an email of that domain. The installer sets this up with the domain of the administrator's email. `--domain` names another, and `--no-domain` leaves it out. A public mail service such as gmail.com is never taken for the company's domain, because anybody can open a mailbox there.
 
 - **The name** in the receipts is the email before the @, in lower case: `ivanov@office.example` is `ivanov`. The person's email is in the receipt too. The person has no department, so only a manager who sees all departments (`"sees": ["*"]`) sees them on the manager's page.
 - **Who is refused:** an email of another domain; a name with other characters than Latin letters, digits and `. _ -`; a name that belongs to somebody else on the users file or to a service.
@@ -198,6 +199,102 @@ Making an account pending again closes the chat at once, for an open session too
 **Open WebUI does not check that the email is the person's own.** Anyone who can open the page can register the address of a colleague who has no account yet. After the approval, the journal shows their questions under that colleague's name. Approve only those who told you in person, or by the company's mail, that they registered.
 
 The gateway stops a wrong approval only in two cases: the email is of another domain, or its name belongs to somebody else on the users file. An email that already has an account cannot be registered again, whatever the case of its letters.
+
+## Sign in with the company's account
+
+Instead of a password of the chat, people use the account that the company has given them: in Google Workspace, in Microsoft 365, or on a server of the company's own that speaks OpenID Connect, such as Keycloak. Nobody makes accounts in the chat by hand, and a person whose company account is closed can no longer sign in.
+
+| | Google Workspace | Microsoft 365 | A server of your own | Personal mailboxes, such as gmail.com |
+|---|---|---|---|---|
+| Option | `--sso google` | `--sso microsoft` | `--sso oidc` | `--sso google --no-domain` |
+| Who confirms that the person works in the company | The company: with the type Internal, Google lets in only accounts of your organization | The company: only accounts of its directory come in | The company, if its server confirms emails itself and lets nobody change theirs | Nobody but your administrator, for each person |
+| A new person | Comes in at once | Comes in at once | Comes in at once | Waits for approval, and needs a line on the users file |
+| Where the department comes from | The [users file](people-and-tokens.md) | The users file | The users file | The users file |
+| When the person leaves | You close their Google account | You close their Microsoft account | You close their account there | Nothing happens by itself: [close it yourself](#when-a-person-leaves) |
+
+The sign-in gives the chat an email and a name, and no more. What a person may do is decided as before: by the [rules](rules.md), and by the chat's group for the cloud.
+
+### 1. Register the chat there
+
+The sign-in has to know the chat, and to which address it sends people back:
+
+```text
+https://chat.office.example/oauth/google/callback
+```
+
+The first part is how browsers call the chat, with the port if it is not 443. For Microsoft the word in the middle is `microsoft`, and for a server of your own `oidc`. The installer prints the whole address if you start it with `--sso google` alone.
+
+**Google Workspace.** In the [Google Cloud console](https://console.cloud.google.com/):
+
+1. Make a project in your organization, and open APIs & Services > OAuth consent screen. For the audience choose **Internal**.
+2. Open Clients > Create client. The type is Web application. Put the address of return into Authorized redirect URIs.
+3. Copy the client ID, and save the client secret to a file. Google shows the secret only once.
+
+Internal matters. Anybody can make a Google account on any email they can read, a work email too. With the type External such an account comes in, and it stays with the person after they have left the company.
+
+**Microsoft 365.** In the [Microsoft Entra admin center](https://entra.microsoft.com/):
+
+1. Open App registrations > New registration. For the account types choose "Accounts in this organizational directory only". For the redirect URI choose Web and enter the address of return.
+2. From the overview copy "Application (client) ID", which is `--sso-client-id`, and "Directory (tenant) ID", which is `--sso-tenant`.
+3. Open Certificates & secrets > New client secret, and save its Value to a file. The secret has a term. When it ends, nobody can sign in, so give the installer the next one before that day.
+
+Everybody's account in the directory needs an email there. Without one the chat refuses the person. The shared sign-ins `common`, `organizations` and `consumers` let in accounts of any company, and the installer refuses them.
+
+**A server of your own.** Make a client with a secret, the authorization code flow, the address of return and the scopes `openid email profile`.
+
+- The server must confirm emails itself, and nobody may change their own. The chat takes the email it is told and opens the account with that email, an administrator's too. It does not look at `email_verified`.
+- If the server's certificate comes from the company's own certificate authority, put that authority into the machine's store first. On Debian and Ubuntu: its `.crt` into `/usr/local/share/ca-certificates`, then `update-ca-certificates`.
+
+### 2. Turn it on
+
+```sh
+sudo ./install-chat.sh --sso google --sso-client-id 1234.apps.googleusercontent.com --sso-secret google.secret
+sudo ./install-chat.sh --sso microsoft --sso-client-id 1f0c… --sso-tenant 9a7b… --sso-secret microsoft.secret
+sudo ./install-chat.sh --sso oidc --sso-client-id chat --sso-secret chat.secret --sso-url https://login.office.example/realms/office
+```
+
+The installer first tries the sign-in: does it answer, does it know the chat with this secret, does it take the address of return, and has an administrator of the chat an email it lets in. If not, it says what is wrong and changes nothing. After the start it looks whether the chat itself reaches the sign-in, and if not, opens the passwords again. Then:
+
+- **The passwords are closed,** also past the page. The accounts stay: a person who comes in with the same email finds their conversations and groups.
+- **Everybody is signed out once.** Otherwise a sign-in opened by password would stay good for up to four weeks.
+- **A sign-in lasts a day.** Then the person presses the button of the company's sign-in again, mostly without typing anything.
+
+**Sign in as the administrator at once.** Whether a real person comes through, only a real person can try. If it does not work, `sudo ./install-chat.sh --no-sso` opens the passwords again, those people had before. Who came only by the company's account has none, and gets one in Settings > Users.
+
+`--sso` and `--signup` do not go together. A later run without options keeps the sign-in. If the sign-in does not answer then, the installer warns and goes on.
+
+### Personal mailboxes
+
+A company without a domain of its own can use the people's personal Google accounts. Google confirms that the mailbox is the person's, and nobody confirms that the person is yours. So every step has a door:
+
+1. The person signs in. Their account in the chat waits for approval.
+2. The administrator approves it: Settings > Users, the role "user". Approve only the emails that people have told you themselves.
+3. The administrator puts the person on the users file. The gateway lets in nobody else:
+
+   ```sh
+   sudo esgate users add -name ivanov -email ivanov@gmail.com -access llm -department Sales
+   ```
+
+In the Google Cloud console the audience is **External** then: Internal exists only inside an organization. While the application there is in testing, Google lets in only the test users that you have listed, up to 100, and shows them a warning first. For a small company that is one more door, so you can leave it so.
+
+`--no-domain` does the rest: the chat's service has no `domain`, and only people on the users file may ask. The installer puts the chat's administrator there by itself. If the administrator's own email is at a public mail service, `--no-domain` is the default. `--domain gmail.com` is refused: anybody in the world could come in.
+
+### When a person leaves
+
+| Do this | It closes |
+|---|---|
+| Close their account in the company | New sign-ins at once, and the open chat within a day |
+| In the chat, Settings > Users: give the account the role "pending" | The chat at once, for an open page too |
+| `sudo esgate users revoke -name ivanov` | Their own token and the databases. Without a company domain, the chat's models too |
+
+To close everything at once, do the second and the third. With a company domain the third alone leaves the chat's models open: the person is then [one without an entry](#people-without-an-entry-and-groups-of-open-webui). The command says so.
+
+### What the sign-in does not do
+
+- **It brings no groups and no department.** Open WebUI can take groups from the sign-in, and the installer leaves that off. When the sign-in names no group, Open WebUI keeps the person's former ones, so somebody taken out of the cloud's group would stay in it. Microsoft, besides, sends numbers in place of names.
+- **It does not make the chat's administrator harmless.** They can still speak for anybody ([People and groups](#people-and-groups)).
+
+The sign-in was checked with stand-ins on the real Open WebUI, and not with the real Google or Microsoft ([What is not tested](testing.md#what-is-not-tested)).
 
 ## Documents and knowledge bases
 
@@ -491,12 +588,17 @@ The first command deletes the service and the container. The chat's data and set
 | `--check-agent ID` | | Checks whether a model [can work with tools](#not-every-model-can). Changes nothing, and goes alone |
 | `--term WORD` | none | A word of the company that makes a question private, at least 3 letters. Give it once for each. These words take the place of the ones this installer was given before |
 | `--no-term` | | Takes this installer's words off. Words of `install-server.sh` and words written by hand stay. If the server's installer is older and has not recorded its own words, nothing is taken off, and the output says why |
-| `--domain DOMAIN` | the domain of `--admin` | The domain of the people's emails |
+| `--domain DOMAIN`, `--no-domain` | the domain of `--admin`; none if that is a public mail service | The domain of the people's emails: they need no line on the users file. Without a domain only people on that file may ask |
 | `--name NAME` | the server's first name | How the browsers call the chat: a name of the server's certificate |
 | `--port N` | 443 | The chat's HTTPS port |
 | `--language en\|ru` | `en` | The language of the sentences a refused employee reads |
 | `--contact TEXT` | none | Whom those sentences tell the employee to ask: `"IT, ext. 204"` |
 | `--signup`, `--no-signup` | off | [People register themselves](#people-register-themselves) |
+| `--sso google\|microsoft\|oidc`, `--no-sso` | off | People [sign in with the company's account](#sign-in-with-the-companys-account), and the chat's passwords are closed. `--no-sso` opens them again |
+| `--sso-client-id ID` | needed with `--sso` | The number by which the sign-in knows the chat |
+| `--sso-secret FILE` | needed with `--sso` | A file with the secret that goes with it, one line |
+| `--sso-tenant TENANT` | needed with `--sso microsoft` | The number of the company's directory, or its domain |
+| `--sso-url URL` | needed with `--sso oidc` | The https address of the company's sign-in |
 | `--builtin-tools`, `--no-builtin-tools` | off | Open WebUI offers the models its own tools |
 | `--embeddings MODEL`, `--no-embeddings` | the model of the image | The model that reads documents, one of Ollama |
 | `--embeddings-url URL` | `http://127.0.0.1:11434` | The address of that Ollama |
@@ -514,7 +616,7 @@ The installer checks `--model`, `--default-model`, `--agent-model` and `--privat
 | `/etc/evidencestore/chat/open-webui.env` | Settings of Open WebUI, with the service's token. Written anew by each run |
 | `/etc/evidencestore/chat/extra.env` | Your own settings of Open WebUI. Never touched |
 | `/etc/evidencestore/chat/assistant.txt` | The words the assistant with the databases starts with |
-| Other files in `/etc/evidencestore/chat` | The keys, the service's token, the script that starts the container and `loader.js`, which switches the browser's translation off |
+| Other files in `/etc/evidencestore/chat` | The keys, the service's token, the secret of the company's sign-in, the script that starts the container, the names it takes from the machine's `/etc/hosts` at each start (`hosts`), and `loader.js`, which switches the browser's translation off |
 | `/etc/evidencestore/rules.json` | The [rules](rules.md) |
 | `/var/lib/evidencestore/chat` | The chat's data: accounts, conversations, documents |
 
@@ -588,6 +690,8 @@ Do this when Open WebUI runs on another machine, or is there already. The exampl
    }
    ```
 
+   **With the company's account instead of passwords,** take the lines of the sign-in from the example file, and [register the chat there](#1-register-the-chat-there). Nothing tries the sign-in for you here. So sign in as the administrator at once, and if that fails, set `ENABLE_PASSWORD_AUTH` to `true` again. The sign-ins opened with a password before stay good for up to four weeks. End them in Settings > Users: the person, Sign out all devices.
+
    `X-OpenWebUI-Model-Id` names the assistant a person chose: the gateway needs it for [`chat_agents`](gateway-settings.md). `X-OpenWebUI-Task` names Open WebUI's own requests, for titles, tags and follow-ups. Without it they count as questions. The gateway believes this header from the service only, not from a client with a personal token.
 
 6. **Check:** `esgate -check` names the service, its addresses, its domain and its groups.
@@ -617,6 +721,12 @@ Do this when Open WebUI runs on another machine, or is there already. The exampl
 | The assistant says "I cannot reach", or the page says "Failed to connect to MCP server" | The server is down, or the person has no access to it | The sentence under the question says which. `esgate users list` shows the person's `access` and `email` |
 | The assistant says it changed something, and nothing is changed | The model made it up | Look at the task on the manager's page. Check the model: `--check-agent ID` |
 | `esgate is older than this script` | The programs are of an earlier release | Run `install-server.sh` and `install-mcp.sh` of this release first |
+| "Sign-in with your identity provider failed" | The sign-in named an email of another domain or none, or the chat could not finish the sign-in | `journalctl -u eschat` says which. In Microsoft 365 the account needs an email |
+| `does not take the chat's address of return` | The address is not registered at the sign-in, or is written there in another way | Register the address from the message, exactly so |
+| `does not take the chat with this --sso-client-id and --sso-secret` | The number or the secret is wrong, or the secret's term has ended | Make a new secret there and run the installer with `--sso` and `--sso-secret` |
+| `its certificate is not trusted here` | The sign-in's certificate comes from the company's own authority | Put that authority into the machine's store ([A server of your own](#1-register-the-chat-there)) |
+| `the chat does not reach the company's sign-in` | The installer reaches it, and the chat in its container does not. Mostly a proxy that only the shell of the machine knows | Into `/etc/evidencestore/chat/extra.env` put `https_proxy=…` and `no_proxy=` with the gateway's name, `localhost` and `127.0.0.1`. Then run the installer with `--sso` again |
+| Nobody can sign in any more | The sign-in is away, or its secret has ended | `sudo ./install-chat.sh --no-sso` opens the passwords |
 | A person who registered sees only a page that sends them to the administrator | The account is pending | Settings > Users: give it the role "user" |
 
 ## Limits
@@ -624,6 +734,7 @@ Do this when Open WebUI runs on another machine, or is there already. The exampl
 - The installer puts the chat and the gateway on one machine, because the service's token works from that machine only. There is no installer of the chat for Windows.
 - The installer does not install Docker or the local model. It makes no group and no account but the first administrator's.
 - The chat's people cannot open the manager's page from the chat.
+- The chat believes the email that the company's sign-in names, and does not look whether it is confirmed. So the sign-in has to be one where people cannot choose their email.
 - An administrator of Open WebUI can speak for anyone on the users file, at the databases too. Large changes are safe behind [approvals](approvals.md), and the chat reaches no database that is not in the `access` of `webui`.
 - The assistant's answer may be wrong or made up, and text in a record or a document may lead the model astray. The person's rights, the limits and the approvals hold in any case ([Limits](limitations.md)).
 - Answers of the office's own model stand under the cloud model's name in the chat. The note tells the difference.

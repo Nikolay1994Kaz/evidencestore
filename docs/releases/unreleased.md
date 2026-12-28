@@ -28,6 +28,13 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 - A chat whose first start failed halfway gets its administrator at the next run of the installer. Before, it stayed without one: the installer saw the database of the chat and made no account.
 - The manager's page shows an action whose result never reached the model, because the person pressed "stop", under the question that asked for it.
 
+**People sign in to the chat with the company's account**
+
+- `sudo ./install-chat.sh --sso google --sso-client-id ID --sso-secret FILE` lets people in with their account in Google Workspace. `--sso microsoft --sso-tenant TENANT` does the same with Microsoft 365, and `--sso oidc --sso-url URL` with an OpenID Connect server of your own. Nobody makes accounts by hand any more: a new person of the company's domain comes in at once, others are refused, and accounts made earlier open to the same email. The installer first tries the sign-in, then closes the chat's passwords and ends the sign-ins opened with them. A sign-in now lasts a day, not four weeks. `--no-sso` opens the passwords again. In the answers file of `install.sh` these are `sso`, `sso_client_id`, `sso_secret_file`, `sso_tenant` and `sso_url` in `[chat]` ([Sign in with the company's account](../chat.md#sign-in-with-the-companys-account)).
+- `--no-domain` is for a company without a domain of its own. A person with a mailbox at gmail.com can sign in, waits for approval in the chat, and asks only when they are on the users list.
+- **A public mail service is no longer taken for the company's domain.** The installer took the domain from the administrator's email. With an administrator at gmail.com the gateway let in anybody with a mailbox there who had an account in the chat. Now such a domain is left out by default, and `--domain gmail.com` and `esgate users add -domain gmail.com` are refused. A list that has such a domain already works as before. **After the upgrade run `esgate -config FILE -check`:** it warns if yours does.
+- `esgate users revoke` says when the chat still lets the person ask the models, by the domain of their email, and what to do there.
+
 **An agent has a key of its own**
 
 - The token in an employee's file lies in the settings of Claude Code and Codex, where an agent can read it. With `approve` or `view` in the person's access, the agent could approve the changes of other people's agents and read other people's requests. Such a token no longer goes into the file: `esgate users add -setup`, `renew -setup` and `issue -setup-dir` refuse, change nothing and say what to do instead. A person without these two pages is added as before.
@@ -104,6 +111,7 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 
 - `install-chat.sh` sets `when_down` when it adds the cloud to a chat. For a chat that has its cloud already, give `--local-when-down`.
 - `install-server.sh --local-when-down` and `install-server.ps1 -LocalWhenDown on` turn it on for the routes of Claude Code and Codex. `install.sh` and `install.cmd` ask about it; in the answers file it is `when_down` in `[model]`.
+- The chat finds servers by names that only the machine's `/etc/hosts` knows. Before, its container did not see that file.
 - `install.sh --bin DIR` no longer fails at the step of the chat.
 - `install-store.sh --database` stops at a database with `wal_level=replica` and says what to set. The run after that finished the work, but it did not restart the collector of the receipts. The receipts of `esundo` then did not come to the store until that collector started again, and nothing said so. Now that run restarts it. An office where this has happened needs nothing but the upgrade: the receipts come from the first one on.
 
