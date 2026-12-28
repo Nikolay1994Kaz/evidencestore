@@ -15,6 +15,19 @@ What the code on master has and the programs of v0.11.0 do not. It comes with th
 - `client` in a receipt is the program that sent this very call. When one person had two programs open, it could be the other one.
 - Requests without a token, and connections that break off before TLS is up, no longer fill the log of `esmcp`: the first 20 in a minute are written, the rest are counted.
 
+**The chat works: an assistant with your databases**
+
+- `sudo ./install-chat.sh --database pg-shop` puts an assistant into the chat's list of models. An employee writes a task in plain words, and the assistant takes the steps itself: it finds the records, changes them, waits for an approval, checks and answers. Everything goes under that employee's name, with the rights of their department and with a receipt. The server may be a PostgreSQL database, 1C or a system with an HTTP API, and there may be several. The model may be your own or one of the cloud (`--agent-model`). `--no-database` takes a server off ([The databases in the chat](../chat.md#the-databases-in-the-chat), [How the agent works](../chat.md#how-the-agent-works)). In the answers file of `install.sh` it is `databases` in `[chat]`.
+- The installer checks whether the model can work with tools, with training tasks through the gateway, and warns if it cannot. `install-chat.sh --check-agent ID` and the new `esgate check-agent` do it at any time ([Not every model can](../chat.md#not-every-model-can)).
+- **A task of the assistant is one question of the day.** The requests that only bring the model the results of tools no longer count toward the limit of a rule (`--cloud-limit`), up to 30 for each question. Before, a task of nine steps used up ten of fifty. This is for the chat only; with a personal token every request counts, as before. The receipt has `uncounted` in place of `count`. The setting is `chat_steps`, and `0` counts them all.
+- **"Try again" no longer changes the data twice.** When a person has the answer made anew, or corrects the question, the model goes through all its steps again. "Raise the price by 10 %" raised it twice. Now the server refuses the second change with the cause `asked-again` and says what is done already.
+- A question to the assistant does not go to the model when none of its systems is open to the person or answers: the model would make the answer up. The person reads why. If only some are missing, a line under the answer names them.
+- Open WebUI now stops after 30 rounds of tools for a question (`--agent-steps`); its own limit is 1024. This holds also for the chat's own tools (`--builtin-tools`).
+- `esgate users set -name ivanov -email ivanov@office.example -department Sales` changes the email and the department of a person who is on the list. The token stays the same. Before, this was an edit of the file by hand.
+- The first message of a second conversation no longer waits until a long call of the first one ends. The chat gave up after 10 seconds and said that the database could not be reached.
+- A chat whose first start failed halfway gets its administrator at the next run of the installer. Before, it stayed without one: the installer saw the database of the chat and made no account.
+- The manager's page shows an action whose result never reached the model, because the person pressed "stop", under the question that asked for it.
+
 **An agent has a key of its own**
 
 - The token in an employee's file lies in the settings of Claude Code and Codex, where an agent can read it. With `approve` or `view` in the person's access, the agent could approve the changes of other people's agents and read other people's requests. Such a token no longer goes into the file: `esgate users add -setup`, `renew -setup` and `issue -setup-dir` refuse, change nothing and say what to do instead. A person without these two pages is added as before.

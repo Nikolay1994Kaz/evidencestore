@@ -96,6 +96,14 @@ type Config struct {
 	// личному, получает в конце ответа пометку «ответила наша модель»
 	// (P-795); квитанция ответа — ответ модели без неё и note.
 	ChatNote bool `json:"chat_note"`
+	// ChatAgents — помощники чата, которые ходят в базы (llmgate, п. 157): вопрос
+	// такому, у которого чат не подключил ни одной базы, модели не уходит. Нужны
+	// правила (policy).
+	ChatAgents []llmgate.ChatAgent `json:"chat_agents"`
+	// ChatSteps — сколько запросов чата с результатами инструментов на каждый вопрос
+	// человека не идут в счёт предела правил; нет — llmgate.DefaultChatSteps, 0 — в
+	// счёт идёт каждый.
+	ChatSteps *int `json:"chat_steps"`
 	// TokenHeader — заголовок с личным токеном; по умолчанию x-es-token.
 	// Шлюз снимает его до пересылки, со списком и без.
 	TokenHeader string `json:"token_header"`
@@ -284,6 +292,12 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if err := llmgate.CheckChat(c.ChatLanguage, c.ChatContact); err != nil {
 		errs = append(errs, err)
+	}
+	if err := llmgate.CheckChatAgents(c.ChatAgents, c.chatSteps()); err != nil {
+		errs = append(errs, err)
+	}
+	if len(c.ChatAgents) > 0 && c.Policy == "" {
+		errs = append(errs, errors.New("chat_agents without policy: a question to an assistant that has none of its systems is refused as the rules refuse, with a receipt: name the rules file"))
 	}
 	if c.Receipts == "" {
 		errs = append(errs, errors.New("receipts: name the receipts file"))
@@ -483,6 +497,11 @@ func main() {
 	// esgate cert … — сертификат сервера для офиса без своего УЦ (cert.go).
 	if len(os.Args) > 1 && os.Args[1] == "cert" {
 		os.Exit(certCmd(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	// esgate check-agent … — умеет ли модель работать с инструментами
+	// (checkagent.go).
+	if len(os.Args) > 1 && os.Args[1] == "check-agent" {
+		os.Exit(checkAgentCmd(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	// esgate fingerprint … — отпечатки списков и шаблонов компании
 	// (fingerprint.go).
@@ -687,7 +706,25 @@ func chatText(cfg *Config) []string {
 		}
 		lines = append(lines, "a question of the chat the local model answered instead of the cloud ends with a note, in "+lang)
 	}
+	for _, a := range cfg.ChatAgents {
+		lines = append(lines, "the chat's assistant "+a.Model+" works with "+strings.Join(a.Servers, ", ")+": a question that comes without a tool of any of them is not asked, and an answer says which it did not reach")
+	}
+	if n := cfg.chatSteps(); cfg.Policy != "" && (cfg.ChatLanguage != "" || cfg.ChatSteps != nil || len(cfg.ChatAgents) > 0) {
+		if n == 0 {
+			lines = append(lines, "every request of the chat counts toward the limit of a day, those with the results of tools too")
+		} else {
+			lines = append(lines, "the limit of a day counts the questions of the chat's people: a request with the results of tools is a step of its question, up to "+strconv.Itoa(n)+" for each")
+		}
+	}
 	return lines
+}
+
+// chatSteps — ChatSteps с умолчанием.
+func (c *Config) chatSteps() int {
+	if c.ChatSteps == nil {
+		return llmgate.DefaultChatSteps
+	}
+	return *c.ChatSteps
 }
 
 // fromText — адреса службы (from) строкой: «10.0.0.5, 10.0.1.0/24».
@@ -861,7 +898,7 @@ func gateConfig(cfg *Config, people *users.List, rules *policy.File, key ed25519
 		ReceiptsPath: cfg.Receipts, HeadPath: cfg.Head, Key: key, Gateway: cfg.Gateway,
 		MaxText: cfg.MaxText, Tickets: cfg.Tickets, Private: cfg.private,
 		RotateBytes: int64(cfg.RotateMB) << 20, Collectors: cfg.CollectorSpools, MaxRequests: cfg.MaxRequests, MaxPerPerson: cfg.MaxRequestsPerPerson,
-		ChatLanguage: cfg.ChatLanguage, ChatContact: cfg.ChatContact, ChatNote: cfg.ChatNote,
+		ChatLanguage: cfg.ChatLanguage, ChatContact: cfg.ChatContact, ChatNote: cfg.ChatNote, ChatAgents: cfg.ChatAgents, ChatSteps: cfg.chatSteps(),
 	}
 }
 

@@ -126,9 +126,13 @@ func (p *PG) Question(c Carrier) (*Question, error) {
 	if c.Session == "" {
 		return nil, nil
 	}
+	other := "req <> " + lit(c.Req)
+	if c.Asked {
+		other = "true"
+	}
 	res, err := p.query(fmt.Sprintf(`SELECT req, (extract(epoch from asked_at)*1000000)::bigint, left(question, %d) FROM %s.requests
-WHERE session <> '' AND session = %s AND user_name = %s AND req <> %s AND asked_at <= %s AND %s ORDER BY asked_at DESC, req DESC LIMIT 1`,
-		causeLen, p.s, lit(c.Session), lit(c.User), lit(c.Req), ts(c.Time), sqlAsked))
+WHERE session <> '' AND session = %s AND user_name = %s AND %s AND asked_at <= %s AND %s ORDER BY asked_at DESC, req DESC LIMIT 1`,
+		causeLen, p.s, lit(c.Session), lit(c.User), other, ts(c.Time), sqlAsked))
 	if err != nil {
 		return nil, dbError{err}
 	}

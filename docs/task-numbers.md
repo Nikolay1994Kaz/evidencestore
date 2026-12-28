@@ -134,6 +134,8 @@ The page ties an action in PostgreSQL, in 1C or in a system with an HTTP API to 
 2. The client sends the result of the tool to the model, with the number in it.
 3. The gateway writes the number into the receipt of that request: `tool_results.actions`, at most 20 numbers. It does not write the result itself.
 
+An action from [the chat](chat.md#how-the-agent-works) also has the number of the conversation in its own receipt. When its result never reached the model, because the person pressed "stop" or the server stopped, the page finds the question by that number.
+
 So you can go both ways. The card of an action names its question («Запрос сотрудника, за которым шло действие») and opens it. The card of a request opens the actions whose results it brought to the model. In the tab of [actions](manager-page.md#what-agents-did-in-the-databases) each row has the number of the task.
 
 A client that talks to the model past the gateway leaves no such number, and neither does [observation](observation.md). The card then says that the request is not among those that the page sees.

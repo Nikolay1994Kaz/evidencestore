@@ -40,14 +40,20 @@ type PolicyNote struct {
 	Count int `json:"count,omitempty"`
 	// Limit — предел правила в сутки, когда он есть.
 	Limit int `json:"limit,omitempty"`
+	// Uncounted — под пределом, но не в счёте: чат вернул модели результаты
+	// инструментов, и это шаг прежнего вопроса (chatagent.go); каким по счёту в сутки.
+	// Count при нём нет.
+	Uncounted int `json:"uncounted,omitempty"`
 	// Refused — почему запрос не передан: no-rule — ни одно правило не
-	// пустило, limit — предел в сутки исчерпан.
+	// пустило, limit — предел в сутки исчерпан, no-tools — помощник чата остался
+	// без инструментов своих баз.
 	Refused string `json:"refused,omitempty"`
 }
 
 const (
-	refusedNoRule = "no-rule"
-	refusedLimit  = "limit"
+	refusedNoRule  = "no-rule"
+	refusedLimit   = "limit"
+	refusedNoTools = "no-tools"
 )
 
 // RulesCheck — проверка версии правил шлюзом с маршрутами routes
@@ -94,9 +100,17 @@ type dayCounts struct {
 	mu  sync.Mutex
 	day string
 	n   map[countKey]int
+	// steps — шаги заданий чата, которые в счёт не пошли.
+	steps map[countKey]int
 }
 
 type countKey struct{ user, route string }
+
+// taken — что запрос занял в счёте суток day: вопрос или шаг; day пуст — ничего.
+type taken struct {
+	day  string
+	step bool
+}
 
 // take — следующий по счёту запрос, если предел perDay не исчерпан: n — его
 // номер; ok == false — исчерпан, счёт не тронут.
@@ -120,19 +134,38 @@ func (c *dayCounts) full(day, user, route string, perDay int) bool {
 	return c.n[countKey{user, route}] >= perDay
 }
 
-// undo возвращает взятое take: квитанция запроса не легла, запрос не ушёл.
-func (c *dayCounts) undo(day, user, route string) {
+// step — шаг задания: в счёт не идёт, пока таких за сутки меньше, чем per на каждый
+// сосчитанный вопрос; n — каким по счёту он стал. ok == false — вопроса, чей это шаг,
+// в счёте этих суток нет или шагов уже много: он идёт в счёт, как вопрос.
+func (c *dayCounts) step(day, user, route string, per int) (n int, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.day == day && c.n[countKey{user, route}] > 0 {
-		c.n[countKey{user, route}]--
+	c.roll(day)
+	k := countKey{user, route}
+	if c.steps[k] >= per*c.n[k] {
+		return 0, false
+	}
+	c.steps[k]++
+	return c.steps[k], true
+}
+
+// undo возвращает взятое take или step: квитанция запроса не легла, запрос не ушёл.
+func (c *dayCounts) undo(t taken, user, route string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	of := c.n
+	if t.step {
+		of = c.steps
+	}
+	if k := (countKey{user, route}); t.day != "" && c.day == t.day && of[k] > 0 {
+		of[k]--
 	}
 }
 
 // roll — новые сутки: счёт с нуля.
 func (c *dayCounts) roll(day string) {
 	if c.day != day || c.n == nil {
-		c.day, c.n = day, map[countKey]int{}
+		c.day, c.n, c.steps = day, map[countKey]int{}, map[countKey]int{}
 	}
 }
 
@@ -145,9 +178,9 @@ func (g *Gateway) dayStart(t time.Time) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, g.loc)
 }
 
-// countWords — квитанция без обоих этих слов счёта не меняет: в ней нет ни номера по
-// правилу, ни попытки, которую сменила своя модель.
-var countWords = [][]byte{[]byte(`"count":`), []byte(`"down":{`)}
+// countWords — квитанция без единого из этих слов счёта не меняет: в ней нет ни номера
+// по правилу, ни шага задания, ни попытки, которую сменила своя модель.
+var countWords = [][]byte{[]byte(`"count":`), []byte(`"uncounted":`), []byte(`"down":{`)}
 
 // restoreCounts — счёт этих суток из квитанций: текущий файл и повёрнутые
 // сегодня (в повёрнутом раньше квитанций этих суток нет; повёрнутые сегодня
@@ -157,8 +190,9 @@ var countWords = [][]byte{[]byte(`"count":`), []byte(`"down":{`)}
 // в другом файле, поэтому счёт складывается, когда прочитаны все. Наибольший
 // count для этого не годится: место, которое вернули, следующий запрос берёт с
 // тем же номером или бо́льшим (P-1100), — но меньше, чем он говорит за вычетом
-// замен, счёт быть не может: часть строк могла пропасть. Файла нет — счёт с нуля;
-// строка, которая не читается, пропускается: она не своя.
+// замен, счёт быть не может: часть строк могла пропасть. Шаги заданий (uncounted)
+// считаются так же, отдельно. Файла нет — счёт с нуля; строка, которая не читается,
+// пропускается: она не своя.
 func (g *Gateway) restoreCounts() (pairs int, err error) {
 	now := g.cfg.Now()
 	day := g.dayOf(now)
@@ -176,20 +210,24 @@ func (g *Gateway) restoreCounts() (pairs int, err error) {
 		}
 	}
 	sort.Strings(files[1:])
-	// taken — место n в счёте key, занятое запросом req (n == 0 — не занимал); of —
-	// попытка, которой он на смену.
-	type taken struct {
+	// place — место n в счёте key (step — в счёте шагов), занятое запросом req
+	// (n == 0 — не занимал); of — попытка, которой он на смену.
+	type sumKey struct {
+		countKey
+		step bool
+	}
+	type place struct {
 		of, req string
-		key     countKey
+		key     sumKey
 		n       int
 	}
-	var all []taken
+	var all []place
 	replaced := map[string]bool{} // req попыток, которые сменила своя модель
 	g.counts.mu.Lock()
 	defer g.counts.mu.Unlock()
 	g.counts.roll(day)
 	for _, path := range files {
-		err := restoreLines(path, 0, countWords, func(line []byte) (t taken, ok bool) {
+		err := restoreLines(path, 0, countWords, func(line []byte) (t place, ok bool) {
 			r, err := gateway.ParseReceipt(line)
 			if err != nil || r.Step != StepRequest || r.Time.Before(start) || r.Time.After(now) {
 				return t, false
@@ -206,11 +244,16 @@ func (g *Gateway) restoreCounts() (pairs int, err error) {
 			if b.Down != nil {
 				t.of = b.Down.Of
 			}
-			if b.Policy != nil && b.Policy.Count > 0 && b.Route != "" {
-				t.req, t.key, t.n = b.Req, countKey{r.Action, b.Route}, b.Policy.Count
+			if p := b.Policy; p != nil && b.Route != "" {
+				switch key := (countKey{r.Action, b.Route}); {
+				case p.Count > 0:
+					t.req, t.key, t.n = b.Req, sumKey{countKey: key}, p.Count
+				case p.Uncounted > 0:
+					t.req, t.key, t.n = b.Req, sumKey{key, true}, p.Uncounted
+				}
 			}
 			return t, true
-		}, func(t taken) {
+		}, func(t place) {
 			if t.of != "" {
 				replaced[t.of] = true
 			}
@@ -223,7 +266,7 @@ func (g *Gateway) restoreCounts() (pairs int, err error) {
 		}
 	}
 	type sum struct{ left, back, top int } // остались в счёте, возвращены, наибольший номер
-	sums := map[countKey]sum{}
+	sums := map[sumKey]sum{}
 	for _, t := range all {
 		s := sums[t.key]
 		if replaced[t.req] {
@@ -235,8 +278,13 @@ func (g *Gateway) restoreCounts() (pairs int, err error) {
 		sums[t.key] = s
 	}
 	for k, s := range sums {
-		if n := max(s.left, s.top-s.back); n > 0 {
-			g.counts.n[k] = n
+		n := max(s.left, s.top-s.back)
+		switch {
+		case n <= 0:
+		case k.step:
+			g.counts.steps[k.countKey] = n
+		default:
+			g.counts.n[k.countKey] = n
 		}
 	}
 	return len(g.counts.n), nil

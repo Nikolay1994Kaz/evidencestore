@@ -297,7 +297,13 @@ A program such as Open WebUI signs people in and sends their requests with one t
    sudo esgate users add -name petrova -access llm -email petrova@office.example -department Sales
    ```
 
-   No command changes the email or the department of someone who is on the list already. Add `"email"` to their line by hand.
+   For somebody who is on the list already:
+
+   ```sh
+   sudo esgate users set -name petrova -email petrova@office.example
+   ```
+
+   It changes the `-department` too. The token stays the same, and an empty value (`-email ""`) takes the field away.
 
 3. Put the token into the settings of the service.
 
@@ -334,6 +340,7 @@ webui           llm                                                             
 |---|---|
 | `esgate users add` | Puts a person, an agent or a service on the list and prints a token. With `-agent-access`, a person together with their agent |
 | `esgate users access` | Changes the services (`-access`), the departments seen (`-sees`) or both |
+| `esgate users set` | Changes the email (`-email`), the department (`-department`) or both |
 | `esgate users owner` | Names another person who answers for an agent |
 | `esgate users renew` | Prints a new token. The old one stops working |
 | `esgate users revoke` | Takes an entry off the list |

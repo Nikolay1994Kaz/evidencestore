@@ -104,6 +104,9 @@ type HTTPConfig struct {
 // MCPPath — адрес точки MCP на сервере.
 const MCPPath = "/mcp"
 
+// headerSession — сеанс клиента прежней ревизии (п. 70).
+const headerSession = "Mcp-Session-Id"
+
 // maxHTTPBody — предел тела запроса. Квитанция намерения с текстом SQL и так
 // не больше мегабайта (gateway.MaxReceiptLen); тело больше — 413, не читая.
 const maxHTTPBody = 4 << 20
@@ -150,6 +153,11 @@ type agentSession struct {
 	slots chan struct{}
 	core  *Core
 	used  time.Time // конец последнего вызова (под turn)
+	// front — второе ядро агента: отвечает на то, что ни системы, ни памяти
+	// агента не трогает (answeredAtOnce), пока у первого идёт вызов; face — его
+	// очередь.
+	front *Core
+	face  sync.Mutex
 	// waiting — сколько вызовов агента ждут решения человека (hold), вне
 	// очереди; не больше maxHeld.
 	waiting atomic.Int32
@@ -163,6 +171,13 @@ type agentSession struct {
 // pendingCall — вызов агента, ждущий или идущий: его отменяет
 // notifications/cancelled.
 type pendingCall struct{ cancel context.CancelCauseFunc }
+
+// answeredAtOnce — методы, ответ на которые — из настроек сервера и правил: ни
+// системы, ни памяти агента они не трогают. Очереди вызовов они не ждут (P-1160): с них
+// клиент начинает, и чат, у которого человек задал вопрос во втором разговоре, пока в
+// первом идёт долгий вызов, ждал бы их те же минуты, а через 10 секунд решил бы, что
+// сервера нет.
+var answeredAtOnce = []string{"initialize", "server/discover", "ping", "tools/list"}
 
 // errClientGone — клиент оборвал соединение, не дождавшись ответа.
 var errClientGone = errors.New("the client closed the connection")
@@ -252,7 +267,7 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRPC(w, http.StatusBadRequest, reply(msg.ID, nil, herr))
 		return
 	}
-	sid := r.Header.Get("Mcp-Session-Id")
+	sid := r.Header.Get(headerSession)
 	if len(msg.ID) == 0 || string(msg.ID) == "null" {
 		// Уведомление (notifications/initialized, notifications/cancelled
 		// прежних ревизий): ответа нет.
@@ -265,7 +280,7 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Вызов отменяют обрыв соединения и notifications/cancelled с его id.
 	// Свой контекст, а не r.Context(): у отмены — причина, она идёт в
 	// квитанцию. С ним же идёт, кто назвал агента и какой клиент зовёт.
-	ctx, cancel := context.WithCancelCause(s.of(who, sid))
+	ctx, cancel := context.WithCancelCause(s.of(who, r.Header))
 	defer cancel(nil)
 	stop := context.AfterFunc(r.Context(), func() { cancel(errClientGone) })
 	defer stop()
@@ -282,8 +297,13 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeRPC(w, status, msg)
 	}
-	err = h.take(ctx, s)
-	if err == nil {
+	atOnce := slices.Contains(answeredAtOnce, msg.Method)
+	if !atOnce {
+		err = h.take(ctx, s)
+	} else if h.draining() {
+		err = errStopping
+	}
+	if err == nil && !atOnce {
 		if q := s.hold(body); q != nil {
 			if stream, err = h.await(ctx, w, r, s, who, q); err == nil {
 				// Решили, или срок ожидания вышел: вызов идёт, как только что
@@ -293,7 +313,7 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if err == nil {
+	if err == nil && !atOnce {
 		// Кто пришёл, сверяется заново, когда вызов дождался своего: решения —
 		// до часа, очереди за другими вызовами агента — минуты. Человека за это
 		// время могли убрать из списка, а у чата — снять доступ.
@@ -303,6 +323,8 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
+	case err == nil && atOnce:
+		out = s.greet(ctx, body)
 	case err == nil:
 		out = s.handle(ctx, body, h.now)
 	case errors.Is(err, errStopping):
@@ -337,7 +359,7 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if msg.Method == "initialize" {
 		id := newSessionID()
 		s.remember(id, clientInfo(msg.Params.ClientInfo))
-		w.Header().Set("Mcp-Session-Id", id)
+		w.Header().Set(headerSession, id)
 	}
 	if msg.Method == "tools/call" {
 		h.log.Info("call", who.with("tool", msg.Params.Name, "status", status, "ms", h.now().Sub(start).Milliseconds(), "peer", r.RemoteAddr)...)
@@ -459,7 +481,7 @@ func (h *HTTP) session(agent string) *agentSession {
 	}
 	s := h.sessions[agent]
 	if s == nil {
-		s = &agentSession{turn: make(chan struct{}, 1), slots: make(chan struct{}, maxAgentCalls), core: h.cfg.Core(agent),
+		s = &agentSession{turn: make(chan struct{}, 1), slots: make(chan struct{}, maxAgentCalls), front: h.cfg.Core(agent), core: h.cfg.Core(agent),
 			calls: map[string][]*pendingCall{}}
 		h.sessions[agent] = s
 	}
@@ -475,6 +497,13 @@ func (s *agentSession) handle(ctx context.Context, body []byte, now func() time.
 		<-s.turn
 	}()
 	return s.core.HandleContext(ctx, body)
+}
+
+// greet — ответ мимо очереди вызовов (answeredAtOnce).
+func (s *agentSession) greet(ctx context.Context, body []byte) []byte {
+	s.face.Lock()
+	defer s.face.Unlock()
+	return s.front.HandleContext(ctx, body)
 }
 
 // track записывает вызов агента с этим id в сеансе sid — ждущий очереди или

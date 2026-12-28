@@ -659,8 +659,8 @@
   {
    "name": "D53 квитанция замены не легла — запрос всё равно ушёл",
    "file": "internal/llmgate/down.go",
-   "old": "\tif !g.admit(w, ex, rb) {\n\t\treturn\n\t}\n\tif day",
-   "new": "\tg.admit(w, ex, rb)\n\tif day"
+   "old": "\tif !g.admit(w, ex, rb) {\n\t\treturn\n\t}\n\tg.counts.undo(took, ex.user, ex.route)\n",
+   "new": "\tg.admit(w, ex, rb)\n\tg.counts.undo(took, ex.user, ex.route)\n"
   },
   {
    "name": "D54 замена — под номером попытки",
@@ -671,14 +671,14 @@
   {
    "name": "D55 замена не называет попытку",
    "file": "internal/llmgate/down.go",
-   "old": "\t\tdown: &DownNote{Why: first.again, Of: first.req},\n",
-   "new": "\t\tdown: &DownNote{Why: first.again},\n"
+   "old": "\t\tdown: &DownNote{Why: first.again, Of: first.req}, lost",
+   "new": "\t\tdown: &DownNote{Why: first.again}, lost"
   },
   {
    "name": "D56 замена не называет причину",
    "file": "internal/llmgate/down.go",
-   "old": "\t\tdown: &DownNote{Why: first.again, Of: first.req},\n",
-   "new": "\t\tdown: &DownNote{Of: first.req},\n"
+   "old": "\t\tdown: &DownNote{Why: first.again, Of: first.req}, lost",
+   "new": "\t\tdown: &DownNote{Of: first.req}, lost"
   },
   {
    "name": "D57 замена — к облаку",
@@ -719,20 +719,20 @@
   {
    "name": "D63 ответ своей модели — в счёт предела",
    "file": "internal/llmgate/down.go",
-   "old": "\tif day != \"\" {\n\t\tg.counts.undo(day, ex.user, ex.route)\n\t}\n",
+   "old": "\tg.counts.undo(took, ex.user, ex.route)\n",
    "new": ""
   },
   {
    "name": "D64 место в счёте — и в квитанции замены",
    "file": "internal/llmgate/down.go",
-   "old": "\t\tp.Count = 0\n",
-   "new": ""
+   "old": "\t\tp.Count, p.Uncounted = 0, 0\n",
+   "new": "\t\tp.Uncounted = 0\n"
   },
   {
    "name": "D65 предел исчерпан — своя модель не отвечает",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\t\tcase down != \"\":\n\t\t\tex.down = &DownNote{Why: down}\n",
-   "new": "\t\tcase down != \"\":\n\t\t\tpol.Refused = refusedLimit\n"
+   "old": "\t\t\tcase down != \"\":\n\t\t\t\tex.down = &DownNote{Why: down}\n",
+   "new": "\t\t\tcase down != \"\":\n\t\t\t\tpol.Refused = refusedLimit\n"
   },
   {
    "name": "D162 предел исчерпан, а очередь пробовать занята",
@@ -749,20 +749,20 @@
   {
    "name": "D163 после перезапуска счёт — наибольший номер",
    "file": "internal/llmgate/rules.go",
-   "old": "if n := max(s.left, s.top-s.back); n > 0 {",
-   "new": "if n := s.top; n > 0 {"
+   "old": "\t\tn := max(s.left, s.top-s.back)\n",
+   "new": "\t\tn := s.top\n"
   },
   {
    "name": "D164 после перезапуска счёт — без пропавших строк",
    "file": "internal/llmgate/rules.go",
-   "old": "if n := max(s.left, s.top-s.back); n > 0 {",
-   "new": "if n := s.left; n > 0 {"
+   "old": "\t\tn := max(s.left, s.top-s.back)\n",
+   "new": "\t\tn := s.left\n"
   },
   {
    "name": "D165 после перезапуска возвращённое место вычтено дважды",
    "file": "internal/llmgate/rules.go",
-   "old": "if n := max(s.left, s.top-s.back); n > 0 {",
-   "new": "if n := s.top - s.back; n > 0 {"
+   "old": "\t\tn := max(s.left, s.top-s.back)\n",
+   "new": "\t\tn := s.top - s.back\n"
   },
   {
    "name": "D166 число попыток не записано",
@@ -845,14 +845,14 @@
   {
    "name": "D74 чату не говорят, кто ответил",
    "file": "internal/llmgate/chatwords.go",
-   "old": "\tif g.noteWords == nil || via == \"\" || ex.kind != kindChat || ex.private == nil && ex.down == nil {\n",
-   "new": "\tif g.noteWords == nil || via == \"\" || ex.kind != kindChat || ex.private == nil {\n"
+   "old": "\tif g.noteWords != nil && (ex.private != nil || ex.down != nil) {\n",
+   "new": "\tif g.noteWords != nil && ex.private != nil {\n"
   },
   {
    "name": "D75 замена — без пометки",
    "file": "internal/llmgate/down.go",
-   "old": "\tex.note = g.noteFor(ex, rb.Via)\n",
-   "new": ""
+   "old": "\tex.note = g.noteFor(ex, who)\n\tsend, modelSent := forLocal(",
+   "new": "\t_ = who\n\tsend, modelSent := forLocal("
   },
   {
    "name": "D76 пометка — не о недоступном облаке",

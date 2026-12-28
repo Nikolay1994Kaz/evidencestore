@@ -168,7 +168,7 @@ func (s state) fork(agent string) state {
 
 func (u *usage) fork() *usage {
 	v := *u
-	v.Spent, v.Reads, v.Asks, v.Doubts = slices.Clone(u.Spent), slices.Clone(u.Reads), slices.Clone(u.Asks), slices.Clone(u.Doubts)
+	v.Spent, v.Reads, v.Asks, v.Doubts, v.Answers = slices.Clone(u.Spent), slices.Clone(u.Reads), slices.Clone(u.Asks), slices.Clone(u.Doubts), slices.Clone(u.Answers)
 	v.Alerted = maps.Clone(u.Alerted)
 	v.enc, v.due = nil, 0
 	return &v
@@ -270,6 +270,9 @@ func (u *usage) next() int64 {
 	}
 	for _, d := range u.Doubts {
 		until(d.At + RepeatKeep.Milliseconds())
+	}
+	for _, x := range u.Answers {
+		until(x.At + answersKeep.Milliseconds())
 	}
 	if due == math.MaxInt64 {
 		return 0 // помнить нечего: prune запись уберёт

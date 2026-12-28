@@ -260,13 +260,15 @@ func (s *agentSession) remember(sid string, info json.RawMessage) {
 	s.clients = append(s.clients, sessionClient{sid: sid, info: info})
 }
 
-// of — контекст вызова msg: кто назвал агента и какой клиент его прислал.
+// of — контекст вызова: кто назвал агента, какой клиент его прислал и в каком
+// разговоре чата (h — заголовки запроса; им верят только у доверенной службы).
 // Клиент — этого вызова, а не последнего: у человека их бывает несколько сразу
 // (чат и Claude Code), ядро у них одно, и по имени, запомненному в ядре, вызов
 // одного записывался бы как вызов другого (P-1153). Современная ревизия
 // называет клиента в каждом запросе сама, прежняя — раз, в initialize; чей
 // сеанс сервер не помнит (перезапуск), о том в квитанции не сказано ничего.
-func (s *agentSession) of(who caller, sid string) context.Context {
+func (s *agentSession) of(who caller, h http.Header) context.Context {
+	sid := h.Get(headerSession)
 	var info json.RawMessage
 	s.mu.Lock()
 	for _, c := range s.clients {
@@ -275,5 +277,9 @@ func (s *agentSession) of(who caller, sid string) context.Context {
 		}
 	}
 	s.mu.Unlock()
-	return withClient(withVia(context.Background(), who.via), info)
+	ctx := withClient(withVia(context.Background(), who.via), info)
+	if who.via != "" {
+		ctx = withTalk(ctx, talkOf(h))
+	}
+	return ctx
 }

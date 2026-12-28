@@ -21,7 +21,7 @@ On this page:
 ## In short
 
 - **Every push** to master and every pull request runs all tests on Linux with a live PostgreSQL, the tests of the Windows and macOS programs on those systems, the installers on clean machines, the installation in Docker and the browser extension in Chrome. A release is published only when all of this passes.
-- **More than 4,600 bugs** were put into the code one at a time, in 94 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
+- **More than 4,800 bugs** were put into the code one at a time, in 98 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
 - **Simulations** crash the store, lose its disk and turn its clock at random places, and compare the result with a separate model of what must be there.
 - **A whole office** was played on one machine with real models, a real PostgreSQL, 1C and Jira. There was no change without a receipt, and no receipt of a change that was not there.
 - **A working day of that office** followed: 25 employees and four bots at once, two managers who decide, fourteen crashes and stops and 250 faults of the systems in 25 minutes. PostgreSQL and 1C were real that day; the seven systems with an HTTP API, Jira too, were stand-ins. Of 18,038 actions, 9,755 changed something, and every change in every system matched its receipt.
@@ -63,7 +63,11 @@ GitHub Actions runs these jobs ([`ci.yml`](../.github/workflows/ci.yml)):
 | `docker-pg` | Docker | an agent's change in PostgreSQL, its undo, a change past the server, the refusals |
 | `browser` | Chrome on Ubuntu 24.04 | the browser extension installed by group policy; the page that checks a proof, with the network off |
 
-Two more are started by hand: the checks on a live Jira Cloud (`jira-live.yml`), and the injected bugs of the Windows layer (`win-mutants.yml`, also on a pull request that touches this layer).
+Three more stand apart:
+
+- **Whole tasks of the chat's assistant** on the official image of Open WebUI 0.14.0 (`chat-live.yml`): on a pull request that touches the chat, and by hand. The model is a stand-in whose steps are written down.
+- The checks on a live Jira Cloud (`jira-live.yml`), by hand.
+- The injected bugs of the Windows layer (`win-mutants.yml`), by hand and on a pull request that touches this layer.
 
 CI skips the tests that ask a time-stamp service on the internet. They run by hand.
 
@@ -79,6 +83,8 @@ Before a large change is merged, AI agents read it in separate roles: one looks 
 | [Private check](private-requests.md) | Numbers, keys and the words of the company are found, also inside JSON, base64 and other encodings, and hidden in the receipts. The share of false findings in ordinary code stays under a limit | examples, random texts, a fuzz target, the source tree of Go itself | `internal/llmgate` |
 | [People, tokens](people-and-tokens.md), [rules](rules.md) | An error is named with its place. A broken new version of a file leaves the previous one in force. The first rule that matches decides | tests; files changed under running servers | `internal/users`, `internal/policy` |
 | [Chat](chat.md) | The person behind each request, their groups, the limit of a day, private questions | tests with the requests Open WebUI sends; a stand with the real Open WebUI | `internal/llmgate`, `experiments/open-webui` |
+| [Assistant of the chat](chat.md#how-the-agent-works) with the databases | A task goes to its end under the person's name, with their rights and limits. An answer given again changes nothing twice. A question whose databases are not there is not answered from memory | whole tasks on the real Open WebUI with PostgreSQL and a stand-in Jira: approvals, limits, a stop in the middle, servers that are away; the model has its steps written down | `scripts/chat-live.py`, `internal/mcpcore`, `internal/llmgate`, `cmd/esgate` (`installchat_test.go`) |
+| [Check of a model](cli.md#esgate-check-agent), `esgate check-agent` | A good model fits, and one that goes in circles, makes answers up, writes calls as text or says nothing does not | stand-ins for each kind of model | `internal/agentcheck`, `cmd/esgate` |
 | [Browser extension](browser.md) | A message and its files give a receipt, with the private numbers hidden | a real Chrome that types and clicks, stand-ins for the AI sites | `scripts/browser-check.sh` |
 | [Observation](observation.md) | Questions, answers, tools, who allowed an action | recorded logs of the real programs; live runs | `internal/llmgate` |
 | [Manager's page](manager-page.md), `esview` | Who sees what. A changed receipt is marked. The list in memory and the list in PostgreSQL give the same answers | tests of the server and its API; the page itself by hand in Chrome | `internal/view`, `cmd/esview` |
@@ -96,7 +102,7 @@ Before a large change is merged, AI agents read it in separate roles: one looks 
 | [Copy and witnesses](copy-and-witness.md) | Heads in a locked bucket, cosignatures, a witness that lost its state, a restore | the real programs on one machine; MinIO with Object Lock | `internal/ship`, `internal/cosign`, `internal/witness` |
 | [Page that checks a proof](check-in-browser.md) | The same answer as `esverify`, byte for byte. No script but its own, and no address to send to | the program taken out of the page; a real Chrome with the network off | `internal/verifypage`, `scripts/verifypage` |
 | [Journal for yourself](esme.md), `esme` | The undo gives the folder back byte for byte | hundreds of random changes in a row, on Linux, Windows and macOS | `internal/fileundo`, `cmd/esme` |
-| [Installers](install.md) | The services start with the rights that the installer gave. A second run keeps the settings, with what a person wrote into them. A mistake in a file stops the installer before it stops a service. The removal leaves nothing running | the scripts themselves on clean machines: 442 checks on Linux, 257 on Windows | `scripts/office-check.py`, `linux-check.py`, `windows-office.ps1`, `windows-check.ps1` |
+| [Installers](install.md) | The services start with the rights that the installer gave. A second run keeps the settings, with what a person wrote into them. A mistake in a file stops the installer before it stops a service. The removal leaves nothing running | the scripts themselves on clean machines: 466 checks on Linux, 257 on Windows | `scripts/office-check.py`, `linux-check.py`, `windows-office.ps1`, `windows-check.ps1` |
 | [Copy of the office server](backup.md), `esbackup` | Nobody's work stops while a copy is made. Nothing of a damaged copy is placed. A server from a copy says so in its journal, and an approval given before the failure does not work there | the scripts on a clean machine that is lost and built again; a stand with the real Open WebUI and 2 GB of documents | `scripts/backup-check.py` |
 | [Graphs](graphs.md) | Every query of every page is valid, in VictoriaMetrics and in Prometheus. The programs give every number a page asks for. The graphs say the same as the receipts of a played day, and the bars add up to the exact number | the script that writes the pages, on every push; a stand with a month of an office; the pages looked at by hand in Chrome | `scripts/dashboards.py --check`, `scripts/office-check.py --graphs` |
 | [Docker](install-docker.md) | The commands of the guide, to `VERIFIED` | the scripts below | `scripts/docker-check.sh`, `scripts/docker-check-pg.sh` |
@@ -112,7 +118,7 @@ Before a large change is merged, AI agents read it in separate roles: one looks 
 | Models of Anthropic and OpenAI | Claude Code and Codex, signed in with a person's subscription | the load of an office, long sessions, an API key in Claude Code or Codex |
 | Google Gemini | a plain request through the OpenAI-compatible address | tasks with tools: they did not work with Antigravity CLI |
 | A model on the office's own server | Ollama and LiteLLM with `qwen3:4b-instruct` | Codex with Ollama and no LiteLLM: Ollama refuses its requests |
-| Open WebUI | 0.14.0, by hand in Chrome | a real cloud behind the chat; in CI a stand-in answers for Open WebUI |
+| Open WebUI | 0.14.0: whole tasks of its assistant on every change of the chat, the pages by hand in Chrome | a real cloud behind the chat; in the checks of the installers a stand-in answers for Open WebUI |
 | ChatGPT and Claude in the browser | **nothing** | the extension ran on stand-ins of the sites, in a real Chrome |
 | Claude Code and Codex as clients of `esmcp` | both, with PostgreSQL, 1C and Jira | |
 | Other MCP clients | the official TypeScript and Python libraries | |
@@ -284,7 +290,7 @@ GWSIM_SEEDS=500 go test -timeout 0 -run TestSimulation ./internal/mcpcore/
 
 A green test run says that the tests pass. It does not say that they would notice a bug. So a script changes one place of the code at a time, such as a dropped check, two steps swapped or a forgotten flush, and runs the tests of that part. If a test fails, the bug is caught. If none fails, a test is missing and gets written, or the change changes nothing and leaves the set.
 
-There are **94 sets with more than 4,600 bugs** in [`scripts/mutations/`](../scripts/mutations/). The largest:
+There are **98 sets with more than 4,800 bugs** in [`scripts/mutations/`](../scripts/mutations/). The largest:
 
 | Set | Part of the code | Bugs |
 |---|---|---|
@@ -326,6 +332,8 @@ How to run a set and to add one: [Development](development.md#mutation-sets).
 - A real cloud that stops answering. The stand-ins refused the connection, stayed silent, broke off, answered `529` and reported an overload inside a stream.
 - Ollama without LiteLLM, with a context that holds a whole request of Claude Code, or with an answer that calls a tool.
 - The chat with a real cloud, and in browsers other than Chrome (Edge and Yandex Browser translate pages in their own way).
+- **How well a real model works as the chat's assistant.** In every check of the assistant the model is a stand-in with written steps: the checks show what happens around the model, not how clever it is. `esgate check-agent` asks a model of yours.
+- The assistant in a temporary conversation of Open WebUI, with its scheduled tasks and with its subagents.
 - The browser extension on the AI sites themselves, and in Firefox.
 - The Code tab of the Claude app in [observation](observation.md).
 - The VS Code extensions of Claude Code and Codex on a Linux machine that `essetup` set up.
@@ -383,6 +391,12 @@ sudo python3 scripts/linux-check.py dist --pg --chat
 
 ```sh
 sudo python3 scripts/backup-check.py dist
+```
+
+`chat-live.py` sets up an office with the real Open WebUI and gives its assistant whole tasks. It pulls the image of Open WebUI, more than a gigabyte, or takes the one that `--image` names:
+
+```sh
+sudo python3 scripts/chat-live.py dist
 ```
 
 On Windows, in PowerShell 7 as administrator, with `esgate`, `esview`, `esreceipt`, `escollect`, `esmcp`, `esapprove` and `essetup` built into `dist`:

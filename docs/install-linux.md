@@ -80,7 +80,7 @@ It asks a few questions. Enter takes the answer in brackets. Nothing is changed 
 1. **This server.** Its name or address, the certificate, the login of the first manager.
 2. **The office's own model.** The installer looks for one at the usual ports of Ollama and LiteLLM and names what it found. Without a model of your own, what is private goes to the cloud and is only marked. It also asks whether this model answers the agents while the cloud does not.
 3. **What agents may work with.** A PostgreSQL database, a system with an HTTP API, 1C, as many as you have. For each: who may change data there, and whether a person approves the changes. A PostgreSQL of this machine is found by itself: the installer names its databases and the tables of the one you choose.
-4. **The chat for the employees**, if there is Docker and a model.
+4. **The chat for the employees**, if there is Docker and a model. If the office has servers of step 3, the installer also asks whether the chat's people may [work with them there](chat.md#the-databases-in-the-chat).
 5. **The evidence store**, and who time-stamps it.
 6. **The graphs** of all this in Grafana, if there is Docker. The answer in brackets is no: they can be added any day.
 7. **The folder for the copies of this server**, on another disk or on another machine. Enter leaves it for later ([Step 7](#step-7-a-copy-every-night)).
@@ -325,6 +325,8 @@ Before the first step the installer checks what it can: the files it names, the 
 | `embeddings` | A model of Ollama that reads documents, such as `bge-m3` |
 | `cloud_url`, `cloud_key_file`, `cloud_models` | A model in the cloud: its API, the file with the key, the models to show |
 | `cloud_group`, `cloud_limit` | The group of the chat that may ask it, and the questions a day for each person |
+| `databases` | The servers above that [the chat's assistant](chat.md#the-databases-in-the-chat) works with, such as `pg-shop, jira`. It is the whole list: a server that is no longer in it is taken off the chat |
+| `agent_model`, `agent_steps` | The model of that assistant, and how many steps a question may take (30) |
 
 `[store]`, the evidence store: `time_stamps` (`digicert`, `nca` for the National Certification Authority of Kazakhstan, `local` for a trial without the internet), `backup` and `mirror` (folders on two other disks for the copy of the keyring and of the root keys, both secret), `months` (how long records are kept before their keys are offered for destruction; 24 by default, 0 is forever).
 

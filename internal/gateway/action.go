@@ -26,7 +26,13 @@ type Action struct {
 	Owner string `json:"owner,omitempty"`
 	// Via — доверенная служба, назвавшая человека Agent: вызов пришёл из чата, с
 	// её токеном (DECISIONS, п. 156). Нет — со своим токеном агента.
-	Via    string `json:"via,omitempty"`
+	Via string `json:"via,omitempty"`
+	// Session — разговор, в котором шёл вызов: у чата (Open WebUI) его номер, тот же,
+	// что session в квитанции запроса к модели (DECISIONS, п. 157). Нет — клиент его
+	// не назвал.
+	Session string `json:"session,omitempty"`
+	// Turn — какой ответ чата делал действие. Нет — вызов не из чата.
+	Turn   *Turn  `json:"turn,omitempty"`
 	Tool   string `json:"tool"`
 	Reason string `json:"reason,omitempty"`
 	// Outcome — committed, failed, refused (остановлено пределом), unknown
@@ -82,6 +88,18 @@ type Action struct {
 	// поверх (mcpcore.BodyOf). По ним сборщик поднимает тревогу (pginput
 	// читает их своими полями). Здесь — пока тело собирается.
 	Info map[string]any `json:"-"`
+}
+
+// Turn — место действия в разговоре чата (DECISIONS, п. 157): ответ, который его
+// делал, и сообщение, после которого стоит вопрос человека. Ответ, данный на тот же
+// вопрос заново, и ответ на вопрос, который человек исправил, стоят там же, где
+// прежний, а номер у них свой.
+type Turn struct {
+	// After — сообщение, после которого стоит вопрос; "" — вопрос первый в
+	// разговоре.
+	After string `json:"after,omitempty"`
+	// Answer — номер ответа.
+	Answer string `json:"answer"`
 }
 
 // ReadSize — сколько данных в ответе на чтение: строк (записей) и байт ответа.

@@ -231,6 +231,13 @@ decisions=$page_data/receipts/decisions.jsonl
 # (docs/postgres.md) он не трогает.
 page_ours() { grep -qs 'deploy/linux/install-mcp.sh' "$units/esapprove.service"; }
 
+# in_chat — помощник чата работает и с этим сервером (install-chat.sh --database).
+chat_json=$etc/chat/chat.json
+in_chat() {
+	[ -f "$chat_json" ] && python3 -I -c 'import json, sys
+sys.exit(0 if sys.argv[2] in (json.load(open(sys.argv[1], encoding="utf-8")).get("databases") or []) else 1)' "$chat_json" "$name" 2>/dev/null
+}
+
 if [ "$remove" -eq 1 ]; then
 	# Файлам новых сотрудников этот сервер больше не нужен (server.json; то же,
 	# что listed ниже: до него здесь ещё не дошло).
@@ -254,6 +261,7 @@ PY
 	else
 		say "no service $service"
 	fi
+	if in_chat; then say "the chat still has it: ./install-chat.sh --no-database $name takes it off its assistant"; fi
 	if ! ls "$units"/esmcp-*.service >/dev/null 2>&1; then
 		rm -f "$programs/esmcp"
 		# Одобрять больше нечего: серверов на машине не осталось.
@@ -1561,6 +1569,15 @@ if [ "$page" -eq 1 ] && [[ $page_check == *"nobody decides yet"* ]]; then
 	say "WARNING: a change that waits for a person has nobody to decide on it: run this script again with --approvers NAMES"
 else
 	while IFS= read -r line; do say "WARNING: $line"; done < <(printf '%s\n' "$check" | sed -n 's/^warning: //p')
+fi
+if in_chat; then
+	if grep -qsF "\"url\":\"$address\"" "$etc/chat/open-webui.env"; then
+		printf 'The chat:         its assistant works with this server too\n'
+	else
+		say "WARNING: the chat calls this server at its former address: run ./install-chat.sh again"
+	fi
+elif [ -f "$chat_json" ]; then
+	printf 'The chat:         ./install-chat.sh --database %s lets its people work with this server\n' "$name"
 fi
 if [ -n "$tab" ]; then printf 'Manager'"'"'s page:   the tab of actions in the databases, the server "%s"\n' "$tab"; fi
 if [ -n "$made" ]; then

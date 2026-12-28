@@ -51,6 +51,7 @@ esgate -config gate.json            run the gateway
 esgate users   COMMAND …            the list of people and their tokens
 esgate policy  show | can …         the rules, in words
 esgate cert    -name NAME …         a certificate for an office without a CA
+esgate check-agent -url URL …       can a model work with tools
 esgate fingerprint -values FILE …   fingerprints of the company's lists
 esgate browser -key FILE …          the browser extension
 ```
@@ -74,6 +75,7 @@ esgate browser -key FILE …          the browser extension
 | `add -name NAME -access view[,approve] -agent-access llm[,…]` | Puts a person and their agent on the list, each with a token of its own |
 | `issue -csv PEOPLE.csv` | The same for everybody in a table |
 | `access -name NAME [-access …] [-sees …]` | Changes what a person may use, with the same token |
+| `set -name NAME [-email …] [-department …]` | Changes a person's email or department, with the same token. An empty value takes it away |
 | `owner -name AGENT -owner NAME` | Names another person who answers for an agent |
 | `renew -name NAME` | A new token; the old one stops working |
 | `revoke -name NAME` | Takes the person off the list |
@@ -85,9 +87,9 @@ esgate browser -key FILE …          the browser extension
 | `-name NAME` | all but `issue`, `list` | 1 to 128 Latin letters, digits and `. _ @ -` |
 | `-access LIST` | `add`, `access` | What the entry may use, comma-separated: `llm` (the gateway), `view` (the manager's page), `approve` (the page of approvals), the name of a server before a database |
 | `-agent-access LIST` | `add` | The person's agent goes on the list too, as `NAME-agent`, and may use these. `-setup` then writes the agent's token, and the person's own is [for the browser](people-and-tokens.md#a-manager-and-their-agent) |
-| `-department D` | `add` | The person's department |
+| `-department D` | `add`, `set` | The person's department |
 | `-sees D1,D2` | `add`, `access` | The departments whose requests the person sees; `*` for all |
-| `-email E` | `add` | A service that signs people in itself names the person by it |
+| `-email E` | `add`, `set` | A service that signs people in itself names the person by it |
 | `-expires WHEN` | `add`, `renew`, `issue` | The term of the token: `2027-06-30`, an RFC 3339 time, or `90d`. Without it, no term |
 | `-owner NAME` | `add`, `owner` | The entry is an agent with a token of its own, and this person answers for it |
 | `-setup FILE` | `add`, `renew` | Also writes the employee's file for [`essetup`](#essetup). Refused for a person with `view` or `approve`: give their agent a token of its own |
@@ -108,6 +110,30 @@ esgate browser -key FILE …          the browser extension
 | `can -name NAME [-group G]… [-config …] [-file …]` | Prints what the rules let one person or agent do, and who may allow their large changes |
 
 `-file` reads that file instead of the one in the settings: check a new version before it replaces the old one.
+
+### esgate check-agent
+
+Checks whether a model can work with tools: find a record and change it, take three steps in a row, correct a call after an error, stop at a refusal, not make up what is not there. The tools go nowhere. [`install-chat.sh`](chat.md#not-every-model-can) runs it for the assistant of the chat; by itself it asks any model API:
+
+```sh
+esgate check-agent -url http://127.0.0.1:11434/v1 -model qwen3:8b
+```
+
+| Flag | What it does |
+|---|---|
+| `-url URL` | The API of the model, which speaks Chat Completions, up to `/chat/completions`. It may be a route of the gateway: `https://gate.office.example:8443/local` |
+| `-model ID` | The model, by the name the API lists |
+| `-runs N` | How many times each of the five tasks is done. Default: 3 |
+| `-within TIME` | How long all of it may take. Default: `5m`. What is done by then is judged |
+| `-language en` or `ru` | The language of the tasks. Default: `en` |
+| `-system FILE` | The words the assistant works with (its system prompt) |
+| `-key FILE` | The key of the API, one line: it goes into `Authorization` |
+| `-token FILE` | A token for the gateway, one line: it goes into `x-es-token` |
+| `-header "Name: value"` | One more header; give it once for each |
+| `-ca FILE` | The CA that issued the certificate of the gateway |
+| `-connect ADDRESS` | The address to connect to in place of the one that the name in `-url` leads to |
+
+Code 0: the model fits. 3: it slips, and the output says at what. 4: it calls no tools. 1: it could not be checked.
 
 ### esgate cert, fingerprint, browser
 

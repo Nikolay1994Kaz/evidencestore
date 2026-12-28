@@ -1,0 +1,262 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./cmd/esgate/"
+ ],
+ "run": "^Test(Steps|WhatIsAStep|AStep|Assistant|ToolPrefix|CheckChat|ConfigChat|Limit|Rules|Restore|ChatWords|ChatNote|Down.*Chat|ServiceRequests|MetricsRefusals|Metrics)",
+ "note": "Помощник чата, который ходит в базы, у шлюза (DECISIONS, п. 157): предел считает вопросы, а запрос, вернувший модели результаты инструментов, — шаг (P-1159), до chat_steps на вопрос и только у доверенной службы; вопрос помощнику, у которого нет ни одной его базы, модели не уходит, а о недостающих — строка под ответом (P-1162); настройки chat_agents и chat_steps, счёт после перезапуска.",
+ "mutations": [
+  {
+   "name": "G1 шаг задания — вопрос",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\tif p.ToolResults == 0 || p.TextCut {\n\t\treturn false\n\t}\n",
+   "new": "\treturn false\n"
+  },
+  {
+   "name": "G2 всякий запрос чата — шаг",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\tif p.ToolResults == 0 || p.TextCut {",
+   "new": "\tif p.TextCut {"
+  },
+  {
+   "name": "G4 обрезанный текст человека — шаг",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\tif p.ToolResults == 0 || p.TextCut {",
+   "new": "\tif p.ToolResults == 0 {"
+  },
+  {
+   "name": "G5 новый вопрос рядом с результатом — шаг",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\t\t\treturn false\n\t\t}\n\t}\n\treturn true\n}\n\n// openTo",
+   "new": "\t\t\treturn true\n\t\t}\n\t}\n\treturn true\n}\n\n// openTo"
+  },
+  {
+   "name": "G6 слова чата о пределе кругов — вопрос",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\t\"Tool use has stopped for this response.\",\n",
+   "new": ""
+  },
+  {
+   "name": "G7 слова чата о картинках — вопрос",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\t\"Here are the images from the tool results above.\",\n",
+   "new": ""
+  },
+  {
+   "name": "G8 шаг у личного токена тоже не в счёт",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tstep := via != \"\" && parsed.step()",
+   "new": "\tstep := parsed.step()"
+  },
+  {
+   "name": "G9 шагов без предела",
+   "file": "internal/llmgate/rules.go",
+   "old": "\tif c.steps[k] >= per*c.n[k] {",
+   "new": "\tif c.n[k] == 0 {"
+  },
+  {
+   "name": "G10 шаги без единого вопроса",
+   "file": "internal/llmgate/rules.go",
+   "old": "\tif c.steps[k] >= per*c.n[k] {",
+   "new": "\tif c.steps[k] >= per {"
+  },
+  {
+   "name": "G11 шагов на один больше",
+   "file": "internal/llmgate/rules.go",
+   "old": "\tif c.steps[k] >= per*c.n[k] {",
+   "new": "\tif c.steps[k] > per*c.n[k] {"
+  },
+  {
+   "name": "G12 шаги не считаются",
+   "file": "internal/llmgate/rules.go",
+   "old": "\tc.steps[k]++\n\treturn c.steps[k], true",
+   "new": "\treturn c.steps[k] + 1, true"
+  },
+  {
+   "name": "G13 шаг возвращается вопросом",
+   "file": "internal/llmgate/rules.go",
+   "old": "\tif t.step {\n\t\tof = c.steps\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "G14 шаги вчерашнего дня — и сегодня",
+   "file": "internal/llmgate/rules.go",
+   "old": "c.day, c.n, c.steps = day, map[countKey]int{}, map[countKey]int{}",
+   "new": "c.day, c.n = day, map[countKey]int{}"
+  },
+  {
+   "name": "G15 после перезапуска шаги забыты",
+   "file": "internal/llmgate/rules.go",
+   "old": "\t\tcase k.step:\n\t\t\tg.counts.steps[k.countKey] = n\n",
+   "new": "\t\tcase k.step:\n"
+  },
+  {
+   "name": "G16 после перезапуска шаги — вопросы",
+   "file": "internal/llmgate/rules.go",
+   "old": "\t\t\tg.counts.steps[k.countKey] = n\n",
+   "new": "\t\t\tg.counts.n[k.countKey] = n\n"
+  },
+  {
+   "name": "G17 строки с шагами при запуске не читаются",
+   "file": "internal/llmgate/rules.go",
+   "old": "[]byte(`\"uncounted\":`), ",
+   "new": ""
+  },
+  {
+   "name": "G18 шаг в квитанции не помечен",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\t\tpol.Uncounted, took = n, taken{day: today, step: true}",
+   "new": "\t\t\t\t_, took = n, taken{day: today, step: true}"
+  },
+  {
+   "name": "G19 шаг и в счёт, и не в счёт",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tif took.day == \"\" {\n",
+   "new": "\t\tif true {\n"
+  },
+  {
+   "name": "G20 помощника называет кто угодно",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\tif via == \"\" || model == \"\" {",
+   "new": "\tif model == \"\" {"
+  },
+  {
+   "name": "G21 помощник без баз спрашивает модель",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\tpol.Refused = refusedNoTools\n",
+   "new": ""
+  },
+  {
+   "name": "G22 нет одной из баз — отказ",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "len(lost) == len(a.Servers) {",
+   "new": "len(lost) > 0 {"
+  },
+  {
+   "name": "G23 служебный запрос чата тоже отказан",
+   "file": "internal/llmgate/llmgate.go",
+   "old": " && t.ep.kind == kindChat && chatTask(r.Header) == \"\" {",
+   "new": " && t.ep.kind == kindChat {"
+  },
+  {
+   "name": "G24 отказ правил заменён словами о базах",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "pol != nil && pol.Refused == \"\" && parsed.OK",
+   "new": "pol != nil && parsed.OK"
+  },
+  {
+   "name": "G25 инструмент похожего сервера — его",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\t\treturn '_'\n\t}, id) + \"_\"",
+   "new": "\t\treturn '_'\n\t}, id)"
+  },
+  {
+   "name": "G26 имя сервера не приводится к именам чата",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\t\treturn '_'\n\t}, id) + \"_\"",
+   "new": "\t\treturn r\n\t}, id) + \"_\""
+  },
+  {
+   "name": "G27 человеку без доступа говорят о связи",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\tif open, _ := who.openTo(lost); len(open) > 0 {",
+   "new": "\tif open, _ := who.openTo(lost); len(open) >= 0 {"
+  },
+  {
+   "name": "G28 человеку, которому открыто, говорят о доступе",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\tif open, _ := who.openTo(lost); len(open) > 0 {",
+   "new": "\tif open, _ := who.openTo(lost); len(open) > 99 {"
+  },
+  {
+   "name": "G29 под ответом нет строки о закрытой базе",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\tif len(shut) > 0 {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "G30 под ответом нет строки о базе без связи",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\tif len(open) > 0 {\n\t\tout.",
+   "new": "\tif false {\n\t\tout."
+  },
+  {
+   "name": "G31 ответ своей модели — без строки о недостающих",
+   "file": "internal/llmgate/down.go",
+   "old": ", lost: first.lost,",
+   "new": ","
+  },
+  {
+   "name": "G32 замена облаку не возвращает шаг",
+   "file": "internal/llmgate/down.go",
+   "old": "\tg.counts.undo(took, ex.user, ex.route)\n",
+   "new": ""
+  },
+  {
+   "name": "G33 замена облаку записана шагом",
+   "file": "internal/llmgate/down.go",
+   "old": "\t\tp.Count, p.Uncounted = 0, 0",
+   "new": "\t\tp.Count = 0"
+  },
+  {
+   "name": "G34 помощник назван дважды",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\t\tcase seen[a.Model]:\n",
+   "new": "\t\tcase false:\n"
+  },
+  {
+   "name": "G35 помощник без баз в настройках",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\t\tif len(a.Servers) == 0 {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "G36 имя помощника с пробелом",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\t\tcase !visible(a.Model, 256):",
+   "new": "\t\tcase a.Model == \"\":"
+  },
+  {
+   "name": "G37 база названа дважды",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "} else if slices.Contains(a.Servers[:j], s) {",
+   "new": "} else if j < 0 {"
+  },
+  {
+   "name": "G38 шагов в настройках сколько угодно",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "\tif steps < 0 || steps > maxChatSteps {",
+   "new": "\tif steps < 0 {"
+  },
+  {
+   "name": "G39 помощники без правил",
+   "file": "cmd/esgate/main.go",
+   "old": "\tif len(c.ChatAgents) > 0 && c.Policy == \"\" {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "G40 chat_steps 0 — как умолчание",
+   "file": "cmd/esgate/main.go",
+   "old": "\tif c.ChatSteps == nil {",
+   "new": "\tif c.ChatSteps == nil || *c.ChatSteps == 0 {"
+  },
+  {
+   "name": "G41 настройки до шлюза не доходят",
+   "file": "cmd/esgate/main.go",
+   "old": ", ChatAgents: cfg.ChatAgents, ChatSteps: cfg.chatSteps(),",
+   "new": ", ChatSteps: cfg.chatSteps(),"
+  },
+  {
+   "name": "G42 помощники не проверяются",
+   "file": "cmd/esgate/main.go",
+   "old": "\tif err := llmgate.CheckChatAgents(c.ChatAgents, c.chatSteps()); err != nil {",
+   "new": "\tif err := llmgate.CheckChatAgents(nil, c.chatSteps()); err != nil {"
+  },
+  {
+   "name": "G43 отказ без причины в числах",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\twhy = whyNoTools\n",
+   "new": ""
+  }
+ ]
+}

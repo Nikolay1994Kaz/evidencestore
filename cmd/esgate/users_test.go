@@ -959,6 +959,78 @@ func TestUsersAccess(t *testing.T) {
 	}
 }
 
+// ⭐ Почту и отдел человеку, который в списке уже есть, ставит команда, а не правка
+// файла руками: токен и права прежние, не названное в команде — как было, пустое —
+// снято. Список, который службы не примут, не пишется.
+func TestUsersSet(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "users.json")
+	add := func(args ...string) string {
+		t.Helper()
+		code, out, errs := usersRun(t, "", append([]string{"add", "-file", path}, args...)...)
+		if code != 0 {
+			t.Fatal(errs)
+		}
+		return strings.TrimSpace(out)
+	}
+	token := add("-name", "petrova", "-access", "llm,view", "-sees", "Склад")
+	add("-name", "ivanov", "-access", "llm", "-email", "ivanov@office.kz")
+	add("-name", "nightly", "-access", "llm", "-owner", "petrova")
+	add("-name", "webui", "-access", "llm", "-vouches", "X-OpenWebUI-User-Email", "-from", "127.0.0.1")
+	person := func() users.Person {
+		t.Helper()
+		f, err := users.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.People[f.Find("petrova")]
+	}
+	was := person()
+	for _, x := range []struct {
+		args              []string
+		email, department string
+		want              string
+	}{
+		{[]string{"-email", "p@office.kz"}, "p@office.kz", "", "petrova has email p@office.kz (it was none) now; the token is the same\n"},
+		{[]string{"-department", "Отдел продаж"}, "p@office.kz", "Отдел продаж", "petrova has department Отдел продаж (it was none) now; the token is the same\nnote: the rules go by the department"},
+		{[]string{"-email", "petrova@office.kz", "-department", "Склад"}, "petrova@office.kz", "Склад",
+			"petrova has email petrova@office.kz (it was p@office.kz) and department Склад (it was Отдел продаж) now; the token is the same\n"},
+		{[]string{"-department", ""}, "petrova@office.kz", "", "department none (it was Склад)"},
+		{[]string{"-email", ""}, "", "", "email none (it was petrova@office.kz)"},
+	} {
+		code, out, errs := usersRun(t, "", append([]string{"set", "-file", path, "-name", "petrova"}, x.args...)...)
+		if code != 0 || out != "" || !strings.Contains(errs, x.want) {
+			t.Fatalf("%q: %d %q %s; want %q", x.args, code, out, errs, x.want)
+		}
+		got := person()
+		if got.Email != x.email || got.Department != x.department || got.Token != was.Token || !slices.Equal(got.Access, was.Access) || !slices.Equal(got.Sees, was.Sees) {
+			t.Fatalf("%q: %+v", x.args, got)
+		}
+	}
+	if name, ok := who(t, path, "llm", token); name != "petrova" || !ok {
+		t.Errorf("the token of the person: %q %v", name, ok)
+	}
+	before, _ := os.ReadFile(path)
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"nothing to change":     {[]string{"-name", "petrova"}, "-name and what to change are required"},
+		"nobody named":          {[]string{"-email", "x@office.kz"}, "-name and what to change are required"},
+		"not on the list":       {[]string{"-name", "sidorov", "-email", "x@office.kz"}, "sidorov is not on the list"},
+		"somebody else's email": {[]string{"-name", "petrova", "-email", "IVANOV@office.kz"}, "the list would be wrong"},
+		"not an email":          {[]string{"-name", "petrova", "-email", "petrova"}, "the list would be wrong"},
+		"an email of an agent":  {[]string{"-name", "nightly", "-email", "n@office.kz"}, "the list would be wrong"},
+		"a service":             {[]string{"-name", "webui", "-department", "Склад"}, "the list would be wrong"},
+	} {
+		if code, _, errs := usersRun(t, "", append([]string{"set", "-file", path}, c.args...)...); code != 1 || !strings.Contains(errs, c.want) {
+			t.Errorf("%s: %d %s; want an error saying %q", name, code, errs, c.want)
+		}
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Error("a refused command changed the list")
+	}
+}
+
 // Таблицей — тоже: столбец «Ответственный»; тот, кто отвечает, может стоять
 // ниже своего агента, а ответственного не из списка таблица не проносит.
 func TestUsersIssueWithOwner(t *testing.T) {

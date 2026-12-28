@@ -828,31 +828,29 @@ func (ex *exchange) staying() bool {
 
 // fallBack — запрос к своей модели взамен попытки first, на которую облако не
 // ответило: клиенту до этого мига не ушло ничего. rb — квитанция попытки, body —
-// тело, каким его прислал клиент, day — сутки предела, в счёт которых попытка
-// попала; "" — не в счёт.
-func (g *Gateway) fallBack(w http.ResponseWriter, r *http.Request, t *target, first *exchange, rb requestBody, body []byte, day string) {
+// тело, каким его прислал клиент, took — что попытка заняла в счёте суток, who — кто
+// спрашивает.
+func (g *Gateway) fallBack(w http.ResponseWriter, r *http.Request, t *target, first *exchange, rb requestBody, body []byte, took taken, who person) {
 	if r.Context().Err() != nil {
 		return // клиент ушёл: отвечать некому
 	}
 	ex := &exchange{
 		g: g, req: newRequestID(), user: first.user, route: first.route, api: first.api, path: first.path, kind: first.kind, model: first.model,
 		stream: first.stream, session: first.session, agent: first.agent, class: first.class, came: first.came, start: g.cfg.Now(),
-		down: &DownNote{Why: first.again, Of: first.req},
+		down: &DownNote{Why: first.again, Of: first.req}, lost: first.lost,
 	}
-	ex.note = g.noteFor(ex, rb.Via)
+	ex.note = g.noteFor(ex, who)
 	send, modelSent := forLocal(t.route, body, rb.Encoding)
 	rb.Req, rb.Upstream, rb.ModelSent, rb.Down = ex.req, t.route.Private.Host, modelSent, ex.down
 	if rb.Policy != nil { // к своей модели запрос идёт не в счёт предела
 		p := *rb.Policy
-		p.Count = 0
+		p.Count, p.Uncounted = 0, 0
 		rb.Policy = &p
 	}
 	if !g.admit(w, ex, rb) {
 		return
 	}
-	if day != "" {
-		g.counts.undo(day, ex.user, ex.route)
-	}
+	g.counts.undo(took, ex.user, ex.route)
 	g.log.Warn("the model API did not take a request: it goes to the office's own model", "user", ex.user, "route", ex.route, "why", first.again, "tries", first.tries, "req", ex.req, "of", first.req)
 	g.pass(w, r, t, ex, send)
 }

@@ -23,15 +23,16 @@ import (
 
 // Почему отказано (esgate_refused_total{why}).
 const (
-	whyPath    = "path"    // путь или метод, которых у шлюза нет
-	whySender  = "sender"  // без имени отправителя или личного токена
-	whyVouch   = "vouch"   // доверенная служба не назвала того, кого шлюз пускает, или пришла не со своего адреса
-	whyBusy    = "busy"    // сверх max_requests
-	whyPerson  = "person"  // сверх max_requests_per_person
-	whyBody    = "body"    // тело не принято: велико, не дошло
-	whyReceipt = "receipt" // квитанция запроса не легла: запрос не передан
-	whyRule    = "rule"    // ни одно правило не пускает человека на маршрут
-	whyLimit   = "limit"   // предел правила в сутки исчерпан
+	whyPath    = "path"     // путь или метод, которых у шлюза нет
+	whySender  = "sender"   // без имени отправителя или личного токена
+	whyVouch   = "vouch"    // доверенная служба не назвала того, кого шлюз пускает, или пришла не со своего адреса
+	whyBusy    = "busy"     // сверх max_requests
+	whyPerson  = "person"   // сверх max_requests_per_person
+	whyBody    = "body"     // тело не принято: велико, не дошло
+	whyReceipt = "receipt"  // квитанция запроса не легла: запрос не передан
+	whyRule    = "rule"     // ни одно правило не пускает человека на маршрут
+	whyLimit   = "limit"    // предел правила в сутки исчерпан
+	whyNoTools = "no-tools" // помощник чата остался без инструментов своих баз
 )
 
 // stats — счёт шлюза.
@@ -126,7 +127,7 @@ func (s *stats) answered(route, to string, api API, status int, u *usageOut, too
 // refusals — все причины отказа, tokenKinds — все виды токенов, usualStatuses —
 // чем обычно отвечают API моделей: эти ряды есть и нулём (metrics.WithZeros).
 var (
-	refusals      = []string{whyPath, whySender, whyVouch, whyBusy, whyPerson, whyBody, whyReceipt, whyRule, whyLimit}
+	refusals      = []string{whyPath, whySender, whyVouch, whyBusy, whyPerson, whyBody, whyReceipt, whyRule, whyLimit, whyNoTools}
 	tokenKinds    = []string{"in", "cache", "out"}
 	usualStatuses = []string{"200", "400", "401", "403", "404", "413", "429", "500", "502", "503", "504", "529"}
 )

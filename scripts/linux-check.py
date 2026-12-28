@@ -47,8 +47,10 @@ PostgreSQL — и изменения базы: действие агента л�
 из чата доходит до своей модели и до облака под его именем; группа, предел в
 сутки и личное — как пишет установщик; своих инструментов чат модели не
 описывает, пока их не попросят, но приложенный документ и база знаний
-помощника до неё доходят; кто зарегистрировался сам, ждёт одобрения. Нужен
-Docker: без него шаг пропускается, а с --chat это отказ.
+помощника до неё доходят; кто зарегистрировался сам, ждёт одобрения. С --database
+(п. 157) в чате есть помощник, который сам ходит в базу под именем человека; ответ,
+данный заново, второй раз её не меняет. Задания целиком, на настоящем Open WebUI, —
+scripts/chat-live.py. Нужен Docker: без него шаг пропускается, а с --chat это отказ.
 """
 import atexit
 import glob
@@ -158,8 +160,18 @@ class Model(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("utf-8")
         SEEN.append({"path": self.path, "auth": self.headers.get("Authorization", ""), "headers": str(self.headers), "body": body,
                      "port": self.server.server_port})
+        message = {"role": "assistant", "content": MODELS[self.server.server_port][1]}
+        # Вопрос помощнику с базой (п. 157): модель просит изменение, а потом
+        # пересказывает, что ответил инструмент.
+        if "[pg]" in body:
+            last = json.loads(body)["messages"][-1]
+            if last["role"] == "tool":
+                message["content"] = "the tool said: " + last["content"]
+            else:
+                message = {"role": "assistant", "content": None, "tool_calls": [{"id": "call_1", "type": "function", "function": {
+                    "name": "pg-shop_execute", "arguments": json.dumps({"sql": "UPDATE prices SET price = price + 1 WHERE id = 150", "reason": "asked in the chat"})}}]}
         answer = json.dumps({"id": "chatcmpl-check", "object": "chat.completion", "created": 1, "model": "gpt-check",
-                             "choices": [{"index": 0, "message": {"role": "assistant", "content": MODELS[self.server.server_port][1]}, "finish_reason": "stop"}],
+                             "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
                              "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -1421,6 +1433,85 @@ else:
     paper = document(sidorova, "pereezd", "Переезд склада. Кодовое слово: ПОЛЯРНИК.")
     check(browser_tools(sidorova, "bazy", "какое кодовое слово у переезда?", files=[paper]) == 0 and "ПОЛЯРНИК" in SEEN[-1]["body"],
           "an assistant set to Native, as for a database, gets the document too, and no tools of the chat's own")
+    # Чат работает агентом (п. 157): база подключается одной командой, и в списке
+    # моделей появляется помощник, который ходит в неё под именем человека.
+    before = [read(f) for f in (GATE, USERS, ETC + "/chat/chat.json", ETC + "/chat/open-webui.env")]
+    code, text = run(chat, "--database", "nope")
+    check(code != 0 and "no MCP server of this name runs on this machine (there are" in text and "pg-shop" in text and
+          [read(f) for f in (GATE, USERS, ETC + "/chat/chat.json", ETC + "/chat/open-webui.env")] == before, "a database that is not on this machine is refused, with those that are, nothing written")
+    code, text = run(chat, "--no-database", "pg-shop")
+    check(code != 0 and "it has none" in text and [read(f) for f in (GATE, USERS, ETC + "/chat/chat.json", ETC + "/chat/open-webui.env")] == before, "so is one to take off that the chat does not have")
+    code, text = run("/usr/local/bin/esgate", "users", "set", "-name", "petrov", "-email", "petrov@office.example")
+    check(code == 0 and "petrov has email petrov@office.example (it was none) now; the token is the same" in text and mode(USERS) == "root:evidencestore 0640" and tools(petrov) is not None,
+          "esgate users set gives an employee on the list the email the chat names them by; their token works on")
+    code, text = run(chat, "--database", "pg-shop", "--agent-model", "office-model")
+    env_text, g = read(ETC + "/chat/open-webui.env"), json.loads(read(GATE))
+    webui = [u for u in json.loads(read(USERS))["users"] if u["name"] == "webui"][0]
+    check(code == 0 and "pg-shop: the server answers and knows the chat (https://localhost:8444/mcp)" in text and '"Помощник с базами" (office-agent): office-model with pg-shop' in text and
+          "petrov (pg-shop)" in text and "estk_" not in text, "--database pg-shop: the chat reaches the server, the assistant is made, and the last lines say who may use it")
+    check("the model office-model does not call tools: it answered by itself, without a tool" in text and "WARNING: the model office-model does not call tools" in text,
+          "its model gets training tasks through the gateway; this one cannot work with tools, which is a warning")
+    check(webui["access"] == ["llm", "pg-shop"] and g["chat_agents"] == [{"model": "office-agent", "servers": ["pg-shop"]}] and g["chat_steps"] == 30 and
+          "\nCHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS=30\n" in env_text and '"access_grants":[{"principal_type":"user"' in env_text and mode(USERS) == "root:evidencestore 0640",
+          "the chat's service may use the server; the gateway knows the assistant and its steps; the connection is there for everybody")
+    admin = signin("admin@office.example", password)
+    petrov_in_chat, sidorova = person(admin, "petrov", "user"), signin("sidorova@office.example", "Check-sidorova-1")
+    check("Помощник с базами" in chat_call("/api/models", petrov_in_chat)[1], "an employee sees the assistant in the list of models")
+
+    def agent_ask(token, content, chat_id="c1", answer="a1", after=""):
+        code, text = chat_ask(token, "office-agent", content, chat_id=chat_id, id=answer, parent_id=after)
+        return code, json.loads(text) if code == 200 else text
+
+    code, v = agent_ask(petrov_in_chat, "[pg] подними цену 150 на один")
+    n = [json.loads(line) for line in read(VAR + "/esmcp/pg-shop/receipts/receipts.jsonl").splitlines()][-1]["body"]
+    check(code == 200 and len(v["tool_results"]) == 1 and (n["agent"], n["via"], n["session"], n["outcome"], n["rows"]) == ("petrov", "webui", "c1", "committed", 1),
+          "asked in plain words, the assistant changes the database under the person's name: " + str(v)[:300])
+    if psql is not None:
+        check(psql("SELECT price FROM prices WHERE id = 150") == "101", "and the change is in the database")
+    code, v = agent_ask(petrov_in_chat, "[pg] подними цену 150 на один", answer="a2")
+    check(code == 200 and "again" in v["tool_results"][0] and (psql is None or psql("SELECT price FROM prices WHERE id = 150") == "101"),
+          "the same question answered again, as «Try again» does, does not change it once more: " + str(v)[:300])
+    code, v = agent_ask(petrov_in_chat, "[pg] и ещё на один", answer="a3", after="a2")
+    check(code == 200 and (psql is None or psql("SELECT price FROM prices WHERE id = 150") == "102"), "the next question does: " + str(v)[:300])
+    seen = len(SEEN)
+    code, v = agent_ask(sidorova, "[pg] подними цену 150 на один", chat_id="c2")
+    check(code == 403 and "вам не открыт" in v and "ИТ, вн. 204" in v and len(SEEN) == seen, "a person without the database: the model is not asked, and the words say whom to ask: " + str(v)[:300])
+    gate_pid, before = pid("esgate"), [read(f) for f in (GATE, USERS, ETC + "/chat/open-webui.env")]
+    code, text = run(chat)
+    check(code == 0 and pid("esgate") == gate_pid and [read(f) for f in (GATE, USERS, ETC + "/chat/open-webui.env")] == before and "office-model with pg-shop, as before" in text and
+          "work with tools?" not in text and "WARNING: the model office-model does not call tools" in text, "a run without parameters keeps it all: the model is not checked again, and the warning stays")
+    # Сервер базы и чат ставят разные установщики: о переезде сервера чат сам не узнает.
+    code, text = run(mcp, "--name", "pg-shop")
+    check(code == 0 and "The chat:         its assistant works with this server too" in text, "install-mcp.sh says that the chat has this server")
+    same = ["--name", "pg-shop", "--settings", pg if psql is None else live]
+    code, text = run(mcp, *same, "--port", "8451")
+    moved = code == 0 and "WARNING: the chat calls this server at its former address: run ./install-chat.sh again" in text
+    code, text = run(chat)
+    check(moved and code == 0 and "pg-shop: the server answers and knows the chat (https://localhost:8451/mcp)" in text,
+          "a server that moved to another port: install-mcp.sh says that the chat calls the former one, and a run of install-chat.sh brings the new one")
+    run(mcp, *same, "--port", "8444", quiet=True)
+    write(ETC + "/chat/extra.env", read(ETC + "/chat/extra.env") + "TOOL_SERVER_CONNECTIONS=[]\n")
+    code, text = run(chat)
+    check(code == 0 and "WARNING: /etc/evidencestore/chat/extra.env has TOOL_SERVER_CONNECTIONS, and it wins" in text, "connections written by hand in extra.env win, and the last lines say so")
+    write(ETC + "/chat/extra.env", read(ETC + "/chat/extra.env").replace("TOOL_SERVER_CONNECTIONS=[]\n", ""))
+    before = [read(f) for f in (GATE, USERS, ETC + "/chat/chat.json", ETC + "/chat/open-webui.env")]
+    code, text = run(chat, "--check-agent", "office-model")
+    check(code == 4 and "the model office-model does not call tools" in text and [read(f) for f in (GATE, USERS, ETC + "/chat/chat.json", ETC + "/chat/open-webui.env")] == before,
+          "--check-agent asks a model and changes nothing")
+    code, text = run(chat, "--no-database", "pg-shop")
+    webui, g = [u for u in json.loads(read(USERS))["users"] if u["name"] == "webui"][0], json.loads(read(GATE))
+    check(code == 0 and "has no server left and is switched off" in text and webui["access"] == ["llm"] and "chat_agents" not in g and "chat_steps" not in g and
+          "TOOL_SERVER_CONNECTIONS" not in read(ETC + "/chat/open-webui.env"), "--no-database takes it all off")
+    admin = signin("admin@office.example", password)
+    check("office-agent" not in chat_call("/api/models", admin)[1], "and the assistant is gone from the list")
+    run("systemctl", "stop", "esmcp-pg-shop", quiet=True)
+    code, text = run(chat, "--database", "pg-shop")
+    check(code != 0 and "pg-shop: NO answer from https://localhost:8444/mcp" in text and "does not reach pg-shop" in text and active("eschat"),
+          "a server that does not answer: the chat runs, and the installer ends with an error that names it")
+    run("systemctl", "start", "esmcp-pg-shop", quiet=True)
+    code, text = run(chat, "--no-database", "pg-shop")
+    run("/usr/local/bin/esgate", "users", "set", "-name", "petrov", "-email", "", quiet=True)
+    check(code == 0 and waits(lambda: tools(petrov) is not None), "the server is back, and the chat is without it again")
     # Локальная модель установщиком сервера — после чата: маршруты чата
     # остаются, как их записал его установщик.
     code, text = run(install, "--local-model", "http://localhost:18080/", "--private-model", "gpt-check")
@@ -1620,6 +1711,8 @@ code, text = run(mcp, "--name", "pg-shop")
 urls = [json.loads(read(ETC + "/esmcp/%s/mcp.json" % n))["approvals"]["url"] for n in ("pg-shop", "1c-trade")]
 check(code == 0 and urls == ["https://gate.office.example:8098/"] * 2 and active("esmcp-1c-trade"), "install-mcp.sh run again gives both the new address")
 check("https://gate.office.example:8444/mcp" in text and "<this server" not in text, "its last lines name the server as the office does (P-1002)")
+if os.path.exists(ETC + "/chat/chat.json"):
+    check("The chat:         ./install-chat.sh --database pg-shop lets its people work with this server" in text, "and say how the chat gets it")
 TLS = ssl.create_default_context(cafile=CA)
 check(fetch("https://localhost:8443/healthz", tries=30)[0] == 200 and serves(ETC + "/tls/tls.crt", 8444) and serves(ETC + "/tls/tls.crt", 8098),
       "the gateway answers with the new certificate, and the MCP server and the page of approvals, which were running, take it without a restart")

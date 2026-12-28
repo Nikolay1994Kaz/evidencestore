@@ -1,0 +1,411 @@
+{
+ "packages": [
+  "./cmd/esgate/"
+ ],
+ "run": "^TestInstallChat",
+ "note": "Программа внутри deploy/linux/install-chat.sh, которая решает, что записать чату, шлюзу и в список сотрудников (DECISIONS, п. 157): базы чата, помощник в списке его моделей, вход администратора без пароля, модель помощника, проверка пути до серверов. Её спрашивает cmd/esgate/installchat_test.go: нужен Linux и python3, root не нужен. Не покрыто мутациями: сам сценарий на bash — разбор параметров, порядок шагов, systemd и Docker, — его проверяют scripts/linux-check.py (шаг 5g), scripts/office-check.py, scripts/backup-check.py и, на настоящем Open WebUI, scripts/chat-live.py; серверы на петле (их служба ищется в /etc/systemd).",
+ "mutations": [
+  {
+   "name": "E1 --database заменяет прежние базы",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "p[\"databases\"] = [n for n in have if n not in drop] + [",
+   "new": "p[\"databases\"] = [n for n in have if 0] + ["
+  },
+  {
+   "name": "E2 --no-database ничего не снимает",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "p[\"databases\"] = [n for n in have if n not in drop] + [",
+   "new": "p[\"databases\"] = [n for n in have] + ["
+  },
+  {
+   "name": "E3 база, названная снова, — вторая",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "for n in dict.fromkeys(add) if n not in have]",
+   "new": "for n in dict.fromkeys(add)]"
+  },
+  {
+   "name": "E4 сервера на машине нет, а чату он дан",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if n not in here:\n            bad(\"--database",
+   "new": "        if False:\n            bad(\"--database"
+  },
+  {
+   "name": "E5 поставить и снять разом — можно",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if n in drop:\n",
+   "new": "        if False:\n"
+  },
+  {
+   "name": "E6 снята база, которой у чата нет",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if n not in have:\n            bad(\"--no-database",
+   "new": "        if False:\n            bad(\"--no-database"
+  },
+  {
+   "name": "E7 о снятом с машины сервере ни слова",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if n not in here:\n            print(\"== WARNING: the chat's server",
+   "new": "        if False:\n            print(\"== WARNING: the chat's server"
+  },
+  {
+   "name": "E8 кругов по умолчанию — сколько у самого чата",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "p.setdefault(\"agent_steps\", \"30\")",
+   "new": "p.setdefault(\"agent_steps\", \"1000\")"
+  },
+  {
+   "name": "E9 кругов сколько угодно",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    number(p[\"agent_steps\"], \"--agent-steps\", 1, 1000)\n",
+   "new": ""
+  },
+  {
+   "name": "E10 имя модели помощника из двух строк",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if not model_name(p.get(\"agent_model\", \"\")):",
+   "new": "    if False:"
+  },
+  {
+   "name": "E11 чат получает базу, которой на машине нет",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "return [(n, here[n]) for n in names if n in here]",
+   "new": "return [(n, here.get(n, \"\")) for n in names]"
+  },
+  {
+   "name": "E12 сервер в сети — без TLS",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "out = {n: \"https://%s:%s/mcp\"",
+   "new": "out = {n: \"http://%s:%s/mcp\""
+  },
+  {
+   "name": "E13 помощники, вписанные руками, пропадают",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "agents = [a for a in g.get(\"chat_agents\") or [] if a.get(\"model\") != ASSISTANT] + (",
+   "new": "agents = [] + ("
+  },
+  {
+   "name": "E14 прежняя запись о помощнике остаётся рядом",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "[a for a in g.get(\"chat_agents\") or [] if a.get(\"model\") != ASSISTANT]",
+   "new": "[a for a in g.get(\"chat_agents\") or []]"
+  },
+  {
+   "name": "E15 шлюз о помощнике не знает",
+   "file": "deploy/linux/install-chat.sh",
+   "old": " + ([{\"model\": ASSISTANT, \"servers\": names}] if names else [])",
+   "new": ""
+  },
+  {
+   "name": "E16 шлюз не знает, сколько кругов стоит чату",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        g[\"chat_steps\"] = int(p[\"agent_steps\"])\n",
+   "new": "        pass\n"
+  },
+  {
+   "name": "E17 помощник без баз остаётся у шлюза",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        g.pop(\"chat_agents\", None)\n",
+   "new": "        pass\n"
+  },
+  {
+   "name": "E18 шаги без помощника остаются у шлюза",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        g.pop(\"chat_steps\", None)\n",
+   "new": "        pass\n"
+  },
+  {
+   "name": "E19 чат не называет шлюзу помощника",
+   "file": "deploy/linux/install-chat.sh",
+   "old": ",\n               \"X-OpenWebUI-Model-Id\": \"{{MODEL_ID}}\"}",
+   "new": "}"
+  },
+  {
+   "name": "E20 чату не сказано, сколько кругов",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    lines.append(\"CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS=\" + p[\"agent_steps\"])\n",
+   "new": ""
+  },
+  {
+   "name": "E21 вызов из чата не ждёт решения человека",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "{\"X-ES-Wait\": \"86400\", ",
+   "new": "{"
+  },
+  {
+   "name": "E22 сервер не узнаёт ответ, данный заново",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"86400\", \"X-OpenWebUI-User-Message-Parent-Id\": \"{{USER_MESSAGE_PARENT_ID}}\"}",
+   "new": "\"86400\"}"
+  },
+  {
+   "name": "E23 подключение видит только администратор",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"config\": {\"enable\": True, \"access_grants\": [{\"principal_type\": \"user\", \"principal_id\": \"*\", \"permission\": \"read\"}]}",
+   "new": "\"config\": {\"enable\": True}"
+  },
+  {
+   "name": "E24 подключение без токена службы",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"auth_type\": \"bearer\", \"key\": one_line(token_file),",
+   "new": "\"auth_type\": \"bearer\", \"key\": \"\","
+  },
+  {
+   "name": "E25 подключений в окружении нет",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if tools:\n",
+   "new": "    if False:\n"
+  },
+  {
+   "name": "E26 обычные разговоры — в режиме Native",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "{\"function_calling\":\"legacy\"}",
+   "new": "{\"function_calling\":\"native\"}"
+  },
+  {
+   "name": "E27 доступ, вписанный руками, пропадает",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "want = [a for a in have if a in now or a not in before]",
+   "new": "want = [a for a in have if a in now or a == \"llm\"]"
+  },
+  {
+   "name": "E28 доступ к снятой базе остаётся",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "want = [a for a in have if a in now or a not in before]",
+   "new": "want = list(have)"
+  },
+  {
+   "name": "E29 служба чата без моделей",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "want += [n for n in [\"llm\"] + now if n not in want]",
+   "new": "want += [n for n in now if n not in want]"
+  },
+  {
+   "name": "E30 список переписывается каждый запуск",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    return 3 if want == have else 0",
+   "new": "    return 0"
+  },
+  {
+   "name": "E31 служба чата — среди людей",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if mine and not u.get(\"vouches\") and not u.get(\"owner\"):",
+   "new": "if mine and not u.get(\"owner\"):"
+  },
+  {
+   "name": "E32 агент сотрудника — среди людей",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if mine and not u.get(\"vouches\") and not u.get(\"owner\"):",
+   "new": "if mine and not u.get(\"vouches\"):"
+  },
+  {
+   "name": "E33 человек без почты — готов",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "(ready if u.get(\"email\") else mute).append(",
+   "new": "ready.append("
+  },
+  {
+   "name": "E34 помощник на модели, читающей документы",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "talk = [i for i in ids or [] if not reads or i.split(\":\")[0] != reads]",
+   "new": "talk = list(ids or [])"
+  },
+  {
+   "name": "E35 из двух моделей берётся первая",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if len(talk) != 1 or \"*\" in talk[0]:",
+   "new": "if not talk:"
+  },
+  {
+   "name": "E36 выбранная модель не записана",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        p[\"agent_model\"] = agent\n        save(plan_path, p)\n",
+   "new": "        pass\n"
+  },
+  {
+   "name": "E37 модель, которой чат не показывает, — годится",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "((\"--default-model\", default), (\"--agent-model\", agent)):",
+   "new": "((\"--default-model\", default),):"
+  },
+  {
+   "name": "E38 помощник не на той модели, с которой начинается разговор",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "(default_model(p) or private if p.get(\"databases\") else \"\")",
+   "new": "(private if p.get(\"databases\") else \"\")"
+  },
+  {
+   "name": "E39 свою модель спрашивают облаком",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "return \"local\" if model in ids or p.get(\"cloud_models\") else \"cloud\"",
+   "new": "return \"cloud\""
+  },
+  {
+   "name": "E40 модель облака спрашивают у своей",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if model in p.get(\"cloud_models\", []):\n        return \"cloud\"",
+   "new": "    if model in p.get(\"cloud_models\", []):\n        return \"local\""
+  },
+  {
+   "name": "E41 базу чата не прочесть — людей в ней нет",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    except Exception:\n        return True",
+   "new": "    except Exception:\n        return False"
+  },
+  {
+   "name": "E42 база без таблицы людей — с людьми",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "name = 'user'\").fetchone():\n                return False",
+   "new": "name = 'user'\").fetchone():\n                return True"
+  },
+  {
+   "name": "E43 пустая таблица — с людьми",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "return c.execute(\"SELECT 1 FROM user LIMIT 1\").fetchone() is not None",
+   "new": "return True"
+  },
+  {
+   "name": "E44 вход не первым администратором",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "ORDER BY u.created_at LIMIT 1",
+   "new": "ORDER BY u.created_at DESC LIMIT 1"
+  },
+  {
+   "name": "E45 вход на месяц",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"exp\": now + 300,",
+   "new": "\"exp\": now + 2592000,"
+  },
+  {
+   "name": "E46 вход кем придётся",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "WHERE u.role = 'admin' ORDER BY",
+   "new": "ORDER BY"
+  },
+  {
+   "name": "E47 правленное администратором чата переписано",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if m is None or force == \"1\" or now == was.get(key) or",
+   "new": "if True or now == was.get(key) or"
+  },
+  {
+   "name": "E48 --force слов не возвращает",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if m is None or force == \"1\" or now == was.get(key) or",
+   "new": "if m is None or now == was.get(key) or"
+  },
+  {
+   "name": "E49 названная сейчас модель не главнее правленной",
+   "file": "deploy/linux/install-chat.sh",
+   "old": " or key == \"model\" and model_given == \"1\":",
+   "new": ":"
+  },
+  {
+   "name": "E50 инструменты, добавленные администратором, пропадают",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "meta[\"toolIds\"] = tools + [t for t in wired(names) if t not in tools]",
+   "new": "meta[\"toolIds\"] = wired(names)"
+  },
+  {
+   "name": "E51 инструменты снятой базы остаются",
+   "file": "deploy/linux/install-chat.sh",
+   "old": " if t not in wired(was.get(\"servers\") or [])]",
+   "new": "]"
+  },
+  {
+   "name": "E52 собственные инструменты чата включены",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "dict({\"builtin_tools\": False, \"file_context\": True}",
+   "new": "dict({\"builtin_tools\": True, \"file_context\": True}"
+  },
+  {
+   "name": "E53 документ до помощника не доходит",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "dict({\"builtin_tools\": False, \"file_context\": True}",
+   "new": "dict({\"builtin_tools\": False, \"file_context\": False}"
+  },
+  {
+   "name": "E54 помощник без режима Native",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "params[\"function_calling\"] = \"native\"",
+   "new": "params[\"function_calling\"] = \"legacy\""
+  },
+  {
+   "name": "E55 помощника видит только администратор",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "(m or {}).get(\"access_grants\") or [{\"principal_type\": \"user\", \"principal_id\": \"*\", \"permission\": \"read\"}]}",
+   "new": "(m or {}).get(\"access_grants\") or []}"
+  },
+  {
+   "name": "E56 помощник пишется каждый запуск",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if not same:\n",
+   "new": "        if True:\n"
+  },
+  {
+   "name": "E57 помощник без баз включён",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"active\": bool(names),",
+   "new": "\"active\": True,"
+  },
+  {
+   "name": "E58 чат помощника не показывает, а сказано «есть»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if body[\"is_active\"] and ASSISTANT not in ids:",
+   "new": "if False:"
+  },
+  {
+   "name": "E59 ошибка чата — как «помощника нет»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "            if e.code != 404:\n",
+   "new": "            if False:\n"
+  },
+  {
+   "name": "E60 что записано, не помнится",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    chat[\"assistant\"] = want\n    save(chat_path, chat)\n",
+   "new": ""
+  },
+  {
+   "name": "E61 любой отказ — «чат известен»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "known = code == 403 and \"did not name the person\" in text",
+   "new": "known = code == 403"
+  },
+  {
+   "name": "E62 прежний сервер — дошёл",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        failed.append(n)\n        if code == 0:",
+   "new": "        failed += [n] * (code != 200)\n        if code == 0:"
+  },
+  {
+   "name": "E63 стук без токена",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"Authorization\": \"Bearer \" + token})\n        r = c",
+   "new": "\"X-None\": \"\" + token[:0]})\n        r = c"
+  },
+  {
+   "name": "E64 сертификату сервера верят любому",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "ctx = ssl.create_default_context(cafile=bundle if os.path.exists(bundle) else None)\n            c.sock",
+   "new": "ctx = unverified()\n            c.sock"
+  },
+  {
+   "name": "E65 в шагах руками нет главного",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "                 \"  7. Features: Preload files on, Builtin Tools off\",\n",
+   "new": ""
+  },
+  {
+   "name": "E66 слова помощнику — всегда на английском",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "f.write(ASSISTANT_WORDS[load(a[0])[\"language\"]])",
+   "new": "f.write(ASSISTANT_WORDS[\"en\"])"
+  },
+  {
+   "name": "E67 следующий запуск забывает, каким оставил помощника",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    p = load(old_path) if os.path.exists(old_path) else {}\n    had_cloud",
+   "new": "    p = {k: v for k, v in (load(old_path) if os.path.exists(old_path) else {}).items() if k != \"assistant\"}\n    had_cloud"
+  }
+ ]
+}

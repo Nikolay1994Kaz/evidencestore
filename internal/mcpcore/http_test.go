@@ -324,6 +324,55 @@ func TestCutText(t *testing.T) {
 	}
 }
 
+// ⭐ P-1160: пока у человека идёт долгий вызов, его второй разговор начинается сразу:
+// приветствие и список инструментов очереди не ждут, а вызов инструмента — ждёт. Список
+// — по тем же правилам, что у вызовов.
+func TestHTTPGreetsWhileACallRuns(t *testing.T) {
+	th := newTestHTTP(t, "ivanov")
+	gate := newGate()
+	th.adapter = func(string) *fakeAdapter { return &fakeAdapter{gate: gate} }
+	auth := "Authorization: Bearer tok-ivanov"
+	long, next := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+	call := func(args string, done chan<- *httptest.ResponseRecorder) {
+		body, hdr := modernCall("query", args)
+		done <- th.post(body, append(hdr, auth)...)
+	}
+	go call(`{"sql":"SELECT pg_sleep(10)"}`, long)
+	<-gate.in
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	for method, want := range map[string]string{
+		`"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"mcp","version":"1"}}`: `"instructions":"A test system."`,
+		`"tools/list"`:             `"name":"execute"`,
+		`"ping"`:                   `"result":{}`,
+		`"server/discover"`:        `"supportedVersions"`,
+		`"tools/list","params":{}`: `"name":"query"`,
+	} {
+		go func() { answers <- th.post(`{"jsonrpc":"2.0","id":1,"method":`+method+`}`, auth) }()
+		if w := waitPost(t, answers); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%s while a call runs: %d %s", method, w.Code, w.Body.String())
+		} else if strings.HasPrefix(method, `"initialize"`) && w.Header().Get(headerSession) == "" {
+			t.Error("initialize gives no session")
+		}
+	}
+	go call(`{"sql":"SELECT 1"}`, next)
+	select {
+	case w := <-next:
+		t.Fatalf("a second call went past the queue: %s", w.Body.String())
+	case <-time.After(50 * time.Millisecond):
+	}
+	gate.out <- struct{}{}
+	for _, done := range []chan *httptest.ResponseRecorder{long, next} {
+		if w := waitPost(t, done); w.Code != http.StatusOK {
+			t.Errorf("a call: %d %s", w.Code, w.Body.String())
+		}
+	}
+	// Останавливаясь, сервер не начинает и этого.
+	th.h.Drain()
+	if w := th.post(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, auth); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("tools/list of a server that stops: %d %s", w.Code, w.Body.String())
+	}
+}
+
 // P-526: вызовов одного агента на сервере — не больше maxAgentCalls. Сверх —
 // 429 сразу, тело не читается: иначе агент своим токеном держал бы в памяти
 // сколько угодно тел, ждущих его очереди, и служба упала бы для всех. Другой

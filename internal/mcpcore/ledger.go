@@ -49,6 +49,10 @@ const (
 	// он мог не узнать (repeat.go): второй раз не послано, номер первого — в
 	// Action.Repeats.
 	CauseRepeated = "repeated"
+	// CauseAskedAgain — действие шло в ответе чата, который человек попросил
+	// заново, а прежний ответ на этом месте разговора данные уже изменил
+	// (again.go, п. 157): номер его действия — в Action.Repeats.
+	CauseAskedAgain = "asked-again"
 )
 
 // ByRules — отказ по правилам: причина cause — одна из CauseNoRule,

@@ -1,0 +1,47 @@
+# Чат-агент целиком на настоящем Open WebUI (scripts/chat-live.py; DECISIONS,
+# п. 157): офис ставят установщики, чат — из образа, который назвал
+# install-chat.sh, люди пишут в чат задания, а проверка смотрит, что стало в базе, в
+# квитанциях и на экране. Шаги модели записаны: ключей и облака не нужно.
+#
+# Отдельно от ci.yml: образ — несколько гигабайт, и нужен он только тому, что
+# касается чата. Идёт на pull request с такими файлами и по кнопке «Run workflow».
+name: chat-live
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/chat-live.yml"
+      - "deploy/linux/install-chat.sh"
+      - "deploy/linux/install-mcp.sh"
+      - "deploy/linux/install-server.sh"
+      - "scripts/chat-live.py"
+      - "internal/llmgate/**"
+      - "internal/mcpcore/**"
+      - "internal/mcpserver/**"
+      - "internal/mcphttp/**"
+      - "internal/agentcheck/**"
+      - "internal/users/**"
+      - "cmd/esgate/**"
+      - "cmd/esmcp/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chat-live-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chat-live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: mkdir -p dist && go build -o dist/ ./cmd/esgate ./cmd/esview ./cmd/esreceipt ./cmd/esmcp ./cmd/esapprove ./cmd/essetup ./cmd/evidencestore ./cmd/escollect ./cmd/esverify ./cmd/esundo
+      - run: sudo python3 scripts/chat-live.py dist

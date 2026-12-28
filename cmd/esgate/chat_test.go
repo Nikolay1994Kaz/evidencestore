@@ -60,6 +60,10 @@ func TestConfigChatRefusals(t *testing.T) {
 		{"a contact of two lines", `{"chat_language": "ru", "chat_contact": "IT\nвн. 204", ` + paths + `}`, "control character"},
 		{"a long contact", `{"chat_language": "ru", "chat_contact": "` + strings.Repeat("я", 201) + `", ` + paths + `}`, "longer than 200"},
 		{"the note as a word", `{"chat_note": "yes", ` + paths + `}`, "chat_note"},
+		{"an assistant without rules", `{"chat_agents": [{"model": "a", "servers": ["pg-shop"]}], ` + paths + `}`, "chat_agents without policy"},
+		{"an assistant without systems", `{"chat_agents": [{"model": "a"}], ` + paths + `}`, "chat_agents[0]: servers: name the connections"},
+		{"an assistant with a slip", `{"chat_agents": [{"modle": "a", "servers": ["pg-shop"]}], ` + paths + `}`, "modle"},
+		{"too many steps", `{"chat_steps": 1025, ` + paths + `}`, "chat_steps 1025: 0 to 1024"},
 	} {
 		_, err := loadConfig(writeConfig(t, c.body))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -145,5 +149,54 @@ func TestOpenWebUIChatEnvExample(t *testing.T) {
 	if b.ID == nil || *b.ID == "" || b.Type == nil || *b.Type != "info" || b.Content == nil || *b.Content == "" ||
 		b.Dismissible == nil || *b.Dismissible || b.Timestamp == nil {
 		t.Errorf("the banner: %s", env["WEBUI_BANNERS"])
+	}
+}
+
+// ⭐ Помощник чата и шаги его заданий (п. 157): -check называет помощника, его системы и
+// сколько шагов на вопрос не в счёте предела; до шлюза доходит то же самое. Без
+// chat_steps — умолчание, а не ноль: шаги не должны съедать предел и там, где настройки
+// писали раньше.
+func TestCheckChatAgent(t *testing.T) {
+	const assistant = `"chat_agents": [{"model": "office-agent", "servers": ["pg-shop", "jira"]}], `
+	const about = "the chat's assistant office-agent works with pg-shop, jira: a question that comes without a tool of any of them is not asked, and an answer says which it did not reach"
+	const steps = "the limit of a day counts the questions of the chat's people: a request with the results of tools is a step of its question, up to "
+	for name, c := range map[string]struct {
+		add   string
+		lines []string
+		n     int
+	}{
+		"an assistant":         {assistant, []string{about, steps + "30 for each"}, 30},
+		"another number":       {assistant + `"chat_steps": 7, `, []string{about, steps + "7 for each"}, 7},
+		"every request counts": {`"chat_steps": 0, `, []string{"every request of the chat counts toward the limit of a day, those with the results of tools too"}, 0},
+		"nothing about a chat": {"", nil, 30},
+	} {
+		_, path := policyBench(t)
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(strings.Replace(string(body), `"users_file"`, c.add+`"users_file"`, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := loadConfig(path)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_, lines, err := check(cfg, path)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var got []string
+		for _, l := range lines {
+			if strings.Contains(l, "chat") {
+				got = append(got, l)
+			}
+		}
+		if strings.Join(got, "\n") != strings.Join(c.lines, "\n") {
+			t.Errorf("%s: lines %q, want %q", name, got, c.lines)
+		}
+		if gc := gateConfig(cfg, nil, nil, nil); gc.ChatSteps != c.n || len(gc.ChatAgents) != strings.Count(c.add, "office-agent") {
+			t.Errorf("%s: %d steps and %d assistants reach the gateway", name, gc.ChatSteps, len(gc.ChatAgents))
+		}
 	}
 }

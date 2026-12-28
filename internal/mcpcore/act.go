@@ -250,11 +250,13 @@ var slowAnswer = 10 * time.Second
 //  4. время — после замка: частота считается по нему;
 //  5. предел частоты: отказ refused/rate, тревога людям не чаще раза в
 //     минуту (alerted);
-//  6. функция адаптера fn;
-//  7. квитанция исхода (сторож: зафиксировано без намерения — no-intent и
+//  6. ответ чата, который попросили заново: прежний уже изменил данные —
+//     отказ refused/asked-again (again.go);
+//  7. функция адаптера fn;
+//  8. квитанция исхода (сторож: зафиксировано без намерения — no-intent и
 //     ERROR); не записалась — ERROR в журнал и ответ агенту «its receipt
 //     could not be written»;
-//  8. ответ: nil — зафиксировано (текст успеха — у адаптера), иначе Ended.
+//  9. ответ: nil — зафиксировано (текст успеха — у адаптера), иначе Ended.
 //
 // fn вернула NotStarted — квитанции исхода нет, ответ — её ошибка как есть.
 func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) error) error {
@@ -262,7 +264,7 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 	a := b.Common()
 	a.ActionID = c.cfg.NewID()
 	a.Agent, a.Tool, a.Client, a.Outcome = c.adapter.Settings().Agent, tool, c.client, "failed"
-	a.Policy, a.Owner, a.Via = c.policyRef(), c.owner(), c.via
+	a.Policy, a.Owner, a.Via, a.Session, a.Turn = c.policyRef(), c.owner(), c.via, c.talk.session, c.talk.turn
 	unlock, err := c.ActionLock(ctx)
 	if err != nil {
 		return &Ended{ActionID: a.ActionID, Outcome: a.Outcome, Stage: StageLock, Err: err}
@@ -298,7 +300,9 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 	err = c.throttle(b)
 	if err == nil {
 		stage = StageRan
-		err = fn(st)
+		if err = c.askedAgain(b); err == nil {
+			err = fn(st)
+		}
 		if st.notStarted && !st.intent {
 			return err
 		}
@@ -396,7 +400,7 @@ func (c *Core) note(tool string, b Body, err error) error {
 	a := b.Common()
 	a.ActionID, a.Time = c.cfg.NewID(), c.now().UTC().Format(time.RFC3339Nano)
 	a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client
-	a.Policy, a.Owner, a.Via = c.policyRef(), c.owner(), c.via
+	a.Policy, a.Owner, a.Via, a.Session, a.Turn = c.policyRef(), c.owner(), c.via, c.talk.session, c.talk.turn
 	if err != nil {
 		a.Error = err.Error()
 	}

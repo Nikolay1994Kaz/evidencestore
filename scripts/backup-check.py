@@ -196,9 +196,16 @@ class Stub(BaseHTTPRequestHandler):
         self.answer(204, None)
 
     def do_POST(self):
-        self.body()
+        last = (self.body().get("messages") or [{}])[-1]
+        said = {"role": "assistant", "content": "answered in the office"}
+        # Вопрос помощнику с базами: модель просит инструмент, потом пересказывает ответ.
+        if "[agent]" in str(last.get("content")):
+            said = {"role": "assistant", "content": None, "tool_calls": [{"id": "call_1", "type": "function", "function": {
+                "name": "pg-shop_query", "arguments": json.dumps({"sql": "SELECT count(*) FROM orders"})}}]}
+        elif last.get("role") == "tool":
+            said["content"] = "the database said: " + last["content"]
         self.answer(200, {"id": "c1", "object": "chat.completion", "created": 1, "model": "qwen3:8b",
-                          "choices": [{"index": 0, "message": {"role": "assistant", "content": "answered in the office"}, "finish_reason": "stop"}],
+                          "choices": [{"index": 0, "message": said, "finish_reason": "stop"}],
                           "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}})
 
 
@@ -412,6 +419,15 @@ def everybody(carry, tokens):
     return {n: Person(n, t, f["ca"], ports) for n, t in tokens.items()}
 
 
+def agent_reads(admin, me):
+    """Помощник чата с базами (DECISIONS, п. 157) сходил в базу под именем человека."""
+    if '"office-agent"' not in json.dumps(admin.call("/api/models")):
+        return False
+    said = me.call("/api/chat/completions", {"model": "office-agent", "messages": [{"role": "user", "content": "[agent] how many orders are there?"}], "stream": False})
+    last = [json.loads(line)["body"] for line in read(VAR + "/esmcp/pg-shop/receipts/receipts.jsonl").splitlines()][-1]
+    return "the database said" in json.dumps(said) and (last["agent"], last.get("via"), last["outcome"]) == ("ivanov", "webui", "read")
+
+
 def first(dist, carry, far):
     """Офис, его копия и то, что было после неё. Ответ — что помнят люди."""
     install, work = dist + "/install.sh", os.path.dirname(dist)
@@ -422,7 +438,7 @@ def first(dist, carry, far):
     if chat and os.environ.get("ES_CHAT") != "real":
         image = re.search(r'^IMAGE = "(\S+)"', read(ROOT + "/deploy/linux/install-chat.sh"), re.M)[1]
         check(run("docker", "build", "-q", "-t", image, ROOT + "/scripts/chat-stub")[0] == 0, "the stub of the chat is built")
-    more = "" if far else "\n[chat]\nadmin = admin@office.example\nmodels = qwen3:8b\nport = %d\n\n[store]\ntime_stamps = local\n" % CHAT
+    more = "" if far else "\n[chat]\nadmin = admin@office.example\nmodels = qwen3:8b\nport = %d\ndatabases = pg-shop, jira\n\n[store]\ntime_stamps = local\n" % CHAT
     ini = write(work + "/office.ini", ANSWERS % {
         "mark": MARK, "pg": "\n".join(x.replace("=", " = ") for x in PG.split() if not x.startswith("user=")) or "port = " + psql("SHOW port", "postgres"),
         "prepare": "no" if PG else "yes", "undo": "no" if far or PG else "yes", "work": carry, "more": more, "copies": COPIES})
@@ -486,6 +502,7 @@ def first(dist, carry, far):
         form = "--es\r\nContent-Disposition: form-data; name=\"file\"; filename=\"plan.txt\"\r\nContent-Type: text/plain\r\n\r\nThe code word is POLARNIK.\r\n--es--\r\n"
         paper = me.call("/api/v1/files/", form.encode(), **{"Content-Type": "multipart/form-data; boundary=es"})
         check("answered in the office" in json.dumps(said) and talk.get("id") and paper.get("id"), "a person talks in the chat, keeps the conversation and a document")
+        check(agent_reads(admin, me), "and the chat's assistant reads the database for them")
         state.update(talk=talk["id"], paper=paper["id"])
         with open(VAR + "/chat/uploads/big.bin", "wb") as f:  # чтобы копия шла не мгновение
             for _ in range(int(os.environ.get("ES_BIG", "300"))):
@@ -750,6 +767,7 @@ def after(dist, carry, state, left):
         talk, paper = me.call("/api/v1/chats/" + state["talk"]), me.call("/api/v1/files/" + state["paper"] + "/content")
         said = me.call("/api/chat/completions", {"model": "qwen3:8b", "messages": [{"role": "user", "content": "a question in the restored chat"}], "stream": False})
         check(admin.head and "Before the copy" in json.dumps(talk) and "POLARNIK" in paper and "answered in the office" in json.dumps(said), "the chat: the accounts, the conversation, the document, and a new answer")
+        check(agent_reads(admin, me), "its assistant is there, with the databases it had, and reads for the person who asks")
 
     # Квитанции: цепочка цела, а место, где кончилась копия, названо.
     key = run(BIN + "/esreceipt", "pubkey", "-key", VAR + "/esgate/keys/gate.key", quiet=True)[1].strip()

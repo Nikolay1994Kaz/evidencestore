@@ -287,8 +287,10 @@ type Policy struct {
 	Version string `json:"version"`
 	Rule    int    `json:"rule,omitempty"`
 	Count   int    `json:"count,omitempty"`
-	Limit   int    `json:"limit,omitempty"`
-	Refused string `json:"refused,omitempty"`
+	// Uncounted — шаг задания из чата: под пределом, но не в счёте (п. 157).
+	Uncounted int    `json:"uncounted,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Refused   string `json:"refused,omitempty"`
 }
 
 // localRoute — причина в Local у запроса по маршруту к модели на своём
@@ -1161,6 +1163,7 @@ type Source interface {
 	ListTickets(q Query) ([]TicketRow, error)
 	OpenTicket(q Query) (TicketPage, bool, error)
 	ListCarriers(ids []string) (map[string]Carrier, error)
+	ListAskers(acts []Loose) (map[string]Carrier, error)
 	Question(c Carrier) (*Question, error)
 }
 

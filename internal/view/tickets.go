@@ -110,13 +110,15 @@ type TicketSession struct {
 	Text string `json:"text,omitempty"`
 }
 
-// Carrier — запрос, который первым принёс модели результат действия в базе.
+// Carrier — запрос, который первым принёс модели результат действия в базе; Asked —
+// такого нет, и это запрос, в ответ на который модель попросила действие (loose.go).
 type Carrier struct {
 	Req     string    `json:"req"`
 	User    string    `json:"user"`
 	Time    time.Time `json:"time"`
 	Session string    `json:"session,omitempty"`
 	Ticket  string    `json:"ticket,omitempty"`
+	Asked   bool      `json:"asked,omitempty"`
 	// Question — вопрос человека, за которым шло действие (только в карточке).
 	Question *Question `json:"question,omitempty"`
 }
@@ -389,8 +391,9 @@ func (ix *Index) ListCarriers(ids []string) (map[string]Carrier, error) {
 }
 
 // Question — вопрос человека, за которым шло действие: последний в том же
-// сеансе до запроса c, принёсшего его результат. nil — сеанса клиент не
-// назвал, или вопроса среди прочитанного нет.
+// сеансе до запроса c, принёсшего его результат; запрос, который действие попросил
+// (c.Asked), и сам может быть вопросом. nil — сеанса клиент не назвал, или вопроса
+// среди прочитанного нет.
 func (ix *Index) Question(c Carrier) (*Question, error) {
 	if c.Session == "" {
 		return nil, nil
@@ -399,7 +402,7 @@ func (ix *Index) Question(c Carrier) (*Question, error) {
 	defer ix.mu.RUnlock()
 	var best *Entry
 	for _, e := range ix.entries {
-		if e.Session == c.Session && e.User == c.User && e.Req != c.Req && !e.Time.After(c.Time) && e.asked() && (best == nil || e.Time.After(best.Time)) {
+		if e.Session == c.Session && e.User == c.User && (e.Req != c.Req || c.Asked) && !e.Time.After(c.Time) && e.asked() && (best == nil || e.Time.After(best.Time)) {
 			best = e
 		}
 	}

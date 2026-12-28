@@ -335,6 +335,7 @@ func Run(t *testing.T, a Adapter) {
 	})
 	t.Run("a call from the chat goes under the person it names", func(t *testing.T) { fromChat(t, a) })
 	t.Run("an outcome settled later still says that the call came from the chat", func(t *testing.T) { cutOffFromChat(t, a) })
+	t.Run("an answer of the chat given again does not change the data a second time", func(t *testing.T) { askedAgain(t, a) })
 	t.Run("an action without its outcome receipt gets its outcome from the system before the next one", func(t *testing.T) {
 		for _, refused := range []bool{false, true} {
 			e, sys := newEnv(t), &System{fail: refused}
@@ -418,13 +419,17 @@ func newOffice(t *testing.T, a Adapter, e env, lim mcpcore.Limits, sys *System) 
 	return o
 }
 
-func (o *office) sent(t *testing.T, token, email, args string) (text string, isErr bool) {
+// sent — вызов действия args; headers — ещё заголовки, парами: имя и значение.
+func (o *office) sent(t *testing.T, token, email, args string, headers ...string) (text string, isErr bool) {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodPost, mcpcore.MCPPath, // запрос идёт с 192.0.2.1
 		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+o.a.Tool+`","arguments":`+args+`}}`))
 	r.Header.Set("Authorization", "Bearer "+token)
 	if email != "" {
 		r.Header.Set(chatHeader, email)
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		r.Header.Set(headers[i], headers[i+1])
 	}
 	w := httptest.NewRecorder()
 	o.door.ServeHTTP(w, r)
@@ -511,6 +516,52 @@ func cutOffFromChat(t *testing.T, a Adapter) {
 	for i, via := range []string{"webui", "webui", "", ""} {
 		if rs[i].body.Agent != "ivanov" || rs[i].body.Via != via {
 			t.Errorf("receipt %d (%s) names %q through %q; want ivanov through %q", i, rs[i].Step, rs[i].body.Agent, rs[i].body.Via, via)
+		}
+	}
+}
+
+// askedAgain — человек нажал в чате «Попробовать снова»: вызов нового ответа стоит в
+// разговоре там же, где вызов прежнего, и до системы не доходит. Следующий вопрос — на
+// своём месте, и он проходит. Разговор и ответ названы в квитанциях, но только со
+// слов чата: у личного токена те же заголовки ничего не значат.
+func askedAgain(t *testing.T, a Adapter) {
+	next := a.Args
+	if a.Next != "" {
+		next = a.Next
+	}
+	e, sys := newEnv(t), &System{}
+	o := newOffice(t, a, e, mcpcore.Limits{RowLimit: 50}, sys)
+	at := func(after, answer string) []string {
+		return []string{"X-OpenWebUI-Chat-Id", "talk-1", "X-OpenWebUI-Message-Id", answer, "X-OpenWebUI-User-Message-Parent-Id", after}
+	}
+	for _, x := range []struct {
+		name, token, email, args string
+		headers                  []string
+		again                    bool
+		session, turn            string
+		commits                  int
+	}{
+		{"the first answer", "tok-webui", "ivanov@office.example", a.Args, at("", "answer-1"), false, "talk-1", `"turn":{"answer":"answer-1"}`, 1},
+		{"the answer again", "tok-webui", "ivanov@office.example", next, at("", "answer-2"), true, "talk-1", `"turn":{"answer":"answer-2"}`, 1},
+		{"the next question", "tok-webui", "ivanov@office.example", next, at("answer-1", "answer-3"), false, "talk-1", `"turn":{"after":"answer-1","answer":"answer-3"}`, 2},
+		{"the same headers with one's own token", "tok-ivanov", "", a.Args, at("answer-1", "answer-4"), false, "", "", 3},
+	} {
+		before := len(read(t, e.r.Path, e.key))
+		text, isErr := o.sent(t, x.token, x.email, x.args, x.headers...)
+		if isErr != x.again || isErr && (!strings.Contains(text, "this question was answered before") || !strings.Contains(text, "nothing changed")) {
+			t.Fatalf("%s: refused %v: %s", x.name, isErr, text)
+		}
+		if _, commits := sys.counts(); commits != x.commits {
+			t.Errorf("%s: %d commits, want %d", x.name, commits, x.commits)
+		}
+		rs := read(t, e.r.Path, e.key)
+		for _, r := range rs[before:] {
+			if r.body.Session != x.session || strings.Contains(string(r.Body), `"turn"`) != (x.turn != "") || !strings.Contains(string(r.Body), x.turn) {
+				t.Errorf("%s: the receipt %s: %s", x.name, r.Step, r.Body)
+			}
+		}
+		if last := rs[len(rs)-1]; x.again && (len(rs) != before+1 || last.body.Cause != mcpcore.CauseAskedAgain || last.body.Repeats != rs[0].Action) {
+			t.Errorf("%s: %d receipts, the last: %s", x.name, len(rs)-before, last.Body)
 		}
 	}
 }
