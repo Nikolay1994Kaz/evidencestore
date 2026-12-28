@@ -47,8 +47,9 @@ func TestActionsOfAPersonsAgentAreMarked(t *testing.T) {
 	his := act("", map[string]any{"agent": "ivanov"}, "")
 	own := act("", map[string]any{"agent": "ivanov-agent", "owner": "ivanov"}, "")
 	bot := act("", map[string]any{"agent": "sales-bot"}, "")
-	chat := act("", map[string]any{"agent": "webui"}, "")
-	gone := act("", map[string]any{"agent": "petrov"}, "") // в списке его больше нет
+	chat := act("", map[string]any{"agent": "webui"}, "")                   // так служба входила сама до п. 156
+	asked := act("", map[string]any{"agent": "ivanov", "via": "webui"}, "") // из чата, под именем человека
+	gone := act("", map[string]any{"agent": "petrov"}, "")                  // в списке его больше нет
 	back := act("", map[string]any{"agent": "sidorov"}, his)
 	// Агент из настроек сервера, которого назвали именем человека, но с ответственным.
 	odd := act("", map[string]any{"agent": "sidorov", "owner": "director"}, "")
@@ -107,10 +108,13 @@ func TestActionsOfAPersonsAgentAreMarked(t *testing.T) {
 	get := serve(ServerConfig{Users: people})
 	var p page
 	get("/api/actions", &p)
-	if got, want := marked(p), sorted(his, back, k.a1, "reads of ivanov"); !slices.Equal(got, want) || len(p.Actions) != 9 || len(p.Reads) != 3 {
+	if got, want := marked(p), sorted(his, asked, back, k.a1, "reads of ivanov"); !slices.Equal(got, want) || len(p.Actions) != 10 || len(p.Reads) != 3 {
 		t.Errorf("marked %q of %d actions and %d reads, want %q", got, len(p.Actions), len(p.Reads), want)
 	}
 	for _, a := range p.Actions {
+		if want := map[bool]string{true: "webui"}[a.ID == asked]; a.Via != want {
+			t.Errorf("%s of %s came through %q, want %q", a.ID, a.Agent, a.Via, want)
+		}
 		switch a.ID {
 		case his:
 			if a.Undo == nil || a.Undo.Agent != "sidorov" || !a.Undo.OfPerson {
@@ -122,7 +126,7 @@ func TestActionsOfAPersonsAgentAreMarked(t *testing.T) {
 			}
 		}
 	}
-	for id, want := range map[string]bool{his: true, back: true, own: false, bot: false, chat: false, gone: false, odd: false} {
+	for id, want := range map[string]bool{his: true, asked: true, back: true, own: false, bot: false, chat: false, gone: false, odd: false} {
 		var d ActionDetail
 		if get("/api/actions/0."+id, &d); d.OfPerson != want {
 			t.Errorf("the card of an action of %s (owner %q): marked %v", d.Agent, d.Owner, d.OfPerson)
@@ -142,7 +146,7 @@ func TestActionsOfAPersonsAgentAreMarked(t *testing.T) {
 	// агенты все его.
 	for name, cfg := range map[string]ServerConfig{"a shared token": {TokenSHA256: hexSum("tok-director")}, "a journal of one person": {Users: people, Personal: true}} {
 		var p page
-		if serve(cfg)("/api/actions", &p); len(marked(p)) != 0 || len(p.Actions) != 9 {
+		if serve(cfg)("/api/actions", &p); len(marked(p)) != 0 || len(p.Actions) != 10 {
 			t.Errorf("%s: %q", name, marked(p))
 		}
 	}

@@ -154,6 +154,7 @@ A row is one action: when, who, in which system, the reason the agent gave, what
   | Under the name | Meaning |
   |---|---|
   | «действовал агент этого человека» | An agent with the personal token of this person. The person did not do it by hand |
+  | «через чат», «действовала модель чата» | The person asked in [the company's chat](chat.md), and the model that answers them there did it |
   | «агент, отвечает petrova» | An agent with a token of its own, and the person who answers for it |
   | «действовал агент» | An agent whose name is not on the users file: one from the settings of a server, or of a person who has left |
   | «действовал сам человек, программой esundo» | A person undid the action with [`esundo`](undo.md) |
@@ -420,6 +421,7 @@ The address of the page with `#req=<req>` opens a request, and with `#task=PAY-1
 
 | Field | What it holds |
 |---|---|
+| `agent`, `owner`, `via`, `client` | Under whose name; who answers for an agent that is not a person; the service that named the person (the chat); the program that sent the call |
 | `from`, `question` | The request that carried its result to the model; the question it was done for |
 | `undo.ref`, `undoes_ref` | The undo of this action; the action that this one undoes |
 | `ran.ref`, `approved_ref`, `ask`, `approved` | The action that ran with the approval; the one it was asked for; what was put before the person; who allowed it |

@@ -10,7 +10,9 @@ package mcpcore
 //
 // Кто пришёл, говорит токен (Authorization: Bearer): у каждого агента свой, в
 // настройках — его SHA-256. Имя агента — из записи токена, а не со слов
-// клиента: оно идёт в квитанции и в счёт пределов. На агента — своё ядро
+// клиента: оно идёт в квитанции и в счёт пределов. Одно исключение — чат
+// (door.go, п. 156): токен доверенной службы списка называет не её, а человека
+// из её заголовка. На агента — своё ядро
 // (Core) с адаптером системы и тем же, что у stdio (у PostgreSQL —
 // транзакция, намерение и исход, пределы, откат), и его вызовы идут по
 // одному: ядро не для одновременных вызовов. Агенты между собой —
@@ -50,7 +52,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -65,6 +66,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
@@ -80,8 +82,8 @@ type HTTPAgent struct {
 type HTTPConfig struct {
 	Agents []HTTPAgent
 	// Users — общий список сотрудников (п. 71): токен, которого нет в Agents,
-	// сверяется с ним, и агент — человек, у кого в access есть этот сервер.
-	// nil — только Agents.
+	// сверяется с ним, и агент — человек, у кого в access есть этот сервер, или
+	// человек, которого назвала доверенная служба (vouches). nil — только Agents.
 	Users *users.List
 	// Origins — значения заголовка Origin, с которыми запрос принимается.
 	// Клиенты-программы его не шлют; шлёт браузер. Пусто — запрос с Origin
@@ -119,6 +121,11 @@ type HTTP struct {
 	cfg HTTPConfig
 	log *slog.Logger
 	now func() time.Time
+	// strangers — строки о тех, кого сервер не знает: без токена, с чужим, со
+	// страницы другого сайта, с токеном службы не с её адреса. turnedAway —
+	// о тех, кого он знает и не пускает. Счёт у них разный: незнакомцы не
+	// прячут отказов своим.
+	strangers, turnedAway quietlog.Log
 
 	mu       sync.Mutex
 	sessions map[string]*agentSession
@@ -130,6 +137,10 @@ type HTTP struct {
 }
 
 // agentSession — ядро одного агента и его вызовы по одному.
+//
+// Ядро выбирается по имени агента, а не по тому, откуда он пришёл: вызовы
+// человека из чата и из Claude Code идут одной очередью и считаются в одних
+// пределах (п. 156). Отдельное ядро для чата пределы удвоило бы.
 type agentSession struct {
 	// turn — очередь вызовов агента: занят — вызов идёт. Канал, а не мьютекс:
 	// вызов, от которого клиент отказался, пока ждал, уходит из очереди.
@@ -145,6 +156,8 @@ type agentSession struct {
 
 	mu    sync.Mutex
 	calls map[string][]*pendingCall // id запроса (как в JSON) → его ждущие и идущий вызовы
+	// clients — клиенты прежних ревизий по сеансам, новые — в конце (remember).
+	clients []sessionClient
 }
 
 // pendingCall — вызов агента, ждущий или идущий: его отменяет
@@ -153,10 +166,6 @@ type pendingCall struct{ cancel context.CancelCauseFunc }
 
 // errClientGone — клиент оборвал соединение, не дождавшись ответа.
 var errClientGone = errors.New("the client closed the connection")
-
-// errAccess — пока вызов ждал решения человека, его токен перестал годиться:
-// ждать можно час, а человека за это время могли убрать из списка.
-var errAccess = errors.New("unauthorized: the access of this token ended while the call waited for a person's decision; nothing was done")
 
 // NewHTTP собирает обработчик.
 func NewHTTP(cfg HTTPConfig) *HTTP {
@@ -190,7 +199,7 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Origin — раньше всего, даже раньше метода: страница в браузере не
 	// должна узнать о сервере и того, какие методы он берёт.
 	if o := r.Header.Get("Origin"); o != "" && !slices.Contains(h.cfg.Origins, o) {
-		h.log.Warn("a request with a foreign Origin was refused", "origin", o, "peer", r.RemoteAddr)
+		h.stranger("a request with a foreign Origin was refused", "origin", cutText(o, 200), "peer", r.RemoteAddr)
 		writeRPC(w, http.StatusForbidden, reply(nil, nil, &rpcError{Code: -32600, Message: "forbidden: the Origin of this request is not allowed"}))
 		return
 	}
@@ -201,16 +210,15 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed: send each JSON-RPC message as a POST", http.StatusMethodNotAllowed)
 		return
 	}
-	agent, ok := h.agentOf(r.Header.Get("Authorization"), r.RemoteAddr)
-	if !ok {
-		h.log.Warn("a request without a valid token was refused", "peer", r.RemoteAddr)
-		w.Header().Set("WWW-Authenticate", `Bearer realm="esmcp"`)
-		writeRPC(w, http.StatusUnauthorized, reply(nil, nil, &rpcError{Code: -32600, Message: "unauthorized: the Authorization header must carry the token of an agent of this server (Bearer)"}))
+	who, refused := h.callerOf(r)
+	if refused != nil {
+		refused.header(w)
+		writeRPC(w, refused.status, reply(nil, nil, &rpcError{Code: -32600, Message: refused.text}))
 		return
 	}
 	// Место для вызова — до чтения тела (P-526): иначе агент держал бы в
 	// памяти сколько угодно тел, ждущих его очереди.
-	s := h.session(agent)
+	s := h.session(who.agent)
 	if s == nil {
 		writeRPC(w, http.StatusServiceUnavailable, reply(nil, nil, &rpcError{Code: -32603, Message: "the server is shutting down"}))
 		return
@@ -219,7 +227,7 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
 	default:
-		h.log.Warn("too many calls of the agent at once: refused", "agent", agent, "limit", maxAgentCalls, "peer", r.RemoteAddr)
+		h.log.Warn("too many calls of the agent at once: refused", who.with("limit", maxAgentCalls, "peer", r.RemoteAddr)...)
 		w.Header().Set("Retry-After", "1")
 		writeRPC(w, http.StatusTooManyRequests, reply(nil, nil, &rpcError{Code: -32000,
 			Message: fmt.Sprintf("the agent has %d calls on the server already: wait for them to end", maxAgentCalls)}))
@@ -249,15 +257,15 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Уведомление (notifications/initialized, notifications/cancelled
 		// прежних ревизий): ответа нет.
 		if msg.Method == "notifications/cancelled" {
-			h.cancelCall(s, agent, sid, body)
+			h.cancelCall(s, who, sid, body)
 		}
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	// Вызов отменяют обрыв соединения и notifications/cancelled с его id.
 	// Свой контекст, а не r.Context(): у отмены — причина, она идёт в
-	// квитанцию.
-	ctx, cancel := context.WithCancelCause(context.Background())
+	// квитанцию. С ним же идёт, кто назвал агента и какой клиент зовёт.
+	ctx, cancel := context.WithCancelCause(s.of(who, sid))
 	defer cancel(nil)
 	stop := context.AfterFunc(r.Context(), func() { cancel(errClientGone) })
 	defer stop()
@@ -277,16 +285,21 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	err = h.take(ctx, s)
 	if err == nil {
 		if q := s.hold(body); q != nil {
-			if stream, err = h.await(ctx, w, r, s, agent, q); err == nil {
+			if stream, err = h.await(ctx, w, r, s, who, q); err == nil {
 				// Решили, или срок ожидания вышел: вызов идёт, как только что
-				// пришедший, — и токен его сверяется заново.
-				if name, ok := h.agentOf(r.Header.Get("Authorization"), r.RemoteAddr); !ok || name != agent {
-					err = errAccess
-				} else {
-					err = h.take(ctx, s)
-				}
+				// пришедший.
+				err = h.take(ctx, s)
 				ctx = withWaited(ctx, h.now().Sub(start))
 			}
+		}
+	}
+	if err == nil {
+		// Кто пришёл, сверяется заново, когда вызов дождался своего: решения —
+		// до часа, очереди за другими вызовами агента — минуты. Человека за это
+		// время могли убрать из списка, а у чата — снять доступ.
+		if refused = h.still(r, who); refused != nil {
+			<-s.turn
+			err = errAccess
 		}
 	}
 	switch {
@@ -300,16 +313,18 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(http.StatusServiceUnavailable, reply(msg.ID, nil, &rpcError{Code: -32603, Message: why}))
 		return
 	case errors.Is(err, errAccess):
-		h.log.Warn("a call that waited for a person's decision was refused: its token is not good any more", "agent", agent, "tool", msg.Params.Name, "peer", r.RemoteAddr)
-		w.Header().Set("WWW-Authenticate", `Bearer realm="esmcp"`)
-		answer(http.StatusUnauthorized, reply(msg.ID, nil, &rpcError{Code: -32600, Message: err.Error()}))
+		h.log.Warn("a call that waited for its turn or for a person's decision was refused: whoever sent it has no access any more", who.with("tool", msg.Params.Name, "peer", r.RemoteAddr)...)
+		if stream == nil {
+			refused.header(w)
+		}
+		answer(refused.status, reply(msg.ID, nil, &rpcError{Code: -32600, Message: refused.text}))
 		return
 	}
 	// Прочие ошибки — клиент отказался, пока вызов ждал очереди или решения:
 	// вызов и не начинался (out пуст).
 	if out == nil {
-		h.log.Info("call cancelled", "agent", agent, "method", msg.Method, "tool", msg.Params.Name, "why", context.Cause(ctx),
-			"ms", h.now().Sub(start).Milliseconds(), "peer", r.RemoteAddr)
+		h.log.Info("call cancelled", who.with("method", msg.Method, "tool", msg.Params.Name, "why", context.Cause(ctx),
+			"ms", h.now().Sub(start).Milliseconds(), "peer", r.RemoteAddr)...)
 		// На отменённый вызов не отвечают; 202 без тела — клиенту, который
 		// прислал notifications/cancelled и ждёт на этом соединении. Начатый
 		// поток просто кончается.
@@ -320,10 +335,12 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	status := statusOf(out, modern)
 	if msg.Method == "initialize" {
-		w.Header().Set("Mcp-Session-Id", newSessionID())
+		id := newSessionID()
+		s.remember(id, clientInfo(msg.Params.ClientInfo))
+		w.Header().Set("Mcp-Session-Id", id)
 	}
 	if msg.Method == "tools/call" {
-		h.log.Info("call", "agent", agent, "tool", msg.Params.Name, "status", status, "ms", h.now().Sub(start).Milliseconds(), "peer", r.RemoteAddr)
+		h.log.Info("call", who.with("tool", msg.Params.Name, "status", status, "ms", h.now().Sub(start).Milliseconds(), "peer", r.RemoteAddr)...)
 	}
 	answer(status, out)
 }
@@ -362,12 +379,12 @@ func (s *agentSession) hold(body []byte) *held {
 	return q
 }
 
-// await ждёт решения человека о вызове q агента agent; очередь агента
+// await ждёт решения человека о вызове q агента who; очередь агента
 // свободна. nil — решено или срок ожидания вышел. Клиенту, который берёт
 // потоки, ответ начинается сразу, потоком SSE с уведомлениями о ходе: начала
 // ответа Claude Code ждёт минуту, а вызов, о котором пять минут ничего не
 // слышно, бросает. Поток — первым результатом: в него пойдёт и ответ.
-func (h *HTTP) await(ctx context.Context, w http.ResponseWriter, r *http.Request, s *agentSession, agent string, q *held) (stream *sse, err error) {
+func (h *HTTP) await(ctx context.Context, w http.ResponseWriter, r *http.Request, s *agentSession, who caller, q *held) (stream *sse, err error) {
 	defer s.waiting.Add(-1)
 	streams := strings.Contains(strings.Join(r.Header.Values("Accept"), ","), "text/event-stream")
 	switch sec, err := strconv.Atoi(strings.TrimSpace(r.Header.Get(WaitHeader))); {
@@ -379,7 +396,7 @@ func (h *HTTP) await(ctx context.Context, w http.ResponseWriter, r *http.Request
 	if q.limit <= 0 {
 		return nil, nil
 	}
-	h.log.Info("a call waits for a person's decision", "agent", agent, "action", q.q.ID, "up_to", q.limit.String(), "peer", r.RemoteAddr)
+	h.log.Info("a call waits for a person's decision", who.with("action", q.q.ID, "up_to", q.limit.String(), "peer", r.RemoteAddr)...)
 	n := 0
 	err = q.wait(ctx, h.drain, func() error {
 		if !streams {
@@ -430,45 +447,6 @@ func (s *sse) write(text string) error {
 		return err
 	}
 	return s.rc.Flush()
-}
-
-// agentOf — агент по заголовку Authorization: Bearer <токен>: из Agents, а
-// нет там — человек из списка сотрудников, кого этот сервер пускает. Сверяются
-// все записи, без раннего выхода: время ответа не говорит, близок ли токен к
-// чьему-то. Доверенная служба списка (vouches, Open WebUI) — только с адресов
-// её from (remote — RemoteAddr): её токен с другой машины — копия, а не служба
-// (P-866).
-func (h *HTTP) agentOf(header, remote string) (string, bool) {
-	// Заголовок без пробелов по краям, и пробел в нём есть: после него —
-	// хотя бы один знак, токен не пустой.
-	scheme, token, ok := strings.Cut(strings.TrimSpace(header), " ")
-	token = strings.TrimSpace(token)
-	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return "", false
-	}
-	sum := sha256.Sum256([]byte(token))
-	name, found := "", 0
-	for _, a := range h.cfg.Agents {
-		if subtle.ConstantTimeCompare(sum[:], a.Token[:]) == 1 {
-			name, found = a.Name, 1
-		}
-	}
-	if found == 0 && h.cfg.Users != nil {
-		p, ok := h.cfg.Users.Person(token)
-		switch {
-		case ok && p.Allowed && !p.Admits(remote):
-			h.log.Warn("the token of a service that vouches for people came from an address not on its from list: whoever holds it is not the service", "service", p.Name, "peer", remote)
-		case ok && p.Allowed:
-			return p.Name, true
-		case ok && p.Expired:
-			h.log.Warn("a person whose token is past its term was refused", "user", p.Name, "ended", p.Expires.Format(time.RFC3339))
-		case ok && p.Orphan:
-			h.log.Warn("an agent nobody answers for was refused: its owner is not a person on the users list", "user", p.Name, "owner", p.Owner)
-		case ok:
-			h.log.Warn("a person without access to this server was refused", "user", p.Name)
-		}
-	}
-	return name, found == 1
 }
 
 // session — ядро агента; заводится при его первом вызове. nil — обработчик
@@ -524,7 +502,10 @@ func (s *agentSession) track(sid string, id json.RawMessage, cancel context.Canc
 // или идущий. Id, которого там нет или который там сейчас не один (два
 // клиента без сеанса с одним токеном), уведомление не трогает: MCP разрешает
 // его пропустить, а отменить чужой вызов хуже, чем не отменить свой.
-func (h *HTTP) cancelCall(s *agentSession, agent, sid string, body []byte) {
+//
+// Вызовы ищутся у того, кто прислал уведомление: двое, кого назвал один чат,
+// — двое (у каждого своё s), хотя токен у них один.
+func (h *HTTP) cancelCall(s *agentSession, who caller, sid string, body []byte) {
 	var n struct {
 		Params struct {
 			RequestID json.RawMessage `json:"requestId"`
@@ -543,7 +524,7 @@ func (h *HTTP) cancelCall(s *agentSession, agent, sid string, body []byte) {
 	}
 	s.mu.Unlock()
 	if c == nil {
-		h.log.Info("a cancellation for no single call of the agent was ignored", "agent", agent, "request", quote(string(id)))
+		h.log.Info("a cancellation for no single call of the agent was ignored", who.with("request", quote(string(id)))...)
 		return
 	}
 	why := "the client sent notifications/cancelled"
@@ -640,6 +621,8 @@ type envelope struct {
 		Name string                     `json:"name"`
 		URI  string                     `json:"uri"`
 		Meta map[string]json.RawMessage `json:"_meta"`
+		// ClientInfo — кто клиент прежней ревизии: только у initialize.
+		ClientInfo json.RawMessage `json:"clientInfo"`
 	}
 }
 

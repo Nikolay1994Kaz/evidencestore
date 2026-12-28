@@ -180,7 +180,7 @@ func sayRules(stderr io.Writer, agents ...string) {
 
 // warnMixed — предупреждение запуска и -check о людях, чей токен открывает и
 // страницу для людей, и то, куда ходят программы. Не ошибка: человеку, который
-// пользуется чатом Open WebUI, llm нужен на его собственной записи.
+// пользуется чатом Open WebUI, llm и базы чата нужны на его собственной записи.
 func warnMixed(people []users.Entry, file string, log *slog.Logger) {
 	var names []string
 	for _, p := range people {
@@ -195,7 +195,7 @@ func warnMixed(people []users.Entry, file string, log *slog.Logger) {
 
 const mixedNote = "the token of these people opens a page for people (view, approve) and also what programs use (llm, an MCP server). If it is in the settings of Claude Code or Codex, an agent can read it there and act on that page as the person. " +
 	"Give the agent an entry of its own (esgate users add -name NAME-agent -access ... -owner NAME -setup FILE) and then the person a new token (esgate users renew -name NAME), and leave only the pages in the person's access. " +
-	"This is a warning, not an error: a person who uses the Open WebUI chat keeps llm, because the chat names people by email and needs llm on their own entry"
+	"This is a warning, not an error: a person who uses the Open WebUI chat keeps llm, and the databases that the chat works with, because the chat names people by email and what they may use is read from their own entry"
 
 // command — команда esgate users, которую можно вставить в терминал: пары
 // «параметр, значение», пустые значения пропускаются.

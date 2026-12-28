@@ -44,6 +44,7 @@ type state struct {
 // людям, и в ней — зачем действие шло.
 type Cut struct {
 	Agent    string          `json:"agent"`
+	Via      string          `json:"via,omitempty"`
 	ActionID string          `json:"action"`
 	Tool     string          `json:"tool"`
 	Step     string          `json:"step"`
@@ -61,7 +62,7 @@ type Cut struct {
 // Common — общие поля тела квитанции исхода действия cut: с них адаптер
 // начинает тело выясненного исхода (Settler.OutcomeOf).
 func (c Cut) Common() gateway.Action {
-	return gateway.Action{ActionID: c.ActionID, Time: c.Time, Agent: c.Agent, Tool: c.Tool, Reason: c.Reason, Undoes: c.Undoes, Approved: c.Approved}
+	return gateway.Action{ActionID: c.ActionID, Time: c.Time, Agent: c.Agent, Via: c.Via, Tool: c.Tool, Reason: c.Reason, Undoes: c.Undoes, Approved: c.Approved}
 }
 
 // usage — расход агента: действия окна и когда последний раз ушла тревога
@@ -208,7 +209,7 @@ func (c *Core) count(s *state, a gateway.Action, r gateway.Receipt) {
 		if !action {
 			break
 		}
-		cut := Cut{Agent: a.Agent, ActionID: a.ActionID, Tool: a.Tool, Step: r.Step, Time: a.Time, Reason: a.Reason, Undoes: a.Undoes, Seq: r.Seq, Refs: r.Refs, Approved: a.Approved}
+		cut := Cut{Agent: a.Agent, Via: a.Via, ActionID: a.ActionID, Tool: a.Tool, Step: r.Step, Time: a.Time, Reason: a.Reason, Undoes: a.Undoes, Seq: r.Seq, Refs: r.Refs, Approved: a.Approved}
 		if f, ok := c.adapter.(Settler); ok {
 			cut.Key = keyBytes(f.SettleKey(Entry{Action: a, Step: r.Step, Refs: r.Refs, Body: r.Body, Written: r.Time}))
 		}

@@ -4,6 +4,17 @@
 
 What the code on master has and the programs of v0.11.0 do not. It comes with the next release; until then, [build it from master](../development.md#build). The rest of the documentation describes master.
 
+**The databases know who asks in the chat**
+
+- `esmcp` now takes the chat's token as the gateway does. The chat names the person with each call, and the call goes under that person: their name, the rules of their department, their own limits, with `"via": "webui"` in the receipt. One connection in Open WebUI serves everybody. Before, each person needed a connection of their own. What a person does from the chat and from Claude Code with the same token counts together ([The databases in the chat](../chat.md#the-databases-in-the-chat)).
+- **What changes after the upgrade.** An entry with `vouches` no longer comes in as itself. If you gave the chat a database and rules under its own name, its calls now go under the people it names, by their rules, and a call in which it names nobody gets `403`. See what is open to whom with `esgate policy can -config FILE -name webui` and with the name of a person.
+- A person who is not on the users list gets no database, also where `domain` lets them ask the models.
+- Whoever asked in the chat cannot approve the change themselves: the request stands under their own name.
+- The manager's page, the page of approvals and the alerts say that a call came through the chat. `esmcp -check` names the people whom the chat can bring in, and those it cannot because they have no email on the list.
+- Access that you take away also stops the calls that already wait in the queue of that person, and a rule for `"*"` no longer covers somebody who has just left the list.
+- `client` in a receipt is the program that sent this very call. When one person had two programs open, it could be the other one.
+- Requests without a token, and connections that break off before TLS is up, no longer fill the log of `esmcp`: the first 20 in a minute are written, the rest are counted.
+
 **An agent has a key of its own**
 
 - The token in an employee's file lies in the settings of Claude Code and Codex, where an agent can read it. With `approve` or `view` in the person's access, the agent could approve the changes of other people's agents and read other people's requests. Such a token no longer goes into the file: `esgate users add -setup`, `renew -setup` and `issue -setup-dir` refuse, change nothing and say what to do instead. A person without these two pages is added as before.

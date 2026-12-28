@@ -63,6 +63,10 @@ func (a *waitAdapter) Call(ctx context.Context, name string, args json.RawMessag
 		}
 		b.mu.Lock()
 		b.ran++
+		if b.whoRan == nil {
+			b.whoRan = map[string]int{}
+		}
+		b.whoRan[a.agent+": "+x.SQL]++
 		b.mu.Unlock()
 		st.Changed(x.Rows)
 		st.Committed()
@@ -81,8 +85,11 @@ func (a *waitAdapter) Call(ctx context.Context, name string, args json.RawMessag
 
 // waiting — ядро агента dev, чьи вызовы ждут решения не дольше wait; знак
 // клиенту — сразу и потом раз в beat.
-func (b *bench) waiting(wait, beat time.Duration) *Core {
-	a := &waitAdapter{benchAdapter: benchAdapter{b: b, agent: "dev"}}
+func (b *bench) waiting(wait, beat time.Duration) *Core { return b.waitingOf("dev", wait, beat) }
+
+// waitingOf — то же ядро у агента agent.
+func (b *bench) waitingOf(agent string, wait, beat time.Duration) *Core {
+	a := &waitAdapter{benchAdapter: benchAdapter{b: b, agent: agent}}
 	a.core = New(Config{Now: func() time.Time { return b.now }, Rules: func() Grant {
 		return Grant{Version: "v1", Rule: 1, Write: !b.readOnly, Undo: true, Limits: b.lim, Owner: b.owner}
 	}, Approvals: &Approvals{Source: b.desk.Source(), URL: deskURL, Wait: wait, poll: 5 * time.Millisecond, beat: beat}}, a)
@@ -604,7 +611,7 @@ func TestAwaitAsLongAsTheClientDoes(t *testing.T) {
 		h, s := NewHTTP(HTTPConfig{}), &agentSession{}
 		s.waiting.Add(1)
 		var err error
-		soon(t, x.name+", without the client", func() { _, err = h.await(ctx, httptest.NewRecorder(), r, s, "dev", q) })
+		soon(t, x.name+", without the client", func() { _, err = h.await(ctx, httptest.NewRecorder(), r, s, caller{agent: "dev"}, q) })
 		if !errors.Is(err, errClientGone) || s.waiting.Load() != 0 {
 			t.Errorf("%s: %v", x.name, err)
 		}
@@ -617,7 +624,7 @@ func TestAwaitAsLongAsTheClientDoes(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, MCPPath, nil)
 	r.Header.Set(WaitHeader, "0")
 	r.Header.Set("Accept", "text/event-stream")
-	if stream, err := NewHTTP(HTTPConfig{}).await(t.Context(), httptest.NewRecorder(), r, &agentSession{}, "dev", q); stream != nil || err != nil {
+	if stream, err := NewHTTP(HTTPConfig{}).await(t.Context(), httptest.NewRecorder(), r, &agentSession{}, caller{agent: "dev"}, q); stream != nil || err != nil {
 		t.Errorf("a client that does not wait: %v, %v", stream, err)
 	}
 }

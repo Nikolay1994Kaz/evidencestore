@@ -385,7 +385,7 @@ Three settings decide what an employee reads in the chat: a short sentence when 
 
 ### The databases in the chat
 
-A model in the chat can work with the databases and 1C through the server `esmcp`, under its rules and limits. A connection has one token, so everything done through it is recorded under one person. Give each person a connection of their own. Full page: [The databases in the chat](chat.md#the-databases-in-the-chat).
+A model in the chat can work with the databases and 1C through the server `esmcp`. The chat names the person behind each call, and the server acts by that person's rules and limits and records the call under their name. Full page: [The databases in the chat](chat.md#the-databases-in-the-chat).
 
 ## What is recorded
 

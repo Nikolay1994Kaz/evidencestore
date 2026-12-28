@@ -1,0 +1,324 @@
+{
+ "packages": [
+  "./internal/quietlog/",
+  "./internal/mcpcore/",
+  "./internal/mcpserver/",
+  "./internal/mcp1c/",
+  "./internal/mcphttp/",
+  "./cmd/esmcp/",
+  "./cmd/esgate/",
+  "./internal/approver/",
+  "./internal/view/",
+  "./internal/pginput/"
+ ],
+ "run": "^Test(Door|ErrorLogOfAServer|StrangersDoNotFillTheLogOfTheServer|CallerWith|AwaitFromTheChat|AwaitChecksTheAccessAgain|CoreContract|HTTPServiceToken|HTTPTwoPeople|HTTPUsersFromTheList|HTTPNeedsTheAgentsToken|HTTPRefusesAForeignOrigin|GrantFor|CheckSaysWhom|NobodyDecidesForTheChat|TheProgramAndTheChat|AlertOf|PolicyCan|ApprovalFromTheChat|ActionsOfAPersonsAgent|OutcomeAlerts|Outcomes)",
+ "note": "Человек из чата у серверов баз (DECISIONS, п. 156): токен службы, которая называет людей, ведёт вызов под человеком из её заголовка — его именем, правами, очередью и пределами; служба (via) названа в каждой квитанции, в тревоге и на страницах; кого назвать нельзя — отказ без чужих записей; после ожидания сверяются и человек, и служба; строки об отказах — счётом. Поиск человека по почте и его отказы держит набор vouch, ожидание решения — await. Нет мутанта «служба сменила имя, пока вызов ждал»: сверка сравнивает её вместе с человеком, а отдельного теста на переименование нет.",
+ "mutations": [
+  {
+   "name": "C1 служба чата входит как она сама",
+   "file": "internal/mcpcore/door.go",
+   "old": "\tcase p.Vouches != \"\":\n\t\treturn h.vouched(r, token, p)\n",
+   "new": "\tcase false:\n\t\treturn h.vouched(r, token, p)\n"
+  },
+  {
+   "name": "C2 служба, назвавшая человека, не помнится",
+   "file": "internal/mcpcore/door.go",
+   "old": "\t\treturn caller{agent: p.Name, via: via}, nil",
+   "new": "\t\t_ = via\n\t\treturn caller{agent: p.Name}, nil"
+  },
+  {
+   "name": "C3 человек без записи в списке пускается к базе",
+   "file": "internal/mcpcore/door.go",
+   "old": "\tif err == nil && !p.Unlisted {",
+   "new": "\tif err == nil {"
+  },
+  {
+   "name": "C4 токен службы с чужого адреса — отказ со словами, а не 401",
+   "file": "internal/mcpcore/door.go",
+   "old": "\tif errors.Is(err, users.ErrNotFrom) {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "C5 человеку говорят о чужих записях списка",
+   "file": "internal/mcpcore/door.go",
+   "old": "\t\te = &users.VouchError{Kind: users.ErrNotListed, Service: e.Service, Via: e.Via, Named: e.Named}\n",
+   "new": ""
+  },
+  {
+   "name": "C6 журнал не говорит, почему почту не взяли",
+   "file": "internal/mcpcore/door.go",
+   "old": "\t\twhy = err.Error()\n",
+   "new": "\t\twhy = \"refused\"\n"
+  },
+  {
+   "name": "C7 заголовок с почтой значит что-то и у личного токена",
+   "file": "internal/mcpcore/door.go",
+   "old": "\tcase p.Vouches != \"\":\n\t\treturn h.vouched(r, token, p)\n",
+   "new": "\tcase p.Vouches != \"\" || r.Header.Get(\"X-OpenWebUI-User-Email\") != \"\":\n\t\treturn h.vouched(r, token, p)\n"
+  },
+  {
+   "name": "C8 401 без WWW-Authenticate",
+   "file": "internal/mcpcore/door.go",
+   "old": "\tif d.status == http.StatusUnauthorized {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "C9 WWW-Authenticate и у 403",
+   "file": "internal/mcpcore/door.go",
+   "old": "\tif d.status == http.StatusUnauthorized {",
+   "new": "\tif true {"
+  },
+  {
+   "name": "C10 о незнакомых — строка на каждый запрос",
+   "file": "internal/mcpcore/door.go",
+   "old": "\th.strangers.Line(h.log, h.now(), slog.LevelWarn, moreRefused, msg, args...)",
+   "new": "\th.log.Warn(msg, args...)"
+  },
+  {
+   "name": "C11 об отказах своим — строка на каждый запрос",
+   "file": "internal/mcpcore/door.go",
+   "old": "\th.turnedAway.Line(h.log, h.now(), slog.LevelWarn, moreRefused, msg, args...)",
+   "new": "\th.log.Warn(msg, args...)"
+  },
+  {
+   "name": "C12 незнакомцы прячут отказы своим",
+   "file": "internal/mcpcore/door.go",
+   "old": "\th.turnedAway.Line(",
+   "new": "\th.strangers.Line("
+  },
+  {
+   "name": "C13 чужой Origin — строка на каждый запрос",
+   "file": "internal/mcpcore/http.go",
+   "old": "\t\th.stranger(\"a request with a foreign Origin was refused\", ",
+   "new": "\t\th.log.Warn(\"a request with a foreign Origin was refused\", "
+  },
+  {
+   "name": "C14 Origin в строке журнала целиком",
+   "file": "internal/mcpcore/http.go",
+   "old": "\"origin\", cutText(o, 200)",
+   "new": "\"origin\", o"
+  },
+  {
+   "name": "C15 очередь одна на всех людей чата",
+   "file": "internal/mcpcore/http.go",
+   "old": "\ts := h.session(who.agent)\n",
+   "new": "\ts := h.session(map[bool]string{true: who.agent, false: who.via}[who.via == \"\"])\n"
+  },
+  {
+   "name": "C16 у человека из чата своё ядро и свои пределы",
+   "file": "internal/mcpcore/http.go",
+   "old": "\ts := h.session(who.agent)\n",
+   "new": "\ts := h.session(who.agent + who.via)\n"
+  },
+  {
+   "name": "C17 перед исполнением не сверяется, кто пришёл",
+   "file": "internal/mcpcore/http.go",
+   "old": "\t\tif refused = h.still(r, who); refused != nil {",
+   "new": "\t\tif refused = h.still(r, who); refused != nil && stream != nil {"
+  },
+  {
+   "name": "C18 отказанный после ожидания держит очередь человека",
+   "file": "internal/mcpcore/http.go",
+   "old": "\t\t\t<-s.turn\n\t\t\terr = errAccess\n",
+   "new": "\t\t\terr = errAccess\n"
+  },
+  {
+   "name": "C19 почту отдали другому, а вызов идёт",
+   "file": "internal/mcpcore/door.go",
+   "old": "\tif refused == nil && again == who {",
+   "new": "\tif refused == nil && again.via == who.via {"
+  },
+  {
+   "name": "C20 снятый токен чата — 403, а не 401",
+   "file": "internal/mcpcore/door.go",
+   "old": "\tif refused == noToken || who.via == \"\" {",
+   "new": "\tif who.via == \"\" {"
+  },
+  {
+   "name": "C21 служба не доходит до ядра",
+   "file": "internal/mcpcore/door.go",
+   "old": "\treturn withClient(withVia(context.Background(), who.via), info)",
+   "new": "\treturn withClient(context.Background(), info)"
+  },
+  {
+   "name": "C22 служба прошлого вызова остаётся у следующего",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\tc.via = viaOf(ctx)\n",
+   "new": "\tif via := viaOf(ctx); via != \"\" {\n\t\tc.via = via\n\t}\n"
+  },
+  {
+   "name": "C23 действие без службы в квитанции",
+   "file": "internal/mcpcore/act.go",
+   "old": "c.client, \"failed\"\n\ta.Policy, a.Owner, a.Via = c.policyRef(), c.owner(), c.via",
+   "new": "c.client, \"failed\"\n\ta.Policy, a.Owner = c.policyRef(), c.owner()"
+  },
+  {
+   "name": "C24 чтение и отказ по правилам без службы в квитанции",
+   "file": "internal/mcpcore/act.go",
+   "old": "tool, c.client\n\ta.Policy, a.Owner, a.Via = c.policyRef(), c.owner(), c.via",
+   "new": "tool, c.client\n\ta.Policy, a.Owner = c.policyRef(), c.owner()"
+  },
+  {
+   "name": "C25 оборванное действие забывает службу",
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\tcut := Cut{Agent: a.Agent, Via: a.Via, ",
+   "new": "\t\tcut := Cut{Agent: a.Agent, "
+  },
+  {
+   "name": "C26 выясненный исход без службы",
+   "file": "internal/mcpcore/state.go",
+   "old": "Agent: c.Agent, Via: c.Via, Tool: c.Tool,",
+   "new": "Agent: c.Agent, Tool: c.Tool,"
+  },
+  {
+   "name": "C27 клиент в квитанции — последний у ядра (P-1153)",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\tif info, ok := clientOf(ctx); ok {\n\t\tc.client = info\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "C28 клиента прежней ревизии не узнать по сеансу",
+   "file": "internal/mcpcore/door.go",
+   "old": "\t\tif sid != \"\" && c.sid == sid {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "C29 сеансы помнятся без предела",
+   "file": "internal/mcpcore/door.go",
+   "old": "\tif len(s.clients) >= maxClients {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "C30 сеансов помнится один",
+   "file": "internal/mcpcore/door.go",
+   "old": "slices.Delete(s.clients, 0, len(s.clients)-maxClients+1)",
+   "new": "slices.Delete(s.clients, 0, len(s.clients)-1)"
+  },
+  {
+   "name": "C31 кого нет в списке, у того права правила «всем»",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tif !known {",
+   "new": "\t\tif !known && false {"
+  },
+  {
+   "name": "C32 снятый доступ прав не отнимает",
+   "file": "cmd/esmcp/main.go",
+   "old": "e.Vouches == \"\" && e.Allowed && !e.Expired {",
+   "new": "e.Vouches == \"\" && !e.Expired {"
+  },
+  {
+   "name": "C33 вышедший срок прав не отнимает",
+   "file": "cmd/esmcp/main.go",
+   "old": "e.Vouches == \"\" && e.Allowed && !e.Expired {",
+   "new": "e.Vouches == \"\" && e.Allowed {"
+  },
+  {
+   "name": "C34 у снятого нет и пределов",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\t\tg.Rule, g.Write, g.Undo = 0, false, false\n",
+   "new": "\t\t\tg = policy.Grant{}\n"
+  },
+  {
+   "name": "C35 -check ищет, кто решит о самой службе",
+   "file": "cmd/esmcp/undecided.go",
+   "old": " && e.Vouches == \"\" {",
+   "new": " {"
+  },
+  {
+   "name": "C36 -check не говорит о тех, у кого нет почты",
+   "file": "cmd/esmcp/chat.go",
+   "old": "\t\tcase p.Email == \"\":\n\t\t\tmute = append(mute, p.Name)\n",
+   "new": ""
+  },
+  {
+   "name": "C37 -check называет службу, которой сюда нельзя",
+   "file": "cmd/esmcp/chat.go",
+   "old": "\t\tif svc.Vouches == \"\" || !svc.Allowed || svc.Expired {",
+   "new": "\t\tif svc.Vouches == \"\" || svc.Expired {"
+  },
+  {
+   "name": "C38 -check называет службу, чей срок вышел",
+   "file": "cmd/esmcp/chat.go",
+   "old": "\t\tif svc.Vouches == \"\" || !svc.Allowed || svc.Expired {",
+   "new": "\t\tif svc.Vouches == \"\" || !svc.Allowed {"
+  },
+  {
+   "name": "C39 -check числит агента и тех, кому сюда нельзя, людьми чата",
+   "file": "cmd/esmcp/chat.go",
+   "old": "\t\tcase p.Vouches != \"\" || p.Owner != \"\" || !p.Allowed || p.Expired:\n",
+   "new": "\t\tcase p.Vouches != \"\":\n"
+  },
+  {
+   "name": "C40 тревога не говорит, что вызов из чата",
+   "file": "internal/alert/alert.go",
+   "old": "\tif a.Via == \"\" {\n",
+   "new": "\tif true {\n"
+  },
+  {
+   "name": "C41 тревога 1С и системы с HTTP API без службы",
+   "file": "cmd/esmcp/notify.go",
+   "old": "Agent: e.Agent, Via: e.Via, Tool: e.Tool",
+   "new": "Agent: e.Agent, Tool: e.Tool"
+  },
+  {
+   "name": "C42 тревога сборщика без службы",
+   "file": "internal/pginput/receipts.go",
+   "old": "Via: alert.Field(body.Via), ",
+   "new": ""
+  },
+  {
+   "name": "C43 страница руководителя не знает службы",
+   "file": "internal/view/actions.go",
+   "old": "\t\te.Via = clip(b.Via, maxActionWord)\n",
+   "new": "\t\t_ = b.Via\n"
+  },
+  {
+   "name": "C44 страница одобрений не знает службы",
+   "file": "internal/approver/approver.go",
+   "old": "Owner: a.Owner, Via: a.Via, ",
+   "new": "Owner: a.Owner, "
+  },
+  {
+   "name": "C45 policy can: база открыта чату без неё в access",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\tif !slices.Contains(p.Access, o.service) {",
+   "new": "\t\tif !slices.Contains(p.Access, o.service) && false {"
+  },
+  {
+   "name": "C46 policy can: срок службы не в счёт",
+   "file": "cmd/esgate/policy.go",
+   "old": "\tif !p.Expires.IsZero() && !now.Before(p.Expires) {\n\t\tfmt.Fprintf(stdout, \"the term of its token",
+   "new": "\tif false {\n\t\tfmt.Fprintf(stdout, \"the term of its token"
+  },
+  {
+   "name": "C47 policy can: человек без почты придёт и через чат",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\tif p.Email == \"\" {\n",
+   "new": "\t\tif false {\n"
+  },
+  {
+   "name": "C48 policy can: чат, которому сюда нельзя, приведёт человека",
+   "file": "cmd/esgate/policy.go",
+   "old": "\t\tif svc.Vouches == \"\" || !svc.Allowed || svc.Expired || p.Owner != \"\" {",
+   "new": "\t\tif svc.Vouches == \"\" || p.Owner != \"\" {"
+  },
+  {
+   "name": "C49 о сорванном рукопожатии TLS — строка на каждое",
+   "file": "cmd/esmcp/main.go",
+   "old": "\t\tErrorLog:  h.ErrorLog(),\n",
+   "new": "\t\tErrorLog:  slog.NewLogLogger(log.Handler(), slog.LevelWarn),\n"
+  },
+  {
+   "name": "C50 паника обработчика прячется среди сорванных рукопожатий",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\tif strings.HasPrefix(line, \"http: TLS handshake error\") {",
+   "new": "\tif strings.HasPrefix(line, \"\") {"
+  },
+  {
+   "name": "C51 сорванные рукопожатия не считаются",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\tif strings.HasPrefix(line, \"http: TLS handshake error\") {",
+   "new": "\tif strings.HasPrefix(line, \"never said\") {"
+  }
+ ]
+}

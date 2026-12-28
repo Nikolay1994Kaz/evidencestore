@@ -180,14 +180,17 @@ The installers do all of this in one run on the office server: [Linux](install-l
 | Who | Where the token is listed | How to take the access away |
 |---|---|---|
 | An employee, with the personal token they already have for the gateway | The users file (`users_file`), with this server's `service` in `access` | Take the person off the file, or the service out of their `access`. The answer is `401` within 10 seconds |
-| A program, such as a nightly report, that also uses the gateway | The users file, as an entry with an `owner`: the person who answers for it | The same |
+| An employee in the company's [chat](chat.md), named by the chat | The users file: the chat's own entry with `vouches`, and the employee's with the `email` they sign in with. Both have this server in `access` | The same, for the person or for the chat as a whole. The answer is `403` within 10 seconds |
+| A program, such as a nightly report, that also uses the gateway | The users file, as an entry with an `owner`: the person who answers for it | The same as for an employee |
 | A program that uses this server only, or any agent of a server without a users file | `agents` of the settings. `esmcp -new-token` prints the token and its SHA-256; the settings hold only the hash | Remove its line and restart the service |
 
 - **The users file is the one the gateway `esgate` reads.** The token that names a person to the gateway names them here too. So what they asked a model and what their agent then did in the database stand under one name.
 - **The server reads the file again without a restart**, at a call, at most every 10 seconds.
 - **Somebody the server does not let in gets `401`**, the same answer as for a token that nobody holds. The server's log names them.
+- **The chat comes with one token for all its people**, and names the person in a header of each call ([A service that signs people in itself](people-and-tokens.md#a-service-that-signs-people-in-itself)). The call is then that person's: their name, their rules, their queue, their limits. A person the chat may not name, or a call in which it names nobody, gets `403` with what the administrator should do. Such a header means nothing next to a personal token.
+- **Refusals do not fill the log.** The server writes the first 20 in a minute as they are and counts the rest in one line, for strangers and for people it knows apart.
 - **The department of a person**, for the rules, comes from the users file. Agents of `agents` have no department: the rules know them by name.
-- **All clients of one employee are one agent here** (Claude Code, Codex, two windows of either), because they share the token: one connection to the database, one queue, one set of limits. The calls of one agent run one at a time. Different agents work at once.
+- **All clients of one employee are one agent here** (the chat, Claude Code, Codex, two windows of any of them), because they come under one name: one connection to the database, one queue, one set of limits. The calls of one agent run one at a time. Different agents work at once.
 
 A name and a token belong to one agent. The server refuses a users file that gives a name or a token from `agents` to a person it lets in, or that lists such a token under another name. At start the server then stops. Later it keeps the previous list, without the people whose lines the refused list takes off or changes. A token revoked in the same edit stops working as everywhere, and whoever the edit adds waits until the list is corrected. A program may stand on the users file under its own name and token as well, to reach the gateway.
 
@@ -399,7 +402,7 @@ The server writes these files. Keep them apart:
 | `head` | Only the server | The end of the chain, and the state of the server: actions without an outcome, what each agent has spent in its window, requests for approval |
 | `<head>.state` | Only the server | The larger part of that state once it is over 32 KB: many agents, or a day of work. The head names it by its hash, so the two belong together |
 
-- **All agents of a server share one chain.** Every receipt names its agent and, for a program, its `owner`.
+- **All agents of a server share one chain.** Every receipt names its agent (`agent`) and, for a program, its `owner`. A call that came through a service such as the chat has the name of that service in `via`; a call with the person's own token has no such field. `client` is the program that sent the call, by its own word.
 - **Only the server writes these files.** Next to them lie its lock files (`….lock`). Whoever writes the receipts folder without the key cannot forge a receipt, but can take lines out or rewrite the file. The collector names much of that, not all.
 - **`head` must not lie in the receipts folder**, and the server must be able to write it. Otherwise the server does not start.
 - **One file for each server.** The head holds what the server's limits count, folded by the server's own system. A server of 1C on the file of a PostgreSQL server, or the other way round, is refused at start.

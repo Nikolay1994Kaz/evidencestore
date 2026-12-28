@@ -126,6 +126,7 @@ type Action struct {
 	Step    string `json:"step"`
 	Time    string `json:"time,omitempty"` // часы шлюза: ничего не доказывают
 	Agent   string `json:"agent,omitempty"`
+	Via     string `json:"via,omitempty"` // служба, назвавшая человека (чат, DECISIONS, п. 156)
 	Tool    string `json:"tool,omitempty"`
 	Reason  string `json:"reason,omitempty"`
 	Undoes  string `json:"undoes,omitempty"` // у отката — какое действие он возвращает
@@ -441,13 +442,22 @@ func (o TextOptions) clip(s string, limit int) string {
 	return string(r[:max(limit-utf8.RuneCountInString(note), 0)]) + note
 }
 
+// Through — откуда пришёл вызов, словами после имени агента: « through webui»;
+// "" — агент пришёл со своим токеном.
+func (a *Action) Through() string {
+	if a.Via == "" {
+		return ""
+	}
+	return " through " + field(a.Via)
+}
+
 func describeAction(a *Action) string {
 	if a == nil || a.ID == "" {
 		return ""
 	}
 	s := field(a.ID)
 	if a.Agent != "" {
-		s += ", agent " + field(a.Agent)
+		s += ", agent " + field(a.Agent) + a.Through()
 	}
 	s += fmt.Sprintf(" (receipt %d of gateway %s)", a.Seq, field(a.Gateway))
 	if a.Undoes != "" {

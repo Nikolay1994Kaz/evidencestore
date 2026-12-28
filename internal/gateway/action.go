@@ -23,7 +23,10 @@ type Action struct {
 	// Owner — у агента без человека (ночной скрипт): кто за него отвечает по
 	// списку сотрудников или по настройкам сервера (DECISIONS, п. 124). Нет —
 	// за агентом человек, чей это токен, или ответственного не назвали.
-	Owner  string `json:"owner,omitempty"`
+	Owner string `json:"owner,omitempty"`
+	// Via — доверенная служба, назвавшая человека Agent: вызов пришёл из чата, с
+	// её токеном (DECISIONS, п. 156). Нет — со своим токеном агента.
+	Via    string `json:"via,omitempty"`
 	Tool   string `json:"tool"`
 	Reason string `json:"reason,omitempty"`
 	// Outcome — committed, failed, refused (остановлено пределом), unknown

@@ -922,7 +922,7 @@ type person struct {
 // здесь: у запроса с личным токеном их заголовки ничего не значат и снимаются
 // (dropVouching). Не приняты (users.NamedGroups: запятая или «%» в названии)
 // — человек как без групп, причина — в журнал (badGroups: строк не больше
-// quietFirst в минуту, у службы все её люди).
+// quietlog.First в минуту, у службы все её люди).
 func (g *Gateway) vouched(w http.ResponseWriter, r *http.Request, token string, svc users.Entry) (who person, ok bool) {
 	p, via, err := g.cfg.Users.Vouched(token, r.Header.Get(svc.Vouches), r.RemoteAddr)
 	if err == nil {

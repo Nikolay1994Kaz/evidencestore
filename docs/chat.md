@@ -282,12 +282,29 @@ The response receipt keeps the model's answer without the note, with `"note": tr
 
 ## The databases in the chat
 
-Open WebUI calls MCP servers, so a model of the chat can work with a database or 1C through [`esmcp`](mcp-server.md), under its rules, limits and receipts. The installer does not set this up. By hand:
+Open WebUI calls MCP servers, so a model of the chat can work with a database, 1C or a system with an HTTP API through [`esmcp`](mcp-server.md). One connection serves everybody. It has the chat's own token, the chat names the person with every call, and the server acts for that person:
 
-1. **Write the connection into `extra.env`** as `TOOL_SERVER_CONNECTIONS`, in JSON on one line: the type `mcp`, the address `https://gate.office.example:8444/mcp`, and a personal token as its bearer. A connection that you make on Open WebUI's pages is gone after a restart. The file then holds a token: keep it `0600`.
-2. **Give the connection to one person** (`access_grants`). A connection has one token, so every action through it is recorded under that token's person. Make one connection for each person.
-3. **Hide the assistants that use it from everyone else.** Set `BYPASS_MODEL_ACCESS_CONTROL=False` in `extra.env` and give each model to its people, the office's and the cloud's to everyone. Otherwise the others see the assistant, get no tools with it, and a small model then invents the database's answer.
-4. **Set Function Calling to "Native"** in the assistant's Advanced Params: the model then calls the tools of `esmcp` itself. Leave Builtin Tools off for a small model: the descriptions of `esmcp`'s tools need room in its window too.
+- **The rules** are those of the person's own name and department ([Rules](rules.md)). A group of the chat gives nothing here.
+- **The limits** are the person's own. A change made from the chat and one made from their Claude Code with the same token count together.
+- **The receipts** are under the person's name, with `"via": "webui"`. The [manager's page](manager-page.md) marks them «через чат».
+- **An approval** has to come from somebody else. Whoever asked in the chat cannot allow it on the [page of approvals](approvals.md).
+
+**Only people on the users file come in.** A person whom the chat names by the `domain` alone may ask the models and gets no database: they have no department, and nobody answers for what they change.
+
+The installer does not set this up. By hand:
+
+1. **Let the chat in.** Add the server to the `access` of the chat: `sudo esgate users access -name webui -access llm,pg-shop`. Name everything the chat may use, because the option replaces the whole list.
+2. **Let the person in.** Their line in the users file needs `pg-shop` in `access`, a `department` for the rules, and the `email` they sign in to the chat with. `esmcp -config FILE -check` names those who have no email.
+3. **Write the connection into `extra.env`** as `TOOL_SERVER_CONNECTIONS`, on one line. `key` is the chat's token, the same as in `open-webui.env`, so keep the file `0600`:
+
+   ```json
+   [{"type": "mcp", "url": "https://gate.office.example:8444/mcp", "auth_type": "bearer", "key": "estk_…", "info": {"id": "pg-shop", "name": "pg-shop"}, "config": {"enable": true, "access_grants": [{"principal_type": "user", "principal_id": "*", "permission": "read"}]}}]
+   ```
+
+   `access_grants` shows the connection to everybody in the chat. Without it only the administrators see it. Who may do what is for `esmcp` to decide. A connection that you make on Open WebUI's pages is gone after a restart.
+4. **Set Function Calling to "Native"** in the Advanced Params of an assistant with this connection: the model then calls the tools of `esmcp` itself. Leave Builtin Tools off for a small model: the descriptions of `esmcp`'s tools need room in its window too.
+
+A person without access to the server gets no tools in that assistant, and a small model may then invent the database's answer. The journal shows what was really done.
 
 Such an assistant does not get its own knowledge bases. If it has to act on a document ("add the order at the price in the rules"), let the chat search the documents, by a filter function that adds the knowledge base to the question's `files`. Do not give a small model the search as a tool: it finds the rule and does not act. The figures are in [Testing](testing.md).
 
@@ -455,7 +472,7 @@ Do this when Open WebUI runs on another machine, or is there already. The exampl
 - The installer puts the chat and the gateway on one machine, because the service's token works from that machine only. There is no installer of the chat for Windows.
 - The installer does not install Docker or the local model. It makes no group and no account but the first administrator's.
 - The chat's people cannot open the manager's page from the chat.
-- A call to a database from the chat is recorded under the owner of the connection's token, not under the person who asks. With the service's own token that is `webui`.
+- An administrator of Open WebUI can speak for anyone on the users file, at the databases too. Large changes are safe behind [approvals](approvals.md), and the chat reaches no database that is not in the `access` of `webui`.
 - Answers of the office's own model stand under the cloud model's name in the chat. The note tells the difference.
 - `from` stops a copy of the service's token on another machine. It does not stop an administrator of Open WebUI.
 

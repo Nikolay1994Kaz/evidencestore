@@ -15,6 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -304,24 +305,7 @@ func policyCan(cfg *Config, gate gateRules, others []otherRules, people []users.
 	}
 	switch {
 	case p.Vouches != "":
-		// Шлюзу служба называет людей, и его правила — о них, а не о ней.
-		// Серверы баз её заголовка не читают: её токен они пускают как её
-		// саму, и их правила — к ней (P-859).
-		fmt.Fprintf(stdout, "%s is a service that names people (%s): the gateway's rules apply to the people it names, not to it\n", p.Name, p.Vouches)
-		if len(dbs) == 0 {
-			return 1
-		}
-		fmt.Fprintf(stdout, "the MCP servers let its token in as %s itself (they do not read its header):\n", p.Name)
-		some := false
-		for _, o := range dbs {
-			if canDB(cfg.UsersFile, o, p, users.Entry{}, stdout) {
-				some = true
-			}
-		}
-		if !some {
-			return 1
-		}
-		return 0
+		return canService(p, dbs, now, stdout)
 	case p.Orphan:
 		fmt.Fprintf(stdout, "nobody answers for %s: its owner %s is not a person on the users list, so every service refuses it before the rules (esgate users owner names another)\n", p.Name, p.Owner)
 		return 1
@@ -392,10 +376,32 @@ func policyCan(cfg *Config, gate gateRules, others []otherRules, people []users.
 	return 0
 }
 
+// canService печатает, что может служба p, которая называет людей: сама —
+// ничего, а люди, которых она назовёт, — по правилам о них самих, и в базу — если
+// та в access и у неё (DECISIONS, п. 156). Код 0 — ей открыта хоть одна база.
+func canService(p users.Entry, dbs []otherRules, now time.Time, stdout io.Writer) int {
+	fmt.Fprintf(stdout, "%s is a service that names people (%s): the rules apply to the people it names, not to it\n", p.Name, p.Vouches)
+	if !p.Expires.IsZero() && !now.Before(p.Expires) {
+		fmt.Fprintf(stdout, "the term of its token ended at %s: every service refuses the people it names\n", p.Expires.Format("2006-01-02 15:04"))
+		return 1
+	}
+	code := 1
+	for _, o := range dbs {
+		if !slices.Contains(p.Access, o.service) {
+			fmt.Fprintf(stdout, "  %s: closed to them: %s is not in the access of %s on the users list\n", o.service, o.service, p.Name)
+			continue
+		}
+		code = 0
+		fmt.Fprintf(stdout, "  %s: open to those of them who are on the users list with %s in their own access, each by the rules of their own name and department\n", o.service, o.service)
+	}
+	return code
+}
+
 // canDB печатает, что правила базы o позволяют человеку p: права и
-// пределы правила, которое решит, и кто решает о том, что оно отдаёт на
-// одобрение. Сервер базы знает только людей из списка сотрудников (и своих
-// агентов): человека без записи (via) он не пускает. true — можно хоть читать.
+// пределы правила, которое решит, кто решает о том, что оно отдаёт на
+// одобрение, и через какой чат он сюда придёт. Сервер базы знает только людей из
+// списка сотрудников (и своих агентов): человека без записи (via) он не пускает.
+// true — можно хоть читать.
 func canDB(usersFile string, o otherRules, p, via users.Entry, stdout io.Writer) bool {
 	if o.err != nil {
 		fmt.Fprintf(stdout, "  %s: its rules have an error (its server keeps the version it read before): %v\n", o.service, o.err)
@@ -427,6 +433,18 @@ func canDB(usersFile string, o otherRules, p, via users.Entry, stdout io.Writer)
 			fmt.Fprintf(stdout, "    %s may be allowed by %s\n", approval.Changes(g.ApproveOver), approval.Names(who))
 		} else {
 			fmt.Fprintf(stdout, "    nobody can decide on %s: %s\n", approval.Changes(g.ApproveOver), why)
+		}
+	}
+	// Чат, у которого эта база в access, называет человека по почте. Агента (Owner)
+	// не называет никто.
+	for _, svc := range people {
+		if svc.Vouches == "" || !svc.Allowed || svc.Expired || p.Owner != "" {
+			continue
+		}
+		if p.Email == "" {
+			fmt.Fprintf(stdout, "    not through %s: it names people by email, and %s has none on the users list\n", svc.Name, p.Name)
+		} else {
+			fmt.Fprintf(stdout, "    through %s too, which names them by the email %s\n", svc.Name, p.Email)
 		}
 	}
 	return true

@@ -466,6 +466,70 @@ func TestGrantFor(t *testing.T) {
 	}
 }
 
+// ⭐ Человека убрали из списка, сняли с него этот сервер или вышел его срок,
+// пока вызов шёл от двери до правил: прав у него нет, хотя правило и для всех
+// (п. 156). Пределы правила остаются: по ним считается действие, чьих строк не
+// узнать. Вернули — права снова его.
+func TestGrantForSomeoneOffTheList(t *testing.T) {
+	dir := t.TempDir()
+	rulesPath, usersPath := filepath.Join(dir, "rules.json"), filepath.Join(dir, "users.json")
+	if err := os.WriteFile(rulesPath, []byte(`{"rules": [{"service": "pg-shop", "who": "*", "access": "write", "undo": true, "row_limit": 7, "window_rows": 70, "window": "2h"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	write := func(line string) {
+		t.Helper()
+		if line != "" {
+			line = ", " + line
+		}
+		if err := os.WriteFile(usersPath, []byte(`{"users": [{"name": "kim", "token_sha256": "`+sum("t-k")+`", "access": ["pg-shop"]}`+line+`]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line := func(access, more string) string {
+		return `{"name": "ivanov", "token_sha256": "` + sum("t-i") + `", "access": ["` + access + `"]` + more + `}`
+	}
+	write(line("pg-shop", ""))
+	now := time.Now()
+	rules, err := policy.Load(rulesPath, policy.Options{Service: "pg-shop", Kind: policy.DB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	people, err := users.Load(usersPath, users.Options{Service: "pg-shop", Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := grantFor(rules, people, nil, "ivanov")
+	for _, x := range []struct {
+		name, line string
+		has        bool
+	}{
+		{"on the list", line("pg-shop", ""), true},
+		{"off the list", "", false},
+		{"back on the list", line("pg-shop", ""), true},
+		{"without access to this server", line("llm", ""), false},
+		{"past the term", line("pg-shop", `, "expires": "2020-01-01T00:00:00Z"`), false},
+		{"an agent nobody answers for", line("pg-shop", `, "owner": "somebody"`), false},
+		{"an agent of kim", line("pg-shop", `, "owner": "kim"`), true},
+		{"a service", line("pg-shop", `, "vouches": "X-OpenWebUI-User-Email", "from": ["10.0.0.5"]`), false},
+	} {
+		write(x.line)
+		now = now.Add(users.Every)
+		g := ask()
+		if has := g.Rule == 1 && g.Write && g.Undo; has != x.has || !x.has && (g.Rule != 0 || g.Write || g.Undo) {
+			t.Errorf("%s: %+v, want rights %v", x.name, g, x.has)
+		}
+		if g.Limits.RowLimit != 7 || g.Limits.Window != 2*time.Hour || g.Version != rules.Rules().Version() {
+			t.Errorf("%s: the limits %+v of version %q", x.name, g.Limits, g.Version)
+		}
+	}
+	// Ядро с именем самого сервера вызовов не ведёт: пределы у него — чтобы
+	// считать за всех при запуске, прав нет.
+	if g := grantFor(rules, people, nil, "esmcp")(); g.Rule != 0 || g.Write || g.Limits.RowLimit != 7 {
+		t.Errorf("the server itself: %+v", g)
+	}
+}
+
 // ⭐ П. 127: раздел approvals — чьим решениям сервер верит. Чей агент, он
 // обязан знать: без имени человека не отличить чужое одобрение от своего.
 func TestConfigApprovals(t *testing.T) {

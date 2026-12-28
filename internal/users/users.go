@@ -363,6 +363,9 @@ func Sees(p Entry, people []Entry) func(name string) bool {
 	return func(name string) bool { return all || names[name] }
 }
 
+// Service — служба, чей это список: её имя в access.
+func (l *List) Service() string { return l.opts.Service }
+
 // Who — чей токен: name == "" — токена нет в списке; allowed — этому
 // человеку можно в эту службу. Сверяются все записи, без раннего выхода:
 // время ответа не говорит, близок ли токен к чьему-то.

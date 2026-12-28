@@ -35,8 +35,9 @@ type bench struct {
 	// lose — фиксация обрывается (исход unknown); fail — система отвергает.
 	lose, fail bool
 	readOnly   bool                      // правило агента даёт только читать
-	mu         sync.Mutex                // ran, asked и решения — когда вызовы идут из другого потока (await_test.go)
+	mu         sync.Mutex                // ran, whoRan, asked и решения — когда вызовы идут из другого потока (await_test.go)
 	ran        int                       // сколько раз действие дошло до системы
+	whoRan     map[string]int            // «агент: SQL» → сколько раз (waitAdapter)
 	asked      map[string]gateway.Action // остановленные до решения, по номеру
 }
 

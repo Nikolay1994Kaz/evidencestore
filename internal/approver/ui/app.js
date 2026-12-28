@@ -63,7 +63,8 @@ const isUndo = (r) => r.tool === "undo_apply";
 const isRecord = (r) => r.kind === "change";
 const headline = (r) => isRecord(r) ? "Изменит одну запись" : (isUndo(r) ? "Откатит " : "Изменит ") + rowsText(r);
 const limitText = (r) => (r.over > 0 ? "без одобрения — до " + num(r.over) + " " + forms(r.over, "строки", "строк", "строк") : "каждое изменение — с одобрением");
-const whoText = (r, dept) => r.agent + (dept ? " (" + dept + ")" : "") + (r.client ? " · " + r.client : "");
+// whoText — кто просит; у вызова из чата программа агента — сам чат.
+const whoText = (r, dept) => r.agent + (dept ? " (" + dept + ")" : "") + (r.via ? " · через чат" : r.client ? " · " + r.client : "");
 
 const STATUS = {
   waiting: "ждёт решения", allowed: "разрешено, агент ещё не выполнил", used: "разрешено и выполнено",
@@ -280,6 +281,7 @@ function content(d, said) {
   const put = (k, v) => { if (v) dl.append(el("dt", { text: k }), plainly("dd", "", v)); };
   put("Кто просит", whoText(d, d.department));
   put("Отвечает за агента", d.owner);
+  put("Через", d.via ? "чат: сотрудника назвала служба " + d.via : "");
   put("Где", d.source);
   if (isRecord(d)) put("Чем", d.tool);
   put("Когда", stamp(d.time));

@@ -7,7 +7,7 @@
   "./cmd/esgate/"
  ],
  "run": "^Test(FileDB|ParseDBErrors|CaseVariantKeysAreRepeated|ParseErrors|GrantFor|CheckRules|ConfigRules|RefusalTakesOnlyWhatTheToolReads|RulesInTheAdapter|ActionsRefusedUndosByRulesDoNotHideTheUndo|PolicyCan)",
- "note": "Находки проверки ветки тремя агентами (P-852, P-854, P-855, P-858, P-859): файл правил базы без её правил годен и закрывает её (а не оставляет прежнюю версию), и esmcp -check об этом говорит; ключи, которые разнятся только регистром (и «ſ» и «s»), — повтор; отказ 1С берёт из аргументов только то, что читает инструмент, а длинный текст — отпечатком; отказы по правилам не занимают места откатов действия на странице; esgate policy can для службы, которая называет людей, показывает, что ей дают базы. Не покрыто здесь: установщики (P-853, P-856, P-857, P-858 в скриптах) — их проверяют scripts/linux-check.py и scripts/windows-check.ps1.",
+ "note": "Находки проверки ветки тремя агентами (P-852, P-854, P-855, P-858, P-859): файл правил базы без её правил годен и закрывает её (а не оставляет прежнюю версию), и esmcp -check об этом говорит; ключи, которые разнятся только регистром (и «ſ» и «s»), — повтор; отказ 1С берёт из аргументов только то, что читает инструмент, а длинный текст — отпечатком; отказы по правилам не занимают места откатов действия на странице; esgate policy can для службы, которая называет людей, говорит, открыты ли базы людям, которых она назовёт (п. 156). Не покрыто здесь: установщики (P-853, P-856, P-857, P-858 в скриптах) — их проверяют scripts/linux-check.py и scripts/windows-check.ps1.",
  "mutations": [
   {
    "name": "R1 файл базы без её правил — снова ошибка, и действует прежняя версия (P-852)",
@@ -64,22 +64,22 @@
    "new": "return cause == \"read-only\""
   },
   {
-   "name": "R10 служба, которая называет людей, — без строк баз (P-859)",
+   "name": "R10 служба, которая называет людей, — без строк баз (P-859, п. 156)",
    "file": "cmd/esgate/policy.go",
-   "old": "\t\tfor _, o := range dbs {\n\t\t\tif canDB(cfg.UsersFile, o, p, users.Entry{}, stdout) {",
-   "new": "\t\tfor _, o := range dbs[:0] {\n\t\t\tif canDB(cfg.UsersFile, o, p, users.Entry{}, stdout) {"
+   "old": "\tcode := 1\n\tfor _, o := range dbs {\n",
+   "new": "\tcode := 1\n\tfor _, o := range dbs[:0] {\n"
   },
   {
-   "name": "R11 служба: код 1, когда база её пускает",
+   "name": "R11 служба: код 1, когда база людям, которых она назовёт, открыта",
    "file": "cmd/esgate/policy.go",
-   "old": "\t\tif !some {\n\t\t\treturn 1\n\t\t}\n\t\treturn 0\n",
-   "new": "\t\tif some {\n\t\t\treturn 1\n\t\t}\n\t\treturn 0\n"
+   "old": "\t\tcode = 0\n\t\tfmt.Fprintf(stdout, \"  %s: open to those of them",
+   "new": "\t\tfmt.Fprintf(stdout, \"  %s: open to those of them"
   },
   {
    "name": "R12 служба без правил баз: код 0",
    "file": "cmd/esgate/policy.go",
-   "old": "\t\tif len(dbs) == 0 {\n\t\t\treturn 1\n\t\t}\n\t\tfmt.Fprintf(stdout, \"the MCP servers let its token in",
-   "new": "\t\tif len(dbs) == 0 {\n\t\t\treturn 0\n\t\t}\n\t\tfmt.Fprintf(stdout, \"the MCP servers let its token in"
+   "old": "\tcode := 1\n\tfor _, o := range dbs {\n",
+   "new": "\tcode := 0\n\tfor _, o := range dbs {\n"
   }
  ]
 }

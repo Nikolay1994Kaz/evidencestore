@@ -9,12 +9,13 @@ package llmgate
 // человек держит не больше MaxPerPerson мест (P-652): сверх — 429.
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog"
 )
 
 // busyRetry — через сколько секунд клиенту повторить (Retry-After).
@@ -165,46 +166,13 @@ func (g *Gateway) refuseReading(w http.ResponseWriter, again string) {
 }
 
 // quietLog — строки журнала по слову того, кого шлюз не знает: запрос без
-// токена, с чужим токеном, список моделей без имени. Квитанций о них нет
-// намеренно — писать на диск по слову любого, кто дотянулся до порта, значит
-// дать ему заполнить диск; но строка в журнале на каждый такой запрос — то же
-// самое: 6000 отказов в секунду с одной машины — 0,9 МБ журнала в секунду, а
-// журнал лежит на одном томе с квитанциями (P-734). Первые quietFirst строк
-// за quietEvery пишутся как есть — по ним чинят клиента с неверными
-// настройками; остальные — одной строкой со счётом.
-type quietLog struct {
-	mu     sync.Mutex
-	since  time.Time
-	said   int
-	silent int
-}
-
-const (
-	quietEvery = time.Minute
-	quietFirst = 20
-)
+// токена, с чужим токеном, список моделей без имени. Не больше
+// quietlog.First в минуту, остальные — одной строкой со счётом (P-734).
+type quietLog struct{ quietlog.Log }
 
 func (q *quietLog) warn(g *Gateway, msg string, args ...any) { q.log(g, slog.LevelWarn, msg, args) }
 func (q *quietLog) info(g *Gateway, msg string, args ...any) { q.log(g, slog.LevelInfo, msg, args) }
 
 func (q *quietLog) log(g *Gateway, level slog.Level, msg string, args []any) {
-	now := g.cfg.Now()
-	q.mu.Lock()
-	if now.Sub(q.since) >= quietEvery {
-		if q.silent > 0 {
-			g.log.Warn("more requests from senders the gateway does not know were refused or served without a name; their lines are not written",
-				"requests", q.silent, "since", q.since.Format(time.RFC3339), "written_per_minute", quietFirst)
-		}
-		q.since, q.said, q.silent = now, 0, 0
-	}
-	say := q.said < quietFirst
-	if say {
-		q.said++
-	} else {
-		q.silent++
-	}
-	q.mu.Unlock()
-	if say {
-		g.log.Log(context.Background(), level, msg, args...)
-	}
+	q.Line(g.log, g.cfg.Now(), level, "more requests from senders the gateway does not know were refused or served without a name; their lines are not written", msg, args...)
 }
