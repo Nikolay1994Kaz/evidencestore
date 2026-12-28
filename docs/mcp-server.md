@@ -188,7 +188,7 @@ The installers do all of this in one run on the office server: [Linux](install-l
 - **The server reads the file again without a restart**, at a call, at most every 10 seconds.
 - **Somebody the server does not let in gets `401`**, the same answer as for a token that nobody holds. The server's log names them.
 - **The chat comes with one token for all its people**, and names the person in a header of each call ([A service that signs people in itself](people-and-tokens.md#a-service-that-signs-people-in-itself)). The call is then that person's: their name, their rules, their queue, their limits. A person the chat may not name, or a call in which it names nobody, gets `403` with what the administrator should do. Such a header means nothing next to a personal token.
-- **Refusals do not fill the log.** The server writes the first 20 in a minute as they are and counts the rest in one line, for strangers and for people it knows apart.
+- **Refusals do not fill the log.** The server writes the first 20 in a minute as they are and counts the rest in one line, for strangers and for people it knows apart. Connections that break off before a request count as strangers.
 - **The department of a person**, for the rules, comes from the users file. Agents of `agents` have no department: the rules know them by name.
 - **All clients of one employee are one agent here** (the chat, Claude Code, Codex, two windows of any of them), because they come under one name: one connection to the database, one queue, one set of limits. The calls of one agent run one at a time. Different agents work at once.
 

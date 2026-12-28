@@ -34,6 +34,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/pgwire"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
@@ -350,7 +351,7 @@ func serve(ctx context.Context, cfg *Config, cert *tlsreload.Cert, list lister, 
 		Addr: cfg.Listen, Handler: h,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
 		TLSConfig: tc,
-		ErrorLog:  slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		ErrorLog:  quietlog.Server(log),
 	}
 	errc := make(chan error, 1)
 	go func() {

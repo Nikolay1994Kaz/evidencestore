@@ -8,13 +8,17 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
 // rawRequest шлёт запрос байтами, как есть (клиент Go сам правит Connection),
@@ -190,5 +194,100 @@ func TestStrangersDoNotFillTheLog(t *testing.T) {
 	b.post(msgPath, `{}`, nil)
 	if lines("more requests") != 1 {
 		t.Errorf("a minute with nothing left out is counted too:\n%s", log.String())
+	}
+}
+
+// Список моделей спрашивают и без имени. API оборвал ответ или не отвечает вовсе — строк об
+// этом у незнакомых тоже не больше quietlog.First за минуту, а того, кто назвался, видно всего.
+func TestStrangersDoNotFillTheLogWithFailedLists(t *testing.T) {
+	b := newBench(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		io.WriteString(w, `{"data":[`)
+	})
+	log := &logLines{}
+	gate := func() string { // свежий шлюз: журнал тот же, счёт с нуля
+		g, err := New(b.g.cfg, slog.New(slog.NewTextHandler(log, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		front := httptest.NewServer(g)
+		t.Cleanup(front.Close)
+		return front.URL
+	}
+	list := func(front string, n int, name string) {
+		for range n {
+			req, _ := http.NewRequest("GET", front+"/openai/models", nil)
+			if name != "" {
+				req.Header.Set("x-es-user", name)
+			}
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+			}
+		}
+	}
+	list(gate(), quietlog.First+30, "")
+	if n := log.count("read error during body copy"); n != quietlog.First {
+		t.Errorf("%d lines of answers that broke off, want %d", n, quietlog.First)
+	}
+	const failed = "the request did not get an answer from the model API"
+	b.up.Close()
+	front := gate()
+	list(front, quietlog.First+30, "")
+	n := log.count(failed)
+	if n == 0 || n > quietlog.First {
+		t.Errorf("%d lines of lists that did not come, want 1 to %d", n, quietlog.First)
+	}
+	if list(front, 3, "ivanov"); log.count(failed) != n+3 {
+		t.Errorf("%d lines of three lists of a named person, want 3", log.count(failed)-n)
+	}
+}
+
+// Тот, кого шлюз знает и не пускает — токен, чей срок вышел, агент без хозяина, человек без
+// доступа, тот, кого назвал чат, а в списке его нет, — журнала тоже не заполняет. Счёт у таких
+// строк свой: поток чужих их не прячет.
+func TestThoseTurnedAwayDoNotFillTheLog(t *testing.T) {
+	tokens, sums := map[string]string{}, map[string]string{}
+	for _, who := range []string{"old", "orphan", "kim", "webui"} {
+		tokens[who], sums[who] = users.NewToken()
+	}
+	path := filepath.Join(t.TempDir(), "users.json")
+	if err := os.WriteFile(path, []byte(`{"users": [
+	  {"name": "old", "token_sha256": "`+sums["old"]+`", "access": ["llm"], "expires": "2020-01-01T00:00:00Z"},
+	  {"name": "orphan", "token_sha256": "`+sums["orphan"]+`", "access": ["llm"], "owner": "nobody"},
+	  {"name": "kim", "token_sha256": "`+sums["kim"]+`", "access": ["pg-shop"]},
+	  {"name": "webui", "token_sha256": "`+sums["webui"]+`", "access": ["llm"], "vouches": "X-User-Email", "from": ["127.0.0.1"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := users.Load(path, users.Options{Service: "llm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newBench(t, plainAPI, func(c *Config) { c.Users, c.TokenHeader = list, "x-es-token" })
+	log := b.logTo()
+	for range quietlog.First + 5 {
+		b.post(msgPath, askBody, nil) // чужой
+	}
+	kinds := map[string]string{"old": "a request with a token past its term is refused", "orphan": "an agent nobody answers for is refused",
+		"kim": "a person without access to this gateway is refused", "webui": "a request a service vouched for is refused"}
+	for who, line := range kinds {
+		if resp, _ := b.post(msgPath, askBody, map[string]string{"x-es-token": tokens[who], "X-User-Email": "stranger@office.example"}); resp.StatusCode != http.StatusForbidden || log.count(line) != 1 {
+			t.Errorf("%s: %d, %d lines after a flood of strangers, want 403 and 1", who, resp.StatusCode, log.count(line))
+		}
+	}
+	for who, line := range kinds {
+		for range quietlog.First {
+			b.post(msgPath, askBody, map[string]string{"x-es-token": tokens[who], "X-User-Email": "stranger@office.example"})
+		}
+		said := 0
+		for _, l := range kinds {
+			said += log.count(l)
+		}
+		if said != quietlog.First {
+			t.Errorf("%d lines of those turned away after a flood of %s (%d of %q), want %d", said, who, log.count(line), line, quietlog.First)
+		}
+	}
+	if n := log.count("a request without a personal token is refused"); n != quietlog.First {
+		t.Errorf("%d lines of strangers, want %d", n, quietlog.First)
 	}
 }

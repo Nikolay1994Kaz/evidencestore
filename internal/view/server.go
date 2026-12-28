@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
@@ -58,6 +59,9 @@ type Server struct {
 
 	// slots — места для запросов API (MaxRequests); nil — без предела.
 	slots chan struct{}
+	// strangers — строки журнала о запросах без годного токена, turnedAway — о тех, кого
+	// страница знает и не пускает: чужие своих не прячут.
+	strangers, turnedAway quietlog.Log
 	// stats — счёт для показателей (metrics.go).
 	stats viewStats
 }
@@ -167,6 +171,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
+// moreRefused — слова quietlog о строках, которые не записаны.
+const moreRefused = "more requests without a valid token were refused; their lines are not written"
+
 // auth пускает к данным только с токеном и кладёт в запрос, кто смотрит;
 // what — что спрашивают (для показателей).
 func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
@@ -184,14 +191,14 @@ func (s *Server) auth(what string, next http.HandlerFunc) http.HandlerFunc {
 			case ok && found && s.own && !p.Expired && p.Can(s.gateway):
 				v = ownViewer(p, s.users.People())
 			case ok && found && p.Expired:
-				s.log.Warn("a manager's token is past its term", "viewer", p.Name, "ended", p.Expires.Format(time.RFC3339))
+				s.turnedAway.Line(s.log, s.now(), slog.LevelWarn, moreRefused, "a manager's token is past its term", "viewer", p.Name, "ended", p.Expires.Format(time.RFC3339))
 			}
 		} else if sum := sha256.Sum256([]byte(tok)); ok && subtle.ConstantTimeCompare(sum[:], s.token[:]) == 1 {
 			v = sharedViewer
 		}
 		if v == nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="esview"`)
-			s.log.Warn("a request without a valid token", "remote", r.RemoteAddr, "path", r.URL.Path)
+			s.strangers.Line(s.log, s.now(), slog.LevelWarn, moreRefused, "a request without a valid token", "remote", r.RemoteAddr, "path", r.URL.Path)
 			s.stats.add(&s.stats.refused, "token")
 			if s.personal {
 				s.fail(w, http.StatusUnauthorized, "open the journal with the command esme: it signs you in")

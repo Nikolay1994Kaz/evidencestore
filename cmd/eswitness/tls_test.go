@@ -15,6 +15,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog/quiettest"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 )
 
@@ -164,4 +166,24 @@ func TestServeWithoutTLS(t *testing.T) {
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
 		t.Errorf("serveOn: %v", err)
 	}
+}
+
+// P-1157: соединения, где до запроса не дошло, журнала свидетеля не заполняют.
+func TestStrangersDoNotFillTheLogOfTheWitness(t *testing.T) {
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	tlsPair(t, certFile, keyFile, 1)
+	cert, err := tlsreload.Load(certFile, keyFile, tlsreload.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &quiettest.Journal{}
+	srv := newServer(http.NotFoundHandler(), slog.New(slog.NewTextHandler(log, nil)))
+	go serveOn(srv, ln, cert)
+	defer srv.Close()
+	quiettest.Check(t, ln.Addr().String(), log)
 }

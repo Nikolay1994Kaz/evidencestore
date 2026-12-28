@@ -235,6 +235,8 @@ func validRoutePath(s string) bool {
 type target struct {
 	route *Route
 	ep    endpoint
+	// stranger — список моделей спросил тот, кого шлюз не знает (models).
+	stranger bool
 }
 
 // aliases — другое имя пути у клиента: запрос идёт к API, в квитанции и в

@@ -801,6 +801,7 @@ These are not in the metrics. If you collect the logs, set an alert on the texts
 | Collector | `was not written to spool_dir` | A file with the head cannot be written. Records are still delivered |
 | Gateway, MCP server, pages | `users list not reloaded` | The [users file](people-and-tokens.md) cannot be read. The previous list stays in use, and whoever was taken off it still gets in |
 | Gateway, MCP server, pages | `users list not taken into use` | The new list fails the check of this service. Whoever it takes off does not get in; whoever it adds waits |
+| Every program with a port | `their lines are not written` | More than 20 requests without a valid token, or connections that broke off before a request, came within a minute. `requests` is how many were left out. The lines next to it name an address: a program there has wrong settings, or somebody tries the port |
 | Every program with a certificate | `TLS certificate not reloaded` | The renewed certificate does not fit its key or cannot be read. The previous one stays in use until it ends |
 | MCP server | `receipt not written` | The receipt of an action could not be written. The server asks the system how the action ended before the next one |
 | MCP server | `the outcome of an action in 1C is unknown`, `the outcome of a change is unknown`, `the system cannot tell its outcome` | A person has to look at the action ([An action cut off in the middle](mcp-server.md#an-action-cut-off-in-the-middle)) |

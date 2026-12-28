@@ -137,8 +137,8 @@
     {
       "name": "U23 шлюз: вышедший срок — как нет доступа",
       "file": "internal/llmgate/llmgate.go",
-      "old": "\tcase p.Expired:\n\t\tg.log.Warn(\"a request with a token past its term is refused\"",
-      "new": "\tcase p.Expired && false:\n\t\tg.log.Warn(\"a request with a token past its term is refused\""
+      "old": "\tcase p.Expired:\n\t\tg.turnedAway.warn(g, \"a request with a token past its term is refused\"",
+      "new": "\tcase p.Expired && false:\n\t\tg.turnedAway.warn(g, \"a request with a token past its term is refused\""
     },
     {
       "name": "U24 точка с запятой в заголовке — не разделитель",
