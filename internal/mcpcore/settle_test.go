@@ -69,9 +69,11 @@ func (a *fateAdapter) Fate(_ context.Context, c Cut) (Body, error) {
 		return nil, fmt.Errorf("no settle key in the state: %q", c.Key)
 	}
 	b := a.OutcomeOf(c).(*sqlBody)
-	b.Outcome = fate
-	if fate == "committed" {
+	switch b.Outcome = fate; fate {
+	case "committed":
 		b.Rows = 4
+	case "uncounted": // зафиксировано, а сколько строк — система не знает
+		b.Outcome, b.RowsUnknown = "committed", true
 	}
 	return b, nil
 }

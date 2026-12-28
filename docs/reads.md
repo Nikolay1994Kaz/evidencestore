@@ -100,6 +100,7 @@ rule 1: group managers -> read: reads of up to 200 rows, all reads up to 2000 ro
 |---|---|
 | The agent, the time, the query | Who asked, when and what |
 | `via` | The service that named the person, such as the company's [chat](chat.md). Absent when the call came with the person's own token |
+| `session`, `turn` | In a call from the chat: the conversation, and the place in it. `turn.after` is the message after which the question stands (absent for the first question of a conversation), `turn.answer` the answer that was being written |
 | `outcome` | `read`, `failed` or `refused` |
 | `read` | The size of what the agent was given, such as `{"rows": 120, "bytes": 8431}` |
 

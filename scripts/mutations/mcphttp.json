@@ -106,8 +106,8 @@
   {
    "name": "H17 один сервер на всех агентов: агенты ждут друг друга, квитанции — на имя первого",
    "file": "internal/mcpcore/http.go",
-   "old": "\ts := h.sessions[agent]\n\tif s == nil {\n\t\ts = &agentSession{turn: make(chan struct{}, 1), slots: make(chan struct{}, maxAgentCalls), core: h.cfg.Core(agent),\n\t\t\tcalls: map[string][]*pendingCall{}}\n\t\th.sessions[agent] = s",
-   "new": "\ts := h.sessions[\"\"]\n\tif s == nil {\n\t\ts = &agentSession{turn: make(chan struct{}, 1), slots: make(chan struct{}, maxAgentCalls), core: h.cfg.Core(agent),\n\t\t\tcalls: map[string][]*pendingCall{}}\n\t\th.sessions[\"\"] = s"
+   "old": "\ts := h.sessions[agent]\n\tif s == nil {\n\t\ts = &agentSession{turn: make(chan struct{}, 1), slots: make(chan struct{}, maxAgentCalls), front: h.cfg.Core(agent), core: h.cfg.Core(agent),\n\t\t\tcalls: map[string][]*pendingCall{}}\n\t\th.sessions[agent] = s",
+   "new": "\ts := h.sessions[\"\"]\n\tif s == nil {\n\t\ts = &agentSession{turn: make(chan struct{}, 1), slots: make(chan struct{}, maxAgentCalls), front: h.cfg.Core(agent), core: h.cfg.Core(agent),\n\t\t\tcalls: map[string][]*pendingCall{}}\n\t\th.sessions[\"\"] = s"
   },
   {
    "name": "H18 вызовы одного агента — одновременно",

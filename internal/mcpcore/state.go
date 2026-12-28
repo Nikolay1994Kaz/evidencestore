@@ -45,6 +45,8 @@ type state struct {
 type Cut struct {
 	Agent    string          `json:"agent"`
 	Via      string          `json:"via,omitempty"`
+	Session  string          `json:"session,omitempty"`
+	Turn     *gateway.Turn   `json:"turn,omitempty"`
 	ActionID string          `json:"action"`
 	Tool     string          `json:"tool"`
 	Step     string          `json:"step"`
@@ -62,7 +64,7 @@ type Cut struct {
 // Common — общие поля тела квитанции исхода действия cut: с них адаптер
 // начинает тело выясненного исхода (Settler.OutcomeOf).
 func (c Cut) Common() gateway.Action {
-	return gateway.Action{ActionID: c.ActionID, Time: c.Time, Agent: c.Agent, Via: c.Via, Tool: c.Tool, Reason: c.Reason, Undoes: c.Undoes, Approved: c.Approved}
+	return gateway.Action{ActionID: c.ActionID, Time: c.Time, Agent: c.Agent, Via: c.Via, Session: c.Session, Turn: c.Turn, Tool: c.Tool, Reason: c.Reason, Undoes: c.Undoes, Approved: c.Approved}
 }
 
 // usage — расход агента: действия окна и когда последний раз ушла тревога
@@ -83,6 +85,8 @@ type usage struct {
 	// Doubts — недавние изменения, которые второй раз не посылаются, по порядку
 	// (repeat.go).
 	Doubts []Doubt `json:"doubts,omitempty"`
+	// Answers — ответы чата, которые изменили данные, по порядку (again.go).
+	Answers []answered `json:"answers,omitempty"`
 
 	// enc — эта запись байтами: есть — она общая, и меняют только её копию
 	// (statecode.go). due — миг, мс, раньше которого prune в ней ничего не
@@ -209,7 +213,7 @@ func (c *Core) count(s *state, a gateway.Action, r gateway.Receipt) {
 		if !action {
 			break
 		}
-		cut := Cut{Agent: a.Agent, Via: a.Via, ActionID: a.ActionID, Tool: a.Tool, Step: r.Step, Time: a.Time, Reason: a.Reason, Undoes: a.Undoes, Seq: r.Seq, Refs: r.Refs, Approved: a.Approved}
+		cut := Cut{Agent: a.Agent, Via: a.Via, Session: a.Session, Turn: a.Turn, ActionID: a.ActionID, Tool: a.Tool, Step: r.Step, Time: a.Time, Reason: a.Reason, Undoes: a.Undoes, Seq: r.Seq, Refs: r.Refs, Approved: a.Approved}
 		if f, ok := c.adapter.(Settler); ok {
 			cut.Key = keyBytes(f.SettleKey(Entry{Action: a, Step: r.Step, Refs: r.Refs, Body: r.Body, Written: r.Time}))
 		}
@@ -253,6 +257,7 @@ func (c *Core) count(s *state, a gateway.Action, r gateway.Receipt) {
 		}
 		if action {
 			u.asked(a, at)
+			u.answered(a, r.Time, a.Agent == st.Agent && st.Limits.counted())
 		}
 	}
 	// Срок — у агента этого ядра свой; чужого агента (сборка заново по
@@ -340,7 +345,8 @@ func (s *state) prune(now time.Time) {
 		}
 		u.Asks = slices.DeleteFunc(u.Asks, func(q ask) bool { return ms-q.At > askKeep.Milliseconds() })
 		u.Doubts = slices.DeleteFunc(u.Doubts, func(d Doubt) bool { return ms-d.At > RepeatKeep.Milliseconds() })
-		if len(u.Spent) == 0 && len(u.Reads) == 0 && len(u.Alerted) == 0 && len(u.Asks) == 0 && len(u.Doubts) == 0 {
+		u.Answers = slices.DeleteFunc(u.Answers, func(x answered) bool { return ms-x.At > answersKeep.Milliseconds() })
+		if len(u.Spent) == 0 && len(u.Reads) == 0 && len(u.Alerted) == 0 && len(u.Asks) == 0 && len(u.Doubts) == 0 && len(u.Answers) == 0 {
 			delete(s.Agents, name)
 		}
 	}

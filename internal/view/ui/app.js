@@ -99,10 +99,12 @@ function num(n) { return (n || 0).toLocaleString("ru-RU"); }
 // его не пустили (п. 106), или "" — квитанции запроса нет.
 const routeOf = (e) => (e.error === "refused" || (e.policy && e.policy.refused) ? "refused" : e.route || "");
 // ruleText — что решили правила шлюза о пропущенном запросе: «правило 1,
-// 12-й из 50 за сутки»; "" — шлюз без правил.
+// 12-й из 50 за сутки»; "" — шлюз без правил. Шаг задания из чата в счёт не идёт
+// (п. 157).
 function ruleText(d) {
   const p = d.policy;
   if (!p || !p.rule) return "";
+  if (p.uncounted) return "правило " + p.rule + ", шаг задания: в счёт " + p.limit + " за сутки не идёт";
   return "правило " + p.rule + (p.limit ? (p.count ? ", " + p.count + "-й из " + p.limit + " за сутки" : ", предел " + p.limit + " в сутки") : "");
 }
 // refusalText — почему правила не пустили запрос.
@@ -111,6 +113,7 @@ function refusalText(d) {
   const where = d.gate_route ? " на маршруте " + d.gate_route : "";
   if (p.refused === "limit") return "Шлюз не отправил запрос: " + d.user + " уже отправил за сутки столько запросов" + where + ", сколько позволяет правило " + p.rule + " (" + p.limit + "). Счёт начнётся заново в полночь по часам шлюза.";
   if (p.refused === "no-rule") return "Шлюз не отправил запрос: ни одно правило не позволяет " + d.user + where + ".";
+  if (p.refused === "no-tools") return "Шлюз не отправил вопрос: чат не подключил помощнику ни одной из его систем, и модель ответила бы по памяти. " + d.user + " видит в чате, почему: систему ему не открыли или до неё нет связи.";
   return "Шлюз не отправил запрос: его не пропустили правила.";
 }
 const reasons = (e) => (e.local ? e.local.split(",") : []);
@@ -1133,15 +1136,23 @@ async function showDetail(req) {
     }
     if (d.tools_more) body.append(el("p", { class: "note", text: "И ещё вызовов: " + num(d.tools_more) + " — в квитанции перечислены первые " + num(d.tool_calls.length) + "." }));
   }
+  // Действия, результата которых модель не получила: их попросил этот запрос, а ответ
+  // остановили (п. 157).
+  const unheard = (d.acts || []).filter((a) => a.from && a.from.asked);
+  if (unheard.length) {
+    body.append(el("h3", { text: "Действия в базах, о результате которых модель не узнала" }), el("p", { class: "note", text: "Их попросил этот запрос, а ответ в чате остановили или он оборвался." }));
+    for (const a of unheard) body.append(actLine(a));
+  }
   if (d.actions && d.actions.length) {
+    const brought = (d.acts || []).filter((a) => !unheard.includes(a));
     body.append(el("h3", { text: "Действия в базах: их результаты принёс модели этот запрос" }));
-    for (const a of d.acts || []) body.append(actLine(a));
-    const known = new Set((d.acts || []).map((a) => a.id)), rest = d.actions.filter((id) => !known.has(id));
+    for (const a of brought) body.append(actLine(a));
+    const known = new Set(brought.map((a) => a.id)), rest = d.actions.filter((id) => !known.has(id));
     if (rest.length) body.append(el("p", { class: "hint", text: "Квитанций " + (rest.length > 1 ? "этих действий" : "этого действия") + " среди видимых нет: " + rest.join(", ") }));
   }
   const dl = el("dl");
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
-  kv("Куда ушёл", routeOf(d) === "refused" ? "никуда: не пропущен правилами шлюза"
+  kv("Куда ушёл", routeOf(d) === "refused" ? (d.policy && d.policy.refused === "no-tools" ? "никуда: помощник остался без своих систем" : "никуда: не пропущен правилами шлюза")
     : (routeOf(d) === "local" ? "локальная модель " : routeOf(d) === "cloud" ? "облако " : "") + (d.upstream || ""));
   if (solo()) kv("Программа", d.seen);
   else {
@@ -1209,10 +1220,13 @@ const neverLeft = (e) => e.error === "upstream-unreachable" || e.error === "not-
 // мог дойти. В счёт личного, ушедшего в облако, он идёт.
 const mayHaveLeft = (e) => e.error === "upstream-broke-off";
 
+// NOT_LET — почему шлюз не пропустил запрос, коротко.
+const NOT_LET = { limit: "предел в сутки", "no-tools": "у помощника нет его систем" };
+
 // gateNote — что шлюз сделал с запросом, коротко: подпись под «шлюз».
 function gateNote(d) {
   const route = routeOf(d);
-  if (route === "refused") return d.policy && d.policy.refused === "limit" ? "не пропустил: предел в сутки" : "не пропустил: нет правила";
+  if (route === "refused") return "не пропустил: " + (own(NOT_LET, (d.policy || {}).refused) || "нет правила");
   if (d.seen) {
     const f = finds(d);
     return "не на пути: записал по " + (byBrowser(d) ? "расширению браузера" : "телеметрии клиента") + (f.length ? "; нашёл: " + f.map((x) => kindShort(x.kind) + (x.n > 1 ? " ×" + x.n : "")).join(", ") : "");
@@ -1624,7 +1638,8 @@ function askedFor(d) {
     q.onclick = () => { state.trail = []; showDetail(f.question.req); };
     box.append(q);
   }
-  const c = el("button", { type: "button", class: "linklike", text: (f.question ? "Шаг" : "Запрос") + ", который принёс модели результат действия: " + when(f.time) + " · открыть" });
+  if (f.asked) box.append(el("p", { class: "hint", text: "Результата действия модель не получила: ответ в чате остановили или он оборвался. Запрос найден по разговору." }));
+  const c = el("button", { type: "button", class: "linklike", text: (f.question ? "Шаг" : "Запрос") + (f.asked ? ", в ответ на который модель попросила действие: " : ", который принёс модели результат действия: ") + when(f.time) + " · открыть" });
   c.onclick = () => { state.trail = []; showDetail(f.req); };
   box.append(el("p", {}, c));
   return box;
@@ -1664,6 +1679,7 @@ const CAUSES = {
   "not-approved": "одобрение, которое назвал агент, не годится",
   "denied": "человек запретил",
   "repeated": "такое же изменение уже послано, и чем оно кончилось, агент мог не узнать",
+  "asked-again": "ответ в чате попросили заново, а прежний данные уже изменил",
 };
 // BY_RULES — отказы по правилам (п. 118): сервер ничего не выполнял.
 const BY_RULES = new Set(["no-rule", "read-only", "no-undo"]);

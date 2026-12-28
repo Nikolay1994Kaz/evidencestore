@@ -119,6 +119,12 @@ manager = director
 #admin = admin@office.example
 #models = qwen3:8b
 #language = en
+# Which of the servers above people may work with in the chat: an assistant in its
+# list of models finds and changes records there under their names, with their rights
+# (docs/chat.md). The model it works on: without the line, the one a new conversation
+# starts with.
+#databases = pg-shop, jira
+#agent_model = qwen3:8b
 # A model in the cloud for a group of the chat, with a limit a day.
 #cloud_url = https://api.openai.com/v1
 #cloud_key_file = /root/openai.key
@@ -173,7 +179,7 @@ KNOWN = {
     "postgres": ("title", "host", "port", "database", "sslmode", "sslrootcert", "tables", "writers", "approve_over", "approvers", "prepare", "keep_changes", "agents_only", "listen_port"),
     "system": ("title", "kind", "url", "writers", "approve_over", "approvers", "listen_port"),
     "1c": ("title", "url", "user", "password_file", "writers", "approve_over", "approvers", "listen_port"),
-    "chat": ("admin", "models", "default_model", "language", "contact", "signup", "port", "domain", "embeddings", "cloud_url", "cloud_key_file", "cloud_models", "cloud_group", "cloud_limit"),
+    "chat": ("admin", "models", "default_model", "language", "contact", "signup", "port", "domain", "embeddings", "cloud_url", "cloud_key_file", "cloud_models", "cloud_group", "cloud_limit", "databases", "agent_model", "agent_steps"),
     "store": ("time_stamps", "backup", "mirror", "months"),
     "monitoring": ("language", "port", "days", "name"),
     "people": ("csv", "files"),
@@ -528,7 +534,8 @@ def plan(sections, have, here):
         for m in words(chat.get("models")):
             a += ["--model", m]
         for k, flag in (("default_model", "--default-model"), ("language", "--language"), ("contact", "--contact"), ("port", "--port"), ("domain", "--domain"),
-                        ("embeddings", "--embeddings"), ("cloud_url", "--cloud"), ("cloud_key_file", "--cloud-key"), ("cloud_group", "--cloud-group"), ("cloud_limit", "--cloud-limit")):
+                        ("embeddings", "--embeddings"), ("cloud_url", "--cloud"), ("cloud_key_file", "--cloud-key"), ("cloud_group", "--cloud-group"), ("cloud_limit", "--cloud-limit"),
+                        ("agent_model", "--agent-model"), ("agent_steps", "--agent-steps")):
             if chat.get(k):
                 a += [flag, chat[k]]
         for m in words(chat.get("cloud_models")):
@@ -541,6 +548,17 @@ def plan(sections, have, here):
                 a.append("--local-when-down" if yes(model["when_down"]) else "--no-local-when-down")
         if yes(chat.get("signup")):
             a.append("--signup")
+        # Базы чата — весь список: чего в нём нет, а у чата есть, снимается. Без строки
+        # остаются прежние.
+        names = words(chat.get("databases"))
+        here_now = have["servers"] + [n for _, n, _ in sections if n]
+        for n in names:
+            if n not in here_now:
+                stop("[chat]: databases = %s: no server of this name; there are %s" % (n, ", ".join(dict.fromkeys(here_now)) or "none"))
+            a += ["--database", n]
+        for n in (load(ETC + "/chat/chat.json").get("databases") or []) if names else []:
+            if n not in names:
+                a += ["--no-database", n]
         steps.append(("the employees' chat", a, of("chat", "model"), ["eschat"]))
 
     # Новый сервер — новый источник хранилища: сам он о хранилище не знает.
@@ -1248,6 +1266,19 @@ def questions(have, here):
                 v["models"] = m["name"]
             v["language"] = ask.line("The language of the messages to people, en or ru", "en", lambda a: None if a in ("en", "ru") else "en or ru")
             out.append(("chat", "", v))
+    # Базы — и людям в чате: помощник, который ходит в них под их именами (п. 157).
+    # Стоящему чату предлагаются только новые.
+    new = [n for _, n, _ in out if n]
+    chat = next((v for k, _, v in out if k == "chat"), None)
+    names = have["servers"] + new if chat is not None else new if have["chat"] else []
+    if names:
+        print("\n   An assistant in the chat can work with %s: it finds and changes records under\n   the name of whoever asks, with their rights. An administrator of the chat can speak\n   for any of its people there too." % ", ".join(names))
+        if ask.yes("Let the chat work with %s?" % ("them" if len(names) > 1 else "it"), False):
+            if chat is None:
+                chat = dict(next((v for k, _, v in saved() if k == "chat"), {}))
+                names = (load(ETC + "/chat/chat.json").get("databases") or []) + names
+                out.append(("chat", "", chat))
+            chat["databases"] = ", ".join(dict.fromkeys(names))
 
     if not have["store"]:
         ask.head("The evidence store", "   Every receipt goes to a store that shows any later change of a record, with\n   time-stamps from outside. On this machine it is a start; a machine of its own is\n   better (install-store.sh --help).")

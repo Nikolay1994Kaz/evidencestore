@@ -357,8 +357,8 @@
   {
    "name": "W59 страница: в задаче агент не помечен",
    "file": "internal/view/server.go",
-   "old": "p.Actions = s.markPeople(s.acts.ByIDs(p.carried, v.sees))",
-   "new": "p.Actions = s.acts.ByIDs(p.carried, v.sees)"
+   "old": "p.Actions = s.markPeople(byTime(append(p.Actions, also...)))",
+   "new": "p.Actions = byTime(append(p.Actions, also...))"
   },
   {
    "name": "W60 страница: в карточке запроса агент не помечен",

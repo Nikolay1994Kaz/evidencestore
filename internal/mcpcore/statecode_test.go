@@ -67,7 +67,8 @@ func foldWhole(t *testing.T, c *Core, raw json.RawMessage, r gateway.Receipt) js
 		}
 		u.Asks = slices.DeleteFunc(u.Asks, func(q ask) bool { return ms-q.At > askKeep.Milliseconds() })
 		u.Doubts = slices.DeleteFunc(u.Doubts, func(d Doubt) bool { return ms-d.At > RepeatKeep.Milliseconds() })
-		if len(u.Spent) == 0 && len(u.Reads) == 0 && len(u.Alerted) == 0 && len(u.Asks) == 0 && len(u.Doubts) == 0 {
+		u.Answers = slices.DeleteFunc(u.Answers, func(x answered) bool { return ms-x.At > answersKeep.Milliseconds() })
+		if len(u.Spent) == 0 && len(u.Reads) == 0 && len(u.Alerted) == 0 && len(u.Asks) == 0 && len(u.Doubts) == 0 && len(u.Answers) == 0 {
 			delete(s.Agents, name)
 		}
 	}
@@ -117,6 +118,9 @@ func sameState(a, b state) bool {
 			if len(v.Alerted) == 0 {
 				v.Alerted = nil
 			}
+			if len(v.Answers) == 0 {
+				v.Answers = nil
+			}
 			s.Agents[name] = &v
 		}
 		if len(s.Agents) == 0 {
@@ -129,7 +133,8 @@ func sameState(a, b state) bool {
 
 // receipts — случайные квитанции одного шлюза: агенты с именами, которые json
 // прячет, действия, чтения, отказы, тревоги, запросы на одобрение, повторы,
-// квитанции не действий, и часы, которые идут, прыгают и отстают.
+// вызовы из разговоров чата, квитанции не действий, и часы, которые идут, прыгают и
+// отстают.
 type receipts struct {
 	rng    *rand.Rand
 	now    time.Time
@@ -161,6 +166,12 @@ func (g *receipts) next() gateway.Receipt {
 	agent := pick(g.rng, g.agents)
 	id := fmt.Sprintf("act-%d", g.seq)
 	a := gateway.Action{ActionID: id, Time: g.now.Format(time.RFC3339Nano), Agent: agent, Tool: "execute", Reason: "цена < 5 & \"так\""}
+	if g.rng.IntN(3) == 0 { // из чата: место вопроса он называет не всегда
+		a.Via, a.Session = "webui", fmt.Sprintf("talk-%d", g.rng.IntN(9))
+		if g.rng.IntN(5) > 0 {
+			a.Turn = &gateway.Turn{After: pick(g.rng, []string{"", "", "m1", "m2"}), Answer: fmt.Sprintf("a%d", g.rng.IntN(4))}
+		}
+	}
 	step := alert.StepOutcome
 	switch k := g.rng.IntN(20); {
 	case k < 7: // намерение
@@ -268,21 +279,34 @@ func TestStateBytes(t *testing.T) {
 						t.Fatalf("receipt %d (%s %s, %s): the part over %s gives (%v)\n%s\nwant\n%s\nthe part:\n%s", n, r.Step, r.Body, r.Time, what, err, whole, got, part)
 					}
 				}
+				before := raw
 				raw = got
 				if len(raw) == 0 || n%7 > 0 {
 					continue
 				}
-				kept, err := c.stateOf(raw)
-				if err != nil {
-					t.Fatal(err)
+				// То, из чего сделано новое, осталось каким было: квитанция могла и
+				// не лечь, и следующая ляжет поверх него же.
+				both := []json.RawMessage{raw, before}
+				if len(before) == 0 {
+					both = both[:1]
+				}
+				var kept []state
+				for _, b := range both {
+					s, err := c.stateOf(b)
+					if err != nil {
+						t.Fatal(err)
+					}
+					kept = append(kept, s)
 				}
 				c.forget()
-				read, err := c.stateOf(raw)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !sameState(kept, read) {
-					t.Fatalf("receipt %d: in memory\n%+v\nand its bytes read\n%+v\n%s", n, kept, read, raw)
+				for i, b := range both {
+					read, err := c.stateOf(b)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !sameState(kept[i], read) {
+						t.Fatalf("receipt %d (the state after it, then the one before: %d): in memory\n%+v\nand its bytes read\n%+v\n%s", n, i, kept[i], read, b)
+					}
 				}
 			}
 			if len(raw) < 1000 {

@@ -664,6 +664,7 @@ A route marked `local` counts as `to="local"`. So does a service request of Open
 | `body` | The body was too large or did not arrive |
 | `receipt` | The receipt of the request could not be written |
 | `rule`, `limit` | No [rule](rules.md) lets the person use the route, or the requests of the day are used up. These two leave receipts |
+| `no-tools` | A question to an [assistant of the chat](chat.md#when-a-system-is-missing) that has none of its systems: they are not open to the person, or their servers do not answer. It leaves a receipt |
 
 ## The manager's page
 

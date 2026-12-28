@@ -137,26 +137,26 @@
   {
    "name": "C21 служба не доходит до ядра",
    "file": "internal/mcpcore/door.go",
-   "old": "\treturn withClient(withVia(context.Background(), who.via), info)",
-   "new": "\treturn withClient(context.Background(), info)"
+   "old": "\tctx := withClient(withVia(context.Background(), who.via), info)\n",
+   "new": "\tctx := withClient(context.Background(), info)\n"
   },
   {
    "name": "C22 служба прошлого вызова остаётся у следующего",
    "file": "internal/mcpcore/rpc.go",
-   "old": "\tc.via = viaOf(ctx)\n",
-   "new": "\tif via := viaOf(ctx); via != \"\" {\n\t\tc.via = via\n\t}\n"
+   "old": "\tc.via, c.talk = viaOf(ctx), talkIn(ctx)\n",
+   "new": "\tif via := viaOf(ctx); via != \"\" {\n\t\tc.via = via\n\t}\n\tc.talk = talkIn(ctx)\n"
   },
   {
    "name": "C23 действие без службы в квитанции",
    "file": "internal/mcpcore/act.go",
-   "old": "c.client, \"failed\"\n\ta.Policy, a.Owner, a.Via = c.policyRef(), c.owner(), c.via",
-   "new": "c.client, \"failed\"\n\ta.Policy, a.Owner = c.policyRef(), c.owner()"
+   "old": "c.client, \"failed\"\n\ta.Policy, a.Owner, a.Via, a.Session, a.Turn = c.policyRef(), c.owner(), c.via, c.talk.session, c.talk.turn",
+   "new": "c.client, \"failed\"\n\ta.Policy, a.Owner, a.Session, a.Turn = c.policyRef(), c.owner(), c.talk.session, c.talk.turn"
   },
   {
    "name": "C24 чтение и отказ по правилам без службы в квитанции",
    "file": "internal/mcpcore/act.go",
-   "old": "tool, c.client\n\ta.Policy, a.Owner, a.Via = c.policyRef(), c.owner(), c.via",
-   "new": "tool, c.client\n\ta.Policy, a.Owner = c.policyRef(), c.owner()"
+   "old": "tool, c.client\n\ta.Policy, a.Owner, a.Via, a.Session, a.Turn = c.policyRef(), c.owner(), c.via, c.talk.session, c.talk.turn",
+   "new": "tool, c.client\n\ta.Policy, a.Owner, a.Session, a.Turn = c.policyRef(), c.owner(), c.talk.session, c.talk.turn"
   },
   {
    "name": "C25 оборванное действие забывает службу",
@@ -167,8 +167,8 @@
   {
    "name": "C26 выясненный исход без службы",
    "file": "internal/mcpcore/state.go",
-   "old": "Agent: c.Agent, Via: c.Via, Tool: c.Tool,",
-   "new": "Agent: c.Agent, Tool: c.Tool,"
+   "old": "Agent: c.Agent, Via: c.Via, Session: c.Session,",
+   "new": "Agent: c.Agent, Session: c.Session,"
   },
   {
    "name": "C27 клиент в квитанции — последний у ядра (P-1153)",

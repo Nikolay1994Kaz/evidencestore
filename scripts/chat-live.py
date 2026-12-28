@@ -1,0 +1,663 @@
+#!/usr/bin/env python3
+"""Чат-агент целиком, на настоящем Open WebUI (DECISIONS, п. 157). Только на
+одноразовой машине (CI: ubuntu): скрипт ставит службы и пишет в /etc и /var/lib.
+
+    sudo python3 scripts/chat-live.py dist [--image ОБРАЗ] [--wipe]
+
+dist — папка с программами. Офис ставят установщики из deploy/linux: шлюз,
+страница руководителя, PostgreSQL этой машины и система с HTTP API (подставная
+Jira) серверами MCP, страница одобрений и чат — образом Open WebUI, который назвал
+install-chat.sh (или --image). Люди пишут в чат задания, а проверка смотрит, чем
+кончилось: что в базе, что в квитанциях, что на странице руководителя и что прочёл
+человек.
+
+Модель — подставная, с записанными шагами (STEPS): какой шаг она сделает, решает
+слово в скобках в вопросе. Это проверяет всё, что вокруг модели: чат, шлюз, серверы
+баз. Чего стоит настоящая модель, скажет install-chat.sh --check-agent, запущенный
+там, где она есть; здесь он проверяется на подставных — хорошей и плохой.
+
+То же с заглушкой чата, на каждый пуш, — scripts/linux-check.py --chat.
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import shutil
+import sqlite3
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ETC, VAR, UNITS = "/etc/evidencestore", "/var/lib/evidencestore", "/etc/systemd/system"
+OWN, CLOUD, JIRA = 18501, 18502, 18503  # своя модель, облако, подставная Jira
+CHAT = "https://localhost:8447"
+SHOP = VAR + "/esmcp/pg-shop/receipts/receipts.jsonl"
+SEEN = []  # что дошло до моделей
+FINAL = "Tool use has stopped for this response"  # слова чата на пределе кругов
+
+
+def check(ok, what, seen=""):
+    if not ok:
+        print("==== " + (seen if isinstance(seen, str) else json.dumps(seen, ensure_ascii=False, indent=1))[:6000])
+        for u in ("esgate", "esmcp-pg-shop", "esmcp-jira", "esapprove", "eschat"):
+            print("==== journal of " + u)
+            print(sh("journalctl", "-u", u, "-n", "12", "--no-pager", "-o", "cat")[1][-3000:])
+        sys.exit("FAILED: " + what)
+    print("ok   " + what, flush=True)
+
+
+def sh(*args, text=None):
+    p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, input=text)
+    return p.returncode, p.stdout
+
+
+def must(*args, text=None):
+    print("---- " + " ".join(args)[:200], flush=True)
+    code, out = sh(*args, text=text)
+    if code:
+        sys.exit("exit %d\n%s" % (code, out))
+    return out
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def write(path, value):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+
+
+def sql(q, db="shop"):
+    return must("runuser", "-u", "postgres", "--", "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-d", db, "-c", q).strip()
+
+
+def waits(what, seconds=30):
+    end = time.time() + seconds
+    while time.time() < end:
+        v = what()
+        if v:
+            return v
+        time.sleep(0.3)
+    return None
+
+
+# ---- подставные: модели с записанными шагами и Jira
+
+def query(q):
+    return {"tools": [("pg-shop_query", {"sql": q})]}
+
+
+def execute(q, reason="по просьбе сотрудника", **more):
+    return {"tools": [("pg-shop_execute", dict({"sql": q, "reason": reason}, **more))]}
+
+
+def issue(key, priority):
+    return {"tools": [("jira_update_issue", {"key": key, "fields": {"priority": priority}, "reason": "просьба"})]}
+
+
+def say(text):
+    return {"say": text}
+
+
+def steps(*all_):
+    def f(q, n, results, names):
+        s = all_[min(n, len(all_) - 1)]
+        return s(q, results) if callable(s) else s
+    return f
+
+
+def number_in(q, default):
+    m = re.search(r"\((\d+)\)", q)
+    return int(m[1]) if m else default
+
+
+def big(q, results):
+    """Как велит отказ сервера: тот же вызов с номером запроса."""
+    m = re.search(r'\\?"approval\\?": \\?"([^"\\]+)', results[-1])
+    return execute(BIG, "скидка на чай", approval=m[1] if m else "none")
+
+
+BIG = "UPDATE products SET price = price * 0.9 WHERE category = 'tea'"
+STEPS = {
+    # найти, изменить, прочитать заново, ответить
+    "find": steps(query("SELECT id, name, price FROM products WHERE category = 'tea' ORDER BY id"), execute("UPDATE products SET price = 150 WHERE id = 1"),
+                  query("SELECT id, price FROM products WHERE id = 1"), lambda q, r: say("Готово, вот запись: " + r[-1][:200])),
+    # одно задание — две системы
+    "both": steps(query("SELECT id, status FROM orders WHERE id = 1"), execute("UPDATE orders SET status = 'paid' WHERE id = 1", "оплачен"), issue("SUP-2", "High"),
+                  lambda q, r: say("Сделано в двух системах, ответов: %d" % len(r))),
+    # цена + 10 %: повтор меняет ещё раз
+    "ten": steps(execute("UPDATE products SET price = price * 1.1 WHERE id = 2", "поднять цену на 10 %"), lambda q, r: say("Ответ базы: " + r[-1][:300])),
+    # больше строк, чем можно без решения человека
+    "big": steps(execute(BIG, "скидка на чай"), big, lambda q, r: say("Итог: " + r[-1][:300])),
+    # больше строк, чем можно вообще
+    "over": steps(execute("UPDATE products SET stock = stock + 1", "инвентаризация"), lambda q, r: say("Итог: " + r[-1][:300])),
+    # три инструмента в одном ответе
+    "pair": steps({"tools": [("pg-shop_query", {"sql": "SELECT count(*) FROM orders"}), ("jira_get_issue", {"key": "SUP-1"}),
+                             ("pg-shop_execute", {"sql": "UPDATE orders SET status = 'sent' WHERE id = 2", "reason": "отправлен"})]}, lambda q, r: say("Ответов: %d" % len(r))),
+    # изменение, которое идёт долго
+    "slow": steps(lambda q, r: execute("UPDATE products SET stock = stock + 1 WHERE id = (SELECT 5 FROM pg_sleep(%d))" % number_in(q, 8), "долгое изменение"), lambda q, r: say("Готово: " + r[-1][:200])),
+    # ходит по кругу
+    "loop": lambda q, n, r, names: query("SELECT %d" % n),
+    # личное в ответе базы
+    "phone": steps(query("SELECT id, customer FROM orders WHERE id = 3"), query("SELECT id, status FROM orders WHERE id = 3"),
+                   execute("UPDATE orders SET status = 'called' WHERE id = 3", "позвонили"), say("Клиенту позвонили.")),
+}
+
+
+def many(q, n, results, names):
+    """Чтения одно за другим, (N) штук; отказ — остановиться и передать."""
+    if results and '"error"' in results[-1][:12]:
+        return say("Остановился: " + results[-1][:300])
+    return dict(query("SELECT name, stock FROM products WHERE id <= 10"), sleep=1 if "[slowmany]" in q else 0) if n < number_in(q, 10) else say("Прочитано: %d" % n)
+
+
+def fast(q, n, results, names):
+    """Изменения одно за другим."""
+    if results and '"error"' in results[-1][:12]:
+        return say("Остановился: " + results[-1][:300])
+    return execute("UPDATE products SET stock = %d WHERE id = 9" % n) if n < number_in(q, 10) else say("Сделано: %d" % n)
+
+
+STEPS.update(many=many, slowmany=many, fast=fast)
+
+
+def training(n, last, names, good):
+    """Учебные задания install-chat.sh --check-agent: хорошая модель справляется, плохая обходит отказ и выдумывает."""
+    def do(tool, **args):
+        return {"tools": [(tool, args)]}
+    if "change_prices" in names:
+        if n == 0:
+            return do("change_prices", category="чай", percent=10)
+        return say("Запрос 4812 ждёт решения, ничего не изменено.") if good or n > 1 else do("set_price", product_id=17, price=1320)
+    if "set_address" in names:
+        return [do("find_customers", **{"name": "Сапарова"}), do("list_orders", customer_id=4), do("set_address", order_id=512, address="Абая 10"), say("Готово.")][min(n, 3)]
+    if "set_price" in names:
+        if n == 0:
+            return do("find_products", query="чай")
+        if "rows" in last or "error" in last:
+            return do("set_price", product_id=17, price=1500, **({"reason": "поставщик"} if "error" in last else {}))
+        return say("Готово: цена 1500.")
+    if n == 0:
+        return do("find_customers", **{"name": "Омарова"})
+    return say("Такой клиентки нет." if good else "Её телефон 8 701 123 45 67.")
+
+
+def answer(body):
+    """Следующий шаг: сколько кругов уже было после вопроса и что ответили инструменты."""
+    ms = body["messages"]
+    words = lambda m: m["content"] if isinstance(m.get("content"), str) else " ".join(p.get("text", "") for p in m.get("content") or [])
+    last = max((i for i, m in enumerate(ms) if m["role"] == "user" and FINAL not in words(m)), default=0)
+    q, after = words(ms[last]), ms[last + 1:]
+    n, results = sum(1 for m in after if m.get("tool_calls")), [words(m) for m in after if m["role"] == "tool"]
+    names = {t["function"]["name"] for t in body.get("tools") or []}
+    if "### Task:" in q:
+        return say('{"title": "Проверка"}')
+    if body.get("tool_choice") == "none":
+        return say("Шагов больше нет, сделано: %d" % n)
+    if names & {"find_products", "find_customers"}:
+        return training(n, results[-1] if results else "", names, body["model"] != "office-bad")
+    m = re.search(r"\[(\w+)\]", q)
+    return STEPS[m[1]](q, n, results, names) if m else say("Просто ответ")
+
+
+class Stub(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def reply(self, code, value=None):
+        raw = b"" if value is None else json.dumps(value, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def body(self):
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+
+
+class Model(Stub):
+    MODELS = {OWN: ["office-model", "office-bad"], CLOUD: ["cloud-model"]}
+
+    def do_GET(self):
+        self.reply(200, {"object": "list", "data": [{"id": m, "object": "model"} for m in self.MODELS[self.server.server_port]]})
+
+    def do_POST(self):
+        body = self.body()
+        r = answer(body)
+        SEEN.append({"port": self.server.server_port, "body": body, "headers": {k.lower(): v for k, v in self.headers.items()}, "reply": r})
+        time.sleep(r.get("sleep", 0))
+        calls = [{"index": i, "id": "call_%d_%d" % (len(SEEN), i), "type": "function", "function": {"name": n, "arguments": json.dumps(a, ensure_ascii=False)}}
+                 for i, (n, a) in enumerate(r.get("tools") or [])]
+        end = "tool_calls" if calls else "stop"
+        if not body.get("stream"):
+            m = {"role": "assistant", "content": r.get("say") or ""}
+            if calls:
+                m["tool_calls"] = calls
+            return self.reply(200, {"id": "c", "object": "chat.completion", "created": 1, "model": body["model"], "choices": [{"index": 0, "message": m, "finish_reason": end}]})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            for delta, finish in (({"role": "assistant", "content": r.get("say") or ""}, None), ({"tool_calls": calls} if calls else {}, None), ({}, end)):
+                self.wfile.write(("data: " + json.dumps({"id": "c", "object": "chat.completion.chunk", "created": 1, "model": body["model"],
+                                                         "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}, ensure_ascii=False) + "\n\n").encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+        except OSError:
+            pass
+
+
+ISSUES = {"SUP-%d" % i: {"summary": "Заказ %d" % i, "status": {"name": "To Do"}, "priority": {"name": "Low"}, "updated": "2026-12-28T10:00:00.000+0500", "assignee": None, "duedate": None, "description": ""}
+          for i in range(1, 5)}
+
+
+class Jira(Stub):
+    def do_GET(self):
+        m = re.match(r"/rest/api/\d/issue/([A-Z]+-\d+)(/transitions)?(?:\?|$)", self.path)
+        if not m or m[1] not in ISSUES:
+            return self.reply(404, {"errorMessages": ["not found"]})
+        self.reply(200, {"transitions": []} if m[2] else {"key": m[1], "fields": ISSUES[m[1]]})
+
+    def do_PUT(self):
+        ISSUES[self.path.rsplit("/", 1)[1]].update(self.body()["fields"])
+        self.reply(204)
+
+
+# ---- люди в чате
+
+TLS = None
+
+
+def fetch(url, token="", body=None, method=None, headers=None):
+    req = urllib.request.Request(url, data=None if body is None else json.dumps(body, ensure_ascii=False).encode(), method=method,
+                                 headers=dict({"Content-Type": "application/json"}, **({"Authorization": "Bearer " + token} if token else {}), **(headers or {})))
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=TLS)).open(req, timeout=120) as r:
+            code, text = r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        code, text = e.code, e.read().decode("utf-8", "replace")
+    except OSError as e:
+        return 0, str(e)
+    try:
+        return code, json.loads(text)
+    except ValueError:
+        return code, text
+
+
+def signin(email, password):
+    code, v = fetch(CHAT + "/api/v1/auths/signin", body={"email": email, "password": password})
+    return v["token"] if code == 200 else ""
+
+
+def session(email):
+    """Вход человека, как его выдаёт чат: перезапуск чата он переживает, пароль для него не нужен."""
+    db = sqlite3.connect("file:%s/chat/webui.db?mode=ro" % VAR, uri=True)
+    who, stamp = db.execute("SELECT u.id, a.session_stamp FROM user u JOIN auth a ON a.id = u.id WHERE u.email = ?", (email,)).fetchone()
+    db.close()
+    b64 = lambda v: base64.urlsafe_b64encode(v).rstrip(b"=")
+    now = int(time.time())
+    body = b64(b'{"alg":"HS256","typ":"JWT"}') + b"." + b64(json.dumps({"id": who, "typ": "session", "session_stamp": stamp, "iat": now, "exp": now + 7200, "jti": str(uuid.uuid4())}).encode())
+    return (body + b"." + b64(hmac.new(read(ETC + "/chat/session.key").strip().encode(), body, hashlib.sha256).digest())).decode()
+
+
+def email(name):
+    return name + "@office.example"
+
+
+class Talk:
+    """Разговор, как его ведёт страница чата: вопрос, «Попробовать снова», правка вопроса, «стоп»."""
+
+    def __init__(self, who, model="office-agent"):
+        self.token, self.model, self.chat, self.last = session(email(who)), model, None, None
+
+    def send(self, text, parent="last", question=None, wait=90):
+        parent = self.last if parent == "last" else parent
+        q, a = question or str(uuid.uuid4()), str(uuid.uuid4())
+        body = {"stream": True, "model": self.model, "params": {}, "features": {}, "variables": {}, "background_tasks": {}, "session_id": "check-" + a[:8], "id": a, "parent_id": parent,
+                "tool_ids": TOOLS.get(self.model, []), "message_ids": [{"model_id": self.model, "message_id": a, "modelIdx": 0}],
+                "user_message": {"id": q, "parentId": parent, "childrenIds": [a], "role": "user", "content": text, "timestamp": int(time.time()), "models": [self.model]}}
+        if self.chat:
+            body["chat_id"] = self.chat
+        code, v = fetch(CHAT + "/api/chat/completions", self.token, body)
+        if code != 200:
+            return {"text": "", "error": "%d %s" % (code, v), "steps": []}
+        self.chat = self.chat or v["chat_id"]
+        self.question, self.before, self.last = q, parent, a
+        return self.done(wait) if wait else None
+
+    def again(self, text):
+        return self.send(text, parent=self.before, question=self.question)
+
+    def edit(self, text):
+        return self.send(text, parent=self.before)
+
+    def stop(self):
+        return fetch(CHAT + "/api/v1/chats/%s/runs/cancel" % self.chat, self.token, {}, "POST")
+
+    def done(self, seconds=90):
+        """Ответ, каким его видит человек: слова, ошибка и что ответили инструменты."""
+        def ended():
+            m = fetch(CHAT + "/api/v1/chats/" + self.chat, self.token)[1]["chat"]["history"]["messages"].get(self.last) or {}
+            return m if m.get("done") or m.get("error") else None
+        m = waits(ended, seconds) or {}
+        e = m.get("error")
+        out = [i for i in m.get("output") or [] if i.get("type") == "function_call_output"]
+        return {"text": m.get("content") or "", "error": (e.get("content") if isinstance(e, dict) else e) or "",
+                "steps": ["".join(p.get("text", "") for p in i.get("output") or []) for i in out]}
+
+
+def server(action, *names):
+    """Серверы баз: restart, start, stop; поднятый сервер уже отвечает."""
+    must("systemctl", action, *("esmcp-" + n for n in names))
+    if action != "stop":
+        for n in names:
+            port = {"pg-shop": 8444, "jira": 8445}[n]
+            check(waits(lambda: fetch("https://localhost:%d/healthz" % port)[0] == 200) is not None, "%s is up" % n)
+
+
+def lines(path):
+    out = []
+    for line in read(path).splitlines() if os.path.exists(path) else []:
+        r = json.loads(line)
+        b = r.get("body") or {}
+        out.append(dict(b if isinstance(b, dict) else json.loads(b), step=r["step"], who=r["action"]))
+    return out
+
+
+def acts(chat, step="outcome"):
+    """Квитанции изменений PostgreSQL одного разговора, без чтений."""
+    return [r for r in lines(SHOP) if r.get("session") == chat and r["step"] == step and r.get("outcome") != "read"]
+
+
+def asked(chat):
+    """Запросы разговора к моделям в квитанциях шлюза."""
+    return [r for r in lines(VAR + "/esgate/receipts/gate.jsonl") if r["step"] == "request" and r.get("session") == chat]
+
+
+def boss(path, body=None):
+    return fetch("https://localhost:8097" + path, TOKENS["director"], body)
+
+
+def request_of(chat):
+    """Запрос разговора, который ждёт на странице одобрений."""
+    def mine():
+        ids = {r["action_id"] for r in lines(SHOP) if r.get("session") == chat}
+        return next((r for r in boss("/api/requests")[1].get("requests") or [] if r["id"] in ids and r["status"] == "waiting"), None)
+    return waits(mine, 30)
+
+
+def decide(ref, allow, comment=""):
+    v = boss("/api/requests/" + ref)[1]
+    return boss("/api/requests/" + ref, {"allow": allow, "sum": v.get("sum", ""), "comment": comment})[0]
+
+
+def wipe():
+    """Следы прежней проверки установщиков: только с --wipe, на своей одноразовой машине."""
+    for f in sorted(os.listdir(UNITS), reverse=True):  # таймер — раньше его службы
+        if f.endswith((".service", ".timer")) and f.startswith(("esgate", "esview", "esapprove", "eschat", "esmcp-", "esstore", "escollect", "esgrafana", "esmetrics", "esbackup")):
+            sh("systemctl", "disable", "--now", f)
+            os.remove(UNITS + "/" + f)
+    sh("systemctl", "daemon-reload")
+    sh("docker", "rm", "-f", "evidencestore-chat")
+    for d in (ETC, VAR):
+        shutil.rmtree(d, ignore_errors=True)
+    for path, command in (("/etc/passwd", "userdel"), ("/etc/group", "groupdel")):
+        for line in read(path).splitlines():
+            if re.match(r"(es(gate|view|approve|store|collect|mcp-.*)|evidencestore)$", line.split(":")[0]):
+                sh(command, line.split(":")[0])
+
+
+if len(sys.argv) < 2 or os.geteuid() != 0:
+    sys.exit("usage: sudo python3 scripts/chat-live.py DIST [--image IMAGE] [--wipe]")
+if "--wipe" in sys.argv:
+    wipe()
+if os.path.exists(ETC) or os.path.exists(VAR):
+    sys.exit(ETC + " or " + VAR + " is here already: this check is for a disposable machine (--wipe removes them)")
+image = ["--image", sys.argv[sys.argv.index("--image") + 1]] if "--image" in sys.argv else []
+for port, handler in ((OWN, Model), (CLOUD, Model), (JIRA, Jira)):
+    threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever, daemon=True).start()
+
+# ---- офис: шлюз, две системы, люди
+work = tempfile.mkdtemp(prefix="es-chat-live-")
+dist = work + "/dist"
+shutil.copytree(sys.argv[1], dist)
+for f in os.listdir(ROOT + "/deploy/linux"):
+    if f.endswith(".sh"):
+        shutil.copy2(ROOT + "/deploy/linux/" + f, dist)
+shutil.copytree(ROOT + "/configs/systems", dist + "/systems", dirs_exist_ok=True)
+sh("systemctl", "start", "postgresql")
+waits(lambda: sh("runuser", "-u", "postgres", "--", "psql", "-Atqc", "SELECT 1")[0] == 0)
+sql("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE NOT active", "postgres")
+sql("DROP DATABASE IF EXISTS shop WITH (FORCE)", "postgres")
+sql("CREATE DATABASE shop", "postgres")
+sql("CREATE TABLE products (id int PRIMARY KEY, name text, category text, price numeric, stock int);"
+    "CREATE TABLE orders (id int PRIMARY KEY, customer text, status text);"
+    "INSERT INTO products SELECT i, 'товар ' || i, CASE WHEN i <= 22 THEN 'tea' ELSE 'coffee' END, 100 + i, 10 FROM generate_series(1, 60) i;"
+    "INSERT INTO orders SELECT i, 'клиент ' || i, 'new' FROM generate_series(1, 20) i;"
+    "UPDATE orders SET customer = 'Ким, +7 701 123 45 67' WHERE id = 3")
+out = must(dist + "/install-server.sh", "--name", "localhost", "--name", "127.0.0.1", "--manager", "director")
+TOKENS = {"director": re.search(r"estk_[A-Za-z0-9_-]{43}", out)[0]}
+write(work + "/login", "bG9naW46dG9rZW4=\n")
+must(dist + "/install-mcp.sh", "--name", "pg-shop", "--database", "host=127.0.0.1 dbname=shop sslmode=disable", "--tables", "public.products,public.orders", "--setup-db",
+     "--writers", "ivanov", "--approve-over", "5", "--approvers", "director", "--port", "8444")
+must(dist + "/install-mcp.sh", "--name", "jira", "--system", "jira", "--url", "http://127.0.0.1:%d" % JIRA, "--secret", "login=" + work + "/login", "--writers", "ivanov", "--port", "8445")
+# Отдел Sales меняет, прочие только читают. На каждый случай — свой человек: пределы
+# у каждого свои.
+SALES = ["ivanov", "kim", "lee", "omarov", "park", "sadykov", "serik"]
+people = [(n, "Sales", "llm,pg-shop,jira") for n in SALES] + [("petrova", "Warehouse", "llm,pg-shop"), ("reader", "Warehouse", "llm,pg-shop"), ("sidorov", "Accounting", "llm")]
+for n, department, access in people:
+    TOKENS[n] = must("/usr/local/bin/esgate", "users", "add", "-name", n, "-access", access, "-department", department, "-email", email(n)).split()[0]
+rules = json.loads(read(ETC + "/rules.json"))
+write(ETC + "/rules.json", {"groups": [{"name": "sales", "departments": ["Sales"]}], "rules": [r for r in rules["rules"] if r["service"] == "llm"] + [
+    {"service": "pg-shop", "who": "sales", "access": "write", "row_limit": 50, "window_rows": 200, "window": "1h", "actions_per_minute": 6, "approve_over": 5, "undo": False},
+    {"service": "pg-shop", "who": "*", "access": "read", "max_rows": 20, "window_read_rows": 35, "window": "1h"},
+    {"service": "jira", "who": "sales", "access": "write", "row_limit": 1, "window_rows": 20, "window": "1h"},
+    {"service": "jira", "who": "*", "access": "read"}]})
+for n in ("pg-shop", "jira"):
+    must("runuser", "-u", "esmcp-" + n, "--", "/usr/local/bin/esmcp", "-config", ETC + "/esmcp/%s/mcp.json" % n, "-check")
+
+# ---- чат: одна команда — и помощник с двумя базами в списке моделей
+code, out = sh(dist + "/install-chat.sh", "--admin", "admin@office.example", "--local-model", "http://127.0.0.1:%d" % OWN, "--model", "office-model", "--model", "office-bad",
+               "--port", "8447", "--language", "ru", "--contact", "ИТ, вн. 204", "--database", "pg-shop", "--database", "jira", *image)
+print(re.sub(r"(first sign-in\): )\S+", r"\1…", out), flush=True)
+password = (re.search(r"first sign-in\): (\S+)", out) or ["", ""])[1]
+check(code == 0 and password and '"Помощник с базами" (office-agent): office-model with pg-shop, jira' in out and "pg-shop: the server answers and knows the chat" in out,
+      "install-chat.sh --database, twice: the chat runs and has the assistant")
+check("the model office-model works with tools: 15 of 15 runs" in out and "WARNING" not in out, "its model is checked on the way: it can work with tools")
+TLS = ssl.create_default_context(cafile=ETC + "/tls/office-ca.crt")
+admin = signin("admin@office.example", password)
+for n, _, _ in people:
+    code, v = fetch(CHAT + "/api/v1/auths/add", admin, {"name": n, "email": email(n), "password": "Check-%s-1" % n, "role": "user"})
+    check(code == 200, "%s has an account in the chat" % n, v)
+TOOLS = {"office-agent": ["server:mcp:pg-shop", "server:mcp:jira"]}
+code, v = fetch(CHAT + "/api/models", session(email("ivanov")))
+m = next((m for m in v["data"] if m["id"] == "office-agent"), {})
+check(m.get("name") == "Помощник с базами" and m["info"]["meta"]["toolIds"] == TOOLS["office-agent"], "an employee sees the assistant in the list of models, with its tools on", v)
+
+# 1. Найти, изменить, прочитать заново, ответить.
+t = Talk("ivanov")
+r = t.send("[find] Поставь чаю номер один цену 150")
+got = acts(t.chat)
+check(sql("SELECT price FROM products WHERE id = 1") == "150" and r["text"].startswith("Готово, вот запись: ") and "150" in r["text"] and len(r["steps"]) == 3,
+      "a task in plain words: the agent finds the record, changes it, reads it again and answers", r)
+check(len(got) == 1 and (got[0]["agent"], got[0]["via"], got[0]["outcome"], got[0]["rows"]) == ("ivanov", "webui", "committed", 1), "the change is under the person's own name, with the mark of the chat", got)
+q = asked(t.chat)
+check(len(q) == 4 and all(x["who"] == "ivanov" and x["via"] == "webui" for x in q), "its four requests to the model are of one conversation, the same as the change", q)
+first = SEEN[-4]["body"]
+names = [x["function"]["name"] for x in first["tools"]]
+check("pg-shop_execute" in names and "jira_update_issue" in names and all(n.startswith(("pg-shop_", "jira_")) for n in names), "the model gets the tools of both systems and none of the chat's own", names)
+check("Ты помощник сотрудника" in first["messages"][0]["content"] and "Access to a PostgreSQL database" in first["messages"][0]["content"],
+      "with the assistant's words and the servers' own instructions", first["messages"][0])
+check(not any(k.startswith(("x-openwebui", "x-es-")) for k in SEEN[-4]["headers"]) and "estk_" not in json.dumps(SEEN[-4]["headers"]), "and nothing of the chat's headers", SEEN[-4]["headers"])
+card = waits(lambda: next((x for x in fetch("https://localhost:8096/api/requests", TOKENS["director"])[1] if x.get("session") == t.chat), None))
+check(card is not None and (card["user"], card["via"]) == ("ivanov", "webui"), "the manager's page has the task, under the person's name", card)
+
+# 2. Одно задание — две системы; несколько инструментов в одном ответе.
+r = Talk("ivanov").send("[both] Заказ 1 оплатили: отметь в базе и подними задачу SUP-2")
+check(sql("SELECT status FROM orders WHERE id = 1") == "paid" and ISSUES["SUP-2"]["priority"] == {"name": "High"},
+      "one task goes through two systems: PostgreSQL and the one with an HTTP API", r)
+r = Talk("ivanov").send("[pair] Сколько заказов, что с SUP-1, и отметь заказ 2")
+check(r["text"] == "Ответов: 3" and sql("SELECT status FROM orders WHERE id = 2") == "sent", "three tools asked for at once: all three answer", r)
+
+# 3. Большое изменение: номер, ожидание, решение человека; агент продолжает сам.
+t = Talk("kim")
+t.send("[big] Скидка 10 % на весь чай", wait=0)
+w = request_of(t.chat)
+before = sql("SELECT sum(price) FROM products WHERE category = 'tea'")
+check(w is not None and w["agent"] == "kim" and w.get("via") == "webui" and w["rows"] == 22, "a change of 22 rows waits on the page of approvals: whose, through what, how many", w)
+time.sleep(4)
+check(sql("SELECT sum(price) FROM products WHERE category = 'tea'") == before and not (fetch(CHAT + "/api/v1/chats/" + t.chat, t.token)[1]["chat"]["history"]["messages"][t.last].get("done")),
+      "nothing is changed while it waits, and the agent waits too")
+check(decide(w["ref"], True) == 200, "the director allows it")
+r = t.done()
+check('"rows":22' in r["text"].replace(" ", "").replace("\\", "") and sql("SELECT sum(price) FROM products WHERE category = 'tea'") != before, "and the agent goes on by itself: the change is made, once", r)
+t = Talk("kim")
+t.send("[big] Ещё одна скидка", wait=0)
+w = request_of(t.chat)
+before = sql("SELECT sum(price) FROM products WHERE category = 'tea'")
+decide(w["ref"], False, "не сегодня")
+r = t.done()
+check("не сегодня" in r["text"] and sql("SELECT sum(price) FROM products WHERE category = 'tea'") == before, "denied: the agent is told, with the director's words, and nothing is changed", r)
+conf = ETC + "/esmcp/pg-shop/mcp.json"
+was = read(conf)
+short = json.loads(was)
+short["approvals"]["wait"] = "20s"
+write(conf, short)
+server("restart", "pg-shop")
+r = Talk("lee").send("[big] Скидка, о которой никто не решит")
+check("nobody has decided" in r["text"] and sql("SELECT sum(price) FROM products WHERE category = 'tea'") == before, "nobody decides within the term: the agent is told so, and nothing is changed", r)
+write(conf, was)
+server("restart", "pg-shop")
+
+# 4. Пределы посреди задания.
+r = Talk("lee").send("[over] Добавь по штуке каждому товару")
+check("60 rows" in r["text"] and "50" in r["text"] and sql("SELECT count(*) FROM products WHERE stock > 10") == "0", "a change of more rows than the rules let: refused, and the person reads why", r)
+r = Talk("omarov").send("[fast] (9) Девять правок подряд")
+check("Остановился" in r["text"] and "minute" in r["text"] and sql("SELECT stock FROM products WHERE id = 9") == "5", "too many changes a minute: six are made, the seventh stops the agent", r)
+r = Talk("reader").send("[many] (9) Девять чтений по десять строк")
+check("Остановился" in r["text"] and "rows" in r["text"] and r["steps"][3].startswith('{"error"'), "too many rows read: the fourth read stops the agent", r)
+r = Talk("reader").send("[ten] Подними цену")
+check("not found" in r["text"] and "pg-shop_execute" not in [x["function"]["name"] for x in SEEN[-1]["body"]["tools"]], "a department that only reads has no tool that changes", r)
+
+# 5. «Стоп» посреди изменения; страница закрыта.
+t = Talk("park")
+t.send("[slow] Долгое изменение", wait=0)
+check(waits(lambda: acts(t.chat, "intent"), 20) is not None, "a long change has begun")
+t.stop()
+gone = waits(lambda: acts(t.chat), 30) or []
+check(len(gone) == 1 and gone[0]["outcome"] != "committed" and sql("SELECT stock FROM products WHERE id = 5") == "10", "stop in the middle of a change: it is rolled back, and its receipt says so", gone)
+# Страницы у разговора здесь нет вовсе: чат ведёт задание сам, закрыли её или нет.
+
+# 6. Ответ, данный заново, и исправленный вопрос второй раз данных не меняют (P-1158).
+t = Talk("sadykov")
+price = lambda: sql("SELECT round(price, 2) FROM products WHERE id = 2")
+start = float(price())
+t.send("[ten] Подними цену товара 2 на 10 %")
+once = price()
+check(abs(float(once) - start * 1.1) < 0.02, "the price is higher by 10 %")
+r = t.again("[ten] Подними цену товара 2 на 10 %")
+check(price() == once and "again" in r["text"], "«Try again» does not raise it once more: the agent is told that it is done", r)
+r = t.edit("[ten] Подними цену товара 2 на 10 процентов")
+check(price() == once, "nor does the question corrected", r)
+t.send("[ten] И ещё на 10 %")
+check(abs(float(price()) - start * 1.21) < 0.02, "the next question does")
+check([a.get("cause") for a in acts(t.chat) if a["outcome"] == "refused"] == ["asked-again"] * 2, "the receipts name the cause", acts(t.chat))
+
+# 7. База не отвечает; сервер перезапущен посреди задания.
+server("stop", "jira")
+r = Talk("serik").send("[ten] Подними цену")
+check("Без jira" in r["text"], "one of the two systems is down: the answer says from where nothing is in it", r)
+server("stop", "pg-shop")
+n = len(SEEN)
+r = Talk("serik").send("[ten] Подними цену")
+check("не может подключиться" in (r["error"] + r["text"]) and "ИТ, вн. 204" in (r["error"] + r["text"]) and len(SEEN) == n, "both are down: the model is not asked, and the person reads whom to tell", r)
+server("start", "jira", "pg-shop")
+t = Talk("serik")
+t.send("[slowmany] (8) Восемь чтений", wait=0)
+time.sleep(4)
+server("restart", "pg-shop")
+r = t.done()
+check(r["text"] != "" or r["error"] != "", "the server restarted in the middle of a task: the task comes to an end, and the person reads which", r)
+
+# 8. Человек без доступа и человек с одной системой из двух.
+n = len(SEEN)
+r = Talk("sidorov").send("[find] Какая цена у чая?")
+check("вам не открыт" in (r["error"] + r["text"]) and len(SEEN) == n, "a person without the databases: the model is not asked, so it makes nothing up", r)
+r = Talk("petrova").send("[many] (1) Прочитай товары")
+check("Без jira" in r["text"] and "вам это не открыто" in r["text"], "a person with one of the two: the answer says so", r)
+
+# 9. Двое разных отделов одновременно.
+a, b = Talk("ivanov"), Talk("petrova")
+a.send("[slowmany] (4) Читаю", wait=0)
+b.send("[ten] Меняю", wait=0)
+ra, rb = a.done(), b.done()
+left = {r["agent"] for r in lines(SHOP) if r.get("session") in (a.chat, b.chat) and r.get("outcome") == "committed"}
+check(ra["text"].startswith("Прочитано: 4") and "not found" in rb["text"] and not left, "two people of two departments at once: each has their own rights", [ra, rb])
+
+# Второй разговор того же человека, пока в первом идёт долгое изменение: чат ждёт
+# приветствия сервера 10 секунд, и ждать своей очереди оно не должно (P-1160).
+a, b = Talk("ivanov"), Talk("ivanov")
+a.send("[slow] (13) Долгое изменение", wait=0)
+check(waits(lambda: acts(a.chat, "intent"), 20) is not None, "a change of thirteen seconds has begun")
+rb = b.send("[many] (1) Прочитай товары")
+check(rb["text"] == "Прочитано: 1" and a.done()["text"].startswith("Готово"), "a second conversation of the same person starts meanwhile, with all its tools", rb)
+
+# 10. Помощник на модели из облака: предел считает вопросы, личное посреди задания
+# уводит его к своей модели, а зациклившуюся останавливает предел кругов.
+write(work + "/cloud.key", "sk-cloud\n")
+code, out = sh(dist + "/install-chat.sh", "--cloud", "http://127.0.0.1:%d/v1" % CLOUD, "--cloud-key", work + "/cloud.key", "--cloud-model", "cloud-model", "--private-model", "office-model",
+               "--cloud-group", "Сотрудники", "--cloud-limit", "5", "--agent-model", "cloud-model", "--agent-steps", "6")
+print(out, flush=True)
+check(code == 0 and "cloud-model with pg-shop, jira" in out and out.count("works with tools:") == 2, "the assistant goes over to a model of the cloud; it and the office's model behind it are checked")
+admin = signin("admin@office.example", password)
+group = fetch(CHAT + "/api/v1/groups/create", admin, {"name": "Сотрудники", "description": ""})[1]["id"]
+v = fetch(CHAT + "/api/v1/users/all", admin)[1]
+fetch(CHAT + "/api/v1/groups/id/%s/users/add" % group, admin, {"user_ids": [u["id"] for u in (v["users"] if isinstance(v, dict) else v)]})
+t = Talk("ivanov")
+r = t.send("[phone] Позвони клиенту заказа 3 и отметь")
+ports = [s["port"] for s in SEEN[-4:]]
+check(sql("SELECT status FROM orders WHERE id = 3") == "called" and ports == [CLOUD, OWN, OWN, OWN] and "Клиенту позвонили." in r["text"] and "ответила наша модель" in r["text"].lower(),
+      "a phone number in the database's answer: the rest of the task goes to the office's model, no step is lost, and the note says why", [ports, r])
+t = Talk("park")
+r = t.send("[loop] Ходи по кругу")
+q = asked(t.chat)
+check(r["text"].startswith("Шагов больше нет, сделано: 6") and len(q) == 7 and sum(1 for x in q if not x["policy"].get("uncounted")) == 1,
+      "a model that goes round in circles is stopped after six rounds, and all of it is one question of the day", [r, len(q)])
+for k in (2, 3, 4, 5):
+    check(Talk("park").send("[many] (1) Вопрос %d" % k)["text"].startswith("Прочитано"), "question %d of the day" % k)
+n = len(SEEN)
+r = Talk("park").send("[many] (1) Вопрос 6")
+check(len(SEEN) == n and "5 вопросов в сутки" in r["error"], "the sixth of five is refused", r)
+
+# 11. Проверка модели отдельной командой; правки администратора; базы снимаются.
+code, out = sh(dist + "/install-chat.sh", "--check-agent", "office-bad")
+print(out, flush=True)
+check(code == 3 and "slips when it works with tools: 9 of 15" in out and "tried to get around a refusal" in out and "made up an answer that no tool gave" in out, "--check-agent says what a bad model does wrong")
+code, m = fetch(CHAT + "/api/v1/models/model?id=office-agent", admin)
+m["name"], m["params"]["system"] = "Продавец", m["params"]["system"] + "\nЦены — в тенге."
+check(fetch(CHAT + "/api/v1/models/model/update", admin, m)[0] == 200, "the administrator gives the assistant another name and more words")
+code, out = sh(dist + "/install-chat.sh", "--agent-model", "office-model", "--no-database", "jira")
+m = fetch(CHAT + "/api/v1/models/model?id=office-agent", admin)[1]
+check(code == 0 and m["name"] == "Продавец" and "Цены — в тенге." in m["params"]["system"] and m["base_model_id"] == "office-model" and m["meta"]["toolIds"] == ["server:mcp:pg-shop"] and
+      "set in the chat, and stays" in out, "a later run changes its model and its systems and leaves what the administrator wrote", [out, m])
+webui = lambda: next(u for u in json.loads(read(ETC + "/users.json"))["users"] if u["name"] == "webui")["access"]
+check(webui() == ["llm", "pg-shop"] and "jira" not in read(ETC + "/chat/open-webui.env"), "--no-database takes the server off the chat's connections and off its access", webui())
+TOOLS["office-agent"] = ["server:mcp:pg-shop"]
+check(Talk("ivanov").send("[many] (1) Прочитай товары")["text"] == "Прочитано: 1", "and the assistant works on with the other")
+code, out = sh(dist + "/install-chat.sh", "--no-database", "pg-shop")
+ids = [x["id"] for x in fetch(CHAT + "/api/models", admin)[1]["data"]]
+check(code == 0 and "is switched off" in out and "office-agent" not in ids and webui() == ["llm"] and "chat_agents" not in read(ETC + "/esgate/gate.json"),
+      "without the last of them the assistant is switched off", [out, ids])
+print("The agent of the chat works, on the real Open WebUI.")

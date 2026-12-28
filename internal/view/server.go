@@ -410,15 +410,19 @@ func (s *Server) ticket(w http.ResponseWriter, r *http.Request) {
 		p.People[i].Department, p.People[i].Owner = dept[p.People[i].User], owner[p.People[i].User]
 	}
 	if s.acts != nil {
-		p.Actions = s.markPeople(s.acts.ByIDs(p.carried, v.sees))
+		p.Actions = s.acts.ByIDs(p.carried, v.sees)
 	}
 	p.Unread = max(0, len(p.carried)-len(p.Actions))
+	if s.acts != nil {
+		also := s.alsoDone(v, talksOf(&p), p.carried, func(c *Carrier) bool { return c.Ticket == p.Ticket })
+		p.Actions = s.markPeople(byTime(append(p.Actions, also...)))
+	}
 	s.json(w, p)
 }
 
-// withCarriers — у действий — запросы, которые принесли модели их результаты,
-// если смотрящий v их видит. База списка не ответила — действия без них: они —
-// из своих квитанций.
+// withCarriers — у действий — запросы, которые принесли модели их результаты, а нет
+// таких — попросили сами действия (loose), если смотрящий v их видит. База списка не
+// ответила — действия без них: они — из своих квитанций.
 func (s *Server) withCarriers(v *viewer, acts []Action) []Action {
 	ids := make([]string, len(acts))
 	for i, a := range acts {
@@ -434,6 +438,7 @@ func (s *Server) withCarriers(v *viewer, acts []Action) []Action {
 			acts[i].From = &c
 		}
 	}
+	s.loose(acts)
 	return acts
 }
 
@@ -540,6 +545,12 @@ func (s *Server) detail(w http.ResponseWriter, r *http.Request) {
 	d.Route = d.RouteOf()
 	if s.acts != nil && len(d.Actions) > 0 {
 		d.Acts = s.markPeople(s.acts.ByIDs(d.Actions, v.sees))
+	}
+	if s.acts != nil && d.Via != "" && d.Session != "" {
+		// Действие, которое модель попросила в ответе на этот запрос, а результата не
+		// получила: человек нажал «стоп».
+		also := s.alsoDone(v, map[[2]string]bool{{d.User, d.Session}: true}, d.Actions, func(c *Carrier) bool { return c.Req == d.Req })
+		d.Acts = append(d.Acts, s.markPeople(also)...)
 	}
 	s.json(w, d)
 }

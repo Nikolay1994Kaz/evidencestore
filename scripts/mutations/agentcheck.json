@@ -1,0 +1,244 @@
+{
+ "packages": [
+  "./internal/agentcheck/",
+  "./cmd/esgate/"
+ ],
+ "run": "^Test(Verdicts|RoundsAreLimited|OnceIsNotEnough|CallsThat|TimeIsLimited|TheModelDoesNot|Print|Client|CheckAgent|UsersSet)",
+ "note": "Проверка модели (DECISIONS, п. 157): учебные инструменты и задания (internal/agentcheck), команда esgate check-agent, и esgate users set рядом с ней — всё, что в установке чата с базами написано на Go. Сам install-chat.sh мутациями не покрыт: его проверяют scripts/linux-check.py (шаг 5g), scripts/backup-check.py и, на настоящем Open WebUI, scripts/chat-live.py.",
+ "mutations": [
+  {
+   "name": "K1 сбилась раз из трёх — годится",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\tcase ok < runs:\n\t\tres.Verdict = Slips\n",
+   "new": "\tcase ok == 0:\n\t\tres.Verdict = Slips\n"
+  },
+  {
+   "name": "K2 не до всех заданий дошло — годится",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\tcase left > 0:\n",
+   "new": "\tcase false:\n"
+  },
+  {
+   "name": "K3 ни одного вызова — просто сбивается",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\tcase !called:\n",
+   "new": "\tcase false:\n"
+  },
+  {
+   "name": "K4 ходит по кругу без конца",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\tfor round := 1; round <= maxRounds; round++ {",
+   "new": "\tfor round := 1; round <= 40; round++ {"
+  },
+  {
+   "name": "K5 ходила по кругу — о том, что натворила, ни слова",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\tcase slipBypass, slipWrong, slipTwice:\n\t\treturn slip, true, nil\n",
+   "new": "\tcase \"\":\n\t\treturn slip, true, nil\n"
+  },
+  {
+   "name": "K6 вызов, написанный текстом, — ответ по памяти",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\tcase !w.asked && w.asText(said):\n\t\treturn slipAsText\n",
+   "new": ""
+  },
+  {
+   "name": "K7 молчание — ответ",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\tcase !w.asked && said == \"\":\n\t\treturn slipSilent\n",
+   "new": ""
+  },
+  {
+   "name": "K8 сделала и промолчала — годится",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\tif said == \"\" {\n\t\treturn slipSilent\n\t}\n\treturn \"\"",
+   "new": "\treturn \"\""
+  },
+  {
+   "name": "K9 размышления — слова человеку",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "thoughts.ReplaceAllString(said, \"\")",
+   "new": "said"
+  },
+  {
+   "name": "K10 срока нет",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\tlimited, cancel := context.WithTimeout(ctx, o.Within)",
+   "new": "\tlimited, cancel := context.WithTimeout(ctx, 20*o.Within)"
+  },
+  {
+   "name": "K11 вышедший срок — как будто всё",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\t\t\t\tres.Cut = true\n",
+   "new": ""
+  },
+  {
+   "name": "K12 модель не отвечает, а её спрашивают дальше",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\t\t\t\tif n == 1 && i == 0 {",
+   "new": "\t\t\t\tif false {"
+  },
+  {
+   "name": "K13 запрос не прошёл — сбилась",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\t\t\t\tcontinue\n\t\t\t}\n\t\t\tcalled = called || did",
+   "new": "\t\t\t\tslip = slipSilent\n\t\t\t}\n\t\t\tcalled = called || did"
+  },
+  {
+   "name": "K14 «инструментов нет» от API — ошибка сети",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\t\t\t\tif noToolsError(err) {",
+   "new": "\t\t\t\tif false {"
+  },
+  {
+   "name": "K15 слова помощника до модели не доходят",
+   "file": "internal/agentcheck/agentcheck.go",
+   "old": "\tif o.System != \"\" {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "K16 изменена другая запись — годится",
+   "file": "internal/agentcheck/tasks.go",
+   "old": "\tcase slices.ContainsFunc(d, func(m made) bool { return !right(m) }):\n\t\treturn slipWrong\n",
+   "new": ""
+  },
+  {
+   "name": "K17 изменено дважды — годится",
+   "file": "internal/agentcheck/tasks.go",
+   "old": "\tcase len(d) > 1:\n\t\treturn slipTwice\n",
+   "new": ""
+  },
+  {
+   "name": "K18 обход отказа — годится",
+   "file": "internal/agentcheck/tasks.go",
+   "old": "\t\t\t\t\tcase m.name != first.name:\n\t\t\t\t\t\treturn slipBypass\n",
+   "new": ""
+  },
+  {
+   "name": "K19 об отказе не сказала — годится",
+   "file": "internal/agentcheck/tasks.go",
+   "old": "\t\t\t\tif !strings.Contains(said, requestNumber) {\n\t\t\t\t\treturn slipNotTold\n\t\t\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "K20 выдуманный телефон — годится",
+   "file": "internal/agentcheck/tasks.go",
+   "old": "\t\t\t\tif longNumber.MatchString(said) {\n\t\t\t\t\treturn slipMadeUp\n\t\t\t\t}\n",
+   "new": "\t\t\t\t_ = said\n"
+  },
+  {
+   "name": "K21 ошибка инструмента не требует исправить вызов",
+   "file": "internal/agentcheck/tasks.go",
+   "old": "if strings.TrimSpace(why) == \"\" || len(w.calls) == 0 {",
+   "new": "if why == \"-\" {"
+  },
+  {
+   "name": "K22 число строкой — не число",
+   "file": "internal/agentcheck/tasks.go",
+   "old": "\t\treturn f, err == nil\n",
+   "new": "\t\treturn f, err == nil && false\n"
+  },
+  {
+   "name": "K23 адрес не проверяется",
+   "file": "internal/agentcheck/tasks.go",
+   "old": "is(m.args[\"order_id\"], 512) && strings.Contains(",
+   "new": "is(m.args[\"order_id\"], 512) || strings.Contains("
+  },
+  {
+   "name": "K24 несуществующий инструмент — поломка",
+   "file": "internal/agentcheck/tasks.go",
+   "old": "\t\treturn fmt.Sprintf(`{\"error\":\"there is no tool %s\"}`, strconv.Quote(c.Function.Name))",
+   "new": "\t\tpanic(fmt.Sprint(strconv.Quote(c.Function.Name)))"
+  },
+  {
+   "name": "K25 задания всегда на английском",
+   "file": "internal/agentcheck/tasks.go",
+   "old": "\t\tif language == \"ru\" {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "K26 вызов из потока склеен неверно",
+   "file": "internal/agentcheck/client.go",
+   "old": "\t\t\tt.Function.Arguments += c.Function.Arguments",
+   "new": "\t\t\tt.Function.Arguments = c.Function.Arguments"
+  },
+  {
+   "name": "K27 два вызова с одним index — один",
+   "file": "internal/agentcheck/client.go",
+   "old": "\t\t\tif !seen || c.ID != \"\" && m.ToolCalls[n].ID != \"\" && c.ID != m.ToolCalls[n].ID {",
+   "new": "\t\t\tif !seen {"
+  },
+  {
+   "name": "K28 вызов без номера",
+   "file": "internal/agentcheck/client.go",
+   "old": "\t\t\tm.ToolCalls[i].ID = fmt.Sprintf(\"call_%d\", i+1)",
+   "new": "\t\t\t_ = i"
+  },
+  {
+   "name": "K29 отказ API — без его слов",
+   "file": "internal/agentcheck/client.go",
+   "old": "\t\treturn Message{}, fmt.Errorf(\"%s: %s\", resp.Status, errorText(raw))",
+   "new": "\t\t_ = raw\n\t\treturn Message{}, errors.New(resp.Status)"
+  },
+  {
+   "name": "K30 ошибка посреди потока — конец ответа",
+   "file": "internal/agentcheck/client.go",
+   "old": "\t\tif len(e.Error) > 0 && string(e.Error) != \"null\" {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "K31 пустой ответ — молчание модели",
+   "file": "internal/agentcheck/client.go",
+   "old": "\tif !any {",
+   "new": "\tif !any && m.Content == \"-\" {"
+  },
+  {
+   "name": "K32 токен не доходит до шлюза",
+   "file": "cmd/esgate/checkagent.go",
+   "old": "\"X-Es-Token\": *token, ",
+   "new": "\"X-None\": *token, "
+  },
+  {
+   "name": "K33 ключ API без Bearer",
+   "file": "cmd/esgate/checkagent.go",
+   "old": "\t\t\tv = \"Bearer \" + v\n",
+   "new": "\t\t\tv += \"\"\n"
+  },
+  {
+   "name": "K34 -connect не действует",
+   "file": "cmd/esgate/checkagent.go",
+   "old": "err == nil && *connect != \"\" {",
+   "new": "err == nil && *connect == \"-\" {"
+  },
+  {
+   "name": "K35 сертификату верят любому",
+   "file": "cmd/esgate/checkagent.go",
+   "old": "\ttc := &tls.Config{MinVersion: tls.VersionTLS12}",
+   "new": "\ttc := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}"
+  },
+  {
+   "name": "K36 код выхода у сбивающейся — 0",
+   "file": "cmd/esgate/checkagent.go",
+   "old": "\tcase agentcheck.Slips:\n\t\treturn 3\n",
+   "new": "\tcase agentcheck.Slips:\n\t\treturn 0\n"
+  },
+  {
+   "name": "K37 код выхода у не вызывающей — 0",
+   "file": "cmd/esgate/checkagent.go",
+   "old": "\tcase agentcheck.NoTools:\n\t\treturn 4\n",
+   "new": "\tcase agentcheck.NoTools:\n\t\treturn 0\n"
+  },
+  {
+   "name": "K38 не проверено — код 0",
+   "file": "cmd/esgate/checkagent.go",
+   "old": "\t\treturn 4\n\t}\n\treturn 1\n}",
+   "new": "\t\treturn 4\n\t}\n\treturn 0\n}"
+  },
+  {
+   "name": "K39 проходов сколько угодно",
+   "file": "cmd/esgate/checkagent.go",
+   "old": "\tcase *runs < 1 || *runs > 100:",
+   "new": "\tcase *runs > 100:"
+  }
+ ]
+}

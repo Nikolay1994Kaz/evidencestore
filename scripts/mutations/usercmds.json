@@ -5,8 +5,8 @@
     "./internal/llmgate/",
     "./internal/mcpserver/"
   ],
-  "run": "^Test(TokensHaveATerm|FileEditing|ExpiredTokenIsRefused|HTTPUsersFromTheList|UsersAddRenewRevoke|UsersRenewAfterTheTerm|UsersIssueFromCSV|UsersIssueFromExcelCSV|UsersSeesADepartmentWithASpace|UsersCommandErrors|TokenNamesTheSender|CommandsAtOnceLoseNobody|FullDiskLeavesTheListAsItWas|EditsTakeTurns|AListChangedMeanwhileIsKept|TokenThatCouldNotBePrinted)$",
-  "note": "Шаг 3.4 (08.12, DECISIONS п. 86): esgate users add/renew/revoke/issue/list — токен один раз в stdout, в файле — хэш, список проверяется перед записью, .bak, запись на место; срок токена expires — дата до конца дня, время до мига, вышел — не входит ни в одну службу. С 09.12 (п. 94): файл людей, как его сохраняет Excel (U24–U33), отдел с пробелом в sees (U34).",
+  "run": "^Test(TokensHaveATerm|FileEditing|ExpiredTokenIsRefused|HTTPUsersFromTheList|UsersAddRenewRevoke|UsersRenewAfterTheTerm|UsersIssueFromCSV|UsersIssueFromExcelCSV|UsersSeesADepartmentWithASpace|UsersSet|UsersCommandErrors|TokenNamesTheSender|CommandsAtOnceLoseNobody|FullDiskLeavesTheListAsItWas|EditsTakeTurns|AListChangedMeanwhileIsKept|TokenThatCouldNotBePrinted)$",
+  "note": "Шаг 3.4 (08.12, DECISIONS п. 86): esgate users add/renew/revoke/issue/list — токен один раз в stdout, в файле — хэш, список проверяется перед записью, .bak, запись на место; срок токена expires — дата до конца дня, время до мига, вышел — не входит ни в одну службу. С 09.12 (п. 94): файл людей, как его сохраняет Excel (U24–U33), отдел с пробелом в sees (U34). С 28.12 (п. 157): esgate users set — почта и отдел (U50–U54).",
   "mutations": [
     {
       "name": "U1 срок токена не проверяется",
@@ -295,6 +295,36 @@
       "file": "cmd/esgate/users.go",
       "old": "\treturn errors.Join(err, writeSetup(m, stderr, *p, token))",
       "new": "\t_ = err\n\treturn writeSetup(m, stderr, *p, token)"
+    },
+    {
+      "name": "U50 set меняет отдел на почту",
+      "file": "cmd/esgate/users.go",
+      "old": "\tchange(\"department\", &p.Department, department)\n",
+      "new": "\tchange(\"department\", &p.Department, email)\n"
+    },
+    {
+      "name": "U51 set о том, кого нет, молчит",
+      "file": "cmd/esgate/users.go",
+      "old": "\t\treturn fmt.Errorf(\"set: %s is not on the list: esgate users add puts them there\", name)\n",
+      "new": "\t\treturn nil\n"
+    },
+    {
+      "name": "U52 set без того, что менять, — сделано",
+      "file": "cmd/esgate/users.go",
+      "old": "\tif name == \"\" || email == nil && department == nil {\n",
+      "new": "\tif name == \"\" {\n"
+    },
+    {
+      "name": "U53 set не пишет списка",
+      "file": "cmd/esgate/users.go",
+      "old": "\tchange(\"department\", &p.Department, department)\n\tif err := save(f); err != nil {\n\t\treturn err\n\t}\n",
+      "new": "\tchange(\"department\", &p.Department, department)\n"
+    },
+    {
+      "name": "U54 set не говорит, что было",
+      "file": "cmd/esgate/users.go",
+      "old": "cmp.Or(*to, \"none\"), cmp.Or(*field, \"none\")))\n",
+      "new": "cmp.Or(*to, \"none\"), cmp.Or(*to, \"none\")))\n"
     }
   ]
 }

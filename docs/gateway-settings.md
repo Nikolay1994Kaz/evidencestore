@@ -128,6 +128,8 @@ A Linux server with the paths of the installer. Claude Code and Codex go to the 
   "chat_language": "en",
   "chat_contact": "IT, ext. 204",
   "chat_note": true,
+  "chat_agents": [{"model": "office-agent", "servers": ["pg-shop"]}],
+  "chat_steps": 30,
   "tickets": ["PAY", "CRM"],
 
   "max_requests": 256,
@@ -296,15 +298,17 @@ A target that did not take the message is named with the reason, and the exit co
 
 ## The chat
 
-These settings are for the people of a company chat such as [Open WebUI](chat.md). They change only what the gateway says to them.
+These settings are for a company chat such as [Open WebUI](chat.md). The first three change only what the gateway says to its people.
 
 | Setting | Type | Default | What it does |
 |---|---|---|---|
 | `chat_language` | string | none | `en` or `ru`: the people of the chat get a short sentence in this language when the gateway refuses them. Without it they get the long English text that is written for the administrator |
 | `chat_contact` | string | none | Whom to ask, such as `IT, ext. 204`: one line of at most 200 characters. It needs `chat_language` |
 | `chat_note` | true or false | `false` | An answer that the local model gave in the chat in place of the cloud ends with a note that says why: something private, or a cloud that does not answer |
+| `chat_agents` | list | none | The assistants of the chat that work with [databases](chat.md#the-databases-in-the-chat): `[{"model": "office-agent", "servers": ["pg-shop"]}]`. `model` is the id of the assistant in the chat, `servers` the ids of its connections. A question to such an assistant that comes without a tool of any of them is refused, because the model would make the answer up. If some of them are missing, a line under the answer says so. It needs `policy`, and the header `X-OpenWebUI-Model-Id` in the chat's connections |
+| `chat_steps` | number | 30 | How many requests with the results of tools, for each question of a person in the chat, do not count toward the `limit` of a [rule](rules.md). `0`: each of them counts. Set the same number in the chat (`CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS`) |
 
-The texts are in [The chat](chat.md).
+The texts are in [The chat](chat.md). `install-chat.sh` writes all of these.
 
 ## Task numbers
 

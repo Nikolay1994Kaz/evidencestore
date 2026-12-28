@@ -9,8 +9,8 @@
   {
    "name": "G1 отказ правил не применяется",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tif pol != nil && pol.Refused != \"\" {\n\t\tg.refuseByRules(w, ex, rb, who, pol, &t)",
-   "new": "\tif false {\n\t\tg.refuseByRules(w, ex, rb, who, pol, &t)"
+   "old": "\tif pol != nil && pol.Refused != \"\" {\n\t\tg.refuseByRules(w, ex, rb, who, pol, &t, lost)",
+   "new": "\tif false {\n\t\tg.refuseByRules(w, ex, rb, who, pol, &t, lost)"
   },
   {
    "name": "G2 предел не считается",
@@ -75,8 +75,8 @@
   {
    "name": "G12 счёт не восстанавливается из квитанций",
    "file": "internal/llmgate/rules.go",
-   "old": "if n := max(s.left, s.top-s.back); n > 0 {",
-   "new": "if n := max(s.left, s.top-s.back); false && n > 0 {"
+   "old": "\t\t\tg.counts.n[k.countKey] = n\n",
+   "new": "\t\t\t_ = n\n"
   },
   {
    "name": "G13 повёрнутые сегодня файлы не читаются",

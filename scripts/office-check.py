@@ -307,9 +307,18 @@ for ini, want in ((OFFICE + "portt = 1\n", "portt is not a setting"),
                   (OFFICE + "[postgres pg]\ndatabase = shop\ntables = public.orders\nkeep_changes = yes\n", "needs the section [store]"),
                   (OFFICE + "[postgres pg]\nport = %s\ndatabase = shop\ntables = public.orders, public.ordres\nprepare = yes\n" % PORT, "no table public.ordres in the database shop"),
                   (OFFICE + "[postgres pg]\nport = 5999\ndatabase = shop\ntables = public.orders\nprepare = yes\n", "On this machine: port %s: " % PORT),
+                  *([(OFFICE + "[model]\nurl = http://127.0.0.1:11434\n[chat]\nadmin = admin@office.example\ndatabases = shop\n", "databases = shop: no server of this name")] if shutil.which("docker") else []),
                   ("[manager]\nname = x\n", "the sections are")):
     code, text = run(install, "--answers", write(work + "/bad.ini", ini), "--yes", quiet=True)
     check(code != 0 and want in text and not os.path.exists(ETC) and not os.path.exists(VAR), "refused before anything is written: " + want)
+
+# Чат с базами (DECISIONS, п. 157): их называет раздел [chat], чат ставится после них.
+# Ставит и поднимает такой офис scripts/backup-check.py.
+if shutil.which("docker"):
+    code, text = run(install, "--answers", write(work + "/chat.ini", OFFICE + "[model]\nurl = http://127.0.0.1:11434\nname = qwen3:8b\n[chat]\nadmin = admin@office.example\n"
+                     "databases = pg\nagent_model = qwen3:8b\n[postgres pg]\ndatabase = shop\ntables = public.orders\n"), "--plan", quiet=True)
+    check(code == 0 and "install-chat.sh --admin admin@office.example" in text and "--agent-model qwen3:8b" in text and "--database pg" in text.split("install-chat.sh")[1] and
+          text.index("install-mcp.sh") < text.index("install-chat.sh"), "the chat gets the databases its section names, after they are there")
 
 # Откат читает журнал базы; без wal_level = logical — отказ с командами, а не
 # сбой на последнем шаге.

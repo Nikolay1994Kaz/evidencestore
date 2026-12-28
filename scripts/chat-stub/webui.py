@@ -15,6 +15,17 @@ DEFAULT_MODEL_METADATA и DEFAULT_MODEL_PARAMS, а документы вопро
 настоящий, без слов о том, что модель чего-то не получила. Регистрирует при
 ENABLE_SIGNUP, с любой почтой.
 
+Помощник с режимом Native и подключениями (meta.toolIds вида server:mcp:NAME) работает
+агентом (п. 157): инструменты берутся у серверов из TOOL_SERVER_CONNECTIONS, вызов идёт
+туда с токеном подключения и почтой человека, результат возвращается модели — и так до
+CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS кругов. Сервер не отвечает — вопрос идёт без его
+инструментов. Номер разговора (chat_id), ответа (id) и сообщения перед вопросом
+(parent_id) берутся из вопроса, как их шлёт страница чата. Что ответили инструменты —
+в ответе, полем tool_results: у настоящего это видно на странице.
+
+Вход, подписанный WEBUI_SECRET_KEY, заглушка принимает, как настоящий: таким скрипт
+установки заводит помощника. Для него же люди лежат ещё и в таблицах user и auth.
+
   GET  /health
   POST /api/v1/auths/signin                {email, password} -> {token}
   POST /api/v1/auths/signup                {name, email, password} -> {token, role}
@@ -32,6 +43,8 @@ ENABLE_SIGNUP, с любой почтой.
   POST /api/v1/knowledge/create            администратор: {name} -> {id}
   POST /api/v1/knowledge/ID/file/add       администратор: {file_id}
   POST /api/v1/models/create               помощник: {id, base_model_id, meta, params}
+  GET  /api/v1/models/model?id=ID          помощник, каким он сохранён
+  POST /api/v1/models/model/update         администратор: сохранить помощника заново
   GET  /api/models                         модели всех подключений и помощники
   POST /api/chat/completions               вопрос к модели, от имени вошедшего
 
@@ -39,14 +52,19 @@ ENABLE_SIGNUP, с любой почтой.
 открытым соединением, а документы — файлами в uploads. По ним проверяют копию
 сервера (scripts/backup-check.py). Только стандартная библиотека.
 """
+import base64
+import hashlib
+import hmac
 import json
 import os
+import re
 import secrets
 import signal
 import sqlite3
 import ssl
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -58,6 +76,8 @@ UPLOADS = "/app/backend/data/uploads"
 SQL = None
 LOCK = threading.Lock()
 TOKENS = {}
+KNOWN = set()  # помощники, которых чат уже перечислил: до этого он их не знает
+FINAL = "Tool use has stopped for this response. Answer with what you have."
 
 
 def arg(name):
@@ -71,6 +91,29 @@ def load():
 def save(db):
     with SQL:
         SQL.executemany("INSERT OR REPLACE INTO data VALUES (?, ?)", [(k, json.dumps(v, ensure_ascii=False)) for k, v in db.items()])
+        # Как у настоящего: люди — в user, их входы — в auth.
+        for t in ("user", "auth"):
+            SQL.execute("DELETE FROM " + t)
+        SQL.executemany("INSERT INTO user VALUES (?, ?, ?, ?)", [(u["id"], u["email"], u["role"], i) for i, u in enumerate(db["users"])])
+        SQL.executemany("INSERT INTO auth VALUES (?, ?)", [(u["id"], stamp(u)) for u in db["users"]])
+
+
+def stamp(user):
+    return hashlib.sha256((user["id"] + user["password"]).encode()).hexdigest()[:16]
+
+
+def signed(db, token):
+    """Человек, чей вход подписан ключом чата (HS256), или None."""
+    try:
+        head, body, sign = token.split(".")
+        raw = lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+        if not hmac.compare_digest(hmac.new(os.environ["WEBUI_SECRET_KEY"].encode(), (head + "." + body).encode(), hashlib.sha256).digest(), raw(sign)):
+            return None
+        v = json.loads(raw(body))
+        user = next(u for u in db["users"] if u["id"] == v["id"])
+        return user if v["typ"] == "session" and v["exp"] > time.time() and v["session_stamp"] == stamp(user) else None
+    except (ValueError, KeyError, StopIteration):
+        return None
 
 
 def document(db, i):
@@ -104,29 +147,93 @@ def prepare(body, own, db):
         last["content"] = "<context>\n%s\n</context>\n\n%s" % ("\n".join(document(db, i) for i in ids), last["content"])
 
 
-def upstream(url, key, config, user, groups, body=None):
-    """Запрос к подключению: ключ, заголовки подключения, человек и группы."""
+def upstream(url, key, config, user, groups, body=None, talk=None, timeout=60):
+    """Запрос к подключению: ключ, заголовки подключения, человек, группы и разговор."""
     names = ",".join(urllib.parse.quote(g["name"], safe="") for g in groups)
     ids = ",".join(g["id"] for g in groups)
-    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + key}
+    talk = talk or {"chat": "stub-" + secrets.token_hex(4), "answer": str(uuid.uuid4()), "after": "", "model": ""}
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "Authorization": "Bearer " + key}
     for k, v in (config.get("headers") or {}).items():
-        v = v.replace("{{USER_GROUPS}}", names).replace("{{USER_GROUP_IDS}}", ids).replace("{{TASK}}", "")
-        if v:
-            headers[k] = v
+        for name, value in (("USER_GROUPS", names), ("USER_GROUP_IDS", ids), ("TASK", ""), ("MODEL_ID", talk["model"]), ("USER_MESSAGE_PARENT_ID", talk["after"])):
+            v = v.replace("{{%s}}" % name, value)
+        headers[k] = v  # и пустым: настоящий шлёт заголовок в любом случае
     if user and os.environ.get("ENABLE_FORWARD_USER_INFO_HEADERS", "").lower() == "true":
         headers.update({"X-OpenWebUI-User-Email": user["email"], "X-OpenWebUI-User-Id": user["id"],
                         "X-OpenWebUI-User-Name": urllib.parse.quote(user["name"]), "X-OpenWebUI-User-Role": user["role"],
-                        "X-OpenWebUI-Chat-Id": "stub-" + secrets.token_hex(4)})
+                        "X-OpenWebUI-Chat-Id": talk["chat"], "X-OpenWebUI-Message-Id": talk["answer"]})
     ca = os.environ.get("AIOHTTP_CLIENT_SSL_CERT_FILE", "")
     ctx = ssl.create_default_context(cafile=ca if ca and os.path.exists(ca) else None)
     req = urllib.request.Request(url, data=body, headers=headers)
     try:
-        with urllib.request.urlopen(req, context=ctx, timeout=60) as r:
+        with urllib.request.urlopen(req, context=ctx, timeout=timeout) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
     except OSError as e:
         return 502, json.dumps({"detail": "the connection %s failed: %s" % (url, e)}).encode()
+
+
+class Server:
+    """Подключение к серверу MCP от имени человека."""
+
+    def __init__(self, conn, user, groups, talk):
+        self.conn, self.id = conn, conn["info"]["id"]
+        self.who, self.n = (user, groups), 0
+        self.talk = talk
+        self.words = self.ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "mcp", "version": "stub"}}).get("instructions", "")
+        self.tools = {re.sub(r"[^a-zA-Z0-9_-]", "_", self.id + "_" + t["name"]): t for t in self.ask("tools/list", {})["tools"]}
+
+    def ask(self, method, params):
+        self.n += 1
+        body = json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}, ensure_ascii=False).encode()
+        code, raw = upstream(self.conn["url"], self.conn["key"], self.conn, *self.who, body, self.talk, timeout=3600)
+        text = raw.decode("utf-8")
+        # Ответ — телом или потоком: в нём знаки, что вызов жив, и сам ответ последним.
+        found = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:") and line[5:].strip()] or [json.loads(text)] if code == 200 else []
+        answer = next((v for v in found if v.get("id") == self.n), None)
+        if not answer or "result" not in answer:
+            raise OSError("%s: %d %s" % (self.id, code, text[:300]))
+        return answer["result"]
+
+    def call(self, name, args):
+        try:
+            return "\n".join(c.get("text", "") for c in self.ask("tools/call", {"name": self.tools[name]["name"], "arguments": args})["content"])
+        except OSError as e:
+            return "Error: %s" % e
+
+
+def agent(send, body, own, user, groups, talk):
+    """Помощник с режимом Native: модель просит инструмент, чат его зовёт и возвращает ей ответ."""
+    wanted = [t[len("server:mcp:"):] for t in own.get("meta", {}).get("toolIds") or [] if t.startswith("server:mcp:")]
+    servers, results = [], []
+    for conn in json.loads(os.environ.get("TOOL_SERVER_CONNECTIONS", "") or "[]"):
+        if conn["info"]["id"] in wanted and conn["config"]["enable"] and (user["role"] == "admin" or conn["config"].get("access_grants")):
+            try:
+                servers.append(Server(conn, user, groups, talk))
+            except (OSError, ValueError) as e:
+                print("Failed to connect to MCP server %s: %s" % (conn["info"]["id"], e), flush=True)
+    words = "\n\n".join([own.get("params", {}).get("system") or ""] + [s.words for s in servers]).strip()
+    if words:
+        body["messages"].insert(0, {"role": "system", "content": words})
+    tools = [{"type": "function", "function": {"name": n, "description": t.get("description", ""), "parameters": t["inputSchema"]}} for s in servers for n, t in s.tools.items()]
+    if tools:
+        body["tools"] = tools
+    left = int(os.environ.get("CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS", "1024"))
+    while True:
+        code, raw = send(body)
+        m = json.loads(raw)["choices"][0]["message"] if code == 200 else {}
+        if not m.get("tool_calls"):
+            return code, dict(json.loads(raw), tool_results=results) if code == 200 else raw
+        body["messages"].append(m)
+        for c in m["tool_calls"]:
+            name = c["function"]["name"]
+            s = next((s for s in servers if name in s.tools), None)
+            results.append(s.call(name, json.loads(c["function"]["arguments"] or "{}")) if s else 'Error: Tool "%s" not found.' % name)
+            body["messages"].append({"role": "tool", "tool_call_id": c["id"], "content": results[-1]})
+        left -= 1
+        if left <= 0:
+            body["messages"].append({"role": "user", "content": FINAL})
+            body["tool_choice"] = "none"
 
 
 def models():
@@ -156,8 +263,8 @@ class Chat(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def who(self, db, admin=False):
-        email = TOKENS.get(self.headers.get("Authorization", "")[len("Bearer "):])
-        user = next((u for u in db["users"] if u["email"] == email), None)
+        token = self.headers.get("Authorization", "")[len("Bearer "):]
+        user = next((u for u in db["users"] if u["email"] == TOKENS.get(token)), None) or signed(db, token)
         if user is None or user["role"] == "pending" or (admin and user["role"] != "admin"):
             self.reply(401, {"detail": "You do not have permission to access this resource."})
             return None
@@ -170,7 +277,13 @@ class Chat(BaseHTTPRequestHandler):
             return self.reply(200, {"status": True})
         if self.path == "/api/models":
             if self.who(db):
-                self.reply(200, {"data": [{"id": m} for m in [*models(), *db["models"]]]})
+                own = [m for m, v in db["models"].items() if v.get("is_active", True)]
+                KNOWN.update(own)
+                self.reply(200, {"data": [{"id": m} for m in models()] + [{"id": m, "name": db["models"][m].get("name", m)} for m in own]})
+        elif self.path.startswith("/api/v1/models/model?id="):
+            if self.who(db):
+                m = db["models"].get(urllib.parse.unquote(self.path.split("=", 1)[1]))
+                self.reply(*((200, m) if m else (404, {"detail": "We could not find what you're looking for :/"})))
         elif self.path == "/api/v1/users/all":
             if self.who(db, admin=True):
                 self.reply(200, {"users": [{k: u[k] for k in ("id", "name", "email", "role")} for u in db["users"]]})
@@ -226,7 +339,7 @@ class Chat(BaseHTTPRequestHandler):
                     save(db)
                     self.reply(200, {"id": self.path.split("/")[4]})
                 return
-            if self.path == "/api/v1/models/create":
+            if self.path in ("/api/v1/models/create", "/api/v1/models/model/update"):
                 if self.who(db, admin=True):
                     db["models"][body["id"]] = body
                     save(db)
@@ -285,6 +398,9 @@ class Chat(BaseHTTPRequestHandler):
         if user is None:
             return
         own = db["models"].get(body.get("model"), {})
+        talk = {"chat": body.pop("chat_id", "") or str(uuid.uuid4()), "answer": body.pop("id", "") or str(uuid.uuid4()), "after": body.pop("parent_id", "") or "", "model": body.get("model", "")}
+        if own and (body["model"] not in KNOWN or not own.get("is_active", True)):
+            return self.reply(400, {"detail": "Model not found"})
         body["model"] = own.get("base_model_id") or body.get("model")
         i = models().get(body["model"])
         if i is None:
@@ -292,8 +408,10 @@ class Chat(BaseHTTPRequestHandler):
         prepare(body, own, db)
         url, key, config = connections()[i]
         groups = [g for g in db["groups"] if user["id"] in g["user_ids"]]
-        code, raw = upstream(url + "/chat/completions", key, config, user, groups, json.dumps(body, ensure_ascii=False).encode())
-        self.reply(code, raw)
+        send = lambda b: upstream(url + "/chat/completions", key, config, user, groups, json.dumps(b, ensure_ascii=False).encode(), talk)
+        if own.get("params", {}).get("function_calling") == "native" and own.get("meta", {}).get("toolIds"):
+            return self.reply(*agent(send, body, own, user, groups, talk))
+        self.reply(*send(body))
 
 
 def main():
@@ -307,6 +425,8 @@ def main():
     SQL.execute("PRAGMA journal_mode=WAL")
     if new:
         SQL.execute("CREATE TABLE data (name TEXT PRIMARY KEY, value TEXT)")
+        SQL.execute("CREATE TABLE user (id TEXT PRIMARY KEY, email TEXT, role TEXT, created_at INTEGER)")
+        SQL.execute("CREATE TABLE auth (id TEXT PRIMARY KEY, session_stamp TEXT)")
         db = {"users": [], "groups": [], "files": {}, "chats": {}, "knowledge": {}, "models": {}}
         # Как настоящий: администратор заводится, только пока людей нет.
         if os.environ.get("WEBUI_ADMIN_EMAIL") and os.environ.get("WEBUI_ADMIN_PASSWORD"):

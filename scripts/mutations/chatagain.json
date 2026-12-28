@@ -1,0 +1,313 @@
+{
+ "packages": [
+  "./internal/mcpcore/",
+  "./internal/mcpserver/",
+  "./internal/mcp1c/",
+  "./internal/mcphttp/",
+  "./internal/view/"
+ ],
+ "run": "^Test(AnAnswer|AnswersAreFew|TalkOf|CoreContract|State|HTTPGreets|HTTPCloses|HTTPClose|ActionsTheModel|CutOff|Door|Settle)",
+ "note": "Ответ чата, который попросили заново (DECISIONS, п. 157; P-1158): место вопроса в разговоре — из заголовков доверенной службы, данные на этом месте меняет один ответ, остальным — отказ asked-again; память об ответах в состоянии цепочки; приветствие мимо очереди вызовов (P-1160); на странице руководителя — действие, о котором модель не узнала, у вопроса, который его просил (P-1163). То же целиком, на настоящем Open WebUI, — scripts/chat-live.py.",
+ "mutations": [
+  {
+   "name": "A1 ответ, данный заново, меняет данные ещё раз",
+   "file": "internal/mcpcore/again.go",
+   "old": "\t\treturn refuse(x.ActionID, \" at \"",
+   "new": "\t\tcontinue\n\t\treturn refuse(x.ActionID, \" at \""
+  },
+  {
+   "name": "A2 тот же ответ, идущий дальше, останавливается",
+   "file": "internal/mcpcore/again.go",
+   "old": "\t\tif x.Place != at || x.Answer == answer || now",
+   "new": "\t\tif x.Place != at || now"
+  },
+  {
+   "name": "A3 другое место разговора — то же",
+   "file": "internal/mcpcore/again.go",
+   "old": "\t\tif x.Place != at || x.Answer == answer || now",
+   "new": "\t\tif x.Answer == answer || now"
+  },
+  {
+   "name": "A4 место — весь разговор, а не вопрос",
+   "file": "internal/mcpcore/again.go",
+   "old": "\tif t.After != \"\" {\n\t\treturn mark(\"after\", t.After)\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "A5 первый вопрос всех разговоров — одно место",
+   "file": "internal/mcpcore/again.go",
+   "old": "\treturn mark(\"chat\", session)",
+   "new": "\treturn mark(\"chat\", \"\")"
+  },
+  {
+   "name": "A6 помнится вечно",
+   "file": "internal/mcpcore/again.go",
+   "old": " || now.Sub(time.UnixMilli(x.At)) > answersKeep {",
+   "new": " {"
+  },
+  {
+   "name": "A7 оборванное действие прежнего ответа не в счёт",
+   "file": "internal/mcpcore/again.go",
+   "old": "\t\tif o.Agent == a.Agent && o.Turn != nil &&",
+   "new": "\t\tif false && o.Agent == a.Agent && o.Turn != nil &&"
+  },
+  {
+   "name": "A8 оборванное действие другого человека мешает",
+   "file": "internal/mcpcore/again.go",
+   "old": "\t\tif o.Agent == a.Agent && o.Turn != nil &&",
+   "new": "\t\tif o.Turn != nil &&"
+  },
+  {
+   "name": "A9 состояние не прочесть — пускать",
+   "file": "internal/mcpcore/again.go",
+   "old": "\t\treturn fmt.Errorf(\"the receipts journal could not be read, so it cannot be checked",
+   "new": "\t\treturn nil\n\t\treturn fmt.Errorf(\"the receipts journal could not be read, so it cannot be checked"
+  },
+  {
+   "name": "A10 в отказе нет номера прежнего действия",
+   "file": "internal/mcpcore/again.go",
+   "old": "a.Cause, a.Repeats = \"refused\", CauseAskedAgain, id",
+   "new": "a.Cause = \"refused\", CauseAskedAgain"
+  },
+  {
+   "name": "A11 отказ и неудача тоже считаются изменением",
+   "file": "internal/mcpcore/again.go",
+   "old": "\tcase \"refused\", \"failed\":\n\t\treturn false\n",
+   "new": ""
+  },
+  {
+   "name": "A12 изменение без строк мешает новому ответу",
+   "file": "internal/mcpcore/again.go",
+   "old": "\t\treturn a.Rows > 0 || a.RowsUnknown || !counted",
+   "new": "\t\treturn true"
+  },
+  {
+   "name": "A13 строк не считали — изменения как будто не было",
+   "file": "internal/mcpcore/again.go",
+   "old": "\t\treturn a.Rows > 0 || a.RowsUnknown || !counted",
+   "new": "\t\treturn a.Rows > 0 || a.RowsUnknown"
+  },
+  {
+   "name": "A14 число строк неизвестно — изменения как будто не было",
+   "file": "internal/mcpcore/again.go",
+   "old": "\t\treturn a.Rows > 0 || a.RowsUnknown || !counted",
+   "new": "\t\treturn a.Rows > 0 || !counted"
+  },
+  {
+   "name": "A15 исход неизвестен — изменения как будто не было",
+   "file": "internal/mcpcore/again.go",
+   "old": "\treturn true // unknown",
+   "new": "\treturn false // unknown"
+  },
+  {
+   "name": "A16 отменённое изменение всё ещё мешает",
+   "file": "internal/mcpcore/again.go",
+   "old": "\tif a.Undoes != \"\" && a.Outcome == \"committed\" {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "A17 отмена одного действия забывает весь ответ",
+   "file": "internal/mcpcore/again.go",
+   "old": "x.ActionID == a.Undoes && x.More == 0 })",
+   "new": "x.ActionID == a.Undoes })"
+  },
+  {
+   "name": "A18 второе действие того же ответа — новая запись",
+   "file": "internal/mcpcore/again.go",
+   "old": "return y.Place == x.Place && y.Answer == x.Answer }); i >= 0 {",
+   "new": "return y.Place == x.Place && y.Answer == x.Answer }); i > 1<<20 {"
+  },
+  {
+   "name": "A19 ответов помнится сколько угодно",
+   "file": "internal/mcpcore/again.go",
+   "old": "\tif n := len(u.Answers) - maxAnswers; n > 0 {",
+   "new": "\tif n := len(u.Answers) - maxAnswers; false && n > 0 {"
+  },
+  {
+   "name": "A20 забываются последние ответы, а не первые",
+   "file": "internal/mcpcore/again.go",
+   "old": "\t\tu.Answers = slices.Delete(u.Answers, 0, n)\n\t}",
+   "new": "\t\tu.Answers = u.Answers[:maxAnswers]\n\t}"
+  },
+  {
+   "name": "A21 подстановка, которой чат не знает, — место вопроса",
+   "file": "internal/mcpcore/again.go",
+   "old": "r >= '0' && r <= '9' || strings.ContainsRune(\"._:-\", r))",
+   "new": "r >= '0' && r <= '9' || strings.ContainsRune(\"._:-{}\", r))"
+  },
+  {
+   "name": "A22 номер любой длины",
+   "file": "internal/mcpcore/again.go",
+   "old": "\tif len(s) > maxMessageID || strings",
+   "new": "\tif strings"
+  },
+  {
+   "name": "A23 чат места не назвал, а оно есть",
+   "file": "internal/mcpcore/again.go",
+   "old": "\tif len(after) != 1 || answer == \"\" {",
+   "new": "\tif len(after) > 1 || answer == \"\" {"
+  },
+  {
+   "name": "A24 места не разобрать — как у первого вопроса",
+   "file": "internal/mcpcore/again.go",
+   "old": "\tif at == \"\" && (after[0] != \"\" || t.session == \"\") {",
+   "new": "\tif at == \"\" && t.session == \"\" {"
+  },
+  {
+   "name": "A25 разговора нет, а место есть",
+   "file": "internal/mcpcore/again.go",
+   "old": "\tif at == \"\" && (after[0] != \"\" || t.session == \"\") {",
+   "new": "\tif at == \"\" && after[0] != \"\" {"
+  },
+  {
+   "name": "A26 проверки нет в действии",
+   "file": "internal/mcpcore/act.go",
+   "old": "c.askedAgain(",
+   "new": "func(Body) error { return nil }("
+  },
+  {
+   "name": "A27 заголовкам верят и у личного токена",
+   "file": "internal/mcpcore/door.go",
+   "old": "\tif who.via != \"\" {\n\t\tctx = withTalk(ctx, talkOf(h))\n\t}\n",
+   "new": "\tctx = withTalk(ctx, talkOf(h))\n"
+  },
+  {
+   "name": "A28 ответ не попадает в память состояния",
+   "file": "internal/mcpcore/state.go",
+   "old": "\t\t\tu.answered(a, r.Time, a.Agent == st.Agent && st.Limits.counted())\n",
+   "new": ""
+  },
+  {
+   "name": "A29 память об ответах не чистится",
+   "file": "internal/mcpcore/state.go",
+   "old": "return ms-x.At > answersKeep.Milliseconds() })",
+   "new": "return false && ms-x.At > answersKeep.Milliseconds() })"
+  },
+  {
+   "name": "A30 человек с одними ответами забывается",
+   "file": "internal/mcpcore/state.go",
+   "old": " && len(u.Doubts) == 0 && len(u.Answers) == 0 {",
+   "new": " && len(u.Doubts) == 0 {"
+  },
+  {
+   "name": "A31 память общая у копий состояния",
+   "file": "internal/mcpcore/statecode.go",
+   "old": "slices.Clone(u.Doubts), slices.Clone(u.Answers)",
+   "new": "slices.Clone(u.Doubts), u.Answers"
+  },
+  {
+   "name": "A32 срок ответов не будит чистку",
+   "file": "internal/mcpcore/statecode.go",
+   "old": "\t\tuntil(x.At + answersKeep.Milliseconds())\n",
+   "new": "\t\t_ = x\n"
+  },
+  {
+   "name": "A33 оборванное действие забывает место вопроса",
+   "file": "internal/mcpcore/state.go",
+   "old": "Session: a.Session, Turn: a.Turn, ActionID",
+   "new": "Session: a.Session, ActionID"
+  },
+  {
+   "name": "A34 выясненный исход без места вопроса",
+   "file": "internal/mcpcore/state.go",
+   "old": "Session: c.Session, Turn: c.Turn, Tool",
+   "new": "Session: c.Session, Tool"
+  },
+  {
+   "name": "A35 приветствие стоит в очереди вызовов",
+   "file": "internal/mcpcore/http.go",
+   "old": "\tatOnce := slices.Contains(answeredAtOnce, msg.Method)",
+   "new": "\tatOnce := false"
+  },
+  {
+   "name": "A36 вызов инструмента идёт мимо очереди",
+   "file": "internal/mcpcore/http.go",
+   "old": "var answeredAtOnce = []string{\"initialize\",",
+   "new": "var answeredAtOnce = []string{\"tools/call\", \"initialize\","
+  },
+  {
+   "name": "A37 останавливаясь, сервер отвечает на приветствие",
+   "file": "internal/mcpcore/http.go",
+   "old": "\t} else if h.draining() {\n\t\terr = errStopping\n\t}\n",
+   "new": "\t}\n"
+  },
+  {
+   "name": "A38 приветствие отвечает занятое ядро",
+   "file": "internal/mcpcore/http.go",
+   "old": "\treturn s.front.HandleContext(ctx, body)",
+   "new": "\ts.turn <- struct{}{}\n\tdefer func() { <-s.turn }()\n\treturn s.core.HandleContext(ctx, body)"
+  },
+  {
+   "name": "A40 страница: запрос другого человека",
+   "file": "internal/view/loose.go",
+   "old": "\treturn e.User == x.User && slices",
+   "new": "\treturn slices"
+  },
+  {
+   "name": "A41 страница: запрос после действия",
+   "file": "internal/view/loose.go",
+   "old": "!e.Time.After(x.At) && x.At.Sub(e.Time) <= looseGap",
+   "new": "x.At.Sub(e.Time) <= looseGap"
+  },
+  {
+   "name": "A42 страница: запрос любой давности",
+   "file": "internal/view/loose.go",
+   "old": "!e.Time.After(x.At) && x.At.Sub(e.Time) <= looseGap",
+   "new": "!e.Time.After(x.At)"
+  },
+  {
+   "name": "A43 страница: запрос первый, а не последний",
+   "file": "internal/view/loose.go",
+   "old": "(!ok || e.Time.After(c.Time) || e.Time.Equal(c.Time) && e.Req > c.Req)",
+   "new": "(!ok || false && c.Req != \"\")"
+  },
+  {
+   "name": "A44 страница: служебный запрос чата попросил действие",
+   "file": "internal/view/loose.go",
+   "old": " && slices.Contains(workClasses, e.Class)",
+   "new": ""
+  },
+  {
+   "name": "A45 страница с базой: запрос любой давности",
+   "file": "internal/view/loose.go",
+   "old": " AND asked_at >= a.at - interval '%d seconds'",
+   "new": " AND %d > 0"
+  },
+  {
+   "name": "A46 страница с базой: запрос другого человека",
+   "file": "internal/view/loose.go",
+   "old": "session = a.session AND user_name = a.who AND",
+   "new": "session = a.session AND"
+  },
+  {
+   "name": "A48 действие с вопросом получает другой",
+   "file": "internal/view/loose.go",
+   "old": "\t\tif a.From == nil && a.Via != \"\" && a.Session != \"\"",
+   "new": "\t\tif a.Via != \"\" && a.Session != \"\""
+  },
+  {
+   "name": "A49 страница: в карточке запроса — чужие действия разговора",
+   "file": "internal/view/loose.go",
+   "old": "a.From == nil || !a.From.Asked || !own(a.From) })",
+   "new": "a.From == nil || !a.From.Asked })"
+  },
+  {
+   "name": "A52 вопрос не находится, когда действие попросил он сам",
+   "file": "internal/view/tickets.go",
+   "old": "(e.Req != c.Req || c.Asked)",
+   "new": "e.Req != c.Req"
+  },
+  {
+   "name": "A53 с базой — то же",
+   "file": "internal/view/pgtickets.go",
+   "old": "\tif c.Asked {\n\t\tother = \"true\"\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "A54 страница не знает разговора действия",
+   "file": "internal/view/actions.go",
+   "old": "\t\te.Session = clip(b.Session, maxActionWord)\n",
+   "new": "\t\t_ = b.Session\n"
+  }
+ ]
+}

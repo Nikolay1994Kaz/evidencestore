@@ -95,6 +95,7 @@ An agent sends the model a new request for every step of its work. The page fold
 - Under it stand the commands of the steps («→ Bash: git push --force», «→ Read: config/database.yml»), shell commands first. Codex calls the tools of MCP servers from inside a tool of its own, `exec`, as JavaScript: its row shows that code, and a search for words of the SQL finds it.
 - «Итог: …» is how the work ended.
 - «Локально: 1 · ИИН» means that one step went to the office's own model, because the agent had read something private. «личное в облако: телефон» means that a step carried something private to the cloud.
+- An assistant of the chat that [works with the databases](chat.md#how-the-agent-works) looks the same: «шагов с инструментами: 3», «действий в базах: 1». Under a rule with a limit the card of a step says «шаг задания: в счёт 50 за сутки не идёт» (a step of a task: it does not count toward the 50 a day).
 - A conversation in the chat is one row: its first question, «ещё 2 вопроса» (2 more questions), the chat's own requests, and the last answer. The row stays at the place of the first question, and a new question highlights it.
 
 With a search, or with a filter by where a request went, the list is not folded. A program that names no session is folded by time: a step within 15 minutes of the same person's last request belongs to it.
@@ -177,7 +178,7 @@ A row is one action: when, who, in which system, the reason the agent gave, what
 
 **Filters.** Choose the system, the outcome, the employee, the department and the dates. The search looks in the reason, in what ran, in the error, in the name of the tool, in what changed in 1C, and in the numbers of the action and of the transaction.
 
-**The question behind an action.** «Запрос сотрудника, за которым шло действие» names the question the action was done for, and opens it. The two are tied by the number of the action, not by time. In observation there is no such number.
+**The question behind an action.** «Запрос сотрудника, за которым шло действие» names the question the action was done for, and opens it. The two are tied by the number of the action, not by time. In observation there is no such number. In the chat a person can press "stop" in the middle of an action: its result then never reaches the model, and the page ties the action to the question by the conversation. The card of the request shows it under «Действия в базах, о результате которых модель не узнала».
 
 **What agents read.** For the servers whose rules ask for [receipts of reads](reads.md), a summary stands above the list, «Чтения за 7 дней» (reads in 7 days): who read where, how many times, how many rows and bytes, and the busiest hour. Use it to set a limit. It follows the filters of the system, the employee and the department. A read that a limit stopped is a row of its own. The single reads are in the receipts and in the store.
 
@@ -422,7 +423,8 @@ The address of the page with `#req=<req>` opens a request, and with `#task=PAY-1
 | Field | What it holds |
 |---|---|
 | `agent`, `owner`, `via`, `client` | Under whose name; who answers for an agent that is not a person; the service that named the person (the chat); the program that sent the call |
-| `from`, `question` | The request that carried its result to the model; the question it was done for |
+| `from`, `question` | The request that carried its result to the model; the question it was done for. `from.asked` is `true` when no request carried it, and the page found the request that asked for the action, by the conversation in the chat |
+| `session` | In a call from the chat, the conversation |
 | `undo.ref`, `undoes_ref` | The undo of this action; the action that this one undoes |
 | `ran.ref`, `approved_ref`, `ask`, `approved` | The action that ran with the approval; the one it was asked for; what was put before the person; who allowed it |
 | `change`, `seen`, `settled_by` | For an HTTP API: the record and its fields (`before`, `after`, `now`); what the record showed after the action; how the outcome was found out |

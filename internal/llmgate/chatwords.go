@@ -43,6 +43,10 @@ type chatWords struct {
 	// noteDown — облако недоступно (down.go).
 	noteFound, noteSticky, noteDown string
 	kinds                           map[string]string
+	// agentShut, agentDown — помощник остался без всех своих баз (chatagent.go):
+	// они человеку не открыты или чат до них не дошёл. noteShut, noteGone — то же о
+	// части баз, в конце ответа. Первое %s — какие.
+	agentShut, agentDown, noteShut, noteGone string
 }
 
 // chatLanguages — языки ChatLanguage.
@@ -63,6 +67,10 @@ var chatLanguages = map[string]*chatWords{
 		noteFound:  "— Answered by our own model: the conversation has what is not sent to the cloud (%s). To ask the cloud, start a new conversation without it.",
 		noteSticky: "— Answered by our own model: earlier in this conversation there was what is not sent to the cloud. To ask the cloud, start a new conversation.",
 		noteDown:   "— Answered by our own model: the cloud does not answer right now. Your next questions go to the cloud again as soon as it does.",
+		agentShut:  "This assistant works with systems that are not open to you: %s. Choose another model or ask your administrator%s.",
+		agentDown:  "The assistant cannot reach its systems right now (%s), and it must not answer for them from memory. Try again in a few minutes. If that does not help, tell your administrator%s.",
+		noteShut:   "— Without %s: not open to you, so nothing in this answer comes from there.",
+		noteGone:   "— Without %s: no connection right now, so nothing in this answer comes from there.",
 		kinds: map[string]string{
 			FindSecret: "a password or key", FindIIN: "an IIN", FindCard: "a card number", FindIBAN: "an account number",
 			FindPhone: "a phone number", FindDoc: "a passport number", FindEmail: "an email address",
@@ -82,6 +90,10 @@ var chatLanguages = map[string]*chatWords{
 		noteFound:       "— Ответила наша модель: в разговоре есть то, что не отправляется в облако (%s). Чтобы спросить облако, начните новый разговор без этих данных.",
 		noteSticky:      "— Ответила наша модель: раньше в этом разговоре было то, что не отправляется в облако. Чтобы спросить облако, начните новый разговор.",
 		noteDown:        "— Ответила наша модель: облако сейчас не отвечает. Как только оно ответит, следующие вопросы снова пойдут туда.",
+		agentShut:       "Этот помощник работает с системами, которые вам не открыты: %s. Выберите другую модель или обратитесь к администратору%s.",
+		agentDown:       "Помощник сейчас не может подключиться к своим системам (%s), а отвечать за них по памяти он не должен. Попробуйте через несколько минут. Не поможет — сообщите администратору%s.",
+		noteShut:        "— Без %s: вам это не открыто, и данных оттуда в ответе нет.",
+		noteGone:        "— Без %s: связи сейчас нет, и данных оттуда в ответе нет.",
 		kinds: map[string]string{
 			FindSecret: "пароль или ключ", FindIIN: "ИИН", FindCard: "номер карты", FindIBAN: "номер счёта",
 			FindPhone: "номер телефона", FindDoc: "номер паспорта", FindEmail: "адрес почты",
@@ -145,7 +157,7 @@ func (g *Gateway) chatRefusalByRules(who person, t *target, note *PolicyNote) st
 	if w == nil || who.via == "" {
 		return ""
 	}
-	if note.Refused != refusedLimit {
+	if note.Refused != refusedLimit { // refusedNoTools говорит agentRefusal
 		return fmt.Sprintf(w.noRule, g.contactOf())
 	}
 	switch {
@@ -194,11 +206,18 @@ func (g *Gateway) chatRefusalOfService(err error) string {
 // запроса, который она ответила вместо облака: сотрудник выбирал облако и
 // должен знать, кто ответил. Только вопрос из чата — запрос доверенной службы
 // (via) Chat Completions: так говорит Open WebUI. "" — пометки нет.
-func (g *Gateway) noteFor(ex *exchange, via string) string {
-	if g.noteWords == nil || via == "" || ex.kind != kindChat || ex.private == nil && ex.down == nil {
+//
+// Следом — чего в ответе помощника с базами нет (chatagent.go): об этом сказано и без
+// ChatNote.
+func (g *Gateway) noteFor(ex *exchange, who person) string {
+	if who.via == "" || ex.kind != kindChat {
 		return ""
 	}
-	return g.noteOf(ex.private)
+	note := ""
+	if g.noteWords != nil && (ex.private != nil || ex.down != nil) {
+		note = g.noteOf(ex.private)
+	}
+	return note + g.agentNote(who, ex.lost)
 }
 
 // noteOf — слова пометки: что нашлось (виды, без значений), что разговор уже у

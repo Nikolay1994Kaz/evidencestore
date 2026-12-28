@@ -454,8 +454,11 @@ The person gets the answer `403` with the type `permission_error` and a text tha
 |---|---|
 | `no-rule` | `no rule lets petrova use /cloud: ask your administrator` |
 | `limit` | `petrova has used the 50 requests a day that rule 1 allows on /cloud; they open again tomorrow …` |
+| `no-tools` | Only for an [assistant of the chat](chat.md#when-a-system-is-missing) that has none of its systems: the person reads a sentence of the chat |
 
-A refused request is not sent anywhere, but it is recorded. Its first receipt holds what the person tried to send and the host it would have gone to. Its second receipt has the error `refused`. [The manager's page](manager-page.md) shows it as «Отказ» with the rule or the limit, and does not count it among the errors of the person. The log says `a request is refused by the rules`, and the metric `esgate_refused_total` counts it with `why="rule"` or `why="limit"`.
+**What counts toward the limit.** Every request counts, with one exception. In the company's chat the assistant with the databases sends the model many requests for one question: those that only bring back the results of tools do not count, up to `chat_steps` for each question ([The limits of a task](chat.md#the-limits-of-a-task)). The gateway believes this of a service with `vouches` at its own address only. With a personal token every request counts, as before.
+
+A refused request is not sent anywhere, but it is recorded. Its first receipt holds what the person tried to send and the host it would have gone to. Its second receipt has the error `refused`. [The manager's page](manager-page.md) shows it as «Отказ» with the rule or the limit, and does not count it among the errors of the person. The log says `a request is refused by the rules`, and the metric `esgate_refused_total` counts it with `why="rule"`, `why="limit"` or `why="no-tools"`.
 
 ### At a server of a database or a system
 
@@ -473,6 +476,7 @@ A call that the rule does not allow is refused before it reaches the database or
 | `needs-approval` | More rows than `approve_over`: a person is asked | yes, once for each request |
 | `not-approved`, `denied` | The approval does not fit the action, or a person said no | no |
 | `repeated` | HTTP systems only: the same change came again ([why](http.md#the-same-change-again)) | no |
+| `asked-again` | In the chat, the person had an answer made anew ("Try again", or a corrected question), and the answer before it had changed data already ([why](chat.md#if-the-person-stops-or-asks-again)) | no |
 
 Where alerts go: for PostgreSQL the [collector](postgres-collector.md) sends them, for 1C and HTTP systems [the server itself](http.md#alerts).
 

@@ -311,8 +311,8 @@
   {
    "name": "T6 агент с одними запросами забыт",
    "file": "internal/mcpcore/state.go",
-   "old": " && len(u.Asks) == 0 && len(u.Doubts) == 0 {",
-   "new": " && len(u.Doubts) == 0 {"
+   "old": " && len(u.Asks) == 0 && len(u.Doubts) == 0 && len(u.Answers) == 0 {",
+   "new": " && len(u.Doubts) == 0 && len(u.Answers) == 0 {"
   },
   {
    "name": "T7 оборванное действие забыло своё одобрение",

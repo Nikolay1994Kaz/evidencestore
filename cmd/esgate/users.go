@@ -37,6 +37,7 @@ const usersUsage = `esgate users — the users file of the gateway, the manager'
   esgate users add    -file users.json -name SERVICE -access llm[,pg-shop] -vouches HEADER -from ADDRESS[,SUBNET] [-domain D] [-groups HEADER -group-ids HEADER] [-expires 2027-06-30|90d]
   esgate users add    -file users.json -name AGENT -access llm[,pg-shop] -owner NAME [-department D] [-expires 2027-06-30|90d]
   esgate users access -file users.json -name NAME [-access llm,pg-shop] [-sees D1,D2|*]
+  esgate users set    -file users.json -name NAME [-email E] [-department D]
   esgate users owner  -file users.json -name AGENT -owner NAME
   esgate users renew  -file users.json -name NAME [-expires 2027-06-30|90d]
   esgate users revoke -file users.json -name NAME
@@ -51,6 +52,10 @@ with -new: who is on the list already stays as they are.
 
 access changes what a person may use (-access, the whole list) and whose
 departments they see (-sees), with the same token; what is not named stays.
+
+set changes a person's email and department in the same way. The company's chat
+names people by that email, and the rules go by the department. An empty value
+takes it away: -email "".
 
 For the person's machine, add and renew write the employee's file of essetup
 as well, and issue writes one for each person:
@@ -117,14 +122,14 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	file := fs.String("file", "", "the users file; without it, the one the installer of this server wrote down (server.json)")
 	name := fs.String("name", "", "the person's name: 1 to 128 Latin letters, digits and . _ @ -")
 	access := fs.String("access", "", "add, access: the services the person may use, comma-separated: llm (this gateway), view (the manager's page), approve (the page of esapprove), the name of an esmcp")
-	department := fs.String("department", "", "the person's department")
+	department := fs.String("department", "", "add, set: the person's department")
 	sees := fs.String("sees", "", "add, access: whose departments the person sees on the manager's page, and whose agents' changes they decide on, comma-separated; * for all")
 	expires := fs.String("expires", "", "the term of the token: a date (2027-06-30: to the end of that day), a time (RFC 3339) or a number of days (90d); without it the token has no term")
 	csvPath := fs.String("csv", "", "issue: the CSV of people (- for stdin), as Excel saves it; its first line names the columns: name, access, department, sees, expires, email, owner")
 	onlyNew := fs.Bool("new", false, "issue: the people of the table who are on the list already stay as they are, and only the others get tokens: for a table that grows")
 	owner := fs.String("owner", "", "add, owner: the entry is an agent with a token of its own (the agent of a person on the list, or a script that runs at night), and this person on the list answers for it")
 	agentAccess := fs.String("agent-access", "", "add: put the person's agent on the list as well, as NAME-agent with a token of its own and these services, comma-separated (llm, the name of an esmcp); -setup then writes the agent's token, and the person's is for the browser")
-	email := fs.String("email", "", "the person's email: a service that vouches for people (-vouches) names them by it; without it no service names them")
+	email := fs.String("email", "", "add, set: the person's email: a service that vouches for people (-vouches) names them by it; without it no service names them")
 	vouches := fs.String("vouches", "", "the entry is a service that signs people in itself (Open WebUI) and names the person behind each request in this header, by email: X-OpenWebUI-User-Email")
 	from := fs.String("from", "", "with -vouches: the addresses or subnets of the service's server, comma-separated (10.0.0.5, 10.0.0.0/24); its token from anywhere else is refused")
 	domain := fs.String("domain", "", "with -vouches: the service names people who are not on the list too, by an email of this domain (office.kz); their name is the email before @")
@@ -171,6 +176,17 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 				s = &v
 			}
 			return usersAccess(f, *name, a, s, server, stderr)
+		}
+	case "set":
+		run = func(f *users.File, _ string) error {
+			var e, d *string
+			if named["email"] {
+				e = email
+			}
+			if named["department"] {
+				d = department
+			}
+			return usersSet(f, *name, e, d, stderr)
 		}
 	case "owner":
 		run = func(f *users.File, _ string) error { return usersOwner(f, *name, *owner, stderr) }
@@ -504,6 +520,37 @@ func usersAccess(f *users.File, name string, access, sees *[]string, server *ser
 	fmt.Fprintln(stderr, "; the token is the same")
 	if !warnPages(f, *p, had, stderr) && len(fresh) > 0 && p.Vouches == "" {
 		fmt.Fprintf(stderr, "note: a machine set up before does not know %s: %s writes a new file for it, with a new token\n", strings.Join(fresh, ", "), command("renew", "-name", name, "-setup", fileOf(*p)))
+	}
+	return nil
+}
+
+// usersSet меняет почту и отдел человека: nil — как есть, "" — нет. Токен и права
+// (access) прежние. Почта — то, чем человека называет чат: без неё чат приведёт к
+// базам не его, а отказ (п. 156); отдел — то, по чему его находят правила.
+func usersSet(f *users.File, name string, email, department *string, stderr io.Writer) error {
+	if name == "" || email == nil && department == nil {
+		return errors.New("set: -name and what to change are required: -email, -department or both")
+	}
+	i := f.Find(name)
+	if i < 0 {
+		return fmt.Errorf("set: %s is not on the list: esgate users add puts them there", name)
+	}
+	p := &f.People[i]
+	var now []string
+	change := func(what string, field, to *string) {
+		if to != nil {
+			now = append(now, fmt.Sprintf("%s %s (it was %s)", what, cmp.Or(*to, "none"), cmp.Or(*field, "none")))
+			*field = *to
+		}
+	}
+	change("email", &p.Email, email)
+	change("department", &p.Department, department)
+	if err := save(f); err != nil {
+		return err
+	}
+	fmt.Fprintf(stderr, "%s has %s now; the token is the same\n", name, strings.Join(now, " and "))
+	if department != nil {
+		fmt.Fprintf(stderr, "note: the rules go by the department: what they let %s do now says esgate policy can -config gate.json -name %[1]s\n", name)
 	}
 	return nil
 }

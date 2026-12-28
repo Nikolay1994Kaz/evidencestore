@@ -261,7 +261,7 @@ func (c *Core) HandleContext(ctx context.Context, line []byte) (out []byte) {
 			out = c.failed(req, p)
 		}
 	}()
-	c.via = viaOf(ctx)
+	c.via, c.talk = viaOf(ctx), talkIn(ctx)
 	if info, ok := clientOf(ctx); ok {
 		c.client = info
 	}

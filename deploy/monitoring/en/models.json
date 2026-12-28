@@ -1685,6 +1685,18 @@
      {
       "matcher": {
        "id": "byName",
+       "options": "no-tools"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "the chat's assistant had no systems"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
        "options": "none"
       },
       "properties": [

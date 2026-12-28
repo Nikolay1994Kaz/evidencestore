@@ -120,10 +120,11 @@ type Action struct {
 	Changes     []ActionChange `json:"changes,omitempty"`
 	ChangesMore int            `json:"changes_more,omitempty"`
 	Client      string         `json:"client,omitempty"` // клиент MCP: имя и версия
-	// Did — что вызов сделал с файлами человека (esme, п. 135): Kind — files;
-	// Session — в каком разговоре.
-	Did     *FilesDid `json:"did,omitempty"`
-	Session string    `json:"session,omitempty"`
+	// Did — что вызов сделал с файлами человека (esme, п. 135): Kind — files.
+	Did *FilesDid `json:"did,omitempty"`
+	// Session — в каком разговоре: у файлов — с программой человека, у вызова из
+	// чата — с чатом (п. 157).
+	Session string `json:"session,omitempty"`
 	// Policy — правила, по которым сервер пустил или не пустил вызов
 	// (п. 118): версия файла и номер решившего правила (0 — ни одно не
 	// подошло); nil — квитанция сервера без правил.
@@ -723,6 +724,9 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 	if b.Via != "" {
 		e.Via = clip(b.Via, maxActionWord)
 	}
+	if b.Session != "" {
+		e.Session = clip(b.Session, maxActionWord)
+	}
 	if b.Tool != "" {
 		e.Tool = clip(b.Tool, maxActionWord)
 	}
@@ -778,7 +782,7 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 	// Текст действия целиком — в намерении; исход, в который он не
 	// поместился, несёт его хэш (sql_sha256, ops_sha256) и текста не стирает.
 	if b.Did != nil {
-		e.Kind, e.Did, e.Session = "files", b.Did.short(maxActionChanges), clip(b.Session, maxActionWord)
+		e.Kind, e.Did = "files", b.Did.short(maxActionChanges)
 	}
 	if kind, text := b.what(); text != "" {
 		e.Kind, e.WhatLen = kind, len(text)

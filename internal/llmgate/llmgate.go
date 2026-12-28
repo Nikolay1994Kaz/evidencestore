@@ -205,6 +205,13 @@ type Config struct {
 	// по-английски); квитанция ответа — ответ модели без неё и note (п. 109,
 	// P-795).
 	ChatNote bool
+	// ChatAgents — помощники чата, которые ходят в базы (chatagent.go, п. 157):
+	// вопрос такому, у которого чат не подключил ни одной базы, модели не уходит.
+	// Нужны правила (Rules): отказ лежит в квитанции рядом с ними.
+	ChatAgents []ChatAgent
+	// ChatSteps — сколько запросов чата с результатами инструментов на каждый вопрос
+	// человека не идут в счёт предела правил; 0 — в счёт идёт каждый.
+	ChatSteps int
 }
 
 // Gateway — обработчик HTTP шлюза.
@@ -263,6 +270,9 @@ type Gateway struct {
 	// noteWords — слова пометки в ответе своей модели (ChatNote); nil —
 	// пометки нет.
 	chat, noteWords *chatWords
+	// agentWords — слова о помощнике без баз (ChatAgents): язык — тот же, без
+	// ChatLanguage — английский.
+	agentWords *chatWords
 	// Идущие запросы: остановка ждёт их квитанций ответа (Wait).
 	inflight sync.WaitGroup
 	// tel — вопросы, о которых шлюз знает по телеметрии клиента
@@ -399,6 +409,9 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	}
 	g := &Gateway{cfg: cfg, log: log, routes: map[string]*Route{}, perPerson: map[string]int{}, loc: cfg.Location, scans: make(chan struct{}, scanSlots())}
 	g.chat = chatLanguages[cfg.ChatLanguage]
+	if g.agentWords = g.chat; g.agentWords == nil {
+		g.agentWords = chatLanguages["en"]
+	}
 	if cfg.ChatNote {
 		g.noteWords = g.chat
 		if g.noteWords == nil {
@@ -574,11 +587,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if enc == "" {
 		parsed = parseRequest(t.ep.kind, body, g.cfg.MaxText)
 	}
+	step := via != "" && parsed.step() // шаг задания, а не вопрос человека (chatagent.go)
 	ex.stream, ex.model = parsed.Stream, parsed.Model
 	ex.sse = parsed.Stream || strings.Contains(r.Header.Get("Accept"), "text/event-stream")
 	// Правила — до квитанции запроса, она называет решившее правило. Запрос,
 	// который правила не пускают, личного не проверяет: он никуда не уходит.
 	pol, d := g.rulesFor(who, &t)
+	// Помощник чата без единой своей базы: вопрос модели не уходит (chatagent.go).
+	var lost []string
+	if a := g.agentOf(r.Header.Get(headerWebUIModel), via); a != nil && pol != nil && pol.Refused == "" && parsed.OK && t.ep.kind == kindChat && chatTask(r.Header) == "" {
+		if lost = a.without(body); len(lost) == len(a.Servers) {
+			pol.Refused = refusedNoTools
+		}
+	}
 	allowed := pol == nil || pol.Refused == ""
 	checked := false
 	// Личное — к локальной модели: решается до квитанции запроса, она
@@ -643,21 +664,29 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// локальной — в счёт не идёт. Предел кончился, пока запрос ждал своей очереди
 	// пробовать облако, — своя модель ответит, как и всем. Сутки — те, что идут
 	// сейчас: ждать запрос мог и через полночь.
-	day := ""
+	var took taken
 	if allowed && d.PerDay > 0 && !ex.local() && !(task && t.route.Local) {
 		today := g.dayOf(g.cfg.Now())
-		n, ok := g.counts.take(today, user, t.route.Path, d.PerDay)
-		switch {
-		case ok:
-			pol.Count, day = n, today
-		case down != "":
-			ex.down = &DownNote{Why: down}
-		default:
-			pol.Refused = refusedLimit
+		if step {
+			if n, ok := g.counts.step(today, user, t.route.Path, g.cfg.ChatSteps); ok {
+				pol.Uncounted, took = n, taken{day: today, step: true}
+			}
+		}
+		if took.day == "" {
+			n, ok := g.counts.take(today, user, t.route.Path, d.PerDay)
+			switch {
+			case ok:
+				pol.Count, took = n, taken{day: today}
+			case down != "":
+				ex.down = &DownNote{Why: down}
+			default:
+				pol.Refused = refusedLimit
+			}
 		}
 	}
 	if !task {
-		ex.note = g.noteFor(ex, via)
+		ex.lost = lost
+		ex.note = g.noteFor(ex, who)
 	}
 	upstream, send, modelSent := t.route.Upstream.Host, body, ""
 	if ex.local() {
@@ -691,13 +720,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rb.ToolResults = &sizeCount{N: parsed.ToolResults, Bytes: parsed.ToolResultBytes, Actions: parsed.Actions}
 	}
 	if pol != nil && pol.Refused != "" {
-		g.refuseByRules(w, ex, rb, who, pol, &t)
+		g.refuseByRules(w, ex, rb, who, pol, &t, lost)
 		return
 	}
 	if !g.admit(w, ex, rb) {
-		if day != "" {
-			g.counts.undo(day, user, t.route.Path)
-		}
+		g.counts.undo(took, user, t.route.Path)
 		return
 	}
 	if marks {
@@ -709,7 +736,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	g.pass(w, r, &t, ex, send)
 	if ex.again != "" { // облако не ответило, клиент об этом не знает
-		g.fallBack(w, r, &t, ex, rb, body, day)
+		g.fallBack(w, r, &t, ex, rb, body, took, who)
 	}
 }
 
@@ -827,10 +854,13 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request, t target) {
 //
 // Сотрудник из чата при языке слов (ChatLanguage) получает короткую фразу
 // (chatRefusalByRules); подробности — в журнале и квитанции.
-func (g *Gateway) refuseByRules(w http.ResponseWriter, ex *exchange, rb requestBody, who person, pol *PolicyNote, t *target) {
+func (g *Gateway) refuseByRules(w http.ResponseWriter, ex *exchange, rb requestBody, who person, pol *PolicyNote, t *target, lost []string) {
 	why := whyRule
-	if pol.Refused == refusedLimit {
+	switch pol.Refused {
+	case refusedLimit:
 		why = whyLimit
+	case refusedNoTools:
+		why = whyNoTools
 	}
 	g.stats.add(&g.stats.refused, why)
 	written, err := g.receipt(who.name, StepRequest, ex.start, rb)
@@ -840,6 +870,13 @@ func (g *Gateway) refuseByRules(w http.ResponseWriter, ex *exchange, rb requestB
 	if written {
 		ex.failure = "refused"
 		ex.finish()
+	}
+	if pol.Refused == refusedNoTools {
+		open, shut := who.openTo(lost)
+		g.log.Warn("a question to the chat's assistant came without a tool of any of its systems, and is not asked: the model would answer from memory", "user", who.name, "via", who.via,
+			"route", ex.route, "no_connection", open, "not_open_to_them", shut, "req", ex.req)
+		refuse(w, http.StatusForbidden, "permission_error", g.agentRefusal(who, lost))
+		return
 	}
 	g.log.Warn("a request is refused by the rules", "user", who.name, "via", who.via, "groups", who.groups, "route", ex.route, "why", pol.Refused,
 		"rule", pol.Rule, "limit", pol.Limit, "version", pol.Version[:12], "req", ex.req)
@@ -909,6 +946,8 @@ func (g *Gateway) sender(w http.ResponseWriter, r *http.Request) (who person, ok
 type person struct {
 	name, department, tokenID, via, email, owner string
 	groups, groupIDs                             []string
+	// access — что ещё открыто человеку, которого назвала служба (users.Entry.Access).
+	access []string
 }
 
 // vouched — отправитель запроса доверенной службы svc: человек, которого она
@@ -929,6 +968,8 @@ func (g *Gateway) vouched(w http.ResponseWriter, r *http.Request, token string, 
 		who = person{name: p.Name, department: p.Department, tokenID: users.ID(token), via: via}
 		if p.Unlisted {
 			who.email = p.Email
+		} else {
+			who.access = p.Access
 		}
 		if svc.Groups != "" {
 			groups, ids, err := users.NamedGroups(r.Header.Get(svc.Groups), r.Header.Get(svc.GroupIDs))
@@ -1316,6 +1357,9 @@ type exchange struct {
 	// пометка ушла клиенту (note.go): так говорит квитанция ответа.
 	note  string
 	noted atomic.Bool
+	// lost — подключения помощника чата, инструментов которых в запросе нет
+	// (chatagent.go): о них — тоже в конце ответа.
+	lost []string
 	// echo — значения, найденные в запросе, ушедшем к локальной модели: их
 	// повтор заменяется в тексте ответа и в аргументах вызовов (P-704). У
 	// запроса, который проверяется в стороне, — найденные в новом тексте;

@@ -93,7 +93,7 @@ A field that has nothing to say is left out.
 | `model` | The model that the client asked for, up to 256 bytes of its name |
 | `model_sent` | The name that the request left with, when the gateway sent it to the [local model](private-requests.md#ollama-without-litellm) under that model's own name |
 | `stream` | `true`: the client asked for the answer as a stream |
-| `policy` | What the [rules](rules.md) decided: `version` (the SHA-256 of the rules file), `rule` (the number of the rule), `count` and `limit` (which request of the day it was, and how many are allowed), `refused` (`no-rule` or `limit`) |
+| `policy` | What the [rules](rules.md) decided: `version` (the SHA-256 of the rules file), `rule` (the number of the rule), `count` and `limit` (which request of the day it was, and how many are allowed), `uncounted` (in place of `count`: a [step of a task](chat.md#the-limits-of-a-task) in the chat, which does not count toward the limit; the number says which step of the day it was), `refused` (`no-rule`, `limit`, or `no-tools` for an assistant of the chat without its systems) |
 
 **What was asked**
 

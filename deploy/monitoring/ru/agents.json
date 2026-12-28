@@ -939,6 +939,18 @@
      {
       "matcher": {
        "id": "byName",
+       "options": "asked-again"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "ответ дают заново"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
        "options": "none"
       },
       "properties": [
