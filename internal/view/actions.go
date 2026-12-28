@@ -75,8 +75,10 @@ type Action struct {
 	Agent   string    `json:"agent"`
 	// Owner — кто отвечает за агента без человека (п. 124).
 	Owner string `json:"owner,omitempty"`
-	// OfPerson — Agent — имя человека: действовал его агент с его личным
-	// токеном (ofpeople.go). Ставится при выдаче, в квитанции этого нет.
+	// Via — служба, которая назвала человека: вызов пришёл из чата (п. 156).
+	Via string `json:"via,omitempty"`
+	// OfPerson — Agent — имя человека: действовал его агент, с его личным
+	// токеном или из чата (ofpeople.go). Ставится при выдаче, в квитанции этого нет.
 	OfPerson bool   `json:"of_person,omitempty"`
 	Tool     string `json:"tool"`
 	Reason   string `json:"reason,omitempty"`
@@ -508,6 +510,7 @@ type actionBody struct {
 	Time        string          `json:"time"`
 	Agent       string          `json:"agent"`
 	Owner       string          `json:"owner"`
+	Via         string          `json:"via"`
 	Tool        string          `json:"tool"`
 	Reason      string          `json:"reason"`
 	Outcome     string          `json:"outcome"`
@@ -716,6 +719,9 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 	}
 	if b.Owner != "" {
 		e.Owner = clip(b.Owner, maxActionWord)
+	}
+	if b.Via != "" {
+		e.Via = clip(b.Via, maxActionWord)
 	}
 	if b.Tool != "" {
 		e.Tool = clip(b.Tool, maxActionWord)

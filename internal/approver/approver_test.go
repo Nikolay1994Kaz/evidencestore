@@ -1028,6 +1028,114 @@ func TestApprovalOfARecordEndToEnd(t *testing.T) {
 	}
 }
 
+// ⭐ Изменение, посланное из чата (п. 156): сотрудник просит словами, а токен у
+// чата один на всех. Запрос — его, а не чата: сам он себе не разрешит, видит
+// запрос его отдел, а вызов чата ждёт решения и сам идёт дальше.
+func TestApprovalFromTheChatEndToEnd(t *testing.T) {
+	b := newBench(t)
+	var mu sync.Mutex
+	stage := `"NEW"`
+	crm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPatch {
+			var f struct {
+				Stage json.RawMessage `json:"stage"`
+			}
+			json.NewDecoder(r.Body).Decode(&f)
+			stage = string(f.Stage)
+		}
+		fmt.Fprintf(w, `{"id": 410, "stage": %s}`, stage)
+	}))
+	defer crm.Close()
+	d, err := mcphttp.Parse([]byte(`{"name": "crm", "tools": {
+	 "get_deal": {"kind": "read", "args": {"id": "integer"}, "request": {"method": "GET", "path": "deals/{id}"}, "show": ["stage"]},
+	 "update_deal": {"kind": "update", "read": "get_deal", "args": {"id": "integer", "fields": {"stage": "string"}},
+	  "request": {"method": "PATCH", "path": "deals/{id}", "body": "{fields}"}, "ok": {"/id": "{id}"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "users.json")
+	if err := os.WriteFile(path, []byte(`{"users": [
+  {"name": "ivanov", "token_sha256": "`+hash("t-ivanov")+`", "access": ["crm"], "email": "ivanov@office.example", "department": "Разработка"},
+  {"name": "webui", "token_sha256": "`+hash("t-webui")+`", "access": ["crm"], "vouches": "X-OpenWebUI-User-Email", "from": ["127.0.0.1", "::1"]}
+]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	office, err := users.Load(path, users.Options{Service: "crm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	door := mcpcore.NewHTTP(mcpcore.HTTPConfig{Users: office, Core: func(agent string) *mcpcore.Core {
+		return mcphttp.New(mcphttp.Config{Agent: agent, Description: d, Address: mcphttp.Address{BaseURL: crm.URL}, ReceiptsPath: b.chain.Path, HeadPath: b.chain.Head, Key: b.key, Gateway: "esmcp",
+			Rules: func() mcpcore.Grant {
+				return mcpcore.Grant{Version: "v", Rule: 1, Write: true, Limits: mcpcore.Limits{RowLimit: 1, WindowRows: 50, Window: time.Hour, Approve: true}}
+			},
+			Approvals: &mcpcore.Approvals{Source: approval.Source{Path: b.own.Path, Keys: gateway.OneKey(b.own.Key.Public().(ed25519.PublicKey)), Gateway: "esapprove"},
+				URL: "https://approve.example.com/", Wait: time.Minute}}, nil).Core()
+	}})
+	srv := httptest.NewServer(door)
+	defer srv.Close()
+	defer door.Drain()
+	update := func(by string) string {
+		req, _ := http.NewRequest("POST", srv.URL+mcpcore.MCPPath, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"update_deal",`+
+			`"arguments":{"id":410,"fields":{"stage":"WON"},"reason":"клиент оплатил","approval":"`+by+`"}}}`))
+		for k, v := range map[string]string{"Authorization": "Bearer t-webui", "X-OpenWebUI-User-Email": "Ivanov@office.example", "Accept": "application/json, text/event-stream", "X-ES-Wait": "3600"} {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return err.Error()
+		}
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		return string(out)
+	}
+	first := update("")
+	m := regexp.MustCompile(`https://approve\.example\.com/#(\S+) `).FindStringSubmatch(first)
+	if m == nil {
+		t.Fatalf("no link to the request: %s", first)
+	}
+	b.now = time.Now()
+	b.poll()
+	list := b.requests("t-petrova")
+	if len(list) != 1 || list[0].ID != m[1] || list[0].Agent != "ivanov" || list[0].Via != "webui" || list[0].Department != "Разработка" || list[0].Mine {
+		t.Fatalf("the list of their department: %+v", list)
+	}
+	if other := b.requests("t-sidorova"); len(other) != 0 {
+		t.Errorf("another department sees %+v", other)
+	}
+	done := make(chan string, 1)
+	go func() { done <- update(m[1]) }()
+	// Тот, кто просил в чате, на странице одобрений — тот же человек.
+	if mine := b.requests("t-ivanov"); len(mine) != 1 || !mine[0].Mine {
+		t.Fatalf("the list of whoever asked: %+v", mine)
+	}
+	if code, why := b.decide("t-ivanov", list[0].Ref, true, ""); code != 403 || !strings.Contains(why, "another person") {
+		t.Fatalf("whoever asked decides: %d %s", code, why)
+	}
+	select {
+	case out := <-done:
+		t.Fatalf("the call did not wait: %s", out)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if code, why := b.decide("t-petrova", list[0].Ref, true, ""); code != 200 {
+		t.Fatalf("%d %s", code, why)
+	}
+	select {
+	case out := <-done:
+		if !strings.Contains(out, `\"outcome\":\"committed\"`) {
+			t.Fatalf("after the decision: %s", out)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the call goes on waiting after the decision")
+	}
+	b.poll()
+	if r := b.requests("t-petrova")[0]; r.Status != Used || r.Ran == nil || r.Ran.Agent != "ivanov" || r.Ran.Outcome != "committed" {
+		t.Fatalf("on the page: %+v", r)
+	}
+}
+
 // Страница отдаётся без токена и ничего чужого не грузит.
 func TestPage(t *testing.T) {
 	b := newBench(t)

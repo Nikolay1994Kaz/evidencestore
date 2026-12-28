@@ -9,15 +9,15 @@
  "mutations": [
   {
    "name": "H1 любой токен пускается: имя агента — пустое",
-   "file": "internal/mcpcore/http.go",
-   "old": "\treturn name, found == 1\n}",
-   "new": "\treturn name, found == 1 || true\n}"
+   "file": "internal/mcpcore/door.go",
+   "old": "\th.stranger(\"a request without a valid token was refused\", \"peer\", r.RemoteAddr)\n\treturn caller{}, noToken\n",
+   "new": "\th.stranger(\"a request without a valid token was refused\", \"peer\", r.RemoteAddr)\n\treturn caller{}, nil\n"
   },
   {
    "name": "H2 схема Authorization не сверяется: «Basic <токен>» пускается",
-   "file": "internal/mcpcore/http.go",
-   "old": "!ok || !strings.EqualFold(scheme, \"Bearer\") {",
-   "new": "!ok || (!strings.EqualFold(scheme, \"Bearer\") && false) {"
+   "file": "internal/mcpcore/door.go",
+   "old": "\tif ok && strings.EqualFold(scheme, \"Bearer\") {",
+   "new": "\tif ok && scheme != \"\" {"
   },
   {
    "name": "H3 Origin не проверяется: страница в браузере дотягивается до шлюза",

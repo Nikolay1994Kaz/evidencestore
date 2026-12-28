@@ -111,10 +111,10 @@
    "new": "\tcase d <= time.Hour:\n\t\treturn \"\"\n"
   },
   {
-   "name": "H1 токен после ожидания не сверяется",
+   "name": "H1 после ожидания не сверяется, кто пришёл",
    "file": "internal/mcpcore/http.go",
-   "old": "!ok || name != agent {\n\t\t\t\t\terr = errAccess",
-   "new": "false && (!ok || name != agent) {\n\t\t\t\t\terr = errAccess"
+   "old": "\t\tif refused = h.still(r, who); refused != nil {",
+   "new": "\t\tif refused = h.still(r, who); refused != nil && false {"
   },
   {
    "name": "H2 ждущих сколько угодно",

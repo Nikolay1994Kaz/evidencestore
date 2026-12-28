@@ -378,7 +378,7 @@ Whoever can write this file gives out the rights. Let only the administrator wri
 - **`-name`** is the name or the email in the users file, or the email by which the chat names a person without an entry. **`-group`** is a group of the chat. Give it once for each group. It counts only for the requests the chat sends to the gateway.
 - **`esgate policy` needs the settings of a gateway with `users_file`.** An office with MCP servers only uses `esmcp -check` on each of them.
 - **A file with rules of databases only** is shown too, with a line that the gateway does not start with it. This is an error (exit code 1) only if the settings of the gateway name this very file in `policy`.
-- **`can` for a service that names people**, such as `webui`. At the gateway the rules are about the people it names. A database server does not read those names: it lets the token of the service in as the service itself, and `can` prints what the service may do there. So keep such services out of the `access` to databases unless you mean it.
+- **`can` for a service that names people**, such as `webui`. The rules are about the people it names, at the gateway and at the databases, and the service itself may do nothing anywhere. `can` says which databases are open to those people: the ones in the `access` of the service. Such a person still needs the database in their own `access`, and `can` for them says whether the chat can bring them there. The exit code is 0 when at least one database is open.
 
 ## When a change takes effect
 
@@ -483,6 +483,7 @@ Where alerts go: for PostgreSQL the [collector](postgres-collector.md) sends the
 | A person has a rule and still gets no access | The service is not in their `access` in the users file | Add it there. `esgate policy can -name NAME` says `refused before the rules` |
 | A person has other rights than you expect | An earlier rule fits them first | `esgate policy can -name NAME` prints the number of the rule. Move the narrow rule up |
 | A group of the chat works at the gateway but not at a database | Servers of databases do not read `service_groups` | Name the same people by `departments` or `people` |
+| A person has a rule at a database, and in the chat gets nothing from it | The chat cannot name them: no `email` on their line, or the database is not in the `access` of `webui` | `esgate policy can -name NAME` says `through webui too` or why not |
 | An agent does not get the rights of its owner | An agent has rights of its own | Put the name of the agent into `people` of a group |
 | The change of the file does nothing | The file has an error, or no request has come yet | Look into the log of the service, or run `esgate policy show` |
 | `the limits are in the rules file now (policy)` at the start of `esmcp` | The settings come from a version before v0.9.0. They still have `action_row_limit`, `window_rows`, `window`, `actions_per_minute` or `max_rows` | Move the limits into a rule of this server, as the message shows. `action_row_limit` is called `row_limit` there |

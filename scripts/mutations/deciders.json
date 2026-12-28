@@ -187,14 +187,14 @@
   {
    "name": "D30 агент, которого сервер не пустит, — беда",
    "file": "cmd/esmcp/undecided.go",
-   "old": "if e.Allowed && !e.Expired {",
-   "new": "if !e.Expired {"
+   "old": "if e.Allowed && !e.Expired && e.Vouches == \"\" {",
+   "new": "if !e.Expired && e.Vouches == \"\" {"
   },
   {
    "name": "D31 агент, чей срок вышел, — беда",
    "file": "cmd/esmcp/undecided.go",
-   "old": "if e.Allowed && !e.Expired {",
-   "new": "if e.Allowed {"
+   "old": "if e.Allowed && !e.Expired && e.Vouches == \"\" {",
+   "new": "if e.Allowed && e.Vouches == \"\" {"
   },
   {
    "name": "D32 правило по отделу проверке не видно",

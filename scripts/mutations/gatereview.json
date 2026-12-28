@@ -1,9 +1,10 @@
 {
  "packages": [
+  "./internal/quietlog/",
   "./internal/llmgate/",
   "./cmd/esgate/"
  ],
- "run": "^Test(Unescaped|PrivateTextInText|ToolArgsWithAFile|HeadersNamedInConnection|StrangersDoNotFill|Check)",
+ "run": "^Test(Line|Unescaped|PrivateTextInText|ToolArgsWithAFile|HeadersNamedInConnection|StrangersDoNotFill|Check)",
  "note": "Разбор проверки личного и ядра шлюза 10.12 (DECISIONS п. 100; P-731–P-737): текст в тексте (раскрытый вид строки и перенос мест), заголовки из Connection, строки журнала о незнакомых, проверка настроек -check. На машине под рукой пакет llmgate идёт с подменой одного тестового файла (wg.Go — Go 1.25): GOFLAGS с -overlay. Строки main (предупреждение при запуске, заметка -scan) тестом не покрыты, и мутаций для них нет.",
  "mutations": [
   {
@@ -134,27 +135,27 @@
   },
   {
    "name": "Q1 о незнакомом — строка на каждый запрос (P-734)",
-   "file": "internal/llmgate/busy.go",
-   "old": "\tsay := q.said < quietFirst\n",
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\tsay := q.said < First\n",
    "new": "\tsay := true\n"
   },
   {
    "name": "Q2 счёт пропущенных строк не пишется",
-   "file": "internal/llmgate/busy.go",
+   "file": "internal/quietlog/quietlog.go",
    "old": "\t\tif q.silent > 0 {",
    "new": "\t\tif q.silent > 0 && false {"
   },
   {
    "name": "Q3 счёт пишется и когда пропущенных нет",
-   "file": "internal/llmgate/busy.go",
+   "file": "internal/quietlog/quietlog.go",
    "old": "\t\tif q.silent > 0 {",
    "new": "\t\tif q.silent >= 0 {"
   },
   {
    "name": "Q4 минута не кончается",
-   "file": "internal/llmgate/busy.go",
-   "old": "\tif now.Sub(q.since) >= quietEvery {",
-   "new": "\tif now.Sub(q.since) >= quietEvery && false {"
+   "file": "internal/quietlog/quietlog.go",
+   "old": "\tif now.Sub(q.since) >= Every {",
+   "new": "\tif now.Sub(q.since) >= Every && false {"
   },
   {
    "name": "Q5 список моделей без имени — строка на каждый",
@@ -164,7 +165,7 @@
   },
   {
    "name": "Q6 пропущенные не считаются",
-   "file": "internal/llmgate/busy.go",
+   "file": "internal/quietlog/quietlog.go",
    "old": "\t\tq.silent++\n",
    "new": ""
   },

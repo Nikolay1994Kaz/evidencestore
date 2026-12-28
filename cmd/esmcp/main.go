@@ -1120,7 +1120,7 @@ func serveHTTP(ctx context.Context, cfg *Config, people *users.List, core func(s
 		// долгого.
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, IdleTimeout: 2 * time.Minute,
 		TLSConfig: tc,
-		ErrorLog:  slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		ErrorLog:  h.ErrorLog(),
 	}
 	if cfg.MetricsListen != "" {
 		cfg.stats.Expect(core("esmcp")) // инструменты у всех агентов одни: годится любое имя
@@ -1231,23 +1231,33 @@ func loadPeople(cfg *Config, log *slog.Logger) (*users.List, error) {
 // Ядро спрашивает на каждом запросе: новая версия правил или списка
 // действует с первого запроса после того, как сервер её прочёл. Там же — кто
 // отвечает за агента без человека (owner списка или agents): в квитанцию.
+//
+// Имени нет ни там, ни там — прав нет, хотя бы правило и было «всем» ("*"):
+// человека убрали из списка или сняли доступ, пока его вызов шёл от двери сюда,
+// и «все» — уже не он. Пределы правила остаются: по ним считается, сколько
+// строк записать за действием с неизвестным счётом (mcpcore, count), а ядро с
+// именем самого сервера ("esmcp") собирает этот счёт за всех при запуске.
 func grantFor(rules *policy.File, people *users.List, agents []mcpcore.HTTPAgent, name string) func() mcpcore.Grant {
 	at := slices.IndexFunc(agents, func(a mcpcore.HTTPAgent) bool { return a.Name == name })
 	return func() mcpcore.Grant {
 		rs := rules.Rules()
-		p, owner := policy.Person{Name: name}, ""
+		p, owner, known := policy.Person{Name: name}, "", true
 		switch {
 		case at >= 0:
 			owner = agents[at].Owner
 		case people != nil:
+			known = false
 			for _, e := range people.People() {
-				if e.Name == name && e.Vouches == "" {
-					p.Department, owner = e.Department, e.Owner
+				if e.Name == name && e.Vouches == "" && e.Allowed && !e.Expired {
+					p.Department, owner, known = e.Department, e.Owner, true
 					break
 				}
 			}
 		}
 		g := rs.Grant(p)
+		if !known {
+			g.Rule, g.Write, g.Undo = 0, false, false
+		}
 		return mcpcore.Grant{Version: rs.Version(), Rule: g.Rule, Write: g.Write, Undo: g.Undo, Owner: owner, Limits: mcpcore.Limits{
 			MaxRows: g.MaxRows, RowLimit: g.RowLimit, WindowRows: g.WindowRows, Window: g.Window, ActionsPerMinute: g.ActionsPerMinute,
 			Approve: g.Approve, ApproveOver: g.ApproveOver,
@@ -1332,8 +1342,13 @@ func checkStart(cfg *Config, stdout, stderr io.Writer) bool {
 	if err == nil && cfg.Approvals != nil {
 		tell("gateway_key", cfg.Approvals.notOurs(key))
 	}
-	_, err = loadPeople(cfg, nil)
+	people, err := loadPeople(cfg, nil)
 	tell("users_file", err)
+	if people != nil {
+		for _, line := range chatText(people.People()) {
+			fmt.Fprintln(stdout, line)
+		}
+	}
 	return good
 }
 

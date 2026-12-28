@@ -232,7 +232,7 @@ func (a *alerts) said(e mcpcore.Entry) bool {
 // сообщение идёт через чужой мессенджер.
 func alertOf(cfg *Config, e mcpcore.Entry, r gateway.Receipt) (alert.Event, bool) {
 	ev := alert.Event{Action: &alert.Action{ID: e.ActionID, Gateway: r.Gateway, Seq: r.Seq, Hash: r.Hash, Step: r.Step, Time: e.Time,
-		Agent: e.Agent, Tool: e.Tool, Reason: e.Reason, Undoes: e.Undoes}}
+		Agent: e.Agent, Via: e.Via, Tool: e.Tool, Reason: e.Reason, Undoes: e.Undoes}}
 	add := func(kind, format string, args ...any) (alert.Event, bool) {
 		ev.Add(kind, fmt.Sprintf(format, args...))
 		return ev, true
@@ -286,7 +286,8 @@ func alertOf(cfg *Config, e mcpcore.Entry, r gateway.Receipt) (alert.Event, bool
 		if e.Ask.Over > 0 {
 			over = fmt.Sprintf("a change of more than %d needs", e.Ask.Over)
 		}
-		return add(alert.KindNeedsApproval, "an action of agent %q waits for a person's decision%s (%s): it would change %s %s, and %s an approval; %s", e.Agent, at, where, n, plural(n, unit), over, undone)
+		return add(alert.KindNeedsApproval, "an action of agent %q%s waits for a person's decision%s (%s): it would change %s %s, and %s an approval; %s",
+			e.Agent, ev.Action.Through(), at, where, n, plural(n, unit), over, undone)
 	case mcpcore.CauseNotApproved, mcpcore.CauseDenied, mcpcore.CauseRepeated:
 		return ev, false // о том, чем кончилось первое такое же, людям уже сказано
 	case mcpcore.CauseRate:

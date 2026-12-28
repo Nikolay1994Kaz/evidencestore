@@ -294,15 +294,15 @@
   },
   {
    "name": "H1 человек без доступа к этому серверу проходит",
-   "file": "internal/mcpcore/http.go",
-   "old": "\t\tcase ok && p.Allowed:\n\t\t\treturn p.Name, true",
-   "new": "\t\tcase ok:\n\t\t\treturn p.Name, true"
+   "file": "internal/mcpcore/door.go",
+   "old": "\tcase p.Allowed:\n\t\treturn caller{agent: p.Name}, nil\n",
+   "new": "\tcase true:\n\t\treturn caller{agent: p.Name}, nil\n"
   },
   {
    "name": "H2 список сотрудников не спрашивается",
-   "file": "internal/mcpcore/http.go",
-   "old": "\tif found == 0 && h.cfg.Users != nil {",
-   "new": "\tif false {"
+   "file": "internal/mcpcore/door.go",
+   "old": "\t\tif h.cfg.Users != nil {",
+   "new": "\t\tif false {"
   }
  ]
 }

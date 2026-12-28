@@ -147,14 +147,14 @@
   {
    "name": "G12 квитанция действия без правила",
    "file": "internal/mcpcore/act.go",
-   "old": "c.client, \"failed\"\n\ta.Policy, a.Owner = c.policyRef(), c.owner()",
-   "new": "c.client, \"failed\"\n\ta.Owner = c.owner()"
+   "old": "c.client, \"failed\"\n\ta.Policy, a.Owner, a.Via = c.policyRef(), c.owner(), c.via",
+   "new": "c.client, \"failed\"\n\ta.Owner, a.Via = c.owner(), c.via"
   },
   {
    "name": "G13 квитанция без исхода действия (Note) без правила",
    "file": "internal/mcpcore/act.go",
-   "old": "a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client\n\ta.Policy, a.Owner = c.policyRef(), c.owner()",
-   "new": "a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client\n\ta.Owner = c.owner()"
+   "old": "a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client\n\ta.Policy, a.Owner, a.Via = c.policyRef(), c.owner(), c.via",
+   "new": "a.Agent, a.Tool, a.Client = c.adapter.Settings().Agent, tool, c.client\n\ta.Owner, a.Via = c.owner(), c.via"
   },
   {
    "name": "G14 отказы по правилам — в счёте пределов",

@@ -79,8 +79,8 @@
   {
    "name": "A12 ответственный из списка не доходит до квитанций",
    "file": "cmd/esmcp/main.go",
-   "old": "\t\t\t\t\tp.Department, owner = e.Department, e.Owner",
-   "new": "\t\t\t\t\tp.Department = e.Department"
+   "old": "\t\t\t\t\tp.Department, owner, known = e.Department, e.Owner, true",
+   "new": "\t\t\t\t\tp.Department, known = e.Department, true"
   },
   {
    "name": "A14 страница: программа телеметрии и у сайта из браузера",

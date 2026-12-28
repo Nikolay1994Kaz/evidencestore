@@ -63,10 +63,10 @@
    "new": "\t\tif false && mode != codexCheck {\n\t\t\tif err := m.Give(f, folder, own, 0o700); err != nil {"
   },
   {
-   "name": "X10 esmcp: from службы не сверяется (P-866)",
-   "file": "internal/mcpcore/http.go",
-   "old": "\t\tcase ok && p.Allowed && !p.Admits(remote):",
-   "new": "\t\tcase false && ok && p.Allowed && !p.Admits(remote):"
+   "name": "X10 esmcp: from службы не сверяется (P-866, п. 156)",
+   "file": "internal/users/users.go",
+   "old": "\tif !svc.Admits(remote) {\n\t\te.Kind, e.Remote = ErrNotFrom, clip(remote, 64)",
+   "new": "\tif false {\n\t\te.Kind, e.Remote = ErrNotFrom, clip(remote, 64)"
   },
   {
    "name": "X11 Admits пускает службу откуда угодно",

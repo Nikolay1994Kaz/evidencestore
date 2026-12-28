@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog"
 )
 
 // rawRequest шлёт запрос байтами, как есть (клиент Go сам правит Connection),
@@ -136,7 +138,7 @@ func (l *lockedBuffer) String() string {
 }
 
 // P-734: о том, кого шлюз не знает, в журнале не строка на запрос: первые
-// quietFirst за минуту — как есть, остальные — одной строкой со счётом. Иначе
+// quietlog.First за минуту — как есть, остальные — одной строкой со счётом. Иначе
 // любой, кто дотянулся до порта, заполняет том, где лежат и квитанции.
 func TestStrangersDoNotFillTheLog(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -146,7 +148,7 @@ func TestStrangersDoNotFillTheLog(t *testing.T) {
 	log := &lockedBuffer{}
 	b.g.log = slog.New(slog.NewTextHandler(log, nil))
 	lines := func(part string) int { return strings.Count(log.String(), part) }
-	for i := 0; i < quietFirst+30; i++ {
+	for i := 0; i < quietlog.First+30; i++ {
 		if resp, _ := b.post(msgPath, `{}`, nil); resp.StatusCode != 403 {
 			t.Fatal(resp.StatusCode)
 		}
@@ -158,7 +160,7 @@ func TestStrangersDoNotFillTheLog(t *testing.T) {
 		}
 		resp.Body.Close()
 	}
-	if n := lines("a request without a sender name is refused"); n != quietFirst || lines("msg=models") != 0 || lines("more requests") != 0 {
+	if n := lines("a request without a sender name is refused"); n != quietlog.First || lines("msg=models") != 0 || lines("more requests") != 0 {
 		t.Fatalf("%d lines of refusals, %d of models, %d of the count:\n%s", n, lines("msg=models"), lines("more requests"), log.String())
 	}
 	// С именем — как раньше, строка на запрос.
@@ -176,14 +178,14 @@ func TestStrangersDoNotFillTheLog(t *testing.T) {
 	}
 	// Через минуту — счёт пропущенных и снова первые строки.
 	mu.Lock()
-	now = now.Add(quietEvery)
+	now = now.Add(quietlog.Every)
 	mu.Unlock()
 	b.post(msgPath, `{}`, nil)
-	if lines("more requests") != 1 || !strings.Contains(log.String(), "requests=37 ") || lines("a request without a sender name is refused") != quietFirst+1 {
+	if lines("more requests") != 1 || !strings.Contains(log.String(), "requests=37 ") || lines("a request without a sender name is refused") != quietlog.First+1 {
 		t.Errorf("after a minute:\n%s", log.String())
 	}
 	mu.Lock()
-	now = now.Add(quietEvery)
+	now = now.Add(quietlog.Every)
 	mu.Unlock()
 	b.post(msgPath, `{}`, nil)
 	if lines("more requests") != 1 {

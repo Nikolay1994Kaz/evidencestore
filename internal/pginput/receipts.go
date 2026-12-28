@@ -1151,7 +1151,7 @@ func (r *receipts) line(rf *receiptFile, line []byte, end int64, bad *unsigned) 
 	var body receiptBody
 	json.Unmarshal(rc.Body, &body)
 	act := pgtap.Intent{ID: rc.Action, Gateway: rc.Gateway, Seq: rc.Seq, Hash: rc.Hash, Step: rc.Step, Time: rc.Time.UTC().Format(time.RFC3339Nano),
-		Agent: alert.Field(body.Agent), Tool: alert.Field(body.Tool), Reason: cut(body.Reason, maxReason), Undoes: alert.Field(body.Undoes)}
+		Agent: alert.Field(body.Agent), Via: alert.Field(body.Via), Tool: alert.Field(body.Tool), Reason: cut(body.Reason, maxReason), Undoes: alert.Field(body.Undoes)}
 	c := r.chain(rc.Gateway)
 	switch rc.Step {
 	case alert.StepIntent, alert.StepUndo:
@@ -1455,8 +1455,8 @@ func (r *receipts) asked(act pgtap.Intent, body receiptBody) error {
 		where = " at " + alert.Field(body.URL)
 	}
 	ev := alert.Event{Action: &act}
-	ev.Add(alert.KindNeedsApproval, fmt.Sprintf("an action of agent %q waits for a person's decision%s: it would change %s rows, and %s an approval. It was rolled back, nothing changed",
-		act.Agent, where, rows, over))
+	ev.Add(alert.KindNeedsApproval, fmt.Sprintf("an action of agent %q%s waits for a person's decision%s: it would change %s rows, and %s an approval. It was rolled back, nothing changed",
+		act.Agent, act.Through(), where, rows, over))
 	return r.raise(ev)
 }
 

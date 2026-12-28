@@ -172,6 +172,7 @@ type Request struct {
 	Time       time.Time `json:"time"`
 	Agent      string    `json:"agent"`
 	Owner      string    `json:"owner,omitempty"`
+	Via        string    `json:"via,omitempty"` // служба, назвавшая человека: вызов из чата
 	Department string    `json:"department,omitempty"`
 	Client     string    `json:"client,omitempty"`
 	Tool       string    `json:"tool"`
@@ -258,7 +259,7 @@ func (s *Server) me(w http.ResponseWriter, _ *http.Request, p *person) {
 // request — запрос по действию a для смотрящего p на миг now; again — о том же
 // агент спросил и позже.
 func (s *Server) request(a view.Action, p *person, dept map[string]string, now time.Time, again bool) Request {
-	q := Request{Ref: a.Ref, ID: a.ID, Source: a.Source, Time: a.Time, Agent: a.Agent, Owner: a.Owner, Department: dept[a.Agent], Client: a.Client,
+	q := Request{Ref: a.Ref, ID: a.ID, Source: a.Source, Time: a.Time, Agent: a.Agent, Owner: a.Owner, Via: a.Via, Department: dept[a.Agent], Client: a.Client,
 		Tool: a.Tool, Reason: a.Reason, Kind: a.Kind, What: a.What, WhatLen: a.WhatLen, Undoes: a.Undoes,
 		Rows: a.Ask.Rows, More: a.Ask.More, Over: a.Ask.Over, Ran: a.Ran, Mine: p.own(a)}
 	if !a.Intact {

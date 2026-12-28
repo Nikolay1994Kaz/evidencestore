@@ -169,8 +169,13 @@ type Core struct {
 	adapter Adapter
 	cfg     Config
 	log     *slog.Logger
-	// client — clientInfo последнего запроса или initialize: в квитанции.
+	// client — clientInfo запроса, который идёт (withClient), а по stdio —
+	// последнего запроса или initialize: в квитанции.
 	client json.RawMessage
+	// via — доверенная служба, назвавшая агента в запросе, который идёт (withVia):
+	// в квитанции; "" — вызов со своим токеном. С вызовом, а не с ядром: ядро у
+	// человека одно, а зовёт он и из чата, и мимо него.
+	via string
 	// recent — квитанции сеанса, когда файла квитанций нет: последние 50.
 	recent []Entry
 	// skips — действия без исхода, о которых это ядро уже спросило зря (паника

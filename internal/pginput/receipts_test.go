@@ -379,6 +379,7 @@ func TestOutcomesRaiseAlertsOnce(t *testing.T) {
 		`{"outcome":"refused","cause":"needs-approval","agent":"bot","rows":120,"url":"https://approve.example.com/\nx","ask":{"sum":"s","rows":120,"over":50}}`,
 		`{"outcome":"refused","cause":"needs-approval","agent":"bot","rows":120,"ask":{"sum":"s","rows":120,"over":50,"same":"a-1"}}`,
 		`{"outcome":"refused","cause":"needs-approval","agent":"bot","rows":1,"ask":{"sum":"s","rows":1,"more":true,"over":0}}`,
+		`{"outcome":"refused","cause":"needs-approval","agent":"ivanov","via":"webui","rows":120,"ask":{"sum":"s","rows":120,"over":50}}`,
 		`{"outcome":"refused","cause":"needs-approval","agent":"bot","rows":120}`,
 		`{"outcome":"refused","cause":"not-approved","agent":"bot"}`,
 		`{"outcome":"refused","cause":"denied","agent":"bot"}`,
@@ -399,8 +400,9 @@ func TestOutcomesRaiseAlertsOnce(t *testing.T) {
 		`refuses every call of agent "bot", reads too: the role of the MCP server is not its own: esmcp_bot can call public.add_supplier(text,text)\u000achanged: 0 rows. Nothing ran.`,
 		`an action of agent "bot" waits for a person's decision at https://approve.example.com/\u000ax: it would change 120 rows, and a change of more than 50 needs an approval`,
 		`an action of agent "bot" waits for a person's decision: it would change at least 1 rows, and every change needs an approval`,
+		`an action of agent "ivanov" through webui waits for a person's decision: it would change 120 rows, and a change of more than 50 needs an approval`,
 	}
-	if len(g.alerts) != len(want) || g.kinds() != "refused,refused,refused,refused,refused,refused,escaped,commit-unknown,commit-unknown,role-not-own,needs-approval,needs-approval" {
+	if len(g.alerts) != len(want) || g.kinds() != "refused,refused,refused,refused,refused,refused,escaped,commit-unknown,commit-unknown,role-not-own,needs-approval,needs-approval,needs-approval" {
 		t.Fatalf("alerts %s", g.kinds())
 	}
 	for i, w := range want {

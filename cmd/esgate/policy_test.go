@@ -162,11 +162,10 @@ func TestPolicyCan(t *testing.T) {
 			"  /cloud: refused: no rule lets ivan use it\n" +
 			"  /local: rule 4, the model on the office's own server\n" +
 			"  pg-shop: refused before the rules: pg-shop is not in the access of ivan on the users list\n"},
-		// Серверы баз пускают токен службы как её саму (P-859): их правила —
-		// к ней; базы у webui в доступе нет.
-		{"webui", 1, "webui is a service that names people (X-OpenWebUI-User-Email): the gateway's rules apply to the people it names, not to it\n" +
-			"the MCP servers let its token in as webui itself (they do not read its header):\n" +
-			"  pg-shop: refused before the rules: pg-shop is not in the access of webui on the users list\n"},
+		// Служба сама ничего не может — ни у шлюза, ни у серверов баз (п. 156);
+		// базы у webui в доступе нет.
+		{"webui", 1, "webui is a service that names people (X-OpenWebUI-User-Email): the rules apply to the people it names, not to it\n" +
+			"  pg-shop: closed to them: pg-shop is not in the access of webui on the users list\n"},
 		{"stranger", 1, "stranger is not on the users list %u: the gateway refuses them before the rules\n"},
 		// Шлюз base не пускает, а база пускает — но ни одно правило базы не
 		// для него.
@@ -370,9 +369,9 @@ func TestPolicyWithoutGatewayRules(t *testing.T) {
 	}
 }
 
-// ⭐ Служба чата с базой в доступе (P-859): сервер базы пускает её токен как
-// её саму и даёт ей правило «всем» — can так и говорит, а не «правила — к
-// людям, которых она называет».
+// ⭐ Служба чата с базой в доступе (п. 156): база открыта людям, которых она
+// назовёт, и правило «всем» — о них, а не о ней. У человека can говорит, придёт ли
+// он в базу и через чат: без почты в списке чат его не назовёт.
 func TestPolicyCanServiceInTheDatabases(t *testing.T) {
 	dir, path := policyBench(t)
 	raw, err := os.ReadFile(filepath.Join(dir, "users.json"))
@@ -388,11 +387,31 @@ func TestPolicyCanServiceInTheDatabases(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errs := policyRun("can", "-config", path, "-name", "webui")
-	want := "webui is a service that names people (X-OpenWebUI-User-Email): the gateway's rules apply to the people it names, not to it\n" +
-		"the MCP servers let its token in as webui itself (they do not read its header):\n" +
-		"  pg-shop: rule 2, read: reads of up to 200 rows\n"
+	want := "webui is a service that names people (X-OpenWebUI-User-Email): the rules apply to the people it names, not to it\n" +
+		"  pg-shop: open to those of them who are on the users list with pg-shop in their own access, each by the rules of their own name and department\n"
 	if code != 0 || out != want || errs != "" {
 		t.Errorf("can webui: %d\n%s\nwant\n%s\n%s", code, out, want, errs)
+	}
+	for name, want := range map[string]string{
+		"tkp":  "  pg-shop: rule 2, read: reads of up to 200 rows\n    through webui too, which names them by the email tkp@office.kz\n",
+		"base": "  pg-shop: rule 2, read: reads of up to 200 rows\n    not through webui: it names people by email, and base has none on the users list\n",
+	} {
+		if code, out, _ := policyRun("can", "-config", path, "-name", name); code != 0 || !strings.HasSuffix(out, want) {
+			t.Errorf("can %s: %d\n%s\nwant at its end\n%s", name, code, out, want)
+		}
+	}
+	// Срок службы вышел — людей она больше не приводит никуда.
+	if err := os.WriteFile(filepath.Join(dir, "users.json"), []byte(strings.Replace(string(raw), `"vouches"`, `"expires": "2020-01-01", "vouches"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := policyRun("can", "-config", path, "-name", "webui"); code != 1 || !strings.Contains(out, "the term of its token ended at 2020-01-02 00:00: every service refuses the people it names\n") || strings.Contains(out, "pg-shop") {
+		t.Errorf("can webui past its term: %d\n%s", code, out)
+	}
+	if code, out, _ := policyRun("can", "-config", path, "-name", "tkp"); code != 0 || strings.Contains(out, "webui") {
+		t.Errorf("can tkp when the term of webui ended: %d\n%s", code, out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "users.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	// Правил баз в файле нет — пускать службу некуда: код 1.
 	gateOnly := `{"groups": [{"name": "pilots", "people": ["nikolay"]}], "rules": [{"service": "llm", "who": "pilots", "route": "/cloud", "limit": "50/day", "private": "local"}, {"service": "llm", "who": "*", "route": "/local"}]}`
@@ -400,7 +419,7 @@ func TestPolicyCanServiceInTheDatabases(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errs = policyRun("can", "-config", path, "-name", "webui")
-	if want := "webui is a service that names people (X-OpenWebUI-User-Email): the gateway's rules apply to the people it names, not to it\n"; code != 1 || out != want || errs != "" {
+	if want := "webui is a service that names people (X-OpenWebUI-User-Email): the rules apply to the people it names, not to it\n"; code != 1 || out != want || errs != "" {
 		t.Errorf("can webui without the rules of the databases: %d\n%s\nwant\n%s\n%s", code, out, want, errs)
 	}
 }

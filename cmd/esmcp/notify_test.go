@@ -45,6 +45,10 @@ func TestAlertOf(t *testing.T) {
 			[]string{"cut off in the middle of an action (crm, id 410), and its outcome cannot be told", "no trace"}},
 		{"waits for a person", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseNeedsApproval, Ask: ask, Info: map[string]any{"url": "https://approve.example/#1"}}, alert.KindNeedsApproval,
 			[]string{`an action of agent "bot" waits for a person's decision at https://approve.example/#1 (crm, id 410): it would change 1 record, and every change needs an approval; it was not sent, nothing changed`}},
+		{"waits for a person, from the chat", crm, gateway.Action{Via: "webui", Outcome: "refused", Cause: mcpcore.CauseNeedsApproval, Ask: ask}, alert.KindNeedsApproval,
+			[]string{`an action of agent "bot" through webui waits for a person's decision (crm, id 410)`, "agent bot through webui (receipt 7"}},
+		{"unknown, from the chat", crm, gateway.Action{Via: "webui\n[31m", Outcome: "unknown", Cause: mcpcore.CauseUnknown, Error: "no answer"}, alert.KindUnknown,
+			[]string{`agent bot through webui\u000a[31m (receipt 7`}},
 		{"waits already", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseNeedsApproval, Ask: &gateway.Ask{Sum: "x", Rows: 1, Same: "a"}}, "", nil},
 		{"too many wait", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseNeedsApproval}, "", nil},
 		{"denied by a person", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseDenied}, "", nil},
@@ -83,7 +87,7 @@ func TestAlertOf(t *testing.T) {
 			continue
 		}
 		text := alert.Text(ev, alert.TextOptions{Title: tc.cfg.title()})
-		if len(ev.Signals) != 1 || ev.Signals[0].Kind != tc.kind || !strings.Contains(text, "evidencestore, MCP server "+tc.cfg.Service) || !strings.Contains(text, "agent bot (receipt 7 of gateway esmcp)") || strings.Contains(text, "Секрет") {
+		if len(ev.Signals) != 1 || ev.Signals[0].Kind != tc.kind || !strings.Contains(text, "evidencestore, MCP server "+tc.cfg.Service) || !strings.Contains(text, "agent bot") || strings.Contains(text, "through") != (tc.a.Via != "") || !strings.Contains(text, " (receipt 7 of gateway esmcp)") || strings.Contains(text, "Секрет") {
 			t.Errorf("%s: %s", tc.name, text)
 		}
 		for _, want := range tc.want {

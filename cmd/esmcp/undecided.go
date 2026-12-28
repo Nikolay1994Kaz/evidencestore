@@ -26,7 +26,7 @@ import (
 // (people — nil).
 //
 // Агент здесь — всякий, кого сервер сейчас пустит: из agents настроек и из
-// списка, то есть и сотрудник со своим токеном. Страницу одобрений сервер знает
+// списка, то есть и сотрудник — со своим токеном или из чата. Страницу одобрений сервер знает
 // по обычному имени (users.Approve): настроек esapprove он не читает.
 func undecided(cfg *Config, rules *policy.Rules, people *users.List) []string {
 	if people == nil {
@@ -61,7 +61,9 @@ func undecided(cfg *Config, rules *policy.Rules, people *users.List) []string {
 		look(policy.Person{Name: a.Name}, a.Owner)
 	}
 	for _, e := range list {
-		if e.Allowed && !e.Expired {
+		// Служба, которая называет людей, сама здесь ничего не меняет: каждый
+		// её вызов — человека, а он в списке своей строкой (п. 156).
+		if e.Allowed && !e.Expired && e.Vouches == "" {
 			look(policy.Person{Name: e.Name, Department: e.Department}, e.Owner)
 		}
 	}

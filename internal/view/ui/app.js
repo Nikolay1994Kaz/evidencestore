@@ -1716,8 +1716,8 @@ function changesOf(e) {
 }
 
 // agentOf — кто действовал, одной фразой. Через сервер MCP действует агент, а в
-// квитанции — имя, с чьим токеном он пришёл; у личного токена это имя человека
-// (of_person — по списку сотрудников).
+// квитанции — имя, с чьим токеном он пришёл; у личного токена и у вызова из чата
+// это имя человека (of_person — по списку сотрудников).
 const agentOf = (e) => e.of_person ? "агент сотрудника " + e.agent : e.agent || "—";
 
 // actorOf — то же подписью под именем: без неё строка читалась бы так, будто
@@ -1725,6 +1725,7 @@ const agentOf = (e) => e.of_person ? "агент сотрудника " + e.agen
 function actorOf(e) {
   if (e.tool === "esundo") return el("small", { text: "действовал сам человек, программой esundo" });
   if (e.owner) return el("small", { text: "агент, отвечает " + e.owner });
+  if (e.via) return el("small", { title: "человек просил в чате, а вызов сделала модель, которая ему там отвечает", text: "действовала модель чата" });
   return e.of_person
     ? el("small", { title: "вызов пришёл через сервер MCP с личным токеном " + e.agent + ": выполнял его агент, а не сам человек", text: "действовал агент этого человека" })
     : el("small", { text: "действовал агент" });
@@ -1850,7 +1851,7 @@ function actionRow(e, fresh) {
   if (!e.intact) out.append(el("small", { class: "problem", text: "⚠ квитанция не цела" }));
   tr.append(
     el("td", { text: when(e.time) }),
-    el("td", {}, el("div", { text: e.agent || "—" }), actorOf(e), el("small", { text: e.client || "" })),
+    el("td", {}, el("div", { text: e.agent || "—" }), viaMark(e), actorOf(e), el("small", { text: e.via ? "" : e.client || "" })),
     el("td", {}, el("span", { class: "tag", text: e.source }), el("small", { text: e.tool + (e.xid ? " · транзакция " + e.xid : "") + (e.policy && e.policy.rule ? " · правило " + e.policy.rule : "") })),
     what,
     el("td", { text: isRecord(e) ? "1 запись" : rowsOf(e) }),
@@ -2005,7 +2006,7 @@ async function showAction(id) {
   if (!d.intact) body.append(el("p", { class: "problem", text: "⚠ Квитанция не цела: " + problemRu(d.problem) }));
   const person = d.tool === "esundo"; // откат делает человек, не агент
   body.append(el("div", { class: "path" },
-    el("span", { class: "node" }, agentOf(d), el("small", { text: person ? "человек" : d.client || (d.of_person ? "с личным токеном" : "агент") })), arrow(),
+    el("span", { class: "node" }, agentOf(d), el("small", { text: person ? "человек" : d.via ? "через чат" : d.client || (d.of_person ? "с личным токеном" : "агент") })), arrow(),
     el("span", { class: "node" }, person ? "esundo" : "сервер esmcp", el("small", { text: person ? "откат" : d.tool })), arrow(),
     el("span", { class: "node" + (kind === "ok" ? " local" : "") }, d.source, el("small", { text: word }))));
   const box = el("div", { class: "why-box " + (isRecord(d) && d.outcome === "committed" && d.seen !== "new" ? "warn" : kind) });
@@ -2060,6 +2061,7 @@ async function showAction(id) {
   }
   const dl = el("dl");
   const kv = (k, v) => { if (v !== undefined && v !== null && v !== "" && v !== 0) dl.append(el("dt", { text: k }), el("dd", { text: String(v) })); };
+  kv("Через", d.via ? "чат: сотрудника назвала служба " + d.via : "");
   kv("Где", d.source); kv("Инструмент", d.tool); kv("Исход", word + (own(OUTCOMES, d.outcome) ? " (" + d.outcome + ")" : ""));
   kv("Причина остановки", cause && cause + " (" + d.cause + ")"); if (!isRecord(d)) kv(d.kind === "sql" || d.xid ? "Строк" : "Объектов", rowsOf(d)); kv("Транзакция", d.xid);
   kv("Пользователь 1С", d.user_1c); kv("Клиент агента (с его слов)", d.client); kv("За агента отвечает", d.owner); kv("Правила", policyOf(d)); kv("Начато", when(d.time)); kv("Исход записан", d.settled ? when(d.ended) : "");

@@ -154,7 +154,7 @@ warning: the token of ivanov is also for llm, pg-shop, so it may be on their mac
 
 `install-mcp.sh --approvers` and `install-mcp.ps1 -Approvers` give the right the same way, and print the same warning.
 
-**A person who uses the company's [chat](chat.md)** keeps `llm` on their own entry, with their email: the chat names people by email. The token of that entry still belongs in the browser only.
+**A person who uses the company's [chat](chat.md)** keeps `llm` on their own entry, and the databases that the chat works with, with their email: the chat names people by email. The token of that entry still belongs in the browser only. What the person changes from the chat counts under their own name, apart from what their agent changes with its own token.
 
 `esgate -config gate.json -check` names the people whose token opens a page and also what programs use. It is a warning and not an error, because of the chat.
 
@@ -301,15 +301,15 @@ A program such as Open WebUI signs people in and sends their requests with one t
 
 3. Put the token into the settings of the service.
 
-What the gateway asks for:
+What the gateway and the MCP servers ask for:
 
-- Both the service and the person need `llm` in `access`, and neither term may have ended.
+- Both the service and the person need this very service in `access` (`llm`, or a server such as `pg-shop`), and neither term may have ended.
 - `-from` is required: addresses or subnets, comma-separated, IPv6 too (`10.0.0.5,10.0.1.0/24`). The token from any other address is refused, because whoever holds a copy of it is not the service.
 - A person without an `email` is never named. No two people share an email, and letter case does not matter.
-- With `-domain office.example` the service may also name people who are not on the list, by an email of that domain. Their name in the receipts is the email before `@`, in lowercase.
+- With `-domain office.example` the service may also name people who are not on the list, by an email of that domain. Their name in the receipts is the email before `@`, in lowercase. This holds at the gateway only: an MCP server takes nobody who is not on the list.
 - `-groups` and `-group-ids` name the headers in which the service names the person's groups. The two go together, and a [rules file](rules.md) can use the groups.
 
-The MCP servers do not read such headers. If a service has a database server in its `access`, the server lets it in as the service itself, under the service's name. Keep services out of the `access` of the databases unless you mean that.
+**At the databases** a server acts for the person whom the service named: under their name, by the rules of their department, within their limits. The service itself may do nothing there. A call in which it names nobody is refused. So add a database to the `access` of a service only when its people should work there, and remember that whoever runs the service can name anyone on the list ([Limitations](limitations.md#the-chat-and-the-browser)).
 
 ## See who is on the list
 

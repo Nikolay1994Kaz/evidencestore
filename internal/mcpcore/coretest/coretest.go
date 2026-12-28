@@ -17,7 +17,10 @@
 //     посреди действия), получает исход от системы раньше следующего
 //     действия: committed, если система зафиксировала, иначе failed (у
 //     системы без журнала действий, NoLog, — unknown), — с пометкой settled
-//     (mcpcore.Settler).
+//     (mcpcore.Settler);
+//   - вызов из чата (токен доверенной службы, человек — в её заголовке) идёт
+//     под именем человека, в его пределах, а служба названа в каждой его
+//     квитанции — и в исходе, который выяснен потом (п. 156).
 //
 // PostgreSQL проходит договор в internal/mcpserver (TestCoreContract).
 package coretest
@@ -27,9 +30,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,6 +47,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
 // Adapter — адаптер под договором.
@@ -325,6 +333,8 @@ func Run(t *testing.T, a Adapter) {
 	t.Run("the core guards against a commit without its intent", func(t *testing.T) {
 		Guard(t)
 	})
+	t.Run("a call from the chat goes under the person it names", func(t *testing.T) { fromChat(t, a) })
+	t.Run("an outcome settled later still says that the call came from the chat", func(t *testing.T) { cutOffFromChat(t, a) })
 	t.Run("an action without its outcome receipt gets its outcome from the system before the next one", func(t *testing.T) {
 		for _, refused := range []bool{false, true} {
 			e, sys := newEnv(t), &System{fail: refused}
@@ -373,6 +383,136 @@ func Run(t *testing.T, a Adapter) {
 			}
 		}
 	})
+}
+
+// office — дверь сетевого режима над адаптером: люди ivanov и petrova со
+// своими токенами и чат webui, который называет их по почте. sent шлёт вызов
+// действия (args) с токеном token; email — почта из заголовка чата.
+type office struct {
+	door *mcpcore.HTTP
+	a    Adapter
+}
+
+const chatHeader = "X-OpenWebUI-User-Email"
+
+func newOffice(t *testing.T, a Adapter, e env, lim mcpcore.Limits, sys *System) *office {
+	t.Helper()
+	line := func(name, more string) string {
+		sum := sha256.Sum256([]byte("tok-" + name))
+		return `{"name": "` + name + `", "token_sha256": "` + hex.EncodeToString(sum[:]) + `", "access": ["desk"]` + more + `}`
+	}
+	path := filepath.Join(t.TempDir(), "users.json")
+	list := `{"users": [` + line("ivanov", `, "email": "Ivanov@office.example"`) + `, ` + line("petrova", `, "email": "petrova@office.example"`) + `, ` +
+		line("webui", `, "vouches": "`+chatHeader+`", "from": ["192.0.2.0/24"]`) + `]}`
+	if err := os.WriteFile(path, []byte(list), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	people, err := users.Load(path, users.Options{Service: "desk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &office{a: a, door: mcpcore.NewHTTP(mcpcore.HTTPConfig{Users: people, Core: func(agent string) *mcpcore.Core {
+		return a.New(t, agent, e.r, lim, nil, sys)
+	}})}
+	t.Cleanup(o.door.Close)
+	return o
+}
+
+func (o *office) sent(t *testing.T, token, email, args string) (text string, isErr bool) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, mcpcore.MCPPath, // запрос идёт с 192.0.2.1
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+o.a.Tool+`","arguments":`+args+`}}`))
+	r.Header.Set("Authorization", "Bearer "+token)
+	if email != "" {
+		r.Header.Set(chatHeader, email)
+	}
+	w := httptest.NewRecorder()
+	o.door.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("%s, %q: %d %s", token, email, w.Code, w.Body.String())
+	}
+	return answered(t, w.Body.Bytes())
+}
+
+// fromChat — вызовы из чата: каждый под своим человеком, служба — в каждой
+// квитанции; пределы у человека одни, откуда бы он ни звал.
+func fromChat(t *testing.T, a Adapter) {
+	next := a.Args
+	if a.Next != "" {
+		next = a.Next
+	}
+	e, sys := newEnv(t), &System{}
+	o := newOffice(t, a, e, mcpcore.Limits{ActionsPerMinute: 1}, sys)
+	for _, x := range []struct {
+		token, email, args string
+		refused            bool // действие этой минуты у человека уже было
+		steps              int  // квитанций
+		agent, via         string
+	}{
+		{"tok-webui", "ivanov@office.example", a.Args, false, 2, "ivanov", "webui"},
+		{"tok-ivanov", "", a.Args, true, 1, "ivanov", ""},
+		{"tok-webui", "IVANOV@OFFICE.EXAMPLE", a.Args, true, 1, "ivanov", "webui"},
+		{"tok-webui", "petrova@office.example", next, false, 2, "petrova", "webui"},
+		{"tok-petrova", "ivanov@office.example", next, true, 1, "petrova", ""},
+	} {
+		before := len(read(t, e.r.Path, e.key))
+		text, isErr := o.sent(t, x.token, x.email, x.args)
+		if isErr != x.refused || isErr && !strings.Contains(text, "1 actions in the last minute") {
+			t.Fatalf("%s, %s: refused %v: %s", x.token, x.email, isErr, text)
+		}
+		rs := read(t, e.r.Path, e.key)[before:]
+		if len(rs) != x.steps {
+			t.Fatalf("%s, %s: %d receipts, want %d", x.token, x.email, len(rs), x.steps)
+		}
+		for _, r := range rs {
+			if r.body.Agent != x.agent || r.body.Via != x.via {
+				t.Errorf("%s, %s: the receipt %s names %q through %q; want %q through %q", x.token, x.email, r.Step, r.body.Agent, r.body.Via, x.agent, x.via)
+			}
+		}
+	}
+	if _, commits := sys.counts(); commits != 2 {
+		t.Errorf("%d commits, want one of each person", commits)
+	}
+}
+
+// cutOffFromChat — действие из чата осталось без квитанции исхода (сервер
+// упал). Исход пишется по состоянию цепочки, при следующем действии человека, —
+// и называет чат, хотя это действие он делает уже со своим токеном.
+func cutOffFromChat(t *testing.T, a Adapter) {
+	e, sys := newEnv(t), &System{}
+	o := newOffice(t, a, e, mcpcore.Limits{}, sys)
+	head := e.r.Head
+	sys.onChange = func() {
+		if err := os.Rename(head, head+".kept"); err == nil {
+			os.Mkdir(head, 0o700)
+		}
+	}
+	if text, isErr := o.sent(t, "tok-webui", "ivanov@office.example", a.Args); !isErr || !strings.Contains(text, "receipt could not be written") {
+		t.Fatalf("%v %s", isErr, text)
+	}
+	os.Remove(head)
+	if err := os.Rename(head+".kept", head); err != nil {
+		t.Fatal(err)
+	}
+	sys.mu.Lock()
+	sys.onChange = nil
+	sys.mu.Unlock()
+	next := a.Args
+	if a.Next != "" {
+		next = a.Next
+	}
+	if text, isErr := o.sent(t, "tok-ivanov", "", next); isErr {
+		t.Fatalf("the next action: %s", text)
+	}
+	rs := read(t, e.r.Path, e.key)
+	if len(rs) != 4 || rs[1].Action != rs[0].Action || !strings.Contains(string(rs[1].Body), `"settled"`) {
+		t.Fatalf("%+v; want the intent, its outcome from the system, then the next action", rs)
+	}
+	for i, via := range []string{"webui", "webui", "", ""} {
+		if rs[i].body.Agent != "ivanov" || rs[i].body.Via != via {
+			t.Errorf("receipt %d (%s) names %q through %q; want ivanov through %q", i, rs[i].Step, rs[i].body.Agent, rs[i].body.Via, via)
+		}
+	}
 }
 
 // oneCallCancel — у системы одного вызова (Adapter.OneCall) клиент
