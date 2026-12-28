@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -73,7 +74,12 @@ func (s *staff) write(t *testing.T, lines ...string) {
 	if err := os.WriteFile(next, []byte(`{"users": [`+strings.Join(lines, ",\n")+`]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(next, s.path); err != nil {
+	// Под Windows на место файла, который в этот миг читают, другой не встаёт: ещё раз.
+	err := os.Rename(next, s.path)
+	for end := time.Now().Add(10 * time.Second); err != nil && runtime.GOOS == "windows" && time.Now().Before(end); err = os.Rename(next, s.path) {
+		time.Sleep(time.Millisecond)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 }
