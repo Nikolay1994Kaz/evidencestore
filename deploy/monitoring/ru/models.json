@@ -1685,6 +1685,18 @@
      {
       "matcher": {
        "id": "byName",
+       "options": "no-tools"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "помощник чата без своих систем"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
        "options": "none"
       },
       "properties": [

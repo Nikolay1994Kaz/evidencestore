@@ -266,7 +266,7 @@ def causes():
             ("read-only", T("may only read", "можно только читать")), ("no-rule", T("no rule lets it in", "нет правила, которое пускает")),
             ("no-undo", T("may not undo", "нельзя откатывать")), ("not-approved", T("the approval does not fit", "разрешение не подходит")),
             ("denied", T("a person said no", "человек запретил")), ("read-limit", T("read too much", "прочитано слишком много")),
-            ("repeated", T("already done before", "уже сделано раньше"))]
+            ("repeated", T("already done before", "уже сделано раньше")), ("asked-again", T("the answer is given again", "ответ дают заново"))]
 
 
 def refusals():
@@ -274,7 +274,7 @@ def refusals():
             ("sender", T("no valid token", "нет годного токена")), ("vouch", T("the chat named somebody unknown", "чат назвал незнакомого")),
             ("busy", T("too many requests at once", "слишком много запросов сразу")), ("person", T("one person sent too many at once", "слишком много сразу от одного")),
             ("body", T("the request is too large or broken", "запрос слишком большой или оборван")), ("path", T("no such address", "нет такого адреса")),
-            ("receipt", T("the receipt was not written", "квитанция не легла"))]
+            ("receipt", T("the receipt was not written", "квитанция не легла")), ("no-tools", T("the chat's assistant had no systems", "помощник чата без своих систем"))]
 
 
 def kinds():

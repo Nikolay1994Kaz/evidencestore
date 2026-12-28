@@ -121,7 +121,7 @@ func TestCheckAgent(t *testing.T) {
 		`-language "kk": en or ru`:            {"-language", "kk"},
 		"one line without spaces is expected": {"-token", file("two", "a b\n")},
 		"no certificate in it":                {"-ca", file("no.crt", "x")},
-		"no such file":                        {"-system", filepath.Join(dir, "none")},
+		"none: ":                              {"-system", filepath.Join(dir, "none")}, // дальше — слова системы
 		"certificate signed by unknown":       {},
 		"an address without a port":           {"-connect", "127.0.0.1:8443"},
 	} {
