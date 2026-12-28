@@ -26,12 +26,25 @@ CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS кругов. Сервер не отве�
 Вход, подписанный WEBUI_SECRET_KEY, заглушка принимает, как настоящий: таким скрипт
 установки заводит помощника. Для него же люди лежат ещё и в таблицах user и auth.
 
+Вход учётной записью компании (п. 158) идёт, как у настоящего, по переменным
+GOOGLE_*, MICROSOFT_* и OAUTH_*: человек уходит на страницу входа и возвращается с
+кодом, код меняется на токен, запись находится по номеру человека у входа, потом по почте
+(OAUTH_MERGE_ACCOUNTS_BY_EMAIL), а нет её — заводится (ENABLE_OAUTH_SIGNUP) с ролью
+DEFAULT_USER_ROLE. Домены, кроме OAUTH_ALLOWED_DOMAINS, не пускаются, email_verified не
+смотрится. Сертификат входа сверяется с SSL_CERT_FILE. Подпись токена заглушка не
+проверяет: он пришёл ей от самого входа. ENABLE_PASSWORD_AUTH=False закрывает пароли.
+
   GET  /health
+  GET  /oauth/ИМЯ/login                    на страницу входа (google, microsoft, oidc)
+  GET  /oauth/ИМЯ/callback                 вернулся: печенье token и адрес чата, а не
+                                           вышло — адрес с error=
+  GET  /api/v1/auths/                      кто вошёл
   POST /api/v1/auths/signin                {email, password} -> {token}
   POST /api/v1/auths/signup                {name, email, password} -> {token, role}
   POST /api/v1/auths/add                   администратор: {name, email, password, role}
   GET  /api/v1/users/all                   администратор
   POST /api/v1/users/ID/update             администратор: {role, …}
+  POST /api/v1/users/ID/sessions/revoke    администратор: закончить входы человека
   GET  /api/v1/groups/                     администратор
   POST /api/v1/groups/create               администратор: {name}
   POST /api/v1/groups/id/ID/users/add      администратор: {user_ids}
@@ -76,6 +89,7 @@ UPLOADS = "/app/backend/data/uploads"
 SQL = None
 LOCK = threading.Lock()
 TOKENS = {}
+STATES = set()  # начатые входы учётной записью компании
 KNOWN = set()  # помощники, которых чат уже перечислил: до этого он их не знает
 FINAL = "Tool use has stopped for this response. Answer with what you have."
 
@@ -99,7 +113,7 @@ def save(db):
 
 
 def stamp(user):
-    return hashlib.sha256((user["id"] + user["password"]).encode()).hexdigest()[:16]
+    return hashlib.sha256((user["id"] + user["password"] + str(user.get("ended", 0))).encode()).hexdigest()[:16]
 
 
 def signed(db, token):
@@ -236,6 +250,65 @@ def agent(send, body, own, user, groups, talk):
             body["tool_choice"] = "none"
 
 
+def on(name):
+    return os.environ.get(name, "").lower() == "true"
+
+
+def ways():
+    """Входы учётной записью компании, заданные средой: имя -> описание, номер чата, секрет, адрес возврата."""
+    e, well = os.environ, "/.well-known/openid-configuration"
+    out = {}
+    if e.get("GOOGLE_CLIENT_ID") and e.get("GOOGLE_CLIENT_SECRET"):
+        out["google"] = ("https://accounts.google.com" + well, e["GOOGLE_CLIENT_ID"], e["GOOGLE_CLIENT_SECRET"], e.get("GOOGLE_REDIRECT_URI"))
+    if e.get("MICROSOFT_CLIENT_ID") and e.get("MICROSOFT_CLIENT_SECRET") and e.get("MICROSOFT_CLIENT_TENANT_ID"):
+        out["microsoft"] = ("https://login.microsoftonline.com/%s/v2.0%s?appid=%s" % (e["MICROSOFT_CLIENT_TENANT_ID"], well, e["MICROSOFT_CLIENT_ID"]),
+                            e["MICROSOFT_CLIENT_ID"], e["MICROSOFT_CLIENT_SECRET"], e.get("MICROSOFT_REDIRECT_URI"))
+    if e.get("OAUTH_CLIENT_ID") and e.get("OAUTH_CLIENT_SECRET") and e.get("OPENID_PROVIDER_URL"):
+        out["oidc"] = (e["OPENID_PROVIDER_URL"], e["OAUTH_CLIENT_ID"], e["OAUTH_CLIENT_SECRET"], e.get("OPENID_REDIRECT_URI"))
+    return {k: (*v[:3], v[3] or "%s/oauth/%s/callback" % (e.get("WEBUI_URL", ""), k)) for k, v in out.items()}
+
+
+def ask_way(url, form=None, basic=""):
+    """Запрос ко входу: корни — из SSL_CERT_FILE, а не из AIOHTTP_CLIENT_SSL_CERT_FILE, как у настоящего."""
+    headers = {"Accept": "application/json"}
+    if basic:
+        headers["Authorization"] = "Basic " + base64.b64encode(basic.encode()).decode()
+    req = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode() if form else None, headers=headers)
+    with urllib.request.urlopen(req, context=ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE")), timeout=20) as r:
+        return json.loads(r.read())
+
+
+def came_back(db, name, query):
+    """Человек вернулся от входа: его запись — прежняя, та же по почте или новая. Отказ — ValueError."""
+    at, cid, secret, back = ways()[name]
+    if query.get("state") not in STATES or "code" not in query:
+        raise ValueError("a sign-in nobody has begun")
+    STATES.discard(query["state"])
+    got = ask_way(ask_way(at)["token_endpoint"], {"grant_type": "authorization_code", "code": query["code"], "redirect_uri": back}, cid + ":" + secret)
+    part = got["id_token"].split(".")[1]
+    claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    email = str(claims.get("email") or "").lower()
+    allowed = [d.strip() for d in os.environ.get("OAUTH_ALLOWED_DOMAINS", "*").split(",")]
+    if not email or "*" not in allowed and email.split("@")[-1] not in allowed:
+        raise ValueError("no email, or not of an allowed domain: " + email)
+    user = next((u for u in db["users"] if u.get("oauth", {}).get(name) == claims["sub"]), None)
+    same = next((u for u in db["users"] if u["email"] == email), None)
+    if user is None and same is not None:
+        if not on("OAUTH_MERGE_ACCOUNTS_BY_EMAIL"):
+            raise ValueError("this email is taken: " + email)
+        user = same
+    if user is None:
+        if not on("ENABLE_OAUTH_SIGNUP"):
+            raise ValueError("nobody new comes in this way")
+        user = {"id": str(uuid.uuid4()), "name": claims.get("name") or email, "email": email, "password": secrets.token_hex(16), "role": os.environ.get("DEFAULT_USER_ROLE", "pending")}
+        db["users"].append(user)
+    user.setdefault("oauth", {})[name] = claims["sub"]
+    save(db)
+    token = secrets.token_urlsafe(24)
+    TOKENS[token] = user["email"]
+    return token
+
+
 def models():
     """Модели подключений: id -> номер подключения. Спрашиваются без человека."""
     out = {}
@@ -253,6 +326,35 @@ def models():
 class Chat(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def go(self, url, *cookies):
+        self.send_response(302)
+        self.send_header("Location", url)
+        self.send_header("Content-Length", "0")
+        for c in cookies:
+            self.send_header("Set-Cookie", c)
+        self.end_headers()
+
+    def company(self, db):
+        """Вход учётной записью компании: туда и обратно."""
+        u = urllib.parse.urlsplit(self.path)
+        _, _, name, step = u.path.split("/", 3)
+        if name not in ways() or step not in ("login", "callback"):
+            return self.reply(404, {"detail": "Not Found"})
+        home = os.environ.get("WEBUI_URL", "") + "/auth"
+        try:
+            if step == "login":
+                at, cid, _, back = ways()[name]
+                page, state = ask_way(at)["authorization_endpoint"], secrets.token_urlsafe(16)
+                STATES.add(state)
+                return self.go(page + ("&" if "?" in page else "?") + urllib.parse.urlencode({"response_type": "code", "client_id": cid, "redirect_uri": back, "scope": "openid email profile", "state": state}))
+            token = came_back(db, name, dict(urllib.parse.parse_qsl(u.query)))
+        except (OSError, ValueError, KeyError) as e:
+            print("Error during OAuth process: %s" % e, flush=True)
+            if step == "login":
+                return self.reply(500, b"Internal Server Error")
+            return self.go(home + "?" + urllib.parse.urlencode({"error": "Sign-in with your identity provider failed."}))
+        self.go(home, "token=%s; Path=/" % token)
 
     def reply(self, code, value):
         raw = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
@@ -275,6 +377,13 @@ class Chat(BaseHTTPRequestHandler):
             db = load()
         if self.path == "/health":
             return self.reply(200, {"status": True})
+        if self.path.startswith("/oauth/"):
+            with LOCK:
+                return self.company(load())
+        if self.path == "/api/v1/auths/":
+            token = self.headers.get("Authorization", "")[len("Bearer "):]
+            user = next((u for u in db["users"] if u["email"] == TOKENS.get(token)), None) or signed(db, token)
+            return self.reply(*((200, {k: user[k] for k in ("id", "name", "email", "role")}) if user else (401, {"detail": "401 Unauthorized"})))
         if self.path == "/api/models":
             if self.who(db):
                 own = [m for m, v in db["models"].items() if v.get("is_active", True)]
@@ -346,6 +455,8 @@ class Chat(BaseHTTPRequestHandler):
                     self.reply(200, body)
                 return
             if self.path == "/api/v1/auths/signin":
+                if os.environ.get("ENABLE_PASSWORD_AUTH", "True").lower() != "true":
+                    return self.reply(403, {"detail": "The requested action has been restricted as a security measure."})
                 user = next((u for u in db["users"] if u["email"] == str(body.get("email", "")).lower() and u["password"] == body.get("password")), None)
                 if user is None:
                     return self.reply(400, {"detail": "The email or password provided is incorrect."})
@@ -364,6 +475,15 @@ class Chat(BaseHTTPRequestHandler):
                 token = secrets.token_urlsafe(24)
                 TOKENS[token] = email
                 return self.reply(200, {"token": token, "id": user["id"], "email": email, "role": user["role"]})
+            if self.path.startswith("/api/v1/users/") and self.path.endswith("/sessions/revoke"):
+                if self.who(db, admin=True):
+                    user = next(u for u in db["users"] if u["id"] == self.path.split("/")[4])
+                    user["ended"] = user.get("ended", 0) + 1
+                    for t in [t for t, email in TOKENS.items() if email == user["email"]]:
+                        del TOKENS[t]
+                    save(db)
+                    self.reply(200, True)
+                return
             if self.path.startswith("/api/v1/users/") and self.path.endswith("/update"):
                 if self.who(db, admin=True):
                     user = next(u for u in db["users"] if u["id"] == self.path.split("/")[4])

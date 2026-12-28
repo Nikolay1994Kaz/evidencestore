@@ -3,7 +3,7 @@
   "./cmd/esgate/"
  ],
  "run": "^TestInstallChat",
- "note": "Программа внутри deploy/linux/install-chat.sh, которая решает, что записать чату, шлюзу и в список сотрудников (DECISIONS, п. 157): базы чата, помощник в списке его моделей, вход администратора без пароля, модель помощника, проверка пути до серверов. Её спрашивает cmd/esgate/installchat_test.go: нужен Linux и python3, root не нужен. Не покрыто мутациями: сам сценарий на bash — разбор параметров, порядок шагов, systemd и Docker, — его проверяют scripts/linux-check.py (шаг 5g), scripts/office-check.py, scripts/backup-check.py и, на настоящем Open WebUI, scripts/chat-live.py; серверы на петле (их служба ищется в /etc/systemd).",
+ "note": "Программа внутри deploy/linux/install-chat.sh, которая решает, что записать чату, шлюзу и в список сотрудников (DECISIONS, п. 157): базы чата, помощник в списке его моделей, вход администратора без пароля, модель помощника, проверка пути до серверов; с п. 158 (E68–E122) — чьи почты впускаются без записи в списке, вход учётной записью компании, его проверка до того, как закрыть пароли, и конец входов, открытых ими. Её спрашивает cmd/esgate/installchat_test.go: нужен Linux и python3, root не нужен. Не покрыто мутациями: сам сценарий на bash — разбор параметров, порядок шагов, systemd и Docker, — его проверяют scripts/linux-check.py (шаг 5g), scripts/office-check.py, scripts/backup-check.py и, на настоящем Open WebUI, scripts/chat-live.py; серверы на петле (их служба ищется в /etc/systemd).",
  "mutations": [
   {
    "name": "E1 --database заменяет прежние базы",
@@ -406,6 +406,336 @@
    "file": "deploy/linux/install-chat.sh",
    "old": "    p = load(old_path) if os.path.exists(old_path) else {}\n    had_cloud",
    "new": "    p = {k: v for k, v in (load(old_path) if os.path.exists(old_path) else {}).items() if k != \"assistant\"}\n    had_cloud"
+  },
+  {
+   "name": "E68 публичная почта администратора — домен компании",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if public_mail(p[\"domain\"]):\n            print(\"== NOTE:",
+   "new": "        if False:\n            print(\"== NOTE:"
+  },
+  {
+   "name": "E69 публичная почта, названная доменом, — годится",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if \"domain\" in given:\n            bad(\"--domain %s: a public mail service",
+   "new": "        if False:\n            bad(\"--domain %s: a public mail service"
+  },
+  {
+   "name": "E70 записанная публичная почта и вход компании — вместе",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if p.get(\"sso\"):\n            bad(\"the chat's people come by the domain",
+   "new": "        if False:\n            bad(\"the chat's people come by the domain"
+  },
+  {
+   "name": "E71 о записанной публичной почте ни слова",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        print(\"== WARNING: the chat's people come by the domain",
+   "new": "        0 and print(\"== WARNING: the chat's people come by the domain"
+  },
+  {
+   "name": "E72 --domain и --no-domain вместе",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if \"domain\" in given:\n            bad(\"--domain and --no-domain",
+   "new": "        if False:\n            bad(\"--domain and --no-domain"
+  },
+  {
+   "name": "E73 --no-domain ничего не снимает",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        p[\"domain\"] = \"\"\n    if \"domain\" not in p:",
+   "new": "        pass\n    if \"domain\" not in p:"
+  },
+  {
+   "name": "E74 прежний esgate — «не публичная почта»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if code not in (0, 3):",
+   "new": "    if False:"
+  },
+  {
+   "name": "E75 вход, которого нет, — годится",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if kind not in SSO:",
+   "new": "    if False:"
+  },
+  {
+   "name": "E76 номер чата достаётся другому входу",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if p.get(\"sso_kind\", kind) != kind:",
+   "new": "    if False:"
+  },
+  {
+   "name": "E77 вход компании и регистрация — вместе",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if p[\"signup\"] == \"1\":\n        bad(\"--sso and",
+   "new": "    if False:\n        bad(\"--sso and"
+  },
+  {
+   "name": "E78 вход без номера чата",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if not cid:\n        bad(\"--sso %s needs --sso-client-id",
+   "new": "    if False:\n        bad(\"--sso %s needs --sso-client-id"
+  },
+  {
+   "name": "E79 номер чата из двух слов",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if len(cid) > 300 or not cid.isprintable() or any(c.isspace() for c in cid):",
+   "new": "if False:"
+  },
+  {
+   "name": "E80 общие входы Microsoft — годятся",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if tenant.lower() in SHARED_TENANTS:",
+   "new": "        if False:"
+  },
+  {
+   "name": "E81 каталог личных записей Microsoft — годится",
+   "file": "deploy/linux/install-chat.sh",
+   "old": ", \"9188040d-6c67-4c5b-b112-36a304b66dad\")",
+   "new": ")"
+  },
+  {
+   "name": "E82 каталог Microsoft — что угодно",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "and not (DNS.match(tenant) and \".\" in tenant):",
+   "new": "and False:"
+  },
+  {
+   "name": "E83 вход компании без TLS",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if not (u.scheme == \"https\" or u.scheme == \"http\" and local_host(u.hostname))",
+   "new": "if not (u.scheme in (\"https\", \"http\"))"
+  },
+  {
+   "name": "E84 адрес входа без описания",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if not u.path.endswith(WELL_KNOWN):",
+   "new": "        if False:"
+  },
+  {
+   "name": "E85 параметры входа без входа",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if named:\n            bad(\"--sso-client-id, --sso-tenant",
+   "new": "        if False:\n            bad(\"--sso-client-id, --sso-tenant"
+  },
+  {
+   "name": "E86 каталог Microsoft назван у другого входа",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if kind != \"microsoft\" and \"sso_tenant\" in given:",
+   "new": "    if False:"
+  },
+  {
+   "name": "E87 адрес назван не у oidc",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if kind != \"oidc\" and \"sso_url\" in given:",
+   "new": "    if False:"
+  },
+  {
+   "name": "E88 --no-sso ничего не снимает",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        p.pop(\"sso\", None)\n",
+   "new": "        p[\"sso\"] = p.get(\"sso_kind\", \"\")\n"
+  },
+  {
+   "name": "E89 адрес возврата — другой",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "return \"%s/oauth/%s/callback\" % (address(p), p[\"sso\"])",
+   "new": "return \"%s/oauth/%s/login/callback\" % (address(p), p[\"sso\"])"
+  },
+  {
+   "name": "E90 адрес возврата без порта",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "+ (\"\" if p[\"port\"] == \"443\" else \":\" + p[\"port\"])\n\ndef way_back",
+   "new": "+ \"\"\n\ndef way_back"
+  },
+  {
+   "name": "E91 нет администратора, которого вход пустит, — и пусть",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if not any(a.lower().endswith(\"@\" + p[\"domain\"].lower()) for a in admins):",
+   "new": "        if False:"
+  },
+  {
+   "name": "E92 общий вход узнаётся только по имени",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if \"{\" in ends[\"issuer\"]:",
+   "new": "    if False:"
+  },
+  {
+   "name": "E93 описание без обмена кода — вход",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if code != 200 or not all(ends.values()):",
+   "new": "    if code != 200:"
+  },
+  {
+   "name": "E94 чужой секрет — годится",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if error in (\"invalid_client\", \"unauthorized_client\") or code == 401:",
+   "new": "    if False:"
+  },
+  {
+   "name": "E95 отказ без слов — годится",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "(\"invalid_client\", \"unauthorized_client\") or code == 401:",
+   "new": "(\"invalid_client\", \"unauthorized_client\"):"
+  },
+  {
+   "name": "E96 адрес возврата, которого вход не знает, — годится",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if 400 <= status < 500 or wrong:",
+   "new": "    if wrong:"
+  },
+  {
+   "name": "E97 ошибка, с которой вход возвращает, — не ошибка",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if 400 <= status < 500 or wrong:",
+   "new": "    if 400 <= status < 500:"
+  },
+  {
+   "name": "E98 страница ошибки Google — страница входа",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "or (\"error\" if \"/error\" in u.path else \"\")",
+   "new": "or \"\""
+  },
+  {
+   "name": "E99 о непроверенном секрете сказано «знает»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if error == \"invalid_grant\" else",
+   "new": "if True else"
+  },
+  {
+   "name": "E100 сертификату входа верят любому",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    ctx = ssl.create_default_context(cafile=roots if os.path.getsize(roots) else None)\n    print(\"== the sign-in",
+   "new": "    ctx = unverified()\n    print(\"== the sign-in"
+  },
+  {
+   "name": "E101 пароли закрыты только на странице",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"ENABLE_PASSWORD_AUTH=False\", ",
+   "new": ""
+  },
+  {
+   "name": "E102 форма пароля остаётся на странице",
+   "file": "deploy/linux/install-chat.sh",
+   "old": ", \"ENABLE_LOGIN_FORM=False\",",
+   "new": ","
+  },
+  {
+   "name": "E103 прежняя запись входу не открывается",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"OAUTH_MERGE_ACCOUNTS_BY_EMAIL=True\", ",
+   "new": ""
+  },
+  {
+   "name": "E104 новых людей вход не заводит",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "out = [\"ENABLE_OAUTH_SIGNUP=True\", ",
+   "new": "out = ["
+  },
+  {
+   "name": "E105 вход живёт четыре недели",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "           \"JWT_EXPIRES_IN=24h\"]",
+   "new": "           ]"
+  },
+  {
+   "name": "E106 чужой домен входит",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        out.append(\"OAUTH_ALLOWED_DOMAINS=\" + p[\"domain\"].lower())",
+   "new": "        pass"
+  },
+  {
+   "name": "E107 без домена входят сразу",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "(\"user\" if p.get(\"sso\") and p[\"domain\"] else \"pending\")",
+   "new": "(\"user\" if p.get(\"sso\") else \"pending\")"
+  },
+  {
+   "name": "E108 свои ждут, как чужие",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "(\"user\" if p.get(\"sso\") and p[\"domain\"] else \"pending\")",
+   "new": "\"pending\""
+  },
+  {
+   "name": "E109 настроек входа в окружении нет",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if p.get(\"sso\"):\n        lines += sso_env(",
+   "new": "    if False:\n        lines += sso_env("
+  },
+  {
+   "name": "E110 Microsoft без каталога",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"MICROSOFT_CLIENT_TENANT_ID=\" + p[\"sso_tenant\"], ",
+   "new": ""
+  },
+  {
+   "name": "E111 адрес возврата чату не назван",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"GOOGLE_REDIRECT_URI=\" + back]",
+   "new": "]"
+  },
+  {
+   "name": "E112 входы, открытые паролем, остаются",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "            call(port, \"/api/v1/users/%s/sessions/revoke\" % quote(i, safe=\"\"), {}, token=token)\n",
+   "new": "            pass\n"
+  },
+  {
+   "name": "E113 свой вход заканчивается первым",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "sorted(ids, key=lambda i: i == me)",
+   "new": "sorted(ids, key=lambda i: i != me)"
+  },
+  {
+   "name": "E114 чат не закончил входов, а сказано «закончены»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        return 1\n    print(\"   the sign-ins opened before are ended",
+   "new": "        return 0\n    print(\"   the sign-ins opened before are ended"
+  },
+  {
+   "name": "E115 администратор с закрытыми паролями входит паролем",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "token = admin_session(db, one_line(session_file)) if sso else call(",
+   "new": "token = call("
+  },
+  {
+   "name": "E116 занятое имя отдаётся администратору",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "return 4 if any(str(u.get(\"name\")).lower() == name for u in people) or not re",
+   "new": "return 4 if not re"
+  },
+  {
+   "name": "E117 администратору без права на модели — ни слова",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "return 0 if \"llm\" in (u.get(\"access\") or []) else 5",
+   "new": "return 0"
+  },
+  {
+   "name": "E118 почта администратора другим регистром — другой человек",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if str(u.get(\"email\") or \"\").lower() == email.lower():",
+   "new": "if str(u.get(\"email\") or \"\") == email:"
+  },
+  {
+   "name": "E119 после возврата к паролям прежние входы считаются законченными",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        p.pop(\"sso_ended\", None)\n",
+   "new": ""
+  },
+  {
+   "name": "E120 чат до входа не дошёл — и пусть",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if status not in (302, 303, 307) or parse_qs",
+   "new": "    if False and parse_qs"
+  },
+  {
+   "name": "E121 кнопка чата ведёт куда угодно",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if status not in (302, 303, 307) or parse_qs(u.query).get(\"redirect_uri\") != [way_back(p)]:",
+   "new": "    if status not in (302, 303, 307):"
+  },
+  {
+   "name": "E122 ответ чата без адреса входа — вход",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if status not in (302, 303, 307) or parse_qs(u.query).get(\"redirect_uri\") != [way_back(p)]:",
+   "new": "    if parse_qs(u.query).get(\"redirect_uri\") != [way_back(p)] and to:"
   }
  ]
 }

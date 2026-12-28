@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -35,11 +36,24 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 )
 
+// TestMain — та же программа вместо esgate: установщик спрашивает у него, публичная ли
+// почта (esgate users domain).
+func TestMain(m *testing.M) {
+	if os.Getenv("ES_TEST_AS_ESGATE") != "" {
+		if len(os.Args) < 2 || os.Args[1] != "users" {
+			os.Exit(2)
+		}
+		os.Exit(usersCmd(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, time.Now))
+	}
+	os.Exit(m.Run())
+}
+
 // chatBench — машина для программы установщика: папка с его файлами.
 type chatBench struct {
 	t      *testing.T
 	dir    string
 	helper string
+	esgate string     // программа, у которой установщик спрашивает о домене
 	mu     sync.Mutex // guard
 }
 
@@ -71,6 +85,12 @@ func newChatBench(t *testing.T) *chatBench {
 	b.file("server.json", `{"gateway": "https://gate.office.example:8443", "names": ["gate.office.example"], "servers": {"pg-shop": 8444, "jira": 8446}}`)
 	b.file("token", "estk_"+strings.Repeat("A", 43)+"\n")
 	b.file("session.key", "the key of sessions\n")
+	// Настоящая программа — в TestInstallChatPeopleDomain; прочим довольно её слов, и
+	// запускать ради них тестовый файл на каждый план дорого.
+	b.esgate = b.file("esgate", "#!/bin/sh\n[ \"$1 $2 $3\" = \"users domain -domain\" ] || exit 2\ncase $4 in gmail.com | mail.ru) exit 3 ;; esac\n")
+	if err := os.Chmod(b.esgate, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	return b
 }
 
@@ -136,7 +156,7 @@ func (b *chatBench) python(args ...string) (out, errs string, code int) {
 	cmd := exec.Command("python3", args...)
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
-	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
+	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1", "ES_ESGATE="+b.esgate, "ES_TEST_AS_ESGATE=1")
 	b.order()
 	err := cmd.Run()
 	b.order()
@@ -178,6 +198,23 @@ func (b *chatBench) planned(pairs ...string) {
 	if errs, code := b.plan(pairs...); code != 0 {
 		b.t.Fatalf("plan %q: exit %d, %s", pairs, code, errs)
 	}
+}
+
+// env — окружение чата, каким установщик пишет его по chat.json; address — как чат
+// зовут браузеры.
+func (b *chatBench) env(address string) map[string]string {
+	b.t.Helper()
+	out := b.must("env", "@open-webui.env", "@chat.json", "@server.json", "@token", "@session.key", "@cloud.key", "", "/etc/evidencestore/chat/ca/bundle.crt", "@sso.secret")
+	if out != address+"\n" {
+		b.t.Errorf("the chat's address is %q, want %s", out, address)
+	}
+	m := map[string]string{}
+	for line := range strings.Lines(b.read("open-webui.env")) {
+		if k, v, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "="); ok && !strings.HasPrefix(line, "#") {
+			m[k] = v
+		}
+	}
+	return m
 }
 
 // plainChat — чат, поставленный без баз.
@@ -301,27 +338,14 @@ func TestInstallChatGatewaySettings(t *testing.T) {
 // без своих инструментов и в режиме legacy.
 func TestInstallChatEnvironment(t *testing.T) {
 	b := newChatBench(t)
-	env := func() map[string]string {
-		t.Helper()
-		if out := b.must("env", "@open-webui.env", "@chat.json", "@server.json", "@token", "@session.key", "", "", "/etc/evidencestore/chat/ca/bundle.crt"); out != "https://gate.office.example\n" {
-			t.Errorf("the chat's address is %q", out)
-		}
-		m := map[string]string{}
-		for line := range strings.Lines(b.read("open-webui.env")) {
-			if k, v, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "="); ok && !strings.HasPrefix(line, "#") {
-				m[k] = v
-			}
-		}
-		return m
-	}
 	b.planned(plainChat...)
-	plain := env()
+	plain := b.env("https://gate.office.example")
 	if v, ok := plain["TOOL_SERVER_CONNECTIONS"]; ok {
 		t.Errorf("a chat without databases has the connections %s", v)
 	}
 
 	b.planned("database+=pg-shop", "database+=jira", "agent_steps=12")
-	got := env()
+	got := b.env("https://gate.office.example")
 	if got["CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS"] != "12" {
 		t.Errorf("the chat goes round %s times, want 12", got["CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS"])
 	}
@@ -811,5 +835,450 @@ func TestInstallChatByHand(t *testing.T) {
 		if got := strings.TrimSpace(b.must("assistant-name", "@chat.json")); got != c.name {
 			t.Errorf("%s: the assistant is called %q", c.language, got)
 		}
+	}
+}
+
+// ⭐ Домен, чьим людям чат открыт без записи в списке: домен почты администратора, но не
+// публичная почта (P-1164) — её владельцы лишь те, кто в списке. Названная публичная почта
+// — отказ; записанная прежним установщиком остаётся, и об этом сказано, а с входом
+// компании — отказ: иначе вошёл бы любой.
+func TestInstallChatPeopleDomain(t *testing.T) {
+	const google = "sso=google"
+	id := "sso_client_id=1234.apps.googleusercontent.com"
+	for _, c := range []struct {
+		name  string
+		old   string // записанное прежним запуском
+		pairs []string
+		want  string
+		says  string // в stderr; у отказа — его слова
+		fails bool
+	}{
+		{"the administrator's domain", "", []string{"admin=Admin@Office.example"}, "office.example", "", false},
+		{"the administrator's own mailbox", "", []string{"admin=boss@gmail.com"}, "", "NOTE: gmail.com is a public mail service", false},
+		{"it stays so", `"domain": ""`, nil, "", "", false},
+		{"another domain", "", []string{"admin=boss@gmail.com", "domain=office.example"}, "office.example", "", false},
+		{"a public one, named", "", []string{"admin=admin@office.example", "domain=mail.ru"}, "", "--domain mail.ru: a public mail service", true},
+		{"no domain", `"domain": "office.example"`, []string{"no_domain=1"}, "", "", false},
+		{"both", "", []string{"admin=admin@office.example", "domain=office.example", "no_domain=1"}, "", "--domain and --no-domain together", true},
+		{"no dot", "", []string{"admin=admin@office.example", "domain=office"}, "", "--domain office: the domain of the people's emails", true},
+		{"a public one of an earlier run", `"domain": "gmail.com"`, nil, "gmail.com", "WARNING: the chat's people come by the domain gmail.com, a public mail service", false},
+		{"the same with the company's sign-in", `"domain": "gmail.com"`, []string{google, id}, "", "with --sso anybody in the world with a mailbox there could sign in", true},
+		{"the same, and the domain taken off", `"domain": "gmail.com"`, []string{google, id, "no_domain=1"}, "", "", false},
+	} {
+		b := newChatBench(t)
+		b.esgate = os.Args[0] // TestMain
+		if c.old != "" {
+			b.file("chat.json", `{"admin": "boss@gmail.com", "local_model": "http://127.0.0.1:11434", `+c.old+`}`)
+		} else {
+			c.pairs = append([]string{"local_model=http://127.0.0.1:11434"}, c.pairs...)
+		}
+		errs, code := b.plan(c.pairs...)
+		if (code != 0) != c.fails || !strings.Contains(errs, c.says) || c.says == "" && errs != "" {
+			t.Errorf("%s: exit %d, %q, want %q", c.name, code, errs, c.says)
+			continue
+		}
+		if c.fails {
+			continue
+		}
+		if got := b.json("chat.json")["domain"]; got != c.want {
+			t.Errorf("%s: the domain is %q, want %q", c.name, got, c.want)
+		}
+	}
+
+	// esgate прежнего выпуска такого вопроса не знает, и его «нет» — не ответ.
+	b := newChatBench(t)
+	b.file("esgate", "#!/bin/sh\nexit 2\n")
+	if errs, code := b.plan("local_model=http://127.0.0.1:11434", "admin=boss@gmail.com"); code == 0 || !strings.Contains(errs, "it is older than this script. Run install-server.sh of this release first") {
+		t.Errorf("an esgate of an earlier release: exit %d, %s", code, errs)
+	}
+}
+
+// Вход компании в параметрах: чего не хватает и что вместе не бывает — отказом, с адресом
+// возврата, который надо вписать у входа. Общие входы Microsoft — тоже отказ: почту людей
+// чужой организации никто не проверял, а чат ей поверит.
+func TestInstallChatSignInRefusals(t *testing.T) {
+	id := "sso_client_id=chat"
+	for _, c := range []struct {
+		name  string
+		pairs []string
+		says  string
+	}{
+		{"an unknown one", []string{"sso=github", id}, "--sso github: google, microsoft or oidc"},
+		{"no number", []string{"sso=google"}, "--sso google needs --sso-client-id and --sso-secret. Register the chat there first, as a web application with this address of return: https://chat.office.example:9443/oauth/google/callback"},
+		{"a number of two words", []string{"sso=google", "sso_client_id=a b"}, "--sso-client-id 'a b'"},
+		{"a number without a sign-in", []string{id}, "go with --sso"},
+		{"people who register themselves", []string{"sso=google", id, "signup=1"}, "--sso and --signup together"},
+		{"microsoft without a directory", []string{"sso=microsoft", id}, "--sso microsoft needs --sso-tenant"},
+		{"microsoft for everybody", []string{"sso=microsoft", id, "sso_tenant=Common"}, "--sso-tenant Common: a sign-in shared by all companies"},
+		{"microsoft for any company", []string{"sso=microsoft", id, "sso_tenant=organizations"}, "a sign-in shared by all companies"},
+		{"microsoft for private accounts", []string{"sso=microsoft", id, "sso_tenant=9188040d-6c67-4c5b-b112-36a304b66dad"}, "a sign-in shared by all companies"},
+		{"a directory that is not one", []string{"sso=microsoft", id, "sso_tenant=office"}, "--sso microsoft needs --sso-tenant"},
+		{"a directory at google", []string{"sso=google", id, "sso_tenant=office.example"}, "--sso-tenant goes with --sso microsoft"},
+		{"an address at google", []string{"sso=google", id, "sso_url=https://login.office.example"}, "--sso-url goes with --sso oidc"},
+		{"oidc without an address", []string{"sso=oidc", id}, "--sso oidc needs --sso-url"},
+		{"oidc in plain text", []string{"sso=oidc", id, "sso_url=http://login.office.example"}, "--sso oidc needs --sso-url"},
+		{"oidc with a query", []string{"sso=oidc", id, "sso_url=https://login.office.example/?a=b"}, "--sso oidc needs --sso-url"},
+	} {
+		b := newChatBench(t)
+		errs, code := b.plan(append([]string{"admin=admin@office.example", "local_model=http://127.0.0.1:11434", "name=chat.office.example", "port=9443"}, c.pairs...)...)
+		if code == 0 || !strings.Contains(errs, c.says) {
+			t.Errorf("%s: exit %d, %q, want %q", c.name, code, errs, c.says)
+		}
+	}
+}
+
+// ⭐ Окружение чата с входом компании: пароли закрыты не только на странице, запись с той
+// же почтой открывается входу, вход живёт сутки, адрес возврата — тот, что напечатан.
+// Домен компании пускает своих сразу, без домена ждут все. --no-sso возвращает всё, как
+// было, а --sso после него — прежний вход; у другого входа номер чата другой.
+func TestInstallChatSignInEnvironment(t *testing.T) {
+	b := newChatBench(t)
+	b.file("sso.secret", "the secret of the chat\n")
+	const at = "https://chat.office.example:9443"
+	b.planned(append(slices.Clone(plainChat), "name=chat.office.example", "port=9443")...)
+	plain := b.env(at)
+	for k := range plain {
+		if strings.Contains(k, "OAUTH") || strings.Contains(k, "PASSWORD_AUTH") || strings.Contains(k, "LOGIN_FORM") || strings.Contains(k, "JWT") {
+			t.Errorf("a chat without the company's sign-in has %s=%s", k, plain[k])
+		}
+	}
+	closed := map[string]string{"ENABLE_OAUTH_SIGNUP": "True", "OAUTH_MERGE_ACCOUNTS_BY_EMAIL": "True", "ENABLE_PASSWORD_AUTH": "False", "ENABLE_LOGIN_FORM": "False", "JWT_EXPIRES_IN": "24h",
+		"DEFAULT_USER_ROLE": "user", "OAUTH_ALLOWED_DOMAINS": "office.example", "ENABLE_SIGNUP": "False"}
+	const tenant = "11111111-2222-3333-4444-555555555555"
+	for _, c := range []struct {
+		pairs []string
+		want  map[string]string
+	}{
+		{[]string{"sso=google", "sso_client_id=g1"}, map[string]string{"GOOGLE_CLIENT_ID": "g1", "GOOGLE_CLIENT_SECRET": "the secret of the chat", "GOOGLE_REDIRECT_URI": at + "/oauth/google/callback"}},
+		{[]string{"sso=microsoft", "sso_client_id=m1", "sso_tenant=" + tenant}, map[string]string{"MICROSOFT_CLIENT_ID": "m1", "MICROSOFT_CLIENT_SECRET": "the secret of the chat",
+			"MICROSOFT_CLIENT_TENANT_ID": tenant, "MICROSOFT_REDIRECT_URI": at + "/oauth/microsoft/callback"}},
+		{[]string{"sso=oidc", "sso_client_id=o1", "sso_url=https://login.office.example/realms/office/"}, map[string]string{"OAUTH_CLIENT_ID": "o1", "OAUTH_CLIENT_SECRET": "the secret of the chat",
+			"OPENID_PROVIDER_URL": "https://login.office.example/realms/office/.well-known/openid-configuration", "OPENID_REDIRECT_URI": at + "/oauth/oidc/callback", "OAUTH_PROVIDER_NAME": "office.example"}},
+	} {
+		b.planned(c.pairs...)
+		want := maps.Clone(plain)
+		maps.Copy(want, closed)
+		maps.Copy(want, c.want)
+		if got := b.env(at); !maps.Equal(got, want) {
+			t.Errorf("%q:\n got %v\nwant %v", c.pairs, got, want)
+		}
+		if back := strings.TrimSpace(b.must("way-back", "@chat.json")); back != at+"/oauth/"+strings.TrimPrefix(c.pairs[0], "sso=")+"/callback" {
+			t.Errorf("%q: the address of return is %s", c.pairs, back)
+		}
+	}
+
+	// Файл-пример для чата, поставленного руками, называет те же переменные с теми же
+	// значениями — закрытыми строками: их открывают вместе.
+	raw, err := os.ReadFile("../../configs/open-webui.chat.env.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	example := map[string]string{}
+	for line := range strings.Lines(string(raw)) {
+		if k, v, ok := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(line, "#"), "\n"), "="); ok && strings.HasPrefix(line, "#") && k == strings.ToUpper(k) && !strings.Contains(k, " ") {
+			example[k] = v
+		}
+	}
+	delete(example, "TOOL_SERVER_CONNECTIONS")
+	if example["SSL_CERT_FILE"] == "" { // контейнеру его даёт run.sh, а не файл настроек
+		t.Errorf("the example of the sign-in has no SSL_CERT_FILE")
+	}
+	delete(example, "SSL_CERT_FILE")
+	ours := b.env(at)
+	for k, v := range example {
+		if _, ok := ours[k]; !ok || closed[k] != "" && !strings.EqualFold(closed[k], v) {
+			t.Errorf("the example of the sign-in has %s=%s, the installer writes %q", k, v, ours[k])
+		}
+	}
+	for k := range ours {
+		if _, ok := example[k]; !ok && (closed[k] != "" || strings.HasPrefix(k, "OAUTH_") || strings.HasPrefix(k, "OPENID_")) {
+			t.Errorf("the example of the sign-in has no %s", k)
+		}
+	}
+
+	// Личные почты: домена нет, и каждый ждёт администратора.
+	b.planned("no_domain=1")
+	got := b.env(at)
+	if _, ok := got["OAUTH_ALLOWED_DOMAINS"]; ok || got["DEFAULT_USER_ROLE"] != "pending" || got["ENABLE_PASSWORD_AUTH"] != "False" || got["OAUTH_PROVIDER_NAME"] != "login.office.example" {
+		t.Errorf("without a domain: %v", got)
+	}
+	b.planned("domain=office.example")
+
+	// Что прежние входы закончены, помнит план; с возвратом к паролям они открываются
+	// снова, и помнить нечего.
+	b.must("set", "@chat.json", "sso_ended", "1")
+	b.planned()
+	if got := strings.TrimSpace(b.must("get", "@chat.json", "sso_ended")); got != "1" {
+		t.Errorf("a later run forgot that the old sign-ins are ended: %q", got)
+	}
+	b.planned("sso=")
+	if got := strings.TrimSpace(b.must("get", "@chat.json", "sso_ended")); got != "" {
+		t.Errorf("--no-sso keeps the mark of the ended sign-ins: %q", got)
+	}
+	if got := b.env(at); !maps.Equal(got, plain) {
+		t.Errorf("--no-sso:\n got %v\nwant %v", got, plain)
+	}
+	b.planned()
+	if got := b.env(at); !maps.Equal(got, plain) {
+		t.Errorf("a run after --no-sso: %v", got)
+	}
+	b.planned("sso=oidc")
+	if got := b.env(at); got["OAUTH_CLIENT_ID"] != "o1" || got["ENABLE_PASSWORD_AUTH"] != "False" {
+		t.Errorf("--sso oidc again, without its number: %v", got)
+	}
+	if errs, code := b.plan("sso=google"); code == 0 || !strings.Contains(errs, "--sso google needs --sso-client-id") {
+		t.Errorf("another sign-in with the number of the former: exit %d, %s", code, errs)
+	}
+}
+
+// fakeSignIn — вход компании для программы установщика: описание, обмен кода и страница
+// входа, как их видит сервер.
+type fakeSignIn struct {
+	t         *testing.T
+	describe  func(base string) (int, string)
+	token     func(id, secret string) (int, string)
+	authorize func(back string) (int, string) // код и «иди туда»
+	asked     []string
+}
+
+func (f *fakeSignIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	base := "https://" + r.Host
+	f.asked = append(f.asked, r.Method+" "+r.URL.Path)
+	switch r.URL.Path {
+	case "/office/.well-known/openid-configuration":
+		code, body := f.describe(base)
+		w.WriteHeader(code)
+		fmt.Fprint(w, body)
+	case "/token":
+		id, secret, _ := r.BasicAuth()
+		if r.FormValue("grant_type") != "authorization_code" || r.FormValue("client_secret") != "" {
+			f.t.Errorf("the exchange of a code: %v", r.Form)
+		}
+		code, body := f.token(id, secret)
+		w.WriteHeader(code)
+		fmt.Fprint(w, body)
+	case "/authorize":
+		q := r.URL.Query()
+		if q.Get("response_type") != "code" || q.Get("client_id") != "chat" || q.Get("scope") != "openid email profile" {
+			f.t.Errorf("the page of the sign-in is asked with %v", q)
+		}
+		code, to := f.authorize(q.Get("redirect_uri"))
+		if to != "" {
+			w.Header().Set("Location", to)
+		}
+		w.WriteHeader(code)
+	default:
+		f.t.Errorf("%s: the installer goes where it has nothing to do", r.URL.Path)
+	}
+}
+
+// ⭐ Пароли закрываются только тогда, когда вход отвечает серверу, знает чат с его
+// секретом и принимает его адрес возврата, а в чате есть администратор, которого он
+// пустит. Не так — отказ, который говорит, что сделать.
+func TestInstallChatChecksTheSignIn(t *testing.T) {
+	b := newChatBench(t)
+	in := &fakeSignIn{t: t}
+	srv := httptest.NewTLSServer(b.guard(in))
+	defer srv.Close()
+	b.file("roots.crt", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
+	b.file("empty.crt", "")
+	b.file("sso.secret", "the secret\n")
+	b.planned(append(slices.Clone(plainChat), "name=chat.office.example", "sso=oidc", "sso_client_id=chat", "sso_url="+srv.URL+"/office")...)
+	const back = "https://chat.office.example/oauth/oidc/callback"
+	good := fakeSignIn{t: t,
+		describe: func(base string) (int, string) {
+			return 200, `{"issuer": "` + base + `/office", "authorization_endpoint": "` + base + `/authorize?realm=1", "token_endpoint": "` + base + `/token", "jwks_uri": "` + base + `/jwks"}`
+		},
+		token: func(id, secret string) (int, string) {
+			if id != "chat" || secret != "the secret" {
+				return 401, `{"error": "invalid_client", "error_description": "AADSTS7000215: Invalid client secret provided."}`
+			}
+			return 400, `{"error": "invalid_grant"}`
+		},
+		authorize: func(to string) (int, string) {
+			if to != back {
+				return 400, ""
+			}
+			return 302, "/login?ticket=1"
+		},
+	}
+	for name, c := range map[string]struct {
+		change func(*fakeSignIn)
+		secret string
+		roots  string
+		admin  string // почта администратора в базе чата; "" — базы нет
+		says   string
+		ok     bool
+	}{
+		"all is well":                   {says: "it answers, it knows the chat and its secret, and takes the address of return " + back, ok: true},
+		"a page at once":                {change: func(f *fakeSignIn) { f.authorize = func(string) (int, string) { return 200, "" } }, says: "takes the address of return", ok: true},
+		"it does not say of the secret": {change: func(f *fakeSignIn) { f.token = func(string, string) (int, string) { return 500, "oops" } }, says: "whether it knows the chat's secret it does not say (500)", ok: true},
+		"another secret":                {secret: "not that one\n", says: "does not take the chat with this --sso-client-id and --sso-secret: invalid_client: AADSTS7000215: Invalid client secret provided."},
+		"a chat it does not know": {change: func(f *fakeSignIn) {
+			f.token = func(string, string) (int, string) { return 400, `{"error": "unauthorized_client"}` }
+		}, says: "does not take the chat with this --sso-client-id and --sso-secret: unauthorized_client"},
+		"a refusal without words":     {change: func(f *fakeSignIn) { f.token = func(string, string) (int, string) { return 401, "" } }, says: "does not take the chat with this --sso-client-id and --sso-secret: 401"},
+		"an address it does not know": {change: func(f *fakeSignIn) { f.authorize = func(string) (int, string) { return 400, "" } }, says: "does not take the chat's address of return (400). Register it there, exactly so: " + back},
+		"the same, as Google says it": {change: func(f *fakeSignIn) {
+			f.authorize = func(string) (int, string) { return 302, "/signin/oauth/error?authError=x" }
+		}, says: "does not take the chat's address of return (error)"},
+		"an error that comes back": {change: func(f *fakeSignIn) {
+			f.authorize = func(to string) (int, string) { return 302, to + "?error=invalid_scope&state=x" }
+		}, says: "(invalid_scope)"},
+		"not a sign-in": {change: func(f *fakeSignIn) { f.describe = func(string) (int, string) { return 200, "<html>" } }, says: "does not answer as a sign-in"},
+		"a sign-in without an exchange": {change: func(f *fakeSignIn) {
+			f.describe = func(b string) (int, string) { return 200, `{"issuer": "` + b + `"}` }
+		}, says: "does not describe a sign-in (OpenID Connect): 200"},
+		"no such page": {change: func(f *fakeSignIn) { f.describe = func(string) (int, string) { return 404, "nothing here" } }, says: "does not describe a sign-in (OpenID Connect): 404 nothing here"},
+		"a sign-in of all companies": {change: func(f *fakeSignIn) {
+			d := f.describe
+			f.describe = func(b string) (int, string) {
+				code, s := d(b)
+				return code, strings.Replace(s, `/office",`, `/{tenantid}/v2.0",`, 1)
+			}
+		}, says: "is a sign-in shared by all companies"},
+		"a certificate nobody vouches for": {roots: "empty.crt", says: "its certificate is not trusted here"},
+		"an administrator of the domain":   {admin: "boss@OFFICE.example", says: "it answers", ok: true},
+		"no administrator of the domain":   {admin: "boss@gmail.com", says: "no administrator of the chat has an email of office.example (boss@gmail.com)"},
+	} {
+		*in = good
+		if c.change != nil {
+			c.change(in)
+		}
+		b.file("sso.secret", cmp.Or(c.secret, "the secret\n"))
+		os.Remove(b.path("webui.db"))
+		if c.admin != "" {
+			b.chatPeople(c.admin)
+		}
+		out, errs, code := b.run("sso-check", "@chat.json", "@sso.secret", "@webui.db", "@"+cmp.Or(c.roots, "roots.crt"))
+		if (code == 0) != c.ok || !strings.Contains(out+errs, c.says) || strings.Contains(out+errs, "the secret\n") {
+			t.Errorf("%s: exit %d, %s%s\nwant %q", name, code, out, errs, c.says)
+		}
+	}
+	srv.Close()
+	if out, errs, code := b.run("sso-check", "@chat.json", "@sso.secret", "@webui.db", "@roots.crt"); code == 0 || !strings.Contains(errs, "does not answer as a sign-in") {
+		t.Errorf("a sign-in that is down: exit %d, %s%s", code, out, errs)
+	}
+}
+
+// chatPeople — база чата, где администраторы — люди с этими почтами, а рядом —
+// сотрудник.
+func (b *chatBench) chatPeople(admins ...string) {
+	b.t.Helper()
+	args := []string{"-I", "-c", `
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute("CREATE TABLE user (id TEXT, email TEXT, role TEXT, created_at INTEGER)")
+c.execute("INSERT INTO user VALUES ('u', 'ivanov@office.example', 'user', 1)")
+for i, email in enumerate(sys.argv[2:]):
+    c.execute("INSERT INTO user VALUES (?, ?, 'admin', ?)", ("a%d" % i, email, i))
+c.commit()`, b.path("webui.db")}
+	if _, errs, code := b.python(append(args, admins...)...); code != 0 {
+		b.t.Fatal(errs)
+	}
+}
+
+// ⭐ С входом компании заканчиваются входы, открытые паролем раньше: закрытый пароль их не
+// закрывает, а жить им до четырёх недель. Последним — свой: им остальные и заканчиваются.
+// Чат ответил не то — сказано, что они остались.
+func TestInstallChatEndsSessions(t *testing.T) {
+	b := newChatBench(t)
+	b.chatDB("id-user user 1", "id-first admin 5", "id-last user 9")
+	var ended []string
+	broken := false
+	srv := httptest.NewTLSServer(b.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if err := sessionOf(token, "the key of sessions", "id-first"); err != nil {
+			t.Errorf("%s: %v", r.URL.Path, err)
+		}
+		id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/sessions/revoke")
+		switch {
+		case r.URL.Path == "/api/v1/users/all" && r.Method == http.MethodGet:
+			fmt.Fprint(w, `{"users": [{"id": "id-first"}, {"id": "id-user"}, {"id": "id-last"}], "total": 3}`)
+		case ok && r.Method == http.MethodPost && !broken:
+			ended = append(ended, id)
+			fmt.Fprint(w, "true")
+		default:
+			http.Error(w, "{}", http.StatusInternalServerError)
+		}
+	})))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	out := b.must("end-sessions", u.Port(), "@webui.db", "@session.key")
+	if !slices.Equal(ended, []string{"id-user", "id-last", "id-first"}) || !strings.Contains(out, "are ended, 3 in all") {
+		t.Errorf("ended %q: %s", ended, out)
+	}
+	broken = true
+	if out, errs, code := b.run("end-sessions", u.Port(), "@webui.db", "@session.key"); code != 1 || !strings.Contains(out, "are NOT ended") || !strings.Contains(out, "500") || !strings.Contains(out, "run this script again") {
+		t.Errorf("a chat that does not end them: exit %d, %s%s", code, out, errs)
+	}
+}
+
+// ⭐ Дошёл ли до входа сам чат: в контейнере у него своя сеть имён и нет прокси машины, и
+// за него проверка скрипта не ответит. Кнопка чата, которая ко входу не ведёт, — отказ.
+func TestInstallChatReachesTheSignIn(t *testing.T) {
+	b := newChatBench(t)
+	b.planned(append(slices.Clone(plainChat), "name=chat.office.example", "sso=oidc", "sso_client_id=chat", "sso_url=https://login.office.example/office")...)
+	const page, back = "https://login.office.example/office/authorize?response_type=code&client_id=chat&redirect_uri=", "https%3A%2F%2Fchat.office.example%2Foauth%2Foidc%2Fcallback"
+	var status int
+	var to string
+	srv := httptest.NewTLSServer(b.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/oauth/oidc/login" {
+			t.Errorf("the script asks for %s", r.URL)
+		}
+		if to != "" {
+			w.Header().Set("Location", to)
+		}
+		w.WriteHeader(status)
+	})))
+	u, _ := url.Parse(srv.URL)
+	for _, c := range []struct {
+		status     int
+		to, refuse string
+	}{
+		{302, page + back + "&state=1", ""},
+		{500, "", "its button for the company's account answers 500"},
+		{404, "", "answers 404"},
+		{302, page + "https%3A%2F%2Felsewhere.example%2Foauth%2Foidc%2Fcallback", "answers 302 and leads to https://login.office.example/office/authorize"},
+		{302, "https://chat.office.example/auth?error=no", "answers 302 and leads to https://chat.office.example/auth"},
+	} {
+		status, to = c.status, c.to
+		out, errs, code := b.run("sso-through", u.Port(), "@chat.json")
+		if c.refuse == "" && (code != 0 || !strings.Contains(out, "leads to login.office.example")) || c.refuse != "" && (code == 0 || !strings.Contains(errs, c.refuse)) {
+			t.Errorf("%d %s: exit %d, %s%s, want %q", c.status, c.to, code, out, errs, c.refuse)
+		}
+	}
+	srv.Close()
+	if _, errs, code := b.run("sso-through", u.Port(), "@chat.json"); code == 0 || !strings.Contains(errs, "does not answer") {
+		t.Errorf("a chat that is not there: exit %d, %s", code, errs)
+	}
+}
+
+// Без домена компании шлюз пускает людей из списка, и администратора чата тоже: есть ли
+// он там, кем его завести, когда нет, и что делать, когда имя занято.
+func TestInstallChatAdministratorOnTheList(t *testing.T) {
+	b := newChatBench(t)
+	b.file("users.json", `{"users": [{"name": "boss", "email": "Boss@Gmail.com", "access": ["llm"]}, {"name": "kim", "access": ["llm"]}, {"name": "viewer", "email": "v@gmail.com", "access": ["view"]}]}`)
+	for _, c := range []struct {
+		email, name string
+		code        int
+	}{{"boss@gmail.com", "boss", 0}, {"new.one@gmail.com", "new.one", 3}, {"kim@gmail.com", "kim", 4}, {"a+b@gmail.com", "a+b", 4}, {"v@gmail.com", "viewer", 5}} {
+		if out, errs, code := b.run("on-the-list", "@users.json", c.email); strings.TrimSpace(out) != c.name || code != c.code {
+			t.Errorf("%s: %q, exit %d, %s; want %q and %d", c.email, out, code, errs, c.name, c.code)
+		}
+	}
+}
+
+// Список моделей чат получает через шлюз и тогда, когда пароли закрыты: администратором
+// скрипт входит сам. Паролем — у чата без входа компании.
+func TestInstallChatModelsWithoutAPassword(t *testing.T) {
+	b := newChatBench(t)
+	b.chatDB("id-first admin 5")
+	chat := &fakeChat{t: t, models: map[string]map[string]any{}}
+	srv := httptest.NewTLSServer(b.guard(chat))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	if out := b.must("models", u.Port(), "admin@office.example", "google", "@webui.db", "@session.key"); !strings.Contains(out, "the chat sees through the gateway: qwen3:8b") || len(chat.writes) != 0 {
+		t.Errorf("%s, %v", out, chat.writes)
 	}
 }

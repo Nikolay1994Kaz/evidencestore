@@ -80,6 +80,7 @@ esgate browser -key FILE …          the browser extension
 | `renew -name NAME` | A new token; the old one stops working |
 | `revoke -name NAME` | Takes the person off the list |
 | `list` | Prints the list, without tokens |
+| `domain -domain D` | Says whether the domain is a public mail service such as gmail.com, where anybody can open a mailbox. Code 3: it is, and `add` refuses it as the `-domain` of a service |
 
 | Flag | For | What it does |
 |---|---|---|

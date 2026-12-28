@@ -39,7 +39,7 @@ Every page, by what you want to do. New here? Read [How it works](how-it-works.m
 | [The gateway](llm-gateway.md) | What it does and promises, and a trial on one machine |
 | [Settings of the gateway](gateway-settings.md) | Every setting of `gate.json`, routes, limits, memory |
 | [Private requests](private-requests.md) | What counts as private, and a model of your own for it |
-| [The company's chat](chat.md) | Open WebUI behind the gateway, and its assistant that works with your databases |
+| [The company's chat](chat.md) | Open WebUI behind the gateway: its assistant that works with your databases, sign-in with the company's account |
 | [The browser](browser.md) | What people send on AI sites |
 | [Observation](observation.md) | A journal without the gateway in the way |
 | [Receipts of the gateway](gateway-receipts.md) | What is written about a request, and a bundle for one employee |

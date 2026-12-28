@@ -24,8 +24,8 @@ DIST — папка с программами (go build -o dist/ ./cmd/...). М�
 чужой пароль, нехватка места и пропавший диск замечены, а прежняя копия цела;
 об убитой на середине копии знают люди, и никто не остался стоять; из порченой
 копии не ставится ничего; чего в копии нет, то названо, и подъёму оно не мешает;
-после подъёма прежние токены, сертификат, пароли и переписка чата, история на
-странице; пределы помнят потраченное до копии, а разрешение, данное до неё, второй
+после подъёма прежние токены, сертификат, вход в чат учётной записью компании
+(п. 158; подставной) и переписка чата, история на странице; пределы помнят потраченное до копии, а разрешение, данное до неё, второй
 раз не срабатывает; журнал сам говорит, что сервер поднят из копии, хранилище
 принимает новое, а проверяющий отличает это от подделки.
 
@@ -58,6 +58,9 @@ PROGRAMS = ("esgate", "esview", "esreceipt", "esmcp", "esapprove", "essetup", "e
 OURS = ("esgate", "esview", "esapprove", "esstore", "escollect", "esmcp-", "eschat", "esgrafana", "esmetrics", "esbackup")
 CHAT = 8447  # на машинах GitHub порт 443 занят, и чат на нём не встал бы
 COPIES = "/mnt/es-copies"
+sys.path.insert(0, ROOT + "/scripts/chat-stub")
+sys.dont_write_bytecode = True
+import signin as company  # подставной вход и браузер человека
 WORD = "correct horse battery staple"  # пароль копий, каким он записан на бумаге
 PG = os.environ.get("ES_PG", "")
 MARK = "Romashka LLP"  # слово, с которым вопрос идёт своей модели, а не в облако
@@ -270,6 +273,41 @@ class Chat:
     def call(self, path, body=None, **headers):
         code, text = self.who.fetch(CHAT, path, body, {**self.head, **headers})
         return json.loads(text) if code == 200 and text.startswith(("{", "[")) else text if code == 200 else {}
+
+
+# Вход учётной записью компании (п. 158): подставной, на этой же машине; УЦ у него свой, и
+# верит ему машина, а не копия сервера.
+SIGNIN, TRUST = "https://localhost:9447", "/usr/local/share/ca-certificates/es-check-signin.crt"
+
+
+def trust(ca):
+    """УЦ входа — в хранилище машины; ca пуст — из него."""
+    if ca:
+        shutil.copyfile(ca, TRUST)
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(TRUST)
+    run("update-ca-certificates", "--fresh", quiet=True)
+
+
+def sign_in_of(work):
+    """Подставной вход: папка — рядом с программами, прежний сервер его с собой не уносит."""
+    home = work + "/signin"
+    run(BIN + "/esgate", "cert", "-name", "localhost", "-dir", home + "/tls", quiet=True)
+    company.setup(home, home + "/tls/gate.crt", home + "/tls/gate.key", ["https://localhost:%d/oauth/oidc/callback" % CHAT], {"admin": "admin@office.example", "ivanov": "ivanov@office.example"})
+    company.start(home)
+    trust(home + "/tls/office-ca.crt")
+    return home
+
+
+def comes(who, name, home):
+    """Человек вошёл в чат учётной записью компании."""
+    me = Chat.__new__(Chat)
+    with open(home + "/browser.crt", "w", encoding="utf-8") as f:
+        f.write(read(ETC + "/tls/office-ca.crt") + read(home + "/tls/office-ca.crt"))
+    token, how = company.browse("https://localhost:%d" % CHAT, "oidc", name, home + "/browser.crt")
+    me.who, me.head, me.how = who, {"Authorization": "Bearer " + token} if token else {}, how
+    return me
 
 
 class Work:
@@ -503,7 +541,12 @@ def first(dist, carry, far):
         paper = me.call("/api/v1/files/", form.encode(), **{"Content-Type": "multipart/form-data; boundary=es"})
         check("answered in the office" in json.dumps(said) and talk.get("id") and paper.get("id"), "a person talks in the chat, keeps the conversation and a document")
         check(agent_reads(admin, me), "and the chat's assistant reads the database for them")
-        state.update(talk=talk["id"], paper=paper["id"])
+        home = sign_in_of(os.path.dirname(dist))
+        # Имя чата — то, которым машина зовёт сама себя: имени офиса здесь нет в DNS.
+        code, text = run(dist + "/install-chat.sh", "--name", "localhost", "--sso", "oidc", "--sso-url", SIGNIN, "--sso-client-id", "chat", "--sso-secret", home + "/client.secret")
+        me = comes(p["ivanov"], "ivanov", home)
+        check(code == 0 and me.how == "in" and me.call("/api/v1/chats/" + talk["id"]).get("id") == talk["id"], "people go over to the company's account, and find their conversations: " + me.how)
+        state.update(talk=talk["id"], paper=paper["id"], signin=home)
         with open(VAR + "/chat/uploads/big.bin", "wb") as f:  # чтобы копия шла не мгновение
             for _ in range(int(os.environ.get("ES_BIG", "300"))):
                 f.write(os.urandom(1 << 20))
@@ -686,6 +729,8 @@ def gone(keep=""):
 def wipe():
     """Следы прежнего прогона и прежнего офиса: и база, и машина хранилища."""
     gone()
+    if os.path.exists(TRUST):
+        trust("")
     if shutil.which("docker"):
         subprocess.run(["docker", "rm", "-fv", FAR], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if PG or subprocess.run(["systemctl", "start", "postgresql"]).returncode == 0:
@@ -702,6 +747,8 @@ def second(dist, carry, state):
     code, text = typing(WORD, install, "--restore", copy, "--plan")
     check(code == 0 and "its services: " in text and WORD not in text and not os.path.exists(ETC), "--plan asks for the password, says what is in the copy and places nothing")
     check(far or all("not in it: " + x in text for x in BESIDE), "and what is not in it")
+    if not far:
+        trust("")  # на новой машине УЦ компании ещё не поставили
     began, restore = time.time(), [install, "--restore", copy, "--password-file", paper(dist), "--yes"]
     if far:
         # Данные сервера — на диске, который уже подключён; связь рвётся посреди подъёма.
@@ -719,6 +766,9 @@ def second(dist, carry, state):
     check(active(*wanted), "every service of the old server runs")
     check(("esmcp-idle: collector: " in left) if far else all(x in left for x in BESIDE[:2] + BESIDE[3:] + ("app: collector: " + BESIDE[2], "idle was turned off on that server")) and not os.path.exists(UNITS + "/esmcp-idle.service"),
           "a system that was removed does not hold it, and is named" if far else "what was beside the copy does not hold it, and is named; what was turned off is off")
+    if not far:
+        check("WARNING: the company's sign-in did not pass the check: " in text and "its certificate is not trusted here" in text and "People sign in to the chat with the company's account, at " + SIGNIN in left,
+              "this machine does not trust the company's sign-in yet: the chat comes back all the same, and the list says what to do")
     owners = {f: (pwd.getpwuid(os.stat(f).st_uid)[0], os.stat(f).st_uid) for f in state["owners"]}
     check(all(owners[f][0] == state["owners"][f][0] for f in owners), "the files belong to the same accounts: %s" % sorted({"%s %d -> %d" % (u, state["owners"][f][1], n) for f, (u, n) in owners.items()}))
     return left
@@ -762,8 +812,12 @@ def after(dist, carry, state, left):
     check(made == [True, True, False, False], "the limit an hour remembers what was spent before the copy: three of five")
 
     if not state["far"]:
-        admin = Chat(p["ivanov"], "admin@office.example", state["chat_password"])
-        me = Chat(p["ivanov"], "ivanov@office.example", "Check-ivanov-1")
+        trust(state["signin"] + "/tls/office-ca.crt")
+        run("systemctl", "restart", "eschat")
+        waits(lambda: p["ivanov"].fetch(CHAT, "/health", tries=1)[0] == 200, 120)
+        admin, me = comes(p["ivanov"], "admin", state["signin"]), comes(p["ivanov"], "ivanov", state["signin"])
+        check(admin.how == me.how == "in" and not Chat(p["ivanov"], "admin@office.example", state["chat_password"]).head,
+              "with the company's authority in the store of this machine, people sign in as before, and the passwords are still closed: %s, %s" % (admin.how, me.how))
         talk, paper = me.call("/api/v1/chats/" + state["talk"]), me.call("/api/v1/files/" + state["paper"] + "/content")
         said = me.call("/api/chat/completions", {"model": "qwen3:8b", "messages": [{"role": "user", "content": "a question in the restored chat"}], "stream": False})
         check(admin.head and "Before the copy" in json.dumps(talk) and "POLARNIK" in paper and "answered in the office" in json.dumps(said), "the chat: the accounts, the conversation, the document, and a new answer")

@@ -319,6 +319,15 @@ if shutil.which("docker"):
                      "databases = pg\nagent_model = qwen3:8b\n[postgres pg]\ndatabase = shop\ntables = public.orders\n"), "--plan", quiet=True)
     check(code == 0 and "install-chat.sh --admin admin@office.example" in text and "--agent-model qwen3:8b" in text and "--database pg" in text.split("install-chat.sh")[1] and
           text.index("install-mcp.sh") < text.index("install-chat.sh"), "the chat gets the databases its section names, after they are there")
+    # Вход учётной записью компании (п. 158) — ключами того же раздела. Сам вход проверяют
+    # scripts/linux-check.py и chat-live.py.
+    secret = write(work + "/sso.secret", "the secret of the chat\n")
+    for keys, want in (("sso = microsoft\nsso_client_id = n1\nsso_tenant = office.example\nsso_secret_file = %s\n" % secret, " --sso microsoft --sso-client-id n1 --sso-secret %s --sso-tenant office.example" % secret),
+                       ("domain = none\nsso = oidc\nsso_client_id = n1\nsso_secret_file = %s\nsso_url = https://login.office.example/realms/office\n" % secret,
+                        " --no-domain --sso oidc --sso-client-id n1 --sso-secret %s --sso-url https://login.office.example/realms/office" % secret),
+                       ("domain = other.example\nsso = no\n", " --domain other.example --no-sso"), ("sso_client_id = n1\n", "go with sso = google, microsoft or oidc")):
+        code, text = run(install, "--answers", write(work + "/chat.ini", OFFICE + "[model]\nurl = http://127.0.0.1:11434\nname = qwen3:8b\n[chat]\nadmin = admin@office.example\n" + keys), "--plan", quiet=True)
+        check((code == 0) == want.startswith(" ") and want in text, "the sign-in of the chat in the answers file:" + want.replace(secret, "FILE"))
 
 # Откат читает журнал базы; без wal_level = logical — отказ с командами, а не
 # сбой на последнем шаге.

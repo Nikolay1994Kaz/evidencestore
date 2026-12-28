@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -197,6 +198,41 @@ func TestCheckChatAgent(t *testing.T) {
 		}
 		if gc := gateConfig(cfg, nil, nil, nil); gc.ChatSteps != c.n || len(gc.ChatAgents) != strings.Count(c.add, "office-agent") {
 			t.Errorf("%s: %d steps and %d assistants reach the gateway", name, gc.ChatSteps, len(gc.ChatAgents))
+		}
+	}
+}
+
+// ⭐ Служба, которой в список вписали домен публичной почты (руками или прежним
+// установщиком), работает как раньше, но -check говорит, что по нему войдёт кто угодно
+// (P-1164). О домене компании — ни слова.
+func TestCheckPublicMailDomain(t *testing.T) {
+	const warning = "a service lets in everybody with a mailbox of a public mail service"
+	for domain, want := range map[string]bool{"gmail.com": true, "Yandex.ru": true, "office.example": false, "": false} {
+		dir, path := policyBench(t)
+		list := filepath.Join(dir, "users.json")
+		raw, err := os.ReadFile(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if domain != "" {
+			raw = []byte(strings.Replace(string(raw), `"vouches"`, `"domain": "`+domain+`", "vouches"`, 1))
+		}
+		if err := os.WriteFile(list, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := loadConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		warnings, lines, err := check(cfg, path)
+		if err != nil {
+			t.Fatalf("%s: %v", domain, err)
+		}
+		if got := strings.Contains(warnings, warning) && strings.Contains(warnings, "service=webui domain="+strings.ToLower(domain)); got != want || !want && strings.Contains(warnings, warning) {
+			t.Errorf("%q: %s", domain, warnings)
+		}
+		if !strings.Contains(strings.Join(lines, "\n"), "service webui names the person by email") {
+			t.Errorf("%q: %q", domain, lines)
 		}
 	}
 }

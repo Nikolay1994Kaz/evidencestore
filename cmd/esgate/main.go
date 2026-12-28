@@ -820,6 +820,10 @@ func check(cfg *Config, path string) (warnings string, lines []string, err error
 				if p.Domain != "" {
 					line += "; people not on the users list too, by an email of " + p.Domain
 				}
+				if users.PublicMail(p.Domain) {
+					log.Warn("a service lets in everybody with a mailbox of a public mail service, and anybody can open one: leave domain out of its entry, and put its people on the users list with their email",
+						"service", p.Name, "domain", p.Domain, "users_file", cfg.UsersFile)
+				}
 				if p.Groups != "" {
 					line += "; their groups in " + p.Groups + " and " + p.GroupIDs
 				}

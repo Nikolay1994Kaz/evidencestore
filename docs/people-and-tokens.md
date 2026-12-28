@@ -184,13 +184,14 @@ sudo esgate users revoke -name ivanov
 
 ```text
 ivanov is off the list: their token stops working within 10s in every service that reads /etc/evidencestore/users.json
+note: webui names people by any email of office.example, on the list or not: if ivanov has an account there, they still ask the models from it. Close the account too: in Open WebUI, Settings > Users, the role pending
 nobody answers for nightly-report now: no service lets it in until another owner is named (esgate users owner -name nightly-report -owner NAME) or it is revoked too
 ```
 
 Then check three things:
 
-1. **Their agent and their scripts.** The second line names the agents that this person answered for. They have stopped. Name another owner, or revoke them too. An agent that stays on the list works again, with its old token, as soon as somebody with the same name is added. The command then warns and names the agent.
-2. **The chat.** If the chat's entry has a `domain`, it may name people who are not on the list. The person then comes back as someone without an entry. Close their account in the chat, or keep their line on the list with an `access` that lacks `llm`.
+1. **Their agent and their scripts.** The last line names the agents that this person answered for. They have stopped. Name another owner, or revoke them too. An agent that stays on the list works again, with its old token, as soon as somebody with the same name is added. The command then warns and names the agent.
+2. **The chat.** If the chat's entry has a `domain`, it may name people who are not on the list. The person then comes back as someone without an entry, and the note above says so. Make their account in the chat pending, or keep their line on the list with an `access` that lacks `llm`. If people [sign in with the company's account](chat.md#when-a-person-leaves), closing that account is not enough for the same day.
 3. **Other machines.** A service on another machine reads its own copy of the file. Copy the file there.
 
 ## A script that runs at night
@@ -312,7 +313,7 @@ What the gateway and the MCP servers ask for:
 - Both the service and the person need this very service in `access` (`llm`, or a server such as `pg-shop`), and neither term may have ended.
 - `-from` is required: addresses or subnets, comma-separated, IPv6 too (`10.0.0.5,10.0.1.0/24`). The token from any other address is refused, because whoever holds a copy of it is not the service.
 - A person without an `email` is never named. No two people share an email, and letter case does not matter.
-- With `-domain office.example` the service may also name people who are not on the list, by an email of that domain. Their name in the receipts is the email before `@`, in lowercase. This holds at the gateway only: an MCP server takes nobody who is not on the list.
+- With `-domain office.example` the service may also name people who are not on the list, by an email of that domain. Their name in the receipts is the email before `@`, in lowercase. This holds at the gateway only: an MCP server takes nobody who is not on the list. The domain has to be one where only the company gives out mailboxes. `add` refuses a public mail service such as gmail.com, mail.ru or outlook.com, because anybody in the world could come in. A list that has one already is read as before, and `esgate -check` warns of it. `esgate users domain -domain office.example` asks about a domain and changes nothing: exit code 3 means a public mail service.
 - `-groups` and `-group-ids` name the headers in which the service names the person's groups. The two go together, and a [rules file](rules.md) can use the groups.
 
 **At the databases** a server acts for the person whom the service named: under their name, by the rules of their department, within their limits. The service itself may do nothing there. A call in which it names nobody is refused. So add a database to the `access` of a service only when its people should work there, and remember that whoever runs the service can name anyone on the list ([Limitations](limitations.md#the-chat-and-the-browser)).
@@ -346,6 +347,7 @@ webui           llm                                                             
 | `esgate users revoke` | Takes an entry off the list |
 | `esgate users issue` | Puts everyone of a CSV on the list and prints their tokens as a CSV |
 | `esgate users list` | Prints the list |
+| `esgate users domain` | Says whether a domain is a public mail service. Changes nothing |
 
 | Option | For | What it does |
 |---|---|---|
