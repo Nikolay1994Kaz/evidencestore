@@ -21,6 +21,11 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/policy"
 )
 
+// loadPatience — сколько ждёт ответа тот, кто не уходит: ответ здесь должен быть, а не
+// быть скоро. Квитанции ложатся на диск по очереди, и на машине с медленным диском
+// (бывают такие и среди машин CI с Windows) в этой очереди стоят и по полминуты.
+const loadPatience = 2 * time.Minute
+
 // ⭐ Всё сразу и вразнобой: сеть то есть, то нет, облако отказывает, рвёт связь до
 // ответа и посреди него, говорит о перегрузке в потоке, думает; люди и агенты
 // спрашивают, часть уходит, не дождавшись, у части в вопросе личное. Что бы ни
@@ -114,8 +119,8 @@ func TestDownUnderARandomLoad(t *testing.T) {
 		}
 	})
 	ask := func(path, body string, hdr map[string]string) {
-		stays, patience := rand.IntN(4) > 0, 30*time.Second // дольше ответа ждать нечего
-		if !stays {                                         // не дождётся
+		stays, patience := rand.IntN(4) > 0, loadPatience
+		if !stays { // не дождётся
 			patience = time.Duration(1+rand.IntN(50)) * time.Millisecond
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), patience)
@@ -392,7 +397,7 @@ func TestDownUnderALoadOverHTTP2(t *testing.T) {
 					path, body = "/openai/responses", `{"model":"gpt-5.2-codex","stream":true,"input":"почини тест"}`
 					hdr["session-id"] = fmt.Sprintf("c-%d-%d", i, n)
 				}
-				stays, patience := rand.IntN(5) > 0, 30*time.Second
+				stays, patience := rand.IntN(5) > 0, loadPatience
 				if !stays {
 					patience = time.Duration(1+rand.IntN(60)) * ms
 				}
