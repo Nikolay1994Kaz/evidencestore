@@ -238,9 +238,30 @@ still_starts() {
 	die "$1 works on what it read earlier, and would not start again with its files as they are now (the reason is above). Correct them and run this script again: nothing is stopped. To go on all the same, stop it first: systemctl stop $1"
 }
 
+# will_start СЛУЖБА ПРОГРАММА НАСТРОЙКИ — до первой остановки: и та программа, которую
+# ставят, пойдёт с файлами службы. Прежний выпуск не знает настроек, которые записал
+# новый: службы останавливались, программы менялись, и шлюз с ними уже не поднимался
+# (P-1182). Спрашивается копия рядом с нынешней: папку выпуска пользователь службы может и
+# не прочесть (/root).
+asked=""
+will_start() {
+	local why rc=0
+	systemctl is-active --quiet "$1" 2>/dev/null || return 0
+	[ -e "$3" ] || return 0
+	asked=$(mktemp "$programs/.$1.XXXXXX")
+	install -m 0755 "$2" "$asked"
+	why=$(as_user "$1" "$asked" -config "$3" -check 2>&1) || rc=$?
+	rm -f "$asked"
+	asked=""
+	[ "$rc" -ne 0 ] || return 0
+	case $why in *"not defined: -check"*) return 0 ;; esac
+	printf '%s\n' "$why" | tail -n 12 | sed 's/^/   /' >&2
+	die "$1 works, and the program this script brings would not start with its settings (the reason is above): nothing is stopped or changed. An earlier release does not know what a later one has written: docs/upgrade.md, \"Going back\", says what to take off first. To go on all the same, stop it: systemctl stop $1"
+}
+
 # Помощник для JSON: настройки читает и пишет python3, а не sed.
 py=$(mktemp)
-trap 'rm -f "$py"' EXIT
+trap 'rm -f "$py" ${asked:+"$asked"}' EXIT
 cat >"$py" <<'PY'
 import ipaddress, json, os, re, socket, ssl, sys, threading, time, urllib.request
 from urllib.parse import urlsplit
@@ -840,7 +861,7 @@ src_esreceipt=$(program esreceipt)
 made=""
 if [ "$tls" = own ]; then
 	made=$(mktemp -d)
-	trap 'rm -rf "$py" "$made"' EXIT
+	trap 'rm -rf "$py" "$made" ${asked:+"$asked"}' EXIT
 	name_args=()
 	for n in "${names[@]}"; do name_args+=(-name "$n"); done
 	"$src_esgate" cert "${name_args[@]}" -dir "$made" >/dev/null || die "the certificate for $(list "${names[@]}") is not made (the reason is above)"
@@ -850,6 +871,8 @@ fi
 if [ "$force" -eq 0 ]; then
 	still_starts esgate esgate "$gate_conf"
 	still_starts esview esview "$view_conf"
+	cmp -s "$src_esgate" "$programs/esgate" || will_start esgate "$src_esgate" "$gate_conf"
+	cmp -s "$src_esview" "$programs/esview" || will_start esview "$src_esview" "$view_conf"
 fi
 
 # Службы прежней установки останавливаются: программы меняются.

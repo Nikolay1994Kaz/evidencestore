@@ -179,6 +179,7 @@ To count what people asked, leave out the requests that another one names in `do
 |---|---|
 | `upstream-unreachable` | There was no connection to the model API: the name, the port, TLS. The request did not leave. A gateway of v0.11.0 or earlier wrote the same for a connection that broke off in the middle of a request, so with an older receipt the API may have got the request |
 | `upstream-broke-off` | The gateway had begun to send the request, and the connection broke off before the answer began. The API may have got the request |
+| `upstream-redirected` | The model API answered with the address of another server (HTTP 3xx) instead of an answer. The gateway does not go there and does not tell the client the address: the token of the client would go along. The log of the gateway names it. `status` is what the API sent; the client got `502` |
 | `client-gone` | The gateway had begun to send the request, and the client left before the answer began |
 | `refused` | The [rules](rules.md) refused the request. It did not leave the office |
 | `not-forwarded` | The request did not leave. Either the client left before the gateway had a connection to the model API, or the request receipt was written and its flush to the disk failed: then the gateway refused the request with `503`. When the head of the chain cannot be written, there is no receipt at all, and the request is refused in the same way |

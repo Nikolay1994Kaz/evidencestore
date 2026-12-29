@@ -94,6 +94,21 @@ func newChatBench(t *testing.T) *chatBench {
 	return b
 }
 
+// part — файл, который install-chat.sh пишет в место at целиком: текст от <<'EOF' до EOF.
+func (b *chatBench) part(at string) string {
+	b.t.Helper()
+	raw, err := os.ReadFile("../../deploy/linux/install-chat.sh")
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(raw), "cat >\""+at+"\" <<'EOF'\n")
+	text, _, ok2 := strings.Cut(rest, "\nEOF\n")
+	if !ok || !ok2 {
+		b.t.Fatalf("install-chat.sh writes no %s", at)
+	}
+	return text + "\n"
+}
+
 // guard — обработчик h, который видит записанное тестом до запуска программы, а тест
 // после него — записанное обработчиком: между ними чужой процесс, и иного порядка
 // детектор гонок не знает.
@@ -598,18 +613,19 @@ func sessionOf(token, key, id string) error {
 	return nil
 }
 
-// chatDB — база чата с людьми rows: номер, роль, когда заведён.
+// chatDB — база чата с людьми rows: номер, роль, когда заведён и, если он входил учётной
+// записью компании, слово company. Почта — номер@office.example.
 func (b *chatBench) chatDB(rows ...string) string {
 	b.t.Helper()
 	os.Remove(b.path("webui.db"))
 	_, errs, code := b.python(append([]string{"-I", "-c", `
 import sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
-c.execute("CREATE TABLE user (id TEXT, role TEXT, created_at INTEGER)")
+c.execute("CREATE TABLE user (id TEXT, email TEXT, role TEXT, oauth JSON, created_at INTEGER)")
 c.execute("CREATE TABLE auth (id TEXT, session_stamp TEXT)")
 for row in sys.argv[2:]:
-    id, role, at = row.split()
-    c.execute("INSERT INTO user VALUES (?, ?, ?)", (id, role, int(at)))
+    id, role, at, *company = row.split()
+    c.execute("INSERT INTO user VALUES (?, ?, ?, ?, ?)", (id, id + "@office.example", role, '{"oidc": {"sub": "1"}}' if company else None, int(at)))
     c.execute("INSERT INTO auth VALUES (?, ?)", (id, "stamp-" + id))
 c.commit()`, b.path("webui.db")}, rows...)...)
 	if code != 0 {
@@ -736,24 +752,33 @@ func TestInstallChatAssistant(t *testing.T) {
 // показывать нельзя.
 func TestInstallChatHasPeople(t *testing.T) {
 	b := newChatBench(t)
-	has := func(what string, want bool) {
+	const somebody, nobody, unknown = 0, 1, 2
+	prog := b.file("accounts.py", b.part("$accounts"))
+	has := func(what string, want int) {
 		t.Helper()
-		if _, errs, code := b.run("has-people", "@webui.db"); (code == 0) != want {
-			t.Errorf("%s: exit %d, %s, want people: %v", what, code, errs, want)
+		if _, errs, code := b.python("-I", prog, b.path("webui.db"), b.path("extra.env")); code != want {
+			t.Errorf("%s: exit %d, %s, want %d", what, code, errs, want)
 		}
 	}
-	has("no database", false)
+	has("no database", nobody)
 	b.chatDB()
-	has("a database without people", false)
+	b.file("extra.env", "# DATABASE_URL=…\nWEBUI_NAME=Office\n")
+	has("a database without people", nobody)
 	b.chatDB("id-user user 1")
-	has("one person", true)
+	has("one person", somebody)
 	b.file("webui.db", strings.Repeat("not a database ", 100))
-	has("a database that cannot be read", true)
+	has("a database that cannot be read", unknown)
 	os.Remove(b.path("webui.db"))
 	if _, errs, code := b.python("-I", "-c", "import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute('CREATE TABLE config (id INTEGER)')", b.path("webui.db")); code != 0 {
 		t.Fatal(errs)
 	}
-	has("a start cut off before the table of people", false)
+	has("a start cut off before the table of people", nobody)
+	for _, elsewhere := range []string{"DATABASE_URL=postgresql://db.office.example/chat", "WEBUI_NAME=Office\n DATABASE_TYPE = postgresql", "DATABASE_HOST=db"} {
+		b.file("extra.env", elsewhere+"\n")
+		has(elsewhere, unknown)
+	}
+	b.file("extra.env", "DATABASE_URL=\n")
+	has("an empty address", nobody)
 }
 
 // ⭐ Доходит ли чат до своих серверов. Токен верен, когда сервер отказывает словами «не
@@ -1137,6 +1162,27 @@ func TestInstallChatChecksTheSignIn(t *testing.T) {
 				return code, strings.Replace(s, `/office",`, `/{tenantid}/v2.0",`, 1)
 			}
 		}, says: "is a sign-in shared by all companies"},
+		"an address without TLS": {change: func(f *fakeSignIn) {
+			d := f.describe
+			f.describe = func(b string) (int, string) {
+				code, s := d(b)
+				return code, strings.Replace(s, `"token_endpoint": "https`, `"token_endpoint": "http://login.office.example/token", "x": "https`, 1)
+			}
+		}, says: "names addresses without TLS (token_endpoint http://login.office.example/token)"},
+		"a page of the person without TLS": {change: func(f *fakeSignIn) {
+			d := f.describe
+			f.describe = func(b string) (int, string) {
+				code, s := d(b)
+				return code, strings.Replace(s, `{"issuer"`, `{"userinfo_endpoint": "http://login.office.example/me", "issuer"`, 1)
+			}
+		}, says: "names addresses without TLS (userinfo_endpoint http://login.office.example/me)"},
+		"without TLS on this machine": {change: func(f *fakeSignIn) {
+			d := f.describe
+			f.describe = func(b string) (int, string) {
+				code, s := d(b)
+				return code, strings.Replace(s, `{"issuer"`, `{"userinfo_endpoint": "http://localhost:8080/me", "issuer"`, 1)
+			}
+		}, says: "it answers", ok: true},
 		"a certificate nobody vouches for": {roots: "empty.crt", says: "its certificate is not trusted here"},
 		"an administrator of the domain":   {admin: "boss@OFFICE.example", says: "it answers", ok: true},
 		"no administrator of the domain":   {admin: "boss@gmail.com", says: "no administrator of the chat has an email of office.example (boss@gmail.com)"},
@@ -1156,6 +1202,7 @@ func TestInstallChatChecksTheSignIn(t *testing.T) {
 		}
 	}
 	srv.Close()
+	os.Remove(b.path("webui.db")) // её мог оставить последний случай: порядок у них любой
 	if out, errs, code := b.run("sso-check", "@chat.json", "@sso.secret", "@webui.db", "@roots.crt"); code == 0 || !strings.Contains(errs, "does not answer as a sign-in") {
 		t.Errorf("a sign-in that is down: exit %d, %s%s", code, out, errs)
 	}
@@ -1183,8 +1230,8 @@ c.commit()`, b.path("webui.db")}
 // Чат ответил не то — сказано, что они остались.
 func TestInstallChatEndsSessions(t *testing.T) {
 	b := newChatBench(t)
-	b.chatDB("id-user user 1", "id-first admin 5", "id-last user 9")
-	var ended []string
+	b.chatDB("id-user user 1", "id-first admin 5", "id-waits pending 6", "id-came pending 7 company", "id-last user 9")
+	var ended, deleted []string
 	broken := false
 	srv := httptest.NewTLSServer(b.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -1194,7 +1241,10 @@ func TestInstallChatEndsSessions(t *testing.T) {
 		id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/sessions/revoke")
 		switch {
 		case r.URL.Path == "/api/v1/users/all" && r.Method == http.MethodGet:
-			fmt.Fprint(w, `{"users": [{"id": "id-first"}, {"id": "id-user"}, {"id": "id-last"}], "total": 3}`)
+			fmt.Fprint(w, `{"users": [{"id": "id-first"}, {"id": "id-user"}, {"id": "id-came"}, {"id": "id-last"}], "total": 4}`)
+		case r.Method == http.MethodDelete:
+			deleted = append(deleted, strings.TrimPrefix(r.URL.Path, "/api/v1/users/"))
+			fmt.Fprint(w, "true")
 		case ok && r.Method == http.MethodPost && !broken:
 			ended = append(ended, id)
 			fmt.Fprint(w, "true")
@@ -1205,8 +1255,16 @@ func TestInstallChatEndsSessions(t *testing.T) {
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
 	out := b.must("end-sessions", u.Port(), "@webui.db", "@session.key")
-	if !slices.Equal(ended, []string{"id-user", "id-last", "id-first"}) || !strings.Contains(out, "are ended, 3 in all") {
+	if !slices.Equal(ended, []string{"id-user", "id-came", "id-last", "id-first"}) || !strings.Contains(out, "are ended, 4 in all") {
 		t.Errorf("ended %q: %s", ended, out)
+	}
+	// Кто ждал одобрения, сам назвал свою почту; кто пришёл учётной записью компании — нет.
+	if !slices.Equal(deleted, []string{"id-waits"}) || !strings.Contains(out, "waited for approval are deleted, 1 in all (id-waits@office.example)") {
+		t.Errorf("deleted %q: %s", deleted, out)
+	}
+	b.chatDB("id-user user 1", "id-first admin 5")
+	if out := b.must("end-sessions", u.Port(), "@webui.db", "@session.key"); strings.Contains(out, "deleted") {
+		t.Errorf("nobody waited: %s", out)
 	}
 	broken = true
 	if out, errs, code := b.run("end-sessions", u.Port(), "@webui.db", "@session.key"); code != 1 || !strings.Contains(out, "are NOT ended") || !strings.Contains(out, "500") || !strings.Contains(out, "run this script again") {

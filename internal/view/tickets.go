@@ -121,6 +121,8 @@ type Carrier struct {
 	Asked   bool      `json:"asked,omitempty"`
 	// Question — вопрос человека, за которым шло действие (только в карточке).
 	Question *Question `json:"question,omitempty"`
+	// via — служба, которая назвала в запросе сотрудника (Entry.Via).
+	via string
 }
 
 // Question — вопрос человека.
@@ -384,16 +386,16 @@ func (ix *Index) ListCarriers(ids []string) (map[string]Carrier, error) {
 	out := map[string]Carrier{}
 	for _, id := range ids {
 		if e := ix.carried[id]; e != nil {
-			out[id] = Carrier{Req: e.Req, User: e.User, Time: e.Time, Session: e.Session, Ticket: e.ticketID()}
+			out[id] = Carrier{Req: e.Req, User: e.User, Time: e.Time, Session: e.Session, Ticket: e.ticketID(), via: e.Via}
 		}
 	}
 	return out, nil
 }
 
 // Question — вопрос человека, за которым шло действие: последний в том же
-// сеансе до запроса c, принёсшего его результат; запрос, который действие попросил
-// (c.Asked), и сам может быть вопросом. nil — сеанса клиент не назвал, или вопроса
-// среди прочитанного нет.
+// сеансе и от той же службы до запроса c, принёсшего его результат; запрос, который
+// действие попросил (c.Asked), и сам может быть вопросом. nil — сеанса клиент не назвал,
+// или вопроса среди прочитанного нет.
 func (ix *Index) Question(c Carrier) (*Question, error) {
 	if c.Session == "" {
 		return nil, nil
@@ -402,7 +404,7 @@ func (ix *Index) Question(c Carrier) (*Question, error) {
 	defer ix.mu.RUnlock()
 	var best *Entry
 	for _, e := range ix.entries {
-		if e.Session == c.Session && e.User == c.User && (e.Req != c.Req || c.Asked) && !e.Time.After(c.Time) && e.asked() && (best == nil || e.Time.After(best.Time)) {
+		if e.Session == c.Session && e.User == c.User && e.Via == c.via && (e.Req != c.Req || c.Asked) && !e.Time.After(c.Time) && e.asked() && (best == nil || e.Time.After(best.Time)) {
 			best = e
 		}
 	}

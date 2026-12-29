@@ -512,5 +512,5 @@ func (c *Core) gate(tool string, args json.RawMessage) error {
 	a := b.Common()
 	a.Outcome, a.Cause = "refused", cause
 	c.Note(tool, b, why)
-	return why
+	return fmt.Errorf("action %s was %w", a.ActionID, why)
 }

@@ -1139,6 +1139,9 @@ func (g *Gateway) observe(resp *http.Response) error {
 	} else if err := g.cloudSaid(route, ex, resp, raw); err != nil {
 		return err
 	}
+	if err := redirected(resp); err != nil {
+		return err
+	}
 	// Пометка в конце ответа (note.go): тело клиенту меняется, Content-Length
 	// — уже не тот. Квитанцию пишет watched — по телу модели, без пометки.
 	if body := noted(resp, ex); body != nil {
@@ -1149,20 +1152,52 @@ func (g *Gateway) observe(resp *http.Response) error {
 	return nil
 }
 
-// upstreamFailed — до модели не дошли или ответа от неё не было.
+// movedError — API модели ответил «иди туда» (redirected).
+type movedError struct {
+	status int
+	to     string
+}
+
+func (e *movedError) Error() string {
+	return fmt.Sprintf("it answered %d and sent the request on to %s, and the gateway does not pass that on: a client that follows it takes the question, the sender's email and the token there. If the address is right, name it as the route's upstream", e.status, e.to)
+}
+
+// redirected — ответ API с перенаправлением: ошибка *movedError, иначе nil. Клиенту
+// такой ответ не уходит (P-1184): Open WebUI и многие другие идут по нему сами, мимо
+// шлюза, и несут чужому серверу весь вопрос, токен и почту сотрудника — всё, что шлюз
+// с запроса наружу снимает (rewrite). Сам шлюз туда не идёт: куда уходят вопросы,
+// решают его настройки. 304 — не перенаправление.
+func redirected(resp *http.Response) error {
+	if resp.StatusCode/100 != 3 || resp.StatusCode == http.StatusNotModified {
+		return nil
+	}
+	to := "an address it does not name"
+	if u, err := resp.Location(); err == nil {
+		to = clipUTF8(u.Scheme+"://"+u.Host+u.EscapedPath(), 200) // без строки запроса: в ней бывают ключи
+	}
+	return &movedError{resp.StatusCode, to}
+}
+
+// upstreamFailed — до модели не дошли, ответа от неё не было или он — «иди туда»
+// (redirected).
 func (g *Gateway) upstreamFailed(w http.ResponseWriter, r *http.Request, err error) {
 	ctx := r.Context()
 	ex, _ := ctx.Value(exchangeKey{}).(*exchange)
 	list, _ := ctx.Value(listKey{}).(*listAsk)
+	var moved *movedError
 	if !errors.Is(err, errAgain) {
 		kind, t := outcomeUnreachable, ctx.Value(targetKey{}).(*target)
-		if cause := context.Cause(ctx); cause != nil && cause != errListLate && cause != errTrial {
+		if errors.As(err, &moved) {
+			kind = outcomeRedirected
+		} else if cause := context.Cause(ctx); cause != nil && cause != errListLate && cause != errTrial {
 			kind = outcomeClientGone // клиент ушёл, не дождавшись заголовков ответа
 		} else if ex != nil && ex.left {
 			kind = outcomeBrokeOff
 		}
 		switch {
 		case ex == nil:
+		case moved != nil:
+			ex.failure, ex.watch = kind, nil // ответ был: status — его
 		case kind != outcomeClientGone:
 			ex.failure, ex.status, ex.watch = kind, 0, nil // заголовки без ответа (begin) — не ответ
 		case !ex.left:
@@ -1170,6 +1205,7 @@ func (g *Gateway) upstreamFailed(w http.ResponseWriter, r *http.Request, err err
 		case ex.status == 0:
 			ex.failure = kind
 		}
+		// «Иди туда» — не обрыв (faultOf): облако ответило.
 		if kind != outcomeClientGone && !ex.local() {
 			g.cloudBroke(t.route, ex, faultOf(err))
 		}
@@ -1186,6 +1222,8 @@ func (g *Gateway) upstreamFailed(w http.ResponseWriter, r *http.Request, err err
 		list.saved.write(w)
 	case ex != nil && ex.down != nil:
 		refuse(w, http.StatusBadGateway, "api_error", g.ownGone(ex))
+	case moved != nil:
+		refuse(w, http.StatusBadGateway, "api_error", movedText)
 	default:
 		refuse(w, http.StatusBadGateway, "api_error", unreachableText)
 	}
@@ -1637,6 +1675,9 @@ const (
 	// outcomeNotForwarded — запрос не отправлен: его квитанция не сбросилась на диск,
 	// или клиент ушёл раньше, чем шлюз соединился с моделью.
 	outcomeNotForwarded = "not-forwarded"
+	// outcomeRedirected — API ответил перенаправлением: запрос до него дошёл, а ответ
+	// клиенту не ушёл (redirected). Status — каким он ответил.
+	outcomeRedirected = "upstream-redirected"
 )
 
 // responseBody — тело квитанции ответа.

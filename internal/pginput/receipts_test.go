@@ -383,6 +383,8 @@ func TestOutcomesRaiseAlertsOnce(t *testing.T) {
 		`{"outcome":"refused","cause":"needs-approval","agent":"bot","rows":120}`,
 		`{"outcome":"refused","cause":"not-approved","agent":"bot"}`,
 		`{"outcome":"refused","cause":"denied","agent":"bot"}`,
+		// «Попробовать снова» в чате (P-1191): сказано тому, кто нажал.
+		`{"outcome":"refused","cause":"asked-again","agent":"ivanov","via":"webui","repeats":"a-0"}`,
 	} {
 		g.sign("esmcp.jsonl", outcome("a-1", b))
 	}

@@ -182,8 +182,8 @@ func (c *Core) reads(lim Limits) (rows int, size int64, alerted time.Time, err e
 	return rows, size, alerted, nil
 }
 
-// readRefused — чтение за пределом: квитанция отказа и ответ агенту. rows, size
-// — отдано до него.
+// readRefused — чтение за пределом: квитанция отказа и ответ агенту, с её номером
+// (Note). rows, size — отдано до него.
 func (c *Core) readRefused(tool string, b Body, lim Limits, rows int, size int64, alerted time.Time) error {
 	a := b.Common()
 	a.Outcome, a.Cause = "refused", CauseReadLimit
@@ -196,7 +196,7 @@ func (c *Core) readRefused(tool string, b Body, lim Limits, rows int, size int64
 	}
 	why := fmt.Errorf("the reads of this agent gave %d rows and %d KB in the last %s%s; the limit is %s. Nothing of this read is given", rows, kb(size), span(lim.Window), this, lim.readLimit())
 	c.note(tool, b, why)
-	return fmt.Errorf("refused: %w. Do not split it into smaller reads and do not retry in a loop: ask for a total instead of the rows, or ask a person", why)
+	return fmt.Errorf("action %s was refused: %w. Do not split it into smaller reads and do not retry in a loop: ask for a total instead of the rows, or ask a person", a.ActionID, why)
 }
 
 // readLimit — предел чтений словами: «2000 rows and 500 KB in 1h».

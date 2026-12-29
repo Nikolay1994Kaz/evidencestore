@@ -103,6 +103,9 @@ type Step struct {
 	// decision — решение человека, по которому действие идёт (UseApproval);
 	// nil — без одобрения.
 	decision *approval.Decision
+	// overtaken — намерение записано, но на том же месте разговора раньше начал другой
+	// его человек (again.go): действию дальше не идти, и причина — эта.
+	overtaken error
 }
 
 // ActionID — номер действия: в квитанциях, в ответе агенту; у системы — ключ
@@ -115,6 +118,8 @@ func (st *Step) ActionID() string { return st.b.Common().ActionID }
 // undo, если действие откатывает другое (Undoes), иначе intent. Без файла
 // квитанций — ничего. Не записалось — действия не должно быть. Действие идёт
 // по одобрению человека — решение, как его подписал esapprove, в намерении.
+// Ошибка — и когда тот же вопрос чата раньше взялся делать другой человек того же
+// разговора: словами адаптера о ней не скажут, их даст ядро (Act).
 func (st *Step) Intent(refs ...gateway.Ref) error {
 	step := alert.StepIntent
 	if st.b.Common().Undoes != "" {
@@ -128,7 +133,8 @@ func (st *Step) Intent(refs ...gateway.Ref) error {
 		return err
 	}
 	st.intent = true
-	return nil
+	st.overtaken = st.c.askedAgain(st.b)
+	return st.overtaken
 }
 
 // Budget — сколько строк действие может изменить: меньшее из предела одного
@@ -301,7 +307,9 @@ func (c *Core) Act(ctx context.Context, tool string, b Body, fn func(*Step) erro
 	if err == nil {
 		stage = StageRan
 		if err = c.askedAgain(b); err == nil {
-			err = fn(st)
+			if err = fn(st); st.overtaken != nil {
+				err = st.overtaken
+			}
 		}
 		if st.notStarted && !st.intent {
 			return err
@@ -391,8 +399,14 @@ func (c *Core) roleRefused(b Body) {
 // PostgreSQL — чтение, вышедшее из своей транзакции, escaped) адаптер ставит
 // сам. Квитанция не записалась — ERROR в журнал; что сказать агенту, решает
 // адаптер.
-func (c *Core) Note(tool string, b Body, err error) {
+//
+// Отдаёт слова агенту о вызове, который не пошёл: err с номером квитанции. Номер нужен в
+// любом ответе на вызов, о котором есть квитанция: по нему шлюз перед моделью узнаёт, что
+// ответ она получила (llmgate, actionids.go). Об отказе без номера страница руководителя
+// говорила, что модель его не видела (P-1186).
+func (c *Core) Note(tool string, b Body, err error) error {
 	c.note(tool, b, err)
+	return fmt.Errorf("action %s did not run: %w", b.Common().ActionID, err)
 }
 
 // note — Note, который говорит, записалась ли квитанция (Read).

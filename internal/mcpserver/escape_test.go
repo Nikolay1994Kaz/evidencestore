@@ -140,7 +140,7 @@ func TestReadThatEndsItsTransactionIsAnAction(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "receipts.jsonl")
 		s := serverOn(t, db, path, nil)
 		text, isErr := callText(t, s, "query", `{"sql":"SELECT 1 FROM docs"}`)
-		if !isErr || !strings.Contains(text, "the read a-1 left the server's transaction") {
+		if !isErr || !strings.Contains(text, "action a-1 left the server's transaction") {
 			t.Fatalf("%c: %v %s", after, isErr, text)
 		}
 		if rc := receipts(t, path); len(rc) != 1 || rc[0].Tool != "query" || rc[0].Outcome != "escaped" || rc[0].Cause != CauseEscaped {

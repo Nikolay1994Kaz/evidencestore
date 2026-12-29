@@ -264,6 +264,7 @@ const ERRORS = {
   "server_error": "сбой на стороне модели",
   "upstream-unreachable": "модель недоступна",
   "upstream-broke-off": "обрыв связи до ответа",
+  "upstream-redirected": "модель отослала на другой адрес",
   "client-gone": "клиент не дождался ответа",
   "no-response": "ответа не было",
   "not-forwarded": "запрос не отправлен",

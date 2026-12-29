@@ -290,6 +290,8 @@ func alertOf(cfg *Config, e mcpcore.Entry, r gateway.Receipt) (alert.Event, bool
 			e.Agent, ev.Action.Through(), at, where, n, plural(n, unit), over, undone)
 	case mcpcore.CauseNotApproved, mcpcore.CauseDenied, mcpcore.CauseRepeated:
 		return ev, false // о том, чем кончилось первое такое же, людям уже сказано
+	case mcpcore.CauseAskedAgain:
+		return ev, false // «Попробовать снова» в чате: сказано тому, кто нажал (P-1191)
 	case mcpcore.CauseRate:
 		if !e.Alerted {
 			return ev, false

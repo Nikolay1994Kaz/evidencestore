@@ -95,8 +95,8 @@
   {
    "name": "D12 список моделей кончает череду отказов",
    "file": "internal/llmgate/down.go",
-   "old": "\tg.cloudFound(r)\n\tif a == nil {\n",
-   "new": "\tg.cloudFound(r)\n\tif c := g.clouds.of[r.Path]; c != nil {\n\t\tc.mu.Lock()\n\t\tclear(c.models)\n\t\tc.mu.Unlock()\n\t}\n\tif a == nil {\n"
+   "old": "\tg.cloudFound(r)\n\tif err := redirected(resp); err != nil {\n",
+   "new": "\tg.cloudFound(r)\n\tif c := g.clouds.of[r.Path]; c != nil {\n\t\tc.mu.Lock()\n\t\tclear(c.models)\n\t\tc.mu.Unlock()\n\t}\n\tif err := redirected(resp); err != nil {\n"
   },
   {
    "name": "D13 не отвечает одна модель — уходят вопросы ко всем",

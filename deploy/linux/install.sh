@@ -413,6 +413,19 @@ def absent(path):
     return bool(path) and not os.path.isfile(path)
 
 
+def key_file(section, k, v, flag, *kept):
+    """Параметр с файлом ключа. Справка велит удалять такие файлы после установки: файла
+    уже нет, а копия, которую установщик оставил себе, на месте — берётся она (P-1189)."""
+    if not v.get(k):
+        return []
+    if not absent(v[k]):
+        return [flag, v[k]]
+    for at in kept:
+        if os.path.isfile(at):
+            return [flag, at]
+    stop("[%s]: %s = %s: no such file" % (section, k, v[k]))
+
+
 def plan(sections, have, here):
     """Команды по порядку: (что это, команда, её разделы, её службы). Проверяется
     всё, что можно проверить до первой записи: половина офиса хуже, чем отказ
@@ -451,8 +464,7 @@ def plan(sections, have, here):
         args += ["--local-model", model["url"]]
         if model.get("name"):
             args += ["--private-model", model["name"]]
-        if model.get("key_file"):
-            args += ["--local-model-key", model["key_file"]]
+        args += key_file("model", "key_file", model, "--local-model-key", ETC + "/esgate/local-model.key")
         for w in words(model.get("words")):
             args += ["--term", w]
         if model.get("when_down"):
@@ -540,16 +552,15 @@ def plan(sections, have, here):
         if chat.get("admin"):
             a += ["--admin", chat["admin"]]
         if model is not None:
-            a += ["--local-model", model["url"]]
-            if model.get("key_file"):
-                a += ["--local-model-key", model["key_file"]]
+            a += ["--local-model", model["url"]] + key_file("model", "key_file", model, "--local-model-key", ETC + "/chat/local-model.key", ETC + "/esgate/local-model.key")
         for m in words(chat.get("models")):
             a += ["--model", m]
         for k, flag in (("default_model", "--default-model"), ("language", "--language"), ("contact", "--contact"), ("port", "--port"),
-                        ("embeddings", "--embeddings"), ("cloud_url", "--cloud"), ("cloud_key_file", "--cloud-key"), ("cloud_group", "--cloud-group"), ("cloud_limit", "--cloud-limit"),
+                        ("embeddings", "--embeddings"), ("cloud_url", "--cloud"), ("cloud_group", "--cloud-group"), ("cloud_limit", "--cloud-limit"),
                         ("agent_model", "--agent-model"), ("agent_steps", "--agent-steps")):
             if chat.get(k):
                 a += [flag, chat[k]]
+        a += key_file("chat", "cloud_key_file", chat, "--cloud-key", ETC + "/chat/cloud.key")
         for m in words(chat.get("cloud_models")):
             a += ["--cloud-model", m]
         if chat.get("cloud_url"):
@@ -570,7 +581,9 @@ def plan(sections, have, here):
             stop("[chat]: sso_client_id, sso_secret_file, sso_tenant and sso_url go with sso = google, microsoft or oidc")
         elif sso:
             a += ["--sso", sso]
-            for k, flag in (("sso_client_id", "--sso-client-id"), ("sso_secret_file", "--sso-secret"), ("sso_tenant", "--sso-tenant"), ("sso_url", "--sso-url")):
+            a += ["--sso-client-id", chat["sso_client_id"]] if chat.get("sso_client_id") else []
+            a += key_file("chat", "sso_secret_file", chat, "--sso-secret", ETC + "/chat/sso.secret")
+            for k, flag in (("sso_tenant", "--sso-tenant"), ("sso_url", "--sso-url")):
                 if chat.get(k):
                     a += [flag, chat[k]]
         # Базы чата — весь список: чего в нём нет, а у чата есть, снимается. Без строки

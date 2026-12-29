@@ -177,8 +177,8 @@
   {
    "name": "M30 отказ чтения по пользователю — без квитанции",
    "file": "internal/mcp1c/mcp1c.go",
-   "old": "\t\t\trc.Cause = mcpcore.CauseRole\n\t\t\ts.core.Note(tool, rc, err)\n",
-   "new": "\t\t\trc.Cause = mcpcore.CauseRole\n"
+   "old": "\t\t\treturn \"\", 0, mcpcore.Noted(s.core.Note(tool, rc, err))\n",
+   "new": "\t\t\treturn \"\", 0, mcpcore.Noted(fmt.Errorf(\"action %s did not run: %w\", rc.ActionID, err))\n"
   },
   {
    "name": "M31 пользователь сверяется только раз",

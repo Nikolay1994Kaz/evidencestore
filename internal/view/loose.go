@@ -11,6 +11,11 @@ package view
 // попросила действие: последний в этом разговоре у того же человека до действия
 // (Carrier.Asked). Не раньше looseGap: модель просит инструмент сразу, и запрос
 // часовой давности о другом.
+//
+// ТОЛЬКО ИЗ ЧАТА (P-1186). Номер разговора в запросе с личным токеном — слова того, кто
+// его шлёт: так за удалением заказов встал бы вопрос «поправь опечатку». За действием из
+// чата (Via) стоят только запросы, которые назвал той же службе он же, — и вопрос, и
+// тот, что принёс результат.
 
 import (
 	"cmp"
@@ -21,10 +26,10 @@ import (
 )
 
 // Loose — действие, для которого запроса с его результатом нет: чьё оно, в каком
-// разговоре и когда шло.
+// разговоре какой службы и когда шло.
 type Loose struct {
-	ID, User, Session string
-	At                time.Time
+	ID, User, Session, Via string
+	At                     time.Time
 }
 
 const (
@@ -40,8 +45,13 @@ const (
 
 // asks — запрос e мог попросить действие x того же разговора.
 func (e *Entry) asks(x Loose) bool {
-	return e.User == x.User && slices.Contains(workClasses, e.Class) && !e.Time.After(x.At) && x.At.Sub(e.Time) <= looseGap
+	return e.User == x.User && e.Via == x.Via && slices.Contains(workClasses, e.Class) && !e.Time.After(x.At) && x.At.Sub(e.Time) <= looseGap
 }
+
+// sqlVia — служба, которая назвала сотрудника, из квитанции запроса: своего столбца у неё
+// нет. Кавычка без обратной черты перед ней бывает в JSON только у самих ключей и значений,
+// и текстом вопроса такого не подделать.
+const sqlVia = `coalesce(substring(request from '"via":"([^"]*)"'), '')`
 
 // ListAskers — запросы, в ответ на которые модель попросила действия acts, по их
 // номерам.
@@ -62,7 +72,7 @@ func (ix *Index) ListAskers(acts []Loose) (map[string]Carrier, error) {
 		}
 		for _, x := range bySession[e.Session] {
 			if c, ok := out[x.ID]; e.asks(x) && (!ok || e.Time.After(c.Time) || e.Time.Equal(c.Time) && e.Req > c.Req) {
-				out[x.ID] = Carrier{Req: e.Req, User: e.User, Time: e.Time, Session: e.Session, Ticket: e.ticketID(), Asked: true}
+				out[x.ID] = Carrier{Req: e.Req, User: e.User, Time: e.Time, Session: e.Session, Ticket: e.ticketID(), Asked: true, via: e.Via}
 			}
 		}
 	}
@@ -76,17 +86,17 @@ func (p *PG) ListAskers(acts []Loose) (map[string]Carrier, error) {
 	}
 	rows := make([]string, len(acts))
 	for i, x := range acts {
-		rows[i] = fmt.Sprintf("(%s, %s, %s, %s)", lit(x.ID), lit(x.Session), lit(x.User), ts(x.At))
+		rows[i] = fmt.Sprintf("(%s, %s, %s, %s, %s)", lit(x.ID), lit(x.Session), lit(x.User), lit(x.Via), ts(x.At))
 	}
-	res, err := p.query(fmt.Sprintf(`SELECT a.id, r.req, r.user_name, (extract(epoch from r.asked_at)*1000000)::bigint, r.session, r.ticket
-FROM (VALUES %s) AS a(id, session, who, at) CROSS JOIN LATERAL (SELECT req, user_name, asked_at, session, ticket FROM %s.requests
-WHERE session <> '' AND session = a.session AND user_name = a.who AND class = ANY(%s) AND asked_at <= a.at AND asked_at >= a.at - interval '%d seconds'
-ORDER BY asked_at DESC, req DESC LIMIT 1) AS r`, strings.Join(rows, ", "), p.s, textArray(workClasses), int(looseGap/time.Second)))
+	res, err := p.query(fmt.Sprintf(`SELECT a.id, r.req, r.user_name, (extract(epoch from r.asked_at)*1000000)::bigint, r.session, r.ticket, a.via
+FROM (VALUES %s) AS a(id, session, who, via, at) CROSS JOIN LATERAL (SELECT req, user_name, asked_at, session, ticket FROM %s.requests
+WHERE session <> '' AND session = a.session AND user_name = a.who AND class = ANY(%s) AND asked_at <= a.at AND asked_at >= a.at - interval '%d seconds' AND %s = a.via
+ORDER BY asked_at DESC, req DESC LIMIT 1) AS r`, strings.Join(rows, ", "), p.s, textArray(workClasses), int(looseGap/time.Second), sqlVia))
 	if err != nil {
 		return nil, dbError{err}
 	}
 	for _, r := range res[0].Rows {
-		out[str(r[0])] = Carrier{Req: str(r[1]), User: str(r[2]), Time: micros(r[3]), Session: str(r[4]), Ticket: str(r[5]), Asked: true}
+		out[str(r[0])] = Carrier{Req: str(r[1]), User: str(r[2]), Time: micros(r[3]), Session: str(r[4]), Ticket: str(r[5]), Asked: true, via: str(r[6])}
 	}
 	return out, nil
 }
@@ -97,7 +107,7 @@ func (s *Server) loose(acts []Action) {
 	var ask []Loose
 	for _, a := range acts {
 		if a.From == nil && a.Via != "" && a.Session != "" && len(ask) < maxLoose {
-			ask = append(ask, Loose{ID: a.ID, User: a.Agent, Session: a.Session, At: a.Time})
+			ask = append(ask, Loose{ID: a.ID, User: a.Agent, Session: a.Session, Via: a.Via, At: a.Time})
 		}
 	}
 	from, err := s.src.ListAskers(ask)

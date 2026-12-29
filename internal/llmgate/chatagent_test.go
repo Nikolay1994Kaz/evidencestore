@@ -357,6 +357,29 @@ func TestAssistantNoteNextToTheOther(t *testing.T) {
 	}
 }
 
+// ⭐ Имя одного сервера — начало имени другого: инструмент — того, чьё начало длиннее, в
+// каком бы порядке их ни назвали (P-1187).
+func TestWhoseToolItIs(t *testing.T) {
+	for _, servers := range [][]string{{"shop", "shop_archive"}, {"shop_archive", "shop"}} {
+		a := &ChatAgent{Model: "m", Servers: servers}
+		for _, x := range []struct {
+			tools []string
+			lost  []string
+		}{
+			{[]string{"shop_query", "shop_archive_query"}, nil},
+			{[]string{"shop_archive_query"}, []string{"shop"}},
+			{[]string{"shop_query", "web_search"}, []string{"shop_archive"}},
+			{[]string{"shop_archive"}, []string{"shop_archive"}}, // инструмент archive сервера shop
+			{[]string{"shopping_list"}, servers},
+			{nil, servers},
+		} {
+			if got := a.without([]byte(agentBody(x.tools, msgAsk))); !slices.Equal(got, x.lost) {
+				t.Errorf("%v with the tools %v: lost %v, want %v", servers, x.tools, got, x.lost)
+			}
+		}
+	}
+}
+
 func TestToolPrefix(t *testing.T) {
 	for id, want := range map[string]string{"pg-shop": "pg-shop_", "1c.buh": "1c_buh_", "ЦРМ": "____", "a_b": "a_b_"} {
 		if got := toolPrefix(id); got != want {

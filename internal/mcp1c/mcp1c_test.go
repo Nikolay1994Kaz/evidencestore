@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/alert"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/llmgate"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore/coretest"
 )
@@ -513,10 +515,16 @@ func TestSharedUser(t *testing.T) {
 			if len(e.f.sent()) != 0 {
 				t.Fatal("the action went to 1C")
 			}
-			if text, isErr, _ := e.call(t, context.Background(), "query", `{"text":"ВЫБРАТЬ 1"}`); !isErr || !strings.Contains(text, c.want) {
-				t.Fatalf("query: %v %s", isErr, text)
+			read, isErr, _ := e.call(t, context.Background(), "query", `{"text":"ВЫБРАТЬ 1"}`)
+			if !isErr || !strings.Contains(read, c.want) {
+				t.Fatalf("query: %v %s", isErr, read)
 			}
 			rs := e.receipts(t)
+			for i, said := range []string{text, read} { // номер квитанции — в словах модели (P-1186)
+				if raw, _ := json.Marshal(said); !slices.Equal(llmgate.ActionsIn(raw), []string{rs[i].body.ActionID}) {
+					t.Errorf("call %d names no receipt %s: %s", i+1, rs[i].body.ActionID, said)
+				}
+			}
 			if len(rs) != 2 || rs[0].body.Cause != mcpcore.CauseRole || !rs[0].body.Alerted || rs[1].body.Cause != mcpcore.CauseRole {
 				t.Fatalf("receipts: %s", bodies(rs))
 			}

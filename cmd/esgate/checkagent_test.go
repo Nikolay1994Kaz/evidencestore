@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,6 +106,19 @@ func TestCheckAgent(t *testing.T) {
 		if code, out, errs := run(full...); code != want.code || !strings.Contains(out, want.text) {
 			t.Errorf("%s: %d\n%s%s", m, code, out, errs)
 		}
+	}
+	// Ответ «иди туда» — отказ: у чужого сервера не должны оказаться ни токен, ни почта
+	// (P-1184).
+	asked := 0
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked++ }))
+	defer other.Close()
+	moved := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, strings.Replace(other.URL, "127.0.0.1", "localhost", 1)+"/v1?key=SECRET", http.StatusTemporaryRedirect)
+	}))
+	defer moved.Close()
+	if code, out, errs := run(append(slices.Clone(full), "-url", moved.URL)...); code != 1 || asked != 0 || strings.Contains(out+errs, "SECRET") ||
+		!strings.Contains(out, "the model did not answer: 307 Temporary Redirect: it sends the request on to http://localhost:") {
+		t.Errorf("a redirect: %d, the other server was asked %d times\n%s%s", code, asked, out, errs)
 	}
 	// Имя, которое сюда не ведёт, а соединение — на названный адрес: сертификат — на имя.
 	mode = "good"

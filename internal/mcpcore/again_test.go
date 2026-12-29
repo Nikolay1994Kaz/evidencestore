@@ -39,6 +39,13 @@ func doing(c *Core, where talk, undoes string, end func(*Step) error) (id string
 	return b.ActionID, ran, err
 }
 
+// colleague — ядро другого человека того же сервера.
+func colleague(c *Core) *Core {
+	other := &fakeAdapter{settings: c.adapter.Settings()}
+	other.settings.Agent = "petrova"
+	return New(Config{}, other)
+}
+
 // says — в словах агенту есть text.
 func says(err error, text string) bool { return err != nil && strings.Contains(err.Error(), text) }
 
@@ -106,12 +113,28 @@ func TestAnAnswerGivenAgainChangesNothing(t *testing.T) {
 	run("two, again", inTalk("c5", "", "f3"), "", made, "two")
 	run("the undo again", inTalk("c5", "f1", "f4"), ids["and more"], made, "the undo of the first")
 
-	// Другой человек того же чата.
-	other := &fakeAdapter{settings: c.adapter.Settings()}
-	other.settings.Agent = "petrova"
-	if _, ran, err := doing(New(Config{}, other), inTalk("c1", "", "a9"), "", made); !ran {
-		t.Errorf("another person at the same place: %v", err)
+	// Разговор открыт коллеге: под чужим ответом та же кнопка, и второй раз данные не
+	// меняет никто. Кто был первым, агенту не говорится.
+	mine := c
+	c = colleague(c)
+	run("another person of the conversation", inTalk("c1", "", "a9"), "", made, "the first")
+	if _, _, err := doing(c, inTalk("c1", "a1", "a9"), "", made); !says(err, "answered before, to another person of this conversation, and") || says(err, "support-bot") {
+		t.Errorf("the words to another person: %v", err)
 	}
+	run("another person asks the next question", inTalk("c1", "a5", "a11"), "", made, "")
+	c = mine
+	run("and the first one asks it again", inTalk("c1", "a5", "a12"), "", made, "another person asks the next question")
+	if _, _, err := doing(c, inTalk("c1", "a1", "a13"), "", made); says(err, "another person") {
+		t.Errorf("the words about one's own answer: %v", err)
+	}
+	// Копия разговора у другого человека — его разговор: вопрос в ней — его.
+	c = colleague(c)
+	run("another person's copy of the conversation", inTalk("copy-2", "a1", "a14"), "", made, "")
+	run("they come back to the shared one: the last of the two answers is named", inTalk("c1", "a1", "a18"), "", made, "another person's copy of the conversation")
+	run("another person's chat that names no conversation", inTalk("", "a7", "a15"), "", made, "")
+	c = mine
+	run("no conversation is named, the same place", inTalk("", "a7", "a16"), "", made, "")
+	run("no conversation is named, the place of another person's one", inTalk("", "a5", "a17"), "", made, "")
 
 	c = open()
 	run("after a restart", inTalk("c1", "", "a7"), "", made, "the first")
@@ -156,12 +179,15 @@ func TestAnAnswerCutOffInTheMiddle(t *testing.T) {
 	if _, ran, err := doing(c, inTalk("c1", "a1", "a3"), "", made); !ran {
 		t.Fatalf("the next question: %v", err)
 	}
-	// Копию разговора открывает и другой человек: чужое оборванное действие — не его.
-	other := &fakeAdapter{settings: c.adapter.Settings()}
-	other.settings.Agent = "petrova"
-	if _, ran, err := doing(New(Config{}, other), inTalk("c1", "", "a5"), "", made); !ran {
-		t.Fatalf("another person at the same place: %v", err)
+	// Разговор открыт коллеге: чужое действие могло и сделаться — или ещё идёт.
+	if _, ran, err := doing(colleague(c), inTalk("c1", "", "a5"), "", made); ran || !says(err, "action a-1 (it is still running, or it was cut off in the middle: its outcome is not known yet)") {
+		t.Fatalf("another person of the conversation: ran %v: %v", ran, err)
 	}
+	cut("a-0", inTalk("c0", "a1", "a6"))
+	if _, ran, err := doing(colleague(c), inTalk("copy", "a1", "a7"), "", made); !ran {
+		t.Fatalf("another person's copy of the conversation: %v", err)
+	}
+	a.set("a-0", "failed")
 	a.set("a-1", "failed")
 	if _, ran, err := doing(c, inTalk("c1", "", "a4"), "", made); !ran {
 		t.Fatalf("the system says that nothing was made: %v", err)
@@ -172,6 +198,103 @@ func TestAnAnswerCutOffInTheMiddle(t *testing.T) {
 	if _, ran, err := doing(c, inTalk("c2", "", "b2"), "", made); ran || !says(err, "action a-2 at ") {
 		t.Fatalf("the system says that it was made: ran %v: %v", ran, err)
 	}
+}
+
+// ⭐ Двое нажали «Попробовать снова» разом: обе проверки прошли, пока ни один ничего не
+// сделал. Меняет данные тот, чьё намерение записано раньше, а второй останавливается за
+// своим намерением, до изменения; что бы ни сказал о намерении адаптер, агенту — слова
+// ядра.
+func TestTwoPeopleAskAgainAtOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	c := coreOn(t, path, Limits{RowLimit: 50})
+	ref := gateway.Ref{Source: "postgres", Subject: "8"}
+	// both ведёт действие первого; второй начинает, когда первый проверку уже прошёл.
+	both := func(talk string, first func(st *Step, second func(func(*Step) error) error) error) (errs [2]error, ids [2]string) {
+		t.Helper()
+		other := colleague(c)
+		c.talk, other.talk = inTalk(talk, "", "a1"), inTalk(talk, "", "b1")
+		a, b := &sqlBody{SQL: "UPDATE"}, &sqlBody{SQL: "UPDATE"}
+		errs[0] = c.Act(context.Background(), "execute", a, func(st *Step) error {
+			return first(st, func(fn func(*Step) error) error {
+				errs[1] = other.Act(context.Background(), "execute", b, fn)
+				return errs[1]
+			})
+		})
+		return errs, [2]string{a.ActionID, b.ActionID}
+	}
+	changed := 0
+	change := func(st *Step) error {
+		if err := st.Intent(ref); err != nil {
+			return fmt.Errorf("the action's receipt could not be written, so the action did not run: %w", err)
+		}
+		changed++
+		return made(st)
+	}
+	stoppedBy := func(what string, err error, id, words string) {
+		t.Helper()
+		var last map[string]any
+		for _, o := range outcomesIn(t, path) {
+			if o["cause"] == CauseAskedAgain {
+				last = o
+			}
+		}
+		if !says(err, "refused and rolled back, nothing changed: this question was answered before, to another person of this conversation, and") || !says(err, words) || says(err, "receipt could not be written") ||
+			changed != 1 || last["outcome"] != "refused" || last["repeats"] != id {
+			t.Fatalf("%s: %d changes, %v; the outcome %v, want it stopped because of %s", what, changed, err, last, id)
+		}
+		changed = 0
+	}
+
+	// Второй обогнал и кончил.
+	errs, ids := both("t1", func(st *Step, second func(func(*Step) error) error) error {
+		if err := second(change); err != nil {
+			t.Fatal(err)
+		}
+		return change(st)
+	})
+	stoppedBy("the other one is done", errs[0], ids[1], "action "+ids[1]+" at ")
+
+	// Первый записал намерение раньше: второй уступает, хотя первый ещё не кончил.
+	errs, ids = both("t2", func(st *Step, second func(func(*Step) error) error) error {
+		err := second(func(b *Step) error {
+			if err := st.Intent(ref); err != nil {
+				t.Fatal(err)
+			}
+			return change(b)
+		})
+		if err == nil {
+			t.Fatal("the second one has changed the data")
+		}
+		changed++
+		return made(st)
+	})
+	if errs[0] != nil {
+		t.Fatal(errs[0])
+	}
+	stoppedBy("the other one is still running", errs[1], ids[0], "action "+ids[0]+" (it is still running")
+
+	// Записаны уже оба намерения, а второй проверки ещё не было ни у одного: уступает
+	// только позднее, иначе не изменил бы никто.
+	other := colleague(c)
+	c.talk, other.talk = inTalk("t3", "", "a1"), inTalk("t3", "", "b1")
+	late, early := &sqlBody{SQL: "UPDATE"}, &sqlBody{SQL: "UPDATE"}
+	var first, yields error
+	err := c.Act(context.Background(), "execute", late, func(st *Step) error {
+		other.cfg.Now = func() time.Time {
+			if raw, err := os.ReadFile(path); err != nil {
+				t.Fatal(err)
+			} else if id := early.ActionID; yields == nil && id != "" && strings.Contains(string(raw), id) {
+				yields = st.Intent(ref)
+			}
+			return time.Now()
+		}
+		first = other.Act(context.Background(), "execute", early, change)
+		return yields
+	})
+	if first != nil || yields == nil {
+		t.Fatalf("whose intent is the earlier one goes on: %v; the later one: %v", first, yields)
+	}
+	stoppedBy("both have begun", err, early.ActionID, "action "+early.ActionID+" (it is still running")
 }
 
 // Помнится у человека не больше maxAnswers ответов — последние.
@@ -220,7 +343,9 @@ func TestTalkOf(t *testing.T) {
 		"no number of the answer":        {"c1", "", []string{""}, "c1|"},
 		"no conversation":                {"", "a1", []string{""}, "|"},
 		"no conversation, but a place":   {"", "a1", []string{parent}, "|" + parent + "→a1"},
-		"a temporary conversation":       {"local:Zk_9-x", "a1", []string{""}, "local:Zk_9-x|→a1"},
+		"a temporary conversation":       {"temporary:Zk_9-x:" + parent, "a1", []string{""}, "temporary:Zk_9-x:" + parent + "|→a1"},
+		"a channel":                      {"channel:" + parent, "a1", []string{""}, "channel:" + parent + "|"},
+		"a channel that names a place":   {"channel:" + parent, "a1", []string{parent}, "channel:" + parent + "|"},
 		"two places":                     {"c1", "a1", []string{parent, "x"}, "c1|"},
 		"a place that is not a number":   {"c1", "a1", []string{"a b"}, "c1|"},
 		"a long conversation":            {long, "a1", []string{parent}, "|" + parent + "→a1"},

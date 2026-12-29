@@ -425,6 +425,12 @@ func (s *sender) load() error {
 	return s.save()
 }
 
+// rename и renameWait — переменные для тестов.
+var (
+	rename     = os.Rename
+	renameWait = 2 * time.Second
+)
+
 func (s *sender) save() error {
 	data, _ := json.Marshal(cursorFile{Offset: s.offset})
 	tmp := s.cursor + ".tmp"
@@ -436,7 +442,14 @@ func (s *sender) save() error {
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.cursor)
+	// Под Windows файл, который в этот миг кто-то читает (антивирус, копия папки, сам
+	// esmcp -notify-test), не заменить. Чтение — доли секунды: ещё раз. Незаписанный
+	// курсор — это та же тревога людям второй раз, после перезапуска (P-1192).
+	for until := time.Now().Add(renameWait); ; time.Sleep(5 * time.Millisecond) {
+		if err := rename(tmp, s.cursor); !errors.Is(err, os.ErrPermission) || time.Now().After(until) {
+			return err
+		}
+	}
 }
 
 // pending читает из файла тревоги после курсора: только целые строки.

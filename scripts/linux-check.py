@@ -53,14 +53,17 @@ PostgreSQL — и изменения базы: действие агента л�
 scripts/chat-live.py. Нужен Docker: без него шаг пропускается, а с --chat это отказ.
 """
 import atexit
+import base64
 import glob
 import grp
+import hashlib
 import json
 import os
 import pwd
 import re
 import shutil
 import socket
+import sqlite3
 import ssl
 import stat
 import subprocess
@@ -843,14 +846,20 @@ check(code == 0 and "the program to /usr/local/bin" in text and "esmcp-1c-trade:
       {"service": "1c-trade", "who": "*", "access": "read", "log_reads": True} in json.loads(read(RULES))["rules"] and
       mode(RULES) == "root:evidencestore 0640" and waits(lambda: active("esmcp-1c-trade") and active("esmcp-pg-shop")),
       "a new program: the other server's earlier settings move to the rules, which it may read now, and both servers run")
-# Настройки другого сервера, которых новая программа не берёт: причина — на
-# экране, файлы — как были, а названный сервер работает.
+# Настройки другого сервера, которых новая программа не берёт: пока он работает, о них
+# сказано до первой остановки (P-1182), а у остановленного причина — на экране, файлы — как
+# были, и названный сервер работает.
 broken = json.dumps(dict(old_style, no_such_setting=1), ensure_ascii=False, indent=2) + "\n"
 earlier_install(broken)
+running = pids()
 code, text = run(mcp, "--name", "pg-shop")
-check(code != 0 and 'unknown field "no_such_setting"' in text and "could not move to the rules file (the reason is above)" in text and
-      "not running: esmcp-1c-trade" in text and read(onec_conf) == broken and read(RULES) == without_1c and active("esmcp-pg-shop"),
-      "earlier settings the new program does not take: the reason is on the screen, the files are as they were, and the server named runs")
+check(code != 0 and 'unknown field "no_such_setting"' in text and "nothing is stopped or changed" in text and pids() == running and read(onec_conf) == broken and read(RULES) == without_1c,
+      "a setting the new program does not know, at another server that works: nothing is stopped")
+run("systemctl", "stop", "esmcp-1c-trade", quiet=True)
+code, text = run(mcp, "--name", "pg-shop")
+check(code == 0 and 'unknown field "no_such_setting"' in text and "could not move to the rules file (the reason is above)" in text and
+      not active("esmcp-1c-trade") and read(onec_conf) == broken and read(RULES) == without_1c and active("esmcp-pg-shop"),
+      "earlier settings the new program does not take, at a server that is stopped: the reason is on the screen, the files are as they were, and the server named runs")
 write(RULES, good)
 write(onec_conf, onec_text)
 run("systemctl", "reset-failed", "esmcp-1c-trade", quiet=True)
@@ -1105,6 +1114,19 @@ ok, text = typo(onec_conf, json.dumps(dict(json.loads(good_files[onec_conf]), no
 check(ok and "esmcp-1c-trade works on what it read earlier" in text, "a new program, and a slip in the settings of another server: nothing is stopped either")
 code, text = run(mcp, "--name", "pg-shop")
 check(code == 0 and waits(lambda: active("esmcp-1c-trade") and active("esmcp-pg-shop")), "with the files corrected, the new program is in place and both servers run")
+# Возврат на прежний выпуск: его программа не знает настройки, которую записал новый
+# (P-1182). Здесь за неё — программа, которая так и отвечает.
+older = work + "/older"
+shutil.copytree(dist, older)
+running, was = pids(), {f: open("/usr/local/bin/" + f, "rb").read() for f in ("esgate", "esview", "esmcp")}
+for script, name, unit, args in ("install-server.sh", "esgate", "esgate", ()), ("install-server.sh", "esview", "esview", ()), ("install-mcp.sh", "esmcp", "esmcp-1c-trade", ("--name", "pg-shop")):
+    write(older + "/" + name, "#!/bin/sh\necho 'error: a file: json: unknown field \"chat_agents\"' >&2\nexit 1\n")
+    code, text = run(older + "/" + script, *args)
+    check(code != 0 and 'unknown field "chat_agents"' in text and unit + " works, and the program this script brings would not start with its settings" in text and '"Going back"' in text and pids() == running and
+          all(open("/usr/local/bin/" + f, "rb").read() == b for f, b in was.items()) and not [f for f in os.listdir("/usr/local/bin") if f.startswith(".")],
+          "an %s that does not know a setting of the installed one: nothing is stopped or replaced" % name)
+    shutil.copy2(dist + "/" + name, older)
+shutil.rmtree(older)
 
 # 5d. --force с локальной моделью: настройки заново, три обычных маршрута с
 # адресом локальной модели; серверы действий на странице остаются.
@@ -1152,6 +1174,14 @@ else:
     env_text = read(ETC + "/chat/open-webui.env")
     check("WEBUI_ADMIN_PASSWORD" not in env_text and password not in env_text and mode(ETC + "/chat/open-webui.env") == "root:root 0600" and
           mode(ETC + "/chat") == "root:root 0700", "the password does not stay in the chat's settings, and they are root's alone")
+    # Страница грузит всё только со своего сервера и выполняет только свои скрипты (P-1178).
+    with urllib.request.urlopen(CHAT + "/", context=TLS, timeout=60) as r:
+        policy, page = {d.split()[0]: d.split()[1:] for d in (r.headers["Content-Security-Policy"] or "").split(";") if d.strip()}, r.read().decode()
+    own = ["'sha256-%s'" % base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() for s in re.findall(r"<script(?![^>]*\ssrc=)[^>]*>(.*?)</script>", page, re.S)]
+    check(own and policy.get("default-src") == ["'self'", "data:", "blob:"] and set(own) < set(policy["script-src"]) and "'unsafe-inline'" not in policy["script-src"] and
+          len(policy["script-src"]) == 2 + len(own) + 2 and policy["connect-src"] == ["'self'", "data:", "blob:", "wss://localhost:8447"] and policy["form-action"] == policy["base-uri"] == ["'self'"] and
+          policy["object-src"] == ["'none'"] and "WARNING" not in text,
+          "the chat's page loads from its own server alone and runs its own %d scripts alone, and those of the frame that runs Python" % len(own))
     kept = [f for f in glob.glob(VAR + "/chat/cache/embedding/**", recursive=True) if os.path.isfile(f)]  # у настоящей — веса, у заглушки — слово
     check("\nOFFLINE_MODE=True\n" in env_text and "\nRAG_FULL_TEXT_THRESHOLD=8000\nRAG_TOP_K=5\nENABLE_RETRIEVAL_QUERY_GENERATION=False\n" in env_text and "RAG_EMBEDDING_ENGINE" not in env_text and
           ([read(f).strip() for f in kept] == ["stub"] if image == "es-check-chat:1" else any(os.path.getsize(f) > 10 << 20 for f in kept)),
@@ -1312,7 +1342,88 @@ else:
         code, text = run(chat)
         check(code == 0 and "changed by hand and are kept" in text and json.loads(read(RULES))["rules"][0]["limit"] == "1/day",
               "a hand edit of the gateway's rules stays after run %d of the chat's installer" % n)
+    check("for those whom your own rules in %s let ask it" % RULES in text and "questions a day each" not in text, "and the last lines do not promise what the rules do not say")
+    OFFICE_FILES = (GATE, RULES, USERS, ETC + "/chat/chat.json", ETC + "/chat/open-webui.env", ETC + "/chat/service.token")
+    now = lambda: [read(f) for f in OFFICE_FILES]
+    before, gate_pid = now(), pid("esgate")
+    code, text = run(chat, "--cloud-group", "Дирекция", "--cloud-limit", "7")
+    check(code != 0 and "--cloud-group and --cloud-limit would change nothing" in text and "add --force" in text and now() == before,
+          "another group for the cloud, where the rules are changed by hand: refused, nothing written, and the ways out are named (P-1179)")
     write(RULES, own_rules)
+
+    # Шлюз с новым не пошёл бы — на месте не меняется ничего (P-1179): ни правила, ни
+    # список, ни токен службы, который держит работающий чат. Прежде менялись, и шлюз не
+    # поднимался после первой же перезагрузки.
+    before, sidorova = now(), signin("sidorova@office.example", "Check-sidorova-1")
+    code, text = run(chat, "--contact", "x" * 201, "--domain", "branch.example", "--cloud-limit", "7")
+    leftovers = [f for d in (ETC, ETC + "/esgate") for f in os.listdir(d) if f.startswith((".gate.", ".rules.", ".key."))]
+    check(code != 0 and "chat_contact: longer than 200 characters" in text and "Nothing is changed, and nothing is restarted" in text and now() == before and leftovers == [] and
+          pid("esgate") == gate_pid and chat_ask(sidorova, "gpt-check", "вопрос после отказа установщика")[0] == 200,
+          "settings the gateway would not start with: the rules, the list and the token stay as they were, and the chat works on")
+
+    # Проверку настройки прошли, а шлюз с ними всё равно не пошёл: прежнее возвращается, и
+    # чат, который держит прежний токен, спрашивает дальше.
+    drop = UNITS + "/esgate.service.d"
+    os.makedirs(drop)
+    write(drop + "/es-check.conf", "[Service]\nExecStartPre=/bin/false\n")
+    run("systemctl", "daemon-reload", quiet=True)
+    code, text = run(chat, "--force", "--contact", "ИТ, вн. 205", "--cloud-limit", "9")
+    shutil.rmtree(drop)
+    run("systemctl", "daemon-reload", quiet=True)
+    run("systemctl", "reset-failed", "esgate", quiet=True)
+    run("systemctl", "start", "esgate", quiet=True)
+    check(code != 0 and "esgate does not run with the new settings" in text and now() == before and [mode(f) for f in OFFICE_FILES[:3]] == ["root:esgate 0640"] + ["root:evidencestore 0640"] * 2 and
+          waits(lambda: active("esgate") and chat_ask(sidorova, "gpt-check", "вопрос после неудачного перезапуска")[0] == 200),
+          "the gateway passes the check and does not start all the same: its settings, the rules, the list and the token are put back")
+
+    # Список держит другая команда, и запуск останавливается, когда настройки шлюза уже на
+    # месте: они возвращаются, а шлюз, который с ними не пошёл, работает без перерыва.
+    busy = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); print(flush=True); time.sleep(90)", USERS + ".lock"], stdout=subprocess.PIPE)
+    busy.stdout.readline()
+    gate_pid = pid("esgate")
+    code, text = run(chat, "--domain", "branch.example", "--contact", "ИТ, вн. 205")
+    busy.kill()
+    busy.wait()
+    check(code != 0 and "another command has been changing" in text and now() == before and pid("esgate") == gate_pid, "a run that stops halfway puts everything back, and the gateway works on without a restart")
+
+    # Запуск, который убили, едва он записал правила: следующий меняет их дальше, а не
+    # считает правлеными руками.
+    def killed(ready, *args):
+        """Установщик чата, убитый, как только ready() ответит «да»."""
+        print("---- " + " ".join((chat,) + args) + "   (killed)", flush=True)
+        p = subprocess.Popen([chat, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        while not ready():
+            if p.poll() is not None:
+                return False
+            time.sleep(0.002)
+        os.killpg(p.pid, 9)
+        p.wait()
+        return True
+
+    was = read(RULES)
+    check(killed(lambda: read(RULES) != was, "--cloud-limit", "3") and json.loads(read(RULES))["rules"][0]["limit"] == "3/day", "a run is killed right after it has written the rules")
+    code, text = run(chat, "--cloud-limit", "2")
+    check(code == 0 and "changed by hand" not in text and read(RULES) == was and "2 questions a day each" in text, "the next run writes the rules on")
+    was, gate_pid = read(GATE), pid("esgate")
+    check(killed(lambda: read(GATE) != was, "--contact", "ИТ, вн. 206") and os.path.exists(ETC + "/chat/esgate.restart"), "a run is killed between the gateway's new settings and its restart with them")
+    code, text = run(chat, "--contact", "ИТ, вн. 206")
+    check(code == 0 and "restarting esgate" in text and pid("esgate") != gate_pid and "ИТ, вн. 206" in read(GATE) and not os.path.exists(ETC + "/chat/esgate.restart"), "the next run restarts the gateway, though it finds the settings already new")
+    run(chat, "--contact", "ИТ, вн. 204", quiet=True)
+
+    # Домен меняется с прежним токеном службы: чат ходит с ним до самого своего перезапуска.
+    def service_now():
+        return next(u for u in json.loads(read(USERS))["users"] if u["name"] == "webui")
+
+    token_sum = service_now()["token_sha256"]
+    code, text = run(chat, "--domain", "branch.example")
+    check(code == 0 and service_now()["domain"] == "branch.example" and service_now()["token_sha256"] == token_sum and "names people by an email of branch.example now" in text,
+          "--domain changes the domain of the chat's service and keeps its token")
+    code, text = run(chat, "--domain", "office.example")
+    check(code == 0 and service_now()["domain"] == "office.example" and service_now()["token_sha256"] == token_sum, "and back")
+    code, text = run(chat, "--admin", "second@office.example")
+    check(code == 0 and "Its administrator: admin@office.example" in text and "WARNING: --admin second@office.example is no administrator of the chat" in text,
+          "--admin names the first administrator alone: for another one the last lines say who the administrators are")
+    run(chat, "--admin", "admin@office.example", quiet=True)
 
     # Чат с облаком, поставленный до этой настройки (when_down в его плане
     # нет): повторный запуск её не включает и говорит, как включить.
@@ -1522,7 +1633,7 @@ else:
     run("/usr/local/bin/esgate", "cert", "-name", "localhost", "-dir", idp + "/tls", quiet=True)
     back = CHAT + "/oauth/oidc/callback"
     company.setup(idp, idp + "/tls/gate.crt", idp + "/tls/gate.key", ["https://chat.elsewhere.example/oauth/oidc/callback"],
-                  {"admin": "admin@office.example", "sidorova": "Sidorova@office.example", "aliyev": "aliyev@office.example", "guest": "guest@elsewhere.example"})
+                  {"admin": "admin@office.example", "sidorova": "Sidorova@office.example", "aliyev": "aliyev@office.example", "guest": "guest@elsewhere.example", "novikova": "novikova@office.example"})
     provider = company.start(idp)
     CHAT_FILES = (GATE, USERS, ETC + "/chat/chat.json", ETC + "/chat/open-webui.env")
     bundle = work + "/browser.crt"
@@ -1550,6 +1661,10 @@ else:
     check(code != 0 and "does not take the chat's address of return (400). Register it there, exactly so: " + back in text and same(), "an address of return the sign-in does not know: refused, with the address")
     v = json.loads(read(idp + "/signin.json"))
     v["clients"]["chat"]["redirects"].append(back)
+    company.write(idp, dict(v, plain="login.office.example"))
+    code, text = run(chat, *sso)
+    check(code != 0 and "names addresses without TLS (authorization_endpoint http://login.office.example/stub/authorize" in text and "KC_HOSTNAME" in text and same(),
+          "a sign-in whose own addresses are without TLS is refused before the secret goes there (P-1185)")
     company.write(idp, v)
     write(idp + "/wrong.secret", "another secret\n")
     code, text = run(chat, *sso[:-1], idp + "/wrong.secret")
@@ -1564,12 +1679,14 @@ else:
           signin("admin@office.example", password) != "" and "sso" not in json.loads(read(ETC + "/chat/chat.json")) and "OAUTH" not in read(ETC + "/chat/open-webui.env"),
           "the script reaches the sign-in and the chat itself does not: the passwords open again, and the reason is named")
     write(ETC + "/chat/extra.env", was_extra)
-    was = {u["email"]: u["id"] for u in json.loads(chat_call("/api/v1/users/all", signin("admin@office.example", password))[1])["users"]}
+    was = {u["email"]: u["id"] for u in json.loads(chat_call("/api/v1/users/all", signin("admin@office.example", password))[1])["users"] if u["role"] != "pending"}
     code, text = run(chat, *sso)
     env_text, gate_pid = read(ETC + "/chat/open-webui.env"), pid("esgate")
     check(code == 0 and "it answers, it knows the chat and its secret, and takes the address of return " + back in text and "its button for the company's account leads to localhost" in text and "The chat's passwords are closed; --no-sso opens them again" in text and
           "the sign-ins opened before are ended, %d in all" % len(was) in text and "NOW: sign in as an administrator" in text and "the secret of the chat" not in text,
           "--sso turns the company's sign-in on: it is tried first, the address of return is printed, the sign-ins opened by password are ended")
+    check("the accounts that waited for approval are deleted, 2 in all (waiting@office.example, visitor@mail.example)" in text,
+          "accounts that waited for approval are deleted: nobody had checked whose email they named (P-1183)")
     check(mode(ETC + "/chat/sso.secret") == "root:root 0600" and mode(ETC + "/chat/open-webui.env") == "root:root 0600" and "\nOAUTH_ALLOWED_DOMAINS=office.example\n" in env_text and
           "\nENABLE_PASSWORD_AUTH=False\n" in env_text and "\nDEFAULT_USER_ROLE=user\n" in env_text and "\nJWT_EXPIRES_IN=24h\n" in env_text, "the secret is root's alone; the chat's settings close the passwords and let in the company's domain")
     code, text = chat_call("/api/v1/auths/signin", body={"email": "admin@office.example", "password": password})
@@ -1579,7 +1696,7 @@ else:
         code, text = chat_call("/api/v1/auths/", token)
         return json.loads(text) if code == 200 else {}
 
-    (a, how_a), (b, how_b), (c, how_c), (d, how_d) = comes("admin"), comes("sidorova"), comes("aliyev"), comes("guest")
+    (a, how_a), (b, how_b), (c, how_c), (d, how_d), (_, how_n) = comes("admin"), comes("sidorova"), comes("aliyev"), comes("guest"), comes("novikova")
     check(how_a == "in" and me(a) == dict(me(a), role="admin", id=was["admin@office.example"]), "the administrator comes in with the company's account, as the administrator: " + how_a)
     check(how_b == "in" and me(b).get("id") == was["sidorova@office.example"], "an account made by password earlier opens to its person: " + how_b)
     check(how_c == "in" and me(c).get("role") == "user", "a new person of the company's domain comes in at once: " + how_c)
@@ -1593,6 +1710,12 @@ else:
     code, text = run(chat)
     check(ended == "1" and code == 0 and "the sign-ins opened before are ended, " in text and "NOW: sign in as an administrator" in text and comes("aliyev")[1] == "in",
           "a first run that broke off before it had ended the old sign-ins: the next one ends them")
+    # Опечатка на повторном запуске закрыла бы чат всем: прежний вход остаётся (P-1181).
+    stays = [read(f) for f in CHAT_FILES]
+    for wrong, why in (["--sso-client-id", "chta"], "invalid_client"), (["--sso-url", login + "/nowhere"], "does not describe a sign-in"), (["--domain", "ofice.example"], "no administrator of the chat has an email of ofice.example"):
+        code, text = run(chat, "--sso", "oidc", *wrong)
+        check(code != 0 and why in text and "nothing is changed, so people sign in as before" in text and [read(f) for f in CHAT_FILES] == stays and comes("aliyev")[1] == "in",
+              "a slip in %s of the company's sign-in: refused, and people sign in as before (P-1181)" % wrong[0])
     code, text = run(chat)
     check(code == 0 and [read(f) for f in CHAT_FILES] == before and pid("esgate") == gate_pid and "the sign-ins opened before are ended" not in text and "NOW: sign in" not in text and
           comes("aliyev")[1] == "in", "a run without parameters keeps the sign-in, its number and its secret")
@@ -1601,12 +1724,37 @@ else:
     provider.wait()
     code, text = run(chat)
     check(code == 0 and "WARNING: the company's sign-in did not pass the check" in text and "does not answer as a sign-in" in text and active("eschat"), "the sign-in is away for a while: a later run says so and goes on")
+    code, text = run(chat, "--sso", "oidc", "--sso-client-id", "chat", "--sso-url", login, "--sso-secret", idp + "/client.secret")
+    check(code == 0 and "WARNING: the company's sign-in did not pass the check" in text and active("eschat"), "so does a run that names the same sign-in again, as install.sh does")
     check("WARNING: /etc/evidencestore/chat/extra.env has ENABLE_PASSWORD_AUTH, and it wins over what this script set" in text, "passwords opened by hand in extra.env win, and the last lines say so")
     write(ETC + "/chat/extra.env", read(ETC + "/chat/extra.env").replace("ENABLE_PASSWORD_AUTH=True\n", ""))
     code, text = run(chat, "--no-sso")
     check(code == 0 and "by password again, those people had before" in text and signin("admin@office.example", password) != "" and comes("aliyev")[1].startswith("404") and
           "OAUTH" not in read(ETC + "/chat/open-webui.env"), "--no-sso opens the passwords again, also while the sign-in is away, and closes the company's")
+    # Пока люди заводили записи сами, чужую почту мог назвать кто угодно, а запись потом
+    # открылась бы и настоящему человеку, и ему (P-1183).
+    check(how_n == "in" and signin("novikova@office.example", "Check-novikova-1") == "" and "so the old passwords of these accounts open nothing: " in text and "novikova@office.example" in text.split("open nothing: ")[-1].splitlines()[0],
+          "an account a person had registered and then came to by the company's sign-in: the password it was registered with opens it no more")
+    check(signin("kozlov@office.example", "Check-kozlov-1") != "", "who never came by the company's sign-in signs in with their password again")
     provider = company.start(idp)
+
+    # Новый пароль даёт администратор, и вход, который не заработал, его уже не отнимает. А
+    # запуск, оборванный до того, как прежние забыты, доделывает следующий.
+    def anew(email, new):
+        a = signin("admin@office.example", password)
+        number = next(u["id"] for u in json.loads(chat_call("/api/v1/users/all", a)[1])["users"] if u["email"] == email)
+        return chat_call("/api/v1/users/%s/update" % number, a, {"password": new})[0] == 200 and signin(email, new) != ""
+
+    write(ETC + "/chat/extra.env", was_extra + "OPENID_PROVIDER_URL=https://localhost:9/.well-known/openid-configuration\n")
+    given = anew("novikova@office.example", "Check-novikova-2")
+    code, text = run(chat, *sso)
+    check(given and code != 0 and "so its passwords are open again" in text and signin("novikova@office.example", "Check-novikova-2") != "", "the company's sign-in is tried again and does not work: nobody loses the password an administrator has given them")
+    write(ETC + "/chat/extra.env", was_extra)
+    done = json.loads(read(ETC + "/chat/chat.json"))
+    write(ETC + "/chat/chat.json", json.dumps(dict(done, forget="1"), ensure_ascii=False, indent=2) + "\n")
+    code, text = run(chat)
+    check(done["forget"] == "0" and code == 0 and "novikova@office.example" in text.split("open nothing: ")[-1].splitlines()[0] and signin("novikova@office.example", "Check-novikova-2") == "" and json.loads(read(ETC + "/chat/chat.json"))["forget"] == "0",
+          "a run that broke off before it had taken the old passwords away: the next one does it, and says whose")
 
     # Публичная почта, которую прежний выпуск записал доменом компании: чат с ней работает
     # дальше, а завести службу заново с ней нельзя — и тогда служба остаётся на месте.
@@ -1637,13 +1785,14 @@ else:
     a, (e, how_e) = comes("admin")[0], comes("akhmetov")
     check(how_e == "in" and me(e).get("role") == "pending" and chat_ask(e, "office-model", "вопрос до одобрения")[0] in (401, 403), "a person with a mailbox of their own waits for approval: " + how_e)
     chat_call("/api/v1/users/%s/update" % me(e)["id"], a, {"role": "user", "name": "Akhmetov", "email": "akhmetov@gmail.com", "profile_image_url": "/user.png"})
-    seen = len(SEEN)
 
-    def refused():  # новый токен службы шлюз узнаёт за 10 секунд, а до них отказывает ей самой
+    def refused():  # список людей шлюз перечитывает раз в 10 секунд, до них служба называет людей по прежней записи
         code, text = chat_ask(e, "office-model", "вопрос без записи в списке")
         return code == 403 and "ИТ, вн. 204" in text
 
-    check(waits(refused) and len(SEEN) == seen, "approved in the chat, and not on the users file: the gateway refuses, in the chat's language")
+    check(waits(refused), "approved in the chat, and not on the users file: the gateway refuses, in the chat's language")
+    seen = len(SEEN)
+    check(refused() and len(SEEN) == seen, "and the model does not see the question")
     code, _ = run("/usr/local/bin/esgate", "users", "add", "-name", "akhmetov", "-email", "akhmetov@gmail.com", "-access", "llm", quiet=True)
     check(code == 0 and waits(lambda: chat_ask(e, "office-model", "вопрос после записи")[0] == 200), "on the list, they ask")
     code, text = run("/usr/local/bin/esgate", "users", "revoke", "-name", "akhmetov")
@@ -1737,6 +1886,15 @@ else:
     svc = next(x for x in json.loads(read(USERS))["users"] if x["name"] == "webui")
     check(code == 0 and svc["from"] == ["127.0.0.0/8", "::1", "10.0.0.5"] and "comes from" not in text,
           "addresses added by hand that let the chat in stay")
+    # Ключ своей модели шлюз читает только при запуске: с новым его перезапускают (P-1193).
+    write(work + "/new.key", "sk-new-check\n")
+    gate_pid = pid("esgate")
+    code, text = run(chat, "--local-model-key", work + "/new.key")
+    asked, _ = ask("Проект Север, новый ключ", extra={"x-claude-code-session-id": "key-session"})
+    check(code == 0 and "sk-new-check" not in text and pid("esgate") != gate_pid and asked == 200 and SEEN[-1]["port"] == 18080 and SEEN[-1]["auth"] == "Bearer sk-new-check", "a new key of the local model reaches the gateway at once")
+    gate_pid = pid("esgate")
+    code, text = run(chat, "--local-model-key", work + "/new.key")
+    check(code == 0 and pid("esgate") == gate_pid, "the same key once more restarts nothing")
 
     # Прокси в окружении (P-876): помощники установщиков идут к адресам этой
     # машины мимо него — прокси на неработающем порту им не мешает, и ключ
@@ -1750,6 +1908,82 @@ else:
     check(code == 0 and "does not answer on port" not in text, "install-chat.sh reaches the chat on this machine past a proxy of the environment")
     admin = signin("admin@office.example", password)
     check(chat_ask(admin, "office-model", "вопрос после смены адреса")[0] == 200, "and the chat asks through the gateway again")
+
+    # Политика страницы — в extra.env, если администратор решил иначе; пустая её снимает.
+    own_extra = read(ETC + "/chat/extra.env")
+    write(ETC + "/chat/extra.env", own_extra + "CONTENT_SECURITY_POLICY=\n")
+    code, text = run(chat)
+    with urllib.request.urlopen(CHAT + "/", context=TLS, timeout=60) as r:
+        policy = r.headers["Content-Security-Policy"]
+    check(code == 0 and policy is None and "WARNING: /etc/evidencestore/chat/extra.env has CONTENT_SECURITY_POLICY, and it wins" in text, "an empty CONTENT_SECURITY_POLICY in extra.env turns the page's policy off, and the last lines say what that opens")
+    write(ETC + "/chat/extra.env", own_extra)
+
+    # Docker остановили и запустили, как его обновляет пакет: чат встаёт вслед за ним (P-1190).
+    run("systemctl", "stop", "docker.socket", "docker", quiet=True)
+    down = not active("eschat")
+    run("systemctl", "start", "docker", quiet=True)
+    check(down and waits(lambda: active("eschat"), 60) and waits(lambda: chat_call("/health")[0] == 200, 60), "Docker is stopped and started: the chat comes back with it")
+
+    # Первый запуск, который сорвался (P-1176, P-1180): в чате ещё никого. Без имени первого
+    # администратора им стал бы первый, кто откроет страницу, поэтому такой чат не
+    # запускается, а с именем — запускается и без установщика.
+    FIRST = ETC + "/chat/first-admin.env"
+
+    def nobody():
+        run("systemctl", "stop", "eschat", quiet=True)
+        for f in glob.glob(VAR + "/chat/webui.db*") + [FIRST]:
+            os.path.exists(f) and os.remove(f)
+        run("systemctl", "reset-failed", "eschat", quiet=True)
+
+    def in_base():
+        c = sqlite3.connect("file:%s/chat/webui.db?mode=ro" % VAR, uri=True)
+        try:
+            return [tuple(r) for r in c.execute("SELECT email, role FROM user")]
+        except sqlite3.Error:
+            return []
+        finally:
+            c.close()
+
+    def anybody():
+        return os.path.exists(VAR + "/chat/webui.db") and in_base() != []
+
+    alone = [("admin@office.example", "admin")]
+    check(mode(FIRST) == "root:root 0600" and password in read(FIRST) and "# shown" in read(FIRST), "until it is changed, the first administrator's password is kept for root alone")
+    nobody()
+    run("systemctl", "start", "eschat", quiet=True)
+    check(waits(lambda: run("systemctl", "is-failed", "eschat", quiet=True)[0] == 0) and "nobody has an account in the chat" in run("journalctl", "-u", "eschat", "-n", "20", "--no-pager", "-o", "cat", quiet=True)[1] and
+          fetch(CHAT + "/health")[0] == 0, "a chat with nobody in it and no name of its first administrator does not start: the first to open the page would become one")
+    if image == "es-check-chat:1":
+        write(ETC + "/chat/extra.env", own_extra + "STUB_DIES=1\n")
+        code, text = run(chat)
+        said = re.search(r"the first administrator of the chat is (\S+) with the password (\S+) \(change it after the first sign-in\)", text)
+        check(code != 0 and "eschat does not run" in text and said is not None and in_base() == [] and "WEBUI_ADMIN" not in read(ETC + "/chat/open-webui.env"),
+              "the chat falls at its first start, with its database made and nobody in it: the script says so, and names the password")
+        write(ETC + "/chat/extra.env", own_extra)
+        run("systemctl", "reset-failed", "eschat", quiet=True)
+        run("systemctl", "start", "eschat", quiet=True)
+        check(waits(lambda: chat_call("/health")[0] == 200, 60) and signup("visitor")[0] == 403 and in_base() == alone and signin(said[1], said[2]) != "",
+              "started again, by itself, it has the administrator it was given, and whoever comes first does not become one")
+        code, text = run(chat)
+        check(code == 0 and "password (shown only now; change it after the first sign-in): " + said[2] in text, "the next run shows the password once more: the last one broke off")
+    # Заведя первого администратора, Open WebUI закрывает регистрацию до следующего запуска.
+    nobody()
+    code, text = run(chat, "--signup")
+    code2, new = signup("earlybird")
+    check(code == 0 and code2 == 200 and new.get("role") == "pending", "--signup at a first run: people can register at once, and not only after the next restart")
+    run(chat, "--no-signup", quiet=True)
+    nobody()
+    check(killed(anybody) and in_base() == alone, "a first run is killed as soon as the chat has its administrator, before the password is shown")
+    code, text = run(chat)
+    password = (re.search(r"change it after the first sign-in\): (\S+)", text) or ["", ""])[1]
+    check(code == 0 and password != "" and signin("admin@office.example", password) != "", "the next run shows the password, and it opens the account")
+    code, text = run(chat)
+    check(code == 0 and "shown only now" not in text and password not in text and "The password of admin@office.example is the one the first run made" in text, "the run after that does not show it, and says where it is and that it is still the first one")
+    admin = signin("admin@office.example", password)
+    me_now = json.loads(chat_call("/api/v1/auths/", admin)[1])["id"]
+    chat_call("/api/v1/users/%s/update" % me_now, admin, {"password": "Check-changed-1"})
+    code, text = run(chat)
+    check(code == 0 and not os.path.exists(FIRST) and signin("admin@office.example", "Check-changed-1") != "" and "first run made" not in text, "once it is changed, nothing keeps it")
     code, text = run(chat, "--remove")
     _, names = run("docker", "ps", "-a", "--format", "{{.Names}}", quiet=True)
     check(code == 0 and not active("eschat") and not os.path.exists(UNITS + "/eschat.service") and "evidencestore-chat" not in names and

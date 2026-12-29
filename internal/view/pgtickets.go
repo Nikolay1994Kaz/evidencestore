@@ -111,13 +111,13 @@ func (p *PG) ListCarriers(ids []string) (map[string]Carrier, error) {
 	if len(ids) == 0 {
 		return out, nil
 	}
-	res, err := p.query(fmt.Sprintf(`SELECT DISTINCT ON (a.id) a.id, r.req, r.user_name, (extract(epoch from r.asked_at)*1000000)::bigint, r.session, r.ticket
-FROM %s.requests AS r, unnest(r.actions) AS a(id) WHERE r.actions <> '{}' AND r.actions && %[2]s AND a.id = ANY(%[2]s) ORDER BY a.id, r.asked_at, r.req`, p.s, textArray(ids)))
+	res, err := p.query(fmt.Sprintf(`SELECT DISTINCT ON (a.id) a.id, r.req, r.user_name, (extract(epoch from r.asked_at)*1000000)::bigint, r.session, r.ticket, %[3]s
+FROM %[1]s.requests AS r, unnest(r.actions) AS a(id) WHERE r.actions <> '{}' AND r.actions && %[2]s AND a.id = ANY(%[2]s) ORDER BY a.id, r.asked_at, r.req`, p.s, textArray(ids), sqlVia))
 	if err != nil {
 		return nil, dbError{err}
 	}
 	for _, r := range res[0].Rows {
-		out[str(r[0])] = Carrier{Req: str(r[1]), User: str(r[2]), Time: micros(r[3]), Session: str(r[4]), Ticket: str(r[5])}
+		out[str(r[0])] = Carrier{Req: str(r[1]), User: str(r[2]), Time: micros(r[3]), Session: str(r[4]), Ticket: str(r[5]), via: str(r[6])}
 	}
 	return out, nil
 }
@@ -131,8 +131,8 @@ func (p *PG) Question(c Carrier) (*Question, error) {
 		other = "true"
 	}
 	res, err := p.query(fmt.Sprintf(`SELECT req, (extract(epoch from asked_at)*1000000)::bigint, left(question, %d) FROM %s.requests
-WHERE session <> '' AND session = %s AND user_name = %s AND %s AND asked_at <= %s AND %s ORDER BY asked_at DESC, req DESC LIMIT 1`,
-		causeLen, p.s, lit(c.Session), lit(c.User), other, ts(c.Time), sqlAsked))
+WHERE session <> '' AND session = %s AND user_name = %s AND %s AND asked_at <= %s AND %s AND %s = %s ORDER BY asked_at DESC, req DESC LIMIT 1`,
+		causeLen, p.s, lit(c.Session), lit(c.User), other, ts(c.Time), sqlAsked, sqlVia, lit(c.via)))
 	if err != nil {
 		return nil, dbError{err}
 	}

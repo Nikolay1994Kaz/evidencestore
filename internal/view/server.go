@@ -428,8 +428,10 @@ func (s *Server) ticket(w http.ResponseWriter, r *http.Request) {
 }
 
 // withCarriers — у действий — запросы, которые принесли модели их результаты, а нет
-// таких — попросили сами действия (loose), если смотрящий v их видит. База списка не
-// ответила — действия без них: они — из своих квитанций.
+// таких — попросили сами действия (loose), если смотрящий v их видит. Результат действия
+// из чата приносит чат, тому же человеку: номер его в запросе с личным токеном — слова
+// того, кто запрос прислал. База списка не ответила — действия без них: они — из своих
+// квитанций.
 func (s *Server) withCarriers(v *viewer, acts []Action) []Action {
 	ids := make([]string, len(acts))
 	for i, a := range acts {
@@ -441,7 +443,7 @@ func (s *Server) withCarriers(v *viewer, acts []Action) []Action {
 		return acts
 	}
 	for i := range acts {
-		if c, ok := from[acts[i].ID]; ok && v.sees(c.User) {
+		if c, ok := from[acts[i].ID]; ok && v.sees(c.User) && (acts[i].Via == "" || c.via == acts[i].Via && c.User == acts[i].Agent) {
 			acts[i].From = &c
 		}
 	}

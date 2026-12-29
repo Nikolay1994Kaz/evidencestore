@@ -124,6 +124,7 @@ const maxBegin = 1 << 20
 // Слова отказов, когда облака нет.
 const (
 	unreachableText = "the gateway could not reach the model API"
+	movedText       = "the model API sent the request on to another address, and the gateway does not let it go there: tell the administrator, who is to check the address of this API in the gateway's settings"
 	ownGoneText     = "this conversation is with the office's own model, and the gateway could not reach that model; a new conversation goes to the model API"
 	localTooText    = "the model API does not answer, and the gateway could not reach the office's own model either"
 	stoppingText    = "the gateway could not reach the model API and is stopping; try again in a minute"
@@ -948,6 +949,9 @@ func (g *Gateway) modelsOf(w http.ResponseWriter, r *http.Request, t *target) {
 // when_down. Список запоминается; на отказ (downStatus) шлюз отдаёт прошлый.
 func (g *Gateway) listSaid(r *Route, a *listAsk, resp *http.Response) error {
 	g.cloudFound(r)
+	if err := redirected(resp); err != nil {
+		return err
+	}
 	if a == nil {
 		return nil
 	}

@@ -179,3 +179,83 @@ func TestGatewayFindsTheActionNumber(t *testing.T) {
 	look("execute", `{"sql":"UPDATE accounts SET note = 'c'"}`, true, id(5))
 	look("undo_apply", `{"action_id":"`+id(1)+`"}`, true, id(6))
 }
+
+// ⭐ Отказ, о котором есть квитанция, называет модели её номер, чем бы он ни был вызван:
+// пределом чтений, правилом, ролью, базой. Без номера страница руководителя говорила,
+// что модель о нём не узнала (P-1186).
+func TestARefusalNamesItsReceipt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "receipts.jsonl")
+	phone, updated := "+77010000001", "UPDATE 2"
+	var rights *string
+	str := func(v string) *string { return &v }
+	db := &fakeDB{answers: func(sql string) ([]pgwire.Result, bool) {
+		if strings.Contains(sql, "phone") {
+			return []pgwire.Result{{Columns: []string{"phone"}, Rows: [][]*string{{&phone}, {&phone}}, Tag: "SELECT 2"}}, true
+		}
+		if strings.HasPrefix(sql, `UPDATE "public"."accounts" t SET`) {
+			return []pgwire.Result{{Tag: updated}}, true
+		}
+		return undoAnswers(sql)
+	}, roleCheck: func(string) ([]pgwire.Result, error) {
+		return []pgwire.Result{{Tag: "BEGIN"}, {Tag: "SET"}, {Columns: []string{"a", "b", "c", "d", "e"},
+			Rows: [][]*string{{str("esmcp_bot"), str("false"), nil, rights, str("140000")}}, Tag: "SELECT 1"}, {Tag: "COMMIT"}}, nil
+	}}
+	write := mcpcore.Grant{Version: strings.Repeat("ab", 32), Rule: 3, Write: true, Undo: true}
+	g := write
+	cfg := Config{Agent: "support-bot", Version: "test", StatementTimeout: time.Second,
+		Dial: func(map[string]string) (DB, error) { return db, nil }, Rules: func() mcpcore.Grant { return g }}
+	gatewayOn(&cfg, path)
+	s := New(cfg, nil)
+	n := 0
+	s.newID = func() string { n++; return fmt.Sprintf("20261222T101530Z-%012x", n) }
+	first := fmt.Sprintf("20261222T101530Z-%012x", 1)
+	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLineOf(first)}, nil }
+	if text, isErr := callText(t, s, "execute", `{"sql":"UPDATE accounts SET note = 'b'"}`); isErr {
+		t.Fatal(text)
+	}
+	undo, read := `{"action_id":"`+first+`"}`, `{"sql":"SELECT phone FROM customers"}`
+	limited := write
+	limited.Limits = mcpcore.Limits{LogReads: true, ReadRows: 3, Window: time.Hour}
+	g = limited
+	if text, isErr := callText(t, s, "query", read); isErr {
+		t.Fatal(text)
+	}
+	full := limited
+	full.Limits.ReadRows = 2
+	for _, x := range []struct {
+		name       string
+		g          mcpcore.Grant
+		rights     *string
+		tag        string
+		tool, args string
+		cause      string
+		words      string
+	}{
+		{"this read is over the limit", limited, nil, "", "query", read, mcpcore.CauseReadLimit, " was refused: the reads of this agent gave 2 rows"},
+		{"the limit is used up", full, nil, "", "query", read, mcpcore.CauseReadLimit, " was refused: the reads of this agent gave 2 rows"},
+		{"a rule to read", mcpcore.Grant{Version: g.Version, Rule: 4}, nil, "", "execute", `{"sql":"DELETE FROM docs"}`, mcpcore.CauseReadOnly, " was refused: rule 4 lets support-bot only read here"},
+		{"a rule without undo", mcpcore.Grant{Version: g.Version, Rule: 5, Write: true}, nil, "", "undo_apply", undo, mcpcore.CauseNoUndo, " was refused: rule 5 does not let support-bot undo"},
+		{"no rule", mcpcore.Grant{Version: g.Version}, nil, "", "query", read, mcpcore.CauseNoRule, " was refused: no rule of the rules file lets support-bot"},
+		{"the role: a read", write, str("esmcp_bot is a member of dba"), "", "query", read, CauseRole, " did not run: the role of the MCP server"},
+		{"the role: an action", write, str("esmcp_bot is a member of dba"), "", "execute", `{"sql":"DELETE FROM docs"}`, CauseRole, " did not run: the role of the MCP server"},
+		{"the role: a preview", write, str("esmcp_bot is a member of dba"), "", "undo_preview", undo, CauseRole, " did not run: the role of the MCP server"},
+		{"the role: an undo", write, str("esmcp_bot is a member of dba"), "", "undo_apply", undo, CauseRole, " did not run: the role of the MCP server"},
+		{"an undo of rows that have changed", write, nil, "UPDATE 1", "undo_apply", undo, "", " failed: pgundo: a row changed after the check"},
+	} {
+		g, rights, updated = x.g, x.rights, x.tag
+		s.Close() // роль сверяется с новым соединением
+		text, isErr := callText(t, s, x.tool, x.args)
+		rs := chain(t, path)
+		var last Receipt
+		if err := json.Unmarshal(rs[len(rs)-1].Body, &last); err != nil {
+			t.Fatal(err)
+		}
+		if last.Tool != x.tool || last.Cause != x.cause || last.Outcome == "committed" || last.Outcome == mcpcore.OutcomeRead {
+			t.Fatalf("%s: the last receipt %s", x.name, rs[len(rs)-1].Body)
+		}
+		raw, _ := json.Marshal(text)
+		if got := llmgate.ActionsIn(raw); !isErr || !slices.Equal(got, []string{last.ActionID}) || !strings.Contains(text, last.ActionID+x.words) {
+			t.Errorf("%s: error %v, the gateway finds %q, want %q\n%s", x.name, isErr, got, last.ActionID, text)
+		}
+	}
+}

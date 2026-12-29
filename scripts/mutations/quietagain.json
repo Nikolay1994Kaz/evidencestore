@@ -1,0 +1,41 @@
+{
+ "packages": [
+  "./internal/pginput/",
+  "./cmd/esmcp/",
+  "./internal/alert/"
+ ],
+ "run": "^(TestOutcomesRaiseAlertsOnce|TestAlertOf|TestCursorWaitsForItsReader)$",
+ "note": "«Попробовать снова» людей тревогой не зовёт (P-1191), а курсор тревог ждёт того, кто его читает (P-1192).",
+ "mutations": [
+  {
+   "name": "Q1 сборщик зовёт людей на «Попробовать снова»",
+   "file": "internal/pginput/receipts.go",
+   "old": "\tcase cause == \"asked-again\":\n",
+   "new": "\tcase cause == \"asked-again\" && false:\n"
+  },
+  {
+   "name": "Q2 сервер зовёт людей на «Попробовать снова»",
+   "file": "cmd/esmcp/notify.go",
+   "old": "\tcase mcpcore.CauseAskedAgain:\n",
+   "new": "\tcase mcpcore.CauseAskedAgain + \"-\":\n"
+  },
+  {
+   "name": "Q3 занятый курсор — сразу отказ",
+   "file": "internal/alert/notify.go",
+   "old": "!errors.Is(err, os.ErrPermission) || time.Now().After(until) {",
+   "new": "!errors.Is(err, os.ErrPermission) || !time.Now().After(until) {"
+  },
+  {
+   "name": "Q4 занятый курсор — ждать вечно",
+   "file": "internal/alert/notify.go",
+   "old": "!errors.Is(err, os.ErrPermission) || time.Now().After(until) {",
+   "new": "!errors.Is(err, os.ErrPermission) || until.IsZero() {"
+  },
+  {
+   "name": "Q5 любая ошибка — ещё раз",
+   "file": "internal/alert/notify.go",
+   "old": "!errors.Is(err, os.ErrPermission) || time.Now().After(until) {",
+   "new": "err == nil || time.Now().After(until) {"
+  }
+ ]
+}

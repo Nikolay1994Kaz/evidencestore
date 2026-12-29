@@ -594,6 +594,25 @@ write(people, read(people) + "c.park,llm,Law\n")
 code, text = run(install, "--answers", more, "--yes", quiet=True)
 check(code == 0 and pids() == before and re.findall(r"the token of (\S+): estk_", text) == ["c.park"] and "2 people of" in text, "a table that has grown: only the new employee gets a token")
 
+# Ключи чата и модели после установки удаляют, как велит справка: файла нет, а копия
+# установщика на месте — берётся она (P-1189). Нет и её — отказ до первого шага.
+if shutil.which("docker"):
+    gone, kept = [work + "/gone.%d" % i for i in range(3)], [ETC + "/esgate/local-model.key", ETC + "/chat/cloud.key", ETC + "/chat/sso.secret"]
+    keys = write(work + "/keys.ini", OFFICE + "[model]\nurl = http://127.0.0.1:11434\nname = qwen3:8b\nkey_file = %s\n[chat]\nadmin = admin@office.example\ncloud_url = https://api.openai.com/v1\n"
+                 "cloud_key_file = %s\nsso = google\nsso_client_id = n1\nsso_secret_file = %s\n" % tuple(gone))
+    here = [os.path.exists(f) for f in kept]
+    code, text = run(install, "--answers", keys, "--plan", quiet=True)
+    check(any(here) or code != 0 and "[model]: key_file = %s: no such file" % gone[0] in text, "a file with a key that is nowhere: refused before the first step")
+    os.makedirs(ETC + "/chat", exist_ok=True)
+    for f in kept:
+        os.path.exists(f) or write(f, "kept\n")
+    code, text = run(install, "--answers", keys, "--plan", quiet=True)
+    check(code == 0 and "gone." not in text and text.count(" --local-model-key " + kept[0]) == 2 and " --cloud-key " + kept[1] in text and " --sso-client-id n1 --sso-secret " + kept[2] in text,
+          "the files with keys are deleted after the installation, as the guide says: the copies that the installers keep serve in their place")
+    for f, was in zip(kept, here):
+        was or os.remove(f)
+    os.rmdir(ETC + "/chat")
+
 # 5а. Графики (п. 150): числа каждой программы офиса — в Grafana, на готовых
 # страницах; ставит их та же команда, и новое попадает на них само.
 GRAPHS = "--graphs" in sys.argv
