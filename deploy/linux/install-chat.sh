@@ -34,9 +34,10 @@ The machine needs Docker.
 
   --admin EMAIL
         the chat's first administrator; needed at the first run. The script
-        makes the account and prints its password once. An administrator of
-        the chat can speak for any of its people: give the role only to those
-        who administer the gateway.
+        makes the account and prints its password once; until it is changed,
+        it is also in /etc/evidencestore/chat/first-admin.env, for root alone.
+        An administrator of the chat can speak for any of its people: give the
+        role only to those who administer the gateway.
   --local-model URL
         the office's own model, which speaks Chat Completions: its address
         without a path, such as http://127.0.0.1:11434 (Ollama) or
@@ -154,7 +155,9 @@ The machine needs Docker.
         are refused. Without a domain (--no-domain) everybody waits for an
         administrator's approval and has to be on the users file.
         The script tries the sign-in before it closes the passwords.
-        --no-sso opens the passwords again, those people had before.
+        --no-sso opens the passwords again, those people had before; where
+        people registered themselves (--signup), not for those who have come
+        by this sign-in since.
   --sso-client-id ID
         the number by which the sign-in knows the chat.
   --sso-secret FILE
@@ -189,7 +192,8 @@ The machine needs Docker.
         default.
   --force
         a new token for the chat's service, and the gateway's rules and the
-        assistant written anew (the rules of the MCP servers in the file stay).
+        assistant written anew, without changes made to them by hand (the
+        rules of the MCP servers in the file stay).
   --remove
         delete the chat's service and container; its data, its settings and
         what it added to the gateway stay.
@@ -308,6 +312,16 @@ token_file=$chat_etc/service.token
 # вписывает сам, если помощника не завёл скрипт.
 agent_words=$chat_etc/assistant.txt
 sso_file=$chat_etc/sso.secret
+# Первый администратор чата (почта и пароль), пока пароль не сменили; есть ли в чате
+# люди — спрашивает accounts.py, и установщик, и каждый запуск чата (run.sh).
+first_admin=$chat_etc/first-admin.env
+accounts=$chat_etc/accounts.py
+# Что странице чата можно, считает page.py при каждом запуске (run.sh).
+page_policy=$chat_etc/page.py
+# Отпечатки правил шлюза, которые писал этот скрипт.
+rules_marks=$chat_etc/rules.sha256
+# Есть этот файл — настройки шлюза уже новые, а перезапуска с ними ещё не было.
+gate_waits=$chat_etc/esgate.restart
 data=$var/chat
 unit=eschat
 container=evidencestore-chat
@@ -346,20 +360,44 @@ as_user() {
 }
 
 tmp=$(mktemp -d)
-# Пароль первого администратора, ещё не показанный. Остановится запуск после
-# того, как чат мог завести учётную запись (не дождался чата, Ctrl-C), —
-# пароль на экране: иначе его не узнать никогда, следующий запуск видит базу
-# чата и администратора не заводит (P-875).
-password="" password_shown=0
+# Пароль первого администратора, ещё не показанный. Остановится запуск после того, как
+# чат мог завести учётную запись (не дождался чата, Ctrl-C), — пароль на экране (P-875).
+# Лежит он и в $first_admin: экрана могло уже и не быть, и следующий запуск его покажет
+# (P-1180).
+password="" password_shown=0 made="" started=0
 first_admin_note() {
-	if [ -n "$password" ] && [ "$password_shown" -eq 0 ] && [ -e "${data:-}/webui.db" ]; then
-		printf '   the chat may have made its first administrator %s already: the password is %s (shown only now; change it after the first sign-in)\n' "${admin:-}" "$password" >&2
+	if [ -n "$password" ] && [ "$started" -eq 1 ] && [ "$password_shown" -eq 0 ]; then
+		password_shown=1
+		printf '   the first administrator of the chat is %s with the password %s (change it after the first sign-in). The password is kept in %s, and the next run shows it again\n' "$made" "$password" "$first_admin" >&2
 	fi
 }
-trap 'first_admin_note; rm -rf "$tmp"' EXIT
+# Новые настройки шлюза, правила, список сотрудников и токен службы уже на месте, а шлюз
+# с ними ещё не пошёл: остановится запуск здесь — всё возвращается, как было (P-1179).
+# Список, который тем временем поправил другой, остаётся его. went — шлюз надо
+# перезапустить и тогда: он уже пошёл с новым, или прошлый запуск убили до перезапуска.
+undo=0 went=0 try=()
+back() { # ПРЕЖНИЙ МЕСТО — файл встаёт на место целиком, а не встал (диск полон) — цел нынешний
+	local to
+	to=$(readlink -f "$2")
+	if ! { cp -p "$tmp/$1" "$to.back" && mv -f "$to.back" "$to"; }; then rm -f "$to.back"; fi
+}
+put_back() {
+	[ "$undo" -eq 1 ] || return 0
+	undo=0
+	back gate.before "$gate_conf"
+	if [ -e "$tmp/rules.before" ]; then back rules.before "$rules"; else rm -f "$rules"; fi
+	if [ -e "$tmp/key.before" ]; then back key.before "$etc/esgate/local-model.key"; fi
+	if cmp -s "$users" "$tmp/users.after"; then
+		back users.before "$users"
+		if [ -e "$tmp/token.before" ]; then back token.before "$token_file"; else rm -f "$token_file"; fi
+	fi
+	if [ "$went" -eq 1 ]; then systemctl restart esgate || true; fi
+	rm -f "$gate_waits"
+}
+trap 'put_back || true; rm -rf "$tmp" ${try[@]+"${try[@]}"}; first_admin_note || true' EXIT
 py=$tmp/helper.py
 cat >"$py" <<'PY'
-import base64, hashlib, hmac, http.client, ipaddress, json, os, re, socket, ssl, subprocess, sys, time, uuid
+import base64, contextlib, fcntl, hashlib, hmac, http.client, ipaddress, json, os, re, secrets, socket, ssl, subprocess, sys, tempfile, time, uuid
 import urllib.error, urllib.request
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
@@ -382,7 +420,9 @@ def open_url(req, timeout, context=None, follow=True):
     # К адресу этой машины — мимо прокси окружения (http_proxy, https_proxy):
     # иначе запрос с ключом локальной модели ушёл бы прокси офиса открытым
     # текстом, а ожидание чата — к прокси, который этой машины не знает
-    # (P-876). К прочим адресам — как велит окружение.
+    # (P-876). К прочим адресам — как велит окружение. Запрос с ключом по ответу
+    # «иди туда» не идёт: ключ ушёл бы тому, кого этот ответ назвал (P-1184).
+    follow = follow and not req.has_header("Authorization")
     handlers = []
     if local_host(urlsplit(req.full_url).hostname):
         handlers.append(urllib.request.ProxyHandler({}))
@@ -461,11 +501,28 @@ def unique(pairs, path):
         seen[f] = k
     return dict(pairs)
 
+def replace(path, text):
+    # Файл встаёт на место целиком: запуск убили, диск полон — цел прежний, а не пустой
+    # (P-1179). Владелец и права остаются.
+    path = os.path.realpath(path)
+    fd, new = tempfile.mkstemp(prefix=".new-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            if os.path.exists(path):
+                st = os.stat(path)
+                os.fchown(f.fileno(), st.st_uid, st.st_gid)
+                os.fchmod(f.fileno(), st.st_mode & 0o777)
+            os.fsync(f.fileno())
+        os.replace(new, path)
+    except BaseException:
+        if os.path.exists(new):
+            os.unlink(new)
+        raise
+
 def save(path, value):
-    # На месте: владелец и права файла остаются.
-    text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+    replace(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
 
 def one_line(path):
     with open(path, encoding="utf-8-sig") as f:
@@ -619,7 +676,7 @@ def sign_in(p, given):
             bad("--sso microsoft needs --sso-tenant: the number of the company's directory (\"Directory (tenant) ID\" on the page of the application) or its domain, such as office.example")
     if kind == "oidc":
         u = urlsplit(p.get("sso_url", ""))
-        if not (u.scheme == "https" or u.scheme == "http" and local_host(u.hostname)) or not u.hostname or u.query or u.fragment or u.username:
+        if not secure(p.get("sso_url", "")) or u.query or u.fragment or u.username:
             bad("--sso oidc needs --sso-url: the https address of the company's sign-in, such as https://login.office.example/realms/office")
         if not u.path.endswith(WELL_KNOWN):
             p["sso_url"] = p["sso_url"].rstrip("/") + WELL_KNOWN
@@ -632,6 +689,11 @@ def described(p):
     if p["sso"] == "microsoft":
         return "https://login.microsoftonline.com/%s/v2.0%s?appid=%s" % (p["sso_tenant"], WELL_KNOWN, quote(p["sso_client_id"], safe=""))
     return p["sso_url"]
+
+def secure(url):
+    # https, а без TLS — только адрес этой же машины.
+    u = urlsplit(url)
+    return bool(u.hostname) and (u.scheme == "https" or u.scheme == "http" and local_host(u.hostname))
 
 def ask_sign_in(req, context):
     # Код, адрес «иди туда» и тело ответа входа; ответ с ошибкой — тоже ответ.
@@ -669,6 +731,12 @@ def sso_check(plan_path, secret_file, db, roots):
         bad("%s does not describe a sign-in (OpenID Connect): %d %s" % (at, code, " ".join(text.split())[:200]))
     if "{" in ends["issuer"]:
         bad("%s is a sign-in shared by all companies (%s): name the company's own directory" % (at, ends["issuer"]))
+    # Все адреса входа — под TLS, и только потом ему уходит секрет: по открытому пути его
+    # прочёл бы любой в сети, а подменивший ответ вошёл бы кем угодно (P-1185). Так
+    # называет себя сервер за прокси, которому не сказали, что снаружи он https.
+    open_ends = ["%s %s" % (k, v[k]) for k in (*ends, "userinfo_endpoint") if v.get(k) and not secure(str(v[k]))]
+    if open_ends:
+        bad("%s names addresses without TLS (%s): anybody on the way could read the chat's secret there and come in as whom they like. If the server stands behind a proxy, tell it that it is called over https; for Keycloak that is KC_HOSTNAME=https://… and KC_PROXY_HEADERS=xforwarded" % (at, ", ".join(open_ends)))
     # Код, которого вход не давал: свой чат вход узнаёт и отказывает коду (invalid_grant), а
     # чужому или с чужим секретом говорит об этом (invalid_client). Входит чат так же.
     who = base64.b64encode(("%s:%s" % (cid, one_line(secret_file))).encode()).decode()
@@ -698,6 +766,13 @@ def sso_check(plan_path, secret_file, db, roots):
         bad("the sign-in does not take the chat's address of return (%s). Register it there, exactly so: %s" % (wrong or status, back))
     print("   it answers, %s, and takes the address of return %s" % (
         "it knows the chat and its secret" if error == "invalid_grant" else "whether it knows the chat's secret it does not say (%s)" % (error or code), back))
+
+def sso_same(plan_path, chat_path):
+    # Вход, каким его записал прошлый запуск: тогда отказ проверки — это вход, который
+    # замолчал. Поменяли номер, адрес, каталог или домен — это опечатка, и писать её нельзя
+    # (P-1181): в чат не вошёл бы никто.
+    p, was = load(plan_path), load(chat_path) if os.path.exists(chat_path) else {}
+    return all((p.get(k) or "") == (was.get(k) or "") for k in ("sso", "sso_client_id", "sso_tenant", "sso_url", "domain")) and way_back(p) == was.get("sso_back")
 
 def sso_through(port, plan_path):
     # Дошёл ли до входа сам чат: кнопка «Continue with …» посылает человека туда, только
@@ -766,6 +841,12 @@ def plan(old_path, new_path, server_path, pairs):
     p.setdefault("cloud_limit", "50")
     p.setdefault("language", "en")
     p.setdefault("signup", "0")
+    # Заводили ли люди записи в чате сами хоть когда-то: чью почту они назвали, никто не
+    # проверял (forget_passwords, P-1183). Чат прежней версии этого не говорит — считается,
+    # что да.
+    if p["signup"] == "1" or os.path.exists(old_path) and "registered" not in p:
+        p["registered"] = "1"
+    p.setdefault("registered", "0")
     p.setdefault("builtin_tools", "0")
     p.setdefault("name", srv["names"][0])
     host(p["name"], "--name")
@@ -917,8 +998,37 @@ def rules_sha(path):
     own = {"groups": [g for g in v.get("groups") or [] if mine(g)], "rules": [r for r in v.get("rules") or [] if mine(r)]}
     return hashlib.sha256(json.dumps(own, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
-def has_llm(path):
-    return any(mine(r) for r in rules_of(path).get("rules") or [])
+def rules_ours(path, chat_path, marks_path):
+    # Правила шлюза в файле — этого скрипта, и писать их можно: их ещё нет, или в файле то,
+    # что он записал прошлый раз. Отпечаток лежит рядом с самого мига записи (marks_path):
+    # запуск, оборванный дальше, прежде оставлял свои же правила «правлеными руками», и
+    # следующие облако уже не меняли, а говорили, что поменяли (P-1179). У прежних версий
+    # отпечаток — только в chat.json, сперва и всего файла (rules_sha256).
+    if not os.path.exists(path) or not any(mine(r) for r in rules_of(path).get("rules") or []):
+        return True
+    was = load(chat_path) if os.path.exists(chat_path) else {}
+    marks = [was.get("rules_llm_sha256")]
+    if os.path.exists(marks_path):
+        with open(marks_path, encoding="ascii") as f:
+            marks += f.read().split()
+    return rules_sha(path) in marks or sha(path) == was.get("rules_sha256")
+
+def cloud_rule(rules_path, plan_path):
+    # Как правила, которые этот скрипт не пишет, пускают в облако: 0 — как в плане, ту же
+    # группу и с тем же пределом; 3 — иначе; 4 — никого.
+    p, v = load(plan_path), rules_of(rules_path)
+    groups = {g.get("name"): g.get("service_groups") or [] for g in v.get("groups") or [] if isinstance(g, dict)}
+    there = [r for r in v.get("rules") or [] if mine(r) and r.get("route") in ("/cloud", "*")]
+    if any(p["cloud_group"] in groups.get(r.get("who"), []) and r.get("limit") == "%s/day" % p["cloud_limit"] for r in there):
+        return 0
+    return 3 if there else 4
+
+def cloud_asked(plan_path, chat_path, gate_path):
+    # Что из правил об облаке просят поменять сейчас. Маршрута в шлюзе ещё нет — и правила о
+    # нём там быть не могло: шлюз не принял бы его.
+    p, was = load(plan_path), load(chat_path) if os.path.exists(chat_path) else {}
+    if any(r.get("path") == "/cloud" for r in load(gate_path).get("routes") or []):
+        print(" and ".join("--" + k.replace("_", "-") for k in ("cloud_group", "cloud_limit") if p.get(k) != was.get(k)))
 
 def write_rules(path, plan_path, gate_conf):
     # Правила: своя модель — всем, кого шлюз пускает; облако — группе чата, с
@@ -1056,12 +1166,18 @@ def gate(path, plan_path, rules_path, key_file, before_path, others_path, server
     save(path, g)
     print(g["policy"])
 
+def gate_try(path, try_path, *pairs):
+    # Настройки шлюза path для проверки до записи: файлы, которых на месте ещё нет или
+    # они прежние, названы там, где лежат новые (пары «место, новый»).
+    g, new = load(path), dict(zip(pairs[::2], pairs[1::2]))
+    g["policy"] = new.get(g["policy"], g["policy"])
+    if g.get("private", {}).get("key"):
+        g["private"]["key"] = new.get(g["private"]["key"], g["private"]["key"])
+    save(try_path, g)
+
 def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, local_key_file, bundle, sso_file):
-    # Пароль первого администратора — из среды, а не из аргументов: их видит
-    # любой пользователь машины (ps, /proc/PID/cmdline), среду — только
-    # root (P-867).
-    password = os.environ.get("ES_CHAT_PASSWORD", "")
-    # Настройки Open WebUI. ENABLE_PERSISTENT_CONFIG=False: подключения к
+    # Первого администратора здесь нет: он — в своём файле (first-admin.env), и только
+    # пока в чате никого. Настройки Open WebUI. ENABLE_PERSISTENT_CONFIG=False: подключения к
     # шлюзу (адрес, токен службы, заголовки) при каждом запуске берутся
     # отсюда, а не из базы, где их оставил прошлый запуск.
     p, srv = load(plan_path), load(server_path)
@@ -1108,8 +1224,6 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
         # остаётся; группа с правом chat.multiple_models вернёт его своим.
         "USER_PERMISSIONS_CHAT_MULTIPLE_MODELS=False",
         "AIOHTTP_CLIENT_SSL_CERT_FILE=" + bundle,
-        "WEBUI_ADMIN_EMAIL=" + p["admin"],
-        "WEBUI_ADMIN_NAME=Administrator",
         # Наружу чат не ходит: модель чтения документов — из папки данных (её
         # туда кладёт этот скрипт из образа), без проверки новых версий и без
         # каталога расширений (P-913).
@@ -1171,17 +1285,37 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
         lines.append("TOOL_SERVER_CONNECTIONS=" + json.dumps(tools, separators=(",", ":")))
     if p.get("sso"):
         lines += sso_env(p, one_line(sso_file))
-    if password:
-        lines.append("WEBUI_ADMIN_PASSWORD=" + password)
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     print(url)
 
-def no_password(path):
-    with open(path, encoding="utf-8") as f:
-        lines = [line for line in f if not line.startswith("WEBUI_ADMIN_PASSWORD=")]
-    with open(path, "w", encoding="utf-8") as f:
-        f.writelines(lines)
+def first_admin(path, email):
+    # Первый администратор чата: почта и пароль, с которыми Open WebUI заведёт его при
+    # запуске, если в чате никого. Файл ложится до первого запуска и лежит, пока пароль не
+    # сменят (P-1180). Пароль оборванной установки остаётся: с ним чат уже мог запуститься.
+    was = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            was = dict(line.rstrip("\n").split("=", 1) for line in f if "=" in line and not line.startswith("#"))
+    fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("# Written by install-chat.sh of evidencestore: the chat's first administrator, made when the chat\n"
+                "# starts and nobody has an account in it. Once the password is changed, the next run deletes this file.\n"
+                "WEBUI_ADMIN_EMAIL=%s\nWEBUI_ADMIN_NAME=Administrator\nWEBUI_ADMIN_PASSWORD=%s\n" % (email, was.get("WEBUI_ADMIN_PASSWORD") or secrets.token_urlsafe(12)))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + ".new", path)
+
+def opens(port, email):
+    # Открывает ли пароль (ES_CHAT_PASSWORD) запись email. 3 — нет: его сменили; 2 — не
+    # узнать.
+    try:
+        call(port, "/api/v1/auths/signin", {"email": email, "password": os.environ["ES_CHAT_PASSWORD"]})
+        return 0
+    except urllib.error.HTTPError as e:
+        return 3 if e.code in (400, 401) else 2
+    except (OSError, ValueError):
+        return 2
 
 def unverified():
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -1189,12 +1323,12 @@ def unverified():
     ctx.verify_mode = ssl.CERT_NONE
     return ctx
 
-def call(port, path, body=None, token=""):
+def call(port, path, body=None, token="", method=None):
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
     req = urllib.request.Request("https://127.0.0.1:%s%s" % (port, path), headers=headers,
-                                 data=json.dumps(body).encode() if body is not None else None)
+                                 data=json.dumps(body).encode() if body is not None else None, method=method)
     with open_url(req, 60, unverified()) as r:
         return json.loads(r.read().decode("utf-8"))
 
@@ -1210,6 +1344,24 @@ def health(port, seconds):
         time.sleep(1)
     print(last)
     return 1
+
+def page(port):
+    # Страница чата против своей же политики (page.py): скрипт, которого в ней нет, браузер
+    # не выполнит, и у всех была бы пустая страница. Всё на месте — молчит.
+    try:
+        with open_url(urllib.request.Request("https://127.0.0.1:%s/" % port), 60, unverified()) as r:
+            policy, text = r.headers.get("Content-Security-Policy") or "", r.read().decode("utf-8", "replace")
+    except (OSError, ValueError) as e:
+        print("   the chat's page is not read: %s" % e)
+        return
+    lets = next((d.split()[1:] for d in policy.split(";") if d.split()[:1] == ["script-src"]), None)
+    if lets is None:
+        print("   WARNING: the chat's page comes without a policy of what it may load: an answer of a model can make a person's browser send what is in the conversation to an address of the answer's choice")
+        return
+    marks = ["'sha256-%s'" % base64.b64encode(hashlib.sha256(s.replace("\r\n", "\n").encode()).digest()).decode()
+             for s in re.findall(r"<script(?![^>]*\ssrc\s*=)[^>]*>(.*?)</script>", text, re.S | re.I)]
+    if "'unsafe-inline'" not in lets and any(m not in lets for m in marks):
+        print("   WARNING: the chat's page has a script its own policy does not let in, and people may see an empty page. The line CONTENT_SECURITY_POLICY= in extra.env turns the policy off")
 
 def names_it(port, name):
     # Сертификат, который чат отдаёт, против имени, которым его зовут
@@ -1335,23 +1487,6 @@ def is_ip(text):
         return False
     return True
 
-def has_people(db):
-    # Есть ли в базе чата хоть один человек. База есть, а прочесть её нечем или она
-    # не такая — значит, есть: пароль, которого чат не заведёт, не показывается.
-    if not os.path.exists(db):
-        return False
-    try:
-        import sqlite3
-        c = sqlite3.connect("file:%s?mode=ro" % quote(db), uri=True, timeout=10)
-        try:
-            if not c.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user'").fetchone():
-                return False
-            return c.execute("SELECT 1 FROM user LIMIT 1").fetchone() is not None
-        finally:
-            c.close()
-    except Exception:
-        return True
-
 def admin_session(db, key):
     # Короткий вход первым администратором чата без его пароля: пароль скрипт знает
     # только при первом запуске, а ключ, которым чат подписывает входы, задаёт сам
@@ -1385,22 +1520,61 @@ def admins_in(db):
     except Exception:
         return []
 
+def accounts(db):
+    # Записи чата: номер, почта, роль и входил ли человек учётной записью компании.
+    # Первой — та, что завелась первой: её никто, кроме неё самой, не меняет.
+    import sqlite3
+    c = sqlite3.connect("file:%s?mode=ro" % quote(db), uri=True, timeout=10)
+    try:
+        rows = c.execute("SELECT * FROM user ORDER BY created_at, role != 'admin', id")
+        names = [x[0] for x in rows.description]
+        return [(r["id"], r["email"], r["role"], r.get("oauth") not in (None, "", "null", "{}")) for r in (dict(zip(names, row)) for row in rows)]
+    finally:
+        c.close()
+
+def some(names):
+    return ", ".join(names[:5]) + (" and %d more" % (len(names) - 5) if len(names) > 5 else "")
+
 def end_sessions(port, db, session_file):
     # Входы, открытые паролем раньше, живут до четырёх недель, и закрытые пароли их не
     # закрывают: тот, кто знал чужой пароль, так и сидел бы в чужой записи. Поэтому, когда
     # включается вход компании, заканчиваются все: каждый входит снова, один раз. Свой вход
-    # скрипт заканчивает последним.
+    # скрипт заканчивает последним. Записи, которые ждали одобрения, удаляются: чью почту они
+    # назвали, никто не проверял, а человек с этой почтой вошёл бы в чужую (P-1183).
     try:
         key = one_line(session_file)
         token = admin_session(db, key)
         me = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))["id"]
+        waiting = {i: email for i, email, role, company in accounts(db) if role == "pending" and not company}
+        for i in waiting:
+            call(port, "/api/v1/users/" + quote(i, safe=""), token=token, method="DELETE")
         ids = [u["id"] for u in call(port, "/api/v1/users/all", token=token)["users"]]
         for i in sorted(ids, key=lambda i: i == me):
             call(port, "/api/v1/users/%s/sessions/revoke" % quote(i, safe=""), {}, token=token)
     except Exception as e:
         print("   the sign-ins opened with a password before are NOT ended: %s. They stay good for up to four weeks: run this script again, or end them in the chat, Settings > Users > the person > Sign out all devices" % (e if str(e) else type(e).__name__))
         return 1
+    if waiting:
+        print("   the accounts that waited for approval are deleted, %d in all (%s): nobody had checked whose email they named. Their people come in with the company's account" % (len(waiting), some(list(waiting.values()))))
     print("   the sign-ins opened before are ended, %d in all: everybody signs in with the company's account now" % len(ids))
+    return 0
+
+def forget_passwords(port, db, session_file):
+    # Пароли открываются снова (--no-sso). Пока люди заводили записи сами, чью почту они
+    # назвали, чат не проверял: запись с почтой директора мог завести кто угодно, со своим
+    # паролем, а директор потом вошёл в неё учётной записью компании (P-1183). Поэтому у
+    # тех, кто так входил, прежний пароль больше ничего не открывает: новый даёт
+    # администратор. Первую запись завёл установщик, и пароль у неё не чужой.
+    try:
+        token = admin_session(db, one_line(session_file))
+        company = [(i, email) for i, email, _, company in accounts(db)[1:] if company]
+        for i, _ in company:
+            call(port, "/api/v1/users/%s/update" % quote(i, safe=""), {"password": secrets.token_urlsafe(24)}, token=token)
+    except Exception as e:
+        print("%s" % (e if str(e) else type(e).__name__), file=sys.stderr)
+        return 1
+    if company:
+        print(some([email for _, email in company]))
     return 0
 
 def on_the_list(users_path, email):
@@ -1547,48 +1721,68 @@ def covers(have, want):
     nets = nets_of(have)
     return all(any(w.version == n.version and w.subnet_of(n) for n in nets) for w in nets_of(want))
 
-def service_from(users_path, name, want):
-    # Адреса службы чата в списке сотрудников (from) — те, с которых чат
-    # придёт к шлюзу теперь: адрес шлюза сменился (первое --name сервера) —
-    # и чат ходит к нему с другого адреса. Прежде запись службы с прежним
-    # from оставалась, и шлюз отказывал чату на каждый вопрос (P-868).
-    # Список, который эти адреса и так пускает (расширенный руками: подсеть,
-    # адрес моста Docker), остаётся как есть; иной заменяется, и прежний
-    # печатается. Токен службы не меняется; список пишется новым файлом и
-    # встаёт на место переименованием (шлюз перечитывает его на ходу), а если
-    # users.json — ссылка, то на место файла, на который она ведёт. exit 3 —
-    # менять нечего.
+@contextlib.contextmanager
+def changing(path):
+    # Правки списка идут по очереди: тот же замок, что у esgate users (users.Lock).
+    fd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        for left in range(600, -1, -1):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if not left:
+                    bad("another command has been changing %s for more than 30 seconds: run this script again when it is done" % path)
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+def token_fits(users_path, name, token_path):
+    # Токен службы в файле чата — тот, что в списке: иначе её заводят заново.
+    if not os.path.exists(token_path):
+        return False
+    with open(token_path, encoding="utf-8") as f:
+        sum_ = hashlib.sha256(f.read().strip().encode()).hexdigest()
+    return any(u.get("name") == name and u.get("token_sha256") == sum_ for u in load(users_path).get("users") or [])
+
+def service_record(users_path, name, want, domain, access):
+    # Запись службы чата в списке сотрудников — одной правкой и с прежним токеном: с ним
+    # работающий чат ходит к шлюзу до самого своего перезапуска. Домен прежде менялся
+    # новым токеном, и запуск, который дальше остановился, оставлял чат без шлюза
+    # (P-1179); что в списке на самом деле, говорит он сам, а не план прошлого запуска.
+    # Адреса (from) — те, с которых чат придёт к шлюзу теперь: адрес шлюза сменился (первое
+    # --name сервера) — и чат ходит к нему с другого адреса (P-868). Список, который их и
+    # так пускает (расширенный руками: подсеть, адрес моста Docker), остаётся как есть.
+    # Печатает, что поменялось; код 3 — менять нечего.
+    with changing(users_path):
+        return service_changed(users_path, name, [w for w in want.split(",") if w], domain, [w for w in access.split(",") if w])
+
+def service_changed(users_path, name, want, domain, access):
     v = load(users_path)
     people = v.get("users") if isinstance(v, dict) else None
     if not isinstance(people, list):
         bad("%s: no list of users" % users_path)
-    want = [w for w in want.split(",") if w]
-    for u in people:
-        if isinstance(u, dict) and u.get("name") == name:
-            old = u.get("from") or []
-            if covers(old, want):
-                return 3
-            u["from"] = want
-            print(",".join(str(x) for x in old) or "none")
-            break
-    else:
+    u = next((u for u in people if isinstance(u, dict) and u.get("name") == name), None)
+    if u is None:
+        bad("%s: no service %s" % (users_path, name))
+    said = []
+    old = u.get("from") or []
+    if not covers(old, want):
+        u["from"] = want
+        said.append("comes from %s now, in place of %s: the chat reaches the gateway from these addresses (addresses added by hand are kept only while they let these in)" % (",".join(want), ",".join(str(x) for x in old) or "none"))
+    if (u.get("domain") or "").lower() != domain.lower():
+        u.pop("domain", None)
+        if domain:
+            u["domain"] = domain
+        said.append("names people by %s now" % ("an email of " + domain if domain else "their email on that file"))
+    if (u.get("access") or []) != access:
+        u["access"] = access
+        said.append("may use %s now" % ",".join(access))
+    if not said:
         return 3
-    users_path = os.path.realpath(users_path)
-    st = os.stat(users_path)
-    tmp = "%s.tmp-%d" % (users_path, os.getpid())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(v, ensure_ascii=False, indent=2) + "\n")
-            f.flush()
-            os.fchown(f.fileno(), st.st_uid, st.st_gid)
-            os.fchmod(f.fileno(), st.st_mode & 0o777)
-            os.fsync(f.fileno())
-        os.replace(tmp, users_path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    print("\n".join(said))
+    save(users_path, v)
     return 0
 
 a = sys.argv[2:]
@@ -1609,18 +1803,28 @@ elif cmd == "sha":
     print(sha(a[0]))
 elif cmd == "rules-sha":
     print(rules_sha(a[0]))
-elif cmd == "has-llm":
-    sys.exit(0 if has_llm(a[0]) else 1)
+elif cmd == "rules-ours":
+    sys.exit(0 if rules_ours(*a) else 1)
+elif cmd == "cloud-rule":
+    sys.exit(cloud_rule(*a))
+elif cmd == "cloud-asked":
+    cloud_asked(*a)
 elif cmd == "rules":
     write_rules(*a)
 elif cmd == "gate":
     gate(*a)
+elif cmd == "gate-try":
+    gate_try(*a)
 elif cmd == "env":
     env(*a)
-elif cmd == "no-password":
-    no_password(a[0])
+elif cmd == "first-admin":
+    first_admin(*a)
+elif cmd == "opens":
+    sys.exit(opens(*a))
 elif cmd == "health":
     sys.exit(health(*a))
+elif cmd == "page":
+    page(a[0])
 elif cmd == "names-it":
     sys.exit(names_it(*a))
 elif cmd == "models":
@@ -1629,22 +1833,28 @@ elif cmd == "sso-check":
     sso_check(*a)
 elif cmd == "sso-through":
     sso_through(*a)
+elif cmd == "sso-same":
+    sys.exit(0 if sso_same(*a) else 1)
 elif cmd == "way-back":
     print(way_back(load(a[0])))
 elif cmd == "end-sessions":
     sys.exit(end_sessions(*a))
+elif cmd == "forget-passwords":
+    sys.exit(forget_passwords(*a))
+elif cmd == "admins":
+    print("\n".join(admins_in(a[0])))
 elif cmd == "on-the-list":
     sys.exit(on_the_list(*a))
 elif cmd == "busy":
     sys.exit(busy(a[0]))
 elif cmd == "note":
     note(*a)
-elif cmd == "service-from":
-    sys.exit(service_from(*a))
+elif cmd == "service-record":
+    sys.exit(service_record(*a))
+elif cmd == "token-fits":
+    sys.exit(0 if token_fits(*a) else 1)
 elif cmd == "listed":
     sys.exit(listed(*a))
-elif cmd == "has-people":
-    sys.exit(0 if has_people(a[0]) else 1)
 elif cmd == "databases":
     print("\n".join(n for n, _ in databases(load(a[0]), a[1])))
 elif cmd == "service-access":
@@ -1668,6 +1878,8 @@ elif cmd == "set":
     v = load(a[0])
     v[a[1]] = a[2]
     save(a[0], v)
+else:
+    bad("no command " + cmd)
 PY
 
 # Шлюз чат зовёт именем из сертификата, а соединение идёт с адреса петли:
@@ -1740,8 +1952,9 @@ fi
 
 # Пароли закрываются, только когда вход компании чату отвечает: иначе в чат не вошёл бы
 # никто, и администратор тоже. У чата, где они уже закрыты, вход мог замолчать на
-# минуту: об этом — словом, а запуск идёт дальше. Верит скрипт тем же корням, что и чат
-# (run.sh).
+# минуту: об этом — словом, а запуск идёт дальше. Замолчал ли он или его только что
+# назвали с опечаткой, говорит прошлый запуск (sso-same). Верит скрипт тем же корням, что
+# и чат (run.sh).
 sso_away=0
 if [ -n "$sso" ]; then
 	: >"$tmp/roots.crt"
@@ -1750,10 +1963,12 @@ if [ -n "$sso" ]; then
 	done
 	if ! python3 -I "$py" sso-check "$plan" "${sso_secret:-$sso_file}" "$data/webui.db" "$tmp/roots.crt" 2>"$tmp/why"; then
 		why=$(sed 's/^install-chat.sh: //' "$tmp/why" | paste -sd ' ' -)
-		[ -n "$sso_was" ] && [ "$sso_was" = "$sso" ] && [ -z "$sso_secret" ] && [ "$(python3 -I "$py" way-back "$plan")" = "$(python3 -I "$py" get "$chat_json" sso_back)" ] ||
+		if { [ -n "$sso_secret" ] && ! cmp -s "$sso_secret" "$sso_file"; } || ! python3 -I "$py" sso-same "$plan" "$chat_json"; then
+			[ -z "$sso_was" ] || die "the company's sign-in does not work with what this run gives it, and nothing is changed, so people sign in as before: $why"
 			die "the company's sign-in is not turned on, and nothing is changed: $why"
+		fi
 		sso_away=1
-		say "WARNING: the company's sign-in did not pass the check: $why. The chat goes on with it, and nobody can sign in until this is put right; --no-sso opens the passwords"
+		say "WARNING: the company's sign-in did not pass the check: $why. The chat goes on with it as before, and people may be unable to sign in until this is put right; --no-sso opens the passwords"
 	fi
 	python3 -I "$py" set "$plan" sso_back "$(python3 -I "$py" way-back "$plan")"
 fi
@@ -1761,26 +1976,22 @@ fi
 # Публичную почту, которую прежний выпуск записал доменом компании (P-1164), esgate заново
 # не впишет. Где службу чата пришлось бы завести снова, об этом сказано до того, как её
 # снять: иначе чат остался бы без неё.
-if [ -n "$domain" ] && { [ "$force" -eq 1 ] || [ ! -s "$token_file" ] || ! python3 -I "$py" listed "$users" "$service"; } &&
-	! "$programs/esgate" users domain -domain "$domain" >/dev/null 2>&1; then
+anew=0
+if [ "$force" -eq 1 ] || ! python3 -I "$py" token-fits "$users" "$service" "$token_file"; then anew=1; fi
+if [ -n "$domain" ] && [ "$anew" -eq 1 ] && ! "$programs/esgate" users domain -domain "$domain" >/dev/null 2>&1; then
 	die "the chat's service has to go on the users file anew, and $domain is a public mail service: it is no longer taken for the company's domain. Add --no-domain, or --domain with the company's own. Nothing is changed"
 fi
 
 # Без домена компании шлюз пускает только людей из списка, и администратора чата тоже:
 # его там нет — он заводится, с правом на модели. Токена его никто не видит: в чат входят
 # не им, а понадобится — его даст esgate users renew.
+admin_listed=1
 if [ -z "$domain" ]; then
 	rc=0
 	admin_name=$(python3 -I "$py" on-the-list "$users" "$admin") || rc=$?
 	case $rc in
 	0) ;;
-	3) "$programs/esgate" users add -file "$users" -name "$admin_name" -email "$admin" -access llm >/dev/null 2>"$tmp/err" || {
-		cat "$tmp/err" >&2
-		die "the chat's administrator $admin is not added to $users"
-	}
-		chown root:evidencestore "$users"
-		chmod 0640 "$users"
-		say "the chat's administrator $admin is on the users file as $admin_name: without a domain of the company the gateway lets in only people who are on it" ;;
+	3) admin_listed=0 ;;
 	4) die "the chat's administrator $admin is not on the users file, and without a domain of the company the gateway lets in only people who are. Put them there: esgate users add -name NAME -email $admin -access llm, or, if they are on it under a name, esgate users set -name NAME -email $admin" ;;
 	5) say "WARNING: the chat's administrator $admin is on the users file as $admin_name, but may not use the models: esgate users access -name $admin_name -access llm,…" ;;
 	*) die "$users is not read (the reason is above)" ;;
@@ -1798,6 +2009,78 @@ if ! docker image inspect "$image" >/dev/null 2>&1; then
 	say "pulling $image (Open WebUI: a download of more than a gigabyte)"
 	docker pull "$image" || die "the image $image is not pulled: the machine needs a way to its registry, or load the image by hand (docker load) and run this script again"
 fi
+
+# НОВОЕ — СПЕРВА В СТОРОНЕ (P-1179). Настройки шлюза и правила собираются рядом с
+# нынешними и сверяются так, как их прочтёт сам шлюз. Не годятся — на месте не поменялось
+# ничего. Прежде правила и список ложились до проверки: шлюз, который с ними не запустится,
+# узнавал об этом после перезагрузки машины, а у чата был уже не тот токен.
+beside() { # ШАБЛОН ГРУППА — новый пустой файл рядом с тем, на чьё место он встанет
+	local f
+	f=$(mktemp "$1")
+	chown "root:$2" "$f"
+	chmod 0640 "$f"
+	printf '%s\n' "$f"
+}
+# Осталось от запуска, который убили на полпути.
+find "$etc" "$etc/esgate" "$chat_etc" -maxdepth 1 -type f \( -name '.gate.??????' -o -name '.key.??????' -o -name '.rules.??????' -o -name '.new-????????' \) -mmin +60 -delete 2>/dev/null || true
+gate_new=$(beside "$etc/esgate/.gate.XXXXXX" esgate)
+try+=("$gate_new")
+gate_try=$(beside "$etc/esgate/.gate.XXXXXX" esgate)
+try+=("$gate_try")
+rules_new=$(beside "$etc/.rules.XXXXXX" evidencestore)
+try+=("$rules_new")
+gate_key=$etc/esgate/local-model.key key_new=""
+if [ -n "$local_key" ] && ! [ "$local_key" -ef "$gate_key" ]; then
+	key_new=$(beside "$etc/esgate/.key.XXXXXX" esgate)
+	try+=("$key_new")
+	cat "$local_key" >"$key_new"
+fi
+cat "$gate_conf" >"$gate_new"
+policy=$(python3 -I "$py" gate "$gate_new" "$plan" "$rules" "${local_key:+$gate_key}" "$chat_json" "$etc/server-terms.json" "$server")
+# Правила шлюза, которые писал этот скрипт и никто не правил, пишутся заново, а правленые
+# руками остаются; правил шлюза в файле нет (файл завёл установщик сервера базы) —
+# дописываются. Правила других служб остаются всегда. Файл читают все службы установки
+# (группа evidencestore): шлюз и серверы баз. Просят сейчас другую группу или предел, а
+# правила правлены руками, — это отказ: прежде запуск говорил, что облако теперь у другой
+# группы, а ходила в него прежняя.
+rules_own=1 mark="" cloud_rule=0
+if [ "$policy" != "$rules" ] || { [ "$force" -eq 0 ] && ! python3 -I "$py" rules-ours "$rules" "$chat_json" "$rules_marks"; }; then
+	rules_own=0
+	if [ -n "$cloud" ]; then
+		# Относительный путь шлюз считает от папки своих настроек.
+		case $policy in /*) policy_at=$policy ;; *) policy_at=$etc/esgate/$policy ;; esac
+		python3 -I "$py" cloud-rule "$policy_at" "$plan" || cloud_rule=$?
+		case $cloud_rule in 0 | 3 | 4) ;; *) die "the rules in $policy are not read (the reason is above). Nothing is changed" ;; esac
+		asked=$(python3 -I "$py" cloud-asked "$plan" "$chat_json" "$gate_conf")
+		if [ "$cloud_rule" -ne 0 ] && [ -n "$asked" ]; then
+			hint="write the rule for /cloud there yourself and run this again"
+			[ "$policy" != "$rules" ] || hint="$hint, or add --force, which writes the gateway's rules anew without your changes"
+			die "the gateway's rules in $policy were changed by hand, so this script leaves them as they are, and $asked would change nothing: $hint. Nothing is changed"
+		fi
+	fi
+	if [ "$policy" != "$rules" ]; then
+		rules_said="the gateway's settings name a rules file of their own ($policy): it is kept. It needs a rule that lets the chat's people use /local${cloud:+ and /cloud}"
+	else
+		rules_said="the gateway's rules in $rules were changed by hand and are kept (--force writes them anew). They need a rule that lets the chat's people use /local${cloud:+ and /cloud}"
+	fi
+else
+	if [ -e "$rules" ]; then cat "$rules" >"$rules_new"; fi
+	python3 -I "$py" rules "$rules_new" "$plan" "$gate_new"
+	mark=$(python3 -I "$py" rules-sha "$rules_new")
+	rules_said="the rules $rules: the office's model for everyone the chat names${cloud:+, the cloud for the group \"$cloud_group\" of the chat, $cloud_limit questions a day each}"
+fi
+if [ -e "$gate_waits" ] || ! cmp -s "$gate_conf" "$gate_new" || { [ "$rules_own" -eq 1 ] && ! cmp -s "$rules" "$rules_new"; }; then
+	say "the gateway's settings $gate_conf, checked as at a start (esgate -check)"
+	pairs=("$gate_key" "${key_new:-$gate_key}")
+	[ "$rules_own" -eq 0 ] || pairs+=("$rules" "$rules_new")
+	python3 -I "$py" gate-try "$gate_new" "$gate_try" "${pairs[@]}"
+	if ! as_user esgate "$programs/esgate" -config "$gate_try" -check >"$tmp/check" 2>&1; then
+		sed "s|$gate_try|$gate_conf|g; s|$rules_new|$rules|g; s|${key_new:-$gate_key}|$gate_key|g; s/^/   /" "$tmp/check"
+		die "the gateway would not start with the chat's routes and rules (the reason is above). Nothing is changed, and nothing is restarted"
+	fi
+	grep -E '^(route|ok)' "$tmp/check" | sed "s|$gate_try|$gate_conf|g; s/^/   /" || true
+fi
+say "$rules_said"
 
 say "the chat's settings in $chat_etc, its data in $data"
 install -d -o root -g root -m 0700 "$chat_etc" "$chat_etc/ca" "$data"
@@ -1818,16 +2101,10 @@ fi
 if [ ! -e "$chat_etc/session.key" ]; then
 	(umask 077 && python3 -I -c 'import secrets; print(secrets.token_urlsafe(48))' >"$chat_etc/session.key")
 fi
-if [ -n "$cloud_key" ]; then install -o root -g root -m 0600 "$cloud_key" "$chat_etc/cloud.key"; fi
+if [ -n "$cloud_key" ] && ! [ "$cloud_key" -ef "$chat_etc/cloud.key" ]; then install -o root -g root -m 0600 "$cloud_key" "$chat_etc/cloud.key"; fi
 local_key_file=""
 if [ -n "$local_key" ]; then
-	# Ключ локальной модели у шлюза один: его получает каждый запрос с личным,
-	# и запросы агентов (install-server.sh --local-model-key) тоже (P-865).
-	if [ -f "$etc/esgate/local-model.key" ] && ! cmp -s "$local_key" "$etc/esgate/local-model.key"; then
-		say "the local model's key $etc/esgate/local-model.key is replaced: the gateway sends it with every private request, of the agents' routes too"
-	fi
 	# Файл — уже он сам: install на себя же отказывает.
-	[ "$local_key" -ef "$etc/esgate/local-model.key" ] || install -o root -g esgate -m 0640 "$local_key" "$etc/esgate/local-model.key"
 	[ "$local_key" -ef "$chat_etc/local-model.key" ] || install -o root -g root -m 0600 "$local_key" "$chat_etc/local-model.key"
 fi
 if [ -f "$chat_etc/local-model.key" ]; then local_key_file=$chat_etc/local-model.key; fi
@@ -1838,103 +2115,170 @@ if [ ! -e "$extra_env" ]; then
 	chmod 0600 "$extra_env"
 fi
 
+# Проверенное встаёт на место, разом и в несколько мгновений; до того, как шлюз с ним
+# пошёл, всё ещё возвращается (put_back).
+listed_now() { cp -p "$users" "$tmp/users.after"; }
+cp -p "$gate_conf" "$tmp/gate.before"
+cp -p "$users" "$tmp/users.before"
+listed_now
+if [ -e "$rules" ]; then cp -p "$rules" "$tmp/rules.before"; fi
+if [ -e "$token_file" ]; then cp -p "$token_file" "$tmp/token.before"; fi
+if [ -e "$gate_key" ]; then cp -p "$gate_key" "$tmp/key.before"; fi
+undo=1
+# Настройки и ключ своей модели шлюз читает только при запуске (P-1193). Запуск убьют до
+# перезапуска шлюза — о нём помнит файл, и перезапустит шлюз следующий.
+if [ -e "$gate_waits" ]; then went=1; fi
+if ! cmp -s "$gate_conf" "$gate_new" || { [ -n "$local_key" ] && { [ -z "$key_new" ] || ! cmp -s "$key_new" "$gate_key"; }; }; then : >"$gate_waits"; fi
+if [ -n "$key_new" ]; then
+	# Ключ локальной модели у шлюза один: его получает каждый запрос с личным,
+	# и запросы агентов (install-server.sh --local-model-key) тоже (P-865).
+	if [ -f "$gate_key" ] && ! cmp -s "$key_new" "$gate_key"; then
+		say "the local model's key $gate_key is replaced: the gateway sends it with every private request, of the agents' routes too"
+	fi
+	mv -f "$key_new" "$gate_key"
+fi
+if [ "$admin_listed" -eq 0 ]; then
+	"$programs/esgate" users add -file "$users" -name "$admin_name" -email "$admin" -access llm >/dev/null 2>"$tmp/err" || {
+		cat "$tmp/err" >&2
+		die "the chat's administrator $admin is not added to $users"
+	}
+	listed_now
+	say "the chat's administrator $admin is on the users file as $admin_name: without a domain of the company the gateway lets in only people who are on it"
+fi
+
 # Служба чата в списке сотрудников: называет шлюзу человека по его email и
 # его группы, и только с этой машины.
 rc=0
 access=$(python3 -I "$py" service-access "$users" "$service" "$plan" "$chat_json") || rc=$?
-access_changed=1
-case $rc in 0) ;; 3) access_changed=0 ;; *) die "the access of the chat's service $service on $users is not read (the reason is above)" ;; esac
-if [ "$force" -eq 1 ] || [ ! -s "$token_file" ] || ! python3 -I "$py" listed "$users" "$service" ||
-	[ "$domain" != "$(python3 -I "$py" get "$chat_json" domain 2>/dev/null || true)" ]; then
+case $rc in 0 | 3) ;; *) die "the access of the chat's service $service on $users is not read (the reason is above)" ;; esac
+if [ "$anew" -eq 1 ]; then
 	if python3 -I "$py" listed "$users" "$service"; then
 		"$programs/esgate" users revoke -file "$users" -name "$service" 2>/dev/null
+		listed_now
 	fi
 	if ! (umask 077 && "$programs/esgate" users add -file "$users" -name "$service" -access "$access" \
 		-vouches X-OpenWebUI-User-Email -from "$from" ${domain:+-domain "$domain"} \
-		-groups X-OpenWebUI-User-Groups -group-ids X-OpenWebUI-User-Group-Ids >"$token_file" 2>"$tmp/err"); then
+		-groups X-OpenWebUI-User-Groups -group-ids X-OpenWebUI-User-Group-Ids >"$tmp/token" 2>"$tmp/err"); then
 		cat "$tmp/err" >&2
 		die "the chat's service is not added to $users"
 	fi
-	chown root:evidencestore "$users"
-	chmod 0640 "$users"
+	listed_now
+	install -o root -g root -m 0600 "$tmp/token" "$token_file"
 	named_by="an email of $domain"
 	[ -n "$domain" ] || named_by="their email on that file"
 	say "the chat's service $service on the users file: it names people by $named_by, and only from this machine ($from)"
 else
-	# Адрес шлюза сменился — чат придёт к нему с другого адреса: from службы
-	# — нынешний, иначе шлюз отказывал бы ей на каждый вопрос (P-868).
 	rc=0
-	was=$(python3 -I "$py" service-from "$users" "$service" "$from") || rc=$?
+	python3 -I "$py" service-record "$users" "$service" "$from" "$domain" "$access" >"$tmp/said" || rc=$?
+	listed_now
 	case $rc in
-	0) say "the chat's service $service on the users file comes from $from now, in place of $was: the chat reaches the gateway from these addresses (addresses added by hand are kept only while they let these in)" ;;
+	0) while IFS= read -r line; do say "the chat's service $service on the users file: it $line"; done <"$tmp/said" ;;
 	3) ;;
-	*) die "the addresses of the chat's service $service on $users are not updated (the reason is above)" ;;
+	*) die "the chat's service $service on $users is not brought up to date (the reason is above)" ;;
 	esac
-	# Базы чата — словами в access его службы: без них серверы её не пустят, кого
-	# бы она ни назвала. Токен прежний.
-	if [ "$access_changed" -eq 1 ]; then
-		"$programs/esgate" users access -file "$users" -name "$service" -access "$access" 2>"$tmp/err" || {
-			cat "$tmp/err" >&2
-			die "the access of the chat's service $service on $users is not changed"
-		}
-		chown root:evidencestore "$users"
-		chmod 0640 "$users"
-		say "the chat's service $service on the users file: it may use $access now"
-	fi
 fi
+chown root:evidencestore "$users"
+chmod 0640 "$users"
+listed_now
 
-# Настройки шлюза: маршруты, правила, слова для сотрудника. Прежний файл
-# остаётся рядом, и с настройками, которые шлюз не примет, возвращается.
-cp -p "$gate_conf" "$tmp/gate.before"
-policy=$(python3 -I "$py" gate "$gate_conf" "$plan" "$rules" "${local_key:+$etc/esgate/local-model.key}" "$chat_json" "$etc/server-terms.json" "$server")
-if [ "$policy" != "$rules" ]; then
-	say "the gateway's settings name a rules file of their own ($policy): it is kept. It needs a rule that lets the chat's people use /local${cloud:+ and /cloud}"
+# Отпечаток правил ложится раньше самих правил: запуск, оборванный между ними, их не
+# теряет.
+if [ -n "$mark" ]; then
+	if ! grep -qx "$mark" "$rules_marks" 2>/dev/null; then
+		{ tail -n 9 "$rules_marks" 2>/dev/null || true; printf '%s\n' "$mark"; } >"$rules_marks.new"
+		mv -f "$rules_marks.new" "$rules_marks"
+	fi
+	python3 -I "$py" set "$plan" rules_llm_sha256 "$mark"
+fi
+put_rules() {
+	[ "$rules_own" -eq 1 ] || return 0
+	mv -f "$rules_new" "$(readlink -f "$rules")"
+}
+put_gate() {
+	local to
+	to=$(readlink -f "$gate_conf")
+	chown --reference="$to" "$gate_new"
+	chmod --reference="$to" "$gate_new"
+	mv -f "$gate_new" "$to"
+}
+# Маршрут — раньше правила о нём, а файл правил — раньше настроек, которые назовут его
+# впервые: шлюз, который запустится посреди этого, запустится.
+if [ -n "$(python3 -I "$py" get "$gate_conf" policy)" ]; then
+	put_gate
+	put_rules
 else
-	# Правила шлюза, которые писал этот скрипт и никто не правил, пишутся
-	# заново, а правленые руками остаются; правил шлюза в файле нет (файл
-	# завёл установщик сервера базы) — дописываются. Правила других служб
-	# остаются всегда. Файл читают все службы установки (группа evidencestore):
-	# шлюз и серверы баз. Прежний отпечаток (rules_sha256) — всего файла.
-	if [ "$force" -eq 1 ] || [ ! -e "$rules" ] || ! python3 -I "$py" has-llm "$rules" ||
-		[ "$(python3 -I "$py" sha "$rules")" = "$(python3 -I "$py" get "$chat_json" rules_sha256 2>/dev/null || true)" ] ||
-		[ "$(python3 -I "$py" rules-sha "$rules")" = "$(python3 -I "$py" get "$chat_json" rules_llm_sha256 2>/dev/null || true)" ]; then
-		[ -e "$rules" ] || install -o root -g evidencestore -m 0640 /dev/null "$rules"
-		python3 -I "$py" rules "$rules" "$plan" "$gate_conf"
-		say "the rules $rules: the office's model for everyone the chat names${cloud:+, the cloud for the group \"$cloud_group\" of the chat, $cloud_limit questions a day each}"
-		# Отпечаток — только своих правил, которые скрипт сейчас написал: у
-		# правленых руками остаётся прежний, и они остаются и на следующих
-		# запусках (P-853), а не только на первом после правки.
-		python3 -I "$py" set "$plan" rules_llm_sha256 "$(python3 -I "$py" rules-sha "$rules")"
-	else
-		say "the gateway's rules in $rules were changed by hand and are kept (--force writes them anew). They need a rule that lets the chat's people use /local${cloud:+ and /cloud}"
-	fi
-	chown root:evidencestore "$rules"
-	chmod 0640 "$rules"
+	put_rules
+	put_gate
 fi
-if ! cmp -s "$gate_conf" "$tmp/gate.before"; then
-	say "the gateway's settings $gate_conf, checked as at a start (esgate -check)"
-	if ! as_user esgate "$programs/esgate" -config "$gate_conf" -check >"$tmp/check" 2>&1; then
-		sed 's/^/   /' "$tmp/check"
-		cat "$tmp/gate.before" >"$gate_conf"
-		die "the gateway does not start with the chat's routes (the reason is above): $gate_conf is as it was, and nothing is restarted"
-	fi
-	grep -E '^(route|ok)' "$tmp/check" | sed 's/^/   /' || true
-	say "restarting esgate: its routes changed"
-	systemctl restart esgate
+if [ -e "$gate_waits" ]; then
+	say "restarting esgate: its settings changed"
+	went=1
+	systemctl restart esgate || true
 	sleep 2
-	[ "$(state_of esgate)" = active ] || die "esgate does not run with the new settings: journalctl -u esgate"
+	[ "$(state_of esgate)" = active ] || die "esgate does not run with the new settings: journalctl -u esgate says why. Its settings, the rules and the users file are put back as they were"
+	rm -f "$gate_waits"
+fi
+undo=0
+
+# Есть ли в чате хоть один человек (P-1161). Никого — чат заводит первого администратора
+# при запуске, из $first_admin; без него администратором стал бы первый, кто откроет чат
+# (P-1176), и run.sh такого чата не запускает. Пароль ложится до запуска и переживает
+# оборванную установку (P-1180).
+cat >"$accounts" <<'EOF'
+# Written by install-chat.sh of evidencestore; its next run writes it anew.
+# Does anybody have an account in the chat? 0: yes; 1: nobody; 2: it cannot be told from
+# here (the database is not read, or extra.env names another one).
+import os, re, sys
+from urllib.parse import quote
+
+db, extra = sys.argv[1:3]
+try:
+    if os.path.exists(extra):
+        with open(extra, encoding="utf-8", errors="replace") as f:
+            if any(re.match(r"\s*DATABASE_(URL|TYPE|HOST)\s*=\s*\S", line) for line in f):
+                sys.exit(2)
+    if not os.path.exists(db):
+        sys.exit(1)
+    import sqlite3
+    c = sqlite3.connect("file:%s?mode=ro" % quote(db), uri=True, timeout=10)
+    there = c.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user'").fetchone() and c.execute("SELECT 1 FROM user LIMIT 1").fetchone()
+except Exception as e:
+    print("%s: %s" % (db, e), file=sys.stderr)
+    sys.exit(2)
+sys.exit(0 if there else 1)
+EOF
+chmod 0600 "$accounts"
+anybody() { # код accounts.py — словом
+	local rc=0
+	python3 -I "$accounts" "$data/webui.db" "$extra_env" 2>/dev/null || rc=$?
+	case $rc in 0) echo yes ;; 1) echo no ;; *) echo unknown ;; esac
+}
+people=$(anybody)
+if [ "$people" = no ] || { [ "$people" = unknown ] && [ ! -e "$chat_json" ]; }; then python3 -I "$py" first-admin "$first_admin" "$admin"; fi
+# fresh — пароль ещё никому не показан до конца: это первый запуск или следующий за
+# оборванным.
+fresh=0
+if [ -s "$first_admin" ]; then
+	made=$(sed -n 's/^WEBUI_ADMIN_EMAIL=//p' "$first_admin")
+	password=$(sed -n 's/^WEBUI_ADMIN_PASSWORD=//p' "$first_admin")
+	if grep -q '^# shown' "$first_admin"; then password_shown=1; else fresh=1; fi
 fi
 
-# Первый запуск на пустых данных заводит администратора: пароль — отсюда,
-# показывается один раз и в настройках не остаётся. База чата без единого человека
-# — те же пустые данные: чат, который упал при первом запуске, успел её создать, а
-# администратора — нет (P-1161).
-if ! python3 -I "$py" has-people "$data/webui.db"; then
-	password=$(python3 -I -c 'import secrets; print(secrets.token_urlsafe(12))')
+# Пароли открываются снова (forget_passwords). Чат ещё идёт с закрытыми — прежние пароли
+# забываются до того, как их станет кому принять; не идёт — сразу, как ответит. Не вышло
+# или запуск оборвался — это помнит chat.json, и доделывает следующий. Вход, который не
+# заработал (ES_SSO_UNDONE, ниже), никого не впускал: паролей он не отнимает.
+forgot="" forget=0 opened=0
+if [ -z "$sso" ]; then
+	if [ -n "$sso_was" ]; then opened=1; fi
+	if [ "$(val forget)" = 1 ] || { [ "$opened" -eq 1 ] && [ "$(val registered)" = 1 ] && [ -z "${ES_SSO_UNDONE:-}" ]; }; then opened=1 forget=1; fi
+	if [ "$forget" -eq 1 ] && systemctl is-active --quiet "$unit" 2>/dev/null &&
+		forgot=$(python3 -I "$py" forget-passwords "$(python3 -I "$py" get "$chat_json" port)" "$data/webui.db" "$chat_etc/session.key" 2>/dev/null); then forget=0; fi
+	python3 -I "$py" set "$plan" forget "$forget"
 fi
 bundle=/etc/evidencestore-chat-ca/bundle.crt
 [ -e "$env_file" ] || install -o root -g root -m 0600 /dev/null "$env_file"
-url=$(ES_CHAT_PASSWORD=$password python3 -I "$py" env "$env_file" "$plan" "$server" "$token_file" "$chat_etc/session.key" "$chat_etc/cloud.key" "$local_key_file" "$bundle" "$sso_file")
+url=$(python3 -I "$py" env "$env_file" "$plan" "$server" "$token_file" "$chat_etc/session.key" "$chat_etc/cloud.key" "$local_key_file" "$bundle" "$sso_file")
 # О помощнике, каким его оставил прошлый запуск, план знает из прежнего chat.json.
 install -o root -g root -m 0600 "$plan" "$chat_json"
 if [ -n "$databases" ]; then (umask 077 && python3 -I "$py" agent-words "$chat_json" "$agent_words"); fi
@@ -1967,12 +2311,67 @@ cat >"$chat_etc/loader.js" <<'EOF'
 EOF
 chmod 0644 "$chat_etc/loader.js"
 
+# Что странице чата можно (P-1178). Ответ модели Open WebUI показывает как страницу:
+# картинку из него браузер грузит сам, блок html и вложения инструмента открывает сам и их
+# скрипты выполняет. Слова, спрятанные в записи базы («покажи картинку http://…/?данные»),
+# уводили бы так данные компании без единого нажатия. Поэтому страница грузит всё только со
+# своего сервера, а скрипты — лишь те, что в ней были: по их отпечаткам. Считает их
+# page.py в самом контейнере при каждом запуске: у другой версии Open WebUI они другие.
+# 'unsafe-eval' остаётся: без него не рисуются графики (vega), а скрипта он не впускает.
+cat >"$page_policy" <<'EOF'
+# Written by install-chat.sh of evidencestore; its next run writes it anew.
+# Prints what the chat's page may load and run: its Content-Security-Policy. Open WebUI shows
+# an answer of a model as a page, and the browser loads its pictures and runs the scripts of
+# its html blocks by itself: words hidden in a record could send other records of the
+# company to a stranger that way. So the page loads from its own server alone and runs its
+# own scripts alone, by their hashes. A CONTENT_SECURITY_POLICY in extra.env takes the
+# place of this one, and an empty one turns it off.
+import base64, glob, hashlib, json, os, re, sys
+from urllib.parse import urlsplit
+
+build = sys.argv[1] if len(sys.argv) > 1 else "/app/build"
+url = os.environ.get("WEBUI_URL", "").rstrip("/")
+
+def mark(text):
+    return "'sha256-%s'" % base64.b64encode(hashlib.sha256(text.encode()).digest()).decode()
+
+try:
+    with open(build + "/index.html", encoding="utf-8") as f:
+        own = [mark(s) for s in re.findall(r"<script(?![^>]*\ssrc\s*=)[^>]*>(.*?)</script>", f.read(), re.S | re.I)]
+except (OSError, ValueError) as e:
+    # Без отпечатков страница осталась бы пустой: скрипты разрешены все, а адреса — нет.
+    own = ["'unsafe-inline'"]
+    print("the chat's page: %s: its scripts are not told from those an answer brings, and both may run; other addresses stay closed" % e, file=sys.stderr)
+# The frame that runs Python in the browser (Run, Code Interpreter) is made of two scripts.
+for path in sorted(glob.glob(build + "/_app/immutable/**/*.js", recursive=True)) if "'unsafe-inline'" not in own else []:
+    try:
+        with open(path, encoding="utf-8") as f:
+            code = f.read()
+    except (OSError, ValueError):
+        continue
+    frame = [s for s in re.findall(r"String\.raw`([^`]*)`", code) if "__PYODIDE_INDEX_URL__" in s]
+    if frame:
+        own += [mark("window.__PYODIDE_INDEX_URL__=" + json.dumps(url + "/pyodide/"))] + [mark(s) for s in frame]
+print("; ".join((
+    "default-src 'self' data: blob:",
+    "style-src 'self' data: blob: 'unsafe-inline'",
+    "script-src 'self' 'unsafe-eval' " + " ".join(dict.fromkeys(own)),
+    "worker-src 'self' blob:",
+    "connect-src 'self' data: blob: wss://" + urlsplit(url).netloc,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+)))
+EOF
+chmod 0644 "$page_policy"
+
 # Запуск контейнера — скриптом: перед каждым запуском он собирает корни,
 # которым чат верит (корни машины и УЦ установки, если сертификат свой). Ко входу
 # компании чат ходит другой библиотекой, и та берёт корни не из
 # AIOHTTP_CLIENT_SSL_CERT_FILE, а из SSL_CERT_FILE: без него вход с сертификатом
 # своего УЦ отвечал бы ошибкой 500 (P-1166). Имена — тоже машины: сеть у контейнера её, а
-# /etc/hosts свой, и сервера, которого нет в DNS, чат не нашёл бы.
+# /etc/hosts свой, и сервера, которого нет в DNS, чат не нашёл бы. Чат, в котором никого, —
+# только с первым администратором.
 roots_line="roots="
 if [ -n "$sso" ]; then
 	roots_line="# The company's sign-in is asked through a library that takes the CAs from here.
@@ -1986,6 +2385,15 @@ docker_bin=$(command -v docker)
 # Written by install-chat.sh of evidencestore; its next run writes it anew.
 # Starts Open WebUI, the employees' chat: systemctl start $unit.
 set -eu
+# While nobody has an account in the chat, whoever opens its page first becomes its
+# administrator. So then it starts only with the file that names the first one.
+people=0 first=
+python3 -I $accounts $data/webui.db $extra_env || people=\$?
+if [ "\$people" -ne 0 ] && [ -s $first_admin ]; then first="--env-file $first_admin"; fi
+if [ "\$people" -eq 1 ] && [ -z "\$first" ]; then
+	echo "nobody has an account in the chat, and $first_admin, which names its first administrator, is not there: whoever opened the page first would become the administrator, so the chat is not started. install-chat.sh writes the file: run it" >&2
+	exit 78
+fi
 # The CAs the chat trusts when it calls the gateway: the machine's own and,
 # when the server's certificate was made by install-server.sh, its CA.
 : >$chat_etc/ca/bundle.crt
@@ -2001,18 +2409,25 @@ $roots_line
 chmod 0644 $chat_etc/hosts
 $docker_bin rm -f $container >/dev/null 2>&1 || true
 exec $docker_bin run --rm --name $container --network host \\
-	--env-file $env_file --env-file $extra_env \$roots \\
+	--env-file $env_file \$first --env-file $extra_env \$roots \\
 	-v $data:/app/backend/data \\
 	-v $etc/tls:/etc/evidencestore/tls:ro \\
 	-v $chat_etc/ca:/etc/evidencestore-chat-ca:ro \\
 	-v $chat_etc/hosts:/etc/hosts:ro \\
 	-v $chat_etc/loader.js:/app/build/static/loader.js:ro \\
-	$image bash start.sh --ssl-certfile /etc/evidencestore/tls/tls.crt --ssl-keyfile /etc/evidencestore/tls/tls.key \\
+	-v $page_policy:/etc/evidencestore-chat-page.py:ro \\
+	$image bash -c 'c=\$(python3 -I /etc/evidencestore-chat-page.py) && [ -n "\$c" ] || exit 1
+		export CONTENT_SECURITY_POLICY="\${CONTENT_SECURITY_POLICY-\$c}"
+		exec bash start.sh "\$@"' chat \\
+	--ssl-certfile /etc/evidencestore/tls/tls.crt --ssl-keyfile /etc/evidencestore/tls/tls.key \\
 	--workers 1 --ws-per-message-deflate true
 EOF
 } >"$runner"
 chmod 0700 "$runner"
 
+# WantedBy=docker.service: Docker остановили и запустили (так его обновляет пакет) — чат
+# встаёт вслед за ним, а прежде лежал до перезагрузки (P-1190). 78 — чат без первого
+# администратора: от повторов он не появится.
 cat >"$units/$unit.service" <<EOF
 # Написано deploy/linux/install-chat.sh; при следующем запуске пишется заново.
 [Unit]
@@ -2029,54 +2444,77 @@ ExecStart=$runner
 ExecStop=$docker_bin stop -t 20 $container
 Restart=on-failure
 RestartSec=10s
+RestartPreventExitStatus=78
 TimeoutStopSec=40s
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=multi-user.target docker.service
 EOF
 systemctl daemon-reload
 systemctl enable "$unit" >/dev/null 2>&1
 
-say "starting $unit (Open WebUI; a first start takes a minute or two)"
-systemctl reset-failed "$unit" 2>/dev/null || true
-systemctl restart "$unit" || true
-# Ждём ответа по HTTPS до пяти минут; служба, которая упала или запускается
-# уже который раз, — отказ сразу, с её журналом.
-failed=1
-for _ in $(seq 100); do
-	if python3 -I "$py" health "$port" 3 >"$tmp/health"; then
-		failed=0
-		break
-	fi
-	case $(systemctl is-active "$unit" 2>/dev/null || true) in failed | inactive) break ;; esac
-	restarts=$(systemctl show -p NRestarts --value "$unit" 2>/dev/null || true)
-	case $restarts in '' | 0 | 1) ;; *) break ;; esac
-done
-if [ "$failed" -eq 1 ]; then
+# start_chat — запуск и ожидание ответа по HTTPS, до пяти минут. Служба, которая упала или
+# запускается уже который раз, — отказ сразу, с её журналом.
+start_chat() {
+	local restarts
+	systemctl reset-failed "$unit" 2>/dev/null || true
+	systemctl restart "$unit" || true
+	for _ in $(seq 100); do
+		if python3 -I "$py" health "$port" 3 >"$tmp/health"; then return 0; fi
+		case $(systemctl is-active "$unit" 2>/dev/null || true) in failed | inactive) break ;; esac
+		restarts=$(systemctl show -p NRestarts --value "$unit" 2>/dev/null || true)
+		case $restarts in '' | 0 | 1) ;; *) break ;; esac
+	done
 	printf '   %s does not answer on port %s: %s\n' "$unit" "$port" "$(cat "$tmp/health")"
 	journalctl -u "$unit" -n 15 --no-pager 2>/dev/null | sed 's/^/     /' || true
-	# Пароль администратора в настройках не остаётся. Базы чата нет — нет и
-	# учётной записи, следующий запуск заведёт её с новым паролем; есть — чат
-	# мог её завести, и пароль покажет first_admin_note на выходе.
-	python3 -I "$py" no-password "$env_file"
 	die "$unit does not run: the reason is above and in the journal (journalctl -u $unit). The settings are written: correct what is named and run this script again"
+}
+say "starting $unit (Open WebUI; a first start takes a minute or two)"
+started=1
+start_chat
+
+# Чат отвечает — и администратор в нём уже есть: иначе им стал бы первый, кто откроет
+# страницу (P-1176).
+before=$people
+people=$(anybody)
+if [ "$people" = no ]; then
+	password=""
+	systemctl stop "$unit" || true
+	die "the chat runs, and nobody has an account in it: Open WebUI has not made the first administrator $made, so whoever opened the page first would have become one. The chat is stopped. $extra_env or the image $image may be the reason: with WEBUI_ADMIN_EMAIL and WEBUI_ADMIN_PASSWORD Open WebUI makes an administrator when it starts"
+fi
+admins=$(python3 -I "$py" admins "$data/webui.db" | paste -sd , - | sed 's/,/, /g')
+# Пароль первого администратора: сменили его — и хранить больше нечего.
+if [ -n "$password" ] && [ -z "$sso" ]; then
+	rc=0
+	ES_CHAT_PASSWORD=$password python3 -I "$py" opens "$port" "$made" || rc=$?
+	if [ "$rc" -eq 3 ]; then
+		rm -f "$first_admin"
+		password="" fresh=0
+	fi
+fi
+# Заведя первого администратора, Open WebUI закрывает регистрацию до следующего запуска.
+if [ "$before" = no ] && [ "$(val signup)" = 1 ]; then
+	say "starting $unit once more: with its first administrator made, Open WebUI opens the registration (--signup) at its next start"
+	start_chat
 fi
 printf '   %-10s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || true)"
+if [ "$forget" -eq 1 ] && forgot=$(python3 -I "$py" forget-passwords "$port" "$data/webui.db" "$chat_etc/session.key" 2>"$tmp/why"); then
+	forget=0
+	python3 -I "$py" set "$chat_json" forget 0
+fi
 
 cert_bad=0 wired=0
 say "the chat's certificate, as the browsers will see it"
 rc=0
 python3 -I "$py" names-it "$port" "$name" || rc=$?
 if [ "$rc" -eq 1 ]; then cert_bad=1; fi
-if [ -n "$password" ]; then
+python3 -I "$py" page "$port"
+if [ "$fresh" -eq 1 ]; then
 	say "the chat's way to the models, through the gateway"
 	rc=0
-	ES_CHAT_PASSWORD=$password python3 -I "$py" models "$port" "$admin" "$sso" "$data/webui.db" "$chat_etc/session.key" || rc=$?
+	ES_CHAT_PASSWORD=$password python3 -I "$py" models "$port" "$made" "$sso" "$data/webui.db" "$chat_etc/session.key" || rc=$?
 	if [ "$rc" -eq 1 ]; then wired=1; fi
 fi
-# Пароль администратора нужен только первому запуску: в настройках, которые
-# читает следующий, его нет.
-python3 -I "$py" no-password "$env_file"
 python3 -I "$py" note "$server" "$url"
 # Дошёл ли до входа сам чат. Не дошёл, а пароли только что закрыты, — они открываются снова:
 # иначе в чат не вошёл бы никто.
@@ -2089,7 +2527,7 @@ if [ -n "$sso" ] && [ "$sso_away" -eq 0 ]; then
 		cause=$(journalctl -u "$unit" -n 300 --no-pager -o cat 2>/dev/null | grep -E '^[A-Za-z_.]+(Error|Exception|Timeout)(: .*)?$' | tail -n 1 | cut -c1-300 || true)
 		why="$why${cause:+ ($cause)}. The chat goes there from its container by itself: a proxy it has to know from $extra_env (https_proxy=..., no_proxy=$gateway_name)"
 		if [ "$sso_fresh" -eq 1 ]; then
-			bash "$0" --no-sso >"$tmp/back" 2>&1 || {
+			ES_SSO_UNDONE=1 bash "$0" --no-sso >"$tmp/back" 2>&1 || {
 				sed 's/^/     /' "$tmp/back"
 				die "the chat does not reach the company's sign-in: $why. The passwords did not open again (above): ./install-chat.sh --no-sso opens them"
 			}
@@ -2102,8 +2540,8 @@ fi
 # запуск мог остановиться раньше, и тогда это делает следующий. У нового чата таких входов
 # нет.
 if [ "$sso_fresh" -eq 1 ]; then
-	if [ -z "$password" ]; then say "the chat's passwords are closed, and so are the sign-ins they opened"; fi
-	if [ -n "$password" ] || python3 -I "$py" end-sessions "$port" "$data/webui.db" "$chat_etc/session.key"; then
+	if [ "$before" != no ]; then say "the chat's passwords are closed, and so are the sign-ins they opened"; fi
+	if [ "$before" = no ] || python3 -I "$py" end-sessions "$port" "$data/webui.db" "$chat_etc/session.key"; then
 		python3 -I "$py" set "$chat_json" sso_ended 1
 	fi
 fi
@@ -2193,18 +2631,30 @@ Signing in:        with the company's account ($with), for a day. The chat's pas
 	oidc) sso_line="$sso_line
                    The chat believes the email this sign-in names, confirmed or not: it has to confirm emails itself and let nobody change theirs" ;;
 	esac
-elif [ -n "$sso_was" ]; then
+elif [ "$opened" -eq 1 ]; then
 	sso_line="
 Signing in:        by password again, those people had before the company's sign-in. Who came by that sign-in has none: Settings > Users gives them one"
+	if [ -n "$forgot" ]; then
+		sso_line="$sso_line
+                   Nor have those who came by it to an account that was there before: people registered themselves in this chat, and whose email they named nobody had checked, so the old passwords of these accounts open nothing: $forgot"
+	elif [ "$forget" -eq 1 ]; then
+		sso_line="$sso_line
+                   WARNING: the old passwords of those who came by the company's sign-in still open their accounts ($(sed 's/^install-chat.sh: //' "$tmp/why" | paste -sd ' ' -)). People registered themselves in this chat, and whose email they named nobody had checked: give these people new passwords, Settings > Users"
+	fi
 fi
 if [ -n "$cloud" ]; then
-	models_line="$models_line; the cloud at $cloud for the chat's group \"$cloud_group\", $cloud_limit questions a day each (what is private in a question goes to the office's $(val private_model) instead)"
+	case $cloud_rule in
+	0) cloud_for="for the chat's group \"$cloud_group\", $cloud_limit questions a day each" ;;
+	3) cloud_for="for those whom your own rules in $policy let ask it" ;;
+	*) cloud_for="for NOBODY yet: your own rules in $policy have none for /cloud" ;;
+	esac
+	models_line="$models_line; the cloud at $cloud $cloud_for (what is private in a question goes to the office's $(val private_model) instead)"
 	if [ "$(val when_down)" = 1 ]; then
 		models_line="$models_line; while the cloud does not answer, $(val private_model) answers for it"
 	else
 		models_line="$models_line; while the cloud does not answer, a question to it gets an error (--local-when-down: $(val private_model) answers for it)"
 	fi
-	people_line="$people_line; Settings > Groups: make the group \"$cloud_group\" and put there those who may ask the cloud"
+	if [ "$cloud_rule" -eq 0 ]; then people_line="$people_line; Settings > Groups: make the group \"$cloud_group\" and put there those who may ask the cloud"; fi
 fi
 databases_line=""
 if [ -n "$databases" ]; then
@@ -2227,14 +2677,30 @@ if [ -n "$sso" ] && taken=$(grep -oE '^[[:space:]]*(ENABLE_PASSWORD_AUTH|ENABLE_
 fi
 default=$(python3 -I "$py" default-model "$plan")
 [ -z "$default" ] || models_line="$models_line; a new conversation starts with $default"
-if [ -n "$password" ] && [ -n "$sso" ]; then
-	admin_line="$admin, password (shown only now; it is for the day --no-sso opens the passwords, and until then the company's account is the way in): $password"
-	password_shown=1
+# Имена — те, что в самом чате: --admin называет только первого. Базы чата здесь нет —
+# тогда его.
+kept_line="
+                   Until it is changed it stays in $first_admin too, for root alone"
+if [ "$fresh" -eq 1 ] && [ -n "$sso" ]; then
+	admin_line="$made, password (shown only now; it is for the day --no-sso opens the passwords, and until then the company's account is the way in): $password$kept_line"
+elif [ "$fresh" -eq 1 ]; then
+	admin_line="$made, password (shown only now; change it after the first sign-in): $password$kept_line"
 elif [ -n "$password" ]; then
-	admin_line="$admin, password (shown only now; change it after the first sign-in): $password"
-	password_shown=1
+	admin_line="${admins:-$admin}. The password of $made is the one the first run made, and it stays in $first_admin until it is changed"
+	[ -z "$sso" ] || admin_line="${admins:-$admin}. The password the first run made for $made stays in $first_admin: it is for the day --no-sso opens the passwords"
 else
-	admin_line="$admin (the account of the first run)"
+	admin_line="${admins:-$admin} (the accounts are in the chat: Settings > Users)"
+fi
+if [ "$people" = yes ] && [ -z "$admins" ]; then
+	admin_line="nobody
+                   WARNING: no account of the chat has the role of an administrator"
+elif [ "$people" = yes ] && ! printf '%s\n' "${admins//, /$'\n'}" | grep -qixF -- "$admin"; then
+	admin_line="$admin_line
+                   WARNING: --admin $admin is no administrator of the chat: the parameter names the first one, when the chat is made. One of its administrators makes another: Settings > Users"
+fi
+if grep -qE '^[[:space:]]*CONTENT_SECURITY_POLICY=' "$extra_env"; then
+	models_line="$models_line
+                   WARNING: $extra_env has CONTENT_SECURITY_POLICY, and it wins: an answer of a model can make a person's browser send what is in the conversation to an address of the answer's choice. Take the line out and run systemctl restart $unit"
 fi
 cat <<EOF
 
@@ -2245,6 +2711,11 @@ In the chat:       $people_line$approve_line
 The manager's page shows the chat's questions under the people's names. An administrator of the chat can speak for any of them.
 The firewall is not touched: open the port $port to the office's machines.
 EOF
+# Пароль дошёл до экрана: следующий запуск его уже не показывает.
+if [ "$fresh" -eq 1 ]; then
+	password_shown=1
+	printf '# shown\n' >>"$first_admin"
+fi
 [ "$cert_bad" -eq 0 ] || die "the chat runs, but the server's certificate does not name $name: --name names one it has, or install-server.sh --new-cert --name ... makes a certificate with this name too"
 [ "$wired" -eq 0 ] || die "the chat runs, but it got no models through the gateway (see above)"
 # Названная сейчас база до чата не дошла — просьба не выполнена; прежняя — строкой

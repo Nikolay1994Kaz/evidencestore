@@ -16,7 +16,8 @@
 Кто сидит за браузером, говорит его печенье person: настоящий вход спросил бы пароль.
 Каким входом быть, решает имя, по которому пришли: accounts.google.com — Google,
 login.microsoftonline.com/ОРГАНИЗАЦИЯ — Microsoft, прочие — сервер компании.
-Каждый запрос — строкой в ПАПКА/signin.log.
+С "plain": АДРЕС вход называет свои адреса без TLS, по http://АДРЕС: так называет себя
+сервер за прокси, которому не сказали, что снаружи он https. Каждый запрос — строкой в ПАПКА/signin.log.
 
 Проверкам отсюда нужны ещё setup (папка, люди и служба за один вызов), start (вход
 отдельной программой, до конца проверки) и browse — браузер человека, который входит в
@@ -100,7 +101,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if parts == [".well-known", "openid-configuration"]:
             # Общие входы Microsoft называют в issuer не организацию, а место для неё.
             iss = self.issuer("{tenantid}" if tenant in ("common", "organizations") else tenant)
-            base = self.issuer() + "/stub"
+            base = ("http://" + conf()["plain"] if conf().get("plain") else self.issuer()) + "/stub"
             self.answer(200, {"issuer": iss, "authorization_endpoint": base + "/authorize" + ("?t=" + tenant if tenant else ""), "token_endpoint": base + "/token",
                               "userinfo_endpoint": base + "/userinfo", "jwks_uri": base + "/jwks", "response_types_supported": ["code"], "subject_types_supported": ["pairwise"],
                               "id_token_signing_alg_values_supported": ["RS256"], "scopes_supported": ["openid", "email", "profile"],

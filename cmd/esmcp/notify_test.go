@@ -54,6 +54,7 @@ func TestAlertOf(t *testing.T) {
 		{"denied by a person", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseDenied}, "", nil},
 		{"with another approval", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseNotApproved}, "", nil},
 		{"sent already", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseRepeated, Repeats: "a"}, "", nil},
+		{"the person asked for the answer again", onec, gateway.Action{Via: "webui", Outcome: "refused", Cause: mcpcore.CauseAskedAgain, Repeats: "a"}, "", nil},
 		{"no rule", crm, gateway.Action{Outcome: "refused", Cause: "no-rule"}, "", nil},
 		{"read only", crm, gateway.Action{Outcome: "refused", Cause: "read-only"}, "", nil},
 		{"the window", crm, gateway.Action{Outcome: "refused", Cause: mcpcore.CauseWindowRows, Info: map[string]any{"limit": 50, "window": "1h0m0s"}}, alert.KindRefused,

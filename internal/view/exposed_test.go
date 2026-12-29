@@ -200,7 +200,7 @@ func TestPageKnowsTheOutcomesWithoutAnAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, out := range []string{"upstream-unreachable", "upstream-broke-off", "client-gone", "not-forwarded", "no-response", "refused"} {
+	for _, out := range []string{"upstream-unreachable", "upstream-broke-off", "upstream-redirected", "client-gone", "not-forwarded", "no-response", "refused"} {
 		if !regexp.MustCompile(`(?m)^  "` + out + `": "[а-яё ]+",$`).Match(js) {
 			t.Errorf("app.js has no words for %s", out)
 		}

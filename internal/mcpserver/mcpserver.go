@@ -607,8 +607,7 @@ func (s *Server) undo(actionID, reason, approval string, apply bool) (string, er
 			c, err := s.checkUndo(actionID, target)
 			if errors.Is(err, ErrSharedRole) {
 				// Отказ по роли квитанцию оставляет и без учёта чтений (P-522).
-				s.core.Note("undo_preview", &Receipt{Action: gateway.Action{Reason: reason, Undoes: actionID, Cause: CauseRole}}, err)
-				err = mcpcore.Noted(err)
+				err = mcpcore.Noted(s.core.Note("undo_preview", &Receipt{Action: gateway.Action{Reason: reason, Undoes: actionID, Cause: CauseRole}}, err))
 			}
 			if err != nil {
 				return "", 0, mcpcore.Say(err)
@@ -749,8 +748,8 @@ func (s *Server) undo(actionID, reason, approval string, apply bool) (string, er
 }
 
 // undoRefused — ответ агенту на откат, который не зафиксирован или чья
-// квитанция не записалась (mcpcore.Ended): слова отката, а не execute. xid —
-// транзакция отката (для обрыва на COMMIT).
+// квитанция не записалась (mcpcore.Ended): слова отката, а не execute, и номер — в
+// каждом (mcpcore.Core.Note). xid — транзакция отката (для обрыва на COMMIT).
 func undoRefused(err error, actionID, xid string) error {
 	var e *mcpcore.Ended
 	if !errors.As(err, &e) {
@@ -779,11 +778,11 @@ func undoRefused(err error, actionID, xid string) error {
 	case e.Outcome == "unknown":
 		return fmt.Errorf("undo %s: %s. Do not repeat it: the operators are alerted to check the transaction", e.ActionID, undoCommitLost(xid))
 	case e.Cause == CauseRole:
-		return e.Err
+		return fmt.Errorf("undo %s did not run: %w", e.ActionID, e.Err)
 	case errors.Is(e.Err, pgundo.ErrChanged):
-		return fmt.Errorf("%w. Preview the undo again", e.Err)
+		return fmt.Errorf("undo %s failed: %w. Preview the undo again", e.ActionID, e.Err)
 	}
-	return e.Err
+	return fmt.Errorf("undo %s failed: %w", e.ActionID, e.Err)
 }
 
 // undoCommitLost — что с откатом, чей COMMIT оборвался: мог зафиксироваться.
@@ -980,8 +979,7 @@ func (s *Server) query(sql string) (string, error) {
 func (s *Server) rows(sql string) (string, int, error) {
 	if err := s.fresh(); err != nil {
 		if errors.Is(err, ErrSharedRole) {
-			s.core.Note("query", &Receipt{Action: gateway.Action{Cause: CauseRole}, SQL: sql}, err)
-			err = mcpcore.Noted(err)
+			err = mcpcore.Noted(s.core.Note("query", &Receipt{Action: gateway.Action{Cause: CauseRole}, SQL: sql}, err))
 		}
 		return "", 0, err
 	}
@@ -1373,7 +1371,7 @@ func (s *Server) escapedQuery(sql string) error {
 	rc := Receipt{Action: gateway.Action{Tool: "query"}, SQL: sql}
 	err := s.escaped(&rc)
 	s.core.Note("query", &rc, err)
-	return fmt.Errorf("the read %s %w", rc.ActionID, err)
+	return fmt.Errorf("action %s %w", rc.ActionID, err)
 }
 
 // xactRows — сколько строк, по статистике базы, изменили транзакции этого

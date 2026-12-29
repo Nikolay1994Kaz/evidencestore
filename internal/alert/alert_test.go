@@ -3,6 +3,7 @@ package alert
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -357,6 +358,37 @@ func TestQueueSendsEachAlertOnce(t *testing.T) {
 	}
 	if n := len(h.calls()); n != 3 {
 		t.Fatalf("%d deliveries, want 3", n)
+	}
+}
+
+// Файл курсора в этот миг кто-то читает, и Windows его не заменяет: ещё раз, а не «тревога,
+// может быть, уйдёт снова». Иная ошибка — сразу, а помеха, которая не проходит, — не навечно.
+func TestCursorWaitsForItsReader(t *testing.T) {
+	was, wait := rename, renameWait
+	defer func() { rename, renameWait = was, wait }()
+	s := &sender{cursor: filepath.Join(t.TempDir(), "notify-slack.json"), offset: 7}
+	tries, left := 0, 3
+	busy := fmt.Errorf("rename: %w", os.ErrPermission)
+	rename = func(from, to string) error {
+		if tries++; tries <= left {
+			return busy
+		}
+		return was(from, to)
+	}
+	if err := s.save(); err != nil || tries != 4 {
+		t.Fatalf("a file that is read for a moment: %v after %d tries", err, tries)
+	}
+	if data, err := os.ReadFile(s.cursor); err != nil || string(data) != `{"offset":7}` {
+		t.Errorf("the cursor: %q, %v", data, err)
+	}
+	renameWait, left = 20*time.Millisecond, 300 // при паузе в 5 мс — полторы секунды: ждут и сдаются раньше
+	if err := s.save(); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("a file that stays closed: %v", err)
+	}
+	other := errors.New("the disk is gone")
+	tries, rename = 0, func(string, string) error { tries++; return other }
+	if err := s.save(); err != other || tries != 1 {
+		t.Errorf("another error: %v after %d tries", err, tries)
 	}
 }
 

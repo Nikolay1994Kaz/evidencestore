@@ -107,13 +107,28 @@ func (g *Gateway) agentOf(model string, via string) *ChatAgent {
 
 // without — подключения помощника, ни одного инструмента которых в запросе body нет.
 func (a *ChatAgent) without(body []byte) (lost []string) {
-	names := toolNames(body)
+	here := map[string]bool{}
+	for _, name := range toolNames(body) {
+		here[a.serverOf(name)] = true
+	}
 	for _, s := range a.Servers {
-		if prefix := toolPrefix(s); !slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, prefix) }) {
+		if !here[s] {
 			lost = append(lost, s)
 		}
 	}
 	return lost
+}
+
+// serverOf — чей инструмент tool: подключение, чьё начало имён в нём самое длинное; ""
+// — ничей. Инструменты shop_archive начинаются и с «shop_»: молчал shop, а помощник об
+// этом не говорил (P-1187).
+func (a *ChatAgent) serverOf(tool string) (server string) {
+	for _, s := range a.Servers {
+		if len(s) > len(server) && strings.HasPrefix(tool, toolPrefix(s)) {
+			server = s
+		}
+	}
+	return server
 }
 
 // toolPrefix — начало имён инструментов подключения id у Open WebUI: он пишет их

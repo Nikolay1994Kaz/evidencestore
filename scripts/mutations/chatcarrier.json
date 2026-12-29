@@ -1,0 +1,74 @@
+{
+ "packages": [
+  "./internal/view/"
+ ],
+ "note": "Вопрос за действием из чата называет только сам чат, а не чей-то личный токен (P-1186); слова об ответе с другим адресом.",
+ "mutations": [
+  {
+   "name": "V1 вопрос с личным токеном встал за действием из чата: список в памяти",
+   "file": "internal/view/loose.go",
+   "old": "return e.User == x.User && e.Via == x.Via && slices",
+   "new": "return e.User == x.User && slices"
+  },
+  {
+   "name": "V2 то же: список в PostgreSQL",
+   "file": "internal/view/loose.go",
+   "old": " AND %s = a.via\n",
+   "new": " AND (%s = a.via OR true)\n"
+  },
+  {
+   "name": "V3 результат действия из чата принёс личный токен",
+   "file": "internal/view/server.go",
+   "old": "v.sees(c.User) && (acts[i].Via == \"\" || c.via == acts[i].Via && c.User == acts[i].Agent) {",
+   "new": "v.sees(c.User) {"
+  },
+  {
+   "name": "V4 результат принёс другой человек",
+   "file": "internal/view/server.go",
+   "old": "c.via == acts[i].Via && c.User == acts[i].Agent) {",
+   "new": "c.via == acts[i].Via) {"
+  },
+  {
+   "name": "V5 у действия не из чата запроса больше нет",
+   "file": "internal/view/server.go",
+   "old": "(acts[i].Via == \"\" || c.via == acts[i].Via && c.User == acts[i].Agent) {",
+   "new": "(c.via == acts[i].Via && c.User == acts[i].Agent && acts[i].Via != \"\") {"
+  },
+  {
+   "name": "V6 вопрос человека — от другой службы: список в памяти",
+   "file": "internal/view/tickets.go",
+   "old": "e.User == c.User && e.Via == c.via && (",
+   "new": "e.User == c.User && ("
+  },
+  {
+   "name": "V7 то же: список в PostgreSQL",
+   "file": "internal/view/pgtickets.go",
+   "old": "asked_at <= %s AND %s AND %s = %s ORDER BY",
+   "new": "asked_at <= %s AND %s AND (%s = %s OR true) ORDER BY"
+  },
+  {
+   "name": "V8 службу подделывает текст вопроса",
+   "file": "internal/view/loose.go",
+   "old": "substring(request from '\"via\":\"([^\"]*)\"')",
+   "new": "substring(request from 'via\\\\*\"[: ]+\\\\*\"([^\"\\\\]*)')"
+  },
+  {
+   "name": "V9 службы запроса база не отдаёт",
+   "file": "internal/view/pgtickets.go",
+   "old": "SELECT DISTINCT ON (a.id) a.id, r.req, r.user_name, (extract(epoch from r.asked_at)*1000000)::bigint, r.session, r.ticket, %[3]s\n",
+   "new": "SELECT DISTINCT ON (a.id) a.id, r.req, r.user_name, (extract(epoch from r.asked_at)*1000000)::bigint, r.session, r.ticket, left(%[3]s, 0)\n"
+  },
+  {
+   "name": "V10 службы запроса в памяти нет",
+   "file": "internal/view/tickets.go",
+   "old": "Ticket: e.ticketID(), via: e.Via}\n\t\t}\n\t}\n\treturn out, nil\n}\n\n// Question",
+   "new": "Ticket: e.ticketID()}\n\t\t}\n\t}\n\treturn out, nil\n}\n\n// Question"
+  },
+  {
+   "name": "V11 у ответа с другим адресом нет слов",
+   "file": "internal/view/ui/app.js",
+   "old": "  \"upstream-redirected\": \"модель отослала на другой адрес\",\n",
+   "new": ""
+  }
+ ]
+}

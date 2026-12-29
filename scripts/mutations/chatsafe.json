@@ -1,0 +1,399 @@
+{
+ "packages": [
+  "./cmd/esgate/"
+ ],
+ "run": "^TestInstallChat(FirstAdministrator|RulesOfItsOwn|CloudRule|ServiceRecord|SameSignIn|ForgetsPasswords|PagePolicy|TriesTheGatewayFirst|KeyStaysWithTheModel|EndsSessions|ChecksTheSignIn|HasPeople|WritesFilesWhole)$",
+ "note": "Установщик чата, который не доделал своего дела или сделал чужое (находки просмотра 28.12, P-1176…P-1190): пароль первого администратора оборванной установки, чьи правила он пишет, запись службы с прежним токеном, вход, каким он был, записи на чужую почту, политика страницы.",
+ "mutations": [
+  {
+   "name": "H1 пароль оборванной установки меняется, и чат с ним уже не открыть",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "was.get(\"WEBUI_ADMIN_PASSWORD\") or secrets.token_urlsafe(12)",
+   "new": "secrets.token_urlsafe(12)"
+  },
+  {
+   "name": "H2 файл с паролем читают все",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n    with os.fdopen(fd, \"w\", encoding=\"utf-8\") as f:\n        f.write(\"# Written",
+   "new": "os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)\n    with os.fdopen(fd, \"w\", encoding=\"utf-8\") as f:\n        f.write(\"# Written"
+  },
+  {
+   "name": "H3 почта — из прежнего файла, а не названная сейчас",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\\nWEBUI_ADMIN_PASSWORD=%s\\n\" % (email, was",
+   "new": "\\nWEBUI_ADMIN_PASSWORD=%s\\n\" % (was.get(\"WEBUI_ADMIN_EMAIL\") or email, was"
+  },
+  {
+   "name": "H4 сменённый пароль — «не узнать»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "return 3 if e.code in (400, 401) else 2",
+   "new": "return 2"
+  },
+  {
+   "name": "H5 закрытые пароли — «сменён», и файл стёрт",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "return 3 if e.code in (400, 401) else 2",
+   "new": "return 3"
+  },
+  {
+   "name": "H6 чат молчит — «сменён»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    except (OSError, ValueError):\n        return 2\n",
+   "new": "    except (OSError, ValueError):\n        return 3\n"
+  },
+  {
+   "name": "H7 база в другом месте — «никого»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "line) for line in f):\n                sys.exit(2)",
+   "new": "line) for line in f):\n                sys.exit(1)"
+  },
+  {
+   "name": "H8 своё место базы в extra.env не замечено",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "r\"\\s*DATABASE_(URL|TYPE|HOST)\\s*=\\s*\\S\"",
+   "new": "r\"DATABASE_URL=\\S\""
+  },
+  {
+   "name": "H9 закомментированное место базы — своё",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "re.match(r\"\\s*DATABASE_",
+   "new": "re.search(r\"\\s*DATABASE_"
+  },
+  {
+   "name": "H10 свои правила после обрыва — чужие",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "            marks += f.read().split()\n",
+   "new": "            f.read()\n"
+  },
+  {
+   "name": "H11 правленые руками — свои",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    return rules_sha(path) in marks or sha(path) == was.get(\"rules_sha256\")\n",
+   "new": "    return True\n"
+  },
+  {
+   "name": "H12 отпечаток прежнего выпуска не признан",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "marks = [was.get(\"rules_llm_sha256\")]",
+   "new": "marks = []"
+  },
+  {
+   "name": "H13 отпечаток первого выпуска не признан",
+   "file": "deploy/linux/install-chat.sh",
+   "old": " in marks or sha(path) == was.get(\"rules_sha256\")",
+   "new": " in marks"
+  },
+  {
+   "name": "H14 правила одних серверов — чужие",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if not os.path.exists(path) or not any(mine(r) for r in rules_of(path).get(\"rules\") or []):",
+   "new": "if not os.path.exists(path):"
+  },
+  {
+   "name": "H15 другой предел облака — как просили",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "groups.get(r.get(\"who\"), []) and r.get(\"limit\") == \"%s/day\" % p[\"cloud_limit\"] for r in there)",
+   "new": "groups.get(r.get(\"who\"), []) for r in there)"
+  },
+  {
+   "name": "H16 другая группа облака — как просили",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if any(p[\"cloud_group\"] in groups.get(r.get(\"who\"), []) and r.get",
+   "new": "if any(r.get"
+  },
+  {
+   "name": "H17 правило на все маршруты — не об облаке",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "r.get(\"route\") in (\"/cloud\", \"*\")]",
+   "new": "r.get(\"route\") == \"/cloud\"]"
+  },
+  {
+   "name": "H18 облако не открыто никому, а сказано «иначе»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    return 3 if there else 4\n",
+   "new": "    return 3\n"
+  },
+  {
+   "name": "H19 правило другой службы — об облаке",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "there = [r for r in v.get(\"rules\") or [] if mine(r) and r",
+   "new": "there = [r for r in v.get(\"rules\") or [] if r"
+  },
+  {
+   "name": "H20 о маршруте, которого ещё нет, — отказ",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if any(r.get(\"path\") == \"/cloud\" for r in load(gate_path).get(\"routes\") or []):",
+   "new": "if True:"
+  },
+  {
+   "name": "H21 о пределе, которого не дадут, ни слова",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "for k in (\"cloud_group\", \"cloud_limit\") if p.get(k) != was.get(k)",
+   "new": "for k in (\"cloud_group\",) if p.get(k) != was.get(k)"
+  },
+  {
+   "name": "H22 домен не меняется",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if (u.get(\"domain\") or \"\").lower() != domain.lower():",
+   "new": "if False:"
+  },
+  {
+   "name": "H23 снятый домен остаётся",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        u.pop(\"domain\", None)\n        if domain:\n",
+   "new": "        if domain:\n"
+  },
+  {
+   "name": "H24 регистр букв домена — перемена",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if (u.get(\"domain\") or \"\").lower() != domain.lower():",
+   "new": "if (u.get(\"domain\") or \"\") != domain:"
+  },
+  {
+   "name": "H25 доступ не меняется",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if (u.get(\"access\") or []) != access:\n        u[\"access\"] = access\n",
+   "new": "    if (u.get(\"access\") or []) != access:\n"
+  },
+  {
+   "name": "H26 нечего менять, а список пишется заново",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if not said:\n        return 3\n    print(\"\\n\".join(said))\n",
+   "new": "    print(\"\\n\".join(said))\n"
+  },
+  {
+   "name": "H27 правка не ждёт чужой",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n",
+   "new": "                pass\n"
+  },
+  {
+   "name": "H28 замок — на другом файле, чем у esgate",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "fd = os.open(path + \".lock\", os.O_CREAT",
+   "new": "fd = os.open(path + \".lck\", os.O_CREAT"
+  },
+  {
+   "name": "H29 токен не тот, а сказано «тот»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "u.get(\"name\") == name and u.get(\"token_sha256\") == sum_ for u",
+   "new": "u.get(\"name\") == name for u"
+  },
+  {
+   "name": "H30 токен другого человека сошёл за токен службы",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "u.get(\"name\") == name and u.get(\"token_sha256\") == sum_ for u",
+   "new": "u.get(\"token_sha256\") == sum_ for u"
+  },
+  {
+   "name": "H31 опечатка в номере чата — вход «замолчал»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "(\"sso\", \"sso_client_id\", \"sso_tenant\", \"sso_url\", \"domain\")",
+   "new": "(\"sso\", \"sso_tenant\", \"sso_url\", \"domain\")"
+  },
+  {
+   "name": "H32 опечатка в адресе входа — он «замолчал»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "(\"sso\", \"sso_client_id\", \"sso_tenant\", \"sso_url\", \"domain\")",
+   "new": "(\"sso\", \"sso_client_id\", \"sso_tenant\", \"domain\")"
+  },
+  {
+   "name": "H33 опечатка в каталоге Microsoft",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "(\"sso\", \"sso_client_id\", \"sso_tenant\", \"sso_url\", \"domain\")",
+   "new": "(\"sso\", \"sso_client_id\", \"sso_url\", \"domain\")"
+  },
+  {
+   "name": "H34 опечатка в домене",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "(\"sso\", \"sso_client_id\", \"sso_tenant\", \"sso_url\", \"domain\")",
+   "new": "(\"sso\", \"sso_client_id\", \"sso_tenant\", \"sso_url\")"
+  },
+  {
+   "name": "H35 другой адрес возврата — тот же вход",
+   "file": "deploy/linux/install-chat.sh",
+   "old": " and way_back(p) == was.get(\"sso_back\")\n",
+   "new": "\n"
+  },
+  {
+   "name": "H36 ждавшие одобрения остаются",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "            call(port, \"/api/v1/users/\" + quote(i, safe=\"\"), token=token, method=\"DELETE\")\n",
+   "new": "            pass\n"
+  },
+  {
+   "name": "H37 удалены и пришедшие учётной записью компании",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if role == \"pending\" and not company}",
+   "new": "if role == \"pending\"}"
+  },
+  {
+   "name": "H38 удалены и те, кто не ждал",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if role == \"pending\" and not company}",
+   "new": "if role != \"admin\" and not company}"
+  },
+  {
+   "name": "H39 прежние пароли остаются",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "            call(port, \"/api/v1/users/%s/update\" % quote(i, safe=\"\"), {\"password\": secrets.token_urlsafe(24)}, token=token)\n",
+   "new": "            pass\n"
+  },
+  {
+   "name": "H40 пароль меняется и первой записи",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "for i, email, _, company in accounts(db)[1:] if company]",
+   "new": "for i, email, _, company in accounts(db) if company]"
+  },
+  {
+   "name": "H41 пароли меняются всем",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "for i, email, _, company in accounts(db)[1:] if company]",
+   "new": "for i, email, _, company in accounts(db)[1:]]"
+  },
+  {
+   "name": "H42 новый пароль у всех один",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "{\"password\": secrets.token_urlsafe(24)}",
+   "new": "{\"password\": \"a new password for all\"}"
+  },
+  {
+   "name": "H43 чат отказал, а сказано «сделано»",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        print(\"%s\" % (e if str(e) else type(e).__name__), file=sys.stderr)\n        return 1\n    if company:",
+   "new": "        print(\"%s\" % (e if str(e) else type(e).__name__), file=sys.stderr)\n        return 0\n    if company:"
+  },
+  {
+   "name": "H44 что люди регистрировались, забыто",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if p[\"signup\"] == \"1\" or os.path.exists(old_path)",
+   "new": "    if os.path.exists(old_path)"
+  },
+  {
+   "name": "H45 чат прежнего выпуска — без регистраций",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if p[\"signup\"] == \"1\" or os.path.exists(old_path) and \"registered\" not in p:",
+   "new": "if p[\"signup\"] == \"1\":"
+  },
+  {
+   "name": "H46 адреса входа без TLS приняты",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if open_ends:\n        bad(",
+   "new": "    if False:\n        bad("
+  },
+  {
+   "name": "H47 userinfo без TLS принят",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "for k in (*ends, \"userinfo_endpoint\") if v",
+   "new": "for k in ends if v"
+  },
+  {
+   "name": "H48 ключ идёт, куда послали",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    follow = follow and not req.has_header(\"Authorization\")\n",
+   "new": ""
+  },
+  {
+   "name": "H49 без ключа за ответом «иди туда» не идёт никто",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    follow = follow and not req.has_header(\"Authorization\")\n",
+   "new": "    follow = False\n"
+  },
+  {
+   "name": "H50 картинки чужих серверов страница грузит",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    \"default-src 'self' data: blob:\",\n",
+   "new": "    \"default-src * data: blob:\",\n"
+  },
+  {
+   "name": "H51 скрипты ответа выполняются",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"script-src 'self' 'unsafe-eval' \" + ",
+   "new": "\"script-src 'self' 'unsafe-eval' 'unsafe-inline' \" + "
+  },
+  {
+   "name": "H52 отпечаток — с обрезанными краями",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "[mark(s) for s in re.findall(r\"<script(?![^>]*\\ssrc\\s*=)[^>]*>(.*?)</script>\", f.read(), re.S | re.I)]\n",
+   "new": "[mark(s.strip()) for s in re.findall(r\"<script(?![^>]*\\ssrc\\s*=)[^>]*>(.*?)</script>\", f.read(), re.S | re.I)]\n"
+  },
+  {
+   "name": "H53 в отпечатки попал скрипт с адресом",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "own = [mark(s) for s in re.findall(r\"<script(?![^>]*\\ssrc\\s*=)[^>]*>",
+   "new": "own = [mark(s) for s in re.findall(r\"<script[^>]*>"
+  },
+  {
+   "name": "H54 Python в браузере не идёт",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if frame:\n",
+   "new": "    if False:\n"
+  },
+  {
+   "name": "H55 запросы — куда угодно",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"connect-src 'self' data: blob: wss://\" + urlsplit(url).netloc,",
+   "new": "\"connect-src * data: blob: wss://\" + urlsplit(url).netloc,"
+  },
+  {
+   "name": "H56 форма уходит чужому",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    \"form-action 'self'\",\n",
+   "new": ""
+  },
+  {
+   "name": "H57 без страницы не разрешено ничего: чат пустой",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    own = [\"'unsafe-inline'\"]\n",
+   "new": "    own = []\n"
+  },
+  {
+   "name": "H58 о странице без политики ни слова",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if lets is None:\n",
+   "new": "    if False:\n"
+  },
+  {
+   "name": "H59 о пустой странице ни слова",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "any(m not in lets for m in marks):",
+   "new": "False:"
+  },
+  {
+   "name": "H60 проба — с прежними правилами",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    g[\"policy\"] = new.get(g[\"policy\"], g[\"policy\"])\n",
+   "new": ""
+  },
+  {
+   "name": "H61 проба — с прежним ключом",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        g[\"private\"][\"key\"] = new.get(g[\"private\"][\"key\"], g[\"private\"][\"key\"])\n",
+   "new": "        pass\n"
+  },
+  {
+   "name": "H62 чужое слово — не отказ",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    bad(\"no command \" + cmd)\n",
+   "new": "    pass\n"
+  },
+  {
+   "name": "H63 файл пишется на месте: кончился диск — и он пуст",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "def save(path, value):\n    replace(path, json.dumps(value, ensure_ascii=False, indent=2) + \"\\n\")\n",
+   "new": "def save(path, value):\n    with open(path, \"w\", encoding=\"utf-8\") as f:\n        f.write(json.dumps(value, ensure_ascii=False, indent=2) + \"\\n\")\n"
+  },
+  {
+   "name": "H64 у файла, который встал на место, права другие",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "                os.fchmod(f.fileno(), st.st_mode & 0o777)\n",
+   "new": ""
+  },
+  {
+   "name": "H65 от неудавшейся записи рядом остаётся файл",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        if os.path.exists(new):\n            os.unlink(new)\n        raise\n",
+   "new": "        raise\n"
+  }
+ ]
+}

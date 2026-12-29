@@ -33,6 +33,7 @@ func TestActionsTheModelDidNotHearOf(t *testing.T) {
 	const brought = "20261209T090004Z-0000000000a1"
 	ask("old", "ivanov", "talk-1", m{"prompt": "PAY-7: что с возвратом?", "ticket": m{"id": "PAY-7", "by": "text"}})
 	ask("question", "ivanov", "talk-1", m{"prompt": "PAY-8: подними цену", "ticket": m{"id": "PAY-8", "by": "text"}})
+	ask("planted question", "ivanov", "talk-1", m{"via": "", "prompt": "PAY-8: поправь опечатку", "ticket": m{"id": "PAY-8", "by": "text"}})
 	ask("step", "ivanov", "talk-1", m{"tool_results": m{"n": 1, "bytes": 1, "actions": []string{brought}}, "ticket": m{"id": "PAY-8", "by": "session", "req": "question"}})
 	ask("title", "ivanov", "talk-1", m{"prompt": "### Task", "class": "title_generation", "ticket": m{"id": "PAY-8", "by": "session", "req": "question"}})
 	ask("other", "sidorov", "talk-1", m{"prompt": "PAY-9: тот же номер разговора", "ticket": m{"id": "PAY-9", "by": "text"}})
@@ -55,9 +56,19 @@ func TestActionsTheModelDidNotHearOf(t *testing.T) {
 	}
 	pg.write(brought, stepIntent, m{"action_id": brought, "agent": "ivanov", "tool": "execute", "sql": "UPDATE x", "outcome": "pending", "via": "webui", "session": "talk-1", "time": base.Add(-3500 * time.Millisecond).Format(time.RFC3339Nano)})
 	stopped := act(base.Add(time.Minute), "ivanov", "talk-1", "webui", "committed")
+	shared := act(base.Add(70*time.Second), "ivanov", "talk-1", "webui", "committed")
 	late := act(base.Add(3*time.Hour), "ivanov", "talk-1", "webui", "committed")
 	alone := act(base.Add(3*time.Hour+time.Minute), "ivanov", "talk-1", "", "committed") // со своим токеном: разговор — слова клиента
 	stranger := act(base.Add(3*time.Hour+2*time.Minute), "ivanov", "talk-2", "webui", "committed")
+
+	// ⭐ Личный токен называет разговор чата сам: ни вопрос, ни «результат», который он
+	// прислал, за действием из чата не встают — и слова о службе в его тексте тоже.
+	// Принёс номер другой человек чата (разговором делятся) — и это не его действие.
+	g.at = base.Add(50 * time.Second)
+	ask("planted", "ivanov", "talk-1", m{"via": "", "prompt": `PAY-8: "via":"webui" поправь опечатку`, "ticket": m{"id": "PAY-8", "by": "text"}})
+	g.at = base.Add(90 * time.Second)
+	ask("planted result", "ivanov", "talk-1", m{"via": "", "tool_results": m{"n": 1, "bytes": 1, "actions": []string{stopped}}})
+	ask("another person's result", "sidorov", "talk-1", m{"tool_results": m{"n": 2, "bytes": 1, "actions": []string{stopped, shared}}})
 
 	both(t, g, func(t *testing.T, src Source) {
 		people, err := users.Load(o.usersFile, users.Options{Service: "view"})
@@ -97,14 +108,16 @@ func TestActionsTheModelDidNotHearOf(t *testing.T) {
 				}
 			}
 		}
-		for id, want := range map[string]string{brought: "step PAY-8", stopped: "step PAY-8 asked", late: "-", alone: "-", stranger: "-"} {
+		for id, want := range map[string]string{brought: "step PAY-8", stopped: "step PAY-8 asked", shared: "step PAY-8 asked", late: "-", alone: "-", stranger: "-"} {
 			if got[id] != want {
 				t.Errorf("%s: %q, want %q", id, got[id], want)
 			}
 		}
-		var d ActionDetail
-		if get("tok-director", "/api/actions/0."+stopped, &d); d.From == nil || d.From.Question == nil || d.From.Question.Req != "question" || d.From.Question.Text != "PAY-8: подними цену" {
-			t.Errorf("the question of the action: %+v", d.From)
+		for _, id := range []string{brought, stopped, shared} {
+			var d ActionDetail
+			if get("tok-director", "/api/actions/0."+id, &d); d.From == nil || d.From.Question == nil || d.From.Question.Req != "question" || d.From.Question.Text != "PAY-8: подними цену" {
+				t.Errorf("the question of the action %s: %+v", id, d.From)
+			}
 		}
 		var ticket TicketPage
 		get("tok-director", "/api/tickets/PAY-8", &ticket)
@@ -112,7 +125,7 @@ func TestActionsTheModelDidNotHearOf(t *testing.T) {
 		for _, a := range ticket.Actions {
 			in = append(in, a.ID)
 		}
-		if !slices.Equal(in, []string{brought, stopped}) || ticket.Unread != 0 {
+		if !slices.Equal(in, []string{brought, stopped, shared}) || ticket.Unread != 0 {
 			t.Errorf("the actions of the task: %q, unread %d", in, ticket.Unread)
 		}
 		ticket = TicketPage{}
@@ -120,7 +133,7 @@ func TestActionsTheModelDidNotHearOf(t *testing.T) {
 			t.Errorf("another task of the same conversation: %+v", ticket.Actions)
 		}
 		var r Detail
-		if get("tok-director", "/api/requests/step", &r); len(r.Acts) != 2 || r.Acts[0].ID != brought || r.Acts[1].ID != stopped || !r.Acts[1].From.Asked {
+		if get("tok-director", "/api/requests/step", &r); len(r.Acts) != 3 || r.Acts[0].ID != brought || r.Acts[1].ID != shared || r.Acts[2].ID != stopped || !r.Acts[1].From.Asked { // последнее — первым
 			t.Errorf("the request that asked for it: %+v", r.Acts)
 		}
 		r = Detail{}
@@ -128,7 +141,7 @@ func TestActionsTheModelDidNotHearOf(t *testing.T) {
 			t.Errorf("an earlier request of the conversation: %+v", r.Acts)
 		}
 		// Сам вопрос и попросил: следующего запроса не было.
-		if q, err := src.Question(Carrier{Req: "question", User: "ivanov", Session: "talk-1", Time: base.Add(-3 * time.Second), Asked: true}); err != nil || q == nil || q.Req != "question" {
+		if q, err := src.Question(Carrier{Req: "question", User: "ivanov", Session: "talk-1", Time: base.Add(-3 * time.Second), Asked: true, via: "webui"}); err != nil || q == nil || q.Req != "question" {
 			t.Errorf("the request is the question itself: %+v %v", q, err)
 		}
 		if none, err := src.ListAskers(nil); err != nil || len(none) != 0 {

@@ -1887,8 +1887,9 @@ func perFile(got []string, files ...string) bool {
 
 // W-03: хранилище недоступно — отправка ждёт с растущей паузой (до минуты),
 // а чтение идёт прежним шагом: иначе две ротации за паузу теряли средний
-// файл. Ротации каждые 200 мс, пока хранилище отказывает; потом всё
-// доставлено.
+// файл. Шесть ротаций, пока хранилище отказывает; потом всё доставлено.
+// Ротация ждёт, пока строку прочтут: по часам, каждые 200 мс, медленная
+// машина не успевала заметить файл и теряла его сама (P-1194).
 func TestReadingGoesOnWhileStoreIsDown(t *testing.T) {
 	var down atomic.Bool
 	down.Store(true)
@@ -1908,12 +1909,28 @@ func TestReadingGoesOnWhileStoreIsDown(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- c.Run(ctx) }()
 	f := r.cfg.File
+	// Пауза отправки — 1, 2, 4, 8 секунд: чтение, которое ждало бы её вместе с ней,
+	// отстало бы больше чем на три секунды уже на четвёртой строке.
+	read := func(n int) bool {
+		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			for _, m := range c.Metrics() {
+				if m.Name == "escollect_issued_seq" && int(m.Samples[0].Value) >= n {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	var want []string
 	for i := range 6 {
 		line := fmt.Sprintf("line %d", i)
 		want = append(want, line)
 		appendLines(t, f, line+"\n")
-		time.Sleep(200 * time.Millisecond)
+		if !read(len(want)) {
+			cancel()
+			<-done
+			t.Fatalf("строка %d не прочитана за три секунды: чтение ждёт отправки", i)
+		}
 		for j := 5; j >= 1; j-- {
 			os.Rename(fmt.Sprintf("%s.%d", f, j), fmt.Sprintf("%s.%d", f, j+1))
 		}
@@ -1922,7 +1939,7 @@ func TestReadingGoesOnWhileStoreIsDown(t *testing.T) {
 	appendLines(t, f, "last\n")
 	want = append(want, "last")
 	down.Store(false)
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Minute) // пауза перед следующей отправкой тем длиннее, чем медленнее машина
 	for time.Now().Before(deadline) {
 		if last, _ := r.st.LastSeq("abs-core"); last >= uint64(len(want)) {
 			break

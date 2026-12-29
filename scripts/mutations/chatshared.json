@@ -1,0 +1,108 @@
+{
+ "packages": [
+  "./internal/mcpcore/",
+  "./internal/mcpserver/",
+  "./internal/mcp1c/",
+  "./internal/mcphttp/"
+ ],
+ "run": "^Test(AnAnswer|TwoPeople|TalkOf|CoreContract|ARefusalNamesItsReceipt|ReadThatEndsItsTransaction|SharedUser|ReadReceipt|AReadByASharedRole|Undo)",
+ "note": "Ответ заново, который попросил коллега в общем разговоре, каналы чата и номер квитанции в каждом отказе (P-1177, P-1186, P-1188).",
+ "mutations": [
+  {
+   "name": "N1 коллега в том же разговоре меняет данные ещё раз (P-1177)",
+   "file": "internal/mcpcore/again.go",
+   "old": "(agent == a.Agent || chat != \"\" && inChat == chat)",
+   "new": "(agent == a.Agent || chat != \"\" && inChat == chat && false)"
+  },
+  {
+   "name": "N2 разговора чат не назвал — все люди в одном",
+   "file": "internal/mcpcore/again.go",
+   "old": "chat != \"\" && inChat == chat)",
+   "new": "inChat == chat)"
+  },
+  {
+   "name": "N3 разговор ответа не помнится",
+   "file": "internal/mcpcore/again.go",
+   "old": "Chat: chatMark(a.Session), Answer: mark(\"answer\", a.Turn.Answer), ActionID",
+   "new": "Answer: mark(\"answer\", a.Turn.Answer), ActionID"
+  },
+  {
+   "name": "N4 вторая проверка, за намерением, не делается: двое разом",
+   "file": "internal/mcpcore/act.go",
+   "old": "\tst.overtaken = st.c.askedAgain(st.b)\n",
+   "new": "\tst.overtaken = nil\n"
+  },
+  {
+   "name": "N5 уступают оба",
+   "file": "internal/mcpcore/again.go",
+   "old": "o.Turn == nil || o.Seq >= mine || !earlier(",
+   "new": "o.Turn == nil || o.ActionID == a.ActionID || o.Seq > mine && false || !earlier("
+  },
+  {
+   "name": "N6 уступивший говорит словами адаптера",
+   "file": "internal/mcpcore/act.go",
+   "old": "\t\t\tif err = fn(st); st.overtaken != nil {\n\t\t\t\terr = st.overtaken\n\t\t\t}\n",
+   "new": "\t\t\terr = fn(st)\n"
+  },
+  {
+   "name": "N7 о чужом, что ещё идёт, сказано «сделано»",
+   "file": "internal/mcpcore/again.go",
+   "old": "return refuse(o.Agent, o.ActionID, \"may have changed\", \" (it is still running,",
+   "new": "return refuse(o.Agent, o.ActionID, \"has changed\", \" (it is still running,"
+  },
+  {
+   "name": "N8 что это был другой человек, не сказано",
+   "file": "internal/mcpcore/again.go",
+   "old": "\t\tif agent != a.Agent {\n\t\t\twho = ",
+   "new": "\t\tif false {\n\t\t\twho = "
+  },
+  {
+   "name": "N9 из прежних ответов назван не последний",
+   "file": "internal/mcpcore/again.go",
+   "old": " && x.At >= last.At {\n",
+   "new": " && (whose == \"\" || x.At <= last.At) {\n"
+  },
+  {
+   "name": "N10 у канала чата есть место, и второй вопрос — отказ (P-1188)",
+   "file": "internal/mcpcore/again.go",
+   "old": " || strings.HasPrefix(t.session, channelPrefix) {",
+   "new": " {"
+  },
+  {
+   "name": "N11 отказ без номера квитанции (P-1186)",
+   "file": "internal/mcpcore/act.go",
+   "old": "\treturn fmt.Errorf(\"action %s did not run: %w\", b.Common().ActionID, err)\n",
+   "new": "\treturn err\n"
+  },
+  {
+   "name": "N12 чтение за пределом — без номера",
+   "file": "internal/mcpcore/reads.go",
+   "old": "fmt.Errorf(\"action %s was refused: %w. Do not split",
+   "new": "fmt.Errorf(\"refused%.0s: %w. Do not split"
+  },
+  {
+   "name": "N13 отказ по правилу — без номера",
+   "file": "internal/mcpcore/rpc.go",
+   "old": "\treturn fmt.Errorf(\"action %s was %w\", a.ActionID, why)\n",
+   "new": "\treturn why\n"
+  },
+  {
+   "name": "N14 откат по чужой роли — без номера",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "return fmt.Errorf(\"undo %s did not run: %w\", e.ActionID, e.Err)",
+   "new": "return e.Err"
+  },
+  {
+   "name": "N15 несостоявшийся откат — без номера",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "\treturn fmt.Errorf(\"undo %s failed: %w\", e.ActionID, e.Err)\n}\n",
+   "new": "\treturn e.Err\n}\n"
+  },
+  {
+   "name": "N16 изменённая строка: откат — без номера",
+   "file": "internal/mcpserver/mcpserver.go",
+   "old": "fmt.Errorf(\"undo %s failed: %w. Preview the undo again\", e.ActionID, e.Err)",
+   "new": "fmt.Errorf(\"%w. Preview the undo again\", e.Err)"
+  }
+ ]
+}

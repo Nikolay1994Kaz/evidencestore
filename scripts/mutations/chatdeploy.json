@@ -248,20 +248,20 @@
   {
    "name": "E41 базу чата не прочесть — людей в ней нет",
    "file": "deploy/linux/install-chat.sh",
-   "old": "    except Exception:\n        return True",
-   "new": "    except Exception:\n        return False"
+   "old": "    print(\"%s: %s\" % (db, e), file=sys.stderr)\n    sys.exit(2)",
+   "new": "    print(\"%s: %s\" % (db, e), file=sys.stderr)\n    sys.exit(1)"
   },
   {
    "name": "E42 база без таблицы людей — с людьми",
    "file": "deploy/linux/install-chat.sh",
-   "old": "name = 'user'\").fetchone():\n                return False",
-   "new": "name = 'user'\").fetchone():\n                return True"
+   "old": "    there = c.execute(\"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user'\").fetchone() and c",
+   "new": "    there = not c.execute(\"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user'\").fetchone() or c"
   },
   {
    "name": "E43 пустая таблица — с людьми",
    "file": "deploy/linux/install-chat.sh",
-   "old": "return c.execute(\"SELECT 1 FROM user LIMIT 1\").fetchone() is not None",
-   "new": "return True"
+   "old": "sys.exit(0 if there else 1)\nEOF",
+   "new": "sys.exit(0)\nEOF"
   },
   {
    "name": "E44 вход не первым администратором",
@@ -500,8 +500,8 @@
   {
    "name": "E83 вход компании без TLS",
    "file": "deploy/linux/install-chat.sh",
-   "old": "if not (u.scheme == \"https\" or u.scheme == \"http\" and local_host(u.hostname))",
-   "new": "if not (u.scheme in (\"https\", \"http\"))"
+   "old": "return bool(u.hostname) and (u.scheme == \"https\" or u.scheme == \"http\" and local_host(u.hostname))",
+   "new": "return bool(u.hostname) and u.scheme in (\"https\", \"http\")"
   },
   {
    "name": "E84 адрес входа без описания",
@@ -686,8 +686,8 @@
   {
    "name": "E114 чат не закончил входов, а сказано «закончены»",
    "file": "deploy/linux/install-chat.sh",
-   "old": "        return 1\n    print(\"   the sign-ins opened before are ended",
-   "new": "        return 0\n    print(\"   the sign-ins opened before are ended"
+   "old": "        return 1\n    if waiting:\n",
+   "new": "        return 0\n    if waiting:\n"
   },
   {
    "name": "E115 администратор с закрытыми паролями входит паролем",

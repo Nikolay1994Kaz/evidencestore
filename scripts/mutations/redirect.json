@@ -1,0 +1,89 @@
+{
+ "packages": [
+  "./internal/llmgate/",
+  "./internal/agentcheck/",
+  "./cmd/esgate/"
+ ],
+ "run": "^(TestARedirect|TestWhoseToolItIs|TestCheckAgent|TestClient)",
+ "note": "Ответ API «иди туда» дальше шлюза не уходит, а чужой инструмент не сходит за инструмент замолчавшего сервера (P-1184, P-1187).",
+ "mutations": [
+  {
+   "name": "R1 перенаправление уходит клиенту",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif err := redirected(resp); err != nil {\n\t\treturn err\n\t}\n\t// Пометка в конце",
+   "new": "\t// Пометка в конце"
+  },
+  {
+   "name": "R2 перенаправление списка моделей уходит клиенту",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif err := redirected(resp); err != nil {\n\t\treturn err\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "R3 304 — тоже перенаправление",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if resp.StatusCode/100 != 3 || resp.StatusCode == http.StatusNotModified {",
+   "new": "if resp.StatusCode/100 != 3 {"
+  },
+  {
+   "name": "R4 перенаправление — только 302",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "if resp.StatusCode/100 != 3 || resp.StatusCode == http.StatusNotModified {",
+   "new": "if resp.StatusCode != http.StatusFound {"
+  },
+  {
+   "name": "R5 ключ из строки запроса — в журнале",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "u.Scheme+\"://\"+u.Host+u.EscapedPath(), 200)",
+   "new": "u.String(), 200)"
+  },
+  {
+   "name": "R6 облако, которое перенаправляет, считается упавшим",
+   "file": "internal/llmgate/wire.go",
+   "old": "\t\treturn e.fault\n\t}\n\treturn notSent\n",
+   "new": "\t\treturn e.fault\n\t}\n\treturn noConnection\n"
+  },
+  {
+   "name": "R7 в квитанции — «не дошло»",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tif errors.As(err, &moved) {\n\t\t\tkind = outcomeRedirected\n",
+   "new": "\t\tif errors.As(err, &moved) {\n\t\t\tkind = outcomeUnreachable\n"
+  },
+  {
+   "name": "R8 статус API в квитанции потерян",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\tex.failure, ex.watch = kind, nil // ответ был: status — его\n",
+   "new": "\t\t\tex.failure, ex.status, ex.watch = kind, 0, nil\n"
+  },
+  {
+   "name": "R9 клиенту — «не дошло»",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\trefuse(w, http.StatusBadGateway, \"api_error\", movedText)\n",
+   "new": "\t\trefuse(w, http.StatusBadGateway, \"api_error\", unreachableText)\n"
+  },
+  {
+   "name": "R10 проверка модели идёт за перенаправлением с токеном",
+   "file": "internal/agentcheck/client.go",
+   "old": "return http.ErrUseLastResponse }",
+   "new": "return nil }"
+  },
+  {
+   "name": "R11 куда послали проверку, не сказано",
+   "file": "internal/agentcheck/client.go",
+   "old": "if u, err := resp.Location(); err == nil && resp.StatusCode/100 == 3 {",
+   "new": "if u, err := resp.Location(); err == nil && false {"
+  },
+  {
+   "name": "R12 инструмент shop_archive сошёл за инструмент shop (P-1187)",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "if len(s) > len(server) && strings.HasPrefix",
+   "new": "if server == \"\" && strings.HasPrefix"
+  },
+  {
+   "name": "R13 длинное имя сервера проигрывает короткому",
+   "file": "internal/llmgate/chatagent.go",
+   "old": "if len(s) > len(server) && strings.HasPrefix",
+   "new": "if (server == \"\" || len(s) < len(server)) && strings.HasPrefix"
+  }
+ ]
+}

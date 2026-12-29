@@ -53,8 +53,8 @@
   {
    "name": "R8 у отказанного чтения квитанции нет",
    "file": "internal/mcpserver/mcpserver.go",
-   "old": "if errors.Is(err, ErrSharedRole) {\n\t\t\ts.core.Note(\"query\", &Receipt{Action: gateway.Action{Cause: CauseRole}, SQL: sql}, err)",
-   "new": "if false {\n\t\t\ts.core.Note(\"query\", &Receipt{Action: gateway.Action{Cause: CauseRole}, SQL: sql}, err)"
+   "old": "\t\tif errors.Is(err, ErrSharedRole) {\n\t\t\terr = mcpcore.Noted(s.core.Note(\"query\", ",
+   "new": "\t\tif false {\n\t\t\terr = mcpcore.Noted(s.core.Note(\"query\", "
   },
   {
    "name": "R9 у отката, не пошедшего по роли, квитанции нет",

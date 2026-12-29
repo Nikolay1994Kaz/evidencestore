@@ -40,8 +40,8 @@
   {
    "name": "A6 исход — раньше функции адаптера",
    "file": "internal/mcpcore/act.go",
-   "old": "\t\t\terr = fn(st)\n",
-   "new": "\t\t\tc.Keep(b)\n\t\t\terr = fn(st)\n"
+   "old": "\t\t\tif err = fn(st); st.overtaken != nil {\n",
+   "new": "\t\t\tc.Keep(b)\n\t\t\tif err = fn(st); st.overtaken != nil {\n"
   },
   {
    "name": "A7 не начатое действие — с квитанцией исхода",

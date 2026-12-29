@@ -15,6 +15,11 @@ package mcpcore
 // системы с причиной asked-again, и агент говорит человеку, что уже сделано. Нужно
 // ещё раз — новый вопрос внизу разговора: место у него своё.
 //
+// ЧЕЙ ЭТО БЫЛ ОТВЕТ, НЕ ВАЖНО (P-1177). Разговор открывают коллеге («Поделиться», с
+// правом отвечать), и кнопка под чужим ответом есть и у него: вопрос идёт тот же, а
+// почта — его. Поэтому место ищется у всех людей этого разговора. Копия разговора у
+// другого человека — уже его разговор, и вопрос в ней — его.
+//
 // Строже, чем «то же самое изменение»: текст SQL модель пишет каждый раз заново
 // (price * 1.1, price + price / 10), и сличать его — угадывать. Что прежний ответ
 // только читал или не смог, новому не мешает.
@@ -28,6 +33,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -53,12 +59,18 @@ type talk struct {
 	turn    *gateway.Turn
 }
 
-// talkOf — где в разговоре шлёт вызов доверенная служба.
+// channelPrefix — начало номера «разговора» у канала Open WebUI (routers/channels.py):
+// он один на всех людей канала и навсегда.
+const channelPrefix = "channel:"
+
+// talkOf — где в разговоре шлёт вызов доверенная служба. У вопроса из канала места
+// нет: чат его не называет, и все вопросы канала стояли бы на одном — на месте
+// первого (P-1188); кнопки «Попробовать снова» в канале тоже нет.
 func talkOf(h http.Header) talk {
 	t := talk{session: messageID(h.Get(headerChat))}
 	after := h.Values(headerAfter)
 	answer := messageID(h.Get(headerAnswer))
-	if len(after) != 1 || answer == "" {
+	if len(after) != 1 || answer == "" || strings.HasPrefix(t.session, channelPrefix) {
 		return t
 	}
 	at := messageID(after[0])
@@ -106,10 +118,11 @@ const (
 	maxAnswers = 64
 )
 
-// answered — ответ чата, который изменил данные: место вопроса и сам ответ
+// answered — ответ чата, который изменил данные: место вопроса, разговор и сам ответ
 // (отпечатками, чтобы состояние не росло), первое его действие и когда.
 type answered struct {
 	Place    string `json:"p"`
+	Chat     string `json:"c,omitempty"`
 	Answer   string `json:"a"`
 	ActionID string `json:"id"`
 	At       int64  `json:"t"`           // мс, время последнего действия
@@ -122,6 +135,14 @@ type answered struct {
 func place(session string, t *gateway.Turn) string {
 	if t.After != "" {
 		return mark("after", t.After)
+	}
+	return chatMark(session)
+}
+
+// chatMark — отпечаток разговора; "" — чат его не назвал.
+func chatMark(session string) string {
+	if session == "" {
+		return ""
 	}
 	return mark("chat", session)
 }
@@ -156,7 +177,7 @@ func (u *usage) answered(a gateway.Action, at time.Time, counted bool) {
 	if a.Turn == nil || !touched(a, counted) {
 		return
 	}
-	x := answered{Place: place(a.Session, a.Turn), Answer: mark("answer", a.Turn.Answer), ActionID: a.ActionID, At: at.UnixMilli()}
+	x := answered{Place: place(a.Session, a.Turn), Chat: chatMark(a.Session), Answer: mark("answer", a.Turn.Answer), ActionID: a.ActionID, At: at.UnixMilli()}
 	if i := slices.IndexFunc(u.Answers, func(y answered) bool { return y.Place == x.Place && y.Answer == x.Answer }); i >= 0 {
 		x.ActionID, x.More = u.Answers[i].ActionID, u.Answers[i].More+1
 		u.Answers = slices.Delete(u.Answers, i, i+1)
@@ -170,6 +191,11 @@ func (u *usage) answered(a gateway.Action, at time.Time, counted bool) {
 // askedAgain — действие идёт в ответе, который дают заново, а прежний ответ на этом
 // месте разговора данные уже изменил: отказ (причина asked-again, номер прежнего
 // действия — в repeats) и слова агенту. nil — это не так.
+//
+// Зовётся дважды: до системы (Act) и сразу за намерением (Step.Intent). У одного
+// человека действия идут по очереди (ActionLock), а у двоих — разом: оба могли пройти
+// первую проверку, пока ни один ничего не сделал. Намерения же в цепочке по порядку,
+// и уступает то, что записано позже.
 func (c *Core) askedAgain(b Body) error {
 	a := b.Common()
 	if a.Turn == nil {
@@ -181,33 +207,52 @@ func (c *Core) askedAgain(b Body) error {
 		// Не узнать — не пускать: второе такое же изменение никто бы не заметил.
 		return fmt.Errorf("the receipts journal could not be read, so it cannot be checked whether an earlier answer to this question has changed the data already: %w", err)
 	}
-	at, answer := place(a.Session, a.Turn), mark("answer", a.Turn.Answer)
-	refuse := func(id, when, more string) error {
+	at, chat, answer := place(a.Session, a.Turn), chatMark(a.Session), mark("answer", a.Turn.Answer)
+	// earlier — другой ответ на том же месте: свой — и в копии разговора (номера
+	// сообщений в ней те же), чужой — только в этом же разговоре.
+	earlier := func(agent, inChat, there, other string) bool {
+		return there == at && other != answer && (agent == a.Agent || chat != "" && inChat == chat)
+	}
+	refuse := func(agent, id, did, when string) error {
 		a.Outcome, a.Cause, a.Repeats = "refused", CauseAskedAgain, id
-		return fmt.Errorf("this question was answered before, and that answer has changed the data already: action %s%s%s. "+
-			"The person has asked for the answer again or corrected the question, and what that answer did stays done: an answer given again does not change the data a second time. "+
-			"Tell the person what was done then and that nothing is changed now. If they want one more change, they write it as a new message in this conversation", id, when, more)
-	}
-	// Прерванное действие прежнего ответа, чей исход ещё не выяснен (Settle), могло
-	// и сделаться.
-	for _, o := range s.Open {
-		if o.Agent == a.Agent && o.Turn != nil && place(o.Session, o.Turn) == at && mark("answer", o.Turn.Answer) != answer {
-			return refuse(o.ActionID, "", " (it was cut off in the middle, and its outcome is not known yet)")
+		who := ""
+		if agent != a.Agent {
+			who = ", to another person of this conversation"
 		}
+		return fmt.Errorf("this question was answered before%s, and that answer %s the data already: action %s%s. "+
+			"The person has asked for the answer again or corrected the question, and what that answer did stays done: an answer given again does not change the data a second time. "+
+			"Tell the person what was done then and that nothing is changed now. If they want one more change, they write it as a new message in this conversation", who, did, id, when)
 	}
-	u := s.Agents[a.Agent]
-	if u == nil {
-		return nil
+	mine := uint64(math.MaxUint64) // намерения ещё нет: раньше него — любое
+	if i := s.find(a.Agent, a.ActionID); i >= 0 {
+		mine = s.Open[i].Seq
 	}
-	for _, x := range slices.Backward(u.Answers) {
-		if x.Place != at || x.Answer == answer || now.Sub(time.UnixMilli(x.At)) > answersKeep {
+	// Действие прежнего ответа, чей исход ещё не известен, могло и сделаться: своё —
+	// прервано (Settle его ещё не выяснил), чужое — может, ещё идёт.
+	for _, o := range s.Open {
+		if o.Turn == nil || o.Seq >= mine || !earlier(o.Agent, chatMark(o.Session), place(o.Session, o.Turn), mark("answer", o.Turn.Answer)) {
 			continue
 		}
-		more := ""
-		if x.More > 0 {
-			more = fmt.Sprintf(" and %d more", x.More)
+		if o.Agent != a.Agent {
+			return refuse(o.Agent, o.ActionID, "may have changed", " (it is still running, or it was cut off in the middle: its outcome is not known yet)")
 		}
-		return refuse(x.ActionID, " at "+time.UnixMilli(x.At).UTC().Format(time.DateTime)+" UTC", more)
+		return refuse(o.Agent, o.ActionID, "may have changed", " (it was cut off in the middle, and its outcome is not known yet)")
 	}
-	return nil
+	var last answered
+	whose := ""
+	for agent, u := range s.Agents {
+		for _, x := range u.Answers {
+			if earlier(agent, x.Chat, x.Place, x.Answer) && now.Sub(time.UnixMilli(x.At)) <= answersKeep && x.At >= last.At {
+				last, whose = x, agent
+			}
+		}
+	}
+	if whose == "" {
+		return nil
+	}
+	more := ""
+	if last.More > 0 {
+		more = fmt.Sprintf(" and %d more", last.More)
+	}
+	return refuse(whose, last.ActionID, "has changed", " at "+time.UnixMilli(last.At).UTC().Format(time.DateTime)+" UTC"+more)
 }

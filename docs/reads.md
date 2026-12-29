@@ -89,7 +89,7 @@ rule 1: group managers -> read: reads of up to 200 rows, all reads up to 2000 ro
 - **The agent is told what to do instead:**
 
   ```
-  refused: the reads of this agent gave 1900 rows and 310 KB in the last 1h, and this one has 200 rows and 33 KB more; the limit is 2000 rows and 500 KB in 1h. Nothing of this read is given. Do not split it into smaller reads and do not retry in a loop: ask for a total instead of the rows, or ask a person
+  action 20261224T120000Z-1f2e3d4c5b6a was refused: the reads of this agent gave 1900 rows and 310 KB in the last 1h, and this one has 200 rows and 33 KB more; the limit is 2000 rows and 500 KB in 1h. Nothing of this read is given. Do not split it into smaller reads and do not retry in a loop: ask for a total instead of the rows, or ask a person
   ```
 
 - **People get an alert** at the first refusal, and then once a window at most. For PostgreSQL the [collector](postgres-collector.md#alerts) sends it, for 1C and an HTTP system the server itself ([Alerts](http.md#alerts)). The refused read stands on the manager's page among the actions.

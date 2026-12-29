@@ -72,12 +72,19 @@ func (c *Client) Ask(ctx context.Context, messages []Message, tools []Tool) (Mes
 		req.Header[k] = v
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.HTTP.Do(req)
+	// Ответ «иди туда» — отказ, а не дорога: чужому серверу ушли бы и токен, и почта
+	// (Go снимает по пути только Authorization; P-1184).
+	hc := *c.HTTP
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := hc.Do(req)
 	if err != nil {
 		return Message{}, err
 	}
 	defer resp.Body.Close()
 	in := io.LimitReader(resp.Body, maxAnswer)
+	if u, err := resp.Location(); err == nil && resp.StatusCode/100 == 3 {
+		return Message{}, fmt.Errorf("%s: it sends the request on to %s://%s, and the check does not follow: name that address if it is the right one", resp.Status, u.Scheme, u.Host)
+	}
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(in)
 		return Message{}, fmt.Errorf("%s: %s", resp.Status, errorText(raw))

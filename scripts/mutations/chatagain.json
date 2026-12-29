@@ -12,20 +12,20 @@
   {
    "name": "A1 ответ, данный заново, меняет данные ещё раз",
    "file": "internal/mcpcore/again.go",
-   "old": "\t\treturn refuse(x.ActionID, \" at \"",
-   "new": "\t\tcontinue\n\t\treturn refuse(x.ActionID, \" at \""
+   "old": "\treturn refuse(whose, last.ActionID, \"has changed\", \" at \"",
+   "new": "\treturn nil\n\treturn refuse(whose, last.ActionID, \"has changed\", \" at \""
   },
   {
    "name": "A2 тот же ответ, идущий дальше, останавливается",
    "file": "internal/mcpcore/again.go",
-   "old": "\t\tif x.Place != at || x.Answer == answer || now",
-   "new": "\t\tif x.Place != at || now"
+   "old": "\t\treturn there == at && other != answer && (",
+   "new": "\t\treturn there == at && (other != answer || true) && ("
   },
   {
    "name": "A3 другое место разговора — то же",
    "file": "internal/mcpcore/again.go",
-   "old": "\t\tif x.Place != at || x.Answer == answer || now",
-   "new": "\t\tif x.Answer == answer || now"
+   "old": "\t\treturn there == at && other != answer && (",
+   "new": "\t\treturn (there == at || true) && other != answer && ("
   },
   {
    "name": "A4 место — весь разговор, а не вопрос",
@@ -42,20 +42,20 @@
   {
    "name": "A6 помнится вечно",
    "file": "internal/mcpcore/again.go",
-   "old": " || now.Sub(time.UnixMilli(x.At)) > answersKeep {",
-   "new": " {"
+   "old": " && now.Sub(time.UnixMilli(x.At)) <= answersKeep && x.At",
+   "new": " && x.At"
   },
   {
    "name": "A7 оборванное действие прежнего ответа не в счёт",
    "file": "internal/mcpcore/again.go",
-   "old": "\t\tif o.Agent == a.Agent && o.Turn != nil &&",
-   "new": "\t\tif false && o.Agent == a.Agent && o.Turn != nil &&"
+   "old": "\t\tif o.Turn == nil || o.Seq >= mine || !earlier(",
+   "new": "\t\tif true || o.Turn == nil || o.Seq >= mine || !earlier("
   },
   {
-   "name": "A8 оборванное действие другого человека мешает",
+   "name": "A8 чужой оборванный ответ из копии разговора мешает",
    "file": "internal/mcpcore/again.go",
-   "old": "\t\tif o.Agent == a.Agent && o.Turn != nil &&",
-   "new": "\t\tif o.Turn != nil &&"
+   "old": "(agent == a.Agent || chat != \"\" && inChat == chat)",
+   "new": "(true || agent == a.Agent || chat != \"\" && inChat == chat)"
   },
   {
    "name": "A9 состояние не прочесть — пускать",
@@ -144,8 +144,8 @@
   {
    "name": "A23 чат места не назвал, а оно есть",
    "file": "internal/mcpcore/again.go",
-   "old": "\tif len(after) != 1 || answer == \"\" {",
-   "new": "\tif len(after) > 1 || answer == \"\" {"
+   "old": "\tif len(after) != 1 || answer == \"\" || strings",
+   "new": "\tif len(after) > 1 || answer == \"\" || strings"
   },
   {
    "name": "A24 места не разобрать — как у первого вопроса",
@@ -162,8 +162,8 @@
   {
    "name": "A26 проверки нет в действии",
    "file": "internal/mcpcore/act.go",
-   "old": "c.askedAgain(",
-   "new": "func(Body) error { return nil }("
+   "old": "\t\tif err = c.askedAgain(b); err == nil {\n",
+   "new": "\t\tif err = nil; err == nil {\n"
   },
   {
    "name": "A27 заголовкам верят и у личного токена",
@@ -240,8 +240,8 @@
   {
    "name": "A40 страница: запрос другого человека",
    "file": "internal/view/loose.go",
-   "old": "\treturn e.User == x.User && slices",
-   "new": "\treturn slices"
+   "old": "\treturn e.User == x.User && e.Via == x.Via && slices",
+   "new": "\treturn e.Via == x.Via && slices"
   },
   {
    "name": "A41 страница: запрос после действия",

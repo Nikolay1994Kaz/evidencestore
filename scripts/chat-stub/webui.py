@@ -13,7 +13,10 @@ AIOHTTP_CLIENT_SSL_CERT_FILE. К вопросу, как из браузера (�
 DEFAULT_MODEL_METADATA и DEFAULT_MODEL_PARAMS, а документы вопроса и базы
 знаний помощника кладёт в вопрос текстом, только если они это велят: как
 настоящий, без слов о том, что модель чего-то не получила. Регистрирует при
-ENABLE_SIGNUP, с любой почтой.
+ENABLE_SIGNUP, с любой почтой; а пока в чате никого — первого же, и администратором,
+что бы ни было в настройках. Заведя администратора при запуске, закрывает регистрацию до
+следующего запуска. Страница / — index.html образа, с политикой из
+CONTENT_SECURITY_POLICY в каждом ответе.
 
 Помощник с режимом Native и подключениями (meta.toolIds вида server:mcp:NAME) работает
 агентом (п. 157): инструменты берутся у серверов из TOOL_SERVER_CONNECTIONS, вызов идёт
@@ -43,7 +46,9 @@ DEFAULT_USER_ROLE. Домены, кроме OAUTH_ALLOWED_DOMAINS, не пуск
   POST /api/v1/auths/signup                {name, email, password} -> {token, role}
   POST /api/v1/auths/add                   администратор: {name, email, password, role}
   GET  /api/v1/users/all                   администратор
-  POST /api/v1/users/ID/update             администратор: {role, …}
+  POST /api/v1/users/ID/update             администратор: {role, password}; первую запись
+                                           меняет только она сама
+  DELETE /api/v1/users/ID                  администратор: удалить запись, но не первую
   POST /api/v1/users/ID/sessions/revoke    администратор: закончить входы человека
   GET  /api/v1/groups/                     администратор
   POST /api/v1/groups/create               администратор: {name}
@@ -60,6 +65,8 @@ DEFAULT_USER_ROLE. Домены, кроме OAUTH_ALLOWED_DOMAINS, не пуск
   POST /api/v1/models/model/update         администратор: сохранить помощника заново
   GET  /api/models                         модели всех подключений и помощники
   POST /api/chat/completions               вопрос к модели, от имени вошедшего
+
+Со STUB_DIES заглушка падает при запуске, успев завести базу, но не администратора.
 
 Данные — /app/backend/data/webui.db, как у настоящего: SQLite с журналом WAL и
 открытым соединением, а документы — файлами в uploads. По ним проверяют копию
@@ -86,7 +93,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DB = "/app/backend/data/webui.db"
 UPLOADS = "/app/backend/data/uploads"
+PAGE = "/app/build/index.html"
 SQL = None
+OPEN = True  # регистрация: до следующего запуска её закрывает первый администратор
 LOCK = threading.Lock()
 TOKENS = {}
 STATES = set()  # начатые входы учётной записью компании
@@ -108,7 +117,7 @@ def save(db):
         # Как у настоящего: люди — в user, их входы — в auth.
         for t in ("user", "auth"):
             SQL.execute("DELETE FROM " + t)
-        SQL.executemany("INSERT INTO user VALUES (?, ?, ?, ?)", [(u["id"], u["email"], u["role"], i) for i, u in enumerate(db["users"])])
+        SQL.executemany("INSERT INTO user VALUES (?, ?, ?, ?, ?)", [(u["id"], u["email"], u["role"], i, json.dumps(u["oauth"]) if u.get("oauth") else None) for i, u in enumerate(db["users"])])
         SQL.executemany("INSERT INTO auth VALUES (?, ?)", [(u["id"], stamp(u)) for u in db["users"]])
 
 
@@ -300,7 +309,7 @@ def came_back(db, name, query):
     if user is None:
         if not on("ENABLE_OAUTH_SIGNUP"):
             raise ValueError("nobody new comes in this way")
-        user = {"id": str(uuid.uuid4()), "name": claims.get("name") or email, "email": email, "password": secrets.token_hex(16), "role": os.environ.get("DEFAULT_USER_ROLE", "pending")}
+        user = {"id": str(uuid.uuid4()), "name": claims.get("name") or email, "email": email, "password": secrets.token_hex(16), "role": os.environ.get("DEFAULT_USER_ROLE", "pending") if db["users"] else "admin"}
         db["users"].append(user)
     user.setdefault("oauth", {})[name] = claims["sub"]
     save(db)
@@ -326,6 +335,11 @@ def models():
 class Chat(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def end_headers(self):
+        if os.environ.get("CONTENT_SECURITY_POLICY"):
+            self.send_header("Content-Security-Policy", os.environ["CONTENT_SECURITY_POLICY"])
+        super().end_headers()
 
     def go(self, url, *cookies):
         self.send_response(302)
@@ -356,10 +370,10 @@ class Chat(BaseHTTPRequestHandler):
             return self.go(home + "?" + urllib.parse.urlencode({"error": "Sign-in with your identity provider failed."}))
         self.go(home, "token=%s; Path=/" % token)
 
-    def reply(self, code, value):
+    def reply(self, code, value, kind="application/json"):
         raw = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -377,6 +391,9 @@ class Chat(BaseHTTPRequestHandler):
             db = load()
         if self.path == "/health":
             return self.reply(200, {"status": True})
+        if self.path == "/":
+            with open(PAGE, "rb") as f:
+                return self.reply(200, f.read(), "text/html; charset=utf-8")
         if self.path.startswith("/oauth/"):
             with LOCK:
                 return self.company(load())
@@ -412,7 +429,21 @@ class Chat(BaseHTTPRequestHandler):
         else:
             self.reply(404, {"detail": "Not Found"})
 
+    def do_DELETE(self):
+        with LOCK:
+            db = load()
+            me = self.who(db, admin=True)
+            if me is None:
+                return
+            user = next((u for u in db["users"] if self.path == "/api/v1/users/" + u["id"]), None)
+            if user in (None, db["users"][0], me):
+                return self.reply(403, {"detail": "This action is prohibited."})
+            db["users"].remove(user)
+            save(db)
+            self.reply(200, True)
+
     def do_POST(self):
+        global OPEN
         raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         form = self.headers.get("Content-Type", "").startswith("multipart/")
         body = {} if form else json.loads(raw or b"{}")
@@ -464,12 +495,13 @@ class Chat(BaseHTTPRequestHandler):
                 TOKENS[token] = user["email"]
                 return self.reply(200, {"token": token, "id": user["id"], "email": user["email"], "role": user["role"]})
             if self.path == "/api/v1/auths/signup":
-                if os.environ.get("ENABLE_SIGNUP", "").lower() != "true":
+                if db["users"] and not (OPEN and on("ENABLE_SIGNUP")):
                     return self.reply(403, {"detail": "You do not have permission to access this resource."})
                 email = str(body.get("email", "")).lower()
                 if any(u["email"] == email for u in db["users"]):
                     return self.reply(400, {"detail": "This email is already registered."})
-                user = {"id": str(uuid.uuid4()), "name": body["name"], "email": email, "password": body["password"], "role": os.environ.get("DEFAULT_USER_ROLE", "pending")}
+                user = {"id": str(uuid.uuid4()), "name": body["name"], "email": email, "password": body["password"], "role": os.environ.get("DEFAULT_USER_ROLE", "pending") if db["users"] else "admin"}
+                OPEN = OPEN and bool(db["users"])
                 db["users"].append(user)
                 save(db)
                 token = secrets.token_urlsafe(24)
@@ -485,9 +517,15 @@ class Chat(BaseHTTPRequestHandler):
                     self.reply(200, True)
                 return
             if self.path.startswith("/api/v1/users/") and self.path.endswith("/update"):
-                if self.who(db, admin=True):
+                me = self.who(db, admin=True)
+                if me:
                     user = next(u for u in db["users"] if u["id"] == self.path.split("/")[4])
-                    user["role"] = body["role"]
+                    if user is db["users"][0] and me is not user:
+                        return self.reply(403, {"detail": "This action is prohibited."})
+                    user.update({k: body[k] for k in ("role", "password") if body.get(k)})
+                    if body.get("password"):
+                        for t in [t for t, email in TOKENS.items() if email == user["email"]]:
+                            del TOKENS[t]
                     save(db)
                     self.reply(200, {k: user[k] for k in ("id", "name", "email", "role")})
                 return
@@ -535,7 +573,7 @@ class Chat(BaseHTTPRequestHandler):
 
 
 def main():
-    global SQL
+    global SQL, OPEN
     # Первый процесс контейнера сам по себе SIGTERM не слышит, и docker stop
     # ждал бы весь свой срок; настоящий чат останавливается сразу.
     signal.signal(signal.SIGTERM, lambda *a: os._exit(0))
@@ -545,14 +583,18 @@ def main():
     SQL.execute("PRAGMA journal_mode=WAL")
     if new:
         SQL.execute("CREATE TABLE data (name TEXT PRIMARY KEY, value TEXT)")
-        SQL.execute("CREATE TABLE user (id TEXT PRIMARY KEY, email TEXT, role TEXT, created_at INTEGER)")
+        SQL.execute("CREATE TABLE user (id TEXT PRIMARY KEY, email TEXT, role TEXT, created_at INTEGER, oauth TEXT)")
         SQL.execute("CREATE TABLE auth (id TEXT PRIMARY KEY, session_stamp TEXT)")
-        db = {"users": [], "groups": [], "files": {}, "chats": {}, "knowledge": {}, "models": {}}
-        # Как настоящий: администратор заводится, только пока людей нет.
-        if os.environ.get("WEBUI_ADMIN_EMAIL") and os.environ.get("WEBUI_ADMIN_PASSWORD"):
-            db["users"].append({"id": str(uuid.uuid4()), "name": os.environ.get("WEBUI_ADMIN_NAME", "Admin"), "email": os.environ["WEBUI_ADMIN_EMAIL"].lower(),
-                                "password": os.environ["WEBUI_ADMIN_PASSWORD"], "role": "admin"})
+        save({"users": [], "groups": [], "files": {}, "chats": {}, "knowledge": {}, "models": {}})
+    if os.environ.get("STUB_DIES"):
+        sys.exit("the stub dies at its start, as STUB_DIES says")
+    # Как настоящий: администратор заводится, пока людей нет, и регистрация с ним закрывается.
+    db = load()
+    if not db["users"] and os.environ.get("WEBUI_ADMIN_EMAIL") and os.environ.get("WEBUI_ADMIN_PASSWORD"):
+        db["users"].append({"id": str(uuid.uuid4()), "name": os.environ.get("WEBUI_ADMIN_NAME", "Admin"), "email": os.environ["WEBUI_ADMIN_EMAIL"].lower(),
+                            "password": os.environ["WEBUI_ADMIN_PASSWORD"], "role": "admin"})
         save(db)
+        OPEN = False
     srv = ThreadingHTTPServer((os.environ.get("HOST", "0.0.0.0"), int(os.environ.get("PORT", "8080"))), Chat)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(arg("--ssl-certfile"), arg("--ssl-keyfile"))

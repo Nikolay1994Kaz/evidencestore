@@ -161,6 +161,20 @@ Stop the service, put the old program back, start the service. On an office serv
 
 The way back over v0.9.0 takes the limits of `esmcp` from its settings again: keep the copy from [before you began](#before-you-begin).
 
+### From a later release to v0.11.0
+
+v0.11.0 refuses a setting that it does not know. Its installer stops the services first and only then finds the setting, and they stay down. So take off what v0.11.0 does not have, with the installers you have now. Then run the old ones:
+
+| What the server has | Before you go back |
+|---|---|
+| The chat works with databases ([The databases in the chat](chat.md#the-databases-in-the-chat)) | `sudo ./install-chat.sh --no-database pg-shop`, with every database of the chat |
+| The office's own model answers while the cloud is down | `sudo ./install-chat.sh --no-local-when-down`. Where the agents have it too: `sudo ./install-server.sh --no-local-when-down` |
+| People sign in to the chat with the company's account | `sudo ./install-chat.sh --no-sso`. v0.11.0 has no such sign-in: it opens the passwords of the chat by itself, and says nothing |
+| Graphs ([Graphs](graphs.md)) | Delete the line `"metrics_listen"` in `/etc/evidencestore/esmcp/*/mcp.json` and in `/etc/evidencestore/esapprove/approve.json` |
+| The manager's page keeps its list in PostgreSQL | Name an empty database in its settings: the page fills it again |
+
+The installers of the later releases ask the program they bring before they stop anything. If it does not know a setting, they say which one, and nothing is stopped.
+
 ## What a release reads
 
 | Data | Written by | Read by |

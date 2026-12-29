@@ -336,6 +336,7 @@ func Run(t *testing.T, a Adapter) {
 	t.Run("a call from the chat goes under the person it names", func(t *testing.T) { fromChat(t, a) })
 	t.Run("an outcome settled later still says that the call came from the chat", func(t *testing.T) { cutOffFromChat(t, a) })
 	t.Run("an answer of the chat given again does not change the data a second time", func(t *testing.T) { askedAgain(t, a) })
+	t.Run("nor while the first one is still changing them", func(t *testing.T) { askedWhileRunning(t, a) })
 	t.Run("an action without its outcome receipt gets its outcome from the system before the next one", func(t *testing.T) {
 		for _, refused := range []bool{false, true} {
 			e, sys := newEnv(t), &System{fail: refused}
@@ -521,9 +522,10 @@ func cutOffFromChat(t *testing.T, a Adapter) {
 }
 
 // askedAgain — человек нажал в чате «Попробовать снова»: вызов нового ответа стоит в
-// разговоре там же, где вызов прежнего, и до системы не доходит. Следующий вопрос — на
-// своём месте, и он проходит. Разговор и ответ названы в квитанциях, но только со
-// слов чата: у личного токена те же заголовки ничего не значат.
+// разговоре там же, где вызов прежнего, и до системы не доходит — и когда кнопку нажал
+// другой человек того же разговора. Следующий вопрос — на своём месте, и он проходит.
+// Разговор и ответ названы в квитанциях, но только со слов чата: у личного токена те же
+// заголовки ничего не значат.
 func askedAgain(t *testing.T, a Adapter) {
 	next := a.Args
 	if a.Next != "" {
@@ -543,6 +545,7 @@ func askedAgain(t *testing.T, a Adapter) {
 	}{
 		{"the first answer", "tok-webui", "ivanov@office.example", a.Args, at("", "answer-1"), false, "talk-1", `"turn":{"answer":"answer-1"}`, 1},
 		{"the answer again", "tok-webui", "ivanov@office.example", next, at("", "answer-2"), true, "talk-1", `"turn":{"answer":"answer-2"}`, 1},
+		{"the answer again, for another person", "tok-webui", "petrova@office.example", next, at("", "answer-2p"), true, "talk-1", `"turn":{"answer":"answer-2p"}`, 1},
 		{"the next question", "tok-webui", "ivanov@office.example", next, at("answer-1", "answer-3"), false, "talk-1", `"turn":{"after":"answer-1","answer":"answer-3"}`, 2},
 		{"the same headers with one's own token", "tok-ivanov", "", a.Args, at("answer-1", "answer-4"), false, "", "", 3},
 	} {
@@ -563,6 +566,33 @@ func askedAgain(t *testing.T, a Adapter) {
 		if last := rs[len(rs)-1]; x.again && (len(rs) != before+1 || last.body.Cause != mcpcore.CauseAskedAgain || last.body.Repeats != rs[0].Action) {
 			t.Errorf("%s: %d receipts, the last: %s", x.name, len(rs)-before, last.Body)
 		}
+	}
+}
+
+// askedWhileRunning — другой человек разговора нажал «Попробовать снова», пока первый
+// ответ ещё меняет данные: намерение первого уже записано, а чем он кончится, не
+// известно. Второе изменение не идёт.
+func askedWhileRunning(t *testing.T, a Adapter) {
+	e, sys := newEnv(t), &System{}
+	o := newOffice(t, a, e, mcpcore.Limits{RowLimit: 50}, sys)
+	at := func(answer string) []string {
+		return []string{"X-OpenWebUI-Chat-Id", "talk-1", "X-OpenWebUI-Message-Id", answer, "X-OpenWebUI-User-Message-Parent-Id", ""}
+	}
+	var again string
+	refused := false
+	sys.onChange = func() {
+		if again == "" {
+			again, refused = o.sent(t, "tok-webui", "petrova@office.example", a.Args, at("answer-2")...)
+		}
+	}
+	if text, isErr := o.sent(t, "tok-webui", "ivanov@office.example", a.Args, at("answer-1")...); isErr {
+		t.Fatalf("the first answer: %s", text)
+	}
+	if !refused || !strings.Contains(again, "to another person of this conversation, and that answer may have changed the data already") || !strings.Contains(again, "it is still running") {
+		t.Fatalf("the answer again: refused %v: %s", refused, again)
+	}
+	if changes, commits := sys.counts(); changes != 1 || commits != 1 {
+		t.Errorf("%d changes, %d commits; want one of each", changes, commits)
 	}
 }
 

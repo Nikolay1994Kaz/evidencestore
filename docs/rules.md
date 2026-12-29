@@ -476,7 +476,7 @@ A call that the rule does not allow is refused before it reaches the database or
 | `needs-approval` | More rows than `approve_over`: a person is asked | yes, once for each request |
 | `not-approved`, `denied` | The approval does not fit the action, or a person said no | no |
 | `repeated` | HTTP systems only: the same change came again ([why](http.md#the-same-change-again)) | no |
-| `asked-again` | In the chat, the person had an answer made anew ("Try again", or a corrected question), and the answer before it had changed data already ([why](chat.md#if-the-person-stops-or-asks-again)) | no |
+| `asked-again` | In the chat, the person or a colleague in the same conversation had an answer made anew ("Try again", or a corrected question), and the answer before it had changed data already ([why](chat.md#if-the-person-stops-or-asks-again)) | no |
 
 Where alerts go: for PostgreSQL the [collector](postgres-collector.md) sends them, for 1C and HTTP systems [the server itself](http.md#alerts).
 

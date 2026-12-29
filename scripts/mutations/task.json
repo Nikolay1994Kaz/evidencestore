@@ -192,8 +192,8 @@
   {
    "name": "K31 действие называет запрос, которого смотрящему не видно",
    "file": "internal/view/server.go",
-   "old": "ok && v.sees(c.User) {",
-   "new": "ok {"
+   "old": "ok && v.sees(c.User) && (acts",
+   "new": "ok && (acts"
   },
   {
    "name": "K32 просмотр задачи не пишется",

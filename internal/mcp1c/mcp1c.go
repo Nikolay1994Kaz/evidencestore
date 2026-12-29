@@ -431,8 +431,7 @@ func (s *Server) read(tool string, rc *Receipt, fn func() (string, int, error)) 
 		switch err := s.checked(s.ctx); {
 		case errors.Is(err, ErrSharedUser):
 			rc.Cause = mcpcore.CauseRole
-			s.core.Note(tool, rc, err)
-			return "", 0, mcpcore.Noted(err)
+			return "", 0, mcpcore.Noted(s.core.Note(tool, rc, err))
 		case err != nil && !errors.Is(err, ErrLogLevel):
 			return "", 0, err
 		}
