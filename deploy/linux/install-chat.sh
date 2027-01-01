@@ -433,7 +433,10 @@ def open_url(req, timeout, context=None, follow=True):
     return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
 
 # Версия Open WebUI, с которой шлюз проверен (docs/testing-log.md).
-IMAGE = "ghcr.io/open-webui/open-webui:v0.14.0"
+IMAGE = "ghcr.io/open-webui/open-webui:v0.14.3"
+# Open WebUI ниже этой версии — с известными дырами: о чате, который на ней остался, говорят и
+# этот скрипт, и install.sh --status (он читает число отсюда) (P-1198).
+CLOSED = (0, 14, 3)
 DNS = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 EMAIL = re.compile(r"^[A-Za-z0-9._-]{1,128}@([A-Za-z0-9-]+\.)+[A-Za-z0-9-]{2,}$")
 # Три обычных маршрута шлюза — те, что он обслуживает без "routes"
@@ -609,6 +612,23 @@ def public_mail(domain):
 def address(p):
     # Как чат зовут браузеры.
     return "https://" + host(p["name"], "--name") + ("" if p["port"] == "443" else ":" + p["port"])
+
+def origins(p, tls_cert):
+    # Адреса, по которым люди открывают чат: названный и остальные имена сертификата —
+    # браузер откроет его и по ним.
+    names = [host(p["name"], "--name")]
+    try:
+        given = ssl._ssl._test_decode_cert(tls_cert).get("subjectAltName", ())
+    except Exception:  # нечитаемый сертификат чат не поднимет и сам; здесь он не причина стоять
+        given = ()
+    for kind, name in given:
+        if kind == "IP Address":
+            name = str(ipaddress.ip_address(name))
+        elif kind != "DNS" or not DNS.match(name):
+            continue  # имя со звёздочкой адресом не бывает
+        if host(name.lower(), "") not in names:
+            names.append(host(name.lower(), ""))
+    return ["https://" + n + ("" if p["port"] == "443" else ":" + p["port"]) for n in names]
 
 def way_back(p):
     # Куда вход возвращает человека. Open WebUI 0.14 сам назвал бы этот же адрес
@@ -834,7 +854,9 @@ def plan(old_path, new_path, server_path, pairs):
     if not srv.get("gateway") or not srv.get("names"):
         bad("%s names no address of the gateway: run install-server.sh --name NAME (or --letsencrypt NAME) first. The chat calls the gateway by the name in its certificate" % server_path)
     if p.get("image", IMAGE) != IMAGE and not any(x.startswith("image=") for x in pairs):
-        print("== NOTE: the chat stays at the image of the last run, %s; this version of the script was checked with %s. --image %s moves the chat to it" % (p["image"], IMAGE, IMAGE), file=sys.stderr)
+        old = re.search(r"/open-webui:v?(\d+)\.(\d+)\.(\d+)(?![\d.])", p["image"])
+        print("== NOTE: the chat stays at the image of the last run, %s; this version of the script was checked with %s. %s--image %s moves the chat to it. That changes the chat's data for good: make a copy of the server first" % (
+            p["image"], IMAGE, "Open WebUI before %d.%d.%d has known security holes: move it. " % CLOSED if old and tuple(map(int, old.groups())) < CLOSED else "", IMAGE), file=sys.stderr)
     p.setdefault("image", IMAGE)
     p.setdefault("port", "443")
     p.setdefault("cloud_group", "cloud")
@@ -1175,7 +1197,7 @@ def gate_try(path, try_path, *pairs):
         g["private"]["key"] = new.get(g["private"]["key"], g["private"]["key"])
     save(try_path, g)
 
-def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, local_key_file, bundle, sso_file):
+def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, local_key_file, bundle, sso_file, tls_cert):
     # Первого администратора здесь нет: он — в своём файле (first-admin.env), и только
     # пока в чате никого. Настройки Open WebUI. ENABLE_PERSISTENT_CONFIG=False: подключения к
     # шлюзу (адрес, токен службы, заголовки) при каждом запуске берутся
@@ -1205,6 +1227,9 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
         "HOST=0.0.0.0",
         "PORT=" + p["port"],
         "WEBUI_URL=" + url,
+        # Чьим страницам чат отвечает за вошедшего в него человека: своим. По умолчанию
+        # Open WebUI отвечает любой — и странице другой службы на этой же машине (P-1197).
+        "CORS_ALLOW_ORIGIN=" + ";".join(origins(p, tls_cert)),
         "WEBUI_SECRET_KEY=" + one_line(session_file),
         "ENABLE_PERSISTENT_CONFIG=False",
         "ENABLE_SIGNUP=" + ("True" if p["signup"] == "1" else "False"),
@@ -1218,6 +1243,13 @@ def env(path, plan_path, server_path, token_file, session_file, cloud_key_file, 
         "OPENAI_API_CONFIGS=" + json.dumps(configs, ensure_ascii=False, separators=(",", ":")),
         "ENABLE_FORWARD_USER_INFO_HEADERS=True",
         "BYPASS_MODEL_ACCESS_CONTROL=True",
+        # Сохранённые страницы (artifacts, с 0.14.1) выключены: у страницы, которую написала
+        # модель, там своя политика вместо политики чата, скрипты в ней работают и ходят
+        # куда угодно — данные разговора ушли бы из браузера человека (P-1178, P-1196).
+        "ENABLE_ARTIFACTS=False",
+        # Tether — программа на машине человека: через неё он добавил бы в чат свою
+        # модель, и вопросы к ней шли бы мимо шлюза и его журнала (P-1196).
+        "ENABLE_TETHER=False",
         # Сотруднику — одна модель в разговоре (P-827): в режиме «Compare»
         # списка моделей щелчок добавляет модель, а не заменяет, и на вопрос
         # отвечают обе — вопрос идёт и в облако. У администратора режим
@@ -1491,7 +1523,9 @@ def admin_session(db, key):
     # Короткий вход первым администратором чата без его пароля: пароль скрипт знает
     # только при первом запуске, а ключ, которым чат подписывает входы, задаёт сам
     # (WEBUI_SECRET_KEY). Номер человека — из базы чата, она только читается. Вход
-    # никуда не пишется и живёт пять минут.
+    # никуда не пишется и живёт пять минут. Вид — automation: так чат сам делает за
+    # человека то, что тот поручил. У входа вида session с 0.14.1 должна быть строка в
+    # базе чата, и без неё он — 401 (P-1195).
     import sqlite3
     c = sqlite3.connect("file:%s?mode=ro" % quote(db), uri=True, timeout=10)
     try:
@@ -1503,7 +1537,7 @@ def admin_session(db, key):
     b64 = lambda v: base64.urlsafe_b64encode(v).rstrip(b"=")
     now = int(time.time())
     body = b64(b'{"alg":"HS256","typ":"JWT"}') + b"." + b64(json.dumps(
-        {"id": row[0], "typ": "session", "session_stamp": row[1], "iat": now, "exp": now + 300, "jti": str(uuid.uuid4())}).encode())
+        {"id": row[0], "typ": "automation", "session_stamp": row[1], "iat": now, "exp": now + 300, "jti": str(uuid.uuid4())}).encode())
     return (body + b"." + b64(hmac.new(key.encode(), body, hashlib.sha256).digest())).decode()
 
 def admins_in(db):
@@ -2278,7 +2312,7 @@ if [ -z "$sso" ]; then
 fi
 bundle=/etc/evidencestore-chat-ca/bundle.crt
 [ -e "$env_file" ] || install -o root -g root -m 0600 /dev/null "$env_file"
-url=$(python3 -I "$py" env "$env_file" "$plan" "$server" "$token_file" "$chat_etc/session.key" "$chat_etc/cloud.key" "$local_key_file" "$bundle" "$sso_file")
+url=$(python3 -I "$py" env "$env_file" "$plan" "$server" "$token_file" "$chat_etc/session.key" "$chat_etc/cloud.key" "$local_key_file" "$bundle" "$sso_file" "$etc/tls/tls.crt")
 # О помощнике, каким его оставил прошлый запуск, план знает из прежнего chat.json.
 install -o root -g root -m 0600 "$plan" "$chat_json"
 if [ -n "$databases" ]; then (umask 077 && python3 -I "$py" agent-words "$chat_json" "$agent_words"); fi

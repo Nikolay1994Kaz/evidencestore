@@ -115,6 +115,9 @@ Some of Open WebUI's own behaviour is changed on purpose:
 - **No translation by the browser.** The page tells the browser not to translate it. A translated page stops showing what changes on it, such as the model that is chosen. Open WebUI has a Russian interface of its own and takes the language of the browser.
 - **Open WebUI's own tools are off** (notes, past conversations, a calendar and others). Open WebUI describes them to the model in every question, about 4,000 tokens. That is the whole window of a small model, and the question itself falls out of it. `--builtin-tools` turns them on for models with a large window.
 - **The page loads only from the chat's own server,** and only Open WebUI's own scripts run in it ([What an answer can load](#what-an-answer-can-load)).
+- **Pages that a model writes are not kept.** Open WebUI can save such a page, open it again and share it (Artifacts). There it has a policy of its own instead of the chat's: its scripts run and its pictures load from any site, so what is in the conversation could leave with them.
+- **Nobody adds a model of their own.** With the program Tether on their machine a person could bring a model into the chat, and the questions to it would pass the gateway and its journal by.
+- **The chat answers to its own page only,** by every name in the server's certificate. Open WebUI by itself answers to any page, and a page of another service on the same machine could read the conversations of whoever is signed in.
 
 To give the tools to one model with a large window, such as the cloud's, leave the option alone. In Settings > Models > the model, set Function Calling to "Native" in Advanced Params and turn "Builtin Tools" on in Features. What is set for a model there wins over the installer's setting.
 
@@ -132,7 +135,7 @@ The installer closes this way with the page's `Content-Security-Policy`. The bro
 | An HTML page that the model has written | It is shown, and its scripts do not run |
 | A link | It opens when the person presses it. Its address can hold data, so look where it leads |
 
-The same holds for the rest of the page. A picture from another site in a banner, a voice that the browser downloads, and the file pickers of Google Drive and OneDrive do not load.
+The same holds for the rest of the page. A picture from another site in a banner, a voice that the browser downloads, and the file pickers of Google Drive and OneDrive do not load. Saved pages (Artifacts) are off for this reason: the policy does not reach them.
 
 To let more in, write a `CONTENT_SECURITY_POLICY` of your own into `/etc/evidencestore/chat/extra.env` and restart the chat. An empty one turns the policy off. The installer then warns at its end.
 
@@ -577,7 +580,7 @@ For an Open WebUI that `install-chat.sh` has not set up:
 - **Your own settings of Open WebUI:** write them into `/etc/evidencestore/chat/extra.env` and run `sudo systemctl restart eschat`. This file wins, and the installer never touches it. Connections that you change on Open WebUI's pages last until the next restart.
 - **Rules changed by hand** stay on later runs. A run that asks for another `--cloud-group` or `--cloud-limit` is then refused and changes nothing: write the rule for `/cloud` yourself, or add `--force`. It writes the gateway's rules anew and makes a new token for the service. Rules of other services in the file, such as those of the MCP servers, stay in both cases.
 - **An administrator more:** in the chat, Settings > Users. `--admin` names only the first one, when the chat is made.
-- **Update Open WebUI:** a later run keeps the image that the first run recorded, with a newer installer too. Name the new one: `sudo ./install-chat.sh --image ghcr.io/open-webui/open-webui:VERSION`.
+- **Update Open WebUI:** a later run keeps the image that the first run recorded, with a newer installer too. Name the new one: `sudo ./install-chat.sh --image ghcr.io/open-webui/open-webui:VERSION`. Open WebUI changes its database when it moves to a newer version, and the older one does not open it any more: [make a copy of the server](backup.md) first. People may have to sign in again. When the version that your chat is on has known security holes, the installer and `install.sh --status` say so.
 - **After `install-server.sh --force`,** which writes the gateway's settings without the chat's routes and rules, run `install-chat.sh` again without options.
 - **The gateway's address changed** (a new first `--name` of the server): run `install-chat.sh` again. It writes the new addresses on the service's line, and the token stays. A list of addresses that you widened by hand stays as it is, if it lets the new ones in.
 
@@ -628,7 +631,7 @@ The first command deletes the service and the container. The chat's data and set
 | `--builtin-tools`, `--no-builtin-tools` | off | Open WebUI offers the models its own tools |
 | `--embeddings MODEL`, `--no-embeddings` | the model of the image | The model that reads documents, one of Ollama |
 | `--embeddings-url URL` | `http://127.0.0.1:11434` | The address of that Ollama |
-| `--image IMAGE` | the version the gateway was checked with, 0.14.0 | The Open WebUI image |
+| `--image IMAGE` | the version the gateway was checked with, 0.14.3 | The Open WebUI image |
 | `--force` | | A new token for the service, and the gateway's rules and the assistant written anew |
 | `--remove` | | Deletes the service and the container |
 
@@ -703,6 +706,8 @@ Do this when Open WebUI runs on another machine, or is there already. The exampl
    | A connection of type OpenAI for each route (Settings > Connections) | The address `https://gate.office.example:8443/local` or `/cloud`; as its key, what the model behind the route expects; and the headers below |
    | `AIOHTTP_CLIENT_SSL_CERT_FILE` | The path of `office-ca.crt`. Open WebUI has its own list of CAs, not the system's. It ignores a path it cannot read, without a word. A certificate of a public CA needs nothing |
    | `CONTENT_SECURITY_POLICY` | What the page may load, with the chat's own address in it: take the line from the example file. Without it a picture in an answer can carry the company's data to a stranger ([What an answer can load](#what-an-answer-can-load)) |
+   | `ENABLE_ARTIFACTS`, `ENABLE_TETHER` | `false`, both: saved pages are out of that policy's reach, and a model that a person adds through Tether is asked past the gateway |
+   | `CORS_ALLOW_ORIGIN` | The address by which people open the chat; several with `;` between them. By default a page of any site is answered |
    | `DEFAULT_MODEL_METADATA`, `DEFAULT_MODEL_PARAMS` | Turn the built-in tools off for a small model, and keep its documents: see the example file. `"builtin_tools":false` alone takes the documents away too, and nothing says so |
    | `BYPASS_MODEL_ACCESS_CONTROL` | `false`, the default: a user sees only the models you gave them access to. Give the office's model to everyone (in Open WebUI's API, a grant to the user `*`) and the cloud's to the group, and look at the list as a person without groups |
 

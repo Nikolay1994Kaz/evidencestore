@@ -20,8 +20,8 @@ login.microsoftonline.com/ОРГАНИЗАЦИЯ — Microsoft, прочие —
 сервер за прокси, которому не сказали, что снаружи он https. Каждый запрос — строкой в ПАПКА/signin.log.
 
 Проверкам отсюда нужны ещё setup (папка, люди и служба за один вызов), start (вход
-отдельной программой, до конца проверки) и browse — браузер человека, который входит в
-чат этим входом."""
+отдельной программой, до конца проверки), browse — браузер человека, который входит в
+чат этим входом, и enter — то же почтой и паролем."""
 import atexit
 import base64
 import contextlib
@@ -33,10 +33,12 @@ import secrets
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urljoin, urlsplit
 
 HOME = KEY = ""
@@ -166,14 +168,59 @@ class Stay(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def browse(chat, way, person, roots, steps=None):
+def browser(roots):
+    """Браузер: как он ходит по адресам и его печенье."""
+    jar = http.cookiejar.CookieJar()
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=roots)), urllib.request.HTTPCookieProcessor(jar), Stay()), jar
+
+
+def post(go, chat, path, body):
+    req = urllib.request.Request(chat + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", "Origin": chat})
+    try:
+        return json.loads(go.open(req, timeout=60).read() or b"null")
+    except urllib.error.HTTPError as e:
+        if e.code != 428:
+            raise
+        return json.loads(e.read())["detail"]
+
+
+def has(go, chat, jar, ends=None):
+    """Токен вошедшего браузера. С 0.14.2 чат даёт его не сразу: браузер заводит себе ключ и
+    подписывает им слово чата (Web Crypto: P-256, подпись — r и s подряд). Токену — четверть
+    часа, а весь вход живёт, пока жив второй, refresh_token: его конец — в ends[токен]."""
+    have = lambda name: {c.name: c.value for c in jar}.get(name, "")
+    if not have("token") and have("refresh_token"):
+        at, number = "/api/v1/auths/sessions/refresh/browser", str(uuid.uuid4())
+        asked = post(go, chat, at, {"request_id": number})
+        with tempfile.NamedTemporaryFile() as key:
+            openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", key.name)
+            der = openssl("dgst", "-sha256", "-sign", key.name, data=asked["challenge"].encode())
+            point = openssl("ec", "-in", key.name, "-pubout", "-outform", "DER", "-conv_form", "uncompressed")[-65:]
+        r = der[4:4 + der[3]]
+        s = der[6 + der[3]:]
+        raw = b"".join(x.lstrip(b"\0").rjust(32, b"\0") for x in (r, s))
+        post(go, chat, at, {"request_id": number, "proof": {"issued_at": asked["issued_at"], "signature": base64.b64encode(raw).decode(), "public_key": base64.b64encode(point).decode()}})
+    if ends is not None and have("refresh_token"):
+        body = have("refresh_token").split(".")[1]
+        ends[have("token")] = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))["exp"]
+    return have("token")
+
+
+def enter(chat, email, password, roots, ends=None):
+    """Человек входит в чат в браузере почтой и паролем; возвращает токен чата."""
+    go, jar = browser(roots)
+    post(go, chat, "/api/v1/auths/signin", {"email": email, "password": password})
+    return has(go, chat, jar, ends)
+
+
+def browse(chat, way, person, roots, steps=None, ends=None):
     """Человек person входит в чат chat входом way (google, microsoft, oidc) в своём браузере.
 
     Возвращает токен чата и чем кончилось: "in", "error: …" — слова чата на странице
     входа — или код ответа, на котором всё встало. roots — корни, которым верит браузер;
-    steps — список, куда лягут пройденные адреса."""
-    jar, home, url = http.cookiejar.CookieJar(), urlsplit(chat).netloc, "%s/oauth/%s/login" % (chat, way)
-    go = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=roots)), urllib.request.HTTPCookieProcessor(jar), Stay())
+    steps — список, куда лягут пройденные адреса; ends — когда вход кончится (has)."""
+    home, url = urlsplit(chat).netloc, "%s/oauth/%s/login" % (chat, way)
+    go, jar = browser(roots)
     for _ in range(8):
         if steps is not None:
             steps.append(url)
@@ -189,7 +236,7 @@ def browse(chat, way, person, roots, steps=None):
         url = urljoin(url, r.headers["Location"])
         if urlsplit(url).netloc == home and urlsplit(url).path == "/auth":
             said = dict(parse_qsl(urlsplit(url).query))
-            token = {c.name: c.value for c in jar}.get("token", "")
+            token = has(go, chat, jar, ends)
             return ("", "error: " + said["error"]) if "error" in said else (token, "in" if token else "no token")
     return "", "it goes round in circles"
 
