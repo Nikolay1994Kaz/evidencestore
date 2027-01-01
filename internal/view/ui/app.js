@@ -1200,7 +1200,7 @@ async function showDetail(req) {
   kv("Токенов через кэш модели", d.tokens_cache ? num(d.tokens_cache) + (d.api === "anthropic" ? " (сверх входа)" : " (в счёте входа)") : "");
   kv("Время ответа, мс", d.ms); kv("Статус", d.status); kv("Ошибка", errorOf(d).text && errorOf(d).text + " (" + errorOf(d).raw + ")"); kv("Ответ дошёл до конца", d.answered ? (d.complete ? "да" : "нет") : "");
   kv("Размер ответа, байт", d.answer_bytes ? num(d.answer_bytes) : ""); kv("Ответ не разобран шлюзом", d.answer_unparsed ? "да" : "");
-  kv("Пометка в ответе", d.answer_note ? "да: шлюз дописал сотруднику, что ответила своя модель; выше — ответ модели без пометки" : "");
+  kv("Пометка в ответе", noteText(d));
   kv("Текст обрезан шлюзом", d.prompt_cut ? "да" : ""); kv("Номер запроса", d.req); kv("Примечание", d.note);
   if (!d.intact) kv("Проверка (как записана)", d.problem);
   body.append(el("h3", { text: "Подробности" }), dl);
@@ -1241,6 +1241,14 @@ const neverLeft = (e) => e.error === "upstream-unreachable" || e.error === "not-
 
 // mayHaveLeft — запрос начали отправлять, и связь оборвалась до ответа (P-1068): он
 // мог дойти. В счёт личного, ушедшего в облако, он идёт.
+// noteText — что шлюз дописал сотруднику под ответом (п. 109): кто ответил, что личного облако
+// не видело (п. 163) или к чему у помощника с базами не было доступа (п. 157).
+function noteText(d) {
+  if (!d.answer_note) return "";
+  const moved = routeOf(d) === "local" && !reasons(d).includes("route");
+  return "да: шлюз дописал сотруднику, " + (moved ? "что ответила своя модель" : d.labelled ? "что личное в облако не ушло" : "к каким системам у помощника не было доступа") + "; выше — ответ модели без пометки";
+}
+
 const mayHaveLeft = (e) => e.error === "upstream-broke-off";
 
 // foundText — что нашлось, коротко: «ИИН ×2, телефон».
