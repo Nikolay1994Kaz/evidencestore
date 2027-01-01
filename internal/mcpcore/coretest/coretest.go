@@ -84,6 +84,9 @@ type Adapter struct {
 type System struct {
 	// Approvals — служба одобрений теста: New отдаёт её ядру; nil — её нет.
 	Approvals *mcpcore.Approvals
+	// Patient — пока изменение в системе, договор зовёт сервер ещё раз, а тот пишет
+	// квитанции на диск: короткого срока ответа системы на медленной машине не хватит.
+	Patient bool
 
 	mu       sync.Mutex
 	fail     bool   // Change отвергнет изменение
@@ -580,7 +583,7 @@ func askedAgain(t *testing.T, a Adapter) {
 // ответ ещё меняет данные: намерение первого уже записано, а чем он кончится, не
 // известно. Второе изменение не идёт.
 func askedWhileRunning(t *testing.T, a Adapter) {
-	e, sys := newEnv(t), &System{}
+	e, sys := newEnv(t), &System{Patient: true}
 	o := newOffice(t, a, e, mcpcore.Limits{RowLimit: 50}, sys)
 	at := func(answer string) []string {
 		return []string{"X-OpenWebUI-Chat-Id", "talk-1", "X-OpenWebUI-Message-Id", answer, "X-OpenWebUI-User-Message-Parent-Id", ""}
