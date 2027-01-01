@@ -39,6 +39,7 @@
       <button type="button" id="tab-tickets" aria-pressed="false" hidden>Задачи</button>
       <button type="button" id="tab-actions" aria-pressed="false" hidden><span id="tab-actions-name">Действия в базах</span> <span id="n-actions" class="n"></span></button>
       <button type="button" id="tab-settings" aria-pressed="false" hidden>Правила и люди</button>
+      <button type="button" id="tab-report" aria-pressed="false" hidden>Отчёт за месяц</button>
     </nav>
     <p id="restored" class="hint restored" hidden></p>
     <div id="routes" class="routes">
@@ -107,6 +108,16 @@
       <div id="set-list"></div>
       <p id="set-empty" class="aempty" hidden>Шлюз ещё ничего не записал.</p>
     </div>
+    <div id="report" class="report" hidden>
+      <div class="repbar">
+        <label for="rep-month">Месяц</label>
+        <select id="rep-month"></select>
+        <label id="rep-dept-label" for="rep-dept" hidden>Кто</label>
+        <select id="rep-dept" hidden></select>
+        <button id="rep-print" type="button">Напечатать или сохранить в PDF</button>
+      </div>
+      <article id="rep-body"></article>
+    </div>
   </section>
 </main>
 <div id="detail" class="detail" hidden>
@@ -116,6 +127,7 @@
   </div>
 </div>
 <script src="settings.js"></script>
+<script src="report.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

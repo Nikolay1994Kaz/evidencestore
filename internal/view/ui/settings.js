@@ -28,7 +28,7 @@ function differs(was, now, names) {
     const name = own(names, f) || f;
     if (Array.isArray(was[f]) || Array.isArray(now[f])) {
       out.push(name + ": " + (signed(a.map((v) => valueOf(f, v)), b.map((v) => valueOf(f, v))).join(", ") || "другой порядок"));
-    } else out.push(name + ": " + (a[0] || "нет") + " → " + (b[0] || "нет"));
+    } else out.push(name + ": " + (a[0] || "не было") + " → " + (b[0] || "убрали"));
   }
   return out.join(" · ");
 }
@@ -69,9 +69,12 @@ const signed = (was, now) => [...now.filter((v) => !was.includes(v)).map((v) => 
 
 const groupText = (g) => Object.keys(WORDS).filter((k) => listOf(g[k]).length).map((k) => WORDS[k] + ": " + listOf(g[k]).join(", ")).join(" · ");
 
+// changeKind — появилось (add), убрано (del) или стало другим (chg).
+const changeKind = (c) => (!c.was === !c.now ? "chg" : c.was ? "del" : "add");
+
 // changeRow — одно изменение: чьё, что стало иначе.
 function changeRow(c) {
-  const kind = !c.was && !c.now ? "chg" : !c.was ? "add" : !c.now ? "del" : "chg";
+  const kind = changeKind(c);
   const sign = { add: "+", del: "−", chg: "•" }[kind];
   const li = el("li", { class: kind }, el("span", { class: "sign", "aria-hidden": "true", text: sign }));
   const body = el("div", {});

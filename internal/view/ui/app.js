@@ -997,6 +997,7 @@ async function refresh(full) {
   if (state.tab === "actions") return refreshActions(full);
   if (state.tab === "tickets" && !state.ticket) return refreshTickets(full);
   if (state.tab === "settings") return refreshSettings(full);
+  if (state.tab === "report") return refreshReport(full);
   if (full) { state.gen++; pressed(); } // нажатое — сразу, список — когда придёт
   else if (state.busy) return;
   const gen = state.gen;
@@ -2191,16 +2192,18 @@ function setTab(tab) {
 // под ней та же лента запросов.
 function arrange() {
   const tab = state.tab, feed = tab === "requests" || !!state.ticket;
-  for (const t of ["requests", "tickets", "actions", "settings"]) $("tab-" + t).setAttribute("aria-pressed", String(t === tab));
+  for (const t of ["requests", "tickets", "actions", "settings", "report"]) $("tab-" + t).setAttribute("aria-pressed", String(t === tab));
   $("routes").hidden = tab !== "requests";
   $("who").hidden = !feed; $("requests").hidden = !feed;
   $("tickets").hidden = tab !== "tickets" || !!state.ticket;
   $("ticket").hidden = !state.ticket;
   $("actions").hidden = tab !== "actions";
   $("settings").hidden = tab !== "settings";
-  // Смен немного, и люди в них — не отправители: отбирать и выбирать не из чего.
-  $("filters").hidden = tab === "settings";
-  $("app").classList.toggle("alone", tab === "settings");
+  $("report").hidden = tab !== "report";
+  // Смен немного, и люди в них — не отправители, а у отчёта свой отбор.
+  const alone = tab === "settings" || tab === "report";
+  $("filters").hidden = alone;
+  $("app").classList.toggle("alone", alone);
   if (!feed) $("more").hidden = true;
   $("q").placeholder = tab === "actions" ? (solo() ? "Поиск по командам и именам файлов" : "Поиск по причине, SQL, операциям, ошибке, номеру транзакции")
     : tab === "tickets" && !state.ticket ? "Поиск по номеру задачи"
@@ -2217,7 +2220,8 @@ function showTabs(st) {
   $("tab-actions").hidden = !acts;
   $("tab-tickets").hidden = !state.tix.any && state.tab !== "tickets";
   $("tab-settings").hidden = !state.sets && state.tab !== "settings"; // видит их тот, кто видит всех
-  $("tabs").hidden = !acts && $("tab-tickets").hidden && $("tab-settings").hidden;
+  $("tab-report").hidden = !state.me || state.me.own || state.me.personal; // о себе одном отчёта нет
+  $("tabs").hidden = !acts && $("tab-tickets").hidden && $("tab-settings").hidden && $("tab-report").hidden;
 }
 
 function showLogin(msg) {
@@ -2300,6 +2304,10 @@ $("tab-requests").onclick = () => setTab("requests");
 $("tab-tickets").onclick = () => setTab("tickets");
 $("tab-actions").onclick = () => setTab("actions");
 $("tab-settings").onclick = () => setTab("settings");
+$("tab-report").onclick = () => setTab("report");
+$("rep-month").onchange = () => { state.month = $("rep-month").value; refresh(true); };
+$("rep-dept").onchange = () => { state.repDept = $("rep-dept").value; refresh(true); };
+$("rep-print").onclick = () => window.print();
 $("a-more").onclick = () => moreActions();
 $("r-cloud").onclick = () => pickRoute("cloud");
 $("r-local").onclick = () => pickRoute("local");
