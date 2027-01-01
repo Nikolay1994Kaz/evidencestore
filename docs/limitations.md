@@ -36,7 +36,7 @@ On this page:
 - **The cryptography is not certified.** Root keys are files. The design has a place for an HSM, and none is supported yet ([Keys](keys.md#limits)).
 - **Alerts go to Telegram, to webhooks in the format of Slack and to an address of your own.** There is no mail.
 - **The graphs are set up on Linux only.** The installer brings Grafana with ready pages there ([Graphs](graphs.md)); on Windows you import the pages into a Grafana of your own. The graphs show the whole office at once and know no departments. `eswitness` has no metrics page.
-- **The manager's page and the page of approvals are in Russian only.** The output and the logs of the programs are in English.
+- **The page of approvals is in Russian only.** The manager's page is in Russian and in English. The output and the logs of the programs are in English.
 
 ## The gateway of models
 

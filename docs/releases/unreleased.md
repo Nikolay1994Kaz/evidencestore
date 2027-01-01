@@ -26,7 +26,13 @@ What the code on master has and the programs of v0.12.0 do not. It comes with th
 
 - «Личное закрыто метками» (private data behind labels): how many requests went to the cloud with labels, and for what. A question that the gateway refused for what is in it says so.
 - New tab «Правила и люди» (rules and people) for those who see everyone: who was let in and shut out, and which rule became another one ([Rules and people](../manager-page.md#rules-and-people)).
+- **A report of a month for a director.** One page to print or to save as a PDF: what private data went to the cloud and whose, what the agents changed and who allowed it, when people stopped the agents, which rules became others, and whether the journal is intact ([The report of a month](../manager-page.md#the-report-of-a-month)).
+- **The page speaks English.** The link «English» in its header opens the same page at `/en/`. The page of approvals is still in Russian.
 - A change of a record that was refused before the record was read no longer has a column «Было» (was) with «пусто» (empty) in it: nobody had read the former values.
+
+## The demo
+
+- **The manager's page with nothing to install.** `go run ./scripts/showcase -serve 127.0.0.1:8087` opens it over the journal of a made-up office, in the browser alone, in Russian and in English: [The demo](../demo.md). The folder that it makes can be put on any site.
 
 ## Upgrading
 

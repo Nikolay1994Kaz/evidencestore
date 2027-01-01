@@ -21,7 +21,7 @@ On this page:
 ## In short
 
 - **Every push** to master and every pull request runs all tests on Linux with a live PostgreSQL, the tests of the Windows and macOS programs on those systems, the installers on clean machines, the installation in Docker and the browser extension in Chrome. A release is published only when all of this passes.
-- **More than 5,000 bugs** were put into the code one at a time, in 109 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
+- **More than 5,000 bugs** were put into the code one at a time, in 112 sets, to see whether a test notices each. Where none did, a test was added, or the bug turned out to change nothing.
 - **Simulations** crash the store, lose its disk and turn its clock at random places, and compare the result with a separate model of what must be there.
 - **A whole office** was played on one machine with real models, a real PostgreSQL, 1C and Jira. There was no change without a receipt, and no receipt of a change that was not there.
 - **A working day of that office** followed: 25 employees and four bots at once, two managers who decide, fourteen crashes and stops and 250 faults of the systems in 25 minutes. PostgreSQL and 1C were real that day; the seven systems with an HTTP API, Jira too, were stand-ins. Of 18,038 actions, 9,755 changed something, and every change in every system matched its receipt.
@@ -61,13 +61,14 @@ GitHub Actions runs these jobs ([`ci.yml`](../.github/workflows/ci.yml)):
 | `linux-backup` | Ubuntu 24.04 | a [copy](backup.md) of an office that works, the loss of the machine, and a new server from the copy; then the same with the store on another machine |
 | `docker` | Docker | the store and a collector from `docker compose up` to `VERIFIED` |
 | `docker-pg` | Docker | an agent's change in PostgreSQL, its undo, a change past the server, the refusals |
-| `browser` | Chrome on Ubuntu 24.04 | the browser extension installed by group policy; the page that checks a proof, with the network off |
+| `browser` | Chrome on Ubuntu 24.04 | the browser extension installed by group policy; the page that checks a proof, with the network off; the [demo](demo.md) in both languages |
 
-Three more stand apart:
+Four more stand apart:
 
 - **Whole tasks of the chat's assistant, and the sign-in with the company's account,** on the official image of Open WebUI 0.14.3 (`chat-live.yml`): on a pull request that touches the chat, and by hand. The model is a stand-in whose steps are written down, and the sign-in is a stand-in too.
 - The checks on a live Jira Cloud (`jira-live.yml`), by hand.
 - The injected bugs of the Windows layer (`win-mutants.yml`), by hand and on a pull request that touches this layer.
+- The [demo](demo.md#put-it-on-a-site) on GitHub Pages (`showcase.yml`): when the manager's page changes on master, and by hand. It publishes nothing while Pages are off.
 
 CI skips the tests that ask a time-stamp service on the internet. They run by hand.
 
@@ -91,7 +92,9 @@ Before a large change is merged, AI agents read it in separate roles: one looks 
 | [Check of a model](cli.md#esgate-check-agent), `esgate check-agent` | A good model fits, and one that goes in circles, makes answers up, writes calls as text or says nothing does not | stand-ins for each kind of model | `internal/agentcheck`, `cmd/esgate` |
 | [Browser extension](browser.md) | A message and its files give a receipt, with the private numbers hidden | a real Chrome that types and clicks, stand-ins for the AI sites | `scripts/browser-check.sh` |
 | [Observation](observation.md) | Questions, answers, tools, who allowed an action | recorded logs of the real programs; live runs | `internal/llmgate` |
-| [Manager's page](manager-page.md), `esview` | Who sees what. A changed receipt is marked. The list in memory and the list in PostgreSQL give the same answers | tests of the server and its API; the page itself by hand in Chrome | `internal/view`, `cmd/esview` |
+| [Manager's page](manager-page.md), `esview` | Who sees what. A changed receipt is marked. The list in memory and the list in PostgreSQL give the same answers. Every Russian word of the page has an English one | tests of the server and its API; the page itself in a real Chrome, in both languages, over the journal of the [demo](demo.md) | `internal/view`, `cmd/esview`, `scripts/showcase` |
+| [The report of a month](manager-page.md#the-report-of-a-month) | The counts of people add up to the counts of the page. An undo is not a change, a question to a person is not a refusal, and another department's numbers are not there. One usual month is one sheet of paper | tests in memory and in PostgreSQL; the sheet looked at in Chrome | `internal/view` |
+| [The demo](demo.md) | The journal of the made-up office is intact on any day of the year, in both languages. A forged record is seen. The page asks nothing from any other site | tests of the office; a real Chrome on every push | `internal/showcase`, `scripts/showcase/check.sh` |
 | Core of [`esmcp`](mcp-server.md) | An intent before every change and an outcome after it, however it ends. Limits, cancelled calls, a killed server | one contract of tests that every kind of server passes; a [simulation](#simulations) | `internal/mcpcore` |
 | `esmcp` for [PostgreSQL](postgres.md) | The rights of the role, limits, a lost `COMMIT`, crashes of the server and of the database, a pooler, a switchover | live tests; stands with an undo, a failover and a load | `internal/mcpserver`, `experiments/pg-undo`, `pg-ha`, `pg-load` |
 | `esmcp` for [HTTP systems](http.md) | 19 ways in which a system fails in the middle of a change. Every tool of every ready description. The key is in no answer, receipt, log or alert | a stand-in for each system; 288 checks on a live Jira Cloud | `internal/mcphttp`, `scripts/jira-live-check.py`, `scripts/jira-live-deep.py` |
@@ -297,7 +300,7 @@ GWSIM_SEEDS=500 go test -timeout 0 -run TestSimulation ./internal/mcpcore/
 
 A green test run says that the tests pass. It does not say that they would notice a bug. So a script changes one place of the code at a time, such as a dropped check, two steps swapped or a forgotten flush, and runs the tests of that part. If a test fails, the bug is caught. If none fails, a test is missing and gets written, or the change changes nothing and leaves the set.
 
-There are **109 sets with more than 5,000 bugs** in [`scripts/mutations/`](../scripts/mutations/). The largest:
+There are **112 sets with more than 5,000 bugs** in [`scripts/mutations/`](../scripts/mutations/). The largest:
 
 | Set | Part of the code | Bugs |
 |---|---|---|

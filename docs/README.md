@@ -10,6 +10,7 @@ Every page, by what you want to do. New here? Read [How it works](how-it-works.m
 
 | Page | What is in it |
 |---|---|
+| [The demo](demo.md) | The manager's page over the journal of a made-up office, in your browser |
 | [Quick start](quick-start.md) | Five trials on your own machine, the first one in a minute |
 | [How it works](how-it-works.md) | The three layers, the life of one action, what runs where, the glossary |
 | [A journal for yourself](esme.md) | `esme`: what your own agents did on your computer, and an undo for files |

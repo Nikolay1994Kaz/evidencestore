@@ -43,7 +43,7 @@ flowchart LR
 |---|---|
 | [![The page of approvals: an agent wants to lower the prices of 20 products; the SQL, the reason and the buttons Allow and Deny](docs/assets/approval.png)](docs/approvals.md) | [![The manager's page: the actions of an agent in Jira, Ozon and other systems for the task OPS-7, one of them stopped until a person allowed it](docs/assets/actions.png)](docs/manager-page.md) |
 
-The two pages are in Russian for now; the [documentation](docs/README.md) explains every word on them.
+The manager's page is in Russian and in English, the page of approvals in Russian for now; the [documentation](docs/README.md) explains every word on them.
 
 ## Try it
 
@@ -66,6 +66,8 @@ Nov 24 09:14:37 web-1 sshd[840]: Accepted password for root from 203.0.113.7 por
 == one byte of the bundle changed: esverify refuses it
 NOT VERIFIED
 ```
+
+The manager's page over the journal of a made-up office, in your browser: [the demo](docs/demo.md).
 
 Other trials on your own machine, five to ten minutes each: [Claude Code behind the gateway](docs/llm-gateway.md#try-it-on-one-machine) · [an agent on PostgreSQL, with limits and an undo](docs/postgres.md#try-it-in-docker) · [the store on a log of yours](docs/quick-start.md#the-store-on-your-own-log).
 
