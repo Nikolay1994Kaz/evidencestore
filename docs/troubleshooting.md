@@ -67,6 +67,8 @@ The agent shows these messages to its user. They come from [`esmcp`](mcp-server.
 | What you see | Cause | What to do |
 |---|---|---|
 | `unauthorized: the Authorization header must carry the token of an agent of this server (Bearer)`, code `401` | The token is wrong, was renewed or has ended, or this server is not in the person's `access` | The log of `esmcp` says which, and names a person it knows. Then [Give access to one more system](people-and-tokens.md#give-access-to-one-more-system) |
+| `refused: … has stopped all agents (… UTC)` | A person has pressed the button that stops them, on the page of approvals | That person, or one who sees all departments, lets them go on: [Stop all agents](approvals.md#stop-all-agents) |
+| `this server could not read whether people have stopped the agents, so nothing was done: …` | The file of the decisions of `esapprove` cannot be read | The log of `esmcp` says why. The user of the server needs to read the file: [Set it up by hand](approvals.md#set-it-up-by-hand), step 4 |
 | `refused: no rule of the rules file lets … use this server` | The person has access, but no [rule](rules.md) fits them | Add a rule with this `service`, or add the person to a group that has one |
 | `refused: rule … lets … only read here, and … changes data` | The first rule that fits them has `"access": "read"` | Give `write` to those who need it. A narrower rule must stand above |
 | `it would change … rows, and one action may change at most …` | The action is over `row_limit` of the rule | A person makes the change. Or raise the limit, or let the agent [ask a person](approvals.md) |
@@ -143,6 +145,7 @@ More messages: [the manager's page](manager-page.md#if-something-goes-wrong).
 | «больше не действует» on the page; `no change of this agent waits for a decision as action …` for a request that was there yesterday | The server came back from a copy and has forgotten the requests in it | The agent asks again. Before you allow it, look whether the change was made already: [After a restore from a copy](approvals.md#after-a-restore-from-a-copy) |
 | «Токен не подошёл.» or «Это токен агента или службы. Решает только человек.» on the page of approvals | There is no `approve` in the person's `access`, or the token belongs to a script | A person with `approve` signs in: [Who may decide](approvals.md#who-may-decide) |
 | «Такого запроса среди видимых вам нет.» | The department of the agent's owner is not in your `sees` | Add the department, or ask another person |
+| «Агентов остановил другой человек: пустить их может он или тот, кто видит все отделы.» | Somebody else has stopped the agents, and you do not see all departments | That person lets them go on, or one with `"sees": ["*"]`: [Stop all agents](approvals.md#stop-all-agents) |
 | `esapprove -check` says `nobody decides yet: a person needs … in access and departments (or "*") in sees` | No person on the users file may decide | [Who may decide](approvals.md#who-may-decide) |
 | `nobody can decide on changes of … by …: … has approve, but …` | Somebody decides, but not about this agent. The line says why for each of them: it is their own agent, the token has ended, or its department is not in their `sees` | [A small company](approvals.md#a-small-company) |
 

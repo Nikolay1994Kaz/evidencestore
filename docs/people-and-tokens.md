@@ -419,6 +419,12 @@ If a service cannot take a new version of the file, the log says why, as an erro
 
 `esgate users` never writes a list of the first kind. If you edit by hand, look at the log after the change.
 
+## Who changed the list
+
+The gateway keeps a record of every change of this file: who was put on it or taken off, whose access, department or term is different, who has a new token, when, and who did it with which command. It is a signed receipt in the same chain as the requests, so nobody takes it out unnoticed ([A change of the rules or of the people](gateway-receipts.md#a-change-of-the-rules-or-of-the-people)). Whoever sees everyone reads it on the [manager's page](manager-page.md#rules-and-people), under «Правила и люди».
+
+The name in it is that of the user of the system who ran the command, through `sudo` the one who called it. Commands of `esgate users` leave it in `users.json.by`, next to the list. After a change with an editor the record says that it was made by hand, and not by whom. For a script of your own there is [`esgate changed`](cli.md#esgate-changed).
+
 ## Keep the file safe
 
 - **Who may change it.** Whoever can change the file can let anyone in. Only root, or the administrators on Windows, may write to it.

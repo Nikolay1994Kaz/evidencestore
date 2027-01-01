@@ -357,10 +357,11 @@ Whoever can write this file gives out the rights. Let only the administrator wri
      1c-buh: refused before the rules: 1c-buh is not in the access of petrova on the users list
    ```
 
-4. Put the copy in place. Copying onto the existing file keeps its owner and its rights:
+4. Put the copy in place. Copying onto the existing file keeps its owner and its rights. The second command puts your name into [the record of the change](#what-a-receipt-records):
 
    ```sh
    sudo cp rules-next.json /etc/evidencestore/rules.json
+   sudo esgate changed -file /etc/evidencestore/rules.json -with "50 rows at most, asked by petrova"
    ```
 
 5. After the next request or call, look into the log of each service. `rules changed` names the new version and its rules. `rules not reloaded: the previous version stays in use` says what is wrong with the file.
@@ -444,7 +445,9 @@ Every receipt of a request or a call has the section `policy`:
 | `count`, `limit` | the gateway | Which request of the day it was, and the limit of the rule |
 | `refused` | the gateway | `no-rule` or `limit` when the rules refused the request |
 
-The manager's page shows the rule and the version next to the action. The log names each new version with its rules. Keep the old files: a receipt names the version, not its text.
+The manager's page shows the rule and the version next to the action. The log names each new version with its rules. The receipt of a request or a call names the version, not its text.
+
+**What was different in each version** is in the receipts of the gateway, when its settings name this file in `policy`: it writes one for every change of the file, with the rules as they were and as they are now, the time, and who changed them with which command ([A change of the rules or of the people](gateway-receipts.md#a-change-of-the-rules-or-of-the-people)). The manager's page shows them under [«Правила и люди»](manager-page.md#rules-and-people). A change with an editor is there too, without a name: to have your name in it, run [`esgate changed`](cli.md#esgate-changed) right after you have put the file in place. For the rules of a server whose gateway does not read the same file, keep the old files yourself.
 
 ## Causes of refusals
 
@@ -478,6 +481,7 @@ A call that the rule does not allow is refused before it reaches the database or
 | `needs-approval` | More rows than `approve_over`: a person is asked | yes, once for each request |
 | `not-approved`, `denied` | The approval does not fit the action, or a person said no | no |
 | `repeated` | HTTP systems only: the same change came again ([why](http.md#the-same-change-again)) | no |
+| `stopped` | A person has [stopped all agents](approvals.md#stop-all-agents) on the page of approvals. Reads too | no |
 | `asked-again` | In the chat, the person or a colleague in the same conversation had an answer made anew ("Try again", or a corrected question), and the answer before it had changed data already ([why](chat.md#if-the-person-stops-or-asks-again)) | no |
 
 Where alerts go: for PostgreSQL the [collector](postgres-collector.md) sends them, for 1C and HTTP systems [the server itself](http.md#alerts).

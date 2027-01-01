@@ -70,7 +70,7 @@ It asks a few questions. Enter takes the answer in brackets. Nothing is changed 
 
 1. **This server.** Its name or address, the certificate, the login of the first manager.
 2. **The office's own model.** The installer looks for one at the usual port of Ollama. Without a model of your own, what is private goes to the cloud and is only marked. It also asks whether this model answers the agents while the cloud does not.
-3. **What agents may work with.** A PostgreSQL database, a system with an HTTP API, 1C, as many as you have. For each: who may change data there, and whether a person approves the changes.
+3. **What agents may work with.** A PostgreSQL database, a system with an HTTP API, 1C, as many as you have. For each: who may change data there, and whether a person approves the changes. If nobody does, it offers the page with [the button that stops all agents](approvals.md#stop-all-agents).
 4. **The evidence store.** The bundle that its Linux machine made for this server. On the first run there is none yet: press Enter.
 
 Then it shows the plan and starts on your yes. The end of the output holds what is shown only once: the token of the first manager and the tokens of new approvers. Write them down.
@@ -280,7 +280,7 @@ Before the services start, the script checks the settings as a start does (`esga
 - **The database.** The script makes up a role, `esmcp_pg_shop`, and its password, and writes the SQL that makes the role to a file. The role gets the rows of the tables you named and nothing else: to read, and to change once a rule lets somebody change data. The password is in that file as a SCRAM verifier and not as text.
 - **Everything the parameters do not say** goes into a file of settings, `-Settings FILE` ([The settings of esmcp](mcp-server.md)).
 - **The rules.** When the rules file has no rule of this server, the script adds two: the people of `-Writers` may change data (100 rows an action, 1,000 rows an hour, 10 actions a minute; in a system with an HTTP API one record an action and 50 an hour), and everybody the server lets in may read. Rules that are there are never changed ([Rules](rules.md)).
-- **Approvals.** `-ApproveOver 50 -Approvers petrova` puts changes of more than 50 rows before a person and sets up the page where they decide ([Approvals](approvals.md)). Nobody decides about their own agent. If one person decides about everything: [A small company](approvals.md#a-small-company).
+- **Approvals.** `-ApproveOver 50 -Approvers petrova` puts changes of more than 50 rows before a person and sets up the page where they decide ([Approvals](approvals.md)). `-Approvers petrova` alone sets the page up for [the button that stops all agents](approvals.md#stop-all-agents). Where the page is there, every server of this machine follows it. Nobody decides about their own agent. If one person decides about everything: [A small company](approvals.md#a-small-company).
 - `-Loopback` listens on 127.0.0.1 without TLS, for a trial with the agents on the same machine.
 - At the end the script waits until the server listens and prints what it wrote to its log. A database or a 1C it could not reach is named there.
 

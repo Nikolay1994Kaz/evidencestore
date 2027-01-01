@@ -2,7 +2,7 @@
 
 [← README](../README.md) · [All pages](README.md)
 
-For every request to a model the [gateway](llm-gateway.md) writes two signed lines, called receipts: one before the request leaves the office, and one when its answer has ended. This page says what a receipt holds, how to send the receipts to the store, and what they prove. It is for the administrator who sets that up, and for the auditor or developer who reads them.
+For every request to a model the [gateway](llm-gateway.md) writes two signed lines, called receipts: one before the request leaves the office, and one when its answer has ended. It writes one more when somebody [changes the rules or the list of people](#a-change-of-the-rules-or-of-the-people). This page says what a receipt holds, how to send the receipts to the store, and what they prove. It is for the administrator who sets that up, and for the auditor or developer who reads them.
 
 The form of a line, its signature and the chain are the same for all programs of the project: [Gateway receipts](receipts.md). To look at the requests in a browser, use the [manager's page](manager-page.md).
 
@@ -10,6 +10,7 @@ The form of a line, its signature and the chain are the same for all programs of
 
 - [Two receipts for each request](#two-receipts-for-each-request)
 - Fields: [the request receipt](#fields-of-the-request-receipt), [the response receipt](#fields-of-the-response-receipt)
+- [A change of the rules or of the people](#a-change-of-the-rules-or-of-the-people)
 - [What is kept and what is not](#what-is-kept-and-what-is-not)
 - [Send the receipts to the store](#send-the-receipts-to-the-store)
 - [Rotation](#rotation)
@@ -188,6 +189,52 @@ To count what people asked, leave out the requests that another one names in `do
 | `no-response` | The exchange ended without an answer and without a known reason |
 
 Any other value is the type of the error that the model API answered with.
+
+## A change of the rules or of the people
+
+Two files decide who may do what: the [users file](people-and-tokens.md) and the [rules file](rules.md). The gateway looks at both every 10 seconds, whether requests come or not. When one of them is different, it writes a receipt into the same chain as the requests:
+
+```json
+{
+  "v": 2, "gateway": "esgate", "seq": 97, "prev": "…", "time": "2027-01-04T09:12:30.1Z",
+  "action": "settings:rules", "step": "settings",
+  "body": {
+    "what": "rules", "file": "/etc/evidencestore/rules.json",
+    "was": "8a42ec93…", "now": "f3070717…", "since": "2026-12-28T10:00:02Z",
+    "by": [{"name": "petrova", "with": "install-mcp.sh --name pg-shop", "time": "2027-01-04T09:12:21Z"}],
+    "count": 3,
+    "changes": [
+      {"rule": 2, "was": {"service": "pg-shop", "who": "*", "access": "write", "row_limit": 100},
+                  "now": {"service": "pg-shop", "who": "*", "access": "write", "row_limit": 50}}
+    ]
+  },
+  "jws": "…"
+}
+```
+
+| Field | What it holds |
+|---|---|
+| `action` | `settings:people` or `settings:rules`. A person cannot have such a name |
+| `what`, `file` | `people` or `rules`, and the path of the file |
+| `was`, `now` | The SHA-256 of the file before and after. For the rules it is the `version` that the receipts of requests and of [actions](mcp-server.md#receipts-the-key-and-the-chain-head) name. Without `now`, the settings of the gateway name no such file any more |
+| `since` | When the gateway first saw the file as it was before |
+| `changes` | What is different: a `person`, a `group` or a `rule` by its number, with `was` and `now`. Without `was` it is new, without `now` it is gone. `"token": true` says that the person has another token |
+| `more` | How many changes did not fit: a receipt takes 512 KiB of them |
+| `count` | How many people or rules there are now |
+| `first` | `true`: the gateway records this file for the first time, and `changes` holds all of it |
+| `stopped` | `true`: the file was changed while the gateway was stopped. It sees that when it starts, and does not know the time of the change |
+| `by` | Who changed it and with which command, as the command says itself |
+| `hand` | `true`: somebody changed the file by hand, or there is a change that no command has told of. Who it was is not known |
+
+Tokens are not in these receipts, and neither are their hashes.
+
+**How the gateway knows who it was.** A file does not say who wrote it. So `esgate users` and the installers leave a line in a file next to it, `users.json.by` or `rules.json.by`: the name of the user of the system, through `sudo` the one who called it, the command and the hash of the file. The gateway looks there for the way from the old hash to the new one. A script of your own can leave the same line: [`esgate changed`](cli.md#esgate-changed). An editor leaves none, and the receipt then says `hand`.
+
+The name is the word of whoever ran the command, and an administrator of the server can write anything there. What changed and when is what the gateway saw itself.
+
+**A file that the services do not take** is not recorded until it is corrected. They go on with the version before it, so nothing has changed for anybody. The log of the gateway says so.
+
+Whoever sees everyone reads these receipts on the [manager's page](manager-page.md#rules-and-people), under «Правила и люди». In the store their subject is `settings:people` or `settings:rules`, so a [bundle](#a-bundle-for-one-employee) can open all changes of the rules, and no request of anybody.
 
 ## What is kept and what is not
 
@@ -387,12 +434,15 @@ A request that never came to the gateway leaves nothing to find. What a bundle a
 | `a rotated receipts file has waited for the collector for a day …` in the log | The store cannot be reached, the collector is stopped, or the file is older than the collector | Look at the collector. Delete such an old file by hand when you no longer need it |
 | `what the collector has sent cannot be read from its spool_dir …` in the log | A wrong path in `collector_spools`, or the gateway may not read the folder | Correct the path or the rights: [step 4](#send-the-receipts-to-the-store) |
 | `the receipts file could not be rotated …` in the log | On Windows, a reader holds the file | The gateway tries again after the next receipt. If it comes back all the time, find the reader |
+| `a change of a settings file is not recorded yet …` in the log | The users file or the rules file has an error, and the services go on with the version before it | Correct the file. `esgate -check` names the error |
+| `who changed a settings file cannot be read …` in the log | The service may not read `users.json.by` or `rules.json.by` | Give it the same rights as the file next to it. On Windows, run the installer of the server again |
 | The log says that lines `claim this gateway, and none is signed with its key` | The gateway has a new or a wrong key, or somebody wrote into the file | Compare `-pubkey` with the key that the store knows |
 | `esreceipt verify` names a line | Somebody changed the file, or a write was cut short | Compare the line with the store |
 
 ## Limits
 
 - **A refused request leaves no receipt.** A request without a valid token, to a wrong path, or over the size limit never leaves the office. If it left a receipt, anyone who reaches the port could fill the journal. The log of the gateway names those without a valid token or access: the first 20 a minute, and the rest as one line with the count. Senders that the gateway does not know have one count, those it knows and turns away have another. A request that the rules refused does leave its receipts, because the gateway knows the person.
+- **The gateway records the changes of its own two files.** An MCP server on another machine, with a rules file of its own, leaves no such receipts. Two changes within 10 seconds are one receipt, and a change that is taken back within that time is not seen.
 - **Who allowed a tool call is known in [observation](observation.md) only.** Through the gateway passes what the model asked for. Whether the person allowed it and whether it succeeded, only the program on their machine knows.
 - **A compressed request is not read.** Its receipt has a hash and no text.
 - **Headers are not recorded.** A header that the client names in `Connection` does not reach the model API, and the gateway does not read it either. The receipt describes the request that left.

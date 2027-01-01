@@ -650,6 +650,7 @@ The other metrics:
 | `esgate_refused_total` | counter | Refused requests, by `why`, see below |
 | `esgate_private_to_cloud_requests_total` | counter | Requests that went to a cloud model with something private in them, or may have gone: the connection broke off before an answer. Each counts once, however many kinds it holds |
 | `esgate_private_labelled_total` | counter | Requests that went to a cloud model with [labels](private-requests.md#labels-in-place-of-private-data) in place of what is private, by `kind`. A request with two kinds counts in both. They are not in the two metrics of private data in the cloud |
+| `esgate_settings_changes_total` | counter | [Changes of the rules and of the list of people](gateway-receipts.md#a-change-of-the-rules-or-of-the-people) that the gateway has recorded, by `what`: `rules` or `people`. An alert on `increase(esgate_settings_changes_total[5m]) > 0` tells the security officer of each one; who made it is on the [manager's page](manager-page.md#rules-and-people). The first record of each file counts too |
 | `esgate_requests_vouched_total` | counter | Requests for people whom a service named, by `via`: the service, such as Open WebUI. They count in `esgate_requests_total` too |
 | `esgate_requests_in_flight` | gauge | Requests that the gateway handles at the moment |
 | `esgate_requests_limit`, `esgate_requests_limit_per_person` | gauge | `max_requests` and `max_requests_per_person` |
@@ -747,7 +748,8 @@ The other metrics:
 | `esapprove_waiting_oldest_seconds` | gauge | How long the oldest of them waits; 0 when none does |
 | `esapprove_decisions_total` | counter | Decisions of people, by `decision`: `allowed` or `denied` |
 | `esapprove_decision_seconds` | histogram | How long a request had waited when a person decided |
-| `esapprove_refused_total` | counter | Attempts the page refused, by `why`: `token` (no valid token), `not-person` (the token of an agent or a service), `own` (a change of the person's own agent) |
+| `esapprove_refused_total` | counter | Attempts the page refused, by `why`: `token` (no valid token), `not-person` (the token of an agent or a service), `own` (a change of the person's own agent), `resume` (the agents were stopped by somebody else, and the person does not see all departments) |
+| `esapprove_agents_stopped` | gauge | 1 while [the agents are stopped](approvals.md#stop-all-agents) by a person |
 | `esapprove_receipts_not_intact` | gauge | Receipts of the servers whose signature or link failed. More than 0 needs a person |
 | `esapprove_read_errors_total` | counter | Failed attempts to read the receipts of a server. Its requests may be missing from the page meanwhile |
 

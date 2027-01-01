@@ -50,6 +50,7 @@ Every program, its commands, its flags and its exit codes. For the settings file
 esgate -config gate.json            run the gateway
 esgate users   COMMAND …            the list of people and their tokens
 esgate policy  show | can …         the rules, in words
+esgate changed -file FILE …         who changed the rules or the list, for the record
 esgate cert    -name NAME …         a certificate for an office without a CA
 esgate check-agent -url URL …       can a model work with tools
 esgate fingerprint -values FILE …   fingerprints of the company's lists
@@ -111,6 +112,22 @@ esgate browser -key FILE …          the browser extension
 | `can -name NAME [-group G]… [-config …] [-file …]` | Prints what the rules let one person or agent do, and who may allow their large changes |
 
 `-file` reads that file instead of the one in the settings: check a new version before it replaces the old one.
+
+### esgate changed
+
+The gateway [records every change](gateway-receipts.md#a-change-of-the-rules-or-of-the-people) of the rules file and of the users file. `esgate users` and the installers leave it a note of who made the change. For a change with an editor or with a script of your own, this command leaves one:
+
+```sh
+sudo esgate changed -file /etc/evidencestore/rules.json -with "deploy-rules.sh 2027-01-04"
+```
+
+| Flag | What it does |
+|---|---|
+| `-file FILE` | The rules file or the users file, already changed |
+| `-with WORDS` | What the change was made with, or why: a script with its parameters, or a few words, up to 200 bytes |
+| `-was COPY` | A copy of the file as it was before. With it, a change that somebody else made by hand in between is not taken for yours |
+
+Run it right after the change: the gateway waits 3 seconds for the note and then records a change by hand. The name is that of the user of the system, through `sudo` the one who called it.
 
 ### esgate check-agent
 
