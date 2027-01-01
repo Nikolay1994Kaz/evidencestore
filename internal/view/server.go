@@ -347,11 +347,12 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) (q Query, ok bool
 		}
 	}
 	// refused — не пропущенные правилами шлюза (п. 106): отбор «Отказано»
-	// страницы (п. 108); exposed — ушедшие в облако с личным (п. 132).
+	// страницы (п. 108); exposed — ушедшие в облако с личным (п. 132), labelled — с
+	// метками вместо него (п. 163).
 	switch q.Route {
-	case "", "local", "cloud", "refused", routeExposed:
+	case "", "local", "cloud", "refused", routeExposed, routeLabelled:
 	default:
-		s.fail(w, http.StatusBadRequest, "route: local, cloud, refused or exposed")
+		s.fail(w, http.StatusBadRequest, "route: local, cloud, refused, exposed or labelled")
 		return q, false
 	}
 	if len(q.Session) > pgKey || len(q.Ticket) > maxTicketID {

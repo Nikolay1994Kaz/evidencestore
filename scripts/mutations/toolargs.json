@@ -105,8 +105,8 @@
   {
    "name": "T17 страница: неразобранный ответ не помечен (P-439)",
    "file": "internal/view/read.go",
-   "old": "\te.AnswerUnparsed, e.AnswerBytes, e.AnswerNote = b.Unparsed, b.Bytes, b.Note",
-   "new": "\te.AnswerBytes, e.AnswerNote = b.Bytes, b.Note"
+   "old": "\te.AnswerUnparsed, e.AnswerBytes, e.AnswerNote, e.Restored = b.Unparsed, b.Bytes, b.Note, b.Restored",
+   "new": "\te.AnswerBytes, e.AnswerNote, e.Restored = b.Bytes, b.Note, b.Restored"
   },
   {
    "name": "T18 список в памяти: аргументы вызовов целиком (память на каждую строку)",

@@ -1532,220 +1532,6 @@
   },
   {
    "type": "bargauge",
-   "title": "Кому отказал шлюз",
-   "description": "Запросы, которые не ушли, по причинам. По всем маршрутам, какой бы ни был выбран наверху.",
-   "datasource": {
-    "type": "prometheus",
-    "uid": "${DS_EVIDENCESTORE}"
-   },
-   "targets": [
-    {
-     "refId": "A",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "${DS_EVIDENCESTORE}"
-     },
-     "expr": "sort_desc((sum by (why) (increase(esgate_refused_total[$__range])) > 0) or on() label_replace(vector(0), \"why\", \"none\", \"\", \"\"))",
-     "legendFormat": "{{why}}",
-     "editorMode": "code",
-     "range": false,
-     "instant": true
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "locale",
-     "decimals": 0,
-     "min": 0,
-     "color": {
-      "mode": "fixed",
-      "fixedColor": "#338ced"
-     },
-     "thresholds": {
-      "mode": "absolute",
-      "steps": [
-       {
-        "value": null,
-        "color": "#338ced"
-       }
-      ]
-     },
-     "noValue": "—",
-     "displayName": "${__field.labels.why}"
-    },
-    "overrides": [
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "limit"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "исчерпан предел на день"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "rule"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "нет правила, которое пускает"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "sender"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "нет годного токена"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "vouch"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "чат назвал незнакомого"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "busy"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "слишком много запросов сразу"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "person"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "слишком много сразу от одного"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "body"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "запрос слишком большой или оборван"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "path"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "нет такого адреса"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "receipt"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "квитанция не легла"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "no-tools"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "помощник чата без своих систем"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "none"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "нет"
-       }
-      ]
-     }
-    ]
-   },
-   "options": {
-    "displayMode": "basic",
-    "orientation": "horizontal",
-    "valueMode": "text",
-    "showUnfilled": false,
-    "namePlacement": "top",
-    "sizing": "manual",
-    "minVizHeight": 36,
-    "minVizWidth": 8,
-    "maxVizHeight": 36,
-    "text": {
-     "titleSize": 13,
-     "valueSize": 14
-    },
-    "reduceOptions": {
-     "calcs": [
-      "lastNotNull"
-     ],
-     "fields": "",
-     "values": false
-    },
-    "legend": {
-     "showLegend": false,
-     "displayMode": "list",
-     "placement": "bottom",
-     "calcs": []
-    }
-   },
-   "id": 13,
-   "gridPos": {
-    "h": 7,
-    "w": 8,
-    "x": 0,
-    "y": 33
-   }
-  },
-  {
-   "type": "bargauge",
    "title": "Личное в облаке",
    "description": "Что нашлось в запросах, ушедших облачной модели. Запрос с двумя видами — в обоих. По всем маршрутам, какой бы ни был выбран наверху.",
    "datasource": {
@@ -1974,12 +1760,476 @@
      "calcs": []
     }
    },
+   "id": 13,
+   "gridPos": {
+    "h": 7,
+    "w": 12,
+    "x": 0,
+    "y": 33
+   }
+  },
+  {
+   "type": "bargauge",
+   "title": "Личное под метками",
+   "description": "Что ушло облачной модели меткой вроде [ИИН-1]: самого личного облако не видело. Запрос с двумя видами — в обоих. По всем маршрутам, какой бы ни был выбран наверху.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sort_desc((sum by (kind) (increase(esgate_private_labelled_total[$__range])) > 0) or on() label_replace(vector(0), \"kind\", \"none\", \"\", \"\"))",
+     "legendFormat": "{{kind}}",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "min": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#338ced"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "#338ced"
+       }
+      ]
+     },
+     "noValue": "—",
+     "displayName": "${__field.labels.kind}"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "iin"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "ИИН и БИН"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "card"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "банковские карты"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "phone"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "телефоны"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "email"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "почта"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "iban"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "счета (IBAN)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "doc"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "паспорта"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "secret"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "ключи и пароли"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "term"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "слова компании"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "listed"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "имена и номера из списков компании"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "template"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "текст шаблонов компании"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "marker"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "документы с грифом"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "attachment"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "вложенные файлы и картинки"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "none"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "нет"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "displayMode": "basic",
+    "orientation": "horizontal",
+    "valueMode": "text",
+    "showUnfilled": false,
+    "namePlacement": "top",
+    "sizing": "manual",
+    "minVizHeight": 36,
+    "minVizWidth": 8,
+    "maxVizHeight": 36,
+    "text": {
+     "titleSize": 13,
+     "valueSize": 14
+    },
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "legend": {
+     "showLegend": false,
+     "displayMode": "list",
+     "placement": "bottom",
+     "calcs": []
+    }
+   },
    "id": 14,
    "gridPos": {
     "h": 7,
-    "w": 8,
-    "x": 8,
+    "w": 12,
+    "x": 12,
     "y": 33
+   }
+  },
+  {
+   "type": "bargauge",
+   "title": "Кому отказал шлюз",
+   "description": "Запросы, которые не ушли, по причинам. По всем маршрутам, какой бы ни был выбран наверху.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sort_desc((sum by (why) (increase(esgate_refused_total[$__range])) > 0) or on() label_replace(vector(0), \"why\", \"none\", \"\", \"\"))",
+     "legendFormat": "{{why}}",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "min": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#338ced"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "#338ced"
+       }
+      ]
+     },
+     "noValue": "—",
+     "displayName": "${__field.labels.why}"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "limit"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "исчерпан предел на день"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "rule"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "нет правила, которое пускает"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "sender"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "нет годного токена"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "vouch"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "чат назвал незнакомого"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "busy"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "слишком много запросов сразу"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "person"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "слишком много сразу от одного"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "body"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "запрос слишком большой или оборван"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "path"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "нет такого адреса"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "receipt"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "квитанция не легла"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "no-tools"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "помощник чата без своих систем"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "private"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "личное, которое меткой не закрыть"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "none"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "нет"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "displayMode": "basic",
+    "orientation": "horizontal",
+    "valueMode": "text",
+    "showUnfilled": false,
+    "namePlacement": "top",
+    "sizing": "manual",
+    "minVizHeight": 36,
+    "minVizWidth": 8,
+    "maxVizHeight": 36,
+    "text": {
+     "titleSize": 13,
+     "valueSize": 14
+    },
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "legend": {
+     "showLegend": false,
+     "displayMode": "list",
+     "placement": "bottom",
+     "calcs": []
+    }
+   },
+   "id": 15,
+   "gridPos": {
+    "h": 7,
+    "w": 12,
+    "x": 0,
+    "y": 40
    }
   },
   {
@@ -2248,12 +2498,12 @@
      "calcs": []
     }
    },
-   "id": 15,
+   "id": 16,
    "gridPos": {
     "h": 7,
-    "w": 8,
-    "x": 16,
-    "y": 33
+    "w": 12,
+    "x": 12,
+    "y": 40
    }
   }
  ]

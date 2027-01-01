@@ -845,8 +845,8 @@
   {
    "name": "D74 чату не говорят, кто ответил",
    "file": "internal/llmgate/chatwords.go",
-   "old": "\tif g.noteWords != nil && (ex.private != nil || ex.down != nil) {\n",
-   "new": "\tif g.noteWords != nil && ex.private != nil {\n"
+   "old": "\tcase ex.private != nil || ex.down != nil:\n",
+   "new": "\tcase ex.private != nil:\n"
   },
   {
    "name": "D75 замена — без пометки",
@@ -1175,20 +1175,20 @@
   {
    "name": "D110 Postgres: таблицы версии 6 не переносятся",
    "file": "internal/view/pg.go",
-   "old": "\tcase 1, 2, 3, 4, 5, 6:\n",
-   "new": "\tcase 1, 2, 3, 4, 5:\n"
+   "old": "\tcase 1, 2, 3, 4, 5, 6, 7:\n",
+   "new": "\tcase 1, 2, 3, 4, 5, 7:\n"
   },
   {
    "name": "D111 Postgres: перенос версии 6 строк не читает",
    "file": "internal/view/pg.go",
-   "old": "\t\tonly = \" AND asked_at >= '\" + firstDown + \"'::timestamptz AND \" + hasAny(\"request\", `\"down\":`)\n",
-   "new": "\t\tonly = \" AND false\"\n"
+   "old": "\t\tonly = \" AND asked_at >= '\" + firstDown + \"'::timestamptz AND \" + hasAny(\"request\", `\"down\":`, `\"labelled\":`, `\"refused\":true`)",
+   "new": "\t\tonly = \" AND false\""
   },
   {
    "name": "D112 Postgres: перенос прежних версий down не ищет",
    "file": "internal/view/pg.go",
-   "old": "`\"exposed\":`, `\"down\":`}",
-   "new": "`\"exposed\":`}"
+   "old": "`\"exposed\":`, `\"down\":`, `\"labelled\":`}",
+   "new": "`\"exposed\":`, `\"labelled\":`}"
   },
   {
    "name": "D193 обрыв старого соединения — облако вернулось (P-1105)",

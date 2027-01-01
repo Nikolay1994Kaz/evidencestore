@@ -1532,220 +1532,6 @@
   },
   {
    "type": "bargauge",
-   "title": "What the gateway refused",
-   "description": "Requests that did not leave, by reason. All routes together, whichever is chosen above.",
-   "datasource": {
-    "type": "prometheus",
-    "uid": "${DS_EVIDENCESTORE}"
-   },
-   "targets": [
-    {
-     "refId": "A",
-     "datasource": {
-      "type": "prometheus",
-      "uid": "${DS_EVIDENCESTORE}"
-     },
-     "expr": "sort_desc((sum by (why) (increase(esgate_refused_total[$__range])) > 0) or on() label_replace(vector(0), \"why\", \"none\", \"\", \"\"))",
-     "legendFormat": "{{why}}",
-     "editorMode": "code",
-     "range": false,
-     "instant": true
-    }
-   ],
-   "fieldConfig": {
-    "defaults": {
-     "unit": "locale",
-     "decimals": 0,
-     "min": 0,
-     "color": {
-      "mode": "fixed",
-      "fixedColor": "#338ced"
-     },
-     "thresholds": {
-      "mode": "absolute",
-      "steps": [
-       {
-        "value": null,
-        "color": "#338ced"
-       }
-      ]
-     },
-     "noValue": "—",
-     "displayName": "${__field.labels.why}"
-    },
-    "overrides": [
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "limit"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "the requests of the day are used up"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "rule"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "no rule lets the person use it"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "sender"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "no valid token"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "vouch"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "the chat named somebody unknown"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "busy"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "too many requests at once"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "person"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "one person sent too many at once"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "body"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "the request is too large or broken"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "path"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "no such address"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "receipt"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "the receipt was not written"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "no-tools"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "the chat's assistant had no systems"
-       }
-      ]
-     },
-     {
-      "matcher": {
-       "id": "byName",
-       "options": "none"
-      },
-      "properties": [
-       {
-        "id": "displayName",
-        "value": "none"
-       }
-      ]
-     }
-    ]
-   },
-   "options": {
-    "displayMode": "basic",
-    "orientation": "horizontal",
-    "valueMode": "text",
-    "showUnfilled": false,
-    "namePlacement": "top",
-    "sizing": "manual",
-    "minVizHeight": 36,
-    "minVizWidth": 8,
-    "maxVizHeight": 36,
-    "text": {
-     "titleSize": 13,
-     "valueSize": 14
-    },
-    "reduceOptions": {
-     "calcs": [
-      "lastNotNull"
-     ],
-     "fields": "",
-     "values": false
-    },
-    "legend": {
-     "showLegend": false,
-     "displayMode": "list",
-     "placement": "bottom",
-     "calcs": []
-    }
-   },
-   "id": 13,
-   "gridPos": {
-    "h": 7,
-    "w": 8,
-    "x": 0,
-    "y": 33
-   }
-  },
-  {
-   "type": "bargauge",
    "title": "Private data in the cloud",
    "description": "What was found in requests that went to a cloud model. A request with two kinds counts in both. All routes together, whichever is chosen above.",
    "datasource": {
@@ -1974,12 +1760,476 @@
      "calcs": []
     }
    },
+   "id": 13,
+   "gridPos": {
+    "h": 7,
+    "w": 12,
+    "x": 0,
+    "y": 33
+   }
+  },
+  {
+   "type": "bargauge",
+   "title": "Private data behind labels",
+   "description": "What went to a cloud model as a label, such as [IIN-1]: the cloud did not see it. A request with two kinds counts in both. All routes together, whichever is chosen above.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sort_desc((sum by (kind) (increase(esgate_private_labelled_total[$__range])) > 0) or on() label_replace(vector(0), \"kind\", \"none\", \"\", \"\"))",
+     "legendFormat": "{{kind}}",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "min": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#338ced"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "#338ced"
+       }
+      ]
+     },
+     "noValue": "—",
+     "displayName": "${__field.labels.kind}"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "iin"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "personal and company numbers (IIN, BIN)"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "card"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "bank cards"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "phone"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "phones"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "email"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "emails"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "iban"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "bank accounts"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "doc"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "passports"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "secret"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "keys and passwords"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "term"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "words of the company"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "listed"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "names and numbers from the company's lists"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "template"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "text of the company's templates"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "marker"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "papers marked confidential"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "attachment"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "attached files and pictures"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "none"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "none"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "displayMode": "basic",
+    "orientation": "horizontal",
+    "valueMode": "text",
+    "showUnfilled": false,
+    "namePlacement": "top",
+    "sizing": "manual",
+    "minVizHeight": 36,
+    "minVizWidth": 8,
+    "maxVizHeight": 36,
+    "text": {
+     "titleSize": 13,
+     "valueSize": 14
+    },
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "legend": {
+     "showLegend": false,
+     "displayMode": "list",
+     "placement": "bottom",
+     "calcs": []
+    }
+   },
    "id": 14,
    "gridPos": {
     "h": 7,
-    "w": 8,
-    "x": 8,
+    "w": 12,
+    "x": 12,
     "y": 33
+   }
+  },
+  {
+   "type": "bargauge",
+   "title": "What the gateway refused",
+   "description": "Requests that did not leave, by reason. All routes together, whichever is chosen above.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${DS_EVIDENCESTORE}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${DS_EVIDENCESTORE}"
+     },
+     "expr": "sort_desc((sum by (why) (increase(esgate_refused_total[$__range])) > 0) or on() label_replace(vector(0), \"why\", \"none\", \"\", \"\"))",
+     "legendFormat": "{{why}}",
+     "editorMode": "code",
+     "range": false,
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "locale",
+     "decimals": 0,
+     "min": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#338ced"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "value": null,
+        "color": "#338ced"
+       }
+      ]
+     },
+     "noValue": "—",
+     "displayName": "${__field.labels.why}"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "limit"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "the requests of the day are used up"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "rule"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "no rule lets the person use it"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "sender"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "no valid token"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "vouch"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "the chat named somebody unknown"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "busy"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "too many requests at once"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "person"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "one person sent too many at once"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "body"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "the request is too large or broken"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "path"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "no such address"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "receipt"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "the receipt was not written"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "no-tools"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "the chat's assistant had no systems"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "private"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "private data that no label can stand for"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "none"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "none"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "displayMode": "basic",
+    "orientation": "horizontal",
+    "valueMode": "text",
+    "showUnfilled": false,
+    "namePlacement": "top",
+    "sizing": "manual",
+    "minVizHeight": 36,
+    "minVizWidth": 8,
+    "maxVizHeight": 36,
+    "text": {
+     "titleSize": 13,
+     "valueSize": 14
+    },
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "legend": {
+     "showLegend": false,
+     "displayMode": "list",
+     "placement": "bottom",
+     "calcs": []
+    }
+   },
+   "id": 15,
+   "gridPos": {
+    "h": 7,
+    "w": 12,
+    "x": 0,
+    "y": 40
    }
   },
   {
@@ -2248,12 +2498,12 @@
      "calcs": []
     }
    },
-   "id": 15,
+   "id": 16,
    "gridPos": {
     "h": 7,
-    "w": 8,
-    "x": 16,
-    "y": 33
+    "w": 12,
+    "x": 12,
+    "y": 40
    }
   }
  ]

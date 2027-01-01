@@ -129,6 +129,14 @@ type Entry struct {
 	// запроса и ответа порознь: столбцы Postgres.
 	Exposed                string `json:"exposed,omitempty"`
 	exposedAsk, exposedAll string
+	// Labelled — какие виды личного запрос унёс в облако метками, «[ИИН-1]» вместо
+	// значения (п. 163), через запятую; сколько — в Found. Restored — сколько меток
+	// ответа шлюз заменил значениями в том, что получил клиент: в Answer они — метки.
+	// Withheld — найденного меткой не закрыть, а своей модели у маршрута нет: запрос
+	// никуда не ушёл (Found — что нашлось).
+	Labelled string `json:"labelled,omitempty"`
+	Restored int64  `json:"restored,omitempty"`
+	Withheld bool   `json:"withheld,omitempty"`
 	// Files — файлы, которые человек приложил на сайте (из браузера).
 	Files []File `json:"files,omitempty"`
 	// Client, ClientVersion — программа отправителя (п. 124): из User-Agent
@@ -341,7 +349,8 @@ type Cause struct {
 // модели, сколько не пропустили правила шлюза (п. 106: никуда не ушли);
 // Why — по каким причинам ушли к локальной (запрос с двумя видами находок —
 // в счёте обоих), чаще первыми. Exposed — сколько из ушедших в облако ушло с
-// личным, ExposedWhy — с каким (п. 132).
+// личным, ExposedWhy — с каким (п. 132); Labelled и LabelledWhy — то же о личном,
+// которое ушло туда метками (п. 163).
 type Routes struct {
 	Cloud      int    `json:"cloud"`
 	Local      int    `json:"local"`
@@ -349,6 +358,9 @@ type Routes struct {
 	Why        []Find `json:"why"`
 	Exposed    int    `json:"exposed"`
 	ExposedWhy []Find `json:"exposed_why"`
+
+	Labelled    int    `json:"labelled"`
+	LabelledWhy []Find `json:"labelled_why,omitempty"`
 }
 
 // UserStats — сотрудник за всё прочитанное.
@@ -664,7 +676,8 @@ type Query struct {
 	Before string // req: запросы раньше этого (страницы)
 	Limit  int
 	// Route — local: ушедшие к локальной модели, cloud: в облако, refused:
-	// не пропущенные правилами шлюза, exposed: ушедшие в облако с личным; "" —
+	// не пропущенные правилами шлюза, exposed: ушедшие в облако с личным, labelled:
+	// ушедшие туда с метками вместо личного; "" —
 	// все. Why — ушедшие к локальной модели по этой причине (вид находки,
 	// sticky, route, task), а при exposed — ушедшие с этим видом личного.
 	Route string
@@ -697,24 +710,38 @@ func (e *Entry) RouteOf() string {
 func (e *Entry) ModelOf() string { return cmp.Or(e.Model, e.SeenModel) }
 
 // refusedBy — почему правила шлюза не пустили запрос (по квитанции
-// запроса); "" — пустили, или шлюз без правил. В Postgres — столбец refused.
+// запроса) или refusedPrivate; "" — пустили, или шлюз без правил. В Postgres —
+// столбец refused.
 func (e *Entry) refusedBy() string {
+	if e.Withheld {
+		return refusedPrivate
+	}
 	if e.Policy == nil {
 		return ""
 	}
 	return e.Policy.Refused
 }
 
-// routeExposed — значение Query.Route: ушли в облако с личным.
-const routeExposed = "exposed"
+// refusedPrivate — refusedBy запроса с личным, которому некуда идти (Withheld).
+const refusedPrivate = "private"
+
+// Значения Query.Route сверх local, cloud и refused: ушли в облако с личным; ушли туда
+// с метками вместо него.
+const (
+	routeExposed  = "exposed"
+	routeLabelled = "labelled"
+)
 
 // leaked — виды личного, с которыми запрос ушёл в облако или мог уйти: связь
 // оборвалась до ответа (P-1068). nil — без личного или не ушёл.
-func (e *Entry) leaked() []string {
-	if e.Exposed == "" || e.RouteOf() != "cloud" || slices.Contains(neverLeft, e.Error) {
+func (e *Entry) leaked() []string { return e.left(e.Exposed) }
+
+// left — виды личного kinds (через запятую), когда запрос ушёл в облако или мог уйти.
+func (e *Entry) left(kinds string) []string {
+	if kinds == "" || e.RouteOf() != "cloud" || slices.Contains(neverLeft, e.Error) {
 		return nil
 	}
-	return strings.Split(e.Exposed, ",")
+	return strings.Split(kinds, ",")
 }
 
 // neverLeft — исходы, при которых запрос не ушёл (outcome… в internal/llmgate):
@@ -768,8 +795,11 @@ func (e *Entry) matches(q Query, text string, route bool) bool {
 	if !route {
 		return true
 	}
-	if q.Route == routeExposed {
+	if q.Route == routeExposed || q.Route == routeLabelled {
 		kinds := e.leaked()
+		if q.Route == routeLabelled {
+			kinds = e.left(e.Labelled)
+		}
 		return len(kinds) > 0 && (q.Why == "" || slices.Contains(kinds, q.Why))
 	}
 	if q.Route != "" && e.RouteOf() != q.Route {
@@ -828,7 +858,7 @@ func (ix *Index) Routes(q Query) Routes {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	var r Routes
-	why, exposed := map[string]int{}, map[string]int{}
+	why, exposed, labelled := map[string]int{}, map[string]int{}, map[string]int{}
 	for _, e := range ix.entries {
 		if !e.matches(q, text, false) {
 			continue
@@ -847,11 +877,20 @@ func (ix *Index) Routes(q Query) Routes {
 					exposed[k]++
 				}
 			}
+			if kinds := e.left(e.Labelled); len(kinds) > 0 {
+				r.Labelled++
+				for _, k := range kinds {
+					labelled[k]++
+				}
+			}
 		case "refused":
 			r.Refused++
 		}
 	}
 	r.Why, r.ExposedWhy = sortedFinds(why), sortedFinds(exposed)
+	if r.Labelled > 0 {
+		r.LabelledWhy = sortedFinds(labelled)
+	}
 	return r
 }
 
@@ -1067,14 +1106,16 @@ type requestBody struct {
 	Local    bool   `json:"local"`
 	Checked  bool   `json:"checked"`
 	Private  *struct {
-		Found  []Find `json:"found"`
-		Sticky bool   `json:"sticky"`
+		Found   []Find `json:"found"`
+		Sticky  bool   `json:"sticky"`
+		Refused bool   `json:"refused"`
 	} `json:"private"`
-	Task   bool      `json:"task"`
-	Down   *Down     `json:"down"`
-	Policy *Policy   `json:"policy"`
-	Seen   *seenNote `json:"seen"`
-	Files  []File    `json:"files"`
+	Labelled []Find    `json:"labelled"`
+	Task     bool      `json:"task"`
+	Down     *Down     `json:"down"`
+	Policy   *Policy   `json:"policy"`
+	Seen     *seenNote `json:"seen"`
+	Files    []File    `json:"files"`
 	// Exposed — личное в новом тексте запроса, ушедшего в облако как есть.
 	Exposed []Find  `json:"exposed"`
 	AgentID string  `json:"agent_id"`
@@ -1132,6 +1173,7 @@ type responseBody struct {
 	Unparsed bool      `json:"unparsed"`
 	Bytes    int64     `json:"bytes"`
 	Note     bool      `json:"note"`
+	Restored int64     `json:"restored"`
 	Seen     *seenNote `json:"seen"`
 	// Exposed — личное во всём теле запроса, ушедшего в облако как есть;
 	// Checked — тело проверено, и личного в нём нет.

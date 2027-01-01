@@ -274,7 +274,8 @@ def refusals():
             ("sender", T("no valid token", "нет годного токена")), ("vouch", T("the chat named somebody unknown", "чат назвал незнакомого")),
             ("busy", T("too many requests at once", "слишком много запросов сразу")), ("person", T("one person sent too many at once", "слишком много сразу от одного")),
             ("body", T("the request is too large or broken", "запрос слишком большой или оборван")), ("path", T("no such address", "нет такого адреса")),
-            ("receipt", T("the receipt was not written", "квитанция не легла")), ("no-tools", T("the chat's assistant had no systems", "помощник чата без своих систем"))]
+            ("receipt", T("the receipt was not written", "квитанция не легла")), ("no-tools", T("the chat's assistant had no systems", "помощник чата без своих систем")),
+            ("private", T("private data that no label can stand for", "личное, которое меткой не закрыть"))]
 
 
 def kinds():
@@ -435,11 +436,16 @@ def models():
             (12, chart(T("Tokens written", "Токенов написано"), T("The answers of the models.", "Ответы моделей."), [('sum by (to) (increase(esgate_tokens_total{%s, kind="out"}[$__interval]))' % r, "{{to}}")], to_series(), bars=True, unit="short")),
         ]),
         (7, [
-            (8, ranks(T("What the gateway refused", "Кому отказал шлюз"), T("Requests that did not leave, by reason.", "Запросы, которые не ушли, по причинам.") + every, "esgate_refused_total", "why", refusals())),
-            (8, ranks(T("Private data in the cloud", "Личное в облаке"), T("What was found in requests that went to a cloud model. A request with two kinds counts in both.", "Что нашлось в запросах, ушедших облачной модели. Запрос с двумя видами — в обоих.") + every,
-                      "esgate_private_to_cloud_total", "kind", kinds())),
-            (8, ranks(T("Your own model stood in for the cloud", "Своя модель заменила облако"), T("Requests your own model answered because the cloud did not, by the reason.", "Запросы, на которые ответила своя модель, потому что облако не отвечало, по причинам."),
-                      "esgate_down_to_local_total{%s}" % r, "why", stood_in())),
+            (12, ranks(T("Private data in the cloud", "Личное в облаке"), T("What was found in requests that went to a cloud model. A request with two kinds counts in both.", "Что нашлось в запросах, ушедших облачной модели. Запрос с двумя видами — в обоих.") + every,
+                       "esgate_private_to_cloud_total", "kind", kinds())),
+            (12, ranks(T("Private data behind labels", "Личное под метками"), T("What went to a cloud model as a label, such as [IIN-1]: the cloud did not see it. A request with two kinds counts in both.",
+                                                                             "Что ушло облачной модели меткой вроде [ИИН-1]: самого личного облако не видело. Запрос с двумя видами — в обоих.") + every,
+                       "esgate_private_labelled_total", "kind", kinds())),
+        ]),
+        (7, [
+            (12, ranks(T("What the gateway refused", "Кому отказал шлюз"), T("Requests that did not leave, by reason.", "Запросы, которые не ушли, по причинам.") + every, "esgate_refused_total", "why", refusals())),
+            (12, ranks(T("Your own model stood in for the cloud", "Своя модель заменила облако"), T("Requests your own model answered because the cloud did not, by the reason.", "Запросы, на которые ответила своя модель, потому что облако не отвечало, по причинам."),
+                       "esgate_down_to_local_total{%s}" % r, "why", stood_in())),
         ]),
     ), [variable("route", T("Route", "Маршрут"), "label_values(esgate_requests_total, route)")], cloud=True)
 
