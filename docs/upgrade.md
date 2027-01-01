@@ -88,7 +88,7 @@ One program serves all the servers before databases on the machine. When a new v
 `compose.yaml` names the image of its release. On the store's host, in its folder:
 
 ```sh
-V=https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.11.0   # the new release
+V=https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.12.0   # the new release
 curl -fsSLo compose.yaml $V/deploy/docker/store/compose.yaml
 docker compose up -d
 ```
@@ -129,6 +129,7 @@ Nothing has to change on them unless the table says so. `essetup` can be run aga
 
 | To | From the release before it |
 |---|---|
+| **v0.12.0** | 1. **The chat** stays on the version of Open WebUI that it has, and that version has known security holes: [make a copy of the server](backup.md), then `sudo ./install-chat.sh --image ghcr.io/open-webui/open-webui:v0.14.3`. People sign in once more. Then look once at Settings > Users in the chat: everybody with the role "admin" has to be somebody you know. 2. Run `esgate -config FILE -check`: it names the people whose token opens a page for people and also lies in the settings of an agent ([A manager and their agent](people-and-tokens.md#a-manager-and-their-agent)), and a public mail service taken for the company's domain. 3. If the chat's service on the users file had a database and rules under its own name, its calls now go under the people it names, by their rules ([The databases in the chat](chat.md#the-databases-in-the-chat)). 4. A store on a machine of its own goes first: an earlier one takes the mark of a restore for a broken chain. 5. Take [the alert rules](monitoring.md#alert-rules-for-prometheus) for Prometheus anew if you copied them. 6. The list of the manager's page in PostgreSQL moves to version 7 at its first start. 7. A store in Docker: the `compose.yaml` of v0.12.0 |
 | **v0.11.0** | Nothing has to change. Things to know: errors of `execute` come without the values of rows ([What the answer to a change tells](reads.md#what-the-answer-to-a-change-tells)); a server before a database keeps a large state in a second file next to the head of its chain, `<head>.state` ([Receipts, the key and the chain head](mcp-server.md#receipts-the-key-and-the-chain-head)), and scripts that read the output of `keys due` find the fields `scope`, `state` and `due_since`. Installed by hand: take `RestartSec` and `StartLimitBurst` of the gateway, the pages and the servers before databases from [the new units](install-by-hand.md#the-gateway-as-a-systemd-service); the installers write them by themselves. A store in Docker: the `compose.yaml` of v0.11.0 |
 | **v0.10.0** | 1. Where agents add rows to tables with `serial` columns, apply the output of `escollect -config FILE -setup-sql` once more: the roles of an earlier release have no right to the sequences, and the `INSERT` is refused. 2. A route of the gateway without a model of your own checks its requests for private data too. They leave as before, and the receipts no longer hold what is private in them; `"private": {"mark": false}` turns this off. 3. The list of the manager's page in PostgreSQL moves to version 6 at its first start: about two minutes for 500,000 requests. 4. A store in Docker: the `compose.yaml` of v0.10.0 |
 | **v0.9.0** | 1. `esmcp` takes its limits from [the rules file](rules.md). `action_row_limit`, `window_rows`, `window`, `actions_per_minute` and `max_rows` in its settings are refused at the start, and the message names the rule to write. The installers move them by themselves when run again. 2. The list of the manager's page in PostgreSQL moves to version 4. 3. A store in Docker: the `compose.yaml` of v0.9.0 |
@@ -152,10 +153,11 @@ The trees of the chain and its heads are made another way since v0.4.0. The stor
 
 Stop the service, put the old program back, start the service. On an office server run the installers of the old release from its folder. What each part keeps in its files decides whether the old version can read them:
 
-| Part | Back from v0.11.0 to v0.10.0 | To know |
+| Part | Back from v0.12.0 to v0.11.0 | To know |
 |---|---|---|
-| The gateway, the page of approvals, the collectors, the store | yes | The formats are the same |
-| A server before a database, 1C or an HTTP system | yes | v0.10.0 does not read `<head>.state`. It counts the state anew from the receipts file, so the limits hold. The first call waits meanwhile: some minutes when the file has hundreds of megabytes. Actions in receipts files that were renamed are then not counted in the limits |
+| The gateway, the page of approvals, the collectors, the store | yes | The formats are the same. First take off the settings that v0.11.0 does not know: [From a later release to v0.11.0](#from-a-later-release-to-v0110). A store that holds the mark of a restore stays on v0.12.0: an earlier one takes it for a broken chain |
+| A server before a database, 1C or an HTTP system | yes | v0.10.0 and earlier do not read `<head>.state`. They count the state anew from the receipts file, so the limits hold. The first call waits meanwhile: some minutes when the file has hundreds of megabytes. Actions in receipts files that were renamed are then not counted in the limits |
+| The chat | yes | It stays on Open WebUI 0.14.3: the version before does not open its database any more. The installer of v0.11.0 works with it, and the page loads from any site again |
 | The manager's page, list in memory | yes | |
 | The manager's page, list in PostgreSQL | to the same version of the tables only | An older `esview` refuses tables of a newer version. The list is made from the receipts: name an empty database, and the page fills it again |
 

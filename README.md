@@ -106,7 +106,7 @@ An employee's machine needs one file and one double click: [Employees' machines]
 **The store for logs**, in Docker:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.11.0/deploy/docker/store/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/Nikolay1994Kaz/evidencestore/v0.12.0/deploy/docker/store/compose.yaml
 ES_HOST=logs.example.com docker compose up -d
 docker compose exec -T store add-collector web1 > web1.tgz   # then, on the host web1: unpack it, docker compose up -d
 ```
