@@ -768,7 +768,10 @@ function stepsLine(t, open) {
 }
 
 // plural — слово при числе n: 1 вопрос, 2 вопроса, 5 вопросов.
+// EN — страница по-английски (/en/): те же файлы, где строки заменены по словарю en.json.
+const EN = document.documentElement.lang === "en";
 function plural(n, one, few, many) {
+  if (EN) return n === 1 ? one : few; // «many» бывает тем же словом, что «one»: 5 раз
   if (n % 10 === 1 && n % 100 !== 11) return one;
   if (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14)) return few;
   return many;
@@ -2316,6 +2319,7 @@ $("r-exposed").onclick = () => pickRoute("exposed");
 $("r-labelled").onclick = () => pickRoute("labelled");
 $("more").onclick = () => loadMore();
 $("close").onclick = closeDetail;
+$("lang").onclick = () => { $("lang").hash = location.hash; }; // открытый запрос или задача — те же
 $("detail").onclick = (ev) => { if (ev.target === $("detail")) closeDetail(); };
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeDetail(); });
 window.addEventListener("hashchange", () => {

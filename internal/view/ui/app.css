@@ -221,7 +221,8 @@ pre + .why-box { margin-top:10px; }
 }
 .call { margin:6px 0 10px; }
 .call small { color:var(--muted); display:block; }
-.me { color:var(--muted); font-size:13px; flex-basis:100%; }
+.me { color:var(--muted); font-size:13px; flex:1 1 auto; }
+.lang { color:var(--accent); font-size:13px; text-decoration:none; margin-left:auto; }
 /* Свой журнал: людей для выбора нет, и своё имя в каждой строке ни к чему. С агентом,
    у которого свой токен, в нём уже двое, и класса own нет. */
 .own main { grid-template-columns:1fr; } .own aside { display:none; } .own #requests .person { display:none; }

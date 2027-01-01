@@ -1,0 +1,165 @@
+{
+ "packages": [
+  "./internal/view/"
+ ],
+ "run": "^Test(EnglishHasEveryWord|EnglishPageIsServed|JSPieces|TranslateSays|Page)",
+ "note": "Страница руководителя по-английски (DECISIONS, п. 167): как файлы страницы режутся на строки, полнота словаря, адрес /en/.",
+ "mutations": [
+  {
+   "name": "L1 кириллицы не видно",
+   "file": "internal/view/lang.go",
+   "old": "return r >= 'А' && r <= 'я' || r == 'Ё' || r == 'ё'",
+   "new": "return r == 'ё'"
+  },
+  {
+   "name": "L2 пояснения — в том, что отдаётся",
+   "file": "internal/view/lang.go",
+   "old": "\t\tcase strings.HasPrefix(src[i:], \"//\"):\n\t\t\tcode(i)\n",
+   "new": "\t\tcase strings.HasPrefix(src[i:], \"//\"):\n"
+  },
+  {
+   "name": "L3 строки файла съехали",
+   "file": "internal/view/lang.go",
+   "old": "\t\t\tout = append(out, piece{s: strings.Repeat(\"\\n\", strings.Count(src[i:i+n], \"\\n\"))})\n\t\t\ti += n + 2\n",
+   "new": "\t\t\ti += n + 2\n"
+  },
+  {
+   "name": "L4 кавычка в строке — её конец",
+   "file": "internal/view/lang.go",
+   "old": "\t\t\t\tif src[j] == '\\\\' {\n\t\t\t\t\tj++\n\t\t\t\t}\n\t\t\t\tj++\n",
+   "new": "\t\t\t\tj++\n"
+  },
+  {
+   "name": "L5 строка без конца — молча",
+   "file": "internal/view/lang.go",
+   "old": "\t\t\tif j >= len(src) || src[j] != '\"' {",
+   "new": "\t\t\tif j >= len(src) {"
+  },
+  {
+   "name": "L6 строка в обратных кавычках — молча",
+   "file": "internal/view/lang.go",
+   "old": "case c == '\\'' || c == '`':",
+   "new": "case c == '\\'':"
+  },
+  {
+   "name": "L7 деление — выражение",
+   "file": "internal/view/lang.go",
+   "old": "strings.IndexByte(\"(,=:[!&|?{};+-*%~^<>\", prev) >= 0:",
+   "new": "prev != 0:"
+  },
+  {
+   "name": "L8 выражение — деление",
+   "file": "internal/view/lang.go",
+   "old": "strings.IndexByte(\"(,=:[!&|?{};+-*%~^<>\", prev) >= 0:",
+   "new": "prev == 0:"
+  },
+  {
+   "name": "L9 кавычка в выражении — начало строки",
+   "file": "internal/view/lang.go",
+   "old": "\t\t\t\tcase '[':\n\t\t\t\t\tclass = true\n",
+   "new": ""
+  },
+  {
+   "name": "L10 слова в стилях не переводятся",
+   "file": "internal/view/lang.go",
+   "old": "\tcase strings.HasSuffix(name, \".css\"):\n\t\tre = cssText\n",
+   "new": ""
+  },
+  {
+   "name": "L11 подсказки разметки не переводятся",
+   "file": "internal/view/lang.go",
+   "old": "(?: placeholder| aria-label| title| alt)",
+   "new": "(?: title| alt)"
+  },
+  {
+   "name": "L12 пробелы вокруг текста съедены",
+   "file": "internal/view/lang.go",
+   "old": "lead := strings.Index(s, trim)",
+   "new": "lead := 0 * strings.Index(s, trim)"
+  },
+  {
+   "name": "L13 строка без перевода — по-русски",
+   "file": "internal/view/lang.go",
+   "old": "\t\tcase cyrillic(s):\n\t\t\treturn \"\", fmt.Errorf(\"%s: no English for %q\", name, s)\n",
+   "new": ""
+  },
+  {
+   "name": "L14 кавычка в переводе рвёт строку",
+   "file": "internal/view/lang.go",
+   "old": "\t\t\t\tto = quoted.Replace(to)\n",
+   "new": "\t\t\t\t_ = quoted\n"
+  },
+  {
+   "name": "L15 разметка в переводе — разметка",
+   "file": "internal/view/lang.go",
+   "old": "\t\t\t\tto = html.EscapeString(to)\n",
+   "new": "\t\t\t\t_ = to\n"
+  },
+  {
+   "name": "L16 страница по-английски названа русской",
+   "file": "internal/view/lang.go",
+   "old": "`<html lang=\"ru\">`, `<html lang=\"en\">`, ",
+   "new": ""
+  },
+  {
+   "name": "L17 ссылка на русскую ведёт на английскую",
+   "file": "internal/view/lang.go",
+   "old": ", `href=\"en/\"`, `href=\"../\"`",
+   "new": ""
+  },
+  {
+   "name": "L18 под /en/ — русская страница",
+   "file": "internal/view/lang.go",
+   "old": "return Files(true) })",
+   "new": "return Files(false) })"
+  },
+  {
+   "name": "L19 чужое имя под /en/ — пустая страница",
+   "file": "internal/view/lang.go",
+   "old": "if !ok {\n\t\t\thttp.NotFound",
+   "new": "if !ok && false {\n\t\t\thttp.NotFound"
+  },
+  {
+   "name": "L20 адреса /en/ нет",
+   "file": "internal/view/server.go",
+   "old": "\ts.mux.Handle(\"GET /en/\", en)\n",
+   "new": "\t_ = en\n"
+  },
+  {
+   "name": "L21 у новой строки нет перевода",
+   "file": "internal/view/ui/report.js",
+   "old": "\"Крупнейшие\"",
+   "new": "\"Самые крупные\""
+  },
+  {
+   "name": "L22 в словаре лишнее",
+   "file": "internal/view/en.json",
+   "old": " \"Крупнейшие\": \"The largest\",\n",
+   "new": " \"Крупнейшие\": \"The largest\",\n \"Чего на странице нет\": \"What is not on the page\",\n"
+  },
+  {
+   "name": "L23 слова склеены",
+   "file": "internal/view/en.json",
+   "old": "\"Агенты сделали \": \"Agents made \"",
+   "new": "\"Агенты сделали \": \"Agents made\""
+  },
+  {
+   "name": "L24 перевод по-русски",
+   "file": "internal/view/en.json",
+   "old": "\"Крупнейшие\": \"The largest\"",
+   "new": "\"Крупнейшие\": \"Крупнейшие\""
+  },
+  {
+   "name": "L25 ссылки на другой язык нет",
+   "file": "internal/view/ui/index.html",
+   "old": "  <a id=\"lang\" class=\"lang\" href=\"en/\">English</a>\n",
+   "new": ""
+  },
+  {
+   "name": "L26 часы и числа — по-русски",
+   "file": "internal/view/en.json",
+   "old": " \"ru-RU\": \"en-GB\",\n",
+   "new": ""
+  }
+ ]
+}

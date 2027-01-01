@@ -148,6 +148,11 @@ func NewServerWith(src Source, cfg ServerConfig) (*Server, error) {
 		return nil, err
 	}
 	s.mux.Handle("GET /", http.FileServerFS(static))
+	en, err := englishPage()
+	if err != nil {
+		return nil, err
+	}
+	s.mux.Handle("GET /en/", en)
 	s.mux.HandleFunc("GET /api/status", s.auth("status", s.status))
 	s.mux.HandleFunc("GET /api/me", s.auth("me", s.me))
 	s.mux.HandleFunc("GET /api/users", s.auth("users", s.listUsers))
