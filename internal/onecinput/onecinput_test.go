@@ -1227,7 +1227,7 @@ func TestRecordAppendedJustBeforeTheSwitch(t *testing.T) {
 	old := j.file
 	j.file = "20261207000000.lgp"
 	j.write(j.file, "\xef\xbb\xbf"+header+"\r\n"+testLog+"\r\n\r\n")
-	armed := true
+	armed, clock := true, steadyClock(time.Now)
 	s.now = func() time.Time {
 		if armed {
 			armed = false
@@ -1235,7 +1235,7 @@ func TestRecordAppendedJustBeforeTheSwitch(t *testing.T) {
 			j.add(rec(2, "N", "0", 6, "late"))
 			j.file = "20261207000000.lgp"
 		}
-		return time.Now()
+		return clock()
 	}
 	read(t, s)
 	if evs := k.events(t); len(k.gaps) != 0 || len(evs) != 2 || evs[1].Comment != "late" {
