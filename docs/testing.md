@@ -65,7 +65,7 @@ GitHub Actions runs these jobs ([`ci.yml`](../.github/workflows/ci.yml)):
 
 Three more stand apart:
 
-- **Whole tasks of the chat's assistant, and the sign-in with the company's account,** on the official image of Open WebUI 0.14.0 (`chat-live.yml`): on a pull request that touches the chat, and by hand. The model is a stand-in whose steps are written down, and the sign-in is a stand-in too.
+- **Whole tasks of the chat's assistant, and the sign-in with the company's account,** on the official image of Open WebUI 0.14.3 (`chat-live.yml`): on a pull request that touches the chat, and by hand. The model is a stand-in whose steps are written down, and the sign-in is a stand-in too.
 - The checks on a live Jira Cloud (`jira-live.yml`), by hand.
 - The injected bugs of the Windows layer (`win-mutants.yml`), by hand and on a pull request that touches this layer.
 
@@ -105,7 +105,7 @@ Before a large change is merged, AI agents read it in separate roles: one looks 
 | [Copy and witnesses](copy-and-witness.md) | Heads in a locked bucket, cosignatures, a witness that lost its state, a restore | the real programs on one machine; MinIO with Object Lock | `internal/ship`, `internal/cosign`, `internal/witness` |
 | [Page that checks a proof](check-in-browser.md) | The same answer as `esverify`, byte for byte. No script but its own, and no address to send to | the program taken out of the page; a real Chrome with the network off | `internal/verifypage`, `scripts/verifypage` |
 | [Journal for yourself](esme.md), `esme` | The undo gives the folder back byte for byte | hundreds of random changes in a row, on Linux, Windows and macOS | `internal/fileundo`, `cmd/esme` |
-| [Installers](install.md) | The services start with the rights that the installer gave. A second run keeps the settings, with what a person wrote into them. A mistake in a file stops the installer before it stops a service. The removal leaves nothing running | the scripts themselves on clean machines: 545 checks on Linux, 257 on Windows | `scripts/office-check.py`, `linux-check.py`, `windows-office.ps1`, `windows-check.ps1` |
+| [Installers](install.md) | The services start with the rights that the installer gave. A second run keeps the settings, with what a person wrote into them. A mistake in a file stops the installer before it stops a service. The removal leaves nothing running | the scripts themselves on clean machines: 549 checks on Linux, 257 on Windows | `scripts/office-check.py`, `linux-check.py`, `windows-office.ps1`, `windows-check.ps1` |
 | [Copy of the office server](backup.md), `esbackup` | Nobody's work stops while a copy is made. Nothing of a damaged copy is placed. A server from a copy says so in its journal, and an approval given before the failure does not work there | the scripts on a clean machine that is lost and built again; a stand with the real Open WebUI and 2 GB of documents | `scripts/backup-check.py` |
 | [Graphs](graphs.md) | Every query of every page is valid, in VictoriaMetrics and in Prometheus. The programs give every number a page asks for. The graphs say the same as the receipts of a played day, and the bars add up to the exact number | the script that writes the pages, on every push; a stand with a month of an office; the pages looked at by hand in Chrome | `scripts/dashboards.py --check`, `scripts/office-check.py --graphs` |
 | [Docker](install-docker.md) | The commands of the guide, to `VERIFIED` | the scripts below | `scripts/docker-check.sh`, `scripts/docker-check-pg.sh` |
@@ -122,7 +122,7 @@ Before a large change is merged, AI agents read it in separate roles: one looks 
 | Models of Anthropic and OpenAI | Claude Code and Codex, signed in with a person's subscription | the load of an office, long sessions, an API key in Claude Code or Codex |
 | Google Gemini | a plain request through the OpenAI-compatible address | tasks with tools: they did not work with Antigravity CLI |
 | A model on the office's own server | Ollama and LiteLLM with `qwen3:4b-instruct` | Codex with Ollama and no LiteLLM: Ollama refuses its requests |
-| Open WebUI | 0.14.0: whole tasks of its assistant and an answer opened in Chrome on every change of the chat, the other pages by hand | a real cloud behind the chat; in the checks of the installers a stand-in answers for Open WebUI |
+| Open WebUI | 0.14.3: whole tasks of its assistant, a question typed on the page and an answer opened in Chrome on every change of the chat; the other pages by hand, in 0.14.0 | a real cloud behind the chat; in the checks of the installers a stand-in answers for Open WebUI |
 | ChatGPT and Claude in the browser | **nothing** | the extension ran on stand-ins of the sites, in a real Chrome |
 | Claude Code and Codex as clients of `esmcp` | both, with PostgreSQL, 1C and Jira | |
 | Other MCP clients | the official TypeScript and Python libraries | |

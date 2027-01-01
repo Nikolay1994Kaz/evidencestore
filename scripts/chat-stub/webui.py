@@ -126,7 +126,8 @@ def stamp(user):
 
 
 def signed(db, token):
-    """Человек, чей вход подписан ключом чата (HS256), или None."""
+    """Человек, за которого действует вход, подписанный ключом чата (HS256), или None. Вид —
+    automation: входу вида session с 0.14.1 нужна строка в базе чата, а её здесь не заводят."""
     try:
         head, body, sign = token.split(".")
         raw = lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
@@ -134,7 +135,7 @@ def signed(db, token):
             return None
         v = json.loads(raw(body))
         user = next(u for u in db["users"] if u["id"] == v["id"])
-        return user if v["typ"] == "session" and v["exp"] > time.time() and v["session_stamp"] == stamp(user) else None
+        return user if v["typ"] == "automation" and v["exp"] > time.time() and v["session_stamp"] == stamp(user) else None
     except (ValueError, KeyError, StopIteration):
         return None
 
@@ -399,7 +400,9 @@ class Chat(BaseHTTPRequestHandler):
                 return self.company(load())
         if self.path == "/api/v1/auths/":
             token = self.headers.get("Authorization", "")[len("Bearer "):]
-            user = next((u for u in db["users"] if u["email"] == TOKENS.get(token)), None) or signed(db, token)
+            user = next((u for u in db["users"] if u["email"] == TOKENS.get(token)), None)
+            if user is None and signed(db, token):
+                return self.reply(403, {"detail": "A human session is required."})
             return self.reply(*((200, {k: user[k] for k in ("id", "name", "email", "role")}) if user else (401, {"detail": "401 Unauthorized"})))
         if self.path == "/api/models":
             if self.who(db):

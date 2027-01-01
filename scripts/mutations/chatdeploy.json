@@ -542,8 +542,8 @@
   {
    "name": "E90 адрес возврата без порта",
    "file": "deploy/linux/install-chat.sh",
-   "old": "+ (\"\" if p[\"port\"] == \"443\" else \":\" + p[\"port\"])\n\ndef way_back",
-   "new": "+ \"\"\n\ndef way_back"
+   "old": "+ (\"\" if p[\"port\"] == \"443\" else \":\" + p[\"port\"])\n\ndef origins",
+   "new": "+ \"\"\n\ndef origins"
   },
   {
    "name": "E91 нет администратора, которого вход пустит, — и пусть",

@@ -946,7 +946,18 @@ def nothing(what):
          ("; the settings of an earlier installation are in %s: %s" % (ETC, ", ".join("%s (%s)" % x for x in left)) if left else ""))
 
 
-def status(have):
+def behind(image, here):
+    """Что сказать об образе чата: Open WebUI ниже CLOSED из install-chat.sh — с известными дырами."""
+    with open(here + "/install-chat.sh", encoding="utf-8") as f:
+        text = f.read()
+    now, closed = re.search(r'^IMAGE = "(\S+)"', text, re.M)[1], tuple(map(int, re.search(r"^CLOSED = \((\d+), (\d+), (\d+)\)", text, re.M).groups()))
+    old = re.search(r"/open-webui:v?(\d+)\.(\d+)\.(\d+)(?![\d.])", image)
+    if not old or tuple(map(int, old.groups())) >= closed:
+        return ""
+    return "Open WebUI %s.%s.%s has known security holes: make a copy of the server, then sudo ./install-chat.sh --image %s" % (*old.groups(), now)
+
+
+def status(have, here):
     if not any(have.values()):
         nothing("nothing of evidencestore is installed on this machine")
     server = load(ETC + "/server.json")
@@ -991,7 +1002,9 @@ def status(have):
         row(n, "esmcp-" + n, "%s://%s:%d/mcp" % ("https" if tls else "http", host if tls else "127.0.0.1", port), port, tls, "last action: " + ago("%s/esmcp/%s/receipts/receipts.jsonl*" % (VAR, n)))
     if have["chat"]:
         chat = load(ETC + "/chat/chat.json")
-        row("chat", "eschat", server.get("chat") or chat.get("url") or "", None, True, "")
+        old = behind(chat.get("image") or "", here)
+        row("chat", "eschat", server.get("chat") or chat.get("url") or "", None, True, old)
+        bad += ["the chat's version"] if old else []
     if have["store"]:
         row("evidence store", "esstore", "", None, True, "")
     if have["collector"]:
@@ -1416,7 +1429,7 @@ def main():
     if not os.path.isdir("/run/systemd/system"):
         stop("this machine does not run systemd, and the services need it. In a container: docs/install-docker.md")
     if a.status:
-        status(have)
+        status(have, here)
         return
 
     def sure(q):
@@ -1471,7 +1484,7 @@ def main():
         if once:  # пароль графиков, чью установку прервали, показывает следующий запуск
             print("\nShown only once, write it down:\n  " + "\n  ".join(once))
         print()
-        status(installed())
+        status(installed(), here)
         return
 
     if a.answers:

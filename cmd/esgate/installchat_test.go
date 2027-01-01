@@ -219,7 +219,7 @@ func (b *chatBench) planned(pairs ...string) {
 // зовут браузеры.
 func (b *chatBench) env(address string) map[string]string {
 	b.t.Helper()
-	out := b.must("env", "@open-webui.env", "@chat.json", "@server.json", "@token", "@session.key", "@cloud.key", "", "/etc/evidencestore/chat/ca/bundle.crt", "@sso.secret")
+	out := b.must("env", "@open-webui.env", "@chat.json", "@server.json", "@token", "@session.key", "@cloud.key", "", "/etc/evidencestore/chat/ca/bundle.crt", "@sso.secret", "@tls.crt")
 	if out != address+"\n" {
 		b.t.Errorf("the chat's address is %q, want %s", out, address)
 	}
@@ -581,7 +581,8 @@ func (f *fakeChat) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sessionOf — вход token: подпись ключом key, человек id, не дольше пяти минут.
+// sessionOf — вход token: подпись ключом key, человек id, не дольше пяти минут. Вид —
+// automation: входу вида session чат с 0.14.1 ищет строку в своей базе (P-1195).
 func sessionOf(token, key, id string) error {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -607,7 +608,7 @@ func sessionOf(token, key, id string) error {
 			return err
 		}
 	}
-	if left := time.Until(time.Unix(v.Exp, 0)); head.Alg != "HS256" || v.ID != id || v.Typ != "session" || v.Stamp != "stamp-"+id || v.JTI == "" || left <= 0 || left > 5*time.Minute {
+	if left := time.Until(time.Unix(v.Exp, 0)); head.Alg != "HS256" || v.ID != id || v.Typ != "automation" || v.Stamp != "stamp-"+id || v.JTI == "" || left <= 0 || left > 5*time.Minute {
 		return fmt.Errorf("the session %+v %+v", head, v)
 	}
 	return nil

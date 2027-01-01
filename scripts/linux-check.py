@@ -57,6 +57,7 @@ import base64
 import glob
 import grp
 import hashlib
+import ipaddress
 import json
 import os
 import pwd
@@ -1182,6 +1183,12 @@ else:
           len(policy["script-src"]) == 2 + len(own) + 2 and policy["connect-src"] == ["'self'", "data:", "blob:", "wss://localhost:8447"] and policy["form-action"] == policy["base-uri"] == ["'self'"] and
           policy["object-src"] == ["'none'"] and "WARNING" not in text,
           "the chat's page loads from its own server alone and runs its own %d scripts alone, and those of the frame that runs Python" % len(own))
+    # Чужой странице чат за вошедшего не отвечает, даже странице другой службы этой машины (P-1197).
+    names = re.findall(r"(DNS|IP Address):([^,\s]+)", run("openssl", "x509", "-noout", "-ext", "subjectAltName", "-in", ETC + "/tls/tls.crt", quiet=True)[1])
+    names = {"https://%s:8447" % ("[%s]" % ipaddress.ip_address(n) if ":" in n else n.lower()) for _, n in names}
+    answers = (re.search(r"^CORS_ALLOW_ORIGIN=(.+)$", env_text, re.M) or ["", ""])[1].split(";")
+    check(names and answers[0] == CHAT and set(answers) == names and len(answers) == len(names) and "\nENABLE_ARTIFACTS=False\nENABLE_TETHER=False\n" in env_text,
+          "the chat answers to its own page alone, by each of the %d names of the certificate; it keeps no pages that a model writes, and nobody adds a model of their own" % len(names))
     kept = [f for f in glob.glob(VAR + "/chat/cache/embedding/**", recursive=True) if os.path.isfile(f)]  # у настоящей — веса, у заглушки — слово
     check("\nOFFLINE_MODE=True\n" in env_text and "\nRAG_FULL_TEXT_THRESHOLD=8000\nRAG_TOP_K=5\nENABLE_RETRIEVAL_QUERY_GENERATION=False\n" in env_text and "RAG_EMBEDDING_ENGINE" not in env_text and
           ([read(f).strip() for f in kept] == ["stub"] if image == "es-check-chat:1" else any(os.path.getsize(f) > 10 << 20 for f in kept)),
@@ -1808,6 +1815,19 @@ else:
     provider.wait()
     os.unlink("/usr/local/share/ca-certificates/es-check-signin.crt")
     run("update-ca-certificates", "--fresh", quiet=True)
+
+    # Чат, который остался на Open WebUI с известными дырами (P-1198): это говорят и его
+    # установщик, и --status. Образ — тот же, под именем старого.
+    office, holes, old = os.path.join(ROOT, "deploy/linux/install.sh"), "known security holes", "es-check/open-webui:v0.14.0"
+    now = re.search(r'(?m)^IMAGE = "(\S+)"', read(chat))[1]
+    run("docker", "tag", image, old, quiet=True)
+    named, later = run(chat, "--image", old), run(chat)
+    check(named[0] == later[0] == 0 and holes not in named[1] and "NOTE: the chat stays at the image of the last run, %s;" % old in later[1] and
+          "has known security holes: move it. --image %s moves the chat to it" % now in later[1], "a chat on a version of Open WebUI with known security holes: a later run says so, and how to move it")
+    code, text = run(office, "--status", quiet=True)
+    check(code != 0 and re.search(r"(?m)^ok +chat .*Open WebUI 0\.14\.0 has known security holes: .*--image %s$" % re.escape(now), text) and "the chat's version" in text.splitlines()[-1], "and so does --status")
+    code, text = run(chat, "--image", image)
+    check(code == 0 and holes not in text + run(office, "--status", quiet=True)[1], "on another image nobody says it")
 
     # Локальная модель установщиком сервера — после чата: маршруты чата
     # остаются, как их записал его установщик.

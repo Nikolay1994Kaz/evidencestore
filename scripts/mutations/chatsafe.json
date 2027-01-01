@@ -2,7 +2,7 @@
  "packages": [
   "./cmd/esgate/"
  ],
- "run": "^TestInstallChat(FirstAdministrator|RulesOfItsOwn|CloudRule|ServiceRecord|SameSignIn|ForgetsPasswords|PagePolicy|TriesTheGatewayFirst|KeyStaysWithTheModel|EndsSessions|ChecksTheSignIn|HasPeople|WritesFilesWhole)$",
+ "run": "^TestInstallChat(FirstAdministrator|RulesOfItsOwn|CloudRule|ServiceRecord|SameSignIn|ForgetsPasswords|PagePolicy|TriesTheGatewayFirst|KeyStaysWithTheModel|EndsSessions|ChecksTheSignIn|HasPeople|WritesFilesWhole|AnswersItsOwnPagesOnly|KeepsNoPagesOfTheModel|SaysAnOldChat)$",
  "note": "Установщик чата, который не доделал своего дела или сделал чужое (находки просмотра 28.12, P-1176…P-1190): пароль первого администратора оборванной установки, чьи правила он пишет, запись службы с прежним токеном, вход, каким он был, записи на чужую почту, политика страницы.",
  "mutations": [
   {
@@ -394,6 +394,90 @@
    "file": "deploy/linux/install-chat.sh",
    "old": "        if os.path.exists(new):\n            os.unlink(new)\n        raise\n",
    "new": "        raise\n"
+  },
+  {
+   "name": "H66 вход установщика — вида session: строки о нём в базе чата нет, и чат его не знает",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"typ\": \"automation\", \"session_stamp\"",
+   "new": "\"typ\": \"session\", \"session_stamp\""
+  },
+  {
+   "name": "H67 чат отвечает страницам с любого адреса",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "\"CORS_ALLOW_ORIGIN=\" + \";\".join(origins(p, tls_cert)),",
+   "new": "\"CORS_ALLOW_ORIGIN=*\","
+  },
+  {
+   "name": "H68 остальные имена сертификата забыты: открытый по ним чат не показывает ответов",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if host(name.lower(), \"\") not in names:",
+   "new": "if False:"
+  },
+  {
+   "name": "H69 имя со звёздочкой становится адресом",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        elif kind != \"DNS\" or not DNS.match(name):\n            continue  # имя со звёздочкой адресом не бывает\n",
+   "new": "        elif kind != \"DNS\":\n            continue\n"
+  },
+  {
+   "name": "H70 порт 443 назван в адресе, а браузер его не называет",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "return [\"https://\" + n + (\"\" if p[\"port\"] == \"443\" else \":\" + p[\"port\"]) for n in names]",
+   "new": "return [\"https://\" + n + \":\" + p[\"port\"] for n in names]"
+  },
+  {
+   "name": "H71 нечитаемый сертификат останавливает установку",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    except Exception:  # нечитаемый сертификат чат не поднимет и сам; здесь он не причина стоять\n",
+   "new": "    except ZeroDivisionError:\n"
+  },
+  {
+   "name": "H72 адрес IPv6 без скобок",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "            names.append(host(name.lower(), \"\"))",
+   "new": "            names.append(name.lower())"
+  },
+  {
+   "name": "H73 страницы, написанные моделью, чат хранит и открывает",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        \"ENABLE_ARTIFACTS=False\",\n",
+   "new": ""
+  },
+  {
+   "name": "H74 человек добавляет в чат свою модель мимо шлюза",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "        \"ENABLE_TETHER=False\",\n",
+   "new": ""
+  },
+  {
+   "name": "H75 о чате на старом образе — ни слова",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "    if p.get(\"image\", IMAGE) != IMAGE and not any(x.startswith(\"image=\") for x in pairs):",
+   "new": "    if False:"
+  },
+  {
+   "name": "H76 о дырах старого чата не сказано",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if old and tuple(map(int, old.groups())) < CLOSED else",
+   "new": "if False else"
+  },
+  {
+   "name": "H77 дыры приписаны и новой версии",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if old and tuple(map(int, old.groups())) < CLOSED else",
+   "new": "if old else"
+  },
+  {
+   "name": "H78 версии сравниваются как слова",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "if old and tuple(map(int, old.groups())) < CLOSED else",
+   "new": "if old and old.groups() < tuple(map(str, CLOSED)) else"
+  },
+  {
+   "name": "H79 названный образ считается старым",
+   "file": "deploy/linux/install-chat.sh",
+   "old": "p.get(\"image\", IMAGE) != IMAGE and not any(x.startswith(\"image=\") for x in pairs)",
+   "new": "p.get(\"image\", IMAGE) != IMAGE"
   }
  ]
 }

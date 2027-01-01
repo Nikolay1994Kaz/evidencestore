@@ -7,10 +7,17 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -559,5 +566,103 @@ func TestInstallChatKeyStaysWithTheModel(t *testing.T) {
 	}
 	if out, errs, code := b.run("models-check", "@chat.json", ""); code != 0 || asked != 1 {
 		t.Errorf("without a key there is nothing to lose: exit %d, asked %d, %s%s", code, asked, out, errs)
+	}
+}
+
+// certificate — сертификат сервера с именами names; имя-адрес — в виде IP.
+func (b *chatBench) certificate(names ...string) {
+	b.t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	c := x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+	for _, n := range names {
+		if ip := net.ParseIP(n); ip != nil {
+			c.IPAddresses = append(c.IPAddresses, ip)
+		} else {
+			c.DNSNames = append(c.DNSNames, n)
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &c, &c, key.Public(), key)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	b.file("tls.crt", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+}
+
+// ⭐ Чат отвечает за вошедшего человека только своим страницам (P-1197): адресу, который
+// назвали людям, и остальным именам сертификата, по которым браузер откроет его тоже.
+// Имя со звёздочкой адресом не бывает, а нечитаемый сертификат — не причина стоять.
+func TestInstallChatAnswersItsOwnPagesOnly(t *testing.T) {
+	b := newChatBench(t)
+	b.planned(append([]string{"port=8447"}, plainChat...)...)
+	for _, c := range []struct {
+		names []string
+		want  string
+	}{
+		{nil, "https://gate.office.example:8447"},
+		{[]string{"gate.office.example"}, "https://gate.office.example:8447"},
+		{[]string{"*.office.example", "GATE", "gate.office.example", "10.0.0.5", "::1"}, "https://gate.office.example:8447;https://gate:8447;https://10.0.0.5:8447;https://[::1]:8447"},
+	} {
+		if c.names != nil {
+			b.certificate(c.names...)
+		}
+		if got := b.env("https://gate.office.example:8447")["CORS_ALLOW_ORIGIN"]; got != c.want {
+			t.Errorf("a certificate for %q: the chat answers to the pages of %s, want %s", c.names, got, c.want)
+		}
+	}
+	b.planned("port=443")
+	if got := b.env("https://gate.office.example")["CORS_ALLOW_ORIGIN"]; !strings.HasPrefix(got, "https://gate.office.example;https://gate;") {
+		t.Errorf("on the port 443 a browser names no port: %s", got)
+	}
+	b.file("tls.crt", "not a certificate")
+	if got := b.env("https://gate.office.example")["CORS_ALLOW_ORIGIN"]; got != "https://gate.office.example" {
+		t.Errorf("a certificate that is not read: %s", got)
+	}
+}
+
+// ⭐ Что в Open WebUI пускает мимо шлюза и его журнала, выключено (P-1196): страницы,
+// написанные моделью, со своей политикой вместо политики чата, и модели человека через
+// программу на его машине.
+func TestInstallChatKeepsNoPagesOfTheModel(t *testing.T) {
+	b := newChatBench(t)
+	b.planned(plainChat...)
+	env := b.env("https://gate.office.example")
+	for _, k := range []string{"ENABLE_ARTIFACTS", "ENABLE_TETHER"} {
+		if env[k] != "False" {
+			t.Errorf("%s is %q", k, env[k])
+		}
+	}
+}
+
+// ⭐ Чат остаётся на образе прошлого запуска, и установщик говорит об этом; об Open WebUI с
+// известными дырами — прямо (P-1198). Названный образ — без слов; свой образ без номера
+// версии дырявым не называется.
+func TestInstallChatSaysAnOldChat(t *testing.T) {
+	const holes, stays = "has known security holes: move it", "NOTE: the chat stays at the image of the last run, "
+	for image, known := range map[string]bool{
+		"ghcr.io/open-webui/open-webui:v0.14.0":               true,
+		"ghcr.io/open-webui/open-webui:v0.14.2-slim":          true,
+		"registry.office.example:5000/open-webui:0.9.10":      true,
+		"ghcr.io/open-webui/open-webui:v0.14.4":               false,
+		"ghcr.io/open-webui/open-webui:v1.0.0":                false,
+		"ghcr.io/open-webui/open-webui:main":                  false,
+		"registry.office.example/chat:0.14.0":                 false,
+		"ghcr.io/open-webui/open-webui@sha256:0123456789abcd": false,
+	} {
+		b := newChatBench(t)
+		if errs, code := b.plan(append([]string{"image=" + image}, plainChat...)...); code != 0 || errs != "" {
+			t.Errorf("--image %s: exit %d, %s", image, code, errs)
+		}
+		errs, code := b.plan()
+		if code != 0 || !strings.Contains(errs, stays+image+";") || strings.Contains(errs, holes) != known {
+			t.Errorf("a chat that stays at %s: exit %d, %s", image, code, errs)
+		}
+	}
+	b := newChatBench(t)
+	b.planned(plainChat...)
+	if errs, code := b.plan(); code != 0 || errs != "" {
+		t.Errorf("a chat of the version the script was checked with: exit %d, %s", code, errs)
 	}
 }
