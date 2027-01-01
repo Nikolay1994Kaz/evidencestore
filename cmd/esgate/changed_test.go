@@ -133,13 +133,20 @@ func TestTheGatewayRecordsChanges(t *testing.T) {
 	if b := wait(4)[3]; b.What != setlog.Rules || b.Hand || len(b.By) != 1 || b.By[0].With != "install-chat.sh" || len(b.Changes) != 1 || b.Changes[0].Rule != 1 || !strings.Contains(string(b.Changes[0].Was), "2/day") {
 		t.Errorf("a script: %+v", b)
 	}
-	var page bytes.Buffer
-	if err := metrics.Write(&page, g.Metrics()); err != nil {
-		t.Fatal(err)
-	}
+	// Счёт шлюз ведёт сразу за квитанцией, а не раньше неё: его и ждать.
 	for _, line := range []string{`esgate_settings_changes_total{what="people"} 2`, `esgate_settings_changes_total{what="rules"} 2`} {
-		if !strings.Contains(page.String(), line+"\n") {
-			t.Errorf("no %q among the metrics", line)
+		for until := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			var page bytes.Buffer
+			if err := metrics.Write(&page, g.Metrics()); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(page.String(), line+"\n") {
+				break
+			}
+			if time.Now().After(until) {
+				t.Errorf("no %q among the metrics", line)
+				break
+			}
 		}
 	}
 	stop()

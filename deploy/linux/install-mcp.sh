@@ -278,6 +278,24 @@ PY
 			systemctl daemon-reload
 			say "service esapprove deleted: no server is left whose changes people approve; its key and the decisions stay in $page_data"
 		fi
+	# Серверы ещё есть: страница одобрений ведёт дальше их одних. Папку квитанций снятого
+	# могут и удалить, а с ней страница не прошла бы проверку установщиков (P-1202).
+	elif page_ours && [ -f "$page_conf" ] && python3 -I - "$page_conf" "$receipts" <<'PY'
+import json, sys
+path, file = sys.argv[1:3]
+with open(path, encoding="utf-8-sig") as f:
+    v = json.load(f)
+was = v.get("servers") or []
+now = [s for s in was if not any(r in (file, file + "*") for r in s.get("receipts") or [])]
+if not now or len(now) == len(was):
+    sys.exit(3)
+v["servers"] = now
+with open(path, "w", encoding="utf-8") as f:
+    f.write(json.dumps(v, ensure_ascii=False, indent=2) + "\n")
+PY
+	then
+		systemctl try-restart esapprove || true
+		say "the page of approvals no longer has $name"
 	fi
 	say "the data stays in $data and $etc/esmcp/$name, and the manager's page goes on showing what the agents did"
 	exit 0
@@ -510,6 +528,12 @@ def loaded(path):
 
 def mine(entry, files):
     return any(r in files for r in entry.get("receipts") or [])
+
+def gone(entry, root):
+    # Сервер из папки root, от которого не осталось и папки квитанций: его сняли
+    # и удалили его данные. Страница одобрений с ним проверку не прошла бы.
+    where = [os.path.dirname(r) for r in entry.get("receipts") or [] if isinstance(r, str)]
+    return bool(where) and all(os.path.dirname(os.path.dirname(d)) == root and not os.path.isdir(d) for d in where)
 
 # Предел строк в правиле, которое скрипт пишет сам, когда изменения больше
 # approve_over одобряет человек.
@@ -904,6 +928,21 @@ elif cmd == "page-url":
         print("%s://127.0.0.1:%s/" % ("https" if v.get("tls_cert") else "http", p))
     elif names:
         print("https://%s:%s/" % ("[%s]" % names[0] if ":" in names[0] else names[0], p))
+elif cmd == "page-gone":
+    # Серверы, от которых ничего не осталось, — с этой страницы долой. exit 3 —
+    # таких нет, или с ними ушли бы все, а этот сервер к ней не придёт (joins):
+    # без серверов она не запустится.
+    path, root, joins = sys.argv[2:5]
+    v = load(path)
+    servers = v.get("servers") or []
+    left = [s for s in servers if not gone(s, root)]
+    if len(left) == len(servers) or not left and joins != "1":
+        sys.exit(3)
+    for s in servers:
+        if s not in left:
+            print("== the page of approvals no longer has %s: the folder of its receipts is gone" % s.get("name"))
+    v["servers"] = left
+    save(path, v)
 elif cmd == "page-servers":
     # Чьих агентов останавливает кнопка этой страницы.
     print(", ".join(str(s.get("name")) for s in load(sys.argv[2]).get("servers") or []))
@@ -1078,6 +1117,14 @@ for u in "$units"/esmcp-*.service; do
 done
 new_page=0
 if [ -n "$src_page" ] && ! cmp -s "$src_page" "$programs/esapprove" 2>/dev/null; then new_page=1; fi
+# Сервер, который сняли прежним выпуском, а папку его удалили: страница с ним не
+# запустилась бы — ни сейчас, ни на машине, поднятой из копии (P-1202).
+page_gone=0
+if { [ "$page" -eq 1 ] || page_ours; } && [ -s "$page_conf" ]; then
+	rc=0
+	python3 -I "$py" page-gone "$page_conf" "$var/esmcp" "$page" || rc=$?
+	case $rc in 0) page_gone=1 ;; 3) ;; *) exit 1 ;; esac
+fi
 if page_ours && { [ "$page" -eq 1 ] || [ "$new_page" -eq 1 ]; }; then
 	still_starts esapprove esapprove "$page_conf"
 	if [ "$page" -eq 0 ]; then will_start esapprove "$src_page" "$page_conf"; fi
@@ -1143,7 +1190,7 @@ if [ "$new" -eq 1 ]; then
 fi
 # Страница одобрений — того же выпуска, что серверы: стоит она — обновляется с
 # ними, и без --approve-over.
-page_restart=0
+page_restart=$page_gone
 if { [ "$page" -eq 1 ] || page_ours; } && [ -n "$src_page" ] && ! cmp -s "$src_page" "$programs/esapprove" 2>/dev/null; then
 	say "the program of the page of approvals to $programs"
 	install -m 0755 "$src_page" "$programs/esapprove"

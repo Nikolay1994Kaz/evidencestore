@@ -13,6 +13,7 @@ What the code on master has and the programs of v0.12.0 do not. It comes with th
 
 - **One button stops all agents.** The page of approvals has «Остановить агентов». Whoever decides there presses it when something is wrong, and no agent reads or changes anything through the servers of this office until people let them go on. A change that is under way is rolled back where that is still possible. The models and the chat go on without the databases. Who pressed it, when and why is a signed receipt ([Stop all agents](../approvals.md#stop-all-agents)).
 - The page can be there for that button alone, with no change that waits: `--approvers NAMES` without `--approve-over` (`-Approvers` on Windows), and a question in the wizard of `install.sh` and `install.cmd`.
+- A server that is taken away (`install-mcp.sh --remove`, `install-mcp.ps1 -Remove`) leaves the page of approvals too. Until now it stayed in the page's settings. Once its folder was deleted as well, no later run of that installer came to its end, and an office server restored from a copy came back without its MCP servers. What an earlier release has left there, the next run takes off.
 - New in the receipts: the cause `stopped`; the steps `stop` and `resume` in those of `esapprove`. New metrics: `esapprove_agents_stopped`, `cause="stopped"` in `esmcp_actions_total`, `why="resume"` in `esapprove_refused_total`.
 
 ## The gateway

@@ -452,6 +452,12 @@ def by(c):
     return [(b["name"], b["with"]) for b in c.get("by", [])], c.get("hand", False)
 
 
+def recorded(path, what="rules"):
+    """Последняя запись шлюза — о файле, каким он лежит."""
+    with open(path, "rb") as f:
+        return latest(what).get("now") == hashlib.sha256(f.read()).hexdigest()
+
+
 check(waits(lambda: any(p.get("person") == "ivanov" and p["now"]["department"] == "Sales" and by(c) == ([(admin_name, "esgate users add")], False) and c["intact"]
                         for c in changes() for p in c["changes"])), "the gateway has recorded who put ivanov on the list, and with which command")
 listed = json.loads(read(USERS))
@@ -1556,9 +1562,11 @@ else:
 
     was = read(RULES)
     check(killed(lambda: read(RULES) != was, "--cloud-limit", "3") and json.loads(read(RULES))["rules"][0]["limit"] == "3/day", "a run is killed right after it has written the rules")
+    # Дождаться, пока шлюз увидит и этот файл: вернись прежний раньше, записывать было бы нечего.
+    check(waits(lambda: recorded(RULES), 30), "the gateway records what the killed run has left")
     code, text = run(chat, "--cloud-limit", "2")
     check(code == 0 and "changed by hand" not in text and read(RULES) == was and "2 questions a day each" in text, "the next run writes the rules on")
-    check(noted(RULES) == [(admin_name, "install-chat.sh")] and waits(lambda: (admin_name, "install-chat.sh") in by(latest("rules"))[0] and latest("rules")["now"] == hashlib.sha256(was.encode()).hexdigest()),
+    check(noted(RULES) == [(admin_name, "install-chat.sh")] and waits(lambda: (admin_name, "install-chat.sh") in by(latest("rules"))[0] and recorded(RULES)),
           "and the gateway's record names it")
     was, gate_pid = read(GATE), pid("esgate")
     check(killed(lambda: read(GATE) != was, "--contact", "ИТ, вн. 206") and os.path.exists(ETC + "/chat/esgate.restart"), "a run is killed between the gateway's new settings and its restart with them")
@@ -2486,11 +2494,19 @@ if psql is not None:
 code, text = run(store, "--remove")
 check(code == 0 and not any(u.startswith(("esstore", "escollect")) for u in os.listdir(UNITS)) and os.path.exists(SVAR), "install-store.sh --remove takes away every service of the store")
 
-# 5e. Удаление.
-for n in ("pg-new", "pg-shop", "1c-trade", "crm"):
+# 5e. Удаление. Сервер, который сняли прежним выпуском, а папку его удалили: страница одобрений
+# с ним не запустилась бы, и ни один установщик дальше не пошёл бы (P-1202).
+named = lambda: [x["name"] for x in json.loads(read(APPROVE))["servers"]]
+a = json.loads(read(APPROVE))
+a["servers"].insert(0, {"name": "Gone", "receipts": [VAR + "/esmcp/gone/receipts/receipts.jsonl*"], "gateway_key": hashlib.sha256(b"gone").hexdigest()})
+write(APPROVE, json.dumps(a, ensure_ascii=False, indent=2) + "\n")
+code, text = run(mcp, "--name", "pg-shop")
+check(code == 0 and "the page of approvals no longer has Gone: the folder of its receipts is gone" in text and named() == [title, "1c-trade", "amoCRM", "New"] and active("esapprove"),
+      "a server removed by an earlier release, and its folder after it: the page of approvals goes on without it")
+for n, shown in (("pg-new", "New"), ("pg-shop", title), ("1c-trade", "1c-trade"), ("crm", "amoCRM")):
     code, _ = run(mcp, "--name", n, "--remove")
     check(code == 0 and not active("esmcp-" + n) and not os.path.exists("%s/esmcp-%s.service" % (UNITS, n)), "install-mcp.sh --name %s --remove deletes the service" % n)
-    check(active("esapprove") == (n != "crm"), "the page of approvals " + ("stays for the other servers" if n != "crm" else "goes with the last server"))
+    check(active("esapprove") and shown not in named() if n != "crm" else not active("esapprove"), "the page of approvals " + ("goes on for the other servers, without this one" if n != "crm" else "goes with the last server"))
 check(os.path.exists(mconf) and not os.path.exists("/usr/local/bin/esmcp"), "their data stays, the program is removed with the last of them")
 check(not os.path.exists(UNIT) and not os.path.exists("/usr/local/bin/esapprove") and os.path.exists(APPROVE) and os.path.exists(adata + "/keys/esapprove.key"),
       "the page's service and program are gone, its key and its decisions stay")

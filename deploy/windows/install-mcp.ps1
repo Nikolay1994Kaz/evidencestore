@@ -398,6 +398,17 @@ function MineIn($entry) {
     return @(@($entry.receipts) | Where-Object { @($mask, (Slash $receipts)) -contains (Slash ([string] $_)) }).Count -gt 0
 }
 
+# Gone — сервер этой установки, от которого не осталось и папки квитанций: его
+# сняли и удалили его данные. Страница одобрений с ним проверку не прошла бы
+# (P-1202).
+function Gone($entry) {
+    if (-not (Has $entry "receipts")) { return $false }
+    $root = Slash (Join-Path $Data "esmcp")
+    $there = @(@($entry.receipts) | ForEach-Object { (Slash ([string] $_)) -replace '/[^/]*$', '' } | Where-Object {
+            ($_ -replace '/[^/]+/[^/]+$', '') -ne $root -or (Test-Path -LiteralPath $_ -PathType Container) })
+    return $there.Count -eq 0
+}
+
 # WritesHere — правило, по которому через службу name меняют данные.
 function WritesHere($rule, [string] $name) {
     return (Has $rule "service") -and $rule.service -ceq $name -and (Has $rule "access") -and $rule.access -ceq "write"
@@ -607,6 +618,20 @@ if ($Remove) {
             Get-NetFirewallRule -DisplayName $pageRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
             Remove-Item -Force -ErrorAction SilentlyContinue $esapprove
             Say "service esapprove deleted: no server is left whose changes people approve; its key and the decisions stay in $pageDir"
+        }
+    } elseif (PageOurs) {
+        # Серверы ещё есть: страница одобрений ведёт дальше их одних. Папку
+        # квитанций снятого могут и удалить, а с ней страница не прошла бы
+        # проверку (P-1202).
+        $pc = ReadJson $pageConf
+        $mask = (Slash $receipts) + "*"
+        $were = @(if (Has $pc "servers") { @($pc.servers) })
+        $left = @($were | Where-Object { -not (MineIn $_) })
+        if ($left.Count -gt 0 -and $left.Count -lt $were.Count) {
+            SetProp $pc "servers" $left
+            WriteJson $pageConf $pc
+            if ((Get-Service -Name "esapprove").Status -ne "Stopped") { Restart-Service -Name "esapprove" }
+            Say "the page of approvals no longer has $Name"
         }
     }
     Say "the data stays in $dir, and the manager's page goes on showing what the agents did"
@@ -1103,6 +1128,20 @@ foreach ($s in $all) {
     if ($s -eq $service) { if ($Settings) { continue } } elseif (-not $new) { continue }
     StillStarts $s $esmcp (Join-Path $Data "esmcp\$($s.Substring(6))\mcp.json")
 }
+# Сервер, который сняли прежним выпуском, а папку его удалили: страница с ним не
+# запустилась бы (P-1202).
+$pageGone = $false
+if (($page -or (PageOurs)) -and (Test-Path $pageConf -PathType Leaf)) {
+    $pc = ReadJson $pageConf
+    $were = @(if (Has $pc "servers") { @($pc.servers) })
+    $left = @($were | Where-Object { -not (Gone $_) })
+    if (($left.Count -gt 0 -or $page) -and $left.Count -lt $were.Count) {
+        foreach ($s in $were) { if (Gone $s) { Say "the page of approvals no longer has $($s.name): the folder of its receipts is gone" } }
+        SetProp $pc "servers" $left
+        WriteJson $pageConf $pc
+        $pageGone = $true
+    }
+}
 if ((PageOurs) -and (Test-Path $esapprove) -and ($page -or ($foundPage.Count -gt 0 -and (Get-FileHash $foundPage[0]).Hash -ne (Get-FileHash $esapprove).Hash))) {
     StillStarts "esapprove" $esapprove $pageConf
 }
@@ -1121,7 +1160,7 @@ if ($new) {
 
 # Страница одобрений — того же выпуска, что серверы: стоит она — обновляется с
 # ними, и без -ApproveOver.
-$pageRestart = $false
+$pageRestart = $pageGone
 $pageStopped = $false
 if (($page -or (PageOurs)) -and $foundPage.Count -gt 0 -and
     (-not (Test-Path $esapprove) -or (Get-FileHash $foundPage[0]).Hash -ne (Get-FileHash $esapprove).Hash)) {

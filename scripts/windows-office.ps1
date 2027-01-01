@@ -258,6 +258,9 @@ try {
     Check ($r.Code -eq 0 -and (Running "esmcp-desk")) "the reason corrected, the same run goes on from that step"
     $r = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kit "install-mcp.ps1") -Name desk -Remove 2>&1
     Check ($LASTEXITCODE -eq 0 -and -not (Get-Service -Name "esmcp-desk" -ErrorAction SilentlyContinue)) "one server is deleted by its own installer"
+    # Страница одобрений дальше без него (P-1202): папку его могут и удалить.
+    $asks = [IO.File]::ReadAllText((Join-Path $data "esapprove\approve.json")) | ConvertFrom-Json
+    Check ((Running "esapprove") -and @($asks.servers | Where-Object { $_.name -eq "desk" }).Count -eq 0 -and @($asks.servers).Count -ge 1) "the page of approvals goes on without it"
 
     # 4. Мастер: человек добавляет базу. PostgreSQL на машине CI есть, служба
     # выключена, пароль postgres — root.
@@ -275,7 +278,7 @@ try {
     $answers = @("1", "pg-shop", "Warehouse", "", "", "shop", "public.orders") + $(if ($psql) { , "y" }) + @("ivanov", "n", "0", "", "y")
     $r = Office @("--window") $answers
     $ini = [IO.File]::ReadAllText((Join-Path $data "office.ini"))
-    Check ($r.Code -eq 0 -and (Running "esmcp-pg-shop") -and @(Moved $before | Where-Object { $_ -ne "esview" }).Count -eq 0) "the wizard adds a database, and nothing but the page is restarted"
+    Check ($r.Code -eq 0 -and (Running "esmcp-pg-shop") -and @(Moved $before | Where-Object { @("esview", "esapprove") -notcontains $_ }).Count -eq 0) "the wizard adds a database, and nothing but the two pages is restarted"
     Check ($ini -match '(?s)\[postgres pg-shop\].*title = Warehouse.*tables = public\.orders.*writers = ivanov' -and -not (Test-Path (Join-Path $data ".install"))) "the answers are kept"
     $null = & $esgate users access -name ivanov -access "llm,jira,pg-shop" 2>&1
     $port = ([IO.File]::ReadAllText((Join-Path $data "server.json")) | ConvertFrom-Json).servers."pg-shop"

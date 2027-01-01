@@ -254,7 +254,7 @@ Run it again after a change of the file:
 
 - A section that has not changed is not touched: its service is not restarted, and nobody's work is cut off.
 - A section with a changed setting, or with a newer file of a key, is installed again.
-- A section you delete from the file stays installed. To take a server away: `sudo ./install-mcp.sh --name jira --remove`.
+- A section you delete from the file stays installed. To take a server away: `sudo ./install-mcp.sh --name jira --remove`. It leaves the page of approvals too, and the manager's page goes on showing what its agents did.
 
 The file holds no keys. Delete the files with keys it names once the servers and the chat run: they keep copies of their own, and a run of the installer does not ask for the files again.
 
