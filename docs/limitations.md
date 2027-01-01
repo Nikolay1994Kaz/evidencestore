@@ -42,7 +42,7 @@ On this page:
 
 [`esgate`](llm-gateway.md), between the employees' programs and the model APIs.
 
-- **Nothing is refused for its content.** The [rules](rules.md) decide who may use which route and how many requests a day. What the [private check](private-requests.md) finds goes to the office's own model or is marked; it is never refused.
+- **Almost nothing is refused for its content.** The [rules](rules.md) decide who may use which route and how many requests a day. What the [private check](private-requests.md) finds goes to the office's own model, or a label stands for it, or it is marked. Only a route with [labels](private-requests.md#what-no-label-can-stand-for) and without a model of the office's own refuses a request for what is in it: a confidentiality mark, a template, a picture.
 - **The gateway sees only the clients that are pointed at it.** The ChatGPT, Claude and Gemini websites and the ChatGPT desktop app take no gateway address. What is sent on the sites is seen by the [browser extension](browser.md). The app would need a proxy that opens TLS on every machine, and that is not built.
 - **The Claude desktop app takes a gateway only in its mode for third-party inference**, with an API key. On a machine that `essetup` set up, the app's Code tab refuses to start, except in [observation](observation.md). Use Claude Code in a terminal or in VS Code instead ([The Claude app](employees-machines.md#the-claude-app)).
 - **Claude Code and Codex make a few requests of their own past any gateway**, such as sign-in and updates. The [compatibility guide](https://code.claude.com/docs/en/llm-gateway-protocol#optional-endpoints-and-startup-traffic) names those of Claude Code.
@@ -76,7 +76,10 @@ How the check works: [Private requests](private-requests.md).
 - **A number written against a Latin letter, a digit or an underscore is not a find**, such as the one in `client_900101300017.pdf`.
 - **Ordinary text can count as private.** The number of a company (BIN) counts like the number of a person (IIN). So do a connection string with a default password, a line `export …_API_KEY=…` and, by chance, some barcodes and time stamps of 12 and 13 digits. The conversation then stays with the office's model for `sticky_hours`.
 - **An agent that meets private data in the middle of a task goes on with the office's model, and nobody tells the person.** It stays there to the end of the conversation, and a small model may not finish the task. The [manager's page](manager-page.md) shows it. For such work take a model that can do it, or give the agent a view of the data without these fields.
-- **Without a model of your own nothing stays in the office.** What is found is marked and goes to the cloud. An [alert](gateway-settings.md#alerts) can tell a person of it.
+- **Without a model of your own and without labels nothing stays in the office.** What is found is marked and goes to the cloud. An [alert](gateway-settings.md#alerts) can tell a person of it.
+- **Labels hide values, and only those that the check finds.** In the [chat of an office without a model of its own](chat.md#an-office-without-a-model-of-its-own) a name that is on no list goes to the cloud as it was typed, and what is left of the text may still say who it is about. Labels are for the chat only: Claude Code and Codex have none.
+- **The model works with the label, not with the value.** It cannot add up hidden numbers, rewrite a phone in another form or check an account. It may lose a label, and then the value is missing from the answer. This has been tried with stand-ins for the model, not with a real cloud.
+- **A value is not put into the address of a web page.** Such an answer keeps the label there, so a link that the model made to a customer's card does not open the card. It is so on purpose: an injected picture would otherwise carry the value away.
 - **A restart of the gateway forgets which conversations went to the office's model.** The next request of such a conversation goes to the cloud if it has nothing private in it.
 - **Codex needs LiteLLM in front of Ollama.** Ollama by itself refuses the requests of Codex.
 

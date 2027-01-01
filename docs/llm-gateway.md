@@ -32,12 +32,12 @@ flowchart LR
   G -->|private| L["The office's own model"]
 ```
 
-The gateway looks at the token first, then at the [rules](rules.md), then for something [private](private-requests.md) in the request. It writes the first receipt before the request leaves, and the second one when the answer has ended. A private request goes to the office's own model only on a route that names one. On any other route it goes to the cloud, and the receipts say so. The same model can answer for the cloud [while the cloud does not](#when-the-cloud-does-not-answer).
+The gateway looks at the token first, then at the [rules](rules.md), then for something [private](private-requests.md) in the request. It writes the first receipt before the request leaves, and the second one when the answer has ended. A private request goes to the office's own model only on a route that names one. A route of the chat can put [labels](private-requests.md#labels-in-place-of-private-data) in place of what is private. On any other route the request goes to the cloud as it is, and the receipts say so. The office's own model can also answer for the cloud [while the cloud does not](#when-the-cloud-does-not-answer).
 
 ## What it promises
 
 - **A request is recorded before it leaves.** Its receipt is on the disk before the gateway forwards it. If the gateway cannot write the receipt, it answers `503` and sends nothing.
-- **The client and the model see each other's bytes.** The body of a request, the sign-in (`Authorization`, `X-Api-Key`, `ChatGPT-Account-Id`), the headers `anthropic-*` and `openai-*`, the stream of the answer, its headers and the errors pass as they are. The gateway never changes the body of a request to the cloud.
+- **The client and the model see each other's bytes.** The body of a request, the sign-in (`Authorization`, `X-Api-Key`, `ChatGPT-Account-Id`), the headers `anthropic-*` and `openai-*`, the stream of the answer, its headers and the errors pass as they are. The gateway changes the body of a request to the cloud on one kind of route only: [with labels](#what-the-gateway-changes-in-a-request).
 - **The answer is streamed, not held.** Each event reaches the client as it arrives.
 - **Every answer has an outcome on record.** The second receipt is written when the answer ends, breaks off or never comes, and it says which.
 - **One employee, one bundle.** The receipts carry the name of the sender. A [bundle](gateway-receipts.md#a-bundle-for-one-employee) for one person opens everything that this person asked, on every route, and nothing of anyone else's.
@@ -54,6 +54,8 @@ It takes out some headers:
 - `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto`, and any header that the client names in `Connection`.
 
 A proxy in front of the gateway may add others, such as `X-Forwarded-Port`, `X-Real-IP` or `Via`. These pass. The path that leaves is the one from the table of the route, not the one that the client sent.
+
+On a route of the chat with [`labels`](private-requests.md#labels-in-place-of-private-data), and only when something private is found, the body itself changes: labels stand in the place of the values, and a line for the model says what they are. In the answer the values are back. Every other byte stays as it was.
 
 At the office's own model three more things can differ:
 
@@ -282,13 +284,17 @@ What people type into ChatGPT, Claude, Gemini, DeepSeek or Copilot in a browser 
 
 On a route with a local model, the gateway looks in every request for something private: a password, an IIN, a card number, a customer's name. Such a request goes to the office's own model, and the cloud never gets it. The person gets an answer all the same. Full page: [Private requests](private-requests.md).
 
+### Labels for an office without a local model
+
+The chat of an office without a video card asks a model in the cloud alone. There the gateway puts labels such as `[IIN-1]` in place of what is private, and the real values back into the answer. Full page: [Labels in place of private data](private-requests.md#labels-in-place-of-private-data).
+
 ### The company's lists and templates
 
 `esgate fingerprint` turns the lists of customers and contracts and the texts of templates into a file of salted hashes. By this file the gateway finds the names, the numbers and the templates in a request, and it does not keep them as text. Full page: [The company's lists and templates](private-requests.md#the-companys-lists-and-templates).
 
 ### What went to the cloud all the same
 
-Without a local model, in observation and on AI sites, something private does reach the cloud. The receipts and the manager's page say what it was, and an alert can come to a messenger. Full page: [What went to the cloud all the same](private-requests.md#what-went-to-the-cloud-all-the-same).
+Without a local model and without labels, in observation and on AI sites, something private does reach the cloud. The receipts and the manager's page say what it was, and an alert can come to a messenger. Full page: [What went to the cloud all the same](private-requests.md#what-went-to-the-cloud-all-the-same).
 
 ## When the cloud does not answer
 

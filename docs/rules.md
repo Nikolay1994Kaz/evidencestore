@@ -111,11 +111,11 @@ These are errors of the file: a group named twice, a group with nobody in it, th
 |---|---|---|---|
 | `route` | a route of the gateway, such as `"/cloud"`, or `"*"` | required | The route the rule opens. `"*"` is every route |
 | `limit` | `"N/day"`, N from 1 to 1,000,000 | no limit | How many requests a day each person may send on the route |
-| `private` | `"local"` | not set | Requires that the route checks for private data and sends what it finds to the office's own model |
+| `private` | `"local"` or `"labels"` | not set | Requires that the route checks for private data and keeps it out of the cloud: what it finds goes to the office's own model, or [a label](private-requests.md#labels-in-place-of-private-data) stands for it in the cloud |
 
 The gateway does not start with a route it does not have, with another form of `limit`, or with another value of `private`.
 
-**What `private` does.** The check for private data is a setting of the route ([Private requests](private-requests.md)), and it works for everyone on that route. The word in the rule makes sure that the check is there: a rule with `"private": "local"` is refused if its route has no `private` in the settings of the gateway and does not lead to the office's own model. There is no other value, because the gateway never refuses a request for what is in it.
+**What `private` does.** The check for private data is a setting of the route ([Private requests](private-requests.md)), and it works for everyone on that route. The word in the rule makes sure that the check is there: a rule with `"private": "local"` is refused if its route has no `private` in the settings of the gateway and does not lead to the office's own model, and one with `"private": "labels"` if its route has no `labels`. There is no value that lets private data into the cloud: a route that does no more than record it has no such word in its rule.
 
 ### Rules of a database or a system
 
@@ -173,9 +173,10 @@ The agent sees only the tools of its rule, and their descriptions carry its limi
 
 A refused read is not counted. The text of an error that the agent gets back is.
 
-**At the gateway** `limit` counts the requests of one person on one route in one day, by the clock of the gateway. With `"route": "*"` each route has a count of its own. A request counts when it goes to the model of the route. Three kinds do not count:
+**At the gateway** `limit` counts the requests of one person on one route in one day, by the clock of the gateway. With `"route": "*"` each route has a count of its own. A request counts when it goes to the model of the route. Four kinds do not count:
 
 - a request that the private check sends to the office's own model, so it goes through also when the limit is used up;
+- a request with something private that [no label can stand for](private-requests.md#what-no-label-can-stand-for), which goes nowhere;
 - a request that the office's own model answers [because the cloud does not](llm-gateway.md#when-the-cloud-does-not-answer), also when the limit is used up;
 - a [service request of the chat](chat.md#what-counts-as-a-question), such as the title of a conversation, that goes to the office's own model.
 
@@ -421,6 +422,7 @@ Common messages:
 | `groups[0]: the group devs has nobody: name people, departments or groups of the service` | Fill one of the lists, or take the group out |
 | `no "service": whose rule it is …` | Name the service in each rule |
 | `rule 1: private "local", but the route /cloud has no private upstream (the local model) to send what is found to` | Give the route its `private` in the settings of the gateway, or take the word out of the rule |
+| `rule 1: private "labels", but the route /cloud puts no labels in place of what is found: "labels": true at the route` | Give the route `"labels": true` in the settings of the gateway, or take the word out of the rule |
 | `limit "50": requests a day, from 1 to 1000000: "50/day"` | Write `"50/day"` |
 | `"access": "write" needs row_limit: how many rows one action may change` | Add the limit. A rule to write has to have it |
 | `row_limit, window_rows: for "access": "write" only: a rule to read changes nothing` | Take these words out, or write `"access": "write"` |

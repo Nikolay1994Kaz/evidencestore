@@ -52,13 +52,14 @@ The tab «Запросы к моделям» (requests to the models) has the em
 |---|---|
 | «Облако», blue | It went to the model in the cloud |
 | «Локально», green | It went to the office's own model, with the reason next to it |
-| «Отказ», red | The [rules](rules.md) refused it, and it went nowhere. The card names the rule or the limit |
+| «Отказ», red | The gateway refused it, and it went nowhere: by the [rules](rules.md), or because it held something that [no label can stand for](private-requests.md#what-no-label-can-stand-for). The card names the rule, the limit or what was found |
 | Orange next to «Облако» | Something private [went to the cloud all the same](private-requests.md#what-went-to-the-cloud-all-the-same), or may have gone: the connection broke off before an answer. The card says which |
+| Violet next to «Облако» | There was something private, and the cloud got [labels](private-requests.md#labels-in-place-of-private-data) in its place. In the texts the labels are violet too: «[ИИН-1]» is what the cloud saw |
 | «мимо шлюза» | The question went past the gateway, and the gateway knows of it from the program's log: [Observation](observation.md) |
 | «через браузер» | It was sent on an AI site: [The browser](browser.md) |
 | «через чат» | It came through [the company's chat](chat.md) |
 
-Above the list are the counts under the current filter: «В облако» (to the cloud), «Личное ушло в облако» (private data that went to the cloud), «К локальной модели» (to the office's own model), «Отказано» (refused). Click a count or a reason, and only those requests stay in the list. A second click brings all back.
+Above the list are the counts under the current filter: «В облако» (to the cloud), «Личное ушло в облако» (private data that went to the cloud), «К локальной модели» (to the office's own model), «Отказано» (refused). On a gateway that puts labels there is one more: «Личное закрыто метками» (private data behind labels). Click a count or a reason, and only those requests stay in the list. A second click brings all back.
 
 The reasons say what the check found, or why a request went to the office's own model without a finding:
 
@@ -94,7 +95,7 @@ An agent sends the model a new request for every step of its work. The page fold
 - «7 шагов агента» (7 steps of the agent): click to open them. The steps are the requests that carry results of tools, the requests of subagents, and the program's own requests, such as the title of the conversation.
 - Under it stand the commands of the steps («→ Bash: git push --force», «→ Read: config/database.yml»), shell commands first. Codex calls the tools of MCP servers from inside a tool of its own, `exec`, as JavaScript: its row shows that code, and a search for words of the SQL finds it.
 - «Итог: …» is how the work ended.
-- «Локально: 1 · ИИН» means that one step went to the office's own model, because the agent had read something private. «личное в облако: телефон» means that a step carried something private to the cloud.
+- «Локально: 1 · ИИН» means that one step went to the office's own model, because the agent had read something private. «личное в облако: телефон» means that a step carried something private to the cloud, and «закрыто метками: телефон» that the cloud got a label in its place.
 - An assistant of the chat that [works with the databases](chat.md#how-the-agent-works) looks the same: «шагов с инструментами: 3», «действий в базах: 1». Under a rule with a limit the card of a step says «шаг задания: в счёт 50 за сутки не идёт» (a step of a task: it does not count toward the 50 a day).
 - A conversation in the chat is one row: its first question, «ещё 2 вопроса» (2 more questions), the chat's own requests, and the last answer. The row stays at the place of the first question, and a new question highlights it.
 
@@ -370,7 +371,7 @@ Outside the machine itself, `esview` accepts only a connection with TLS: `sslmod
 | `question`, `answer`, `tool_uses`, `actions` | The texts, the tools, the numbers of the actions in databases |
 | `status`, `error`, `ms` | How it ended and how long it took |
 | `tokens_in`, `tokens_out`, `tokens_cache` | The tokens |
-| `local`, `refused`, `exposed`, `exposed_after` | Why it went to the office's own model; why it was refused; what private data went to the cloud |
+| `local`, `refused`, `exposed`, `exposed_after`, `labelled` | Why it went to the office's own model; why it was refused; what private data went to the cloud; what the cloud got labels for |
 | `request`, `response` | The signed receipts. The arguments of tool calls are in `response::jsonb -> 'body' -> 'tool_calls'` |
 
 For a BI tool, make a role that only reads:
@@ -392,9 +393,9 @@ Every call needs `Authorization: Bearer <token>` and shows what that person may 
 | `GET /api/status` | How many receipts were read, whoever's they are, how many are not intact, `problems`, `since`, the time of the earliest request, and `restored`, when the server came back from a copy (`at`) and when that copy was made (`copied`). For a person who sees only themselves and their agents: these requests |
 | `GET /api/me` | Who is looking, `agents`, the agents they answer for, which departments they see, `own` when they see no department, only themselves and their agents, `actions` when the page has servers' receipts |
 | `GET /api/users` | The employees with their totals. `silent` marks the silent ones, and `token_expired` a token past its term. People who never sent a request come last, with `requests` 0 |
-| `GET /api/requests?user=&department=&from=&to=&q=&route=&why=&session=&ticket=&before=&limit=` | The list. `route`: `local`, `cloud`, `refused`, `exposed`. `why`: a reason, such as `iin`, `card`, `sticky`, `route`, `task`, `down` |
+| `GET /api/requests?user=&department=&from=&to=&q=&route=&why=&session=&ticket=&before=&limit=` | The list. `route`: `local`, `cloud`, `refused`, `exposed`, `labelled`. `why`: a reason, such as `iin`, `card`, `sticky`, `route`, `task`, `down` |
 | `GET /api/requests/{req}` | One request with its whole text, its actions (`acts`) and, for one that followed its conversation to the office's own model, the request that sent it there (`cause`). While the cloud did not answer, `cause` is the attempt at the cloud, and that attempt has `instead`: the request that the office's own model answered |
-| `GET /api/routes?user=&department=&from=&to=&q=&session=&ticket=` | The counts: `{"cloud": 3, "local": 7, "refused": 1, "why": [{"kind": "iin", "n": 2}], "exposed": 1, "exposed_why": [{"kind": "phone", "n": 1}]}` |
+| `GET /api/routes?user=&department=&from=&to=&q=&session=&ticket=` | The counts: `{"cloud": 3, "local": 7, "refused": 1, "why": [{"kind": "iin", "n": 2}], "exposed": 1, "exposed_why": [{"kind": "phone", "n": 1}], "labelled": 2, "labelled_why": [{"kind": "iin", "n": 2}]}` |
 | `GET /api/tickets?user=&department=&from=&to=&q=` | The latest 200 tasks. `q` is a part of the number |
 | `GET /api/tickets/{number}?user=&department=&from=&to=` | One task: totals, `people`, `models`, `sessions`, `actions` |
 | `GET /api/actions?user=&department=&from=&to=&q=&source=&outcome=&before=&limit=` | `{"status": …, "actions": […], "reads": […]}`. `outcome`: `committed`, `refused`, `failed`, `unknown`, `pending` |
@@ -412,6 +413,7 @@ The address of the page with `#req=<req>` opens a request, and with `#task=PAY-1
 | `route`, `upstream`, `via` | `local`, `cloud` or `refused`; the host it went to; the service that named the person (the chat) |
 | `local`, `found`, `sticky` | The reasons, comma-separated; the kinds found, with counts; it followed its conversation |
 | `exposed`, `seen_found` | The kinds of private data that went to the cloud; the counts in all that went |
+| `labelled`, `restored`, `withheld` | The kinds that the cloud got labels for, with `found` for the counts; how many labels of the answer gave way to the values; the request went nowhere, because no label can stand for what is in it |
 | `tool_calls` | The calls with their arguments. In the list the first 1 KB of them all, cut ones with `args_cut`. In observation also `verdict`, `ok`, `error` |
 | `ticket`, `actions` | The task number; the numbers of the actions whose results the request brought |
 | `tokens_cache` | Input tokens read from the model's cache and written to it. For Anthropic they are not in `tokens_in` |
