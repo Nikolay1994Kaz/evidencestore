@@ -36,6 +36,7 @@ func ownViewer(p users.Entry, people []users.Entry) *viewer {
 // вкладка задач есть у каждого, а в ней — только свои.
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	st, err := s.src.Summary()
+	st.Settings = st.Settings && viewerOf(r.Context()).all
 	if v := viewerOf(r.Context()); err == nil && v.own {
 		var list []UserStats
 		if list, err = s.src.ListUsers(); err == nil {

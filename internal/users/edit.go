@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+
+	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
 )
 
 // File — файл сотрудников для правки: строки как в файле, по порядку.
@@ -35,17 +37,33 @@ func Open(path string) (*File, error) {
 	if len(raw) > maxFile {
 		return nil, fmt.Errorf("%s: larger than %d bytes", path, maxFile)
 	}
-	if _, err := parse(raw, "edit"); err != nil {
+	people, err := ParseFile(raw)
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &File{Path: path, People: people, exists: true, read: raw}, nil
+}
+
+// ParseFile — строки файла сотрудников raw, проверенные, как при загрузке.
+func ParseFile(raw []byte) ([]Person, error) {
+	if _, err := parse(raw, "edit"); err != nil {
+		return nil, err
+	}
+	text, err := utf8file.Text(raw)
+	if err != nil {
+		return nil, err
 	}
 	var f struct {
 		Users []Person `json:"users"`
 	}
-	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	if err := json.Unmarshal(text, &f); err != nil {
+		return nil, err
 	}
-	return &File{Path: path, People: f.Users, exists: true, read: raw}, nil
+	return f.Users, nil
 }
+
+// Raw — файл, каким его прочли или записали; nil — его не было.
+func (f *File) Raw() []byte { return f.read }
 
 // Written — файл есть на диске: был до правки или уже записан ею.
 func (f *File) Written() bool { return f.exists }

@@ -93,9 +93,12 @@ type Action struct {
 	WhatLen int    `json:"what_len"`
 	// Settled — квитанция исхода есть. Outcome — committed, failed, refused,
 	// unknown и исходы системы; без исхода — pending.
-	Settled     bool      `json:"settled"`
-	Outcome     string    `json:"outcome"`
-	Cause       string    `json:"cause,omitempty"`
+	Settled bool   `json:"settled"`
+	Outcome string `json:"outcome"`
+	Cause   string `json:"cause,omitempty"`
+	// By — у отказа, за которым стоит человек, — кто: остановил агентов или запретил это
+	// изменение (gateway.Action.By).
+	By          string    `json:"by,omitempty"`
 	Error       string    `json:"error,omitempty"`
 	Rows        int       `json:"rows,omitempty"`
 	RowsUnknown bool      `json:"rows_unknown,omitempty"`
@@ -234,6 +237,9 @@ type RecordChange struct {
 	System string                 `json:"system"`
 	Record string                 `json:"record"` // чем названа запись: «id 410»
 	Fields []gateway.ChangedField `json:"fields"`
+	// Read — сервер успел прочесть запись: прежние значения в Fields — её. Нет — вызов
+	// остановлен раньше, и о прежних значениях никто ничего не знает.
+	Read bool `json:"read"`
 	// Now — поля, где после изменения стоит не то, что просил агент (Seen
 	// other), и что там было при проверке.
 	Now []FieldNow `json:"now,omitempty"`
@@ -518,6 +524,7 @@ type actionBody struct {
 	Rows        int             `json:"rows"`
 	RowsUnknown bool            `json:"rows_unknown"`
 	Cause       string          `json:"cause"`
+	By          string          `json:"by"`
 	Error       string          `json:"error"`
 	Undoes      string          `json:"undoes"`
 	Client      json.RawMessage `json:"client"`
@@ -551,10 +558,11 @@ type actionBody struct {
 	Session string    `json:"session"`
 }
 
-// refusedByRules — причина отказа по правилам файла правил (п. 118):
-// mcpcore.CauseNoRule, CauseReadOnly, CauseNoUndo.
-func refusedByRules(cause string) bool {
-	return cause == "no-rule" || cause == "read-only" || cause == "no-undo"
+// refusedAtOnce — сервер вызова и не начинал, и в счёт частоты такой отказ не идёт: не пустил
+// файл правил (п. 118: mcpcore.CauseNoRule, CauseReadOnly, CauseNoUndo) или агентов
+// остановили люди (п. 164: CauseStopped).
+func refusedAtOnce(cause string) bool {
+	return cause == "no-rule" || cause == "read-only" || cause == "no-undo" || cause == "stopped"
 }
 
 // what — что агент попросил выполнить и какого оно вида.
@@ -586,7 +594,7 @@ func (b *actionBody) recordChange() *RecordChange {
 	if err != nil {
 		return nil
 	}
-	return &RecordChange{System: c.System, Record: c.RecordText(), Fields: c.Fields()}
+	return &RecordChange{System: c.System, Record: c.RecordText(), Fields: c.Fields(), Read: len(c.Before) > 0}
 }
 
 // nowFields — поля, где после изменения стоит иное, и что там.
@@ -740,13 +748,13 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 		// Откат называет своё действие один раз. Откат из не целой
 		// квитанции показан своей строкой, а у действия — нет (undoOf).
 		e.Undoes = clip(b.Undoes, maxActionWord)
-		// Отказ по правилам (P-855) — своей строкой, а у действия его нет:
+		// Отказ сразу (P-855) — своей строкой, а у действия его нет:
 		// номер действия в нём — со слов агента, которому откатывать не
 		// дали, и в счёт частоты такие отказы не идут — ими можно было бы
 		// занять все maxUndosOfOne мест у чужого действия и спрятать
 		// настоящий откат. Сверка (undo_preview) — чтение, а не откат: отказ
 		// ей по пределу чтений — тоже только своей строкой (п. 144).
-		if list := a.undos[e.Undoes]; len(list) < maxUndosOfOne && !refusedByRules(b.Cause) && b.Tool != "undo_preview" {
+		if list := a.undos[e.Undoes]; len(list) < maxUndosOfOne && !refusedAtOnce(b.Cause) && b.Tool != "undo_preview" {
 			a.undos[e.Undoes] = append(list, e)
 		}
 	}
@@ -801,7 +809,7 @@ func (a *Actions) take(s *actionSource, line []byte, at place) {
 		e.Ask = &gateway.Ask{Sum: clip(q.Sum, 64), Rows: q.Rows, More: q.More, Over: q.Over, Same: clip(q.Same, maxActionWord)}
 	}
 	e.Settled, e.Outcome, e.Cause, e.Ended = true, clip(b.Outcome, 64), clip(b.Cause, 64), r.Time
-	e.Error = clip(b.Error, maxActionText)
+	e.Error, e.By = clip(b.Error, maxActionText), clip(b.By, maxActionWord)
 	e.Rows, e.RowsUnknown = b.Rows, b.RowsUnknown
 	e.Seen, e.SettledBy = clip(b.Seen, 64), clip(b.Settled, maxActionWord)
 	e.Tags, e.Changes, e.ChangesMore = clipTags(b.Tags), nil, b.ChangesMore

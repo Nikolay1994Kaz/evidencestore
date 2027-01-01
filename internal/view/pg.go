@@ -44,8 +44,8 @@ const (
 	// ответа, и seen_model — модель вопроса мимо шлюза из квитанции ответа; ветка, где они появились, тоже звала себя пятой, поэтому и у
 	// таблиц версии 5 заполняются все столбцы. 7 (27.12, п. 148) — local = down
 	// у запроса, который ушёл к локальной модели потому, что облако не отвечало. 8
-	// (01.01, п. 163) — столбец labelled: личное, ушедшее в облако метками, и refused =
-	// private у запроса, которому с личным некуда идти.
+	// (01.01, пп. 163 и 165) — столбец labelled: личное, ушедшее в облако метками, и refused =
+	// private у запроса, которому с личным некуда идти; таблица settings — смены правил и людей.
 	// Таблицы версий 1–7 переносятся при запуске (migrate).
 	pgSchemaVersion = 8
 	// migrateBatch — по сколько строк переносятся таблицы прежних версий.
@@ -533,6 +533,12 @@ ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS seen_model text NOT NULL DEF
 CREATE INDEX IF NOT EXISTS requests_exposed ON %[1]s.requests (asked_at DESC, req DESC) WHERE exposed <> '' OR exposed_after <> '';
 ALTER TABLE %[1]s.requests ADD COLUMN IF NOT EXISTS labelled text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS requests_labelled ON %[1]s.requests (asked_at DESC, req DESC) WHERE labelled <> '';
+CREATE TABLE IF NOT EXISTS %[1]s.settings (
+	hash text PRIMARY KEY,
+	at timestamptz NOT NULL,
+	receipt text NOT NULL,
+	problem text NOT NULL DEFAULT ''
+);
 CREATE INDEX IF NOT EXISTS requests_ticket ON %[1]s.requests (ticket, asked_at DESC, req DESC) WHERE ticket <> '';
 CREATE INDEX IF NOT EXISTS requests_session ON %[1]s.requests (session, asked_at DESC, req DESC) WHERE session <> '';
 CREATE INDEX IF NOT EXISTS requests_actions ON %[1]s.requests USING gin (actions) WHERE actions <> '{}';
@@ -694,6 +700,7 @@ type pgBatch struct {
 	path      string
 	reqs      []pgRow
 	resps     []pgRow
+	settings  []pgRow
 	reqAt     map[string]int
 	respAt    map[string]int
 	receipts  int
@@ -753,6 +760,10 @@ func (b *pgBatch) add(line []byte, _ int64, long bool) {
 		row.e.setResponse(c.r, sb)
 		if b.fits(c, row.e, now) {
 			put(&b.resps, b.respAt, row)
+		}
+	} else if s, ok := settingsOf(c.r); ok {
+		if row.e.Time = s.Time; b.fits(c, row.e, now) {
+			b.settings = append(b.settings, row)
 		}
 	}
 }
@@ -845,6 +856,9 @@ func (p *PG) flush(b *pgBatch, st *fileState, done int64) error {
 	}
 	if len(b.resps) > 0 {
 		p.responsesSQL(&q, b.resps)
+	}
+	if len(b.settings) > 0 {
+		p.settingsSQL(&q, b.settings)
 	}
 	restored := ""
 	if b.restored != nil {
@@ -988,7 +1002,7 @@ UPDATE %[1]s.state SET requests = requests - (SELECT count(*) FROM d) RETURNING 
 			break
 		}
 	}
-	if _, err := p.w.Query(fmt.Sprintf("DELETE FROM %s.problems WHERE seen < %s", p.s, cut)); err != nil {
+	if _, err := p.w.Query(fmt.Sprintf("DELETE FROM %[1]s.problems WHERE seen < %[2]s; DELETE FROM %[1]s.settings WHERE at < %[2]s", p.s, cut)); err != nil {
 		return dbError{err}
 	}
 	p.pruned = now
@@ -1418,7 +1432,7 @@ FROM %[1]s.users u ORDER BY u.last_at DESC NULLS LAST, u.user_name`, p.s))
 // сбои.
 func (p *PG) Summary() (Status, error) {
 	res, err := p.query(fmt.Sprintf(`SELECT receipts, requests, not_intact, (extract(epoch from last_at)*1000000)::bigint, EXISTS (SELECT 1 FROM %[1]s.requests WHERE ticket <> ''),
-	(SELECT (extract(epoch from min(first_at))*1000000)::bigint FROM %[1]s.users), restored::text FROM %[1]s.state;
+	(SELECT (extract(epoch from min(first_at))*1000000)::bigint FROM %[1]s.users), restored::text, EXISTS (SELECT 1 FROM %[1]s.settings) FROM %[1]s.state;
 SELECT file, seq, gateway, (extract(epoch from seen)*1000000)::bigint, what
 FROM (SELECT * FROM %[1]s.problems ORDER BY id DESC LIMIT %[2]d) x ORDER BY id`, p.s, maxProblems))
 	if err != nil {
@@ -1428,7 +1442,7 @@ FROM (SELECT * FROM %[1]s.problems ORDER BY id DESC LIMIT %[2]d) x ORDER BY id`,
 		return Status{}, dbError{errors.New("no state row: esview has not written to this database yet")}
 	}
 	r := res[0].Rows[0]
-	s := Status{Receipts: int(num(r[0])), Requests: int(num(r[1])), NotIntact: int(num(r[2])), Last: micros(r[3]), Tickets: flag(r[4]), Since: micros(r[5]), Store: "postgres"}
+	s := Status{Receipts: int(num(r[0])), Requests: int(num(r[1])), NotIntact: int(num(r[2])), Last: micros(r[3]), Tickets: flag(r[4]), Since: micros(r[5]), Settings: flag(r[7]), Store: "postgres"}
 	if raw := str(r[6]); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &s.Restored)
 	}

@@ -322,10 +322,6 @@ func TestPageKeepsToItsCSP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	js, err := ui.ReadFile("ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, line := range strings.Split(string(html), "\n") {
 		for _, bad := range []string{" style=", "<script>", "javascript:"} {
 			if strings.Contains(line, bad) {
@@ -336,10 +332,39 @@ func TestPageKeepsToItsCSP(t *testing.T) {
 			t.Errorf("index.html: a handler attribute in %q", strings.TrimSpace(line))
 		}
 	}
-	for _, bad := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", `"style"`, "eval(", "new Function"} {
-		if strings.Contains(string(js), bad) {
-			t.Errorf("app.js: %s", bad)
+	// Сценариев несколько, а имена верхнего уровня у них общие: второе такое же молча встаёт
+	// на место первого — и страница показывает пустоту вместо слов.
+	names := map[string]string{}
+	files, err := ui.ReadDir("ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if !strings.HasSuffix(f.Name(), ".js") {
+			continue
 		}
+		js, err := ui.ReadFile("ui/" + f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", `"style"`, "eval(", "new Function"} {
+			if strings.Contains(string(js), bad) {
+				t.Errorf("%s: %s", f.Name(), bad)
+			}
+		}
+		for _, m := range regexp.MustCompile(`(?m)^(?:async function|function|const|let|class) ([\w$]+)`).FindAllSubmatch(js, -1) {
+			if name := string(m[1]); names[name] != "" {
+				t.Errorf("%s in %s and in %s", name, names[name], f.Name())
+			} else {
+				names[name] = f.Name()
+			}
+		}
+		if !strings.Contains(string(html), `<script src="`+f.Name()+`"></script>`) {
+			t.Errorf("index.html does not load %s", f.Name())
+		}
+	}
+	if len(names) < 100 {
+		t.Errorf("only %d names found in the scripts", len(names))
 	}
 }
 

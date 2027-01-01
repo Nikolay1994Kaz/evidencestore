@@ -274,3 +274,11 @@ table.record { display:table; font-size:13px; } .record thead { display:table-he
   tbody tr.a-bad { border-left-color:var(--bad); } tbody tr.a-warn { border-left-color:#b7791f; }
   tbody tr.a-ok td:first-child, tbody tr.a-bad td:first-child, tbody tr.a-warn td:first-child { box-shadow:none; }
 }
+.alone { grid-template-columns:1fr; } .alone aside { display:none; }
+.settings .hint { color:var(--muted); font-size:12px; margin:0 0 10px; }
+.set { border:1px solid var(--line); border-radius:8px; padding:10px 14px; margin-bottom:10px; }
+.set h3 { margin:0; font-size:14px; display:flex; gap:10px; align-items:baseline; } .set h3 small { color:var(--muted); font-weight:400; font-size:12px; }
+.set p { margin:4px 0; } .set .setby { color:var(--muted); font-size:13px; } .set .problem { color:var(--bad); }
+.set ul { list-style:none; margin:8px 0 0; padding:0; display:grid; gap:6px; } .set details ul { margin-left:4px; } .set summary { cursor:pointer; color:var(--accent); font-size:13px; }
+.set li { display:flex; gap:8px; overflow-wrap:anywhere; } .set li > div { min-width:0; } .set .sign { flex:none; width:14px; text-align:center; font-weight:700; }
+.set .add .sign { color:var(--ok); } .set .del .sign { color:var(--bad); } .set .chg .sign { color:var(--accent); } .set .was { color:var(--muted); }

@@ -59,8 +59,8 @@
     {
       "name": "U9 файл с ошибкой правится",
       "file": "internal/users/edit.go",
-      "old": "\tif _, err := parse(raw, \"edit\"); err != nil {\n\t\treturn nil, fmt.Errorf(\"%s: %w\", path, err)\n\t}",
-      "new": "\tif _, err := parse(raw, \"edit\"); err != nil && false {\n\t\treturn nil, fmt.Errorf(\"%s: %w\", path, err)\n\t}"
+      "old": "\tif _, err := parse(raw, \"edit\"); err != nil {\n\t\treturn nil, err\n\t}",
+      "new": "\tif _, err := parse(raw, \"edit\"); err != nil && false {\n\t\treturn nil, err\n\t}"
     },
     {
       "name": "U11 add: человек дважды",

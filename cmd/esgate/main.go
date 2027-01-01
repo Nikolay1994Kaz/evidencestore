@@ -43,6 +43,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -53,6 +54,7 @@ import (
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/policy"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/quietlog"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/setlog"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/tlsreload"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/users"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/utf8file"
@@ -500,6 +502,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "policy" {
 		os.Exit(policyCmd(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	// esgate changed … — записка шлюзу о том, кто поменял файл (changed.go).
+	if len(os.Args) > 1 && os.Args[1] == "changed" {
+		os.Exit(changedCmd(os.Args[2:], os.Stderr))
+	}
 	// esgate cert … — сертификат сервера для офиса без своего УЦ (cert.go).
 	if len(os.Args) > 1 && os.Args[1] == "cert" {
 		os.Exit(certCmd(os.Args[2:], os.Stdout, os.Stderr))
@@ -926,6 +932,9 @@ func gateConfig(cfg *Config, people *users.List, rules *policy.File, key ed25519
 // сборщики уже отправили (llmgate.Gateway.Tidy).
 var tidyEvery = time.Minute
 
+// settingsEvery — как часто шлюз смотрит, не сменились ли правила и список людей.
+var settingsEvery = setlog.Every
+
 // routeText — строка -check о маршруте: куда идут его запросы.
 func routeText(cfg *Config, r llmgate.Route) string {
 	line := "route " + r.Path + " -> " + r.Upstream.String()
@@ -977,12 +986,12 @@ func open(cfg *Config, gc llmgate.Config, log *slog.Logger) (net.Listener, *llmg
 	return ln, g, nil
 }
 
-// tidyLoop зовёт Tidy сразу и потом раз в tidyEvery, пока ctx не отменят.
-func tidyLoop(ctx context.Context, g *llmgate.Gateway) {
-	t := time.NewTicker(tidyEvery)
+// loop зовёт do сразу и потом раз в every, пока ctx не отменят.
+func loop(ctx context.Context, every time.Duration, do func()) {
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		g.Tidy()
+		do()
 		select {
 		case <-ctx.Done():
 			return
@@ -1044,11 +1053,16 @@ func serve(ctx context.Context, cfg *Config, ln net.Listener, cert *tlsreload.Ce
 		defer stopMetrics()
 		log.Info("metrics", "listen", addr)
 	}
-	// Чистка повёрнутых файлов квитанций — пока шлюз слушает.
-	tctx, stopTidy := context.WithCancel(ctx)
-	tidied := make(chan struct{})
-	go func() { defer close(tidied); tidyLoop(tctx, g) }()
-	defer func() { stopTidy(); <-tidied }()
+	// Чистка повёрнутых файлов квитанций и запись о смене правил и людей
+	// (setlog, п. 165) — пока шлюз слушает.
+	lctx, stopLoops := context.WithCancel(ctx)
+	var loops sync.WaitGroup
+	loops.Go(func() { loop(lctx, tidyEvery, g.Tidy) })
+	if cfg.UsersFile != "" || cfg.Policy != "" {
+		watch := setlog.New(setlog.Config{People: cfg.UsersFile, Rules: cfg.Policy, State: cfg.Head + ".settings", Write: g.Record, Log: log})
+		loops.Go(func() { loop(lctx, settingsEvery, watch.Check) })
+	}
+	defer func() { stopLoops(); loops.Wait() }()
 
 	select {
 	case err := <-errc:

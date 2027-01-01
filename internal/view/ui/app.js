@@ -345,10 +345,10 @@ function questionOf(e) {
 // Почему квитанция не цела — словами страницы (P-478): проверка пишет
 // по-английски, для журнала и API. Чего здесь нет — как есть.
 const PROBLEMS = [
-  [/^the (request|answer)'s receipt in the database fails the gateway's signature: it was changed in the database$/,
-    (m) => "квитанция " + (m[1] === "request" ? "запроса" : "ответа") + " в базе не сходится с подписью шлюза — её изменили в базе"],
-  [/^the (request|answer)'s receipt in the database is not a receipt of the gateway$/,
-    (m) => "квитанция " + (m[1] === "request" ? "запроса" : "ответа") + " в базе — не квитанция шлюза"],
+  [/^the (?:(request|answer)'s )?receipt in the database fails the gateway's signature: it was changed in the database$/,
+    (m) => "квитанция " + ({ request: "запроса ", answer: "ответа " }[m[1]] || "") + "в базе не сходится с подписью шлюза — её изменили в базе"],
+  [/^the (?:(request|answer)'s )?receipt in the database is not a receipt of the gateway$/,
+    (m) => "квитанция " + ({ request: "запроса ", answer: "ответа " }[m[1]] || "") + "в базе — не квитанция шлюза"],
   [/^the row in the database differs from the gateway's receipts \((\w+)\): it was changed in the database$/,
     (m) => "строка в базе расходится с квитанциями шлюза (столбец " + m[1] + ") — её изменили в базе"],
   [/^the receipt signature does not verify with the gateway key/,
@@ -996,6 +996,7 @@ function live(ok, err) {
 async function refresh(full) {
   if (state.tab === "actions") return refreshActions(full);
   if (state.tab === "tickets" && !state.ticket) return refreshTickets(full);
+  if (state.tab === "settings") return refreshSettings(full);
   if (full) { state.gen++; pressed(); } // нажатое — сразу, список — когда придёт
   else if (state.busy) return;
   const gen = state.gen;
@@ -1729,9 +1730,10 @@ const CAUSES = {
   "no-undo": "правило не даёт сотруднику откатывать действия",
   "needs-approval": "нужно одобрение человека",
   "not-approved": "одобрение, которое назвал агент, не годится",
-  "denied": "человек запретил",
+  "denied": "запретил человек",
   "repeated": "такое же изменение уже послано, и чем оно кончилось, агент мог не узнать",
   "asked-again": "ответ в чате попросили заново, а прежний данные уже изменил",
+  "stopped": "агентов остановили люди",
 };
 // BY_RULES — отказы по правилам (п. 118): сервер ничего не выполнял.
 const BY_RULES = new Set(["no-rule", "read-only", "no-undo"]);
@@ -1743,14 +1745,9 @@ const policyOf = (e) => !e.policy ? "" : (e.policy.rule ? "правило " + e.
 const isRecord = (e) => e.kind === "change";
 const RECORD = { "window-rows": "превышен предел записей за окно времени", "unknown": "ясного ответа системы нет: могло выполниться" };
 const outcomeOf = (e) => (isRecord(e) && e.outcome === "failed" ? ["не сделано", "bad"] : own(OUTCOMES, e.outcome) || [e.outcome || "исхода нет", "muted"]);
-const causeOf = (e) => (e.cause ? (isRecord(e) && own(RECORD, e.cause)) || own(CAUSES, e.cause) || e.cause : "");
+const causeOf = (e) => (e.cause ? ((isRecord(e) && own(RECORD, e.cause)) || own(CAUSES, e.cause) || e.cause) + (e.by ? ": " + e.by : "") : "");
 const opOf = (op) => own(OPS, op) || op;
 const OPS = { create: "создано", update: "изменено", mark: "помечено", delete: "удалено", post: "проведено", unpost: "распроведено" };
-
-function plural(n, one, few, many) {
-  const a = n % 10, b = n % 100;
-  return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
-}
 
 // rowsOf — сколько строк затронуло действие; у остановленного и отменённого
 // — сколько оно меняло до отката. «Не изменены» — только там, где сервер
@@ -2164,8 +2161,7 @@ function recordStory(d, cause) {
 function recordTable(d) {
   const ch = d.change, now = new Map((ch.now || []).map((f) => [f.name, f.value]));
   const cell = (cls, v) => el("td", { class: cls }, v === null || v === undefined || v === "" ? el("span", { class: "none", text: "пусто" }) : v);
-  // До системы дело не дошло — прежних значений никто не читал.
-  const read = d.outcome !== "refused" || !BY_RULES.has(d.cause);
+  const read = ch.read; // вызов остановлен раньше чтения записи — прежних значений никто не знает
   const head = el("tr", {}, el("th", { text: "Поле" }), read ? el("th", { text: "Было" }) : null, el("th", { text: d.outcome === "committed" && !now.size ? "Стало" : "Просил агент" }), now.size ? el("th", { text: "Оказалось" }) : null);
   const rows = el("tbody", {});
   for (const f of ch.fields) {
@@ -2195,12 +2191,16 @@ function setTab(tab) {
 // под ней та же лента запросов.
 function arrange() {
   const tab = state.tab, feed = tab === "requests" || !!state.ticket;
-  for (const t of ["requests", "tickets", "actions"]) $("tab-" + t).setAttribute("aria-pressed", String(t === tab));
+  for (const t of ["requests", "tickets", "actions", "settings"]) $("tab-" + t).setAttribute("aria-pressed", String(t === tab));
   $("routes").hidden = tab !== "requests";
   $("who").hidden = !feed; $("requests").hidden = !feed;
   $("tickets").hidden = tab !== "tickets" || !!state.ticket;
   $("ticket").hidden = !state.ticket;
   $("actions").hidden = tab !== "actions";
+  $("settings").hidden = tab !== "settings";
+  // Смен немного, и люди в них — не отправители: отбирать и выбирать не из чего.
+  $("filters").hidden = tab === "settings";
+  $("app").classList.toggle("alone", tab === "settings");
   if (!feed) $("more").hidden = true;
   $("q").placeholder = tab === "actions" ? (solo() ? "Поиск по командам и именам файлов" : "Поиск по причине, SQL, операциям, ошибке, номеру транзакции")
     : tab === "tickets" && !state.ticket ? "Поиск по номеру задачи"
@@ -2212,11 +2212,12 @@ function arrange() {
 // showTabs — вкладки: задачи — когда в квитанциях есть номера, действия —
 // когда у esview названы их источники. Выбирать не из чего — вкладок нет.
 function showTabs(st) {
-  if (st) state.tix.any = !!st.tickets;
+  if (st) { state.tix.any = !!st.tickets; state.sets = !!st.settings; }
   const acts = !!(state.me && state.me.actions);
   $("tab-actions").hidden = !acts;
   $("tab-tickets").hidden = !state.tix.any && state.tab !== "tickets";
-  $("tabs").hidden = !acts && $("tab-tickets").hidden;
+  $("tab-settings").hidden = !state.sets && state.tab !== "settings"; // видит их тот, кто видит всех
+  $("tabs").hidden = !acts && $("tab-tickets").hidden && $("tab-settings").hidden;
 }
 
 function showLogin(msg) {
@@ -2298,6 +2299,7 @@ $("reset").onclick = () => { $("q").value = ""; $("from").value = ""; $("to").va
 $("tab-requests").onclick = () => setTab("requests");
 $("tab-tickets").onclick = () => setTab("tickets");
 $("tab-actions").onclick = () => setTab("actions");
+$("tab-settings").onclick = () => setTab("settings");
 $("a-more").onclick = () => moreActions();
 $("r-cloud").onclick = () => pickRoute("cloud");
 $("r-local").onclick = () => pickRoute("local");

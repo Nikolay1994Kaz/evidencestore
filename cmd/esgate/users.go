@@ -12,6 +12,7 @@ package main
 // своя запись и свой токен.
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/csv"
 	"errors"
@@ -274,7 +275,11 @@ func usersCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, now func
 	f, err := users.Open(*file)
 	first := err == nil && !f.Written()
 	if err == nil {
+		was := f.Raw()
 		err = run(f, exp)
+		if now := f.Raw(); !bytes.Equal(was, now) {
+			leaveNote(*file, was, now, "esgate users "+args[0], stderr)
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)

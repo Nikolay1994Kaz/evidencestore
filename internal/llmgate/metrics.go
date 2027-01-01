@@ -19,6 +19,7 @@ import (
 
 	"github.com/Nikolay1994Kaz/evidencestore/internal/diskfree"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/metrics"
+	"github.com/Nikolay1994Kaz/evidencestore/internal/setlog"
 )
 
 // Почему отказано (esgate_refused_total{why}).
@@ -43,6 +44,7 @@ type stats struct {
 	refused   map[string]int64    // почему → отказов (refusals)
 	upstream  map[string]int64    // маршрут → модель не ответила
 	unwritten map[string]int64    // шаг (request, response) → квитанций не легло
+	recorded  map[string]int64    // действие (setlog.ActionPeople, ActionRules) → смен записано
 	vouched   map[string]int64    // доверенная служба → переданных запросов людей, которых она назвала
 	exposed   map[string]int64    // вид находки → запросов, с которыми он ушёл в облако (exposed.go)
 	leaked    int64               // запросов, ушедших в облако с личным: с двумя видами — один
@@ -188,6 +190,7 @@ func (g *Gateway) Metrics() []metrics.Family {
 	}
 	refused, upstream, unwritten := labeled("why", s.refused, refusals...), labeled("route", s.upstream, routes...), labeled("step", s.unwritten, StepRequest, StepResponse)
 	vouched, exposed, leaked := labeled("via", s.vouched, services...), labeled("kind", s.exposed, allFinds...), s.leaked
+	changed := []metrics.Sample{{Labels: [][2]string{{"what", setlog.People}}, Value: float64(s.recorded[setlog.ActionPeople])}, {Labels: [][2]string{{"what", setlog.Rules}}, Value: float64(s.recorded[setlog.ActionRules])}}
 	hidden := labeled("kind", s.labelled, slices.Sorted(maps.Keys(labelOf))...)
 	three := func(third string, m map[[3]string]int64, known [][3]string) []metrics.Sample {
 		out := make([]metrics.Sample, 0, len(m))
@@ -221,6 +224,7 @@ func (g *Gateway) Metrics() []metrics.Family {
 		{Name: "esgate_answer_seconds", Help: "how long an answer without an error took, from the moment the request reached the gateway to the last piece of the answer, by route and where the request went; none for telemetry: it tells of a whole turn of an agent", Type: metrics.Histogram, Samples: took},
 		{Name: "esgate_tokens_total", Help: "tokens the models counted, by route, where the request went and kind: in (read anew), cache (read from the model's cache or written to it), out (written); in and cache together are all the model read", Type: metrics.Counter, Samples: tokens},
 		{Name: "esgate_receipts_unwritten_total", Help: "receipts that could not be written, by step: a request so refused, a response kept in memory or lost", Type: metrics.Counter, Samples: unwritten},
+		{Name: "esgate_settings_changes_total", Help: "changes of the users file and of the rules file that the gateway has recorded in its receipts, by what: people or rules; the first look at a file counts too", Type: metrics.Counter, Samples: changed},
 		metrics.One("esgate_response_receipts_owed", "response receipts held in memory until the receipts file takes them", metrics.Gauge, float64(owed)),
 		metrics.One("esgate_requests_in_flight", "requests to the models being handled now", metrics.Gauge, float64(s.inFlight.Load())),
 		metrics.One("esgate_requests_limit", "max_requests: how many requests the gateway handles at once; 0 — no limit", metrics.Gauge, float64(cap(g.slots))),
