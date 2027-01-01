@@ -214,7 +214,7 @@ func TestCoreContract(t *testing.T) {
 		New: func(t *testing.T, agent string, r mcpcore.Receipts, lim mcpcore.Limits, log *slog.Logger, sys *coretest.System) *mcpcore.Core {
 			db := &contractDB{fakeDB: &fakeDB{}, sys: sys}
 			cfg := Config{Agent: agent, Version: "test", Dial: func(map[string]string) (DB, error) { return db, nil },
-				ReceiptsPath: r.Path, HeadPath: r.Head, Key: r.Key, Gateway: r.Gateway, PGSource: "postgres",
+				ReceiptsPath: r.Path, HeadPath: r.Head, Key: r.Key, Gateway: r.Gateway, PGSource: "postgres", Approvals: sys.Approvals,
 				ActionsPerMinute: lim.ActionsPerMinute, RowLimit: lim.RowLimit, WindowRows: lim.WindowRows, Window: lim.Window}
 			return New(cfg, log).Core()
 		},

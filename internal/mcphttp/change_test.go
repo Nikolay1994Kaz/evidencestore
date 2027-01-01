@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nikolay1994Kaz/evidencestore/internal/approval/approvaltest"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/gateway"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore"
 	"github.com/Nikolay1994Kaz/evidencestore/internal/mcpcore/coretest"
@@ -26,7 +27,7 @@ func TestCoreContract(t *testing.T) {
 	coretest.Run(t, coretest.Adapter{
 		New: func(t *testing.T, agent string, r mcpcore.Receipts, lim mcpcore.Limits, log *slog.Logger, sys *coretest.System) *mcpcore.Core {
 			c := newCRM(t, sys)
-			return New(quick(Config{Agent: agent, Description: parse(t, crmFile), Address: c.address(), Limits: lim,
+			return New(quick(Config{Agent: agent, Description: parse(t, crmFile), Address: c.address(), Limits: lim, Approvals: sys.Approvals,
 				ReceiptsPath: r.Path, HeadPath: r.Head, Key: r.Key, Gateway: r.Gateway}), log).Core()
 		},
 		Tool: "update_deal", Args: `{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"paid"}`,
@@ -330,6 +331,25 @@ func TestVersion(t *testing.T) {
 	delete(c.deal, "VERSION")
 	if text, isErr := callTool(t, s, "update_deal", args); !isErr || !strings.Contains(text, `the record shows no version at "/VERSION", so nothing was sent`) || len(got) != 2 {
 		t.Fatalf("a record without a version: %v %s", isErr, text)
+	}
+}
+
+// Людям понадобилось остановить агентов, пока сервер читал запись: изменение не уходит
+// (DECISIONS, п. 164).
+func TestStopBeforeAChangeIsSent(t *testing.T) {
+	c := newCRM(t, nil)
+	r := newReceipts(t)
+	desk := approvaltest.New(t)
+	src := desk.Source()
+	s := New(quick(Config{Agent: "bot", Description: parse(t, crmFile), Address: c.address(), Limits: limits, Approvals: &mcpcore.Approvals{Source: src, Stops: src.Stops()},
+		ReceiptsPath: r.Path, HeadPath: r.Head, Key: r.Key, Gateway: r.Gateway}), nil)
+	c.onRead = func(int) bool { desk.Stop(t, "director", "", true, time.Now()); return true }
+	text, isErr := callTool(t, s, "update_deal", `{"id":410,"fields":{"STAGE_ID":"WON"},"reason":"paid"}`)
+	if !isErr || !strings.Contains(text, "was refused, nothing was sent and nothing changed: director has stopped all agents") {
+		t.Errorf("%v %s", isErr, text)
+	}
+	if reads, updates := c.count(); reads != 1 || updates != 0 {
+		t.Errorf("%d reads, %d updates; want the read and nothing more", reads, updates)
 	}
 }
 

@@ -42,3 +42,12 @@ func (d *Desk) Decide(t testing.TB, action string, x approval.Decision, allow bo
 		t.Fatal(err)
 	}
 }
+
+// Stop останавливает агентов (on) или пускает их снова от имени by в миг at.
+func (d *Desk) Stop(t testing.TB, by, comment string, on bool, at time.Time) {
+	t.Helper()
+	c := gateway.Chain{Path: d.Path, Head: d.Path + ".head", Key: d.Key, Name: approval.DefaultGateway}
+	if _, err := c.Append(approval.Stop{By: by, Comment: comment, On: on}.Draft(at)); err != nil {
+		t.Fatal(err)
+	}
+}

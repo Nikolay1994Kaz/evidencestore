@@ -402,7 +402,11 @@ func (c *Core) dispatch(ctx context.Context, req request, modern bool) (map[stri
 		}
 		result, done := resultFailed, c.cfg.Stats.call(p.Name, c.has(p.Name))
 		defer func() { done(result) }() // и у вызова, который оборвала паника
-		if why := c.gate(p.Name, p.Arguments); why != nil {
+		why := c.halt(p.Name, p.Arguments)
+		if why == nil {
+			why = c.gate(p.Name, p.Arguments)
+		}
+		if why != nil {
 			result = resultError
 			return map[string]any{"content": []map[string]string{{"type": "text", "text": why.Error()}}, "isError": true}, nil
 		}

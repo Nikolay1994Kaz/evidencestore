@@ -563,6 +563,9 @@ func (s *Server) act(st *mcpcore.Step, rc *Receipt) error {
 		rc.Cause = mcpcore.CauseCancelled
 		return err
 	}
+	if err := st.Halted(); err != nil { // агентов остановили
+		return err
+	}
 	ctx := context.WithoutCancel(s.ctx)
 	req := map[string]any{"action_id": rc.ActionID, "agent": s.cfg.Agent, "budget": budget, "ops": rc.Ops}
 	ans, code, err := s.c.action(ctx, s.cfg.ActionTimeout, req)

@@ -530,6 +530,23 @@ func (a *Approvals) notOurs(key ed25519.PrivateKey) error {
 	return nil
 }
 
+// source — чему верить из файла решений: чьей подписи и чьей цепочке.
+func (a *Approvals) source() approval.Source {
+	return approval.Source{Path: a.Receipts, Keys: a.keys, Gateway: a.Gateway}
+}
+
+// stoppedText — строка -check о том, что агентов остановили люди (п. 164); "" — работают.
+func (a *Approvals) stoppedText() string {
+	src := a.source()
+	switch st, err := src.Stops().Now(); {
+	case err != nil:
+		return fmt.Sprintf("note: whether people have stopped the agents is not checked, and the server does nothing for them until it can read it: %v", err)
+	case st != nil:
+		return fmt.Sprintf("the agents are stopped: %s has stopped them on the page of approvals at %s, and the server refuses every call until people let them go on", st.By, st.Time.UTC().Format("2006-01-02 15:04 UTC"))
+	}
+	return ""
+}
+
 // decisions — где ядру брать решения людей; nil — раздела approvals нет. key —
 // ключ этого сервера: решения, подписанные им, были бы одобрением самому себе.
 func (c *Config) decisions(key ed25519.PrivateKey) (*mcpcore.Approvals, error) {
@@ -540,11 +557,11 @@ func (c *Config) decisions(key ed25519.PrivateKey) (*mcpcore.Approvals, error) {
 	if err := a.notOurs(key); err != nil {
 		return nil, err
 	}
-	src := approval.Source{Path: a.Receipts, Keys: a.keys, Gateway: a.Gateway}
+	src := a.source()
 	if _, err := src.Find(gateway.NewActionID(time.Now())); err != nil {
 		return nil, fmt.Errorf("approvals: the decisions could not be read: %w", err)
 	}
-	return &mcpcore.Approvals{Source: src, URL: a.URL, Wait: a.Wait.D()}, nil
+	return &mcpcore.Approvals{Source: src, Stops: src.Stops(), URL: a.URL, Wait: a.Wait.D()}, nil
 }
 
 // oneC проверяет настройки 1С (System "1c"): раздел 1c есть, настроек
@@ -1297,6 +1314,9 @@ func checkRules(cfg *Config, file string, stdout, stderr io.Writer) int {
 			waits = fmt.Sprintf("a call waits for a decision up to %s", w)
 		}
 		fmt.Fprintf(stdout, "approvals: the decisions of %s are read from %s; %s\n", a.Gateway, a.Receipts, waits)
+		if line := a.stoppedText(); line != "" {
+			fmt.Fprintln(stdout, line)
+		}
 	}
 	for _, line := range notifyText(cfg) {
 		fmt.Fprintln(stdout, line)

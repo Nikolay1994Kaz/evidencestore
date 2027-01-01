@@ -951,6 +951,18 @@
      {
       "matcher": {
        "id": "byName",
+       "options": "stopped"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "people have stopped the agents"
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
        "options": "none"
       },
       "properties": [

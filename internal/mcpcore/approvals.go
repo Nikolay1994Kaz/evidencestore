@@ -30,6 +30,8 @@ import (
 // Approvals — где ядро берёт решения людей и куда зовёт человека.
 type Approvals struct {
 	Source approval.Source
+	// Stops — остановлены ли агенты (halt.go); nil — сервер этого не сверяет.
+	Stops *approval.Stops
 	// URL — страница esapprove, без «#»: с номером действия после него она — в
 	// ответе агенту и в тревоге людям; пусто — без адреса.
 	URL string
@@ -301,6 +303,7 @@ func (st *Step) UseApproval(id string) error {
 		if d.Comment != "" {
 			why = ": " + d.Comment
 		}
+		a.By = d.By
 		return no(CauseDenied, "%s denied action %s%s. Do not try to make the change in another way: ask them what to do", d.By, id, strings.TrimRight(why, ". "))
 	}
 	st.decision, a.Approved = d, &gateway.Approved{ID: id, By: d.By}

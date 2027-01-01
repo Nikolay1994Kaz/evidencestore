@@ -59,6 +59,9 @@ type Action struct {
 	// Cause — почему действие остановлено сервером: row-limit, window-rows,
 	// rate (отказы), timeout, unknown, cancelled, role и причины системы.
 	Cause string `json:"cause,omitempty"`
+	// By — у отказа, за которым стоит человек, — кто он: остановил агентов (stopped, п. 164)
+	// или запретил это изменение (denied).
+	By string `json:"by,omitempty"`
 	// Alerted — об этом отказе за частоту или по роли людям ушла тревога (об
 	// остальных в ту же минуту — нет).
 	Alerted bool   `json:"alerted,omitempty"`

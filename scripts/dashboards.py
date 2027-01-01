@@ -266,7 +266,8 @@ def causes():
             ("read-only", T("may only read", "можно только читать")), ("no-rule", T("no rule lets it in", "нет правила, которое пускает")),
             ("no-undo", T("may not undo", "нельзя откатывать")), ("not-approved", T("the approval does not fit", "разрешение не подходит")),
             ("denied", T("a person said no", "человек запретил")), ("read-limit", T("read too much", "прочитано слишком много")),
-            ("repeated", T("already done before", "уже сделано раньше")), ("asked-again", T("the answer is given again", "ответ дают заново"))]
+            ("repeated", T("already done before", "уже сделано раньше")), ("asked-again", T("the answer is given again", "ответ дают заново")),
+            ("stopped", T("people have stopped the agents", "агентов остановили люди"))]
 
 
 def refusals():

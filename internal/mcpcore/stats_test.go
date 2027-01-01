@@ -151,7 +151,7 @@ func TestStatsStartAtZero(t *testing.T) {
 	end := func(tool, outcome, cause string) string {
 		return row("esmcp_actions_total", tool, `,outcome="`+outcome+`",cause="`+cause+`"`)
 	}
-	for tool, actions := range map[string]int{"execute": 17, "undo_apply": 18, "undo_preview": 4, "query": 3, "actions": 3} {
+	for tool, actions := range map[string]int{"execute": 18, "undo_apply": 19, "undo_preview": 5, "query": 4, "actions": 4} {
 		for _, r := range []string{"ok", "error", "cancelled", "failed"} {
 			if !strings.Contains(page, row("esmcp_calls_total", tool, `,result="`+r+`"`)+"0\n") {
 				t.Errorf("no zero of the calls of %s that end as %s", tool, r)
@@ -165,6 +165,7 @@ func TestStatsStartAtZero(t *testing.T) {
 		end("execute", "committed", ""), end("execute", "unknown", CauseUnknown), end("execute", "unknown", CauseCannotTell), end("execute", "escaped", "escaped"),
 		end("execute", "refused", CauseReadOnly), end("undo_apply", "refused", CauseNoUndo), end("undo_preview", "refused", CauseReadOnly),
 		end("query", "refused", CauseReadLimit), end("query", "refused", CauseNoRule), end("query", "failed", CauseRole),
+		end("query", "refused", CauseStopped), end("execute", "refused", CauseStopped),
 		row("esmcp_rows_changed_total", "execute", ""), row("esmcp_rows_changed_total", "undo_apply", ""),
 		row("esmcp_rows_read_total", "query", ""), row("esmcp_rows_read_total", "undo_preview", ""),
 	} {

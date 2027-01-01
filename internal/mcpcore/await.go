@@ -188,9 +188,12 @@ func (h *held) wait(ctx context.Context, stop <-chan struct{}, tell func() error
 	}
 }
 
-// decided — о запросе решили: разрешили или запретили. Файл решений читается,
-// только когда он изменился.
+// decided — о запросе решили: разрешили или запретили, — или агентов остановили, и ждать
+// больше нечего. Файл решений читается, только когда он изменился.
 func (h *held) decided() bool {
+	if s, err := h.p.stopped(); s != nil && err == nil {
+		return true
+	}
 	fi, err := os.Stat(h.p.Source.Path)
 	if err != nil || h.seen != nil && os.SameFile(fi, h.seen) && fi.Size() == h.seen.Size() && fi.ModTime().Equal(h.seen.ModTime()) {
 		return false // файла ещё нет или он тот же

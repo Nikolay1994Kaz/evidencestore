@@ -1406,6 +1406,10 @@ func (r *receipts) outcome(act pgtap.Intent, outcome, cause string, rows, limit,
 		// (mcpcore, again.go): второй раз не изменилось ничего, и сказано об этом ему
 		// самому. Прежде людей звали на каждую такую кнопку (P-1191).
 		return false, nil
+	case cause == "stopped":
+		// Агентов остановили люди (mcpcore, halt.go, п. 164): они об этом знают, а каждый
+		// агент придёт со своим вызовом.
+		return false, nil
 	case cause == "no-rule" || cause == "read-only" || cause == "no-undo":
 		// Отказ по правилам (mcpcore.ByRules, п. 118): ни одно правило не
 		// пускает, правило — только читать, правило без отката. Так решил

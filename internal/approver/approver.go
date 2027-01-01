@@ -62,6 +62,7 @@ type Server struct {
 
 	mu      sync.Mutex // решение: сверка и запись — одно целое
 	decided map[string]approval.Decision
+	stops   *approval.Stops // остановлены ли агенты: по своему же файлу (stop.go)
 
 	// strangers — строки журнала о запросах без годного токена, turnedAway — о тех, кого
 	// служба знает и решать не пускает: чужие своих не прячут.
@@ -86,7 +87,7 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the decisions made before could not be read: %w", err)
 	}
-	s := &Server{cfg: cfg, mux: http.NewServeMux(), decided: decided,
+	s := &Server{cfg: cfg, mux: http.NewServeMux(), decided: decided, stops: own.Stops(),
 		stats: stats{decided: map[string]int64{}, refused: map[string]int64{}, took: metrics.NewBuckets(decisionSeconds)}}
 	static, err := fs.Sub(ui, "ui")
 	if err != nil {
@@ -97,6 +98,7 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("GET /api/requests", s.auth(s.list))
 	s.mux.HandleFunc("GET /api/requests/{ref}", s.auth(s.open))
 	s.mux.HandleFunc("POST /api/requests/{ref}", s.auth(s.decide))
+	s.mux.HandleFunc("POST /api/stop", s.auth(s.stop))
 	return s, nil
 }
 
@@ -108,10 +110,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-// person — кто решает: имя и чьи запросы ему видны; owners — кто за какого агента
-// отвечает по списку на этот миг.
+// person — кто решает: имя и чьи запросы ему видны (all — всех); owners — кто за какого
+// агента отвечает по списку на этот миг.
 type person struct {
 	name, tokenID string
+	all           bool
 	sees          func(agent string) bool
 	owners        map[string]string
 }
@@ -156,7 +159,7 @@ func (s *Server) auth(next func(http.ResponseWriter, *http.Request, *person)) ht
 		for _, e := range people {
 			owners[e.Name] = e.Owner
 		}
-		next(w, r, &person{name: p.Name, tokenID: users.ID(tok), sees: users.Sees(p, people), owners: owners})
+		next(w, r, &person{name: p.Name, tokenID: users.ID(tok), all: slices.Contains(p.Sees, "*"), sees: users.Sees(p, people), owners: owners})
 	}
 }
 
@@ -261,7 +264,11 @@ type Undone struct {
 const maxShown = 200
 
 func (s *Server) me(w http.ResponseWriter, _ *http.Request, p *person) {
-	s.json(w, map[string]any{"name": p.name, "valid_minutes": int(approval.Valid / time.Minute), "wait_hours": int(approval.Wait / time.Hour), "max_comment": approval.MaxComment})
+	servers := []string{}
+	for _, src := range s.cfg.Actions.Status().Sources {
+		servers = append(servers, src.Name)
+	}
+	s.json(w, map[string]any{"name": p.name, "valid_minutes": int(approval.Valid / time.Minute), "wait_hours": int(approval.Wait / time.Hour), "max_comment": approval.MaxComment, "servers": servers})
 }
 
 // request — запрос по действию a для смотрящего p на миг now; again — о том же
@@ -407,6 +414,15 @@ func (s *Server) list(w http.ResponseWriter, _ *http.Request, p *person) {
 	answer := map[string]any{"requests": out, "read": st.Read, "problems": st.NotIntact}
 	if r := st.Restored; r != nil && now.Sub(r.At) <= restoredShown {
 		answer["restored"] = map[string]time.Time{"copied": r.Copied, "at": r.At}
+	}
+	h, err := s.halted(p)
+	if err != nil {
+		s.cfg.Log.Error("whether the agents are stopped could not be read", "err", err)
+		s.fail(w, http.StatusServiceUnavailable, "whether the agents are stopped could not be read; the reason is in esapprove's log")
+		return
+	}
+	if h != nil {
+		answer["stopped"] = h
 	}
 	s.json(w, answer)
 }

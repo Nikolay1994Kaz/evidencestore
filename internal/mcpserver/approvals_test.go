@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -241,6 +242,31 @@ func TestUndoWithApproval(t *testing.T) {
 	// Одобрение execute откату не годится, и наоборот.
 	if text, isErr = callText(t, s, "undo_apply", `{"action_id":"a-1","approval":"yes"}`); !isErr || !strings.Contains(text, "not the number of an action") {
 		t.Fatalf("%v %s", isErr, text)
+	}
+}
+
+// Откат тоже не фиксируется, если агентов остановили, пока шли его шаги (DECISIONS, п. 164).
+func TestUndoStoppedByPeople(t *testing.T) {
+	db := &fakeDB{}
+	s, desk, file := approving(t, db, 100, nil)
+	s.cfg.Fetch = func(uint32) ([][]byte, error) { return [][]byte{journalLine()}, nil }
+	appendReceipt(t, file, Receipt{Action: gateway.Action{ActionID: "a-1", Time: time.Now().UTC().Format(time.RFC3339Nano), Agent: "support-bot", Tool: "execute", Outcome: "committed"},
+		SQL: "UPDATE accounts SET note = 'b'", XID: "751"})
+	src := desk.Source()
+	s.cfg.Approvals.Stops = src.Stops()
+	stop := sync.OnceFunc(func() { desk.Stop(t, "director", "", true, time.Now()) })
+	db.answers = func(sql string) ([]pgwire.Result, bool) {
+		if strings.HasPrefix(sql, `UPDATE "public"."accounts" t SET`) {
+			stop()
+		}
+		return undoAnswers(sql)
+	}
+	text, isErr := callText(t, s, "undo_apply", `{"action_id":"a-1"}`)
+	if !isErr || !strings.Contains(text, "director has stopped all agents") || db.log[len(db.log)-1] != "ROLLBACK" || slices.Contains(db.log, "COMMIT") {
+		t.Fatalf("%v %s\n%q", isErr, text, db.log)
+	}
+	if last := receipts(t, file); last[len(last)-1].Outcome != "refused" || last[len(last)-1].Cause != mcpcore.CauseStopped {
+		t.Fatalf("the undo: %+v", last[len(last)-1].Action)
 	}
 }
 
