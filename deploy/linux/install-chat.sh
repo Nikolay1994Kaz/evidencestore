@@ -404,6 +404,14 @@ first_admin_note() {
 		printf '   the first administrator of the chat is %s with the password %s (change it after the first sign-in). The password is kept in %s, and the next run shows it again\n' "$made" "$password" "$first_admin" >&2
 	fi
 }
+# Кто поменял правила или список сотрудников — запиской шлюзу (DECISIONS, п. 165): в его
+# квитанции о смене будет эта команда, а не «правили руками». Тот же файл — записывать
+# нечего. Программа прежнего выпуска такого слова не знает и обходится без записки; зовём её
+# из /: там нет gate.json, который она приняла бы за свои настройки.
+noted() { # ФАЙЛ, каким он был, чем поменяли
+	{ [ -x "$programs/esgate" ] && ! cmp -s "$1" "$2"; } || return 0
+	(cd / && "$programs/esgate" changed -file "$1" -was "$2" -with "$3" >/dev/null 2>&1) || true
+}
 # Новые настройки шлюза, правила, список сотрудников и токен службы уже на месте, а шлюз
 # с ними ещё не пошёл: остановится запуск здесь — всё возвращается, как было (P-1179).
 # Список, который тем временем поправил другой, остаётся его. went — шлюз надо
@@ -418,10 +426,17 @@ put_back() {
 	[ "$undo" -eq 1 ] || return 0
 	undo=0
 	back gate.before "$gate_conf"
-	if [ -e "$tmp/rules.before" ]; then back rules.before "$rules"; else rm -f "$rules"; fi
+	if [ -e "$tmp/rules.before" ]; then
+		cat "$rules" >"$tmp/rules.taken" || true
+		back rules.before "$rules"
+		noted "$rules" "$tmp/rules.taken" "install-chat.sh, which did not finish and put the rules back"
+	else
+		rm -f "$rules"
+	fi
 	if [ -e "$tmp/key.before" ]; then back key.before "$etc/esgate/local-model.key"; fi
 	if cmp -s "$users" "$tmp/users.after"; then
 		back users.before "$users"
+		noted "$users" "$tmp/users.after" "install-chat.sh, which did not finish and put the list back"
 		if [ -e "$tmp/token.before" ]; then back token.before "$token_file"; else rm -f "$token_file"; fi
 	fi
 	if [ "$went" -eq 1 ]; then systemctl restart esgate || true; fi
@@ -2309,8 +2324,10 @@ if [ "$anew" -eq 1 ]; then
 	say "the chat's service $service on the users file: it names people by $named_by, and only from this machine ($from)"
 else
 	rc=0
+	cp -p "$users" "$tmp/record.before"
 	python3 -I "$py" service-record "$users" "$service" "$from" "$domain" "$access" >"$tmp/said" || rc=$?
 	listed_now
+	noted "$users" "$tmp/record.before" "install-chat.sh"
 	case $rc in
 	0) while IFS= read -r line; do say "the chat's service $service on the users file: it $line"; done <"$tmp/said" ;;
 	3) ;;
@@ -2333,6 +2350,7 @@ fi
 put_rules() {
 	[ "$rules_own" -eq 1 ] || return 0
 	mv -f "$rules_new" "$(readlink -f "$rules")"
+	[ ! -e "$tmp/rules.before" ] || noted "$rules" "$tmp/rules.before" "install-chat.sh"
 }
 put_gate() {
 	local to

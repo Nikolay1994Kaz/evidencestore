@@ -283,6 +283,15 @@ def wipe():
     no_dev()
 
 
+def waits(cond, seconds=20):
+    # Файлы правил и сотрудников служба сверяет раз в 10 секунд.
+    for _ in range(seconds):
+        if cond():
+            return True
+        time.sleep(1)
+    return cond()
+
+
 def no_dev():
     """Убрать сотрудника проверки и то, что essetup положил на машину."""
     subprocess.run(["userdel", "-r", DEV], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -424,6 +433,35 @@ check(mode(VAR + "/esgate/receipts/gate.jsonl") == "esgate:esview 0640" and mode
       "the receipts are the gateway's, readable by the page's group only")
 views = VAR + "/esview/views.jsonl"
 check(os.path.exists(views) and '"viewer":"director"' in read(views), "the view log names the manager")
+
+# 4b. Кто и что поменял в списке людей (п. 165): шлюз пишет это в свою цепочку сам, за
+# секунды и без запросов; директор, который видит всех, читает то же на своей странице.
+admin_name = next((n for n in (os.environ.get("SUDO_USER"),) if n and n != "root"), "root")
+
+
+def changes(what="people"):
+    code, text = fetch("https://localhost:8096/api/settings", auth)
+    return [c for c in json.loads(text) if c["what"] == what] if code == 200 else []
+
+
+def latest(what="people"):
+    return (changes(what) or [{}])[0]
+
+
+def by(c):
+    return [(b["name"], b["with"]) for b in c.get("by", [])], c.get("hand", False)
+
+
+check(waits(lambda: any(p.get("person") == "ivanov" and p["now"]["department"] == "Sales" and by(c) == ([(admin_name, "esgate users add")], False) and c["intact"]
+                        for c in changes() for p in c["changes"])), "the gateway has recorded who put ivanov on the list, and with which command")
+listed = json.loads(read(USERS))
+next(u for u in listed["users"] if u["name"] == "ivanov")["department"] = "Склад"
+write(USERS, json.dumps(listed, ensure_ascii=False, indent=2) + "\n")
+check(waits(lambda: by(latest()) == ([], True)) and [(p["person"], p["was"]["department"], p["now"]["department"]) for p in latest()["changes"]] == [("ivanov", "Sales", "Склад")],
+      "a change by hand is recorded too, as one by hand")
+run("/usr/local/bin/esgate", "users", "set", "-name", "ivanov", "-department", "Sales", quiet=True)
+check(waits(lambda: by(latest()) == ([(admin_name, "esgate users set")], False)) and mode(USERS + ".by") == "root:evidencestore 0640" and
+      "estk_" not in read(USERS + ".by") and "token_sha256" not in json.dumps(changes()), "and the next command is named again; no token is in the records or in the notes")
 
 # 4a. Машина сотрудника на Linux (DECISIONS, п. 115): здесь она та же, что
 # сервер. Сотрудник — обычный пользователь; программу рядом с файлом
@@ -630,6 +668,17 @@ check(mode(RULES) == "root:evidencestore 0640" and r.get("groups") == [{"name": 
       "the rules file gets the server's rules, readable by the services: petrov changes, everyone reads, the limit of the settings in the rule")
 mconf = ETC + "/esmcp/pg-shop/mcp.json"
 mdata = VAR + "/esmcp/pg-shop"
+
+
+def noted(path, n=1):
+    """Последние n записок о том, кто поменял файл; самая последняя — о файле, каким он лежит."""
+    notes = [json.loads(line) for line in read(path + ".by").splitlines()][-n:]
+    with open(path, "rb") as f:
+        return [(x["name"], x["with"]) for x in notes] if notes and notes[-1]["now"] == hashlib.sha256(f.read()).hexdigest() else []
+
+
+check(noted(RULES) == [(admin_name, "install-mcp.sh --name pg-shop")] and mode(RULES + ".by") == "root:evidencestore 0640",
+      "the installer leaves the gateway a note of who wrote the rules")
 check(active("esmcp-pg-shop") and mode(mconf) == "root:esmcp-pg-shop 0640" and mode(mdata + "/receipts") == "esmcp-pg-shop:esview 2750",
       "esmcp-pg-shop runs as its own user; its settings are closed, its receipts readable by the page's group")
 m = json.loads(read(mconf))
@@ -666,15 +715,6 @@ def rpc(token, method, params=None, port=8444, more=None):
 def tools(token):
     code, v = rpc(token, "tools/list")
     return sorted(t["name"] for t in v["result"]["tools"]) if code == 200 and "result" in v else None
-
-
-def waits(cond, seconds=20):
-    # Файлы правил и сотрудников служба сверяет раз в 10 секунд.
-    for _ in range(seconds):
-        if cond():
-            return True
-        time.sleep(1)
-    return cond()
 
 
 check(tools(petrov) == ["actions", "execute", "query"], "petrov, who changes by the rules, sees the tool that changes")
@@ -882,7 +922,7 @@ os.mkdir(bare)
 shutil.copy2(dist + "/esmcp", bare)
 as_was = [read(f) for f in (USERS, RULES, mconf)]
 for args, want, what in (
-        (["--name", "pg-shop", "--approvers", "petrova"], "go with --approve-over", "--approvers without --approve-over"),
+        (["--name", "pg-shop", "--approve-port", "8098"], "--approve-port goes with --approvers", "a port for a page that is not there"),
         (["--name", "pg-shop", "--approve-over", "500"], "allows up to 500 rows an action (row_limit)", "a number that is not less than the rule's row_limit"),
         (["--name", "pg-shop", "--approve-over", "fifty"], "a number of rows", "a number that is not one"),
         (["--name", "1c-trade", "--approve-over", "10", "--writers", "petrov"], "add a rule to write to " + RULES, "approvals where nobody changes data"),
@@ -918,9 +958,17 @@ check(w[0] == {"service": "pg-shop", "who": "pg-shop-writers", "access": "write"
 m, a = json.loads(read(mconf)), json.loads(read(APPROVE))
 _, akey = run("/usr/local/bin/esreceipt", "pubkey", "-key", adata + "/keys/esapprove.key", quiet=True)
 _, mkey = run("/usr/local/bin/esreceipt", "pubkey", "-key", mdata + "/keys/esmcp.key", quiet=True)
+_, ckey = run("/usr/local/bin/esreceipt", "pubkey", "-key", VAR + "/esmcp/1c-trade/keys/esmcp.key", quiet=True)
 check(m["approvals"] == {"receipts": adata + "/receipts/decisions.jsonl", "gateway_key": akey.strip(), "url": "https://localhost:8097/"} and
-      a["listen"] == "0.0.0.0:8097" and a["servers"] == [{"name": title, "receipts": [mdata + "/receipts/receipts.jsonl*"], "gateway_key": mkey.strip()}] and
-      "approvals" not in json.loads(read(ETC + "/esmcp/1c-trade/mcp.json")), "the server and the page know each other's receipts and key; the other server is as it was")
+      a["listen"] == "0.0.0.0:8097" and a["servers"][0] == {"name": title, "receipts": [mdata + "/receipts/receipts.jsonl*"], "gateway_key": mkey.strip()},
+      "the server and the page know each other's receipts and key")
+# Кнопка «Остановить агентов» (п. 164) — одна на всю машину: к странице пришёл и
+# сервер 1С, которого сейчас не называли. Остальное в нём — как было.
+other = json.loads(read(onec_conf))
+check(other.pop("approvals") == m["approvals"] and other == json.loads(onec_text) and mode(onec_conf) == "root:esmcp-1c-trade 0640" and
+      a["servers"][1:] == [{"name": "1c-trade", "receipts": [VAR + "/esmcp/1c-trade/receipts/receipts.jsonl*"], "gateway_key": ckey.strip()}] and active("esmcp-1c-trade") and
+      "esmcp-1c-trade follows the page of approvals too" in text and "one button there stops all agents of: %s, 1c-trade" % title in text,
+      "the other server of this machine follows the page too, with its own rules as they were")
 check(active("esapprove") and active("esmcp-pg-shop") and mode(APPROVE) == "root:esapprove 0640" and mode(adata) == "esapprove:esapprove 0751" and
       mode(adata + "/keys") == "esapprove:esapprove 0700" and mode(adata + "/receipts") == "esapprove:evidencestore 2750",
       "esapprove runs as its own user: its key is closed, its decisions are readable by the servers")
@@ -977,6 +1025,18 @@ check(code == 0 and active("esmcp-pg-shop") and len(said) == 2 and
       "at the end the script names the agent on whose changes nobody can decide, and why; the server runs")
 for f, before in zip((USERS, RULES), as_was):
     write(f, before)
+# Запуск, который не дошёл до конца: правила — как были, и записки говорят об обоих шагах —
+# шлюз мог успеть записать новые. Предела для одобрения в правиле перед ним нет: прежний
+# скрипт оставил бы как есть, и правила не менялись бы вовсе.
+settings_now, r = read(mconf), json.loads(as_was[1])
+[x for x in r["rules"] if x.get("who") == "pg-shop-writers"][0].pop("approve_over")
+without = json.dumps(r, indent=2) + "\n"
+write(RULES, without)
+code, text = run(mcp, "--name", "pg-shop", "--approve-over", "20", "--approvers", "petrova", "--tables", "public.prices", "--setup-db")
+check(code != 0 and [read(f) for f in (USERS, RULES)] == [as_was[0], without] and read(mconf) == settings_now and active("esmcp-pg-shop") and
+      noted(RULES, 2) == [(admin_name, "install-mcp.sh --name pg-shop"), (admin_name, "install-mcp.sh --name pg-shop, which did not finish and put the rules back")],
+      "a run that fails at the database puts the rules back, and the notes name both steps")
+write(RULES, as_was[1])
 
 
 def stop_postgres():
@@ -1058,6 +1118,40 @@ else:
         return [x["approved"]["by"] for x in json.loads(text)["actions"] if (x.get("approved") or {}).get("id") == number] if code == 200 else []
 
     check(waits(lambda: allowed() == ["petrova"]), "the manager's page shows who allowed the action")
+
+    # Кнопка «Остановить агентов» (п. 164): петрова жмёт её на странице, и оба
+    # сервера машины сразу отказывают, чтению тоже; пустила — работают.
+    def button(stop, comment=""):
+        return fetch("https://localhost:8097/api/stop", head, json.dumps({"stop": stop, "comment": comment}))
+
+    def reads():
+        code, v = rpc(petrov, "tools/call", {"name": "query", "arguments": {"sql": "SELECT count(*) FROM prices"}})
+        r = v.get("result") or {}
+        return (r.get("content") or [{}])[0].get("text", str(v)), r.get("isError", False)
+
+    check(not reads()[1] and button(True, "цены уехали")[0] == 200, "petrova stops the agents with one button")
+    said, bad = reads()
+    check(bad and "petrova has stopped all agents (" in said and "цены уехали" in said and "Do not retry" in said, "the agent reads nothing and is told who stopped it and why: " + said[:120])
+    said, bad = execute(dict(change, sql="UPDATE prices SET price = 1 WHERE id = 1"))
+    check(bad and "petrova has stopped all agents (" in said and psql("SELECT count(*) FROM prices WHERE price = 1") == "0", "nor does it change anything")
+    code, said = run("runuser", "-u", "esmcp-1c-trade", "--", "/usr/local/bin/esmcp", "-config", onec_conf, "-check", quiet=True)
+    check(code == 0 and "the agents are stopped: petrova has stopped them on the page of approvals at " in said, "the other server reads the same: " + (re.findall("the agents are stopped.*", said) or [said[-200:]])[0][:120])
+    check(button(True)[0] == 409 and button(False)[0] == 200 and not reads()[1], "she lets them go on, and the agent reads again")
+    last = [json.loads(line) for line in read(adata + "/receipts/decisions.jsonl").splitlines()][-2:]
+    check([(x["step"], x["body"]["by"], x["body"].get("comment")) for x in last] == [("stop", "petrova", "цены уехали"), ("resume", "petrova", None)], "both are signed receipts of the page")
+
+# Сервер, у которого в настройках агенты без хозяина, с одобрениями не
+# запустился бы: к странице он не приходит, и об этом сказано.
+joined = read(onec_conf)
+v = json.loads(joined)
+del v["approvals"]
+v["agents"] = [{"name": "robot", "token_sha256": "ab" * 32}]
+write(onec_conf, json.dumps(v, ensure_ascii=False, indent=2) + "\n")
+lonely = read(onec_conf)
+code, text = run(mcp, "--name", "pg-shop")
+check(code == 0 and "WARNING: esmcp-1c-trade does not follow the page of approvals" in text and "(robot)" in text and read(onec_conf) == lonely,
+      "a server whose agents have no owner is named, and its settings stay as they were")
+write(onec_conf, joined)
 
 # Второй сервер — на той же странице, а он на петле: страница остаётся в сети,
 # первый сервер не тронут. Потом другой порт страницы: ссылку в нём дают оба.
@@ -1209,6 +1303,9 @@ else:
     check(r["rules"][0] == {"service": "llm", "who": "*", "route": "/local"} and mode(RULES) == "root:evidencestore 0640" and
           [x for x in r["rules"] if x["service"] != "llm"] == json.loads(good)["rules"] and active("esmcp-pg-shop"),
           "the rules let everyone the gateway lets in use the office's model; those of the MCP servers stay")
+    check(waits(lambda: latest("rules").get("first")) and latest("rules")["count"] == len(r["rules"]) and
+          any(p.get("person") == "webui" and (admin_name, "esgate users add") in by(c)[0] for c in changes() for p in c["changes"]),
+          "the gateway has recorded the rules it was given, and the chat's service on the list of people")
 
     def chat_call(path, token="", body=None):
         headers = {"Content-Type": "application/json"}
@@ -1397,6 +1494,8 @@ else:
         code, text = run(chat)
         check(code == 0 and "changed by hand and are kept" in text and json.loads(read(RULES))["rules"][0]["limit"] == "1/day",
               "a hand edit of the gateway's rules stays after run %d of the chat's installer" % n)
+    check(waits(lambda: by(latest("rules")) == ([], True)) and [(p["rule"], p["now"]["limit"]) for p in latest("rules")["changes"]] == [(1, "1/day")],
+          "the gateway has recorded it, as a change by hand")
     check("for those whom your own rules in %s let ask it" % RULES in text and "questions a day each" not in text, "and the last lines do not promise what the rules do not say")
     OFFICE_FILES = (GATE, RULES, USERS, ETC + "/chat/chat.json", ETC + "/chat/open-webui.env", ETC + "/chat/service.token")
     now = lambda: [read(f) for f in OFFICE_FILES]
@@ -1459,6 +1558,8 @@ else:
     check(killed(lambda: read(RULES) != was, "--cloud-limit", "3") and json.loads(read(RULES))["rules"][0]["limit"] == "3/day", "a run is killed right after it has written the rules")
     code, text = run(chat, "--cloud-limit", "2")
     check(code == 0 and "changed by hand" not in text and read(RULES) == was and "2 questions a day each" in text, "the next run writes the rules on")
+    check(noted(RULES) == [(admin_name, "install-chat.sh")] and waits(lambda: (admin_name, "install-chat.sh") in by(latest("rules"))[0] and latest("rules")["now"] == hashlib.sha256(was.encode()).hexdigest()),
+          "and the gateway's record names it")
     was, gate_pid = read(GATE), pid("esgate")
     check(killed(lambda: read(GATE) != was, "--contact", "ИТ, вн. 206") and os.path.exists(ETC + "/chat/esgate.restart"), "a run is killed between the gateway's new settings and its restart with them")
     code, text = run(chat, "--contact", "ИТ, вн. 206")
@@ -1473,6 +1574,8 @@ else:
     code, text = run(chat, "--domain", "branch.example")
     check(code == 0 and service_now()["domain"] == "branch.example" and service_now()["token_sha256"] == token_sum and "names people by an email of branch.example now" in text,
           "--domain changes the domain of the chat's service and keeps its token")
+    check(waits(lambda: any(p.get("person") == "webui" and p["now"]["domain"] == "branch.example" and by(c) == ([(admin_name, "install-chat.sh")], False) for c in changes() for p in c["changes"])),
+          "the gateway's record names who changed the list")
     code, text = run(chat, "--domain", "office.example")
     check(code == 0 and service_now()["domain"] == "office.example" and service_now()["token_sha256"] == token_sum, "and back")
     code, text = run(chat, "--admin", "second@office.example")
@@ -2105,6 +2208,8 @@ check(code == 0 and active("esmcp-crm") and h.get("description") == "system.json
 w = [x for x in json.loads(read(RULES))["rules"] if x["service"] == "crm"]
 check(w == [{"service": "crm", "who": "crm-writers", "access": "write", "row_limit": 1, "window_rows": 50, "window": "1h", "actions_per_minute": 10, "log_reads": True},
             {"service": "crm", "who": "*", "access": "read", "log_reads": True}], "its rules: one record an action, 50 an hour")
+check(code == 0 and json.loads(read(crm_etc + "/mcp.json")).get("approvals") == json.loads(read(mconf))["approvals"] and
+      [x["name"] for x in json.loads(read(APPROVE))["servers"]] == [title, "1c-trade", "amoCRM"], "a server installed after the page follows it from its first start, with no approvals asked for")
 
 
 def crm_call(name, args):
@@ -2226,7 +2331,7 @@ code, text = run(mcp, "--name", "pg-new", "--settings", fresh, "--port", "8446",
 w = [x for x in json.loads(read(RULES))["rules"] if x["service"] == "pg-new"]
 check(code == 0 and w == [{"service": "pg-new", "who": "pg-new-writers", "access": "write", "row_limit": 1000, "approve_over": 50, "window_rows": 1000, "window": "1h", "actions_per_minute": 10, "log_reads": True},
                           {"service": "pg-new", "who": "*", "access": "read", "log_reads": True}] and
-      [x["name"] for x in json.loads(read(APPROVE))["servers"]] == [title, "1c-trade", "New"] and active("esmcp-pg-new") and active("esapprove"),
+      [x["name"] for x in json.loads(read(APPROVE))["servers"]] == [title, "1c-trade", "amoCRM", "New"] and active("esmcp-pg-new") and active("esapprove"),
       "a new server with approvals in one command: its rule lets a person allow up to 1000 rows")
 
 # 5i. Одобрение у системы с HTTP API (пп. 128–130): действие там меняет одну
@@ -2239,7 +2344,7 @@ check(code != 0 and "with --approve-over 0 every change does" in text and [read(
 code, text = run(mcp, "--name", "crm", "--approve-over", "0", "--approvers", "petrova")
 w = [x for x in json.loads(read(RULES))["rules"] if x["service"] == "crm"]
 check(code == 0 and w[0] == {"service": "crm", "who": "crm-writers", "access": "write", "row_limit": 1, "approve_over": 0, "window_rows": 50, "window": "1h", "actions_per_minute": 10, "log_reads": True} and
-      "an agent changes nothing by itself, up to 1 with a person's approval" in text and [x["name"] for x in json.loads(read(APPROVE))["servers"]] == [title, "1c-trade", "New", "amoCRM"] and
+      "an agent changes nothing by itself, up to 1 with a person's approval" in text and [x["name"] for x in json.loads(read(APPROVE))["servers"]] == [title, "1c-trade", "amoCRM", "New"] and
       json.loads(read(crm_etc + "/mcp.json"))["approvals"]["url"] == "https://le.example:8098/", "with 0 every change of the CRM waits for a person, on the same page as the others")
 loose = ssl.create_default_context()
 loose.check_hostname, loose.verify_mode = False, ssl.CERT_NONE  # сертификат здесь — le.example

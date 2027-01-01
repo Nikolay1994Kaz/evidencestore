@@ -195,6 +195,15 @@ try {
     Check ((Seen).Contains("auth=Basic $login")) "the system gets the key of the answers file"
     $r = Call $ivanov.token $about.servers.jira "update_issue" @{ key = "SUP-1"; fields = @{ priority = "High" } }
     Check (-not $r.Ok -and $r.Text.Contains("https://localhost:8097/") -and (Seen) -notmatch '(?m)^PUT ') "a change waits for a person, with the address of the page: $($r.Text)"
+    # Кнопка «Остановить агентов» на странице одобрений (п. 164): стоит и чтение.
+    $hers = @{ Authorization = "Bearer $([regex]::Match($once, 'the token of petrova [^:]*: (estk_[A-Za-z0-9_-]{43})').Groups[1].Value)" }
+    $r = Fetch "https://localhost:8097/api/stop" $hers '{"stop": true, "comment": "wrong prices"}'
+    $c = Call $ivanov.token $about.servers.jira "get_issue" @{ key = "SUP-1" }
+    $s = Office @("-Status")
+    Check ($r.Status -eq 200 -and -not $c.Ok -and $c.Text.Contains("petrova has stopped all agents (") -and $c.Text.Contains("wrong prices") -and
+        $s.Code -eq 0 -and $s.Text -match "(?m)^ok +approvals .*ALL AGENTS ARE STOPPED by petrova since 20\d\d-") "petrova stops the agents with one button, and -Status says so: $($c.Text)"
+    $r = Fetch "https://localhost:8097/api/stop" $hers '{"stop": false}'
+    Check ($r.Status -eq 200 -and (Call $ivanov.token $about.servers.jira "get_issue" @{ key = "SUP-1" }).Ok) "she lets them go on, and the agent reads again"
     $r = Fetch "https://localhost:8443/openai/chat/completions" @{ "x-es-token" = $ivanov.token; Authorization = "Bearer x" } '{"model":"gpt-5.2","messages":[{"role":"user","content":"the contract of Romashka LLP"}]}'
     Check ($r.Status -eq 200 -and $r.Text.Contains("answered in the office")) "a request with a word of the company is answered by the office's model"
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Сервер MCP (esmcp) на офисном сервере Linux за один запуск: служба systemd
 # под своим пользователем и источник на вкладке действий страницы
-# руководителя, а с --approve-over — и страница, где крупные изменения
-# одобряет человек (esapprove). То же, что deploy/windows/install-mcp.ps1
+# руководителя, а с --approve-over или --approvers — и страница, где крупные
+# изменения одобряет человек и где он может остановить агентов (esapprove). То же, что deploy/windows/install-mcp.ps1
 # делает на Windows (docs/postgres.md, «On Linux in one run»). Справка —
 # install-mcp.sh --help.
 set -euo pipefail
@@ -96,11 +96,14 @@ Which system the server stands before is named in one of four ways:
         rules of NAME that let people change data and have none (rules it adds
         itself get a row_limit of 1000 then, not 100), and sets up the page
         where people decide: esapprove, one for all the servers of this
-        machine, a service of its own with a key of its own. It needs the
+        machine, a service of its own with a key of its own. A button there
+        stops all agents at every server of this machine. It needs the
         program esapprove in the folder with esmcp. In a system with an HTTP
         API an action changes one record, so N is 0 there: every change waits.
   --approvers NAMES
-        who decides: names on the users file, separated by commas. They get
+        who decides, and who can stop all agents with one button: names on
+        the users file, separated by commas. Without --approve-over nothing
+        waits for them, and the page is there for the button alone. They get
         "approve" in their access, and those who see nobody's requests see all
         departments ("sees": "*"). A name that is not on the list is added to
         it, and the token is printed once. Nobody decides about their own
@@ -121,6 +124,10 @@ Which system the server stands before is named in one of four ways:
         delete the service; the data, the user and the tab stay. With the last
         server the page of approvals is deleted too; its key and the decisions
         stay.
+
+Where the page of approvals is on the machine, every server of this script
+follows it: a new one from its first start, those that are there already at the
+next run of this script for any of them.
 
 Employees come in with the personal tokens they have for the gateway: give a
 person the server's name in their access (esgate users add ... -access
@@ -838,6 +845,12 @@ elif cmd == "approvals-kind":
     # этой установки, other — другой, её скрипт не трогает.
     m = load(sys.argv[2])
     print("" if not m.get("approvals") else "ours" if ours(m, sys.argv[3]) else "other")
+elif cmd == "ownerless":
+    # Агенты из настроек сервера, о которых не сказано, чьи они: с разделом
+    # approvals программа таких не берёт — изменения своего агента не одобряет
+    # никто, а чей он, было бы не узнать.
+    m = load(sys.argv[2])
+    print(", ".join(str(a.get("name")) for a in m.get("agents") or [] if isinstance(a, dict) and not a.get("owner")))
 elif cmd == "approvals":
     # Раздел approvals сервера: решения этой страницы, её ключ и адрес; прочее
     # в нём (wait) — как было. exit 3 — он уже такой.
@@ -891,6 +904,9 @@ elif cmd == "page-url":
         print("%s://127.0.0.1:%s/" % ("https" if v.get("tls_cert") else "http", p))
     elif names:
         print("https://%s:%s/" % ("[%s]" % names[0] if ":" in names[0] else names[0], p))
+elif cmd == "page-servers":
+    # Чьих агентов останавливает кнопка этой страницы.
+    print(", ".join(str(s.get("name")) for s in load(sys.argv[2]).get("servers") or []))
 elif cmd == "listed":
     # Порт сервера name — в файл сервера: оттуда его берёт esgate users для
     # файла сотрудника. Порт пуст — сервера на машине нет или он на петле.
@@ -1003,12 +1019,21 @@ if [ -z "$approvals" ] && [ -e "$conf" ]; then
 	approvals=$(python3 -I "$py" approvals-kind "$conf" "$decisions" 2>/dev/null) || approvals=""
 fi
 page=0
-if [ "$approvals" = ours ] || { [ -n "$approve_over" ] && [ -z "$approvals" ]; }; then page=1; fi
+if [ "$approvals" = ours ] || { [ -n "$approve_over$approvers" ] && [ -z "$approvals" ]; }; then page=1; fi
+# Страница на машине уже есть — её решениям верит и этот сервер: кнопка на ней
+# останавливает всех агентов (п. 164), а не тех, чьи большие изменения ждут
+# человека. Агентов без owner программа с разделом approvals не берёт — такому
+# серверу раздел сам собой не пишется, и об этом сказано в конце.
+lone=""
+if [ -z "$approvals" ] && [ "$page" -eq 0 ] && page_ours; then
+	lone=$(python3 -I "$py" ownerless "${settings:-$conf}") || exit 1
+	[ -n "$lone" ] || page=1
+fi
 if [ "$page" -eq 0 ] && [ -n "$approvers$approve_port" ]; then
 	if [ "$approvals" = other ]; then
 		die "--approvers and --approve-port are for the page this script sets up, and this server follows the decisions of another one (approvals in its settings)"
 	fi
-	die "--approvers and --approve-port go with --approve-over N: changes of more than N rows wait for a person"
+	die "--approve-port goes with --approvers NAMES: the page where people approve changes and stop the agents"
 fi
 if [ -n "$approve_over" ]; then python3 -I "$py" approve-try "$rules" "$name" "$writers" "$approve_over" "${settings:-$conf}" || exit 1; fi
 net=1
@@ -1134,6 +1159,15 @@ shared_rules() {
 	chmod 0640 "$1"
 }
 
+# Кто поменял правила — запиской шлюзу (DECISIONS, п. 165): в его квитанции о смене
+# будет эта команда, а не «правили руками». Тот же файл — записывать нечего. Программа
+# прежнего выпуска такого слова не знает и обходится без записки; зовём её из /: там нет
+# gate.json, который она приняла бы за свои настройки.
+noted() { # ФАЙЛ, каким он был, чем поменяли
+	{ [ -x "$programs/esgate" ] && ! cmp -s "$1" "$2"; } || return 0
+	(cd / && "$programs/esgate" changed -file "$1" -was "$2" -with "$3" >/dev/null 2>&1) || true
+}
+
 # Программа сменилась: настройки других серверов прежнего вида (без policy)
 # новая не примет (п. 118), и они не запустились бы. Их пределы уходят в
 # правила, как у этого сервера, — правила, если у той службы их нет: читают
@@ -1150,6 +1184,7 @@ upgrade_other() {
 	if [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; then
 		if why=$(as_user "esmcp-$n" "$programs/esmcp" -config "$c" -check 2>&1); then
 			say "esmcp-$n: its settings name the rules file $r now, its limits are there; everyone it lets in reads, and nobody changes data until a rule to write is added there"
+			noted "$r" "$rb" "install-mcp.sh --name $name"
 			rm -f "$o" "$cb" "$rb"
 			return 0
 		fi
@@ -1300,6 +1335,51 @@ if [ "$page" -eq 1 ]; then
 	esac
 fi
 
+# join_page — другой сервер этой установки, у которого раздела approvals нет, —
+# тоже на этой странице: её кнопка останавливает всех агентов (п. 164), а не
+# тех, чей сервер назвали сейчас. Его правила и пределы прежние. С чем он или
+# страница не встали бы, не пишется, и об этом сказано.
+join_page() {
+	local n=$1 c=$etc/esmcp/$1/mcp.json r=$var/esmcp/$1/receipts/receipts.jsonl out="" who title key cb pb there=1 rc=0
+	[ -e "$c" ] || return 0
+	out=$(python3 -I "$py" approvals-kind "$c" "$decisions" 2>/dev/null) || return 0
+	[ -z "$out" ] || return 0
+	who=$(python3 -I "$py" ownerless "$c") || return 0
+	if [ -n "$who" ]; then
+		say "WARNING: esmcp-$n does not follow the page of approvals, and the button there does not stop its agents: $c does not say whose they are ($who). Add \"owner\" to each, then run ./install-mcp.sh --name $n"
+		return 0
+	fi
+	title=$n
+	if [ -f "$view_conf" ]; then title=$(python3 -I "$py" tab "$view_conf" "" "$n" "$r*" "$r" 2>/dev/null) || title=$n; fi
+	case $(python3 -I "$py" listen "$c") in 127.* | localhost:* | "[::1]:"*) there=0 ;; esac
+	cb=$(mktemp) pb=$(mktemp)
+	cp -p "$c" "$cb"
+	cp -p "$page_conf" "$pb"
+	if key=$(as_user "esmcp-$n" "$programs/esreceipt" pubkey -key "$var/esmcp/$n/keys/esmcp.key" 2>&1); then
+		python3 -I "$py" approvals "$c" "$decisions" "$page_pub" "$page_url" || rc=$?
+		if [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; then
+			rc=0
+			python3 -I "$py" page "$page_conf" "$there" "" "$etc/tls/tls.crt" "$etc/tls/tls.key" "$users" "$page_key" "$decisions" "$page_data/views.jsonl" \
+				"$title" "$r*" "$r" "$key" || rc=$?
+		fi
+		if { [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; } && out=$(as_user "esmcp-$n" "$programs/esmcp" -config "$c" -check 2>&1) &&
+			out=$(as_user esapprove "$programs/esapprove" -config "$page_conf" -check 2>&1); then
+			rm -f "$cb" "$pb"
+			page_check=$out page_restart=1
+			say "esmcp-$n follows the page of approvals too: the button there stops its agents"
+			if systemctl is-active --quiet "esmcp-$n" 2>/dev/null; then stopped+=("esmcp-$n"); fi
+			return 0
+		fi
+	else
+		out=$key
+	fi
+	cat "$cb" >"$c"
+	cat "$pb" >"$page_conf"
+	rm -f "$cb" "$pb"
+	printf '%s\n' "$out" | tail -n 3 | sed 's/^/   /' >&2
+	say "WARNING: esmcp-$n does not follow the page of approvals, and the button there does not stop its agents: the reason is above. Its settings are as they were: put them right, then run ./install-mcp.sh --name $n"
+}
+
 # Правила службы: файл — общий с шлюзом, его читают все службы установки
 # (группа evidencestore). Нет в нём правил этого сервера — дописываются:
 # --writers меняют, остальные читают; чужие правила остаются. Версия, которую
@@ -1312,6 +1392,15 @@ else
 fi
 rules_before=$(mktemp)
 cp -p "$rules" "$rules_before"
+# Отказ дальше: правила — как были до этого запуска. Шлюз мог уже увидеть и записать новые.
+rules_back() {
+	local taken
+	taken=$(mktemp)
+	cat "$rules" >"$taken"
+	cat "$rules_before" >"$rules"
+	noted "$rules" "$taken" "install-mcp.sh --name $name, which did not finish and put the rules back"
+	rm -f "$taken" "$rules_before"
+}
 rc=0
 python3 -I "$py" rules "$rules" "$name" "$writers" "$old" "$first" "$approve_over" "$conf" || rc=$?
 case $rc in
@@ -1325,21 +1414,19 @@ case $rc in
 esac
 rm -f "$old"
 if [ -n "$approve_over" ] && ! python3 -I "$py" approve-over "$rules" "$name" "$approve_over"; then
-	cat "$rules_before" >"$rules"
-	rm -f "$rules_before"
+	rules_back
 	fail_back "approve_over is not written (above): $rules and the server's settings are as they were"
 fi
+noted "$rules" "$rules_before" "install-mcp.sh --name $name"
 if ! check=$(as_user "$service" "$programs/esmcp" -config "$conf" -check 2>&1); then
-	cat "$rules_before" >"$rules"
-	rm -f "$rules_before"
+	rules_back
 	printf '%s\n' "$check" | sed 's/^/   /' >&2
 	fail_back "the server does not start with these settings: the reason is above. $rules and the server's settings are as they were"
 fi
 # Страница — тем же, чем её проверяет запуск, и от имени её пользователя; кто
 # решает, она говорит здесь же.
 if [ "$page" -eq 1 ] && ! page_check=$(as_user esapprove "$programs/esapprove" -config "$page_conf" -check 2>&1); then
-	cat "$rules_before" >"$rules"
-	rm -f "$rules_before"
+	rules_back
 	printf '%s\n' "$page_check" | sed 's/^/   /' >&2
 	fail_back "the page of approvals does not take its settings (above): $rules, the server's settings and the page's are as they were"
 fi
@@ -1350,8 +1437,7 @@ fi
 db_waits="" sql=$etc/esmcp/$name/setup.sql
 if [ -n "$tables" ]; then
 	db_fail() {
-		cat "$rules_before" >"$rules"
-		rm -f "$rules_before"
+		rules_back
 		fail_back "$*"
 	}
 	may=() does="reads and changes"
@@ -1487,6 +1573,14 @@ EOF
 		page_restart=1
 	fi
 	rm -f "$unit"
+	for u in "$units"/esmcp-*.service; do
+		[ -e "$u" ] || continue
+		n=$(basename "$u" .service)
+		n=${n#esmcp-}
+		[ "$n" = "$name" ] || join_page "$n"
+	done
+	# Сервер в сети вывел за собой и страницу с петли: адрес у неё новый.
+	page_url=$(python3 -I "$py" page-url "$page_conf" "$server")
 	# Адрес страницы сменился (порт, имя сервера) — ссылку в нём дают агентам и
 	# другие её серверы.
 	while IFS= read -r n; do
@@ -1584,6 +1678,7 @@ The server's key: $pub
 EOF
 if [ "$page" -eq 1 ]; then
 	printf 'Approvals:        %s   log: journalctl -u esapprove\n' "${page_url:-the port of listen in $page_conf}"
+	printf '                  one button there stops all agents of: %s\n' "$(python3 -I "$py" page-servers "$page_conf")"
 	printf '%s\n' "$page_check" | grep -v -e '^server ' -e 'nobody on the users list may use' | sed 's/^/                  /' || true
 	if [ -z "$page_url" ]; then
 		say "WARNING: the agents cannot name this page to people: the office's name of this machine is not recorded. Run install-server.sh --name NAME, then this script again"
@@ -1591,8 +1686,11 @@ if [ "$page" -eq 1 ]; then
 fi
 # Решать некому: не решает никто — или никто не решит об агентах, которых
 # назвала проверка сервера (п. 147).
+if [ -n "$lone" ]; then
+	say "WARNING: this server does not follow the page of approvals, and the button there does not stop its agents: $conf does not say whose they are ($lone). Add \"owner\", the person who answers for the agent, to each, then run this script again"
+fi
 if [ "$page" -eq 1 ] && [[ $page_check == *"nobody decides yet"* ]]; then
-	say "WARNING: a change that waits for a person has nobody to decide on it: run this script again with --approvers NAMES"
+	say "WARNING: a change that waits for a person has nobody to decide on it, and nobody can stop the agents: run this script again with --approvers NAMES"
 else
 	while IFS= read -r line; do say "WARNING: $line"; done < <(printf '%s\n' "$check" | sed -n 's/^warning: //p')
 fi

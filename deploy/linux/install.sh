@@ -85,7 +85,9 @@ manager = director
 #tables = public.customers, public.orders
 # Who may change data; everybody else the server lets in only reads.
 #writers = ivanov, petrova
-# A change of more rows than this waits for one of the approvers.
+# A change of more rows than this waits for one of the approvers. They have a page in
+# the browser, and a button there stops all agents at once. Without approve_over nothing
+# waits for them, and the button is there.
 #approve_over = 50
 #approvers = petrova
 # yes: make the server's role in the database now, as the user postgres of
@@ -538,10 +540,8 @@ def plan(sections, have, here):
             if not v.get("approvers") and not have["approvals"]:
                 stop("[%s %s]: approve_over needs approvers: who decides about the large changes" % (kind, name))
             a += ["--approve-over", v["approve_over"]]
-            if v.get("approvers"):
-                a += ["--approvers", ",".join(words(v["approvers"]))]
-        elif v.get("approvers"):
-            stop("[%s %s]: approvers go with approve_over: from how many rows a change waits for them" % (kind, name))
+        if v.get("approvers"):
+            a += ["--approvers", ",".join(words(v["approvers"]))]
         steps.append(("%s: agents and %s" % (name, {"postgres": "the database " + v.get("database", ""), "system": SYSTEMS.get(v.get("kind"), (v.get("kind"),))[0], "1c": "1C"}[kind]), a, [(kind, name, v)], ["esmcp-" + name]))
 
     chat = by.get("chat")
@@ -964,6 +964,21 @@ def behind(image, here):
     return "Open WebUI %s.%s.%s has known security holes: make a copy of the server, then sudo ./install-chat.sh --image %s" % (*old.groups(), now)
 
 
+def stopped():
+    """Кто и когда остановил агентов на странице одобрений (DECISIONS, п. 164); пусто — они работают."""
+    last = {}
+    try:
+        with open(VAR + "/esapprove/receipts/decisions.jsonl", encoding="utf-8") as f:
+            for line in f:
+                if '"step":"stop"' in line or '"step":"resume"' in line:
+                    last = json.loads(line)
+    except (OSError, ValueError):
+        pass
+    if last.get("step") != "stop":
+        return ""
+    return "ALL AGENTS ARE STOPPED by %s since %s: the button on that page lets them go on; " % ((last.get("body") or {}).get("by"), last.get("time", "")[:16].replace("T", " ") + " UTC")
+
+
 def status(have, here):
     if not any(have.values()):
         nothing("nothing of evidencestore is installed on this machine")
@@ -1001,7 +1016,7 @@ def status(have, here):
         row("manager's page", "esview", "https://%s:%d" % (host, port), port, True, "")
     if have["approvals"]:
         port = port_of(ETC + "/esapprove/approve.json", 8097)
-        row("approvals", "esapprove", "https://%s:%d" % (host, port), port, bool(load(ETC + "/esapprove/approve.json").get("tls_cert")), "last decision: " + ago(VAR + "/esapprove/receipts/decisions.jsonl*"))
+        row("approvals", "esapprove", "https://%s:%d" % (host, port), port, bool(load(ETC + "/esapprove/approve.json").get("tls_cert")), stopped() + "last decision: " + ago(VAR + "/esapprove/receipts/decisions.jsonl*"))
     for n in have["servers"]:
         conf = load("%s/esmcp/%s/mcp.json" % (ETC, n))
         port = port_of("%s/esmcp/%s/mcp.json" % (ETC, n), 0)
@@ -1311,6 +1326,14 @@ def questions(have, here):
             v["password_file"] = keep_key(name, "password", secret(ask, "Its password"))
         ask_people(ask, v, kind)
         out.append((kind, name, v))
+
+    # Кнопка «Остановить агентов» — на странице одобрений, одна на все серверы (DECISIONS, п. 164).
+    added = [v for kind, _, v in out if kind in ("postgres", "system", "1c")]
+    if added and not have["approvals"] and not any(v.get("approvers") for v in added):
+        print("\n   When something goes wrong, one button can stop every agent at all of these systems\n   at once: a page in the browser.")
+        if ask.yes("Set it up?", True):
+            manager = next((v["manager"] for kind, _, v in out if kind == "office"), "")
+            added[0]["approvers"] = ask.line("Who may press it? Logins with commas", manager, lambda a: required(a) or some_names(a), "director")
 
     if not have["chat"]:
         ask.head("A chat for the employees", "   Open WebUI behind the gateway, answered by the office's own model." if m else

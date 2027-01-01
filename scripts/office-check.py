@@ -345,6 +345,17 @@ check(code != 0 and "ALTER SYSTEM SET wal_level = logical" in text and not os.pa
 psql("ALTER SYSTEM SET wal_level = logical", "postgres")
 restart_pg()
 
+# Большие изменения человека не ждут — мастер предлагает одну кнопку «Остановить агентов»
+# (п. 164), и жмёт её первый руководитель. Человек не согласился — ничего не записано.
+code, text, left = talk([install], [
+    (r"^Names ", "localhost"), (r"^Which one \[1\]", ""), (r"login of the first manager", ""), (r"^Send private requests there", "n"),
+    (r"^Which one \[0\]", "1"), (r"^A short name", "pg"), (r"manager's page calls it", ""), (r"database's host", ""), (r"^Its port", ""), (r"name of the database", "shop"),
+    (r"tables agents work with", "public.orders"), (r"Make the server's role", "n"), (r"^Who may change data", "ivanov"), (r"^Should a person approve large", "n"), (r"^Which one \[0\]", ""),
+    (r"^Set it up\?", ""), (r"^Who may press it\? .*\[director\]", ""), (r"^Install it here", "n"), (r"^Install it\? ", ""), (r"^Install the graphs\? ", ""), (r"^The folder for the copies", ""), (r"^Start\?", "n")])
+check(code != 0 and "nothing is changed" in text and re.search(r"install-mcp\.sh --name pg .*--approvers director", text) and "--approve-over" not in text and
+      [q for q in left if q not in (r"^Install it\? ", r"^Install the graphs\? ")] == [] and not os.path.exists(ETC) and not os.path.exists(VAR),
+      "the wizard offers the button that stops all agents, and writes nothing before a yes")
+
 # 0а. Машина одного хранилища: офисный сервер — другой. Её программы обновляет та
 # же команда (P-1055), программа другого выпуска видна, а служба, заведённая
 # руками, названа: её не обновит никто, кроме того, кто её завёл (P-1054).
@@ -445,6 +456,17 @@ check(not ok and "https://gate.office.example:8097/" in text and psql("SELECT co
 ok, text = call(tokens["ivanov"], ports["jira"], "update_issue", {"key": "SUP-1", "fields": {"priority": "High"}})
 check(ok and ISSUES["SUP-1"]["priority"]["name"] == "High" and all(r["auth"] == "Basic " + login for r in SEEN if r["path"].startswith("/rest/")),
       "the agent changes an issue, with the key typed in the wizard: " + text[:120])
+# Кнопка «Остановить агентов» (п. 164): решает сидорова об одной базе, а стоит и Jira, где
+# одобрений не просят. Пустила — работают обе.
+page = {"Authorization": "Bearer " + sidorova.group(1), "Content-Type": "application/json"}
+check(fetch("https://localhost:8097/api/stop", page, json.dumps({"stop": True, "comment": "wrong prices"}))[0] == 200, "sidorova stops the agents on her page")
+for name, tool, args in (("pg-shop", "query", {"sql": "SELECT 1"}), ("jira", "get_issue", {"key": "SUP-1"})):
+    ok, text = call(tokens["ivanov"], ports[name], tool, args)
+    check(not ok and "sidorova has stopped all agents (" in text and '"wrong prices"' in text, "%s refuses, a read too: %s" % (name, text[:120]))
+code, text = run(install, "--status", quiet=True)
+check(code == 0 and re.search(r"^ok +approvals +.*ALL AGENTS ARE STOPPED by sidorova since 20\d\d-", text, re.M) is not None, "--status says who has stopped them")
+check(fetch("https://localhost:8097/api/stop", page, json.dumps({"stop": False}))[0] == 200 and call(tokens["ivanov"], ports["jira"], "get_issue", {"key": "SUP-1"})[0] and
+      call(tokens["ivanov"], ports["pg-shop"], "query", {"sql": "SELECT 1"})[0] and "STOPPED" not in run(install, "--status", quiet=True)[1], "she lets them go on, and both servers work")
 code, text = fetch("https://localhost:8443/openai/chat/completions", {"Content-Type": "application/json", "Authorization": "Bearer x", "X-Es-Token": tokens["ivanov"]},
                    json.dumps({"model": "gpt-5.2", "messages": [{"role": "user", "content": "the contract of Romashka LLP"}]}))
 check(code == 200 and "answered in the office" in text and json.loads(SEEN[-1]["body"])["model"] == "qwen3:8b", "a request with a word of the company is answered by the office's model")
@@ -582,9 +604,10 @@ write(own, json.dumps(description))
 code, text = run(install, "--answers", more, "--yes")
 check(code == 0 and active("esmcp-desk"), "the same answers and one more system: only it is new")
 after = pids()
-# Страница руководителя и хранилище о новом сервере узнают, остальные и не заметили.
+# Страница руководителя и хранилище о новом сервере узнают, остальные и не заметили. Страница
+# одобрений — тоже: её кнопка останавливает и его (п. 164).
 moved = sorted(u for u in before if after[u] != before[u])
-check(set(moved) <= {"esview", "escollect", "esstore"} and "Installed as the answers say, not touched:" in text, "the gateway and the servers that were there work on, not restarted; restarted: " + ", ".join(moved))
+check(set(moved) <= {"esview", "escollect", "esstore", "esapprove"} and "Installed as the answers say, not touched:" in text, "the gateway and the servers that were there work on, not restarted; restarted: " + ", ".join(moved))
 check(len(set(re.findall(r"the token of (a\.kim|b\.lee): estk_", text[text.rindex("Shown only once"):]))) == 2, "the tokens of the employees are at the end")
 f = json.loads(read(work + "/people/a.kim.essetup"))
 check([s.split(":")[0] for s in f["mcp"]] == ["pg-shop"], "an employee of the table has the server of their access in the file")

@@ -694,6 +694,12 @@ foreach ($unit in @("esgate", "esview")) {
     Grant $users "NT SERVICE\$unit" "R"
     Grant $tlsDir "NT SERVICE\$unit" "(OI)(CI)RX"
 }
+# Записки команд о том, кто поменял список сотрудников и правила (DECISIONS, п. 165): читает
+# их шлюз. Файлы — раньше записок: права новому файлу дала бы папка, а службам она закрыта.
+foreach ($f in @($users, (Join-Path $Data "rules.json"))) {
+    if (-not (Test-Path "$f.by")) { WriteText "$f.by" "" }
+    Grant "$f.by" "NT SERVICE\esgate" "R"
+}
 Grant $gateDir "NT SERVICE\esgate" "(OI)(CI)RX"
 foreach ($d in @("keys", "receipts", "log")) { Grant (Join-Path $gateDir $d) "NT SERVICE\esgate" "(OI)(CI)M" }
 # Ключ esreceipt создаёт со своим списком доступа, без наследования.
