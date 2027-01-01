@@ -58,8 +58,8 @@ const (
 
 // RulesCheck — проверка версии правил шлюзом с маршрутами routes
 // (policy.Options.Check): маршрут правила есть у шлюза; правилу с private
-// маршрут умеет уводить личное к локальной модели (у него есть private) или
-// сам ведёт к ней (local). У «*» — каждый маршрут.
+// маршрут умеет уводить личное к локальной модели (у него есть private) или ставить
+// вместо него метки (labels) — или сам ведёт к ней (local). У «*» — каждый маршрут.
 func RulesCheck(routes []Route) func(*policy.Rules) error {
 	byPath := map[string]Route{}
 	var names []string
@@ -79,11 +79,13 @@ func RulesCheck(routes []Route) func(*policy.Rules) error {
 				errs = append(errs, fmt.Sprintf("rule %d: route %s: the gateway has no such route (it has %s)", x.N, x.Route, strings.Join(names, ", ")))
 				continue
 			}
-			if x.Private == policy.PrivateLocal {
-				for _, r := range under {
-					if r.Private == nil && !r.Local {
-						errs = append(errs, fmt.Sprintf("rule %d: private %q, but the route %s has no private upstream (the local model) to send what is found to", x.N, x.Private, r.Path))
-					}
+			for _, r := range under {
+				switch {
+				case r.Local:
+				case x.Private == policy.PrivateLocal && r.Private == nil:
+					errs = append(errs, fmt.Sprintf("rule %d: private %q, but the route %s has no private upstream (the local model) to send what is found to", x.N, x.Private, r.Path))
+				case x.Private == policy.PrivateLabels && !r.Labels:
+					errs = append(errs, fmt.Sprintf("rule %d: private %q, but the route %s puts no labels in place of what is found: \"labels\": true at the route", x.N, x.Private, r.Path))
 				}
 			}
 		}

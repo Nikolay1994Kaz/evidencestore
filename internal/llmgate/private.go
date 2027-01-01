@@ -101,6 +101,8 @@ const capsMarker = "confidential"
 type Private struct {
 	// Finds — виды находок; пусто — DefaultFinds. Названные заменяют их, а не
 	// добавляются к ним.
+	// Маршрут с метками (Route.Labels) без названных видов ищет ещё и
+	// FindAttachment.
 	Finds []string
 	// Terms — слова компании (имена клиентов, кодовые названия): без учёта
 	// регистра, от 3 знаков.
@@ -128,6 +130,9 @@ type PrivateNote struct {
 	// Sticky — в этом запросе не нашлось, но его сеанс уже уходил к
 	// локальной модели.
 	Sticky bool `json:"sticky,omitempty"`
+	// Refused — найденного меткой не закрыть, а своей модели у маршрута нет: запрос
+	// никуда не ушёл (labels.go).
+	Refused bool `json:"refused,omitempty"`
 }
 
 // FindCount — вид находки и сколько раз.
@@ -573,6 +578,13 @@ type span struct {
 	// пусто у слов компании и пометок: их правило находит в любом тексте, и
 	// повтор их не ищется (echo).
 	val string
+	// Для метки на месте значения (labels.go): from и to — границы самого
+	// значения (у ИМЯ=значение — без имени, у слова компании — слово целиком),
+	// text — оно же, каким его читает человек, term — слово компании, по которому
+	// оно нашлось. from == to — места нет: слово видно только в тексте,
+	// восстановленном из чужой кодировки.
+	from, to   int
+	text, term string
 }
 
 // spans — всё личное в строке; находки, что перекрываются, — одна.
@@ -592,15 +604,15 @@ func (s *scanner) rawSpansAt(str string, depth int) []span {
 			continue
 		}
 		for _, m := range d.matches(str) {
-			whole := str[m[0]:m[1]]
-			check := whole
+			from, to := m[0], m[1]
 			if len(m) >= 4 && m[2] >= 0 {
-				check = str[m[2]:m[3]] // значение — в группе
+				from, to = m[2], m[3] // значение — в группе
 			}
+			check := str[from:to]
 			if d.valid != nil && !d.valid(check) {
 				continue
 			}
-			out = append(out, span{d.kind, m[0], m[1], check})
+			out = append(out, span{kind: d.kind, start: m[0], end: m[1], val: check, from: from, to: to, text: check})
 		}
 	}
 	if len(s.words) > 0 {
@@ -610,6 +622,7 @@ func (s *scanner) rawSpansAt(str string, depth int) []span {
 		if !sameLen {
 			orig = ""
 		}
+		var back []int32 // места нижнего регистра в str, когда он сдвинул байты
 		for _, w := range s.words {
 			for i := 0; ; {
 				j := strings.Index(lower[i:], w.lower)
@@ -621,13 +634,14 @@ func (s *scanner) rawSpansAt(str string, depth int) []span {
 				if !w.stands(lower, orig, a, b) {
 					continue
 				}
-				if !sameLen { // нижний регистр сдвинул байты: заменяется вся строка
-					a, b = 0, len(str)
-				}
-				out = append(out, span{kind: w.kind, start: a, end: b})
 				if !sameLen {
-					break
+					if back == nil {
+						back = lowerBack(str, len(lower))
+					}
+					a, b = int(back[a]), int(back[b])
 				}
+				from, to := wordAround(str, a, b)
+				out = append(out, span{kind: w.kind, start: a, end: b, from: from, to: to, text: str[from:to], term: w.lower})
 			}
 		}
 		// Текст UTF-8, прочитанный как Windows-1251 («РўРћРћ» вместо «ТОО»):
@@ -642,18 +656,55 @@ func (s *scanner) rawSpansAt(str string, depth int) []span {
 		}
 	}
 	for _, m := range s.prints.Find(str, s.on[FindListed], s.on[FindTemplate]) {
-		out = append(out, span{kind: m.Kind, start: m.Start, end: m.End})
+		out = append(out, span{kind: m.Kind, start: m.Start, end: m.End, from: m.Start, to: m.End, text: str[m.Start:m.End]})
 	}
 	// Текст в тексте: то же — в раскрытом виде строки, находки — на местах
 	// исходной (P-731).
 	if depth < maxUnescape {
 		if un, sh, ok := unescaped(str); ok {
 			for _, x := range s.rawSpansAt(un, depth+1) {
-				out = append(out, span{x.kind, origStart(sh, x.start), origEnd(sh, x.end), x.val})
+				x.start, x.end = origStart(sh, x.start), origEnd(sh, x.end)
+				if x.from < x.to {
+					x.from, x.to = origStart(sh, x.from), origEnd(sh, x.to)
+				}
+				out = append(out, x)
 			}
 		}
 	}
 	return out
+}
+
+// lowerBack — откуда в str взялся каждый байт её нижнего регистра длиной n: у
+// «İ» и знака кельвина строчная короче заглавной, и место слова в нижнем
+// регистре — уже не его место в строке. Последним — конец строки.
+func lowerBack(str string, n int) []int32 {
+	back := make([]int32, 0, n+1)
+	for i, r := range str {
+		for range utf8.RuneLen(unicode.ToLower(r)) {
+			back = append(back, int32(i))
+		}
+	}
+	return append(back, int32(len(str)))
+}
+
+// wordAround — слово str, внутри которого стоит str[a:b]: основу слова («ромашк»)
+// выбирает администратор, а в тексте она с окончанием.
+func wordAround(str string, a, b int) (from, to int) {
+	for a > 0 {
+		r, n := utf8.DecodeLastRuneInString(str[:a])
+		if !wordRune(r) {
+			break
+		}
+		a -= n
+	}
+	for b < len(str) {
+		r, n := utf8.DecodeRuneInString(str[b:])
+		if !wordRune(r) {
+			break
+		}
+		b += n
+	}
+	return a, b
 }
 
 // mergeSpans — находки по началу; одно место, найденное двумя правилами, —
@@ -1553,11 +1604,13 @@ func (s *sticky) mark(session string, now time.Time) {
 	s.seen[session] = now
 }
 
-// privacy — проверка личного шлюза.
+// privacy — проверка личного шлюза. labels — она же у маршрутов с метками: что в картинке
+// или файле, шлюзу не прочесть, и без слова администратора (Private.Finds) облаку они там
+// не уходят (labels.go).
 type privacy struct {
-	sc     *scanner
-	key    string
-	sticky *sticky
+	sc, labels *scanner
+	key        string
+	sticky     *sticky
 }
 
 func newPrivacy(p Private) (*privacy, error) {
@@ -1565,23 +1618,37 @@ func newPrivacy(p Private) (*privacy, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(p.Finds) == 0 {
+		p.Finds = append(slices.Clone(DefaultFinds), FindAttachment)
+	}
+	labels, err := newScanner(p)
+	if err != nil {
+		return nil, err
+	}
 	ttl := p.Sticky
 	if ttl == 0 {
 		ttl = defaultSticky
 	}
-	return &privacy{sc: sc, key: p.Key, sticky: &sticky{ttl: ttl, seen: map[string]time.Time{}}}, nil
+	return &privacy{sc: sc, labels: labels, key: p.Key, sticky: &sticky{ttl: ttl, seen: map[string]time.Time{}}}, nil
 }
 
-// decide — уходит ли запрос к локальной модели; nil — нет. e — значения,
-// найденные в теле (echo), nil — их нет.
-func (p *privacy) decide(body []byte, encoding, session string, now time.Time) (note *PrivateNote, e *echo) {
-	note = &PrivateNote{}
-	e = &echo{}
+// of — проверка маршрута r.
+func (p *privacy) of(r *Route) *scanner {
+	if r.Labels {
+		return p.labels
+	}
+	return p.sc
+}
+
+// find — что личного в теле запроса и какие значения (echo; nil — их нет). Тело,
+// которое не прочесть, — находка.
+func (s *scanner) find(body []byte, encoding string) (note *PrivateNote, e *echo) {
+	note, e = &PrivateNote{}, &echo{}
 	switch {
 	case encoding != "":
 		note.Found = []FindCount{{reasonCompressed, 1}}
 	default:
-		counts, ok := p.sc.walk(body, e)
+		counts, ok := s.walk(body, e)
 		if !ok {
 			note.Found = []FindCount{{reasonUnreadable, 1}}
 		}
@@ -1592,6 +1659,13 @@ func (p *privacy) decide(body []byte, encoding, session string, now time.Time) (
 	if e.empty() {
 		e = nil
 	}
+	return note, e
+}
+
+// decide — уходит ли запрос маршрута r к локальной модели; nil — нет. e — значения,
+// найденные в теле (echo), nil — их нет.
+func (p *privacy) decide(r *Route, body []byte, encoding, session string, now time.Time) (note *PrivateNote, e *echo) {
+	note, e = p.of(r).find(body, encoding)
 	if len(note.Found) == 0 {
 		if !p.sticky.has(session, now) {
 			return nil, nil

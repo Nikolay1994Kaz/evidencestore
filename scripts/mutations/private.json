@@ -517,8 +517,8 @@
   {
    "name": "A87 значения запроса не собираются",
    "file": "internal/llmgate/private.go",
-   "old": "\t\tcounts, ok := p.sc.walk(body, e)\n",
-   "new": "\t\tcounts, ok := p.sc.walk(body, nil)\n"
+   "old": "\t\tcounts, ok := s.walk(body, e)\n",
+   "new": "\t\tcounts, ok := s.walk(body, nil)\n"
   },
   {
    "name": "A88 короткое значение (6–7 знаков) не ищется",
@@ -553,8 +553,8 @@
   {
    "name": "A93 текст вопроса без повторов значений из прошлых ходов",
    "file": "internal/llmgate/llmgate.go",
-   "old": "g.privacy.sc.redactClip(text, parsed.TextCut, g.cfg.MaxText, ex.echo)",
-   "new": "g.privacy.sc.redactClip(text, parsed.TextCut, g.cfg.MaxText, nil)"
+   "old": "g.privacy.of(t.route).redactClip(text, parsed.TextCut, g.cfg.MaxText, ex.echo)",
+   "new": "g.privacy.of(t.route).redactClip(text, parsed.TextCut, g.cfg.MaxText, nil)"
   },
   {
    "name": "A94 ответ локальной модели без повторов (P-704 как было)",

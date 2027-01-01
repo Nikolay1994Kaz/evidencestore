@@ -22,7 +22,7 @@ func echoOf(t *testing.T, body string) (*PrivateNote, *echo, *scanner) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	note, e := p.decide([]byte(body), "", "s-1", time.Unix(1_800_000_000, 0))
+	note, e := p.decide(&Route{}, []byte(body), "", "s-1", time.Unix(1_800_000_000, 0))
 	return note, e, p.sc
 }
 
@@ -78,16 +78,16 @@ func TestPrivateEchoOnlyWithFindsAndBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Unix(1_800_000_000, 0)
-	if note, e := p.decide([]byte(`{"messages":[{"role":"user","content":"привет"}]}`), "", "s-1", now); note != nil || e != nil {
+	if note, e := p.decide(&Route{}, []byte(`{"messages":[{"role":"user","content":"привет"}]}`), "", "s-1", now); note != nil || e != nil {
 		t.Errorf("nothing found: %+v %v", note, e)
 	}
-	if note, e := p.decide([]byte(`{"messages":[{"role":"user","content":"ИИН 900101300017"}]}`), "", "s-1", now); note == nil || e == nil {
+	if note, e := p.decide(&Route{}, []byte(`{"messages":[{"role":"user","content":"ИИН 900101300017"}]}`), "", "s-1", now); note == nil || e == nil {
 		t.Errorf("an IIN: %+v %v", note, e)
 	}
-	if note, e := p.decide([]byte(`{"messages":[{"role":"user","content":"привет"}]}`), "", "s-1", now); note == nil || !note.Sticky || e != nil {
+	if note, e := p.decide(&Route{}, []byte(`{"messages":[{"role":"user","content":"привет"}]}`), "", "s-1", now); note == nil || !note.Sticky || e != nil {
 		t.Errorf("the same session: %+v %v", note, e)
 	}
-	if note, e := p.decide([]byte("\x28\xb5\x2f\xfd"), "zstd", "s-2", now); note == nil || e != nil {
+	if note, e := p.decide(&Route{}, []byte("\x28\xb5\x2f\xfd"), "zstd", "s-2", now); note == nil || e != nil {
 		t.Errorf("compressed: %+v %v", note, e)
 	}
 

@@ -28,8 +28,8 @@
   {
    "name": "R4 находка раскрытого вида кончается началом следующей записи",
    "file": "internal/llmgate/private.go",
-   "old": "origStart(sh, x.start), origEnd(sh, x.end), x.val}",
-   "new": "origStart(sh, x.start), origStart(sh, x.end), x.val}"
+   "old": "x.start, x.end = origStart(sh, x.start), origEnd(sh, x.end)",
+   "new": "x.start, x.end = origStart(sh, x.start), origStart(sh, x.end)"
   },
   {
    "name": "R5 начало внутри раскрытой записи — её конец",
@@ -172,20 +172,20 @@
   {
    "name": "C1 проверка выключена, а предупреждения нет (P-735)",
    "file": "cmd/esgate/main.go",
-   "old": "return !privateUsed(cfg) && !marksPrivate(cfg) }",
-   "new": "return false }"
+   "old": "\treturn !privateUsed(cfg) && !labelsUsed(cfg) && !marksPrivate(cfg)",
+   "new": "\treturn false"
   },
   {
    "name": "C2 предупреждение и при маршруте с локальной моделью",
    "file": "cmd/esgate/main.go",
-   "old": "return !privateUsed(cfg) && !marksPrivate(cfg) }",
-   "new": "return !marksPrivate(cfg) }"
+   "old": "\treturn !privateUsed(cfg) && !labelsUsed(cfg) && !marksPrivate(cfg)",
+   "new": "\treturn !marksPrivate(cfg)"
   },
   {
    "name": "C3 предупреждение и там, где личное помечается",
    "file": "cmd/esgate/main.go",
-   "old": "return !privateUsed(cfg) && !marksPrivate(cfg) }",
-   "new": "return !privateUsed(cfg) }"
+   "old": "\treturn !privateUsed(cfg) && !labelsUsed(cfg) && !marksPrivate(cfg)",
+   "new": "\treturn !privateUsed(cfg) && !labelsUsed(cfg)"
   },
   {
    "name": "C4 ключ локальной модели — с меткой BOM (P-737)",

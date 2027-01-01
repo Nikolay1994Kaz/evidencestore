@@ -1,0 +1,315 @@
+{
+ "packages": [
+  "./internal/llmgate/"
+ ],
+ "run": "^Test(Label)",
+ "note": "Значения на месте меток в ответе облака (DECISIONS, п. 163): как узнаётся метка, куда значение не встаёт и что происходит с потоком, который приходит кусками.",
+ "mutations": [
+  {
+   "name": "B1 слово метки с окончанием — не метка",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "utf8.RuneCountInString(tail) <= 3",
+   "new": "tail == \"\""
+  },
+  {
+   "name": "B2 слово метки с любым хвостом",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "utf8.RuneCountInString(tail) <= 3",
+   "new": "utf8.RuneCountInString(tail) <= 99"
+  },
+  {
+   "name": "B3 «СЧЁТ» и «СЧЕТ» — разное",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tw = strings.ReplaceAll(strings.ToUpper(w), \"Ё\", \"Е\")\n",
+   "new": "\tw = strings.ToUpper(w)\n"
+  },
+  {
+   "name": "B4 без скобок — любым регистром",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\tif w == x.ru || w == x.en {",
+   "new": "\t\tif strings.ToUpper(w) == x.ru || strings.ToUpper(w) == x.en {"
+  },
+  {
+   "name": "B5 длинное тире — не тире",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\treturn r == '-' || r == '_' || r >= '\\u2010' && r <= '\\u2015' || r == '\\u2212'",
+   "new": "\treturn r == '-' || r == '_'"
+  },
+  {
+   "name": "B6 скобка с обратной чертой — не скобка",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tif strings.HasPrefix(s, `\\`) {\n",
+   "new": "\tif false {\n"
+  },
+  {
+   "name": "B7 одна обратная черта — метка",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tcase i > 0:\n\t\treturn none, 0, false\n\t}\n\tif bracket {",
+   "new": "\t}\n\tif bracket {"
+  },
+  {
+   "name": "B8 скобки 【】 — не скобки",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tcase strings.HasPrefix(s[i:], \"【\"):\n\t\ti, bracket = i+len(\"【\"), true\n",
+   "new": ""
+  },
+  {
+   "name": "B9 «[ИИН1]» — метка",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t} else if gap == i { // «[ИИН1]» и «[карта мира]»\n\t\treturn none, 0, false\n\t}",
+   "new": "\t} else if gap == i {\n\t}"
+  },
+  {
+   "name": "B11 написание .2 не узнано",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\tif n := number(4); n > 0 {\n\t\t\tref.form, size = n, i\n",
+   "new": "\t\tif n := number(4); n > 0 {\n\t\t\tsize = i\n"
+  },
+  {
+   "name": "B12 «ИИН-1а» — метка",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\tif r, _ := utf8.DecodeRuneInString(s[i:]); wordRune(r) {\n\t\t\treturn none, 0, false\n\t\t}\n\t\treturn ref, size, false",
+   "new": "\t\treturn ref, size, false"
+  },
+  {
+   "name": "B13 слово с меткой внутри — метка",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tif !unicode.IsUpper(r) || wordRune(prev) {",
+   "new": "\tif !unicode.IsUpper(r) {"
+  },
+  {
+   "name": "B14 значение встаёт в адрес",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\tif size > 0 && inAddress(t.before+text[:i]) {",
+   "new": "\t\t\tif false {"
+  },
+  {
+   "name": "B15 адрес из прошлых кусков забыт",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\tif size > 0 && inAddress(t.before+text[:i]) {",
+   "new": "\t\t\tif size > 0 && inAddress(text[:i]) {"
+  },
+  {
+   "name": "B16 кусок перед ждущей меткой для адреса забыт",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\t\tt.rest, t.before = text[i:], addressTail(t.before+text[:i])",
+   "new": "\t\t\t\tt.rest = text[i:]"
+  },
+  {
+   "name": "B17 кусок без метки для адреса забыт",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tt.before = addressTail(t.before + text)\n",
+   "new": "\tt.before = \"\"\n"
+  },
+  {
+   "name": "B18 адрес без схемы — не адрес",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "(?:\\b(?:https?|wss?|ftp):|^|[^a-z0-9+.:\\-])[/\\\\]{2}",
+   "new": "\\b(?:https?|wss?|ftp):[/\\\\]{2}"
+  },
+  {
+   "name": "B19 строка подключения — адрес сайта",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "(?:\\b(?:https?|wss?|ftp):|^|[^a-z0-9+.:\\-])[/\\\\]{2}",
+   "new": "[/\\\\]{2}"
+  },
+  {
+   "name": "B20 адрес с обратными чертами — не адрес",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "(?:\\b(?:https?|wss?|ftp):|^|[^a-z0-9+.:\\-])[/\\\\]{2}",
+   "new": "(?:\\b(?:https?|wss?|ftp):|^|[^a-z0-9+.:\\-])//"
+  },
+  {
+   "name": "B21 тег с пробелами кончается на пробеле",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tif at := strings.LastIndexByte(text, '<'); at >= 0 && openTag.MatchString(text[at:]) {",
+   "new": "\tif at := strings.LastIndexByte(text, '<'); false {"
+  },
+  {
+   "name": "B22 от длинного адреса остаётся конец",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\treturn text[:min(len(text), 4096)]",
+   "new": "\treturn text[max(0, len(text)-4096):]"
+  },
+  {
+   "name": "B23 метка, которой не было, — первая",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\t\tif v := b.values[labelRef{name: ref.name, n: ref.n}]; v != nil {",
+   "new": "\t\t\t\tv := b.values[labelRef{name: ref.name, n: ref.n}]\n\t\t\t\tif v == nil {\n\t\t\t\t\tv = b.order[0]\n\t\t\t\t}\n\t\t\t\tif v != nil {"
+  },
+  {
+   "name": "B24 написание, которого не было, роняет ответ",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\t\t\tif ref.form > len(v.forms) {",
+   "new": "\t\t\t\t\tif false {"
+  },
+  {
+   "name": "B25 «ИИН-1.5»: точка с цифрой съедена",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\t\t\t\tif wordRune(r) {\n\t\t\t\t\t\t\tsize = strings.IndexByte(text[i:], '.') // «ИИН-1.5»: точка — уже не метка\n\t\t\t\t\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "B26 не то написание",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "write(v.forms[ref.form-1])",
+   "new": "write(v.forms[0])"
+  },
+  {
+   "name": "B27 возвращённое не сосчитано",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\t\t\tb.back.Add(1)\n",
+   "new": ""
+  },
+  {
+   "name": "B28 кавычка значения ломает аргументы",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\treturn b.put(&labelText{prev: ' '}, text, true, inJSON)",
+   "new": "\treturn b.put(&labelText{prev: ' '}, text, true, asIs)"
+  },
+  {
+   "name": "B29 кавычка значения ломает ответ JSON",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tif t := strings.TrimSpace(text); t != \"\" && (t[0] == '{' || t[0] == '[') {",
+   "new": "\tif t := strings.TrimSpace(text); false && t != \"\" {"
+  },
+  {
+   "name": "B30 сжатый ответ правится",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tif ex.labels == nil || resp.Header.Get(\"Content-Encoding\") != \"\" {",
+   "new": "\tif ex.labels == nil {"
+  },
+  {
+   "name": "B31 поток без типа — не поток",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tcase ct == \"text/event-stream\", ct == \"\" && ex.stream:",
+   "new": "\tcase ct == \"text/event-stream\":"
+  },
+  {
+   "name": "B32 ответ целиком — с метками",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tcase ct == \"application/json\":\n\t\treturn &labelJSON{rc: resp.Body, book: ex.labels}\n",
+   "new": ""
+  },
+  {
+   "name": "B33 длинный ответ обрезан",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\tb.out = io.MultiReader(bytes.NewReader(raw), b.rc)\n",
+   "new": "\t\t\tb.out = bytes.NewReader(raw)\n"
+  },
+  {
+   "name": "B34 обрыв ответа целиком не виден",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\tb.out = io.MultiReader(bytes.NewReader(raw), errReader{err})\n",
+   "new": "\t\t\tb.out = bytes.NewReader(raw)\n"
+  },
+  {
+   "name": "B35 аргументы ответа целиком — как текст",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tif t.path[len(t.path)-1] == \"arguments\" {\n\t\ts = b.arguments(t.text)",
+   "new": "\tif false {\n\t\ts = b.arguments(t.text)"
+  },
+  {
+   "name": "B36 конец потока теряет ждавшее",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\tb.out = append(append(b.out, b.flush(-1)...), b.line...) // хвост",
+   "new": "\t\t\tb.out = append(b.out, b.line...) // хвост"
+  },
+  {
+   "name": "B37 конец потока теряет начатую строку",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\tb.out = append(append(b.out, b.flush(-1)...), b.line...) // хвост",
+   "new": "\t\t\tb.out = append(b.out, b.flush(-1)...) // хвост"
+  },
+  {
+   "name": "B38 длинная строка без предела",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\tif len(b.line) > maxNoteLine && !b.plain {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "B39 [DONE] раньше ждавшего",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tcase string(data) == \"[DONE]\":\n\t\tb.out = append(b.out, b.flush(-1)...)\n",
+   "new": "\tcase string(data) == \"[DONE]\":\n"
+  },
+  {
+   "name": "B40 куску вдогонку нет id и модели",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\tb.head = c.labelHead\n",
+   "new": "\t\t_ = c.labelHead\n"
+  },
+  {
+   "name": "B41 второй choices роняет поток",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\tif i >= len(c.Choices) { // второй choices в том же объекте\n\t\t\treturn \"\", false\n\t\t}\n",
+   "new": "\t\tif i >= len(c.Choices) { // второй choices в том же объекте\n\t\t\ti = len(c.Choices)\n\t\t}\n"
+  },
+  {
+   "name": "B42 кусок с причиной остановки ждёт",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\ts := b.book.put(&h.text, t.text, ends, asIs)",
+   "new": "\t\t\ts := b.book.put(&h.text, t.text, false, asIs)"
+  },
+  {
+   "name": "B43 размышления — с метками",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "var labelFields = []string{\"content\", \"refusal\", \"reasoning_content\", \"reasoning\"}",
+   "new": "var labelFields = []string{\"content\"}"
+  },
+  {
+   "name": "B44 аргументы идут кусками, с метками",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\tif h.args = append(h.args, t.text...); !ends {\n\t\t\t\treturn \"\", t.text != \"\"\n\t\t\t}",
+   "new": "\t\t\tif !ends {\n\t\t\t\treturn \"\", false\n\t\t\t}\n\t\t\th.args = append(h.args, t.text...)"
+  },
+  {
+   "name": "B45 вызов без номера ждёт вечно",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\tif no == \"\" { // без номера вызов приходит целиком\n\t\t\t\ts := b.book.arguments(t.text)\n\t\t\t\treturn s, s != t.text\n\t\t\t}\n",
+   "new": "\t\t\tif no == \"\" { // без номера вызов приходит целиком\n\t\t\t\treturn t.text, false\n\t\t\t}\n"
+  },
+  {
+   "name": "B46 ждавшее уходит после причины остановки",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\t\tb.out = append(b.out, b.flush(ch.Index)...)\n",
+   "new": "\t\t\t_ = ch.Index\n"
+  },
+  {
+   "name": "B47 два варианта ответа — в одном",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\tif h.choice == choice && h.field == field && h.call == call {",
+   "new": "\t\tif h.field == field && h.call == call {"
+  },
+  {
+   "name": "B48 ответ и размышления — в одном",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\tif h.choice == choice && h.field == field && h.call == call {",
+   "new": "\t\tif h.choice == choice && h.call == call {"
+  },
+  {
+   "name": "B49 аргументы двух вызовов — в одном",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\tif h.choice == choice && h.field == field && h.call == call {",
+   "new": "\t\tif h.choice == choice && h.field == field {"
+  },
+  {
+   "name": "B50 причина остановки одного варианта кончает другой",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\t\tif choice >= 0 && h.choice != choice {\n\t\t\tcontinue\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "B51 кусок без метки пересобран",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "\tif bytes.Equal(out, data) {\n\t\tb.out = append(b.out, line...)\n\t\treturn\n\t}\n",
+   "new": "\tif bytes.Equal(out, data) {\n\t\tb.out = append(append(b.out, \"data: \"...), out...)\n\t\treturn\n\t}\n"
+  },
+  {
+   "name": "B52 перевод строки события потерян",
+   "file": "internal/llmgate/labels_answer.go",
+   "old": "line[len(bytes.TrimRight(line, \"\\r\\n\")):]...)",
+   "new": "[]byte(\"\\n\")...)"
+  }
+ ]
+}

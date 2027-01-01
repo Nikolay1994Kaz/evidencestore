@@ -1,0 +1,459 @@
+{
+ "packages": [
+  "./internal/llmgate/"
+ ],
+ "run": "^Test(Label|EachJSON|EditJSON|RewriteJSON)",
+ "note": "Метки вместо личного в облаке (DECISIONS, п. 163): какую метку получает значение, что в запросе меняется, чего меткой не закрыть и что об этом говорят квитанции, метрики и чат.",
+ "mutations": [
+  {
+   "name": "L1 номера меток не растут",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\t\tb.last[key.name]++\n",
+   "new": ""
+  },
+  {
+   "name": "L2 восьмёрка и +7 — два телефона",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tif p.kind == FindPhone && strings.HasPrefix(d, \"8\") {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "L3 другое написание — та же метка",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tif form > 1 {",
+   "new": "\tif form > 9 {"
+  },
+  {
+   "name": "L4 номер договора — «ИМЯ»",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tif digits >= letters {",
+   "new": "\tif false {"
+  },
+  {
+   "name": "L5 имя без окончания — другое имя",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\treturn fingerprint.Key(p.text)\n\tcase FindEmail:",
+   "new": "\t\tfingerprint.Key(p.text)\n\t\treturn p.text\n\tcase FindEmail:"
+  },
+  {
+   "name": "L6 слово компании с окончанием — другое слово",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\treturn p.term\n",
+   "new": "\t\treturn p.text\n"
+  },
+  {
+   "name": "L7 меткам нет предела",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tif len(b.byText) >= maxLabels {",
+   "new": "\t\tif false {"
+  },
+  {
+   "name": "L8 повтор значения без правила остаётся",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tif len(b.repeat) == 0 {\n\t\treturn nil\n\t}",
+   "new": "\treturn nil"
+  },
+  {
+   "name": "L9 повтор в раскрытом виде остаётся",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tif depth < maxUnescape {\n\t\tif un, sh, ok := unescaped(str); ok {\n\t\t\tfor _, p := range b.repeats",
+   "new": "\tif false {\n\t\tif un, sh, ok := unescaped(str); ok {\n\t\t\tfor _, p := range b.repeats"
+  },
+  {
+   "name": "L10 короткий повтор раньше длинного",
+   "file": "internal/llmgate/labels.go",
+   "old": "return cmp.Compare(want, have) }",
+   "new": "return cmp.Compare(have, want) }"
+  },
+  {
+   "name": "L11 перекрытые места — две метки",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tif n := len(out); n > 0 && p.from < out[n-1].to {",
+   "new": "\t\tif n := len(out); false {"
+  },
+  {
+   "name": "L12 от перекрытого места остаётся хвост",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\t\tif last := &out[n-1]; p.to > last.to {",
+   "new": "\t\t\tif last := &out[n-1]; false {"
+  },
+  {
+   "name": "L13 тело, которое не JSON, — чистое",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tif !eachJSON(body, r.find) {\n\t\tr.blocked[reasonUnreadable] = true\n\t}",
+   "new": "\teachJSON(body, r.find)"
+  },
+  {
+   "name": "L14 что открыла метка, не проверено",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tif !eachJSON(body, r.find) {\n\t\t\tr.blocked[reasonUnreadable] = true\n\t\t}\n\t\tif len(r.blocked) > 0 {\n\t\t\treturn nil\n\t\t}\n\t}\n\tif !r.messages",
+   "new": "\t}\n\tif !r.messages"
+  },
+  {
+   "name": "L15 старое — новое",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tif r.where[f.Kind] > r.answered+1 {",
+   "new": "\t\tif r.where[f.Kind] >= 0 {"
+  },
+  {
+   "name": "L16 метка вместо имени инструмента",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tcase \"name\", \"id\", \"tool_call_id\", \"role\", \"type\":\n\t\treturn true\n\t}",
+   "new": "\t}"
+  },
+  {
+   "name": "L17 имя модели — личное",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tif t.at(\"model\") {\n\t\treturn\n\t}\n\tswitch t.kind {",
+   "new": "\tswitch t.kind {"
+  },
+  {
+   "name": "L18 личное в ключе проходит",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tcase tokKey, tokNumber:\n\t\tr.block",
+   "new": "\tcase tokNumber:\n\t\tr.block"
+  },
+  {
+   "name": "L19 личное числом проходит",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tcase tokKey, tokNumber:\n\t\tr.block",
+   "new": "\tcase tokKey:\n\t\tr.block"
+  },
+  {
+   "name": "L20 звук уходит",
+   "file": "internal/llmgate/labels.go",
+   "old": "t.path[n-2] == \"input_audio\" && t.path[n-1] == \"data\" && r.sc.on[FindAttachment]",
+   "new": "false"
+  },
+  {
+   "name": "L21 картинка уходит",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tif r.sc.on[FindAttachment] {\n\t\t\tr.blocked[FindAttachment] = true\n\t\t}\n\t\tr.block(r.sc.spans(head))",
+   "new": "\t\tr.block(r.sc.spans(head))"
+  },
+  {
+   "name": "L22 личное в документе data: уходит",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tif t, ok := textIn(payload); ok {\n\t\t\tr.block(r.sc.spans(t))\n\t\t}",
+   "new": "\t\t_ = payload"
+  },
+  {
+   "name": "L23 личное в base64 уходит",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tif t, ok := textIn(v); ok {\n\t\t\tr.block(r.sc.spans(t))\n\t\t}\n\t\tif len(v) >= blobMin {",
+   "new": "\t\tif len(v) >= blobMin {"
+  },
+  {
+   "name": "L24 гриф закрыт меткой",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tif _, ok := labelOf[x.kind]; !ok || x.from >= x.to || part {",
+   "new": "\t\tif x.from >= x.to || part {"
+  },
+  {
+   "name": "L25 номер метки — вплотную к словам текста",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\t\tr.book.last[i] = n + labelAway",
+   "new": "\t\t\tr.book.last[i] = n"
+  },
+  {
+   "name": "L26 строки модели нет в указаниях",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tcase first && t.kind == tokString && r.instructed():",
+   "new": "\t\tcase false:"
+  },
+  {
+   "name": "L27 строки модели нет в указаниях из частей",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tcase first && t.kind == tokClose && t.array && r.instructed():",
+   "new": "\t\tcase false:"
+  },
+  {
+   "name": "L28 запятая в пустом массиве указаний",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\t\tif !emptyBefore(body, t.start) {",
+   "new": "\t\t\tif true {"
+  },
+  {
+   "name": "L29 разговор без указаний — без строки",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tcase t.at(\"messages\") && t.kind == tokOpen && t.array && !r.instructed():",
+   "new": "\t\tcase false:"
+  },
+  {
+   "name": "L30 запятая в пустом разговоре",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\t\tif !emptyAfter(body, t.end) {",
+   "new": "\t\t\tif true {"
+  },
+  {
+   "name": "L31 тело без messages уходит",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tif !r.messages { // строке модели некуда встать: это не запрос Chat Completions\n\t\tr.blocked[reasonUnreadable] = true\n\t\treturn nil\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "L32 указания developer — не указания",
+   "file": "internal/llmgate/labels.go",
+   "old": "\treturn (r.role == \"system\" || r.role == \"developer\") && r.content != 0",
+   "new": "\treturn r.role == \"system\" && r.content != 0"
+  },
+  {
+   "name": "L33 указания без текста — указания",
+   "file": "internal/llmgate/labels.go",
+   "old": "\treturn (r.role == \"system\" || r.role == \"developer\") && r.content != 0",
+   "new": "\treturn r.role == \"system\" || r.role == \"developer\""
+  },
+  {
+   "name": "L34 повторы не закрыты",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tall := slices.Concat(r.places[t.start], r.book.repeats(v, 0))",
+   "new": "\tall := slices.Clone(r.places[t.start])"
+  },
+  {
+   "name": "L35 сколько мест закрыто — не сосчитано",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tr.counts[p.kind]++\n",
+   "new": "\t\tr.counts[p.kind] = 1\n"
+  },
+  {
+   "name": "L36 находка на краю метки — под меткой",
+   "file": "internal/llmgate/labels.go",
+   "old": "!ok || x.from >= x.to || part {",
+   "new": "!ok || x.from >= x.to || part && false {"
+  },
+  {
+   "name": "L37 слово самой метки — личное",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tif own {\n\t\t\tcontinue\n\t\t}\n",
+   "new": "\t\t_ = own\n"
+  },
+  {
+   "name": "L38 открытое меткой — сразу отказ",
+   "file": "internal/llmgate/labels.go",
+   "old": "if round > labelRounds ||",
+   "new": "if round > 1 ||"
+  },
+  {
+   "name": "L39 модель не знает о двух написаниях",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tif len(v.forms) > 1 {\n\t\t\ttwice",
+   "new": "\t\tif false {\n\t\t\ttwice"
+  },
+  {
+   "name": "L40 модель не знает об инструментах",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tif r.tools {\n\t\tparts",
+   "new": "\tif false {\n\t\tparts"
+  },
+  {
+   "name": "L41 сжатое тело — метками",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tif t.route.Labels && enc == \"\" && t.ep.kind == kindChat",
+   "new": "\tif t.route.Labels && t.ep.kind == kindChat"
+  },
+  {
+   "name": "L42 метки и не в Chat Completions",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tif t.route.Labels && enc == \"\" && t.ep.kind == kindChat",
+   "new": "\tif t.route.Labels && enc == \"\""
+  },
+  {
+   "name": "L43 разговор своей модели возвращается в облако",
+   "file": "internal/llmgate/labels.go",
+   "old": " && !(own && p.sticky.has(ex.session, ex.start)) {",
+   "new": " {"
+  },
+  {
+   "name": "L44 метки всегда по-русски",
+   "file": "internal/llmgate/labels.go",
+   "old": "label(body, g.cfg.ChatLanguage == \"ru\")",
+   "new": "label(body, true)"
+  },
+  {
+   "name": "L45 не закрытое меткой уходит в облако",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tnote.Refused = !own\n",
+   "new": "\t\tnote = nil\n"
+  },
+  {
+   "name": "L46 отказ и при своей модели",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tnote.Refused = !own\n",
+   "new": "\t\tnote.Refused = true\n"
+  },
+  {
+   "name": "L47 отказ без квитанций",
+   "file": "internal/llmgate/labels.go",
+   "old": "\tg.recordRefusal(ex, rb, whyPrivate)\n",
+   "new": ""
+  },
+  {
+   "name": "L48 отказ не говорит, что мешает",
+   "file": "internal/llmgate/labels.go",
+   "old": "\t\tkinds = l.blocked\n",
+   "new": "\t\tkinds = nil\n"
+  },
+  {
+   "name": "L49 в квитанции — сам вопрос (с личным)",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\tparsed.Text, parsed.TextCut = p.Text, p.TextCut\n",
+   "new": "\t\t\t_ = p\n"
+  },
+  {
+   "name": "L50 в квитанции — хэш вопроса с личным",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tsum = sha256.Sum256(send)\n",
+   "new": ""
+  },
+  {
+   "name": "L51 в квитанции — размер вопроса с личным",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif ex.labels != nil { // хэш присланного",
+   "new": "\tif false { // хэш присланного"
+  },
+  {
+   "name": "L52 пометки нет",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\tex.hidden = hid.fresh\n",
+   "new": "\t\t\tex.hidden = nil\n"
+  },
+  {
+   "name": "L53 проверкам нет конца",
+   "file": "internal/llmgate/labels.go",
+   "old": "if round > labelRounds ||",
+   "new": "if"
+  },
+  {
+   "name": "L54 квитанция ответа не говорит, сколько возвращено",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\trb.Restored = ex.labels.back.Load()\n",
+   "new": "\t\t\trb.Restored = 0\n"
+  },
+  {
+   "name": "L55 метрика не считает закрытое",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\t\tg.stats.add(&g.stats.labelled, f.Kind)\n",
+   "new": "\t\t\t_ = f\n"
+  },
+  {
+   "name": "L56 метрика считает и не ушедшее",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tif len(ex.labelled) > 0 && ex.left {",
+   "new": "\tif len(ex.labelled) > 0 {"
+  },
+  {
+   "name": "L57 метки — личное, ушедшее в облако",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\tmarks := allowed && t.route.Private == nil && !t.route.Labels && g.readsBody(&t, enc)",
+   "new": "\tmarks := allowed && t.route.Private == nil && g.readsBody(&t, enc)"
+  },
+  {
+   "name": "L58 чистый запрос не «проверен»",
+   "file": "internal/llmgate/llmgate.go",
+   "old": "\t\tchecked = ex.private == nil && hid == nil\n",
+   "new": "\t\tchecked = false\n"
+  },
+  {
+   "name": "L59 облако не отвечает: квитанция своей модели — с метками",
+   "file": "internal/llmgate/down.go",
+   "old": "\tif rb.Labelled != nil { // своя",
+   "new": "\tif false { // своя"
+  },
+  {
+   "name": "L60 метки у маршрута своей модели",
+   "file": "internal/llmgate/route.go",
+   "old": "\t\t\tif r.Local {\n\t\t\t\treturn nil, fmt.Errorf(\"llmgate: route %s: a local route needs no labels",
+   "new": "\t\t\tif false {\n\t\t\t\treturn nil, fmt.Errorf(\"llmgate: route %s: a local route needs no labels"
+  },
+  {
+   "name": "L61 метки у маршрута Anthropic",
+   "file": "internal/llmgate/route.go",
+   "old": "\t\t\tif r.API != APIOpenAI {\n\t\t\t\treturn nil, fmt.Errorf(\"llmgate: route %s: labels",
+   "new": "\t\t\tif false {\n\t\t\t\treturn nil, fmt.Errorf(\"llmgate: route %s: labels"
+  },
+  {
+   "name": "L62 правило labels у маршрута без меток",
+   "file": "internal/llmgate/rules.go",
+   "old": "case x.Private == policy.PrivateLabels && !r.Labels:",
+   "new": "case false:"
+  },
+  {
+   "name": "L63 вложения на маршруте с метками проходят",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\tp.Finds = append(slices.Clone(DefaultFinds), FindAttachment)\n",
+   "new": "\t\tp.Finds = slices.Clone(DefaultFinds)\n"
+  },
+  {
+   "name": "L64 маршрут с метками проверен, как прочие",
+   "file": "internal/llmgate/private.go",
+   "old": "\tif r.Labels {\n\t\treturn p.labels\n\t}\n",
+   "new": ""
+  },
+  {
+   "name": "L65 слово компании без окончания под меткой",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\t\tfrom, to := wordAround(str, a, b)\n",
+   "new": "\t\t\t\tfrom, to := a, b\n"
+  },
+  {
+   "name": "L66 ИМЯ=значение под меткой целиком",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\t\tfrom, to = m[2], m[3] // значение — в группе",
+   "new": "\t\t\t\t_ = m[2] // значение — в группе"
+  },
+  {
+   "name": "L67 место слова сдвинуто нижним регистром",
+   "file": "internal/llmgate/private.go",
+   "old": "\t\t\t\t\ta, b = int(back[a]), int(back[b])\n",
+   "new": ""
+  },
+  {
+   "name": "L68 чат не знает причины отказа",
+   "file": "internal/llmgate/chatwords.go",
+   "old": "\t\treturn fmt.Sprintf(w.withheld, w.kindsText(kinds), g.contactOf())",
+   "new": "\t\treturn fmt.Sprintf(w.withheld, \"\", g.contactOf())"
+  },
+  {
+   "name": "L69 причина отказа в метриках не названа",
+   "file": "internal/llmgate/metrics.go",
+   "old": "whyRule, whyLimit, whyNoTools, whyPrivate}",
+   "new": "whyRule, whyLimit, whyNoTools}"
+  },
+  {
+   "name": "J2 правка захватывает двоеточие",
+   "file": "internal/llmgate/jsontext.go",
+   "old": "\t\tfor t.start < t.end && bytes.IndexByte([]byte(\" \\t\\r\\n,:\"), raw[t.start]) >= 0 {\n\t\t\tt.start++\n\t\t}\n",
+   "new": ""
+  },
+  {
+   "name": "J3 за объектом ключ — значение",
+   "file": "internal/llmgate/jsontext.go",
+   "old": "\tif n := len(stack); n > 0 && !stack[n-1].array {\n\t\t\tstack[n-1].wantKey = true",
+   "new": "\tif n := len(stack); false {\n\t\t\tstack[n-1].wantKey = true"
+  },
+  {
+   "name": "J4 обрыв тела — JSON",
+   "file": "internal/llmgate/jsontext.go",
+   "old": "\t\t\treturn tokens > 0 && len(stack) == 0",
+   "new": "\t\t\treturn tokens > 0"
+  },
+  {
+   "name": "J5 пустое тело — JSON",
+   "file": "internal/llmgate/jsontext.go",
+   "old": "\t\t\treturn tokens > 0 && len(stack) == 0",
+   "new": "\t\t\treturn len(stack) == 0"
+  },
+  {
+   "name": "J6 номера в массиве стоят",
+   "file": "internal/llmgate/jsontext.go",
+   "old": "\t\t\t\t\ttop.n++\n",
+   "new": ""
+  },
+  {
+   "name": "J7 тело не JSON правится",
+   "file": "internal/llmgate/jsontext.go",
+   "old": "\tif !ok || len(edits) == 0 {\n\t\treturn raw, ok",
+   "new": "\tif len(edits) == 0 {\n\t\treturn raw, ok"
+  }
+ ]
+}

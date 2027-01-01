@@ -178,8 +178,8 @@
   {
    "name": "N3 пометка и у служебного запроса",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tif !task {\n\t\tex.lost = lost\n\t\tex.note = g.noteFor(ex, who)\n",
-   "new": "\t{\n\t\tex.lost = lost\n\t\tex.note = g.noteFor(ex, who)\n"
+   "old": "\tif !task {\n\t\tex.lost = lost\n",
+   "new": "\t{\n\t\tex.lost = lost\n"
   },
   {
    "name": "N4 пометка и у запроса с личным токеном",
@@ -196,20 +196,20 @@
   {
    "name": "N6 пометка и у вопроса, ушедшего в облако",
    "file": "internal/llmgate/chatwords.go",
-   "old": "\tif g.noteWords != nil && (ex.private != nil || ex.down != nil) {\n",
-   "new": "\tif g.noteWords != nil {\n"
+   "old": "\tcase ex.private != nil || ex.down != nil:\n\t\tnote = g.noteOf(ex.private)\n",
+   "new": "\tcase true:\n\t\tnote = g.noteOf(ex.private)\n"
   },
   {
    "name": "N7 тело с пометкой не подставляется",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\tif body := noted(resp, ex); body != nil {",
-   "new": "\tif body := noted(resp, ex); false {"
+   "old": "{unlabelled, noted} {\n\t\tif body := change(resp, ex); body != nil {",
+   "new": "{unlabelled, noted} {\n\t\tif body := change(resp, ex); false {"
   },
   {
    "name": "N8 Content-Length модели остаётся",
    "file": "internal/llmgate/llmgate.go",
-   "old": "\t\tresp.Body = body\n\t\tresp.Header.Del(\"Content-Length\")",
-   "new": "\t\tresp.Body = body"
+   "old": "\t\t\tresp.Body = body\n\t\t\tresp.Header.Del(\"Content-Length\")\n",
+   "new": "\t\t\tresp.Body = body\n"
   },
   {
    "name": "N9 note в квитанции не пишется",
@@ -418,7 +418,7 @@
   {
    "name": "E5 предупреждение и при маршруте с локальной моделью",
    "file": "cmd/esgate/main.go",
-   "old": "\tif cfg.ChatNote && !privateUsed(cfg) {\n\t\tlog.Warn(chatNoteUnusedNote, \"config\", path)",
+   "old": "\tif cfg.ChatNote && !privateUsed(cfg) && !labelsUsed(cfg) {\n\t\tlog.Warn(chatNoteUnusedNote, \"config\", path)",
    "new": "\tif cfg.ChatNote {\n\t\tlog.Warn(chatNoteUnusedNote, \"config\", path)"
   },
   {
