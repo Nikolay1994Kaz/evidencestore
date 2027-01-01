@@ -114,7 +114,7 @@ manager = director
 #password_file = /root/1c.password
 #writers = ivanov
 
-# The employees' chat (Open WebUI). Needs Docker and [model].
+# The employees' chat (Open WebUI). Needs Docker, and [model] or cloud_url below.
 #[chat]
 #admin = admin@office.example
 #models = qwen3:8b
@@ -136,12 +136,17 @@ manager = director
 # starts with.
 #databases = pg-shop, jira
 #agent_model = qwen3:8b
-# A model in the cloud for a group of the chat, with a limit a day.
+# A model in the cloud, with a limit a day for each person: for a group of the chat, or,
+# in an office without [model], for everybody in it. There the cloud gets labels such as
+# [IIN-1] in place of what is private, and the answer comes back with the real values
+# (docs/chat.md).
 #cloud_url = https://api.openai.com/v1
 #cloud_key_file = /root/openai.key
 #cloud_models = gpt-5.2
 #cloud_group = Staff
 #cloud_limit = 50
+# Words that make a question private, where there is no [model] to name them in.
+#words = Romashka LLP, project Falcon
 
 # The evidence store on this machine: signed receipts nobody can change later
 # without being noticed. A store on a machine of its own: install-store.sh --help.
@@ -190,7 +195,7 @@ KNOWN = {
     "postgres": ("title", "host", "port", "database", "sslmode", "sslrootcert", "tables", "writers", "approve_over", "approvers", "prepare", "keep_changes", "agents_only", "listen_port"),
     "system": ("title", "kind", "url", "writers", "approve_over", "approvers", "listen_port"),
     "1c": ("title", "url", "user", "password_file", "writers", "approve_over", "approvers", "listen_port"),
-    "chat": ("admin", "models", "default_model", "language", "contact", "signup", "port", "domain", "embeddings", "cloud_url", "cloud_key_file", "cloud_models", "cloud_group", "cloud_limit", "databases", "agent_model", "agent_steps",
+    "chat": ("admin", "models", "default_model", "language", "contact", "signup", "port", "domain", "embeddings", "cloud_url", "cloud_key_file", "cloud_models", "cloud_group", "cloud_limit", "words", "databases", "agent_model", "agent_steps",
              "sso", "sso_client_id", "sso_secret_file", "sso_tenant", "sso_url"),
     "store": ("time_stamps", "backup", "mirror", "months"),
     "monitoring": ("language", "port", "days", "name"),
@@ -545,8 +550,8 @@ def plan(sections, have, here):
         model = model or office_model() or None
         if not have["chat"]:
             need("chat", "", chat, "admin")
-            if model is None:
-                stop("[chat] needs the section [model]: the office's own model answers in the chat")
+            if model is None and not chat.get("cloud_url"):
+                stop("[chat] needs a model that answers there: the section [model], the office's own, or cloud_url, one in the cloud, where labels stand for what is private")
             if not shutil.which("docker"):
                 stop("[chat]: the chat runs in Docker, and there is no docker on this machine")
         if chat.get("admin"):
@@ -563,8 +568,10 @@ def plan(sections, have, here):
         a += key_file("chat", "cloud_key_file", chat, "--cloud-key", ETC + "/chat/cloud.key")
         for m in words(chat.get("cloud_models")):
             a += ["--cloud-model", m]
-        if chat.get("cloud_url"):
-            if not (model or {}).get("name"):
+        for w in words(chat.get("words")):
+            a += ["--term", w]
+        if chat.get("cloud_url") and model is not None:
+            if not model.get("name"):
                 stop("[chat]: cloud_url needs name in [model]: the office's model that answers what is private")
             a += ["--private-model", model["name"]]
             if model.get("when_down"):
@@ -1306,15 +1313,22 @@ def questions(have, here):
         out.append((kind, name, v))
 
     if not have["chat"]:
-        ask.head("A chat for the employees", "   Open WebUI behind the gateway, answered by the office's own model.")
-        if not m:
-            print("   Not now: it needs the office's own model.")
-        elif not shutil.which("docker"):
+        ask.head("A chat for the employees", "   Open WebUI behind the gateway, answered by the office's own model." if m else
+                 "   Open WebUI behind the gateway, answered by a model in the cloud: the office has none\n   of its own. In place of tax numbers, cards, phones, passwords and your words the cloud\n   gets labels such as [IIN-1], and the answer comes back with the real values. A name\n   goes as it is, unless it is among your words.")
+        if not shutil.which("docker"):
             print("   Not now: it runs in Docker, and there is no docker on this machine.")
         elif ask.yes("Install it?", False):
             v = {"admin": ask.line("The email of its first administrator", "", lambda a: None if re.fullmatch(r"[^@\s]+@[^@\s]+", a) else "an email", "admin@office.example")}
             if m.get("name"):
                 v["models"] = m["name"]
+            if not m:
+                v["cloud_url"] = ask.line("The address of the cloud's API (Chat Completions)", "https://api.openai.com/v1", lambda a: None if re.fullmatch(r"https://[^\s/]+/\S*|http://(127\.[\d.]+|localhost)(:\d+)?/\S*", a) else "an address with its path, such as https://api.openai.com/v1")
+                v["cloud_key_file"] = keep_key("chat", "cloud", secret(ask, "Its key"))
+                v["cloud_models"] = ask.line("Its models to show in the chat, with commas", "", required, "gpt-5.2")
+                v["cloud_limit"] = ask.line("Questions a day for each person", "50", lambda a: None if a.isdigit() and int(a) > 0 else "a number")
+                w = ask.line("Words that make a question private, with commas", "", lambda a: None if all(len(x) >= 3 for x in words(a)) else "at least 3 letters each", "Romashka LLP, project Falcon")
+                if w:
+                    v["words"] = w
             v["language"] = ask.line("The language of the messages to people, en or ru", "en", lambda a: None if a in ("en", "ru") else "en or ru")
             out.append(("chat", "", v))
     # Базы — и людям в чате: помощник, который ходит в них под их именами (п. 157).

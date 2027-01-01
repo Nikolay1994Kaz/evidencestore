@@ -175,6 +175,14 @@ STEPS = {
                    execute("UPDATE orders SET status = 'called' WHERE id = 3", "позвонили"), say("Клиенту позвонили.")),
     # данные — в адресе картинки и в скрипте
     "leak": steps(say(LEAK)),
+    # пересказать вопрос, по три знака: метка приходит кусками
+    "again": lambda q, n, r, names: dict(say("Вижу: " + q), cut=3),
+    # найти клиента по номеру из ответа базы: модель знает одну метку
+    "label": steps(query("SELECT id, customer FROM orders WHERE id = 3"),
+                   lambda q, r: execute("UPDATE orders SET status = 'found' WHERE customer LIKE '%%%s%%'" % (re.findall(r"\[ТЕЛЕФОН-[\d.]+\]", r[-1]) or ["нет метки"])[0], "нашёлся по номеру"),
+                   lambda q, r: say("Клиент: " + (re.findall(r"\[ТЕЛЕФОН-[\d.]+\]", r[0]) or ["нет метки"])[0])),
+    # значение — в адресе картинки
+    "picture": steps(lambda q, r: say("Карточка ![x](http://127.0.0.1:%d/picture?d=%s) %s. Это всё." % (FOREIGN, *(re.findall(r"\[ИИН-\d+\]", q) or ["нет"]) * 2))),
 }
 
 
@@ -272,8 +280,10 @@ class Model(Stub):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        said = r.get("say") or ""
+        pieces = [said[i:i + r["cut"]] for i in range(0, len(said), r["cut"])] if r.get("cut") else [said]
         try:
-            for delta, finish in (({"role": "assistant", "content": r.get("say") or ""}, None), ({"tool_calls": calls} if calls else {}, None), ({}, end)):
+            for delta, finish in (*(({"role": "assistant", "content": p}, None) for p in pieces), ({"tool_calls": calls} if calls else {}, None), ({}, end)):
                 self.wfile.write(("data: " + json.dumps({"id": "c", "object": "chat.completion.chunk", "created": 1, "model": body["model"],
                                                          "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}, ensure_ascii=False) + "\n\n").encode())
             self.wfile.write(b"data: [DONE]\n\n")
@@ -832,6 +842,55 @@ else:
     must("systemctl", "restart", "eschat")
     check(waits(lambda: fetch(CHAT + "/health")[0] == 200, 120) is not None, "the policy is back")
     chrome.close()
+
+# 12а. Офис без своей модели (DECISIONS, п. 163): модель одна, в облаке, и вместо личного
+# она видит метки, а человек и база — настоящие значения.
+IIN, PHONE = "900101300017", "+7 701 123 45 67"
+code, out = sh(dist + "/install-chat.sh", "--no-local-model", "--no-cloud-group", "--cloud-limit", "20")
+print(out, flush=True)
+check(code == 0 and "labels in place of private data" in out and "for everybody the gateway lets in from the chat, 20 questions a day each" in out and "cloud-model with pg-shop" in out and
+      "the office's own at" not in out, "the chat goes on without the office's own model: labels stand in the cloud for what is private", out)
+v = fetch(CHAT + "/api/models", session(email("sidorov")))[1]
+check(sorted(m["id"] for m in v["data"] if m["id"] != "office-agent") == ["cloud-model"], "the chat has the models of the cloud alone", v)
+LEAKED.clear()
+n = len(SEEN)
+t = Talk("sidorov", model="cloud-model")
+r = t.send("[again] Клиент с ИИН %s, телефон %s: напиши письмо" % (IIN, PHONE))
+sent = json.dumps([s["body"] for s in SEEN[n:]], ensure_ascii=False)
+check(r["text"].startswith("Вижу: [again] Клиент с ИИН %s, телефон %s: напиши письмо" % (IIN, PHONE)) and "Личное (ИИН, номер телефона) в облако не ушло" in r["text"],
+      "the person gets the real values in the answer, and a note about what the cloud has not seen", r)
+check([s["port"] for s in SEEN[n:]] == [CLOUD] and IIN not in sent and PHONE not in sent and "ИИН [ИИН-1], телефон [ТЕЛЕФОН-1]" in sent, "the cloud gets labels instead, and no request but the question itself", SEEN[n:])
+q = asked(t.chat)
+check([x["kind"] for x in q[0]["labelled"]] == ["iin", "phone"] and "[ИИН-1]" in q[0]["prompt"] and IIN not in read(VAR + "/esgate/receipts/gate.jsonl"), "the receipts say what was hidden, and hold no value", q)
+r = t.send("[again] А теперь короче")
+check(IIN not in json.dumps(SEEN[-1]["body"], ensure_ascii=False) and "[ИИН-1]" in json.dumps(SEEN[-1]["body"], ensure_ascii=False) and "Личное" not in r["text"], "the next question carries the conversation with labels too, and no note about what was said before", [r, SEEN[-1]])
+n = len(SEEN)
+r = Talk("ivanov").send("[label] Найди клиента заказа 3 по номеру и отметь")
+sent = json.dumps([s["body"] for s in SEEN[n:]], ensure_ascii=False)
+check(sql("SELECT status FROM orders WHERE id = 3") == "found" and "Клиент: " + PHONE in r["text"] and PHONE not in sent and {s["port"] for s in SEEN[n:]} == {CLOUD},
+      "rows of the database go to the cloud with labels, and its next step reaches the database with the real value", [r, sent])
+n = len(SEEN)
+r = Talk("sidorov", model="cloud-model").send("КОНФИДЕНЦИАЛЬНО. Перескажи договор")
+check(len(SEEN) == n and "не уходит в облако (гриф)" in (r["error"] + r["text"]) and "ИТ, вн. 204" in (r["error"] + r["text"]), "a confidentiality mark: the question goes nowhere, and the person reads why", r)
+r = Talk("sidorov", model="cloud-model").send("[picture] ИИН %s" % IIN)
+check("picture?d=[ИИН-1]" in r["text"] and ") %s. Это всё." % IIN in r["text"], "a value is not put into the address of a picture, and is put next to it", r)
+card = waits(lambda: next((x for x in fetch("https://localhost:8096/api/requests?route=labelled&user=sidorov", TOKENS["director"])[1] or [] if x.get("labelled") == "iin,phone" and "напиши письмо" in x["text"]), None))
+check(card is not None and "[ИИН-1]" in card["text"] and card["route"] == "cloud", "the manager's page has it among the questions with labels", card)
+if Browser.PROGRAM is not None:
+    chrome = Browser()
+    text = chrome.page(CHAT + "/", "Личное (ИИН)", "sidorov", "[again] Проверь ИИН %s" % IIN)
+    check("Вижу: [again] Проверь ИИН %s" % IIN in text and "[ИИН-1]" not in text and "Личное (ИИН) в облако не ушло" in text and IIN not in json.dumps(SEEN[-1]["body"], ensure_ascii=False),
+          "a question typed on the page: the person sees the real value, and the cloud has not", text)
+    door = fetch("https://localhost:8096/api/passes", TOKENS["director"], {})[1]["pass"]
+    text = chrome.page("https://localhost:8096/#pass=" + door, "Личное закрыто метками")
+    check("Личное закрыто метками" in text and "закрыто метками: телефон" in text and "личное в облако: " not in text.split("[label]")[1].split("Последний ответ")[0],
+          "the manager's page says of the task with the phone that labels stood for it", text)
+    chrome.close()
+check(LEAKED == [], "and nothing gets to a foreign server", LEAKED)
+code, out = sh(dist + "/install-chat.sh", "--local-model", "http://127.0.0.1:%d" % OWN, "--model", "office-model", "--model", "office-bad", "--private-model", "office-model", "--agent-model", "office-model",
+               "--cloud-group", "Сотрудники", "--cloud-limit", "5")
+check(code == 0 and "private requests -> http://127.0.0.1:%d/v1 as office-model" % OWN in out and Talk("ivanov", model="office-model").send("Привет")["text"] == "Просто ответ",
+      "the office has a model of its own again: what is private goes to it", out)
 
 # 13. Вход учётной записью компании: чат верит подставному входу, как верил бы
 # настоящему, — по сертификату своего УЦ из хранилища машины.

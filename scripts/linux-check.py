@@ -165,6 +165,10 @@ class Model(BaseHTTPRequestHandler):
         SEEN.append({"path": self.path, "auth": self.headers.get("Authorization", ""), "headers": str(self.headers), "body": body,
                      "port": self.server.server_port})
         message = {"role": "assistant", "content": MODELS[self.server.server_port][1]}
+        # Пересказать вопрос: что облако прочло, то и вернулось (п. 163).
+        last = (json.loads(body).get("messages") or [{}])[-1].get("content") if body.startswith("{") else ""
+        if isinstance(last, str) and last.startswith("повтори"):
+            message["content"] = last
         # Вопрос помощнику с базой (п. 157): модель просит изменение, а потом
         # пересказывает, что ответил инструмент.
         if "[pg]" in body:
@@ -1337,6 +1341,50 @@ else:
     check(code == 403 and "вопрос не из группы, пока облака нет" not in SEEN[-1]["body"], "a person outside the group is refused then too")
     model(18081, True)
     check(waits(lambda: chat_ask(sidorova, "cloud-check", "облако вернулось")[0] == 403), "the cloud answers again: the questions go to it, and the day's limit stands as it was")
+
+    # Офис без своей модели (п. 163): облако одно и открыто всем, вместо личного оно
+    # получает метки, а человек — настоящие значения. Чего меткой не закрыть, не уходит.
+    was = [read(f) for f in (GATE, RULES)]
+    code, text = run(chat, "--no-local-model", "--no-cloud-group", "--cloud-limit", "5", "--cloud-pictures", "--model", "gpt-check")
+    check(code != 0 and "go with --local-model" in text and [read(f) for f in (GATE, RULES)] == was, "a model of the office's own, where there is none, is refused")
+    code, text = run(chat, "--no-local-model", "--no-cloud-group", "--cloud-limit", "5")
+    check(code == 0 and "route /cloud -> http://127.0.0.1:18081/v1, labels in place of private data; a request with what no label can stand for is refused: no local model" in text and
+          "the cloud at http://127.0.0.1:18081/v1 for everybody the gateway lets in from the chat, 5 questions a day each" in text and "Labels such as [ИИН-1] stand there" in text and
+          "the office's own at" not in text and "a new conversation starts with cloud-check" in text, "the chat goes on with the cloud alone")
+    r = json.loads(read(RULES))
+    check(r["rules"][0] == {"service": "llm", "who": "*", "route": "/cloud", "limit": "5/day", "private": "labels"} and not any(x.get("route") == "/local" or x.get("name") == "cloud" for x in r["rules"] + r["groups"]) and
+          [x for x in r["rules"] if x["service"] != "llm"] == json.loads(good)["rules"], "the rules: the cloud for everybody, with the limit, labels for what is private; those of the MCP servers stay")
+    admin, sidorova, kozlov = signin("admin@office.example", password), signin("sidorova@office.example", "Check-sidorova-1"), signin("kozlov@office.example", "Check-kozlov-1")
+    code, text = chat_call("/api/models", admin)
+    check(code == 200 and [m["id"] for m in json.loads(text)["data"]] == ["cloud-check"], "the chat lists the models of the cloud alone")
+    private = "повтори: ИИН 900101300017, телефон +7 701 123 45 67"
+    code, text = chat_ask(kozlov, "cloud-check", private)
+    sent = SEEN[-1]
+    words = [m["content"] for m in json.loads(sent["body"])["messages"]]
+    check(code == 200 and private in text and "Личное (ИИН, номер телефона) в облако не ушло" in text, "the person reads the real values in the answer, and that the cloud has not seen them")
+    check(sent["port"] == 18081 and words[-1] == "повтори: ИИН [ИИН-1], телефон [ТЕЛЕФОН-1]" and "заменены метками" in words[0] and "900101300017" not in sent["body"] and sent["auth"] == "Bearer sk-cloud-check",
+          "the cloud gets labels in their place, and a line that says what they are")
+    paper = document(sidorova, "anketa", "Анкета: Иванов, ИИН 900101300017.")
+    browser_tools(sidorova, "cloud-check", "напиши ответ по анкете", files=[paper])
+    sent = json.dumps(json.loads(SEEN[-1]["body"]), ensure_ascii=False)
+    check("напиши ответ по анкете" in sent and "ИИН [ИИН-1]" in sent and "900101300017" not in sent, "what is private in a document attached to a question is a label there too")
+    n = len(SEEN)
+    code, text = chat_ask(kozlov, "cloud-check", "КОНФИДЕНЦИАЛЬНО. Перескажи договор")
+    check(code == 403 and "не уходит в облако (гриф)" in text and "ИТ, вн. 204" in text and len(SEEN) == n, "a confidentiality mark: the question goes nowhere, and the person reads why")
+    picture = [{"type": "text", "text": "что на снимке?"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="}}]
+    code, text = chat_ask(kozlov, "cloud-check", picture)
+    check(code == 403 and "(картинка, звук или файл)" in text and len(SEEN) == n, "nor does a picture: the gateway does not see what is on it")
+    code, text = run(chat, "--cloud-pictures", quiet=True)
+    check(code == 0 and "and pictures (" not in text and waits(lambda: chat_ask(signin("kozlov@office.example", "Check-kozlov-1"), "cloud-check", picture)[0] == 200), "--cloud-pictures lets pictures go")
+    code, text = fetch("https://localhost:8096/api/requests?route=labelled", auth)
+    check(code == 200 and "[ИИН-1]" in text and '"labelled":"iin,phone"' in text and "900101300017" not in text and "900101300017" not in read(VAR + "/esgate/receipts/gate.jsonl"),
+          "the manager's page and the receipts have the labels, and no value")
+    own = ["--local-model", "http://127.0.0.1:18080", "--private-model", "office-model", "--cloud-group", "Сотрудники", "--cloud-limit", "2"]
+    code, text = run(chat, "--no-cloud-pictures", *own)
+    check(code != 0 and "where the office has a model of its own, pictures go to the cloud as they are" in text, "--no-cloud-pictures next to an own model is refused: it would promise what does not happen")
+    code, text = run(chat, *own)
+    check(code == 0 and [read(f) for f in (GATE, RULES)] == was, "the office has a model of its own again: the gateway's settings and its rules are as they were")
+    sidorova, kozlov = signin("sidorova@office.example", "Check-sidorova-1"), signin("kozlov@office.example", "Check-kozlov-1")
 
     # Правила шлюза, правленые руками, остаются и на втором повторном
     # запуске (P-853): отпечаток своих правил скрипт пишет, только когда

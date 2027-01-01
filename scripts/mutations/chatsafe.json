@@ -92,14 +92,14 @@
   {
    "name": "H15 другой предел облака — как просили",
    "file": "deploy/linux/install-chat.sh",
-   "old": "groups.get(r.get(\"who\"), []) and r.get(\"limit\") == \"%s/day\" % p[\"cloud_limit\"] for r in there)",
-   "new": "groups.get(r.get(\"who\"), []) for r in there)"
+   "old": "if any(whom(r) and r.get(\"limit\") == \"%s/day\" % p[\"cloud_limit\"] for r in there):",
+   "new": "if any(whom(r) for r in there):"
   },
   {
    "name": "H16 другая группа облака — как просили",
    "file": "deploy/linux/install-chat.sh",
-   "old": "if any(p[\"cloud_group\"] in groups.get(r.get(\"who\"), []) and r.get",
-   "new": "if any(r.get"
+   "old": "if any(whom(r) and r.get(\"limit\")",
+   "new": "if any(r.get(\"limit\")"
   },
   {
    "name": "H17 правило на все маршруты — не об облаке",
