@@ -1,0 +1,65 @@
+# Витрина по ссылке (DECISIONS, п. 168): страница руководителя над журналом выдуманного офиса,
+# на GitHub Pages. Выкладывается из master, когда меняется сама страница или витрина, и кнопкой
+# «Run workflow». Пока Pages в репозитории не включены (Settings → Pages → Source: GitHub
+# Actions), запуск собирает её, проверяет и на этом кончается.
+name: showcase
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths: ["internal/view/**", "internal/showcase/**", "scripts/showcase/**", ".github/workflows/showcase.yml"]
+
+permissions: {}
+
+concurrency: showcase
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      pages: ${{ steps.pages.outputs.on }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: go run ./scripts/showcase -o site
+      - run: CHROME=google-chrome scripts/showcase/check.sh site
+      - id: pages
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null || true)" = workflow ]; then
+            echo "on=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::GitHub Pages are off for this repository: Settings, Pages, Source: GitHub Actions. The demo is built and checked, and not published."
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.pages.outputs.on == 'yes'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  publish:
+    needs: build
+    if: needs.build.outputs.pages == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

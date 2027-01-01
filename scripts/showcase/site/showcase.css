@@ -1,0 +1,8 @@
+.sc-bar { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; padding:8px 20px; background:#1f2937; color:#e5e7eb; font-size:13px; line-height:1.45; }
+.sc-bar b { background:#f59e0b; color:#1f2937; border-radius:4px; padding:1px 8px; }
+.sc-bar a { color:#93c5fd; }
+.sc-bar select, .sc-bar button { font:inherit; color:#1f2937; background:#fff; border:1px solid #9ca3af; border-radius:6px; padding:3px 8px; max-width:100%; }
+.sc-bar button { cursor:pointer; } .sc-bar button:disabled { opacity:.6; }
+.sc-note { flex-basis:100%; color:#fde68a; } .sc-note:empty { display:none; } .sc-bad { color:#fca5a5; }
+@media (max-width: 760px) { .sc-bar { padding:8px 10px; } }
+@media print { .sc-bar { display:none; } }
