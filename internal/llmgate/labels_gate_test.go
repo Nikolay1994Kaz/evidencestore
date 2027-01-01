@@ -143,8 +143,11 @@ func TestLabelsGoToTheCloudInsteadOfValues(t *testing.T) {
 		for _, r := range recs {
 			noValue(t, "a receipt", string(r.Body), testIIN, phone)
 		}
-		if n := lb.log.count(testIIN) + lb.log.count("701"); n != 0 {
-			t.Errorf("the log holds a value %d times", n)
+		// Номер — целиком: три его цифры бывают и в номере запроса, и в порту.
+		for _, v := range []string{testIIN, phone, "7011234567"} {
+			if n := lb.log.count(v); n != 0 {
+				t.Errorf("the log holds %q %d times", v, n)
+			}
 		}
 		if m := metricOf(lb.g.Metrics(), "esgate_private_labelled_total", "kind", "iin"); m != 1 {
 			t.Errorf("esgate_private_labelled_total{kind=iin} = %v", m)
